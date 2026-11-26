@@ -65,7 +65,7 @@ export interface LibraryItem {
   title: string;
   /** 决定默认视图，不限制条目的其他视图。 */
   primaryType: ItemType;
-  /** 当前规范文本。首期 Mock 不区分原文与派生文本。 */
+  /** 当前规范文本：真实桥接取最新文档的 canonical_text，无文档时为空字符串。 */
   content: string;
   /**
    * 展示用标签。M1 核心尚未提供标签字段：Mock 用其演示搜索，
@@ -91,7 +91,7 @@ export interface CaptureTextInput {
 
 export interface CaptureTextResult {
   item: LibraryItem;
-  /** 后台解析/索引任务 ID。Mock 中始终为 null，避免伪装后台处理。 */
+  /** 后台解析/索引任务 ID；文本收入按契约为 null。 */
   jobId: string | null;
 }
 
@@ -107,6 +107,18 @@ export interface SearchItemsResult {
 }
 
 export type BridgeRuntime = "mock" | "tauri";
+
+/**
+ * Rust 命令的序列化错误负载。
+ *
+ * Tauri 会把命令的 `Err` 值原样作为 invoke 的 rejection 值，因此这里与
+ * `src-tauri/src/core/error.rs` 的 `CoreError` 保持结构一致。
+ */
+export interface CoreCommandErrorPayload {
+  code: string;
+  message: string;
+  details?: unknown;
+}
 
 /**
  * 桥接层自述信息，用于界面明确展示当前运行模式。

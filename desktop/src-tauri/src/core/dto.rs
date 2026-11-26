@@ -1,0 +1,255 @@
+//! Mapping from the core's snake_case JSON payloads to the desktop DTOs.
+//!
+//! The desktop shape is defined in `desktop/src/bridge/types.ts`.  Missing
+//! values are represented honestly: an item without a document has empty
+//! content, tags are always empty until the core implements classification, and
+//! no placeholder text or synthetic items are created.
+
+use super::error::{CoreError, CoreResult};
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryItem {
+    pub id: String,
+    pub title: String,
+    pub primary_type: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: ItemSource,
+    pub security_level: String,
+    pub save_mode: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemSource {
+    pub kind: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureTextResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchItemsResult {
+    pub items: Vec<LibraryItem>,
+    pub total: usize,
+    pub query: String,
+}
+
+/// Map an `ApplicationAPI.get` detail payload.
+pub fn map_detail(detail: &Value) -> CoreResult<LibraryItem> {
+    let content = latest_document_text(detail);
+    let source = source_from(detail);
+    let save_mode = save_mode_from(detail);
+    build_item(detail, content, source, save_mode)
+}
+
+/// Map the `item` part of a `capture_text` result while a follow-up `get` is
+/// unavailable.  `capture_text` stores the exact input as the first document, so
+/// the supplied text is the real canonical content rather than a placeholder.
+pub fn map_captured_text_item(item: &Value, text: &str) -> CoreResult<LibraryItem> {
+    let id = required_str(item, "id")?;
+    let source = ItemSource {
+        kind: "text".to_string(),
+        label: "手动输入".to_string(),
+        // The core stores text sources as `inline:<item_id>`.
+        location: Some(format!("inline:{}", id)),
+    };
+    build_item(item, text.to_string(), source, "inline".to_string())
+}
+
+fn build_item(
+    item: &Value,
+    content: String,
+    source: ItemSource,
+    save_mode: String,
+) -> CoreResult<LibraryItem> {
+    let id = required_str(item, "id")?;
+    let title = required_str(item, "title")?;
+    let created_at = required_str(item, "created_at")?;
+    let updated_at = required_str(item, "updated_at")?;
+
+    let primary_type = item
+        .get("primary_type")
+        .and_then(Value::as_str)
+        .map(normalize_item_type)
+        .unwrap_or("other");
+    let security_level = item
+        .get("security_level")
+        .and_then(Value::as_str)
+        .map(normalize_security_level)
+        .unwrap_or("normal");
+    let revision = item
+        .get("current_revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+
+    Ok(LibraryItem {
+        id: id.to_string(),
+        title: title.to_string(),
+        primary_type: primary_type.to_string(),
+        content,
+        // The M1 core has no classification labels yet; never invent tags.
+        tags: Vec::new(),
+        source,
+        security_level: security_level.to_string(),
+        save_mode,
+        created_at: created_at.to_string(),
+        updated_at: updated_at.to_string(),
+        revision,
+    })
+}
+
+fn latest_document_text(item: &Value) -> String {
+    let Some(documents) = item.get("documents").and_then(Value::as_array) else {
+        return String::new();
+    };
+
+    let mut latest: Option<(u64, &str)> = None;
+    for document in documents {
+        let revision = document
+            .get("revision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let Some(text) = document.get("canonical_text").and_then(Value::as_str) else {
+            continue;
+        };
+        if latest
+            .as_ref()
+            .map(|(current, _)| revision >= *current)
+            .unwrap_or(true)
+        {
+            latest = Some((revision, text));
+        }
+    }
+    latest
+        .map(|(_, text)| text.to_string())
+        .unwrap_or_default()
+}
+
+fn save_mode_from(item: &Value) -> String {
+    item.get("assets")
+        .and_then(Value::as_array)
+        .and_then(|assets| assets.first())
+        .and_then(|asset| asset.get("storage_mode"))
+        .and_then(Value::as_str)
+        .map(normalize_save_mode)
+        .unwrap_or("inline")
+        .to_string()
+}
+
+fn source_from(item: &Value) -> ItemSource {
+    let Some(source) = item
+        .get("sources")
+        .and_then(Value::as_array)
+        .and_then(|sources| sources.first())
+    else {
+        return ItemSource {
+            kind: "text".to_string(),
+            label: "未知来源".to_string(),
+            location: None,
+        };
+    };
+
+    let kind = match source.get("kind").and_then(Value::as_str) {
+        Some("file") => "file",
+        Some("url") => "url",
+        _ => "text",
+    };
+    let uri = source
+        .get("uri")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+
+    let label = match kind {
+        "file" => item
+            .get("assets")
+            .and_then(Value::as_array)
+            .and_then(|assets| assets.first())
+            .and_then(|asset| asset.get("original_name"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| uri.and_then(file_name))
+            .unwrap_or_else(|| "本地文件".to_string()),
+        "url" => uri
+            .map(url_label)
+            .unwrap_or_else(|| "网页链接".to_string()),
+        _ => "手动输入".to_string(),
+    };
+
+    ItemSource {
+        kind: kind.to_string(),
+        label,
+        location: uri.map(str::to_string),
+    }
+}
+
+fn required_str<'a>(value: &'a Value, field: &str) -> CoreResult<&'a str> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| CoreError::ipc(format!("本地核心返回的条目缺少字段：{}。", field)))
+}
+
+fn normalize_item_type(value: &str) -> &'static str {
+    match value {
+        "note" => "note",
+        "document" => "document",
+        "webpage" => "webpage",
+        "image" => "image",
+        "audio" => "audio",
+        "video" => "video",
+        "file" => "file",
+        _ => "other",
+    }
+}
+
+fn normalize_security_level(value: &str) -> &'static str {
+    match value {
+        "normal" => "normal",
+        "private" => "private",
+        // Unknown future levels must fail closed rather than being displayed
+        // as ordinary content. The core still decides whether to return text.
+        _ => "secret",
+    }
+}
+
+fn normalize_save_mode(value: &str) -> &'static str {
+    match value {
+        "managed" => "managed",
+        "reference" => "reference",
+        _ => "inline",
+    }
+}
+
+fn file_name(uri: &str) -> Option<String> {
+    uri.rsplit(|character| character == '\\' || character == '/')
+        .find(|segment| !segment.is_empty())
+        .map(str::to_string)
+}
+
+fn url_label(uri: &str) -> String {
+    let without_scheme = uri.split_once("://").map(|(_, rest)| rest).unwrap_or(uri);
+    let host = without_scheme
+        .split(|character| character == '/' || character == '?' || character == '#')
+        .next()
+        .unwrap_or(without_scheme);
+    if host.is_empty() {
+        "网页链接".to_string()
+    } else {
+        host.to_string()
+    }
+}

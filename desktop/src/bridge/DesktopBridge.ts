@@ -27,7 +27,10 @@ export interface DesktopBridge {
 export type DesktopBridgeErrorCode =
   | "invalid_input"
   | "ipc_error"
-  | "core_unavailable";
+  | "core_unavailable"
+  | "not_found"
+  | "unauthorized"
+  | "core_error";
 
 export class DesktopBridgeError extends Error {
   readonly code: DesktopBridgeErrorCode;

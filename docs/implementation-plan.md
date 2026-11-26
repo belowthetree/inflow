@@ -5,11 +5,11 @@
 
 ## 当前执行状态（2026-11-26）
 
-- IW-1～IW-4 模块编码及主代理审查已完成，审查记录见 `docs/implementation-review.md`。
-- 最终验证为 245 项 Python 测试、17 项桌面测试通过，桌面 production build 通过。
-- 文件收入与任务原子入队、API/CLI 任务管理和 MCP 来源定位已在主代理集成阶段补齐。
-- **迭代 1 尚未整体完成**：桌面真实核心桥接、常驻 Worker、命名管道/单实例核心和 Windows 原生验证仍未完成。
-- 下一批任务为 IW-5 常驻核心、IW-6 桌面真实桥接、IW-7 Windows 集成验证，然后再进入迭代 2。
+- IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`。
+- 第二轮最终验证为 291 项 Python 测试、23 项桌面测试通过，桌面 production build 通过。
+- 单实例常驻核心、真实命名管道、后台 Worker、CLI/MCP 远程复用及桌面 Rust 桥接代码已落地。
+- **迭代 1 的原生验收尚未完成**：Rust 编译、Tauri 端到端、生产 sidecar、运行目录 ACL 和 Windows 右键菜单仍待处理。
+- 下一步为 IW-7 Windows 集成验证，需先准备隔离的 Rust/Cargo 与 Windows 构建环境，然后再进入迭代 2。
 
 ## 1. 实施顺序
 
@@ -70,7 +70,19 @@
 - 所有外部入口使用应用服务，不各自实现数据库写入。
 - 不执行 Git 提交、推送或其他 Git 变更。
 
-## 4. 主代理审查清单
+## 4. 第二轮任务分派
+
+传输契约先固定在 `docs/ipc-contract.md`，子代理不得各自发明协议。
+
+| 编号 | 任务 | 主要文件边界 | 依赖 |
+| --- | --- | --- | --- |
+| IW-5 | 单实例常驻核心、命名管道 JSON-RPC、Worker 调度、核心 CLI | `src/infoworld/ipc/**`、`runtime/**`、核心 CLI 与对应测试 | 第一轮基线、IPC 契约 |
+| IW-6 | Tauri/Rust IPC 客户端、受控 sidecar 管理、真实 DesktopBridge DTO | `desktop/**` | IPC 契约；Rust 编译验证依赖环境补齐 |
+| IW-7 | Windows 原生编译与悬浮球验证、右键菜单 PoC | Windows 集成文件 | IW-5/IW-6 及 Rust 工具链，当前阻塞 |
+
+第二轮验收：Python 客户端与真实命名管道核心完成请求往返；文件收入可被常驻 Worker 自动处理；桌面 Rust 不再返回统一的“核心未接入”占位错误；无法编译的部分必须明确标记，不以前端 Mock 测试代替原生验收。
+
+## 5. 主代理审查清单
 
 1. 子代理是否只修改了自己的文件边界，是否遵循设计方案。
 2. 数据库迁移、外键、事务、路径处理和对象去重是否正确。

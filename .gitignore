@@ -15,10 +15,10 @@ desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 
-# Local runtime data
-data/
-runtime/
-logs/
+# Local runtime data (root only; do not ignore src/infoworld/runtime/)
+/data/
+/runtime/
+/logs/
 *.db
 *.db-shm
 *.db-wal

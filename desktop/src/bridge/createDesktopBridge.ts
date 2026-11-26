@@ -12,7 +12,7 @@ export interface CreateDesktopBridgeOptions {
 
 /**
  * 根据运行环境选择桥接实现：
- * - Tauri WebView -> TauriDesktopBridge（IPC 占位，会显式报错直到核心接入）
+ * - Tauri WebView -> TauriDesktopBridge（连接真实本地核心，失败时抛错）
  * - 普通浏览器 / 测试 -> MockDesktopBridge（纯内存，不持久化）
  */
 export function createDesktopBridge(

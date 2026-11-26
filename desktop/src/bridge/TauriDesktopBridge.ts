@@ -1,30 +1,41 @@
 import { invoke } from "@tauri-apps/api/core";
 import { DesktopBridgeError, describeError } from "./DesktopBridge";
-import type { DesktopBridge } from "./DesktopBridge";
+import type { DesktopBridge, DesktopBridgeErrorCode } from "./DesktopBridge";
 import type {
   CaptureTextInput,
   CaptureTextResult,
+  CoreCommandErrorPayload,
   DesktopBridgeInfo,
   LibraryItem,
   SearchItemsInput,
   SearchItemsResult,
 } from "./types";
 
+const CORE_ERROR_CODES: Record<string, DesktopBridgeErrorCode> = {
+  invalid_input: "invalid_input",
+  ipc_error: "ipc_error",
+  core_unavailable: "core_unavailable",
+  not_found: "not_found",
+  unauthorized: "unauthorized",
+  core_error: "core_error",
+};
+
 /**
- * Tauri IPC 桥接的正式位置。
+ * Tauri IPC 桥接：真实连接本机 InfoWorld 核心。
  *
- * 前端契约已经固定，Rust 侧命令（src-tauri/src/bridge.rs）当前是显式占位：
- * 数据命令返回“本地核心尚未接入”，不会伪造持久化结果。
- * 接入 Python 核心后，只需在 Rust 命令内转发命名管道 JSON-RPC，前端无需改动。
+ * Rust 侧（src-tauri/src/bridge.rs + core/**）负责读取连接文件、校验令牌、
+ * 通过 Windows 命名管道发送 JSON-RPC，并把核心蛇形字段映射为这里的
+ * 驼峰 DTO。连接失败、令牌失效或核心返回错误时一律抛错，界面不会看到
+ * 伪造的持久化成功。
  */
 export class TauriDesktopBridge implements DesktopBridge {
   readonly info: DesktopBridgeInfo = {
     runtime: "tauri",
     bridgeName: "TauriDesktopBridge",
-    storage: "pending-core",
-    persistence: false,
+    storage: "local-core",
+    persistence: true,
     description:
-      "Tauri 运行环境：IPC 桥接已预留，但本地核心服务尚未接入；当前不会保存任何数据。",
+      "通过 Windows 命名管道连接本机 InfoWorld 核心；数据由核心持久化。无法连接核心时操作会明确报错，不会伪装保存成功。",
   };
 
   async captureText(input: CaptureTextInput): Promise<CaptureTextResult> {
@@ -53,10 +64,37 @@ export class TauriDesktopBridge implements DesktopBridge {
     try {
       return await invoke<T>(command, args);
     } catch (error) {
-      throw new DesktopBridgeError(
-        describeError(error, `桌面核心请求失败：${command}`),
-        "core_unavailable",
-      );
+      throw mapInvokeError(error, command);
     }
   }
+}
+
+function isCoreCommandErrorPayload(
+  value: unknown,
+): value is CoreCommandErrorPayload {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.code === "string" && typeof candidate.message === "string"
+  );
+}
+
+function mapInvokeError(
+  error: unknown,
+  command: string,
+): DesktopBridgeError {
+  if (isCoreCommandErrorPayload(error)) {
+    const code = CORE_ERROR_CODES[error.code] ?? "core_error";
+    return new DesktopBridgeError(
+      error.message.trim() || `桌面核心请求失败：${command}`,
+      code,
+    );
+  }
+
+  return new DesktopBridgeError(
+    describeError(error, `桌面核心请求失败：${command}`),
+    "core_unavailable",
+  );
 }

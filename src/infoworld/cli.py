@@ -35,6 +35,7 @@ from .domain.errors import (
     UnsupportedOperationError,
     ValidationError,
 )
+from .ipc.errors import CoreIPCError
 from .jobs.errors import JobNotFoundError, JobStateError
 
 __all__ = [
@@ -210,6 +211,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mcp_serve.set_defaults(handler=_handle_mcp_serve)
 
+    core = subparsers.add_parser(
+        "core", help="resident local core (named-pipe JSON-RPC)"
+    )
+    core_subparsers = core.add_subparsers(dest="core_command", required=True)
+
+    core_serve = core_subparsers.add_parser(
+        "serve", help="run the resident core in the foreground"
+    )
+    _add_common_arguments(core_serve, suppress_defaults=True)
+    core_serve.set_defaults(handler=_handle_core_serve)
+
+    core_status = core_subparsers.add_parser(
+        "status", help="query a running core (never starts one implicitly)"
+    )
+    _add_common_arguments(core_status, suppress_defaults=True)
+    core_status.set_defaults(handler=_handle_core_status)
+
+    core_stop = core_subparsers.add_parser(
+        "stop", help="ask a running core to shut down"
+    )
+    _add_common_arguments(core_stop, suppress_defaults=True)
+    core_stop.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm that the resident core should stop",
+    )
+    core_stop.set_defaults(handler=_handle_core_stop)
+
     return parser
 
 
@@ -349,9 +378,15 @@ def _handle_retry(api: ApplicationAPI, args: argparse.Namespace) -> int:
 
 
 def _handle_process(api: ApplicationAPI, args: argparse.Namespace) -> int:
-    payload = api.process_jobs(max_jobs=args.max_jobs)
+    if getattr(api, "managed_by_core", False):
+        payload = {"jobs": [], "count": 0, "managed_by_core": True}
+    else:
+        payload = api.process_jobs(max_jobs=args.max_jobs)
     if args.json:
         _print_json(payload)
+        return EXIT_OK
+    if payload.get("managed_by_core"):
+        print("Resident core manages ready jobs automatically.")
         return EXIT_OK
     if not payload["jobs"]:
         print("No ready jobs.")
@@ -379,6 +414,72 @@ def _handle_mcp_serve(api: ApplicationAPI, args: argparse.Namespace) -> int:
         max_output_chars=args.max_output_chars,
     )
     run_stdio(api, policy)
+    return EXIT_OK
+
+
+def _handle_core_serve(api: ApplicationAPI | None, args: argparse.Namespace) -> int:
+    # ``api`` is not used: the resident core owns the single ApplicationAPI
+    # instance and schedules work itself.  This handler never opens a second
+    # database connection.
+    from .runtime.core import CoreService
+
+    service = CoreService(args.data_dir)
+    try:
+        service.serve_forever()
+    except KeyboardInterrupt:
+        service.stop()
+    return EXIT_OK
+
+
+def _handle_core_status(api: ApplicationAPI | None, args: argparse.Namespace) -> int:
+    from .ipc.client import CoreClient
+
+    client = CoreClient.from_data_dir(args.data_dir, timeout=3.0)
+    payload = client.status()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    scheduler = payload.get("scheduler") or {}
+    print(f"Protocol:  {payload.get('protocol_version')}")
+    print(f"PID:       {payload.get('pid')}")
+    print(f"Uptime:    {payload.get('uptime_seconds')}s")
+    print(
+        "Scheduler: "
+        f"{'running' if scheduler.get('running') else 'stopped'} "
+        f"(interval={scheduler.get('interval_seconds')}s, "
+        f"passes={scheduler.get('passes')})"
+    )
+    jobs = payload.get("jobs") or {}
+    if jobs.get("available", True):
+        print(
+            "Jobs:      "
+            f"queued={jobs.get('queued', 0)} "
+            f"running={jobs.get('running', 0)} "
+            f"retry_wait={jobs.get('retry_wait', 0)} "
+            f"failed={jobs.get('failed', 0)} "
+            f"succeeded={jobs.get('succeeded', 0)}"
+        )
+    else:
+        print("Jobs:      unavailable")
+    return EXIT_OK
+
+
+def _handle_core_stop(api: ApplicationAPI | None, args: argparse.Namespace) -> int:
+    from .ipc.client import CoreClient
+
+    if not args.yes:
+        _emit_generic_error(
+            "confirmation_required",
+            "core stop requires --yes",
+            json_mode=bool(args.json),
+        )
+        return EXIT_USAGE
+    client = CoreClient.from_data_dir(args.data_dir, timeout=3.0)
+    payload = client.shutdown()
+    if args.json:
+        _print_json(payload)
+    else:
+        print("Stopping InfoWorld core.")
     return EXIT_OK
 
 
@@ -448,6 +549,19 @@ def _exit_code_for(error: Exception) -> int:
         return EXIT_POLICY
     if isinstance(error, StorageError):
         return EXIT_ERROR
+    if isinstance(error, InfoWorldError):
+        if error.code in {"item_not_found", "job_not_found"}:
+            return EXIT_NOT_FOUND
+        if error.code in {
+            "validation_error",
+            "invalid_query",
+            "invalid_url",
+            "invalid_params",
+            "job_state_error",
+        }:
+            return EXIT_INPUT
+        if error.code in {"security_violation", "secret_not_supported"}:
+            return EXIT_POLICY
     return EXIT_ERROR
 
 
@@ -472,6 +586,28 @@ def _emit_generic_error(code: str, message: str, *, json_mode: bool) -> int:
     return _emit_error(InfoWorldError(message, code=code), json_mode=json_mode)
 
 
+def _open_application(data_dir: str):
+    """Use the resident core when advertised; otherwise use the local adapter."""
+
+    from .ipc.application import RemoteApplicationAPI
+    from .ipc.client import CoreClient
+    from .ipc.errors import CoreConnectionFileError
+    from .runtime.connection import read_connection_file
+
+    try:
+        connection = read_connection_file(data_dir)
+    except CoreConnectionFileError as exc:
+        if exc.code == "core_not_running":
+            return ApplicationAPI(data_dir)
+        raise
+
+    # A published but unreachable core is an explicit error, not permission to
+    # bypass its single-writer boundary and open SQLite independently.
+    client = CoreClient(connection, timeout=30.0)
+    client.ping(timeout=3.0)
+    return RemoteApplicationAPI(client, data_dir)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return a stable process exit code."""
 
@@ -490,9 +626,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(code) if isinstance(code, int) else EXIT_USAGE
 
     handler: Callable[[ApplicationAPI, argparse.Namespace], int] = args.handler
+    operation = (
+        f"core {args.core_command}"
+        if args.command == "core"
+        else args.command
+    )
     try:
-        with ApplicationAPI(args.data_dir) as api:
+        if args.command == "core":
+            # The resident core and its client manage their own lifecycle;
+            # opening a second ApplicationAPI here would bypass the instance
+            # lock and could create a competing database connection.
+            return handler(None, args)  # type: ignore[arg-type]
+        with _open_application(args.data_dir) as api:
             return handler(api, args)
+    except CoreIPCError as exc:
+        return _emit_error(
+            InfoWorldError(
+                exc.message, code=exc.code, details=exc.details
+            ),
+            json_mode=bool(args.json),
+            operation=operation,
+        )
     except InfoWorldError as exc:
         return _emit_error(
             exc, json_mode=bool(args.json), operation=args.command

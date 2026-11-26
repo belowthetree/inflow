@@ -1,41 +1,70 @@
-//! Tauri IPC 桥接占位。
+//! Tauri command layer.
 //!
-//! 这些命令固定了前端 `TauriDesktopBridge` 的调用形状，但数据命令一律返回
-//! 明确错误，不伪造持久化成功。接入 Python 核心时的实现位置：
-//!
-//! 1. 在 `capture_text` 中将 `input` 转为核心 `add-text` 请求；
-//! 2. 在 `search_items` / `get_item` 中转发只读查询；
-//! 3. 通过 Windows 命名管道 JSON-RPC 与单实例核心通信；
-//! 4. 保持返回结构与 `desktop/src/bridge/types.ts` 一致。
-//!
-//! 不允许在此处直接写 SQLite、读取任意文件或执行 Shell。
+//! Data commands forward to the local core over the Windows named pipe and map
+//! the core's snake_case payloads to the camelCase desktop DTOs.  They never
+//! write SQLite, read arbitrary files, or execute shell strings.  The commands
+//! are async and run the blocking pipe request on a worker thread so the main
+//! UI thread is not blocked.
 
-use tauri::Manager;
+use crate::core::error::{CoreError, CoreResult};
+use crate::core::{api, dto, CoreManager};
+use serde::Deserialize;
+use tauri::State;
 
-const CORE_PENDING: &str =
-    "本地核心服务尚未接入（当前仅完成桌面壳与 IPC 占位，未保存任何数据）。";
-
-#[tauri::command]
-pub fn capture_text(_input: serde_json::Value) -> Result<serde_json::Value, String> {
-    Err(CORE_PENDING.to_string())
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureTextInput {
+    pub text: String,
+    pub title: Option<String>,
+    pub security_level: Option<String>,
 }
 
 #[tauri::command]
-pub fn search_items(
-    _query: String,
-    _limit: Option<u32>,
-) -> Result<serde_json::Value, String> {
-    Err(CORE_PENDING.to_string())
+pub async fn capture_text(
+    input: CaptureTextInput,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::CaptureTextResult, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| {
+            api::capture_text(
+                connection,
+                &input.text,
+                input.title.as_deref(),
+                input.security_level.as_deref(),
+            )
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_item(_id: String) -> Result<serde_json::Value, String> {
-    Err(CORE_PENDING.to_string())
+pub async fn search_items(
+    query: String,
+    limit: Option<u32>,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::SearchItemsResult, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::search_items(connection, &query, limit))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_item(
+    id: String,
+    manager: State<'_, CoreManager>,
+) -> Result<Option<dto::LibraryItem>, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::get_item(connection, &id))).await
 }
 
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
 #[tauri::command]
 pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "主窗口不存在。".to_string())?;
@@ -44,4 +73,14 @@ pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())?;
     Ok(())
+}
+
+async fn run_blocking<T, F>(task: F) -> Result<T, CoreError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> CoreResult<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| CoreError::core_error("桌面后台任务异常终止。"))?
 }

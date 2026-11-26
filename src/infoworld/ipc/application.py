@@ -1,0 +1,141 @@
+"""ApplicationAPI-compatible adapter for a running resident core.
+
+CLI and MCP can keep their existing application boundary without opening a
+second SQLite connection. Expected domain errors are converted back to
+``InfoWorldError`` so callers retain the same stable codes as the in-process
+adapter. Transport failures never contain connection tokens.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Mapping
+
+from ..api import ApplicationAPI
+from ..domain.errors import InfoWorldError
+from .client import CoreClient
+from .errors import CoreClientError, CoreIPCError
+
+__all__ = ["RemoteApplicationAPI"]
+
+
+class RemoteApplicationAPI:
+    """Duck-typed ApplicationAPI facade backed by ``CoreClient``."""
+
+    managed_by_core = True
+
+    def __init__(self, client: CoreClient, data_dir: str | Path) -> None:
+        self._client = client
+        self._data_dir = Path(data_dir).expanduser().resolve()
+
+    @property
+    def data_directory(self) -> Path:
+        return self._data_dir
+
+    def close(self) -> None:
+        """Short-lived pipe connections need no persistent client cleanup."""
+
+    def __enter__(self) -> "RemoteApplicationAPI":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def _request(self, method: str, params: Mapping[str, Any]) -> Any:
+        try:
+            return self._client.request(method, params)
+        except CoreClientError as exc:
+            details = dict(exc.details)
+            if exc.operation is not None:
+                details.setdefault("operation", exc.operation)
+            raise InfoWorldError(
+                exc.message,
+                code=exc.code,
+                details=details,
+            ) from exc
+        except CoreIPCError as exc:
+            raise InfoWorldError(
+                exc.message,
+                code=exc.code,
+                details=exc.details,
+            ) from exc
+
+    def capture_text(
+        self,
+        text: str,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return self._request("capture_text", {"text": text, **kwargs})
+
+    def capture_file(
+        self,
+        path: str | Path,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return self._request("capture_file", {"path": str(path), **kwargs})
+
+    def capture_url(self, url: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("capture_url", {"url": url, **kwargs})
+
+    def get(
+        self, item_id: str, *, include_deleted: bool = False
+    ) -> dict[str, Any]:
+        return self._request(
+            "get",
+            {"item_id": item_id, "include_deleted": include_deleted},
+        )
+
+    get_item = get
+
+    def list(self, **kwargs: Any) -> dict[str, Any]:
+        return self._request("list", kwargs)
+
+    list_items = list
+
+    def search(self, query: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("search", {"query": query, **kwargs})
+
+    def get_job(self, job_id: str) -> dict[str, Any]:
+        return self._request("get_job", {"job_id": job_id})
+
+    def list_jobs(self, **kwargs: Any) -> dict[str, Any]:
+        return self._request("list_jobs", kwargs)
+
+    def retry_job(self, job_id: str) -> dict[str, Any]:
+        return self._request("retry_job", {"job_id": job_id})
+
+    def process_jobs(self, *, max_jobs: int | None = None) -> dict[str, Any]:
+        # Ordinary cores deliberately hide this internal worker operation.
+        # The CLI handles ``managed_by_core`` before calling this method.
+        return self._request(
+            "process_jobs",
+            {} if max_jobs is None else {"max_jobs": max_jobs},
+        )
+
+    error_response = staticmethod(ApplicationAPI.error_response)
+
+    def invoke(self, operation: str, /, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Return the same success/error envelope as ApplicationAPI.invoke."""
+
+        try:
+            method = getattr(self, operation)
+            if operation.startswith("_") or not callable(method):
+                raise AttributeError(operation)
+            return {"ok": True, "data": method(*args, **kwargs)}
+        except InfoWorldError as exc:
+            return self.error_response(exc, operation=operation)
+        except (AttributeError, TypeError, ValueError):
+            return self.error_response(
+                InfoWorldError("unknown application operation", code="method_not_found"),
+                operation=operation,
+            )
+        except Exception:
+            return self.error_response(
+                RuntimeError("internal"), operation=operation
+            )
