@@ -42,6 +42,13 @@ pub struct CaptureTextResult {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CaptureFileResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchItemsResult {
     pub items: Vec<LibraryItem>,
     pub total: usize,
@@ -68,6 +75,18 @@ pub fn map_captured_text_item(item: &Value, text: &str) -> CoreResult<LibraryIte
         location: Some(format!("inline:{}", id)),
     };
     build_item(item, text.to_string(), source, "inline".to_string())
+}
+
+/// Map the `item` part of a `capture_file` result when a follow-up `get` is
+/// unavailable.  The canonical text is empty until the background parser
+/// finishes, and the source is the exact user-selected path.
+pub fn map_captured_file_item(item: &Value, path: &str) -> CoreResult<LibraryItem> {
+    let source = ItemSource {
+        kind: "file".to_string(),
+        label: file_name(path).unwrap_or_else(|| "本地文件".to_string()),
+        location: Some(path.to_string()),
+    };
+    build_item(item, String::new(), source, "managed".to_string())
 }
 
 fn build_item(
@@ -323,5 +342,27 @@ mod tests {
 
         let item = map_detail(&payload).expect("detail must map");
         assert_eq!(item.content, "");
+    }
+
+    #[test]
+    fn maps_captured_file_item_before_parsing_finishes() {
+        let payload = json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "title": "report.docx",
+            "created_at": "2026-11-26T12:00:00.000000+00:00",
+            "updated_at": "2026-11-26T12:00:00.000000+00:00"
+        });
+
+        let item = map_captured_file_item(&payload, "C:\\docs\\report.docx")
+            .expect("fallback mapping must succeed");
+
+        assert_eq!(item.content, "");
+        assert_eq!(item.source.kind, "file");
+        assert_eq!(item.source.label, "report.docx");
+        assert_eq!(
+            item.source.location.as_deref(),
+            Some("C:\\docs\\report.docx")
+        );
+        assert_eq!(item.save_mode, "managed");
     }
 }

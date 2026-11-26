@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { DesktopBridgeError, describeError } from "./DesktopBridge";
 import type { DesktopBridge, DesktopBridgeErrorCode } from "./DesktopBridge";
 import type {
+  CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
   CoreCommandErrorPayload,
@@ -40,6 +41,10 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async captureText(input: CaptureTextInput): Promise<CaptureTextResult> {
     return this.call<CaptureTextResult>("capture_text", { input });
+  }
+
+  async captureFile(path: string): Promise<CaptureFileResult> {
+    return this.call<CaptureFileResult>("capture_file", { path });
   }
 
   async searchItems(input: SearchItemsInput = {}): Promise<SearchItemsResult> {

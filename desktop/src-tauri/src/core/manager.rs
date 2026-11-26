@@ -326,6 +326,7 @@ fn is_descendant_process(root_pid: u32, candidate_pid: u32) -> bool {
 mod tests {
     use super::*;
     use crate::core::api;
+    use serde_json::{json, Value};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn e2e_data_dir() -> PathBuf {
@@ -382,6 +383,51 @@ mod tests {
             .expect("get through the real sidecar")
             .expect("captured item must exist");
         assert_eq!(fetched.content, "rust e2e note");
+
+        // Managed file capture goes through the same pipe and is parsed by the
+        // resident worker; the desktop only waits for the durable job result.
+        let source = data_dir.join("rust-e2e-note.html");
+        std::fs::create_dir_all(&data_dir).expect("create e2e data dir");
+        std::fs::write(
+            &source,
+            "<html><body><p>rust e2e file body</p></body></html>",
+        )
+        .expect("write e2e source file");
+        let captured_file = manager
+            .with_core(|connection| {
+                api::capture_file(connection, &source.to_string_lossy())
+            })
+            .expect("capture file through the real sidecar");
+        let job_id = captured_file
+            .job_id
+            .clone()
+            .expect("file capture must enqueue a parse job");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let job: Value = manager
+                .with_core(|connection| {
+                    client::call(connection, "get_job", json!({ "job_id": job_id }))
+                })
+                .expect("read parse job");
+            let status = job.get("status").and_then(Value::as_str).unwrap_or("");
+            if status == "succeeded" {
+                break;
+            }
+            assert!(
+                status != "failed",
+                "parse job failed: {job:?}"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "parse job did not succeed in time: {job:?}"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        let parsed_file = manager
+            .with_core(|connection| api::get_item(connection, &captured_file.item.id))
+            .expect("get parsed file item")
+            .expect("parsed file item must exist");
+        assert_eq!(parsed_file.content, "rust e2e file body");
 
         manager.shutdown_owned_core();
         // An orderly core deletes its own discovery file before exiting.  A

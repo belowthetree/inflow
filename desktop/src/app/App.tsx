@@ -5,15 +5,29 @@ import { ErrorNotice } from "../components/ErrorNotice";
 import { ItemDetail } from "../components/ItemDetail";
 import { ItemList } from "../components/ItemList";
 import { SearchField } from "../components/SearchField";
+import { useFileDrop } from "../hooks/useFileDrop";
 import { useLibrary } from "../hooks/useLibrary";
 
 interface AppProps {
   bridge: DesktopBridge;
 }
 
-/** 主窗口：快速收入 + 信息库列表 + 搜索 + 条目详情。 */
+/** 主窗口：快速收入 + 文件拖放 + 信息库列表 + 搜索 + 条目详情。 */
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
+  const fileDrop = useFileDrop(bridge, (items) => {
+    library.refresh();
+    const first = items[0];
+    if (first) {
+      library.selectItem(first.id);
+      // File parsing runs in the background; read the detail once more after
+      // the worker has had time to commit the canonical text.
+      window.setTimeout(() => {
+        library.refresh();
+        library.reloadSelected();
+      }, 2500);
+    }
+  });
   const { info } = bridge;
   const isMock = info.runtime === "mock";
 
@@ -71,6 +85,22 @@ export function App({ bridge }: AppProps) {
             savedHint={savedHint}
           />
 
+          {!isMock ? (
+            <p className="file-drop-hint">
+              也可将 PDF、Word、Excel、PPT 或 HTML 文件拖入窗口收入
+            </p>
+          ) : null}
+          {fileDrop.message ? (
+            <p className="file-drop-status" role="status">
+              {fileDrop.message}
+            </p>
+          ) : null}
+          {fileDrop.error ? (
+            <p className="field-error file-drop-error" role="alert">
+              {fileDrop.error}
+            </p>
+          ) : null}
+
           <SearchField value={library.query} onChange={library.setQuery} />
 
           {library.listError && library.items.length > 0 ? (
@@ -103,6 +133,13 @@ export function App({ bridge }: AppProps) {
           />
         </section>
       </main>
+
+      {fileDrop.active ? (
+        <div className="drop-overlay" role="status" aria-live="polite">
+          <strong>松开以收入文件</strong>
+          <span>文件会保存到本地核心，并在后台解析</span>
+        </div>
+      ) : null}
     </div>
   );
 }

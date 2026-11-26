@@ -109,6 +109,15 @@ describe("MockDesktopBridge", () => {
     expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
   });
 
+  it("captureFile 在浏览器预览中明确拒绝本机文件", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+
+    await expect(bridge.captureFile("C:\\docs\\report.pdf")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "invalid_input",
+    });
+  });
+
   it("非 Tauri 环境由 createDesktopBridge 选择 Mock", () => {
     const bridge = createDesktopBridge({ seedMockData: false });
     expect(bridge.info.runtime).toBe("mock");

@@ -80,6 +80,7 @@ describe("FloatingBall 悬浮球", () => {
       captureText: vi
         .fn<DesktopBridge["captureText"]>()
         .mockRejectedValue(new Error("本地核心服务尚未接入")),
+      captureFile: vi.fn<DesktopBridge["captureFile"]>(),
       searchItems: vi.fn<DesktopBridge["searchItems"]>(),
       getItem: vi.fn<DesktopBridge["getItem"]>(),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),

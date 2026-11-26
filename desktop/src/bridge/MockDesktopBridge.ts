@@ -1,6 +1,7 @@
 import { DesktopBridgeError } from "./DesktopBridge";
 import type { DesktopBridge } from "./DesktopBridge";
 import type {
+  CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
   DesktopBridgeInfo,
@@ -89,6 +90,14 @@ export class MockDesktopBridge implements DesktopBridge {
     // 新条目置顶，避免列表被示例数据淹没。
     this.items = [item, ...this.items];
     return { item: cloneItem(item), jobId: null };
+  }
+
+  async captureFile(_path: string): Promise<CaptureFileResult> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "浏览器预览无法读取本机文件；文件收入需要在桌面应用中使用。",
+      "invalid_input",
+    );
   }
 
   async searchItems(input: SearchItemsInput = {}): Promise<SearchItemsResult> {

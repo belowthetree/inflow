@@ -39,6 +39,15 @@ pub async fn capture_text(
 }
 
 #[tauri::command]
+pub async fn capture_file(
+    path: String,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::CaptureFileResult, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::capture_file(connection, &path))).await
+}
+
+#[tauri::command]
 pub async fn search_items(
     query: String,
     limit: Option<u32>,

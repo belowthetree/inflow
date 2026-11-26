@@ -1,4 +1,5 @@
 import type {
+  CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
   DesktopBridgeInfo,
@@ -18,6 +19,11 @@ import type {
 export interface DesktopBridge {
   readonly info: DesktopBridgeInfo;
   captureText(input: CaptureTextInput): Promise<CaptureTextResult>;
+  /**
+   * 收入用户通过原生拖放/选择器显式选中的单个本机文件。
+   * `path` 必须是绝对路径；桥接层不提供目录、通配符或远程路径能力。
+   */
+  captureFile(path: string): Promise<CaptureFileResult>;
   searchItems(input?: SearchItemsInput): Promise<SearchItemsResult>;
   getItem(id: string): Promise<LibraryItem | null>;
   /** 从悬浮球唤起主窗口；Mock 下由宿主注入回调。 */

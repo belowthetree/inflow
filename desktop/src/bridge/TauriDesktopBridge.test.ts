@@ -48,6 +48,19 @@ describe("TauriDesktopBridge", () => {
     expect(result.jobId).toBeNull();
   });
 
+  it("captureFile 通过 Tauri 命令传递用户选中的绝对路径", async () => {
+    invokeMock.mockResolvedValueOnce({ item, jobId: "job-1" });
+    const bridge = new TauriDesktopBridge();
+
+    const result = await bridge.captureFile("C:\\docs\\report.pdf");
+
+    expect(invokeMock).toHaveBeenCalledWith("capture_file", {
+      path: "C:\\docs\\report.pdf",
+    });
+    expect(result.item.id).toBe("item-1");
+    expect(result.jobId).toBe("job-1");
+  });
+
   it("空查询走 list 形状的调用，非空查询带上查询和数量", async () => {
     invokeMock.mockResolvedValue({ items: [], total: 0, query: "" });
     const bridge = new TauriDesktopBridge();

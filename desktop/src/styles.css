@@ -1193,6 +1193,50 @@ body.floating-page {
   flex: 0 0 auto;
 }
 
+/* ---------- 文件拖放 ---------- */
+
+.file-drop-hint {
+  margin: -6px 2px 0;
+  padding: 0 4px 10px;
+  font-size: 12px;
+  color: var(--muted-soft);
+}
+
+.file-drop-status {
+  margin: 0 2px 12px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--accent-strong);
+}
+
+.file-drop-error {
+  margin: 0 2px 12px;
+  padding: 0 4px;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(36, 84, 69, 0.82);
+  color: #ffffff;
+  pointer-events: none;
+}
+
+.drop-overlay strong {
+  font-size: 24px;
+}
+
+.drop-overlay span {
+  font-size: 13px;
+  opacity: 0.85;
+}
+
 /* ---------- 响应式与动效 ---------- */
 
 @media (max-width: 880px) {

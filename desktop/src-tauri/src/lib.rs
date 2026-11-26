@@ -26,6 +26,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bridge::capture_text,
+            bridge::capture_file,
             bridge::search_items,
             bridge::get_item,
             bridge::open_main_window,

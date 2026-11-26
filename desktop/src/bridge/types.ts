@@ -95,6 +95,12 @@ export interface CaptureTextResult {
   jobId: string | null;
 }
 
+export interface CaptureFileResult {
+  item: LibraryItem;
+  /** 文件收入创建的解析任务 ID；后台 Worker 完成后才会有正文。 */
+  jobId: string | null;
+}
+
 export interface SearchItemsInput {
   query?: string;
   limit?: number;

@@ -25,6 +25,8 @@ export interface LibraryController {
   selectItem: (id: string) => void;
   captureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   refresh: () => void;
+  /** 重新读取当前选中条目的详情（不改变选中项）。 */
+  reloadSelected: () => void;
   retryDetail: () => void;
 }
 
@@ -51,6 +53,11 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
 
   const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
+  const selectedIdRef = useRef(selectedId);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -165,6 +172,10 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     void loadItems(searchQuery);
   }, [loadItems, searchQuery]);
 
+  const reloadSelected = useCallback(() => {
+    void loadDetail(selectedIdRef.current);
+  }, [loadDetail]);
+
   const retryDetail = useCallback(() => {
     void loadDetail(selectedId);
   }, [loadDetail, selectedId]);
@@ -184,6 +195,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     selectItem: setSelectedId,
     captureText,
     refresh,
+    reloadSelected,
     retryDetail,
   };
 }

@@ -1,11 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "主窗口仅申请基础窗口控制权限，不包含文件系统、Shell 或网络插件权限。",
+  "description": "主窗口仅申请基础窗口控制和拖放事件监听权限，不包含文件系统、Shell 或网络插件权限。",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-show",
     "core:window:allow-set-focus",
-    "core:window:allow-unminimize"
+    "core:window:allow-unminimize",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }

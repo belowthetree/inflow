@@ -9,9 +9,12 @@
 
 use super::client;
 use super::connection::CoreConnection;
-use super::dto::{self, CaptureTextResult, LibraryItem, SearchItemsResult};
+use super::dto::{
+    self, CaptureFileResult, CaptureTextResult, LibraryItem, SearchItemsResult,
+};
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
@@ -32,14 +35,7 @@ pub fn capture_text(
     }
 
     let response = client::call(connection, "capture_text", params)?;
-    let item_value = response
-        .get("item")
-        .ok_or_else(|| CoreError::ipc("本地核心返回的收入结果缺少 item。"))?;
-    let item_id = item_value
-        .get("id")
-        .and_then(Value::as_str)
-        .or_else(|| response.get("item_id").and_then(Value::as_str))
-        .ok_or_else(|| CoreError::ipc("本地核心返回的收入结果缺少条目 ID。"))?;
+    let (item_value, item_id) = capture_item(&response)?;
 
     // Prefer the core's full detail payload.  If only this follow-up read fails,
     // the capture itself already succeeded; map the returned item and the exact
@@ -50,6 +46,71 @@ pub fn capture_text(
     };
 
     Ok(CaptureTextResult { item, job_id: None })
+}
+
+/// Capture one local file the user explicitly selected (for example by
+/// dropping it on the window).  Only absolute paths to regular files are
+/// accepted, and the core always copies managed bytes into its object store.
+pub fn capture_file(
+    connection: &CoreConnection,
+    raw_path: &str,
+) -> CoreResult<CaptureFileResult> {
+    let path = validate_capture_path(raw_path)?;
+    let response = client::call(
+        connection,
+        "capture_file",
+        json!({
+            "path": path.to_string_lossy(),
+            "storage_mode": "managed",
+        }),
+    )?;
+    let (item_value, item_id) = capture_item(&response)?;
+    let job_id = response
+        .get("job_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    // The parser runs in the background, so the follow-up detail usually has
+    // no document yet; it still supplies the real source and asset records.
+    let item = match client::call(connection, "get", json!({ "item_id": item_id })) {
+        Ok(detail) => dto::map_detail(&detail)?,
+        Err(_) => dto::map_captured_file_item(item_value, raw_path.trim())?,
+    };
+
+    Ok(CaptureFileResult { item, job_id })
+}
+
+fn validate_capture_path(raw_path: &str) -> CoreResult<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::invalid_input("文件路径不能为空。"));
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(CoreError::invalid_input(
+            "只能收入本机绝对路径的文件。",
+        ));
+    }
+    let metadata = std::fs::metadata(&path)
+        .map_err(|_| CoreError::invalid_input("文件不存在或无法读取。"))?;
+    if !metadata.is_file() {
+        return Err(CoreError::invalid_input(
+            "只能收入单个文件，不支持文件夹。",
+        ));
+    }
+    Ok(path)
+}
+
+fn capture_item(response: &Value) -> CoreResult<(&Value, &str)> {
+    let item_value = response
+        .get("item")
+        .ok_or_else(|| CoreError::ipc("本地核心返回的收入结果缺少 item。"))?;
+    let item_id = item_value
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| response.get("item_id").and_then(Value::as_str))
+        .ok_or_else(|| CoreError::ipc("本地核心返回的收入结果缺少条目 ID。"))?;
+    Ok((item_value, item_id))
 }
 
 pub fn get_item(connection: &CoreConnection, item_id: &str) -> CoreResult<Option<LibraryItem>> {
@@ -151,5 +212,17 @@ mod tests {
         let error = items_from_details(&json!({"result": "unexpected"}))
             .expect_err("missing items must fail");
         assert_eq!(error.code, "ipc_error");
+    }
+
+    #[test]
+    fn capture_path_must_be_an_absolute_existing_file() {
+        assert!(validate_capture_path("").is_err());
+        assert!(validate_capture_path("relative.txt").is_err());
+
+        let directory = std::env::temp_dir();
+        let directory_text = directory.to_string_lossy().to_string();
+        let error = validate_capture_path(&directory_text)
+            .expect_err("directories must be rejected");
+        assert_eq!(error.code, "invalid_input");
     }
 }
