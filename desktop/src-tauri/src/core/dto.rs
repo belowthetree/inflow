@@ -253,3 +253,75 @@ fn url_label(uri: &str) -> String {
         host.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn detail() -> Value {
+        json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "title": "Alpha",
+            "primary_type": "note",
+            "security_level": "normal",
+            "current_revision": 2,
+            "created_at": "2026-11-26T12:00:00.000000+00:00",
+            "updated_at": "2026-11-26T12:01:00.000000+00:00",
+            "sources": [{"kind": "text", "uri": "inline:1111"}],
+            "assets": [],
+            "documents": [
+                {"revision": 1, "canonical_text": "old"},
+                {"revision": 2, "canonical_text": "new"}
+            ],
+            "revisions": []
+        })
+    }
+
+    #[test]
+    fn maps_latest_document_and_text_source() {
+        let item = map_detail(&detail()).expect("detail must map");
+
+        assert_eq!(item.content, "new");
+        assert_eq!(item.revision, 2);
+        assert_eq!(item.primary_type, "note");
+        assert_eq!(item.source.kind, "text");
+        assert_eq!(item.source.location.as_deref(), Some("inline:1111"));
+        assert_eq!(item.save_mode, "inline");
+        assert!(item.tags.is_empty());
+    }
+
+    #[test]
+    fn maps_managed_file_source() {
+        let mut payload = detail();
+        payload["primary_type"] = json!("document");
+        payload["sources"] = json!([{"kind": "file", "uri": "C:\\tmp\\report.pdf"}]);
+        payload["assets"] = json!([
+            {"storage_mode": "managed", "original_name": "report.pdf"}
+        ]);
+
+        let item = map_detail(&payload).expect("detail must map");
+        assert_eq!(item.source.kind, "file");
+        assert_eq!(item.source.label, "report.pdf");
+        assert_eq!(item.save_mode, "managed");
+        assert_eq!(item.primary_type, "document");
+    }
+
+    #[test]
+    fn unknown_security_level_fails_closed() {
+        let mut payload = detail();
+        payload["security_level"] = json!("confidential");
+
+        let item = map_detail(&payload).expect("detail must map");
+        assert_eq!(item.security_level, "secret");
+    }
+
+    #[test]
+    fn item_without_documents_has_empty_content() {
+        let mut payload = detail();
+        payload["documents"] = json!([]);
+
+        let item = map_detail(&payload).expect("detail must map");
+        assert_eq!(item.content, "");
+    }
+}

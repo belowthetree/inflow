@@ -26,6 +26,38 @@ static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Send one JSON-RPC request and return its `result` value.
 pub fn call(connection: &CoreConnection, method: &str, params: Value) -> CoreResult<Value> {
+    call_with_timeouts(connection, method, params, CONNECT_TIMEOUT, IO_TIMEOUT)
+}
+
+/// Ask a core to stop through the protocol, with short deadlines.
+///
+/// Used only for a sidecar this desktop process started itself; the caller
+/// verifies that the discovery file belongs to the child or a descendant.  The
+/// core writes its response before stopping, so a bounded wait is enough;
+/// callers still fall back to terminating the child if it does not exit in
+/// time.
+pub fn shutdown(connection: &CoreConnection) -> CoreResult<()> {
+    let result = call_with_timeouts(
+        connection,
+        "core.shutdown",
+        json!({ "confirm": true }),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+    )?;
+    if result.get("stopping").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(CoreError::ipc("本地核心没有确认停止请求。"))
+    }
+}
+
+fn call_with_timeouts(
+    connection: &CoreConnection,
+    method: &str,
+    params: Value,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> CoreResult<Value> {
     let request_id = next_request_id();
     let request = json!({
         "jsonrpc": "2.0",
@@ -41,8 +73,10 @@ pub fn call(connection: &CoreConnection, method: &str, params: Value) -> CoreRes
     }
 
     let pipe_name = connection.pipe_name.clone();
-    let file = run_with_timeout(CONNECT_TIMEOUT, move || open_pipe(&pipe_name))?;
-    let response = run_with_timeout(IO_TIMEOUT, move || exchange(file, frame))?;
+    let file = run_with_timeout(connect_timeout, move || {
+        open_pipe(&pipe_name, connect_timeout)
+    })?;
+    let response = run_with_timeout(io_timeout, move || exchange(file, frame))?;
 
     if response.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(CoreError::ipc("本地核心响应缺少 JSON-RPC 2.0 标识。"));
@@ -89,11 +123,11 @@ fn next_request_id() -> String {
 }
 
 #[cfg(windows)]
-fn open_pipe(pipe_name: &str) -> CoreResult<std::fs::File> {
+fn open_pipe(pipe_name: &str, connect_timeout: Duration) -> CoreResult<std::fs::File> {
     // A busy pipe has no free server instance (ERROR_PIPE_BUSY = 231) or hit a
     // semaphore timeout (121).  Retry within the overall connect deadline;
     // ERROR_FILE_NOT_FOUND means no core is listening, so fail immediately.
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let deadline = Instant::now() + connect_timeout;
     loop {
         match std::fs::OpenOptions::new()
             .read(true)
@@ -115,7 +149,7 @@ fn open_pipe(pipe_name: &str) -> CoreResult<std::fs::File> {
 }
 
 #[cfg(not(windows))]
-fn open_pipe(_pipe_name: &str) -> CoreResult<std::fs::File> {
+fn open_pipe(_pipe_name: &str, _connect_timeout: Duration) -> CoreResult<std::fs::File> {
     Err(CoreError::unavailable(
         "当前平台不支持 InfoWorld 本地核心的 Windows 命名管道。",
     ))

@@ -27,6 +27,11 @@ const MIN_TOKEN_BYTES: usize = 32;
 pub struct CoreConnection {
     pub pipe_name: String,
     pub token: String,
+    /// PID of the core that published this connection file.  Used to make sure
+    /// a desktop-started sidecar is only ever asked to shut down when the
+    /// discovery file still belongs to that child or one of its descendants
+    /// (a venv console launcher runs the real interpreter as a child process).
+    pub pid: u32,
 }
 
 /// Resolve the data directory using the same rules as the Python core.
@@ -101,9 +106,16 @@ pub fn load_connection(data_dir: &Path) -> CoreResult<CoreConnection> {
         .filter(|value| is_valid_token(value))
         .ok_or_else(|| CoreError::unavailable("本地核心连接文件中的令牌无效。"))?;
 
+    let pid = object
+        .get("pid")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0 && *value <= u32::MAX as u64)
+        .ok_or_else(|| CoreError::unavailable("本地核心连接文件中的进程号无效。"))?;
+
     Ok(CoreConnection {
         pipe_name: pipe_name.to_string(),
         token: token.to_string(),
+        pid: pid as u32,
     })
 }
 

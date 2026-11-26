@@ -10,7 +10,6 @@
 //! executed: the executable path and arguments are passed directly to
 //! `Command`.
 
-use super::api;
 use super::client;
 use super::connection::{self, CoreConnection};
 use super::error::{CoreError, CoreResult};
@@ -23,6 +22,9 @@ use std::time::{Duration, Instant};
 
 const CORE_START_TIMEOUT: Duration = Duration::from_secs(12);
 const CORE_START_POLL: Duration = Duration::from_millis(100);
+/// How long a core started by this process gets to exit after `core.shutdown`
+/// before it is terminated.
+const CORE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -152,7 +154,7 @@ impl CoreManager {
 
     fn wait_for_core(&self) -> CoreResult<CoreConnection> {
         let deadline = Instant::now() + CORE_START_TIMEOUT;
-        let mut last_error: Option<CoreError> = None;
+        let mut last_error: Option<CoreError>;
 
         loop {
             match connection::load_connection(&self.data_dir)
@@ -208,14 +210,46 @@ impl CoreManager {
     ///
     /// Safe to call repeatedly and from the application exit hook.  It never
     /// touches an already-running core discovered through the connection file,
-    /// because only `owned_child` is considered.
+    /// because only `owned_child` is considered.  The child is asked to stop
+    /// through the IPC protocol first so the worker, database and lock are
+    /// released in the documented order; a bounded wait then falls back to
+    /// terminating the process if it does not exit.
     pub fn shutdown_owned_core(&self) {
-        if let Ok(mut runtime) = self.runtime.lock() {
-            if let Some(mut child) = runtime.owned_child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+        let child = self
+            .runtime
+            .lock()
+            .ok()
+            .and_then(|mut runtime| runtime.owned_child.take());
+        if let Some(mut child) = child {
+            self.stop_child(&mut child);
+        }
+    }
+
+    fn stop_child(&self, child: &mut Child) {
+        // Only the discovery file that still names this child (or a process the
+        // child launched, such as the venv console launcher running python)
+        // may receive a shutdown request from this process.
+        if let Ok(connection) = connection::load_connection(&self.data_dir) {
+            if connection.pid == child.id()
+                || is_descendant_process(child.id(), connection.pid)
+            {
+                let _ = client::shutdown(&connection);
             }
         }
+
+        let deadline = Instant::now() + CORE_STOP_TIMEOUT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(CORE_START_POLL)
+                }
+                _ => break,
+            }
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     fn terminate_owned_core(&self) {
@@ -225,6 +259,139 @@ impl CoreManager {
                 let _ = child.wait();
             }
         }
+    }
+}
+
+/// Whether `candidate_pid` is `root_pid` itself or one of its descendants.
+///
+/// A venv console script on Windows is a small launcher that runs the real
+/// interpreter as a child, so the core's own PID in `core.json` can differ from
+/// the PID of the executable this manager spawned.
+#[cfg(windows)]
+fn is_descendant_process(root_pid: u32, candidate_pid: u32) -> bool {
+    use std::collections::HashMap;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW,
+        PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+
+    if root_pid == candidate_pid {
+        return true;
+    }
+
+    // SAFETY: the snapshot handle is checked and closed on every path; the
+    // PROCESSENTRY32W structure is zero-initialised with its size set, as the
+    // API requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut parents: HashMap<u32, u32> = HashMap::new();
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+
+        let mut current = candidate_pid;
+        for _ in 0..32 {
+            match parents.get(&current).copied() {
+                Some(parent) if parent != 0 && parent != current => {
+                    if parent == root_pid {
+                        return true;
+                    }
+                    current = parent;
+                }
+                _ => return false,
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn is_descendant_process(root_pid: u32, candidate_pid: u32) -> bool {
+    root_pid == candidate_pid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::api;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn e2e_data_dir() -> PathBuf {
+        env::var_os("INFOWORLD_E2E_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                env::temp_dir().join(format!(
+                    "infoworld-rust-e2e-{}",
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_nanos())
+                        .unwrap_or(0)
+                ))
+            })
+    }
+
+    /// Native round trip against the real Python core.
+    ///
+    /// Run with an installed core available:
+    ///
+    /// ```text
+    /// $env:INFOWORLD_CORE_EXECUTABLE = "...\.venv\Scripts\infoworld.exe"
+    /// cargo test -- --ignored sidecar_round_trip
+    /// ```
+    #[test]
+    #[ignore = "requires INFOWORLD_CORE_EXECUTABLE pointing at an installed infoworld core"]
+    fn sidecar_round_trip_and_graceful_shutdown() {
+        let executable = env::var_os("INFOWORLD_CORE_EXECUTABLE")
+            .map(PathBuf::from)
+            .expect(
+                "INFOWORLD_CORE_EXECUTABLE must point at the installed infoworld executable",
+            );
+        let data_dir = e2e_data_dir();
+        let manager = CoreManager::new(data_dir.clone(), vec![executable]);
+
+        let captured = manager
+            .with_core(|connection| {
+                api::capture_text(connection, "rust e2e note", Some("Rust E2E"), None)
+            })
+            .expect("capture through the real sidecar");
+        assert_eq!(captured.item.title, "Rust E2E");
+        assert_eq!(captured.item.content, "rust e2e note");
+
+        let search = manager
+            .with_core(|connection| api::search_items(connection, "e2e", None))
+            .expect("search through the real sidecar");
+        assert!(
+            search.items.iter().any(|item| item.id == captured.item.id),
+            "captured item must be searchable through the real core"
+        );
+
+        let fetched = manager
+            .with_core(|connection| api::get_item(connection, &captured.item.id))
+            .expect("get through the real sidecar")
+            .expect("captured item must exist");
+        assert_eq!(fetched.content, "rust e2e note");
+
+        manager.shutdown_owned_core();
+        // An orderly core deletes its own discovery file before exiting.  A
+        // leftover file means the sidecar was killed instead of stopped.
+        assert!(
+            !connection::connection_path(&data_dir).exists(),
+            "graceful shutdown must remove runtime/core.json"
+        );
+
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 }
 

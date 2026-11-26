@@ -2,15 +2,16 @@
 //!
 //! Every method opens a short-lived named-pipe connection and speaks the
 //! documented JSON-RPC methods.  The desktop-side whitelist is intentionally
-//! smaller than the transport whitelist: only capture_text, list, search and
-//! get are used here.
+//! smaller than the transport whitelist: only capture_text, list_details,
+//! search_details and get are used here.  List and search use the core's
+//! aggregate detail payloads so one page costs one IPC round trip instead of
+//! one detail request per visible row.
 
 use super::client;
 use super::connection::CoreConnection;
 use super::dto::{self, CaptureTextResult, LibraryItem, SearchItemsResult};
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
@@ -67,28 +68,29 @@ pub fn search_items(
     let query = raw_query.trim();
     let requested_limit = limit.unwrap_or(DEFAULT_LIMIT);
 
-    let (item_ids, normalized_query) = if query.is_empty() {
+    let (response, normalized_query) = if query.is_empty() {
         let page_limit = requested_limit.clamp(1, MAX_LIST_LIMIT);
-        let response = client::call(
-            connection,
-            "list",
-            json!({ "limit": page_limit, "offset": 0 }),
-        )?;
-        (item_ids_from_list(&response)?, String::new())
+        (
+            client::call(
+                connection,
+                "list_details",
+                json!({ "limit": page_limit, "offset": 0 }),
+            )?,
+            String::new(),
+        )
     } else {
         let page_limit = requested_limit.clamp(1, MAX_SEARCH_LIMIT);
-        let response = client::call(
-            connection,
-            "search",
-            json!({ "query": query, "limit": page_limit }),
-        )?;
         (
-            item_ids_from_search(&response)?,
+            client::call(
+                connection,
+                "search_details",
+                json!({ "query": query, "limit": page_limit }),
+            )?,
             query.to_string(),
         )
     };
 
-    let items = load_items(connection, item_ids)?;
+    let items = items_from_details(&response)?;
     Ok(SearchItemsResult {
         total: items.len(),
         items,
@@ -96,52 +98,58 @@ pub fn search_items(
     })
 }
 
-fn item_ids_from_list(response: &Value) -> CoreResult<Vec<String>> {
+fn items_from_details(response: &Value) -> CoreResult<Vec<LibraryItem>> {
     let items = response
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(|| CoreError::ipc("本地核心 list 响应缺少 items。"))?;
+        .ok_or_else(|| CoreError::ipc("本地核心聚合响应缺少 items。"))?;
 
     items
         .iter()
-        .map(|item| {
-            item.get("id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| CoreError::ipc("本地核心 list 条目缺少 id。"))
+        .map(dto::map_detail)
+        .collect::<CoreResult<Vec<LibraryItem>>>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detail(id: &str, title: &str) -> Value {
+        json!({
+            "id": id,
+            "title": title,
+            "primary_type": "note",
+            "security_level": "normal",
+            "current_revision": 1,
+            "created_at": "2026-11-26T12:00:00.000000+00:00",
+            "updated_at": "2026-11-26T12:00:00.000000+00:00",
+            "sources": [],
+            "assets": [],
+            "documents": [],
+            "revisions": []
         })
-        .collect()
-}
-
-fn item_ids_from_search(response: &Value) -> CoreResult<Vec<String>> {
-    let results = response
-        .get("results")
-        .and_then(Value::as_array)
-        .ok_or_else(|| CoreError::ipc("本地核心 search 响应缺少 results。"))?;
-
-    let mut seen = HashSet::new();
-    let mut ids = Vec::new();
-    for result in results {
-        let item_id = result
-            .get("item_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| CoreError::ipc("本地核心 search 结果缺少 item_id。"))?;
-        if seen.insert(item_id.to_string()) {
-            ids.push(item_id.to_string());
-        }
     }
-    Ok(ids)
-}
 
-fn load_items(connection: &CoreConnection, item_ids: Vec<String>) -> CoreResult<Vec<LibraryItem>> {
-    // The v1 contract exposes item summaries plus a detail method.  Fetch detail
-    // for each visible row so content and source are real; this N+1 is bounded
-    // by the desktop page limit and can later be replaced by a core aggregate DTO.
-    let mut items = Vec::with_capacity(item_ids.len());
-    for item_id in item_ids {
-        if let Some(item) = get_item(connection, &item_id)? {
-            items.push(item);
-        }
+    #[test]
+    fn aggregate_items_keep_core_order() {
+        let response = json!({
+            "items": [
+                detail("11111111-1111-1111-1111-111111111111", "first"),
+                detail("22222222-2222-2222-2222-222222222222", "second")
+            ],
+            "count": 2
+        });
+
+        let items = items_from_details(&response).expect("aggregate must map");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "first");
+        assert_eq!(items[1].title, "second");
     }
-    Ok(items)
+
+    #[test]
+    fn aggregate_without_items_is_an_ipc_error() {
+        let error = items_from_details(&json!({"result": "unexpected"}))
+            .expect_err("missing items must fail");
+        assert_eq!(error.code, "ipc_error");
+    }
 }
