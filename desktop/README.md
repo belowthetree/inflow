@@ -28,6 +28,8 @@ npm run tauri:build
 
 浏览器中运行 `npm run dev` 仍使用 `MockDesktopBridge`（主窗口 `/`，悬浮球 `/floating.html`）；Tauri WebView 中自动使用 `TauriDesktopBridge` 并连接真实核心。
 
+仓库根目录的一键启动器 `run.bat` 会自动完成上述环境准备并执行 `npm run tauri:dev`；`run.bat check` 只做环境自检。详见根目录 `README.md`。
+
 ### 本地核心配置
 
 数据目录与 Python 核心使用同一规则：

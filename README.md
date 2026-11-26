@@ -19,6 +19,26 @@ Windows 优先、本地优先的信息管家。当前仓库包含第一个可运
 - React 主窗口和悬浮球界面；浏览器预览使用明确标识的内存 Mock，Tauri/Rust 真实核心桥接代码已落地。
 - Rust 客户端已完成编译、单元测试和真实 Python 核心的端到端往返；桌面退出会先请求自有核心按序停止。
 
+## Windows 一键启动
+
+在资源管理器中双击仓库根目录的 `run.bat`，即可启动真实桌面应用（自动准备 Python 环境、启动 Vite 与 Tauri，并让桌面端拉起 Python 核心）：
+
+| 命令 | 作用 |
+| --- | --- |
+| `run.bat` / `run.bat app` | 启动 Tauri 桌面应用（默认） |
+| `run.bat check` | 检查 Python / Node / Rust 环境后退出，不启动界面 |
+| `run.bat browser` | 浏览器 Mock 预览（内存数据，刷新后丢失） |
+| `run.bat core` | 前台启动常驻核心，供 CLI / MCP / 桌面复用 |
+| `run.bat help` | 显示帮助 |
+
+脚本行为：
+
+- 缺少 `.venv` 时自动创建，缺少 `infoworld.exe` 时自动执行 `pip install -e ".[dev]"`；
+- 缺少 `desktop/node_modules` 时自动执行 `npm install`；
+- 优先使用 PATH 中的 `cargo`；否则尝试 `INFOWORLD_TOOLCHAIN` 或仓库旁的 `..\InfoWorld-toolchain`，并只在本次进程中设置 `CARGO_HOME` / `RUSTUP_HOME`，不修改系统 PATH；
+- 设置 `INFOWORLD_CORE_EXECUTABLE` 指向 `.venv\Scripts\infoworld.exe`；`INFOWORLD_DATA_DIR` 默认 `%LOCALAPPDATA%\InfoWorld\data`，已设置时不覆盖；
+- 桌面应用退出后脚本结束；首次运行需要编译 Rust，可能需要几分钟。
+
 ## Python 核心与 CLI
 
 要求 Python 3.11+。依赖只安装到项目虚拟环境：
