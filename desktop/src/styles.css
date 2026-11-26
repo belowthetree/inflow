@@ -1059,6 +1059,54 @@ body.floating-page {
   letter-spacing: 0.05em;
 }
 
+.floating-ball.is-drop-target {
+  outline: 2px dashed rgba(255, 255, 255, 0.9);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(68, 133, 111, 0.28),
+    0 6px 16px rgba(22, 44, 35, 0.35);
+  transform: scale(1.03);
+}
+
+.floating-drop-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(20, 44, 35, 0.62);
+  color: #fff;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+}
+
+.floating-drop-status,
+.floating-drop-error {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 0;
+  margin: 0;
+  padding: 2px 4px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.94);
+  font-size: 9px;
+  line-height: 1.25;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floating-drop-status {
+  bottom: 15px;
+  color: var(--accent-strong);
+}
+
+.floating-drop-error {
+  color: var(--danger-ink);
+}
+
 .floating-quick-button {
   position: absolute;
   right: -3px;
@@ -1204,7 +1252,45 @@ body.floating-page {
   flex: 0 0 auto;
 }
 
-/* ---------- 文件拖放 ---------- */
+/* ---------- 文件拖放与选择 ---------- */
+
+.file-capture-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -6px 2px 0;
+  padding: 0 4px 10px;
+}
+
+.file-picker-button {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent-strong);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.file-picker-button:hover:not(:disabled),
+.file-picker-button:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface-muted);
+}
+
+.file-picker-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.file-capture-row .file-drop-hint {
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted-soft);
+}
 
 .file-drop-hint {
   margin: -6px 2px 0;

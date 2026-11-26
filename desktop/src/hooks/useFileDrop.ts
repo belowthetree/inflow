@@ -1,5 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
@@ -10,13 +10,16 @@ export interface FileDropController {
   active: boolean;
   message: string | null;
   error: string | null;
+  /** 收入显式选中的绝对路径（拖放或原生文件选择器共用）。 */
+  capturePaths: (paths: string[]) => Promise<void>;
 }
 
 /**
- * 主窗口的原生文件拖放收入。
+ * 主窗口的原生文件收入。
  *
+ * 拖放事件由 Tauri 提供；文件选择器返回的也是同一类绝对路径。两条路径都
+ * 复用 `captureDroppedPaths` 逐个调用桥接层，因此错误提示与数量限制一致。
  * 只在 Tauri/真实核心模式下注册监听；浏览器 Mock 预览不涉及本机路径。
- * 拖放事件由 Tauri 提供，路径来自用户显式投放，随后逐个调用桥接层。
  */
 export function useFileDrop(
   bridge: DesktopBridge,
@@ -26,66 +29,75 @@ export function useFileDrop(
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const onCapturedRef = useRef(onCaptured);
+  const busyRef = useRef(false);
+  const disposedRef = useRef(false);
 
   useEffect(() => {
     onCapturedRef.current = onCaptured;
   }, [onCaptured]);
+
+  const capturePaths = useCallback(
+    async (paths: string[]) => {
+      if (busyRef.current || paths.length === 0) {
+        return;
+      }
+      busyRef.current = true;
+      setMessage("正在收入文件…");
+      setError(null);
+      try {
+        const summary = await captureDroppedPaths(bridge, paths);
+        if (disposedRef.current) {
+          return;
+        }
+        if (summary.captured > 0) {
+          const skippedHint =
+            summary.skipped > 0
+              ? `（已忽略超出的 ${summary.skipped} 个）`
+              : "";
+          setMessage(
+            `已收入 ${summary.captured} 个文件，后台解析中${skippedHint}`,
+          );
+          onCapturedRef.current(summary.items);
+        } else {
+          setMessage(null);
+        }
+        if (summary.failed > 0) {
+          setError(
+            summary.firstError ??
+              `${summary.failed} 个文件收入失败，请稍后重试。`,
+          );
+        } else if (summary.captured === 0 && summary.skipped > 0) {
+          setError(`一次最多收入 ${MAX_DROP_FILES} 个文件。`);
+        }
+      } catch (captureError: unknown) {
+        if (!disposedRef.current) {
+          setError(describeError(captureError, "文件收入失败，请稍后重试。"));
+        }
+      } finally {
+        busyRef.current = false;
+      }
+    },
+    [bridge],
+  );
 
   useEffect(() => {
     if (bridge.info.runtime !== "tauri") {
       return;
     }
 
-    let disposed = false;
+    disposedRef.current = false;
     let unlisten: (() => void) | undefined;
-    let busy = false;
+    let webview: ReturnType<typeof getCurrentWebview>;
+    try {
+      webview = getCurrentWebview();
+    } catch {
+      // 浏览器预览或测试环境没有 Tauri webview；拖放能力不可用即可。
+      return;
+    }
 
-    const handleDrop = (paths: string[]) => {
-      if (busy || paths.length === 0) {
-        return;
-      }
-      busy = true;
-      setMessage("正在收入文件…");
-      setError(null);
-      void captureDroppedPaths(bridge, paths)
-        .then((summary) => {
-          if (disposed) {
-            return;
-          }
-          if (summary.captured > 0) {
-            const skippedHint =
-              summary.skipped > 0
-                ? `（已忽略超出的 ${summary.skipped} 个）`
-                : "";
-            setMessage(
-              `已收入 ${summary.captured} 个文件，后台解析中${skippedHint}`,
-            );
-            onCapturedRef.current(summary.items);
-          } else {
-            setMessage(null);
-          }
-          if (summary.failed > 0) {
-            setError(
-              summary.firstError ??
-                `${summary.failed} 个文件收入失败，请稍后重试。`,
-            );
-          } else if (summary.captured === 0 && summary.skipped > 0) {
-            setError(`一次最多收入 ${MAX_DROP_FILES} 个文件。`);
-          }
-        })
-        .catch((captureError: unknown) => {
-          if (!disposed) {
-            setError(describeError(captureError, "文件收入失败，请稍后重试。"));
-          }
-        })
-        .finally(() => {
-          busy = false;
-        });
-    };
-
-    void getCurrentWebview()
+    void webview
       .onDragDropEvent((event) => {
-        if (disposed) {
+        if (disposedRef.current) {
           return;
         }
         const payload = event.payload;
@@ -95,27 +107,27 @@ export function useFileDrop(
           setActive(false);
         } else if (payload.type === "drop") {
           setActive(false);
-          handleDrop(payload.paths);
+          void capturePaths(payload.paths);
         }
       })
       .then((stopListening) => {
-        if (disposed) {
+        if (disposedRef.current) {
           stopListening();
         } else {
           unlisten = stopListening;
         }
       })
       .catch((listenerError: unknown) => {
-        if (!disposed) {
+        if (!disposedRef.current) {
           setError(describeError(listenerError, "文件拖放暂不可用。"));
         }
       });
 
     return () => {
-      disposed = true;
+      disposedRef.current = true;
       unlisten?.();
     };
-  }, [bridge]);
+  }, [bridge, capturePaths]);
 
-  return { active, message, error };
+  return { active, message, error, capturePaths };
 }

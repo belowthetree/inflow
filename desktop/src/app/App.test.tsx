@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
-import type { SearchItemsResult } from "../bridge/types";
+import type { LibraryItem, SearchItemsResult } from "../bridge/types";
 
 describe("App 主窗口", () => {
   it("明确显示开发模式与内存数据提示，并呈现空状态", async () => {
@@ -100,6 +100,7 @@ describe("App 主窗口", () => {
       }),
       retryJob: vi.fn<DesktopBridge["retryJob"]>(),
       cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
+      pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 
@@ -144,6 +145,7 @@ describe("App 主窗口", () => {
       }),
       retryJob: vi.fn<DesktopBridge["retryJob"]>(),
       cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
+      pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 
@@ -155,5 +157,72 @@ describe("App 主窗口", () => {
     });
 
     expect(await screen.findByText("信息库还是空的")).toBeInTheDocument();
+  });
+
+  it("选择文件后收入并在任务中心显示进度入口", async () => {
+    const user = userEvent.setup();
+    const selectedFile: LibraryItem = {
+      id: "file-1",
+      title: "report.pdf",
+      primaryType: "document",
+      content: "",
+      tags: [],
+      source: {
+        kind: "file",
+        label: "report.pdf",
+        location: "C:\\docs\\report.pdf",
+      },
+      securityLevel: "normal",
+      saveMode: "managed",
+      createdAt: "2026-11-26T12:00:00.000000+00:00",
+      updatedAt: "2026-11-26T12:00:00.000000+00:00",
+      revision: 1,
+    };
+    const captureFile = vi
+      .fn<DesktopBridge["captureFile"]>()
+      .mockResolvedValue({ item: selectedFile, jobId: "job-1" });
+    const bridge: DesktopBridge = {
+      info: {
+        runtime: "tauri",
+        bridgeName: "TauriDesktopBridge",
+        storage: "local-core",
+        persistence: true,
+        description: "测试文件选择器",
+      },
+      captureText: vi.fn<DesktopBridge["captureText"]>(),
+      captureFile,
+      searchItems: vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
+        items: [],
+        total: 0,
+        query: "",
+      }),
+      getItem: vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(null),
+      listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
+      jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
+        queued: 0,
+        running: 1,
+        retry_wait: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+      }),
+      retryJob: vi.fn<DesktopBridge["retryJob"]>(),
+      cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
+      pickFiles: vi
+        .fn<DesktopBridge["pickFiles"]>()
+        .mockResolvedValue(["C:\\docs\\report.pdf"]),
+      openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
+    };
+
+    render(<App bridge={bridge} />);
+    await screen.findByText("信息库还是空的");
+
+    await user.click(screen.getByRole("button", { name: "选择文件…" }));
+
+    expect(captureFile).toHaveBeenCalledWith("C:\\docs\\report.pdf");
+    expect(
+      await screen.findByRole("dialog", { name: "任务中心" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/已收入 1 个文件/)).toBeInTheDocument();
   });
 });

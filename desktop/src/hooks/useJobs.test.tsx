@@ -119,8 +119,6 @@ describe("useJobs", () => {
 
     render(<Harness bridge={bridge} onSettled={vi.fn()} />);
 
-    expect(await screen.findByTestId("error")).toHaveTextContent(
-      "核心连接中断",
-    );
+    expect(await screen.findByText("核心连接中断")).toBeInTheDocument();
   });
 });

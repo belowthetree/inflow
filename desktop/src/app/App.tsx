@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { describeError } from "../bridge/DesktopBridge";
 import { CaptureComposer } from "../components/CaptureComposer";
 import { DevModeBanner } from "../components/DevModeBanner";
 import { ErrorNotice } from "../components/ErrorNotice";
@@ -19,6 +20,8 @@ interface AppProps {
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
   const [taskOpen, setTaskOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const jobs = useJobs(bridge, {
     enabled: taskOpen,
     onSettled: () => {
@@ -44,6 +47,24 @@ export function App({ bridge }: AppProps) {
   });
   const { info } = bridge;
   const isMock = info.runtime === "mock";
+
+  const handlePickFiles = async () => {
+    if (picking) {
+      return;
+    }
+    setPicking(true);
+    setPickerError(null);
+    try {
+      const paths = await bridge.pickFiles();
+      await fileDrop.capturePaths(paths);
+    } catch (pickerFailure) {
+      setPickerError(
+        describeError(pickerFailure, "无法打开文件选择器，请稍后重试。"),
+      );
+    } finally {
+      setPicking(false);
+    }
+  };
 
   const savedHint = isMock ? "开发模式，仅当前会话" : "已保存";
   const modeLabel = isMock
@@ -122,8 +143,23 @@ export function App({ bridge }: AppProps) {
           />
 
           {!isMock ? (
-            <p className="file-drop-hint">
-              也可将 PDF、Word、Excel、PPT 或 HTML 文件拖入窗口收入
+            <div className="file-capture-row">
+              <button
+                type="button"
+                className="file-picker-button"
+                disabled={picking}
+                onClick={() => void handlePickFiles()}
+              >
+                {picking ? "选择中…" : "选择文件…"}
+              </button>
+              <p className="file-drop-hint">
+                或将 PDF、Word、Excel、PPT 或 HTML 文件拖入窗口
+              </p>
+            </div>
+          ) : null}
+          {pickerError ? (
+            <p className="field-error file-drop-error" role="alert">
+              {pickerError}
             </p>
           ) : null}
           {fileDrop.message ? (

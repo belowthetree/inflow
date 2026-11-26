@@ -33,6 +33,7 @@ pub fn run() {
             bridge::job_counts,
             bridge::cancel_job,
             bridge::retry_job,
+            bridge::pick_files,
             bridge::open_main_window,
         ])
         .build(tauri::generate_context!())

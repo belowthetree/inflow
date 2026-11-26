@@ -80,6 +80,10 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<BackgroundJob>("cancel_job", { jobId });
   }
 
+  async pickFiles(): Promise<string[]> {
+    return this.call<string[]>("pick_files");
+  }
+
   async openMainWindow(): Promise<void> {
     await this.call<void>("open_main_window");
   }

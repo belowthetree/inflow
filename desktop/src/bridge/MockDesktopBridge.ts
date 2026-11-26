@@ -160,6 +160,11 @@ export class MockDesktopBridge implements DesktopBridge {
     );
   }
 
+  async pickFiles(): Promise<string[]> {
+    // 浏览器无法安全取得本机绝对路径；桌面端按钮在 Mock 模式下不展示。
+    return [];
+  }
+
   async openMainWindow(): Promise<void> {
     this.onOpenMainWindow?.();
   }

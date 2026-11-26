@@ -38,6 +38,11 @@ export interface DesktopBridge {
   jobCounts(): Promise<JobCounts>;
   retryJob(jobId: string): Promise<BackgroundJob>;
   cancelJob(jobId: string): Promise<BackgroundJob>;
+  /**
+   * 打开本机多选文件对话框，返回用户显式选择的绝对路径。
+   * 取消选择返回空数组；浏览器 Mock 返回空数组。
+   */
+  pickFiles(): Promise<string[]>;
   /** 从悬浮球唤起主窗口；Mock 下由宿主注入回调。 */
   openMainWindow(): Promise<void>;
 }
