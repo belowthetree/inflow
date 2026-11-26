@@ -12,8 +12,10 @@ from .contracts import (
     ParserPlugin,
     ParserResult,
 )
+from .docx_parser import DocxParser
 from .errors import (
     ParserContractError,
+    ParserDependencyError,
     ParserExecutionError,
     ParserInputError,
     ParserInputTooLargeError,
@@ -22,22 +24,29 @@ from .errors import (
     ParsingError,
     UnsupportedFormatError,
 )
+from .html_parser import HtmlParser
 from .json_parser import JsonParser
 from .markdown import MarkdownParser
+from .pdf_parser import PdfParser
+from .pptx_parser import PptxParser
 from .registry import (
     DEFAULT_MAX_INPUT_BYTES,
     DEFAULT_MAX_TEXT_CHARS,
     ParserRegistry,
 )
 from .text import TextParser, decode_utf8_text
+from .xlsx_parser import XlsxParser
 
 __all__ = [
     "DEFAULT_MAX_INPUT_BYTES",
     "DEFAULT_MAX_TEXT_CHARS",
+    "DocxParser",
+    "HtmlParser",
     "JsonParser",
     "MarkdownParser",
     "ParserCapabilities",
     "ParserContractError",
+    "ParserDependencyError",
     "ParserExecutionError",
     "ParserInput",
     "ParserInputError",
@@ -48,8 +57,11 @@ __all__ = [
     "ParserRegistry",
     "ParserResult",
     "ParsingError",
+    "PdfParser",
+    "PptxParser",
     "TextParser",
     "UnsupportedFormatError",
+    "XlsxParser",
     "build_default_registry",
     "decode_utf8_text",
 ]

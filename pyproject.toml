@@ -9,7 +9,13 @@ description = "InfoWorld local-first information butler core (M1 vertical slice)
 requires-python = ">=3.11"
 license = { text = "Proprietary" }
 authors = [{ name = "InfoWorld" }]
-dependencies = ["mcp>=2.3,<3"]
+dependencies = [
+    "mcp>=2.3,<3",
+    "pypdf>=5,<7",
+    "python-docx>=1,<2",
+    "openpyxl>=3.1,<4",
+    "python-pptx>=0.6,<2",
+]
 
 [project.scripts]
 infoworld = "infoworld.cli:main"

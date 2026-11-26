@@ -44,6 +44,14 @@ if not exist ".venv\Scripts\infoworld.exe" (
   echo [初始化] 安装 Python 依赖，首次执行需要联网 ...
   ".venv\Scripts\python.exe" -m pip install -e ".[dev]"
   if errorlevel 1 goto :pip_failed
+) else (
+  rem 文档解析依赖可能是后续版本新增的，缺失时补装。
+  ".venv\Scripts\python.exe" -c "import pypdf, docx, openpyxl, pptx" >nul 2>&1
+  if errorlevel 1 (
+    echo [初始化] 安装文档解析依赖 ...
+    ".venv\Scripts\python.exe" -m pip install -e ".[dev]"
+    if errorlevel 1 goto :pip_failed
+  )
 )
 set "INFOWORLD_CORE_EXECUTABLE=%ROOT%\.venv\Scripts\infoworld.exe"
 

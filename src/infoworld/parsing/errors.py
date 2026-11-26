@@ -67,6 +67,17 @@ class ParserExecutionError(ParsingError):
     retryable = True
 
 
+class ParserDependencyError(ParsingError):
+    """An optional format dependency is not installed in this environment.
+
+    Retrying cannot fix a missing package, so jobs fail permanently with a
+    stable code instead of looping through retries.
+    """
+
+    default_code = "parser_dependency_missing"
+    retryable = False
+
+
 class ParserRegistrationError(ParsingError):
     """A parser could not be registered (duplicate id or bad metadata)."""
 
