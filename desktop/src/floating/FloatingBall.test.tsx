@@ -83,6 +83,17 @@ describe("FloatingBall 悬浮球", () => {
       captureFile: vi.fn<DesktopBridge["captureFile"]>(),
       searchItems: vi.fn<DesktopBridge["searchItems"]>(),
       getItem: vi.fn<DesktopBridge["getItem"]>(),
+      listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
+      jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
+        queued: 0,
+        running: 0,
+        retry_wait: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+      }),
+      retryJob: vi.fn<DesktopBridge["retryJob"]>(),
+      cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 

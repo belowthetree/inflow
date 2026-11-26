@@ -44,6 +44,8 @@ _PUBLIC_OPERATIONS = frozenset(
         "search_details",
         "get_job",
         "list_jobs",
+        "job_counts",
+        "cancel_job",
         "retry_job",
         "process_jobs",
     }
@@ -329,7 +331,12 @@ class ApplicationAPI:
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
-        """List durable jobs with optional status/item filters."""
+        """List durable jobs with optional status/item filters.
+
+        Each job is enriched with its item's current title and type using one
+        batched item lookup, so the desktop task center needs exactly one IPC
+        request for a whole page.
+        """
 
         jobs = self._service.list_jobs(
             status=status,
@@ -337,12 +344,28 @@ class ApplicationAPI:
             limit=limit,
             offset=offset,
         )
+        item_ids = sorted({job.item_id for job in jobs})
+        items = self._service.items_by_ids(item_ids)
+        payloads: list[dict[str, Any]] = []
+        for job in jobs:
+            payload = job.to_dict()
+            item = items.get(job.item_id)
+            payload["item_title"] = item.title if item is not None else None
+            payload["item_type"] = (
+                item.primary_type.value if item is not None else None
+            )
+            payloads.append(payload)
         return {
-            "jobs": [job.to_dict() for job in jobs],
+            "jobs": payloads,
             "count": len(jobs),
             "limit": limit,
             "offset": offset,
         }
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        """Cancel a queued, waiting, or running job."""
+
+        return self._service.cancel_job(job_id).to_dict()
 
     def retry_job(self, job_id: str) -> dict[str, Any]:
         """Retry a failed, cancelled, or waiting job."""

@@ -149,6 +149,10 @@ _APP_METHODS: dict[str, _AppMethod] = {
     "list_jobs": _AppMethod(
         "list_jobs", frozenset({"status", "item_id", "limit", "offset"})
     ),
+    "job_counts": _AppMethod("job_counts", frozenset()),
+    "cancel_job": _AppMethod(
+        "cancel_job", frozenset({"job_id"}), frozenset({"job_id"})
+    ),
     "retry_job": _AppMethod(
         "retry_job", frozenset({"job_id"}), frozenset({"job_id"})
     ),

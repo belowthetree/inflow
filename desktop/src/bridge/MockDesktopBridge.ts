@@ -1,10 +1,13 @@
 import { DesktopBridgeError } from "./DesktopBridge";
 import type { DesktopBridge } from "./DesktopBridge";
 import type {
+  BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
   DesktopBridgeInfo,
+  JobCounts,
+  JobStatus,
   LibraryItem,
   SearchItemsInput,
   SearchItemsResult,
@@ -122,6 +125,39 @@ export class MockDesktopBridge implements DesktopBridge {
     await this.wait();
     const item = this.items.find((candidate) => candidate.id === id);
     return item ? cloneItem(item) : null;
+  }
+
+  async listJobs(_options: {
+    status?: JobStatus;
+    limit?: number;
+  } = {}): Promise<BackgroundJob[]> {
+    // 浏览器预览不运行后台 Worker，因此没有真实任务可展示。
+    return [];
+  }
+
+  async jobCounts(): Promise<JobCounts> {
+    return {
+      queued: 0,
+      running: 0,
+      retry_wait: 0,
+      succeeded: 0,
+      failed: 0,
+      cancelled: 0,
+    };
+  }
+
+  async retryJob(_jobId: string): Promise<BackgroundJob> {
+    throw new DesktopBridgeError(
+      "浏览器预览没有后台任务。",
+      "not_found",
+    );
+  }
+
+  async cancelJob(_jobId: string): Promise<BackgroundJob> {
+    throw new DesktopBridgeError(
+      "浏览器预览没有后台任务。",
+      "not_found",
+    );
   }
 
   async openMainWindow(): Promise<void> {

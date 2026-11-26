@@ -174,6 +174,11 @@ def build_parser() -> argparse.ArgumentParser:
     retry.add_argument("job_id")
     retry.set_defaults(handler=_handle_retry)
 
+    cancel = subparsers.add_parser("cancel", help="cancel a queued or running job")
+    _add_common_arguments(cancel, suppress_defaults=True)
+    cancel.add_argument("job_id")
+    cancel.set_defaults(handler=_handle_cancel)
+
     process = subparsers.add_parser(
         "process", help="run ready jobs in one explicit foreground worker pass"
     )
@@ -361,10 +366,21 @@ def _handle_jobs(api: ApplicationAPI, args: argparse.Namespace) -> int:
     for job in payload["jobs"]:
         print(
             f"{job['id']}  {job['status']:<10}  {job['type']:<16}  "
-            f"item={job['item_id']}  attempts={job['attempts']}/{job['max_attempts']}"
+            f"progress={job['progress']:>3}%  "
+            f"attempts={job['attempts']}/{job['max_attempts']}  "
+            f"item={job.get('item_title') or job['item_id']}"
         )
         if job.get("error_code"):
             print(f"  error: {job['error_code']}: {job.get('error_message') or ''}")
+    return EXIT_OK
+
+
+def _handle_cancel(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    job = api.cancel_job(args.job_id)
+    if args.json:
+        _print_json(job)
+    else:
+        print(f"Cancelled {job['id']} (status={job['status']})")
     return EXIT_OK
 
 

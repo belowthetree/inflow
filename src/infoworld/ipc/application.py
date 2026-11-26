@@ -113,6 +113,12 @@ class RemoteApplicationAPI:
     def list_jobs(self, **kwargs: Any) -> dict[str, Any]:
         return self._request("list_jobs", kwargs)
 
+    def job_counts(self) -> dict[str, Any]:
+        return self._request("job_counts", {})
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        return self._request("cancel_job", {"job_id": job_id})
+
     def retry_job(self, job_id: str) -> dict[str, Any]:
         return self._request("retry_job", {"job_id": job_id})
 

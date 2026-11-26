@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { CaptureComposer } from "../components/CaptureComposer";
 import { DevModeBanner } from "../components/DevModeBanner";
@@ -5,7 +6,9 @@ import { ErrorNotice } from "../components/ErrorNotice";
 import { ItemDetail } from "../components/ItemDetail";
 import { ItemList } from "../components/ItemList";
 import { SearchField } from "../components/SearchField";
+import { TaskCenter } from "../components/TaskCenter";
 import { useFileDrop } from "../hooks/useFileDrop";
+import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
 
 interface AppProps {
@@ -15,13 +18,24 @@ interface AppProps {
 /** 主窗口：快速收入 + 文件拖放 + 信息库列表 + 搜索 + 条目详情。 */
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const jobs = useJobs(bridge, {
+    enabled: taskOpen,
+    onSettled: () => {
+      library.refresh();
+      library.reloadSelected();
+    },
+  });
   const fileDrop = useFileDrop(bridge, (items) => {
     library.refresh();
+    jobs.refresh();
+    setTaskOpen(true);
     const first = items[0];
     if (first) {
       library.selectItem(first.id);
       // File parsing runs in the background; read the detail once more after
-      // the worker has had time to commit the canonical text.
+      // the worker has had time to commit the canonical text.  The task-center
+      // poll also refreshes on a succeeded transition.
       window.setTimeout(() => {
         library.refresh();
         library.reloadSelected();
@@ -56,6 +70,28 @@ export function App({ bridge }: AppProps) {
           </span>
         </div>
         <div className="header-meta">
+          <button
+            type="button"
+            className="task-launcher"
+            aria-haspopup="dialog"
+            aria-expanded={taskOpen}
+            title="查看后台解析任务"
+            onClick={() => setTaskOpen(true)}
+          >
+            任务
+            {jobs.activeCount > 0 ? (
+              <span className="task-badge" aria-label={`${jobs.activeCount} 个进行中任务`}>
+                {jobs.activeCount}
+              </span>
+            ) : jobs.failedCount > 0 ? (
+              <span
+                className="task-badge task-badge-error"
+                aria-label={`${jobs.failedCount} 个失败任务`}
+              >
+                {jobs.failedCount}
+              </span>
+            ) : null}
+          </button>
           <span
             className={`mode-pill${isMock ? " mode-pill-dev" : ""}`}
             title={info.description}
@@ -140,6 +176,22 @@ export function App({ bridge }: AppProps) {
           <span>文件会保存到本地核心，并在后台解析</span>
         </div>
       ) : null}
+
+      <TaskCenter
+        open={taskOpen}
+        jobs={jobs.jobs}
+        counts={jobs.counts}
+        state={jobs.state}
+        error={jobs.error}
+        onClose={() => setTaskOpen(false)}
+        onRefresh={jobs.refresh}
+        onRetry={jobs.retry}
+        onCancel={jobs.cancel}
+        onOpenItem={(itemId) => {
+          library.selectItem(itemId);
+          setTaskOpen(false);
+        }}
+      />
     </div>
   );
 }

@@ -69,6 +69,43 @@ pub async fn get_item(
     run_blocking(move || manager.with_core(|connection| api::get_item(connection, &id))).await
 }
 
+#[tauri::command]
+pub async fn list_jobs(
+    status: Option<String>,
+    limit: Option<u32>,
+    manager: State<'_, CoreManager>,
+) -> Result<Vec<dto::BackgroundJob>, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::list_jobs(connection, status.as_deref(), limit))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn job_counts(manager: State<'_, CoreManager>) -> Result<dto::JobCounts, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(api::job_counts)).await
+}
+
+#[tauri::command]
+pub async fn cancel_job(
+    job_id: String,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::BackgroundJob, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::cancel_job(connection, &job_id))).await
+}
+
+#[tauri::command]
+pub async fn retry_job(
+    job_id: String,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::BackgroundJob, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::retry_job(connection, &job_id))).await
+}
+
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
 #[tauri::command]
 pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {

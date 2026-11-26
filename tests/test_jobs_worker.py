@@ -438,6 +438,8 @@ def test_url_item_without_asset_fails_cleanly(env: Env) -> None:
     processed = env.processing.process_next()
     assert processed is not None and processed.status is JobStatus.FAILED
     assert processed.error_code == "no_source"
+    # The failure happened after the job reported its first stage.
+    assert processed.progress == 20
     assert _documents(env, item.id) == []
     assert env.service.get_item(item.id).sources[0].uri == (
         "https://example.com/article"

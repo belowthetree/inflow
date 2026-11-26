@@ -55,6 +55,38 @@ pub struct SearchItemsResult {
     pub query: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundJob {
+    pub id: String,
+    pub item_id: String,
+    pub item_title: Option<String>,
+    #[serde(rename = "type")]
+    pub job_type: String,
+    pub status: String,
+    pub progress: u8,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub next_attempt_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCounts {
+    pub queued: u64,
+    pub running: u64,
+    pub retry_wait: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+}
+
 /// Map an `ApplicationAPI.get` detail payload.
 pub fn map_detail(detail: &Value) -> CoreResult<LibraryItem> {
     let content = latest_document_text(detail);
@@ -87,6 +119,70 @@ pub fn map_captured_file_item(item: &Value, path: &str) -> CoreResult<LibraryIte
         location: Some(path.to_string()),
     };
     build_item(item, String::new(), source, "managed".to_string())
+}
+
+/// Map a `jobs` payload from the core's task-center response.
+pub fn map_job(value: &Value) -> CoreResult<BackgroundJob> {
+    let id = required_str(value, "id")?;
+    let item_id = required_str(value, "item_id")?;
+    let status = required_str(value, "status")?;
+    let job_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("parse_document");
+    let progress = value
+        .get("progress")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(100) as u8;
+    let attempts = value
+        .get("attempts")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let max_attempts = value
+        .get("max_attempts")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as u32;
+
+    Ok(BackgroundJob {
+        id: id.to_string(),
+        item_id: item_id.to_string(),
+        item_title: optional_text(value, "item_title"),
+        job_type: job_type.to_string(),
+        status: status.to_string(),
+        progress,
+        attempts,
+        max_attempts,
+        error_code: optional_text(value, "error_code"),
+        error_message: optional_text(value, "error_message"),
+        created_at: required_str(value, "created_at")?.to_string(),
+        updated_at: required_str(value, "updated_at")?.to_string(),
+        started_at: optional_text(value, "started_at"),
+        finished_at: optional_text(value, "finished_at"),
+        next_attempt_at: optional_text(value, "next_attempt_at"),
+    })
+}
+
+/// Map the core's exact per-status job counts.
+pub fn map_job_counts(value: &Value) -> JobCounts {
+    let count = |field: &str| value.get(field).and_then(Value::as_u64).unwrap_or(0);
+    JobCounts {
+        queued: count("queued"),
+        running: count("running"),
+        retry_wait: count("retry_wait"),
+        succeeded: count("succeeded"),
+        failed: count("failed"),
+        cancelled: count("cancelled"),
+    }
+}
+
+fn optional_text(value: &Value, field: &str) -> Option<String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 fn build_item(
@@ -364,5 +460,39 @@ mod tests {
             Some("C:\\docs\\report.docx")
         );
         assert_eq!(item.save_mode, "managed");
+    }
+
+    #[test]
+    fn maps_task_center_job_and_counts() {
+        let payload = json!({
+            "id": "33333333-3333-3333-3333-333333333333",
+            "item_id": "11111111-1111-1111-1111-111111111111",
+            "item_title": "季度报告.docx",
+            "type": "parse_document",
+            "status": "failed",
+            "progress": 70,
+            "attempts": 3,
+            "max_attempts": 3,
+            "error_code": "unsupported_format",
+            "error_message": "no parser supports this input format",
+            "created_at": "2026-11-26T12:00:00.000000+00:00",
+            "updated_at": "2026-11-26T12:00:01.000000+00:00",
+            "started_at": "2026-11-26T12:00:00.500000+00:00",
+            "finished_at": "2026-11-26T12:00:01.000000+00:00",
+            "next_attempt_at": null
+        });
+
+        let job = map_job(&payload).expect("job must map");
+        assert_eq!(job.job_type, "parse_document");
+        assert_eq!(job.item_title.as_deref(), Some("季度报告.docx"));
+        assert_eq!(job.status, "failed");
+        assert_eq!(job.progress, 70);
+        assert_eq!(job.error_code.as_deref(), Some("unsupported_format"));
+
+        let counts = map_job_counts(&json!({"queued": 2, "running": 1, "failed": 4}));
+        assert_eq!(counts.queued, 2);
+        assert_eq!(counts.running, 1);
+        assert_eq!(counts.failed, 4);
+        assert_eq!(counts.succeeded, 0);
     }
 }

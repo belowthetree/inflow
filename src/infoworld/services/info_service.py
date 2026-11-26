@@ -781,6 +781,21 @@ class InfoService:
             offset=offset,
         )
 
+    def items_by_ids(self, item_ids: list[str]) -> dict[str, Item]:
+        """Batch-load items so job listings can show titles without N+1."""
+
+        self._ensure_open()
+        if not item_ids:
+            return {}
+        canonical = [coerce_uuid(item_id, field="item_id") for item_id in item_ids]
+        with self._db.read() as conn:
+            return {
+                item.id: item
+                for item in self._items.list_by_ids(
+                    conn, canonical, include_deleted=True
+                )
+            }
+
     def job_counts(self) -> dict[str, int]:
         """Return exact per-status job counts without a per-status read limit."""
 
@@ -792,6 +807,12 @@ class InfoService:
 
         self._ensure_open()
         return self._jobs.retry(job_id)
+
+    def cancel_job(self, job_id: str) -> Job:
+        """Cancel a queued, waiting, or running job at its next stage boundary."""
+
+        self._ensure_open()
+        return self._jobs.cancel(job_id)
 
     def process_jobs(self, *, max_jobs: int | None = None) -> list[Job]:
         """Run ready jobs in the caller's worker context.

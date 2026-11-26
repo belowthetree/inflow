@@ -112,6 +112,51 @@ export interface SearchItemsResult {
   query: string;
 }
 
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "retry_wait"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
+  queued: "排队中",
+  running: "解析中",
+  retry_wait: "等待重试",
+  succeeded: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+/** 与核心 `jobs` 表同构的任务视图，用于任务中心。 */
+export interface BackgroundJob {
+  id: string;
+  itemId: string;
+  itemTitle: string | null;
+  type: string;
+  status: JobStatus;
+  progress: number;
+  attempts: number;
+  maxAttempts: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  nextAttemptAt: string | null;
+}
+
+export interface JobCounts {
+  queued: number;
+  running: number;
+  retry_wait: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+}
+
 export type BridgeRuntime = "mock" | "tauri";
 
 /**

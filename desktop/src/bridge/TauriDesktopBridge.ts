@@ -2,11 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { DesktopBridgeError, describeError } from "./DesktopBridge";
 import type { DesktopBridge, DesktopBridgeErrorCode } from "./DesktopBridge";
 import type {
+  BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
   CoreCommandErrorPayload,
   DesktopBridgeInfo,
+  JobCounts,
+  JobStatus,
   LibraryItem,
   SearchItemsInput,
   SearchItemsResult,
@@ -56,6 +59,25 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async getItem(id: string): Promise<LibraryItem | null> {
     return this.call<LibraryItem | null>("get_item", { id });
+  }
+
+  async listJobs(options: { status?: JobStatus; limit?: number } = {}) {
+    return this.call<BackgroundJob[]>("list_jobs", {
+      status: options.status ?? null,
+      limit: options.limit ?? null,
+    });
+  }
+
+  async jobCounts(): Promise<JobCounts> {
+    return this.call<JobCounts>("job_counts");
+  }
+
+  async retryJob(jobId: string): Promise<BackgroundJob> {
+    return this.call<BackgroundJob>("retry_job", { jobId });
+  }
+
+  async cancelJob(jobId: string): Promise<BackgroundJob> {
+    return this.call<BackgroundJob>("cancel_job", { jobId });
   }
 
   async openMainWindow(): Promise<void> {

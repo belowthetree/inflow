@@ -166,6 +166,33 @@ def test_job_counts_are_exact_per_status(tmp_path) -> None:
         assert sum(counts.values()) == listed["count"]
 
 
+def test_task_center_payload_can_cancel_and_retry(tmp_path) -> None:
+    source = tmp_path / "task.txt"
+    source.write_text("task center body", encoding="utf-8")
+    with ApplicationAPI(tmp_path / "data") as api:
+        captured = api.capture_file(source, title="任务中心条目")
+        job = api.list_jobs(item_id=captured["item_id"])["jobs"][0]
+
+        assert job["item_title"] == "任务中心条目"
+        assert job["item_type"] == "document"
+        assert job["progress"] == 0
+        assert job["max_attempts"] >= 1
+
+        cancelled = api.cancel_job(job["id"])
+        assert cancelled["status"] == "cancelled"
+        assert api.job_counts().get("cancelled") == 1
+
+        queued = api.retry_job(job["id"])
+        assert queued["status"] == "queued"
+        assert queued["attempts"] == 0
+        assert queued["error_code"] is None
+
+        processed = api.process_jobs()
+        assert processed["jobs"][0]["status"] == "succeeded"
+        assert processed["jobs"][0]["progress"] == 100
+        assert api.job_counts().get("succeeded") == 1
+
+
 def test_data_survives_reopen(tmp_path) -> None:
     data_dir = tmp_path / "data"
     first = ApplicationAPI(data_dir)

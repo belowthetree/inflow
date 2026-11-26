@@ -10,7 +10,8 @@
 use super::client;
 use super::connection::CoreConnection;
 use super::dto::{
-    self, CaptureFileResult, CaptureTextResult, LibraryItem, SearchItemsResult,
+    self, BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts, LibraryItem,
+    SearchItemsResult,
 };
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
@@ -169,6 +170,43 @@ fn items_from_details(response: &Value) -> CoreResult<Vec<LibraryItem>> {
         .iter()
         .map(dto::map_detail)
         .collect::<CoreResult<Vec<LibraryItem>>>()
+}
+
+/// List durable background jobs for the task center.
+pub fn list_jobs(
+    connection: &CoreConnection,
+    status: Option<&str>,
+    limit: Option<u32>,
+) -> CoreResult<Vec<BackgroundJob>> {
+    let page_limit = limit.unwrap_or(50).clamp(1, 200);
+    let mut params = json!({ "limit": page_limit, "offset": 0 });
+    if let Some(status) = status.map(str::trim).filter(|value| !value.is_empty()) {
+        params["status"] = json!(status);
+    }
+    let response = client::call(connection, "list_jobs", params)?;
+    let jobs = response
+        .get("jobs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CoreError::ipc("本地核心任务响应缺少 jobs。"))?;
+    jobs.iter()
+        .map(dto::map_job)
+        .collect::<CoreResult<Vec<BackgroundJob>>>()
+}
+
+/// Exact per-status counts used for the header badge.
+pub fn job_counts(connection: &CoreConnection) -> CoreResult<JobCounts> {
+    let response = client::call(connection, "job_counts", json!({}))?;
+    Ok(dto::map_job_counts(&response))
+}
+
+pub fn cancel_job(connection: &CoreConnection, job_id: &str) -> CoreResult<BackgroundJob> {
+    let response = client::call(connection, "cancel_job", json!({ "job_id": job_id }))?;
+    dto::map_job(&response)
+}
+
+pub fn retry_job(connection: &CoreConnection, job_id: &str) -> CoreResult<BackgroundJob> {
+    let response = client::call(connection, "retry_job", json!({ "job_id": job_id }))?;
+    dto::map_job(&response)
 }
 
 #[cfg(test)]

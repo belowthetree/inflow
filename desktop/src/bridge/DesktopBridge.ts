@@ -1,8 +1,11 @@
 import type {
+  BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
   DesktopBridgeInfo,
+  JobCounts,
+  JobStatus,
   LibraryItem,
   SearchItemsInput,
   SearchItemsResult,
@@ -26,6 +29,15 @@ export interface DesktopBridge {
   captureFile(path: string): Promise<CaptureFileResult>;
   searchItems(input?: SearchItemsInput): Promise<SearchItemsResult>;
   getItem(id: string): Promise<LibraryItem | null>;
+  /** 任务中心：按状态列出后台解析任务，附带条目标题。 */
+  listJobs(options?: {
+    status?: JobStatus;
+    limit?: number;
+  }): Promise<BackgroundJob[]>;
+  /** 任务中心：各状态精确计数，用于标题栏徽标。 */
+  jobCounts(): Promise<JobCounts>;
+  retryJob(jobId: string): Promise<BackgroundJob>;
+  cancelJob(jobId: string): Promise<BackgroundJob>;
   /** 从悬浮球唤起主窗口；Mock 下由宿主注入回调。 */
   openMainWindow(): Promise<void>;
 }

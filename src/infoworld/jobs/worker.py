@@ -273,6 +273,7 @@ class ProcessingService:
             # this revision; inserting again would violate UNIQUE(item, revision).
             return self._queue.succeed(job.id, now=now)
 
+        self._report_progress(job.id, 20, now=now)
         parseable_assets = [
             asset for asset in assets if asset.storage_mode is not StorageMode.INLINE
         ]
@@ -299,6 +300,7 @@ class ProcessingService:
                 "text_too_large",
                 "canonical text exceeds the configured limit",
             )
+        self._report_progress(job.id, 70, now=now)
 
         current = self._queue.find(job.id)
         if current is None or current.status is not JobStatus.RUNNING:
@@ -320,7 +322,23 @@ class ProcessingService:
             expected_revision=item.current_revision,
             document=document,
         )
+        self._report_progress(job.id, 90, now=now)
         return self._queue.succeed(job.id, now=now)
+
+    def _report_progress(
+        self, job_id: str, progress: int, *, now: datetime
+    ) -> None:
+        """Best-effort progress for the task center.
+
+        Cancellation or a concurrent lease recovery must never turn an
+        informative progress update into a job failure, so state errors are
+        ignored here; the durable job status remains authoritative.
+        """
+
+        try:
+            self._queue.update_progress(job_id, progress, now=now)
+        except JobStateError:
+            return
 
     def _persist_document(
         self,
