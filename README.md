@@ -2,7 +2,7 @@
 
 Windows 优先、本地优先的信息管家。当前仓库包含第一个可运行核心切片：本地信息库、对象存储、全文检索、可恢复解析任务、CLI、MCP，以及桌面界面基础工程。
 
-详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。审查记录见[第一轮](docs/implementation-review.md)和[第二轮](docs/implementation-review-round2.md)。
+详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)和[第三轮](docs/implementation-review-round3.md)。
 
 ## 当前可用能力
 
@@ -12,9 +12,12 @@ Windows 优先、本地优先的信息管家。当前仓库包含第一个可运
 - UTF-8 文本、Markdown、JSON 后台解析；未知格式保留原文并记录可诊断错误。
 - 持久化任务队列：幂等、重试、取消、租约恢复及崩溃后文档去重。
 - 单实例常驻核心：Windows 命名管道 JSON-RPC、令牌鉴权和后台 Worker 自动处理。
+- 运行目录自动强化为仅当前用户与 SYSTEM 可访问；无法限制权限时核心拒绝发布令牌。
+- 列表与搜索使用核心聚合只读 DTO，一次 IPC 请求返回条目及其来源、资产和文档。
 - CLI 收入、查询、任务处理及稳定 JSON 输出；核心运行时会自动复用 IPC，避免第二写入者。
 - MCP stdio 的 `info_search`、`info_get`、`info_capture`；写权限默认关闭。
 - React 主窗口和悬浮球界面；浏览器预览使用明确标识的内存 Mock，Tauri/Rust 真实核心桥接代码已落地。
+- Rust 客户端已完成编译、单元测试和真实 Python 核心的端到端往返；桌面退出会先请求自有核心按序停止。
 
 ## Python 核心与 CLI
 
@@ -82,13 +85,21 @@ npm run build
 
 浏览器开发服务器位于 `http://127.0.0.1:1420`，悬浮球预览为 `/floating.html`。此模式使用内存 Mock，刷新后数据丢失，界面会明确提示。
 
-Tauri 原生运行还需要 Rust/Cargo 和 Windows 构建工具：
+Tauri 原生运行还需要 Rust/Cargo 和 Windows 构建工具。本轮在仓库外的独立目录安装了 Rust 1.100.0（使用 MSVC 14.44 / Windows SDK 10.0.26100），不修改系统 PATH：
 
 ```powershell
-npm run tauri:dev
+$toolchain = '<仓库外的工具链目录>'
+$env:RUSTUP_HOME = "$toolchain\rustup"
+$env:CARGO_HOME = "$toolchain\cargo"
+$env:PATH = "$toolchain\cargo\bin;$env:PATH"
+
+cd desktop
+npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-当前环境没有 Rust/Cargo，因此原生编译、透明悬浮窗、窗口权限和安装包尚未验证。Tauri 数据命令及 Rust 命名管道客户端已实现，但尚未完成 Rust 编译和桌面端到端验收；开发 sidecar 配置见 `desktop/README.md`。
+原生验证结果：`cargo check --all-targets`、`cargo test`（6 项）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情和优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。
+
+Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
 ## 代码结构
 
@@ -111,8 +122,9 @@ docs/           # 设计、计划和审查记录
 
 ## 当前边界
 
-- 桌面真实桥接及生产 sidecar 尚未完成 Rust 编译、原生端到端验证和打包。
-- 尚未实现长任务心跳、多 Worker 资源编排；运行目录 ACL 强化和 sidecar 签名仍待发布前完成。
+- Tauri 窗口交互与退出生命周期尚未人工验收；生产 sidecar 打包、签名和安装包未完成。
+- 强制退出或崩溃时尚未用 Job Object 兜底清理子进程；Rust 阻塞 I/O 超时后的线程取消仍待实现。
+- 尚未实现长任务心跳、多 Worker 资源编排。
 - 尚未实现向量 RAG、LLM/Agent 对话、PDF/Office/OCR/ASR。
 - 尚未实现计划/流程/行程视图、保险库、备份和 Windows 右键菜单。
 - 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符。

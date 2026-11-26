@@ -5,11 +5,12 @@
 
 ## 当前执行状态（2026-11-26）
 
-- IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`。
-- 第二轮最终验证为 291 项 Python 测试、23 项桌面测试通过，桌面 production build 通过。
-- 单实例常驻核心、真实命名管道、后台 Worker、CLI/MCP 远程复用及桌面 Rust 桥接代码已落地。
-- **迭代 1 的原生验收尚未完成**：Rust 编译、Tauri 端到端、生产 sidecar、运行目录 ACL 和 Windows 右键菜单仍待处理。
-- 下一步为 IW-7 Windows 集成验证，需先准备隔离的 Rust/Cargo 与 Windows 构建环境，然后再进入迭代 2。
+- IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`；第三轮见 `docs/implementation-review-round3.md`。
+- IW-5/IW-6 已提交为 `645f273 feat: add resident core, IPC transport, and real desktop bridge`。
+- 第三轮已完成运行目录 ACL 强化、核心聚合只读 DTO（`list_details`/`search_details`）、自有 sidecar 的协议式优雅停止，并在仓库外的隔离目录安装 Rust 1.100.0 工具链。
+- 原生验证：`cargo check --all-targets`、`cargo test`（6 项）、`cargo build` 均通过；真实 Rust 客户端 ↔ Python 核心的 sidecar 往返测试通过（收入、搜索、详情、优雅停止）。
+- Tauri 应用已能用真实核心启动主窗口和悬浮球，且首个列表请求会拉起 Python sidecar；**窗口交互与退出生命周期仍需人工验收**。
+- 下一步：人工执行 `npm run tauri:dev` 验证窗口/悬浮球/退出，再处理生产 sidecar 打包与签名、Windows 右键菜单和强制退出兜底。
 
 ## 1. 实施顺序
 
@@ -78,7 +79,7 @@
 | --- | --- | --- | --- |
 | IW-5 | 单实例常驻核心、命名管道 JSON-RPC、Worker 调度、核心 CLI | `src/infoworld/ipc/**`、`runtime/**`、核心 CLI 与对应测试 | 第一轮基线、IPC 契约 |
 | IW-6 | Tauri/Rust IPC 客户端、受控 sidecar 管理、真实 DesktopBridge DTO | `desktop/**` | IPC 契约；Rust 编译验证依赖环境补齐 |
-| IW-7 | Windows 原生编译与悬浮球验证、右键菜单 PoC | Windows 集成文件 | IW-5/IW-6 及 Rust 工具链，当前阻塞 |
+| IW-7 | Windows 原生编译与悬浮球验证、右键菜单 PoC | Windows 集成文件 | IW-5/IW-6 及 Rust 工具链（工具链已就绪，GUI 人工验收待完成） |
 
 第二轮验收：Python 客户端与真实命名管道核心完成请求往返；文件收入可被常驻 Worker 自动处理；桌面 Rust 不再返回统一的“核心未接入”占位错误；无法编译的部分必须明确标记，不以前端 Mock 测试代替原生验收。
 

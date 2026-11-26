@@ -6,7 +6,14 @@ Windows 优先的 Tauri 2 + React + TypeScript 桌面壳。本轮把桌面桥接
 
 ## 运行
 
-环境要求：Node.js 20.19+（本次使用 Node 24.16 / npm 10.9）。只有执行 Tauri 原生构建时才需要 Rust stable、Cargo 和 Windows C++ 构建工具。
+环境要求：Node.js 20.19+（本次使用 Node 24.16 / npm 10.9）。Tauri 原生构建需要 Rust stable、Cargo 和 Windows C++ 构建工具；本轮已在仓库外的独立目录安装 Rust 1.100.0（MSVC 14.44 / Windows SDK 10.0.26100），不修改系统 PATH：
+
+```powershell
+$toolchain = '<仓库外的工具链目录>'
+$env:RUSTUP_HOME = "$toolchain\rustup"
+$env:CARGO_HOME = "$toolchain\cargo"
+$env:PATH = "$toolchain\cargo\bin;$env:PATH"
+```
 
 ```bash
 npm install
@@ -15,7 +22,7 @@ npm test           # Vitest + Testing Library
 npm run test:watch
 npm run typecheck
 npm run build      # tsc --noEmit + Vite production build
-npm run tauri:dev  # 需要 cargo/rustc，本环境未安装，未执行
+npm run tauri:dev  # 需要 cargo/rustc；本轮已通过 cargo build，GUI 交互待人工验收
 npm run tauri:build
 ```
 
@@ -65,9 +72,9 @@ npm run tauri:build
 | --- | --- |
 | `src-tauri/src/core/connection.rs` | 读取并校验 `<data_dir>/runtime/core.json`：协议版本 1、`\\.\pipe\infoworld-<16位小写十六进制>`、至少 32 字节令牌；不记录令牌 |
 | `src-tauri/src/core/client.rs` | 4 字节大端长度 + UTF-8 JSON 帧；8 MiB 上限；连接/读写超时；请求 ID；令牌放入请求体；响应与错误校验 |
-| `src-tauri/src/core/api.rs` | `capture_text` / `list` / `search` / `get` 的桌面白名单调用与列表详情补齐 |
+| `src-tauri/src/core/api.rs` | `capture_text` / `list_details` / `search_details` / `get` 的桌面白名单调用；列表与搜索各一次聚合请求 |
 | `src-tauri/src/core/dto.rs` | 核心蛇形字段到桌面驼峰 DTO 的映射 |
-| `src-tauri/src/core/manager.rs` | 优先连接已有核心；不可用时启动受控 sidecar；只终止自己启动的子进程 |
+| `src-tauri/src/core/manager.rs` | 优先连接已有核心；不可用时启动受控 sidecar；只终止自己启动的子进程，退出前先请求核心优雅停止 |
 | `src-tauri/src/core/error.rs` | 可序列化的稳定错误码与中文消息 |
 | `src-tauri/src/bridge.rs` | Tauri 异步命令；使用 `spawn_blocking` 执行阻塞管道德读写 |
 | `src/bridge/TauriDesktopBridge.ts` | 调用 Tauri 命令、映射 Rust 结构化错误、声明 `local-core` 运行模式 |
@@ -106,8 +113,8 @@ npm run tauri:build
 
 行为约定：
 
-- `searchItems` 空查询（仅空白也视为空）走 `list`，非空查询走 `search`。
-- 由于 v1 的 `list`/`search` 只返回条目摘要，桥接层对可见页逐条调用 `get` 补齐正文和来源；数量受桌面页上限约束。数据量增大后应由核心提供聚合 DTO，避免 N+1。
+- `searchItems` 空查询（仅空白也视为空）走 `list_details`，非空查询走 `search_details`。
+- 核心聚合 DTO 在一次 IPC 请求中返回条目及其来源、资产和文档；桌面端不再逐条调用 `get`，N+1 已移除。`get` 仅用于刷新单条详情和收入后的完整详情。
 - `getItem` 遇到核心 `item_not_found` 返回 `null`；其他错误照常抛出。
 - `captureText` 调用 `capture_text`，并优先读取 `get` 的完整详情；若保存成功但后续详情读取暂时失败，使用核心返回的条目与本次提交文本构造结果，避免误报“未保存”。
 
@@ -116,7 +123,7 @@ npm run tauri:build
 1. 若连接文件存在且格式有效，先 `ping` 已有核心；成功则复用它，绝不启动第二个核心。
 2. 连接文件存在但管道不可达时视为陈旧文件，尝试启动受控 sidecar。
 3. 启动后轮询连接文件与 `ping`，最多等待 12 秒；子进程提前退出或超时会给出明确错误并清理本次启动的子进程。
-4. 桌面退出时只 `kill` 当前进程通过 `INFOWORLD_CORE_EXECUTABLE` / resource sidecar 启动的 `Child`。已有核心没有对应 `Child`，不会被终止。
+4. 退出时只处理当前进程通过 `INFOWORLD_CORE_EXECUTABLE` / resource sidecar 启动的 `Child`：先校验连接文件 PID 是该子进程或其派生进程（venv 控制台启动器会再启动真正的 Python 进程），再发送 `core.shutdown {"confirm": true}`，最多等待 5 秒让核心按顺序释放 Worker、数据库和锁；仍未退出才 `kill`。已有核心没有对应 `Child`，不会被终止。
 5. 子进程使用固定参数、空 stdin/stdout/stderr 和 Windows `CREATE_NO_WINDOW`；不拼接 Shell。
 
 ## 界面与桥接层
@@ -162,7 +169,7 @@ persistence: true;
 
 ## 测试与构建结果
 
-本次在 `desktop/` 内实际执行：
+本轮在 `desktop/` 和 `desktop/src-tauri/` 实际执行：
 
 ```text
 npm test
@@ -171,39 +178,45 @@ Tests       23 passed (23)
 
 npm run build
 ✓ tsc --noEmit
-✓ 41 modules transformed
-✓ built in ~129ms
+✓ Vite production build
+
+cargo check --all-targets
+Finished dev profile — 通过，无警告
+
+cargo test
+6 passed（dto 映射 4 项 + 聚合 DTO 解析 2 项）
+
+cargo build
+生成 target/debug/infoworld-desktop.exe
 ```
 
-测试覆盖：
+原生 sidecar 往返测试默认标记 `#[ignore]`，需要已安装的 Python 核心：
 
-- `MockDesktopBridge.test.ts`：原内存桥接行为。
-- `App.test.tsx`：主窗口收入、搜索、错误与加载状态。
-- `FloatingBall.test.tsx`：悬浮球打开主窗口、快速收入、错误提示。
-- `TauriDesktopBridge.test.ts`：命令参数形状、`local-core` 自述、Rust 结构化错误到 `DesktopBridgeError` 的映射、未知错误回退。
-
-## 未验证部分（缺少 Rust 工具链）
-
-当前环境没有 `cargo` / `rustc`，因此以下内容**未编译、未运行验证**：
-
-- `cargo check`、`cargo build`、`npm run tauri:dev`、`npm run tauri:build`、MSI/NSIS 打包；
-- `Cargo.lock` 未生成；
-- Tauri 2 的 `setup`、`manage`、`app.run(RunEvent::Exit)`、异步 `State` 与 `spawn_blocking` 能否按本实现编译；
-- Windows 命名管道同步 `File` 读写与 Python 端 overlapped 服务的实际互通；
-- 真实核心连接文件、令牌、错误映射和 DTO 映射的端到端往返；
-- 受控 sidecar 启动、12 秒就绪轮询、退出时只杀自有子进程；
-- 透明窗口、始终置顶、原生拖动、`setSize` 和高 DPI 行为。
-
-安装 Rust 后应先执行：
-
-```bash
-npm run tauri:dev
+```powershell
+$env:INFOWORLD_CORE_EXECUTABLE = "E:\Project\InfoWorld\.venv\Scripts\infoworld.exe"
+cargo test -- --ignored sidecar_round_trip
+# 1 passed
 ```
 
-并重点验证：无核心时的错误提示、手动启动核心后的收入/列表/搜索/详情、`INFOWORLD_CORE_EXECUTABLE` 启动路径，以及退出桌面后已有核心仍存活。
+该测试通过真实命名管道完成文本收入、搜索、详情读取，并验证退出时先发 `core.shutdown`，核心随后删除 `runtime/core.json`（协议式停止而非强制终止）。
 
-前端 Vitest 通过只证明 TypeScript 桥接与 UI 契约；**不能替代 Rust 编译和 Windows 原生验收**。
+Tauri 启动验证：
+
+- 开发模式下主窗口「InfoWorld 信息管家」与悬浮球「InfoWorld 悬浮球」均成功创建；
+- 页面加载后的首个列表请求经 `invoke` → `CoreManager` → Python sidecar 成功执行，连接文件出现且 `ping` 正常；
+- 说明 React → Tauri → Rust → 真实核心的数据路径已打通。
+
+前端 Vitest 通过只证明 TypeScript 桥接与 UI 契约；Rust 单元测试和原生往返测试覆盖协议、DTO 与 sidecar 生命周期，但**窗口交互与 GUI 退出路径仍需人工验收**。
+
+## 未验证部分
+
+- 主窗口的收入、搜索、详情刷新，以及悬浮球的快速收入、拖动、置顶和透明效果的人工验收；
+- 关闭主窗口/悬浮球后应用是否按预期退出，以及退出时自有核心是否按序停止、已有外部核心是否保持运行。自动化窗口关闭未稳定触发 `RunEvent::Exit`，因此未判定通过；
+- 生产 sidecar 打包（固定 `infoworld-core.exe`）、签名、Tauri `externalBin` 配置与 MSI/NSIS 安装包；
+- 强制退出/崩溃场景的 Job Object 兜底清理；
+- Rust 阻塞 I/O 超时后线程取消（超时线程可能滞留到进程退出）；
+- 高 DPI、多显示器下的透明悬浮窗行为。
 
 ## 文件边界
 
-本轮只修改 `desktop/**`；未修改 `src/`、`pyproject.toml`、`tests/`、`docs/`，未执行任何 Git 操作。Web 依赖只存在于 `desktop/node_modules`。
+本文件描述 `desktop/**` 的实现与验证。核心侧的运行目录 ACL、聚合只读 DTO 和优雅停止协议见仓库根 `README.md` 与 `docs/implementation-review-round3.md`。本轮未执行 Git 提交、推送或其他 Git 变更（由主代理统一完成）。
