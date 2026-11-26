@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "floating-window",
+  "description": "悬浮球只允许原生拖动与调整快速收入面板尺寸。",
+  "windows": ["floating"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-size"
+  ]
+}

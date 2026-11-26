@@ -1,0 +1,48 @@
+interface SearchFieldProps {
+  value: string;
+  onChange: (value: string) => void;
+}
+
+export function SearchField({ value, onChange }: SearchFieldProps) {
+  return (
+    <div className="search-field" role="search">
+      <svg
+        className="search-icon"
+        viewBox="0 0 24 24"
+        width="16"
+        height="16"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="10.5" cy="10.5" r="6" stroke="currentColor" strokeWidth="1.5" />
+        <path
+          d="m15 15 4.5 4.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+      <label className="sr-only" htmlFor="library-search">
+        搜索信息
+      </label>
+      <input
+        id="library-search"
+        type="search"
+        value={value}
+        placeholder="搜索标题、正文或标签"
+        autoComplete="off"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {value ? (
+        <button
+          type="button"
+          className="search-clear"
+          aria-label="清除搜索"
+          onClick={() => onChange("")}
+        >
+          ×
+        </button>
+      ) : null}
+    </div>
+  );
+}

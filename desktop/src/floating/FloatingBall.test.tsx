@@ -1,0 +1,116 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
+import { FloatingBall } from "./FloatingBall";
+
+describe("FloatingBall 悬浮球", () => {
+  it("点击球体打开主窗口", async () => {
+    const user = userEvent.setup();
+    const onOpenMainWindow = vi.fn();
+    const bridge = new MockDesktopBridge({ seed: false, onOpenMainWindow });
+
+    render(<FloatingBall bridge={bridge} />);
+    await user.click(
+      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+    );
+
+    expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("展开快速收入、保存文本并提示仅内存数据", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+
+    render(<FloatingBall bridge={bridge} />);
+    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
+
+    expect(screen.getByLabelText("快速收入内容")).toBeInTheDocument();
+    expect(
+      screen.getByText(/数据仅保存在当前窗口内存中/),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText("快速收入内容"),
+      "路过时记下的一个想法",
+    );
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(
+      await screen.findByText("已保存（仅当前窗口内存）"),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("快速收入内容")).toHaveValue("");
+
+    const result = await bridge.searchItems({ query: "想法" });
+    expect(result.total).toBe(1);
+    expect(result.items[0]?.content).toBe("路过时记下的一个想法");
+  });
+
+  it("空内容保存时给出错误，收起后回到球体", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+
+    render(<FloatingBall bridge={bridge} />);
+    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "请输入要保存的内容。",
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "收起快速收入" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+    ).toBeInTheDocument();
+  });
+
+  it("核心未连接时明确提示，不伪装保存成功", async () => {
+    const user = userEvent.setup();
+    const bridge: DesktopBridge = {
+      info: {
+        runtime: "tauri",
+        bridgeName: "TauriDesktopBridge",
+        storage: "pending-core",
+        persistence: false,
+        description: "本地核心服务尚未接入。",
+      },
+      captureText: vi
+        .fn<DesktopBridge["captureText"]>()
+        .mockRejectedValue(new Error("本地核心服务尚未接入")),
+      searchItems: vi.fn<DesktopBridge["searchItems"]>(),
+      getItem: vi.fn<DesktopBridge["getItem"]>(),
+      openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
+    };
+
+    render(<FloatingBall bridge={bridge} />);
+    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
+
+    expect(screen.getByText("核心未连接")).toBeInTheDocument();
+    expect(
+      screen.getByText(/本地核心服务尚未连接，当前无法保存数据/),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("快速收入内容"), "不能保存的内容");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "本地核心服务尚未接入",
+    );
+    expect(screen.queryByText(/已保存/)).not.toBeInTheDocument();
+  });
+
+  it("快速面板中的主窗口入口也走桥接层", async () => {
+    const user = userEvent.setup();
+    const onOpenMainWindow = vi.fn();
+    const bridge = new MockDesktopBridge({ seed: false, onOpenMainWindow });
+
+    render(<FloatingBall bridge={bridge} />);
+    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
+    await user.click(screen.getByRole("button", { name: "主窗口" }));
+
+    expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
+  });
+});
