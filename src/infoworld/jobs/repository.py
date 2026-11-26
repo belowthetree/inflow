@@ -254,6 +254,14 @@ class JobRepository:
         ).fetchone()
         return int(row["total"])
 
+    def count_by_status(self, conn: sqlite3.Connection) -> dict[str, int]:
+        """Return exact job counts per status with one aggregate query."""
+
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS total FROM jobs GROUP BY status"
+        ).fetchall()
+        return {str(row["status"]): int(row["total"]) for row in rows}
+
     def claim_next(
         self,
         conn: sqlite3.Connection,

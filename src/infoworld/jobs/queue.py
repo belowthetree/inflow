@@ -237,6 +237,12 @@ class JobQueue:
                 conn, status=resolved_status, item_id=canonical_item_id
             )
 
+    def count_by_status(self) -> dict[str, int]:
+        """Return exact counts for every job status currently in the queue."""
+
+        with self._db.read() as conn:
+            return self._repository.count_by_status(conn)
+
     # ------------------------------------------------------------------
     # Worker lifecycle
     # ------------------------------------------------------------------

@@ -349,6 +349,14 @@ class ApplicationAPI:
 
         return self._service.retry_job(job_id).to_dict()
 
+    def job_counts(self) -> dict[str, int]:
+        """Exact per-status job counts for the central ``core.status`` payload.
+
+        This is a core-internal operation, not part of the request whitelist.
+        """
+
+        return self._service.job_counts()
+
     def process_jobs(self, *, max_jobs: int | None = None) -> dict[str, Any]:
         """Run one explicit worker pass and return durable job outcomes."""
 

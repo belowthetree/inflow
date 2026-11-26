@@ -153,6 +153,19 @@ def test_aggregate_detail_payloads_match_get(tmp_path) -> None:
         assert api.list_details(limit=1, offset=1)["count"] == 1
 
 
+def test_job_counts_are_exact_per_status(tmp_path) -> None:
+    source = tmp_path / "counted.txt"
+    source.write_text("counted body", encoding="utf-8")
+    with ApplicationAPI(tmp_path / "data") as api:
+        api.capture_file(source, title="Counted")
+
+        counts = api.job_counts()
+        listed = api.list_jobs()
+        assert counts.get("queued") == 1
+        assert listed["jobs"][0]["status"] == "queued"
+        assert sum(counts.values()) == listed["count"]
+
+
 def test_data_survives_reopen(tmp_path) -> None:
     data_dir = tmp_path / "data"
     first = ApplicationAPI(data_dir)

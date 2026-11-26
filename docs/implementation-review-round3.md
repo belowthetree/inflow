@@ -103,6 +103,10 @@ cargo test -- --ignored sidecar_round_trip
 
 实际结果：`1 passed`。测试通过真实命名管道完成文本收入、搜索、详情读取，并在 `shutdown_owned_core` 后确认 `runtime/core.json` 已被核心删除（说明是协议式停止而非强制终止）。
 
+### 状态计数
+
+`core.status` 的 `jobs` 计数改为 `GROUP BY status` 的单次精确查询（`JobRepository.count_by_status`），移除第二轮记录中“每种状态最多读取 500 条”的限制；未知状态按 0 处理，`truncated` 字段保留且恒为 `false`。
+
 ## 6. 原生编译与启动验证
 
 在 `desktop/src-tauri/`：
@@ -126,7 +130,7 @@ Tauri 应用启动验证：启动 Vite 开发服务器后运行 debug 可执行�
 | 检查 | 结果 |
 | --- | --- |
 | `python -m compileall -q src` | 通过 |
-| `pytest -q` | **308 passed** |
+| `pytest -q` | **309 passed** |
 | `git diff --check` | 通过 |
 | `npm test`（desktop） | 4 文件 / 23 项通过 |
 | `npm run build`（desktop） | 通过（本轮未改前端） |
@@ -145,11 +149,10 @@ Tauri 应用启动验证：启动 Vite 开发服务器后运行 debug 可执行�
 | Windows 右键菜单 `IExplorerCommand` PoC | 未开始 |
 | 强制退出/崩溃时用 Job Object 兜底清理子进程 | 未实现（当前只覆盖正常退出） |
 | Rust 阻塞 I/O 的线程取消 | 未实现（超时后线程可能滞留到进程退出） |
-| `core.status` 每状态最多 500 条计数 | 未改（仅状态展示用） |
 
 ## 9. 本轮新增/修改文件（供审查）
 
-- 核心：`src/infoworld/runtime/acl.py`（新增）、`runtime/connection.py`、`runtime/core.py`、`services/info_service.py`、`storage/repositories.py`、`api/application.py`、`ipc/application.py`、`ipc/protocol.py`、`ipc/__init__.py`。
+- 核心：`src/infoworld/runtime/acl.py`（新增）、`runtime/connection.py`、`runtime/core.py`、`services/info_service.py`、`storage/repositories.py`、`jobs/repository.py`、`jobs/queue.py`、`api/application.py`、`ipc/application.py`、`ipc/protocol.py`、`ipc/__init__.py`。
 - 测试：`tests/test_runtime_acl.py`、`tests/test_imports.py`（新增），以及服务、API、协议、远程 API 用例的补充。
 - 桌面：`desktop/src-tauri/src/core/{api,client,connection,dto,manager}.rs`、`Cargo.toml`、`Cargo.lock`。
 - 文档：`README.md`、`desktop/README.md`、`docs/ipc-contract.md`、`docs/implementation-plan.md`、本文件。

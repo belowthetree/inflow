@@ -781,6 +781,12 @@ class InfoService:
             offset=offset,
         )
 
+    def job_counts(self) -> dict[str, int]:
+        """Return exact per-status job counts without a per-status read limit."""
+
+        self._ensure_open()
+        return self._jobs.count_by_status()
+
     def retry_job(self, job_id: str) -> Job:
         """Move a failed, cancelled, or waiting job back to the queue."""
 

@@ -35,7 +35,7 @@ _JOB_STATUSES = (
     "failed",
     "cancelled",
 )
-_COUNT_LIMIT = 500
+
 
 
 class CoreService:
@@ -283,14 +283,9 @@ class CoreService:
         if api is None:
             return counts
         try:
-            truncated = False
+            counted = api.job_counts()
             for status in _JOB_STATUSES:
-                payload = api.list_jobs(status=status, limit=_COUNT_LIMIT)
-                count = int(payload.get("count", 0))
-                counts[status] = count
-                if count >= _COUNT_LIMIT:
-                    truncated = True
-            counts["truncated"] = truncated
+                counts[status] = int(counted.get(status, 0))
         except Exception:
             counts["available"] = False
         return counts

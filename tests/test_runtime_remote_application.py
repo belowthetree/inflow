@@ -94,6 +94,22 @@ def test_cli_and_mcp_reuse_resident_core(tmp_path: Path, capsys, monkeypatch) ->
             return job["status"] == "succeeded"
 
         _wait_until(parsed)
+
+        status = client.request("core.status", {})
+        assert status["jobs"]["succeeded"] >= 1
+        assert status["jobs"]["truncated"] is False
+        listed_jobs = client.request("list_jobs", {})
+        assert sum(
+            int(status["jobs"][name])
+            for name in (
+                "queued",
+                "running",
+                "retry_wait",
+                "succeeded",
+                "failed",
+                "cancelled",
+            )
+        ) == listed_jobs["count"]
         assert (
             cli.main(
                 ["--data-dir", str(data_dir), "--json", "search", "background"]
