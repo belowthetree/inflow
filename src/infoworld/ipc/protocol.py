@@ -134,6 +134,17 @@ _APP_METHODS: dict[str, _AppMethod] = {
         frozenset({"query", "limit", "item_type", "security_level"}),
         frozenset({"query"}),
     ),
+    "list_details": _AppMethod(
+        "list_details",
+        frozenset(
+            {"limit", "offset", "item_type", "security_level", "include_deleted"}
+        ),
+    ),
+    "search_details": _AppMethod(
+        "search_details",
+        frozenset({"query", "limit", "item_type", "security_level"}),
+        frozenset({"query"}),
+    ),
     "get_job": _AppMethod("get_job", frozenset({"job_id"}), frozenset({"job_id"})),
     "list_jobs": _AppMethod(
         "list_jobs", frozenset({"status", "item_id", "limit", "offset"})

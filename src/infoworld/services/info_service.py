@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import sqlite3
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -623,6 +624,129 @@ class InfoService:
                 item_type=resolved_type,
                 security_level=resolved_security,
             )
+
+    def list_details(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        item_type: ItemType | str | None = None,
+        security_level: SecurityLevel | str | None = None,
+        include_deleted: bool = False,
+    ) -> list[ItemDetail]:
+        """List items with their related records using a fixed query count.
+
+        This is the aggregate read used by the desktop list view: it replaces
+        one ``get`` request per visible row with batched source, asset,
+        document and revision lookups inside a single read transaction.
+        """
+
+        self._ensure_open()
+        checked_limit = _validate_limit(limit, field="limit", maximum=200)
+        checked_offset = _validate_offset(offset)
+        resolved_type = (
+            ItemType.parse(item_type, field="item_type")
+            if item_type is not None
+            else None
+        )
+        resolved_security = (
+            SecurityLevel.parse(security_level, field="security_level")
+            if security_level is not None
+            else None
+        )
+        with self._db.read() as conn:
+            items = self._items.list(
+                conn,
+                limit=checked_limit,
+                offset=checked_offset,
+                item_type=resolved_type,
+                security_level=resolved_security,
+                include_deleted=include_deleted,
+            )
+            return self._details_for_items(conn, items)
+
+    def search_details(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        item_type: ItemType | str | None = None,
+        security_level: SecurityLevel | str | None = None,
+    ) -> list[ItemDetail]:
+        """Search and return ranked hits with their related records.
+
+        Hits keep the search ranking; related rows are loaded in batches so a
+        desktop page never issues one detail query per result.
+        """
+
+        self._ensure_open()
+        tokens = tokenize_search_query(query)
+        checked_limit = _validate_limit(limit, field="limit", maximum=100)
+        resolved_type = (
+            ItemType.parse(item_type, field="item_type")
+            if item_type is not None
+            else None
+        )
+        resolved_security = (
+            SecurityLevel.parse(security_level, field="security_level")
+            if security_level is not None
+            else None
+        )
+        if resolved_security is SecurityLevel.SECRET:
+            raise InvalidQueryError(
+                "secret items are not available to full-text search",
+                field="security_level",
+            )
+        with self._db.read() as conn:
+            results = self._search.search(
+                conn,
+                tokens,
+                tokenizer=self._db.fts_tokenizer,
+                limit=checked_limit,
+                item_type=resolved_type,
+                security_level=resolved_security,
+            )
+            # FTS may return several matching documents for one item; keep the
+            # best (first) rank and load every item in one batch.
+            ordered_ids: list[str] = []
+            seen: set[str] = set()
+            for result in results:
+                if result.item_id not in seen:
+                    seen.add(result.item_id)
+                    ordered_ids.append(result.item_id)
+            items_by_id = {
+                item.id: item
+                for item in self._items.list_by_ids(conn, ordered_ids)
+            }
+            ordered_items = [
+                items_by_id[item_id]
+                for item_id in ordered_ids
+                if item_id in items_by_id
+            ]
+            return self._details_for_items(conn, ordered_items)
+
+    def _details_for_items(
+        self, conn: sqlite3.Connection, items: list[Item]
+    ) -> list[ItemDetail]:
+        """Attach batched related rows to already-loaded items."""
+
+        item_ids = [item.id for item in items]
+        if not item_ids:
+            return []
+        sources = self._sources.list_for_items(conn, item_ids)
+        assets = self._assets.list_for_items(conn, item_ids)
+        documents = self._documents.list_for_items(conn, item_ids)
+        revisions = self._revisions.list_for_items(conn, item_ids)
+        return [
+            ItemDetail(
+                item=item,
+                sources=tuple(sources.get(item.id, ())),
+                assets=tuple(assets.get(item.id, ())),
+                documents=tuple(documents.get(item.id, ())),
+                revisions=tuple(revisions.get(item.id, ())),
+            )
+            for item in items
+        ]
 
     # ------------------------------------------------------------------
     # Background jobs (the transport-neutral application boundary)

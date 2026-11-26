@@ -101,6 +101,12 @@ class RemoteApplicationAPI:
     def search(self, query: str, **kwargs: Any) -> dict[str, Any]:
         return self._request("search", {"query": query, **kwargs})
 
+    def list_details(self, **kwargs: Any) -> dict[str, Any]:
+        return self._request("list_details", kwargs)
+
+    def search_details(self, query: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("search_details", {"query": query, **kwargs})
+
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self._request("get_job", {"job_id": job_id})
 

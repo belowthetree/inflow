@@ -19,6 +19,7 @@ from typing import Any
 
 from ..ipc.errors import CoreConnectionFileError
 from ..ipc.protocol import PROTOCOL_VERSION
+from .acl import secure_runtime_directory
 from .paths import runtime_directory
 
 __all__ = [
@@ -129,14 +130,10 @@ def write_connection_file(
 
     if not isinstance(info, CoreConnectionInfo):
         raise TypeError("info must be a CoreConnectionInfo")
-    directory = runtime_directory(data_dir)
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise CoreConnectionFileError(
-            "cannot create the core runtime directory",
-            code="runtime_directory_error",
-        ) from exc
+    # The token file must never inherit a permissive parent ACL.  Hardening is
+    # idempotent and fails closed: without a private runtime directory no token
+    # is published.
+    directory = secure_runtime_directory(data_dir)
     target = directory / CONNECTION_FILENAME
     temporary = directory / (
         f".core.{os.getpid()}.{secrets.token_hex(6)}.tmp"

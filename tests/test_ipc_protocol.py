@@ -246,3 +246,31 @@ def test_process_jobs_can_be_hidden_from_transport_whitelist() -> None:
     )
     assert allowed.response["result"]["operation"] == "process_jobs"
     assert api.calls == [("process_jobs", {})]
+
+
+def test_aggregate_detail_methods_are_whitelisted() -> None:
+    api = FakeAPI()
+
+    listed = _dispatch(
+        _request(
+            method="list_details",
+            params={"limit": 20, "offset": 0},
+        ),
+        api=api,
+    )
+    assert listed.response["result"]["operation"] == "list_details"
+
+    searched = _dispatch(
+        _request(
+            method="search_details",
+            params={"query": "项目", "limit": 5},
+        ),
+        api=api,
+    )
+    assert searched.response["result"]["operation"] == "search_details"
+
+    rejected = _dispatch(
+        _request(method="search_details", params={"query": "x", "offset": 1}),
+        api=api,
+    )
+    assert _error(rejected)["code"] == INVALID_PARAMS

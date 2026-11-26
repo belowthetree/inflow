@@ -71,6 +71,16 @@ def test_cli_and_mcp_reuse_resident_core(tmp_path: Path, capsys, monkeypatch) ->
         found = json.loads(capsys.readouterr().out)["data"]
         assert found["results"][0]["item_id"] == note["item_id"]
 
+        remote_api = RemoteApplicationAPI(client, data_dir)
+        remote_list = remote_api.list_details(limit=5)
+        assert remote_list["items"]
+        assert any(item["documents"] for item in remote_list["items"])
+        remote_search = remote_api.search_details("remote")
+        assert remote_search["items"][0]["id"] == note["item_id"]
+        assert remote_search["items"][0]["documents"][0][
+            "canonical_text"
+        ] == "remote cli note"
+
         source = tmp_path / "remote.txt"
         source.write_text("remote background parse token", encoding="utf-8")
         assert (

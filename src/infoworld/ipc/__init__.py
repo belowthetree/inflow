@@ -1,6 +1,14 @@
-"""Windows named-pipe JSON-RPC transport for the resident InfoWorld core."""
+"""Windows named-pipe JSON-RPC transport for the resident InfoWorld core.
 
-from .client import CoreClient, exchange_raw_bytes, exchange_request
+Errors and protocol helpers are re-exported eagerly, but the client and server
+are resolved lazily: the client imports ``infoworld.runtime.connection``, which
+itself imports ``ipc.errors``.  Importing the client eagerly here would create
+a package-initialisation cycle for callers that import the runtime first (for
+example ``infoworld.runtime.connection`` or ``infoworld.runtime.acl``).
+"""
+
+from __future__ import annotations
+
 from .errors import (
     CoreAlreadyRunningError,
     CoreClientError,
@@ -23,7 +31,6 @@ from .protocol import (
     error_response,
     parse_request,
 )
-from .server import IPCServer
 
 __all__ = [
     "CoreAlreadyRunningError",
@@ -49,3 +56,19 @@ __all__ = [
     "exchange_request",
     "parse_request",
 ]
+
+_CLIENT_NAMES = frozenset(
+    {"CoreClient", "exchange_raw_bytes", "exchange_request"}
+)
+
+
+def __getattr__(name: str):
+    if name in _CLIENT_NAMES:
+        from . import client
+
+        return getattr(client, name)
+    if name == "IPCServer":
+        from .server import IPCServer
+
+        return IPCServer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

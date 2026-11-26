@@ -12,6 +12,7 @@ from ..api import ApplicationAPI
 from ..ipc.errors import CoreIPCError
 from ..ipc.protocol import PROTOCOL_VERSION, CoreDispatcher
 from ..ipc.server import IPCServer
+from .acl import secure_runtime_directory
 from .connection import (
     CoreConnectionInfo,
     new_connection_info,
@@ -116,6 +117,9 @@ class CoreService:
 
         lock = SingleInstanceLock(self._data_dir)
         lock.acquire()
+        # Before any token can be written, make the runtime directory private to
+        # the current user even when the data directory is a shared folder.
+        secure_runtime_directory(self._data_dir)
 
         api: ApplicationAPI | None = None
         scheduler: WorkerScheduler | None = None

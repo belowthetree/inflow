@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from typing import Any, Mapping
 
 from ..domain.enums import ItemType, SecurityLevel
@@ -71,6 +72,10 @@ def _load_mapping(value: str, *, field: str) -> dict[str, Any]:
             f"stored {field} is not a JSON object", details={"field": field}
         )
     return decoded
+
+
+def _placeholders(values: Sequence[str]) -> str:
+    return ",".join("?" for _ in values)
 
 
 def _row_to_item(row: sqlite3.Row) -> Item:
@@ -215,6 +220,26 @@ class ItemRepository:
         ).fetchall()
         return [_row_to_item(row) for row in rows]
 
+    def list_by_ids(
+        self,
+        conn: sqlite3.Connection,
+        item_ids: Sequence[str],
+        *,
+        include_deleted: bool = False,
+    ) -> list[Item]:
+        """Load several items with one query; callers order the result."""
+
+        if not item_ids:
+            return []
+        sql = (
+            f"SELECT {_ITEM_COLUMNS} FROM items "
+            f"WHERE id IN ({_placeholders(item_ids)})"
+        )
+        if not include_deleted:
+            sql += " AND deleted_at IS NULL"
+        rows = conn.execute(sql, tuple(item_ids)).fetchall()
+        return [_row_to_item(row) for row in rows]
+
 
 class SourceRepository:
     """Persistence for item provenance records."""
@@ -242,6 +267,24 @@ class SourceRepository:
             (item_id,),
         ).fetchall()
         return [_row_to_source(row) for row in rows]
+
+    def list_for_items(
+        self, conn: sqlite3.Connection, item_ids: Sequence[str]
+    ) -> dict[str, list[Source]]:
+        """Batch provenance lookup used by aggregate reads (no N+1)."""
+
+        if not item_ids:
+            return {}
+        rows = conn.execute(
+            f"SELECT {_SOURCE_COLUMNS} FROM sources "
+            f"WHERE item_id IN ({_placeholders(item_ids)}) "
+            "ORDER BY captured_at ASC, id ASC",
+            tuple(item_ids),
+        ).fetchall()
+        grouped: dict[str, list[Source]] = {}
+        for row in rows:
+            grouped.setdefault(row["item_id"], []).append(_row_to_source(row))
+        return grouped
 
 
 class AssetRepository:
@@ -272,6 +315,24 @@ class AssetRepository:
             (item_id,),
         ).fetchall()
         return [_row_to_asset(row) for row in rows]
+
+    def list_for_items(
+        self, conn: sqlite3.Connection, item_ids: Sequence[str]
+    ) -> dict[str, list[Asset]]:
+        """Batch asset lookup used by aggregate reads (no N+1)."""
+
+        if not item_ids:
+            return {}
+        rows = conn.execute(
+            f"SELECT {_ASSET_COLUMNS} FROM assets "
+            f"WHERE item_id IN ({_placeholders(item_ids)}) "
+            "ORDER BY created_at ASC, id ASC",
+            tuple(item_ids),
+        ).fetchall()
+        grouped: dict[str, list[Asset]] = {}
+        for row in rows:
+            grouped.setdefault(row["item_id"], []).append(_row_to_asset(row))
+        return grouped
 
 
 class DocumentRepository:
@@ -320,6 +381,26 @@ class DocumentRepository:
         ).fetchall()
         return [_row_to_document(row) for row in rows]
 
+    def list_for_items(
+        self, conn: sqlite3.Connection, item_ids: Sequence[str]
+    ) -> dict[str, list[Document]]:
+        """Batch canonical-text lookup used by aggregate reads (no N+1)."""
+
+        if not item_ids:
+            return {}
+        rows = conn.execute(
+            f"SELECT {_DOCUMENT_COLUMNS} FROM documents "
+            f"WHERE item_id IN ({_placeholders(item_ids)}) "
+            "ORDER BY revision ASC, id ASC",
+            tuple(item_ids),
+        ).fetchall()
+        grouped: dict[str, list[Document]] = {}
+        for row in rows:
+            grouped.setdefault(row["item_id"], []).append(
+                _row_to_document(row)
+            )
+        return grouped
+
 
 class RevisionRepository:
     """Persistence for item revision markers."""
@@ -346,6 +427,24 @@ class RevisionRepository:
             (item_id,),
         ).fetchall()
         return [_row_to_revision(row) for row in rows]
+
+    def list_for_items(
+        self, conn: sqlite3.Connection, item_ids: Sequence[str]
+    ) -> dict[str, list[Revision]]:
+        """Batch revision lookup used by aggregate reads."""
+
+        if not item_ids:
+            return {}
+        rows = conn.execute(
+            f"SELECT {_REVISION_COLUMNS} FROM revisions "
+            f"WHERE item_id IN ({_placeholders(item_ids)}) "
+            "ORDER BY revision ASC, id ASC",
+            tuple(item_ids),
+        ).fetchall()
+        grouped: dict[str, list[Revision]] = {}
+        for row in rows:
+            grouped.setdefault(row["item_id"], []).append(_row_to_revision(row))
+        return grouped
 
 
 class SearchRepository:

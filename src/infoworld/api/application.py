@@ -39,7 +39,9 @@ _PUBLIC_OPERATIONS = frozenset(
         "get_item",
         "list",
         "list_items",
+        "list_details",
         "search",
+        "search_details",
         "get_job",
         "list_jobs",
         "retry_job",
@@ -236,6 +238,35 @@ class ApplicationAPI:
     # Descriptive alias used by callers that prefer explicit names.
     list_items = list
 
+    def list_details(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        item_type: str | None = None,
+        security_level: str | None = None,
+        include_deleted: bool = False,
+    ) -> dict[str, Any]:
+        """List items together with sources, assets and documents.
+
+        This aggregate payload keeps the desktop list view to one IPC request
+        instead of one ``get`` per visible row.  Items stay in list order.
+        """
+
+        details = self._service.list_details(
+            limit=limit,
+            offset=offset,
+            item_type=item_type,
+            security_level=security_level,
+            include_deleted=include_deleted,
+        )
+        return {
+            "items": [detail_payload(detail) for detail in details],
+            "count": len(details),
+            "limit": limit,
+            "offset": offset,
+        }
+
     def search(
         self,
         query: str,
@@ -258,6 +289,28 @@ class ApplicationAPI:
                 search_result_payload(result) for result in results
             ],
             "count": len(results),
+        }
+
+    def search_details(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        item_type: str | None = None,
+        security_level: str | None = None,
+    ) -> dict[str, Any]:
+        """Search and return ranked details without a per-result detail read."""
+
+        details = self._service.search_details(
+            query,
+            limit=limit,
+            item_type=item_type,
+            security_level=security_level,
+        )
+        return {
+            "query": query,
+            "items": [detail_payload(detail) for detail in details],
+            "count": len(details),
         }
 
     # ------------------------------------------------------------------

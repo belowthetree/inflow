@@ -119,6 +119,40 @@ def test_list_and_search_filters(tmp_path) -> None:
             api.search("alpha", security_level="secret")
 
 
+def test_aggregate_detail_payloads_match_get(tmp_path) -> None:
+    with ApplicationAPI(tmp_path / "data") as api:
+        note = api.capture_text("aggregate alpha body", title="Aggregate")
+        source = tmp_path / "attachment.txt"
+        source.write_text("file aggregate body", encoding="utf-8")
+        captured_file = api.capture_file(source, title="Attachment")
+
+        listed = api.list_details()
+        json.dumps(listed, ensure_ascii=False)
+        assert listed["count"] == 2
+        assert {item["id"] for item in listed["items"]} == {
+            note["item_id"],
+            captured_file["item_id"],
+        }
+        listed_note = next(
+            item for item in listed["items"] if item["id"] == note["item_id"]
+        )
+        assert listed_note == api.get(note["item_id"])
+
+        searched = api.search_details("aggregate")
+        json.dumps(searched, ensure_ascii=False)
+        assert searched["query"] == "aggregate"
+        assert [item["id"] for item in searched["items"]] == [note["item_id"]]
+        assert searched["items"][0]["documents"][0]["canonical_text"] == (
+            "aggregate alpha body"
+        )
+
+        assert api.list_details(item_type="document")["items"][0]["id"] == (
+            captured_file["item_id"]
+        )
+        assert api.list_details(limit=1)["count"] == 1
+        assert api.list_details(limit=1, offset=1)["count"] == 1
+
+
 def test_data_survives_reopen(tmp_path) -> None:
     data_dir = tmp_path / "data"
     first = ApplicationAPI(data_dir)

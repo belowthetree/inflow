@@ -179,3 +179,62 @@ def test_search_after_reopen(corpus, tmp_path) -> None:
         assert len(reopened.list_items()) == 5
     finally:
         reopened.close()
+
+
+def test_list_details_includes_related_records_in_list_order(corpus) -> None:
+    service = corpus.service
+    items = service.list_items(limit=5)
+    details = service.list_details(limit=5)
+
+    assert [detail.item.id for detail in details] == [item.id for item in items]
+    alpha = next(detail for detail in details if detail.item.id == corpus.alpha.id)
+    assert [source.kind.value for source in alpha.sources] == ["text"]
+    assert [document.canonical_text for document in alpha.documents] == [
+        "项目 Alpha 计划：数据库迁移与备份。\n包含 Python 和 SQLite。"
+    ]
+    assert [revision.revision for revision in alpha.revisions] == [1]
+
+
+def test_list_details_respects_filters_and_pagination(corpus) -> None:
+    service = corpus.service
+    webpages = service.list_details(item_type=ItemType.WEBPAGE)
+    assert [detail.item.id for detail in webpages] == [corpus.url_item.id]
+
+    first_page = service.list_details(limit=2)
+    second_page = service.list_details(limit=2, offset=2)
+    assert len(first_page) == len(second_page) == 2
+    assert not (
+        {detail.item.id for detail in first_page}
+        & {detail.item.id for detail in second_page}
+    )
+
+
+def test_search_details_keeps_rank_and_attaches_documents(corpus) -> None:
+    service = corpus.service
+    results = service.search("Python", limit=10)
+    details = service.search_details("Python", limit=10)
+
+    expected_order = []
+    for result in results:
+        if result.item_id not in expected_order:
+            expected_order.append(result.item_id)
+    assert [detail.item.id for detail in details] == expected_order
+    fetched = next(
+        detail for detail in details if detail.item.id == corpus.search_notes.id
+    )
+    assert [document.canonical_text for document in fetched.documents] == [
+        "Python sqlite FTS5 search notes"
+    ]
+    assert [asset.original_name for asset in fetched.assets] == []
+
+
+def test_search_details_filters_and_rejects_secret(corpus) -> None:
+    service = corpus.service
+    assert [
+        detail.item.id
+        for detail in service.search_details(
+            "alpha", security_level=SecurityLevel.PRIVATE
+        )
+    ] == [corpus.private.id]
+    with pytest.raises(InvalidQueryError):
+        service.search_details("alpha", security_level=SecurityLevel.SECRET)
