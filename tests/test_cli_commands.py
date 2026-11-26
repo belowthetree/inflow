@@ -340,3 +340,56 @@ def test_mcp_serve_permission_flags(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("INFOWORLD_MCP_ALLOW_WRITE", "1")
     assert main(["--data-dir", str(data_dir), "mcp", "serve", "--stdio"]) == 0
     assert seen["policy"].allow_write is True
+
+
+def test_index_status_and_rebuild_are_json_safe(tmp_path, capsys) -> None:
+    data_dir = tmp_path / "index-cli"
+    assert (
+        main(
+            [
+                "--data-dir",
+                str(data_dir),
+                "add-text",
+                "索引 CLI 正文 uniqueindexword",
+                "--title",
+                "索引命令",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert (
+        main(["--data-dir", str(data_dir), "--json", "index", "status"]) == 0
+    )
+    _, status = _json_out(capsys)
+    assert status["data"]["active_generation"] == 1
+    assert status["data"]["chunk_count"] >= 1
+    assert status["data"]["status"] == "ready"
+
+    assert (
+        main(["--data-dir", str(data_dir), "--json", "index", "rebuild"]) == 0
+    )
+    _, rebuilt = _json_out(capsys)
+    assert rebuilt["data"]["active_generation"] == 2
+    assert rebuilt["data"]["document_count"] == 1
+
+
+def test_cancel_cli_marks_a_queued_file_job(tmp_path, capsys) -> None:
+    data_dir = tmp_path / "cancel-cli"
+    source = tmp_path / "queued.txt"
+    source.write_text("queued body", encoding="utf-8")
+
+    assert (
+        main(["--data-dir", str(data_dir), "--json", "add", str(source)]) == 0
+    )
+    _, captured = _json_out(capsys)
+    job_id = captured["data"]["job_id"]
+    assert job_id
+
+    assert (
+        main(["--data-dir", str(data_dir), "--json", "cancel", job_id]) == 0
+    )
+    _, cancelled = _json_out(capsys)
+    assert cancelled["data"]["status"] == "cancelled"
+    assert cancelled["data"]["id"] == job_id

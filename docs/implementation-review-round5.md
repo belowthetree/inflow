@@ -48,7 +48,7 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| `pytest -q` | **353 passed** |
+| `pytest -q` | **355 passed** |
 | `npm test`（desktop） | 9 文件 / **43 passed** |
 | `npm run build` | `tsc --noEmit` + Vite 通过 |
 | `cargo check --all-targets` | 通过 |
@@ -58,7 +58,7 @@
 | 迁移测试 | v1 库升级到 v2 后分块回填、搜索命中 |
 | OCR/ASR 测试 | 伪造引擎覆盖图片、扫描 PDF、依赖缺失、临时文件清理、whisper-cli 输出解析 |
 
-新增测试：`tests/test_parsing_chunking.py`、`tests/test_classification.py`、`tests/test_index_generations.py`、`tests/test_parsing_ocr.py`；桌面新增任务中心、任务轮询、文件选择器、悬浮球拖放、分类展示测试。
+新增测试：`tests/test_parsing_chunking.py`、`tests/test_classification.py`、`tests/test_index_generations.py`、`tests/test_parsing_ocr.py`、CLI 的索引/取消命令测试；桌面新增任务中心、任务轮询、文件选择器、悬浮球拖放、分类展示测试。
 
 ## 4. 已知限制与人工验收
 

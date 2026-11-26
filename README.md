@@ -121,7 +121,7 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo check --all-targets`、`cargo test`（13 项通过，1 项 ignored 原生往返）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 353 项通过，桌面 Vitest 9 个文件 / 43 项通过。
+原生验证结果：`cargo check --all-targets`、`cargo test`（13 项通过，1 项 ignored 原生往返）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 355 项通过，桌面 Vitest 9 个文件 / 43 项通过。
 
 Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
