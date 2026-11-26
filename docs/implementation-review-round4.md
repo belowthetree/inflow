@@ -54,6 +54,7 @@
 - 单次最多 20 个文件，单个失败不影响其余文件，显示首个错误。
 - `capabilities/main.json` 仅新增拖放事件所需的 `core:event:allow-listen` 和 `allow-unlisten`，未引入文件系统、Shell、HTTP 或对话框插件。
 - Rust 重新映射 `capture_file` 的 DTO：解析完成前 `content=""`、`saveMode=managed`、`jobId` 为真实任务 ID。
+- 详情页来源展示同步收紧：文本不再显示内部 `inline:<uuid>` 地址；本机文件路径默认折叠在“显示本机路径”下，避免截图或共享界面时泄露目录结构。
 
 ## 4. 验证
 
@@ -62,14 +63,14 @@
 | `python -m compileall -q src` | 通过 |
 | `pytest -q` | **323 passed**（新增 14 项文档解析测试） |
 | `git diff --check` | 通过 |
-| `npm test`（desktop） | 6 文件 / **30 项**通过 |
+| `npm test`（desktop） | 7 文件 / **33 项**通过 |
 | `npm run build`（desktop） | `tsc --noEmit` 与 Vite 构建通过 |
 | `cargo check --all-targets` | 通过，无警告 |
 | `cargo test` | **8 passed** |
 | 原生 sidecar 往返（ignored） | **1 passed**，新增 HTML 文件收入 → job succeeded → 正文可读校验 |
 | `cargo build` | 通过 |
 
-解析器测试覆盖：HTML 标题/脚本剔除/charset、PDF 文本与空白扫描件、DOCX 段落/表格/损坏包、XLSX 多表/空表、PPTX 幻灯片/表格/备注、扩展名回退选择、zip 膨胀预算，以及“HTML 文件收入 → 后台解析 → 可搜索”和“损坏 PDF 保留原文并记录失败”两条跨层用例。桌面测试新增拖放纯函数和 hook 用例（悬停投放层、成功/失败状态、去重与数量上限），不依赖真实 OS 拖放。
+解析器测试覆盖：HTML 标题/脚本剔除/charset、PDF 文本与空白扫描件、DOCX 段落/表格/损坏包、XLSX 多表/空表、PPTX 幻灯片/表格/备注、扩展名回退选择、zip 膨胀预算，以及“HTML 文件收入 → 后台解析 → 可搜索”和“损坏 PDF 保留原文并记录失败”两条跨层用例。桌面测试新增拖放纯函数和 hook 用例（悬停投放层、成功/失败状态、去重与数量上限），以及详情来源展示用例（隐藏 inline 地址、折叠/展开本机路径），不依赖真实 OS 拖放。
 
 ## 5. 迭代 2 剩余事项
 

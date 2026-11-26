@@ -110,11 +110,24 @@ export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
             <dt>描述</dt>
             <dd>{item.source.label}</dd>
           </div>
-          {item.source.location ? (
+          {item.source.kind === "url" && item.source.location ? (
             <div className="source-location">
               <dt>地址</dt>
               <dd>
                 <code title={item.source.location}>{item.source.location}</code>
+              </dd>
+            </div>
+          ) : null}
+          {item.source.kind === "file" && item.source.location ? (
+            <div className="source-location source-path">
+              <dt>本机路径</dt>
+              <dd>
+                <details>
+                  <summary>显示本机路径</summary>
+                  <code title={item.source.location}>
+                    {item.source.location}
+                  </code>
+                </details>
               </dd>
             </div>
           ) : null}

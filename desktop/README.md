@@ -167,6 +167,7 @@ persistence: true;
 
 - 快速收入、列表、搜索、详情、空/加载/错误状态保持原行为。
 - 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，显示投放提示层和后台解析状态。
+- 文本来源不再显示内部 `inline:` 地址；本机文件路径默认折叠，点击“显示本机路径”才展开。
 - 浏览器预览继续显示 Mock 的内存数据提示。
 
 悬浮球：
@@ -190,8 +191,8 @@ persistence: true;
 
 ```text
 npm test
-Test Files  6 passed (6)
-Tests       30 passed (30)
+Test Files  7 passed (7)
+Tests       33 passed (33)
 
 npm run build
 ✓ tsc --noEmit

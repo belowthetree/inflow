@@ -910,6 +910,17 @@ button:disabled {
   word-break: break-all;
 }
 
+.source-path summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--accent-strong);
+}
+
+.source-path code {
+  display: block;
+  margin-top: 4px;
+}
+
 .detail-footer {
   display: flex;
   flex-wrap: wrap;
