@@ -58,7 +58,7 @@ def make_item(
 
 def test_jobs_schema_is_independent_and_idempotent(database) -> None:
     queue = JobQueue(database)
-    assert database.schema_version == 1
+    assert database.schema_version == 2
     assert queue.job_schema_version == JOB_SCHEMA_VERSION
 
     with database.read() as conn:

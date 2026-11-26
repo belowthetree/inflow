@@ -130,6 +130,12 @@ class RemoteApplicationAPI:
             {} if max_jobs is None else {"max_jobs": max_jobs},
         )
 
+    def index_status(self) -> dict[str, Any]:
+        return self._request("index_status", {})
+
+    def rebuild_index(self) -> dict[str, Any]:
+        return self._request("rebuild_index", {})
+
     error_response = staticmethod(ApplicationAPI.error_response)
 
     def invoke(self, operation: str, /, *args: Any, **kwargs: Any) -> dict[str, Any]:

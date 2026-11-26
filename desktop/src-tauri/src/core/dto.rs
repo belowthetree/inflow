@@ -17,6 +17,7 @@ pub struct LibraryItem {
     pub primary_type: String,
     pub content: String,
     pub tags: Vec<String>,
+    pub category: Option<String>,
     pub source: ItemSource,
     pub security_level: String,
     pub save_mode: String,
@@ -210,14 +211,26 @@ fn build_item(
         .get("current_revision")
         .and_then(Value::as_u64)
         .unwrap_or(1);
+    let tags = item
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
 
     Ok(LibraryItem {
         id: id.to_string(),
         title: title.to_string(),
         primary_type: primary_type.to_string(),
         content,
-        // The M1 core has no classification labels yet; never invent tags.
-        tags: Vec::new(),
+        tags,
+        category: optional_text(item, "category"),
         source,
         security_level: security_level.to_string(),
         save_mode,
@@ -404,6 +417,18 @@ mod tests {
         assert_eq!(item.source.location.as_deref(), Some("inline:1111"));
         assert_eq!(item.save_mode, "inline");
         assert!(item.tags.is_empty());
+        assert_eq!(item.category, None);
+    }
+
+    #[test]
+    fn maps_classification_fields_when_present() {
+        let mut payload = detail();
+        payload["category"] = json!("文档");
+        payload["tags"] = json!(["PDF", "报告"]);
+
+        let item = map_detail(&payload).expect("detail must map");
+        assert_eq!(item.category.as_deref(), Some("文档"));
+        assert_eq!(item.tags, vec!["PDF", "报告"]);
     }
 
     #[test]

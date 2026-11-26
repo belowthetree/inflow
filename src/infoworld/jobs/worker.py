@@ -30,7 +30,9 @@ from ..domain.errors import (
 )
 from ..domain.models import Asset, Document, Item, Source
 from ..domain.validation import ensure_utc, utc_now
+from ..classification import classify_item
 from ..storage.database import Database
+from ..storage.index import IndexManager
 from ..storage.object_store import ObjectStore
 from ..storage.repositories import (
     AssetRepository,
@@ -73,6 +75,7 @@ class ProcessingService:
         *,
         registry: ParserRegistry | None = None,
         queue: JobQueue | None = None,
+        index_manager: IndexManager | None = None,
         max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
         max_text_chars: int = DEFAULT_MAX_TEXT_CHARS,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
@@ -103,6 +106,8 @@ class ProcessingService:
         self._queue = queue or JobQueue(
             database, retry_base_seconds=retry_base_seconds
         )
+        self._index = index_manager or IndexManager(database)
+        self._index.ensure_current()
         self._items = ItemRepository()
         self._assets = AssetRepository()
         self._sources = SourceRepository()
@@ -321,6 +326,8 @@ class ProcessingService:
             item_id=item.id,
             expected_revision=item.current_revision,
             document=document,
+            mime_type=asset.mime_type,
+            original_name=asset.original_name,
         )
         self._report_progress(job.id, 90, now=now)
         return self._queue.succeed(job.id, now=now)
@@ -346,6 +353,8 @@ class ProcessingService:
         item_id: str,
         expected_revision: int,
         document: Document,
+        mime_type: str,
+        original_name: str,
     ) -> None:
         with self._db.transaction() as conn:
             item = self._items.get(conn, item_id)
@@ -365,6 +374,25 @@ class ProcessingService:
             ):
                 return
             self._documents.add(conn, document, item_title=item.title)
+            classification = classify_item(
+                title=item.title,
+                item_type=item.primary_type,
+                mime_type=mime_type,
+                original_name=original_name,
+                text=document.canonical_text,
+                source_kind="file",
+            )
+            self._items.update_classification(
+                conn,
+                item_id,
+                category=classification.category,
+                tags=classification.tags,
+            )
+            # Chunks and FTS rows commit together with the document; a failed
+            # chunk insert rolls the whole derived layer back.
+            self._index.chunk_document(
+                conn, document, item_title=item.title
+            )
 
     def _read_asset(
         self, item: Item, asset: Asset, sources: list[Source]

@@ -28,7 +28,9 @@ from .validation import (
     coerce_sha256,
     coerce_uuid,
     ensure_utc,
+    normalize_category,
     normalize_mime_type,
+    normalize_tags,
     normalize_title,
     utc_now,
 )
@@ -69,6 +71,8 @@ class Item:
     updated_at: datetime = field(default_factory=utc_now)
     summary: str | None = None
     deleted_at: datetime | None = None
+    category: str | None = None
+    tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", coerce_uuid(self.id, field="id"))
@@ -105,6 +109,16 @@ class Item:
         object.__setattr__(self, "created_at", created)
         object.__setattr__(self, "updated_at", updated)
         object.__setattr__(self, "summary", _optional_text(self.summary, field_name="summary"))
+        object.__setattr__(
+            self,
+            "category",
+            normalize_category(self.category, field="category"),
+        )
+        object.__setattr__(
+            self,
+            "tags",
+            normalize_tags(self.tags, field="tags"),
+        )
         if self.deleted_at is not None:
             object.__setattr__(
                 self,
@@ -314,6 +328,83 @@ class Revision:
         )
         object.__setattr__(
             self, "created_at", ensure_utc(self.created_at, field="created_at")
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentChunk:
+    """A searchable span of one document revision in an index generation."""
+
+    id: str
+    document_id: str
+    item_id: str
+    revision: int
+    generation: int
+    ordinal: int
+    content: str
+    content_hash: str
+    char_start: int
+    char_end: int
+    chunker_version: str
+    created_at: datetime = field(default_factory=utc_now)
+    heading: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", coerce_uuid(self.id, field="id"))
+        object.__setattr__(
+            self, "document_id", coerce_uuid(self.document_id, field="document_id")
+        )
+        object.__setattr__(
+            self, "item_id", coerce_uuid(self.item_id, field="item_id")
+        )
+        object.__setattr__(
+            self, "revision", _validate_revision(self.revision, field_name="revision")
+        )
+        if (
+            isinstance(self.generation, bool)
+            or not isinstance(self.generation, int)
+            or self.generation < 1
+        ):
+            raise ValidationError(
+                "generation must be a positive integer", field="generation"
+            )
+        if (
+            isinstance(self.ordinal, bool)
+            or not isinstance(self.ordinal, int)
+            or self.ordinal < 0
+        ):
+            raise ValidationError(
+                "ordinal must be a non-negative integer", field="ordinal"
+            )
+        if not isinstance(self.content, str) or not self.content.strip():
+            raise ValidationError(
+                "content must be non-empty text", field="content"
+            )
+        object.__setattr__(
+            self, "content_hash", coerce_sha256(self.content_hash, field="content_hash")
+        )
+        for name in ("char_start", "char_end"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValidationError(
+                    f"{name} must be a non-negative integer", field=name
+                )
+        if self.char_end < self.char_start:
+            raise ValidationError(
+                "char_end must not be earlier than char_start", field="char_end"
+            )
+        if not isinstance(self.chunker_version, str) or not self.chunker_version.strip():
+            raise ValidationError(
+                "chunker_version must be non-empty text", field="chunker_version"
+            )
+        object.__setattr__(
+            self, "chunker_version", self.chunker_version.strip()
+        )
+        object.__setattr__(
+            self, "created_at", ensure_utc(self.created_at, field="created_at")
+        )
+        object.__setattr__(
+            self, "heading", _optional_text(self.heading, field_name="heading")
         )
 
 

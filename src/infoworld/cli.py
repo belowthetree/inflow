@@ -186,6 +186,24 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument("--max-jobs", type=int)
     process.set_defaults(handler=_handle_process)
 
+    index_parser = subparsers.add_parser(
+        "index", help="inspect or rebuild the structured chunk index"
+    )
+    _add_common_arguments(index_parser, suppress_defaults=True)
+    index_subparsers = index_parser.add_subparsers(
+        dest="index_command", required=True
+    )
+    index_status_parser = index_subparsers.add_parser(
+        "status", help="show the active index generation and counts"
+    )
+    _add_common_arguments(index_status_parser, suppress_defaults=True)
+    index_status_parser.set_defaults(handler=_handle_index_status)
+    index_rebuild_parser = index_subparsers.add_parser(
+        "rebuild", help="rebuild chunks from every canonical document"
+    )
+    _add_common_arguments(index_rebuild_parser, suppress_defaults=True)
+    index_rebuild_parser.set_defaults(handler=_handle_index_rebuild)
+
     mcp = subparsers.add_parser("mcp", help="MCP server integration")
     mcp_subparsers = mcp.add_subparsers(dest="mcp_command", required=True)
     mcp_serve = mcp_subparsers.add_parser(
@@ -417,6 +435,32 @@ def _handle_process(api: ApplicationAPI, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_index_status(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.index_status()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    print(f"Generation: {payload['active_generation']}")
+    print(f"Chunker:    {payload['chunker_version']}")
+    print(f"Status:     {payload['status']}")
+    print(f"Documents:  {payload['document_count']}")
+    print(f"Chunks:     {payload['chunk_count']}")
+    return EXIT_OK
+
+
+def _handle_index_rebuild(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.rebuild_index()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    print(
+        f"Built generation {payload['active_generation']} "
+        f"({payload['document_count']} documents, "
+        f"{payload['chunk_count']} chunks)"
+    )
+    return EXIT_OK
+
+
 def _handle_mcp_serve(api: ApplicationAPI, args: argparse.Namespace) -> int:
     from .mcp_server import McpPolicy, run_stdio
 
@@ -477,6 +521,16 @@ def _handle_core_status(api: ApplicationAPI | None, args: argparse.Namespace) ->
         )
     else:
         print("Jobs:      unavailable")
+    index = payload.get("index") or {}
+    if index.get("available", True):
+        print(
+            "Index:     "
+            f"generation={index.get('active_generation', 0)} "
+            f"chunks={index.get('chunk_count', 0)} "
+            f"status={index.get('status', 'unknown')}"
+        )
+    else:
+        print("Index:     unavailable")
     return EXIT_OK
 
 

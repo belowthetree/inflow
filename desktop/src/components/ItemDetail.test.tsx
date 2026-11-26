@@ -81,4 +81,28 @@ describe("ItemDetail 来源展示", () => {
       screen.getByText("https://example.com/docs"),
     ).toBeInTheDocument();
   });
+
+  it("展示核心分类类别与标签", () => {
+    render(
+      <ItemDetail
+        item={item({
+          primaryType: "document",
+          category: "文档",
+          tags: ["PDF", "报告"],
+        })}
+        state="ready"
+        error={null}
+        onRetry={() => {}}
+      />,
+    );
+
+    // 类别同时出现在顶部类型徽标和详情元信息中。
+    expect(screen.getAllByText("文档")).toHaveLength(2);
+    expect(screen.getByRole("list", { name: "标签" })).toHaveTextContent(
+      "#PDF",
+    );
+    expect(screen.getByRole("list", { name: "标签" })).toHaveTextContent(
+      "#报告",
+    );
+  });
 });

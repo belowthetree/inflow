@@ -18,7 +18,7 @@ from typing import Iterator
 from ..domain.errors import SchemaError, StorageError
 from ..domain.validation import format_timestamp, utc_now
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_V1_TABLES: tuple[str, ...] = (
     """
@@ -131,6 +131,69 @@ _FTS_UNICODE61 = (
     "CREATE VIRTUAL TABLE documents_fts USING fts5("
     "document_id UNINDEXED, item_id UNINDEXED, title, body, "
     "tokenize='unicode61 remove_diacritics 2')"
+)
+
+# Schema v2 adds structured chunks, index generations, and item classification.
+# ``ALTER TABLE`` statements run on both fresh and migrated databases; v1 never
+# had these columns, so applying them exactly once per database is safe.
+_SCHEMA_V2_TABLES: tuple[str, ...] = (
+    "ALTER TABLE items ADD COLUMN category TEXT",
+    "ALTER TABLE items ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+    """
+    CREATE TABLE index_generations (
+        generation INTEGER PRIMARY KEY NOT NULL,
+        chunker_version TEXT NOT NULL,
+        status TEXT NOT NULL,
+        document_count INTEGER NOT NULL DEFAULT 0,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        CHECK (generation >= 1),
+        CHECK (status IN ('building', 'ready', 'failed')),
+        CHECK (document_count >= 0),
+        CHECK (chunk_count >= 0)
+    )
+    """,
+    """
+    CREATE TABLE chunks (
+        id TEXT PRIMARY KEY NOT NULL,
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        generation INTEGER NOT NULL
+            REFERENCES index_generations(generation) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        heading TEXT,
+        content TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        char_start INTEGER NOT NULL,
+        char_end INTEGER NOT NULL,
+        chunker_version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (document_id, generation, ordinal),
+        CHECK (length(id) = 36),
+        CHECK (revision >= 1),
+        CHECK (ordinal >= 0),
+        CHECK (char_start >= 0),
+        CHECK (char_end >= char_start),
+        CHECK (length(content_hash) = 64)
+    )
+    """,
+    "CREATE INDEX idx_chunks_item ON chunks(item_id, revision DESC)",
+    "CREATE INDEX idx_chunks_document "
+    "ON chunks(document_id, generation, ordinal)",
+    "CREATE INDEX idx_chunks_generation ON chunks(generation)",
+)
+
+_CHUNKS_FTS_TRIGRAM = (
+    "CREATE VIRTUAL TABLE chunks_fts USING fts5("
+    "chunk_id UNINDEXED, item_id UNINDEXED, generation UNINDEXED, "
+    "title, body, tokenize='trigram')"
+)
+_CHUNKS_FTS_UNICODE61 = (
+    "CREATE VIRTUAL TABLE chunks_fts USING fts5("
+    "chunk_id UNINDEXED, item_id UNINDEXED, generation UNINDEXED, "
+    "title, body, tokenize='unicode61 remove_diacritics 2')"
 )
 
 
@@ -255,6 +318,9 @@ class Database:
                 for statement in _SCHEMA_V1_TABLES:
                     conn.execute(statement)
                 tokenizer = self._create_fts(conn)
+                for statement in _SCHEMA_V2_TABLES:
+                    conn.execute(statement)
+                self._create_chunks_fts(conn, tokenizer)
                 conn.execute(
                     "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
                     ("fts_tokenizer", tokenizer),
@@ -266,9 +332,38 @@ class Database:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self._schema_version = SCHEMA_VERSION
             self._fts_tokenizer = tokenizer
+        elif version == 1:
+            with self.transaction() as conn:
+                tokenizer = self._read_fts_tokenizer(conn)
+                for statement in _SCHEMA_V2_TABLES:
+                    conn.execute(statement)
+                self._create_chunks_fts(conn, tokenizer)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (SCHEMA_VERSION, format_timestamp(utc_now())),
+                )
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._schema_version = SCHEMA_VERSION
+            self._fts_tokenizer = tokenizer
         else:
             self._schema_version = version
             self._fts_tokenizer = self._read_fts_tokenizer(connection)
+
+    @staticmethod
+    def _create_chunks_fts(
+        connection: sqlite3.Connection, tokenizer: str
+    ) -> None:
+        statement = (
+            _CHUNKS_FTS_TRIGRAM
+            if tokenizer == "trigram"
+            else _CHUNKS_FTS_UNICODE61
+        )
+        try:
+            connection.execute(statement)
+        except sqlite3.OperationalError as exc:
+            raise SchemaError(
+                "failed to create the structured chunk search index"
+            ) from exc
 
     @staticmethod
     def _create_fts(connection: sqlite3.Connection) -> str:

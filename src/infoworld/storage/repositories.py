@@ -12,6 +12,7 @@ from ..domain.errors import InvalidQueryError, StorageError
 from ..domain.models import (
     Asset,
     Document,
+    DocumentChunk,
     Item,
     Revision,
     SearchResult,
@@ -27,7 +28,8 @@ from .search import (
 
 _ITEM_COLUMNS = (
     "id, title, primary_type, security_level, cloud_policy, "
-    "current_revision, created_at, updated_at, summary, deleted_at"
+    "current_revision, created_at, updated_at, summary, deleted_at, "
+    "category, tags_json"
 )
 _SOURCE_COLUMNS = (
     "id, item_id, kind, uri_or_path, captured_at, source_app, metadata_json"
@@ -43,6 +45,38 @@ _DOCUMENT_COLUMNS = (
 _REVISION_COLUMNS = (
     "id, item_id, revision, patch_json, actor, created_at"
 )
+_CHUNK_COLUMNS = (
+    "id, document_id, item_id, revision, generation, ordinal, heading, "
+    "content, content_hash, char_start, char_end, chunker_version, created_at"
+)
+
+
+def _load_tags(value: str, *, field: str) -> tuple[str, ...]:
+    try:
+        decoded = json.loads(value)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise StorageError(
+            f"stored {field} is not valid JSON", details={"field": field}
+        ) from exc
+    if not isinstance(decoded, list):
+        raise StorageError(
+            f"stored {field} is not a JSON array", details={"field": field}
+        )
+    return tuple(str(tag) for tag in decoded)
+
+
+def _dump_tags(value: tuple[str, ...], *, field: str) -> str:
+    try:
+        return json.dumps(
+            list(value),
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as exc:
+        raise StorageError(
+            f"{field} is not JSON-serialisable", details={"field": field}
+        ) from exc
 
 
 def _dump_mapping(value: Mapping[str, Any], *, field: str) -> str:
@@ -94,6 +128,8 @@ def _row_to_item(row: sqlite3.Row) -> Item:
             if row["deleted_at"] is not None
             else None
         ),
+        category=row["category"],
+        tags=_load_tags(row["tags_json"], field="items.tags_json"),
     )
 
 
@@ -154,12 +190,31 @@ def _row_to_revision(row: sqlite3.Row) -> Revision:
     )
 
 
+def _row_to_chunk(row: sqlite3.Row) -> DocumentChunk:
+    return DocumentChunk(
+        id=row["id"],
+        document_id=row["document_id"],
+        item_id=row["item_id"],
+        revision=row["revision"],
+        generation=row["generation"],
+        ordinal=row["ordinal"],
+        heading=row["heading"],
+        content=row["content"],
+        content_hash=row["content_hash"],
+        char_start=row["char_start"],
+        char_end=row["char_end"],
+        chunker_version=row["chunker_version"],
+        created_at=parse_timestamp(row["created_at"], field="chunks.created_at"),
+    )
+
+
 class ItemRepository:
     """CRUD operations for item metadata."""
 
     def insert(self, conn: sqlite3.Connection, item: Item) -> None:
         conn.execute(
-            f"INSERT INTO items ({_ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO items ({_ITEM_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item.id,
                 item.title,
@@ -175,8 +230,26 @@ class ItemRepository:
                     if item.deleted_at is not None
                     else None
                 ),
+                item.category,
+                _dump_tags(item.tags, field="item.tags"),
             ),
         )
+
+    def update_classification(
+        self,
+        conn: sqlite3.Connection,
+        item_id: str,
+        *,
+        category: str | None,
+        tags: tuple[str, ...],
+    ) -> bool:
+        """Refresh derived classification without touching item timestamps."""
+
+        cursor = conn.execute(
+            "UPDATE items SET category = ?, tags_json = ? WHERE id = ?",
+            (category, _dump_tags(tags, field="item.tags"), item_id),
+        )
+        return cursor.rowcount == 1
 
     def get(
         self,
@@ -402,6 +475,103 @@ class DocumentRepository:
         return grouped
 
 
+class ChunkRepository:
+    """Persistence for structured chunks and their FTS mirror."""
+
+    def add(
+        self,
+        conn: sqlite3.Connection,
+        chunk: DocumentChunk,
+        *,
+        item_title: str,
+    ) -> None:
+        conn.execute(
+            f"INSERT INTO chunks ({_CHUNK_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                chunk.id,
+                chunk.document_id,
+                chunk.item_id,
+                chunk.revision,
+                chunk.generation,
+                chunk.ordinal,
+                chunk.heading,
+                chunk.content,
+                chunk.content_hash,
+                chunk.char_start,
+                chunk.char_end,
+                chunk.chunker_version,
+                format_timestamp(chunk.created_at),
+            ),
+        )
+        body = f"{chunk.heading}\n{chunk.content}" if chunk.heading else chunk.content
+        conn.execute(
+            "INSERT INTO chunks_fts(chunk_id, item_id, generation, title, body) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (chunk.id, chunk.item_id, chunk.generation, item_title, body),
+        )
+
+    def delete_for_document(
+        self,
+        conn: sqlite3.Connection,
+        document_id: str,
+        *,
+        generation: int | None = None,
+    ) -> int:
+        clause = "document_id = ?"
+        params: list[Any] = [document_id]
+        if generation is not None:
+            clause += " AND generation = ?"
+            params.append(generation)
+        rows = conn.execute(
+            f"SELECT id FROM chunks WHERE {clause}", params
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id = ?", (row["id"],)
+            )
+        cursor = conn.execute(f"DELETE FROM chunks WHERE {clause}", params)
+        return int(cursor.rowcount)
+
+    def list_for_document(
+        self,
+        conn: sqlite3.Connection,
+        document_id: str,
+        *,
+        generation: int,
+    ) -> list[DocumentChunk]:
+        rows = conn.execute(
+            f"SELECT {_CHUNK_COLUMNS} FROM chunks "
+            "WHERE document_id = ? AND generation = ? ORDER BY ordinal ASC",
+            (document_id, generation),
+        ).fetchall()
+        return [_row_to_chunk(row) for row in rows]
+
+    def count_for_generation(
+        self, conn: sqlite3.Connection, generation: int
+    ) -> int:
+        row = conn.execute(
+            "SELECT COUNT(*) AS total FROM chunks WHERE generation = ?",
+            (generation,),
+        ).fetchone()
+        return int(row["total"])
+
+    def delete_generation(
+        self, conn: sqlite3.Connection, generation: int
+    ) -> int:
+        rows = conn.execute(
+            "SELECT id FROM chunks WHERE generation = ?", (generation,)
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id = ?", (row["id"],)
+            )
+        cursor = conn.execute(
+            "DELETE FROM chunks WHERE generation = ?", (generation,)
+        )
+        return int(cursor.rowcount)
+
+
 class RevisionRepository:
     """Persistence for item revision markers."""
 
@@ -448,7 +618,7 @@ class RevisionRepository:
 
 
 class SearchRepository:
-    """Search canonical text with FTS5 BM25, falling back to bound LIKE."""
+    """Search structured chunks with FTS5 BM25, falling back to bound LIKE."""
 
     def search(
         self,
@@ -457,6 +627,7 @@ class SearchRepository:
         *,
         tokenizer: str,
         limit: int,
+        generation: int = 0,
         item_type: ItemType | None = None,
         security_level: SecurityLevel | None = None,
     ) -> list[SearchResult]:
@@ -469,11 +640,23 @@ class SearchRepository:
                 "secret items are not available to full-text search",
                 field="security_level",
             )
+        if generation <= 0:
+            # Repository-level compatibility path used by low-level tests and
+            # diagnostics before an index generation exists.
+            return self._search_documents(
+                conn,
+                tokens,
+                tokenizer=tokenizer,
+                limit=limit,
+                item_type=item_type,
+                security_level=security_level,
+            )
         if should_use_fts(tokenizer, tokens):
             return self._search_fts(
                 conn,
                 tokens,
                 limit=limit,
+                generation=generation,
                 item_type=item_type,
                 security_level=security_level,
             )
@@ -481,6 +664,7 @@ class SearchRepository:
             conn,
             tokens,
             limit=limit,
+            generation=generation,
             item_type=item_type,
             security_level=security_level,
         )
@@ -491,51 +675,43 @@ class SearchRepository:
         tokens: tuple[str, ...],
         *,
         limit: int,
+        generation: int,
         item_type: ItemType | None,
         security_level: SecurityLevel | None,
     ) -> list[SearchResult]:
         clauses = [
-            "documents_fts MATCH ?",
+            "chunks_fts MATCH ?",
+            "c.generation = ?",
+            "d.revision = i.current_revision",
             "i.deleted_at IS NULL",
             "i.security_level <> 'secret'",
         ]
-        params: list[Any] = [build_fts_match(tokens)]
+        params: list[Any] = [build_fts_match(tokens), generation]
         if item_type is not None:
             clauses.append("i.primary_type = ?")
             params.append(item_type.value)
         if security_level is not None:
             clauses.append("i.security_level = ?")
             params.append(security_level.value)
-        params.append(limit)
+        headroom = min(limit * 4, 400)
+        params.append(headroom)
         rows = conn.execute(
-            "SELECT d.id AS document_id, d.item_id AS item_id, "
+            "SELECT c.document_id AS document_id, c.item_id AS item_id, "
             "i.title AS title, i.primary_type AS primary_type, "
             "i.updated_at AS updated_at, "
-            "CASE WHEN snippet(documents_fts, 3, '[', ']', '…', 24) = '' "
-            "THEN substr(d.canonical_text, 1, 180) "
-            "ELSE snippet(documents_fts, 3, '[', ']', '…', 24) END AS snippet, "
-            "bm25(documents_fts) AS rank "
-            "FROM documents_fts "
-            "JOIN documents d ON d.id = documents_fts.document_id "
-            "JOIN items i ON i.id = d.item_id "
+            "CASE WHEN snippet(chunks_fts, 4, '[', ']', '…', 24) = '' "
+            "THEN substr(c.content, 1, 180) "
+            "ELSE snippet(chunks_fts, 4, '[', ']', '…', 24) END AS snippet, "
+            "bm25(chunks_fts) AS rank "
+            "FROM chunks_fts "
+            "JOIN chunks c ON c.id = chunks_fts.chunk_id "
+            "JOIN documents d ON d.id = c.document_id "
+            "JOIN items i ON i.id = c.item_id "
             f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY rank ASC, i.updated_at DESC, d.id ASC LIMIT ?",
+            "ORDER BY rank ASC, i.updated_at DESC, c.id ASC LIMIT ?",
             params,
         ).fetchall()
-        return [
-            SearchResult(
-                item_id=row["item_id"],
-                document_id=row["document_id"],
-                title=row["title"],
-                snippet=row["snippet"],
-                score=-float(row["rank"]),
-                primary_type=row["primary_type"],
-                updated_at=parse_timestamp(
-                    row["updated_at"], field="items.updated_at"
-                ),
-            )
-            for row in rows
-        ]
+        return _dedupe_chunk_hits(rows, limit=limit)
 
     def _search_like(
         self,
@@ -543,13 +719,79 @@ class SearchRepository:
         tokens: tuple[str, ...],
         *,
         limit: int,
+        generation: int,
         item_type: ItemType | None,
         security_level: SecurityLevel | None,
     ) -> list[SearchResult]:
         clauses = [
+            "c.generation = ?",
+            "d.revision = i.current_revision",
             "i.deleted_at IS NULL",
             "i.security_level <> 'secret'",
         ]
+        params: list[Any] = [generation]
+        if item_type is not None:
+            clauses.append("i.primary_type = ?")
+            params.append(item_type.value)
+        if security_level is not None:
+            clauses.append("i.security_level = ?")
+            params.append(security_level.value)
+        for token in tokens:
+            pattern = like_pattern(token)
+            clauses.append(
+                "(c.content LIKE ? ESCAPE '\\' "
+                "OR i.title LIKE ? ESCAPE '\\')"
+            )
+            params.extend((pattern, pattern))
+        params.append(min(limit * 4, 400))
+        rows = conn.execute(
+            "SELECT c.document_id AS document_id, c.item_id AS item_id, "
+            "i.title AS title, i.primary_type AS primary_type, "
+            "i.updated_at AS updated_at, c.content AS body "
+            "FROM chunks c "
+            "JOIN documents d ON d.id = c.document_id "
+            "JOIN items i ON i.id = c.item_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY i.updated_at DESC, c.ordinal ASC, c.id ASC LIMIT ?",
+            params,
+        ).fetchall()
+        results: list[SearchResult] = []
+        seen: set[str] = set()
+        for row in rows:
+            document_id = str(row["document_id"])
+            if document_id in seen:
+                continue
+            seen.add(document_id)
+            results.append(
+                SearchResult(
+                    item_id=row["item_id"],
+                    document_id=document_id,
+                    title=row["title"],
+                    snippet=make_snippet(row["body"], tokens),
+                    score=0.0,
+                    primary_type=row["primary_type"],
+                    updated_at=parse_timestamp(
+                        row["updated_at"], field="items.updated_at"
+                    ),
+                )
+            )
+            if len(results) >= limit:
+                break
+        return results
+
+    def _search_documents(
+        self,
+        conn: sqlite3.Connection,
+        tokens: tuple[str, ...],
+        *,
+        tokenizer: str,
+        limit: int,
+        item_type: ItemType | None,
+        security_level: SecurityLevel | None,
+    ) -> list[SearchResult]:
+        """Document-level fallback for databases without a chunk generation."""
+
+        clauses = ["i.deleted_at IS NULL", "i.security_level <> 'secret'"]
         params: list[Any] = []
         if item_type is not None:
             clauses.append("i.primary_type = ?")
@@ -557,6 +799,39 @@ class SearchRepository:
         if security_level is not None:
             clauses.append("i.security_level = ?")
             params.append(security_level.value)
+
+        if should_use_fts(tokenizer, tokens):
+            fts_params: list[Any] = [build_fts_match(tokens), *params, limit]
+            rows = conn.execute(
+                "SELECT d.id AS document_id, d.item_id AS item_id, "
+                "i.title AS title, i.primary_type AS primary_type, "
+                "i.updated_at AS updated_at, "
+                "CASE WHEN snippet(documents_fts, 3, '[', ']', '…', 24) = '' "
+                "THEN substr(d.canonical_text, 1, 180) "
+                "ELSE snippet(documents_fts, 3, '[', ']', '…', 24) END AS snippet, "
+                "bm25(documents_fts) AS rank "
+                "FROM documents_fts "
+                "JOIN documents d ON d.id = documents_fts.document_id "
+                "JOIN items i ON i.id = d.item_id "
+                f"WHERE documents_fts MATCH ? AND {' AND '.join(clauses)} "
+                "ORDER BY rank ASC, i.updated_at DESC, d.id ASC LIMIT ?",
+                fts_params,
+            ).fetchall()
+            return [
+                SearchResult(
+                    item_id=row["item_id"],
+                    document_id=row["document_id"],
+                    title=row["title"],
+                    snippet=row["snippet"],
+                    score=-float(row["rank"]),
+                    primary_type=row["primary_type"],
+                    updated_at=parse_timestamp(
+                        row["updated_at"], field="items.updated_at"
+                    ),
+                )
+                for row in rows
+            ]
+
         for token in tokens:
             pattern = like_pattern(token)
             clauses.append(
@@ -588,3 +863,33 @@ class SearchRepository:
             )
             for row in rows
         ]
+
+
+def _dedupe_chunk_hits(
+    rows: list[sqlite3.Row], *, limit: int
+) -> list[SearchResult]:
+    """Keep the best-ranked chunk per document, preserving FTS order."""
+
+    results: list[SearchResult] = []
+    seen: set[str] = set()
+    for row in rows:
+        document_id = str(row["document_id"])
+        if document_id in seen:
+            continue
+        seen.add(document_id)
+        results.append(
+            SearchResult(
+                item_id=row["item_id"],
+                document_id=document_id,
+                title=row["title"],
+                snippet=row["snippet"],
+                score=-float(row["rank"]),
+                primary_type=row["primary_type"],
+                updated_at=parse_timestamp(
+                    row["updated_at"], field="items.updated_at"
+                ),
+            )
+        )
+        if len(results) >= limit:
+            break
+    return results

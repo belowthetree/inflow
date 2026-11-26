@@ -29,6 +29,9 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 MAX_TITLE_LENGTH = 500
 MAX_URL_LENGTH = 4096
+MAX_TAGS = 12
+MAX_TAG_LENGTH = 32
+MAX_CATEGORY_LENGTH = 32
 
 
 def utc_now() -> datetime:
@@ -136,6 +139,62 @@ def normalize_title(value: str, *, field: str = "title") -> str:
             details={"max_length": MAX_TITLE_LENGTH},
         )
     return normalized
+
+
+def normalize_tags(value: Any, *, field: str = "tags") -> tuple[str, ...]:
+    """Validate display tags as a deduplicated, bounded tuple of strings."""
+
+    if value is None:
+        return ()
+    if isinstance(value, str) or not isinstance(value, (list, tuple, set, frozenset)):
+        raise ValidationError(
+            f"{field} must be a sequence of strings", field=field
+        )
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, str):
+            raise ValidationError(
+                f"{field} must contain text", field=field
+            )
+        cleaned = _WHITESPACE_RE.sub(" ", raw.strip().lstrip("#")).strip()
+        if not cleaned:
+            continue
+        if len(cleaned) > MAX_TAG_LENGTH:
+            raise ValidationError(
+                f"each tag must be at most {MAX_TAG_LENGTH} characters",
+                field=field,
+            )
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(cleaned)
+        if len(normalized) > MAX_TAGS:
+            raise ValidationError(
+                f"{field} must contain at most {MAX_TAGS} tags", field=field
+            )
+    return tuple(normalized)
+
+
+def normalize_category(
+    value: str | None, *, field: str = "category"
+) -> str | None:
+    """Validate an optional short display category."""
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError(f"{field} must be text", field=field)
+    cleaned = _WHITESPACE_RE.sub(" ", value).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_CATEGORY_LENGTH:
+        raise ValidationError(
+            f"{field} must be at most {MAX_CATEGORY_LENGTH} characters",
+            field=field,
+        )
+    return cleaned
 
 
 def derive_title(text: str, *, fallback: str = "Untitled note") -> str:

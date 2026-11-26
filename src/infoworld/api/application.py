@@ -48,6 +48,8 @@ _PUBLIC_OPERATIONS = frozenset(
         "cancel_job",
         "retry_job",
         "process_jobs",
+        "index_status",
+        "rebuild_index",
     }
 )
 
@@ -388,6 +390,19 @@ class ApplicationAPI:
             "jobs": [job.to_dict() for job in jobs],
             "count": len(jobs),
         }
+
+    # ------------------------------------------------------------------
+    # Structured index administration
+    # ------------------------------------------------------------------
+    def index_status(self) -> dict[str, Any]:
+        """Return the active structured-index generation and counts."""
+
+        return self._service.index_status()
+
+    def rebuild_index(self) -> dict[str, Any]:
+        """Rebuild chunks for every canonical document."""
+
+        return self._service.rebuild_index()
 
     # ------------------------------------------------------------------
     # Structured error contract

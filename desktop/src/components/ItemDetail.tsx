@@ -81,6 +81,7 @@ export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
 
       <div className="detail-meta">
         <span>更新于 {formatDateTime(item.updatedAt)}</span>
+        {item.category ? <span>{item.category}</span> : null}
         <span>{SAVE_MODE_LABELS[item.saveMode]}</span>
         {item.securityLevel !== "normal" ? (
           <span className="detail-security">

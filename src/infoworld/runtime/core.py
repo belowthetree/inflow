@@ -274,7 +274,17 @@ class CoreService:
                 else {"running": False}
             ),
             "jobs": self._job_counts(api),
+            "index": self._index_status(api),
         }
+
+    @staticmethod
+    def _index_status(api: ApplicationAPI | None) -> dict[str, object]:
+        if api is None:
+            return {"available": False}
+        try:
+            return dict(api.index_status())
+        except Exception:
+            return {"available": False}
 
     @staticmethod
     def _job_counts(api: ApplicationAPI | None) -> dict[str, object]:

@@ -58,12 +58,16 @@ from ..domain.validation import (
     normalize_title,
     utc_now,
 )
+from ..classification import classify_item
 from ..jobs.models import Job, JobStatus
 from ..jobs.queue import JobQueue
+from ..parsing.chunking import CHUNKER_VERSION
 from ..storage import (
     AssetRepository,
+    ChunkRepository,
     Database,
     DocumentRepository,
+    IndexManager,
     ItemRepository,
     ObjectStore,
     RevisionRepository,
@@ -153,6 +157,7 @@ class InfoService:
         *,
         database_filename: str = _DEFAULT_DATABASE_FILENAME,
         objects_directory: str = _DEFAULT_OBJECTS_DIRECTORY,
+        chunker_version: str = CHUNKER_VERSION,
     ) -> None:
         self._closed = False
         self._data_dir = Path(data_dir).expanduser().resolve()
@@ -178,6 +183,17 @@ class InfoService:
         self._documents = DocumentRepository()
         self._revisions = RevisionRepository()
         self._search = SearchRepository()
+        self._chunks = ChunkRepository()
+        try:
+            self._index = IndexManager(
+                self._db, chunker_version=chunker_version
+            )
+            # Opening an existing database migrates it (v1 -> v2) and builds
+            # the first structured generation before any search can run.
+            self._index.ensure_current()
+        except Exception:
+            self._db.close()
+            raise
 
     @property
     def data_directory(self) -> Path:
@@ -238,6 +254,12 @@ class InfoService:
         item_id = _new_id()
         document_id = _new_id()
         content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        classification = classify_item(
+            title=resolved_title,
+            item_type=resolved_type,
+            text=text,
+            source_kind="text",
+        )
         item = Item(
             id=item_id,
             title=resolved_title,
@@ -247,6 +269,8 @@ class InfoService:
             current_revision=1,
             created_at=now,
             updated_at=now,
+            category=classification.category,
+            tags=classification.tags,
         )
         source = Source(
             id=_new_id(),
@@ -282,6 +306,7 @@ class InfoService:
             self._items.insert(conn, item)
             self._sources.add(conn, source)
             self._documents.add(conn, document, item_title=item.title)
+            self._index.chunk_document(conn, document, item_title=item.title)
             self._revisions.add(conn, revision)
         return item
 
@@ -374,6 +399,13 @@ class InfoService:
             if title is not None
             else normalize_title(resolved_path.name)
         )
+        classification = classify_item(
+            title=resolved_title,
+            item_type=resolved_item_type,
+            mime_type=resolved_mime,
+            original_name=resolved_path.name,
+            source_kind="file",
+        )
 
         now = utc_now()
         item_id = _new_id()
@@ -395,6 +427,8 @@ class InfoService:
             current_revision=1,
             created_at=now,
             updated_at=now,
+            category=classification.category,
+            tags=classification.tags,
         )
         source = Source(
             id=_new_id(),
@@ -471,6 +505,11 @@ class InfoService:
 
         now = utc_now()
         item_id = _new_id()
+        classification = classify_item(
+            title=resolved_title,
+            item_type=ItemType.WEBPAGE,
+            source_kind="url",
+        )
         item = Item(
             id=item_id,
             title=resolved_title,
@@ -480,6 +519,8 @@ class InfoService:
             current_revision=1,
             created_at=now,
             updated_at=now,
+            category=classification.category,
+            tags=classification.tags,
         )
         source = Source(
             id=_new_id(),
@@ -621,6 +662,7 @@ class InfoService:
                 tokens,
                 tokenizer=self._db.fts_tokenizer,
                 limit=checked_limit,
+                generation=self._index.active_generation,
                 item_type=resolved_type,
                 security_level=resolved_security,
             )
@@ -703,6 +745,7 @@ class InfoService:
                 tokens,
                 tokenizer=self._db.fts_tokenizer,
                 limit=checked_limit,
+                generation=self._index.active_generation,
                 item_type=resolved_type,
                 security_level=resolved_security,
             )
@@ -828,8 +871,24 @@ class InfoService:
             self._db,
             self._objects,
             queue=self._jobs,
+            index_manager=self._index,
         )
         return processing.run(max_jobs=max_jobs)
+
+    # ------------------------------------------------------------------
+    # Structured index administration
+    # ------------------------------------------------------------------
+    def index_status(self) -> dict[str, Any]:
+        """Return the active chunk index generation and its counts."""
+
+        self._ensure_open()
+        return self._index.status().to_dict()
+
+    def rebuild_index(self) -> dict[str, Any]:
+        """Rebuild the chunk index from canonical text in one transaction."""
+
+        self._ensure_open()
+        return self._index.rebuild().to_dict()
 
     # ------------------------------------------------------------------
     # Lifecycle

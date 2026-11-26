@@ -38,6 +38,9 @@ def test_schema_is_initialised_with_wal_foreign_keys_and_version(tmp_path) -> No
                 "documents",
                 "revisions",
                 "documents_fts",
+                "chunks",
+                "chunks_fts",
+                "index_generations",
                 "app_metadata",
                 "schema_migrations",
             }.issubset(tables)

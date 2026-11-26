@@ -157,6 +157,8 @@ _APP_METHODS: dict[str, _AppMethod] = {
         "retry_job", frozenset({"job_id"}), frozenset({"job_id"})
     ),
     "process_jobs": _AppMethod("process_jobs", frozenset({"max_jobs"})),
+    "index_status": _AppMethod("index_status", frozenset()),
+    "rebuild_index": _AppMethod("rebuild_index", frozenset()),
 }
 
 

@@ -68,10 +68,11 @@ export interface LibraryItem {
   /** 当前规范文本：真实桥接取最新文档的 canonical_text，无文档时为空字符串。 */
   content: string;
   /**
-   * 展示用标签。M1 核心尚未提供标签字段：Mock 用其演示搜索，
-   * 接入后应由分类结果填充，或在适配层暂时返回空数组。
+   * 展示用标签。由核心的本地分类规则生成；Mock 预览使用输入标签。
    */
   tags: string[];
+  /** 核心分类的展示类别，例如“文档”“笔记”“网页”。 */
+  category?: string | null;
   source: ItemSource;
   securityLevel: SecurityLevel;
   saveMode: SaveMode;

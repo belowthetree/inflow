@@ -1,9 +1,11 @@
 """SQLite and content-addressed object storage for InfoWorld."""
 
 from .database import Database, SCHEMA_VERSION
+from .index import IndexManager, IndexStatus
 from .object_store import ObjectStore, StoredObject, sha256_file
 from .repositories import (
     AssetRepository,
+    ChunkRepository,
     DocumentRepository,
     ItemRepository,
     RevisionRepository,
@@ -22,8 +24,11 @@ from .search import (
 
 __all__ = [
     "AssetRepository",
+    "ChunkRepository",
     "Database",
     "DocumentRepository",
+    "IndexManager",
+    "IndexStatus",
     "ItemRepository",
     "ObjectStore",
     "RevisionRepository",
