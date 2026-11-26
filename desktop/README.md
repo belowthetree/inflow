@@ -151,8 +151,10 @@ npm run tauri:build
 | `src/bridge/createDesktopBridge.ts` | 根据 `__TAURI_INTERNALS__` 选择 Tauri 或 Mock |
 | `src/platform/tauriWindow.ts` | 悬浮窗尺寸调整和原生拖动 |
 | `src/hooks/useLibrary.ts` | 列表、搜索、选中详情、收入的轻量状态机 |
-| `src/hooks/useFileDrop.ts` | 监听 Tauri 原生拖放事件、显示投放层、收入文件并刷新详情 |
-| `src/lib/fileDrop.ts` | 拖放路径去重、数量上限、逐个收入与错误汇总（可独立测试） |
+| `src/hooks/useJobs.ts` | 任务中心轮询、进行中/失败计数、完成回调 |
+| `src/hooks/useFileDrop.ts` | 监听 Tauri 原生拖放事件、收入文件选择器路径、刷新详情 |
+| `src/components/TaskCenter.tsx` | 后台任务面板：进度、失败原因、取消与重试 |
+| `src/lib/fileDrop.ts` | 拖放/选择路径去重、数量上限、逐个收入与错误汇总（可独立测试） |
 
 `TauriDesktopBridge.info` 现在声明：
 
@@ -166,14 +168,17 @@ persistence: true;
 主窗口：
 
 - 快速收入、列表、搜索、详情、空/加载/错误状态保持原行为。
-- 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，显示投放提示层和后台解析状态。
+- 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，也提供“选择文件…”原生多选对话框；显示投放提示层和后台解析状态。
+- 标题栏“任务”按钮显示进行中任务徽标；任务中心展示解析进度、尝试次数、失败原因，并支持取消、重试和定位条目。
 - 文本来源不再显示内部 `inline:` 地址；本机文件路径默认折叠，点击“显示本机路径”才展开。
+- 详情展示核心分类类别与标签。
 - 浏览器预览继续显示 Mock 的内存数据提示。
 
 悬浮球：
 
 - 点击唤起主窗口；拖动、展开尺寸原有逻辑不变。
 - 快速收入在 Tauri 中走真实 `capture_text`；成功提示“已收入信息库”，失败显示核心错误。
+- 可直接把文件拖到球体上收入，球体显示投放提示与收入数量，不需要先打开主窗口。
 
 ## Tauri 配置与最小权限
 
@@ -182,8 +187,8 @@ persistence: true;
 - 生产 CSP：`default-src 'self'`，仅放行 Tauri IPC、样式、字体和 data/asset 图片；开发 CSP 关闭以兼容 Vite HMR。
 - 能力配置保持最小：
   - `capabilities/main.json`：`core:window:allow-show`、`allow-set-focus`、`allow-unminimize`，以及文件拖放所需的 `core:event:allow-listen`、`core:event:allow-unlisten`。
-  - `capabilities/floating.json`：仅 `core:window:allow-start-dragging`、`allow-set-size`。
-  - 未启用文件系统、Shell、HTTP、剪贴板等插件权限；拖放路径由 Tauri 原生事件提供，Rust 侧校验后才调用核心，界面层不能读取任意文件。
+  - `capabilities/floating.json`：`core:window:allow-start-dragging`、`allow-set-size`，以及悬浮球文件拖放所需的 `core:event:allow-listen`、`core:event:allow-unlisten`。
+  - 未启用文件系统、Shell、HTTP、剪贴板等插件权限；拖放/文件选择器路径由操作系统原生事件提供，Rust 侧校验后才调用核心，界面层不能读取任意文件。
 
 ## 测试与构建结果
 
@@ -191,8 +196,8 @@ persistence: true;
 
 ```text
 npm test
-Test Files  7 passed (7)
-Tests       33 passed (33)
+Test Files  9 passed (9)
+Tests       43 passed (43)
 
 npm run build
 ✓ tsc --noEmit
@@ -202,7 +207,7 @@ cargo check --all-targets
 Finished dev profile — 通过，无警告
 
 cargo test
-8 passed（DTO 映射 5 项 + 聚合 DTO 解析 2 项 + 文件路径校验 1 项）
+13 passed（DTO/任务映射 7 项 + 聚合 DTO 解析 2 项 + 文件路径校验 1 项 + 文件选择器解析 3 项）
 
 cargo build
 生成 target/debug/infoworld-desktop.exe

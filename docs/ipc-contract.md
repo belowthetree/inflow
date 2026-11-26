@@ -137,13 +137,17 @@
 - `search`
 - `search_details`
 - `get_job`
-- `list_jobs`
+- `list_jobs`（每条任务附带 `item_title` / `item_type`，由核心批量补齐，桌面端一次请求即可渲染任务中心）
+- `job_counts`（各状态精确计数，供标题栏徽标使用）
+- `cancel_job`
 - `retry_job`
 - `process_jobs`（默认不从普通桌面请求开放，由核心内部调度调用）
+- `index_status`（活动索引代际、分块版本与计数）
+- `rebuild_index`（从全部规范文本重建分块索引）
 
 `list_details` 与 `list` 参数相同，返回 `{"items": [<详情负载>...], "count", "limit", "offset"}`；`search_details` 与 `search` 参数相同，返回 `{"query", "items": [<详情负载>...], "count"}`，`items` 保持搜索排名。详情负载与 `get` 的返回结构一致，因此列表、搜索与详情共用同一 DTO，不再需要逐条 `get`。
 
-桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`retry_job` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
+桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
 
 ## 6. 桌面 DTO 映射
 
@@ -156,9 +160,11 @@ Rust 桥接负责把核心蛇形字段转换成 `desktop/src/bridge/types.ts` �
 - 最新 `Document.canonical_text` → `content`；无文档时使用空字符串并保留条目
 - `Asset.storage_mode` → `saveMode`；无资产文本为 `inline`
 - 第一个 `Source` → `source`；`uri` → `location`
-- 分类标签尚未实现时 `tags=[]`，不得虚构模型标签
+- `category` / `tags` 原样映射核心的本地分类结果；未分类时为 `null` / `[]`
+- `jobs` 的 `item_id` / `item_title` / `max_attempts` / `error_code` / `error_message` 映射为 `itemId` / `itemTitle` / `maxAttempts` / `errorCode` / `errorMessage`
 - 文本收入的 `jobId=null`；文件收入使用核心返回的真实 `job_id`，正文在后台解析完成后才可读取。
 - 文件收入的 `content` 在解析完成前为空字符串，`source.kind=file`，`saveMode=managed`；解析失败时条目、原始文件和来源仍保留，任务记录稳定错误码。
+- 搜索详情按分块命中排序；同一文档的多个命中块只保留最佳一条，避免桌面列表重复。
 
 空查询使用 `list_details`，非空查询使用 `search_details`；两者都在一次请求内返回条目及其来源、资产和文档，桌面端不再逐条 `get`。`get` 仍用于刷新单条详情和收入后的完整详情。核心内部使用批量查询组装这些负载：一个页面固定消耗常数次 SQL 查询，而不是每个条目一次。
 

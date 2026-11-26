@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 
-from infoworld.domain import Document, Item
 from infoworld.domain.validation import format_timestamp, utc_now
 from infoworld.services import InfoService
 from infoworld.storage import Database, DocumentRepository, ItemRepository

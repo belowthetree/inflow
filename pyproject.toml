@@ -12,6 +12,8 @@ authors = [{ name = "InfoWorld" }]
 dependencies = [
     "mcp>=2.3,<3",
     "pypdf>=5,<7",
+    "pypdfium2>=4,<6",
+    "Pillow>=10",
     "python-docx>=1,<2",
     "openpyxl>=3.1,<4",
     "python-pptx>=0.6,<2",

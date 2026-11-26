@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from .docx_parser import DocxParser
 from .html_parser import HtmlParser
+from .image_parser import ImageOcrParser
 from .json_parser import JsonParser
 from .markdown import MarkdownParser
+from .media_parser import MediaTranscriberParser
 from .pdf_parser import PdfParser
 from .pptx_parser import PptxParser
 from .registry import (
@@ -38,4 +40,6 @@ def build_default_registry(
     registry.register(DocxParser())
     registry.register(XlsxParser())
     registry.register(PptxParser())
+    registry.register(ImageOcrParser())
+    registry.register(MediaTranscriberParser())
     return registry
