@@ -2,14 +2,14 @@
 
 Windows 优先、本地优先的信息管家。当前仓库包含第一个可运行核心切片：本地信息库、对象存储、全文检索、可恢复解析任务、CLI、MCP，以及桌面界面基础工程。
 
-详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)和[第三轮](docs/implementation-review-round3.md)。
+详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)和[第四轮](docs/implementation-review-round4.md)。
 
 ## 当前可用能力
 
 - 文本、HTTP(S) URL、本地文件收入；URL 本轮只保存元数据，不联网抓取。
 - `managed` 文件进入 SHA-256 内容寻址对象库并物理去重；`reference` 保留原路径。
 - SQLite 事务、WAL、外键、修订记录和 FTS5/LIKE 安全全文搜索。
-- UTF-8 文本、Markdown、JSON 后台解析；未知格式保留原文并记录可诊断错误。
+- UTF-8 文本、Markdown、JSON、HTML 与 PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）后台解析；页数、行数、单元格和压缩包展开量均有上限。未知格式保留原文并记录可诊断错误。
 - 持久化任务队列：幂等、重试、取消、租约恢复及崩溃后文档去重。
 - 单实例常驻核心：Windows 命名管道 JSON-RPC、令牌鉴权和后台 Worker 自动处理。
 - 运行目录自动强化为仅当前用户与 SYSTEM 可访问；无法限制权限时核心拒绝发布令牌。
@@ -17,6 +17,7 @@ Windows 优先、本地优先的信息管家。当前仓库包含第一个可运
 - CLI 收入、查询、任务处理及稳定 JSON 输出；核心运行时会自动复用 IPC，避免第二写入者。
 - MCP stdio 的 `info_search`、`info_get`、`info_capture`；写权限默认关闭。
 - React 主窗口和悬浮球界面；浏览器预览使用明确标识的内存 Mock，Tauri/Rust 真实核心桥接代码已落地。
+- 桌面端支持把 PDF、DOCX、XLSX、PPTX、HTML 等文件直接拖入窗口收入，文件进入对象库后由后台 Worker 解析。
 - Rust 客户端已完成编译、单元测试和真实 Python 核心的端到端往返；桌面退出会先请求自有核心按序停止。
 
 ## Windows 一键启动
@@ -117,7 +118,7 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo check --all-targets`、`cargo test`（6 项）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情和优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。
+原生验证结果：`cargo check --all-targets`、`cargo test`（8 项）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。
 
 Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
@@ -129,7 +130,7 @@ src/infoworld/
   storage/      # SQLite、FTS、Repository、对象库
   services/     # InfoService 应用服务及任务边界
   jobs/         # 持久化任务队列与 Worker
-  parsing/      # 解析器契约、注册表和内置解析器
+  parsing/      # 解析器契约、注册表，文本/Markdown/JSON/HTML/PDF/Office 解析
   api/          # JSON 安全 ApplicationAPI
   ipc/          # 命名管道、JSON-RPC、Python/远程应用客户端
   runtime/      # 单实例、连接发现、常驻核心与 Worker 调度
@@ -145,7 +146,9 @@ docs/           # 设计、计划和审查记录
 - Tauri 窗口交互与退出生命周期尚未人工验收；生产 sidecar 打包、签名和安装包未完成。
 - 强制退出或崩溃时尚未用 Job Object 兜底清理子进程；Rust 阻塞 I/O 超时后的线程取消仍待实现。
 - 尚未实现长任务心跳、多 Worker 资源编排。
-- 尚未实现向量 RAG、LLM/Agent 对话、PDF/Office/OCR/ASR。
-- 尚未实现计划/流程/行程视图、保险库、备份和 Windows 右键菜单。
-- 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符。
+- 尚未实现 OCR、ASR、音视频转写、向量 RAG 和 LLM/Agent 对话。
+- 尚未实现文档结构分块、自动分类、索引代际、任务中心和 Windows 右键菜单。
+- 尚未实现计划/流程/行程视图、保险库和备份。
+- PDF/Office 目前只抽取文本和表格：图片不做 OCR，图表不转数据，扫描版 PDF 会明确报告无文本层。
+- 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符；PDF 最多 500 页、Excel 每表最多 5000 行、Office 包解压上限 128 MiB。
 - 对象库在数据库事务失败时可能留下无引用内容对象，后续需要 GC。

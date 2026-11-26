@@ -74,7 +74,7 @@ npm run tauri:build
 | --- | --- |
 | `src-tauri/src/core/connection.rs` | 读取并校验 `<data_dir>/runtime/core.json`：协议版本 1、`\\.\pipe\infoworld-<16位小写十六进制>`、至少 32 字节令牌；不记录令牌 |
 | `src-tauri/src/core/client.rs` | 4 字节大端长度 + UTF-8 JSON 帧；8 MiB 上限；连接/读写超时；请求 ID；令牌放入请求体；响应与错误校验 |
-| `src-tauri/src/core/api.rs` | `capture_text` / `list_details` / `search_details` / `get` 的桌面白名单调用；列表与搜索各一次聚合请求 |
+| `src-tauri/src/core/api.rs` | `capture_text` / `capture_file` / `list_details` / `search_details` / `get` 的桌面白名单调用；列表与搜索各一次聚合请求 |
 | `src-tauri/src/core/dto.rs` | 核心蛇形字段到桌面驼峰 DTO 的映射 |
 | `src-tauri/src/core/manager.rs` | 优先连接已有核心；不可用时启动受控 sidecar；只终止自己启动的子进程，退出前先请求核心优雅停止 |
 | `src-tauri/src/core/error.rs` | 可序列化的稳定错误码与中文消息 |
@@ -111,7 +111,7 @@ npm run tauri:build
 | `source.label` | 文本“手动输入”、文件原始名、URL 主机名 |
 | `saveMode` | 第一个 `Asset.storage_mode`；无资产时 `inline` |
 | `tags` | 始终 `[]`，核心尚未实现分类标签，不虚构模型标签 |
-| `jobId` | 文本收入为 `null`，不伪装后台任务 |
+| `jobId` | 文本收入为 `null`；文件收入为真实解析任务 ID，正文在后台解析完成后出现 |
 
 行为约定：
 
@@ -119,6 +119,18 @@ npm run tauri:build
 - 核心聚合 DTO 在一次 IPC 请求中返回条目及其来源、资产和文档；桌面端不再逐条调用 `get`，N+1 已移除。`get` 仅用于刷新单条详情和收入后的完整详情。
 - `getItem` 遇到核心 `item_not_found` 返回 `null`；其他错误照常抛出。
 - `captureText` 调用 `capture_text`，并优先读取 `get` 的完整详情；若保存成功但后续详情读取暂时失败，使用核心返回的条目与本次提交文本构造结果，避免误报“未保存”。
+- `captureFile` 只接受拖放事件给出的单个绝对路径；Rust 侧校验路径存在且是普通文件，然后调用核心 `capture_file`（`storage_mode=managed`）。文件正文由后台 Worker 解析，返回的条目在解析完成前 `content` 为空。
+
+### 文件拖放收入
+
+主窗口支持把文件直接拖入窗口收入：
+
+- 监听 Tauri 原生 `tauri://drag-drop` 事件（`src/hooks/useFileDrop.ts`），一次最多 20 个文件，去重后逐个收入。
+- 只使用用户显式投放的绝对路径；不提供目录、通配符、远程路径或任意路径输入。
+- 文件进入核心对象库后立即出现在列表，`jobId` 指向后台解析任务；约 2.5 秒后自动刷新列表与详情，显示解析出的正文。
+- 解析失败不会丢文件：条目、原始资产和来源保留，任务记录稳定错误码；界面显示首个错误。
+- 浏览器 Mock 预览没有本机文件访问能力，`captureFile` 会明确拒绝，不伪装成功。
+- 当前支持格式：文本/Markdown/JSON/HTML/PDF/DOCX/XLSX/PPTX；图片只记录资产，不做 OCR。
 
 ### 进程生命周期
 
@@ -139,6 +151,8 @@ npm run tauri:build
 | `src/bridge/createDesktopBridge.ts` | 根据 `__TAURI_INTERNALS__` 选择 Tauri 或 Mock |
 | `src/platform/tauriWindow.ts` | 悬浮窗尺寸调整和原生拖动 |
 | `src/hooks/useLibrary.ts` | 列表、搜索、选中详情、收入的轻量状态机 |
+| `src/hooks/useFileDrop.ts` | 监听 Tauri 原生拖放事件、显示投放层、收入文件并刷新详情 |
+| `src/lib/fileDrop.ts` | 拖放路径去重、数量上限、逐个收入与错误汇总（可独立测试） |
 
 `TauriDesktopBridge.info` 现在声明：
 
@@ -152,6 +166,7 @@ persistence: true;
 主窗口：
 
 - 快速收入、列表、搜索、详情、空/加载/错误状态保持原行为。
+- 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，显示投放提示层和后台解析状态。
 - 浏览器预览继续显示 Mock 的内存数据提示。
 
 悬浮球：
@@ -164,10 +179,10 @@ persistence: true;
 - 主窗口：1200×780，最小 880×600，可缩放。
 - 悬浮球：96×96，无边框、透明、置顶、跳过任务栏、不可缩放，加载 `floating.html`。
 - 生产 CSP：`default-src 'self'`，仅放行 Tauri IPC、样式、字体和 data/asset 图片；开发 CSP 关闭以兼容 Vite HMR。
-- 能力配置未放宽：
-  - `capabilities/main.json`：仅 `core:window:allow-show`、`allow-set-focus`、`allow-unminimize`。
+- 能力配置保持最小：
+  - `capabilities/main.json`：`core:window:allow-show`、`allow-set-focus`、`allow-unminimize`，以及文件拖放所需的 `core:event:allow-listen`、`core:event:allow-unlisten`。
   - `capabilities/floating.json`：仅 `core:window:allow-start-dragging`、`allow-set-size`。
-  - 未启用文件系统、Shell、HTTP、剪贴板等插件权限；真实核心通信由自定义 Rust 命令完成，不需要 fs/shell 插件。
+  - 未启用文件系统、Shell、HTTP、剪贴板等插件权限；拖放路径由 Tauri 原生事件提供，Rust 侧校验后才调用核心，界面层不能读取任意文件。
 
 ## 测试与构建结果
 
@@ -175,8 +190,8 @@ persistence: true;
 
 ```text
 npm test
-Test Files  4 passed (4)
-Tests       23 passed (23)
+Test Files  6 passed (6)
+Tests       30 passed (30)
 
 npm run build
 ✓ tsc --noEmit
@@ -186,7 +201,7 @@ cargo check --all-targets
 Finished dev profile — 通过，无警告
 
 cargo test
-6 passed（dto 映射 4 项 + 聚合 DTO 解析 2 项）
+8 passed（DTO 映射 5 项 + 聚合 DTO 解析 2 项 + 文件路径校验 1 项）
 
 cargo build
 生成 target/debug/infoworld-desktop.exe
@@ -200,7 +215,7 @@ cargo test -- --ignored sidecar_round_trip
 # 1 passed
 ```
 
-该测试通过真实命名管道完成文本收入、搜索、详情读取，并验证退出时先发 `core.shutdown`，核心随后删除 `runtime/core.json`（协议式停止而非强制终止）。
+该测试通过真实命名管道完成文本收入、搜索、详情读取、HTML 文件收入与后台解析，并验证退出时先发 `core.shutdown`，核心随后删除 `runtime/core.json`（协议式停止而非强制终止）。
 
 Tauri 启动验证：
 
@@ -212,7 +227,7 @@ Tauri 启动验证：
 
 ## 未验证部分
 
-- 主窗口的收入、搜索、详情刷新，以及悬浮球的快速收入、拖动、置顶和透明效果的人工验收；
+- 主窗口的收入、搜索、详情刷新、**文件拖放**，以及悬浮球的快速收入、拖动、置顶和透明效果的人工验收；
 - 关闭主窗口/悬浮球后应用是否按预期退出，以及退出时自有核心是否按序停止、已有外部核心是否保持运行。自动化窗口关闭未稳定触发 `RunEvent::Exit`，因此未判定通过；
 - 生产 sidecar 打包（固定 `infoworld-core.exe`）、签名、Tauri `externalBin` 配置与 MSI/NSIS 安装包；
 - 强制退出/崩溃场景的 Job Object 兜底清理；
@@ -221,4 +236,4 @@ Tauri 启动验证：
 
 ## 文件边界
 
-本文件描述 `desktop/**` 的实现与验证。核心侧的运行目录 ACL、聚合只读 DTO 和优雅停止协议见仓库根 `README.md` 与 `docs/implementation-review-round3.md`。本轮未执行 Git 提交、推送或其他 Git 变更（由主代理统一完成）。
+本文件描述 `desktop/**` 的实现与验证。核心侧的运行目录 ACL、聚合只读 DTO、文档解析器和优雅停止协议见仓库根 `README.md` 与 `docs/implementation-review-round4.md`。本轮改动由主代理统一审查并提交。

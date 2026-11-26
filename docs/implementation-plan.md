@@ -8,9 +8,10 @@
 - IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`；第三轮见 `docs/implementation-review-round3.md`。
 - IW-5/IW-6 已提交为 `645f273 feat: add resident core, IPC transport, and real desktop bridge`。
 - 第三轮已完成运行目录 ACL 强化、核心聚合只读 DTO（`list_details`/`search_details`）、自有 sidecar 的协议式优雅停止，并在仓库外的隔离目录安装 Rust 1.100.0 工具链。
-- 原生验证：`cargo check --all-targets`、`cargo test`（6 项）、`cargo build` 均通过；真实 Rust 客户端 ↔ Python 核心的 sidecar 往返测试通过（收入、搜索、详情、优雅停止）。
-- Tauri 应用已能用真实核心启动主窗口和悬浮球，且首个列表请求会拉起 Python sidecar；**窗口交互与退出生命周期仍需人工验收**。
-- 下一步：人工执行 `npm run tauri:dev` 验证窗口/悬浮球/退出，再处理生产 sidecar 打包与签名、Windows 右键菜单和强制退出兜底。
+- 原生验证：`cargo check --all-targets`、`cargo test`（8 项）、`cargo build` 均通过；真实 Rust 客户端 ↔ Python 核心的 sidecar 往返测试通过（文本收入、搜索、详情、HTML 文件收入与后台解析、优雅停止）。
+- **迭代 2 首批已完成**：HTML/PDF/DOCX/XLSX/PPTX 内置解析器，桌面主窗口文件拖放收入，未知/损坏格式保留原文并记录稳定错误。
+- Tauri 应用已能用真实核心启动主窗口和悬浮球，且首个列表请求会拉起 Python sidecar；**窗口交互、文件拖放和退出生命周期仍需人工验收**。
+- 下一步：迭代 2 剩余部分（任务中心、结构分块/自动分类/索引代际、OCR/ASR 适配），以及生产 sidecar 打包签名与 Windows 右键菜单。
 
 ## 1. 实施顺序
 

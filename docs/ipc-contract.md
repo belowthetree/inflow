@@ -129,7 +129,7 @@
 直接映射现有 `ApplicationAPI`，参数和结果保持蛇形命名：
 
 - `capture_text`
-- `capture_file`（桌面普通调用不开放任意路径；只供受信任的本地 CLI/后续明确授权入口）
+- `capture_file`（桌面只允许用户通过原生拖放或文件选择器显式选中的单个绝对文件路径；Rust 侧校验路径必须是已存在的普通文件，不接受目录、通配符或从不可信文本拼接出的路径）
 - `capture_url`
 - `get`
 - `list`
@@ -143,7 +143,7 @@
 
 `list_details` 与 `list` 参数相同，返回 `{"items": [<详情负载>...], "count", "limit", "offset"}`；`search_details` 与 `search` 参数相同，返回 `{"query", "items": [<详情负载>...], "count"}`，`items` 保持搜索排名。详情负载与 `get` 的返回结构一致，因此列表、搜索与详情共用同一 DTO，不再需要逐条 `get`。
 
-桌面端只应使用 `capture_text`、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`retry_job` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
+桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`retry_job` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
 
 ## 6. 桌面 DTO 映射
 
@@ -157,7 +157,8 @@ Rust 桥接负责把核心蛇形字段转换成 `desktop/src/bridge/types.ts` �
 - `Asset.storage_mode` → `saveMode`；无资产文本为 `inline`
 - 第一个 `Source` → `source`；`uri` → `location`
 - 分类标签尚未实现时 `tags=[]`，不得虚构模型标签
-- 文本收入的 `jobId=null`；文件收入使用核心返回的真实 `job_id`
+- 文本收入的 `jobId=null`；文件收入使用核心返回的真实 `job_id`，正文在后台解析完成后才可读取。
+- 文件收入的 `content` 在解析完成前为空字符串，`source.kind=file`，`saveMode=managed`；解析失败时条目、原始文件和来源仍保留，任务记录稳定错误码。
 
 空查询使用 `list_details`，非空查询使用 `search_details`；两者都在一次请求内返回条目及其来源、资产和文档，桌面端不再逐条 `get`。`get` 仍用于刷新单条详情和收入后的完整详情。核心内部使用批量查询组装这些负载：一个页面固定消耗常数次 SQL 查询，而不是每个条目一次。
 
@@ -169,4 +170,5 @@ Rust 桥接负责把核心蛇形字段转换成 `desktop/src/bridge/types.ts` �
 - 收入请求返回后，后台调度可在不调用 `process_jobs` 的情况下推进任务。
 - 核心停止后不再接受新连接；重新启动不重复生成已提交文档。
 - 桌面端不包含固定令牌，不读取 SQLite，不直接调用 Python Repository。
+- 文件收入只接受用户显式选择的单个绝对路径；目录、通配符和远程路径被拒绝。
 - 测试使用临时目录和随机管道名，不连接真实用户核心，不打印令牌。
