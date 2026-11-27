@@ -11,6 +11,7 @@ import json
 
 from infoworld.api import ApplicationAPI
 from infoworld.cli import EXIT_INPUT, EXIT_NOT_FOUND, EXIT_USAGE, main
+from infoworld.storage import SCHEMA_VERSION
 
 
 def _json_out(capsys):
@@ -34,7 +35,7 @@ def test_memory_status_json_and_human_output(tmp_path, capsys) -> None:
     payload = _json_out(capsys)
     assert payload["ok"] is True
     data = payload["data"]
-    assert data["schema_version"] == 5
+    assert data["schema_version"] == SCHEMA_VERSION
     assert data["collection"] == {
         "enabled": False,
         "store_query_text": False,
@@ -62,7 +63,7 @@ def test_memory_status_json_and_human_output(tmp_path, capsys) -> None:
     assert main(["--data-dir", str(data_dir), "memory", "status"]) == 0
     human = capsys.readouterr()
     assert human.err == ""
-    assert "Schema:      5" in human.out
+    assert f"Schema:      {SCHEMA_VERSION}" in human.out
     assert "Collection:  disabled" in human.out
     assert "Outbox:" in human.out
     assert "Snapshots:" in human.out

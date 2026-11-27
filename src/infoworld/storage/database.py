@@ -18,7 +18,7 @@ from typing import Iterator
 from ..domain.errors import SchemaError, StorageError
 from ..domain.validation import format_timestamp, utc_now
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA_V1_TABLES: tuple[str, ...] = (
     """
@@ -768,6 +768,13 @@ _SCHEMA_V5_TABLES: tuple[str, ...] = (
     "item_id, checked_at DESC)",
 )
 
+# Schema v6 stores the intrinsic content format as its own column rather than
+# a classification tag.  The column is nullable so existing v5 rows upgrade
+# without a backfill; new captures derive it and the parser refreshes it.
+_SCHEMA_V6_TABLES: tuple[str, ...] = (
+    "ALTER TABLE items ADD COLUMN format TEXT",
+)
+
 
 class Database:
     """Owns one SQLite connection and the schema version for the core."""
@@ -900,6 +907,8 @@ class Database:
                     conn.execute(statement)
                 for statement in _SCHEMA_V5_TABLES:
                     conn.execute(statement)
+                for statement in _SCHEMA_V6_TABLES:
+                    conn.execute(statement)
                 conn.execute(
                     "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
                     ("fts_tokenizer", tokenizer),
@@ -920,7 +929,7 @@ class Database:
 
         # Upgrades apply every later group in order.  ``version`` is the schema
         # the database was last created/upgraded with, so a v1 database still
-        # receives v2..v5 exactly once inside this single transaction.
+        # receives v2..v6 exactly once inside this single transaction.
         with self.transaction() as conn:
             tokenizer = self._read_fts_tokenizer(conn)
             if version == 1:
@@ -935,6 +944,9 @@ class Database:
                     conn.execute(statement)
             if version <= 4:
                 for statement in _SCHEMA_V5_TABLES:
+                    conn.execute(statement)
+            if version <= 5:
+                for statement in _SCHEMA_V6_TABLES:
                     conn.execute(statement)
             conn.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",

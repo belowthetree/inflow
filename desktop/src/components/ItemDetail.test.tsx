@@ -89,6 +89,7 @@ describe("ItemDetail 来源展示", () => {
           primaryType: "document",
           category: "文档",
           tags: ["PDF", "报告"],
+          format: "pdf",
         })}
         state="ready"
         error={null}
@@ -98,6 +99,7 @@ describe("ItemDetail 来源展示", () => {
 
     // 类别同时出现在顶部类型徽标和详情元信息中。
     expect(screen.getAllByText("文档")).toHaveLength(2);
+    expect(screen.getByText("PDF")).toHaveClass("detail-format");
     expect(screen.getByRole("list", { name: "标签" })).toHaveTextContent(
       "#PDF",
     );

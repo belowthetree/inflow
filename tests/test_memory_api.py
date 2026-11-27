@@ -28,6 +28,7 @@ from infoworld.ipc.protocol import (
     CoreDispatcher,
     _APP_METHODS,
 )
+from infoworld.storage import SCHEMA_VERSION
 
 _TOKEN = "m" * 48
 
@@ -655,7 +656,7 @@ def test_ipc_dispatch_memory_roundtrip(tmp_path) -> None:
 
         status = _dispatch(dispatcher, "memory_status")
         assert "result" in status, status
-        assert status["result"]["schema_version"] == 5
+        assert status["result"]["schema_version"] == SCHEMA_VERSION
 
         settings = _dispatch(dispatcher, "get_memory_settings")
         assert settings["result"]["demand_collection_enabled"] is False

@@ -39,6 +39,7 @@ def test_capture_text_persists_and_is_searchable_after_reopen(tmp_path, service)
 
     assert item.title == "会议记录"
     assert item.primary_type is ItemType.NOTE
+    assert item.format == "text"
     assert item.current_revision == 1
     assert item.created_at.tzinfo is timezone.utc
 
@@ -46,6 +47,7 @@ def test_capture_text_persists_and_is_searchable_after_reopen(tmp_path, service)
     assert detail.item == item
     assert detail.id == item.id
     assert detail.title == item.title
+    assert detail.item.format == "text"
     assert len(detail.sources) == 1
     assert detail.sources[0].kind is SourceKind.TEXT
     assert detail.sources[0].uri == f"inline:{item.id}"

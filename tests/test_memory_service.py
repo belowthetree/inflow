@@ -18,7 +18,7 @@ from infoworld.domain.errors import (
     ValidationError,
 )
 from infoworld.memory.service import MemoryService
-from infoworld.storage import Database
+from infoworld.storage import Database, SCHEMA_VERSION
 
 UTC = timezone.utc
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
@@ -268,7 +268,7 @@ def test_status_and_audit_payloads(service) -> None:
         "algorithm_versions",
     ):
         assert key in status
-    assert status["schema_version"] == 5
+    assert status["schema_version"] == SCHEMA_VERSION
 
     service.update_settings({"half_life_days": 14})
     audit = service.audit(limit=10)

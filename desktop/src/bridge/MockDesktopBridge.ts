@@ -585,6 +585,7 @@ export class MockDesktopBridge implements DesktopBridge {
       primaryType: "note",
       content: text,
       tags: normalizeTags(input.tags ?? []),
+      format: "text",
       source: { kind: "text", label: "手动输入" },
       securityLevel: input.securityLevel ?? "normal",
       saveMode: "inline",
@@ -754,6 +755,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       content:
         "先保存，再理解。\n\n这里是桌面端的开发预览，所有内容都来自内存 Mock。后续接入本地核心后，文本、文件与链接会统一进入信息库，并可检索、分类和关联。\n\n可以试着在左侧收入一段文字，或搜索“悬浮球”。",
       tags: ["入门", "信息管家"],
+      format: "markdown",
       source: { kind: "text", label: "系统示例" },
       securityLevel: "normal",
       saveMode: "inline",
@@ -768,6 +770,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       content:
         "Tauri 只负责窗口、托盘、悬浮球与操作系统集成，不直接在界面层实现业务逻辑。\n\n主窗口、悬浮球、CLI 和 MCP 都应通过同一个应用服务访问数据；桌面端通过 DesktopBridge 与核心通信，IPC 细节留在桥接层。",
       tags: ["架构", "Tauri"],
+      format: "html",
       source: {
         kind: "url",
         label: "docs/information-butler-design.md",
@@ -786,6 +789,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       content:
         "1. 收到任何内容先创建条目，不以模型可用或格式支持为前提。\n2. 原文与派生数据分离，解析失败不删除条目。\n3. 收入接口只负责持久化与任务入队，不阻塞等待 OCR 或向量。\n4. 所有入口使用同一应用服务，不各自实现写库。\n5. 删除先进入回收站，永久清除需要二次确认。",
       tags: ["检查清单", "收入"],
+      format: "text",
       source: { kind: "text", label: "设计文档摘录" },
       securityLevel: "normal",
       saveMode: "inline",

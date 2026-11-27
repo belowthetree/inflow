@@ -88,6 +88,7 @@ def test_read_tools_return_item_id_and_source_locator(api) -> None:
     assert detail["ok"] is True
     assert detail["item_id"] == item_id
     assert detail["item"]["title"] == "Read Alpha"
+    assert detail["item"]["format"] == "text"
     assert detail["sources"][0]["uri"].startswith("inline:")
     assert detail["document"]["text"] == "readable alpha body"
     assert detail["document"]["text_truncated"] is False

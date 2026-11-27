@@ -487,6 +487,7 @@ class InfoService:
             updated_at=now,
             category=classification.category,
             tags=classification.tags,
+            format=classification.format,
         )
         source = Source(
             id=_new_id(),
@@ -646,6 +647,7 @@ class InfoService:
             updated_at=now,
             category=classification.category,
             tags=classification.tags,
+            format=classification.format,
         )
         source = Source(
             id=_new_id(),
@@ -738,6 +740,7 @@ class InfoService:
             updated_at=now,
             category=classification.category,
             tags=classification.tags,
+            format=None,
         )
         source = Source(
             id=_new_id(),
@@ -865,6 +868,7 @@ class InfoService:
                 deleted_at=item.deleted_at,
                 category=updated_category,
                 tags=updated_tags,
+                format=item.format,
             )
             if not self._items.update_metadata(conn, updated):
                 raise ItemNotFoundError(canonical_id)

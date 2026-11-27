@@ -52,6 +52,37 @@ export const SAVE_MODE_LABELS: Record<SaveMode, string> = {
   reference: "原址引用",
 };
 
+/**
+ * 核心归一化后的格式 token → 展示文案。
+ *
+ * token 一律小写；索引签名保留未知值，便于旧核心升级后仍能显示而不是报错。
+ */
+export const FORMAT_LABELS: Record<string, string> = {
+  pdf: "PDF",
+  word: "Word",
+  excel: "Excel",
+  ppt: "PPT",
+  html: "HTML",
+  markdown: "Markdown",
+  json: "JSON",
+  text: "文本",
+  image: "图片",
+  audio: "音频",
+  video: "视频",
+};
+
+/**
+ * 把核心的格式 token 转成展示文案：已知 token 用固定标签，未知 token 转大写，
+ * 空值（缺省、null 或空字符串）返回 null，调用方据此隐藏格式徽标。
+ */
+export function formatLabel(format?: string | null): string | null {
+  const token = format?.trim().toLowerCase();
+  if (!token) {
+    return null;
+  }
+  return FORMAT_LABELS[token] ?? token.toUpperCase();
+}
+
 export interface ItemSource {
   kind: "text" | "url" | "file";
   /** 面向用户的来源描述，例如“手动输入”或原始文件名。 */
@@ -73,6 +104,11 @@ export interface LibraryItem {
   tags: string[];
   /** 核心分类的展示类别，例如“文档”“笔记”“网页”。 */
   category?: string | null;
+  /**
+   * 核心归一化后的格式 token，例如 pdf / word / markdown；未知格式或 URL 条目
+   * 为 null，旧版本核心不返回该字段时按 null 处理。
+   */
+  format?: string | null;
   source: ItemSource;
   securityLevel: SecurityLevel;
   saveMode: SaveMode;

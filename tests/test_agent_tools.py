@@ -21,6 +21,7 @@ ITEM_SUBSET_KEYS = {
     "title",
     "primary_type",
     "category",
+    "format",
     "tags",
     "summary",
     "current_revision",
@@ -275,6 +276,7 @@ def test_info_get_returns_item_sources_and_latest_text(
     assert result["item"]["title"] == ITEM_TITLE
     assert result["item"]["current_revision"] == 1
     assert result["item"]["primary_type"] == "note"
+    assert result["item"]["format"] == "text"
 
     assert len(result["sources"]) == 1
     source = result["sources"][0]

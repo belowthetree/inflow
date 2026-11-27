@@ -113,7 +113,9 @@ npm run tauri:build
 | `source.location` | 第一个 `Source.uri` |
 | `source.label` | 文本“手动输入”、文件原始名、URL 主机名 |
 | `saveMode` | 第一个 `Asset.storage_mode`；无资产时 `inline` |
-| `tags` | 始终 `[]`，核心尚未实现分类标签，不虚构模型标签 |
+| `tags` | `Item.tags` 原样映射（核心本地规则生成的关键词标签）；未分类时为 `[]`，不虚构标签 |
+| `category` | `Item.category`（核心本地分类的展示类别，如“文档”“笔记”）；未分类时缺省 |
+| `format` | `Item.format`（归一化小写 token，如 `pdf`/`markdown`/`text`）；未知格式或 URL 条目缺省 |
 | `jobId` | 文本收入为 `null`；文件收入为真实解析任务 ID，正文在后台解析完成后出现 |
 
 行为约定：

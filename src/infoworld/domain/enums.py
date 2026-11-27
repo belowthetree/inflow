@@ -58,6 +58,22 @@ class ItemType(InfoEnum):
     OTHER = "other"
 
 
+class ItemFormat(InfoEnum):
+    """Intrinsic content format of an item, independent of keyword tags."""
+
+    PDF = "pdf"
+    WORD = "word"
+    EXCEL = "excel"
+    PPT = "ppt"
+    HTML = "html"
+    MARKDOWN = "markdown"
+    JSON = "json"
+    TEXT = "text"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"
+
+
 class SecurityLevel(InfoEnum):
     """Data classification used by search and model-routing policy."""
 

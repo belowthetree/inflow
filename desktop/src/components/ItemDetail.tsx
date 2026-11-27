@@ -1,5 +1,6 @@
 import type { LibraryItem } from "../bridge/types";
 import {
+  formatLabel,
   ITEM_TYPE_LABELS,
   SAVE_MODE_LABELS,
   SECURITY_LEVEL_LABELS,
@@ -64,6 +65,8 @@ export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
     );
   }
 
+  const detailFormat = formatLabel(item.format);
+
   return (
     <article
       className="item-detail"
@@ -82,6 +85,9 @@ export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
       <div className="detail-meta">
         <span>更新于 {formatDateTime(item.updatedAt)}</span>
         {item.category ? <span>{item.category}</span> : null}
+        {detailFormat ? (
+          <span className="detail-format">{detailFormat}</span>
+        ) : null}
         <span>{SAVE_MODE_LABELS[item.saveMode]}</span>
         {item.securityLevel !== "normal" ? (
           <span className="detail-security">

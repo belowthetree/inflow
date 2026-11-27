@@ -66,7 +66,7 @@
 
 - 条目：`primary_type→primaryType`（未知归 `other`）、`security_level→securityLevel`（未知归 `secret`，失败关闭）、`current_revision→revision`，`created_at/updated_at` 原样；`content` 取修订号最大的 `documents[].canonical_text`，无文档时为空串但保留条目。
 - 来源与资产：第一个 `sources[]` 决定 `kind`，`uri→location`；`label` 文件取 `assets[0].original_name` 再退回文件名、URL 取主机名、文本为“手动输入”；`assets[0].storage_mode→saveMode`，缺省 `inline`。
-- 分类：`tags` 过滤空串后映射，`category` 取可选文本；任务映射 `item_id/item_title/max_attempts/error_code/error_message`，`progress` 夹到 0–100，`max_attempts` 至少 1。
+- 分类与格式：`tags` 过滤空串后映射，`category` 与 `format` 取可选文本（`format` 缺失或为 `null` 时为 `None`，序列化为 camelCase `format`）；任务映射 `item_id/item_title/max_attempts/error_code/error_message`，`progress` 夹到 0–100，`max_attempts` 至少 1。
 - Agent：`citations` 映射为 `{index,itemId,documentId,chunkId,title,sourceLocator,snippet}`；事件 `text/phase/name/ok` 可选，未知 `type` 原样透传；`AgentRunPage`/`AgentAskResult` 缺必需字段报 `ipc_error`。
 - 会话：`AgentSessionList`/`AgentSessionDetail` 与消息字段原样映射，消息 `citations` 复用 `map_agent_citation`。
 - 模型与存储：`ModelSettings{activeProvider,available,providers[]}` 嵌套映射，读取 DTO 不含密钥；`StorageSettings` 六个字段原样映射，`update_storage_settings` 只改核心 `bootstrap.json`，本进程的 `data_dir` 不变。
@@ -89,21 +89,21 @@
 - 强制退出/崩溃场景的 Job Object 兜底清理、阻塞 I/O 超时后的线程取消未验证（`desktop/README.md`）。
 - 窗口交互与 GUI 退出路径未人工验收；自动化关闭未稳定触发 `RunEvent::Exit`（`desktop/README.md`）。
 - `sidecar_round_trip_and_graceful_shutdown` 默认 `#[ignore]`，需指向已安装核心的 `INFOWORLD_CORE_EXECUTABLE`（`core/manager.rs`）。
-- 与设计差异：`desktop/README.md` 的数据映射表与 `core/dto.rs` 模块头注释仍称 `tags` 始终为 `[]`，而 `build_item` 已映射核心 `tags`/`category`，与 `docs/ipc-contract.md` §6 一致；以代码为准。
 - `core/api.rs` 模块头注释仍称桌面白名单只用 `capture_text/list_details/search_details/get`，实际已覆盖 Agent、模型、存储、解析与任务（注释过期，不影响行为，未验证是否会被后续整理修正）。
 
 ## 测试
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `desktop/src-tauri/src/core/dto.rs` | 最新文档正文与文本来源、分类字段映射、受管文件来源、未知安全级别失败关闭、无文档空正文、解析设置/任务与计数/Agent 回答与引用/`answer=null`/多提供商嵌套映射无秘密/空提供商离线态/补丁与密钥入参/模型列表与探测/存储/流式事件与游标/取消/会话列表与详情，以及缺字段与畸形字段报错 |
+| `desktop/src-tauri/src/core/dto.rs` | 最新文档正文与文本来源、分类与格式字段映射（含 `format` 缺省/`null`/`pdf` 与 camelCase 序列化）、受管文件来源、未知安全级别失败关闭、无文档空正文、解析设置/任务与计数/Agent 回答与引用/`answer=null`/多提供商嵌套映射无秘密/空提供商离线态/补丁与密钥入参/模型列表与探测/存储/流式事件与游标/取消/会话列表与详情，以及缺字段与畸形字段报错 |
 | `desktop/src-tauri/src/core/api.rs` | 聚合条目保持核心顺序、缺 `items` 报 `ipc_error`、`capture_file` 必须是绝对存在的文件、Agent 与存储参数使用核心蛇形（`session_id`/`settings.data_dir`）、`agent_start` 只转发提供的可选字段并拒绝空问题、事件/取消参数、会话列表默认页与分页、空会话 id 拒绝 |
 | `desktop/src-tauri/src/core/connection.rs` | `INFOWORLD_DATA_DIR` 优先且展开 `~`、`INFOWORLD_HOME` 改默认根、默认 `~/.infoworld`、空白变量安全回退、相对路径与 `..` 规范化、`bootstrap.json` 相对目录按根解析、损坏或版本不符的 bootstrap 被忽略 |
 | `desktop/src-tauri/src/core/manager.rs` | `sidecar_round_trip_and_graceful_shutdown`（`#[ignore]`）：真实收入/搜索/详情、确定性 Agent、模型与存储设置、解析设置写入与恢复、HTML 文件受管收入与后台解析，并断言优雅停止后 `runtime/core.json` 已被核心删除 |
 | `desktop/src-tauri/src/bridge.rs` | `parse_selection`：单选返回整路径、多选把文件名拼到目录、空选择返回空 |
 
-Rust 单测与源码同文件（`#[cfg(test)]` 模块），无独立测试文件。本轮只整理文档，未修改测试；使用仓库外工具链 `E:\Project\InfoWorld-toolchain` 执行 `cargo test`：57 项通过、0 失败、1 项 ignored（`sidecar_round_trip_and_graceful_shutdown`，需 `INFOWORLD_CORE_EXECUTABLE`），doc-tests 0 项；`cargo fmt --check` 本轮未执行。
+Rust 单测与源码同文件（`#[cfg(test)]` 模块），无独立测试文件。使用仓库外工具链 `E:\Project\InfoWorld-toolchain` 执行 `cargo test`：58 项通过、0 失败、1 项 ignored（`sidecar_round_trip_and_graceful_shutdown`，需 `INFOWORLD_CORE_EXECUTABLE`），doc-tests 0 项；`cargo fmt --check` 本轮未执行。
 
 ## 变更记录
 
+- 2026-11-28：`LibraryItem` DTO 增加 `format: Option<String>` 并映射核心 `format`；修正模块头注释与 README 数据映射表的过期说明；涉及 `desktop/src-tauri/src/core/dto.rs`；验证：`cargo test --offline`（外部 target）→ 58 passed / 1 ignored。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

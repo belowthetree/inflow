@@ -1,7 +1,7 @@
 # 模块：后台任务（jobs）
 
 > 代码位置：`src/infoworld/jobs/`
-> 相关设计：[总体设计](../information-butler-design.md) §12.1–§12.3、§6.4；[IPC 契约](../ipc-contract.md) §5、§6；[实施计划](../implementation-plan.md) §1（迭代 1/2）
+> 相关设计：[总体设计](../information-butler-design.md) §12.1–§12.3、§6.4；[IPC 契约](../ipc-contract.md) §5、§6；[实施计划](../implementation-plan.md) §1（迭代 1/2）；[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）
 
 ## 职责与边界
 
@@ -62,7 +62,7 @@
 ### 执行与存储交互
 - `_execute_parse`：只读事务读取 item/assets/sources/documents；`secret` 条目直接 `secret_item_skipped`；已有当前 revision 文档则成功；取第一个非 inline 资产，无则 `no_source`。
 - 读取：managed 先校验 `ObjectStore.is_valid_key`、对象存在再用 `path_for`；reference 只取该 item 登记的第一个 `SourceKind.FILE` 绝对路径。读前检查 `max_input_bytes` 与普通文件，读后按实际长度复查；解析在写事务之外执行。
-- 提交：重新检查任务仍为 `running`、item revision 未变、当前 revision 无文档；同一事务写 `documents`（含 FTS）、刷新分类（`update_classification`）、写分块与 `chunks_fts`。进度阶段为 20/70/90，成功为 100。
+- 提交：重新检查任务仍为 `running`、item revision 未变、当前 revision 无文档；同一事务写 `documents`（含 FTS）、刷新分类（`update_classification` 同时写类别/标签/格式）、写分块与 `chunks_fts`。进度阶段为 20/70/90，成功为 100。
 - 失败映射：`ParsingError` 用其 `code` 与 `retryable`；`ItemNotFoundError`/`ObjectStoreError` 及其他 `InfoWorldError` 不可重试；未预期异常记为 `internal_error` 且可重试；非法错误码回退 `processing_error`；并发取消时返回当前持久状态而不覆盖。
 - `embed_document`：无 manager/embedder 或 provider 不可用为 `embedding_unavailable`；无当前文档时视为成功（正文可能尚未解析完成）；`index_document` 失败按 `embedding_provider_error` 决定是否重试。
 - 记忆任务：`_execute` 对 `MEMORY_JOB_TYPES` 走 `_execute_memory`，把任务交给 `ProcessingService(memory_runner=...)` 注入的 runner；未注入时以**不可重试**的 `memory_unavailable` 失败（配置缺口，不永久重试），runner 返回非 `Job` → `memory_invalid_result`。本模块不解释记忆公式，进度与状态仍由队列持久化；`InfoService.process_jobs` 注入 `memory_runner=self._memory.run_job`。
@@ -76,9 +76,9 @@
 
 - 幂等：条目任务的同一 `(type, item, revision)` 最多一个任务；记忆任务的同一 `(type, memory_global, subject_id, algorithm_version)` 最多一个任务；重复入队返回已存在任务；崩溃后重领不会重复生成文档（唯一约束 + 提交前复查）。
 - subject 隔离：记忆任务没有 `item_id` 外键与能力版本，不随条目删除级联，也不参与条目解析/嵌入；条目任务不能声明 `memory_global`，记忆任务不能占用 item UUID。
-- 版本独立：`job_metadata.schema_version` 与核心 `schema_migrations`/`user_version` 各自演进，jobs v1→v2 在单事务内表重建，失败整体回滚并保留旧表；核心 v4→v5 由 `storage/database.py` 负责，两者任一失败都不推进自己的版本。
+- 版本独立：`job_metadata.schema_version` 与核心 `schema_migrations`/`user_version` 各自演进，jobs v1→v2 在单事务内表重建，失败整体回滚并保留旧表；核心 v4→v5→v6 由 `storage/database.py` 负责，两者任一失败都不推进自己的版本。
 - 租约与状态机：所有状态更新都是带 `WHERE status=...` 的条件更新；过期租约只会把 `running` 转 `retry_wait` 或 `failed`；终态任务不能再成功/失败，只能经 `retry` 重新排队。
-- 原子性：任务状态变更在事务中完成；文档、FTS、分块、分类同事务提交；解析在事务外，失败不回滚已提交文档（提交后崩溃由“已有文档则成功”收敛）。
+- 原子性：任务状态变更在事务中完成；文档、FTS、分块、分类（类别/标签/格式）同事务提交；解析在事务外，失败不回滚已提交文档（提交后崩溃由“已有文档则成功”收敛）。
 - 不丢原文：失败只写错误码与截断消息，不删除/修改资产、来源或原始对象。
 - 输入边界：Worker 只读数据库登记来源，拒绝非绝对 reference 路径、非普通文件、缺失对象与超限输入；managed 键必须通过 `ObjectStore` 校验。
 - 秘密：`secret` 条目不解析、不嵌入（`secret_item_skipped`）。
@@ -113,5 +113,7 @@
 
 ## 变更记录
 
+- 2026-11-28：解析提交后的分类刷新同时写独立 `format`（来自资产 MIME/原文件名），`update_classification` 改为三列更新；涉及 `src/infoworld/jobs/worker.py`、`src/infoworld/storage/repositories.py`、`tests/test_services_files.py`；验证：`pytest -q tests/test_services_files.py` → 通过（见本轮总体验证记录）。
+- 2026-11-28：新增[后台知识整理 Agent 目标设计](../background-organization-agent-design.md)，规划整理意图 Outbox、`organize_item`、jobs v3 fencing token、独立 Agent worker lane 与恢复语义；**仅设计，未实施新任务类型或 schema**；涉及 `docs/background-organization-agent-design.md`、`docs/README.md`、本文件；验证：`git diff --check` 与自定义 Markdown 链接/JSON/围栏检查 → 通过（仅文档，未跑代码测试）。
 - 2026-11-27：jobs schema 升到 v2（通用 `subject_type/subject_id`、能力版本字段、四个 memory 任务类型、v1→v2 表重建迁移与行数校验），新增 `enqueue_memory`/`subject_type` 过滤与 `ProcessingService(memory_runner=...)` 记忆任务委托；涉及 `src/infoworld/jobs/{models,repository,queue,worker,__init__}.py`、`src/infoworld/api/application.py`（`list_jobs` 容忍空 `item_id`）、`tests/test_jobs_v2.py`；验证：`pytest -q tests/test_jobs_v2.py` → 19 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

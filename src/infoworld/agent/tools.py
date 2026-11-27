@@ -56,6 +56,7 @@ _ITEM_KEYS = (
     "title",
     "primary_type",
     "category",
+    "format",
     "tags",
     "summary",
     "current_revision",

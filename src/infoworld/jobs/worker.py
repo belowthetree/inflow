@@ -539,6 +539,7 @@ class ProcessingService:
                 item_id,
                 category=classification.category,
                 tags=classification.tags,
+                format=classification.format,
             )
             # Chunks and FTS rows commit together with the document; a failed
             # chunk insert rolls the whole derived layer back.

@@ -29,6 +29,7 @@ from .validation import (
     coerce_uuid,
     ensure_utc,
     normalize_category,
+    normalize_format,
     normalize_mime_type,
     normalize_tags,
     normalize_title,
@@ -73,6 +74,7 @@ class Item:
     deleted_at: datetime | None = None
     category: str | None = None
     tags: tuple[str, ...] = ()
+    format: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", coerce_uuid(self.id, field="id"))
@@ -118,6 +120,11 @@ class Item:
             self,
             "tags",
             normalize_tags(self.tags, field="tags"),
+        )
+        object.__setattr__(
+            self,
+            "format",
+            normalize_format(self.format),
         )
         if self.deleted_at is not None:
             object.__setattr__(

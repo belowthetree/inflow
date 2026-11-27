@@ -24,10 +24,10 @@
 ## 当前实现
 
 ### 收入与更新
-- `capture_text` 校验文本/标题/枚举/元数据，`classify_item` 生成分类与标签；在同一事务写入 `items`、`sources`、`documents`（含 `documents_fts`）、分块与首条 `revisions`；提交后按需刷新向量。
-- `capture_file(path, storage_mode="managed"|"reference", enqueue_parse=False)`：managed 先经 `ObjectStore.put_file` 流式复制、算 SHA-256、原子移动并按内容去重；reference 只计算哈希、记录绝对路径，不复制不改源文件。目录返回 `directory_capture_unsupported`，`secret` 在写入前返回 `secret_not_supported`。
-- `capture_url` 仅 `normalize_http_url` 与元数据落库，不联网、不建解析任务。
-- `update_item(item_id, expected_revision, title|summary|category|tags, actor)` 只改白名单元数据；revision 递增并记录 `Revision`。存在规范文档时复制其正文到新 revision 并重新分块，使标题、引用与当前 revision 一致。冲突抛 `revision_conflict` 且不写库；空 patch 抛 `validation_error`。
+- `capture_text` 校验文本/标题/枚举/元数据，`classify_item` 生成类别、独立格式（`format="text"`）与关键词标签；在同一事务写入 `items`、`sources`、`documents`（含 `documents_fts`）、分块与首条 `revisions`；提交后按需刷新向量。
+- `capture_file(path, storage_mode="managed"|"reference", enqueue_parse=False)`：managed 先经 `ObjectStore.put_file` 流式复制、算 SHA-256、原子移动并按内容去重；reference 只计算哈希、记录绝对路径，不复制不改源文件。分类按文件名扩展名与 MIME 推导 `format`（未知为 `None`）；目录返回 `directory_capture_unsupported`，`secret` 在写入前返回 `secret_not_supported`。
+- `capture_url` 仅 `normalize_http_url` 与元数据落库，不联网、不建解析任务；URL 不抓取，`format` 固定为 `None`。
+- `update_item(item_id, expected_revision, title|summary|category|tags, actor)` 只改白名单元数据；`format` 不可改（保持原值，也不进 revision patch）。revision 递增并记录 `Revision`。存在规范文档时复制其正文到新 revision 并重新分块，使标题、引用与当前 revision 一致。冲突抛 `revision_conflict` 且不写库；空 patch 抛 `validation_error`。
 - 收入/更新提交后调用 `_maybe_update_embeddings`：`local_hashing` 且向量索引可用时同步嵌入，否则尽力入队 `embed_document`；嵌入失败不影响已提交数据。
 
 ### 读取、检索与聚合
@@ -104,9 +104,9 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `tests/test_services_capture_text.py` | 文本收入持久化与重开可检索；元数据/策略；revision 写入失败整笔回滚；空/非文本与非法参数；secret 拒绝；关闭后拒绝使用。 |
-| `tests/test_services_files.py` | managed 元数据、对象与重开；相同内容物理去重；reference 不复制/不修改、相对路径存为绝对路径；空文件；目录拒绝；校验失败不落库。 |
-| `tests/test_services_url.py` | URL 仅元数据不抓取（替换 socket 仍成功）；标题/策略；非法协议、凭据与超长 URL 拒绝；secret 拒绝。 |
+| `tests/test_services_capture_text.py` | 文本收入持久化与重开可检索、`format="text"`；元数据/策略；revision 写入失败整笔回滚；空/非文本与非法参数；secret 拒绝；关闭后拒绝使用。 |
+| `tests/test_services_files.py` | managed 元数据、对象与重开；Markdown 文件解析后与 `update_item` 后 `format` 仍为 `markdown`；相同内容物理去重；reference 不复制/不修改、相对路径存为绝对路径；空文件；目录拒绝；校验失败不落库。 |
+| `tests/test_services_url.py` | URL 仅元数据不抓取（替换 socket 仍成功）、`format` 为 `None`；标题/策略；非法协议、凭据与超长 URL 拒绝；secret 拒绝。 |
 | `tests/test_services_list_search.py` | 列表排序/分页/过滤；CJK/英文搜索与摘要；搜索 secret 拒绝；空查询与非法 limit；FTS 特殊字符不破坏库；重开后可搜；聚合详情顺序与关联行。 |
 | `tests/test_services_rag.py` | hybrid payload、`mode=fts` 降级与非法 mode；本地嵌入计数；`update_item` 新 revision 且旧正文仍可搜；`rag_status` 形状且不含密钥。 |
 | `tests/test_api_application.py` | JSON-safe 收入/详情；`job_counts` 精确计数；任务中心取消/重试/处理；错误 envelope 隐藏内部细节；重开、特殊字符、数据目录环境变量。 |
@@ -116,5 +116,6 @@
 
 ## 变更记录
 
+- 2026-11-28：收入写入独立 `format`（文本 `text`、文件按扩展名/MIME 推导、URL 为 `None`），`update_item` 明确不修改 `format`；涉及 `src/infoworld/services/info_service.py`、`src/infoworld/jobs/worker.py`、`tests/test_services_capture_text.py`、`tests/test_services_files.py`、`tests/test_services_url.py`；验证：上述三个测试文件 → 通过（见本轮总体验证记录）。
 - 2026-11-27：新增持久记忆门面（`InfoService.memory` + `ApplicationAPI` 15 个方法，`_PUBLIC_OPERATIONS` 44→59）与 11 个显式入口的行为采集（可选 `action_id`、best-effort、默认关闭）；`invoke` 增加签名绑定预检；涉及 `src/infoworld/services/info_service.py`、`src/infoworld/api/application.py`、`tests/test_memory_service.py`、`tests/test_memory_api.py`；验证：`pytest -q tests/test_memory_service.py tests/test_memory_api.py` → 24 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

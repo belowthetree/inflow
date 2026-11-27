@@ -144,12 +144,12 @@ def _build_legacy_database(path, version: int) -> None:
         connection.close()
 
 
-def test_fresh_database_has_agent_history_tables_and_schema_version_five(
+def test_fresh_database_has_agent_history_tables_and_schema_version_six(
     tmp_path,
 ) -> None:
     db = Database(tmp_path / "fresh" / "infoworld.db")
     try:
-        assert db.schema_version == SCHEMA_VERSION == 5
+        assert db.schema_version == SCHEMA_VERSION == 6
         with db.read() as conn:
             tables = {
                 row[0]
@@ -198,7 +198,7 @@ def test_legacy_database_migrates_to_current_schema_and_keeps_data(tmp_path, ver
 
     db = Database(path)
     try:
-        assert db.schema_version == SCHEMA_VERSION == 5
+        assert db.schema_version == SCHEMA_VERSION == 6
         assert db.fts_tokenizer in {"trigram", "unicode61"}
         with db.read() as conn:
             tables = {
@@ -237,7 +237,7 @@ def test_legacy_database_migrates_to_current_schema_and_keeps_data(tmp_path, ver
         db.close()
         reopened = Database(path)
         try:
-            assert reopened.schema_version == 5
+            assert reopened.schema_version == SCHEMA_VERSION
             with reopened.read() as conn:
                 assert get_session(conn, "agent-upgraded") is not None
         finally:

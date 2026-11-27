@@ -54,14 +54,14 @@
 
 ## 当前实现
 
-### schema v5 与迁移
+### schema v5 记忆表与迁移
 
-`SCHEMA_VERSION = 5`。核心库先于 JobQueue 创建，因此 v5 只创建记忆表，**不依赖 jobs 表存在**。
+记忆表自 v5 起存在，当前核心 `SCHEMA_VERSION = 6`（v6 只加了 `items.format`，不改记忆表）。核心库先于 JobQueue 创建，因此 v5 只创建记忆表，**不依赖 jobs 表存在**。
 
 八张语义表：`memory_events`、`memory_entries`、`memory_entry_revisions`、`memory_evidence`、`memory_demands`、`memory_snapshots`、`memory_outbox`、`memory_suppressions`；五张支撑表：`memory_checkpoints`、`memory_cursors`、`memory_confirmations`、`memory_audit`、`memory_integrity_checks`（共 13 张 `memory_*` 表，DDL 注释区分语义表与支撑表）。
 
 - 枚举、布尔、区间、长度、跨字段一致性全部用 SQL CHECK 表达：事件 `origin='user_explicit'`、安全级仅 `normal|private`、`query_text` 非空必须 `private+local_only`、`is_counted=0` 必须指向被折叠事件；条目 `kind/status/origin/evidence_state` 固定枚举、`demand` 必须有 intent 与 subject_hash、确认三元组同时存在；证据 CHECK 保证恰好一种外部来源；需求 `delta = qualified_count - previous_qualified_count`、`window_days IN (7,30,90)`；快照部分唯一索引保证同键只有一行 `ready`。
-- 迁移：新库一次建到 v5；v1/v2/v3/v4 各自在同一事务内补齐后续版本组；jobs 版本独立在 `job_metadata.schema_version`（v2，见 `docs/modules/jobs.md`）。
+- 迁移：新库一次建到当前版本（v6）；旧库在同一事务内按版本补齐后续版本组（v5 建记忆表，v≤5 再执行 v6 的 `items.format`）；jobs 版本独立在 `job_metadata.schema_version`（v2，见 `docs/modules/jobs.md`）。
 - `Database.snapshot_read()`：第二个只读（`query_only=ON`）连接 + `BEGIN` + 一次读钉住 WAL 快照，供组成/完成度/需求/上下文等跨表聚合使用；内存库退回共享连接。`read()` 仍只用于单语句/单表读取与需要写副作用（如游标）的读取。
 
 ### 设置（`memory_settings` v1）
@@ -252,7 +252,7 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `tests/test_memory_foundation.py`（30） | v5 建表/v4→v5 迁移、快照读一致性、事件 CHECK、设置默认/合并/hash、subject/ref/coverage、DST 与内置时区、outbox 幂等与 checkpoint、审计脱敏、抑制签名 |
+| `tests/test_memory_foundation.py`（30） | v5 建记忆表、v4→当前版本迁移、快照读一致性、事件 CHECK、设置默认/合并/hash、subject/ref/coverage、DST 与内置时区、outbox 幂等与 checkpoint、审计脱敏、抑制签名 |
 | `tests/test_memory_entry_store.py`（12） | 条目+修订同事务、统计刷新不增修订、乐观并发、确认绑定/失效、reject 语义、pin、secret 拒绝、删除级联、确认令牌一次性与绑定、`permission_epoch`/观察水位 |
 | `tests/test_memory_jobs.py`（5） | bootstrap/rebuild/verify/cleanup 真实作业、存在性校验结果、保留期清理、无对象库时 fail closed |
 | `tests/test_memory_service.py`（10） | 门面设置/事件门控/upsert-feedback-find-read/遗忘令牌与抑制/audience 守卫/快照 bootstrap 不切换 live/status/audit |

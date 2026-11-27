@@ -47,6 +47,7 @@ def test_managed_file_persists_metadata_and_object(tmp_path, service) -> None:
 
     assert item.title == "report.txt"
     assert item.primary_type is ItemType.DOCUMENT
+    assert item.format == "text"
     assert asset.storage_mode is StorageMode.MANAGED
     assert asset.original_name == "report.txt"
     assert asset.mime_type == "text/plain"
@@ -73,6 +74,35 @@ def test_managed_file_persists_metadata_and_object(tmp_path, service) -> None:
         assert reopened.list_items()[0].id == item.id
     finally:
         reopened.close()
+
+
+def test_markdown_file_keeps_format_after_parse_and_metadata_update(
+    tmp_path, service
+) -> None:
+    source = tmp_path / "plan.md"
+    source.write_text("# Plan\n\nproject body\n", encoding="utf-8")
+
+    item = service.capture_file(source)
+    assert item.format == "markdown"
+
+    service.enqueue_item(item.id)
+    processed = service.process_jobs()
+    assert [job.status.value for job in processed] == ["succeeded"]
+    assert service.get_item(item.id).item.format == "markdown"
+
+    updated = service.update_item(
+        item.id,
+        expected_revision=1,
+        category="文档",
+        tags=["方案"],
+    )
+    assert updated.format == "markdown"
+    detail = service.get_item(item.id)
+    assert detail.item.format == "markdown"
+    assert detail.revisions[-1].patch["fields"] == {
+        "category": "文档",
+        "tags": ["方案"],
+    }
 
 
 def test_identical_content_is_physically_deduplicated(tmp_path, service) -> None:

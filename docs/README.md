@@ -39,6 +39,8 @@
 | [`ui-provider-storage-redesign.md`](ui-provider-storage-redesign.md) | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 |
 | [`ui-multi-provider-design.md`](ui-multi-provider-design.md) | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 |
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
+| [`background-organization-agent-design.md`](background-organization-agent-design.md) | 目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、独立 Agent lane、持久运行轨迹、前后台工具配置与任务模型快照 |
+| [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) | **目标方案（草案，未开工）**：用 Rust 全量替换 Python 核心；单进程嵌入式形态、crate 布局、依赖选型映射、schema v1、M0–M8 步骤、语义不变量、测试移植矩阵与风险 |
 
 设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（IPC 方法、DTO、schema 迁移、设置版本）必须同步 `ipc-contract.md`。
 

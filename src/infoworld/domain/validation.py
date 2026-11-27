@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
+from .enums import ItemFormat
 from .errors import InvalidUrlError, StorageError, ValidationError
 
 UTC = timezone.utc
@@ -195,6 +196,16 @@ def normalize_category(
             field=field,
         )
     return cleaned
+
+
+def normalize_format(value: str | ItemFormat | None) -> str | None:
+    """Validate an optional intrinsic item format and return its enum value."""
+
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return ItemFormat.parse(value, field="format").value
 
 
 def derive_title(text: str, *, fallback: str = "Untitled note") -> str:

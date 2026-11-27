@@ -1,7 +1,7 @@
 # 模块：Agent 工具编排（agent）
 
 > 代码位置：`src/infoworld/agent/`
-> 相关设计：[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §4.5、§6.4、[Agent 流式设计](../agent-streaming-design.md)、[Agent 历史设计](../agent-history-design.md)、[总体设计](../information-butler-design.md) §11.1–11.2、§11.4
+> 相关设计：[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §4.5、§6.4、[Agent 流式设计](../agent-streaming-design.md)、[Agent 历史设计](../agent-history-design.md)、[总体设计](../information-butler-design.md) §11.1–11.2、§11.4、[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）
 
 ## 职责与边界
 
@@ -54,11 +54,11 @@
 ### 工具集与工具语义
 
 - `info_search`：`query` 必填；`limit` 默认 10（1–20）、`mode` 为 `hybrid|fts|vector`、可选 `item_type`/`category`/`tags`（≤8）；返回 `count`/`hits`/`degraded`/`degraded_reason`，命中只保留 `_HIT_KEYS` 字段，snippet 截 400 字符。
-- `info_get`：`item_id` 必填，`include_text` 默认 true，`max_text_chars` 默认 4 000、上限 8 000；返回条目字段子集、来源、最新文档（优先 `latest_document_id`，否则最大 `revision`）与 `text_truncated`。
+- `info_get`：`item_id` 必填，`include_text` 默认 true，`max_text_chars` 默认 4 000、上限 8 000；返回条目字段子集（含 `category`/`format`/`tags`）、来源、最新文档（优先 `latest_document_id`，否则最大 `revision`）与 `text_truncated`。
 - `info_ask`：`question` 必填，`limit` 默认 8、`mode` 默认 `extractive`（可选 `auto|extractive|llm`）；answer 截 4 000 字符、citations 截 12 条，返回 `status`/`grounded`/`degraded`。
 - `info_job_status`：`job_id` 与 `item_id` 只能给一个；`limit` 默认 20、上限 50；结果为任务字段子集并补 `item_title`。
 - `info_capture`：`text` 与 `url` 只能给一个，`title` 可选；`url` 交给 `InfoService.capture_url`，协议与凭据校验在服务层。
-- `info_update`：必须 `item_id` + `expected_revision ≥ 1`，可改 `title`/`summary`/`category`/`tags`；“至少一个字段”由 `InfoService.update_item` 校验，冲突返回 `revision_conflict` 且不写库。
+- `info_update`：必须 `item_id` + `expected_revision ≥ 1`，可改 `title`/`summary`/`category`/`tags`；`format` 不可改；“至少一个字段”由 `InfoService.update_item` 校验，冲突返回 `revision_conflict` 且不写库。
 - `memory_find`：`query`/`kind`/`status`/`intent`/`cursor` 可选，`limit` 默认 10（1–100）；调用 `InfoService.memory.find`，返回 `count`/`entries`/`cursor`/`audience`/`coverage`，每条只保留 `entry_id/kind/status/origin/is_derived/title/intent/pinned/security_level/cloud_policy/evidence_state/revision/last_activity_at/updated_at/ref`（**不含 content**）。
 - `memory_read`：`ref` 必填（来自 `memory_find`），`offset` 0–1,000,000、`limit` 默认 2000（1–8000）；返回 `ref`/`current`/`revision`/`offset`/`next_offset`/`content`/`entry`（`entry_id`/`kind`/`status`/`title`/`revision`/`security_level`/`cloud_policy`/`evidence_state`/`pinned`/`content_length`）/`audience`/`coverage`，分页靠回传 `ref`+`next_offset`。
 
@@ -146,5 +146,7 @@
 
 ## 变更记录
 
+- 2026-11-28：`info_get` 的条目字段子集新增只读 `format`（`_ITEM_KEYS`），`info_update` 仍不可修改格式；涉及 `src/infoworld/agent/tools.py`、`tests/test_agent_tools.py`；验证：`pytest -q tests/test_agent_tools.py` → 通过（见本轮总体验证记录）。
+- 2026-11-28：新增[后台知识整理 Agent 目标设计](../background-organization-agent-design.md)，规划前后台工具 profile、后台模型快照、`agent_runs/events` 完整语义轨迹及旧历史 DTO 兼容；**仅设计，未实施新接口或持久运行表**；涉及 `docs/background-organization-agent-design.md`、`docs/README.md`、本文件；验证：`git diff --check` 与自定义 Markdown 链接/JSON/围栏检查 → 通过（仅文档，未跑代码测试）。
 - 2026-11-27：`ToolSpec` 新增 `audit_arguments`/`audit_error_details` 白名单钩子；`build_info_tools(..., allow_memory=False)` 支持注册只读 `memory_find`/`memory_read`（scope `memory:read`），`AgentService` 固定 `allow_memory=True` 且基础策略含 `memory:read`（LLM 工具列表 4 info + 2 memory）；审计参数仅保留 `{limit, offset}`、错误 details 走白名单；涉及 `src/infoworld/agent/{types,tools,registry,service}.py`、`src/infoworld/services/info_service.py`、`tests/test_memory_agent_tools.py`；验证：`pytest -q tests/test_memory_agent_tools.py` → 9 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

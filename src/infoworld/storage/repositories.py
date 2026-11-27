@@ -31,7 +31,7 @@ from .sql_filters import item_filter_clauses, visibility_clauses
 _ITEM_COLUMNS = (
     "id, title, primary_type, security_level, cloud_policy, "
     "current_revision, created_at, updated_at, summary, deleted_at, "
-    "category, tags_json"
+    "category, tags_json, format"
 )
 _SOURCE_COLUMNS = (
     "id, item_id, kind, uri_or_path, captured_at, source_app, metadata_json"
@@ -132,6 +132,7 @@ def _row_to_item(row: sqlite3.Row) -> Item:
         ),
         category=row["category"],
         tags=_load_tags(row["tags_json"], field="items.tags_json"),
+        format=row["format"],
     )
 
 
@@ -216,7 +217,7 @@ class ItemRepository:
     def insert(self, conn: sqlite3.Connection, item: Item) -> None:
         conn.execute(
             f"INSERT INTO items ({_ITEM_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item.id,
                 item.title,
@@ -234,6 +235,7 @@ class ItemRepository:
                 ),
                 item.category,
                 _dump_tags(item.tags, field="item.tags"),
+                item.format,
             ),
         )
 
@@ -244,12 +246,19 @@ class ItemRepository:
         *,
         category: str | None,
         tags: tuple[str, ...],
+        format: str | None,
     ) -> bool:
         """Refresh derived classification without touching item timestamps."""
 
         cursor = conn.execute(
-            "UPDATE items SET category = ?, tags_json = ? WHERE id = ?",
-            (category, _dump_tags(tags, field="item.tags"), item_id),
+            "UPDATE items SET category = ?, tags_json = ?, format = ? "
+            "WHERE id = ?",
+            (
+                category,
+                _dump_tags(tags, field="item.tags"),
+                format,
+                item_id,
+            ),
         )
         return cursor.rowcount == 1
 

@@ -87,23 +87,26 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_fresh_database_creates_memory_schema_at_v5(tmp_path) -> None:
+def test_fresh_database_creates_memory_schema_at_current_version(tmp_path) -> None:
     db = Database(tmp_path / "db.sqlite")
     try:
-        assert SCHEMA_VERSION == 5
-        assert db.schema_version == 5
+        assert SCHEMA_VERSION == 6
+        assert db.schema_version == SCHEMA_VERSION
         with db.read() as conn:
             assert MEMORY_TABLES.issubset(_tables(conn))
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert (
+                conn.execute("PRAGMA user_version").fetchone()[0]
+                == SCHEMA_VERSION
+            )
             migration = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            assert migration == 5
+            assert migration == SCHEMA_VERSION
     finally:
         db.close()
 
 
-def test_v4_database_is_upgraded_to_v5(tmp_path) -> None:
+def test_v4_database_is_upgraded_to_current_version(tmp_path) -> None:
     path = tmp_path / "db.sqlite"
     db = Database(path)
     # Children before parents: SQLite re-parses the schema after every DDL
@@ -126,16 +129,21 @@ def test_v4_database_is_upgraded_to_v5(tmp_path) -> None:
     with db.transaction() as conn:
         for table in drop_order:
             conn.execute(f"DROP TABLE {table}")
+        # A real v4 database predates the v6 items.format column as well.
+        conn.execute("ALTER TABLE items DROP COLUMN format")
         conn.execute("DELETE FROM schema_migrations")
         conn.execute("PRAGMA user_version = 4")
     db.close()
 
     upgraded = Database(path)
     try:
-        assert upgraded.schema_version == 5
+        assert upgraded.schema_version == SCHEMA_VERSION
         with upgraded.read() as conn:
             assert MEMORY_TABLES.issubset(_tables(conn))
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert (
+                conn.execute("PRAGMA user_version").fetchone()[0]
+                == SCHEMA_VERSION
+            )
     finally:
         upgraded.close()
 

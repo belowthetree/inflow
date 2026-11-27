@@ -47,8 +47,8 @@
 - 每个搜索命中只保留 `item_id`/`document_id`/`chunk_id`/`title`/`primary_type`/`category`/`tags`/`snippet`/`score`/`source_locator`/通道排名，snippet 超过 400 字符时截断并加 `snippet_truncated`；缺少 locator 时用 `api.get` 回查补齐 `sources` 与最新 `source_locator`。只有 `degraded=true` 时才附带紧凑的 `vector` 摘要。
 - `info_ask(question, limit=8, mode="auto")`：调用 `api.ask`；`answer` 超过 `policy.max_text_chars` 时截断加 `…` 并置 `truncated=true`，`citations` 最多保留 12 条。
 - `info_job_status(job_id=None, item_id=None, limit=20)`：`job_id` 与 `item_id` 互斥；`job_id` 走 `api.get_job` 并包装成单元素 `jobs`，否则走 `api.list_jobs(item_id=..., limit=...)`；`limit` 受 `max_search_limit` 约束。
-- `info_get(item_id, include_text=True, max_text_chars=None)`：调用 `api.get`；条目 `security_level == "secret"` 时抛 `SecurityViolationError(code="secret_not_supported")`；取 `documents` 中 `revision` 最大的文档，`include_text=False` 返回空文本，否则按 `min(max_text_chars, policy.max_text_chars)` 截断并给出 `text_truncated`；同时返回条目字段子集、`sources`、`assets` 与 `revision`。
-- `info_update(item_id, expected_revision, title/summary/category/tags)`：要求至少一个字段；调用 `api.update_item`，返回值含 `item_id`、新 `revision` 和条目字段子集；过期修订的 `revision_conflict` 由服务层抛出并转成结构化错误。
+- `info_get(item_id, include_text=True, max_text_chars=None)`：调用 `api.get`；条目 `security_level == "secret"` 时抛 `SecurityViolationError(code="secret_not_supported")`；取 `documents` 中 `revision` 最大的文档，`include_text=False` 返回空文本，否则按 `min(max_text_chars, policy.max_text_chars)` 截断并给出 `text_truncated`；同时返回条目字段子集（含只读 `format`，不含 `category`/`tags`）、`sources`、`assets` 与 `revision`。
+- `info_update(item_id, expected_revision, title/summary/category/tags)`：要求至少一个字段；`format` 不可改；调用 `api.update_item`，返回值含 `item_id`、新 `revision` 和条目字段子集；过期修订的 `revision_conflict` 由服务层抛出并转成结构化错误。
 - `info_capture(text/url, title, security_level)`：`text` 与 `url` 只能给一个；`security_level` 用 `SecurityLevel.parse` 解析，`secret` 一律拒绝（`secret_not_supported`）；文本走 `api.capture_text`、URL 走 `api.capture_url`，随后 `api.get` 取 `sources`，返回 `captured` 类型与条目摘要。
 
 记忆工具（仅 `memory:read` 注册，全部固定 `audience="local"`，不暴露 `audience` 参数）：
@@ -131,12 +131,13 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `tests/test_mcp_tools.py` | 默认写拒绝且库不变、显式写只接受 text/URL、读工具返回 `item_id`/`sources`/正文、关闭读工具、secret 捕获与 secret 读取拒绝、非法 capture/read 输入的结构化错误、`info_get`/`info_search` 输出上限与 `max_text_chars` 收紧、`internal_error` 不泄露、官方 SDK 注册与 `call_tool` 往返、只读服务器的写拒绝。 |
+| `tests/test_mcp_tools.py` | 默认写拒绝且库不变、显式写只接受 text/URL、读工具返回 `item_id`/`sources`/正文与 `format`、关闭读工具、secret 捕获与 secret 读取拒绝、非法 capture/read 输入的结构化错误、`info_get`/`info_search` 输出上限与 `max_text_chars` 收紧、`internal_error` 不泄露、官方 SDK 注册与 `call_tool` 往返、只读服务器的写拒绝。 |
 | `tests/test_mcp_stdio.py` | 真实子进程 stdio 往返：6 个工具列表、capture→search→get→ask→update→job_status 全链路，断言引用、修订号从 1 到 2 与条目标题，以及结果 JSON 可序列化。 |
 | `tests/test_services_rag.py`（MCP 段） | `info_ask` 默认 `ask_not_allowed`、`allow_ask` 后返回离线 extractive 回答、`mode=llm` 无 `allow_llm` 时 `llm_not_allowed`；`info_update` 默认 `write_not_allowed`、显式写成功与过期 `expected_revision` 的 `revision_conflict`。 |
 | `tests/test_memory_mcp.py`（11） | 默认无记忆 scope、`info:read` 不隐含、默认不注册记忆工具、`memory:read` 注册 4 个只读工具、`memory:write` 不注册写工具、status/overview 稳定形状、find/read 往返、参数边界与结构化错误、read 输出预算（`content_truncated`）、status 剔除任务 `error_message`、内部错误不泄漏。 |
 
 ## 变更记录
 
+- 2026-11-28：`info_get` 条目字段子集新增只读 `format`，`info_update` 不支持修改格式；涉及 `src/infoworld/mcp_server.py`、`tests/test_mcp_tools.py`；验证：`pytest -q tests/test_mcp_tools.py` → 通过（见本轮总体验证记录）。
 - 2026-11-27：新增独立记忆 scope（`memory:read`/`memory:write`，默认不授予）与 4 个只读记忆工具（仅 `memory:read` 时注册），补充拒绝码 `memory_scope_not_allowed`、固定 local audience、输出预算（find 不含正文、read 截断带 `content_truncated`、status 剔除任务 `error_message`）与 `mcp serve --allow-memory-read/--allow-memory-write`；涉及 `src/infoworld/mcp_server.py`、`src/infoworld/cli.py`、`tests/test_memory_mcp.py`；验证：`pytest -q tests/test_memory_mcp.py` → 11 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

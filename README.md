@@ -14,7 +14,7 @@ Windows 优先、本地优先的信息管家。当前仓库包含可运行核心
 - UTF-8 文本、Markdown、JSON、HTML 与 PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）后台解析；页数、行数、单元格和压缩包展开量均有上限。未知格式保留原文并记录可诊断错误。
 - 图片 OCR 与扫描版 PDF OCR：默认使用 **Windows 自带 OCR**（无需安装 Tesseract）；也可在设置中指定 Tesseract 路径。音频/视频转写适配 `faster-whisper` 或 `whisper` / `whisper-cli`。未安装引擎时保留原文并给出稳定依赖错误，不把空文本当成解析成功。
 - 桌面“解析设置”可切换 OCR/ASR 引擎、填写 Tesseract/whisper 路径与模型、指定 Windows OCR 语言标签，并实时显示引擎可用性；设置持久化在本地核心。
-- 结构化分块、自动分类（类别 + 标签）和索引代际：分块与 FTS 行绑定索引代际，分块算法版本变化时自动重建，旧代际只保留一代用于回滚；搜索只读取活动代际。
+- 结构化分块、自动分类（类别 + 独立格式 + 关键词标签）和索引代际：分块与 FTS 行绑定索引代际，分块算法版本变化时自动重建，旧代际只保留一代用于回滚；搜索只读取活动代际。
 - 持久化任务队列：幂等、重试、取消、租约恢复及崩溃后文档去重；任务中心展示进度、尝试次数、失败原因，并支持取消与重试。
 - 单实例常驻核心：Windows 命名管道 JSON-RPC、令牌鉴权和后台 Worker 自动处理。
 - 运行目录自动强化为仅当前用户与 SYSTEM 可访问；无法限制权限时核心拒绝发布令牌。
@@ -197,7 +197,7 @@ src/infoworld/
   jobs/         # 持久化任务队列、解析/向量 Worker、记忆维护任务委托
   memory/       # 持久记忆：事件、需求、组成、完成度、条目/证据、快照、状态与后台任务
   parsing/      # 解析器契约、注册表、分块、OCR/ASR 适配，文本/Markdown/JSON/HTML/PDF/Office 解析
-  classification.py # 规则分类与标签
+  classification.py # 规则分类、格式与标签
   rag/          # Embedding、模型 HTTP 适配、混合召回、RAG 回答、设置
   agent/        # 工具注册/策略/审计、工具调用循环、确定性计划
   api/          # JSON 安全 ApplicationAPI

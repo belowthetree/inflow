@@ -22,6 +22,7 @@ from infoworld.mcp_server import (
     McpPolicy,
     build_mcp_server,
 )
+from infoworld.storage import SCHEMA_VERSION
 
 MEMORY_TOOL_NAMES = {
     "memory_status",
@@ -183,7 +184,7 @@ def test_memory_status_and_overview_are_stable_shapes(api) -> None:
 
     status = tools.memory_status()
     assert status["ok"] is True
-    assert status["schema_version"] == 5
+    assert status["schema_version"] == SCHEMA_VERSION
     assert status["collection"]["enabled"] is False
     assert "outbox" in status and "snapshots" in status and "counts" in status
     # No content, refs, or local paths in the aggregate status.

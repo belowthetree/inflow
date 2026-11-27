@@ -1,13 +1,13 @@
 # 模块：解析与分类（parsing）
 
 > 代码位置：`src/infoworld/parsing/`、`src/infoworld/classification.py`
-> 相关设计：[总体设计](../information-butler-design.md) §7 可扩展解析与信息收入、§8.1 分类体系、§8.2 分块与索引；[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §2 数据模型；审查记录：[round4](../implementation-review-round4.md) §2、[round5](../implementation-review-round5.md) §4
+> 相关设计：[总体设计](../information-butler-design.md) §7 可扩展解析与信息收入、§8.1 分类体系、§8.2 分块与索引；[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §2 数据模型；[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）；审查记录：[round4](../implementation-review-round4.md) §2、[round5](../implementation-review-round5.md) §4
 
 ## 职责与边界
 
 - 把已入库的只读字节解码为**规范文本**与诊断元数据（`ParserInput` → `ParserResult`），供任务层写 `documents` 与 FTS。
 - 以声明式能力（MIME / 扩展名 / 优先级）选择解析器，调用插件前强制输入上限、返回后校验结果与输出上限。
-- 提供纯函数的**结构化分块**（`chunk_text`）与**确定性分类**（`classify_item`：类别 + 最多 8 个标签）。
+- 提供纯函数的**结构化分块**（`chunk_text`）与**确定性分类**（`classify_item`：类别 + 独立格式 + 最多 8 个关键词标签）。
 - 适配可选 OCR（Windows OCR / Tesseract）与 ASR（faster-whisper / whisper / whisper-cli），把缺失依赖转成稳定、不可重试的错误。
 - 不负责：抓取与对象存储、任务调度与重试、写数据库、FTS/向量代际、摘要与关联、模型语义分类。解析器不执行输入内容、不联网、不跟随链接。
 
@@ -39,7 +39,7 @@
 | `src/infoworld/parsing/asr.py` | `Transcriber` 适配：faster-whisper / whisper / whisper-cli |
 | `src/infoworld/parsing/media_parser.py` | `MediaTranscriberParser`：音频视频走 ASR |
 | `src/infoworld/parsing/archive.py` | `ensure_zip_budget`：OOXML 成员数与解压总量预算 |
-| `src/infoworld/classification.py` | `classify_item`：确定性类别 + 标签（位于 `src/infoworld/` 根，不属于 `parsing/` 包） |
+| `src/infoworld/classification.py` | `classify_item`：确定性类别 + 格式 + 关键词标签（位于 `src/infoworld/` 根，不属于 `parsing/` 包） |
 
 ## 当前实现
 
@@ -73,8 +73,11 @@
 
 - `chunk_text(text, *, max_chars=1200)`：`CHUNKER_VERSION="1"`、`MIN_MAX_CHARS=100`；按空行切段，Markdown ATX 标题与“第X章/一、/2.1”式编号标题另起一块，标题文本记在 `heading` 而不写进正文；超长段落在后半段找标点切分；相邻短段合并到上限内。
 - `TextChunk(ordinal, text, char_start, char_end, heading)` 带原文偏移与 `content_hash`（sha256）；`MAX_CHUNKS=10,000`，超限时把剩余文本并入最后一块。
-- `classify_item(title, item_type, mime_type, original_name, text, source_kind)`：类别由 `ItemType` / `source_kind` 决定（笔记/文档/网页/图片/音视频/文件/其他）；标签先按扩展名（无扩展名时按 MIME）加一个格式标签，再在标题 + 文件名 + 正文前 20,000 字符里匹配 13 组关键词，最多 8 个、长度 ≤32、`casefold` 去重。
-- Worker 在文档提交后用 `canonical_text` 重新分类并写回条目（`src/infoworld/jobs/worker.py`）。
+- `classify_item(title, item_type, mime_type, original_name, text, source_kind)` 返回 `Classification(category, tags, format)`：
+  - 类别由 `ItemType` / `source_kind` 决定（笔记/文档/网页/图片/音视频/文件/其他）。
+  - `format` 是条目的固有格式，取值为 `pdf|word|excel|ppt|html|markdown|json|text|image|audio|video` 或 `None`：`source_kind=text` → `text`，`source_kind=url` → `None`（不抓取）；文件先按 `original_name` 扩展名，其次 MIME（精确表优先于 `text/*` 等前缀表），最后按 `ItemType` 的 image/audio/video 回退，未知格式为 `None`。格式按家族归一（`.doc` 与 `.docx` 都是 `word`），不是精确后缀。
+  - 标签只来自关键词：在标题 + 文件名 + 正文前 20,000 字符里匹配 13 组关键词，最多 8 个、每个 ≤32 字符、`casefold` 去重；格式不再作为标签。
+- Worker 在文档提交后用 `canonical_text` 重新分类，并同时写回类别、标签与格式（`src/infoworld/jobs/worker.py`）。
 
 ### OCR / ASR 适配
 
@@ -109,7 +112,8 @@
 - 与设计差异：§7.2 的压缩包解析器未实现，`archive.py` 只做解压预算检查，不解压、不列清单。
 - 与设计差异：§7.2 的“带时间戳转写”“带坐标文字块”未实现，ASR 与 OCR 只产出纯文本。
 - 与设计差异：§7.3 的插件契约提到临时工作目录、子条目/附件描述与预览生成参数；实际 `ParserInput`/`ParserResult` 只有字节、来源、文本、元数据与警告，临时文件由 OCR/ASR 适配器自行管理。
-- 与设计差异：§8.1 的可选模型分类、置信度与可撤销来源未实现，`Classification` 只有 `category` 与 `tags`。
+- 与设计差异：§8.1 的可选模型分类、置信度与可撤销来源未实现，`Classification` 只有 `category` / `tags` / `format`。
+- 格式是家族级（`word` 覆盖 doc/docx/odt/rtf，`excel` 覆盖 xls/xlsx/ods/csv），不保存精确后缀或 MIME；v5 旧库升级到 v6 只加列不回填，旧条目 `format` 为 `NULL`、历史 tags 中的格式词也不会被清理（开发期不做兼容）。
 - 与设计差异：§8.2 建议每块约 400–800 Token 且相邻重叠，`chunk_text` 按字符计量（默认 1200、最小 100）且块间无重叠。
 - 未验证：`TextChunk.content_hash` 在索引层是否被用于跳过未变化分块——索引实现位于 `src/infoworld/storage/index.py`，不在本模块范围。
 
@@ -122,8 +126,10 @@
 | `tests/test_parsing_ocr.py` | 图片 OCR 注入引擎与缺失引擎提示、扫描 PDF OCR 回退及缺引擎/缺渲染器原因、Tesseract 外部命令与 PATH 缺失、媒体转写后临时文件已删除、whisper-cli 读取输出文件、默认注册表选中媒体与图片解析器 |
 | `tests/test_parsing_settings.py` | 设置默认值与持久化往返、未知引擎拒绝、设置 API 往返、引擎工厂按模式构造、设置变更在下一轮 Worker 生效（Windows OCR 用例在语言包缺失时 skip）、Windows OCR 中文空格清理、默认注册表使用 Windows OCR |
 | `tests/test_parsing_chunking.py` | 空文本无块、单块偏移与哈希、Markdown/编号标题另起块、超长段落按标点切分且不丢内容、段落合并不超上限、CRLF 偏移、非法参数拒绝 |
-| `tests/test_classification.py` | 笔记类别与关键词标签、扩展名优先于 MIME 的格式标签、音视频与网页类别、标签上限与去重、同输入结果稳定 |
+| `tests/test_classification.py` | 笔记类别与关键词标签；文本收入格式为 `text`、URL 为 `None`；文件按扩展名优先、MIME 回退、`ItemType` 回退；未知格式为 `None`；格式不再出现在标签中；标签上限与去重；同输入结果稳定 |
 
 ## 变更记录
 
+- 2026-11-28：格式从标签中拆为独立字段 `Item.format`（schema v6），`classify_item` 只保留类别与关键词标签，新增扩展名/MIME/类型三级格式判定；涉及 `src/infoworld/classification.py`、`src/infoworld/domain/{enums,models,validation}.py`、`tests/test_classification.py`；验证：`pytest -q tests/test_classification.py` → 通过（见本轮总体验证记录）。
+- 2026-11-28：新增[后台知识整理 Agent 目标设计](../background-organization-agent-design.md)，明确规则分类基线、已有词表/关联证据、人工字段锁与派生分类双基线 CAS；**仅设计，本次未修改分类代码**；涉及 `docs/background-organization-agent-design.md`、`docs/README.md`、本文件；验证：`git diff --check` 与自定义 Markdown 链接/JSON/围栏检查 → 通过（仅文档，未跑代码测试）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

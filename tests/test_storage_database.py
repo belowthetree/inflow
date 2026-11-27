@@ -60,6 +60,98 @@ def test_schema_is_initialised_with_wal_foreign_keys_and_version(tmp_path) -> No
         reopened.close()
 
 
+def test_items_have_a_format_column_at_schema_six(tmp_path) -> None:
+    db = Database(tmp_path / "db.sqlite")
+    try:
+        assert SCHEMA_VERSION == 6
+        with db.read() as conn:
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(items)")
+            }
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        assert "format" in columns
+        assert user_version == SCHEMA_VERSION
+    finally:
+        db.close()
+
+
+def test_item_format_round_trips_and_classification_update(tmp_path) -> None:
+    db = Database(tmp_path / "db.sqlite")
+    repo = ItemRepository()
+    other_id = "123e4567-e89b-42d3-a456-426614174001"
+    try:
+        formatted = Item(id=ITEM_ID, title="formatted", format=" Markdown ")
+        plain = Item(id=other_id, title="plain")
+        with db.transaction() as conn:
+            repo.insert(conn, formatted)
+            repo.insert(conn, plain)
+
+        with db.read() as conn:
+            loaded = repo.get(conn, ITEM_ID)
+            loaded_plain = repo.get(conn, other_id)
+        assert loaded is not None and loaded.format == "markdown"
+        assert loaded_plain is not None and loaded_plain.format is None
+
+        with db.transaction() as conn:
+            updated = repo.update_classification(
+                conn,
+                ITEM_ID,
+                category="文档",
+                tags=("会议",),
+                format="markdown",
+            )
+        assert updated is True
+        with db.read() as conn:
+            refreshed = repo.get(conn, ITEM_ID)
+        assert refreshed is not None
+        assert refreshed.category == "文档"
+        assert refreshed.tags == ("会议",)
+        assert refreshed.format == "markdown"
+        assert refreshed.current_revision == formatted.current_revision
+        assert refreshed.updated_at == formatted.updated_at
+    finally:
+        db.close()
+
+
+def test_v5_database_is_upgraded_to_v6_with_null_formats(tmp_path) -> None:
+    path = tmp_path / "db.sqlite"
+    db = Database(path)
+    repo = ItemRepository()
+    try:
+        with db.transaction() as conn:
+            repo.insert(conn, Item(id=ITEM_ID, title="legacy v5 item"))
+        # A v5 database has every table up to memory but no items.format yet.
+        with db.transaction() as conn:
+            conn.execute("ALTER TABLE items DROP COLUMN format")
+            conn.execute("DELETE FROM schema_migrations")
+            conn.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                (5, "2026-01-01T00:00:00.000000+00:00"),
+            )
+            conn.execute("PRAGMA user_version = 5")
+    finally:
+        db.close()
+
+    upgraded = Database(path)
+    try:
+        assert upgraded.schema_version == SCHEMA_VERSION == 6
+        with upgraded.read() as conn:
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(items)")
+            }
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            migration = conn.execute(
+                "SELECT MAX(version) FROM schema_migrations"
+            ).fetchone()[0]
+            item = repo.get(conn, ITEM_ID)
+        assert "format" in columns
+        assert user_version == SCHEMA_VERSION
+        assert migration == SCHEMA_VERSION
+        assert item is not None and item.format is None
+    finally:
+        upgraded.close()
+
+
 def test_transaction_rolls_back_on_python_error(tmp_path) -> None:
     db = Database(tmp_path / "db.sqlite")
     try:

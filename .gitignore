@@ -28,3 +28,6 @@ desktop/src-tauri/gen/
 Thumbs.db
 .vscode/
 .idea/
+
+tmp/
+.tmp-cargo-target/

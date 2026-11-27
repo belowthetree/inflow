@@ -482,6 +482,7 @@ class InfoWorldTools:
                 "id",
                 "title",
                 "primary_type",
+                "format",
                 "security_level",
                 "cloud_policy",
                 "current_revision",

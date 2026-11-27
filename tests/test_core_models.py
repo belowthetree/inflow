@@ -10,6 +10,7 @@ from infoworld.domain import (
     Asset,
     Document,
     Item,
+    ItemFormat,
     ItemType,
     Revision,
     SearchResult,
@@ -22,6 +23,7 @@ from infoworld.domain.errors import InvalidUrlError, ValidationError
 from infoworld.domain.validation import (
     derive_title,
     format_timestamp,
+    normalize_format,
     normalize_http_url,
     parse_timestamp,
     utc_now,
@@ -36,11 +38,35 @@ SHA = "a" * 64
 def test_enum_parsing_is_case_and_space_tolerant() -> None:
     assert StorageMode.parse(" MANAGED ") is StorageMode.MANAGED
     assert ItemType.parse("WebPage") is ItemType.WEBPAGE
+    assert ItemFormat.parse(" Markdown ") is ItemFormat.MARKDOWN
     assert SecurityLevel.parse("private") is SecurityLevel.PRIVATE
     with pytest.raises(ValidationError) as caught:
         ItemType.parse("unsupported", field="item_type")
     assert caught.value.code == "validation_error"
     assert caught.value.details["field"] == "item_type"
+
+
+def test_normalize_format_accepts_enum_and_text_but_rejects_unknown() -> None:
+    assert normalize_format(None) is None
+    assert normalize_format("   ") is None
+    assert normalize_format(ItemFormat.PDF) == "pdf"
+    assert normalize_format(" Word ") == "word"
+    with pytest.raises(ValidationError) as caught:
+        normalize_format("document")
+    assert caught.value.field == "format"
+
+
+def test_item_normalizes_optional_format() -> None:
+    item = Item(
+        id=ITEM_ID,
+        title="format note",
+        format=" Markdown ",
+    )
+    assert item.format == "markdown"
+    assert Item(id=ITEM_ID, title="unformatted note").format is None
+    with pytest.raises(ValidationError) as caught:
+        Item(id=ITEM_ID, title="bad format", format="document")
+    assert caught.value.field == "format"
 
 
 def test_item_normalises_timezone_and_uuid() -> None:

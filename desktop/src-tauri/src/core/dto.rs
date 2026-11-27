@@ -2,8 +2,9 @@
 //!
 //! The desktop shape is defined in `desktop/src/bridge/types.ts`.  Missing
 //! values are represented honestly: an item without a document has empty
-//! content, tags are always empty until the core implements classification, and
-//! no placeholder text or synthetic items are created.
+//! content, tags and category come from the core's local classification and are
+//! absent when the item is not classified yet, and no placeholder text or
+//! synthetic items are created.
 
 use super::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ pub struct LibraryItem {
     pub content: String,
     pub tags: Vec<String>,
     pub category: Option<String>,
+    pub format: Option<String>,
     pub source: ItemSource,
     pub security_level: String,
     pub save_mode: String,
@@ -1101,6 +1103,7 @@ fn build_item(
         content,
         tags,
         category: optional_text(item, "category"),
+        format: optional_text(item, "format"),
         source,
         security_level: security_level.to_string(),
         save_mode,
@@ -1295,6 +1298,31 @@ mod tests {
         let item = map_detail(&payload).expect("detail must map");
         assert_eq!(item.category.as_deref(), Some("文档"));
         assert_eq!(item.tags, vec!["PDF", "报告"]);
+    }
+
+    #[test]
+    fn maps_item_format_and_defaults_to_none() {
+        let without_format = map_detail(&detail()).expect("detail without format must map");
+        assert_eq!(without_format.format, None);
+
+        let mut null_format = detail();
+        null_format["format"] = Value::Null;
+        assert_eq!(
+            map_detail(&null_format)
+                .expect("detail with null format must map")
+                .format,
+            None
+        );
+
+        let mut payload = detail();
+        payload["format"] = json!("pdf");
+        let item = map_detail(&payload).expect("detail with format must map");
+        assert_eq!(item.format.as_deref(), Some("pdf"));
+
+        // The DTO only implements Serialize; the camelCase rename keeps the
+        // field name `format` at the IPC boundary.
+        let serialized = serde_json::to_value(item).expect("item DTO must serialize");
+        assert_eq!(serialized["format"], json!("pdf"));
     }
 
     #[test]

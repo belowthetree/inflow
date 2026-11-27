@@ -29,12 +29,12 @@
 ### 枚举与解析
 
 - `InfoEnum.parse(cls, value, *, field=None)`：已是该枚举实例时直接返回；字符串先 `strip().lower()` 再构造；失败抛 `ValidationError`，`details["allowed"]` 列出全部合法值。
-- 枚举与取值：`StorageMode`（`inline|managed|reference`）、`ItemType`（`note|document|webpage|image|audio|video|file|other`）、`SecurityLevel`（`normal|private|secret`）、`CloudPolicy`（`local_only|cloud_allowed`）、`SourceKind`（`text|file|url`）、`ActorKind`（`user|rule|parser|model|agent|system`）。
+- 枚举与取值：`StorageMode`（`inline|managed|reference`）、`ItemType`（`note|document|webpage|image|audio|video|file|other`）、`ItemFormat`（`pdf|word|excel|ppt|html|markdown|json|text|image|audio|video`）、`SecurityLevel`（`normal|private|secret`）、`CloudPolicy`（`local_only|cloud_allowed`）、`SourceKind`（`text|file|url`）、`ActorKind`（`user|rule|parser|model|agent|system`）。
 
 ### 不可变实体（`models.py`）
 
 - 所有模型为 `@dataclass(frozen=True, slots=True)`，`__post_init__` 用 `object.__setattr__` 完成规范化；集合字段存 `tuple`，映射字段存 `MappingProxyType`。
-- `Item`：默认 `primary_type=NOTE`、`security_level=NORMAL`、`cloud_policy=LOCAL_ONLY`、`current_revision=1`，时间默认 `utc_now()`；校验 UUID、标题、正 revision、`updated_at >= created_at`、类别 ≤32 字符、标签去重后 ≤12 个且每个 ≤32 字符。
+- `Item`：默认 `primary_type=NOTE`、`security_level=NORMAL`、`cloud_policy=LOCAL_ONLY`、`current_revision=1`，时间默认 `utc_now()`；校验 UUID、标题、正 revision、`updated_at >= created_at`、类别 ≤32 字符、标签去重后 ≤12 个且每个 ≤32 字符、`format` 必须是 `ItemFormat` 成员或 `None`。
 - `Source`：`uri` 必须非空（去空白）；`metadata` 经 `coerce_mapping` 变成只读副本。
 - `Asset`：`managed` 必须有 `object_key`、`reference` 必须没有；`object_key` 必须形如 `ab/cd/<sha256>` 且最后一段等于 `sha256`；`size_bytes >= 0`；MIME 去参数后小写。
 - `Document`：`revision >= 1`，`parser_id`/`parser_version` 非空，`content_hash` 为 64 位小写 hex，`source_locator` 可空。
@@ -63,7 +63,7 @@
 - 常量：`MAX_TITLE_LENGTH=500`、`MAX_URL_LENGTH=4096`、`MAX_TAGS=12`、`MAX_TAG_LENGTH=32`、`MAX_CATEGORY_LENGTH=32`。
 - 时间：`ensure_utc` 拒绝 naive 并统一转 UTC；`format_timestamp` 输出微秒精度 ISO-8601；`parse_timestamp` 在类型/格式/缺失时区错误时抛 `StorageError`。
 - 标识：`coerce_uuid` 校验并小写化；`is_uuid()` 仅判形；`coerce_sha256` 要求 64 位 hex；`coerce_object_key` 要求 `^[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$`。
-- 文本：`normalize_title` 折叠空白并限长；`normalize_tags` 去 `#` 前缀、按 `casefold` 去重、限数量与长度；`normalize_category` 空串归 `None`；`derive_title` 取首个非空行、去掉 Markdown 标题标记、超长截断加 `…`、全空回退 `Untitled note`。
+- 文本：`normalize_title` 折叠空白并限长；`normalize_tags` 去 `#` 前缀、按 `casefold` 去重、限数量与长度；`normalize_category` 空串归 `None`；`normalize_format` 空值/空白归 `None`，其余经 `ItemFormat.parse` 校验并返回小写枚举值；`derive_title` 取首个非空行、去掉 Markdown 标题标记、超长截断加 `…`、全空回退 `Untitled note`。
 - `normalize_http_url` 只接受 `http`/`https`，拒绝内嵌凭据、空白/控制字符、无主机、非法端口与超长 URL；`normalize_mime_type` 去掉参数并校验 `type/subtype` 形状。
 - `coerce_mapping` 返回 `MappingProxyType`；`ensure_json_mapping` 额外用 `json.dumps(..., allow_nan=False)` 验证可序列化并返回普通 `dict`。
 
@@ -87,7 +87,7 @@
 
 ## 已知限制
 
-- 设计 §6.3 的 `RELATION`、`STRUCTURED_PAYLOAD`、`SAVED_VIEW`、`CLASSIFICATION` 在领域层没有对应类型；当前分类只落在 `Item.category`/`Item.tags`（存储层 v2 列）。来源：`docs/information-butler-design.md` §6.3。
+- 设计 §6.3 的 `RELATION`、`STRUCTURED_PAYLOAD`、`SAVED_VIEW`、`CLASSIFICATION` 在领域层没有对应类型；当前分类只落在 `Item.category` / `Item.tags` / `Item.format`（存储层 v2 的 `category`/`tags_json` 与 v6 的 `format` 列）。来源：`docs/information-butler-design.md` §6.3。
   - 与设计差异：关系的 `origin/confidence/status`、结构化载荷的 `schema_version`、保存视图均未实现。
 - 设计 §6.3 要求 `CHUNK.locator_json` 记录页码、标题路径、音视频时间区间、OCR 区域；代码只有 `Document.source_locator` 与 `DocumentChunk.heading/char_start/char_end`。来源：`docs/information-butler-design.md` §6.3。
   - 与设计差异：没有 `locator_json`，结构化定位信息无处存放。
@@ -102,12 +102,13 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `tests/test_core_models.py` | 枚举大小写/空白容错与非法值报错；`Item` 的 UUID/时区规范化，以及 naive 时间、空标题、`current_revision=0` 被拒；`Source.metadata` 为只读副本；`Asset` 的 managed/reference 与 object_key 后缀约束；`Document`/`Revision` 校验与只读 `patch`；`SearchResult` 拒绝非有限分数；时间戳往返仍为 UTC；`derive_title` 的 Markdown 标题、回退与 500 字符截断；`normalize_http_url` 接受 http(s)/IPv6/中文域名并拒绝凭据、非 http(s)、坏端口、超长与非文本输入 |
+| `tests/test_core_models.py` | 枚举大小写/空白容错与非法值报错（含 `ItemFormat`）；`normalize_format` 接受枚举/文本并拒绝未知值；`Item` 的 UUID/时区规范化与 `format` 归一，以及 naive 时间、空标题、`current_revision=0` 被拒；`Source.metadata` 为只读副本；`Asset` 的 managed/reference 与 object_key 后缀约束；`Document`/`Revision` 校验与只读 `patch`；`SearchResult` 拒绝非有限分数；时间戳往返仍为 UTC；`derive_title` 的 Markdown 标题、回退与 500 字符截断；`normalize_http_url` 接受 http(s)/IPv6/中文域名并拒绝凭据、非 http(s)、坏端口、超长与非文本输入 |
 | `tests/test_storage_search.py` | 空查询、纯符号查询、>32 词与 >128 字符词元抛 `InvalidQueryError`；`tokenize_search_query`/`build_fts_match` 把 `OR`、`--`、引号等操作符当字面量 |
 | `tests/test_storage_vectors.py` | `SearchFilters(category=...)` 在向量通道生效；`security_level=secret` 的条目不出现在检索结果中 |
 | `tests/test_memory_foundation.py` | `domain/memory.py` 的 subject 规范化/排序去重/拒绝 free text、`derive_subject` 规则、intent 映射、`entry_content_hash` 语义、`iwmem1.` ref 往返与篡改、`coverage` 校验、`canonical_json` 确定性 |
 
 ## 变更记录
 
+- 2026-11-28：新增 `ItemFormat` 枚举与 `Item.format`（可空、归一化小写 token），`normalize_format` 校验；涉及 `src/infoworld/domain/{enums,models,validation}.py`、`src/infoworld/domain/__init__.py`、`tests/test_core_models.py`；验证：`pytest -q tests/test_core_models.py` → 通过（见本轮总体验证记录）。
 - 2026-11-27：新增 `domain/memory.py`（持久记忆枚举、算法版本、subject/ref/coverage 规范化）与 12 个 `memory_*` 稳定错误；涉及 `src/infoworld/domain/{memory.py,errors.py}`、`tests/test_memory_foundation.py`；验证：`.\.venv\Scripts\python.exe -m pytest -q tests\test_memory_foundation.py` → 30 passed。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

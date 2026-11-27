@@ -168,7 +168,7 @@
 
 ### 持久记忆方法（核心 schema v5，jobs v2）
 
-记忆方法固定本地受众：`audience` 只接受 `local`，门面拒绝 `cloud`（`memory_cloud_denied`）；核心库 `SCHEMA_VERSION = 5`（13 张 `memory_*` 表），jobs 使用独立的 `JOB_SCHEMA_VERSION = 2`。
+记忆方法固定本地受众：`audience` 只接受 `local`，门面拒绝 `cloud`（`memory_cloud_denied`）；核心库 `SCHEMA_VERSION = 6`（记忆表自 v5 起，v6 只加 `items.format`），jobs 使用独立的 `JOB_SCHEMA_VERSION = 2`。
 
 - `memory_get_overview`（`read_mode=snapshot|live`、`audience`、`as_of`?）：`snapshot` 只读 ready 快照，无匹配快照返回 `state="bootstrap"` + partial coverage，**不自动切 live**；结果含 `read_mode`/`state`/`snapshot_id`/`composition`/`completeness`/`demands`/`coverage`。
 - `memory_get_composition`（`dimension`、`from_time`?、`to_time`?、`include_deleted`、`audience`）：`buckets`/`totals`/`range`/`coverage` 与七种计量。
@@ -206,7 +206,7 @@ Rust 桥接负责把核心蛇形字段转换成 `desktop/src/bridge/types.ts` �
 - 最新 `Document.canonical_text` → `content`；无文档时使用空字符串并保留条目
 - `Asset.storage_mode` → `saveMode`；无资产文本为 `inline`
 - 第一个 `Source` → `source`；`uri` → `location`
-- `category` / `tags` 原样映射核心的本地分类结果；未分类时为 `null` / `[]`
+- `category` / `tags` / `format` 原样映射核心的本地分类结果；未分类时分别为 `null` / `[]` / `null`。`format` 是只读的固有格式 token（`pdf|word|excel|ppt|html|markdown|json|text|image|audio|video`），`update_item` 不接受修改。
 - `jobs` 的 `item_id` / `item_title` / `max_attempts` / `error_code` / `error_message` 映射为 `itemId` / `itemTitle` / `maxAttempts` / `errorCode` / `errorMessage`
 - 文本收入的 `jobId=null`；文件收入使用核心返回的真实 `job_id`，正文在后台解析完成后才可读取。
 - 文件收入的 `content` 在解析完成前为空字符串，`source.kind=file`，`saveMode=managed`；解析失败时条目、原始文件和来源仍保留，任务记录稳定错误码。

@@ -33,6 +33,7 @@ def test_capture_url_persists_url_without_fetching(tmp_path, service, monkeypatc
 
     assert item.primary_type is ItemType.WEBPAGE
     assert item.title == "example.com/docs/page"
+    assert item.format is None
     detail = service.get_item(item.id)
     assert len(detail.sources) == 1
     assert detail.sources[0].kind is SourceKind.URL

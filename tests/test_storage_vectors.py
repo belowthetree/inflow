@@ -475,10 +475,10 @@ def test_vector_search_excludes_deleted_and_secret_items(tmp_path) -> None:
 # ----------------------------------------------------------------------
 # Schema regression
 # ----------------------------------------------------------------------
-def test_fresh_database_has_vector_tables_and_schema_version_five(tmp_path) -> None:
+def test_fresh_database_has_vector_tables_and_current_schema_version(tmp_path) -> None:
     db = Database(tmp_path / "fresh" / "infoworld.db")
     try:
-        assert db.schema_version == SCHEMA_VERSION == 5
+        assert db.schema_version == SCHEMA_VERSION == 6
 
         with db.read() as conn:
             tables = {

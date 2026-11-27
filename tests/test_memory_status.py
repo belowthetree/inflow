@@ -40,7 +40,7 @@ from infoworld.memory.snapshots import (
     SnapshotStore,
 )
 from infoworld.memory.status import MemoryStatusService
-from infoworld.storage import Database
+from infoworld.storage import Database, SCHEMA_VERSION
 
 UTC = timezone.utc
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
@@ -284,7 +284,7 @@ def test_status_reports_every_section_on_an_empty_database(db, service) -> None:
     status = _status(db, service)
 
     assert set(status) == STATUS_KEYS
-    assert status["schema_version"] == 5
+    assert status["schema_version"] == SCHEMA_VERSION
 
     settings = status["settings"]
     assert settings["settings_hash"] == SETTINGS.settings_hash
