@@ -4,6 +4,8 @@ Windows 优先、本地优先的信息管家。当前仓库包含可运行核心
 
 详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)，本轮界面/提供商/存储设计见 [`docs/ui-provider-storage-redesign.md`](docs/ui-provider-storage-redesign.md)，多提供商模型设置见 [`docs/ui-multi-provider-design.md`](docs/ui-multi-provider-design.md)，流式回答见 [`docs/agent-streaming-design.md`](docs/agent-streaming-design.md)，历史会话见 [`docs/agent-history-design.md`](docs/agent-history-design.md)，模型发现/连接测试细节见 [`docs/ui-model-discovery.md`](docs/ui-model-discovery.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)和[第六轮](docs/implementation-review-round6.md)；本轮主代理审核见 [`docs/ui-provider-storage-review.md`](docs/ui-provider-storage-review.md)。
 
+文档已按模块拆分：[`docs/README.md`](docs/README.md) 是文档总索引，[`docs/modules/`](docs/modules/) 下每个模块一份当前状态文档（职责、关键文件、当前实现、不变量、已知限制、测试、变更记录），设计文档与审查记录作为历史归档。代码改动后必须同步更新对应模块文档。
+
 ## 当前可用能力
 
 - 文本、HTTP(S) URL、本地文件收入；URL 本轮只保存元数据，不联网抓取。

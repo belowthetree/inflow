@@ -1,0 +1,141 @@
+# 模块：桌面界面（desktop-ui）
+
+> 代码位置：`desktop/src/`
+> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[IPC 契约](../ipc-contract.md) §6、[多提供商设置](../ui-multi-provider-design.md) §5、[流式回答](../agent-streaming-design.md) §5、[历史会话](../agent-history-design.md) §6
+
+## 职责与边界
+
+- 负责主窗口界面：左侧导航两个页签（`Agent 对话` / `文件检索`）、侧栏底部的任务中心与设置、底部运行模式自述。
+- 负责悬浮球窗口（`floating.html`）：点击唤起主窗口、原生拖动、展开快速收入面板、接收文件投放。
+- 负责界面状态机（空/加载/错误/重试/选中）、错误如实呈现、轮询与取消；所有数据读写只经 `DesktopBridge`。
+- 明确不负责：不访问 SQLite、不调用 Python、不直接读写本机文件（只使用拖放/文件选择器给出的绝对路径）、不发网络请求；检索、解析、分类、Agent 编排、模型调用与密钥存储都在核心。
+- Mock 与真实桥接的边界：浏览器与 Vitest 使用纯内存 `MockDesktopBridge`（`info.persistence=false`，界面必须显示开发模式横幅并禁止暗示已落盘）；Tauri WebView 使用 `TauriDesktopBridge`，连接失败即抛错，不得显示伪造的“已保存”。
+
+## 关键文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `desktop/src/main.tsx` | 主窗口入口：`createDesktopBridge({ seedMockData: true, mockLatencyMs: 140 })`，StrictMode 挂载 `App` |
+| `desktop/src/floating.tsx` | 悬浮球入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
+| `desktop/src/app/App.tsx` | 主布局：页签、任务中心/设置开关、文件选择、引用跳转、拖放回调 |
+| `desktop/src/components/AgentPanel.tsx` | Agent 消息、流式轮询与停止、历史会话下拉、引用、失败重试 |
+| `desktop/src/components/CaptureComposer.tsx` | 文本快速收入表单（标题可空、Ctrl+Enter 提交、保存反馈） |
+| `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要 |
+| `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/标签、来源（本机路径默认折叠） |
+| `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
+| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：筛选、进度、错误、取消/重试/定位条目 |
+| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎三分组 |
+| `desktop/src/components/ModelProvidersPanel.tsx` | 提供商卡片、编辑器、模型行、获取模型、测试连接、保存与撤销 |
+| `desktop/src/components/DevModeBanner.tsx` | `persistence=false` 时显示开发模式横幅 |
+| `desktop/src/components/ErrorNotice.tsx` | 通用错误块，可选重试 |
+| `desktop/src/components/EmptyState.tsx` | 通用空状态，可选操作按钮 |
+| `desktop/src/floating/FloatingBall.tsx` | 悬浮球：唤起主窗口、拖动、快速收入面板、文件投放 |
+| `desktop/src/hooks/useLibrary.ts` | 列表/搜索（180ms 防抖、上限 50）/选中详情/收入的轻量状态机 |
+| `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
+| `desktop/src/hooks/useFileDrop.ts` | 监听 Tauri 拖放事件，逐个收入并提示结果 |
+| `desktop/src/hooks/useParsingSettings.ts` | OCR/ASR 设置读取、保存与引擎状态 |
+| `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
+| `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
+| `desktop/src/bridge/types.ts` | 全部 DTO、默认值、预设提供商、错误负载与运行模式类型 |
+| `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
+| `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，并把 Rust `CoreError` 映射为 `DesktopBridgeError` |
+| `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
+| `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
+| `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
+| `desktop/src/platform/tauriWindow.ts` | 运行时判定、悬浮窗尺寸（96×96 / 372×324）、原生拖动 |
+| `desktop/src/styles.css` | 全局样式（浅色主题、导航、卡片、悬浮球） |
+| `desktop/src/test/setup.ts` | Vitest 初始化：jest-dom 匹配器与每例 `cleanup` |
+| `desktop/src/test/bridgeStub.ts` | 完整 `DesktopBridge` 测试桩与默认设置 |
+
+## 当前实现
+
+### 界面结构与页签
+
+- `App` 默认页签为 `agent`；两个 `role="tab"` 按钮（`workspace-tab-agent|library`）带 `aria-selected`、`aria-controls`，仅当前页签 `tabIndex=0`，方向键/Home/End 在 `handleTabKeyDown` 中切换并移动焦点。
+- 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标优先显示进行中数量，其次失败数量；运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
+- 文件检索页顶部显示 `读取中` / `N 条匹配` / `N 条`；主区为“列表 + 详情”双栏，收入控件位于列表栏顶部。
+
+### 文件收入与拖放
+
+- 文本：`CaptureComposer` → `useLibrary.captureText` → 清空查询、新条目置顶、选中该条目并再读一次 `searchItems("")`；空文本在本地报错，Ctrl+Enter 提交。
+- 文件选择：仅非 Mock 模式渲染“选择文件…”，点击后 `bridge.pickFiles()` → `fileDrop.capturePaths(paths)`，`picking` 期间按钮禁用。
+- 拖放：`useFileDrop` 只在 `runtime === "tauri"` 时注册 `getCurrentWebview().onDragDropEvent`；`enter/over` 显示投放覆盖层，`drop` 后交给 `captureDroppedPaths` 逐个 `captureFile`。
+- 收入成功后的联动（`App` 的 `useFileDrop` 回调）：刷新列表与任务、打开任务中心、切到文件检索页、选中首个条目，并在 2500ms 后再刷新列表与详情以显示解析正文；失败只显示首个错误，不会标记成功。
+- `captureDroppedPaths` 去重空白路径、最多 20 个，逐文件计数 `captured/failed/skipped` 并返回 `firstError`；部分失败仍保留成功收入的结果。
+
+### Agent 对话与流式
+
+- `ask()` 先 `agentStart({ question, sessionId })`，再每 120ms 调 `agentEvents(runId, cursor)`；`text` 事件累加正文，`tool/start` 显示“正在检索本地信息…”等活动文案，`tool/end` 清除活动，`done` 时优先进累计文本、其次 `result.answer`，并按 `status` 兜底文案（`llm_unavailable` / `empty_reply` / `no_answer` / `cancelled`）。
+- 停止：`stopActiveRun(true)` 递增 `requestRef`、调用 `agentCancel(runId)`、停止轮询，保留已收到文本并把消息标为 `cancelled`；组件卸载同样只取消运行、不再更新 React 状态。
+- 输入：Enter 发送、Shift+Enter 换行、输入法合成期间不发送；`pending` 时发送按钮禁用且 `pendingRef` 阻止重复提交。
+- 失败：保留已收文本、展示错误卡与“重试上一条问题”，重试不重复追加用户消息。
+- 引用：点击引用调用 `App.openLibraryItem`，切到文件检索并打开详情；`useLibrary` 用 `pinnedIdRef` 允许引用目标超出当前 50 条列表。
+
+### 历史会话
+
+- 头部“历史会话”按钮带 `aria-expanded`，打开时 `listAgentSessions({ limit: 30, offset: 0 })`；点击面板外部或按 Escape 关闭。
+- 选择会话：先 `stopActiveRun(false)`，再 `getAgentSession`，把消息映射为 `AgentMessage`（缺 `status` 时按是否有正文推断 `answered`），复用该 `sessionId` 继续提问；加载失败会重新展开面板并给出错误与重试。
+- `新对话` 生成新的 `session-<uuid>`、清空消息与失败态；运行完成且历史面板打开时自动刷新列表。
+
+### 任务中心
+
+- `useJobs` 在面板关闭时每 4s、打开时每 1.5s 拉取 `listJobs({ limit: 100 })` 与 `jobCounts()`；`runtime !== "tauri"` 时不轮询，直接置 `ready` 且无任务。
+- 仅在任务“首次观察之后由非 succeeded 变为 succeeded”时触发 `onSettled`（`App` 用它刷新列表与详情），首次看到的历史任务不触发。
+- `TaskCenter` 三个筛选（进行中/失败/全部，失败含 `cancelled`）、五个状态计数、进度条、尝试次数、错误码与原因、“查看条目”、进行中可取消、失败/已取消可重试；Escape 与遮罩点击关闭。
+
+### 设置与模型提供商
+
+- 三个分组（`model` / `storage` / `parsing`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
+- 数据存储：展示活动目录、默认目录、配置目录与来源标签（显式 CLI 参数/环境变量覆盖/已保存设置/默认目录）；`canUpdate=false` 时禁用输入并解释是被 `--data-dir` 还是 `INFOWORLD_DATA_DIR` 锁定；保存提示重启生效、不迁移不删除。
+- 模型提供商：卡片显示名称、kind、密钥状态圆点、当前标记与“编辑/设为当前/删除”；删除需内联确认。添加支持预设（OpenCode Go / OpenAI 兼容 / Ollama）或自定义，添加后进入编辑。
+- 编辑器：显示名称、Base URL、Key 环境变量、Key（password 输入 + 显示/隐藏，注明留空保留、显式清除才删除）、模型行（单选当前模型、删除后回退到剩余首个）、“获取模型”（候选搜索 + 复选 + 全选/清空/添加所选）、“测试连接”、“撤销修改”；OpenCode Go 端点不匹配时提示并可“改用 Go 端点”。
+- 保存顺序：`saveModelProviders(providers, activeProvider)` → 对有草稿密钥或清除标记的提供商逐个 `updateModelProviderKey` → 用最后一次响应刷新草稿；成功提示“密钥不包含在任何读取响应中”。
+- 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）与 ASR（`auto`/`faster_whisper`/`whisper`/`whisper_cpp`/`off`），保存后重新读取 `parsing_status` 展示引擎可用性。
+
+### 桥接接口与实现选择
+
+- `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
+- `DesktopBridge` 共有 26 个方法（Agent 6 个、模型/存储 7 个、收入/检索/详情 4 个、任务 4 个、解析 3 个、文件选择与窗口 2 个），全部异步，失败抛 `DesktopBridgeError`，错误码为 `invalid_input | ipc_error | core_unavailable | not_found | unauthorized | core_error`。
+- Mock：内存条目与会话；`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件，每次 `agentEvents` 最多返回 5 条；未知运行抛 `not_found`；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`，更新只改 `configuredDataDir` 并置 `restartRequired`。
+- Tauri：`invoke(command, args)` 同名转发；结构化 `{ code, message }` 按白名单映射为稳定错误码，其他异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+
+## 不变量与安全约束
+
+- Mock 必须可识别且不持久化：`info.persistence=false` 时主窗口显示 `DevModeBanner`、悬浮球提示“数据仅保存在当前窗口内存”、设置页显示 Mock 提示；Mock 不写磁盘、不发 IPC。
+- 密钥只写不读：`ModelProviderSettings` 没有任何密钥字段，界面只读取 `apiKeyConfigured` / `apiKeySource`；草稿 Key 仅存在于组件内的 `apiKeyDraft`，只作为 `listModels` / `testModel` / `updateModelProviderKey` 的入参发送，任何读取响应都不回传密钥。
+- 不伪造成功：核心/连接错误一律抛出并展示；收入成功文案区分“已保存”与“开发模式，仅当前会话”。
+- 本机路径：只接受拖放或文件选择器给出的绝对路径，界面不提供目录、通配符或任意路径输入；`ItemDetail` 只对 `file` 来源默认折叠本机路径，`text` 的 `inline:` 地址不渲染。
+- 收入失败不丢条目：解析任务失败时条目与来源仍可列出与查看，任务中心显示稳定错误码。
+- 旧请求必须失效：卸载、新对话、切换历史会话都先递增 `requestRef` 并取消运行，避免旧回答或旧列表写入新状态。
+
+## 已知限制
+
+- 窗口交互与真实 GUI 退出路径未人工验收（`desktop/README.md`「未验证部分」；`docs/ui-provider-storage-review.md`「保留边界」）。
+- 生产 sidecar 打包未完成，桌面端只能靠 `INFOWORLD_CORE_EXECUTABLE` 或已有核心运行（`desktop/README.md`；见 `desktop-tauri.md`）。
+- 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。
+- 与设计差异：Agent 输入区文案仍写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊（`AgentPanel.tsx`）。设计（`agent-history-design.md` §1、§6）要求可列出并继续提问，代码行为已满足，仅该文案过期。
+- Mock 无文件收入、无后台任务、无真实模型调用：相关按钮在 Mock 下隐藏或明确拒绝，不能据此判断真实链路。
+- 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
+
+## 测试
+
+| 测试文件 | 覆盖点 |
+| --- | --- |
+| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入后进列表/详情、关键词过滤与清除、列表错误重试、首次加载骨架、选择文件收入 + 任务中心 + 三组设置、页签键盘切换与 `aria` 关联、引用跳转与超出 50 条的引用目标 |
+| `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
+| `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
+| `desktop/src/components/SettingsDialog.test.tsx` | 三分组默认模型页、模型读取失败与重新读取、保存目录提示重启与不迁移、待重启时继续编辑 `configuredDataDir`、环境变量覆盖锁定、OCR/ASR 完整草稿保存、后端错误与重新检测 |
+| `desktop/src/components/TaskCenter.test.tsx` | 进行中任务进度与取消、失败任务错误码与重试、默认只显示进行中并可切到失败/全部、空列表文案、查看条目回传条目 id |
+| `desktop/src/components/ItemDetail.test.tsx` | 文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签 |
+| `desktop/src/floating/FloatingBall.test.tsx` | 点击唤起主窗口、展开保存并提示仅内存、空内容报错与收起、核心未连接提示、面板内主窗口入口、球体拖放收入计数 |
+| `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
+| `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
+| `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
+| `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
+| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 运行模式自述、`captureText`/`captureFile` 转发、空/非空查询调用形状、`getItem`/`openMainWindow`、Agent 与模型命令 camelCase 且密钥只出现在写入补丁、`listModels`/`testModel` 草稿、目录命令参数、`CoreError` 映射、未知码与普通异常映射 |
+
+本轮只整理文档，未新增或删除测试；在无沙箱限制的环境下执行 `npm test`：12 个测试文件、85 项全部通过（Vitest 5.1.2，约 6s）。
+
+## 变更记录
+
+- 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
