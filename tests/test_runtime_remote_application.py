@@ -81,6 +81,14 @@ def test_cli_and_mcp_reuse_resident_core(tmp_path: Path, capsys, monkeypatch) ->
             "canonical_text"
         ] == "remote cli note"
 
+        settings = remote_api.get_parsing_settings()
+        assert settings["ocr_engine"] == "auto"
+        updated = remote_api.update_parsing_settings({"ocr_engine": "off"})
+        assert updated["ocr_engine"] == "off"
+        parsing = remote_api.parsing_status()
+        assert parsing["ocr"]["available"] is False
+        assert parsing["ocr"]["engine"] == "null"
+
         source = tmp_path / "remote.txt"
         source.write_text("remote background parse token", encoding="utf-8")
         assert (

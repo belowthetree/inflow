@@ -136,6 +136,19 @@ class RemoteApplicationAPI:
     def rebuild_index(self) -> dict[str, Any]:
         return self._request("rebuild_index", {})
 
+    def get_parsing_settings(self) -> dict[str, Any]:
+        return self._request("get_parsing_settings", {})
+
+    def update_parsing_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return self._request(
+            "update_parsing_settings", {"settings": dict(settings)}
+        )
+
+    def parsing_status(self) -> dict[str, Any]:
+        return self._request("parsing_status", {})
+
     error_response = staticmethod(ApplicationAPI.error_response)
 
     def invoke(self, operation: str, /, *args: Any, **kwargs: Any) -> dict[str, Any]:

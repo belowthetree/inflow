@@ -384,6 +384,26 @@ mod tests {
             .expect("captured item must exist");
         assert_eq!(fetched.content, "rust e2e note");
 
+        let settings = manager
+            .with_core(api::get_parsing_settings)
+            .expect("read parsing settings through the real sidecar");
+        assert_eq!(settings.ocr_engine, "auto");
+        let mut updated = settings.clone();
+        updated.ocr_engine = "off".to_string();
+        let saved = manager
+            .with_core(|connection| api::update_parsing_settings(connection, &updated))
+            .expect("update parsing settings through the real sidecar");
+        assert_eq!(saved.ocr_engine, "off");
+        let parsing = manager
+            .with_core(api::parsing_status)
+            .expect("read parsing engine status through the real sidecar");
+        assert_eq!(parsing.ocr.engine, "null");
+        assert!(!parsing.ocr.available);
+        updated.ocr_engine = "auto".to_string();
+        manager
+            .with_core(|connection| api::update_parsing_settings(connection, &updated))
+            .expect("restore parsing settings");
+
         // Managed file capture goes through the same pipe and is parsed by the
         // resident worker; the desktop only waits for the durable job result.
         let source = data_dir.join("rust-e2e-note.html");

@@ -134,14 +134,19 @@ class PdfParser(ParserPlugin):
 
     def _ocr_scan(self, data: bytes, total_pages: int) -> tuple[str, int]:
         if not self._ocr.available():
+            hint = getattr(
+                self._ocr,
+                "install_hint",
+                "install Tesseract and set INFOWORLD_TESSERACT, "
+                "or add a Windows OCR language pack",
+            )
             raise ParserInputError(
-                "PDF has no text layer and OCR is not installed; "
-                "install Tesseract and set INFOWORLD_TESSERACT to read scans",
+                "PDF has no text layer and no OCR engine is available",
                 code="pdf_no_text",
                 details={
                     "ocr_available": False,
                     "reason": "no_ocr_engine",
-                    "hint": "winget install UB-Mannheim.TesseractOCR",
+                    "hint": hint,
                 },
             )
         if not self._renderer.available():

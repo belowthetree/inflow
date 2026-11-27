@@ -106,7 +106,11 @@ class TesseractOcrEngine(OcrEngine):
         return (executable,) if executable else None
 
     def available(self) -> bool:
-        return self.resolved_command() is not None
+        command = self.resolved_command()
+        if command is None:
+            return False
+        executable = command[0]
+        return Path(executable).is_file() or shutil.which(executable) is not None
 
     def recognize(self, image: bytes, *, language: str | None = None) -> str:
         command = self.resolved_command()
@@ -186,7 +190,10 @@ class TesseractOcrEngine(OcrEngine):
 def default_ocr_engine() -> OcrEngine:
     """Return the configured engine; it may report itself unavailable."""
 
-    return TesseractOcrEngine.from_environment()
+    # Imported lazily to keep this module free of WinRT imports on non-Windows.
+    from .windows_ocr import auto_ocr_engine
+
+    return auto_ocr_engine()
 
 
 def _split_command(value: str) -> tuple[str, ...]:

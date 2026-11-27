@@ -144,10 +144,13 @@
 - `process_jobs`（默认不从普通桌面请求开放，由核心内部调度调用）
 - `index_status`（活动索引代际、分块版本与计数）
 - `rebuild_index`（从全部规范文本重建分块索引）
+- `get_parsing_settings`（OCR/ASR 引擎与路径）
+- `update_parsing_settings`（`{"settings": {...}}`，部分字段合并并校验）
+- `parsing_status`（当前 OCR/ASR 引擎可用性与检测详情）
 
 `list_details` 与 `list` 参数相同，返回 `{"items": [<详情负载>...], "count", "limit", "offset"}`；`search_details` 与 `search` 参数相同，返回 `{"query", "items": [<详情负载>...], "count"}`，`items` 保持搜索排名。详情负载与 `get` 的返回结构一致，因此列表、搜索与详情共用同一 DTO，不再需要逐条 `get`。
 
-桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
+桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
 
 ## 6. 桌面 DTO 映射
 

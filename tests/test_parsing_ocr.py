@@ -118,7 +118,8 @@ def test_image_parser_reports_missing_engine() -> None:
     with pytest.raises(ParserDependencyError) as caught:
         ImageOcrParser(engine=NullOcrEngine()).parse(_image_input())
     assert caught.value.code == "image_ocr_unavailable"
-    assert "Tesseract" in caught.value.message
+    assert "OCR" in caught.value.message
+    assert "hint" in caught.value.details
 
 
 def test_scanned_pdf_falls_back_to_ocr() -> None:

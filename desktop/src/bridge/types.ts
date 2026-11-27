@@ -158,6 +158,67 @@ export interface JobCounts {
   cancelled: number;
 }
 
+export type OcrEngineMode = "auto" | "windows" | "tesseract" | "off";
+export type AsrEngineMode =
+  | "auto"
+  | "faster_whisper"
+  | "whisper"
+  | "whisper_cpp"
+  | "off";
+
+export interface ParsingSettings {
+  ocrEngine: OcrEngineMode;
+  tesseractPath: string;
+  ocrLanguages: string;
+  windowsOcrLanguage: string;
+  asrEngine: AsrEngineMode;
+  asrCommand: string;
+  asrModel: string;
+  asrLanguage: string;
+  fasterWhisperModel: string;
+}
+
+export interface ParsingEngineStatus {
+  mode: string;
+  engine: string;
+  available: boolean;
+  detail: string;
+}
+
+export interface ParsingStatus {
+  settings: ParsingSettings;
+  ocr: ParsingEngineStatus;
+  asr: ParsingEngineStatus;
+}
+
+export const DEFAULT_PARSING_SETTINGS: ParsingSettings = {
+  ocrEngine: "auto",
+  tesseractPath: "",
+  ocrLanguages: "chi_sim+eng",
+  windowsOcrLanguage: "",
+  asrEngine: "auto",
+  asrCommand: "",
+  asrModel: "",
+  asrLanguage: "zh",
+  fasterWhisperModel: "base",
+};
+
+export const DEFAULT_PARSING_STATUS: ParsingStatus = {
+  settings: DEFAULT_PARSING_SETTINGS,
+  ocr: {
+    mode: "auto",
+    engine: "mock",
+    available: false,
+    detail: "浏览器预览没有 OCR 引擎",
+  },
+  asr: {
+    mode: "auto",
+    engine: "mock",
+    available: false,
+    detail: "浏览器预览没有语音转写引擎",
+  },
+};
+
 export type BridgeRuntime = "mock" | "tauri";
 
 /**

@@ -159,6 +159,13 @@ _APP_METHODS: dict[str, _AppMethod] = {
     "process_jobs": _AppMethod("process_jobs", frozenset({"max_jobs"})),
     "index_status": _AppMethod("index_status", frozenset()),
     "rebuild_index": _AppMethod("rebuild_index", frozenset()),
+    "get_parsing_settings": _AppMethod("get_parsing_settings", frozenset()),
+    "update_parsing_settings": _AppMethod(
+        "update_parsing_settings",
+        frozenset({"settings"}),
+        frozenset({"settings"}),
+    ),
+    "parsing_status": _AppMethod("parsing_status", frozenset()),
 }
 
 

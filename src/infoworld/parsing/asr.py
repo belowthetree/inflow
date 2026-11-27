@@ -167,7 +167,10 @@ class WhisperCliTranscriber(Transcriber):
         return [executable] if executable else []
 
     def available(self) -> bool:
-        if self._executable() is None:
+        executable = self._executable()
+        if executable is None:
+            return False
+        if not (Path(executable).is_file() or shutil.which(executable)):
             return False
         if self._resolved_kind() == "whisper_cpp" and not self.model:
             return False

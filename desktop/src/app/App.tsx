@@ -7,10 +7,12 @@ import { ErrorNotice } from "../components/ErrorNotice";
 import { ItemDetail } from "../components/ItemDetail";
 import { ItemList } from "../components/ItemList";
 import { SearchField } from "../components/SearchField";
+import { SettingsDialog } from "../components/SettingsDialog";
 import { TaskCenter } from "../components/TaskCenter";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
+import { useParsingSettings } from "../hooks/useParsingSettings";
 
 interface AppProps {
   bridge: DesktopBridge;
@@ -20,8 +22,10 @@ interface AppProps {
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
   const [taskOpen, setTaskOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const parsing = useParsingSettings(bridge, settingsOpen);
   const jobs = useJobs(bridge, {
     enabled: taskOpen,
     onSettled: () => {
@@ -91,6 +95,18 @@ export function App({ bridge }: AppProps) {
           </span>
         </div>
         <div className="header-meta">
+          {!isMock ? (
+            <button
+              type="button"
+              className="settings-launcher"
+              aria-haspopup="dialog"
+              aria-expanded={settingsOpen}
+              title="配置 OCR 与语音转写引擎"
+              onClick={() => setSettingsOpen(true)}
+            >
+              设置
+            </button>
+          ) : null}
           <button
             type="button"
             className="task-launcher"
@@ -227,6 +243,19 @@ export function App({ bridge }: AppProps) {
           library.selectItem(itemId);
           setTaskOpen(false);
         }}
+      />
+
+      <SettingsDialog
+        open={settingsOpen}
+        settings={parsing.settings}
+        status={parsing.status}
+        state={parsing.state}
+        error={parsing.error}
+        saving={parsing.saving}
+        mock={isMock}
+        onClose={() => setSettingsOpen(false)}
+        onRefresh={parsing.refresh}
+        onSave={parsing.save}
       />
     </div>
   );

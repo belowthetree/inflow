@@ -1,7 +1,7 @@
 # 第五轮审查：任务中心、文件入口、分块与 OCR/ASR
 
 > 范围：迭代 2 剩余部分（任务中心、文件选择器/悬浮球拖放、结构化分块、自动分类、索引代际、OCR/ASR 适配）。
-> 结论：代码、迁移、测试与桌面构建已完成；真实 OS 拖放、原生文件对话框、Tesseract/ASR 实机效果仍需人工验收。
+> 结论：代码、迁移、测试与桌面构建已完成；真实 OS 拖放、原生文件对话框、Windows OCR 语言包与 ASR 实机效果仍需人工验收。
 
 ## 1. 本轮交付
 
@@ -31,11 +31,13 @@
 
 ### OCR / ASR 适配
 
-- `parsing/ocr.py`：Tesseract CLI 适配器，支持 `INFOWORLD_TESSERACT` / PATH、超时、临时文件清理与稳定错误码。
-- `parsing/image_parser.py`：`image/*` 图片 OCR；引擎缺失时报 `image_ocr_unavailable` 并给出安装提示。
+- **Windows 内置 OCR**（`windows_ocr.py`）：通过 `winsdk` 调用 `Windows.Media.Ocr`，无需安装 Tesseract；自动使用当前用户语言包，并清理 Windows OCR 在 CJK 字符间插入的空格。
+- `parsing/ocr.py`：保留可选 Tesseract CLI 适配器，支持 `INFOWORLD_TESSERACT` / PATH、超时、临时文件清理与稳定错误码；自动模式优先 Windows OCR，其次 Tesseract。
+- `parsing/image_parser.py`：`image/*` 图片 OCR；引擎缺失时报 `image_ocr_unavailable` 并给出语言包/安装提示。
 - `parsing/pdf_render.py`：`pypdfium2` 页面渲染；`pdf_parser.py` 在无文本层时渲染最多 20 页并 OCR，仍失败时返回带原因的 `pdf_no_text`。
 - `parsing/asr.py` + `media_parser.py`：优先 `faster-whisper`，其次 whisper / whisper-cli；支持 `INFOWORLD_WHISPER_MODEL`、语言与超时；引擎缺失时报 `transcription_unavailable`。
-- 依赖：新增 `pypdfium2`、`Pillow`；`run.bat` 的依赖检查同步更新。
+- **解析设置**（`parsing/settings.py` + `parsing/engines.py`）：OCR/ASR 引擎、Tesseract/whisper 路径、模型、语言和 Windows OCR 语言标签持久化在 `app_metadata`；桌面“设置”实时显示引擎可用性。Worker 每次处理使用保存后的注册表，无需重启核心。
+- 依赖：`winsdk`（Windows 标记依赖）、`pypdfium2`、`Pillow`；`run.bat` 的依赖检查同步更新。
 
 ## 2. 数据库迁移
 
@@ -48,22 +50,22 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| `pytest -q` | **355 passed** |
-| `npm test`（desktop） | 9 文件 / **43 passed** |
+| `pytest -q` | **362 passed** |
+| `npm test`（desktop） | 10 文件 / **46 passed** |
 | `npm run build` | `tsc --noEmit` + Vite 通过 |
 | `cargo check --all-targets` | 通过 |
-| `cargo test` | **13 passed**，1 ignored（原生 sidecar 往返） |
+| `cargo test` | **14 passed**，1 ignored（原生 sidecar 往返） |
 | `cargo build` | 通过 |
 | 真实 Rust ↔ Python 往返 | 文本、搜索、详情、HTML 文件收入/解析、优雅停止通过 |
 | 迁移测试 | v1 库升级到 v2 后分块回填、搜索命中 |
-| OCR/ASR 测试 | 伪造引擎覆盖图片、扫描 PDF、依赖缺失、临时文件清理、whisper-cli 输出解析 |
+| OCR/ASR 测试 | 伪造引擎覆盖图片、扫描 PDF、依赖缺失、临时文件清理、whisper-cli 输出解析；真实 Windows OCR 图片识别；设置持久化/切换/Worker 生效 |
 
 新增测试：`tests/test_parsing_chunking.py`、`tests/test_classification.py`、`tests/test_index_generations.py`、`tests/test_parsing_ocr.py`、CLI 的索引/取消命令测试；桌面新增任务中心、任务轮询、文件选择器、悬浮球拖放、分类展示测试。
 
 ## 4. 已知限制与人工验收
 
-- 未在真实桌面会话中验证：Explorer 拖入主窗口/悬浮球、原生文件对话框、Tesseract 实际识别、faster-whisper/whisper-cli 实际转写。
-- 本机未安装 Tesseract，OCR 默认返回依赖错误；未安装 faster-whisper/whisper CLI，ASR 默认返回依赖错误。这是有意的失败语义，不是静默空文本。
+- 未在真实桌面会话中验证：Explorer 拖入主窗口/悬浮球、原生文件对话框、Windows OCR 语言包、faster-whisper/whisper-cli 实际转写。
+- Windows OCR 依赖系统已安装的 OCR 语言包；默认中文系统通常已具备。ASR 模型体积较大，不随安装包内置，需要通过设置指向已安装引擎/模型；未配置时返回依赖错误，这是有意的失败语义，不是静默空文本。
 - OCR 扫描 PDF 最多处理 20 页（文本层 PDF 仍支持 500 页）；超大资料库的代际重建目前同步执行，后续需要后台任务与进度。
 - 分块器只识别 Markdown/编号标题；Office/PDF 的视觉结构仍以抽取文本的段落为准。
 - 任务取消在解析阶段边界生效，无法中断已经进入的单个解析库调用。
@@ -71,6 +73,6 @@
 
 ## 5. 涉及文件
 
-- 后端：`src/infoworld/classification.py`、`parsing/chunking.py`、`parsing/ocr.py`、`parsing/asr.py`、`parsing/image_parser.py`、`parsing/media_parser.py`、`parsing/pdf_render.py`、`storage/index.py`、`storage/database.py`、`storage/repositories.py`、`jobs/worker.py`、`services/info_service.py`、`api/application.py`、`ipc/protocol.py`、`ipc/application.py`、`runtime/core.py`、`cli.py`。
-- 桌面：`src/hooks/useJobs.ts`、`src/components/TaskCenter.tsx`、`src/hooks/useFileDrop.ts`、`src/floating/FloatingBall.tsx`、`src-tauri/src/bridge.rs`、`src-tauri/src/core/dto.rs`、`capabilities/*.json`。
+- 后端：`src/infoworld/classification.py`、`parsing/chunking.py`、`parsing/ocr.py`、`parsing/windows_ocr.py`、`parsing/settings.py`、`parsing/engines.py`、`parsing/asr.py`、`parsing/image_parser.py`、`parsing/media_parser.py`、`parsing/pdf_render.py`、`storage/index.py`、`storage/database.py`、`storage/repositories.py`、`jobs/worker.py`、`services/info_service.py`、`api/application.py`、`ipc/protocol.py`、`ipc/application.py`、`runtime/core.py`、`cli.py`。
+- 桌面：`src/hooks/useJobs.ts`、`src/hooks/useParsingSettings.ts`、`src/components/TaskCenter.tsx`、`src/components/SettingsDialog.tsx`、`src/hooks/useFileDrop.ts`、`src/floating/FloatingBall.tsx`、`src-tauri/src/bridge.rs`、`src-tauri/src/core/dto.rs`、`capabilities/*.json`。
 - 文档：`README.md`、`desktop/README.md`、`docs/ipc-contract.md`、`docs/implementation-plan.md`、本文件。

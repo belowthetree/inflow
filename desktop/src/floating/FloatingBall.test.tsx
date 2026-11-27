@@ -4,6 +4,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { CaptureFileResult, LibraryItem } from "../bridge/types";
+import {
+  DEFAULT_PARSING_SETTINGS,
+  DEFAULT_PARSING_STATUS,
+} from "../bridge/types";
 
 const { dragListeners } = vi.hoisted(() => ({
   dragListeners: [] as Array<(event: unknown) => void>,
@@ -164,6 +168,18 @@ describe("FloatingBall 悬浮球", () => {
       retryJob: vi.fn<DesktopBridge["retryJob"]>(),
       cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
       pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
+      getParsingSettings: vi
+        .fn<DesktopBridge["getParsingSettings"]>()
+        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
+      updateParsingSettings: vi
+        .fn<DesktopBridge["updateParsingSettings"]>()
+        .mockImplementation(async (patch) => ({
+          ...DEFAULT_PARSING_SETTINGS,
+          ...patch,
+        })),
+      parsingStatus: vi
+        .fn<DesktopBridge["parsingStatus"]>()
+        .mockResolvedValue(DEFAULT_PARSING_STATUS),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 

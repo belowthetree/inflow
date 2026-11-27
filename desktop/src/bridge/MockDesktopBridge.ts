@@ -9,9 +9,12 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ParsingSettings,
+  ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
 } from "./types";
+import { DEFAULT_PARSING_SETTINGS, DEFAULT_PARSING_STATUS } from "./types";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -163,6 +166,20 @@ export class MockDesktopBridge implements DesktopBridge {
   async pickFiles(): Promise<string[]> {
     // 浏览器无法安全取得本机绝对路径；桌面端按钮在 Mock 模式下不展示。
     return [];
+  }
+
+  async getParsingSettings(): Promise<ParsingSettings> {
+    return { ...DEFAULT_PARSING_SETTINGS };
+  }
+
+  async updateParsingSettings(
+    settings: Partial<ParsingSettings>,
+  ): Promise<ParsingSettings> {
+    return { ...DEFAULT_PARSING_SETTINGS, ...settings };
+  }
+
+  async parsingStatus(): Promise<ParsingStatus> {
+    return DEFAULT_PARSING_STATUS;
   }
 
   async openMainWindow(): Promise<void> {

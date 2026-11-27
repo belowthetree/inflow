@@ -5,6 +5,10 @@ import { App } from "./App";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { LibraryItem, SearchItemsResult } from "../bridge/types";
+import {
+  DEFAULT_PARSING_SETTINGS,
+  DEFAULT_PARSING_STATUS,
+} from "../bridge/types";
 
 describe("App 主窗口", () => {
   it("明确显示开发模式与内存数据提示，并呈现空状态", async () => {
@@ -101,6 +105,18 @@ describe("App 主窗口", () => {
       retryJob: vi.fn<DesktopBridge["retryJob"]>(),
       cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
       pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
+      getParsingSettings: vi
+        .fn<DesktopBridge["getParsingSettings"]>()
+        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
+      updateParsingSettings: vi
+        .fn<DesktopBridge["updateParsingSettings"]>()
+        .mockImplementation(async (patch) => ({
+          ...DEFAULT_PARSING_SETTINGS,
+          ...patch,
+        })),
+      parsingStatus: vi
+        .fn<DesktopBridge["parsingStatus"]>()
+        .mockResolvedValue(DEFAULT_PARSING_STATUS),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 
@@ -146,6 +162,18 @@ describe("App 主窗口", () => {
       retryJob: vi.fn<DesktopBridge["retryJob"]>(),
       cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
       pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
+      getParsingSettings: vi
+        .fn<DesktopBridge["getParsingSettings"]>()
+        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
+      updateParsingSettings: vi
+        .fn<DesktopBridge["updateParsingSettings"]>()
+        .mockImplementation(async (patch) => ({
+          ...DEFAULT_PARSING_SETTINGS,
+          ...patch,
+        })),
+      parsingStatus: vi
+        .fn<DesktopBridge["parsingStatus"]>()
+        .mockResolvedValue(DEFAULT_PARSING_STATUS),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 
@@ -211,6 +239,18 @@ describe("App 主窗口", () => {
       pickFiles: vi
         .fn<DesktopBridge["pickFiles"]>()
         .mockResolvedValue(["C:\\docs\\report.pdf"]),
+      getParsingSettings: vi
+        .fn<DesktopBridge["getParsingSettings"]>()
+        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
+      updateParsingSettings: vi
+        .fn<DesktopBridge["updateParsingSettings"]>()
+        .mockImplementation(async (patch) => ({
+          ...DEFAULT_PARSING_SETTINGS,
+          ...patch,
+        })),
+      parsingStatus: vi
+        .fn<DesktopBridge["parsingStatus"]>()
+        .mockResolvedValue(DEFAULT_PARSING_STATUS),
       openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     };
 
@@ -224,5 +264,10 @@ describe("App 主窗口", () => {
       await screen.findByRole("dialog", { name: "任务中心" }),
     ).toBeInTheDocument();
     expect(await screen.findByText(/已收入 1 个文件/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    expect(
+      await screen.findByRole("dialog", { name: "解析设置" }),
+    ).toBeInTheDocument();
   });
 });

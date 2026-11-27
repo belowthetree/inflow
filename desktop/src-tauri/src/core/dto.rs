@@ -6,7 +6,7 @@
 //! no placeholder text or synthetic items are created.
 
 use super::error::{CoreError, CoreResult};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +86,53 @@ pub struct JobCounts {
     pub succeeded: u64,
     pub failed: u64,
     pub cancelled: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsingSettings {
+    pub ocr_engine: String,
+    pub tesseract_path: String,
+    pub ocr_languages: String,
+    pub windows_ocr_language: String,
+    pub asr_engine: String,
+    pub asr_command: String,
+    pub asr_model: String,
+    pub asr_language: String,
+    pub faster_whisper_model: String,
+}
+
+impl Default for ParsingSettings {
+    fn default() -> Self {
+        Self {
+            ocr_engine: "auto".to_string(),
+            tesseract_path: String::new(),
+            ocr_languages: "chi_sim+eng".to_string(),
+            windows_ocr_language: String::new(),
+            asr_engine: "auto".to_string(),
+            asr_command: String::new(),
+            asr_model: String::new(),
+            asr_language: "zh".to_string(),
+            faster_whisper_model: "base".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsingEngineStatus {
+    pub mode: String,
+    pub engine: String,
+    pub available: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsingStatus {
+    pub settings: ParsingSettings,
+    pub ocr: ParsingEngineStatus,
+    pub asr: ParsingEngineStatus,
 }
 
 /// Map an `ApplicationAPI.get` detail payload.
@@ -176,6 +223,76 @@ pub fn map_job_counts(value: &Value) -> JobCounts {
         failed: count("failed"),
         cancelled: count("cancelled"),
     }
+}
+
+/// Map the core's snake_case parsing settings to the desktop camelCase DTO.
+pub fn map_parsing_settings(value: &Value) -> CoreResult<ParsingSettings> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的解析设置不是对象。"));
+    }
+    Ok(ParsingSettings {
+        ocr_engine: text_or(value, "ocr_engine", "auto"),
+        tesseract_path: text_or(value, "tesseract_path", ""),
+        ocr_languages: text_or(value, "ocr_languages", "chi_sim+eng"),
+        windows_ocr_language: text_or(value, "windows_ocr_language", ""),
+        asr_engine: text_or(value, "asr_engine", "auto"),
+        asr_command: text_or(value, "asr_command", ""),
+        asr_model: text_or(value, "asr_model", ""),
+        asr_language: text_or(value, "asr_language", "zh"),
+        faster_whisper_model: text_or(value, "faster_whisper_model", "base"),
+    })
+}
+
+/// Convert desktop settings back to the core's snake_case request shape.
+pub fn parsing_settings_to_core(settings: &ParsingSettings) -> Value {
+    serde_json::json!({
+        "ocr_engine": settings.ocr_engine,
+        "tesseract_path": settings.tesseract_path,
+        "ocr_languages": settings.ocr_languages,
+        "windows_ocr_language": settings.windows_ocr_language,
+        "asr_engine": settings.asr_engine,
+        "asr_command": settings.asr_command,
+        "asr_model": settings.asr_model,
+        "asr_language": settings.asr_language,
+        "faster_whisper_model": settings.faster_whisper_model,
+    })
+}
+
+pub fn map_parsing_status(value: &Value) -> CoreResult<ParsingStatus> {
+    let settings = map_parsing_settings(
+        value.get("settings").unwrap_or(&Value::Null),
+    )?;
+    Ok(ParsingStatus {
+        settings,
+        ocr: map_engine_status(value.get("ocr"), "ocr")?,
+        asr: map_engine_status(value.get("asr"), "asr")?,
+    })
+}
+
+fn map_engine_status(value: Option<&Value>, label: &str) -> CoreResult<ParsingEngineStatus> {
+    let Some(value) = value.filter(|value| value.is_object()) else {
+        return Err(CoreError::ipc(format!(
+            "本地核心返回的 {} 状态缺失。",
+            label
+        )));
+    };
+    Ok(ParsingEngineStatus {
+        mode: text_or(value, "mode", "auto"),
+        engine: text_or(value, "engine", "unknown"),
+        available: value
+            .get("available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        detail: text_or(value, "detail", ""),
+    })
+}
+
+fn text_or(value: &Value, field: &str, default: &str) -> String {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| default.to_string())
 }
 
 fn optional_text(value: &Value, field: &str) -> Option<String> {
@@ -485,6 +602,53 @@ mod tests {
             Some("C:\\docs\\report.docx")
         );
         assert_eq!(item.save_mode, "managed");
+    }
+
+    #[test]
+    fn maps_parsing_settings_and_status() {
+        let settings = map_parsing_settings(&json!({
+            "ocr_engine": "auto",
+            "tesseract_path": "",
+            "ocr_languages": "chi_sim+eng",
+            "windows_ocr_language": "",
+            "asr_engine": "auto",
+            "asr_command": "",
+            "asr_model": "",
+            "asr_language": "zh",
+            "faster_whisper_model": "base"
+        }))
+        .expect("settings must map");
+        assert_eq!(settings.ocr_engine, "auto");
+        assert_eq!(settings.asr_language, "zh");
+
+        let core = parsing_settings_to_core(&settings);
+        assert_eq!(core["ocr_engine"], "auto");
+        assert_eq!(core["ocr_languages"], "chi_sim+eng");
+
+        let status = map_parsing_status(&json!({
+            "settings": {
+                "ocr_engine": "auto",
+                "asr_engine": "auto",
+                "ocr_languages": "chi_sim+eng",
+                "asr_language": "zh"
+            },
+            "ocr": {
+                "mode": "auto",
+                "engine": "windows-ocr",
+                "available": true,
+                "detail": "中文(简体，中国)"
+            },
+            "asr": {
+                "mode": "auto",
+                "engine": "null",
+                "available": false,
+                "detail": "未检测到可用的语音转写引擎"
+            }
+        }))
+        .expect("status must map");
+        assert_eq!(status.ocr.engine, "windows-ocr");
+        assert!(status.ocr.available);
+        assert!(!status.asr.available);
     }
 
     #[test]

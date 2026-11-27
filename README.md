@@ -10,7 +10,8 @@ Windows 优先、本地优先的信息管家。当前仓库包含第一个可运
 - `managed` 文件进入 SHA-256 内容寻址对象库并物理去重；`reference` 保留原路径。
 - SQLite 事务、WAL、外键、修订记录和 FTS5/LIKE 安全全文搜索。
 - UTF-8 文本、Markdown、JSON、HTML 与 PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）后台解析；页数、行数、单元格和压缩包展开量均有上限。未知格式保留原文并记录可诊断错误。
-- 图片 OCR 与扫描版 PDF OCR（Tesseract，可选安装）；音频/视频转写适配 `faster-whisper` 或 `whisper` / `whisper-cli`。未安装引擎时保留原文并给出稳定依赖错误，不把空文本当成解析成功。
+- 图片 OCR 与扫描版 PDF OCR：默认使用 **Windows 自带 OCR**（无需安装 Tesseract）；也可在设置中指定 Tesseract 路径。音频/视频转写适配 `faster-whisper` 或 `whisper` / `whisper-cli`。未安装引擎时保留原文并给出稳定依赖错误，不把空文本当成解析成功。
+- 桌面“解析设置”可切换 OCR/ASR 引擎、填写 Tesseract/whisper 路径与模型、指定 Windows OCR 语言标签，并实时显示引擎可用性；设置持久化在本地核心。
 - 结构化分块、自动分类（类别 + 标签）和索引代际：分块与 FTS 行绑定索引代际，分块算法版本变化时自动重建，旧代际只保留一代用于回滚；搜索只读取活动代际。
 - 持久化任务队列：幂等、重试、取消、租约恢复及崩溃后文档去重；任务中心展示进度、尝试次数、失败原因，并支持取消与重试。
 - 单实例常驻核心：Windows 命名管道 JSON-RPC、令牌鉴权和后台 Worker 自动处理。
@@ -121,7 +122,7 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo check --all-targets`、`cargo test`（13 项通过，1 项 ignored 原生往返）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 355 项通过，桌面 Vitest 9 个文件 / 43 项通过。
+原生验证结果：`cargo check --all-targets`、`cargo test`（14 项通过，1 项 ignored 原生往返）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 362 项通过，桌面 Vitest 10 个文件 / 46 项通过。
 
 Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
@@ -149,9 +150,9 @@ docs/           # 设计、计划和审查记录
 - Tauri 窗口交互与退出生命周期尚未人工验收；生产 sidecar 打包、签名和安装包未完成。
 - 强制退出或崩溃时尚未用 Job Object 兜底清理子进程；Rust 阻塞 I/O 超时后的线程取消仍待实现。
 - 尚未实现长任务心跳、多 Worker 资源编排。
-- OCR 需要本机安装 Tesseract（`INFOWORLD_TESSERACT` 可指定路径）；ASR 需要 `faster-whisper` 或 whisper/whisper-cli 与模型。未安装时任务会以稳定依赖错误失败，不会丢弃原文件。
+- OCR 默认使用 Windows 自带 OCR，需要系统安装对应 OCR 语言包（中文系统通常已具备）；可选用 Tesseract（`INFOWORLD_TESSERACT` 或设置中的路径）。ASR 模型体积较大，不随安装包内置，需要在设置中指向 `faster-whisper`、whisper / whisper-cli 及其模型。未安装时任务会以稳定依赖错误失败，不会丢弃原文件。
+- Windows OCR 的语言识别质量依系统语言包而定；扫描 PDF OCR 最多处理 20 页/次，文本层 PDF 仍支持 500 页。
 - 尚未实现向量 RAG 和 LLM/Agent 对话、计划/流程/行程视图、保险库和备份。
-- PDF/Office 文本抽取之外，图片 OCR 和扫描 PDF OCR 已可用；图表仍不转数据。
-- 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符；PDF 最多 500 页（OCR 最多 20 页/次）、Excel 每表最多 5000 行、Office 包解压上限 128 MiB。
+- PDF/Office 文本抽取之外，图片 OCR 和扫描 PDF OCR 已可用；图表仍不转数据。- 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符；PDF 最多 500 页（OCR 最多 20 页/次）、Excel 每表最多 5000 行、Office 包解压上限 128 MiB。
 - 索引重建在打开数据库时同步执行；超大资料库未来需要后台重建与进度展示。
 - 对象库在数据库事务失败时可能留下无引用内容对象，后续需要 GC。

@@ -106,6 +106,34 @@ pub async fn retry_job(
     run_blocking(move || manager.with_core(|connection| api::retry_job(connection, &job_id))).await
 }
 
+#[tauri::command]
+pub async fn get_parsing_settings(
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ParsingSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(api::get_parsing_settings)).await
+}
+
+#[tauri::command]
+pub async fn update_parsing_settings(
+    settings: dto::ParsingSettings,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ParsingSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::update_parsing_settings(connection, &settings))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn parsing_status(
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ParsingStatus, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(api::parsing_status)).await
+}
+
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
 #[tauri::command]
 pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {

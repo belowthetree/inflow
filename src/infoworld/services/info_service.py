@@ -61,6 +61,13 @@ from ..domain.validation import (
 from ..classification import classify_item
 from ..jobs.models import Job, JobStatus
 from ..jobs.queue import JobQueue
+from ..parsing import (
+    ParsingSettings,
+    build_default_registry,
+    build_parsing_status,
+    load_settings,
+    save_settings,
+)
 from ..parsing.chunking import CHUNKER_VERSION
 from ..storage import (
     AssetRepository,
@@ -191,6 +198,11 @@ class InfoService:
             # Opening an existing database migrates it (v1 -> v2) and builds
             # the first structured generation before any search can run.
             self._index.ensure_current()
+            with self._db.read() as conn:
+                self._parsing_settings = load_settings(conn)
+            self._parser_registry = build_default_registry(
+                settings=self._parsing_settings
+            )
         except Exception:
             self._db.close()
             raise
@@ -872,8 +884,39 @@ class InfoService:
             self._objects,
             queue=self._jobs,
             index_manager=self._index,
+            registry=self._parser_registry,
         )
         return processing.run(max_jobs=max_jobs)
+
+    # ------------------------------------------------------------------
+    # Parsing engine settings
+    # ------------------------------------------------------------------
+    def parsing_settings(self) -> dict[str, Any]:
+        """Return persisted OCR/ASR settings as a JSON-safe mapping."""
+
+        self._ensure_open()
+        return self._parsing_settings.to_dict()
+
+    def update_parsing_settings(
+        self, patch: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Validate and persist a partial OCR/ASR settings update."""
+
+        self._ensure_open()
+        merged = ParsingSettings.from_dict(
+            {**self._parsing_settings.to_dict(), **dict(patch)}
+        )
+        with self._db.transaction() as conn:
+            save_settings(conn, merged)
+        self._parsing_settings = merged
+        self._parser_registry = build_default_registry(settings=merged)
+        return merged.to_dict()
+
+    def parsing_status(self) -> dict[str, Any]:
+        """Report availability of the selected OCR/ASR engines."""
+
+        self._ensure_open()
+        return build_parsing_status(self._parsing_settings)
 
     # ------------------------------------------------------------------
     # Structured index administration

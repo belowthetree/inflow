@@ -11,6 +11,8 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ParsingSettings,
+  ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
 } from "./types";
@@ -78,6 +80,23 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async cancelJob(jobId: string): Promise<BackgroundJob> {
     return this.call<BackgroundJob>("cancel_job", { jobId });
+  }
+
+  async getParsingSettings(): Promise<ParsingSettings> {
+    return this.call<ParsingSettings>("get_parsing_settings");
+  }
+
+  async updateParsingSettings(
+    settings: Partial<ParsingSettings>,
+  ): Promise<ParsingSettings> {
+    const current = await this.getParsingSettings();
+    return this.call<ParsingSettings>("update_parsing_settings", {
+      settings: { ...current, ...settings },
+    });
+  }
+
+  async parsingStatus(): Promise<ParsingStatus> {
+    return this.call<ParsingStatus>("parsing_status");
   }
 
   async pickFiles(): Promise<string[]> {

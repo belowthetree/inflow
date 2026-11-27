@@ -7,6 +7,8 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ParsingSettings,
+  ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
 } from "./types";
@@ -38,6 +40,11 @@ export interface DesktopBridge {
   jobCounts(): Promise<JobCounts>;
   retryJob(jobId: string): Promise<BackgroundJob>;
   cancelJob(jobId: string): Promise<BackgroundJob>;
+  getParsingSettings(): Promise<ParsingSettings>;
+  updateParsingSettings(
+    settings: Partial<ParsingSettings>,
+  ): Promise<ParsingSettings>;
+  parsingStatus(): Promise<ParsingStatus>;
   /**
    * 打开本机多选文件对话框，返回用户显式选择的绝对路径。
    * 取消选择返回空数组；浏览器 Mock 返回空数组。

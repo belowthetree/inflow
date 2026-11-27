@@ -24,6 +24,7 @@ from .errors import (
     ParsingError,
     UnsupportedFormatError,
 )
+from .engines import build_ocr_engine, build_parsing_status, build_transcriber
 from .html_parser import HtmlParser
 from .image_parser import ImageOcrParser
 from .json_parser import JsonParser
@@ -38,13 +39,16 @@ from .ocr import (
 from .pdf_parser import PdfParser
 from .pdf_render import PdfiumRenderer, PdfRenderer, default_pdf_renderer
 from .pptx_parser import PptxParser
+from .settings import ParsingSettings, load_settings, save_settings
 from .registry import (
     DEFAULT_MAX_INPUT_BYTES,
     DEFAULT_MAX_TEXT_CHARS,
     ParserRegistry,
 )
 from .text import TextParser, decode_utf8_text
+from .windows_ocr import WindowsOcrEngine
 from .xlsx_parser import XlsxParser
+
 __all__ = [
     "DEFAULT_MAX_INPUT_BYTES",
     "DEFAULT_MAX_TEXT_CHARS",
@@ -69,6 +73,7 @@ __all__ = [
     "ParserRegistry",
     "ParserResult",
     "ParsingError",
+    "ParsingSettings",
     "PdfParser",
     "PdfRenderer",
     "PdfiumRenderer",
@@ -76,9 +81,15 @@ __all__ = [
     "TesseractOcrEngine",
     "TextParser",
     "UnsupportedFormatError",
+    "WindowsOcrEngine",
     "XlsxParser",
     "build_default_registry",
+    "build_ocr_engine",
+    "build_parsing_status",
+    "build_transcriber",
     "decode_utf8_text",
     "default_ocr_engine",
     "default_pdf_renderer",
+    "load_settings",
+    "save_settings",
 ]

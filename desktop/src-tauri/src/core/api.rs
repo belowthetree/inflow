@@ -11,7 +11,7 @@ use super::client;
 use super::connection::CoreConnection;
 use super::dto::{
     self, BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts, LibraryItem,
-    SearchItemsResult,
+    ParsingSettings, ParsingStatus, SearchItemsResult,
 };
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
@@ -207,6 +207,28 @@ pub fn cancel_job(connection: &CoreConnection, job_id: &str) -> CoreResult<Backg
 pub fn retry_job(connection: &CoreConnection, job_id: &str) -> CoreResult<BackgroundJob> {
     let response = client::call(connection, "retry_job", json!({ "job_id": job_id }))?;
     dto::map_job(&response)
+}
+
+pub fn get_parsing_settings(connection: &CoreConnection) -> CoreResult<ParsingSettings> {
+    let response = client::call(connection, "get_parsing_settings", json!({}))?;
+    dto::map_parsing_settings(&response)
+}
+
+pub fn update_parsing_settings(
+    connection: &CoreConnection,
+    settings: &ParsingSettings,
+) -> CoreResult<ParsingSettings> {
+    let response = client::call(
+        connection,
+        "update_parsing_settings",
+        json!({ "settings": dto::parsing_settings_to_core(settings) }),
+    )?;
+    dto::map_parsing_settings(&response)
+}
+
+pub fn parsing_status(connection: &CoreConnection) -> CoreResult<ParsingStatus> {
+    let response = client::call(connection, "parsing_status", json!({}))?;
+    dto::map_parsing_status(&response)
 }
 
 #[cfg(test)]

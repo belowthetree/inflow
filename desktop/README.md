@@ -130,7 +130,7 @@ npm run tauri:build
 - 文件进入核心对象库后立即出现在列表，`jobId` 指向后台解析任务；约 2.5 秒后自动刷新列表与详情，显示解析出的正文。
 - 解析失败不会丢文件：条目、原始资产和来源保留，任务记录稳定错误码；界面显示首个错误。
 - 浏览器 Mock 预览没有本机文件访问能力，`captureFile` 会明确拒绝，不伪装成功。
-- 当前支持格式：文本/Markdown/JSON/HTML/PDF/DOCX/XLSX/PPTX；图片只记录资产，不做 OCR。
+- 当前支持格式：文本/Markdown/JSON/HTML/PDF/DOCX/XLSX/PPTX；图片与扫描 PDF 走 OCR（默认 Windows 自带 OCR），音视频走可配置的 ASR 引擎。
 
 ### 进程生命周期
 
@@ -153,7 +153,9 @@ npm run tauri:build
 | `src/hooks/useLibrary.ts` | 列表、搜索、选中详情、收入的轻量状态机 |
 | `src/hooks/useJobs.ts` | 任务中心轮询、进行中/失败计数、完成回调 |
 | `src/hooks/useFileDrop.ts` | 监听 Tauri 原生拖放事件、收入文件选择器路径、刷新详情 |
+| `src/hooks/useParsingSettings.ts` | OCR/ASR 设置的读取、保存与引擎状态检测 |
 | `src/components/TaskCenter.tsx` | 后台任务面板：进度、失败原因、取消与重试 |
+| `src/components/SettingsDialog.tsx` | 解析设置：Windows/Tesseract OCR、whisper/faster-whisper ASR |
 | `src/lib/fileDrop.ts` | 拖放/选择路径去重、数量上限、逐个收入与错误汇总（可独立测试） |
 
 `TauriDesktopBridge.info` 现在声明：
@@ -170,6 +172,7 @@ persistence: true;
 - 快速收入、列表、搜索、详情、空/加载/错误状态保持原行为。
 - 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，也提供“选择文件…”原生多选对话框；显示投放提示层和后台解析状态。
 - 标题栏“任务”按钮显示进行中任务徽标；任务中心展示解析进度、尝试次数、失败原因，并支持取消、重试和定位条目。
+- 标题栏“设置”打开解析设置：默认 Windows 自带 OCR（无需安装），可切换 Tesseract、填写 whisper/whisper.cpp 路径和模型，并实时显示引擎可用性。
 - 文本来源不再显示内部 `inline:` 地址；本机文件路径默认折叠，点击“显示本机路径”才展开。
 - 详情展示核心分类类别与标签。
 - 浏览器预览继续显示 Mock 的内存数据提示。
@@ -196,8 +199,8 @@ persistence: true;
 
 ```text
 npm test
-Test Files  9 passed (9)
-Tests       43 passed (43)
+Test Files  10 passed (10)
+Tests       46 passed (46)
 
 npm run build
 ✓ tsc --noEmit
@@ -207,7 +210,7 @@ cargo check --all-targets
 Finished dev profile — 通过，无警告
 
 cargo test
-13 passed（DTO/任务映射 7 项 + 聚合 DTO 解析 2 项 + 文件路径校验 1 项 + 文件选择器解析 3 项）
+14 passed（DTO/任务/解析设置映射 8 项 + 聚合 DTO 解析 2 项 + 文件路径校验 1 项 + 文件选择器解析 3 项）
 
 cargo build
 生成 target/debug/infoworld-desktop.exe

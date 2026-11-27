@@ -45,12 +45,17 @@ class ImageOcrParser(ParserPlugin):
 
     def parse(self, parser_input: ParserInput) -> ParserResult:
         if not self._engine.available():
+            hint = getattr(
+                self._engine,
+                "install_hint",
+                "install Tesseract and set INFOWORLD_TESSERACT",
+            )
             raise ParserDependencyError(
-                "image OCR requires Tesseract; install it or set INFOWORLD_TESSERACT",
+                "image OCR needs an available OCR engine",
                 code="image_ocr_unavailable",
                 details={
                     "engine": self._engine.name,
-                    "hint": "winget install UB-Mannheim.TesseractOCR",
+                    "hint": hint,
                 },
             )
         try:

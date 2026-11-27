@@ -50,6 +50,9 @@ _PUBLIC_OPERATIONS = frozenset(
         "process_jobs",
         "index_status",
         "rebuild_index",
+        "get_parsing_settings",
+        "update_parsing_settings",
+        "parsing_status",
     }
 )
 
@@ -403,6 +406,26 @@ class ApplicationAPI:
         """Rebuild chunks for every canonical document."""
 
         return self._service.rebuild_index()
+
+    # ------------------------------------------------------------------
+    # Parsing engine settings
+    # ------------------------------------------------------------------
+    def get_parsing_settings(self) -> dict[str, Any]:
+        """Return the persisted OCR/ASR engine settings."""
+
+        return self._service.parsing_settings()
+
+    def update_parsing_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a partial OCR/ASR settings update."""
+
+        return self._service.update_parsing_settings(settings)
+
+    def parsing_status(self) -> dict[str, Any]:
+        """Return OCR/ASR engine availability for the settings UI."""
+
+        return self._service.parsing_status()
 
     # ------------------------------------------------------------------
     # Structured error contract

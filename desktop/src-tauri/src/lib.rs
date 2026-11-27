@@ -33,6 +33,9 @@ pub fn run() {
             bridge::job_counts,
             bridge::cancel_job,
             bridge::retry_job,
+            bridge::get_parsing_settings,
+            bridge::update_parsing_settings,
+            bridge::parsing_status,
             bridge::pick_files,
             bridge::open_main_window,
         ])
