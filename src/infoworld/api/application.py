@@ -16,10 +16,12 @@ these methods without opening a second database connection.
 
 from __future__ import annotations
 
+import inspect
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from ..domain.errors import InfoWorldError, UnsupportedOperationError, ValidationError
 from ..domain.retrieval import SearchFilters
@@ -86,6 +88,21 @@ _PUBLIC_OPERATIONS = frozenset(
         "get_parsing_settings",
         "update_parsing_settings",
         "parsing_status",
+        "memory_get_overview",
+        "memory_get_composition",
+        "memory_get_completeness",
+        "memory_list_demands",
+        "memory_find",
+        "memory_read",
+        "memory_upsert",
+        "memory_feedback",
+        "memory_forget",
+        "memory_rebuild",
+        "memory_status",
+        "memory_request_confirmation",
+        "memory_list_audit",
+        "get_memory_settings",
+        "update_memory_settings",
     }
 )
 
@@ -162,6 +179,7 @@ class ApplicationAPI:
         cloud_policy: str | None = None,
         source_app: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist text and return a JSON-safe capture payload."""
 
@@ -178,6 +196,12 @@ class ApplicationAPI:
             source_app=source_app,
             metadata=metadata,
         )
+        self._record_memory_event(
+            "capture",
+            intent="capture",
+            action_id=action_id,
+            filters=_item_filters(item.id),
+        )
         return {"item_id": item.id, "item": item_payload(item)}
 
     def capture_file(
@@ -192,6 +216,7 @@ class ApplicationAPI:
         cloud_policy: str | None = None,
         source_app: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Capture a local file as a managed object or path reference."""
 
@@ -212,6 +237,12 @@ class ApplicationAPI:
             enqueue_parse=True,
         )
         jobs = self._service.list_jobs(item_id=item.id, limit=1)
+        self._record_memory_event(
+            "capture",
+            intent="capture",
+            action_id=action_id,
+            filters=_item_filters(item.id),
+        )
         return {
             "item_id": item.id,
             "item": item_payload(item),
@@ -227,6 +258,7 @@ class ApplicationAPI:
         cloud_policy: str | None = None,
         source_app: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist an HTTP(S) URL without performing network access."""
 
@@ -242,6 +274,12 @@ class ApplicationAPI:
             source_app=source_app,
             metadata=metadata,
         )
+        self._record_memory_event(
+            "capture",
+            intent="capture",
+            action_id=action_id,
+            filters=_item_filters(item.id),
+        )
         return {"item_id": item.id, "item": item_payload(item)}
 
     def update_item(
@@ -254,6 +292,7 @@ class ApplicationAPI:
         category: str | None | Any = _UNSET,
         tags: list[str] | tuple[str, ...] | Any = _UNSET,
         actor: str | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Update whitelisted metadata with optimistic concurrency.
 
@@ -278,6 +317,12 @@ class ApplicationAPI:
             **kwargs,
             **actor_kwargs,
         )
+        self._record_memory_event(
+            "update",
+            intent="organize",
+            action_id=action_id,
+            filters=_item_filters(item.id),
+        )
         return {
             "item_id": item.id,
             "item": item_payload(item),
@@ -288,12 +333,22 @@ class ApplicationAPI:
     # Read and search
     # ------------------------------------------------------------------
     def get(
-        self, item_id: str, *, include_deleted: bool = False
+        self,
+        item_id: str,
+        *,
+        include_deleted: bool = False,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Return one item with sources, assets, documents and revisions."""
 
         detail = self._service.get_item(
             item_id, include_deleted=include_deleted
+        )
+        self._record_memory_event(
+            "open",
+            intent="retrieve",
+            action_id=action_id,
+            filters=_item_filters(detail.item.id),
         )
         return detail_payload(detail)
 
@@ -364,6 +419,7 @@ class ApplicationAPI:
         limit: int = 20,
         item_type: str | None = None,
         security_level: str | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Run safe full-text search and return ranked JSON-safe hits."""
 
@@ -372,6 +428,13 @@ class ApplicationAPI:
             limit=limit,
             item_type=item_type,
             security_level=security_level,
+        )
+        self._record_memory_event(
+            "search",
+            intent="retrieve",
+            action_id=action_id,
+            filters=_memory_filters(item_type=item_type),
+            query_text=query,
         )
         return {
             "query": query,
@@ -388,6 +451,7 @@ class ApplicationAPI:
         limit: int = 20,
         item_type: str | None = None,
         security_level: str | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Search and return ranked details without a per-result detail read."""
 
@@ -396,6 +460,13 @@ class ApplicationAPI:
             limit=limit,
             item_type=item_type,
             security_level=security_level,
+        )
+        self._record_memory_event(
+            "search",
+            intent="retrieve",
+            action_id=action_id,
+            filters=_memory_filters(item_type=item_type),
+            query_text=query,
         )
         return {
             "query": query,
@@ -415,6 +486,7 @@ class ApplicationAPI:
         updated_after: str | datetime | None = None,
         updated_before: str | datetime | None = None,
         security_level: str | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Fuse full-text and vector retrieval with explicit degradation."""
 
@@ -426,9 +498,19 @@ class ApplicationAPI:
             updated_before=updated_before,
             security_level=security_level,
         )
-        return self._service.search_hybrid(
+        payload = self._service.search_hybrid(
             query, limit=limit, mode=mode, filters=filters
         )
+        self._record_memory_event(
+            "search",
+            intent="retrieve",
+            action_id=action_id,
+            filters=_memory_filters(
+                item_type=item_type, category=category, tags=tags
+            ),
+            query_text=query,
+        )
+        return payload
 
     def ask(
         self,
@@ -442,6 +524,7 @@ class ApplicationAPI:
         updated_after: str | datetime | None = None,
         updated_before: str | datetime | None = None,
         security_level: str | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Answer a question with citations, or return an honest no-answer."""
 
@@ -453,9 +536,19 @@ class ApplicationAPI:
             updated_before=updated_before,
             security_level=security_level,
         )
-        return self._service.ask(
+        payload = self._service.ask(
             question, limit=limit, mode=mode, filters=filters
         )
+        self._record_memory_event(
+            "ask",
+            intent="retrieve",
+            action_id=action_id,
+            filters=_memory_filters(
+                item_type=item_type, category=category, tags=tags
+            ),
+            query_text=question,
+        )
+        return payload
 
     def agent_ask(
         self,
@@ -464,12 +557,21 @@ class ApplicationAPI:
         limit: int = 8,
         mode: str = "auto",
         session_id: str | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Run the tool-orchestrated agent over read-only library tools."""
 
-        return self._service.agent_ask(
+        payload = self._service.agent_ask(
             question, limit=limit, mode=mode, session_id=session_id
         )
+        self._record_memory_event(
+            "ask",
+            intent="retrieve",
+            action_id=action_id,
+            session_id=session_id,
+            query_text=question,
+        )
+        return payload
 
     def agent_audit(
         self,
@@ -491,15 +593,24 @@ class ApplicationAPI:
         session_id: str | None = None,
         mode: str = "auto",
         limit: int = 8,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Start a streaming agent run and return its id immediately."""
 
-        return self._service.start_agent_run(
+        payload = self._service.start_agent_run(
             question,
             session_id=session_id,
             mode=mode,
             limit=limit,
         )
+        self._record_memory_event(
+            "ask",
+            intent="retrieve",
+            action_id=action_id,
+            session_id=session_id,
+            query_text=question,
+        )
+        return payload
 
     def agent_events(
         self, run_id: str, cursor: int = 0
@@ -554,12 +665,14 @@ class ApplicationAPI:
             limit=limit,
             offset=offset,
         )
-        item_ids = sorted({job.item_id for job in jobs})
+        item_ids = sorted(
+            {job.item_id for job in jobs if job.item_id is not None}
+        )
         items = self._service.items_by_ids(item_ids)
         payloads: list[dict[str, Any]] = []
         for job in jobs:
             payload = job.to_dict()
-            item = items.get(job.item_id)
+            item = items.get(job.item_id) if job.item_id is not None else None
             payload["item_title"] = item.title if item is not None else None
             payload["item_type"] = (
                 item.primary_type.value if item is not None else None
@@ -741,6 +854,286 @@ class ApplicationAPI:
         return self._service.parsing_status()
 
     # ------------------------------------------------------------------
+    # Persistent memory
+    # ------------------------------------------------------------------
+    def memory_get_overview(
+        self,
+        *,
+        read_mode: str = "snapshot",
+        audience: str = "local",
+        as_of: str | datetime | None = None,
+    ) -> dict[str, Any]:
+        """Return the memory overview in the explicitly requested read mode.
+
+        ``snapshot`` without a ready snapshot reports ``state="bootstrap"`` and
+        partial coverage; it never silently switches to a live aggregate.
+        """
+
+        return self._service.memory.overview(
+            read_mode=read_mode,
+            audience=audience,
+            as_of=_parse_optional_datetime(as_of, field="as_of"),
+        )
+
+    def memory_get_composition(
+        self,
+        *,
+        dimension: str = "primary_type",
+        from_time: str | datetime | None = None,
+        to_time: str | datetime | None = None,
+        include_deleted: bool = False,
+        audience: str = "local",
+    ) -> dict[str, Any]:
+        """Return the live data-composition aggregates for one dimension."""
+
+        return self._service.memory.composition(
+            dimension=dimension,
+            from_time=_parse_optional_datetime(from_time, field="from_time"),
+            to_time=_parse_optional_datetime(to_time, field="to_time"),
+            include_deleted=include_deleted,
+            audience=audience,
+        )
+
+    def memory_get_completeness(
+        self,
+        *,
+        expectation: str | None = None,
+        include_items: bool = True,
+        limit: int = 200,
+        audience: str = "local",
+    ) -> dict[str, Any]:
+        """Return per-capability processing/availability completion."""
+
+        return self._service.memory.completeness(
+            expectation=expectation,
+            include_items=include_items,
+            limit=limit,
+            audience=audience,
+        )
+
+    def memory_list_demands(
+        self,
+        *,
+        windows: list[int] | None = None,
+        limit: int = 50,
+        audience: str = "local",
+    ) -> dict[str, Any]:
+        """List demand entries with their 7/30/90-day rolling windows."""
+
+        return self._service.memory.demands(
+            windows=windows, limit=limit, audience=audience
+        )
+
+    def memory_find(
+        self,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        origin: str | None = None,
+        intent: str | None = None,
+        query: str | None = None,
+        subject: list[dict[str, str]] | None = None,
+        pinned: bool | None = None,
+        derived: bool | None = None,
+        limit: int = 20,
+        cursor: str | None = None,
+        audience: str = "local",
+    ) -> dict[str, Any]:
+        """Find semantic memory entries with literal, keyset-paged filters."""
+
+        return self._service.memory.find(
+            kind=kind,
+            status=status,
+            origin=origin,
+            intent=intent,
+            query=query,
+            subject=subject,
+            pinned=pinned,
+            derived=derived,
+            limit=limit,
+            cursor=cursor,
+            audience=audience,
+        )
+
+    def memory_read(
+        self,
+        ref: str,
+        *,
+        offset: int = 0,
+        limit: int = 2000,
+        audience: str = "local",
+    ) -> dict[str, Any]:
+        """Read the current or a retained old revision behind an ``iwmem1.`` ref."""
+
+        return self._service.memory.read(
+            ref, offset=offset, limit=limit, audience=audience
+        )
+
+    def memory_upsert(
+        self,
+        kind: str,
+        title: str,
+        content: str,
+        *,
+        intent: str | None = None,
+        subject: list[dict[str, str]] | None = None,
+        entry_id: str | None = None,
+        expected_revision: int | None = None,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or correct a user-authored semantic entry.
+
+        ``actor`` is intentionally restricted to ``user``: an external caller
+        may not claim to be the agent or the rule engine, so derived memories
+        can only originate inside the trusted core.
+        """
+
+        return self._service.memory.upsert(
+            kind=kind,
+            title=title,
+            content=content,
+            intent=intent,
+            subject=subject,
+            entry_id=entry_id,
+            expected_revision=expected_revision,
+            actor=_memory_actor(actor),
+        )
+
+    def memory_feedback(
+        self,
+        entry_id: str,
+        action: str,
+        expected_revision: int,
+        *,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
+        """Apply trusted ``confirm``/``reject``/``pin``/``unpin`` feedback."""
+
+        return self._service.memory.feedback(
+            entry_id=entry_id,
+            action=action,
+            expected_revision=expected_revision,
+            actor=_memory_actor(actor),
+        )
+
+    def memory_forget(
+        self,
+        entry_id: str,
+        expected_revision: int,
+        confirmation_token: str,
+        *,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
+        """Forget one entry; the target-bound token is consumed atomically."""
+
+        return self._service.memory.forget(
+            entry_id=entry_id,
+            expected_revision=expected_revision,
+            confirmation_token=confirmation_token,
+            actor=_memory_actor(actor),
+        )
+
+    def memory_rebuild(
+        self,
+        *,
+        mode: str = "current",
+        include_forgotten: bool = False,
+        suppression_id: str | None = None,
+        confirmation_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Rebuild demand projections and/or the overview snapshot."""
+
+        return self._service.memory.rebuild(
+            mode=mode,
+            include_forgotten=include_forgotten,
+            suppression_id=suppression_id,
+            confirmation_token=confirmation_token,
+        )
+
+    def memory_status(self) -> dict[str, Any]:
+        """Return schema, settings, watermark, snapshot and projection status."""
+
+        return self._service.memory.status()
+
+    def memory_request_confirmation(
+        self,
+        operation: str,
+        *,
+        target_id: str | None = None,
+        expected_revision: int | None = None,
+        audience: str = "local",
+    ) -> dict[str, Any]:
+        """Issue a one-time token for a high-risk memory operation."""
+
+        return self._service.memory.request_confirmation(
+            operation=operation,
+            target_id=target_id,
+            expected_revision=expected_revision,
+            audience=audience,
+        )
+
+    def memory_list_audit(
+        self,
+        *,
+        limit: int = 50,
+        operation: str | None = None,
+    ) -> dict[str, Any]:
+        """List redacted memory audit entries newest first."""
+
+        return self._service.memory.audit(limit=limit, operation=operation)
+
+    def get_memory_settings(self) -> dict[str, Any]:
+        """Return the non-sensitive persistent-memory settings payload."""
+
+        return self._service.memory.settings()
+
+    def update_memory_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Merge and persist a partial memory-settings update as the user."""
+
+        if not isinstance(settings, Mapping):
+            raise ValidationError("settings must be an object", field="settings")
+        return self._service.memory.update_settings(settings, actor="user")
+
+    # ------------------------------------------------------------------
+    # Behaviour capture (best effort; never fails the user action)
+    # ------------------------------------------------------------------
+    def _record_memory_event(
+        self,
+        event_type: str,
+        *,
+        action_id: str | None,
+        intent: str | None = None,
+        session_id: str | None = None,
+        filters: Sequence[Mapping[str, str]] | None = None,
+        query_text: str | None = None,
+    ) -> None:
+        """Record one explicit top-level action; failures are ignored.
+
+        Behaviour learning is opt-in, so the facade returns ``None`` while it
+        is disabled.  A capture failure (closed store, invalid payload,
+        replayed ``action_id`` with another payload) must never turn an
+        already-committed user action into an error, so every exception is
+        swallowed here.  ``query_text`` is forwarded only when the entry point
+        owns free text; the facade drops it unless the user opted in.
+        """
+
+        try:
+            self._service.memory.record_event(
+                action_id=(
+                    action_id if action_id is not None else str(uuid.uuid4())
+                ),
+                event_type=event_type,
+                intent=intent,
+                session_id=session_id,
+                filters=tuple(filters or ()),
+                query_text=query_text,
+            )
+        except Exception:  # noqa: BLE001 - capture is strictly best effort
+            return
+
+    # ------------------------------------------------------------------
     # Structured error contract
     # ------------------------------------------------------------------
     @staticmethod
@@ -784,6 +1177,17 @@ class ApplicationAPI:
             raise ValueError(f"unknown application operation: {operation}")
         method: Callable[..., dict[str, Any]] = getattr(self, operation)
         try:
+            # Bind first so an unknown, duplicated, or missing parameter is a
+            # stable validation error instead of an indistinguishable internal
+            # one; the call itself is still made exactly once, unchanged.
+            try:
+                inspect.signature(method).bind(*args, **kwargs)
+            except TypeError as exc:
+                raise ValidationError(
+                    "invalid arguments for this operation",
+                    field="params",
+                    details={"reason": str(exc)},
+                ) from None
             return {"ok": True, "data": method(*args, **kwargs)}
         except InfoWorldError as exc:
             return self.error_response(exc, operation=operation)
@@ -791,6 +1195,54 @@ class ApplicationAPI:
             return self.error_response(
                 RuntimeError("internal"), operation=operation
             )
+
+
+def _item_filters(item_id: str) -> list[dict[str, str]]:
+    """Return the single explicit subject filter for one item action."""
+
+    return [{"type": "item", "value": item_id}]
+
+
+def _memory_filters(
+    *,
+    item_type: str | None = None,
+    category: str | None = None,
+    tags: Sequence[str] | None = None,
+) -> list[dict[str, str]]:
+    """Translate explicit search filters into memory subject filters.
+
+    Only existing metadata is forwarded (``primary_type``/``category``/``tag``);
+    free text and access constraints (``security_level``, date ranges) are not
+    subjects.  No explicit filter at all means ``[]``.
+    """
+
+    filters: list[dict[str, str]] = []
+    if item_type is not None:
+        filters.append({"type": "primary_type", "value": item_type})
+    if category is not None:
+        filters.append({"type": "category", "value": category})
+    for tag in tags or ():
+        filters.append({"type": "tag", "value": tag})
+    return filters
+
+
+def _memory_actor(actor: str | None) -> str:
+    """Resolve the trusted actor for an external memory write.
+
+    The public boundary only writes user-authored memories.  Accepting an
+    arbitrary actor string would let a caller impersonate the agent or the
+    rule engine and forge ``origin``/confirmation metadata, so anything but
+    the explicit ``user`` value is rejected before any write.
+    """
+
+    if actor is None:
+        return "user"
+    if actor != "user":
+        raise ValidationError(
+            "external memory writes may only use actor='user'",
+            field="actor",
+        )
+    return actor
 
 
 def _build_search_filters(

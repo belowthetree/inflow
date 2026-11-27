@@ -232,7 +232,7 @@ def test_llm_path_uses_tools_and_returns_answer(service, item) -> None:
     assert record["error_code"] is None
     assert record["arguments"] == {"query": "project budget"}
 
-    # The model saw the read-only tool definitions.
+    # The model saw the read-only tool definitions (library + memory reads).
     first_call = provider.calls[0]
     tool_names = [tool["function"]["name"] for tool in first_call["tools"]]
     assert tool_names == [
@@ -240,6 +240,8 @@ def test_llm_path_uses_tools_and_returns_answer(service, item) -> None:
         "info_get",
         "info_ask",
         "info_job_status",
+        "memory_find",
+        "memory_read",
     ]
     assert first_call["messages"][0]["role"] == "system"
     assert first_call["messages"][1]["content"] == QUESTION

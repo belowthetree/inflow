@@ -36,6 +36,14 @@ MAX_IDEMPOTENCY_KEY_LENGTH = 300
 MAX_ERROR_MESSAGE_LENGTH = 1000
 MAX_ERROR_CODE_LENGTH = 100
 
+#: Subject kinds a job can be bound to.  Item work (``parse_document``,
+#: ``embed_document``) names an item foreign key; memory maintenance work is
+#: global and must never fabricate an item UUID.
+SUBJECT_ITEM = "item"
+SUBJECT_MEMORY_GLOBAL = "memory_global"
+SUBJECT_TYPES = frozenset({SUBJECT_ITEM, SUBJECT_MEMORY_GLOBAL})
+MAX_SUBJECT_ID_LENGTH = 300
+
 
 class JobStatus(InfoEnum):
     """Lifecycle state of a background job."""
@@ -53,7 +61,23 @@ class JobType(InfoEnum):
 
     PARSE_DOCUMENT = "parse_document"
     EMBED_DOCUMENT = "embed_document"
+    MEMORY_BOOTSTRAP = "memory_bootstrap"
+    MEMORY_REBUILD = "memory_rebuild"
+    MEMORY_VERIFY = "memory_verify"
+    MEMORY_CLEANUP = "memory_cleanup"
 
+
+#: Job types bound to one item revision (``subject_type='item'``).
+ITEM_JOB_TYPES = frozenset({JobType.PARSE_DOCUMENT, JobType.EMBED_DOCUMENT})
+#: Job types bound to a global memory subject (``subject_type='memory_global'``).
+MEMORY_JOB_TYPES = frozenset(
+    {
+        JobType.MEMORY_BOOTSTRAP,
+        JobType.MEMORY_REBUILD,
+        JobType.MEMORY_VERIFY,
+        JobType.MEMORY_CLEANUP,
+    }
+)
 
 TERMINAL_JOB_STATUSES = frozenset(
     {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}
@@ -108,12 +132,51 @@ def _optional_text(
     return cleaned
 
 
+def _subject_type(value: str) -> str:
+    """Normalise and validate a job subject kind (``item``/``memory_global``)."""
+
+    if not isinstance(value, str):
+        raise ValidationError("subject_type must be text", field="subject_type")
+    cleaned = value.strip().lower()
+    if cleaned not in SUBJECT_TYPES:
+        raise ValidationError(
+            "subject_type must be one of: item, memory_global",
+            field="subject_type",
+            details={"allowed": sorted(SUBJECT_TYPES)},
+        )
+    return cleaned
+
+
+def _subject_id(value: str | None, *, required: bool) -> str | None:
+    """Normalise an opaque subject id (item UUID or ``global``/scope key)."""
+
+    if value is None:
+        if required:
+            raise ValidationError(
+                "subject_id must be non-empty text", field="subject_id"
+            )
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("subject_id must be text", field="subject_id")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValidationError(
+            "subject_id must be non-empty text", field="subject_id"
+        )
+    if len(cleaned) > MAX_SUBJECT_ID_LENGTH:
+        raise ValidationError(
+            f"subject_id must be at most {MAX_SUBJECT_ID_LENGTH} characters",
+            field="subject_id",
+        )
+    return cleaned
+
+
 @dataclass(frozen=True, slots=True)
 class Job:
-    """A durable unit of background work for one item."""
+    """A durable unit of background work for one item or one global subject."""
 
     id: str
-    item_id: str
+    item_id: str | None
     type: JobType
     status: JobStatus
     idempotency_key: str
@@ -129,18 +192,80 @@ class Job:
     updated_at: datetime = field(default_factory=utc_now)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    subject_type: str = SUBJECT_ITEM
+    subject_id: str | None = None
+    item_revision: int | None = None
+    index_generation: int | None = None
+    embedding_generation: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", coerce_uuid(self.id, field="id"))
-        object.__setattr__(
-            self, "item_id", coerce_uuid(self.item_id, field="item_id")
-        )
-        object.__setattr__(
-            self, "type", JobType.parse(self.type, field="type")
-        )
+        job_type = JobType.parse(self.type, field="type")
+        object.__setattr__(self, "type", job_type)
         object.__setattr__(
             self, "status", JobStatus.parse(self.status, field="status")
         )
+        object.__setattr__(self, "subject_type", _subject_type(self.subject_type))
+        item_id = self.item_id
+        subject_id = _subject_id(self.subject_id, required=False)
+        if job_type in ITEM_JOB_TYPES:
+            if self.subject_type != SUBJECT_ITEM:
+                raise ValidationError(
+                    f"{job_type.value} jobs must use subject_type='item'",
+                    field="subject_type",
+                )
+            if item_id is None:
+                raise ValidationError(
+                    "item jobs require a non-empty item_id", field="item_id"
+                )
+            item_id = coerce_uuid(item_id, field="item_id")
+            if subject_id is None:
+                # v1-compatible construction: the item id is the subject id.
+                subject_id = item_id
+            elif subject_id != item_id:
+                raise ValidationError(
+                    "subject_id must equal item_id for item jobs",
+                    field="subject_id",
+                )
+        elif job_type in MEMORY_JOB_TYPES:
+            if self.subject_type != SUBJECT_MEMORY_GLOBAL:
+                raise ValidationError(
+                    f"{job_type.value} jobs must use subject_type='memory_global'",
+                    field="subject_type",
+                )
+            if item_id is not None:
+                raise ValidationError(
+                    "memory jobs must not claim an item_id", field="item_id"
+                )
+            if subject_id is None:
+                raise ValidationError(
+                    "memory jobs require a non-empty subject_id",
+                    field="subject_id",
+                )
+        else:  # pragma: no cover - JobType is a closed enum
+            raise ValidationError(
+                f"unsupported job type: {job_type.value}", field="type"
+            )
+        object.__setattr__(self, "item_id", item_id)
+        object.__setattr__(self, "subject_id", subject_id)
+        for capability in (
+            "item_revision",
+            "index_generation",
+            "embedding_generation",
+        ):
+            value = getattr(self, capability)
+            if value is None:
+                continue
+            _validate_int(value, field_name=capability, minimum=1)
+        if job_type in MEMORY_JOB_TYPES and (
+            self.item_revision is not None
+            or self.index_generation is not None
+            or self.embedding_generation is not None
+        ):
+            raise ValidationError(
+                "memory jobs must not claim item capability versions",
+                field="item_revision",
+            )
         if not isinstance(self.idempotency_key, str) or not self.idempotency_key.strip():
             raise ValidationError(
                 "idempotency_key must be non-empty text",
@@ -247,6 +372,11 @@ class Job:
         return {
             "id": self.id,
             "item_id": self.item_id,
+            "subject_type": self.subject_type,
+            "subject_id": self.subject_id,
+            "item_revision": self.item_revision,
+            "index_generation": self.index_generation,
+            "embedding_generation": self.embedding_generation,
             "type": self.type.value,
             "status": self.status.value,
             "priority": self.priority,

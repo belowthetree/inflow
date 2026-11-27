@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from typing import Any, Callable, Sequence
 
 from .api import ApplicationAPI, default_data_dir
@@ -321,6 +322,114 @@ def build_parser() -> argparse.ArgumentParser:
     agent_audit_parser.add_argument("--limit", type=int, default=50)
     agent_audit_parser.set_defaults(handler=_handle_agent_audit)
 
+    memory = subparsers.add_parser(
+        "memory", help="persistent memory: status, composition, entries, settings"
+    )
+    memory_subparsers = memory.add_subparsers(
+        dest="memory_command", required=True
+    )
+    memory_status = memory_subparsers.add_parser(
+        "status", help="show collection, outbox, snapshot and count status"
+    )
+    _add_common_arguments(memory_status, suppress_defaults=True)
+    memory_status.set_defaults(handler=_handle_memory_status)
+    memory_overview = memory_subparsers.add_parser(
+        "overview", help="composition, completeness and demand summary"
+    )
+    _add_common_arguments(memory_overview, suppress_defaults=True)
+    memory_overview.add_argument(
+        "--live",
+        action="store_true",
+        help=(
+            "compute from the authoritative tables instead of a stored "
+            "snapshot (never switches mode implicitly)"
+        ),
+    )
+    memory_overview.set_defaults(handler=_handle_memory_overview)
+    memory_composition = memory_subparsers.add_parser(
+        "composition", help="item/asset/byte composition by dimension"
+    )
+    _add_common_arguments(memory_composition, suppress_defaults=True)
+    memory_composition.add_argument(
+        "--dimension",
+        default="primary_type",
+        help="aggregation dimension (default: primary_type)",
+    )
+    memory_composition.set_defaults(handler=_handle_memory_composition)
+    memory_completeness = memory_subparsers.add_parser(
+        "completeness", help="capability completeness and coverage"
+    )
+    _add_common_arguments(memory_completeness, suppress_defaults=True)
+    memory_completeness.add_argument("--limit", type=int, default=200)
+    memory_completeness.set_defaults(handler=_handle_memory_completeness)
+    memory_demands = memory_subparsers.add_parser(
+        "demands", help="7/30/90-day demand windows"
+    )
+    _add_common_arguments(memory_demands, suppress_defaults=True)
+    memory_demands.add_argument("--limit", type=int, default=50)
+    memory_demands.set_defaults(handler=_handle_memory_demands)
+    memory_find = memory_subparsers.add_parser(
+        "find", help="literal search over semantic memory entries"
+    )
+    _add_common_arguments(memory_find, suppress_defaults=True)
+    memory_find.add_argument("query")
+    memory_find.add_argument("--kind")
+    memory_find.add_argument("--status")
+    memory_find.add_argument("--limit", type=int, default=20)
+    memory_find.set_defaults(handler=_handle_memory_find)
+    memory_read = memory_subparsers.add_parser(
+        "read", help="read one entry revision by its opaque ref"
+    )
+    _add_common_arguments(memory_read, suppress_defaults=True)
+    memory_read.add_argument("ref")
+    memory_read.add_argument("--offset", type=int, default=0)
+    memory_read.add_argument("--limit", type=int, default=2000)
+    memory_read.set_defaults(handler=_handle_memory_read)
+    memory_settings = memory_subparsers.add_parser(
+        "settings", help="print persisted memory settings"
+    )
+    _add_common_arguments(memory_settings, suppress_defaults=True)
+    memory_settings.set_defaults(handler=_handle_memory_settings)
+    memory_update = memory_subparsers.add_parser(
+        "update-settings",
+        help="merge memory settings (collection, query text, half life)",
+    )
+    _add_common_arguments(memory_update, suppress_defaults=True)
+    collection_group = memory_update.add_mutually_exclusive_group()
+    collection_group.add_argument(
+        "--enable-collection",
+        action="store_true",
+        help="start collecting behaviour evidence for demand learning",
+    )
+    collection_group.add_argument(
+        "--disable-collection",
+        action="store_true",
+        help="stop collecting behaviour evidence",
+    )
+    query_text_group = memory_update.add_mutually_exclusive_group()
+    query_text_group.add_argument(
+        "--store-query-text",
+        action="store_true",
+        help="also persist raw query text (private, local only)",
+    )
+    query_text_group.add_argument(
+        "--no-store-query-text",
+        action="store_true",
+        help="drop raw query text from behaviour evidence",
+    )
+    memory_update.add_argument(
+        "--half-life-days",
+        type=int,
+        help="decay half life in days for demand scoring",
+    )
+    memory_update.set_defaults(handler=_handle_memory_update_settings)
+    memory_audit = memory_subparsers.add_parser(
+        "audit", help="show recent memory lifecycle audit rows"
+    )
+    _add_common_arguments(memory_audit, suppress_defaults=True)
+    memory_audit.add_argument("--limit", type=int, default=50)
+    memory_audit.set_defaults(handler=_handle_memory_audit)
+
     mcp = subparsers.add_parser("mcp", help="MCP server integration")
     mcp_subparsers = mcp.add_subparsers(dest="mcp_command", required=True)
     mcp_serve = mcp_subparsers.add_parser(
@@ -353,6 +462,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-read",
         action="store_true",
         help="disable read tools (read access is allowed by default)",
+    )
+    mcp_serve.add_argument(
+        "--allow-memory-read",
+        action="store_true",
+        help=(
+            "grant the memory:read scope and register memory_status, "
+            "memory_overview, memory_find and memory_read (denied by default)"
+        ),
+    )
+    mcp_serve.add_argument(
+        "--allow-memory-write",
+        action="store_true",
+        help=(
+            "grant the memory:write scope (no memory write tool is registered "
+            "in this release; writes stay denied)"
+        ),
     )
     mcp_serve.add_argument(
         "--max-output-chars",
@@ -811,8 +936,161 @@ def _handle_agent_audit(api: ApplicationAPI, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ----------------------------------------------------------------------
+# Persistent-memory handlers
+# ----------------------------------------------------------------------
+def _handle_memory_status(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.memory_status()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_status(payload)
+    return EXIT_OK
+
+
+def _handle_memory_overview(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.memory_get_overview(
+        read_mode="live" if args.live else "snapshot",
+        audience="local",
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_overview(payload)
+    return EXIT_OK
+
+
+def _handle_memory_composition(
+    api: ApplicationAPI, args: argparse.Namespace
+) -> int:
+    payload = api.memory_get_composition(
+        dimension=args.dimension, audience="local"
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_composition(payload)
+    return EXIT_OK
+
+
+def _handle_memory_completeness(
+    api: ApplicationAPI, args: argparse.Namespace
+) -> int:
+    payload = api.memory_get_completeness(
+        include_items=False, limit=args.limit, audience="local"
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_completeness(payload)
+    return EXIT_OK
+
+
+def _handle_memory_demands(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.memory_list_demands(limit=args.limit, audience="local")
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_demands(payload)
+    return EXIT_OK
+
+
+def _handle_memory_find(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.memory_find(
+        query=args.query,
+        kind=args.kind,
+        status=args.status,
+        limit=args.limit,
+        audience="local",
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_find(payload)
+    return EXIT_OK
+
+
+def _handle_memory_read(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.memory_read(
+        ref=args.ref,
+        offset=args.offset,
+        limit=args.limit,
+        audience="local",
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_memory_read(payload)
+    return EXIT_OK
+
+
+def _handle_memory_settings(
+    api: ApplicationAPI, args: argparse.Namespace
+) -> int:
+    payload = api.get_memory_settings()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    print(json.dumps(_memory_settings_view(payload), ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
+def _handle_memory_update_settings(
+    api: ApplicationAPI, args: argparse.Namespace
+) -> int:
+    patch: dict[str, Any] = {}
+    if args.enable_collection:
+        patch["demand_collection_enabled"] = True
+    elif args.disable_collection:
+        patch["demand_collection_enabled"] = False
+    if args.store_query_text:
+        patch["store_query_text"] = True
+    elif args.no_store_query_text:
+        patch["store_query_text"] = False
+    if args.half_life_days is not None:
+        patch["half_life_days"] = args.half_life_days
+    if not patch:
+        raise ValidationError(
+            "provide at least one memory setting to update", field="settings"
+        )
+    payload = api.update_memory_settings(settings=patch)
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    settings = _memory_settings_view(payload)
+    print(
+        "Memory settings updated "
+        f"(revision={settings.get('settings_revision')}): "
+        f"collection={'on' if settings.get('demand_collection_enabled') else 'off'} "
+        f"store_query_text={'on' if settings.get('store_query_text') else 'off'} "
+        f"half_life_days={settings.get('half_life_days')}"
+    )
+    return EXIT_OK
+
+
+def _handle_memory_audit(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.memory_list_audit(limit=args.limit)
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    entries = payload.get("entries") or []
+    if not entries:
+        print("No memory audit entries.")
+        return EXIT_OK
+    for entry in entries:
+        target = entry.get("target_kind") or "-"
+        if entry.get("target_id"):
+            target = f"{target}:{entry['target_id']}"
+        print(
+            f"{entry.get('created_at')}  {entry.get('operation')}  "
+            f"actor={entry.get('actor')}  outcome={entry.get('outcome')}  "
+            f"target={target}"
+        )
+    return EXIT_OK
+
+
 def _handle_mcp_serve(api: ApplicationAPI, args: argparse.Namespace) -> int:
-    from .mcp_server import McpPolicy, run_stdio
+    from .mcp_server import MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE, McpPolicy, run_stdio
 
     allow_write = bool(args.allow_write) or (
         os.environ.get("INFOWORLD_MCP_ALLOW_WRITE", "").strip().lower()
@@ -826,12 +1104,24 @@ def _handle_mcp_serve(api: ApplicationAPI, args: argparse.Namespace) -> int:
         os.environ.get("INFOWORLD_MCP_ALLOW_LLM", "").strip().lower()
         in _TRUTHY
     )
+    memory_scopes: set[str] = set()
+    if bool(args.allow_memory_read) or (
+        os.environ.get("INFOWORLD_MCP_ALLOW_MEMORY_READ", "").strip().lower()
+        in _TRUTHY
+    ):
+        memory_scopes.add(MEMORY_READ_SCOPE)
+    if bool(args.allow_memory_write) or (
+        os.environ.get("INFOWORLD_MCP_ALLOW_MEMORY_WRITE", "").strip().lower()
+        in _TRUTHY
+    ):
+        memory_scopes.add(MEMORY_WRITE_SCOPE)
     policy = McpPolicy(
         allow_read=not args.no_read,
         allow_write=allow_write,
         allow_ask=allow_ask,
         allow_llm=allow_llm,
         max_output_chars=args.max_output_chars,
+        memory_scopes=frozenset(memory_scopes),
     )
     run_stdio(api, policy)
     return EXIT_OK
@@ -968,6 +1258,276 @@ def _print_item(payload: dict[str, Any]) -> None:
 
 
 # ----------------------------------------------------------------------
+# Persistent-memory output helpers
+# ----------------------------------------------------------------------
+def _format_optional(value: Any) -> str:
+    return "-" if value is None else str(value)
+
+
+def _memory_settings_view(payload: Any) -> Any:
+    """Accept either the settings payload itself or ``{"settings": ...}``."""
+
+    if isinstance(payload, Mapping):
+        nested = payload.get("settings")
+        if isinstance(nested, Mapping):
+            return nested
+    return payload
+
+
+def _print_memory_totals(totals: Any) -> None:
+    values = totals if isinstance(totals, Mapping) else {}
+    print(
+        "Totals:      "
+        f"items={values.get('item_count', 0)} "
+        f"assets={values.get('asset_count', 0)} "
+        f"logical_bytes={_format_optional(values.get('logical_bytes'))} "
+        f"managed_logical_bytes="
+        f"{_format_optional(values.get('managed_logical_bytes'))} "
+        f"referenced_bytes={_format_optional(values.get('referenced_bytes'))} "
+        f"managed_unique_bytes="
+        f"{_format_optional(values.get('managed_unique_bytes'))}"
+    )
+
+
+def _print_memory_status(payload: Mapping[str, Any]) -> None:
+    collection = payload.get("collection") or {}
+    if not isinstance(collection, Mapping):
+        collection = {}
+    outbox = payload.get("outbox") or {}
+    if not isinstance(outbox, Mapping):
+        outbox = {}
+    outbox_counts = outbox.get("counts") or {}
+    if not isinstance(outbox_counts, Mapping):
+        outbox_counts = {}
+    snapshots = payload.get("snapshots") or {}
+    if not isinstance(snapshots, Mapping):
+        snapshots = {}
+    counts = payload.get("counts") or {}
+    if not isinstance(counts, Mapping):
+        counts = {}
+    coverage = payload.get("coverage") or {}
+    if not isinstance(coverage, Mapping):
+        coverage = {}
+
+    print(f"Schema:      {_format_optional(payload.get('schema_version'))}")
+    print(
+        "Collection:  "
+        f"{'enabled' if collection.get('enabled') else 'disabled'} "
+        f"store_query_text="
+        f"{'on' if collection.get('store_query_text') else 'off'} "
+        f"backfill={_format_optional(collection.get('backfill_status'))}"
+    )
+    print(
+        "Observing:   "
+        f"{_format_optional(collection.get('observation_started_at'))}"
+    )
+    print(
+        "Outbox:      "
+        f"head={outbox.get('head_sequence', 0)} "
+        f"pending={outbox_counts.get('pending', 0)} "
+        f"processing={outbox_counts.get('processing', 0)} "
+        f"done={outbox_counts.get('done', 0)} "
+        f"failed={outbox_counts.get('failed', 0)}"
+    )
+    print(
+        "Snapshots:   "
+        f"ready={snapshots.get('ready_count', 0)} "
+        f"stale={snapshots.get('stale_count', 0)} "
+        f"failed={snapshots.get('failed_count', 0)} "
+        f"building={snapshots.get('building_count', 0)}"
+    )
+    print(
+        "Counts:      "
+        f"entries={counts.get('entries', 0)} "
+        f"events={counts.get('events', 0)} "
+        f"demands={counts.get('demands', 0)} "
+        f"suppressions={counts.get('suppressions', 0)}"
+    )
+    print(f"Coverage:    {_format_optional(coverage.get('state'))}")
+
+
+def _print_memory_overview(payload: Mapping[str, Any]) -> None:
+    composition = payload.get("composition")
+    completeness = payload.get("completeness")
+    demands = payload.get("demands")
+    counts = payload.get("counts") or {}
+    if not isinstance(counts, Mapping):
+        counts = {}
+    coverage = payload.get("coverage") or {}
+    if not isinstance(coverage, Mapping):
+        coverage = {}
+
+    print(f"Mode:        {_format_optional(payload.get('read_mode'))}")
+    print(f"State:       {_format_optional(payload.get('state'))}")
+    print(f"As of:       {_format_optional(payload.get('as_of'))}")
+    print(f"Snapshot:    {_format_optional(payload.get('snapshot_id'))}")
+    if isinstance(composition, Mapping):
+        _print_memory_totals(composition.get("totals"))
+    else:
+        print("Totals:      - (no ready snapshot; use --live)")
+    if isinstance(completeness, Mapping):
+        units = completeness.get("units")
+        units = units if isinstance(units, Mapping) else {}
+        print(
+            "Complete:    "
+            f"succeeded={units.get('succeeded', 0)} "
+            f"pending={units.get('pending', 0)} "
+            f"failed={units.get('failed', 0)} "
+            f"unknown={units.get('unknown', 0)} "
+            f"complete={bool(completeness.get('complete'))} "
+            f"state={_format_optional(completeness.get('completion_state'))}"
+        )
+    else:
+        print("Complete:    - (no ready snapshot; use --live)")
+    if isinstance(demands, Mapping):
+        print(f"Demands:     count={demands.get('count', 0)}")
+    else:
+        print("Demands:     - (no ready snapshot; use --live)")
+    print(
+        "Counts:      "
+        f"entries={counts.get('entries', 0)} "
+        f"events={counts.get('events', 0)}"
+    )
+    print(f"Coverage:    {_format_optional(coverage.get('state'))}")
+
+
+def _print_memory_composition(payload: Mapping[str, Any]) -> None:
+    print(f"Dimension:   {_format_optional(payload.get('dimension'))}")
+    buckets = payload.get("buckets") or []
+    if not buckets:
+        print("No buckets.")
+    for bucket in buckets:
+        if not isinstance(bucket, Mapping):
+            continue
+        print(
+            f"  {bucket.get('key')}: "
+            f"items={bucket.get('item_count', 0)} "
+            f"assets={bucket.get('asset_count', 0)} "
+            f"logical_bytes={_format_optional(bucket.get('logical_bytes'))} "
+            f"managed_logical_bytes="
+            f"{_format_optional(bucket.get('managed_logical_bytes'))}"
+        )
+    _print_memory_totals(payload.get("totals"))
+    coverage = payload.get("coverage") or {}
+    if isinstance(coverage, Mapping):
+        print(f"Coverage:    {_format_optional(coverage.get('state'))}")
+
+
+def _print_memory_completeness(payload: Mapping[str, Any]) -> None:
+    units = payload.get("units") or {}
+    if not isinstance(units, Mapping):
+        units = {}
+    print(
+        "Units:       "
+        + " ".join(
+            f"{key}={units.get(key, 0)}"
+            for key in (
+                "succeeded",
+                "pending",
+                "failed",
+                "unsupported",
+                "unknown",
+                "not_applicable",
+            )
+        )
+    )
+    print(
+        "Complete:    "
+        f"{bool(payload.get('complete'))} "
+        f"state={_format_optional(payload.get('completion_state'))} "
+        f"known_success_rate={_format_optional(payload.get('known_success_rate'))}"
+    )
+    print(
+        "Items:       "
+        f"complete={payload.get('complete_item_count', 0)} "
+        f"eligible={payload.get('eligible_item_count', 0)} "
+        f"applicable={payload.get('applicable_count', 0)}"
+    )
+    coverage = payload.get("coverage") or {}
+    if isinstance(coverage, Mapping):
+        print(
+            "Coverage:    "
+            f"{_format_optional(coverage.get('state'))} "
+            f"unknown={coverage.get('unknown_count', 0)}"
+        )
+
+
+def _print_memory_demands(payload: Mapping[str, Any]) -> None:
+    windows = payload.get("windows") or []
+    print(f"Windows:     {', '.join(str(window) for window in windows) or '-'}")
+    demands = payload.get("demands") or []
+    if not demands:
+        print("No demands.")
+        return
+    for item in demands:
+        if not isinstance(item, Mapping):
+            continue
+        item_windows = item.get("windows") or []
+        summary = " ".join(
+            f"{window.get('window_days')}d="
+            f"{window.get('qualified_count', 0)}"
+            for window in item_windows
+            if isinstance(window, Mapping)
+        )
+        print(
+            f"{item.get('entry_id')}  {item.get('status')}  "
+            f"pinned={bool(item.get('pinned'))}  "
+            f"emerging={bool(item.get('emerging'))}  "
+            f"{summary}  {item.get('title')}"
+        )
+    print(f"\n{payload.get('count', len(demands))} demand(s)")
+
+
+def _print_memory_find(payload: Mapping[str, Any]) -> None:
+    entries = payload.get("entries") or []
+    if not entries:
+        print("No memory entries.")
+        return
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        print(
+            f"{entry.get('entry_id')}  {entry.get('ref')}  "
+            f"{entry.get('status')}  {entry.get('kind')}  {entry.get('title')}"
+        )
+    print(
+        f"\n{payload.get('count', len(entries))} memory entry(ies); "
+        f"limit={payload.get('limit')} "
+        f"cursor={_format_optional(payload.get('cursor'))}"
+    )
+
+
+def _print_memory_read(payload: Mapping[str, Any]) -> None:
+    entry = payload.get("entry") or {}
+    if not isinstance(entry, Mapping):
+        entry = {}
+    content = payload.get("content")
+    content_text = content if isinstance(content, str) else ""
+    print(f"Entry:       {_format_optional(entry.get('entry_id'))}")
+    print(f"Ref:         {_format_optional(payload.get('ref'))}")
+    print(
+        f"Revision:    {_format_optional(payload.get('revision'))} "
+        f"({'current' if payload.get('current') else 'old revision'})  "
+        f"status={_format_optional(entry.get('status'))}  "
+        f"kind={_format_optional(entry.get('kind'))}"
+    )
+    print(f"Title:       {_format_optional(entry.get('title'))}")
+    print(
+        "Content:     "
+        f"length={entry.get('content_length', len(content_text))} "
+        f"offset={payload.get('offset')} "
+        f"shown={len(content_text)} "
+        f"next_offset={_format_optional(payload.get('next_offset'))}"
+    )
+    print(f"Audience:    {_format_optional(payload.get('audience'))}")
+    coverage = payload.get("coverage") or {}
+    if isinstance(coverage, Mapping):
+        print(f"Coverage:    {_format_optional(coverage.get('state'))}")
+    print("")
+    print(content_text)
+
+
+# ----------------------------------------------------------------------
 # Error handling
 # ----------------------------------------------------------------------
 def _exit_code_for(error: Exception) -> int:
@@ -991,6 +1551,26 @@ def _exit_code_for(error: Exception) -> int:
         }:
             return EXIT_INPUT
         if error.code in {"security_violation", "secret_not_supported"}:
+            return EXIT_POLICY
+        if error.code in {"memory_not_found", "memory_snapshot_not_found"}:
+            return EXIT_NOT_FOUND
+        if error.code in {
+            "memory_invalid_query",
+            "memory_invalid_ref",
+            "memory_cursor_expired",
+            "memory_scope_changed",
+            "memory_revision_conflict",
+            "memory_source_changed",
+            "memory_action_conflict",
+        }:
+            return EXIT_INPUT
+        if error.code in {
+            "memory_confirmation_required",
+            "memory_disabled",
+            "memory_suppressed",
+            "memory_suppression_key_missing",
+            "memory_cloud_denied",
+        }:
             return EXIT_POLICY
     return EXIT_ERROR
 

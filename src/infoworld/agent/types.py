@@ -240,6 +240,11 @@ class ToolSpec:
     validates model-provided arguments against a dependency-free subset of it
     (``type``, ``required``, ``properties``, ``additionalProperties``,
     ``maxLength``, ``maxItems``).
+
+    ``audit_arguments``/``audit_error_details`` are optional field whitelists
+    for tools whose arguments or error details must never reach the audit log
+    verbatim (persistent-memory tools).  ``None`` keeps the historical
+    "summarize every argument / keep every detail" behaviour.
     """
 
     name: str
@@ -248,6 +253,8 @@ class ToolSpec:
     scopes: frozenset[str]
     parameters: dict[str, Any]
     handler: Callable[[Mapping[str, Any], "ToolContext"], dict[str, Any]]
+    audit_arguments: frozenset[str] | None = None
+    audit_error_details: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         name = _text(
@@ -284,6 +291,32 @@ class ToolSpec:
         object.__setattr__(self, "risk", risk)
         object.__setattr__(self, "scopes", scopes)
         object.__setattr__(self, "parameters", parameters)
+        object.__setattr__(
+            self,
+            "audit_arguments",
+            self._validated_audit_fields(
+                self.audit_arguments, field_name="audit_arguments"
+            ),
+        )
+        object.__setattr__(
+            self,
+            "audit_error_details",
+            self._validated_audit_fields(
+                self.audit_error_details, field_name="audit_error_details"
+            ),
+        )
+
+    @staticmethod
+    def _validated_audit_fields(
+        value: Any, *, field_name: str
+    ) -> frozenset[str] | None:
+        """Validate an optional audit field whitelist (``None`` = legacy)."""
+
+        if value is None:
+            return None
+        return _string_frozenset(
+            value, field_name=field_name, allow_empty=True
+        )
 
     @staticmethod
     def _validated_parameters(value: Any) -> dict[str, Any]:

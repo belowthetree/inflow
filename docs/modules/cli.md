@@ -16,7 +16,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `src/infoworld/cli.py` | 模块唯一源文件：`build_parser`、16 个顶层子命令、各 `_handle_*`、输出与错误映射、`main` |
+| `src/infoworld/cli.py` | 模块唯一源文件：`build_parser`、17 个顶层子命令、各 `_handle_*`、输出与错误映射、`main` |
 | `src/infoworld/api/application.py` | 被复用的服务边界：`ApplicationAPI`、`default_data_dir()`、`error_response()`、`invoke()` |
 | `src/infoworld/ipc/application.py` | `RemoteApplicationAPI`：核心运行时 CLI 使用的 `ApplicationAPI` 形状门面，`managed_by_core = True` |
 | `src/infoworld/ipc/client.py` | `CoreClient`：`core status` / `core stop` 以及复用核心时的实际传输客户端 |
@@ -27,7 +27,7 @@
 
 ### 子命令与输出契约
 
-顶层命令共 16 个：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index`（`status|rebuild|vectors|pending`）、`rag`（`status|settings|configure`）、`agent`（`ask|audit`）、`mcp`（`serve`）、`core`（`serve|status|stop`）。
+顶层命令共 17 个：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index`（`status|rebuild|vectors|pending`）、`rag`（`status|settings|configure`）、`agent`（`ask|audit`）、`memory`（`status|overview|composition|completeness|demands|find|read|settings|update-settings|audit`）、`mcp`（`serve`）、`core`（`serve|status|stop`）。
 
 - `--data-dir DIR` 与 `--json` 同时挂在根解析器与每个叶子命令上；叶子层用 `argparse.SUPPRESS` 作默认值，因此 `add-text --data-dir X --json ...` 与根级写法等价。
 - `--data-dir` 缺省值为 `str(default_data_dir())`（即 `resolve_data_dir().data_dir`，优先级与定位文件见 [ipc-runtime 模块](ipc-runtime.md) 的数据目录解析）。
@@ -42,9 +42,9 @@
 | `0` | 成功 | handler 返回 `EXIT_OK` |
 | `1` | 未预期/存储/文件系统/传输失败 | `StorageError`、`OSError`（`filesystem_error`）、`CoreIPCError`（如 `core_not_running`、`pipe_unavailable`）、兜底 `internal_error` |
 | `2` | 用法错误 | `CLIUsageError`（含缺少 `--stdio`、缺 `--yes` 的 `confirmation_required`） |
-| `3` | 条目或任务不存在 | `ItemNotFoundError`/`JobNotFoundError`，或 `code` 为 `item_not_found`/`job_not_found` |
-| `4` | 输入校验 | `ValidationError`/`JobStateError`，或 `code` 为 `validation_error`/`invalid_query`/`invalid_url`/`invalid_params`/`job_state_error` |
-| `5` | 策略拒绝 | `SecurityViolationError`/`UnsupportedOperationError`，或 `code` 为 `security_violation`/`secret_not_supported` |
+| `3` | 条目、任务或记忆目标不存在 | `ItemNotFoundError`/`JobNotFoundError`，或 `code` 为 `item_not_found`/`job_not_found`/`memory_not_found`/`memory_snapshot_not_found` |
+| `4` | 输入校验 | `ValidationError`/`JobStateError`，或 `code` 为 `validation_error`/`invalid_query`/`invalid_url`/`invalid_params`/`job_state_error`/`memory_invalid_query`/`memory_invalid_ref`/`memory_cursor_expired`/`memory_scope_changed`/`memory_revision_conflict`/`memory_source_changed`/`memory_action_conflict` |
+| `5` | 策略拒绝 | `SecurityViolationError`/`UnsupportedOperationError`，或 `code` 为 `security_violation`/`secret_not_supported`/`memory_confirmation_required`/`memory_disabled`/`memory_suppressed`/`memory_suppression_key_missing`/`memory_cloud_denied` |
 
 ### 子命令到应用服务的映射
 
@@ -63,7 +63,10 @@
 | `index status` / `rebuild` / `vectors` / `pending` | `index_status` / `rebuild_index` / `rebuild_vector_index` / `index_pending_vectors` | `pending` 有 `--limit 100` |
 | `rag status` / `settings` / `configure` | `rag_status` / `get_rag_settings` / `update_rag_settings` | `configure` 把 `--embedding-*` 与 `--llm-*` 组装成 `{"embedding": {...}, "llm": {...}}` 补丁；一个都没有时抛 `ValidationError(..., field="settings")` |
 | `agent ask` / `audit` | `agent_ask` / `agent_audit` | `ask`：`--limit 8`、`--mode auto\|llm\|deterministic`、`--session-id`；`audit`：`--session-id`、`--limit 50` |
-| `mcp serve` | `McpPolicy` + `run_stdio(api, policy)` | `--stdio` 必填；`--allow-write/--allow-ask/--allow-llm/--no-read`、`--max-output-chars 16000` |
+| `memory status` / `overview` / `composition` / `completeness` / `demands` | `memory_status` / `memory_get_overview` / `memory_get_composition` / `memory_get_completeness` / `memory_list_demands` | `overview`：`--live`（缺省 snapshot）；`composition`：`--dimension primary_type`；`completeness`：`--limit 200` 且固定 `include_items=False`；`demands`：`--limit 50`；全部固定 `audience="local"` |
+| `memory find` / `read` | `memory_find` / `memory_read` | `find <query>`（必填）`--kind/--status/--limit 20`；`read <ref>`（必填）`--offset 0/--limit 2000` |
+| `memory settings` / `update-settings` / `audit` | `get_memory_settings` / `update_memory_settings` / `memory_list_audit` | `update-settings` 只接受 `--enable-collection`/`--disable-collection`、`--store-query-text`/`--no-store-query-text`、`--half-life-days`，空补丁抛 `validation_error`；`audit --limit 50` |
+| `mcp serve` | `McpPolicy` + `run_stdio(api, policy)` | `--stdio` 必填；`--allow-write/--allow-ask/--allow-llm/--no-read`、`--allow-memory-read/--allow-memory-write`、`--max-output-chars 16000` |
 | `core serve` / `status` / `stop` | `CoreService.serve_forever()` / `CoreClient.status()` / `CoreClient.shutdown()` | `stop` 需要 `--yes` |
 
 补充行为：
@@ -71,7 +74,9 @@
 - `search --json` 在结果上补 `payload["results"] = payload.get("hits", [])`，保留历史脚本键；人类可读输出按 `fts_rank`/`vector_rank` 标注通道，`degraded` 时打印 `degraded_reason`。
 - `ask` 人类可读输出依次打印答案、引用（含可选 locator）、`mode/status/grounded`，以及 `degraded` 与 `excluded_cloud_items`。
 - `show` 人类可读输出取 `max(documents, key=revision)` 的最新规范文本；`add`/`add-text`/`add-url` 在返回 `job_id` 时额外打印 `parse job`。
-- `mcp serve` 的写/问/LLM 权限还可由环境变量 `INFOWORLD_MCP_ALLOW_WRITE`、`INFOWORLD_MCP_ALLOW_ASK`、`INFOWORLD_MCP_ALLOW_LLM` 打开，取值为 `_TRUTHY = {"1", "true", "yes", "on"}`（大小写不敏感）；读权限默认开启，`--no-read` 关闭。
+- `mcp serve` 的写/问/LLM 权限还可由环境变量 `INFOWORLD_MCP_ALLOW_WRITE`、`INFOWORLD_MCP_ALLOW_ASK`、`INFOWORLD_MCP_ALLOW_LLM` 打开，取值为 `_TRUTHY = {"1", "true", "yes", "on"}`（大小写不敏感）；读权限默认开启，`--no-read` 关闭。记忆 scope 另由 `--allow-memory-read`/`--allow-memory-write` 或 `INFOWORLD_MCP_ALLOW_MEMORY_READ`/`INFOWORLD_MCP_ALLOW_MEMORY_WRITE` 打开，**默认不授予**，`--no-read` 也不影响记忆 scope。
+- `memory overview` 缺省 `read_mode="snapshot"`：没有 ready 快照时打印 bootstrap 状态与 `use --live` 提示，**不暗中切 live**；只有 `--live` 才在一致读快照上实时计算。所有 `memory` 子命令固定 `audience="local"`，没有 audience 参数。
+- `memory find` 零命中不是错误（打印 `No memory entries.` 并返回 0）；`memory read` 的 ref 必须来自 `memory_find`/服务返回，非法 ref 以 `memory_invalid_ref` → 退出码 4 失败。
 - `rag configure` 的成功输出复用 `_print_rag_status(payload)`（更新后的完整 RAG 状态），不是补丁回显。
 - `rag configure` 的字段映射：`embedding` 侧为 `provider/model/dimensions/base_url/api_key_env`，`llm` 侧为 `provider/model/base_url/api_key_env/temperature/max_tokens`；未提供的 flag 不进入补丁（`None` 被跳过）。
 
@@ -93,6 +98,8 @@
 - `index status`：`Generation/Chunker/Status/Documents/Chunks` 五行；`index rebuild` 打印 `Built generation N (D documents, C chunks)`；`index vectors` 打印 `Built embedding generation N (...)`；`index pending` 打印 `Embedded N chunk(s).` 与可选的 `Still pending: ...`。
 - `rag status`：按 `Embedding`、`Vector index`、`Chat`、`Chunk index` 四组输出；`rag settings` 直接以 2 空格缩进 JSON 打印持久化设置。
 - `agent ask`：答案（空时 `(no answer)`）、引用、`mode/status/steps`，随后逐条 `- <name> ok=<bool>` 与可选 `error=<code>`；`agent audit` 每行 `created_at tool outcome risk=... session=...`。
+- `memory status`：`Schema/Collection/Observing/Outbox/Snapshots/Counts/Coverage` 七行；`memory overview`：`Mode/State/As of/Snapshot/Totals/Complete/Demands/Counts/Coverage`，无快照时三处显示 `- (no ready snapshot; use --live)`；`memory composition`：`Dimension` + 每桶 `key: items/assets/logical_bytes/managed_logical_bytes` + `Totals` + `Coverage`（空桶为 `No buckets.`）；`memory completeness`：`Units/Complete/Items/Coverage`；`memory demands`：`Windows` + 每行 `entry_id status pinned emerging 7d/30d/90d title` + 计数（空为 `No demands.`）。
+- `memory find`：每行 `entry_id  ref  status  kind  title`，结尾 `N memory entry(ies); limit=... cursor=...`（空为 `No memory entries.`）；`memory read`：`Entry/Ref/Revision(current|old revision)/Title/Content(length/offset/shown/next_offset)/Audience/Coverage` 后接正文片段；`memory settings` 直接缩进打印设置 JSON；`memory update-settings` 打印 revision 与 collection/store_query_text/half_life_days；`memory audit` 每行 `created_at operation actor=... outcome=... target=...`。
 - `core status`：`Protocol/PID/Uptime/Scheduler/Jobs/Index`；`jobs.available` 或 `index.available` 为 `False` 时打印对应 `unavailable`。
 
 ### 核心复用选择（`_open_application`）
@@ -131,7 +138,10 @@
 ## 已知限制
 
 - 核心运行时 `process` 只报告「由核心自动管理」，不提供强制单次执行；`process_jobs` 也不对普通核心开放（`implementation-review-round2.md` §2、§4.5；[IPC 契约](../ipc-contract.md) §1）。
-- CLI 缺少流式 Agent、`update_item`、存储/解析设置与提供商密钥子命令（RAG 的 embedding/LLM 设置由 `rag configure`/`rag settings` 覆盖；当前 16 个顶层命令的解析器实测）。
+- CLI 缺少流式 Agent、`update_item`、存储/解析设置与提供商密钥子命令（RAG 的 embedding/LLM 设置由 `rag configure`/`rag settings` 覆盖；当前 17 个顶层命令的解析器实测）。
+- `memory` 命令组没有 `upsert`/`feedback`/`forget`/`rebuild` 子命令：记忆写入、反馈、遗忘与重建仍只能经服务方法/API；高危操作所需的一次性令牌也没有 CLI 入口。
+- `memory find` 的 query 是必填位置参数，无法只按 kind/status 列出条目；`memory overview` 的 `--live` 是唯一实时入口，snapshot 未就绪时不会自动回退。
+- 未验证：常驻核心模式下 `memory` 子命令的端到端往返（`RemoteApplicationAPI` 已实现 15 个方法，但 CLI 测试只覆盖进程内 `ApplicationAPI`；依据 IPC 白名单测试判定期望成立）。
 - `core status`/`core stop` 客户端超时固定 3.0 秒且不重试，核心启动中或繁忙时只能得到 `pipe_unavailable`/`pipe_timeout` 并以退出码 1 失败；未验证核心执行长任务时的实际等待表现。
 - `core serve` 前台运行、无日志落盘；`KeyboardInterrupt` 时直接调用 `service.stop()`。它虽然也注册了 `--json`，但该 flag 在阻塞的 `serve_forever()` 上没有输出效果。
 - CLI 的 `search` 子命令调用的是 `search_hybrid`，与 IPC 契约中同名的纯 FTS `search` 方法不是同一入口，脚本迁移时需注意。
@@ -148,8 +158,10 @@
 | `tests/test_runtime_remote_application.py` | 把 `cli.ApplicationAPI` 换成「一构造就失败」的替身后 CLI 仍可工作（证明复用核心）、远程 `capture_text`/`search`/`add`、`process` 返回 `managed_by_core=True`、`show` 缺条目返回 `EXIT_NOT_FOUND`、远程领域错误码 |
 | `tests/test_rag_cli.py` | `search` 的 hybrid `results` 与 `channels`、离线 `ask` 的 `extractive` 模式、`rag status/settings/configure`、向量重建与 `pending`、`agent ask` 确定性计划与 `audit`、空查询返回 `EXIT_INPUT` |
 | `tests/test_integration_jobs.py` | `add` → `jobs` → `process` → `search` 的完整文件任务链路，`retry` 的输入错误与「任务不存在」退出码 |
+| `tests/test_memory_cli.py`（7） | `memory status` 的 JSON 与人类可读输出、`settings`/`update-settings`/`audit`、空补丁被拒、`find`/`read` 往返与零命中、非法参数与稳定错误码、`overview`/`composition`/`completeness`/`demands` |
 | `tests/test_imports.py` | 全新解释器中 `import infoworld.cli` 成功（防导入顺序回归） |
 
 ## 变更记录
 
+- 2026-11-27：新增 `memory` 命令组 10 个子命令（顶层命令 16→17）与 `mcp serve --allow-memory-read/--allow-memory-write`，补充 `memory_*` 退出码映射（3/4/5）；`overview` 缺省 snapshot、`--live` 才实时，全部固定 `audience="local"`；涉及 `src/infoworld/cli.py`、`tests/test_memory_cli.py`；验证：`pytest -q tests/test_memory_cli.py` → 7 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

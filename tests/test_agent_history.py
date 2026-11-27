@@ -144,12 +144,12 @@ def _build_legacy_database(path, version: int) -> None:
         connection.close()
 
 
-def test_fresh_database_has_agent_history_tables_and_schema_version_four(
+def test_fresh_database_has_agent_history_tables_and_schema_version_five(
     tmp_path,
 ) -> None:
     db = Database(tmp_path / "fresh" / "infoworld.db")
     try:
-        assert db.schema_version == SCHEMA_VERSION == 4
+        assert db.schema_version == SCHEMA_VERSION == 5
         with db.read() as conn:
             tables = {
                 row[0]
@@ -192,13 +192,13 @@ def test_fresh_database_has_agent_history_tables_and_schema_version_four(
 
 
 @pytest.mark.parametrize("version", [1, 2, 3])
-def test_legacy_database_migrates_to_v4_and_keeps_data(tmp_path, version) -> None:
+def test_legacy_database_migrates_to_current_schema_and_keeps_data(tmp_path, version) -> None:
     path = tmp_path / "infoworld.db"
     _build_legacy_database(path, version)
 
     db = Database(path)
     try:
-        assert db.schema_version == SCHEMA_VERSION == 4
+        assert db.schema_version == SCHEMA_VERSION == 5
         assert db.fts_tokenizer in {"trigram", "unicode61"}
         with db.read() as conn:
             tables = {
@@ -217,6 +217,8 @@ def test_legacy_database_migrates_to_v4_and_keeps_data(tmp_path, version) -> Non
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             item = ItemRepository().get(conn, _LEGACY_ITEM_ID)
         assert {"items", "agent_sessions", "agent_messages"} <= tables
+        # v5 memory tables are created by the same upgrade transaction.
+        assert {"memory_entries", "memory_events", "memory_snapshots"} <= tables
         assert user_version == SCHEMA_VERSION
         assert applied[-1] == SCHEMA_VERSION
         assert item is not None and item.title == _LEGACY_ITEM_TITLE
@@ -235,7 +237,7 @@ def test_legacy_database_migrates_to_v4_and_keeps_data(tmp_path, version) -> Non
         db.close()
         reopened = Database(path)
         try:
-            assert reopened.schema_version == 4
+            assert reopened.schema_version == 5
             with reopened.read() as conn:
                 assert get_session(conn, "agent-upgraded") is not None
         finally:

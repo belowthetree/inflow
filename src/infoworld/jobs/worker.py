@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import stat as stat_module
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -50,7 +51,7 @@ from ..parsing import (
     build_default_registry,
 )
 from .errors import JobStateError
-from .models import ACTIVE_JOB_STATUSES, Job, JobStatus, JobType
+from .models import ACTIVE_JOB_STATUSES, MEMORY_JOB_TYPES, Job, JobStatus, JobType
 from .queue import DEFAULT_LEASE_SECONDS, DEFAULT_RETRY_BASE_SECONDS, JobQueue
 
 
@@ -67,7 +68,12 @@ class _JobFailure(Exception):
 
 
 class ProcessingService:
-    """Claim parse jobs, derive canonical text, and record job outcomes."""
+    """Claim parse/embed jobs, derive canonical text, and record job outcomes.
+
+    Memory maintenance jobs (``memory_bootstrap``/``memory_rebuild``/
+    ``memory_verify``/``memory_cleanup``) are executed by the injected
+    ``memory_runner``; this module never interprets memory formulas itself.
+    """
 
     def __init__(
         self,
@@ -82,6 +88,7 @@ class ProcessingService:
         max_text_chars: int = DEFAULT_MAX_TEXT_CHARS,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
         retry_base_seconds: int = DEFAULT_RETRY_BASE_SECONDS,
+        memory_runner: Callable[[Job, datetime], Job] | None = None,
     ) -> None:
         if not isinstance(database, Database):
             raise ValidationError(
@@ -99,8 +106,13 @@ class ProcessingService:
             raise ValidationError(
                 "lease_seconds must be a positive integer", field="lease_seconds"
             )
+        if memory_runner is not None and not callable(memory_runner):
+            raise ValidationError(
+                "memory_runner must be callable", field="memory_runner"
+            )
         self._db = database
         self._objects = object_store
+        self._memory_runner = memory_runner
         self._registry = registry or build_default_registry(
             max_input_bytes=max_input_bytes,
             max_text_chars=max_text_chars,
@@ -275,10 +287,34 @@ class ProcessingService:
             return self._execute_parse(job, now)
         if job.type is JobType.EMBED_DOCUMENT:
             return self._execute_embed(job, now)
+        if job.type in MEMORY_JOB_TYPES:
+            return self._execute_memory(job, now)
         raise _JobFailure(
             "unsupported_job_type",
             f"unsupported job type: {job.type.value}",
         )
+
+    def _execute_memory(self, job: Job, now: datetime) -> Job:
+        """Delegate one memory job to the injected runner.
+
+        The queue always exists, so a missing runner is a configuration gap and
+        not a transient condition: it fails permanently (``memory_unavailable``)
+        instead of retrying forever.
+        """
+
+        runner = self._memory_runner
+        if runner is None:
+            raise _JobFailure(
+                "memory_unavailable",
+                "memory background jobs are not enabled in this worker",
+            )
+        outcome = runner(job, now)
+        if not isinstance(outcome, Job):
+            raise _JobFailure(
+                "memory_invalid_result",
+                "the memory runner did not return the durable job",
+            )
+        return outcome
 
     def _execute_parse(self, job: Job, now: datetime) -> Job:
         with self._db.read() as conn:

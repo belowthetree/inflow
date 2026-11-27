@@ -23,6 +23,7 @@ user-invocable: true
 | --- | --- | --- |
 | 领域模型 | `docs/modules/domain.md` | `src/infoworld/domain/` |
 | 存储层 | `docs/modules/storage.md` | `src/infoworld/storage/` |
+| 持久记忆 | `docs/modules/memory.md` | `src/infoworld/memory/`、`src/infoworld/domain/memory.py`、schema v5 |
 | 应用服务与 API | `docs/modules/services-api.md` | `src/infoworld/services/`、`src/infoworld/api/` |
 | 解析与分类 | `docs/modules/parsing.md` | `src/infoworld/parsing/`、`src/infoworld/classification.py` |
 | 后台任务 | `docs/modules/jobs.md` | `src/infoworld/jobs/` |
@@ -48,6 +49,7 @@ user-invocable: true
 | `docs/ui-multi-provider-design.md` | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 | 改模型提供商卡片、密钥、模型行时 |
 | `docs/ui-model-discovery.md` | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 | 改「获取模型」「测试连接」或端点选择时 |
 | `docs/persistent-memory-design.md` | 持久记忆设计：数据组成、完成度与高频需求；目标核心 schema v5 + jobs schema v2 + `memory_settings` | 规划记忆、统计或完成度相关功能时 |
+| `docs/persistent-memory-implementation.md` | 持久记忆本轮实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 | 修改记忆模块、API/IPC 契约或排查集成问题时 |
 | `docs/implementation-review.md`、`round2` ~ `round6`、`docs/ui-provider-storage-review.md` | 各轮编码与审查记录：交付、验证结果、已知限制、涉及文件 | 查历史决策与遗留项；写新一轮审查记录时作模板 |
 | `docs/ui-agent-preview.png` | Agent 对话界面原型图 | 对齐界面视觉时 |
 

@@ -18,7 +18,7 @@
 | --- | --- |
 | `src/infoworld/ipc/__init__.py` | 立即导出错误与协议符号，`CoreClient`/`exchange_*`/`IPCServer` 通过 `__getattr__` 惰性解析，避免 runtime↔ipc 导入环（`tests/test_imports.py` 在全新解释器防回归） |
 | `src/infoworld/ipc/errors.py` | 稳定错误类型：`CoreIPCError` 及 `FrameError`、`PipeUnavailableError`、`PipeClosedError`、`PipeTimeoutError`、`CoreConnectionFileError`、`CoreAlreadyRunningError`、`CoreClientError`、`InvalidResponseError`，各带 `default_code` |
-| `src/infoworld/ipc/protocol.py` | 常量与错误码、`encode_frame`/`decode_frame_body`、`parse_request`、`error_response`、`CoreDispatcher` 与 42 条 `_APP_METHODS` 白名单 |
+| `src/infoworld/ipc/protocol.py` | 常量与错误码、`encode_frame`/`decode_frame_body`、`parse_request`、`error_response`、`CoreDispatcher` 与 57 条 `_APP_METHODS` 白名单 |
 | `src/infoworld/ipc/pipe.py` | ctypes/overlapped 命名管道：`create_named_pipe`、`accept_named_pipe`、`NamedPipeConnection`（长度帧读写、超时、停止事件） |
 | `src/infoworld/ipc/server.py` | `IPCServer`：接受线程 + 每连接线程、并发槽位、读写超时、`core.shutdown` 响应后停接受 |
 | `src/infoworld/ipc/client.py` | `CoreClient`：读 `runtime/core.json`、校验响应信封与 ID、`ping`/`status`/`shutdown`、`exchange_raw_bytes` |
@@ -62,7 +62,10 @@
 
 ### 方法白名单与鉴权
 
-- 核心方法 `ping`、`core.status`、`core.shutdown` 在 `_dispatch` 中手写分支（`_CORE_METHODS` 只有定义、未被引用）；其余 42 条应用方法来自 `_APP_METHODS` 的 `allowed`/`required` 集合。
+- 核心方法 `ping`、`core.status`、`core.shutdown` 在 `_dispatch` 中手写分支（`_CORE_METHODS` 只有定义、未被引用）；其余 **57 条**应用方法来自 `_APP_METHODS` 的 `allowed`/`required` 集合。既有 42 条方法的 allowed/required 未放宽，`_CORE_METHODS` 也未变化；新增的 15 条是持久记忆方法。
+- 记忆方法（必填项加粗）：`memory_get_overview`（`read_mode/audience/as_of`）、`memory_get_composition`（`dimension/from_time/to_time/include_deleted/audience`）、`memory_get_completeness`（`expectation/include_items/limit/audience`）、`memory_list_demands`（`windows/limit/audience`）、`memory_find`（`kind/status/origin/intent/query/subject/pinned/derived/limit/cursor/audience`）、`memory_read`（**`ref`**/`offset/limit/audience`）、`memory_upsert`（**`kind/title/content`**/`intent/subject/entry_id/expected_revision/actor`）、`memory_feedback`（**`entry_id/action/expected_revision`**）、`memory_forget`（**`entry_id/expected_revision/confirmation_token`**）、`memory_rebuild`（`mode/include_forgotten/suppression_id/confirmation_token`）、`memory_status`（无）、`get_memory_settings`（无）、`update_memory_settings`（**`settings`**）、`memory_request_confirmation`（**`operation`**/`target_id/expected_revision`）、`memory_list_audit`（`limit/operation`）。
+- 11 个采集入口的 allowed 集新增可选 `action_id`：`capture_text`、`capture_file`、`capture_url`、`update_item`、`get`、`search`、`search_details`、`search_hybrid`、`ask`、`agent_ask`、`agent_start`；未新增必填项，旧客户端不传仍然兼容。
+- 记忆方法的传输层只做白名单与必填校验，参数语义/上限由 `MemoryService` 校验；`memory_*` 错误码原样进入 `error.data.code`，不映射成 `invalid_params`。
 - 未知参数 → `-32602`（`details.field="params"`）；缺必填参数 → `-32602`（`details.field` 为排序后第一个缺失字段）；未知方法 → `-32601`。
 - `process_jobs` 虽在白名单内，但当 `allow_process_jobs=False`（`CoreService` 默认）时按 `-32601` 处理，普通核心不向桌面开放内部调度入口。
 - 鉴权：`CoreDispatcher` 要求令牌至少 32 字符，每个请求用 `hmac.compare_digest` 比较；失败统一返回 `unauthorized`，不透露正确令牌或连接文件内容。
@@ -105,7 +108,7 @@
 ### 状态载荷与远程适配
 
 - `CoreService.status_payload()`：`protocol_version`、`pid`、`started_at`、`uptime_seconds`（3 位小数）、`pipe_name`、`scheduler.status()`、`jobs`、`index`；`jobs` 覆盖 6 个状态并带 `truncated=False`，`job_counts()` 抛异常时补 `available=False`；`jobs` 计数来自 `api.job_counts()`（`JobRepository.count_by_status` 的 `GROUP BY status` 精确计数，第二轮「每种状态最多读 500 条」已移除，见 `implementation-review-round3.md` §5），`index` 来自 `api.index_status()`，不可用时为 `{"available": False}`。
-- `RemoteApplicationAPI` 把每个公开方法映射成一个 IPC 方法名，`invoke(operation, ...)` 与 `ApplicationAPI.invoke` 返回同一 `{"ok": ...}` 信封；`CoreClientError`/`CoreIPCError` 都转成 `InfoWorldError` 并保留 `code`/`details`/`operation`。
+- `RemoteApplicationAPI` 把每个公开方法映射成一个 IPC 方法名，`invoke(operation, ...)` 与 `ApplicationAPI.invoke` 返回同一 `{"ok": ...}` 信封；本轮同步新增 15 个记忆方法（与 `ApplicationAPI` 同名、逐字段透传），`CoreClientError`/`CoreIPCError` 都转成 `InfoWorldError` 并保留 `code`/`details`/`operation`。
 - 保留 `process_jobs` 以维持接口形状，但普通核心会以 `method_not_found` 拒绝，CLI 依 `managed_by_core` 提前短路；`close()` 是空操作（每次请求都是新管道连接），可安全配合 `with`。
 - `invoke` 对 `_` 前缀或不可调用属性、以及 `AttributeError`/`TypeError`/`ValueError` 一律映射为 `method_not_found`，其他异常映射为 `internal_error`。
 
@@ -114,6 +117,7 @@
 - 锁：`core_already_running`、`instance_lock_error`；ACL：`runtime_acl_error`；连接文件：`core_not_running`、`invalid_connection_file`、`unsupported_protocol_version`、`connection_file_write_failed`、`connection_file_remove_failed`。
 - 管道：`invalid_pipe_name`、`pipe_create_failed`、`pipe_event_failed`、`named_pipe_unsupported`、`pipe_unavailable`、`pipe_access_denied`、`pipe_closed`、`pipe_timeout`、`pipe_stopped`、`pipe_io_error`。
 - 帧：`empty_frame`、`frame_too_large`、`invalid_encoding`、`invalid_json`、`invalid_payload`；客户端：`invalid_response`、`application_error`（错误响应缺少 `data.code` 时的回退）；分派：`unauthorized`、`method_not_found`、`invalid_params`、`confirmation_required`、`internal_error`。
+- 记忆：`memory_not_found`、`memory_snapshot_not_found`、`memory_invalid_query`、`memory_invalid_ref`、`memory_cursor_expired`、`memory_scope_changed`、`memory_revision_conflict`、`memory_source_changed`、`memory_confirmation_required`、`memory_disabled`、`memory_suppressed`、`memory_action_conflict`、`memory_suppression_key_missing`、`memory_cloud_denied`；由记忆门面定义，IPC 原样放进 `error.data.code`，不降级为 `invalid_params`。
 - 所有异常都是 `CoreIPCError` 子类，消息与 `details` 不承载令牌、连接文件内容、traceback、SQL 或绝对路径；`runtime/__init__.py` 同样用 `__getattr__` 惰性导出 `CoreService`/`WorkerScheduler`。
 
 ### 超时与并发默认值
@@ -141,6 +145,9 @@
 - 未验证：生产 sidecar 打包（PyInstaller/固定 exe）、签名与 Tauri `externalBin` 的发布形态（`implementation-review-round3.md` §8）。
 - 与设计差异：`update_item` 的传输白名单额外允许 `actor` 参数（`ipc/protocol.py::_APP_METHODS`），[IPC 契约](../ipc-contract.md) §5 未列出该参数。
 - 与设计差异：`core.status` 实际还返回 `pipe_name` 与 `index`（契约 §5 只概括为协议版本、PID、运行时间、调度状态和队列计数），属补充字段而非冲突。
+- `memory_request_confirmation` 的传输白名单不含 `audience`，因此远程只能拿到 local 受众的一次性令牌；需要 cloud 受众只能走受信进程内路径。
+- `memory_feedback`/`memory_forget` 的传输白名单不接受 `actor`，避免外部冒充 `agent`/`rule`；actor 固定为门面的 `user`（`memory_rebuild` 为 `system`）。
+- 桌面允许列表本轮没有加入任何记忆方法：`memory_*` 只经 IPC/CLI/MCP/Agent 使用，Rust 桥接与桌面 UI 无对应视图。
 
 ## 测试
 
@@ -152,8 +159,10 @@
 | `tests/test_runtime_acl.py` | 私有 DACL 创建与强制幂等、目录内新文件继承私有 ACL、共享数据目录下连接文件仍私有、真实 `CoreService.start()` 后 `runtime/` 自动私有（非 Windows 跳过） |
 | `tests/test_runtime_cli.py` | `core status` 不隐式启动核心、`core serve/status/stop` 全链路、`stop` 缺 `--yes` 被拒、停止后连接文件消失 |
 | `tests/test_runtime_remote_application.py` | CLI 复用核心（禁止本地 `ApplicationAPI`）、聚合详情 DTO、解析设置往返、后台解析与 `core.status` 计数、`process` 报告托管、远程领域错误码 |
+| `tests/test_memory_api.py` | 15 个记忆方法进入传输白名单且必填项与固定契约一致；11 个采集入口允许 `action_id`；`RemoteApplicationAPI` 覆盖全部记忆方法并透传；真实 dispatch 的记忆往返；记忆错误码不降级为 `invalid_params`（细节见 [持久记忆](memory.md)） |
 | `tests/test_imports.py` | 全新解释器逐个导入 `runtime.connection`、`runtime.acl`、`runtime.core`、`ipc.client`、`ipc.server`、`cli`、`mcp_server`，防止 runtime↔ipc 导入环回归 |
 
 ## 变更记录
 
+- 2026-11-27：`_APP_METHODS` 由 42 条增至 57 条（新增 15 个持久记忆方法及必填项），11 个采集入口允许可选 `action_id`，`RemoteApplicationAPI` 同步 15 个记忆方法；未放宽既有方法权限、`_CORE_METHODS` 不变；涉及 `src/infoworld/ipc/protocol.py`、`src/infoworld/ipc/application.py`、`tests/test_memory_api.py`；验证：`pytest -q tests/test_memory_api.py` → 14 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

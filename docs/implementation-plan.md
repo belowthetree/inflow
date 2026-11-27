@@ -12,8 +12,10 @@
 - **迭代 3 第一切片已完成（本轮）**：可插拔 Embedding（默认离线哈希，可选 OpenAI 兼容/Ollama）、SQLite 向量代际与增量/影子重建、FTS+向量 RRF 混合召回与预过滤、离线抽取式 RAG 与可选 LLM 生成（引用校验、云策略逐条过滤、`no_answer` 语义）、Agent 工具注册/风险/确认/审计与确定性计划 + 有界工具调用循环、MCP 扩展（`info_ask`/`info_job_status`/`info_update` 与 scope 开关）、CLI（`ask`、`agent ask|audit`、`search --mode`、`rag status|configure`、`index vectors|pending`）、API/IPC 契约与 schema v3。设计与验收见 `docs/rag-agent-mcp-design.md`、`docs/implementation-review-round6.md`。
 - 原生验证：`cargo check --all-targets`、`cargo test`（14 项通过，1 项 ignored 原生往返）、`cargo build` 均通过；真实 Rust 客户端 ↔ Python 核心的 sidecar 往返测试通过（文本收入、搜索、详情、HTML 文件收入与后台解析、优雅停止）。
 - Tauri 应用已能用真实核心启动主窗口和悬浮球，且首个列表请求会拉起 Python sidecar；**窗口交互、文件拖放、OCR/ASR 依赖安装和退出生命周期仍需人工验收**。
-- **文档基建（2026-11-27）**：文档已按模块拆分，`docs/README.md` 为总索引，`docs/modules/*.md` 覆盖 12 个模块的当前实现、不变量、已知限制、测试与变更记录；`.dsh/skills/dev` 技能固化了「读文档 → 规划 → 委派子代理 → 审查 → 测试 → 更新模块文档」流程。
-- 下一步：桌面 Ask/Agent 页面与模型设置页、Tauri 桥接新 DTO；生产 sidecar 打包签名、MSI/NSIS 安装包、Windows 右键菜单；ASR 模型可选的一键下载/校验；ANN 索引、Reranker 与中文 RAG 评测集；迭代 4（多视图、保险库、备份）。
+- **文档基建（2026-11-27）**：文档已按模块拆分，`docs/README.md` 为总索引，`docs/modules/*.md` 覆盖 13 个模块的当前实现、不变量、已知限制、测试与变更记录；`.dsh/skills/dev` 技能固化了「读文档 → 规划 → 委派子代理 → 审查 → 测试 → 更新模块文档」流程。
+- **第七轮（持久记忆 P0–P3 核心）已交付**：核心 schema v5（13 张 `memory_*` 表 + `snapshot_read()` 一致读快照）、jobs schema v2（通用 subject、能力版本字段、四个 memory 任务类型、v1→v2 表重建）、`memory/` 模块（组成、完成度、7/30/90 需求、条目/修订/证据、遗忘与抑制、自动上下文、日/月快照、状态与四个后台任务）、`ApplicationAPI` 15 个方法与 IPC 57 条白名单、CLI `memory` 10 个子命令、MCP `memory:read` 4 个只读工具（默认不授予）、Agent `memory_find`/`memory_read` 只读工具；全量 `pytest -q` → **1122 passed**。审查记录见 `docs/implementation-review-round7.md`。
+- 本轮未交付（已写入各模块「已知限制」）：桌面（Rust/React）记忆视图与 DTO、受控 source-delete 与 security/cloud-change 服务、历史行为回填、大对象 hash 校验、可暂停/分片重建、P4 本地语义分类、记忆写/遗忘的 CLI 与 MCP 入口；jobs v2 新任务不填 `index_generation`/`embedding_generation`，完成度按 unknown。
+- 下一步：桌面持久记忆视图与 Tauri DTO、记忆写/遗忘入口与桌面确认交互；受控删除与安全级变更服务、历史回填、hash 校验与分片重建、P4 语义分类；生产 sidecar 打包签名、MSI/NSIS 安装包、Windows 右键菜单；ASR 模型可选的一键下载/校验；ANN 索引、Reranker 与中文 RAG 评测集；迭代 4（多视图、保险库、备份）。
 
 ## 1. 实施顺序
 

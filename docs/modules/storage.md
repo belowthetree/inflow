@@ -1,11 +1,11 @@
 # 模块：存储层（storage）
 
 > 代码位置：`src/infoworld/storage/`
-> 相关设计：[总体设计](../information-butler-design.md) §6.1–§6.4 存储方式/数据目录/逻辑模型/一致性、§13 安全与密码保险库；[IPC 契约](../ipc-contract.md) §5 方法白名单、§6 桌面 DTO 映射；[RAG 设计](../rag-agent-mcp-design.md) §2 数据模型（schema v3）、§4.2 `storage/vectors.py`；[Agent 历史设计](../agent-history-design.md) §2 数据模型（schema v4）；[第六轮审查](../implementation-review-round6.md) §1.1、§2、§5；[第三轮审查](../implementation-review-round3.md) §3、§4；[第二轮审查](../implementation-review-round2.md) §4.5
+> 相关设计：[总体设计](../information-butler-design.md) §6.1–§6.4 存储方式/数据目录/逻辑模型/一致性、§13 安全与密码保险库；[IPC 契约](../ipc-contract.md) §5 方法白名单、§6 桌面 DTO 映射；[RAG 设计](../rag-agent-mcp-design.md) §2 数据模型（schema v3）、§4.2 `storage/vectors.py`；[Agent 历史设计](../agent-history-design.md) §2 数据模型（schema v4）；[持久记忆设计](../persistent-memory-design.md) §5 数据模型（schema v5）、[本轮实施契约](../persistent-memory-implementation.md) §3；[第七轮审查](../implementation-review-round7.md) §2；[第六轮审查](../implementation-review-round6.md) §1.1、§2、§5；[第三轮审查](../implementation-review-round3.md) §3、§4；[第二轮审查](../implementation-review-round2.md) §4.5
 
 ## 职责与边界
 
-- 管理进程内唯一的 SQLite 连接：WAL/外键/忙等待、schema v4 建表与 v0–v3 迁移、`BEGIN IMMEDIATE` 事务与嵌套 savepoint（`database.py`）。
+- 管理进程内唯一的 SQLite 连接：WAL/外键/忙等待、schema v5 建表与 v0–v4 迁移、`BEGIN IMMEDIATE` 事务与嵌套 savepoint、`read()` 与 `snapshot_read()` 两种读取语义（`database.py`）。
 - 提供参数化仓储与批量读取（items/sources/assets/documents/chunks/revisions），把行映射回领域模型（`repositories.py`）。
 - 构造安全的全文查询（FTS5 `trigram`/`unicode61` 与 LIKE 回退），把可见性与过滤 SQL 收敛到一处（`search.py`、`sql_filters.py`）。
 - 维护分块索引代际：影子重建、原子切换、保留上一代、逐文档重分块（`index.py`）。
@@ -19,7 +19,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/infoworld/storage/__init__.py` | 导出 `Database`、`SCHEMA_VERSION`、各仓储、索引管理器、对象库与查询助手 |
-| `src/infoworld/storage/database.py` | 连接配置、schema v1–v4 定义与迁移、读写上下文、事务/savepoint、关闭 |
+| `src/infoworld/storage/database.py` | 连接配置、schema v1–v5 定义与迁移、读写上下文、一致读快照、事务/savepoint、关闭 |
 | `src/infoworld/storage/index.py` | `IndexManager`：分块代际状态、重建、逐文档重分块、旧代际裁剪 |
 | `src/infoworld/storage/object_store.py` | `ObjectStore`/`StoredObject`/`sha256_file`：SHA-256 分桶对象库 |
 | `src/infoworld/storage/repositories.py` | 7 个仓储与行映射、JSON 编解码、批量读取、全文检索实现 |
@@ -37,12 +37,14 @@
 
 ### 连接、模式与迁移（`database.py`）
 
-- `SCHEMA_VERSION = 4`；`Database(path, *, timeout=5.0)` 支持 `:memory:`（此时 `path` 属性为 `None`），文件路径 `expanduser().resolve()` 后创建父目录，失败抛 `StorageError`。
+- `SCHEMA_VERSION = 5`；`Database(path, *, timeout=5.0)` 支持 `:memory:`（此时 `path` 属性为 `None`），文件路径 `expanduser().resolve()` 后创建父目录，失败抛 `StorageError`。
 - 连接配置：`foreign_keys=ON`、`busy_timeout=5000`、`synchronous=NORMAL`、`journal_mode=WAL`、`wal_autocheckpoint=1000`；`row_factory=sqlite3.Row`、`isolation_level=None`、`check_same_thread=False`，用 `threading.RLock` 串行化。
-- 表：v1 `items/sources/assets/documents/revisions/app_metadata/schema_migrations` + `documents_fts`；v2 `ALTER items`（`category`、`tags_json`）、`index_generations`、`chunks` + `chunks_fts`；v3 `embedding_generations`、`chunk_embeddings`、`agent_audit`；v4 `agent_sessions`、`agent_messages` 及各自索引。
-- 迁移按 `PRAGMA user_version` 分支（0/1/2/3），每支在单个 `transaction()` 内追加后续版本并写 `schema_migrations(version=4)` 与 `PRAGMA user_version = 4`；版本大于 4 抛 `SchemaError`；迁移不 backfill 分块。
+- 表：v1 `items/sources/assets/documents/revisions/app_metadata/schema_migrations` + `documents_fts`；v2 `ALTER items`（`category`、`tags_json`）、`index_generations`、`chunks` + `chunks_fts`；v3 `embedding_generations`、`chunk_embeddings`、`agent_audit`；v4 `agent_sessions`、`agent_messages` 及各自索引；v5 新增 13 张 `memory_*` 表——8 张语义表（`memory_events`、`memory_entries`、`memory_entry_revisions`、`memory_evidence`、`memory_demands`、`memory_snapshots`、`memory_outbox`、`memory_suppressions`）与 5 张支撑表（`memory_checkpoints`、`memory_cursors`、`memory_confirmations`、`memory_audit`、`memory_integrity_checks`）。v5 只建记忆表，**不依赖 `jobs` 表存在**（核心库先于 `JobQueue` 创建）。
+- 迁移按 `PRAGMA user_version` 分支（0/1/2/3/4）：新库一次建到 v5；v1/v2/v3/v4 各自在同一 `transaction()` 内按版本分支补齐后续版本组（v1 还要补建 `chunks_fts`），然后写 `schema_migrations(version=5)` 与 `PRAGMA user_version = 5`；版本大于 5 抛 `SchemaError`；迁移不 backfill 分块或行为历史。
 - FTS 分词器先试 `trigram`，失败回退 `unicode61`，结果写入 `app_metadata['fts_tokenizer']` 并通过 `Database.fts_tokenizer` 暴露；`chunks_fts` 用同一分词器创建；FTS5 不可用抛 `SchemaError`。
-- `read()` 只加锁返回共享连接、不发 `BEGIN`；`transaction()` 顶层 `BEGIN IMMEDIATE`，嵌套用 `SAVEPOINT infoworld_sp_<depth>`，`sqlite3.Error` 包装为 `StorageError`，其他异常回滚后原样抛出；`close()` 幂等，重复使用抛 `database_closed`。
+- `read()` 只加锁返回共享连接、不发 `BEGIN`：单语句/单表读取与**需要写副作用**的读取（如 `MemoryService.find` 要写 `memory_cursors` 游标）用它，但多条 SELECT 之间不构成一致快照。
+- `snapshot_read()` 从同一数据库文件另开第二个只读连接（`query_only=ON`），`BEGIN` 后先执行一次读把 WAL 快照钉住，再在 `with` 块内交出连接，退出时 `ROLLBACK` 并关闭连接；供组成/完成度/需求/上下文/实时概览/快照构建等跨表聚合使用，保证跨语句看到同一提交点。`:memory:` 库无法开第二连接，退回共享连接（语义与 `read()` 相同）。
+- `transaction()` 顶层 `BEGIN IMMEDIATE`，嵌套用 `SAVEPOINT infoworld_sp_<depth>`，`sqlite3.Error` 包装为 `StorageError`，其他异常回滚后原样抛出；`close()` 幂等，重复使用抛 `database_closed`。
 
 ### 仓储（`repositories.py`）
 
@@ -101,6 +103,9 @@
 - 秘密只写入独立文件，不进入 SQLite、FTS、向量、日志或响应 DTO；对外只暴露 `api_key_configured`/`api_key_source`，明文读取仅限进程内 provider 装配；写入前先限制权限，失败按 `secret_store_error` 报错。
 - 秘密文件权限：Windows 用受保护 DACL（仅 SYSTEM 与当前用户，无继承/拒绝项），其他平台 `0o600`；权限无法设置或校验不通过时按写入失败处理，不降级为宽松权限。
 - schema 版本只增不减：`user_version > SCHEMA_VERSION` 拒绝启动；`schema_migrations` 记录目标版本。
+- 迁移原子性：新库建到 v5 或任一旧库升级，都在单个 `BEGIN IMMEDIATE` 事务内完成全部版本组；任一条 DDL 失败整体回滚，`user_version` 只在提交前最后写入，不会留下半迁移库。jobs 的 v1→v2 表重建由 jobs 模块自管（见 [后台任务](jobs.md)）。
+- v5 记忆表的枚举、安全级、区间、跨字段一致性与“同键只有一行 ready 快照”全部由 SQL `CHECK` 与部分唯一索引表达；聚合/学习/上下文路径在 SQL 之前对 secret 与未知安全值 fail closed（细节见 [持久记忆](memory.md)）。
+- 一致读：需要跨语句一致快照的聚合必须用 `snapshot_read()`；`read()` 只用于单语句/单表读取与需要写副作用的读取（如 `find` 写游标）。快照连接是 `query_only`，退出时必定 `ROLLBACK` 并关闭，不提交任何东西。
 - 进程级单写入者由常驻核心保证（`runtime/core.json` 存在时 CLI/MCP 必须走 IPC），`Database` 本身不做跨进程锁。
 
 ## 已知限制
@@ -113,11 +118,13 @@
   - 与设计差异：物理去重已实现，引用计数与回收站语义未实现。
 - 没有条目/文档的硬删除路径（代码中无 `DELETE FROM items|documents`），软删除只写 `items.deleted_at`；`documents_fts`/`chunks_fts` 因此没有对应的清理代码。来源：`docs/information-butler-design.md` §6.4 的"永久清除需删除索引、对象引用"。
   - 与设计差异：永久清除流程未实现。
-- `Database.read()` 不发 `BEGIN`，批量读取的每条 SELECT 各自独立；`docs/implementation-review-round3.md` §4 描述的"在单个读事务内完成"与代码不完全一致。
-  - 与设计差异：聚合读取不保证同一快照。
+- `Database.read()` 不发 `BEGIN`，批量读取的每条 SELECT 各自独立；聚合读取需要同一快照时必须改用 `snapshot_read()`（v5 起组成/完成度/需求/上下文/实时概览/快照构建已这样做）。`docs/implementation-review-round3.md` §4 描述的“在单个读事务内完成”仍不适用于 `read()`。
+  - 与设计差异：普通 `read()` 路径不保证同一快照；本轮以新增 `snapshot_read()` 收敛记忆聚合，未改写旧仓储读取。
 - 标签过滤依赖 SQLite `json_each`（JSON1）；代码没有检测缺少 JSON1 的构建。未验证：该场景下的失败方式。
 - `generation <= 0` 的文档级检索兼容路径不按 `d.revision = i.current_revision` 过滤，直接使用该分支可能命中旧修订的 `documents_fts` 行；服务层始终传活动分块代际，因此正常入口不会走该分支。
-- schema 迁移只覆盖 v0–v3 → v4，且只做 DDL 与版本记录、不做数据校验或 backfill；v1 库的分块依赖服务启动时 `IndexManager.ensure_current()` 重建。
+- schema 迁移只覆盖 v0–v4 → v5，且只做 DDL 与版本记录、不做数据校验或 backfill（记忆表不反填行为历史）；v1 库的分块依赖服务启动时 `IndexManager.ensure_current()` 重建。
+- `snapshot_read()` 每次聚合都新开并关闭一个只读连接，没有连接池；长聚合会持有读事务并暂时阻止 WAL checkpoint，未在 5 万条目/100 GB 量级实测其开销与 WAL 增长。
+- 未验证：`:memory:` 数据库路径下 `snapshot_read()` 退回共享连接后的并发一致性（该路径只在测试中使用，语义等同 `read()`）。
 - 非 Windows 平台秘密值只是 base64、不是加密，仅靠 `0600`；见 `docs/ui-provider-storage-review.md` §「保留边界」。
 
 ## 测试
@@ -127,10 +134,12 @@
 | `tests/test_storage_database.py` | 首次打开创建目录与库，校验 WAL、外键、`user_version`、`schema_migrations` 与表集合；Python 异常回滚事务；外键拒绝孤立行；绑定参数不执行 SQL；`user_version` 高于支持版本抛 `SchemaError`；`close()` 幂等且关闭后使用抛 `database_closed` |
 | `tests/test_storage_objects.py` | `put_file` 的 `ab/cd/<sha256>` 键、内容正确、源文件不变、无残留临时文件；相同内容只落一份；`put_bytes` 去重与空文件；`sha256_file` 只读（大小与 mtime 不变）；非法键（含 `../items`）拒绝；缺失对象/源文件报 `ObjectStoreError`；`cleanup_temporary_files` 清理废弃临时文件 |
 | `tests/test_storage_search.py` | FTS 与 LIKE 回退（中文短词走 LIKE、`score=0.0`、摘要含 `[...]`）；标题命中；`item_type`/`security_level` 过滤与 `limit`；查询 secret 抛 `InvalidQueryError`；FTS 特殊字符（`NEAR(`、`*`、`OR 1=1 --`、注入字符串）按字面量处理；token 化、转义与摘要助手 |
-| `tests/test_storage_vectors.py` | 空库状态 `empty`；重建记录 provider/model/dimensions 与计数；`search_text` 排序、过滤与不可用时空结果；增量 `index_item` 与 `pending_item_ids`/`pending_chunks`；分块代际变化后失效、`ensure_current` 重建并裁剪到 ≤2 代；provider/维度切换保留上一代；不可用 provider 降级、provider 异常写入 `last_error`；向量检索排除已删除与 secret 条目；新库含 v3/v4 表且 `schema_version == 4` |
+| `tests/test_storage_vectors.py` | 空库状态 `empty`；重建记录 provider/model/dimensions 与计数；`search_text` 排序、过滤与不可用时空结果；增量 `index_item` 与 `pending_item_ids`/`pending_chunks`；分块代际变化后失效、`ensure_current` 重建并裁剪到 ≤2 代；provider/维度切换保留上一代；不可用 provider 降级、provider 异常写入 `last_error`；向量检索排除已删除与 secret 条目；新库含 v3/v4/v5 表且 `schema_version == 5` |
+| `tests/test_memory_foundation.py` | v5 建表与新表集合、v4→v5 迁移、`snapshot_read()` 与 `read()` 语义、事件表 CHECK 约束、单事务回滚；设置/审计/抑制签名等记忆基础助手（细节见 [持久记忆](memory.md)） |
 | `tests/test_index_generations.py` | 收入后生成分块、`index_status` 计数与检索命中；解析后分类刷新与检索；chunker 版本变化触发新代际与手动重建；旧修订的块不参与检索；v1 库迁移后由服务重建分块并可检索 |
 | `tests/test_secret_store.py` | 写-读-替换-清除与临时文件清理；Windows DPAPI + 受保护 ACL（仅 SYSTEM 与当前用户、无继承/拒绝项）、非 Windows `0600`；损坏文件报错不回显内容；非法值不落盘且不回显；`provider_secret_name` 作用域与非法 id；每提供商密钥独立增删；旧密钥迁移只复制一次且保留旧条目 |
 
 ## 变更记录
 
+- 2026-11-27：核心 schema 升到 v5（新增 13 张 `memory_*` 表，v0–v4→v5 单事务迁移）并新增 `Database.snapshot_read()` 一致读快照（第二只读连接 + `query_only` + `BEGIN` + 首读钉住 WAL 快照，内存库回退共享连接）；`read()` 保持单语句/写副作用读取语义；涉及 `src/infoworld/storage/database.py`、`src/infoworld/storage/__init__.py`、`tests/test_memory_foundation.py`、`tests/test_storage_vectors.py`；验证：`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

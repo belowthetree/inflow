@@ -22,6 +22,7 @@
 | `src/infoworld/domain/models.py` | 8 个 `frozen=True, slots=True` 的实体/聚合/结果模型，构造即校验与规范化 |
 | `src/infoworld/domain/retrieval.py` | 检索过滤条件与 chunk 级命中值对象；标签/类别/时间范围校验 |
 | `src/infoworld/domain/validation.py` | 无依赖校验常量与函数：时间、UUID、哈希、对象键、标题、标签、类别、URL、MIME、JSON |
+| `src/infoworld/domain/memory.py` | 持久记忆的固定枚举、算法版本常量、`subject_json/subject_hash` 规范化、`iwmem1.` ref、`coverage()` |
 
 ## 当前实现
 
@@ -48,6 +49,15 @@
 - `ChunkSearchHit`：全文通道的 chunk 级命中，含 `content`、`snippet`、`source_locator`、`cloud_policy`、`security_level`、`bm25_rank`；`updated_at` 归一为 UTC。
 - `VectorHit`：向量通道命中，字段同上但用 `similarity`。
 
+### 持久记忆值对象（`memory.py`）
+
+- 枚举：`MemoryEventType`（`search|ask|capture|open|update|export`）、`MemoryIntent`（9 值）、`MemorySubjectType`（11 值，其中 9 个可作为显式过滤条件）、`MemoryKind`（`preference|demand|note`）、`MemoryStatus`（`candidate|active|rejected|archived`）、`MemoryEvidenceType`（`event|message|item|user_confirmation`）、`MemoryEvidenceState`（`supported|stale|missing|quarantined`）、`MemorySnapshotKind`、`MemoryGranularity`、`MemorySnapshotState`、`MemoryAudience`、`MemoryReadMode`、`MemoryUnitState`（6 值）、`MemoryExpectation`、`MemoryCapability`（5 值）、`MemoryCompositionDimension`（9 值）、`MemoryOutboxStatus`、`MemoryBackfillStatus`、`MemoryWindowCoverage`、`MemoryCoverageState`、`MemoryFeedbackAction`（`confirm|reject|pin|unpin`）。
+- 算法版本常量：`EVENT/DEMAND/COMPOSITION/COMPLETENESS/SNAPSHOT/ENTRY/SUPPRESSION/CONTEXT_ALGORITHM_VERSION`（`*-v1`），随每个派生结果持久化。
+- 规范化：`canonical_json`（排序、紧凑、`allow_nan=False`）、`sha256_hex`、`normalize_subject_filters`（只接受 9 个具体元数据类型、去重排序、≤8 项、值 ≤200 字符、拒绝控制字符）、`derive_subject`（有过滤器取最具体类型作为主 subject，检索类无过滤器为 `unknown`，其余为 `global`）、`classify_intent`（确定性映射，可显式覆盖）、`entry_content_hash`（覆盖 kind/title/content/intent/subject，不含计数/证据/pin/确认）。
+- `iwmem1.` ref：`encode_ref/decode_ref` 绑定 `(entry_id, revision, content_hash, algorithm_version)`，base64url 编码；结构非法/版本不支持抛 `memory_invalid_ref`。
+- `coverage(state, unknown_count, stale, reasons)`：只允许稳定 code + 计数，禁止路径/query/正文。
+- 领域包不依赖 SQLite；`format_utc`/`normalize_primary_type` 为小的兼容助手。
+
 ### 校验工具（`validation.py`）
 
 - 常量：`MAX_TITLE_LENGTH=500`、`MAX_URL_LENGTH=4096`、`MAX_TAGS=12`、`MAX_TAG_LENGTH=32`、`MAX_CATEGORY_LENGTH=32`。
@@ -61,6 +71,7 @@
 
 - `InfoWorldError(message, *, code=None, details=None)`：保存 `message`/`code`/`details`，`str()` 返回 `code: message`，`to_dict()` 返回 `{code, message, details}`。
 - 具体类型与默认码：`ValidationError`（`validation_error`，额外带 `field`）、`InvalidUrlError`（`invalid_url`）、`InvalidQueryError`（`invalid_query`）、`ItemNotFoundError`（`item_not_found`，`details.item_id`）、`UnsupportedOperationError`（`unsupported_operation`）、`SecurityViolationError`（`security_violation`）、`ServiceClosedError`（`service_closed`）、`StorageError`（`storage_error`）、`SchemaError`（`schema_error`）、`ObjectStoreError`（`object_store_error`）。
+- 持久记忆错误（均继承 `MemoryError`）：`memory_not_found`、`memory_snapshot_not_found`、`memory_invalid_ref`、`memory_cursor_expired`、`memory_scope_changed`、`memory_revision_conflict`、`memory_source_changed`、`memory_confirmation_required`、`memory_disabled`、`memory_suppressed`、`memory_action_conflict`、`memory_suppression_key_missing`；查询类非法输入复用 `ValidationError(code="memory_invalid_query")`（`src/infoworld/domain/errors.py`）。
 
 ## 不变量与安全约束
 
@@ -72,6 +83,7 @@
 - `security_level=secret` 不能作为检索过滤条件；领域层不提供读取秘密的模型或方法（秘密不进入检索/RAG，见设计 §13.1）。
 - 错误必须带稳定 `code` 与结构化 `details`，调用方不得解析 message 文本。
 - 领域包不得反向依赖 `storage/`、`services/`、`api/`（当前仅用标准库与包内模块）。
+- 记忆值对象只做规范化与哈希：`subject` 只能来自既有元数据，自由文本与模型推断不得成为稳定 subject；`coverage` 只含稳定 code 与计数。
 
 ## 已知限制
 
@@ -93,7 +105,9 @@
 | `tests/test_core_models.py` | 枚举大小写/空白容错与非法值报错；`Item` 的 UUID/时区规范化，以及 naive 时间、空标题、`current_revision=0` 被拒；`Source.metadata` 为只读副本；`Asset` 的 managed/reference 与 object_key 后缀约束；`Document`/`Revision` 校验与只读 `patch`；`SearchResult` 拒绝非有限分数；时间戳往返仍为 UTC；`derive_title` 的 Markdown 标题、回退与 500 字符截断；`normalize_http_url` 接受 http(s)/IPv6/中文域名并拒绝凭据、非 http(s)、坏端口、超长与非文本输入 |
 | `tests/test_storage_search.py` | 空查询、纯符号查询、>32 词与 >128 字符词元抛 `InvalidQueryError`；`tokenize_search_query`/`build_fts_match` 把 `OR`、`--`、引号等操作符当字面量 |
 | `tests/test_storage_vectors.py` | `SearchFilters(category=...)` 在向量通道生效；`security_level=secret` 的条目不出现在检索结果中 |
+| `tests/test_memory_foundation.py` | `domain/memory.py` 的 subject 规范化/排序去重/拒绝 free text、`derive_subject` 规则、intent 映射、`entry_content_hash` 语义、`iwmem1.` ref 往返与篡改、`coverage` 校验、`canonical_json` 确定性 |
 
 ## 变更记录
 
+- 2026-11-27：新增 `domain/memory.py`（持久记忆枚举、算法版本、subject/ref/coverage 规范化）与 12 个 `memory_*` 稳定错误；涉及 `src/infoworld/domain/{memory.py,errors.py}`、`tests/test_memory_foundation.py`；验证：`.\.venv\Scripts\python.exe -m pytest -q tests\test_memory_foundation.py` → 30 passed。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

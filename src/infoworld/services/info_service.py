@@ -281,8 +281,17 @@ class InfoService:
             # Streaming agent runs outlive the request that started them; the
             # registry owns their daemon threads and is closed by ``close``.
             from ..agent.runs import AgentRunRegistry
+            from ..memory.service import MemoryService
 
             self._agent_runs = AgentRunRegistry()
+            # Persistent memory is a first-class part of the core; every entry
+            # point reaches it through this one facade (never through SQL).
+            self._memory = MemoryService(
+                self._db,
+                self._data_dir,
+                object_store=self._objects,
+                job_queue=self._jobs,
+            )
         except Exception:
             self._db.close()
             raise
@@ -290,6 +299,13 @@ class InfoService:
     @property
     def data_directory(self) -> Path:
         return self._data_dir
+
+    @property
+    def memory(self) -> Any:
+        """The persistent-memory facade shared by every entry point."""
+
+        self._ensure_open()
+        return self._memory
 
     @property
     def database_path(self) -> Path | None:
@@ -1474,6 +1490,7 @@ class InfoService:
             index_manager=self._index,
             vector_manager=self._vector_index,
             registry=self._parser_registry,
+            memory_runner=self._memory.run_job,
         )
         return processing.run(max_jobs=max_jobs)
 

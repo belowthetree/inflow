@@ -19,10 +19,16 @@ from ..storage.repositories import ItemRepository
 from .errors import JobNotFoundError, JobStateError
 from .models import (
     DEFAULT_MAX_ATTEMPTS,
+    ITEM_JOB_TYPES,
     MAX_ATTEMPTS,
     MAX_ERROR_MESSAGE_LENGTH,
     MAX_PRIORITY,
+    MAX_SUBJECT_ID_LENGTH,
+    MEMORY_JOB_TYPES,
     MIN_PRIORITY,
+    SUBJECT_ITEM,
+    SUBJECT_MEMORY_GLOBAL,
+    SUBJECT_TYPES,
     EnqueueResult,
     Job,
     JobStatus,
@@ -34,7 +40,12 @@ DEFAULT_LEASE_SECONDS = 300
 DEFAULT_RETRY_BASE_SECONDS = 30
 DEFAULT_MAX_RETRY_SECONDS = 3600
 DEFAULT_LEASE_EXPIRED_CODE = "lease_expired"
+#: Fixed subject id for whole-vault memory maintenance jobs.
+DEFAULT_MEMORY_SUBJECT_ID = "global"
+#: Default algorithm version embedded in the memory job idempotency key.
+DEFAULT_MEMORY_ALGORITHM_VERSION = "memory-v1"
 
+_ALGORITHM_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,99}$")
 _ERROR_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,99}$")
 _MAX_JOB_LIST_LIMIT = 500
 
@@ -100,6 +111,13 @@ class JobQueue:
 
         canonical_item_id = coerce_uuid(item_id, field="item_id")
         resolved_type = JobType.parse(job_type, field="job_type")
+        if resolved_type not in ITEM_JOB_TYPES:
+            raise ValidationError(
+                "enqueue() only accepts item job types; "
+                "use enqueue_memory() for memory jobs",
+                field="job_type",
+                details={"allowed": sorted(t.value for t in ITEM_JOB_TYPES)},
+            )
         checked_priority = _priority(priority)
         checked_max_attempts = _max_attempts(max_attempts)
         timestamp = _timestamp(now)
@@ -139,10 +157,13 @@ class JobQueue:
                 type=resolved_type,
                 status=JobStatus.QUEUED,
                 idempotency_key=key,
+                subject_type=SUBJECT_ITEM,
+                subject_id=canonical_item_id,
                 priority=checked_priority,
                 attempts=0,
                 max_attempts=checked_max_attempts,
                 progress=0,
+                item_revision=item.current_revision,
                 created_at=timestamp,
                 updated_at=timestamp,
             )
@@ -173,6 +194,86 @@ class JobQueue:
             now=now,
         ).job
 
+    def enqueue_memory(
+        self,
+        job_type: JobType | str,
+        *,
+        subject_id: str = DEFAULT_MEMORY_SUBJECT_ID,
+        algorithm_version: str = DEFAULT_MEMORY_ALGORITHM_VERSION,
+        priority: int = 0,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        idempotency_key: str | None = None,
+        now: datetime | None = None,
+    ) -> EnqueueResult:
+        """Insert one global memory job once per idempotency key.
+
+        Memory maintenance is not item work, so no item is looked up and no item
+        UUID is fabricated.  The default key is
+        ``<type>:memory_global:<subject_id>:<algorithm_version>``; a new
+        algorithm version therefore queues a new pass while retries of the same
+        pass collapse onto the existing job.
+        """
+
+        resolved_type = JobType.parse(job_type, field="job_type")
+        if resolved_type not in MEMORY_JOB_TYPES:
+            raise ValidationError(
+                "enqueue_memory() only accepts memory job types",
+                field="job_type",
+                details={"allowed": sorted(t.value for t in MEMORY_JOB_TYPES)},
+            )
+        checked_subject_id = _memory_subject_id(subject_id)
+        checked_algorithm = _algorithm_version(algorithm_version)
+        checked_priority = _priority(priority)
+        checked_max_attempts = _max_attempts(max_attempts)
+        timestamp = _timestamp(now)
+        key = (
+            _clean_key(idempotency_key)
+            if idempotency_key is not None
+            else _memory_idempotency_key(
+                resolved_type, checked_subject_id, checked_algorithm
+            )
+        )
+        with self._db.transaction() as conn:
+            existing = self._repository.find_by_key(conn, key)
+            if existing is not None:
+                if (
+                    existing.type is not resolved_type
+                    or existing.subject_type != SUBJECT_MEMORY_GLOBAL
+                    or existing.subject_id != checked_subject_id
+                ):
+                    raise JobStateError(
+                        "idempotency key is already used by another job",
+                        job_id=existing.id,
+                        details={
+                            "idempotency_key": key,
+                            "existing_type": existing.type.value,
+                            "existing_subject_id": existing.subject_id,
+                            "requested_type": resolved_type.value,
+                            "requested_subject_id": checked_subject_id,
+                        },
+                    )
+                return EnqueueResult(job=existing, created=False)
+            job = Job(
+                id=_new_job_id(),
+                item_id=None,
+                type=resolved_type,
+                status=JobStatus.QUEUED,
+                idempotency_key=key,
+                subject_type=SUBJECT_MEMORY_GLOBAL,
+                subject_id=checked_subject_id,
+                priority=checked_priority,
+                attempts=0,
+                max_attempts=checked_max_attempts,
+                progress=0,
+                created_at=timestamp,
+                updated_at=timestamp,
+            )
+            created = self._repository.insert_if_absent(conn, job)
+            stored = self._repository.find_by_key(conn, key)
+            if stored is None:  # pragma: no cover - defensive
+                raise JobStateError("failed to persist job")
+            return EnqueueResult(job=stored, created=created)
+
     def get(self, job_id: str) -> Job:
         canonical_id = coerce_uuid(job_id, field="job_id")
         with self._db.read() as conn:
@@ -192,6 +293,7 @@ class JobQueue:
         status: JobStatus | str | None = None,
         item_id: str | None = None,
         job_type: JobType | str | None = None,
+        subject_type: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[Job]:
@@ -210,6 +312,9 @@ class JobQueue:
             if job_type is not None
             else None
         )
+        resolved_subject = (
+            _subject_type(subject_type) if subject_type is not None else None
+        )
         with self._db.read() as conn:
             return self._repository.list_jobs(
                 conn,
@@ -218,6 +323,7 @@ class JobQueue:
                 status=resolved_status,
                 item_id=canonical_item_id,
                 job_type=resolved_type,
+                subject_type=resolved_subject,
             )
 
     def count(
@@ -225,6 +331,7 @@ class JobQueue:
         *,
         status: JobStatus | str | None = None,
         item_id: str | None = None,
+        subject_type: str | None = None,
     ) -> int:
         resolved_status = (
             JobStatus.parse(status, field="status") if status is not None else None
@@ -232,9 +339,15 @@ class JobQueue:
         canonical_item_id = (
             coerce_uuid(item_id, field="item_id") if item_id is not None else None
         )
+        resolved_subject = (
+            _subject_type(subject_type) if subject_type is not None else None
+        )
         with self._db.read() as conn:
             return self._repository.count(
-                conn, status=resolved_status, item_id=canonical_item_id
+                conn,
+                status=resolved_status,
+                item_id=canonical_item_id,
+                subject_type=resolved_subject,
             )
 
     def count_by_status(self) -> dict[str, int]:
@@ -547,6 +660,53 @@ def _default_idempotency_key(
     return f"{job_type.value}:{item_id}:r{revision}"
 
 
+def _memory_idempotency_key(
+    job_type: JobType, subject_id: str, algorithm_version: str
+) -> str:
+    subject = f"{SUBJECT_MEMORY_GLOBAL}:{subject_id}"
+    return f"{job_type.value}:{subject}:{algorithm_version}"
+
+
+def _memory_subject_id(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValidationError("subject_id must be text", field="subject_id")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValidationError(
+            "subject_id must be non-empty text", field="subject_id"
+        )
+    if len(cleaned) > MAX_SUBJECT_ID_LENGTH:
+        raise ValidationError(
+            f"subject_id must be at most {MAX_SUBJECT_ID_LENGTH} characters",
+            field="subject_id",
+        )
+    return cleaned
+
+
+def _algorithm_version(value: str) -> str:
+    if not isinstance(value, str) or not _ALGORITHM_VERSION_RE.match(
+        value.strip()
+    ):
+        raise ValidationError(
+            "algorithm_version must be a short lower-case identifier",
+            field="algorithm_version",
+        )
+    return value.strip()
+
+
+def _subject_type(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValidationError("subject_type must be text", field="subject_type")
+    cleaned = value.strip().lower()
+    if cleaned not in SUBJECT_TYPES:
+        raise ValidationError(
+            "subject_type must be one of: item, memory_global",
+            field="subject_type",
+            details={"allowed": sorted(SUBJECT_TYPES)},
+        )
+    return cleaned
+
+
 def _clean_key(value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValidationError(
@@ -622,6 +782,8 @@ def _non_negative_int(value: int, *, field: str) -> int:
 __all__ = [
     "DEFAULT_LEASE_EXPIRED_CODE",
     "DEFAULT_LEASE_SECONDS",
+    "DEFAULT_MEMORY_ALGORITHM_VERSION",
+    "DEFAULT_MEMORY_SUBJECT_ID",
     "DEFAULT_RETRY_BASE_SECONDS",
     "JobQueue",
 ]

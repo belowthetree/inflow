@@ -31,7 +31,7 @@ from ..rag.chat import ChatError
 from .audit import AgentAuditStore
 from .engine import AgentEngine
 from .registry import summarize_arguments
-from .tools import build_info_tools
+from .tools import MEMORY_READ_SCOPE, build_info_tools
 from .types import (
     MAX_SESSION_ID_LENGTH,
     AgentPolicy,
@@ -92,17 +92,18 @@ class AgentService:
         self._audit = audit
 
         self._registry = build_info_tools(
-            service, allow_writes=allow_writes
+            service, allow_writes=allow_writes, allow_memory=True
         )
         # Deterministic plans invoke tools directly through the registry, so
         # the registry needs the audit sink as well as the engine.
         self._registry.audit = audit
         self._engine = AgentEngine(self._registry, audit=audit)
+        memory_scope = frozenset({MEMORY_READ_SCOPE})
         self._base_policy = AgentPolicy(
             allowed_scopes=(
-                frozenset({READ_SCOPE, WRITE_SCOPE})
+                frozenset({READ_SCOPE, WRITE_SCOPE}) | memory_scope
                 if allow_writes
-                else frozenset({READ_SCOPE})
+                else frozenset({READ_SCOPE}) | memory_scope
             ),
             allow_writes=allow_writes,
         )

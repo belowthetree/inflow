@@ -1,8 +1,8 @@
 # InfoWorld 信息管家
 
-Windows 优先、本地优先的信息管家。当前仓库包含可运行核心切片：本地信息库、对象存储、全文/向量混合检索、可恢复解析任务、本地 RAG 问答、Agent 工具编排、CLI、MCP，以及桌面界面基础工程。
+Windows 优先、本地优先的信息管家。当前仓库包含可运行核心切片：本地信息库、对象存储、全文/向量混合检索、可恢复解析任务、本地 RAG 问答、Agent 工具编排、持久记忆、CLI、MCP，以及桌面界面基础工程。
 
-详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)，本轮界面/提供商/存储设计见 [`docs/ui-provider-storage-redesign.md`](docs/ui-provider-storage-redesign.md)，多提供商模型设置见 [`docs/ui-multi-provider-design.md`](docs/ui-multi-provider-design.md)，流式回答见 [`docs/agent-streaming-design.md`](docs/agent-streaming-design.md)，历史会话见 [`docs/agent-history-design.md`](docs/agent-history-design.md)，模型发现/连接测试细节见 [`docs/ui-model-discovery.md`](docs/ui-model-discovery.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)和[第六轮](docs/implementation-review-round6.md)；本轮主代理审核见 [`docs/ui-provider-storage-review.md`](docs/ui-provider-storage-review.md)。
+详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)，本轮界面/提供商/存储设计见 [`docs/ui-provider-storage-redesign.md`](docs/ui-provider-storage-redesign.md)，多提供商模型设置见 [`docs/ui-multi-provider-design.md`](docs/ui-multi-provider-design.md)，流式回答见 [`docs/agent-streaming-design.md`](docs/agent-streaming-design.md)，历史会话见 [`docs/agent-history-design.md`](docs/agent-history-design.md)，模型发现/连接测试细节见 [`docs/ui-model-discovery.md`](docs/ui-model-discovery.md)，持久记忆设计见 [`docs/persistent-memory-design.md`](docs/persistent-memory-design.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)、[第六轮](docs/implementation-review-round6.md)和[第七轮](docs/implementation-review-round7.md)；本轮主代理审核见 [`docs/ui-provider-storage-review.md`](docs/ui-provider-storage-review.md)。
 
 文档已按模块拆分：[`docs/README.md`](docs/README.md) 是文档总索引，[`docs/modules/`](docs/modules/) 下每个模块一份当前状态文档（职责、关键文件、当前实现、不变量、已知限制、测试、变更记录），设计文档与审查记录作为历史归档。代码改动后必须同步更新对应模块文档。
 
@@ -30,6 +30,7 @@ Windows 优先、本地优先的信息管家。当前仓库包含可运行核心
 - 桌面端支持把 PDF、DOCX、XLSX、PPTX、HTML 等文件直接拖入窗口收入，文件进入对象库后由后台 Worker 解析；主窗口也提供 Windows 原生多选文件选择器。
 - 悬浮球接受文件拖放：拖到球体上松手即收入，不打断当前主窗口操作。
 - Rust 客户端已完成编译、单元测试和真实 Python 核心的端到端往返；桌面退出会先请求自有核心按序停止。
+- **持久记忆（本轮新增，核心 schema v5 + jobs schema v2）**：`memory/` 提供数据组成（七种计量与维度桶）、处理/可用性完成度（item × 五能力 micro-aggregate）、高频需求（7/30/90 天滚动窗口，默认不采集行为）、可修订条目（note/preference/demand + 语义修订 + 证据 + 确认/拒绝/pin/遗忘）与日/月快照；记忆只派生与投影，不复制正文、不删除原始信息与 Agent 历史。入口：`ApplicationAPI` 15 个方法 + IPC 57 条白名单、CLI `memory` 10 个子命令、MCP `memory:read` 只读工具（默认不授予；`memory:write` 本轮不注册写工具）、Agent 只读 `memory_find`/`memory_read` 工具。默认**不**采集行为、**不**存 query 文本、**无**历史回填、**无**桌面记忆视图。
 
 ## Windows 一键启动
 
@@ -104,6 +105,29 @@ $env:INFOWORLD_DATA_DIR = "$PWD\data"
 .\.venv\Scripts\infoworld.exe rag configure --embedding-provider ollama --embedding-model bge-m3 --embedding-dimensions 1024
 ```
 
+持久记忆（默认关闭行为采集；`overview` 缺省读快照，`--live` 才实时计算）：
+
+```powershell
+# 状态：schema、采集开关、outbox、快照、计数与覆盖度
+.\.venv\Scripts\infoworld.exe memory status
+
+# 概览 / 组成 / 完成度 / 7-30-90 天高频需求
+.\.venv\Scripts\infoworld.exe memory overview --live
+.\.venv\Scripts\infoworld.exe memory composition --dimension primary_type
+.\.venv\Scripts\infoworld.exe memory completeness
+.\.venv\Scripts\infoworld.exe memory demands
+
+# 条目检索与读取：read 使用 find 返回的 iwmem1. ref，支持 --offset/--limit
+.\.venv\Scripts\infoworld.exe memory find "预算"
+.\.venv\Scripts\infoworld.exe memory read "<iwmem1.ref>"
+
+# 设置：默认 collection=off、store_query_text=off；这里只是查看，开启需显式 update-settings
+.\.venv\Scripts\infoworld.exe memory settings
+.\.venv\Scripts\infoworld.exe memory update-settings --enable-collection
+```
+
+记忆默认不采集任何行为，也不回填历史；`memory find` 的零命中是正常结果。遗忘、反馈、upsert 与重建没有 CLI 子命令，只能经服务方法/API（遗忘需要一次性确认令牌）。
+
 `process` 在未运行核心时执行一次显式前台 Worker pass；核心运行时只提示由常驻核心自动管理。文件通过 `ApplicationAPI` 收入时，条目与解析任务在同一数据库事务中提交。
 
 启动常驻核心后，普通 CLI 和 MCP 会通过 `runtime/core.json` 发现并复用核心，不再自行打开数据库；连接文件存在但核心不可达时会明确报错，而不是绕过核心：
@@ -127,9 +151,11 @@ $env:INFOWORLD_DATA_DIR = "$PWD\data"
 .\.venv\Scripts\infoworld.exe mcp serve --stdio --allow-ask --allow-write
 # 允许提问使用已配置的 LLM（否则始终走离线抽取式回答）
 .\.venv\Scripts\infoworld.exe mcp serve --stdio --allow-ask --allow-llm
+# 额外授予持久记忆只读 scope（注册 memory_status / memory_overview / memory_find / memory_read）
+.\.venv\Scripts\infoworld.exe mcp serve --stdio --allow-memory-read
 ```
 
-MCP 工具：`info_search`（混合召回，支持 `mode=hybrid|fts|vector`）、`info_ask`（带引用回答）、`info_get`、`info_job_status`、`info_update`（写权限 + `expected_revision`）、`info_capture`（写权限）。MCP 不开放文件路径收入、任意 SQL、Shell、删除、秘密读取或永久删除。`INFOWORLD_DATA_DIR` 可指定数据目录，`INFOWORLD_MCP_ALLOW_WRITE` / `INFOWORLD_MCP_ALLOW_ASK` / `INFOWORLD_MCP_ALLOW_LLM` 可代替对应命令行开关。
+MCP 工具：`info_search`（混合召回，支持 `mode=hybrid|fts|vector`）、`info_ask`（带引用回答）、`info_get`、`info_job_status`、`info_update`（写权限 + `expected_revision`）、`info_capture`（写权限）。授予 `memory:read` 时另注册 4 个只读记忆工具（`memory_status`、`memory_overview`、`memory_find`、`memory_read`），固定本地受众，`memory:write` 本轮不注册任何写工具；`info:read` 不隐含记忆权限。MCP 不开放文件路径收入、任意 SQL、Shell、删除、秘密读取或永久删除。`INFOWORLD_DATA_DIR` 可指定数据目录，`INFOWORLD_MCP_ALLOW_WRITE` / `INFOWORLD_MCP_ALLOW_ASK` / `INFOWORLD_MCP_ALLOW_LLM` / `INFOWORLD_MCP_ALLOW_MEMORY_READ` / `INFOWORLD_MCP_ALLOW_MEMORY_WRITE` 可代替对应命令行开关。
 
 ## 桌面基础工程
 
@@ -157,7 +183,7 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（57 项通过、1 项需真实核心的用例 ignored）通过；此前真实 Rust 客户端到 Python 核心的收入、搜索、详情、确定性 Agent 对话、模型/存储设置读取、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 877 项通过，桌面 Vitest 12 个文件 / 85 项通过，TypeScript 与 Vite 生产构建通过。
+原生验证结果：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（57 项通过、1 项需真实核心的用例 ignored）通过；此前真实 Rust 客户端到 Python 核心的收入、搜索、详情、确定性 Agent 对话、模型/存储设置读取、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 1122 项通过（第七轮；桌面 Vitest 12 个文件 / 85 项通过、TypeScript 与 Vite 生产构建结果为上一轮记录，本轮未重跑）。
 
 Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
@@ -168,7 +194,8 @@ src/infoworld/
   domain/       # 领域模型、枚举、错误、检索值对象和校验
   storage/      # SQLite、FTS、向量索引、Repository、对象库
   services/     # InfoService 应用服务及任务/检索/问答边界
-  jobs/         # 持久化任务队列、解析/向量 Worker
+  jobs/         # 持久化任务队列、解析/向量 Worker、记忆维护任务委托
+  memory/       # 持久记忆：事件、需求、组成、完成度、条目/证据、快照、状态与后台任务
   parsing/      # 解析器契约、注册表、分块、OCR/ASR 适配，文本/Markdown/JSON/HTML/PDF/Office 解析
   classification.py # 规则分类与标签
   rag/          # Embedding、模型 HTTP 适配、混合召回、RAG 回答、设置
@@ -185,7 +212,7 @@ docs/           # 设计、计划、RAG/Agent 设计与审查记录
 
 ## 当前边界
 
-- Agent 对话已接入桌面双页签与真实核心，支持流式回复、工具状态与停止生成；对话历史保存在本机核心（SQLite schema v4），可在头部“历史会话”中查看并继续；聊天内容不进入普通条目检索。模型设置已改为多提供商（卡片列表、独立密钥与模型行、当前提供商）；真实 OpenCode Go 端点已手工验证（Go 端点成功，按量付费端点返回 402），多提供商组合的真实远端调用仍未纳入自动化联网测试。数据目录切换需要重启，且不会自动迁移旧库。
+- Agent 对话已接入桌面双页签与真实核心，支持流式回复、工具状态与停止生成；对话历史保存在本机核心（核心 schema v5，历史表自 v4 引入），可在头部“历史会话”中查看并继续；聊天内容不进入普通条目检索。模型设置已改为多提供商（卡片列表、独立密钥与模型行、当前提供商）；真实 OpenCode Go 端点已手工验证（Go 端点成功，按量付费端点返回 402），多提供商组合的真实远端调用仍未纳入自动化联网测试。数据目录切换需要重启，且不会自动迁移旧库。
 - 向量检索默认使用暴力余弦扫描（数万块量级）；ANN 索引、Reranker、中文 RAG 自动评测集尚未实现。
 - 默认本地哈希 Embedding 是词法近似信号，不是语义模型；需要语义质量时通过 `rag configure` 切换 Ollama/OpenAI 兼容模型。远端 provider 的真实网络调用与超时行为尚未实机验收。
 - Agent 写工具已实现策略/确认/审计，但 CLI 默认以只读策略运行，桌面确认交互和批量写工具（link/delete）未实现。
@@ -195,6 +222,7 @@ docs/           # 设计、计划、RAG/Agent 设计与审查记录
 - OCR 默认使用 Windows 自带 OCR，需要系统安装对应 OCR 语言包（中文系统通常已具备）；可选用 Tesseract（`INFOWORLD_TESSERACT` 或设置中的路径）。ASR 模型体积较大，不随安装包内置，需要在设置中指向 `faster-whisper`、whisper / whisper-cli 及其模型。未安装时任务会以稳定依赖错误失败，不会丢弃原文件。
 - Windows OCR 的语言识别质量依系统语言包而定；扫描 PDF OCR 最多处理 20 页/次，文本层 PDF 仍支持 500 页。
 - 尚未实现计划/流程/行程视图、保险库和备份。
+- 持久记忆仍是核心能力而非界面：**没有桌面记忆视图**，`memory_*` 只经 IPC/CLI/MCP/Agent 使用；行为采集默认关闭且**没有历史回填**；受控 source-delete、security/cloud-change 服务、大对象 hash 校验、可暂停/分片重建与 P4 语义分类未交付（详见 [`docs/modules/memory.md`](docs/modules/memory.md) 的「已知限制」）。
 - PDF/Office 文本抽取之外，图片 OCR 和扫描 PDF OCR 已可用；图表仍不转数据。- 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符；PDF 最多 500 页（OCR 最多 20 页/次）、Excel 每表最多 5000 行、Office 包解压上限 128 MiB。
 - 索引重建在打开数据库时同步执行；超大资料库未来需要后台重建与进度展示。
 - 对象库在数据库事务失败时可能留下无引用内容对象，后续需要 GC。

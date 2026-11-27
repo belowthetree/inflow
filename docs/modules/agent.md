@@ -17,8 +17,8 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/infoworld/agent/registry.py` | `ToolRegistry`：注册/查找、JSON-Schema 子集参数校验、scope/写/确认检查、handler 调用、输出限流与审计；另含 `parameters_schema`、`summarize_arguments`。 |
-| `src/infoworld/agent/types.py` | 冻结 dataclass：`ToolSpec`、`AgentPolicy`、`ToolContext`、`ToolCallRecord`、`AgentRunResult`，以及 `Risk`/`RunStatus`/`RUN_STATUSES`/`AUDIT_OUTCOMES` 与长度常量。 |
-| `src/infoworld/agent/tools.py` | `build_info_tools(service, allow_writes=False)`：把 `InfoService` 绑定为 4 个只读工具和 2 个按需注册的写工具，含各工具 JSON Schema。 |
+| `src/infoworld/agent/types.py` | 冻结 dataclass：`ToolSpec`（含可选审计白名单 `audit_arguments`/`audit_error_details`）、`AgentPolicy`、`ToolContext`、`ToolCallRecord`、`AgentRunResult`，以及 `Risk`/`RunStatus`/`RUN_STATUSES`/`AUDIT_OUTCOMES` 与长度常量。 |
+| `src/infoworld/agent/tools.py` | `build_info_tools(service, allow_writes=False, allow_memory=False)`：把 `InfoService` 绑定为 4 个只读 info 工具、可选的 2 个只读记忆工具（`memory_find`/`memory_read`）和 2 个按需注册的写工具，含各工具 JSON Schema 与审计白名单。 |
 | `src/infoworld/agent/engine.py` | `AgentEngine.run(...)`：有界工具调用循环、流式事件、取消、`INSUFFICIENT_EVIDENCE` 判定与错误收敛。 |
 | `src/infoworld/agent/runs.py` | `AgentRunRegistry`：线程安全运行表、事件/结果上限、保留期、淘汰与关闭。 |
 | `src/infoworld/agent/service.py` | `AgentService`：`auto`/`llm`/`deterministic` 选路、确定性计划、`validate_request`、审计读取。 |
@@ -31,6 +31,7 @@
 ### 工具注册表与风险分级
 
 - `ToolSpec` 构造时校验：名称匹配 `[a-z][a-z0-9_]{0,63}`，`risk` 只能是 `read|low_write|high_write`，`scopes` 非空，`parameters` 必须是 `type=object` 的 JSON Schema；重复注册抛 `ValidationError(code="duplicate_tool")`。
+- `ToolSpec.audit_arguments`/`ToolSpec.audit_error_details` 是可选白名单（`None` 保持旧的“摘要全部参数 / 保留全部 details”，空集表示什么都不记录）；注册表在写审计与构造错误 envelope 时按白名单裁剪，记忆工具只用这两个钩子暴露 `{limit, offset}` 与固定平面错误字段。
 - `parameters_schema(spec)` 输出 OpenAI `{"type":"function","function":{name,description,parameters}}` 形状并深拷贝 `parameters`。
 - `ToolRegistry.invoke` 固定顺序：工具存在 → scope 全覆盖 → 非 read 需 `allow_writes` → 命中 `require_confirmation` 需确认 → 参数校验 → handler。错误码为 `tool_not_found`、`scope_not_allowed`、`write_not_allowed`、`confirmation_required`、`invalid_arguments`、`internal_error`，一律以 `{"ok": False, "error": {...}}` 返回。
 - 参数校验只实现 JSON Schema 子集：`type`、`required`、`properties`、`additionalProperties`（仅 `true` 放开未知键）、`maxLength`（默认 20 000）、`maxItems`（默认 100）；schema 里的 `enum`/`minimum` 等注解不被注册表执行，由各 handler 自己复核。
@@ -40,13 +41,14 @@
 
 - `AgentPolicy` 默认：`allowed_scopes={"info:read"}`、`allow_writes=False`、`require_confirmation={"high_write"}`、`max_steps=8`（构造范围 1–20）、`max_tool_output_chars=12_000`、`confirmed_tools=()`。
 - 确认来源为 `context.confirmed_tools` 或 `policy.confirmed_tools` 含工具名；`AgentService` 用 `dataclasses.replace` 把调用方传入的 `confirmed_tools` 注入策略与上下文。
-- `build_info_tools` 默认只注册 `info_search`/`info_get`/`info_ask`/`info_job_status`；`allow_writes=True` 才注册 `info_capture`（`low_write`）与 `info_update`（`high_write`），二者 scope 均为 `info:write`。
-- `InfoService._agent_service()` 构造 `AgentService(self, chat_provider=...)` 时未开写权限，因此 `agent_ask` 与 `agent_start` 使用只读工具集；`start_agent_run` 也不接收 `confirmed_tools`，RPC 目前无法传入高风险工具确认。
+- `build_info_tools` 默认只注册 `info_search`/`info_get`/`info_ask`/`info_job_status`；`allow_writes=True` 才注册 `info_capture`（`low_write`）与 `info_update`（`high_write`），二者 scope 均为 `info:write`；`allow_memory=True` 额外注册 `memory_find`/`memory_read`（`risk="read"`、scope `memory:read`），与写入开关互相独立。
+- `InfoService._agent_service()` 构造 `AgentService(self, chat_provider=...)` 时未开写权限，因此 `agent_ask` 与 `agent_start` 使用只读工具集；`AgentService` 固定 `allow_memory=True` 并把 `memory:read` 加入基础策略，所以只读场景下 LLM 可见的工具是 6 个（4 个 info + 2 个 memory）。`start_agent_run` 也不接收 `confirmed_tools`，RPC 目前无法传入高风险工具确认。
 
 ### 审计
 
 - `AgentAuditStore.record` 向 `agent_audit` 写一行：`session_id`、`tool`、`risk`、`scopes_json`、`arguments_json`、`outcome`（`ok|error|denied|needs_confirmation`）、`error_code`、`confirmed`、`actor`、`created_at`；表由 `src/infoworld/storage/database.py` 创建，本模块不建表。
 - 参数摘要由 `summarize_arguments` 生成：字符串截 200 字符、编码 JSON 上限 1 000，键名大小写不敏感为 `api_key`/`token`/`password`/`secret`（任意深度）时替换为 `"***"`；`record` 吞掉数据库异常但会抛出参数校验错误。
+- 白名单钩子：`ToolSpec.audit_arguments` 非 `None` 时只记录这些键（记忆工具仅 `{limit, offset}`，query/title/content/ref/cursor/kind 等模型输入即使被提供也不落库）；`audit_error_details` 非 `None` 时错误 details 只保留其中**平面**字段（记忆工具固定 `audience/entry_id/expected/field/intent/kind/limit/max/offset/operation/reason/revision/status`），嵌套值被丢弃，避免把 query/ref/正文回显到审计或工具结果。
 - `list(session_id=None, limit=50)` 按 `created_at DESC, rowid DESC` 返回并解码 JSON，limit 上限 1 000；`InfoService.agent_audit` 再把 limit 限制在 1–200。
 
 ### 工具集与工具语义
@@ -57,6 +59,8 @@
 - `info_job_status`：`job_id` 与 `item_id` 只能给一个；`limit` 默认 20、上限 50；结果为任务字段子集并补 `item_title`。
 - `info_capture`：`text` 与 `url` 只能给一个，`title` 可选；`url` 交给 `InfoService.capture_url`，协议与凭据校验在服务层。
 - `info_update`：必须 `item_id` + `expected_revision ≥ 1`，可改 `title`/`summary`/`category`/`tags`；“至少一个字段”由 `InfoService.update_item` 校验，冲突返回 `revision_conflict` 且不写库。
+- `memory_find`：`query`/`kind`/`status`/`intent`/`cursor` 可选，`limit` 默认 10（1–100）；调用 `InfoService.memory.find`，返回 `count`/`entries`/`cursor`/`audience`/`coverage`，每条只保留 `entry_id/kind/status/origin/is_derived/title/intent/pinned/security_level/cloud_policy/evidence_state/revision/last_activity_at/updated_at/ref`（**不含 content**）。
+- `memory_read`：`ref` 必填（来自 `memory_find`），`offset` 0–1,000,000、`limit` 默认 2000（1–8000）；返回 `ref`/`current`/`revision`/`offset`/`next_offset`/`content`/`entry`（`entry_id`/`kind`/`status`/`title`/`revision`/`security_level`/`cloud_policy`/`evidence_state`/`pinned`/`content_length`）/`audience`/`coverage`，分页靠回传 `ref`+`next_offset`。
 
 ### 确定性计划与有界工具调用循环
 
@@ -85,7 +89,7 @@
 
 ### 会话历史与持久化
 
-- schema v4（`SCHEMA_VERSION = 4`）新增 `agent_sessions`/`agent_messages`（`UNIQUE(session_id, sequence)`、citations 存 JSON、外键级联），由 `src/infoworld/storage/database.py` 创建；本模块的仓储函数接收调用方连接。
+- schema v4 引入 `agent_sessions`/`agent_messages`（`UNIQUE(session_id, sequence)`、citations 存 JSON、外键级联）；核心 `SCHEMA_VERSION` 现为 5（v5 为持久记忆表，见 [存储层](storage.md)），历史表仍由 `src/infoworld/storage/database.py` 的 v4 组创建；本模块的仓储函数接收调用方连接。
 - `ensure_session` 只在会话不存在时插入（`ON CONFLICT DO NOTHING`），标题取首条问题：空白折叠、按 Unicode 码点截 60，绝不重命名；`append_message` 校验 role 为 `user|agent`、用 `MAX(sequence)+1` 分配序号并刷新 `updated_at`；未知会话抛 `AgentSessionNotFound`（`agent_session_not_found`）。
 - `list_sessions(limit 1–100, offset≥0)` 按 `updated_at DESC, session_id DESC` 排序并逐行带 `message_count`；`get_session` 按 `sequence` 升序返回消息且只读；session id 必须匹配 `^[A-Za-z0-9._:-]{1,200}$`。
 - 只有 `InfoService.start_agent_run`（流式入口）落库：启动后台线程前事务性写会话与用户消息（失败直接报错），worker 完成/取消/失败后在 `finish` 前 best-effort 写 agent 消息（失败静默）；`agent_ask` 不写历史。`InfoService.close` 先关运行注册表再关数据库。
@@ -99,7 +103,10 @@
 
 - 模型永远不能直接调用 handler：`AgentEngine` 只经 `ToolRegistry.invoke`，未注册、越权、未确认、参数非法的请求都不会触达 handler。
 - 写工具默认关闭且默认不注册：`build_info_tools(allow_writes=False)` 与 `AgentPolicy.allow_writes=False` 双重限制，`InfoService` 默认实例两者都未开启。
-- scope 全覆盖：工具声明的每个 scope 都必须在 `allowed_scopes` 中，缺一即 `scope_not_allowed`。
+- scope 全覆盖：工具声明的每个 scope 都必须在 `allowed_scopes` 中，缺一即 `scope_not_allowed`；`memory:read` 不被 `info:read` 隐含，`build_info_tools(allow_memory=False)` 时记忆工具根本不注册。
+- 记忆工具只读：本轮没有记忆写工具，`AgentPolicy` 的写权限/确认不影响记忆；模型只能 `memory_find`/`memory_read`，不能 upsert/feedback/forget。
+- 记忆输入不落审计：记忆工具的审计参数白名单只有 `{limit, offset}`，错误 details 只保留固定平面字段；query/title/content/ref/cursor 不进入 `agent_audit`，也不回显给模型。
+- 记忆内容只经工具进入上下文：提示词不预置记忆；没有自动上下文注入，模型不调用工具就看不到任何记忆。
 - 高风险必须显式确认：`high_write` 默认在 `require_confirmation` 中，只有上下文或策略的 `confirmed_tools` 含工具名才放行，否则 `confirmation_required`。
 - `info_update` 必须携带正数 `expected_revision`，由 `InfoService.update_item` 做乐观并发；冲突返回 `revision_conflict` 且不写库。
 - 审计必留：`AgentService` 构造的注册表始终带审计 store，每个调用尝试都 best-effort 写一行 `agent_audit`（含拒绝和待确认），审计失败不阻断工具；参数摘要截断并按敏感键名脱敏，不保存正文或工具输出。
@@ -111,6 +118,9 @@
 ## 已知限制
 
 - 桌面确认交互、批量写工具、关系/删除工具未实现（来源：`docs/implementation-review-round6.md` §5）；仓库内唯一生产构造点 `InfoService._agent_service()` 没有打开 `allow_writes`，因此写工具目前只在测试直接构造允许写入的 `AgentService`/`ToolRegistry` 时可达。
+- 记忆工具只读且已接线：`AgentService` 固定 `allow_memory=True`、基础策略含 `memory:read`；没有 `memory_upsert`/`memory_feedback`/`memory_forget` 工具，模型不能写记忆或遗忘。
+- **不自动注入记忆上下文**：`AgentService`/`AgentEngine` 不会调用 `MemoryService.context`，系统提示里没有记忆片段；模型必须自己调用 `memory_find`/`memory_read`。`context()` 目前只在记忆模块测试中使用。
+- 真实模型是否会在合适时机主动调用 `memory_find`/`memory_read`、以及分页游标（`cursor`/`ref`+`next_offset`）在长对话中的回传正确性未实机验收；测试使用脚本化假 provider。
 - `InfoService.start_agent_run` 不接收 `confirmed_tools`，RPC 无法把用户确认传给 `high_write` 的 `info_update`（本文件「scope、写权限与确认策略」）。
 - `CLI agent ask` 固定只读，不能通过 CLI 触发写工具（来源：`docs/implementation-review-round6.md` §5）。
 - 真实 OpenAI 兼容/Ollama 端点的流式与鉴权未实机验收，测试使用脚本化假 provider（来源：`docs/implementation-review-round6.md` §5）；`chat_stream` 的传输解析本身在 `src/infoworld/rag/`，本文件未逐一核实其联网行为，标记为未验证。
@@ -132,7 +142,9 @@
 | `tests/test_agent_streaming.py` | text 增量、无 `chat_stream` 整段、tool start/end 与拒绝事件、取消及部分文本、取消边界、事件钩子失败不影响运行、确定性流事件、经 `InfoService` 的启动/读取/取消/关闭、`ApplicationAPI`/IPC 白名单与错误映射、`RemoteApplicationAPI` 转发。 |
 | `tests/test_agent_runs.py` | run id 形状、cursor 不重复、finish 幂等、worker 异常收敛、未知/非法查询、保留期、淘汰顺序、取消语义、重复 `run_id`、事件/文本上限、结果上限、并发 append/read、close。 |
 | `tests/test_agent_history.py` | v4 新库与 v1/v2/v3 迁移、首标题保留、sequence 与 `updated_at`、未知会话、citations 往返、列表排序/分页、详情只读、CJK 标题、session id 校验、服务层落库（成功/取消/`llm_unavailable`）、`agent_ask` 不落库、并发写序号、重启后读取、API/IPC/Remote 往返。 |
+| `tests/test_memory_agent_tools.py`（9） | 记忆工具按需注册且只读、`memory:read` 必需且 `info:read` 不够、find/read 可用、零命中不报错、预算越界拒绝而不截断、稳定错误码、审计不含 query/title/content/ref、错误 details 脱敏、工具输出有界。 |
 
 ## 变更记录
 
+- 2026-11-27：`ToolSpec` 新增 `audit_arguments`/`audit_error_details` 白名单钩子；`build_info_tools(..., allow_memory=False)` 支持注册只读 `memory_find`/`memory_read`（scope `memory:read`），`AgentService` 固定 `allow_memory=True` 且基础策略含 `memory:read`（LLM 工具列表 4 info + 2 memory）；审计参数仅保留 `{limit, offset}`、错误 details 走白名单；涉及 `src/infoworld/agent/{types,tools,registry,service}.py`、`src/infoworld/services/info_service.py`、`tests/test_memory_agent_tools.py`；验证：`pytest -q tests/test_memory_agent_tools.py` → 9 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

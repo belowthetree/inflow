@@ -85,6 +85,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
                 "cloud_policy",
                 "source_app",
                 "metadata",
+                "action_id",
             }
         ),
         frozenset({"text"}),
@@ -102,6 +103,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
                 "cloud_policy",
                 "source_app",
                 "metadata",
+                "action_id",
             }
         ),
         frozenset({"path"}),
@@ -116,12 +118,15 @@ _APP_METHODS: dict[str, _AppMethod] = {
                 "cloud_policy",
                 "source_app",
                 "metadata",
+                "action_id",
             }
         ),
         frozenset({"url"}),
     ),
     "get": _AppMethod(
-        "get", frozenset({"item_id", "include_deleted"}), frozenset({"item_id"})
+        "get",
+        frozenset({"item_id", "include_deleted", "action_id"}),
+        frozenset({"item_id"}),
     ),
     "list": _AppMethod(
         "list",
@@ -131,7 +136,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
     ),
     "search": _AppMethod(
         "search",
-        frozenset({"query", "limit", "item_type", "security_level"}),
+        frozenset({"query", "limit", "item_type", "security_level", "action_id"}),
         frozenset({"query"}),
     ),
     "list_details": _AppMethod(
@@ -142,7 +147,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
     ),
     "search_details": _AppMethod(
         "search_details",
-        frozenset({"query", "limit", "item_type", "security_level"}),
+        frozenset({"query", "limit", "item_type", "security_level", "action_id"}),
         frozenset({"query"}),
     ),
     "get_job": _AppMethod("get_job", frozenset({"job_id"}), frozenset({"job_id"})),
@@ -177,6 +182,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
                 "category",
                 "tags",
                 "actor",
+                "action_id",
             }
         ),
         frozenset({"item_id", "expected_revision"}),
@@ -194,6 +200,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
                 "updated_after",
                 "updated_before",
                 "security_level",
+                "action_id",
             }
         ),
         frozenset({"query"}),
@@ -211,6 +218,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
                 "updated_after",
                 "updated_before",
                 "security_level",
+                "action_id",
             }
         ),
         frozenset({"question"}),
@@ -248,7 +256,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
     ),
     "agent_ask": _AppMethod(
         "agent_ask",
-        frozenset({"question", "limit", "mode", "session_id"}),
+        frozenset({"question", "limit", "mode", "session_id", "action_id"}),
         frozenset({"question"}),
     ),
     "agent_audit": _AppMethod(
@@ -256,7 +264,7 @@ _APP_METHODS: dict[str, _AppMethod] = {
     ),
     "agent_start": _AppMethod(
         "agent_start",
-        frozenset({"question", "session_id", "mode", "limit"}),
+        frozenset({"question", "session_id", "mode", "limit", "action_id"}),
         frozenset({"question"}),
     ),
     "agent_events": _AppMethod(
@@ -272,6 +280,97 @@ _APP_METHODS: dict[str, _AppMethod] = {
         "get_agent_session",
         frozenset({"session_id"}),
         frozenset({"session_id"}),
+    ),
+    # ------------------------------------------------------------------
+    # Persistent memory (fixed contract, docs/persistent-memory-implementation.md §5)
+    # ------------------------------------------------------------------
+    "memory_get_overview": _AppMethod(
+        "memory_get_overview",
+        frozenset({"read_mode", "audience", "as_of"}),
+    ),
+    "memory_get_composition": _AppMethod(
+        "memory_get_composition",
+        frozenset(
+            {"dimension", "from_time", "to_time", "include_deleted", "audience"}
+        ),
+    ),
+    "memory_get_completeness": _AppMethod(
+        "memory_get_completeness",
+        frozenset({"expectation", "include_items", "limit", "audience"}),
+    ),
+    "memory_list_demands": _AppMethod(
+        "memory_list_demands",
+        frozenset({"windows", "limit", "audience"}),
+    ),
+    "memory_find": _AppMethod(
+        "memory_find",
+        frozenset(
+            {
+                "kind",
+                "status",
+                "origin",
+                "intent",
+                "query",
+                "subject",
+                "pinned",
+                "derived",
+                "limit",
+                "cursor",
+                "audience",
+            }
+        ),
+    ),
+    "memory_read": _AppMethod(
+        "memory_read",
+        frozenset({"ref", "offset", "limit", "audience"}),
+        frozenset({"ref"}),
+    ),
+    "memory_upsert": _AppMethod(
+        "memory_upsert",
+        frozenset(
+            {
+                "kind",
+                "title",
+                "content",
+                "intent",
+                "subject",
+                "entry_id",
+                "expected_revision",
+                "actor",
+            }
+        ),
+        frozenset({"kind", "title", "content"}),
+    ),
+    "memory_feedback": _AppMethod(
+        "memory_feedback",
+        frozenset({"entry_id", "action", "expected_revision"}),
+        frozenset({"entry_id", "action", "expected_revision"}),
+    ),
+    "memory_forget": _AppMethod(
+        "memory_forget",
+        frozenset({"entry_id", "expected_revision", "confirmation_token"}),
+        frozenset({"entry_id", "expected_revision", "confirmation_token"}),
+    ),
+    "memory_rebuild": _AppMethod(
+        "memory_rebuild",
+        frozenset(
+            {"mode", "include_forgotten", "suppression_id", "confirmation_token"}
+        ),
+    ),
+    "memory_status": _AppMethod("memory_status", frozenset()),
+    "get_memory_settings": _AppMethod("get_memory_settings", frozenset()),
+    "update_memory_settings": _AppMethod(
+        "update_memory_settings",
+        frozenset({"settings"}),
+        frozenset({"settings"}),
+    ),
+    "memory_request_confirmation": _AppMethod(
+        "memory_request_confirmation",
+        frozenset({"operation", "target_id", "expected_revision"}),
+        frozenset({"operation"}),
+    ),
+    "memory_list_audit": _AppMethod(
+        "memory_list_audit", frozenset({"limit", "operation"})
     ),
 }
 

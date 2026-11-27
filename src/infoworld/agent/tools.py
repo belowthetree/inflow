@@ -32,12 +32,21 @@ __all__ = ["build_info_tools"]
 
 READ_SCOPE = "info:read"
 WRITE_SCOPE = "info:write"
+#: Persistent-memory read scope; never implied by ``info:read``.
+MEMORY_READ_SCOPE = "memory:read"
 
 _MAX_SNIPPET_CHARS = 400
 _MAX_ANSWER_CHARS = 4_000
 _MAX_CITATIONS = 12
 _MAX_DOCUMENT_TEXT = 8_000
 _DEFAULT_DOCUMENT_TEXT = 4_000
+
+#: Memory tool bounds mirror the facade (§5): find ≤ 100, read ≤ 8000.
+MAX_MEMORY_FIND_LIMIT = 100
+MAX_MEMORY_READ_LIMIT = 8_000
+MAX_MEMORY_READ_OFFSET = 1_000_000
+_DEFAULT_MEMORY_FIND_LIMIT = 10
+_DEFAULT_MEMORY_READ_LIMIT = 2_000
 
 _SEARCH_MODES = ("hybrid", "fts", "vector")
 _ASK_MODES = ("auto", "extractive", "llm")
@@ -95,18 +104,92 @@ _JOB_KEYS = (
     "updated_at",
 )
 
+#: Memory entry fields exposed to the model (no content in ``memory_find``).
+_MEMORY_ENTRY_KEYS = (
+    "entry_id",
+    "kind",
+    "status",
+    "origin",
+    "is_derived",
+    "title",
+    "intent",
+    "pinned",
+    "security_level",
+    "cloud_policy",
+    "evidence_state",
+    "revision",
+    "last_activity_at",
+    "updated_at",
+    "ref",
+)
+
+#: Memory read returns the revision content plus a small entry summary.
+_MEMORY_READ_ENTRY_KEYS = (
+    "entry_id",
+    "kind",
+    "status",
+    "title",
+    "revision",
+    "security_level",
+    "cloud_policy",
+    "evidence_state",
+    "pinned",
+    "content_length",
+)
+
+#: Audit whitelist for memory tools: numeric budgets only.  Query text, titles,
+#: content, enum-ish filters (which may arrive as arbitrary model text before
+#: validation), refs and cursors never reach the audit log even though the model
+#: supplied them (design §12.2).  The operation itself is the ``tool`` column.
+_MEMORY_AUDIT_ARGUMENTS = frozenset({"limit", "offset"})
+
+#: Error-detail whitelist for memory tools: flat, non-content metadata only.
+_MEMORY_AUDIT_DETAILS = frozenset(
+    {
+        "audience",
+        "entry_id",
+        "expected",
+        "field",
+        "intent",
+        "kind",
+        "limit",
+        "max",
+        "offset",
+        "operation",
+        "reason",
+        "revision",
+        "status",
+    }
+)
+
 
 # ----------------------------------------------------------------------
 # Public builder
 # ----------------------------------------------------------------------
-def build_info_tools(service: "InfoService", *, allow_writes: bool = False) -> ToolRegistry:
-    """Create a read-only (by default) registry of information tools."""
+def build_info_tools(
+    service: "InfoService",
+    *,
+    allow_writes: bool = False,
+    allow_memory: bool = False,
+) -> ToolRegistry:
+    """Create a read-only (by default) registry of information tools.
+
+    ``allow_memory=True`` additionally registers the read-only persistent-memory
+    tools ``memory_find``/``memory_read``.  They are scope-gated by
+    ``memory:read``: a policy without that scope (the default, which only has
+    ``info:read``) is denied, and the memory scope is never implied by
+    ``info:read``.
+    """
 
     if service is None:
         raise ValidationError("service is required", field="service")
     if not isinstance(allow_writes, bool):
         raise ValidationError(
             "allow_writes must be a boolean", field="allow_writes"
+        )
+    if not isinstance(allow_memory, bool):
+        raise ValidationError(
+            "allow_memory must be a boolean", field="allow_memory"
         )
     for method_name in (
         "search_hybrid",
@@ -176,6 +259,49 @@ def build_info_tools(service: "InfoService", *, allow_writes: bool = False) -> T
             handler=functools.partial(_handle_job_status, service),
         )
     )
+
+    if allow_memory:
+        memory = getattr(service, "memory", None)
+        for method_name in ("find", "read"):
+            if not callable(getattr(memory, method_name, None)):
+                raise ValidationError(
+                    f"service.memory.{method_name} must be callable",
+                    field="service",
+                )
+        registry.register(
+            ToolSpec(
+                name="memory_find",
+                description=(
+                    "Find semantic memories the user has stored (notes, "
+                    "preferences, learned demand summaries). Returns entry "
+                    "ids, titles, status and opaque refs; use memory_read for "
+                    "content. Requires the memory:read scope."
+                ),
+                risk="read",
+                scopes=frozenset({MEMORY_READ_SCOPE}),
+                parameters=_memory_find_parameters(),
+                audit_arguments=_MEMORY_AUDIT_ARGUMENTS,
+                audit_error_details=_MEMORY_AUDIT_DETAILS,
+                handler=functools.partial(_handle_memory_find, service),
+            )
+        )
+        registry.register(
+            ToolSpec(
+                name="memory_read",
+                description=(
+                    "Read one bounded page of a stored semantic memory by its "
+                    "opaque ref (from memory_find). Returns the revision text "
+                    "and an explicit next_offset for paging. Requires the "
+                    "memory:read scope."
+                ),
+                risk="read",
+                scopes=frozenset({MEMORY_READ_SCOPE}),
+                parameters=_memory_read_parameters(),
+                audit_arguments=_MEMORY_AUDIT_ARGUMENTS,
+                audit_error_details=_MEMORY_AUDIT_DETAILS,
+                handler=functools.partial(_handle_memory_read, service),
+            )
+        )
 
     if allow_writes:
         for method_name in ("capture_text", "capture_url", "update_item"):
@@ -324,6 +450,65 @@ def _job_status_parameters() -> dict[str, Any]:
                 "description": "Maximum jobs (default 20).",
             },
         },
+    }
+
+
+def _memory_find_parameters() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Literal words to look for in memory entries.",
+                "maxLength": 2_000,
+            },
+            "kind": {
+                "type": "string",
+                "description": "Optional memory kind (note, preference, demand).",
+            },
+            "status": {
+                "type": "string",
+                "description": (
+                    "Optional status filter (candidate, active, rejected, "
+                    "archived)."
+                ),
+            },
+            "intent": {
+                "type": "string",
+                "description": "Optional intent filter.",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum entries (default 10, max 100).",
+            },
+            "cursor": {
+                "type": "string",
+                "maxLength": 4_000,
+                "description": "Opaque paging cursor from a previous call.",
+            },
+        },
+    }
+
+
+def _memory_read_parameters() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "ref": {
+                "type": "string",
+                "maxLength": 4_000,
+                "description": "Opaque ref returned by memory_find.",
+            },
+            "offset": {
+                "type": "integer",
+                "description": "Code-point offset into the revision (default 0).",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum code points (default 2000, max 8000).",
+            },
+        },
+        "required": ["ref"],
     }
 
 
@@ -522,6 +707,84 @@ def _handle_job_status(
 
 
 # ----------------------------------------------------------------------
+# Persistent-memory handlers (registered only with allow_memory=True)
+# ----------------------------------------------------------------------
+def _handle_memory_find(
+    service: "InfoService",
+    arguments: Mapping[str, Any],
+    context: ToolContext,
+) -> dict[str, Any]:
+    limit = _strict_int(
+        arguments,
+        "limit",
+        default=_DEFAULT_MEMORY_FIND_LIMIT,
+        minimum=1,
+        maximum=MAX_MEMORY_FIND_LIMIT,
+    )
+    payload = service.memory.find(
+        kind=_optional_text(arguments, "kind"),
+        status=_optional_text(arguments, "status"),
+        intent=_optional_text(arguments, "intent"),
+        query=_optional_text(arguments, "query"),
+        limit=limit,
+        cursor=_optional_text(arguments, "cursor"),
+    )
+    entries = [
+        {key: entry.get(key) for key in _MEMORY_ENTRY_KEYS}
+        for entry in payload.get("entries", [])
+        if isinstance(entry, Mapping)
+    ]
+    return {
+        "ok": True,
+        "count": payload.get("count", len(entries)),
+        "entries": entries,
+        "cursor": payload.get("cursor"),
+        "audience": payload.get("audience", "local"),
+        "coverage": payload.get("coverage"),
+    }
+
+
+def _handle_memory_read(
+    service: "InfoService",
+    arguments: Mapping[str, Any],
+    context: ToolContext,
+) -> dict[str, Any]:
+    ref = _required_text(arguments, "ref")
+    offset = _strict_int(
+        arguments,
+        "offset",
+        default=0,
+        minimum=0,
+        maximum=MAX_MEMORY_READ_OFFSET,
+    )
+    limit = _strict_int(
+        arguments,
+        "limit",
+        default=_DEFAULT_MEMORY_READ_LIMIT,
+        minimum=1,
+        maximum=MAX_MEMORY_READ_LIMIT,
+    )
+    payload = service.memory.read(ref, offset=offset, limit=limit)
+    entry = payload.get("entry")
+    entry_payload = entry if isinstance(entry, Mapping) else {}
+    content = payload.get("content")
+    return {
+        "ok": True,
+        "ref": payload.get("ref", ref),
+        "current": bool(payload.get("current")),
+        "revision": payload.get("revision"),
+        "offset": payload.get("offset", offset),
+        "next_offset": payload.get("next_offset"),
+        "content": content if isinstance(content, str) else "",
+        "entry": {
+            key: entry_payload.get(key) for key in _MEMORY_READ_ENTRY_KEYS
+        },
+        "audience": payload.get("audience", "local"),
+        "coverage": payload.get("coverage"),
+    }
+
+
+# ----------------------------------------------------------------------
 # Write handlers (registered only with allow_writes=True)
 # ----------------------------------------------------------------------
 def _handle_capture(
@@ -705,6 +968,35 @@ def _bounded_int(
             f"{key} must be at least {minimum}", field=key
         )
     return min(value, maximum)
+
+
+def _strict_int(
+    arguments: Mapping[str, Any],
+    key: str,
+    *,
+    default: int,
+    minimum: int,
+    maximum: int,
+) -> int:
+    """Like :func:`_bounded_int` but out-of-range values are rejected.
+
+    Persistent-memory budgets must never be silently clamped: a model asking
+    for more than the facade allows gets ``validation_error`` instead of a
+    quietly different result.
+    """
+
+    value = arguments.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer", field=key)
+    if value < minimum or value > maximum:
+        raise ValidationError(
+            f"{key} must be between {minimum} and {maximum}",
+            field=key,
+            details={"min": minimum, "max": maximum},
+        )
+    return value
 
 
 def _enum_value(

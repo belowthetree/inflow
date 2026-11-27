@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 领域模型 | [`modules/domain.md`](modules/domain.md) | `src/infoworld/domain/` |
 | 存储层 | [`modules/storage.md`](modules/storage.md) | `src/infoworld/storage/` |
+| 持久记忆 | [`modules/memory.md`](modules/memory.md) | `src/infoworld/memory/`、`src/infoworld/domain/memory.py`、schema v5 |
 | 应用服务与 API | [`modules/services-api.md`](modules/services-api.md) | `src/infoworld/services/`、`src/infoworld/api/` |
 | 解析与分类 | [`modules/parsing.md`](modules/parsing.md) | `src/infoworld/parsing/`、`src/infoworld/classification.py` |
 | 后台任务 | [`modules/jobs.md`](modules/jobs.md) | `src/infoworld/jobs/` |
@@ -33,7 +34,8 @@
 | [`rag-agent-mcp-design.md`](rag-agent-mcp-design.md) | 迭代 3 设计：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 |
 | [`agent-streaming-design.md`](agent-streaming-design.md) | Agent 流式回答：`agent_start`/`agent_events`/`agent_cancel` 契约与 Python/Rust/React 分层 |
 | [`agent-history-design.md`](agent-history-design.md) | 历史会话：schema v4、会话列表/详情契约与分层实现 |
-| [`persistent-memory-design.md`](persistent-memory-design.md) | 持久记忆设计：数据组成、处理完成度、高频需求、证据与遗忘；目标核心 schema v5 + jobs schema v2 + `memory_settings`（当前未实现，实现状态写入各模块文档） |
+| [`persistent-memory-design.md`](persistent-memory-design.md) | 持久记忆设计：数据组成、处理完成度、高频需求、证据与遗忘；目标核心 schema v5 + jobs schema v2 + `memory_settings` |
+| [`persistent-memory-implementation.md`](persistent-memory-implementation.md) | 持久记忆本轮实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 |
 | [`ui-provider-storage-redesign.md`](ui-provider-storage-redesign.md) | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 |
 | [`ui-multi-provider-design.md`](ui-multi-provider-design.md) | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 |
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
@@ -50,6 +52,7 @@
 - [`implementation-review-round4.md`](implementation-review-round4.md) — 解析器与桌面文件拖放收入
 - [`implementation-review-round5.md`](implementation-review-round5.md) — 任务中心、文件入口、分块与 OCR/ASR
 - [`implementation-review-round6.md`](implementation-review-round6.md) — 本地 RAG、混合召回、Agent 工具编排与 MCP
+- [`implementation-review-round7.md`](implementation-review-round7.md) — 持久记忆：schema v5、jobs v2、组成/完成度/需求、条目与遗忘、API/IPC/CLI/MCP/Agent 接入
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

@@ -126,7 +126,7 @@
 
 ### 应用方法
 
-直接映射现有 `ApplicationAPI`，参数和结果保持蛇形命名：
+直接映射现有 `ApplicationAPI`，参数和结果保持蛇形命名。传输白名单共 **57 条**应用方法（第 5 节所列 42 条 + 15 条持久记忆方法）；桌面允许列表是另一层约束（见本节末尾与 §6）。
 
 - `capture_text`
 - `capture_file`（桌面只允许用户通过原生拖放或文件选择器显式选中的单个绝对文件路径；Rust 侧校验路径必须是已存在的普通文件，不接受目录、通配符或从不可信文本拼接出的路径）
@@ -166,11 +166,34 @@
 - `update_parsing_settings`（`{"settings": {...}}`，部分字段合并并校验）
 - `parsing_status`（当前 OCR/ASR 引擎可用性与检测详情）
 
+### 持久记忆方法（核心 schema v5，jobs v2）
+
+记忆方法固定本地受众：`audience` 只接受 `local`，门面拒绝 `cloud`（`memory_cloud_denied`）；核心库 `SCHEMA_VERSION = 5`（13 张 `memory_*` 表），jobs 使用独立的 `JOB_SCHEMA_VERSION = 2`。
+
+- `memory_get_overview`（`read_mode=snapshot|live`、`audience`、`as_of`?）：`snapshot` 只读 ready 快照，无匹配快照返回 `state="bootstrap"` + partial coverage，**不自动切 live**；结果含 `read_mode`/`state`/`snapshot_id`/`composition`/`completeness`/`demands`/`coverage`。
+- `memory_get_composition`（`dimension`、`from_time`?、`to_time`?、`include_deleted`、`audience`）：`buckets`/`totals`/`range`/`coverage` 与七种计量。
+- `memory_get_completeness`（`expectation`?、`include_items`、`limit`、`audience`）：`units`/`applicable_count`/`known_success_rate`/`complete`/`completion_state`/`coverage`。
+- `memory_list_demands`（`windows`?、`limit`、`audience`）：7/30/90 三窗口、`emerging`、`activity_state`。
+- `memory_find`（`kind`/`status`/`origin`/`intent`/`query`/`subject`/`pinned`/`derived`/`limit`/`cursor`/`audience`）：返回 `entries`（每条含 `ref`）/`count`/`limit`/`cursor`/`coverage`；游标由服务端签发。
+- `memory_read`（**`ref` 必填**，`offset`、`limit`、`audience`）：返回 `ref`/`entry`/`current`/`revision`/`content`/`offset`/`next_offset`/`coverage`；`content` 按 Unicode code point 分页，`limit` 1–8000。
+- `memory_upsert`（**`kind`/`title`/`content` 必填**，`intent`/`subject`/`entry_id`/`expected_revision`/`actor`）：`actor` 只允许 `user`，其他值 `validation_error`。
+- `memory_feedback`（**`entry_id`/`action`/`expected_revision` 必填**）：`action ∈ confirm|reject|pin|unpin`。
+- `memory_forget`（**`entry_id`/`expected_revision`/`confirmation_token` 必填**）：令牌由 `memory_request_confirmation` 签发并绑定目标与修订。
+- `memory_rebuild`（`mode=bootstrap|current|snapshots`、`include_forgotten`、`suppression_id`、`confirmation_token`）：`include_forgotten=true` 时必须同时给 `suppression_id` + token。
+- `memory_status`（无参数）：`schema_version`/`settings`/`collection`/`outbox`/`projections`/`snapshots`/`jobs`/`integrity`/`counts`/`coverage`。
+- `get_memory_settings` / `update_memory_settings`（`{"settings": {...}}`，白名单合并并递增 `settings_revision`）。
+- `memory_request_confirmation`（**`operation` 必填**，`target_id`/`expected_revision`）：返回 `confirmation_token`/`operation`/`target_kind`/`target_id`/`expected_revision`/`audience`/`expires_at`。
+- `memory_list_audit`（`limit`、`operation`）：脱敏审计行（不含 query/title/content/path/ref）。
+
+记忆错误码（`error.data.code`）：`memory_not_found`、`memory_snapshot_not_found`、`memory_invalid_query`、`memory_invalid_ref`、`memory_cursor_expired`、`memory_scope_changed`、`memory_revision_conflict`、`memory_source_changed`、`memory_confirmation_required`、`memory_disabled`、`memory_suppressed`、`memory_action_conflict`、`memory_suppression_key_missing`、`memory_cloud_denied`。
+
+可选 `action_id`：11 个入口（`capture_text`、`capture_file`、`capture_url`、`update_item`、`get`、`search`、`search_details`、`search_hybrid`、`ask`、`agent_ask`、`agent_start`）的传输白名单新增可选 `action_id`（字符串）。同一 id 重放同一载荷幂等；不同载荷 → `memory_action_conflict`，但采集层会吞掉该错误，不影响业务响应。行为学习默认关闭，关闭时零写入且不回溯。
+
 `list_details` 与 `list` 参数相同，返回 `{"items": [<详情负载>...], "count", "limit", "offset"}`；`search_details` 与 `search` 参数相同，返回 `{"query", "items": [<详情负载>...], "count"}`，`items` 保持搜索排名。详情负载与 `get` 的返回结构一致，因此列表、搜索与详情共用同一 DTO，不再需要逐条 `get`。
 
 `search_hybrid` 默认启用向量通道；向量模型不可用或索引未生成时必须返回 `degraded=true` 和稳定原因（`vector_disabled`、`embedding_provider_unavailable`、`vector_index_unavailable`、`vector_index_incomplete`、`mode_fts`），不得把"向量未生成"等同于"没有相关信息"。`ask` 在证据不足时返回 `status=no_answer`，不编造回答。
 
-桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status`、`get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、`get_storage_settings`、`update_storage_settings`、`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
+桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status`、`get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、`get_storage_settings`、`update_storage_settings`、`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。本轮**没有**把任何 `memory_*` 方法加入桌面允许列表：记忆方法只经 IPC/CLI/MCP/Agent 使用，桌面没有记忆视图。
 
 ## 6. 桌面 DTO 映射
 
@@ -191,6 +214,8 @@ Rust 桥接负责把核心蛇形字段转换成 `desktop/src/bridge/types.ts` �
 
 空查询使用 `list_details`，非空查询使用 `search_details`；两者都在一次请求内返回条目及其来源、资产和文档，桌面端不再逐条 `get`。`get` 仍用于刷新单条详情和收入后的完整详情。核心内部使用批量查询组装这些负载：一个页面固定消耗常数次 SQL 查询，而不是每个条目一次。
 
+本轮无桌面记忆视图：`memory_*` 方法暂只经 IPC/CLI/MCP/Agent 使用，Rust 桥接与 `desktop/src/bridge/types.ts` 没有对应 DTO，字段保持核心蛇形（不做驼峰映射）。后续若要加记忆页，应先在 §5 桌面允许列表与 §6 映射中逐字段定义，不能默认放开全部传输方法。
+
 ## 7. 安全与可靠性验收
 
 - 错误令牌、错误协议版本、未知方法、畸形帧和超长帧均被拒绝。
@@ -200,4 +225,6 @@ Rust 桥接负责把核心蛇形字段转换成 `desktop/src/bridge/types.ts` �
 - 核心停止后不再接受新连接；重新启动不重复生成已提交文档。
 - 桌面端不包含固定令牌，不读取 SQLite，不直接调用 Python Repository。
 - 文件收入只接受用户显式选择的单个绝对路径；目录、通配符和远程路径被拒绝。
+- 记忆方法固定本地受众：`audience=cloud` 被门面以 `memory_cloud_denied` 拒绝；`memory_upsert`/`memory_feedback`/`memory_forget` 只接受 `actor=user`，且 feedback/forget 的传输白名单不接受 `actor`。
+- 行为采集默认关闭，关闭时零写入；显式入口的采集失败不影响业务响应，`action_id` 冲突只记在门面内部。
 - 测试使用临时目录和随机管道名，不连接真实用户核心，不打印令牌。

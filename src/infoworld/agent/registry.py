@@ -124,6 +124,29 @@ def _summary_mapping(
     }
 
 
+def _summarize_for_audit(
+    arguments: Any, allowed: frozenset[str] | None
+) -> dict[str, Any]:
+    """Summarise arguments for the audit log, optionally field-whitelisted.
+
+    Tools that declare ``audit_arguments`` record only those keys, so free text
+    (queries, titles, content) and opaque targets (refs, cursors) never reach
+    ``agent_audit`` even when the model supplied them.
+    """
+
+    if allowed is None:
+        return summarize_arguments(arguments)
+    if isinstance(arguments, Mapping):
+        filtered = {
+            str(key): value
+            for key, value in arguments.items()
+            if str(key) in allowed
+        }
+    else:
+        filtered = {}
+    return summarize_arguments(filtered)
+
+
 def _summary_value(value: Any, max_string_chars: int, *, depth: int = 0) -> Any:
     if depth > 10:
         return str(value)[:max_string_chars]
@@ -233,6 +256,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk="unknown",
                 scopes=(),
@@ -262,6 +286,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -283,6 +308,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -309,6 +335,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -330,6 +357,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -354,6 +382,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -372,12 +401,15 @@ class ToolRegistry:
             envelope = _error_envelope(
                 exc.code,
                 exc.message,
-                details=_safe_details(exc.details),
+                details=_safe_details(
+                    exc.details, allowed=spec.audit_error_details
+                ),
                 operation=tool_name,
             )
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -397,6 +429,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -417,6 +450,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -444,6 +478,7 @@ class ToolRegistry:
             self._audit_attempt(
                 store,
                 context,
+                spec=spec,
                 tool=tool_name,
                 risk=spec.risk,
                 scopes=spec.scopes,
@@ -465,6 +500,7 @@ class ToolRegistry:
         self._audit_attempt(
             store,
             context,
+            spec=spec,
             tool=tool_name,
             risk=spec.risk,
             scopes=spec.scopes,
@@ -490,6 +526,7 @@ class ToolRegistry:
         outcome: str,
         error_code: str | None,
         confirmed: bool,
+        spec: ToolSpec | None = None,
     ) -> None:
         if store is None:
             return
@@ -499,7 +536,10 @@ class ToolRegistry:
                 tool=tool,
                 risk=risk,
                 scopes=scopes,
-                arguments=summarize_arguments(arguments),
+                arguments=_summarize_for_audit(
+                    arguments,
+                    spec.audit_arguments if spec is not None else None,
+                ),
                 outcome=outcome,
                 error_code=error_code,
                 confirmed=confirmed,
@@ -756,11 +796,29 @@ def _error_envelope(
     }
 
 
-def _safe_details(details: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Convert error details to a conservative JSON-safe dictionary."""
+def _safe_details(
+    details: Mapping[str, Any] | None,
+    *,
+    allowed: frozenset[str] | None = None,
+) -> dict[str, Any]:
+    """Convert error details to a conservative, optionally filtered dictionary.
+
+    ``allowed=None`` keeps the historical behaviour.  A tool that declares
+    ``audit_error_details`` keeps only those flat keys, so nested or free-text
+    values cannot echo a query, ref, path, or content back to the model or the
+    audit log.
+    """
 
     converted = _summary_value(dict(details or {}), 2_000)
-    return converted if isinstance(converted, dict) else {}
+    if not isinstance(converted, dict):
+        return {}
+    if allowed is None:
+        return converted
+    return {
+        key: value
+        for key, value in converted.items()
+        if key in allowed and not isinstance(value, (Mapping, list, tuple))
+    }
 
 
 def _clip_text(value: str, maximum: int) -> str:
