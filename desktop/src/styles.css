@@ -1256,28 +1256,30 @@ body.floating-page {
 
 .file-capture-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  margin: -6px 2px 0;
+  margin: 2px 2px 0;
   padding: 0 4px 10px;
 }
 
 .file-picker-button {
   flex: 0 0 auto;
+  margin-top: 1px;
   padding: 5px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--panel);
   color: var(--accent-strong);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .file-picker-button:hover:not(:disabled),
 .file-picker-button:focus-visible {
   border-color: var(--accent);
-  background: var(--surface-muted);
+  background: var(--panel-muted);
 }
 
 .file-picker-button:disabled {
@@ -1286,9 +1288,12 @@ body.floating-page {
 }
 
 .file-capture-row .file-drop-hint {
-  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 2px 0 0;
   padding: 0;
   font-size: 12px;
+  line-height: 1.55;
   color: var(--muted-soft);
 }
 
@@ -1382,7 +1387,7 @@ body.floating-page {
   padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--panel);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
@@ -1417,8 +1422,7 @@ body.floating-page {
   z-index: 40;
   display: flex;
   justify-content: flex-end;
-  background: rgba(20, 24, 32, 0.28);
-  backdrop-filter: blur(2px);
+  background: rgba(20, 24, 32, 0.42);
 }
 
 .task-center {
@@ -1428,9 +1432,10 @@ body.floating-page {
   height: 100%;
   padding: 22px 22px 16px;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--panel);
   border-left: 1px solid var(--line);
   box-shadow: -18px 0 48px rgba(20, 24, 32, 0.18);
+  isolation: isolate;
 }
 
 .task-center-header {
@@ -1482,7 +1487,7 @@ body.floating-page {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--surface-muted);
+  background: var(--panel-muted);
   color: var(--muted);
   font-size: 12px;
 }
@@ -1518,7 +1523,7 @@ body.floating-page {
 
 .task-filter.is-active {
   border-color: var(--line);
-  background: var(--surface-muted);
+  background: var(--panel-muted);
   color: var(--ink);
 }
 
@@ -1551,7 +1556,7 @@ body.floating-page {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--surface);
+  background: var(--panel);
 }
 
 .task-row-running {
@@ -1572,7 +1577,7 @@ body.floating-page {
 .task-status {
   padding: 2px 9px;
   border-radius: 999px;
-  background: var(--surface-muted);
+  background: var(--panel-muted);
   color: var(--muted);
   font-size: 11px;
   letter-spacing: 0.02em;
@@ -1616,7 +1621,7 @@ body.floating-page {
   height: 5px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--surface-muted);
+  background: var(--panel-muted);
 }
 
 .task-progress span {
