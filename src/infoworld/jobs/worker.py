@@ -40,6 +40,7 @@ from ..storage.repositories import (
     ItemRepository,
     SourceRepository,
 )
+from ..storage.vectors import VectorIndexManager
 from ..parsing import (
     DEFAULT_MAX_INPUT_BYTES,
     DEFAULT_MAX_TEXT_CHARS,
@@ -76,6 +77,7 @@ class ProcessingService:
         registry: ParserRegistry | None = None,
         queue: JobQueue | None = None,
         index_manager: IndexManager | None = None,
+        vector_manager: VectorIndexManager | None = None,
         max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
         max_text_chars: int = DEFAULT_MAX_TEXT_CHARS,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
@@ -108,6 +110,20 @@ class ProcessingService:
         )
         self._index = index_manager or IndexManager(database)
         self._index.ensure_current()
+        if vector_manager is None:
+            # Resolve the persisted provider so a directly constructed worker
+            # (tests, CLI one-shot pass) behaves like the resident core.
+            try:
+                from ..rag.embeddings import build_embedding_provider
+                from ..rag.settings import load_rag_settings
+
+                with database.read() as conn:
+                    rag_settings = load_rag_settings(conn)
+                embedder = build_embedding_provider(rag_settings.embedding)
+            except Exception:  # noqa: BLE001 - embedding is optional derived data
+                embedder = None
+            vector_manager = VectorIndexManager(database, embedder=embedder)
+        self._vector_index = vector_manager
         self._items = ItemRepository()
         self._assets = AssetRepository()
         self._sources = SourceRepository()
@@ -255,6 +271,16 @@ class ProcessingService:
     # Execution
     # ------------------------------------------------------------------
     def _execute(self, job: Job, now: datetime) -> Job:
+        if job.type is JobType.PARSE_DOCUMENT:
+            return self._execute_parse(job, now)
+        if job.type is JobType.EMBED_DOCUMENT:
+            return self._execute_embed(job, now)
+        raise _JobFailure(
+            "unsupported_job_type",
+            f"unsupported job type: {job.type.value}",
+        )
+
+    def _execute_parse(self, job: Job, now: datetime) -> Job:
         with self._db.read() as conn:
             item = self._items.get(conn, job.item_id)
             if item is None:
@@ -329,8 +355,98 @@ class ProcessingService:
             mime_type=asset.mime_type,
             original_name=asset.original_name,
         )
+        self._maybe_embed(item.id)
         self._report_progress(job.id, 90, now=now)
         return self._queue.succeed(job.id, now=now)
+
+    def _execute_embed(self, job: Job, now: datetime) -> Job:
+        """Embed the current revision of one item (derived, idempotent)."""
+
+        manager = self._vector_index
+        if manager is None:
+            raise _JobFailure(
+                "embedding_unavailable",
+                "no vector index is configured for this worker",
+            )
+        embedder = manager.embedder
+        if embedder is None:
+            raise _JobFailure(
+                "embedding_unavailable",
+                "embedding provider is not configured",
+            )
+        try:
+            available = bool(embedder.available())
+        except Exception:  # noqa: BLE001 - a broken provider is unavailable
+            available = False
+        if not available:
+            raise _JobFailure(
+                "embedding_unavailable",
+                "embedding provider is not available",
+                retryable=True,
+            )
+        with self._db.read() as conn:
+            item = self._items.get(conn, job.item_id)
+            if item is None:
+                raise _JobFailure(
+                    "item_deleted", "item no longer exists or is deleted"
+                )
+            documents = self._documents.list_for_item(conn, item.id)
+        if item.security_level is SecurityLevel.SECRET:
+            raise _JobFailure(
+                "secret_item_skipped",
+                "secret items are not embedded for retrieval",
+            )
+        current = [
+            document
+            for document in documents
+            if document.revision == item.current_revision
+        ]
+        if not current:
+            # Text capture may enqueue this before a parser produced canonical
+            # text; there is nothing to embed yet, and that is not a failure.
+            return self._queue.succeed(job.id, now=now)
+        self._report_progress(job.id, 30, now=now)
+        try:
+            manager.index_document(current[0].id)
+        except InfoWorldError as exc:
+            raise _JobFailure(
+                exc.code,
+                exc.message,
+                retryable=exc.code == "embedding_provider_error",
+            ) from exc
+        self._report_progress(job.id, 90, now=now)
+        return self._queue.succeed(job.id, now=now)
+
+    def _maybe_embed(self, item_id: str) -> None:
+        """Keep the vector channel fresh after canonical text commits.
+
+        The default local hashing embedder runs synchronously (cheap, offline);
+        a remote provider takes the durable job path.  Embedding is derived
+        data, so a failure must never turn a successful parse into a failed
+        job; ``reindex --vectors`` and the pending-item backfill remain
+        explicit repair paths.
+        """
+
+        manager = self._vector_index
+        if manager is None or manager.embedder is None:
+            return
+        try:
+            if not manager.embedder.available():
+                return
+        except Exception:  # noqa: BLE001
+            return
+        provider_id = str(getattr(manager.embedder, "provider_id", ""))
+        if provider_id == "local_hashing":
+            try:
+                if manager.status().usable:
+                    manager.index_item(item_id)
+                    return
+            except Exception:  # noqa: BLE001 - embedding is derived data only
+                pass
+        try:
+            self._queue.enqueue(item_id, job_type=JobType.EMBED_DOCUMENT)
+        except Exception:  # noqa: BLE001 - never fail a committed parse
+            return
 
     def _report_progress(
         self, job_id: str, progress: int, *, now: datetime

@@ -9,19 +9,22 @@ instead of constructing repositories or touching SQLite.  The API:
   stable ``{"ok": false, "error": {...}}`` envelope;
 * never exposes Python tracebacks to external callers.
 
-M1 does not implement a named-pipe/server core.  This class is an in-process
-application-service adapter that keeps the boundary in one place so a future
-IPC transport can reuse exactly the same payloads and error contract.
+The same payload contract is exposed over the resident-core named-pipe
+transport; :class:`~infoworld.ipc.application.RemoteApplicationAPI` mirrors
+these methods without opening a second database connection.
 """
 
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Callable, Mapping
 
 from ..domain.errors import InfoWorldError
+from ..domain.retrieval import SearchFilters
+from ..domain.validation import ensure_utc
 from ..services.info_service import InfoService
 from .serialization import detail_payload, item_payload, search_result_payload
 
@@ -30,11 +33,14 @@ __all__ = [
     "default_data_dir",
 ]
 
+_UNSET: Any = object()
+
 _PUBLIC_OPERATIONS = frozenset(
     {
         "capture_text",
         "capture_file",
         "capture_url",
+        "update_item",
         "get",
         "get_item",
         "list",
@@ -42,6 +48,10 @@ _PUBLIC_OPERATIONS = frozenset(
         "list_details",
         "search",
         "search_details",
+        "search_hybrid",
+        "ask",
+        "agent_ask",
+        "agent_audit",
         "get_job",
         "list_jobs",
         "job_counts",
@@ -50,6 +60,12 @@ _PUBLIC_OPERATIONS = frozenset(
         "process_jobs",
         "index_status",
         "rebuild_index",
+        "rag_status",
+        "get_rag_settings",
+        "update_rag_settings",
+        "rebuild_vector_index",
+        "vector_index_status",
+        "index_pending_vectors",
         "get_parsing_settings",
         "update_parsing_settings",
         "parsing_status",
@@ -201,6 +217,46 @@ class ApplicationAPI:
         )
         return {"item_id": item.id, "item": item_payload(item)}
 
+    def update_item(
+        self,
+        item_id: str,
+        *,
+        expected_revision: int,
+        title: str | None | Any = _UNSET,
+        summary: str | None | Any = _UNSET,
+        category: str | None | Any = _UNSET,
+        tags: list[str] | tuple[str, ...] | Any = _UNSET,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
+        """Update whitelisted metadata with optimistic concurrency.
+
+        Omitted fields are left unchanged; passing ``None`` for ``summary`` or
+        ``category`` clears them.  A stale ``expected_revision`` raises
+        ``revision_conflict`` and writes nothing.
+        """
+
+        kwargs: dict[str, Any] = {}
+        for name, value in (
+            ("title", title),
+            ("summary", summary),
+            ("category", category),
+            ("tags", tags),
+        ):
+            if value is not _UNSET:
+                kwargs[name] = value
+        actor_kwargs = {} if actor is None else {"actor": actor}
+        item = self._service.update_item(
+            item_id,
+            expected_revision=expected_revision,
+            **kwargs,
+            **actor_kwargs,
+        )
+        return {
+            "item_id": item.id,
+            "item": item_payload(item),
+            "revision": item.current_revision,
+        }
+
     # ------------------------------------------------------------------
     # Read and search
     # ------------------------------------------------------------------
@@ -320,6 +376,87 @@ class ApplicationAPI:
             "count": len(details),
         }
 
+    def search_hybrid(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        mode: str = "hybrid",
+        item_type: str | None = None,
+        category: str | None = None,
+        tags: list[str] | tuple[str, ...] | None = None,
+        updated_after: str | datetime | None = None,
+        updated_before: str | datetime | None = None,
+        security_level: str | None = None,
+    ) -> dict[str, Any]:
+        """Fuse full-text and vector retrieval with explicit degradation."""
+
+        filters = _build_search_filters(
+            item_type=item_type,
+            category=category,
+            tags=tags,
+            updated_after=updated_after,
+            updated_before=updated_before,
+            security_level=security_level,
+        )
+        return self._service.search_hybrid(
+            query, limit=limit, mode=mode, filters=filters
+        )
+
+    def ask(
+        self,
+        question: str,
+        *,
+        limit: int = 8,
+        mode: str = "auto",
+        item_type: str | None = None,
+        category: str | None = None,
+        tags: list[str] | tuple[str, ...] | None = None,
+        updated_after: str | datetime | None = None,
+        updated_before: str | datetime | None = None,
+        security_level: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer a question with citations, or return an honest no-answer."""
+
+        filters = _build_search_filters(
+            item_type=item_type,
+            category=category,
+            tags=tags,
+            updated_after=updated_after,
+            updated_before=updated_before,
+            security_level=security_level,
+        )
+        return self._service.ask(
+            question, limit=limit, mode=mode, filters=filters
+        )
+
+    def agent_ask(
+        self,
+        question: str,
+        *,
+        limit: int = 8,
+        mode: str = "auto",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run the tool-orchestrated agent over read-only library tools."""
+
+        return self._service.agent_ask(
+            question, limit=limit, mode=mode, session_id=session_id
+        )
+
+    def agent_audit(
+        self,
+        *,
+        session_id: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Return recent agent tool invocations (arguments masked)."""
+
+        entries = self._service.agent_audit(
+            session_id=session_id, limit=limit
+        )
+        return {"entries": entries, "count": len(entries)}
+
     # ------------------------------------------------------------------
     # Durable background jobs
     # ------------------------------------------------------------------
@@ -408,6 +545,41 @@ class ApplicationAPI:
         return self._service.rebuild_index()
 
     # ------------------------------------------------------------------
+    # RAG settings and vector index administration
+    # ------------------------------------------------------------------
+    def rag_status(self) -> dict[str, Any]:
+        """Return provider availability and vector index state."""
+
+        return self._service.rag_status()
+
+    def get_rag_settings(self) -> dict[str, Any]:
+        """Return persisted RAG settings (no secret material)."""
+
+        return self._service.rag_settings()
+
+    def update_rag_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a partial RAG settings update and return the new status."""
+
+        return self._service.update_rag_settings(settings)
+
+    def rebuild_vector_index(self) -> dict[str, Any]:
+        """Embed every active chunk into a fresh vector generation."""
+
+        return self._service.rebuild_vector_index()
+
+    def vector_index_status(self) -> dict[str, Any]:
+        """Return the active embedding generation and pending counts."""
+
+        return self._service.vector_index_status()
+
+    def index_pending_vectors(self, *, limit: int = 100) -> dict[str, Any]:
+        """Backfill embeddings for items whose chunks lack vectors."""
+
+        return self._service.index_pending_vectors(limit=limit)
+
+    # ------------------------------------------------------------------
     # Parsing engine settings
     # ------------------------------------------------------------------
     def get_parsing_settings(self) -> dict[str, Any]:
@@ -478,6 +650,69 @@ class ApplicationAPI:
             return self.error_response(
                 RuntimeError("internal"), operation=operation
             )
+
+
+def _build_search_filters(
+    *,
+    item_type: str | None = None,
+    category: str | None = None,
+    tags: list[str] | tuple[str, ...] | None = None,
+    updated_after: str | datetime | None = None,
+    updated_before: str | datetime | None = None,
+    security_level: str | None = None,
+) -> SearchFilters | None:
+    """Build validated filters, or ``None`` when no constraint was requested."""
+
+    if (
+        item_type is None
+        and category is None
+        and not tags
+        and updated_after is None
+        and updated_before is None
+        and security_level is None
+    ):
+        return None
+    return SearchFilters(
+        item_type=item_type,
+        category=category,
+        tags=tuple(tags or ()),
+        updated_after=_parse_optional_datetime(updated_after, field="updated_after"),
+        updated_before=_parse_optional_datetime(
+            updated_before, field="updated_before"
+        ),
+        security_level=security_level,
+    )
+
+
+def _parse_optional_datetime(
+    value: str | datetime | None, *, field: str
+) -> datetime | None:
+    """Accept an ISO-8601 string or aware datetime; naive values are UTC."""
+
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return ensure_utc(value, field=field)
+    if not isinstance(value, str):
+        from ..domain.errors import ValidationError
+
+        raise ValidationError(f"{field} must be an ISO-8601 timestamp", field=field)
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        from ..domain.errors import ValidationError
+
+        raise ValidationError(
+            f"{field} must be an ISO-8601 timestamp", field=field
+        ) from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return ensure_utc(parsed, field=field)
 
 
 def _json_safe_details(details: Mapping[str, Any]) -> dict[str, Any]:

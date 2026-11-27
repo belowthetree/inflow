@@ -528,3 +528,89 @@ def test_synchronous_rust_style_client_interoperates(tmp_path: Path) -> None:
             assert response["result"] == {"pong": True, "protocol_version": 1}
         finally:
             kernel32.CloseHandle(handle)
+
+def test_pipe_rag_ask_update_and_vector_status(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    with _running_core(data_dir):
+        client = _client(data_dir)
+        captured = client.request(
+            "capture_text",
+            {
+                "text": "核心 RAG 管道测试：预算由财务部门确认，向量检索用于召回。",
+                "title": "管道 RAG",
+            },
+        )
+        item_id = captured["item_id"]
+
+        hybrid = client.request(
+            "search_hybrid", {"query": "预算", "mode": "hybrid"}
+        )
+        assert hybrid["mode"] == "hybrid"
+        assert hybrid["count"] >= 1
+        assert hybrid["hits"][0]["item_id"] == item_id
+        assert hybrid["degraded"] is False
+
+        answer = client.request("ask", {"question": "预算由谁确认？"})
+        assert answer["status"] == "answered"
+        assert answer["mode"] == "extractive"
+        assert answer["citations"]
+        assert answer["citations"][0]["item_id"] == item_id
+
+        rag = client.request("rag_status", {})
+        assert rag["vector_index"]["usable"] is True
+        assert rag["embedding"]["provider"] == "local_hashing"
+        assert '"api_key"' not in json.dumps(rag)
+
+        vector = client.request("vector_index_status", {})
+        assert vector["chunk_count"] >= 1
+        assert vector["pending_chunks"] == 0
+
+        updated = client.request(
+            "update_item",
+            {
+                "item_id": item_id,
+                "expected_revision": 1,
+                "title": "更新后的管道 RAG",
+                "tags": ["RAG", "预算"],
+            },
+        )
+        assert updated["revision"] == 2
+        assert updated["item"]["title"] == "更新后的管道 RAG"
+
+        found = client.request("search_hybrid", {"query": "更新后的管道"})
+        assert found["count"] >= 1
+        assert found["hits"][0]["title"] == "更新后的管道 RAG"
+
+        with pytest.raises(CoreClientError) as conflict:
+            client.request(
+                "update_item",
+                {
+                    "item_id": item_id,
+                    "expected_revision": 1,
+                    "title": "冲突",
+                },
+            )
+        assert conflict.value.code == "revision_conflict"
+        assert (
+            client.request("get", {"item_id": item_id})["current_revision"]
+            == 2
+        )
+
+        agent = client.request(
+            "agent_ask",
+            {"question": "预算由谁确认？", "mode": "deterministic"},
+        )
+        assert agent["mode"] == "deterministic"
+        assert agent["status"] == "answered"
+        assert [step["name"] for step in agent["tool_trace"]] == [
+            "info_search",
+            "info_ask",
+        ]
+
+        audit = client.request("agent_audit", {"limit": 10})
+        assert audit["count"] >= 2
+        assert {entry["tool"] for entry in audit["entries"]} >= {
+            "info_search",
+            "info_ask",
+        }
+        # Leaving the context manager stops the core cleanly.

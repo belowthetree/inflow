@@ -218,7 +218,7 @@ def test_internal_errors_do_not_leak(api, monkeypatch) -> None:
     def explode(*args, **kwargs):
         raise RuntimeError("boom C:/secret/path")
 
-    monkeypatch.setattr(api, "search", explode)
+    monkeypatch.setattr(api, "search_hybrid", explode)
     result = tools.info_search("alpha")
     rendered = json.dumps(result)
     assert result["error"]["code"] == "internal_error"
@@ -249,7 +249,14 @@ def test_mcp_sdk_registration_and_calls(api) -> None:
         return names, search, get, capture_allowed
 
     names, search, get, capture_allowed = asyncio.run(scenario())
-    assert names == {"info_search", "info_get", "info_capture"}
+    assert names == {
+        "info_search",
+        "info_ask",
+        "info_job_status",
+        "info_get",
+        "info_update",
+        "info_capture",
+    }
     assert search.is_error is False
     assert search.structured_content["ok"] is True
     assert search.structured_content["results"][0]["item_id"]

@@ -166,6 +166,75 @@ _APP_METHODS: dict[str, _AppMethod] = {
         frozenset({"settings"}),
     ),
     "parsing_status": _AppMethod("parsing_status", frozenset()),
+    "update_item": _AppMethod(
+        "update_item",
+        frozenset(
+            {
+                "item_id",
+                "expected_revision",
+                "title",
+                "summary",
+                "category",
+                "tags",
+                "actor",
+            }
+        ),
+        frozenset({"item_id", "expected_revision"}),
+    ),
+    "search_hybrid": _AppMethod(
+        "search_hybrid",
+        frozenset(
+            {
+                "query",
+                "limit",
+                "mode",
+                "item_type",
+                "category",
+                "tags",
+                "updated_after",
+                "updated_before",
+                "security_level",
+            }
+        ),
+        frozenset({"query"}),
+    ),
+    "ask": _AppMethod(
+        "ask",
+        frozenset(
+            {
+                "question",
+                "limit",
+                "mode",
+                "item_type",
+                "category",
+                "tags",
+                "updated_after",
+                "updated_before",
+                "security_level",
+            }
+        ),
+        frozenset({"question"}),
+    ),
+    "rag_status": _AppMethod("rag_status", frozenset()),
+    "get_rag_settings": _AppMethod("get_rag_settings", frozenset()),
+    "update_rag_settings": _AppMethod(
+        "update_rag_settings",
+        frozenset({"settings"}),
+        frozenset({"settings"}),
+    ),
+    "rebuild_vector_index": _AppMethod("rebuild_vector_index", frozenset()),
+    "vector_index_status": _AppMethod("vector_index_status", frozenset()),
+    "index_pending_vectors": _AppMethod(
+        "index_pending_vectors", frozenset({"limit"})
+    ),
+    "agent_ask": _AppMethod(
+        "agent_ask",
+        frozenset({"question", "limit", "mode", "session_id"}),
+        frozenset({"question"}),
+    ),
+    "agent_audit": _AppMethod(
+        "agent_audit", frozenset({"session_id", "limit"})
+    ),
 }
 
 

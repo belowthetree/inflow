@@ -1,0 +1,439 @@
+﻿"""Tests for RAG settings validation, merging, and persistence."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from infoworld.domain.errors import ValidationError
+from infoworld.rag.settings import (
+    RAG_SETTINGS_KEY,
+    EmbeddingSettings,
+    LlmSettings,
+    RagSettings,
+    load_rag_settings,
+    merge_rag_settings,
+    save_rag_settings,
+)
+from infoworld.storage import Database
+
+
+# ----------------------------------------------------------------------
+# Defaults and decoding
+# ----------------------------------------------------------------------
+def test_defaults_use_local_hashing_and_no_llm() -> None:
+    settings = RagSettings()
+
+    assert settings.embedding.provider == "local_hashing"
+    assert settings.embedding.model == "hashing-v2"
+    assert settings.embedding.dimensions == 384
+    assert settings.embedding.base_url == ""
+    assert settings.embedding.api_key_env == ""
+    assert settings.embedding.timeout_seconds == 30.0
+
+    assert settings.llm.provider == "none"
+    assert settings.llm.model == ""
+    assert settings.llm.base_url == ""
+    assert settings.llm.api_key_env == ""
+    assert settings.llm.temperature == 0.0
+    assert settings.llm.max_tokens == 1024
+
+    assert settings.fts_candidate_limit == 60
+    assert settings.vector_candidate_limit == 60
+    assert settings.context_max_chars == 6000
+    assert settings.rrf_k == 60
+    assert settings.max_context_chunks_per_item == 2
+
+
+def test_to_dict_is_json_serialisable_and_round_trips() -> None:
+    payload = RagSettings().to_dict()
+
+    # The payload must survive a JSON round trip for app_metadata storage.
+    encoded = json.dumps(payload)
+    assert json.loads(encoded) == payload
+    assert RagSettings.from_dict(payload) == RagSettings()
+
+
+def test_embedding_settings_from_dict_is_strict() -> None:
+    with pytest.raises(ValidationError) as caught:
+        EmbeddingSettings.from_dict({"api_key": "sk-secret"})
+    assert caught.value.field == "embedding"
+    assert caught.value.details["unknown"] == ["api_key"]
+
+    with pytest.raises(ValidationError):
+        EmbeddingSettings.from_dict({"bogus": 1, "dimensions": 128})
+    with pytest.raises(ValidationError):
+        EmbeddingSettings.from_dict("not-an-object")  # type: ignore[arg-type]
+
+
+def test_rag_settings_from_dict_rejects_unknown_and_secret_keys() -> None:
+    with pytest.raises(ValidationError) as caught:
+        RagSettings.from_dict({"unknown_field": 1})
+    assert caught.value.field == "settings"
+    assert caught.value.details["unknown"] == ["unknown_field"]
+
+    # API keys are never accepted through settings: only env var names.
+    with pytest.raises(ValidationError) as caught:
+        RagSettings.from_dict({"embedding": {"api_key": "sk-secret"}})
+    assert caught.value.field == "embedding"
+    assert caught.value.details["unknown"] == ["api_key"]
+
+    with pytest.raises(ValidationError) as caught:
+        RagSettings.from_dict({"llm": {"api_key": "sk-secret"}})
+    assert caught.value.field == "llm"
+    assert caught.value.details["unknown"] == ["api_key"]
+
+    with pytest.raises(ValidationError):
+        RagSettings.from_dict("not-an-object")  # type: ignore[arg-type]
+
+
+# ----------------------------------------------------------------------
+# EmbeddingSettings validation
+# ----------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("kwargs", "field"),
+    [
+        ({"provider": "magic"}, "embedding.provider"),
+        ({"provider": ""}, "embedding.provider"),
+        ({"dimensions": 0}, "embedding.dimensions"),
+        ({"dimensions": 15}, "embedding.dimensions"),
+        ({"dimensions": 8193}, "embedding.dimensions"),
+        ({"dimensions": True}, "embedding.dimensions"),
+        ({"dimensions": "384"}, "embedding.dimensions"),
+        ({"timeout_seconds": 0}, "embedding.timeout_seconds"),
+        ({"timeout_seconds": 301}, "embedding.timeout_seconds"),
+        ({"api_key_env": "1BAD"}, "embedding.api_key_env"),
+        ({"api_key_env": "BAD-NAME"}, "embedding.api_key_env"),
+        ({"api_key_env": "WITH SPACE"}, "embedding.api_key_env"),
+        # local_hashing ignores base_url, so a URL is rejected instead of
+        # silently being ignored.
+        ({"base_url": "http://127.0.0.1:11434"}, "embedding.base_url"),
+        ({"provider": "ollama", "base_url": "ftp://example.test"}, "embedding.base_url"),
+        ({"provider": "openai_compatible"}, "embedding.base_url"),
+        (
+            {
+                "provider": "openai_compatible",
+                "base_url": "https://api.test/v1",
+                "model": "",
+            },
+            "embedding.model",
+        ),
+        ({"provider": "ollama", "model": ""}, "embedding.model"),
+    ],
+)
+def test_embedding_settings_rejects_invalid_values(kwargs, field) -> None:
+    with pytest.raises(ValidationError) as caught:
+        EmbeddingSettings(**kwargs)
+    assert caught.value.field == field
+
+
+def test_embedding_settings_accepts_valid_remote_configuration() -> None:
+    ollama = EmbeddingSettings(provider="ollama", model="bge-m3", dimensions=1024)
+    assert ollama.provider == "ollama"
+
+    compatible = EmbeddingSettings(
+        provider="openai_compatible",
+        model="text-embedding-3-small",
+        dimensions=1536,
+        base_url="https://api.example.test/v1/",
+        api_key_env="INFOWORLD_EMBED_KEY",
+    )
+    assert compatible.base_url == "https://api.example.test/v1"
+    assert compatible.to_dict()["api_key_env"] == "INFOWORLD_EMBED_KEY"
+
+
+# ----------------------------------------------------------------------
+# LlmSettings validation
+# ----------------------------------------------------------------------
+def test_llm_settings_requires_endpoint_and_model_for_compatible() -> None:
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="openai_compatible")
+    assert caught.value.field == "llm.base_url"
+
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(
+            provider="openai_compatible", base_url="https://api.example.test/v1"
+        )
+    assert caught.value.field == "llm.model"
+
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="openai_compatible", model="gpt-4o-mini")
+    assert caught.value.field == "llm.base_url"
+
+
+def test_llm_settings_none_provider_rejects_configured_fields() -> None:
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="none", model="gpt-4o-mini")
+    assert caught.value.field == "llm.provider"
+
+    with pytest.raises(ValidationError):
+        LlmSettings(provider="none", base_url="https://api.example.test/v1")
+    with pytest.raises(ValidationError):
+        LlmSettings(provider="none", api_key_env="INFOWORLD_LLM_KEY")
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="magic")
+    assert caught.value.field == "llm.provider"
+
+
+def test_llm_settings_ollama_defaults_base_url() -> None:
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="ollama")
+    assert caught.value.field == "llm.model"
+
+    ollama = LlmSettings(provider="ollama", model="qwen2.5")
+    assert ollama.base_url == "http://127.0.0.1:11434"
+    assert ollama.provider == "ollama"
+
+    compatible = LlmSettings(
+        provider="openai_compatible",
+        model="gpt-4o-mini",
+        base_url="https://api.example.test/v1",
+        temperature=0.3,
+        max_tokens=256,
+    )
+    assert compatible.max_tokens == 256
+    assert compatible.temperature == pytest.approx(0.3)
+
+
+# ----------------------------------------------------------------------
+# merge_rag_settings
+# ----------------------------------------------------------------------
+def test_merge_partial_top_level_update_preserves_other_fields() -> None:
+    merged = merge_rag_settings(RagSettings(), {"fts_candidate_limit": 7})
+
+    assert merged.fts_candidate_limit == 7
+    assert merged.vector_candidate_limit == 60
+    assert merged.context_max_chars == 6000
+    assert merged.rrf_k == 60
+    assert merged.max_context_chunks_per_item == 2
+    assert merged.embedding == EmbeddingSettings()
+    assert merged.llm == LlmSettings()
+
+
+def test_merge_provider_switch_fills_embedding_defaults() -> None:
+    ollama = merge_rag_settings(RagSettings(), {"embedding": {"provider": "ollama"}})
+    assert ollama.embedding.provider == "ollama"
+    assert ollama.embedding.model == "bge-m3"
+    assert ollama.embedding.dimensions == 1024
+
+    # Switching back restores hashing defaults and clears the unused URL.
+    back = merge_rag_settings(ollama, {"embedding": {"provider": "local_hashing"}})
+    assert back.embedding.provider == "local_hashing"
+    assert back.embedding.model == "hashing-v2"
+    assert back.embedding.dimensions == 384
+    assert back.embedding.base_url == ""
+
+    custom = merge_rag_settings(
+        RagSettings(),
+        {
+            "embedding": {
+                "provider": "ollama",
+                "model": "nomic-embed-text",
+                "dimensions": 768,
+            }
+        },
+    )
+    assert custom.embedding.model == "nomic-embed-text"
+    assert custom.embedding.dimensions == 768
+
+
+def test_merge_embedding_patch_keeps_unchanged_fields() -> None:
+    current = RagSettings(
+        embedding=EmbeddingSettings(
+            provider="ollama", model="bge-m3", dimensions=1024, timeout_seconds=10.0
+        )
+    )
+
+    merged = merge_rag_settings(current, {"embedding": {"dimensions": 512}})
+
+    assert merged.embedding.provider == "ollama"
+    assert merged.embedding.model == "bge-m3"
+    assert merged.embedding.dimensions == 512
+    assert merged.embedding.timeout_seconds == 10.0
+
+
+def test_merge_switching_to_openai_compatible_requires_model_and_url() -> None:
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), {"embedding": {"provider": "openai_compatible"}})
+    assert caught.value.field == "embedding.base_url"
+
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(
+            RagSettings(),
+            {
+                "embedding": {
+                    "provider": "openai_compatible",
+                    "base_url": "https://api.example.test/v1",
+                }
+            },
+        )
+    assert caught.value.field == "embedding.model"
+
+
+def test_merge_llm_provider_switch_uses_defaults() -> None:
+    ollama = merge_rag_settings(
+        RagSettings(), {"llm": {"provider": "ollama", "model": "qwen2.5"}}
+    )
+    assert ollama.llm.provider == "ollama"
+    assert ollama.llm.base_url == "http://127.0.0.1:11434"
+    assert ollama.llm.model == "qwen2.5"
+
+    cleared = merge_rag_settings(ollama, {"llm": {"provider": "none"}})
+    assert cleared.llm == LlmSettings()
+
+
+@pytest.mark.parametrize(
+    ("patch", "field"),
+    [
+        ({"unknown": 1}, "settings"),
+        ({"api_key": "sk-secret"}, "settings"),
+        ({"embedding": {"api_key": "sk-secret"}}, "embedding"),
+        ({"embedding": {"bogus": 1}}, "embedding"),
+        ({"llm": {"api_key": "sk-secret"}}, "llm"),
+        ({"llm": {"bogus": 1}}, "llm"),
+    ],
+)
+def test_merge_rejects_unknown_and_secret_keys(patch, field) -> None:
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), patch)
+    assert caught.value.field == field
+
+
+def test_merge_rejects_invalid_patch_shapes_and_values() -> None:
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), ["not", "a", "mapping"])  # type: ignore[arg-type]
+    assert caught.value.field == "settings"
+
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), {"embedding": "ollama"})
+    assert caught.value.field == "embedding"
+
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), {"llm": None})
+    assert caught.value.field == "llm"
+
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), {"rrf_k": 0})
+    assert caught.value.field == "rrf_k"
+
+    with pytest.raises(ValidationError) as caught:
+        merge_rag_settings(RagSettings(), {"fts_candidate_limit": True})
+    assert caught.value.field == "fts_candidate_limit"
+
+
+# ----------------------------------------------------------------------
+# Persistence
+# ----------------------------------------------------------------------
+def test_load_rag_settings_returns_defaults_when_missing(tmp_path) -> None:
+    db = Database(tmp_path / "settings.db")
+    try:
+        with db.read() as conn:
+            assert load_rag_settings(conn) == RagSettings()
+    finally:
+        db.close()
+
+
+def test_save_and_load_rag_settings_round_trip(tmp_path) -> None:
+    custom = RagSettings(
+        embedding=EmbeddingSettings(
+            provider="openai_compatible",
+            model="text-embedding-3-small",
+            dimensions=1536,
+            base_url="https://api.example.test/v1",
+            api_key_env="INFOWORLD_EMBED_KEY",
+            timeout_seconds=12.5,
+        ),
+        llm=LlmSettings(
+            provider="openai_compatible",
+            model="gpt-4o-mini",
+            base_url="https://api.example.test/v1",
+            api_key_env="INFOWORLD_LLM_KEY",
+            temperature=0.3,
+            max_tokens=256,
+        ),
+        fts_candidate_limit=40,
+        vector_candidate_limit=80,
+        context_max_chars=4000,
+        rrf_k=30,
+        max_context_chunks_per_item=3,
+    )
+    db = Database(tmp_path / "settings.db")
+    try:
+        with db.transaction() as conn:
+            save_rag_settings(conn, custom)
+
+        with db.read() as conn:
+            loaded = load_rag_settings(conn)
+        assert loaded == custom
+
+        # Only the env var *names* are persisted; secret values never are.
+        with db.read() as conn:
+            raw = conn.execute(
+                "SELECT value FROM app_metadata WHERE key = ?", (RAG_SETTINGS_KEY,)
+            ).fetchone()[0]
+        assert "INFOWORLD_EMBED_KEY" in raw
+        assert "sk-" not in raw
+    finally:
+        db.close()
+
+
+def test_save_rag_settings_twice_updates_without_duplicate_key_error(tmp_path) -> None:
+    db = Database(tmp_path / "settings.db")
+    try:
+        with db.transaction() as conn:
+            save_rag_settings(conn, RagSettings())
+
+        updated = merge_rag_settings(RagSettings(), {"rrf_k": 30})
+        with db.transaction() as conn:
+            save_rag_settings(conn, updated)
+
+        with db.read() as conn:
+            assert load_rag_settings(conn) == updated
+            count = conn.execute(
+                "SELECT COUNT(*) FROM app_metadata WHERE key = ?", (RAG_SETTINGS_KEY,)
+            ).fetchone()[0]
+        assert count == 1
+    finally:
+        db.close()
+
+
+def test_save_rag_settings_rejects_wrong_type(tmp_path) -> None:
+    db = Database(tmp_path / "settings.db")
+    try:
+        with pytest.raises(TypeError):
+            with db.transaction() as conn:
+                save_rag_settings(conn, {"embedding": {}})  # type: ignore[arg-type]
+        # The failed call must not leave a partial row behind.
+        with db.read() as conn:
+            assert load_rag_settings(conn) == RagSettings()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        "[]",
+        "null",
+        json.dumps({"version": 99}),
+        json.dumps({"version": 99, "embedding": {"provider": "magic"}}),
+        json.dumps({"version": 1, "unknown": 1}),
+        json.dumps({"version": 1, "embedding": {"api_key": "sk-secret"}}),
+        json.dumps({"version": 1, "embedding": {"dimensions": 3}}),
+    ],
+)
+def test_corrupt_or_unsupported_settings_fall_back_to_defaults(tmp_path, payload) -> None:
+    db = Database(tmp_path / "settings.db")
+    try:
+        with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO app_metadata(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (RAG_SETTINGS_KEY, payload),
+            )
+        with db.read() as conn:
+            assert load_rag_settings(conn) == RagSettings()
+    finally:
+        db.close()

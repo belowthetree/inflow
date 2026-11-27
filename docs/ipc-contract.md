@@ -131,11 +131,16 @@
 - `capture_text`
 - `capture_file`（桌面只允许用户通过原生拖放或文件选择器显式选中的单个绝对文件路径；Rust 侧校验路径必须是已存在的普通文件，不接受目录、通配符或从不可信文本拼接出的路径）
 - `capture_url`
+- `update_item`（`{"item_id", "expected_revision", "title"?, "summary"?, "category"?, "tags"?}`；只改白名单元数据，版本冲突返回 `revision_conflict` 且不写库）
 - `get`
 - `list`
 - `list_details`
 - `search`
 - `search_details`
+- `search_hybrid`（FTS5 + 向量 RRF 融合；参数 `query`、`limit`、`mode=hybrid|fts|vector`、`item_type`、`category`、`tags`、`updated_after`、`updated_before`、`security_level`；结果含 `hits`、`channels`、`degraded`、`degraded_reason`、`vector` 状态）
+- `ask`（RAG 回答；参数 `question`、`limit`、`mode=auto|extractive|llm` 及同一套过滤器；返回 `status=answered|no_answer`、`answer`、`citations`、`evidence`、`grounded`、`degraded`）
+- `agent_ask`（工具编排 Agent；参数 `question`、`limit`、`mode=auto|llm|deterministic`、`session_id`；返回 `mode`、`status`、`answer`、`citations`、`steps`、`tool_trace`）
+- `agent_audit`（工具调用审计；参数 `session_id`、`limit`；返回 `entries`，参数已截断并按密钥名脱敏）
 - `get_job`
 - `list_jobs`（每条任务附带 `item_title` / `item_type`，由核心批量补齐，桌面端一次请求即可渲染任务中心）
 - `job_counts`（各状态精确计数，供标题栏徽标使用）
@@ -143,12 +148,17 @@
 - `retry_job`
 - `process_jobs`（默认不从普通桌面请求开放，由核心内部调度调用）
 - `index_status`（活动索引代际、分块版本与计数）
-- `rebuild_index`（从全部规范文本重建分块索引）
+- `rebuild_index`（从全部规范文本重建分块索引；随后更新向量索引状态）
+- `rag_status`（Embedding / Chat 提供方、向量代际、分块索引与降级原因）
+- `get_rag_settings` / `update_rag_settings`（`{"settings": {...}}`；API Key 只保存环境变量名，绝不保存明文）
+- `rebuild_vector_index` / `vector_index_status` / `index_pending_vectors`（向量索引重建、状态与增量补齐）
 - `get_parsing_settings`（OCR/ASR 引擎与路径）
 - `update_parsing_settings`（`{"settings": {...}}`，部分字段合并并校验）
 - `parsing_status`（当前 OCR/ASR 引擎可用性与检测详情）
 
 `list_details` 与 `list` 参数相同，返回 `{"items": [<详情负载>...], "count", "limit", "offset"}`；`search_details` 与 `search` 参数相同，返回 `{"query", "items": [<详情负载>...], "count"}`，`items` 保持搜索排名。详情负载与 `get` 的返回结构一致，因此列表、搜索与详情共用同一 DTO，不再需要逐条 `get`。
+
+`search_hybrid` 默认启用向量通道；向量模型不可用或索引未生成时必须返回 `degraded=true` 和稳定原因（`vector_disabled`、`embedding_provider_unavailable`、`vector_index_unavailable`、`vector_index_incomplete`、`mode_fts`），不得把"向量未生成"等同于"没有相关信息"。`ask` 在证据不足时返回 `status=no_answer`，不编造回答。
 
 桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
 

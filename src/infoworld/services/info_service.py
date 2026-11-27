@@ -1,13 +1,14 @@
-"""Public application service for capturing, reading, listing, and searching.
+"""Public application service for capturing, reading, searching, and answering.
 
-Every entry point (desktop bridge, CLI, MCP, future API) must use
+Every entry point (desktop bridge, CLI, MCP, API) must use
 :class:`InfoService` instead of touching SQLite or the object store directly.
 The service owns the database connection and must be closed when no longer
 needed; it also works as a context manager.
 
-M1 deliberately performs no parsing, OCR, network fetching, model calls, or
-background jobs.  Captured input is persisted immediately and is not lost if
-later stages are unavailable.
+Captured input is persisted transactionally before any derived work.  Derived
+layers (canonical text, chunks, embeddings) are refreshed after commit and may
+degrade independently; a failure in mapping, classification, parsing, or vector
+indexing never loses the original item.
 """
 
 from __future__ import annotations
@@ -59,7 +60,8 @@ from ..domain.validation import (
     utc_now,
 )
 from ..classification import classify_item
-from ..jobs.models import Job, JobStatus
+from ..domain.retrieval import SearchFilters
+from ..jobs.models import Job, JobStatus, JobType
 from ..jobs.queue import JobQueue
 from ..parsing import (
     ParsingSettings,
@@ -69,6 +71,14 @@ from ..parsing import (
     save_settings,
 )
 from ..parsing.chunking import CHUNKER_VERSION
+from ..rag.chat import build_chat_provider, chat_status
+from ..rag.embeddings import EmbeddingError, build_embedding_provider
+from ..rag.settings import (
+    RagSettings,
+    load_rag_settings,
+    merge_rag_settings,
+    save_rag_settings,
+)
 from ..storage import (
     AssetRepository,
     ChunkRepository,
@@ -80,12 +90,15 @@ from ..storage import (
     RevisionRepository,
     SearchRepository,
     SourceRepository,
+    VectorIndexManager,
     sha256_file,
     tokenize_search_query,
 )
 
 _DEFAULT_DATABASE_FILENAME = "infoworld.db"
 _DEFAULT_OBJECTS_DIRECTORY = "objects"
+_UNSET: Any = object()
+_MAX_SUMMARY_LENGTH = 4000
 
 
 def _new_id() -> str:
@@ -131,6 +144,22 @@ def _reject_secret(level: SecurityLevel) -> SecurityLevel:
     return level
 
 
+def _clean_summary(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("summary must be text", field="summary")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > _MAX_SUMMARY_LENGTH:
+        raise ValidationError(
+            f"summary must be at most {_MAX_SUMMARY_LENGTH} characters",
+            field="summary",
+        )
+    return cleaned
+
+
 def _infer_item_type(mime_type: str) -> ItemType:
     if mime_type.startswith("image/"):
         return ItemType.IMAGE
@@ -156,7 +185,7 @@ def _infer_item_type(mime_type: str) -> ItemType:
 
 
 class InfoService:
-    """The single public business interface for the InfoWorld M1 core."""
+    """The single public business interface for the InfoWorld local core."""
 
     def __init__(
         self,
@@ -200,9 +229,20 @@ class InfoService:
             self._index.ensure_current()
             with self._db.read() as conn:
                 self._parsing_settings = load_settings(conn)
+                self._rag_settings = load_rag_settings(conn)
             self._parser_registry = build_default_registry(
                 settings=self._parsing_settings
             )
+            self._embedder = self._build_embedder(self._rag_settings)
+            self._chat_provider = build_chat_provider(self._rag_settings.llm)
+            self._vector_index = VectorIndexManager(
+                self._db, embedder=self._embedder
+            )
+            # Vector retrieval is optional: failures are recorded in the index
+            # status and degrade hybrid search instead of blocking startup.
+            self._vector_index.ensure_current()
+            self._hybrid_searcher_cache: Any | None = None
+            self._agent_service_cache: Any | None = None
         except Exception:
             self._db.close()
             raise
@@ -222,6 +262,86 @@ class InfoService:
     def _ensure_open(self) -> None:
         if self._closed:
             raise ServiceClosedError("InfoService is closed")
+
+    # ------------------------------------------------------------------
+    # RAG wiring
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _build_embedder(settings: RagSettings) -> Any | None:
+        """Build the configured embedding provider; never block startup.
+
+        A misconfigured provider degrades hybrid retrieval to full-text mode
+        (reported through ``rag status``) instead of making the whole core
+        unusable.
+        """
+
+        try:
+            return build_embedding_provider(settings.embedding)
+        except InfoWorldError:
+            return None
+
+    def _maybe_update_embeddings(self, item_id: str) -> None:
+        """Keep the vector channel fresh after a write commits.
+
+        The default local hashing embedder is cheap, so it runs synchronously
+        after the transaction commits and keeps the offline workflow usable
+        without a worker pass.  Remote providers take the durable job path so a
+        slow or unavailable endpoint can never block capture.  Either way,
+        failures are non-fatal: the library remains fully searchable through
+        FTS and hybrid search reports the vector channel as degraded.
+        """
+
+        embedder = self._embedder
+        if embedder is None:
+            return
+        try:
+            if not embedder.available():
+                return
+        except Exception:  # noqa: BLE001 - broken provider means unavailable
+            return
+        if getattr(embedder, "provider_id", "") == "local_hashing":
+            try:
+                if self._vector_index.status().usable:
+                    self._vector_index.index_item(item_id)
+                    return
+            except Exception:  # noqa: BLE001 - embedding is derived data only
+                pass
+        try:
+            self._jobs.enqueue(item_id, job_type=JobType.EMBED_DOCUMENT)
+        except Exception:  # noqa: BLE001 - never fail a committed capture
+            return
+
+    def _hybrid_searcher(self) -> Any:
+        from ..rag.hybrid import HybridSearcher
+
+        if self._hybrid_searcher_cache is None:
+            self._hybrid_searcher_cache = HybridSearcher(
+                self._db,
+                embedder=self._embedder,
+                vector_manager=self._vector_index,
+                rrf_k=self._rag_settings.rrf_k,
+                fts_candidate_limit=self._rag_settings.fts_candidate_limit,
+                vector_candidate_limit=self._rag_settings.vector_candidate_limit,
+            )
+        return self._hybrid_searcher_cache
+
+    def _answer_service(self) -> Any:
+        from ..rag.answer import AnswerService
+
+        return AnswerService(
+            self._hybrid_searcher(),
+            chat_provider=self._chat_provider,
+            settings=self._rag_settings,
+        )
+
+    def _agent_service(self) -> Any:
+        from ..agent.service import AgentService
+
+        if self._agent_service_cache is None:
+            self._agent_service_cache = AgentService(
+                self, chat_provider=self._chat_provider
+            )
+        return self._agent_service_cache
 
     # ------------------------------------------------------------------
     # Capture
@@ -320,6 +440,7 @@ class InfoService:
             self._documents.add(conn, document, item_title=item.title)
             self._index.chunk_document(conn, document, item_title=item.title)
             self._revisions.add(conn, revision)
+        self._maybe_update_embeddings(item_id)
         return item
 
     def capture_file(
@@ -573,6 +694,146 @@ class InfoService:
             created_at=now,
         )
 
+    def update_item(
+        self,
+        item_id: str,
+        *,
+        expected_revision: int,
+        title: str | None | Any = _UNSET,
+        summary: str | None | Any = _UNSET,
+        category: str | None | Any = _UNSET,
+        tags: tuple[str, ...] | list[str] | Any = _UNSET,
+        actor: ActorKind | str = ActorKind.USER,
+    ) -> Item:
+        """Update whitelisted item metadata using optimistic concurrency.
+
+        Only ``title``, ``summary``, ``category`` and ``tags`` can change.  The
+        item revision is incremented and a :class:`Revision` records the patch;
+        a metadata update also creates a new canonical-document revision (same
+        text) so current-revision search, chunk titles and citations stay
+        consistent.  A stale ``expected_revision`` never writes anything and
+        raises ``revision_conflict``.
+        """
+
+        self._ensure_open()
+        canonical_id = coerce_uuid(item_id, field="item_id")
+        if (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, int)
+            or expected_revision < 1
+        ):
+            raise ValidationError(
+                "expected_revision must be a positive integer",
+                field="expected_revision",
+            )
+        resolved_actor = ActorKind.parse(actor, field="actor")
+        if not any(
+            value is not _UNSET
+            for value in (title, summary, category, tags)
+        ):
+            raise ValidationError(
+                "provide at least one field to update", field="title"
+            )
+
+        now = utc_now()
+        with self._db.transaction() as conn:
+            item = self._items.get(conn, canonical_id)
+            if item is None:
+                raise ItemNotFoundError(canonical_id)
+            if item.current_revision != expected_revision:
+                raise InfoWorldError(
+                    "item revision conflict",
+                    code="revision_conflict",
+                    details={
+                        "item_id": canonical_id,
+                        "expected_revision": expected_revision,
+                        "current_revision": item.current_revision,
+                    },
+                )
+            updated_title = item.title
+            if title is not _UNSET:
+                updated_title = normalize_title(title)
+            updated_summary = item.summary
+            if summary is not _UNSET:
+                updated_summary = _clean_summary(summary)
+            updated_category = item.category
+            if category is not _UNSET:
+                updated_category = category
+            updated_tags = item.tags
+            if tags is not _UNSET:
+                if isinstance(tags, str) or tags is None:
+                    raise ValidationError(
+                        "tags must be a list of strings", field="tags"
+                    )
+                updated_tags = tuple(tags)
+
+            new_revision = item.current_revision + 1
+            updated = Item(
+                id=item.id,
+                title=updated_title,
+                primary_type=item.primary_type,
+                security_level=item.security_level,
+                cloud_policy=item.cloud_policy,
+                current_revision=new_revision,
+                created_at=item.created_at,
+                updated_at=now,
+                summary=updated_summary,
+                deleted_at=item.deleted_at,
+                category=updated_category,
+                tags=updated_tags,
+            )
+            if not self._items.update_metadata(conn, updated):
+                raise ItemNotFoundError(canonical_id)
+
+            changes: dict[str, Any] = {}
+            if title is not _UNSET:
+                changes["title"] = updated.title
+            if summary is not _UNSET:
+                changes["summary"] = updated.summary
+            if category is not _UNSET:
+                changes["category"] = updated.category
+            if tags is not _UNSET:
+                changes["tags"] = list(updated.tags)
+            self._revisions.add(
+                conn,
+                Revision(
+                    id=_new_id(),
+                    item_id=canonical_id,
+                    revision=new_revision,
+                    patch={
+                        "operation": "update_item",
+                        "fields": changes,
+                    },
+                    actor=resolved_actor,
+                    created_at=now,
+                ),
+            )
+
+            documents = self._documents.list_for_item(conn, canonical_id)
+            latest = (
+                max(documents, key=lambda document: document.revision)
+                if documents
+                else None
+            )
+            if latest is not None:
+                document = Document(
+                    id=_new_id(),
+                    item_id=canonical_id,
+                    revision=new_revision,
+                    canonical_text=latest.canonical_text,
+                    parser_id=latest.parser_id,
+                    parser_version=latest.parser_version,
+                    content_hash=latest.content_hash,
+                    created_at=now,
+                    source_locator=latest.source_locator,
+                )
+                self._documents.add(conn, document, item_title=updated.title)
+                self._index.chunk_document(
+                    conn, document, item_title=updated.title
+                )
+        self._maybe_update_embeddings(canonical_id)
+        return updated
+
     # ------------------------------------------------------------------
     # Read and search
     # ------------------------------------------------------------------
@@ -780,6 +1041,87 @@ class InfoService:
             ]
             return self._details_for_items(conn, ordered_items)
 
+    def search_hybrid(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        mode: str = "hybrid",
+        filters: SearchFilters | None = None,
+    ) -> dict[str, Any]:
+        """Run hybrid (FTS + vector) retrieval and return a JSON-safe payload.
+
+        Degradation is explicit: when the vector index is unavailable the
+        result carries ``degraded``/``degraded_reason`` and full-text hits,
+        rather than pretending the library has no matching information.
+        """
+
+        self._ensure_open()
+        result = self._hybrid_searcher().search(
+            query, limit=limit, mode=mode, filters=filters
+        )
+        return result.to_dict()
+
+    def ask(
+        self,
+        question: str,
+        *,
+        limit: int = 8,
+        mode: str = "auto",
+        filters: SearchFilters | None = None,
+    ) -> dict[str, Any]:
+        """Answer a question with citations, or return an honest ``no_answer``."""
+
+        self._ensure_open()
+        answer = self._answer_service().ask(
+            question, limit=limit, mode=mode, filters=filters
+        )
+        return answer.to_dict()
+
+    def agent_ask(
+        self,
+        question: str,
+        *,
+        limit: int = 8,
+        mode: str = "auto",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run the tool-orchestrated agent (read-only tools) over the library.
+
+        When a chat model is configured the engine runs a bounded tool-calling
+        loop; otherwise a deterministic ``info_search`` -> ``info_ask`` plan is
+        executed through the same registry, policy, and audit trail.
+        """
+
+        self._ensure_open()
+        session = session_id
+        if session is None:
+            session = f"agent-{uuid.uuid4()}"
+        return self._agent_service().run(
+            question, session_id=session, mode=mode, limit=limit
+        )
+
+    def agent_audit(
+        self,
+        *,
+        session_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Return recent agent tool invocations (masked arguments)."""
+
+        self._ensure_open()
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= 200
+        ):
+            raise ValidationError(
+                "limit must be an integer between 1 and 200", field="limit"
+            )
+        return self._agent_service().audit(
+            session_id=session_id, limit=limit
+        )
+
     def _details_for_items(
         self, conn: sqlite3.Connection, items: list[Item]
     ) -> list[ItemDetail]:
@@ -884,6 +1226,7 @@ class InfoService:
             self._objects,
             queue=self._jobs,
             index_manager=self._index,
+            vector_manager=self._vector_index,
             registry=self._parser_registry,
         )
         return processing.run(max_jobs=max_jobs)
@@ -931,7 +1274,131 @@ class InfoService:
         """Rebuild the chunk index from canonical text in one transaction."""
 
         self._ensure_open()
-        return self._index.rebuild().to_dict()
+        status = self._index.rebuild()
+        # Chunks changed generation, so previously built vectors no longer
+        # describe the active chunks.  Rebuild them when a provider exists;
+        # failures are recorded in the vector index status, not raised here.
+        self._vector_index.ensure_current()
+        self._hybrid_searcher_cache = None
+        return status.to_dict()
+
+    # ------------------------------------------------------------------
+    # Retrieval settings and vector index administration
+    # ------------------------------------------------------------------
+    def rag_settings(self) -> dict[str, Any]:
+        """Return persisted RAG settings (never secret material)."""
+
+        self._ensure_open()
+        return self._rag_settings.to_dict()
+
+    def update_rag_settings(
+        self, patch: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Validate and persist a partial RAG settings update.
+
+        Provider construction happens before the write so an invalid provider
+        configuration cannot be persisted.  Switching the embedding provider
+        starts a synchronous shadow rebuild bound to the active chunk
+        generation; the previous generation stays available for rollback.
+        """
+
+        self._ensure_open()
+        merged = merge_rag_settings(self._rag_settings, patch)
+        embedding_changed = merged.embedding != self._rag_settings.embedding
+        llm_changed = merged.llm != self._rag_settings.llm
+        new_embedder = self._embedder
+        if embedding_changed:
+            new_embedder = build_embedding_provider(merged.embedding)
+        new_chat = self._chat_provider
+        if llm_changed:
+            new_chat = build_chat_provider(merged.llm)
+        with self._db.transaction() as conn:
+            save_rag_settings(conn, merged)
+        self._rag_settings = merged
+        self._embedder = new_embedder
+        self._chat_provider = new_chat
+        self._hybrid_searcher_cache = None
+        self._agent_service_cache = None
+        self._vector_index.set_embedder(new_embedder)
+        if embedding_changed:
+            self._vector_index.ensure_current()
+        return self.rag_status()
+
+    def rag_status(self) -> dict[str, Any]:
+        """Report provider availability, vector generation, and index state."""
+
+        self._ensure_open()
+        embedder = self._embedder
+        available = False
+        if embedder is not None:
+            try:
+                available = bool(embedder.available())
+            except Exception:  # noqa: BLE001 - broken provider means unavailable
+                available = False
+        return {
+            "settings": self._rag_settings.to_dict(),
+            "embedding": {
+                "provider": (
+                    getattr(embedder, "provider_id", None)
+                    if embedder is not None
+                    else None
+                ),
+                "model": (
+                    getattr(embedder, "model", None)
+                    if embedder is not None
+                    else None
+                ),
+                "dimensions": (
+                    getattr(embedder, "dimensions", None)
+                    if embedder is not None
+                    else None
+                ),
+                "available": available,
+            },
+            "vector_index": self._vector_index.status().to_dict(),
+            "chat": chat_status(self._rag_settings.llm),
+            "index": self._index.status().to_dict(),
+        }
+
+    def vector_index_status(self) -> dict[str, Any]:
+        """Return the active embedding generation and pending counts."""
+
+        self._ensure_open()
+        return self._vector_index.status().to_dict()
+
+    def rebuild_vector_index(self) -> dict[str, Any]:
+        """Embed every active chunk into a new vector generation."""
+
+        self._ensure_open()
+        if self._embedder is None:
+            raise EmbeddingError(
+                "embedding provider is not configured",
+                code="embedding_unavailable",
+            )
+        status = self._vector_index.rebuild()
+        self._hybrid_searcher_cache = None
+        return status.to_dict()
+
+    def index_pending_vectors(self, *, limit: int = 100) -> dict[str, Any]:
+        """Backfill embeddings for items whose current chunks lack vectors."""
+
+        self._ensure_open()
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= 1000
+        ):
+            raise ValidationError(
+                "limit must be an integer between 1 and 1000", field="limit"
+            )
+        written = self._vector_index.index_pending(limit=limit)
+        return {
+            "embedded_chunks": written,
+            "pending_items": self._vector_index.pending_item_ids(
+                limit=min(limit, 100)
+            ),
+            "vector_index": self._vector_index.status().to_dict(),
+        }
 
     # ------------------------------------------------------------------
     # Lifecycle

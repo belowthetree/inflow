@@ -9,9 +9,10 @@
 - IW-5/IW-6 已提交为 `645f273 feat: add resident core, IPC transport, and real desktop bridge`。
 - 第三轮已完成运行目录 ACL 强化、核心聚合只读 DTO（`list_details`/`search_details`）、自有 sidecar 的协议式优雅停止，并在仓库外的隔离目录安装 Rust 1.100.0 工具链。
 - **迭代 2 已完成**：HTML/PDF/DOCX/XLSX/PPTX 解析器；主窗口拖放、原生多选文件选择器、悬浮球文件拖放；任务中心（进度、取消、重试、失败原因）；结构化分块、自动分类、索引代际与 v1→v2 迁移；**Windows 内置 OCR**、可选 Tesseract、音视频 ASR 适配，以及桌面解析设置（引擎/路径/模型/语言与可用性检测）。
+- **迭代 3 第一切片已完成（本轮）**：可插拔 Embedding（默认离线哈希，可选 OpenAI 兼容/Ollama）、SQLite 向量代际与增量/影子重建、FTS+向量 RRF 混合召回与预过滤、离线抽取式 RAG 与可选 LLM 生成（引用校验、云策略逐条过滤、`no_answer` 语义）、Agent 工具注册/风险/确认/审计与确定性计划 + 有界工具调用循环、MCP 扩展（`info_ask`/`info_job_status`/`info_update` 与 scope 开关）、CLI（`ask`、`agent ask|audit`、`search --mode`、`rag status|configure`、`index vectors|pending`）、API/IPC 契约与 schema v3。设计与验收见 `docs/rag-agent-mcp-design.md`、`docs/implementation-review-round6.md`。
 - 原生验证：`cargo check --all-targets`、`cargo test`（14 项通过，1 项 ignored 原生往返）、`cargo build` 均通过；真实 Rust 客户端 ↔ Python 核心的 sidecar 往返测试通过（文本收入、搜索、详情、HTML 文件收入与后台解析、优雅停止）。
 - Tauri 应用已能用真实核心启动主窗口和悬浮球，且首个列表请求会拉起 Python sidecar；**窗口交互、文件拖放、OCR/ASR 依赖安装和退出生命周期仍需人工验收**。
-- 下一步：生产 sidecar 打包签名、MSI/NSIS 安装包、Windows 右键菜单；ASR 模型可选的一键下载/校验；以及向量 RAG 与 Agent/MCP 扩展。
+- 下一步：桌面 Ask/Agent 页面与模型设置页、Tauri 桥接新 DTO；生产 sidecar 打包签名、MSI/NSIS 安装包、Windows 右键菜单；ASR 模型可选的一键下载/校验；ANN 索引、Reranker 与中文 RAG 评测集；迭代 4（多视图、保险库、备份）。
 
 ## 1. 实施顺序
 
@@ -41,6 +42,8 @@
 - 实现 MCP stdio 服务、客户端 scopes、读写授权和审计。
 - 建立中文 RAG 评测集与安全回归测试。
 - 验收：断网本地问答可用；无答案时不编造；越权工具调用被拒绝。
+
+**第一切片状态**：Embedding（无 Reranker）、混合召回/融合/预过滤/引用、离线抽取式问答与可选 LLM、Agent 工具编排/确认/审计、MCP scopes/读写授权已交付；Reranker、中文 RAG 自动评测集、桌面 Ask/Agent 界面尚未交付（见 `docs/implementation-review-round6.md`）。
 
 ### 迭代 4：多视图、保险库与 Windows 发布
 

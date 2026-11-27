@@ -107,6 +107,50 @@ class RemoteApplicationAPI:
     def search_details(self, query: str, **kwargs: Any) -> dict[str, Any]:
         return self._request("search_details", {"query": query, **kwargs})
 
+    def update_item(
+        self, item_id: str, *, expected_revision: int, **kwargs: Any
+    ) -> dict[str, Any]:
+        return self._request(
+            "update_item",
+            {
+                "item_id": item_id,
+                "expected_revision": expected_revision,
+                **kwargs,
+            },
+        )
+
+    def search_hybrid(self, query: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("search_hybrid", {"query": query, **kwargs})
+
+    def ask(self, question: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("ask", {"question": question, **kwargs})
+
+    def rag_status(self) -> dict[str, Any]:
+        return self._request("rag_status", {})
+
+    def get_rag_settings(self) -> dict[str, Any]:
+        return self._request("get_rag_settings", {})
+
+    def update_rag_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return self._request("update_rag_settings", {"settings": dict(settings)})
+
+    def rebuild_vector_index(self) -> dict[str, Any]:
+        return self._request("rebuild_vector_index", {})
+
+    def vector_index_status(self) -> dict[str, Any]:
+        return self._request("vector_index_status", {})
+
+    def index_pending_vectors(self, *, limit: int = 100) -> dict[str, Any]:
+        return self._request("index_pending_vectors", {"limit": limit})
+
+    def agent_ask(self, question: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("agent_ask", {"question": question, **kwargs})
+
+    def agent_audit(self, **kwargs: Any) -> dict[str, Any]:
+        return self._request("agent_audit", kwargs)
+
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self._request("get_job", {"job_id": job_id})
 

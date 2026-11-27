@@ -1,8 +1,8 @@
 # InfoWorld 信息管家
 
-Windows 优先、本地优先的信息管家。当前仓库包含第一个可运行核心切片：本地信息库、对象存储、全文检索、可恢复解析任务、CLI、MCP，以及桌面界面基础工程。
+Windows 优先、本地优先的信息管家。当前仓库包含可运行核心切片：本地信息库、对象存储、全文/向量混合检索、可恢复解析任务、本地 RAG 问答、Agent 工具编排、CLI、MCP，以及桌面界面基础工程。
 
-详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)和[第五轮](docs/implementation-review-round5.md)。
+详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)和[第六轮](docs/implementation-review-round6.md)。
 
 ## 当前可用能力
 
@@ -18,7 +18,12 @@ Windows 优先、本地优先的信息管家。当前仓库包含第一个可运
 - 运行目录自动强化为仅当前用户与 SYSTEM 可访问；无法限制权限时核心拒绝发布令牌。
 - 列表与搜索使用核心聚合只读 DTO，一次 IPC 请求返回条目及其来源、资产和文档。
 - CLI 收入、查询、任务处理及稳定 JSON 输出；核心运行时会自动复用 IPC，避免第二写入者。
-- MCP stdio 的 `info_search`、`info_get`、`info_capture`；写权限默认关闭。
+- MCP stdio 的 `info_search`（混合召回）、`info_ask`、`info_get`、`info_job_status`、`info_update`、`info_capture`；读、问、写权限分别显式开关。
+- **向量检索**：可插拔 Embedding；默认离线本地哈希实现（CJK 单字 + 二元组特征，无需下载模型），可选 OpenAI 兼容或本地 Ollama HTTP 实现。向量与分块索引代际绑定，逐文档增量更新、整库影子重建、保留上一代回滚，模型/维度变化自动切换新代际。
+- **混合召回**：FTS5 BM25 与向量近邻并行召回，RRF 融合；统一按类型、类别、标签、更新时间、安全级别预过滤；同一文档只保留最佳命中；向量不可用时如实返回 `degraded` 原因，而不是误报“没有信息”。
+- **本地 RAG 问答**：默认可离线抽取式回答（只引用检索到的原句并附编号引用，不编造）；配置 LLM 后可用 OpenAI 兼容 / Ollama 生成回答，引用必须能在上下文中校验，无效引用被剥离；证据不足返回 `no_answer`；云端模型发送前逐条检查 `cloud_policy`，`local_only` 内容不会外发。
+- **Agent 工具编排**：工具注册表 + 风险分级 + scope/写权限/确认策略 + 审计；无 LLM 时执行确定性 `info_search → info_ask` 计划，配置模型后执行有界工具调用循环；写工具（capture/update）默认关闭，`update` 使用 `expected_revision` 乐观并发，冲突不写库。
+- 模型与检索设置持久化在本地核心（`rag status` / `rag configure`）；API Key 只保存环境变量名，不写入主库。
 - React 主窗口和悬浮球界面；浏览器预览使用明确标识的内存 Mock，Tauri/Rust 真实核心桥接代码已落地。
 - 桌面端支持把 PDF、DOCX、XLSX、PPTX、HTML 等文件直接拖入窗口收入，文件进入对象库后由后台 Worker 解析；主窗口也提供 Windows 原生多选文件选择器。
 - 悬浮球接受文件拖放：拖到球体上松手即收入，不打断当前主窗口操作。
@@ -67,6 +72,28 @@ $env:INFOWORLD_DATA_DIR = "$PWD\data"
 .\.venv\Scripts\infoworld.exe list --json
 ```
 
+本地 RAG / Agent / 向量索引：
+
+```powershell
+# 混合召回（默认 hybrid；也可 --mode fts / vector；支持 --type/--category/--tag/--updated-after）
+.\.venv\Scripts\infoworld.exe search "预算 确认" --mode hybrid --limit 5
+
+# 离线抽取式问答；配置 LLM 后自动使用生成式回答；证据不足返回 no_answer
+.\.venv\Scripts\infoworld.exe ask "预算由谁确认？" --json
+
+# 工具编排：无模型时执行确定性计划，配置模型后执行工具调用循环
+.\.venv\Scripts\infoworld.exe agent ask "预算流程是什么？" --session-id demo
+.\.venv\Scripts\infoworld.exe agent audit --session-id demo
+
+# 向量索引状态、重建与增量补齐
+.\.venv\Scripts\infoworld.exe rag status
+.\.venv\Scripts\infoworld.exe index vectors
+.\.venv\Scripts\infoworld.exe index pending
+
+# 可选：切换到 Ollama embedding（本地服务，不联网外发）
+.\.venv\Scripts\infoworld.exe rag configure --embedding-provider ollama --embedding-model bge-m3 --embedding-dimensions 1024
+```
+
 `process` 在未运行核心时执行一次显式前台 Worker pass；核心运行时只提示由常驻核心自动管理。文件通过 `ApplicationAPI` 收入时，条目与解析任务在同一数据库事务中提交。
 
 启动常驻核心后，普通 CLI 和 MCP 会通过 `runtime/core.json` 发现并复用核心，不再自行打开数据库；连接文件存在但核心不可达时会明确报错，而不是绕过核心：
@@ -82,19 +109,17 @@ $env:INFOWORLD_DATA_DIR = "$PWD\data"
 
 ### MCP
 
-默认只读：
+默认只读，且 `info_ask` 需要显式开关：
 
 ```powershell
 .\.venv\Scripts\infoworld.exe mcp serve --stdio
+# 允许提问（默认抽取式本地回答）与写入
+.\.venv\Scripts\infoworld.exe mcp serve --stdio --allow-ask --allow-write
+# 允许提问使用已配置的 LLM（否则始终走离线抽取式回答）
+.\.venv\Scripts\infoworld.exe mcp serve --stdio --allow-ask --allow-llm
 ```
 
-显式允许文本/URL 写入：
-
-```powershell
-.\.venv\Scripts\infoworld.exe mcp serve --stdio --allow-write
-```
-
-MCP 不开放文件路径收入、任意 SQL、Shell、删除或秘密读取。`INFOWORLD_DATA_DIR` 可指定数据目录，`INFOWORLD_MCP_ALLOW_WRITE=1` 可代替 `--allow-write`。
+MCP 工具：`info_search`（混合召回，支持 `mode=hybrid|fts|vector`）、`info_ask`（带引用回答）、`info_get`、`info_job_status`、`info_update`（写权限 + `expected_revision`）、`info_capture`（写权限）。MCP 不开放文件路径收入、任意 SQL、Shell、删除、秘密读取或永久删除。`INFOWORLD_DATA_DIR` 可指定数据目录，`INFOWORLD_MCP_ALLOW_WRITE` / `INFOWORLD_MCP_ALLOW_ASK` / `INFOWORLD_MCP_ALLOW_LLM` 可代替对应命令行开关。
 
 ## 桌面基础工程
 
@@ -122,7 +147,7 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo check --all-targets`、`cargo test`（14 项通过，1 项 ignored 原生往返）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 362 项通过，桌面 Vitest 10 个文件 / 46 项通过。
+原生验证结果：`cargo check --all-targets`、`cargo test`（14 项通过，1 项 ignored 原生往返）、`cargo build` 通过；真实 Rust 客户端到 Python 核心的收入、搜索、详情、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 639 项通过（本轮新增 RAG 回答、混合召回、向量索引、Agent 工具编排/引擎、MCP/CLI/IPC 入口测试），桌面 Vitest 10 个文件 / 46 项通过。桌面端本轮未改 UI，原生/前端验证沿用上一轮结果。
 
 Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
@@ -130,11 +155,14 @@ Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉�
 
 ```text
 src/infoworld/
-  domain/       # 领域模型、枚举、错误和校验
-  storage/      # SQLite、FTS、Repository、对象库
-  services/     # InfoService 应用服务及任务边界
-  jobs/         # 持久化任务队列与 Worker
+  domain/       # 领域模型、枚举、错误、检索值对象和校验
+  storage/      # SQLite、FTS、向量索引、Repository、对象库
+  services/     # InfoService 应用服务及任务/检索/问答边界
+  jobs/         # 持久化任务队列、解析/向量 Worker
   parsing/      # 解析器契约、注册表、分块、OCR/ASR 适配，文本/Markdown/JSON/HTML/PDF/Office 解析
+  classification.py # 规则分类与标签
+  rag/          # Embedding、模型 HTTP 适配、混合召回、RAG 回答、设置
+  agent/        # 工具注册/策略/审计、工具调用循环、确定性计划
   api/          # JSON 安全 ApplicationAPI
   ipc/          # 命名管道、JSON-RPC、Python/远程应用客户端
   runtime/      # 单实例、连接发现、常驻核心与 Worker 调度
@@ -142,17 +170,21 @@ src/infoworld/
   mcp_server.py # MCP 权限策略、工具和 stdio
 desktop/        # Tauri 2 + React + TypeScript
 tests/          # 核心及跨层集成测试
-docs/           # 设计、计划和审查记录
+docs/           # 设计、计划、RAG/Agent 设计与审查记录
 ```
 
 ## 当前边界
 
+- 桌面端尚未提供 Ask/Agent 对话页面与模型设置页；本轮为 API/CLI/MCP 后端切片，桌面 UI 与 Tauri 桥接为下一步。
+- 向量检索默认使用暴力余弦扫描（数万块量级）；ANN 索引、Reranker、中文 RAG 自动评测集尚未实现。
+- 默认本地哈希 Embedding 是词法近似信号，不是语义模型；需要语义质量时通过 `rag configure` 切换 Ollama/OpenAI 兼容模型。远端 provider 的真实网络调用与超时行为尚未实机验收。
+- Agent 写工具已实现策略/确认/审计，但 CLI 默认以只读策略运行，桌面确认交互和批量写工具（link/delete）未实现。
 - Tauri 窗口交互与退出生命周期尚未人工验收；生产 sidecar 打包、签名和安装包未完成。
 - 强制退出或崩溃时尚未用 Job Object 兜底清理子进程；Rust 阻塞 I/O 超时后的线程取消仍待实现。
 - 尚未实现长任务心跳、多 Worker 资源编排。
 - OCR 默认使用 Windows 自带 OCR，需要系统安装对应 OCR 语言包（中文系统通常已具备）；可选用 Tesseract（`INFOWORLD_TESSERACT` 或设置中的路径）。ASR 模型体积较大，不随安装包内置，需要在设置中指向 `faster-whisper`、whisper / whisper-cli 及其模型。未安装时任务会以稳定依赖错误失败，不会丢弃原文件。
 - Windows OCR 的语言识别质量依系统语言包而定；扫描 PDF OCR 最多处理 20 页/次，文本层 PDF 仍支持 500 页。
-- 尚未实现向量 RAG 和 LLM/Agent 对话、计划/流程/行程视图、保险库和备份。
+- 尚未实现计划/流程/行程视图、保险库和备份。
 - PDF/Office 文本抽取之外，图片 OCR 和扫描 PDF OCR 已可用；图表仍不转数据。- 解析输入默认限制 5 MiB、规范文本限制 1,000,000 字符；PDF 最多 500 页（OCR 最多 20 页/次）、Excel 每表最多 5000 行、Office 包解压上限 128 MiB。
 - 索引重建在打开数据库时同步执行；超大资料库未来需要后台重建与进度展示。
 - 对象库在数据库事务失败时可能留下无引用内容对象，后续需要 GC。

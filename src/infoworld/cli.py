@@ -97,7 +97,7 @@ def _add_common_arguments(
 def build_parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(
         prog="infoworld",
-        description="Local-first information butler (M1 core).",
+        description="Local-first information butler (capture, search, RAG, agent, MCP).",
     )
     _add_common_arguments(parser, suppress_defaults=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -138,13 +138,51 @@ def build_parser() -> argparse.ArgumentParser:
     add_url.add_argument("--source-app")
     add_url.set_defaults(handler=_handle_add_url)
 
-    search = subparsers.add_parser("search", help="full-text search")
+    search = subparsers.add_parser(
+        "search", help="hybrid retrieval (full-text + vector, RRF fused)"
+    )
     _add_common_arguments(search, suppress_defaults=True)
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=20)
+    search.add_argument(
+        "--mode",
+        choices=["hybrid", "fts", "vector"],
+        default="hybrid",
+        help="retrieval channel (default: hybrid)",
+    )
     search.add_argument("--type", dest="item_type")
+    search.add_argument("--category")
+    search.add_argument(
+        "--tag",
+        action="append",
+        dest="tags",
+        default=None,
+        help="require this tag (repeatable)",
+    )
+    search.add_argument("--updated-after")
+    search.add_argument("--updated-before")
     search.add_argument("--security-level")
     search.set_defaults(handler=_handle_search)
+
+    ask = subparsers.add_parser(
+        "ask", help="answer a question from local evidence with citations"
+    )
+    _add_common_arguments(ask, suppress_defaults=True)
+    ask.add_argument("question")
+    ask.add_argument("--limit", type=int, default=8)
+    ask.add_argument(
+        "--mode",
+        choices=["auto", "extractive", "llm"],
+        default="auto",
+        help="auto uses the configured chat model, otherwise extracts quotes",
+    )
+    ask.add_argument("--type", dest="item_type")
+    ask.add_argument("--category")
+    ask.add_argument("--tag", action="append", dest="tags", default=None)
+    ask.add_argument("--updated-after")
+    ask.add_argument("--updated-before")
+    ask.add_argument("--security-level")
+    ask.set_defaults(handler=_handle_ask)
 
     show = subparsers.add_parser("show", help="show one item by ID")
     _add_common_arguments(show, suppress_defaults=True)
@@ -203,6 +241,85 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_arguments(index_rebuild_parser, suppress_defaults=True)
     index_rebuild_parser.set_defaults(handler=_handle_index_rebuild)
+    index_vectors_parser = index_subparsers.add_parser(
+        "vectors", help="rebuild the embedding/vector index"
+    )
+    _add_common_arguments(index_vectors_parser, suppress_defaults=True)
+    index_vectors_parser.set_defaults(handler=_handle_index_vectors)
+    index_pending_parser = index_subparsers.add_parser(
+        "pending", help="embed items whose chunks have no vector yet"
+    )
+    _add_common_arguments(index_pending_parser, suppress_defaults=True)
+    index_pending_parser.add_argument("--limit", type=int, default=100)
+    index_pending_parser.set_defaults(handler=_handle_index_pending)
+
+    rag = subparsers.add_parser(
+        "rag", help="retrieval/model settings and vector index status"
+    )
+    rag_subparsers = rag.add_subparsers(dest="rag_command", required=True)
+    rag_status = rag_subparsers.add_parser(
+        "status", help="show providers, vector generation and index state"
+    )
+    _add_common_arguments(rag_status, suppress_defaults=True)
+    rag_status.set_defaults(handler=_handle_rag_status)
+    rag_settings = rag_subparsers.add_parser(
+        "settings", help="print persisted RAG settings"
+    )
+    _add_common_arguments(rag_settings, suppress_defaults=True)
+    rag_settings.set_defaults(handler=_handle_rag_settings)
+    rag_configure = rag_subparsers.add_parser(
+        "configure", help="update embedding/LLM provider settings"
+    )
+    _add_common_arguments(rag_configure, suppress_defaults=True)
+    rag_configure.add_argument(
+        "--embedding-provider",
+        choices=["local_hashing", "openai_compatible", "ollama"],
+    )
+    rag_configure.add_argument("--embedding-model")
+    rag_configure.add_argument("--embedding-dimensions", type=int)
+    rag_configure.add_argument("--embedding-base-url")
+    rag_configure.add_argument(
+        "--embedding-api-key-env",
+        help="name of an environment variable holding the API key",
+    )
+    rag_configure.add_argument(
+        "--llm-provider",
+        choices=["none", "openai_compatible", "ollama"],
+    )
+    rag_configure.add_argument("--llm-model")
+    rag_configure.add_argument("--llm-base-url")
+    rag_configure.add_argument("--llm-api-key-env")
+    rag_configure.add_argument("--llm-temperature", type=float)
+    rag_configure.add_argument("--llm-max-tokens", type=int)
+    rag_configure.set_defaults(handler=_handle_rag_configure)
+
+    agent_parser = subparsers.add_parser(
+        "agent", help="tool-orchestrated agent (read-only tools by default)"
+    )
+    agent_subparsers = agent_parser.add_subparsers(
+        dest="agent_command", required=True
+    )
+    agent_ask = agent_subparsers.add_parser(
+        "ask", help="orchestrate tools to answer a question"
+    )
+    _add_common_arguments(agent_ask, suppress_defaults=True)
+    agent_ask.add_argument("question")
+    agent_ask.add_argument("--limit", type=int, default=8)
+    agent_ask.add_argument(
+        "--mode",
+        choices=["auto", "llm", "deterministic"],
+        default="auto",
+        help="auto uses the chat model when configured, otherwise a fixed plan",
+    )
+    agent_ask.add_argument("--session-id")
+    agent_ask.set_defaults(handler=_handle_agent_ask)
+    agent_audit_parser = agent_subparsers.add_parser(
+        "audit", help="show recent agent tool invocations"
+    )
+    _add_common_arguments(agent_audit_parser, suppress_defaults=True)
+    agent_audit_parser.add_argument("--session-id")
+    agent_audit_parser.add_argument("--limit", type=int, default=50)
+    agent_audit_parser.set_defaults(handler=_handle_agent_audit)
 
     mcp = subparsers.add_parser("mcp", help="MCP server integration")
     mcp_subparsers = mcp.add_subparsers(dest="mcp_command", required=True)
@@ -219,7 +336,18 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_serve.add_argument(
         "--allow-write",
         action="store_true",
-        help="allow info_capture; writes are denied by default",
+        help="allow info_capture and info_update; writes are denied by default",
+    )
+    mcp_serve.add_argument(
+        "--allow-ask",
+        action="store_true",
+        help="allow info_ask (retrieval + grounded answer); denied by default",
+    )
+    mcp_serve.add_argument(
+        "--allow-llm",
+        action="store_true",
+        help="allow info_ask to use the configured chat model (otherwise "
+        "extractive answers only)",
     )
     mcp_serve.add_argument(
         "--no-read",
@@ -305,28 +433,86 @@ def _handle_add_url(api: ApplicationAPI, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _filter_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "item_type": getattr(args, "item_type", None),
+        "category": getattr(args, "category", None),
+        "tags": getattr(args, "tags", None),
+        "updated_after": getattr(args, "updated_after", None),
+        "updated_before": getattr(args, "updated_before", None),
+        "security_level": getattr(args, "security_level", None),
+    }
+
+
 def _handle_search(api: ApplicationAPI, args: argparse.Namespace) -> int:
-    payload = api.search(
+    payload = api.search_hybrid(
         args.query,
         limit=args.limit,
-        item_type=args.item_type,
-        security_level=args.security_level,
+        mode=args.mode,
+        **_filter_kwargs(args),
+    )
+    if args.json:
+        # Keep the historical document-level ``results`` key for scripts while
+        # exposing the fused hits and channel diagnostics.
+        payload["results"] = payload.get("hits", [])
+        _print_json(payload)
+        return EXIT_OK
+    if not payload["hits"]:
+        print("No results.")
+        if payload.get("degraded"):
+            print(f"  note: {payload.get('degraded_reason')}")
+        return EXIT_OK
+    if payload.get("degraded"):
+        print(f"note: vector channel degraded ({payload.get('degraded_reason')})")
+    for index, result in enumerate(payload["hits"], start=1):
+        channels = []
+        if result.get("fts_rank") is not None:
+            channels.append("fts")
+        if result.get("vector_rank") is not None:
+            channels.append("vector")
+        print(
+            f"{index}. {result['score']:.6f}  "
+            f"{result['title']}  [{result['primary_type']}]  "
+            f"({'/'.join(channels) or 'n/a'})"
+        )
+        print(f"   {result['item_id']}")
+        if result.get("source_locator"):
+            print(f"   locator: {result['source_locator']}")
+        snippet = result.get("snippet") or ""
+        if snippet:
+            print(f"   {snippet}")
+    return EXIT_OK
+
+
+def _handle_ask(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.ask(
+        args.question,
+        limit=args.limit,
+        mode=args.mode,
+        **_filter_kwargs(args),
     )
     if args.json:
         _print_json(payload)
         return EXIT_OK
-    if not payload["results"]:
-        print("No results.")
-        return EXIT_OK
-    for index, result in enumerate(payload["results"], start=1):
+    if payload.get("answer"):
+        print(payload["answer"])
+    for citation in payload.get("citations", []):
+        locator = f"  locator={citation['source_locator']}" if citation.get(
+            "source_locator"
+        ) else ""
         print(
-            f"{index}. {result['score']:.4f}  "
-            f"{result['title']}  [{result['primary_type']}]"
+            f"[{citation['index']}] {citation['title']} "
+            f"({citation['item_id']}){locator}"
         )
-        print(f"   {result['item_id']}")
-        snippet = result.get("snippet") or ""
-        if snippet:
-            print(f"   {snippet}")
+    print(f"\nmode={payload['mode']} status={payload['status']} "
+          f"grounded={payload['grounded']}")
+    if payload.get("degraded"):
+        print(f"degraded: {payload.get('degraded_reason')}")
+    if payload.get("excluded_cloud_items"):
+        print(
+            f"excluded from remote model: "
+            f"{payload['excluded_cloud_items']} local-only item(s)"
+        )
     return EXIT_OK
 
 
@@ -461,6 +647,170 @@ def _handle_index_rebuild(api: ApplicationAPI, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_index_vectors(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.rebuild_vector_index()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    print(
+        f"Built embedding generation {payload['generation']} "
+        f"({payload['chunk_count']} chunks, "
+        f"{payload['provider_id']}/{payload['model']}, "
+        f"dims={payload['dimensions']})"
+    )
+    return EXIT_OK
+
+
+def _handle_index_pending(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.index_pending_vectors(limit=args.limit)
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    print(f"Embedded {payload['embedded_chunks']} chunk(s).")
+    if payload["pending_items"]:
+        print(f"Still pending: {', '.join(payload['pending_items'])}")
+    return EXIT_OK
+
+
+def _print_rag_status(payload: dict[str, Any]) -> None:
+    embedding = payload["embedding"]
+    print(
+        f"Embedding: {embedding['provider']} / {embedding['model']} "
+        f"(dims={embedding['dimensions']}, "
+        f"{'available' if embedding['available'] else 'unavailable'})"
+    )
+    vector = payload["vector_index"]
+    print(
+        f"Vector index: generation={vector['generation']} "
+        f"status={vector['status']} chunks={vector['chunk_count']}"
+        f"/{vector['expected_chunk_count']} pending={vector['pending_chunks']} "
+        f"usable={vector['usable']}"
+    )
+    if vector.get("last_error"):
+        print(f"  last error: {vector['last_error']}")
+    chat = payload["chat"]
+    print(
+        f"Chat: {chat['provider']} / {chat.get('model') or '-'} "
+        f"({'available' if chat['available'] else 'unavailable'})"
+    )
+    index = payload["index"]
+    print(
+        f"Chunk index: generation={index['active_generation']} "
+        f"chunks={index['chunk_count']}"
+    )
+
+
+def _handle_rag_status(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.rag_status()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_rag_status(payload)
+    return EXIT_OK
+
+
+def _handle_rag_settings(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.get_rag_settings()
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
+def _handle_rag_configure(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    embedding: dict[str, Any] = {}
+    for flag, key in (
+        ("embedding_provider", "provider"),
+        ("embedding_model", "model"),
+        ("embedding_dimensions", "dimensions"),
+        ("embedding_base_url", "base_url"),
+        ("embedding_api_key_env", "api_key_env"),
+    ):
+        value = getattr(args, flag)
+        if value is not None:
+            embedding[key] = value
+    llm: dict[str, Any] = {}
+    for flag, key in (
+        ("llm_provider", "provider"),
+        ("llm_model", "model"),
+        ("llm_base_url", "base_url"),
+        ("llm_api_key_env", "api_key_env"),
+        ("llm_temperature", "temperature"),
+        ("llm_max_tokens", "max_tokens"),
+    ):
+        value = getattr(args, flag)
+        if value is not None:
+            llm[key] = value
+    if not embedding and not llm:
+        raise ValidationError(
+            "provide at least one RAG setting to update", field="settings"
+        )
+    patch: dict[str, Any] = {}
+    if embedding:
+        patch["embedding"] = embedding
+    if llm:
+        patch["llm"] = llm
+    payload = api.update_rag_settings(patch)
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    _print_rag_status(payload)
+    return EXIT_OK
+
+
+def _handle_agent_ask(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.agent_ask(
+        args.question,
+        limit=args.limit,
+        mode=args.mode,
+        session_id=args.session_id,
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    if payload.get("answer"):
+        print(payload["answer"])
+    else:
+        print("(no answer)")
+    for citation in payload.get("citations", []):
+        print(
+            f"[{citation['index']}] {citation['title']} "
+            f"({citation['item_id']})"
+        )
+    print(
+        f"\nmode={payload.get('mode')} status={payload.get('status')} "
+        f"steps={payload.get('steps')}"
+    )
+    for record in payload.get("tool_trace", []):
+        line = f"- {record.get('name')} ok={record.get('ok')}"
+        if record.get("error_code"):
+            line += f" error={record['error_code']}"
+        print(line)
+    return EXIT_OK
+
+
+def _handle_agent_audit(api: ApplicationAPI, args: argparse.Namespace) -> int:
+    payload = api.agent_audit(
+        session_id=args.session_id, limit=args.limit
+    )
+    if args.json:
+        _print_json(payload)
+        return EXIT_OK
+    if not payload["entries"]:
+        print("No agent audit entries.")
+        return EXIT_OK
+    for entry in payload["entries"]:
+        print(
+            f"{entry.get('created_at')}  {entry.get('tool'):<16} "
+            f"{entry.get('outcome'):<18} risk={entry.get('risk')} "
+            f"session={entry.get('session_id')}"
+        )
+        if entry.get("error_code"):
+            print(f"  error: {entry['error_code']}")
+    return EXIT_OK
+
+
 def _handle_mcp_serve(api: ApplicationAPI, args: argparse.Namespace) -> int:
     from .mcp_server import McpPolicy, run_stdio
 
@@ -468,9 +818,19 @@ def _handle_mcp_serve(api: ApplicationAPI, args: argparse.Namespace) -> int:
         os.environ.get("INFOWORLD_MCP_ALLOW_WRITE", "").strip().lower()
         in _TRUTHY
     )
+    allow_ask = bool(args.allow_ask) or (
+        os.environ.get("INFOWORLD_MCP_ALLOW_ASK", "").strip().lower()
+        in _TRUTHY
+    )
+    allow_llm = bool(args.allow_llm) or (
+        os.environ.get("INFOWORLD_MCP_ALLOW_LLM", "").strip().lower()
+        in _TRUTHY
+    )
     policy = McpPolicy(
         allow_read=not args.no_read,
         allow_write=allow_write,
+        allow_ask=allow_ask,
+        allow_llm=allow_llm,
         max_output_chars=args.max_output_chars,
     )
     run_stdio(api, policy)

@@ -52,6 +52,7 @@ class JobType(InfoEnum):
     """The work a job performs."""
 
     PARSE_DOCUMENT = "parse_document"
+    EMBED_DOCUMENT = "embed_document"
 
 
 TERMINAL_JOB_STATUSES = frozenset(

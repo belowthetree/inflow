@@ -18,6 +18,7 @@ from ..domain.models import (
     SearchResult,
     Source,
 )
+from ..domain.retrieval import ChunkSearchHit, SearchFilters
 from ..domain.validation import format_timestamp, parse_timestamp
 from .search import (
     build_fts_match,
@@ -25,6 +26,7 @@ from .search import (
     make_snippet,
     should_use_fts,
 )
+from .sql_filters import item_filter_clauses, visibility_clauses
 
 _ITEM_COLUMNS = (
     "id, title, primary_type, security_level, cloud_policy, "
@@ -248,6 +250,36 @@ class ItemRepository:
         cursor = conn.execute(
             "UPDATE items SET category = ?, tags_json = ? WHERE id = ?",
             (category, _dump_tags(tags, field="item.tags"), item_id),
+        )
+        return cursor.rowcount == 1
+
+    def update_metadata(
+        self, conn: sqlite3.Connection, item: Item
+    ) -> bool:
+        """Persist title/summary/classification and the new revision counter.
+
+        Callers must have validated the item (it is a domain model) and checked
+        the expected revision under the same transaction.
+        """
+
+        cursor = conn.execute(
+            "UPDATE items SET title = ?, summary = ?, category = ?, "
+            "tags_json = ?, current_revision = ?, updated_at = ?, "
+            "deleted_at = ? WHERE id = ?",
+            (
+                item.title,
+                item.summary,
+                item.category,
+                _dump_tags(item.tags, field="item.tags"),
+                item.current_revision,
+                format_timestamp(item.updated_at),
+                (
+                    format_timestamp(item.deleted_at)
+                    if item.deleted_at is not None
+                    else None
+                ),
+                item.id,
+            ),
         )
         return cursor.rowcount == 1
 
@@ -669,6 +701,135 @@ class SearchRepository:
             security_level=security_level,
         )
 
+    def search_chunks(
+        self,
+        conn: sqlite3.Connection,
+        tokens: tuple[str, ...],
+        *,
+        tokenizer: str,
+        limit: int,
+        generation: int,
+        filters: SearchFilters | None = None,
+    ) -> list[ChunkSearchHit]:
+        """Return chunk-level hits for the hybrid retrieval channel.
+
+        Unlike :meth:`search` this keeps every matching chunk (the fusion layer
+        decides how many chunks per document are useful) and never falls back to
+        document-level FTS: without a chunk generation there is nothing for the
+        hybrid channel to return, and the caller degrades explicitly.
+        """
+
+        if not tokens:
+            raise InvalidQueryError(
+                "query must contain at least one search term", field="query"
+            )
+        if generation <= 0:
+            return []
+        if should_use_fts(tokenizer, tokens):
+            return self._search_chunks_fts(
+                conn, tokens, limit=limit, generation=generation, filters=filters
+            )
+        return self._search_chunks_like(
+            conn, tokens, limit=limit, generation=generation, filters=filters
+        )
+
+    def _search_chunks_fts(
+        self,
+        conn: sqlite3.Connection,
+        tokens: tuple[str, ...],
+        *,
+        limit: int,
+        generation: int,
+        filters: SearchFilters | None,
+    ) -> list[ChunkSearchHit]:
+        clauses = [
+            "chunks_fts MATCH ?",
+            "c.generation = ?",
+            "d.revision = i.current_revision",
+            *visibility_clauses(),
+        ]
+        params: list[Any] = [build_fts_match(tokens), generation]
+        filter_clauses, filter_params = item_filter_clauses(filters)
+        clauses.extend(filter_clauses)
+        params.extend(filter_params)
+        headroom = min(max(limit * 4, limit), 400)
+        params.append(headroom)
+        rows = conn.execute(
+            "SELECT c.id AS chunk_id, c.item_id AS item_id, "
+            "c.document_id AS document_id, c.content AS content, "
+            "i.title AS title, i.primary_type AS primary_type, "
+            "i.category AS category, i.tags_json AS tags_json, "
+            "i.updated_at AS updated_at, i.cloud_policy AS cloud_policy, "
+            "i.security_level AS security_level, "
+            "d.source_locator AS source_locator, "
+            "CASE WHEN snippet(chunks_fts, 4, '[', ']', '…', 24) = '' "
+            "THEN substr(c.content, 1, 180) "
+            "ELSE snippet(chunks_fts, 4, '[', ']', '…', 24) END AS snippet, "
+            "bm25(chunks_fts) AS rank "
+            "FROM chunks_fts "
+            "JOIN chunks c ON c.id = chunks_fts.chunk_id "
+            "JOIN documents d ON d.id = c.document_id "
+            "JOIN items i ON i.id = c.item_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY rank ASC, i.updated_at DESC, c.id ASC LIMIT ?",
+            params,
+        ).fetchall()
+        return [_row_to_chunk_hit(row) for row in rows]
+
+    def _search_chunks_like(
+        self,
+        conn: sqlite3.Connection,
+        tokens: tuple[str, ...],
+        *,
+        limit: int,
+        generation: int,
+        filters: SearchFilters | None,
+    ) -> list[ChunkSearchHit]:
+        clauses = [
+            "c.generation = ?",
+            "d.revision = i.current_revision",
+            *visibility_clauses(),
+        ]
+        params: list[Any] = [generation]
+        filter_clauses, filter_params = item_filter_clauses(filters)
+        clauses.extend(filter_clauses)
+        params.extend(filter_params)
+        for token in tokens:
+            pattern = like_pattern(token)
+            clauses.append(
+                "(c.content LIKE ? ESCAPE '\\' "
+                "OR i.title LIKE ? ESCAPE '\\')"
+            )
+            params.extend((pattern, pattern))
+        headroom = min(max(limit * 4, limit), 400)
+        params.append(headroom)
+        rows = conn.execute(
+            "SELECT c.id AS chunk_id, c.item_id AS item_id, "
+            "c.document_id AS document_id, c.content AS content, "
+            "i.title AS title, i.primary_type AS primary_type, "
+            "i.category AS category, i.tags_json AS tags_json, "
+            "i.updated_at AS updated_at, i.cloud_policy AS cloud_policy, "
+            "i.security_level AS security_level, "
+            "d.source_locator AS source_locator, c.ordinal AS ordinal "
+            "FROM chunks c "
+            "JOIN documents d ON d.id = c.document_id "
+            "JOIN items i ON i.id = c.item_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY i.updated_at DESC, c.ordinal ASC, c.id ASC LIMIT ?",
+            params,
+        ).fetchall()
+        hits: list[ChunkSearchHit] = []
+        for row in rows:
+            content = str(row["content"])
+            hits.append(
+                _row_to_chunk_hit(
+                    row,
+                    snippet=make_snippet(content, tokens),
+                    bm25_rank=0.0,
+                )
+            )
+        return hits
+
     def _search_fts(
         self,
         conn: sqlite3.Connection,
@@ -863,6 +1024,37 @@ class SearchRepository:
             )
             for row in rows
         ]
+
+
+def _row_to_chunk_hit(
+    row: sqlite3.Row,
+    *,
+    snippet: str | None = None,
+    bm25_rank: float | None = None,
+) -> ChunkSearchHit:
+    """Convert one joined chunk row into a channel-neutral hit value."""
+
+    tags = _load_tags(str(row["tags_json"]), field="items.tags")
+    category = row["category"]
+    source_locator = row["source_locator"]
+    return ChunkSearchHit(
+        chunk_id=str(row["chunk_id"]),
+        item_id=str(row["item_id"]),
+        document_id=str(row["document_id"]),
+        title=str(row["title"]),
+        primary_type=str(row["primary_type"]),
+        category=str(category) if category is not None else None,
+        tags=tags,
+        content=str(row["content"]),
+        snippet=str(row["snippet"]) if snippet is None else snippet,
+        updated_at=parse_timestamp(row["updated_at"], field="items.updated_at"),
+        source_locator=(
+            str(source_locator) if source_locator is not None else None
+        ),
+        cloud_policy=str(row["cloud_policy"]),
+        security_level=str(row["security_level"]),
+        bm25_rank=float(row["rank"]) if bm25_rank is None else bm25_rank,
+    )
 
 
 def _dedupe_chunk_hits(

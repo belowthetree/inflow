@@ -18,7 +18,7 @@ from typing import Iterator
 from ..domain.errors import SchemaError, StorageError
 from ..domain.validation import format_timestamp, utc_now
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_V1_TABLES: tuple[str, ...] = (
     """
@@ -196,6 +196,70 @@ _CHUNKS_FTS_UNICODE61 = (
     "title, body, tokenize='unicode61 remove_diacritics 2')"
 )
 
+# Schema v3 adds embedding generations/vectors for hybrid retrieval and an
+# audit trail for agent tool calls.  Vectors are derived data: they reference
+# chunks (the search layer) and are deleted by cascade when a chunk or an
+# embedding generation is removed.
+_SCHEMA_V3_TABLES: tuple[str, ...] = (
+    """
+    CREATE TABLE embedding_generations (
+        generation INTEGER PRIMARY KEY NOT NULL,
+        index_generation INTEGER NOT NULL,
+        provider_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        CHECK (generation >= 1),
+        CHECK (index_generation >= 1),
+        CHECK (dimensions > 0),
+        CHECK (chunk_count >= 0),
+        CHECK (status IN ('building', 'ready', 'failed'))
+    )
+    """,
+    """
+    CREATE TABLE chunk_embeddings (
+        chunk_id TEXT NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        generation INTEGER NOT NULL
+            REFERENCES embedding_generations(generation) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        dimensions INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (chunk_id, generation),
+        CHECK (dimensions > 0),
+        CHECK (length(content_hash) = 64)
+    )
+    """,
+    "CREATE INDEX idx_chunk_embeddings_generation "
+    "ON chunk_embeddings(generation)",
+    "CREATE INDEX idx_chunk_embeddings_item ON chunk_embeddings(item_id)",
+    """
+    CREATE TABLE agent_audit (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        risk TEXT NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '[]',
+        arguments_json TEXT NOT NULL DEFAULT '{}',
+        outcome TEXT NOT NULL,
+        error_code TEXT,
+        confirmed INTEGER NOT NULL DEFAULT 0,
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (outcome IN (
+            'ok', 'error', 'denied', 'needs_confirmation'
+        ))
+    )
+    """,
+    "CREATE INDEX idx_agent_audit_session "
+    "ON agent_audit(session_id, created_at DESC)",
+)
+
 
 class Database:
     """Owns one SQLite connection and the schema version for the core."""
@@ -321,6 +385,8 @@ class Database:
                 for statement in _SCHEMA_V2_TABLES:
                     conn.execute(statement)
                 self._create_chunks_fts(conn, tokenizer)
+                for statement in _SCHEMA_V3_TABLES:
+                    conn.execute(statement)
                 conn.execute(
                     "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
                     ("fts_tokenizer", tokenizer),
@@ -338,6 +404,20 @@ class Database:
                 for statement in _SCHEMA_V2_TABLES:
                     conn.execute(statement)
                 self._create_chunks_fts(conn, tokenizer)
+                for statement in _SCHEMA_V3_TABLES:
+                    conn.execute(statement)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (SCHEMA_VERSION, format_timestamp(utc_now())),
+                )
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._schema_version = SCHEMA_VERSION
+            self._fts_tokenizer = tokenizer
+        elif version == 2:
+            with self.transaction() as conn:
+                tokenizer = self._read_fts_tokenizer(conn)
+                for statement in _SCHEMA_V3_TABLES:
+                    conn.execute(statement)
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                     (SCHEMA_VERSION, format_timestamp(utc_now())),

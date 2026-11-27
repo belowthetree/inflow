@@ -7,7 +7,7 @@ import sqlite3
 
 from infoworld.domain.validation import format_timestamp, utc_now
 from infoworld.services import InfoService
-from infoworld.storage import Database, DocumentRepository, ItemRepository
+from infoworld.storage import Database, DocumentRepository, ItemRepository, SCHEMA_VERSION
 from infoworld.storage.database import (
     _FTS_TRIGRAM,
     _FTS_UNICODE61,
@@ -187,7 +187,7 @@ def test_v1_database_migrates_and_backfills_chunks(tmp_path) -> None:
 
     service = InfoService(tmp_path)
     try:
-        assert service.schema_version == 2
+        assert service.schema_version == SCHEMA_VERSION
         status = service.index_status()
         assert status["active_generation"] == 1
         assert status["chunk_count"] >= 1

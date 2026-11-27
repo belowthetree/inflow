@@ -76,6 +76,7 @@ def test_api_file_capture_processes_to_searchable_document(tmp_path) -> None:
         )
 
         # Inline text already has a document; URL capture performs no fetch.
+        # The default local embedder runs synchronously, so no job is queued.
         api.capture_text("inline")
         api.capture_url("https://example.com")
         assert api.process_jobs()["count"] == 0
