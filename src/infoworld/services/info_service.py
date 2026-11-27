@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import os
 import sqlite3
 import uuid
 from datetime import datetime
@@ -71,7 +72,7 @@ from ..parsing import (
     save_settings,
 )
 from ..parsing.chunking import CHUNKER_VERSION
-from ..rag.chat import build_chat_provider, chat_status
+from ..rag.chat import build_chat_provider, chat_status, discover_models, probe_chat
 from ..rag.embeddings import EmbeddingError, build_embedding_provider
 from ..rag.settings import (
     RagSettings,
@@ -79,6 +80,7 @@ from ..rag.settings import (
     merge_rag_settings,
     save_rag_settings,
 )
+from ..storage.secrets import SecretStore, validate_api_key
 from ..storage import (
     AssetRepository,
     ChunkRepository,
@@ -206,6 +208,7 @@ class InfoService:
             ) from exc
 
         self._db = Database(self._data_dir / database_filename)
+        self._secrets = SecretStore(self._data_dir)
         try:
             self._objects = ObjectStore(self._data_dir / objects_directory)
             self._jobs = JobQueue(self._db)
@@ -234,7 +237,9 @@ class InfoService:
                 settings=self._parsing_settings
             )
             self._embedder = self._build_embedder(self._rag_settings)
-            self._chat_provider = build_chat_provider(self._rag_settings.llm)
+            self._chat_provider = build_chat_provider(
+                self._rag_settings.llm, api_key=self._secrets.read_api_key()
+            )
             self._vector_index = VectorIndexManager(
                 self._db, embedder=self._embedder
             )
@@ -1291,6 +1296,245 @@ class InfoService:
         self._ensure_open()
         return self._rag_settings.to_dict()
 
+    def model_settings(self) -> dict[str, Any]:
+        """Return the desktop's small, secret-free model-settings DTO."""
+
+        self._ensure_open()
+        llm = self._rag_settings.llm
+        stored = self._secrets.read_api_key()
+        if stored is not None:
+            key_source = "store"
+        elif llm.api_key_env and os.environ.get(llm.api_key_env):
+            key_source = "environment"
+        else:
+            key_source = "none"
+        provider = build_chat_provider(llm, api_key=stored)
+        return {
+            "provider": llm.provider,
+            "model": llm.model,
+            "enabled_models": list(llm.enabled_models),
+            "base_url": llm.base_url,
+            "api_key_env": llm.api_key_env,
+            "api_key_configured": key_source != "none",
+            "api_key_source": key_source,
+            "available": bool(provider is not None and provider.available()),
+        }
+
+    def update_model_settings(
+        self, patch: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Update non-secret LLM settings and/or the write-only API key.
+
+        Empty/missing ``api_key`` values preserve the current credential;
+        deletion happens only for ``clear_api_key: true``.  The legacy full RAG
+        settings API remains separate and continues to reject secret fields.
+        """
+
+        self._ensure_open()
+        if not isinstance(patch, Mapping):
+            raise ValidationError("settings patch must be an object", field="settings")
+        allowed = {
+            "provider", "model", "enabled_models", "base_url", "api_key_env",
+            "api_key", "clear_api_key",
+        }
+        unknown = set(patch) - allowed
+        if unknown:
+            raise ValidationError(
+                "unknown model setting",
+                field="settings",
+                details={"unknown": sorted(str(key) for key in unknown)},
+            )
+
+        clear = patch.get("clear_api_key", False)
+        if not isinstance(clear, bool):
+            raise ValidationError(
+                "clear_api_key must be a boolean", field="clear_api_key"
+            )
+        raw_key = patch.get("api_key", _UNSET)
+        if raw_key is not _UNSET and not isinstance(raw_key, str):
+            raise ValidationError("api_key must be text", field="api_key")
+        replacement = raw_key if isinstance(raw_key, str) and raw_key else None
+        if replacement is not None:
+            validate_api_key(replacement)
+        if clear and replacement is not None:
+            raise ValidationError(
+                "api_key and clear_api_key cannot be used together",
+                field="api_key",
+            )
+
+        llm_patch = {
+            key: patch[key]
+            for key in ("provider", "model", "enabled_models", "base_url", "api_key_env")
+            if key in patch
+        }
+        merged = merge_rag_settings(
+            self._rag_settings, {"llm": llm_patch}
+        ) if llm_patch else self._rag_settings
+        llm_changed = merged.llm != self._rag_settings.llm
+        key_changed = clear or replacement is not None
+
+        current_key: str | None = None
+        if llm_changed or key_changed:
+            current_key = self._secrets.read_api_key()
+        candidate_key = current_key
+        if clear:
+            candidate_key = None
+        elif replacement is not None:
+            candidate_key = replacement
+        new_chat = self._chat_provider
+        if llm_changed or key_changed:
+            # Construct first so invalid provider configuration fails before
+            # either persistent store is changed.
+            new_chat = build_chat_provider(merged.llm, api_key=candidate_key)
+
+        if llm_changed:
+            with self._db.transaction() as conn:
+                save_rag_settings(conn, merged)
+        if clear:
+            self._secrets.clear_api_key()
+        elif replacement is not None:
+            self._secrets.write_api_key(replacement)
+
+        self._rag_settings = merged
+        self._chat_provider = new_chat
+        if llm_changed or key_changed:
+            self._agent_service_cache = None
+        return self.model_settings()
+
+    def _model_connection(
+        self,
+        options: Mapping[str, Any] | None,
+        *,
+        include_model: bool,
+    ) -> dict[str, Any]:
+        """Validate a settings draft used for discovery or a connection test."""
+
+        if options is None:
+            options = {}
+        if not isinstance(options, Mapping):
+            raise ValidationError(
+                "model list options must be an object", field="settings"
+            )
+        allowed = {"provider", "base_url", "api_key_env", "api_key"}
+        if include_model:
+            allowed.add("model")
+        unknown = set(options) - allowed
+        if unknown:
+            raise ValidationError(
+                "unknown model setting",
+                field="settings",
+                details={"unknown": sorted(str(key) for key in unknown)},
+            )
+
+        llm = self._rag_settings.llm
+        provider = options.get("provider", llm.provider)
+        if not isinstance(provider, str):
+            raise ValidationError("provider must be text", field="provider")
+        provider = provider.strip().lower()
+        if provider == "none":
+            raise ValidationError(
+                "offline mode has no model provider",
+                field="provider",
+                code="llm_unavailable",
+            )
+
+        base_url = options.get("base_url", llm.base_url)
+        if not isinstance(base_url, str):
+            raise ValidationError("base_url must be text", field="base_url")
+        base_url = base_url.strip().rstrip("/")
+        if base_url and not base_url.lower().startswith(("http://", "https://")):
+            raise ValidationError(
+                "base_url must start with http:// or https://", field="base_url"
+            )
+        if provider != "ollama" and not base_url:
+            raise ValidationError(
+                "base_url is required",
+                field="base_url",
+                code="llm_unavailable",
+            )
+
+        api_key_env = options.get("api_key_env", llm.api_key_env)
+        if not isinstance(api_key_env, str):
+            raise ValidationError(
+                "api_key_env must be text", field="api_key_env"
+            )
+        api_key_env = api_key_env.strip()
+
+        model = ""
+        if include_model:
+            model = options.get("model", llm.model)
+            if not isinstance(model, str):
+                raise ValidationError("model must be text", field="model")
+            model = model.strip()
+            if not model:
+                raise ValidationError(
+                    "model is required for a connection test",
+                    field="model",
+                    code="llm_unavailable",
+                )
+
+        raw_key = options.get("api_key", _UNSET)
+        if raw_key is not _UNSET and not isinstance(raw_key, str):
+            raise ValidationError("api_key must be text", field="api_key")
+        supplied_key = raw_key.strip() if isinstance(raw_key, str) else ""
+        if supplied_key:
+            validate_api_key(supplied_key)
+
+        return {
+            "provider": provider,
+            "model": model,
+            "base_url": base_url,
+            "api_key_env": api_key_env,
+            "api_key": supplied_key or self._secrets.read_api_key(),
+        }
+
+    def list_models(
+        self, options: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Discover the models a provider serves, without saving anything.
+
+        The request may describe the *unsaved* settings draft (provider, base
+        URL, key environment and a write-only API key).  Missing fields fall
+        back to the persisted settings; a missing key falls back to the stored
+        credential.  The key is only sent as an ``Authorization`` header and is
+        never returned or persisted by this call.
+        """
+
+        self._ensure_open()
+        connection = self._model_connection(options, include_model=False)
+        models = discover_models(
+            provider=connection["provider"],
+            base_url=connection["base_url"],
+            api_key_env=connection["api_key_env"],
+            api_key=connection["api_key"],
+        )
+        return {"provider": connection["provider"], "models": list(models)}
+
+    def test_model(
+        self, options: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Send one tiny chat request using the unsaved settings draft.
+
+        Returns the provider's reply text (possibly empty) on success.  Provider
+        failures surface as scrubbed errors so the settings page can show the
+        real reason (401/402/403/404/…) instead of a generic "unavailable".
+        """
+
+        self._ensure_open()
+        connection = self._model_connection(options, include_model=True)
+        reply = probe_chat(
+            provider=connection["provider"],
+            model=connection["model"],
+            base_url=connection["base_url"],
+            api_key_env=connection["api_key_env"],
+            api_key=connection["api_key"],
+        )
+        return {
+            "provider": connection["provider"],
+            "model": connection["model"],
+            "reply": reply,
+        }
+
     def update_rag_settings(
         self, patch: Mapping[str, Any]
     ) -> dict[str, Any]:
@@ -1311,7 +1555,9 @@ class InfoService:
             new_embedder = build_embedding_provider(merged.embedding)
         new_chat = self._chat_provider
         if llm_changed:
-            new_chat = build_chat_provider(merged.llm)
+            new_chat = build_chat_provider(
+                merged.llm, api_key=self._secrets.read_api_key()
+            )
         with self._db.transaction() as conn:
             save_rag_settings(conn, merged)
         self._rag_settings = merged
@@ -1356,7 +1602,9 @@ class InfoService:
                 "available": available,
             },
             "vector_index": self._vector_index.status().to_dict(),
-            "chat": chat_status(self._rag_settings.llm),
+            "chat": chat_status(
+                self._rag_settings.llm, api_key=self._secrets.read_api_key()
+            ),
             "index": self._index.status().to_dict(),
         }
 

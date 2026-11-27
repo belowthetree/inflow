@@ -49,7 +49,7 @@ _MAX_ANSWER_CHARS = 4000
 _MAX_EXTRACTIVE_CHARS = 900
 _MIN_VECTOR_EVIDENCE = 0.30
 _MAX_QUESTION_CHARS = 2000
-_REMOTE_PROVIDERS = frozenset({"openai_compatible"})
+_REMOTE_PROVIDERS = frozenset({"opencode_go", "openai_compatible"})
 _ANSWER_MODES = ("auto", "extractive", "llm")
 _CJK_RUN_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"

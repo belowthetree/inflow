@@ -284,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rag_configure.add_argument(
         "--llm-provider",
-        choices=["none", "openai_compatible", "ollama"],
+        choices=["none", "opencode_go", "openai_compatible", "ollama"],
     )
     rag_configure.add_argument("--llm-model")
     rag_configure.add_argument("--llm-base-url")

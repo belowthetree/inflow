@@ -90,6 +90,111 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, "open_main_window", {});
   });
 
+  it("Agent 与模型设置按固定 camelCase 契约转发，秘密只出现在写入补丁", async () => {
+    const agentResult = {
+      sessionId: "session-1",
+      mode: "auto",
+      status: "llm_unavailable",
+      answer: null,
+      steps: 0,
+      citations: [],
+    };
+    const modelSettings = {
+      provider: "opencode_go",
+      model: "glm-5.1",
+      enabledModels: ["glm-5.1", "glm-4.6"],
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKeyEnv: "OPENCODE_API_KEY",
+      apiKeyConfigured: true,
+      apiKeySource: "store",
+      available: true,
+    };
+    invokeMock.mockResolvedValueOnce(agentResult);
+    invokeMock.mockResolvedValueOnce(modelSettings);
+    invokeMock.mockResolvedValueOnce(modelSettings);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(
+      bridge.agentAsk({ question: "总结周报", sessionId: "session-1" }),
+    ).resolves.toEqual(agentResult);
+    await expect(bridge.getModelSettings()).resolves.toEqual(modelSettings);
+    const patch = {
+      provider: "opencode_go" as const,
+      model: "glm-5.1",
+      apiKey: "write-only-secret",
+      clearApiKey: false,
+    };
+    await bridge.updateModelSettings(patch);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "agent_ask", {
+      input: { question: "总结周报", sessionId: "session-1" },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "get_model_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "update_model_settings", {
+      settings: patch,
+    });
+    expect(modelSettings).not.toHaveProperty("apiKey");
+  });
+
+  it("listModels 通过 list_models 转发草稿配置并返回安全模型列表", async () => {
+    const result = {
+      provider: "openai_compatible",
+      models: ["gpt-4o", "gpt-4.1-mini"],
+    };
+    invokeMock.mockResolvedValueOnce(result);
+    const bridge = new TauriDesktopBridge();
+    const input = {
+      provider: "openai_compatible" as const,
+      baseUrl: "https://api.example.test/v1",
+      apiKeyEnv: "EXAMPLE_KEY",
+      apiKey: "draft-only-secret",
+    };
+
+    await expect(bridge.listModels(input)).resolves.toEqual(result);
+    expect(invokeMock).toHaveBeenCalledWith("list_models", { input });
+  });
+
+  it("testModel 通过 test_model 转发草稿配置并返回安全结果", async () => {
+    const result = {
+      provider: "opencode_go",
+      model: "deepseek-v4.1-flash",
+      reply: "pong",
+    };
+    invokeMock.mockResolvedValueOnce(result);
+    const bridge = new TauriDesktopBridge();
+    const input = {
+      provider: "opencode_go" as const,
+      model: "deepseek-v4.1-flash",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKeyEnv: "OPENCODE_API_KEY",
+      apiKey: "probe-only-secret",
+    };
+
+    await expect(bridge.testModel(input)).resolves.toEqual(result);
+    expect(invokeMock).toHaveBeenCalledWith("test_model", { input });
+  });
+
+  it("数据目录读写命令使用约定参数", async () => {
+    const storage = {
+      dataDir: "C:\\OldActive",
+      defaultDataDir: "C:\\Users\\me\\.infoworld",
+      configuredDataDir: "D:\\Pending",
+      source: "settings",
+      canUpdate: true,
+      restartRequired: true,
+    };
+    invokeMock.mockResolvedValue(storage);
+    const bridge = new TauriDesktopBridge();
+
+    await bridge.getStorageSettings();
+    await bridge.updateStorageSettings("D:\\Pending");
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_storage_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_storage_settings", {
+      dataDir: "D:\\Pending",
+    });
+  });
+
   it("把 Rust CoreError 映射为稳定错误码，不伪装保存成功", async () => {
     invokeMock.mockRejectedValueOnce({
       code: "unauthorized",

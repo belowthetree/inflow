@@ -219,6 +219,123 @@ export const DEFAULT_PARSING_STATUS: ParsingStatus = {
   },
 };
 
+/** Agent 引用只携带定位与展示信息，正文仍通过 getItem 按需读取。 */
+export interface AgentCitation {
+  index: number;
+  itemId: string;
+  documentId: string;
+  chunkId: string;
+  title: string;
+  sourceLocator: string | null;
+  snippet: string;
+}
+
+export interface AgentAskInput {
+  question: string;
+  sessionId?: string;
+}
+
+export interface AgentAskResult {
+  sessionId: string;
+  mode: string;
+  status: string;
+  /** 模型不可用等核心状态可能没有文本答案，界面必须诚实呈现。 */
+  answer: string | null;
+  steps: number;
+  citations: AgentCitation[];
+}
+
+export type ModelProvider =
+  | "none"
+  | "opencode_go"
+  | "openai_compatible"
+  | "ollama";
+
+export type ApiKeySource = "store" | "environment" | "none";
+
+/** 安全的模型设置读取 DTO：刻意不包含 apiKey 字段。 */
+export interface ModelSettings {
+  provider: ModelProvider;
+  model: string;
+  /** 用户在模型列表中勾选启用的模型池；当前模型必须属于该池。 */
+  enabledModels: string[];
+  baseUrl: string;
+  apiKeyEnv: string;
+  apiKeyConfigured: boolean;
+  apiKeySource: ApiKeySource;
+  available: boolean;
+}
+
+/** API Key 是只写补丁；空值由界面省略，显式清除才发送 clearApiKey。 */
+export interface ModelSettingsPatch {
+  provider?: ModelProvider;
+  model?: string;
+  enabledModels?: string[];
+  baseUrl?: string;
+  apiKeyEnv?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+/** 从提供商在线获取模型列表的草稿请求；apiKey 同样只写。 */
+export interface ModelListInput {
+  provider?: ModelProvider;
+  baseUrl?: string;
+  apiKeyEnv?: string;
+  apiKey?: string;
+}
+
+/** 提供商返回的模型 ID；不包含任何凭据。 */
+export interface ModelListResult {
+  provider: ModelProvider;
+  models: string[];
+}
+
+/** 设置页的一次性连接测试；apiKey 同样只写。 */
+export interface ModelProbeInput {
+  provider?: ModelProvider;
+  model?: string;
+  baseUrl?: string;
+  apiKeyEnv?: string;
+  apiKey?: string;
+}
+
+/** 连接测试的安全结果；空 reply 也表示请求成功。 */
+export interface ModelProbeResult {
+  provider: ModelProvider;
+  model: string;
+  reply: string;
+}
+
+export const DEFAULT_MODEL_SETTINGS: ModelSettings = {
+  provider: "none",
+  model: "",
+  enabledModels: [],
+  baseUrl: "",
+  apiKeyEnv: "",
+  apiKeyConfigured: false,
+  apiKeySource: "none",
+  available: false,
+};
+
+export type StorageSource = "explicit" | "environment" | "settings" | "default";
+
+export interface StorageSettings {
+  dataDir: string;
+  defaultDataDir: string;
+  configuredDataDir: string;
+  source: StorageSource;
+  canUpdate: boolean;
+  restartRequired: boolean;
+}
+
+export const DEFAULT_MODEL_PRESET = {
+  provider: "opencode_go" as const,
+  model: "deepseek-v4.1-flash",
+  baseUrl: "https://opencode.ai/inference/go/openai/v1",
+  apiKeyEnv: "OPENCODE_API_KEY",
+};
+
 export type BridgeRuntime = "mock" | "tauri";
 
 /**

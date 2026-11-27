@@ -13,6 +13,7 @@ from ..ipc.errors import CoreIPCError
 from ..ipc.protocol import PROTOCOL_VERSION, CoreDispatcher
 from ..ipc.server import IPCServer
 from .acl import secure_runtime_directory
+from .data_dir import resolve_data_dir
 from .connection import (
     CoreConnectionInfo,
     new_connection_info,
@@ -20,7 +21,7 @@ from .connection import (
     remove_owned_connection_file,
     write_connection_file,
 )
-from .paths import canonical_data_dir, default_pipe_name
+from .paths import default_pipe_name
 from .single_instance import SingleInstanceLock
 from .worker import WorkerScheduler
 
@@ -43,7 +44,7 @@ class CoreService:
 
     def __init__(
         self,
-        data_dir: str | Path,
+        data_dir: str | Path | None = None,
         *,
         pipe_name: str | None = None,
         read_timeout: float = 5.0,
@@ -53,7 +54,7 @@ class CoreService:
         worker_batch_size: int = 10,
         allow_process_jobs: bool = False,
     ) -> None:
-        self._data_dir = canonical_data_dir(data_dir)
+        self._data_dir = resolve_data_dir(data_dir).data_dir
         self._pipe_name = pipe_name or default_pipe_name(self._data_dir)
         if not _PIPE_NAME_RE.match(self._pipe_name):
             raise CoreIPCError(

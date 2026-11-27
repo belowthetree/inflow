@@ -118,6 +118,131 @@ describe("MockDesktopBridge", () => {
     });
   });
 
+  it("Agent 基于当前实例的内存条目生成演示回答与可定位引用", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const created = await bridge.captureText({
+      text: "悬浮球支持拖放文件与快速收入。",
+      title: "悬浮球设计",
+    });
+
+    const answer = await bridge.agentAsk({
+      question: "悬浮球",
+      sessionId: "mock-session",
+    });
+    expect(answer.sessionId).toBe("mock-session");
+    expect(answer.mode).toBe("mock");
+    expect(answer.status).toBe("answered");
+    expect(answer.answer).toContain("演示回答");
+    expect(answer.citations[0]).toMatchObject({
+      itemId: created.item.id,
+      title: "悬浮球设计",
+    });
+
+    const second = new MockDesktopBridge({ seed: false });
+    expect((await second.agentAsk({ question: "悬浮球" })).citations).toEqual([]);
+  });
+
+  it("模型密钥只在内存中模拟写入，空值保留、显式清除才删除", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    expect(await bridge.getModelSettings()).toMatchObject({
+      provider: "none",
+      apiKeyConfigured: false,
+      available: false,
+    });
+
+    const saved = await bridge.updateModelSettings({
+      provider: "opencode_go",
+      model: "glm-5.1",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKeyEnv: "OPENCODE_API_KEY",
+      apiKey: "memory-only-secret",
+    });
+    expect(saved).toMatchObject({
+      apiKeyConfigured: true,
+      apiKeySource: "store",
+      available: true,
+    });
+    expect(saved).not.toHaveProperty("apiKey");
+
+    const preserved = await bridge.updateModelSettings({ apiKey: "" });
+    expect(preserved.apiKeyConfigured).toBe(true);
+    expect(preserved).not.toHaveProperty("apiKey");
+
+    const cleared = await bridge.updateModelSettings({ clearApiKey: true });
+    expect(cleared).toMatchObject({
+      apiKeyConfigured: false,
+      apiKeySource: "none",
+      available: false,
+    });
+    expect(await bridge.getModelSettings()).not.toHaveProperty("apiKey");
+  });
+
+  it("获取模型返回演示目录，启用列表保存在内存并遵守提供商语义", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    await expect(
+      bridge.listModels({ provider: "none" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+
+    const listed = await bridge.listModels({
+      provider: "opencode_go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    });
+    expect(listed.provider).toBe("opencode_go");
+    expect(listed.models).toContain("deepseek-v4.1-flash");
+
+    const saved = await bridge.updateModelSettings({
+      provider: "opencode_go",
+      model: "glm-5.1",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      enabledModels: ["glm-5.1", "glm-4.6"],
+    });
+    expect(saved.enabledModels).toEqual(["glm-5.1", "glm-4.6"]);
+
+    // 当前模型必须属于启用池；切换提供商后旧模型池清空。
+    await expect(
+      bridge.updateModelSettings({ enabledModels: ["glm-4.6"] }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    const switched = await bridge.updateModelSettings({
+      provider: "ollama",
+      model: "qwen2.5:7b",
+      baseUrl: "http://127.0.0.1:11434",
+    });
+    expect(switched.enabledModels).toEqual([]);
+  });
+
+  it("测试连接在内存中返回明确标识的演示回复", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    await expect(
+      bridge.testModel({ provider: "none" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.testModel({ provider: "opencode_go", model: "" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+
+    const result = await bridge.testModel({
+      provider: "opencode_go",
+      model: "deepseek-v4.1-flash",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    });
+    expect(result.provider).toBe("opencode_go");
+    expect(result.model).toBe("deepseek-v4.1-flash");
+    expect(result.reply).toContain("Mock");
+  });
+
+  it("目录更新仅改变内存中的待重启目标，不伪装迁移活动目录", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    const before = await bridge.getStorageSettings();
+    const updated = await bridge.updateStorageSettings("D:\\MemoryOnly");
+
+    expect(updated.dataDir).toBe(before.dataDir);
+    expect(updated.configuredDataDir).toBe("D:\\MemoryOnly");
+    expect(updated.restartRequired).toBe(true);
+    expect(bridge.info.description).toContain("不会写入磁盘");
+    await expect(bridge.updateStorageSettings("  ")).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+  });
+
   it("非 Tauri 环境由 createDesktopBridge 选择 Mock", () => {
     const bridge = createDesktopBridge({ seedMockData: false });
     expect(bridge.info.runtime).toBe("mock");

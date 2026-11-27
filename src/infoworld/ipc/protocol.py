@@ -222,6 +222,20 @@ _APP_METHODS: dict[str, _AppMethod] = {
         frozenset({"settings"}),
         frozenset({"settings"}),
     ),
+    "get_model_settings": _AppMethod("get_model_settings", frozenset()),
+    "update_model_settings": _AppMethod(
+        "update_model_settings",
+        frozenset({"settings"}),
+        frozenset({"settings"}),
+    ),
+    "list_models": _AppMethod("list_models", frozenset({"settings"})),
+    "test_model": _AppMethod("test_model", frozenset({"settings"})),
+    "get_storage_settings": _AppMethod("get_storage_settings", frozenset()),
+    "update_storage_settings": _AppMethod(
+        "update_storage_settings",
+        frozenset({"settings"}),
+        frozenset({"settings"}),
+    ),
     "rebuild_vector_index": _AppMethod("rebuild_vector_index", frozenset()),
     "vector_index_status": _AppMethod("vector_index_status", frozenset()),
     "index_pending_vectors": _AppMethod(

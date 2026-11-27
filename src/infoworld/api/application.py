@@ -16,15 +16,20 @@ these methods without opening a second database connection.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Callable, Mapping
 
-from ..domain.errors import InfoWorldError
+from ..domain.errors import InfoWorldError, UnsupportedOperationError, ValidationError
 from ..domain.retrieval import SearchFilters
 from ..domain.validation import ensure_utc
+from ..runtime.data_dir import (
+    DataDirResolution,
+    read_bootstrap_data_dir,
+    resolve_data_dir,
+    update_bootstrap_data_dir,
+)
 from ..services.info_service import InfoService
 from .serialization import detail_payload, item_payload, search_result_payload
 
@@ -63,6 +68,12 @@ _PUBLIC_OPERATIONS = frozenset(
         "rag_status",
         "get_rag_settings",
         "update_rag_settings",
+        "get_model_settings",
+        "update_model_settings",
+        "list_models",
+        "test_model",
+        "get_storage_settings",
+        "update_storage_settings",
         "rebuild_vector_index",
         "vector_index_status",
         "index_pending_vectors",
@@ -72,32 +83,42 @@ _PUBLIC_OPERATIONS = frozenset(
     }
 )
 
-_DEFAULT_DATA_DIR_ENV = "INFOWORLD_DATA_DIR"
-
-
 def default_data_dir() -> Path:
-    """Return the default data directory, honouring ``INFOWORLD_DATA_DIR``.
+    """Resolve environment > bootstrap > ``~/.infoworld`` for compatibility.
 
-    On Windows this is ``%LOCALAPPDATA%\\InfoWorld\\data``; other platforms use
-    ``~/.local/share/InfoWorld/data``.  Tests must always pass an explicit
-    temporary directory and never rely on this value.
+    ``INFOWORLD_HOME`` overrides only the default root.  A caller-supplied
+    ``--data-dir`` is handled by :class:`ApplicationAPI` and outranks this value.
     """
 
-    override = os.environ.get(_DEFAULT_DATA_DIR_ENV)
-    if override and override.strip():
-        return Path(override).expanduser()
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data and local_app_data.strip():
-        return Path(local_app_data) / "InfoWorld" / "data"
-    return Path.home() / ".local" / "share" / "InfoWorld" / "data"
+    return resolve_data_dir().data_dir
 
 
 class ApplicationAPI:
     """JSON-oriented facade over :class:`InfoService`."""
 
-    def __init__(self, data_dir: str | Path | None = None) -> None:
-        resolved = default_data_dir() if data_dir is None else data_dir
-        self._service = InfoService(resolved)
+    def __init__(
+        self,
+        data_dir: str | Path | None = None,
+        *,
+        storage_resolution: DataDirResolution | None = None,
+    ) -> None:
+        if storage_resolution is not None and data_dir is not None:
+            raise ValueError("pass data_dir or storage_resolution, not both")
+        if storage_resolution is not None:
+            self._storage = storage_resolution
+        elif data_dir is None:
+            self._storage = resolve_data_dir()
+        else:
+            explicit = resolve_data_dir(data_dir)
+            automatic = resolve_data_dir()
+            # Desktop/CLI launchers historically pass the automatically
+            # discovered directory back as --data-dir.  Treat that no-op as the
+            # original source; a genuinely different path remains explicit.
+            self._storage = (
+                automatic if explicit.data_dir == automatic.data_dir else explicit
+            )
+        self._storage_restart_required = False
+        self._service = InfoService(self._storage.data_dir)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -563,6 +584,72 @@ class ApplicationAPI:
         """Persist a partial RAG settings update and return the new status."""
 
         return self._service.update_rag_settings(settings)
+
+    def get_model_settings(self) -> dict[str, Any]:
+        """Return the focused desktop model DTO without credential material."""
+
+        return self._service.model_settings()
+
+    def update_model_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Update model selection and/or the write-only credential."""
+
+        return self._service.update_model_settings(settings)
+
+    def list_models(
+        self, settings: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Ask a provider for its model list without changing any setting."""
+
+        return self._service.list_models(settings)
+
+    def test_model(
+        self, settings: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Send one tiny chat request with the draft settings."""
+
+        return self._service.test_model(settings)
+
+    def get_storage_settings(self) -> dict[str, Any]:
+        """Describe the running directory and any pending bootstrap change."""
+
+        configured = (
+            read_bootstrap_data_dir(self._storage.default_data_dir)
+            or self._storage.default_data_dir
+        )
+        return {
+            "data_dir": str(self._storage.data_dir),
+            "default_data_dir": str(self._storage.default_data_dir),
+            "configured_data_dir": str(configured),
+            "source": self._storage.source,
+            "can_update": self._storage.can_update,
+            "restart_required": bool(
+                self._storage_restart_required
+                or (self._storage.can_update and configured != self._storage.data_dir)
+            ),
+        }
+
+    def update_storage_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Write only the bootstrap locator; the running core stays put."""
+
+        if not self._storage.can_update:
+            raise UnsupportedOperationError(
+                "data directory is overridden by the startup source",
+                code="storage_update_forbidden",
+                details={"source": self._storage.source},
+            )
+        if not isinstance(settings, Mapping):
+            raise ValidationError("settings must be an object", field="settings")
+        if set(settings) != {"data_dir"}:
+            raise ValidationError(
+                "settings must contain only data_dir", field="settings.data_dir"
+            )
+        update_bootstrap_data_dir(settings["data_dir"])
+        self._storage_restart_required = True
+        return self.get_storage_settings()
 
     def rebuild_vector_index(self) -> dict[str, Any]:
         """Embed every active chunk into a fresh vector generation."""

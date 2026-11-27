@@ -2,9 +2,9 @@
 
 Settings live in ``app_metadata`` (no schema migration needed) and are
 data-only: loading never performs network access and never executes anything.
-API keys are **never persisted**; the settings store only the *name* of an
-environment variable that may hold a key, which keeps secrets out of the main
-database (the design reserves a separate vault for real secret storage).
+API keys are **never persisted here**; the settings store only the *name* of an
+environment variable that may hold a key.  Actual credentials live in the
+separate permission-protected ``secrets.json`` store, never in the main DB.
 """
 
 from __future__ import annotations
@@ -22,6 +22,9 @@ from .embeddings import (
 )
 
 __all__ = [
+    "OPENCODE_GO_API_KEY_ENV",
+    "OPENCODE_GO_BASE_URL",
+    "OPENCODE_GO_MODEL",
     "RAG_SETTINGS_KEY",
     "EmbeddingSettings",
     "LlmSettings",
@@ -35,8 +38,14 @@ RAG_SETTINGS_KEY = "rag_settings"
 _SETTINGS_VERSION = 1
 _MAX_URL_LENGTH = 2048
 _MAX_MODEL_LENGTH = 260
+_MAX_ENABLED_MODELS = 64
 
-_LLM_PROVIDERS = ("none", "openai_compatible", "ollama")
+_LLM_PROVIDERS = ("none", "opencode_go", "openai_compatible", "ollama")
+# OpenCode Go is served from the /inference/go gateway; the pay-as-you-go
+# gateway (/inference) uses separate credits and returns 402 for Go-only keys.
+OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+OPENCODE_GO_API_KEY_ENV = "OPENCODE_API_KEY"
+OPENCODE_GO_MODEL = "deepseek-v4.1-flash"
 _LLM_TEMPERATURE_RANGE = (0.0, 2.0)
 _LLM_MAX_TOKENS_RANGE = (16, 8192)
 _MAX_CONTEXT_CHARS = 32_000
@@ -53,8 +62,11 @@ _DEFAULT_EMBEDDING_MODELS = {
     "ollama": "bge-m3",
 }
 _DEFAULT_LLM_BASE_URLS = {
+    "opencode_go": OPENCODE_GO_BASE_URL,
     "ollama": "http://127.0.0.1:11434",
 }
+_DEFAULT_LLM_MODELS = {"opencode_go": OPENCODE_GO_MODEL}
+_DEFAULT_LLM_API_KEY_ENVS = {"opencode_go": OPENCODE_GO_API_KEY_ENV}
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +158,7 @@ class LlmSettings:
 
     provider: str = "none"
     model: str = ""
+    enabled_models: tuple[str, ...] = ()
     base_url: str = ""
     api_key_env: str = ""
     temperature: float = 0.0
@@ -158,6 +171,11 @@ class LlmSettings:
         )
         object.__setattr__(
             self, "model", _text(self.model, "llm.model", _MAX_MODEL_LENGTH)
+        )
+        object.__setattr__(
+            self,
+            "enabled_models",
+            _model_names(self.enabled_models, "llm.enabled_models"),
         )
         object.__setattr__(self, "base_url", _url(self.base_url, "llm.base_url"))
         object.__setattr__(
@@ -201,6 +219,14 @@ class LlmSettings:
                     "llm provider is none but model/base_url are set",
                     field="llm.provider",
                 )
+        elif self.provider == "opencode_go":
+            object.__setattr__(
+                self, "base_url", self.base_url or OPENCODE_GO_BASE_URL
+            )
+            object.__setattr__(self, "model", self.model or OPENCODE_GO_MODEL)
+            object.__setattr__(
+                self, "api_key_env", self.api_key_env or OPENCODE_GO_API_KEY_ENV
+            )
         elif self.provider == "openai_compatible":
             if not self.base_url:
                 raise ValidationError(
@@ -223,9 +249,26 @@ class LlmSettings:
                     "llm.model is required for the ollama provider",
                     field="llm.model",
                 )
+        if self.enabled_models:
+            if self.provider == "none":
+                raise ValidationError(
+                    "llm provider is none but enabled_models are set",
+                    field="llm.enabled_models",
+                )
+            if self.model and self.model not in self.enabled_models:
+                # Keeping the active model outside the enabled pool would make
+                # the persisted settings disagree with the settings UI.
+                raise ValidationError(
+                    "llm.model must be one of llm.enabled_models",
+                    field="llm.model",
+                    details={"model": self.model},
+                )
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # JSON has no tuples; keep the persisted payload round-trippable.
+        data["enabled_models"] = list(self.enabled_models)
+        return data
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "LlmSettings":
@@ -462,9 +505,28 @@ def _merge_llm(current: LlmSettings, patch: Mapping[str, Any]) -> LlmSettings:
     if provider_changed:
         provider = str(patch["provider"]).strip().lower()
         if provider == "none":
-            data.update({"model": "", "base_url": "", "api_key_env": ""})
+            data.update(
+                {
+                    "model": "",
+                    "base_url": "",
+                    "api_key_env": "",
+                }
+            )
+        elif provider == "opencode_go":
+            # Selecting the built-in preset replaces values inherited from a
+            # previously selected provider unless the caller explicitly edits
+            # that field in the same patch.
+            if "model" not in patch:
+                data["model"] = _DEFAULT_LLM_MODELS[provider]
+            if "base_url" not in patch:
+                data["base_url"] = _DEFAULT_LLM_BASE_URLS[provider]
+            if "api_key_env" not in patch:
+                data["api_key_env"] = _DEFAULT_LLM_API_KEY_ENVS[provider]
         elif provider == "ollama" and not data.get("base_url"):
             data["base_url"] = _DEFAULT_LLM_BASE_URLS["ollama"]
+        if "enabled_models" not in patch:
+            # A model list belongs to the provider it was fetched from.
+            data["enabled_models"] = ()
     return LlmSettings(**data)
 
 
@@ -515,6 +577,28 @@ def _text(value: str, field: str, maximum: int) -> str:
     if "\x00" in cleaned:
         raise ValidationError(f"{field} contains a NUL byte", field=field)
     return cleaned
+
+
+def _model_names(value: Any, field: str) -> tuple[str, ...]:
+    """Normalise the enabled-model pool: ordered, unique, bounded."""
+
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise ValidationError(
+            f"{field} must be a list of model names", field=field
+        )
+    names: list[str] = []
+    for item in value:
+        name = _text(item, field, _MAX_MODEL_LENGTH)
+        if name and name not in names:
+            names.append(name)
+    if len(names) > _MAX_ENABLED_MODELS:
+        raise ValidationError(
+            f"{field} must contain at most {_MAX_ENABLED_MODELS} entries",
+            field=field,
+        )
+    return tuple(names)
 
 
 def _url(value: str, field: str) -> str:

@@ -23,6 +23,8 @@ export interface LibraryController {
   detailState: DetailState;
   detailError: string | null;
   selectItem: (id: string) => void;
+  /** 从 Agent 引用或任务进入条目，同时退出可能遮挡它的搜索过滤。 */
+  openItem: (id: string) => void;
   captureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   refresh: () => void;
   /** 重新读取当前选中条目的详情（不改变选中项）。 */
@@ -54,6 +56,12 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
   const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const selectedIdRef = useRef(selectedId);
+  const pinnedIdRef = useRef<string | null>(null);
+
+  const changeQuery = useCallback((nextQuery: string) => {
+    pinnedIdRef.current = null;
+    setQuery(nextQuery);
+  }, []);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -67,7 +75,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
   }, [query]);
 
   const loadItems = useCallback(
-    async (keyword: string) => {
+    async (keyword: string, preferredId?: string) => {
       const requestId = ++listRequestRef.current;
       setListState("loading");
       setListError(null);
@@ -84,6 +92,11 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         setListState("ready");
         setLoadedOnce(true);
         setSelectedId((current) => {
+          const pinnedId = preferredId ?? pinnedIdRef.current;
+          if (pinnedId) {
+            // 明确的引用目标可以超出本页 50 条；列表是否包含它不影响详情定位。
+            return pinnedId;
+          }
           if (current && result.items.some((item) => item.id === current)) {
             return current;
           }
@@ -146,6 +159,22 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     void loadDetail(selectedId);
   }, [loadDetail, selectedId]);
 
+  const openItem = useCallback(
+    (id: string) => {
+      pinnedIdRef.current = id;
+      setQuery("");
+      setSearchQuery("");
+      setSelectedId(id);
+      void loadItems("", id);
+    },
+    [loadItems],
+  );
+
+  const selectItem = useCallback((id: string) => {
+    pinnedIdRef.current = null;
+    setSelectedId(id);
+  }, []);
+
   const captureText = useCallback(
     async (input: CaptureTextInput): Promise<CaptureTextResult> => {
       const result = await bridge.captureText(input);
@@ -158,6 +187,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         ...current.filter((item) => item.id !== result.item.id),
       ]);
       setTotal((current) => current + 1);
+      pinnedIdRef.current = null;
       setSelectedId(result.item.id);
       setListState("ready");
       setLoadedOnce(true);
@@ -182,7 +212,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
 
   return {
     query,
-    setQuery,
+    setQuery: changeQuery,
     items,
     total,
     listState,
@@ -192,7 +222,8 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     selectedItem,
     detailState,
     detailError,
-    selectItem: setSelectedId,
+    selectItem,
+    openItem,
     captureText,
     refresh,
     reloadSelected,

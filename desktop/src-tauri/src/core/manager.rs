@@ -230,9 +230,7 @@ impl CoreManager {
         // child launched, such as the venv console launcher running python)
         // may receive a shutdown request from this process.
         if let Ok(connection) = connection::load_connection(&self.data_dir) {
-            if connection.pid == child.id()
-                || is_descendant_process(child.id(), connection.pid)
-            {
+            if connection.pid == child.id() || is_descendant_process(child.id(), connection.pid) {
                 let _ = client::shutdown(&connection);
             }
         }
@@ -241,9 +239,7 @@ impl CoreManager {
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => return,
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(CORE_START_POLL)
-                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(CORE_START_POLL),
                 _ => break,
             }
         }
@@ -272,8 +268,8 @@ fn is_descendant_process(root_pid: u32, candidate_pid: u32) -> bool {
     use std::collections::HashMap;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW,
-        PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
 
     if root_pid == candidate_pid {
@@ -356,9 +352,7 @@ mod tests {
     fn sidecar_round_trip_and_graceful_shutdown() {
         let executable = env::var_os("INFOWORLD_CORE_EXECUTABLE")
             .map(PathBuf::from)
-            .expect(
-                "INFOWORLD_CORE_EXECUTABLE must point at the installed infoworld executable",
-            );
+            .expect("INFOWORLD_CORE_EXECUTABLE must point at the installed infoworld executable");
         let data_dir = e2e_data_dir();
         let manager = CoreManager::new(data_dir.clone(), vec![executable]);
 
@@ -383,6 +377,27 @@ mod tests {
             .expect("get through the real sidecar")
             .expect("captured item must exist");
         assert_eq!(fetched.content, "rust e2e note");
+
+        // Exercise the new desktop contracts through the real JSON-RPC core,
+        // not only their DTO unit tests. No remote model is enabled here.
+        let agent = manager
+            .with_core(|connection| {
+                api::agent_ask(connection, "rust e2e note", Some("rust-e2e-session"))
+            })
+            .expect("deterministic agent through the real sidecar");
+        assert_eq!(agent.mode, "deterministic");
+        assert_eq!(agent.session_id, "rust-e2e-session");
+        let model = manager
+            .with_core(api::get_model_settings)
+            .expect("read model settings through the real sidecar");
+        assert_eq!(model.provider, "none");
+        assert!(!model.api_key_configured);
+        let storage = manager
+            .with_core(api::get_storage_settings)
+            .expect("read storage settings through the real sidecar");
+        assert_eq!(storage.data_dir, data_dir.to_string_lossy());
+        assert_eq!(storage.source, "explicit");
+        assert!(!storage.can_update);
 
         let settings = manager
             .with_core(api::get_parsing_settings)
@@ -414,9 +429,7 @@ mod tests {
         )
         .expect("write e2e source file");
         let captured_file = manager
-            .with_core(|connection| {
-                api::capture_file(connection, &source.to_string_lossy())
-            })
+            .with_core(|connection| api::capture_file(connection, &source.to_string_lossy()))
             .expect("capture file through the real sidecar");
         let job_id = captured_file
             .job_id
@@ -433,10 +446,7 @@ mod tests {
             if status == "succeeded" {
                 break;
             }
-            assert!(
-                status != "failed",
-                "parse job failed: {job:?}"
-            );
+            assert!(status != "failed", "parse job failed: {job:?}");
             assert!(
                 Instant::now() < deadline,
                 "parse job did not succeed in time: {job:?}"

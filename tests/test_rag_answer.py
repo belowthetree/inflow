@@ -273,7 +273,10 @@ def test_llm_answer_without_citations_is_not_grounded(tmp_path) -> None:
 # ----------------------------------------------------------------------
 # 5. Cloud policy enforcement per provider
 # ----------------------------------------------------------------------
-def test_remote_provider_only_receives_cloud_allowed_content(tmp_path) -> None:
+@pytest.mark.parametrize("remote_provider_id", ["openai_compatible", "opencode_go"])
+def test_remote_provider_only_receives_cloud_allowed_content(
+    tmp_path, remote_provider_id
+) -> None:
     service = _service(tmp_path)
     try:
         service.capture_text(
@@ -287,7 +290,7 @@ def test_remote_provider_only_receives_cloud_allowed_content(tmp_path) -> None:
         )
 
         remote_provider, remote_answer = _llm_answer(
-            service, "答案 [1]", provider_id="openai_compatible"
+            service, "答案 [1]", provider_id=remote_provider_id
         )
         remote_prompt = remote_provider.last_user_message
         assert "云端说明" in remote_prompt

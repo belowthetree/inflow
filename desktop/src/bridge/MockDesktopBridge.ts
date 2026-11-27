@@ -1,6 +1,8 @@
 import { DesktopBridgeError } from "./DesktopBridge";
 import type { DesktopBridge } from "./DesktopBridge";
 import type {
+  AgentAskInput,
+  AgentAskResult,
   BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
@@ -9,12 +11,24 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ModelListInput,
+  ModelListResult,
+  ModelProbeInput,
+  ModelProbeResult,
+  ModelProvider,
+  ModelSettings,
+  ModelSettingsPatch,
   ParsingSettings,
   ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
+  StorageSettings,
 } from "./types";
-import { DEFAULT_PARSING_SETTINGS, DEFAULT_PARSING_STATUS } from "./types";
+import {
+  DEFAULT_MODEL_SETTINGS,
+  DEFAULT_PARSING_SETTINGS,
+  DEFAULT_PARSING_STATUS,
+} from "./types";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -30,6 +44,13 @@ export interface MockDesktopBridgeOptions {
 const MAX_TITLE_LENGTH = 42;
 const DEFAULT_SEARCH_LIMIT = 50;
 
+/** 浏览器预览的演示模型目录：不联网，也不代表提供商真实列表。 */
+const MOCK_MODEL_CATALOG: Record<Exclude<ModelProvider, "none">, string[]> = {
+  opencode_go: ["deepseek-v4.1-flash", "kimi-k3", "glm-5.3"],
+  openai_compatible: ["gpt-4.1-mini", "gpt-4o", "text-embedding-3-small"],
+  ollama: ["qwen2.5:7b", "llama3.2:3b", "bge-m3"],
+};
+
 /**
  * 纯内存桥接实现，用于前端独立运行和自动化测试。
  *
@@ -43,10 +64,22 @@ export class MockDesktopBridge implements DesktopBridge {
     storage: "memory",
     persistence: false,
     description:
-      "使用内存 Mock 数据，不会写入磁盘；刷新页面或重启应用后内容会丢失。",
+      "条目、Agent 演示回答与设置均只使用当前实例的内存 Mock，不会写入磁盘或连接真实服务；刷新页面或重启应用后内容会丢失。",
   };
 
   private items: LibraryItem[] = [];
+  private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
+  private modelSettings: ModelSettings = { ...DEFAULT_MODEL_SETTINGS };
+  private storageSettings: StorageSettings = {
+    dataDir: "mock://memory/infoworld",
+    defaultDataDir: "mock://memory/infoworld",
+    configuredDataDir: "mock://memory/infoworld",
+    source: "default",
+    canUpdate: true,
+    restartRequired: false,
+  };
+  /** 仅用于模拟 configured/source，绝不会出现在任何读取 DTO 或日志中。 */
+  private memoryApiKey: string | null = null;
   private sequence = 0;
   private readonly latencyMs: number;
   private readonly onOpenMainWindow?: () => void;
@@ -60,6 +93,160 @@ export class MockDesktopBridge implements DesktopBridge {
     if (options.seed ?? true) {
       this.items = buildSeedItems(this.now());
     }
+  }
+
+  async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
+    await this.wait();
+    const question = input.question.trim();
+    if (!question) {
+      throw new DesktopBridgeError("问题不能为空。", "invalid_input");
+    }
+
+    const tokens = question
+      .toLocaleLowerCase("zh-CN")
+      .split(/\s+/)
+      .filter(Boolean);
+    const matches = this.items
+      .filter((item) => tokens.some((token) => matchesToken(item, token)))
+      .slice(0, 3);
+    const citations = matches.map((item, index) => ({
+      index: index + 1,
+      itemId: item.id,
+      documentId: `${item.id}-document`,
+      chunkId: `${item.id}-chunk-0`,
+      title: item.title,
+      sourceLocator: item.source.location ?? item.source.label,
+      snippet: item.content.slice(0, 180),
+    }));
+
+    return {
+      sessionId: input.sessionId ?? this.nextId(),
+      mode: "mock",
+      status: matches.length > 0 ? "answered" : "no_answer",
+      answer:
+        matches.length > 0
+          ? `这是仅基于当前内存条目的演示回答：找到${matches
+              .map((item) => `「${item.title}」`)
+              .join("、")}。请打开引用核对原文。`
+          : "当前内存条目中没有找到足够依据。这条演示回答不会写入磁盘。",
+      steps: 1,
+      citations,
+    };
+  }
+
+  async getModelSettings(): Promise<ModelSettings> {
+    await this.wait();
+    return { ...this.modelSettings };
+  }
+
+  async updateModelSettings(
+    settings: ModelSettingsPatch,
+  ): Promise<ModelSettings> {
+    await this.wait();
+    if (settings.clearApiKey === true) {
+      this.memoryApiKey = null;
+    } else if (settings.apiKey) {
+      this.memoryApiKey = settings.apiKey;
+    }
+
+    const apiKeyConfigured = this.memoryApiKey !== null;
+    const provider = settings.provider ?? this.modelSettings.provider;
+    const model = settings.model ?? this.modelSettings.model;
+    const baseUrl = settings.baseUrl ?? this.modelSettings.baseUrl;
+    // 与真实核心一致：切换提供商后旧模型池不再适用。
+    const enabledModels =
+      settings.enabledModels ??
+      (provider === this.modelSettings.provider
+        ? this.modelSettings.enabledModels
+        : []);
+    if (
+      enabledModels.length > 0 &&
+      model.trim() &&
+      !enabledModels.includes(model)
+    ) {
+      throw new DesktopBridgeError(
+        "当前模型必须属于已启用的模型列表。",
+        "invalid_input",
+      );
+    }
+    if (provider === "none" && enabledModels.length > 0) {
+      throw new DesktopBridgeError(
+        "离线模式不能启用云端模型。",
+        "invalid_input",
+      );
+    }
+    this.modelSettings = {
+      provider,
+      model,
+      enabledModels: [...enabledModels],
+      baseUrl,
+      apiKeyEnv: settings.apiKeyEnv ?? this.modelSettings.apiKeyEnv,
+      apiKeyConfigured,
+      apiKeySource: apiKeyConfigured ? "store" : "none",
+      available:
+        provider !== "none" &&
+        Boolean(model.trim() && baseUrl.trim()) &&
+        (provider === "ollama" || apiKeyConfigured),
+    };
+    return { ...this.modelSettings };
+  }
+
+  async listModels(input: ModelListInput): Promise<ModelListResult> {
+    await this.wait();
+    const provider = input.provider ?? this.modelSettings.provider;
+    if (provider === "none") {
+      throw new DesktopBridgeError("离线模式没有可获取的模型。", "invalid_input");
+    }
+    if (provider !== "ollama" && !input.baseUrl?.trim()) {
+      throw new DesktopBridgeError("请先填写 Base URL。", "invalid_input");
+    }
+    // 浏览器预览不联网：返回固定的演示目录，不会伪装成真实提供商结果。
+    return {
+      provider,
+      models: [...MOCK_MODEL_CATALOG[provider]],
+    };
+  }
+
+  async testModel(input: ModelProbeInput): Promise<ModelProbeResult> {
+    await this.wait();
+    const provider = input.provider ?? this.modelSettings.provider;
+    const model = (input.model ?? this.modelSettings.model).trim();
+    if (provider === "none") {
+      throw new DesktopBridgeError("离线模式没有可测试的模型。", "invalid_input");
+    }
+    if (!model) {
+      throw new DesktopBridgeError("请先填写模型。", "invalid_input");
+    }
+    if (provider !== "ollama" && !input.baseUrl?.trim()) {
+      throw new DesktopBridgeError("请先填写 Base URL。", "invalid_input");
+    }
+    // 明确说明这是内存 Mock 的固定回复，没有访问任何远端。
+    return {
+      provider,
+      model,
+      reply: "pong（内存 Mock，未联网）",
+    };
+  }
+
+  async getStorageSettings(): Promise<StorageSettings> {
+    await this.wait();
+    return { ...this.storageSettings };
+  }
+
+  async updateStorageSettings(dataDir: string): Promise<StorageSettings> {
+    await this.wait();
+    const nextDataDir = dataDir.trim();
+    if (!nextDataDir) {
+      throw new DesktopBridgeError("数据目录不能为空。", "invalid_input");
+    }
+    this.storageSettings = {
+      ...this.storageSettings,
+      // 与真实核心一致：活动目录重启前不变，只更新定位目标。
+      configuredDataDir: nextDataDir,
+      source: "settings",
+      restartRequired: true,
+    };
+    return { ...this.storageSettings };
   }
 
   async captureText(input: CaptureTextInput): Promise<CaptureTextResult> {
@@ -169,17 +356,21 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   async getParsingSettings(): Promise<ParsingSettings> {
-    return { ...DEFAULT_PARSING_SETTINGS };
+    return { ...this.parsingSettings };
   }
 
   async updateParsingSettings(
     settings: Partial<ParsingSettings>,
   ): Promise<ParsingSettings> {
-    return { ...DEFAULT_PARSING_SETTINGS, ...settings };
+    this.parsingSettings = { ...this.parsingSettings, ...settings };
+    return { ...this.parsingSettings };
   }
 
   async parsingStatus(): Promise<ParsingStatus> {
-    return DEFAULT_PARSING_STATUS;
+    return {
+      ...DEFAULT_PARSING_STATUS,
+      settings: { ...this.parsingSettings },
+    };
   }
 
   async openMainWindow(): Promise<void> {

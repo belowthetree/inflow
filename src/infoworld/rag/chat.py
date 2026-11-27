@@ -9,14 +9,22 @@ supported; both are reached through the replaceable
 Responses are normalised into :class:`ChatReply` / :class:`ToolCall` values.
 Tool-call arguments are parsed JSON objects; malformed arguments are rejected
 rather than passed to a tool registry.
+
+Model discovery (:func:`discover_models`) is a read-only extension of the same
+adapters: OpenAI-compatible providers expose ``GET {base_url}/models`` and
+Ollama exposes ``GET {base_url}/api/tags``.  Discovery never changes settings
+and never returns a credential; transport failures are scrubbed exactly like
+chat failures.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, runtime_checkable
+from urllib.parse import urlsplit
 
 from ..domain.errors import InfoWorldError
 from . import http
@@ -30,11 +38,18 @@ __all__ = [
     "ToolCall",
     "build_chat_provider",
     "chat_status",
+    "discover_models",
+    "probe_chat",
 ]
 
 _MAX_MESSAGE_CHARS = 200_000
 _MAX_REPLY_CHARS = 100_000
 _MAX_TOOL_CALLS = 16
+_MAX_DISCOVERED_MODELS = 500
+_MODEL_DISCOVERY_TIMEOUT = 20.0
+_PROBE_TIMEOUT = 30.0
+_PROBE_MAX_TOKENS = 16
+_PROBE_REPLY_CHARS = 200
 
 
 class ChatError(InfoWorldError):
@@ -113,6 +128,8 @@ class OpenAICompatibleChat:
         temperature: float = 0.0,
         max_tokens: int = 1024,
         timeout: float = 60.0,
+        api_key: str | None = None,
+        provider_id: str = "openai_compatible",
     ) -> None:
         self.base_url = _base_url(base_url)
         self.model = _model(model)
@@ -120,11 +137,33 @@ class OpenAICompatibleChat:
         self.temperature = float(temperature)
         self.max_tokens = int(max_tokens)
         self.timeout = float(timeout)
+        # This private attribute is never part of a DTO or diagnostic payload.
+        # ``None`` means compatibility fallback to the named environment var.
+        self._api_key = api_key or None
+        self.provider_id = provider_id
+        # OpenCode uses a stable session ID for routing and prompt caching; Go
+        # rejects chat requests without it.
+        self._session_id = f"ses_{uuid.uuid4().hex}"
+        self._uses_session = provider_id == "opencode_go" or _is_opencode_endpoint(
+            self.base_url
+        )
+
+    def _session_headers(self) -> dict[str, str]:
+        if not self._uses_session:
+            return {}
+        return {"x-opencode-session": self._session_id}
+
+    def _credential(self) -> str:
+        if self._api_key is not None:
+            return self._api_key
+        if self.api_key_env:
+            return os.environ.get(self.api_key_env, "")
+        return ""
 
     def available(self) -> bool:
         if not self.base_url or not self.model:
             return False
-        if self.api_key_env and not os.environ.get(self.api_key_env):
+        if self.api_key_env and not self._credential():
             return False
         return True
 
@@ -140,11 +179,9 @@ class OpenAICompatibleChat:
                 code="llm_unavailable",
                 details={"provider": self.provider_id},
             )
-        headers: dict[str, str] = {}
-        if self.api_key_env:
-            headers["Authorization"] = (
-                f"Bearer {os.environ.get(self.api_key_env, '')}"
-            )
+        headers: dict[str, str] = self._session_headers()
+        if self.api_key_env or self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._credential()}"
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [_message_payload(message) for message in messages],
@@ -162,8 +199,13 @@ class OpenAICompatibleChat:
                 timeout=self.timeout,
             )
         except InfoWorldError as exc:
+            message = exc.message
+            credential = self._credential()
+            if credential:
+                # An HTTP error body is untrusted and might echo a credential.
+                message = message.replace(credential, "[redacted]")
             raise ChatError(
-                exc.message,
+                message,
                 code="llm_provider_error",
                 details={"provider": self.provider_id},
             ) from None
@@ -192,6 +234,27 @@ class OpenAICompatibleChat:
             tool_calls=_tool_calls(message.get("tool_calls")),
         )
 
+    def list_models(self) -> tuple[str, ...]:
+        """Return model IDs advertised by the endpoint's ``/models`` route."""
+
+        if not self.base_url:
+            raise ChatError(
+                "base_url is not configured for model discovery",
+                code="llm_unavailable",
+                details={"provider": self.provider_id},
+            )
+        headers: dict[str, str] = self._session_headers()
+        credential = self._credential()
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+        return _discover_models(
+            f"{self.base_url}/models",
+            headers=headers,
+            timeout=self.timeout,
+            provider_id=self.provider_id,
+            parse=_openai_model_ids,
+        )
+
 
 class OllamaChat:
     """``POST {base_url}/api/chat`` on a local Ollama server."""
@@ -208,6 +271,7 @@ class OllamaChat:
         temperature: float = 0.0,
         max_tokens: int = 1024,
         timeout: float = 60.0,
+        api_key: str | None = None,
     ) -> None:
         self.base_url = _base_url(base_url)
         self.model = _model(model)
@@ -215,8 +279,17 @@ class OllamaChat:
         self.temperature = float(temperature)
         self.max_tokens = int(max_tokens)
         self.timeout = float(timeout)
+        self._api_key = api_key or None
+
+    def _credential(self) -> str:
+        if self._api_key is not None:
+            return self._api_key
+        if self.api_key_env:
+            return os.environ.get(self.api_key_env, "")
+        return ""
 
     def available(self) -> bool:
+        # Ollama remains usable without authentication for a local server.
         return bool(self.base_url and self.model)
 
     def chat(
@@ -232,10 +305,9 @@ class OllamaChat:
                 details={"provider": self.provider_id},
             )
         headers: dict[str, str] = {}
-        if self.api_key_env and os.environ.get(self.api_key_env):
-            headers["Authorization"] = (
-                f"Bearer {os.environ.get(self.api_key_env, '')}"
-            )
+        credential = self._credential()
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [_message_payload(message) for message in messages],
@@ -255,8 +327,12 @@ class OllamaChat:
                 timeout=self.timeout,
             )
         except InfoWorldError as exc:
+            message = exc.message
+            credential = self._credential()
+            if credential:
+                message = message.replace(credential, "[redacted]")
             raise ChatError(
-                exc.message,
+                message,
                 code="llm_provider_error",
                 details={"provider": self.provider_id},
             ) from None
@@ -279,9 +355,134 @@ class OllamaChat:
             tool_calls=_tool_calls(message.get("tool_calls")),
         )
 
+    def list_models(self) -> tuple[str, ...]:
+        """Return locally installed model names from Ollama's ``/api/tags``."""
 
-def build_chat_provider(settings: Any) -> ChatProvider | None:
-    """Build a chat provider from ``LlmSettings``; ``None`` when disabled."""
+        headers: dict[str, str] = {}
+        credential = self._credential()
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+        return _discover_models(
+            f"{self.base_url}/api/tags",
+            headers=headers,
+            timeout=self.timeout,
+            provider_id=self.provider_id,
+            parse=_ollama_model_ids,
+        )
+
+
+def discover_models(
+    *,
+    provider: str,
+    base_url: str = "",
+    api_key_env: str = "",
+    api_key: str | None = None,
+    timeout: float = _MODEL_DISCOVERY_TIMEOUT,
+) -> tuple[str, ...]:
+    """Ask a provider which models it serves, without persisting anything.
+
+    The caller supplies the *draft* endpoint (possibly unsaved) and an optional
+    write-only credential.  ``provider="none"`` is an intentional error: offline
+    mode has no remote model list, and the UI keeps the action disabled.
+    """
+
+    if not isinstance(provider, str):
+        raise ChatError("provider must be text", code="invalid_rag_settings")
+    cleaned = provider.strip().lower()
+    if cleaned in {"opencode_go", "openai_compatible"}:
+        return OpenAICompatibleChat(
+            base_url=base_url,
+            model="",
+            api_key_env=api_key_env,
+            timeout=timeout,
+            api_key=api_key,
+            provider_id=cleaned,
+        ).list_models()
+    if cleaned == "ollama":
+        return OllamaChat(
+            base_url=base_url or "http://127.0.0.1:11434",
+            model="",
+            api_key_env=api_key_env,
+            timeout=timeout,
+            api_key=api_key,
+        ).list_models()
+    if cleaned == "none":
+        raise ChatError(
+            "offline mode has no model provider",
+            code="llm_unavailable",
+        )
+    raise ChatError(
+        "unknown chat provider",
+        code="invalid_rag_settings",
+        details={"provider": cleaned},
+    )
+
+
+def probe_chat(
+    *,
+    provider: str,
+    model: str,
+    base_url: str = "",
+    api_key_env: str = "",
+    api_key: str | None = None,
+    timeout: float = _PROBE_TIMEOUT,
+) -> str:
+    """Send one tiny chat request and return the reply text (may be empty).
+
+    This is the settings-page connection test: it exercises the same chat path
+    the Agent uses (authentication, plan entitlement, model routing) without
+    changing persisted settings.  Provider failures raise a scrubbed
+    :class:`ChatError` so the caller can show the real reason.
+    """
+
+    if not isinstance(provider, str):
+        raise ChatError("provider must be text", code="invalid_rag_settings")
+    cleaned = provider.strip().lower()
+    if not isinstance(model, str) or not model.strip():
+        raise ChatError(
+            "model is required for a connection test",
+            code="invalid_rag_settings",
+        )
+    messages = [{"role": "user", "content": "ping"}]
+    if cleaned in {"opencode_go", "openai_compatible"}:
+        reply = OpenAICompatibleChat(
+            base_url=base_url,
+            model=model,
+            api_key_env=api_key_env,
+            temperature=0.0,
+            max_tokens=_PROBE_MAX_TOKENS,
+            timeout=timeout,
+            api_key=api_key,
+            provider_id=cleaned,
+        ).chat(messages)
+    elif cleaned == "ollama":
+        reply = OllamaChat(
+            base_url=base_url or "http://127.0.0.1:11434",
+            model=model,
+            api_key_env=api_key_env,
+            temperature=0.0,
+            max_tokens=_PROBE_MAX_TOKENS,
+            timeout=timeout,
+            api_key=api_key,
+        ).chat(messages)
+    elif cleaned == "none":
+        raise ChatError(
+            "offline mode has no model provider",
+            code="llm_unavailable",
+        )
+    else:
+        raise ChatError(
+            "unknown chat provider",
+            code="invalid_rag_settings",
+            details={"provider": cleaned},
+        )
+    return (reply.text or "")[:_PROBE_REPLY_CHARS]
+
+
+def build_chat_provider(
+    settings: Any, *, api_key: str | None = None
+) -> ChatProvider | None:
+    """Build from non-secret settings plus an optional in-process credential."""
 
     provider = getattr(settings, "provider", "none")
     if provider == "none":
@@ -292,7 +493,7 @@ def build_chat_provider(settings: Any) -> ChatProvider | None:
     temperature = getattr(settings, "temperature", 0.0)
     max_tokens = getattr(settings, "max_tokens", 1024)
     timeout = getattr(settings, "timeout_seconds", 60.0)
-    if provider == "openai_compatible":
+    if provider in {"opencode_go", "openai_compatible"}:
         return OpenAICompatibleChat(
             base_url=base_url,
             model=model,
@@ -300,6 +501,8 @@ def build_chat_provider(settings: Any) -> ChatProvider | None:
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            api_key=api_key,
+            provider_id=provider,
         )
     if provider == "ollama":
         return OllamaChat(
@@ -309,6 +512,7 @@ def build_chat_provider(settings: Any) -> ChatProvider | None:
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            api_key=api_key,
         )
     raise ChatError(
         "unknown chat provider",
@@ -317,10 +521,10 @@ def build_chat_provider(settings: Any) -> ChatProvider | None:
     )
 
 
-def chat_status(settings: Any) -> dict[str, Any]:
+def chat_status(settings: Any, *, api_key: str | None = None) -> dict[str, Any]:
     """Return configuration/availability metadata without any network probe."""
 
-    provider = build_chat_provider(settings)
+    provider = build_chat_provider(settings, api_key=api_key)
     if provider is None:
         return {
             "provider": "none",
@@ -339,6 +543,86 @@ def chat_status(settings: Any) -> dict[str, Any]:
 # ----------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------
+def _discover_models(
+    url: str,
+    *,
+    headers: Mapping[str, str],
+    timeout: float,
+    provider_id: str,
+    parse: Callable[[Mapping[str, Any]], Iterable[Any]],
+) -> tuple[str, ...]:
+    """GET a model list, mapping transport failures to a scrubbed ChatError."""
+
+    try:
+        response = http.get_json(url, headers=headers, timeout=timeout)
+    except InfoWorldError as exc:
+        message = exc.message
+        credential = _bearer_credential(headers)
+        if credential:
+            # Error bodies are untrusted and might echo the credential.
+            message = message.replace(credential, "[redacted]")
+        raise ChatError(
+            message,
+            code="llm_provider_error",
+            details={"provider": provider_id},
+        ) from None
+    return _clean_model_ids(parse(response))
+
+
+def _bearer_credential(headers: Mapping[str, str]) -> str:
+    prefix = "Bearer "
+    value = headers.get("Authorization", "")
+    return value[len(prefix):] if value.startswith(prefix) else ""
+
+
+def _is_opencode_endpoint(base_url: str) -> bool:
+    """Return whether ``base_url`` points at OpenCode's Console gateway."""
+
+    try:
+        host = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "opencode.ai" or host.endswith(".opencode.ai")
+
+
+def _openai_model_ids(response: Mapping[str, Any]) -> Iterable[Any]:
+    data = response.get("data")
+    if not isinstance(data, list):
+        raise ChatError(
+            "model endpoint returned an invalid model list",
+            code="llm_provider_error",
+        )
+    return [item.get("id") for item in data if isinstance(item, Mapping)]
+
+
+def _ollama_model_ids(response: Mapping[str, Any]) -> Iterable[Any]:
+    data = response.get("models")
+    if not isinstance(data, list):
+        raise ChatError(
+            "Ollama returned an invalid model list",
+            code="llm_provider_error",
+        )
+    names: list[Any] = []
+    for item in data:
+        if isinstance(item, Mapping):
+            names.append(item.get("name") or item.get("model"))
+    return names
+
+
+def _clean_model_ids(values: Iterable[Any]) -> tuple[str, ...]:
+    models: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        cleaned = value.strip()
+        if not cleaned or cleaned in models:
+            continue
+        models.append(cleaned)
+        if len(models) >= _MAX_DISCOVERED_MODELS:
+            break
+    return tuple(models)
+
+
 def _message_payload(message: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(message, Mapping):
         raise ChatError("chat message must be an object")

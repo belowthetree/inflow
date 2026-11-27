@@ -107,6 +107,78 @@ pub async fn retry_job(
 }
 
 #[tauri::command]
+pub async fn agent_ask(
+    input: dto::AgentAskInput,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::AgentAskResult, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| {
+            api::agent_ask(connection, &input.question, input.session_id.as_deref())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_model_settings(
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ModelSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(api::get_model_settings)).await
+}
+
+#[tauri::command]
+pub async fn update_model_settings(
+    settings: dto::ModelSettingsPatch,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ModelSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::update_model_settings(connection, &settings))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_models(
+    input: dto::ModelListInput,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ModelList, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::list_models(connection, &input))).await
+}
+
+#[tauri::command]
+pub async fn test_model(
+    input: dto::ModelProbeInput,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ModelProbe, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::test_model(connection, &input))).await
+}
+
+#[tauri::command]
+pub async fn get_storage_settings(
+    manager: State<'_, CoreManager>,
+) -> Result<dto::StorageSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(api::get_storage_settings)).await
+}
+
+#[tauri::command]
+pub async fn update_storage_settings(
+    data_dir: String,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::StorageSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::update_storage_settings(connection, &data_dir))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_parsing_settings(
     manager: State<'_, CoreManager>,
 ) -> Result<dto::ParsingSettings, CoreError> {
@@ -163,8 +235,8 @@ pub async fn pick_files() -> Result<Vec<String>, CoreError> {
 #[cfg(windows)]
 fn pick_files_blocking() -> Result<Vec<String>, CoreError> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-        OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+        OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
     const BUFFER_LEN: usize = 64 * 1024;
@@ -246,9 +318,7 @@ fn parse_selection(buffer: &[u16]) -> Vec<String> {
 
 #[cfg(not(windows))]
 fn pick_files_blocking() -> Result<Vec<String>, CoreError> {
-    Err(CoreError::core_error(
-        "当前平台不支持本机文件选择器。",
-    ))
+    Err(CoreError::core_error("当前平台不支持本机文件选择器。"))
 }
 
 async fn run_blocking<T, F>(task: F) -> Result<T, CoreError>

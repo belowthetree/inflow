@@ -1,4 +1,6 @@
 import type {
+  AgentAskInput,
+  AgentAskResult,
   BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
@@ -7,10 +9,17 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ModelListInput,
+  ModelListResult,
+  ModelProbeInput,
+  ModelProbeResult,
+  ModelSettings,
+  ModelSettingsPatch,
   ParsingSettings,
   ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
+  StorageSettings,
 } from "./types";
 
 /**
@@ -23,6 +32,23 @@ import type {
  */
 export interface DesktopBridge {
   readonly info: DesktopBridgeInfo;
+  /** 在当前信息库上运行只读 Agent；会话历史持久化由核心审计负责。 */
+  agentAsk(input: AgentAskInput): Promise<AgentAskResult>;
+  getModelSettings(): Promise<ModelSettings>;
+  /** apiKey 仅写入；读取返回值永远不会包含秘密。 */
+  updateModelSettings(patch: ModelSettingsPatch): Promise<ModelSettings>;
+  /**
+   * 向提供商查询模型列表；请求使用未保存的草稿配置，
+   * 不会持久化任何设置或凭据。
+   */
+  listModels(input: ModelListInput): Promise<ModelListResult>;
+  /**
+   * 用当前草稿配置发送一次极小的聊天请求，验证密钥、套餐与模型是否可用。
+   * 成功返回模型回复；失败抛出包含提供商真实错误信息的异常。
+   */
+  testModel(input: ModelProbeInput): Promise<ModelProbeResult>;
+  getStorageSettings(): Promise<StorageSettings>;
+  updateStorageSettings(dataDir: string): Promise<StorageSettings>;
   captureText(input: CaptureTextInput): Promise<CaptureTextResult>;
   /**
    * 收入用户通过原生拖放/选择器显式选中的单个本机文件。

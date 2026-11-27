@@ -30,6 +30,7 @@ from infoworld.ipc.errors import (
 )
 from infoworld.ipc.pipe import NamedPipeConnection
 from infoworld.ipc.protocol import MAX_FRAME_BYTES, PARSE_ERROR
+from infoworld.rag import http
 from infoworld.runtime.connection import (
     CoreConnectionInfo,
     read_connection_file,
@@ -614,3 +615,66 @@ def test_pipe_rag_ask_update_and_vector_status(tmp_path: Path) -> None:
             "info_ask",
         }
         # Leaving the context manager stops the core cleanly.
+
+
+def test_pipe_list_models_reads_draft_endpoint_without_persisting(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[dict] = []
+    probe_posts: list[dict] = []
+
+    def fake_get(url, *, headers=None, timeout=30.0):
+        calls.append({"url": url, "headers": headers})
+        return {"data": [{"id": "pipe-model-a"}, {"id": "pipe-model-b"}]}
+
+    def fake_post(url, payload, *, headers=None, timeout=30.0):
+        probe_posts.append({"url": url, "headers": headers, "payload": payload})
+        return {"choices": [{"message": {"content": "pong"}}]}
+
+    monkeypatch.setattr(http, "get_json", fake_get)
+    monkeypatch.setattr(http, "post_json", fake_post)
+    data_dir = tmp_path / "data"
+    with _running_core(data_dir):
+        client = _client(data_dir)
+        result = client.request(
+            "list_models",
+            {
+                "settings": {
+                    "provider": "openai_compatible",
+                    "base_url": "https://draft.example/v1",
+                    "api_key": "pipe-draft-secret",
+                }
+            },
+        )
+
+        assert result == {
+            "provider": "openai_compatible",
+            "models": ["pipe-model-a", "pipe-model-b"],
+        }
+        assert calls[0]["url"] == "https://draft.example/v1/models"
+        assert calls[0]["headers"]["Authorization"] == "Bearer pipe-draft-secret"
+        assert "pipe-draft-secret" not in json.dumps(result)
+
+        probe = client.request(
+            "test_model",
+            {
+                "settings": {
+                    "provider": "openai_compatible",
+                    "model": "pipe-model-a",
+                    "base_url": "https://draft.example/v1",
+                    "api_key": "pipe-draft-secret",
+                }
+            },
+        )
+        assert probe == {
+            "provider": "openai_compatible",
+            "model": "pipe-model-a",
+            "reply": "pong",
+        }
+        assert probe_posts[0]["url"] == "https://draft.example/v1/chat/completions"
+
+        # Discovery is read-only: the resident core keeps its offline settings.
+        current = client.request("get_model_settings", {})
+        assert current["provider"] == "none"
+        assert current["enabled_models"] == []
+        assert "pipe-draft-secret" not in json.dumps(current)

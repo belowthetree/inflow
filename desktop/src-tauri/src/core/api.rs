@@ -10,14 +10,19 @@
 use super::client;
 use super::connection::CoreConnection;
 use super::dto::{
-    self, BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts, LibraryItem,
-    ParsingSettings, ParsingStatus, SearchItemsResult,
+    self, AgentAskResult, BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts,
+    LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelSettings,
+    ModelSettingsPatch, ParsingSettings, ParsingStatus, SearchItemsResult, StorageSettings,
 };
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::time::Duration;
 
 const DEFAULT_LIMIT: u32 = 50;
+const AGENT_IO_TIMEOUT: Duration = Duration::from_secs(300);
+const MODEL_LIST_IO_TIMEOUT: Duration = Duration::from_secs(60);
+const MODEL_PROBE_IO_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_LIST_LIMIT: u32 = 200;
 const MAX_SEARCH_LIMIT: u32 = 100;
 
@@ -52,10 +57,7 @@ pub fn capture_text(
 /// Capture one local file the user explicitly selected (for example by
 /// dropping it on the window).  Only absolute paths to regular files are
 /// accepted, and the core always copies managed bytes into its object store.
-pub fn capture_file(
-    connection: &CoreConnection,
-    raw_path: &str,
-) -> CoreResult<CaptureFileResult> {
+pub fn capture_file(connection: &CoreConnection, raw_path: &str) -> CoreResult<CaptureFileResult> {
     let path = validate_capture_path(raw_path)?;
     let response = client::call(
         connection,
@@ -88,16 +90,12 @@ fn validate_capture_path(raw_path: &str) -> CoreResult<PathBuf> {
     }
     let path = PathBuf::from(trimmed);
     if !path.is_absolute() {
-        return Err(CoreError::invalid_input(
-            "只能收入本机绝对路径的文件。",
-        ));
+        return Err(CoreError::invalid_input("只能收入本机绝对路径的文件。"));
     }
-    let metadata = std::fs::metadata(&path)
-        .map_err(|_| CoreError::invalid_input("文件不存在或无法读取。"))?;
+    let metadata =
+        std::fs::metadata(&path).map_err(|_| CoreError::invalid_input("文件不存在或无法读取。"))?;
     if !metadata.is_file() {
-        return Err(CoreError::invalid_input(
-            "只能收入单个文件，不支持文件夹。",
-        ));
+        return Err(CoreError::invalid_input("只能收入单个文件，不支持文件夹。"));
     }
     Ok(path)
 }
@@ -209,6 +207,104 @@ pub fn retry_job(connection: &CoreConnection, job_id: &str) -> CoreResult<Backgr
     dto::map_job(&response)
 }
 
+pub fn agent_ask(
+    connection: &CoreConnection,
+    question: &str,
+    session_id: Option<&str>,
+) -> CoreResult<AgentAskResult> {
+    let params = agent_ask_params(question, session_id)?;
+    let response = client::call_with_io_timeout(
+        connection,
+        "agent_ask",
+        params,
+        // Remote providers may take up to their own 60-second timeout per
+        // turn; allow multiple bounded agent steps without changing other RPCs.
+        AGENT_IO_TIMEOUT,
+    )?;
+    dto::map_agent_ask(&response)
+}
+
+fn agent_ask_params(question: &str, session_id: Option<&str>) -> CoreResult<Value> {
+    if question.trim().is_empty() {
+        return Err(CoreError::invalid_input("问题不能为空。"));
+    }
+    let mut params = json!({ "question": question });
+    if let Some(session_id) = session_id {
+        params["session_id"] = json!(session_id);
+    }
+    Ok(params)
+}
+
+pub fn get_model_settings(connection: &CoreConnection) -> CoreResult<ModelSettings> {
+    let response = client::call(connection, "get_model_settings", json!({}))?;
+    dto::map_model_settings(&response)
+}
+
+pub fn update_model_settings(
+    connection: &CoreConnection,
+    settings: &ModelSettingsPatch,
+) -> CoreResult<ModelSettings> {
+    let response = client::call(
+        connection,
+        "update_model_settings",
+        json!({ "settings": dto::model_settings_patch_to_core(settings) }),
+    )?;
+    // Only the safe response DTO crosses the Tauri boundary.  In particular,
+    // neither this response nor its Debug representation contains `api_key`.
+    dto::map_model_settings(&response)
+}
+
+/// Discover the models a provider serves using the settings draft.
+///
+/// The draft API key is written only into the private IPC params; the response
+/// is the safe `ModelList` DTO and therefore cannot echo it.
+pub fn list_models(connection: &CoreConnection, input: &ModelListInput) -> CoreResult<ModelList> {
+    let response = client::call_with_io_timeout(
+        connection,
+        "list_models",
+        dto::model_list_params(input),
+        MODEL_LIST_IO_TIMEOUT,
+    )?;
+    dto::map_model_list(&response)
+}
+
+/// Send one tiny chat request through the core to validate the draft settings.
+///
+/// The core applies a 30-second provider timeout, so this call uses a longer
+/// IPC deadline; the response DTO is safe and never contains the API key.
+pub fn test_model(connection: &CoreConnection, input: &ModelProbeInput) -> CoreResult<ModelProbe> {
+    let response = client::call_with_io_timeout(
+        connection,
+        "test_model",
+        dto::model_probe_params(input),
+        MODEL_PROBE_IO_TIMEOUT,
+    )?;
+    dto::map_model_probe(&response)
+}
+
+pub fn get_storage_settings(connection: &CoreConnection) -> CoreResult<StorageSettings> {
+    let response = client::call(connection, "get_storage_settings", json!({}))?;
+    dto::map_storage_settings(&response)
+}
+
+pub fn update_storage_settings(
+    connection: &CoreConnection,
+    data_dir: &str,
+) -> CoreResult<StorageSettings> {
+    let response = client::call(
+        connection,
+        "update_storage_settings",
+        storage_update_params(data_dir),
+    )?;
+    // The core updates only bootstrap.json.  CoreManager retains its current
+    // data_dir for this process; the new location is used after an app restart.
+    dto::map_storage_settings(&response)
+}
+
+fn storage_update_params(data_dir: &str) -> Value {
+    json!({ "settings": { "data_dir": data_dir } })
+}
+
 pub fn get_parsing_settings(connection: &CoreConnection) -> CoreResult<ParsingSettings> {
     let response = client::call(connection, "get_parsing_settings", json!({}))?;
     dto::map_parsing_settings(&response)
@@ -281,8 +377,31 @@ mod tests {
 
         let directory = std::env::temp_dir();
         let directory_text = directory.to_string_lossy().to_string();
-        let error = validate_capture_path(&directory_text)
-            .expect_err("directories must be rejected");
+        let error =
+            validate_capture_path(&directory_text).expect_err("directories must be rejected");
         assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn agent_request_uses_core_snake_case_session_id() {
+        let params = agent_ask_params("  library question  ", Some("session-1"))
+            .expect("valid agent request");
+        assert_eq!(params["question"], "  library question  ");
+        assert_eq!(params["session_id"], "session-1");
+        assert!(params.get("sessionId").is_none());
+        assert!(params.get("mode").is_none());
+
+        let without_session = agent_ask_params("question", None).expect("valid agent request");
+        assert!(without_session.get("session_id").is_none());
+        let error = agent_ask_params("  ", None).expect_err("blank question must fail");
+        assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn storage_update_wraps_data_dir_in_settings() {
+        let params = storage_update_params("D:\\InfoWorld-next");
+        assert_eq!(params["settings"]["data_dir"], "D:\\InfoWorld-next");
+        assert!(params.get("data_dir").is_none());
+        assert!(params["settings"].get("dataDir").is_none());
     }
 }

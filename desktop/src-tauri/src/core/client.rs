@@ -29,6 +29,18 @@ pub fn call(connection: &CoreConnection, method: &str, params: Value) -> CoreRes
     call_with_timeouts(connection, method, params, CONNECT_TIMEOUT, IO_TIMEOUT)
 }
 
+/// Send one request with the normal connect deadline and a caller-specific I/O
+/// deadline. Long-running agent/model calls use this without changing the
+/// latency budget of ordinary library operations.
+pub fn call_with_io_timeout(
+    connection: &CoreConnection,
+    method: &str,
+    params: Value,
+    io_timeout: Duration,
+) -> CoreResult<Value> {
+    call_with_timeouts(connection, method, params, CONNECT_TIMEOUT, io_timeout)
+}
+
 /// Ask a core to stop through the protocol, with short deadlines.
 ///
 /// Used only for a sidecar this desktop process started itself; the caller
@@ -66,8 +78,8 @@ fn call_with_timeouts(
         "params": params,
         "infoworld_token": connection.token.clone(),
     });
-    let frame = serde_json::to_vec(&request)
-        .map_err(|_| CoreError::ipc("无法序列化本地核心请求。"))?;
+    let frame =
+        serde_json::to_vec(&request).map_err(|_| CoreError::ipc("无法序列化本地核心请求。"))?;
     if frame.len() > MAX_FRAME_BYTES {
         return Err(CoreError::ipc("请求超过本地核心的 8 MiB 帧限制。"));
     }
@@ -114,12 +126,7 @@ fn next_request_id() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    format!(
-        "desktop-{}-{}-{}",
-        std::process::id(),
-        timestamp,
-        sequence
-    )
+    format!("desktop-{}-{}-{}", std::process::id(), timestamp, sequence)
 }
 
 #[cfg(windows)]
@@ -156,8 +163,8 @@ fn open_pipe(_pipe_name: &str, _connect_timeout: Duration) -> CoreResult<std::fs
 }
 
 fn exchange(mut file: std::fs::File, frame: Vec<u8>) -> CoreResult<Value> {
-    let length = u32::try_from(frame.len())
-        .map_err(|_| CoreError::ipc("本地核心请求长度超出限制。"))?;
+    let length =
+        u32::try_from(frame.len()).map_err(|_| CoreError::ipc("本地核心请求长度超出限制。"))?;
 
     file.write_all(&length.to_be_bytes())
         .and_then(|_| file.write_all(&frame))
@@ -176,8 +183,8 @@ fn exchange(mut file: std::fs::File, frame: Vec<u8>) -> CoreResult<Value> {
     file.read_exact(&mut body)
         .map_err(|_| CoreError::unavailable("读取本地核心响应失败。"))?;
 
-    let value: Value = serde_json::from_slice(&body)
-        .map_err(|_| CoreError::ipc("本地核心返回了无效的 JSON。"))?;
+    let value: Value =
+        serde_json::from_slice(&body).map_err(|_| CoreError::ipc("本地核心返回了无效的 JSON。"))?;
     if !value.is_object() {
         return Err(CoreError::ipc("本地核心响应的 JSON 不是对象。"));
     }
@@ -200,9 +207,7 @@ fn map_rpc_error(error: &Value) -> CoreError {
         Some(-32001) => CoreError::unauthorized(
             "本地核心拒绝了本次请求（令牌无效或核心已重启），请重试或重启本地核心。",
         ),
-        Some(-32601) => {
-            CoreError::ipc("本地核心不支持该操作，请确认桌面端与核心版本一致。")
-        }
+        Some(-32601) => CoreError::ipc("本地核心不支持该操作，请确认桌面端与核心版本一致。"),
         Some(-32700) | Some(-32600) => CoreError::ipc("本地核心拒绝了请求格式。"),
         _ => match domain_code {
             Some("validation_error")
@@ -239,8 +244,6 @@ where
             "本地核心通信超时（{} 秒）。",
             timeout.as_secs()
         ))),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err(CoreError::ipc("本地核心通信异常中止。"))
-        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(CoreError::ipc("本地核心通信异常中止。")),
     }
 }

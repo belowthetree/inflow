@@ -135,6 +135,121 @@ pub struct ParsingStatus {
     pub asr: ParsingEngineStatus,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAskInput {
+    pub question: String,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAskResult {
+    pub session_id: String,
+    pub mode: String,
+    pub status: String,
+    pub answer: Option<String>,
+    pub steps: u64,
+    pub citations: Vec<AgentCitation>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCitation {
+    pub index: u64,
+    pub item_id: String,
+    pub document_id: String,
+    pub chunk_id: String,
+    pub title: String,
+    pub source_locator: Option<String>,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSettings {
+    pub provider: String,
+    pub model: String,
+    pub enabled_models: Vec<String>,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub api_key_configured: bool,
+    pub api_key_source: String,
+    pub available: bool,
+}
+
+/// Write-only model settings patch from the desktop.
+///
+/// This type deliberately implements neither `Debug` nor `Serialize`: an API
+/// key may only be copied into the private core request, never into logs or a
+/// Tauri response.  `ModelSettings` is the safe read/response DTO.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSettingsPatch {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+    pub clear_api_key: Option<bool>,
+}
+
+/// Model discovery request built from the settings draft.
+///
+/// Like `ModelSettingsPatch`, this intentionally has no `Debug`/`Serialize`
+/// implementation because it may carry a write-only API key.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelListInput {
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+}
+
+/// Safe model discovery response: provider ID plus advertised model names.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList {
+    pub provider: String,
+    pub models: Vec<String>,
+}
+
+/// Connection-test request built from the settings draft.
+///
+/// Like `ModelSettingsPatch`, this intentionally has no `Debug`/`Serialize`
+/// implementation because it may carry a write-only API key.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbeInput {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+}
+
+/// Safe connection-test response: provider, model and the model's reply.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbe {
+    pub provider: String,
+    pub model: String,
+    pub reply: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSettings {
+    pub data_dir: String,
+    pub default_data_dir: String,
+    pub configured_data_dir: String,
+    pub source: String,
+    pub can_update: bool,
+    pub restart_required: bool,
+}
+
 /// Map an `ApplicationAPI.get` detail payload.
 pub fn map_detail(detail: &Value) -> CoreResult<LibraryItem> {
     let content = latest_document_text(detail);
@@ -183,10 +298,7 @@ pub fn map_job(value: &Value) -> CoreResult<BackgroundJob> {
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(100) as u8;
-    let attempts = value
-        .get("attempts")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+    let attempts = value.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
     let max_attempts = value
         .get("max_attempts")
         .and_then(Value::as_u64)
@@ -258,10 +370,185 @@ pub fn parsing_settings_to_core(settings: &ParsingSettings) -> Value {
     })
 }
 
+/// Map the tool-orchestrated agent response to the small desktop contract.
+/// Tool traces and model messages intentionally stay inside the core.
+pub fn map_agent_ask(value: &Value) -> CoreResult<AgentAskResult> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 响应不是对象。"));
+    }
+    let answer = match value.get("answer") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(answer)) => Some(answer.clone()),
+        Some(_) => return Err(CoreError::ipc("本地核心 Agent 响应的 answer 无效。")),
+    };
+    let citations = match value.get("citations") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(map_agent_citation)
+            .collect::<CoreResult<Vec<AgentCitation>>>()?,
+        Some(_) => return Err(CoreError::ipc("本地核心 Agent 响应的 citations 无效。")),
+    };
+
+    Ok(AgentAskResult {
+        session_id: required_response_str(value, "session_id")?.to_string(),
+        mode: required_response_str(value, "mode")?.to_string(),
+        status: required_response_str(value, "status")?.to_string(),
+        answer,
+        steps: value
+            .get("steps")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| CoreError::ipc("本地核心 Agent 响应缺少 steps。"))?,
+        citations,
+    })
+}
+
+fn map_agent_citation(value: &Value) -> CoreResult<AgentCitation> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心 Agent 引用不是对象。"));
+    }
+    Ok(AgentCitation {
+        index: value
+            .get("index")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| CoreError::ipc("本地核心 Agent 引用缺少 index。"))?,
+        item_id: required_response_str(value, "item_id")?.to_string(),
+        document_id: required_response_str(value, "document_id")?.to_string(),
+        chunk_id: required_response_str(value, "chunk_id")?.to_string(),
+        title: required_response_str(value, "title")?.to_string(),
+        source_locator: value
+            .get("source_locator")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        snippet: required_response_str(value, "snippet")?.to_string(),
+    })
+}
+
+pub fn map_model_settings(value: &Value) -> CoreResult<ModelSettings> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的模型设置不是对象。"));
+    }
+    Ok(ModelSettings {
+        provider: required_response_str(value, "provider")?.to_string(),
+        model: required_response_str(value, "model")?.to_string(),
+        enabled_models: response_str_array(value, "enabled_models", true)?,
+        base_url: required_response_str(value, "base_url")?.to_string(),
+        api_key_env: required_response_str(value, "api_key_env")?.to_string(),
+        api_key_configured: required_response_bool(value, "api_key_configured")?,
+        api_key_source: required_response_str(value, "api_key_source")?.to_string(),
+        available: required_response_bool(value, "available")?,
+    })
+}
+
+/// Build only the private `update_model_settings.settings` JSON object.
+/// No function in the read path accepts or returns this secret-bearing shape.
+pub fn model_settings_patch_to_core(settings: &ModelSettingsPatch) -> Value {
+    let mut patch = serde_json::json!({});
+    if let Some(value) = settings.provider.as_deref() {
+        patch["provider"] = Value::String(value.to_string());
+    }
+    if let Some(value) = settings.model.as_deref() {
+        patch["model"] = Value::String(value.to_string());
+    }
+    if let Some(values) = settings.enabled_models.as_ref() {
+        patch["enabled_models"] = serde_json::json!(values);
+    }
+    if let Some(value) = settings.base_url.as_deref() {
+        patch["base_url"] = Value::String(value.to_string());
+    }
+    if let Some(value) = settings.api_key_env.as_deref() {
+        patch["api_key_env"] = Value::String(value.to_string());
+    }
+    if let Some(value) = settings.api_key.as_deref() {
+        patch["api_key"] = Value::String(value.to_string());
+    }
+    if let Some(value) = settings.clear_api_key {
+        patch["clear_api_key"] = Value::Bool(value);
+    }
+    patch
+}
+
+/// Build only the private `list_models.settings` JSON object.
+///
+/// Omitted draft fields fall back to the core's saved settings, so the desktop
+/// can send only what the user actually edited.
+pub fn model_list_params(input: &ModelListInput) -> Value {
+    let mut settings = serde_json::json!({});
+    if let Some(value) = input.provider.as_deref() {
+        settings["provider"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.base_url.as_deref() {
+        settings["base_url"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.api_key_env.as_deref() {
+        settings["api_key_env"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.api_key.as_deref() {
+        settings["api_key"] = Value::String(value.to_string());
+    }
+    serde_json::json!({ "settings": settings })
+}
+
+/// Map the safe `list_models` response.
+pub fn map_model_list(value: &Value) -> CoreResult<ModelList> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的模型列表不是对象。"));
+    }
+    Ok(ModelList {
+        provider: required_response_str(value, "provider")?.to_string(),
+        models: response_str_array(value, "models", false)?,
+    })
+}
+
+/// Build only the private `test_model.settings` JSON object.
+pub fn model_probe_params(input: &ModelProbeInput) -> Value {
+    let mut settings = serde_json::json!({});
+    if let Some(value) = input.provider.as_deref() {
+        settings["provider"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.model.as_deref() {
+        settings["model"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.base_url.as_deref() {
+        settings["base_url"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.api_key_env.as_deref() {
+        settings["api_key_env"] = Value::String(value.to_string());
+    }
+    if let Some(value) = input.api_key.as_deref() {
+        settings["api_key"] = Value::String(value.to_string());
+    }
+    serde_json::json!({ "settings": settings })
+}
+
+/// Map the safe `test_model` response.
+pub fn map_model_probe(value: &Value) -> CoreResult<ModelProbe> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的模型测试结果不是对象。"));
+    }
+    Ok(ModelProbe {
+        provider: required_response_str(value, "provider")?.to_string(),
+        model: required_response_str(value, "model")?.to_string(),
+        reply: required_response_str(value, "reply")?.to_string(),
+    })
+}
+
+pub fn map_storage_settings(value: &Value) -> CoreResult<StorageSettings> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的存储设置不是对象。"));
+    }
+    Ok(StorageSettings {
+        data_dir: required_response_str(value, "data_dir")?.to_string(),
+        default_data_dir: required_response_str(value, "default_data_dir")?.to_string(),
+        configured_data_dir: required_response_str(value, "configured_data_dir")?.to_string(),
+        source: required_response_str(value, "source")?.to_string(),
+        can_update: required_response_bool(value, "can_update")?,
+        restart_required: required_response_bool(value, "restart_required")?,
+    })
+}
+
 pub fn map_parsing_status(value: &Value) -> CoreResult<ParsingStatus> {
-    let settings = map_parsing_settings(
-        value.get("settings").unwrap_or(&Value::Null),
-    )?;
+    let settings = map_parsing_settings(value.get("settings").unwrap_or(&Value::Null))?;
     Ok(ParsingStatus {
         settings,
         ocr: map_engine_status(value.get("ocr"), "ocr")?,
@@ -285,6 +572,42 @@ fn map_engine_status(value: Option<&Value>, label: &str) -> CoreResult<ParsingEn
             .unwrap_or(false),
         detail: text_or(value, "detail", ""),
     })
+}
+
+fn required_response_str<'a>(value: &'a Value, field: &str) -> CoreResult<&'a str> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| CoreError::ipc(format!("本地核心响应缺少字段：{}。", field)))
+}
+
+fn required_response_bool(value: &Value, field: &str) -> CoreResult<bool> {
+    value
+        .get(field)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| CoreError::ipc(format!("本地核心响应缺少字段：{}。", field)))
+}
+
+/// Map a JSON string array.  `allow_missing` keeps older cores compatible for
+/// additive fields while still rejecting malformed values.
+fn response_str_array(value: &Value, field: &str, allow_missing: bool) -> CoreResult<Vec<String>> {
+    let Some(raw) = value.get(field).filter(|raw| !raw.is_null()) else {
+        if allow_missing {
+            return Ok(Vec::new());
+        }
+        return Err(CoreError::ipc(format!("本地核心响应缺少字段：{}。", field)));
+    };
+    let array = raw
+        .as_array()
+        .ok_or_else(|| CoreError::ipc(format!("本地核心响应字段不是数组：{}。", field)))?;
+    let mut strings = Vec::with_capacity(array.len());
+    for item in array {
+        let text = item.as_str().ok_or_else(|| {
+            CoreError::ipc(format!("本地核心响应数组包含非字符串值：{}。", field))
+        })?;
+        strings.push(text.to_string());
+    }
+    Ok(strings)
 }
 
 fn text_or(value: &Value, field: &str, default: &str) -> String {
@@ -379,9 +702,7 @@ fn latest_document_text(item: &Value) -> String {
             latest = Some((revision, text));
         }
     }
-    latest
-        .map(|(_, text)| text.to_string())
-        .unwrap_or_default()
+    latest.map(|(_, text)| text.to_string()).unwrap_or_default()
 }
 
 fn save_mode_from(item: &Value) -> String {
@@ -428,9 +749,7 @@ fn source_from(item: &Value) -> ItemSource {
             .map(str::to_string)
             .or_else(|| uri.and_then(file_name))
             .unwrap_or_else(|| "本地文件".to_string()),
-        "url" => uri
-            .map(url_label)
-            .unwrap_or_else(|| "网页链接".to_string()),
+        "url" => uri.map(url_label).unwrap_or_else(|| "网页链接".to_string()),
         _ => "手动输入".to_string(),
     };
 
@@ -683,5 +1002,274 @@ mod tests {
         assert_eq!(counts.running, 1);
         assert_eq!(counts.failed, 4);
         assert_eq!(counts.succeeded, 0);
+    }
+
+    #[test]
+    fn maps_agent_answer_and_citations_to_camel_case() {
+        let result = map_agent_ask(&json!({
+            "session_id": "session-1",
+            "mode": "deterministic",
+            "status": "answered",
+            "answer": "The answer [1]",
+            "steps": 2,
+            "citations": [{
+                "index": 1,
+                "item_id": "item-1",
+                "document_id": "document-1",
+                "chunk_id": "chunk-1",
+                "title": "Quarterly report",
+                "source_locator": null,
+                "snippet": "evidence"
+            }],
+            "tool_trace": [{"name": "internal-only"}]
+        }))
+        .expect("agent response must map");
+
+        assert_eq!(result.answer.as_deref(), Some("The answer [1]"));
+        assert_eq!(result.citations.len(), 1);
+        assert_eq!(result.citations[0].item_id, "item-1");
+        assert_eq!(result.citations[0].source_locator, None);
+
+        let serialized = serde_json::to_value(result).expect("agent DTO must serialize");
+        assert_eq!(serialized["sessionId"], "session-1");
+        assert_eq!(serialized["citations"][0]["itemId"], "item-1");
+        assert_eq!(serialized["citations"][0]["documentId"], "document-1");
+        assert_eq!(serialized["citations"][0]["chunkId"], "chunk-1");
+        assert!(serialized["citations"][0]["sourceLocator"].is_null());
+        assert!(serialized.get("tool_trace").is_none());
+        assert!(serialized.get("toolTrace").is_none());
+    }
+
+    #[test]
+    fn agent_unavailable_preserves_null_answer() {
+        let result = map_agent_ask(&json!({
+            "session_id": "session-2",
+            "mode": "llm",
+            "status": "llm_unavailable",
+            "answer": null,
+            "steps": 0
+        }))
+        .expect("null agent answer must map");
+
+        assert_eq!(result.answer, None);
+        assert!(result.citations.is_empty());
+        let serialized = serde_json::to_value(result).expect("agent DTO must serialize");
+        assert!(serialized["answer"].is_null());
+        assert_eq!(serialized["citations"], json!([]));
+    }
+
+    #[test]
+    fn model_response_drops_secret_fields_and_uses_camel_case() {
+        let settings = map_model_settings(&json!({
+            "provider": "opencode_go",
+            "model": "glm-5.1",
+            "enabled_models": ["glm-5.1", "glm-4.6"],
+            "base_url": "https://opencode.ai/inference/go/openai/v1",
+            "api_key_env": "OPENCODE_API_KEY",
+            "api_key_configured": true,
+            "api_key_source": "store",
+            "available": true,
+            "api_key": "unexpected-core-secret"
+        }))
+        .expect("model settings must map");
+
+        let serialized = serde_json::to_value(settings).expect("model DTO must serialize");
+        assert_eq!(serialized["apiKeyEnv"], "OPENCODE_API_KEY");
+        assert_eq!(serialized["apiKeyConfigured"], true);
+        assert_eq!(serialized["apiKeySource"], "store");
+        assert_eq!(serialized["enabledModels"], json!(["glm-5.1", "glm-4.6"]));
+        assert!(serialized.get("apiKey").is_none());
+        assert!(serialized.get("api_key").is_none());
+        let output = serde_json::to_string(&serialized).expect("JSON value must serialize");
+        assert!(!output.contains("unexpected-core-secret"));
+    }
+
+    #[test]
+    fn model_response_defaults_missing_enabled_models_to_empty() {
+        let settings = map_model_settings(&json!({
+            "provider": "ollama",
+            "model": "qwen2.5",
+            "base_url": "http://127.0.0.1:11434",
+            "api_key_env": "",
+            "api_key_configured": false,
+            "api_key_source": "none",
+            "available": true
+        }))
+        .expect("older core responses must stay readable");
+
+        assert!(settings.enabled_models.is_empty());
+        let serialized = serde_json::to_value(settings).expect("model DTO must serialize");
+        assert_eq!(serialized["enabledModels"], json!([]));
+    }
+
+    #[test]
+    fn model_patch_forwards_enabled_models() {
+        let patch: ModelSettingsPatch = serde_json::from_value(json!({
+            "model": "glm-4.6",
+            "enabledModels": ["glm-5.1", "glm-4.6"]
+        }))
+        .expect("model patch must deserialize");
+        let core = model_settings_patch_to_core(&patch);
+
+        assert_eq!(core["model"], "glm-4.6");
+        assert_eq!(core["enabled_models"], json!(["glm-5.1", "glm-4.6"]));
+        assert!(core.get("enabledModels").is_none());
+        assert!(core.get("provider").is_none());
+    }
+
+    #[test]
+    fn model_list_params_wrap_only_supplied_draft_fields() {
+        let input: ModelListInput = serde_json::from_value(json!({
+            "provider": "openai_compatible",
+            "baseUrl": "https://api.example.test/v1/",
+            "apiKeyEnv": "EXAMPLE_KEY",
+            "apiKey": "draft-secret"
+        }))
+        .expect("model list input must deserialize");
+        let params = model_list_params(&input);
+
+        assert_eq!(params["settings"]["provider"], "openai_compatible");
+        assert_eq!(
+            params["settings"]["base_url"],
+            "https://api.example.test/v1/"
+        );
+        assert_eq!(params["settings"]["api_key_env"], "EXAMPLE_KEY");
+        assert_eq!(params["settings"]["api_key"], "draft-secret");
+        assert_eq!(
+            params["settings"]
+                .as_object()
+                .expect("settings is an object")
+                .len(),
+            4
+        );
+        assert!(params.get("input").is_none());
+
+        let empty: ModelListInput =
+            serde_json::from_value(json!({})).expect("empty draft must deserialize");
+        assert_eq!(model_list_params(&empty), json!({ "settings": {} }));
+    }
+
+    #[test]
+    fn model_list_response_maps_models_and_uses_camel_case() {
+        let list = map_model_list(&json!({
+            "provider": "ollama",
+            "models": ["qwen2.5", "llama3.2"]
+        }))
+        .expect("model list must map");
+
+        let serialized = serde_json::to_value(list).expect("model list must serialize");
+        assert_eq!(serialized["provider"], "ollama");
+        assert_eq!(serialized["models"], json!(["qwen2.5", "llama3.2"]));
+    }
+
+    #[test]
+    fn model_list_response_rejects_missing_or_non_string_models() {
+        assert!(map_model_list(&json!({"provider": "ollama"})).is_err());
+        assert!(map_model_list(&json!({"provider": "ollama", "models": [1]})).is_err());
+        assert!(map_model_list(&json!("unexpected")).is_err());
+    }
+
+    #[test]
+    fn model_probe_params_wrap_only_supplied_draft_fields() {
+        let input: ModelProbeInput = serde_json::from_value(json!({
+            "provider": "opencode_go",
+            "model": "deepseek-v4.1-flash",
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "apiKeyEnv": "OPENCODE_API_KEY",
+            "apiKey": "probe-secret"
+        }))
+        .expect("model probe input must deserialize");
+        let params = model_probe_params(&input);
+
+        assert_eq!(params["settings"]["provider"], "opencode_go");
+        assert_eq!(params["settings"]["model"], "deepseek-v4.1-flash");
+        assert_eq!(
+            params["settings"]["base_url"],
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+        assert_eq!(params["settings"]["api_key_env"], "OPENCODE_API_KEY");
+        assert_eq!(params["settings"]["api_key"], "probe-secret");
+        assert_eq!(
+            params["settings"]
+                .as_object()
+                .expect("settings is an object")
+                .len(),
+            5
+        );
+    }
+
+    #[test]
+    fn model_probe_response_uses_camel_case_and_accepts_empty_reply() {
+        let probe = map_model_probe(&json!({
+            "provider": "opencode_go",
+            "model": "deepseek-v4.1-flash",
+            "reply": ""
+        }))
+        .expect("model probe must map");
+
+        let serialized = serde_json::to_value(probe).expect("model probe must serialize");
+        assert_eq!(serialized["provider"], "opencode_go");
+        assert_eq!(serialized["model"], "deepseek-v4.1-flash");
+        assert_eq!(serialized["reply"], "");
+        assert!(map_model_probe(&json!({"provider": "opencode_go"})).is_err());
+    }
+
+    #[test]
+    fn model_patch_deserializes_camel_case_and_forwards_write_only_fields() {
+        let patch: ModelSettingsPatch = serde_json::from_value(json!({
+            "provider": "opencode_go",
+            "model": "glm-5.1",
+            "apiKey": "unit-test-secret",
+            "clearApiKey": false
+        }))
+        .expect("model patch must deserialize");
+        let core = model_settings_patch_to_core(&patch);
+
+        assert_eq!(core["provider"], "opencode_go");
+        assert_eq!(core["model"], "glm-5.1");
+        assert!(core.get("base_url").is_none());
+        assert!(core.get("api_key_env").is_none());
+        let key_forwarded = core.get("api_key").and_then(Value::as_str) == Some("unit-test-secret");
+        assert!(
+            key_forwarded,
+            "the private request must contain the exact API key"
+        );
+        assert_eq!(core["clear_api_key"], false);
+    }
+
+    #[test]
+    fn model_patch_preserves_empty_key_and_explicit_clear_for_core_semantics() {
+        let patch: ModelSettingsPatch = serde_json::from_value(json!({
+            "apiKey": "",
+            "clearApiKey": true
+        }))
+        .expect("model patch must deserialize");
+        let core = model_settings_patch_to_core(&patch);
+
+        assert!(matches!(core.get("api_key"), Some(Value::String(value)) if value.is_empty()));
+        assert_eq!(core["clear_api_key"], true);
+        assert!(core.get("provider").is_none());
+    }
+
+    #[test]
+    fn maps_storage_settings_and_restart_state() {
+        let settings = map_storage_settings(&json!({
+            "data_dir": "C:\\current",
+            "default_data_dir": "C:\\Users\\me\\.infoworld",
+            "configured_data_dir": "D:\\next",
+            "source": "settings",
+            "can_update": true,
+            "restart_required": true
+        }))
+        .expect("storage settings must map");
+
+        assert_eq!(settings.data_dir, "C:\\current");
+        assert!(settings.can_update);
+        assert!(settings.restart_required);
+        let serialized = serde_json::to_value(settings).expect("storage DTO must serialize");
+        assert_eq!(serialized["dataDir"], "C:\\current");
+        assert_eq!(serialized["defaultDataDir"], "C:\\Users\\me\\.infoworld");
+        assert_eq!(serialized["configuredDataDir"], "D:\\next");
+        assert_eq!(serialized["restartRequired"], true);
     }
 }

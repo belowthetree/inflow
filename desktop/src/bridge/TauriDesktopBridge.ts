@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { DesktopBridgeError, describeError } from "./DesktopBridge";
 import type { DesktopBridge, DesktopBridgeErrorCode } from "./DesktopBridge";
 import type {
+  AgentAskInput,
+  AgentAskResult,
   BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
@@ -11,10 +13,17 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ModelListInput,
+  ModelListResult,
+  ModelProbeInput,
+  ModelProbeResult,
+  ModelSettings,
+  ModelSettingsPatch,
   ParsingSettings,
   ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
+  StorageSettings,
 } from "./types";
 
 const CORE_ERROR_CODES: Record<string, DesktopBridgeErrorCode> = {
@@ -43,6 +52,38 @@ export class TauriDesktopBridge implements DesktopBridge {
     description:
       "通过 Windows 命名管道连接本机 InfoWorld 核心；数据由核心持久化。无法连接核心时操作会明确报错，不会伪装保存成功。",
   };
+
+  async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
+    return this.call<AgentAskResult>("agent_ask", { input });
+  }
+
+  async getModelSettings(): Promise<ModelSettings> {
+    return this.call<ModelSettings>("get_model_settings");
+  }
+
+  async updateModelSettings(
+    settings: ModelSettingsPatch,
+  ): Promise<ModelSettings> {
+    // 不在桥接层读取、拼接或记录 apiKey；仅按只写契约转发补丁。
+    return this.call<ModelSettings>("update_model_settings", { settings });
+  }
+
+  async listModels(input: ModelListInput): Promise<ModelListResult> {
+    // 草稿 API Key 只进入 Rust 命令参数，不进入任何读取状态或日志。
+    return this.call<ModelListResult>("list_models", { input });
+  }
+
+  async testModel(input: ModelProbeInput): Promise<ModelProbeResult> {
+    return this.call<ModelProbeResult>("test_model", { input });
+  }
+
+  async getStorageSettings(): Promise<StorageSettings> {
+    return this.call<StorageSettings>("get_storage_settings");
+  }
+
+  async updateStorageSettings(dataDir: string): Promise<StorageSettings> {
+    return this.call<StorageSettings>("update_storage_settings", { dataDir });
+  }
 
   async captureText(input: CaptureTextInput): Promise<CaptureTextResult> {
     return this.call<CaptureTextResult>("capture_text", { input });

@@ -34,9 +34,12 @@ npm run tauri:build
 
 数据目录与 Python 核心使用同一规则：
 
-- 优先读取 `INFOWORLD_DATA_DIR`；
-- Windows 默认 `%LOCALAPPDATA%\InfoWorld\data`；
-- 其他平台默认 `~/.local/share/InfoWorld/data`。
+1. 显式 `--data-dir`；
+2. `INFOWORLD_DATA_DIR` 环境变量；
+3. 默认根目录下 `bootstrap.json` 中配置的活动目录；
+4. `~/.infoworld`（Windows 即 `%USERPROFILE%\.infoworld`）。
+
+`INFOWORLD_HOME` 可覆盖默认根目录，便于测试或便携部署。应用设置中可以修改活动目录；保存只更新定位配置，不自动迁移数据，重启后生效。数据库、对象库、独立密钥存储和运行文件默认都在活动目录中。
 
 连接文件固定为 `<data_dir>/runtime/core.json`。
 
@@ -45,7 +48,7 @@ npm run tauri:build
 1. **先手动启动核心**（推荐用于调试）：
 
    ```powershell
-   infoworld core serve --data-dir "$env:LOCALAPPDATA\InfoWorld\data"
+   infoworld core serve
    ```
 
    桌面端会优先读取现有连接文件并 `ping`，不会重复启动核心。
@@ -74,7 +77,7 @@ npm run tauri:build
 | --- | --- |
 | `src-tauri/src/core/connection.rs` | 读取并校验 `<data_dir>/runtime/core.json`：协议版本 1、`\\.\pipe\infoworld-<16位小写十六进制>`、至少 32 字节令牌；不记录令牌 |
 | `src-tauri/src/core/client.rs` | 4 字节大端长度 + UTF-8 JSON 帧；8 MiB 上限；连接/读写超时；请求 ID；令牌放入请求体；响应与错误校验 |
-| `src-tauri/src/core/api.rs` | `capture_text` / `capture_file` / `list_details` / `search_details` / `get` 的桌面白名单调用；列表与搜索各一次聚合请求 |
+| `src-tauri/src/core/api.rs` | 收入、列表/搜索、详情、Agent 对话、模型设置、存储设置与任务等桌面白名单调用；列表与搜索各一次聚合请求 |
 | `src-tauri/src/core/dto.rs` | 核心蛇形字段到桌面驼峰 DTO 的映射 |
 | `src-tauri/src/core/manager.rs` | 优先连接已有核心；不可用时启动受控 sidecar；只终止自己启动的子进程，退出前先请求核心优雅停止 |
 | `src-tauri/src/core/error.rs` | 可序列化的稳定错误码与中文消息 |
@@ -144,7 +147,7 @@ npm run tauri:build
 
 | 文件 | 作用 |
 | --- | --- |
-| `src/bridge/types.ts` | `LibraryItem`、收入/搜索 DTO、`CoreCommandErrorPayload` 等 |
+| `src/bridge/types.ts` | `LibraryItem`、Agent、模型/存储设置、收入/搜索 DTO、`CoreCommandErrorPayload` 等 |
 | `src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码 |
 | `src/bridge/MockDesktopBridge.ts` | 纯内存实现，仅用于浏览器预览和前端测试 |
 | `src/bridge/TauriDesktopBridge.ts` | 真实 Tauri 命令调用、Rust 错误映射、`local-core` 自述 |
@@ -154,8 +157,10 @@ npm run tauri:build
 | `src/hooks/useJobs.ts` | 任务中心轮询、进行中/失败计数、完成回调 |
 | `src/hooks/useFileDrop.ts` | 监听 Tauri 原生拖放事件、收入文件选择器路径、刷新详情 |
 | `src/hooks/useParsingSettings.ts` | OCR/ASR 设置的读取、保存与引擎状态检测 |
+| `src/hooks/useProviderStorageSettings.ts` | 模型（含在线获取模型与启用列表）、活动/待重启数据目录的读取和保存 |
+| `src/components/AgentPanel.tsx` | Agent 消息、会话、引用与提问输入区 |
 | `src/components/TaskCenter.tsx` | 后台任务面板：进度、失败原因、取消与重试 |
-| `src/components/SettingsDialog.tsx` | 解析设置：Windows/Tesseract OCR、whisper/faster-whisper ASR |
+| `src/components/SettingsDialog.tsx` | 模型提供商（含“获取模型”与勾选启用）、只写 API Key、数据存储及 OCR/ASR 设置 |
 | `src/lib/fileDrop.ts` | 拖放/选择路径去重、数量上限、逐个收入与错误汇总（可独立测试） |
 
 `TauriDesktopBridge.info` 现在声明：
@@ -169,10 +174,12 @@ persistence: true;
 
 主窗口：
 
-- 快速收入、列表、搜索、详情、空/加载/错误状态保持原行为。
+- 左侧导航提供 **Agent 对话**、**文件检索** 两个页签；任务中心与设置位于侧栏底部。
+- Agent 页支持会话、消息、等待/失败/重试、新对话、Enter 发送及引用跳转到条目详情；聊天消息仅保留在当前 React 会话，不声称持久化。
+- 文件检索页保留快速收入、列表、搜索、详情、空/加载/错误状态。
 - 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，也提供“选择文件…”原生多选对话框；显示投放提示层和后台解析状态。
-- 标题栏“任务”按钮显示进行中任务徽标；任务中心展示解析进度、尝试次数、失败原因，并支持取消、重试和定位条目。
-- 标题栏“设置”打开解析设置：默认 Windows 自带 OCR（无需安装），可切换 Tesseract、填写 whisper/whisper.cpp 路径和模型，并实时显示引擎可用性。
+- 任务中心展示解析进度、尝试次数、失败原因，并支持取消、重试和定位条目。
+- 设置分为模型提供商、数据存储和解析引擎：内置 OpenCode Go 预设（Go 端点 `https://opencode.ai/inference/go/openai/v1`），API Key 只写且可显式清除；“获取模型”按当前草稿配置在线拉取模型列表并勾选启用，“测试连接”发送一次极小聊天请求验证密钥/套餐/模型并显示真实错误；启用列表随保存持久化；目录保存后重启生效；OCR/ASR 保留引擎可用性检测。
 - 文本来源不再显示内部 `inline:` 地址；本机文件路径默认折叠，点击“显示本机路径”才展开。
 - 详情展示核心分类类别与标签。
 - 浏览器预览继续显示 Mock 的内存数据提示。
@@ -199,21 +206,19 @@ persistence: true;
 
 ```text
 npm test
-Test Files  10 passed (10)
-Tests       46 passed (46)
+Test Files  11 passed (11)
+Tests       80 passed (80)
 
 npm run build
 ✓ tsc --noEmit
 ✓ Vite production build
 
+cargo fmt -- --check
 cargo check --all-targets
 Finished dev profile — 通过，无警告
 
 cargo test
-14 passed（DTO/任务/解析设置映射 8 项 + 聚合 DTO 解析 2 项 + 文件路径校验 1 项 + 文件选择器解析 3 项）
-
-cargo build
-生成 target/debug/infoworld-desktop.exe
+37 passed, 1 ignored（含 Agent/模型/存储 DTO、模型发现、连接测试与启用列表映射、目录解析、任务、解析设置与既有桥接测试）
 ```
 
 原生 sidecar 往返测试默认标记 `#[ignore]`，需要已安装的 Python 核心：
@@ -224,7 +229,7 @@ cargo test -- --ignored sidecar_round_trip
 # 1 passed
 ```
 
-该测试通过真实命名管道完成文本收入、搜索、详情读取、HTML 文件收入与后台解析，并验证退出时先发 `core.shutdown`，核心随后删除 `runtime/core.json`（协议式停止而非强制终止）。
+该测试通过真实命名管道完成文本收入、搜索、详情读取、确定性 Agent 对话、模型/存储设置读取、HTML 文件收入与后台解析，并验证退出时先发 `core.shutdown`，核心随后删除 `runtime/core.json`（协议式停止而非强制终止）。
 
 Tauri 启动验证：
 

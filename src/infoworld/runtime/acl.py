@@ -28,6 +28,7 @@ from .paths import runtime_directory
 __all__ = [
     "DirectoryAcl",
     "read_directory_acl",
+    "restrict_file_to_current_user",
     "secure_runtime_directory",
 ]
 
@@ -212,6 +213,66 @@ def read_directory_acl(path: str | Path) -> DirectoryAcl:
     """Read the effective DACL summary for diagnostics and tests."""
 
     return _read_directory_acl(Path(path))
+
+
+def restrict_file_to_current_user(path: str | Path) -> Path:
+    """Restrict a secret-bearing file to the current user and SYSTEM.
+
+    Windows uses a protected DACL with no inherited or inheritable entries.
+    Other platforms use mode ``0600``.  Failure is explicit so a caller cannot
+    mistake an inherited, broadly readable file for a protected secret store.
+    """
+
+    target = Path(path)
+    if not _IS_WINDOWS:
+        try:
+            os.chmod(target, 0o600)
+        except OSError as exc:
+            raise CoreIPCError(
+                "cannot restrict secret file permissions",
+                code="runtime_acl_error",
+            ) from exc
+        return target
+
+    user_sid = _current_user_sid()
+    # D:P     protected DACL: do not inherit parent entries
+    # A;;FA   full control on this file only (no child-inheritance flags)
+    sddl = f"D:P(A;;FA;;;SY)(A;;FA;;;{user_sid})"
+    descriptor = ctypes.c_void_p()
+    size = wintypes.ULONG(0)
+    if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl,
+        _SDDL_REVISION_1,
+        ctypes.byref(descriptor),
+        ctypes.byref(size),
+    ):
+        raise CoreIPCError(
+            "cannot build secret file permissions",
+            code="runtime_acl_error",
+        )
+    try:
+        if not _advapi32.SetFileSecurityW(
+            str(target), _DACL_SECURITY_INFORMATION, descriptor
+        ):
+            raise CoreIPCError(
+                "cannot restrict secret file permissions",
+                code="runtime_acl_error",
+            )
+    finally:
+        _kernel32.LocalFree(descriptor)
+
+    acl = _read_directory_acl(target)
+    if (
+        not acl.protected
+        or set(acl.allowed_sids) != {_SYSTEM_SID, user_sid}
+        or acl.inheritable_sids
+        or acl.denied_sids
+    ):
+        raise CoreIPCError(
+            "cannot verify secret file permissions",
+            code="runtime_acl_error",
+        )
+    return target
 
 
 def _read_directory_acl(path: Path) -> DirectoryAcl:

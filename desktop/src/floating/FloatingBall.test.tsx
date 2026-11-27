@@ -4,10 +4,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { CaptureFileResult, LibraryItem } from "../bridge/types";
-import {
-  DEFAULT_PARSING_SETTINGS,
-  DEFAULT_PARSING_STATUS,
-} from "../bridge/types";
+import { createBridgeStub } from "../test/bridgeStub";
 
 const { dragListeners } = vi.hoisted(() => ({
   dragListeners: [] as Array<(event: unknown) => void>,
@@ -142,7 +139,7 @@ describe("FloatingBall 悬浮球", () => {
 
   it("核心未连接时明确提示，不伪装保存成功", async () => {
     const user = userEvent.setup();
-    const bridge: DesktopBridge = {
+    const bridge = createBridgeStub({
       info: {
         runtime: "tauri",
         bridgeName: "TauriDesktopBridge",
@@ -153,35 +150,7 @@ describe("FloatingBall 悬浮球", () => {
       captureText: vi
         .fn<DesktopBridge["captureText"]>()
         .mockRejectedValue(new Error("本地核心服务尚未接入")),
-      captureFile: vi.fn<DesktopBridge["captureFile"]>(),
-      searchItems: vi.fn<DesktopBridge["searchItems"]>(),
-      getItem: vi.fn<DesktopBridge["getItem"]>(),
-      listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
-      jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
-        queued: 0,
-        running: 0,
-        retry_wait: 0,
-        succeeded: 0,
-        failed: 0,
-        cancelled: 0,
-      }),
-      retryJob: vi.fn<DesktopBridge["retryJob"]>(),
-      cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
-      pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
-      getParsingSettings: vi
-        .fn<DesktopBridge["getParsingSettings"]>()
-        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
-      updateParsingSettings: vi
-        .fn<DesktopBridge["updateParsingSettings"]>()
-        .mockImplementation(async (patch) => ({
-          ...DEFAULT_PARSING_SETTINGS,
-          ...patch,
-        })),
-      parsingStatus: vi
-        .fn<DesktopBridge["parsingStatus"]>()
-        .mockResolvedValue(DEFAULT_PARSING_STATUS),
-      openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
-    };
+    });
 
     render(<FloatingBall bridge={bridge} />);
     await user.click(screen.getByRole("button", { name: "快速收入文本" }));

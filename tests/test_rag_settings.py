@@ -1,4 +1,4 @@
-﻿"""Tests for RAG settings validation, merging, and persistence."""
+"""Tests for RAG settings validation, merging, and persistence."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ def test_defaults_use_local_hashing_and_no_llm() -> None:
 
     assert settings.llm.provider == "none"
     assert settings.llm.model == ""
+    assert settings.llm.enabled_models == ()
     assert settings.llm.base_url == ""
     assert settings.llm.api_key_env == ""
     assert settings.llm.temperature == 0.0
@@ -176,6 +177,17 @@ def test_llm_settings_none_provider_rejects_configured_fields() -> None:
     assert caught.value.field == "llm.provider"
 
 
+def test_llm_settings_opencode_go_uses_preset_and_can_be_edited() -> None:
+    preset = LlmSettings(provider="opencode_go")
+    assert preset.base_url == "https://opencode.ai/inference/go/openai/v1"
+    assert preset.api_key_env == "OPENCODE_API_KEY"
+    assert preset.model == "deepseek-v4.1-flash"
+
+    edited = LlmSettings(provider="opencode_go", model="custom-model")
+    assert edited.model == "custom-model"
+    assert edited.base_url == "https://opencode.ai/inference/go/openai/v1"
+
+
 def test_llm_settings_ollama_defaults_base_url() -> None:
     with pytest.raises(ValidationError) as caught:
         LlmSettings(provider="ollama")
@@ -194,6 +206,68 @@ def test_llm_settings_ollama_defaults_base_url() -> None:
     )
     assert compatible.max_tokens == 256
     assert compatible.temperature == pytest.approx(0.3)
+
+
+def test_llm_enabled_models_are_normalised_and_consistent() -> None:
+    enabled = LlmSettings(
+        provider="opencode_go",
+        model="glm-5.1",
+        enabled_models=["glm-5.1", " glm-4.6 ", "glm-5.1"],
+    )
+    assert enabled.enabled_models == ("glm-5.1", "glm-4.6")
+    # Persisted payloads are JSON-safe and round-trip through from_dict.
+    payload = enabled.to_dict()
+    assert payload["enabled_models"] == ["glm-5.1", "glm-4.6"]
+    assert LlmSettings.from_dict(json.loads(json.dumps(payload))) == enabled
+
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(
+            provider="opencode_go",
+            model="glm-4.6",
+            enabled_models=["glm-5.1"],
+        )
+    assert caught.value.field == "llm.model"
+
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="opencode_go", enabled_models="glm-5.1")
+    assert caught.value.field == "llm.enabled_models"
+
+    with pytest.raises(ValidationError):
+        LlmSettings(provider="opencode_go", enabled_models=[1])
+
+    with pytest.raises(ValidationError):
+        LlmSettings(provider="none", enabled_models=["glm-5.1"])
+
+    too_many = [f"model-{index}" for index in range(65)]
+    with pytest.raises(ValidationError) as caught:
+        LlmSettings(provider="opencode_go", enabled_models=too_many, model="model-0")
+    assert caught.value.field == "llm.enabled_models"
+
+
+def test_merge_provider_switch_clears_enabled_models() -> None:
+    current = RagSettings(
+        llm=LlmSettings(
+            provider="opencode_go",
+            model="glm-5.1",
+            enabled_models=["glm-5.1", "glm-4.6"],
+        )
+    )
+    merged = merge_rag_settings(
+        current, {"llm": {"provider": "ollama", "model": "qwen2.5"}}
+    )
+    assert merged.llm.enabled_models == ()
+
+
+def test_merge_enabled_models_patch_keeps_active_model() -> None:
+    current = RagSettings(
+        llm=LlmSettings(provider="opencode_go", model="glm-5.1")
+    )
+    merged = merge_rag_settings(
+        current,
+        {"llm": {"model": "glm-4.6", "enabled_models": ["glm-4.6", "glm-5.1"]}},
+    )
+    assert merged.llm.model == "glm-4.6"
+    assert merged.llm.enabled_models == ("glm-4.6", "glm-5.1")
 
 
 # ----------------------------------------------------------------------
@@ -281,6 +355,22 @@ def test_merge_llm_provider_switch_uses_defaults() -> None:
 
     cleared = merge_rag_settings(ollama, {"llm": {"provider": "none"}})
     assert cleared.llm == LlmSettings()
+
+
+def test_merge_switching_to_opencode_go_replaces_inherited_endpoint() -> None:
+    current = RagSettings(
+        llm=LlmSettings(
+            provider="openai_compatible",
+            model="other-model",
+            base_url="https://other.example/v1",
+            api_key_env="OTHER_KEY",
+        )
+    )
+    merged = merge_rag_settings(current, {"llm": {"provider": "opencode_go"}})
+    assert merged.llm.provider == "opencode_go"
+    assert merged.llm.model == "deepseek-v4.1-flash"
+    assert merged.llm.base_url == "https://opencode.ai/inference/go/openai/v1"
+    assert merged.llm.api_key_env == "OPENCODE_API_KEY"
 
 
 @pytest.mark.parametrize(

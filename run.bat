@@ -13,18 +13,22 @@ if /i "%MODE%"=="help" goto :usage
 if /i "%MODE%"=="-h" goto :usage
 if /i "%MODE%"=="--help" goto :usage
 
-if exist "%LOCALAPPDATA%" (
-  set "DEFAULT_DATA_DIR=%LOCALAPPDATA%\InfoWorld\data"
+if defined INFOWORLD_HOME (
+  set "DEFAULT_DATA_DIR=%INFOWORLD_HOME%"
 ) else (
-  set "DEFAULT_DATA_DIR=%USERPROFILE%\AppData\Local\InfoWorld\data"
+  set "DEFAULT_DATA_DIR=%USERPROFILE%\.infoworld"
 )
-if not defined INFOWORLD_DATA_DIR set "INFOWORLD_DATA_DIR=%DEFAULT_DATA_DIR%"
+if defined INFOWORLD_DATA_DIR (
+  set "DISPLAY_DATA_DIR=%INFOWORLD_DATA_DIR% (环境变量覆盖)"
+) else (
+  set "DISPLAY_DATA_DIR=%DEFAULT_DATA_DIR% (或应用内设置的自定义目录)"
+)
 
 echo.
 echo   InfoWorld 信息管家
 echo   ==================
 echo   项目目录 : %ROOT%
-echo   数据目录 : %INFOWORLD_DATA_DIR%
+echo   数据目录 : %DISPLAY_DATA_DIR%
 echo   运行模式 : %MODE%
 echo.
 
@@ -84,7 +88,11 @@ goto :done
 
 :core
 echo [运行] 常驻核心前台运行，按 Ctrl+C 停止 ...
-".venv\Scripts\infoworld.exe" core serve --data-dir "%INFOWORLD_DATA_DIR%"
+if defined INFOWORLD_DATA_DIR (
+  ".venv\Scripts\infoworld.exe" core serve --data-dir "%INFOWORLD_DATA_DIR%"
+) else (
+  ".venv\Scripts\infoworld.exe" core serve
+)
 goto :done
 
 :browser

@@ -5,22 +5,23 @@ import { App } from "./App";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { LibraryItem, SearchItemsResult } from "../bridge/types";
-import {
-  DEFAULT_PARSING_SETTINGS,
-  DEFAULT_PARSING_STATUS,
-} from "../bridge/types";
+import { createBridgeStub } from "../test/bridgeStub";
+
+async function openLibrary(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: "文件检索" }));
+}
 
 describe("App 主窗口", () => {
-  it("明确显示开发模式与内存数据提示，并呈现空状态", async () => {
+  it("明确显示开发模式与内存数据提示，并在检索页呈现空状态", async () => {
+    const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: false });
     render(<App bridge={bridge} />);
 
     expect(screen.getByTestId("dev-banner")).toHaveTextContent("开发模式");
     expect(screen.getByTestId("dev-banner")).toHaveTextContent("不会写入磁盘");
-    expect(screen.getByTestId("dev-banner")).toHaveTextContent(
-      "MockDesktopBridge",
-    );
+    expect(screen.getByTestId("dev-banner")).toHaveTextContent("MockDesktopBridge");
 
+    await openLibrary(user);
     expect(await screen.findByText("信息库还是空的")).toBeInTheDocument();
     expect(screen.getByText("选择一条信息")).toBeInTheDocument();
   });
@@ -29,6 +30,7 @@ describe("App 主窗口", () => {
     const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: false });
     render(<App bridge={bridge} />);
+    await openLibrary(user);
     await screen.findByText("信息库还是空的");
 
     await user.type(
@@ -38,9 +40,7 @@ describe("App 主窗口", () => {
     await user.type(screen.getByLabelText("标题（可选）"), "周一会议");
     await user.click(screen.getByRole("button", { name: "收入信息库" }));
 
-    expect(
-      await screen.findByText(/已收入「周一会议」/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/已收入「周一会议」/)).toBeInTheDocument();
     expect(screen.getByText("1 条")).toBeInTheDocument();
     expect(screen.getByLabelText("内容")).toHaveValue("");
 
@@ -58,6 +58,7 @@ describe("App 主窗口", () => {
     await bridge.captureText({ text: "Tauri 桌面壳笔记" });
 
     render(<App bridge={bridge} />);
+    await openLibrary(user);
     await screen.findByText("2 条");
 
     await user.type(screen.getByLabelText("搜索信息"), "悬浮球");
@@ -69,9 +70,7 @@ describe("App 主窗口", () => {
     await user.click(screen.getByRole("button", { name: "清除搜索" }));
     expect(await screen.findByText("2 条")).toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("button", { name: "笔记：悬浮球交互草案" }),
-    );
+    await user.click(screen.getByRole("button", { name: "笔记：悬浮球交互草案" }));
     expect(
       await screen.findByRole("heading", { name: "悬浮球交互草案" }),
     ).toBeInTheDocument();
@@ -79,9 +78,10 @@ describe("App 主窗口", () => {
 
   it("列表读取失败时显示错误与重试", async () => {
     const user = userEvent.setup();
-    const searchItems = vi.fn<DesktopBridge["searchItems"]>();
-    searchItems.mockRejectedValue(new Error("核心连接中断"));
-    const bridge: DesktopBridge = {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockRejectedValue(new Error("核心连接中断"));
+    const bridge = createBridgeStub({
       info: {
         runtime: "mock",
         bridgeName: "BrokenBridge",
@@ -89,38 +89,11 @@ describe("App 主窗口", () => {
         persistence: false,
         description: "测试错误状态",
       },
-      captureText: vi.fn<DesktopBridge["captureText"]>(),
-      captureFile: vi.fn<DesktopBridge["captureFile"]>(),
       searchItems,
-      getItem: vi.fn<DesktopBridge["getItem"]>(),
-      listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
-      jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
-        queued: 0,
-        running: 0,
-        retry_wait: 0,
-        succeeded: 0,
-        failed: 0,
-        cancelled: 0,
-      }),
-      retryJob: vi.fn<DesktopBridge["retryJob"]>(),
-      cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
-      pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
-      getParsingSettings: vi
-        .fn<DesktopBridge["getParsingSettings"]>()
-        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
-      updateParsingSettings: vi
-        .fn<DesktopBridge["updateParsingSettings"]>()
-        .mockImplementation(async (patch) => ({
-          ...DEFAULT_PARSING_SETTINGS,
-          ...patch,
-        })),
-      parsingStatus: vi
-        .fn<DesktopBridge["parsingStatus"]>()
-        .mockResolvedValue(DEFAULT_PARSING_STATUS),
-      openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
-    };
+    });
 
     render(<App bridge={bridge} />);
+    await openLibrary(user);
 
     expect(await screen.findByText("核心连接中断")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("核心连接中断");
@@ -130,6 +103,7 @@ describe("App 主窗口", () => {
   });
 
   it("首次读取期间显示加载状态", async () => {
+    const user = userEvent.setup();
     let resolveSearch!: (result: SearchItemsResult) => void;
     const searchItems = vi.fn<DesktopBridge["searchItems"]>();
     searchItems.mockImplementation(
@@ -138,7 +112,7 @@ describe("App 主窗口", () => {
           resolveSearch = resolve;
         }),
     );
-    const bridge: DesktopBridge = {
+    const bridge = createBridgeStub({
       info: {
         runtime: "mock",
         bridgeName: "SlowBridge",
@@ -146,38 +120,11 @@ describe("App 主窗口", () => {
         persistence: false,
         description: "测试加载状态",
       },
-      captureText: vi.fn<DesktopBridge["captureText"]>(),
-      captureFile: vi.fn<DesktopBridge["captureFile"]>(),
       searchItems,
-      getItem: vi.fn<DesktopBridge["getItem"]>(),
-      listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
-      jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
-        queued: 0,
-        running: 0,
-        retry_wait: 0,
-        succeeded: 0,
-        failed: 0,
-        cancelled: 0,
-      }),
-      retryJob: vi.fn<DesktopBridge["retryJob"]>(),
-      cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
-      pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
-      getParsingSettings: vi
-        .fn<DesktopBridge["getParsingSettings"]>()
-        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
-      updateParsingSettings: vi
-        .fn<DesktopBridge["updateParsingSettings"]>()
-        .mockImplementation(async (patch) => ({
-          ...DEFAULT_PARSING_SETTINGS,
-          ...patch,
-        })),
-      parsingStatus: vi
-        .fn<DesktopBridge["parsingStatus"]>()
-        .mockResolvedValue(DEFAULT_PARSING_STATUS),
-      openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
-    };
+    });
 
     render(<App bridge={bridge} />);
+    await openLibrary(user);
     expect(screen.getByText("正在读取信息库…")).toBeInTheDocument();
 
     act(() => {
@@ -187,7 +134,7 @@ describe("App 主窗口", () => {
     expect(await screen.findByText("信息库还是空的")).toBeInTheDocument();
   });
 
-  it("选择文件后收入并在任务中心显示进度入口", async () => {
+  it("选择文件后收入，并可从任务中心进入三组设置", async () => {
     const user = userEvent.setup();
     const selectedFile: LibraryItem = {
       id: "file-1",
@@ -209,7 +156,7 @@ describe("App 主窗口", () => {
     const captureFile = vi
       .fn<DesktopBridge["captureFile"]>()
       .mockResolvedValue({ item: selectedFile, jobId: "job-1" });
-    const bridge: DesktopBridge = {
+    const bridge = createBridgeStub({
       info: {
         runtime: "tauri",
         bridgeName: "TauriDesktopBridge",
@@ -217,15 +164,10 @@ describe("App 主窗口", () => {
         persistence: true,
         description: "测试文件选择器",
       },
-      captureText: vi.fn<DesktopBridge["captureText"]>(),
       captureFile,
-      searchItems: vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
-        items: [],
-        total: 0,
-        query: "",
-      }),
-      getItem: vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(null),
-      listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
+      pickFiles: vi
+        .fn<DesktopBridge["pickFiles"]>()
+        .mockResolvedValue(["C:\\docs\\report.pdf"]),
       jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
         queued: 0,
         running: 1,
@@ -234,40 +176,132 @@ describe("App 主窗口", () => {
         failed: 0,
         cancelled: 0,
       }),
-      retryJob: vi.fn<DesktopBridge["retryJob"]>(),
-      cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
-      pickFiles: vi
-        .fn<DesktopBridge["pickFiles"]>()
-        .mockResolvedValue(["C:\\docs\\report.pdf"]),
-      getParsingSettings: vi
-        .fn<DesktopBridge["getParsingSettings"]>()
-        .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
-      updateParsingSettings: vi
-        .fn<DesktopBridge["updateParsingSettings"]>()
-        .mockImplementation(async (patch) => ({
-          ...DEFAULT_PARSING_SETTINGS,
-          ...patch,
-        })),
-      parsingStatus: vi
-        .fn<DesktopBridge["parsingStatus"]>()
-        .mockResolvedValue(DEFAULT_PARSING_STATUS),
-      openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
-    };
+    });
 
     render(<App bridge={bridge} />);
+    await openLibrary(user);
     await screen.findByText("信息库还是空的");
 
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
     expect(captureFile).toHaveBeenCalledWith("C:\\docs\\report.pdf");
-    expect(
-      await screen.findByRole("dialog", { name: "任务中心" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
     expect(await screen.findByText(/已收入 1 个文件/)).toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "关闭任务中心" }));
     await user.click(screen.getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("dialog", { name: "设置" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /模型提供商/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await user.click(screen.getByRole("tab", { name: /数据存储/ }));
+    expect(screen.getByLabelText("新数据目录")).toHaveValue("C:\\InfoWorldData");
+    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    expect(screen.getByLabelText("OCR 引擎")).toHaveValue("auto");
+  });
+
+  it("主导航支持按钮与方向键切换，选中态和面板关联正确", async () => {
+    const user = userEvent.setup();
+    render(<App bridge={new MockDesktopBridge({ seed: false })} />);
+
+    const agentTab = screen.getByRole("tab", { name: "Agent 对话" });
+    const libraryTab = screen.getByRole("tab", { name: "文件检索" });
+    expect(agentTab).toHaveAttribute("aria-selected", "true");
+    expect(agentTab).toHaveAttribute("aria-controls", "workspace-panel-agent");
+
+    await user.click(libraryTab);
+    expect(libraryTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "文件检索" })).toBeVisible();
+
+    await user.keyboard("{ArrowLeft}");
+    expect(agentTab).toHaveAttribute("aria-selected", "true");
+    expect(agentTab).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "Agent 对话" })).toBeVisible();
+  });
+
+  it("Agent 引用切换到文件检索并打开对应详情", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+    await bridge.captureText({
+      text: "悬浮球设计\n\n拖动到屏幕边缘，点击后打开快速收入。",
+      title: "悬浮球设计",
+    });
+    render(<App bridge={bridge} />);
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "悬浮球");
+    await user.click(screen.getByRole("button", { name: "发送问题" }));
+    expect(await screen.findByText(/基于当前内存条目的演示回答/)).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "打开引用 1：悬浮球设计" }),
+    );
+    expect(screen.getByRole("tab", { name: "文件检索" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(
-      await screen.findByRole("dialog", { name: "解析设置" }),
+      await screen.findByRole("heading", { name: "悬浮球设计" }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("item-detail")).toHaveTextContent(
+      "拖动到屏幕边缘",
+    );
+  });
+
+  it("引用目标不在当前 50 条结果中时仍保留目标详情", async () => {
+    const user = userEvent.setup();
+    const items: LibraryItem[] = Array.from({ length: 51 }, (_, index) => ({
+      id: `item-${index + 1}`,
+      title: `条目 ${index + 1}`,
+      primaryType: "note",
+      content: `第 ${index + 1} 条正文`,
+      tags: [],
+      source: { kind: "text", label: "测试" },
+      securityLevel: "normal",
+      saveMode: "inline",
+      createdAt: "2026-11-26T12:00:00.000Z",
+      updatedAt: "2026-11-26T12:00:00.000Z",
+      revision: 1,
+    }));
+    const firstPage = items.slice(0, 50);
+    const target = items[50];
+    const searchItems = vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
+      items: firstPage,
+      total: 51,
+      query: "",
+    });
+    const getItem = vi
+      .fn<DesktopBridge["getItem"]>()
+      .mockImplementation(async (id) => items.find((item) => item.id === id) ?? null);
+    const agentAsk = vi.fn<DesktopBridge["agentAsk"]>().mockResolvedValue({
+      sessionId: "citation-session",
+      mode: "local",
+      status: "answered",
+      answer: "找到第 51 条。",
+      steps: 1,
+      citations: [
+        {
+          index: 1,
+          itemId: target.id,
+          documentId: "document-51",
+          chunkId: "chunk-51",
+          title: target.title,
+          sourceLocator: null,
+          snippet: target.content,
+        },
+      ],
+    });
+    const bridge = createBridgeStub({ searchItems, getItem, agentAsk });
+    render(<App bridge={bridge} />);
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "查找末页{Enter}");
+    await user.click(
+      await screen.findByRole("button", { name: "打开引用 1：条目 51" }),
+    );
+
+    expect(await screen.findByRole("heading", { name: "条目 51" })).toBeInTheDocument();
+    await waitFor(() => expect(searchItems.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByRole("heading", { name: "条目 51" })).toBeInTheDocument();
+    expect(getItem).toHaveBeenLastCalledWith("item-51");
   });
 });

@@ -136,6 +136,42 @@ class RemoteApplicationAPI:
     ) -> dict[str, Any]:
         return self._request("update_rag_settings", {"settings": dict(settings)})
 
+    def get_model_settings(self) -> dict[str, Any]:
+        return self._request("get_model_settings", {})
+
+    def update_model_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return self._request(
+            "update_model_settings", {"settings": dict(settings)}
+        )
+
+    def list_models(
+        self, settings: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._request(
+            "list_models",
+            {} if settings is None else {"settings": dict(settings)},
+        )
+
+    def test_model(
+        self, settings: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._request(
+            "test_model",
+            {} if settings is None else {"settings": dict(settings)},
+        )
+
+    def get_storage_settings(self) -> dict[str, Any]:
+        return self._request("get_storage_settings", {})
+
+    def update_storage_settings(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return self._request(
+            "update_storage_settings", {"settings": dict(settings)}
+        )
+
     def rebuild_vector_index(self) -> dict[str, Any]:
         return self._request("rebuild_vector_index", {})
 
