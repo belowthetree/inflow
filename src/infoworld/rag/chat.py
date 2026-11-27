@@ -30,6 +30,7 @@ from ..domain.errors import InfoWorldError
 from . import http
 
 __all__ = [
+    "ChatCancelled",
     "ChatError",
     "ChatProvider",
     "ChatReply",
@@ -45,6 +46,7 @@ __all__ = [
 _MAX_MESSAGE_CHARS = 200_000
 _MAX_REPLY_CHARS = 100_000
 _MAX_TOOL_CALLS = 16
+_MAX_STREAM_ERROR_CHARS = 300
 _MAX_DISCOVERED_MODELS = 500
 _MODEL_DISCOVERY_TIMEOUT = 20.0
 _PROBE_TIMEOUT = 30.0
@@ -56,6 +58,20 @@ class ChatError(InfoWorldError):
     """A chat provider is unavailable or returned an unusable reply."""
 
     default_code = "llm_error"
+
+
+class ChatCancelled(ChatError):
+    """A streaming reply was stopped by the caller before it finished.
+
+    ``partial_text`` carries everything the model already produced, so the
+    engine can report the interrupted text as the run's cancelled answer.
+    """
+
+    default_code = "llm_cancelled"
+
+    def __init__(self, partial_text: str = "") -> None:
+        super().__init__("chat reply was cancelled")
+        self.partial_text = partial_text if isinstance(partial_text, str) else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +250,70 @@ class OpenAICompatibleChat:
             tool_calls=_tool_calls(message.get("tool_calls")),
         )
 
+    def chat_stream(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        on_text: Callable[[str], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> ChatReply:
+        """Stream one model turn from ``/chat/completions`` (SSE).
+
+        ``on_text`` receives every content delta in order.  Tool-call
+        fragments are accumulated by ``index`` and assembled into
+        :class:`ToolCall` values exactly like the non-streaming path: partial
+        or malformed JSON arguments raise :class:`ChatError` instead of ever
+        reaching a tool registry.  A cancelled stream raises
+        :class:`ChatCancelled` carrying the text received so far.
+        """
+
+        if not self.available():
+            raise ChatError(
+                "chat provider is not configured",
+                code="llm_unavailable",
+                details={"provider": self.provider_id},
+            )
+        _validate_stream_callbacks(on_text=on_text, cancel=cancel)
+        headers: dict[str, str] = self._session_headers()
+        if self.api_key_env or self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._credential()}"
+        headers["Accept"] = "text/event-stream"
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [_message_payload(message) for message in messages],
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": True,
+        }
+        if tools:
+            payload["tools"] = list(tools)
+            payload["tool_choice"] = "auto"
+        text = _StreamText(on_text)
+        calls = _ToolCallAccumulator()
+        try:
+            with http.post_stream(
+                f"{self.base_url}/chat/completions",
+                payload,
+                headers=headers,
+                timeout=self.timeout,
+                cancel=cancel,
+            ) as lines:
+                for line in lines:
+                    if _consume_sse_line(line, text, calls):
+                        break
+        except http.HttpStreamCancelled:
+            raise ChatCancelled(text.raw()) from None
+        except ChatError:
+            raise
+        except InfoWorldError as exc:
+            raise _stream_provider_error(
+                exc,
+                provider_id=self.provider_id,
+                credential=self._credential(),
+            ) from None
+        return _stream_reply(text, calls)
+
     def list_models(self) -> tuple[str, ...]:
         """Return model IDs advertised by the endpoint's ``/models`` route."""
 
@@ -354,6 +434,69 @@ class OllamaChat:
             text=text.strip() if isinstance(text, str) else None,
             tool_calls=_tool_calls(message.get("tool_calls")),
         )
+
+    def chat_stream(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        on_text: Callable[[str], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> ChatReply:
+        """Stream one model turn from ``/api/chat`` (NDJSON).
+
+        Every ``message.content`` fragment is forwarded to ``on_text``;
+        ``message.tool_calls`` objects are accumulated and parsed with the same
+        validation as the non-streaming path.  Cancellation raises
+        :class:`ChatCancelled` with the partial text.
+        """
+
+        if not self.available():
+            raise ChatError(
+                "chat provider is not configured",
+                code="llm_unavailable",
+                details={"provider": self.provider_id},
+            )
+        _validate_stream_callbacks(on_text=on_text, cancel=cancel)
+        headers: dict[str, str] = {}
+        credential = self._credential()
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [_message_payload(message) for message in messages],
+            "stream": True,
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.max_tokens,
+            },
+        }
+        if tools:
+            payload["tools"] = list(tools)
+        text = _StreamText(on_text)
+        calls = _ToolCallAccumulator()
+        try:
+            with http.post_stream(
+                f"{self.base_url}/api/chat",
+                payload,
+                headers=headers,
+                timeout=self.timeout,
+                cancel=cancel,
+            ) as lines:
+                for line in lines:
+                    if _consume_ndjson_line(
+                        line, text, calls, credential=credential
+                    ):
+                        break
+        except http.HttpStreamCancelled:
+            raise ChatCancelled(text.raw()) from None
+        except ChatError:
+            raise
+        except InfoWorldError as exc:
+            raise _stream_provider_error(
+                exc, provider_id=self.provider_id, credential=credential
+            ) from None
+        return _stream_reply(text, calls)
 
     def list_models(self) -> tuple[str, ...]:
         """Return locally installed model names from Ollama's ``/api/tags``."""
@@ -712,3 +855,251 @@ def _env_name(value: str) -> str:
             code="invalid_rag_settings",
         )
     return cleaned
+
+
+# ----------------------------------------------------------------------
+# Streaming helpers
+# ----------------------------------------------------------------------
+class _StreamText:
+    """Incremental reply text with a hard character cap.
+
+    The cap mirrors :data:`_MAX_REPLY_CHARS` so a runaway stream cannot grow
+    the reply (or the event log built from it) without bound.
+    """
+
+    def __init__(self, on_text: Callable[[str], None] | None = None) -> None:
+        self._on_text = on_text
+        self._parts: list[str] = []
+        self._chars = 0
+
+    def add(self, text: Any) -> None:
+        if not isinstance(text, str) or not text:
+            return
+        remaining = _MAX_REPLY_CHARS - self._chars
+        if remaining <= 0:
+            return
+        piece = text[:remaining]
+        self._parts.append(piece)
+        self._chars += len(piece)
+        if self._on_text is not None:
+            self._on_text(piece)
+
+    def raw(self) -> str:
+        return "".join(self._parts)
+
+
+class _ToolCallAccumulator:
+    """Collects incremental tool-call fragments keyed by ``index``."""
+
+    def __init__(self) -> None:
+        self._calls: dict[int, dict[str, str]] = {}
+
+    def add(self, raw: Any) -> None:
+        if raw is None:
+            return
+        if not isinstance(raw, list):
+            raise ChatError(
+                "chat endpoint returned malformed tool calls",
+                code="llm_provider_error",
+            )
+        for position, item in enumerate(raw):
+            if not isinstance(item, dict):
+                raise ChatError(
+                    "chat endpoint returned a malformed tool call",
+                    code="llm_provider_error",
+                )
+            index = item.get("index", position)
+            if (
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or index < 0
+            ):
+                raise ChatError(
+                    "chat endpoint returned a malformed tool call",
+                    code="llm_provider_error",
+                )
+            if index >= _MAX_TOOL_CALLS:
+                raise ChatError(
+                    "chat endpoint requested too many tool calls",
+                    code="llm_provider_error",
+                )
+            entry = self._calls.setdefault(
+                index, {"id": "", "name": "", "arguments": ""}
+            )
+            call_id = item.get("id")
+            if isinstance(call_id, str):
+                entry["id"] += call_id
+            function = item.get("function")
+            if function is None:
+                continue
+            if not isinstance(function, dict):
+                raise ChatError(
+                    "chat endpoint returned a malformed tool call",
+                    code="llm_provider_error",
+                )
+            name = function.get("name")
+            if isinstance(name, str):
+                entry["name"] += name
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                entry["arguments"] += arguments
+            elif isinstance(arguments, (dict, list)):
+                try:
+                    entry["arguments"] = json.dumps(
+                        arguments, ensure_ascii=False
+                    )
+                except (TypeError, ValueError):
+                    raise ChatError(
+                        "chat endpoint returned invalid tool arguments",
+                        code="llm_provider_error",
+                    ) from None
+
+    def build(self) -> tuple[ToolCall, ...]:
+        if not self._calls:
+            return ()
+        raw: list[dict[str, Any]] = []
+        for index in sorted(self._calls):
+            entry = self._calls[index]
+            raw.append(
+                {
+                    "id": entry["id"] or f"call_{index}",
+                    "function": {
+                        "name": entry["name"],
+                        "arguments": entry["arguments"],
+                    },
+                }
+            )
+        # Reuse the non-streaming parser so malformed/missing arguments are
+        # rejected with the exact same ChatError semantics.
+        return _tool_calls(raw)
+
+
+def _validate_stream_callbacks(
+    *,
+    on_text: Callable[[str], None] | None,
+    cancel: Callable[[], bool] | None,
+) -> None:
+    if on_text is not None and not callable(on_text):
+        raise ChatError("on_text must be callable")
+    if cancel is not None and not callable(cancel):
+        raise ChatError("cancel must be callable")
+
+
+def _consume_sse_line(
+    line: str, text: _StreamText, calls: _ToolCallAccumulator
+) -> bool:
+    """Consume one SSE line; return ``True`` after the ``[DONE]`` marker."""
+
+    stripped = line.strip()
+    if not stripped or stripped.startswith(":"):
+        # Blank separators and comments (keep-alives) carry no payload.
+        return False
+    if not stripped.startswith("data:"):
+        return False
+    data = stripped[len("data:"):].strip()
+    if not data:
+        return False
+    if data == "[DONE]":
+        return True
+    try:
+        chunk = json.loads(data)
+    except json.JSONDecodeError:
+        raise ChatError(
+            "chat endpoint returned invalid JSON stream",
+            code="llm_provider_error",
+        ) from None
+    if not isinstance(chunk, dict):
+        raise ChatError(
+            "chat endpoint returned unexpected stream data",
+            code="llm_provider_error",
+        )
+    choices = chunk.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False
+    first = choices[0]
+    if not isinstance(first, dict):
+        return False
+    delta = first.get("delta")
+    if not isinstance(delta, dict):
+        return False
+    content = delta.get("content")
+    if content is not None and not isinstance(content, str):
+        raise ChatError(
+            "chat endpoint returned non-text content",
+            code="llm_provider_error",
+        )
+    text.add(content)
+    calls.add(delta.get("tool_calls"))
+    return False
+
+
+def _consume_ndjson_line(
+    line: str,
+    text: _StreamText,
+    calls: _ToolCallAccumulator,
+    *,
+    credential: str,
+) -> bool:
+    """Consume one Ollama NDJSON line; return ``True`` once ``done`` is set."""
+
+    stripped = line.strip()
+    if not stripped:
+        return False
+    try:
+        chunk = json.loads(stripped)
+    except json.JSONDecodeError:
+        raise ChatError(
+            "Ollama chat returned invalid JSON stream",
+            code="llm_provider_error",
+        ) from None
+    if not isinstance(chunk, dict):
+        raise ChatError(
+            "Ollama chat returned unexpected stream data",
+            code="llm_provider_error",
+        )
+    error = chunk.get("error")
+    if isinstance(error, str) and error.strip():
+        message = error.strip()[:_MAX_STREAM_ERROR_CHARS]
+        if credential:
+            message = message.replace(credential, "[redacted]")
+        raise ChatError(
+            "Ollama chat stream reported an error: " + message,
+            code="llm_provider_error",
+            details={"provider": "ollama"},
+        )
+    message = chunk.get("message")
+    if isinstance(message, dict):
+        content = message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise ChatError(
+                "Ollama chat returned non-text content",
+                code="llm_provider_error",
+            )
+        text.add(content)
+        calls.add(message.get("tool_calls"))
+    return chunk.get("done") is True
+
+
+def _stream_reply(
+    text: _StreamText, calls: _ToolCallAccumulator
+) -> ChatReply:
+    raw = text.raw()
+    return ChatReply(
+        text=raw.strip() if raw else None,
+        tool_calls=calls.build(),
+    )
+
+
+def _stream_provider_error(
+    exc: InfoWorldError, *, provider_id: str, credential: str
+) -> ChatError:
+    """Map a transport failure to the same scrubbed error as ``chat()``."""
+
+    message = exc.message
+    if credential:
+        message = message.replace(credential, "[redacted]")
+    return ChatError(
+        message,
+        code="llm_provider_error",
+        details={"provider": provider_id},
+    )

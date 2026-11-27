@@ -1,5 +1,7 @@
 # InfoWorld 界面、模型提供商与数据目录重设计
 
+> 后续迭代已将模型设置改为多提供商（提供商卡片、独立密钥与模型行、`save_model_providers` / `update_model_provider_key`）。本文描述的 `update_model_settings` 与单提供商 DTO 属于历史契约，现由 [`ui-multi-provider-design.md`](ui-multi-provider-design.md) 取代；数据目录与秘密边界部分仍然有效。
+
 ## 目标
 
 本轮把桌面主窗口改为左侧导航的双页签结构，补齐 Agent 对话和模型设置，并把所有应用数据的默认位置统一为 `~/.infoworld`。继续复用 `ApplicationAPI`、现有 Agent 工具编排和混合检索，不在 React 或 Rust 中另写业务逻辑。

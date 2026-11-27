@@ -3,6 +3,11 @@ import type { DesktopBridge } from "./DesktopBridge";
 import type {
   AgentAskInput,
   AgentAskResult,
+  AgentCancelResult,
+  AgentRunPage,
+  AgentRunStarted,
+  AgentStartInput,
+  AgentStreamEvent,
   BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
@@ -11,24 +16,22 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ApiKeySource,
   ModelListInput,
   ModelListResult,
   ModelProbeInput,
   ModelProbeResult,
-  ModelProvider,
+  ModelProviderInput,
+  ModelProviderKeyPatch,
+  ModelProviderKind,
   ModelSettings,
-  ModelSettingsPatch,
   ParsingSettings,
   ParsingStatus,
   SearchItemsInput,
   SearchItemsResult,
   StorageSettings,
 } from "./types";
-import {
-  DEFAULT_MODEL_SETTINGS,
-  DEFAULT_PARSING_SETTINGS,
-  DEFAULT_PARSING_STATUS,
-} from "./types";
+import { DEFAULT_PARSING_SETTINGS, DEFAULT_PARSING_STATUS } from "./types";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -39,13 +42,15 @@ export interface MockDesktopBridgeOptions {
   onOpenMainWindow?: () => void;
   /** 用于测试或多实例场景的固定起始时间。 */
   now?: () => Date;
+  /** 是否预置演示提供商。测试空状态时关闭。 */
+  seedProviders?: boolean;
 }
 
 const MAX_TITLE_LENGTH = 42;
 const DEFAULT_SEARCH_LIMIT = 50;
 
 /** 浏览器预览的演示模型目录：不联网，也不代表提供商真实列表。 */
-const MOCK_MODEL_CATALOG: Record<Exclude<ModelProvider, "none">, string[]> = {
+const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
   opencode_go: ["deepseek-v4.1-flash", "kimi-k3", "glm-5.3"],
   openai_compatible: ["gpt-4.1-mini", "gpt-4o", "text-embedding-3-small"],
   ollama: ["qwen2.5:7b", "llama3.2:3b", "bge-m3"],
@@ -69,7 +74,20 @@ export class MockDesktopBridge implements DesktopBridge {
 
   private items: LibraryItem[] = [];
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
-  private modelSettings: ModelSettings = { ...DEFAULT_MODEL_SETTINGS };
+  private providers: ModelProviderInput[] = [];
+  private activeProvider = "";
+  private providerKeys = new Map<string, string>();
+  private agentRuns = new Map<
+    string,
+    {
+      sessionId: string;
+      events: AgentStreamEvent[];
+      result: AgentAskResult;
+      done: boolean;
+      cancelled: boolean;
+      servedText: string;
+    }
+  >();
   private storageSettings: StorageSettings = {
     dataDir: "mock://memory/infoworld",
     defaultDataDir: "mock://memory/infoworld",
@@ -78,8 +96,6 @@ export class MockDesktopBridge implements DesktopBridge {
     canUpdate: true,
     restartRequired: false,
   };
-  /** 仅用于模拟 configured/source，绝不会出现在任何读取 DTO 或日志中。 */
-  private memoryApiKey: string | null = null;
   private sequence = 0;
   private readonly latencyMs: number;
   private readonly onOpenMainWindow?: () => void;
@@ -93,10 +109,120 @@ export class MockDesktopBridge implements DesktopBridge {
     if (options.seed ?? true) {
       this.items = buildSeedItems(this.now());
     }
+    if (options.seedProviders ?? true) {
+      this.providers = [
+        {
+          id: "opencode_go",
+          label: "OpenCode Go",
+          kind: "opencode_go",
+          model: "deepseek-v4.1-flash",
+          enabledModels: ["deepseek-v4.1-flash"],
+          baseUrl: "https://opencode.ai/inference/go/openai/v1",
+          apiKeyEnv: "OPENCODE_API_KEY",
+        },
+      ];
+      this.activeProvider = "opencode_go";
+    }
   }
 
   async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
     await this.wait();
+    return this.buildAgentResult(input);
+  }
+
+  async agentStart(input: AgentStartInput): Promise<AgentRunStarted> {
+    await this.wait();
+    const result = this.buildAgentResult(input);
+    const answer = result.answer ?? "";
+    const events: AgentStreamEvent[] = [
+      { type: "tool", phase: "start", name: "info_search" },
+      { type: "tool", phase: "end", name: "info_search", ok: true },
+    ];
+    if (answer) {
+      const chunkSize = Math.max(4, Math.ceil(answer.length / 8));
+      for (let index = 0; index < answer.length; index += chunkSize) {
+        events.push({
+          type: "text",
+          text: answer.slice(index, index + chunkSize),
+        });
+      }
+    }
+    const runId = this.nextId();
+    if (this.agentRuns.size >= 32) {
+      const oldest = this.agentRuns.keys().next().value;
+      if (oldest !== undefined) {
+        this.agentRuns.delete(oldest);
+      }
+    }
+    this.agentRuns.set(runId, {
+      sessionId: result.sessionId,
+      events,
+      result,
+      done: false,
+      cancelled: false,
+      servedText: "",
+    });
+    return { runId, sessionId: result.sessionId };
+  }
+
+  async agentEvents(runId: string, cursor: number): Promise<AgentRunPage> {
+    await this.wait();
+    const run = this.agentRuns.get(runId);
+    if (!run) {
+      throw new DesktopBridgeError("运行不存在或已过期。", "not_found");
+    }
+    if (run.cancelled) {
+      run.done = true;
+      return {
+        runId,
+        cursor,
+        events: [],
+        done: true,
+        result: {
+          ...run.result,
+          status: "cancelled",
+          answer: run.servedText || null,
+        },
+      };
+    }
+    const batch = run.events.slice(cursor, cursor + 5);
+    let accumulated = run.servedText;
+    for (const event of batch) {
+      if (event.type === "text" && typeof event.text === "string") {
+        accumulated += event.text;
+      }
+    }
+    run.servedText = accumulated;
+    const nextCursor = cursor + batch.length;
+    const done = nextCursor >= run.events.length;
+    if (done) {
+      run.done = true;
+    }
+    return {
+      runId,
+      cursor: nextCursor,
+      events: batch,
+      done,
+      result: done
+        ? {
+            ...run.result,
+            answer: run.result.answer ?? (accumulated || null),
+          }
+        : null,
+    };
+  }
+
+  async agentCancel(runId: string): Promise<AgentCancelResult> {
+    await this.wait();
+    const run = this.agentRuns.get(runId);
+    if (!run || run.done) {
+      return { cancelled: false };
+    }
+    run.cancelled = true;
+    return { cancelled: true };
+  }
+
+  private buildAgentResult(input: AgentAskInput): AgentAskResult {
     const question = input.question.trim();
     if (!question) {
       throw new DesktopBridgeError("问题不能为空。", "invalid_input");
@@ -136,68 +262,106 @@ export class MockDesktopBridge implements DesktopBridge {
 
   async getModelSettings(): Promise<ModelSettings> {
     await this.wait();
-    return { ...this.modelSettings };
+    return this.modelSnapshot();
   }
 
-  async updateModelSettings(
-    settings: ModelSettingsPatch,
+  async saveModelProviders(
+    providers: ModelProviderInput[],
+    activeProvider: string,
   ): Promise<ModelSettings> {
     await this.wait();
-    if (settings.clearApiKey === true) {
-      this.memoryApiKey = null;
-    } else if (settings.apiKey) {
-      this.memoryApiKey = settings.apiKey;
+    const seen = new Set<string>();
+    for (const provider of providers) {
+      const id = provider.id.trim();
+      if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) {
+        throw new DesktopBridgeError(`提供商 id 非法：${id}`, "invalid_input");
+      }
+      if (seen.has(id)) {
+        throw new DesktopBridgeError("提供商 id 不能重复。", "invalid_input");
+      }
+      seen.add(id);
+      const model = provider.model.trim();
+      if (!model) {
+        throw new DesktopBridgeError(
+          `提供商「${provider.label || id}」还没有模型。`,
+          "invalid_input",
+        );
+      }
+      const enabled = normalizeModelList(provider.enabledModels);
+      if (enabled.length > 0 && !enabled.includes(model)) {
+        throw new DesktopBridgeError(
+          "当前模型必须属于已启用的模型列表。",
+          "invalid_input",
+        );
+      }
+      if (provider.kind !== "ollama" && !provider.baseUrl.trim()) {
+        throw new DesktopBridgeError(
+          `提供商「${provider.label || id}」缺少 Base URL。`,
+          "invalid_input",
+        );
+      }
     }
+    if (providers.length > 0 && !seen.has(activeProvider)) {
+      throw new DesktopBridgeError("活动提供商不存在。", "invalid_input");
+    }
+    if (providers.length === 0 && activeProvider) {
+      throw new DesktopBridgeError(
+        "没有提供商时不能设置活动提供商。",
+        "invalid_input",
+      );
+    }
+    const kept = new Set(seen);
+    for (const id of [...this.providerKeys.keys()]) {
+      if (!kept.has(id)) {
+        this.providerKeys.delete(id);
+      }
+    }
+    this.providers = providers.map((provider) => ({
+      id: provider.id.trim(),
+      label: provider.label.trim() || defaultProviderLabel(provider.kind),
+      kind: provider.kind,
+      model: provider.model.trim(),
+      enabledModels: normalizeModelList(provider.enabledModels),
+      baseUrl: provider.baseUrl.trim().replace(/\/+$/, ""),
+      apiKeyEnv: provider.apiKeyEnv.trim(),
+    }));
+    this.activeProvider = providers.length > 0 ? activeProvider : "";
+    return this.modelSnapshot();
+  }
 
-    const apiKeyConfigured = this.memoryApiKey !== null;
-    const provider = settings.provider ?? this.modelSettings.provider;
-    const model = settings.model ?? this.modelSettings.model;
-    const baseUrl = settings.baseUrl ?? this.modelSettings.baseUrl;
-    // 与真实核心一致：切换提供商后旧模型池不再适用。
-    const enabledModels =
-      settings.enabledModels ??
-      (provider === this.modelSettings.provider
-        ? this.modelSettings.enabledModels
-        : []);
-    if (
-      enabledModels.length > 0 &&
-      model.trim() &&
-      !enabledModels.includes(model)
-    ) {
+  async updateModelProviderKey(
+    providerId: string,
+    patch: ModelProviderKeyPatch,
+  ): Promise<ModelSettings> {
+    await this.wait();
+    if (!this.providers.some((provider) => provider.id === providerId)) {
+      throw new DesktopBridgeError("提供商不存在。", "not_found");
+    }
+    if (patch.apiKey && patch.clearApiKey) {
       throw new DesktopBridgeError(
-        "当前模型必须属于已启用的模型列表。",
+        "apiKey 与 clearApiKey 不能同时使用。",
         "invalid_input",
       );
     }
-    if (provider === "none" && enabledModels.length > 0) {
-      throw new DesktopBridgeError(
-        "离线模式不能启用云端模型。",
-        "invalid_input",
-      );
+    if (patch.clearApiKey) {
+      this.providerKeys.delete(providerId);
+    } else if (patch.apiKey) {
+      this.providerKeys.set(providerId, patch.apiKey);
     }
-    this.modelSettings = {
-      provider,
-      model,
-      enabledModels: [...enabledModels],
-      baseUrl,
-      apiKeyEnv: settings.apiKeyEnv ?? this.modelSettings.apiKeyEnv,
-      apiKeyConfigured,
-      apiKeySource: apiKeyConfigured ? "store" : "none",
-      available:
-        provider !== "none" &&
-        Boolean(model.trim() && baseUrl.trim()) &&
-        (provider === "ollama" || apiKeyConfigured),
-    };
-    return { ...this.modelSettings };
+    return this.modelSnapshot();
   }
 
   async listModels(input: ModelListInput): Promise<ModelListResult> {
     await this.wait();
-    const provider = input.provider ?? this.modelSettings.provider;
-    if (provider === "none") {
-      throw new DesktopBridgeError("离线模式没有可获取的模型。", "invalid_input");
+    const saved = input.providerId
+      ? this.providers.find((provider) => provider.id === input.providerId)
+      : undefined;
+    const provider = input.provider ?? saved?.kind;
+    if (!provider) {
+      throw new DesktopBridgeError("请先选择提供商。", "invalid_input");
     }
-    if (provider !== "ollama" && !input.baseUrl?.trim()) {
+    const baseUrl = input.baseUrl?.trim() || saved?.baseUrl || "";
+    if (provider !== "ollama" && !baseUrl) {
       throw new DesktopBridgeError("请先填写 Base URL。", "invalid_input");
     }
     // 浏览器预览不联网：返回固定的演示目录，不会伪装成真实提供商结果。
@@ -209,15 +373,19 @@ export class MockDesktopBridge implements DesktopBridge {
 
   async testModel(input: ModelProbeInput): Promise<ModelProbeResult> {
     await this.wait();
-    const provider = input.provider ?? this.modelSettings.provider;
-    const model = (input.model ?? this.modelSettings.model).trim();
-    if (provider === "none") {
-      throw new DesktopBridgeError("离线模式没有可测试的模型。", "invalid_input");
+    const saved = input.providerId
+      ? this.providers.find((provider) => provider.id === input.providerId)
+      : undefined;
+    const provider = input.provider ?? saved?.kind;
+    if (!provider) {
+      throw new DesktopBridgeError("请先选择提供商。", "invalid_input");
     }
+    const model = (input.model ?? saved?.model ?? "").trim();
     if (!model) {
       throw new DesktopBridgeError("请先填写模型。", "invalid_input");
     }
-    if (provider !== "ollama" && !input.baseUrl?.trim()) {
+    const baseUrl = input.baseUrl?.trim() || saved?.baseUrl || "";
+    if (provider !== "ollama" && !baseUrl) {
       throw new DesktopBridgeError("请先填写 Base URL。", "invalid_input");
     }
     // 明确说明这是内存 Mock 的固定回复，没有访问任何远端。
@@ -225,6 +393,35 @@ export class MockDesktopBridge implements DesktopBridge {
       provider,
       model,
       reply: "pong（内存 Mock，未联网）",
+    };
+  }
+
+  private modelSnapshot(): ModelSettings {
+    const providers = this.providers.map((provider) => {
+      const key = this.providerKeys.get(provider.id);
+      const keySource: ApiKeySource = key ? "store" : "none";
+      const complete = Boolean(
+        provider.model.trim() &&
+          (provider.kind === "ollama" || provider.baseUrl.trim()),
+      );
+      const needsKey =
+        provider.kind !== "ollama" && Boolean(provider.apiKeyEnv);
+      const available = complete && (!needsKey || Boolean(key));
+      return {
+        ...provider,
+        enabledModels: [...provider.enabledModels],
+        apiKeyConfigured: Boolean(key),
+        apiKeySource: keySource,
+        available,
+      };
+    });
+    const active = providers.find(
+      (provider) => provider.id === this.activeProvider,
+    );
+    return {
+      activeProvider: this.activeProvider,
+      available: Boolean(active?.available),
+      providers,
     };
   }
 
@@ -481,4 +678,26 @@ function buildSeedItems(now: Date): LibraryItem[] {
       revision: 1,
     },
   ];
+}
+
+function normalizeModelList(values: string[]): string[] {
+  const models: string[] = [];
+  for (const value of values) {
+    const cleaned = value.trim();
+    if (cleaned && !models.includes(cleaned)) {
+      models.push(cleaned);
+    }
+  }
+  return models;
+}
+
+function defaultProviderLabel(kind: ModelProviderKind): string {
+  switch (kind) {
+    case "opencode_go":
+      return "OpenCode Go";
+    case "openai_compatible":
+      return "OpenAI 兼容";
+    default:
+      return "Ollama";
+  }
 }

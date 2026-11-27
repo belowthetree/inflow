@@ -10,9 +10,10 @@
 use super::client;
 use super::connection::CoreConnection;
 use super::dto::{
-    self, AgentAskResult, BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts,
-    LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelSettings,
-    ModelSettingsPatch, ParsingSettings, ParsingStatus, SearchItemsResult, StorageSettings,
+    self, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted, AgentStartInput,
+    BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts, LibraryItem, ModelList,
+    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderKeyInput, ModelProvidersPatch,
+    ModelSettings, ParsingSettings, ParsingStatus, SearchItemsResult, StorageSettings,
 };
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
@@ -235,22 +236,111 @@ fn agent_ask_params(question: &str, session_id: Option<&str>) -> CoreResult<Valu
     Ok(params)
 }
 
+/// Start one streaming Agent run.
+///
+/// The core registers the run and returns immediately, so the default IPC
+/// deadline is used; the caller then polls `agent_events`.
+pub fn agent_start(
+    connection: &CoreConnection,
+    input: &AgentStartInput,
+) -> CoreResult<AgentRunStarted> {
+    let response = client::call(connection, "agent_start", agent_start_params(input)?)?;
+    dto::map_agent_run_started(&response)
+}
+
+fn agent_start_params(input: &AgentStartInput) -> CoreResult<Value> {
+    if input.question.trim().is_empty() {
+        return Err(CoreError::invalid_input("问题不能为空。"));
+    }
+    let mut params = json!({ "question": input.question });
+    if let Some(session_id) = input.session_id.as_deref() {
+        params["session_id"] = json!(session_id);
+    }
+    if let Some(mode) = input.mode.as_deref() {
+        params["mode"] = json!(mode);
+    }
+    if let Some(limit) = input.limit {
+        params["limit"] = json!(limit);
+    }
+    Ok(params)
+}
+
+/// Read streamed events after `cursor`.
+///
+/// This call only reads the in-memory run registry and never waits for the
+/// model, so the default IPC deadline applies.
+pub fn agent_events(
+    connection: &CoreConnection,
+    run_id: &str,
+    cursor: u64,
+) -> CoreResult<AgentRunPage> {
+    let response = client::call(
+        connection,
+        "agent_events",
+        agent_events_params(run_id, cursor)?,
+    )?;
+    dto::map_agent_run_page(&response)
+}
+
+fn agent_events_params(run_id: &str, cursor: u64) -> CoreResult<Value> {
+    require_run_id(run_id)?;
+    Ok(json!({ "run_id": run_id, "cursor": cursor }))
+}
+
+/// Ask the core to stop a streaming run.  Cancelling an already finished run is
+/// a normal `cancelled: false` response, not an error.
+pub fn agent_cancel(connection: &CoreConnection, run_id: &str) -> CoreResult<AgentCancelResult> {
+    let response = client::call(connection, "agent_cancel", agent_cancel_params(run_id)?)?;
+    dto::map_agent_cancel_result(&response)
+}
+
+fn agent_cancel_params(run_id: &str) -> CoreResult<Value> {
+    require_run_id(run_id)?;
+    Ok(json!({ "run_id": run_id }))
+}
+
+fn require_run_id(run_id: &str) -> CoreResult<()> {
+    if run_id.trim().is_empty() {
+        return Err(CoreError::invalid_input("运行 ID 不能为空。"));
+    }
+    Ok(())
+}
+
 pub fn get_model_settings(connection: &CoreConnection) -> CoreResult<ModelSettings> {
     let response = client::call(connection, "get_model_settings", json!({}))?;
     dto::map_model_settings(&response)
 }
 
-pub fn update_model_settings(
+/// Atomically replace the full provider list and the active provider.
+///
+/// The request carries only non-secret configuration; API keys are managed by
+/// `update_model_provider_key`.  The response is the same safe multi-provider
+/// settings DTO as `get_model_settings`.
+pub fn save_model_providers(
     connection: &CoreConnection,
-    settings: &ModelSettingsPatch,
+    patch: &ModelProvidersPatch,
 ) -> CoreResult<ModelSettings> {
     let response = client::call(
         connection,
-        "update_model_settings",
-        json!({ "settings": dto::model_settings_patch_to_core(settings) }),
+        "save_model_providers",
+        json!({ "settings": dto::model_providers_patch_to_core(patch) }),
     )?;
-    // Only the safe response DTO crosses the Tauri boundary.  In particular,
-    // neither this response nor its Debug representation contains `api_key`.
+    dto::map_model_settings(&response)
+}
+
+/// Write or clear one provider's stored API key.
+///
+/// The key exists only in the private IPC params; neither the safe response DTO
+/// nor any error message produced here can contain it.
+pub fn update_model_provider_key(
+    connection: &CoreConnection,
+    input: &ModelProviderKeyInput,
+) -> CoreResult<ModelSettings> {
+    let response = client::call(
+        connection,
+        "update_model_provider_key",
+        json!({ "settings": dto::model_provider_key_to_core(input) }),
+    )?;
     dto::map_model_settings(&response)
 }
 
@@ -403,5 +493,92 @@ mod tests {
         assert_eq!(params["settings"]["data_dir"], "D:\\InfoWorld-next");
         assert!(params.get("data_dir").is_none());
         assert!(params["settings"].get("dataDir").is_none());
+    }
+
+    #[test]
+    fn agent_start_forwards_every_supplied_field_in_snake_case() {
+        let input: AgentStartInput = serde_json::from_value(json!({
+            "question": "  总结周报  ",
+            "sessionId": "session-1",
+            "mode": "auto",
+            "limit": 4
+        }))
+        .expect("agent start input must deserialize");
+
+        let params = agent_start_params(&input).expect("valid agent start request");
+        assert_eq!(params["question"], "  总结周报  ");
+        assert_eq!(params["session_id"], "session-1");
+        assert_eq!(params["mode"], "auto");
+        assert_eq!(params["limit"], json!(4));
+        assert_eq!(params.as_object().expect("params is an object").len(), 4);
+        assert!(params.get("sessionId").is_none());
+        assert!(params.get("question").is_some());
+    }
+
+    #[test]
+    fn agent_start_omits_unset_optionals_and_rejects_blank_question() {
+        let minimal: AgentStartInput =
+            serde_json::from_value(json!({"question": "question"})).expect("minimal input");
+        assert_eq!(
+            agent_start_params(&minimal).expect("valid request"),
+            json!({"question": "question"})
+        );
+
+        let partial: AgentStartInput = serde_json::from_value(json!({
+            "question": "question",
+            "sessionId": "session-1",
+            "limit": 8
+        }))
+        .expect("partial input");
+        assert_eq!(
+            agent_start_params(&partial).expect("valid request"),
+            json!({"question": "question", "session_id": "session-1", "limit": 8})
+        );
+
+        // Explicit JSON nulls are the same as omitted fields.
+        let nulls: AgentStartInput = serde_json::from_value(json!({
+            "question": "question",
+            "sessionId": null,
+            "mode": null,
+            "limit": null
+        }))
+        .expect("null optionals must deserialize");
+        assert_eq!(
+            agent_start_params(&nulls).expect("valid request"),
+            json!({"question": "question"})
+        );
+
+        // A negative limit or missing question is a deserialization error at
+        // the Tauri boundary, not a forwarded core request.
+        assert!(serde_json::from_value::<AgentStartInput>(json!({})).is_err());
+        assert!(serde_json::from_value::<AgentStartInput>(json!({
+            "question": "q",
+            "limit": -1
+        }))
+        .is_err());
+
+        let blank: AgentStartInput =
+            serde_json::from_value(json!({"question": "   "})).expect("blank input");
+        let error = agent_start_params(&blank).expect_err("blank question must fail");
+        assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn agent_events_and_cancel_forward_run_id_and_cursor() {
+        assert_eq!(
+            agent_events_params("run-1", 7).expect("valid events request"),
+            json!({"run_id": "run-1", "cursor": 7})
+        );
+        assert_eq!(
+            agent_cancel_params("run-1").expect("valid cancel request"),
+            json!({"run_id": "run-1"})
+        );
+
+        for run_id in ["", "   "] {
+            let events_error = agent_events_params(run_id, 0).expect_err("blank run id must fail");
+            assert_eq!(events_error.code, "invalid_input");
+            let cancel_error = agent_cancel_params(run_id).expect_err("blank run id must fail");
+            assert_eq!(cancel_error.code, "invalid_input");
+        }
     }
 }

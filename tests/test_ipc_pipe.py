@@ -29,7 +29,7 @@ from infoworld.ipc.errors import (
     PipeTimeoutError,
 )
 from infoworld.ipc.pipe import NamedPipeConnection
-from infoworld.ipc.protocol import MAX_FRAME_BYTES, PARSE_ERROR
+from infoworld.ipc.protocol import APPLICATION_ERROR, MAX_FRAME_BYTES, PARSE_ERROR
 from infoworld.rag import http
 from infoworld.runtime.connection import (
     CoreConnectionInfo,
@@ -675,6 +675,242 @@ def test_pipe_list_models_reads_draft_endpoint_without_persisting(
 
         # Discovery is read-only: the resident core keeps its offline settings.
         current = client.request("get_model_settings", {})
-        assert current["provider"] == "none"
-        assert current["enabled_models"] == []
+        assert current == {
+            "active_provider": "",
+            "available": False,
+            "providers": [],
+        }
         assert "pipe-draft-secret" not in json.dumps(current)
+
+
+def test_pipe_model_providers_round_trip_keys_and_rpc_errors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    list_calls: list[dict] = []
+    probe_calls: list[dict] = []
+
+    def fake_get(url, *, headers=None, timeout=30.0):
+        list_calls.append({"url": url, "headers": dict(headers or {})})
+        return {"data": [{"id": "pipe-model-a"}]}
+
+    def fake_post(url, payload, *, headers=None, timeout=30.0):
+        probe_calls.append({"url": url, "headers": dict(headers or {})})
+        return {"choices": [{"message": {"content": "pong"}}]}
+
+    monkeypatch.setattr(http, "get_json", fake_get)
+    monkeypatch.setattr(http, "post_json", fake_post)
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    secret = "pipe-provider-secret-that-must-not-leak"
+    data_dir = tmp_path / "data"
+    with _running_core(data_dir):
+        client = _client(data_dir)
+        saved = client.request(
+            "save_model_providers",
+            {
+                "settings": {
+                    "providers": [
+                        {
+                            "id": "go",
+                            "kind": "opencode_go",
+                            "model": "deepseek-v4.1-flash",
+                        },
+                        {
+                            "id": "local",
+                            "kind": "ollama",
+                            "model": "qwen2.5",
+                        },
+                    ],
+                    "active_provider": "local",
+                }
+            },
+        )
+        assert saved["active_provider"] == "local"
+        assert [entry["id"] for entry in saved["providers"]] == ["go", "local"]
+
+        keyed = client.request(
+            "update_model_provider_key",
+            {"settings": {"provider_id": "go", "api_key": secret}},
+        )
+        assert keyed["providers"][0]["api_key_source"] == "store"
+        assert keyed["providers"][0]["api_key_configured"] is True
+        assert secret not in json.dumps(keyed)
+
+        # The nested DTO round-trips through the pipe unchanged.
+        assert client.request("get_model_settings", {}) == keyed
+
+        # Discovery/test use the provider-specific stored key.
+        client.request(
+            "list_models",
+            {
+                "settings": {
+                    "provider_id": "go",
+                }
+            },
+        )
+        assert list_calls[-1]["url"] == (
+            "https://opencode.ai/inference/go/openai/v1/models"
+        )
+        assert list_calls[-1]["headers"]["Authorization"] == f"Bearer {secret}"
+
+        probed = client.request(
+            "test_model", {"settings": {"provider_id": "go"}}
+        )
+        assert probed == {
+            "provider": "opencode_go",
+            "model": "deepseek-v4.1-flash",
+            "reply": "pong",
+        }
+        assert probe_calls[-1]["headers"]["Authorization"] == f"Bearer {secret}"
+        assert secret not in json.dumps(probed)
+
+        # Deleting a provider clears only its own credential.
+        trimmed = client.request(
+            "save_model_providers",
+            {
+                "settings": {
+                    "providers": [
+                        {"id": "local", "kind": "ollama", "model": "qwen2.5"}
+                    ],
+                    "active_provider": "local",
+                }
+            },
+        )
+        assert [entry["id"] for entry in trimmed["providers"]] == ["local"]
+        entries = json.loads(
+            (data_dir / "secrets.json").read_text(encoding="utf-8")
+        )["secrets"]
+        assert "llm_api_key:go" not in entries
+
+        # Validation failures cross the pipe as scrubbed structured errors.
+        with pytest.raises(CoreClientError) as invalid:
+            client.request(
+                "save_model_providers",
+                {
+                    "settings": {
+                        "providers": [
+                            {
+                                "id": "go",
+                                "kind": "opencode_go",
+                                "api_key": secret,
+                            }
+                        ],
+                        "active_provider": "go",
+                    }
+                },
+            )
+        assert invalid.value.code == "validation_error"
+        assert invalid.value.details["field"] == "provider"
+        assert secret not in str(invalid.value)
+        assert secret not in json.dumps(invalid.value.details)
+
+        with pytest.raises(CoreClientError) as mismatch:
+            client.request(
+                "save_model_providers",
+                {
+                    "settings": {
+                        "providers": [
+                            {"id": "local", "kind": "ollama", "model": "qwen2.5"}
+                        ],
+                        "active_provider": "go",
+                    }
+                },
+            )
+        assert mismatch.value.code == "validation_error"
+        assert mismatch.value.details["field"] == "active_provider"
+
+        # The superseded single-provider RPC is no longer part of the protocol.
+        with pytest.raises(CoreClientError) as legacy:
+            client.request("update_model_settings", {"settings": {}})
+        assert legacy.value.code == "method_not_found"
+
+
+def test_pipe_agent_streaming_round_trip(tmp_path: Path) -> None:
+    """Poll a real streaming run through the named pipe, then cancel errors."""
+
+    data_dir = tmp_path / "data"
+    with _running_core(data_dir):
+        client = _client(data_dir)
+        captured = client.request(
+            "capture_text",
+            {
+                "text": "项目预算由财务部门确认，金额是一千元。",
+                "title": "流式预算",
+            },
+        )
+
+        started = client.request(
+            "agent_start",
+            {"question": "项目预算由谁确认？", "mode": "deterministic"},
+        )
+        assert set(started) == {"run_id", "session_id"}
+        assert started["run_id"].startswith("run-")
+        assert started["session_id"].startswith("agent-")
+        run_id = started["run_id"]
+
+        cursor = 0
+        events: list[dict] = []
+        page: dict = {}
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            page = client.request(
+                "agent_events", {"run_id": run_id, "cursor": cursor}
+            )
+            assert page["run_id"] == run_id
+            cursor = page["cursor"]
+            events.extend(page["events"])
+            if page["done"]:
+                break
+            time.sleep(0.02)
+        else:  # pragma: no cover - failure path
+            raise AssertionError("streaming agent run did not finish")
+
+        result = page["result"]
+        assert result["mode"] == "deterministic"
+        assert result["status"] == "answered"
+        assert result["session_id"] == started["session_id"]
+        assert result["citations"][0]["item_id"] == captured["item_id"]
+        assert [event["type"] for event in events] == [
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "text",
+        ]
+        assert events[0] == {
+            "type": "tool",
+            "phase": "start",
+            "name": "info_search",
+        }
+        assert events[1]["ok"] is True
+        assert events[-1]["text"] == result["answer"]
+        assert cursor == len(events)
+        # Reusing an old cursor never duplicates events.
+        assert client.request(
+            "agent_events", {"run_id": run_id, "cursor": cursor}
+        )["events"] == []
+
+        assert client.request("agent_cancel", {"run_id": run_id}) == {
+            "cancelled": False
+        }
+
+        with pytest.raises(CoreClientError) as missing:
+            client.request("agent_events", {"run_id": "run-missing"})
+        assert missing.value.rpc_code == APPLICATION_ERROR
+        assert missing.value.code == "agent_run_not_found"
+        assert missing.value.details["run_id"] == "run-missing"
+
+        with pytest.raises(CoreClientError) as invalid:
+            client.request("agent_start", {"question": "   "})
+        assert invalid.value.code == "validation_error"
+        assert invalid.value.details["field"] == "question"
+
+        # The existing non-streaming entry point is untouched by streaming.
+        agent = client.request(
+            "agent_ask",
+            {"question": "项目预算由谁确认？", "mode": "deterministic"},
+        )
+        assert agent["status"] == "answered"
+        assert [step["name"] for step in agent["tool_trace"]] == [
+            "info_search",
+            "info_ask",
+        ]

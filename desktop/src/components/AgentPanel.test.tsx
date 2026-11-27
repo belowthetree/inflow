@@ -3,7 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AgentPanel } from "./AgentPanel";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
-import type { AgentAskResult } from "../bridge/types";
+import type {
+  AgentAskResult,
+  AgentRunPage,
+  AgentStreamEvent,
+} from "../bridge/types";
 import { createBridgeStub } from "../test/bridgeStub";
 
 function result(
@@ -12,7 +16,7 @@ function result(
 ): AgentAskResult {
   return {
     sessionId,
-    mode: "local",
+    mode: "llm",
     status: "answered",
     answer: "基于条目的回答",
     steps: 2,
@@ -21,93 +25,229 @@ function result(
   };
 }
 
+function page(
+  overrides: Partial<AgentRunPage> = {},
+): AgentRunPage {
+  return {
+    runId: "run-1",
+    cursor: 1,
+    events: [],
+    done: false,
+    result: null,
+    ...overrides,
+  };
+}
+
+function textEvent(text: string): AgentStreamEvent {
+  return { type: "text", text };
+}
+
+function renderPanel(overrides: Partial<DesktopBridge> = {}) {
+  const bridge = createBridgeStub(overrides);
+  render(
+    <AgentPanel
+      bridge={bridge}
+      modeLabel="本地核心"
+      onOpenCitation={vi.fn()}
+    />,
+  );
+  return bridge;
+}
+
 describe("AgentPanel", () => {
-  it("Enter 发送、Shift+Enter 换行，并在等待期间阻止重复提交", async () => {
+  it("Enter 发送、Shift+Enter 换行，并在流式期间阻止重复提交", async () => {
     const user = userEvent.setup();
-    let resolveAsk!: (value: AgentAskResult) => void;
-    const agentAsk = vi.fn<DesktopBridge["agentAsk"]>().mockImplementation(
-      () =>
-        new Promise<AgentAskResult>((resolve) => {
-          resolveAsk = resolve;
-        }),
-    );
-    render(
-      <AgentPanel
-        bridge={createBridgeStub({ agentAsk })}
-        modeLabel="本地核心"
-        onOpenCitation={vi.fn()}
-      />,
-    );
+    let resolvePage!: (value: AgentRunPage) => void;
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-1", sessionId: "session-A" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<AgentRunPage>((resolve) => {
+            resolvePage = resolve;
+          }),
+      );
+    renderPanel({ agentStart, agentEvents });
 
     const input = screen.getByLabelText("向 Agent 提问");
     await user.type(input, "第一行");
     await user.keyboard("{Shift>}{Enter}{/Shift}");
     await user.type(input, "第二行");
     expect(input).toHaveValue("第一行\n第二行");
-    expect(agentAsk).not.toHaveBeenCalled();
+    expect(agentStart).not.toHaveBeenCalled();
 
     await user.keyboard("{Enter}");
-    expect(agentAsk).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "发送问题" })).toBeDisabled();
-    expect(screen.getByText("正在检索并整理回答")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "停止生成" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("正在连接模型…")).toBeInTheDocument();
 
     await user.type(input, "等待时的新问题");
     await user.keyboard("{Enter}");
-    expect(agentAsk).toHaveBeenCalledTimes(1);
+    expect(agentStart).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      resolveAsk(result("session-A"));
+      resolvePage(
+        page({
+          events: [textEvent("基于条目的回答")],
+          done: true,
+          result: result("session-A"),
+        }),
+      );
     });
     expect(await screen.findByText("基于条目的回答")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "发送问题" })).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "停止生成" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("同一会话复用 sessionId，新对话生成新 ID 并清空消息", async () => {
+  it("先显示工具活动，再逐段追加模型文本", async () => {
     const user = userEvent.setup();
-    const agentAsk = vi
-      .fn<DesktopBridge["agentAsk"]>()
-      .mockImplementation(async (input) => result(input.sessionId ?? "generated"));
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-2", sessionId: "session-tools" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValueOnce(
+        page({
+          cursor: 1,
+          events: [{ type: "tool", phase: "start", name: "info_search" }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 3,
+          events: [
+            { type: "tool", phase: "end", name: "info_search", ok: true },
+            textEvent("你"),
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 4,
+          events: [textEvent("好")],
+          done: true,
+          result: result("session-tools", { answer: "你好" }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "查一下{Enter}");
+    expect(
+      await screen.findByText("正在检索本地信息…"),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("你好")).toBeInTheDocument();
+    await waitFor(() => expect(agentEvents).toHaveBeenCalledTimes(3));
+  });
+
+  it("完成时补齐引用，点击引用打开条目", async () => {
+    const user = userEvent.setup();
+    const onOpenCitation = vi.fn();
+    const citation = {
+      index: 1,
+      itemId: "item-1",
+      documentId: "doc-1",
+      chunkId: "chunk-1",
+      title: "悬浮球设计",
+      sourceLocator: null,
+      snippet: "拖动到屏幕边缘",
+    };
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-3", sessionId: "session-cite" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValueOnce(
+        page({
+          cursor: 2,
+          events: [textEvent("找到条目")],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 2,
+          events: [],
+          done: true,
+          result: result("session-cite", {
+            answer: "找到条目",
+            citations: [citation],
+          }),
+        }),
+      );
+    const bridge = createBridgeStub({ agentStart, agentEvents });
     render(
       <AgentPanel
-        bridge={createBridgeStub({ agentAsk })}
+        bridge={bridge}
         modeLabel="本地核心"
-        onOpenCitation={vi.fn()}
+        onOpenCitation={onOpenCitation}
       />,
     );
 
-    const input = screen.getByLabelText("向 Agent 提问");
-    await user.type(input, "第一个问题{Enter}");
-    await waitFor(() => expect(agentAsk).toHaveBeenCalledTimes(1));
-    const firstSessionId = agentAsk.mock.calls[0]?.[0].sessionId;
-    expect(firstSessionId).toBeTruthy();
-
-    await user.type(input, "第二个问题{Enter}");
-    await waitFor(() => expect(agentAsk).toHaveBeenCalledTimes(2));
-    expect(agentAsk.mock.calls[1]?.[0].sessionId).toBe(firstSessionId);
-
-    await user.click(screen.getByRole("button", { name: /新对话/ }));
-    expect(screen.queryAllByLabelText("你的消息")).toHaveLength(0);
-    expect(screen.getByText("从自己的信息里找到答案")).toBeInTheDocument();
-
-    await user.type(input, "新会话的问题{Enter}");
-    await waitFor(() => expect(agentAsk).toHaveBeenCalledTimes(3));
-    expect(agentAsk.mock.calls[2]?.[0].sessionId).toBeTruthy();
-    expect(agentAsk.mock.calls[2]?.[0].sessionId).not.toBe(firstSessionId);
+    await user.type(screen.getByLabelText("向 Agent 提问"), "悬浮球{Enter}");
+    const button = await screen.findByRole("button", {
+      name: "打开引用 1：悬浮球设计",
+    });
+    await user.click(button);
+    expect(onOpenCitation).toHaveBeenCalledWith("item-1");
   });
 
-  it("显示请求错误，重试不重复添加用户消息", async () => {
+  it("停止生成会取消运行、保留已收到文本并结束轮询", async () => {
     const user = userEvent.setup();
-    const agentAsk = vi
-      .fn<DesktopBridge["agentAsk"]>()
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-4", sessionId: "session-stop" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValueOnce(
+        page({ cursor: 1, events: [textEvent("部分回答")] }),
+      )
+      .mockImplementation(
+        () => new Promise<AgentRunPage>(() => undefined),
+      );
+    const agentCancel = vi
+      .fn<DesktopBridge["agentCancel"]>()
+      .mockResolvedValue({ cancelled: true });
+    renderPanel({ agentStart, agentEvents, agentCancel });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "慢问题{Enter}");
+    expect(await screen.findByText("部分回答")).toBeInTheDocument();
+
+    const callsBeforeStop = agentEvents.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "停止生成" }));
+
+    expect(agentCancel).toHaveBeenCalledWith("run-4");
+    expect(screen.getByText("部分回答")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "停止生成" }),
+    ).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("向 Agent 提问"), "继续问");
+    expect(screen.getByRole("button", { name: "发送问题" })).toBeEnabled();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(agentEvents.mock.calls.length).toBe(callsBeforeStop);
+  });
+
+  it("启动失败显示错误，重试不重复添加用户消息", async () => {
+    const user = userEvent.setup();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
       .mockRejectedValueOnce(new Error("核心连接中断"))
-      .mockResolvedValueOnce(result("session-retry"));
-    render(
-      <AgentPanel
-        bridge={createBridgeStub({ agentAsk })}
-        modeLabel="本地核心"
-        onOpenCitation={vi.fn()}
-      />,
-    );
+      .mockResolvedValueOnce({ runId: "run-5", sessionId: "session-retry" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          done: true,
+          events: [textEvent("基于条目的回答")],
+          result: result("session-retry"),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
 
     await user.type(screen.getByLabelText("向 Agent 提问"), "检索周报{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("核心连接中断");
@@ -115,30 +255,76 @@ describe("AgentPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "重试上一条问题" }));
     expect(await screen.findByText("基于条目的回答")).toBeInTheDocument();
-    expect(agentAsk).toHaveBeenCalledTimes(2);
+    expect(agentStart).toHaveBeenCalledTimes(2);
     expect(screen.getAllByLabelText("你的消息")).toHaveLength(1);
   });
 
   it("模型不可用且 answer 为 null 时展示诚实的状态说明", async () => {
     const user = userEvent.setup();
-    const agentAsk = vi.fn<DesktopBridge["agentAsk"]>().mockResolvedValue(
-      result("session-offline", {
-        status: "llm_unavailable",
-        answer: null,
-        steps: 0,
-      }),
-    );
-    render(
-      <AgentPanel
-        bridge={createBridgeStub({ agentAsk })}
-        modeLabel="本地核心"
-        onOpenCitation={vi.fn()}
-      />,
-    );
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-6", sessionId: "session-offline" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          done: true,
+          result: result("session-offline", {
+            status: "llm_unavailable",
+            answer: null,
+            steps: 0,
+          }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
 
     await user.type(screen.getByLabelText("向 Agent 提问"), "你好{Enter}");
     expect(
       await screen.findByText(/模型当前不可用。请检查设置中的提供商与 API Key/),
     ).toBeInTheDocument();
+  });
+
+  it("同一会话复用 sessionId，新对话生成新 ID 并清空消息", async () => {
+    const user = userEvent.setup();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockImplementation(async (input) => ({
+        runId: `run-${agentStart.mock.calls.length}`,
+        sessionId: input.sessionId ?? "generated",
+      }));
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          done: true,
+          events: [textEvent("回答")],
+          result: result("session", { answer: "回答" }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    const input = screen.getByLabelText("向 Agent 提问");
+    await user.type(input, "第一个问题{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(1));
+    const firstSessionId = agentStart.mock.calls[0]?.[0].sessionId;
+    expect(firstSessionId).toBeTruthy();
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "停止生成" }),
+      ).not.toBeInTheDocument(),
+    );
+    await user.type(input, "第二个问题{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(2));
+    expect(agentStart.mock.calls[1]?.[0].sessionId).toBe(firstSessionId);
+
+    await user.click(screen.getByRole("button", { name: /新对话/ }));
+    expect(screen.queryAllByLabelText("你的消息")).toHaveLength(0);
+    expect(screen.getByText("从自己的信息里找到答案")).toBeInTheDocument();
+
+    await user.type(input, "新会话的问题{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(3));
+    expect(agentStart.mock.calls[2]?.[0].sessionId).toBeTruthy();
+    expect(agentStart.mock.calls[2]?.[0].sessionId).not.toBe(firstSessionId);
   });
 });

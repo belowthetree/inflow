@@ -1,11 +1,16 @@
 """Write-only-at-the-boundary secret storage for model provider credentials.
 
-Only non-secret configuration belongs in SQLite.  This module keeps the LLM API
-key in ``<active data dir>/secrets.json`` and supplies it directly to the chat
-provider when a request is made.  Windows values are encrypted with DPAPI
+Only non-secret configuration belongs in SQLite.  This module keeps per-provider
+API keys in ``<active data dir>/secrets.json`` and supplies them directly to the
+chat provider when a request is made.  Windows values are encrypted with DPAPI
 CurrentUser and the file DACL contains only the current user and SYSTEM.  On
 other platforms values are merely base64-encoded (not represented as encrypted)
 and the file is restricted to mode ``0600``.
+
+Each saved provider owns the entry ``llm_api_key:<provider_id>``.  The
+pre-multi-provider entry ``llm_api_key`` is kept as a legacy slot and is copied
+into the first provider that needs it (:meth:`SecretStore.migrate_legacy_api_key`
+never deletes it).
 
 No method returns a diagnostic DTO containing secret material.  The single
 plaintext read method is intentionally internal to provider wiring; public
@@ -19,6 +24,7 @@ import binascii
 import ctypes
 import json
 import os
+import re
 import tempfile
 import threading
 from ctypes import wintypes
@@ -31,23 +37,45 @@ from ..runtime.acl import restrict_file_to_current_user
 __all__ = [
     "API_KEY_SECRET_NAME",
     "MAX_API_KEY_CHARS",
+    "PROVIDER_SECRET_PREFIX",
     "SecretStore",
     "SecretStoreError",
+    "provider_secret_name",
+    "validate_api_key",
 ]
 
 API_KEY_SECRET_NAME = "llm_api_key"
+PROVIDER_SECRET_PREFIX = "llm_api_key:"
 MAX_API_KEY_CHARS = 8192
 _SECRETS_VERSION = 1
 _DPAPI_CURRENT_USER = "dpapi_current_user"
 _UNENCRYPTED = "none"
 _CRYPTPROTECT_UI_FORBIDDEN = 0x01
 _IS_WINDOWS = os.name == "nt"
+# Provider ids are validated by ``rag.settings``; this copy keeps the store
+# self-contained (and safe to call with untrusted ids) without importing RAG.
+_PROVIDER_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 
 class SecretStoreError(StorageError):
     """The separate credential file could not be safely read or written."""
 
     default_code = "secret_store_error"
+
+
+def provider_secret_name(provider_id: str) -> str:
+    """Return the per-provider storage key, rejecting unsafe ids.
+
+    The id becomes part of a JSON object key, so it is restricted to the same
+    character set the settings layer enforces; invalid values raise a
+    :class:`ValidationError` that never echoes the rejected text.
+    """
+
+    if not isinstance(provider_id, str) or not _PROVIDER_ID_PATTERN.fullmatch(
+        provider_id
+    ):
+        raise ValidationError("provider_id is invalid", field="provider_id")
+    return f"{PROVIDER_SECRET_PREFIX}{provider_id}"
 
 
 class SecretStore:
@@ -92,6 +120,64 @@ class SecretStore:
                 return
             payload["secrets"].pop(API_KEY_SECRET_NAME, None)
             self._write(payload)
+
+    # ------------------------------------------------------------------
+    # Per-provider credentials
+    # ------------------------------------------------------------------
+    def read_provider_api_key(self, provider_id: str) -> str | None:
+        """Return one provider's plaintext key for in-process wiring only."""
+
+        name = provider_secret_name(provider_id)
+        with self._lock:
+            payload = self._read()
+        entry = payload["secrets"].get(name)
+        if entry is None:
+            return None
+        return self._decode_entry(entry)
+
+    def write_provider_api_key(self, provider_id: str, value: str) -> None:
+        """Save or replace one provider's key without echoing it."""
+
+        name = provider_secret_name(provider_id)
+        validate_api_key(value)
+        entry = self._encode_entry(value)
+        with self._lock:
+            payload = self._read()
+            payload["secrets"][name] = entry
+            self._write(payload)
+
+    def clear_provider_api_key(self, provider_id: str) -> None:
+        """Delete one provider's key; the legacy key is left untouched."""
+
+        name = provider_secret_name(provider_id)
+        with self._lock:
+            payload = self._read()
+            if name not in payload["secrets"]:
+                return
+            payload["secrets"].pop(name, None)
+            self._write(payload)
+
+    def migrate_legacy_api_key(self, provider_id: str) -> bool:
+        """Copy the legacy key into a provider slot when it has none yet.
+
+        The legacy ``llm_api_key`` entry is *copied* (never moved or deleted) so
+        an older core can still read it.  The call is idempotent: it returns
+        ``True`` only when a new provider entry was written.
+        """
+
+        name = provider_secret_name(provider_id)
+        with self._lock:
+            payload = self._read()
+            if name in payload["secrets"]:
+                return False
+            legacy = payload["secrets"].get(API_KEY_SECRET_NAME)
+            if legacy is None:
+                return False
+            # Copy the opaque entry: no plaintext is decoded here, and the
+            # per-provider copy keeps the same DPAPI/base64 protection.
+            payload["secrets"][name] = legacy
+            self._write(payload)
+            return True
 
     # ------------------------------------------------------------------
     # JSON persistence

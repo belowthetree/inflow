@@ -141,6 +141,9 @@
 - `ask`（RAG 回答；参数 `question`、`limit`、`mode=auto|extractive|llm` 及同一套过滤器；返回 `status=answered|no_answer`、`answer`、`citations`、`evidence`、`grounded`、`degraded`）
 - `agent_ask`（工具编排 Agent；参数 `question`、`limit`、`mode=auto|llm|deterministic`、`session_id`；返回 `mode`、`status`、`answer`、`citations`、`steps`、`tool_trace`）
 - `agent_audit`（工具调用审计；参数 `session_id`、`limit`；返回 `entries`，参数已截断并按密钥名脱敏）
+- `agent_start`（流式 Agent；参数 `question`、`session_id`?、`mode`?、`limit`?；立即返回 `{"run_id", "session_id"}`，模型工作在后台线程执行）
+- `agent_events`（`{"run_id", "cursor"}`；返回 `{"run_id", "cursor", "events", "done", "result"}`；`events` 为 `{"type":"text","text"}` 或 `{"type":"tool","phase":"start|end","name","ok"}`，`done=true` 时 `result` 为现有 `agent_ask` 结果；未知/过期返回 `agent_run_not_found`）
+- `agent_cancel`（`{"run_id"}`；返回 `{"cancelled": bool}`；已结束返回 false）
 - `get_job`
 - `list_jobs`（每条任务附带 `item_title` / `item_type`，由核心批量补齐，桌面端一次请求即可渲染任务中心）
 - `job_counts`（各状态精确计数，供标题栏徽标使用）
@@ -151,9 +154,11 @@
 - `rebuild_index`（从全部规范文本重建分块索引；随后更新向量索引状态）
 - `rag_status`（Embedding / Chat 提供方、向量代际、分块索引与降级原因）
 - `get_rag_settings` / `update_rag_settings`（`{"settings": {...}}`；API Key 只保存环境变量名，绝不保存明文）
-- `get_model_settings` / `update_model_settings`（`{"settings": {...}}`；`enabled_models` 为当前提供商的启用池，`api_key` 只写，读取响应只含配置状态）
-- `list_models`（`{"settings": {provider?, base_url?, api_key_env?, api_key?}}`；按草稿配置只读查询提供商模型列表，不持久化；返回 `{"provider", "models"}`，草稿密钥只进入请求头）
-- `test_model`（`{"settings": {provider?, model?, base_url?, api_key_env?, api_key?}}`；发送一次极小聊天请求验证密钥、套餐与模型；返回 `{"provider", "model", "reply"}`，失败时返回提供商的真实错误信息，密钥已脱敏）
+- `get_model_settings`（返回 `{"active_provider", "available", "providers": [...]}`；每个提供商含 `id/label/kind/model/enabled_models/base_url/api_key_env/api_key_configured/api_key_source/available`，不含密钥）
+- `save_model_providers`（`{"settings": {"providers": [...], "active_provider": "..."}}`；校验整表后原子持久化，删除的提供商同时清除其独立密钥，返回与 `get_model_settings` 相同）
+- `update_model_provider_key`（`{"settings": {"provider_id", "api_key"?, "clear_api_key"?}}`；只写密钥，返回完整模型设置）
+- `list_models`（`{"settings": {provider_id?, provider?, base_url?, api_key_env?, api_key?}}`；按草稿配置只读查询提供商模型列表，不持久化；返回 `{"provider", "models"}`，草稿密钥只进入请求头）
+- `test_model`（`{"settings": {provider_id?, provider?, model?, base_url?, api_key_env?, api_key?}}`；发送一次极小聊天请求验证密钥、套餐与模型；返回 `{"provider", "model", "reply"}`，失败时返回提供商的真实错误信息，密钥已脱敏）
 - `rebuild_vector_index` / `vector_index_status` / `index_pending_vectors`（向量索引重建、状态与增量补齐）
 - `get_parsing_settings`（OCR/ASR 引擎与路径）
 - `update_parsing_settings`（`{"settings": {...}}`，部分字段合并并校验）
@@ -163,7 +168,7 @@
 
 `search_hybrid` 默认启用向量通道；向量模型不可用或索引未生成时必须返回 `degraded=true` 和稳定原因（`vector_disabled`、`embedding_provider_unavailable`、`vector_index_unavailable`、`vector_index_incomplete`、`mode_fts`），不得把"向量未生成"等同于"没有相关信息"。`ask` 在证据不足时返回 `status=no_answer`，不编造回答。
 
-桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status`、`get_model_settings`、`update_model_settings`、`list_models`、`test_model`、`get_storage_settings`、`update_storage_settings`、`agent_ask` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
+桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status`、`get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、`get_storage_settings`、`update_storage_settings`、`agent_ask`、`agent_start`、`agent_events`、`agent_cancel` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
 
 ## 6. 桌面 DTO 映射
 

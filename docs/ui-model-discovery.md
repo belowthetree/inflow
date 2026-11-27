@@ -1,6 +1,8 @@
 # 模型提供商在线模型发现、启用列表与连接测试
 
-> 范围：设置 → 模型提供商的“获取模型”“测试连接”按钮、模型勾选与启用列表持久化。
+> 更新：设置页已改为多提供商（见 [`ui-multi-provider-design.md`](ui-multi-provider-design.md)）。本文保留“获取模型 / 测试连接”的提供商协议、OpenCode 端点与传输细节；`provider_id` 用于回退到对应提供商的独立密钥，其余草稿字段语义不变。
+>
+> 范围：设置 → 单个提供商的“获取模型”“测试连接”按钮、模型行与密钥。
 > 复用现有 OpenAI 兼容 / Ollama 通道，不在 React 或 Rust 中另写业务逻辑。
 
 ## 1. 交互
@@ -40,39 +42,25 @@ OpenCode Console 的 Go 订阅与按量付费使用不同 Base URL：
 
 ## 3. 数据模型与契约
 
-`LlmSettings` 新增只含非秘密数据的字段：
+设置采用多提供商结构（`providers: LlmProvider[]` + `active_provider`），每个提供商独立保存 `model` 与 `enabled_models`。字段、迁移与校验见 [`ui-multi-provider-design.md`](ui-multi-provider-design.md)。
 
-```text
-enabled_models: tuple[str, ...]   # 有序、去重、最多 64 个；每个 ≤ 260 字符
-```
+模型行约束（单提供商内）：
 
-约束：
-
-- 同一提供商内，当前 `model` 非空且启用列表非空时，`model` 必须属于 `enabled_models`；
-- `provider=none` 时启用列表必须为空；
-- 切换提供商（未在同一补丁中显式给出 `enabled_models`）会清空启用列表；
-- 持久化版本保持 v1，旧数据缺少该字段时按空列表解码，不需要迁移。
+- 当前 `model` 必须属于该提供商的模型列表（列表为空时不能保存）；
+- 模型列表有序去重，最多 64 个；每个模型 id ≤260 字符；
+- 保存提供商使用 `save_model_providers`，密钥使用 `update_model_provider_key`；旧 `update_model_settings` 已移除。
 
 ### RPC
 
-`get_model_settings {}` / `update_model_settings {"settings": {...}}` 在原有字段基础上增加：
-
-```json
-{
-  "enabled_models": ["deepseek-v4.1-flash", "kimi-k3"]
-}
-```
-
-`update_model_settings` 接受 `provider`、`model`、`enabled_models`、`base_url`、`api_key_env`，以及原有只写字段 `api_key` / `clear_api_key`。返回值不包含 `api_key`。
-
-新增只读 RPC：
+发现与连接测试保持只读，并增加可选的 `provider_id`，用于回退到该已保存提供商的独立密钥：
 
 ```text
 list_models {"settings": {
+  "provider_id": "opencode_go",        // 可选；已保存提供商，用于密钥回退
   "provider": "opencode_go | openai_compatible | ollama",
-  "base_url": "https://...",          // 可选，缺省用已保存值
-  "api_key_env": "OPENCODE_API_KEY", // 可选
-  "api_key": "<只写草稿密钥>"           // 可选；空值回退到独立密钥存储/环境变量
+  "base_url": "https://...",           // 可选，缺省用已保存值
+  "api_key_env": "OPENCODE_API_KEY",  // 可选
+  "api_key": "<只写草稿密钥>"            // 可选；空值回退到独立密钥存储/环境变量
 }}
 ```
 

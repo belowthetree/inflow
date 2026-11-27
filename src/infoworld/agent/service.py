@@ -23,7 +23,7 @@ point.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from ..domain.errors import InfoWorldError, ValidationError
 from ..rag.answer import NO_ANSWER_TEXT
@@ -32,12 +32,17 @@ from .audit import AgentAuditStore
 from .engine import AgentEngine
 from .registry import summarize_arguments
 from .tools import build_info_tools
-from .types import AgentPolicy, ToolCallRecord, ToolContext
+from .types import (
+    MAX_SESSION_ID_LENGTH,
+    AgentPolicy,
+    ToolCallRecord,
+    ToolContext,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids import cycles
     from ..services.info_service import InfoService
 
-__all__ = ["AgentService"]
+__all__ = ["AgentService", "normalize_session_id"]
 
 READ_SCOPE = "info:read"
 WRITE_SCOPE = "info:write"
@@ -116,10 +121,40 @@ class AgentService:
     ) -> dict[str, Any]:
         """Answer ``question`` and return a JSON-safe agent payload."""
 
-        question_text = _question(question)
-        resolved_mode = _agent_mode(mode)
-        limit_value = _limit(limit)
+        return self.run_stream(
+            question,
+            session_id=session_id,
+            mode=mode,
+            limit=limit,
+            confirmed_tools=confirmed_tools,
+        )
+
+    def run_stream(
+        self,
+        question: str,
+        *,
+        session_id: str,
+        mode: str = "auto",
+        limit: int = _DEFAULT_LIMIT,
+        confirmed_tools: frozenset[str] = frozenset(),
+        on_event: Callable[[Mapping[str, Any]], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Answer ``question`` while reporting progress through ``on_event``.
+
+        ``on_event`` receives JSON-safe ``{"type": "text", "text": ...}`` and
+        ``{"type": "tool", "phase": "start"|"end", "name": ..., "ok": ...}``
+        events in production order.  ``cancel`` is polled by the engine (and by
+        the provider inside a stream); a cancelled LLM run ends with status
+        ``"cancelled"`` and the partial answer.  Event delivery is best effort:
+        a failing observer never aborts the run.
+        """
+
+        question_text, resolved_mode, limit_value = self.validate_request(
+            question, mode=mode, limit=limit
+        )
         confirmed = _confirmed_tools(confirmed_tools)
+        _validate_hooks(on_event, cancel)
 
         if resolved_mode == "llm":
             if not self._provider_available():
@@ -136,19 +171,36 @@ class AgentService:
                 question_text,
                 session_id=session_id,
                 confirmed_tools=confirmed,
+                on_event=on_event,
+                cancel=cancel,
             )
         if resolved_mode == "auto" and self._provider_available():
             return self._run_llm(
                 question_text,
                 session_id=session_id,
                 confirmed_tools=confirmed,
+                on_event=on_event,
+                cancel=cancel,
             )
         return self._run_deterministic(
             question_text,
             session_id=session_id,
             limit=limit_value,
             confirmed_tools=confirmed,
+            on_event=on_event,
+            cancel=cancel,
         )
+
+    @staticmethod
+    def validate_request(
+        question: Any,
+        *,
+        mode: Any = "auto",
+        limit: Any = _DEFAULT_LIMIT,
+    ) -> tuple[str, str, int]:
+        """Validate the parameters shared by ``agent_ask`` and ``agent_start``."""
+
+        return _question(question), _agent_mode(mode), _limit(limit)
 
     def audit(
         self,
@@ -169,6 +221,8 @@ class AgentService:
         *,
         session_id: str,
         confirmed_tools: frozenset[str],
+        on_event: Callable[[Mapping[str, Any]], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         policy = replace(
             self._base_policy, confirmed_tools=confirmed_tools
@@ -179,6 +233,8 @@ class AgentService:
             policy=policy,
             session_id=session_id,
             confirmed_tools=confirmed_tools,
+            on_event=on_event,
+            cancel=cancel,
         )
         return {"mode": "llm", **result.to_dict()}
 
@@ -192,6 +248,8 @@ class AgentService:
         session_id: str,
         limit: int,
         confirmed_tools: frozenset[str],
+        on_event: Callable[[Mapping[str, Any]], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         policy = replace(
             self._base_policy, confirmed_tools=confirmed_tools
@@ -201,13 +259,29 @@ class AgentService:
         )
         trace: list[ToolCallRecord] = []
 
+        if _cancel_requested(cancel):
+            return _deterministic_cancelled(context, trace)
+
         search_arguments = {
             "query": question,
             "limit": limit,
             "mode": "hybrid",
         }
+        _emit(
+            on_event,
+            {"type": "tool", "phase": "start", "name": "info_search"},
+        )
         search_result = self._invoke(
             "info_search", search_arguments, context, policy
+        )
+        _emit(
+            on_event,
+            {
+                "type": "tool",
+                "phase": "end",
+                "name": "info_search",
+                "ok": not _failed(search_result),
+            },
         )
         trace.append(
             _trace_record(
@@ -223,7 +297,7 @@ class AgentService:
 
         count = search_result.get("count")
         if not isinstance(count, int) or count <= 0:
-            return {
+            payload = {
                 "mode": "deterministic",
                 "status": "no_answer",
                 "answer": NO_ANSWER_TEXT,
@@ -232,14 +306,32 @@ class AgentService:
                 "tool_trace": [record.to_dict() for record in trace],
                 "session_id": context.session_id,
             }
+            _emit(on_event, {"type": "text", "text": NO_ANSWER_TEXT})
+            return payload
+
+        if _cancel_requested(cancel):
+            return _deterministic_cancelled(context, trace)
 
         ask_arguments = {
             "question": question,
             "limit": limit,
             "mode": "extractive",
         }
+        _emit(
+            on_event,
+            {"type": "tool", "phase": "start", "name": "info_ask"},
+        )
         ask_result = self._invoke(
             "info_ask", ask_arguments, context, policy
+        )
+        _emit(
+            on_event,
+            {
+                "type": "tool",
+                "phase": "end",
+                "name": "info_ask",
+                "ok": not _failed(ask_result),
+            },
         )
         trace.append(
             _trace_record(
@@ -261,7 +353,7 @@ class AgentService:
             for citation in ask_result.get("citations", [])
             if isinstance(citation, Mapping)
         ][:12]
-        return {
+        payload = {
             "mode": "deterministic",
             "status": status,
             "answer": ask_result.get("answer"),
@@ -270,6 +362,10 @@ class AgentService:
             "tool_trace": [record.to_dict() for record in trace],
             "session_id": context.session_id,
         }
+        answer = payload["answer"]
+        if isinstance(answer, str) and answer:
+            _emit(on_event, {"type": "text", "text": answer})
+        return payload
 
     # ------------------------------------------------------------------
     # Helpers
@@ -325,6 +421,71 @@ def _agent_mode(value: Any) -> str:
             "mode must be one of: auto, llm, deterministic", field="mode"
         )
     return cleaned
+
+
+def normalize_session_id(value: Any) -> str | None:
+    """Validate an optional caller-supplied session id (``None`` allowed)."""
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("session_id must be text", field="session_id")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValidationError("session_id must not be empty", field="session_id")
+    if len(cleaned) > MAX_SESSION_ID_LENGTH:
+        raise ValidationError(
+            f"session_id must be at most {MAX_SESSION_ID_LENGTH} characters",
+            field="session_id",
+        )
+    return cleaned
+
+
+def _validate_hooks(
+    on_event: Callable[[Mapping[str, Any]], None] | None,
+    cancel: Callable[[], bool] | None,
+) -> None:
+    if on_event is not None and not callable(on_event):
+        raise ValidationError("on_event must be callable", field="on_event")
+    if cancel is not None and not callable(cancel):
+        raise ValidationError("cancel must be callable", field="cancel")
+
+
+def _cancel_requested(cancel: Callable[[], bool] | None) -> bool:
+    if cancel is None:
+        return False
+    try:
+        return bool(cancel())
+    except Exception:  # noqa: BLE001 - a broken flag must not break the run
+        return False
+
+
+def _emit(
+    on_event: Callable[[Mapping[str, Any]], None] | None,
+    event: Mapping[str, Any],
+) -> None:
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception:  # noqa: BLE001 - progress reporting is best effort
+        return
+
+
+def _deterministic_cancelled(
+    context: ToolContext, trace: list[ToolCallRecord]
+) -> dict[str, Any]:
+    """Payload for a deterministic run stopped by the caller."""
+
+    return {
+        "mode": "deterministic",
+        "status": "cancelled",
+        "answer": None,
+        "citations": [],
+        "steps": len(trace),
+        "tool_trace": [record.to_dict() for record in trace],
+        "session_id": context.session_id,
+    }
 
 
 def _limit(value: Any) -> int:

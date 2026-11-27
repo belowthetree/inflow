@@ -139,11 +139,18 @@ class RemoteApplicationAPI:
     def get_model_settings(self) -> dict[str, Any]:
         return self._request("get_model_settings", {})
 
-    def update_model_settings(
+    def save_model_providers(
         self, settings: Mapping[str, Any]
     ) -> dict[str, Any]:
         return self._request(
-            "update_model_settings", {"settings": dict(settings)}
+            "save_model_providers", {"settings": dict(settings)}
+        )
+
+    def update_model_provider_key(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return self._request(
+            "update_model_provider_key", {"settings": dict(settings)}
         )
 
     def list_models(
@@ -186,6 +193,17 @@ class RemoteApplicationAPI:
 
     def agent_audit(self, **kwargs: Any) -> dict[str, Any]:
         return self._request("agent_audit", kwargs)
+
+    def agent_start(self, question: str, **kwargs: Any) -> dict[str, Any]:
+        return self._request("agent_start", {"question": question, **kwargs})
+
+    def agent_events(self, run_id: str, cursor: int = 0) -> dict[str, Any]:
+        return self._request(
+            "agent_events", {"run_id": run_id, "cursor": cursor}
+        )
+
+    def agent_cancel(self, run_id: str) -> dict[str, Any]:
+        return self._request("agent_cancel", {"run_id": run_id})
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self._request("get_job", {"job_id": job_id})

@@ -273,25 +273,41 @@ describe("App 主窗口", () => {
     const getItem = vi
       .fn<DesktopBridge["getItem"]>()
       .mockImplementation(async (id) => items.find((item) => item.id === id) ?? null);
-    const agentAsk = vi.fn<DesktopBridge["agentAsk"]>().mockResolvedValue({
-      sessionId: "citation-session",
-      mode: "local",
-      status: "answered",
-      answer: "找到第 51 条。",
-      steps: 1,
-      citations: [
-        {
-          index: 1,
-          itemId: target.id,
-          documentId: "document-51",
-          chunkId: "chunk-51",
-          title: target.title,
-          sourceLocator: null,
-          snippet: target.content,
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-51", sessionId: "citation-session" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue({
+        runId: "run-51",
+        cursor: 1,
+        events: [{ type: "text", text: "找到第 51 条。" }],
+        done: true,
+        result: {
+          sessionId: "citation-session",
+          mode: "llm",
+          status: "answered",
+          answer: "找到第 51 条。",
+          steps: 1,
+          citations: [
+            {
+              index: 1,
+              itemId: target.id,
+              documentId: "document-51",
+              chunkId: "chunk-51",
+              title: target.title,
+              sourceLocator: null,
+              snippet: target.content,
+            },
+          ],
         },
-      ],
+      });
+    const bridge = createBridgeStub({
+      searchItems,
+      getItem,
+      agentStart,
+      agentEvents,
     });
-    const bridge = createBridgeStub({ searchItems, getItem, agentAsk });
     render(<App bridge={bridge} />);
 
     await user.type(screen.getByLabelText("向 Agent 提问"), "查找末页{Enter}");

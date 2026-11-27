@@ -1,6 +1,10 @@
 import type {
   AgentAskInput,
   AgentAskResult,
+  AgentCancelResult,
+  AgentRunPage,
+  AgentRunStarted,
+  AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
@@ -13,8 +17,9 @@ import type {
   ModelListResult,
   ModelProbeInput,
   ModelProbeResult,
+  ModelProviderInput,
+  ModelProviderKeyPatch,
   ModelSettings,
-  ModelSettingsPatch,
   ParsingSettings,
   ParsingStatus,
   SearchItemsInput,
@@ -34,9 +39,23 @@ export interface DesktopBridge {
   readonly info: DesktopBridgeInfo;
   /** 在当前信息库上运行只读 Agent；会话历史持久化由核心审计负责。 */
   agentAsk(input: AgentAskInput): Promise<AgentAskResult>;
+  /** 启动一次流式运行，立即返回 runId。 */
+  agentStart(input: AgentStartInput): Promise<AgentRunStarted>;
+  /** 读取 runId 在 cursor 之后的新增事件；不等待模型。 */
+  agentEvents(runId: string, cursor: number): Promise<AgentRunPage>;
+  /** 请求停止一次运行；已结束返回 cancelled=false。 */
+  agentCancel(runId: string): Promise<AgentCancelResult>;
   getModelSettings(): Promise<ModelSettings>;
+  /** 保存提供商列表与活动提供商；密钥不经过这个方法。 */
+  saveModelProviders(
+    providers: ModelProviderInput[],
+    activeProvider: string,
+  ): Promise<ModelSettings>;
   /** apiKey 仅写入；读取返回值永远不会包含秘密。 */
-  updateModelSettings(patch: ModelSettingsPatch): Promise<ModelSettings>;
+  updateModelProviderKey(
+    providerId: string,
+    patch: ModelProviderKeyPatch,
+  ): Promise<ModelSettings>;
   /**
    * 向提供商查询模型列表；请求使用未保存的草稿配置，
    * 不会持久化任何设置或凭据。

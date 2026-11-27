@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DesktopBridgeError } from "./DesktopBridge";
 import { MockDesktopBridge } from "./MockDesktopBridge";
 import { createDesktopBridge } from "./createDesktopBridge";
+import type { ModelProviderInput } from "./types";
 
 const fixedNow = () => new Date("2026-01-02T03:04:05.000Z");
 
@@ -142,91 +143,189 @@ describe("MockDesktopBridge", () => {
     expect((await second.agentAsk({ question: "悬浮球" })).citations).toEqual([]);
   });
 
-  it("模型密钥只在内存中模拟写入，空值保留、显式清除才删除", async () => {
-    const bridge = new MockDesktopBridge({ seed: false });
+  it("流式运行按游标返回工具与文本事件，并可取消", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    await bridge.captureText({
+      text: "悬浮球支持拖放文件与快速收入。",
+      title: "悬浮球设计",
+    });
+
+    const started = await bridge.agentStart({
+      question: "悬浮球",
+      sessionId: "stream-session",
+    });
+    expect(started.sessionId).toBe("stream-session");
+
+    let cursor = 0;
+    let text = "";
+    const events: { type: string; phase?: string | null }[] = [];
+    for (let poll = 0; poll < 20; poll += 1) {
+      const page = await bridge.agentEvents(started.runId, cursor);
+      cursor = page.cursor;
+      events.push(...page.events);
+      for (const event of page.events) {
+        if (event.type === "text") {
+          text += event.text ?? "";
+        }
+      }
+      if (page.done) {
+        expect(page.result?.status).toBe("answered");
+        expect(page.result?.citations).toHaveLength(1);
+        break;
+      }
+    }
+    expect(text).toContain("演示回答");
+    expect(
+      events.some(
+        (event) => event.type === "tool" && event.phase === "start",
+      ),
+    ).toBe(true);
+
+    const cancellable = await bridge.agentStart({ question: "悬浮球" });
+    const firstPage = await bridge.agentEvents(cancellable.runId, 0);
+    expect(firstPage.done).toBe(false);
+    expect(await bridge.agentCancel(cancellable.runId)).toEqual({
+      cancelled: true,
+    });
+    const cancelledPage = await bridge.agentEvents(
+      cancellable.runId,
+      firstPage.cursor,
+    );
+    expect(cancelledPage.done).toBe(true);
+    expect(cancelledPage.result?.status).toBe("cancelled");
+
+    await expect(bridge.agentEvents("missing-run", 0)).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
+  const opencodeProvider: ModelProviderInput = {
+    id: "opencode_go",
+    label: "OpenCode Go",
+    kind: "opencode_go",
+    model: "deepseek-v4.1-flash",
+    enabledModels: ["deepseek-v4.1-flash", "kimi-k3"],
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    apiKeyEnv: "OPENCODE_API_KEY",
+  };
+
+  const ollamaProvider: ModelProviderInput = {
+    id: "ollama",
+    label: "Ollama",
+    kind: "ollama",
+    model: "qwen2.5:7b",
+    enabledModels: ["qwen2.5:7b"],
+    baseUrl: "http://127.0.0.1:11434",
+    apiKeyEnv: "",
+  };
+
+  it("多提供商可保存、切换活动提供商并维护独立密钥", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, seedProviders: false });
     expect(await bridge.getModelSettings()).toMatchObject({
-      provider: "none",
-      apiKeyConfigured: false,
+      activeProvider: "",
+      providers: [],
       available: false,
     });
 
-    const saved = await bridge.updateModelSettings({
-      provider: "opencode_go",
-      model: "glm-5.1",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      apiKeyEnv: "OPENCODE_API_KEY",
+    const saved = await bridge.saveModelProviders(
+      [opencodeProvider, ollamaProvider],
+      "opencode_go",
+    );
+    expect(saved.providers).toHaveLength(2);
+    expect(saved.activeProvider).toBe("opencode_go");
+    expect(
+      saved.providers.find((provider) => provider.id === "opencode_go"),
+    ).toMatchObject({ available: false, apiKeyConfigured: false });
+    expect(
+      saved.providers.find((provider) => provider.id === "ollama"),
+    ).toMatchObject({ available: true });
+
+    const withKey = await bridge.updateModelProviderKey("opencode_go", {
       apiKey: "memory-only-secret",
     });
-    expect(saved).toMatchObject({
+    expect(
+      withKey.providers.find((provider) => provider.id === "opencode_go"),
+    ).toMatchObject({
       apiKeyConfigured: true,
       apiKeySource: "store",
       available: true,
     });
-    expect(saved).not.toHaveProperty("apiKey");
+    expect(JSON.stringify(withKey)).not.toContain("memory-only-secret");
 
-    const preserved = await bridge.updateModelSettings({ apiKey: "" });
-    expect(preserved.apiKeyConfigured).toBe(true);
-    expect(preserved).not.toHaveProperty("apiKey");
+    const switched = await bridge.saveModelProviders(
+      [opencodeProvider, ollamaProvider],
+      "ollama",
+    );
+    expect(switched.activeProvider).toBe("ollama");
 
-    const cleared = await bridge.updateModelSettings({ clearApiKey: true });
-    expect(cleared).toMatchObject({
-      apiKeyConfigured: false,
-      apiKeySource: "none",
-      available: false,
-    });
-    expect(await bridge.getModelSettings()).not.toHaveProperty("apiKey");
+    // 删除提供商会清掉它的独立密钥；重新添加后不再显示已配置。
+    const removed = await bridge.saveModelProviders(
+      [ollamaProvider],
+      "ollama",
+    );
+    expect(removed.providers).toHaveLength(1);
+    const readded = await bridge.saveModelProviders(
+      [ollamaProvider, opencodeProvider],
+      "ollama",
+    );
+    expect(
+      readded.providers.find((provider) => provider.id === "opencode_go")
+        ?.apiKeyConfigured,
+    ).toBe(false);
   });
 
-  it("获取模型返回演示目录，启用列表保存在内存并遵守提供商语义", async () => {
-    const bridge = new MockDesktopBridge({ seed: false });
+  it("保存提供商校验模型池、Base URL 与活动提供商", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, seedProviders: false });
     await expect(
-      bridge.listModels({ provider: "none" }),
+      bridge.saveModelProviders([opencodeProvider], "missing"),
     ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.saveModelProviders(
+        [{ ...opencodeProvider, enabledModels: ["kimi-k3"] }],
+        "opencode_go",
+      ),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.saveModelProviders(
+        [{ ...opencodeProvider, baseUrl: "" }],
+        "opencode_go",
+      ),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.saveModelProviders(
+        [{ ...opencodeProvider, model: "" }],
+        "opencode_go",
+      ),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.saveModelProviders(
+        [opencodeProvider, { ...opencodeProvider }],
+        "opencode_go",
+      ),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
 
-    const listed = await bridge.listModels({
-      provider: "opencode_go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-    });
+  it("获取模型与测试连接使用草稿或已保存提供商", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    const listed = await bridge.listModels({ providerId: "opencode_go" });
     expect(listed.provider).toBe("opencode_go");
     expect(listed.models).toContain("deepseek-v4.1-flash");
 
-    const saved = await bridge.updateModelSettings({
-      provider: "opencode_go",
-      model: "glm-5.1",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      enabledModels: ["glm-5.1", "glm-4.6"],
-    });
-    expect(saved.enabledModels).toEqual(["glm-5.1", "glm-4.6"]);
-
-    // 当前模型必须属于启用池；切换提供商后旧模型池清空。
     await expect(
-      bridge.updateModelSettings({ enabledModels: ["glm-4.6"] }),
-    ).rejects.toMatchObject({ code: "invalid_input" });
-    const switched = await bridge.updateModelSettings({
-      provider: "ollama",
-      model: "qwen2.5:7b",
-      baseUrl: "http://127.0.0.1:11434",
-    });
-    expect(switched.enabledModels).toEqual([]);
-  });
-
-  it("测试连接在内存中返回明确标识的演示回复", async () => {
-    const bridge = new MockDesktopBridge({ seed: false });
-    await expect(
-      bridge.testModel({ provider: "none" }),
-    ).rejects.toMatchObject({ code: "invalid_input" });
-    await expect(
-      bridge.testModel({ provider: "opencode_go", model: "" }),
+      bridge.listModels({ provider: "openai_compatible" }),
     ).rejects.toMatchObject({ code: "invalid_input" });
 
     const result = await bridge.testModel({
-      provider: "opencode_go",
+      providerId: "opencode_go",
       model: "deepseek-v4.1-flash",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
     });
     expect(result.provider).toBe("opencode_go");
     expect(result.model).toBe("deepseek-v4.1-flash");
     expect(result.reply).toContain("Mock");
+
+    await expect(
+      bridge.testModel({ providerId: "missing" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("目录更新仅改变内存中的待重启目标，不伪装迁移活动目录", async () => {

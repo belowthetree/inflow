@@ -384,7 +384,7 @@ export function App({ bridge }: AppProps) {
         state={parsing.state}
         error={parsing.error}
         saving={parsing.saving}
-        model={providerStorage.model}
+        modelSettings={providerStorage.modelSettings}
         storage={providerStorage.storage}
         providerState={providerStorage.state}
         providerError={providerStorage.error}
@@ -397,7 +397,8 @@ export function App({ bridge }: AppProps) {
           providerStorage.refresh();
         }}
         onSave={parsing.save}
-        onSaveModel={providerStorage.saveModel}
+        onSaveProviders={providerStorage.saveProviders}
+        onSaveProviderKey={providerStorage.saveProviderKey}
         onListModels={providerStorage.listModels}
         onTestModel={providerStorage.testModel}
         onSaveStorage={providerStorage.saveStorage}

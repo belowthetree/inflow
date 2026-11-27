@@ -245,19 +245,55 @@ export interface AgentAskResult {
   citations: AgentCitation[];
 }
 
-export type ModelProvider =
-  | "none"
+/** 启动一次流式 Agent 运行。 */
+export interface AgentStartInput {
+  question: string;
+  sessionId?: string;
+  mode?: string;
+  limit?: number;
+}
+
+export interface AgentRunStarted {
+  runId: string;
+  sessionId: string;
+}
+
+/** 轮询到的一条增量事件：文本片段或工具调用状态。 */
+export interface AgentStreamEvent {
+  type: string;
+  text?: string | null;
+  phase?: string | null;
+  name?: string | null;
+  ok?: boolean | null;
+}
+
+export interface AgentRunPage {
+  runId: string;
+  cursor: number;
+  events: AgentStreamEvent[];
+  done: boolean;
+  /** done=true 时给出最终结果；运行失败/取消也可能为 null。 */
+  result: AgentAskResult | null;
+}
+
+export interface AgentCancelResult {
+  cancelled: boolean;
+}
+
+export type ModelProviderKind =
   | "opencode_go"
   | "openai_compatible"
   | "ollama";
 
 export type ApiKeySource = "store" | "environment" | "none";
 
-/** 安全的模型设置读取 DTO：刻意不包含 apiKey 字段。 */
-export interface ModelSettings {
-  provider: ModelProvider;
+/** 单个提供商的安全读取 DTO：刻意不包含 apiKey 字段。 */
+export interface ModelProviderSettings {
+  id: string;
+  label: string;
+  kind: ModelProviderKind;
   model: string;
-  /** 用户在模型列表中勾选启用的模型池；当前模型必须属于该池。 */
+  /** 已配置的模型池；当前模型必须属于该池。 */
   enabledModels: string[];
   baseUrl: string;
   apiKeyEnv: string;
@@ -266,20 +302,35 @@ export interface ModelSettings {
   available: boolean;
 }
 
+/** 多提供商模型设置；活动提供商用于 Agent 与回答。 */
+export interface ModelSettings {
+  activeProvider: string;
+  available: boolean;
+  providers: ModelProviderSettings[];
+}
+
+/** 保存提供商时提交的非秘密配置。 */
+export interface ModelProviderInput {
+  id: string;
+  label: string;
+  kind: ModelProviderKind;
+  model: string;
+  enabledModels: string[];
+  baseUrl: string;
+  apiKeyEnv: string;
+}
+
 /** API Key 是只写补丁；空值由界面省略，显式清除才发送 clearApiKey。 */
-export interface ModelSettingsPatch {
-  provider?: ModelProvider;
-  model?: string;
-  enabledModels?: string[];
-  baseUrl?: string;
-  apiKeyEnv?: string;
+export interface ModelProviderKeyPatch {
   apiKey?: string;
   clearApiKey?: boolean;
 }
 
 /** 从提供商在线获取模型列表的草稿请求；apiKey 同样只写。 */
 export interface ModelListInput {
-  provider?: ModelProvider;
+  /** 已保存提供商的 id，用于回退到它的独立密钥。 */
+  providerId?: string;
+  provider?: ModelProviderKind;
   baseUrl?: string;
   apiKeyEnv?: string;
   apiKey?: string;
@@ -287,36 +338,67 @@ export interface ModelListInput {
 
 /** 提供商返回的模型 ID；不包含任何凭据。 */
 export interface ModelListResult {
-  provider: ModelProvider;
+  provider: ModelProviderKind;
   models: string[];
 }
 
 /** 设置页的一次性连接测试；apiKey 同样只写。 */
-export interface ModelProbeInput {
-  provider?: ModelProvider;
+export interface ModelProbeInput extends ModelListInput {
   model?: string;
-  baseUrl?: string;
-  apiKeyEnv?: string;
-  apiKey?: string;
 }
 
 /** 连接测试的安全结果；空 reply 也表示请求成功。 */
 export interface ModelProbeResult {
-  provider: ModelProvider;
+  provider: ModelProviderKind;
   model: string;
   reply: string;
 }
 
 export const DEFAULT_MODEL_SETTINGS: ModelSettings = {
-  provider: "none",
-  model: "",
-  enabledModels: [],
-  baseUrl: "",
-  apiKeyEnv: "",
-  apiKeyConfigured: false,
-  apiKeySource: "none",
+  activeProvider: "",
   available: false,
+  providers: [],
 };
+
+/** 添加提供商时的内置预设。 */
+export interface ModelProviderPreset {
+  kind: ModelProviderKind;
+  label: string;
+  description: string;
+  model: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+}
+
+export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
+  {
+    kind: "opencode_go",
+    label: "OpenCode Go",
+    description:
+      "OpenCode Go 订阅通道；Base URL 必须使用 /inference/go 端点，按量付费端点会按余额计费。",
+    model: "deepseek-v4.1-flash",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    apiKeyEnv: "OPENCODE_API_KEY",
+  },
+  {
+    kind: "openai_compatible",
+    label: "OpenAI 兼容",
+    description: "连接兼容 /chat/completions 的远端或本地服务。",
+    model: "gpt-4o-mini",
+    baseUrl: "https://api.openai.com/v1",
+    apiKeyEnv: "OPENAI_API_KEY",
+  },
+  {
+    kind: "ollama",
+    label: "Ollama",
+    description: "连接本机 Ollama 原生 /api/chat 端点，无需云端密钥。",
+    model: "qwen2.5:7b",
+    baseUrl: "http://127.0.0.1:11434",
+    apiKeyEnv: "",
+  },
+];
+
+export const DEFAULT_MODEL_PRESET = MODEL_PROVIDER_PRESETS[0];
 
 export type StorageSource = "explicit" | "environment" | "settings" | "default";
 
@@ -328,13 +410,6 @@ export interface StorageSettings {
   canUpdate: boolean;
   restartRequired: boolean;
 }
-
-export const DEFAULT_MODEL_PRESET = {
-  provider: "opencode_go" as const,
-  model: "deepseek-v4.1-flash",
-  baseUrl: "https://opencode.ai/inference/go/openai/v1",
-  apiKeyEnv: "OPENCODE_API_KEY",
-};
 
 export type BridgeRuntime = "mock" | "tauri";
 

@@ -18,6 +18,7 @@ import mimetypes
 import os
 import sqlite3
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import TracebackType
@@ -75,9 +76,11 @@ from ..parsing.chunking import CHUNKER_VERSION
 from ..rag.chat import build_chat_provider, chat_status, discover_models, probe_chat
 from ..rag.embeddings import EmbeddingError, build_embedding_provider
 from ..rag.settings import (
+    LlmProvider,
     RagSettings,
     load_rag_settings,
     merge_rag_settings,
+    rag_settings_payload_is_legacy,
     save_rag_settings,
 )
 from ..storage.secrets import SecretStore, validate_api_key
@@ -162,6 +165,27 @@ def _clean_summary(value: str | None) -> str | None:
     return cleaned
 
 
+def _provider_from_input(
+    item: Any, existing: Mapping[str, LlmProvider]
+) -> LlmProvider:
+    """Decode one provider from an untrusted settings payload.
+
+    The UI sends only the non-secret provider fields, which do not include the
+    sampling knobs; those are inherited from the saved provider with the same
+    id so a UI save does not silently reset a CLI-configured value.
+    """
+
+    if not isinstance(item, Mapping):
+        # Reuse the settings-layer message/field for non-object entries.
+        return LlmProvider.from_dict(item)
+    data = dict(item)
+    saved = existing.get(data.get("id")) if isinstance(data.get("id"), str) else None
+    if saved is not None:
+        for name in ("temperature", "max_tokens", "timeout_seconds"):
+            data.setdefault(name, getattr(saved, name))
+    return LlmProvider.from_dict(data)
+
+
 def _infer_item_type(mime_type: str) -> ItemType:
     if mime_type.startswith("image/"):
         return ItemType.IMAGE
@@ -233,12 +257,18 @@ class InfoService:
             with self._db.read() as conn:
                 self._parsing_settings = load_settings(conn)
                 self._rag_settings = load_rag_settings(conn)
+                legacy_model_settings = rag_settings_payload_is_legacy(conn)
             self._parser_registry = build_default_registry(
                 settings=self._parsing_settings
             )
             self._embedder = self._build_embedder(self._rag_settings)
-            self._chat_provider = build_chat_provider(
-                self._rag_settings.llm, api_key=self._secrets.read_api_key()
+            # A v1 install kept one credential for its single provider; copy it
+            # into the migrated provider's own slot before wiring the chat
+            # provider.  Providers added later start without any credential.
+            if legacy_model_settings:
+                self._migrate_legacy_provider_keys()
+            self._chat_provider = self._build_active_chat_provider(
+                self._rag_settings
             )
             self._vector_index = VectorIndexManager(
                 self._db, embedder=self._embedder
@@ -248,6 +278,11 @@ class InfoService:
             self._vector_index.ensure_current()
             self._hybrid_searcher_cache: Any | None = None
             self._agent_service_cache: Any | None = None
+            # Streaming agent runs outlive the request that started them; the
+            # registry owns their daemon threads and is closed by ``close``.
+            from ..agent.runs import AgentRunRegistry
+
+            self._agent_runs = AgentRunRegistry()
         except Exception:
             self._db.close()
             raise
@@ -284,6 +319,34 @@ class InfoService:
             return build_embedding_provider(settings.embedding)
         except InfoWorldError:
             return None
+
+    def _migrate_legacy_provider_keys(self) -> None:
+        """Copy the legacy ``llm_api_key`` into the migrated provider's slot.
+
+        Called only for a payload that pre-dates the provider list (see
+        :func:`~infoworld.rag.settings.rag_settings_payload_is_legacy`), and
+        idempotent: a provider that already owns a key is left alone.
+        """
+
+        for provider in self._rag_settings.providers:
+            self._secrets.migrate_legacy_api_key(provider.id)
+
+    def _build_active_chat_provider(self, settings: RagSettings) -> Any | None:
+        """Build the chat provider for the active provider and its own key."""
+
+        provider = settings.active_llm_provider
+        if provider is None:
+            return None
+        return build_chat_provider(
+            provider.to_llm_settings(),
+            api_key=self._secrets.read_provider_api_key(provider.id),
+        )
+
+    def _active_provider_key(self) -> str | None:
+        provider = self._rag_settings.active_llm_provider
+        if provider is None:
+            return None
+        return self._secrets.read_provider_api_key(provider.id)
 
     def _maybe_update_embeddings(self, item_id: str) -> None:
         """Keep the vector channel fresh after a write commits.
@@ -1127,6 +1190,83 @@ class InfoService:
             session_id=session_id, limit=limit
         )
 
+    # ------------------------------------------------------------------
+    # Streaming agent runs
+    # ------------------------------------------------------------------
+    def start_agent_run(
+        self,
+        question: str,
+        *,
+        session_id: str | None = None,
+        mode: str = "auto",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Start a streaming agent run and return ``{run_id, session_id}``.
+
+        Parameters are validated synchronously (exactly like ``agent_ask``) so
+        the RPC fails fast on bad input.  The model work happens on a daemon
+        thread; progress events and the final payload are recorded in the run
+        registry where :meth:`read_agent_run` can pick them up without ever
+        waiting for the model.
+        """
+
+        self._ensure_open()
+        from ..agent.runs import new_run_id
+        from ..agent.service import normalize_session_id
+
+        agent = self._agent_service()
+        question_text, resolved_mode, limit_value = agent.validate_request(
+            question, mode=mode, limit=limit
+        )
+        session = normalize_session_id(session_id)
+        if session is None:
+            session = f"agent-{uuid.uuid4()}"
+        run_id = new_run_id()
+        registry = self._agent_runs
+
+        def worker(started_run_id: str) -> None:
+            try:
+                result = agent.run_stream(
+                    question_text,
+                    session_id=session,
+                    mode=resolved_mode,
+                    limit=limit_value,
+                    on_event=(
+                        lambda event: registry.append_events(
+                            started_run_id, event
+                        )
+                    ),
+                    cancel=(
+                        lambda: registry.cancel_requested(started_run_id)
+                    ),
+                )
+            except InfoWorldError:
+                # Structured failures stay structured and text-free.
+                result = _agent_failure_payload(session, resolved_mode)
+            except Exception:
+                # A provider/engine bug must never crash the worker thread.
+                result = _agent_failure_payload(session, resolved_mode)
+            registry.finish(started_run_id, result)
+
+        registry.start(
+            run_id, worker, session_id=session, mode=resolved_mode
+        )
+        return {"run_id": run_id, "session_id": session}
+
+    def read_agent_run(
+        self, run_id: str, cursor: int = 0
+    ) -> dict[str, Any]:
+        """Return new events for ``run_id`` after ``cursor`` (never waits)."""
+
+        self._ensure_open()
+        return self._agent_runs.read(run_id, cursor)
+
+    def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
+        """Ask a run to stop; ``cancelled`` is false once it already finished."""
+
+        self._ensure_open()
+        return {"cancelled": self._agent_runs.cancel(run_id)}
+
     def _details_for_items(
         self, conn: sqlite3.Connection, items: list[Item]
     ) -> list[ItemDetail]:
@@ -1297,52 +1437,161 @@ class InfoService:
         return self._rag_settings.to_dict()
 
     def model_settings(self) -> dict[str, Any]:
-        """Return the desktop's small, secret-free model-settings DTO."""
+        """Return the nested, secret-free model-settings DTO.
+
+        Each provider reports only credential *state* (configured plus source);
+        the plaintext key never enters the payload.
+        """
 
         self._ensure_open()
-        llm = self._rag_settings.llm
-        stored = self._secrets.read_api_key()
-        if stored is not None:
-            key_source = "store"
-        elif llm.api_key_env and os.environ.get(llm.api_key_env):
-            key_source = "environment"
-        else:
-            key_source = "none"
-        provider = build_chat_provider(llm, api_key=stored)
+        entries: list[dict[str, Any]] = []
+        for provider in self._rag_settings.providers:
+            stored = self._secrets.read_provider_api_key(provider.id)
+            if stored is not None:
+                key_source = "store"
+            elif provider.api_key_env and os.environ.get(provider.api_key_env):
+                key_source = "environment"
+            else:
+                key_source = "none"
+            chat = build_chat_provider(
+                provider.to_llm_settings(), api_key=stored
+            )
+            entries.append(
+                {
+                    "id": provider.id,
+                    "label": provider.label,
+                    "kind": provider.kind,
+                    "model": provider.model,
+                    "enabled_models": list(provider.enabled_models),
+                    "base_url": provider.base_url,
+                    "api_key_env": provider.api_key_env,
+                    "api_key_configured": key_source != "none",
+                    "api_key_source": key_source,
+                    "available": bool(
+                        chat is not None and chat.available()
+                    ),
+                }
+            )
+        active_entry = next(
+            (
+                entry
+                for entry in entries
+                if entry["id"] == self._rag_settings.active_provider
+            ),
+            None,
+        )
         return {
-            "provider": llm.provider,
-            "model": llm.model,
-            "enabled_models": list(llm.enabled_models),
-            "base_url": llm.base_url,
-            "api_key_env": llm.api_key_env,
-            "api_key_configured": key_source != "none",
-            "api_key_source": key_source,
-            "available": bool(provider is not None and provider.available()),
+            "active_provider": self._rag_settings.active_provider,
+            # No provider means offline mode, never "available".
+            "available": bool(
+                active_entry is not None and active_entry["available"]
+            ),
+            "providers": entries,
         }
 
-    def update_model_settings(
+    def save_model_providers(
         self, patch: Mapping[str, Any]
     ) -> dict[str, Any]:
-        """Update non-secret LLM settings and/or the write-only API key.
+        """Replace the whole provider list and the active provider.
 
-        Empty/missing ``api_key`` values preserve the current credential;
-        deletion happens only for ``clear_api_key: true``.  The legacy full RAG
-        settings API remains separate and continues to reject secret fields.
+        The entire list is validated and the active provider is built before
+        anything is written; the settings row is then persisted in one
+        transaction.  Removed providers lose their independent credential
+        (the legacy ``llm_api_key`` is never touched here).
         """
 
         self._ensure_open()
         if not isinstance(patch, Mapping):
-            raise ValidationError("settings patch must be an object", field="settings")
-        allowed = {
-            "provider", "model", "enabled_models", "base_url", "api_key_env",
-            "api_key", "clear_api_key",
-        }
-        unknown = set(patch) - allowed
+            raise ValidationError(
+                "settings must be an object", field="settings"
+            )
+        unknown = set(patch) - {"providers", "active_provider"}
         if unknown:
             raise ValidationError(
                 "unknown model setting",
                 field="settings",
                 details={"unknown": sorted(str(key) for key in unknown)},
+            )
+        if "providers" not in patch:
+            raise ValidationError(
+                "providers is required", field="providers"
+            )
+        raw_providers = patch["providers"]
+        if (
+            raw_providers is None
+            or isinstance(raw_providers, (str, bytes))
+            or not isinstance(raw_providers, (list, tuple))
+        ):
+            raise ValidationError(
+                "providers must be a list of providers", field="providers"
+            )
+        existing = {provider.id: provider for provider in self._rag_settings.providers}
+        providers = tuple(
+            _provider_from_input(item, existing) for item in raw_providers
+        )
+        candidate = replace(
+            self._rag_settings,
+            providers=providers,
+            active_provider=patch.get("active_provider", ""),
+        )
+
+        removed_ids = [
+            provider.id
+            for provider in self._rag_settings.providers
+            if candidate.provider_by_id(provider.id) is None
+        ]
+        changed = (
+            candidate.providers != self._rag_settings.providers
+            or candidate.active_provider != self._rag_settings.active_provider
+        )
+        # Build first so an unbuildable active provider fails before any write.
+        new_chat = (
+            self._build_active_chat_provider(candidate)
+            if changed
+            else self._chat_provider
+        )
+        with self._db.transaction() as conn:
+            save_rag_settings(conn, candidate)
+        for provider_id in removed_ids:
+            self._secrets.clear_provider_api_key(provider_id)
+        self._rag_settings = candidate
+        if changed:
+            self._chat_provider = new_chat
+            # Provider/model changes invalidate anything holding a provider.
+            self._agent_service_cache = None
+        return self.model_settings()
+
+    def update_model_provider_key(
+        self, patch: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Save or clear one provider's write-only API key.
+
+        A missing or empty ``api_key`` changes nothing; deletion happens only
+        for ``clear_api_key: true``.  Unknown provider ids are rejected and no
+        error message ever contains key material.
+        """
+
+        self._ensure_open()
+        if not isinstance(patch, Mapping):
+            raise ValidationError(
+                "settings must be an object", field="settings"
+            )
+        unknown = set(patch) - {"provider_id", "api_key", "clear_api_key"}
+        if unknown:
+            raise ValidationError(
+                "unknown model setting",
+                field="settings",
+                details={"unknown": sorted(str(key) for key in unknown)},
+            )
+        raw_id = patch.get("provider_id", _UNSET)
+        if not isinstance(raw_id, str):
+            raise ValidationError(
+                "provider_id is required", field="provider_id"
+            )
+        provider = self._rag_settings.provider_by_id(raw_id)
+        if provider is None:
+            raise ValidationError(
+                "unknown model provider", field="provider_id"
             )
 
         clear = patch.get("clear_api_key", False)
@@ -1362,42 +1611,17 @@ class InfoService:
                 field="api_key",
             )
 
-        llm_patch = {
-            key: patch[key]
-            for key in ("provider", "model", "enabled_models", "base_url", "api_key_env")
-            if key in patch
-        }
-        merged = merge_rag_settings(
-            self._rag_settings, {"llm": llm_patch}
-        ) if llm_patch else self._rag_settings
-        llm_changed = merged.llm != self._rag_settings.llm
         key_changed = clear or replacement is not None
-
-        current_key: str | None = None
-        if llm_changed or key_changed:
-            current_key = self._secrets.read_api_key()
-        candidate_key = current_key
         if clear:
-            candidate_key = None
+            self._secrets.clear_provider_api_key(provider.id)
         elif replacement is not None:
-            candidate_key = replacement
-        new_chat = self._chat_provider
-        if llm_changed or key_changed:
-            # Construct first so invalid provider configuration fails before
-            # either persistent store is changed.
-            new_chat = build_chat_provider(merged.llm, api_key=candidate_key)
-
-        if llm_changed:
-            with self._db.transaction() as conn:
-                save_rag_settings(conn, merged)
-        if clear:
-            self._secrets.clear_api_key()
-        elif replacement is not None:
-            self._secrets.write_api_key(replacement)
-
-        self._rag_settings = merged
-        self._chat_provider = new_chat
-        if llm_changed or key_changed:
+            self._secrets.write_provider_api_key(provider.id, replacement)
+        if key_changed and provider.id == self._rag_settings.active_provider:
+            # Rebuild only for the live provider so a non-active key edit does
+            # not reset the active provider's OpenCode session.
+            self._chat_provider = self._build_active_chat_provider(
+                self._rag_settings
+            )
             self._agent_service_cache = None
         return self.model_settings()
 
@@ -1407,7 +1631,14 @@ class InfoService:
         *,
         include_model: bool,
     ) -> dict[str, Any]:
-        """Validate a settings draft used for discovery or a connection test."""
+        """Validate a settings draft used for discovery or a connection test.
+
+        ``provider_id`` selects which saved provider supplies the defaults and
+        the stored credential.  An id that is not saved is ignored (the form is
+        describing a provider that has not been created yet), and the key
+        fallback is then request ``api_key`` -> that provider's stored key ->
+        its environment variable.  Nothing is persisted here.
+        """
 
         if options is None:
             options = {}
@@ -1415,7 +1646,7 @@ class InfoService:
             raise ValidationError(
                 "model list options must be an object", field="settings"
             )
-        allowed = {"provider", "base_url", "api_key_env", "api_key"}
+        allowed = {"provider", "provider_id", "base_url", "api_key_env", "api_key"}
         if include_model:
             allowed.add("model")
         unknown = set(options) - allowed
@@ -1426,7 +1657,23 @@ class InfoService:
                 details={"unknown": sorted(str(key) for key in unknown)},
             )
 
-        llm = self._rag_settings.llm
+        raw_provider_id = options.get("provider_id", _UNSET)
+        if raw_provider_id is not _UNSET and not isinstance(
+            raw_provider_id, str
+        ):
+            raise ValidationError(
+                "provider_id must be text", field="provider_id"
+            )
+        selected = (
+            self._rag_settings.provider_by_id(raw_provider_id.strip())
+            if isinstance(raw_provider_id, str)
+            else None
+        )
+        llm = (
+            selected.to_llm_settings()
+            if selected is not None
+            else self._rag_settings.llm
+        )
         provider = options.get("provider", llm.provider)
         if not isinstance(provider, str):
             raise ValidationError("provider must be text", field="provider")
@@ -1480,12 +1727,17 @@ class InfoService:
         if supplied_key:
             validate_api_key(supplied_key)
 
+        stored_key = (
+            self._secrets.read_provider_api_key(selected.id)
+            if selected is not None
+            else None
+        )
         return {
             "provider": provider,
             "model": model,
             "base_url": base_url,
             "api_key_env": api_key_env,
-            "api_key": supplied_key or self._secrets.read_api_key(),
+            "api_key": supplied_key or stored_key,
         }
 
     def list_models(
@@ -1495,8 +1747,9 @@ class InfoService:
 
         The request may describe the *unsaved* settings draft (provider, base
         URL, key environment and a write-only API key).  Missing fields fall
-        back to the persisted settings; a missing key falls back to the stored
-        credential.  The key is only sent as an ``Authorization`` header and is
+        back to the drafted ``provider_id`` (or the active provider); the key
+        falls back to that provider's stored credential, then its environment
+        variable.  The key is only sent as an ``Authorization`` header and is
         never returned or persisted by this call.
         """
 
@@ -1549,15 +1802,17 @@ class InfoService:
         self._ensure_open()
         merged = merge_rag_settings(self._rag_settings, patch)
         embedding_changed = merged.embedding != self._rag_settings.embedding
-        llm_changed = merged.llm != self._rag_settings.llm
+        model_changed = (
+            merged.providers != self._rag_settings.providers
+            or merged.active_provider != self._rag_settings.active_provider
+            or merged.llm != self._rag_settings.llm
+        )
         new_embedder = self._embedder
         if embedding_changed:
             new_embedder = build_embedding_provider(merged.embedding)
         new_chat = self._chat_provider
-        if llm_changed:
-            new_chat = build_chat_provider(
-                merged.llm, api_key=self._secrets.read_api_key()
-            )
+        if model_changed:
+            new_chat = self._build_active_chat_provider(merged)
         with self._db.transaction() as conn:
             save_rag_settings(conn, merged)
         self._rag_settings = merged
@@ -1603,7 +1858,8 @@ class InfoService:
             },
             "vector_index": self._vector_index.status().to_dict(),
             "chat": chat_status(
-                self._rag_settings.llm, api_key=self._secrets.read_api_key()
+                self._rag_settings.llm,
+                api_key=self._active_provider_key(),
             ),
             "index": self._index.status().to_dict(),
         }
@@ -1652,11 +1908,19 @@ class InfoService:
     # Lifecycle
     # ------------------------------------------------------------------
     def close(self) -> None:
-        """Close the database connection.  Safe to call more than once."""
+        """Close the database connection.  Safe to call more than once.
+
+        In-flight streaming agent runs are cancelled and briefly joined before
+        the shared SQLite connection is closed, so a worker cannot use the
+        service after shutdown.
+        """
 
         if self._closed:
             return
         self._closed = True
+        registry = getattr(self, "_agent_runs", None)
+        if registry is not None:
+            registry.close()
         self._db.close()
 
     def __enter__(self) -> "InfoService":
@@ -1670,6 +1934,24 @@ class InfoService:
         traceback: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def _agent_failure_payload(session_id: str, mode: str) -> dict[str, Any]:
+    """Terminal payload for a run whose worker raised unexpectedly.
+
+    Deliberately contains no exception text: only the stable status the
+    non-streaming agent already reports for provider failures.
+    """
+
+    return {
+        "mode": mode if mode in {"auto", "llm", "deterministic"} else "auto",
+        "status": "llm_unavailable",
+        "answer": None,
+        "citations": [],
+        "steps": 0,
+        "tool_trace": [],
+        "session_id": session_id,
+    }
 
 
 def _title_from_url(url: str) -> str:

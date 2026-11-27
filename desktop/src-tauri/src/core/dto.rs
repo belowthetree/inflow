@@ -142,6 +142,63 @@ pub struct AgentAskInput {
     pub session_id: Option<String>,
 }
 
+/// Input for starting one streaming Agent run.
+///
+/// All fields except `question` are optional and stay absent from the IPC
+/// request unless the desktop supplied them, so the core keeps its own
+/// defaults for session id, mode and step limit.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStartInput {
+    pub question: String,
+    pub session_id: Option<String>,
+    pub mode: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Receipt returned immediately when a streaming run was registered.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunStarted {
+    pub run_id: String,
+    pub session_id: String,
+}
+
+/// One increment of a streaming Agent run.
+///
+/// Only `type` is always present.  A `text` event carries `text`; a `tool`
+/// event carries `phase`, `name` and (for the matching end event) `ok`.
+/// Unknown `type` values are forwarded verbatim; the frontend ignores events it
+/// does not understand yet.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStreamEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: Option<String>,
+    pub phase: Option<String>,
+    pub name: Option<String>,
+    pub ok: Option<bool>,
+}
+
+/// Events after a caller-supplied cursor plus the final result once finished.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunPage {
+    pub run_id: String,
+    pub cursor: u64,
+    pub events: Vec<AgentStreamEvent>,
+    pub done: bool,
+    pub result: Option<AgentAskResult>,
+}
+
+/// Result of asking the core to stop a streaming run.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCancelResult {
+    pub cancelled: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAskResult {
@@ -165,10 +222,17 @@ pub struct AgentCitation {
     pub snippet: String,
 }
 
+/// Safe per-provider read DTO.
+///
+/// This is exactly the measured state of one configured provider.  It never
+/// carries a secret: only `api_key_configured` and `api_key_source` describe
+/// where the write-only key comes from.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelSettings {
-    pub provider: String,
+pub struct ModelProviderSettings {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
     pub model: String,
     pub enabled_models: Vec<String>,
     pub base_url: String,
@@ -178,30 +242,70 @@ pub struct ModelSettings {
     pub available: bool,
 }
 
-/// Write-only model settings patch from the desktop.
+/// Safe multi-provider model settings read DTO.
 ///
-/// This type deliberately implements neither `Debug` nor `Serialize`: an API
-/// key may only be copied into the private core request, never into logs or a
-/// Tauri response.  `ModelSettings` is the safe read/response DTO.
+/// The core requires `providers` (possibly empty for offline mode) and
+/// `active_provider`; a malformed payload is an IPC error rather than a
+/// silently empty settings page.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSettings {
+    pub active_provider: String,
+    pub available: bool,
+    pub providers: Vec<ModelProviderSettings>,
+}
+
+/// Non-secret provider configuration submitted by the desktop.
+///
+/// This type is safe to `Debug` because it has no secret field; it deliberately
+/// does not implement `Serialize` because saving goes through the explicit
+/// snake_case mapping below, which also guarantees no key is ever included.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderInput {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub model: String,
+    #[serde(default)]
+    pub enabled_models: Vec<String>,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key_env: String,
+}
+
+/// Full non-secret provider list plus the single active provider id.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProvidersPatch {
+    pub providers: Vec<ModelProviderInput>,
+    #[serde(default)]
+    pub active_provider: String,
+}
+
+/// Write-only API-key patch for one saved provider.
+///
+/// This type deliberately implements neither `Debug` nor `Serialize`: the key
+/// may only be copied into the private core request, never into logs or a
+/// Tauri response.  `ModelSettings` is the only write response DTO.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelSettingsPatch {
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub enabled_models: Option<Vec<String>>,
-    pub base_url: Option<String>,
-    pub api_key_env: Option<String>,
+pub struct ModelProviderKeyInput {
+    pub provider_id: String,
     pub api_key: Option<String>,
     pub clear_api_key: Option<bool>,
 }
 
 /// Model discovery request built from the settings draft.
 ///
-/// Like `ModelSettingsPatch`, this intentionally has no `Debug`/`Serialize`
-/// implementation because it may carry a write-only API key.
+/// Like `ModelProviderKeyInput`, this intentionally has no `Debug`/`Serialize`
+/// implementation because it may carry a write-only API key.  `provider_id`
+/// lets the core fall back to that saved provider's stored key.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelListInput {
+    pub provider_id: Option<String>,
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
@@ -218,11 +322,12 @@ pub struct ModelList {
 
 /// Connection-test request built from the settings draft.
 ///
-/// Like `ModelSettingsPatch`, this intentionally has no `Debug`/`Serialize`
+/// Like `ModelProviderKeyInput`, this intentionally has no `Debug`/`Serialize`
 /// implementation because it may carry a write-only API key.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProbeInput {
+    pub provider_id: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub base_url: Option<String>,
@@ -403,6 +508,101 @@ pub fn map_agent_ask(value: &Value) -> CoreResult<AgentAskResult> {
     })
 }
 
+/// Map the immediate `agent_start` response.
+pub fn map_agent_run_started(value: &Value) -> CoreResult<AgentRunStarted> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 运行不是对象。"));
+    }
+    Ok(AgentRunStarted {
+        run_id: required_response_str(value, "run_id")?.to_string(),
+        session_id: required_response_str(value, "session_id")?.to_string(),
+    })
+}
+
+/// Map one streamed event.
+///
+/// Missing or null optional fields become `None`; the event type is never
+/// interpreted here, so a future event type passes through unchanged.
+pub fn map_agent_stream_event(value: &Value) -> CoreResult<AgentStreamEvent> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 事件不是对象。"));
+    }
+    Ok(AgentStreamEvent {
+        kind: required_response_str(value, "type")?.to_string(),
+        text: optional_event_str(value, "text")?,
+        phase: optional_event_str(value, "phase")?,
+        name: optional_event_str(value, "name")?,
+        ok: optional_event_bool(value, "ok")?,
+    })
+}
+
+fn optional_event_str(value: &Value, field: &str) -> CoreResult<Option<String>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(CoreError::ipc(format!(
+            "本地核心 Agent 事件的 {} 无效。",
+            field
+        ))),
+    }
+}
+
+fn optional_event_bool(value: &Value, field: &str) -> CoreResult<Option<bool>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(ok)) => Ok(Some(*ok)),
+        Some(_) => Err(CoreError::ipc(format!(
+            "本地核心 Agent 事件的 {} 无效。",
+            field
+        ))),
+    }
+}
+
+/// Map a polled `agent_events` page.
+///
+/// `cursor` and `done` are required: without them the caller could replay or
+/// drop increments.  A null/missing `result` is expected while the run is not
+/// finished, and is also tolerated for a run that ended without a final result.
+pub fn map_agent_run_page(value: &Value) -> CoreResult<AgentRunPage> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 事件页不是对象。"));
+    }
+    let events = value
+        .get("events")
+        .filter(|events| !events.is_null())
+        .ok_or_else(|| CoreError::ipc("本地核心 Agent 事件页缺少字段：events。"))?
+        .as_array()
+        .ok_or_else(|| CoreError::ipc("本地核心 Agent 事件页字段不是数组：events。"))?
+        .iter()
+        .map(map_agent_stream_event)
+        .collect::<CoreResult<Vec<AgentStreamEvent>>>()?;
+    let result = match value.get("result") {
+        None | Some(Value::Null) => None,
+        Some(result) => Some(map_agent_ask(result)?),
+    };
+
+    Ok(AgentRunPage {
+        run_id: required_response_str(value, "run_id")?.to_string(),
+        cursor: value
+            .get("cursor")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| CoreError::ipc("本地核心 Agent 事件页缺少字段：cursor。"))?,
+        events,
+        done: required_response_bool(value, "done")?,
+        result,
+    })
+}
+
+/// Map the `agent_cancel` response.
+pub fn map_agent_cancel_result(value: &Value) -> CoreResult<AgentCancelResult> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 取消结果不是对象。"));
+    }
+    Ok(AgentCancelResult {
+        cancelled: required_response_bool(value, "cancelled")?,
+    })
+}
+
 fn map_agent_citation(value: &Value) -> CoreResult<AgentCitation> {
     if !value.is_object() {
         return Err(CoreError::ipc("本地核心 Agent 引用不是对象。"));
@@ -424,14 +624,42 @@ fn map_agent_citation(value: &Value) -> CoreResult<AgentCitation> {
     })
 }
 
+/// Map the multi-provider model settings payload.
+///
+/// `providers`, `active_provider` and the top-level `available` flag are part of
+/// the frozen contract, so a response without them is an error instead of a
+/// silently empty settings page.  A missing provider `enabled_models` is also
+/// an error: the core always sends the array.
 pub fn map_model_settings(value: &Value) -> CoreResult<ModelSettings> {
     if !value.is_object() {
         return Err(CoreError::ipc("本地核心返回的模型设置不是对象。"));
     }
+    let providers = value
+        .get("providers")
+        .ok_or_else(|| CoreError::ipc("本地核心模型设置缺少字段：providers。"))?
+        .as_array()
+        .ok_or_else(|| CoreError::ipc("本地核心模型设置字段不是数组：providers。"))?
+        .iter()
+        .map(map_model_provider)
+        .collect::<CoreResult<Vec<ModelProviderSettings>>>()?;
+
     Ok(ModelSettings {
-        provider: required_response_str(value, "provider")?.to_string(),
+        active_provider: required_response_str(value, "active_provider")?.to_string(),
+        available: required_response_bool(value, "available")?,
+        providers,
+    })
+}
+
+fn map_model_provider(value: &Value) -> CoreResult<ModelProviderSettings> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心模型设置的提供商不是对象。"));
+    }
+    Ok(ModelProviderSettings {
+        id: required_response_str(value, "id")?.to_string(),
+        label: required_response_str(value, "label")?.to_string(),
+        kind: required_response_str(value, "kind")?.to_string(),
         model: required_response_str(value, "model")?.to_string(),
-        enabled_models: response_str_array(value, "enabled_models", true)?,
+        enabled_models: response_str_array(value, "enabled_models", false)?,
         base_url: required_response_str(value, "base_url")?.to_string(),
         api_key_env: required_response_str(value, "api_key_env")?.to_string(),
         api_key_configured: required_response_bool(value, "api_key_configured")?,
@@ -440,32 +668,47 @@ pub fn map_model_settings(value: &Value) -> CoreResult<ModelSettings> {
     })
 }
 
-/// Build only the private `update_model_settings.settings` JSON object.
-/// No function in the read path accepts or returns this secret-bearing shape.
-pub fn model_settings_patch_to_core(settings: &ModelSettingsPatch) -> Value {
-    let mut patch = serde_json::json!({});
-    if let Some(value) = settings.provider.as_deref() {
-        patch["provider"] = Value::String(value.to_string());
+/// Build only the private `save_model_providers.settings` JSON object.
+///
+/// Every provider is rewritten field by field in the core's snake_case shape, so
+/// no secret-bearing or camelCase field can leak into the request.
+pub fn model_providers_patch_to_core(patch: &ModelProvidersPatch) -> Value {
+    let providers: Vec<Value> = patch
+        .providers
+        .iter()
+        .map(|provider| {
+            serde_json::json!({
+                "id": provider.id,
+                "label": provider.label,
+                "kind": provider.kind,
+                "model": provider.model,
+                "enabled_models": provider.enabled_models,
+                "base_url": provider.base_url,
+                "api_key_env": provider.api_key_env,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "providers": providers,
+        "active_provider": patch.active_provider,
+    })
+}
+
+/// Build only the private `update_model_provider_key.settings` JSON object.
+///
+/// The API key is forwarded only when the caller supplied it, and
+/// `clear_api_key` only when the caller supplied it: an omitted field must stay
+/// absent so the core preserves its current behavior.  Nothing here is logged.
+pub fn model_provider_key_to_core(input: &ModelProviderKeyInput) -> Value {
+    let mut settings = serde_json::json!({ "provider_id": input.provider_id });
+    if let Some(value) = input.api_key.as_deref() {
+        settings["api_key"] = Value::String(value.to_string());
     }
-    if let Some(value) = settings.model.as_deref() {
-        patch["model"] = Value::String(value.to_string());
+    if let Some(value) = input.clear_api_key {
+        settings["clear_api_key"] = Value::Bool(value);
     }
-    if let Some(values) = settings.enabled_models.as_ref() {
-        patch["enabled_models"] = serde_json::json!(values);
-    }
-    if let Some(value) = settings.base_url.as_deref() {
-        patch["base_url"] = Value::String(value.to_string());
-    }
-    if let Some(value) = settings.api_key_env.as_deref() {
-        patch["api_key_env"] = Value::String(value.to_string());
-    }
-    if let Some(value) = settings.api_key.as_deref() {
-        patch["api_key"] = Value::String(value.to_string());
-    }
-    if let Some(value) = settings.clear_api_key {
-        patch["clear_api_key"] = Value::Bool(value);
-    }
-    patch
+    settings
 }
 
 /// Build only the private `list_models.settings` JSON object.
@@ -474,6 +717,9 @@ pub fn model_settings_patch_to_core(settings: &ModelSettingsPatch) -> Value {
 /// can send only what the user actually edited.
 pub fn model_list_params(input: &ModelListInput) -> Value {
     let mut settings = serde_json::json!({});
+    if let Some(value) = input.provider_id.as_deref() {
+        settings["provider_id"] = Value::String(value.to_string());
+    }
     if let Some(value) = input.provider.as_deref() {
         settings["provider"] = Value::String(value.to_string());
     }
@@ -503,6 +749,9 @@ pub fn map_model_list(value: &Value) -> CoreResult<ModelList> {
 /// Build only the private `test_model.settings` JSON object.
 pub fn model_probe_params(input: &ModelProbeInput) -> Value {
     let mut settings = serde_json::json!({});
+    if let Some(value) = input.provider_id.as_deref() {
+        settings["provider_id"] = Value::String(value.to_string());
+    }
     if let Some(value) = input.provider.as_deref() {
         settings["provider"] = Value::String(value.to_string());
     }
@@ -1058,68 +1307,253 @@ mod tests {
         assert_eq!(serialized["citations"], json!([]));
     }
 
-    #[test]
-    fn model_response_drops_secret_fields_and_uses_camel_case() {
-        let settings = map_model_settings(&json!({
-            "provider": "opencode_go",
-            "model": "glm-5.1",
-            "enabled_models": ["glm-5.1", "glm-4.6"],
+    fn provider_payload(id: &str) -> Value {
+        json!({
+            "id": id,
+            "label": "OpenCode Go",
+            "kind": "opencode_go",
+            "model": "deepseek-v4.1-flash",
+            "enabled_models": ["deepseek-v4.1-flash", "glm-5.1"],
             "base_url": "https://opencode.ai/inference/go/openai/v1",
             "api_key_env": "OPENCODE_API_KEY",
             "api_key_configured": true,
             "api_key_source": "store",
             "available": true,
             "api_key": "unexpected-core-secret"
+        })
+    }
+
+    #[test]
+    fn model_response_maps_nested_providers_to_camel_case_without_secrets() {
+        let settings = map_model_settings(&json!({
+            "active_provider": "opencode_go",
+            "available": true,
+            "providers": [provider_payload("opencode_go")]
         }))
         .expect("model settings must map");
 
-        let serialized = serde_json::to_value(settings).expect("model DTO must serialize");
-        assert_eq!(serialized["apiKeyEnv"], "OPENCODE_API_KEY");
-        assert_eq!(serialized["apiKeyConfigured"], true);
-        assert_eq!(serialized["apiKeySource"], "store");
-        assert_eq!(serialized["enabledModels"], json!(["glm-5.1", "glm-4.6"]));
-        assert!(serialized.get("apiKey").is_none());
-        assert!(serialized.get("api_key").is_none());
+        assert_eq!(settings.active_provider, "opencode_go");
+        assert!(settings.available);
+        assert_eq!(settings.providers.len(), 1);
+        let provider = &settings.providers[0];
+        assert_eq!(provider.id, "opencode_go");
+        assert_eq!(provider.label, "OpenCode Go");
+        assert_eq!(provider.kind, "opencode_go");
+        assert_eq!(provider.model, "deepseek-v4.1-flash");
+        assert_eq!(
+            provider.enabled_models,
+            vec!["deepseek-v4.1-flash", "glm-5.1"]
+        );
+        assert_eq!(
+            provider.base_url,
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+        assert_eq!(provider.api_key_env, "OPENCODE_API_KEY");
+        assert!(provider.api_key_configured);
+        assert_eq!(provider.api_key_source, "store");
+        assert!(provider.available);
+
+        let serialized = serde_json::to_value(&settings).expect("model DTO must serialize");
+        assert_eq!(serialized["activeProvider"], "opencode_go");
+        assert_eq!(
+            serialized["providers"][0]["enabledModels"],
+            json!(["deepseek-v4.1-flash", "glm-5.1"])
+        );
+        assert_eq!(serialized["providers"][0]["apiKeyEnv"], "OPENCODE_API_KEY");
+        assert_eq!(serialized["providers"][0]["apiKeyConfigured"], true);
+        assert_eq!(serialized["providers"][0]["apiKeySource"], "store");
+        assert!(serialized["providers"][0].get("apiKey").is_none());
+        assert!(serialized["providers"][0].get("api_key").is_none());
+        assert!(serialized.get("provider").is_none());
+
         let output = serde_json::to_string(&serialized).expect("JSON value must serialize");
         assert!(!output.contains("unexpected-core-secret"));
+        assert!(!format!("{:?}", settings).contains("unexpected-core-secret"));
     }
 
     #[test]
-    fn model_response_defaults_missing_enabled_models_to_empty() {
+    fn model_response_maps_empty_provider_list_as_offline_mode() {
         let settings = map_model_settings(&json!({
-            "provider": "ollama",
-            "model": "qwen2.5",
-            "base_url": "http://127.0.0.1:11434",
-            "api_key_env": "",
-            "api_key_configured": false,
-            "api_key_source": "none",
-            "available": true
+            "active_provider": "",
+            "available": false,
+            "providers": []
         }))
-        .expect("older core responses must stay readable");
+        .expect("offline model settings must map");
 
-        assert!(settings.enabled_models.is_empty());
+        assert_eq!(settings.active_provider, "");
+        assert!(!settings.available);
+        assert!(settings.providers.is_empty());
+
         let serialized = serde_json::to_value(settings).expect("model DTO must serialize");
-        assert_eq!(serialized["enabledModels"], json!([]));
+        assert_eq!(serialized["activeProvider"], "");
+        assert_eq!(serialized["available"], false);
+        assert_eq!(serialized["providers"], json!([]));
     }
 
     #[test]
-    fn model_patch_forwards_enabled_models() {
-        let patch: ModelSettingsPatch = serde_json::from_value(json!({
-            "model": "glm-4.6",
-            "enabledModels": ["glm-5.1", "glm-4.6"]
+    fn model_response_requires_provider_list_and_provider_fields() {
+        assert!(map_model_settings(&json!("unexpected")).is_err());
+        assert!(map_model_settings(&json!({
+            "active_provider": "",
+            "available": false
         }))
-        .expect("model patch must deserialize");
-        let core = model_settings_patch_to_core(&patch);
+        .is_err());
+        assert!(map_model_settings(&json!({
+            "active_provider": "",
+            "available": false,
+            "providers": {}
+        }))
+        .is_err());
 
-        assert_eq!(core["model"], "glm-4.6");
-        assert_eq!(core["enabled_models"], json!(["glm-5.1", "glm-4.6"]));
-        assert!(core.get("enabledModels").is_none());
-        assert!(core.get("provider").is_none());
+        let mut missing_models = provider_payload("ollama");
+        missing_models
+            .as_object_mut()
+            .expect("provider is an object")
+            .remove("enabled_models");
+        assert!(map_model_settings(&json!({
+            "active_provider": "ollama",
+            "available": false,
+            "providers": [missing_models]
+        }))
+        .is_err());
+
+        let mut missing_availability = provider_payload("ollama");
+        missing_availability
+            .as_object_mut()
+            .expect("provider is an object")
+            .remove("available");
+        assert!(map_model_settings(&json!({
+            "active_provider": "ollama",
+            "available": false,
+            "providers": [missing_availability]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn model_providers_patch_forwards_non_secret_list_in_snake_case() {
+        let patch: ModelProvidersPatch = serde_json::from_value(json!({
+            "activeProvider": "ollama",
+            "providers": [
+                {
+                    "id": "opencode_go",
+                    "label": "OpenCode Go",
+                    "kind": "opencode_go",
+                    "model": "deepseek-v4.1-flash",
+                    "enabledModels": ["deepseek-v4.1-flash"],
+                    "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+                    "apiKeyEnv": "OPENCODE_API_KEY"
+                },
+                {
+                    "id": "ollama",
+                    "label": "Ollama",
+                    "kind": "ollama",
+                    "model": "qwen2.5:7b",
+                    "enabledModels": [],
+                    "baseUrl": "http://127.0.0.1:11434",
+                    "apiKeyEnv": ""
+                }
+            ]
+        }))
+        .expect("providers patch must deserialize");
+        let core = model_providers_patch_to_core(&patch);
+
+        assert_eq!(core["active_provider"], "ollama");
+        assert_eq!(
+            core["providers"]
+                .as_array()
+                .expect("providers is an array")
+                .len(),
+            2
+        );
+        assert_eq!(core["providers"][0]["id"], "opencode_go");
+        assert_eq!(
+            core["providers"][0]["enabled_models"],
+            json!(["deepseek-v4.1-flash"])
+        );
+        assert_eq!(
+            core["providers"][0]["base_url"],
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+        assert_eq!(core["providers"][0]["api_key_env"], "OPENCODE_API_KEY");
+        assert!(core["providers"][0].get("enabledModels").is_none());
+        assert!(core["providers"][0].get("api_key").is_none());
+        assert!(core.get("activeProvider").is_none());
+    }
+
+    #[test]
+    fn model_providers_patch_forwards_empty_provider_list() {
+        let patch: ModelProvidersPatch = serde_json::from_value(json!({
+            "providers": [],
+            "activeProvider": ""
+        }))
+        .expect("empty providers patch must deserialize");
+
+        assert_eq!(
+            model_providers_patch_to_core(&patch),
+            json!({ "providers": [], "active_provider": "" })
+        );
+    }
+
+    #[test]
+    fn model_provider_key_forwards_only_supplied_fields() {
+        let input: ModelProviderKeyInput = serde_json::from_value(json!({
+            "providerId": "opencode_go",
+            "apiKey": "unit-test-secret"
+        }))
+        .expect("provider key input must deserialize");
+        let core = model_provider_key_to_core(&input);
+
+        assert_eq!(core["provider_id"], "opencode_go");
+        assert_eq!(core["api_key"], "unit-test-secret");
+        assert!(core.get("clear_api_key").is_none());
+        assert!(core.get("providerId").is_none());
+
+        // The key is write-only: neither the safe response nor its Debug form
+        // may echo it back to the UI or a log line.
+        let settings = map_model_settings(&json!({
+            "active_provider": "opencode_go",
+            "available": true,
+            "providers": [provider_payload("opencode_go")]
+        }))
+        .expect("model settings must map");
+        let serialized = serde_json::to_string(&settings).expect("model DTO must serialize");
+        assert!(!serialized.contains("unit-test-secret"));
+        assert!(!format!("{:?}", settings).contains("unit-test-secret"));
+
+        let clear: ModelProviderKeyInput = serde_json::from_value(json!({
+            "providerId": "ollama",
+            "clearApiKey": true
+        }))
+        .expect("clear patch must deserialize");
+        let core = model_provider_key_to_core(&clear);
+        assert_eq!(core["provider_id"], "ollama");
+        assert_eq!(core["clear_api_key"], true);
+        assert!(core.get("api_key").is_none());
+
+        let empty_key: ModelProviderKeyInput = serde_json::from_value(json!({
+            "providerId": "ollama",
+            "apiKey": ""
+        }))
+        .expect("empty key must deserialize");
+        let core = model_provider_key_to_core(&empty_key);
+        assert!(matches!(core.get("api_key"), Some(Value::String(value)) if value.is_empty()));
+        assert!(core.get("clear_api_key").is_none());
+
+        let explicit_false: ModelProviderKeyInput = serde_json::from_value(json!({
+            "providerId": "ollama",
+            "clearApiKey": false
+        }))
+        .expect("explicit false must deserialize");
+        let core = model_provider_key_to_core(&explicit_false);
+        assert_eq!(core["clear_api_key"], false);
+        assert!(core.get("api_key").is_none());
     }
 
     #[test]
     fn model_list_params_wrap_only_supplied_draft_fields() {
         let input: ModelListInput = serde_json::from_value(json!({
+            "providerId": "opencode_go",
             "provider": "openai_compatible",
             "baseUrl": "https://api.example.test/v1/",
             "apiKeyEnv": "EXAMPLE_KEY",
@@ -1128,6 +1562,7 @@ mod tests {
         .expect("model list input must deserialize");
         let params = model_list_params(&input);
 
+        assert_eq!(params["settings"]["provider_id"], "opencode_go");
         assert_eq!(params["settings"]["provider"], "openai_compatible");
         assert_eq!(
             params["settings"]["base_url"],
@@ -1140,7 +1575,7 @@ mod tests {
                 .as_object()
                 .expect("settings is an object")
                 .len(),
-            4
+            5
         );
         assert!(params.get("input").is_none());
 
@@ -1172,6 +1607,7 @@ mod tests {
     #[test]
     fn model_probe_params_wrap_only_supplied_draft_fields() {
         let input: ModelProbeInput = serde_json::from_value(json!({
+            "providerId": "opencode_go",
             "provider": "opencode_go",
             "model": "deepseek-v4.1-flash",
             "baseUrl": "https://opencode.ai/inference/go/openai/v1",
@@ -1181,6 +1617,7 @@ mod tests {
         .expect("model probe input must deserialize");
         let params = model_probe_params(&input);
 
+        assert_eq!(params["settings"]["provider_id"], "opencode_go");
         assert_eq!(params["settings"]["provider"], "opencode_go");
         assert_eq!(params["settings"]["model"], "deepseek-v4.1-flash");
         assert_eq!(
@@ -1194,7 +1631,15 @@ mod tests {
                 .as_object()
                 .expect("settings is an object")
                 .len(),
-            5
+            6
+        );
+
+        let without_provider_id: ModelProbeInput =
+            serde_json::from_value(json!({ "model": "qwen2.5:7b" }))
+                .expect("minimal probe input must deserialize");
+        assert_eq!(
+            model_probe_params(&without_provider_id),
+            json!({ "settings": { "model": "qwen2.5:7b" } })
         );
     }
 
@@ -1212,43 +1657,6 @@ mod tests {
         assert_eq!(serialized["model"], "deepseek-v4.1-flash");
         assert_eq!(serialized["reply"], "");
         assert!(map_model_probe(&json!({"provider": "opencode_go"})).is_err());
-    }
-
-    #[test]
-    fn model_patch_deserializes_camel_case_and_forwards_write_only_fields() {
-        let patch: ModelSettingsPatch = serde_json::from_value(json!({
-            "provider": "opencode_go",
-            "model": "glm-5.1",
-            "apiKey": "unit-test-secret",
-            "clearApiKey": false
-        }))
-        .expect("model patch must deserialize");
-        let core = model_settings_patch_to_core(&patch);
-
-        assert_eq!(core["provider"], "opencode_go");
-        assert_eq!(core["model"], "glm-5.1");
-        assert!(core.get("base_url").is_none());
-        assert!(core.get("api_key_env").is_none());
-        let key_forwarded = core.get("api_key").and_then(Value::as_str) == Some("unit-test-secret");
-        assert!(
-            key_forwarded,
-            "the private request must contain the exact API key"
-        );
-        assert_eq!(core["clear_api_key"], false);
-    }
-
-    #[test]
-    fn model_patch_preserves_empty_key_and_explicit_clear_for_core_semantics() {
-        let patch: ModelSettingsPatch = serde_json::from_value(json!({
-            "apiKey": "",
-            "clearApiKey": true
-        }))
-        .expect("model patch must deserialize");
-        let core = model_settings_patch_to_core(&patch);
-
-        assert!(matches!(core.get("api_key"), Some(Value::String(value)) if value.is_empty()));
-        assert_eq!(core["clear_api_key"], true);
-        assert!(core.get("provider").is_none());
     }
 
     #[test]
@@ -1271,5 +1679,237 @@ mod tests {
         assert_eq!(serialized["defaultDataDir"], "C:\\Users\\me\\.infoworld");
         assert_eq!(serialized["configuredDataDir"], "D:\\next");
         assert_eq!(serialized["restartRequired"], true);
+    }
+
+    #[test]
+    fn maps_agent_run_started_to_camel_case() {
+        let started = map_agent_run_started(&json!({
+            "run_id": "run-1",
+            "session_id": "session-1"
+        }))
+        .expect("run receipt must map");
+        assert_eq!(started.run_id, "run-1");
+        assert_eq!(started.session_id, "session-1");
+        assert_eq!(
+            serde_json::to_value(&started).expect("run receipt must serialize"),
+            json!({"runId": "run-1", "sessionId": "session-1"})
+        );
+
+        assert!(map_agent_run_started(&json!("unexpected")).is_err());
+        assert!(map_agent_run_started(&json!({"session_id": "session-1"})).is_err());
+        assert!(map_agent_run_started(&json!({"run_id": "run-1"})).is_err());
+        assert!(map_agent_run_started(&json!({"run_id": 1, "session_id": "session-1"})).is_err());
+    }
+
+    #[test]
+    fn maps_text_and_tool_events_with_optional_fields() {
+        let text = map_agent_stream_event(&json!({"type": "text", "text": "根据检索结果……"}))
+            .expect("text event must map");
+        assert_eq!(text.kind, "text");
+        assert_eq!(text.text.as_deref(), Some("根据检索结果……"));
+        assert_eq!(text.phase, None);
+        assert_eq!(text.name, None);
+        assert_eq!(text.ok, None);
+
+        let tool_start = map_agent_stream_event(&json!({
+            "type": "tool",
+            "phase": "start",
+            "name": "info_search"
+        }))
+        .expect("tool start event must map");
+        assert_eq!(tool_start.text, None);
+        assert_eq!(tool_start.phase.as_deref(), Some("start"));
+        assert_eq!(tool_start.name.as_deref(), Some("info_search"));
+        assert_eq!(tool_start.ok, None);
+
+        let tool_end = map_agent_stream_event(&json!({
+            "type": "tool",
+            "phase": "end",
+            "name": "info_search",
+            "ok": false
+        }))
+        .expect("tool end event must map");
+        assert_eq!(tool_end.ok, Some(false));
+
+        // Null optionals are equivalent to missing ones.
+        let nulls = map_agent_stream_event(&json!({
+            "type": "text",
+            "text": "x",
+            "phase": null,
+            "name": null,
+            "ok": null
+        }))
+        .expect("null optionals must map");
+        assert_eq!(nulls.phase, None);
+        assert_eq!(nulls.name, None);
+        assert_eq!(nulls.ok, None);
+
+        // Unknown types pass through unchanged for the frontend to ignore.
+        let unknown = map_agent_stream_event(&json!({"type": "future_event"}))
+            .expect("unknown event type must pass through");
+        assert_eq!(unknown.kind, "future_event");
+        assert!(unknown.text.is_none());
+
+        let serialized = serde_json::to_value(text).expect("event must serialize");
+        assert_eq!(serialized["type"], "text");
+        assert_eq!(serialized["text"], "根据检索结果……");
+        assert!(serialized["phase"].is_null());
+        assert!(serialized["name"].is_null());
+        assert!(serialized["ok"].is_null());
+        assert!(serialized.get("kind").is_none());
+    }
+
+    #[test]
+    fn agent_event_rejects_missing_or_malformed_required_fields() {
+        assert!(map_agent_stream_event(&json!("unexpected")).is_err());
+        assert!(map_agent_stream_event(&json!({"text": "no type"})).is_err());
+        assert!(map_agent_stream_event(&json!({"type": 3})).is_err());
+        assert!(map_agent_stream_event(&json!({"type": "text", "text": 3})).is_err());
+        assert!(map_agent_stream_event(&json!({"type": "tool", "ok": "yes"})).is_err());
+    }
+
+    #[test]
+    fn maps_agent_run_page_increments() {
+        let page = map_agent_run_page(&json!({
+            "run_id": "run-1",
+            "cursor": 3,
+            "events": [
+                {"type": "tool", "phase": "start", "name": "info_search"},
+                {"type": "tool", "phase": "end", "name": "info_search", "ok": true},
+                {"type": "text", "text": "根据检索结果……"}
+            ],
+            "done": false,
+            "result": null
+        }))
+        .expect("event page must map");
+
+        assert_eq!(page.run_id, "run-1");
+        assert_eq!(page.cursor, 3);
+        assert_eq!(page.events.len(), 3);
+        assert_eq!(page.events[0].name.as_deref(), Some("info_search"));
+        assert_eq!(page.events[1].ok, Some(true));
+        assert_eq!(page.events[2].text.as_deref(), Some("根据检索结果……"));
+        assert!(!page.done);
+        assert!(page.result.is_none());
+
+        let serialized = serde_json::to_value(&page).expect("event page must serialize");
+        assert_eq!(serialized["runId"], "run-1");
+        assert_eq!(serialized["cursor"], 3);
+        assert_eq!(serialized["events"][0]["type"], "tool");
+        assert_eq!(serialized["events"][1]["ok"], true);
+        assert_eq!(serialized["events"][2]["text"], "根据检索结果……");
+        assert_eq!(serialized["done"], false);
+        assert!(serialized["result"].is_null());
+        assert!(serialized.get("run_id").is_none());
+    }
+
+    #[test]
+    fn maps_agent_run_page_final_cancelled_result() {
+        let page = map_agent_run_page(&json!({
+            "run_id": "run-2",
+            "cursor": 1,
+            "events": [{"type": "text", "text": "已生成的部分回答"}],
+            "done": true,
+            "result": {
+                "session_id": "session-2",
+                "mode": "llm",
+                "status": "cancelled",
+                "answer": "已生成的部分回答",
+                "steps": 1,
+                "citations": []
+            }
+        }))
+        .expect("finished page must map");
+
+        assert!(page.done);
+        let result = page.result.expect("finished page must carry a result");
+        assert_eq!(result.status, "cancelled");
+        assert_eq!(result.answer.as_deref(), Some("已生成的部分回答"));
+        assert_eq!(result.steps, 1);
+        assert!(result.citations.is_empty());
+
+        // A cancelled run without partial text keeps the null answer.
+        let quiet = map_agent_ask(&json!({
+            "session_id": "session-3",
+            "mode": "llm",
+            "status": "cancelled",
+            "answer": null,
+            "steps": 1,
+            "citations": []
+        }))
+        .expect("cancelled result without text must map");
+        assert_eq!(quiet.status, "cancelled");
+        assert_eq!(quiet.answer, None);
+    }
+
+    #[test]
+    fn agent_run_page_rejects_missing_or_malformed_fields() {
+        assert!(map_agent_run_page(&json!("unexpected")).is_err());
+        // run_id is required and must be a string.
+        assert!(map_agent_run_page(&json!({"cursor": 0, "events": [], "done": false})).is_err());
+        assert!(map_agent_run_page(
+            &json!({"run_id": 1, "cursor": 0, "events": [], "done": false})
+        )
+        .is_err());
+        // cursor is required and must be an unsigned integer.
+        assert!(
+            map_agent_run_page(&json!({"run_id": "run-1", "events": [], "done": false})).is_err()
+        );
+        assert!(map_agent_run_page(&json!({
+            "run_id": "run-1", "cursor": -1, "events": [], "done": false
+        }))
+        .is_err());
+        // events is required and must be an array.
+        assert!(
+            map_agent_run_page(&json!({"run_id": "run-1", "cursor": 0, "done": false})).is_err()
+        );
+        assert!(map_agent_run_page(&json!({
+            "run_id": "run-1", "cursor": 0, "events": {}, "done": false
+        }))
+        .is_err());
+        assert!(map_agent_run_page(&json!({
+            "run_id": "run-1", "cursor": 0, "events": [{"type": 1}], "done": false
+        }))
+        .is_err());
+        // done is required and must be a boolean.
+        assert!(
+            map_agent_run_page(&json!({"run_id": "run-1", "cursor": 0, "events": []})).is_err()
+        );
+        assert!(map_agent_run_page(&json!({
+            "run_id": "run-1", "cursor": 0, "events": [], "done": "no"
+        }))
+        .is_err());
+        // A present result must be a valid AgentAskResult object.
+        assert!(map_agent_run_page(&json!({
+            "run_id": "run-1", "cursor": 0, "events": [], "done": true, "result": "unexpected"
+        }))
+        .is_err());
+        assert!(map_agent_run_page(&json!({
+            "run_id": "run-1", "cursor": 0, "events": [], "done": true,
+            "result": {
+                "mode": "llm", "status": "answered", "answer": null, "steps": 0,
+                "citations": []
+            }
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn maps_agent_cancel_result() {
+        let cancelled =
+            map_agent_cancel_result(&json!({"cancelled": true})).expect("cancel response must map");
+        assert!(cancelled.cancelled);
+        assert_eq!(
+            serde_json::to_value(&cancelled).expect("cancel response must serialize"),
+            json!({"cancelled": true})
+        );
+
+        let finished = map_agent_cancel_result(&json!({"cancelled": false}))
+            .expect("already-finished response must map");
+        assert!(!finished.cancelled);
+
+        assert!(map_agent_cancel_result(&json!("unexpected")).is_err());
+        assert!(map_agent_cancel_result(&json!({})).is_err());
+        assert!(map_agent_cancel_result(&json!({"cancelled": "yes"})).is_err());
     }
 }

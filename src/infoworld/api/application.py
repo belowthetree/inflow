@@ -57,6 +57,9 @@ _PUBLIC_OPERATIONS = frozenset(
         "ask",
         "agent_ask",
         "agent_audit",
+        "agent_start",
+        "agent_events",
+        "agent_cancel",
         "get_job",
         "list_jobs",
         "job_counts",
@@ -69,7 +72,8 @@ _PUBLIC_OPERATIONS = frozenset(
         "get_rag_settings",
         "update_rag_settings",
         "get_model_settings",
-        "update_model_settings",
+        "save_model_providers",
+        "update_model_provider_key",
         "list_models",
         "test_model",
         "get_storage_settings",
@@ -478,6 +482,35 @@ class ApplicationAPI:
         )
         return {"entries": entries, "count": len(entries)}
 
+    def agent_start(
+        self,
+        question: str,
+        *,
+        session_id: str | None = None,
+        mode: str = "auto",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Start a streaming agent run and return its id immediately."""
+
+        return self._service.start_agent_run(
+            question,
+            session_id=session_id,
+            mode=mode,
+            limit=limit,
+        )
+
+    def agent_events(
+        self, run_id: str, cursor: int = 0
+    ) -> dict[str, Any]:
+        """Return the events produced after ``cursor`` (never waits)."""
+
+        return self._service.read_agent_run(run_id, cursor)
+
+    def agent_cancel(self, run_id: str) -> dict[str, Any]:
+        """Ask a streaming run to stop; false once it already finished."""
+
+        return self._service.cancel_agent_run(run_id)
+
     # ------------------------------------------------------------------
     # Durable background jobs
     # ------------------------------------------------------------------
@@ -586,16 +619,23 @@ class ApplicationAPI:
         return self._service.update_rag_settings(settings)
 
     def get_model_settings(self) -> dict[str, Any]:
-        """Return the focused desktop model DTO without credential material."""
+        """Return the nested model DTO without credential material."""
 
         return self._service.model_settings()
 
-    def update_model_settings(
+    def save_model_providers(
         self, settings: Mapping[str, Any]
     ) -> dict[str, Any]:
-        """Update model selection and/or the write-only credential."""
+        """Replace the provider list and active provider in one write."""
 
-        return self._service.update_model_settings(settings)
+        return self._service.save_model_providers(settings)
+
+    def update_model_provider_key(
+        self, settings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Save or clear one provider's write-only credential."""
+
+        return self._service.update_model_provider_key(settings)
 
     def list_models(
         self, settings: Mapping[str, Any] | None = None

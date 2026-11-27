@@ -4,6 +4,10 @@ import type { DesktopBridge, DesktopBridgeErrorCode } from "./DesktopBridge";
 import type {
   AgentAskInput,
   AgentAskResult,
+  AgentCancelResult,
+  AgentRunPage,
+  AgentRunStarted,
+  AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
   CaptureTextInput,
@@ -17,8 +21,9 @@ import type {
   ModelListResult,
   ModelProbeInput,
   ModelProbeResult,
+  ModelProviderInput,
+  ModelProviderKeyPatch,
   ModelSettings,
-  ModelSettingsPatch,
   ParsingSettings,
   ParsingStatus,
   SearchItemsInput,
@@ -57,15 +62,39 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<AgentAskResult>("agent_ask", { input });
   }
 
+  async agentStart(input: AgentStartInput): Promise<AgentRunStarted> {
+    return this.call<AgentRunStarted>("agent_start", { input });
+  }
+
+  async agentEvents(runId: string, cursor: number): Promise<AgentRunPage> {
+    return this.call<AgentRunPage>("agent_events", { runId, cursor });
+  }
+
+  async agentCancel(runId: string): Promise<AgentCancelResult> {
+    return this.call<AgentCancelResult>("agent_cancel", { runId });
+  }
+
   async getModelSettings(): Promise<ModelSettings> {
     return this.call<ModelSettings>("get_model_settings");
   }
 
-  async updateModelSettings(
-    settings: ModelSettingsPatch,
+  async saveModelProviders(
+    providers: ModelProviderInput[],
+    activeProvider: string,
+  ): Promise<ModelSettings> {
+    return this.call<ModelSettings>("save_model_providers", {
+      settings: { providers, activeProvider },
+    });
+  }
+
+  async updateModelProviderKey(
+    providerId: string,
+    patch: ModelProviderKeyPatch,
   ): Promise<ModelSettings> {
     // 不在桥接层读取、拼接或记录 apiKey；仅按只写契约转发补丁。
-    return this.call<ModelSettings>("update_model_settings", { settings });
+    return this.call<ModelSettings>("update_model_provider_key", {
+      settings: { providerId, ...patch },
+    });
   }
 
   async listModels(input: ModelListInput): Promise<ModelListResult> {

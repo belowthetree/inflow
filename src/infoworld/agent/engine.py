@@ -23,10 +23,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ..domain.errors import InfoWorldError, ValidationError
-from ..rag.chat import ChatProvider, ChatReply, ToolCall
+from ..rag.chat import ChatCancelled, ChatProvider, ChatReply, ToolCall
 from .registry import ToolRegistry, parameters_schema, summarize_arguments
 from .types import AgentPolicy, AgentRunResult, ToolCallRecord, ToolContext
 
@@ -106,6 +106,8 @@ class AgentEngine:
         system_prompt: str | None = None,
         max_steps: int | None = None,
         confirmed_tools: frozenset[str] = frozenset(),
+        on_event: Callable[[Mapping[str, Any]], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
     ) -> AgentRunResult:
         """Run the tool-calling loop and return an :class:`AgentRunResult`.
 
@@ -113,12 +115,22 @@ class AgentEngine:
         replied exactly ``INSUFFICIENT_EVIDENCE``), ``max_steps`` (loop
         budget exhausted), ``llm_unavailable`` (no provider configured or the
         provider raised), ``empty_reply`` (a reply with neither text nor tool
-        calls), and ``policy_denied`` (reserved for callers that pre-deny a
-        run; this loop reports denials as ordinary tool results instead).
+        calls), ``cancelled`` (the caller's ``cancel`` flag stopped the run;
+        the answer is whatever text had already streamed) and ``policy_denied``
+        (reserved for callers that pre-deny a run; this loop reports denials as
+        ordinary tool results instead).
 
         ``steps`` counts model turns attempted (provider errors included).
         Every tool call is audited by the registry using the audit store given
         to this engine (falling back to the registry's own store).
+
+        Streaming: when the provider exposes a callable ``chat_stream`` it is
+        used and every content delta is forwarded to ``on_event`` as
+        ``{"type": "text", "text": ...}``; otherwise ``chat()`` is used and the
+        full text is emitted once.  Every tool invocation emits a ``tool``
+        start event and a matching end event with ``ok``.  ``on_event`` must
+        never raise (failures are ignored) and ``cancel`` is polled between
+        steps; providers also receive it so an open stream can stop promptly.
         """
 
         question_text = _required_text(
@@ -126,6 +138,7 @@ class AgentEngine:
         )
         if not isinstance(policy, AgentPolicy):
             raise ValidationError("policy must be an AgentPolicy", field="policy")
+        _validate_stream_hooks(on_event, cancel)
         step_limit = _resolve_step_limit(max_steps, policy)
         context = ToolContext(
             session_id=session_id, confirmed_tools=confirmed_tools
@@ -157,11 +170,41 @@ class AgentEngine:
         trace: list[ToolCallRecord] = []
         steps = 0
         last_assistant_text: str | None = None
+        streamer = getattr(provider, "chat_stream", None)
+        if not callable(streamer):
+            streamer = None
 
         while steps < step_limit:
+            if _cancel_requested(cancel):
+                return _result(
+                    "cancelled",
+                    last_assistant_text,
+                    steps,
+                    trace,
+                    context,
+                    messages,
+                )
             steps += 1
+            streamed_parts: list[str] = []
             try:
-                reply = provider.chat(messages, tools=tools)
+                if streamer is not None:
+                    reply = streamer(
+                        messages,
+                        tools=tools,
+                        on_text=_text_sink(streamed_parts, on_event),
+                        cancel=cancel,
+                    )
+                else:
+                    reply = provider.chat(messages, tools=tools)
+            except ChatCancelled as exc:
+                return _result(
+                    "cancelled",
+                    _cancelled_answer(exc, streamed_parts),
+                    steps,
+                    trace,
+                    context,
+                    messages,
+                )
             except InfoWorldError:
                 # ChatError (including code "llm_unavailable") or any other
                 # structured provider failure: keep collected evidence, never
@@ -176,8 +219,24 @@ class AgentEngine:
                 )
 
             text, tool_calls = _reply_parts(reply)
+            if streamer is None:
+                if isinstance(text, str) and text:
+                    _emit(on_event, {"type": "text", "text": text})
+            elif not text and streamed_parts:
+                # A streaming provider that returns no final text still
+                # produced the visible answer delta by delta.
+                text = "".join(streamed_parts)
 
             if tool_calls:
+                if _cancel_requested(cancel):
+                    return _result(
+                        "cancelled",
+                        (text or None) or last_assistant_text,
+                        steps,
+                        trace,
+                        context,
+                        messages,
+                    )
                 messages.append(
                     {
                         "role": "assistant",
@@ -198,7 +257,24 @@ class AgentEngine:
                 if isinstance(text, str) and text.strip():
                     last_assistant_text = text
                 for call in tool_calls:
+                    _emit(
+                        on_event,
+                        {
+                            "type": "tool",
+                            "phase": "start",
+                            "name": call.name,
+                        },
+                    )
                     tool_result = self._invoke_tool(call, context, policy)
+                    _emit(
+                        on_event,
+                        {
+                            "type": "tool",
+                            "phase": "end",
+                            "name": call.name,
+                            "ok": tool_result.get("ok") is not False,
+                        },
+                    )
                     messages.append(
                         {
                             "role": "tool",
@@ -318,6 +394,66 @@ class AgentEngine:
 # ----------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------
+def _cancelled_answer(
+    exc: BaseException, streamed_parts: Sequence[str]
+) -> str | None:
+    """Return the partial text of a cancelled model turn, or ``None``."""
+
+    partial = getattr(exc, "partial_text", "")
+    if not isinstance(partial, str) or not partial:
+        partial = "".join(streamed_parts)
+    cleaned = partial.strip()
+    return cleaned or None
+
+
+def _cancel_requested(cancel: Callable[[], bool] | None) -> bool:
+    if cancel is None:
+        return False
+    try:
+        return bool(cancel())
+    except Exception:  # noqa: BLE001 - a broken flag must not break the run
+        return False
+
+
+def _validate_stream_hooks(
+    on_event: Callable[[Mapping[str, Any]], None] | None,
+    cancel: Callable[[], bool] | None,
+) -> None:
+    if on_event is not None and not callable(on_event):
+        raise ValidationError("on_event must be callable", field="on_event")
+    if cancel is not None and not callable(cancel):
+        raise ValidationError("cancel must be callable", field="cancel")
+
+
+def _emit(
+    on_event: Callable[[Mapping[str, Any]], None] | None,
+    event: Mapping[str, Any],
+) -> None:
+    """Deliver one progress event, ignoring observer failures."""
+
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception:  # noqa: BLE001 - progress reporting is best effort
+        return
+
+
+def _text_sink(
+    streamed_parts: list[str],
+    on_event: Callable[[Mapping[str, Any]], None] | None,
+) -> Callable[[str], None]:
+    """Build the ``on_text`` callback for one streaming model turn."""
+
+    def sink(delta: str) -> None:
+        if not isinstance(delta, str) or not delta:
+            return
+        streamed_parts.append(delta)
+        _emit(on_event, {"type": "text", "text": delta})
+
+    return sink
+
+
 def _result(
     status: str,
     answer: str | None,

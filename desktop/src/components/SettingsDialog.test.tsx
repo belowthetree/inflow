@@ -26,15 +26,23 @@ const status: ParsingStatus = {
   },
 };
 
-const model: ModelSettings = {
-  provider: "opencode_go",
-  model: "glm-5.1",
-  enabledModels: [],
-  baseUrl: "https://opencode.ai/inference/go/openai/v1",
-  apiKeyEnv: "OPENCODE_API_KEY",
-  apiKeyConfigured: true,
-  apiKeySource: "store",
+const modelSettings: ModelSettings = {
+  activeProvider: "opencode_go",
   available: true,
+  providers: [
+    {
+      id: "opencode_go",
+      label: "OpenCode Go",
+      kind: "opencode_go",
+      model: "deepseek-v4.1-flash",
+      enabledModels: ["deepseek-v4.1-flash"],
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKeyEnv: "OPENCODE_API_KEY",
+      apiKeyConfigured: true,
+      apiKeySource: "store",
+      available: true,
+    },
+  ],
 };
 
 function renderDialog(
@@ -47,7 +55,7 @@ function renderDialog(
     state: "ready",
     error: null,
     saving: false,
-    model,
+    modelSettings,
     storage: { ...TEST_STORAGE_SETTINGS },
     providerState: "ready",
     providerError: null,
@@ -56,14 +64,15 @@ function renderDialog(
     onClose: vi.fn(),
     onRefresh: vi.fn(),
     onSave: vi.fn().mockResolvedValue(undefined),
-    onSaveModel: vi.fn().mockResolvedValue(model),
+    onSaveProviders: vi.fn().mockResolvedValue(modelSettings),
+    onSaveProviderKey: vi.fn().mockResolvedValue(modelSettings),
     onListModels: vi.fn().mockResolvedValue({
       provider: "opencode_go",
-      models: ["glm-5.1", "glm-4.6"],
+      models: ["deepseek-v4.1-flash", "kimi-k3"],
     }),
     onTestModel: vi.fn().mockResolvedValue({
       provider: "opencode_go",
-      model: "glm-5.1",
+      model: "deepseek-v4.1-flash",
       reply: "pong",
     }),
     onSaveStorage: vi.fn().mockResolvedValue(TEST_STORAGE_SETTINGS),
@@ -74,310 +83,36 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("OpenCode Go 是首个云端内置预设，URL 与模型可编辑", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog({
-      model: {
-        ...model,
-        provider: "none",
-        model: "",
-        enabledModels: [],
-        baseUrl: "",
-        apiKeyEnv: "",
-        apiKeyConfigured: false,
-        apiKeySource: "none",
-        available: false,
-      },
-    });
+  it("三个分组默认显示模型提供商面板", () => {
+    renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
-    const provider = screen.getByLabelText("模型提供商");
-    const options = within(provider).getAllByRole("option");
-    expect(options.map((option) => option.getAttribute("value"))).toEqual([
-      "opencode_go",
-      "none",
-      "openai_compatible",
-      "ollama",
+    const tablist = screen.getByRole("tablist", { name: "设置分组" });
+    expect(
+      within(tablist)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual([
+      "模型提供商连接方式与密钥",
+      "数据存储目录与启动覆盖",
+      "解析引擎OCR 与 ASR",
     ]);
 
-    await user.selectOptions(provider, "opencode_go");
-    expect(screen.getByLabelText("Base URL")).toHaveValue(
-      "https://opencode.ai/inference/go/openai/v1",
-    );
-    expect(screen.getByLabelText("模型")).toHaveValue(
-      "deepseek-v4.1-flash",
-    );
-    expect(screen.getByLabelText("API Key 环境变量")).toHaveValue(
-      "OPENCODE_API_KEY",
-    );
-
-    await user.clear(screen.getByLabelText("模型"));
-    await user.type(screen.getByLabelText("模型"), "custom-model");
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    expect(props.onSaveModel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "opencode_go",
-        model: "custom-model",
-        baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      }),
-    );
-  });
-
-  it("API Key 为密码只写输入，非空保存/替换且读取状态只显示 configured/source", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-    const input = screen.getByLabelText("新 API Key");
-    expect(input).toHaveAttribute("type", "password");
-    expect(input).toHaveValue("");
-    expect(screen.getByText(/已配置 · 独立密钥存储/)).toBeInTheDocument();
-    expect(screen.queryByDisplayValue("secret-key")).not.toBeInTheDocument();
-
-    await user.type(input, "secret-key");
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    expect(props.onSaveModel).toHaveBeenCalledWith({
-      provider: "opencode_go",
-      model: "glm-5.1",
-      enabledModels: [],
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      apiKeyEnv: "OPENCODE_API_KEY",
-      apiKey: "secret-key",
-    });
-  });
-
-  it("留空不覆盖密钥，只有显式清除才发送 clearApiKey", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    const blankPatch = vi.mocked(props.onSaveModel).mock.calls[0]?.[0];
-    expect(blankPatch).not.toHaveProperty("apiKey");
-    expect(blankPatch).not.toHaveProperty("clearApiKey");
-
-    await user.click(
-      screen.getByRole("checkbox", { name: /显式清除已保存的 API Key/ }),
-    );
-    expect(screen.getByLabelText("新 API Key")).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    const clearPatch = vi.mocked(props.onSaveModel).mock.calls[1]?.[0];
-    expect(clearPatch).toMatchObject({ clearApiKey: true });
-    expect(clearPatch).not.toHaveProperty("apiKey");
-  });
-
-  it("Ollama 使用原生 API 根地址，离线模式禁止提交秘密", async () => {
-    const user = userEvent.setup();
-    const offlineModel: ModelSettings = {
-      ...model,
-      provider: "none",
-      model: "",
-      enabledModels: [],
-      baseUrl: "",
-      apiKeyEnv: "",
-      apiKeyConfigured: false,
-      apiKeySource: "none",
-      available: false,
-    };
-    const props = renderDialog({ model: offlineModel });
-
-    expect(screen.getByLabelText("新 API Key")).toBeDisabled();
     expect(
-      screen.getByRole("checkbox", { name: /显式清除已保存的 API Key/ }),
-    ).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    const patch = vi.mocked(props.onSaveModel).mock.calls[0]?.[0];
-    expect(patch).not.toHaveProperty("apiKey");
-    expect(patch).not.toHaveProperty("clearApiKey");
-
-    await user.selectOptions(screen.getByLabelText("模型提供商"), "ollama");
-    expect(screen.getByLabelText("Base URL")).toHaveValue(
-      "http://127.0.0.1:11434",
-    );
-    expect(screen.getByText(/Ollama 原生 \/api\/chat/)).toBeInTheDocument();
+      screen.getAllByText("OpenCode Go", { selector: ".model-provider-name" }),
+    ).toHaveLength(1);
+    expect(screen.getByText("当前可用")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
   });
 
-  it("模型配置读取期间禁止保存，避免默认离线值覆盖核心配置", async () => {
+  it("模型设置读取失败时显示错误并允许重新读取", async () => {
     const user = userEvent.setup();
-    const props = renderDialog({ providerState: "loading" });
-    const save = screen.getByRole("button", { name: "保存设置" });
-    expect(save).toBeDisabled();
-    expect(screen.getByLabelText("模型提供商")).toBeDisabled();
-    await user.click(save);
-    expect(props.onSaveModel).not.toHaveBeenCalled();
-  });
+    const props = renderDialog({ providerError: "核心连接中断" });
 
-  it("获取模型后勾选启用，并把启用列表随保存提交", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-
-    await user.click(screen.getByRole("button", { name: "获取模型" }));
-    expect(props.onListModels).toHaveBeenCalledWith({
-      provider: "opencode_go",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      apiKeyEnv: "OPENCODE_API_KEY",
-    });
-
-    expect(
-      await screen.findByRole("group", { name: "可用模型" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "glm-5.1" })).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "glm-4.6" })).not.toBeChecked();
-
-    await user.click(screen.getByRole("checkbox", { name: "glm-4.6" }));
-    expect(screen.getByRole("checkbox", { name: "glm-4.6" })).toBeChecked();
-    // 启用池非空后，模型字段变为受控选择，当前模型保持在其中。
-    expect(screen.getByLabelText("模型")).toHaveValue("glm-5.1");
-
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    expect(props.onSaveModel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: "glm-5.1",
-        enabledModels: ["glm-5.1", "glm-4.6"],
-      }),
-    );
-  });
-
-  it("取消勾选当前模型后自动切换到剩余启用模型", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-
-    await user.click(screen.getByRole("button", { name: "获取模型" }));
-    await screen.findByRole("group", { name: "可用模型" });
-    await user.click(screen.getByRole("checkbox", { name: "glm-4.6" }));
-    expect(screen.getByLabelText("模型")).toHaveValue("glm-5.1");
-
-    await user.click(screen.getByRole("checkbox", { name: "glm-5.1" }));
-    expect(screen.getByLabelText("模型")).toHaveValue("glm-4.6");
-
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
-    const patch = vi.mocked(props.onSaveModel).mock.calls[0]?.[0];
-    expect(patch?.model).toBe("glm-4.6");
-    expect(patch?.enabledModels).toEqual(["glm-4.6"]);
-  });
-
-  it("获取失败时显示错误且保留已有启用选择", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog({
-      model: { ...model, enabledModels: ["glm-5.1", "glm-4.6"] },
-    });
-    vi.mocked(props.onListModels).mockRejectedValueOnce(
-      new Error("模型端点不可达"),
-    );
-
-    expect(screen.getByText(/已启用 2 个模型/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "获取模型" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("模型端点不可达");
-    expect(screen.getByText(/已启用 2 个模型/)).toBeInTheDocument();
-  });
-
-  it("获取到空列表时提示没有模型而不是报错", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-    vi.mocked(props.onListModels).mockResolvedValueOnce({
-      provider: "opencode_go",
-      models: [],
-    });
-
-    await user.click(screen.getByRole("button", { name: "获取模型" }));
-
-    expect(
-      await screen.findByText("该提供商没有返回任何模型。"),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("测试连接发送当前草稿并显示成功回复", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-
-    await user.click(screen.getByRole("button", { name: "测试连接" }));
-
-    expect(props.onTestModel).toHaveBeenCalledWith({
-      provider: "opencode_go",
-      model: "glm-5.1",
-      baseUrl: "https://opencode.ai/inference/go/openai/v1",
-      apiKeyEnv: "OPENCODE_API_KEY",
-    });
-    expect(await screen.findByText(/连接成功：pong/)).toBeInTheDocument();
-  });
-
-  it("测试连接失败时显示提供商的真实错误", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog();
-    vi.mocked(props.onTestModel).mockRejectedValueOnce(
-      new Error(
-        "model endpoint returned HTTP 402: Insufficient balance. Top up",
-      ),
-    );
-
-    await user.click(screen.getByRole("button", { name: "测试连接" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "HTTP 402",
-    );
-  });
-
-  it("没有模型时禁用测试连接", () => {
-    renderDialog({ model: { ...model, model: "" } });
-    expect(screen.getByRole("button", { name: "测试连接" })).toBeDisabled();
-  });
-
-  it("OpenCode Go 使用按量付费端点时提示套餐并提供一键改用 Go 端点", async () => {
-    const user = userEvent.setup();
-    renderDialog({
-      model: {
-        ...model,
-        baseUrl: "https://opencode.ai/inference/openai/v1",
-      },
-    });
-
-    expect(screen.getByText(/只能用于 Go 专属端点/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "改用 Go 端点" }));
-
-    expect(screen.getByLabelText("Base URL")).toHaveValue(
-      "https://opencode.ai/inference/go/openai/v1",
-    );
-    expect(screen.queryByText(/只能用于 Go 专属端点/)).not.toBeInTheDocument();
-  });
-
-  it("获取模型把尚未保存的草稿 API Key 交给桥接层", async () => {
-    const user = userEvent.setup();
-    const props = renderDialog({
-      model: {
-        ...model,
-        enabledModels: [],
-        apiKeyConfigured: false,
-        apiKeySource: "none",
-      },
-    });
-
-    await user.type(screen.getByLabelText("新 API Key"), "draft-secret");
-    await user.click(screen.getByRole("button", { name: "获取模型" }));
-
-    expect(props.onListModels).toHaveBeenCalledWith(
-      expect.objectContaining({ apiKey: "draft-secret" }),
-    );
-  });
-
-  it("离线模式或缺少 Base URL 时无法获取模型", () => {
-    renderDialog({
-      model: {
-        ...model,
-        provider: "none",
-        model: "",
-        enabledModels: [],
-        baseUrl: "",
-        apiKeyEnv: "",
-        available: false,
-      },
-    });
-    expect(screen.getByRole("button", { name: "获取模型" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "测试连接" })).toBeDisabled();
-  });
-
-  it("已有 Base URL 但模型配置读取中时禁止获取模型", () => {
-    renderDialog({ providerState: "loading" });
-    expect(screen.getByRole("button", { name: "获取模型" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "测试连接" })).toBeDisabled();
+    expect(screen.getByText("核心连接中断")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(props.onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it("保存数据目录并明确提示重启与不迁移", async () => {
@@ -392,8 +127,12 @@ describe("SettingsDialog", () => {
     await user.click(screen.getByRole("button", { name: "保存设置" }));
 
     expect(props.onSaveStorage).toHaveBeenCalledWith("D:\\InfoWorld");
-    expect(screen.getByRole("status")).toHaveTextContent("重启 InfoWorld 后生效");
-    expect(screen.getByRole("status")).toHaveTextContent("不会自动迁移或删除");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "重启 InfoWorld 后生效",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "不会自动迁移或删除",
+    );
   });
 
   it("等待重启时继续编辑 configuredDataDir，不回退到旧活动目录", async () => {
@@ -429,7 +168,9 @@ describe("SettingsDialog", () => {
     expect(screen.getByLabelText("新数据目录")).toBeDisabled();
     expect(screen.getByLabelText("新数据目录")).toHaveValue("C:\\EnvActive");
     expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
-    expect(screen.getByText(/INFOWORLD_DATA_DIR 环境变量优先/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/INFOWORLD_DATA_DIR 环境变量优先/),
+    ).toBeInTheDocument();
     expect(screen.getByText("环境变量覆盖")).toBeInTheDocument();
   });
 

@@ -390,8 +390,10 @@ mod tests {
         let model = manager
             .with_core(api::get_model_settings)
             .expect("read model settings through the real sidecar");
-        assert_eq!(model.provider, "none");
-        assert!(!model.api_key_configured);
+        // A fresh data directory starts offline: no providers, no active one.
+        assert_eq!(model.active_provider, "");
+        assert!(!model.available);
+        assert!(model.providers.is_empty());
         let storage = manager
             .with_core(api::get_storage_settings)
             .expect("read storage settings through the real sidecar");

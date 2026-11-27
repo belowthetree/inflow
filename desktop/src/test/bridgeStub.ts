@@ -36,11 +36,44 @@ export function createBridgeStub(
       steps: 1,
       citations: [],
     }),
+    agentStart: vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-test", sessionId: "test-session" }),
+    agentEvents: vi.fn<DesktopBridge["agentEvents"]>().mockResolvedValue({
+      runId: "run-test",
+      cursor: 0,
+      events: [{ type: "text", text: "测试回答" }],
+      done: true,
+      result: {
+        sessionId: "test-session",
+        mode: "mock",
+        status: "answered",
+        answer: "测试回答",
+        steps: 1,
+        citations: [],
+      },
+    }),
+    agentCancel: vi
+      .fn<DesktopBridge["agentCancel"]>()
+      .mockResolvedValue({ cancelled: true }),
     getModelSettings: vi
       .fn<DesktopBridge["getModelSettings"]>()
       .mockResolvedValue({ ...DEFAULT_MODEL_SETTINGS }),
-    updateModelSettings: vi
-      .fn<DesktopBridge["updateModelSettings"]>()
+    saveModelProviders: vi
+      .fn<DesktopBridge["saveModelProviders"]>()
+      .mockImplementation(async (providers, activeProvider) => ({
+        activeProvider,
+        available: false,
+        providers: providers.map((provider) => ({
+          ...provider,
+          enabledModels: [...provider.enabledModels],
+          apiKeyConfigured: false,
+          apiKeySource: "none" as const,
+          available: false,
+        })),
+      })),
+    updateModelProviderKey: vi
+      .fn<DesktopBridge["updateModelProviderKey"]>()
       .mockResolvedValue({ ...DEFAULT_MODEL_SETTINGS }),
     listModels: vi.fn<DesktopBridge["listModels"]>().mockResolvedValue({
       provider: "opencode_go",

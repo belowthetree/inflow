@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
-import type { AgentCitation } from "../bridge/types";
+import type { AgentAskResult, AgentCitation } from "../bridge/types";
 
 interface AgentPanelProps {
   bridge: DesktopBridge;
@@ -19,6 +19,8 @@ interface AgentMessage {
   steps?: number;
   mode?: string;
   unavailable?: boolean;
+  streaming?: boolean;
+  activity?: string;
 }
 
 interface AgentFailure {
@@ -26,7 +28,8 @@ interface AgentFailure {
   message: string;
 }
 
-const SUGGESTIONS = ["总结我的信息库", "查找项目相关笔记", "有哪些待办事项？" ];
+const SUGGESTIONS = ["总结我的信息库", "查找项目相关笔记", "有哪些待办事项？"];
+const POLL_INTERVAL_MS = 120;
 
 function createAgentId(prefix: string): string {
   const id =
@@ -47,9 +50,28 @@ function answerText(status: string, answer: string | null): string {
       return "模型没有返回可显示的回答，请稍后重试。";
     case "no_answer":
       return "当前信息库没有足够的依据回答这个问题。";
+    case "cancelled":
+      return "已停止生成。";
     default:
       return "Agent 本次没有返回答案，请重试。";
   }
+}
+
+function toolActivity(name: string): string {
+  switch (name) {
+    case "info_search":
+      return "正在检索本地信息…";
+    case "info_ask":
+      return "正在整理引用与回答…";
+    default:
+      return `正在调用 ${name}…`;
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
 }
 
 /** React 内保存本轮消息；不会暗示刷新后仍能恢复聊天历史。 */
@@ -66,6 +88,7 @@ export function AgentPanel({
   const sessionRef = useRef(sessionId);
   const requestRef = useRef(0);
   const pendingRef = useRef(false);
+  const runRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isMock = bridge.info.runtime === "mock";
@@ -73,6 +96,51 @@ export function AgentPanel({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [failure, messages, pending]);
+
+  useEffect(() => {
+    const currentBridge = bridge;
+    return () => {
+      // 卸载时只请求取消，不再更新任何 React 状态。
+      requestRef.current += 1;
+      const runId = runRef.current;
+      runRef.current = null;
+      if (runId) {
+        void currentBridge.agentCancel(runId).catch(() => undefined);
+      }
+    };
+  }, [bridge]);
+
+  const stopActiveRun = useCallback(
+    (markStopped: boolean) => {
+      requestRef.current += 1;
+      pendingRef.current = false;
+      setPending(false);
+      const runId = runRef.current;
+      runRef.current = null;
+      if (runId) {
+        void bridge.agentCancel(runId).catch(() => undefined);
+      }
+      if (markStopped) {
+        setMessages((current) =>
+          current.map((message) =>
+            message.streaming
+              ? {
+                  ...message,
+                  streaming: false,
+                  activity: undefined,
+                  status: "cancelled",
+                  unavailable: true,
+                  content: message.content.trim()
+                    ? message.content
+                    : "已停止生成。",
+                }
+              : message,
+          ),
+        );
+      }
+    },
+    [bridge],
+  );
 
   const ask = useCallback(
     async (rawQuestion: string, appendUser = true) => {
@@ -94,34 +162,106 @@ export function AgentPanel({
         setDraft("");
       }
 
+      const messageId = createAgentId("message");
+      setMessages((current) => [
+        ...current,
+        {
+          id: messageId,
+          role: "agent",
+          content: "",
+          streaming: true,
+          activity: "正在连接模型…",
+          mode: "streaming",
+        },
+      ]);
+
+      let streamed = "";
+      const updateStreaming = (
+        patch: Partial<AgentMessage> | ((message: AgentMessage) => AgentMessage),
+      ) => {
+        setMessages((current) =>
+          current.map((message) => {
+            if (message.id !== messageId) {
+              return message;
+            }
+            return typeof patch === "function"
+              ? patch(message)
+              : { ...message, ...patch };
+          }),
+        );
+      };
+
       try {
-        const result = await bridge.agentAsk({
+        const started = await bridge.agentStart({
           question,
           sessionId: questionSessionId,
         });
         if (requestId !== requestRef.current) {
+          void bridge.agentCancel(started.runId).catch(() => undefined);
           return;
         }
-        sessionRef.current = result.sessionId;
-        setSessionId(result.sessionId);
-        const unavailable =
-          result.status === "llm_unavailable" ||
-          result.status === "empty_reply";
-        setMessages((current) => [
-          ...current,
-          {
-            id: createAgentId("message"),
-            role: "agent",
-            content: answerText(result.status, result.answer),
-            citations: result.citations,
-            status: result.status,
-            steps: result.steps,
-            mode: result.mode,
-            unavailable,
-          },
-        ]);
+        runRef.current = started.runId;
+        sessionRef.current = started.sessionId;
+        setSessionId(started.sessionId);
+
+        let cursor = 0;
+        while (requestId === requestRef.current) {
+          const page = await bridge.agentEvents(started.runId, cursor);
+          if (requestId !== requestRef.current) {
+            return;
+          }
+          cursor = page.cursor;
+          for (const event of page.events) {
+            if (event.type === "text" && typeof event.text === "string") {
+              streamed += event.text;
+              const content = streamed;
+              updateStreaming({ content, activity: undefined });
+            } else if (
+              event.type === "tool" &&
+              event.phase === "start" &&
+              event.name
+            ) {
+              updateStreaming({ activity: toolActivity(event.name) });
+            } else if (event.type === "tool" && event.phase === "end") {
+              updateStreaming({ activity: undefined });
+            }
+          }
+
+          if (page.done) {
+            const result: AgentAskResult | null = page.result;
+            const finalText = streamed.trim()
+              ? streamed
+              : (result?.answer ?? "");
+            const status =
+              result?.status ??
+              (finalText ? "answered" : "empty_reply");
+            updateStreaming((message) => ({
+              ...message,
+              content: finalText || answerText(status, null),
+              citations: result?.citations ?? [],
+              status,
+              steps: result?.steps,
+              mode: result?.mode,
+              streaming: false,
+              activity: undefined,
+              unavailable:
+                status === "llm_unavailable" ||
+                status === "empty_reply" ||
+                status === "cancelled",
+            }));
+            return;
+          }
+          await delay(POLL_INTERVAL_MS);
+        }
       } catch (askError) {
         if (requestId === requestRef.current) {
+          updateStreaming((message) => ({
+            ...message,
+            streaming: false,
+            activity: undefined,
+            unavailable: true,
+            content: message.content.trim() || "回答中断。",
+          }));
           setFailure({
             question,
             message: describeError(
@@ -134,16 +274,12 @@ export function AgentPanel({
         if (requestId === requestRef.current) {
           pendingRef.current = false;
           setPending(false);
+          runRef.current = null;
         }
       }
     },
     [bridge],
   );
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    void ask(draft);
-  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (
@@ -156,14 +292,17 @@ export function AgentPanel({
     }
   };
 
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void ask(draft);
+  };
+
   const startNewConversation = () => {
     // 让未完成的旧请求失效，避免其答案误入新会话。
-    requestRef.current += 1;
-    pendingRef.current = false;
+    stopActiveRun(false);
     const nextSessionId = createAgentId("session");
     sessionRef.current = nextSessionId;
     setSessionId(nextSessionId);
-    setPending(false);
     setMessages([]);
     setFailure(null);
     setDraft("");
@@ -232,7 +371,7 @@ export function AgentPanel({
               key={message.id}
               className={`agent-message agent-message-${message.role}${
                 message.unavailable ? " agent-message-unavailable" : ""
-              }`}
+              }${message.streaming ? " agent-message-streaming" : ""}`}
               aria-label={message.role === "user" ? "你的消息" : "Agent 的回答"}
             >
               <span className="agent-avatar" aria-hidden="true">
@@ -245,9 +384,29 @@ export function AgentPanel({
                     <span>
                       {message.mode} · {message.steps} 步
                     </span>
+                  ) : message.role === "agent" && message.streaming ? (
+                    <span>正在生成</span>
                   ) : null}
                 </div>
-                <div className="agent-message-content">{message.content}</div>
+                <div className="agent-message-content">
+                  {message.content}
+                  {message.streaming ? (
+                    <span
+                      className="agent-stream-cursor"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </div>
+                {message.streaming && message.activity ? (
+                  <div className="agent-stream-activity" role="status">
+                    <span className="thinking-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>{message.activity}</span>
+                  </div>
+                ) : null}
                 {message.citations && message.citations.length > 0 ? (
                   <div className="citation-block">
                     <span className="citation-heading">引用来源</span>
@@ -283,20 +442,6 @@ export function AgentPanel({
             </article>
           ))}
         </div>
-
-        {pending ? (
-          <div className="agent-pending" role="status">
-            <span className="agent-avatar" aria-hidden="true">IW</span>
-            <div>
-              <strong>正在检索并整理回答</strong>
-              <span className="thinking-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-            </div>
-          </div>
-        ) : null}
 
         {failure ? (
           <div className="agent-error" role="alert">
@@ -335,15 +480,26 @@ export function AgentPanel({
             Enter 发送 · Shift + Enter 换行
             <small>{isMock ? "内存演示 · 刷新后对话清空" : "本轮对话不保存聊天历史"}</small>
           </span>
-          <button
-            type="submit"
-            className="primary-button agent-send-button"
-            aria-label="发送问题"
-            disabled={pending || !draft.trim()}
-          >
-            {pending ? "思考中…" : "发送"}
-            {!pending ? <span aria-hidden="true">↑</span> : null}
-          </button>
+          <div className="agent-composer-actions">
+            {pending ? (
+              <button
+                type="button"
+                className="ghost-button agent-stop-button"
+                onClick={() => stopActiveRun(true)}
+              >
+                停止生成
+              </button>
+            ) : null}
+            <button
+              type="submit"
+              className="primary-button agent-send-button"
+              aria-label="发送问题"
+              disabled={pending || !draft.trim()}
+            >
+              {pending ? "思考中…" : "发送"}
+              {!pending ? <span aria-hidden="true">↑</span> : null}
+            </button>
+          </div>
         </div>
       </form>
     </section>

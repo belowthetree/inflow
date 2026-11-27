@@ -6,8 +6,9 @@ import type {
   ModelListResult,
   ModelProbeInput,
   ModelProbeResult,
+  ModelProviderInput,
+  ModelProviderKeyPatch,
   ModelSettings,
-  ModelSettingsPatch,
   StorageSettings,
 } from "../bridge/types";
 import { DEFAULT_MODEL_SETTINGS } from "../bridge/types";
@@ -15,13 +16,20 @@ import { DEFAULT_MODEL_SETTINGS } from "../bridge/types";
 export type ProviderStorageState = "idle" | "loading" | "ready" | "error";
 
 export interface ProviderStorageController {
-  model: ModelSettings;
+  modelSettings: ModelSettings;
   storage: StorageSettings | null;
   state: ProviderStorageState;
   error: string | null;
   savingModel: boolean;
   savingStorage: boolean;
-  saveModel: (patch: ModelSettingsPatch) => Promise<ModelSettings>;
+  saveProviders: (
+    providers: ModelProviderInput[],
+    activeProvider: string,
+  ) => Promise<ModelSettings>;
+  saveProviderKey: (
+    providerId: string,
+    patch: ModelProviderKeyPatch,
+  ) => Promise<ModelSettings>;
   listModels: (input: ModelListInput) => Promise<ModelListResult>;
   testModel: (input: ModelProbeInput) => Promise<ModelProbeResult>;
   saveStorage: (dataDir: string) => Promise<StorageSettings>;
@@ -33,7 +41,8 @@ export function useProviderStorageSettings(
   bridge: DesktopBridge,
   enabled: boolean,
 ): ProviderStorageController {
-  const [model, setModel] = useState<ModelSettings>(DEFAULT_MODEL_SETTINGS);
+  const [modelSettings, setModelSettings] =
+    useState<ModelSettings>(DEFAULT_MODEL_SETTINGS);
   const [storage, setStorage] = useState<StorageSettings | null>(null);
   const [state, setState] = useState<ProviderStorageState>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +62,7 @@ export function useProviderStorageSettings(
       if (requestId !== requestRef.current) {
         return;
       }
-      setModel(nextModel);
+      setModelSettings(nextModel);
       setStorage(nextStorage);
       setState("ready");
     } catch (loadError) {
@@ -71,13 +80,16 @@ export function useProviderStorageSettings(
     }
   }, [enabled, load]);
 
-  const saveModel = useCallback(
-    async (patch: ModelSettingsPatch) => {
+  const saveProviders = useCallback(
+    async (providers: ModelProviderInput[], activeProvider: string) => {
       setSavingModel(true);
       setError(null);
       try {
-        const saved = await bridge.updateModelSettings(patch);
-        setModel(saved);
+        const saved = await bridge.saveModelProviders(
+          providers,
+          activeProvider,
+        );
+        setModelSettings(saved);
         setState("ready");
         return saved;
       } catch (saveError) {
@@ -85,6 +97,22 @@ export function useProviderStorageSettings(
         throw saveError;
       } finally {
         setSavingModel(false);
+      }
+    },
+    [bridge],
+  );
+
+  const saveProviderKey = useCallback(
+    async (providerId: string, patch: ModelProviderKeyPatch) => {
+      setError(null);
+      try {
+        const saved = await bridge.updateModelProviderKey(providerId, patch);
+        setModelSettings(saved);
+        setState("ready");
+        return saved;
+      } catch (saveError) {
+        setError(describeError(saveError, "保存 API Key 失败。"));
+        throw saveError;
       }
     },
     [bridge],
@@ -124,13 +152,14 @@ export function useProviderStorageSettings(
   }, [load]);
 
   return {
-    model,
+    modelSettings,
     storage,
     state,
     error,
     savingModel,
     savingStorage,
-    saveModel,
+    saveProviders,
+    saveProviderKey,
     listModels,
     testModel,
     saveStorage,

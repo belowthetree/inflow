@@ -51,6 +51,7 @@ RunStatus = Literal[
     "llm_unavailable",
     "policy_denied",
     "empty_reply",
+    "cancelled",
 ]
 
 RISK_VALUES: tuple[str, ...] = ("read", "low_write", "high_write")
@@ -63,6 +64,7 @@ RUN_STATUSES: tuple[str, ...] = (
     "llm_unavailable",
     "policy_denied",
     "empty_reply",
+    "cancelled",
 )
 RUN_STATUS_SET = frozenset(RUN_STATUSES)
 

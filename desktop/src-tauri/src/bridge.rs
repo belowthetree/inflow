@@ -120,6 +120,41 @@ pub async fn agent_ask(
     .await
 }
 
+/// 启动一次流式 Agent 运行，立即返回 `runId` 供前端轮询。
+#[tauri::command]
+pub async fn agent_start(
+    input: dto::AgentStartInput,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::AgentRunStarted, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::agent_start(connection, &input))).await
+}
+
+/// 读取 `runId` 在 `cursor` 之后的增量事件与最终结果。
+#[tauri::command]
+pub async fn agent_events(
+    run_id: String,
+    cursor: u64,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::AgentRunPage, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::agent_events(connection, &run_id, cursor))
+    })
+    .await
+}
+
+/// 取消一次流式运行；已结束时核心返回 `cancelled: false`。
+#[tauri::command]
+pub async fn agent_cancel(
+    run_id: String,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::AgentCancelResult, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || manager.with_core(|connection| api::agent_cancel(connection, &run_id)))
+        .await
+}
+
 #[tauri::command]
 pub async fn get_model_settings(
     manager: State<'_, CoreManager>,
@@ -129,13 +164,28 @@ pub async fn get_model_settings(
 }
 
 #[tauri::command]
-pub async fn update_model_settings(
-    settings: dto::ModelSettingsPatch,
+pub async fn save_model_providers(
+    settings: dto::ModelProvidersPatch,
     manager: State<'_, CoreManager>,
 ) -> Result<dto::ModelSettings, CoreError> {
     let manager = manager.inner().clone();
     run_blocking(move || {
-        manager.with_core(|connection| api::update_model_settings(connection, &settings))
+        manager.with_core(|connection| api::save_model_providers(connection, &settings))
+    })
+    .await
+}
+
+/// 写入或清除单个提供商的 API Key。
+///
+/// `settings` 只写不读：命令不派生 `Debug` 输出，也不把密钥转发给任何读取路径。
+#[tauri::command]
+pub async fn update_model_provider_key(
+    settings: dto::ModelProviderKeyInput,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::ModelSettings, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::update_model_provider_key(connection, &settings))
     })
     .await
 }

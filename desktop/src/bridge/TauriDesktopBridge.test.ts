@@ -99,17 +99,29 @@ describe("TauriDesktopBridge", () => {
       steps: 0,
       citations: [],
     };
-    const modelSettings = {
-      provider: "opencode_go",
-      model: "glm-5.1",
-      enabledModels: ["glm-5.1", "glm-4.6"],
+    const provider = {
+      id: "opencode_go",
+      label: "OpenCode Go",
+      kind: "opencode_go" as const,
+      model: "deepseek-v4.1-flash",
+      enabledModels: ["deepseek-v4.1-flash", "kimi-k3"],
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKeyEnv: "OPENCODE_API_KEY",
-      apiKeyConfigured: true,
-      apiKeySource: "store",
+    };
+    const modelSettings = {
+      activeProvider: "opencode_go",
       available: true,
+      providers: [
+        {
+          ...provider,
+          apiKeyConfigured: true,
+          apiKeySource: "store",
+          available: true,
+        },
+      ],
     };
     invokeMock.mockResolvedValueOnce(agentResult);
+    invokeMock.mockResolvedValueOnce(modelSettings);
     invokeMock.mockResolvedValueOnce(modelSettings);
     invokeMock.mockResolvedValueOnce(modelSettings);
     const bridge = new TauriDesktopBridge();
@@ -118,21 +130,25 @@ describe("TauriDesktopBridge", () => {
       bridge.agentAsk({ question: "总结周报", sessionId: "session-1" }),
     ).resolves.toEqual(agentResult);
     await expect(bridge.getModelSettings()).resolves.toEqual(modelSettings);
-    const patch = {
-      provider: "opencode_go" as const,
-      model: "glm-5.1",
+    await expect(
+      bridge.saveModelProviders([provider], "opencode_go"),
+    ).resolves.toEqual(modelSettings);
+    await bridge.updateModelProviderKey("opencode_go", {
       apiKey: "write-only-secret",
-      clearApiKey: false,
-    };
-    await bridge.updateModelSettings(patch);
+    });
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, "agent_ask", {
       input: { question: "总结周报", sessionId: "session-1" },
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, "get_model_settings", {});
-    expect(invokeMock).toHaveBeenNthCalledWith(3, "update_model_settings", {
-      settings: patch,
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "save_model_providers", {
+      settings: { providers: [provider], activeProvider: "opencode_go" },
     });
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      4,
+      "update_model_provider_key",
+      { settings: { providerId: "opencode_go", apiKey: "write-only-secret" } },
+    );
     expect(modelSettings).not.toHaveProperty("apiKey");
   });
 

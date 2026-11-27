@@ -223,8 +223,13 @@ _APP_METHODS: dict[str, _AppMethod] = {
         frozenset({"settings"}),
     ),
     "get_model_settings": _AppMethod("get_model_settings", frozenset()),
-    "update_model_settings": _AppMethod(
-        "update_model_settings",
+    "save_model_providers": _AppMethod(
+        "save_model_providers",
+        frozenset({"settings"}),
+        frozenset({"settings"}),
+    ),
+    "update_model_provider_key": _AppMethod(
+        "update_model_provider_key",
         frozenset({"settings"}),
         frozenset({"settings"}),
     ),
@@ -248,6 +253,17 @@ _APP_METHODS: dict[str, _AppMethod] = {
     ),
     "agent_audit": _AppMethod(
         "agent_audit", frozenset({"session_id", "limit"})
+    ),
+    "agent_start": _AppMethod(
+        "agent_start",
+        frozenset({"question", "session_id", "mode", "limit"}),
+        frozenset({"question"}),
+    ),
+    "agent_events": _AppMethod(
+        "agent_events", frozenset({"run_id", "cursor"}), frozenset({"run_id"})
+    ),
+    "agent_cancel": _AppMethod(
+        "agent_cancel", frozenset({"run_id"}), frozenset({"run_id"})
     ),
 }
 
