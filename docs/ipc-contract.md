@@ -144,6 +144,8 @@
 - `agent_start`（流式 Agent；参数 `question`、`session_id`?、`mode`?、`limit`?；立即返回 `{"run_id", "session_id"}`，模型工作在后台线程执行）
 - `agent_events`（`{"run_id", "cursor"}`；返回 `{"run_id", "cursor", "events", "done", "result"}`；`events` 为 `{"type":"text","text"}` 或 `{"type":"tool","phase":"start|end","name","ok"}`，`done=true` 时 `result` 为现有 `agent_ask` 结果；未知/过期返回 `agent_run_not_found`）
 - `agent_cancel`（`{"run_id"}`；返回 `{"cancelled": bool}`；已结束返回 false）
+- `list_agent_sessions`（`{"limit"?, "offset"?}`；返回 `{"sessions": [{session_id, title, created_at, updated_at, message_count}], "total"}`，按当地时间倒序；历史由 `agent_start` 自动写入）
+- `get_agent_session`（`{"session_id"}`；返回 `{session_id, title, created_at, updated_at, messages}`，消息含 `role/content/status/mode/steps/citations/created_at`；未知会话返回 `agent_session_not_found`）
 - `get_job`
 - `list_jobs`（每条任务附带 `item_title` / `item_type`，由核心批量补齐，桌面端一次请求即可渲染任务中心）
 - `job_counts`（各状态精确计数，供标题栏徽标使用）
@@ -168,7 +170,7 @@
 
 `search_hybrid` 默认启用向量通道；向量模型不可用或索引未生成时必须返回 `degraded=true` 和稳定原因（`vector_disabled`、`embedding_provider_unavailable`、`vector_index_unavailable`、`vector_index_incomplete`、`mode_fts`），不得把"向量未生成"等同于"没有相关信息"。`ask` 在证据不足时返回 `status=no_answer`，不编造回答。
 
-桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status`、`get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、`get_storage_settings`、`update_storage_settings`、`agent_ask`、`agent_start`、`agent_events`、`agent_cancel` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
+桌面端只应使用 `capture_text`、`capture_file`（仅限用户显式选中的单个绝对路径）、`capture_url`、`get`、`list_details`、`search_details`、`get_job`、`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`index_status`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status`、`get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、`get_storage_settings`、`update_storage_settings`、`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` 及核心方法。传输白名单与桌面使用白名单是两个层次，未来权限升级不能默认扩大桌面能力。
 
 ## 6. 桌面 DTO 映射
 

@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
-import type { AgentAskResult, AgentCitation } from "../bridge/types";
+import type {
+  AgentAskResult,
+  AgentCitation,
+  AgentSessionMessage,
+  AgentSessionSummary,
+} from "../bridge/types";
 
 interface AgentPanelProps {
   bridge: DesktopBridge;
@@ -74,6 +79,39 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+function historyMessage(message: AgentSessionMessage): AgentMessage {
+  if (message.role === "user") {
+    return { id: message.id, role: "user", content: message.content };
+  }
+  const status = message.status ?? (message.content ? "answered" : "");
+  return {
+    id: message.id,
+    role: "agent",
+    content: message.content || answerText(status, null),
+    citations: message.citations,
+    status,
+    steps: message.steps ?? undefined,
+    mode: message.mode ?? undefined,
+    unavailable:
+      status === "llm_unavailable" ||
+      status === "empty_reply" ||
+      status === "cancelled",
+  };
+}
+
+function formatSessionTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleString("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 /** React 内保存本轮消息；不会暗示刷新后仍能恢复聊天历史。 */
 export function AgentPanel({
   bridge,
@@ -85,10 +123,19 @@ export function AgentPanel({
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<AgentFailure | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyState, setHistoryState] = useState<
+    "idle" | "loading" | "ready" | "error"
+  >("idle");
+  const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null);
   const sessionRef = useRef(sessionId);
   const requestRef = useRef(0);
   const pendingRef = useRef(false);
   const runRef = useRef<string | null>(null);
+  const historyRef = useRef<HTMLDivElement | null>(null);
+  const historyOpenRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isMock = bridge.info.runtime === "mock";
@@ -96,6 +143,32 @@ export function AgentPanel({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [failure, messages, pending]);
+
+  useEffect(() => {
+    historyOpenRef.current = historyOpen;
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (!historyOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!historyRef.current?.contains(event.target as Node)) {
+        setHistoryOpen(false);
+      }
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHistoryOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [historyOpen]);
 
   useEffect(() => {
     const currentBridge = bridge;
@@ -109,6 +182,32 @@ export function AgentPanel({
       }
     };
   }, [bridge]);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryState("loading");
+    setHistoryError(null);
+    try {
+      const list = await bridge.listAgentSessions({ limit: 30, offset: 0 });
+      setSessions(list.sessions);
+      setHistoryState("ready");
+    } catch (loadError) {
+      setHistoryState("error");
+      setHistoryError(describeError(loadError, "无法读取历史会话。"));
+    }
+  }, [bridge]);
+
+  const openHistory = useCallback(() => {
+    setHistoryOpen(true);
+    void loadHistory();
+  }, [loadHistory]);
+
+  const toggleHistory = () => {
+    if (historyOpen) {
+      setHistoryOpen(false);
+    } else {
+      openHistory();
+    }
+  };
 
   const stopActiveRun = useCallback(
     (markStopped: boolean) => {
@@ -140,6 +239,28 @@ export function AgentPanel({
       }
     },
     [bridge],
+  );
+
+  const openSession = useCallback(
+    async (targetSessionId: string) => {
+      stopActiveRun(false);
+      setHistoryOpen(false);
+      setFailure(null);
+      try {
+        const detail = await bridge.getAgentSession(targetSessionId);
+        setLoadedSessionId(detail.sessionId);
+        sessionRef.current = detail.sessionId;
+        setSessionId(detail.sessionId);
+        setMessages(detail.messages.map(historyMessage));
+        setDraft("");
+        inputRef.current?.focus();
+      } catch (loadError) {
+        setHistoryOpen(true);
+        setHistoryState("error");
+        setHistoryError(describeError(loadError, "无法加载历史会话。"));
+      }
+    },
+    [bridge, stopActiveRun],
   );
 
   const ask = useCallback(
@@ -203,6 +324,7 @@ export function AgentPanel({
         runRef.current = started.runId;
         sessionRef.current = started.sessionId;
         setSessionId(started.sessionId);
+        setLoadedSessionId(started.sessionId);
 
         let cursor = 0;
         while (requestId === requestRef.current) {
@@ -249,6 +371,9 @@ export function AgentPanel({
                 status === "empty_reply" ||
                 status === "cancelled",
             }));
+            if (historyOpenRef.current) {
+              void loadHistory();
+            }
             return;
           }
           await delay(POLL_INTERVAL_MS);
@@ -278,7 +403,7 @@ export function AgentPanel({
         }
       }
     },
-    [bridge],
+    [bridge, loadHistory],
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -303,6 +428,8 @@ export function AgentPanel({
     const nextSessionId = createAgentId("session");
     sessionRef.current = nextSessionId;
     setSessionId(nextSessionId);
+    setLoadedSessionId(null);
+    setHistoryOpen(false);
     setMessages([]);
     setFailure(null);
     setDraft("");
@@ -321,14 +448,79 @@ export function AgentPanel({
           </div>
           <p>基于你的本地信息库检索、综合并标注来源。</p>
         </div>
-        <button
-          type="button"
-          className="ghost-button new-chat-button"
-          onClick={startNewConversation}
-        >
-          <span aria-hidden="true">＋</span>
-          新对话
-        </button>
+        <div className="agent-header-actions" ref={historyRef}>
+          <button
+            type="button"
+            className="ghost-button agent-history-button"
+            aria-label="查看历史会话"
+            aria-expanded={historyOpen}
+            aria-controls="agent-history-panel"
+            onClick={toggleHistory}
+          >
+            历史会话
+          </button>
+          <button
+            type="button"
+            className="ghost-button new-chat-button"
+            onClick={startNewConversation}
+          >
+            <span aria-hidden="true">＋</span>
+            新对话
+          </button>
+          {historyOpen ? (
+            <div className="agent-history-panel" id="agent-history-panel">
+              <div className="agent-history-head">
+                <strong>历史会话</strong>
+                <span>{sessions.length} 个</span>
+              </div>
+              {historyState === "loading" ? (
+                <p className="agent-history-status" role="status">
+                  正在读取历史会话…
+                </p>
+              ) : null}
+              {historyError ? (
+                <div className="agent-history-error" role="alert">
+                  <p>{historyError}</p>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => void loadHistory()}
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : null}
+              {historyState === "ready" && sessions.length === 0 ? (
+                <p className="agent-history-status">
+                  还没有历史会话。发送第一个问题后会出现在这里。
+                </p>
+              ) : null}
+              {sessions.length > 0 ? (
+                <ul className="agent-history-list">
+                  {sessions.map((session) => (
+                    <li key={session.sessionId}>
+                      <button
+                        type="button"
+                        className={`agent-history-item${
+                          session.sessionId === loadedSessionId
+                            ? " is-active"
+                            : ""
+                        }`}
+                        onClick={() => void openSession(session.sessionId)}
+                      >
+                        <strong>{session.title}</strong>
+                        <span>
+                          {formatSessionTime(session.updatedAt)} ·{" "}
+                          {session.messageCount} 条消息
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </header>
 
       <div

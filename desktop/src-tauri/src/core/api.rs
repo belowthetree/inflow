@@ -10,10 +10,11 @@
 use super::client;
 use super::connection::CoreConnection;
 use super::dto::{
-    self, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted, AgentStartInput,
-    BackgroundJob, CaptureFileResult, CaptureTextResult, JobCounts, LibraryItem, ModelList,
-    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderKeyInput, ModelProvidersPatch,
-    ModelSettings, ParsingSettings, ParsingStatus, SearchItemsResult, StorageSettings,
+    self, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted, AgentSessionDetail,
+    AgentSessionList, AgentStartInput, BackgroundJob, CaptureFileResult, CaptureTextResult,
+    JobCounts, LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput,
+    ModelProviderKeyInput, ModelProvidersPatch, ModelSettings, ParsingSettings, ParsingStatus,
+    SearchItemsResult, StorageSettings,
 };
 use super::error::{CoreError, CoreResult};
 use serde_json::{json, Value};
@@ -21,9 +22,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const DEFAULT_LIMIT: u32 = 50;
+const DEFAULT_AGENT_SESSION_LIMIT: u32 = 30;
 const AGENT_IO_TIMEOUT: Duration = Duration::from_secs(300);
 const MODEL_LIST_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const MODEL_PROBE_IO_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_AGENT_SESSION_LIMIT: u32 = 100;
 const MAX_LIST_LIMIT: u32 = 200;
 const MAX_SEARCH_LIMIT: u32 = 100;
 
@@ -306,6 +309,55 @@ fn require_run_id(run_id: &str) -> CoreResult<()> {
     Ok(())
 }
 
+/// List persisted Agent sessions, newest first, for the history dropdown.
+///
+/// `limit` defaults to 30 and is clamped to the documented 1–100 range;
+/// `offset` defaults to 0.  Both are sent explicitly so desktop behavior does
+/// not depend on core-side defaults.
+pub fn list_agent_sessions(
+    connection: &CoreConnection,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> CoreResult<AgentSessionList> {
+    let response = client::call(
+        connection,
+        "list_agent_sessions",
+        agent_sessions_params(limit, offset),
+    )?;
+    dto::map_agent_session_list(&response)
+}
+
+fn agent_sessions_params(limit: Option<u32>, offset: Option<u32>) -> Value {
+    let page_limit = limit
+        .unwrap_or(DEFAULT_AGENT_SESSION_LIMIT)
+        .clamp(1, MAX_AGENT_SESSION_LIMIT);
+    json!({ "limit": page_limit, "offset": offset.unwrap_or(0) })
+}
+
+/// Read one persisted Agent session with its messages in sequence order.
+///
+/// The call is read-only and uses the default IPC deadline.  A blank session id
+/// is rejected locally instead of being forwarded to the core.
+pub fn get_agent_session(
+    connection: &CoreConnection,
+    session_id: &str,
+) -> CoreResult<AgentSessionDetail> {
+    let response = client::call(
+        connection,
+        "get_agent_session",
+        agent_session_params(session_id)?,
+    )?;
+    dto::map_agent_session_detail(&response)
+}
+
+fn agent_session_params(session_id: &str) -> CoreResult<Value> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err(CoreError::invalid_input("会话 ID 不能为空。"));
+    }
+    Ok(json!({ "session_id": session_id }))
+}
+
 pub fn get_model_settings(connection: &CoreConnection) -> CoreResult<ModelSettings> {
     let response = client::call(connection, "get_model_settings", json!({}))?;
     dto::map_model_settings(&response)
@@ -579,6 +631,65 @@ mod tests {
             assert_eq!(events_error.code, "invalid_input");
             let cancel_error = agent_cancel_params(run_id).expect_err("blank run id must fail");
             assert_eq!(cancel_error.code, "invalid_input");
+        }
+    }
+
+    #[test]
+    fn agent_session_list_params_default_to_first_page() {
+        assert_eq!(
+            agent_sessions_params(None, None),
+            json!({"limit": 30, "offset": 0})
+        );
+        // The documented page limit is 1-100; out-of-range values are clamped
+        // locally so the core never receives an invalid window.
+        assert_eq!(agent_sessions_params(Some(0), None)["limit"], 1);
+        assert_eq!(agent_sessions_params(Some(1), None)["limit"], 1);
+        assert_eq!(agent_sessions_params(Some(100), None)["limit"], 100);
+        assert_eq!(agent_sessions_params(Some(101), None)["limit"], 100);
+        assert_eq!(agent_sessions_params(Some(u32::MAX), None)["limit"], 100);
+    }
+
+    #[test]
+    fn agent_session_list_params_forward_limit_and_offset_in_snake_case() {
+        let params = agent_sessions_params(Some(7), Some(60));
+        assert_eq!(params, json!({"limit": 7, "offset": 60}));
+        assert!(params.get("pageSize").is_none());
+        assert!(params.get("pageOffset").is_none());
+        assert_eq!(
+            params
+                .as_object()
+                .expect("params is an object")
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["limit", "offset"]
+        );
+
+        // A lone offset still sends the default limit.
+        assert_eq!(
+            agent_sessions_params(None, Some(30)),
+            json!({"limit": 30, "offset": 30})
+        );
+    }
+
+    #[test]
+    fn agent_session_params_reject_blank_id_and_trim_valid_id() {
+        assert_eq!(
+            agent_session_params("agent-1").expect("valid session request"),
+            json!({"session_id": "agent-1"})
+        );
+        assert_eq!(
+            agent_session_params("  agent-1  ").expect("session id must be trimmed"),
+            json!({"session_id": "agent-1"})
+        );
+        assert!(agent_session_params("agent-1")
+            .expect("valid session request")
+            .get("sessionId")
+            .is_none());
+
+        for blank in ["", "   ", "\t\n"] {
+            let error = agent_session_params(blank).expect_err("blank session id must fail");
+            assert_eq!(error.code, "invalid_input");
         }
     }
 }

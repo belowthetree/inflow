@@ -60,6 +60,8 @@ _PUBLIC_OPERATIONS = frozenset(
         "agent_start",
         "agent_events",
         "agent_cancel",
+        "list_agent_sessions",
+        "get_agent_session",
         "get_job",
         "list_jobs",
         "job_counts",
@@ -510,6 +512,18 @@ class ApplicationAPI:
         """Ask a streaming run to stop; false once it already finished."""
 
         return self._service.cancel_agent_run(run_id)
+
+    def list_agent_sessions(
+        self, *, limit: int = 30, offset: int = 0
+    ) -> dict[str, Any]:
+        """List persisted Agent conversations, most recently used first."""
+
+        return self._service.list_agent_sessions(limit=limit, offset=offset)
+
+    def get_agent_session(self, session_id: str) -> dict[str, Any]:
+        """Return one persisted conversation with its messages in order."""
+
+        return self._service.get_agent_session(session_id)
 
     # ------------------------------------------------------------------
     # Durable background jobs

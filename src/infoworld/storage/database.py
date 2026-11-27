@@ -18,7 +18,7 @@ from typing import Iterator
 from ..domain.errors import SchemaError, StorageError
 from ..domain.validation import format_timestamp, utc_now
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA_V1_TABLES: tuple[str, ...] = (
     """
@@ -260,6 +260,42 @@ _SCHEMA_V3_TABLES: tuple[str, ...] = (
     "ON agent_audit(session_id, created_at DESC)",
 )
 
+# Schema v4 persists Agent conversations.  ``agent_messages`` is append-only
+# conversation state (one row per user/agent turn, ordered by ``sequence``);
+# ``citations`` stores the core's snake_case citation dicts as a JSON array.
+# Session ids are opaque, caller-supplied strings (``session-<uuid>`` from the
+# desktop, ``agent-<uuid>`` from the core), so no CHECK constraints apply.
+_SCHEMA_V4_TABLES: tuple[str, ...] = (
+    """
+    CREATE TABLE agent_sessions (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE agent_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL
+            REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+        sequence INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        status TEXT,
+        mode TEXT,
+        steps INTEGER,
+        citations TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        UNIQUE (session_id, sequence)
+    )
+    """,
+    "CREATE INDEX idx_agent_sessions_updated "
+    "ON agent_sessions(updated_at DESC)",
+    "CREATE INDEX idx_agent_messages_session "
+    "ON agent_messages(session_id, sequence)",
+)
+
 
 class Database:
     """Owns one SQLite connection and the schema version for the core."""
@@ -387,6 +423,8 @@ class Database:
                 self._create_chunks_fts(conn, tokenizer)
                 for statement in _SCHEMA_V3_TABLES:
                     conn.execute(statement)
+                for statement in _SCHEMA_V4_TABLES:
+                    conn.execute(statement)
                 conn.execute(
                     "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
                     ("fts_tokenizer", tokenizer),
@@ -406,6 +444,8 @@ class Database:
                 self._create_chunks_fts(conn, tokenizer)
                 for statement in _SCHEMA_V3_TABLES:
                     conn.execute(statement)
+                for statement in _SCHEMA_V4_TABLES:
+                    conn.execute(statement)
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                     (SCHEMA_VERSION, format_timestamp(utc_now())),
@@ -417,6 +457,20 @@ class Database:
             with self.transaction() as conn:
                 tokenizer = self._read_fts_tokenizer(conn)
                 for statement in _SCHEMA_V3_TABLES:
+                    conn.execute(statement)
+                for statement in _SCHEMA_V4_TABLES:
+                    conn.execute(statement)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (SCHEMA_VERSION, format_timestamp(utc_now())),
+                )
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._schema_version = SCHEMA_VERSION
+            self._fts_tokenizer = tokenizer
+        elif version == 3:
+            with self.transaction() as conn:
+                tokenizer = self._read_fts_tokenizer(conn)
+                for statement in _SCHEMA_V4_TABLES:
                     conn.execute(statement)
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",

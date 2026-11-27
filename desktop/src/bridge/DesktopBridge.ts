@@ -4,6 +4,8 @@ import type {
   AgentCancelResult,
   AgentRunPage,
   AgentRunStarted,
+  AgentSessionDetail,
+  AgentSessionList,
   AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
@@ -45,6 +47,13 @@ export interface DesktopBridge {
   agentEvents(runId: string, cursor: number): Promise<AgentRunPage>;
   /** 请求停止一次运行；已结束返回 cancelled=false。 */
   agentCancel(runId: string): Promise<AgentCancelResult>;
+  /** 读取最近的历史会话（按更新时间倒序）。 */
+  listAgentSessions(options?: {
+    limit?: number;
+    offset?: number;
+  }): Promise<AgentSessionList>;
+  /** 读取一个历史会话的完整消息；未知会话抛错。 */
+  getAgentSession(sessionId: string): Promise<AgentSessionDetail>;
   getModelSettings(): Promise<ModelSettings>;
   /** 保存提供商列表与活动提供商；密钥不经过这个方法。 */
   saveModelProviders(

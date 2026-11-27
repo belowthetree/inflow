@@ -155,6 +155,37 @@ pub async fn agent_cancel(
         .await
 }
 
+/// 列出最近的历史 Agent 会话（按更新时间倒序）；`limit` 默认 30，`offset` 默认 0。
+#[tauri::command]
+pub async fn list_agent_sessions(
+    limit: Option<u32>,
+    offset: Option<u32>,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::AgentSessionList, CoreError> {
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::list_agent_sessions(connection, limit, offset))
+    })
+    .await
+}
+
+/// 读取一个历史 Agent 会话及其全部消息；空白会话 ID 由本地拒绝，不连接核心。
+#[tauri::command]
+pub async fn get_agent_session(
+    session_id: String,
+    manager: State<'_, CoreManager>,
+) -> Result<dto::AgentSessionDetail, CoreError> {
+    let session_id = session_id.trim().to_string();
+    if session_id.is_empty() {
+        return Err(CoreError::invalid_input("会话 ID 不能为空。"));
+    }
+    let manager = manager.inner().clone();
+    run_blocking(move || {
+        manager.with_core(|connection| api::get_agent_session(connection, &session_id))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn get_model_settings(
     manager: State<'_, CoreManager>,

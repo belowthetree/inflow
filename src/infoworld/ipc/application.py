@@ -205,6 +205,16 @@ class RemoteApplicationAPI:
     def agent_cancel(self, run_id: str) -> dict[str, Any]:
         return self._request("agent_cancel", {"run_id": run_id})
 
+    def list_agent_sessions(
+        self, *, limit: int = 30, offset: int = 0
+    ) -> dict[str, Any]:
+        return self._request(
+            "list_agent_sessions", {"limit": limit, "offset": offset}
+        )
+
+    def get_agent_session(self, session_id: str) -> dict[str, Any]:
+        return self._request("get_agent_session", {"session_id": session_id})
+
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self._request("get_job", {"job_id": job_id})
 

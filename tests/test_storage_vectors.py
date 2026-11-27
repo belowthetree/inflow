@@ -475,10 +475,10 @@ def test_vector_search_excludes_deleted_and_secret_items(tmp_path) -> None:
 # ----------------------------------------------------------------------
 # Schema regression
 # ----------------------------------------------------------------------
-def test_fresh_database_has_vector_tables_and_schema_version_three(tmp_path) -> None:
+def test_fresh_database_has_vector_tables_and_schema_version_four(tmp_path) -> None:
     db = Database(tmp_path / "fresh" / "infoworld.db")
     try:
-        assert db.schema_version == SCHEMA_VERSION == 3
+        assert db.schema_version == SCHEMA_VERSION == 4
 
         with db.read() as conn:
             tables = {
@@ -493,6 +493,7 @@ def test_fresh_database_has_vector_tables_and_schema_version_three(tmp_path) -> 
             ).fetchone()[0]
 
         assert {"embedding_generations", "chunk_embeddings", "agent_audit"} <= tables
+        assert {"agent_sessions", "agent_messages"} <= tables
         assert user_version == SCHEMA_VERSION
         assert migration == SCHEMA_VERSION
     finally:

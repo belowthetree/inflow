@@ -216,7 +216,10 @@ fn map_rpc_error(error: &Value) -> CoreError {
             | Some("invalid_params")
             | Some("security_violation")
             | Some("secret_not_supported") => CoreError::invalid_input(message),
-            Some("item_not_found") | Some("job_not_found") => CoreError::not_found(message),
+            Some("item_not_found")
+            | Some("job_not_found")
+            | Some("agent_session_not_found")
+            | Some("agent_run_not_found") => CoreError::not_found(message),
             Some("service_closed") => {
                 CoreError::unavailable("本地核心服务已关闭，请重启本地核心。")
             }

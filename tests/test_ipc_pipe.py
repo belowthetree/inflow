@@ -29,7 +29,12 @@ from infoworld.ipc.errors import (
     PipeTimeoutError,
 )
 from infoworld.ipc.pipe import NamedPipeConnection
-from infoworld.ipc.protocol import APPLICATION_ERROR, MAX_FRAME_BYTES, PARSE_ERROR
+from infoworld.ipc.protocol import (
+    APPLICATION_ERROR,
+    INVALID_PARAMS,
+    MAX_FRAME_BYTES,
+    PARSE_ERROR,
+)
 from infoworld.rag import http
 from infoworld.runtime.connection import (
     CoreConnectionInfo,
@@ -97,6 +102,22 @@ def _wait_for_job(client: CoreClient, job_id: str, *, timeout: float = 10.0):
             return job
         time.sleep(0.05)
     raise AssertionError(f"job {job_id} did not finish before the deadline")
+
+
+def _wait_for_agent_run(
+    client: CoreClient, run_id: str, *, timeout: float = 10.0
+) -> dict:
+    cursor = 0
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        page = client.request(
+            "agent_events", {"run_id": run_id, "cursor": cursor}
+        )
+        cursor = page["cursor"]
+        if page["done"]:
+            return page["result"]
+        time.sleep(0.02)
+    raise AssertionError(f"agent run {run_id} did not finish before the deadline")
 
 
 def test_pipe_ping_capture_search_and_status(tmp_path: Path) -> None:
@@ -914,3 +935,99 @@ def test_pipe_agent_streaming_round_trip(tmp_path: Path) -> None:
             "info_search",
             "info_ask",
         ]
+
+
+def test_pipe_agent_history_round_trip(tmp_path: Path) -> None:
+    """Streaming runs persist history that the pipe reads back and continues."""
+
+    data_dir = tmp_path / "data"
+    with _running_core(data_dir):
+        client = _client(data_dir)
+        captured = client.request(
+            "capture_text",
+            {
+                "text": "项目预算由财务部门确认，金额是一千元。",
+                "title": "历史预算",
+            },
+        )
+        question = "项目预算由谁确认？"
+        started = client.request(
+            "agent_start", {"question": question, "mode": "deterministic"}
+        )
+        session_id = started["session_id"]
+        result = _wait_for_agent_run(client, started["run_id"])
+        assert result["status"] == "answered"
+
+        listed = client.request("list_agent_sessions", {"limit": 1})
+        assert listed["total"] == 1
+        summary = listed["sessions"][0]
+        assert summary["session_id"] == session_id
+        assert summary["title"] == question
+        assert summary["message_count"] == 2
+        assert summary["updated_at"].endswith("+00:00")
+
+        detail = client.request(
+            "get_agent_session", {"session_id": session_id}
+        )
+        assert detail["session_id"] == session_id
+        assert [message["role"] for message in detail["messages"]] == [
+            "user",
+            "agent",
+        ]
+        assert detail["messages"][0]["content"] == question
+        assert detail["messages"][1]["content"] == result["answer"]
+        assert detail["messages"][1]["status"] == "answered"
+        assert detail["messages"][1]["mode"] == "deterministic"
+        assert (
+            detail["messages"][1]["citations"][0]["item_id"]
+            == captured["item_id"]
+        )
+        json.dumps(detail, ensure_ascii=False, allow_nan=False)
+
+        # Continuing the loaded conversation appends to the same session.
+        follow_up = client.request(
+            "agent_start",
+            {
+                "question": "预算是多少？",
+                "session_id": session_id,
+                "mode": "deterministic",
+            },
+        )
+        assert follow_up["session_id"] == session_id
+        _wait_for_agent_run(client, follow_up["run_id"])
+        detail = client.request(
+            "get_agent_session", {"session_id": session_id}
+        )
+        assert [message["role"] for message in detail["messages"]] == [
+            "user",
+            "agent",
+            "user",
+            "agent",
+        ]
+        assert detail["messages"][2]["content"] == "预算是多少？"
+        assert (
+            client.request("list_agent_sessions", {})["sessions"][0][
+                "message_count"
+            ]
+            == 4
+        )
+
+        with pytest.raises(CoreClientError) as missing:
+            client.request(
+                "get_agent_session", {"session_id": "agent-missing"}
+            )
+        assert missing.value.rpc_code == APPLICATION_ERROR
+        assert missing.value.code == "agent_session_not_found"
+        assert missing.value.details["session_id"] == "agent-missing"
+
+        with pytest.raises(CoreClientError) as invalid:
+            client.request("list_agent_sessions", {"limit": 0})
+        assert invalid.value.code == "validation_error"
+        assert invalid.value.details["field"] == "limit"
+
+        with pytest.raises(CoreClientError) as extra:
+            client.request(
+                "get_agent_session",
+                {"session_id": session_id, "offset": 0},
+            )
+        assert extra.value.rpc_code == INVALID_PARAMS

@@ -37,6 +37,8 @@ pub fn run() {
             bridge::agent_start,
             bridge::agent_events,
             bridge::agent_cancel,
+            bridge::list_agent_sessions,
+            bridge::get_agent_session,
             bridge::get_model_settings,
             bridge::save_model_providers,
             bridge::update_model_provider_key,

@@ -1211,6 +1211,7 @@ class InfoService:
         """
 
         self._ensure_open()
+        from ..agent.history import normalize_history_session_id
         from ..agent.runs import new_run_id
         from ..agent.service import normalize_session_id
 
@@ -1221,6 +1222,14 @@ class InfoService:
         session = normalize_session_id(session_id)
         if session is None:
             session = f"agent-{uuid.uuid4()}"
+        else:
+            # Persisted history shares the contract's session-id shape; reject
+            # an unusable id before anything is written or started.
+            session = normalize_history_session_id(session)
+        # The user turn is persisted synchronously, before the worker starts,
+        # so the session and its first question are visible immediately.  A
+        # failure here is reported to the caller (the run has not started yet).
+        self._record_agent_user_message(session, question_text)
         run_id = new_run_id()
         registry = self._agent_runs
 
@@ -1246,6 +1255,11 @@ class InfoService:
             except Exception:
                 # A provider/engine bug must never crash the worker thread.
                 result = _agent_failure_payload(session, resolved_mode)
+            # History is best effort at completion: it runs before the result
+            # is published (so a client that reads ``done`` already sees the
+            # transcript), and a persistence failure can never prevent
+            # ``finish`` from recording the result or leak exception text.
+            self._record_agent_completion(session, result)
             registry.finish(started_run_id, result)
 
         registry.start(
@@ -1266,6 +1280,93 @@ class InfoService:
 
         self._ensure_open()
         return {"cancelled": self._agent_runs.cancel(run_id)}
+
+    # ------------------------------------------------------------------
+    # Persisted agent conversation history
+    # ------------------------------------------------------------------
+    def list_agent_sessions(
+        self, *, limit: int = 30, offset: int = 0
+    ) -> dict[str, Any]:
+        """Return persisted streaming-agent sessions, most recently used first."""
+
+        self._ensure_open()
+        from ..agent.history import list_sessions
+
+        checked_limit = _validate_limit(limit, field="limit", maximum=100)
+        checked_offset = _validate_offset(offset)
+        with self._db.read() as conn:
+            sessions, total = list_sessions(
+                conn, limit=checked_limit, offset=checked_offset
+            )
+        return {"sessions": sessions, "total": total}
+
+    def get_agent_session(self, session_id: str) -> dict[str, Any]:
+        """Return one persisted conversation with its messages in order."""
+
+        self._ensure_open()
+        from ..agent.history import AgentSessionNotFound, get_session
+
+        with self._db.read() as conn:
+            session = get_session(conn, session_id)
+        if session is None:
+            cleaned = (
+                session_id.strip() if isinstance(session_id, str) else ""
+            )
+            raise AgentSessionNotFound(
+                "agent session was not found",
+                details={"session_id": cleaned},
+            )
+        return session
+
+    def _record_agent_user_message(
+        self, session_id: str, question: str
+    ) -> None:
+        """Persist the session (first turn only) and the user question."""
+
+        from ..agent.history import append_message, ensure_session
+
+        now = utc_now()
+        with self._db.transaction() as conn:
+            ensure_session(conn, session_id, question, now=now)
+            append_message(conn, session_id, "user", question, now=now)
+
+    def _record_agent_completion(
+        self, session_id: str, result: Mapping[str, Any]
+    ) -> None:
+        """Best-effort append of the agent turn; never raises.
+
+        A persistence failure (closed database, full disk, a concurrent
+        shutdown) must not stop the run's result from being recorded, so this
+        helper swallows every error without including any exception text.
+        """
+
+        from ..agent.history import append_message
+
+        try:
+            answer = result.get("answer")
+            status = result.get("status")
+            mode = result.get("mode")
+            steps = result.get("steps")
+            citations = result.get("citations")
+            now = utc_now()
+            with self._db.transaction() as conn:
+                append_message(
+                    conn,
+                    session_id,
+                    "agent",
+                    answer if isinstance(answer, str) else "",
+                    status=status if isinstance(status, str) else None,
+                    mode=mode if isinstance(mode, str) else None,
+                    steps=(
+                        steps
+                        if isinstance(steps, int) and not isinstance(steps, bool)
+                        else None
+                    ),
+                    citations=citations if isinstance(citations, (list, tuple)) else None,
+                    now=now,
+                )
+        except Exception:  # noqa: BLE001 - completion history is best effort
+            return
 
     def _details_for_items(
         self, conn: sqlite3.Connection, items: list[Item]

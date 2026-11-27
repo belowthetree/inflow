@@ -280,6 +280,39 @@ export interface AgentCancelResult {
   cancelled: boolean;
 }
 
+/** 历史会话摘要（按更新时间倒序）。 */
+export interface AgentSessionSummary {
+  sessionId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface AgentSessionList {
+  sessions: AgentSessionSummary[];
+  total: number;
+}
+
+/** 历史会话中的一条消息；citations 与实时回答使用同一结构。 */
+export interface AgentSessionMessage {
+  id: string;
+  role: "user" | "agent";
+  content: string;
+  status?: string | null;
+  mode?: string | null;
+  steps?: number | null;
+  citations: AgentCitation[];
+  createdAt: string;
+}
+
+export interface AgentSessionDetail {
+  sessionId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: AgentSessionMessage[];
+}
 export type ModelProviderKind =
   | "opencode_go"
   | "openai_compatible"

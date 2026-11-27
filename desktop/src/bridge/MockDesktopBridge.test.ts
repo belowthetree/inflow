@@ -199,6 +199,60 @@ describe("MockDesktopBridge", () => {
     });
   });
 
+  it("流式运行保存历史会话，支持列表与详情，取消也落库", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    await bridge.captureText({
+      text: "历史会话引用条目正文。",
+      title: "历史条目",
+    });
+
+    const started = await bridge.agentStart({
+      question: "历史条目",
+      sessionId: "history-session",
+    });
+    let cursor = 0;
+    for (let poll = 0; poll < 20; poll += 1) {
+      const page = await bridge.agentEvents(started.runId, cursor);
+      cursor = page.cursor;
+      if (page.done) {
+        break;
+      }
+    }
+
+    const list = await bridge.listAgentSessions();
+    expect(list.total).toBe(1);
+    expect(list.sessions[0]).toMatchObject({
+      sessionId: "history-session",
+      title: "历史条目",
+      messageCount: 2,
+    });
+
+    const detail = await bridge.getAgentSession("history-session");
+    expect(detail.messages).toHaveLength(2);
+    expect(detail.messages[0]).toMatchObject({
+      role: "user",
+      content: "历史条目",
+    });
+    expect(detail.messages[1]).toMatchObject({ role: "agent", status: "answered" });
+    expect(detail.messages[1].citations).toHaveLength(1);
+
+    const cancelledRun = await bridge.agentStart({
+      question: "取消的问题",
+      sessionId: "cancel-session",
+    });
+    await bridge.agentEvents(cancelledRun.runId, 0);
+    await bridge.agentCancel(cancelledRun.runId);
+    const cancelled = await bridge.getAgentSession("cancel-session");
+    expect(cancelled.messages.at(-1)).toMatchObject({
+      role: "agent",
+      status: "cancelled",
+    });
+
+    await expect(bridge.getAgentSession("missing")).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
   const opencodeProvider: ModelProviderInput = {
     id: "opencode_go",
     label: "OpenCode Go",

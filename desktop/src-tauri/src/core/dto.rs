@@ -222,6 +222,57 @@ pub struct AgentCitation {
     pub snippet: String,
 }
 
+/// One persisted Agent session in the history list.
+///
+/// `message_count` is a non-negative count computed by the core; a negative or
+/// missing value is a contract violation instead of a silently empty session.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionSummary {
+    pub session_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub message_count: u64,
+}
+
+/// One page of persisted Agent sessions plus the exact total count.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionList {
+    pub sessions: Vec<AgentSessionSummary>,
+    pub total: u64,
+}
+
+/// One persisted message of a historical Agent session.
+///
+/// `status`, `mode` and `steps` are only meaningful for Agent messages and are
+/// `null` for user messages.  A missing or null `citations` is treated as an
+/// empty list, matching the live `agent_ask` response mapping.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub status: Option<String>,
+    pub mode: Option<String>,
+    pub steps: Option<u64>,
+    pub citations: Vec<AgentCitation>,
+    pub created_at: String,
+}
+
+/// A persisted Agent session with all of its messages in sequence order.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionDetail {
+    pub session_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub messages: Vec<AgentSessionMessage>,
+}
+
 /// Safe per-provider read DTO.
 ///
 /// This is exactly the measured state of one configured provider.  It never
@@ -601,6 +652,136 @@ pub fn map_agent_cancel_result(value: &Value) -> CoreResult<AgentCancelResult> {
     Ok(AgentCancelResult {
         cancelled: required_response_bool(value, "cancelled")?,
     })
+}
+
+/// Map one page of persisted Agent sessions.
+///
+/// Both `sessions` (possibly empty) and `total` are part of the frozen history
+/// contract, so a payload without them is an error instead of a silently empty
+/// history list.  Session entries keep the core's order.
+pub fn map_agent_session_list(value: &Value) -> CoreResult<AgentSessionList> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 会话列表不是对象。"));
+    }
+    let sessions = value
+        .get("sessions")
+        .filter(|sessions| !sessions.is_null())
+        .ok_or_else(|| CoreError::ipc("本地核心 Agent 会话列表缺少字段：sessions。"))?
+        .as_array()
+        .ok_or_else(|| CoreError::ipc("本地核心 Agent 会话列表字段不是数组：sessions。"))?
+        .iter()
+        .map(map_agent_session_summary)
+        .collect::<CoreResult<Vec<AgentSessionSummary>>>()?;
+
+    Ok(AgentSessionList {
+        sessions,
+        total: required_response_u64(value, "total")?,
+    })
+}
+
+fn map_agent_session_summary(value: &Value) -> CoreResult<AgentSessionSummary> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 会话摘要不是对象。"));
+    }
+    Ok(AgentSessionSummary {
+        session_id: required_response_str(value, "session_id")?.to_string(),
+        title: required_response_str(value, "title")?.to_string(),
+        created_at: required_response_str(value, "created_at")?.to_string(),
+        updated_at: required_response_str(value, "updated_at")?.to_string(),
+        message_count: required_response_u64(value, "message_count")?,
+    })
+}
+
+/// Map one persisted Agent session with its messages.
+///
+/// The `messages` array is required: an absent or malformed one is an IPC
+/// error, never a fabricated empty conversation.  Per-message `status`, `mode`
+/// and `steps` are optional and `null` for user messages; citations reuse the
+/// live agent citation mapping so citations stay camelCase at the boundary.
+pub fn map_agent_session_detail(value: &Value) -> CoreResult<AgentSessionDetail> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 会话详情不是对象。"));
+    }
+    let messages = value
+        .get("messages")
+        .filter(|messages| !messages.is_null())
+        .ok_or_else(|| CoreError::ipc("本地核心 Agent 会话详情缺少字段：messages。"))?
+        .as_array()
+        .ok_or_else(|| CoreError::ipc("本地核心 Agent 会话详情字段不是数组：messages。"))?
+        .iter()
+        .map(map_agent_session_message)
+        .collect::<CoreResult<Vec<AgentSessionMessage>>>()?;
+
+    Ok(AgentSessionDetail {
+        session_id: required_response_str(value, "session_id")?.to_string(),
+        title: required_response_str(value, "title")?.to_string(),
+        created_at: required_response_str(value, "created_at")?.to_string(),
+        updated_at: required_response_str(value, "updated_at")?.to_string(),
+        messages,
+    })
+}
+
+fn map_agent_session_message(value: &Value) -> CoreResult<AgentSessionMessage> {
+    if !value.is_object() {
+        return Err(CoreError::ipc("本地核心返回的 Agent 会话消息不是对象。"));
+    }
+    Ok(AgentSessionMessage {
+        id: required_response_str(value, "id")?.to_string(),
+        role: required_response_str(value, "role")?.to_string(),
+        // A failed Agent run is stored with empty content explicitly, so the
+        // content must be a string but may be empty.
+        content: required_response_str(value, "content")?.to_string(),
+        status: optional_response_str(value, "status")?,
+        mode: optional_response_str(value, "mode")?,
+        steps: optional_response_u64(value, "steps")?,
+        citations: session_message_citations(value)?,
+        created_at: required_response_str(value, "created_at")?.to_string(),
+    })
+}
+
+/// Citations are always a list in the core payload; an absent/null value is
+/// tolerated as empty for older cores, but a malformed value is an error.
+fn session_message_citations(value: &Value) -> CoreResult<Vec<AgentCitation>> {
+    match value.get("citations") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(citations)) => citations
+            .iter()
+            .map(map_agent_citation)
+            .collect::<CoreResult<Vec<AgentCitation>>>(),
+        Some(_) => Err(CoreError::ipc("本地核心 Agent 会话消息的 citations 无效。")),
+    }
+}
+
+fn optional_response_str(value: &Value, field: &str) -> CoreResult<Option<String>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(CoreError::ipc(format!(
+            "本地核心响应字段不是字符串：{}。",
+            field
+        ))),
+    }
+}
+
+fn optional_response_u64(value: &Value, field: &str) -> CoreResult<Option<u64>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => raw
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| CoreError::ipc(format!("本地核心响应字段不是非负整数：{}。", field))),
+    }
+}
+
+fn required_response_u64(value: &Value, field: &str) -> CoreResult<u64> {
+    match value.get(field) {
+        None | Some(Value::Null) => {
+            Err(CoreError::ipc(format!("本地核心响应缺少字段：{}。", field)))
+        }
+        Some(raw) => raw
+            .as_u64()
+            .ok_or_else(|| CoreError::ipc(format!("本地核心响应字段不是非负整数：{}。", field))),
+    }
 }
 
 fn map_agent_citation(value: &Value) -> CoreResult<AgentCitation> {
@@ -1911,5 +2092,326 @@ mod tests {
         assert!(map_agent_cancel_result(&json!("unexpected")).is_err());
         assert!(map_agent_cancel_result(&json!({})).is_err());
         assert!(map_agent_cancel_result(&json!({"cancelled": "yes"})).is_err());
+    }
+
+    fn session_summary(session_id: &str, title: &str, message_count: u64) -> Value {
+        json!({
+            "session_id": session_id,
+            "title": title,
+            "created_at": "2026-11-27T12:00:00.000000+00:00",
+            "updated_at": "2026-11-27T12:01:10.000000+00:00",
+            "message_count": message_count
+        })
+    }
+
+    fn session_message(role: &str) -> Value {
+        json!({
+            "id": format!("message-{}", role),
+            "role": role,
+            "content": "总结周报",
+            "status": null,
+            "mode": null,
+            "steps": null,
+            "citations": [],
+            "created_at": "2026-11-27T12:00:00.000000+00:00"
+        })
+    }
+
+    fn session_detail(messages: Vec<Value>) -> Value {
+        json!({
+            "session_id": "agent-11111111",
+            "title": "总结周报",
+            "created_at": "2026-11-27T12:00:00.000000+00:00",
+            "updated_at": "2026-11-27T12:01:10.000000+00:00",
+            "messages": messages
+        })
+    }
+
+    #[test]
+    fn maps_agent_session_list_in_core_order() {
+        let list = map_agent_session_list(&json!({
+            "sessions": [
+                session_summary("agent-2", "第二个会话", 4),
+                session_summary("agent-1", "总结周报", 2)
+            ],
+            "total": 12
+        }))
+        .expect("session list must map");
+
+        assert_eq!(list.total, 12);
+        assert_eq!(list.sessions.len(), 2);
+        assert_eq!(list.sessions[0].session_id, "agent-2");
+        assert_eq!(list.sessions[0].title, "第二个会话");
+        assert_eq!(list.sessions[0].message_count, 4);
+        assert_eq!(list.sessions[1].session_id, "agent-1");
+        assert_eq!(
+            list.sessions[1].created_at,
+            "2026-11-27T12:00:00.000000+00:00"
+        );
+        assert_eq!(
+            list.sessions[1].updated_at,
+            "2026-11-27T12:01:10.000000+00:00"
+        );
+
+        let serialized = serde_json::to_value(&list).expect("session list must serialize");
+        assert_eq!(serialized["sessions"][0]["sessionId"], "agent-2");
+        assert_eq!(serialized["sessions"][0]["messageCount"], 4);
+        assert_eq!(
+            serialized["sessions"][0]["createdAt"],
+            "2026-11-27T12:00:00.000000+00:00"
+        );
+        assert_eq!(
+            serialized["sessions"][0]["updatedAt"],
+            "2026-11-27T12:01:10.000000+00:00"
+        );
+        assert_eq!(serialized["total"], 12);
+        assert!(serialized["sessions"][0].get("session_id").is_none());
+        assert!(serialized["sessions"][0].get("message_count").is_none());
+    }
+
+    #[test]
+    fn maps_empty_agent_session_list() {
+        let list = map_agent_session_list(&json!({"sessions": [], "total": 0}))
+            .expect("empty session list must map");
+
+        assert!(list.sessions.is_empty());
+        assert_eq!(list.total, 0);
+        assert_eq!(
+            serde_json::to_value(&list).expect("empty session list must serialize"),
+            json!({"sessions": [], "total": 0})
+        );
+    }
+
+    #[test]
+    fn maps_agent_session_detail_with_user_and_agent_messages() {
+        let mut agent = session_message("agent");
+        agent["content"] = json!("根据检索结果……");
+        agent["status"] = json!("answered");
+        agent["mode"] = json!("llm");
+        agent["steps"] = json!(2);
+        agent["citations"] = json!([{
+            "index": 1,
+            "item_id": "item-1",
+            "document_id": "document-1",
+            "chunk_id": "chunk-1",
+            "title": "季度报告",
+            "source_locator": null,
+            "snippet": "evidence"
+        }]);
+
+        let detail =
+            map_agent_session_detail(&session_detail(vec![session_message("user"), agent]))
+                .expect("session detail must map");
+
+        assert_eq!(detail.session_id, "agent-11111111");
+        assert_eq!(detail.title, "总结周报");
+        assert_eq!(detail.messages.len(), 2);
+
+        let user = &detail.messages[0];
+        assert_eq!(user.role, "user");
+        assert_eq!(user.content, "总结周报");
+        assert_eq!(user.status, None);
+        assert_eq!(user.mode, None);
+        assert_eq!(user.steps, None);
+        assert!(user.citations.is_empty());
+
+        let agent = &detail.messages[1];
+        assert_eq!(agent.role, "agent");
+        assert_eq!(agent.content, "根据检索结果……");
+        assert_eq!(agent.status.as_deref(), Some("answered"));
+        assert_eq!(agent.mode.as_deref(), Some("llm"));
+        assert_eq!(agent.steps, Some(2));
+        assert_eq!(agent.citations.len(), 1);
+        assert_eq!(agent.citations[0].item_id, "item-1");
+        assert_eq!(agent.citations[0].source_locator, None);
+
+        let serialized = serde_json::to_value(&detail).expect("session detail must serialize");
+        assert_eq!(serialized["sessionId"], "agent-11111111");
+        assert_eq!(serialized["createdAt"], "2026-11-27T12:00:00.000000+00:00");
+        assert_eq!(serialized["messages"][0]["role"], "user");
+        assert!(serialized["messages"][0]["status"].is_null());
+        assert!(serialized["messages"][0]["mode"].is_null());
+        assert!(serialized["messages"][0]["steps"].is_null());
+        assert_eq!(serialized["messages"][0]["citations"], json!([]));
+        assert_eq!(serialized["messages"][1]["status"], "answered");
+        assert_eq!(serialized["messages"][1]["mode"], "llm");
+        assert_eq!(serialized["messages"][1]["steps"], 2);
+        assert_eq!(
+            serialized["messages"][1]["citations"][0]["itemId"],
+            "item-1"
+        );
+        assert_eq!(
+            serialized["messages"][1]["citations"][0]["documentId"],
+            "document-1"
+        );
+        assert_eq!(
+            serialized["messages"][1]["citations"][0]["chunkId"],
+            "chunk-1"
+        );
+        assert!(serialized["messages"][1]["citations"][0]["sourceLocator"].is_null());
+        assert!(serialized.get("session_id").is_none());
+    }
+
+    #[test]
+    fn agent_session_message_tolerates_missing_citations_and_empty_content() {
+        // A failed Agent run is persisted with empty content and no citations.
+        let mut failed = session_message("agent");
+        failed["content"] = json!("");
+        failed["status"] = json!("llm_unavailable");
+        failed["mode"] = json!("llm");
+        failed["steps"] = json!(0);
+        failed
+            .as_object_mut()
+            .expect("message is an object")
+            .remove("citations");
+        // Explicit nulls are equivalent to omitted optional fields.
+        failed["status"] = json!(null);
+
+        let detail = map_agent_session_detail(&session_detail(vec![failed]))
+            .expect("message without citations must map");
+        let message = &detail.messages[0];
+        assert_eq!(message.content, "");
+        assert_eq!(message.status, None);
+        assert_eq!(message.mode.as_deref(), Some("llm"));
+        assert_eq!(message.steps, Some(0));
+        assert!(message.citations.is_empty());
+
+        let serialized = serde_json::to_value(message).expect("message must serialize");
+        assert_eq!(serialized["content"], "");
+        assert!(serialized["status"].is_null());
+        assert_eq!(serialized["citations"], json!([]));
+    }
+
+    #[test]
+    fn agent_session_list_rejects_missing_or_malformed_fields() {
+        assert!(map_agent_session_list(&json!("unexpected")).is_err());
+        // sessions is required and must be an array.
+        let missing_sessions =
+            map_agent_session_list(&json!({"total": 0})).expect_err("missing sessions must fail");
+        assert_eq!(missing_sessions.code, "ipc_error");
+        assert!(map_agent_session_list(&json!({"sessions": null, "total": 0})).is_err());
+        assert!(map_agent_session_list(&json!({"sessions": {}, "total": 0})).is_err());
+        // total is required and must be non-negative.
+        assert!(map_agent_session_list(&json!({"sessions": []})).is_err());
+        assert!(map_agent_session_list(&json!({"sessions": [], "total": -1})).is_err());
+        // Every session field is required; message_count must be non-negative.
+        assert!(map_agent_session_list(&json!({"sessions": ["unexpected"], "total": 1})).is_err());
+        for field in [
+            "session_id",
+            "title",
+            "created_at",
+            "updated_at",
+            "message_count",
+        ] {
+            let mut session = session_summary("agent-1", "title", 1);
+            session
+                .as_object_mut()
+                .expect("session is an object")
+                .remove(field);
+            let payload = json!({"sessions": [session], "total": 1});
+            let error =
+                map_agent_session_list(&payload).expect_err("missing session field must fail");
+            assert_eq!(error.code, "ipc_error");
+        }
+        let negative = json!({
+            "sessions": [{
+                "session_id": "agent-1",
+                "title": "title",
+                "created_at": "now",
+                "updated_at": "now",
+                "message_count": -1
+            }],
+            "total": 1
+        });
+        assert!(map_agent_session_list(&negative).is_err());
+        let fractional = json!({
+            "sessions": [{
+                "session_id": "agent-1",
+                "title": "title",
+                "created_at": "now",
+                "updated_at": "now",
+                "message_count": 1.5
+            }],
+            "total": 1
+        });
+        assert!(map_agent_session_list(&fractional).is_err());
+    }
+
+    #[test]
+    fn agent_session_detail_rejects_missing_or_malformed_fields() {
+        assert!(map_agent_session_detail(&json!("unexpected")).is_err());
+        // messages is required and must be an array; an empty array is valid.
+        let missing_messages = map_agent_session_detail(&json!({
+            "session_id": "agent-1",
+            "title": "title",
+            "created_at": "now",
+            "updated_at": "now"
+        }))
+        .expect_err("missing messages must fail");
+        assert_eq!(missing_messages.code, "ipc_error");
+        assert!(map_agent_session_detail(&json!({
+            "session_id": "agent-1",
+            "title": "title",
+            "created_at": "now",
+            "updated_at": "now",
+            "messages": null
+        }))
+        .is_err());
+        assert!(map_agent_session_detail(&json!({
+            "session_id": "agent-1",
+            "title": "title",
+            "created_at": "now",
+            "updated_at": "now",
+            "messages": {}
+        }))
+        .is_err());
+
+        let empty = map_agent_session_detail(&session_detail(Vec::new()))
+            .expect("empty conversation must map");
+        assert!(empty.messages.is_empty());
+
+        // Session fields are required.
+        for field in ["session_id", "title", "created_at", "updated_at"] {
+            let mut detail = session_detail(Vec::new());
+            detail
+                .as_object_mut()
+                .expect("detail is an object")
+                .remove(field);
+            let error =
+                map_agent_session_detail(&detail).expect_err("missing detail field must fail");
+            assert_eq!(error.code, "ipc_error");
+        }
+
+        // Message fields are required.
+        for field in ["id", "role", "content", "created_at"] {
+            let mut message = session_message("user");
+            message
+                .as_object_mut()
+                .expect("message is an object")
+                .remove(field);
+            let error = map_agent_session_detail(&session_detail(vec![message]))
+                .expect_err("missing message field must fail");
+            assert_eq!(error.code, "ipc_error");
+        }
+
+        // Malformed optional values and citations are rejected, never guessed.
+        for (field, value) in [
+            ("status", json!(1)),
+            ("mode", json!(false)),
+            ("steps", json!(-1)),
+            ("steps", json!(1.5)),
+            ("citations", json!("unexpected")),
+        ] {
+            let mut message = session_message("agent");
+            message[field] = value;
+            assert!(
+                map_agent_session_detail(&session_detail(vec![message])).is_err(),
+                "malformed {} must fail",
+                field
+            );
+        }
+        let mut bad_citation = session_message("agent");
+        bad_citation["citations"] = json!([{"index": 1}]);
+        assert!(map_agent_session_detail(&session_detail(vec![bad_citation])).is_err());
     }
 }

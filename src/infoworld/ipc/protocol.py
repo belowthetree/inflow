@@ -265,6 +265,14 @@ _APP_METHODS: dict[str, _AppMethod] = {
     "agent_cancel": _AppMethod(
         "agent_cancel", frozenset({"run_id"}), frozenset({"run_id"})
     ),
+    "list_agent_sessions": _AppMethod(
+        "list_agent_sessions", frozenset({"limit", "offset"})
+    ),
+    "get_agent_session": _AppMethod(
+        "get_agent_session",
+        frozenset({"session_id"}),
+        frozenset({"session_id"}),
+    ),
 }
 
 

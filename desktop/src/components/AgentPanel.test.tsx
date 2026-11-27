@@ -6,6 +6,8 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type {
   AgentAskResult,
   AgentRunPage,
+  AgentSessionDetail,
+  AgentSessionSummary,
   AgentStreamEvent,
 } from "../bridge/types";
 import { createBridgeStub } from "../test/bridgeStub";
@@ -282,6 +284,165 @@ describe("AgentPanel", () => {
     expect(
       await screen.findByText(/模型当前不可用。请检查设置中的提供商与 API Key/),
     ).toBeInTheDocument();
+  });
+
+  it("展开历史会话、加载选中会话并继续在该会话提问", async () => {
+    const user = userEvent.setup();
+    const summary: AgentSessionSummary = {
+      sessionId: "old-session",
+      title: "旧的周报问题",
+      createdAt: "2026-11-27T10:00:00.000Z",
+      updatedAt: "2026-11-27T10:05:00.000Z",
+      messageCount: 2,
+    };
+    const detail: AgentSessionDetail = {
+      sessionId: "old-session",
+      title: summary.title,
+      createdAt: summary.createdAt,
+      updatedAt: summary.updatedAt,
+      messages: [
+        {
+          id: "old-user",
+          role: "user",
+          content: "以前的问题",
+          citations: [],
+          createdAt: summary.createdAt,
+        },
+        {
+          id: "old-agent",
+          role: "agent",
+          content: "以前的回答",
+          status: "answered",
+          mode: "llm",
+          steps: 2,
+          citations: [],
+          createdAt: summary.updatedAt,
+        },
+      ],
+    };
+    const listAgentSessions = vi
+      .fn<DesktopBridge["listAgentSessions"]>()
+      .mockResolvedValue({ sessions: [summary], total: 1 });
+    const getAgentSession = vi
+      .fn<DesktopBridge["getAgentSession"]>()
+      .mockResolvedValue(detail);
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-old", sessionId: "old-session" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          done: true,
+          events: [textEvent("新回答")],
+          result: result("old-session", { answer: "新回答" }),
+        }),
+      );
+    renderPanel({
+      agentStart,
+      agentEvents,
+      listAgentSessions,
+      getAgentSession,
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "查看历史会话" }),
+    );
+    expect(await screen.findByText("旧的周报问题")).toBeInTheDocument();
+    expect(screen.getByText(/2 条消息/)).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /旧的周报问题/ }),
+    );
+    expect(await screen.findByText("以前的问题")).toBeInTheDocument();
+    expect(screen.getByText("以前的回答")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "继续问{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(1));
+    expect(agentStart.mock.calls[0]?.[0].sessionId).toBe("old-session");
+    expect(await screen.findByText("新回答")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /新对话/ }));
+    expect(screen.queryAllByLabelText("你的消息")).toHaveLength(0);
+  });
+
+  it("历史会话为空、加载失败与重试", async () => {
+    const user = userEvent.setup();
+    const listAgentSessions = vi
+      .fn<DesktopBridge["listAgentSessions"]>()
+      .mockRejectedValueOnce(new Error("核心连接中断"))
+      .mockResolvedValueOnce({ sessions: [], total: 0 });
+    renderPanel({ listAgentSessions });
+
+    await user.click(
+      screen.getByRole("button", { name: "查看历史会话" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("核心连接中断");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(
+      await screen.findByText(/还没有历史会话/),
+    ).toBeInTheDocument();
+    expect(listAgentSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it("切换历史会话会先停止正在生成的运行", async () => {
+    const user = userEvent.setup();
+    const summary: AgentSessionSummary = {
+      sessionId: "old-session",
+      title: "旧会话",
+      createdAt: "2026-11-27T10:00:00.000Z",
+      updatedAt: "2026-11-27T10:00:00.000Z",
+      messageCount: 1,
+    };
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-active", sessionId: "active-session" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockImplementation(() => new Promise<AgentRunPage>(() => undefined));
+    const agentCancel = vi
+      .fn<DesktopBridge["agentCancel"]>()
+      .mockResolvedValue({ cancelled: true });
+    const listAgentSessions = vi
+      .fn<DesktopBridge["listAgentSessions"]>()
+      .mockResolvedValue({ sessions: [summary], total: 1 });
+    const getAgentSession = vi
+      .fn<DesktopBridge["getAgentSession"]>()
+      .mockResolvedValue({
+        sessionId: "old-session",
+        title: summary.title,
+        createdAt: summary.createdAt,
+        updatedAt: summary.updatedAt,
+        messages: [
+          {
+            id: "old-user",
+            role: "user",
+            content: "历史里的问题",
+            citations: [],
+            createdAt: summary.createdAt,
+          },
+        ],
+      });
+    renderPanel({
+      agentStart,
+      agentEvents,
+      agentCancel,
+      listAgentSessions,
+      getAgentSession,
+    });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "正在生成{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(1));
+    await user.click(
+      screen.getByRole("button", { name: "查看历史会话" }),
+    );
+    await user.click(await screen.findByRole("button", { name: /旧会话/ }));
+
+    expect(agentCancel).toHaveBeenCalledWith("run-active");
+    expect(await screen.findByText("历史里的问题")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "停止生成" }),
+    ).not.toBeInTheDocument();
   });
 
   it("同一会话复用 sessionId，新对话生成新 ID 并清空消息", async () => {

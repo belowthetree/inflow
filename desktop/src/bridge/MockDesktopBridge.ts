@@ -6,6 +6,9 @@ import type {
   AgentCancelResult,
   AgentRunPage,
   AgentRunStarted,
+  AgentSessionDetail,
+  AgentSessionList,
+  AgentSessionMessage,
   AgentStartInput,
   AgentStreamEvent,
   BackgroundJob,
@@ -56,6 +59,16 @@ const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
   ollama: ["qwen2.5:7b", "llama3.2:3b", "bge-m3"],
 };
 
+interface MockAgentRun {
+  sessionId: string;
+  events: AgentStreamEvent[];
+  result: AgentAskResult;
+  done: boolean;
+  cancelled: boolean;
+  servedText: string;
+  assistantSaved: boolean;
+}
+
 /**
  * 纯内存桥接实现，用于前端独立运行和自动化测试。
  *
@@ -77,15 +90,15 @@ export class MockDesktopBridge implements DesktopBridge {
   private providers: ModelProviderInput[] = [];
   private activeProvider = "";
   private providerKeys = new Map<string, string>();
-  private agentRuns = new Map<
+  private agentRuns = new Map<string, MockAgentRun>();
+  private agentSessions = new Map<
     string,
     {
       sessionId: string;
-      events: AgentStreamEvent[];
-      result: AgentAskResult;
-      done: boolean;
-      cancelled: boolean;
-      servedText: string;
+      title: string;
+      createdAt: string;
+      updatedAt: string;
+      messages: AgentSessionMessage[];
     }
   >();
   private storageSettings: StorageSettings = {
@@ -161,7 +174,9 @@ export class MockDesktopBridge implements DesktopBridge {
       done: false,
       cancelled: false,
       servedText: "",
+      assistantSaved: false,
     });
+    this.recordUserMessage(result.sessionId, input.question);
     return { runId, sessionId: result.sessionId };
   }
 
@@ -173,16 +188,18 @@ export class MockDesktopBridge implements DesktopBridge {
     }
     if (run.cancelled) {
       run.done = true;
+      const cancelled = {
+        ...run.result,
+        status: "cancelled",
+        answer: run.servedText || null,
+      };
+      this.recordAssistantMessage(run, cancelled);
       return {
         runId,
         cursor,
         events: [],
         done: true,
-        result: {
-          ...run.result,
-          status: "cancelled",
-          answer: run.servedText || null,
-        },
+        result: cancelled,
       };
     }
     const batch = run.events.slice(cursor, cursor + 5);
@@ -198,17 +215,21 @@ export class MockDesktopBridge implements DesktopBridge {
     if (done) {
       run.done = true;
     }
+    const finalResult = done
+      ? {
+          ...run.result,
+          answer: run.result.answer ?? (accumulated || null),
+        }
+      : null;
+    if (finalResult) {
+      this.recordAssistantMessage(run, finalResult);
+    }
     return {
       runId,
       cursor: nextCursor,
       events: batch,
       done,
-      result: done
-        ? {
-            ...run.result,
-            answer: run.result.answer ?? (accumulated || null),
-          }
-        : null,
+      result: finalResult,
     };
   }
 
@@ -219,7 +240,102 @@ export class MockDesktopBridge implements DesktopBridge {
       return { cancelled: false };
     }
     run.cancelled = true;
+    this.recordAssistantMessage(run, {
+      ...run.result,
+      status: "cancelled",
+      answer: run.servedText || null,
+    });
     return { cancelled: true };
+  }
+
+  async listAgentSessions(
+    options: { limit?: number; offset?: number } = {},
+  ): Promise<AgentSessionList> {
+    await this.wait();
+    const limit = Math.max(1, Math.min(100, options.limit ?? 30));
+    const offset = Math.max(0, options.offset ?? 0);
+    const all = [...this.agentSessions.values()].sort(
+      (left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt) ||
+        right.sessionId.localeCompare(left.sessionId),
+    );
+    return {
+      sessions: all.slice(offset, offset + limit).map((session) => ({
+        sessionId: session.sessionId,
+        title: session.title,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        messageCount: session.messages.length,
+      })),
+      total: all.length,
+    };
+  }
+
+  async getAgentSession(sessionId: string): Promise<AgentSessionDetail> {
+    await this.wait();
+    const session = this.agentSessions.get(sessionId);
+    if (!session) {
+      throw new DesktopBridgeError("会话不存在或已过期。", "not_found");
+    }
+    return {
+      sessionId: session.sessionId,
+      title: session.title,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      messages: session.messages.map((message) => ({
+        ...message,
+        citations: message.citations.map((citation) => ({ ...citation })),
+      })),
+    };
+  }
+
+  private recordUserMessage(sessionId: string, question: string): void {
+    const now = this.now().toISOString();
+    let session = this.agentSessions.get(sessionId);
+    if (!session) {
+      session = {
+        sessionId,
+        title: sessionTitle(question),
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+      };
+      this.agentSessions.set(sessionId, session);
+    }
+    session.messages.push({
+      id: this.nextId(),
+      role: "user",
+      content: question.trim(),
+      citations: [],
+      createdAt: now,
+    });
+    session.updatedAt = now;
+  }
+
+  private recordAssistantMessage(
+    run: MockAgentRun,
+    result: AgentAskResult,
+  ): void {
+    if (run.assistantSaved) {
+      return;
+    }
+    const session = this.agentSessions.get(run.sessionId);
+    if (!session) {
+      return;
+    }
+    const now = this.now().toISOString();
+    session.messages.push({
+      id: this.nextId(),
+      role: "agent",
+      content: result.answer ?? "",
+      status: result.status,
+      mode: result.mode,
+      steps: result.steps,
+      citations: result.citations.map((citation) => ({ ...citation })),
+      createdAt: now,
+    });
+    session.updatedAt = now;
+    run.assistantSaved = true;
   }
 
   private buildAgentResult(input: AgentAskInput): AgentAskResult {
@@ -700,4 +816,11 @@ function defaultProviderLabel(kind: ModelProviderKind): string {
     default:
       return "Ollama";
   }
+}
+function sessionTitle(question: string): string {
+  const cleaned = question.replace(/\s+/g, " ").trim();
+  if (!cleaned) {
+    return "新对话";
+  }
+  return cleaned.length <= 60 ? cleaned : `${cleaned.slice(0, 60)}…`;
 }

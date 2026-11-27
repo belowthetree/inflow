@@ -158,7 +158,7 @@ npm run tauri:build
 | `src/hooks/useFileDrop.ts` | 监听 Tauri 原生拖放事件、收入文件选择器路径、刷新详情 |
 | `src/hooks/useParsingSettings.ts` | OCR/ASR 设置的读取、保存与引擎状态检测 |
 | `src/hooks/useProviderStorageSettings.ts` | 多提供商模型设置（保存提供商、独立密钥、在线获取模型、连接测试）与活动/待重启数据目录的读写 |
-| `src/components/AgentPanel.tsx` | Agent 消息、会话、引用、流式增量轮询、工具活动与停止生成 |
+| `src/components/AgentPanel.tsx` | Agent 消息、历史会话、引用、流式增量轮询、工具活动与停止生成 |
 | `src/components/TaskCenter.tsx` | 后台任务面板：进度、失败原因、取消与重试 |
 | `src/components/SettingsDialog.tsx` | 设置对话框：模型提供商面板、数据存储及 OCR/ASR 设置 |
 | `src/lib/fileDrop.ts` | 拖放/选择路径去重、数量上限、逐个收入与错误汇总（可独立测试） |
@@ -175,7 +175,7 @@ persistence: true;
 主窗口：
 
 - 左侧导航提供 **Agent 对话**、**文件检索** 两个页签；任务中心与设置位于侧栏底部。
-- Agent 页支持流式增量回复（`agent_start` + `agent_events` 短轮询）、工具活动状态、停止生成、失败/重试、新对话、Enter 发送及引用跳转；聊天消息仅保留在当前 React 会话，不声称持久化。
+- Agent 页支持流式增量回复（`agent_start` + `agent_events` 短轮询）、工具活动状态、停止生成、失败/重试、新对话、Enter 发送及引用跳转；“历史会话”下拉可查看并切换到核心持久化的历史对话，继续在同一会话提问。
 - 文件检索页保留快速收入、列表、搜索、详情、空/加载/错误状态。
 - 支持把 PDF / DOCX / XLSX / PPTX / HTML 等文件拖入窗口收入，也提供“选择文件…”原生多选对话框；显示投放提示层和后台解析状态。
 - 任务中心展示解析进度、尝试次数、失败原因，并支持取消、重试和定位条目。
@@ -207,7 +207,7 @@ persistence: true;
 ```text
 npm test
 Test Files  12 passed (12)
-Tests       81 passed (81)
+Tests       85 passed (85)
 
 npm run build
 ✓ tsc --noEmit
@@ -218,7 +218,7 @@ cargo check --all-targets
 Finished dev profile — 通过，无警告
 
 cargo test
-48 passed, 1 ignored（含 Agent 流式/模型/存储 DTO、多提供商映射、模型发现与连接测试、目录解析、任务、解析设置与既有桥接测试）
+57 passed, 1 ignored（含 Agent 流式/历史会话/模型/存储 DTO、多提供商映射、模型发现与连接测试、目录解析、任务、解析设置与既有桥接测试）
 ```
 
 原生 sidecar 往返测试默认标记 `#[ignore]`，需要已安装的 Python 核心：

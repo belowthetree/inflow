@@ -2,7 +2,7 @@
 
 Windows 优先、本地优先的信息管家。当前仓库包含可运行核心切片：本地信息库、对象存储、全文/向量混合检索、可恢复解析任务、本地 RAG 问答、Agent 工具编排、CLI、MCP，以及桌面界面基础工程。
 
-详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)，本轮界面/提供商/存储设计见 [`docs/ui-provider-storage-redesign.md`](docs/ui-provider-storage-redesign.md)，多提供商模型设置见 [`docs/ui-multi-provider-design.md`](docs/ui-multi-provider-design.md)，模型发现/连接测试细节见 [`docs/ui-model-discovery.md`](docs/ui-model-discovery.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)和[第六轮](docs/implementation-review-round6.md)；本轮主代理审核见 [`docs/ui-provider-storage-review.md`](docs/ui-provider-storage-review.md)。
+详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)，本轮界面/提供商/存储设计见 [`docs/ui-provider-storage-redesign.md`](docs/ui-provider-storage-redesign.md)，多提供商模型设置见 [`docs/ui-multi-provider-design.md`](docs/ui-multi-provider-design.md)，流式回答见 [`docs/agent-streaming-design.md`](docs/agent-streaming-design.md)，历史会话见 [`docs/agent-history-design.md`](docs/agent-history-design.md)，模型发现/连接测试细节见 [`docs/ui-model-discovery.md`](docs/ui-model-discovery.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)和[第六轮](docs/implementation-review-round6.md)；本轮主代理审核见 [`docs/ui-provider-storage-review.md`](docs/ui-provider-storage-review.md)。
 
 ## 当前可用能力
 
@@ -22,9 +22,9 @@ Windows 优先、本地优先的信息管家。当前仓库包含可运行核心
 - **向量检索**：可插拔 Embedding；默认离线本地哈希实现（CJK 单字 + 二元组特征，无需下载模型），可选 OpenAI 兼容或本地 Ollama HTTP 实现。向量与分块索引代际绑定，逐文档增量更新、整库影子重建、保留上一代回滚，模型/维度变化自动切换新代际。
 - **混合召回**：FTS5 BM25 与向量近邻并行召回，RRF 融合；统一按类型、类别、标签、更新时间、安全级别预过滤；同一文档只保留最佳命中；向量不可用时如实返回 `degraded` 原因，而不是误报“没有信息”。
 - **本地 RAG 问答**：默认可离线抽取式回答（只引用检索到的原句并附编号引用，不编造）；配置 LLM 后可用 OpenAI 兼容 / Ollama 生成回答，引用必须能在上下文中校验，无效引用被剥离；证据不足返回 `no_answer`；云端模型发送前逐条检查 `cloud_policy`，`local_only` 内容不会外发。
-- **Agent 工具编排**：工具注册表 + 风险分级 + scope/写权限/确认策略 + 审计；无 LLM 时执行确定性 `info_search → info_ask` 计划，配置模型后执行有界工具调用循环；写工具（capture/update）默认关闭，`update` 使用 `expected_revision` 乐观并发，冲突不写库。桌面 Agent 回复支持流式增量、工具活动状态与“停止生成”。
+- **Agent 工具编排**：工具注册表 + 风险分级 + scope/写权限/确认策略 + 审计；无 LLM 时执行确定性 `info_search → info_ask` 计划，配置模型后执行有界工具调用循环；写工具（capture/update）默认关闭，`update` 使用 `expected_revision` 乐观并发，冲突不写库。桌面 Agent 回复支持流式增量、工具活动状态与“停止生成”；对话历史持久化在本地核心，可从“历史会话”列表切换并继续。
 - 模型与检索设置持久化在本地核心（`rag status` / `rag configure`）；API Key 通过只写接口保存到独立 `secrets.json`（Windows DPAPI CurrentUser 加密并限制 ACL），读取只返回配置状态，环境变量仍可回退，秘密不写入主库。
-- React 主窗口左侧提供 **Agent 对话**、**文件检索** 两个页签；Agent 对话通过短轮询显示流式回复（OpenAI SSE / Ollama NDJSON），可停止并保留已生成文本；模型设置参考 deepseek-harness 的卡片/模型行结构，支持同时保存多个提供商（OpenCode Go / OpenAI 兼容 / Ollama / 自定义），每个提供商有独立的 Base URL、密钥与模型行，并选择一个“当前”提供商；每个提供商都可“获取模型”“测试连接”，密钥只写。数据目录与解析引擎设置保留。浏览器预览使用明确标识的内存 Mock，Tauri/Rust 真实核心桥接代码已落地。
+- React 主窗口左侧提供 **Agent 对话**、**文件检索** 两个页签；Agent 对话通过短轮询显示流式回复（OpenAI SSE / Ollama NDJSON），可停止并保留已生成文本；历史会话保存在本机核心，“历史会话”列表可展开并切换继续；模型设置参考 deepseek-harness 的卡片/模型行结构，支持同时保存多个提供商（OpenCode Go / OpenAI 兼容 / Ollama / 自定义），每个提供商有独立的 Base URL、密钥与模型行，并选择一个“当前”提供商；每个提供商都可“获取模型”“测试连接”，密钥只写。数据目录与解析引擎设置保留。浏览器预览使用明确标识的内存 Mock，Tauri/Rust 真实核心桥接代码已落地。
 - 桌面端支持把 PDF、DOCX、XLSX、PPTX、HTML 等文件直接拖入窗口收入，文件进入对象库后由后台 Worker 解析；主窗口也提供 Windows 原生多选文件选择器。
 - 悬浮球接受文件拖放：拖到球体上松手即收入，不打断当前主窗口操作。
 - Rust 客户端已完成编译、单元测试和真实 Python 核心的端到端往返；桌面退出会先请求自有核心按序停止。
@@ -155,7 +155,7 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（48 项通过、1 项需真实核心的用例 ignored）通过；此前真实 Rust 客户端到 Python 核心的收入、搜索、详情、确定性 Agent 对话、模型/存储设置读取、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 829 项通过，桌面 Vitest 12 个文件 / 81 项通过，TypeScript 与 Vite 生产构建通过。
+原生验证结果：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（57 项通过、1 项需真实核心的用例 ignored）通过；此前真实 Rust 客户端到 Python 核心的收入、搜索、详情、确定性 Agent 对话、模型/存储设置读取、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 877 项通过，桌面 Vitest 12 个文件 / 85 项通过，TypeScript 与 Vite 生产构建通过。
 
 Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
 
@@ -183,7 +183,7 @@ docs/           # 设计、计划、RAG/Agent 设计与审查记录
 
 ## 当前边界
 
-- Agent 对话已接入桌面双页签与真实核心，支持流式回复、工具状态与停止生成；聊天消息只保留在 React 当前会话，不持久化聊天历史。模型设置已改为多提供商（卡片列表、独立密钥与模型行、当前提供商）；真实 OpenCode Go 端点已手工验证（Go 端点成功，按量付费端点返回 402），多提供商组合的真实远端调用仍未纳入自动化联网测试。数据目录切换需要重启，且不会自动迁移旧库。
+- Agent 对话已接入桌面双页签与真实核心，支持流式回复、工具状态与停止生成；对话历史保存在本机核心（SQLite schema v4），可在头部“历史会话”中查看并继续；聊天内容不进入普通条目检索。模型设置已改为多提供商（卡片列表、独立密钥与模型行、当前提供商）；真实 OpenCode Go 端点已手工验证（Go 端点成功，按量付费端点返回 402），多提供商组合的真实远端调用仍未纳入自动化联网测试。数据目录切换需要重启，且不会自动迁移旧库。
 - 向量检索默认使用暴力余弦扫描（数万块量级）；ANN 索引、Reranker、中文 RAG 自动评测集尚未实现。
 - 默认本地哈希 Embedding 是词法近似信号，不是语义模型；需要语义质量时通过 `rag configure` 切换 Ollama/OpenAI 兼容模型。远端 provider 的真实网络调用与超时行为尚未实机验收。
 - Agent 写工具已实现策略/确认/审计，但 CLI 默认以只读策略运行，桌面确认交互和批量写工具（link/delete）未实现。

@@ -56,6 +56,12 @@ export function createBridgeStub(
     agentCancel: vi
       .fn<DesktopBridge["agentCancel"]>()
       .mockResolvedValue({ cancelled: true }),
+    listAgentSessions: vi
+      .fn<DesktopBridge["listAgentSessions"]>()
+      .mockResolvedValue({ sessions: [], total: 0 }),
+    getAgentSession: vi
+      .fn<DesktopBridge["getAgentSession"]>()
+      .mockRejectedValue(new Error("会话不存在。")),
     getModelSettings: vi
       .fn<DesktopBridge["getModelSettings"]>()
       .mockResolvedValue({ ...DEFAULT_MODEL_SETTINGS }),

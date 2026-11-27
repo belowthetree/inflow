@@ -7,6 +7,8 @@ import type {
   AgentCancelResult,
   AgentRunPage,
   AgentRunStarted,
+  AgentSessionDetail,
+  AgentSessionList,
   AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
@@ -72,6 +74,19 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async agentCancel(runId: string): Promise<AgentCancelResult> {
     return this.call<AgentCancelResult>("agent_cancel", { runId });
+  }
+
+  async listAgentSessions(
+    options: { limit?: number; offset?: number } = {},
+  ): Promise<AgentSessionList> {
+    return this.call<AgentSessionList>("list_agent_sessions", {
+      limit: options.limit ?? 30,
+      offset: options.offset ?? 0,
+    });
+  }
+
+  async getAgentSession(sessionId: string): Promise<AgentSessionDetail> {
+    return this.call<AgentSessionDetail>("get_agent_session", { sessionId });
   }
 
   async getModelSettings(): Promise<ModelSettings> {
