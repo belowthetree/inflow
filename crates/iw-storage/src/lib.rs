@@ -1,0 +1,62 @@
+//! # iw-storage
+//!
+//! SQLite persistence for the InfoWorld core: connection handling, schema v1,
+//! transactions, repositories, full-text search, vector index, the
+//! content-addressed object store, data-directory resolution and platform
+//! secrets.
+//!
+//! ## Layering
+//!
+//! ```text
+//! iw-domain  <-  iw-storage  <-  iw-parsing / iw-jobs / iw-rag / iw-memory / iw-agent  <-  iw-core
+//! ```
+//!
+//! This crate never depends on a higher layer. It exposes plain data access and
+//! orchestration-free primitives; use-case logic (capture, parse, index) lives
+//! in `iw-core`.
+//!
+//! ## Module map
+//!
+//! | module | responsibility |
+//! | --- | --- |
+//! | [`schema`] | the single v1 DDL and `PRAGMA user_version` bookkeeping |
+//! | [`db`] | open/configure/migrate, write transactions, read snapshots, SQLite→[`iw_domain::IwError`] mapping |
+//! | [`repositories`] | items, sources, assets, documents, chunks, revisions |
+//! | [`search`] | FTS5 `trigram` MATCH / `LIKE` fallback, snippets, filters |
+//! | [`index`] | index generations and chunk lifecycle |
+//! | [`vectors`] | embedding generations and cosine-similarity search |
+//! | [`objects`] | SHA-256 content-addressed object store |
+//! | [`paths`] | data-directory precedence and well-known subpaths |
+//! | [`secrets`] | provider API keys in `secrets.json` (DPAPI on Windows) |
+//! | [`platform`] | `SecretStore` / `DirAcl` traits with Windows and null impls |
+//!
+//! ## Connection model
+//!
+//! One writer connection behind `Mutex<Connection>` plus any number of
+//! read-only snapshot connections, all with `journal_mode=WAL`,
+//! `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000` (see plan §7.2).
+//! Writes always run inside `BEGIN IMMEDIATE`; concurrent processes are
+//! tolerated, the writer lock is what serialises them.
+//!
+//! ## Invariants that live here
+//!
+//! * every write goes through [`db::Db::write`], which commits or rolls back as
+//!   one unit (plan §9.2, §9.15);
+//! * content-addressed objects are written "file first, row second" so a failed
+//!   transaction leaves an orphan at worst, never a corrupt object (§9.3);
+//! * index reads are always bound to the active generation (§9.4);
+//! * secrets are only ever returned to *internal* callers — the public API
+//!   reports configured-or-not, never the value (§9.10).
+
+pub mod db;
+pub mod index;
+pub mod objects;
+pub mod paths;
+pub mod platform;
+pub mod repositories;
+pub mod schema;
+pub mod search;
+pub mod secrets;
+pub mod vectors;
+
+pub use db::Db;

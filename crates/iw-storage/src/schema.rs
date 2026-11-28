@@ -1,0 +1,855 @@
+//! The single v1 schema (plan §7).
+//!
+//! One DDL, one `PRAGMA user_version`. The rewrite has no compatibility burden
+//! (plan §2.1/D3), so there is no migration chain from the Python schema: a
+//! database is either created from scratch at [`SCHEMA_VERSION`] or rejected.
+//! Later milestones add branches in [`crate::db`] that bump the version.
+//!
+//! ## Differences from the Python schema (all deliberate)
+//!
+//! | Python | here | why |
+//! | --- | --- | --- |
+//! | `schema_migrations` table + v1→v6 chain | dropped, `PRAGMA user_version = 1` | no migration burden (§2.1) |
+//! | ISO-8601 `TEXT` timestamps | `INTEGER` UTC microseconds | sortable, compact, no parse step (§7.2) |
+//! | `unicode61` FTS fallback | `trigram` always | bundled SQLite always has FTS5; S6 proved trigram is strictly better |
+//! | `job_metadata` table | folded into `app_metadata` | §7.1 |
+//!
+//! Everything else (columns, `CHECK` constraints, foreign keys, indexes) is a
+//! faithful transcription of `src/infoworld/storage/database.py` and
+//! `src/infoworld/jobs/repository.py` so the invariants the Python core relied on
+//! still hold at the storage boundary.
+
+/// Current schema version, stored in `PRAGMA user_version`.
+pub const SCHEMA_VERSION: i32 = 1;
+
+/// Tokenizer used by both FTS5 tables.
+pub const FTS_TOKENIZER: &str = "trigram";
+
+/// Lifecycle state of one index or embedding generation.
+///
+/// Shared by [`crate::index`] and [`crate::vectors`] because both tables use the
+/// same `CHECK (status IN ('building','ready','failed'))` constraint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GenerationStatus {
+    /// Being populated; not readable by retrieval yet.
+    Building,
+    /// Complete and readable; exactly one per index generation chain.
+    Ready,
+    /// Aborted build; kept for diagnostics.
+    Failed,
+}
+
+impl GenerationStatus {
+    /// The value stored in the `status` column.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Building => "building",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Parse a stored status value.
+    pub fn parse(value: &str, field: &str) -> iw_domain::Result<Self> {
+        match value {
+            "building" => Ok(Self::Building),
+            "ready" => Ok(Self::Ready),
+            "failed" => Ok(Self::Failed),
+            other => Err(iw_domain::IwError::validation(
+                field,
+                format!("{field} must be one of: building, ready, failed (got {other})"),
+            )),
+        }
+    }
+}
+
+/// Ordered DDL statements for a fresh database.
+///
+/// Order matters: foreign keys require the referenced table to exist first, so
+/// `items` precedes `sources`/`assets`/`documents`, `agent_messages` precedes
+/// `memory_evidence`, and so on.
+pub(crate) const STATEMENTS: &[&str] = &[
+    // --------------------------------------------------------------------
+    // Core entities
+    // --------------------------------------------------------------------
+    "
+    CREATE TABLE items (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        primary_type TEXT NOT NULL,
+        security_level TEXT NOT NULL,
+        cloud_policy TEXT NOT NULL,
+        current_revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        summary TEXT,
+        deleted_at INTEGER,
+        category TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        format TEXT,
+        CHECK (length(id) = 36),
+        CHECK (current_revision >= 1)
+    )
+    ",
+    "
+    CREATE TABLE sources (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        uri_or_path TEXT NOT NULL,
+        captured_at INTEGER NOT NULL,
+        source_app TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        CHECK (length(id) = 36)
+    )
+    ",
+    "
+    CREATE TABLE assets (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        storage_mode TEXT NOT NULL,
+        object_key TEXT,
+        original_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (size_bytes >= 0),
+        CHECK (length(sha256) = 64),
+        CHECK (
+            (storage_mode = 'managed' AND object_key IS NOT NULL)
+            OR (storage_mode = 'reference' AND object_key IS NULL)
+            OR storage_mode = 'inline'
+        )
+    )
+    ",
+    "
+    CREATE TABLE documents (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        canonical_text TEXT NOT NULL,
+        parser_id TEXT NOT NULL,
+        parser_version TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        source_locator TEXT,
+        UNIQUE (item_id, revision),
+        CHECK (length(id) = 36),
+        CHECK (revision >= 1),
+        CHECK (length(content_hash) = 64)
+    )
+    ",
+    "
+    CREATE TABLE revisions (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        patch_json TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (item_id, revision),
+        CHECK (length(id) = 36),
+        CHECK (revision >= 1)
+    )
+    ",
+    "
+    CREATE TABLE app_metadata (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+    )
+    ",
+    // --------------------------------------------------------------------
+    // Core indexes
+    // --------------------------------------------------------------------
+    "CREATE INDEX idx_items_created_at ON items(created_at DESC, id DESC)",
+    "CREATE INDEX idx_items_type ON items(primary_type, created_at DESC)",
+    "CREATE INDEX idx_items_security ON items(security_level, created_at DESC)",
+    "CREATE INDEX idx_sources_item ON sources(item_id)",
+    "CREATE INDEX idx_assets_item ON assets(item_id)",
+    "CREATE INDEX idx_assets_sha256 ON assets(sha256)",
+    "CREATE INDEX idx_documents_item ON documents(item_id, revision DESC)",
+    "CREATE INDEX idx_revisions_item ON revisions(item_id, revision DESC)",
+    // --------------------------------------------------------------------
+    // Document full-text index
+    // --------------------------------------------------------------------
+    "
+    CREATE VIRTUAL TABLE documents_fts USING fts5(
+        document_id UNINDEXED, item_id UNINDEXED, title, body,
+        tokenize='trigram')
+    ",
+    // --------------------------------------------------------------------
+    // Structured chunks and index generations
+    // --------------------------------------------------------------------
+    "
+    CREATE TABLE index_generations (
+        generation INTEGER PRIMARY KEY NOT NULL,
+        chunker_version TEXT NOT NULL,
+        status TEXT NOT NULL,
+        document_count INTEGER NOT NULL DEFAULT 0,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        CHECK (generation >= 1),
+        CHECK (status IN ('building', 'ready', 'failed')),
+        CHECK (document_count >= 0),
+        CHECK (chunk_count >= 0)
+    )
+    ",
+    "
+    CREATE TABLE chunks (
+        id TEXT PRIMARY KEY NOT NULL,
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        generation INTEGER NOT NULL
+            REFERENCES index_generations(generation) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        heading TEXT,
+        content TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        char_start INTEGER NOT NULL,
+        char_end INTEGER NOT NULL,
+        chunker_version TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (document_id, generation, ordinal),
+        CHECK (length(id) = 36),
+        CHECK (revision >= 1),
+        CHECK (ordinal >= 0),
+        CHECK (char_start >= 0),
+        CHECK (char_end >= char_start),
+        CHECK (length(content_hash) = 64)
+    )
+    ",
+    "CREATE INDEX idx_chunks_item ON chunks(item_id, revision DESC)",
+    "CREATE INDEX idx_chunks_document ON chunks(document_id, generation, ordinal)",
+    "CREATE INDEX idx_chunks_generation ON chunks(generation)",
+    "
+    CREATE VIRTUAL TABLE chunks_fts USING fts5(
+        chunk_id UNINDEXED, item_id UNINDEXED, generation UNINDEXED,
+        title, body, tokenize='trigram')
+    ",
+    // --------------------------------------------------------------------
+    // Embedding generations and vectors
+    // --------------------------------------------------------------------
+    "
+    CREATE TABLE embedding_generations (
+        generation INTEGER PRIMARY KEY NOT NULL,
+        index_generation INTEGER NOT NULL,
+        provider_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        CHECK (generation >= 1),
+        CHECK (index_generation >= 1),
+        CHECK (dimensions > 0),
+        CHECK (chunk_count >= 0),
+        CHECK (status IN ('building', 'ready', 'failed'))
+    )
+    ",
+    "
+    CREATE TABLE chunk_embeddings (
+        chunk_id TEXT NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        generation INTEGER NOT NULL
+            REFERENCES embedding_generations(generation) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        dimensions INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        content_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (chunk_id, generation),
+        CHECK (dimensions > 0),
+        CHECK (length(content_hash) = 64)
+    )
+    ",
+    "CREATE INDEX idx_chunk_embeddings_generation ON chunk_embeddings(generation)",
+    "CREATE INDEX idx_chunk_embeddings_item ON chunk_embeddings(item_id)",
+    // --------------------------------------------------------------------
+    // Agent audit and conversation history
+    // --------------------------------------------------------------------
+    "
+    CREATE TABLE agent_audit (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        risk TEXT NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '[]',
+        arguments_json TEXT NOT NULL DEFAULT '{}',
+        outcome TEXT NOT NULL,
+        error_code TEXT,
+        confirmed INTEGER NOT NULL DEFAULT 0,
+        actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (outcome IN ('ok', 'error', 'denied', 'needs_confirmation'))
+    )
+    ",
+    "CREATE INDEX idx_agent_audit_session ON agent_audit(session_id, created_at DESC)",
+    "
+    CREATE TABLE agent_sessions (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )
+    ",
+    "
+    CREATE TABLE agent_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL
+            REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+        sequence INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        status TEXT,
+        mode TEXT,
+        steps INTEGER,
+        citations TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        UNIQUE (session_id, sequence)
+    )
+    ",
+    "CREATE INDEX idx_agent_sessions_updated ON agent_sessions(updated_at DESC)",
+    "CREATE INDEX idx_agent_messages_session ON agent_messages(session_id, sequence)",
+    // --------------------------------------------------------------------
+    // Persistent memory (§7.1 keeps the whole semantic model)
+    // --------------------------------------------------------------------
+    "
+    CREATE TABLE memory_events (
+        id TEXT PRIMARY KEY NOT NULL,
+        action_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'user_explicit',
+        intent TEXT NOT NULL,
+        session_id TEXT,
+        subject_type TEXT NOT NULL,
+        subject_id TEXT,
+        subject_json TEXT NOT NULL DEFAULT '[]',
+        subject_hash TEXT NOT NULL,
+        burst_fingerprint TEXT,
+        occurred_at INTEGER NOT NULL,
+        captured_at INTEGER NOT NULL,
+        is_counted INTEGER NOT NULL DEFAULT 1,
+        duplicate_of_event_id TEXT
+            REFERENCES memory_events(id) ON DELETE CASCADE,
+        promotion_eligible INTEGER NOT NULL DEFAULT 1,
+        security_level TEXT NOT NULL,
+        cloud_policy TEXT NOT NULL,
+        query_text TEXT,
+        algorithm_version TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (action_id),
+        CHECK (length(id) = 36),
+        CHECK (event_type IN ('search', 'ask', 'capture', 'open', 'update', 'export')),
+        CHECK (origin = 'user_explicit'),
+        CHECK (intent IN (
+            'retrieve', 'summarize', 'organize', 'track_completion',
+            'convert', 'capture', 'maintain', 'export', 'unknown'
+        )),
+        CHECK (session_id IS NULL OR length(session_id) BETWEEN 1 AND 200),
+        CHECK (subject_type IN (
+            'item', 'primary_type', 'category', 'tag', 'source',
+            'source_kind', 'source_app', 'storage_mode', 'mime_type',
+            'global', 'unknown'
+        )),
+        CHECK (subject_id IS NULL OR length(subject_id) BETWEEN 1 AND 200),
+        CHECK (length(subject_hash) = 64),
+        CHECK (burst_fingerprint IS NULL OR length(burst_fingerprint) = 64),
+        CHECK (length(algorithm_version) BETWEEN 1 AND 64),
+        CHECK (is_counted IN (0, 1)),
+        CHECK (promotion_eligible IN (0, 1)),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (
+            query_text IS NULL
+            OR (security_level = 'private' AND cloud_policy = 'local_only')
+        ),
+        CHECK (is_counted = 1 OR duplicate_of_event_id IS NOT NULL)
+    )
+    ",
+    "CREATE INDEX idx_memory_events_session ON memory_events(session_id, intent, subject_hash, burst_fingerprint, occurred_at)",
+    "CREATE INDEX idx_memory_events_subject ON memory_events(intent, subject_hash, is_counted, occurred_at)",
+    "CREATE INDEX idx_memory_events_occurred ON memory_events(occurred_at)",
+    "
+    CREATE TABLE memory_entries (
+        id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        is_derived INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        intent TEXT,
+        subject_json TEXT NOT NULL DEFAULT '[]',
+        subject_hash TEXT,
+        security_level TEXT NOT NULL,
+        cloud_policy TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        user_confirmed_at INTEGER,
+        confirmed_revision INTEGER,
+        confirmed_content_hash TEXT,
+        confirmed_evidence_epoch INTEGER,
+        current_revision INTEGER NOT NULL DEFAULT 1,
+        content_hash TEXT NOT NULL,
+        algorithm_version TEXT,
+        evidence_state TEXT NOT NULL DEFAULT 'supported',
+        evidence_epoch INTEGER NOT NULL DEFAULT 0,
+        last_evidence_at INTEGER,
+        last_activity_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (kind IN ('preference', 'demand', 'note')),
+        CHECK (status IN ('candidate', 'active', 'rejected', 'archived')),
+        CHECK (origin IN ('user', 'rule', 'parser', 'model', 'agent', 'system')),
+        CHECK (intent IS NULL OR intent IN (
+            'retrieve', 'summarize', 'organize', 'track_completion',
+            'convert', 'capture', 'maintain', 'export', 'unknown'
+        )),
+        CHECK (length(title) BETWEEN 1 AND 200),
+        CHECK (length(content) <= 4000),
+        CHECK (subject_hash IS NULL OR length(subject_hash) = 64),
+        CHECK (is_derived IN (0, 1)),
+        CHECK (pinned IN (0, 1)),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (evidence_state IN ('supported', 'stale', 'missing', 'quarantined')),
+        CHECK (current_revision >= 1),
+        CHECK (length(content_hash) = 64),
+        CHECK (evidence_epoch >= 0),
+        CHECK (
+            user_confirmed_at IS NULL
+            OR (
+                confirmed_revision IS NOT NULL
+                AND confirmed_content_hash IS NOT NULL
+                AND confirmed_evidence_epoch IS NOT NULL
+            )
+        ),
+        CHECK (kind <> 'demand' OR (intent IS NOT NULL AND subject_hash IS NOT NULL))
+    )
+    ",
+    "CREATE INDEX idx_memory_entries_kind ON memory_entries(kind, status, updated_at DESC)",
+    "CREATE INDEX idx_memory_entries_subject ON memory_entries(kind, intent, subject_hash, status)",
+    "CREATE INDEX idx_memory_entries_status ON memory_entries(status, pinned DESC, updated_at DESC)",
+    "
+    CREATE TABLE memory_entry_revisions (
+        entry_id TEXT NOT NULL
+            REFERENCES memory_entries(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        is_derived INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        intent TEXT,
+        subject_json TEXT NOT NULL DEFAULT '[]',
+        security_level TEXT NOT NULL,
+        cloud_policy TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        user_confirmed_at INTEGER,
+        confirmed_revision INTEGER,
+        confirmed_content_hash TEXT,
+        confirmed_evidence_epoch INTEGER,
+        evidence_state TEXT NOT NULL DEFAULT 'supported',
+        evidence_epoch INTEGER NOT NULL DEFAULT 0,
+        content_hash TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        change_reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (entry_id, revision),
+        CHECK (revision >= 1),
+        CHECK (kind IN ('preference', 'demand', 'note')),
+        CHECK (status IN ('candidate', 'active', 'rejected', 'archived')),
+        CHECK (origin IN ('user', 'rule', 'parser', 'model', 'agent', 'system')),
+        CHECK (length(title) BETWEEN 1 AND 200),
+        CHECK (length(content) <= 4000),
+        CHECK (is_derived IN (0, 1)),
+        CHECK (pinned IN (0, 1)),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (evidence_state IN ('supported', 'stale', 'missing', 'quarantined')),
+        CHECK (length(content_hash) = 64),
+        CHECK (length(actor) BETWEEN 1 AND 64),
+        CHECK (length(change_reason) BETWEEN 1 AND 100)
+    )
+    ",
+    "
+    CREATE TABLE memory_evidence (
+        id TEXT PRIMARY KEY NOT NULL,
+        entry_id TEXT NOT NULL
+            REFERENCES memory_entries(id) ON DELETE CASCADE,
+        evidence_type TEXT NOT NULL,
+        event_id TEXT REFERENCES memory_events(id) ON DELETE CASCADE,
+        message_session_id TEXT,
+        message_sequence INTEGER,
+        item_id TEXT REFERENCES items(id) ON DELETE CASCADE,
+        confirmation_revision INTEGER,
+        source_revision INTEGER,
+        source_hash TEXT,
+        observed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        security_level TEXT NOT NULL,
+        cloud_policy TEXT NOT NULL,
+        FOREIGN KEY (message_session_id, message_sequence)
+            REFERENCES agent_messages(session_id, sequence)
+            ON DELETE CASCADE,
+        CHECK (length(id) = 36),
+        CHECK (evidence_type IN ('event', 'message', 'item', 'user_confirmation')),
+        CHECK (source_hash IS NULL OR length(source_hash) = 64),
+        CHECK (source_revision IS NULL OR source_revision >= 1),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (
+            (
+                evidence_type = 'event'
+                AND event_id IS NOT NULL
+                AND message_session_id IS NULL
+                AND message_sequence IS NULL
+                AND item_id IS NULL
+                AND confirmation_revision IS NULL
+            )
+            OR (
+                evidence_type = 'message'
+                AND event_id IS NULL
+                AND message_session_id IS NOT NULL
+                AND message_sequence IS NOT NULL
+                AND item_id IS NULL
+                AND confirmation_revision IS NULL
+            )
+            OR (
+                evidence_type = 'item'
+                AND event_id IS NULL
+                AND message_session_id IS NULL
+                AND message_sequence IS NULL
+                AND item_id IS NOT NULL
+                AND confirmation_revision IS NULL
+            )
+            OR (
+                evidence_type = 'user_confirmation'
+                AND event_id IS NULL
+                AND message_session_id IS NULL
+                AND message_sequence IS NULL
+                AND item_id IS NULL
+                AND confirmation_revision IS NOT NULL
+            )
+        )
+    )
+    ",
+    "CREATE INDEX idx_memory_evidence_entry ON memory_evidence(entry_id)",
+    "CREATE INDEX idx_memory_evidence_event ON memory_evidence(event_id)",
+    "CREATE INDEX idx_memory_evidence_item ON memory_evidence(item_id)",
+    "
+    CREATE TABLE memory_demands (
+        entry_id TEXT NOT NULL
+            REFERENCES memory_entries(id) ON DELETE CASCADE,
+        window_days INTEGER NOT NULL,
+        raw_event_count INTEGER NOT NULL DEFAULT 0,
+        qualified_count INTEGER NOT NULL DEFAULT 0,
+        active_days INTEGER NOT NULL DEFAULT 0,
+        distinct_sessions INTEGER NOT NULL DEFAULT 0,
+        retained_window_first INTEGER,
+        retained_window_last INTEGER,
+        previous_qualified_count INTEGER NOT NULL DEFAULT 0,
+        delta INTEGER NOT NULL DEFAULT 0,
+        decayed_score REAL NOT NULL DEFAULT 0,
+        half_life_days INTEGER NOT NULL,
+        window_start INTEGER NOT NULL,
+        window_end INTEGER NOT NULL,
+        time_zone TEXT NOT NULL,
+        as_of INTEGER NOT NULL,
+        observation_started_at INTEGER,
+        backfill_status TEXT NOT NULL DEFAULT 'none',
+        window_coverage TEXT NOT NULL DEFAULT 'full',
+        algorithm_version TEXT NOT NULL,
+        event_watermark INTEGER NOT NULL DEFAULT 0,
+        settings_hash TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (entry_id, window_days),
+        CHECK (window_days IN (7, 30, 90)),
+        CHECK (raw_event_count >= 0),
+        CHECK (qualified_count >= 0),
+        CHECK (active_days >= 0),
+        CHECK (distinct_sessions >= 0),
+        CHECK (previous_qualified_count >= 0),
+        CHECK (delta = qualified_count - previous_qualified_count),
+        CHECK (decayed_score >= 0),
+        CHECK (half_life_days >= 1),
+        CHECK (backfill_status IN ('none', 'partial', 'complete')),
+        CHECK (window_coverage IN ('full', 'partial')),
+        CHECK (event_watermark >= 0),
+        CHECK (length(algorithm_version) BETWEEN 1 AND 64),
+        CHECK (length(settings_hash) BETWEEN 8 AND 80)
+    )
+    ",
+    "CREATE INDEX idx_memory_demands_window ON memory_demands(window_days, window_end)",
+    "
+    CREATE TABLE memory_snapshots (
+        id TEXT PRIMARY KEY NOT NULL,
+        snapshot_kind TEXT NOT NULL,
+        granularity TEXT NOT NULL,
+        scope_json TEXT NOT NULL DEFAULT '{}',
+        scope_hash TEXT NOT NULL,
+        period_start INTEGER NOT NULL,
+        period_end INTEGER NOT NULL,
+        as_of INTEGER NOT NULL,
+        time_zone TEXT NOT NULL,
+        state TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        algorithm_version TEXT NOT NULL,
+        source_watermark TEXT NOT NULL DEFAULT '{}',
+        settings_hash TEXT NOT NULL,
+        permission_epoch INTEGER NOT NULL DEFAULT 0,
+        audience TEXT NOT NULL,
+        coverage_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        stale_at INTEGER,
+        CHECK (length(id) = 36),
+        CHECK (snapshot_kind IN ('overview', 'composition', 'completeness')),
+        CHECK (granularity IN ('day', 'month')),
+        CHECK (state IN ('building', 'ready', 'stale', 'failed')),
+        CHECK (audience IN ('local', 'cloud')),
+        CHECK (permission_epoch >= 0),
+        CHECK (length(scope_hash) = 64),
+        CHECK (length(settings_hash) BETWEEN 8 AND 80),
+        CHECK (length(algorithm_version) BETWEEN 1 AND 64)
+    )
+    ",
+    "CREATE UNIQUE INDEX uq_memory_snapshots_ready ON memory_snapshots(scope_hash, snapshot_kind, granularity, period_start, period_end, as_of, algorithm_version, settings_hash, permission_epoch, audience) WHERE state = 'ready'",
+    "CREATE INDEX idx_memory_snapshots_lookup ON memory_snapshots(snapshot_kind, granularity, state, period_start DESC)",
+    "CREATE INDEX idx_memory_snapshots_scope ON memory_snapshots(scope_hash, snapshot_kind, state)",
+    "
+    CREATE TABLE memory_outbox (
+        id TEXT PRIMARY KEY NOT NULL,
+        sequence INTEGER NOT NULL,
+        aggregate_type TEXT NOT NULL,
+        aggregate_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        watermark_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        available_at INTEGER NOT NULL,
+        processed_at INTEGER,
+        last_error_code TEXT,
+        created_at INTEGER NOT NULL,
+        UNIQUE (sequence),
+        CHECK (length(id) = 36),
+        CHECK (sequence >= 1),
+        CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+        CHECK (attempts >= 0),
+        CHECK (length(aggregate_type) BETWEEN 1 AND 40),
+        CHECK (length(aggregate_id) BETWEEN 1 AND 80),
+        CHECK (length(operation) BETWEEN 1 AND 40)
+    )
+    ",
+    "CREATE UNIQUE INDEX uq_memory_outbox_idempotent ON memory_outbox(aggregate_type, aggregate_id, operation, watermark_json)",
+    "CREATE INDEX idx_memory_outbox_pending ON memory_outbox(status, available_at, sequence)",
+    "
+    CREATE TABLE memory_checkpoints (
+        projection TEXT PRIMARY KEY NOT NULL,
+        outbox_sequence INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        CHECK (outbox_sequence >= 0),
+        CHECK (length(projection) BETWEEN 1 AND 40)
+    )
+    ",
+    "
+    CREATE TABLE memory_suppressions (
+        id TEXT PRIMARY KEY NOT NULL,
+        signature TEXT NOT NULL UNIQUE,
+        key_id TEXT NOT NULL,
+        algorithm_version TEXT NOT NULL,
+        reason_code TEXT,
+        forgotten_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(signature) = 64),
+        CHECK (length(key_id) BETWEEN 8 AND 64),
+        CHECK (length(algorithm_version) BETWEEN 1 AND 64),
+        CHECK (reason_code IS NULL OR length(reason_code) <= 64)
+    )
+    ",
+    "
+    CREATE TABLE memory_cursors (
+        id TEXT PRIMARY KEY NOT NULL,
+        query_hash TEXT NOT NULL,
+        scope_json TEXT NOT NULL DEFAULT '{}',
+        up_to_sequence INTEGER NOT NULL DEFAULT 0,
+        snapshot_id TEXT,
+        audience TEXT NOT NULL,
+        settings_hash TEXT NOT NULL,
+        permission_epoch INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(query_hash) = 64),
+        CHECK (up_to_sequence >= 0),
+        CHECK (audience IN ('local', 'cloud')),
+        CHECK (permission_epoch >= 0)
+    )
+    ",
+    "CREATE INDEX idx_memory_cursors_expiry ON memory_cursors(expires_at)",
+    "
+    CREATE TABLE memory_confirmations (
+        id TEXT PRIMARY KEY NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        operation TEXT NOT NULL,
+        target_kind TEXT NOT NULL,
+        target_id TEXT,
+        expected_revision INTEGER,
+        content_hash TEXT,
+        action_id TEXT,
+        audience TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        consumed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(token_hash) = 64),
+        CHECK (audience IN ('local', 'cloud')),
+        CHECK (expected_revision IS NULL OR expected_revision >= 1),
+        CHECK (content_hash IS NULL OR length(content_hash) = 64)
+    )
+    ",
+    "CREATE INDEX idx_memory_confirmations_expiry ON memory_confirmations(expires_at)",
+    "
+    CREATE TABLE memory_audit (
+        id TEXT PRIMARY KEY NOT NULL,
+        operation TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        target_kind TEXT,
+        target_id TEXT,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (outcome IN ('ok', 'error', 'denied', 'needs_confirmation')),
+        CHECK (length(operation) BETWEEN 1 AND 64),
+        CHECK (length(actor) BETWEEN 1 AND 64)
+    )
+    ",
+    "CREATE INDEX idx_memory_audit_created ON memory_audit(created_at DESC)",
+    "CREATE INDEX idx_memory_audit_operation ON memory_audit(operation, created_at DESC)",
+    "
+    CREATE TABLE memory_integrity_checks (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        asset_id TEXT REFERENCES assets(id) ON DELETE CASCADE,
+        result TEXT NOT NULL,
+        checked_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (result IN ('ok', 'missing', 'hash_mismatch', 'error'))
+    )
+    ",
+    "CREATE INDEX idx_memory_integrity_item ON memory_integrity_checks(item_id, checked_at DESC)",
+    // --------------------------------------------------------------------
+    // Background jobs (jobs schema v2, transcribed verbatim; `job_metadata`
+    // is folded into `app_metadata`)
+    // --------------------------------------------------------------------
+    "
+    CREATE TABLE jobs (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT REFERENCES items(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 0,
+        idempotency_key TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        subject_type TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        item_revision INTEGER,
+        index_generation INTEGER,
+        embedding_generation INTEGER,
+        lease_expires_at INTEGER,
+        next_attempt_at INTEGER,
+        progress INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER,
+        UNIQUE (idempotency_key),
+        CHECK (length(id) = 36),
+        CHECK (item_id IS NULL OR length(item_id) = 36),
+        CHECK (subject_type IN ('item', 'memory_global')),
+        CHECK (length(subject_id) BETWEEN 1 AND 300),
+        CHECK (item_revision IS NULL OR item_revision > 0),
+        CHECK (index_generation IS NULL OR index_generation > 0),
+        CHECK (embedding_generation IS NULL OR embedding_generation > 0),
+        CHECK (
+            type NOT IN ('parse_document', 'embed_document')
+            OR (subject_type = 'item' AND item_id IS NOT NULL AND subject_id = item_id)
+        ),
+        CHECK (
+            type NOT IN (
+                'memory_bootstrap', 'memory_rebuild',
+                'memory_verify', 'memory_cleanup'
+            )
+            OR (
+                subject_type = 'memory_global'
+                AND item_id IS NULL
+                AND item_revision IS NULL
+                AND index_generation IS NULL
+                AND embedding_generation IS NULL
+            )
+        ),
+        CHECK (NOT (subject_type = 'memory_global' AND item_id IS NOT NULL)),
+        CHECK (status IN (
+            'queued', 'running', 'retry_wait',
+            'succeeded', 'failed', 'cancelled'
+        )),
+        CHECK (priority BETWEEN -1000 AND 1000),
+        CHECK (attempts >= 0),
+        CHECK (max_attempts >= 1),
+        CHECK (attempts <= max_attempts),
+        CHECK (progress BETWEEN 0 AND 100)
+    )
+    ",
+    "CREATE INDEX idx_jobs_claim ON jobs(status, priority DESC, created_at ASC)",
+    "CREATE INDEX idx_jobs_item ON jobs(item_id, type, created_at DESC)",
+    "CREATE INDEX idx_jobs_status ON jobs(status, updated_at DESC)",
+    "CREATE INDEX idx_jobs_subject ON jobs(subject_type, subject_id, created_at DESC)",
+];
+
+/// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
+///
+/// Used by the schema-conformance test and by `Db::verify_schema`.
+pub const TABLES: &[&str] = &[
+    "items",
+    "sources",
+    "assets",
+    "documents",
+    "revisions",
+    "app_metadata",
+    "documents_fts",
+    "index_generations",
+    "chunks",
+    "chunks_fts",
+    "embedding_generations",
+    "chunk_embeddings",
+    "agent_audit",
+    "agent_sessions",
+    "agent_messages",
+    "memory_events",
+    "memory_entries",
+    "memory_entry_revisions",
+    "memory_evidence",
+    "memory_demands",
+    "memory_snapshots",
+    "memory_outbox",
+    "memory_checkpoints",
+    "memory_suppressions",
+    "memory_cursors",
+    "memory_confirmations",
+    "memory_audit",
+    "memory_integrity_checks",
+    "jobs",
+];

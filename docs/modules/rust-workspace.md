@@ -38,7 +38,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 ### 工作区与工具链
 
 - 虚拟 workspace（无根 package），`resolver = "2"`，成员由 `crates/*` glob 发现。`desktop/src-tauri` 保留自己的 `Cargo.lock` 与 `target/`，按方案在 M7 才并入；`spikes/*` 是 M0.5 的一次性验证项目，故意排除在 workspace 外，避免 `pdfium-render`/`windows`/`rmcp`/`ts-rs` 进入核心构建图。
-- 依赖版本集中：`chrono` 0.4（serde）、`serde` 1、`serde_json` 1、`tempfile` 3、`thiserror` 2、`uuid` 1（`v7` + `serde`）。crate 必须用 `serde.workspace = true` 继承，不得各自写版本串。`rusqlite` 0.43（`bundled`）已验证可在本机编译，但要等 M1 的 `iw-storage` 真正使用后才加回 `[workspace.dependencies]`——提前列一个没成员使用的依赖会触发 cargo 的 `unused_workspace_dependencies` 警告。
+- 依赖版本集中：`base64` 0.22、`chrono` 0.4（serde）、`rusqlite` 0.43（`bundled`）、`serde` 1、`serde_json` 1、`sha2` 0.10、`tempfile` 3、`thiserror` 2、`uuid` 1（`v7` + `serde`）、`windows` 0.62（仅 Windows 目标，feature 在 use site 指定）。crate 必须用 `serde.workspace = true` 继承，不得各自写版本串。
+- 构建注意：`[profile.dev.package.libsqlite3-sys] debug = false`。MSVC 14.44 在 `target/debug/build/libsqlite3-sys/...` 下编译 SQLite amalgamation 时，`cl -Z7` 会报 `D8050: failed to get command line into debug records`；关掉这一个 C 包的调试信息即可，Rust 侧不受影响（M1 落地时实测）。
 - release profile：`codegen-units = 1`、`lto = "thin"`、`opt-level = "s"`、`strip = true`，**不设** `panic = "abort"`（解析链路要用 `catch_unwind` 隔离畸形文档）。
 - `rust-toolchain.toml` 只锁 `stable` 通道，不锁具体版本：仓库外的私有工具链（`..\InfoWorld-toolchain`）只装了 stable，锁版本号会让 rustup 尝试再下载一套。
 - `scripts/check.ps1` 按 `run.bat` 同款顺序解析工具链：PATH 里的 `cargo` → `INFOWORLD_TOOLCHAIN` → 仓库旁的 `..\InfoWorld-toolchain`，只在本进程内设置 `CARGO_HOME`/`RUSTUP_HOME`/`PATH`，不改系统环境。随后依次执行 `cargo fmt --all --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`；支持 `-Fix`（改写格式）、`-SkipTests`、`-Package <name>`（只查指定 crate）。`scripts/check.cmd` 是同功能的 `.cmd` 包装：本机默认执行策略会拒绝运行未签名 `.ps1`，包装用 `-ExecutionPolicy Bypass` 只对本次进程放行。
@@ -102,4 +103,5 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ## 变更记录
 
+- 2026-11-28：M1 开工时给 workspace 补了 `rusqlite`（bundled）、`base64`、`sha2`、`windows`（仅 Windows 目标）四个依赖，并加入 `[profile.dev.package.libsqlite3-sys] debug = false` 规避 MSVC 14.44 的 `cl -Z7` 编译问题；成员新增 `crates/iw-storage`（见 [`rust-storage.md`](rust-storage.md)）。`iw-domain` 追加 `models`/`retrieval` 两个模块（`normalize_sha256_field`、泛型 `ensure_utc`、微秒对齐的 `utc_now`），测试从 113 增至 **138**。涉及 `Cargo.toml`、`crates/iw-domain/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` 286 passed。
 - 2026-11-28：M0 落地 Rust workspace 骨架（根 `Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`scripts/check.ps1` + `check.cmd`、`.gitignore`）与 `crates/iw-domain`（94 个稳定错误码、10 个枚举、10 个 ID 类型、33 个上限常量、13 个校验函数）、`crates/iw-testkit`；错误改为结构体 + `ErrorCode` 枚举并排除 IPC 传输层码；ID 采用 uuid v7 与 `ses_`/`run-` 前缀；全部数值上限集中到 `limits.rs`。涉及 `Cargo.toml`、`scripts/`、`crates/iw-domain/`、`crates/iw-testkit/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy（`-D warnings`）通过 / `cargo test --workspace` **113 passed（105 iw-domain + 8 iw-testkit）、0 failed**；`pytest -q` → 1162 passed（Python 侧未改动，作为回归基线）。

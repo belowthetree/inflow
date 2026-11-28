@@ -1,0 +1,165 @@
+# 存储层（Rust `iw-storage`）
+
+> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §7（数据契约）、§8 M1、§9（不变量）
+> 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
+> 状态：**M1 已交付（2026-11-28）**。Python 核心仍是唯一可运行实现；Rust 侧尚无 facade（M1.5）。
+
+## 职责与边界
+
+`iw-storage` 是重写后核心的持久化层：SQLite 连接与事务、schema、仓储、全文检索、向量索引、内容寻址对象库、数据目录解析、平台密钥与 ACL。
+
+- 依赖方向：`iw-domain ← iw-storage`，**只能**依赖 `iw-domain`。解析、任务、RAG、Agent、记忆都是它的上层，反向依赖一律禁止。
+- 它只提供数据访问原语，不含用例编排：什么时候建索引、要不要重解析、何时提示用户，属于 `iw-core`（M1.5 起）。
+- 不读环境变量拼路径：路径解析统一走 [`crate::paths`]，任何模块都不许自己拼数据目录。
+- 不向上暴露密钥：`secrets::SecretFile::read_provider_api_key` 只给内部调用方，公开面只有 `api_key_configured()`。
+
+## 关键文件
+
+| 路径 | 作用 |
+| --- | --- |
+| `src/schema.rs` | 全库唯一 DDL（28 张表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION`、`GenerationStatus` |
+| `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
+| `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
+| `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
+| `src/index.rs` | 索引代际状态机、`Chunker` trait、重建/单文档索引/旧代际裁剪 |
+| `src/vectors.rs` | `Embedder` trait、f32 BLOB、点积检索、嵌入代际与增量补建 |
+| `src/objects.rs` | SHA-256 内容寻址对象库（原子写、物理去重、临时文件清理） |
+| `src/paths.rs` | 数据目录优先级、`bootstrap.json`、`DataPaths`、`prepare_data_dir`（建目录 + ACL 门禁） |
+| `src/platform/mod.rs`、`win.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows 真实实现（DPAPI + SDDL）与 fail-closed 空实现 |
+| `src/secrets.rs` | `secrets.json`（v1）：按 provider 读写、legacy 迁移、文件 ACL 收紧 |
+| `../iw-domain/src/models.rs` | `Item`/`Source`/`Asset`/`Document`/`Revision`/`DocumentChunk`/`ItemDetail`/`SearchResult` |
+| `../iw-domain/src/retrieval.rs` | `SearchFilters`、`ChunkSearchHit`、`VectorHit` |
+
+## 当前实现
+
+### 连接与事务
+
+- `Db::open(path)`：建父目录 → 打开写连接 → 配 PRAGMA → 迁移/校验 schema。写连接放在 `Mutex<Connection>` 里，**所有写操作串行**。
+- PRAGMA：`journal_mode=WAL`（读回校验确实是 `wal`）、`synchronous=FULL`、`foreign_keys=ON`、`busy_timeout=5000`、`wal_autocheckpoint=1000`。
+- `Db::write(|tx| ...)`：`BEGIN IMMEDIATE` → 闭包 → 成功 `commit`、失败 `rollback`。**没有隐式嵌套**：仓储只拿 `&Transaction`，组合多个写操作就是放进同一个 `write` 闭包。
+- `Db::read(|conn| ...)`：每次开一条 `query_only` 只读连接。这是相对 Python 的有意改动（Python 在 `RLock` 下复用同一连接，`read` 套在 `write` 里会死锁）；代价是每次读多一次 `sqlite3_open`。
+- `Db::snapshot(|conn| ...)`：只读连接 + `BEGIN DEFERRED` + 一次 `SELECT` 钉住 WAL 快照，闭包内多条语句看到同一状态，退出 `ROLLBACK`。跨表的记忆聚合用它。
+- 时间戳：所有 `*_at` 列存 **UTC 微秒整数**，`db::ts_to_micros` / `ts_from_micros` 是唯一换算点。`iw_domain::validate::utc_now()` 返回微秒对齐时间，所以域对象落库再读回是精确相等的。
+- 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
+- `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
+
+### schema v1
+
+一张 DDL、一个 `PRAGMA user_version = 1`。与 Python schema v6 的差异（都是有意的）：
+
+| 维度 | Python | 这里 | 理由 |
+| --- | --- | --- | --- |
+| 迁移 | `schema_migrations` 表 + v1→v6 链 | 无，`user_version = 1`；版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱 |
+| 时间 | ISO-8601 `TEXT` | `INTEGER` UTC 微秒 | 可排序、更紧凑、无解析步骤（§7.2） |
+| FTS | 试 `trigram`，退回 `unicode61` | 恒为 `trigram` | bundled SQLite 必有 FTS5；S6 证明 trigram 严格更优 |
+| `job_metadata` | 独立表 | 并入 `app_metadata` | §7.1 |
+| jobs 输入/结果列 | 无 | 无（按现有列原样转录） | 现状没有 payload 列，M2 需要时再走 `user_version = 2` |
+
+`app_metadata` 里固定写入 `fts_tokenizer = trigram`；打开既有库时读回校验，缺失或不符 → `schema_error`（不允许"猜"分词器）。`schema::TABLES` 是可枚举的表清单，schema 一致性测试与 `verify_schema` 都用它。
+
+### 仓储（`repositories`）
+
+无状态自由函数：写收 `&Transaction`，读收 `&Connection`。
+
+- items：`insert_item`、`get_item`、`list_items(ListQuery)`、`items_by_ids`、`update_item_classification`（只改分类派生字段）、`update_item`、`update_item_with_revision_guard`、`count_items`。
+- **乐观并发**：`update_item_with_revision_guard` 在**同一事务**内 `SELECT` → 比较 `expected_revision` → 冲突返回 `revision_conflict`（details 带 `item_id`/`expected_revision`/`actual_revision`）且零写入 → 校验 id 不变、revision 严格递增 → 写回。
+- sources / assets / documents / revisions / chunks 各有单条与批量接口；批量（`*_for_items`）按 500 个 id 分批（低于 SQLite 999 参数上限）、空输入零 SQL、缺失 id 跳过、不产生空分组。
+- `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
+- 聚合：`item_detail` / `item_details` 一次读齐 item + sources + assets + documents + revisions。
+- 分页：`limit == 0` 返回空、`limit > 1000` 截到 `MAX_LIST_LIMIT`。
+
+### 全文检索（`search`）
+
+- 分词：`\w+` 等价切分（`char::is_alphanumeric()` 或 `_`），最多 32 个词、单词语义 128 字符上限，大小写不敏感去重；空查询 → `invalid_query`。
+- 构造：每个词加双引号、` AND ` 连接；词内含 `"` 或 NUL → 拒绝。用户输入的 `OR`/`NEAR`/`*`/`-`/`^`/`:` 都是字面量。
+- **路径分流（S6 结论）**：所有词都 ≥ 3 个字符 → FTS5 `MATCH` + `ORDER BY bm25(...)`；否则 → 原表 `LIKE`。2 字中文查询在 trigram 上恒为 0 行，所以这条分流不是优化而是正确性。
+- **LIKE 转义按词决定**：词里没有 `%`/`_`/`\` → 裸 `LIKE ?`（保住 trigram 的 LIKE 索引优化，S6 实测 2.85 ms → 23.8 ms 差距）；有则用 `LIKE ? ESCAPE '\'` + 转义 pattern，语义与 Python 一致。
+- 可见性（两条路径都加）：`items.deleted_at IS NULL`、`items.security_level <> 'secret'`、`documents.revision = items.current_revision`（旧修订的 chunk 不可见）、chunk 路径还要求 `chunks.generation = ?`；过滤器覆盖 item_type / category / 全部 tags（`json_each`）/ updated 时间窗 / security_level。
+- 返回：文档级 `SearchResult`（score = `-bm25`，越大越好）；chunk 级 `ChunkSearchHit`（`bm25_rank` 保留 FTS5 原值，LIKE 路径为 `0.0`，排序按 `updated_at DESC`）。片段来自 FTS5 `snippet()`（MATCH 路径）或 `make_snippet`（LIKE 路径）。
+
+### 索引代际（`index`）
+
+- `Chunker` trait 由上层注入（M3 的 `iw-parsing` 实现），`iw-storage` 不知道分块算法，只知道版本号与切好的 `ChunkDraft`。
+- 代际状态机：`active_generation` 只认 `ready` 的最大代际；`ensure_current` 发现分块器版本变化或无 ready 代际就重建；`rebuild` 在**一个写事务**里完成：残留 `building` 标 `failed` → `MAX+1` 建 `building` → 逐文档写 `chunks` + `chunks_fts` → 标 `ready` → 用 `COUNT(*)` 重算两列计数 → 裁剪 `< generation-1` 的旧代际。
+- 重建期间旧 ready 代际仍然可读（测试用一个独立连接在事务进行中检索验证）。
+- `index_document` / `reindex_item`：要求目标代际 ready；按 `(document_id, generation)` 先删后插，幂等；`reindex_item` 覆盖该 item 的全部 revision 文档。
+- FTS 虚表没有外键：`chunks_fts` 行在删 chunk/裁剪代际时**显式删除**；`chunks`/`chunk_embeddings` 走 `ON DELETE CASCADE`。
+- `chunks_fts.body = heading + "\n" + content`（无 heading 时只用 content），与现状一致——只出现在小节标题里的词也能命中。
+
+### 向量索引（`vectors`）
+
+- `Embedder` trait 由上层注入（M4 的 `iw-rag` 实现本地哈希 / OpenAI 兼容 / Ollama）。实现方必须 **L2 归一化**并保证 `dimensions()` 与实际宽度一致。
+- BLOB 布局：小端 f32 密排，与 Python `struct.pack("<Nf")` 字节级一致（有断言）。相似度是**点积**（向量已归一化），`similarity <= 0` 与非有限值丢弃；维度不符、BLOB 解不开、域字段解析失败的行**逐行跳过**，单条脏数据不影响整体检索。
+- 代际：`MAX(generation)+1`；先在一个事务里标残留 `building` → `failed` 并插 `building`，嵌入在事务外进行，再用第二个事务复核 chunk 代际未变、写向量、置 `ready`、写指针、清错误、裁剪旧代际。中途 chunk 代际变了 → `vector_index_generation_changed` 并把该代际标 `failed`。
+- 错误记录在 `app_metadata`：`active_embedding_generation`、`embedding_last_error`（`"{code}: {message}"`，截 500 字符）。
+- 嵌入文本 = `items.title + "\n" + chunks.heading + "\n" + chunks.content`（空段跳过）。
+- `ensure_current` 吞掉嵌入错误并降级返回状态（供状态页展示），`rebuild` 传播错误；`search_text` 在不可用时返回空 Vec，由上层决定是否置 `degraded`（§9.6）。
+- 增量：`pending_items` 找"有当前代际 chunk 但缺向量"的 item，`index_pending` 批量补建。
+
+### 对象库（`objects`）
+
+SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex）。写入顺序为「`<root>/tmp/put-<uuid>.tmp` → 写完 → `sync_all` → 原子 `rename`」，失败只留临时文件不留半截对象；同内容第二次写入命中已有文件，返回 `deduplicated = true`；`put_file` 1 MiB 分块流式读取；`cleanup_temporary_files` 只扫 `<root>/tmp/*.tmp`。
+
+### 数据目录（`paths`）与 ACL
+
+- 优先级：显式参数 → `INFOWORLD_DATA_DIR` → `<默认根>/bootstrap.json` → 默认根（`INFOWORLD_HOME` 或 `~/.infoworld`）。`DataDirSource` 为 `Explicit`/`Environment`/`Settings`/`Default`，只有后两者允许界面改写（`can_update`）。
+- `bootstrap.json`（`{"version":1,"data_dir":"<绝对路径>"}`）**故意宽容**：文件缺失、JSON 损坏、版本不符、字段类型不对、含 NUL、超 4096 字符一律读成 `Ok(None)` 回落默认目录——一个坏掉的 locator 不该让本地库打不开（与现状一致）。相对路径按 locator 所在目录解析，`~` 展开，未知字段忽略。
+- `update_bootstrap_data_dir`：先建目录并用探针文件验证可写，再「临时文件 → `sync_all` → 原子 rename」写 locator；只写 locator，不碰目标目录里的数据库。
+- `prepare_data_dir`：建 `objects/`、`models/`、`tmp/`（数据库文件本身由 `Db` 创建）→ `DirAcl::harden_dir` → **只有 `Hardened` 才算成功**，`Unsupported` 返回 `runtime_acl_error`（§9.17：无法强化就拒绝启动写入）。
+
+### 平台能力与密钥（`platform`、`secrets`）
+
+- `SecretStore`：Windows 用 DPAPI CurrentUser（`CryptProtectData`/`CryptUnprotectData`，`CRYPTPROTECT_UI_FORBIDDEN`，输出 blob 用 `LocalFree` 释放）；空实现返回 `secret_not_supported`，**绝不**降级成明文或伪加密。
+- `DirAcl`：SDDL 与现状一字不差——目录 `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;<用户 SID>)`，文件 `D:P(A;;FA;;;SY)(A;;FA;;;<用户 SID>)`；SID 来自 `OpenProcessToken` + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`（不拼用户名）；写后**读回校验**：必须 protected、allowed 恰为 `{SY, 用户}`、目录还要求可继承 ACE 恰为 `{SY, 用户}`，出现 deny → `runtime_acl_error`。
+- `secrets.json` v1：`{"version":1,"entries":{"llm_api_key:<provider>":{"kind":"dpapi_current_user","data":"<base64>"}}}`。`kind` 不是 `dpapi_current_user` 时读取即 `secret_not_supported`（不返回明文）。写入「临时文件 → `sync_all` → `restrict_file` → rename → `restrict_file`」，ACL 任一步失败即 `secret_store_error`。`migrate_legacy_api_key` 把旧 `llm_api_key` 复制到新 provider 但**保留**旧槽。
+
+## 不变量与安全约束
+
+1. **一个写事务一个单元**：所有写入走 `Db::write`，失败整体回滚；条目与解析文档、文档与 FTS 行都在同一事务（§9.2）。
+2. **条目修订号单调**：`update_item_with_revision_guard` 在事务内做比较与写入，冲突不写库（§9.9、§9.15）。
+3. **对象先落盘后提交**：失败最多留下孤儿对象，不会出现"库里有键、盘上没内容"（§9.3）。
+4. **索引只读活动代际**：检索必须带 `generation = <ready 代际>`；代际裁剪保留当前与上一代（§9.4）。
+5. **检索可见性**：软删除、`security_level = 'secret'`、旧 revision 的 chunk 一律不可检索；`SearchFilters` 无法把 secret 选进来。
+6. **密钥只写不读**：公开面只暴露 `api_key_configured`；`secrets.json`、ACL、DPAPI 错误信息都不含密钥与绝对路径（§9.10）。
+7. **ACL fail-closed**：目录无法强化到「当前用户 + SYSTEM」时拒绝启动写入；非 Windows 平台不提供明文兜底（§9.17）。
+8. **SQL 全参数绑定**：只有 `IN (...)` 的占位符是拼出来的，值全部绑定；`LIKE` 的 `%`/`_` 按词决定转义形态。
+9. **稳定错误码**：SQLite 失败统一 `storage_error`，schema 不符 `schema_error`，对象缺失 `object_store_error`，密钥不可用 `secret_not_supported` / `secret_store_error`，ACL `runtime_acl_error`。
+
+## 已知限制
+
+- **没有删除 API**：仓储层只提供读/写/更新，没有 `delete_item` / `delete_document`；将来加入时必须在同一事务里显式清 `documents_fts` / `chunks_fts`（FTS 虚表不参与外键级联）。
+- **`Db` 没有 `close()`**：靠 `Drop` 关闭；Python 的「关闭后再用报 `database_closed`」在 Rust 里没有对应场景。
+- **每次读都新开连接**：没有连接池；单次读多一次 `sqlite3_open`（数百微秒级），高频读路径（M1.5 的列表/搜索）值得在 M2 前评估一个只读连接池。
+- **2 字中文查询走 LIKE 是 O(n)**：S6 在 2 万行上实测 22 ms；5 万 chunk 以上需要 CJK 二元组预分词列（未验证方案）。
+- **重建持写锁**：`index::rebuild` 整段在一个写事务里，期间其他写者阻塞（WAL 读者不受影响），未做压力测试。
+- **向量检索是暴力扫描**：没有 ANN；`vector_index_too_large`（20 万 chunk 上限）没有测试覆盖。
+- **`GenerationStatus` 没有 `Empty` 变体**："没有嵌入代际"用 `generation == 0 && status == Failed` + `last_error` 表达，`index`/`search` 的 match 因此不必多一个分支。
+- **`prepare_data_dir` 尚未接入启动流程**：M1.5 的 `iw-core` 必须按 `resolve_data_dir → prepare_data_dir → Db::open` 的顺序调用，ACL 门禁才真正生效。
+- **非 Windows 分支只在编译期检查**：本机只有 MSVC 工具链，`platform/null.rs` 的测试标记为「本机未执行」；`~user` 形式不展开。
+- **ACL 只在 NTFS 临时目录验证过**：FAT32/exFAT/网络盘、对象 ACE、回调 ACE 未验证（与现状同样只处理普通 allow/deny ACE）。
+- **`Db` 不校验表结构细节**：`verify_schema` 只检查表是否存在，不做列级比对；换来的是启动开销低。
+
+## 测试
+
+| 文件 | 数量 | 覆盖点 |
+| --- | --- | --- |
+| `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
+| `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
+| `iw-storage/tests/schema.rs` | 9 | 全表存在、`schema_migrations`/`job_metadata` 不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram 对 3 字命中 / 2 字为 0、整数微秒、级联删除 |
+| `iw-storage/tests/repositories.rs` | 17 | 往返与字段、`include_deleted`、排序与过滤、limit 0/截断、批量归组、分类更新不动时间戳、乐观并发、**两个连接真并发只有一个赢**、回滚、级联与 FTS 非级联、聚合、chunk 生命周期、坏行映射、**子进程 exit(9) 崩溃恢复** |
+| `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
+| `iw-storage/tests/index.rs` | 13 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜 |
+| `iw-storage/tests/vectors.rs` | 33 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、失败记录与降级恢复、嵌入文本三段 |
+| `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
+| `iw-storage/tests/paths.rs` | 11 | 四级优先级、`can_update`、损坏 bootstrap 回落、相对路径/`~`/未知字段、更新后重读一致、写入不覆盖目标库、非法形状不落盘 |
+| `iw-storage/tests/platform.rs` | 12 | SDDL 内容只含 SY+用户、新建文件继承、`current_sddl`、DPAPI 往返、空实现 fail-closed |
+| `iw-storage/tests/secrets.rs` | 9 | 写入→读回、磁盘无明文、provider 隔离、clear、legacy 迁移、非法 id/超长 key 拒绝、密文损坏报错 |
+| `iw-storage/tests/concurrent.rs` | 1 | **3 个进程各写 5 行**，全部落库、integrity 与 fk 干净 |
+
+Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`、`test_index_generations`、`test_secret_store`、`test_runtime_acl` 共 62 个用例）已逐类映射到上表；未 1:1 翻译（方案 §10：不追求逐行对应，追求断言覆盖）。
+
+门禁：`scripts\check.cmd` 全绿（fmt / clippy `-D warnings` / `cargo test --workspace` 286 passed）。
+
+## 变更记录
+
+- 2026-11-28：M1 落地 `crates/iw-storage`（schema v1：28 表 + 2 FTS；`Db` 写事务/读快照/错误映射；items·sources·assets·documents·chunks·revisions 仓储与乐观并发；trigram MATCH 与按词转义的 LIKE 分流；索引代际与 `Chunker` trait；f32 点积向量索引与 `Embedder` trait；内容寻址对象库；数据目录解析与 ACL 门禁；DPAPI `SecretStore`、SDDL `DirAcl`、`secrets.json`），并新增 `iw-domain` 的 `models`/`retrieval` 值对象与测试。涉及 `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs`、`crates/iw-domain/tests/`、`Cargo.toml`（新增 `base64`/`sha2`/`rusqlite`/`windows`、`libsqlite3-sys` debug 关闭）。验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` **286 passed、0 failed**（domain 138、storage 140、testkit 8）；`.venv` `pytest -q` → 1162 passed（Python 侧未改动）。

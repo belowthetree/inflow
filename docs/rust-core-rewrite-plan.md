@@ -1,9 +1,9 @@
 # Rust 重写：用 Rust 替换 Python 核心
 
-> 状态：**M0 + M0.5 已交付**（草案 2026-11-28；最近更新 2026-11-28）
+> 状态：**M0 + M0.5 + M1 已交付**（草案 2026-11-28；最近更新 2026-11-28）
 > 范围：`src/infoworld/`（107 个模块文件、41,191 行）→ Cargo workspace
 > 前提：项目处于开发态，**不要求与现有实现兼容**。兼容边界见 §2。
-> 关联：[`README.md`](README.md) 文档索引、[`modules/`](modules/) 模块文档、[`modules/rust-workspace.md`](modules/rust-workspace.md)（Rust 工作区当前状态）、[`ipc-contract.md`](ipc-contract.md)（将被废止）
+> 关联：[`README.md`](README.md) 文档索引、[`modules/`](modules/) 模块文档、[`modules/rust-workspace.md`](modules/rust-workspace.md) 与 [`modules/rust-storage.md`](modules/rust-storage.md)（Rust 侧当前状态）、[`ipc-contract.md`](ipc-contract.md)（将被废止）
 
 ---
 
@@ -235,7 +235,7 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 | --- | --- | --- |
 | 核心 | `items`、`sources`、`assets`、`documents`、`revisions`、`app_metadata` | 保留结构，去掉 `schema_migrations` |
 | 索引 | `index_generations`、`chunks`、`chunks_fts`、`documents_fts`、`embedding_generations`、`chunk_embeddings` | 保留；FTS 改 `trigram`；投影列与触发器可简化 |
-| 任务 | `jobs`、`job_metadata` | 保留 id/status/priority/attempts/lease/`subject_*`/`*_generation` 等标量列（索引与原子领取依赖它们），输入/结果/错误详情收进 JSON 列；`job_metadata` 并入 `app_metadata` |
+| 任务 | `jobs`、`job_metadata` | 保留 id/status/priority/attempts/lease/`subject_*`/`*_generation` 等标量列（索引与原子领取依赖它们）；**M1 原样转录，没有新增输入/结果 JSON 列**（现状本就没有 payload 列，M2 需要时走 `user_version = 2`）；`job_metadata` 并入 `app_metadata` |
 | Agent | `agent_sessions`、`agent_messages`、`agent_audit` | 保留 |
 | 记忆 | `memory_events`、`memory_entries`、`memory_entry_revisions`、`memory_evidence`、`memory_demands`、`memory_snapshots`、`memory_outbox`、`memory_checkpoints`、`memory_suppressions`、`memory_cursors`、`memory_confirmations`、`memory_integrity_checks`、`memory_audit` | 保留语义；`memory_settings` 继续放 `app_metadata` JSON |
 | 废弃 | `schema_migrations` | 用 `PRAGMA user_version` 取代 |
@@ -386,6 +386,25 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 - 工具链：`cargo 1.100.0`（stable-msvc），`rustfmt 1.11.0`，`clippy 0.1.100`（本轮补装 `rustup component add clippy`）。
 - `rusqlite 0.43` + `bundled` 可在本机编译（MSVC 工具链可用），是 M1 可行的前提。
 - 本机**没有** `whisper-cli.exe`、没有 Tesseract、没有 whisper 模型；`pdfium.dll` 可从 `.venv` 的 `pypdfium2_raw` 取得。
+
+### M1 执行口径与偏差记录（2026-11-28）
+
+M1 交付 `crates/iw-storage` 全量 + `iw-domain` 的领域值对象。细节见 [`modules/rust-storage.md`](modules/rust-storage.md)，这里只记对本文口径的补充与偏差。
+
+| 项 | 口径变化 | 理由 |
+| --- | --- | --- |
+| 时间戳 | 全部 `*_at` 列为 `INTEGER` UTC 微秒；`iw_domain::validate::utc_now()` 返回微秒对齐时间 | §7.2 已规定整数微秒；把 `utc_now()` 也对齐，域对象落库再读回才精确相等 |
+| `synchronous` | `FULL`（Python 现状是 `NORMAL`） | 按 §7.2；本地知识库优先保证掉电不丢最近提交 |
+| 读连接 | `Db::read` 每次新开一条 `query_only` 连接，不共享写连接 | Python 在 `RLock` 下复用同一连接，`read` 套在 `write` 里会死锁；WAL 下只读连接更贴近设计 |
+| 事务嵌套 | 不提供；仓储收 `&Transaction`，组合写操作放进同一个 `Db::write` 闭包 | Rust 借用检查天然禁止嵌套，显式传 `&Transaction` 比 savepoint 更清晰 |
+| `job_metadata` | 并入 `app_metadata`；**没有**新增 jobs payload JSON 列 | 现状没有 payload 列；M2 真要存 payload 时走 `user_version = 2` |
+| FTS 分词器元数据 | `app_metadata.fts_tokenizer` 固定写 `trigram`，打开既有库时校验，不符即 `schema_error` | 不允许"猜"分词器导致检索行为漂移 |
+| `chunks_fts.body` | `heading + "\n" + content` | 与现状 `ChunkRepository.add` 一致；只出现在小节标题里的词必须可检索 |
+| LIKE 转义 | 按词决定：不含 `%`/`_`/`\` 用裸 `LIKE ?`，含则 `LIKE ? ESCAPE '\'` | 既保住现状"通配符是字面量"的语义，又保住 S6 测到的 trigram LIKE 加速 |
+| 平台 trait | `SecretStore`/`DirAcl` 两个 trait 落地（`OcrEngine` 属 M3）；Windows 真实实现、其他平台 fail-closed | §4.3 B 方案 |
+| 构建 | 根 `Cargo.toml` 对 `libsqlite3-sys` 关 debug info | MSVC 14.44 编译 SQLite amalgamation 时 `cl -Z7` 报 `D8050`；关掉该 C 包的调试信息即可，不影响 Rust 侧调试 |
+
+**M1 未做的**（留给后续里程碑）：删除 API、只读连接池、ANN 索引、`prepare_data_dir` 的启动接线（M1.5）、`OcrEngine` trait（M3）、jobs 的租约与领取（M2）。
 
 ---
 
@@ -717,6 +736,7 @@ NSIS 安装包 **25–35 MB**（不含模型、不含 WebView2 离线包）；�
 
 ## 附录 B：变更记录
 
+- 2026-11-28：M1 交付 `crates/iw-storage` 全量（schema v1 = 28 表 + 2 FTS、`Db` 写事务与读快照、items/sources/assets/documents/chunks/revisions 仓储与乐观并发、trigram MATCH + 按词转义的 LIKE 分流、索引代际与 `Chunker` trait、f32 点积向量索引与 `Embedder` trait、内容寻址对象库、数据目录解析与 ACL 门禁、DPAPI/SDDL/`secrets.json`）与 `iw-domain` 的 `models`/`retrieval` 值对象；`cargo test --workspace` **286 passed**。新增 §8「M1 执行口径与偏差记录」，并修正 §7.1（jobs 无 payload JSON 列）。
 - 2026-11-28：M0.5 七项验证全部给出结论（S1/S2/S5/S7 通过；S3 DOCX/XLSX 通过、PPTX 换 `zip`+`quick-xml`；S4 契约层通过、真实转写因缺 `whisper-cli.exe` 与模型未验证；S6 采用 `trigram`+`<3 字 LIKE` 混合并连带修正 §6 与 M1 口径）。每项附「移植要求」小节，把对 M1/M3/M4/M7 的硬约束写清楚。M0 落地 `crates/iw-domain`、`crates/iw-testkit`、`scripts/check.ps1|.cmd`，`cargo test --workspace` 113 项通过。`spikes/` 暂留作 M1–M7 的参考实现，M8 收尾时整目录删除。
 
 - 2026-11-28：补充 §15.2：whisper.cpp 模型来源（HuggingFace `ggerganov/whisper.cpp`，MIT）、档位体积与 SHA1 校验、三条获取策略（用户指定 / 应用内下载 / 离线导入）；仍为文档，未实施。

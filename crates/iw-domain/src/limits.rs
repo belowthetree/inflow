@@ -107,7 +107,6 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 4096;
 /// Chunking algorithm version; bound to an index generation (plan §9.5).
 // src/infoworld/parsing/chunking.py:27
 pub const CHUNKER_VERSION: &str = "1";
-
 /// Default target chunk size in characters.
 // src/infoworld/parsing/chunking.py:28
 pub const DEFAULT_MAX_CHARS: usize = 1200;
@@ -163,6 +162,18 @@ pub const MAX_SUBJECT_ID_LENGTH: usize = 300;
 /// Prefix of an opaque memory reference; CLI/Agent/MCP all depend on it.
 // src/infoworld/domain/memory.py:95
 pub const MEMORY_REF_PREFIX: &str = "iwmem1.";
+
+// ---------------------------------------------------------------------------
+// Secrets and model providers
+// ---------------------------------------------------------------------------
+
+/// Maximum length of one stored API key.
+// src/infoworld/storage/secrets.py:54
+pub const MAX_API_KEY_CHARS: usize = 8192;
+
+/// Maximum length of a provider id (`^[a-z][a-z0-9_-]{0,63}$`).
+// src/infoworld/storage/secrets.py:61
+pub const MAX_PROVIDER_ID_LENGTH: usize = 64;
 
 // ---------------------------------------------------------------------------
 // Compile-time consistency checks

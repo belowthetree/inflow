@@ -17,6 +17,8 @@ pub mod enums;
 pub mod error;
 pub mod ids;
 pub mod limits;
+pub mod models;
+pub mod retrieval;
 pub mod validate;
 
 pub use error::{ErrorCode, IwError, Result};

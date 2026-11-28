@@ -35,6 +35,7 @@ user-invocable: true
 | 桌面界面 | `docs/modules/desktop-ui.md` | `desktop/src/` |
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
 | Rust 工作区（M0） | `docs/modules/rust-workspace.md` | `Cargo.toml`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
+| Rust 存储层（M1） | `docs/modules/rust-storage.md` | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
 
 设计与契约文档（只在需要背景、契约细节或历史决策时读）：
 

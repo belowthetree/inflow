@@ -1,0 +1,197 @@
+//! Platform capabilities behind traits (M1, task A4).
+//!
+//! `SecretStore` (DPAPI) and `DirAcl` (SDDL) have a real Windows implementation
+//! and a null implementation everywhere else. The null implementation must fail
+//! closed: a secret save returns `secret_not_supported`, never plaintext on disk.
+//!
+//! Both traits exist so Windows-only Win32 calls stay in exactly one file each
+//! (plan §4.3, option B): callers always face the trait, `cfg` never leaks into
+//! `iw-core`. The null types are compiled on **every** target, not just
+//! non-Windows ones, so they are type-checked by the Windows CI run as well;
+//! only [`default_secret_store`] and [`default_dir_acl`] switch on `cfg`.
+//!
+//! The third trait of plan §4.3 (`OcrEngine`) belongs to `iw-parsing` (M3) and
+//! is not part of `iw-storage`.
+
+use std::path::Path;
+
+use iw_domain::Result;
+
+/// Which platform facility backs the `secrets.json` payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretStoreKind {
+    /// Windows DPAPI in `CurrentUser` scope: only this user on this machine can
+    /// decrypt a payload. The wire string is stored in `secrets.json`.
+    DpapiCurrentUser,
+    /// No platform secret store exists; every protect/unprotect call fails.
+    Unavailable,
+}
+
+impl SecretStoreKind {
+    /// The stable wire string used as the `kind` field of a `secrets.json` entry.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DpapiCurrentUser => "dpapi_current_user",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for SecretStoreKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Symmetric protection of small credential payloads.
+///
+/// A real implementation must bind the ciphertext to the current user (DPAPI
+/// `CurrentUser` does); an implementation that cannot do so must fail rather
+/// than pass bytes through unchanged (plan §4.3, "空实现不能变成不安全的实现").
+pub trait SecretStore: Send + Sync {
+    /// Which facility this store uses; written into every `secrets.json` entry.
+    fn kind(&self) -> SecretStoreKind;
+
+    /// Encrypt `plaintext` (UTF-8 API-key bytes in practice) for this user.
+    fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>>;
+
+    /// Decrypt bytes previously produced by [`SecretStore::protect`].
+    fn unprotect(&self, ciphertext: &[u8]) -> Result<Vec<u8>>;
+}
+
+/// Result of applying a discretionary ACL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AclOutcome {
+    /// The ACL was applied and read back as exactly SYSTEM + the current user.
+    Hardened,
+    /// The platform has no ACL model here; callers that must be private have to
+    /// treat this as a failure to start writing (plan §9, invariant 17).
+    Unsupported,
+}
+
+/// Restrict a data directory (and the files inside it) to the current user.
+///
+/// `harden_dir` grants full control to SYSTEM and the current user with
+/// `OI`/`CI` inheritance so files created later inherit the private DACL;
+/// `restrict_file` protects a single secret-bearing file without inheritable
+/// entries. Both verify the result by reading the DACL back and return
+/// `runtime_acl_error` when the observable state is not what was requested.
+pub trait DirAcl: Send + Sync {
+    /// Apply the private directory DACL and verify it.
+    fn harden_dir(&self, dir: &Path) -> Result<AclOutcome>;
+
+    /// Apply the private file DACL and verify it.
+    fn restrict_file(&self, file: &Path) -> Result<AclOutcome>;
+
+    /// The effective DACL rendered as SDDL, for diagnostics and tests.
+    ///
+    /// Returns `Ok(None)` when the DACL cannot be read (for example because the
+    /// path does not exist); this is a status query, never a security decision.
+    fn current_sddl(&self, path: &Path) -> Result<Option<String>>;
+}
+
+pub mod null;
+
+#[cfg(windows)]
+pub mod win;
+
+/// The platform secret store for this target.
+///
+/// Windows returns the DPAPI `CurrentUser` store; every other target returns
+/// [`null::UnavailableSecretStore`], which rejects both directions with
+/// `secret_not_supported`.
+#[cfg(windows)]
+pub fn default_secret_store() -> Box<dyn SecretStore> {
+    Box::new(win::DpapiSecretStore)
+}
+
+/// The platform secret store for this target.
+///
+/// Windows returns the DPAPI `CurrentUser` store; every other target returns
+/// [`null::UnavailableSecretStore`], which rejects both directions with
+/// `secret_not_supported`.
+#[cfg(not(windows))]
+pub fn default_secret_store() -> Box<dyn SecretStore> {
+    Box::new(null::UnavailableSecretStore)
+}
+
+/// The platform directory/file ACL implementation for this target.
+///
+/// Windows returns the SDDL implementation; every other target returns
+/// [`null::UnsupportedDirAcl`], which reports [`AclOutcome::Unsupported`] so a
+/// caller that needs a private directory refuses to continue.
+#[cfg(windows)]
+pub fn default_dir_acl() -> Box<dyn DirAcl> {
+    Box::new(win::WindowsDirAcl)
+}
+
+/// The platform directory/file ACL implementation for this target.
+///
+/// Windows returns the SDDL implementation; every other target returns
+/// [`null::UnsupportedDirAcl`], which reports [`AclOutcome::Unsupported`] so a
+/// caller that needs a private directory refuses to continue.
+#[cfg(not(windows))]
+pub fn default_dir_acl() -> Box<dyn DirAcl> {
+    Box::new(null::UnsupportedDirAcl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_store_kinds_have_stable_wire_strings() {
+        assert_eq!(
+            SecretStoreKind::DpapiCurrentUser.as_str(),
+            "dpapi_current_user"
+        );
+        assert_eq!(SecretStoreKind::Unavailable.as_str(), "unavailable");
+        assert_eq!(
+            SecretStoreKind::DpapiCurrentUser.to_string(),
+            "dpapi_current_user"
+        );
+    }
+
+    #[test]
+    fn default_secret_store_reports_the_target_kind() {
+        let store = default_secret_store();
+        #[cfg(windows)]
+        assert_eq!(store.kind(), SecretStoreKind::DpapiCurrentUser);
+        #[cfg(not(windows))]
+        assert_eq!(store.kind(), SecretStoreKind::Unavailable);
+    }
+
+    #[test]
+    fn null_secret_store_fails_closed_on_every_target() {
+        // Compiled on every target so the fail-closed branch is type-checked on
+        // Windows too; only the behaviour assertion runs everywhere.
+        let store = null::UnavailableSecretStore;
+        assert_eq!(store.kind(), SecretStoreKind::Unavailable);
+        let protect = store.protect(b"plaintext").expect_err("must refuse");
+        assert_eq!(protect.code().as_str(), "secret_not_supported");
+        let unprotect = store
+            .unprotect(b"ciphertext")
+            .expect_err("must refuse to invent a plaintext");
+        assert_eq!(unprotect.code().as_str(), "secret_not_supported");
+    }
+
+    #[test]
+    fn null_dir_acl_reports_unsupported_without_pretending_to_harden() {
+        let acl = null::UnsupportedDirAcl;
+        assert_eq!(
+            acl.harden_dir(Path::new("does-not-matter"))
+                .expect("null ACL never errors"),
+            AclOutcome::Unsupported
+        );
+        assert_eq!(
+            acl.restrict_file(Path::new("does-not-matter"))
+                .expect("null ACL never errors"),
+            AclOutcome::Unsupported
+        );
+        assert_eq!(
+            acl.current_sddl(Path::new("does-not-matter"))
+                .expect("null ACL never errors"),
+            None
+        );
+    }
+}

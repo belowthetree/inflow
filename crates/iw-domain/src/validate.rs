@@ -482,11 +482,20 @@ pub fn parse_uuid(value: &str, field: &str) -> Result<Uuid> {
 
 /// Validate a SHA-256 hex digest and return it lower-case.
 pub fn normalize_sha256(value: &str) -> Result<String> {
+    normalize_sha256_field(value, "sha256")
+}
+
+/// Like [`normalize_sha256`], reporting `field` in the error details.
+///
+/// Domain models pass the column name (`content_hash`) so the error points at the
+/// caller's field instead of the generic digest name; Python's
+/// `coerce_sha256(value, field=...)` behaves the same way.
+pub fn normalize_sha256_field(value: &str, field: &str) -> Result<String> {
     let lowered = value.to_lowercase();
     let valid = lowered.len() == 64 && lowered.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !valid {
         return Err(IwError::validation(
-            "sha256",
+            field,
             "sha256 must be a 64-character SHA-256 hex digest",
         ));
     }
@@ -516,9 +525,19 @@ pub fn normalize_object_key(value: &str) -> Result<String> {
 // Time
 // ---------------------------------------------------------------------------
 
-/// The current time as an aware UTC datetime.
+/// The current time as an aware UTC datetime, truncated to microseconds.
+///
+/// Storage keeps UTC microseconds (plan §7.2), which is also the granularity the
+/// legacy Python core persisted. Truncating here means a value created in the
+/// domain layer round-trips through the database unchanged, instead of differing
+/// by the sub-microsecond part.
 pub fn utc_now() -> DateTime<Utc> {
-    Utc::now()
+    let now = Utc::now();
+    // Re-derive from the microsecond value instead of rounding sub-seconds, so
+    // the truncation rule is the same one `iw_storage::db` applies on the way in.
+    Utc.timestamp_micros(now.timestamp_micros())
+        .single()
+        .unwrap_or(now)
 }
 
 /// Normalise an offset-aware timestamp to UTC.

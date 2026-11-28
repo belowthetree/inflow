@@ -1,0 +1,437 @@
+//! Connection handling, schema migration, transactions and SQLite error mapping.
+//!
+//! One writer connection behind a mutex, plus a short-lived read-only connection
+//! per [`Db::read`] / [`Db::snapshot`] call. Nothing else in the crate touches
+//! `rusqlite` connection setup, so the PRAGMAs below apply everywhere.
+//!
+//! ## Why reads do not share the writer connection
+//!
+//! Python's `Database.read()` handed out the single connection while holding an
+//! `RLock`. That makes a `read()` nested inside a `write()` deadlock the process,
+//! and it serialises reads against writes. Opening a tiny read-only connection
+//! instead is both deadlock-free and closer to WAL's design; the cost is one
+//! `sqlite3_open` per read (tens of microseconds on this data size).
+//!
+//! ## Timestamps
+//!
+//! Every `*_at` column is an `INTEGER` holding UTC microseconds since the Unix
+//! epoch (plan §7.2). Use [`ts_to_micros`] / [`ts_from_micros`] at the boundary
+//! and never format timestamps into SQL.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+
+use iw_domain::{ErrorCode, IwError, Result};
+
+use crate::schema;
+
+/// Default `busy_timeout` for every connection (plan §7.2).
+pub const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// Convert a timestamp to the wire form used by every table.
+pub fn ts_to_micros(value: DateTime<Utc>) -> i64 {
+    value.timestamp_micros()
+}
+
+/// Convert a stored microsecond timestamp back to UTC.
+pub fn ts_from_micros(value: i64) -> Result<DateTime<Utc>> {
+    Utc.timestamp_micros(value)
+        .single()
+        .ok_or_else(|| IwError::storage("stored timestamp is out of range"))
+}
+
+/// Convert an optional timestamp to its stored form.
+pub fn ts_to_micros_opt(value: Option<DateTime<Utc>>) -> Option<i64> {
+    value.map(ts_to_micros)
+}
+
+/// Convert an optional stored timestamp back to UTC.
+pub fn ts_from_micros_opt(value: Option<i64>) -> Result<Option<DateTime<Utc>>> {
+    match value {
+        None => Ok(None),
+        Some(raw) => ts_from_micros(raw).map(Some),
+    }
+}
+
+/// The database handle: one write connection, on-demand read connections.
+#[derive(Debug)]
+pub struct Db {
+    path: PathBuf,
+    writer: Mutex<Connection>,
+    busy_timeout: Duration,
+}
+
+impl Db {
+    /// Open (creating if needed) the database at `path` and bring the schema up
+    /// to [`schema::SCHEMA_VERSION`].
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_timeout(path, BUSY_TIMEOUT)
+    }
+
+    /// Open with a custom `busy_timeout`.
+    pub fn open_with_timeout(path: impl AsRef<Path>, busy_timeout: Duration) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    IwError::new(
+                        ErrorCode::StorageError,
+                        format!("failed to create database directory: {error}"),
+                    )
+                })?;
+            }
+        }
+        let mut connection = Connection::open(&path).map_err(|error| {
+            IwError::new(
+                ErrorCode::StorageError,
+                format!(
+                    "failed to open SQLite database: {}",
+                    sqlite_message(&error, &path)
+                ),
+            )
+        })?;
+        configure(&connection, busy_timeout)?;
+        initialize_schema(&mut connection, &path)?;
+        Ok(Self {
+            path,
+            writer: Mutex::new(connection),
+            busy_timeout,
+        })
+    }
+
+    /// The absolute database file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The schema version this database was created/opened with.
+    pub fn schema_version(&self) -> i32 {
+        schema::SCHEMA_VERSION
+    }
+
+    /// The FTS5 tokenizer in use (`trigram`).
+    pub fn fts_tokenizer(&self) -> &'static str {
+        schema::FTS_TOKENIZER
+    }
+
+    /// Run `body` inside a `BEGIN IMMEDIATE` transaction, committing on `Ok`.
+    ///
+    /// The closure receives a `&Transaction`, which is what every write API in
+    /// this crate takes. Composing two repository calls therefore means putting
+    /// both inside one `write` call — there is no implicit nesting, and calling
+    /// [`Db::write`] again from inside a transaction would deadlock on the
+    /// writer mutex (the borrow checker makes that impossible in practice:
+    /// repositories only ever see `&Transaction`, never `&Db`).
+    pub fn write<T>(&self, body: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| IwError::internal("database writer mutex is poisoned"))?;
+        let transaction = guard
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| self.map_error("failed to begin database transaction", &error))?;
+        match body(&transaction) {
+            Ok(value) => {
+                transaction.commit().map_err(|error| {
+                    self.map_error("failed to commit database transaction", &error)
+                })?;
+                Ok(value)
+            }
+            Err(error) => {
+                // Dropping the transaction rolls back; an explicit rollback keeps
+                // the failure visible in traces.
+                let _ = transaction.rollback();
+                Err(error)
+            }
+        }
+    }
+
+    /// Run `body` with a read-only connection (each statement sees the latest
+    /// committed state).
+    pub fn read<T>(&self, body: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let connection = self.open_reader()?;
+        let outcome = body(&connection);
+        close_quietly(connection);
+        outcome
+    }
+
+    /// Run `body` inside one consistent WAL read snapshot.
+    ///
+    /// Aggregates that span several tables must never observe a half-committed
+    /// change, so the first statement pins the snapshot for every later one.
+    pub fn snapshot<T>(&self, body: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let connection = self.open_reader()?;
+        let outcome = (|| {
+            connection
+                .execute_batch("BEGIN DEFERRED")
+                .map_err(|error| self.map_error("failed to begin a read snapshot", &error))?;
+            // The first read is what actually pins the snapshot.
+            connection
+                .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|error| self.map_error("failed to pin a read snapshot", &error))?;
+            body(&connection)
+        })();
+        let _ = connection.execute_batch("ROLLBACK");
+        close_quietly(connection);
+        outcome
+    }
+
+    /// Run `PRAGMA integrity_check` on the writer connection.
+    pub fn integrity_check(&self) -> Result<Vec<String>> {
+        let guard = self
+            .writer
+            .lock()
+            .map_err(|_| IwError::internal("database writer mutex is poisoned"))?;
+        let mut statement = guard
+            .prepare("PRAGMA integrity_check")
+            .map_err(|error| self.map_error("failed to prepare integrity check", &error))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| self.map_error("integrity check failed", &error))?;
+        let mut problems = Vec::new();
+        for row in rows {
+            let line = row.map_err(|error| self.map_error("integrity check failed", &error))?;
+            if line != "ok" {
+                problems.push(line);
+            }
+        }
+        Ok(problems)
+    }
+
+    /// Run `PRAGMA foreign_key_check` and return the offending table names.
+    pub fn foreign_key_violations(&self) -> Result<Vec<String>> {
+        let guard = self
+            .writer
+            .lock()
+            .map_err(|_| IwError::internal("database writer mutex is poisoned"))?;
+        let mut statement = guard
+            .prepare("PRAGMA foreign_key_check")
+            .map_err(|error| self.map_error("failed to prepare foreign key check", &error))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| self.map_error("foreign key check failed", &error))?;
+        let mut tables = Vec::new();
+        for row in rows {
+            tables.push(row.map_err(|error| self.map_error("foreign key check failed", &error))?);
+        }
+        Ok(tables)
+    }
+
+    fn open_reader(&self) -> Result<Connection> {
+        let connection = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| {
+            IwError::new(
+                ErrorCode::StorageError,
+                format!(
+                    "failed to open a read connection: {}",
+                    sqlite_message(&error, &self.path)
+                ),
+            )
+        })?;
+        connection
+            .busy_timeout(self.busy_timeout)
+            .map_err(|error| self.map_error("failed to configure a read connection", &error))?;
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON")
+            .map_err(|error| self.map_error("failed to configure a read connection", &error))?;
+        Ok(connection)
+    }
+
+    /// Map a `rusqlite` error to a stable [`IwError`], stripping the data
+    /// directory from the message so logs never leak local paths (§9.10).
+    pub fn map_error(&self, context: &str, error: &rusqlite::Error) -> IwError {
+        let message = format!("{context}: {}", sqlite_message(error, &self.path));
+        match error {
+            rusqlite::Error::SqliteFailure(inner, _)
+                if inner.code == rusqlite::ErrorCode::DatabaseCorrupt =>
+            {
+                IwError::new(ErrorCode::StorageError, message).with_detail("reason", "corrupt")
+            }
+            _ => IwError::new(ErrorCode::StorageError, message),
+        }
+    }
+}
+
+fn close_quietly(connection: Connection) {
+    let _ = connection.close();
+}
+
+/// Replace the database path (and its parent) in an error message.
+fn sqlite_message(error: &rusqlite::Error, path: &Path) -> String {
+    let raw = error.to_string();
+    let display = path.display().to_string();
+    let mut message = raw.replace(&display, "<db>");
+    if let Some(parent) = path.parent() {
+        let parent = parent.display().to_string();
+        if !parent.is_empty() {
+            message = message.replace(&parent, "<data-dir>");
+        }
+    }
+    message
+}
+
+fn configure(connection: &Connection, busy_timeout: Duration) -> Result<()> {
+    connection
+        .busy_timeout(busy_timeout)
+        .map_err(|error| storage("failed to configure SQLite busy_timeout", &error))?;
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = FULL;
+             PRAGMA wal_autocheckpoint = 1000;",
+        )
+        .map_err(|error| storage("failed to configure SQLite pragmas", &error))?;
+    // `PRAGMA journal_mode` returns a row, so it cannot go through execute_batch.
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .map_err(|error| storage("failed to enable WAL journal mode", &error))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(IwError::new(
+            ErrorCode::StorageError,
+            format!("SQLite refused WAL journal mode (got {mode})"),
+        ));
+    }
+    Ok(())
+}
+
+fn storage(context: &str, error: &rusqlite::Error) -> IwError {
+    IwError::new(ErrorCode::StorageError, format!("{context}: {error}"))
+}
+
+fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
+    let version: i32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| storage("failed to read schema version", &error))?;
+
+    if version > schema::SCHEMA_VERSION {
+        return Err(IwError::new(
+            ErrorCode::SchemaError,
+            format!(
+                "database schema version {version} is newer than supported version {}",
+                schema::SCHEMA_VERSION
+            ),
+        )
+        .with_detail("database_version", version)
+        .with_detail("supported", schema::SCHEMA_VERSION));
+    }
+
+    if version == 0 {
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| storage("failed to begin schema creation", &error))?;
+        for statement in schema::STATEMENTS {
+            transaction
+                .execute_batch(statement)
+                .map_err(|error| storage("failed to create the schema", &error))?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO app_metadata(key, value) VALUES (?1, ?2)",
+                ("fts_tokenizer", schema::FTS_TOKENIZER),
+            )
+            .map_err(|error| storage("failed to record the FTS tokenizer", &error))?;
+        transaction
+            .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
+            .map_err(|error| storage("failed to set the schema version", &error))?;
+        transaction
+            .commit()
+            .map_err(|error| storage("failed to commit schema creation", &error))?;
+        return verify_schema(connection, path);
+    }
+
+    // Existing database: the tokenizer is recorded metadata, not a per-open
+    // guess, so a mismatched tokenizer is a hard schema error.
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key = 'fts_tokenizer'",
+            [],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(storage("failed to read FTS tokenizer metadata", &other)),
+        })?;
+    match stored.as_deref() {
+        Some(schema::FTS_TOKENIZER) => Ok(()),
+        Some(other) => Err(IwError::new(
+            ErrorCode::SchemaError,
+            "database was created with an unsupported FTS tokenizer",
+        )
+        .with_detail("tokenizer", other)),
+        None => Err(IwError::new(
+            ErrorCode::SchemaError,
+            "database is missing FTS tokenizer metadata",
+        )),
+    }
+}
+
+/// Verify that every expected table exists and that SQLite agrees the file is sane.
+pub fn verify_schema(connection: &Connection, path: &Path) -> Result<()> {
+    let mut missing: Vec<&str> = Vec::new();
+    for table in schema::TABLES {
+        let found: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|error| storage("failed to inspect the schema", &error))?;
+        if found == 0 {
+            missing.push(table);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(IwError::new(
+            ErrorCode::SchemaError,
+            format!(
+                "database at <db> is missing {} expected table(s)",
+                missing.len()
+            ),
+        )
+        .with_detail("missing", missing.join(",")));
+    }
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_round_trip_through_micros() {
+        let now = Utc::now();
+        let micros = ts_to_micros(now);
+        let decoded = ts_from_micros(micros).expect("decode");
+        assert_eq!(decoded.timestamp_micros(), micros);
+        // Microseconds are the storage granularity; nothing finer survives.
+        assert_eq!(decoded.timestamp_subsec_nanos() % 1000, 0);
+    }
+
+    #[test]
+    fn optional_timestamps_round_trip() {
+        assert_eq!(ts_from_micros_opt(None).expect("none"), None);
+        let now = iw_domain::validate::utc_now();
+        assert_eq!(
+            ts_from_micros_opt(ts_to_micros_opt(Some(now))).expect("some"),
+            Some(now),
+            "utc_now() is already microsecond-aligned, so it round-trips exactly"
+        );
+    }
+
+    #[test]
+    fn out_of_range_micros_is_a_storage_error() {
+        let error = ts_from_micros(i64::MAX).expect_err("reject");
+        assert_eq!(error.code(), ErrorCode::StorageError);
+    }
+}

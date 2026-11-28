@@ -22,6 +22,7 @@
 | 桌面界面 | [`modules/desktop-ui.md`](modules/desktop-ui.md) | `desktop/src/` |
 | 桌面桥接（Rust） | [`modules/desktop-tauri.md`](modules/desktop-tauri.md) | `desktop/src-tauri/src/` |
 | Rust 工作区（M0） | [`modules/rust-workspace.md`](modules/rust-workspace.md) | `Cargo.toml`、`scripts/check.ps1`、`crates/iw-domain/`、`crates/iw-testkit/` |
+| Rust 存储层（M1） | [`modules/rust-storage.md`](modules/rust-storage.md) | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
 
 每份模块文档固定七节：职责与边界、关键文件、当前实现、不变量与安全约束、已知限制、测试、变更记录。只写当前真实状态，不写历史过程；历史过程压缩成「变更记录」里的条目。
 
@@ -57,6 +58,7 @@
 - [`implementation-review-round6.md`](implementation-review-round6.md) — 本地 RAG、混合召回、Agent 工具编排与 MCP
 - [`implementation-review-round7.md`](implementation-review-round7.md) — 持久记忆：schema v5、jobs v2、组成/完成度/需求、条目与遗忘、API/IPC/CLI/MCP/Agent 接入
 - [`implementation-review-round8.md`](implementation-review-round8.md) — Rust 重写 M0（工作区、`iw-domain`、`iw-testkit`）+ M0.5（七项技术验证结论）
+- [`implementation-review-round9.md`](implementation-review-round9.md) — Rust 重写 M1：`iw-storage` 全量（schema v1、仓储、FTS/LIKE、索引代际、向量、对象库、路径与 ACL、DPAPI）
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

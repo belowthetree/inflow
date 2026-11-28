@@ -20,17 +20,19 @@ edition = "2021"
 # Single source of truth for crate versions. Crates must inherit with
 # `serde.workspace = true` instead of pinning their own version strings, so a
 # dependency bump happens in exactly one place.
-#
-# `rusqlite` (0.43, `bundled` — verified to build on this machine) is added back
-# here by M1 together with `iw-storage`; listing it before a member uses it
-# trips cargo's `unused_workspace_dependencies` warning.
 [workspace.dependencies]
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 uuid = { version = "1", features = ["v7", "serde"] }
+# Only linked on Windows targets; `feature` sets live at the use site so a
+# non-Windows build never pulls the Win32 metadata.
+windows = "0.62"
 
 [profile.release]
 codegen-units = 1
@@ -39,3 +41,11 @@ opt-level = "s"
 strip = true
 # `panic = "abort"` is deliberately NOT set: parsing runs under `catch_unwind`
 # so a malformed document cannot take the desktop process down.
+
+# Building the SQLite amalgamation with debug info fails on MSVC 14.44
+# (`cl : error D8050: failed to get command line into debug records`) when the
+# object lands under `target/debug/build/libsqlite3-sys/...`. Turning debug info
+# off for that one C package works around it and costs nothing: nobody steps
+# through SQLite internals from this repository.
+[profile.dev.package.libsqlite3-sys]
+debug = false
