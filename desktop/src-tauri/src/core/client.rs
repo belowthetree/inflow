@@ -223,7 +223,7 @@ fn map_rpc_error(error: &Value) -> CoreError {
             Some("service_closed") => {
                 CoreError::unavailable("本地核心服务已关闭，请重启本地核心。")
             }
-            _ => CoreError::core_error(message),
+            _ => CoreError::failure(message),
         },
     }
 }

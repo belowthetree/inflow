@@ -33,11 +33,13 @@
 //!
 //! ## One transaction per write
 //!
-//! Every public mutator opens exactly one [`Db::write`] transaction. `chunks`
-//! and its `chunks_fts` mirror are always inserted/deleted together, so the FTS
-//! index can never disagree with the structured table. The counts on
-//! `index_generations` are refreshed from `COUNT(*)` / `COUNT(DISTINCT ...)`
-//! after the writes, never incremented by hand.
+//! Every public mutator opens exactly one [`Db::write`] transaction, except
+//! [`index_document_in_transaction`], which deliberately joins the caller's
+//! transaction so a capture can write the item, its document and its chunks as
+//! one unit. `chunks` and its `chunks_fts` mirror are always inserted/deleted
+//! together, so the FTS index can never disagree with the structured table. The
+//! counts on `index_generations` are refreshed from `COUNT(*)` /
+//! `COUNT(DISTINCT ...)` after the writes, never incremented by hand.
 //!
 //! ## Chunker injection
 //!
@@ -293,41 +295,71 @@ pub fn rebuild(db: &Db, chunker: &dyn Chunker) -> Result<IndexStatus> {
     })
 }
 
-/// Index one document into an already-`ready` generation.
+/// Index one document into an already-`ready` generation, **inside the
+/// caller's transaction**.
 ///
-/// Used after a successful parse. Any chunks the document already had in that
-/// generation are replaced in the same transaction, so calling this twice is
-/// idempotent and never produces duplicate `(document_id, generation, ordinal)`
-/// rows. The generation's counts are refreshed from the actual rows.
+/// This is the primitive `iw-core` composes with its own item/source/document
+/// writes: the item row, its document, its `documents_fts` mirror, the
+/// active-generation chunks and the first revision all commit or roll back
+/// together. The function never opens a transaction of its own (plan §9.2), so
+/// the caller must already hold one and must have written the document row —
+/// the foreign keys and the generation check are then evaluated in that same
+/// transaction.
+///
+/// Any chunks the document already had in that generation are replaced, so
+/// calling this twice is idempotent and never produces duplicate
+/// `(document_id, generation, ordinal)` rows; the generation's counts are
+/// refreshed from the actual rows.
 ///
 /// # Errors
 ///
-/// `invalid_params` when the generation is missing or not `ready`,
-/// `item_not_found` when the document's item does not exist, plus chunker and
-/// SQLite failures.
+/// `validation_error` for a blank chunker version, `invalid_params` when the
+/// generation is missing or not `ready`, `item_not_found` when the document's
+/// item does not exist, plus chunker and SQLite failures. Every failure leaves
+/// the caller's transaction to be rolled back by its owner.
+pub fn index_document_in_transaction(
+    transaction: &Transaction<'_>,
+    chunker: &dyn Chunker,
+    document: &Document,
+    generation: i64,
+) -> Result<usize> {
+    let version = normalize_chunker_version(chunker.version())?;
+    require_ready_generation(transaction, generation)?;
+    let title = item_title(transaction, document.item_id())?;
+    let drafts = chunker.chunk(document)?;
+    delete_document_chunks(transaction, document.id(), generation)?;
+    let inserted = insert_drafts(
+        transaction,
+        document,
+        &title,
+        &drafts,
+        generation,
+        &version,
+        ts_to_micros(Utc::now()),
+    )?;
+    refresh_counts(transaction, generation)?;
+    Ok(inserted)
+}
+
+/// Index one document into an already-`ready` generation in its own
+/// transaction.
+///
+/// Used after a successful parse. Delegates to
+/// [`index_document_in_transaction`] so there is exactly one indexing
+/// implementation; the semantics (idempotent replacement, refreshed counts) are
+/// described there.
+///
+/// # Errors
+///
+/// Propagates [`index_document_in_transaction`] failures.
 pub fn index_document(
     db: &Db,
     chunker: &dyn Chunker,
     document: &Document,
     generation: i64,
 ) -> Result<usize> {
-    let version = normalize_chunker_version(chunker.version())?;
     db.write(|transaction| {
-        require_ready_generation(transaction, generation)?;
-        let title = item_title(transaction, document.item_id())?;
-        let drafts = chunker.chunk(document)?;
-        delete_document_chunks(transaction, document.id(), generation)?;
-        let inserted = insert_drafts(
-            transaction,
-            document,
-            &title,
-            &drafts,
-            generation,
-            &version,
-            ts_to_micros(Utc::now()),
-        )?;
-        refresh_counts(transaction, generation)?;
-        Ok(inserted)
+        index_document_in_transaction(transaction, chunker, document, generation)
     })
 }
 

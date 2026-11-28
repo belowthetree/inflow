@@ -1,7 +1,8 @@
 # 模块：桌面界面（desktop-ui）
 
 > 代码位置：`desktop/src/`
-> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[IPC 契约](../ipc-contract.md) §6、[多提供商设置](../ui-multi-provider-design.md) §5、[流式回答](../agent-streaming-design.md) §5、[历史会话](../agent-history-design.md) §6
+> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M1.5、[第十轮审查](../implementation-review-round10.md)
+> 状态：**M1.5 已交付文本收入、列表/搜索、详情的 generated DTO 竖切**。文件收入、任务、Agent、模型/存储/解析设置在真实 Tauri 中暂返回 `unsupported_operation`；下文这些区域描述的是保留的 UI 接线，不代表后端已恢复。
 
 ## 职责与边界
 
@@ -36,9 +37,10 @@
 | `desktop/src/hooks/useParsingSettings.ts` | OCR/ASR 设置读取、保存与引擎状态 |
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
-| `desktop/src/bridge/types.ts` | 全部 DTO、默认值、预设提供商、错误负载与运行模式类型 |
+| `desktop/src/bridge/types.ts` | 本轮 DTO re-export `./generated`；未迁移类型、Mock 输入、默认值与预设仍手写 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的本轮 TypeScript 类型，禁止手改 |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
-| `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，并把 Rust `CoreError` 映射为 `DesktopBridgeError` |
+| `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
@@ -100,9 +102,9 @@
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 26 个方法（Agent 6 个、模型/存储 7 个、收入/检索/详情 4 个、任务 4 个、解析 3 个、文件选择与窗口 2 个），全部异步，失败抛 `DesktopBridgeError`，错误码为 `invalid_input | ipc_error | core_unavailable | not_found | unauthorized | core_error`。
+- `DesktopBridge` 共有 26 个方法，全部异步，失败抛 `DesktopBridgeError`。错误码类型是稳定码载体 `string`：旧六类传输码仍可用于桥接自身错误，嵌入式核心的 `validation_error`/`unsupported_operation`/`secret_not_supported` 等领域码原样透传，不再折成 `core_error`。
 - Mock：内存条目与会话；`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件，每次 `agentEvents` 最多返回 5 条；未知运行抛 `not_found`；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`，更新只改 `configuredDataDir` 并置 `restartRequired`。
-- Tauri：`invoke(command, args)` 同名转发；结构化 `{ code, message }` 按白名单映射为稳定错误码，其他异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。`captureText`/`searchItems`/`getItem` 使用 generated DTO，其余 21 个数据方法由 Rust 返回 `unsupported_operation`；`pickFiles`/`openMainWindow` 保留。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true` 并写明本轮能力边界。
 
 ## 不变量与安全约束
 
@@ -115,7 +117,8 @@
 
 ## 已知限制
 
-- 窗口交互与真实 GUI 退出路径未人工验收（`desktop/README.md`「未验证部分」；`docs/ui-provider-storage-review.md`「保留边界」）。
+- **21 个数据 command 尚未移植**：文件收入、任务、Agent、模型/存储/解析设置在真实 Tauri 中统一 `unsupported_operation`，M2–M7 逐项恢复；相关 UI 与 Mock 测试不能证明真实后端可用。
+- 文本竖切已完成真实 WebView 收入→列表/详情→搜索→重启验收；窗口退出生命周期、文件拖放、Agent、设置及其他 GUI 路径仍未人工验收。
 - 生产 sidecar 打包未完成，桌面端只能靠 `INFOWORLD_CORE_EXECUTABLE` 或已有核心运行（`desktop/README.md`；见 `desktop-tauri.md`）。
 - 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。
 - 与设计差异：Agent 输入区文案仍写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊（`AgentPanel.tsx`）。设计（`agent-history-design.md` §1、§6）要求可列出并继续提问，代码行为已满足，仅该文案过期。
@@ -137,11 +140,12 @@
 | `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
-| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 运行模式自述、`captureText`/`captureFile` 转发、空/非空查询调用形状、`getItem`/`openMainWindow`、Agent 与模型命令 camelCase 且密钥只出现在写入补丁、`listModels`/`testModel` 草稿、目录命令参数、`CoreError` 映射、未知码与普通异常映射 |
+| `desktop/src/bridge/TauriDesktopBridge.test.ts` | generated `LibraryItem` 夹具校验、嵌入式运行说明与能力边界、收入/查询/详情及旧命令参数形状、`unsupported_operation`/`validation_error`/`secret_not_supported`/未来码原样透传、空 code 回退、普通异常 `core_unavailable` |
 
-本轮只整理文档，未新增或删除测试；在无沙箱限制的环境下执行 `npm test`：12 个测试文件、85 项全部通过（Vitest 5.1.2，约 6s）。
+M1.5 由主代理执行 `npm test -- --configLoader runner --pool=threads`：12 个测试文件、**86 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过。真实 WebView 隔离库的收入、列表、详情、搜索与重启持久化也已通过。
 
 ## 变更记录
 
+- 2026-11-28：本轮桌面 DTO 改为 re-export `ts-rs` 产物，Tauri 桥接声明嵌入式单核心并原样透传稳定领域码，未移植 21 个数据方法明确 `unsupported_operation`。涉及 `desktop/src/bridge/{types.ts,DesktopBridge.ts,TauriDesktopBridge.ts,TauriDesktopBridge.test.ts}` 与 `desktop/src/bridge/generated/`；验证：**12 文件 / 86 passed**，typecheck/build 通过，隔离 WebView 重启竖切通过。
 - 2026-11-28：条目详情增加格式徽标与 `formatLabel` 映射，`LibraryItem` 增加可选 `format`；Mock 种子与文本收入补格式；涉及 `desktop/src/bridge/types.ts`、`desktop/src/components/ItemDetail.tsx`、`desktop/src/bridge/MockDesktopBridge.ts`；验证：`npm test -- --configLoader runner --pool=threads` → 12 个文件 / 85 项通过，`npm run typecheck` 通过。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

@@ -97,6 +97,7 @@ error_codes! {
     LlmError => "llm_error",
     LlmProviderError => "llm_provider_error",
     LlmUnavailable => "llm_unavailable",
+    LeaseExpired => "lease_expired",
     MemoryActionConflict => "memory_action_conflict",
     MemoryCloudDenied => "memory_cloud_denied",
     MemoryConfirmationRequired => "memory_confirmation_required",
@@ -374,7 +375,7 @@ mod tests {
         }
         assert_eq!(seen.len(), ErrorCode::ALL.len());
         // Keep in sync with crates/iw-domain/ERROR_CODES.md.
-        assert_eq!(ErrorCode::ALL.len(), 94);
+        assert_eq!(ErrorCode::ALL.len(), 95);
     }
 
     #[test]

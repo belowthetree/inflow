@@ -1,12 +1,14 @@
 # InfoWorld 信息管家
 
-Windows 优先、本地优先的信息管家。当前仓库包含可运行核心切片：本地信息库、对象存储、全文/向量混合检索、可恢复解析任务、本地 RAG 问答、Agent 工具编排、持久记忆、CLI、MCP，以及桌面界面基础工程。
+Windows 优先、本地优先的信息管家。当前仓库包含 Python 核心的完整功能切片，以及正在替换它的 Rust 核心。**M1.5/M2 起 Tauri 默认使用进程内 Rust 核心**，当前桌面只开放文本收入、列表/搜索与详情；其他 21 个桌面数据命令暂返回 `unsupported_operation`，不会回退 Python sidecar。
 
 详细设计见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，实施顺序见 [`docs/implementation-plan.md`](docs/implementation-plan.md)，RAG/Agent/MCP 切片见 [`docs/rag-agent-mcp-design.md`](docs/rag-agent-mcp-design.md)，本轮界面/提供商/存储设计见 [`docs/ui-provider-storage-redesign.md`](docs/ui-provider-storage-redesign.md)，多提供商模型设置见 [`docs/ui-multi-provider-design.md`](docs/ui-multi-provider-design.md)，流式回答见 [`docs/agent-streaming-design.md`](docs/agent-streaming-design.md)，历史会话见 [`docs/agent-history-design.md`](docs/agent-history-design.md)，模型发现/连接测试细节见 [`docs/ui-model-discovery.md`](docs/ui-model-discovery.md)，持久记忆设计见 [`docs/persistent-memory-design.md`](docs/persistent-memory-design.md)。审查记录见[第一轮](docs/implementation-review.md)、[第二轮](docs/implementation-review-round2.md)、[第三轮](docs/implementation-review-round3.md)、[第四轮](docs/implementation-review-round4.md)、[第五轮](docs/implementation-review-round5.md)、[第六轮](docs/implementation-review-round6.md)和[第七轮](docs/implementation-review-round7.md)；本轮主代理审核见 [`docs/ui-provider-storage-review.md`](docs/ui-provider-storage-review.md)。
 
 文档已按模块拆分：[`docs/README.md`](docs/README.md) 是文档总索引，[`docs/modules/`](docs/modules/) 下每个模块一份当前状态文档（职责、关键文件、当前实现、不变量、已知限制、测试、变更记录），设计文档与审查记录作为历史归档。代码改动后必须同步更新对应模块文档。
 
 ## 当前可用能力
+
+> 以下清单包含 Python 核心的既有能力。M1.5 的 Tauri 嵌入式桌面目前只保证文本收入、列表/搜索、详情与重启持久化；文件收入、任务、Agent、模型和设置等桌面能力待 M2–M7 恢复，不能把 Python 能力等同于当前桌面能力。
 
 - 文本、HTTP(S) URL、本地文件收入；URL 本轮只保存元数据，不联网抓取。
 - `managed` 文件进入 SHA-256 内容寻址对象库并物理去重；`reference` 保留原路径。
@@ -34,7 +36,7 @@ Windows 优先、本地优先的信息管家。当前仓库包含可运行核心
 
 ## Windows 一键启动
 
-在资源管理器中双击仓库根目录的 `run.bat`，即可启动真实桌面应用（自动准备 Python 环境、启动 Vite 与 Tauri，并让桌面端拉起 Python 核心）：
+在资源管理器中双击仓库根目录的 `run.bat`，即可启动真实桌面应用（准备开发环境、启动 Vite 与 Tauri）。M1.5 的桌面直接打开进程内 `IwCore`，不再拉起 Python sidecar；`run.bat` 的 Python 环境分支将在 M8 删除：
 
 | 命令 | 作用 |
 | --- | --- |
@@ -183,13 +185,17 @@ cd desktop
 npm run tauri:dev   # 或进入 src-tauri 执行 cargo check / cargo test / cargo build
 ```
 
-原生验证结果：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（57 项通过、1 项需真实核心的用例 ignored）通过；此前真实 Rust 客户端到 Python 核心的收入、搜索、详情、确定性 Agent 对话、模型/存储设置读取、HTML 文件收入与后台解析、优雅停止往返测试通过（`cargo test -- --ignored sidecar_round_trip`，需设置 `INFOWORLD_CORE_EXECUTABLE`）。Python 全量测试 1122 项通过（第七轮；桌面 Vitest 12 个文件 / 85 项通过、TypeScript 与 Vite 生产构建结果为上一轮记录，本轮未重跑）。
-
-Tauri 应用已能启动主窗口与悬浮球，并在首个列表请求时拉起 Python sidecar；**窗口交互和退出生命周期仍需在可见桌面会话中人工验收**。开发 sidecar 配置和验证步骤见 `desktop/README.md`。
+M1.5/M2 验证结果：Rust workspace **356 passed / 0 failed**（其中 `iw-jobs` 70）；desktop `cargo fmt`、clippy `-D warnings` 通过，**59 passed / 1 ignored**（旧 Python sidecar e2e 未运行）；前端 **12 文件 / 86 passed**，typecheck/build 通过；Python 全量回归 **1162 passed**。真实 WebView 文本竖切和真实多进程/崩溃恢复均通过，详见 `desktop/README.md`、`docs/implementation-review-round10.md`、`docs/implementation-review-round11.md`。M3 留给下一个新会话。
 
 ## 代码结构
 
 ```text
+crates/
+  iw-domain/    # Rust 枚举、ID、稳定错误、上限、领域值对象与校验
+  iw-storage/   # Rust schema、事务、仓储、FTS/LIKE、代际、向量、对象与平台能力
+  iw-core/      # M1.5 用例 facade、结构分块/文本分类与 ts-rs DTO 导出
+  iw-jobs/      # M2 队列、租约、进程锁/fencing、通用 handler 与 WorkerPool
+  iw-testkit/   # 临时数据目录与测试辅助
 src/infoworld/
   domain/       # 领域模型、枚举、错误、检索值对象和校验
   storage/      # SQLite、FTS、向量索引、Repository、对象库
@@ -212,11 +218,12 @@ docs/           # 设计、计划、RAG/Agent 设计与审查记录
 
 ## 当前边界
 
+- **M1.5 桌面能力边界**：Tauri 只使用嵌入式 `IwCore`；文本竖切已验收，其余 21 个数据命令统一 `unsupported_operation`，旧 `core/**` 仅保留到 M7，不能据此认为桌面 Agent/文件/任务/设置已恢复。
 - Agent 对话已接入桌面双页签与真实核心，支持流式回复、工具状态与停止生成；对话历史保存在本机核心（核心 schema v5，历史表自 v4 引入），可在头部“历史会话”中查看并继续；聊天内容不进入普通条目检索。模型设置已改为多提供商（卡片列表、独立密钥与模型行、当前提供商）；真实 OpenCode Go 端点已手工验证（Go 端点成功，按量付费端点返回 402），多提供商组合的真实远端调用仍未纳入自动化联网测试。数据目录切换需要重启，且不会自动迁移旧库。
 - 向量检索默认使用暴力余弦扫描（数万块量级）；ANN 索引、Reranker、中文 RAG 自动评测集尚未实现。
 - 默认本地哈希 Embedding 是词法近似信号，不是语义模型；需要语义质量时通过 `rag configure` 切换 Ollama/OpenAI 兼容模型。远端 provider 的真实网络调用与超时行为尚未实机验收。
 - Agent 写工具已实现策略/确认/审计，但 CLI 默认以只读策略运行，桌面确认交互和批量写工具（link/delete）未实现。
-- Tauri 窗口交互与退出生命周期尚未人工验收；生产 sidecar 打包、签名和安装包未完成。
+- 文本竖切的真实 WebView 重启验收已通过；退出生命周期、文件拖放、Agent、设置等其他窗口交互尚未人工验收，生产打包、签名和安装包未完成。
 - 强制退出或崩溃时尚未用 Job Object 兜底清理子进程；Rust 阻塞 I/O 超时后的线程取消仍待实现。
 - 尚未实现长任务心跳、多 Worker 资源编排。
 - OCR 默认使用 Windows 自带 OCR，需要系统安装对应 OCR 语言包（中文系统通常已具备）；可选用 Tesseract（`INFOWORLD_TESSERACT` 或设置中的路径）。ASR 模型体积较大，不随安装包内置，需要在设置中指向 `faster-whisper`、whisper / whisper-cli 及其模型。未安装时任务会以稳定依赖错误失败，不会丢弃原文件。

@@ -2,11 +2,11 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md)
 > 覆盖代码：`Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`scripts/check.ps1`、`crates/iw-domain/`、`crates/iw-testkit/`
-> 状态：**M0 已交付（2026-11-28）**；M0.5 技术验证结论见方案附录 A。Rust 侧尚无对外能力，Python 核心仍是唯一可运行实现。
+> 状态：**M0 + M0.5 + M1 + M1.5 + M2 已交付（2026-11-28）**；存储见 [`rust-storage.md`](rust-storage.md)，facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)。
 
 ## 职责与边界
 
-Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-cli` 与 `desktop/src-tauri` 是两个链接同一核心的二进制。本文件覆盖第一批落地的基础设施，不覆盖尚未开工的 `iw-storage`/`iw-jobs`/`iw-parsing`/`iw-rag`/`iw-agent`/`iw-memory`/`iw-core`/`iw-cli`（每个里程碑开工时新建或扩展对应文档）。
+Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-cli` 与 `desktop/src-tauri` 是两个链接同一核心的二进制。本文件覆盖第一批落地的基础设施；`iw-storage` 见 [`rust-storage.md`](rust-storage.md)，`iw-core` 见 [`rust.md`](rust-core.md)。不覆盖尚未开工的 `iw-jobs`/`iw-parsing`/`iw-rag`/`iw-agent`/`iw-memory`/`iw-cli`（每个里程碑开工时新建或扩展对应文档）。
 
 边界：
 
@@ -37,8 +37,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ### 工作区与工具链
 
-- 虚拟 workspace（无根 package），`resolver = "2"`，成员由 `crates/*` glob 发现。`desktop/src-tauri` 保留自己的 `Cargo.lock` 与 `target/`，按方案在 M7 才并入；`spikes/*` 是 M0.5 的一次性验证项目，故意排除在 workspace 外，避免 `pdfium-render`/`windows`/`rmcp`/`ts-rs` 进入核心构建图。
-- 依赖版本集中：`base64` 0.22、`chrono` 0.4（serde）、`rusqlite` 0.43（`bundled`）、`serde` 1、`serde_json` 1、`sha2` 0.10、`tempfile` 3、`thiserror` 2、`uuid` 1（`v7` + `serde`）、`windows` 0.62（仅 Windows 目标，feature 在 use site 指定）。crate 必须用 `serde.workspace = true` 继承，不得各自写版本串。
+- 虚拟 workspace（无根 package），`resolver = "2"`，成员由 `crates/*` glob 发现，当前包含 domain/storage/core/jobs/testkit。`desktop/src-tauri` 保留自己的 `Cargo.lock` 与 `target/`，按方案在 M7 才并入；`spikes/*` 是 M0.5 的一次性验证项目，故意排除在 workspace 外，避免 `pdfium-render`/重型 Windows OCR/`rmcp` 验证依赖进入核心构建图。S7 的 `ts-rs` 已在 M1.5 正式加入核心。
+- 依赖版本集中：`base64` 0.22、`chrono` 0.4（serde）、`rusqlite` 0.43（`bundled`）、`serde` 1、`serde_json` 1、`sha2` 0.10、`tempfile` 3、`thiserror` 2、`ts-rs` 12.0.1（`chrono-impl` + `serde-json-impl`）、`uuid` 1（`v7` + `serde`）、`windows` 0.62（仅 Windows 目标，feature 在 use site 指定）。crate 必须用 `serde.workspace = true` 继承，不得各自写版本串。
 - 构建注意：`[profile.dev.package.libsqlite3-sys] debug = false`。MSVC 14.44 在 `target/debug/build/libsqlite3-sys/...` 下编译 SQLite amalgamation 时，`cl -Z7` 会报 `D8050: failed to get command line into debug records`；关掉这一个 C 包的调试信息即可，Rust 侧不受影响（M1 落地时实测）。
 - release profile：`codegen-units = 1`、`lto = "thin"`、`opt-level = "s"`、`strip = true`，**不设** `panic = "abort"`（解析链路要用 `catch_unwind` 隔离畸形文档）。
 - `rust-toolchain.toml` 只锁 `stable` 通道，不锁具体版本：仓库外的私有工具链（`..\InfoWorld-toolchain`）只装了 stable，锁版本号会让 rustup 尝试再下载一套。
@@ -52,6 +52,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
   - 构造器覆盖常用场景：`validation(field, message)`（details 带 `field`）、`invalid_url`、`invalid_query`、`invalid_params`、`unsupported_operation`、`security_violation`、`service_closed`、`item_not_found`、`job_not_found`、`agent_session_not_found`、`agent_run_not_found`、`secret_not_supported`、`storage`、`schema`、`object_store`、`internal`。
   - `ErrorCode` 的 `ALL` 是可枚举的稳定码全集，`as_str()` 与 serde 输出必须一致（有测试保证）；对照表在 `ERROR_CODES.md`。
 - **枚举**：`StorageMode`、`ItemType`、`ItemFormat`、`SecurityLevel`、`CloudPolicy`、`SourceKind`、`ActorKind`、`JobStatus`、`JobType`、`JobSubjectType`，取值与 Python 逐字一致。每个枚举提供 `as_str()`/`Display`/serde（snake_case）/`parse(value, field)`/`FromStr`；`parse` 先 trim 再按不区分大小写匹配，失败返回 `validation_error` 且 `details["allowed"]` 列出全部取值（与 Python `InfoEnum.parse` 对齐）。辅助集合：`JobStatus::TERMINAL`/`ACTIVE`、`JobType::is_item_job()`/`is_memory_job()`。
+- **可选 TS 导出**：`ts-rs` feature 默认关闭，只有 `iw-core` 启用；宏生成的字符串枚举在 feature 下派生 `TS`，不改变 serde 值，也不引入 I/O 或平台依赖。
 - **ID**：宏生成的新类型，内部 `uuid::Uuid`（v7，时间有序）。裸 UUID（小写带连字符、无前缀）：`ItemId`、`SourceId`、`AssetId`、`DocumentId`、`RevisionId`、`JobId`、`ChunkId`、`MemoryEntryId`；带前缀：`SessionId` = `ses_` + 32 位 hex，`AgentRunId` = `run-` + 带连字符 uuid。每个类型有 `new_v7()`、`from_uuid()`、`as_uuid()`、`parse(&str, field)`、`Display`、`FromStr`、serde；前缀形态的 `parse` 严格拒绝缺前缀、大写、长度不符。
 - **上限**：`limits.rs` 是全项目数值上限的唯一出处（标题/URL/标签/分类、检索过滤、解析输入 5 MiB 与 1,000,000 字符、PDF 500 页与 OCR 20 页/次、Office 行列表数、归档展开 128 MiB、分块 10,000、任务重试与优先级、`iwmem1.` 前缀等），每条都带来源注释。
 - **校验**：`normalize_title`、`normalize_tags`、`normalize_category`、`normalize_format`、`derive_title`、`normalize_http_url`、`normalize_mime_type`、`parse_uuid`、`is_uuid`、`normalize_sha256`、`normalize_object_key`、`utc_now`、`ensure_utc`。长度统计一律按 Unicode 标量（`chars().count()`）与 Python `len(str)` 对齐，不用字节数。
@@ -73,8 +74,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ## 已知限制
 
-- 本阶段只有领域层：没有数据库、没有仓储、没有服务层，`iw-domain` 的错误与 ID 尚未被任何业务代码使用（M1 起接入）。
-- `Item`/`Source`/`Document`/`SearchFilters` 等领域值对象尚未移植（计划随 M1/M4 落地），当前 `iw-domain` 只有枚举、ID、错误、上限、校验。
+- `iw-domain` 已被 storage/core/jobs 使用，M1 的领域值对象、M1.5 facade 和 M2 队列/worker 已落地；尚未开工的是 parsing/rag/agent/memory/cli。多数稳定错误码仍待后续 crate 使用。
 - `ErrorCode` 已覆盖 Python 现状全部稳定码（除被删除的 IPC/运行时层），其中多数变体在 M1–M7 前不会被使用。
 - `normalize_http_url` 是**刻意**复刻 CPython `urlsplit` 的怪癖（例如接受 `http://[::1]x/`、把越界端口判成 `url is malformed` 而不是 `invalid port`）：目标是「拒绝理由与现状一致」，不是「更严格」。
 - `iw-testkit` 的临时目录会按候选链回退：`INFOWORLD_TEST_TEMP` → `CARGO_TARGET_TMPDIR` → 系统 temp → `<repo>/target/testkit-tmp`。原因是受限沙箱里测试进程连 `%TEMP%` 都写不进去（实测 EACCES）；正常环境仍落在系统 temp，但回退路径意味着极端情况下会在仓库 `target/` 里留临时目录。
@@ -103,5 +103,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ## 变更记录
 
+- 2026-11-28：M2 工作区新增 `iw-jobs` 与 `rusqlite` 事务类型依赖，成员现为 domain/storage/core/jobs/testkit；domain additive 补 `lease_expired`。涉及 `crates/iw-jobs/Cargo.toml`、`Cargo.lock`、`crates/iw-domain/src/error.rs`、`ERROR_CODES.md`；验证：`scripts\check.cmd` → workspace **356 passed / 0 failed**。
+- 2026-11-28：M1.5 工作区新增 `iw-core` 与 `ts-rs 12.0.1`，`iw-domain` 增加默认关闭的 `ts-rs` feature 以导出字符串枚举；成员现为 domain/storage/core/testkit。涉及 `Cargo.toml`、`Cargo.lock`、`crates/iw-domain/Cargo.toml`、`crates/iw-domain/src/enums.rs`；验证：`scripts\check.cmd` → workspace **316 passed / 0 failed**。
+- 2026-11-28：同步方案审查修订：状态行与职责边界改为「M0 + M1 已交付」，`iw-storage` 的覆盖指向 [`rust-storage.md`](rust-storage.md)。
 - 2026-11-28：M1 开工时给 workspace 补了 `rusqlite`（bundled）、`base64`、`sha2`、`windows`（仅 Windows 目标）四个依赖，并加入 `[profile.dev.package.libsqlite3-sys] debug = false` 规避 MSVC 14.44 的 `cl -Z7` 编译问题；成员新增 `crates/iw-storage`（见 [`rust-storage.md`](rust-storage.md)）。`iw-domain` 追加 `models`/`retrieval` 两个模块（`normalize_sha256_field`、泛型 `ensure_utc`、微秒对齐的 `utc_now`），测试从 113 增至 **138**。涉及 `Cargo.toml`、`crates/iw-domain/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` 286 passed。
 - 2026-11-28：M0 落地 Rust workspace 骨架（根 `Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`scripts/check.ps1` + `check.cmd`、`.gitignore`）与 `crates/iw-domain`（94 个稳定错误码、10 个枚举、10 个 ID 类型、33 个上限常量、13 个校验函数）、`crates/iw-testkit`；错误改为结构体 + `ErrorCode` 枚举并排除 IPC 传输层码；ID 采用 uuid v7 与 `ses_`/`run-` 前缀；全部数值上限集中到 `limits.rs`。涉及 `Cargo.toml`、`scripts/`、`crates/iw-domain/`、`crates/iw-testkit/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy（`-D warnings`）通过 / `cargo test --workspace` **113 passed（105 iw-domain + 8 iw-testkit）、0 failed**；`pytest -q` → 1162 passed（Python 侧未改动，作为回归基线）。

@@ -2,6 +2,7 @@
 
 > 代码位置：`src/infoworld/jobs/`
 > 相关设计：[总体设计](../information-butler-design.md) §12.1–§12.3、§6.4；[IPC 契约](../ipc-contract.md) §5、§6；[实施计划](../implementation-plan.md) §1（迭代 1/2）；[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）
+> Rust 对应层：M2 的 `iw-jobs` 队列、命名锁、handler 与 WorkerPool 见 [`rust-jobs.md`](rust-jobs.md)。本文件只描述 Python jobs，不能据此认为真实 Rust parse/embed/memory handler 已接入。
 
 ## 职责与边界
 

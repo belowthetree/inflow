@@ -1,0 +1,20 @@
+[package]
+name = "iw-core"
+version.workspace = true
+edition.workspace = true
+description = "InfoWorld use-case facade and generated desktop contracts"
+
+[features]
+default = []
+
+[dependencies]
+iw-domain = { path = "../iw-domain", features = ["ts-rs"] }
+iw-storage = { path = "../iw-storage" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+iw-testkit = { path = "../iw-testkit" }

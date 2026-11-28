@@ -99,6 +99,7 @@
 | `job_not_found` | `JobNotFound` | `src/infoworld/jobs/errors.py:19` | 保留：iw-jobs M2 复用 |
 | `job_state_error` | `JobStateError` | `src/infoworld/jobs/errors.py:30` | 保留：iw-jobs M2 复用 |
 | `json_too_deep` | `JsonTooDeep` | `src/infoworld/parsing/json_parser.py:52` | 保留：iw-parsing M3 复用 |
+| `lease_expired` | `LeaseExpired` | `src/infoworld/jobs/queue.py:42` | 保留：iw-jobs M2 过期 running 租约回收；M0 清单漏列，additive 补齐 |
 | `llm_cancelled` | `LlmCancelled` | `src/infoworld/rag/chat.py:70` | 保留：iw-rag M4 复用 |
 | `llm_error` | `LlmError` | `src/infoworld/rag/chat.py:60` | 保留：iw-rag M4 复用 |
 | `llm_provider_error` | `LlmProviderError` | `src/infoworld/rag/chat.py:225` | 保留：iw-rag M4 复用 |

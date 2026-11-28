@@ -21,6 +21,7 @@ macro_rules! info_enum {
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
         pub enum $name {
             $(
                 #[serde(rename = $code)]

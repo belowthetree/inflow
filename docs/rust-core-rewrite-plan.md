@@ -1,9 +1,9 @@
 # Rust 重写：用 Rust 替换 Python 核心
 
-> 状态：**M0 + M0.5 + M1 已交付**（草案 2026-11-28；最近更新 2026-11-28）
+> 状态：**M0 + M0.5 + M1 + M1.5 + M2 已交付**（草案 2026-11-28；最近更新 2026-11-28）
 > 范围：`src/infoworld/`（107 个模块文件、41,191 行）→ Cargo workspace
 > 前提：项目处于开发态，**不要求与现有实现兼容**。兼容边界见 §2。
-> 关联：[`README.md`](README.md) 文档索引、[`modules/`](modules/) 模块文档、[`modules/rust-workspace.md`](modules/rust-workspace.md) 与 [`modules/rust-storage.md`](modules/rust-storage.md)（Rust 侧当前状态）、[`ipc-contract.md`](ipc-contract.md)（将被废止）
+> 关联：[`README.md`](README.md) 文档索引、[`modules/rust-workspace.md`](modules/rust-workspace.md)、[`modules/rust-storage.md`](modules/rust-storage.md) 与 [`modules/rust-core.md`](modules/rust-core.md)（Rust 侧当前状态）、[`ipc-contract.md`](ipc-contract.md)（将被废止）
 
 ---
 
@@ -12,7 +12,7 @@
 1. 用 Rust **全量替换** Python 核心，替换完成后仓库内不再有 Python 运行时依赖。
 2. 形态从「Python 常驻守护进程 + 命名管道 JSON-RPC」改为 **单进程嵌入式核心**：核心编成 lib，桌面（Tauri）与 CLI/MCP 二进制各自链接它。删除守护进程、命名管道、令牌鉴权、`core.json`、单实例文件。
 3. 旧代码**一次性删除**，不做双实现对照、不做数据迁移、不做 schema 迁移链；只保留**语义不变量**（§9），这是重写不是重设计，业务行为必须等价。
-4. 仓库变成 9 个 crate（8 个库 + `iw-cli` 二进制），桌面 `src-tauri` 作为第二个二进制直接链接 `iw-core`；实施拆成 M0–M8 九个里程碑，净工期 **约 19.5 人周**（单人日历 4.5–5 个月）。
+4. 仓库变成 9 个 crate（8 个库 + `iw-cli` 二进制），桌面 `src-tauri` 作为第二个二进制直接链接 `iw-core`；实施拆成 M0–M8 九个里程碑，净工期 **约 20 人周**（单人日历约 5 个月）。
 5. 最大收益：删掉 IPC 与手写 DTO 映射（Python 3,689 行 + Rust 约 3,400 行）、消除双进程生命周期与「core unavailable」整类错误、用 Tauri 打成单一 Windows 安装包（§16）。
 6. 最大风险：解析链路（PDF 文本/OCR/Office/ASR）的脏数据兼容与原生依赖分发，集中在 M0.5 的 7 个技术验证里解决，验证不过就当场换方案，不带病开工。
 
@@ -25,7 +25,7 @@
 | 丢弃项 | 说明 |
 | --- | --- |
 | 旧数据库文件 | 不写迁移器。开发期直接删除 `~/.infoworld/*.db` 重建；`schema_migrations` 表与 v1→v6 迁移链整体废弃，改用 `PRAGMA user_version` |
-| 旧 IPC 契约 | 57 条 JSON-RPC 方法白名单、帧格式、令牌、`runtime/core.json`、`protocol_version` 全部废止；改为 Tauri command + 生成的 TS 类型 |
+| 旧 IPC 契约 | 59 条 JSON-RPC 方法白名单（`_PUBLIC_OPERATIONS`）、帧格式、令牌、`runtime/core.json`、`protocol_version` 全部废止；改为 Tauri command + 生成的 TS 类型 |
 | 旧 DTO 形状 | 不再手写 snake→camel 映射（`desktop/src-tauri/src/core/dto.rs` 2,243 行）；Rust 类型即契约，`ts-rs` 生成前端类型 |
 | 旧 CLI 文本输出 | 人类可读输出可以重排；`--json` 输出结构可简化，但字段语义要完整 |
 | Python 依赖与虚拟环境 | `pyproject.toml`、`.venv`、`run.bat` 的 Python 分支、`infoworld.exe` 全部删除 |
@@ -36,6 +36,16 @@
 安全策略、稳定错误码、资源上限、索引代际、任务幂等与租约、引用校验、`cloud_policy` 外发控制、写工具确认、`iwmem1.` 记忆引用格式、数据目录 ACL、密钥只写不读。完整清单见 §9。
 
 **判断标准**：换掉之后，用户拿到的行为、拒绝理由、错误码、数据可见性必须一致；内部实现、存储布局、传输方式可以完全不同。
+
+### 2.3 已知行为差异（相对旧实现，有意为之）
+
+下表是与「业务行为必须等价」原则的**受控偏差**，每条都经过确认；之后再出现行为差异必须登记在这里，否则视为缺陷。
+
+| 差异 | 说明 | 出处 |
+| --- | --- | --- |
+| CLI 提交的任务不再自动消化 | 没有常驻守护进程后，`add`/`add-url` 等命令提交的任务保持 pending，直到桌面启动（默认跑 worker 线程池）或显式 `infoworld process`；add 类命令在输出中提示这一点 | §4.1 |
+| ASR 一处错误码改判 | 「whisper-cli 退出 0 但无输出文件」由 `asr_failed` 改为 `asr_no_text`（与「清洗后为空」同语义：没有可入库的文本产出） | 附录 A-S4 |
+| 媒体输入上限放宽 | 音频/视频不再套用 5 MiB 文档类输入上限，单列 200 MiB（约 100 分钟 16 kHz WAV）；其余解析上限不变 | §9 第 11 条 |
 
 ---
 
@@ -58,7 +68,7 @@
 | `src/infoworld/services/` | 2 | 1,883 | |
 | `src/infoworld/domain/` | 7 | 1,791 | |
 | `src/infoworld/runtime/` | 8 | 1,317 | **重写后删除大部分** |
-| `src/infoworld/api/` | 3 | 1,244 | 57 个公开方法 |
+| `src/infoworld/api/` | 3 | 1,244 | 61 个公开方法 |
 | **合计** | **107** | **41,191** | 另 `tests/` 64 文件 / 866 个测试函数 / 25,232 行 |
 | Rust 现状 | 10 | 4,441 | 其中 `dto.rs` 2,243 行是纯映射 |
 
@@ -66,11 +76,11 @@
 
 | 表面 | 数量 | 现状位置 |
 | --- | --- | --- |
-| 应用服务公开方法 | **57** | `src/infoworld/api/application.py` |
+| 应用服务公开方法 | **61** | `src/infoworld/api/application.py` |
 | CLI 子命令 | 17 个顶级 / 34 个叶子 | `src/infoworld/cli.py`：`add`/`add-text`/`add-url`/`search`/`ask`/`show`/`list`/`jobs`/`retry`/`cancel`/`process`/`index {status,rebuild,vectors,pending}`/`rag {status,settings,configure}`/`agent {ask,audit}`/`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit}`/`mcp serve`/`core {serve,status,stop}` |
 | MCP 工具 | 10 | `info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`memory_status`、`memory_overview`、`memory_find`、`memory_read` |
 | SQLite 表 | 31（含 2 张 FTS 虚表） | `storage/database.py` 29 + `jobs/repository.py` 2 |
-| Tauri 命令 | 26 | `desktop/src-tauri/src/lib.rs` |
+| Tauri 命令 | 26 | `desktop/src-tauri/src/bridge.rs`（`lib.rs` 仅 `generate_handler` 挂载） |
 
 ### 3.3 测试分布（重写时的规格来源）
 
@@ -107,9 +117,9 @@
 ```
 
 - **没有守护进程**：桌面内嵌核心；CLI/MCP 各是一个短命或长命进程，直接打开同一个数据库。
-- **并发模型**：WAL 允许多进程读写；所有写事务用 `BEGIN IMMEDIATE` + `busy_timeout=5s`；任务领取用原子 `UPDATE … RETURNING` + 租约；索引重建与 schema 升级需独占锁（`lock` 表 + `BEGIN EXCLUSIVE`）。
+- **并发模型**：WAL 允许多进程读写；所有写事务用 `BEGIN IMMEDIATE` + `busy_timeout=5s`（写冲突按指数退避重试，细则随 M2 定）；任务领取用原子 `UPDATE … RETURNING` + 租约；索引重建与 schema 升级需独占锁（`locks` 表 + `BEGIN EXCLUSIVE`，见 §7.1）。
 - **单写者不变量**是"同一条目修订号单调 + 同一任务只被一个 worker 领走"，不再是"全局只有一个进程"。
-- 桌面进程启动时默认启动 worker 线程池；CLI 单命令默认不跑 worker（`process` / `--worker` 除外）；MCP 可选 `--worker`。
+- 桌面进程启动时默认启动 worker 线程池；CLI 单命令默认不跑 worker（`process` / `--worker` 除外）；MCP 可选 `--worker`。由此产生的行为变化（CLI 提交的任务不再被常驻进程自动消化）已登记为已知差异，见 §2.3。
 
 ### 4.2 已定决策
 
@@ -180,21 +190,34 @@ iw-parsing      → iw-domain, iw-storage
 iw-memory       → iw-domain, iw-storage
 iw-rag          → iw-domain, iw-storage
 iw-jobs         → iw-domain, iw-storage, iw-parsing, iw-rag, iw-memory
-iw-agent        → iw-domain, iw-storage（仅会话/审计；检索与问答走 trait）
+iw-agent        → iw-domain, iw-storage（仅会话/审计；对外能力全部走端口，见下表）
 iw-core         → 以上全部（实现 SearchPort/AskPort）
 iw-cli          → iw-core
 desktop/src-tauri → iw-core
 ```
 
-`iw-agent` 通过 trait 反转依赖，避免 `agent → core` 成环：
+`iw-agent` 通过 trait 反转依赖，避免 `agent → core` 成环。端口集合按现状工具实际调用的服务方法**一次定全**（不止检索与问答），避免 M5 开工时回头改架构：
+
+| 端口 | 覆盖的工具/能力 | 对应现状服务方法 |
+| --- | --- | --- |
+| `SearchPort` | `info_search` | `search_hybrid` |
+| `AskPort` | `info_ask` | `ask` |
+| `ItemPort` | `info_get`、命中展开 | `get_item`、`items_by_ids` |
+| `JobsPort` | `info_job_status` 类 | `list_jobs`、`get_job` |
+| `MemoryReadPort` | `memory_find`/`memory_read`（`memory:read` scope 门控不变） | `memory.find`、`memory.read` |
 
 ```rust
 // iw-agent/src/ports.rs
 pub trait SearchPort { fn search(&self, q: &SearchQuery) -> Result<SearchHits>; }
 pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
+// ItemPort / JobsPort / MemoryReadPort 同上表，签名以 M5 开工时的服务方法为准
 ```
 
-`iw-core` 实现这两个 trait 并在构造时注入。**禁止**：任何 crate 直接读环境变量拼路径（统一走 `iw-storage::paths`）、任何 crate 绕过 `iw-core` facade 被 UI 调用、`iw-domain` 引入 `rusqlite`/`reqwest`/`windows`。
+`iw-core` 实现全部端口并在构造时注入。
+
+任务 handler 的接线方向（澄清「`iw-jobs → iw-memory`」与 M6「维护任务委托给 `iw-jobs`」的关系，避免成环）：`JobHandler` trait 定义在 `iw-jobs`，`iw-memory`/`iw-parsing` 等各自实现 handler，由 `iw-core` 在装配时注册进 worker——**`iw-memory` 不依赖 `iw-jobs`**，上面的依赖图保持单向无环。
+
+**禁止**：任何 crate 直接读环境变量拼路径（统一走 `iw-storage::paths`）、任何 crate 绕过 `iw-core` facade 被 UI 调用、`iw-domain` 引入 `rusqlite`/`reqwest`/`windows`。
 
 ---
 
@@ -238,12 +261,13 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 | 任务 | `jobs`、`job_metadata` | 保留 id/status/priority/attempts/lease/`subject_*`/`*_generation` 等标量列（索引与原子领取依赖它们）；**M1 原样转录，没有新增输入/结果 JSON 列**（现状本就没有 payload 列，M2 需要时走 `user_version = 2`）；`job_metadata` 并入 `app_metadata` |
 | Agent | `agent_sessions`、`agent_messages`、`agent_audit` | 保留 |
 | 记忆 | `memory_events`、`memory_entries`、`memory_entry_revisions`、`memory_evidence`、`memory_demands`、`memory_snapshots`、`memory_outbox`、`memory_checkpoints`、`memory_suppressions`、`memory_cursors`、`memory_confirmations`、`memory_integrity_checks`、`memory_audit` | 保留语义；`memory_settings` 继续放 `app_metadata` JSON |
+| 运维 | `locks` | **新增**（随 M2 以 `user_version = 2` 落地）：跨进程互斥——索引重建、schema 升级、「单 worker 进程」锁（§4.1） |
 | 废弃 | `schema_migrations` | 用 `PRAGMA user_version` 取代 |
 
 ### 7.2 存储约定
 
 - 连接：每进程一个写连接（`Mutex<Connection>`）+ N 个只读连接（`thread::spawn` 场景各开一个）；`journal_mode=WAL`、`synchronous=FULL`、`foreign_keys=ON`、`busy_timeout=5000`。
-- 时间：一律 UTC 微秒整数落库，展示层转时区；不再存本地时间字符串。
+- 时间：一律 UTC 微秒整数落库，展示层转时区；不再存本地时间字符串。微秒整数 ↔ RFC3339 字符串的转换只发生在 `iw-core` facade 出口（TS 侧收到 RFC3339，见附录 A-S7），crate 内部一律 `DateTime<Utc>`。
 - JSON 列：`serde_json` 编码，schema 变更走 `user_version` 分支，不做字段级兼容。
 - 对象库：SHA-256 内容寻址，写入用「临时文件 + `fsync` + `rename`」，与数据库事务的先后顺序保持"先落盘后提交"。
 - 数据目录：`%USERPROFILE%\.infoworld`（`INFOWORLD_DATA_DIR` 仍可覆盖）；启动时强化 ACL 到当前用户 + SYSTEM。
@@ -263,7 +287,7 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 - 校验函数：长度、体积、页码、行数上限常量集中一处（`limits.rs`）。
 - `rustfmt.toml`、`clippy.toml`。
 
-**验收**：`cargo test -p iw-domain` 通过；错误码表与 §9 第 19 条逐项对齐（文档附对照表）。
+**验收**：`cargo test -p iw-domain` 通过；稳定错误码的权威出处是 `crates/iw-domain/ERROR_CODES.md`，§9 第 19 条与其逐项对齐。
 
 ### M0.5 技术验证冲刺（1 周，与 M1 并行）
 
@@ -309,7 +333,7 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 **产出**：`crates/iw-parsing`。
 
-**内容**：注册表与契约（`ParseInput` → `ParsedDocument`）、文本/Markdown/JSON/HTML、PDF（文本层 + 扫描版 OCR，20 页/次）、DOCX/XLSX/PPTX、图片 OCR、音频/视频 ASR、分块（算法版本号与代际绑定）、分类规则（`classification`）、全部上限。
+**内容**：注册表与契约（`ParseInput` → `ParsedDocument`）、文本/Markdown/JSON/HTML、PDF（文本层 + 扫描版 OCR，20 页/次）、DOCX/XLSX/PPTX、图片 OCR、音频/视频 ASR（含前置转码：`whisper-cli` 只直接消费 16 kHz WAV，mp3/mp4/mkv 等输入必须先转码，见附录 A-S4）、分块（算法版本号与代际绑定）、分类规则（`classification`）、全部上限（输入上限按媒体类型分流：文档类 5 MiB、音频/视频 200 MiB，见 §9 第 11 条）。
 
 **验收**：覆盖 `test_parsing_*.py` 与 `test_classification.py`（70 组）；夹具目录 `tests/fixtures/` 放真实样张（每个格式 ≥3 个，含一个畸形文件）；不支持的格式保留原文 + 稳定错误。
 
@@ -325,9 +349,9 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 **产出**：`crates/iw-agent`。
 
-**内容**：工具注册表 + 风险分级、`scope`/写权限/确认策略、审计、确定性计划、有界工具调用循环、流式事件（`start`/`delta`/`tool`/`done`/`cancel`）、会话与消息持久化、`memory_*` 只读工具。
+**内容**：工具注册表 + 风险分级、`scope`/写权限/确认策略、审计、确定性计划、有界工具调用循环、流式事件（`start`/`delta`/`tool`/`done`/`cancel`）、会话与消息持久化、`memory_*` 只读工具（经 `MemoryReadPort`，§5 端口表）。**流式竖切**：`agent ask` 事件经 `iw-core` → Tauri Channel → React 对话页端到端打通，取消随 Channel 关闭传播——流式是旧 IPC 里最复杂的链路，不能等到 M7 才第一次端到端验证。
 
-**验收**：覆盖 `test_agent_*.py`（173 组）；无 LLM 时确定性计划路径可用；取消后事件流干净终止；审计缺一条即失败。
+**验收**：覆盖 `test_agent_*.py`（173 组）；无 LLM 时确定性计划路径可用；取消后事件流干净终止；审计缺一条即失败；流式竖切在桌面真机可见增量渲染与即时取消。
 
 ### M6 记忆（3 周）
 
@@ -337,16 +361,18 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 **验收**：覆盖 `test_memory_*.py`（226 组）；13 张 `memory_*` 表全部有对应测试；遗忘令牌重放必须失败；记忆不复制正文（断言正文列不在 `memory_*` 中）。
 
-### M7 对外接口（2 周）
+### M7 对外接口（2.5 周）
 
-**产出**：`crates/iw-cli`（`infoworld` 二进制）、Tauri 26 个命令、`docs/desktop-contract.md`。
+**产出**：`crates/iw-cli`（`infoworld` 二进制）、Tauri 26 个命令、whisper 模型获取、`docs/desktop-contract.md`。
 
 **内容**
-- CLI：`clap` 重建 16 个顶级 / 31 个叶子命令（去掉 `core *` 的 3 个），保留 `--json`；`process` 显式跑一次 worker pass。
-- MCP：`rmcp` 重建 10 个工具与权限开关（`--allow-write`/`--allow-ask`/`--allow-llm`/`--allow-memory-read`），环境变量等价开关保留。
+- CLI：`clap` 重建 16 个顶级 / 31 个叶子命令（去掉 `core *` 的 3 个），保留 `--json`；`process` 显式跑一次 worker pass；add 类命令在任务保持 pending 时按 §2.3 输出提示。
+- MCP：`rmcp` 重建 10 个工具与权限开关（`--allow-write`/`--allow-ask`/`--allow-llm`/`--allow-memory-read`），环境变量等价开关保留；MCP 分支禁止 stdout 打印（附录 A-S5）。
 - 桌面：26 个 Tauri 命令直连 `iw-core`，删除 `client.rs`/`connection.rs`/`manager.rs`/`core/*`，全部走 `spawn_blocking`。
+- 模型获取（§15.2 在此落地）：用户指定路径 / 应用内下载（固定 URL + SHA1 校验 + 临时文件 + 原子改名，可取消、可续传）/ 离线导入，三条都要；设置页入口随本里程碑交付。
+- 前端：React 全部页面改接 `ts-rs` 生成类型（列表/搜索、设置页模型卡片、任务中心、Agent 对话），手写桥接类型删除；悬浮球、托盘等既有外壳功能随命令迁移一并在 §16.7 人工验收。
 
-**验收**：覆盖 `test_cli_*.py`、`test_mcp_*.py`（29 组）；MCP 越权调用返回结构化拒绝；桌面端做一次人工验收（收入、搜索、Agent 对话、任务中心、设置）。
+**验收**：覆盖 `test_cli_*.py`、`test_mcp_*.py`（29 组）；MCP 越权调用返回结构化拒绝；桌面端做一次人工验收（收入、搜索、Agent 对话、任务中心、设置、模型下载与取消）。
 
 ### M8 收尾（1 周）
 
@@ -404,7 +430,44 @@ M1 交付 `crates/iw-storage` 全量 + `iw-domain` 的领域值对象。细节�
 | 平台 trait | `SecretStore`/`DirAcl` 两个 trait 落地（`OcrEngine` 属 M3）；Windows 真实实现、其他平台 fail-closed | §4.3 B 方案 |
 | 构建 | 根 `Cargo.toml` 对 `libsqlite3-sys` 关 debug info | MSVC 14.44 编译 SQLite amalgamation 时 `cl -Z7` 报 `D8050`；关掉该 C 包的调试信息即可，不影响 Rust 侧调试 |
 
-**M1 未做的**（留给后续里程碑）：删除 API、只读连接池、ANN 索引、`prepare_data_dir` 的启动接线（M1.5）、`OcrEngine` trait（M3）、jobs 的租约与领取（M2）。
+**M1 未做的**（留给后续里程碑）：删除 API、只读连接池、ANN 索引、`OcrEngine` trait（M3）、jobs 的租约与领取（M2）。`prepare_data_dir` 的启动接线已在 M1.5 完成。
+
+### M1.5 执行口径与偏差记录（2026-11-28）
+
+M1.5 交付 `crates/iw-core` 最小 facade、事务内索引、Tauri 三命令、ts-rs DTO 和 React 真数据竖切。当前状态见 [`modules/rust-core.md`](modules/rust-core.md)，逐批审查见 [`implementation-review-round10.md`](implementation-review-round10.md)。
+
+| 项 | 落地口径 | 理由 |
+| --- | --- | --- |
+| facade | `open`、`data_dir`、`capture_text`、`list`、`search`、`get_item`；错误 re-export `IwError` | React 选中详情需要 `get_item`；桌面只依赖 `iw-core`，不直接依赖 domain |
+| 文本事务 | item/source/document + `documents_fts`/活动代际 chunks + `chunks_fts`/revision 在同一 `Db::write` | §9 原子性；`index_document_in_transaction` 不开第二事务 |
+| 分块/分类 | 暂驻 `iw-core::text`，算法版本 `1` | M1.5 先复刻语义，M3 移到 `iw-parsing` 时不无故改版本 |
+| 搜索候选窗 | 先取 `min(limit*4,400)` chunk，再按 item 去重并截到 limit | 主代理审查发现初版先截 limit 会让同一 item 多 chunk 挤掉其他 item |
+| 单核心切换 | 桌面只装配 `IwCore`；21 个未移植 command 返回 `unsupported_operation`，不回退 Python | 两套核心默认同为 `<data>/infoworld.db`，混合接管会双写/schema 冲突 |
+| DTO | category/format/location 为 optional；`total` 是本页条数；稳定码原样透传 | 保持现有 React/Mock 兼容，不把旧传输六类错误覆盖领域码 |
+| ts-rs 导出 | `iw-domain` 可选 feature；导出保留目录、清理 `.ts`，支持显式输出目录 | 受限 Windows 测试进程可写 `target/` 但不能直写源码/删目录树 |
+| 旧桌面模块 | `pub mod core` 暂留到 M7，21 个旧闭包统一拒绝且测试未执行 | 保留编译/回归参考，但不形成任何生产数据入口 |
+
+**验证**：workspace **316 passed / 0 failed**；desktop **59 passed / 0 failed / 1 ignored**（旧 Python sidecar e2e）；前端 **12 文件 / 86 passed**、typecheck/build 通过；Python **1162 passed**。真实 WebView 在隔离库完成收入→列表/详情→搜索→关闭重开→列表与搜索仍命中，未生成 `runtime/core.json`。
+
+**M1.5 未做的**：M3 解析与 chunker 迁移、其余 21 个桌面 command、CLI/MCP、旧 IPC 文件删除和打包。真实 GUI 仅覆盖文本竖切；setup 失败与 worker join 失败未实机触发。M2 的任务系统与 `locks`/schema v2 已按下节交付。
+
+### M2 执行口径与偏差记录（2026-11-28）
+
+M2 交付 `crates/iw-jobs` 全量任务底座。当前状态见 [`modules/rust-jobs.md`](modules/rust-jobs.md)，逐批审查见 [`implementation-review-round11.md`](implementation-review-round11.md)。
+
+| 项 | 落地口径 | 理由 |
+| --- | --- | --- |
+| schema v2 | 只新增 `locks(name,owner_id,fencing_token,acquired_at,expires_at)`；jobs 20 列不变，不加 payload | subject/revision/idempotency 已足够派生任务输入，避免提前发明 JSON 契约 |
+| 迁移 | v1→v2 在 `BEGIN IMMEDIATE` 内以同一 DDL 建锁表、推进版本并 verify；并发幂等、失败回滚 | 锁表尚不存在时不能反向依赖锁完成迁移；immediate 提供升级写互斥 |
+| 队列 | `Arc<Db>`、`enqueue_in`/`enqueue_memory_in` 组合事务、条件状态 SQL、原子 claim、指数退避、六状态聚合 | capture 可 item+job 同事务回滚；取消/竞争不覆盖真实状态 |
+| 锁 | owner+fencing token；过期条件 UPDATE 接管且 token+1；同 owner 续期 token 不变；旧 owner 失效 | kill 后锁可恢复，旧 worker 不得释放/续期继任锁 |
+| handler | `JobHandler`/`HandlerRegistry` 定义在 `iw-jobs`；缺 handler 为 `unsupported_operation` 非重试；panic→`internal_error` retryable | M3/M4/M6 再注入真实处理器，避免依赖环与伪实现 |
+| WorkerPool | `jobs.worker` 锁 + N loop + lease/3 heartbeat；每轮校验 owner/token；stop join/release | 同库单 worker pool；进程 kill 后新 pool 可接管 |
+| 错误码 | additive 补 `lease_expired` | M0 对照清单漏列，补齐 Python 租约回收稳定码 |
+
+**验证**：`iw-jobs` **70 passed / 0 failed / 0 ignored**（models 7、queue 30、locks 14、worker 16、concurrent 3）；workspace **356 passed / 0 failed**。两个真实子进程处理 20 job 各恰好一次；handler 内 kill 后另一子进程 reclaim 并完成且无重复成功；持锁 pool kill 后新 pool 以 token=2 接管。desktop **59 passed / 1 ignored**，Python **1162 passed**。
+
+**M2 未做的**：真实 parse/embed/memory handler、长任务 job 心跳、DAG/暂停/多 lane、非 Windows kill 语义、任务中心/CLI/默认 worker 启动接线。`process_next` 与 `process_job` 都会 reclaim，保留少量重复写；`retry(reset_attempts=false)` 在 attempts 已达 max 后再 claim 沿用旧 schema 限制。M3 留给下一个新会话，本轮到 M2 收尾提交。
 
 ---
 
@@ -421,8 +484,8 @@ M1 交付 `crates/iw-storage` 全量 + `iw-domain` 的领域值对象。细节�
 | 7 | 引用必须能在上下文校验，无效引用剥离；证据不足返回 `no_answer` | P0 |
 | 8 | `cloud_policy=local_only` 内容不得外发，逐条检查后才发请求 | P0 |
 | 9 | 写工具默认关闭；`update` 用 `expected_revision` 乐观并发，冲突不写库 | P0 |
-| 10 | 密钥只写不读：读取只返回配置状态；错误与日志不含密钥、令牌、绝对路径 | P0 |
-| 11 | 解析上限：5 MiB 输入、1,000,000 字符、PDF 500 页（OCR 20 页/次）、Excel 5000 行/表、Office 解压 128 MiB、归档展开总量 | P0 |
+| 10 | 密钥只写不读：读取只返回配置状态；错误与日志不含密钥、令牌、绝对路径（路径脱敏统一走 `iw-domain` 的 redact helper，不允许各处自行截断） | P0 |
+| 11 | 解析上限：文档类输入 5 MiB、1,000,000 字符、PDF 500 页（OCR 20 页/次）、Excel 5000 行/表、Office 解压/归档展开总量 128 MiB（同一预算 `MAX_ARCHIVE_UNCOMPRESSED_BYTES`）；音频/视频输入单列 200 MiB（已知差异，§2.3） | P0 |
 | 12 | 任务幂等、可重试、可取消、租约可恢复、崩溃后文档去重 | P0 |
 | 13 | 记忆只派生不复制正文；不删除原始信息与 Agent 历史；默认不采集行为、不存 query 文本 | P0 |
 | 14 | 遗忘需一次性确认令牌（短 TTL、单次使用、重放失败） | P0 |
@@ -430,7 +493,7 @@ M1 交付 `crates/iw-storage` 全量 + `iw-domain` 的领域值对象。细节�
 | 16 | CLI/MCP 不绕过 `iw-core` facade；不开放任意 SQL、Shell、删除、秘密读取 | P0 |
 | 17 | 数据目录 ACL 仅当前用户与 SYSTEM；无法强化时拒绝启动写入 | P1 |
 | 18 | 时间 UTC 落库 + IANA 时区展示 | P1 |
-| 19 | 错误码稳定集合不变（见 M0 列表） | P1 |
+| 19 | 错误码稳定集合不变（权威清单：`crates/iw-domain/ERROR_CODES.md`） | P1 |
 | 20 | 记忆引用格式 `iwmem1.<...>` 不变（CLI/Agent/MCP 都依赖） | P1 |
 
 ---
@@ -501,11 +564,11 @@ M1 交付 `crates/iw-storage` 全量 + `iw-domain` 的领域值对象。细节�
 | M4 RAG | 2.0 | 引用校验与 cloud_policy |
 | M5 Agent | 2.0 | 策略与流式 |
 | M6 记忆 | 3.0 | 226 组断言 |
-| M7 接口 | 2.0 | CLI/MCP/Tauri 三面 |
+| M7 接口 | 2.5 | CLI/MCP/Tauri 三面 + 模型获取 + 前端接生成类型 |
 | M8 收尾 | 1.0 | 清理 + 打包 + 文档 |
-| **合计** | **19.5** | 单人日历约 **4.5–5 个月**；两人并行可压到 **2.5–3 个月**（存储/接口与解析/记忆分线） |
+| **合计** | **20.0** | 单人日历约 **5 个月**；两人并行可压到 **2.5–3 个月**（存储/接口与解析/记忆分线） |
 
-估算口径：不含需求变更、不含长期 bug 修复；AI 辅助可压缩编码时间，但验收与人工桌面验收不可压缩。
+估算口径：不含需求变更、不含长期 bug 修复；AI 辅助可压缩编码时间，但验收与人工桌面验收不可压缩。两人并行的前提：`iw-domain` 与 `iw-storage` 的接口在 M1 末冻结；A 线（M2 任务 → M7 接口）与 B 线（M3 解析 → M4 RAG → M6 记忆）自 M2 起并行，M1.5 的行走骨架先行打通双方共用的 facade 约定。
 
 ---
 
@@ -573,6 +636,8 @@ M1 交付 `crates/iw-storage` 全量 + `iw-domain` 的领域值对象。细节�
 3. **离线/内网**：从本地文件导入，或指向私有镜像；内网环境不访问 HuggingFace。
 
 为什么不捆绑模型：`tiny` 也要 75 MiB、`large-v3` 约 2.9 GiB，放进去会让 25–35 MB 的安装包变成 100 MB+ 甚至 3 GB，而且用户 90% 用不到。安装包只带 `whisper-cli.exe`（3–6 MB），模型按需获取。
+
+以上三条获取策略的实施归属 **M7**（设置页入口 + CLI 等价能力），估工已计入 M7 的 2.5 周。
 
 ---
 
@@ -691,7 +756,8 @@ NSIS 安装包 **25–35 MB**（不含模型、不含 WebView2 离线包）；�
 
 - 参数：`-m <model> -f <audio> -l zh -otxt -of <prefix>`，读回 `<prefix>.txt`（UTF-8）；stderr 只做 lossy 诊断并截断（≤ 1 KiB），不入库。
 - 错误码映射（与 `asr.py` 一致）：binary/model 缺失 → `transcription_unavailable`；spawn 失败 → `transcription_unavailable`；超时/非零退出/输出不可读/非 UTF-8 → `asr_failed`（带 `details["reason"]`）；退出 0 但无输出文件、或清洗后为空 → `asr_no_text`。
-- **与 Python 现状的差异**：「退出 0 但没有输出文件」在 Python 记为 `asr_failed`，这里定为 `asr_no_text`。M3 移植时以本表为准并同步更新模块文档。
+- **与 Python 现状的差异**：「退出 0 但没有输出文件」在 Python 记为 `asr_failed`，这里定为 `asr_no_text`。M3 移植时以本表为准并同步更新模块文档；该差异已登记为已知行为差异（§2.3）。
+- **转码待办（M3 必含）**：`whisper-cli` 只直接消费 16 kHz 单声道 WAV（S4 的 10 秒样张恰为 WAV，未覆盖其他格式）；现状 Python 链路里 mp3/mp4/mkv 等格式由 whisper 内部（ffmpeg）兜底。M3 必须实测非 WAV 输入的行为，并在需要时前置转码（ffmpeg 侧车或内置重采样），否则相对现状是媒体解析能力回退。
 - 超时用 `try_wait` 轮询 + `kill` + `wait` 回收；必须边跑边排空 stdout/stderr，否则 100 KiB 输出就会把管道堵死（已测）。
 - 批处理 shim 的孙进程会继承管道句柄，把读线程拖住数秒；生产只接受 `.exe` 或加 Job Object 杀进程树。
 - **真实转写未验证**：本机没有 `whisper-cli.exe` 与模型。复跑条件：设 `IW_WHISPER_CLI`、`IW_WHISPER_MODEL` 后 `cargo test real_transcription -- --nocapture`。
@@ -732,10 +798,13 @@ NSIS 安装包 **25–35 MB**（不含模型、不含 WebView2 离线包）；�
 - `serde_json::Value` → 递归 `JsonValue` 联合（**不是 `any`**）；前端需要显式收窄。
 - 内部 tag 枚举 + `rename_all_fields` 能生成 `{ "type": "start", runId: string } | …` 的判别联合，`CommandResult<T>` 这类泛型信封也能直接生成，不需要手写 `Result<T, ApiError>`。
 - 导出：`TS_RS_EXPORT_DIR` 是运行时变量、默认 `./bindings` 会随 cwd 漂移；用 `CARGO_MANIFEST_DIR` 绝对路径。ts-rs 不生成 barrel，需要导出 bin 自己扫目录写 `index.ts`。建议把「重新导出 + 比对 git 差异」做成 CI 门禁（产物是确定性的）。
-- M7 删 `dto.rs` 的实际体量：2,445 行 / 32 个 struct / 23 个映射函数（方案里的 2,243 已漂移），估算 1.5–2.5 人日。
+- M7 删 `dto.rs` 的实际体量：2,243 非空行 / 2,445 物理行（口径差异，与 §2.1 的非空行口径一致）、32 个 struct、23 个 `map_*` 映射函数（另有 3 个 `*_to_core` 反向转换），估算 1.5–2.5 人日。
 
 ## 附录 B：变更记录
 
+- 2026-11-28：M2 交付 `iw-jobs` 队列、组合事务入队、条件状态机、原子领取、租约恢复、`ProcessLock` fencing、`JobHandler` 与 `WorkerPool`；schema v2 新增 `locks` 与原子迁移，additive 补 `lease_expired`。真实多进程 20 job 各一次、handler 内 kill 恢复、持锁 pool kill 后接管均通过；workspace **356 passed**，`iw-jobs` **70 passed**。新增 §8「M2 执行口径与偏差记录」与 [`modules/rust-jobs.md`](modules/rust-jobs.md)。M3 留给下一个新会话。
+- 2026-11-28：M1.5 交付 `iw-core` 文本收入/列表/搜索/详情、调用方事务内索引、结构分块与分类、ts-rs DTO 及 Tauri/React 真数据竖切；桌面单核心切换，21 个未移植 command 明确 `unsupported_operation`。主代理审查修复搜索候选窗截断缺陷，完成 workspace 316、desktop 59（1 ignored）、前端 86、Python 1162 项回归及真实 WebView 重启验收。新增 §8「M1.5 执行口径与偏差记录」与 [`modules/rust-core.md`](modules/rust-core.md)。
+- 2026-11-28：方案审查修订（依据 2026-11-28 的方案评审）。① §5 补全 agent 端口表（`SearchPort`/`AskPort`/`ItemPort`/`JobsPort`/`MemoryReadPort`，对照现状工具实际调用的服务方法），并写明任务 handler 接线方向：`JobHandler` 定义在 `iw-jobs`、各 crate 实现、`iw-core` 装配注入，`iw-memory` 不依赖 `iw-jobs`。② 新增 §2.3「已知行为差异」：CLI 任务消化时机、ASR `asr_no_text` 改判、媒体输入上限放宽（音频/视频单列 200 MiB，§9 第 11 条与 M3 同步）。③ §7.1 登记新增 `locks` 表（随 M2 以 `user_version = 2` 落地）。④ M5 增加「流式竖切」（`agent ask` 经 Tauri Channel 到 React，取消随 Channel 传播，不等 M7）。⑤ M7 认领 whisper 模型获取（§15.2 三条策略）与 React 全页面改接生成类型，估工 2.0→2.5 周，合计 19.5→20.0 人周；§13 补两人并行的接口冻结前提。⑥ 事实回改：应用服务公开方法 57→61（§3.1/§3.2）、IPC 白名单 57→59（`_PUBLIC_OPERATIONS`，§2.1）、Tauri 命令归属 `lib.rs`→`bridge.rs`、dto.rs 行数口径统一为 2,243 非空行（附录 A-S7）、§9 第 19 条权威出处指向 `ERROR_CODES.md`、M0 验收同步。⑦ 附录 A-S4 补「whisper-cli 只直接消费 16 kHz WAV」的转码待办（M3 必含）。⑧ §7.2 明确微秒整数 ↔ RFC3339 的转换点在 `iw-core` facade 出口；§9 第 10 条指定路径脱敏 helper 归 `iw-domain`；§4.1 `lock` 表正名 `locks` 并补写冲突重试口径。
 - 2026-11-28：M1 交付 `crates/iw-storage` 全量（schema v1 = 28 表 + 2 FTS、`Db` 写事务与读快照、items/sources/assets/documents/chunks/revisions 仓储与乐观并发、trigram MATCH + 按词转义的 LIKE 分流、索引代际与 `Chunker` trait、f32 点积向量索引与 `Embedder` trait、内容寻址对象库、数据目录解析与 ACL 门禁、DPAPI/SDDL/`secrets.json`）与 `iw-domain` 的 `models`/`retrieval` 值对象；`cargo test --workspace` **286 passed**。新增 §8「M1 执行口径与偏差记录」，并修正 §7.1（jobs 无 payload JSON 列）。
 - 2026-11-28：M0.5 七项验证全部给出结论（S1/S2/S5/S7 通过；S3 DOCX/XLSX 通过、PPTX 换 `zip`+`quick-xml`；S4 契约层通过、真实转写因缺 `whisper-cli.exe` 与模型未验证；S6 采用 `trigram`+`<3 字 LIKE` 混合并连带修正 §6 与 M1 口径）。每项附「移植要求」小节，把对 M1/M3/M4/M7 的硬约束写清楚。M0 落地 `crates/iw-domain`、`crates/iw-testkit`、`scripts/check.ps1|.cmd`，`cargo test --workspace` 113 项通过。`spikes/` 暂留作 M1–M7 的参考实现，M8 收尾时整目录删除。
 

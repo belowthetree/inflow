@@ -108,13 +108,21 @@ export interface DesktopBridge {
   openMainWindow(): Promise<void>;
 }
 
-export type DesktopBridgeErrorCode =
-  | "invalid_input"
-  | "ipc_error"
-  | "core_unavailable"
-  | "not_found"
-  | "unauthorized"
-  | "core_error";
+/**
+ * 桥接层错误码，承载两类取值：
+ *
+ * - 桥接自身产生的传输码：`invalid_input | ipc_error | core_unavailable |
+ *   not_found | unauthorized | core_error`；
+ * - 嵌入式核心（`iw-core` / `iw-domain`）返回的稳定领域码：例如
+ *   `validation_error`、`unsupported_operation`、`secret_not_supported`，
+ *   以及后续核心新增的稳定码。
+ *
+ * 核心码必须原样透传，不得折回旧六类传输码：`unsupported_operation`
+ * 说明“能力尚未移植”，`core_error` 只表示核心返回了未分类失败，界面
+ * 需要据此给出不同文案。因此这里用 `string` 作为稳定领域码的载体，
+ * 新增核心码无需改动前端类型；调用方按需收窄判断具体取值。
+ */
+export type DesktopBridgeErrorCode = string;
 
 export class DesktopBridgeError extends Error {
   readonly code: DesktopBridgeErrorCode;

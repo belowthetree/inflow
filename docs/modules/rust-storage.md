@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §7（数据契约）、§8 M1、§9（不变量）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**M1 已交付（2026-11-28）**。Python 核心仍是唯一可运行实现；Rust 侧尚无 facade（M1.5）。
+> 状态：**M1 + M1.5 + M2 已交付（2026-11-28）**。schema v2 新增 `locks`，支持调用方事务内索引与跨进程 worker 锁；facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)。
 
 ## 职责与边界
 
@@ -17,7 +17,7 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一 DDL（28 张表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION`、`GenerationStatus` |
+| `src/schema.rs` | 全库唯一当前 DDL（29 张表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION`、`GenerationStatus`、v1→v2 `LOCKS_DDL` |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
 | `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
@@ -43,19 +43,21 @@
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
 
-### schema v1
+### schema v2（`PRAGMA user_version = 2`）
 
-一张 DDL、一个 `PRAGMA user_version = 1`。与 Python schema v6 的差异（都是有意的）：
+一张当前 DDL 加显式版本分支。与 Python schema v6 的差异（都是有意的）：
 
 | 维度 | Python | 这里 | 理由 |
 | --- | --- | --- | --- |
-| 迁移 | `schema_migrations` 表 + v1→v6 链 | 无，`user_version = 1`；版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱 |
+| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 2`；v1→v2 只加 `locks`，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；M2 开始显式分支 |
 | 时间 | ISO-8601 `TEXT` | `INTEGER` UTC 微秒 | 可排序、更紧凑、无解析步骤（§7.2） |
 | FTS | 试 `trigram`，退回 `unicode61` | 恒为 `trigram` | bundled SQLite 必有 FTS5；S6 证明 trigram 严格更优 |
 | `job_metadata` | 独立表 | 并入 `app_metadata` | §7.1 |
 | jobs 输入/结果列 | 无 | 无（按现有列原样转录） | 现状没有 payload 列，M2 需要时再走 `user_version = 2` |
 
 `app_metadata` 里固定写入 `fts_tokenizer = trigram`；打开既有库时读回校验，缺失或不符 → `schema_error`（不允许"猜"分词器）。`schema::TABLES` 是可枚举的表清单，schema 一致性测试与 `verify_schema` 都用它。
+
+M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v1→v2 在 `BEGIN IMMEDIATE` 内以同一 `LOCKS_DDL` 建表并推进版本，提交后 `verify_schema`；并发 opener 幂等，失败回滚版本且不丢 jobs。新库当前为 **29 张普通表 + 2 张 FTS 虚表**。
 
 ### 仓储（`repositories`）
 
@@ -83,6 +85,7 @@
 - 代际状态机：`active_generation` 只认 `ready` 的最大代际；`ensure_current` 发现分块器版本变化或无 ready 代际就重建；`rebuild` 在**一个写事务**里完成：残留 `building` 标 `failed` → `MAX+1` 建 `building` → 逐文档写 `chunks` + `chunks_fts` → 标 `ready` → 用 `COUNT(*)` 重算两列计数 → 裁剪 `< generation-1` 的旧代际。
 - 重建期间旧 ready 代际仍然可读（测试用一个独立连接在事务进行中检索验证）。
 - `index_document` / `reindex_item`：要求目标代际 ready；按 `(document_id, generation)` 先删后插，幂等；`reindex_item` 覆盖该 item 的全部 revision 文档。
+- M1.5 新增 `index_document_in_transaction`：不自行开事务，在调用方的 `&Transaction` 内完成同一代际检查、chunks + `chunks_fts` 替换和计数刷新；`index_document` 只做 `Db::write` 委托，二者共用同一实现。收入可把 item/source/document/revision 与索引进同一事务，任一步失败整体回滚。
 - FTS 虚表没有外键：`chunks_fts` 行在删 chunk/裁剪代际时**显式删除**；`chunks`/`chunk_embeddings` 走 `ON DELETE CASCADE`。
 - `chunks_fts.body = heading + "\n" + content`（无 heading 时只用 content），与现状一致——只出现在小节标题里的词也能命中。
 
@@ -134,7 +137,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 - **重建持写锁**：`index::rebuild` 整段在一个写事务里，期间其他写者阻塞（WAL 读者不受影响），未做压力测试。
 - **向量检索是暴力扫描**：没有 ANN；`vector_index_too_large`（20 万 chunk 上限）没有测试覆盖。
 - **`GenerationStatus` 没有 `Empty` 变体**："没有嵌入代际"用 `generation == 0 && status == Failed` + `last_error` 表达，`index`/`search` 的 match 因此不必多一个分支。
-- **`prepare_data_dir` 尚未接入启动流程**：M1.5 的 `iw-core` 必须按 `resolve_data_dir → prepare_data_dir → Db::open` 的顺序调用，ACL 门禁才真正生效。
+- **`prepare_data_dir` 已接入 `iw-core` 启动**：顺序固定为 `resolve_data_dir → prepare_data_dir → Db::open → index::ensure_current`。ACL 无法强化的分支本机未复现；数据目录准备失败不建库已有测试。
 - **非 Windows 分支只在编译期检查**：本机只有 MSVC 工具链，`platform/null.rs` 的测试标记为「本机未执行」；`~user` 形式不展开。
 - **ACL 只在 NTFS 临时目录验证过**：FAT32/exFAT/网络盘、对象 ACE、回调 ACE 未验证（与现状同样只处理普通 allow/deny ACE）。
 - **`Db` 不校验表结构细节**：`verify_schema` 只检查表是否存在，不做列级比对；换来的是启动开销低。
@@ -145,10 +148,10 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `iw-storage/tests/schema.rs` | 9 | 全表存在、`schema_migrations`/`job_metadata` 不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram 对 3 字命中 / 2 字为 0、整数微秒、级联删除 |
+| `iw-storage/tests/schema.rs` | 12 | 全表与 locks 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、**v1→v2 jobs 保留、3 opener 并发迁移、失败回滚** |
 | `iw-storage/tests/repositories.rs` | 17 | 往返与字段、`include_deleted`、排序与过滤、limit 0/截断、批量归组、分类更新不动时间戳、乐观并发、**两个连接真并发只有一个赢**、回滚、级联与 FTS 非级联、聚合、chunk 生命周期、坏行映射、**子进程 exit(9) 崩溃恢复** |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
-| `iw-storage/tests/index.rs` | 13 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜 |
+| `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
 | `iw-storage/tests/vectors.rs` | 33 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、失败记录与降级恢复、嵌入文本三段 |
 | `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
 | `iw-storage/tests/paths.rs` | 11 | 四级优先级、`can_update`、损坏 bootstrap 回落、相对路径/`~`/未知字段、更新后重读一致、写入不覆盖目标库、非法形状不落盘 |
@@ -158,8 +161,10 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 
 Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`、`test_index_generations`、`test_secret_store`、`test_runtime_acl` 共 62 个用例）已逐类映射到上表；未 1:1 翻译（方案 §10：不追求逐行对应，追求断言覆盖）。
 
-门禁：`scripts\check.cmd` 全绿（fmt / clippy `-D warnings` / `cargo test --workspace` 286 passed）。
+门禁：`scripts\check.cmd` 全绿（fmt / clippy `-D warnings` / `cargo test --workspace` 356 passed；其中 `iw-storage` 147）。
 
 ## 变更记录
 
+- 2026-11-28：M2 schema 升 `user_version=2`，新增 `locks` 与 v1→v2 immediate 原子迁移、并发 opener 幂等及失败回滚测试；domain additive 补 `lease_expired`。涉及 `crates/iw-storage/src/{schema,db}.rs`、`crates/iw-storage/tests/schema.rs`、`crates/iw-domain/src/error.rs`、`ERROR_CODES.md`；验证：`scripts\check.cmd -Package iw-storage` → **147 passed / 0 failed**，全 workspace **356 passed**。
+- 2026-11-28：M1.5 新增 `index_document_in_transaction`，让文本收入的 item/source/document/revision 与活动代际 chunks/FTS 在同一事务提交；`index_document` 委托同一实现，新增事务内提交、调用方失败、故障 chunker 和幂等测试。涉及 `crates/iw-storage/src/index.rs`、`crates/iw-storage/tests/index.rs`；验证：`scripts\check.cmd -Package iw-storage` → **144 passed / 0 failed**，全 workspace **316 passed**。
 - 2026-11-28：M1 落地 `crates/iw-storage`（schema v1：28 表 + 2 FTS；`Db` 写事务/读快照/错误映射；items·sources·assets·documents·chunks·revisions 仓储与乐观并发；trigram MATCH 与按词转义的 LIKE 分流；索引代际与 `Chunker` trait；f32 点积向量索引与 `Embedder` trait；内容寻址对象库；数据目录解析与 ACL 门禁；DPAPI `SecretStore`、SDDL `DirAcl`、`secrets.json`），并新增 `iw-domain` 的 `models`/`retrieval` 值对象与测试。涉及 `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs`、`crates/iw-domain/tests/`、`Cargo.toml`（新增 `base64`/`sha2`/`rusqlite`/`windows`、`libsqlite3-sys` debug 关闭）。验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` **286 passed、0 failed**（domain 138、storage 140、testkit 8）；`.venv` `pytest -q` → 1162 passed（Python 侧未改动）。

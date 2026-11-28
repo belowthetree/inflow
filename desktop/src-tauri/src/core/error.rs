@@ -52,7 +52,7 @@ impl CoreError {
     }
 
     /// Any other application/storage failure reported by the core.
-    pub fn core_error(message: impl Into<String>) -> Self {
+    pub fn failure(message: impl Into<String>) -> Self {
         Self::new("core_error", message)
     }
 }

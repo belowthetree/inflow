@@ -1233,7 +1233,7 @@ fn normalize_save_mode(value: &str) -> &'static str {
 }
 
 fn file_name(uri: &str) -> Option<String> {
-    uri.rsplit(|character| character == '\\' || character == '/')
+    uri.rsplit(['\\', '/'])
         .find(|segment| !segment.is_empty())
         .map(str::to_string)
 }
@@ -1241,7 +1241,7 @@ fn file_name(uri: &str) -> Option<String> {
 fn url_label(uri: &str) -> String {
     let without_scheme = uri.split_once("://").map(|(_, rest)| rest).unwrap_or(uri);
     let host = without_scheme
-        .split(|character| character == '/' || character == '?' || character == '#')
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or(without_scheme);
     if host.is_empty() {

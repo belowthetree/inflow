@@ -13,10 +13,48 @@ fn open_temp_db() -> (TempDataDir, Db) {
     (dir, db)
 }
 
+fn seed_one_job(db: &Db) {
+    db.write(|transaction| {
+        transaction
+            .execute_batch(
+                "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                    current_revision, created_at, updated_at)
+                 VALUES ('11111111-1111-4111-8111-111111111111', 'job fixture',
+                         'note', 'normal', 'local_only', 1, 1, 1);
+                 INSERT INTO jobs (id, item_id, type, status, priority, idempotency_key,
+                                   attempts, max_attempts, subject_type, subject_id,
+                                   item_revision, progress, created_at, updated_at)
+                 VALUES ('22222222-2222-4222-8222-222222222222',
+                         '11111111-1111-4111-8111-111111111111',
+                         'parse_document', 'queued', 0, 'fixture-key', 0, 3,
+                         'item', '11111111-1111-4111-8111-111111111111', 1, 0, 1, 1);",
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("seed one job");
+}
+
+fn downgrade_to_v1(path: &std::path::Path) {
+    let connection = rusqlite::Connection::open(path).expect("raw open for downgrade");
+    connection
+        .execute_batch("DROP TABLE locks; PRAGMA user_version = 1;")
+        .expect("drop v2 locks and restore version 1");
+}
+
+fn persisted_version(db: &Db) -> i32 {
+    db.read(|connection| {
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+    })
+    .expect("read persisted schema version")
+}
+
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 1);
+    assert_eq!(db.schema_version(), 2);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -76,10 +114,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 1);
+        assert_eq!(db.schema_version(), 2);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 1);
+    assert_eq!(db.schema_version(), 2);
     assert!(
         db.read(|connection| {
             connection
@@ -113,6 +151,98 @@ fn a_newer_schema_version_is_rejected() {
     let error = Db::open(&path).expect_err("must reject a newer schema");
     assert_eq!(error.code(), iw_domain::ErrorCode::SchemaError);
     assert_eq!(error.details()["database_version"], 99);
+}
+
+#[test]
+fn schema_v1_upgrade_preserves_jobs_and_creates_the_lock_table() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let db = Db::open(&path).expect("create v2 first");
+        seed_one_job(&db);
+        downgrade_to_v1(&path);
+    }
+
+    let db = Db::open(&path).expect("migrate v1 to v2");
+    assert_eq!(persisted_version(&db), 2);
+    let (jobs, locks): (i64, i64) = db
+        .read(|connection| {
+            connection
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM jobs), \
+                     (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'locks')",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("jobs and locks after migration");
+    assert_eq!((jobs, locks), (1, 1));
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+}
+
+#[test]
+fn concurrent_v1_openers_migrate_idempotently() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let db = Db::open(&path).expect("create v2 first");
+        seed_one_job(&db);
+        downgrade_to_v1(&path);
+    }
+
+    let mut workers = Vec::new();
+    for _ in 0..3 {
+        let path = path.clone();
+        workers.push(std::thread::spawn(move || Db::open(path).map(drop)));
+    }
+    for worker in workers {
+        worker
+            .join()
+            .expect("opener thread")
+            .expect("concurrent migration must succeed");
+    }
+    let db = Db::open(&path).expect("open migrated database");
+    assert_eq!(persisted_version(&db), 2);
+    let jobs: i64 = db
+        .read(|connection| {
+            connection
+                .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("jobs after concurrent migration");
+    assert_eq!(jobs, 1);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+}
+
+#[test]
+fn a_failed_v1_upgrade_rolls_back_the_version_and_keeps_jobs() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let db = Db::open(&path).expect("create v2 first");
+        seed_one_job(&db);
+        downgrade_to_v1(&path);
+        // An object with the lock table's name but the wrong kind makes the
+        // migration fail deterministically before it can commit user_version=2.
+        let connection = rusqlite::Connection::open(&path).expect("raw open");
+        connection
+            .execute_batch("CREATE VIEW locks AS SELECT 1 AS dummy")
+            .expect("install the migration blocker");
+    }
+
+    let error = Db::open(&path).expect_err("the conflicting view must abort migration");
+    assert_eq!(error.code(), iw_domain::ErrorCode::StorageError);
+    let connection = rusqlite::Connection::open(&path).expect("inspect rollback");
+    let version: i32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version after rollback");
+    let jobs: i64 = connection
+        .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+        .expect("jobs after rollback");
+    assert_eq!((version, jobs), (1, 1));
 }
 
 #[test]

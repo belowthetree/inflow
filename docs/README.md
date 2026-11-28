@@ -23,6 +23,8 @@
 | 桌面桥接（Rust） | [`modules/desktop-tauri.md`](modules/desktop-tauri.md) | `desktop/src-tauri/src/` |
 | Rust 工作区（M0） | [`modules/rust-workspace.md`](modules/rust-workspace.md) | `Cargo.toml`、`scripts/check.ps1`、`crates/iw-domain/`、`crates/iw-testkit/` |
 | Rust 存储层（M1） | [`modules/rust-storage.md`](modules/rust-storage.md) | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
+| Rust 用例核心（M1.5） | [`modules/rust-core.md`](modules/rust-core.md) | `crates/iw-core/`、`desktop/src/bridge/generated/` |
+| Rust 后台任务（M2） | [`modules/rust-jobs.md`](modules/rust-jobs.md) | `crates/iw-jobs/` |
 
 每份模块文档固定七节：职责与边界、关键文件、当前实现、不变量与安全约束、已知限制、测试、变更记录。只写当前真实状态，不写历史过程；历史过程压缩成「变更记录」里的条目。
 
@@ -42,7 +44,7 @@
 | [`ui-multi-provider-design.md`](ui-multi-provider-design.md) | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 |
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
 | [`background-organization-agent-design.md`](background-organization-agent-design.md) | 目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、独立 Agent lane、持久运行轨迹、前后台工具配置与任务模型快照 |
-| [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) | **目标方案（草案，未开工）**：用 Rust 全量替换 Python 核心；单进程嵌入式形态、crate 布局、依赖选型映射、schema v1、M0–M8 步骤、语义不变量、测试移植矩阵与风险 |
+| [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) | **M0 + M0.5 + M1 + M1.5 + M2 已交付**：用 Rust 全量替换 Python 核心；单进程嵌入式形态、crate 布局、依赖选型映射、schema v1、M0–M8 步骤、语义不变量、测试移植矩阵与风险 |
 
 设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（IPC 方法、DTO、schema 迁移、设置版本）必须同步 `ipc-contract.md`。
 
@@ -59,6 +61,8 @@
 - [`implementation-review-round7.md`](implementation-review-round7.md) — 持久记忆：schema v5、jobs v2、组成/完成度/需求、条目与遗忘、API/IPC/CLI/MCP/Agent 接入
 - [`implementation-review-round8.md`](implementation-review-round8.md) — Rust 重写 M0（工作区、`iw-domain`、`iw-testkit`）+ M0.5（七项技术验证结论）
 - [`implementation-review-round9.md`](implementation-review-round9.md) — Rust 重写 M1：`iw-storage` 全量（schema v1、仓储、FTS/LIKE、索引代际、向量、对象库、路径与 ACL、DPAPI）
+- [`implementation-review-round10.md`](implementation-review-round10.md) — Rust 重写 M1.5：`iw-core` 最小 facade、事务内索引、Tauri/ts-rs/React 真数据竖切与真实 WebView 重启验收
+- [`implementation-review-round11.md`](implementation-review-round11.md) — Rust 重写 M2：`iw-jobs` 队列、租约、进程锁/fencing、handler、WorkerPool 与真实多进程/崩溃恢复
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

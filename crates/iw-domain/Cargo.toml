@@ -3,11 +3,17 @@ name = "iw-domain"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# Wire export is opt-in so pure domain consumers do not need ts-rs.
+ts-rs = ["dep:ts-rs"]
+
 [dependencies]
 # Only pure, I/O-free crates: this crate is the root of the dependency graph and
 # must stay usable from every other crate (and from `no_std`-ish test harnesses).
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ts-rs = { workspace = true, optional = true }
 chrono.workspace = true
 uuid.workspace = true

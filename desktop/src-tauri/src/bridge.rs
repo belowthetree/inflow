@@ -1,41 +1,32 @@
 //! Tauri command layer.
 //!
-//! Data commands forward to the local core over the Windows named pipe and map
-//! the core's snake_case payloads to the camelCase desktop DTOs.  They never
-//! write SQLite, read arbitrary files, or execute shell strings.  The commands
-//! are async and run the blocking pipe request on a worker thread so the main
-//! UI thread is not blocked.
+//! M1.5 wires `capture_text`, `search_items` and `get_item` directly to the
+//! embedded `iw_core::IwCore`, each on the blocking pool so the UI thread is
+//! not blocked.  Their DTOs and the stable `iw_core::IwError` are defined by
+//! `iw-core`; there is no second mapping layer.
+//!
+//! The remaining data commands are not ported yet.  They all funnel through
+//! [`run_blocking`], which rejects the call with `unsupported_operation`
+//! before the legacy `CoreManager` closure can run, so no data command can ever
+//! start or connect the Python sidecar.  `pick_files` and `open_main_window`
+//! are pure window capabilities and keep their previous behaviour.
+
+use std::sync::Arc;
+
+use iw_core::dto::SearchItemsResult;
+use iw_core::{IwCore, IwError};
+use tauri::State;
 
 use crate::core::error::{CoreError, CoreResult};
 use crate::core::{api, dto, CoreManager};
-use serde::Deserialize;
-use tauri::State;
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureTextInput {
-    pub text: String,
-    pub title: Option<String>,
-    pub security_level: Option<String>,
-}
 
 #[tauri::command]
 pub async fn capture_text(
-    input: CaptureTextInput,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::CaptureTextResult, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| {
-            api::capture_text(
-                connection,
-                &input.text,
-                input.title.as_deref(),
-                input.security_level.as_deref(),
-            )
-        })
-    })
-    .await
+    input: iw_core::dto::CaptureTextInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<iw_core::dto::CaptureTextResult, iw_core::IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.capture_text(input)).await
 }
 
 #[tauri::command]
@@ -51,22 +42,44 @@ pub async fn capture_file(
 pub async fn search_items(
     query: String,
     limit: Option<u32>,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::SearchItemsResult, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::search_items(connection, &query, limit))
+    core: State<'_, Arc<IwCore>>,
+) -> Result<iw_core::dto::SearchItemsResult, iw_core::IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || search_page(&core, &query, limit)).await
+}
+
+/// Build one page from the embedded core, preserving the legacy query shape.
+///
+/// A blank query lists the newest items (limit clamped to 1–200); a non-blank
+/// query is trimmed and searched (limit clamped to 1–100).  `total` is the
+/// number of items on this page and `query` is the trimmed text, exactly what
+/// the old bridge returned.
+fn search_page(
+    core: &IwCore,
+    query: &str,
+    limit: Option<u32>,
+) -> iw_core::Result<SearchItemsResult> {
+    let query = query.trim();
+    let items = if query.is_empty() {
+        core.list(limit.unwrap_or(50).clamp(1, 200), 0)?
+    } else {
+        core.search(query, limit.unwrap_or(50).clamp(1, 100))?
+    };
+    let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    Ok(SearchItemsResult {
+        items,
+        total,
+        query: query.to_owned(),
     })
-    .await
 }
 
 #[tauri::command]
 pub async fn get_item(
     id: String,
-    manager: State<'_, CoreManager>,
-) -> Result<Option<dto::LibraryItem>, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::get_item(connection, &id))).await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<Option<iw_core::dto::LibraryItem>, iw_core::IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.get_item(&id)).await
 }
 
 #[tauri::command]
@@ -169,16 +182,13 @@ pub async fn list_agent_sessions(
     .await
 }
 
-/// 读取一个历史 Agent 会话及其全部消息；空白会话 ID 由本地拒绝，不连接核心。
+/// 读取一个历史 Agent 会话及其全部消息（M1.5 未移植，统一返回
+/// `unsupported_operation`，不连接核心）。
 #[tauri::command]
 pub async fn get_agent_session(
     session_id: String,
     manager: State<'_, CoreManager>,
 ) -> Result<dto::AgentSessionDetail, CoreError> {
-    let session_id = session_id.trim().to_string();
-    if session_id.is_empty() {
-        return Err(CoreError::invalid_input("会话 ID 不能为空。"));
-    }
     let manager = manager.inner().clone();
     run_blocking(move || {
         manager.with_core(|connection| api::get_agent_session(connection, &session_id))
@@ -310,7 +320,7 @@ pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
 pub async fn pick_files() -> Result<Vec<String>, CoreError> {
     tauri::async_runtime::spawn_blocking(pick_files_blocking)
         .await
-        .map_err(|_| CoreError::core_error("文件选择器异常终止。"))?
+        .map_err(|_| CoreError::failure("文件选择器异常终止。"))?
 }
 
 #[cfg(windows)]
@@ -399,17 +409,40 @@ fn parse_selection(buffer: &[u16]) -> Vec<String> {
 
 #[cfg(not(windows))]
 fn pick_files_blocking() -> Result<Vec<String>, CoreError> {
-    Err(CoreError::core_error("当前平台不支持本机文件选择器。"))
+    Err(CoreError::failure("当前平台不支持本机文件选择器。"))
 }
 
-async fn run_blocking<T, F>(task: F) -> Result<T, CoreError>
+/// Run one embedded-core operation on the blocking pool.
+///
+/// A terminated worker becomes a path-free `internal_error`: a panic payload
+/// must not leak local paths or other diagnostics to the UI.
+async fn run_core_blocking<T, F>(task: F) -> Result<T, IwError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> iw_core::Result<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| IwError::internal("embedded core worker terminated unexpectedly"))?
+}
+
+/// Reject a pre-M1.5 data command without touching the Python core.
+///
+/// All unported data commands call this helper, so this single guard decides
+/// their outcome.  The closure is accepted (and then dropped) to keep the old
+/// command bodies unchanged, but it is deliberately never invoked: the legacy
+/// `CoreManager` connection and sidecar startup stay unreachable from every
+/// data command.  Each capability returns in M2–M7 as it is ported to
+/// `iw-core`.
+async fn run_blocking<T, F>(_task: F) -> Result<T, CoreError>
 where
     T: Send + 'static,
     F: FnOnce() -> CoreResult<T> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|_| CoreError::core_error("桌面后台任务异常终止。"))?
+    Err(CoreError::new(
+        "unsupported_operation",
+        "M1.5 尚未移植该数据能力：桌面目前只支持嵌入式核心的文本收入、列表/搜索与条目详情。",
+    ))
 }
 
 #[cfg(all(test, windows))]
@@ -453,5 +486,43 @@ mod tests {
     #[test]
     fn empty_selection_is_empty() {
         assert!(parse_selection(&[0, 0]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::run_blocking;
+    use std::future::Future;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct NoopWaker;
+
+    impl Wake for NoopWaker {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    #[test]
+    fn legacy_run_blocking_rejects_before_the_closure_runs() {
+        let executed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&executed);
+        let mut future = Box::pin(run_blocking(move || {
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        }));
+        let waker = Waker::from(Arc::new(NoopWaker));
+        let mut context = Context::from_waker(&waker);
+
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(Err(error)) => {
+                assert_eq!(error.code, "unsupported_operation");
+                assert!(error.message.contains("M1.5"));
+                assert!(error.details.is_none());
+            }
+            Poll::Ready(Ok(())) => panic!("legacy data commands must not succeed in M1.5"),
+            Poll::Pending => panic!("the guard must reject without scheduling a worker"),
+        }
+        assert!(!executed.load(Ordering::SeqCst));
     }
 }

@@ -2,6 +2,7 @@
 
 > 代码位置：`src/infoworld/services/`、`src/infoworld/api/`
 > 相关设计：[总体设计](../information-butler-design.md) §6.4、§12.1；[IPC 契约](../ipc-contract.md) §5、§6；[实施计划](../implementation-plan.md) §1、§3
+> Rust 对应层：M1.5 的嵌入式用例 facade 见 [`rust-core.md`](rust-core.md)；本文件只描述尚未删除的 Python `InfoService`/`ApplicationAPI`，不再代表当前 Tauri 数据路径。
 
 ## 职责与边界
 

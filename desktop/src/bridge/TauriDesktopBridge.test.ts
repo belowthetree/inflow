@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopBridgeError } from "./DesktopBridge";
 import { TauriDesktopBridge } from "./TauriDesktopBridge";
+import type { LibraryItem } from "./types";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 
@@ -8,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: invokeMock,
 }));
 
+// 夹具直接对齐 generated 的 LibraryItem：生成类型改形状时这里先报类型错误。
 const item = {
   id: "item-1",
   title: "真实核心条目",
@@ -20,20 +22,25 @@ const item = {
   createdAt: "2026-11-26T12:00:00.000000+00:00",
   updatedAt: "2026-11-26T12:00:00.000000+00:00",
   revision: 1,
-};
+} satisfies LibraryItem;
 
 describe("TauriDesktopBridge", () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });
 
-  it("声明真实的本地核心持久化模式", () => {
+  it("声明内嵌 Rust 核心与持久化模式，并说明本轮能力边界", () => {
     const bridge = new TauriDesktopBridge();
 
     expect(bridge.info.runtime).toBe("tauri");
     expect(bridge.info.storage).toBe("local-core");
     expect(bridge.info.persistence).toBe(true);
-    expect(bridge.info.description).toContain("核心");
+    expect(bridge.info.description).toContain("嵌入式");
+    expect(bridge.info.description).toContain("Rust");
+    expect(bridge.info.description).toContain("文本收入");
+    expect(bridge.info.description).toContain("unsupported_operation");
+    expect(bridge.info.description).not.toContain("命名管道");
+    expect(bridge.info.description).not.toContain("Python");
   });
 
   it("captureText 通过 Tauri 命令转发输入并返回核心 DTO", async () => {
@@ -211,7 +218,7 @@ describe("TauriDesktopBridge", () => {
     });
   });
 
-  it("把 Rust CoreError 映射为稳定错误码，不伪装保存成功", async () => {
+  it("把核心 IwError 的稳定错误码原样透传，不伪装保存成功", async () => {
     invokeMock.mockRejectedValueOnce({
       code: "unauthorized",
       message: "本地核心拒绝了本次请求（令牌无效或核心已重启）。",
@@ -225,21 +232,65 @@ describe("TauriDesktopBridge", () => {
     });
   });
 
-  it("未知结构化错误码映射为 core_error，普通异常映射为 core_unavailable", async () => {
-    invokeMock.mockRejectedValueOnce({ code: "future_code", message: "未知错误" });
+  it("稳定领域码原样透传：未移植能力保持 unsupported_operation，不被折成 core_error", async () => {
     const bridge = new TauriDesktopBridge();
 
-    await expect(bridge.searchItems()).rejects.toMatchObject({
-      code: "core_error",
-      message: "未知错误",
+    invokeMock.mockRejectedValueOnce({
+      code: "unsupported_operation",
+      message: "  文件收入尚未移植到嵌入式核心。  ",
+    });
+    await expect(
+      bridge.captureFile("C:\\docs\\report.pdf"),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "unsupported_operation",
+      message: "文件收入尚未移植到嵌入式核心。",
     });
 
-    invokeMock.mockRejectedValue("命名管道不可用");
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "内容不能为空。",
+    });
+    await expect(bridge.captureText({ text: "" })).rejects.toMatchObject({
+      code: "validation_error",
+      message: "内容不能为空。",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "secret_not_supported",
+      message: "秘密内容需要独立保险库。",
+    });
+    await expect(
+      bridge.captureText({ text: "秘密内容", securityLevel: "secret" }),
+    ).rejects.toMatchObject({ code: "secret_not_supported" });
+
+    // 未来核心新增的稳定码同样不能被改写成 core_error。
+    invokeMock.mockRejectedValueOnce({
+      code: "future_stable_code",
+      message: "未来稳定码",
+    });
+    await expect(bridge.searchItems()).rejects.toMatchObject({
+      code: "future_stable_code",
+      message: "未来稳定码",
+    });
+  });
+
+  it("空 code 回退 core_error，非结构化异常仍映射为 core_unavailable", async () => {
+    const bridge = new TauriDesktopBridge();
+
+    invokeMock.mockRejectedValueOnce({ code: "", message: " 核心未分类失败 " });
+    await expect(bridge.searchItems()).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "core_error",
+      message: "核心未分类失败",
+    });
+
+    invokeMock.mockRejectedValue("桌面 IPC 通道不可用");
     const failure = await bridge.searchItems().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(DesktopBridgeError);
     expect(failure).toMatchObject({
       code: "core_unavailable",
-      message: "命名管道不可用",
+      message: "桌面 IPC 通道不可用",
     });
   });
 });

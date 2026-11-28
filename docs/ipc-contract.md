@@ -2,6 +2,7 @@
 
 > 目的：让 Python 常驻核心、CLI 与 Tauri/Rust 桌面端使用同一传输和应用接口。  
 > 范围：Windows 命名管道、JSON-RPC 2.0、短连接请求/响应。本文不涉及 MCP 协议。
+> **当前边界（M1.5）**：Tauri 已改为进程内 `IwCore`，不再使用本文的管道/令牌/连接文件；本文只描述 M7 删除前保留的 Python IPC 实现与旧客户端参考，不再代表现行桌面桥接。嵌入式 DTO 以 `iw-core::dto` 和 generated TS 为准。
 
 ## 1. 进程与生命周期
 

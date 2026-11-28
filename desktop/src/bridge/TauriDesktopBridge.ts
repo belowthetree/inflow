@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { DesktopBridgeError, describeError } from "./DesktopBridge";
-import type { DesktopBridge, DesktopBridgeErrorCode } from "./DesktopBridge";
+import type { DesktopBridge } from "./DesktopBridge";
 import type {
   AgentAskInput,
   AgentAskResult,
@@ -33,22 +33,15 @@ import type {
   StorageSettings,
 } from "./types";
 
-const CORE_ERROR_CODES: Record<string, DesktopBridgeErrorCode> = {
-  invalid_input: "invalid_input",
-  ipc_error: "ipc_error",
-  core_unavailable: "core_unavailable",
-  not_found: "not_found",
-  unauthorized: "unauthorized",
-  core_error: "core_error",
-};
-
 /**
- * Tauri IPC 桥接：真实连接本机 InfoWorld 核心。
+ * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * Rust 侧（src-tauri/src/bridge.rs + core/**）负责读取连接文件、校验令牌、
- * 通过 Windows 命名管道发送 JSON-RPC，并把核心蛇形字段映射为这里的
- * 驼峰 DTO。连接失败、令牌失效或核心返回错误时一律抛错，界面不会看到
- * 伪造的持久化成功。
+ * 本轮只装配单一 `IwCore`，不再启动 Python sidecar，也不经命名管道：
+ * Rust 侧（`src-tauri/src/bridge.rs`）把 `capture_text`/`search_items`/
+ * `get_item` 交给同一个 `Arc<IwCore>`，返回值就是 generated 里的 DTO；
+ * 未移植的 21 条数据命令统一返回 `unsupported_operation`。
+ * 命令失败抛 `IwError`，桥接层原样保留其 `code`，界面据此区分
+ * 校验失败、能力未移植与核心不可用，不会看到伪造的持久化成功。
  */
 export class TauriDesktopBridge implements DesktopBridge {
   readonly info: DesktopBridgeInfo = {
@@ -57,7 +50,7 @@ export class TauriDesktopBridge implements DesktopBridge {
     storage: "local-core",
     persistence: true,
     description:
-      "通过 Windows 命名管道连接本机 InfoWorld 核心；数据由核心持久化。无法连接核心时操作会明确报错，不会伪装保存成功。",
+      "由进程内嵌入式 Rust 核心（iw-core）直接写入本机数据目录；本轮只实现文本收入、列表/搜索与条目详情。文件收入、任务、Agent、模型与存储/解析设置尚未移植，相关操作会明确返回 unsupported_operation，不会伪装保存成功。",
   };
 
   async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
@@ -221,7 +214,11 @@ function mapInvokeError(
   command: string,
 ): DesktopBridgeError {
   if (isCoreCommandErrorPayload(error)) {
-    const code = CORE_ERROR_CODES[error.code] ?? "core_error";
+    // 结构化错误来自核心的 IwError：非空稳定领域码（validation_error、
+    // unsupported_operation、secret_not_supported 及后续新增码）原样透传，
+    // 绝不折回 core_error，否则界面无法区分“未移植”和“核心失败”。
+    // 只有空 code 才回退 core_error；消息仍 trim 并给固定兜底。
+    const code = error.code === "" ? "core_error" : error.code;
     return new DesktopBridgeError(
       error.message.trim() || `桌面核心请求失败：${command}`,
       code,

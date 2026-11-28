@@ -64,7 +64,7 @@ impl CoreManager {
         let _startup_guard = self
             .startup
             .lock()
-            .map_err(|_| CoreError::core_error("本地核心启动状态不可用。"))?;
+            .map_err(|_| CoreError::failure("本地核心启动状态不可用。"))?;
 
         let connection_file = connection::connection_path(&self.data_dir);
         let mut existing_error: Option<CoreError> = None;
@@ -140,7 +140,7 @@ impl CoreManager {
         let mut runtime = self
             .runtime
             .lock()
-            .map_err(|_| CoreError::core_error("本地核心进程状态不可用。"))?;
+            .map_err(|_| CoreError::failure("本地核心进程状态不可用。"))?;
         if runtime.owned_child.is_some() {
             // Another command already started the controlled core in this
             // process; do not keep a duplicate child.
@@ -192,12 +192,12 @@ impl CoreManager {
         let mut runtime = self
             .runtime
             .lock()
-            .map_err(|_| CoreError::core_error("本地核心进程状态不可用。"))?;
+            .map_err(|_| CoreError::failure("本地核心进程状态不可用。"))?;
 
         let exited = match runtime.owned_child.as_mut() {
             Some(child) => child
                 .try_wait()
-                .map_err(|_| CoreError::core_error("无法读取本地核心进程状态。"))?,
+                .map_err(|_| CoreError::failure("无法读取本地核心进程状态。"))?,
             None => None,
         };
         if exited.is_some() {
@@ -316,6 +316,27 @@ fn is_descendant_process(root_pid: u32, candidate_pid: u32) -> bool {
 #[cfg(not(windows))]
 fn is_descendant_process(root_pid: u32, candidate_pid: u32) -> bool {
     root_pid == candidate_pid
+}
+
+/// Production sidecar resolution interface.
+///
+/// The packaging step is expected to place the fixed core executable under the
+/// Tauri resource directory (`bin/infoworld-core.exe`).  Until the bundle step
+/// exists, developers can point `INFOWORLD_CORE_EXECUTABLE` at a built core.
+pub fn sidecar_candidates(
+    resource_dir: Option<&Path>,
+    executable_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(directory) = resource_dir {
+        candidates.push(directory.join("bin").join("infoworld-core.exe"));
+        candidates.push(directory.join("infoworld-core.exe"));
+    }
+    if let Some(directory) = executable_dir {
+        candidates.push(directory.join("infoworld-core.exe"));
+        candidates.push(directory.join("core").join("infoworld-core.exe"));
+    }
+    candidates
 }
 
 #[cfg(test)]
@@ -471,25 +492,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&data_dir);
     }
-}
-
-/// Production sidecar resolution interface.
-///
-/// The packaging step is expected to place the fixed core executable under the
-/// Tauri resource directory (`bin/infoworld-core.exe`).  Until the bundle step
-/// exists, developers can point `INFOWORLD_CORE_EXECUTABLE` at a built core.
-pub fn sidecar_candidates(
-    resource_dir: Option<&Path>,
-    executable_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(directory) = resource_dir {
-        candidates.push(directory.join("bin").join("infoworld-core.exe"));
-        candidates.push(directory.join("infoworld-core.exe"));
-    }
-    if let Some(directory) = executable_dir {
-        candidates.push(directory.join("infoworld-core.exe"));
-        candidates.push(directory.join("core").join("infoworld-core.exe"));
-    }
-    candidates
 }

@@ -5,7 +5,7 @@
 
 ## 当前执行状态（2026-11-28）
 
-> **新目标：用 Rust 全量替换 Python 核心。** 从本轮起，迭代计划以 [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) 为准；本文件 §1–§4 的 Python 迭代记录转为历史归档，§5 审查清单继续有效。Rust 侧进度：M0（工作区 + `iw-domain` + `iw-testkit`）与 M0.5（七项技术验证）见 [`implementation-review-round8.md`](implementation-review-round8.md)；**M1（`crates/iw-storage` 全量 + 领域值对象）** 见 [`implementation-review-round9.md`](implementation-review-round9.md)，`cargo test --workspace` 286 passed。Python 核心仍是唯一可运行实现，未改动。
+> **新目标：用 Rust 全量替换 Python 核心。** 从本轮起，迭代计划以 [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) 为准；本文件 §1–§4 的 Python 迭代记录转为历史归档，§5 审查清单继续有效。Rust 侧进度：M0/M0.5 见 [`implementation-review-round8.md`](implementation-review-round8.md)，M1 见 [`implementation-review-round9.md`](implementation-review-round9.md)，**M1.5（`iw-core` + Tauri/ts-rs/React 真实竖切）** 见 [`implementation-review-round10.md`](implementation-review-round10.md)，**M2（`iw-jobs` 队列/锁/WorkerPool）** 见 [`implementation-review-round11.md`](implementation-review-round11.md)。当前 workspace **356 passed**、desktop **59 passed / 1 ignored**、前端 **86 passed**、Python 回归 **1162 passed**；隔离 WebView 文本竖切与真实多进程/崩溃恢复均通过。下一里程碑为 M3 解析，真实 parse/embed/memory handler 与 21 个未移植桌面数据 command 仍待后续接入。
 
 
 - IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`；第三轮见 `docs/implementation-review-round3.md`；第四轮见 `docs/implementation-review-round4.md`；第五轮见 `docs/implementation-review-round5.md`。

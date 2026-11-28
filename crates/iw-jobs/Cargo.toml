@@ -1,0 +1,16 @@
+[package]
+name = "iw-jobs"
+version.workspace = true
+edition.workspace = true
+description = "Durable job queue, leases, worker pools and process locks"
+
+[dependencies]
+iw-domain = { path = "../iw-domain" }
+iw-storage = { path = "../iw-storage" }
+chrono.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+iw-testkit = { path = "../iw-testkit" }
+tempfile.workspace = true

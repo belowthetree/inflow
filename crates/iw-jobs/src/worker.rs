@@ -1,0 +1,731 @@
+//! Generic job handlers, the worker loop and the multi-threaded worker pool.
+//!
+//! M2 deliberately does not implement any real parse/embed/memory work: later
+//! milestones inject a [`JobHandler`] per [`JobType`], while this module owns the
+//! policy around them:
+//!
+//! * a [`HandlerRegistry`] with one handler per type (duplicates are
+//!   `duplicate_tool`);
+//! * [`Worker::process_job`] mapping success to `progress = 100`, a
+//!   [`JobFailure`] to the queue's retry/fail state machine, and a panicking
+//!   handler to a retryable `internal_error` instead of leaving the job
+//!   `running` forever;
+//! * [`Worker::run`] recovering expired leases before the first claim and never
+//!   sleeping until a delayed retry becomes due;
+//! * [`WorkerPool`] holding the `jobs.worker` [`ProcessLock`], running a fixed
+//!   number of loops plus a heartbeat that renews the lock every `lease / 3`,
+//!   and releasing it on stop.
+//!
+//! ## State authority
+//!
+//! [`Worker::process_job`] re-reads the job from the database before doing any
+//! work. A cancellation or another worker's transition therefore always wins:
+//! only a currently `running` job is executed, and a success/failure write that
+//! loses its state race returns the persisted row instead of overwriting it.
+//!
+//! ## Panic containment
+//!
+//! Handler panics are caught around [`JobHandler::execute`] and mapped to a
+//! retryable `internal_error`, so the job cannot stay `running` with nobody
+//! owning it. The pool additionally catches panics around each loop iteration;
+//! the heartbeat keeps the process lock alive, so a panicking job never turns
+//! into a lock that nobody can recover before its lease (and a process kill
+//! always recovers through the lease).
+
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use iw_domain::enums::{JobStatus, JobType};
+use iw_domain::{ErrorCode, IwError, Result};
+
+use crate::locks::ProcessLock;
+use crate::models::Job;
+use crate::queue::{JobQueue, MAX_LEASE_SECONDS};
+
+/// Name of the process-wide lock a [`WorkerPool`] must own.
+pub const WORKER_LOCK_NAME: &str = "jobs.worker";
+
+/// Default idle poll interval for a [`WorkerPool`].
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Smallest accepted pool poll interval.
+pub const MIN_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Largest accepted pool poll interval (one hour).
+pub const MAX_POLL_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// Largest accepted number of worker threads in one pool.
+pub const MAX_WORKER_COUNT: u32 = 64;
+
+/// A handler failure: the error recorded on the job plus whether it may retry.
+///
+/// The error's stable code becomes `jobs.error_code`, its message (truncated by
+/// the queue) becomes `jobs.error_message`, and `retryable` selects
+/// `retry_wait` versus `failed` subject to the job's remaining attempts.
+#[derive(Debug, Clone)]
+pub struct JobFailure {
+    pub error: IwError,
+    pub retryable: bool,
+}
+
+impl JobFailure {
+    /// Build a failure with an explicit retryability decision.
+    pub fn new(error: IwError, retryable: bool) -> Self {
+        Self { error, retryable }
+    }
+
+    /// A failure that may be retried while attempts remain.
+    pub fn transient(error: IwError) -> Self {
+        Self::new(error, true)
+    }
+
+    /// A failure that must not be retried (configuration or contract errors).
+    pub fn fatal(error: IwError) -> Self {
+        Self::new(error, false)
+    }
+
+    /// The stable error code that will be persisted.
+    pub fn code(&self) -> ErrorCode {
+        self.error.code()
+    }
+}
+
+/// Result alias used by [`JobHandler::execute`].
+pub type JobResult = std::result::Result<(), JobFailure>;
+
+/// One unit of work for a [`JobType`].
+///
+/// Implementations must be `Send + Sync` because one handler instance may be
+/// shared by every thread of a [`WorkerPool`]. Progress and cancellation are
+/// reported through the supplied [`JobQueue`]; the worker records the terminal
+/// state itself.
+pub trait JobHandler: Send + Sync {
+    /// The job type this handler owns. Registration calls it once.
+    fn job_type(&self) -> JobType;
+
+    /// Execute the job. Returning `Ok(())` marks it succeeded with progress 100;
+    /// returning [`JobFailure`] records the failure via [`JobQueue::fail`].
+    fn execute(&self, job: &Job, queue: &JobQueue) -> JobResult;
+}
+
+/// A set of job handlers with at most one handler per [`JobType`].
+///
+/// Cloning is cheap and shares the same map until a clone registers something
+/// new (copy-on-write). Registries are normally built before the pool starts and
+/// only read afterwards.
+#[derive(Clone, Default)]
+pub struct HandlerRegistry {
+    handlers: Arc<HashMap<JobType, Arc<dyn JobHandler>>>,
+}
+
+impl HandlerRegistry {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register one handler. A second handler for the same type is
+    /// `duplicate_tool` and leaves the first one in place.
+    pub fn register<H: JobHandler + 'static>(&mut self, handler: H) -> Result<()> {
+        self.register_shared(Arc::new(handler))
+    }
+
+    /// Register an already shared handler (for tests or later milestones that
+    /// keep a typed handle for progress inspection).
+    pub fn register_shared(&mut self, handler: Arc<dyn JobHandler>) -> Result<()> {
+        let job_type = handler.job_type();
+        let handlers = Arc::make_mut(&mut self.handlers);
+        if handlers.contains_key(&job_type) {
+            return Err(IwError::new(
+                ErrorCode::DuplicateTool,
+                "a job handler is already registered for this job type",
+            )
+            .with_detail("job_type", job_type.as_str()));
+        }
+        handlers.insert(job_type, handler);
+        Ok(())
+    }
+
+    /// The handler registered for `job_type`, if any.
+    pub fn get(&self, job_type: JobType) -> Option<Arc<dyn JobHandler>> {
+        self.handlers.get(&job_type).cloned()
+    }
+
+    /// Whether a handler exists for `job_type`.
+    pub fn contains(&self, job_type: JobType) -> bool {
+        self.handlers.contains_key(&job_type)
+    }
+
+    /// Number of registered handlers.
+    pub fn len(&self) -> usize {
+        self.handlers.len()
+    }
+
+    /// Whether no handler is registered.
+    pub fn is_empty(&self) -> bool {
+        self.handlers.is_empty()
+    }
+}
+
+/// A single-threaded executor over a [`JobQueue`].
+///
+/// The worker owns no threads and no process lock: a [`WorkerPool`] runs several
+/// of them, and tests/CLI can call [`Worker::process_next`] directly. All ledger
+/// state lives in the queue, so a worker instance itself is stateless apart from
+/// the shared handler registry.
+#[derive(Clone)]
+pub struct Worker {
+    queue: JobQueue,
+    handlers: HandlerRegistry,
+}
+
+impl Worker {
+    /// Build a worker over `queue` with `handlers`.
+    pub fn new(queue: JobQueue, handlers: HandlerRegistry) -> Self {
+        Self { queue, handlers }
+    }
+
+    /// The queue this worker uses.
+    pub fn queue(&self) -> &JobQueue {
+        &self.queue
+    }
+
+    /// The handler registry this worker uses.
+    pub fn handlers(&self) -> &HandlerRegistry {
+        &self.handlers
+    }
+
+    /// Recover expired leases, claim at most one ready job and execute it.
+    ///
+    /// Returns `Ok(None)` when no job is ready. Recovery runs before the claim so
+    /// a job whose worker died is retried in the same pass instead of waiting for
+    /// the next poll.
+    pub fn process_next(&self, now: DateTime<Utc>, lease_seconds: u32) -> Result<Option<Job>> {
+        self.queue.reclaim_expired_leases(now)?;
+        match self.queue.claim_next(now, lease_seconds, None)? {
+            Some(job) => self.process_job(&job, now).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Execute one already-claimed job.
+    ///
+    /// Expired leases are recovered first, then the database is authoritative:
+    /// the job is re-read and a row that is no longer `running` (including one
+    /// just reclaimed because its lease expired) is returned unchanged, so a
+    /// cancellation is never overwritten. Success is recorded as `succeeded`
+    /// with progress 100; a handler failure is recorded through
+    /// [`JobQueue::fail`]. If the terminal write loses a race with a concurrent
+    /// transition, the persisted row is returned instead of the stale attempt's
+    /// result.
+    pub fn process_job(&self, job: &Job, now: DateTime<Utc>) -> Result<Job> {
+        self.queue.reclaim_expired_leases(now)?;
+        let Some(current) = self.queue.find(job.id())? else {
+            return Err(IwError::job_not_found(job.id()));
+        };
+        if current.status() != JobStatus::Running {
+            return Ok(current);
+        }
+
+        let Some(handler) = self.handlers.get(current.job_type()) else {
+            return self.record_failure(&current, Self::missing_handler_failure(&current), now);
+        };
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| handler.execute(&current, &self.queue)));
+        match outcome {
+            Ok(Ok(())) => match self.queue.succeed(current.id(), 100, now) {
+                Ok(job) => Ok(job),
+                Err(error) => self.settled_or_error(error, current.id()),
+            },
+            Ok(Err(failure)) => self.record_failure(&current, failure, now),
+            Err(_) => {
+                // The payload is deliberately discarded: it can contain
+                // arbitrary local state and is not a stable error surface.
+                let failure = JobFailure::transient(
+                    IwError::internal("job handler panicked")
+                        .with_detail("handler", current.job_type().as_str())
+                        .with_detail("job_type", current.job_type().as_str()),
+                );
+                self.record_failure(&current, failure, now)
+            }
+        }
+    }
+
+    /// Run up to `max_jobs` ready jobs, recovering expired leases first.
+    ///
+    /// A retry that is not yet due is left in `retry_wait`; the loop returns as
+    /// soon as no job is immediately claimable instead of sleeping.
+    pub fn run(&self, max_jobs: usize, lease_seconds: u32) -> Result<Vec<Job>> {
+        self.queue.reclaim_expired_leases(Utc::now())?;
+        let mut processed = Vec::new();
+        for _ in 0..max_jobs {
+            let now = Utc::now();
+            match self.process_next(now, lease_seconds)? {
+                Some(job) => processed.push(job),
+                None => break,
+            }
+        }
+        Ok(processed)
+    }
+
+    /// The non-retryable failure used when no handler is registered.
+    ///
+    /// The stable code is `unsupported_operation`; `details.handler` and
+    /// `details.job_type` identify the missing registration while the message
+    /// names the job type for logs.
+    pub fn missing_handler_failure(job: &Job) -> JobFailure {
+        JobFailure::fatal(
+            IwError::unsupported_operation(format!(
+                "no job handler is registered for job type '{}'",
+                job.job_type()
+            ))
+            .with_detail("handler", "missing")
+            .with_detail("job_type", job.job_type().as_str()),
+        )
+    }
+
+    fn record_failure(&self, job: &Job, failure: JobFailure, now: DateTime<Utc>) -> Result<Job> {
+        match self.queue.fail(
+            job.id(),
+            failure.error.code().as_str(),
+            Some(failure.error.message()),
+            failure.retryable,
+            now,
+            None,
+        ) {
+            Ok(job) => Ok(job),
+            Err(error) => self.settled_or_error(error, job.id()),
+        }
+    }
+
+    /// A conditional transition that matched no row lost a race. The database
+    /// state is authoritative, so return it (cancellation must not be
+    /// overwritten); genuine storage errors are propagated.
+    fn settled_or_error(&self, error: IwError, job_id: iw_domain::ids::JobId) -> Result<Job> {
+        if error.code() == ErrorCode::JobStateError {
+            return self
+                .queue
+                .find(job_id)?
+                .ok_or_else(|| IwError::job_not_found(job_id));
+        }
+        Err(error)
+    }
+}
+
+/// Knobs for a [`WorkerPool`].
+#[derive(Debug, Clone)]
+pub struct WorkerPoolConfig {
+    worker_count: u32,
+    lease_seconds: u32,
+    poll_interval: Duration,
+}
+
+impl WorkerPoolConfig {
+    /// A config with the given worker count, a 300 s lease and a 500 ms poll.
+    pub fn new(worker_count: u32) -> Self {
+        Self {
+            worker_count,
+            lease_seconds: crate::queue::DEFAULT_LEASE_SECONDS,
+            poll_interval: DEFAULT_POLL_INTERVAL,
+        }
+    }
+
+    /// Replace the process-lock / job lease (1–86400 seconds).
+    pub fn with_lease_seconds(mut self, lease_seconds: u32) -> Self {
+        self.lease_seconds = lease_seconds;
+        self
+    }
+
+    /// Replace the idle poll interval (1 ms–1 h).
+    pub fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
+        self.poll_interval = poll_interval;
+        self
+    }
+
+    /// Number of worker loops to start (1–64).
+    pub fn worker_count(&self) -> u32 {
+        self.worker_count
+    }
+
+    /// Lease in seconds used for the process lock and job claims.
+    pub fn lease_seconds(&self) -> u32 {
+        self.lease_seconds
+    }
+
+    /// Idle poll interval.
+    pub fn poll_interval(&self) -> Duration {
+        self.poll_interval
+    }
+
+    /// Validate every knob. [`WorkerPool::new`] calls this.
+    pub fn validate(&self) -> Result<()> {
+        if self.worker_count == 0 || self.worker_count > MAX_WORKER_COUNT {
+            return Err(IwError::validation(
+                "worker_count",
+                format!("worker_count must be between 1 and {MAX_WORKER_COUNT}"),
+            ));
+        }
+        if self.lease_seconds == 0 || self.lease_seconds > MAX_LEASE_SECONDS {
+            return Err(IwError::validation(
+                "lease_seconds",
+                format!("lease_seconds must be between 1 and {MAX_LEASE_SECONDS}"),
+            ));
+        }
+        if self.poll_interval < MIN_POLL_INTERVAL || self.poll_interval > MAX_POLL_INTERVAL {
+            return Err(IwError::validation(
+                "poll_interval",
+                "poll_interval must be between 1ms and 3600s",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for WorkerPoolConfig {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
+/// A fixed-size worker pool guarded by the `jobs.worker` process lock.
+///
+/// Only one pool can work against a database at a time. [`WorkerPool::start`]
+/// claims [`WORKER_LOCK_NAME`] before spawning anything; a second pool (in this
+/// process or another) gets `job_state_error` while the lock is unexpired. A
+/// heartbeat renews the lock every `lease / 3`; each worker loop verifies the
+/// owner + fencing token before doing work and stops immediately if the lock is
+/// gone. [`WorkerPool::stop`] signals, joins and releases; [`Drop`] does the same
+/// best-effort.
+pub struct WorkerPool {
+    queue: JobQueue,
+    handlers: HandlerRegistry,
+    config: WorkerPoolConfig,
+    owner_id: String,
+    runtime: Mutex<Option<PoolRuntime>>,
+}
+
+struct PoolRuntime {
+    lock: Arc<Mutex<ProcessLock>>,
+    stop: Arc<StopSignal>,
+    workers: Vec<JoinHandle<()>>,
+    heartbeat: JoinHandle<()>,
+}
+
+impl WorkerPool {
+    /// Build a pool; validates [`WorkerPoolConfig`] and generates the owner UUID.
+    pub fn new(
+        queue: JobQueue,
+        handlers: HandlerRegistry,
+        config: WorkerPoolConfig,
+    ) -> Result<Self> {
+        config.validate()?;
+        Ok(Self {
+            queue,
+            handlers,
+            config,
+            owner_id: Uuid::now_v7().to_string(),
+            runtime: Mutex::new(None),
+        })
+    }
+
+    /// The process UUID this pool uses as the lock owner.
+    pub fn owner_id(&self) -> &str {
+        &self.owner_id
+    }
+
+    /// The validated configuration.
+    pub fn config(&self) -> &WorkerPoolConfig {
+        &self.config
+    }
+
+    /// Whether this pool owns a running runtime (threads not yet joined).
+    pub fn is_running(&self) -> bool {
+        self.lock_runtime().is_some()
+    }
+
+    /// Acquire the worker lock and start the worker loops plus the heartbeat.
+    ///
+    /// # Errors
+    ///
+    /// `job_state_error` when the pool is already running or another pool holds
+    /// an unexpired `jobs.worker` lock, and `storage_error`/`internal_error` when
+    /// the lock or a thread cannot be created. A partially started pool is
+    /// stopped and its lock released before the error is returned.
+    pub fn start(&mut self) -> Result<()> {
+        let mut runtime = self.lock_runtime();
+        if runtime.is_some() {
+            return Err(IwError::new(
+                ErrorCode::JobStateError,
+                "worker pool is already running",
+            ));
+        }
+
+        let lock = Arc::new(Mutex::new(ProcessLock::acquire(
+            self.queue.database(),
+            WORKER_LOCK_NAME,
+            &self.owner_id,
+            Utc::now(),
+            self.config.lease_seconds,
+        )?));
+        let stop = StopSignal::new();
+        let worker_count = usize::try_from(self.config.worker_count)
+            .map_err(|_| IwError::internal("worker_count is out of range"))?;
+        let mut workers = Vec::with_capacity(worker_count);
+        for index in 0..worker_count {
+            let worker = Worker::new(self.queue.clone(), self.handlers.clone());
+            let thread_lock = Arc::clone(&lock);
+            let thread_stop = Arc::clone(&stop);
+            let lease_seconds = self.config.lease_seconds;
+            let poll_interval = self.config.poll_interval;
+            let spawned = thread::Builder::new()
+                .name(format!("iw-jobs-worker-{index}"))
+                .spawn(move || {
+                    worker_loop(
+                        worker,
+                        thread_lock,
+                        thread_stop,
+                        lease_seconds,
+                        poll_interval,
+                    );
+                });
+            match spawned {
+                Ok(handle) => workers.push(handle),
+                Err(error) => {
+                    stop.request_stop();
+                    join_quietly(workers);
+                    let _ = release_lock(&lock);
+                    return Err(IwError::internal(format!(
+                        "failed to spawn a worker thread: {error}"
+                    )));
+                }
+            }
+        }
+
+        let heartbeat_lock = Arc::clone(&lock);
+        let heartbeat_stop = Arc::clone(&stop);
+        let heartbeat_interval = self.heartbeat_interval();
+        let heartbeat_lease_seconds = self.config.lease_seconds;
+        let heartbeat = thread::Builder::new()
+            .name("iw-jobs-heartbeat".to_owned())
+            .spawn(move || {
+                heartbeat_loop(
+                    heartbeat_lock,
+                    heartbeat_stop,
+                    heartbeat_lease_seconds,
+                    heartbeat_interval,
+                );
+            });
+        let heartbeat = match heartbeat {
+            Ok(handle) => handle,
+            Err(error) => {
+                stop.request_stop();
+                join_quietly(workers);
+                let _ = release_lock(&lock);
+                return Err(IwError::internal(format!(
+                    "failed to spawn the worker heartbeat: {error}"
+                )));
+            }
+        };
+
+        *runtime = Some(PoolRuntime {
+            lock,
+            stop,
+            workers,
+            heartbeat,
+        });
+        Ok(())
+    }
+
+    /// Stop the workers, join them and release the worker lock.
+    ///
+    /// Idempotent: stopping a pool that is not running succeeds without doing
+    /// anything. Thread panics are reported as `internal_error` after the lock is
+    /// released, so a panic can never leave an unreachable lock behind.
+    pub fn stop(&mut self) -> Result<()> {
+        let Some(runtime) = self.lock_runtime().take() else {
+            return Ok(());
+        };
+        runtime.stop.request_stop();
+        let mut failure = join_quietly(runtime.workers);
+        if runtime.heartbeat.join().is_err() && failure.is_none() {
+            failure = Some(IwError::internal("the worker heartbeat panicked"));
+        }
+        match release_lock(&runtime.lock) {
+            Ok(_) => {}
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn lock_runtime(&self) -> std::sync::MutexGuard<'_, Option<PoolRuntime>> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `lease / 3`, at least 1 ms.
+    fn heartbeat_interval(&self) -> Duration {
+        let millis = u64::from(self.config.lease_seconds).saturating_mul(1000) / 3;
+        Duration::from_millis(millis.max(1))
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pool threads
+// ---------------------------------------------------------------------------
+
+/// Set by `stop` and by a lost lock; wakes every waiter.
+struct StopSignal {
+    stopped: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl StopSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            stopped: Mutex::new(false),
+            condvar: Condvar::new(),
+        })
+    }
+
+    fn request_stop(&self) {
+        *self.lock_state() = true;
+        self.condvar.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        *self.lock_state()
+    }
+
+    /// Wait for `duration` or until stopped; returns `true` when stopped.
+    fn wait(&self, duration: Duration) -> bool {
+        let guard = self.lock_state();
+        if *guard {
+            return true;
+        }
+        let (guard, _timeout) = self
+            .condvar
+            .wait_timeout(guard, duration)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// One pool worker: verify ownership, claim/execute one job, then poll.
+fn worker_loop(
+    worker: Worker,
+    lock: Arc<Mutex<ProcessLock>>,
+    stop: Arc<StopSignal>,
+    lease_seconds: u32,
+    poll_interval: Duration,
+) {
+    while !stop.is_stopped() {
+        // Ownership is checked before every round; a lost/expired lock stops
+        // every loop because another process may now own the name.
+        let ownership = catch_unwind(AssertUnwindSafe(|| lock_is_current(&lock, Utc::now())));
+        match ownership {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                stop.request_stop();
+                break;
+            }
+            Ok(Err(_)) | Err(_) => {
+                stop.wait(poll_interval);
+                continue;
+            }
+        }
+
+        // A panicking job handler is contained inside `process_job`; this
+        // second boundary keeps the thread alive if anything unexpected panics
+        // in the claim/lease path as well.
+        let processed = catch_unwind(AssertUnwindSafe(|| {
+            worker.process_next(Utc::now(), lease_seconds)
+        }));
+        match processed {
+            Ok(Ok(Some(_))) => {}
+            Ok(Ok(None)) => {
+                stop.wait(poll_interval);
+            }
+            Ok(Err(_)) | Err(_) => {
+                // Transient database error or an unexpected panic: retry after
+                // the poll interval. The heartbeat still owns the process lock.
+                stop.wait(poll_interval);
+            }
+        }
+    }
+}
+
+/// Renew the process lock every `interval`; a failed renewal stops the pool.
+fn heartbeat_loop(
+    lock: Arc<Mutex<ProcessLock>>,
+    stop: Arc<StopSignal>,
+    lease_seconds: u32,
+    interval: Duration,
+) {
+    while !stop.wait(interval) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let mut guard = lock
+                .lock()
+                .map_err(|_| IwError::internal("process lock mutex is poisoned"))?;
+            guard.renew(Utc::now(), lease_seconds)
+        }));
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => {
+                stop.request_stop();
+                break;
+            }
+        }
+    }
+}
+
+/// Check the live row while holding the local lock value.
+fn lock_is_current(lock: &Mutex<ProcessLock>, now: DateTime<Utc>) -> Result<bool> {
+    let guard = lock
+        .lock()
+        .map_err(|_| IwError::internal("process lock mutex is poisoned"))?;
+    guard.verify(now)
+}
+
+/// Best-effort release used by the failure paths and [`WorkerPool::stop`].
+fn release_lock(lock: &Mutex<ProcessLock>) -> Result<bool> {
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.release()
+}
+
+fn join_quietly(handles: Vec<JoinHandle<()>>) -> Option<IwError> {
+    let mut failure = None;
+    for handle in handles {
+        if handle.join().is_err() && failure.is_none() {
+            failure = Some(IwError::internal("a worker thread panicked"));
+        }
+    }
+    failure
+}

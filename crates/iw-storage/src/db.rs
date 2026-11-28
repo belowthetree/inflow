@@ -348,6 +348,24 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         return verify_schema(connection, path);
     }
 
+    // M2: v1 → v2 adds only the cross-process locks table. The immediate
+    // transaction serialises concurrent openers; IF NOT EXISTS makes a second
+    // opener that read v1 before waiting harmless, and no job row is rewritten.
+    if version < schema::SCHEMA_VERSION {
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| storage("failed to begin the v1 to v2 migration", &error))?;
+        transaction
+            .execute_batch(schema::LOCKS_DDL)
+            .map_err(|error| storage("failed to create the locks table", &error))?;
+        transaction
+            .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
+            .map_err(|error| storage("failed to record schema version 2", &error))?;
+        transaction
+            .commit()
+            .map_err(|error| storage("failed to commit the v1 to v2 migration", &error))?;
+    }
+
     // Existing database: the tokenizer is recorded metadata, not a per-open
     // guess, so a mismatched tokenizer is a hard schema error.
     let stored: Option<String> = connection
@@ -372,7 +390,8 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
             ErrorCode::SchemaError,
             "database is missing FTS tokenizer metadata",
         )),
-    }
+    }?;
+    verify_schema(connection, path)
 }
 
 /// Verify that every expected table exists and that SQLite agrees the file is sane.

@@ -36,6 +36,8 @@ user-invocable: true
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
 | Rust 工作区（M0） | `docs/modules/rust-workspace.md` | `Cargo.toml`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
 | Rust 存储层（M1） | `docs/modules/rust-storage.md` | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
+| Rust 用例核心（M1.5） | `docs/modules/rust-core.md` | `crates/iw-core/`、`desktop/src/bridge/generated/` |
+| Rust 后台任务（M2） | `docs/modules/rust-jobs.md` | `crates/iw-jobs/` |
 
 设计与契约文档（只在需要背景、契约细节或历史决策时读）：
 
@@ -68,14 +70,16 @@ user-invocable: true
 
 ## 3. 委派子代理执行
 
-- 用 `subagent` 派发独立任务；任务需要延续当前对话上下文（审查本次改动、接着做后续步骤）时用 `subagent_fork`。
+> 拆成多个子代理任务时，按 `subagent-dispatch` 技能执行：**先列任务卡方案 → 用 `dsh-opencode-go`/`deepseek-v4.1-flash` 分任务派发 → 每个（批）完成后主代理对照方案审查 → 通过才派下一批**。本节与它冲突时以 `subagent-dispatch` 为准。
+
+- 用 `subagent` 派发独立任务；任务需要延续当前对话上下文（审查本次改动、接着做后续步骤）时用 `subagent_fork`（注意：`subagent_fork` 不接受 `provider`/`model`，要指定 flash 模型只能用 `subagent`）。
 - 每个 prompt 必须自包含，缺一不可：
   - 仓库路径 `E:\Project\InfoWorld`，以及「先读哪几份模块文档/设计文档的哪些小节」；
   - 目标行为与验收标准（可运行的测试或明确断言）；
   - 允许修改的文件边界，明确禁止改动其他文件与公共契约；
   - 约束：不执行 `git commit`/`push`/任何 Git 变更；不写真实用户数据目录（用临时目录）；不绕过应用服务直接写库；不做与任务无关的格式化；
   - 完成时要交付：改动文件清单、关键决策、已跑的命令与结果、未完成或未验证的部分，以及需要更新的模块文档条目草稿。
-- 相互独立的任务并行派发；有依赖的串行，不要假设并行结果可用。
+- 相互独立的任务并行派发；有依赖的串行，不要假设并行结果可用；默认**一批一关**——当前批次审查通过后再派下一批。
 - 子代理完成后由主代理审查，不要重复它已经做完的工作；需要返工时用 `send_message` 让它改，或自己在审查阶段直接修。
 
 ## 4. 审查

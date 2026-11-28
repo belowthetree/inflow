@@ -5,20 +5,35 @@
  * - 核心服务负责持久化、分类、索引和任务；
  * - 桌面端只通过 DesktopBridge 读写，不直接接触数据库或文件。
  *
- * 字段命名与 docs/information-butler-design.md 中的领域模型保持可映射关系，
- * 但这里刻意只暴露界面当前需要的子集。
+ * M1.5 起，嵌入式 Rust 核心（`iw-core::dto`）经 ts-rs 生成到 `./generated`，
+ * 本轮竖切使用的 DTO 由本文件直接 re-export，不再保留第二份手写定义。
+ * 尚未迁移的 Agent/任务/模型/存储/解析类型，以及 Mock 需要的输入类型
+ * （`CaptureTextInput` 的可选 tags、`SearchItemsInput`、`CaptureFileResult`）
+ * 仍留在这里，M7 全量切换生成类型时再删除。
  */
 
-/** 与核心 `domain.enums.ItemType` 保持同名，便于后续 IPC 直接映射。 */
-export type ItemType =
-  | "note"
-  | "document"
-  | "webpage"
-  | "image"
-  | "audio"
-  | "video"
-  | "file"
-  | "other";
+import type {
+  ItemType,
+  LibraryItem,
+  SecurityLevel,
+  StorageMode,
+} from "./generated";
+
+/** 本轮竖切已迁移的 DTO：唯一出处是 `desktop/src/bridge/generated/`（生成物，禁止手改）。 */
+export type {
+  CaptureTextResult,
+  ItemSource,
+  ItemType,
+  LibraryItem,
+  SearchItemsResult,
+  SecurityLevel,
+} from "./generated";
+
+/**
+ * 保存方式的对外名称沿用 `SaveMode`，真实定义是 generated 的 `StorageMode`。
+ * 保留这个别名只为不动现有界面与 Mock 的 import；M7 全量切换生成类型时可统一改名。
+ */
+export type { StorageMode as SaveMode } from "./generated";
 
 export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
   note: "笔记",
@@ -32,21 +47,20 @@ export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
 };
 
 /**
- * 与设计文档一致的安全级别。secret 仅作类型预留：本轮没有保险库，
- * Mock 会拒绝收入秘密内容，接入核心后也必须由核心侧过滤和隔离。
+ * 安全级别来自 generated 的 `SecurityLevel`。secret 仍只作类型预留：
+ * 嵌入式核心以 `secret_not_supported` 明确拒绝，不允许伪造成功。
  */
-export type SecurityLevel = "normal" | "private" | "secret";
-
 export const SECURITY_LEVEL_LABELS: Record<SecurityLevel, string> = {
   normal: "普通",
   private: "私密",
   secret: "秘密",
 };
 
-/** 三种保存方式，首期只用到 inline；其余为后续收入文件/链接预留。 */
-export type SaveMode = "inline" | "managed" | "reference";
-
-export const SAVE_MODE_LABELS: Record<SaveMode, string> = {
+/**
+ * 三种保存方式（generated `StorageMode` 的别名）。首期只用到 inline；
+ * 其余为后续收入文件/链接预留。
+ */
+export const SAVE_MODE_LABELS: Record<StorageMode, string> = {
   inline: "文本入库",
   managed: "受管复制",
   reference: "原址引用",
@@ -74,6 +88,9 @@ export const FORMAT_LABELS: Record<string, string> = {
 /**
  * 把核心的格式 token 转成展示文案：已知 token 用固定标签，未知 token 转大写，
  * 空值（缺省、null 或空字符串）返回 null，调用方据此隐藏格式徽标。
+ *
+ * `LibraryItem.format` 的类型来自 generated 的 `ItemFormat`；这里仍接受任意
+ * 字符串，便于旧核心升级后多出的 token 继续展示而不是先报类型错误。
  */
 export function formatLabel(format?: string | null): string | null {
   const token = format?.trim().toLowerCase();
@@ -83,41 +100,14 @@ export function formatLabel(format?: string | null): string | null {
   return FORMAT_LABELS[token] ?? token.toUpperCase();
 }
 
-export interface ItemSource {
-  kind: "text" | "url" | "file";
-  /** 面向用户的来源描述，例如“手动输入”或原始文件名。 */
-  label: string;
-  /** 原始 URL 或路径。本地路径可能包含隐私，界面默认不展开。 */
-  location?: string;
-}
-
-export interface LibraryItem {
-  id: string;
-  title: string;
-  /** 决定默认视图，不限制条目的其他视图。 */
-  primaryType: ItemType;
-  /** 当前规范文本：真实桥接取最新文档的 canonical_text，无文档时为空字符串。 */
-  content: string;
-  /**
-   * 展示用标签。由核心的本地分类规则生成；Mock 预览使用输入标签。
-   */
-  tags: string[];
-  /** 核心分类的展示类别，例如“文档”“笔记”“网页”。 */
-  category?: string | null;
-  /**
-   * 核心归一化后的格式 token，例如 pdf / word / markdown；未知格式或 URL 条目
-   * 为 null，旧版本核心不返回该字段时按 null 处理。
-   */
-  format?: string | null;
-  source: ItemSource;
-  securityLevel: SecurityLevel;
-  saveMode: SaveMode;
-  /** ISO 8601 UTC 时间字符串。 */
-  createdAt: string;
-  updatedAt: string;
-  revision: number;
-}
-
+/**
+ * 文本收入输入。
+ *
+ * `text`/`title`/`securityLevel` 与 generated 的 `CaptureTextInput` 同名同形，
+ * 但这里额外保留 Mock 预览使用的可选 `tags`（嵌入式核心由本地分类生成标签，
+ * serde 会忽略未知字段，不接收也不应用显式 tags）。因此本类型不 re-export，
+ * 由本文件手写维护。
+ */
 export interface CaptureTextInput {
   text: string;
   /** 为空时由核心服务（Mock 中由本地规则）从正文推导标题。 */
@@ -126,12 +116,7 @@ export interface CaptureTextInput {
   securityLevel?: SecurityLevel;
 }
 
-export interface CaptureTextResult {
-  item: LibraryItem;
-  /** 后台解析/索引任务 ID；文本收入按契约为 null。 */
-  jobId: string | null;
-}
-
+/** 文件收入结果；文件收入尚未移植到嵌入式核心，该形状暂由本文件维护。 */
 export interface CaptureFileResult {
   item: LibraryItem;
   /** 文件收入创建的解析任务 ID；后台 Worker 完成后才会有正文。 */
@@ -141,12 +126,6 @@ export interface CaptureFileResult {
 export interface SearchItemsInput {
   query?: string;
   limit?: number;
-}
-
-export interface SearchItemsResult {
-  items: LibraryItem[];
-  total: number;
-  query: string;
 }
 
 export type JobStatus =
@@ -486,7 +465,9 @@ export type BridgeRuntime = "mock" | "tauri";
  * Rust 命令的序列化错误负载。
  *
  * Tauri 会把命令的 `Err` 值原样作为 invoke 的 rejection 值，因此这里与
- * `src-tauri/src/core/error.rs` 的 `CoreError` 保持结构一致。
+ * `iw-domain` 的 `IwError { code, message, details }` 保持结构一致。
+ * `code` 是稳定领域码（例如 `validation_error`、`unsupported_operation`、
+ * `secret_not_supported`），桥接层必须原样透传。
  */
 export interface CoreCommandErrorPayload {
   code: string;

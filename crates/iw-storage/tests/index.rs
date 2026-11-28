@@ -7,15 +7,17 @@
 use std::sync::Mutex;
 
 use chrono::{TimeZone, Utc};
+use iw_domain::enums::{CloudPolicy, ItemType, SecurityLevel};
 use iw_domain::ids::{DocumentId, ItemId};
-use iw_domain::models::Document;
+use iw_domain::models::{Document, Item};
 use iw_domain::retrieval::SearchFilters;
 use iw_domain::Result;
 use iw_storage::db::{ts_to_micros, Db};
 use iw_storage::index::{
-    active_generation, ensure_current, index_document, prune_generations, rebuild, reindex_item,
-    status, ChunkDraft, Chunker, GenerationStatus,
+    active_generation, ensure_current, index_document, index_document_in_transaction,
+    prune_generations, rebuild, reindex_item, status, ChunkDraft, Chunker, GenerationStatus,
 };
+use iw_storage::repositories;
 use iw_storage::search::search_chunks;
 use iw_testkit::TempDataDir;
 use rusqlite::params;
@@ -90,6 +92,25 @@ fn domain_document(document_id: &str, item_id: &str, revision: u32, text: &str) 
         None,
     )
     .expect("build a domain document")
+}
+
+fn domain_item(item_id: &str, title: &str) -> Item {
+    Item::from_parts(
+        ItemId::parse(item_id, "item_id").expect("item id"),
+        title,
+        ItemType::Note,
+        SecurityLevel::Normal,
+        CloudPolicy::LocalOnly,
+        1,
+        base_time(),
+        base_time(),
+        None,
+        None,
+        None,
+        &[],
+        None,
+    )
+    .expect("build a domain item")
 }
 
 /// Split a document into chunks of at most `size` characters.
@@ -763,4 +784,189 @@ fn a_word_that_only_appears_in_the_heading_is_still_searchable() {
         .read(|conn| search_chunks(conn, "正文内容", 10, 1, &SearchFilters::none()))
         .expect("search the body word");
     assert_eq!(body_hits.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Indexing inside the caller's transaction (M1.5 / T1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn index_document_in_transaction_commits_with_the_callers_writes() {
+    let (_dir, db) = temp_db();
+    insert_item(&db, ITEM_A, "第一份文档");
+    insert_document(&db, DOC_A1, ITEM_A, 1, "初始内容 数据库设计");
+    ensure_current(&db, &TestChunker::new("1")).expect("first build");
+
+    let item = domain_item(ITEM_B, "事务内条目");
+    let document = domain_document(DOC_B, ITEM_B, 1, "事务内文档 独特检索词");
+    let inserted = db
+        .write(|transaction| {
+            repositories::insert_item(transaction, &item)?;
+            repositories::add_document(transaction, &document, item.title())?;
+            index_document_in_transaction(transaction, &TestChunker::new("1"), &document, 1)
+        })
+        .expect("commit the caller's transaction");
+
+    assert_eq!(inserted, 1);
+    let hits = db
+        .read(|conn| search_chunks(conn, "独特检索词", 10, 1, &SearchFilters::none()))
+        .expect("search the new chunk");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].document_id().to_string(), DOC_B);
+
+    // The generation counts are refreshed from the rows written in the same
+    // transaction, so the second document is visible immediately.
+    let current = status(&db, "1").expect("status after the commit");
+    assert_eq!(current.document_count, 2);
+    assert_eq!(current.chunk_count, 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks_fts"), 2);
+}
+
+#[test]
+fn a_caller_failure_rolls_back_the_item_document_and_chunks() {
+    let (_dir, db) = temp_db();
+    let kept_item = domain_item(ITEM_A, "第一份文档");
+    let kept_document = domain_document(DOC_A1, ITEM_A, 1, "初始内容 数据库设计");
+    db.write(|transaction| {
+        repositories::insert_item(transaction, &kept_item)?;
+        repositories::add_document(transaction, &kept_document, kept_item.title())
+    })
+    .expect("insert the kept item and document");
+    ensure_current(&db, &TestChunker::new("1")).expect("first build");
+
+    let item = domain_item(ITEM_B, "会被回滚的条目");
+    let document = domain_document(DOC_B, ITEM_B, 1, "会被回滚的文档");
+    let error = db
+        .write(|transaction| {
+            repositories::insert_item(transaction, &item)?;
+            repositories::add_document(transaction, &document, item.title())?;
+            index_document_in_transaction(transaction, &TestChunker::new("1"), &document, 1)?;
+            Err::<usize, iw_domain::IwError>(iw_domain::IwError::storage(
+                "the caller aborted after indexing",
+            ))
+        })
+        .expect_err("the caller's error must win");
+    assert_eq!(error.code(), iw_domain::ErrorCode::StorageError);
+
+    // No row from the aborted transaction survives, and the generation counts
+    // still describe the rows of the committed document only.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM items"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM documents"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM documents_fts"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks_fts"), 1);
+    assert_eq!(duplicate_chunk_rows(&db), 0);
+    let current = status(&db, "1").expect("status after the rollback");
+    assert_eq!(current.document_count, 1);
+    assert_eq!(current.chunk_count, 1);
+    let hits = db
+        .read(|conn| search_chunks(conn, "会被回滚", 10, 1, &SearchFilters::none()))
+        .expect("search after the rollback");
+    assert!(hits.is_empty(), "rolled-back chunks must not be searchable");
+}
+
+/// A chunker that always fails, so the caller's transaction has to roll back.
+struct FailingChunker;
+
+impl Chunker for FailingChunker {
+    fn version(&self) -> &str {
+        "1"
+    }
+
+    fn chunk(&self, _document: &Document) -> Result<Vec<ChunkDraft>> {
+        Err(iw_domain::IwError::storage("the chunker failed on purpose"))
+    }
+}
+
+#[test]
+fn a_failing_chunker_rolls_back_the_callers_writes() {
+    let (_dir, db) = temp_db();
+    let kept_item = domain_item(ITEM_A, "第一份文档");
+    let kept_document = domain_document(DOC_A1, ITEM_A, 1, "初始内容 数据库设计");
+    db.write(|transaction| {
+        repositories::insert_item(transaction, &kept_item)?;
+        repositories::add_document(transaction, &kept_document, kept_item.title())
+    })
+    .expect("insert the kept item and document");
+    ensure_current(&db, &TestChunker::new("1")).expect("first build");
+
+    let item = domain_item(ITEM_B, "故障分块条目");
+    let document = domain_document(DOC_B, ITEM_B, 1, "故障分块文档");
+    let error = db
+        .write(|transaction| {
+            repositories::insert_item(transaction, &item)?;
+            repositories::add_document(transaction, &document, item.title())?;
+            index_document_in_transaction(transaction, &FailingChunker, &document, 1)
+        })
+        .expect_err("the chunker failure must abort the transaction");
+    assert_eq!(error.code(), iw_domain::ErrorCode::StorageError);
+
+    // The caller's own item and document disappear together with the chunks
+    // that were never written; the first document is untouched.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM items"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM documents"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM documents_fts"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks"), 1);
+}
+
+#[test]
+fn index_document_in_transaction_requires_a_ready_generation_and_is_idempotent() {
+    let (_dir, db) = temp_db();
+    insert_item(&db, ITEM_A, "第一份文档");
+    insert_document(&db, DOC_A1, ITEM_A, 1, "初始内容 数据库设计");
+    ensure_current(&db, &TestChunker::new("1")).expect("first build");
+
+    let item = domain_item(ITEM_B, "重复索引条目");
+    let document = domain_document(DOC_B, ITEM_B, 1, "重复索引文档 幂等检索词");
+    db.write(|transaction| {
+        repositories::insert_item(transaction, &item)?;
+        repositories::add_document(transaction, &document, item.title())
+    })
+    .expect("insert the second item and document");
+
+    // Missing, non-existent and non-positive generations are refused before a
+    // single chunk row is written.
+    for generation in [0, 2, 99] {
+        let error = db
+            .write(|transaction| {
+                index_document_in_transaction(
+                    transaction,
+                    &TestChunker::new("1"),
+                    &document,
+                    generation,
+                )
+            })
+            .expect_err("a non-ready generation must be rejected");
+        assert_eq!(
+            error.code(),
+            iw_domain::ErrorCode::InvalidParams,
+            "generation {generation}"
+        );
+    }
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks"), 1);
+
+    // Two in-transaction writes replace the document's chunk instead of
+    // appending a second row.
+    for _ in 0..2 {
+        let inserted = db
+            .write(|transaction| {
+                index_document_in_transaction(transaction, &TestChunker::new("1"), &document, 1)
+            })
+            .expect("index the document inside a transaction");
+        assert_eq!(inserted, 1);
+    }
+    assert_eq!(duplicate_chunk_rows(&db), 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks"), 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks_fts"), 2);
+    assert_eq!(status(&db, "1").expect("status").chunk_count, 2);
+
+    // The public entry point delegates to the same implementation, so it
+    // replaces the rows with identical results instead of stacking a third one.
+    let inserted =
+        index_document(&db, &TestChunker::new("1"), &document, 1).expect("index_document");
+    assert_eq!(inserted, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks"), 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM chunks_fts"), 2);
+    assert_eq!(duplicate_chunk_rows(&db), 0);
+    assert_eq!(status(&db, "1").expect("status").chunk_count, 2);
 }

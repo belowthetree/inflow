@@ -1,15 +1,14 @@
-//! The single v1 schema (plan §7).
+//! The current v2 schema (plan §7).
 //!
-//! One DDL, one `PRAGMA user_version`. The rewrite has no compatibility burden
-//! (plan §2.1/D3), so there is no migration chain from the Python schema: a
-//! database is either created from scratch at [`SCHEMA_VERSION`] or rejected.
-//! Later milestones add branches in [`crate::db`] that bump the version.
+//! One current DDL plus explicit `PRAGMA user_version` migration branches in
+//! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
+//! there is no migration chain from the Python schema.
 //!
 //! ## Differences from the Python schema (all deliberate)
 //!
 //! | Python | here | why |
 //! | --- | --- | --- |
-//! | `schema_migrations` table + v1→v6 chain | dropped, `PRAGMA user_version = 1` | no migration burden (§2.1) |
+//! | `schema_migrations` table + v1→v6 chain | dropped, `PRAGMA user_version = 2` | no migration burden (§2.1) |
 //! | ISO-8601 `TEXT` timestamps | `INTEGER` UTC microseconds | sortable, compact, no parse step (§7.2) |
 //! | `unicode61` FTS fallback | `trigram` always | bundled SQLite always has FTS5; S6 proved trigram is strictly better |
 //! | `job_metadata` table | folded into `app_metadata` | §7.1 |
@@ -20,7 +19,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -62,6 +61,22 @@ impl GenerationStatus {
         }
     }
 }
+
+/// Cross-process maintenance and worker locks, introduced in schema v2.
+/// The same DDL is used by fresh creation and the v1→v2 migration.
+pub(crate) const LOCKS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS locks (
+        name TEXT PRIMARY KEY NOT NULL,
+        owner_id TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL,
+        acquired_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        CHECK (length(name) BETWEEN 1 AND 100),
+        CHECK (length(owner_id) = 36),
+        CHECK (fencing_token > 0)
+    );
+    CREATE INDEX IF NOT EXISTS idx_locks_expires ON locks(expires_at);
+";
 
 /// Ordered DDL statements for a fresh database.
 ///
@@ -817,6 +832,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     "CREATE INDEX idx_jobs_item ON jobs(item_id, type, created_at DESC)",
     "CREATE INDEX idx_jobs_status ON jobs(status, updated_at DESC)",
     "CREATE INDEX idx_jobs_subject ON jobs(subject_type, subject_id, created_at DESC)",
+    LOCKS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -852,4 +868,5 @@ pub const TABLES: &[&str] = &[
     "memory_audit",
     "memory_integrity_checks",
     "jobs",
+    "locks",
 ];
