@@ -9,6 +9,11 @@ htmlcov/
 build/
 dist/
 
+# Rust
+target/
+# M0.5 spikes keep native binaries (pdfium.dll, whisper-cli.exe) out of Git
+/spikes/**/lib/
+
 # Node / desktop
 desktop/node_modules/
 desktop/dist/

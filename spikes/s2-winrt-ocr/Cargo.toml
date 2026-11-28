@@ -1,0 +1,30 @@
+# M0.5 / S2 spike: `windows` crate calling WinRT `Windows.Media.Ocr` for Chinese.
+#
+# Standalone on purpose: `spikes/*` is excluded from the root workspace, so this
+# manifest carries its own empty `[workspace]` table (otherwise Cargo would walk
+# up and refuse the build) and pins every version explicitly instead of using
+# `workspace = true`.
+[package]
+name = "spike-s2-winrt-ocr"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+# `windows` is target-gated exactly like the production layout in
+# docs/rust-core-rewrite-plan.md §4.3: only Windows targets pull it in, so the
+# trait seam below still type-checks elsewhere.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }

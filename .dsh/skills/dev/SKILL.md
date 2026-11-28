@@ -34,6 +34,7 @@ user-invocable: true
 | IPC 与常驻核心 | `docs/modules/ipc-runtime.md` | `src/infoworld/ipc/`、`src/infoworld/runtime/` |
 | 桌面界面 | `docs/modules/desktop-ui.md` | `desktop/src/` |
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
+| Rust 工作区（M0） | `docs/modules/rust-workspace.md` | `Cargo.toml`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
 
 设计与契约文档（只在需要背景、契约细节或历史决策时读）：
 
@@ -104,6 +105,9 @@ user-invocable: true
 .\.venv\Scripts\python.exe -m pytest -q tests\test_rag_hybrid.py
 .\.venv\Scripts\python.exe -m pytest -q
 
+# Rust 核心工作区（crates/iw-*）：fmt + clippy(-D warnings) + test 一把跑
+.\scripts\check.cmd
+
 # 桌面：Vitest + 类型检查（必要时再 npm run build）
 cd desktop
 npm test
@@ -112,7 +116,13 @@ npm run typecheck
 # Rust 客户端（工具链按 run.bat 的方式解析；无 cargo 时先跑 .\run.bat check）
 cd desktop\src-tauri
 cargo test
+
+# M0.5 验证项目不在 workspace 内，需要单独跑
+cd spikes\s6-fts5
+cargo test
 ```
+
+- `.ps1` 会被 Windows 默认执行策略拦下，Rust 门禁一律用 `scripts\check.cmd`；`check.ps1` 只在已放宽执行策略的环境或 CI 里直接调用。
 
 - 只改文档或技能文件时，至少跑一次与改动相关的检查，并在回复中说明跑过什么。
 - 失败先判断是否由本次改动引入；因环境缺失（未装 Tesseract/whisper、无 Rust 工具链、无网络）无法执行的用例，必须明确列为「未验证」，不许用「应该没问题」代替。

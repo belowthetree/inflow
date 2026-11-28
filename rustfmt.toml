@@ -1,0 +1,6 @@
+# Formatting rules shared by every crate. `cargo fmt --all` is authoritative;
+# `scripts/check.ps1` runs `cargo fmt --all --check` in CI mode.
+edition = "2021"
+max_width = 100
+use_field_init_shorthand = true
+use_try_shorthand = true

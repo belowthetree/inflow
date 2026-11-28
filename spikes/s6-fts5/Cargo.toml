@@ -1,0 +1,31 @@
+# M0.5 / S6 spike: FTS5 `trigram` vs `unicode61` for Chinese retrieval.
+#
+# Standalone on purpose: `spikes/*` is excluded from the root workspace, so this
+# manifest carries its own empty `[workspace]` table (otherwise Cargo would walk
+# up and refuse the build) and pins every version explicitly instead of using
+# `workspace = true`.
+[package]
+name = "spike-s6-fts5"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+# Same dependency + feature set the production crate will use (FTS5 comes with
+# the bundled amalgamation, so the SQLite version is whatever rusqlite ships).
+rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3"
+
+# This box's MSVC 14.44 `c1.dll` aborts with
+# `D8050: cannot execute c1.dll: failed to get command line into debug records`
+# when cc-rs compiles the 250k-line sqlite3.c amalgamation with `-Z7`. The C
+# code is a dependency build, not code under test, so its debug info is
+# worthless here; DEBUG=0 makes cc-rs drop `-Z7` and the build succeeds.
+[profile.dev.package.libsqlite3-sys]
+debug = false
+# Optimised C in the dev/test profile as well: every timing in this spike is
+# dominated by SQLite, and an `-Od` amalgamation would make the latency table
+# meaningless.
+opt-level = 3

@@ -1,0 +1,4 @@
+# Clippy thresholds. `scripts/check.ps1` runs clippy with `-D warnings`, so
+# anything allowed here is a deliberate, project-wide decision.
+too-many-arguments-threshold = 8
+too-many-lines-threshold = 200

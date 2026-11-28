@@ -1,0 +1,8 @@
+# The repository ships to Windows first; CI and local development both use the
+# stable MSVC toolchain. Required components: rustfmt, clippy.
+#
+# `rustfmt` is intentionally the only pin: the project's private toolchain
+# (..\InfoWorld-toolchain) already installs `stable`, and pinning a version
+# string would make rustup try to download a second toolchain.
+[toolchain]
+channel = "stable"

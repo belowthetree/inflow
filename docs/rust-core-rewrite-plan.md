@@ -1,9 +1,9 @@
 # Rust 重写：用 Rust 替换 Python 核心
 
-> 状态：**草案，未开工**（2026-11-28 起草）
+> 状态：**M0 + M0.5 已交付**（草案 2026-11-28；最近更新 2026-11-28）
 > 范围：`src/infoworld/`（107 个模块文件、41,191 行）→ Cargo workspace
 > 前提：项目处于开发态，**不要求与现有实现兼容**。兼容边界见 §2。
-> 关联：[`README.md`](README.md) 文档索引、[`modules/`](modules/) 模块文档、[`ipc-contract.md`](ipc-contract.md)（将被废止）
+> 关联：[`README.md`](README.md) 文档索引、[`modules/`](modules/) 模块文档、[`modules/rust-workspace.md`](modules/rust-workspace.md)（Rust 工作区当前状态）、[`ipc-contract.md`](ipc-contract.md)（将被废止）
 
 ---
 
@@ -41,7 +41,9 @@
 
 ## 3. 现状基线
 
-### 3.1 代码规模（2026-11-28）
+### 3.1 代码规模（2026-11-28，重写前基线）
+
+> 下表是 M0 开工前的 Python/Rust 基线，用于估算工作量。M0 之后新增的 `crates/` 与 `spikes/` 不在此表内，见 §8「M0 / M0.5 执行口径与偏差记录」。
 
 | 区域 | 文件 | 行数 | 备注 |
 | --- | --- | --- | --- |
@@ -201,7 +203,7 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 | 能力 | 现状（Python） | 目标（Rust） | 风险 |
 | --- | --- | --- | --- |
 | 数据库 | `sqlite3` + FTS5 | `rusqlite`（`bundled`，FTS5 默认开启） | 低 |
-| 中文全文检索 | FTS5 `unicode61` | FTS5 `trigram`（SQLite ≥3.34，bundled 满足） | 中：召回行为变化，需 M0.5 验证 + 评测 |
+| 中文全文检索 | FTS5 `unicode61` | FTS5 `trigram` + **查询词 < 3 字退回原表 LIKE**（S6 结论） | 低（已用 M0.5 数据定案）：trigram 对 ≥3 字覆盖 100%，但 2 字查询恒返回 0 行；索引体积约原文 3.9× |
 | 向量 | 暴力余弦扫描（SQL） | 同上，SQL 照搬；规模上万块后再说 ANN | 低 |
 | Windows 命名管道/令牌 | ctypes | **删除** | — |
 | DPAPI | ctypes `CryptProtectData` | `windows` crate `Win32_Security_Cryptography` | 低 |
@@ -283,7 +285,7 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 **产出**：`crates/iw-storage` 全量。
 
-**内容**：schema v1 + `user_version` 迁移框架、连接池、仓储（items/sources/assets/documents/revisions）、FTS5、索引代际、向量表、对象库、DPAPI 密钥文件、数据目录 ACL、路径解析（`--data-dir` → `INFOWORLD_DATA_DIR` → `bootstrap.json` → 默认）。
+**内容**：schema v1 + `user_version` 迁移框架、连接池、仓储（items/sources/assets/documents/revisions）、FTS5（`trigram`；查询按附录 A-S6 的「< 3 字走原表 LIKE」规则分流）、索引代际、向量表、对象库、DPAPI 密钥文件、数据目录 ACL、路径解析（`--data-dir` → `INFOWORLD_DATA_DIR` → `bootstrap.json` → 默认）。
 
 **验收**：覆盖 `test_storage_*.py`（58 个断言组）；新增崩溃安全测试（写入中途 `std::process::exit`，重启后库完整）；`cargo test -p iw-storage`。
 
@@ -354,6 +356,37 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 **验收**：全仓 `cargo test` 全绿；`npm run tauri build` 产出 NSIS 安装包并按 §16.7 清单通过验收；文档中不再出现 `src/infoworld`。
 
+### M0 / M0.5 执行口径与偏差记录（2026-11-28）
+
+本轮交付 M0（工作区 + `iw-domain` + `iw-testkit` + 检查脚本）与 M0.5（七个技术验证）。以下是落地时对本文口径的补充与偏差，后续里程碑按此执行。
+
+**工作区布局**
+
+| 文件 | 作用 |
+| --- | --- |
+| `Cargo.toml` | 虚拟 workspace：`members = ["crates/*"]`（glob 发现，新增 crate 不必改这里）、`exclude = ["desktop/src-tauri", "spikes/*"]`、`[workspace.dependencies]` 统一版本、release profile（`lto = "thin"`、`opt-level = "s"`，**不设** `panic = "abort"`，解析链路要能用 `catch_unwind`） |
+| `rust-toolchain.toml` | `channel = "stable"`。不锁具体版本号：仓库外的私有工具链只装了 `stable`，锁版本会让 rustup 尝试再下一套 |
+| `rustfmt.toml` | `max_width = 100` 等，`cargo fmt --all` 为权威格式 |
+| `clippy.toml` | 参数/函数长度阈值；检查以 `-D warnings` 跑 |
+| `scripts/check.ps1` | 按 `run.bat` 同款顺序解析工具链（PATH → `INFOWORLD_TOOLCHAIN` → `..\InfoWorld-toolchain`），依次跑 `cargo fmt --all --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`；支持 `-Fix`、`-SkipTests`、`-Package` |
+| `scripts/check.cmd` | Windows 入口。默认执行策略（Restricted / RemoteSigned）会拒绝运行未签名 `.ps1`，这里用 `-ExecutionPolicy Bypass` 只对本次进程放行，不改系统设置 |
+
+**偏差**：M0.5 的七个验证放在 `spikes/sN-*/` 的**独立 cargo 项目**里，不放进 workspace。理由：`pdfium-render`、`windows`、`rmcp`、`ts-rs` 这几组重/平台相关依赖不应进入核心构建图，M1 的 `cargo test` 不能被原生库缺失拖死。每个 spike 目录自带空 `[workspace]` 表，`spikes/**/lib/`（原生 dll）已在 `.gitignore` 里。**保留策略**：验证结论虽已进附录 A，但 `spikes/` 里的适配器与 DDL 会被 M1/M3/M7 直接移植，因此暂留到对应里程碑落地；M8 收尾时整目录删除。
+
+**`iw-domain` 契约要点**（后续 crate 照此编码，不得各自发明）
+
+- 错误是**结构体** `IwError { code: ErrorCode, message, details: Map<String, Value> }`，不是 `thiserror` 枚举：稳定码集合收敛在 `ErrorCode`，序列化形状固定 `{"code","message","details"}`（对齐 Python `to_dict()`），`Display` 为 `"{code}: {message}"`。**不带 source 错误链**（要 `Clone` + 可序列化），底层原因在调用点映射成稳定码，必要时放 `details["reason"]`。
+- `ErrorCode` 覆盖 Python 现状全部 `default_code` 与 `code="..."` 字面量，**排除** IPC/运行时传输层专属码（`pipe_*`、`invalid_frame`、`core_already_running` 等，整层在重写后删除）；对照表见 `crates/iw-domain/ERROR_CODES.md`。
+- ID：裸 UUID（v7，小写带连字符）用于 `ItemId`/`SourceId`/`AssetId`/`DocumentId`/`RevisionId`/`JobId`/`ChunkId`/`MemoryEntryId`；`SessionId` 为 `ses_` + 32 位 hex；`AgentRunId` 为 `run-` + 带连字符 uuid。这三条与现状一致，属于 §9 第 20 条之外的引用格式约束。
+- `limits.rs` 是全部数值上限的唯一出处（含解析、任务、检索过滤、`iwmem1.` 前缀）。
+- `iw-testkit` **不得依赖 `iw-domain`**：M1 起 `iw-storage` 会 dev-depend testkit，反向依赖会成环。
+
+**已实测的环境事实**
+
+- 工具链：`cargo 1.100.0`（stable-msvc），`rustfmt 1.11.0`，`clippy 0.1.100`（本轮补装 `rustup component add clippy`）。
+- `rusqlite 0.43` + `bundled` 可在本机编译（MSVC 工具链可用），是 M1 可行的前提。
+- 本机**没有** `whisper-cli.exe`、没有 Tesseract、没有 whisper 模型；`pdfium.dll` 可从 `.venv` 的 `pypdfium2_raw` 取得。
+
 ---
 
 ## 9. 必须保持的语义不变量
@@ -407,13 +440,16 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 | 风险 | 概率 | 影响 | 缓解 |
 | --- | --- | --- | --- |
-| PDF/Office 中文抽取质量下降 | 中 | 高 | M0.5 用真实样张对比；保留 pypdf 输出作参考基线；必要时 pdfium 文本 + lopdf 双路 |
-| PPTX crate 太年轻 | 高 | 中 | 直接准备 `zip`+`quick-xml` 兜底，只做"抽文本"，不做版式 |
-| 单进程崩溃拖垮 UI | 中 | 中 | 解析在独立线程 + `catch_unwind`；SQLite WAL 保证一致性；OCR/ASR 本就进程外 |
+| PDF/Office 中文抽取质量下降 | ~~中~~ **已排除（M0.5 S1/S3）** | 高 | pdfium 的 CJK 抽取与 pypdf 逐项一致；DOCX/XLSX 覆盖度达标。PDF 的 `thread_safe` 全局锁会串行化 FFI（并发靠文档级并行），多栏/浮层文本顺序仍未验证 |
+| PPTX crate 太年轻 | **已发生（M0.5 S3）** | 中 | `pptx 0.1.0` 读不到表格文字 → 改手写 `zip`+`quick-xml`（约 150 行，已实现并有双路回归测试），M3 按此排期 |
+| 中文 FTS 召回退化 | ~~中~~ **已排除（M0.5 S6）** | 中 | `trigram` 对 ≥3 字覆盖 100%，但 **2 字查询恒 0 行**：查询 < 3 字必须退回原表 LIKE；LIKE 不能加 `ESCAPE`，否则索引失效（2.85 ms → 23.8 ms）；索引体积约原文 3.9× |
+| WinRT OCR 依赖系统语言包 | 中 | 中 | 本机已有 `zh-Hans-CN`；`OcrEngine` 不可用时返回 `ocr_unavailable` 并在设置页提示装语言包，Tesseract 作兜底。`StorageFile` 在本进程内被系统拒绝（`E_ACCESSDENIED`），必须走内存流 |
+| MCP 协议演进 | 中 | 中 | `rmcp` 的 `LATEST`（2026-07-28）已移除 `initialize` 并自动回退到 `2025-11-25`；不要把协议版本写死。rmcp 不保护 stdout，业务打印必须走 stderr |
+| 单进程崩溃拖垮 UI | 中 | 中 | 解析在独立线程 + `catch_unwind`；SQLite WAL 保证一致性；OCR/ASR 本就进程外。注意 `docx-rs` 内部有 `.expect()`，`catch_unwind` 不能省 |
 | 多进程并发写冲突 | 中 | 中 | `BEGIN IMMEDIATE` + 重试；租约保证任务不重复；重建/升级独占 |
 | Rust 开发速度下降，尤其 memory 11.9k 行 | 高 | 中 | memory 最后做；SQL 原样搬运；先把 226 个断言改写成 Rust 断言再写实现（测试先行） |
 | 原生依赖分发（pdfium.dll、WebView2、whisper 模型） | 中 | 高 | M8 干净机器验证；`pdfium.dll` 与 exe 同目录；模型按需下载或用户指定路径 |
-| `ts-rs` 生成的类型与 React 用法冲突 | 低 | 低 | M0.5 S7 提前验证；不行换 `specta` |
+| `ts-rs` 生成的类型与 React 用法冲突 | ~~低~~ **已排除（M0.5 S7）** | 低 | 生成类型在 `tsc --strict` 下 0 错误且能约束调用方；注意 `u64`/`i64` 默认映射成 `bigint`、`skip_serializing_if` 必须配 `#[ts(optional)]` |
 | 重写过程中需求继续变化 | 中 | 中 | 里程碑内冻结需求，只允许 bug 级改动；新需求进 M8 之后 |
 
 ---
@@ -489,7 +525,35 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 决定性因素不是识别速度，而是**是否引入 Python 运行时**。`whisper-cli` 在每一项上都不落后，且只在最后一项略逊，因此选它。
 
-模型不进安装包（`tiny` 约 75 MB、`large-v3` 约 3 GB），放 `<data>/models/whisper/`，首次使用时下载或由用户指定路径。
+### 15.2 模型从哪来
+
+`whisper-cli` 只是推理程序，**不含权重**，必须用 `-m <ggml 模型>` 指定；它自己不会联网下载。这是当前 Python 实现要求设置 `INFOWORLD_WHISPER_MODEL` 的原因。
+
+权重来源是固定的：
+
+- 原始权重是 OpenAI Whisper，**MIT 许可**，可再分发。
+- whisper.cpp 把 `.pt` 转成 ggml `.bin`，官方托管在 HuggingFace [`ggerganov/whisper.cpp`](https://huggingface.co/ggerganov/whisper.cpp)（whisper.cpp 仓库的 `models/download-ggml-model.sh` 也是从同一处拉）。
+- 下载地址形如 `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin`；HuggingFace 模型卡同时给出每个文件的 **SHA1**，可直接做校验。
+
+常用档位（体积与 SHA1 取自该模型卡）：
+
+| 文件 | 体积 | 定位 |
+| --- | --- | --- |
+| `ggml-tiny.bin` | 75 MiB | 兜底，中文质量差 |
+| `ggml-base.bin` | 142 MiB | 勉强可用 |
+| `ggml-small.bin` | 466 MiB | 中文可用起点 |
+| `ggml-medium.bin` | 1.5 GiB | 质量优先 |
+| `ggml-large-v3.bin` | 2.9 GiB | 最高质量，慢 |
+| `ggml-large-v3-turbo.bin` | 1.5 GiB | 质量接近 large、速度快 |
+| `ggml-large-v3-turbo-q5_0.bin` | 547 MiB | **推荐折中**：量化后接近 large 质量 |
+
+获取策略（三条都要支持，按优先级）：
+
+1. **用户指定**：设置里填已有文件路径，等价于现状的 `INFOWORLD_WHISPER_MODEL`。
+2. **应用内下载**（默认引导）：固定 URL + SHA1 校验 + 临时文件 + 原子改名，落到 `<data>/models/whisper/`；下载可取消、可续传，失败不留下半个文件。
+3. **离线/内网**：从本地文件导入，或指向私有镜像；内网环境不访问 HuggingFace。
+
+为什么不捆绑模型：`tiny` 也要 75 MiB、`large-v3` 约 2.9 GiB，放进去会让 25–35 MB 的安装包变成 100 MB+ 甚至 3 GB，而且用户 90% 用不到。安装包只带 `whisper-cli.exe`（3–6 MB），模型按需获取。
 
 ---
 
@@ -563,19 +627,98 @@ NSIS 安装包 **25–35 MB**（不含模型、不含 WebView2 离线包）；�
 
 ---
 
-## 附录 A：M0.5 验证结论（待填）
+## 附录 A：M0.5 验证结论
 
-| # | 结论 | 日期 | 备注 |
+验证代码在 `spikes/sN-*/`（独立 cargo 项目，**不在** workspace 内：`exclude = ["spikes/*"]`，每个目录自带空 `[workspace]`）。结论落定后整目录可删，数据留在本节。
+
+| # | 结论 | 日期 | 关键数据 |
 | --- | --- | --- | --- |
-| S1 | 未验证 | — | |
-| S2 | 未验证 | — | |
-| S3 | 未验证 | — | |
-| S4 | 未验证 | — | |
-| S5 | 未验证 | — | |
-| S6 | 未验证 | — | |
-| S7 | 未验证 | — | |
+| S1 | **通过**（不换 `lopdf` / `pdftoppm`） | 2026-11-28 | 3 个中文 PDF 的 CJK 字符数与 pypdf 基线逐项一致（4,840 / 13,661 / 670），0 个 U+FFFD；20 页 300 dpi 渲染位图 2479×3508、纯 render 9.7–12.6 ms/页 |
+| S2 | **通过** | 2026-11-28 | 本机已装 `zh-Hans-CN`；识别文本与 Python `winsdk` 适配器逐字节一致；后台 worker 线程可用（每线程 `RoInitialize(MTA)`） |
+| S3 | DOCX/XLSX **通过**；PPTX **换方案**（`zip` + `quick-xml` 手写） | 2026-11-28 | `docx-rs 0.4.22` 读到段落/样式/粗斜体/列表/表格 9 格/页眉脚/超链接；`calamine 0.38.0` 读到 3 个中文 sheet 名/47 格/日期/长文本；`pptx 0.1.0` 读不到表格文字（`has_table: bool` 无 API），兜底路线 239 字 vs crate 207 字 |
+| S4 | **契约层通过；真实转写未验证** | 2026-11-28 | 20 个测试覆盖 argv、输出清洗、超时杀进程、11 类错误码；本机无 `whisper-cli.exe` 与 ggml 模型，真实转写按运行时条件跳过 |
+| S5 | **通过**（不手写 JSON-RPC） | 2026-11-28 | `rmcp 3.12.0`，按行 JSON 帧；`initialize` / `tools/list` / `tools/call` / 未知方法 / 字符串 id 共 8 个测试全通 |
+| S6 | **通过（严格优于现状）**：采用 `trigram` + 「查询 < 3 字退回 LIKE」混合策略 | 2026-11-28 | 472 段中文语料、12 条查询：unicode61 覆盖 19.9%（整段中文=1 个 token）；trigram ≥3 字覆盖 100%、2 字恒为 0 行；混合路径召回与现状 LIKE 持平（覆盖 1.000）且多出 BM25 排序 |
+| S7 | **通过**（不换 `specta`） | 2026-11-28 | `ts-rs 12.0.1` + `tsc` 7 严格模式 0 错误；12 个生成文件两次导出 SHA-256 一致；生成的联合类型能真正约束调用方 |
+
+### S1 pdfium-render：移植要求
+
+- DLL 定位顺序：`IW_PDFIUM_DLL` → `<exe 同目录>/pdfium.dll` → `.venv` 里的 `pypdfium2_raw/pdfium.dll`（开发期）。生产按 §16.4 走 `resource_dir()`。
+- **`Pdfium::bind_to_library` 每进程只能成功一次**（`pdfium-render 0.9.6` 内部用全局 `OnceLock`），`iw-parsing` 必须单点初始化并把句柄向下传，重复调用会返回 `PdfiumLibraryBindingsAlreadyInitialized`。
+- `thread_safe` 特性把所有 FFI 串行化在一个全局锁后面：多线程解析 PDF **不会**扩容，解析 worker 池的并发度要靠「文档级并行 + 每文档串行」而不是线程数。
+- 文本顺序在简单单栏排版上正确；多栏/浮层文本顺序**未验证**，M3 需要保留 pypdf 输出作为回归基线（本机 pypdf 可用）。
+- pdfium 不做 OCR，扫描版 PDF 仍走 S2 的 OCR 引擎；C++ 侧访问违例 `catch_unwind` 接不住（与现状 pypdfium2 同级风险）。
+- 分发：`pdfium.dll` ≈ 7.5 MiB，随安装包同目录（`bundle.resources` map 形式）。
+
+### S2 WinRT OCR：移植要求
+
+- 用 `windows 0.62`；阻塞等待用 `IAsyncOperation::join()`（**不是** `get()`），`initialize_mta()` 在 0.62 已不存在，用 `RoInitialize(RO_INIT_MULTITHREADED)`。
+- 每个 worker 线程各自建 `OcrEngine` 并做一次公寓初始化；`RPC_E_CHANGED_MODE` 视为已初始化继续用（STA 线程也能识别）。
+- OCR 必须跑在 `iw-jobs` 的普通 worker 线程，**不要**放 Tauri 主线程或 tokio 线程：`join()` 用 `WaitForSingleObject` 阻塞且不泵消息，放主线程会卡 UI。
+- 用 `OcrResult::Lines()` 还原行结构，别用 `Text()`（会把多行并成一行）；行结构是分块证据。
+- **不要用 `StorageFile::GetFileFromPathAsync`**：在本进程内对任意路径都返回 `E_ACCESSDENIED`（MTA/STA 都一样，同一文件用 Python `winsdk` 却成功，根因未查明）。改用 `std::fs::read` + `InMemoryRandomAccessStream`，生产链路本来就手握字节。
+- 错误码映射：无引擎/无语言包/非法语言标签 → `ocr_unavailable`；HRESULT 失败 → `ocr_failed`；清洗后为空 → `ocr_no_text`。`OcrEngine::MaxImageDimension` 实测 10000 px，A4@300dpi 安全。
+
+### S3 Office 读取：移植要求
+
+- **DOCX 用 `docx-rs 0.4.22`**：段落、样式 id、粗斜体、列表文本、表格逐格、页眉、页脚、超链接文本与目标都读到；页眉页脚比 Python 基线更多，M3 的回归基线要按新实现重生成，否则会出现「内容变多」的假失败。关掉默认 `image` feature（`image` 不进依赖图）。
+- 读不到：内嵌图片内容（只计数）、文档标题/作者（需自行读 `docProps/core.xml`，十几行 `quick-xml`）、修订/域/内容控件、列表 `numPr`（只能凭样式 id 判定成员）。合并单元格未验证。
+- **XLSX 用 `calamine 0.38.0`**：中文 sheet 名、数值（`299` 不是 `299.0`）、日期（`2026-01-15`）、长文本、空行都正确。公式**值**依赖缓存值（样张无缓存即读不到，与现状 `data_only=True` 语义等价）；公式**文本**要额外走 `worksheet_formula`。合并区域要用 `merge_cells_by_sheet_name`，`worksheet_range` 不会铺满。日期识别依赖数字格式，纯文本日期仍是字符串——要与 `xlsx_parser.py` 对齐。
+- **PPTX 不用 `pptx` crate**：它能编译、能给正文/备注/标题，但 `GraphicFrame` 只暴露 `has_table: bool`，表格文字完全读不到，而现有 Python 解析器是读表格的——直接采用就是能力回退。改用 `zip` + `quick-xml` 手写（约 150 行）：按 `p:sldIdLst` 定序、抽 `<a:t>`、跳过备注里的 `a:fld` 页码域。M3 排期直接按兜底方案做，不要再评估该 crate。
+- `docx-rs` 读取路径内部有 `.expect(...)`：统一解析入口必须保留 `catch_unwind`（截断样张未触发不代表永不 panic）。三种格式的截断样张都返回 `Err(invalid_office_package)` 而不是 panic。
+- 冷编译 13.2 s / 70 个 crate，release rlib 合计约 34 MB（含元数据；安装包体积 M7 复测）。
+
+### S4 whisper-cli：契约与待办
+
+- 参数：`-m <model> -f <audio> -l zh -otxt -of <prefix>`，读回 `<prefix>.txt`（UTF-8）；stderr 只做 lossy 诊断并截断（≤ 1 KiB），不入库。
+- 错误码映射（与 `asr.py` 一致）：binary/model 缺失 → `transcription_unavailable`；spawn 失败 → `transcription_unavailable`；超时/非零退出/输出不可读/非 UTF-8 → `asr_failed`（带 `details["reason"]`）；退出 0 但无输出文件、或清洗后为空 → `asr_no_text`。
+- **与 Python 现状的差异**：「退出 0 但没有输出文件」在 Python 记为 `asr_failed`，这里定为 `asr_no_text`。M3 移植时以本表为准并同步更新模块文档。
+- 超时用 `try_wait` 轮询 + `kill` + `wait` 回收；必须边跑边排空 stdout/stderr，否则 100 KiB 输出就会把管道堵死（已测）。
+- 批处理 shim 的孙进程会继承管道句柄，把读线程拖住数秒；生产只接受 `.exe` 或加 Job Object 杀进程树。
+- **真实转写未验证**：本机没有 `whisper-cli.exe` 与模型。复跑条件：设 `IW_WHISPER_CLI`、`IW_WHISPER_MODEL` 后 `cargo test real_transcription -- --nocapture`。
+
+### S5 rmcp：移植要求
+
+- `rmcp 3.12.0`，features：`server` + `transport-io` + `macros`，`default-features = false`，**不需要 `tower`**；工具 schema 由 `#[derive(JsonSchema)]` 生成（含 `outputSchema`）。
+- 帧格式是**按行 UTF-8 JSON**（无 `Content-Length`），与 Python SDK 2.3.0 一致。
+- `LATEST` 协议版本（2026-07-28）已按 SEP-2567 移除 `initialize`；客户端请求它时服务端会回退到 `2025-11-25`。M7 对接时以实测版本为准，不要把协议版本写死在测试里。
+- 请求**并发处理、响应乱序**（实测 id 顺序 1,5,4,2,3）：写客户端时按 id 关联，别假设 FIFO。
+- rmcp **不保护 stdout**：业务代码的 `println!` 会污染协议流（Python SDK 会重定向）。`iw-cli` 的 MCP 分支必须禁用 stdout 打印或统一走 stderr。
+- 权限拦截点：在单一 `call_tool` 入口按 tool→scope 表拒绝，并过滤 `list_tools`；返回 `{ok:false,error:{code,...}}` 保持现状契约（Python 侧领域失败是 `is_error=false` + 结构化失败体，只有执行失败才 `isError:true`）。
+- 工作量：10 个工具约 520–780 行注册与映射，加策略/错误/输出预算/入口/测试，MCP 层合计约 900–1400 行、3–5 人日。
+
+### S6 FTS5 trigram：M1 的硬规则
+
+语料是 `docs/` 现场抽取的 472 段中文（指纹 `4d760ab1638b55dc`；文档再有改动需按新指纹重跑）。数据（SQLite 3.54.1，`rusqlite 0.43` bundled）：
+
+| 路径 | recall@5 | recall@10 | 覆盖@400 | ≥3 字 recall@10 | <3 字 recall@10 | 体积 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| unicode61 MATCH | 0.168 | 0.190 | 0.199 | 0.245 | 0.094 | 528 KiB |
+| trigram MATCH | 0.319 | 0.446 | 0.636 | **0.701** | **0.000** | 1,244 KiB |
+| trigram LIKE（走索引） | 0.364 | 0.536 | **1.000** | 0.701 | 0.249 | 1,244 KiB |
+| 现状：原表 LIKE（无索引） | 0.364 | 0.536 | 1.000 | 0.701 | 0.249 | 320 KiB |
+
+- **trigram 对 < 3 字的查询静默返回 0 行**（不报错）：`记忆`/`索引`/`向量` 这类两字查询是中文最常见形态，必须分流到 LIKE，不能指望「先 MATCH 查不到再 LIKE」。
+- 分流规则：查询词全部 ≥ 3 字 → FTS `MATCH` + `ORDER BY bm25(...)`；否则 → 原表 `LIKE` + `updated_at DESC`。`<3 字` 走 LIKE **不算降级**，不要置 `degraded`（§9 第 6 条）。
+- **`LIKE` 不要加 `ESCAPE`**：`EXPLAIN QUERY PLAN` 实测带 `ESCAPE '\'` 会让 trigram 的 LIKE 优化失效（`0:` 全扫），2 万行上 `2.85 ms` → `23.8 ms`。需要转义 `%`/`_` 时用单独的模式构造函数，两条路径分开测。
+- DDL 建议：`CREATE VIRTUAL TABLE chunks_fts USING fts5(chunk_id UNINDEXED, item_id UNINDEXED, generation UNINDEXED, title, body, tokenize='trigram')`；LIKE 兜底查 `chunks` 原表并**必须带 `generation = ?`**（§9 第 4 条）。体积按原文 4× 预留。
+- 现状 Python 的 `search.py::should_use_fts` 里「CJK 永不走 FTS」的分支应删掉，规则换成 `chars().count() >= 3`。
+- 未验证：BM25 over trigram 的相关性排序质量（ground truth 是子串命中，MRR 恒 1，测不出排序差异）、短语/NEAR、`detail=none` 体积权衡、WAL 并发构建耗时、2 字查询在 5 万 chunk 规模下的延迟（2 万行实测 22 ms，是 O(n)）。
+
+### S7 ts-rs：移植要求
+
+- `ts-rs 12.0.1` + `chrono-impl` + `serde-json-impl`；`DateTime<Utc>` → `string`（RFC3339，与 serde 一致）。
+- **`u64`/`i64` 默认映射成 `bigint`**，JSON 里根本传不了：必须逐字段 `#[ts(type = "number")]`（推荐，意图明确）或 `#[ts(as = "f64")]`。不要用全局 `TS_RS_LARGE_INT`，否则产物依赖环境变量。
+- `Option<T>` → `T | null`（不是可选属性）；配合 `skip_serializing_if` 时必须补 `#[ts(optional)]`，否则类型说「一定存在、可为 null」而实际会缺 key——`dto.rs` 的 `ItemSource.location` 就属于这一类。
+- `serde_json::Value` → 递归 `JsonValue` 联合（**不是 `any`**）；前端需要显式收窄。
+- 内部 tag 枚举 + `rename_all_fields` 能生成 `{ "type": "start", runId: string } | …` 的判别联合，`CommandResult<T>` 这类泛型信封也能直接生成，不需要手写 `Result<T, ApiError>`。
+- 导出：`TS_RS_EXPORT_DIR` 是运行时变量、默认 `./bindings` 会随 cwd 漂移；用 `CARGO_MANIFEST_DIR` 绝对路径。ts-rs 不生成 barrel，需要导出 bin 自己扫目录写 `index.ts`。建议把「重新导出 + 比对 git 差异」做成 CI 门禁（产物是确定性的）。
+- M7 删 `dto.rs` 的实际体量：2,445 行 / 32 个 struct / 23 个映射函数（方案里的 2,243 已漂移），估算 1.5–2.5 人日。
 
 ## 附录 B：变更记录
 
-- 2026-11-28：确认 Q1（删守护进程）、Q2（接受多进程并发写）、Q4（`whisper-cli` sidecar）、Q5（Tauri 安装包）；新增 §4.3 跨平台三方案对比（暂定 B）、§15 决策记录与 §16 发布打包；Q3 待确认。
+- 2026-11-28：M0.5 七项验证全部给出结论（S1/S2/S5/S7 通过；S3 DOCX/XLSX 通过、PPTX 换 `zip`+`quick-xml`；S4 契约层通过、真实转写因缺 `whisper-cli.exe` 与模型未验证；S6 采用 `trigram`+`<3 字 LIKE` 混合并连带修正 §6 与 M1 口径）。每项附「移植要求」小节，把对 M1/M3/M4/M7 的硬约束写清楚。M0 落地 `crates/iw-domain`、`crates/iw-testkit`、`scripts/check.ps1|.cmd`，`cargo test --workspace` 113 项通过。`spikes/` 暂留作 M1–M7 的参考实现，M8 收尾时整目录删除。
+
+- 2026-11-28：补充 §15.2：whisper.cpp 模型来源（HuggingFace `ggerganov/whisper.cpp`，MIT）、档位体积与 SHA1 校验、三条获取策略（用户指定 / 应用内下载 / 离线导入）；仍为文档，未实施。
+- 2026-11-28：确认 Q3=B（可编译跨平台核心），§4.3 与 §15 同步；确认 Q1（删守护进程）、Q2（接受多进程并发写）、Q4（`whisper-cli` sidecar）、Q5（Tauri 安装包）；新增 §4.3 跨平台三方案对比、§15 决策记录与 §16 发布打包。
 - 2026-11-28：初稿。基于 2026-11-28 的代码基线（Python 41,191 行 / Rust 4,441 行 / 866 个测试函数）制定全量 Rust 替换方案；未开工。

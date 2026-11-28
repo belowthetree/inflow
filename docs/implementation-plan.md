@@ -3,7 +3,10 @@
 > 对应方案：`docs/information-butler-design.md`  
 > 当前目标：先交付可运行、可测试的本地核心垂直切片，再逐层增加桌面集成、解析、RAG、Agent 和安全能力。
 
-## 当前执行状态（2026-11-27）
+## 当前执行状态（2026-11-28）
+
+> **新目标：用 Rust 全量替换 Python 核心。** 从本轮起，迭代计划以 [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) 为准；本文件 §1–§4 的 Python 迭代记录转为历史归档，§5 审查清单继续有效。Rust 侧当前进度：M0（工作区 + `iw-domain` + `iw-testkit`）与 M0.5（七项技术验证）已交付，见 [`implementation-review-round8.md`](implementation-review-round8.md)；Python 核心仍是唯一可运行实现，未改动。
+
 
 - IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`；第三轮见 `docs/implementation-review-round3.md`；第四轮见 `docs/implementation-review-round4.md`；第五轮见 `docs/implementation-review-round5.md`。
 - IW-5/IW-6 已提交为 `645f273 feat: add resident core, IPC transport, and real desktop bridge`。

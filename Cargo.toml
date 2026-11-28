@@ -1,0 +1,41 @@
+# InfoWorld Rust workspace (target architecture, see docs/rust-core-rewrite-plan.md).
+#
+# Layout rules that every crate must respect:
+#   * members are discovered by the `crates/*` glob, so adding a crate needs no
+#     edit here;
+#   * `desktop/src-tauri` keeps its own lockfile and joins the workspace in M7;
+#   * `spikes/` holds the throwaway M0.5 technical-validation projects. They are
+#     excluded on purpose: pdfium / windows / rmcp / ts-rs dependencies must not
+#     enter the core build graph, and the spikes are deleted once their
+#     conclusions are recorded in the plan document (appendix A).
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["desktop/src-tauri", "spikes/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# Single source of truth for crate versions. Crates must inherit with
+# `serde.workspace = true` instead of pinning their own version strings, so a
+# dependency bump happens in exactly one place.
+#
+# `rusqlite` (0.43, `bundled` — verified to build on this machine) is added back
+# here by M1 together with `iw-storage`; listing it before a member uses it
+# trips cargo's `unused_workspace_dependencies` warning.
+[workspace.dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true
+# `panic = "abort"` is deliberately NOT set: parsing runs under `catch_unwind`
+# so a malformed document cannot take the desktop process down.
