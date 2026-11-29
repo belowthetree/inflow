@@ -82,6 +82,7 @@ cargo run -p iw-cli -- mcp serve --stdio --allow-memory-read
 ### 数据目录与秘密
 
 - 默认数据根目录 `~/.infoworld`；主库 `infoworld.db`、对象库 `objects/`、独立密钥文件 `secrets.json`、运行文件均在活动数据目录。安装/卸载/升级都不迁移数据。
+- **不兼容 Python 时代的旧库**：旧实现的数据库 `user_version=5/6`，Rust 核心（schema v2）启动时会拒绝打开并报 `schema_error`。从 Python 版升级过来的机器，先把 `~/.infoworld` 改名备份（如 `~/.infoworld.python-backup-*`）再启动，全新建库；旧数据没有迁移路径。
 - 桌面“设置 → 数据存储”只更新 `bootstrap.json` 并验证可写，**不自动迁移、删除或覆盖旧数据**，重启生效；`--data-dir` 或 `INFOWORLD_DATA_DIR` 覆盖时界面禁止误修改。
 - 模型提供商 API Key 通过只写接口保存到独立 `secrets.json`（Windows DPAPI CurrentUser + ACL），读取只返回配置状态；桌面可获取模型、测试连接，草稿密钥只进入请求头。
 - whisper 模型不随安装包内置：支持用户指定、应用内固定 URL + SHA1 下载（可取消/续传/原子改名）、本地导入，落到 `<data>/models/whisper/`。

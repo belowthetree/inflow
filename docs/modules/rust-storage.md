@@ -140,7 +140,8 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 - **`prepare_data_dir` 已接入 `iw-core` 启动**：顺序固定为 `resolve_data_dir → prepare_data_dir → Db::open → index::ensure_current`。ACL 无法强化的分支本机未复现；数据目录准备失败不建库已有测试。
 - **非 Windows 分支只在编译期检查**：本机只有 MSVC 工具链，`platform/null.rs` 的测试标记为「本机未执行」；`~user` 形式不展开。
 - **ACL 只在 NTFS 临时目录验证过**：FAT32/exFAT/网络盘、对象 ACE、回调 ACE 未验证（与现状同样只处理普通 allow/deny ACE）。
-- **`Db` 不校验表结构细节**：`verify_schema` 只检查表是否存在，不做列级比对；换来的是启动开销低。
+- **`Db` 不校验表结构细节**：`verify_schema` 只比对表是否存在，不做列级比对；换来的是启动开销低。
+- **不打开 Python 时代的旧库**：旧 Python 实现 `user_version` 为 5/6，高于 Rust 的 `SCHEMA_VERSION=2`，`Db::open` 直接报 `schema_error`（"database schema version 5 is newer than supported version 2"）并在 Tauri setup 阶段 panic。这是方案「开发态不兼容旧实现」的有意决策，没有迁移路径；遇到过旧数据的机器需先把旧数据目录（默认 `%USERPROFILE%\.infoworld`）改名备份再启动（2026-11-29 本机实测：重命名为 `.infoworld.python-backup-20261129` 后全新建库启动正常）。错误目前是 panic 而非友好提示，用户体验上属于已知粗糙点。
 
 ## 测试
 
@@ -165,6 +166,7 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 
 ## 变更记录
 
+- 2026-11-29：记录「不打开 Python 时代旧库」的已知限制与处置方式（旧 `user_version=5/6` > Rust `SCHEMA_VERSION=2`，启动 panic `schema_error`；处置：旧数据目录改名备份后全新启动）；仅文档更新，无代码改动；验证：本机 `~/.infoworld` 重命名为 `.infoworld.python-backup-20261129` 后 `infoworld-desktop.exe` 默认数据目录启动 20 秒存活、新库创建成功。
 - 2026-11-29：M4 T2 审查新增 `EmbeddingIndexProgress`/`progress()`，为 hybrid 提供真实 expected/pending 覆盖计数与可见性过滤；无 schema 变化。验证：vectors **37 passed**、全仓 **770 passed**，rustfmt/clippy 通过。
 - 2026-11-29：M4 T1 为 EmbedHandler 新增 `GuardDecision` 与 `index_document_with_guard`/`index_item_with_guard`，guard 在写事务内、代际复核后、delete/insert 前执行；Skip 零写、Err 回滚，原入口行为不变。验证：vectors **36 passed**、storage **153 passed**、全仓 **748 passed**。
 - 2026-11-29：M3 为真实 parse handler 新增 `ObjectStore::read_bytes` 有界只读辅助，managed 输入校验 key、长度与 SHA-256；无 schema 变化。涉及 `crates/iw-storage/src/objects.rs`；验证：全仓 **711 passed**，handler 的缺失/损坏/超限对象测试通过。
