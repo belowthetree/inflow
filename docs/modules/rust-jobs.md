@@ -69,6 +69,7 @@
 - `process_next` 与 `process_job` 都会 reclaim，存在少量重复写事务，当前优先保持简单与正确性。
 - `retry(reset_attempts=false)` 在 attempts 已达 max 后再 claim 会撞 schema CHECK，与 Python 旧行为一致，未静默改成成功。
 - 非 Windows 的 kill/进程退出语义未验证；当前真实进程测试均在 Windows 执行。
+- **强杀后 5 分钟重启窗口**：`jobs.worker` 进程锁的持有者以 UUID+租约（默认 300s）标识，不检查 PID 存活；进程被强杀（kill / 断电）后锁行残留，同数据目录的下一次启动在租约到期前会报 `job_state_error: process lock is already held by another owner`（桌面表现为 setup panic）。正常退出（关窗/`Drop` release）无此问题；到期后自动回收（2026-11-29 本机实测 fencing 1→2 正常接管）。对最终用户这是「崩溃后 5 分钟内无法重启」的已知粗糙点，后续可考虑启动时等待+重试或缩短桌面场景的锁租约。
 - DAG、暂停、多 lane、自动 job 心跳和公平性/吞吐压测未实现。
 
 ## 测试
@@ -86,6 +87,7 @@
 
 ## 变更记录
 
+- 2026-11-29：记录「强杀后 5 分钟重启窗口」已知限制（进程锁按 UUID+300s 租约，不看 PID；强杀残留锁行导致重启报 `job_state_error`，到期自动回收）；仅文档更新，无代码改动；验证：本机默认数据目录实测强杀残留 → 到期后 fencing 1→2 接管、应用正常启动。
 - 2026-11-29：M6 core 每 pass 注册 bootstrap/rebuild/verify/cleanup，与 parse/embed 同 registry；维护使用 memory_global subject，不伪造 item UUID。验证：全仓 **1393 passed**、core **74 passed**。
 - 2026-11-29：M4 core 同时注册 parse/embed handler；embed 使用 `DERIVED_JOB_PRIORITY=-1` 防止同时间戳先于 parse，真实文件链路验证顺序与幂等。验证：全仓 **950 passed**，core RAG **14 passed**。
 - 2026-11-29：M4 T1 实现 `iw-rag::EmbedHandler`，含 guarded 写入、取消/revision 防护与重试分类；core 注册留 T7。验证：embed handler **9 passed**、全仓 **748 passed**。
