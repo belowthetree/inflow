@@ -7,7 +7,11 @@ import type {
   ParsingSettings,
   ParsingStatus,
 } from "../bridge/types";
-import { DEFAULT_PARSING_SETTINGS } from "../bridge/types";
+import {
+  DEFAULT_PARSING_SETTINGS,
+  DEFAULT_WHISPER_MODEL_STATUS,
+} from "../bridge/types";
+import type { WhisperModelController } from "../hooks/useWhisperModel";
 import { TEST_STORAGE_SETTINGS } from "../test/bridgeStub";
 
 const status: ParsingStatus = {
@@ -25,6 +29,25 @@ const status: ParsingStatus = {
     detail: "未检测到可用的语音转写引擎",
   },
 };
+
+function whisperController(
+  overrides: Partial<WhisperModelController> = {},
+): WhisperModelController {
+  return {
+    status: { ...DEFAULT_WHISPER_MODEL_STATUS },
+    state: "ready",
+    error: null,
+    busy: false,
+    progress: null,
+    notice: null,
+    refresh: vi.fn(),
+    download: vi.fn<WhisperModelController["download"]>(),
+    cancelDownload: vi.fn<WhisperModelController["cancelDownload"]>(),
+    importModel: vi.fn<WhisperModelController["importModel"]>(),
+    usePath: vi.fn<WhisperModelController["usePath"]>(),
+    ...overrides,
+  };
+}
 
 const modelSettings: ModelSettings = {
   activeProvider: "opencode_go",
@@ -61,6 +84,8 @@ function renderDialog(
     providerError: null,
     savingModel: false,
     savingStorage: false,
+    whisper: whisperController(),
+    onPickFiles: vi.fn().mockResolvedValue([]),
     onClose: vi.fn(),
     onRefresh: vi.fn(),
     onSave: vi.fn().mockResolvedValue(undefined),
@@ -210,5 +235,71 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("核心连接中断")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重新检测" }));
     expect(props.onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("whisper 模型状态只显示名称与大小，并能发起下载", async () => {
+    const user = userEvent.setup();
+    const controller = whisperController();
+    renderDialog({ whisper: controller });
+    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+
+    expect(
+      screen.getByRole("heading", { name: "whisper 模型 · 语音转写" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("未配置")).toBeInTheDocument();
+    expect(screen.getByLabelText("固定 whisper 模型")).toHaveValue("tiny");
+    await user.click(screen.getByRole("button", { name: "下载并启用模型" }));
+    expect(controller.download).toHaveBeenCalledWith("tiny");
+  });
+
+  it("下载中显示进度并允许取消", async () => {
+    const user = userEvent.setup();
+    const controller = whisperController({
+      busy: true,
+      progress: {
+        active: true,
+        profileId: "small",
+        downloadedBytes: 1024,
+        totalBytes: 2048,
+      },
+    });
+    renderDialog({ whisper: controller });
+    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+
+    expect(screen.getByRole("button", { name: "下载并启用模型" })).toBeDisabled();
+    expect(screen.getByText(/已下载 1 KiB \/ 2 KiB/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "取消模型下载" }));
+    expect(controller.cancelDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("导入模型文件使用文件选择器并交给核心校验", async () => {
+    const user = userEvent.setup();
+    const controller = whisperController();
+    const onPickFiles = vi
+      .fn<() => Promise<string[]>>()
+      .mockResolvedValue(["D:\\models\\ggml-small.bin"]);
+    renderDialog({ whisper: controller, onPickFiles });
+    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+
+    await user.click(screen.getByRole("button", { name: "导入模型文件" }));
+    expect(onPickFiles).toHaveBeenCalledTimes(1);
+    expect(controller.importModel).toHaveBeenCalledWith(
+      "D:\\models\\ggml-small.bin",
+    );
+    expect(screen.getByLabelText("本机模型文件路径")).toHaveValue(
+      "D:\\models\\ggml-small.bin",
+    );
+  });
+
+  it("使用本机模型文件路径只调用核心校验入口", async () => {
+    const user = userEvent.setup();
+    const controller = whisperController();
+    renderDialog({ whisper: controller });
+    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+
+    const input = screen.getByLabelText("本机模型文件路径");
+    await user.type(input, "D:\\ai\\ggml-medium.bin");
+    await user.click(screen.getByRole("button", { name: "使用此模型文件" }));
+    expect(controller.usePath).toHaveBeenCalledWith("D:\\ai\\ggml-medium.bin");
   });
 });

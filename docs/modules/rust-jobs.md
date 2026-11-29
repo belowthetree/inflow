@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §4.1、§7.1、§8 M2、§9
 > 覆盖代码：`crates/iw-jobs/`
-> 状态：**M2 已交付（2026-11-28）**。队列、租约、进程锁、通用 handler 与 worker pool 已通过真实多进程和 kill 恢复测试；真实 parse/embed/memory handler 尚未注入。
+> 状态：**M2 已交付，M3 parse、M4 embed 与 M6 memory handler 已接入 core（2026-11-29）**。core 每 pass 同时注册 parse/embed/bootstrap/rebuild/verify/cleanup；jobs 不反依赖业务 crate。
 
 ## 职责与边界
 
@@ -64,7 +64,7 @@
 
 ## 已知限制
 
-- 真实 parse/embed/memory handler 尚未实现；M3/M4/M6 分别注入。桌面任务中心、CLI 与默认 worker 启动接线属于 M7，仍保持 `unsupported_operation`。
+- 真实 parse/embed handler 已分别由 `iw-parsing`/`iw-rag` 实现并由 core 同时注册；embed 以 `DERIVED_JOB_PRIORITY=-1` 让 source parse 优先。memory handler 待 M6，桌面任务中心、CLI 与默认 worker 启动接线属于 M7。
 - 长 handler 不自动续 **job** 租约（只续进程锁），到期可能回收，属 at-least-once；业务 handler 必须靠幂等键/唯一约束去重。
 - `process_next` 与 `process_job` 都会 reclaim，存在少量重复写事务，当前优先保持简单与正确性。
 - `retry(reset_attempts=false)` 在 attempts 已达 max 后再 claim 会撞 schema CHECK，与 Python 旧行为一致，未静默改成成功。
@@ -86,4 +86,8 @@
 
 ## 变更记录
 
+- 2026-11-29：M6 core 每 pass 注册 bootstrap/rebuild/verify/cleanup，与 parse/embed 同 registry；维护使用 memory_global subject，不伪造 item UUID。验证：全仓 **1393 passed**、core **74 passed**。
+- 2026-11-29：M4 core 同时注册 parse/embed handler；embed 使用 `DERIVED_JOB_PRIORITY=-1` 防止同时间戳先于 parse，真实文件链路验证顺序与幂等。验证：全仓 **950 passed**，core RAG **14 passed**。
+- 2026-11-29：M4 T1 实现 `iw-rag::EmbedHandler`，含 guarded 写入、取消/revision 防护与重试分类；core 注册留 T7。验证：embed handler **9 passed**、全仓 **748 passed**。
+- 2026-11-29：M3 通过 `iw-parsing::ParseHandler`/`HandlerRegistry` 接入真实 parse_document，core 每 pass 构造 Worker；依赖方向仍为 jobs 不反依赖 parsing。验证：jobs **70 passed**、全仓 **711 passed**，取消/revision 竞争与设置重试通过。
 - 2026-11-28：M2 交付 `iw-jobs` 队列、条件状态机、事务内 enqueue、命名锁/fencing、通用 handler 与 WorkerPool；schema v2 新增 `locks`。涉及 `crates/iw-jobs/`、`crates/iw-storage/src/{schema,db}.rs`、`crates/iw-domain/src/error.rs`；验证：`scripts\check.cmd` → workspace **356 passed**，真实多进程与 kill 恢复通过。

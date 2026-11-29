@@ -15,24 +15,28 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ModelList,
   ModelListInput,
-  ModelListResult,
+  ModelProbe,
   ModelProbeInput,
-  ModelProbeResult,
-  ModelProviderInput,
-  ModelProviderKeyPatch,
+  ModelProviderKeyInput,
+  ModelProvidersPatch,
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
-  SearchItemsInput,
   SearchItemsResult,
   StorageSettings,
+  WhisperDownloadCancelResult,
+  WhisperDownloadProgress,
+  WhisperModelStatus,
 } from "./types";
 
 /**
  * 桌面端唯一允许的数据入口。
  *
  * 约定：
+ * - 入参/返回类型全部来自 ts-rs 生成物（`../bridge/generated`），与对应
+ *   Tauri command 的 wire 形状一致；只有列表/历史的分页参数以方法参数表达；
  * - 所有方法异步，失败时抛出 DesktopBridgeError；
  * - 不在桥接层做缓存或持久化（持久化属于本地核心服务）；
  * - 界面层不得假设 Mock 数据会被保存。
@@ -56,25 +60,19 @@ export interface DesktopBridge {
   getAgentSession(sessionId: string): Promise<AgentSessionDetail>;
   getModelSettings(): Promise<ModelSettings>;
   /** 保存提供商列表与活动提供商；密钥不经过这个方法。 */
-  saveModelProviders(
-    providers: ModelProviderInput[],
-    activeProvider: string,
-  ): Promise<ModelSettings>;
+  saveModelProviders(settings: ModelProvidersPatch): Promise<ModelSettings>;
   /** apiKey 仅写入；读取返回值永远不会包含秘密。 */
-  updateModelProviderKey(
-    providerId: string,
-    patch: ModelProviderKeyPatch,
-  ): Promise<ModelSettings>;
+  updateModelProviderKey(settings: ModelProviderKeyInput): Promise<ModelSettings>;
   /**
    * 向提供商查询模型列表；请求使用未保存的草稿配置，
    * 不会持久化任何设置或凭据。
    */
-  listModels(input: ModelListInput): Promise<ModelListResult>;
+  listModels(input: ModelListInput): Promise<ModelList>;
   /**
    * 用当前草稿配置发送一次极小的聊天请求，验证密钥、套餐与模型是否可用。
    * 成功返回模型回复；失败抛出包含提供商真实错误信息的异常。
    */
-  testModel(input: ModelProbeInput): Promise<ModelProbeResult>;
+  testModel(input: ModelProbeInput): Promise<ModelProbe>;
   getStorageSettings(): Promise<StorageSettings>;
   updateStorageSettings(dataDir: string): Promise<StorageSettings>;
   captureText(input: CaptureTextInput): Promise<CaptureTextResult>;
@@ -83,7 +81,11 @@ export interface DesktopBridge {
    * `path` 必须是绝对路径；桥接层不提供目录、通配符或远程路径能力。
    */
   captureFile(path: string): Promise<CaptureFileResult>;
-  searchItems(input?: SearchItemsInput): Promise<SearchItemsResult>;
+  /** 列表/搜索的分页参数；空查询按核心列表语义返回最新条目。 */
+  searchItems(input?: {
+    query?: string;
+    limit?: number;
+  }): Promise<SearchItemsResult>;
   getItem(id: string): Promise<LibraryItem | null>;
   /** 任务中心：按状态列出后台解析任务，附带条目标题。 */
   listJobs(options?: {
@@ -95,10 +97,26 @@ export interface DesktopBridge {
   retryJob(jobId: string): Promise<BackgroundJob>;
   cancelJob(jobId: string): Promise<BackgroundJob>;
   getParsingSettings(): Promise<ParsingSettings>;
-  updateParsingSettings(
-    settings: Partial<ParsingSettings>,
-  ): Promise<ParsingSettings>;
+  /** 完整的九字段草稿；核心负责校验并返回保存后的设置。 */
+  updateParsingSettings(settings: ParsingSettings): Promise<ParsingSettings>;
   parsingStatus(): Promise<ParsingStatus>;
+  /**
+   * whisper.cpp 模型与 ASR 可用性（只含文件名/大小/可用性，不含本机路径）。
+   * 核心负责校验、下载、导入与写入 ASR 设置，界面不直接读写文件。
+   */
+  getWhisperModelStatus(): Promise<WhisperModelStatus>;
+  /**
+   * 下载固定目录中的一个模型并启用；固定 URL + SHA1、临时文件与原子改名
+   * 都在核心完成。下载期间可调用 cancelWhisperModelDownload 取消。
+   */
+  downloadWhisperModel(profileId: string): Promise<WhisperModelStatus>;
+  cancelWhisperModelDownload(): Promise<WhisperDownloadCancelResult>;
+  /** 单次下载的进度轮询；没有进行中的下载时 active=false。 */
+  whisperModelDownloadProgress(): Promise<WhisperDownloadProgress>;
+  /** 把用户选择的本机 ggml 文件复制到受管模型目录并启用。 */
+  importWhisperModel(path: string): Promise<WhisperModelStatus>;
+  /** 校验并选中一个已存在的本机 ggml 文件（不复制）。 */
+  setWhisperModelPath(path: string): Promise<WhisperModelStatus>;
   /**
    * 打开本机多选文件对话框，返回用户显式选择的绝对路径。
    * 取消选择返回空数组；浏览器 Mock 返回空数组。

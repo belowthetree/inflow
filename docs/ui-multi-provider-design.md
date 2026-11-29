@@ -1,5 +1,7 @@
 # 多提供商模型设置与界面重做
 
+> **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/rust-rag.md、modules/desktop-ui.md。
+
 > 参考 `E:/Project/deepseek-harness` 的 `ui-settings-models`：模型设置是“提供商卡片列表 + 提供编辑器 + 模型行”的结构，而不是单个表单。
 > 本文冻结跨层契约，Python、Rust、React 按同一份字段实现。
 

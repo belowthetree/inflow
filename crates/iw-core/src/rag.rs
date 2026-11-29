@@ -1,0 +1,960 @@
+//! RAG, answer, vector-index and model-provider use cases.
+//!
+//! This module is the `iw-core` side of `iw-rag`: it owns the composition
+//! (persisted settings + private database + credential file) while every
+//! algorithm and transport stays in `iw-rag`. The methods are the explicit
+//! M4 use cases for the later Tauri/CLI/MCP layer; they return stable,
+//! JSON-safe maps whose field names and semantics follow the Python service
+//! payloads, so the wire contract is one shape, not two.
+//!
+//! ## Credentials
+//!
+//! Saved settings only ever contain `api_key_env`; the real keys live in the
+//! per-provider `SecretFile` slots (`llm_api_key:<provider_id>`) and are handed
+//! to a chat provider in memory for exactly one operation. No method in this
+//! module returns, formats, logs or stores a key: the status DTOs carry only
+//! `api_key_configured` / `api_key_source`. Draft discovery and probing
+//! (`list_models` / `test_model`) never persist anything, and their input type
+//! deliberately has no `Debug`/`Serialize` implementation.
+//!
+//! ## Retrieval and answers
+//!
+//! Retrieval always re-reads `rag_settings`, builds the configured embedding
+//! provider and runs [`HybridSearcher`]; degradation (no provider, generation
+//! mismatch, incomplete index) is reported in the payload instead of turning
+//! into an empty result. `ask` builds the active chat provider from its own
+//! credential slot; an explicit `llm` request without an available provider is
+//! `llm_unavailable`, while `auto` honestly falls back to extractive answers.
+//!
+//! ## Vector-index administration
+//!
+//! `vector_index_status` reports the same complete status shape Python's
+//! `EmbeddingIndexStatus.to_dict()` exposes (generation identity, coverage
+//! counters, `usable`, `provider_available`, `last_error`). `rebuild_vector_index`
+//! embeds every active chunk into a new generation and propagates genuine
+//! provider failures. Startup brings the generation current but never blocks the
+//! core on a temporarily unavailable remote embedder.
+
+use std::sync::Arc;
+
+use chrono::SecondsFormat;
+use iw_domain::limits;
+use iw_domain::retrieval::SearchFilters;
+use iw_domain::{redact_sensitive, ErrorCode, IwError, Result};
+use iw_rag::answer::AnswerService;
+use iw_rag::build_embedding_provider;
+use iw_rag::chat::{build_chat_provider, discover_models, probe_chat};
+use iw_rag::contracts::{
+    AnswerCitation, AnswerMode, ChatProvider, EmbeddingProvider, HybridHit, HybridSearchResult,
+    RagAnswer, SearchMode,
+};
+use iw_rag::hybrid::HybridSearcher;
+use iw_rag::settings::{
+    load_rag_settings, merge_rag_settings_value, provider_auth_status_from_env,
+    provider_available_from_env, rag_settings_payload_is_legacy, save_rag_settings, ProviderKind,
+    RagSettings,
+};
+use iw_storage::db::Db;
+use iw_storage::index;
+use iw_storage::schema::GenerationStatus;
+use iw_storage::secrets::{validate_api_key, SecretFile};
+use iw_storage::vectors;
+use serde_json::{json, Map, Value};
+
+use crate::core::IwCore;
+
+/// Stable wire names of the vector-index status when no generation exists.
+const STATUS_DISABLED: &str = "disabled";
+const STATUS_EMPTY: &str = "empty";
+
+/// Maximum provider-id length accepted by the redaction helper.
+const MAX_PROVIDER_ID_CHARS: usize = 64;
+
+impl IwCore {
+    /// The RAG-owned part of startup: credential migration and vector index.
+    ///
+    /// A version-1 settings payload is still readable after `load_rag_settings`
+    /// migrated it in memory; the legacy single credential is copied into the
+    /// active provider's own slot exactly once (copy, never move). The embedding
+    /// generation is then brought current. A remote embedder that cannot be
+    /// constructed at that moment is not an open failure: retrieval degrades to
+    /// full text and the recorded index error stays visible in `rag_status`.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when SQLite fails, plus secret-file/ACL errors while
+    /// migrating a legacy credential.
+    pub(crate) fn initialise_rag_index(&self) -> Result<()> {
+        let settings = self.load_rag_state()?;
+        if rag_settings_payload_is_legacy(self.db())? {
+            for provider in &settings.providers {
+                self.secrets().migrate_legacy_api_key(&provider.id)?;
+            }
+        }
+        if let Some(embedder) = build_optional_embedder(&settings) {
+            let embedder: &dyn iw_storage::vectors::Embedder = embedder.as_ref();
+            vectors::ensure_current(self.db(), embedder)?;
+        }
+        Ok(())
+    }
+
+    /// Load the persisted [`RagSettings`] (corrupt settings fall back to the
+    /// offline defaults inside `iw-rag`).
+    fn load_rag_state(&self) -> Result<RagSettings> {
+        load_rag_state(self.db())
+    }
+
+    /// Build the configured embedding provider, degrading to `None` when the
+    /// transport itself cannot be constructed.
+    ///
+    /// This mirrors the Python service's `_build_embedder` (never block the
+    /// core on an unusable remote provider); retrieval then reports the vector
+    /// channel as disabled instead of failing the whole request.
+    fn optional_embedder(&self) -> Result<(RagSettings, Option<Arc<dyn EmbeddingProvider>>)> {
+        let settings = self.load_rag_state()?;
+        let embedder = build_optional_embedder(&settings);
+        Ok((settings, embedder))
+    }
+
+    /// Run hybrid (FTS + vector) retrieval and return a stable JSON payload.
+    ///
+    /// `mode` selects `hybrid`, `fts` or `vector`; `filters` are the domain
+    /// search filters (secret is not selectable). The payload is shaped like the
+    /// Python `HybridSearchResult.to_dict()`: full hit fields, `count`, explicit
+    /// `degraded`/`degraded_reason`, the complete vector status and channel
+    /// candidate counts.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_query` for an unusable query, `validation_error` for a zero
+    /// limit, plus storage and settings failures.
+    pub fn search_hybrid(
+        &self,
+        query: &str,
+        limit: u32,
+        mode: SearchMode,
+        filters: &SearchFilters,
+    ) -> Result<Value> {
+        let payload = search_hybrid_value(&self.db_handle(), query, limit, mode, filters)?;
+        self.record_search_event(query, filters);
+        Ok(payload)
+    }
+
+    /// Answer `question` from retrieved evidence and return a stable payload.
+    ///
+    /// `mode` is `auto` (LLM when available, extractive otherwise), `llm`
+    /// (requires an available provider) or `extractive`. The payload matches the
+    /// Python `RagAnswer.to_dict()`; "no evidence" is a normal `no_answer`, not
+    /// an error.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an empty/oversized question or out-of-range limit,
+    /// `llm_unavailable` for an explicit `llm` request without a provider, plus
+    /// retrieval/chat/storage failures.
+    pub fn ask(
+        &self,
+        question: &str,
+        limit: u32,
+        mode: AnswerMode,
+        filters: &SearchFilters,
+    ) -> Result<Value> {
+        let payload = ask_value(
+            &self.db_handle(),
+            self.secrets(),
+            question,
+            limit,
+            mode,
+            filters,
+        )?;
+        self.record_ask_event(question, filters, None);
+        Ok(payload)
+    }
+
+    /// The persisted RAG settings payload (never secret material).
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the settings row cannot be read.
+    pub fn rag_settings(&self) -> Result<Value> {
+        Ok(self.load_rag_state()?.to_value())
+    }
+
+    /// Validate and persist a partial RAG settings update, then return status.
+    ///
+    /// Only the merge whitelist (embedding, legacy `llm`, retrieval budgets) is
+    /// accepted; `providers`/`active_provider` patches are deliberately rejected
+    /// here and belong to [`IwCore::save_model_providers`]. A changed embedding
+    /// provider is built **before** the write and its generation is rebuilt
+    /// synchronously afterwards, exactly like the Python service.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an invalid/unknown patch, embedding/chat build
+    /// failures, `storage_error` and vector-index failures after the save.
+    pub fn update_rag_settings(&self, patch: &Value) -> Result<Value> {
+        let current = self.load_rag_state()?;
+        let merged = merge_rag_settings_value(&current, patch)?;
+        let embedding_changed = merged.embedding != current.embedding;
+        let model_changed = merged.providers != current.providers
+            || merged.active_provider != current.active_provider;
+        let new_embedder = if embedding_changed {
+            Some(build_embedding_provider(&merged.embedding)?)
+        } else {
+            None
+        };
+        if model_changed {
+            // Build (not persist) the new active provider first: a provider
+            // configuration that cannot produce a client must not be saved.
+            build_chat_provider(&merged.llm(), None)?;
+        }
+        save_rag_settings(self.db(), &merged)?;
+        if let Some(embedder) = &new_embedder {
+            let embedder: &dyn iw_storage::vectors::Embedder = embedder.as_ref();
+            vectors::ensure_current(self.db(), embedder)?;
+        }
+        self.rag_status()
+    }
+
+    /// Report provider availability, embedding configuration, vector state and
+    /// the structured index state in one payload.
+    ///
+    /// The shape is the Python `rag_status()`: `settings`, `embedding`,
+    /// `vector_index`, `chat` and `index`. Reading status never probes the
+    /// network and never returns a credential.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` while reading settings/index/vector state, plus
+    /// credential-file errors while observing the active provider's state.
+    pub fn rag_status(&self) -> Result<Value> {
+        let (settings, embedder) = self.optional_embedder()?;
+        let vector = self.vector_payload(embedder.as_deref())?;
+        let index_status = index::status(self.db(), limits::CHUNKER_VERSION)?;
+        let chat = self.chat_status_value(&settings)?;
+        Ok(json!({
+            "settings": settings.to_value(),
+            "embedding": embedding_payload(embedder.as_deref()),
+            "vector_index": vector,
+            "chat": chat,
+            "index": {
+                "active_generation": index_status.active_generation,
+                "chunker_version": index_status.chunker_version,
+                "status": index_status.status.as_str(),
+                "document_count": index_status.document_count,
+                "chunk_count": index_status.chunk_count,
+            },
+        }))
+    }
+
+    /// The complete active embedding-generation status (Python-shaped).
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` while reading the generation rows/counters.
+    pub fn vector_index_status(&self) -> Result<Value> {
+        let (_, embedder) = self.optional_embedder()?;
+        self.vector_payload(embedder.as_deref())
+    }
+
+    /// Embed every active chunk into a fresh vector generation.
+    ///
+    /// Unlike startup this is an explicit administrative request: a configured
+    /// but unavailable provider is an `embedding_unavailable` error, and genuine
+    /// provider/storage failures are propagated (a failed attempt is recorded on
+    /// the index status as well).
+    ///
+    /// # Errors
+    ///
+    /// `embedding_unavailable` when the configured provider is unusable, plus
+    /// `vector_index_too_large` / provider / storage errors from the rebuild.
+    pub fn rebuild_vector_index(&self) -> Result<Value> {
+        let settings = self.load_rag_state()?;
+        let embedder = build_embedding_provider(&settings.embedding)?;
+        if !embedder.available() {
+            return Err(IwError::new(
+                ErrorCode::EmbeddingUnavailable,
+                "embedding provider is not available",
+            )
+            .with_detail(
+                "provider",
+                redact_sensitive(embedder.provider_id(), MAX_PROVIDER_ID_CHARS),
+            ));
+        }
+        let storage_embedder: &dyn iw_storage::vectors::Embedder = embedder.as_ref();
+        vectors::rebuild(self.db(), storage_embedder)?;
+        self.vector_payload(Some(embedder.as_ref()))
+    }
+
+    /// Build the vector-index status payload from storage state.
+    fn vector_payload(&self, embedder: Option<&dyn EmbeddingProvider>) -> Result<Value> {
+        vector_status_value(self.db(), embedder)
+    }
+
+    /// The secret-free chat status block of `rag_status`.
+    fn chat_status_value(&self, settings: &RagSettings) -> Result<Value> {
+        let Some(provider) = settings.active_llm_provider() else {
+            return Ok(json!({
+                "provider": "none",
+                "model": Value::Null,
+                "available": false,
+                "tools": false,
+            }));
+        };
+        let has_stored = self.secrets().api_key_configured(&provider.id)?;
+        Ok(json!({
+            "provider": provider.kind.as_str(),
+            "model": provider.model,
+            "available": provider_available_from_env(provider, has_stored),
+            "tools": true,
+        }))
+    }
+
+    /// Return the nested, secret-free model-settings DTO.
+    ///
+    /// Every provider reports only credential *state* (`api_key_configured`,
+    /// `api_key_source`); no key is read or decrypted for this DTO. The top-level
+    /// `available` is the active provider's configuration availability, and no
+    /// provider means offline (`false`).
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` while reading settings, and credential-file errors while
+    /// observing a provider slot's existence.
+    pub fn model_settings(&self) -> Result<Value> {
+        let settings = self.load_rag_state()?;
+        let mut entries: Vec<Value> = Vec::with_capacity(settings.providers.len());
+        let mut active_available = false;
+        for provider in &settings.providers {
+            let has_stored = self.secrets().api_key_configured(&provider.id)?;
+            let auth = provider_auth_status_from_env(provider, has_stored);
+            let available = provider_available_from_env(provider, has_stored);
+            if provider.id == settings.active_provider {
+                active_available = available;
+            }
+            entries.push(json!({
+                "id": provider.id,
+                "label": provider.label,
+                "kind": provider.kind.as_str(),
+                "model": provider.model,
+                "enabled_models": provider.enabled_models,
+                "base_url": provider.base_url,
+                "api_key_env": provider.api_key_env,
+                "api_key_configured": auth.api_key_configured,
+                "api_key_source": auth.api_key_source.as_str(),
+                "available": available,
+            }));
+        }
+        Ok(json!({
+            "active_provider": settings.active_provider,
+            "available": active_available,
+            "providers": entries,
+        }))
+    }
+
+    /// Replace the whole provider list and active provider atomically.
+    ///
+    /// The whole list is decoded with the strict `iw-rag` provider rules
+    /// (unknown keys, duplicates, invalid ids/kinds and a missing active provider
+    /// are rejected) and a changed active provider is built **before** the
+    /// write. Sampling knobs that are not part of the UI payload are inherited
+    /// from the saved provider with the same id, so a UI save cannot silently
+    /// reset CLI tuning. Removed providers lose their independent credential
+    /// afterwards; the legacy `llm_api_key` slot is never touched.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an invalid patch/provider list, chat build errors
+    /// before the write, `storage_error` when saving fails, and secret-file
+    /// errors while applying the removals.
+    pub fn save_model_providers(&self, patch: &Value) -> Result<Value> {
+        let patch = patch
+            .as_object()
+            .ok_or_else(|| IwError::validation("settings", "model settings must be an object"))?;
+        reject_unknown_keys(patch, &["providers", "active_provider"])?;
+        let raw_providers = patch
+            .get("providers")
+            .ok_or_else(|| IwError::validation("providers", "providers is required"))?;
+        let raw_providers = raw_providers.as_array().ok_or_else(|| {
+            IwError::validation("providers", "providers must be a list of providers")
+        })?;
+        let current = self.load_rag_state()?;
+        let providers = providers_patch_with_inheritance(raw_providers, &current);
+        let mut combined = current.to_dict();
+        combined.insert("providers".to_owned(), Value::Array(providers));
+        combined.insert(
+            "active_provider".to_owned(),
+            patch
+                .get("active_provider")
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new())),
+        );
+        let candidate = RagSettings::from_dict(&combined)?;
+        let changed = candidate != current;
+        if changed {
+            // An unbuildable provider configuration must fail before the write.
+            build_chat_provider(&candidate.llm(), None)?;
+        }
+        let removed: Vec<String> = current
+            .providers
+            .iter()
+            .filter(|provider| candidate.provider_by_id(&provider.id).is_none())
+            .map(|provider| provider.id.clone())
+            .collect();
+        save_rag_settings(self.db(), &candidate)?;
+        for provider_id in removed {
+            // The legacy single-provider slot is intentionally untouched.
+            self.secrets().clear_provider_api_key(&provider_id)?;
+        }
+        self.model_settings()
+    }
+
+    /// Save or clear one provider's write-only independent API key.
+    ///
+    /// A missing or empty `api_key` changes nothing; only
+    /// `clear_api_key: true` deletes the slot. The two modes are mutually
+    /// exclusive and an unknown provider id is rejected. Changing the active
+    /// provider's key rebuilds the chat provider; other providers are untouched.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an invalid/unknown field or a rejected key,
+    /// `secret_not_supported` on a platform without a secret store, and
+    /// storage/credential-file errors.
+    pub fn update_model_provider_key(&self, patch: &Value) -> Result<Value> {
+        let patch = patch
+            .as_object()
+            .ok_or_else(|| IwError::validation("settings", "model settings must be an object"))?;
+        reject_unknown_keys(patch, &["provider_id", "api_key", "clear_api_key"])?;
+        let provider_id = match patch.get("provider_id") {
+            Some(Value::String(raw)) => raw.as_str(),
+            _ => {
+                return Err(IwError::validation(
+                    "provider_id",
+                    "provider_id is required",
+                ))
+            }
+        };
+        let settings = self.load_rag_state()?;
+        let Some(provider) = settings.provider_by_id(provider_id) else {
+            return Err(IwError::validation("provider_id", "unknown model provider"));
+        };
+        let clear = match patch.get("clear_api_key") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(IwError::validation(
+                    "clear_api_key",
+                    "clear_api_key must be a boolean",
+                ))
+            }
+        };
+        let replacement = match patch.get("api_key") {
+            None => None,
+            Some(Value::String(raw)) if raw.is_empty() => None,
+            Some(Value::String(raw)) => {
+                validate_api_key(raw)?;
+                Some(raw.clone())
+            }
+            Some(_) => return Err(IwError::validation("api_key", "api_key must be text")),
+        };
+        if clear && replacement.is_some() {
+            return Err(IwError::validation(
+                "api_key",
+                "api_key and clear_api_key cannot be used together",
+            ));
+        }
+        let key_changed = clear || replacement.is_some();
+        if clear {
+            self.secrets().clear_provider_api_key(&provider.id)?;
+        } else if let Some(key) = replacement.as_deref() {
+            self.secrets().write_provider_api_key(&provider.id, key)?;
+        }
+        if key_changed && provider.id == settings.active_provider {
+            // Rebuild only for the live provider: a non-active key edit must not
+            // reset the active provider's OpenCode session.
+            let active_key = self.secrets().read_provider_api_key(&provider.id)?;
+            build_chat_provider(&settings.llm(), active_key)?;
+        }
+        self.model_settings()
+    }
+
+    /// Discover the models a draft provider serves without persisting anything.
+    ///
+    /// The draft fields fall back to the saved `provider_id` (an unsaved id is
+    /// ignored, which is the "not created yet" form state) and then to the active
+    /// provider. The credential fallback is request `api_key` → that provider's
+    /// stored key → its environment variable (resolved inside `iw-rag`). The key
+    /// is sent only as an `Authorization` header and never returned or stored.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an invalid draft field/unknown option,
+    /// `llm_unavailable` for offline/missing endpoint, and provider/transport
+    /// errors from discovery (already scrubbed).
+    pub fn list_models(&self, options: Option<&Value>) -> Result<Value> {
+        let connection = self.model_connection(options, false)?;
+        let models = discover_models(
+            &connection.provider,
+            &connection.base_url,
+            &connection.api_key_env,
+            connection.api_key.as_deref(),
+        )?;
+        Ok(json!({
+            "provider": connection.provider,
+            "models": models,
+        }))
+    }
+
+    /// Send one tiny chat request to a draft provider without persisting anything.
+    ///
+    /// Same draft/credential fallback as [`IwCore::list_models`]; `model` is
+    /// required. Returns `{provider, model, reply}` where `reply` may be empty on
+    /// a successful probe. Provider failures stay structured and scrubbed.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::list_models`], plus a missing model.
+    pub fn test_model(&self, options: Option<&Value>) -> Result<Value> {
+        let connection = self.model_connection(options, true)?;
+        let probe = probe_chat(
+            &connection.provider,
+            &connection.model,
+            &connection.base_url,
+            &connection.api_key_env,
+            connection.api_key.as_deref(),
+        )?;
+        Ok(json!({
+            "provider": probe.provider,
+            "model": probe.model,
+            "reply": probe.reply,
+        }))
+    }
+
+    /// Validate one read-only draft descriptor (no persistence, no writes).
+    fn model_connection(
+        &self,
+        options: Option<&Value>,
+        include_model: bool,
+    ) -> Result<DraftConnection> {
+        let empty = Map::new();
+        let map = match options {
+            None => &empty,
+            Some(value) => value.as_object().ok_or_else(|| {
+                IwError::validation("settings", "model list options must be an object")
+            })?,
+        };
+        let mut allowed = vec![
+            "provider",
+            "provider_id",
+            "base_url",
+            "api_key_env",
+            "api_key",
+        ];
+        if include_model {
+            allowed.push("model");
+        }
+        reject_unknown_keys(map, &allowed)?;
+
+        let settings = self.load_rag_state()?;
+        let provider_id = match map.get("provider_id") {
+            None => None,
+            Some(Value::String(raw)) => Some(raw.trim().to_owned()),
+            Some(_) => {
+                return Err(IwError::validation(
+                    "provider_id",
+                    "provider_id must be text",
+                ))
+            }
+        };
+        let selected = provider_id
+            .as_deref()
+            .and_then(|id| settings.provider_by_id(id));
+        let llm = match selected {
+            Some(provider) => provider.to_llm_settings(),
+            None => settings.llm(),
+        };
+        let provider = match map.get("provider") {
+            None => llm
+                .provider
+                .map_or_else(|| "none".to_owned(), |kind| kind.as_str().to_owned()),
+            Some(Value::String(raw)) => raw.trim().to_ascii_lowercase(),
+            Some(_) => return Err(IwError::validation("provider", "provider must be text")),
+        };
+        if provider == "none" {
+            return Err(offline_draft_error(
+                "provider",
+                "offline mode has no model provider",
+            ));
+        }
+
+        let base_url = match map.get("base_url") {
+            None => llm.base_url.clone(),
+            Some(Value::String(raw)) => raw.trim().trim_end_matches('/').to_owned(),
+            Some(_) => return Err(IwError::validation("base_url", "base_url must be text")),
+        };
+        if provider != ProviderKind::Ollama.as_str() && base_url.is_empty() {
+            return Err(offline_draft_error("base_url", "base_url is required"));
+        }
+
+        let api_key_env = match map.get("api_key_env") {
+            None => llm.api_key_env.clone(),
+            Some(Value::String(raw)) => raw.trim().to_owned(),
+            Some(_) => {
+                return Err(IwError::validation(
+                    "api_key_env",
+                    "api_key_env must be text",
+                ))
+            }
+        };
+
+        let model = if include_model {
+            let model = match map.get("model") {
+                None => llm.model.clone(),
+                Some(Value::String(raw)) => raw.trim().to_owned(),
+                Some(_) => return Err(IwError::validation("model", "model must be text")),
+            };
+            if model.is_empty() {
+                return Err(offline_draft_error(
+                    "model",
+                    "model is required for a connection test",
+                ));
+            }
+            model
+        } else {
+            String::new()
+        };
+
+        let supplied_key = match map.get("api_key") {
+            None => None,
+            Some(Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_api_key(trimmed)?;
+                    Some(trimmed.to_owned())
+                }
+            }
+            Some(_) => return Err(IwError::validation("api_key", "api_key must be text")),
+        };
+        let stored_key = match selected {
+            Some(provider) => self.secrets().read_provider_api_key(&provider.id)?,
+            None => None,
+        };
+        Ok(DraftConnection {
+            provider,
+            model,
+            base_url,
+            api_key_env,
+            api_key: supplied_key.or(stored_key),
+        })
+    }
+}
+
+/// Load the persisted [`RagSettings`] (corrupt payloads fall back to the
+/// offline defaults inside `iw-rag`).
+pub(crate) fn load_rag_state(db: &Db) -> Result<RagSettings> {
+    load_rag_settings(db)
+}
+
+/// Build the active chat provider with its independently stored credential.
+///
+/// The key only ever lives in the provider instance for one operation; the
+/// caller never receives it.
+pub(crate) fn active_chat_provider(
+    secrets: &SecretFile,
+    settings: &RagSettings,
+) -> Result<Option<Arc<dyn ChatProvider>>> {
+    let Some(provider) = settings.active_llm_provider() else {
+        return Ok(None);
+    };
+    let key = secrets.read_provider_api_key(&provider.id)?;
+    build_chat_provider(&provider.to_llm_settings(), key)
+}
+
+/// The configured chat provider used by agent runs (`None` when offline or no
+/// provider is configured). Missing/invalid credentials are reported, not
+/// silently replaced by a fake provider.
+pub(crate) fn chat_provider_for_agent(
+    db: &Db,
+    secrets: &SecretFile,
+) -> Result<Option<Arc<dyn ChatProvider>>> {
+    let settings = load_rag_state(db)?;
+    active_chat_provider(secrets, &settings)
+}
+
+/// Run hybrid retrieval over one database and return the wire payload.
+///
+/// Shared by [`IwCore::search_hybrid`] and the agent `InfoPort` adapter so both
+/// paths use exactly one retrieval implementation.
+pub(crate) fn search_hybrid_value(
+    db: &Arc<Db>,
+    query: &str,
+    limit: u32,
+    mode: SearchMode,
+    filters: &SearchFilters,
+) -> Result<Value> {
+    let settings = load_rag_state(db)?;
+    let embedder = build_optional_embedder(&settings);
+    let searcher = HybridSearcher::with_config(
+        Arc::clone(db),
+        embedder,
+        settings.rrf_k,
+        settings.fts_candidate_limit,
+        settings.vector_candidate_limit,
+    )?;
+    let result = searcher.search(query, limit, mode, filters, None)?;
+    Ok(hybrid_result_value(&result))
+}
+
+/// Answer one question over one database and return the wire payload.
+///
+/// Shared by [`IwCore::ask`] and the agent `InfoPort` adapter. The answer keeps
+/// the full `RagAnswer` shape (including citations) so tool handlers only need
+/// to subset it, and the deterministic plan gets the same evidence/citation
+/// structure as the non-agent answer path.
+pub(crate) fn ask_value(
+    db: &Arc<Db>,
+    secrets: &SecretFile,
+    question: &str,
+    limit: u32,
+    mode: AnswerMode,
+    filters: &SearchFilters,
+) -> Result<Value> {
+    let settings = load_rag_state(db)?;
+    let embedder = build_optional_embedder(&settings);
+    let searcher = HybridSearcher::with_config(
+        Arc::clone(db),
+        embedder,
+        settings.rrf_k,
+        settings.fts_candidate_limit,
+        settings.vector_candidate_limit,
+    )?;
+    let provider = active_chat_provider(secrets, &settings)?;
+    let service = AnswerService::new(searcher, provider, settings);
+    let answer = service.ask(question, limit, mode, filters)?;
+    Ok(rag_answer_value(&answer))
+}
+
+/// One validated read-only discovery/probe descriptor.
+///
+/// Deliberately has no `Debug`, `Clone` or `Serialize`: `api_key` may hold a
+/// plaintext credential for the lifetime of this single call only.
+struct DraftConnection {
+    provider: String,
+    model: String,
+    base_url: String,
+    api_key_env: String,
+    api_key: Option<String>,
+}
+
+/// The offline/draft failure shape: `llm_unavailable` with a field detail.
+fn offline_draft_error(field: &str, message: &str) -> IwError {
+    IwError::new(ErrorCode::LlmUnavailable, message).with_detail("field", field)
+}
+
+/// Build the configured embedding provider, degrading to `None` on build errors.
+fn build_optional_embedder(settings: &RagSettings) -> Option<Arc<dyn EmbeddingProvider>> {
+    build_embedding_provider(&settings.embedding).ok()
+}
+
+/// Reject keys outside the allowed set without echoing any value.
+fn reject_unknown_keys(map: &Map<String, Value>, allowed: &[&str]) -> Result<()> {
+    let mut unknown: Vec<String> = map
+        .keys()
+        .filter(|key| !allowed.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort();
+    Err(
+        IwError::validation("settings", "unknown model setting").with_detail(
+            "unknown",
+            Value::Array(unknown.into_iter().map(Value::String).collect()),
+        ),
+    )
+}
+
+/// Decode the provider array while inheriting hidden sampling knobs.
+///
+/// Non-object entries are passed through unchanged so the strict provider
+/// decoder reports them with the `provider` field exactly like `iw-rag` does.
+fn providers_patch_with_inheritance(raw: &[Value], current: &RagSettings) -> Vec<Value> {
+    let mut providers = Vec::with_capacity(raw.len());
+    for item in raw {
+        let Value::Object(mut entry) = item.clone() else {
+            providers.push(item.clone());
+            continue;
+        };
+        if let Some(saved) = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| current.provider_by_id(id))
+        {
+            for (name, value) in [
+                ("temperature", json!(saved.temperature)),
+                ("max_tokens", json!(saved.max_tokens)),
+                ("timeout_seconds", json!(saved.timeout_seconds)),
+            ] {
+                entry.entry(name.to_owned()).or_insert(value);
+            }
+        }
+        providers.push(Value::Object(entry));
+    }
+    providers
+}
+
+/// The complete embedding-generation status payload (Python field semantics).
+fn vector_status_value(db: &Db, embedder: Option<&dyn EmbeddingProvider>) -> Result<Value> {
+    let status = vectors::status(db)?;
+    let progress = vectors::progress(db)?;
+    let chunk_generation = db.read(index::active_generation)?;
+    let provider_available = embedder.is_some_and(|provider| provider.available());
+    let configured = embedder.is_some();
+
+    let (provider_id, model, dimensions) = match embedder {
+        Some(provider) => (
+            provider.provider_id().to_owned(),
+            provider.model().to_owned(),
+            provider.dimensions(),
+        ),
+        None => (String::new(), String::new(), 0),
+    };
+    let identity_matches = status.generation > 0
+        && embedder.is_some_and(|provider| {
+            status.provider_id == provider.provider_id()
+                && status.model == provider.model()
+                && status.dimensions == provider.dimensions()
+        });
+    let (reported_provider, reported_model, reported_dimensions) = if status.generation > 0 {
+        (status.provider_id, status.model, status.dimensions)
+    } else {
+        (provider_id, model, dimensions)
+    };
+    let status_text = if status.generation <= 0 {
+        if configured {
+            STATUS_EMPTY
+        } else {
+            STATUS_DISABLED
+        }
+    } else {
+        status.status.as_str()
+    };
+    let index_generation = if status.generation > 0 {
+        status.index_generation
+    } else {
+        chunk_generation
+    };
+    let usable = status.generation > 0
+        && status.status == GenerationStatus::Ready
+        && status.index_generation == chunk_generation
+        && identity_matches
+        && provider_available;
+
+    Ok(json!({
+        "generation": status.generation,
+        "index_generation": index_generation,
+        "provider_id": reported_provider,
+        "model": reported_model,
+        "dimensions": reported_dimensions,
+        "status": status_text,
+        "chunk_count": status.chunk_count,
+        "expected_chunk_count": progress.expected_chunk_count,
+        "pending_chunks": progress.pending_chunks,
+        "usable": usable,
+        "provider_available": provider_available,
+        "last_error": status.last_error,
+    }))
+}
+
+/// The `embedding` block of `rag_status`.
+fn embedding_payload(embedder: Option<&dyn EmbeddingProvider>) -> Value {
+    match embedder {
+        Some(provider) => json!({
+            "provider": provider.provider_id(),
+            "model": provider.model(),
+            "dimensions": provider.dimensions(),
+            "available": provider.available(),
+        }),
+        None => json!({
+            "provider": Value::Null,
+            "model": Value::Null,
+            "dimensions": Value::Null,
+            "available": false,
+        }),
+    }
+}
+
+/// The `HybridSearchResult.to_dict()` shape.
+fn hybrid_result_value(result: &HybridSearchResult) -> Value {
+    json!({
+        "query": result.query,
+        "mode": result.mode.as_str(),
+        "hits": result.hits.iter().map(hybrid_hit_value).collect::<Vec<Value>>(),
+        "count": result.hits.len(),
+        "degraded": result.degraded,
+        "degraded_reason": result.degraded_reason,
+        "vector": result.vector,
+        "channels": &result.channels,
+    })
+}
+
+/// One fused hit with every field of the Python `HybridHit.to_dict()`.
+fn hybrid_hit_value(hit: &HybridHit) -> Value {
+    json!({
+        "item_id": hit.item_id.to_string(),
+        "document_id": hit.document_id.to_string(),
+        "chunk_id": hit.chunk_id.to_string(),
+        "title": hit.title,
+        "primary_type": hit.primary_type.as_str(),
+        "category": hit.category,
+        "tags": hit.tags,
+        "snippet": hit.snippet,
+        "content": hit.content,
+        "score": hit.score,
+        "updated_at": hit.updated_at.to_rfc3339_opts(SecondsFormat::Micros, false),
+        "source_locator": hit.source_locator,
+        "cloud_policy": hit.cloud_policy.as_str(),
+        "security_level": hit.security_level.as_str(),
+        "fts_rank": hit.fts_rank,
+        "vector_rank": hit.vector_rank,
+        "vector_similarity": hit.vector_similarity,
+    })
+}
+
+/// One citation with every field of the Python `AnswerCitation.to_dict()`.
+fn citation_value(citation: &AnswerCitation) -> Value {
+    json!({
+        "index": citation.index,
+        "item_id": citation.item_id.to_string(),
+        "document_id": citation.document_id.to_string(),
+        "chunk_id": citation.chunk_id.to_string(),
+        "title": citation.title,
+        "source_locator": citation.source_locator,
+        "snippet": citation.snippet,
+    })
+}
+
+/// The `RagAnswer.to_dict()` shape.
+fn rag_answer_value(answer: &RagAnswer) -> Value {
+    let citations: Vec<Value> = answer.citations.iter().map(citation_value).collect();
+    let evidence: Vec<Value> = answer.evidence.iter().cloned().map(Value::Object).collect();
+    json!({
+        "status": answer.status.as_str(),
+        "mode": answer.mode,
+        "answer": answer.answer,
+        "citations": citations,
+        "evidence": evidence,
+        "grounded": answer.grounded,
+        "degraded": answer.degraded,
+        "degraded_reason": answer.degraded_reason,
+        "model": answer.model,
+        "context_chars": answer.context_chars,
+        "truncated": answer.truncated,
+        "excluded_cloud_items": answer.excluded_cloud_items,
+        "citation_warnings": answer.citation_warnings,
+    })
+}

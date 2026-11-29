@@ -56,6 +56,108 @@ pub const MAX_FILTER_CATEGORY_LENGTH: usize = 120;
 // src/infoworld/parsing/registry.py:30
 pub const MAX_INPUT_BYTES: usize = 5 * 1024 * 1024;
 
+/// Maximum bytes of one audio/video parse input (200 MiB).
+///
+/// Media was accidentally subject to the 5 MiB document limit in Python. The
+/// Rust rewrite deliberately gives it a separate budget (plan §2.3 and §9.11).
+pub const MAX_MEDIA_INPUT_BYTES: usize = 200 * 1024 * 1024;
+
+/// Default whisper-cli transcription wall-clock budget (1800 seconds).
+// src/infoworld/parsing/asr.py:39; plan appendix A-S4
+pub const DEFAULT_ASR_TIMEOUT_SECONDS: u64 = 1800;
+
+/// Default ffmpeg pre-transcode wall-clock budget (600 seconds).
+pub const DEFAULT_FFMPEG_TIMEOUT_SECONDS: u64 = 600;
+
+/// Maximum Unicode scalars retained from an external ASR diagnostic.
+// plan appendix A-S4: at most 1 KiB after redaction
+pub const ASR_DIAGNOSTIC_MAX_CHARS: usize = 1024;
+
+/// Maximum encoded bytes retained before redaction while draining each stream.
+pub const ASR_STREAM_EXCERPT_BYTES: usize = 16 * 1024;
+
+/// Maximum characters in a persisted executable/data path setting.
+// src/infoworld/parsing/settings.py:31
+pub const MAX_SETTING_PATH_CHARS: usize = 1024;
+
+/// Maximum characters in a persisted OCR/ASR language setting.
+// src/infoworld/parsing/settings.py:32
+pub const MAX_SETTING_LANGUAGE_CHARS: usize = 100;
+
+/// Maximum characters in a persisted model path/name setting.
+// src/infoworld/parsing/settings.py:33
+pub const MAX_SETTING_MODEL_CHARS: usize = 260;
+
+/// Default vector width of the local hashing provider.
+// src/infoworld/rag/embeddings.py:44
+pub const LOCAL_HASHING_DIMENSIONS: u32 = 384;
+
+/// Minimum accepted embedding vector width.
+pub const MIN_EMBEDDING_DIMENSIONS: u32 = 16;
+
+/// Maximum accepted embedding vector width.
+pub const MAX_EMBEDDING_DIMENSIONS: u32 = 8_192;
+
+/// Maximum number of texts in one embedding call.
+pub const MAX_EMBEDDING_TEXTS: usize = 1_024;
+
+/// Maximum Unicode scalars in one embedding text.
+pub const MAX_EMBEDDING_TEXT_CHARS: usize = 32_000;
+
+/// Maximum number of vectors in one remote-provider HTTP request.
+// src/infoworld/rag/embeddings.py:42
+pub const MAX_EMBED_BATCH: usize = 64;
+
+/// Default number of vectors in one remote-provider HTTP request.
+pub const DEFAULT_EMBED_BATCH_SIZE: usize = 32;
+
+/// Maximum bytes accepted for one JSON HTTP response body.
+// src/infoworld/rag/http.py
+pub const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum bytes accepted for one streaming HTTP response.
+pub const MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum Unicode scalars accepted in one stream line/event.
+pub const MAX_STREAM_LINE_CHARS: usize = 1_000_000;
+
+/// Maximum model names returned by model discovery.
+pub const MAX_DISCOVERED_MODELS: usize = 500;
+
+/// Default RRF fusion constant.
+pub const DEFAULT_RRF_K: u32 = 60;
+
+/// Default candidate window for each retrieval channel.
+pub const DEFAULT_CANDIDATE_LIMIT: u32 = 60;
+
+/// Default character budget for answer context.
+pub const DEFAULT_CONTEXT_MAX_CHARS: usize = 6_000;
+
+/// Default maximum chunks from one item in answer context.
+pub const DEFAULT_MAX_CONTEXT_CHUNKS_PER_ITEM: usize = 2;
+
+/// Maximum Unicode scalars in one RAG question.
+pub const MAX_QUESTION_CHARS: usize = 2_000;
+
+/// Retrieval limits used by answer requests.
+pub const MIN_ANSWER_LIMIT: u32 = 1;
+pub const MAX_ANSWER_LIMIT: u32 = 20;
+pub const DEFAULT_ANSWER_LIMIT: u32 = 8;
+
+/// Extractive answer sentence and character budgets.
+pub const MAX_EXTRACTIVE_SENTENCES: usize = 5;
+pub const MAX_EXTRACTIVE_SENTENCES_PER_CHUNK: usize = 2;
+pub const MAX_EXTRACTIVE_CHARS: usize = 900;
+
+/// Maximum generated-answer characters before the ellipsis is appended.
+pub const MAX_ANSWER_CHARS: usize = 4_000;
+
+/// Maximum fallback source snippets in one extractive answer.
+pub const MAX_FALLBACK_QUOTES: usize = 3;
+
+/// Minimum LLM context budget even when loading a legacy smaller value.
+pub const MIN_ANSWER_CONTEXT_CHARS: usize = 256;
+
 /// Maximum characters of canonical parsed text.
 // src/infoworld/parsing/registry.py:31
 pub const MAX_TEXT_CHARS: usize = 1_000_000;
@@ -67,6 +169,12 @@ pub const MAX_PDF_PAGES: usize = 500;
 /// Maximum PDF pages rendered/OCR'd per run.
 // src/infoworld/parsing/pdf_parser.py:22
 pub const MAX_OCR_PAGES: usize = 20;
+
+/// Maximum width or height of one rendered PDF page (pixels).
+///
+/// Windows OCR accepts at most 10000 px per edge; 5000 bounds native bitmap
+/// allocation while retaining ample OCR resolution (S2/S1).
+pub const MAX_PDF_RENDER_DIMENSION: i32 = 5_000;
 
 /// Maximum slides read from one presentation.
 // src/infoworld/parsing/pptx_parser.py:19
@@ -134,6 +242,8 @@ pub const MAX_ATTEMPTS: u32 = 100;
 /// Lowest job priority (higher runs first).
 // src/infoworld/jobs/models.py:33
 pub const MIN_PRIORITY: i32 = -1000;
+/// Derived embedding work yields to source parsing at equal readiness.
+pub const DERIVED_JOB_PRIORITY: i32 = -1;
 
 /// Highest job priority.
 // src/infoworld/jobs/models.py:34
@@ -217,9 +327,44 @@ mod tests {
     fn capture_and_parse_byte_limits_match_python() {
         assert_eq!(MAX_INPUT_BYTES, 5 * 1024 * 1024);
         assert_eq!(MAX_INPUT_BYTES, 5_242_880);
+        assert_eq!(MAX_MEDIA_INPUT_BYTES, 200 * 1024 * 1024);
+        assert_eq!(MAX_MEDIA_INPUT_BYTES, 209_715_200);
+        assert_eq!(DEFAULT_ASR_TIMEOUT_SECONDS, 1800);
+        assert_eq!(DEFAULT_FFMPEG_TIMEOUT_SECONDS, 600);
+        assert_eq!(ASR_DIAGNOSTIC_MAX_CHARS, 1024);
+        assert_eq!(ASR_STREAM_EXCERPT_BYTES, 16 * 1024);
+        assert_eq!(MAX_SETTING_PATH_CHARS, 1024);
+        assert_eq!(MAX_SETTING_LANGUAGE_CHARS, 100);
+        assert_eq!(MAX_SETTING_MODEL_CHARS, 260);
+        assert_eq!(LOCAL_HASHING_DIMENSIONS, 384);
+        assert_eq!(MIN_EMBEDDING_DIMENSIONS, 16);
+        assert_eq!(MAX_EMBEDDING_DIMENSIONS, 8_192);
+        assert_eq!(MAX_EMBEDDING_TEXTS, 1_024);
+        assert_eq!(MAX_EMBEDDING_TEXT_CHARS, 32_000);
+        assert_eq!(MAX_EMBED_BATCH, 64);
+        assert_eq!(DEFAULT_EMBED_BATCH_SIZE, 32);
+        assert_eq!(MAX_HTTP_BODY_BYTES, 8 * 1024 * 1024);
+        assert_eq!(MAX_STREAM_BYTES, 8 * 1024 * 1024);
+        assert_eq!(MAX_STREAM_LINE_CHARS, 1_000_000);
+        assert_eq!(MAX_DISCOVERED_MODELS, 500);
+        assert_eq!(DEFAULT_RRF_K, 60);
+        assert_eq!(DEFAULT_CANDIDATE_LIMIT, 60);
+        assert_eq!(DEFAULT_CONTEXT_MAX_CHARS, 6_000);
+        assert_eq!(DEFAULT_MAX_CONTEXT_CHUNKS_PER_ITEM, 2);
+        assert_eq!(MAX_QUESTION_CHARS, 2_000);
+        assert_eq!(MIN_ANSWER_LIMIT, 1);
+        assert_eq!(MAX_ANSWER_LIMIT, 20);
+        assert_eq!(DEFAULT_ANSWER_LIMIT, 8);
+        assert_eq!(MAX_EXTRACTIVE_SENTENCES, 5);
+        assert_eq!(MAX_EXTRACTIVE_SENTENCES_PER_CHUNK, 2);
+        assert_eq!(MAX_EXTRACTIVE_CHARS, 900);
+        assert_eq!(MAX_ANSWER_CHARS, 4_000);
+        assert_eq!(MAX_FALLBACK_QUOTES, 3);
+        assert_eq!(MIN_ANSWER_CONTEXT_CHARS, 256);
         assert_eq!(MAX_TEXT_CHARS, 1_000_000);
         assert_eq!(MAX_PDF_PAGES, 500);
         assert_eq!(MAX_OCR_PAGES, 20);
+        assert_eq!(MAX_PDF_RENDER_DIMENSION, 5_000);
         assert_eq!(MAX_SLIDES, 300);
         assert_eq!(MAX_TABLE_ROWS, 500);
         assert_eq!(MAX_SHEETS, 50);
@@ -243,6 +388,7 @@ mod tests {
         assert_eq!(DEFAULT_MAX_ATTEMPTS, 3);
         assert_eq!(MAX_ATTEMPTS, 100);
         assert_eq!(MIN_PRIORITY, -1000);
+        assert_eq!(DERIVED_JOB_PRIORITY, -1);
         assert_eq!(MAX_PRIORITY, 1000);
         assert_eq!(MAX_IDEMPOTENCY_KEY_LENGTH, 300);
         assert_eq!(MAX_ERROR_MESSAGE_LENGTH, 1000);

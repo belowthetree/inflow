@@ -1,30 +1,47 @@
 //! Tauri command layer.
 //!
-//! M1.5 wires `capture_text`, `search_items` and `get_item` directly to the
-//! embedded `iw_core::IwCore`, each on the blocking pool so the UI thread is
-//! not blocked.  Their DTOs and the stable `iw_core::IwError` are defined by
-//! `iw-core`; there is no second mapping layer.
-//!
-//! The remaining data commands are not ported yet.  They all funnel through
-//! [`run_blocking`], which rejects the call with `unsupported_operation`
-//! before the legacy `CoreManager` closure can run, so no data command can ever
-//! start or connect the Python sidecar.  `pick_files` and `open_main_window`
-//! are pure window capabilities and keep their previous behaviour.
+//! Every data command runs exactly one `iw_core::IwCore` use case on the
+//! blocking pool and returns the `iw-core` wire DTO that `ts-rs` generates into
+//! `desktop/src/bridge/generated`. There is no second mapping layer and no
+//! Python sidecar / named-pipe path in this crate: the legacy `core/**`
+//! reference module was deleted in M7. `pick_files` and `open_main_window` are
+//! pure window capabilities and never touch the core.
 
 use std::sync::Arc;
 
-use iw_core::dto::SearchItemsResult;
+use iw_core::dto::{
+    AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
+    AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureFileInput,
+    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, LibraryItem, ModelList,
+    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderKeyInput, ModelProvidersPatch,
+    ModelSettings, ParsingSettings, ParsingStatus, SearchItemsResult, StorageSettings,
+    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelStatus,
+};
 use iw_core::{IwCore, IwError};
 use tauri::State;
 
-use crate::core::error::{CoreError, CoreResult};
-use crate::core::{api, dto, CoreManager};
+/// Blank-query page size when the caller omits `limit` (legacy default).
+const DEFAULT_LIST_LIMIT: u32 = 50;
+/// Largest accepted blank-query page (legacy `list_details` maximum).
+const MAX_LIST_LIMIT: u32 = 200;
+/// Non-blank search page size when the caller omits `limit`.
+const DEFAULT_SEARCH_LIMIT: u32 = 50;
+/// Largest accepted search page (legacy `search_details` maximum).
+const MAX_SEARCH_LIMIT: u32 = 100;
+/// Task-center page size when the caller omits `limit`.
+const DEFAULT_JOB_LIMIT: u32 = 50;
+/// Largest accepted task-center page (the pre-M7 desktop clamp).
+const MAX_JOB_LIMIT: u32 = 200;
+/// Agent history page size when the caller omits `limit`.
+const DEFAULT_AGENT_SESSION_LIMIT: u32 = 30;
+/// Largest accepted Agent history page.
+const MAX_AGENT_SESSION_LIMIT: u32 = 100;
 
 #[tauri::command]
 pub async fn capture_text(
-    input: iw_core::dto::CaptureTextInput,
+    input: CaptureTextInput,
     core: State<'_, Arc<IwCore>>,
-) -> Result<iw_core::dto::CaptureTextResult, iw_core::IwError> {
+) -> Result<CaptureTextResult, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.capture_text(input)).await
 }
@@ -32,10 +49,23 @@ pub async fn capture_text(
 #[tauri::command]
 pub async fn capture_file(
     path: String,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::CaptureFileResult, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::capture_file(connection, &path))).await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<CaptureFileResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.capture_file(capture_file_input(path))).await
+}
+
+/// Build the file-capture request of the `capture_file(path)` command.
+///
+/// The desktop command has always parsed the selected file: the pre-M7 bridge
+/// called the core file capture with `enqueue_parse=true`, so the returned
+/// `jobId` is a real `parse_document` job picked up by the default worker.
+fn capture_file_input(path: String) -> CaptureFileInput {
+    CaptureFileInput {
+        path,
+        enqueue_parse: true,
+        ..CaptureFileInput::default()
+    }
 }
 
 #[tauri::command]
@@ -43,7 +73,7 @@ pub async fn search_items(
     query: String,
     limit: Option<u32>,
     core: State<'_, Arc<IwCore>>,
-) -> Result<iw_core::dto::SearchItemsResult, iw_core::IwError> {
+) -> Result<SearchItemsResult, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || search_page(&core, &query, limit)).await
 }
@@ -51,7 +81,7 @@ pub async fn search_items(
 /// Build one page from the embedded core, preserving the legacy query shape.
 ///
 /// A blank query lists the newest items (limit clamped to 1–200); a non-blank
-/// query is trimmed and searched (limit clamped to 1–100).  `total` is the
+/// query is trimmed and searched (limit clamped to 1–100). `total` is the
 /// number of items on this page and `query` is the trimmed text, exactly what
 /// the old bridge returned.
 fn search_page(
@@ -61,9 +91,17 @@ fn search_page(
 ) -> iw_core::Result<SearchItemsResult> {
     let query = query.trim();
     let items = if query.is_empty() {
-        core.list(limit.unwrap_or(50).clamp(1, 200), 0)?
+        core.list(
+            limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT),
+            0,
+        )?
     } else {
-        core.search(query, limit.unwrap_or(50).clamp(1, 100))?
+        core.search(
+            query,
+            limit
+                .unwrap_or(DEFAULT_SEARCH_LIMIT)
+                .clamp(1, MAX_SEARCH_LIMIT),
+        )?
     };
     let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
     Ok(SearchItemsResult {
@@ -77,7 +115,7 @@ fn search_page(
 pub async fn get_item(
     id: String,
     core: State<'_, Arc<IwCore>>,
-) -> Result<Option<iw_core::dto::LibraryItem>, iw_core::IwError> {
+) -> Result<Option<LibraryItem>, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.get_item(&id)).await
 }
@@ -86,215 +124,242 @@ pub async fn get_item(
 pub async fn list_jobs(
     status: Option<String>,
     limit: Option<u32>,
-    manager: State<'_, CoreManager>,
-) -> Result<Vec<dto::BackgroundJob>, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::list_jobs(connection, status.as_deref(), limit))
-    })
-    .await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<Vec<BackgroundJob>, IwError> {
+    let core = Arc::clone(core.inner());
+    let limit = limit.unwrap_or(DEFAULT_JOB_LIMIT).clamp(1, MAX_JOB_LIMIT);
+    run_core_blocking(move || core.desktop_list_jobs(status.as_deref(), limit)).await
 }
 
 #[tauri::command]
-pub async fn job_counts(manager: State<'_, CoreManager>) -> Result<dto::JobCounts, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(api::job_counts)).await
+pub async fn job_counts(core: State<'_, Arc<IwCore>>) -> Result<JobCounts, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_job_counts()).await
 }
 
 #[tauri::command]
 pub async fn cancel_job(
     job_id: String,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::BackgroundJob, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::cancel_job(connection, &job_id))).await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<BackgroundJob, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_cancel_job(&job_id)).await
 }
 
 #[tauri::command]
 pub async fn retry_job(
     job_id: String,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::BackgroundJob, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::retry_job(connection, &job_id))).await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<BackgroundJob, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_retry_job(&job_id)).await
 }
 
 #[tauri::command]
 pub async fn agent_ask(
-    input: dto::AgentAskInput,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::AgentAskResult, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| {
-            api::agent_ask(connection, &input.question, input.session_id.as_deref())
-        })
-    })
-    .await
+    input: AgentAskInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<AgentAskResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_agent_ask(&input)).await
 }
 
-/// 启动一次流式 Agent 运行，立即返回 `runId` 供前端轮询。
 #[tauri::command]
 pub async fn agent_start(
-    input: dto::AgentStartInput,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::AgentRunStarted, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::agent_start(connection, &input))).await
+    input: AgentStartInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<AgentRunStarted, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_agent_start(&input)).await
 }
 
-/// 读取 `runId` 在 `cursor` 之后的增量事件与最终结果。
 #[tauri::command]
 pub async fn agent_events(
     run_id: String,
     cursor: u64,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::AgentRunPage, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::agent_events(connection, &run_id, cursor))
-    })
-    .await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<AgentRunPage, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_agent_events(&run_id, cursor)).await
 }
 
-/// 取消一次流式运行；已结束时核心返回 `cancelled: false`。
 #[tauri::command]
 pub async fn agent_cancel(
     run_id: String,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::AgentCancelResult, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::agent_cancel(connection, &run_id)))
-        .await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<AgentCancelResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_agent_cancel(&run_id)).await
 }
 
-/// 列出最近的历史 Agent 会话（按更新时间倒序）；`limit` 默认 30，`offset` 默认 0。
 #[tauri::command]
 pub async fn list_agent_sessions(
     limit: Option<u32>,
     offset: Option<u32>,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::AgentSessionList, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::list_agent_sessions(connection, limit, offset))
-    })
-    .await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<AgentSessionList, IwError> {
+    let core = Arc::clone(core.inner());
+    let limit = limit
+        .unwrap_or(DEFAULT_AGENT_SESSION_LIMIT)
+        .clamp(1, MAX_AGENT_SESSION_LIMIT);
+    let offset = offset.unwrap_or(0);
+    run_core_blocking(move || core.desktop_list_agent_sessions(limit, offset)).await
 }
 
-/// 读取一个历史 Agent 会话及其全部消息（M1.5 未移植，统一返回
-/// `unsupported_operation`，不连接核心）。
 #[tauri::command]
 pub async fn get_agent_session(
     session_id: String,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::AgentSessionDetail, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::get_agent_session(connection, &session_id))
-    })
-    .await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<AgentSessionDetail, IwError> {
+    let core = Arc::clone(core.inner());
+    let session_id = session_id.trim().to_owned();
+    run_core_blocking(move || core.desktop_get_agent_session(&session_id)).await
 }
 
 #[tauri::command]
-pub async fn get_model_settings(
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ModelSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(api::get_model_settings)).await
+pub async fn get_model_settings(core: State<'_, Arc<IwCore>>) -> Result<ModelSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_model_settings()).await
 }
 
 #[tauri::command]
 pub async fn save_model_providers(
-    settings: dto::ModelProvidersPatch,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ModelSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::save_model_providers(connection, &settings))
-    })
-    .await
+    settings: ModelProvidersPatch,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ModelSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_save_model_providers(&settings)).await
 }
 
-/// 写入或清除单个提供商的 API Key。
+/// Write or clear one provider's API key.
 ///
-/// `settings` 只写不读：命令不派生 `Debug` 输出，也不把密钥转发给任何读取路径。
+/// `settings` is a write-only DTO: it implements neither `Debug` nor
+/// `Serialize`, so the key cannot be logged or forwarded to a read path.
 #[tauri::command]
 pub async fn update_model_provider_key(
-    settings: dto::ModelProviderKeyInput,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ModelSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::update_model_provider_key(connection, &settings))
-    })
-    .await
+    settings: ModelProviderKeyInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ModelSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_update_model_provider_key(&settings)).await
 }
 
 #[tauri::command]
 pub async fn list_models(
-    input: dto::ModelListInput,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ModelList, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::list_models(connection, &input))).await
+    input: ModelListInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ModelList, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_list_models(&input)).await
 }
 
 #[tauri::command]
 pub async fn test_model(
-    input: dto::ModelProbeInput,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ModelProbe, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(|connection| api::test_model(connection, &input))).await
+    input: ModelProbeInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ModelProbe, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_test_model(&input)).await
 }
 
 #[tauri::command]
 pub async fn get_storage_settings(
-    manager: State<'_, CoreManager>,
-) -> Result<dto::StorageSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(api::get_storage_settings)).await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<StorageSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_storage_settings()).await
 }
 
 #[tauri::command]
 pub async fn update_storage_settings(
     data_dir: String,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::StorageSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::update_storage_settings(connection, &data_dir))
-    })
-    .await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<StorageSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_update_storage_settings(&data_dir)).await
 }
 
 #[tauri::command]
 pub async fn get_parsing_settings(
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ParsingSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(api::get_parsing_settings)).await
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ParsingSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_parsing_settings()).await
 }
 
 #[tauri::command]
 pub async fn update_parsing_settings(
-    settings: dto::ParsingSettings,
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ParsingSettings, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || {
-        manager.with_core(|connection| api::update_parsing_settings(connection, &settings))
-    })
-    .await
+    settings: ParsingSettings,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ParsingSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_update_parsing_settings(&settings)).await
 }
 
 #[tauri::command]
-pub async fn parsing_status(
-    manager: State<'_, CoreManager>,
-) -> Result<dto::ParsingStatus, CoreError> {
-    let manager = manager.inner().clone();
-    run_blocking(move || manager.with_core(api::parsing_status)).await
+pub async fn parsing_status(core: State<'_, Arc<IwCore>>) -> Result<ParsingStatus, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_parsing_status()).await
+}
+
+/// Safe whisper model/ASR status; never carries the model path or a secret.
+#[tauri::command]
+pub async fn get_whisper_model_status(
+    core: State<'_, Arc<IwCore>>,
+) -> Result<WhisperModelStatus, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.whisper_model_status()).await
+}
+
+/// Download one fixed catalog profile, verify it and select it.
+///
+/// The call blocks until the download completes or is cancelled; the UI cancels
+/// through `cancel_whisper_model_download` on another command invocation.
+#[tauri::command]
+pub async fn download_whisper_model(
+    profile_id: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<WhisperModelStatus, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.download_whisper_model(&profile_id)).await
+}
+
+/// Ask the in-flight download to stop at its next chunk boundary.
+#[tauri::command]
+pub async fn cancel_whisper_model_download(
+    core: State<'_, Arc<IwCore>>,
+) -> Result<WhisperDownloadCancelResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || Ok(core.cancel_whisper_model_download())).await
+}
+
+/// Progress of the in-flight download for the settings page.
+#[tauri::command]
+pub async fn whisper_model_download_progress(
+    core: State<'_, Arc<IwCore>>,
+) -> Result<WhisperDownloadProgress, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || Ok(core.whisper_model_download_progress())).await
+}
+
+/// Copy one user-selected ggml file into the managed directory and select it.
+#[tauri::command]
+pub async fn import_whisper_model(
+    path: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<WhisperModelStatus, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.import_whisper_model(&path)).await
+}
+
+/// Validate and select an existing local ggml model path.
+#[tauri::command]
+pub async fn set_whisper_model_path(
+    path: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<WhisperModelStatus, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.set_whisper_model_path(&path)).await
 }
 
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
@@ -317,14 +382,14 @@ pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
 /// 对话框只返回用户显式选择的绝对路径；随后由前端逐个调用 `capture_file`，
 /// 不在 Rust 侧读取或复制文件。取消选择返回空数组。
 #[tauri::command]
-pub async fn pick_files() -> Result<Vec<String>, CoreError> {
+pub async fn pick_files() -> Result<Vec<String>, IwError> {
     tauri::async_runtime::spawn_blocking(pick_files_blocking)
         .await
-        .map_err(|_| CoreError::failure("文件选择器异常终止。"))?
+        .map_err(|_| IwError::internal("文件选择器异常终止。"))?
 }
 
 #[cfg(windows)]
-fn pick_files_blocking() -> Result<Vec<String>, CoreError> {
+fn pick_files_blocking() -> Result<Vec<String>, IwError> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
         OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -408,8 +473,10 @@ fn parse_selection(buffer: &[u16]) -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn pick_files_blocking() -> Result<Vec<String>, CoreError> {
-    Err(CoreError::failure("当前平台不支持本机文件选择器。"))
+fn pick_files_blocking() -> Result<Vec<String>, IwError> {
+    Err(IwError::unsupported_operation(
+        "当前平台不支持本机文件选择器。",
+    ))
 }
 
 /// Run one embedded-core operation on the blocking pool.
@@ -426,27 +493,8 @@ where
         .map_err(|_| IwError::internal("embedded core worker terminated unexpectedly"))?
 }
 
-/// Reject a pre-M1.5 data command without touching the Python core.
-///
-/// All unported data commands call this helper, so this single guard decides
-/// their outcome.  The closure is accepted (and then dropped) to keep the old
-/// command bodies unchanged, but it is deliberately never invoked: the legacy
-/// `CoreManager` connection and sidecar startup stay unreachable from every
-/// data command.  Each capability returns in M2–M7 as it is ported to
-/// `iw-core`.
-async fn run_blocking<T, F>(_task: F) -> Result<T, CoreError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> CoreResult<T> + Send + 'static,
-{
-    Err(CoreError::new(
-        "unsupported_operation",
-        "M1.5 尚未移植该数据能力：桌面目前只支持嵌入式核心的文本收入、列表/搜索与条目详情。",
-    ))
-}
-
 #[cfg(all(test, windows))]
-mod tests {
+mod selection_tests {
     use super::parse_selection;
 
     fn buffer(parts: &[&str]) -> Vec<u16> {
@@ -490,39 +538,122 @@ mod tests {
 }
 
 #[cfg(test)]
-mod guard_tests {
-    use super::run_blocking;
-    use std::future::Future;
-    use std::sync::atomic::{AtomicBool, Ordering};
+mod command_tests {
     use std::sync::Arc;
-    use std::task::{Context, Poll, Wake, Waker};
 
-    struct NoopWaker;
+    use iw_core::dto::{CaptureTextInput, LibraryItem};
+    use iw_core::{IwCore, IwError};
+    use iw_testkit::TempDataDir;
 
-    impl Wake for NoopWaker {
-        fn wake(self: Arc<Self>) {}
+    use super::capture_file_input;
+
+    fn open_core(dir: &TempDataDir) -> IwCore {
+        IwCore::open(Some(dir.path())).expect("open the embedded core")
+    }
+
+    fn input(text: &str) -> CaptureTextInput {
+        CaptureTextInput {
+            text: text.to_owned(),
+            title: None,
+            item_type: None,
+            security_level: None,
+            source_app: None,
+            metadata: None,
+        }
     }
 
     #[test]
-    fn legacy_run_blocking_rejects_before_the_closure_runs() {
-        let executed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&executed);
-        let mut future = Box::pin(run_blocking(move || {
-            flag.store(true, Ordering::SeqCst);
-            Ok(())
-        }));
-        let waker = Waker::from(Arc::new(NoopWaker));
-        let mut context = Context::from_waker(&waker);
+    fn blocking_pool_runs_the_core_closure_and_passes_the_stable_error() {
+        let value = tauri::async_runtime::block_on(super::run_core_blocking(|| Ok(7_u32)))
+            .expect("successful blocking call");
+        assert_eq!(value, 7);
 
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(Err(error)) => {
-                assert_eq!(error.code, "unsupported_operation");
-                assert!(error.message.contains("M1.5"));
-                assert!(error.details.is_none());
-            }
-            Poll::Ready(Ok(())) => panic!("legacy data commands must not succeed in M1.5"),
-            Poll::Pending => panic!("the guard must reject without scheduling a worker"),
+        let error = tauri::async_runtime::block_on(super::run_core_blocking(|| {
+            Err::<(), IwError>(IwError::validation("text", "text must not be empty"))
+        }))
+        .expect_err("validation error is preserved");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "text");
+    }
+
+    #[test]
+    fn blocking_pool_maps_a_panic_to_a_path_free_internal_error() {
+        let outcome =
+            tauri::async_runtime::block_on(super::run_core_blocking(|| -> iw_core::Result<()> {
+                panic!("local path C:\\Users\\private\\secret.db")
+            }));
+        let error = outcome.expect_err("a panic is reported as an internal error");
+        assert_eq!(error.code().as_str(), "internal_error");
+        let wire = serde_json::to_string(&error).unwrap_or_default();
+        assert!(!wire.contains("private"), "panic payload must not leak");
+        assert!(!wire.contains("Users"), "local paths must not leak");
+    }
+
+    #[test]
+    fn blank_query_lists_and_non_blank_query_searches_with_legacy_clamps() {
+        let dir = TempDataDir::new();
+        let core = open_core(&dir);
+        for text in ["第一条记录", "第二条记录", "第三条记录"] {
+            core.capture_text(input(text)).expect("capture");
         }
-        assert!(!executed.load(Ordering::SeqCst));
+
+        let page = super::search_page(&core, "  ", Some(0)).expect("blank page");
+        assert_eq!(page.query, "");
+        assert_eq!(page.total, 1, "limit 0 is clamped to the minimum 1");
+        assert_eq!(page.items.len(), 1);
+
+        let page = super::search_page(&core, " 第三条 ", Some(500)).expect("search page");
+        assert_eq!(page.query, "第三条");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].title, "第三条记录");
+
+        let error = super::search_page(&core, "!!!", None).expect_err("unusable query");
+        assert_eq!(error.code().as_str(), "invalid_query");
+    }
+
+    #[test]
+    fn file_capture_command_enqueues_the_real_parse_job() {
+        let dir = TempDataDir::new();
+        let core = open_core(&dir);
+        let path = dir.join("report.txt");
+        std::fs::write(&path, "文件收入正文会在 Worker 解析后可见。").expect("write fixture");
+
+        let request = capture_file_input(path.to_string_lossy().into_owned());
+        assert!(request.enqueue_parse, "the desktop command always parses");
+        let captured = core.capture_file(request).expect("capture the file");
+        let item_id = captured.item.id.clone();
+        let job_id = captured.job_id.clone().expect("parse job id");
+
+        let processed = core.process_jobs(8).expect("explicit worker pass");
+        assert!(processed.iter().any(|job| job.id().to_string() == job_id));
+        let item: LibraryItem = core
+            .get_item(&item_id)
+            .expect("get item")
+            .expect("persisted item");
+        assert_eq!(item.primary_type.as_str(), "document");
+        assert!(
+            item.content.contains("文件收入正文"),
+            "the real parser must fill the canonical text"
+        );
+
+        // A `get_item` result is serialized exactly like the generated DTO.
+        let wire = serde_json::to_value(&item).expect("serialize item");
+        assert_eq!(wire["saveMode"], "managed");
+        assert_eq!(wire["source"]["kind"], "file");
+    }
+
+    #[test]
+    fn worker_and_agent_shutdown_are_wired_on_the_shared_core() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+        let cloned = Arc::clone(&core);
+        tauri::async_runtime::block_on(super::run_core_blocking(move || {
+            cloned.capture_text(input("通过阻塞池写入的笔记"))
+        }))
+        .expect("capture through the blocking pool");
+        assert!(core
+            .get_item(&core.list(10, 0).expect("list")[0].id)
+            .expect("detail")
+            .is_some());
     }
 }

@@ -1,26 +1,17 @@
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.coverage
-htmlcov/
-*.egg-info/
-build/
-dist/
-
 # Rust
 target/
-# M0.5 spikes keep native binaries (pdfium.dll, whisper-cli.exe) out of Git
-/spikes/**/lib/
+.tmp-cargo-target/
 
 # Node / desktop
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+# Real Tauri bundle inputs staged by scripts/prepare-tauri-bundle.ps1.
+# Generated from actual build outputs/DLLs; never commit placeholders.
+desktop/src-tauri/binaries/
 
-# Local runtime data (root only; do not ignore src/infoworld/runtime/)
+# Local runtime data (project-local scratch; do not add patterns that shadow source paths)
 /data/
 /runtime/
 /logs/
@@ -35,4 +26,7 @@ Thumbs.db
 .idea/
 
 tmp/
-.tmp-cargo-target/
+
+# Local leftovers from the pre-M8 Python environment. Untracked and not used by
+# the build/runtime; kept ignored so `git status` stays focused on the repo.
+.venv/

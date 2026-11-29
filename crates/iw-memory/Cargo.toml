@@ -1,0 +1,20 @@
+[package]
+name = "iw-memory"
+version.workspace = true
+edition.workspace = true
+description = "InfoWorld persistent memory projections, privacy and maintenance"
+
+[dependencies]
+iw-domain = { path = "../iw-domain" }
+iw-storage = { path = "../iw-storage" }
+iw-jobs = { path = "../iw-jobs" }
+chrono.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+iw-testkit = { path = "../iw-testkit" }
+tempfile.workspace = true

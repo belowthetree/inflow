@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type {
+  ModelList,
   ModelListInput,
-  ModelListResult,
+  ModelProbe,
   ModelProbeInput,
-  ModelProbeResult,
   ModelProviderInput,
-  ModelProviderKeyPatch,
+  ModelProviderKeyInput,
   ModelSettings,
   StorageSettings,
 } from "../bridge/types";
@@ -26,12 +26,9 @@ export interface ProviderStorageController {
     providers: ModelProviderInput[],
     activeProvider: string,
   ) => Promise<ModelSettings>;
-  saveProviderKey: (
-    providerId: string,
-    patch: ModelProviderKeyPatch,
-  ) => Promise<ModelSettings>;
-  listModels: (input: ModelListInput) => Promise<ModelListResult>;
-  testModel: (input: ModelProbeInput) => Promise<ModelProbeResult>;
+  saveProviderKey: (input: ModelProviderKeyInput) => Promise<ModelSettings>;
+  listModels: (input: ModelListInput) => Promise<ModelList>;
+  testModel: (input: ModelProbeInput) => Promise<ModelProbe>;
   saveStorage: (dataDir: string) => Promise<StorageSettings>;
   refresh: () => void;
 }
@@ -85,10 +82,11 @@ export function useProviderStorageSettings(
       setSavingModel(true);
       setError(null);
       try {
-        const saved = await bridge.saveModelProviders(
+        // 与 Tauri command 一致：一次提交完整提供商补丁。
+        const saved = await bridge.saveModelProviders({
           providers,
           activeProvider,
-        );
+        });
         setModelSettings(saved);
         setState("ready");
         return saved;
@@ -103,10 +101,10 @@ export function useProviderStorageSettings(
   );
 
   const saveProviderKey = useCallback(
-    async (providerId: string, patch: ModelProviderKeyPatch) => {
+    async (input: ModelProviderKeyInput) => {
       setError(null);
       try {
-        const saved = await bridge.updateModelProviderKey(providerId, patch);
+        const saved = await bridge.updateModelProviderKey(input);
         setModelSettings(saved);
         setState("ready");
         return saved;

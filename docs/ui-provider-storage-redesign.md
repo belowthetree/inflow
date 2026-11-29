@@ -1,5 +1,7 @@
 # InfoWorld 界面、模型提供商与数据目录重设计
 
+> **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/desktop-ui.md、modules/desktop-tauri.md。
+
 > 后续迭代已将模型设置改为多提供商（提供商卡片、独立密钥与模型行、`save_model_providers` / `update_model_provider_key`）。本文描述的 `update_model_settings` 与单提供商 DTO 属于历史契约，现由 [`ui-multi-provider-design.md`](ui-multi-provider-design.md) 取代；数据目录与秘密边界部分仍然有效。
 
 ## 目标
@@ -172,3 +174,4 @@ Mock 桥接提供明确标识的内存实现：Agent 基于内存条目生成演
 3. Python/Rust 默认目录一致，bootstrap 往返、环境覆盖、重启提示，不自动迁移。
 4. Python 全量 pytest、桌面 Vitest、TypeScript/Vite build、Rust fmt/check/test。
 5. 主代理审核完整 diff，并修复跨层契约或回归问题。
+

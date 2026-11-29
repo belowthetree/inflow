@@ -1,5 +1,7 @@
 # 模块：IPC 与常驻核心（ipc-runtime）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`../desktop-contract.md`](../desktop-contract.md)、[`rust-storage.md`](rust-storage.md)。**
+
 > 代码位置：`src/infoworld/ipc/`、`src/infoworld/runtime/`
 > 相关设计：[IPC 契约](../ipc-contract.md) §1 进程与生命周期、§2 命名与连接发现、§3 帧格式、§4 JSON-RPC、§5 方法白名单、§7 安全与可靠性验收；[总体设计](../information-butler-design.md) §4 总体架构、§4.1 架构约束
 
@@ -166,3 +168,4 @@
 
 - 2026-11-27：`_APP_METHODS` 由 42 条增至 57 条（新增 15 个持久记忆方法及必填项），11 个采集入口允许可选 `action_id`，`RemoteApplicationAPI` 同步 15 个记忆方法；未放宽既有方法权限、`_CORE_METHODS` 不变；涉及 `src/infoworld/ipc/protocol.py`、`src/infoworld/ipc/application.py`、`tests/test_memory_api.py`；验证：`pytest -q tests/test_memory_api.py` → 14 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

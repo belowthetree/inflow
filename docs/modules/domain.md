@@ -1,5 +1,7 @@
 # 模块：领域模型（domain）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-workspace.md`](rust-workspace.md)、[`rust-storage.md`](rust-storage.md)。**
+
 > 代码位置：`src/infoworld/domain/`
 > 相关设计：[总体设计](../information-butler-design.md) §6.3 核心逻辑模型、§6.4 一致性与生命周期、§13 安全与密码保险库；[IPC 契约](../ipc-contract.md) §5 方法白名单、§6 桌面 DTO 映射；[RAG 设计](../rag-agent-mcp-design.md) §2 数据模型、§4.1 `domain/retrieval.py`；[Agent 历史设计](../agent-history-design.md) §2 数据模型（v4 表结构落在存储层）
 
@@ -112,3 +114,4 @@
 - 2026-11-28：新增 `ItemFormat` 枚举与 `Item.format`（可空、归一化小写 token），`normalize_format` 校验；涉及 `src/infoworld/domain/{enums,models,validation}.py`、`src/infoworld/domain/__init__.py`、`tests/test_core_models.py`；验证：`pytest -q tests/test_core_models.py` → 通过（见本轮总体验证记录）。
 - 2026-11-27：新增 `domain/memory.py`（持久记忆枚举、算法版本、subject/ref/coverage 规范化）与 12 个 `memory_*` 稳定错误；涉及 `src/infoworld/domain/{memory.py,errors.py}`、`tests/test_memory_foundation.py`；验证：`.\.venv\Scripts\python.exe -m pytest -q tests\test_memory_foundation.py` → 30 passed。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

@@ -3,9 +3,9 @@
 > 对应方案：`docs/information-butler-design.md`  
 > 当前目标：先交付可运行、可测试的本地核心垂直切片，再逐层增加桌面集成、解析、RAG、Agent 和安全能力。
 
-## 当前执行状态（2026-11-28）
+## 当前执行状态（2026-11-29）
 
-> **新目标：用 Rust 全量替换 Python 核心。** 从本轮起，迭代计划以 [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) 为准；本文件 §1–§4 的 Python 迭代记录转为历史归档，§5 审查清单继续有效。Rust 侧进度：M0/M0.5 见 [`implementation-review-round8.md`](implementation-review-round8.md)，M1 见 [`implementation-review-round9.md`](implementation-review-round9.md)，**M1.5（`iw-core` + Tauri/ts-rs/React 真实竖切）** 见 [`implementation-review-round10.md`](implementation-review-round10.md)，**M2（`iw-jobs` 队列/锁/WorkerPool）** 见 [`implementation-review-round11.md`](implementation-review-round11.md)。当前 workspace **356 passed**、desktop **59 passed / 1 ignored**、前端 **86 passed**、Python 回归 **1162 passed**；隔离 WebView 文本竖切与真实多进程/崩溃恢复均通过。下一里程碑为 M3 解析，真实 parse/embed/memory handler 与 21 个未移植桌面数据 command 仍待后续接入。
+> **新目标：用 Rust 全量替换 Python 核心。** 从本轮起，迭代计划以 [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) 为准；本文件 §1–§4 的 Python 迭代记录转为历史归档，§5 审查清单继续有效。Rust 侧进度：M0/M0.5 见 [`implementation-review-round8.md`](implementation-review-round8.md)，M1 见 [`implementation-review-round9.md`](implementation-review-round9.md)，**M1.5（`iw-core` + Tauri/ts-rs/React 真实竖切）** 见 [`implementation-review-round10.md`](implementation-review-round10.md)，**M2（`iw-jobs` 队列/锁/WorkerPool）** 见 [`implementation-review-round11.md`](implementation-review-round11.md)，M3 见 [`implementation-review-round12.md`](implementation-review-round12.md)，M4 见 [`implementation-review-round13.md`](implementation-review-round13.md)，M5 见 [`implementation-review-round14.md`](implementation-review-round14.md)，M6 见 [`implementation-review-round15.md`](implementation-review-round15.md)，M7 见 [`implementation-review-round16.md`](implementation-review-round16.md)。当前 M8 T1 复跑：workspace **1488 项 / 0 failed / 0 ignored**（M7 记录的 1491 含 `iw-storage/tests/concurrent.rs` 多进程子进程打印的 3 条重复 `test result` 行；未增删 Rust 测试）、desktop 静态检查通过且 **10 passed / 0 ignored**、前端 **94 passed** 与 typecheck/build 通过、真实 GUI 已验收；**M0–M7 已交付**。**M8 清理/打包/审计完成但不标记交付**：Python `src/`/`tests/`/`pyproject.toml` 与 `spikes/` 已删除，`run.bat`/`scripts.*`/文档已切到 Rust，真实 NSIS/MSI 诊断安装包已生成；M8 T3 最终审计（见 [`implementation-review-round17.md`](implementation-review-round17.md) §3）：门禁复跑全绿（workspace 1491 passed 同口径、desktop **11 passed**、前端 94 passed）、安装路径 CLI/GUI 冒烟与非管理员卸载/重装/数据保留闭环通过、§16.7 逐项定级；仍缺真实 whisper-cli/模型、代码签名、干净 Win11 与 MSI 管理员实装，不能把诊断包当成已发布。旧 Python 回归 **1162 passed** 是删除前基线，现已无法运行，不再作为当前门禁。
 
 
 - IW-1～IW-4 审查见 `docs/implementation-review.md`；IW-5/IW-6 审查见 `docs/implementation-review-round2.md`；第三轮见 `docs/implementation-review-round3.md`；第四轮见 `docs/implementation-review-round4.md`；第五轮见 `docs/implementation-review-round5.md`。
@@ -81,9 +81,9 @@
 - 所有外部入口使用应用服务，不各自实现数据库写入。
 - 不执行 Git 提交、推送或其他 Git 变更。
 
-## 4. 第二轮任务分派
+## 4. 第二轮任务分派（历史归档）
 
-传输契约先固定在 `docs/ipc-contract.md`，子代理不得各自发明协议。
+传输契约先固定在 `docs/ipc-contract.md`（历史；该契约已随 M7/M8 废弃，当前桌面契约见 [`desktop-contract.md`](desktop-contract.md)），子代理不得各自发明协议。
 
 | 编号 | 任务 | 主要文件边界 | 依赖 |
 | --- | --- | --- | --- |
@@ -102,4 +102,4 @@
 5. 桌面桥接是否可替换，是否把 Mock 数据误当作真实持久化。
 6. 单元与集成测试是否真实覆盖收入、重启查询、全文搜索和任务恢复。
 7. 文档是否同步：对应 `docs/modules/<模块>.md` 的「当前实现 / 不变量 / 已知限制 / 测试 / 变更记录」是否与代码一致，公共契约与 `README.md` 能力清单是否同步。
-8. 运行完整测试和静态检查（`pytest`、`npm test`、`cargo test`），修复集成问题后再记录结果。
+8. 运行完整测试和静态检查（`scripts\check.cmd`、桌面 `cargo test`、`npm test`/`npm run typecheck`），修复集成问题后再记录结果。仓库已无 Python 运行时，不再要求 `pytest`。

@@ -1,5 +1,7 @@
 # InfoWorld 持久记忆设计：数据组成、完成度与高频需求
 
+> **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/rust-memory.md。
+
 > 文档类型：设计 / 跨层契约，不是实现记录。  
 > 当前状态：**未实现**。当前核心为 schema v4，后台队列为独立的 jobs schema v1；本文所述记忆表、服务、API、界面和任务均尚不存在。  
 > 目标版本：**核心 schema v5 + jobs schema v2 + `app_metadata.memory_settings` version=1**。  
@@ -1017,3 +1019,4 @@ ref 使用 InfoWorld 新的 `iwmem1.` 版本前缀和 opaque 编码，逻辑绑�
 10. local/cloud audience 在所有读取和聚合前强制执行；secret/未知策略 fail closed，旧修订和历史快照也按当前权限鉴权。
 11. forget suppression 默认持续到定向解除，普通重建不得复活记忆；pin/confirm 不能覆盖 suppression 或无证据归档。
 12. ready 必须是指定水位完整追平；stale/bootstrap/观察窗口不完整都返回 partial，历史 as_of 只能读持久快照。
+

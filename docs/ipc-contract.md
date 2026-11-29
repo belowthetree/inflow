@@ -1,8 +1,15 @@
-# InfoWorld 本地核心 IPC 契约 v1
+# InfoWorld 本地核心 IPC 契约 v1（已废弃 / SUPERSEDED）
 
-> 目的：让 Python 常驻核心、CLI 与 Tauri/Rust 桌面端使用同一传输和应用接口。  
-> 范围：Windows 命名管道、JSON-RPC 2.0、短连接请求/响应。本文不涉及 MCP 协议。
-> **当前边界（M1.5）**：Tauri 已改为进程内 `IwCore`，不再使用本文的管道/令牌/连接文件；本文只描述 M7 删除前保留的 Python IPC 实现与旧客户端参考，不再代表现行桌面桥接。嵌入式 DTO 以 `iw-core::dto` 和 generated TS 为准。
+> **状态：SUPERSEDED（M7 起，M8 定稿）。** Python 常驻核心、命名管道 JSON-RPC、`runtime/core.json` 连接发现与令牌鉴权已在 M7 删除，M8 删除全部 Python 实现；本文**不再是当前协议**，只保留为历史契约归档，禁止按本文新增实现或依赖 `runtime/core.json`。
+>
+> 当前契约见：
+>
+> - 桌面： [`desktop-contract.md`](desktop-contract.md)（Tauri command → `iw-core` → generated TS）
+> - CLI/MCP： [`modules/rust-cli.md`](modules/rust-cli.md)
+> - 稳定错误码： [`../crates/iw-domain/ERROR_CODES.md`](../crates/iw-domain/ERROR_CODES.md)
+>
+> 目的（历史）：让 Python 常驻核心、CLI 与 Tauri/Rust 桌面端使用同一传输和应用接口。  
+> 范围（历史）：Windows 命名管道、JSON-RPC 2.0、短连接请求/响应。本文不涉及 MCP 协议。
 
 ## 1. 进程与生命周期
 

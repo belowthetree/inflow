@@ -1,5 +1,7 @@
 # 持久记忆实现契约（v5 / jobs v2 / memory_settings v1）
 
+> **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/rust-memory.md。
+
 > 文档类型：实施计划 + 跨层契约（本轮交付用）。设计依据：`docs/persistent-memory-design.md`。
 > 交付后的真实状态写入 `docs/modules/memory.md`，审查记录见 `docs/implementation-review-round7.md`；本文只记录本轮拆分、文件边界与固定接口。
 > 状态：**已交付（P0–P3 核心）**。schema v5、jobs v2、`memory/` 模块、API/IPC/CLI/MCP/Agent 工具与测试均已落盘；未交付项见第 1 节与 `docs/modules/memory.md` 的「已知限制」。
@@ -332,3 +334,4 @@ IPC 方法名（蛇形，`ApplicationAPI` 同名方法 + `_PUBLIC_OPERATIONS` + 
 ## 7. 完成交付物（每个任务在回复中给出）
 
 改动文件清单、关键决策、已跑命令与结果、未完成/未验证项、需写入模块文档的条目草稿（含「变更记录」一行）。
+

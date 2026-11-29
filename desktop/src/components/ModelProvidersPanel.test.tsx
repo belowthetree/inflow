@@ -253,7 +253,8 @@ describe("ModelProvidersPanel", () => {
     await user.click(screen.getByRole("button", { name: "保存设置" }));
 
     expect(props.onSave).toHaveBeenCalled();
-    expect(props.onSaveKey).toHaveBeenCalledWith("opencode_go", {
+    expect(props.onSaveKey).toHaveBeenCalledWith({
+      providerId: "opencode_go",
       apiKey: "draft-secret",
     });
   });

@@ -1,5 +1,7 @@
 # 模型提供商在线模型发现、启用列表与连接测试
 
+> **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/rust-rag.md、modules/desktop-ui.md。
+
 > 更新：设置页已改为多提供商（见 [`ui-multi-provider-design.md`](ui-multi-provider-design.md)）。本文保留“获取模型 / 测试连接”的提供商协议、OpenCode 端点与传输细节；`provider_id` 用于回退到对应提供商的独立密钥，其余草稿字段语义不变。
 >
 > 范围：设置 → 单个提供商的“获取模型”“测试连接”按钮、模型行与密钥。
@@ -89,3 +91,4 @@ test_model {"settings": {...}}
 - 单元测试使用可替换的 `http.get_json` / `http.post_json`，不打开真实网络：覆盖 OpenAI 兼容与 Ollama 响应、User-Agent、OpenCode 会话头、草稿配置、环境变量回退、凭据脱敏、离线/缺少 Base URL/非法响应，以及启用列表的持久化与一致性校验。
 - 真实 OpenCode Go 端点已手工验证：Go 端点探测成功；同一密钥调用按量付费端点返回 HTTP 402，并由“测试连接”和设置页提示展示。真实远端模型列表仍未纳入自动化联网测试。
 - 获取结果不做缓存与服务端过滤；超大列表按 500 个模型截断。
+

@@ -1,9 +1,9 @@
 # Rust 重写：用 Rust 替换 Python 核心
 
-> 状态：**M0 + M0.5 + M1 + M1.5 + M2 已交付**（草案 2026-11-28；最近更新 2026-11-28）
-> 范围：`src/infoworld/`（107 个模块文件、41,191 行）→ Cargo workspace
+> 状态：**M0–M7 已交付；M8 清理/打包/审计完成但不标记交付**（草案 2026-11-28；最近更新 2026-11-29）。M8 T1 已完成 Python `src/`、`tests/`、`pyproject.toml` 与 `spikes/` 的删除及脚本/文档切换；T2 已产出真实 NSIS/MSI 诊断安装包（无 whisper-cli、未签名）；T3 最终审计已完成——全仓门禁全绿、安装路径 CLI/GUI 冒烟与卸载/重装/数据保留闭环通过，§16.7 清单逐项定级见 [`implementation-review-round17.md`](implementation-review-round17.md) §3。**仍缺真实 whisper-cli/模型、代码签名与干净 Win11 验收，不能宣称已发布。**
+> 范围（历史）：`src/infoworld/`（107 个模块文件、41,191 行）→ Cargo workspace；该 Python 实现已在 M8 删除，本文路径均为历史基线。
 > 前提：项目处于开发态，**不要求与现有实现兼容**。兼容边界见 §2。
-> 关联：[`README.md`](README.md) 文档索引、[`modules/rust-workspace.md`](modules/rust-workspace.md)、[`modules/rust-storage.md`](modules/rust-storage.md) 与 [`modules/rust-core.md`](modules/rust-core.md)（Rust 侧当前状态）、[`ipc-contract.md`](ipc-contract.md)（将被废止）
+> 关联：[`README.md`](README.md) 文档索引、[`modules/rust-workspace.md`](modules/rust-workspace.md)、[`modules/rust-storage.md`](modules/rust-storage.md)、[`modules/rust-core.md`](modules/rust-core.md)（Rust 侧当前状态）、[`desktop-contract.md`](desktop-contract.md)（当前桌面契约；[`ipc-contract.md`](ipc-contract.md) 已 superseded）
 
 ---
 
@@ -46,6 +46,12 @@
 | CLI 提交的任务不再自动消化 | 没有常驻守护进程后，`add`/`add-url` 等命令提交的任务保持 pending，直到桌面启动（默认跑 worker 线程池）或显式 `infoworld process`；add 类命令在输出中提示这一点 | §4.1 |
 | ASR 一处错误码改判 | 「whisper-cli 退出 0 但无输出文件」由 `asr_failed` 改为 `asr_no_text`（与「清洗后为空」同语义：没有可入库的文本产出） | 附录 A-S4 |
 | 媒体输入上限放宽 | 音频/视频不再套用 5 MiB 文档类输入上限，单列 200 MiB（约 100 分钟 16 kHz WAV）；其余解析上限不变 | §9 第 11 条 |
+| JSON 数字词法保真 | 任意精度整数逐字保留；浮点保留有效数字与负零，指数仅规范为 `e±`，不再完全模仿 Python `float.__repr__`（如 `1.50` 保持、`1E3`→`1e+3`）；`1e400` 仍按 `allow_nan=False` 返回 `invalid_json`。理由是消除大整数精度丢失并提高检索保真 | M3 T1 审查，round12 |
+| JSON 嵌套边界确定化 | 固定 995 层接受、996 层 `json_too_deep`，对齐本机 CPython 实测边界，避免解释器递归上限随运行环境漂移；canonical text 的 1,000,000 字上限仍在其后独立执行 | M3 T1 审查，round12 |
+| MIME 猜测表内置 | Rust 文件收入用确定性的常见扩展名→MIME 表，不复制 Python `mimetypes` 随操作系统/注册表变化的全集；未知扩展仍回退 `application/octet-stream`，parser 的扩展名匹配与收入保留不变。常见文本/Office/PDF/图片/音视频（含 AAC/WMV）已覆盖 | M3 T7 审查，round12 |
+| OpenAI 工具调用缺 id 明确拒绝 | Rust 对 OpenAI 缺失/空白 id 返回 `llm_provider_error`，避免不可追踪的调用进入工具注册；Ollama 无 id 时仍合成 `call_<index>`。这是相对 Python 通用回退的校验收紧 | M4 T5 审查，round13 |
+| 模型发现结果排序 | Rust 发现结果 trim、排序、去重、最多 500；不再保留服务端原始顺序。启用列表持久化顺序不受影响 | M4 T5 审查，round13 |
+| 文本收入的 embedding 入队 | M4 起 `capture_text` 在 item/source/document/revision/chunks 的同一事务中追加 `embed_document` 任务，返回其 job id；embed 不即时执行，仍需显式 worker pass。旧 M1.5 “文本永不入队”是实现阶段限制，现已解除 | M4 T7，round13 |
 
 ---
 
@@ -186,10 +192,10 @@ desktop/src-tauri/        # bin `infoworld-desktop`：Tauri command → iw-core
 ```text
 iw-domain       → 无（仅 serde/chrono/uuid/thiserror）
 iw-storage      → iw-domain
-iw-parsing      → iw-domain, iw-storage
-iw-memory       → iw-domain, iw-storage
-iw-rag          → iw-domain, iw-storage
-iw-jobs         → iw-domain, iw-storage, iw-parsing, iw-rag, iw-memory
+iw-parsing      → iw-domain, iw-storage, iw-jobs（M3 起实现 JobHandler）
+iw-memory       → iw-domain, iw-storage, iw-jobs（M6 起实现 JobHandler）
+iw-rag          → iw-domain, iw-storage, iw-jobs（M4 起实现 JobHandler）
+iw-jobs         → iw-domain, iw-storage（handler trait 与队列底座，不反向依赖业务 crate）
 iw-agent        → iw-domain, iw-storage（仅会话/审计；对外能力全部走端口，见下表）
 iw-core         → 以上全部（实现 SearchPort/AskPort）
 iw-cli          → iw-core
@@ -215,7 +221,7 @@ pub trait AskPort    { fn ask(&self, q: &AskQuery) -> Result<Answer>; }
 
 `iw-core` 实现全部端口并在构造时注入。
 
-任务 handler 的接线方向（澄清「`iw-jobs → iw-memory`」与 M6「维护任务委托给 `iw-jobs`」的关系，避免成环）：`JobHandler` trait 定义在 `iw-jobs`，`iw-memory`/`iw-parsing` 等各自实现 handler，由 `iw-core` 在装配时注册进 worker——**`iw-memory` 不依赖 `iw-jobs`**，上面的依赖图保持单向无环。
+任务 handler 的接线方向（澄清「`iw-jobs → iw-memory`」与 M6「维护任务委托给 `iw-jobs`」的关系，避免成环）：`JobHandler` trait 定义在 `iw-jobs`，`iw-memory`/`iw-parsing` 等各自实现 handler，由 `iw-core` 在装配时注册进 worker——业务 crate **依赖 `iw-jobs` 的 trait 与队列类型**，`iw-jobs` 不反向依赖任何业务 crate，上面的依赖图保持单向无环。
 
 **禁止**：任何 crate 直接读环境变量拼路径（统一走 `iw-storage::paths`）、任何 crate 绕过 `iw-core` facade 被 UI 调用、`iw-domain` 引入 `rusqlite`/`reqwest`/`windows`。
 
@@ -468,6 +474,42 @@ M2 交付 `crates/iw-jobs` 全量任务底座。当前状态见 [`modules/rust-j
 **验证**：`iw-jobs` **70 passed / 0 failed / 0 ignored**（models 7、queue 30、locks 14、worker 16、concurrent 3）；workspace **356 passed / 0 failed**。两个真实子进程处理 20 job 各恰好一次；handler 内 kill 后另一子进程 reclaim 并完成且无重复成功；持锁 pool kill 后新 pool 以 token=2 接管。desktop **59 passed / 1 ignored**，Python **1162 passed**。
 
 **M2 未做的**：真实 parse/embed/memory handler、长任务 job 心跳、DAG/暂停/多 lane、非 Windows kill 语义、任务中心/CLI/默认 worker 启动接线。`process_next` 与 `process_job` 都会 reclaim，保留少量重复写；`retry(reset_attempts=false)` 在 attempts 已达 max 后再 claim 沿用旧 schema 限制。M3 留给下一个新会话，本轮到 M2 收尾提交。
+
+### M3 执行口径与偏差记录（2026-11-29）
+
+M3 已交付 `crates/iw-parsing` 全量、真实 parse handler 与 core 文件收入。逐批任务卡和审查见 [`implementation-review-round12.md`](implementation-review-round12.md)，当前状态见 [`modules/rust-parsing.md`](modules/rust-parsing.md)。
+
+| 项 | 落地口径 |
+| --- | --- |
+| 插件与上限 | 固定 10 插件及注册顺序；文本/Markdown/JSON/HTML、DOCX/XLSX/PPTX、PDF、图片 OCR、媒体 ASR；文档 5 MiB、媒体 200 MiB、canonical 100 万字及 PDF/Office/ZIP/渲染上限集中校验 |
+| 原生 OCR/PDF | Windows OCR 由长驻 MTA runtime 串行执行，引擎句柄可 Send+Sync，Drop 等释放回执；Pdfium 进程级单 bind、文本/渲染共享库，扫描最多 20 页，BGR→灰度 PNG；真实 Pdfium→WinRT 有重复回归 |
+| 媒体 | 仅 whisper-cli；只有 16 kHz mono PCM16 WAV 可直通，其余由 ffmpeg 显式转码并复核；子进程双管道排空、超时 kill/reap、scratch 必清理 |
+| 设置 | `app_metadata.parsing_settings` v1 保留九字段；旧 faster-whisper/whisper 明确拒绝；状态 detail 不回显路径/秘密；每次 worker pass 重载并重建默认 registry |
+| handler/core | managed/reference capture 的 item/source/asset/revision/job 同事务；managed 字节校验 SHA/大小，reference 只读记录路径；解析在事务外，提交复核 running+revision，document/FTS/chunks/分类原子提交 |
+| 安全 | `iw-domain::redact_sensitive` 统一外部诊断路径/凭据脱敏；所有路径错误不含绝对路径；数据目录 ACL fail-closed，ASR scratch 用 `<data>/tmp` |
+
+**验证**：`iw-parsing` **308 passed**、`iw-core` **37 passed**，workspace **711 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过；Python **1162 passed**（解析/分类 70 个测试函数，展开 104 项）；desktop Rust **59 passed / 1 ignored**；前端 **12 文件 / 86 passed** 与 typecheck 通过。真实 Windows OCR、Pdfium 文本/渲染/同进程扫描 OCR、ffmpeg 多格式转码均通过。
+
+**审查修复**：JSON 995/996 与任意精度整数、PPTX 真标题占位符、WinRT 短命公寓崩溃、Pdfium 灰度全白、Pdfium+WinRT 退出竞态、ASR timeout shim 竞态、统一脱敏/数值上限、handler 取消/revision 安全和 scratch 工厂去重。详情均保留在 round12。
+
+**仍未验证/留后续**：真实 whisper-cli+ggml 推理、真实 Tesseract、非 Windows 实跑、PDF 多栏视觉顺序、非普通设备文件；桌面文件 GUI、默认 WorkerPool、其余 command 留 M7；handler 只有终态 100，无 20/70 阶段进度；RAG/Agent/记忆按 M4–M6 推进。
+
+### M4 执行口径与偏差记录（2026-11-29）
+
+M4 已交付 `crates/iw-rag` 全量与 core 集成。逐批任务卡和审查见 [`implementation-review-round13.md`](implementation-review-round13.md)，当前状态见 [`modules/rust-rag.md`](modules/rust-rag.md)。
+
+| 项 | 落地口径 |
+| --- | --- |
+| 向量与代际 | 本地 hashing 与 Python 参考一致；真实 EmbedHandler、guarded 增量写、影子重建/回滚、活动代际查询；expected/pending 为真实可见性计数 |
+| 混合与回答 | FTS+向量 RRF、文档去重、稳定降级与上下文预算；抽取/LLM、真实引用/剥离、no_answer；抽取 900 字、LLM 4000 字沿用旧语义 |
+| 云策略 | 远端只接收逐条 cloud_allowed；local_only 全排除时不调用 provider；secret 不可检索 |
+| 模型接入 | 可替换 reqwest blocking transport、Rustls ring、OpenAI/Ollama embedding/chat、SSE/NDJSON、取消、OpenCode 会话头、模型发现/连接探测 |
+| core 集成 | parse+embed 同 worker；parse 成功/幂等路径确保 embed；capture_text 同事务入队并返回 job id；派生 embed 优先级 -1 低于 source parse |
+| 设置与秘密 | rag_settings v2、多提供商、v1 迁移与合并；SecretFile 独立槽、store/environment 状态、删除清理、草稿不持久化；DTO/错误/Debug 不含秘密或路径回显 |
+
+**验证**：`iw-rag` **217 passed**、`iw-parsing` **309 passed**、`iw-core` **51 passed**，workspace **950 passed / 0 failed / 0 ignored**；Python **1162 passed**，RAG+模型设置规格 **216 passed**；desktop Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck 通过。真实 Windows OCR/Pdfium/ffmpeg 已有 M3 验证；真实远端端点/TLS、真实 whisper/Tesseract、非 Windows 与桌面文件 GUI 未验证。
+
+**审查修复**：guard 的写前 running/revision、hybrid expected/pending DTO、设置与 Debug 的路径回显、LLM 4000 字口径、answer provider 脱敏、parse/embed 同优先级顺序风险。所有受控行为差异已登记 §2.3。
 
 ---
 
@@ -802,9 +844,12 @@ NSIS 安装包 **25–35 MB**（不含模型、不含 WebView2 离线包）；�
 
 ## 附录 B：变更记录
 
+- 2026-11-29：M4 交付 `iw-rag` 全量、真实 EmbedHandler、hybrid RRF/降级、抽取/LLM 回答与云策略、可替换 HTTP/聊天/模型操作、rag_settings v2 与 core 双 handler/密钥生命周期；逐批主代理审查并修复 guarded 写入、状态计数、脱敏与 parse/embed 优先级。验证：workspace **950 passed**、Python **1162 passed**、desktop **59 passed / 1 ignored**、前端 **86 passed**。新增 §8「M4 执行口径与偏差记录」与 [`modules/rust-rag.md`](modules/rust-rag.md)；真实远端与桌面 GUI 未验证，下一步 M5。
+- 2026-11-29：M3 交付 `iw-parsing` 全量（10 插件、Office/PDF/OCR/ASR、设置、统一安全上限）与真实 parse handler/core managed-reference 文件收入；逐批审查修复 JSON/PPTX/WinRT/Pdfium/ASR 生命周期与竞争问题。验证：workspace **711 passed**、Python **1162 passed**、desktop **59 passed / 1 ignored**、前端 **86 passed**。新增 §8「M3 执行口径与偏差记录」与 [`modules/rust-parsing.md`](modules/rust-parsing.md)；真实 whisper/Tesseract 与桌面文件 GUI 未验证，下一步 M4。
 - 2026-11-28：M2 交付 `iw-jobs` 队列、组合事务入队、条件状态机、原子领取、租约恢复、`ProcessLock` fencing、`JobHandler` 与 `WorkerPool`；schema v2 新增 `locks` 与原子迁移，additive 补 `lease_expired`。真实多进程 20 job 各一次、handler 内 kill 恢复、持锁 pool kill 后接管均通过；workspace **356 passed**，`iw-jobs` **70 passed**。新增 §8「M2 执行口径与偏差记录」与 [`modules/rust-jobs.md`](modules/rust-jobs.md)。M3 留给下一个新会话。
 - 2026-11-28：M1.5 交付 `iw-core` 文本收入/列表/搜索/详情、调用方事务内索引、结构分块与分类、ts-rs DTO 及 Tauri/React 真数据竖切；桌面单核心切换，21 个未移植 command 明确 `unsupported_operation`。主代理审查修复搜索候选窗截断缺陷，完成 workspace 316、desktop 59（1 ignored）、前端 86、Python 1162 项回归及真实 WebView 重启验收。新增 §8「M1.5 执行口径与偏差记录」与 [`modules/rust-core.md`](modules/rust-core.md)。
 - 2026-11-28：方案审查修订（依据 2026-11-28 的方案评审）。① §5 补全 agent 端口表（`SearchPort`/`AskPort`/`ItemPort`/`JobsPort`/`MemoryReadPort`，对照现状工具实际调用的服务方法），并写明任务 handler 接线方向：`JobHandler` 定义在 `iw-jobs`、各 crate 实现、`iw-core` 装配注入，`iw-memory` 不依赖 `iw-jobs`。② 新增 §2.3「已知行为差异」：CLI 任务消化时机、ASR `asr_no_text` 改判、媒体输入上限放宽（音频/视频单列 200 MiB，§9 第 11 条与 M3 同步）。③ §7.1 登记新增 `locks` 表（随 M2 以 `user_version = 2` 落地）。④ M5 增加「流式竖切」（`agent ask` 经 Tauri Channel 到 React，取消随 Channel 传播，不等 M7）。⑤ M7 认领 whisper 模型获取（§15.2 三条策略）与 React 全页面改接生成类型，估工 2.0→2.5 周，合计 19.5→20.0 人周；§13 补两人并行的接口冻结前提。⑥ 事实回改：应用服务公开方法 57→61（§3.1/§3.2）、IPC 白名单 57→59（`_PUBLIC_OPERATIONS`，§2.1）、Tauri 命令归属 `lib.rs`→`bridge.rs`、dto.rs 行数口径统一为 2,243 非空行（附录 A-S7）、§9 第 19 条权威出处指向 `ERROR_CODES.md`、M0 验收同步。⑦ 附录 A-S4 补「whisper-cli 只直接消费 16 kHz WAV」的转码待办（M3 必含）。⑧ §7.2 明确微秒整数 ↔ RFC3339 的转换点在 `iw-core` facade 出口；§9 第 10 条指定路径脱敏 helper 归 `iw-domain`；§4.1 `lock` 表正名 `locks` 并补写冲突重试口径。
+- 2026-11-29：M8 T3 最终审计完成。全仓门禁复跑全绿（workspace 1491 passed 同口径 / desktop 11 / 前端 94）；安装路径 CLI+GUI 冒烟、中文+空格路径安装、C 盘非管理员卸载/重装/数据保留闭环通过；工作区目录卸载失败定位为本机沙箱/ACL 环境坑；MSI 实装需管理员未验证。§16.7 逐项定级与遗留缺口（whisper-cli/签名/干净 Win11）见 round17 §3 T3；M8 不标记交付。
 - 2026-11-28：M1 交付 `crates/iw-storage` 全量（schema v1 = 28 表 + 2 FTS、`Db` 写事务与读快照、items/sources/assets/documents/chunks/revisions 仓储与乐观并发、trigram MATCH + 按词转义的 LIKE 分流、索引代际与 `Chunker` trait、f32 点积向量索引与 `Embedder` trait、内容寻址对象库、数据目录解析与 ACL 门禁、DPAPI/SDDL/`secrets.json`）与 `iw-domain` 的 `models`/`retrieval` 值对象；`cargo test --workspace` **286 passed**。新增 §8「M1 执行口径与偏差记录」，并修正 §7.1（jobs 无 payload JSON 列）。
 - 2026-11-28：M0.5 七项验证全部给出结论（S1/S2/S5/S7 通过；S3 DOCX/XLSX 通过、PPTX 换 `zip`+`quick-xml`；S4 契约层通过、真实转写因缺 `whisper-cli.exe` 与模型未验证；S6 采用 `trigram`+`<3 字 LIKE` 混合并连带修正 §6 与 M1 口径）。每项附「移植要求」小节，把对 M1/M3/M4/M7 的硬约束写清楚。M0 落地 `crates/iw-domain`、`crates/iw-testkit`、`scripts/check.ps1|.cmd`，`cargo test --workspace` 113 项通过。`spikes/` 暂留作 M1–M7 的参考实现，M8 收尾时整目录删除。
 

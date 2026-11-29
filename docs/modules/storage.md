@@ -1,5 +1,7 @@
 # 模块：存储层（storage）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-storage.md`](rust-storage.md)。**
+
 > 代码位置：`src/infoworld/storage/`
 > 相关设计：[总体设计](../information-butler-design.md) §6.1–§6.4 存储方式/数据目录/逻辑模型/一致性、§13 安全与密码保险库；[IPC 契约](../ipc-contract.md) §5 方法白名单、§6 桌面 DTO 映射；[RAG 设计](../rag-agent-mcp-design.md) §2 数据模型（schema v3）、§4.2 `storage/vectors.py`；[Agent 历史设计](../agent-history-design.md) §2 数据模型（schema v4）；[持久记忆设计](../persistent-memory-design.md) §5 数据模型（schema v5）、[本轮实施契约](../persistent-memory-implementation.md) §3；[第七轮审查](../implementation-review-round7.md) §2；[第六轮审查](../implementation-review-round6.md) §1.1、§2、§5；[第三轮审查](../implementation-review-round3.md) §3、§4；[第二轮审查](../implementation-review-round2.md) §4.5
 
@@ -144,3 +146,4 @@
 - 2026-11-28：核心 schema 升到 v6，`items` 新增可空 `format` 列（v≤5 升级仅 ALTER、不回填）；`ItemRepository.insert/update_classification` 同步写入格式；涉及 `src/infoworld/storage/{database,repositories}.py`、`tests/test_storage_database.py`、若干 schema 版本断言；验证：`pytest -q tests/test_storage_database.py tests/test_memory_foundation.py` → 通过（见本轮总体验证记录）。
 - 2026-11-27：核心 schema 升到 v5（新增 13 张 `memory_*` 表，v0–v4→v5 单事务迁移）并新增 `Database.snapshot_read()` 一致读快照（第二只读连接 + `query_only` + `BEGIN` + 首读钉住 WAL 快照，内存库回退共享连接）；`read()` 保持单语句/写副作用读取语义；涉及 `src/infoworld/storage/database.py`、`src/infoworld/storage/__init__.py`、`tests/test_memory_foundation.py`、`tests/test_storage_vectors.py`；验证：`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

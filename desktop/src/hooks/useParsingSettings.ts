@@ -12,7 +12,7 @@ export interface ParsingSettingsController {
   state: ParsingSettingsState;
   error: string | null;
   saving: boolean;
-  save: (patch: Partial<ParsingSettings>) => Promise<void>;
+  save: (settings: ParsingSettings) => Promise<void>;
   refresh: () => void;
 }
 
@@ -69,11 +69,12 @@ export function useParsingSettings(
   }, [load]);
 
   const save = useCallback(
-    async (patch: Partial<ParsingSettings>) => {
+    async (nextSettings: ParsingSettings) => {
       setSaving(true);
       setError(null);
       try {
-        const saved = await bridge.updateParsingSettings(patch);
+        // 完整九字段与 Tauri command 一致；界面草稿已在 SettingsDialog 合并。
+        const saved = await bridge.updateParsingSettings(nextSettings);
         const nextStatus = await bridge.parsingStatus();
         setSettings(saved);
         setStatus(nextStatus);

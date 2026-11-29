@@ -1,5 +1,7 @@
 # 模块：后台任务（jobs）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-jobs.md`](rust-jobs.md)。**
+
 > 代码位置：`src/infoworld/jobs/`
 > 相关设计：[总体设计](../information-butler-design.md) §12.1–§12.3、§6.4；[IPC 契约](../ipc-contract.md) §5、§6；[实施计划](../implementation-plan.md) §1（迭代 1/2）；[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）
 > Rust 对应层：M2 的 `iw-jobs` 队列、命名锁、handler 与 WorkerPool 见 [`rust-jobs.md`](rust-jobs.md)。本文件只描述 Python jobs，不能据此认为真实 Rust parse/embed/memory handler 已接入。
@@ -118,3 +120,4 @@
 - 2026-11-28：新增[后台知识整理 Agent 目标设计](../background-organization-agent-design.md)，规划整理意图 Outbox、`organize_item`、jobs v3 fencing token、独立 Agent worker lane 与恢复语义；**仅设计，未实施新任务类型或 schema**；涉及 `docs/background-organization-agent-design.md`、`docs/README.md`、本文件；验证：`git diff --check` 与自定义 Markdown 链接/JSON/围栏检查 → 通过（仅文档，未跑代码测试）。
 - 2026-11-27：jobs schema 升到 v2（通用 `subject_type/subject_id`、能力版本字段、四个 memory 任务类型、v1→v2 表重建迁移与行数校验），新增 `enqueue_memory`/`subject_type` 过滤与 `ProcessingService(memory_runner=...)` 记忆任务委托；涉及 `src/infoworld/jobs/{models,repository,queue,worker,__init__}.py`、`src/infoworld/api/application.py`（`list_jobs` 容忍空 `item_id`）、`tests/test_jobs_v2.py`；验证：`pytest -q tests/test_jobs_v2.py` → 19 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

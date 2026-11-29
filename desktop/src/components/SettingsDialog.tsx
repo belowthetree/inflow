@@ -1,21 +1,22 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
+import { describeError } from "../bridge/DesktopBridge";
 import type {
-  AsrEngineMode,
+  ModelList,
   ModelListInput,
-  ModelListResult,
+  ModelProbe,
   ModelProbeInput,
-  ModelProbeResult,
   ModelProviderInput,
-  ModelProviderKeyPatch,
+  ModelProviderKeyInput,
   ModelSettings,
-  OcrEngineMode,
   ParsingSettings,
   ParsingStatus,
   StorageSettings,
 } from "../bridge/types";
 import type { ParsingSettingsState } from "../hooks/useParsingSettings";
 import type { ProviderStorageState } from "../hooks/useProviderStorageSettings";
+import type { WhisperModelController } from "../hooks/useWhisperModel";
+import type { WhisperModelOrigin } from "../bridge/types";
 import { ErrorNotice } from "./ErrorNotice";
 import { ModelProvidersPanel } from "./ModelProvidersPanel";
 
@@ -32,19 +33,22 @@ interface SettingsDialogProps {
   providerError: string | null;
   savingModel: boolean;
   savingStorage: boolean;
+  /** whisper 模型获取控制器：状态、下载/取消、导入与路径校验。 */
+  whisper: WhisperModelController;
+  /** 打开本机文件选择器（导入模型时由窗口能力提供）。 */
+  onPickFiles: () => Promise<string[]>;
   onClose: () => void;
   onRefresh: () => void;
-  onSave: (patch: Partial<ParsingSettings>) => Promise<void>;
+  onSave: (settings: ParsingSettings) => Promise<void>;
   onSaveProviders: (
     providers: ModelProviderInput[],
     activeProvider: string,
   ) => Promise<ModelSettings>;
   onSaveProviderKey: (
-    providerId: string,
-    patch: ModelProviderKeyPatch,
+    input: ModelProviderKeyInput,
   ) => Promise<ModelSettings>;
-  onListModels: (input: ModelListInput) => Promise<ModelListResult>;
-  onTestModel: (input: ModelProbeInput) => Promise<ModelProbeResult>;
+  onListModels: (input: ModelListInput) => Promise<ModelList>;
+  onTestModel: (input: ModelProbeInput) => Promise<ModelProbe>;
   onSaveStorage: (dataDir: string) => Promise<StorageSettings>;
   /** Mock 的设置同样只改内存，界面必须明确说明。 */
   mock?: boolean;
@@ -58,17 +62,15 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "parsing", label: "解析引擎", description: "OCR 与 ASR" },
 ];
 
-const OCR_MODES: { value: OcrEngineMode; label: string }[] = [
+const OCR_MODES: { value: string; label: string }[] = [
   { value: "auto", label: "自动（优先 Windows OCR）" },
   { value: "windows", label: "Windows 内置 OCR" },
   { value: "tesseract", label: "Tesseract（可选）" },
   { value: "off", label: "关闭 OCR" },
 ];
 
-const ASR_MODES: { value: AsrEngineMode; label: string }[] = [
-  { value: "auto", label: "自动检测已安装引擎" },
-  { value: "faster_whisper", label: "faster-whisper（Python）" },
-  { value: "whisper", label: "whisper CLI" },
+const ASR_MODES: { value: string; label: string }[] = [
+  { value: "auto", label: "自动检测 whisper.cpp" },
   { value: "whisper_cpp", label: "whisper.cpp（whisper-cli）" },
   { value: "off", label: "关闭语音转写" },
 ];
@@ -79,6 +81,23 @@ const SOURCE_LABELS = {
   settings: "已保存设置",
   default: "默认目录",
 };
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) {
+    return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  }
+  if (bytes >= 1024 ** 2) {
+    return `${Math.round(bytes / 1024 ** 2)} MiB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)} KiB`;
+  }
+  return `${bytes} B`;
+}
+
+function originLabel(origin: WhisperModelOrigin): string {
+  return origin === "managed" ? "受管目录" : "自定义路径";
+}
 
 function storageDraftValue(storage: StorageSettings | null): string {
   if (!storage) {
@@ -142,6 +161,8 @@ export function SettingsDialog({
   providerError,
   savingModel,
   savingStorage,
+  whisper,
+  onPickFiles,
   onClose,
   onRefresh,
   onSave,
@@ -160,6 +181,9 @@ export function SettingsDialog({
   const [notice, setNotice] = useState<string | null>(null);
   const [storageValidation, setStorageValidation] =
     useState<string | null>(null);
+  const [selectedProfile, setSelectedProfile] = useState("");
+  const [modelPathDraft, setModelPathDraft] = useState("");
+  const [modelPickerError, setModelPickerError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -266,6 +290,26 @@ export function SettingsDialog({
   };
 
   const storageLocked = !storage?.canUpdate;
+
+  const handlePickModel = async () => {
+    setModelPickerError(null);
+    try {
+      const paths = await onPickFiles();
+      const selected = paths[0];
+      if (!selected) {
+        return;
+      }
+      setModelPathDraft(selected);
+      await whisper.importModel(selected);
+    } catch (pickError) {
+      setModelPickerError(
+        describeError(pickError, "无法打开文件选择器或导入模型。"),
+      );
+    }
+  };
+
+  const activeProfileId =
+    selectedProfile || whisper.status?.profiles[0]?.id || "";
 
   return (
     <div
@@ -494,7 +538,7 @@ export function SettingsDialog({
                       aria-label="OCR 引擎"
                       value={draft.ocrEngine}
                       onChange={(event) =>
-                        update("ocrEngine", event.target.value as OcrEngineMode)
+                        update("ocrEngine", event.target.value)
                       }
                     >
                       {OCR_MODES.map((mode) => (
@@ -560,7 +604,7 @@ export function SettingsDialog({
                       aria-label="ASR 引擎"
                       value={draft.asrEngine}
                       onChange={(event) =>
-                        update("asrEngine", event.target.value as AsrEngineMode)
+                        update("asrEngine", event.target.value)
                       }
                     >
                       {ASR_MODES.map((mode) => (
@@ -615,6 +659,158 @@ export function SettingsDialog({
                     />
                   </label>
                 </div>
+              </section>
+
+              <section
+                className="settings-section"
+                aria-labelledby="whisper-model-title"
+              >
+                <div className="settings-section-title">
+                  <h4 id="whisper-model-title">whisper 模型 · 语音转写</h4>
+                  <span className="settings-badge settings-badge-muted">
+                    按需获取
+                  </span>
+                </div>
+                <p className="settings-hint">
+                  模型不随安装包分发。应用内下载只使用固定 whisper.cpp
+                  官方目录并校验 SHA1；也可以导入本机 ggml 文件，或直接选用已有文件。
+                </p>
+
+                {whisper.state === "loading" ? (
+                  <p className="settings-loading" role="status">
+                    正在读取 whisper 模型状态…
+                  </p>
+                ) : null}
+                {whisper.error ? (
+                  <ErrorNotice
+                    compact
+                    message={whisper.error}
+                    onRetry={whisper.refresh}
+                  />
+                ) : null}
+
+                {whisper.status ? (
+                  <>
+                    <dl
+                      className="storage-summary"
+                      aria-label="whisper 模型状态"
+                    >
+                      <div>
+                        <dt>ASR 状态</dt>
+                        <dd>
+                          {whisper.status.available ? "可用" : "不可用"} ·{" "}
+                          {whisper.status.engine} · {whisper.status.mode}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>已配置模型</dt>
+                        <dd>
+                          {whisper.status.model
+                            ? `${whisper.status.model.name}（${formatBytes(whisper.status.model.sizeBytes)}，${originLabel(whisper.status.model.origin)}）`
+                            : "未配置"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>说明</dt>
+                        <dd>{whisper.status.detail}</dd>
+                      </div>
+                    </dl>
+
+                    <div className="settings-grid">
+                      <label className="settings-field">
+                        <span>固定模型目录</span>
+                        <select
+                          aria-label="固定 whisper 模型"
+                          value={activeProfileId}
+                          disabled={whisper.busy}
+                          onChange={(event) =>
+                            setSelectedProfile(event.target.value)
+                          }
+                        >
+                          {whisper.status.profiles.map((profile) => (
+                            <option key={profile.id} value={profile.id}>
+                              {profile.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <div className="settings-field">
+                        <span>下载与取消</span>
+                        <div className="quick-buttons">
+                          <button
+                            type="button"
+                            className="primary-button primary-button-small"
+                            aria-label="下载并启用模型"
+                            disabled={whisper.busy || !activeProfileId}
+                            onClick={() => void whisper.download(activeProfileId)}
+                          >
+                            {whisper.busy ? "下载中…" : "下载并启用"}
+                          </button>
+                          <button
+                            type="button"
+                            className="text-button"
+                            aria-label="取消模型下载"
+                            disabled={!whisper.busy}
+                            onClick={() => void whisper.cancelDownload()}
+                          >
+                            取消下载
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {whisper.progress?.active ? (
+                      <p className="settings-hint" role="status">
+                        已下载 {formatBytes(whisper.progress.downloadedBytes)} /{" "}
+                        {formatBytes(whisper.progress.totalBytes)}
+                      </p>
+                    ) : null}
+
+                    <label className="settings-field settings-field-wide">
+                      <span>本机模型文件路径</span>
+                      <input
+                        aria-label="本机模型文件路径"
+                        placeholder="例如 D:\\models\\ggml-small.bin"
+                        value={modelPathDraft}
+                        disabled={whisper.busy}
+                        onChange={(event) => {
+                          setModelPathDraft(event.target.value);
+                          setModelPickerError(null);
+                        }}
+                      />
+                    </label>
+                    <div className="quick-buttons">
+                      <button
+                        type="button"
+                        className="text-button"
+                        aria-label="使用此模型文件"
+                        disabled={whisper.busy || !modelPathDraft.trim()}
+                        onClick={() => void whisper.usePath(modelPathDraft)}
+                      >
+                        使用此文件
+                      </button>
+                      <button
+                        type="button"
+                        className="text-button"
+                        aria-label="导入模型文件"
+                        disabled={whisper.busy}
+                        onClick={() => void handlePickModel()}
+                      >
+                        导入模型文件…
+                      </button>
+                    </div>
+                    {modelPickerError ? (
+                      <p className="field-error" role="alert">
+                        {modelPickerError}
+                      </p>
+                    ) : null}
+                    {whisper.notice ? (
+                      <p className="settings-saved" role="status">
+                        {whisper.notice}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
               </section>
 
               {status ? (

@@ -24,6 +24,16 @@
 //!   gets its own write transaction. The embedder is injected through the
 //!   [`Embedder`] trait; this crate never performs network I/O (the real
 //!   providers live in `iw-rag`, M4).
+//! * **Guarded incremental writes** — [`index_document_with_guard`] and
+//!   [`index_item_with_guard`] are the same operations with a [`GuardDecision`]
+//!   callback evaluated **inside** the write transaction, after the active
+//!   generation re-check and before any vector is deleted or inserted. A
+//!   [`GuardDecision::Skip`] leaves the stored vectors untouched, and an error
+//!   from the guard rolls the whole write transaction back. The M4 embed handler
+//!   uses this to re-read the job/revision in the same transaction that would
+//!   write, so a cancelled or stale-revision job can never delete or store a
+//!   vector. The unguarded entry points behave exactly as before (they pass a
+//!   guard that always proceeds).
 //!
 //! The *chunk* generation an embedding generation is bound to is read through
 //! [`crate::index::active_generation`] — the single definition of "the active
@@ -86,6 +96,13 @@ use iw_domain::retrieval::{SearchFilters, VectorHit};
 
 use crate::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros, Db};
 use crate::schema::GenerationStatus;
+
+/// The write-transaction type handed to an incremental-write guard.
+///
+/// Re-exported so a higher layer that builds a guard closure (the `iw-rag` embed
+/// handler) can name the argument without taking a direct `rusqlite`
+/// dependency; the guard still runs inside the same `Db::write` transaction.
+pub use rusqlite::Transaction as WriteTransaction;
 
 /// `app_metadata` key holding the active embedding generation number.
 pub const EMBEDDING_ACTIVE_KEY: &str = "active_embedding_generation";
@@ -203,6 +220,15 @@ pub struct EmbeddingIndexStatus {
     pub completed_at: Option<DateTime<Utc>>,
     /// Last recorded build error (`"{code}: {message}"`), if any.
     pub last_error: Option<String>,
+}
+
+/// Current-chunk coverage of the active embedding generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EmbeddingIndexProgress {
+    /// Visible chunks at the current revision in the active chunk generation.
+    pub expected_chunk_count: u64,
+    /// Expected chunks that have no vector in the active embedding generation.
+    pub pending_chunks: u64,
 }
 
 /// One vector to persist for a chunk of the active chunk generation.
@@ -590,6 +616,15 @@ pub fn rebuild(db: &Db, embedder: &dyn Embedder) -> Result<EmbeddingIndexStatus>
     }
 }
 
+/// What a write-time guard decides about one incremental vector write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardDecision {
+    /// Continue with the delete-then-insert of this item's vectors.
+    Proceed,
+    /// Skip the write entirely: no vector is deleted, inserted or counted.
+    Skip,
+}
+
 /// Embed the current-revision chunks of one document.
 ///
 /// Returns the number of vectors written. A document whose item has no
@@ -601,12 +636,37 @@ pub fn rebuild(db: &Db, embedder: &dyn Embedder) -> Result<EmbeddingIndexStatus>
 /// the same item share the vector rows: embedding only this document's chunks
 /// while deleting all of the item's vectors would drop the siblings.
 ///
+/// This is [`index_document_with_guard`] with a guard that always proceeds.
+///
 /// # Errors
 ///
 /// * `vector_index_unavailable` when no generation can be made current;
 /// * the provider's error, or `embedding_dimension_mismatch`;
 /// * `storage_error` when SQLite rejects a statement.
 pub fn index_document(db: &Db, embedder: &dyn Embedder, document_id: DocumentId) -> Result<usize> {
+    index_document_with_guard(db, embedder, document_id, |_| Ok(GuardDecision::Proceed))
+}
+
+/// [`index_document`] with a write-time guard.
+///
+/// `guard` runs exactly once, **inside** the write transaction: after the
+/// active embedding generation has been re-checked and before the item's
+/// vectors are deleted. Returning [`GuardDecision::Skip`] makes the call a
+/// no-op that reports `0`; returning an error rolls the transaction back, so no
+/// vector is deleted or inserted. A generation that changed while the vectors
+/// were computed is checked before the guard and reported as `0` without ever
+/// calling it.
+///
+/// # Errors
+///
+/// The same errors as [`index_document`], plus the guard's own error (which
+/// aborts the write transaction).
+pub fn index_document_with_guard(
+    db: &Db,
+    embedder: &dyn Embedder,
+    document_id: DocumentId,
+    guard: impl FnOnce(&Transaction<'_>) -> Result<GuardDecision>,
+) -> Result<usize> {
     let mut current = snapshot(db)?;
     if !current.is_bound() {
         // A rebuild may make the generation current; its outcome is read back
@@ -658,6 +718,9 @@ pub fn index_document(db: &Db, embedder: &dyn Embedder, document_id: DocumentId)
             // retried against the new generation.
             return Ok(0);
         }
+        if guard(tx)? == GuardDecision::Skip {
+            return Ok(0);
+        }
         delete_embeddings_for_item(tx, item_id, Some(generation))?;
         let written = add_embeddings(tx, generation, &embedded)?;
         refresh_generation_count(tx, generation)?;
@@ -671,13 +734,34 @@ pub fn index_document(db: &Db, embedder: &dyn Embedder, document_id: DocumentId)
 /// Returns the number of vectors written; an unknown item (or an item without a
 /// document at its current revision) yields `0`.
 ///
+/// This is [`index_item_with_guard`] with a guard that always proceeds.
+///
 /// # Errors
 ///
 /// The same errors as [`index_document`].
 pub fn index_item(db: &Db, embedder: &dyn Embedder, item_id: ItemId) -> Result<usize> {
+    index_item_with_guard(db, embedder, item_id, |_| Ok(GuardDecision::Proceed))
+}
+
+/// [`index_item`] with a write-time guard.
+///
+/// The current revision's document is resolved first; when there is none the
+/// call is an idempotent `0` and the guard is never invoked because no vector
+/// could be written. Otherwise the guard semantics are exactly those of
+/// [`index_document_with_guard`].
+///
+/// # Errors
+///
+/// The same errors as [`index_item`], plus the guard's own error.
+pub fn index_item_with_guard(
+    db: &Db,
+    embedder: &dyn Embedder,
+    item_id: ItemId,
+    guard: impl FnOnce(&Transaction<'_>) -> Result<GuardDecision>,
+) -> Result<usize> {
     let document = db.read(|connection| current_document(connection, item_id))?;
     match document {
-        Some(document_id) => index_document(db, embedder, document_id),
+        Some(document_id) => index_document_with_guard(db, embedder, document_id, guard),
         None => Ok(0),
     }
 }
@@ -719,6 +803,54 @@ pub fn pending_items(db: &Db, limit: u32) -> Result<Vec<ItemId>> {
             items.push(ItemId::parse(&raw, "item_id")?);
         }
         Ok(items)
+    })
+}
+
+/// Count current visible chunks and those still missing from the vector index.
+///
+/// This is the read-only counterpart of the legacy `EmbeddingIndexStatus`
+/// `expected_chunk_count`/`pending_chunks` fields. Counts never include secret,
+/// deleted or stale-revision rows. An absent generation has zero pending chunks.
+pub fn progress(db: &Db) -> Result<EmbeddingIndexProgress> {
+    let current = snapshot(db)?;
+    db.read(|connection| {
+        let expected = if current.chunk_generation > 0 {
+            connection.query_row(
+                "SELECT COUNT(*) FROM chunks c
+                 JOIN documents d ON d.id = c.document_id
+                 JOIN items i ON i.id = c.item_id
+                 WHERE c.generation = ?1 AND d.revision = i.current_revision
+                   AND i.deleted_at IS NULL AND i.security_level <> 'secret'",
+                [current.chunk_generation],
+                |row| row.get::<_, i64>(0),
+            )
+        } else {
+            Ok(0)
+        }
+        .map_err(|error| storage("failed to count expected embedding chunks", &error))?;
+        let pending = if current.status.generation > 0 && current.chunk_generation > 0 {
+            connection.query_row(
+                "SELECT COUNT(*) FROM chunks c
+                 JOIN documents d ON d.id = c.document_id
+                 JOIN items i ON i.id = c.item_id
+                 LEFT JOIN chunk_embeddings e
+                   ON e.chunk_id = c.id AND e.generation = ?1
+                 WHERE c.generation = ?2 AND d.revision = i.current_revision
+                   AND i.deleted_at IS NULL AND i.security_level <> 'secret'
+                   AND e.chunk_id IS NULL",
+                params![current.status.generation, current.chunk_generation],
+                |row| row.get::<_, i64>(0),
+            )
+        } else {
+            Ok(0)
+        }
+        .map_err(|error| storage("failed to count pending embedding chunks", &error))?;
+        Ok(EmbeddingIndexProgress {
+            expected_chunk_count: u64::try_from(expected)
+                .map_err(|_| IwError::storage("expected embedding chunk count is out of range"))?,
+            pending_chunks: u64::try_from(pending)
+                .map_err(|_| IwError::storage("pending embedding chunk count is out of range"))?,
+        })
     })
 }
 

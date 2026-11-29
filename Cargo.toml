@@ -3,15 +3,14 @@
 # Layout rules that every crate must respect:
 #   * members are discovered by the `crates/*` glob, so adding a crate needs no
 #     edit here;
-#   * `desktop/src-tauri` keeps its own lockfile and joins the workspace in M7;
-#   * `spikes/` holds the throwaway M0.5 technical-validation projects. They are
-#     excluded on purpose: pdfium / windows / rmcp / ts-rs dependencies must not
-#     enter the core build graph, and the spikes are deleted once their
-#     conclusions are recorded in the plan document (appendix A).
+#   * `desktop/src-tauri` keeps its own lockfile and is excluded from the
+#     workspace; run its checks from that directory.
+# Production dependencies are declared deliberately by each crate (pdfium/windows
+# in iw-parsing, rmcp in iw-cli, ts-rs in iw-core).
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-exclude = ["desktop/src-tauri", "spikes/*"]
+exclude = ["desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,18 +21,32 @@ edition = "2021"
 # dependency bump happens in exactly one place.
 [workspace.dependencies]
 base64 = "0.22"
+blake2 = "0.10"
+calamine = "0.38"
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+docx-rs = { version = "0.4.22", default-features = false }
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+quick-xml = "0.42"
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-io", "macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+scraper = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ts-rs = { version = "12.0.1", features = ["chrono-impl", "serde-json-impl"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 # Only linked on Windows targets; `feature` sets live at the use site so a
 # non-Windows build never pulls the Win32 metadata.
 windows = "0.62"
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
 
 [profile.release]
 codegen-units = 1
@@ -49,4 +62,8 @@ strip = true
 # off for that one C package works around it and costs nothing: nobody steps
 # through SQLite internals from this repository.
 [profile.dev.package.libsqlite3-sys]
+debug = false
+
+# ring's C files hit the same MSVC 14.44 D8050 debug-record limit as SQLite.
+[profile.dev.package.ring]
 debug = false

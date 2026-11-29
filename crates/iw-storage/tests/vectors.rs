@@ -4,6 +4,10 @@
 //! and the only embedder is a deterministic in-process fake — there is no
 //! network, no model download and no shared state between tests.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde_json::json;
@@ -18,7 +22,7 @@ use iw_storage::db::Db;
 use iw_storage::schema::GenerationStatus;
 use iw_storage::vectors::{
     self, add_embeddings, blob_to_vector, count_embeddings, delete_embeddings_for_item,
-    search_vectors, vector_to_blob, Embedder, EmbeddingRow, EMBEDDING_ACTIVE_KEY,
+    search_vectors, vector_to_blob, Embedder, EmbeddingRow, GuardDecision, EMBEDDING_ACTIVE_KEY,
     EMBEDDING_LAST_ERROR_KEY,
 };
 use iw_testkit::TempDataDir;
@@ -1715,4 +1719,321 @@ fn ensure_current_degrades_when_the_provider_fails() {
     assert_eq!(recovered.last_error, None);
     assert!(vectors::is_usable(&store.db).expect("usable"));
     assert_eq!(metadata(&store, EMBEDDING_LAST_ERROR_KEY), None);
+}
+
+// ----------------------------------------------------------------------
+// 7. Guarded incremental writes (M4 additive API)
+// ----------------------------------------------------------------------
+
+/// Same provider/model/dimensions as [`TestEmbedder`] but lights a *different*
+/// axis per marker, so a test can tell a stored vector from a rewritten one.
+struct FlippedEmbedder {
+    model: String,
+    dimensions: u32,
+}
+
+impl FlippedEmbedder {
+    fn new(dimensions: u32) -> Self {
+        Self {
+            model: format!("test-v1-{dimensions}"),
+            dimensions,
+        }
+    }
+}
+
+impl Embedder for FlippedEmbedder {
+    fn provider_id(&self) -> &str {
+        "test"
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn dimensions(&self) -> u32 {
+        self.dimensions
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        Ok(texts
+            .iter()
+            .map(|text| flipped_vector(text, self.dimensions))
+            .collect())
+    }
+}
+
+/// The [`marker_vector`] axes shifted by two (still unit-normalised).
+fn flipped_vector(text: &str, dimensions: u32) -> Vec<f32> {
+    let width = dimensions.max(1) as usize;
+    let mut vector = vec![0.0f32; width];
+    for (axis, marker) in MARKERS.iter().enumerate() {
+        let shifted = axis + 2;
+        if shifted < width && text.contains(marker) {
+            vector[shifted] = 1.0;
+        }
+    }
+    let norm = vector
+        .iter()
+        .map(|component| component * component)
+        .sum::<f32>()
+        .sqrt();
+    if norm > 0.0 {
+        for component in &mut vector {
+            *component /= norm;
+        }
+    }
+    vector
+}
+
+#[test]
+fn guarded_index_rolls_back_on_guard_error_and_skips_on_request() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    let seeded = seed_document(&store, 1, &Doc::new(1, "向量", "向量召回说明。"));
+    vectors::rebuild(&store.db, &embedder).expect("rebuild");
+    let before = stored_vector(&store, seeded.chunk, 1);
+    assert_eq!(before, vec![1.0, 0.0, 0.0, 0.0]);
+
+    let flipped = FlippedEmbedder::new(4);
+    let error = vectors::index_document_with_guard(&store.db, &flipped, seeded.document, |_| {
+        Err(IwError::new(
+            ErrorCode::JobStateError,
+            "job is no longer running",
+        ))
+    })
+    .expect_err("a failing guard aborts the write transaction");
+    assert_eq!(error.code(), ErrorCode::JobStateError);
+    assert_eq!(count(&store, 1), 1, "nothing was deleted");
+    assert_eq!(
+        stored_vector(&store, seeded.chunk, 1),
+        before,
+        "nothing was rewritten"
+    );
+
+    let skipped = vectors::index_document_with_guard(&store.db, &flipped, seeded.document, |_| {
+        Ok(GuardDecision::Skip)
+    })
+    .expect("a skipping guard is a no-op");
+    assert_eq!(skipped, 0);
+    assert_eq!(count(&store, 1), 1);
+    assert_eq!(stored_vector(&store, seeded.chunk, 1), before);
+
+    // The proceed path runs the guard exactly once and stores the new vector.
+    let calls = AtomicUsize::new(0);
+    let written = vectors::index_document_with_guard(&store.db, &flipped, seeded.document, |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(GuardDecision::Proceed)
+    })
+    .expect("the guard proceeds");
+    assert_eq!(written, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        stored_vector(&store, seeded.chunk, 1),
+        vec![0.0, 0.0, 1.0, 0.0],
+        "the guarded write replaced the item's vectors"
+    );
+
+    // No document/chunk path never needs the guard.
+    let mut called = false;
+    assert_eq!(
+        vectors::index_document_with_guard(&store.db, &embedder, document_of(99), |_| {
+            called = true;
+            Ok(GuardDecision::Proceed)
+        })
+        .expect("unknown document"),
+        0
+    );
+    assert!(!called);
+    let mut called = false;
+    assert_eq!(
+        vectors::index_item_with_guard(&store.db, &embedder, item_of(99), |_| {
+            called = true;
+            Ok(GuardDecision::Proceed)
+        })
+        .expect("unknown item"),
+        0
+    );
+    assert!(!called);
+}
+
+/// Builds a *new embedding generation* from a second connection while it
+/// embeds, which is what a competing `vectors::rebuild` in another process does.
+struct EmbeddingRebuildEmbedder {
+    path: std::path::PathBuf,
+    dimensions: u32,
+}
+
+impl Embedder for EmbeddingRebuildEmbedder {
+    fn provider_id(&self) -> &str {
+        "test"
+    }
+
+    fn model(&self) -> &str {
+        "test-v1-4"
+    }
+
+    fn dimensions(&self) -> u32 {
+        self.dimensions
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let competing = Db::open(&self.path).expect("a second connection");
+        vectors::rebuild(&competing, &TestEmbedder::new(self.dimensions))
+            .expect("a concurrent embedding rebuild");
+        Ok(texts
+            .iter()
+            .map(|text| marker_vector(text, self.dimensions))
+            .collect())
+    }
+}
+
+#[test]
+fn guarded_index_rechecks_the_generation_before_the_guard() {
+    let store = Store::with_chunk_generation();
+    seed_document(&store, 1, &Doc::new(1, "向量", "向量召回说明。"));
+    let embedder = TestEmbedder::new(4);
+    vectors::rebuild(&store.db, &embedder).expect("rebuild");
+    let competing = EmbeddingRebuildEmbedder {
+        path: store.db.path().to_path_buf(),
+        dimensions: 4,
+    };
+
+    let mut called = false;
+    let written = vectors::index_document_with_guard(&store.db, &competing, document_of(1), |_| {
+        called = true;
+        Ok(GuardDecision::Proceed)
+    })
+    .expect("a moved generation is reported as zero written");
+    assert_eq!(written, 0);
+    assert!(
+        !called,
+        "an embedding generation that moved while embedding is rejected before the guard"
+    );
+    assert_eq!(count(&store, 1), 1, "the old generation survives");
+}
+
+#[test]
+fn the_guard_runs_inside_the_write_transaction() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    let seeded = seed_document(&store, 1, &Doc::new(1, "向量", "向量召回说明。"));
+    vectors::rebuild(&store.db, &embedder).expect("rebuild");
+    let flipped = FlippedEmbedder::new(4);
+    let path = store.db.path().to_path_buf();
+
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (attempted_tx, attempted_rx) = mpsc::channel::<Result<()>>();
+    let competitor = std::thread::spawn(move || {
+        entered_rx.recv().expect("the guard signalled its window");
+        let competing =
+            Db::open_with_timeout(&path, Duration::from_millis(1)).expect("second connection");
+        let outcome = competing.write(|tx| {
+            tx.execute(
+                "INSERT INTO app_metadata(key, value) VALUES ('guard_probe', 'x')",
+                [],
+            )
+            .map_err(|error| IwError::storage(error.to_string()))?;
+            Ok(())
+        });
+        attempted_tx
+            .send(outcome)
+            .expect("report the competing write");
+    });
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let guard_calls = Arc::clone(&calls);
+    let written = vectors::index_document_with_guard(
+        &store.db,
+        &flipped,
+        seeded.document,
+        move |transaction| {
+            guard_calls.fetch_add(1, Ordering::SeqCst);
+            // The write lock is held from BEGIN IMMEDIATE until commit: another
+            // connection must fail while the guard is running. Were the guard
+            // executed before the delete/insert outside the transaction, that
+            // second write would succeed.
+            entered_tx.send(()).expect("signal the guard window");
+            let outcome = attempted_rx.recv().expect("the competing write finished");
+            let probe: Option<String> = transaction
+                .query_row(
+                    "SELECT value FROM app_metadata WHERE key = 'guard_probe'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| IwError::storage(error.to_string()))?;
+            assert!(probe.is_none(), "the competing write must have failed");
+            assert!(
+                outcome.is_err(),
+                "a second connection must not write while the guard holds the transaction"
+            );
+            Ok(GuardDecision::Proceed)
+        },
+    )
+    .expect("the guarded write commits");
+    competitor.join().expect("the competitor thread");
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(written, 1);
+    assert_eq!(count(&store, 1), 1);
+    assert_eq!(
+        stored_vector(&store, seeded.chunk, 1),
+        vec![0.0, 0.0, 1.0, 0.0],
+        "the guarded write replaced the item's vectors while holding the transaction"
+    );
+}
+
+#[test]
+fn progress_counts_current_visible_chunks_and_pending_vectors() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    seed_document(&store, 1, &Doc::new(1, "向量", "向量召回说明。"));
+    let empty = vectors::progress(&store.db).expect("progress before a vector build");
+    assert_eq!(empty.expected_chunk_count, 1);
+    assert_eq!(empty.pending_chunks, 0);
+
+    vectors::rebuild(&store.db, &embedder).expect("build vectors");
+    let ready = vectors::progress(&store.db).expect("progress after a vector build");
+    assert_eq!(ready.expected_chunk_count, 1);
+    assert_eq!(ready.pending_chunks, 0);
+
+    // A second current chunk exists without a vector in the active generation.
+    let generation = store
+        .db
+        .read(iw_storage::index::active_generation)
+        .expect("active chunk generation");
+    seed_document(&store, generation, &Doc::new(2, "会议", "会议纪要待嵌入。"));
+    let incomplete = vectors::progress(&store.db).expect("incomplete progress");
+    assert_eq!(incomplete.expected_chunk_count, 2);
+    assert_eq!(incomplete.pending_chunks, 1);
+
+    // Secret/deleted/stale rows never enter either count.
+    seed_document(
+        &store,
+        generation,
+        &Doc::new(3, "秘密", "秘密不可见。").security("secret"),
+    );
+    seed_document(
+        &store,
+        generation,
+        &Doc::new(4, "删除", "删除不可见。").deleted(),
+    );
+    seed_document(
+        &store,
+        generation,
+        &Doc::new(5, "旧版本", "旧 revision 不可见。"),
+    );
+    store
+        .db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE items SET current_revision = 2 WHERE id = ?1",
+                [item_of(5).to_string()],
+            )
+            .map_err(|error| IwError::storage(error.to_string()))
+        })
+        .expect("make the fifth item stale");
+    let filtered = vectors::progress(&store.db).expect("filtered progress");
+    assert_eq!(filtered.expected_chunk_count, 2);
+    assert_eq!(filtered.pending_chunks, 1);
 }

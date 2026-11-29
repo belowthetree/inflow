@@ -1,10 +1,18 @@
-//! Wire-facing DTOs for the M1.5 embedded desktop vertical slice.
+//! Wire-facing DTOs for the embedded desktop surface.
 //!
 //! These are the only Rust definitions of the corresponding generated
-//! TypeScript types. Do not add a second hand-written mapping layer.
+//! TypeScript types. Do not add a second hand-written mapping layer: the Tauri
+//! commands return these types directly and `export.rs` writes the checked-in
+//! bindings under `desktop/src/bridge/generated/`.
+//!
+//! Inputs are camelCase on the wire too (`rename_all = "camelCase"`), matching
+//! the pre-M7 command argument shapes. Secret-bearing inputs deliberately
+//! derive neither `Debug` nor `Serialize`, so a key cannot be logged or echoed
+//! through a response type.
 
 use chrono::{DateTime, Utc};
-use iw_domain::enums::{ItemFormat, ItemType, SecurityLevel, SourceKind, StorageMode};
+use iw_domain::enums::{CloudPolicy, ItemFormat, ItemType, SecurityLevel, SourceKind, StorageMode};
+use iw_domain::models::JsonMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -15,9 +23,85 @@ pub struct CaptureTextInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
+    /// Semantic type; defaults to `note` (the legacy `capture_text` default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_type: Option<ItemType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
+    /// Which application produced the text, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_app: Option<String>,
+    /// Free-form JSON object stored on the source row; must be an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub metadata: Option<JsonMap>,
+}
+
+/// Everything the caller may say about a file capture.
+///
+/// The field set is frozen by the M3 contract: `path`, `storage_mode`,
+/// `title`, `mime_type`, `item_type`, `security_level`, `cloud_policy`,
+/// `source_app`, `metadata` and `enqueue_parse`. Defaults are `managed`,
+/// `normal`, `local_only` and `enqueue_parse = false`; the core resolves them,
+/// so `None` always means "use the default". The desktop command keeps its
+/// pre-M7 `capture_file(path)` shape: it builds this DTO with
+/// `enqueue_parse = true` so the default worker parses the file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureFileInput {
+    /// Local path to capture. Relative paths are resolved against the current
+    /// directory and `~` expands to the home directory.
+    pub path: String,
+    /// `managed` (default) copies bytes into the object store; `reference`
+    /// records the live path without copying. `inline` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub storage_mode: Option<StorageMode>,
+    /// Display title; defaults to the file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// Normalised MIME type; defaults to a local extension guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mime_type: Option<String>,
+    /// Semantic type; defaults to a deterministic MIME-based inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_type: Option<ItemType>,
+    /// Data classification; `secret` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    /// Whether content may leave the machine; defaults to `local_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    /// Which application produced the file, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_app: Option<String>,
+    /// Free-form JSON metadata stored on the source row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub metadata: Option<JsonMap>,
+    /// Queue a `parse_document` job in the capture transaction.
+    #[serde(default)]
+    pub enqueue_parse: bool,
+}
+
+impl CaptureFileInput {
+    /// A managed capture of `path` with every other field at its default.
+    #[must_use]
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -50,6 +134,10 @@ pub struct LibraryItem {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
+    /// Soft-deletion timestamp; only populated by `include_deleted` reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -59,10 +147,648 @@ pub struct CaptureTextResult {
     pub job_id: Option<String>,
 }
 
+/// Result shape of a file capture: the same `{ item, job_id }` as a text
+/// capture, with `job_id = null` unless `enqueue_parse` was requested.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureFileResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+}
+
+/// Everything the caller may say about a URL capture.
+///
+/// The URL capture is metadata only: it performs no network access, stores no
+/// document and enqueues no job. Defaults are `normal` and `local_only`, so
+/// `None` always means "use the default".
+#[derive(Debug, Clone, Default)]
+pub struct CaptureUrlInput {
+    /// HTTP(S) URL to persist. Validated and lightly normalised by the domain.
+    pub url: String,
+    /// Display title; defaults to `host/path` derived from the URL.
+    pub title: Option<String>,
+    /// Data classification; `secret` is refused.
+    pub security_level: Option<SecurityLevel>,
+    /// Whether the URL may leave the machine; defaults to `local_only`.
+    pub cloud_policy: Option<CloudPolicy>,
+    /// Which application produced the URL, when known.
+    pub source_app: Option<String>,
+    /// Free-form JSON metadata stored on the source row.
+    pub metadata: Option<JsonMap>,
+}
+
+/// Result shape of a URL capture: the `{ item }` part of the Python payload.
+#[derive(Debug, Clone)]
+pub struct CaptureUrlResult {
+    pub item: LibraryItem,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchItemsResult {
     pub items: Vec<LibraryItem>,
     pub total: u32,
     pub query: String,
+}
+
+// ---------------------------------------------------------------------------
+// Durable job task center
+// ---------------------------------------------------------------------------
+
+pub use iw_domain::enums::JobStatus;
+
+/// One durable job in the desktop task center.
+///
+/// The observable fields are frozen by the pre-M7 desktop DTO: `item_id` is the
+/// job's library item and is an empty string for jobs that are not bound to one
+/// (the four `memory_*` maintenance types). `item_title` is enriched from the
+/// same batched lookup as `list_jobs` and absent for those maintenance jobs.
+/// Timestamps are RFC 3339 UTC strings.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundJob {
+    pub id: String,
+    pub item_id: String,
+    pub item_title: Option<String>,
+    #[serde(rename = "type")]
+    pub job_type: String,
+    pub status: JobStatus,
+    pub progress: u8,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub next_attempt_at: Option<String>,
+}
+
+/// Exact per-status counts for the task-center badge.
+///
+/// The `retry_wait` key deliberately keeps its snake_case wire name (the
+/// pre-M7 desktop DTO used it); all other fields are single words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCounts {
+    #[ts(type = "number")]
+    pub queued: u64,
+    #[ts(type = "number")]
+    pub running: u64,
+    #[serde(rename = "retry_wait")]
+    #[ts(type = "number")]
+    pub retry_wait: u64,
+    #[ts(type = "number")]
+    pub succeeded: u64,
+    #[ts(type = "number")]
+    pub failed: u64,
+    #[ts(type = "number")]
+    pub cancelled: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Agent question, streaming and history
+// ---------------------------------------------------------------------------
+
+/// One non-streaming Agent question. `sessionId` is optional just like the
+/// pre-M7 command; the core generates an id when it is absent.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAskInput {
+    pub question: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+}
+
+/// Input for starting one streaming Agent run.
+///
+/// `mode` and `limit` stay absent unless the caller supplies them, so the core
+/// keeps its documented defaults (`auto`, 8 steps).
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStartInput {
+    pub question: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+}
+
+/// One citation shared by live answers and persisted history.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCitation {
+    #[ts(type = "number")]
+    pub index: u64,
+    #[serde(alias = "item_id")]
+    pub item_id: String,
+    #[serde(alias = "document_id")]
+    pub document_id: String,
+    #[serde(alias = "chunk_id")]
+    pub chunk_id: String,
+    pub title: String,
+    #[serde(alias = "source_locator")]
+    pub source_locator: Option<String>,
+    pub snippet: String,
+}
+
+/// Result of one non-streaming Agent question.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAskResult {
+    #[serde(alias = "session_id")]
+    pub session_id: String,
+    pub mode: String,
+    pub status: String,
+    pub answer: Option<String>,
+    #[ts(type = "number")]
+    pub steps: u64,
+    pub citations: Vec<AgentCitation>,
+}
+
+/// Receipt returned immediately when a streaming run was registered.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunStarted {
+    #[serde(alias = "run_id")]
+    pub run_id: String,
+    #[serde(alias = "session_id")]
+    pub session_id: String,
+}
+
+/// One increment of a streaming Agent run.
+///
+/// Only `type` is always meaningful. A `text` event carries `text`; a `tool`
+/// event carries `phase`, `name` and (for the matching end event) `ok`.
+/// Unknown `type` values are forwarded verbatim; the frontend ignores events it
+/// does not understand yet.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStreamEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ok: Option<bool>,
+}
+
+/// Events after a caller-supplied cursor plus the final result once finished.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunPage {
+    #[serde(alias = "run_id")]
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub cursor: u64,
+    pub events: Vec<AgentStreamEvent>,
+    pub done: bool,
+    pub result: Option<AgentAskResult>,
+}
+
+/// Result of asking the core to stop a streaming run.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCancelResult {
+    pub cancelled: bool,
+}
+
+/// One persisted Agent session in the history list.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionSummary {
+    #[serde(alias = "session_id")]
+    pub session_id: String,
+    pub title: String,
+    #[serde(alias = "created_at")]
+    pub created_at: String,
+    #[serde(alias = "updated_at")]
+    pub updated_at: String,
+    #[serde(alias = "message_count")]
+    #[ts(type = "number")]
+    pub message_count: u64,
+}
+
+/// One page of persisted Agent sessions plus the exact total count.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionList {
+    pub sessions: Vec<AgentSessionSummary>,
+    #[ts(type = "number")]
+    pub total: u64,
+}
+
+/// One persisted message of a historical Agent session.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub status: Option<String>,
+    pub mode: Option<String>,
+    #[ts(type = "number")]
+    pub steps: Option<u64>,
+    pub citations: Vec<AgentCitation>,
+    #[serde(alias = "created_at")]
+    pub created_at: String,
+}
+
+/// A persisted Agent session with all of its messages in sequence order.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionDetail {
+    #[serde(alias = "session_id")]
+    pub session_id: String,
+    pub title: String,
+    #[serde(alias = "created_at")]
+    pub created_at: String,
+    #[serde(alias = "updated_at")]
+    pub updated_at: String,
+    pub messages: Vec<AgentSessionMessage>,
+}
+
+// ---------------------------------------------------------------------------
+// Model providers and write-only credentials
+// ---------------------------------------------------------------------------
+
+/// One chat-model transport kind (the stable snake_case wire values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum ModelProviderKind {
+    #[serde(rename = "opencode_go")]
+    OpencodeGo,
+    #[serde(rename = "openai_compatible")]
+    OpenAiCompatible,
+    #[serde(rename = "ollama")]
+    Ollama,
+}
+
+impl ModelProviderKind {
+    /// The stable snake_case wire value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpencodeGo => "opencode_go",
+            Self::OpenAiCompatible => "openai_compatible",
+            Self::Ollama => "ollama",
+        }
+    }
+}
+
+/// Where a provider credential would come from, if anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum ApiKeySource {
+    #[serde(rename = "store")]
+    Store,
+    #[serde(rename = "environment")]
+    Environment,
+    #[serde(rename = "none")]
+    None,
+}
+
+impl ApiKeySource {
+    /// The stable snake_case wire value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Store => "store",
+            Self::Environment => "environment",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Safe per-provider read DTO; it never carries a secret.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderSettings {
+    pub id: String,
+    pub label: String,
+    pub kind: ModelProviderKind,
+    pub model: String,
+    #[serde(alias = "enabled_models")]
+    pub enabled_models: Vec<String>,
+    #[serde(alias = "base_url")]
+    pub base_url: String,
+    #[serde(alias = "api_key_env")]
+    pub api_key_env: String,
+    #[serde(alias = "api_key_configured")]
+    pub api_key_configured: bool,
+    #[serde(alias = "api_key_source")]
+    pub api_key_source: ApiKeySource,
+    pub available: bool,
+}
+
+/// Safe multi-provider model settings read DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSettings {
+    #[serde(alias = "active_provider")]
+    pub active_provider: String,
+    pub available: bool,
+    pub providers: Vec<ModelProviderSettings>,
+}
+
+/// Non-secret provider configuration submitted by the desktop.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderInput {
+    pub id: String,
+    pub label: String,
+    pub kind: ModelProviderKind,
+    pub model: String,
+    #[serde(default)]
+    pub enabled_models: Vec<String>,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key_env: String,
+}
+
+/// Full non-secret provider list plus the single active provider id.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProvidersPatch {
+    pub providers: Vec<ModelProviderInput>,
+    #[serde(default)]
+    pub active_provider: String,
+}
+
+/// Write-only API-key patch for one saved provider.
+///
+/// This type deliberately implements neither `Debug` nor `Serialize`: the key
+/// may only be copied into the private core request, never into logs or a Tauri
+/// response. `ModelSettings` is the only write response DTO.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderKeyInput {
+    pub provider_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_api_key: Option<bool>,
+}
+
+/// Model discovery request built from the settings draft.
+///
+/// Like [`ModelProviderKeyInput`], this intentionally has no `Debug`/`Serialize`
+/// implementation because it may carry a write-only API key.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelListInput {
+    #[serde(default)]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key: Option<String>,
+}
+
+/// Safe model discovery response: provider kind plus advertised model names.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList {
+    pub provider: ModelProviderKind,
+    pub models: Vec<String>,
+}
+
+/// Connection-test request built from the settings draft.
+///
+/// Like [`ModelProviderKeyInput`], this intentionally has no `Debug`/`Serialize`
+/// implementation because it may carry a write-only API key.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbeInput {
+    #[serde(default)]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key: Option<String>,
+}
+
+/// Safe connection-test response: provider kind, model and the model's reply.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbe {
+    pub provider: ModelProviderKind,
+    pub model: String,
+    pub reply: String,
+}
+
+// ---------------------------------------------------------------------------
+// Data-directory and parsing settings
+// ---------------------------------------------------------------------------
+
+/// How the active data directory was selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum StorageSource {
+    #[serde(rename = "explicit")]
+    Explicit,
+    #[serde(rename = "environment")]
+    Environment,
+    #[serde(rename = "settings")]
+    Settings,
+    #[serde(rename = "default")]
+    Default,
+}
+
+impl StorageSource {
+    /// The stable wire value (the same token `iw-storage` uses).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Environment => "environment",
+            Self::Settings => "settings",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// The running data directory and a locator change pending a restart.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSettings {
+    #[serde(alias = "data_dir")]
+    pub data_dir: String,
+    #[serde(alias = "default_data_dir")]
+    pub default_data_dir: String,
+    #[serde(alias = "configured_data_dir")]
+    pub configured_data_dir: String,
+    pub source: StorageSource,
+    #[serde(alias = "can_update")]
+    pub can_update: bool,
+    #[serde(alias = "restart_required")]
+    pub restart_required: bool,
+}
+
+/// The frozen nine-field OCR/ASR settings, camelCase on the desktop wire.
+///
+/// Engine fields stay plain strings in the DTO: `iw-parsing` validates the
+/// allowed modes (and rejects the retired Python ASR engines) with a stable
+/// `validation_error`. Keeping the fields as text means the settings page can
+/// display a legacy saved value without a TypeScript enum drift.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsingSettings {
+    #[serde(alias = "ocr_engine")]
+    pub ocr_engine: String,
+    #[serde(alias = "tesseract_path")]
+    pub tesseract_path: String,
+    #[serde(alias = "ocr_languages")]
+    pub ocr_languages: String,
+    #[serde(alias = "windows_ocr_language")]
+    pub windows_ocr_language: String,
+    #[serde(alias = "asr_engine")]
+    pub asr_engine: String,
+    #[serde(alias = "asr_command")]
+    pub asr_command: String,
+    #[serde(alias = "asr_model")]
+    pub asr_model: String,
+    #[serde(alias = "asr_language")]
+    pub asr_language: String,
+    #[serde(alias = "faster_whisper_model")]
+    pub faster_whisper_model: String,
+}
+
+/// Safe availability summary of one parsing engine.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsingEngineStatus {
+    pub mode: String,
+    pub engine: String,
+    pub available: bool,
+    pub detail: String,
+}
+
+/// Persisted OCR/ASR settings plus the current engine availability.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsingStatus {
+    pub settings: ParsingSettings,
+    pub ocr: ParsingEngineStatus,
+    pub asr: ParsingEngineStatus,
+}
+
+// ---------------------------------------------------------------------------
+// whisper.cpp model acquisition
+// ---------------------------------------------------------------------------
+
+/// Where the active whisper.cpp model file came from.
+///
+/// The wire values are stable: `managed` is the controlled
+/// `<data>/models/whisper/` directory (downloaded or imported), `custom` is a
+/// user-selected path outside it. No variant carries the path itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WhisperModelOrigin {
+    Managed,
+    Custom,
+}
+
+/// One fixed, downloadable whisper.cpp model profile.
+///
+/// The profile list is compiled in; callers select by `id` and never supply a
+/// URL. `sizeBytes` is the verified length and is rendered as a JS `number`
+/// (the largest profile is below 3.1 GiB, still inside the safe integer range).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelProfileInfo {
+    pub id: String,
+    pub file_name: String,
+    pub label: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
+/// The configured model file, described without its absolute path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelInfo {
+    /// File name only (never the directory).
+    pub name: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub origin: WhisperModelOrigin,
+}
+
+/// Read-only whisper model and ASR availability summary for the settings page.
+///
+/// `available` mirrors the real `iw-parsing` ASR status: a missing model file,
+/// a missing `whisper-cli` binary or `asr_engine = off` all read as `false`.
+/// `detail` is safe diagnostic text (it never contains a path or command).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelStatus {
+    /// Engine reported by `iw-parsing` (for example `whisper-cli` or `null`).
+    pub engine: String,
+    /// Configured ASR mode: `auto`, `whisper_cpp` or `off`.
+    pub mode: String,
+    /// Whether `asr_model` holds a non-empty value.
+    pub configured: bool,
+    /// Whether speech transcription is usable right now.
+    pub available: bool,
+    pub detail: String,
+    pub model: Option<WhisperModelInfo>,
+    /// The fixed download catalog, in stable order.
+    pub profiles: Vec<WhisperModelProfileInfo>,
+}
+
+/// Progress of the single in-flight controlled model download.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperDownloadProgress {
+    pub active: bool,
+    /// Profile id of the running download; empty when `active` is false.
+    pub profile_id: String,
+    #[ts(type = "number")]
+    pub downloaded_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+}
+
+/// Result of asking the core to cancel the in-flight model download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperDownloadCancelResult {
+    pub cancelled: bool,
 }

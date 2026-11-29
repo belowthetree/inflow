@@ -1,5 +1,7 @@
 # 迭代 3 设计：本地 RAG、混合召回、Agent 工具编排与 MCP 扩展
 
+> **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/rust-rag.md、modules/rust-agent.md、modules/rust-cli.md。
+
 > 对应总设计：`docs/information-butler-design.md` 第 8、11 章。
 > 本文固定迭代 3 第一切片的模块边界与接口，供并行实现使用。
 
@@ -317,3 +319,4 @@ class AgentEngine:
 - 未实现：Reranker、ANN 索引、中文 RAG 自动评测集、桌面 Ask/Agent/模型设置页面与 Tauri DTO、关系/多视图、保险库。
 - 真实 OpenAI 兼容/Ollama 端点未在测试中联网调用（测试通过可替换 HTTP 传输层注入假响应）；生产网络错误与超时行为需实机验收。
 - 默认哈希 Embedding 适合离线演示与回归，不替代生产语义模型；评测集落地前不应以默认 provider 的召回质量对外承诺语义能力。
+

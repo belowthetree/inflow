@@ -3,12 +3,12 @@ import type { FormEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type {
   ApiKeySource,
+  ModelList,
   ModelListInput,
-  ModelListResult,
+  ModelProbe,
   ModelProbeInput,
-  ModelProbeResult,
   ModelProviderInput,
-  ModelProviderKeyPatch,
+  ModelProviderKeyInput,
   ModelProviderKind,
   ModelProviderSettings,
   ModelSettings,
@@ -25,12 +25,9 @@ interface ModelProvidersPanelProps {
     providers: ModelProviderInput[],
     activeProvider: string,
   ) => Promise<ModelSettings>;
-  onSaveKey: (
-    providerId: string,
-    patch: ModelProviderKeyPatch,
-  ) => Promise<ModelSettings>;
-  onListModels: (input: ModelListInput) => Promise<ModelListResult>;
-  onTestModel: (input: ModelProbeInput) => Promise<ModelProbeResult>;
+  onSaveKey: (input: ModelProviderKeyInput) => Promise<ModelSettings>;
+  onListModels: (input: ModelListInput) => Promise<ModelList>;
+  onTestModel: (input: ModelProbeInput) => Promise<ModelProbe>;
   onRefresh: () => void;
   onClose: () => void;
 }
@@ -529,10 +526,9 @@ export function ModelProvidersPanel({
       for (const draft of drafts) {
         if (draft.clearKey || draft.apiKeyDraft.trim()) {
           saved = await onSaveKey(
-            draft.id,
             draft.clearKey
-              ? { clearApiKey: true }
-              : { apiKey: draft.apiKeyDraft.trim() },
+              ? { providerId: draft.id, clearApiKey: true }
+              : { providerId: draft.id, apiKey: draft.apiKeyDraft.trim() },
           );
         }
       }

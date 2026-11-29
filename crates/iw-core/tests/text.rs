@@ -1,5 +1,9 @@
 //! Chunking and text-classification parity with `parsing/chunking.py` and
 //! `classification.py` (algorithm version 1).
+//!
+//! M3 moved both algorithms to `iw-parsing`; `iw_core::text` re-exports them, so
+//! these M1.5 assertions now guard the migrated implementation and its exact
+//! legacy semantics (including `format = Some(Text)` for the inline-text path).
 
 use iw_core::text::{
     chunk_text, classify_text, TextChunker, CATEGORY_NOTE, CHUNKER_VERSION, MAX_TAGS,
@@ -71,8 +75,8 @@ fn markdown_and_numbered_headings_start_new_chunks() {
         ]
     );
 
-    // Every recognised heading form: `第…章`, `一、` and `1.2.` (the numbered
-    // form needs its trailing punctuation, exactly like the Python regex).
+    // Every recognised heading form: `第…章`, `一、` and the numbered form with
+    // trailing punctuation, exactly like the Python regex.
     let numbered = "第一章 概述\n\n正文甲。\n\n1.2. 方法\n\n正文乙。";
     let chunks = chunk_text(numbered, limits::DEFAULT_MAX_CHARS).expect("chunk numbered");
     assert_eq!(
@@ -81,10 +85,14 @@ fn markdown_and_numbered_headings_start_new_chunks() {
     );
     assert_eq!(contents(&chunks), vec!["正文甲。", "正文乙。"]);
 
-    // `1.2 方法` (no punctuation after the number) is body text, not a heading.
-    let plain = chunk_text("1.2 方法\n\n正文。", limits::DEFAULT_MAX_CHARS).expect("chunk plain");
-    assert_eq!(headings(&plain), vec![None]);
-    assert_eq!(contents(&plain), vec!["1.2 方法\n\n正文。"]);
+    // `1.2 方法` is a heading too: the Python regex backtracks the repeated
+    // `(?:\.[0-9]+)` group because "1." + `\S` ("2") already satisfies
+    // `[、.．]\s*\S`. M1.5's Rust port missed this backtracking; M3 T1 fixed it
+    // to match Python without changing the algorithm version (round12 T1).
+    let backtracked =
+        chunk_text("1.2 方法\n\n正文。", limits::DEFAULT_MAX_CHARS).expect("chunk plain");
+    assert_eq!(headings(&backtracked), vec![Some("1.2 方法".to_owned())]);
+    assert_eq!(contents(&backtracked), vec!["正文。"]);
 }
 
 #[test]
@@ -230,7 +238,7 @@ fn the_chunker_splits_documents_through_the_storage_trait() {
 fn text_classification_is_the_note_category_with_keyword_tags() {
     let classification = classify_text("会议纪要", "讨论预算与合同");
     assert_eq!(classification.category, CATEGORY_NOTE);
-    assert_eq!(classification.format, ItemFormat::Text);
+    assert_eq!(classification.format, Some(ItemFormat::Text));
     assert_eq!(classification.tags, vec!["会议", "合同", "预算"]);
 
     let plain = classify_text("随手写的一句话", "今天天气很好");

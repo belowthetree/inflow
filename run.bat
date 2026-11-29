@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title InfoWorld 信息管家
+title InfoWorld 开发入口
 cd /d "%~dp0"
 
 set "ROOT=%CD%"
@@ -13,112 +13,104 @@ if /i "%MODE%"=="help" goto :usage
 if /i "%MODE%"=="-h" goto :usage
 if /i "%MODE%"=="--help" goto :usage
 
-if defined INFOWORLD_HOME (
-  set "DEFAULT_DATA_DIR=%INFOWORLD_HOME%"
-) else (
-  set "DEFAULT_DATA_DIR=%USERPROFILE%\.infoworld"
-)
-if defined INFOWORLD_DATA_DIR (
-  set "DISPLAY_DATA_DIR=%INFOWORLD_DATA_DIR% (环境变量覆盖)"
-) else (
-  set "DISPLAY_DATA_DIR=%DEFAULT_DATA_DIR% (或应用内设置的自定义目录)"
-)
-
 echo.
 echo   InfoWorld 信息管家
 echo   ==================
 echo   项目目录 : %ROOT%
-echo   数据目录 : %DISPLAY_DATA_DIR%
 echo   运行模式 : %MODE%
+echo   核心形态 : 进程内 Rust 核心（iw-core），无 Python 运行时
 echo.
 
-rem ---- Python 环境 ----
-if not exist ".venv\Scripts\python.exe" (
-  echo [初始化] 创建 Python 虚拟环境 ...
-  where py >nul 2>nul
-  if errorlevel 1 (
-    python -m venv .venv
-  ) else (
-    py -3 -m venv .venv
-  )
-  if errorlevel 1 goto :python_failed
-)
-
-if not exist ".venv\Scripts\infoworld.exe" (
-  echo [初始化] 安装 Python 依赖，首次执行需要联网 ...
-  ".venv\Scripts\python.exe" -m pip install -e ".[dev]"
-  if errorlevel 1 goto :pip_failed
-) else (
-  rem 解析/OCR 依赖可能是后续版本新增的，缺失时补装。
-  ".venv\Scripts\python.exe" -c "import pypdf, pypdfium2, PIL, winsdk, docx, openpyxl, pptx" >nul 2>&1
-  if errorlevel 1 (
-    echo [初始化] 安装文档解析依赖 ...
-    ".venv\Scripts\python.exe" -m pip install -e ".[dev]"
-    if errorlevel 1 goto :pip_failed
-  )
-)
-set "INFOWORLD_CORE_EXECUTABLE=%ROOT%\.venv\Scripts\infoworld.exe"
-
-if /i "%MODE%"=="check" goto :check
-if /i "%MODE%"=="core" goto :core
-if /i "%MODE%"=="browser" goto :browser
 if /i "%MODE%"=="app" goto :app
+if /i "%MODE%"=="dev" goto :app
+if /i "%MODE%"=="browser" goto :browser
+if /i "%MODE%"=="check" goto :check
+if /i "%MODE%"=="build" goto :build
 echo [错误] 未知模式: %MODE%
 goto :usage
 
-:check
-echo [检查] Python 核心 ...
-for /f "delims=" %%V in ('".venv\Scripts\python.exe" --version 2^>^&1') do echo   %%V
-where node >nul 2>nul
-if errorlevel 1 (
-  echo [错误] 未找到 Node.js。
-) else (
-  for /f "delims=" %%V in ('node --version') do echo   Node %%V
-)
-if exist "desktop\node_modules" (
-  echo   桌面依赖已安装
-) else (
-  echo   桌面依赖未安装，运行时会自动 npm install
-)
-call :ensure_rust
-if errorlevel 1 goto :fail
-echo.
-echo [完成] 环境检查通过。双击 run.bat 可启动桌面应用。
-goto :done
-
-:core
-echo [运行] 常驻核心前台运行，按 Ctrl+C 停止 ...
-if defined INFOWORLD_DATA_DIR (
-  ".venv\Scripts\infoworld.exe" core serve --data-dir "%INFOWORLD_DATA_DIR%"
-) else (
-  ".venv\Scripts\infoworld.exe" core serve
-)
-goto :done
-
-:browser
-call :ensure_node
-if errorlevel 1 goto :fail
-echo [运行] 启动浏览器预览（内存 Mock，数据不持久化）...
-echo         地址: http://127.0.0.1:1420
-pushd desktop
-call npm run dev
-popd
-goto :done
-
+rem ---- 开发模式：真实 Tauri 桌面 + 进程内 Rust 核心 ----
 :app
 call :ensure_node
 if errorlevel 1 goto :fail
 call :ensure_rust
 if errorlevel 1 goto :fail
+call :ensure_desktop_deps
+if errorlevel 1 goto :fail
 echo [运行] 启动 Tauri 桌面应用；首次编译可能需要几分钟 ...
 pushd desktop
 call npm run tauri:dev
-if errorlevel 1 (
-  popd
+set "RESULT=%ERRORLEVEL%"
+popd
+if not "%RESULT%"=="0" (
   echo [错误] 桌面应用异常退出。
   goto :fail
 )
+goto :done
+
+rem ---- 浏览器 Mock 预览：Vite + 内存桥接，不落盘 ----
+:browser
+call :ensure_node
+if errorlevel 1 goto :fail
+call :ensure_desktop_deps
+if errorlevel 1 goto :fail
+echo [运行] 启动浏览器预览（内存 Mock，数据不持久化）...
+echo         地址: http://127.0.0.1:1420
+pushd desktop
+call npm run dev
+set "RESULT=%ERRORLEVEL%"
 popd
+if not "%RESULT%"=="0" (
+  echo [错误] Vite 开发服务器异常退出。
+  goto :fail
+)
+goto :done
+
+rem ---- 门禁：Rust workspace（fmt/clippy/test）+ 前端 Vitest/typecheck ----
+:check
+call :ensure_node
+if errorlevel 1 goto :fail
+call :ensure_rust
+if errorlevel 1 goto :fail
+call :ensure_desktop_deps
+if errorlevel 1 goto :fail
+echo [检查] Rust workspace 门禁：rustfmt + clippy -D warnings + cargo test ...
+call "%ROOT%\scripts\check.cmd"
+if errorlevel 1 goto :fail
+echo [检查] 前端单元测试与 TypeScript 类型检查 ...
+pushd desktop
+call npm test
+if errorlevel 1 (
+  popd
+  goto :fail
+)
+call npm run typecheck
+if errorlevel 1 (
+  popd
+  goto :fail
+)
+popd
+echo.
+echo [完成] Rust 与前端门禁通过。
+goto :done
+
+rem ---- 打包：Tauri 安装包（NSIS/MSI，见方案 §16）----
+:build
+call :ensure_node
+if errorlevel 1 goto :fail
+call :ensure_rust
+if errorlevel 1 goto :fail
+call :ensure_desktop_deps
+if errorlevel 1 goto :fail
+echo [打包] npm run tauri:build；产物在 desktop\src-tauri\target\release\bundle ...
+pushd desktop
+call npm run tauri:build
+set "RESULT=%ERRORLEVEL%"
+popd
+if not "%RESULT%"=="0" (
+  echo [错误] 安装包构建失败。
+  goto :fail
+)
 goto :done
 
 rem ---- 子过程 ----
@@ -128,15 +120,23 @@ if errorlevel 1 (
   echo [错误] 未找到 Node.js，请安装 Node.js 20.19 或更高版本。
   exit /b 1
 )
-if not exist "desktop\node_modules" (
-  echo [初始化] 安装桌面依赖 ...
-  pushd desktop
-  call npm install
-  if errorlevel 1 (
-    popd
-    exit /b 1
-  )
-  popd
+where npm >nul 2>nul
+if errorlevel 1 (
+  echo [错误] 未找到 npm，请确认 Node.js 安装完整。
+  exit /b 1
+)
+exit /b 0
+
+:ensure_desktop_deps
+if exist "desktop\node_modules" exit /b 0
+echo [初始化] 安装桌面依赖 ...
+pushd desktop
+call npm install
+set "RESULT=%ERRORLEVEL%"
+popd
+if not "%RESULT%"=="0" (
+  echo [错误] 桌面依赖安装失败，请检查网络或手动运行: pushd desktop ^&^& npm install
+  exit /b 1
 )
 exit /b 0
 
@@ -159,21 +159,14 @@ set "PATH=%TOOLCHAIN_DIR%\cargo\bin;%PATH%"
 echo [环境] 使用独立 Rust 工具链: %TOOLCHAIN_DIR%
 exit /b 0
 
-:python_failed
-echo [错误] 创建 Python 虚拟环境失败，请确认已安装 Python 3.11+。
-goto :fail
-
-:pip_failed
-echo [错误] 安装 Python 依赖失败，请检查网络或手动运行:
-echo   .venv\Scripts\python.exe -m pip install -e ".[dev]"
-goto :fail
-
 :usage
-echo 用法: run.bat [app / browser / core / check / help]
-echo   app      启动 Tauri 桌面应用（默认）
-echo   browser  启动浏览器预览（内存 Mock，不持久化）
-echo   core     前台启动本地常驻核心
-echo   check    检查运行环境后退出
+echo 用法: run.bat [app / dev / browser / check / build / help]
+echo   app      启动 Tauri 桌面应用（默认，等同 dev）
+echo   dev      同 app
+echo   browser  启动浏览器 Mock 预览（内存数据，不持久化）
+echo   check    Rust workspace 门禁 + 前端 Vitest/typecheck
+echo   build    npm run tauri:build，构建 NSIS/MSI 安装包
+echo   help     显示本帮助
 goto :done
 
 :done
@@ -181,6 +174,9 @@ echo.
 echo [完成] 已退出。
 if /i "%MODE%"=="check" exit /b 0
 if /i "%MODE%"=="help" exit /b 0
+if /i "%MODE%"=="-h" exit /b 0
+if /i "%MODE%"=="--help" exit /b 0
+if /i "%MODE%"=="build" exit /b 0
 pause
 exit /b 0
 

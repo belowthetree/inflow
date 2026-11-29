@@ -1,39 +1,32 @@
 /**
- * InfoWorld 桌面桥接层的公共数据类型。
+ * InfoWorld 桌面桥接层的公共类型与界面元数据。
  *
- * 这些类型是桌面壳与本地核心服务之间的最小契约：
- * - 核心服务负责持久化、分类、索引和任务；
- * - 桌面端只通过 DesktopBridge 读写，不直接接触数据库或文件。
+ * M7 T5 起，`iw-core::dto` 经 ts-rs 生成到 `./generated` 是桌面 DTO 的
+ * **唯一来源**。本文件只保留两类内容：
  *
- * M1.5 起，嵌入式 Rust 核心（`iw-core::dto`）经 ts-rs 生成到 `./generated`，
- * 本轮竖切使用的 DTO 由本文件直接 re-export，不再保留第二份手写定义。
- * 尚未迁移的 Agent/任务/模型/存储/解析类型，以及 Mock 需要的输入类型
- * （`CaptureTextInput` 的可选 tags、`SearchItemsInput`、`CaptureFileResult`）
- * 仍留在这里，M7 全量切换生成类型时再删除。
+ * 1. 对 generated 的 re-export（`export *`），页面、Hook、Mock 与真实桥接
+ *    都从同一份生成类型取形状，禁止再手写同名的 DTO 镜像；
+ * 2. 纯界面/演示数据：中文标签、默认值、内置提供商预设、浏览器 Mock 的
+ *    模型目录，以及桥接自述与错误负载这类不属于核心 wire DTO 的运行时类型。
+ *
+ * 新增或修改数据字段时，应先改 `iw-core`/`iw-domain` 并用 `cargo run -p
+ * iw-core --bin export` 重新生成，而不是在这里补字段。
  */
+
+export * from "./generated";
 
 import type {
   ItemType,
-  LibraryItem,
+  JobStatus,
+  ModelProviderKind,
+  ModelSettings,
+  ParsingSettings,
+  ParsingStatus,
   SecurityLevel,
   StorageMode,
+  WhisperModelProfileInfo,
+  WhisperModelStatus,
 } from "./generated";
-
-/** 本轮竖切已迁移的 DTO：唯一出处是 `desktop/src/bridge/generated/`（生成物，禁止手改）。 */
-export type {
-  CaptureTextResult,
-  ItemSource,
-  ItemType,
-  LibraryItem,
-  SearchItemsResult,
-  SecurityLevel,
-} from "./generated";
-
-/**
- * 保存方式的对外名称沿用 `SaveMode`，真实定义是 generated 的 `StorageMode`。
- * 保留这个别名只为不动现有界面与 Mock 的 import；M7 全量切换生成类型时可统一改名。
- */
-export type { StorageMode as SaveMode } from "./generated";
 
 export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
   note: "笔记",
@@ -56,10 +49,7 @@ export const SECURITY_LEVEL_LABELS: Record<SecurityLevel, string> = {
   secret: "秘密",
 };
 
-/**
- * 三种保存方式（generated `StorageMode` 的别名）。首期只用到 inline；
- * 其余为后续收入文件/链接预留。
- */
+/** 三种保存方式（generated `StorageMode`）的展示文案。 */
 export const SAVE_MODE_LABELS: Record<StorageMode, string> = {
   inline: "文本入库",
   managed: "受管复制",
@@ -89,8 +79,8 @@ export const FORMAT_LABELS: Record<string, string> = {
  * 把核心的格式 token 转成展示文案：已知 token 用固定标签，未知 token 转大写，
  * 空值（缺省、null 或空字符串）返回 null，调用方据此隐藏格式徽标。
  *
- * `LibraryItem.format` 的类型来自 generated 的 `ItemFormat`；这里仍接受任意
- * 字符串，便于旧核心升级后多出的 token 继续展示而不是先报类型错误。
+ * 参数接受任意字符串：`LibraryItem.format` 是 generated 的 `ItemFormat`，
+ * 但旧核心升级后可能多出新 token，界面应继续展示而不是先报类型错误。
  */
 export function formatLabel(format?: string | null): string | null {
   const token = format?.trim().toLowerCase();
@@ -99,42 +89,6 @@ export function formatLabel(format?: string | null): string | null {
   }
   return FORMAT_LABELS[token] ?? token.toUpperCase();
 }
-
-/**
- * 文本收入输入。
- *
- * `text`/`title`/`securityLevel` 与 generated 的 `CaptureTextInput` 同名同形，
- * 但这里额外保留 Mock 预览使用的可选 `tags`（嵌入式核心由本地分类生成标签，
- * serde 会忽略未知字段，不接收也不应用显式 tags）。因此本类型不 re-export，
- * 由本文件手写维护。
- */
-export interface CaptureTextInput {
-  text: string;
-  /** 为空时由核心服务（Mock 中由本地规则）从正文推导标题。 */
-  title?: string;
-  tags?: string[];
-  securityLevel?: SecurityLevel;
-}
-
-/** 文件收入结果；文件收入尚未移植到嵌入式核心，该形状暂由本文件维护。 */
-export interface CaptureFileResult {
-  item: LibraryItem;
-  /** 文件收入创建的解析任务 ID；后台 Worker 完成后才会有正文。 */
-  jobId: string | null;
-}
-
-export interface SearchItemsInput {
-  query?: string;
-  limit?: number;
-}
-
-export type JobStatus =
-  | "queued"
-  | "running"
-  | "retry_wait"
-  | "succeeded"
-  | "failed"
-  | "cancelled";
 
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   queued: "排队中",
@@ -145,67 +99,7 @@ export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   cancelled: "已取消",
 };
 
-/** 与核心 `jobs` 表同构的任务视图，用于任务中心。 */
-export interface BackgroundJob {
-  id: string;
-  itemId: string;
-  itemTitle: string | null;
-  type: string;
-  status: JobStatus;
-  progress: number;
-  attempts: number;
-  maxAttempts: number;
-  errorCode: string | null;
-  errorMessage: string | null;
-  createdAt: string;
-  updatedAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-  nextAttemptAt: string | null;
-}
-
-export interface JobCounts {
-  queued: number;
-  running: number;
-  retry_wait: number;
-  succeeded: number;
-  failed: number;
-  cancelled: number;
-}
-
-export type OcrEngineMode = "auto" | "windows" | "tesseract" | "off";
-export type AsrEngineMode =
-  | "auto"
-  | "faster_whisper"
-  | "whisper"
-  | "whisper_cpp"
-  | "off";
-
-export interface ParsingSettings {
-  ocrEngine: OcrEngineMode;
-  tesseractPath: string;
-  ocrLanguages: string;
-  windowsOcrLanguage: string;
-  asrEngine: AsrEngineMode;
-  asrCommand: string;
-  asrModel: string;
-  asrLanguage: string;
-  fasterWhisperModel: string;
-}
-
-export interface ParsingEngineStatus {
-  mode: string;
-  engine: string;
-  available: boolean;
-  detail: string;
-}
-
-export interface ParsingStatus {
-  settings: ParsingSettings;
-  ocr: ParsingEngineStatus;
-  asr: ParsingEngineStatus;
-}
-
+/** 解析设置的界面默认草稿；字段与 generated `ParsingSettings` 完全一致。 */
 export const DEFAULT_PARSING_SETTINGS: ParsingSettings = {
   ocrEngine: "auto",
   tesseractPath: "",
@@ -218,6 +112,7 @@ export const DEFAULT_PARSING_SETTINGS: ParsingSettings = {
   fasterWhisperModel: "base",
 };
 
+/** 浏览器 Mock 的解析状态默认值；真实状态只由核心返回。 */
 export const DEFAULT_PARSING_STATUS: ParsingStatus = {
   settings: DEFAULT_PARSING_SETTINGS,
   ocr: {
@@ -234,181 +129,19 @@ export const DEFAULT_PARSING_STATUS: ParsingStatus = {
   },
 };
 
-/** Agent 引用只携带定位与展示信息，正文仍通过 getItem 按需读取。 */
-export interface AgentCitation {
-  index: number;
-  itemId: string;
-  documentId: string;
-  chunkId: string;
-  title: string;
-  sourceLocator: string | null;
-  snippet: string;
-}
-
-export interface AgentAskInput {
-  question: string;
-  sessionId?: string;
-}
-
-export interface AgentAskResult {
-  sessionId: string;
-  mode: string;
-  status: string;
-  /** 模型不可用等核心状态可能没有文本答案，界面必须诚实呈现。 */
-  answer: string | null;
-  steps: number;
-  citations: AgentCitation[];
-}
-
-/** 启动一次流式 Agent 运行。 */
-export interface AgentStartInput {
-  question: string;
-  sessionId?: string;
-  mode?: string;
-  limit?: number;
-}
-
-export interface AgentRunStarted {
-  runId: string;
-  sessionId: string;
-}
-
-/** 轮询到的一条增量事件：文本片段或工具调用状态。 */
-export interface AgentStreamEvent {
-  type: string;
-  text?: string | null;
-  phase?: string | null;
-  name?: string | null;
-  ok?: boolean | null;
-}
-
-export interface AgentRunPage {
-  runId: string;
-  cursor: number;
-  events: AgentStreamEvent[];
-  done: boolean;
-  /** done=true 时给出最终结果；运行失败/取消也可能为 null。 */
-  result: AgentAskResult | null;
-}
-
-export interface AgentCancelResult {
-  cancelled: boolean;
-}
-
-/** 历史会话摘要（按更新时间倒序）。 */
-export interface AgentSessionSummary {
-  sessionId: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-  messageCount: number;
-}
-
-export interface AgentSessionList {
-  sessions: AgentSessionSummary[];
-  total: number;
-}
-
-/** 历史会话中的一条消息；citations 与实时回答使用同一结构。 */
-export interface AgentSessionMessage {
-  id: string;
-  role: "user" | "agent";
-  content: string;
-  status?: string | null;
-  mode?: string | null;
-  steps?: number | null;
-  citations: AgentCitation[];
-  createdAt: string;
-}
-
-export interface AgentSessionDetail {
-  sessionId: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-  messages: AgentSessionMessage[];
-}
-export type ModelProviderKind =
-  | "opencode_go"
-  | "openai_compatible"
-  | "ollama";
-
-export type ApiKeySource = "store" | "environment" | "none";
-
-/** 单个提供商的安全读取 DTO：刻意不包含 apiKey 字段。 */
-export interface ModelProviderSettings {
-  id: string;
-  label: string;
-  kind: ModelProviderKind;
-  model: string;
-  /** 已配置的模型池；当前模型必须属于该池。 */
-  enabledModels: string[];
-  baseUrl: string;
-  apiKeyEnv: string;
-  apiKeyConfigured: boolean;
-  apiKeySource: ApiKeySource;
-  available: boolean;
-}
-
-/** 多提供商模型设置；活动提供商用于 Agent 与回答。 */
-export interface ModelSettings {
-  activeProvider: string;
-  available: boolean;
-  providers: ModelProviderSettings[];
-}
-
-/** 保存提供商时提交的非秘密配置。 */
-export interface ModelProviderInput {
-  id: string;
-  label: string;
-  kind: ModelProviderKind;
-  model: string;
-  enabledModels: string[];
-  baseUrl: string;
-  apiKeyEnv: string;
-}
-
-/** API Key 是只写补丁；空值由界面省略，显式清除才发送 clearApiKey。 */
-export interface ModelProviderKeyPatch {
-  apiKey?: string;
-  clearApiKey?: boolean;
-}
-
-/** 从提供商在线获取模型列表的草稿请求；apiKey 同样只写。 */
-export interface ModelListInput {
-  /** 已保存提供商的 id，用于回退到它的独立密钥。 */
-  providerId?: string;
-  provider?: ModelProviderKind;
-  baseUrl?: string;
-  apiKeyEnv?: string;
-  apiKey?: string;
-}
-
-/** 提供商返回的模型 ID；不包含任何凭据。 */
-export interface ModelListResult {
-  provider: ModelProviderKind;
-  models: string[];
-}
-
-/** 设置页的一次性连接测试；apiKey 同样只写。 */
-export interface ModelProbeInput extends ModelListInput {
-  model?: string;
-}
-
-/** 连接测试的安全结果；空 reply 也表示请求成功。 */
-export interface ModelProbeResult {
-  provider: ModelProviderKind;
-  model: string;
-  reply: string;
-}
-
+/** 多提供商设置的空默认值；真实值只由核心读取。 */
 export const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   activeProvider: "",
   available: false,
   providers: [],
 };
 
-/** 添加提供商时的内置预设。 */
+/**
+ * 添加提供商时的内置预设。
+ *
+ * 这是纯界面目录（与核心的提供商校验无关），字段都是 generated
+ * `ModelProviderInput`/`ModelProviderKind` 的展示组合，不是 wire DTO。
+ */
 export interface ModelProviderPreset {
   kind: ModelProviderKind;
   label: string;
@@ -448,17 +181,72 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
 
 export const DEFAULT_MODEL_PRESET = MODEL_PROVIDER_PRESETS[0];
 
-export type StorageSource = "explicit" | "environment" | "settings" | "default";
+/**
+ * 浏览器 Mock 的固定 whisper 模型目录。
+ *
+ * 真实目录由 `iw-core` 编译内置并带 SHA1；Mock 只用于界面预览，不下载、
+ * 不读写本机文件。列表顺序与核心保持一致。
+ */
+export const MOCK_WHISPER_PROFILES: WhisperModelProfileInfo[] = [
+  {
+    id: "tiny",
+    fileName: "ggml-tiny.bin",
+    label: "tiny（75 MiB，兜底）",
+    sizeBytes: 77_691_713,
+  },
+  {
+    id: "base",
+    fileName: "ggml-base.bin",
+    label: "base（142 MiB）",
+    sizeBytes: 147_951_465,
+  },
+  {
+    id: "small",
+    fileName: "ggml-small.bin",
+    label: "small（466 MiB，中文起点）",
+    sizeBytes: 487_601_967,
+  },
+  {
+    id: "medium",
+    fileName: "ggml-medium.bin",
+    label: "medium（1.5 GiB）",
+    sizeBytes: 1_533_763_059,
+  },
+  {
+    id: "large-v3",
+    fileName: "ggml-large-v3.bin",
+    label: "large-v3（2.9 GiB）",
+    sizeBytes: 3_095_033_483,
+  },
+  {
+    id: "large-v3-turbo",
+    fileName: "ggml-large-v3-turbo.bin",
+    label: "large-v3-turbo（1.5 GiB）",
+    sizeBytes: 1_624_555_275,
+  },
+  {
+    id: "large-v3-turbo-q5_0",
+    fileName: "ggml-large-v3-turbo-q5_0.bin",
+    label: "large-v3-turbo-q5_0（547 MiB，推荐）",
+    sizeBytes: 574_041_195,
+  },
+];
 
-export interface StorageSettings {
-  dataDir: string;
-  defaultDataDir: string;
-  configuredDataDir: string;
-  source: StorageSource;
-  canUpdate: boolean;
-  restartRequired: boolean;
-}
+/** 模型状态缺省值：未配置、不可用，但目录可用。 */
+export const DEFAULT_WHISPER_MODEL_STATUS: WhisperModelStatus = {
+  engine: "whisper-cli",
+  mode: "auto",
+  configured: false,
+  available: false,
+  detail: "尚未配置 whisper.cpp 模型",
+  model: null,
+  profiles: MOCK_WHISPER_PROFILES,
+};
 
+/**
+ * 桌面壳的运行模式。`mock` 明确代表内存演示，`tauri` 代表真实嵌入式核心；
+ * 它由桥接实现自述，不属于核心 DTO。
+ */
 export type BridgeRuntime = "mock" | "tauri";
 
 /**

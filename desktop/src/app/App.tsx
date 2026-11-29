@@ -16,6 +16,7 @@ import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
 import { useParsingSettings } from "../hooks/useParsingSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
+import { useWhisperModel } from "../hooks/useWhisperModel";
 
 interface AppProps {
   bridge: DesktopBridge;
@@ -82,6 +83,7 @@ export function App({ bridge }: AppProps) {
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const parsing = useParsingSettings(bridge, settingsOpen);
+  const whisper = useWhisperModel(bridge, settingsOpen, parsing.refresh);
   const providerStorage = useProviderStorageSettings(bridge, settingsOpen);
   const jobs = useJobs(bridge, {
     enabled: taskOpen,
@@ -390,11 +392,14 @@ export function App({ bridge }: AppProps) {
         providerError={providerStorage.error}
         savingModel={providerStorage.savingModel}
         savingStorage={providerStorage.savingStorage}
+        whisper={whisper}
+        onPickFiles={() => bridge.pickFiles()}
         mock={isMock}
         onClose={() => setSettingsOpen(false)}
         onRefresh={() => {
           parsing.refresh();
           providerStorage.refresh();
+          whisper.refresh();
         }}
         onSave={parsing.save}
         onSaveProviders={providerStorage.saveProviders}

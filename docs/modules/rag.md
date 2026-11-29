@@ -1,5 +1,7 @@
 # 模块：RAG 与模型接入（rag）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-rag.md`](rust-rag.md)。**
+
 > 代码位置：`src/infoworld/rag/`
 > 相关设计：[总体设计](../information-butler-design.md) §8.2 分块与索引、§8.3 混合检索与回答；[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §2 数据模型、§3 模块边界、§4.1 检索值对象、§4.3 `rag/hybrid.py`、§4.4 `rag/chat.py`；[多提供商设计](../ui-multi-provider-design.md) §2 设置数据模型、§3 密钥存储；[模型发现](../ui-model-discovery.md) §2 端点与 HTTP 传输；审查记录：[round6](../implementation-review-round6.md)
 
@@ -103,3 +105,4 @@
 ## 变更记录
 
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

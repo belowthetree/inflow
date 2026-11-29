@@ -1,3 +1,41 @@
+//! Tauri build script.
+//!
+//! The release installer carries real native inputs staged by
+//! `scripts/prepare-tauri-bundle.ps1` (plan §16.2/§16.3): the `infoworld`
+//! CLI/MCP sidecar, the optional `whisper-cli` sidecar and `pdfium.dll`.
+//! Tauri validates and copies `bundle.externalBin`/`bundle.resources` on every
+//! profile, which would make `cargo test`/`cargo build` fail on a checkout that
+//! has not built an installer yet. Debug/test builds therefore omit those two
+//! fields when the staged payload is incomplete; release builds always validate
+//! the real installer inputs, so a shipped bundle can never silently lose them.
+
+use std::path::Path;
+
+/// All bundle inputs Tauri expects for the current target, per §16.
+fn bundle_inputs_are_staged() -> bool {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    [
+        format!("binaries/infoworld-{target}.exe"),
+        format!("binaries/whisper-cli-{target}.exe"),
+        "binaries/pdfium.dll".to_owned(),
+    ]
+    .iter()
+    .all(|candidate| Path::new(candidate).is_file())
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=binaries");
+
+    // The installer payload is a release-time concern. Unit tests and the
+    // development shell must stay runnable on a clean checkout, where the
+    // generated sidecar/DLL files do not exist yet.
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    if !release && !bundle_inputs_are_staged() {
+        std::env::set_var(
+            "TAURI_CONFIG",
+            r#"{"bundle":{"externalBin":null,"resources":null}}"#,
+        );
+    }
+
     tauri_build::build()
 }

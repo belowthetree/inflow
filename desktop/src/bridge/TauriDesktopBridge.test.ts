@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopBridgeError } from "./DesktopBridge";
 import { TauriDesktopBridge } from "./TauriDesktopBridge";
 import type { LibraryItem } from "./types";
+import {
+  DEFAULT_PARSING_SETTINGS,
+  DEFAULT_PARSING_STATUS,
+} from "./types";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 
@@ -29,7 +33,7 @@ describe("TauriDesktopBridge", () => {
     invokeMock.mockReset();
   });
 
-  it("声明内嵌 Rust 核心与持久化模式，并说明本轮能力边界", () => {
+  it("声明内嵌 Rust 核心与持久化模式，并说明全部数据命令已直连核心", () => {
     const bridge = new TauriDesktopBridge();
 
     expect(bridge.info.runtime).toBe("tauri");
@@ -37,10 +41,10 @@ describe("TauriDesktopBridge", () => {
     expect(bridge.info.persistence).toBe(true);
     expect(bridge.info.description).toContain("嵌入式");
     expect(bridge.info.description).toContain("Rust");
-    expect(bridge.info.description).toContain("文本收入");
-    expect(bridge.info.description).toContain("unsupported_operation");
-    expect(bridge.info.description).not.toContain("命名管道");
-    expect(bridge.info.description).not.toContain("Python");
+    expect(bridge.info.description).toContain("数据命令");
+    expect(bridge.info.description).toContain("Worker");
+    expect(bridge.info.description).not.toContain("unsupported_operation");
+    expect(bridge.info.description).not.toContain("只实现");
   });
 
   it("captureText 通过 Tauri 命令转发输入并返回核心 DTO", async () => {
@@ -138,9 +142,13 @@ describe("TauriDesktopBridge", () => {
     ).resolves.toEqual(agentResult);
     await expect(bridge.getModelSettings()).resolves.toEqual(modelSettings);
     await expect(
-      bridge.saveModelProviders([provider], "opencode_go"),
+      bridge.saveModelProviders({
+        providers: [provider],
+        activeProvider: "opencode_go",
+      }),
     ).resolves.toEqual(modelSettings);
-    await bridge.updateModelProviderKey("opencode_go", {
+    await bridge.updateModelProviderKey({
+      providerId: "opencode_go",
       apiKey: "write-only-secret",
     });
 
@@ -218,6 +226,53 @@ describe("TauriDesktopBridge", () => {
     });
   });
 
+  it("whisper 模型命令只转发档案 id 与用户路径，状态不含本机路径", async () => {
+    const status = {
+      engine: "whisper-cli",
+      mode: "auto",
+      configured: true,
+      available: false,
+      detail: "ggml model file is missing",
+      model: {
+        name: "ggml-small.bin",
+        sizeBytes: 487_601_967,
+        origin: "managed" as const,
+      },
+      profiles: [],
+    };
+    invokeMock.mockResolvedValue(status);
+    const bridge = new TauriDesktopBridge();
+
+    await bridge.getWhisperModelStatus();
+    await bridge.downloadWhisperModel("small");
+    await bridge.cancelWhisperModelDownload();
+    await bridge.whisperModelDownloadProgress();
+    await bridge.importWhisperModel("D:\\models\\ggml-small.bin");
+    await bridge.setWhisperModelPath("D:\\ai\\ggml-medium.bin");
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_whisper_model_status", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "download_whisper_model", {
+      profileId: "small",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      "cancel_whisper_model_download",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      4,
+      "whisper_model_download_progress",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "import_whisper_model", {
+      path: "D:\\models\\ggml-small.bin",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "set_whisper_model_path", {
+      path: "D:\\ai\\ggml-medium.bin",
+    });
+    expect(status).not.toHaveProperty("path");
+  });
+
   it("把核心 IwError 的稳定错误码原样透传，不伪装保存成功", async () => {
     invokeMock.mockRejectedValueOnce({
       code: "unauthorized",
@@ -273,6 +328,129 @@ describe("TauriDesktopBridge", () => {
       code: "future_stable_code",
       message: "未来稳定码",
     });
+  });
+
+  it("Agent 流式/历史命令按同名 command 与 camelCase 参数转发", async () => {
+    const started = { runId: "run-1", sessionId: "session-1" };
+    const page = {
+      runId: "run-1",
+      cursor: 2,
+      events: [{ type: "text", text: "增量文本" }],
+      done: false,
+      result: null,
+    };
+    const cancelled = { cancelled: true };
+    const sessions = { sessions: [], total: 0 };
+    const detail = {
+      sessionId: "session-1",
+      title: "会话",
+      createdAt: "2026-11-29T10:00:00Z",
+      updatedAt: "2026-11-29T10:01:00Z",
+      messages: [],
+    };
+    invokeMock
+      .mockResolvedValueOnce(started)
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(cancelled)
+      .mockResolvedValueOnce(sessions)
+      .mockResolvedValueOnce(detail);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(
+      bridge.agentStart({ question: "增量问题", sessionId: "session-1" }),
+    ).resolves.toEqual(started);
+    await expect(bridge.agentEvents("run-1", 0)).resolves.toEqual(page);
+    await expect(bridge.agentCancel("run-1")).resolves.toEqual(cancelled);
+    await expect(
+      bridge.listAgentSessions({ limit: 30, offset: 0 }),
+    ).resolves.toEqual(sessions);
+    await expect(bridge.getAgentSession("session-1")).resolves.toEqual(detail);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "agent_start", {
+      input: { question: "增量问题", sessionId: "session-1" },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "agent_events", {
+      runId: "run-1",
+      cursor: 0,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "agent_cancel", {
+      runId: "run-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "list_agent_sessions", {
+      limit: 30,
+      offset: 0,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "get_agent_session", {
+      sessionId: "session-1",
+    });
+  });
+
+  it("任务中心与解析设置命令按同名 command 转发，设置保存只发一次完整草稿", async () => {
+    const job = {
+      id: "job-1",
+      itemId: "item-1",
+      itemTitle: "条目",
+      type: "parse_document",
+      status: "running" as const,
+      progress: 10,
+      attempts: 1,
+      maxAttempts: 3,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: "2026-11-29T10:00:00Z",
+      updatedAt: "2026-11-29T10:00:01Z",
+      startedAt: "2026-11-29T10:00:01Z",
+      finishedAt: null,
+      nextAttemptAt: null,
+    };
+    const counts = {
+      queued: 0,
+      running: 1,
+      retry_wait: 0,
+      succeeded: 0,
+      failed: 0,
+      cancelled: 0,
+    };
+    const parsing = { ...DEFAULT_PARSING_SETTINGS, asrEngine: "off" };
+    invokeMock
+      .mockResolvedValueOnce([job])
+      .mockResolvedValueOnce(counts)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(parsing)
+      .mockResolvedValueOnce(parsing)
+      .mockResolvedValueOnce(DEFAULT_PARSING_STATUS);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.listJobs({ status: "running", limit: 100 })).resolves.toEqual(
+      [job],
+    );
+    await expect(bridge.jobCounts()).resolves.toEqual(counts);
+    await expect(bridge.retryJob("job-1")).resolves.toEqual(job);
+    await expect(bridge.cancelJob("job-1")).resolves.toEqual(job);
+    await expect(bridge.getParsingSettings()).resolves.toEqual(parsing);
+    // 保存完整九字段草稿只发一次命令，不先读取旧值在桥接层合并。
+    await expect(bridge.updateParsingSettings(parsing)).resolves.toEqual(parsing);
+    await expect(bridge.parsingStatus()).resolves.toEqual(
+      DEFAULT_PARSING_STATUS,
+    );
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "list_jobs", {
+      status: "running",
+      limit: 100,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "job_counts", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "retry_job", {
+      jobId: "job-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "cancel_job", {
+      jobId: "job-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "get_parsing_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "update_parsing_settings", {
+      settings: parsing,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(7, "parsing_status", {});
   });
 
   it("空 code 回退 core_error，非结构化异常仍映射为 core_unavailable", async () => {

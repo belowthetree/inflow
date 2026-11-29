@@ -1,7 +1,7 @@
 ---
 name: dev
 description: InfoWorld 功能开发流程。开发、修复或调整本仓库功能时使用：先按模块文档与设计文档索引阅读 docs/，再规划任务、委派子代理实现，主代理审查、跑测试，收工时更新对应模块文档。
-whenToUse: 需要在本仓库新增功能、修复缺陷、修改架构，或改动 Python 核心、IPC 契约、RAG/Agent、桌面 React 界面、Tauri/Rust 桥接层时。
+whenToUse: 需要在本仓库新增功能、修复缺陷、修改架构，或改动 Rust 核心 crate、桌面契约、RAG/Agent、桌面 React 界面、Tauri/Rust 桥接层时。
 user-invocable: true
 ---
 
@@ -9,7 +9,7 @@ user-invocable: true
 
 固定流程：**读文档 → 规划 → 委派子代理 → 主代理审查 → 跑测试 → 更新模块文档**。任何一步没做完，都不得宣称功能已完成。
 
-项目速览：Python 3.11+ 本地核心（`src/infoworld/`，SQLite/FTS5/向量、常驻核心 + 命名管道 JSON-RPC）、`desktop/` 为 Tauri 2 + React + TypeScript + Rust sidecar 客户端；所有写入必须走应用服务，CLI/MCP/桌面都通过 IPC 复用核心。
+项目速览：核心为 Cargo workspace（`crates/iw-*`，SQLite/FTS5/向量/解析/RAG/Agent/记忆 + `iw-cli`），`desktop/` 为 Tauri 2 + React + TypeScript，桌面进程内直接使用 `iw-core`；**仓库已无 Python 运行时、sidecar 或命名管道**。所有写入必须走 `iw-core` facade，CLI/MCP/桌面都复用同一核心。
 
 文档约定：**当前状态按模块一个文件**（`docs/modules/*.md`），设计/契约/审查记录是历史归档。每次收工都要改对应模块文档，不要只在对话里说明。
 
@@ -21,23 +21,19 @@ user-invocable: true
 
 | 模块 | 模块文档 | 覆盖代码 |
 | --- | --- | --- |
-| 领域模型 | `docs/modules/domain.md` | `src/infoworld/domain/` |
-| 存储层 | `docs/modules/storage.md` | `src/infoworld/storage/` |
-| 持久记忆 | `docs/modules/memory.md` | `src/infoworld/memory/`、`src/infoworld/domain/memory.py`、schema v5 |
-| 应用服务与 API | `docs/modules/services-api.md` | `src/infoworld/services/`、`src/infoworld/api/` |
-| 解析与分类 | `docs/modules/parsing.md` | `src/infoworld/parsing/`、`src/infoworld/classification.py` |
-| 后台任务 | `docs/modules/jobs.md` | `src/infoworld/jobs/` |
-| RAG 与模型接入 | `docs/modules/rag.md` | `src/infoworld/rag/` |
-| Agent 编排 | `docs/modules/agent.md` | `src/infoworld/agent/` |
-| MCP 服务 | `docs/modules/mcp.md` | `src/infoworld/mcp_server.py` |
-| CLI | `docs/modules/cli.md` | `src/infoworld/cli.py` |
-| IPC 与常驻核心 | `docs/modules/ipc-runtime.md` | `src/infoworld/ipc/`、`src/infoworld/runtime/` |
+| Rust 工作区与门禁 | `docs/modules/rust-workspace.md` | `Cargo.toml`、`run.bat`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
+| 存储与领域 | `docs/modules/rust-storage.md` | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
+| 用例核心 | `docs/modules/rust-core.md` | `crates/iw-core/`、`desktop/src/bridge/generated/` |
+| 后台任务 | `docs/modules/rust-jobs.md` | `crates/iw-jobs/` |
+| 解析与分类 | `docs/modules/rust-parsing.md` | `crates/iw-parsing/` |
+| RAG 与模型接入 | `docs/modules/rust-rag.md` | `crates/iw-rag/` |
+| Agent 编排 | `docs/modules/rust-agent.md` | `crates/iw-agent/` |
+| 持久记忆 | `docs/modules/rust-memory.md` | `crates/iw-memory/` |
+| CLI 与 MCP | `docs/modules/rust-cli.md` | `crates/iw-cli/` |
 | 桌面界面 | `docs/modules/desktop-ui.md` | `desktop/src/` |
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
-| Rust 工作区（M0） | `docs/modules/rust-workspace.md` | `Cargo.toml`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
-| Rust 存储层（M1） | `docs/modules/rust-storage.md` | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
-| Rust 用例核心（M1.5） | `docs/modules/rust-core.md` | `crates/iw-core/`、`desktop/src/bridge/generated/` |
-| Rust 后台任务（M2） | `docs/modules/rust-jobs.md` | `crates/iw-jobs/` |
+
+历史 Python 模块文档（`docs/modules/{domain,storage,memory,services-api,parsing,jobs,rag,agent,mcp,cli,ipc-runtime}.md`）已在 M8 归档：只记录已删除的 Python 实现，**不要作为当前实现依据**，也不得据其指导 `pytest`/venv/常驻核心。
 
 设计与契约文档（只在需要背景、契约细节或历史决策时读）：
 
@@ -45,7 +41,9 @@ user-invocable: true
 | --- | --- | --- |
 | `docs/information-butler-design.md` | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 | 跨模块改动、确认产品边界与数据模型时 |
 | `docs/implementation-plan.md` | 迭代顺序、任务分派与文件边界、主代理审查清单、当前执行状态 | 规划任务、分派子代理前 |
-| `docs/ipc-contract.md` | IPC v1：进程与生命周期、命名管道与连接发现、帧格式、JSON-RPC、方法白名单、桌面 DTO、安全验收 | 改核心方法、DTO、Rust 客户端或常驻核心时 |
+| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 32 个 command、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
+| `docs/ipc-contract.md` | **已废弃（SUPERSEDED）**：M7 前命名管道 JSON-RPC 契约，仅历史参考 | 查历史 IPC 决策时，不要再按其实现 |
+| `docs/rust-core-rewrite-plan.md` | Rust 全量替换方案：crate 布局、M0–M8 里程碑、语义不变量、测试移植矩阵、风险 | 跨 crate 改动、判断当前里程碑边界时 |
 | `docs/rag-agent-mcp-design.md` | 迭代 3：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 | 改检索、Embedding、问答、Agent 工具、MCP 时 |
 | `docs/agent-streaming-design.md` | Agent 流式回答：`agent_start`/`agent_events`/`agent_cancel` 契约与 Python/Rust/React 分层 | 改流式回复、停止生成时 |
 | `docs/agent-history-design.md` | 历史会话：schema v4、会话列表/详情契约与分层实现 | 改会话持久化、历史列表、切换继续时 |
@@ -54,17 +52,17 @@ user-invocable: true
 | `docs/ui-model-discovery.md` | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 | 改「获取模型」「测试连接」或端点选择时 |
 | `docs/persistent-memory-design.md` | 持久记忆设计：数据组成、完成度与高频需求；目标核心 schema v5 + jobs schema v2 + `memory_settings` | 规划记忆、统计或完成度相关功能时 |
 | `docs/persistent-memory-implementation.md` | 持久记忆本轮实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 | 修改记忆模块、API/IPC 契约或排查集成问题时 |
-| `docs/implementation-review.md`、`round2` ~ `round6`、`docs/ui-provider-storage-review.md` | 各轮编码与审查记录：交付、验证结果、已知限制、涉及文件 | 查历史决策与遗留项；写新一轮审查记录时作模板 |
+| `docs/implementation-review.md`、`round2` ~ `round17`、`docs/ui-provider-storage-review.md` | 各轮编码与审查记录：交付、验证结果、已知限制、涉及文件 | 查历史决策与遗留项；写新一轮审查记录时作模板 |
 | `docs/ui-agent-preview.png` | Agent 对话界面原型图 | 对齐界面视觉时 |
 
-规则：模块文档与代码冲突时以代码和测试为准，并当场修正模块文档；本轮新增的契约、实现说明和已知限制写进模块文档，跨层契约变化同步更新 `docs/ipc-contract.md`。
+规则：模块文档与代码冲突时以代码和测试为准，并当场修正模块文档；本轮新增的契约、实现说明和已知限制写进模块文档，跨层契约变化同步更新 `docs/desktop-contract.md`。
 
 ## 2. 规划
 
 规划清楚再开工，规划阶段不修改业务文件。
 
 1. 用 `todo_write` 建任务清单，每项写清：编号、目标与验收、文件边界、依赖、需要读的模块文档与设计小节。
-2. 先定公共契约再分派：IPC 方法、DTO 字段、schema 迁移、`rag_settings` 版本这类跨层接口，由主代理自己定稿并写进任务说明，子代理不得各自发明。
+2. 先定公共契约再分派：桌面 command、DTO 字段、schema 迁移、`rag_settings` 版本这类跨层接口，由主代理自己定稿并写进任务说明，子代理不得各自发明。
 3. 按文件所有权拆分，保证并行任务不碰同一个文件；`storage/`、schema 迁移、公共模型这类高风险区域尽量单线程。
 4. 若会话处于 plan mode，用 `exit_plan_mode` 提交计划并等待批准，不要边规划边改文件。
 
@@ -103,14 +101,10 @@ user-invocable: true
 审查与修改完成后，先跑改动面对应的局部测试，再跑全量。全量通过才算完成。
 
 ```powershell
-# 环境自检（Python / Node / Rust 工具链）
-.\run.bat check
+# 环境自检（Node / Rust 工具链；不再有 Python 步骤）
+.\run.bat help
 
-# Python：先局部，再全量
-.\.venv\Scripts\python.exe -m pytest -q tests\test_rag_hybrid.py
-.\.venv\Scripts\python.exe -m pytest -q
-
-# Rust 核心工作区（crates/iw-*）：fmt + clippy(-D warnings) + test 一把跑
+# Rust workspace（crates/iw-*）：fmt + clippy(-D warnings) + test 一把跑
 .\scripts\check.cmd
 
 # 桌面：Vitest + 类型检查（必要时再 npm run build）
@@ -118,13 +112,12 @@ cd desktop
 npm test
 npm run typecheck
 
-# Rust 客户端（工具链按 run.bat 的方式解析；无 cargo 时先跑 .\run.bat check）
+# 桌面 Rust（工具链按 run.bat 的方式解析）
 cd desktop\src-tauri
 cargo test
 
-# M0.5 验证项目不在 workspace 内，需要单独跑
-cd spikes\s6-fts5
-cargo test
+# 一键门禁：Rust workspace + 前端 test/typecheck
+.\run.bat check
 ```
 
 - `.ps1` 会被 Windows 默认执行策略拦下，Rust 门禁一律用 `scripts\check.cmd`；`check.ps1` 只在已放宽执行策略的环境或 CI 里直接调用。
@@ -150,11 +143,11 @@ cargo test
    ```
 
 4. 同步外围文档：
-   - 公共契约（IPC 方法、DTO、schema 迁移、设置版本）变更：更新 `docs/ipc-contract.md` 与对应设计文档；
+   - 公共契约（Tauri command、DTO、schema 迁移、设置版本）变更：更新 `docs/desktop-contract.md` 与对应设计文档；
    - 能力变化：更新 `README.md` 的「当前可用能力」与相关示例命令；
    - 大轮次或跨模块交付：另外写一份新的 `docs/implementation-review-roundN.md`，并更新 `docs/implementation-plan.md` 的「当前执行状态」。
 5. 新增模块时：按既有结构新建 `docs/modules/<slug>.md`（职责与边界、关键文件、当前实现、不变量与安全约束、已知限制、测试、变更记录），更新 `docs/README.md` 的模块索引，并同步更新本技能第 1 节的模块文档索引。
-6. 历史设计/审查记录只追加、不重写；模块文档只描述当前真实状态，历史过程放「变更记录」一行带过。
+6. 历史设计/审查记录只追加、不重写；模块文档只描述当前真实状态，历史过程放「变更记录」一行带过。M8 归档的 Python 模块文档不得再作为当前状态依据。
 
 ## 收尾
 

@@ -19,29 +19,33 @@ import type {
   JobCounts,
   JobStatus,
   LibraryItem,
+  ModelList,
   ModelListInput,
-  ModelListResult,
+  ModelProbe,
   ModelProbeInput,
-  ModelProbeResult,
-  ModelProviderInput,
-  ModelProviderKeyPatch,
+  ModelProviderKeyInput,
+  ModelProvidersPatch,
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
-  SearchItemsInput,
   SearchItemsResult,
   StorageSettings,
+  WhisperDownloadCancelResult,
+  WhisperDownloadProgress,
+  WhisperModelStatus,
 } from "./types";
 
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 本轮只装配单一 `IwCore`，不再启动 Python sidecar，也不经命名管道：
- * Rust 侧（`src-tauri/src/bridge.rs`）把 `capture_text`/`search_items`/
- * `get_item` 交给同一个 `Arc<IwCore>`，返回值就是 generated 里的 DTO；
- * 未移植的 21 条数据命令统一返回 `unsupported_operation`。
- * 命令失败抛 `IwError`，桥接层原样保留其 `code`，界面据此区分
- * 校验失败、能力未移植与核心不可用，不会看到伪造的持久化成功。
+ * 全部 30 个数据命令（收入、列表/搜索/详情、任务中心、Agent 问答/流式/历史、
+ * 模型设置与密钥、存储/解析设置、whisper 模型下载/取消/导入）都在
+ * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
+ * ts-rs DTO，前端不再经过手写 snake→camel 映射。默认后台 Worker 在桌面启动
+ * 时拉起、退出时先停止 Agent 运行再停止 Worker；不启动 Python sidecar，也不
+ * 读取命名管道。命令失败时 Tauri 原样返回核心的 `IwError`，桥接层保留
+ * `code`，界面据此区分校验失败、核心不可用与真实执行失败，不会看到伪造的
+ * 持久化成功。
  */
 export class TauriDesktopBridge implements DesktopBridge {
   readonly info: DesktopBridgeInfo = {
@@ -50,7 +54,7 @@ export class TauriDesktopBridge implements DesktopBridge {
     storage: "local-core",
     persistence: true,
     description:
-      "由进程内嵌入式 Rust 核心（iw-core）直接写入本机数据目录；本轮只实现文本收入、列表/搜索与条目详情。文件收入、任务、Agent、模型与存储/解析设置尚未移植，相关操作会明确返回 unsupported_operation，不会伪装保存成功。",
+      "由进程内嵌入式 Rust 核心（iw-core）直接读写本机数据目录；全部数据命令与后台 Worker 都在本机进程内执行，不启动 Python sidecar、不读取命名管道。",
   };
 
   async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
@@ -87,31 +91,25 @@ export class TauriDesktopBridge implements DesktopBridge {
   }
 
   async saveModelProviders(
-    providers: ModelProviderInput[],
-    activeProvider: string,
+    settings: ModelProvidersPatch,
   ): Promise<ModelSettings> {
-    return this.call<ModelSettings>("save_model_providers", {
-      settings: { providers, activeProvider },
-    });
+    return this.call<ModelSettings>("save_model_providers", { settings });
   }
 
   async updateModelProviderKey(
-    providerId: string,
-    patch: ModelProviderKeyPatch,
+    settings: ModelProviderKeyInput,
   ): Promise<ModelSettings> {
-    // 不在桥接层读取、拼接或记录 apiKey；仅按只写契约转发补丁。
-    return this.call<ModelSettings>("update_model_provider_key", {
-      settings: { providerId, ...patch },
-    });
+    // 不在桥接层读取、拼接或记录 apiKey；只写补丁原样转发给核心。
+    return this.call<ModelSettings>("update_model_provider_key", { settings });
   }
 
-  async listModels(input: ModelListInput): Promise<ModelListResult> {
+  async listModels(input: ModelListInput): Promise<ModelList> {
     // 草稿 API Key 只进入 Rust 命令参数，不进入任何读取状态或日志。
-    return this.call<ModelListResult>("list_models", { input });
+    return this.call<ModelList>("list_models", { input });
   }
 
-  async testModel(input: ModelProbeInput): Promise<ModelProbeResult> {
-    return this.call<ModelProbeResult>("test_model", { input });
+  async testModel(input: ModelProbeInput): Promise<ModelProbe> {
+    return this.call<ModelProbe>("test_model", { input });
   }
 
   async getStorageSettings(): Promise<StorageSettings> {
@@ -130,7 +128,9 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<CaptureFileResult>("capture_file", { path });
   }
 
-  async searchItems(input: SearchItemsInput = {}): Promise<SearchItemsResult> {
+  async searchItems(
+    input: { query?: string; limit?: number } = {},
+  ): Promise<SearchItemsResult> {
     return this.call<SearchItemsResult>("search_items", {
       query: input.query ?? "",
       limit: input.limit ?? null,
@@ -165,16 +165,45 @@ export class TauriDesktopBridge implements DesktopBridge {
   }
 
   async updateParsingSettings(
-    settings: Partial<ParsingSettings>,
+    settings: ParsingSettings,
   ): Promise<ParsingSettings> {
-    const current = await this.getParsingSettings();
-    return this.call<ParsingSettings>("update_parsing_settings", {
-      settings: { ...current, ...settings },
-    });
+    // 完整九字段草稿与 Tauri command 一致；合并/校验都归核心，桥接不读取旧值。
+    return this.call<ParsingSettings>("update_parsing_settings", { settings });
   }
 
   async parsingStatus(): Promise<ParsingStatus> {
     return this.call<ParsingStatus>("parsing_status");
+  }
+
+  async getWhisperModelStatus(): Promise<WhisperModelStatus> {
+    return this.call<WhisperModelStatus>("get_whisper_model_status");
+  }
+
+  async downloadWhisperModel(profileId: string): Promise<WhisperModelStatus> {
+    // 只传固定档案 id；URL、临时文件与 SHA1 校验都在核心。
+    return this.call<WhisperModelStatus>("download_whisper_model", {
+      profileId,
+    });
+  }
+
+  async cancelWhisperModelDownload(): Promise<WhisperDownloadCancelResult> {
+    return this.call<WhisperDownloadCancelResult>(
+      "cancel_whisper_model_download",
+    );
+  }
+
+  async whisperModelDownloadProgress(): Promise<WhisperDownloadProgress> {
+    return this.call<WhisperDownloadProgress>(
+      "whisper_model_download_progress",
+    );
+  }
+
+  async importWhisperModel(path: string): Promise<WhisperModelStatus> {
+    return this.call<WhisperModelStatus>("import_whisper_model", { path });
+  }
+
+  async setWhisperModelPath(path: string): Promise<WhisperModelStatus> {
+    return this.call<WhisperModelStatus>("set_whisper_model_path", { path });
   }
 
   async pickFiles(): Promise<string[]> {

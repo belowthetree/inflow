@@ -20,21 +20,28 @@ import type {
   JobStatus,
   LibraryItem,
   ApiKeySource,
+  ModelList,
   ModelListInput,
-  ModelListResult,
+  ModelProbe,
   ModelProbeInput,
-  ModelProbeResult,
   ModelProviderInput,
-  ModelProviderKeyPatch,
+  ModelProviderKeyInput,
   ModelProviderKind,
+  ModelProvidersPatch,
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
-  SearchItemsInput,
   SearchItemsResult,
   StorageSettings,
+  WhisperDownloadCancelResult,
+  WhisperDownloadProgress,
+  WhisperModelStatus,
 } from "./types";
-import { DEFAULT_PARSING_SETTINGS, DEFAULT_PARSING_STATUS } from "./types";
+import {
+  DEFAULT_PARSING_SETTINGS,
+  DEFAULT_PARSING_STATUS,
+  DEFAULT_WHISPER_MODEL_STATUS,
+} from "./types";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -48,6 +55,14 @@ export interface MockDesktopBridgeOptions {
   /** 是否预置演示提供商。测试空状态时关闭。 */
   seedProviders?: boolean;
 }
+
+/**
+ * 浏览器预览专用的文本收入输入。
+ *
+ * 真实桥接契约是 generated 的 `CaptureTextInput`；`tags` 只是 Mock 为了演示
+ * 标签渲染保留的预览字段，核心由本地分类生成标签，因此它绝不进入 wire DTO。
+ */
+type MockCaptureTextInput = CaptureTextInput & { tags?: string[] };
 
 const MAX_TITLE_LENGTH = 42;
 const DEFAULT_SEARCH_LIMIT = 50;
@@ -87,6 +102,7 @@ export class MockDesktopBridge implements DesktopBridge {
 
   private items: LibraryItem[] = [];
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
+  private whisperStatus: WhisperModelStatus = { ...DEFAULT_WHISPER_MODEL_STATUS };
   private providers: ModelProviderInput[] = [];
   private activeProvider = "";
   private providerKeys = new Map<string, string>();
@@ -306,6 +322,11 @@ export class MockDesktopBridge implements DesktopBridge {
       id: this.nextId(),
       role: "user",
       content: question.trim(),
+      status: null,
+      mode: null,
+      // generated `AgentSessionMessage` 把 steps 声明为 number；真实核心的
+      // 用户消息是 null（见 dto.rs 的 Option<u64>），界面只读取 agent 消息。
+      steps: 0,
       citations: [],
       createdAt: now,
     });
@@ -382,10 +403,10 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   async saveModelProviders(
-    providers: ModelProviderInput[],
-    activeProvider: string,
+    settings: ModelProvidersPatch,
   ): Promise<ModelSettings> {
     await this.wait();
+    const { providers, activeProvider } = settings;
     const seen = new Set<string>();
     for (const provider of providers) {
       const id = provider.id.trim();
@@ -446,33 +467,33 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   async updateModelProviderKey(
-    providerId: string,
-    patch: ModelProviderKeyPatch,
+    input: ModelProviderKeyInput,
   ): Promise<ModelSettings> {
     await this.wait();
+    const { providerId, apiKey, clearApiKey } = input;
     if (!this.providers.some((provider) => provider.id === providerId)) {
       throw new DesktopBridgeError("提供商不存在。", "not_found");
     }
-    if (patch.apiKey && patch.clearApiKey) {
+    if (apiKey && clearApiKey) {
       throw new DesktopBridgeError(
         "apiKey 与 clearApiKey 不能同时使用。",
         "invalid_input",
       );
     }
-    if (patch.clearApiKey) {
+    if (clearApiKey) {
       this.providerKeys.delete(providerId);
-    } else if (patch.apiKey) {
-      this.providerKeys.set(providerId, patch.apiKey);
+    } else if (apiKey) {
+      this.providerKeys.set(providerId, apiKey);
     }
     return this.modelSnapshot();
   }
 
-  async listModels(input: ModelListInput): Promise<ModelListResult> {
+  async listModels(input: ModelListInput): Promise<ModelList> {
     await this.wait();
     const saved = input.providerId
       ? this.providers.find((provider) => provider.id === input.providerId)
       : undefined;
-    const provider = input.provider ?? saved?.kind;
+    const provider = this.resolveProviderKind(input.provider, saved?.kind);
     if (!provider) {
       throw new DesktopBridgeError("请先选择提供商。", "invalid_input");
     }
@@ -487,12 +508,12 @@ export class MockDesktopBridge implements DesktopBridge {
     };
   }
 
-  async testModel(input: ModelProbeInput): Promise<ModelProbeResult> {
+  async testModel(input: ModelProbeInput): Promise<ModelProbe> {
     await this.wait();
     const saved = input.providerId
       ? this.providers.find((provider) => provider.id === input.providerId)
       : undefined;
-    const provider = input.provider ?? saved?.kind;
+    const provider = this.resolveProviderKind(input.provider, saved?.kind);
     if (!provider) {
       throw new DesktopBridgeError("请先选择提供商。", "invalid_input");
     }
@@ -510,6 +531,29 @@ export class MockDesktopBridge implements DesktopBridge {
       model,
       reply: "pong（内存 Mock，未联网）",
     };
+  }
+
+  /**
+   * 把只写请求里的提供商 token 收窄成 generated 的 `ModelProviderKind`。
+   *
+   * 真实核心对未知 token 返回校验错误；Mock 也明确报错，而不是把未知值
+   * 当作可用提供商。
+   */
+  private resolveProviderKind(
+    requested: string | undefined,
+    saved: ModelProviderKind | undefined,
+  ): ModelProviderKind | undefined {
+    if (requested === undefined || requested === "") {
+      return saved;
+    }
+    switch (requested) {
+      case "opencode_go":
+      case "openai_compatible":
+      case "ollama":
+        return requested;
+      default:
+        throw new DesktopBridgeError("未知的提供商类型。", "invalid_input");
+    }
   }
 
   private modelSnapshot(): ModelSettings {
@@ -562,7 +606,7 @@ export class MockDesktopBridge implements DesktopBridge {
     return { ...this.storageSettings };
   }
 
-  async captureText(input: CaptureTextInput): Promise<CaptureTextResult> {
+  async captureText(input: MockCaptureTextInput): Promise<CaptureTextResult> {
     await this.wait();
 
     const text = input.text.trim();
@@ -607,7 +651,9 @@ export class MockDesktopBridge implements DesktopBridge {
     );
   }
 
-  async searchItems(input: SearchItemsInput = {}): Promise<SearchItemsResult> {
+  async searchItems(
+    input: { query?: string; limit?: number } = {},
+  ): Promise<SearchItemsResult> {
     await this.wait();
 
     const query = (input.query ?? "").trim();
@@ -674,9 +720,10 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   async updateParsingSettings(
-    settings: Partial<ParsingSettings>,
+    settings: ParsingSettings,
   ): Promise<ParsingSettings> {
-    this.parsingSettings = { ...this.parsingSettings, ...settings };
+    this.parsingSettings = { ...settings };
+    this.applyMockModelPath(settings.asrModel);
     return { ...this.parsingSettings };
   }
 
@@ -684,6 +731,91 @@ export class MockDesktopBridge implements DesktopBridge {
     return {
       ...DEFAULT_PARSING_STATUS,
       settings: { ...this.parsingSettings },
+    };
+  }
+
+  async getWhisperModelStatus(): Promise<WhisperModelStatus> {
+    await this.wait();
+    return this.snapshotWhisperStatus();
+  }
+
+  async downloadWhisperModel(_profileId: string): Promise<WhisperModelStatus> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "浏览器预览不会下载模型；下载由桌面应用的本地核心完成（固定目录 + SHA1 校验）。",
+      "unsupported_operation",
+    );
+  }
+
+  async cancelWhisperModelDownload(): Promise<WhisperDownloadCancelResult> {
+    await this.wait();
+    return { cancelled: false };
+  }
+
+  async whisperModelDownloadProgress(): Promise<WhisperDownloadProgress> {
+    return {
+      active: false,
+      profileId: "",
+      downloadedBytes: 0,
+      totalBytes: 0,
+    };
+  }
+
+  async importWhisperModel(_path: string): Promise<WhisperModelStatus> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "浏览器预览无法读取本机文件；请在桌面应用中导入模型。",
+      "invalid_input",
+    );
+  }
+
+  async setWhisperModelPath(path: string): Promise<WhisperModelStatus> {
+    await this.wait();
+    const trimmed = path.trim();
+    if (!trimmed) {
+      throw new DesktopBridgeError("模型路径不能为空。", "validation_error");
+    }
+    this.parsingSettings = { ...this.parsingSettings, asrModel: trimmed };
+    this.applyMockModelPath(trimmed);
+    this.whisperStatus = {
+      ...this.whisperStatus,
+      detail: "浏览器预览没有语音转写引擎；路径只在当前实例内存中生效",
+    };
+    return this.snapshotWhisperStatus();
+  }
+
+  private applyMockModelPath(rawPath: string): void {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      this.whisperStatus = {
+        ...this.whisperStatus,
+        configured: false,
+        model: null,
+      };
+      return;
+    }
+    const parts = trimmed.split(/[\\/]/);
+    this.whisperStatus = {
+      ...this.whisperStatus,
+      configured: true,
+      available: false,
+      model: {
+        name: parts[parts.length - 1] || trimmed,
+        sizeBytes: 0,
+        origin: "custom",
+      },
+    };
+  }
+
+  private snapshotWhisperStatus(): WhisperModelStatus {
+    return {
+      ...this.whisperStatus,
+      model: this.whisperStatus.model
+        ? { ...this.whisperStatus.model }
+        : null,
+      profiles: this.whisperStatus.profiles.map((profile) => ({
+        ...profile,
+      })),
     };
   }
 

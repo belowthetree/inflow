@@ -1,5 +1,7 @@
 # 模块：命令行入口（cli）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-cli.md`](rust-cli.md)。**
+
 > 代码位置：`src/infoworld/cli.py`（控制台脚本 `infoworld`，见 `pyproject.toml` 的 `[project.scripts]`）
 > 相关设计：[IPC 契约](../ipc-contract.md) §1 进程与生命周期、§5 方法白名单；[总体设计](../information-butler-design.md) §4 总体架构、§4.1 架构约束
 
@@ -165,3 +167,4 @@
 
 - 2026-11-27：新增 `memory` 命令组 10 个子命令（顶层命令 16→17）与 `mcp serve --allow-memory-read/--allow-memory-write`，补充 `memory_*` 退出码映射（3/4/5）；`overview` 缺省 snapshot、`--live` 才实时，全部固定 `audience="local"`；涉及 `src/infoworld/cli.py`、`tests/test_memory_cli.py`；验证：`pytest -q tests/test_memory_cli.py` → 7 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

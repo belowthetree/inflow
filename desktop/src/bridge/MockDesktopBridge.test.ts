@@ -282,10 +282,10 @@ describe("MockDesktopBridge", () => {
       available: false,
     });
 
-    const saved = await bridge.saveModelProviders(
-      [opencodeProvider, ollamaProvider],
-      "opencode_go",
-    );
+    const saved = await bridge.saveModelProviders({
+      providers: [opencodeProvider, ollamaProvider],
+      activeProvider: "opencode_go",
+    });
     expect(saved.providers).toHaveLength(2);
     expect(saved.activeProvider).toBe("opencode_go");
     expect(
@@ -295,7 +295,8 @@ describe("MockDesktopBridge", () => {
       saved.providers.find((provider) => provider.id === "ollama"),
     ).toMatchObject({ available: true });
 
-    const withKey = await bridge.updateModelProviderKey("opencode_go", {
+    const withKey = await bridge.updateModelProviderKey({
+      providerId: "opencode_go",
       apiKey: "memory-only-secret",
     });
     expect(
@@ -307,22 +308,22 @@ describe("MockDesktopBridge", () => {
     });
     expect(JSON.stringify(withKey)).not.toContain("memory-only-secret");
 
-    const switched = await bridge.saveModelProviders(
-      [opencodeProvider, ollamaProvider],
-      "ollama",
-    );
+    const switched = await bridge.saveModelProviders({
+      providers: [opencodeProvider, ollamaProvider],
+      activeProvider: "ollama",
+    });
     expect(switched.activeProvider).toBe("ollama");
 
     // 删除提供商会清掉它的独立密钥；重新添加后不再显示已配置。
-    const removed = await bridge.saveModelProviders(
-      [ollamaProvider],
-      "ollama",
-    );
+    const removed = await bridge.saveModelProviders({
+      providers: [ollamaProvider],
+      activeProvider: "ollama",
+    });
     expect(removed.providers).toHaveLength(1);
-    const readded = await bridge.saveModelProviders(
-      [ollamaProvider, opencodeProvider],
-      "ollama",
-    );
+    const readded = await bridge.saveModelProviders({
+      providers: [ollamaProvider, opencodeProvider],
+      activeProvider: "ollama",
+    });
     expect(
       readded.providers.find((provider) => provider.id === "opencode_go")
         ?.apiKeyConfigured,
@@ -332,31 +333,34 @@ describe("MockDesktopBridge", () => {
   it("保存提供商校验模型池、Base URL 与活动提供商", async () => {
     const bridge = new MockDesktopBridge({ seed: false, seedProviders: false });
     await expect(
-      bridge.saveModelProviders([opencodeProvider], "missing"),
+      bridge.saveModelProviders({
+        providers: [opencodeProvider],
+        activeProvider: "missing",
+      }),
     ).rejects.toMatchObject({ code: "invalid_input" });
     await expect(
-      bridge.saveModelProviders(
-        [{ ...opencodeProvider, enabledModels: ["kimi-k3"] }],
-        "opencode_go",
-      ),
+      bridge.saveModelProviders({
+        providers: [{ ...opencodeProvider, enabledModels: ["kimi-k3"] }],
+        activeProvider: "opencode_go",
+      }),
     ).rejects.toMatchObject({ code: "invalid_input" });
     await expect(
-      bridge.saveModelProviders(
-        [{ ...opencodeProvider, baseUrl: "" }],
-        "opencode_go",
-      ),
+      bridge.saveModelProviders({
+        providers: [{ ...opencodeProvider, baseUrl: "" }],
+        activeProvider: "opencode_go",
+      }),
     ).rejects.toMatchObject({ code: "invalid_input" });
     await expect(
-      bridge.saveModelProviders(
-        [{ ...opencodeProvider, model: "" }],
-        "opencode_go",
-      ),
+      bridge.saveModelProviders({
+        providers: [{ ...opencodeProvider, model: "" }],
+        activeProvider: "opencode_go",
+      }),
     ).rejects.toMatchObject({ code: "invalid_input" });
     await expect(
-      bridge.saveModelProviders(
-        [opencodeProvider, { ...opencodeProvider }],
-        "opencode_go",
-      ),
+      bridge.saveModelProviders({
+        providers: [opencodeProvider, { ...opencodeProvider }],
+        activeProvider: "opencode_go",
+      }),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
@@ -394,6 +398,40 @@ describe("MockDesktopBridge", () => {
     expect(bridge.info.description).toContain("不会写入磁盘");
     await expect(bridge.updateStorageSettings("  ")).rejects.toMatchObject({
       code: "invalid_input",
+    });
+  });
+
+  it("Mock 不伪造模型下载或导入，路径选择只改当前实例内存", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    const initial = await bridge.getWhisperModelStatus();
+    expect(initial.configured).toBe(false);
+    expect(initial.available).toBe(false);
+    expect(initial.profiles).toHaveLength(7);
+    expect(initial.model).toBeNull();
+
+    await expect(
+      bridge.downloadWhisperModel("small"),
+    ).rejects.toMatchObject({ code: "unsupported_operation" });
+    await expect(
+      bridge.importWhisperModel("D:\\models\\ggml-small.bin"),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await bridge.cancelWhisperModelDownload()).toEqual({
+      cancelled: false,
+    });
+    expect((await bridge.whisperModelDownloadProgress()).active).toBe(false);
+
+    const selected = await bridge.setWhisperModelPath(
+      "D:\\ai\\ggml-medium.bin",
+    );
+    expect(selected.configured).toBe(true);
+    expect(selected.model?.name).toBe("ggml-medium.bin");
+    expect(selected.model?.origin).toBe("custom");
+    expect(selected.available).toBe(false);
+    expect((await bridge.getParsingSettings()).asrModel).toBe(
+      "D:\\ai\\ggml-medium.bin",
+    );
+    await expect(bridge.setWhisperModelPath("   ")).rejects.toMatchObject({
+      code: "validation_error",
     });
   });
 

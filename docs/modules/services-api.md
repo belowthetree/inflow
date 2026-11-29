@@ -1,5 +1,7 @@
 # 模块：应用服务与 API（services-api）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-core.md`](rust-core.md)。**
+
 > 代码位置：`src/infoworld/services/`、`src/infoworld/api/`
 > 相关设计：[总体设计](../information-butler-design.md) §6.4、§12.1；[IPC 契约](../ipc-contract.md) §5、§6；[实施计划](../implementation-plan.md) §1、§3
 > Rust 对应层：M1.5 的嵌入式用例 facade 见 [`rust-core.md`](rust-core.md)；本文件只描述尚未删除的 Python `InfoService`/`ApplicationAPI`，不再代表当前 Tauri 数据路径。
@@ -120,3 +122,4 @@
 - 2026-11-28：收入写入独立 `format`（文本 `text`、文件按扩展名/MIME 推导、URL 为 `None`），`update_item` 明确不修改 `format`；涉及 `src/infoworld/services/info_service.py`、`src/infoworld/jobs/worker.py`、`tests/test_services_capture_text.py`、`tests/test_services_files.py`、`tests/test_services_url.py`；验证：上述三个测试文件 → 通过（见本轮总体验证记录）。
 - 2026-11-27：新增持久记忆门面（`InfoService.memory` + `ApplicationAPI` 15 个方法，`_PUBLIC_OPERATIONS` 44→59）与 11 个显式入口的行为采集（可选 `action_id`、best-effort、默认关闭）；`invoke` 增加签名绑定预检；涉及 `src/infoworld/services/info_service.py`、`src/infoworld/api/application.py`、`tests/test_memory_service.py`、`tests/test_memory_api.py`；验证：`pytest -q tests/test_memory_service.py tests/test_memory_api.py` → 24 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

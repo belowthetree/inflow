@@ -1,0 +1,19 @@
+[package]
+name = "iw-agent"
+version.workspace = true
+edition.workspace = true
+description = "InfoWorld policy-gated tool orchestration and streaming runs"
+
+[dependencies]
+iw-domain = { path = "../iw-domain" }
+iw-storage = { path = "../iw-storage" }
+iw-rag = { path = "../iw-rag" }
+chrono.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+iw-testkit = { path = "../iw-testkit" }
+tempfile.workspace = true

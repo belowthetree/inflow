@@ -1,5 +1,7 @@
 # 模块：Agent 工具编排（agent）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-agent.md`](rust-agent.md)。**
+
 > 代码位置：`src/infoworld/agent/`
 > 相关设计：[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §4.5、§6.4、[Agent 流式设计](../agent-streaming-design.md)、[Agent 历史设计](../agent-history-design.md)、[总体设计](../information-butler-design.md) §11.1–11.2、§11.4、[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）
 
@@ -150,3 +152,4 @@
 - 2026-11-28：新增[后台知识整理 Agent 目标设计](../background-organization-agent-design.md)，规划前后台工具 profile、后台模型快照、`agent_runs/events` 完整语义轨迹及旧历史 DTO 兼容；**仅设计，未实施新接口或持久运行表**；涉及 `docs/background-organization-agent-design.md`、`docs/README.md`、本文件；验证：`git diff --check` 与自定义 Markdown 链接/JSON/围栏检查 → 通过（仅文档，未跑代码测试）。
 - 2026-11-27：`ToolSpec` 新增 `audit_arguments`/`audit_error_details` 白名单钩子；`build_info_tools(..., allow_memory=False)` 支持注册只读 `memory_find`/`memory_read`（scope `memory:read`），`AgentService` 固定 `allow_memory=True` 且基础策略含 `memory:read`（LLM 工具列表 4 info + 2 memory）；审计参数仅保留 `{limit, offset}`、错误 details 走白名单；涉及 `src/infoworld/agent/{types,tools,registry,service}.py`、`src/infoworld/services/info_service.py`、`tests/test_memory_agent_tools.py`；验证：`pytest -q tests/test_memory_agent_tools.py` → 9 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

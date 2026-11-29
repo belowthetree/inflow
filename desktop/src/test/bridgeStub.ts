@@ -5,7 +5,18 @@ import {
   DEFAULT_MODEL_SETTINGS,
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
+  DEFAULT_WHISPER_MODEL_STATUS,
 } from "../bridge/types";
+
+const MANAGED_MODEL_STATUS = {
+  ...DEFAULT_WHISPER_MODEL_STATUS,
+  configured: true,
+  model: {
+    name: "ggml-small.bin",
+    sizeBytes: 487_601_967,
+    origin: "managed" as const,
+  },
+};
 
 export const TEST_STORAGE_SETTINGS: StorageSettings = {
   dataDir: "C:\\InfoWorldData",
@@ -67,10 +78,10 @@ export function createBridgeStub(
       .mockResolvedValue({ ...DEFAULT_MODEL_SETTINGS }),
     saveModelProviders: vi
       .fn<DesktopBridge["saveModelProviders"]>()
-      .mockImplementation(async (providers, activeProvider) => ({
-        activeProvider,
+      .mockImplementation(async (settings) => ({
+        activeProvider: settings.activeProvider,
         available: false,
-        providers: providers.map((provider) => ({
+        providers: settings.providers.map((provider) => ({
           ...provider,
           enabledModels: [...provider.enabledModels],
           apiKeyConfigured: false,
@@ -124,13 +135,36 @@ export function createBridgeStub(
       .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
     updateParsingSettings: vi
       .fn<DesktopBridge["updateParsingSettings"]>()
-      .mockImplementation(async (patch) => ({
+      .mockImplementation(async (settings) => ({
         ...DEFAULT_PARSING_SETTINGS,
-        ...patch,
+        ...settings,
       })),
     parsingStatus: vi
       .fn<DesktopBridge["parsingStatus"]>()
       .mockResolvedValue(DEFAULT_PARSING_STATUS),
+    getWhisperModelStatus: vi
+      .fn<DesktopBridge["getWhisperModelStatus"]>()
+      .mockResolvedValue({ ...DEFAULT_WHISPER_MODEL_STATUS }),
+    downloadWhisperModel: vi
+      .fn<DesktopBridge["downloadWhisperModel"]>()
+      .mockResolvedValue({ ...MANAGED_MODEL_STATUS }),
+    cancelWhisperModelDownload: vi
+      .fn<DesktopBridge["cancelWhisperModelDownload"]>()
+      .mockResolvedValue({ cancelled: false }),
+    whisperModelDownloadProgress: vi
+      .fn<DesktopBridge["whisperModelDownloadProgress"]>()
+      .mockResolvedValue({
+        active: false,
+        profileId: "",
+        downloadedBytes: 0,
+        totalBytes: 0,
+      }),
+    importWhisperModel: vi
+      .fn<DesktopBridge["importWhisperModel"]>()
+      .mockResolvedValue({ ...MANAGED_MODEL_STATUS }),
+    setWhisperModelPath: vi
+      .fn<DesktopBridge["setWhisperModelPath"]>()
+      .mockResolvedValue({ ...MANAGED_MODEL_STATUS }),
     pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
   };

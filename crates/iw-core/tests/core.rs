@@ -26,6 +26,9 @@ fn input(text: &str) -> CaptureTextInput {
         text: text.to_owned(),
         title: None,
         security_level: None,
+        item_type: None,
+        source_app: None,
+        metadata: None,
     }
 }
 
@@ -80,7 +83,10 @@ fn capture_text_persists_item_source_document_revision_and_chunks() {
     let core = open_core(&dir);
     let text = "# 会议纪要\n\n讨论数据库设计。\n\n第二段内容。";
     let result = core.capture_text(input(text)).expect("capture the text");
-    assert_eq!(result.job_id, None, "text capture never enqueues a job");
+    assert!(
+        result.job_id.is_some(),
+        "text capture enqueues its embed_document job"
+    );
 
     let item = result.item;
     assert_eq!(item.title, "会议纪要");
@@ -129,6 +135,15 @@ fn capture_text_persists_item_source_document_revision_and_chunks() {
     let db = storage_db(&dir);
     let item_id = ItemId::parse(&item.id, "item_id").expect("item id");
     assert_eq!(db.read(repositories::count_items).expect("count"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM jobs"), 1);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM jobs WHERE type = 'embed_document' AND status = 'queued'"
+        ),
+        1,
+        "the capture transaction must enqueue exactly one embed_document job"
+    );
 
     let sources = db
         .read(|connection| repositories::sources_for_item(connection, item_id))
@@ -223,6 +238,9 @@ fn explicit_titles_are_normalised_and_missing_titles_are_derived() {
             text: "正文内容。".to_owned(),
             title: Some("  项目   周报  ".to_owned()),
             security_level: None,
+            item_type: None,
+            source_app: None,
+            metadata: None,
         })
         .expect("capture with an explicit title")
         .item;
@@ -239,6 +257,9 @@ fn explicit_titles_are_normalised_and_missing_titles_are_derived() {
             text: "正文内容。".to_owned(),
             title: Some("   ".to_owned()),
             security_level: None,
+            item_type: None,
+            source_app: None,
+            metadata: None,
         })
         .expect_err("an explicit blank title must be rejected");
     assert_eq!(blank.code(), ErrorCode::ValidationError);
@@ -249,6 +270,9 @@ fn explicit_titles_are_normalised_and_missing_titles_are_derived() {
             text: "正文内容。".to_owned(),
             title: Some("x".repeat(limits::MAX_TITLE_LENGTH + 1)),
             security_level: None,
+            item_type: None,
+            source_app: None,
+            metadata: None,
         })
         .expect_err("an overlong title must be rejected");
     assert_eq!(overlong.code(), ErrorCode::ValidationError);
@@ -279,6 +303,9 @@ fn capture_text_rejects_blank_secret_and_oversized_input_without_writing() {
             text: "秘密内容".to_owned(),
             title: None,
             security_level: Some(SecurityLevel::Secret),
+            item_type: None,
+            source_app: None,
+            metadata: None,
         })
         .expect_err("secret must be refused");
     assert_eq!(secret.code(), ErrorCode::SecretNotSupported);
@@ -319,6 +346,9 @@ fn capture_text_rejects_blank_secret_and_oversized_input_without_writing() {
             text: "私密笔记".to_owned(),
             title: None,
             security_level: Some(SecurityLevel::Private),
+            item_type: None,
+            source_app: None,
+            metadata: None,
         })
         .expect("private is supported")
         .item;
@@ -787,6 +817,7 @@ fn a_failure_in_any_capture_step_rolls_the_whole_capture_back() {
         "chunks",
         "chunks_fts",
         "revisions",
+        "jobs",
     ] {
         assert_eq!(
             count(&db, &format!("SELECT COUNT(*) FROM {table}")),

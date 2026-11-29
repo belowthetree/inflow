@@ -1,9 +1,11 @@
-//! The M1.5 use-case facade: text capture, aggregate list, search and detail.
+//! The use-case facade: text/file capture, aggregate list, search, detail and
+//! the explicit background-worker pass.
 //!
-//! [`IwCore`] owns the resolved data directory, the single [`Db`] handle of the
-//! application and the text chunker. UI callers never receive a repository or a
-//! connection (plan §9, invariant 16); every persistence step goes through
-//! `iw-storage`.
+//! [`IwCore`] owns the resolved data directory, the single shared [`Db`] and the
+//! object store; it builds `iw-parsing`'s [`TextChunker`] for the structured
+//! index and the real parse handler for worker passes. UI callers never receive
+//! a repository or a connection (plan §9, invariant 16); every persistence step
+//! goes through `iw-storage`.
 //!
 //! ## Startup order (frozen)
 //!
@@ -21,33 +23,81 @@
 //! no second transaction and no post-commit indexing step, so a failure at any
 //! step leaves no item behind.
 //!
+//! `capture_file` follows the same rule: a managed file is fully written to the
+//! content-addressed object store **first** (a failure may leave an orphan
+//! object), and then the item, source, asset, first revision and optional
+//! `parse_document` job are committed in one `Db::write`. The reverse order is
+//! never allowed: the database must never reference bytes that were not stored.
+//!
+//! ## Explicit worker pass
+//!
+//! [`IwCore::process_jobs`] runs ready jobs in the caller's context. Every pass
+//! re-loads the persisted parsing settings and the persisted RAG settings and
+//! rebuilds the default parser registry, the real [`ParseHandler`], the real
+//! `EmbedHandler` and the worker, so a settings change takes effect on the next
+//! pass. Both handlers are registered together: a parse never needs a second
+//! caller to schedule its embedding. The ASR scratch directory for that pass is
+//! `<data>/tmp`. No thread is started here — the production worker pool belongs
+//! to M7.
+//!
+//! ## RAG wiring
+//!
+//! Startup opens the per-provider [`SecretFile`] under `<data>/secrets.json`,
+//! migrates a version-1 single-provider credential, and brings the embedding
+//! generation current. `capture_text` enqueues its `embed_document` job in the
+//! same transaction as the item/document/chunks and returns that job id; the
+//! job only runs on an explicit pass. The RAG/answer/model use cases live in
+//! the private `rag` module over the same private database handle, so no caller
+//! receives a connection.
+//!
 //! ## Reads are aggregate, never N+1
 //!
-//! `list` and `search` read their children with the batched
-//! `*_for_items` queries of `iw-storage` inside one WAL snapshot; `search` first
+//! `list` and `search` read their children with the batched `*_for_items`
+//! queries of `iw-storage` inside one WAL snapshot; `search` first
 //! deduplicates the ranked chunk hits by item while keeping the ranking order.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-use iw_domain::enums::{ActorKind, CloudPolicy, ItemType, SecurityLevel, SourceKind, StorageMode};
-use iw_domain::ids::{DocumentId, ItemId, RevisionId, SourceId};
+use iw_domain::enums::{
+    ActorKind, CloudPolicy, ItemType, JobType, SecurityLevel, SourceKind, StorageMode,
+};
+use iw_domain::ids::{AssetId, DocumentId, ItemId, RevisionId, SourceId};
 use iw_domain::limits;
-use iw_domain::models::{Document, Item, ItemDetail, JsonMap, Revision, Source};
+use iw_domain::models::{Asset, Document, Item, ItemDetail, JsonMap, Revision, Source};
 use iw_domain::retrieval::SearchFilters;
-use iw_domain::validate::{derive_title, normalize_title, utc_now};
-use iw_domain::{IwError, Result};
+use iw_domain::validate::{
+    derive_title, normalize_http_url, normalize_mime_type, normalize_title, utc_now,
+};
+use iw_domain::{ErrorCode, IwError, Result};
+use iw_jobs::models::Job;
+use iw_jobs::queue::{JobQueue, DEFAULT_LEASE_SECONDS};
+use iw_jobs::worker::{
+    HandlerRegistry, JobFailure, JobHandler, JobResult, Worker, WorkerPool, WorkerPoolConfig,
+};
+use iw_memory::{
+    MemoryBootstrapHandler, MemoryCleanupHandler, MemoryRebuildHandler, MemoryService,
+    MemoryVerifyHandler,
+};
+use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
+use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler};
 use iw_storage::db::Db;
 use iw_storage::index;
-use iw_storage::paths::{prepare_data_dir, resolve_data_dir, DataPaths};
+use iw_storage::objects::ObjectStore;
+use iw_storage::paths::{prepare_data_dir, resolve_data_dir, DataDirResolution, DataPaths};
 use iw_storage::repositories::{self, ListQuery};
 use iw_storage::search::{search_chunks, tokenize_search_query};
+use iw_storage::secrets::SecretFile;
 use serde_json::Value;
 
-use crate::dto::{CaptureTextInput, CaptureTextResult, ItemSource, LibraryItem};
-use crate::text::{classify_text, TextChunker};
+use crate::dto::{
+    CaptureFileInput, CaptureFileResult, CaptureTextInput, CaptureTextResult, CaptureUrlInput,
+    CaptureUrlResult, ItemSource, LibraryItem,
+};
 
 /// Largest page [`IwCore::list`] accepts (the legacy `list_details` maximum).
 const MAX_LIST_LIMIT: u32 = 200;
@@ -84,35 +134,110 @@ const FILE_SOURCE_LABEL: &str = "本地文件";
 /// URL source label when the URI has no host.
 const URL_SOURCE_LABEL: &str = "网页链接";
 
-/// The M1.5 use-case facade over `iw-storage`.
+/// Streaming read buffer for hashing a reference file.
+const READ_CHUNK: usize = 1024 * 1024;
+
+/// Worker threads the desktop default pool starts.
+///
+/// One thread mirrors the retired Python scheduler: jobs are sequential, an ASR
+/// job cannot be overtaken, and the pool still owns the `jobs.worker` process
+/// lock so a second desktop instance cannot process the same database.
+const DESKTOP_WORKER_COUNT: u32 = 1;
+
+/// Every real job type the desktop worker executes. A missing handler would
+/// persist a non-retryable `unsupported_operation`, so the list is fixed here.
+const WORKER_JOB_TYPES: [JobType; 6] = [
+    JobType::ParseDocument,
+    JobType::EmbedDocument,
+    JobType::MemoryBootstrap,
+    JobType::MemoryRebuild,
+    JobType::MemoryVerify,
+    JobType::MemoryCleanup,
+];
+
+/// The use-case facade over `iw-storage`.
 ///
 /// The fields stay private: the only way to change data is through the use-case
 /// methods below, so no caller can hold a connection or escape a transaction.
 pub struct IwCore {
+    storage: DataDirResolution,
     paths: DataPaths,
-    db: Db,
+    db: Arc<Db>,
+    objects: ObjectStore,
     chunker: TextChunker,
+    secrets: Arc<SecretFile>,
+    memory: MemoryService,
+    agent: crate::agent::AgentRuntime,
+    /// Controlled whisper.cpp model acquisition below `<data>/models/whisper`.
+    /// The service owns file/network I/O only; the facade in `crate::models`
+    /// composes it with the persisted ASR settings.
+    models: crate::models::WhisperModels,
+    /// The optional long-running desktop worker pool. `None` for CLI/process
+    /// callers that use the explicit [`IwCore::process_jobs`] pass, and after a
+    /// graceful [`IwCore::stop_worker`]. Declared **after** `agent` so the
+    /// fallback drop order also stops agent runs before joining workers.
+    worker: Mutex<Option<WorkerPool>>,
 }
 
 impl IwCore {
     /// Open (creating if needed) the library below the resolved data directory.
     ///
     /// The order is fixed: `resolve_data_dir` → `prepare_data_dir` (directory
-    /// layout plus DACL gate) → `Db::open` → `index::ensure_current`. The ACL
-    /// gate therefore runs before the database is opened for writing.
+    /// layout plus DACL gate) → `Db::open` → `index::ensure_current` → RAG
+    /// wiring (secret file, v1 credential migration, vector generation). The
+    /// ACL gate therefore runs before the database is opened for writing.
     ///
     /// # Errors
     ///
     /// `data_directory_error` / `runtime_acl_error` from the path layer,
-    /// `schema_error` / `storage_error` from SQLite, and chunker/storage failures
-    /// from the initial index build.
+    /// `schema_error` / `storage_error` from SQLite, chunker/storage failures
+    /// from the initial index build, and secret/vector-index failures from the
+    /// RAG wiring.
     pub fn open(explicit_data_dir: Option<&Path>) -> Result<Self> {
         let resolution = resolve_data_dir(explicit_data_dir)?;
         let paths = prepare_data_dir(&resolution)?;
-        let db = Db::open(paths.database())?;
+        let db = Arc::new(Db::open(paths.database())?);
+        let objects = ObjectStore::new(paths.objects());
         let chunker = TextChunker::new();
         index::ensure_current(&db, &chunker)?;
-        Ok(Self { paths, db, chunker })
+        let secrets = Arc::new(SecretFile::new(paths.secrets()));
+        // Persistent memory is part of the core, not an optional add-on: the
+        // single facade opens over the same database/data directory and the
+        // Agent receives its real read port below. The constructor only ensures
+        // the durable outbox checkpoints exist; nothing is collected until the
+        // persisted settings opt in.
+        let memory =
+            MemoryService::new(Arc::clone(&db), paths.root())?.with_objects(objects.clone());
+        // The agent runtime only holds the database, chunker, credentials, the
+        // memory read port and its own run registry; it has no back-reference to
+        // `IwCore`, so the dependency direction stays `iw-agent <- iw-core` and
+        // no `Arc` cycle can keep the core alive.
+        let agent = crate::agent::AgentRuntime::new(
+            Arc::clone(&db),
+            chunker,
+            Arc::clone(&secrets),
+            memory.clone(),
+        );
+        // The controlled model directory is derived from the same resolved data
+        // dir; the service creates it lazily and never reads unrelated state.
+        let models_root = paths.models().join(crate::models::WHISPER_MODEL_SUBDIR);
+        let core = Self {
+            storage: resolution,
+            paths,
+            db,
+            objects,
+            chunker,
+            secrets,
+            memory,
+            agent,
+            models: crate::models::WhisperModels::new(models_root),
+            worker: Mutex::new(None),
+        };
+        // Credential migration and the embedding generation are derived state:
+        // the core is fully open even when the configured remote embedder is
+        // temporarily unavailable (the failure is recorded on the index).
+        core.initialise_rag_index()?;
+        Ok(core)
     }
 
     /// The resolved data directory this core reads and writes.
@@ -121,61 +246,146 @@ impl IwCore {
         self.paths.root()
     }
 
+    /// The immutable facts about how the data directory was selected.
+    ///
+    /// Crate-private: only the storage-settings facade needs the source and the
+    /// default/configured paths; UI callers receive the safe DTO instead.
+    pub(crate) fn storage_resolution(&self) -> &DataDirResolution {
+        &self.storage
+    }
+
+    /// The shared database handle for the in-crate use-case modules.
+    ///
+    /// Deliberately crate-private: callers outside `iw-core` never receive a
+    /// connection or a repository (plan §9, invariant 16).
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// A cloned shared database handle for helper types that own an `Arc<Db>`.
+    pub(crate) fn db_handle(&self) -> Arc<Db> {
+        Arc::clone(&self.db)
+    }
+
+    /// The per-provider credential file (write-only outside the provider wiring).
+    pub(crate) fn secrets(&self) -> &SecretFile {
+        &self.secrets
+    }
+
+    /// The single persistent-memory facade (used by the memory facades and the
+    /// Agent read port only; never exposed to UI callers).
+    pub(crate) fn memory_service(&self) -> &MemoryService {
+        &self.memory
+    }
+
+    /// The structural chunker shared with the metadata-update use case.
+    pub(crate) fn chunker(&self) -> &TextChunker {
+        &self.chunker
+    }
+
+    /// The controlled whisper.cpp model service (facade composition only).
+    pub(crate) fn models_service(&self) -> &crate::models::WhisperModels {
+        &self.models
+    }
+
+    /// Replace the model service in a unit test with a loopback catalog.
+    #[cfg(test)]
+    pub(crate) fn replace_models_for_tests(&mut self, models: crate::models::WhisperModels) {
+        self.models = models;
+    }
+
+    /// The agent composition runtime (tool ports, audit store, run registry).
+    pub(crate) fn agent_runtime(&self) -> &crate::agent::AgentRuntime {
+        &self.agent
+    }
+
+    /// Build a second agent runtime over the same database for provider-seam
+    /// tests. Production code only uses [`IwCore::agent_runtime`], whose
+    /// provider comes from the persisted RAG settings and the secret file.
+    #[cfg(test)]
+    pub(crate) fn agent_with_provider_for_tests(
+        &self,
+        provider: Arc<dyn iw_rag::ChatProvider>,
+    ) -> crate::agent::AgentRuntime {
+        crate::agent::AgentRuntime::with_provider(
+            self.db_handle(),
+            self.chunker,
+            Arc::clone(&self.secrets),
+            self.memory.clone(),
+            provider,
+        )
+    }
+
     /// Persist inline text as a note with exactly one document and one revision.
     ///
     /// The text is stored verbatim; an explicit title is normalised by the
     /// domain layer (an explicit empty title is rejected) and a missing title is
     /// derived from the first meaningful line. Classification is local and
-    /// deterministic (`笔记`, `text`, keyword tags). `secret` is refused before
+    /// deterministic and follows the requested `item_type` (default `note`);
+    /// `source_app` and the JSON-object `metadata` are stored on the source row
+    /// exactly like the legacy `capture_text`. `secret` is refused before
     /// anything is written, and the whole capture commits or rolls back as one
-    /// transaction.
+    /// transaction. The returned `job_id` is the `embed_document` job that was
+    /// enqueued in that same transaction; it starts `queued` and only runs on an
+    /// explicit [`IwCore::process_jobs`] pass.
     ///
     /// # Errors
     ///
-    /// `validation_error` for empty/oversized text or an invalid title,
-    /// `secret_not_supported` for a `secret` security level, plus storage
-    /// failures from the single write transaction.
+    /// `validation_error` for empty/oversized text, an invalid title or
+    /// non-object metadata, `secret_not_supported` for a `secret` security
+    /// level, plus storage failures from the single write transaction.
     pub fn capture_text(&self, input: CaptureTextInput) -> Result<CaptureTextResult> {
-        let CaptureTextInput {
-            text,
-            title,
-            security_level,
-        } = input;
+        let captured = capture_text_use_case(&self.db, &self.chunker, input)?;
+        // One explicit top-level capture, best effort; learning is off by
+        // default and a capture failure never fails the stored item.
+        self.record_capture_event(&captured.item.id);
+        Ok(captured)
+    }
 
-        if text.trim().is_empty() {
-            return Err(IwError::validation("text", "text must not be empty"));
-        }
-        if text.chars().count() > limits::MAX_TEXT_CHARS {
-            return Err(IwError::validation(
-                "text",
-                format!("text must be at most {} characters", limits::MAX_TEXT_CHARS),
-            )
-            .with_detail("max_length", limits::MAX_TEXT_CHARS));
-        }
-        let title = match title {
+    /// Persist an HTTP(S) URL as a web page without any network access.
+    ///
+    /// Only the URL, title, provenance and user metadata are stored: the
+    /// capture never fetches the page, never creates a document and never
+    /// enqueues a background job. The URL is validated by the domain's
+    /// `normalize_http_url` (http/https only, bounded length, no credentials,
+    /// no whitespace/control characters); a missing title is derived from the
+    /// host and path exactly like the legacy `_title_from_url`.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_url` for a malformed/non-HTTP URL, `validation_error` for an
+    /// invalid explicit title, `secret_not_supported` for `secret` content,
+    /// plus storage failures from the single write transaction.
+    pub fn capture_url(&self, input: CaptureUrlInput) -> Result<CaptureUrlResult> {
+        let url = normalize_http_url(&input.url)?;
+        let title = match input.title {
             Some(title) => normalize_title(&title)?,
-            None => derive_title(&text, UNTITLED_NOTE),
+            None => url_title(&url),
         };
-        let security_level = security_level.unwrap_or(SecurityLevel::Normal);
+        let security_level = input.security_level.unwrap_or(SecurityLevel::Normal);
         if security_level == SecurityLevel::Secret {
             return Err(IwError::secret_not_supported(
-                "secret content must not be stored in the M1 main database",
+                "secret content must not be stored in the local library",
             )
             .with_detail("field", "security_level"));
         }
-
-        let classification = classify_text(&title, &text);
+        let cloud_policy = input.cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        let classification = classify_item(
+            Some(&title),
+            ItemType::Webpage,
+            "",
+            None,
+            None,
+            Some(SourceKind::Url),
+        );
         let now = utc_now();
         let item_id = ItemId::new_v7();
-        let content_hash = sha256_hex(&text);
-        let document_id = DocumentId::new_v7();
-
         let item = Item::from_parts(
             item_id,
             &title,
-            ItemType::Note,
+            ItemType::Webpage,
             security_level,
-            CloudPolicy::LocalOnly,
+            cloud_policy,
             1,
             now,
             now,
@@ -183,85 +393,360 @@ impl IwCore {
             None,
             Some(classification.category),
             &classification.tags,
-            Some(classification.format.as_str()),
+            classification.format.map(|format| format.as_str()),
         )?;
         let source = Source::from_parts(
             SourceId::new_v7(),
             item_id,
-            SourceKind::Text,
-            &format!("inline:{item_id}"),
+            SourceKind::Url,
+            &url,
             now,
-            None,
-            JsonMap::new(),
-        )?;
-        let document = Document::from_parts(
-            document_id,
-            item_id,
-            1,
-            &text,
-            PARSER_ID,
-            PARSER_VERSION,
-            &content_hash,
-            now,
-            None,
+            input.source_app.as_deref(),
+            input.metadata.unwrap_or_default(),
         )?;
         let revision = Revision::from_parts(
             RevisionId::new_v7(),
             item_id,
             1,
-            capture_patch(document_id, &content_hash, &title),
+            capture_url_patch(&url, &title),
             ActorKind::User,
             now,
         )?;
 
-        let chunker = &self.chunker;
         self.db.write(|transaction| {
             repositories::insert_item(transaction, &item)?;
             repositories::add_source(transaction, &source)?;
-            repositories::add_document(transaction, &document, item.title())?;
-            // The active generation is read in this same transaction, and the
-            // chunks join the item/document/revision writes (plan §9.2, §9.4).
-            let generation = index::active_generation(transaction)?;
-            index::index_document_in_transaction(transaction, chunker, &document, generation)?;
             repositories::add_revision(transaction, &revision)?;
             Ok(())
         })?;
+        self.record_capture_event(&item_id.to_string());
 
-        let detail = ItemDetail::new(
-            item,
-            vec![source],
-            Vec::new(),
-            vec![document],
-            vec![revision],
-        );
-        Ok(CaptureTextResult {
+        let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), vec![revision]);
+        Ok(CaptureUrlResult {
             item: library_item(&detail),
-            job_id: None,
         })
+    }
+
+    /// Capture one local file as a managed object or a path reference.
+    ///
+    /// `managed` copies the complete bytes into the content-addressed object
+    /// store (with physical deduplication) and then writes the item, source,
+    /// asset, first revision and optional parse job in one transaction;
+    /// `reference` hashes the file without copying or modifying it and records
+    /// its canonical absolute path. `inline`, directories, missing or
+    /// non-regular files and `secret` content are refused before anything is
+    /// written. Errors never echo the absolute path.
+    ///
+    /// The returned shape is `{ item, job_id }`: `job_id` is only present when
+    /// `enqueue_parse` was set, and the job starts in `queued` state — this call
+    /// never runs a worker.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an empty/missing/invalid path, a blank title, an
+    /// invalid MIME type or `inline` storage; `directory_capture_unsupported`
+    /// for a directory; `secret_not_supported` for secret content;
+    /// `object_store_error` / `filesystem_error` when the bytes cannot be
+    /// stored, hashed or read; plus storage failures from the single write
+    /// transaction (which rolls the item, source, asset, revision and job back
+    /// together).
+    pub fn capture_file(&self, input: CaptureFileInput) -> Result<CaptureFileResult> {
+        let CaptureFileInput {
+            path,
+            storage_mode,
+            title,
+            mime_type,
+            item_type,
+            security_level,
+            cloud_policy,
+            source_app,
+            metadata,
+            enqueue_parse,
+        } = input;
+
+        let storage_mode = storage_mode.unwrap_or(StorageMode::Managed);
+        if storage_mode == StorageMode::Inline {
+            return Err(IwError::validation(
+                "storage_mode",
+                "files require managed or reference storage mode",
+            ));
+        }
+        let security_level = security_level.unwrap_or(SecurityLevel::Normal);
+        if security_level == SecurityLevel::Secret {
+            return Err(IwError::secret_not_supported(
+                "secret content must not be stored in the M1 main database",
+            )
+            .with_detail("field", "security_level"));
+        }
+        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        let source_app = clean_optional(source_app, "source_app")?;
+        let metadata = metadata.unwrap_or_default();
+
+        let canonical_path = resolve_capture_path(&path)?;
+        let original_name = capture_file_name(&canonical_path)?;
+        let mime_type = resolve_mime_type(mime_type.as_deref(), &original_name)?;
+        let item_type = item_type.unwrap_or_else(|| infer_item_type(&mime_type));
+        let resolved_title = match title {
+            Some(title) => normalize_title(&title)?,
+            None => normalize_title(&original_name)?,
+        };
+        let classification = classify_item(
+            Some(&resolved_title),
+            item_type,
+            &mime_type,
+            Some(&original_name),
+            None,
+            Some(SourceKind::File),
+        );
+
+        let now = utc_now();
+        let item_id = ItemId::new_v7();
+        let (sha256, size_bytes, object_key) = match storage_mode {
+            StorageMode::Managed => {
+                // Bytes first: a failure here leaves at worst an orphan object.
+                let stored = self.objects.put_file(&canonical_path)?;
+                (
+                    stored.sha256().to_owned(),
+                    stored.size_bytes(),
+                    Some(stored.key().to_owned()),
+                )
+            }
+            StorageMode::Reference => {
+                let (sha256, size_bytes) = sha256_file(&canonical_path)?;
+                (sha256, size_bytes, None)
+            }
+            StorageMode::Inline => {
+                return Err(IwError::validation(
+                    "storage_mode",
+                    "files require managed or reference storage mode",
+                ))
+            }
+        };
+
+        let item = Item::from_parts(
+            item_id,
+            &resolved_title,
+            item_type,
+            security_level,
+            cloud_policy,
+            1,
+            now,
+            now,
+            None,
+            None,
+            Some(classification.category),
+            &classification.tags,
+            classification.format.map(|format| format.as_str()),
+        )?;
+        let source = Source::from_parts(
+            SourceId::new_v7(),
+            item_id,
+            SourceKind::File,
+            &recorded_path(&canonical_path),
+            now,
+            source_app.as_deref(),
+            metadata,
+        )?;
+        let asset = Asset::from_parts(
+            AssetId::new_v7(),
+            item_id,
+            storage_mode,
+            &original_name,
+            &mime_type,
+            size_bytes,
+            &sha256,
+            now,
+            object_key.as_deref(),
+        )?;
+        let revision = Revision::from_parts(
+            RevisionId::new_v7(),
+            item_id,
+            1,
+            capture_file_patch(storage_mode, &sha256, object_key.as_deref(), &original_name),
+            ActorKind::User,
+            now,
+        )?;
+
+        let job_id = self.db.write(|transaction| {
+            repositories::insert_item(transaction, &item)?;
+            repositories::add_source(transaction, &source)?;
+            repositories::add_asset(transaction, &asset)?;
+            repositories::add_revision(transaction, &revision)?;
+            if !enqueue_parse {
+                return Ok(None);
+            }
+            // Outbox-style enqueue: the item and its parse job roll back
+            // together, and no nested transaction is opened.
+            let enqueued = JobQueue::enqueue_in(
+                transaction,
+                item_id,
+                iw_domain::enums::JobType::ParseDocument,
+                0,
+                limits::DEFAULT_MAX_ATTEMPTS,
+                None,
+                now,
+            )?;
+            Ok(Some(enqueued.job.id().to_string()))
+        })?;
+
+        let detail = ItemDetail::new(item, vec![source], vec![asset], Vec::new(), vec![revision]);
+        let captured = CaptureFileResult {
+            item: library_item(&detail),
+            job_id,
+        };
+        self.record_capture_event(&captured.item.id);
+        Ok(captured)
+    }
+
+    /// Run up to `max_jobs` ready jobs in the caller's thread.
+    ///
+    /// The pass re-loads the persisted parsing and RAG settings and rebuilds
+    /// the default registry (with `<data>/tmp` as the ASR scratch root), the
+    /// real [`ParseHandler`], the real [`EmbedHandler`] and the worker every
+    /// time, so a settings change applies to the next pass without restarting
+    /// the process. Both handlers are registered together: a successful parse
+    /// enqueues its embedding in the same transaction, and the embedding runs
+    /// in this same pass when the budget allows. Expired leases are recovered
+    /// first; a delayed retry ends the pass instead of sleeping.
+    ///
+    /// # Errors
+    ///
+    /// Settings/registry/handler construction failures and storage failures;
+    /// individual job failures are recorded on the job and do not fail the pass.
+    pub fn process_jobs(&self, max_jobs: usize) -> Result<Vec<Job>> {
+        let handlers = self.worker_handlers().registry()?;
+        let worker = Worker::new(JobQueue::new(Arc::clone(&self.db)), handlers);
+        worker.run(max_jobs, DEFAULT_LEASE_SECONDS)
+    }
+
+    /// Start the long-running desktop worker pool.
+    ///
+    /// Every real handler is registered once, but each execution rebuilds the
+    /// underlying parser/embedder/memory handler from the persisted settings, so
+    /// a settings change applies to the next job without restarting the app (the
+    /// retired Python scheduler rebuilt its ApplicationAPI handlers per pass).
+    /// The pool owns the `jobs.worker` process lock: a second pool over the same
+    /// data directory fails with the stable `job_state_error`, and a failure to
+    /// start is returned to the caller instead of being retried silently.
+    ///
+    /// # Errors
+    ///
+    /// `job_state_error` when this core already has a worker or another process
+    /// holds the worker lock, handler construction failures, and storage errors.
+    pub fn start_worker(&self) -> Result<()> {
+        let mut guard = self.lock_worker();
+        if guard.is_some() {
+            return Err(IwError::new(
+                ErrorCode::JobStateError,
+                "the background worker is already running",
+            ));
+        }
+        let source = self.worker_handlers();
+        let mut handlers = HandlerRegistry::new();
+        for job_type in WORKER_JOB_TYPES {
+            handlers.register(ReloadingHandler {
+                handlers: source.clone(),
+                job_type,
+            })?;
+        }
+        let mut pool = WorkerPool::new(
+            JobQueue::new(Arc::clone(&self.db)),
+            handlers,
+            WorkerPoolConfig::new(DESKTOP_WORKER_COUNT),
+        )?;
+        pool.start()?;
+        *guard = Some(pool);
+        Ok(())
+    }
+
+    /// Stop and join the desktop worker pool; a no-op when it is not running.
+    ///
+    /// # Errors
+    ///
+    /// A panicked worker thread or a failed lock release, after the pool has
+    /// already been shut down.
+    pub fn stop_worker(&self) -> Result<()> {
+        let mut guard = self.lock_worker();
+        match guard.take() {
+            Some(mut pool) => pool.stop(),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether this core currently owns a running desktop worker pool.
+    #[must_use]
+    pub fn is_worker_running(&self) -> bool {
+        self.lock_worker()
+            .as_ref()
+            .is_some_and(WorkerPool::is_running)
+    }
+
+    fn lock_worker(&self) -> std::sync::MutexGuard<'_, Option<WorkerPool>> {
+        self.worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn worker_handlers(&self) -> WorkerHandlers {
+        WorkerHandlers {
+            db: Arc::clone(&self.db),
+            objects: self.objects.clone(),
+            root: self.paths.root().to_path_buf(),
+            tmp: self.paths.tmp().to_path_buf(),
+        }
     }
 
     /// List the newest `limit` items starting at `offset`, with their children.
     ///
     /// `limit` must be 1–200 and `offset` may be any value; the result is ordered
     /// `created_at DESC, id DESC`. Related rows are loaded in batches inside one
-    /// snapshot, never one query per row.
+    /// snapshot, never one query per row. Soft-deleted items stay hidden.
     ///
     /// # Errors
     ///
     /// `validation_error` (`details["field"] = "limit"`) outside 1–200, plus
     /// storage failures.
     pub fn list(&self, limit: u32, offset: u32) -> Result<Vec<LibraryItem>> {
+        self.list_filtered(limit, offset, None, None, false)
+    }
+
+    /// List items with the legacy metadata filters and deleted-item visibility.
+    ///
+    /// This is the additive facade behind the CLI `list --type`,
+    /// `--security-level` and `--include-deleted` flags. The filters are applied
+    /// by `iw-storage`'s `ListQuery` (one snapshot, batched children), never by
+    /// post-filtering a page in the caller.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "limit"`) outside 1–200, plus
+    /// storage failures.
+    pub fn list_filtered(
+        &self,
+        limit: u32,
+        offset: u32,
+        item_type: Option<ItemType>,
+        security_level: Option<SecurityLevel>,
+        include_deleted: bool,
+    ) -> Result<Vec<LibraryItem>> {
         let limit = checked_limit(limit, MAX_LIST_LIMIT)?;
+        let mut query = ListQuery::new(limit).with_offset(offset);
+        if let Some(item_type) = item_type {
+            query = query.with_item_type(item_type);
+        }
+        if let Some(security_level) = security_level {
+            query = query.with_security_level(security_level);
+        }
+        query = query.with_include_deleted(include_deleted);
         self.db.snapshot(|connection| {
-            let items =
-                repositories::list_items(connection, &ListQuery::new(limit).with_offset(offset))?;
+            let items = repositories::list_items(connection, &query)?;
             if items.is_empty() {
                 return Ok(Vec::new());
             }
             let ids: Vec<ItemId> = items.iter().map(Item::id).collect();
             // `item_details` batches the child tables and keeps the
             // `created_at DESC, id DESC` order of `list_items`.
-            let details = repositories::item_details(connection, &ids, false)?;
+            let details = repositories::item_details(connection, &ids, include_deleted)?;
             Ok(details.iter().map(library_item).collect())
         })
     }
@@ -292,7 +777,7 @@ impl IwCore {
         let candidates = limit.saturating_mul(4).min(MAX_SEARCH_CANDIDATES);
         let page = usize::try_from(limit).unwrap_or(usize::MAX);
 
-        self.db.snapshot(|connection| {
+        let items = self.db.snapshot(|connection| {
             let generation = index::active_generation(connection)?;
             let hits = search_chunks(
                 connection,
@@ -325,7 +810,9 @@ impl IwCore {
                 .filter_map(|item_id| by_id.remove(item_id))
                 .map(|detail| library_item(&detail))
                 .collect())
-        })
+        })?;
+        self.record_search_event(query, &SearchFilters::none());
+        Ok(items)
     }
 
     /// Load one item with its latest-revision text, or `Ok(None)` when absent.
@@ -339,13 +826,313 @@ impl IwCore {
     ///
     /// `validation_error` for a non-UUID id, plus storage failures.
     pub fn get_item(&self, item_id: &str) -> Result<Option<LibraryItem>> {
-        let item_id = ItemId::parse(item_id, "item_id")?;
-        self.db.snapshot(|connection| {
-            Ok(repositories::item_detail(connection, item_id, false)?
-                .as_ref()
-                .map(library_item))
-        })
+        self.get_item_including_deleted(item_id, false)
     }
+
+    /// Load one item, optionally including soft-deleted rows.
+    ///
+    /// This is the additive facade behind the CLI `show --include-deleted`
+    /// flag. The read stays on the storage snapshot; the caller never sees a
+    /// database handle. The default [`IwCore::get_item`] keeps hiding deleted
+    /// items.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a non-UUID id, plus storage failures.
+    pub fn get_item_including_deleted(
+        &self,
+        item_id: &str,
+        include_deleted: bool,
+    ) -> Result<Option<LibraryItem>> {
+        let item_id = ItemId::parse(item_id, "item_id")?;
+        let item = self.db.snapshot(|connection| {
+            Ok(
+                repositories::item_detail(connection, item_id, include_deleted)?
+                    .as_ref()
+                    .map(library_item),
+            )
+        })?;
+        if let Some(item) = &item {
+            self.record_open_event(&item.id);
+        }
+        Ok(item)
+    }
+
+    /// Load one item with the Python `get` payload shape.
+    ///
+    /// The result is the aggregate detail object used by MCP `info_get`: the
+    /// item fields (including `current_revision`, `security_level`,
+    /// `cloud_policy` and timestamps), `sources`, `assets`, `documents`,
+    /// `revisions` and `latest_document_id`. It composes the existing storage
+    /// snapshot only; [`IwCore::get_item`] keeps its lightweight
+    /// [`LibraryItem`] semantics unchanged.
+    ///
+    /// Unknown and soft-deleted items are `item_not_found` (the Python `get`
+    /// contract); `include_deleted` exposes soft-deleted rows for explicit
+    /// callers. A malformed id stays a `validation_error` and a secret item is
+    /// returned like [`IwCore::get_item`] does — the MCP layer owns the secret
+    /// refusal policy.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a non-UUID id, `item_not_found` for a missing or
+    /// soft-deleted item, plus storage failures.
+    pub fn get_item_detail(&self, item_id: &str) -> Result<Value> {
+        self.get_item_detail_including_deleted(item_id, false)
+    }
+
+    /// [`IwCore::get_item_detail`] with explicit soft-deletion visibility.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::get_item_detail`].
+    pub fn get_item_detail_including_deleted(
+        &self,
+        item_id: &str,
+        include_deleted: bool,
+    ) -> Result<Value> {
+        let parsed = ItemId::parse(item_id, "item_id")?;
+        let detail = self.db.snapshot(|connection| {
+            repositories::item_detail(connection, parsed, include_deleted)
+        })?;
+        let Some(detail) = detail else {
+            return Err(IwError::item_not_found(parsed));
+        };
+        self.record_open_event(&detail.item().id().to_string());
+        Ok(item_detail_json(&detail))
+    }
+}
+
+/// Shared inputs of every real job handler.
+///
+/// The values are cheap to clone and contain no `IwCore` back-reference, so the
+/// desktop pool can rebuild handlers without coupling the worker threads to the
+/// facade lifetime.
+#[derive(Clone)]
+struct WorkerHandlers {
+    db: Arc<Db>,
+    objects: ObjectStore,
+    root: PathBuf,
+    tmp: PathBuf,
+}
+
+impl WorkerHandlers {
+    /// Build the real handler for one job type from the persisted settings.
+    fn build(&self, job_type: JobType) -> Result<Arc<dyn JobHandler>> {
+        match job_type {
+            JobType::ParseDocument => {
+                let parsing = load_settings(&self.db)?;
+                let registry = build_worker_registry(&parsing, &self.tmp)?;
+                let handler = ParseHandler::try_new(
+                    Arc::clone(&self.db),
+                    self.objects.clone(),
+                    Arc::new(registry),
+                )?;
+                Ok(Arc::new(handler))
+            }
+            JobType::EmbedDocument => {
+                let rag = load_rag_settings(&self.db)?;
+                let embedder = build_embedding_provider(&rag.embedding)?;
+                Ok(Arc::new(EmbedHandler::new(Arc::clone(&self.db), embedder)))
+            }
+            JobType::MemoryBootstrap => Ok(Arc::new(MemoryBootstrapHandler::new(
+                Arc::clone(&self.db),
+                self.root.clone(),
+            ))),
+            JobType::MemoryRebuild => Ok(Arc::new(MemoryRebuildHandler::new(
+                Arc::clone(&self.db),
+                self.root.clone(),
+            ))),
+            JobType::MemoryVerify => Ok(Arc::new(MemoryVerifyHandler::new(
+                Arc::clone(&self.db),
+                Some(self.objects.clone()),
+            ))),
+            JobType::MemoryCleanup => Ok(Arc::new(MemoryCleanupHandler::new(Arc::clone(&self.db)))),
+        }
+    }
+
+    /// Build the complete registry used by one explicit `process_jobs` pass.
+    fn registry(&self) -> Result<HandlerRegistry> {
+        let mut handlers = HandlerRegistry::new();
+        for job_type in WORKER_JOB_TYPES {
+            handlers.register_shared(self.build(job_type)?)?;
+        }
+        Ok(handlers)
+    }
+}
+
+/// One desktop pool handler that rebuilds its real handler for every job.
+///
+/// A long-running pool is started once, but parsing/RAG settings (including the
+/// model provider used for embeddings) are persisted settings that must apply
+/// without an app restart. Rebuilding per job keeps the per-pass semantics of
+/// [`IwCore::process_jobs`] without stopping a pool that is in the middle of a
+/// slow ASR job. A build failure is a transient job failure: after the setting
+/// is fixed a retry can succeed.
+struct ReloadingHandler {
+    handlers: WorkerHandlers,
+    job_type: JobType,
+}
+
+impl JobHandler for ReloadingHandler {
+    fn job_type(&self) -> JobType {
+        self.job_type
+    }
+
+    fn execute(&self, job: &Job, queue: &JobQueue) -> JobResult {
+        match self.handlers.build(self.job_type) {
+            Ok(handler) => handler.execute(job, queue),
+            Err(error) => Err(JobFailure::transient(error)),
+        }
+    }
+}
+
+/// Persist one inline text note; the single write transaction of
+/// [`IwCore::capture_text`].
+///
+/// Extracted so the `InfoPort` adapter in [`crate::agent`] reuses the exact
+/// same use case (validation, classification, index and outbox enqueue) instead
+/// of writing its own copy. The caller supplies the shared database handle and
+/// the structural chunker; the agent port has both.
+///
+/// # Errors
+///
+/// The same errors as [`IwCore::capture_text`].
+pub(crate) fn capture_text_use_case(
+    db: &Db,
+    chunker: &TextChunker,
+    input: CaptureTextInput,
+) -> Result<CaptureTextResult> {
+    let CaptureTextInput {
+        text,
+        title,
+        item_type,
+        security_level,
+        source_app,
+        metadata,
+    } = input;
+
+    if text.trim().is_empty() {
+        return Err(IwError::validation("text", "text must not be empty"));
+    }
+    if text.chars().count() > limits::MAX_TEXT_CHARS {
+        return Err(IwError::validation(
+            "text",
+            format!("text must be at most {} characters", limits::MAX_TEXT_CHARS),
+        )
+        .with_detail("max_length", limits::MAX_TEXT_CHARS));
+    }
+    let title = match title {
+        Some(title) => normalize_title(&title)?,
+        None => derive_title(&text, UNTITLED_NOTE),
+    };
+    // Defaults preserve the M1.5 behaviour: a plain note with no source app and
+    // no source metadata. The classification follows the requested type, like
+    // the legacy `capture_text`.
+    let item_type = item_type.unwrap_or(ItemType::Note);
+    let security_level = security_level.unwrap_or(SecurityLevel::Normal);
+    if security_level == SecurityLevel::Secret {
+        return Err(IwError::secret_not_supported(
+            "secret content must not be stored in the M1 main database",
+        )
+        .with_detail("field", "security_level"));
+    }
+    // `JsonMap` is already an object map, so `None` and a provided map are the
+    // only shapes; the default keeps the source metadata empty.
+    let metadata = metadata.unwrap_or_default();
+
+    let classification = classify_item(
+        Some(&title),
+        item_type,
+        "",
+        None,
+        Some(&text),
+        Some(SourceKind::Text),
+    );
+    let now = utc_now();
+    let item_id = ItemId::new_v7();
+    let content_hash = sha256_hex(&text);
+    let document_id = DocumentId::new_v7();
+
+    let item = Item::from_parts(
+        item_id,
+        &title,
+        item_type,
+        security_level,
+        CloudPolicy::LocalOnly,
+        1,
+        now,
+        now,
+        None,
+        None,
+        Some(classification.category),
+        &classification.tags,
+        classification.format.map(|format| format.as_str()),
+    )?;
+    let source = Source::from_parts(
+        SourceId::new_v7(),
+        item_id,
+        SourceKind::Text,
+        &format!("inline:{item_id}"),
+        now,
+        source_app.as_deref(),
+        metadata,
+    )?;
+    let document = Document::from_parts(
+        document_id,
+        item_id,
+        1,
+        &text,
+        PARSER_ID,
+        PARSER_VERSION,
+        &content_hash,
+        now,
+        None,
+    )?;
+    let revision = Revision::from_parts(
+        RevisionId::new_v7(),
+        item_id,
+        1,
+        capture_patch(document_id, &content_hash, &title),
+        ActorKind::User,
+        now,
+    )?;
+
+    let job_id = db.write(|transaction| {
+        repositories::insert_item(transaction, &item)?;
+        repositories::add_source(transaction, &source)?;
+        repositories::add_document(transaction, &document, item.title())?;
+        // The active generation is read in this same transaction, and the
+        // chunks join the item/document/revision writes (plan §9.2, §9.4).
+        let generation = index::active_generation(transaction)?;
+        index::index_document_in_transaction(transaction, chunker, &document, generation)?;
+        repositories::add_revision(transaction, &revision)?;
+        // Outbox-style enqueue: the derived embedding job commits with the
+        // content it describes, and the worker pass is the only executor
+        // (M4 T7; the M1.5 "text never enqueues" limitation is lifted).
+        let enqueued = JobQueue::enqueue_in(
+            transaction,
+            item_id,
+            JobType::EmbedDocument,
+            limits::DERIVED_JOB_PRIORITY,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            None,
+            now,
+        )?;
+        Ok(Some(enqueued.job.id().to_string()))
+    })?;
+
+    let detail = ItemDetail::new(
+        item,
+        vec![source],
+        Vec::new(),
+        vec![document],
+        vec![revision],
+    );
+    Ok(CaptureTextResult {
+        item: library_item(&detail),
+        job_id,
+    })
 }
 
 /// The revision patch of the first revision of a captured text.
@@ -368,6 +1155,291 @@ fn capture_patch(document_id: DocumentId, content_hash: &str, title: &str) -> Js
     );
     patch.insert("details".to_owned(), Value::Object(details));
     patch
+}
+
+/// Derive the default title of a URL capture, mirroring `_title_from_url`.
+///
+/// The title is `host + path` (without the trailing slash, query or fragment)
+/// and never contains a port or credentials. A long candidate is truncated to
+/// [`limits::MAX_TITLE_LENGTH`] characters with a trailing ellipsis before the
+/// domain title normalisation runs.
+fn url_title(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let after_authority = &rest[authority_end..];
+    let path_end = after_authority
+        .find(['?', '#'])
+        .unwrap_or(after_authority.len());
+    let path = after_authority[..path_end].trim_end_matches('/');
+
+    // The hostname of `urlsplit` excludes the userinfo (already refused by the
+    // validator) and the port, and is ASCII/lower-cased.
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(bracketed)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    let host = host.to_lowercase();
+    let mut candidate = if path.is_empty() {
+        host
+    } else {
+        format!("{host}{path}")
+    };
+    if candidate.is_empty() {
+        candidate = url.to_owned();
+    }
+    if candidate.chars().count() > limits::MAX_TITLE_LENGTH {
+        let prefix: String = candidate
+            .chars()
+            .take(limits::MAX_TITLE_LENGTH - 1)
+            .collect();
+        candidate = format!("{}…", prefix.trim_end());
+    }
+    // `Source::from_parts` and `Item::from_parts` re-validate; the derived title
+    // is bounded, so this mirrors the legacy normalisation without failing.
+    normalize_title(&candidate).unwrap_or(candidate)
+}
+
+/// The revision patch of the first revision of a captured URL.
+fn capture_url_patch(url: &str, title: &str) -> JsonMap {
+    let mut details = JsonMap::new();
+    details.insert("url".to_owned(), Value::String(url.to_owned()));
+    details.insert("title".to_owned(), Value::String(title.to_owned()));
+
+    let mut patch = JsonMap::new();
+    patch.insert(
+        "operation".to_owned(),
+        Value::String("capture_url".to_owned()),
+    );
+    patch.insert("details".to_owned(), Value::Object(details));
+    patch
+}
+
+/// The revision patch of the first revision of a captured file.
+///
+/// The absolute path is not duplicated here — the source row owns it — so the
+/// patch only records derived, path-safe metadata.
+fn capture_file_patch(
+    storage_mode: StorageMode,
+    sha256: &str,
+    object_key: Option<&str>,
+    original_name: &str,
+) -> JsonMap {
+    let mut details = JsonMap::new();
+    details.insert(
+        "storage_mode".to_owned(),
+        Value::String(storage_mode.as_str().to_owned()),
+    );
+    details.insert("sha256".to_owned(), Value::String(sha256.to_owned()));
+    details.insert(
+        "original_name".to_owned(),
+        Value::String(original_name.to_owned()),
+    );
+    if let Some(key) = object_key {
+        details.insert("object_key".to_owned(), Value::String(key.to_owned()));
+    }
+
+    let mut patch = JsonMap::new();
+    patch.insert(
+        "operation".to_owned(),
+        Value::String("capture_file".to_owned()),
+    );
+    patch.insert("details".to_owned(), Value::Object(details));
+    patch
+}
+
+/// Resolve a caller path to a canonical existing regular file.
+///
+/// Relative paths resolve against the working directory and `~` expands to the
+/// home directory. Error messages never contain the path itself: callers only
+/// learn the field and the reason class.
+fn resolve_capture_path(raw: &str) -> Result<PathBuf> {
+    if raw.trim().is_empty() {
+        return Err(IwError::validation("path", "path must be non-empty text"));
+    }
+    if raw.contains('\0') {
+        return Err(IwError::validation(
+            "path",
+            "path must be text without NUL bytes",
+        ));
+    }
+    let candidate = expand_home(raw);
+    let absolute = if candidate.is_absolute() {
+        candidate
+    } else {
+        std::env::current_dir()
+            .map_err(|_| IwError::validation("path", "file path cannot be resolved"))?
+            .join(&candidate)
+    };
+    let metadata = std::fs::metadata(&absolute).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => IwError::validation("path", "file does not exist"),
+        _ => IwError::validation("path", "file path cannot be inspected"),
+    })?;
+    if metadata.is_dir() {
+        return Err(IwError::new(
+            ErrorCode::DirectoryCaptureUnsupported,
+            "directory capture is not supported in this milestone",
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(IwError::validation(
+            "path",
+            "path must point to a regular file",
+        ));
+    }
+    std::fs::canonicalize(&absolute)
+        .map_err(|_| IwError::validation("path", "file path cannot be resolved"))
+}
+
+/// Expand a leading `~` against the home directory (Windows or POSIX).
+fn expand_home(raw: &str) -> PathBuf {
+    let is_tilde = raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\");
+    if !is_tilde {
+        return PathBuf::from(raw);
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let rest = raw[1..].trim_start_matches(['/', '\\']);
+        let mut path = PathBuf::from(home);
+        if !rest.is_empty() {
+            path.push(rest);
+        }
+        return path;
+    }
+    PathBuf::from(raw)
+}
+
+/// The canonical path without a Windows verbatim (`\\?\`) prefix.
+///
+/// Rust's `canonicalize` returns extended-length paths on Windows; persisted
+/// source URIs must keep the normal absolute form the rest of the application
+/// (and the file-open path in the parse handler) expects.
+fn recorded_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return rest.to_owned();
+    }
+    text.into_owned()
+}
+
+/// The final path segment used as the default title and asset original name.
+fn capture_file_name(path: &Path) -> Result<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| IwError::validation("path", "file path has no file name"))
+}
+
+/// Resolve the effective MIME type from an explicit value or an extension guess.
+fn resolve_mime_type(explicit: Option<&str>, file_name: &str) -> Result<String> {
+    let guessed = guess_mime_type(file_name).unwrap_or("application/octet-stream");
+    normalize_mime_type(explicit, guessed)
+}
+
+/// A small local extension → MIME guess (no network and no system configuration).
+fn guess_mime_type(file_name: &str) -> Option<&'static str> {
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)?
+        .to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "txt" | "text" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "md" | "markdown" => "text/markdown",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "aac" => "audio/aac",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        _ => return None,
+    })
+}
+
+/// Infer the semantic item type from the MIME type, mirroring the legacy helper.
+fn infer_item_type(mime_type: &str) -> ItemType {
+    if mime_type.starts_with("image/") {
+        return ItemType::Image;
+    }
+    if mime_type.starts_with("audio/") {
+        return ItemType::Audio;
+    }
+    if mime_type.starts_with("video/") {
+        return ItemType::Video;
+    }
+    if mime_type.starts_with("text/")
+        || mime_type == "application/pdf"
+        || mime_type == "application/rtf"
+        || mime_type.starts_with("application/vnd.openxmlformats-officedocument.")
+        || mime_type.starts_with("application/vnd.oasis.opendocument.")
+        || matches!(
+            mime_type,
+            "application/msword" | "application/vnd.ms-excel" | "application/vnd.ms-powerpoint"
+        )
+    {
+        return ItemType::Document;
+    }
+    ItemType::File
+}
+
+/// Stream one file through SHA-256 without loading it whole.
+///
+/// Errors never contain the path; a file that disappears between validation and
+/// hashing is reported as `filesystem_error`.
+fn sha256_file(path: &Path) -> Result<(String, u64)> {
+    let mut reader = std::fs::File::open(path)
+        .map_err(|_| IwError::new(ErrorCode::FilesystemError, "file cannot be read"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; READ_CHUNK];
+    let mut size_bytes: u64 = 0;
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|_| IwError::new(ErrorCode::FilesystemError, "file cannot be read"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size_bytes = size_bytes.saturating_add(read as u64);
+    }
+    Ok((hex_digest(&hasher.finalize()), size_bytes))
+}
+
+/// Trim an optional free-form text value; NUL is rejected, blank becomes `None`.
+fn clean_optional(value: Option<String>, field: &str) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.contains('\0') {
+        return Err(IwError::validation(
+            field,
+            format!("{field} must not contain NUL bytes"),
+        ));
+    }
+    let trimmed = value.trim();
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
 /// Map one aggregate detail to the wire DTO shared with the desktop.
@@ -394,7 +1466,129 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),
+        deleted_at: item.deleted_at(),
     }
+}
+
+/// The Python `get`/`info_get` item field shape.
+pub(crate) fn item_fields_json(item: &Item) -> Value {
+    serde_json::json!({
+        "id": item.id().to_string(),
+        "title": item.title(),
+        "primary_type": item.primary_type().as_str(),
+        "category": item.category(),
+        "format": item.format().map(|format| format.as_str()),
+        "tags": item.tags(),
+        "summary": item.summary(),
+        "current_revision": item.current_revision(),
+        "security_level": item.security_level().as_str(),
+        "cloud_policy": item.cloud_policy().as_str(),
+        "created_at": item.created_at().to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
+        "updated_at": item.updated_at().to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
+        "deleted_at": item
+            .deleted_at()
+            .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Micros, false)),
+    })
+}
+
+/// The Python `get` aggregate detail shape used by `info_get` and the MCP
+/// detail facade: item fields plus every source/asset/document/revision row and
+/// the latest document id.
+pub(crate) fn item_detail_json(detail: &ItemDetail) -> Value {
+    let mut fields = match item_fields_json(detail.item()) {
+        Value::Object(fields) => fields,
+        _other => serde_json::Map::new(),
+    };
+    let timestamp = |value: chrono::DateTime<chrono::Utc>| {
+        value.to_rfc3339_opts(chrono::SecondsFormat::Micros, false)
+    };
+    fields.insert(
+        "sources".to_owned(),
+        Value::Array(
+            detail
+                .sources()
+                .iter()
+                .map(|source| {
+                    serde_json::json!({
+                        "id": source.id().to_string(),
+                        "kind": source.kind().as_str(),
+                        "uri": source.uri(),
+                        "captured_at": timestamp(source.captured_at()),
+                        "source_app": source.source_app(),
+                    })
+                })
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "assets".to_owned(),
+        Value::Array(
+            detail
+                .assets()
+                .iter()
+                .map(|asset| {
+                    serde_json::json!({
+                        "id": asset.id().to_string(),
+                        "storage_mode": asset.storage_mode().as_str(),
+                        "original_name": asset.original_name(),
+                        "mime_type": asset.mime_type(),
+                        "size_bytes": asset.size_bytes(),
+                        "sha256": asset.sha256(),
+                        "created_at": timestamp(asset.created_at()),
+                        "object_key": asset.object_key(),
+                    })
+                })
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "documents".to_owned(),
+        Value::Array(
+            detail
+                .documents()
+                .iter()
+                .map(|document| {
+                    serde_json::json!({
+                        "id": document.id().to_string(),
+                        "item_id": document.item_id().to_string(),
+                        "revision": document.revision(),
+                        "canonical_text": document.canonical_text(),
+                        "parser_id": document.parser_id(),
+                        "parser_version": document.parser_version(),
+                        "content_hash": document.content_hash(),
+                        "created_at": timestamp(document.created_at()),
+                        "source_locator": document.source_locator(),
+                    })
+                })
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "latest_document_id".to_owned(),
+        detail.latest_document().map_or(Value::Null, |document| {
+            Value::String(document.id().to_string())
+        }),
+    );
+    fields.insert(
+        "revisions".to_owned(),
+        Value::Array(
+            detail
+                .revisions()
+                .iter()
+                .map(|revision| {
+                    serde_json::json!({
+                        "id": revision.id().to_string(),
+                        "item_id": revision.item_id().to_string(),
+                        "revision": revision.revision(),
+                        "patch": Value::Object(revision.patch().clone()),
+                        "actor": revision.actor().as_str(),
+                        "created_at": timestamp(revision.created_at()),
+                    })
+                })
+                .collect(),
+        ),
+    );
+    Value::Object(fields)
 }
 
 /// Describe where the item came from, exactly like the legacy desktop mapping.
@@ -470,9 +1664,13 @@ fn checked_limit(value: u32, maximum: u32) -> Result<u32> {
 
 /// Lower-case SHA-256 hex digest of the exact text bytes.
 fn sha256_hex(value: &str) -> String {
+    hex_digest(&Sha256::digest(value.as_bytes()))
+}
+
+/// Lower-case hex encoding of a digest.
+fn hex_digest(digest: &[u8]) -> String {
     use std::fmt::Write as _;
 
-    let digest = Sha256::digest(value.as_bytes());
     let mut hex = String::with_capacity(64);
     for byte in digest {
         // Writing into a String cannot fail.

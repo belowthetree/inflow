@@ -1,27 +1,31 @@
-# Rust 用例核心（M1.5 行走骨架）
+# Rust 用例核心（iw-core）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M1.5、§9 不变量、附录 A-S7
+> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M1.5–M7、§9 不变量、附录 A-S7
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5 已交付（2026-11-28）**。文本收入、聚合列表/搜索与条目详情已通过真实 WebView 重启验收；其他里程碑能力尚未移植。
+> 状态：**M1.5–M7 已交付（2026-11-29）**。文本/managed/reference 收入、真实 parse+embed+memory worker、混合检索/问答、模型设置与独立密钥、真库 Agent/流式运行/历史/审计、记忆投影/遗忘/维护、32 个桌面 command 的 core 侧 facade 与 CLI/MCP 用例均已验收；M8 已删除 Python 实现。
 
 ## 职责与边界
 
 `iw-core` 是 Rust 业务用例的唯一 facade：组合数据目录、数据库、仓储与索引，向 Tauri/CLI/MCP 提供应用能力并定义 wire DTO。UI 不获得 `Db`、Repository 或连接，不得绕过 facade 写库。
 
-- 当前公开用例：`open`、`data_dir`、`capture_text`、`list`、`search`、`get_item`。
-- `iw-core` re-export `ErrorCode`/`IwError`/`Result`，调用方无需直接依赖 `iw-domain`；错误保持 `{"code","message","details"}` 与稳定领域码。
-- 暂驻本 crate 的结构分块与文本分类在 M3 移入 `iw-parsing`，算法版本仍为 `1`。
-- 本文件不覆盖 `iw-storage` 的持久化原语（见 [`rust-storage.md`](rust-storage.md)），也不提前声明 M2–M7 的任务、解析、RAG、Agent、记忆和接口能力。
+- 当前公开用例：`open`、`data_dir`、`capture_text`、`capture_url`、`capture_file`、`process_jobs`、`list`、`search`、`get_item`、`update_item`，`search_hybrid`、`ask`、`rag_settings`、`update_rag_settings`、`rag_status`、`vector_index_status`、`rebuild_vector_index`、`model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、whisper 模型状态/下载/取消/导入/指定路径，Agent facade（`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`agent_audit`、`list_agent_sessions`、`get_agent_session`），任务 facade（`list_jobs`、`job_counts`、`cancel_job`、`retry_job`）、索引/管理 facade 与桌面 `desktop_*` 适配层，以及 `shutdown`。
+- `iw-core` re-export `ErrorCode`/`IwError`/`Result` 与 `AgentMode`/`AnswerMode`/`SearchMode`/`SearchFilters`，调用方无需直接依赖 `iw-domain`/`iw-rag`/`iw-agent` 的契约类型；错误保持 `{"code","message","details"}` 与稳定领域码。
+- 暂驻本 crate 的结构分块与文本分类已在 M3 移入 `iw-parsing`；`iw-core::text` 仅保留 M1.5 测试兼容 re-export，生产路径使用 `TextChunker`/`classify_text`/`classify_item`，算法版本仍为 `1`。
+- 本文件不覆盖 `iw-storage` 的持久化原语（见 [`rust-storage.md`](rust-storage.md)）；Agent 策略/工具/运行注册表/历史仓储本体见 [`rust-agent.md`](rust-agent.md)，本文件只描述 core 的组合与 facade。
 
 ## 关键文件
 
 | 路径 | 作用 |
 | --- | --- |
-| `crates/iw-core/src/core.rs` | `IwCore`：启动、文本收入、聚合读取、DTO 映射 |
+| `crates/iw-core/src/core.rs` | `IwCore`：启动、文本/文件收入、双 handler worker 与聚合读取 |
+| `crates/iw-core/src/rag.rs` | RAG facade、共享检索/问答用例、模型设置/秘密边界、草稿发现/探测与 JSON payload 映射 |
+| `crates/iw-core/src/agent.rs` | Agent 组合：`CoreInfoPort`、`AgentRuntime`、流式运行/取消/历史/审计 facade 与 wire 转换 |
 | `crates/iw-core/src/text.rs` | 结构化 chunker v1 与本地文本分类 |
 | `crates/iw-core/src/dto.rs` | 本轮桌面 DTO 的唯一 Rust 定义 |
 | `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出、barrel 与 checked-in 产物比对 |
 | `crates/iw-core/tests/core.rs` | 收入、回滚、重启、检索、映射与线程共享集成测试 |
+| `crates/iw-core/tests/files.rs` | managed/reference 文件收入、显式 parse pass、失败/回滚、重启与设置切换 |
+| `crates/iw-core/tests/agent.rs` | 真库离线 Agent、流式事件/历史/重开、审计、启动回滚与完成 best-effort |
 | `crates/iw-core/tests/text.rs` | 分块与分类回归测试 |
 | `desktop/src/bridge/generated/` | ts-rs 生成的 TypeScript 类型，禁止手改 |
 
@@ -31,8 +35,30 @@
 
 - 启动固定执行 `resolve_data_dir` → `prepare_data_dir`（含 ACL fail-closed 门禁）→ `Db::open` → `index::ensure_current`。`data_dir()` 只返回已解析根目录，不暴露写能力。
 - `capture_text` 接收 `CaptureTextInput { text, title?, security_level? }`，固定 `note + local_only`。正文精确保留，缺省标题来自 `derive_title(text, "Untitled note")`；空文本/超 1,000,000 字符为 `validation_error`，`secret` 为 `secret_not_supported`，`normal/private` 可用。
-- 分类为本地确定性 `category=笔记`、`format=text` 与现有关键词标签；source 为 `inline:<item_id>`，document 为 `core.text/1`、revision 1 与正文 SHA-256，首 revision 记录 `capture_text` patch，actor=user，`job_id=null`。
+- 分类为本地确定性 `category=笔记`、`format=text` 与现有关键词标签；source 为 `inline:<item_id>`，document 为 `core.text/1`、revision 1 与正文 SHA-256，首 revision 记录 `capture_text` patch，actor=user。M4 起 `job_id` 为同事务入队的 `embed_document` 任务，仍不即时执行。
 - item、source、document/`documents_fts`、活动代际 chunks/`chunks_fts`、revision 在**同一个 `Db::write`** 内提交。存储层 `index_document_in_transaction` 负责事务内索引，不开第二事务；任一步失败整体回滚。
+
+### 文件收入与显式 worker pass
+
+- `CaptureFileInput` 固定 10 个字段，默认 managed/normal/local_only、`enqueue_parse=false`。managed 先由 ObjectStore 完整落盘，再在一个事务写 item/source/asset/首 revision 与可选 `parse_document` job；reference 流式 hash/记录 canonical 路径，不复制或修改原文件。inline、目录、缺失/非普通文件、secret 被拒绝，路径错误不回显绝对路径。
+- 返回 `CaptureFileResult { item, job_id }`；无 enqueue 时 job_id=null 且无 job。对象先写允许失败后留下孤儿，但 item/source/asset/revision/job 不允许部分提交；相同 managed 字节物理去重。
+- `process_jobs(max_jobs)` 在调用线程显式运行，每 pass 重载 parsing/RAG 设置并同时注册真实 ParseHandler/EmbedHandler/记忆维护 handler；ASR scratch 为 `<data>/tmp`。parse 成功同事务入队 embed，embed 用低于 parse 的 `DERIVED_JOB_PRIORITY=-1`，EmbedHandler 自行 ensure_current 与 guarded 写入。成功后详情/分类/搜索与重开均可见，失败保留原文和 revision。M7 起桌面 command、默认 WorkerPool、CLI `process` 与 MCP 都复用同一套 handler 装配。
+
+### RAG facade 与模型生命周期
+
+- `rag.rs` 提供 search_hybrid/ask/rag settings/status/vector rebuild 等 JSON 同形用例；启动执行 legacy provider 密钥迁移与 ensure_current，远端 embedding 构建失败不阻止 FTS 降级。显式 rebuild 传播 provider/存储错误。
+- `model_settings` 返回活动 provider、各 provider 配置、`api_key_configured/source` 和 available；真实密钥只在 SecretFile 与 ChatProvider 之间使用。整表保存先校验/构建再写，移除 provider 清独立槽且 legacy slot 不动；key 空值不改、clear/replace 互斥、未知 id 拒绝。草稿 list_models/test_model 按请求→独立存储→环境回退，不持久化。
+
+### Agent 组合与流式用例
+
+- `core.rs` 的 `capture_text` 与 `agent.rs` 的 `InfoPort::capture_text` 共用 `capture_text_use_case`；`rag.rs` 的检索/问答被抽成 `search_hybrid_value`/`ask_value`，普通 `IwCore` 路径与 `CoreInfoPort` 调用同一实现，Agent 不复制 RAG 或写入逻辑。
+- `CoreInfoPort` 实现 `InfoPort`：`search_hybrid`/`ask` 复用 core RAG；`get_item` 返回聚合详情 JSON（item 字段、sources、assets、documents、`latest_document_id`、revisions）；`job_status` 返回与旧 Python `Job.to_dict()` 同形的 JSON；`capture_text` 走同一收入用例；`update_item` 用 `update_item_with_revision_guard` 做乐观并发，只允许 title/summary/category/tags，成功后新增 revision/文档 revision、事务内重建 chunks 并同事务入队 embed，陈旧 revision 在写入前返回 `revision_conflict`。记忆只读端口由 M6 的 `MemoryReadPort` 提供，不再传 `None`。
+- `AgentRuntime` 在 `open` 时构造一次：持有 `AgentService` 所需的 info port、`AgentAuditStore`、一个 `AgentRunRegistry` 与 facade 侧运行 payload 表。默认 `AgentService` 为只读（write 工具不注册，与 Python 生产一致）；仅当 `confirmed_tools` 明确包含 `info_capture`/`info_update` 时才为该次调用构造写入版 service，高风险 `info_update` 仍需自身确认。provider 按持久化 RAG settings + `SecretFile` 独立槽解析；无 provider 时 `auto` 走离线 deterministic，显式 `llm` 报 `llm_unavailable`。
+- `agent_ask` 返回 Python 同形 payload：deterministic 为 `{mode,status,answer,citations,steps,tool_trace,session_id}`，llm 路径补 `citations: []`；不写历史。校验复用 `AgentService::validate_request`（question/session/limit），确认名单由 service 校验（空名 `validation_error(field=confirmed_tools)`）。
+- `agent_start` 同步校验（会话 id 还需符合持久化 shape），先单事务写 session+用户消息，再起后台 worker；返回 `{run_id:"run-<uuid>",session_id}`，未给会话时生成 `agent-<uuid>`。worker 经同一 `AgentService` 发 start/end tool 与 text 事件，完成/取消/失败时 best-effort 写 AgentTurn，随后才 `registry.finish`；结构化与意外错误统一为不含错误文本的 `llm_unavailable` payload。
+- `agent_events` 只读注册表，不等待模型：返回 `{run_id,cursor,events,done,result}`；未知/过期/已关闭 run 为 `agent_run_not_found`。facade 的 result 由 payload 表补 `mode`/`citations`（不改 `AgentRunResult`）；worker panic 只留下 typed result 时用 frozen 字段另组 result。`agent_cancel` 返回 `{cancelled}`，完成后为 false；取消保留已发文本与历史终态。
+- `agent_audit` 返回审计行数组（默认由调用方传 50，limit 1–200 校验）；history facade `list_agent_sessions(limit,offset)`（1–100，`updated_at DESC, session_id DESC`）与 `get_agent_session` 直接使用 `iw-agent` 仓储，未知会话 `agent_session_not_found`，读取不改 `updated_at`。`shutdown()` 取消并等待在飞运行，关闭后新 `agent_start` 返回 `service_closed`；`IwCore` 析构经 `AgentRuntime::Drop` 再保证一次。
+- 历史只落在 `agent_sessions`/`agent_messages`，不进入 item 索引、向量索引或检索；`agent_ask` 不写历史。
 
 ### 聚合读取与搜索
 
@@ -57,28 +83,43 @@
 4. 搜索只读 active generation，secret、软删除与旧 revision 不可见；item 去重必须发生在候选读取之后、页面截断之前。
 5. 错误直接保留稳定领域码与结构化 details，不映射成旧 IPC 六类错误，不吞错或泄露绝对路径/秘密。
 6. Rust DTO 是生成 TS 的唯一来源；Optional/整数/时间形状必须经导出测试，不允许手写映射漂移。
+7. 依赖方向固定为 `iw-agent ← iw-core`：Agent 通过 `InfoPort` 调用 core 用例，不反依赖 `IwCore`；默认只读，写工具仅由显式确认开启，高风险写必须有自身确认。
+8. Agent 历史与运行 payload 不是检索数据；工具输出/审计不得带秘密或绝对路径，运行结果不含 provider 错误文本。`AgentRunResult` 字段保持不变，mode/citations 只在 facade DTO。
 
 ## 已知限制
 
-- M2–M7 尚未交付：文件收入、任务、其他解析、RAG、Agent、记忆、模型/存储/解析设置、CLI/MCP 均未移植；桌面对应 21 个 command 暂时返回 `unsupported_operation`。
-- chunker 与文本分类暂驻 `iw-core`，M3 需移到 `iw-parsing`；纯标题文本与旧算法一样没有 body chunk。
+- 桌面 Agent 事件游标/React 接线、CLI/MCP Agent 入口与默认 worker pool 已在 M7 交付；真实远端 provider 与取消延迟仍未实机验证。
+- `update_item` 通过 Agent 工具与桌面/CLI 适配暴露；桌面确认交互与批量写工具（link/delete）未实现。
+- Agent 的 provider 测试注入（`AgentRuntime::with_provider`）只编译在 `cfg(test)`；生产路径始终按 RAG settings/SecretFile 解析，真实远端 provider 与取消延迟未验证（同 M4）。
+- 纯标题文本与旧算法一样没有 body chunk；文件 handler 只写终态 progress=100，不提供旧 Python 的 20/70 阶段进度。
 - 候选窗上限 400 与旧实现一致，极端情况下单页仍可能填不满；不会牺牲排名或有界读取来强行补满。
-- ACL 无法强化的 `runtime_acl_error` 分支本机未复现；已验证数据目录准备失败时不创建数据库。
+- 受限沙箱的 ACL 强化会返回 `runtime_acl_error`；完全权限下真实 ACL 测试通过。已验证数据目录准备失败时不创建数据库。
 - `list` 复用 `item_details` 会多一次按 id 的 item 查询，但关联读取仍为固定条数 SQL；搜索当前重复一次分词，仅影响少量计算。
-- 真实 WebView 只覆盖文本竖切；setup 打开失败和 blocking worker join 失败未在 GUI 中触发。
+- 真实 GUI 在 M7 覆盖文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；setup 打开失败和 blocking worker join 失败未在 GUI 中触发。
 
 ## 测试
 
 | 范围 | 位置 | 数量与覆盖 |
 | --- | --- | --- |
 | facade 集成 | `crates/iw-core/tests/core.rs` | 12：字段/来源/文档/revision/chunk、回滚、重启、CJK/英文、候选窗去重、limit、软删除、映射、线程共享 |
+| 文件收入 | `crates/iw-core/tests/files.rs` | 11：managed/reference、去重、真 parse/搜索/重开、无 enqueue、错误脱敏、事务回滚、坏对象、设置切换与真实 OCR |
+| RAG 与模型 | `crates/iw-core/tests/rag.rs` | 14：离线 capture→embed→hybrid/ask/重开、文件 parse+embed、失败重试/恢复、向量管理、provider/独立密钥/草稿操作与脱敏 |
 | 分块与分类 | `crates/iw-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
+| Agent 集成 | `crates/iw-core/tests/agent.rs` | 7：真库离线 capture→process→agent_ask、no_answer、流式事件/历史、重开、分页排序、未知/非法输入、llm_unavailable、启动回滚与完成 best-effort |
+| Agent 内联 | `crates/iw-core/src/agent.rs` | 7：provider 注入的增量流式/取消保留文本/关闭清理、写工具默认拒绝与审计脱敏、确认写入、确认缺失、revision 冲突不写、InfoPort 工具 JSON |
 | 导出 | `crates/iw-core/src/export.rs` | 1：确定性、当前产物、关键形状、无 `any`/陈旧文件 |
 | 存储事务 | `crates/iw-storage/tests/index.rs` | 17：含事务内提交、调用方失败、故障 chunker、ready/幂等/委托一致性 |
-| 全仓门禁 | `scripts/check.cmd` | rustfmt 与 clippy 通过，workspace **316 passed / 0 failed**（domain 138、storage 144、core 26、testkit 8） |
+| 全仓门禁 | `scripts/check.cmd` | rustfmt 与 clippy 通过，workspace **1156 passed / 0 failed / 0 ignored**；core 合计 **66 passed**（含关闭门禁修正） |
 
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
 
+- 2026-11-29：M8 T1 按 M7 实际状态更新本文件的命令/facade 清单、记忆端口、WorkerPool/CLI/MCP 接线与已知限制；删除 Python 实现后不再引用旧 `src/infoworld` 当前路径。涉及 `docs/modules/rust-core.md`；验证：全仓门禁见 round17。
+- 2026-11-29：M7 交付 32 个桌面 command 的 core 侧 facade、CLI/MCP 用例、默认 WorkerPool 生命周期与 whisper 模型获取；core **115 passed**，全仓 **1491 passed**。
+- 2026-11-29：M6 交付 core 记忆 facade、真实 Agent MemoryReadPort、入口事件与四个维护 handler；支持设置/事件/条目/确认/遗忘/快照/维护与重开。验证：core **74 passed**、iw-memory **229 passed**、iw-agent **191 passed**、全仓 **1393 passed**；真实 GUI/CLI/MCP 未验证。
+- 2026-11-29：M5 T6 完成 Agent 规格审计与全量回归：Python `test_agent_*` 173 个测试函数/参数化 **249 passed**，Rust workspace **1156 passed**，桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck；主代理关闭门禁与文档已同步。真实 Channel/React 与远端 provider 未验证。
+- 2026-11-29：M5 T5 交付 core Agent 组合：`CoreInfoPort`（InfoPort，MemoryReadPort 留 None）、`AgentRuntime`（真实 AgentService/审计/运行注册表/历史）、`agent_ask/start/events/cancel/audit` 与历史 facade、默认只读与显式写确认、乐观并发 update、shutdown/Drop 取消等待；RAG 检索/问答抽成共享函数、capture 用例抽成共享函数。涉及 `crates/iw-core/`；验证：agent 集成 **7**、agent 内联 **7**、core **65 passed**、iw-agent **191 passed**、全仓 **1155 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过；真实远端 provider 与桌面 Channel 未验证。
+- 2026-11-29：M4 交付 core RAG facade、双 handler worker、capture_text 同事务 embed 入队、provider/独立密钥生命周期与草稿模型操作；主代理修复派生 embed 与 source parse 的同优先级顺序风险，固定 DERIVED_JOB_PRIORITY=-1。涉及 `crates/iw-core/`、`crates/iw-parsing/src/handler.rs`；验证：core **51 passed**、workspace **950 passed**、桌面 Rust **59 passed / 1 ignored**、前端 **86 passed**；真实远端与桌面 GUI 未验证。
+- 2026-11-29：M3 交付 `capture_file`、`process_jobs`、managed/reference 持久化、item+job 同事务、真实 handler 与设置重载；core 改用 iw-parsing chunker/classification。涉及 `crates/iw-core/`、`desktop/src-tauri/Cargo.lock`；验证：core **37 passed**、workspace **711 passed**、Python **1162 passed**、桌面 Rust **59 passed / 1 ignored**、前端 **86 passed**；桌面文件 GUI 与真实 whisper 未验证。
 - 2026-11-28：M1.5 交付 `IwCore` 文本收入/列表/搜索/详情、单事务活动代际索引、结构分块与分类、ts-rs DTO/export；桌面完成真实重启竖切。涉及 `crates/iw-core/`、`crates/iw-storage/src/index.rs`、`desktop/src/bridge/generated/`；验证：`scripts\check.cmd` → workspace **316 passed / 0 failed**，隔离 WebView GUI 流程通过。

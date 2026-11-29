@@ -1,48 +1,52 @@
 mod bridge;
-// Kept public until M7 deletes the legacy crate-internal module: the old
-// command `State`/DTO types and the frozen `core/**` reference API must remain
-// compiled, and an externally reachable module is what keeps their
-// intentionally-unused entry points from failing `dead_code` after the M1.5
-// switch.  Nothing in `run()` calls into it from a data command.
-pub mod core;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iw_core::IwCore;
 use tauri::Manager;
 
+/// Environment variable `iw-parsing` reads for the pdfium dynamic library.
+const PDFIUM_DLL_ENV: &str = "IW_PDFIUM_DLL";
+/// Bundled pdfium dynamic library file name (plan §16.2/§16.4).
+const PDFIUM_DLL_NAME: &str = "pdfium.dll";
+/// Environment variable `iw-parsing` reads for the whisper.cpp CLI.
+const WHISPER_CLI_ENV: &str = "INFOWORLD_WHISPER_CLI";
+/// Sidecar file name Tauri installs for the `whisper-cli` external binary.
+const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
+
 /// 启动桌面壳。
 ///
-/// M1.5 只装配一个嵌入式 Rust 核心：`setup` 打开 `IwCore` 并以
-/// `Arc<IwCore>` 管理，文本收入、列表/搜索与条目详情直接走 `iw-core`；
-/// 数据不再经命名管道访问 Python sidecar。旧 `core` 模块只为 M7 删除前
-/// 保留，任何数据命令都不会启动或连接 Python 核心，未移植的命令统一
-/// 返回 `unsupported_operation`。桌面壳不直接读取 SQLite、不导入 Python
-/// Repository、不拼接 Shell 命令。
+/// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
+/// Worker，并以 `Arc<IwCore>` 管理。全部 30 个数据 command 直接调用
+/// `iw-core` 用例，不再启动或连接 Python sidecar，也不读取命名管道。
+///
+/// 生命周期顺序固定：核心打开失败或 Worker 启动失败都会让 setup 失败
+/// （不伪装成功）；退出时先停止 Agent 运行，再停止 Worker 并释放
+/// `jobs.worker` 锁。`pick_files`/`open_main_window` 与主窗口/悬浮球窗口
+/// 是纯窗口能力，不涉及业务数据。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            // The embedded core is the only data owner.  A failed open aborts
-            // setup on purpose: there is no Python sidecar fallback.
-            let embedded = IwCore::open(None)?;
-            app.manage(Arc::new(embedded));
-
-            // The legacy manager is kept managed only so the old command
-            // signatures still have their `State` type.  No data command may
-            // reach it: `bridge::run_blocking` rejects them before their
-            // closures run, so the Python sidecar is never started.
-            let data_dir = crate::core::connection::default_data_dir();
+            // Resolve the packaged native resources before the embedded core
+            // opens. `iw-parsing` reads these variables when it builds the
+            // parser registry, so an installed app must point at the bundled
+            // files instead of the development fallbacks (plan §16.4); an
+            // explicit user/developer value always wins.
             let resource_dir = app.path().resource_dir().ok();
             let executable_dir = std::env::current_exe()
                 .ok()
-                .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
-            let candidates = crate::core::manager::sidecar_candidates(
-                resource_dir.as_deref(),
-                executable_dir.as_deref(),
-            );
-
-            app.manage(crate::core::CoreManager::new(data_dir, candidates));
+                .and_then(|executable| executable.parent().map(Path::to_path_buf));
+            configure_bundled_resources(resource_dir.as_deref(), executable_dir.as_deref());
+            // The embedded core is the only data owner. A failed open aborts
+            // setup on purpose: there is no Python sidecar fallback.
+            let embedded = Arc::new(IwCore::open(None)?);
+            // A failed worker start (for example another instance holds the
+            // `jobs.worker` lock) is surfaced instead of running without a
+            // worker and pretending captures will be processed.
+            embedded.start_worker()?;
+            app.manage(embedded);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -70,6 +74,12 @@ pub fn run() {
             bridge::get_parsing_settings,
             bridge::update_parsing_settings,
             bridge::parsing_status,
+            bridge::get_whisper_model_status,
+            bridge::download_whisper_model,
+            bridge::cancel_whisper_model_download,
+            bridge::whisper_model_download_progress,
+            bridge::import_whisper_model,
+            bridge::set_whisper_model_path,
             bridge::pick_files,
             bridge::open_main_window,
         ])
@@ -78,12 +88,106 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            if let Some(manager) = app_handle.try_state::<crate::core::CoreManager>() {
-                // Only a child spawned by this desktop process is terminated.
-                // M1.5 never spawns one from a data command, so this cleanup is
-                // a no-op kept for the legacy module until M7.
-                manager.shutdown_owned_core();
+            if let Some(core) = app_handle.try_state::<Arc<IwCore>>() {
+                // Agent runs first (cancel + wait + keep partial text), then the
+                // worker pool is joined and the process lock released.
+                core.inner().shutdown();
             }
         }
     });
+}
+
+/// Point the embedded core at the native files shipped by the installer.
+///
+/// The Tauri bundle installs the `infoworld`/`whisper-cli` sidecars next to
+/// the executable and maps `binaries/pdfium.dll` to the resource directory
+/// (plan §16.2/§16.4). `iw-parsing` resolves both through environment
+/// variables, so the shell exports them only when the packaged file exists and
+/// only when the caller did not already set them. A missing optional resource
+/// (for example whisper-cli on a build without ASR) leaves the variable unset:
+/// the parser then reports the dependency as unavailable instead of failing to
+/// start the whole app.
+fn configure_bundled_resources(resource_dir: Option<&Path>, executable_dir: Option<&Path>) {
+    for (key, file_name) in [
+        (PDFIUM_DLL_ENV, PDFIUM_DLL_NAME),
+        (WHISPER_CLI_ENV, WHISPER_CLI_NAME),
+    ] {
+        if let Some(path) = resolve_bundled_resource(resource_dir, executable_dir, file_name) {
+            if std::env::var_os(key).is_none() {
+                // Setup runs on the main thread before the core opens and
+                // before any worker resolves the parsers; the value is only a
+                // path to a real bundled file, never a fallback to development
+                // directories.
+                std::env::set_var(key, path);
+            }
+        }
+    }
+}
+
+/// Resource directory first, executable directory second; only real files.
+fn resolve_bundled_resource(
+    resource_dir: Option<&Path>,
+    executable_dir: Option<&Path>,
+    file_name: &str,
+) -> Option<PathBuf> {
+    [resource_dir, executable_dir]
+        .into_iter()
+        .flatten()
+        .map(|directory| directory.join(file_name))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use std::fs;
+
+    use super::*;
+
+    /// A unique directory below `target/`; bundle tests never touch the real
+    /// data directory or the repository sources.
+    fn scratch_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "desktop-bundle-resource-test-{}",
+                std::process::id()
+            ))
+    }
+
+    #[test]
+    fn bundled_resource_prefers_the_resource_directory_and_skips_missing_files() {
+        let scratch = scratch_dir();
+        let resource_dir = scratch.join("resource");
+        let executable_dir = scratch.join("executable");
+        fs::create_dir_all(&resource_dir).expect("create the resource scratch directory");
+        fs::create_dir_all(&executable_dir).expect("create the executable scratch directory");
+        let bundled = resource_dir.join(PDFIUM_DLL_NAME);
+        let next_to_exe = executable_dir.join(PDFIUM_DLL_NAME);
+        fs::write(&bundled, b"resource").expect("write the resource candidate");
+        fs::write(&next_to_exe, b"executable").expect("write the executable candidate");
+
+        assert_eq!(
+            resolve_bundled_resource(Some(&resource_dir), Some(&executable_dir), PDFIUM_DLL_NAME),
+            Some(bundled.clone())
+        );
+
+        fs::remove_file(&bundled).expect("remove the resource candidate");
+        assert_eq!(
+            resolve_bundled_resource(Some(&resource_dir), Some(&executable_dir), PDFIUM_DLL_NAME),
+            Some(next_to_exe.clone())
+        );
+
+        fs::remove_file(&next_to_exe).expect("remove the executable candidate");
+        assert_eq!(
+            resolve_bundled_resource(Some(&resource_dir), Some(&executable_dir), PDFIUM_DLL_NAME),
+            None
+        );
+        assert_eq!(
+            resolve_bundled_resource(None, None, WHISPER_CLI_NAME),
+            None,
+            "no directory means no bundled resource"
+        );
+
+        fs::remove_dir_all(&scratch).expect("remove the bundle scratch directory");
+    }
 }

@@ -1,5 +1,7 @@
 # 模块：MCP 服务（mcp）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-cli.md`](rust-cli.md)。**
+
 > 代码位置：`src/infoworld/mcp_server.py`
 > 相关设计：[总体设计](../information-butler-design.md) §11.3–11.4、[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §4.6、§6.5、[IPC 契约](../ipc-contract.md) §5 应用方法（核心运行时 MCP 经 `RemoteApplicationAPI` 调用）
 
@@ -141,3 +143,4 @@
 - 2026-11-28：`info_get` 条目字段子集新增只读 `format`，`info_update` 不支持修改格式；涉及 `src/infoworld/mcp_server.py`、`tests/test_mcp_tools.py`；验证：`pytest -q tests/test_mcp_tools.py` → 通过（见本轮总体验证记录）。
 - 2026-11-27：新增独立记忆 scope（`memory:read`/`memory:write`，默认不授予）与 4 个只读记忆工具（仅 `memory:read` 时注册），补充拒绝码 `memory_scope_not_allowed`、固定 local audience、输出预算（find 不含正文、read 截断带 `content_truncated`、status 剔除任务 `error_message`）与 `mcp serve --allow-memory-read/--allow-memory-write`；涉及 `src/infoworld/mcp_server.py`、`src/infoworld/cli.py`、`tests/test_memory_mcp.py`；验证：`pytest -q tests/test_memory_mcp.py` → 11 passed，`pytest -q` → 1122 passed（详细结果见 `docs/implementation-review-round7.md`）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

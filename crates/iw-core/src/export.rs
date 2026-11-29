@@ -3,7 +3,17 @@
 use std::path::Path;
 use ts_rs::{Config, ExportError, TS};
 
-use crate::dto::{CaptureTextInput, CaptureTextResult, LibraryItem, SearchItemsResult};
+use crate::dto::{
+    AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
+    AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
+    AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
+    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobStatus, LibraryItem,
+    ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
+    ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
+    ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus, SearchItemsResult,
+    StorageSettings, StorageSource, WhisperDownloadCancelResult, WhisperDownloadProgress,
+    WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
+};
 
 pub const GENERATED_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -26,9 +36,48 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
 
     let config = Config::new().with_out_dir(output);
     CaptureTextInput::export_all(&config)?;
-    LibraryItem::export_all(&config)?;
     CaptureTextResult::export_all(&config)?;
+    CaptureFileInput::export_all(&config)?;
+    CaptureFileResult::export_all(&config)?;
+    LibraryItem::export_all(&config)?;
     SearchItemsResult::export_all(&config)?;
+    BackgroundJob::export_all(&config)?;
+    JobCounts::export_all(&config)?;
+    JobStatus::export_all(&config)?;
+    AgentAskInput::export_all(&config)?;
+    AgentStartInput::export_all(&config)?;
+    AgentAskResult::export_all(&config)?;
+    AgentCitation::export_all(&config)?;
+    AgentRunStarted::export_all(&config)?;
+    AgentStreamEvent::export_all(&config)?;
+    AgentRunPage::export_all(&config)?;
+    AgentCancelResult::export_all(&config)?;
+    AgentSessionSummary::export_all(&config)?;
+    AgentSessionList::export_all(&config)?;
+    AgentSessionMessage::export_all(&config)?;
+    AgentSessionDetail::export_all(&config)?;
+    ModelProviderKind::export_all(&config)?;
+    ApiKeySource::export_all(&config)?;
+    ModelProviderSettings::export_all(&config)?;
+    ModelSettings::export_all(&config)?;
+    ModelProviderInput::export_all(&config)?;
+    ModelProvidersPatch::export_all(&config)?;
+    ModelProviderKeyInput::export_all(&config)?;
+    ModelListInput::export_all(&config)?;
+    ModelProbeInput::export_all(&config)?;
+    ModelList::export_all(&config)?;
+    ModelProbe::export_all(&config)?;
+    StorageSource::export_all(&config)?;
+    StorageSettings::export_all(&config)?;
+    ParsingEngineStatus::export_all(&config)?;
+    ParsingSettings::export_all(&config)?;
+    ParsingStatus::export_all(&config)?;
+    WhisperModelOrigin::export_all(&config)?;
+    WhisperModelProfileInfo::export_all(&config)?;
+    WhisperModelInfo::export_all(&config)?;
+    WhisperModelStatus::export_all(&config)?;
+    WhisperDownloadProgress::export_all(&config)?;
+    WhisperDownloadCancelResult::export_all(&config)?;
     write_index(output)
 }
 
@@ -151,12 +200,98 @@ mod tests {
                 );
             }
             assert!(read(output, "CaptureTextResult.ts").contains("jobId: string | null"));
+            assert!(read(output, "CaptureFileInput.ts").contains("path: string"));
+            assert!(read(output, "CaptureFileInput.ts").contains("enqueueParse: boolean"));
+            assert!(read(output, "CaptureFileResult.ts").contains("jobId: string | null"));
             assert!(read(output, "SearchItemsResult.ts").contains("total: number"));
             assert!(read(output, "ItemType.ts").contains("\"note\""));
             let security = read(output, "SecurityLevel.ts");
             for needle in ["\"normal\"", "\"private\"", "\"secret\""] {
                 assert!(security.contains(needle), "SecurityLevel missing {needle}");
             }
+
+            // The task-center DTO keeps the pre-M7 wire names and types.
+            let job = read(output, "BackgroundJob.ts");
+            for needle in [
+                "itemId: string",
+                "itemTitle: string | null",
+                "type: string",
+                "status: JobStatus",
+                "nextAttemptAt: string | null",
+            ] {
+                assert!(
+                    job.contains(needle),
+                    "BackgroundJob missing {needle}:\n{job}"
+                );
+            }
+            assert!(read(output, "JobCounts.ts").contains("retry_wait: number"));
+            let status = read(output, "JobStatus.ts");
+            for needle in ["\"retry_wait\"", "\"cancelled\""] {
+                assert!(status.contains(needle), "JobStatus missing {needle}");
+            }
+
+            // u64 wire counters must stay TypeScript `number`, never `bigint`.
+            assert!(read(output, "AgentSessionList.ts").contains("total: number"));
+            assert!(read(output, "AgentCitation.ts").contains("index: number"));
+            let stream = read(output, "AgentStreamEvent.ts");
+            assert!(stream.contains("text?: string"));
+            assert!(stream.contains("ok?: boolean"));
+            let provider = read(output, "ModelProviderKind.ts");
+            for needle in ["\"opencode_go\"", "\"openai_compatible\"", "\"ollama\""] {
+                assert!(
+                    provider.contains(needle),
+                    "ModelProviderKind missing {needle}"
+                );
+            }
+
+            // The write-only credential inputs generate TS types but have no
+            // Rust Serialize/Debug implementation.
+            assert!(read(output, "ModelProviderKeyInput.ts").contains("apiKey?: string"));
+            assert!(read(output, "ModelSettings.ts").contains("activeProvider: string"));
+            assert!(read(output, "ApiKeySource.ts").contains("\"environment\""));
+
+            // Parsing settings stay text fields (the engine allowed-list lives in
+            // iw-parsing and is not duplicated in TypeScript).
+            let parsing = read(output, "ParsingSettings.ts");
+            for needle in [
+                "ocrEngine: string",
+                "windowsOcrLanguage: string",
+                "fasterWhisperModel: string",
+            ] {
+                assert!(parsing.contains(needle), "ParsingSettings missing {needle}");
+            }
+            assert!(read(output, "StorageSettings.ts").contains("defaultDataDir: string"));
+
+            // whisper model acquisition: sizes stay JS numbers, the status
+            // carries a file name/origin instead of any local path, and the
+            // profile/origin enums keep their stable wire values.
+            let model_status = read(output, "WhisperModelStatus.ts");
+            for needle in [
+                "engine: string",
+                "mode: string",
+                "configured: boolean",
+                "available: boolean",
+                "model: WhisperModelInfo | null",
+                "profiles: Array<WhisperModelProfileInfo>",
+            ] {
+                assert!(
+                    model_status.contains(needle),
+                    "WhisperModelStatus missing {needle}:\n{model_status}"
+                );
+            }
+            assert!(read(output, "WhisperModelInfo.ts").contains("name: string"));
+            assert!(read(output, "WhisperModelInfo.ts").contains("sizeBytes: number"));
+            let origin = read(output, "WhisperModelOrigin.ts");
+            for needle in ["\"managed\"", "\"custom\""] {
+                assert!(
+                    origin.contains(needle),
+                    "WhisperModelOrigin missing {needle}"
+                );
+            }
+            let progress = read(output, "WhisperDownloadProgress.ts");
+            assert!(progress.contains("downloadedBytes: number"));
+            assert!(progress.contains("totalBytes: number"));
+            assert!(progress.contains("profileId: string"));
 
             let mut checked_in_files = Vec::new();
             for entry in std::fs::read_dir(Path::new(GENERATED_DIR)).expect("checked-in dir") {
@@ -174,6 +309,10 @@ mod tests {
             assert_eq!(checked_in_files, first, "stale extra or missing binding");
 
             for (file, contents) in &first_contents {
+                assert!(
+                    !contents.contains("bigint"),
+                    "generated/{file} uses a non-JSON bigint: {contents}"
+                );
                 for line in contents.lines() {
                     let has_any = line
                         .split(|character: char| !(character.is_alphanumeric() || character == '_'))

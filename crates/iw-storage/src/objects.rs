@@ -241,6 +241,41 @@ impl ObjectStore {
         Self::is_valid_key(key) && self.object_path(key).is_file()
     }
 
+    /// Read at most `max_bytes` of a stored object, without following a key
+    /// outside the store.
+    ///
+    /// The caller resolves the key through [`Self::path_for`], so a malformed or
+    /// missing key is the same stable `object_store_error` as the other read
+    /// helpers; the error never contains the physical path. Bytes beyond
+    /// `max_bytes` are not read, which lets a caller that already knows the
+    /// expected size request `size + 1`: a returned length other than the
+    /// expected one then proves the stored object no longer matches its metadata.
+    pub fn read_bytes(&self, key: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        let path = self.path_for(key)?;
+        let mut reader = std::fs::File::open(&path)
+            .map_err(|_| IwError::object_store("failed to read object"))?;
+        let mut data = Vec::new();
+        let mut chunk = vec![0u8; READ_CHUNK.min(max_bytes.saturating_add(1)).max(1)];
+        loop {
+            if data.len() >= max_bytes {
+                break;
+            }
+            let read = reader
+                .read(&mut chunk)
+                .map_err(|_| IwError::object_store("failed to read object"))?;
+            if read == 0 {
+                break;
+            }
+            let remaining = max_bytes - data.len();
+            let keep = read.min(remaining);
+            data.extend_from_slice(&chunk[..keep]);
+            if keep < read {
+                break;
+            }
+        }
+        Ok(data)
+    }
+
     /// Remove abandoned `*.tmp` files from `<root>/tmp`; returns the count.
     ///
     /// A missing temporary directory means there is nothing to clean and is not

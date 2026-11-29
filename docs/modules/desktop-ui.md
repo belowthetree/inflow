@@ -1,8 +1,8 @@
 # 模块：桌面界面（desktop-ui）
 
 > 代码位置：`desktop/src/`
-> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M1.5、[第十轮审查](../implementation-review-round10.md)
-> 状态：**M1.5 已交付文本收入、列表/搜索、详情的 generated DTO 竖切**。文件收入、任务、Agent、模型/存储/解析设置在真实 Tauri 中暂返回 `unsupported_operation`；下文这些区域描述的是保留的 UI 接线，不代表后端已恢复。
+> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M7、[第十六轮审查](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 状态：**M7 已交付（2026-11-29）**：全部页面接 ts-rs 生成类型与进程内 `IwCore`，30 个数据 command（收入、列表/搜索、任务、Agent、模型、存储/解析设置、whisper 模型）与 2 个窗口能力均可用；M8 已删除 Python 实现。
 
 ## 职责与边界
 
@@ -37,8 +37,8 @@
 | `desktop/src/hooks/useParsingSettings.ts` | OCR/ASR 设置读取、保存与引擎状态 |
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
-| `desktop/src/bridge/types.ts` | 本轮 DTO re-export `./generated`；未迁移类型、Mock 输入、默认值与预设仍手写 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的本轮 TypeScript 类型，禁止手改 |
+| `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（51 个文件），禁止手改 |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
@@ -97,14 +97,15 @@
 - 模型提供商：卡片显示名称、kind、密钥状态圆点、当前标记与“编辑/设为当前/删除”；删除需内联确认。添加支持预设（OpenCode Go / OpenAI 兼容 / Ollama）或自定义，添加后进入编辑。
 - 编辑器：显示名称、Base URL、Key 环境变量、Key（password 输入 + 显示/隐藏，注明留空保留、显式清除才删除）、模型行（单选当前模型、删除后回退到剩余首个）、“获取模型”（候选搜索 + 复选 + 全选/清空/添加所选）、“测试连接”、“撤销修改”；OpenCode Go 端点不匹配时提示并可“改用 Go 端点”。
 - 保存顺序：`saveModelProviders(providers, activeProvider)` → 对有草稿密钥或清除标记的提供商逐个 `updateModelProviderKey` → 用最后一次响应刷新草稿；成功提示“密钥不包含在任何读取响应中”。
-- 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）与 ASR（`auto`/`faster_whisper`/`whisper`/`whisper_cpp`/`off`），保存后重新读取 `parsing_status` 展示引擎可用性。
+- 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）与 ASR（`auto`/`off`/`whisper_cpp` 可用；下拉仍保留旧 `faster_whisper`/`whisper` 选项，核心会以稳定错误拒绝，见「已知限制」），保存后重新读取 `parsing_status` 展示引擎可用性。
+- whisper 模型区提供状态、档案下载/取消/进度、导入本地文件与指定路径；只显示文件名/大小/可用性，不显示本机绝对路径。
 
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 26 个方法，全部异步，失败抛 `DesktopBridgeError`。错误码类型是稳定码载体 `string`：旧六类传输码仍可用于桥接自身错误，嵌入式核心的 `validation_error`/`unsupported_operation`/`secret_not_supported` 等领域码原样透传，不再折成 `core_error`。
+- `DesktopBridge` 共有 32 个方法（30 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。错误码类型是稳定码载体 `string`：嵌入式核心的 `validation_error`/`unsupported_operation`/`secret_not_supported` 等领域码原样透传，不再折成 `core_error`。
 - Mock：内存条目与会话；`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件，每次 `agentEvents` 最多返回 5 条；未知运行抛 `not_found`；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`，更新只改 `configuredDataDir` 并置 `restartRequired`。
-- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。`captureText`/`searchItems`/`getItem` 使用 generated DTO，其余 21 个数据方法由 Rust 返回 `unsupported_operation`；`pickFiles`/`openMainWindow` 保留。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true` 并写明本轮能力边界。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 30 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
 
 ## 不变量与安全约束
 
@@ -117,11 +118,11 @@
 
 ## 已知限制
 
-- **21 个数据 command 尚未移植**：文件收入、任务、Agent、模型/存储/解析设置在真实 Tauri 中统一 `unsupported_operation`，M2–M7 逐项恢复；相关 UI 与 Mock 测试不能证明真实后端可用。
-- 文本竖切已完成真实 WebView 收入→列表/详情→搜索→重启验收；窗口退出生命周期、文件拖放、Agent、设置及其他 GUI 路径仍未人工验收。
-- 生产 sidecar 打包未完成，桌面端只能靠 `INFOWORLD_CORE_EXECUTABLE` 或已有核心运行（`desktop/README.md`；见 `desktop-tauri.md`）。
+- 设置页 ASR 下拉仍保留 `faster_whisper`（旧 Python 引擎）与 `whisper` 选项，核心会明确拒绝；当前可用 ASR 只接受 whisper-cli（`whisper_cpp`）。这是 UI 待清理项，不影响 Rust 链路。
+- M7 已在隔离目录真实 GUI 验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；真实大模型下载/推理未在 GUI 中验收，安装包（NSIS/MSI）与干净机器验收由 M8 继续。
+- 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球、拖放）只有 Windows 实现验证。
 - 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。
-- 与设计差异：Agent 输入区文案仍写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊（`AgentPanel.tsx`）。设计（`agent-history-design.md` §1、§6）要求可列出并继续提问，代码行为已满足，仅该文案过期。
+- 与设计差异：Agent 输入区文案曾写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊；M7 界面已接历史会话，文案以实际组件为准。
 - Mock 无文件收入、无后台任务、无真实模型调用：相关按钮在 Mock 下隐藏或明确拒绝，不能据此判断真实链路。
 - 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
 
@@ -142,10 +143,11 @@
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
 | `desktop/src/bridge/TauriDesktopBridge.test.ts` | generated `LibraryItem` 夹具校验、嵌入式运行说明与能力边界、收入/查询/详情及旧命令参数形状、`unsupported_operation`/`validation_error`/`secret_not_supported`/未来码原样透传、空 code 回退、普通异常 `core_unavailable` |
 
-M1.5 由主代理执行 `npm test -- --configLoader runner --pool=threads`：12 个测试文件、**86 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过。真实 WebView 隔离库的收入、列表、详情、搜索与重启持久化也已通过。
+M7 由主代理执行 `npm test`：**12 个测试文件 / 94 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过；隔离目录真实 WebView 完成收入、文件收入+默认 Worker、Agent 流式/历史、设置闭环。M8 T1 复跑见 [`../implementation-review-round17.md`](../implementation-review-round17.md)。
 
 ## 变更记录
 
+- 2026-11-29：M7 完成全页面生成类型接线（任务、Agent 流式/历史、模型提供商、whisper 模型、存储/解析设置）并保留 Mock 边界；M8 T1 按当前实现修正桥接方法数、命令清单与 Python/unsupported 过期表述。涉及 `desktop/src/bridge/**`、`desktop/src/components/**`、`desktop/src/hooks/**`；验证：前端 **94 passed / 12 files**，typecheck/build 通过，真实 GUI 见 round16。
 - 2026-11-28：本轮桌面 DTO 改为 re-export `ts-rs` 产物，Tauri 桥接声明嵌入式单核心并原样透传稳定领域码，未移植 21 个数据方法明确 `unsupported_operation`。涉及 `desktop/src/bridge/{types.ts,DesktopBridge.ts,TauriDesktopBridge.ts,TauriDesktopBridge.test.ts}` 与 `desktop/src/bridge/generated/`；验证：**12 文件 / 86 passed**，typecheck/build 通过，隔离 WebView 重启竖切通过。
 - 2026-11-28：条目详情增加格式徽标与 `formatLabel` 映射，`LibraryItem` 增加可选 `format`；Mock 种子与文本收入补格式；涉及 `desktop/src/bridge/types.ts`、`desktop/src/components/ItemDetail.tsx`、`desktop/src/bridge/MockDesktopBridge.ts`；验证：`npm test -- --configLoader runner --pool=threads` → 12 个文件 / 85 项通过，`npm run typecheck` 通过。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

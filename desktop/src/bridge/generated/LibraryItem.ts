@@ -5,4 +5,8 @@ import type { ItemType } from "./ItemType";
 import type { SecurityLevel } from "./SecurityLevel";
 import type { StorageMode } from "./StorageMode";
 
-export type LibraryItem = { id: string, title: string, primaryType: ItemType, content: string, tags: Array<string>, category?: string, format?: ItemFormat, source: ItemSource, securityLevel: SecurityLevel, saveMode: StorageMode, createdAt: string, updatedAt: string, revision: number, };
+export type LibraryItem = { id: string, title: string, primaryType: ItemType, content: string, tags: Array<string>, category?: string, format?: ItemFormat, source: ItemSource, securityLevel: SecurityLevel, saveMode: StorageMode, createdAt: string, updatedAt: string, revision: number, 
+/**
+ * Soft-deletion timestamp; only populated by `include_deleted` reads.
+ */
+deletedAt?: string, };

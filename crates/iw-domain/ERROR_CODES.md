@@ -1,16 +1,14 @@
 # iw-domain 稳定错误码表
 
-> 生成方式：`tools/scan_codes.py` 扫描 `src/infoworld/**/*.py` 中
-> `default_code = "..."` 与 `code="..."` 两种字面量，去重并按
-> `file:line` 记录首次出现位置；随后叠加 M0 契约的排除清单；最后由
-> `tools/gen_error_codes.py` 渲染本表。**不要手改表格**，改脚本重新生成。
+> **状态（M8，2026-11-29）：冻结的历史对照表。** 本表由 M8 前的 Python 实现生成，
+> 旧 Python 代码已从仓库删除，`tools/` 下的两个生成脚本仅作为历史资料保留，
+> 不再能重新扫描生成。**当前权威集合以 `crates/iw-domain/src/error.rs` 的
+> `ErrorCode::ALL` 为准**（`as_str()` 与 serde 由测试保证）；下表「来源」列只用于
+> 历史溯源，不表示 Python 仍是运行依赖。
 >
-> 重新生成（仓库根目录）：
->
-> ```pwsh
-> python crates/iw-domain/tools/scan_codes.py . | Out-File -Encoding utf8 codes.json
-> python crates/iw-domain/tools/gen_error_codes.py codes.json crates/iw-domain
-> ```
+> 历史生成方式：`tools/scan_codes.py` 扫描 M8 前 Python 实现中的
+> `default_code = "..."` 与 `code="..."` 两种字面量，去重并按 `file:line` 记录首次
+> 出现位置；随后叠加 M0 契约的排除清单；最后由 `tools/gen_error_codes.py` 渲染本表。
 
 ## 统计
 

@@ -305,6 +305,11 @@ describe("AgentPanel", () => {
           id: "old-user",
           role: "user",
           content: "以前的问题",
+          // 真实核心的用户消息不带这些字段的语义值；generated 类型按
+          // AgentSessionMessage 的 wire 形状要求它们存在（steps 为 null）
+          status: null,
+          mode: null,
+          steps: 0,
           citations: [],
           createdAt: summary.createdAt,
         },
@@ -418,6 +423,9 @@ describe("AgentPanel", () => {
             id: "old-user",
             role: "user",
             content: "历史里的问题",
+            status: null,
+            mode: null,
+            steps: 0,
             citations: [],
             createdAt: summary.createdAt,
           },

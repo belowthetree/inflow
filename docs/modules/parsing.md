@@ -1,5 +1,7 @@
 # 模块：解析与分类（parsing）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-parsing.md`](rust-parsing.md)。**
+
 > 代码位置：`src/infoworld/parsing/`、`src/infoworld/classification.py`
 > 相关设计：[总体设计](../information-butler-design.md) §7 可扩展解析与信息收入、§8.1 分类体系、§8.2 分块与索引；[RAG/Agent/MCP 设计](../rag-agent-mcp-design.md) §2 数据模型；[后台整理 Agent 设计](../background-organization-agent-design.md)（目标，未实施）；审查记录：[round4](../implementation-review-round4.md) §2、[round5](../implementation-review-round5.md) §4
 
@@ -133,3 +135,4 @@
 - 2026-11-28：格式从标签中拆为独立字段 `Item.format`（schema v6），`classify_item` 只保留类别与关键词标签，新增扩展名/MIME/类型三级格式判定；涉及 `src/infoworld/classification.py`、`src/infoworld/domain/{enums,models,validation}.py`、`tests/test_classification.py`；验证：`pytest -q tests/test_classification.py` → 通过（见本轮总体验证记录）。
 - 2026-11-28：新增[后台知识整理 Agent 目标设计](../background-organization-agent-design.md)，明确规则分类基线、已有词表/关联证据、人工字段锁与派生分类双基线 CAS；**仅设计，本次未修改分类代码**；涉及 `docs/background-organization-agent-design.md`、`docs/README.md`、本文件；验证：`git diff --check` 与自定义 Markdown 链接/JSON/围栏检查 → 通过（仅文档，未跑代码测试）。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
+

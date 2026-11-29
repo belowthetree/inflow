@@ -18,7 +18,9 @@ pub mod error;
 pub mod ids;
 pub mod limits;
 pub mod models;
+pub mod redact;
 pub mod retrieval;
 pub mod validate;
 
 pub use error::{ErrorCode, IwError, Result};
+pub use redact::redact_sensitive;

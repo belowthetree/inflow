@@ -101,7 +101,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 
 ### 对象库（`objects`）
 
-SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex）。写入顺序为「`<root>/tmp/put-<uuid>.tmp` → 写完 → `sync_all` → 原子 `rename`」，失败只留临时文件不留半截对象；同内容第二次写入命中已有文件，返回 `deduplicated = true`；`put_file` 1 MiB 分块流式读取；`cleanup_temporary_files` 只扫 `<root>/tmp/*.tmp`。
+SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex）。写入顺序为「`<root>/tmp/put-<uuid>.tmp` → 写完 → `sync_all` → 原子 `rename`」，失败只留临时文件不留半截对象；同内容第二次写入命中已有文件，返回 `deduplicated = true`；`put_file` 1 MiB 分块流式读取；`cleanup_temporary_files` 只扫 `<root>/tmp/*.tmp`。M3 新增 `read_bytes(key, max_bytes)` 有界只读辅助，供 parse handler 按 asset 大小+1 读取并校验 SHA-256/长度；错误不含物理路径。
 
 ### 数据目录（`paths`）与 ACL
 
@@ -152,7 +152,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | `iw-storage/tests/repositories.rs` | 17 | 往返与字段、`include_deleted`、排序与过滤、limit 0/截断、批量归组、分类更新不动时间戳、乐观并发、**两个连接真并发只有一个赢**、回滚、级联与 FTS 非级联、聚合、chunk 生命周期、坏行映射、**子进程 exit(9) 崩溃恢复** |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
-| `iw-storage/tests/vectors.rs` | 33 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、失败记录与降级恢复、嵌入文本三段 |
+| `iw-storage/tests/vectors.rs` | 37 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段 |
 | `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
 | `iw-storage/tests/paths.rs` | 11 | 四级优先级、`can_update`、损坏 bootstrap 回落、相对路径/`~`/未知字段、更新后重读一致、写入不覆盖目标库、非法形状不落盘 |
 | `iw-storage/tests/platform.rs` | 12 | SDDL 内容只含 SY+用户、新建文件继承、`current_sddl`、DPAPI 往返、空实现 fail-closed |
@@ -165,6 +165,9 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 
 ## 变更记录
 
+- 2026-11-29：M4 T2 审查新增 `EmbeddingIndexProgress`/`progress()`，为 hybrid 提供真实 expected/pending 覆盖计数与可见性过滤；无 schema 变化。验证：vectors **37 passed**、全仓 **770 passed**，rustfmt/clippy 通过。
+- 2026-11-29：M4 T1 为 EmbedHandler 新增 `GuardDecision` 与 `index_document_with_guard`/`index_item_with_guard`，guard 在写事务内、代际复核后、delete/insert 前执行；Skip 零写、Err 回滚，原入口行为不变。验证：vectors **36 passed**、storage **153 passed**、全仓 **748 passed**。
+- 2026-11-29：M3 为真实 parse handler 新增 `ObjectStore::read_bytes` 有界只读辅助，managed 输入校验 key、长度与 SHA-256；无 schema 变化。涉及 `crates/iw-storage/src/objects.rs`；验证：全仓 **711 passed**，handler 的缺失/损坏/超限对象测试通过。
 - 2026-11-28：M2 schema 升 `user_version=2`，新增 `locks` 与 v1→v2 immediate 原子迁移、并发 opener 幂等及失败回滚测试；domain additive 补 `lease_expired`。涉及 `crates/iw-storage/src/{schema,db}.rs`、`crates/iw-storage/tests/schema.rs`、`crates/iw-domain/src/error.rs`、`ERROR_CODES.md`；验证：`scripts\check.cmd -Package iw-storage` → **147 passed / 0 failed**，全 workspace **356 passed**。
 - 2026-11-28：M1.5 新增 `index_document_in_transaction`，让文本收入的 item/source/document/revision 与活动代际 chunks/FTS 在同一事务提交；`index_document` 委托同一实现，新增事务内提交、调用方失败、故障 chunker 和幂等测试。涉及 `crates/iw-storage/src/index.rs`、`crates/iw-storage/tests/index.rs`；验证：`scripts\check.cmd -Package iw-storage` → **144 passed / 0 failed**，全 workspace **316 passed**。
 - 2026-11-28：M1 落地 `crates/iw-storage`（schema v1：28 表 + 2 FTS；`Db` 写事务/读快照/错误映射；items·sources·assets·documents·chunks·revisions 仓储与乐观并发；trigram MATCH 与按词转义的 LIKE 分流；索引代际与 `Chunker` trait；f32 点积向量索引与 `Embedder` trait；内容寻址对象库；数据目录解析与 ACL 门禁；DPAPI `SecretStore`、SDDL `DirAcl`、`secrets.json`），并新增 `iw-domain` 的 `models`/`retrieval` 值对象与测试。涉及 `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs`、`crates/iw-domain/tests/`、`Cargo.toml`（新增 `base64`/`sha2`/`rusqlite`/`windows`、`libsqlite3-sys` debug 关闭）。验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` **286 passed、0 failed**（domain 138、storage 140、testkit 8）；`.venv` `pytest -q` → 1162 passed（Python 侧未改动）。

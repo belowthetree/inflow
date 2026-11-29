@@ -1,5 +1,7 @@
 # 持久记忆（memory）
 
+> **历史归档（M8，2026-11-29）：本文件描述的 Python 实现已从仓库删除，仅保留为历史记录，不代表当前状态，也不构成运行依赖。当前实现见 docs/README.md 的 Rust 模块索引：[`rust-memory.md`](rust-memory.md)。**
+
 > 覆盖代码：`src/infoworld/domain/memory.py`、`src/infoworld/memory/`、`src/infoworld/storage/database.py`（schema v5）、`src/infoworld/jobs/`（jobs v2）、相关 IPC/CLI/MCP/Agent 接入。
 > 设计依据：`docs/persistent-memory-design.md`；本轮实施计划与文件边界：`docs/persistent-memory-implementation.md`。
 
@@ -289,3 +291,4 @@
 ## 变更记录
 
 - 2026-11-27：实现持久记忆 P0–P3 核心（schema v5、jobs v2、行为事件、7/30/90 需求、组成、完成度、条目/修订/证据、遗忘与抑制、自动上下文、日/月快照、状态与四个后台任务），并接入 `MemoryService` 门面、`InfoService`、`ApplicationAPI` 15 个方法/`_PUBLIC_OPERATIONS`、IPC 57 条白名单与 `RemoteApplicationAPI`、CLI `memory` 10 个子命令、MCP `memory:read` 只读工具与 Agent `memory_find`/`memory_read`，以及 11 个显式入口的行为采集；涉及 `domain/memory.py`、`memory/`、`storage/database.py`、`jobs/`、`api/`、`ipc/`、`cli.py`、`mcp_server.py`、`agent/`、`services/info_service.py`；验证：`pytest -q` → 1122 passed（记忆核心 13 个文件 204 passed、入口层 4 个文件 41 passed；详见 `docs/implementation-review-round7.md`）。
+

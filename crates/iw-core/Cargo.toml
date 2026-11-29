@@ -8,13 +8,26 @@ description = "InfoWorld use-case facade and generated desktop contracts"
 default = []
 
 [dependencies]
+iw-agent = { path = "../iw-agent" }
 iw-domain = { path = "../iw-domain", features = ["ts-rs"] }
+iw-jobs = { path = "../iw-jobs" }
+iw-memory = { path = "../iw-memory" }
+iw-parsing = { path = "../iw-parsing" }
+iw-rag = { path = "../iw-rag" }
 iw-storage = { path = "../iw-storage" }
 chrono.workspace = true
+# The controlled whisper.cpp model download is the only network path in the
+# core besides the RAG providers; the workspace already pins reqwest/rustls for
+# `iw-rag`, so this adds no new external crate.
+reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ts-rs.workspace = true
+# The wire DTOs use serde `alias` for the snake_case payloads produced by the
+# existing JSON facades; ts-rs ignores aliases for output, and this feature keeps
+# its proc macro from warning about the attribute on every build.
+ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 
 [dev-dependencies]
 iw-testkit = { path = "../iw-testkit" }

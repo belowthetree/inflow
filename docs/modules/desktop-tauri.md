@@ -1,90 +1,113 @@
 # 模块：桌面桥接（desktop-tauri）
 
 > 代码位置：`desktop/src-tauri/src/`
-> 相关方案：[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M1.5、[第十轮审查](../implementation-review-round10.md)
-> 状态：**M1.5 嵌入式单核心已交付（2026-11-28）**；旧命名管道客户端仅作 M7 删除前的参考，数据 command 不可达。
+> 相关方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M7、§16、[`../implementation-review-round16.md`](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 状态：**M7 已交付（2026-11-29）；M8 已产出真实 NSIS/MSI（诊断版，缺 whisper-cli + 未签名）并完成 T3 本机验收**；旧 `core/**` 参考实现已删除，桌面 30 个数据 command 全部直连进程内 `IwCore`。干净 Win11 验收仍缺，M8 不标记交付。
 
 ## 职责与边界
 
-- 当前桥接只做：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心。文本收入、列表/搜索、详情不再经过 Python sidecar、命名管道、令牌或 `runtime/core.json`。
-- `lib.rs` 负责启动装配与窗口生命周期；`bridge.rs` 负责 `spawn_blocking`、参数限幅和未移植能力拒绝，不实现检索、分类、索引等业务规则。
-- `iw-core::dto` 与 `iw-core::IwError` 是这三条命令的唯一 DTO/错误契约；不再经过旧 `core/dto.rs` 的 snake→camel 映射。
-- 旧 `desktop/src-tauri/src/core/**` 暂时保留编译与测试，便于 M7 前核对并删除；`pub mod core` 只是避免切换后旧入口 dead_code 的过渡可见性，不是 UI 数据入口。
+- 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
+- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`bridge.rs` 只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
+- 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
+- DTO 唯一来源是 `crates/iw-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
 ## 关键文件
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `setup` 创建并管理 `Arc<IwCore>`，注册 26 个 command，保留窗口退出钩子 |
-| `desktop/src-tauri/src/bridge.rs` | 三条嵌入式 command、21 条统一拒绝、文件选择与主窗口唤起 |
-| `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 新增唯一核心路径依赖 `iw-core = { path = "../../crates/iw-core" }` |
-| `desktop/src-tauri/src/core/**` | 旧 IPC/DTO/sidecar 参考实现；本轮没有生产数据路径，M7 删除 |
-| `crates/iw-core/src/{core,dto}.rs` | 嵌入式 facade 与三条命令的真实 DTO/错误来源 |
-| `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP 与打包配置 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、32 个 command 注册、退出时 Agent/Worker 清理 |
+| `desktop/src-tauri/src/bridge.rs` | 30 个数据 command、参数限幅、`run_core_blocking`、`pick_files`/`open_main_window` |
+| `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
+| `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
+| `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
+| `desktop/src-tauri/build.rs` | Tauri 构建脚本；dev/test 在打包输入未暂存时隐去安装包资源，release 严格校验 |
+| `scripts/prepare-tauri-bundle.ps1` | 打包前暂存真实 `infoworld`/`pdfium.dll`（可选真实 `whisper-cli`），缺资源即失败 |
+| `crates/iw-core/src/dto.rs`、`desktop` feature | 全部 wire DTO 与 ts-rs 导出 |
+| `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 转发与 `IwError` 保留（稳定码不折回） |
+| `desktop/src/bridge/types.ts`、`generated/` | 前端只 re-export 生成类型 |
 
 ## 当前实现
 
-### 启动与单核心不变量
+### 启动与生命周期
 
-- `setup` 首先执行 `IwCore::open(None)?`，内部按 `resolve_data_dir → prepare_data_dir → Db::open → ensure_current` 启动；失败直接让 setup 失败，**没有 Python 回退**。
-- 旧 `CoreManager` 仍 manage，仅因为未移植 command 的 `State` 类型仍存在；它不接收任何可执行数据闭包，退出时 `owned_child` 恒为空，清理为 no-op。
-- 两套核心默认都使用 `<data>/infoworld.db`，因此本轮刻意不让“新三命令走 Rust、旧命令继续 Python”的混合模式出现，避免双写和 schema 冲突。
+- `setup` 首先 `IwCore::open(None)?`：数据目录按 `resolve_data_dir → prepare_data_dir → Db::open → ensure_current` 打开；失败直接让 setup 失败，**没有 Python 回退**。
+- 随后 `start_worker()?` 启动默认 parse/embed/memory WorkerPool；`jobs.worker` 锁获取失败会让 setup 失败，不出现“捕获了却没人处理”的假成功。
+- 退出 `RunEvent::Exit`：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
+- 前端 `TauriDesktopBridge.info` 明确 `runtime: "tauri"`、`storage: "local-core"`、`persistence: true`；浏览器预览才是 Mock。
 
 ### Command 清单
 
-| 类别 | 命令 | 当前行为 |
-| --- | --- | --- |
-| 嵌入式数据 | `capture_text`、`search_items`、`get_item` | `State<Arc<IwCore>>` + `spawn_blocking`，直接返回 `iw-core` DTO 或 `IwError` |
-| 纯窗口 | `pick_files`、`open_main_window` | 保留原生多选与主窗口唤起；选择文件后 `capture_file` 仍会明确报未移植 |
-| 未移植数据（21） | `capture_file`、jobs、Agent、模型、存储、解析设置 | 统一在 `run_blocking` 立即返回 `unsupported_operation`，不执行旧 `CoreManager` 闭包 |
+32 个 command = 30 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+
+| 类别 | 命令 |
+| --- | --- |
+| 收入 | `capture_text`、`capture_file` |
+| 列表/搜索/详情 | `search_items`、`get_item` |
+| 任务中心 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job` |
+| Agent | `agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` |
+| 模型设置 | `get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model` |
+| 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
+| whisper 模型 | `get_whisper_model_status`、`download_whisper_model`、`cancel_whisper_model_download`、`whisper_model_download_progress`、`import_whisper_model`、`set_whisper_model_path` |
+| 纯窗口 | `pick_files`、`open_main_window` |
 
 ### 参数、返回与错误
 
-- `capture_text(input)` 直接调用 `IwCore::capture_text`；返回 `CaptureTextResult`，文本 `jobId=null`。
-- `search_items(query, limit)` 先 trim：空查询调用 `list(limit.unwrap_or(50).clamp(1,200), 0)`；非空查询调用 `search(trimmed, limit.unwrap_or(50).clamp(1,100))`。`query` 返回 trim 后文本，`total` 为本页条数。
-- `get_item(id)` 直接调用核心；非法 UUID 为 `validation_error(field=item_id)`，不存在/软删除为 `Ok(None)`。
-- 三条命令的 join 失败映射为不含路径的 `internal_error`。核心错误保留原始稳定码与 `details`，不映射为旧 `invalid_input/not_found/core_error` 等传输类别。
-- `run_blocking` 对旧命令只接收并丢弃闭包，直接返回 `CoreError { code: "unsupported_operation", ... }`；不调度 worker，不伪造空任务列表、默认设置或成功结果。
+- `search_items(query, limit)`：空查询走 `list`（默认 50、上限 200）；非空查询 trim 后走 `search`（默认 50、上限 100）；`total` 为本页条数，`query` 为 trim 后文本。
+- `get_item(id)`：非法 UUID → `validation_error(field=item_id)`；不存在/软删除 → `null`。
+- `capture_file(path)` 固定 `enqueue_parse=true`，返回真实 parse job id，由桌面默认 Worker 处理。
+- `list_jobs` 默认 50、上限 200；`list_agent_sessions` 默认 30、上限 100。
+- 所有错误返回核心 `IwError {code,message,details}`；`run_core_blocking` 的 join 失败映射为不含路径的 `internal_error`，不把稳定码吞成通用错误。
+- 前端保留非空稳定码；只有空 code 回退 `core_error`、非结构化异常回退 `core_unavailable`。
 
-### 旧代码的机械 lint 修正
+### 窗口能力
 
-为让全量 clippy `-D warnings` 通过，旧模块做了四处无行为变化的修正：字符匹配改数组、`CoreError::core_error` 方法改名 `failure`（序列化 `core_error` 字符串不变）、`sidecar_candidates` 移到测试模块前。没有使用 `#[allow]`。
+- `pick_files` 使用 Windows 原生多选文件对话框，只返回用户显式选择的路径，不读取内容。
+- `open_main_window` 把悬浮球唤起的主窗口带到前台；两者不触碰核心。
+
+### 打包与运行时资源（M8 T2）
+
+- `npm run tauri build` 的 `beforeBuildCommand` 先构建前端，再执行 `scripts/prepare-tauri-bundle.ps1`；脚本从当前源码构建 release `infoworld`（`iw-cli`）并复制真实 `pdfium.dll`，`whisper-cli` 只能来自真实文件（参数/`INFOWORLD_WHISPER_CLI`/已暂存/PATH），缺失时明确失败、不建占位。
+- `tauri.conf.json`：`externalBin` 收录 `infoworld`/`whisper-cli`（源文件名带 `x86_64-pc-windows-msvc` 后缀），`resources` 把 `pdfium.dll` 映射到资源目录；NSIS `currentUser` + WebView2 `downloadBootstrapper(silent)`；NSIS/MSI 双 target。
+- `lib.rs::configure_bundled_resources` 在 `IwCore::open` 前解析 `resource_dir()`/exe 目录中真实存在的 `pdfium.dll`、`whisper-cli.exe`，仅在调用方未设置环境变量时导出 `IW_PDFIUM_DLL` / `INFOWORLD_WHISPER_CLI`。缺少可选 sidecar 不阻止启动。
+- 主程序安装名为 `infoworld-desktop.exe`：Windows 大小写不敏感，若改成 `InfoWorld.exe` 会与 CLI `infoworld.exe` 冲突（实测 WiX ICE30），故不设置 `mainBinaryName`；详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
+- 真实结果与未验证项（whisper-cli 缺失、未签名、WebView2 启动异常）同样登记在 `desktop-contract.md` §7，不在本文件重复。
 
 ## 不变量与安全约束
 
-1. 任何数据 command 不得启动或连接 Python sidecar；不得重新形成双核心写同一数据库。
-2. 只有 facade 能拥有业务写入；桌面不直接读写 SQLite、不导入 Python Repository、不拼接 Shell。
-3. 核心启动失败必须显式失败；不得用 Mock/旧核心掩盖。未移植命令必须返回稳定 `unsupported_operation`。
-4. 核心 DTO/错误直接来自 `iw-core`；禁止再增加一套手写 camelCase 映射或吞掉稳定码。
-5. 旧 `CoreManager` 的数据闭包不得执行；测试必须持续证明这一点。文件选择和窗口唤起不属于核心数据能力，可独立保留。
-6. 密钥与秘密不进入日志、错误或 DTO；文件选择器只返回用户显式选择的路径，不读取文件内容。
+1. 任何数据 command 不得启动或连接 Python sidecar；不得形成双核心写同一个数据库。
+2. 只有 `iw-core` facade 拥有业务写入；桌面不直接读写 SQLite、不导入存储仓储、不拼 Shell。
+3. 核心启动失败或 Worker 启动失败必须显式失败；不得用 Mock/旧核心掩盖。
+4. DTO/错误直接来自 `iw-core`；禁止新增手写映射或吞掉稳定码。
+5. Agent 流式通过 `agent_start` + 游标 `agent_events` 拉取，取消经 `agent_cancel` 传播；事件不落成持久 UI 状态之外的副作用。
+6. 密钥与秘密不进入日志、错误、DTO 或读取状态；模型下载只接受固定档案 id，不接受任意 URL。
 
 ## 已知限制
 
-- 21 个数据 command 尚未移植，M2–M7 逐项恢复；文件选择器仍可使用，但文件收入会明确失败。
-- 旧 `core/**` 暂时为 `pub`，是 M7 删除前的过渡可见性；需要随旧模块一起移除，不作为长期公共 API。
-- 旧 `sidecar_round_trip_and_graceful_shutdown` 仍 `#[ignore]`，需要 Python 核心，本轮未运行；它不是嵌入式核心验收。
-- 真实 WebView 只验收了文本收入→列表/详情→搜索→重启持久化；setup 打开失败、blocking join 失败、Agent/设置/文件拖放等 GUI 路径未验证。
-- 生产打包、签名、NSIS/MSI 和 M7 的旧 IPC 文件删除尚未执行。
+- **发布未完成**：已用真实二进制生成 NSIS/MSI 诊断安装包（不含 `whisper-cli`，未签名）；默认 `npm run tauri build` 在缺少真实 `whisper-cli.exe` 时按预期失败。干净 Win11 安装/GUI 启动仍阻塞：本机安装路径启动时 WebView2 环境创建失败（`0x800700AA`），同字节 exe 在构建目录可启动。详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
+- 安装后 CLI 已实测：包内 `pdfium.dll` 解析 25 页中文 PDF 成功；桌面 GUI 在安装路径的启动证据仍缺。
+- M7 真实 GUI 已验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码（开发目录启动）；真实大模型下载/推理未在 GUI 中验收。
+- 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球）仅有 Windows 实现验证。
+- 模型与 `pdfium.dll` 不随源码仓库分发；开发期 PDF 测试依赖 `IW_PDFIUM_DLL` 或本机开发环境提供的 DLL；安装包由 `prepare-tauri-bundle.ps1` 暂存真实 DLL。
+- `agent_events` 用游标轮询而非 Tauri Channel；事件顺序与完成的跨进程语义由 core 保证，真实高并发 UI 压力未测。
 
 ## 测试
 
 | 范围 | 覆盖 |
 | --- | --- |
-| `bridge::guard_tests` | 手动 poll `run_blocking` 一次即返回 `unsupported_operation`，闭包内 `AtomicBool` 保持 false，未调度 worker |
-| `bridge::tests` | 原生多选缓冲区解析：单选、多选、空选择 |
-| 旧 `core/api`、`core/dto`、`core/connection` | M7 删除前继续验证旧映射和参数形状，不能作为嵌入式生产路径证明 |
-| 旧 `core/manager` | 1 个 Python sidecar e2e 保持 ignored，未执行 |
+| `bridge::command_tests`（5） | 阻塞池成功/错误透传、panic → 无路径 `internal_error`、空/非空查询限幅、文件收入真实 parse job、Worker/Agent 关闭接线 |
+| `bridge::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
+| `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
+| `tests/no_legacy_core.rs`（2） | 命令清单冻结为 32 个；旧 `core` 模块与 sidecar 路径不存在 |
+| generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
+| 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
-主代理实际执行：
-
-- `cargo fmt --all --check`：通过。
-- `cargo clippy --all-targets -- -D warnings`：0 警告。
-- `cargo test`：**59 passed / 0 failed / 1 ignored**，doc-tests 0。
-- `cargo build`：通过；隔离数据目录下真实 WebView 收入、列表、详情、搜索和重启持久化全部通过，未生成 `runtime/core.json`。
+M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed / 0 ignored**（8 个 bridge + 2 个 `no_legacy_core` + 1 个 `resource_tests`）；M8 T1 时基线为 10 passed。全仓 `cmd /c scripts\check.cmd` → rustfmt/clippy 0 警告、92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（含多进程子进程重复打印的 3 条，与 M7/T1 同口径）。M7 真实 WebView 在隔离目录完成收入→列表/详情→搜索→重启→Agent 流式/历史→设置验收（开发目录启动）。
 
 ## 变更记录
 
+- 2026-11-29（M8 T3）：最终审计复跑全绿（desktop Rust **11 passed**、workspace 1491 passed 同口径、前端 94 passed）；安装路径 CLI/GUI 冒烟与中文+空格路径安装通过，C 盘非管理员卸载/重装/数据保留闭环通过；工作区目录内卸载失败定位为本机沙箱/ACL 环境坑（非包缺陷）；MSI 实装需管理员未验证。仅文档更新；证据日志 `target/m8-t3-*.log`，细节见 `desktop-contract.md` §7 与 round17 §3 T3。
+- 2026-11-29（M8 T2）：补 Tauri 安装包配置（`externalBin`/`resources`/WebView2/NSIS currentUser）、`build.rs` dev/test 资源跳过、`lib.rs` 打包资源解析与 `resource_tests`、`scripts/prepare-tauri-bundle.ps1`；真实 NSIS+MSI 诊断版构建，安装后 CLI 中文 PDF 解析通过；whisper-cli/签名/安装路径 GUI 启动仍缺失。涉及 `desktop/src-tauri/{tauri.conf.json,build.rs,src/lib.rs}`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`；细节见 `desktop-contract.md` §7。
+- 2026-11-29：M7 删除旧 `core/**` sidecar 参考，30 个数据 command 全部直连 `Arc<IwCore>`，默认 Worker 启动/退出清理与 whisper 模型 command 接入；本文件按当前实现重写并指向 `docs/desktop-contract.md`。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`desktop/src/bridge/**`；验证：desktop Rust **10 passed**、前端 **94 passed**、真实 GUI 通过（详见 round16），M8 T1 复跑见 round17。
 - 2026-11-28：M1.5 将 `capture_text`/`search_items`/`get_item` 切入进程内 `IwCore`，其余 21 个数据 command 统一 `unsupported_operation`，旧 sidecar 数据闭包不可达；新增 `iw-core` 路径依赖与 guard 测试，旧模块做机械 lint 修正。涉及 `desktop/src-tauri/Cargo.{toml,lock}`、`src/lib.rs`、`src/bridge.rs`、`src/core/{dto,error,client,manager}.rs`；验证：fmt/clippy 通过，**59 passed / 1 ignored**，真实 WebView 重启竖切通过。
 - 2026-11-28：`LibraryItem` DTO 增加 `format: Option<String>` 并映射核心 `format`；修正模块头注释与 README 数据映射表的过期说明；涉及 `desktop/src-tauri/src/core/dto.rs`；验证：`cargo test --offline`（外部 target）→ 58 passed / 1 ignored。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。
