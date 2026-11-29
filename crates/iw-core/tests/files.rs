@@ -410,6 +410,66 @@ fn identical_managed_content_is_physically_deduplicated() {
 }
 
 #[test]
+fn recapturing_the_same_file_folds_into_the_existing_item() {
+    let dir = TempDataDir::new();
+    let source = write_file(&dir, "note.txt", b"same file captured twice\n");
+    let core = open_core(&dir);
+    let first = core
+        .capture_file(CaptureFileInput {
+            enqueue_parse: true,
+            ..CaptureFileInput::new(string(&source))
+        })
+        .expect("first capture");
+    let second = core
+        .capture_file(CaptureFileInput {
+            enqueue_parse: true,
+            ..CaptureFileInput::new(string(&source))
+        })
+        .expect("second capture of the same file");
+
+    assert_eq!(
+        first.item.id, second.item.id,
+        "same path and bytes must reuse the existing item"
+    );
+    assert!(
+        first.job_id.is_some(),
+        "first capture enqueues the parse job"
+    );
+    assert!(
+        second.job_id.is_none(),
+        "repeat capture must not open a duplicate parse job"
+    );
+    let db = storage_db(&dir);
+    assert_eq!(count(&db, "items"), 1, "only one item row");
+    assert_eq!(count(&db, "sources"), 1, "only one source row");
+    assert_eq!(count(&db, "jobs"), 1, "only one parse job row");
+
+    // Same path with changed bytes is a genuinely new capture.
+    std::fs::write(&source, b"same path, new bytes\n").expect("rewrite the file");
+    let third = core
+        .capture_file(CaptureFileInput::new(string(&source)))
+        .expect("capture after content change");
+    assert_ne!(
+        third.item.id, first.item.id,
+        "changed content starts a new item"
+    );
+    assert_eq!(count(&db, "items"), 2);
+
+    // Same path under a different storage mode is also a distinct capture.
+    let reference = core
+        .capture_file(CaptureFileInput {
+            storage_mode: Some(StorageMode::Reference),
+            ..CaptureFileInput::new(string(&source))
+        })
+        .expect("reference capture of the same path");
+    assert_ne!(
+        reference.item.id, third.item.id,
+        "a different storage mode starts a new item"
+    );
+    assert_eq!(count(&db, "items"), 3);
+}
+
+#[test]
 fn capture_file_options_and_empty_files_are_recorded() {
     let dir = TempDataDir::new();
     let source = write_file(&dir, "picture.bin", b"not really an image");

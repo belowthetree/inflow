@@ -42,6 +42,7 @@
 
 - `CaptureFileInput` 固定 10 个字段，默认 managed/normal/local_only、`enqueue_parse=false`。managed 先由 ObjectStore 完整落盘，再在一个事务写 item/source/asset/首 revision 与可选 `parse_document` job；reference 流式 hash/记录 canonical 路径，不复制或修改原文件。inline、目录、缺失/非普通文件、secret 被拒绝，路径错误不回显绝对路径。
 - 返回 `CaptureFileResult { item, job_id }`；无 enqueue 时 job_id=null 且无 job。对象先写允许失败后留下孤儿，但 item/source/asset/revision/job 不允许部分提交；相同 managed 字节物理去重。
+- **同文件重复收入去重（2026-11-30）**：写入前先按规范化路径反查（`find_active_item_by_file_path`），同路径 + 同 storage_mode + 同 SHA-256 直接返回已有条目、`job_id=None`，不再开重复 item/job；内容变化或换 storage_mode 仍是新收入。只挡得住顺序调用，并发同刻双写不保证（桌面为单进程单线程触发，可接受）。
 - `process_jobs(max_jobs)` 在调用线程显式运行，每 pass 重载 parsing/RAG 设置并同时注册真实 ParseHandler/EmbedHandler/记忆维护 handler；ASR scratch 为 `<data>/tmp`。parse 成功同事务入队 embed，embed 用低于 parse 的 `DERIVED_JOB_PRIORITY=-1`，EmbedHandler 自行 ensure_current 与 guarded 写入。成功后详情/分类/搜索与重开均可见，失败保留原文和 revision。M7 起桌面 command、默认 WorkerPool、CLI `process` 与 MCP 都复用同一套 handler 装配。
 
 ### RAG facade 与模型生命周期
@@ -115,6 +116,7 @@
 
 ## 变更记录
 
+- 2026-11-30：修复「同一文件重复收入产生重复 item 与重复解析任务」——`capture_file` 写入前按规范化路径 + storage_mode + SHA-256 反查已有未删除条目，命中则直接返回原条目且 `job_id=None`；新增回归测试 `recapturing_the_same_file_folds_into_the_existing_item`（含内容变化、managed/reference 区分两个反例）。期间抓到并修正一处越界：初版未区分 storage_mode 导致 CLI 既有用例 `add_file_managed_and_reference_and_add_url` 失败，已补 mode 条件。涉及 `crates/iw-core/src/core.rs`、`crates/iw-core/tests/files.rs`、`crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test **全部通过**（files 12/12，含新用例）。
 - 2026-11-29：M8 T1 按 M7 实际状态更新本文件的命令/facade 清单、记忆端口、WorkerPool/CLI/MCP 接线与已知限制；删除 Python 实现后不再引用旧 `src/infoworld` 当前路径。涉及 `docs/modules/rust-core.md`；验证：全仓门禁见 round17。
 - 2026-11-29：M7 交付 32 个桌面 command 的 core 侧 facade、CLI/MCP 用例、默认 WorkerPool 生命周期与 whisper 模型获取；core **115 passed**，全仓 **1491 passed**。
 - 2026-11-29：M6 交付 core 记忆 facade、真实 Agent MemoryReadPort、入口事件与四个维护 handler；支持设置/事件/条目/确认/遗忘/快照/维护与重开。验证：core **74 passed**、iw-memory **229 passed**、iw-agent **191 passed**、全仓 **1393 passed**；真实 GUI/CLI/MCP 未验证。

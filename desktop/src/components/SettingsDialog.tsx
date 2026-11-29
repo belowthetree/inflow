@@ -343,33 +343,40 @@ export function SettingsDialog({
           </button>
         </header>
 
-        <div className="settings-tabs" role="tablist" aria-label="设置分组">
-          {SECTIONS.map((item, index) => (
-            <button
-              type="button"
-              role="tab"
-              id={`settings-tab-${item.id}`}
-              key={item.id}
-              className={`settings-tab${section === item.id ? " is-active" : ""}`}
-              aria-selected={section === item.id}
-              aria-controls={`settings-panel-${item.id}`}
-              tabIndex={section === item.id ? 0 : -1}
-              onClick={() => selectSection(item.id)}
-              onKeyDown={(event) => handleSectionKeyDown(event, index)}
-            >
-              <strong>{item.label}</strong>
-              <span>{item.description}</span>
-            </button>
-          ))}
-        </div>
+        <div className="settings-body">
+          <div
+            className="settings-tabs"
+            role="tablist"
+            aria-label="设置分组"
+            aria-orientation="vertical"
+          >
+            {SECTIONS.map((item, index) => (
+              <button
+                type="button"
+                role="tab"
+                id={`settings-tab-${item.id}`}
+                key={item.id}
+                className={`settings-tab${section === item.id ? " is-active" : ""}`}
+                aria-selected={section === item.id}
+                aria-controls={`settings-panel-${item.id}`}
+                tabIndex={section === item.id ? 0 : -1}
+                onClick={() => selectSection(item.id)}
+                onKeyDown={(event) => handleSectionKeyDown(event, index)}
+              >
+                <strong>{item.label}</strong>
+                <span>{item.description}</span>
+              </button>
+            ))}
+          </div>
 
-        {mock ? (
-          <p className="settings-mock-note">
-            内存 Mock 预览：这里的设置仅修改当前实例，不会写入磁盘或连接真实服务。
-          </p>
-        ) : null}
+          <div className="settings-main">
+            {mock ? (
+              <p className="settings-mock-note">
+                内存 Mock 预览：这里的设置仅修改当前实例，不会写入磁盘或连接真实服务。
+              </p>
+            ) : null}
 
-        <div className="settings-content">
+            <div className="settings-content">
           {section === "model" ? (
             <div
               id="settings-panel-model"
@@ -846,6 +853,8 @@ export function SettingsDialog({
               />
             </form>
           ) : null}
+            </div>
+          </div>
         </div>
       </section>
     </div>

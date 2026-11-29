@@ -68,6 +68,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - sources / assets / documents / revisions / chunks 各有单条与批量接口；批量（`*_for_items`）按 500 个 id 分批（低于 SQLite 999 参数上限）、空输入零 SQL、缺失 id 跳过、不产生空分组。
 - `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
 - 聚合：`item_detail` / `item_details` 一次读齐 item + sources + assets + documents + revisions。
+- 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item（供 capture 去重，见 rust-core.md）。
 - 分页：`limit == 0` 返回空、`limit > 1000` 截到 `MAX_LIST_LIMIT`。
 
 ### 全文检索（`search`）
@@ -166,6 +167,7 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 
 ## 变更记录
 
+- 2026-11-30：新增 `find_active_item_by_file_path` 仓储查询（按 `sources.kind='file'` + 规范化路径反查最新未删除 item，供 `capture_file` 去重）。涉及 `crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test 全部通过。
 - 2026-11-29：记录「不打开 Python 时代旧库」的已知限制与处置方式（旧 `user_version=5/6` > Rust `SCHEMA_VERSION=2`，启动 panic `schema_error`；处置：旧数据目录改名备份后全新启动）；仅文档更新，无代码改动；验证：本机 `~/.infoworld` 重命名为 `.infoworld.python-backup-20261129` 后 `infoworld-desktop.exe` 默认数据目录启动 20 秒存活、新库创建成功。
 - 2026-11-29：M4 T2 审查新增 `EmbeddingIndexProgress`/`progress()`，为 hybrid 提供真实 expected/pending 覆盖计数与可见性过滤；无 schema 变化。验证：vectors **37 passed**、全仓 **770 passed**，rustfmt/clippy 通过。
 - 2026-11-29：M4 T1 为 EmbedHandler 新增 `GuardDecision` 与 `index_document_with_guard`/`index_item_with_guard`，guard 在写事务内、代际复核后、delete/insert 前执行；Skip 零写、Err 回滚，原入口行为不变。验证：vectors **36 passed**、storage **153 passed**、全仓 **748 passed**。

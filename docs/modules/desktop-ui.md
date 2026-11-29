@@ -43,6 +43,7 @@
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
+| `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
 | `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
 | `desktop/src/platform/tauriWindow.ts` | 运行时判定、悬浮窗尺寸（96×96 / 372×324）、原生拖动 |
 | `desktop/src/styles.css` | 全局样式（浅色主题、导航、卡片、悬浮球） |
@@ -53,6 +54,8 @@
 
 ### 界面结构与页签
 
+- 2026-11-30 起界面采用新视觉：扁平化卡片式，浅色为「焦糖暖纸」（`#f5f1e9` 暖纸底 + `#c07f2e` 焦糖强调），深色为「暖夜」（`#161210` 暖棕黑 + `#d69a5b` 焦糖暖光），全部颜色经 CSS 变量与 `[data-theme="dark"]` 覆盖块驱动；侧栏由墨绿渐变改为浅色扁平面板。
+- 主题切换：`lib/theme.ts` 读写 localStorage `infoworld.theme`（仅 `light`/`dark`，默认 light），`main.tsx` 与 `floating.tsx` 挂载前 `applyInitialTheme()` 防闪烁；`App` 侧栏底部有「深色模式/浅色模式」切换按钮（`aria-label` 随当前主题变化）。
 - `App` 默认页签为 `agent`；两个 `role="tab"` 按钮（`workspace-tab-agent|library`）带 `aria-selected`、`aria-controls`，仅当前页签 `tabIndex=0`，方向键/Home/End 在 `handleTabKeyDown` 中切换并移动焦点。
 - 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标优先显示进行中数量，其次失败数量；运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
 - 文件检索页顶部显示 `读取中` / `N 条匹配` / `N 条`；主区为“列表 + 详情”双栏，收入控件位于列表栏顶部。
@@ -147,6 +150,10 @@ M7 由主代理执行 `npm test`：**12 个测试文件 / 94 项全部通过**�
 
 ## 变更记录
 
+- 2026-11-30：设置对话框改为固定尺寸 860×620（`width: 860px; height: 620px`，`max-width/max-height` 兜底小窗口；≤620px 窄屏仍全屏），避免内容高度变化导致弹窗跳动。涉及 `desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，typecheck/build 通过。
+- 2026-11-30：设置对话框页签由顶部横排改为左侧竖排（`settings-body` 横向 flex 容器：左列 `settings-tabs` 竖排页签，`aria-orientation="vertical"`，键盘导航不变；右列 `settings-main` 承载 mock 提示与 `settings-content`），≤620px 窄屏自动回退为顶部横排。涉及 `desktop/src/components/SettingsDialog.tsx`、`desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，`npm run typecheck`、`npm run build` 通过；因用户正运行 `tauri:dev` 占用 dev 服务器与文件锁，可视化截图未重跑，请在应用内打开设置确认。
+- 2026-11-30：新 UI 落地——styles.css 全面改为「焦糖暖纸」浅色 + 新增「暖夜」深色主题（`[data-theme="dark"]` 覆盖块），侧栏由墨绿渐变改浅色扁平面板，悬浮球/任务中心/设置/标签组同步换色并去除大渐变；新增 `lib/theme.ts`（localStorage `infoworld.theme`，两个入口挂载前应用）与 `App` 侧栏主题切换按钮。涉及 `desktop/src/styles.css`、`desktop/src/lib/theme.ts`、`desktop/src/app/App.tsx`、`desktop/src/main.tsx`、`desktop/src/floating.tsx`；验证：`npm test` → **12 文件 / 94 项全过**、`npm run typecheck` 与 `npm run build` 通过，Vite 预览双主题 Edge 截图人工核对（`docs/ui-app-shot-{light,dark}.png`）。注：styles 重写曾派发子代理（t1-styles）两次均无声失败且无改动，最终由主代理直接完成。
+- 2026-11-29：新增新 UI 视觉方向的可交互网页演示（扁平化卡片式设计：浅色=柔和温暖的笔记本暖纸色调，奶茶/焦糖/陶土三种强调色可切换；深色=暖调「深夜咖啡」。功能与现版一致：Agent 对话/文件检索/任务中心/设置/悬浮球），仅供设计评审，未改动 `desktop/src/`。验证：Edge 无头截图人工核对四个主题视图（奶茶/焦糖/陶土/暖夜）。注：演示文件 `docs/ui-redesign-demo.html` 与对比截图在新 UI 落地后已删除（2026-11-30）。
 - 2026-11-29：M7 完成全页面生成类型接线（任务、Agent 流式/历史、模型提供商、whisper 模型、存储/解析设置）并保留 Mock 边界；M8 T1 按当前实现修正桥接方法数、命令清单与 Python/unsupported 过期表述。涉及 `desktop/src/bridge/**`、`desktop/src/components/**`、`desktop/src/hooks/**`；验证：前端 **94 passed / 12 files**，typecheck/build 通过，真实 GUI 见 round16。
 - 2026-11-28：本轮桌面 DTO 改为 re-export `ts-rs` 产物，Tauri 桥接声明嵌入式单核心并原样透传稳定领域码，未移植 21 个数据方法明确 `unsupported_operation`。涉及 `desktop/src/bridge/{types.ts,DesktopBridge.ts,TauriDesktopBridge.ts,TauriDesktopBridge.test.ts}` 与 `desktop/src/bridge/generated/`；验证：**12 文件 / 86 passed**，typecheck/build 通过，隔离 WebView 重启竖切通过。
 - 2026-11-28：条目详情增加格式徽标与 `formatLabel` 映射，`LibraryItem` 增加可选 `format`；Mock 种子与文本收入补格式；涉及 `desktop/src/bridge/types.ts`、`desktop/src/components/ItemDetail.tsx`、`desktop/src/bridge/MockDesktopBridge.ts`；验证：`npm test -- --configLoader runner --pool=threads` → 12 个文件 / 85 项通过，`npm run typecheck` 通过。

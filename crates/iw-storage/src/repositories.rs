@@ -443,6 +443,38 @@ pub fn sources_for_items(
     Ok(group_sources(rows))
 }
 
+/// The newest active item whose file source matches `path` exactly.
+///
+/// Used by `capture_file` to fold a repeated capture of the same on-disk file
+/// into the existing item instead of opening a duplicate item and job. Only
+/// `file` sources on non-deleted items qualify; the newest capture wins when
+/// several items share the path (different byte contents are still separate
+/// captures — the caller compares asset hashes).
+pub fn find_active_item_by_file_path(conn: &Connection, path: &str) -> Result<Option<ItemId>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT s.item_id FROM sources s \
+             JOIN items i ON i.id = s.item_id \
+             WHERE s.kind = 'file' AND s.uri_or_path = ?1 AND i.deleted_at IS NULL \
+             ORDER BY s.captured_at DESC, s.id DESC \
+             LIMIT 1",
+        )
+        .map_err(|error| storage("failed to prepare file path lookup", error))?;
+    let mut rows = statement
+        .query(params![path])
+        .map_err(|error| storage("failed to look up item by file path", error))?;
+    if let Some(row) = rows
+        .next()
+        .map_err(|error| storage("failed to read file path lookup row", error))?
+    {
+        return Ok(Some(ItemId::parse(
+            &text(row, "item_id")?,
+            "sources.item_id",
+        )?));
+    }
+    Ok(None)
+}
+
 // ---------------------------------------------------------------------------
 // assets
 // ---------------------------------------------------------------------------

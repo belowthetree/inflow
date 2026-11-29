@@ -523,6 +523,33 @@ impl IwCore {
             }
         };
 
+        // Repeated capture of the same on-disk file folds into the existing
+        // item instead of opening a duplicate item + job row: same canonical
+        // path, same storage mode and identical bytes mean there is nothing new
+        // to parse. A file whose content changed — or a capture under a
+        // different storage mode — is still a fresh capture (the managed object
+        // store already deduped identical bytes physically).
+        let existing = self.db.snapshot(|conn| {
+            repositories::find_active_item_by_file_path(conn, &recorded_path(&canonical_path))
+        })?;
+        if let Some(existing_id) = existing {
+            let detail = self
+                .db
+                .snapshot(|conn| repositories::item_detail(conn, existing_id, false))?;
+            if let Some(detail) = detail {
+                let same_capture = detail
+                    .assets()
+                    .iter()
+                    .any(|asset| asset.sha256() == sha256 && asset.storage_mode() == storage_mode);
+                if same_capture {
+                    return Ok(CaptureFileResult {
+                        item: library_item(&detail),
+                        job_id: None,
+                    });
+                }
+            }
+        }
+
         let item = Item::from_parts(
             item_id,
             &resolved_title,

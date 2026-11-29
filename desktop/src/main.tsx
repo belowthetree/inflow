@@ -2,7 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import { createDesktopBridge } from "./bridge/createDesktopBridge";
+import { applyInitialTheme } from "./lib/theme";
 import "./styles.css";
+
+applyInitialTheme();
 
 const bridge = createDesktopBridge({
   seedMockData: true,

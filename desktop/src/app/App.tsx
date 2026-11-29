@@ -17,6 +17,7 @@ import { useLibrary } from "../hooks/useLibrary";
 import { useParsingSettings } from "../hooks/useParsingSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
 import { useWhisperModel } from "../hooks/useWhisperModel";
+import { useTheme } from "../lib/theme";
 
 interface AppProps {
   bridge: DesktopBridge;
@@ -77,6 +78,7 @@ function NavIcon({ name }: { name: WorkspaceTab | "tasks" | "settings" }) {
 /** 主窗口：左侧双页签，Agent 与文件检索共享同一 DesktopBridge。 */
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
+  const { theme, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("agent");
   const [taskOpen, setTaskOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -254,6 +256,38 @@ export function App({ bridge }: AppProps) {
           >
             <NavIcon name="settings" />
             <span className="sidebar-action-label">设置</span>
+          </button>
+          <button
+            type="button"
+            className="sidebar-action"
+            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            onClick={toggleTheme}
+          >
+            <svg
+              className="nav-icon"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {theme === "dark" ? (
+                <>
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
+                </>
+              ) : (
+                <path d="M20 13.5A8.1 8.1 0 0 1 10.5 4 8.1 8.1 0 1 0 20 13.5Z" />
+              )}
+            </svg>
+            <span className="sidebar-action-label">
+              {theme === "dark" ? "浅色模式" : "深色模式"}
+            </span>
           </button>
           <div
             className={`runtime-status${isMock ? " runtime-status-mock" : ""}`}

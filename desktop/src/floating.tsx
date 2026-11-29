@@ -2,7 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createDesktopBridge } from "./bridge/createDesktopBridge";
 import { FloatingBall } from "./floating/FloatingBall";
+import { applyInitialTheme } from "./lib/theme";
 import "./styles.css";
+
+applyInitialTheme();
 
 const bridge = createDesktopBridge({
   seedMockData: false,
