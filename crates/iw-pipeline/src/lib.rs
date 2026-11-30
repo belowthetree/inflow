@@ -14,6 +14,10 @@ pub mod runner;
 pub mod settings;
 pub mod store;
 
+mod model_json;
+
+pub(crate) use iw_domain::Result;
+
 pub use contracts::*;
 pub use handler::PipelineHandler;
 pub use registry::PipelineRegistry;

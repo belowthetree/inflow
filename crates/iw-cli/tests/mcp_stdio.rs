@@ -422,7 +422,7 @@ fn default_policy_exposes_only_the_twelve_info_tools() {
         .collect();
     assert_eq!(
         properties,
-        ["text", "url", "title", "security_level"]
+        ["text", "url", "title", "security_level", "cloud_policy"]
             .iter()
             .map(|name| (*name).to_owned())
             .collect()
@@ -613,7 +613,11 @@ fn write_search_get_update_ask_and_job_status_round_trip() {
 
     let captured = server.call_tool_ok(
         "info_capture",
-        json!({"text": "stdio readable alpha body", "title": "Stdio Alpha"}),
+        json!({
+            "text": "stdio readable alpha body",
+            "title": "Stdio Alpha",
+            "cloud_policy": "cloud_allowed"
+        }),
     );
     assert_eq!(captured["captured"], "text");
     let item_id = captured["item_id"]
@@ -621,6 +625,15 @@ fn write_search_get_update_ask_and_job_status_round_trip() {
         .expect("captured item id")
         .to_owned();
     assert_eq!(captured["item"]["title"], "Stdio Alpha");
+    assert_eq!(captured["item"]["cloud_policy"], "cloud_allowed");
+
+    // The capture path validates cloud_policy with a field-scoped error.
+    let invalid_policy = server.call_tool_error(
+        "info_capture",
+        json!({"text": "invalid policy", "cloud_policy": "sometimes"}),
+    );
+    assert_eq!(invalid_policy["code"], "validation_error");
+    assert_eq!(invalid_policy["details"]["field"], "cloud_policy");
 
     let found = server.call_tool_ok("info_search", json!({"query": "alpha"}));
     assert_eq!(found["count"], 1);
@@ -629,15 +642,24 @@ fn write_search_get_update_ask_and_job_status_round_trip() {
 
     let detail = server.call_tool_ok("info_get", json!({"item_id": item_id}));
     assert_eq!(detail["item"]["title"], "Stdio Alpha");
+    assert_eq!(detail["item"]["cloud_policy"], "cloud_allowed");
     assert_eq!(detail["document"]["text"], "stdio readable alpha body");
     assert_eq!(detail["document"]["text_truncated"], false);
 
+    // info_update can flip the cloud policy and bumps the revision.
     let updated = server.call_tool_ok(
         "info_update",
-        json!({"item_id": item_id, "expected_revision": 1, "title": "Stdio Alpha 2"}),
+        json!({
+            "item_id": item_id,
+            "expected_revision": 1,
+            "title": "Stdio Alpha 2",
+            "cloud_policy": "local_only"
+        }),
     );
     assert_eq!(updated["revision"], 2);
     assert_eq!(updated["item"]["title"], "Stdio Alpha 2");
+    let after_update = server.call_tool_ok("info_get", json!({"item_id": item_id}));
+    assert_eq!(after_update["item"]["cloud_policy"], "local_only");
     let stale = server.call_tool_error(
         "info_update",
         json!({"item_id": item_id, "expected_revision": 1, "title": "stale"}),
@@ -826,6 +848,57 @@ fn job_details_pipeline_settings_narratives_and_relations_round_trip() {
         json!({"item_id": "00000000-0000-0000-0000-000000000000"}),
     );
     assert_eq!(unknown_item["code"], "item_not_found");
+
+    server.shutdown();
+}
+
+#[test]
+fn cloud_allowed_capture_reaches_the_model_check_in_the_worker_pass() {
+    let mut server = Server::start(&["--allow-write"]);
+    server.initialize();
+
+    // Opt the classification stage into remote providers.
+    let settings = server.call_tool_ok("info_pipeline_settings_get", json!({}));
+    let mut updated = settings["settings"].clone();
+    updated["stages"][0]["options"]["allow_cloud"] = json!(true);
+    let applied = server.call_tool_ok(
+        "info_pipeline_settings_update",
+        json!({"settings": updated}),
+    );
+    assert_eq!(
+        applied["settings"]["stages"][0]["options"]["allow_cloud"],
+        true
+    );
+
+    let captured = server.call_tool_ok(
+        "info_capture",
+        json!({
+            "text": "stdio cloud policy pipeline body",
+            "title": "Stdio Cloud Policy",
+            "cloud_policy": "cloud_allowed"
+        }),
+    );
+    assert_eq!(captured["item"]["cloud_policy"], "cloud_allowed");
+    let item_id = captured["item_id"]
+        .as_str()
+        .expect("captured item id")
+        .to_owned();
+    let jobs = server.call_tool_ok("info_job_status", json!({"item_id": item_id}));
+    let pipeline_id = jobs["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .find(|job| job["type"] == "process_pipeline")
+        .and_then(|job| job["id"].as_str())
+        .expect("the process_pipeline job id")
+        .to_owned();
+
+    run_worker_pass(server.data_dir());
+    let details = server.call_tool_ok("info_job_details", json!({"job_id": pipeline_id}));
+    let classification = &details["pipeline"]["stages"][0];
+    assert_eq!(classification["stageId"], "semantic_classification");
+    assert_eq!(classification["result"]["reason"], "model_unavailable");
+    assert_ne!(classification["result"]["reason"], "cloud_policy_denied");
 
     server.shutdown();
 }

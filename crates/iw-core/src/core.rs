@@ -1078,9 +1078,11 @@ pub(crate) fn capture_text_use_case(
         title,
         item_type,
         security_level,
+        cloud_policy,
         source_app,
         metadata,
     } = input;
+    let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
 
     if text.trim().is_empty() {
         return Err(IwError::validation("text", "text must not be empty"));
@@ -1129,7 +1131,7 @@ pub(crate) fn capture_text_use_case(
         &title,
         item_type,
         security_level,
-        CloudPolicy::LocalOnly,
+        cloud_policy,
         1,
         now,
         now,
@@ -1543,6 +1545,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         format: item.format(),
         source: item_source(detail),
         security_level: item.security_level(),
+        cloud_policy: item.cloud_policy(),
         save_mode: save_mode(detail),
         created_at: item.created_at(),
         updated_at: item.updated_at(),

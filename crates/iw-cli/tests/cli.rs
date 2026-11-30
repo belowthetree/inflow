@@ -210,6 +210,62 @@ fn add_text_is_pending_until_process_then_search_and_show_see_it() {
 }
 
 #[test]
+fn cloud_policy_is_settable_on_capture_and_visible_in_list_and_show() {
+    let dir = TempDataDir::new();
+    let added = run(
+        &dir,
+        &[
+            "--json",
+            "add-text",
+            "cloud policy body",
+            "--title",
+            "Cloud policy note",
+            "--cloud-policy",
+            "cloud_allowed",
+        ],
+    );
+    assert_eq!(added.code, 0, "{}", added.stderr);
+    let data = added.json()["data"].clone();
+    let item_id = data["item_id"].as_str().expect("item id").to_owned();
+    assert_eq!(data["item"]["cloudPolicy"], "cloud_allowed");
+
+    let listed = run(&dir, &["--json", "list"]);
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    assert_eq!(
+        listed.json()["data"]["items"][0]["cloudPolicy"],
+        "cloud_allowed"
+    );
+
+    let shown = run(&dir, &["--json", "show", &item_id]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert_eq!(shown.json()["data"]["cloudPolicy"], "cloud_allowed");
+
+    // The default stays local_only for existing callers.
+    let default = run(&dir, &["--json", "add-text", "default policy"]);
+    assert_eq!(default.code, 0, "{}", default.stderr);
+    assert_eq!(default.json()["data"]["item"]["cloudPolicy"], "local_only");
+
+    // An unknown value is a field-scoped input error with exit code 4.
+    let invalid = run(
+        &dir,
+        &["--json", "add-text", "x", "--cloud-policy", "sometimes"],
+    );
+    assert_eq!(invalid.code, ExitCode::Invalid.as_i32());
+    let error = invalid.error_json();
+    assert_eq!(error["error"]["code"], "validation_error");
+    assert_eq!(error["error"]["details"]["field"], "cloud_policy");
+    assert_eq!(
+        error["error"]["details"]["allowed"],
+        serde_json::json!(["local_only", "cloud_allowed"])
+    );
+    assert_eq!(
+        run(&dir, &["--json", "list"]).json()["data"]["count"],
+        2,
+        "rejected captures must not be stored"
+    );
+}
+
+#[test]
 fn add_text_reads_stdin_with_a_dash() {
     let dir = TempDataDir::new();
     let outcome = run_with_stdin(

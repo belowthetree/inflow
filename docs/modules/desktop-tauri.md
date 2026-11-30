@@ -108,6 +108,7 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 
 ## 变更记录
 
+- 2026-12-01：`LibraryItem` 增加 `cloudPolicy`、`CaptureTextInput` 增加可选 `cloudPolicy`；桌面桥接测试的 `CaptureTextInput` 夹具补字段，前端 mock/测试夹具补 `cloudPolicy: "local_only"`；桌面 UI 尚未暴露该设置。涉及 `desktop/src-tauri/src/bridge.rs`、`desktop/src/bridge/generated/**`、`desktop/src/**`；验证：`desktop/src-tauri cargo test` **14 passed**，前端 **115 passed** + typecheck。
 - 2026-11-30：新增流水线设置与任务详情三个 command，默认 WorkerPool 包含 process_pipeline；清单/参数/返回/错误结构测试同步。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`tests/no_legacy_core.rs`；验证：desktop Rust **14 passed**，前端 **98 passed** + typecheck。
 - 2026-11-29（M8 T3）：最终审计复跑全绿（desktop Rust **11 passed**、workspace 1491 passed 同口径、前端 94 passed）；安装路径 CLI/GUI 冒烟与中文+空格路径安装通过，C 盘非管理员卸载/重装/数据保留闭环通过；工作区目录内卸载失败定位为本机沙箱/ACL 环境坑（非包缺陷）；MSI 实装需管理员未验证。仅文档更新；证据日志 `target/m8-t3-*.log`，细节见 `desktop-contract.md` §7 与 round17 §3 T3。
 - 2026-11-29（M8 T2）：补 Tauri 安装包配置（`externalBin`/`resources`/WebView2/NSIS currentUser）、`build.rs` dev/test 资源跳过、`lib.rs` 打包资源解析与 `resource_tests`、`scripts/prepare-tauri-bundle.ps1`；真实 NSIS+MSI 诊断版构建，安装后 CLI 中文 PDF 解析通过；whisper-cli/签名/安装路径 GUI 启动仍缺失。涉及 `desktop/src-tauri/{tauri.conf.json,build.rs,src/lib.rs}`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`；细节见 `desktop-contract.md` §7。

@@ -26,6 +26,7 @@ fn capture_text(core: &IwCore, text: &str, title: &str) -> String {
         item_type: None,
         source_app: None,
         metadata: None,
+        cloud_policy: None,
     })
     .expect("capture the text")
     .item
@@ -330,6 +331,7 @@ fn capture_text_options_are_persisted_on_the_item_and_source() {
             security_level: Some(SecurityLevel::Private),
             source_app: Some("cli-test".to_owned()),
             metadata: Some(metadata),
+            cloud_policy: None,
         })
         .expect("capture text with source options");
     assert_eq!(captured.item.primary_type, ItemType::Document);
@@ -359,6 +361,7 @@ fn capture_text_options_are_persisted_on_the_item_and_source() {
             security_level: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect("default capture");
     assert_eq!(default_item.item.primary_type, ItemType::Note);
@@ -399,6 +402,7 @@ fn list_filters_and_deleted_visibility_are_composed_by_the_facade() {
             security_level: Some(SecurityLevel::Private),
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect("capture a document")
         .item

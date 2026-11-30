@@ -55,6 +55,7 @@ fn input(text: &str) -> CaptureTextInput {
         item_type: None,
         source_app: None,
         metadata: None,
+        cloud_policy: None,
     }
 }
 

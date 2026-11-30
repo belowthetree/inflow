@@ -111,6 +111,7 @@
 
 ## 变更记录
 
+- 2026-12-01：`LibraryItem` 新增必填 `cloudPolicy`（来自 item `cloud_policy`），`CaptureTextInput` 新增可选 `cloudPolicy`；CLI/MCP 已可设置，桌面 UI 尚无入口。生成类型 `desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts` 已用 `cargo run -p iw-core --bin export` 更新，前端 mock/测试夹具同步；验证：`npm run typecheck`、`npm test` 115 passed、`desktop/src-tauri cargo test` 14 passed。
 - 2026-11-30：桌面契约扩至 35 command（33 数据 + 2 窗口），新增流水线设置读取/保存与任务详情；generated 增至 62 个文件，明确设置严格校验、pipeline=null 和日志脱敏。验证：workspace **1605 passed**、desktop Rust **14 passed**、前端 **13 files / 115 passed** 且 typecheck/build 通过；真实 WebView 限制见 round18。
 - 2026-11-29：M7 交付 30 个数据 command + 2 个窗口 command、ts-rs 生成类型与 `IwError` 透传；M8 T1 删除 Python 后把本文件补齐为当前桌面契约，`ipc-contract.md` 标记 superseded。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/dto.rs`、`desktop/src/bridge/**`；验证：`desktop/src-tauri` `cargo test` 10 passed、`desktop` Vitest 94 passed + typecheck/build 通过（M7 主代理实测，M8 T1 复跑见 round17）。
 - 2026-11-29（M8 T2）：新增 §7 Windows 打包与运行时资源；`tauri.conf.json` 补 `externalBin`/`resources`/WebView2/NSIS currentUser，`build.rs` 增加 dev/test 资源跳过，`lib.rs` 增加 bundled resource 解析与测试，新增 `scripts/prepare-tauri-bundle.ps1`；验证：真实 NSIS+MSI（无 whisper-cli 诊断版）、MSI File 表/静默安装目录检查、安装后 CLI 中文 PDF 解析；未验证项见 §7。涉及 `tauri.conf.json`、`build.rs`、`src/lib.rs`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`。

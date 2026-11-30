@@ -30,6 +30,10 @@ pub struct CaptureTextInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
+    /// Whether the captured text may be sent to a remote model. Defaults to `local_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
     /// Which application produced the text, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -130,6 +134,8 @@ pub struct LibraryItem {
     pub format: Option<ItemFormat>,
     pub source: ItemSource,
     pub security_level: SecurityLevel,
+    /// Whether the item may be sent to a remote model.
+    pub cloud_policy: CloudPolicy,
     pub save_mode: StorageMode,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

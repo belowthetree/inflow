@@ -367,6 +367,26 @@ pub fn update_item(tx: &Transaction<'_>, item: &Item) -> Result<bool> {
     Ok(changed == 1)
 }
 
+/// Write only the mutable cloud-routing policy of one item.
+///
+/// `cloud_policy` is deliberately excluded from [`update_item`] (it is not part
+/// of the legacy metadata patch), so an explicit policy change uses this
+/// dedicated single-column update inside the caller's transaction. Returns
+/// whether a row matched.
+pub fn update_item_cloud_policy(
+    tx: &Transaction<'_>,
+    item_id: ItemId,
+    policy: CloudPolicy,
+) -> Result<bool> {
+    let changed = tx
+        .execute(
+            "UPDATE items SET cloud_policy = ?1 WHERE id = ?2",
+            params![policy.as_str(), item_id.to_string()],
+        )
+        .map_err(|error| storage("failed to update the item cloud policy", error))?;
+    Ok(changed == 1)
+}
+
 /// Read-modify-write one item behind an optimistic-concurrency check.
 ///
 /// Inside `tx` this first selects the row (soft-deleted rows count as missing

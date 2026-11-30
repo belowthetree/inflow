@@ -32,7 +32,7 @@ target/mcp-round18/<task-id>/
 - info（12）：`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`
 - memory（4）：`memory_status`、`memory_overview`、`memory_find`、`memory_read`（需显式 `--allow-memory-read`）
 
-`info_job_details` 返回任意任务的 `{job, pipeline}`（非流水线 `pipeline=null`）；`info_pipeline_settings_update` 需要 `--allow-write` 且非法值零写入；叙事形成已用真实模型在隔离目录验证（§10），无模型时 `narrative_update` 跳过。远端模型要求 item `cloud_policy=cloud_allowed`，当前桌面/CLI/MCP 没有公开设置入口。MCP stdio 服务本身不启动后台 Worker。
+`info_job_details` 返回任意任务的 `{job, pipeline}`（非流水线 `pipeline=null`）；`info_pipeline_settings_update` 需要 `--allow-write` 且非法值零写入；叙事形成已用真实模型在隔离目录验证（§10）。`info_capture`/`info_update` 可设置 item `cloud_policy`（`local_only` 默认 / `cloud_allowed`），CLI 的 `add*` 也支持 `--cloud-policy`；桌面 UI 尚无该入口。MCP stdio 服务本身不启动后台 Worker。
 
 ## 3. 通用 MCP 调用形状
 
@@ -334,3 +334,20 @@ target/mcp-round18/<task-id>/
   - item `cloud_policy` 没有公开设置入口：默认条目为 `local_only`，远端 Agent 工序会被跳过；本次只在隔离夹具用 SQL 置 `cloud_allowed`，这是驱动夹具而非 MCP 证据，产品需要补入口。
   - 叙事质量仅做场景级检查，未做准确率/延迟/提示注入系统评测（V12 仍受限）。
   - 复制到隔离目录的 `secrets.json` 已在验证后删除；密钥未进入任何日志。
+
+> 上述两个限制（`cloud_policy` 无入口、`invalid_json` 不可重试）已于 2026-12-01 修复，复验见 §11。
+
+## 11. 云策略入口与模型 JSON 重试修复验证（2026-12-01 01:30–02:05，Asia/Shanghai）
+
+- 对应问题：§10 暴露的 (1) item `cloud_policy` 没有公开入口、(2) 模型非 JSON 输出被记为不可重试。
+- 状态：通过
+- 代码修复：core `capture_text`/`update_item` 支持 `cloud_policy`，CLI `add`/`add-text`/`add-url` 增加 `--cloud-policy`，MCP `info_capture`/`info_update` 接受并返回该字段；`iw-pipeline` 新增容错 JSON 提取（Markdown 围栏、前后解释文字），`invalid_json` 改为可重试，结构/语义错误仍为 fatal。
+- 验证：
+  - MCP 入口：`info_capture(cloud_policy=cloud_allowed)` 设置 3 个旅行条目、`info_update` 把 1 个本地条目改为 `cloud_allowed`（全程无 SQL 夹具）；真实 `deepseek-flash` 分类阶段全部 succeeded，生成 5 个旅行叙事；`local_only` 对照条目的分类阶段 skipped、reason=`cloud_policy_denied`、0 叙事；`info_get` 能读出 `cloud_policy`。
+  - 模型 JSON：`iw-pipeline` 108 passed，围栏/前后文字被接受；不可解析输出返回可重试 `invalid_json`（固定消息、无原文）；job 级 fake provider 测试 first=`retry_wait`（attempts=1、next_attempt_at 有值）→ second=`succeeded`（attempts=2）。
+  - 门禁：全 workspace 101 suites **1627 passed / 0 failed / 0 ignored**；`iw-cli` **64 passed**、`iw-pipeline` **108 passed**、桌面 Rust **14 passed**、前端 **115 passed** 且 typecheck 通过。
+- 证据：`target/mcp-round18/V11-cloudfix/`（`worker.json`、`readback.json`、MCP 请求/响应）；`target/mcp-round18/V11-model/` 保留修复前记录。
+- 限制：
+  - 桌面 UI 仍没有 `cloud_policy` 入口（只能 CLI/MCP 设置）；默认仍为 `local_only`。
+  - 本次真实模型调用没有再次触发 `invalid_json`；重试路径由 fake provider 集成测试证明，不是真实 provider 故障复现。
+  - JSON 提取规则是“第一个 `{` 开始的平衡对象”；若解释文字里先出现对象片段，会落到结构校验（fatal validation_error）而非重试，属已知边界。

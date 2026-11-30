@@ -31,20 +31,21 @@
 //!
 //! ## Agent output
 //!
-//! The reply must be one bare JSON object:
+//! The reply must yield one JSON object:
 //!
 //! ```json
 //! {"narratives":[{"purpose_key":"software_project","title":"...","purpose":"...",
 //!   "summary":"...","item_ids":["..."]}]}
 //! ```
 //!
-//! Markdown fences, surrounding text, unknown/missing fields, empty
-//! title/purpose, too many narratives, unknown/duplicate/out-of-range item ids,
-//! fewer than two members and oversized fields are rejected without any write:
-//! invalid JSON is `invalid_json`, every other violation is `validation_error`.
-//! A provider failure is a retryable `llm_provider_error` with a fixed safe
-//! message; diagnostics, prompt text and item content never reach a result or a
-//! log line.
+//! A Markdown-fenced object or an object surrounded by explanation text is
+//! unwrapped and accepted; unknown/missing fields, empty title/purpose, too many
+//! narratives, unknown/duplicate/out-of-range item ids, fewer than two members
+//! and oversized fields are rejected without any write. An empty, unparseable or
+//! non-object reply is a **retryable** `invalid_json`; every other violation is a
+//! non-retryable `validation_error`. A provider failure is a retryable
+//! `llm_provider_error` with a fixed safe message; diagnostics, prompt text and
+//! item content never reach a result or a log line.
 //!
 //! ## Reconciliation
 //!
@@ -412,7 +413,13 @@ impl PipelineStage for NarrativeUpdateStage {
                         "narrative update rejected the model reply",
                         data,
                     );
-                    return Err(StageFailure::fatal(error));
+                    // A malformed/non-object reply may be a provider glitch and
+                    // is retried; a structural or semantic violation is final.
+                    // Only the stable code and fixed message are recorded.
+                    return Err(match error.code() {
+                        ErrorCode::InvalidJson => StageFailure::retryable(error),
+                        _ => StageFailure::fatal(error),
+                    });
                 }
             };
             proposals.push(drafts);
@@ -1228,20 +1235,18 @@ struct Proposal {
 
 /// Parse and strictly validate one model reply against the ids the model was
 /// actually given.
+///
+/// The reply is unwrapped from an optional Markdown fence or surrounding
+/// explanation text by [`crate::model_json::parse_object`]; an empty,
+/// unparseable or non-object reply is `invalid_json`, every structural or
+/// semantic violation is `validation_error`.
 fn parse_reply(
     raw: Option<&str>,
     prompt_item_ids: &BTreeSet<ItemId>,
     max_narratives: usize,
     max_items: usize,
 ) -> Result<Vec<Proposal>> {
-    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
-        return Err(IwError::new(
-            ErrorCode::InvalidJson,
-            "the model returned an empty response",
-        ));
-    };
-    let value: Value = serde_json::from_str(text)
-        .map_err(|_| IwError::new(ErrorCode::InvalidJson, "the model reply is not valid JSON"))?;
+    let value = crate::model_json::parse_object(raw)?;
     let object = value
         .as_object()
         .ok_or_else(|| IwError::validation("reply", "the model reply must be a JSON object"))?;

@@ -931,6 +931,7 @@ fn existing_text_document_makes_a_parse_job_idempotent() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect("capture the text");
     let item_id = ItemId::parse(&captured.item.id, "item_id").expect("item id");

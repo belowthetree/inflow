@@ -16,13 +16,13 @@ use iw_domain::ids::{DocumentId, ItemId};
 use iw_domain::models::{Document, Item, JsonMap};
 use iw_domain::validate::utc_now;
 use iw_domain::{ErrorCode, IwError};
-use iw_jobs::models::Job;
-use iw_jobs::queue::JobQueue;
+use iw_jobs::{HandlerRegistry, Job, JobQueue, Worker};
 use iw_pipeline::classification::SemanticClassificationStage;
 use iw_pipeline::contracts::{
     PipelineLogEntry, PipelineSettingValue, PipelineSettings, PipelineStage, PipelineStageRun,
     StageContext,
 };
+use iw_pipeline::handler::PipelineHandler;
 use iw_pipeline::registry::PipelineRegistry;
 use iw_pipeline::runner::{PipelineOutcome, PipelineRunner};
 use iw_pipeline::settings::default_settings;
@@ -537,96 +537,103 @@ fn zero_max_tags_accepts_an_empty_tag_list() {
 }
 
 // ---------------------------------------------------------------------------
-// invalid model output
+// model output tolerance
 // ---------------------------------------------------------------------------
 
 #[test]
-fn invalid_model_outputs_are_rejected_without_writes() {
-    let cases: &[(&str, Option<&str>, ErrorCode)] = &[
-        (
-            "markdown_fence",
-            Some("```json\n{\"category\":\"技术\",\"tags\":[],\"rationale\":\"ok\"}\n```"),
-            ErrorCode::InvalidJson,
-        ),
-        (
-            "prefixed_text",
-            Some("Here is the JSON: {\"category\":\"技术\",\"tags\":[],\"rationale\":\"ok\"}"),
-            ErrorCode::InvalidJson,
-        ),
-        (
-            "suffixed_text",
-            Some("{\"category\":\"技术\",\"tags\":[],\"rationale\":\"ok\"} and done"),
-            ErrorCode::InvalidJson,
-        ),
-        (
-            "truncated_json",
-            Some("{\"category\":\"技术\","),
-            ErrorCode::InvalidJson,
-        ),
-        ("empty_text", None, ErrorCode::InvalidJson),
-        ("blank_text", Some("   \n "), ErrorCode::InvalidJson),
-        (
-            "unknown_field",
-            Some("{\"category\":\"技术\",\"tags\":[],\"rationale\":\"ok\",\"extra\":1}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "missing_rationale",
-            Some("{\"category\":\"技术\",\"tags\":[]}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "missing_tags",
-            Some("{\"category\":\"技术\",\"rationale\":\"ok\"}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "category_array",
-            Some("{\"category\":[\"技术\",\"生活\"],\"tags\":[],\"rationale\":\"ok\"}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "category_blank",
-            Some("{\"category\":\"   \",\"tags\":[],\"rationale\":\"ok\"}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "category_number",
-            Some("{\"category\":7,\"tags\":[],\"rationale\":\"ok\"}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "tags_not_array",
-            Some("{\"category\":\"技术\",\"tags\":\"SQLite\",\"rationale\":\"ok\"}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "tags_non_string",
-            Some("{\"category\":\"技术\",\"tags\":[\"SQLite\",7],\"rationale\":\"ok\"}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "rationale_not_string",
-            Some("{\"category\":\"技术\",\"tags\":[],\"rationale\":7}"),
-            ErrorCode::ValidationError,
-        ),
-        (
-            "top_level_array",
-            Some("[{\"category\":\"技术\",\"tags\":[],\"rationale\":\"ok\"}]"),
-            ErrorCode::ValidationError,
-        ),
-        ("empty_object", Some("{}"), ErrorCode::ValidationError),
+fn fenced_and_surrounded_json_objects_are_accepted() {
+    let replies = [
+        "```json\n{\"category\":\"技术\",\"tags\":[\"SQLite\"],\"rationale\":\"fenced\"}\n```",
+        "```JSON\n{\"category\":\"技术\",\"tags\":[],\"rationale\":\"upper fence\"}\n```",
+        "```\n{\"category\":\"技术\",\"tags\":[],\"rationale\":\"bare fence\"}\n```",
+        "Here is the JSON:\n{\"category\":\"技术\",\"tags\":[],\"rationale\":\"prefix\"}",
+        "{\"category\":\"技术\",\"tags\":[],\"rationale\":\"suffix\"}\nThat is all.",
+        "Answer: {\"category\":\"技术\",\"tags\":[],\"rationale\":\"a {brace} and \\\"quote\\\"\"}",
     ];
 
     let fixture = Fixture::new();
     let fake = Arc::new(FakeProvider::with_replies(
-        cases.iter().map(|case| reply_text(case.1)).collect(),
+        replies.iter().map(|text| reply_text(Some(text))).collect(),
     ));
     let registry = registry();
     let settings = settings_for(&registry, 8.0, false);
     let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
 
-    for &(name, _, expected) in cases {
+    for (index, _) in replies.iter().enumerate() {
+        let item = base_item(&format!("容忍输出 {index}"));
+        fixture.insert(&item);
+        let job = fixture.claim_pipeline(item.id());
+        assert_eq!(
+            runner.execute(&job).expect("a wrapped object is accepted"),
+            PipelineOutcome::Completed,
+            "reply {index}"
+        );
+        let snapshot = fixture.snapshot(&job);
+        let stage = stage_row(&snapshot, 1);
+        assert_eq!(stage.status, "succeeded", "reply {index}");
+        assert_eq!(result_string(stage, "outcome"), "applied", "reply {index}");
+        assert_eq!(stage.error_code, None, "reply {index}");
+        assert_eq!(
+            fixture.load_item(item.id()).category(),
+            Some("技术"),
+            "reply {index}"
+        );
+    }
+    assert_eq!(fake.call_count(), replies.len());
+}
+
+// ---------------------------------------------------------------------------
+// invalid model output
+// ---------------------------------------------------------------------------
+
+#[test]
+fn structurally_invalid_model_outputs_are_fatal_without_writes() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "unknown_field",
+            "{\"category\":\"技术\",\"tags\":[],\"rationale\":\"ok\",\"extra\":1}",
+        ),
+        ("missing_rationale", "{\"category\":\"技术\",\"tags\":[]}"),
+        (
+            "missing_tags",
+            "{\"category\":\"技术\",\"rationale\":\"ok\"}",
+        ),
+        (
+            "category_array",
+            "{\"category\":[\"技术\",\"生活\"],\"tags\":[],\"rationale\":\"ok\"}",
+        ),
+        (
+            "category_blank",
+            "{\"category\":\"   \",\"tags\":[],\"rationale\":\"ok\"}",
+        ),
+        (
+            "category_number",
+            "{\"category\":7,\"tags\":[],\"rationale\":\"ok\"}",
+        ),
+        (
+            "tags_not_array",
+            "{\"category\":\"技术\",\"tags\":\"SQLite\",\"rationale\":\"ok\"}",
+        ),
+        (
+            "tags_non_string",
+            "{\"category\":\"技术\",\"tags\":[\"SQLite\",7],\"rationale\":\"ok\"}",
+        ),
+        (
+            "rationale_not_string",
+            "{\"category\":\"技术\",\"tags\":[],\"rationale\":7}",
+        ),
+        ("empty_object", "{}"),
+    ];
+
+    let fixture = Fixture::new();
+    let fake = Arc::new(FakeProvider::with_replies(
+        cases.iter().map(|case| reply_text(Some(case.1))).collect(),
+    ));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    for &(name, _) in cases {
         let item = base_item(&format!("非法输出 {name}"))
             .with_category(Some("规则分类"))
             .expect("category");
@@ -637,7 +644,7 @@ fn invalid_model_outputs_are_rejected_without_writes() {
             .execute(&job)
             .expect_err("invalid model output must fail the stage");
         assert!(!failure.retryable, "{name} must be a fatal rejection");
-        assert_eq!(failure.error.code(), expected, "{name}");
+        assert_eq!(failure.error.code(), ErrorCode::ValidationError, "{name}");
 
         let snapshot = fixture.snapshot(&job);
         assert_eq!(snapshot.run.status, "failed", "{name}");
@@ -645,7 +652,7 @@ fn invalid_model_outputs_are_rejected_without_writes() {
         assert_eq!(stage.status, "failed", "{name}");
         assert_eq!(
             stage.error_code.as_deref(),
-            Some(expected.as_str()),
+            Some("validation_error"),
             "{name}"
         );
         assert_eq!(
@@ -658,6 +665,193 @@ fn invalid_model_outputs_are_rejected_without_writes() {
         assert!(stored.tags().is_empty(), "{name}");
     }
     assert_eq!(fake.call_count(), cases.len());
+}
+
+#[test]
+fn unparseable_model_outputs_are_retryable_and_sanitized() {
+    let marker = "RAW-MODEL-OUTPUT-a41";
+    let cases: Vec<(&str, Option<String>)> = vec![
+        ("empty_text", None),
+        ("blank_text", Some("   \n ".to_owned())),
+        (
+            "truncated_json",
+            Some(format!("{marker} {{\"category\":\"技术\",")),
+        ),
+        (
+            "top_level_array",
+            Some(format!(
+                "[{{\"category\":\"技术\",\"tags\":[],\"rationale\":\"{marker}\"}}]"
+            )),
+        ),
+        (
+            "top_level_string",
+            Some("\"a string with {braces}\"".to_owned()),
+        ),
+        ("top_level_number", Some("42".to_owned())),
+        (
+            "no_object_at_all",
+            Some(format!("{marker} contains no JSON object")),
+        ),
+    ];
+
+    let fixture = Fixture::new();
+    let fake = Arc::new(FakeProvider::with_replies(
+        cases
+            .iter()
+            .map(|case| reply_text(case.1.as_deref()))
+            .collect(),
+    ));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    for &(name, _) in &cases {
+        let item = base_item(&format!("不可解析输出 {name}"))
+            .with_category(Some("规则分类"))
+            .expect("category");
+        fixture.insert(&item);
+        let job = fixture.claim_pipeline(item.id());
+
+        let failure = runner
+            .execute(&job)
+            .expect_err("unparseable model output must fail the stage");
+        assert!(failure.retryable, "{name} must be retryable");
+        assert_eq!(failure.error.code(), ErrorCode::InvalidJson, "{name}");
+        assert_eq!(
+            failure.error.message(),
+            "model output is not a JSON object",
+            "{name}"
+        );
+
+        let snapshot = fixture.snapshot(&job);
+        assert_eq!(snapshot.run.status, "failed", "{name}");
+        let stage = stage_row(&snapshot, 1);
+        assert_eq!(stage.status, "failed", "{name}");
+        assert_eq!(stage.error_code.as_deref(), Some("invalid_json"), "{name}");
+        assert_eq!(
+            stage.error_message.as_deref(),
+            Some("model output is not a JSON object"),
+            "{name}"
+        );
+        assert_eq!(
+            logs_for(&snapshot, "classification_invalid_output").len(),
+            1,
+            "{name} must log the rejection"
+        );
+        let failure_logs = logs_for(&snapshot, "stage_failed");
+        assert_eq!(failure_logs.len(), 1, "{name}");
+        assert_eq!(
+            failure_logs[0]
+                .data
+                .get("retryable")
+                .and_then(Value::as_bool),
+            Some(true),
+            "{name} must log the retry decision"
+        );
+        let rendered = format!("{snapshot:?}");
+        assert!(
+            !rendered.contains(marker),
+            "{name} leaked the raw model output"
+        );
+        let stored = fixture.load_item(item.id());
+        assert_eq!(stored.category(), Some("规则分类"), "{name}");
+        assert!(stored.tags().is_empty(), "{name}");
+    }
+    assert_eq!(fake.call_count(), cases.len());
+}
+
+#[test]
+fn a_retryable_invalid_reply_is_retried_and_then_succeeds() {
+    let fixture = Fixture::new();
+    let item = base_item("重试条目");
+    fixture.insert(&item);
+    let first_job = fixture.claim_pipeline(item.id());
+    assert_eq!(first_job.attempts(), 1);
+
+    let marker = "RETRY-RAW-marker-5b2";
+    let fake = Arc::new(FakeProvider::with_replies(vec![
+        reply_text(Some(&format!("{marker} {{\"category\":\"技术\","))),
+        reply_text(Some(
+            r#"{"category":"技术","tags":["SQLite"],"rationale":"retried"}"#,
+        )),
+    ]));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let queue =
+        JobQueue::with_retry_policy(Arc::clone(&fixture.db), 0, 0).expect("immediate retry policy");
+    let handler = PipelineHandler::new(
+        Arc::clone(&fixture.db),
+        registry,
+        settings,
+        shared(&fake),
+        false,
+    );
+    let mut handlers = HandlerRegistry::new();
+    handlers
+        .register(handler)
+        .expect("register the pipeline handler");
+    let worker = Worker::new(queue.clone(), handlers);
+
+    let waiting = worker
+        .process_job(&first_job, Utc::now())
+        .expect("first worker pass");
+    assert_eq!(waiting.status(), JobStatus::RetryWait);
+    assert_eq!(waiting.attempts(), 1);
+    assert_eq!(waiting.error_code(), Some("invalid_json"));
+    assert_eq!(
+        waiting.error_message(),
+        Some("model output is not a JSON object")
+    );
+    assert!(waiting.next_attempt_at().is_some());
+
+    let first_snapshot = fixture.snapshot(&first_job);
+    assert_eq!(first_snapshot.run.status, "failed");
+    assert_eq!(
+        first_snapshot.run.error_code.as_deref(),
+        Some("invalid_json")
+    );
+    let failed_stage = stage_row(&first_snapshot, 1);
+    assert_eq!(failed_stage.status, "failed");
+    assert_eq!(failed_stage.error_code.as_deref(), Some("invalid_json"));
+    assert_eq!(
+        failed_stage.result.get("reason").and_then(Value::as_str),
+        None
+    );
+    let failed_logs = logs_for(&first_snapshot, "stage_failed");
+    assert_eq!(failed_logs.len(), 1);
+    assert_eq!(
+        failed_logs[0]
+            .data
+            .get("retryable")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert!(!format!("{first_snapshot:?}").contains(marker));
+    assert_eq!(fixture.load_item(item.id()).category(), None);
+
+    let second_job = queue
+        .claim_next(Utc::now(), 300, None)
+        .expect("claim the due retry")
+        .expect("the retry is due immediately");
+    assert_eq!(second_job.attempts(), 2);
+    let finished = worker
+        .process_job(&second_job, Utc::now())
+        .expect("second worker pass");
+    assert_eq!(finished.status(), JobStatus::Succeeded);
+    assert_eq!(finished.attempts(), 2);
+    assert_eq!(finished.progress(), 100);
+
+    let second_snapshot = fixture.snapshot(&first_job);
+    assert_eq!(second_snapshot.run.status, "succeeded");
+    assert_eq!(second_snapshot.run.outcome.as_deref(), Some("completed"));
+    assert_eq!(stage_row(&second_snapshot, 2).status, "succeeded");
+    let stored = fixture.load_item(item.id());
+    assert_eq!(stored.category(), Some("技术"));
+    assert_eq!(
+        stored.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+        ["SQLite"]
+    );
+    assert_eq!(fake.call_count(), 2);
 }
 
 // ---------------------------------------------------------------------------

@@ -1413,31 +1413,11 @@ fn strictly_invalid_model_outputs_write_nothing() {
     let gamma = ItemId::new_v7();
     let alpha_text = alpha.to_string();
     let beta_text = beta.to_string();
+    let marker = "NARRATIVE-RAW-MARKER-c19";
     let cases = vec![
         Case {
-            name: "markdown_fence",
-            text: format!("```json\n{}\n```", valid_reply(&[alpha, beta], "p")),
-            expected: ErrorCode::InvalidJson,
-            max_narratives: 4.0,
-            max_items: 12.0,
-        },
-        Case {
-            name: "prefixed_text",
-            text: format!("Here is the JSON: {}", valid_reply(&[alpha, beta], "p")),
-            expected: ErrorCode::InvalidJson,
-            max_narratives: 4.0,
-            max_items: 12.0,
-        },
-        Case {
-            name: "suffixed_text",
-            text: format!("{} and done", valid_reply(&[alpha, beta], "p")),
-            expected: ErrorCode::InvalidJson,
-            max_narratives: 4.0,
-            max_items: 12.0,
-        },
-        Case {
             name: "truncated_json",
-            text: "{\"narratives\":[".to_owned(),
+            text: format!("{marker} {{\"narratives\":["),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
@@ -1459,7 +1439,21 @@ fn strictly_invalid_model_outputs_write_nothing() {
         Case {
             name: "top_level_array",
             text: format!("[{}]", valid_reply(&[alpha, beta], "p")),
-            expected: ErrorCode::ValidationError,
+            expected: ErrorCode::InvalidJson,
+            max_narratives: 4.0,
+            max_items: 12.0,
+        },
+        Case {
+            name: "top_level_string",
+            text: format!("\"{marker} with {{braces}}\""),
+            expected: ErrorCode::InvalidJson,
+            max_narratives: 4.0,
+            max_items: 12.0,
+        },
+        Case {
+            name: "top_level_number",
+            text: "42".to_owned(),
+            expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
@@ -1719,11 +1713,31 @@ fn strictly_invalid_model_outputs_write_nothing() {
         let job = fixture.claim_with_key(current.id(), Some(case.name));
         let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
             .expect_err("an invalid reply must fail the stage");
-        assert!(!failure.retryable, "{} must be fatal", case.name);
+        let expected_retryable = case.expected == ErrorCode::InvalidJson;
+        assert_eq!(
+            failure.retryable, expected_retryable,
+            "{} retryability",
+            case.name
+        );
         assert_eq!(failure.error.code(), case.expected, "{}", case.name);
+        if expected_retryable {
+            assert_eq!(
+                failure.error.message(),
+                "model output is not a JSON object",
+                "{}",
+                case.name
+            );
+        }
         assert_eq!(fake.call_count(), 1);
         expected_calls += 1;
         let snapshot = fixture.snapshot(&job);
+        if expected_retryable {
+            assert!(
+                !format!("{snapshot:?}").contains(marker),
+                "{} leaked the raw model output",
+                case.name
+            );
+        }
         let stage = stage_row(&snapshot, "narrative_update");
         assert_eq!(stage.status, "failed", "{}", case.name);
         assert_eq!(
@@ -1745,7 +1759,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
     );
     assert_eq!(expected_calls, cases.len());
 
-    // An invalid reply must also leave existing narratives byte-for-byte alone.
+    // An unparseable reply must also leave existing narratives byte-for-byte alone.
     let current = item_with("existing-current", None, &[]);
     let reference = item_with("existing-reference", None, &[]);
     fixture.insert(&current);
@@ -1758,16 +1772,79 @@ fn strictly_invalid_model_outputs_write_nothing() {
         "active",
         "agent",
     );
-    let fake = Arc::new(FakeProvider::replying("```json\n{\"narratives\":[]}\n```"));
+    let fake = Arc::new(FakeProvider::replying(&format!(
+        "{marker} {{\"narratives\":["
+    )));
     let settings = default_narrative_settings(&registry);
     let job = fixture.claim_with_key(current.id(), Some("invalid-preserves-existing"));
     let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
-        .expect_err("fenced JSON is rejected");
+        .expect_err("unparseable JSON is rejected");
+    assert!(failure.retryable);
     assert_eq!(failure.error.code(), ErrorCode::InvalidJson);
+    assert_eq!(failure.error.message(), "model output is not a JSON object");
+    let snapshot = fixture.snapshot(&job);
+    assert!(!format!("{snapshot:?}").contains(marker));
     assert_eq!(
         fixture.narrative(&baseline.id).expect("baseline narrative"),
         baseline
     );
+}
+
+/// Wraps one valid reply the way a provider might return it.
+type ReplyWrapper = fn(&str) -> String;
+
+#[test]
+fn fenced_and_surrounded_json_objects_are_accepted() {
+    let cases: &[(&str, ReplyWrapper)] = &[
+        ("fence_json", |reply| format!("```json\n{reply}\n```")),
+        ("fence_upper", |reply| format!("```JSON\n{reply}\n```")),
+        ("fence_plain", |reply| format!("```\n{reply}\n```")),
+        ("prefixed", |reply| format!("Here is the JSON:\n{reply}")),
+        ("suffixed", |reply| format!("{reply}\nThat is all.")),
+        ("braces_in_text", |reply| format!("Answer: {reply}")),
+    ];
+
+    let fixture = Fixture::new();
+    let registry = narrative_registry();
+    let settings = default_narrative_settings(&registry);
+
+    for &(name, wrap) in cases {
+        let current = item_with(&format!("容忍-{name}-current"), None, &[]);
+        let reference = item_with(&format!("容忍-{name}-reference"), None, &[]);
+        fixture.insert(&current);
+        fixture.insert(&reference);
+        fixture.link(current.id(), reference.id());
+        let purpose_key = format!("tolerant_{name}");
+        let reply = reply_with(vec![proposal(
+            &purpose_key,
+            "容忍标题",
+            "容忍用途",
+            "摘要里含 {大括号} 与 \"引号\"",
+            &[current.id(), reference.id()],
+        )]);
+        let fake = Arc::new(FakeProvider::replying(&wrap(&reply)));
+        let job = fixture.claim_with_key(current.id(), Some(name));
+        assert_eq!(
+            execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+                .expect("a wrapped object is accepted"),
+            PipelineOutcome::Completed,
+            "{name}"
+        );
+        assert_eq!(fake.call_count(), 1, "{name}");
+        let snapshot = fixture.snapshot(&job);
+        assert_eq!(
+            logs_for(&snapshot, "narrative_invalid_output").len(),
+            0,
+            "{name}"
+        );
+        let narrative = fixture
+            .narratives_for(current.id())
+            .into_iter()
+            .find(|narrative| narrative.purpose_key == purpose_key)
+            .expect("the accepted reply created its narrative");
+        assert_eq!(narrative.status, "active", "{name}");
+        assert_eq!(narrative.summary, "摘要里含 {大括号} 与 \"引号\"", "{name}");
+    }
 }
 
 #[test]

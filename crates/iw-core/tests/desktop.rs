@@ -45,6 +45,7 @@ fn text_input(text: &str, title: &str) -> CaptureTextInput {
         security_level: None,
         source_app: None,
         metadata: None,
+        cloud_policy: None,
     }
 }
 

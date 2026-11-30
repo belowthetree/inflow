@@ -75,8 +75,8 @@
 
 ## 已知限制
 
-- 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分，见 `docs/mcp-verification-round18.md` §10）；分类准确率/延迟/提示注入抵抗仍未系统评测。模型偶发返回非 JSON（3 次尝试 `invalid_json`，该错误不可重试；提高 max_tokens 后重跑成功），解析/重试策略仍需加固。
-- 远端模型要求 item `cloud_policy=cloud_allowed`，但当前桌面/CLI/MCP 没有设置该字段的公开入口；默认 `local_only` 条目会被 `cloud_policy_denied` 跳过。需要补 capture/update 的云策略入口或明确的产品默认。
+- 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分，见 `docs/mcp-verification-round18.md` §10/§11）；分类准确率/延迟/提示注入抵抗仍未系统评测。模型偶发返回非 JSON 已加固：接受 Markdown 围栏/前后解释文字，仍不可解析时 `invalid_json` 可重试（固定消息、无原文），结构/语义错误仍 fatal；首个 `{` 提取规则在解释文字先含对象片段时会落到 fatal 校验，属已知边界。
+- 远端模型要求 item `cloud_policy=cloud_allowed`；core/CLI/MCP 已提供设置入口（`capture_text.cloud_policy`、`update_item` patch、`--cloud-policy`），桌面 UI 尚未提供，默认 `local_only` 条目会被 `cloud_policy_denied` 跳过。
 - 关系的 SQL 预筛使用 SQLite `lower()`，只保证 ASCII 大小写；Rust 的 Unicode 复核不能找回预筛漏掉的非 ASCII 大小写变体。后续可增加规范化标签索引。
 - 热门分类/标签的候选匹配集可能较大；当前会读取匹配集再排序 top-N，未做流式堆或独立候选上限。超大组件、超多叙事的性能未压测。
 - `narratives_for_item` 返回该条目的全部叙事，没有单独分页；`list_narratives` 为 1–200 分页。
@@ -99,5 +99,6 @@
 
 ## 变更记录
 
+- 2026-12-01：新增容错 JSON 提取 `model_json::parse_object`（Markdown 围栏、前后解释文字、平衡对象），分类/叙事共用；`invalid_json` 改为可重试（结构/语义错误仍 fatal），错误固定消息不泄漏模型原文。涉及 `crates/iw-pipeline/src/{lib,model_json,classification,narrative}.rs`、`crates/iw-pipeline/tests/{classification,narrative}.rs`；验证：`cargo test -p iw-pipeline` **108 passed / 0 failed / 0 ignored**（含 fake provider first=retry_wait → second=succeeded），clippy/fmt 通过。
 - 2026-12-01：按第 18 轮清单 §10 用隔离的真实模型验证项目/旅行叙事、同一 item 多叙事、增长与缩边/拆分；记录模型偶发 `invalid_json` 与 item `cloud_policy` 无公开入口的缺口。涉及 `docs/mcp-verification-round18.md`、本文件；验证：MCP 读取 + 外部 Worker，最终 12 个叙事（项目 4、旅行 8），证据 `target/mcp-round18/V11-model/`。
 - 2026-11-30：新增 `iw-pipeline` 的注册/设置/执行/日志、Agent 分类、动态关系和多对多叙事，接入 core worker 与 facade；涉及 `crates/iw-pipeline/`、`crates/iw-core/`、`crates/iw-parsing/`、`crates/iw-storage/`；验证：`cmd /c scripts\check.cmd` → workspace **1605 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径），其中 pipeline 97、核心流水线 7。

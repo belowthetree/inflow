@@ -108,7 +108,7 @@ impl InfoWorldServer {
     /// Update whitelisted metadata using optimistic concurrency.
     #[tool(
         name = "info_update",
-        description = "Update whitelisted item metadata (title, summary, category, tags) using expected_revision for optimistic concurrency. Requires explicit write permission. Returns revision_conflict without writing when the revision is stale."
+        description = "Update whitelisted item metadata (title, summary, category, tags, cloud_policy) using expected_revision for optimistic concurrency. cloud_policy accepts local_only (default) or cloud_allowed; remote-model pipeline stages only process cloud_allowed items. Requires explicit write permission. Returns revision_conflict without writing when the revision is stale."
     )]
     fn info_update(&self, Parameters(input): Parameters<InfoUpdateInput>) -> CallToolResult {
         CallToolResult::structured(self.tools().info_update(input))
@@ -117,7 +117,7 @@ impl InfoWorldServer {
     /// Capture a text note or an HTTP(S) URL.
     #[tool(
         name = "info_capture",
-        description = "Capture a text note or an HTTP(S) URL. Requires explicit write permission (deny by default). File paths, SQL, shell, deletion, and secrets are not supported."
+        description = "Capture a text note or an HTTP(S) URL. cloud_policy accepts local_only (default) or cloud_allowed; remote-model pipeline stages only process cloud_allowed items. Requires explicit write permission (deny by default). File paths, SQL, shell, deletion, and secrets are not supported."
     )]
     fn info_capture(&self, Parameters(input): Parameters<InfoCaptureInput>) -> CallToolResult {
         CallToolResult::structured(self.tools().info_capture(input))
@@ -411,7 +411,7 @@ mod tests {
         };
         assert_eq!(
             properties("info_capture"),
-            ["text", "url", "title", "security_level"]
+            ["text", "url", "title", "security_level", "cloud_policy"]
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect()

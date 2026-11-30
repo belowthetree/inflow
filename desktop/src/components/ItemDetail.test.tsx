@@ -13,6 +13,7 @@ function item(overrides: Partial<LibraryItem> = {}): LibraryItem {
     tags: [],
     source: { kind: "text", label: "手动输入", location: "inline:item-1" },
     securityLevel: "normal",
+    cloudPolicy: "local_only",
     saveMode: "inline",
     createdAt: "2026-11-26T12:00:00.000000+00:00",
     updatedAt: "2026-11-26T12:00:00.000000+00:00",
@@ -37,6 +38,7 @@ describe("ItemDetail 来源展示", () => {
       <ItemDetail
         item={item({
           primaryType: "document",
+          cloudPolicy: "local_only",
           saveMode: "managed",
           source: {
             kind: "file",

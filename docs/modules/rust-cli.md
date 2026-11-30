@@ -36,6 +36,7 @@
 ### MCP
 
 - 16 个工具：12 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
+- `info_capture`/`info_update` 接受 `cloud_policy`（`local_only` 默认 / `cloud_allowed`），`info_get`/`info_capture` 的 item 字段会返回当前值；CLI `add`/`add-text`/`add-url` 提供 `--cloud-policy`。
 - 默认只读；`info_ask` 需 `--allow-ask`，写工具（`info_capture`、`info_update`、`info_pipeline_settings_update`）需 `--allow-write`，LLM 生成需 `--allow-llm`，记忆只读工具需 `--allow-memory-read`；`--no-read` 关闭读工具。`memory:write` scope 可授予但当前版本没有写工具。
 - 新增只读工具直接映射 core facade：`info_job_details` 返回 `{job, pipeline}`（非流水线 `pipeline=null`，含全部 stage attempts 与最新日志）；`info_pipeline_settings_get` 返回 settings+definitions；`info_narratives_list`（limit 1-200/默认 20）与 `info_narratives_for_item`；`info_relations_for_item` 返回无向关联与证据。按 item 的两个工具要求 item 存在，未知返回 `item_not_found`。
 - `info_pipeline_settings_update` 接受与 get 返回相同的 `settings` 对象，经 `PipelineSettings` 严格反序列化与 `desktop_update_pipeline_settings` 校验；未知 stage/option、错误类型、越界均返回 `validation_error` 且零写入。
@@ -58,7 +59,7 @@
 - MCP 只支持 stdio；HTTP/SSE 传输未实现。
 - `memory:write` 无工具，CLI 也无可写记忆命令之外的管理入口（更新设置、遗忘等仍限 API 能力）。
 - 真实外部 MCP 客户端未进入仓库自动化门禁；第 18 轮已用 DSH desktop 手工验证真实客户端（`docs/mcp-verification-round18.md` §7 V08、§9 重验），stdio 测试仍用协议帧模拟。
-- 叙事形成依赖真实模型；2026-12-01 已在隔离目录复用现有 provider 验证项目/旅行/同一 item 多叙事/增长/拆分（`docs/mcp-verification-round18.md` §10）。仍缺 item `cloud_policy` 的公开设置入口（默认 `local_only` 会跳过远端 Agent 工序），且模型偶发返回 `invalid_json`。
+- 叙事形成依赖真实模型；2026-12-01 已在隔离目录复用现有 provider 验证项目/旅行/同一 item 多叙事/增长/拆分（`docs/mcp-verification-round18.md` §10）。`cloud_policy` 已可通过 MCP `info_capture`/`info_update` 与 CLI `add*` 的 `--cloud-policy` 设置（桌面 UI 尚无入口），默认仍 `local_only`；模型偶发非 JSON 已改为可重试。
 - 真实 LLM/嵌入远端调用依赖用户配置，自动化只用本地 mock/脚本 provider。
 
 ## 测试
@@ -74,6 +75,7 @@ M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **
 
 ## 变更记录
 
+- 2026-12-01：MCP `info_capture`/`info_update` 与 CLI `add*` 新增 `cloud_policy` 入口；`info_get` 返回真实 `cloud_policy`；模型非 JSON 输出在流水线改为可重试（CLI 只消费结果）。涉及 `crates/iw-core/src/{dto,core,agent}.rs`、`crates/iw-cli/src/{cli,mcp,mcp_server}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts`；验证：`cargo test -p iw-cli` **64 passed**、`scripts\check.cmd` 通过、全 workspace **1627 passed / 0 failed / 0 ignored**，前端 115 + typecheck、桌面 Rust 14。
 - 2026-12-01：按第 18 轮清单 §10 在隔离目录复用现有 provider 完成真实模型叙事验证（项目/旅行/同一 item 多叙事/增长/拆分，MCP 读取通过）；记录 item `cloud_policy` 无公开入口与模型偶发 `invalid_json`。涉及 `docs/mcp-verification-round18.md`；验证：MCP + `infoworld process`，证据 `target/mcp-round18/V11-model/`。
 - 2026-11-30：MCP 工具从 10 扩到 16（12 info + 4 memory）：新增 `info_job_details`、`info_pipeline_settings_get/update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`（新增 core facade `relations_for_item`）；设置写入走 write scope，非法值零写入。涉及 `crates/iw-core/src/pipeline.rs`、`crates/iw-cli/src/{mcp,mcp_server}.rs`、`crates/iw-cli/tests/mcp_stdio.rs`；验证：`cargo test -p iw-core pipeline` 11 passed、`cargo test -p iw-cli` 62 passed、`scripts\check.cmd` 通过、全 workspace 101 suites **1611 passed / 0 failed / 0 ignored**；第 18 轮 V09/V10 重验通过，V11 仍受限（叙事形成无模型）。
 - 2026-11-30：第 18 轮真实 MCP 验证 V01–V12 完成（8 通过 / 4 受限）；新增 DSH 配置型 bundle `.dsh/bundles/infoworld-mcp/` 并安装到 desktop profile（`mcp__infoworld__*`），确认 job 详情/流水线设置/叙事关联仍无 MCP 工具。涉及 `.dsh/bundles/infoworld-mcp/**`、`docs/mcp-verification-round18.md`；验证：`target/mcp-round18/harness/run_cases.py` V01–V06 通过、V07/V08 通过、V09–V12 受限。

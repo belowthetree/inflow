@@ -25,7 +25,7 @@ use iw_core::dto::{
     WhisperModelProfileInfo, WhisperModelStatus,
 };
 use iw_core::{AgentMode, AnswerMode, ErrorCode, IwCore, IwError, SearchFilters, SearchMode};
-use iw_domain::enums::{ItemType, SecurityLevel, StorageMode};
+use iw_domain::enums::{CloudPolicy, ItemType, SecurityLevel, StorageMode};
 use iw_jobs::models::Job;
 use serde_json::{json, Map, Value};
 
@@ -268,6 +268,9 @@ struct AddArgs {
     item_type: Option<String>,
     #[arg(long)]
     security_level: Option<String>,
+    /// local_only (default) or cloud_allowed; cloud_allowed lets remote models use it
+    #[arg(long)]
+    cloud_policy: Option<String>,
     #[arg(long)]
     source_app: Option<String>,
 }
@@ -282,6 +285,9 @@ struct AddTextArgs {
     item_type: Option<String>,
     #[arg(long)]
     security_level: Option<String>,
+    /// local_only (default) or cloud_allowed; cloud_allowed lets remote models use it
+    #[arg(long)]
+    cloud_policy: Option<String>,
     #[arg(long)]
     source_app: Option<String>,
 }
@@ -293,6 +299,9 @@ struct AddUrlArgs {
     title: Option<String>,
     #[arg(long)]
     security_level: Option<String>,
+    /// local_only (default) or cloud_allowed; cloud_allowed lets remote models use it
+    #[arg(long)]
+    cloud_policy: Option<String>,
     #[arg(long)]
     source_app: Option<String>,
 }
@@ -871,6 +880,7 @@ fn handle_add(
     input.title.clone_from(&args.title);
     input.item_type = parse_item_type(args.item_type.as_deref())?;
     input.security_level = parse_security_level(args.security_level.as_deref())?;
+    input.cloud_policy = parse_cloud_policy(args.cloud_policy.as_deref())?;
     input.source_app.clone_from(&args.source_app);
     input.enqueue_parse = true;
     let captured = core.capture_file(input)?;
@@ -902,6 +912,7 @@ fn handle_add_text(
         title: args.title.clone(),
         item_type,
         security_level: parse_security_level(args.security_level.as_deref())?,
+        cloud_policy: parse_cloud_policy(args.cloud_policy.as_deref())?,
         source_app: args.source_app.clone(),
         metadata: None,
     })?;
@@ -921,7 +932,7 @@ fn handle_add_url(
         url: args.url.clone(),
         title: args.title.clone(),
         security_level: parse_security_level(args.security_level.as_deref())?,
-        cloud_policy: None,
+        cloud_policy: parse_cloud_policy(args.cloud_policy.as_deref())?,
         source_app: args.source_app.clone(),
         metadata: None,
     })?;
@@ -2533,6 +2544,11 @@ fn parse_item_type(raw: Option<&str>) -> Result<Option<ItemType>, IwError> {
 
 fn parse_security_level(raw: Option<&str>) -> Result<Option<SecurityLevel>, IwError> {
     raw.map(|value| SecurityLevel::parse(value, "security_level"))
+        .transpose()
+}
+
+fn parse_cloud_policy(raw: Option<&str>) -> Result<Option<CloudPolicy>, IwError> {
+    raw.map(|value| CloudPolicy::parse(value, "cloud_policy"))
         .transpose()
 }
 

@@ -11,7 +11,7 @@ use iw_core::dto::{
     PipelineSettingValue,
 };
 use iw_core::{ErrorCode, IwCore, Narrative};
-use iw_domain::enums::JobType;
+use iw_domain::enums::{CloudPolicy, JobType};
 use iw_domain::ids::ItemId;
 use iw_domain::models::JsonMap;
 use iw_jobs::queue::JobQueue;
@@ -35,6 +35,7 @@ fn text_input(text: &str, title: &str) -> CaptureTextInput {
         security_level: None,
         source_app: None,
         metadata: None,
+        cloud_policy: None,
     }
 }
 
@@ -645,6 +646,99 @@ fn narrative_reads_use_the_store_and_validate_item_ids() {
         .narratives_for_item(&unrelated)
         .expect("unrelated item")
         .is_empty());
+}
+
+#[test]
+fn cloud_policy_gates_remote_stages_and_cloud_allowed_reaches_the_model_check() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    // A remote provider that is configured and available but is never called:
+    // the local_only item is refused by the cloud-policy gate before any model
+    // request. The loopback URL is dead, so an accidental call fails fast and
+    // cannot reach the network.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a probe listener");
+    let address = listener.local_addr().expect("probe address");
+    drop(listener);
+    let providers = serde_json::json!([{
+        "id": "remote_stage",
+        "label": "Remote stage test",
+        "kind": "openai_compatible",
+        "model": "test-model",
+        "base_url": format!("http://{address}/v1"),
+        "api_key_env": "",
+    }]);
+    core.save_model_providers(&serde_json::json!({
+        "providers": providers,
+        "active_provider": "remote_stage",
+    }))
+    .expect("save the remote provider");
+
+    // Both cloud-gated stages opt into remote providers.
+    let mut view = core
+        .desktop_pipeline_settings()
+        .expect("read the pipeline settings");
+    for stage in &mut view.settings.stages {
+        if matches!(
+            stage.id.as_str(),
+            "semantic_classification" | "narrative_update"
+        ) {
+            stage
+                .options
+                .insert("allow_cloud".to_owned(), PipelineSettingValue::Bool(true));
+        }
+    }
+    core.desktop_update_pipeline_settings(&view.settings)
+        .expect("enable allow_cloud");
+
+    // A default (`local_only`) item is skipped with `cloud_policy_denied`.
+    let denied = core
+        .capture_text(text_input("只允许本地处理的正文。", "本地条目"))
+        .expect("capture the local-only item")
+        .item;
+    assert_eq!(denied.cloud_policy, CloudPolicy::LocalOnly);
+    let processed = core.process_jobs(10).expect("worker pass for local_only");
+    let denied_pipeline = process_and_find(&processed, JobType::ProcessPipeline)
+        .id()
+        .to_string();
+    let details = core
+        .desktop_job_details(&denied_pipeline)
+        .expect("local-only pipeline details");
+    let classification = &details
+        .pipeline
+        .expect("local-only pipeline projection")
+        .stages[0];
+    assert_eq!(classification.result["reason"], "cloud_policy_denied");
+
+    // With no provider configured the cloud-allowed item is not denied: it
+    // reaches the model-availability check and reports `model_unavailable`.
+    core.save_model_providers(&serde_json::json!({
+        "providers": [],
+        "active_provider": "",
+    }))
+    .expect("clear the providers");
+    let mut allowed_input = text_input("允许远端模型处理的正文。", "云端条目");
+    allowed_input.cloud_policy = Some(CloudPolicy::CloudAllowed);
+    let allowed = core
+        .capture_text(allowed_input)
+        .expect("capture the cloud-allowed item")
+        .item;
+    assert_eq!(allowed.cloud_policy, CloudPolicy::CloudAllowed);
+    let processed = core
+        .process_jobs(10)
+        .expect("worker pass for cloud_allowed");
+    let allowed_pipeline = process_and_find(&processed, JobType::ProcessPipeline)
+        .id()
+        .to_string();
+    let details = core
+        .desktop_job_details(&allowed_pipeline)
+        .expect("cloud-allowed pipeline details");
+    let pipeline = details.pipeline.expect("cloud-allowed pipeline projection");
+    let classification = &pipeline.stages[0];
+    assert_eq!(classification.result["reason"], "model_unavailable");
+    assert_ne!(classification.result["reason"], "cloud_policy_denied");
+    let narrative = &pipeline.stages[2];
+    assert_eq!(narrative.result["reason"], "model_unavailable");
 }
 
 #[test]

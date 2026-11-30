@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 
 use iw_core::dto::{CaptureTextInput, CaptureUrlInput, LibraryItem, PipelineSettings};
 use iw_core::{AnswerMode, IwCore, IwError, SearchFilters, SearchMode};
-use iw_domain::enums::{ItemType, SecurityLevel};
+use iw_domain::enums::{CloudPolicy, ItemType, SecurityLevel};
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -437,6 +437,10 @@ pub struct InfoUpdateInput {
     /// Replacement tag list.
     #[serde(default)]
     pub tags: Option<Vec<String>>,
+    /// Whether the item may be sent to a remote model: `local_only` (default)
+    /// or `cloud_allowed`. Remote model stages require `cloud_allowed`.
+    #[serde(default)]
+    pub cloud_policy: Option<String>,
 }
 
 /// Parameters of `info_capture`.
@@ -454,6 +458,10 @@ pub struct InfoCaptureInput {
     /// `normal` (default) or `private`; `secret` is refused.
     #[serde(default)]
     pub security_level: Option<String>,
+    /// Whether the captured item may be sent to a remote model: `local_only`
+    /// (default) or `cloud_allowed`.
+    #[serde(default)]
+    pub cloud_policy: Option<String>,
 }
 
 /// Parameters of `info_job_details`.
@@ -928,6 +936,13 @@ impl<'a> McpTools<'a> {
                 Value::Array(tags.into_iter().map(Value::String).collect()),
             );
         }
+        if let Some(cloud_policy) = input.cloud_policy {
+            let parsed = CloudPolicy::parse(&cloud_policy, "cloud_policy")?;
+            patch.insert(
+                "cloud_policy".to_owned(),
+                Value::String(parsed.as_str().to_owned()),
+            );
+        }
         if patch.is_empty() {
             return Err(IwError::validation(
                 "title",
@@ -976,12 +991,17 @@ impl<'a> McpTools<'a> {
             )
             .with_detail("field", "security_level"));
         }
+        let cloud_policy = match input.cloud_policy.as_deref() {
+            Some(raw) => Some(CloudPolicy::parse(raw, "cloud_policy")?),
+            None => None,
+        };
         let (captured, kind) = if let Some(text) = input.text {
             let captured = self.core.capture_text(CaptureTextInput {
                 text,
                 title: input.title,
                 item_type: None,
                 security_level: Some(security),
+                cloud_policy,
                 source_app: None,
                 metadata: None,
             })?;
@@ -991,7 +1011,7 @@ impl<'a> McpTools<'a> {
                 url,
                 title: input.title,
                 security_level: Some(security),
-                cloud_policy: None,
+                cloud_policy,
                 source_app: None,
                 metadata: None,
             })?;
@@ -1527,9 +1547,8 @@ fn pick_fields(source: &Value, keys: &[&str]) -> Value {
 /// Item fields shared by `info_get` / `info_update` / `info_capture`.
 ///
 /// The core facade exposes aggregated [`LibraryItem`] rows rather than the
-/// legacy Python item-detail dictionary, so `summary` and `cloud_policy` are
-/// `null` when the row does not carry them; every other field keeps the Python
-/// name.
+/// legacy Python item-detail dictionary, so `summary` is `null` and
+/// `cloud_policy` comes from the row; every other field keeps the Python name.
 fn item_fields(item: &LibraryItem) -> Value {
     json!({
         "id": item.id,
@@ -1541,7 +1560,7 @@ fn item_fields(item: &LibraryItem) -> Value {
         "summary": Value::Null,
         "current_revision": item.revision,
         "security_level": item.security_level.as_str(),
-        "cloud_policy": Value::Null,
+        "cloud_policy": item.cloud_policy.as_str(),
         "created_at": item.created_at,
         "updated_at": item.updated_at,
         "deleted_at": item.deleted_at,

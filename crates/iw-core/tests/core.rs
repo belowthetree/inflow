@@ -29,6 +29,7 @@ fn input(text: &str) -> CaptureTextInput {
         item_type: None,
         source_app: None,
         metadata: None,
+        cloud_policy: None,
     }
 }
 
@@ -249,6 +250,7 @@ fn explicit_titles_are_normalised_and_missing_titles_are_derived() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect("capture with an explicit title")
         .item;
@@ -268,6 +270,7 @@ fn explicit_titles_are_normalised_and_missing_titles_are_derived() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect_err("an explicit blank title must be rejected");
     assert_eq!(blank.code(), ErrorCode::ValidationError);
@@ -281,6 +284,7 @@ fn explicit_titles_are_normalised_and_missing_titles_are_derived() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect_err("an overlong title must be rejected");
     assert_eq!(overlong.code(), ErrorCode::ValidationError);
@@ -314,6 +318,7 @@ fn capture_text_rejects_blank_secret_and_oversized_input_without_writing() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect_err("secret must be refused");
     assert_eq!(secret.code(), ErrorCode::SecretNotSupported);
@@ -357,6 +362,7 @@ fn capture_text_rejects_blank_secret_and_oversized_input_without_writing() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect("private is supported")
         .item;
@@ -877,4 +883,123 @@ fn the_core_is_shareable_across_threads() {
 
     assert_eq!(core.list(10, 0).expect("list").len(), 1);
     assert!(core.get_item(&captured_id).expect("get").is_some());
+}
+
+#[test]
+fn capture_text_cloud_policy_defaults_to_local_only_and_accepts_cloud_allowed() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    // The frozen default: text without a cloud policy stays local-only.
+    let default = core
+        .capture_text(input("默认云策略正文"))
+        .expect("capture with the default policy")
+        .item;
+    assert_eq!(default.cloud_policy, CloudPolicy::LocalOnly);
+    let loaded = core
+        .get_item(&default.id)
+        .expect("get the default item")
+        .expect("the default item exists");
+    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(
+        core.get_item_detail(&default.id).expect("default detail")["cloud_policy"],
+        "local_only"
+    );
+
+    // A caller may opt the text into remote-model processing.
+    let mut allowed_input = input("允许远端模型处理的正文");
+    allowed_input.cloud_policy = Some(CloudPolicy::CloudAllowed);
+    let allowed = core
+        .capture_text(allowed_input)
+        .expect("capture with an explicit cloud policy")
+        .item;
+    assert_eq!(allowed.cloud_policy, CloudPolicy::CloudAllowed);
+    let loaded = core
+        .get_item(&allowed.id)
+        .expect("get the cloud-allowed item")
+        .expect("the cloud-allowed item exists");
+    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(
+        core.get_item_detail(&allowed.id)
+            .expect("cloud-allowed detail")["cloud_policy"],
+        "cloud_allowed"
+    );
+}
+
+#[test]
+fn update_item_changes_cloud_policy_and_rejects_unknown_values() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let captured = core
+        .capture_text(input("云策略更新正文"))
+        .expect("capture the policy note")
+        .item;
+    assert_eq!(captured.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(captured.revision, 1);
+
+    let mut patch = JsonMap::new();
+    patch.insert(
+        "cloud_policy".to_owned(),
+        serde_json::json!("cloud_allowed"),
+    );
+    let updated = core
+        .update_item(&captured.id, 1, &patch)
+        .expect("update the cloud policy");
+    assert_eq!(updated["cloud_policy"], "cloud_allowed");
+    assert_eq!(updated["current_revision"], 2);
+
+    let loaded = core
+        .get_item(&captured.id)
+        .expect("get the updated item")
+        .expect("the updated item exists");
+    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(loaded.revision, 2, "one revision per metadata update");
+    assert_eq!(
+        core.get_item_detail(&captured.id).expect("updated detail")["cloud_policy"],
+        "cloud_allowed"
+    );
+
+    // `null` means "leave the policy unchanged" even when another field is set.
+    let mut title_patch = JsonMap::new();
+    title_patch.insert("title".to_owned(), serde_json::json!("云策略标题"));
+    title_patch.insert("cloud_policy".to_owned(), serde_json::Value::Null);
+    let retitled = core
+        .update_item(&captured.id, 2, &title_patch)
+        .expect("update the title with a null policy");
+    assert_eq!(retitled["current_revision"], 3);
+    assert_eq!(retitled["cloud_policy"], "cloud_allowed");
+    let loaded = core
+        .get_item(&captured.id)
+        .expect("get after the title update")
+        .expect("the item still exists");
+    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(loaded.title, "云策略标题");
+
+    // An unknown value is a field-scoped validation error and writes nothing.
+    let mut invalid = JsonMap::new();
+    invalid.insert("cloud_policy".to_owned(), serde_json::json!("sometimes"));
+    let error = core
+        .update_item(&captured.id, 3, &invalid)
+        .expect_err("an unknown cloud policy must be rejected");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "cloud_policy");
+    assert_eq!(
+        error.details()["allowed"],
+        serde_json::json!(["local_only", "cloud_allowed"])
+    );
+    let unchanged = core
+        .get_item(&captured.id)
+        .expect("get after the rejected update")
+        .expect("the item still exists");
+    assert_eq!(unchanged.revision, 3, "a rejected patch must not write");
+    assert_eq!(unchanged.cloud_policy, CloudPolicy::CloudAllowed);
+
+    // A non-string value is the same validation_error.
+    let mut wrong_type = JsonMap::new();
+    wrong_type.insert("cloud_policy".to_owned(), serde_json::json!(true));
+    let error = core
+        .update_item(&captured.id, 3, &wrong_type)
+        .expect_err("a non-string cloud policy must be rejected");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "cloud_policy");
 }

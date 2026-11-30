@@ -28,6 +28,7 @@ const item = {
   tags: [],
   source: { kind: "text" as const, label: "手动输入", location: "inline:item-1" },
   securityLevel: "normal" as const,
+  cloudPolicy: "local_only",
   saveMode: "inline" as const,
   createdAt: "2026-11-26T12:00:00.000000+00:00",
   updatedAt: "2026-11-26T12:00:00.000000+00:00",

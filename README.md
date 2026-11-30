@@ -128,7 +128,7 @@ cargo run -p iw-core --bin export
 - 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时切换到 Ollama/OpenAI 兼容模型。
 - Agent 写工具的策略/确认/审计已实现，但桌面确认交互与批量写工具（link/delete）未实现；CLI 默认只读。
 - 流水线已用真实模型在隔离目录验证分类/叙事场景（项目/旅行/多叙事/增长拆分），但准确率、提示注入、超大关联组件性能与本轮新界面的真实 WebView 验收仍未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事只有核心存储/读取与只读 MCP 工具，没有可视化页。
-- 远端模型驱动的 Agent 工序要求条目 `cloud_policy=cloud_allowed`；当前桌面/CLI/MCP 没有设置该字段的入口，默认收入的 `local_only` 条目会被 `cloud_policy_denied` 跳过（验证时用隔离夹具设置）。
+- 远端模型驱动的 Agent 工序要求条目 `cloud_policy=cloud_allowed`；CLI `add*` 的 `--cloud-policy` 与 MCP `info_capture`/`info_update` 已可设置，桌面 UI 尚未提供入口；默认收入的 `local_only` 条目会被 `cloud_policy_denied` 跳过。
 - 持久记忆没有桌面视图；`memory_*` 只经 CLI/MCP/Agent 使用。行为采集默认关闭、无历史回填。
 - 强退/崩溃尚未用 Job Object 兜底清理子进程；长任务心跳与多 Worker 资源编排未实现。
 - 索引重建在打开数据库时同步执行；大资料库需要后台重建与进度展示。对象库在事务失败时可能留下无引用对象，后续需要 GC。

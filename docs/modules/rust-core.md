@@ -36,7 +36,7 @@
 ### 启动与文本收入
 
 - 启动固定执行 `resolve_data_dir` → `prepare_data_dir`（含 ACL fail-closed 门禁）→ `Db::open` → `index::ensure_current`。`data_dir()` 只返回已解析根目录，不暴露写能力。
-- `capture_text` 接收 `CaptureTextInput { text, title?, security_level? }`，固定 `note + local_only`。正文精确保留，缺省标题来自 `derive_title(text, "Untitled note")`；空文本/超 1,000,000 字符为 `validation_error`，`secret` 为 `secret_not_supported`，`normal/private` 可用。
+- `capture_text` 接收 `CaptureTextInput { text, title?, security_level?, cloud_policy? }`，默认 `note + local_only`；`cloud_allowed` 让该条目可进入远端模型 Agent 工序。正文精确保留，缺省标题来自 `derive_title(text, "Untitled note")`；空文本/超 1,000,000 字符为 `validation_error`，`secret` 为 `secret_not_supported`，`normal/private` 可用。
 - 分类为本地确定性 `category=笔记`、`format=text` 与现有关键词标签；source 为 `inline:<item_id>`，document 为 `core.text/1`、revision 1 与正文 SHA-256，首 revision 记录 `capture_text` patch，actor=user。M4 起 `job_id` 为同事务入队的 `embed_document` 任务，仍不即时执行。
 - item、source、document/`documents_fts`、活动代际 chunks/`chunks_fts`、revision、embed 与 process_pipeline 任务在**同一个 `Db::write`** 内提交。存储层 `index_document_in_transaction` 负责事务内索引，不开第二事务；任一步失败整体回滚。`job_id` 仍只返回 embed id，流水线任务通过任务中心查看。
 
@@ -62,7 +62,7 @@
 ### Agent 组合与流式用例
 
 - `core.rs` 的 `capture_text` 与 `agent.rs` 的 `InfoPort::capture_text` 共用 `capture_text_use_case`；`rag.rs` 的检索/问答被抽成 `search_hybrid_value`/`ask_value`，普通 `IwCore` 路径与 `CoreInfoPort` 调用同一实现，Agent 不复制 RAG 或写入逻辑。
-- `CoreInfoPort` 实现 `InfoPort`：`search_hybrid`/`ask` 复用 core RAG；`get_item` 返回聚合详情 JSON（item 字段、sources、assets、documents、`latest_document_id`、revisions）；`job_status` 返回与旧 Python `Job.to_dict()` 同形的 JSON；`capture_text` 走同一收入用例；`update_item` 用 `update_item_with_revision_guard` 做乐观并发，只允许 title/summary/category/tags，成功后新增 revision/文档 revision、事务内重建 chunks 并同事务入队 embed，陈旧 revision 在写入前返回 `revision_conflict`。记忆只读端口由 M6 的 `MemoryReadPort` 提供，不再传 `None`。
+- `CoreInfoPort` 实现 `InfoPort`：`search_hybrid`/`ask` 复用 core RAG；`get_item` 返回聚合详情 JSON（item 字段、sources、assets、documents、`latest_document_id`、revisions）；`job_status` 返回与旧 Python `Job.to_dict()` 同形的 JSON；`capture_text` 走同一收入用例；`update_item` 用 `update_item_with_revision_guard` 做乐观并发，只允许 title/summary/category/tags/cloud_policy，成功后新增 revision/文档 revision、事务内重建 chunks 并同事务入队 embed，陈旧 revision 在写入前返回 `revision_conflict`。记忆只读端口由 M6 的 `MemoryReadPort` 提供，不再传 `None`。
 - `AgentRuntime` 在 `open` 时构造一次：持有 `AgentService` 所需的 info port、`AgentAuditStore`、一个 `AgentRunRegistry` 与 facade 侧运行 payload 表。默认 `AgentService` 为只读（write 工具不注册，与 Python 生产一致）；仅当 `confirmed_tools` 明确包含 `info_capture`/`info_update` 时才为该次调用构造写入版 service，高风险 `info_update` 仍需自身确认。provider 按持久化 RAG settings + `SecretFile` 独立槽解析；无 provider 时 `auto` 走离线 deterministic，显式 `llm` 报 `llm_unavailable`。
 - `agent_ask` 返回 Python 同形 payload：deterministic 为 `{mode,status,answer,citations,steps,tool_trace,session_id}`，llm 路径补 `citations: []`；不写历史。校验复用 `AgentService::validate_request`（question/session/limit），确认名单由 service 校验（空名 `validation_error(field=confirmed_tools)`）。
 - `agent_start` 同步校验（会话 id 还需符合持久化 shape），先单事务写 session+用户消息，再起后台 worker；返回 `{run_id:"run-<uuid>",session_id}`，未给会话时生成 `agent-<uuid>`。worker 经同一 `AgentService` 发 start/end tool 与 text 事件，完成/取消/失败时 best-effort 写 AgentTurn，随后才 `registry.finish`；结构化与意外错误统一为不含错误文本的 `llm_unavailable` payload。
@@ -126,6 +126,7 @@
 
 ## 变更记录
 
+- 2026-12-01：`CaptureTextInput` 与 `update_item` 支持 `cloud_policy`（`local_only`/`cloud_allowed`），`LibraryItem` 增加 `cloud_policy` 投影；`update_item` 在同一事务内通过 `repositories::update_item_cloud_policy` 写该列，失败整体回滚。涉及 `crates/iw-core/src/{dto,core,agent}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts`；验证：`cargo test -p iw-core` 通过（export 测试已随生成类型更新）、`scripts\check.cmd` 通过、全 workspace **1627 passed / 0 failed / 0 ignored**。
 - 2026-11-30：新增 `relations_for_item` facade（按 item 读取无向关联，非法 id → validation_error、未知 UUID → 空列表，不触发重建），供 MCP `info_relations_for_item` 使用；单测覆盖双端命中与内容。涉及 `crates/iw-core/src/pipeline.rs`；验证：`cargo test -p iw-core pipeline` **11 passed**、`scripts\check.cmd` 通过、全 workspace **1611 passed / 0 failed / 0 ignored**。
 - 2026-11-30：接入 `iw-pipeline`：文本/URL/修订/解析同事务 Outbox、默认 WorkerPool 真实 handler、活动 provider/SecretFile 装配、流水线设置与任务详情、叙事读取和 62 个 ts-rs 产物；自定义设置值 Deserialize 兼容 arbitrary precision。涉及 `crates/iw-core/`、`desktop/src/bridge/generated/`；验证：pipeline 集成 **7 passed**、全 workspace **1605 passed / 0 failed / 0 ignored**。
 - 2026-11-30：修复「同一文件重复收入产生重复 item 与重复解析任务」——`capture_file` 写入前按规范化路径 + storage_mode + SHA-256 反查已有未删除条目，命中则直接返回原条目且 `job_id=None`；新增回归测试 `recapturing_the_same_file_folds_into_the_existing_item`（含内容变化、managed/reference 区分两个反例）。期间抓到并修正一处越界：初版未区分 storage_mode 导致 CLI 既有用例 `add_file_managed_and_reference_and_add_url` 失败，已补 mode 条件。涉及 `crates/iw-core/src/core.rs`、`crates/iw-core/tests/files.rs`、`crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test **全部通过**（files 12/12，含新用例）。

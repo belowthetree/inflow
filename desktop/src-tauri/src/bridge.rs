@@ -599,6 +599,7 @@ mod command_tests {
             title: None,
             item_type: None,
             security_level: None,
+            cloud_policy: None,
             source_app: None,
             metadata: None,
         }

@@ -27,6 +27,7 @@ fn capture(core: &IwCore, text: &str, title: &str) -> String {
         item_type: None,
         source_app: None,
         metadata: None,
+        cloud_policy: None,
     })
     .expect("capture text")
     .item
@@ -305,6 +306,7 @@ fn memory_maintenance_runs_in_the_shared_worker_pass() {
             item_type: None,
             source_app: None,
             metadata: None,
+            cloud_policy: None,
         })
         .expect("capture");
     assert!(captured.job_id.is_some());

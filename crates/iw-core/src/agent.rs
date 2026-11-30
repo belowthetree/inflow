@@ -52,7 +52,7 @@ use iw_agent::{
     AgentRunResult, AgentService, AgentServiceOptions, AgentTurn, EventType, InfoPort,
     MemoryReadPort, Risk, RunStatus, ToolCallRecord, ToolPhase,
 };
-use iw_domain::enums::{ActorKind, JobType};
+use iw_domain::enums::{ActorKind, CloudPolicy, JobType};
 use iw_domain::ids::{AgentRunId, DocumentId, ItemId, JobId, RevisionId};
 use iw_domain::limits;
 use iw_domain::models::{Document, Item, JsonMap, Revision};
@@ -153,6 +153,7 @@ impl InfoPort for CoreInfoPort {
                 item_type: None,
                 source_app: None,
                 metadata: None,
+                cloud_policy: None,
             },
         )?;
         self.item_detail(&captured.item.id)
@@ -908,6 +909,7 @@ struct MetadataPatch {
     summary: Option<Option<String>>,
     category: Option<Option<String>>,
     tags: Option<Vec<String>>,
+    cloud_policy: Option<CloudPolicy>,
     provided: usize,
 }
 
@@ -984,6 +986,19 @@ fn decode_metadata_patch(patch: &JsonMap) -> Result<MetadataPatch> {
                 decoded.tags = Some(tags);
                 decoded.provided += 1;
             }
+            "cloud_policy" => {
+                if value.is_null() {
+                    continue;
+                }
+                let Some(text) = value.as_str() else {
+                    return Err(IwError::validation(
+                        "cloud_policy",
+                        "cloud_policy must be text",
+                    ));
+                };
+                decoded.cloud_policy = Some(CloudPolicy::parse(text, "cloud_policy")?);
+                decoded.provided += 1;
+            }
             // Unknown patch fields are ignored exactly like the Python tool
             // handler; only the whitelisted metadata can ever be written.
             _other => {}
@@ -1023,7 +1038,7 @@ fn patched_item(current: &Item, patch: &MetadataPatch, now: DateTime<Utc>) -> Re
         &title,
         current.primary_type(),
         current.security_level(),
-        current.cloud_policy(),
+        patch.cloud_policy.unwrap_or(current.cloud_policy()),
         revision,
         current.created_at(),
         now,
@@ -1065,6 +1080,12 @@ fn patch_changes_json(patch: &MetadataPatch, updated: &Item) -> Value {
             Value::Array(updated.tags().iter().cloned().map(Value::String).collect()),
         );
     }
+    if patch.cloud_policy.is_some() {
+        changes.insert(
+            "cloud_policy".to_owned(),
+            Value::String(updated.cloud_policy().as_str().to_owned()),
+        );
+    }
     Value::Object(changes)
 }
 
@@ -1100,6 +1121,19 @@ pub(crate) fn update_item_use_case(
             expected_revision,
             |current| patched_item(current, &decoded, now),
         )?;
+        // `iw-storage::repositories::update_item` intentionally keeps the
+        // immutable item columns (including `cloud_policy`) out of its UPDATE;
+        // the explicit policy change is applied in this same transaction, so a
+        // failure still rolls back the revision, document and jobs together.
+        if decoded.cloud_policy.is_some()
+            && !repositories::update_item_cloud_policy(
+                transaction,
+                item_id,
+                updated.cloud_policy(),
+            )?
+        {
+            return Err(IwError::item_not_found(item_id));
+        }
         let mut revision_patch = JsonMap::new();
         revision_patch.insert(
             "operation".to_owned(),
@@ -1201,6 +1235,7 @@ mod tests {
                 item_type: None,
                 source_app: None,
                 metadata: None,
+                cloud_policy: None,
             })
             .expect("capture the budget note");
         (captured.item.id, captured.item.revision)
@@ -1735,6 +1770,7 @@ mod tests {
                 item_type: None,
                 source_app: None,
                 metadata: None,
+                cloud_policy: None,
             })
             .expect("capture");
         let item_id = captured.item.id.clone();

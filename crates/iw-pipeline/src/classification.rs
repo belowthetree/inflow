@@ -20,10 +20,14 @@
 //! * title and body travel as an explicitly untrusted JSON envelope, the body is
 //!   bounded to 8000 Unicode scalars and no content, prompt or raw provider
 //!   diagnostic is persisted in the stage result or logs;
-//! * the model reply must be one bare JSON object with exactly
-//!   `category`/`tags`/`rationale`; Markdown fences, surrounding text, unknown
-//!   or missing fields, non-string values, empty categories, oversized tag
-//!   lists and invalid JSON are rejected without writes.
+//! * the model reply must yield one JSON object with exactly
+//!   `category`/`tags`/`rationale`; a Markdown-fenced object or an object
+//!   surrounded by explanation text is unwrapped and accepted, while unknown or
+//!   missing fields, non-string values, empty categories and oversized tag
+//!   lists are rejected without writes;
+//! * an unparseable/non-object reply is a **retryable** `invalid_json`, while
+//!   every structural or semantic violation is a non-retryable
+//!   `validation_error`; neither message nor log line contains model text.
 //!
 //! [`SemanticClassificationStage`] owns its definition value from
 //! [`semantic_classification_definition`] so registration order/options stay
@@ -278,7 +282,13 @@ impl PipelineStage for SemanticClassificationStage {
                     "semantic classification rejected the model reply",
                     data,
                 );
-                return Err(StageFailure::fatal(error));
+                // A malformed/non-object reply may be a provider glitch and is
+                // retried; a structural or semantic violation is final. Only the
+                // stable code and fixed message are recorded.
+                return Err(match error.code() {
+                    ErrorCode::InvalidJson => StageFailure::retryable(error),
+                    _ => StageFailure::fatal(error),
+                });
             }
         };
 
@@ -363,18 +373,13 @@ struct ClassificationDraft {
 
 /// Parse and strictly validate one model reply.
 ///
-/// Invalid/empty/non-JSON text is `invalid_json`; every structural or semantic
-/// violation is `validation_error`. Errors carry only fixed messages and safe
-/// field names, never model text.
+/// The reply is unwrapped from an optional Markdown fence or surrounding
+/// explanation text by [`crate::model_json::parse_object`]; an empty,
+/// unparseable or non-object reply is `invalid_json`. Every structural or
+/// semantic violation is `validation_error`. Errors carry only fixed messages
+/// and safe field names, never model text.
 fn parse_reply(raw: Option<&str>, max_tags: usize) -> Result<ClassificationDraft> {
-    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
-        return Err(IwError::new(
-            ErrorCode::InvalidJson,
-            "the model returned an empty response",
-        ));
-    };
-    let value: Value = serde_json::from_str(text)
-        .map_err(|_| IwError::new(ErrorCode::InvalidJson, "the model reply is not valid JSON"))?;
+    let value = crate::model_json::parse_object(raw)?;
     let object = value
         .as_object()
         .ok_or_else(|| IwError::validation("reply", "the model reply must be a JSON object"))?;
