@@ -122,12 +122,13 @@ cargo run -p iw-core --bin export
 ## 当前边界
 
 - **发布未完成**：已生成 NSIS/MSI 诊断安装包（真实 `pdfium.dll`/`infoworld` CLI，**缺 whisper-cli、未签名、不含模型**）；默认构建在缺 `whisper-cli.exe` 时失败。安装路径 GUI 启动、干净 Win11 验收、签名与 WebView2 离线分发仍未完成，当前不能声称已有可发布安装包（详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) §7）。
-- **未实机验证**：真实 whisper-cli + ggml 推理、真实 Tesseract、非 Windows 桌面交互、真实远端 LLM/embedding 端点（自动化只用本地 mock）。PDF/Office/Windows OCR/ffmpeg 转码已在开发机实测。
+- **未实机验证**：真实 whisper-cli + ggml 推理、真实 Tesseract、非 Windows 桌面交互、真实远端 embedding 端点（自动化只用本地 mock）。真实远端 LLM 已于 2026-12-01 在隔离目录验证分类/叙事场景（`docs/mcp-verification-round18.md` §10），但质量、延迟与提示注入未系统评测。PDF/Office/Windows OCR/ffmpeg 转码已在开发机实测。
 - 开发期 PDF 依赖本机 `pdfium.dll`（`IW_PDFIUM_DLL` 或应用目录）；仓库不再附带 spike/venv 内的原生库。
 - 向量检索默认暴力余弦扫描；ANN 索引、Reranker、中文 RAG 自动评测集未实现。
 - 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时切换到 Ollama/OpenAI 兼容模型。
 - Agent 写工具的策略/确认/审计已实现，但桌面确认交互与批量写工具（link/delete）未实现；CLI 默认只读。
-- 流水线的真实模型分类/叙事质量、超大关联组件性能与本轮新界面的真实 WebView 验收尚未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事本轮只有核心存储/读取，没有可视化页。
+- 流水线已用真实模型在隔离目录验证分类/叙事场景（项目/旅行/多叙事/增长拆分），但准确率、提示注入、超大关联组件性能与本轮新界面的真实 WebView 验收仍未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事只有核心存储/读取与只读 MCP 工具，没有可视化页。
+- 远端模型驱动的 Agent 工序要求条目 `cloud_policy=cloud_allowed`；当前桌面/CLI/MCP 没有设置该字段的入口，默认收入的 `local_only` 条目会被 `cloud_policy_denied` 跳过（验证时用隔离夹具设置）。
 - 持久记忆没有桌面视图；`memory_*` 只经 CLI/MCP/Agent 使用。行为采集默认关闭、无历史回填。
 - 强退/崩溃尚未用 Job Object 兜底清理子进程；长任务心跳与多 Worker 资源编排未实现。
 - 索引重建在打开数据库时同步执行；大资料库需要后台重建与进度展示。对象库在事务失败时可能留下无引用对象，后续需要 GC。

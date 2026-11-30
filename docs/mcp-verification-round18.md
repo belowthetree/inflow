@@ -32,7 +32,7 @@ target/mcp-round18/<task-id>/
 - info（12）：`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`
 - memory（4）：`memory_status`、`memory_overview`、`memory_find`、`memory_read`（需显式 `--allow-memory-read`）
 
-`info_job_details` 返回任意任务的 `{job, pipeline}`（非流水线 `pipeline=null`）；`info_pipeline_settings_update` 需要 `--allow-write` 且非法值零写入；叙事形成仍依赖真实模型（无模型时 `narrative_update` 跳过）。MCP stdio 服务本身不启动后台 Worker。
+`info_job_details` 返回任意任务的 `{job, pipeline}`（非流水线 `pipeline=null`）；`info_pipeline_settings_update` 需要 `--allow-write` 且非法值零写入；叙事形成已用真实模型在隔离目录验证（§10），无模型时 `narrative_update` 跳过。远端模型要求 item `cloud_policy=cloud_allowed`，当前桌面/CLI/MCP 没有公开设置入口。MCP stdio 服务本身不启动后台 Worker。
 
 ## 3. 通用 MCP 调用形状
 
@@ -128,7 +128,7 @@ target/mcp-round18/<task-id>/
 
 - 目标：验证同仓库文件形成项目叙事；城市地点+机票+天气形成旅行/出差叙事；同一 item 属于两个叙事；增长/缩边/拆分后成员正确。
 - 当前工具：2026-11-30 已补 `info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`；叙事形成仍依赖真实模型（无模型时 `narrative_update` 跳过）。
-- 状态：受限（2026-11-30 23:24 重验：工具与规则关联已通过，叙事成员场景仍需隔离的真实模型；记录见 §9）。
+- 状态：通过（2026-12-01 00:10 真实模型叙事重验；记录见 §10；工具补充前的历史见 §7/§9）。
 
 ### V12：真实模型质量与桌面 UI
 
@@ -167,18 +167,18 @@ target/mcp-round18/<task-id>/
 
 | 范围 | 数量 |
 | --- | ---: |
-| 通过 | V01–V10，共 10 项（V09/V10 于 23:24 工具补充后重验通过） |
-| 受限（能力/环境缺口，已复查） | V11–V12，共 2 项；V11 的工具与规则关联已通过，叙事成员场景仍需真实模型 |
+| 通过 | V01–V11，共 11 项（V09/V10 于 23:24 工具补充后重验通过；V11 于 00:10 真实模型重验通过） |
+| 受限（能力/环境缺口，已复查） | V12，共 1 项（真实模型质量与桌面 WebView 交互仍未验证） |
 | 失败 | 0 |
 | 待执行 | 0 |
-| 本会话已执行 | 12 项（2026-11-30 21:07–21:21；工具补充后 V09–V11 重验记录见 §9） |
+| 本会话已执行 | 12 项（2026-11-30 21:07–21:21；工具补充后的 V09–V11 见 §9，真实模型叙事见 §10） |
 
 ## 7. 第 18 轮执行记录（本会话，2026-11-30）
 
 > 执行会话：DSH 桌面会话（root agent `lead`），基线 `129af18`，二进制 `<repo>/target/debug/infoworld.exe`。
 > 每项使用独立隔离目录 `<case-root>/data`；除 V05 的文档允许 Worker 触发、V07 的桌面 Worker、V08 的 DSH MCP 客户端外，全部经真实 MCP stdio `initialize` + `tools/list` + `tools/call`。
 > 证据统一保存在 `target/mcp-round18/<task-id>/`；本文所有路径均为占位符。
-> V09–V11 的 21:09 记录是 6 个新工具补充前的历史（证据归档在 `target/mcp-round18/archive-pre-tools/`）；工具补充后的重验见 §9。
+> V09–V11 的 21:09 记录是 6 个新工具补充前的历史（证据归档在 `target/mcp-round18/archive-pre-tools/`）；工具补充后的重验见 §9；V11 的真实模型叙事见 §10。
 
 #### V01 执行记录（2026-11-30 21:07，Asia/Shanghai）
 - 状态：通过
@@ -313,3 +313,24 @@ target/mcp-round18/<task-id>/
 - 关键断言：7 项全过。规则关联返回 1 条（两个 item、score=0.4、evidence 对象、无自环）；`info_narratives_list` 返回 limit/offset/count 且当前 0 条；`info_narratives_for_item` 形状正确、当前 0 条；非法 id → `validation_error`，未知 item → `item_not_found`
 - 证据：`target/mcp-round18/V11/`
 - 失败/限制：叙事形成（项目/旅行/同一 item 两个叙事/增长缩边拆分）仍需隔离的真实模型；无模型时 `narrative_update` 跳过，不能据此宣称叙事通过，故本项保持受限
+- 后续：真实模型叙事验证见 §10（复用现有 provider 到隔离目录，2026-12-01 00:10 通过）
+
+## 10. V11 真实模型叙事重验（复用现有 provider 到隔离目录，2026-12-01 00:00–00:10，Asia/Shanghai）
+
+- 状态：通过（带限制）
+- 背景：此前 V11 因隔离目录没有模型配置标受限。经用户确认，把日常 provider 配置（`openai_compatible` / `deepseek-flash` / `https://api.deepseek.com`）复用到全新隔离目录：复制 DPAPI 加密的 `secrets.json` 并按同一非密设置配置；配置与秘密只存在于隔离目录，验证后已删除 `secrets.json`。
+- 夹具：仓库 3 个 Markdown 文件（`add --mode reference`）+ 7 条虚构旅行/酒店文本；`allow_cloud=true`；关系阈值按场景设为 0.3 / 1.0；`max_tokens` 2048→4096。item `cloud_policy` 用 SQL 夹具置为 `cloud_allowed`（产品无公开入口，见限制）。
+- 实际调用：MCP `info_capture`/`info_update`/`info_pipeline_settings_update` + 外部 `infoworld process`（Worker 触发）+ MCP `info_job_details`/`info_narratives_list`/`info_narratives_for_item`/`info_relations_for_item`。
+- 关键断言：
+  - 项目叙事：3 个仓库文档形成 0.6–0.9 关联，生成 4 个叙事（成员 3/3/3/2）；
+  - 旅行/出差叙事：城市+机票+天气形成组件，生成 4 个旅行叙事（成员 2/4/4/2）；
+  - 同一 item 属多个叙事：项目文档各属 3–4 个叙事，酒店属 4 个；
+  - 增长：新增酒店后 `Shanghai business trip logistics` 从 4 个成员增到 5 个；
+  - 缩边/拆分：`min_score=1.0` 重跑后旅行组件拆成 2-item 对，旅行叙事变为 8 个 2-item 叙事，项目叙事保持 3/3/3/2；
+  - 错误路径：非法 id → `validation_error`，未知 item → `item_not_found`。
+- 证据：`target/mcp-round18/V11-model/`（`notes.md`、`setup.json`、`readback-*.json`、`worker-*.json`、`requests.jsonl`、`responses.jsonl`）
+- 失败/限制：
+  - 模型在 3 次尝试中返回 `invalid_json`（README rev2、rust-cli rev2、酒店 rev1），该错误不可重试；提高 `max_tokens` 并对酒店做新 revision 后成功，项目叙事仍由同组件成功任务生成。模型对裸 JSON 契约的遵守不是 100%。
+  - item `cloud_policy` 没有公开设置入口：默认条目为 `local_only`，远端 Agent 工序会被跳过；本次只在隔离夹具用 SQL 置 `cloud_allowed`，这是驱动夹具而非 MCP 证据，产品需要补入口。
+  - 叙事质量仅做场景级检查，未做准确率/延迟/提示注入系统评测（V12 仍受限）。
+  - 复制到隔离目录的 `secrets.json` 已在验证后删除；密钥未进入任何日志。
