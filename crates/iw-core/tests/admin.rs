@@ -80,8 +80,8 @@ fn capture_url_persists_metadata_and_never_opens_a_network_connection() {
         "URL capture must never open a network connection"
     );
 
-    // Metadata-only persistence: one source and one revision, no document and
-    // no background job.
+    // Metadata-only persistence: one source and one revision, no document, plus
+    // the semantic pipeline job that lets the rule stages classify the URL.
     let db = Db::open(dir.join("infoworld.db")).expect("open a storage handle");
     let (sources, documents, revisions, jobs, stored_metadata): (i64, i64, i64, i64, String) = db
         .read(|connection| {
@@ -103,7 +103,7 @@ fn capture_url_persists_metadata_and_never_opens_a_network_connection() {
             Ok((sources, documents, revisions, jobs, metadata))
         })
         .expect("read the capture shape");
-    assert_eq!((sources, documents, revisions, jobs), (1, 0, 1, 0));
+    assert_eq!((sources, documents, revisions, jobs), (1, 0, 1, 1));
     assert!(stored_metadata.contains("manual"), "{stored_metadata}");
     let operations: String = db
         .read(|connection| {
@@ -183,21 +183,31 @@ fn jobs_are_listed_enriched_and_retried_or_cancelled() {
     let item_id = capture_text(&core, "任务列表正文", "任务列表标题");
 
     let listed = core.list_jobs(None, None, 10, 0).expect("list the jobs");
-    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["count"], 2);
     assert_eq!(listed["limit"], 10);
     assert_eq!(listed["offset"], 0);
-    let job = &listed["jobs"][0];
+    let job = listed["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .find(|job| job["type"] == "embed_document")
+        .expect("the embed job is listed");
     let job_id = job["id"].as_str().expect("job id").to_owned();
     assert_eq!(job["type"], "embed_document");
     assert_eq!(job["status"], "queued");
     assert_eq!(job["item_id"], item_id);
     assert_eq!(job["item_title"], "任务列表标题");
     assert_eq!(job["item_type"], "note");
+    assert!(listed["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .any(|job| job["type"] == "process_pipeline"));
 
     let filtered = core
         .list_jobs(None, Some(&item_id), 10, 0)
         .expect("filter jobs by item");
-    assert_eq!(filtered["count"], 1);
+    assert_eq!(filtered["count"], 2);
 
     let cancelled = core.cancel_job(&job_id).expect("cancel the job");
     assert_eq!(cancelled["status"], "cancelled");
@@ -247,7 +257,7 @@ fn jobs_are_listed_enriched_and_retried_or_cancelled() {
         .expect("capture the file");
     let parse_job = captured.job_id.expect("file capture enqueues a parse job");
     let jobs = core.list_jobs(None, None, 10, 0).expect("list jobs again");
-    assert_eq!(jobs["count"], 2);
+    assert_eq!(jobs["count"], 3);
     let parse = jobs["jobs"]
         .as_array()
         .expect("jobs array")

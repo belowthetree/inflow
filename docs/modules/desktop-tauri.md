@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 相关方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M7、§16、[`../implementation-review-round16.md`](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**M7 已交付（2026-11-29）；M8 已产出真实 NSIS/MSI（诊断版，缺 whisper-cli + 未签名）并完成 T3 本机验收**；旧 `core/**` 参考实现已删除，桌面 30 个数据 command 全部直连进程内 `IwCore`。干净 Win11 验收仍缺，M8 不标记交付。
+> 状态：**桌面 33 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-11-30）**；新增流水线设置和任务详情。旧 Python/sidecar 路径仍保持删除。
 
 ## 职责与边界
 
@@ -15,8 +15,8 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、32 个 command 注册、退出时 Agent/Worker 清理 |
-| `desktop/src-tauri/src/bridge.rs` | 30 个数据 command、参数限幅、`run_core_blocking`、`pick_files`/`open_main_window` |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、35 个 command 注册、退出时 Agent/Worker 清理 |
+| `desktop/src-tauri/src/bridge.rs` | 33 个数据 command、参数限幅、`run_core_blocking`、`pick_files`/`open_main_window` |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
 | `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
@@ -31,19 +31,20 @@
 ### 启动与生命周期
 
 - `setup` 首先 `IwCore::open(None)?`：数据目录按 `resolve_data_dir → prepare_data_dir → Db::open → ensure_current` 打开；失败直接让 setup 失败，**没有 Python 回退**。
-- 随后 `start_worker()?` 启动默认 parse/embed/memory WorkerPool；`jobs.worker` 锁获取失败会让 setup 失败，不出现“捕获了却没人处理”的假成功。
+- 随后 `start_worker()?` 启动默认 parse/embed/memory/process_pipeline WorkerPool；`jobs.worker` 锁获取失败会让 setup 失败，不出现“捕获了却没人处理”的假成功。
 - 退出 `RunEvent::Exit`：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 - 前端 `TauriDesktopBridge.info` 明确 `runtime: "tauri"`、`storage: "local-core"`、`persistence: true`；浏览器预览才是 Mock。
 
 ### Command 清单
 
-32 个 command = 30 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+35 个 command = 33 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
 | 收入 | `capture_text`、`capture_file` |
 | 列表/搜索/详情 | `search_items`、`get_item` |
-| 任务中心 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job` |
+| 任务中心 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`get_job_details` |
+| 流水线设置 | `get_pipeline_settings`、`update_pipeline_settings` |
 | Agent | `agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` |
 | 模型设置 | `get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model` |
 | 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
@@ -94,17 +95,20 @@
 
 | 范围 | 覆盖 |
 | --- | --- |
-| `bridge::command_tests`（5） | 阻塞池成功/错误透传、panic → 无路径 `internal_error`、空/非空查询限幅、文件收入真实 parse job、Worker/Agent 关闭接线 |
+| `bridge::command_tests`（7） | 阻塞池成功/错误透传、panic → 无路径 internal_error、查询限幅、文件收入、Worker/Agent 关闭、流水线设置与任务详情真实 facade |
 | `bridge::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（2） | 命令清单冻结为 32 个；旧 `core` 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（3） | 命令清单冻结为 35 个；新命令签名/调用检查；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
 M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed / 0 ignored**（8 个 bridge + 2 个 `no_legacy_core` + 1 个 `resource_tests`）；M8 T1 时基线为 10 passed。全仓 `cmd /c scripts\check.cmd` → rustfmt/clippy 0 警告、92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（含多进程子进程重复打印的 3 条，与 M7/T1 同口径）。M7 真实 WebView 在隔离目录完成收入→列表/详情→搜索→重启→Agent 流式/历史→设置验收（开发目录启动）。
 
+本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
+
 ## 变更记录
 
+- 2026-11-30：新增流水线设置与任务详情三个 command，默认 WorkerPool 包含 process_pipeline；清单/参数/返回/错误结构测试同步。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`tests/no_legacy_core.rs`；验证：desktop Rust **14 passed**，前端 **98 passed** + typecheck。
 - 2026-11-29（M8 T3）：最终审计复跑全绿（desktop Rust **11 passed**、workspace 1491 passed 同口径、前端 94 passed）；安装路径 CLI/GUI 冒烟与中文+空格路径安装通过，C 盘非管理员卸载/重装/数据保留闭环通过；工作区目录内卸载失败定位为本机沙箱/ACL 环境坑（非包缺陷）；MSI 实装需管理员未验证。仅文档更新；证据日志 `target/m8-t3-*.log`，细节见 `desktop-contract.md` §7 与 round17 §3 T3。
 - 2026-11-29（M8 T2）：补 Tauri 安装包配置（`externalBin`/`resources`/WebView2/NSIS currentUser）、`build.rs` dev/test 资源跳过、`lib.rs` 打包资源解析与 `resource_tests`、`scripts/prepare-tauri-bundle.ps1`；真实 NSIS+MSI 诊断版构建，安装后 CLI 中文 PDF 解析通过；whisper-cli/签名/安装路径 GUI 启动仍缺失。涉及 `desktop/src-tauri/{tauri.conf.json,build.rs,src/lib.rs}`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`；细节见 `desktop-contract.md` §7。
 - 2026-11-29：M7 删除旧 `core/**` sidecar 参考，30 个数据 command 全部直连 `Arc<IwCore>`，默认 Worker 启动/退出清理与 whisper 模型 command 接入；本文件按当前实现重写并指向 `docs/desktop-contract.md`。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`desktop/src/bridge/**`；验证：desktop Rust **10 passed**、前端 **94 passed**、真实 GUI 通过（详见 round16），M8 T1 复跑见 round17。

@@ -1,14 +1,15 @@
-//! Structural M7 invariants for the desktop crate.
+//! Structural invariants for the desktop crate.
 //!
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen 26 commands plus the six model-acquisition commands, with
-//! every data command routed through the blocking pool.
+//! exactly the frozen command list (33 data commands incl. the pipeline
+//! settings/task-detail commands, plus 2 pure window capabilities), with every
+//! data command routed through the blocking pool.
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 32] = [
+const COMMANDS: [&str; 35] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -20,8 +21,10 @@ const COMMANDS: [&str; 32] = [
     "download_whisper_model",
     "get_agent_session",
     "get_item",
+    "get_job_details",
     "get_model_settings",
     "get_parsing_settings",
+    "get_pipeline_settings",
     "get_storage_settings",
     "get_whisper_model_status",
     "import_whisper_model",
@@ -39,11 +42,12 @@ const COMMANDS: [&str; 32] = [
     "test_model",
     "update_model_provider_key",
     "update_parsing_settings",
+    "update_pipeline_settings",
     "update_storage_settings",
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 30;
+const DATA_COMMANDS: usize = 33;
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -130,7 +134,7 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 26-command contract plus model acquisition is frozen"
+        "the 35-command desktop contract (33 data + 2 window) is frozen"
     );
 
     let bridge = read_source("bridge.rs");
@@ -157,4 +161,77 @@ fn the_handler_registers_exactly_the_frozen_commands() {
         !production.contains("CoreError"),
         "core commands return the stable iw-core error, not the legacy transport error"
     );
+}
+
+/// One command's signature and body inside the production half of `bridge.rs`.
+fn command_block<'a>(bridge: &'a str, name: &str) -> &'a str {
+    let signature = format!("pub async fn {name}(");
+    let start = bridge
+        .find(&signature)
+        .unwrap_or_else(|| panic!("the {name} command is defined in bridge.rs"));
+    let rest = &bridge[start..];
+    let end = rest.find("#[tauri::command]").unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[test]
+fn pipeline_and_job_detail_commands_forward_typed_arguments_to_the_core() {
+    let bridge = read_source("bridge.rs");
+    let production = bridge
+        .find("#[cfg(all(test")
+        .map_or(bridge.as_str(), |position| &bridge[..position]);
+
+    let read_settings = command_block(production, "get_pipeline_settings");
+    assert!(
+        read_settings.contains(") -> Result<PipelineSettingsView, IwError>"),
+        "get_pipeline_settings returns the generated PipelineSettingsView"
+    );
+    assert!(
+        read_settings.contains("core.desktop_pipeline_settings()"),
+        "get_pipeline_settings reads the core view instead of building its own defaults"
+    );
+
+    let write_settings = command_block(production, "update_pipeline_settings");
+    assert!(
+        write_settings.contains("settings: PipelineSettings,"),
+        "update_pipeline_settings takes the complete generated settings draft"
+    );
+    assert!(
+        write_settings.contains(") -> Result<PipelineSettingsView, IwError>"),
+        "update_pipeline_settings returns the canonical persisted view"
+    );
+    assert!(
+        write_settings.contains("core.desktop_update_pipeline_settings(&settings)"),
+        "update_pipeline_settings forwards the draft unchanged; validation stays in the core"
+    );
+
+    let details = command_block(production, "get_job_details");
+    assert!(
+        details.contains("job_id: String,"),
+        "get_job_details takes the task id (Tauri exposes it to invoke as jobId)"
+    );
+    assert!(
+        details.contains(") -> Result<JobDetails, IwError>"),
+        "get_job_details returns the generated JobDetails"
+    );
+    assert!(
+        details.contains("core.desktop_job_details(&job_id)"),
+        "get_job_details forwards the id unchanged; job_not_found comes from the core"
+    );
+
+    for (name, block) in [
+        ("get_pipeline_settings", read_settings),
+        ("update_pipeline_settings", write_settings),
+        ("get_job_details", details),
+    ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
 }

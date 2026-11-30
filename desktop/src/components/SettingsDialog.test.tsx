@@ -6,13 +6,14 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineSettings,
 } from "../bridge/types";
 import {
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "../bridge/types";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
-import { TEST_STORAGE_SETTINGS } from "../test/bridgeStub";
+import { TEST_STORAGE_SETTINGS, testPipelineSettingsView } from "../test/bridgeStub";
 
 const status: ParsingStatus = {
   settings: { ...DEFAULT_PARSING_SETTINGS },
@@ -84,6 +85,10 @@ function renderDialog(
     providerError: null,
     savingModel: false,
     savingStorage: false,
+    pipelineView: testPipelineSettingsView(),
+    pipelineState: "ready" as const,
+    pipelineError: null,
+    pipelineSaving: false,
     whisper: whisperController(),
     onPickFiles: vi.fn().mockResolvedValue([]),
     onClose: vi.fn(),
@@ -101,6 +106,7 @@ function renderDialog(
       reply: "pong",
     }),
     onSaveStorage: vi.fn().mockResolvedValue(TEST_STORAGE_SETTINGS),
+    onSavePipeline: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
   render(<SettingsDialog {...props} />);
@@ -108,7 +114,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("三个分组默认显示模型提供商面板", () => {
+  it("四个分组默认显示模型提供商面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -121,6 +127,7 @@ describe("SettingsDialog", () => {
       "模型提供商连接方式与密钥",
       "数据存储目录与启动覆盖",
       "解析引擎OCR 与 ASR",
+      "任务流水线工序、关联与叙事",
     ]);
 
     expect(
@@ -209,10 +216,13 @@ describe("SettingsDialog", () => {
     expect(screen.getByLabelText("Windows OCR 语言标签")).toBeInTheDocument();
     expect(screen.getByText(/中文\(简体，中国\)/)).toBeInTheDocument();
     expect(screen.getByText(/未检测到可用的语音转写引擎/)).toBeInTheDocument();
+    // 旧 Python faster-whisper 文案与纯 UI 模型输入已移除，只描述 whisper-cli。
+    expect(screen.queryByText(/pip install faster-whisper/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("faster-whisper 模型")).not.toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText("ASR 引擎"), "whisper_cpp");
     await user.type(
-      screen.getByLabelText("whisper 命令或路径"),
+      screen.getByLabelText("whisper-cli 命令或路径"),
       "C:\\tools\\whisper-cli.exe",
     );
     await user.type(
@@ -225,6 +235,8 @@ describe("SettingsDialog", () => {
     expect(saved.asrEngine).toBe("whisper_cpp");
     expect(saved.asrCommand).toBe("C:\\tools\\whisper-cli.exe");
     expect(saved.asrModel).toBe("C:\\models\\ggml-small.bin");
+    // 九字段 DTO 不变：已移除的 faster-whisper 输入仍按原值随完整草稿保存。
+    expect(saved.fasterWhisperModel).toBe("base");
   });
 
   it("显示后端错误并允许重新检测", async () => {
@@ -301,5 +313,198 @@ describe("SettingsDialog", () => {
     await user.type(input, "D:\\ai\\ggml-medium.bin");
     await user.click(screen.getByRole("button", { name: "使用此模型文件" }));
     expect(controller.usePath).toHaveBeenCalledWith("D:\\ai\\ggml-medium.bin");
+  });
+
+  it("任务流水线页签按顺序显示三道工序，启停与选项编辑后保存完整草稿", async () => {
+    const user = userEvent.setup();
+    const props = renderDialog();
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    expect(
+      screen.getByRole("heading", { name: "任务流水线" }),
+    ).toBeInTheDocument();
+    const stages = screen.getAllByTestId("pipeline-stage");
+    expect(stages.map((stage) => within(stage).getByRole("heading").textContent)).toEqual([
+      "Agent 语义分类",
+      "动态关联",
+      "叙事更新",
+    ]);
+    expect(screen.getByRole("checkbox", { name: "启用任务流水线" })).toBeChecked();
+    expect(screen.getByText(/no_work/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "Agent 语义分类 · 启用工序" }),
+    ).toBeChecked();
+
+    const maxTags = screen.getByLabelText("Agent 语义分类 · 标签数量上限");
+    expect(maxTags).toHaveValue(8);
+    await user.clear(maxTags);
+    await user.type(maxTags, "6");
+    await user.click(screen.getByLabelText("Agent 语义分类 · 允许云端模型"));
+
+    const minScore = screen.getByLabelText("动态关联 · 最低关联分数");
+    expect(minScore).toHaveAttribute("min", "0");
+    expect(minScore).toHaveAttribute("max", "1");
+    expect(minScore).toHaveAttribute("step", "0.01");
+    await user.clear(minScore);
+    await user.type(minScore, "0.6");
+
+    await user.click(screen.getByLabelText("叙事更新 · 启用工序"));
+    expect(screen.getByText("已停用")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+
+    const saved = vi.mocked(props.onSavePipeline).mock.calls[0]?.[0] as
+      | PipelineSettings
+      | undefined;
+    expect(saved).toBeDefined();
+    expect(saved?.enabled).toBe(true);
+    expect(saved?.stages.map((stage) => stage.id)).toEqual([
+      "semantic_classification",
+      "relation_build",
+      "narrative_update",
+    ]);
+    expect(saved?.stages[0]).toMatchObject({
+      id: "semantic_classification",
+      enabled: true,
+      options: { max_tags: 6, allow_cloud: true },
+    });
+    expect(saved?.stages[1]?.options.min_score).toBe(0.6);
+    expect(saved?.stages[2]).toMatchObject({
+      id: "narrative_update",
+      enabled: false,
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "任务流水线设置已保存",
+    );
+  });
+
+  it("流水线文本选项按 definitions 渲染并保存为字符串", async () => {
+    const user = userEvent.setup();
+    const custom = testPipelineSettingsView();
+    custom.definitions[0].options.push({
+      key: "prompt_locale",
+      label: "提示语言",
+      description: "附加给分类模型的提示语言。",
+      kind: "text",
+      default: "zh",
+      min: null,
+      max: null,
+    });
+    custom.settings.stages[0].options.prompt_locale = "zh";
+    const props = renderDialog({ pipelineView: custom });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    const input = screen.getByLabelText("Agent 语义分类 · 提示语言");
+    expect(input).toHaveValue("zh");
+    expect(input).toHaveAttribute("type", "text");
+    await user.clear(input);
+    await user.type(input, "en");
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+
+    const saved = vi.mocked(props.onSavePipeline).mock.calls[0]?.[0] as
+      | PipelineSettings
+      | undefined;
+    expect(saved?.stages[0]?.options.prompt_locale).toBe("en");
+  });
+
+  it("流水线读取失败时显示真实错误并允许重新读取", async () => {
+    const user = userEvent.setup();
+    const props = renderDialog({
+      pipelineView: null,
+      pipelineState: "error",
+      pipelineError: "核心连接中断，无法读取流水线设置。",
+    });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    expect(
+      screen.getByText("核心连接中断，无法读取流水线设置。"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(props.onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("流水线保存失败显示后端错误，保留草稿并可再次保存", async () => {
+    const user = userEvent.setup();
+    const onSavePipeline = vi
+      .fn<(settings: PipelineSettings) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("核心拒绝保存：选项超出范围"))
+      .mockResolvedValueOnce(undefined);
+    renderDialog({ onSavePipeline });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    const maxTags = screen.getByLabelText("Agent 语义分类 · 标签数量上限");
+    await user.clear(maxTags);
+    await user.type(maxTags, "5");
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "核心拒绝保存：选项超出范围",
+    );
+    // 失败后不显示成功提示，草稿仍可继续修改。
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(maxTags).toHaveValue(5);
+
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+    expect(onSavePipeline).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "任务流水线设置已保存",
+    );
+  });
+
+  it("流水线数值为空或非法时阻止保存，修正后才调用核心", async () => {
+    const user = userEvent.setup();
+    const props = renderDialog();
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    const maxTags = screen.getByLabelText("Agent 语义分类 · 标签数量上限");
+    await user.clear(maxTags);
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+
+    expect(await screen.findByText("请输入数字。")).toBeInTheDocument();
+    expect(maxTags).toHaveAttribute("aria-invalid", "true");
+    expect(props.onSavePipeline).not.toHaveBeenCalled();
+
+    await user.type(maxTags, "1.5");
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+    expect(await screen.findByText("请输入整数。")).toBeInTheDocument();
+    expect(props.onSavePipeline).not.toHaveBeenCalled();
+
+    await user.clear(maxTags);
+    await user.type(maxTags, "7");
+    expect(screen.queryByText("请输入整数。")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "保存流水线设置" }),
+    );
+
+    expect(props.onSavePipeline).toHaveBeenCalledTimes(1);
+    const saved = vi.mocked(props.onSavePipeline).mock.calls[0]?.[0] as
+      | PipelineSettings
+      | undefined;
+    expect(saved?.stages[0]?.options.max_tags).toBe(7);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "任务流水线设置已保存",
+    );
+  });
+
+  it("Mock 下的流水线设置明确说明不会写入磁盘", async () => {
+    const user = userEvent.setup();
+    renderDialog({ mock: true });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    expect(screen.getByTestId("pipeline-mock-note")).toHaveTextContent(
+      "不会写入磁盘",
+    );
   });
 });

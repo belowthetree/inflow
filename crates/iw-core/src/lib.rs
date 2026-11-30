@@ -23,6 +23,7 @@ pub mod dto;
 pub mod export;
 mod memory;
 pub mod models;
+mod pipeline;
 mod rag;
 pub mod text;
 
@@ -30,4 +31,5 @@ pub use crate::core::IwCore;
 pub use iw_agent::AgentMode;
 pub use iw_domain::retrieval::SearchFilters;
 pub use iw_domain::{ErrorCode, IwError, Result};
+pub use iw_pipeline::Narrative;
 pub use iw_rag::{AnswerMode, SearchMode};

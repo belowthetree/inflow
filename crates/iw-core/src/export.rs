@@ -7,12 +7,15 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
     AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
-    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobStatus, LibraryItem,
-    ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
+    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobDetails, JobStatus,
+    LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
     ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
-    ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus, SearchItemsResult,
-    StorageSettings, StorageSource, WhisperDownloadCancelResult, WhisperDownloadProgress,
-    WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
+    ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
+    PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
+    PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
+    PipelineStageSetting, SearchItemsResult, StorageSettings, StorageSource,
+    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
+    WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -43,6 +46,17 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     SearchItemsResult::export_all(&config)?;
     BackgroundJob::export_all(&config)?;
     JobCounts::export_all(&config)?;
+    JobDetails::export_all(&config)?;
+    PipelineOptionKind::export_all(&config)?;
+    PipelineSettingValue::export_all(&config)?;
+    PipelineOptionDefinition::export_all(&config)?;
+    PipelineStageDefinition::export_all(&config)?;
+    PipelineStageSetting::export_all(&config)?;
+    PipelineSettings::export_all(&config)?;
+    PipelineSettingsView::export_all(&config)?;
+    PipelineStageRunDetails::export_all(&config)?;
+    PipelineLogEntryDetails::export_all(&config)?;
+    PipelineRunDetails::export_all(&config)?;
     JobStatus::export_all(&config)?;
     AgentAskInput::export_all(&config)?;
     AgentStartInput::export_all(&config)?;
@@ -225,6 +239,27 @@ mod tests {
                 );
             }
             assert!(read(output, "JobCounts.ts").contains("retry_wait: number"));
+            let details = read(output, "JobDetails.ts");
+            assert!(details.contains("job: BackgroundJob"));
+            assert!(details.contains("pipeline: PipelineRunDetails | null"));
+            let pipeline = read(output, "PipelineRunDetails.ts");
+            for needle in [
+                "inputRevision: number",
+                "settings: PipelineSettings",
+                "stages: Array<PipelineStageRunDetails>",
+                "logs: Array<PipelineLogEntryDetails>",
+            ] {
+                assert!(
+                    pipeline.contains(needle),
+                    "PipelineRunDetails missing {needle}"
+                );
+            }
+            let stage_run = read(output, "PipelineStageRunDetails.ts");
+            assert!(stage_run.contains("durationMs: number | null"));
+            assert!(stage_run.contains("result: { [key in string]: JsonValue }"));
+            let settings = read(output, "PipelineSettingsView.ts");
+            assert!(settings.contains("settings: PipelineSettings"));
+            assert!(settings.contains("definitions: Array<PipelineStageDefinition>"));
             let status = read(output, "JobStatus.ts");
             for needle in ["\"retry_wait\"", "\"cancelled\""] {
                 assert!(status.contains(needle), "JobStatus missing {needle}");

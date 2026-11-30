@@ -1,5 +1,8 @@
 import { vi } from "vitest";
+import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { MOCK_PIPELINE_STAGE_DEFINITIONS } from "../bridge/MockDesktopBridge";
+import type { PipelineSettingsView } from "../bridge/types";
 import type { StorageSettings } from "../bridge/types";
 import {
   DEFAULT_MODEL_SETTINGS,
@@ -26,6 +29,33 @@ export const TEST_STORAGE_SETTINGS: StorageSettings = {
   canUpdate: true,
   restartRequired: false,
 };
+
+/**
+ * 测试用流水线设置视图：三个内置工序与 Mock/核心同名同序。
+ *
+ * 每次调用都返回深拷贝，避免测试之间共享阶段对象或选项表。
+ */
+export function testPipelineSettingsView(): PipelineSettingsView {
+  return {
+    settings: {
+      version: 1,
+      enabled: true,
+      stages: MOCK_PIPELINE_STAGE_DEFINITIONS.map((definition) => ({
+        id: definition.id,
+        enabled: true,
+        options: Object.fromEntries(
+          definition.options.map(
+            (option) => [option.key, option.default] as const,
+          ),
+        ),
+      })),
+    },
+    definitions: MOCK_PIPELINE_STAGE_DEFINITIONS.map((definition) => ({
+      ...definition,
+      options: definition.options.map((option) => ({ ...option })),
+    })),
+  };
+}
 
 /** 完整的 DesktopBridge 测试桩，新增契约只需在这里补一次默认值。 */
 export function createBridgeStub(
@@ -130,6 +160,14 @@ export function createBridgeStub(
     }),
     retryJob: vi.fn<DesktopBridge["retryJob"]>(),
     cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
+    getJobDetails: vi
+      .fn<DesktopBridge["getJobDetails"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError(
+          "测试桥接没有后台任务，因此没有任务详情。",
+          "not_found",
+        ),
+      ),
     getParsingSettings: vi
       .fn<DesktopBridge["getParsingSettings"]>()
       .mockResolvedValue({ ...DEFAULT_PARSING_SETTINGS }),
@@ -142,6 +180,23 @@ export function createBridgeStub(
     parsingStatus: vi
       .fn<DesktopBridge["parsingStatus"]>()
       .mockResolvedValue(DEFAULT_PARSING_STATUS),
+    getPipelineSettings: vi
+      .fn<DesktopBridge["getPipelineSettings"]>()
+      .mockImplementation(async () => testPipelineSettingsView()),
+    updatePipelineSettings: vi
+      .fn<DesktopBridge["updatePipelineSettings"]>()
+      .mockImplementation(async (settings) => ({
+        settings: {
+          version: settings.version,
+          enabled: settings.enabled,
+          stages: settings.stages.map((stage) => ({
+            id: stage.id,
+            enabled: stage.enabled,
+            options: { ...stage.options },
+          })),
+        },
+        definitions: testPipelineSettingsView().definitions,
+      })),
     getWhisperModelStatus: vi
       .fn<DesktopBridge["getWhisperModelStatus"]>()
       .mockResolvedValue({ ...DEFAULT_WHISPER_MODEL_STATUS }),

@@ -304,6 +304,41 @@ pub fn update_item_classification(
     Ok(changed == 1)
 }
 
+/// Compare-and-set only Agent-managed category/tags while preserving `format`,
+/// timestamps and the item revision. Both the input revision and the exact
+/// pre-model classification baseline must still match. A zero return means the
+/// item is missing/deleted or a newer writer has changed either baseline.
+pub fn update_item_classification_with_guard(
+    tx: &Transaction<'_>,
+    item_id: ItemId,
+    expected_revision: u32,
+    expected_category: Option<&str>,
+    expected_tags: &[String],
+    category: Option<&str>,
+    tags: &[String],
+) -> Result<bool> {
+    let expected_category = normalize_category(expected_category)?;
+    let expected_tags = encode_tags(&normalize_tags(Some(expected_tags))?)?;
+    let category = normalize_category(category)?;
+    let tags = encode_tags(&normalize_tags(Some(tags))?)?;
+    let changed = tx
+        .execute(
+            "UPDATE items SET category = ?1, tags_json = ?2
+             WHERE id = ?3 AND current_revision = ?4 AND deleted_at IS NULL
+               AND category IS ?5 AND tags_json = ?6",
+            params![
+                category,
+                tags,
+                item_id.to_string(),
+                i64::from(expected_revision),
+                expected_category,
+                expected_tags,
+            ],
+        )
+        .map_err(|error| storage("failed to apply guarded item classification", error))?;
+    Ok(changed == 1)
+}
+
 /// Overwrite the mutable columns of an item as one unit.
 ///
 /// `title`, `summary`, `category`, `tags`, `current_revision`, `updated_at` and

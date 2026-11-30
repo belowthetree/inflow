@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopBridgeError } from "./DesktopBridge";
 import { TauriDesktopBridge } from "./TauriDesktopBridge";
-import type { LibraryItem } from "./types";
+import type {
+  BackgroundJob,
+  JobDetails,
+  LibraryItem,
+  PipelineSettings,
+  PipelineSettingsView,
+} from "./types";
 import {
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
@@ -451,6 +457,105 @@ describe("TauriDesktopBridge", () => {
       settings: parsing,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(7, "parsing_status", {});
+  });
+
+  it("流水线设置与任务详情命令按同名 command 和 camelCase 参数转发，稳定错误码原样透传", async () => {
+    const settings = {
+      version: 1,
+      enabled: true,
+      stages: [
+        {
+          id: "semantic_classification",
+          enabled: true,
+          options: { max_tags: 8, allow_cloud: false },
+        },
+      ],
+    } satisfies PipelineSettings;
+    const view = {
+      settings,
+      definitions: [
+        {
+          id: "semantic_classification",
+          name: "Agent 语义分类",
+          description: "阅读当前信息，产出一个分类和一组关键词标签。",
+          ordinal: 10,
+          options: [
+            {
+              key: "max_tags",
+              label: "标签数量上限",
+              description: "单次 Agent 分类最多保留的标签数。",
+              kind: "integer" as const,
+              default: 8,
+              min: 0,
+              max: 12,
+            },
+          ],
+        },
+      ],
+    } satisfies PipelineSettingsView;
+    const job = {
+      id: "job-1",
+      itemId: "item-1",
+      itemTitle: "条目",
+      type: "process_pipeline",
+      status: "succeeded" as const,
+      progress: 100,
+      attempts: 1,
+      maxAttempts: 3,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: "2026-11-29T10:00:00Z",
+      updatedAt: "2026-11-29T10:00:05Z",
+      startedAt: "2026-11-29T10:00:01Z",
+      finishedAt: "2026-11-29T10:00:05Z",
+      nextAttemptAt: null,
+    } satisfies BackgroundJob;
+    const details = { job, pipeline: null } satisfies JobDetails;
+    invokeMock
+      .mockResolvedValueOnce(view)
+      .mockResolvedValueOnce(view)
+      .mockResolvedValueOnce(details);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.getPipelineSettings()).resolves.toEqual(view);
+    await expect(bridge.updatePipelineSettings(settings)).resolves.toEqual(view);
+    await expect(bridge.getJobDetails("job-1")).resolves.toEqual(details);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_pipeline_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_pipeline_settings", {
+      settings,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "get_job_details", {
+      jobId: "job-1",
+    });
+    // 完整草稿原样发送：桥接不先读旧值再合并。
+    const updateArgs = invokeMock.mock.calls[1]?.[1] as
+      | { settings: PipelineSettings }
+      | undefined;
+    expect(updateArgs?.settings).toBe(settings);
+
+    // 核心校验失败与未知任务都保留稳定码，桥接不补默认设置、不伪造详情。
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "pipeline settings version must be 1",
+    });
+    await expect(
+      bridge.updatePipelineSettings({ ...settings, version: 2 }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "pipeline settings version must be 1",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "job_not_found",
+      message: "任务不存在。",
+    });
+    await expect(bridge.getJobDetails("missing")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "job_not_found",
+      message: "任务不存在。",
+    });
   });
 
   it("空 code 回退 core_error，非结构化异常仍映射为 core_unavailable", async () => {

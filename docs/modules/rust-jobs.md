@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §4.1、§7.1、§8 M2、§9
 > 覆盖代码：`crates/iw-jobs/`
-> 状态：**M2 已交付，M3 parse、M4 embed 与 M6 memory handler 已接入 core（2026-11-29）**。core 每 pass 同时注册 parse/embed/bootstrap/rebuild/verify/cleanup；jobs 不反依赖业务 crate。
+> 状态：**M2 队列已交付；parse/embed/memory/process_pipeline 均已接入 core（2026-11-30）**。core 每 pass 注册全部七类 handler；流水线工序的独立结果/日志见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -31,7 +31,7 @@
 ### 队列与事务
 
 - `JobQueue` 持有 `Arc<Db>`，可 Clone；默认退避 30s/3600s，支持自定义非负 base/max。lease 默认 300s，允许 1–86400s。
-- item 任务默认键 `<type>:<item>:r<current_revision>`；memory 任务默认键 `<type>:memory_global:<subject>:<algorithm>`。重复返回 `created=false`，冲突返回 `job_state_error`，`ON CONFLICT … DO NOTHING` 兜底并发。
+- item 任务默认键 `<type>:<item>:r<current_revision>`；memory 任务默认键 `<type>:memory_global:<subject>:<algorithm>`。item 类型现为 parse_document/embed_document/process_pipeline，重复返回 `created=false`，冲突返回 `job_state_error`，`ON CONFLICT … DO NOTHING` 兜底并发。流水线 priority=-2，低于 parse=0/embed=-1。
 - `enqueue`/`enqueue_memory` 自开 `Db::write`；关联函数 `enqueue_in`/`enqueue_memory_in` 接收 `&Transaction`，供 capture 在同一事务先写 item/source 再入队，不嵌套事务。
 - `claim_next` 在 `BEGIN IMMEDIATE` 内按 priority DESC、created_at ASC、id ASC 选择 queued/retry_wait 到期任务，再条件 UPDATE running、attempts+1、started_at/lease 并回读；同文件多连接/多进程不重复领取。
 - 状态转换全部带状态条件：renew/progress/succeed/fail/cancel/retry/reclaim 不允许覆盖其他 worker 的提交，冲突为 `job_state_error` 并回读真实状态。
@@ -64,8 +64,8 @@
 
 ## 已知限制
 
-- 真实 parse/embed handler 已分别由 `iw-parsing`/`iw-rag` 实现并由 core 同时注册；embed 以 `DERIVED_JOB_PRIORITY=-1` 让 source parse 优先。memory handler 待 M6，桌面任务中心、CLI 与默认 worker 启动接线属于 M7。
-- 长 handler 不自动续 **job** 租约（只续进程锁），到期可能回收，属 at-least-once；业务 handler 必须靠幂等键/唯一约束去重。
+- 真实 parse/embed/memory/process_pipeline handler 已由各业务 crate 实现并由 core 同时注册；pipeline 以 `PIPELINE_JOB_PRIORITY=-2` 最后执行。缺失 handler 仍会明确失败，不能伪造任务成功。
+- 长 handler 不自动续 **job** 租约（只续进程锁），到期可能回收，属 at-least-once；pipeline 在每个阶段写事务额外复核 running+attempts，分类/关系/叙事自身也做输入守卫。
 - `process_next` 与 `process_job` 都会 reclaim，存在少量重复写事务，当前优先保持简单与正确性。
 - `retry(reset_attempts=false)` 在 attempts 已达 max 后再 claim 会撞 schema CHECK，与 Python 旧行为一致，未静默改成成功。
 - 非 Windows 的 kill/进程退出语义未验证；当前真实进程测试均在 Windows 执行。
@@ -83,10 +83,11 @@
 | `tests/concurrent.rs` | 3 | 两独立子进程 20 job 各一次；handler 内 kill 后 reclaim 完成；持锁 pool kill 后 token=2 接管 |
 | 合计 | **70** | **70 passed / 0 failed / 0 ignored**（主代理复跑） |
 
-全 workspace **356 passed / 0 failed**，rustfmt 与 clippy `-D warnings` 通过。
+全 workspace 2026-11-30 **1605 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过（含多进程子进程重复输出 3 条既有口径）。
 
 ## 变更记录
 
+- 2026-11-30：新增 item 任务类型 `process_pipeline`，默认幂等键与 allowed 列表同步；core 注册真实 PipelineHandler，priority=-2 保证解析/嵌入优先。涉及 `crates/iw-domain/`、`crates/iw-jobs/src/queue.rs`、`crates/iw-core/`；验证：全 workspace **1605 passed**，流水线自身 **97 passed**。
 - 2026-11-29：记录「强杀后 5 分钟重启窗口」已知限制（进程锁按 UUID+300s 租约，不看 PID；强杀残留锁行导致重启报 `job_state_error`，到期自动回收）；仅文档更新，无代码改动；验证：本机默认数据目录实测强杀残留 → 到期后 fencing 1→2 接管、应用正常启动。
 - 2026-11-29：M6 core 每 pass 注册 bootstrap/rebuild/verify/cleanup，与 parse/embed 同 registry；维护使用 memory_global subject，不伪造 item UUID。验证：全仓 **1393 passed**、core **74 passed**。
 - 2026-11-29：M4 core 同时注册 parse/embed handler；embed 使用 `DERIVED_JOB_PRIORITY=-1` 防止同时间戳先于 parse，真实文件链路验证顺序与幂等。验证：全仓 **950 passed**，core RAG **14 passed**。

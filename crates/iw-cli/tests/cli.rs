@@ -171,16 +171,30 @@ fn add_text_is_pending_until_process_then_search_and_show_see_it() {
     let jobs = run(&dir, &["--json", "jobs"]);
     assert_eq!(jobs.code, 0, "{}", jobs.stderr);
     let jobs_data = jobs.json()["data"].clone();
-    assert_eq!(jobs_data["count"], 1);
-    assert_eq!(jobs_data["jobs"][0]["id"], job_id.as_str());
-    assert_eq!(jobs_data["jobs"][0]["status"], "queued");
-    assert_eq!(jobs_data["jobs"][0]["type"], "embed_document");
+    assert_eq!(jobs_data["count"], 2);
+    let embed = jobs_data["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .find(|job| job["type"] == "embed_document")
+        .expect("the embed job is listed");
+    assert_eq!(embed["id"], job_id.as_str());
+    assert_eq!(embed["status"], "queued");
+    assert!(jobs_data["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .any(|job| job["type"] == "process_pipeline" && job["status"] == "queued"));
 
     let processed = run(&dir, &["--json", "process"]);
     assert_eq!(processed.code, 0, "{}", processed.stderr);
     let processed_data = processed.json()["data"].clone();
-    assert!(processed_data["count"].as_u64().unwrap_or(0) >= 1);
-    assert_eq!(processed_data["jobs"][0]["status"], "succeeded");
+    assert!(processed_data["count"].as_u64().unwrap_or(0) >= 2);
+    assert!(processed_data["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .all(|job| job["status"] == "succeeded"));
 
     let searched = run(&dir, &["--json", "search", "Hello"]);
     assert_eq!(searched.code, 0, "{}", searched.stderr);
@@ -260,16 +274,18 @@ fn add_file_managed_and_reference_and_add_url() {
     assert_eq!(url_data["pending"], false);
     assert_eq!(url_data["hint"], Value::Null);
 
-    // A URL capture never creates a background job.
+    // A URL has no document, but it still enters the semantic pipeline so the
+    // rule-based relation stage can classify it; it never enqueues an embedding.
     let jobs = run(&dir, &["--json", "jobs"]);
     let listed = jobs.json()["data"]["jobs"].clone();
-    let job_count = listed
+    let url_jobs: Vec<&Value> = listed
         .as_array()
         .expect("jobs array")
         .iter()
         .filter(|job| job["item_id"] == url_data["item_id"])
-        .count();
-    assert_eq!(job_count, 0);
+        .collect();
+    assert_eq!(url_jobs.len(), 1);
+    assert_eq!(url_jobs[0]["type"], "process_pipeline");
 }
 
 #[test]

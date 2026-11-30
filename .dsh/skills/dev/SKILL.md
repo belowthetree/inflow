@@ -25,6 +25,7 @@ user-invocable: true
 | 存储与领域 | `docs/modules/rust-storage.md` | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
 | 用例核心 | `docs/modules/rust-core.md` | `crates/iw-core/`、`desktop/src/bridge/generated/` |
 | 后台任务 | `docs/modules/rust-jobs.md` | `crates/iw-jobs/` |
+| 任务流水线、关联与叙事 | `docs/modules/rust-pipeline.md` | `crates/iw-pipeline/` |
 | 解析与分类 | `docs/modules/rust-parsing.md` | `crates/iw-parsing/` |
 | RAG 与模型接入 | `docs/modules/rust-rag.md` | `crates/iw-rag/` |
 | Agent 编排 | `docs/modules/rust-agent.md` | `crates/iw-agent/` |
@@ -52,7 +53,7 @@ user-invocable: true
 | `docs/ui-model-discovery.md` | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 | 改「获取模型」「测试连接」或端点选择时 |
 | `docs/persistent-memory-design.md` | 持久记忆设计：数据组成、完成度与高频需求；目标核心 schema v5 + jobs schema v2 + `memory_settings` | 规划记忆、统计或完成度相关功能时 |
 | `docs/persistent-memory-implementation.md` | 持久记忆本轮实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 | 修改记忆模块、API/IPC 契约或排查集成问题时 |
-| `docs/implementation-review.md`、`round2` ~ `round17`、`docs/ui-provider-storage-review.md` | 各轮编码与审查记录：交付、验证结果、已知限制、涉及文件 | 查历史决策与遗留项；写新一轮审查记录时作模板 |
+| `docs/implementation-review.md`、`round2` ~ `round18`、`docs/ui-provider-storage-review.md` | 各轮编码与审查记录：交付、验证结果、已知限制、涉及文件 | 查历史决策与遗留项；写新一轮审查记录时作模板 |
 | `docs/ui-agent-preview.png` | Agent 对话界面原型图 | 对齐界面视觉时 |
 
 规则：模块文档与代码冲突时以代码和测试为准，并当场修正模块文档；本轮新增的契约、实现说明和已知限制写进模块文档，跨层契约变化同步更新 `docs/desktop-contract.md`。

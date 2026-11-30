@@ -173,8 +173,8 @@ fn managed_text_capture_parses_searches_and_survives_a_restart() {
         let jobs = core.process_jobs(10).expect("explicit worker pass");
         assert_eq!(
             jobs.len(),
-            2,
-            "the parse job and the embedding it enqueues both run"
+            3,
+            "the parse job, the embedding it enqueues and the semantic pipeline all run"
         );
         let parse_job = jobs
             .iter()
@@ -189,6 +189,12 @@ fn managed_text_capture_parses_searches_and_survives_a_restart() {
             .expect("the derived embedding job");
         assert_eq!(embed_job.status(), JobStatus::Succeeded);
         assert_eq!(embed_job.error_code(), None);
+        let pipeline_job = jobs
+            .iter()
+            .find(|job| job.job_type() == JobType::ProcessPipeline)
+            .expect("the derived pipeline job");
+        assert_eq!(pipeline_job.status(), JobStatus::Succeeded);
+        assert_eq!(pipeline_job.error_code(), None);
 
         let loaded = core
             .get_item(&result.item.id)
@@ -226,11 +232,18 @@ fn managed_text_capture_parses_searches_and_survives_a_restart() {
                 .len(),
             1
         );
-        assert_eq!(count(&db, "jobs"), 2);
+        assert_eq!(count(&db, "jobs"), 3);
         assert_eq!(
             count_sql(
                 &db,
                 "SELECT COUNT(*) FROM jobs WHERE type = 'embed_document'"
+            ),
+            1
+        );
+        assert_eq!(
+            count_sql(
+                &db,
+                "SELECT COUNT(*) FROM jobs WHERE type = 'process_pipeline'"
             ),
             1
         );
@@ -324,7 +337,11 @@ fn reference_text_capture_reads_without_copying_or_modifying_the_file() {
     assert_eq!(asset.size_bytes(), content.len() as u64);
 
     let jobs = core.process_jobs(10).expect("worker pass");
-    assert_eq!(jobs.len(), 2, "parse and the embedding it enqueues");
+    assert_eq!(
+        jobs.len(),
+        3,
+        "parse, the embedding it enqueues and the semantic pipeline"
+    );
     assert!(jobs.iter().all(|job| job.status() == JobStatus::Succeeded));
     let loaded = core
         .get_item(&result.item.id)
@@ -357,7 +374,7 @@ fn reference_text_capture_reads_without_copying_or_modifying_the_file() {
         })
         .expect("capture the second reference");
     let jobs = core.process_jobs(10).expect("worker pass");
-    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs.len(), 3);
     assert!(jobs.iter().all(|job| job.status() == JobStatus::Succeeded));
     let other_loaded = core
         .get_item(&other.item.id)
@@ -924,8 +941,8 @@ fn existing_text_document_makes_a_parse_job_idempotent() {
     let jobs = core.process_jobs(10).expect("worker pass");
     assert_eq!(
         jobs.len(),
-        2,
-        "the manual parse job and the embedding it enqueues both run"
+        3,
+        "the manual parse job, its deduplicated embedding and the pipeline"
     );
     assert!(jobs.iter().all(|job| job.status() == JobStatus::Succeeded));
     let loaded = core
@@ -947,7 +964,7 @@ fn existing_text_document_makes_a_parse_job_idempotent() {
             .len(),
         1
     );
-    assert_eq!(count(&db, "jobs"), 2);
+    assert_eq!(count(&db, "jobs"), 3);
     assert_eq!(
         count_sql(
             &db,
@@ -955,6 +972,14 @@ fn existing_text_document_makes_a_parse_job_idempotent() {
         ),
         1,
         "the idempotent parse must reuse the capture's embedding job"
+    );
+    assert_eq!(
+        count_sql(
+            &db,
+            "SELECT COUNT(*) FROM jobs WHERE type = 'process_pipeline'"
+        ),
+        1,
+        "the idempotent parse must reuse the capture's pipeline job"
     );
 }
 
@@ -1030,13 +1055,22 @@ fn switching_ocr_settings_and_retrying_takes_effect_on_the_next_pass() {
     let second_pass = core.process_jobs(10).expect("worker pass with OCR on");
     assert_eq!(
         second_pass.len(),
-        2,
-        "the retried parse and the embedding it enqueues both run"
+        3,
+        "the retried parse, its embedding and the semantic pipeline"
     );
-    assert_eq!(second_pass[0].id(), job_id);
-    assert_eq!(second_pass[0].status(), JobStatus::Succeeded);
-    assert_eq!(second_pass[1].job_type(), JobType::EmbedDocument);
-    assert_eq!(second_pass[1].status(), JobStatus::Succeeded);
+    let retried = second_pass
+        .iter()
+        .find(|job| job.id() == job_id)
+        .expect("the retried parse");
+    assert_eq!(retried.job_type(), JobType::ParseDocument);
+    assert_eq!(retried.status(), JobStatus::Succeeded);
+    assert!(second_pass.iter().any(
+        |job| job.job_type() == JobType::EmbedDocument && job.status() == JobStatus::Succeeded
+    ));
+    assert!(second_pass
+        .iter()
+        .any(|job| job.job_type() == JobType::ProcessPipeline
+            && job.status() == JobStatus::Succeeded));
     let loaded = core
         .get_item(&captured.item.id)
         .expect("detail")

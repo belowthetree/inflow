@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §5、§6、§8 M3、§9、§10、附录 A-S1～S4
 > 覆盖代码：`crates/iw-parsing/`
-> 状态：**已交付（2026-11-29，M3 T0–T8 全部通过）**
+> 状态：**M3 已交付；2026-11-30 起 parse 成功同事务接入语义流水线**。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -99,7 +99,7 @@
 ### 真实 parse handler
 
 - `ParseHandler` 只处理 `parse_document`，按 job subject 读取持久化 item/source/asset，不接收调用方路径。managed 经 ObjectStore key 有界读取并校验 SHA-256/大小；reference 仅流式读取该 item 记录的 File source 绝对路径。缺失、损坏、secret、无 asset 均稳定失败且不回显路径。
-- 当前 revision 已有 document 时幂等成功；解析在写事务外，提交时同事务重读 job 必须仍 running、item revision 必须匹配。Document/documents_fts、活动代际 chunks/FTS 与分类一次提交，冲突或取消不写派生数据，不覆盖新 revision、不改用户标题、不新增 item revision。M4 起成功/已有文档幂等路径确保 embed 入队，使用 `DERIVED_JOB_PRIORITY=-1` 低于 source parse；入队失败整体回滚，取消/失败不 enqueue。
+- 当前 revision 已有 document 时幂等成功；解析在写事务外，提交时同事务重读 job 必须仍 running、item revision 必须匹配。Document/documents_fts、活动代际 chunks/FTS 与分类一次提交，冲突或取消不写派生数据，不覆盖新 revision、不改用户标题、不新增 item revision。正常解析、已有文档幂等路径都同时确保 `embed_document`（priority=-1）与 `process_pipeline`（priority=-2）Outbox；任一入队失败整体回滚，失败/取消/stale revision 不入队。
 - 只有 parse panic、临时 I/O、存储/internal 错误重试；格式、依赖、编码、无文本、上限和 contract 错误确定性失败。worker 装配每次重载设置，ASR scratch 通过统一 builtin 工厂固定 `<data>/tmp`，没有重复的路径/env 解析。
 
 ## 不变量与安全约束
@@ -141,7 +141,7 @@
 | `tests/media.rs`（30） | 8 个媒体夹具、parser/registry、精确 argv、WAV 直通、显式转码、错误/超时/管道/清理与真实 ffmpeg |
 | `tests/settings.rs`（10） | 九字段、校验/合并、持久化/重开、损坏回退、废弃引擎与 load 不执行程序 |
 | `tests/builtin.rs`（10） | 10 插件顺序/优先级、工厂/安全 status、设置重建、共享 Pdfium 与真实 Windows OCR |
-| `tests/handler.rs`（13） | 真库/对象、失败与重试、幂等、revision/取消竞争、统一 ASR scratch、embed 入队失败回滚与优先级 |
+| `tests/handler.rs`（15） | 真库/对象、失败与重试、幂等、revision/取消竞争、统一 ASR scratch、embed+pipeline 入队优先级及分别注入入队失败的同事务回滚 |
 | 合计 | **309 passed / 0 failed / 0 ignored**（主代理复跑；M3 基线 308） |
 | Python 规格 | `test_parsing_*.py` 60 个测试函数 + `test_classification.py` 10 个；T1 对应基线 **72 passed**，T3 的 OCR 规格 **11 passed**，完整迁移覆盖在 T8 审计 |
 
@@ -149,6 +149,7 @@ M3 当时基线（仅存档；Python 实现在 M8 已删除，以下 `pytest` �
 
 ## 变更记录
 
+- 2026-11-30：parse 正常提交与已有文档幂等路径同事务 ensure embed + process_pipeline；新增两类派生入队失败的独立回滚测试。涉及 `crates/iw-parsing/src/handler.rs`、`tests/handler.rs`；验证：handler **15 passed**，全 workspace **1605 passed / 0 failed**。
 - 2026-11-29：M8 T1 更新 PDF DLL 发现说明（`spikes/` 已删除、开发期依赖 `IW_PDFIUM_DLL`/`.venv`）与 M7 桌面接线状态，删除 Python 实现的当前依赖表述。涉及 `docs/modules/rust-parsing.md`；验证：全仓门禁见 round17。
 - 2026-11-29：M4 core 集成在 parse 成功/幂等路径同事务确保 embed 入队，派生优先级 -1 低于 source parse；入队失败回滚、取消/失败不 enqueue。涉及 `crates/iw-parsing/src/handler.rs`、`tests/handler.rs`；验证：handler **13 passed**、全仓 **950 passed**。
 - 2026-11-29：M3 T7/T8 交付真实 parse handler、对象/reference 读取、revision/取消安全与统一 worker 装配，并完成 70 个 Python 测试函数/P0/夹具覆盖审计；涉及 `crates/iw-parsing/src/{handler,builtin}.rs`、`tests/handler.rs`；验证：parsing **308 passed**、workspace **711 passed**、Python **1162 passed**、桌面 Rust **59 passed / 1 ignored**、前端 **86 passed**；真实 whisper 未验证。

@@ -26,6 +26,27 @@ describe("App 主窗口", () => {
     expect(screen.getByText("选择一条信息")).toBeInTheDocument();
   });
 
+  it("Mock 设置页可打开任务流水线，并明确说明不会持久化", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(
+      await screen.findByRole("tab", { name: /任务流水线/ }),
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "任务流水线" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Agent 语义分类 · 标签数量上限"),
+    ).toHaveValue(8);
+    expect(screen.getByTestId("pipeline-mock-note")).toHaveTextContent(
+      "不会写入磁盘",
+    );
+  });
+
   it("收入文本后出现在列表并打开详情", async () => {
     const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: false });
@@ -134,7 +155,7 @@ describe("App 主窗口", () => {
     expect(await screen.findByText("信息库还是空的")).toBeInTheDocument();
   });
 
-  it("选择文件后收入，并可从任务中心进入三组设置", async () => {
+  it("选择文件后收入，并可从任务中心进入各设置分组", async () => {
     const user = userEvent.setup();
     const selectedFile: LibraryItem = {
       id: "file-1",
@@ -199,6 +220,13 @@ describe("App 主窗口", () => {
     expect(screen.getByLabelText("新数据目录")).toHaveValue("C:\\InfoWorldData");
     await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
     expect(screen.getByLabelText("OCR 引擎")).toHaveValue("auto");
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+    expect(
+      await screen.findByRole("heading", { name: "任务流水线" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByLabelText("Agent 语义分类 · 标签数量上限"),
+    ).toHaveValue(8);
   });
 
   it("主导航支持按钮与方向键切换，选中态和面板关联正确", async () => {

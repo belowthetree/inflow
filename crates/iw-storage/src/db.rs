@@ -348,22 +348,26 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         return verify_schema(connection, path);
     }
 
-    // M2: v1 → v2 adds only the cross-process locks table. The immediate
-    // transaction serialises concurrent openers; IF NOT EXISTS makes a second
-    // opener that read v1 before waiting harmless, and no job row is rewritten.
+    // v1 → v2 adds cross-process locks; v2 → v3 adds pipeline runs/logs,
+    // dynamic relations and narratives. One immediate transaction serialises
+    // concurrent openers; IF NOT EXISTS makes an opener that read the old
+    // version before waiting harmless, and no existing row is rewritten.
     if version < schema::SCHEMA_VERSION {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| storage("failed to begin the v1 to v2 migration", &error))?;
+            .map_err(|error| storage("failed to begin the schema migration", &error))?;
         transaction
             .execute_batch(schema::LOCKS_DDL)
             .map_err(|error| storage("failed to create the locks table", &error))?;
         transaction
+            .execute_batch(schema::PIPELINE_DDL)
+            .map_err(|error| storage("failed to create the pipeline schema", &error))?;
+        transaction
             .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
-            .map_err(|error| storage("failed to record schema version 2", &error))?;
+            .map_err(|error| storage("failed to record schema version 3", &error))?;
         transaction
             .commit()
-            .map_err(|error| storage("failed to commit the v1 to v2 migration", &error))?;
+            .map_err(|error| storage("failed to commit the schema migration", &error))?;
     }
 
     // Existing database: the tokenizer is recorded metadata, not a per-open

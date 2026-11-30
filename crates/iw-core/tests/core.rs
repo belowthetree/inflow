@@ -135,7 +135,7 @@ fn capture_text_persists_item_source_document_revision_and_chunks() {
     let db = storage_db(&dir);
     let item_id = ItemId::parse(&item.id, "item_id").expect("item id");
     assert_eq!(db.read(repositories::count_items).expect("count"), 1);
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM jobs"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM jobs"), 2);
     assert_eq!(
         count(
             &db,
@@ -143,6 +143,14 @@ fn capture_text_persists_item_source_document_revision_and_chunks() {
         ),
         1,
         "the capture transaction must enqueue exactly one embed_document job"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM jobs WHERE type = 'process_pipeline' AND status = 'queued'"
+        ),
+        1,
+        "the capture transaction must enqueue exactly one process_pipeline job"
     );
 
     let sources = db

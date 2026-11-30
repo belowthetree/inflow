@@ -1221,6 +1221,7 @@ dependencies = [
  "iw-jobs",
  "iw-memory",
  "iw-parsing",
+ "iw-pipeline",
  "iw-rag",
  "iw-storage",
  "iw-testkit",
@@ -1296,6 +1297,24 @@ dependencies = [
  "tempfile",
  "windows",
  "zip 9.9.0",
+]
+
+[[package]]
+name = "iw-pipeline"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "iw-domain",
+ "iw-jobs",
+ "iw-rag",
+ "iw-storage",
+ "iw-testkit",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

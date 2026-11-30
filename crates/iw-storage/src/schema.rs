@@ -1,4 +1,4 @@
-//! The current v2 schema (plan §7).
+//! The current v3 schema (plan §7 and `docs/pipeline-narrative-design.md`).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -19,7 +19,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -76,6 +76,135 @@ pub(crate) const LOCKS_DDL: &str = "
         CHECK (fencing_token > 0)
     );
     CREATE INDEX IF NOT EXISTS idx_locks_expires ON locks(expires_at);
+";
+
+/// Durable item pipeline runs, stage attempts, logs, dynamic relations and
+/// many-to-many narratives, introduced in schema v3. Kept as one batch so both
+/// fresh creation and v1/v2 upgrades execute byte-identical DDL.
+pub(crate) const PIPELINE_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS pipeline_runs (
+        job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        input_revision INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        current_stage TEXT,
+        outcome TEXT,
+        settings_json TEXT NOT NULL,
+        error_code TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER,
+        CHECK (length(job_id) = 36),
+        CHECK (length(item_id) = 36),
+        CHECK (input_revision > 0),
+        CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+        CHECK (outcome IS NULL OR outcome IN ('completed', 'stopped', 'no_work', 'failed', 'cancelled')),
+        CHECK (json_valid(settings_json))
+    );
+    CREATE INDEX IF NOT EXISTS idx_pipeline_runs_item
+        ON pipeline_runs(item_id, input_revision DESC, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pipeline_stage_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        job_id TEXT NOT NULL REFERENCES pipeline_runs(job_id) ON DELETE CASCADE,
+        stage_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        ordinal INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        decision TEXT,
+        result_json TEXT NOT NULL DEFAULT '{}',
+        error_code TEXT,
+        error_message TEXT,
+        started_at INTEGER,
+        finished_at INTEGER,
+        duration_ms INTEGER,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(stage_id) BETWEEN 1 AND 100),
+        CHECK (attempt > 0),
+        CHECK (ordinal >= 0),
+        CHECK (status IN ('running', 'succeeded', 'skipped', 'failed', 'interrupted')),
+        CHECK (decision IS NULL OR decision IN ('continue', 'skip', 'stop')),
+        CHECK (json_valid(result_json)),
+        CHECK (duration_ms IS NULL OR duration_ms >= 0),
+        UNIQUE(job_id, stage_id, attempt)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pipeline_stage_runs_job
+        ON pipeline_stage_runs(job_id, attempt, ordinal, id);
+
+    CREATE TABLE IF NOT EXISTS pipeline_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL REFERENCES pipeline_runs(job_id) ON DELETE CASCADE,
+        stage_run_id TEXT REFERENCES pipeline_stage_runs(id) ON DELETE CASCADE,
+        attempt INTEGER NOT NULL,
+        level TEXT NOT NULL,
+        event TEXT NOT NULL,
+        message TEXT NOT NULL,
+        data_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        CHECK (attempt > 0),
+        CHECK (level IN ('info', 'warning', 'error')),
+        CHECK (length(event) BETWEEN 1 AND 100),
+        CHECK (json_valid(data_json))
+    );
+    CREATE INDEX IF NOT EXISTS idx_pipeline_logs_job ON pipeline_logs(job_id, id);
+
+    CREATE TABLE IF NOT EXISTS item_relations (
+        id TEXT PRIMARY KEY NOT NULL,
+        from_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        to_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'related_to',
+        origin TEXT NOT NULL DEFAULT 'pipeline',
+        score REAL NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        source_revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (from_item_id < to_item_id),
+        CHECK (kind = 'related_to'),
+        CHECK (origin = 'pipeline'),
+        CHECK (score >= 0.0 AND score <= 1.0),
+        CHECK (json_valid(evidence_json)),
+        CHECK (source_revision > 0),
+        UNIQUE(from_item_id, to_item_id, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_item_relations_to ON item_relations(to_item_id, kind);
+    CREATE INDEX IF NOT EXISTS idx_item_relations_from ON item_relations(from_item_id, kind);
+
+    CREATE TABLE IF NOT EXISTS narratives (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        purpose_key TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        origin TEXT NOT NULL DEFAULT 'agent',
+        algorithm_version INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(title) BETWEEN 1 AND 200),
+        CHECK (length(purpose_key) BETWEEN 1 AND 100),
+        CHECK (length(purpose) BETWEEN 1 AND 500),
+        CHECK (status IN ('active', 'stale')),
+        CHECK (origin IN ('agent', 'user')),
+        CHECK (algorithm_version > 0),
+        CHECK (revision > 0)
+    );
+    CREATE INDEX IF NOT EXISTS idx_narratives_updated ON narratives(updated_at DESC, id);
+
+    CREATE TABLE IF NOT EXISTS narrative_items (
+        narrative_id TEXT NOT NULL REFERENCES narratives(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY(narrative_id, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_narrative_items_item
+        ON narrative_items(item_id, narrative_id);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -800,7 +929,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
         CHECK (index_generation IS NULL OR index_generation > 0),
         CHECK (embedding_generation IS NULL OR embedding_generation > 0),
         CHECK (
-            type NOT IN ('parse_document', 'embed_document')
+            type NOT IN ('parse_document', 'embed_document', 'process_pipeline')
             OR (subject_type = 'item' AND item_id IS NOT NULL AND subject_id = item_id)
         ),
         CHECK (
@@ -833,6 +962,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     "CREATE INDEX idx_jobs_status ON jobs(status, updated_at DESC)",
     "CREATE INDEX idx_jobs_subject ON jobs(subject_type, subject_id, created_at DESC)",
     LOCKS_DDL,
+    PIPELINE_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -869,4 +999,10 @@ pub const TABLES: &[&str] = &[
     "memory_integrity_checks",
     "jobs",
     "locks",
+    "pipeline_runs",
+    "pipeline_stage_runs",
+    "pipeline_logs",
+    "item_relations",
+    "narratives",
+    "narrative_items",
 ];

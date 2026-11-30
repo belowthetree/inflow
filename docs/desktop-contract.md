@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（M7 交付，M8 定稿）**。取代已废弃的 [`ipc-contract.md`](ipc-contract.md)。
+> 状态：**当前契约（2026-11-30，第 18 轮）**。35 个 command = 33 个数据 + 2 个纯窗口；新增流水线设置与任务详情。
 > 代码位置：`desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/{dto,desktop}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -15,11 +15,11 @@
 ## 2. 启动与生命周期
 
 1. `IwCore::open(None)`：数据目录解析顺序为 显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.infoworld`；随后 `prepare_data_dir`（创建布局并把 ACL 限制到当前用户 + SYSTEM，失败即失败）→ SQLite schema 校验/迁移。
-2. `start_worker()`：启动默认 parse/embed/memory WorkerPool；拿不到 `jobs.worker` 锁会让 setup 失败，不出现“无 worker 的假成功”。
+2. `start_worker()`：启动默认 parse/embed/memory/process_pipeline WorkerPool；拿不到 `jobs.worker` 锁会让 setup 失败，不出现“无 worker 的假成功”。
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（32 = 30 数据 + 2 纯窗口）
+## 3. Tauri command 清单（35 = 33 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -32,6 +32,9 @@
 | 任务 | `list_jobs` | `status?: string`、`limit?: number` | `BackgroundJob[]`（默认 50，上限 200） |
 | 任务 | `job_counts` | — | `JobCounts` |
 | 任务 | `cancel_job` / `retry_job` | `jobId: string` | `BackgroundJob` |
+| 任务 | `get_job_details` | `jobId: string` | `JobDetails`；非流水线 `pipeline=null`，含阶段结果/错误/最新日志；非法 id/未知 id 透传 validation_error/job_not_found |
+| 流水线 | `get_pipeline_settings` | — | `PipelineSettingsView`（settings + 按 ordinal 排列的工序 definitions） |
+| 流水线 | `update_pipeline_settings` | `settings: PipelineSettings` | `PipelineSettingsView`；严格校验，失败不写旧设置 |
 | Agent | `agent_ask` | `input: AgentAskInput` | `AgentAskResult`（同步一次性回答） |
 | Agent | `agent_start` | `input: AgentStartInput` | `AgentRunStarted`（流式运行） |
 | Agent | `agent_events` | `runId: string`、`cursor: number` | `AgentRunPage`（游标拉取 `AgentStreamEvent`） |
@@ -59,7 +62,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 51 个生成文件覆盖收入、检索、任务、Agent（含 `AgentStreamEvent`）、模型设置/密钥补丁、存储/解析设置和 whisper 模型状态。
+- 当前 **62 个生成文件**覆盖收入、检索、任务、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentStreamEvent`）、模型设置/密钥补丁、存储/解析设置和 whisper 模型状态。
 
 ## 5. 错误映射
 
@@ -104,8 +107,11 @@
   - MSI 为 per-machine，非管理员会话 `msiexec /qn` 返回 1925；管理员实装未验证（NSIS currentUser 是无需管理员的主推形态）。
   - WebView2 离线分发（`offlineInstaller`）、自动更新不在 M8 范围。
 
+- 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
+
 ## 变更记录
 
+- 2026-11-30：桌面契约扩至 35 command（33 数据 + 2 窗口），新增流水线设置读取/保存与任务详情；generated 增至 62 个文件，明确设置严格校验、pipeline=null 和日志脱敏。验证：workspace **1605 passed**、desktop Rust **14 passed**、前端 **13 files / 115 passed** 且 typecheck/build 通过；真实 WebView 限制见 round18。
 - 2026-11-29：M7 交付 30 个数据 command + 2 个窗口 command、ts-rs 生成类型与 `IwError` 透传；M8 T1 删除 Python 后把本文件补齐为当前桌面契约，`ipc-contract.md` 标记 superseded。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/dto.rs`、`desktop/src/bridge/**`；验证：`desktop/src-tauri` `cargo test` 10 passed、`desktop` Vitest 94 passed + typecheck/build 通过（M7 主代理实测，M8 T1 复跑见 round17）。
 - 2026-11-29（M8 T2）：新增 §7 Windows 打包与运行时资源；`tauri.conf.json` 补 `externalBin`/`resources`/WebView2/NSIS currentUser，`build.rs` 增加 dev/test 资源跳过，`lib.rs` 增加 bundled resource 解析与测试，新增 `scripts/prepare-tauri-bundle.ps1`；验证：真实 NSIS+MSI（无 whisper-cli 诊断版）、MSI File 表/静默安装目录检查、安装后 CLI 中文 PDF 解析；未验证项见 §7。涉及 `tauri.conf.json`、`build.rs`、`src/lib.rs`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`。
 - 2026-11-29（M8 T3）：§7 更新验收结果——安装路径 CLI/GUI 冒烟通过、C 盘非管理员卸载/重装/数据保留闭环通过、工作区目录卸载失败定位为本机沙箱/ACL 环境坑、MSI 实装因需管理员权限未验证。仅文档更新；验证：全仓门禁 1491 passed / desktop 11 passed / 前端 94 passed（`target/m8-t3-*.log`），详见 round17 §3 T3。

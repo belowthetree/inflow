@@ -188,7 +188,11 @@ fn job_facade_queries_by_id_and_builds_task_rows() {
 
     // The task center builds typed rows from the same payload.
     let page = core.desktop_list_jobs(None, 50).expect("task rows");
-    assert_eq!(page.len(), 2);
+    assert_eq!(
+        page.len(),
+        4,
+        "each capture enqueues its embedding and its pipeline job"
+    );
     let row = page
         .iter()
         .find(|row| row.id == first_job)
@@ -208,7 +212,7 @@ fn job_facade_queries_by_id_and_builds_task_rows() {
     assert!(core.get_job(&first_job).is_ok());
 
     let counts = core.desktop_job_counts().expect("job counts");
-    assert!(counts.queued >= 2);
+    assert!(counts.queued >= 4);
 
     let cancelled = core.desktop_cancel_job(&first_job).expect("cancel job");
     assert_eq!(cancelled.id, first_job);

@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M7、[第十六轮审查](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**M7 已交付（2026-11-29）**：全部页面接 ts-rs 生成类型与进程内 `IwCore`，30 个数据 command（收入、列表/搜索、任务、Agent、模型、存储/解析设置、whisper 模型）与 2 个窗口能力均可用；M8 已删除 Python 实现。
+> 状态：**2026-11-30 第 18 轮已新增任务流水线设置与任务详情**。设置包含模型/存储/解析/流水线四组；任务卡片可查看阶段结果、错误和日志。全部读写仍经 `DesktopBridge`，Mock 不持久化。
 
 ## 职责与边界
 
@@ -24,8 +24,10 @@
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要 |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠） |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
-| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：筛选、进度、错误、取消/重试/定位条目 |
-| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎三分组 |
+| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：筛选、进度、错误、取消/重试/定位条目、每卡内联详情 |
+| `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
+| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 任务流水线四分组 |
+| `desktop/src/components/PipelineSettingsPanel.tsx` | 按核心 definitions 渲染工序卡片与动态选项，草稿校验、保存与真实错误 |
 | `desktop/src/components/ModelProvidersPanel.tsx` | 提供商卡片、编辑器、模型行、获取模型、测试连接、保存与撤销 |
 | `desktop/src/components/DevModeBanner.tsx` | `persistence=false` 时显示开发模式横幅 |
 | `desktop/src/components/ErrorNotice.tsx` | 通用错误块，可选重试 |
@@ -33,6 +35,7 @@
 | `desktop/src/floating/FloatingBall.tsx` | 悬浮球：唤起主窗口、拖动、快速收入面板、文件投放 |
 | `desktop/src/hooks/useLibrary.ts` | 列表/搜索（180ms 防抖、上限 50）/选中详情/收入的轻量状态机 |
 | `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
+| `desktop/src/hooks/usePipelineSettings.ts` | 设置打开时读取流水线视图、完整草稿保存、迟到读取失效与真实错误 |
 | `desktop/src/hooks/useFileDrop.ts` | 监听 Tauri 拖放事件，逐个收入并提示结果 |
 | `desktop/src/hooks/useParsingSettings.ts` | OCR/ASR 设置读取、保存与引擎状态 |
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
@@ -91,24 +94,28 @@
 
 - `useJobs` 在面板关闭时每 4s、打开时每 1.5s 拉取 `listJobs({ limit: 100 })` 与 `jobCounts()`；`runtime !== "tauri"` 时不轮询，直接置 `ready` 且无任务。
 - 仅在任务“首次观察之后由非 succeeded 变为 succeeded”时触发 `onSettled`（`App` 用它刷新列表与详情），首次看到的历史任务不触发。
-- `TaskCenter` 三个筛选（进行中/失败/全部，失败含 `cancelled`）、五个状态计数、进度条、尝试次数、错误码与原因、“查看条目”、进行中可取消、失败/已取消可重试；Escape 与遮罩点击关闭。
+- `TaskCenter` 三个筛选（进行中/失败/全部，失败含 `cancelled`）、五个状态计数、进度条、尝试次数、错误码与原因、进行中可取消、失败/已取消可重试；Escape 与遮罩点击关闭。
+- 每张卡片新增“详情/收起详情”，仅调用 `getJobDetails`，卡片内联展开而非嵌套 dialog。展示任务状态/类型/错误，以及按 attempt/ordinal 排列的阶段结果、错误、阶段/全局日志；pipeline=null 时明确无工序记录。
+- 详情读取有 loading/error/重试；切换或收起使旧请求失效，轮询刷新不清空当前详情。itemId 为空字符串的维护任务不显示“查看条目”。
 
 ### 设置与模型提供商
 
-- 三个分组（`model` / `storage` / `parsing`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
+- 四个分组（`model` / `storage` / `parsing` / `pipeline`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
+- 任务流水线页：全局 enabled、按 definitions ordinal 排序的 Agent 分类/动态关联/叙事更新三张工序卡片、每工序启停和 options。boolean/integer/number/text 控件由核心 definition 驱动；草稿保存后使用核心返回视图，失败保留草稿和真实错误。空白/非法/非整数数字有字段级错误并阻止保存，不回退默认值；范围与业务规则仍由核心校验。
+- 全局停用语义是之后任务记录 no_work、不执行工序；不删除历史运行、关系或叙事。设置内容在固定窗口内部滚动。
 - 数据存储：展示活动目录、默认目录、配置目录与来源标签（显式 CLI 参数/环境变量覆盖/已保存设置/默认目录）；`canUpdate=false` 时禁用输入并解释是被 `--data-dir` 还是 `INFOWORLD_DATA_DIR` 锁定；保存提示重启生效、不迁移不删除。
 - 模型提供商：卡片显示名称、kind、密钥状态圆点、当前标记与“编辑/设为当前/删除”；删除需内联确认。添加支持预设（OpenCode Go / OpenAI 兼容 / Ollama）或自定义，添加后进入编辑。
 - 编辑器：显示名称、Base URL、Key 环境变量、Key（password 输入 + 显示/隐藏，注明留空保留、显式清除才删除）、模型行（单选当前模型、删除后回退到剩余首个）、“获取模型”（候选搜索 + 复选 + 全选/清空/添加所选）、“测试连接”、“撤销修改”；OpenCode Go 端点不匹配时提示并可“改用 Go 端点”。
 - 保存顺序：`saveModelProviders(providers, activeProvider)` → 对有草稿密钥或清除标记的提供商逐个 `updateModelProviderKey` → 用最后一次响应刷新草稿；成功提示“密钥不包含在任何读取响应中”。
-- 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）与 ASR（`auto`/`off`/`whisper_cpp` 可用；下拉仍保留旧 `faster_whisper`/`whisper` 选项，核心会以稳定错误拒绝，见「已知限制」），保存后重新读取 `parsing_status` 展示引擎可用性。
+- 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）与 ASR（`auto`/`off`/`whisper_cpp`），保存后重新读取 `parsing_status` 展示引擎可用性。2026-11-30 起已删除 faster-whisper 安装文案和纯 UI 模型输入；核心九字段 DTO 仍原样保存，不再展示废弃引擎作为可用能力。
 - whisper 模型区提供状态、档案下载/取消/进度、导入本地文件与指定路径；只显示文件名/大小/可用性，不显示本机绝对路径。
 
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 32 个方法（30 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。错误码类型是稳定码载体 `string`：嵌入式核心的 `validation_error`/`unsupported_operation`/`secret_not_supported` 等领域码原样透传，不再折成 `core_error`。
+- `DesktopBridge` 共有 35 个方法（33 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。新增 `getPipelineSettings`/`updatePipelineSettings`/`getJobDetails`；错误码原样透传，不在 UI 层伪造默认设置或任务日志。
 - Mock：内存条目与会话；`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件，每次 `agentEvents` 最多返回 5 条；未知运行抛 `not_found`；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`，更新只改 `configuredDataDir` 并置 `restartRequired`。
-- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 30 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 33 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
 
 ## 不变量与安全约束
 
@@ -121,7 +128,7 @@
 
 ## 已知限制
 
-- 设置页 ASR 下拉仍保留 `faster_whisper`（旧 Python 引擎）与 `whisper` 选项，核心会明确拒绝；当前可用 ASR 只接受 whisper-cli（`whisper_cpp`）。这是 UI 待清理项，不影响 Rust 链路。
+- 本轮流水线设置与任务详情已通过 Vitest/typecheck/build，但**真实 Tauri WebView 的新增交互、视觉布局与真实核心数据联动尚未验收**；详情组件使用 DTO fixture，Mock 没有后台任务。真实模型的分类/叙事质量也未验证。
 - M7 已在隔离目录真实 GUI 验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；真实大模型下载/推理未在 GUI 中验收，安装包（NSIS/MSI）与干净机器验收由 M8 继续。
 - 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球、拖放）只有 Windows 实现验证。
 - 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。
@@ -136,8 +143,9 @@
 | `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入后进列表/详情、关键词过滤与清除、列表错误重试、首次加载骨架、选择文件收入 + 任务中心 + 三组设置、页签键盘切换与 `aria` 关联、引用跳转与超出 50 条的引用目标 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
-| `desktop/src/components/SettingsDialog.test.tsx` | 三分组默认模型页、模型读取失败与重新读取、保存目录提示重启与不迁移、待重启时继续编辑 `configuredDataDir`、环境变量覆盖锁定、OCR/ASR 完整草稿保存、后端错误与重新检测 |
-| `desktop/src/components/TaskCenter.test.tsx` | 进行中任务进度与取消、失败任务错误码与重试、默认只显示进行中并可切到失败/全部、空列表文案、查看条目回传条目 id |
+| `desktop/src/components/SettingsDialog.test.tsx` | 四分组与键盘、模型/存储/解析错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存 |
+| `desktop/src/components/TaskCenter.test.tsx` | 进行中/失败/全部、取消/重试、每卡详情、结果/错误/日志、非流水线、读取失败重试、迟到响应与空 itemId |
+| `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、保存后使用核心视图、失败与重试、迟到读取失效 |
 | `desktop/src/components/ItemDetail.test.tsx` | 文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”） |
 | `desktop/src/floating/FloatingBall.test.tsx` | 点击唤起主窗口、展开保存并提示仅内存、空内容报错与收起、核心未连接提示、面板内主窗口入口、球体拖放收入计数 |
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
@@ -146,10 +154,11 @@
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
 | `desktop/src/bridge/TauriDesktopBridge.test.ts` | generated `LibraryItem` 夹具校验、嵌入式运行说明与能力边界、收入/查询/详情及旧命令参数形状、`unsupported_operation`/`validation_error`/`secret_not_supported`/未来码原样透传、空 code 回退、普通异常 `core_unavailable` |
 
-M7 由主代理执行 `npm test`：**12 个测试文件 / 94 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过；隔离目录真实 WebView 完成收入、文件收入+默认 Worker、Agent 流式/历史、设置闭环。M8 T1 复跑见 [`../implementation-review-round17.md`](../implementation-review-round17.md)。
+第 18 轮主代理执行 `npm test`：**13 个测试文件 / 115 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。M7/M8 的 94 项与真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；本轮新增 UI 的真实 WebView 验收仍未执行。
 
 ## 变更记录
 
+- 2026-11-30：新增“任务流水线”设置页签、按 definitions 渲染的工序启停/动态选项、字段级数字校验，以及任务卡片的结果/错误/日志详情；新增 usePipelineSettings 与 JobDetailsPanel，清理 faster-whisper 过期文案。涉及 `desktop/src/{app,components,hooks}/`、`styles.css`；验证：**13 文件 / 115 passed**，typecheck/build 通过；真实 WebView 未验证。
 - 2026-11-30：设置对话框改为固定尺寸 860×620（`width: 860px; height: 620px`，`max-width/max-height` 兜底小窗口；≤620px 窄屏仍全屏），避免内容高度变化导致弹窗跳动。涉及 `desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，typecheck/build 通过。
 - 2026-11-30：设置对话框页签由顶部横排改为左侧竖排（`settings-body` 横向 flex 容器：左列 `settings-tabs` 竖排页签，`aria-orientation="vertical"`，键盘导航不变；右列 `settings-main` 承载 mock 提示与 `settings-content`），≤620px 窄屏自动回退为顶部横排。涉及 `desktop/src/components/SettingsDialog.tsx`、`desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，`npm run typecheck`、`npm run build` 通过；因用户正运行 `tauri:dev` 占用 dev 服务器与文件锁，可视化截图未重跑，请在应用内打开设置确认。
 - 2026-11-30：新 UI 落地——styles.css 全面改为「焦糖暖纸」浅色 + 新增「暖夜」深色主题（`[data-theme="dark"]` 覆盖块），侧栏由墨绿渐变改浅色扁平面板，悬浮球/任务中心/设置/标签组同步换色并去除大渐变；新增 `lib/theme.ts`（localStorage `infoworld.theme`，两个入口挂载前应用）与 `App` 侧栏主题切换按钮。涉及 `desktop/src/styles.css`、`desktop/src/lib/theme.ts`、`desktop/src/app/App.tsx`、`desktop/src/main.tsx`、`desktop/src/floating.tsx`；验证：`npm test` → **12 文件 / 94 项全过**、`npm run typecheck` 与 `npm run build` 通过，Vite 预览双主题 Edge 截图人工核对（`docs/ui-app-shot-{light,dark}.png`）。注：styles 重写曾派发子代理（t1-styles）两次均无声失败且无改动，最终由主代理直接完成。

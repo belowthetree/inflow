@@ -429,14 +429,19 @@ fn managed_text_commits_document_fts_chunks_and_classification_in_one_job() {
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].uri(), r"C:\recorded\report.txt");
 
-    // The parse success enqueued exactly one derived embedding job for this
-    // item/revision; it stays queued because this harness only claims parse
-    // jobs (the core pass registers both handlers).
+    // The parse success enqueued exactly one derived embedding job and one
+    // semantic pipeline job for this item/revision; they stay queued because
+    // this harness only claims parse jobs (the core pass registers all three).
     let embeds = fixture.jobs_of_type(JobType::EmbedDocument);
     assert_eq!(embeds.len(), 1);
     assert_eq!(embeds[0].status(), JobStatus::Queued);
     assert_eq!(embeds[0].item_id(), Some(seeded.item.id()));
     assert_eq!(embeds[0].item_revision(), Some(1));
+    let pipelines = fixture.jobs_of_type(JobType::ProcessPipeline);
+    assert_eq!(pipelines.len(), 1);
+    assert_eq!(pipelines[0].status(), JobStatus::Queued);
+    assert_eq!(pipelines[0].item_id(), Some(seeded.item.id()));
+    assert_eq!(pipelines[0].item_revision(), Some(1));
 }
 
 #[test]
@@ -490,13 +495,14 @@ fn current_revision_with_a_document_succeeds_without_parsing_again() {
     assert_eq!(jobs[0].status(), JobStatus::Succeeded);
     assert_eq!(fixture.documents(item.id()).len(), 1);
 
-    // Both idempotent paths ensure one and the same embed job: the second parse
-    // deduplicates onto the first job's idempotency key.
+    // Both idempotent paths ensure one and the same embed + pipeline job: the
+    // second parse deduplicates onto the first jobs' idempotency keys.
     let embeds = fixture.jobs_of_type(JobType::EmbedDocument);
     assert_eq!(embeds.len(), 1);
     assert_eq!(embeds[0].status(), JobStatus::Queued);
     assert_eq!(embeds[0].item_id(), Some(item.id()));
     assert_eq!(embeds[0].item_revision(), Some(1));
+    assert_eq!(fixture.jobs_of_type(JobType::ProcessPipeline).len(), 1);
 }
 
 #[test]
@@ -1039,6 +1045,134 @@ fn embed_enqueue_failure_rolls_back_the_parse_commit_and_retries() {
     assert_eq!(embeds.len(), 1);
     assert_eq!(embeds[0].item_id(), Some(seeded.item.id()));
     assert_eq!(embeds[0].item_revision(), Some(1));
+    assert_eq!(fixture.jobs_of_type(JobType::ProcessPipeline).len(), 1);
+}
+
+#[test]
+fn pipeline_enqueue_failure_rolls_back_the_parse_commit_and_embed_job() {
+    let fixture = Fixture::new();
+    let seeded = fixture.seed_managed(
+        "流水线入队失败回滚",
+        "pipeline-enqueue.txt",
+        "text/plain",
+        b"pipeline enqueue needle",
+        r"C:\recorded\pipeline-enqueue.txt",
+    );
+    fixture
+        .db
+        .write(|tx| {
+            tx.execute(
+                "CREATE TRIGGER iw_test_fail_pipeline_job BEFORE INSERT ON jobs \
+                 WHEN NEW.type = 'process_pipeline' \
+                 BEGIN SELECT RAISE(ABORT, 'injected pipeline enqueue failure'); END",
+                [],
+            )
+            .map_err(|error| IwError::storage(format!("create trigger: {error}")))?;
+            Ok(())
+        })
+        .expect("install the pipeline-enqueue failure trigger");
+    let job = fixture.enqueue(seeded.item.id());
+    let jobs = fixture.run(default_registry());
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id(), job.id());
+    assert_eq!(jobs[0].status(), JobStatus::RetryWait);
+    assert_eq!(jobs[0].error_code(), Some("storage_error"));
+    // The document, chunks, embedding and pipeline entries are one transaction:
+    // a failed pipeline enqueue must roll the earlier embed enqueue back too.
+    assert!(fixture.documents(seeded.item.id()).is_empty());
+    assert_eq!(fixture.count("documents_fts"), 0);
+    assert_eq!(fixture.count("chunks"), 0);
+    assert!(fixture.jobs_of_type(JobType::EmbedDocument).is_empty());
+    assert!(fixture.jobs_of_type(JobType::ProcessPipeline).is_empty());
+
+    // Removing the fault and retrying the same parse succeeds as one unit.
+    fixture
+        .db
+        .write(|tx| {
+            tx.execute("DROP TRIGGER iw_test_fail_pipeline_job", [])
+                .map_err(|error| IwError::storage(format!("drop trigger: {error}")))?;
+            Ok(())
+        })
+        .expect("remove the failure trigger");
+    fixture
+        .queue
+        .retry(job.id(), false, Utc::now())
+        .expect("requeue the failed parse");
+    let jobs = fixture.run(default_registry());
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
+    assert_eq!(fixture.documents(seeded.item.id()).len(), 1);
+    assert_eq!(fixture.search("pipeline enqueue needle").len(), 1);
+    assert_eq!(fixture.jobs_of_type(JobType::EmbedDocument).len(), 1);
+    let pipelines = fixture.jobs_of_type(JobType::ProcessPipeline);
+    assert_eq!(pipelines.len(), 1);
+    assert_eq!(pipelines[0].status(), JobStatus::Queued);
+    assert_eq!(pipelines[0].item_id(), Some(seeded.item.id()));
+    assert_eq!(pipelines[0].item_revision(), Some(1));
+}
+
+#[test]
+fn pipeline_enqueue_failure_on_the_idempotent_path_keeps_the_document() {
+    let fixture = Fixture::new();
+    let item = fixture.seed_item("已有文档的条目", ItemType::Document);
+    let existing_text = "already committed canonical text";
+    let document = Document::from_parts(
+        iw_domain::ids::DocumentId::new_v7(),
+        item.id(),
+        1,
+        existing_text,
+        "core.text",
+        "1",
+        &sha256_hex(existing_text.as_bytes()),
+        utc_now(),
+        None,
+    )
+    .expect("valid document");
+    fixture
+        .db
+        .write(|tx| repositories::add_document(tx, &document, item.title()))
+        .expect("seed the existing document");
+    fixture
+        .db
+        .write(|tx| {
+            tx.execute(
+                "CREATE TRIGGER iw_test_fail_pipeline_job BEFORE INSERT ON jobs \
+                 WHEN NEW.type = 'process_pipeline' \
+                 BEGIN SELECT RAISE(ABORT, 'injected pipeline enqueue failure'); END",
+                [],
+            )
+            .map_err(|error| IwError::storage(format!("create trigger: {error}")))?;
+            Ok(())
+        })
+        .expect("install the pipeline-enqueue failure trigger");
+    let job = fixture.enqueue(item.id());
+    let jobs = fixture.run(default_registry());
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id(), job.id());
+    assert_eq!(jobs[0].status(), JobStatus::RetryWait);
+    assert_eq!(jobs[0].error_code(), Some("storage_error"));
+    assert_eq!(fixture.documents(item.id()).len(), 1);
+    assert!(fixture.jobs_of_type(JobType::EmbedDocument).is_empty());
+    assert!(fixture.jobs_of_type(JobType::ProcessPipeline).is_empty());
+
+    fixture
+        .db
+        .write(|tx| {
+            tx.execute("DROP TRIGGER iw_test_fail_pipeline_job", [])
+                .map_err(|error| IwError::storage(format!("drop trigger: {error}")))?;
+            Ok(())
+        })
+        .expect("remove the failure trigger");
+    fixture
+        .queue
+        .retry(job.id(), false, Utc::now())
+        .expect("requeue the failed idempotent parse");
+    let jobs = fixture.run(default_registry());
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
+    assert_eq!(fixture.documents(item.id()).len(), 1);
+    assert_eq!(fixture.jobs_of_type(JobType::EmbedDocument).len(), 1);
+    assert_eq!(fixture.jobs_of_type(JobType::ProcessPipeline).len(), 1);
 }
 
 #[test]

@@ -13,6 +13,7 @@ import type {
   CaptureTextResult,
   DesktopBridgeInfo,
   JobCounts,
+  JobDetails,
   JobStatus,
   LibraryItem,
   ModelList,
@@ -24,6 +25,8 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineSettings,
+  PipelineSettingsView,
   SearchItemsResult,
   StorageSettings,
   WhisperDownloadCancelResult,
@@ -96,10 +99,25 @@ export interface DesktopBridge {
   jobCounts(): Promise<JobCounts>;
   retryJob(jobId: string): Promise<BackgroundJob>;
   cancelJob(jobId: string): Promise<BackgroundJob>;
+  /**
+   * 一张任务卡片的详情：job 基本状态加可选流水线投影（阶段结果与日志）。
+   * 非流水线任务的 `pipeline` 为 null；未知任务抛 `job_not_found`。
+   */
+  getJobDetails(jobId: string): Promise<JobDetails>;
   getParsingSettings(): Promise<ParsingSettings>;
   /** 完整的九字段草稿；核心负责校验并返回保存后的设置。 */
   updateParsingSettings(settings: ParsingSettings): Promise<ParsingSettings>;
   parsingStatus(): Promise<ParsingStatus>;
+  /**
+   * 流水线全局开关与三个内建工序设置；`definitions` 只描述控件类型、
+   * 默认值与边界，界面据此渲染而不复制核心业务默认值。
+   */
+  getPipelineSettings(): Promise<PipelineSettingsView>;
+  /**
+   * 用完整草稿替换流水线设置并返回核心规范化后的视图。
+   * 版本/工序/选项或取值非法时抛 `validation_error`，不部分保存。
+   */
+  updatePipelineSettings(settings: PipelineSettings): Promise<PipelineSettingsView>;
   /**
    * whisper.cpp 模型与 ASR 可用性（只含文件名/大小/可用性，不含本机路径）。
    * 核心负责校验、下载、导入与写入 ASR 设置，界面不直接读写文件。

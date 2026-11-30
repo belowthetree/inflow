@@ -12,10 +12,11 @@ use std::sync::Arc;
 use iw_core::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureFileInput,
-    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, LibraryItem, ModelList,
-    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderKeyInput, ModelProvidersPatch,
-    ModelSettings, ParsingSettings, ParsingStatus, SearchItemsResult, StorageSettings,
-    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelStatus,
+    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobDetails, LibraryItem,
+    ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderKeyInput,
+    ModelProvidersPatch, ModelSettings, ParsingSettings, ParsingStatus, PipelineSettings,
+    PipelineSettingsView, SearchItemsResult, StorageSettings, WhisperDownloadCancelResult,
+    WhisperDownloadProgress, WhisperModelStatus,
 };
 use iw_core::{IwCore, IwError};
 use tauri::State;
@@ -153,6 +154,47 @@ pub async fn retry_job(
 ) -> Result<BackgroundJob, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.desktop_retry_job(&job_id)).await
+}
+
+/// Persisted pipeline settings plus the built-in stage definitions.
+///
+/// The definitions carry the control metadata (kind, default, bounds) so the
+/// settings page renders exactly what the worker executes; the bridge adds no
+/// stage list, default or clamp of its own.
+#[tauri::command]
+pub async fn get_pipeline_settings(
+    core: State<'_, Arc<IwCore>>,
+) -> Result<PipelineSettingsView, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_pipeline_settings()).await
+}
+
+/// Save the complete settings draft and return the canonical persisted view.
+///
+/// Unknown version/stage/option, a duplicate or missing stage and a value of the
+/// wrong kind/range are core `validation_error`s; nothing is written and the
+/// error is passed through unchanged.
+#[tauri::command]
+pub async fn update_pipeline_settings(
+    settings: PipelineSettings,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<PipelineSettingsView, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_update_pipeline_settings(&settings)).await
+}
+
+/// One durable job plus its optional pipeline projection.
+///
+/// Works for every job type: a non-pipeline job returns `pipeline: null`, an
+/// unknown id is `job_not_found` and a malformed id is `validation_error`.
+/// Reading details never retries or re-executes the job.
+#[tauri::command]
+pub async fn get_job_details(
+    job_id: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<JobDetails, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_job_details(&job_id)).await
 }
 
 #[tauri::command]
@@ -541,7 +583,7 @@ mod selection_tests {
 mod command_tests {
     use std::sync::Arc;
 
-    use iw_core::dto::{CaptureTextInput, LibraryItem};
+    use iw_core::dto::{CaptureTextInput, LibraryItem, PipelineOptionKind, PipelineSettingValue};
     use iw_core::{IwCore, IwError};
     use iw_testkit::TempDataDir;
 
@@ -655,5 +697,184 @@ mod command_tests {
             .get_item(&core.list(10, 0).expect("list")[0].id)
             .expect("detail")
             .is_some());
+    }
+
+    #[test]
+    fn pipeline_settings_command_reads_validates_and_persists_the_core_view() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+
+        let read_settings = || {
+            let core = Arc::clone(&core);
+            tauri::async_runtime::block_on(super::run_core_blocking(move || {
+                core.desktop_pipeline_settings()
+            }))
+        };
+
+        let view = read_settings().expect("the settings view");
+        let definition_ids: Vec<&str> = view
+            .definitions
+            .iter()
+            .map(|definition| definition.id.as_str())
+            .collect();
+        assert_eq!(
+            definition_ids,
+            [
+                "semantic_classification",
+                "relation_build",
+                "narrative_update"
+            ],
+            "the bridge returns the three built-in definitions in ordinal order"
+        );
+        assert_eq!(view.settings.version, 1);
+        assert!(view.settings.enabled, "the default pipeline is enabled");
+        assert_eq!(view.settings.stages.len(), 3);
+        assert_eq!(view.settings.stages[0].id, "semantic_classification");
+
+        // The control metadata is the core's, not a bridge default: kind,
+        // default, bounds and ordinal travel over the wire unchanged.
+        assert_eq!(
+            view.definitions[0].options[0].kind,
+            PipelineOptionKind::Integer
+        );
+        assert_eq!(
+            view.definitions[0].options[0].default,
+            PipelineSettingValue::Number(8.0)
+        );
+        assert_eq!(view.definitions[0].options[0].min, Some(0.0));
+        assert_eq!(view.definitions[1].ordinal, 20);
+        let wire = serde_json::to_value(&view).expect("serialize the settings view");
+        assert_eq!(wire["definitions"][1]["options"][0]["key"], "min_score");
+        assert_eq!(wire["definitions"][1]["options"][0]["min"], 0.0);
+        assert_eq!(wire["settings"]["stages"][2]["id"], "narrative_update");
+
+        // The complete draft is forwarded unchanged and the returned view is
+        // the canonical form re-read after the save.
+        let mut draft = view.settings.clone();
+        draft.enabled = false;
+        draft.stages[1].enabled = false;
+        draft.stages[0]
+            .options
+            .insert("max_tags".to_owned(), PipelineSettingValue::Number(5.0));
+        let saved = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_update_pipeline_settings(&draft)
+        }))
+        .expect("save the settings draft");
+        assert!(!saved.settings.enabled, "the global switch is persisted");
+        assert!(!saved.settings.stages[1].enabled);
+        assert_eq!(saved.settings.stages[1].id, "relation_build");
+        assert_eq!(
+            saved.settings.stages[0].options["max_tags"],
+            PipelineSettingValue::Number(5.0)
+        );
+        assert_eq!(
+            read_settings().expect("re-read the settings").settings,
+            saved.settings
+        );
+
+        // A structurally invalid draft keeps the core's stable validation code
+        // and does not overwrite the persisted settings.
+        let mut invalid = saved.settings.clone();
+        invalid.version = 2;
+        let error = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_update_pipeline_settings(&invalid)
+        }))
+        .expect_err("version 2 is rejected");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "version");
+        assert_eq!(
+            read_settings().expect("unchanged settings").settings,
+            saved.settings
+        );
+    }
+
+    #[test]
+    fn job_details_command_returns_the_projection_and_passes_errors_through() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+        core.capture_text(input("流水线详情正文。"))
+            .expect("capture the note");
+        core.process_jobs(10).expect("one worker pass");
+
+        let jobs = core
+            .desktop_list_jobs(None, 200)
+            .expect("the task-center page");
+        let pipeline_id = jobs
+            .iter()
+            .find(|job| job.job_type == "process_pipeline")
+            .expect("the process_pipeline job")
+            .id
+            .clone();
+
+        let details = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            let job_id = pipeline_id.clone();
+            move || core.desktop_job_details(&job_id)
+        }))
+        .expect("pipeline details");
+        assert_eq!(details.job.id, pipeline_id);
+        assert_eq!(details.job.job_type, "process_pipeline");
+        let pipeline = details.pipeline.as_ref().expect("the pipeline projection");
+        let stage_ids: Vec<&str> = pipeline
+            .stages
+            .iter()
+            .map(|stage| stage.stage_id.as_str())
+            .collect();
+        assert_eq!(
+            stage_ids,
+            [
+                "semantic_classification",
+                "relation_build",
+                "narrative_update"
+            ]
+        );
+        assert!(!pipeline.logs.is_empty(), "a run keeps its durable logs");
+
+        // The generated wire shape is what the page receives: camelCase keys and
+        // `durationMs` as number|null.
+        let wire = serde_json::to_value(&details).expect("serialize the job details");
+        assert!(
+            wire["job"].get("jobType").is_none(),
+            "the job type keeps its frozen wire name"
+        );
+        assert_eq!(wire["job"]["type"], "process_pipeline");
+        assert!(wire["pipeline"]["inputRevision"].is_number());
+        assert!(wire["pipeline"]["stages"][0].get("durationMs").is_some());
+
+        // A non-pipeline job still returns its task-center row without a
+        // projection; reading details never fabricates stage runs or logs.
+        let embed_id = jobs
+            .iter()
+            .find(|job| job.job_type == "embed_document")
+            .expect("the embed job")
+            .id
+            .clone();
+        let embed = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            let job_id = embed_id.clone();
+            move || core.desktop_job_details(&job_id)
+        }))
+        .expect("embed details");
+        assert_eq!(embed.job.id, embed_id);
+        assert!(embed.pipeline.is_none());
+
+        // Unknown and malformed ids keep the core's stable codes.
+        let unknown = "00000000-0000-7000-8000-000000000000".to_owned();
+        let error = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_job_details(&unknown)
+        }))
+        .expect_err("unknown job");
+        assert_eq!(error.code().as_str(), "job_not_found");
+
+        let error = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_job_details("not-a-job-id")
+        }))
+        .expect_err("malformed job id");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "job_id");
     }
 }

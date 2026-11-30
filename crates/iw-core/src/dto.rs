@@ -248,6 +248,158 @@ pub struct JobCounts {
 }
 
 // ---------------------------------------------------------------------------
+// Extensible item pipeline, stage results and durable logs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineOptionKind {
+    Boolean,
+    Integer,
+    Number,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(untagged)]
+pub enum PipelineSettingValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+impl<'de> Deserialize<'de> for PipelineSettingValue {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Buffering through `Value` keeps this working when another dependency
+        // enables `serde_json/arbitrary_precision`: an untagged derive would
+        // see the private number representation instead of a plain number.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Bool(value) => Ok(Self::Bool(value)),
+            serde_json::Value::Number(value) => value
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .map(Self::Number)
+                .ok_or_else(|| serde::de::Error::custom("pipeline option number is not finite")),
+            serde_json::Value::String(value) => Ok(Self::Text(value)),
+            _ => Err(serde::de::Error::custom(
+                "pipeline option must be a boolean, number or string",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineOptionDefinition {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub kind: PipelineOptionKind,
+    pub default: PipelineSettingValue,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStageDefinition {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub ordinal: u32,
+    pub options: Vec<PipelineOptionDefinition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PipelineStageSetting {
+    pub id: String,
+    pub enabled: bool,
+    pub options: std::collections::BTreeMap<String, PipelineSettingValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PipelineSettings {
+    pub version: u32,
+    pub enabled: bool,
+    pub stages: Vec<PipelineStageSetting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineSettingsView {
+    pub settings: PipelineSettings,
+    pub definitions: Vec<PipelineStageDefinition>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStageRunDetails {
+    pub id: String,
+    pub stage_id: String,
+    pub attempt: u32,
+    pub ordinal: u32,
+    pub status: String,
+    pub decision: Option<String>,
+    pub result: JsonMap,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineLogEntryDetails {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub stage_run_id: Option<String>,
+    pub stage_id: Option<String>,
+    pub attempt: u32,
+    pub level: String,
+    pub event: String,
+    pub message: String,
+    pub data: JsonMap,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineRunDetails {
+    pub job_id: String,
+    pub item_id: String,
+    pub input_revision: u32,
+    pub status: String,
+    pub current_stage: Option<String>,
+    pub outcome: Option<String>,
+    pub settings: PipelineSettings,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub stages: Vec<PipelineStageRunDetails>,
+    pub logs: Vec<PipelineLogEntryDetails>,
+}
+
+/// Task-card detail works for every job; only process_pipeline jobs have a
+/// non-null pipeline projection. Reading it never restarts or executes work.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDetails {
+    pub job: BackgroundJob,
+    pub pipeline: Option<PipelineRunDetails>,
+}
+
+// ---------------------------------------------------------------------------
 // Agent question, streaming and history
 // ---------------------------------------------------------------------------
 

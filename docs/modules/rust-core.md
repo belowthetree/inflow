@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M1.5–M7、§9 不变量、附录 A-S7
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付（2026-11-29）**。文本/managed/reference 收入、真实 parse+embed+memory worker、混合检索/问答、模型设置与独立密钥、真库 Agent/流式运行/历史/审计、记忆投影/遗忘/维护、32 个桌面 command 的 core 侧 facade 与 CLI/MCP 用例均已验收；M8 已删除 Python 实现。
+> 状态：**M1.5–M7 已交付；2026-11-30 新增任务流水线核心组合**。文本/URL/文件解析/修订可进入 `process_pipeline`，core 统一提供流水线设置、任务详情和叙事读取；桌面 contract 由 32 扩至 35 command。
 
 ## 职责与边界
 
@@ -20,7 +20,9 @@
 | `crates/iw-core/src/core.rs` | `IwCore`：启动、文本/文件收入、双 handler worker 与聚合读取 |
 | `crates/iw-core/src/rag.rs` | RAG facade、共享检索/问答用例、模型设置/秘密边界、草稿发现/探测与 JSON payload 映射 |
 | `crates/iw-core/src/agent.rs` | Agent 组合：`CoreInfoPort`、`AgentRuntime`、流式运行/取消/历史/审计 facade 与 wire 转换 |
-| `crates/iw-core/src/text.rs` | 结构化 chunker v1 与本地文本分类 |
+| `crates/iw-core/src/text.rs` | 结构化 chunker v1 与本地文本分类的兼容 re-export |
+| `crates/iw-core/src/memory.rs` | 记忆 facade 与公共 `update_item`；条目修订同事务入队 embed + pipeline |
+| `crates/iw-core/src/pipeline.rs` | 流水线设置读取/严格保存、任务详情 DTO 映射、叙事列表/按条目读取 |
 | `crates/iw-core/src/dto.rs` | 本轮桌面 DTO 的唯一 Rust 定义 |
 | `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出、barrel 与 checked-in 产物比对 |
 | `crates/iw-core/tests/core.rs` | 收入、回滚、重启、检索、映射与线程共享集成测试 |
@@ -36,14 +38,21 @@
 - 启动固定执行 `resolve_data_dir` → `prepare_data_dir`（含 ACL fail-closed 门禁）→ `Db::open` → `index::ensure_current`。`data_dir()` 只返回已解析根目录，不暴露写能力。
 - `capture_text` 接收 `CaptureTextInput { text, title?, security_level? }`，固定 `note + local_only`。正文精确保留，缺省标题来自 `derive_title(text, "Untitled note")`；空文本/超 1,000,000 字符为 `validation_error`，`secret` 为 `secret_not_supported`，`normal/private` 可用。
 - 分类为本地确定性 `category=笔记`、`format=text` 与现有关键词标签；source 为 `inline:<item_id>`，document 为 `core.text/1`、revision 1 与正文 SHA-256，首 revision 记录 `capture_text` patch，actor=user。M4 起 `job_id` 为同事务入队的 `embed_document` 任务，仍不即时执行。
-- item、source、document/`documents_fts`、活动代际 chunks/`chunks_fts`、revision 在**同一个 `Db::write`** 内提交。存储层 `index_document_in_transaction` 负责事务内索引，不开第二事务；任一步失败整体回滚。
+- item、source、document/`documents_fts`、活动代际 chunks/`chunks_fts`、revision、embed 与 process_pipeline 任务在**同一个 `Db::write`** 内提交。存储层 `index_document_in_transaction` 负责事务内索引，不开第二事务；任一步失败整体回滚。`job_id` 仍只返回 embed id，流水线任务通过任务中心查看。
 
 ### 文件收入与显式 worker pass
 
 - `CaptureFileInput` 固定 10 个字段，默认 managed/normal/local_only、`enqueue_parse=false`。managed 先由 ObjectStore 完整落盘，再在一个事务写 item/source/asset/首 revision 与可选 `parse_document` job；reference 流式 hash/记录 canonical 路径，不复制或修改原文件。inline、目录、缺失/非普通文件、secret 被拒绝，路径错误不回显绝对路径。
 - 返回 `CaptureFileResult { item, job_id }`；无 enqueue 时 job_id=null 且无 job。对象先写允许失败后留下孤儿，但 item/source/asset/revision/job 不允许部分提交；相同 managed 字节物理去重。
 - **同文件重复收入去重（2026-11-30）**：写入前先按规范化路径反查（`find_active_item_by_file_path`），同路径 + 同 storage_mode + 同 SHA-256 直接返回已有条目、`job_id=None`，不再开重复 item/job；内容变化或换 storage_mode 仍是新收入。只挡得住顺序调用，并发同刻双写不保证（桌面为单进程单线程触发，可接受）。
-- `process_jobs(max_jobs)` 在调用线程显式运行，每 pass 重载 parsing/RAG 设置并同时注册真实 ParseHandler/EmbedHandler/记忆维护 handler；ASR scratch 为 `<data>/tmp`。parse 成功同事务入队 embed，embed 用低于 parse 的 `DERIVED_JOB_PRIORITY=-1`，EmbedHandler 自行 ensure_current 与 guarded 写入。成功后详情/分类/搜索与重开均可见，失败保留原文和 revision。M7 起桌面 command、默认 WorkerPool、CLI `process` 与 MCP 都复用同一套 handler 装配。
+- `process_jobs(max_jobs)` 在调用线程显式运行，每 pass 重载 parsing/RAG/流水线设置并注册 ParseHandler/EmbedHandler/PipelineHandler/记忆维护 handler；ASR scratch 为 `<data>/tmp`。parse 成功同事务入队 embed + pipeline，文本收入/URL/条目修订也在各自写入事务入队 pipeline。流水线 provider 由当前活动 RAG provider + 独立 SecretFile 槽构造，Ollama 为 local，其余活动 provider 为 remote；密钥不进入设置/日志/DTO。
+
+### 流水线 facade 与任务详情
+
+- `desktop_pipeline_settings` 返回内建 registry 的工序 definitions + 持久设置；`desktop_update_pipeline_settings` 严格校验后保存并返回重读结果。`PipelineSettingValue` 使用显式 Deserialize，兼容 `iw-parsing` 启用的 serde_json arbitrary precision，不能回退 untagged derive。
+- `desktop_job_details` 对任意 job 返回 `{job,pipeline}`；流水线 snapshot 在 `Db::snapshot` 一致读取，含全部 attempts、结果/错误、最新 1000 日志和设置快照。非流水线为 null，非法/未知 id 分别 validation_error/job_not_found，读取不执行任务。
+- `list_narratives` / `narratives_for_item` 直接组合 `iw-pipeline::store` 的分页/成员查询，叙事只含索引，不复制正文。
+- 具体工序算法与安全约束见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ### RAG facade 与模型生命周期
 
@@ -73,7 +82,7 @@
 - `CaptureTextInput`、`ItemSource`、`LibraryItem`、`CaptureTextResult`、`SearchItemsResult` 及领域字符串枚举由 ts-rs 生成 TypeScript。`DateTime<Utc>` 输出 string，计数使用 number，不生成 JSON 无法传输的 bigint。
 - category/format/location 在 None 时省略并生成 optional 属性，兼容既有 React/Mock；`SearchItemsResult.total` 是本页条数。
 - `iw-domain` 的 `ts-rs` feature 默认关闭，只有 `iw-core` 启用；domain 仍零 I/O。
-- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再由外层 shell 发布。
+- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **62 个 TypeScript binding 文件**，覆盖既有 DTO 与流水线设置/阶段/日志/JobDetails。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮主代理用该路径逐文件 SHA-256 比对 62 个产物一致。
 - 导出保留目标目录、只清理 `.ts` 文件；测试在两个临时目录真实生成，检查确定性、关键形状、无 `any`、无陈旧/多余产物，并逐字比对 checked-in 文件。
 
 ## 不变量与安全约束
@@ -108,14 +117,16 @@
 | 分块与分类 | `crates/iw-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
 | Agent 集成 | `crates/iw-core/tests/agent.rs` | 7：真库离线 capture→process→agent_ask、no_answer、流式事件/历史、重开、分页排序、未知/非法输入、llm_unavailable、启动回滚与完成 best-effort |
 | Agent 内联 | `crates/iw-core/src/agent.rs` | 7：provider 注入的增量流式/取消保留文本/关闭清理、写工具默认拒绝与审计脱敏、确认写入、确认缺失、revision 冲突不写、InfoPort 工具 JSON |
-| 导出 | `crates/iw-core/src/export.rs` | 1：确定性、当前产物、关键形状、无 `any`/陈旧文件 |
+| 流水线集成 | `crates/iw-core/tests/pipeline.rs` | 7：文本/URL/修订入队、解析幂等、无模型三阶段、详情结果/日志/错误与重开、设置严格校验、叙事读取、默认 WorkerPool |
+| 导出 | `crates/iw-core/src/export.rs` | 1：确定性、当前产物、关键形状、无 `any`/陈旧文件；含流水线 DTO 与 durationMs=null |
 | 存储事务 | `crates/iw-storage/tests/index.rs` | 17：含事务内提交、调用方失败、故障 chunker、ready/幂等/委托一致性 |
-| 全仓门禁 | `scripts/check.cmd` | rustfmt 与 clippy 通过，workspace **1156 passed / 0 failed / 0 ignored**；core 合计 **66 passed**（含关闭门禁修正） |
+| 全仓门禁 | `scripts/check.cmd` | 2026-11-30 完全权限下 rustfmt 与 clippy 通过，workspace **1605 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径）；流水线 crate **97 passed**，核心流水线 **7 passed** |
 
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
 
+- 2026-11-30：接入 `iw-pipeline`：文本/URL/修订/解析同事务 Outbox、默认 WorkerPool 真实 handler、活动 provider/SecretFile 装配、流水线设置与任务详情、叙事读取和 62 个 ts-rs 产物；自定义设置值 Deserialize 兼容 arbitrary precision。涉及 `crates/iw-core/`、`desktop/src/bridge/generated/`；验证：pipeline 集成 **7 passed**、全 workspace **1605 passed / 0 failed / 0 ignored**。
 - 2026-11-30：修复「同一文件重复收入产生重复 item 与重复解析任务」——`capture_file` 写入前按规范化路径 + storage_mode + SHA-256 反查已有未删除条目，命中则直接返回原条目且 `job_id=None`；新增回归测试 `recapturing_the_same_file_folds_into_the_existing_item`（含内容变化、managed/reference 区分两个反例）。期间抓到并修正一处越界：初版未区分 storage_mode 导致 CLI 既有用例 `add_file_managed_and_reference_and_add_url` 失败，已补 mode 条件。涉及 `crates/iw-core/src/core.rs`、`crates/iw-core/tests/files.rs`、`crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test **全部通过**（files 12/12，含新用例）。
 - 2026-11-29：M8 T1 按 M7 实际状态更新本文件的命令/facade 清单、记忆端口、WorkerPool/CLI/MCP 接线与已知限制；删除 Python 实现后不再引用旧 `src/infoworld` 当前路径。涉及 `docs/modules/rust-core.md`；验证：全仓门禁见 round17。
 - 2026-11-29：M7 交付 32 个桌面 command 的 core 侧 facade、CLI/MCP 用例、默认 WorkerPool 生命周期与 whisper 模型获取；core **115 passed**，全仓 **1491 passed**。

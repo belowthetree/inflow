@@ -32,13 +32,15 @@
 //! ## Explicit worker pass
 //!
 //! [`IwCore::process_jobs`] runs ready jobs in the caller's context. Every pass
-//! re-loads the persisted parsing settings and the persisted RAG settings and
-//! rebuilds the default parser registry, the real [`ParseHandler`], the real
-//! `EmbedHandler` and the worker, so a settings change takes effect on the next
-//! pass. Both handlers are registered together: a parse never needs a second
-//! caller to schedule its embedding. The ASR scratch directory for that pass is
-//! `<data>/tmp`. No thread is started here — the production worker pool belongs
-//! to M7.
+//! re-loads the persisted parsing settings, the persisted RAG settings and the
+//! persisted pipeline settings and rebuilds the default parser registry, the
+//! real [`ParseHandler`], the real `EmbedHandler`, the real
+//! [`PipelineHandler`](iw_pipeline::PipelineHandler) and the worker, so a
+//! settings change takes effect on the next pass. All handlers are registered
+//! together: a parse never needs a second caller to schedule its embedding or
+//! pipeline run, and every capture enqueues the semantic pipeline in its own
+//! transaction. The ASR scratch directory for that pass is `<data>/tmp`. No
+//! thread is started here — the production worker pool belongs to M7.
 //!
 //! ## RAG wiring
 //!
@@ -84,7 +86,8 @@ use iw_memory::{
     MemoryVerifyHandler,
 };
 use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
-use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler};
+use iw_pipeline::{PipelineHandler, PipelineRegistry};
+use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler, ProviderKind};
 use iw_storage::db::Db;
 use iw_storage::index;
 use iw_storage::objects::ObjectStore;
@@ -146,9 +149,10 @@ const DESKTOP_WORKER_COUNT: u32 = 1;
 
 /// Every real job type the desktop worker executes. A missing handler would
 /// persist a non-retryable `unsupported_operation`, so the list is fixed here.
-const WORKER_JOB_TYPES: [JobType; 6] = [
+const WORKER_JOB_TYPES: [JobType; 7] = [
     JobType::ParseDocument,
     JobType::EmbedDocument,
+    JobType::ProcessPipeline,
     JobType::MemoryBootstrap,
     JobType::MemoryRebuild,
     JobType::MemoryVerify,
@@ -327,7 +331,8 @@ impl IwCore {
     /// anything is written, and the whole capture commits or rolls back as one
     /// transaction. The returned `job_id` is the `embed_document` job that was
     /// enqueued in that same transaction; it starts `queued` and only runs on an
-    /// explicit [`IwCore::process_jobs`] pass.
+    /// explicit [`IwCore::process_jobs`] pass. The semantic pipeline job is
+    /// enqueued in the same transaction but its id is not returned.
     ///
     /// # Errors
     ///
@@ -345,11 +350,14 @@ impl IwCore {
     /// Persist an HTTP(S) URL as a web page without any network access.
     ///
     /// Only the URL, title, provenance and user metadata are stored: the
-    /// capture never fetches the page, never creates a document and never
-    /// enqueues a background job. The URL is validated by the domain's
-    /// `normalize_http_url` (http/https only, bounded length, no credentials,
-    /// no whitespace/control characters); a missing title is derived from the
-    /// host and path exactly like the legacy `_title_from_url`.
+    /// capture never fetches the page and never creates a document. Its
+    /// `process_pipeline` job is enqueued in the same transaction so the
+    /// rule-based relation stage can use the URL title/classification; the
+    /// semantic stages skip themselves when no model is configured. The URL is
+    /// validated by the domain's `normalize_http_url` (http/https only, bounded
+    /// length, no credentials, no whitespace/control characters); a missing
+    /// title is derived from the host and path exactly like the legacy
+    /// `_title_from_url`.
     ///
     /// # Errors
     ///
@@ -417,6 +425,18 @@ impl IwCore {
             repositories::insert_item(transaction, &item)?;
             repositories::add_source(transaction, &source)?;
             repositories::add_revision(transaction, &revision)?;
+            // A URL has no document yet, but its title and local classification
+            // are enough for the rule-based relation stage; the semantic stage
+            // skips itself when no model is configured.
+            JobQueue::enqueue_in(
+                transaction,
+                item_id,
+                JobType::ProcessPipeline,
+                limits::PIPELINE_JOB_PRIORITY,
+                limits::DEFAULT_MAX_ATTEMPTS,
+                None,
+                now,
+            )?;
             Ok(())
         })?;
         self.record_capture_event(&item_id.to_string());
@@ -720,6 +740,7 @@ impl IwCore {
             objects: self.objects.clone(),
             root: self.paths.root().to_path_buf(),
             tmp: self.paths.tmp().to_path_buf(),
+            secrets: Arc::clone(&self.secrets),
         }
     }
 
@@ -941,6 +962,7 @@ struct WorkerHandlers {
     objects: ObjectStore,
     root: PathBuf,
     tmp: PathBuf,
+    secrets: Arc<SecretFile>,
 }
 
 impl WorkerHandlers {
@@ -961,6 +983,27 @@ impl WorkerHandlers {
                 let rag = load_rag_settings(&self.db)?;
                 let embedder = build_embedding_provider(&rag.embedding)?;
                 Ok(Arc::new(EmbedHandler::new(Arc::clone(&self.db), embedder)))
+            }
+            JobType::ProcessPipeline => {
+                // The registry is a frozen constant set; settings and the chat
+                // provider are re-read for every job so a settings/model change
+                // applies without restarting the worker. The credential is read
+                // only inside `active_chat_provider` and never leaves it.
+                let registry = PipelineRegistry::builtin()?;
+                let definitions = registry.definitions();
+                let settings = crate::pipeline::load_pipeline_settings(&self.db, &definitions)?;
+                let rag = load_rag_settings(&self.db)?;
+                let provider = crate::rag::active_chat_provider(&self.secrets, &rag)?;
+                let remote_provider = rag
+                    .active_llm_provider()
+                    .is_some_and(|active| active.kind != ProviderKind::Ollama);
+                Ok(Arc::new(PipelineHandler::new(
+                    Arc::clone(&self.db),
+                    registry,
+                    settings,
+                    provider,
+                    remote_provider,
+                )))
             }
             JobType::MemoryBootstrap => Ok(Arc::new(MemoryBootstrapHandler::new(
                 Arc::clone(&self.db),
@@ -1136,12 +1179,23 @@ pub(crate) fn capture_text_use_case(
         repositories::add_revision(transaction, &revision)?;
         // Outbox-style enqueue: the derived embedding job commits with the
         // content it describes, and the worker pass is the only executor
-        // (M4 T7; the M1.5 "text never enqueues" limitation is lifted).
+        // (M4 T7; the M1.5 "text never enqueues" limitation is lifted). The
+        // semantic pipeline job joins the same transaction, so a captured text
+        // is either fully visible with its pipeline entry or not stored at all.
         let enqueued = JobQueue::enqueue_in(
             transaction,
             item_id,
             JobType::EmbedDocument,
             limits::DERIVED_JOB_PRIORITY,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            None,
+            now,
+        )?;
+        JobQueue::enqueue_in(
+            transaction,
+            item_id,
+            JobType::ProcessPipeline,
+            limits::PIPELINE_JOB_PRIORITY,
             limits::DEFAULT_MAX_ATTEMPTS,
             None,
             now,

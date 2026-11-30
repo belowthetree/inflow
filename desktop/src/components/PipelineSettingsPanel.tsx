@@ -1,0 +1,477 @@
+import { useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import { describeError } from "../bridge/DesktopBridge";
+import type {
+  PipelineOptionDefinition,
+  PipelineSettingValue,
+  PipelineSettings,
+  PipelineSettingsView,
+  PipelineStageDefinition,
+} from "../bridge/types";
+import type { PipelineSettingsState } from "../hooks/usePipelineSettings";
+import { ErrorNotice } from "./ErrorNotice";
+
+interface PipelineSettingsPanelProps {
+  view: PipelineSettingsView | null;
+  state: PipelineSettingsState;
+  error: string | null;
+  saving: boolean;
+  /** Mock 只在内存中保存，界面必须明确说明。 */
+  mock?: boolean;
+  onSave: (settings: PipelineSettings) => Promise<void>;
+  onRefresh: () => void;
+}
+
+function sortedDefinitions(
+  definitions: PipelineStageDefinition[],
+): PipelineStageDefinition[] {
+  return [...definitions].sort((left, right) => left.ordinal - right.ordinal);
+}
+
+/**
+ * 由核心视图生成界面草稿：按 definitions 的 ordinal 排序，并用 definitions
+ * 声明的默认值补齐缺失选项。数值选项在编辑期间允许暂存为字符串（例如清空
+ * 后重新输入），保存前必须通过显式校验，不能静默回退到默认值。
+ */
+function draftFromView(view: PipelineSettingsView): PipelineSettings {
+  const existing = new Map(
+    view.settings.stages.map((stage) => [stage.id, stage] as const),
+  );
+  return {
+    version: view.settings.version,
+    enabled: view.settings.enabled,
+    stages: sortedDefinitions(view.definitions).map((definition) => {
+      const stage = existing.get(definition.id);
+      const options: Record<string, PipelineSettingValue> = {};
+      for (const option of definition.options) {
+        options[option.key] = stage?.options[option.key] ?? option.default;
+      }
+      return {
+        id: definition.id,
+        enabled: stage?.enabled ?? true,
+        options,
+      };
+    }),
+  };
+}
+
+function fieldKey(stageId: string, optionKey: string): string {
+  return `${stageId}:${optionKey}`;
+}
+
+function optionInputId(stageId: string, optionKey: string): string {
+  return `pipeline-option-${stageId}-${optionKey}`;
+}
+
+interface SavableSettings {
+  settings: PipelineSettings;
+  errors: Record<string, string>;
+}
+
+/**
+ * 保存前的显式数值校验：空串、NaN/Infinity 与非法整数都返回可定位的字段
+ * 错误，绝不静默改用默认值。合法值按控件类型转成 number；范围与业务规则
+ * 仍由核心校验。存在错误时调用方不得调用 onSave。
+ */
+function buildSavableSettings(
+  draft: PipelineSettings,
+  definitions: PipelineStageDefinition[],
+): SavableSettings {
+  const errors: Record<string, string> = {};
+  const stages: PipelineSettings["stages"] = [];
+
+  for (const definition of definitions) {
+    const stage = draft.stages.find((item) => item.id === definition.id);
+    if (!stage) {
+      continue;
+    }
+    const options: Record<string, PipelineSettingValue> = {};
+    for (const option of definition.options) {
+      const value = stage.options[option.key];
+      if (option.kind === "integer" || option.kind === "number") {
+        const key = fieldKey(definition.id, option.key);
+        const raw = value === undefined ? "" : String(value).trim();
+        if (raw === "") {
+          errors[key] = "请输入数字。";
+          continue;
+        }
+        const parsed = Number(raw);
+        if (!Number.isFinite(parsed)) {
+          errors[key] = "请输入有效数字。";
+          continue;
+        }
+        if (option.kind === "integer" && !Number.isInteger(parsed)) {
+          errors[key] = "请输入整数。";
+          continue;
+        }
+        options[option.key] = parsed;
+      } else if (value !== undefined) {
+        options[option.key] = value;
+      }
+    }
+    stages.push({ id: stage.id, enabled: stage.enabled, options });
+  }
+
+  return {
+    settings: { version: draft.version, enabled: draft.enabled, stages },
+    errors,
+  };
+}
+
+function optionValueText(value: PipelineSettingValue | undefined): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return String(value);
+  }
+  return "";
+}
+
+interface PipelineOptionFieldProps {
+  stageId: string;
+  stageName: string;
+  option: PipelineOptionDefinition;
+  value: PipelineSettingValue | undefined;
+  error?: string;
+  onChange: (value: PipelineSettingValue) => void;
+}
+
+function PipelineOptionField({
+  stageId,
+  stageName,
+  option,
+  value,
+  error,
+  onChange,
+}: PipelineOptionFieldProps) {
+  const label = `${stageName} · ${option.label}`;
+  if (option.kind === "boolean") {
+    return (
+      <label className="pipeline-option pipeline-option-boolean">
+        <input
+          type="checkbox"
+          aria-label={label}
+          checked={value === true}
+          onChange={(event) => onChange(event.target.checked)}
+        />
+        <span className="pipeline-option-copy">
+          <strong>{option.label}</strong>
+          <small>{option.description}</small>
+        </span>
+      </label>
+    );
+  }
+
+  const inputId = optionInputId(stageId, option.key);
+  const errorId = `${inputId}-error`;
+
+  return (
+    <label className="pipeline-option">
+      <span className="pipeline-option-label">{option.label}</span>
+      {option.kind === "text" ? (
+        <input
+          id={inputId}
+          type="text"
+          aria-label={label}
+          value={optionValueText(value)}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <input
+          id={inputId}
+          type="number"
+          aria-label={label}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          min={option.min ?? undefined}
+          max={option.max ?? undefined}
+          step={option.kind === "integer" ? 1 : 0.01}
+          value={optionValueText(value)}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+      {error ? (
+        <small id={errorId} className="field-error pipeline-field-error" role="alert">
+          {error}
+        </small>
+      ) : null}
+      <small>{option.description}</small>
+    </label>
+  );
+}
+
+/**
+ * 任务流水线设置面板。
+ *
+ * 左侧设置页签只负责挂载；这里按核心 `definitions` 渲染全局开关、三张有序
+ * 工序卡片与动态控件。编辑只改本地草稿，保存调用核心；保存失败时保留草稿
+ * 与真实错误，不显示成功提示。
+ */
+export function PipelineSettingsPanel({
+  view,
+  state,
+  error,
+  saving,
+  mock = false,
+  onSave,
+  onRefresh,
+}: PipelineSettingsPanelProps) {
+  const [draft, setDraft] = useState<PipelineSettings | null>(() =>
+    view ? draftFromView(view) : null,
+  );
+  const [notice, setNotice] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!view) {
+      return;
+    }
+    // 读取完成或保存成功后以核心视图为准重置草稿；保存失败不会改变 view，
+    // 因此用户刚编辑的草稿与本地错误都保留。
+    setDraft(draftFromView(view));
+    setSaveError(null);
+    setFieldErrors({});
+  }, [view]);
+
+  const definitions = useMemo(
+    () => (view ? sortedDefinitions(view.definitions) : []),
+    [view],
+  );
+
+  if (!view || !draft) {
+    return (
+      <div className="pipeline-settings">
+        <div className="settings-section-heading">
+          <div>
+            <h3>任务流水线</h3>
+            <p>按工序处理新信息、重建关联并生成叙事；停用只影响之后的执行。</p>
+          </div>
+        </div>
+        {!draft || state === "loading" || state === "idle" ? (
+          <p className="settings-loading" role="status">
+            正在读取任务流水线设置…
+          </p>
+        ) : null}
+        {error ? (
+          <ErrorNotice compact message={error} onRetry={onRefresh} />
+        ) : null}
+      </div>
+    );
+  }
+
+  const clearNotice = () => {
+    setNotice(null);
+  };
+
+  const handleRefresh = () => {
+    setNotice(null);
+    setSaveError(null);
+    setFieldErrors({});
+    onRefresh();
+  };
+
+  const updateEnabled = (enabled: boolean) => {
+    clearNotice();
+    setDraft((current) => (current ? { ...current, enabled } : current));
+  };
+
+  const updateStageEnabled = (stageId: string, enabled: boolean) => {
+    clearNotice();
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            stages: current.stages.map((stage) =>
+              stage.id === stageId ? { ...stage, enabled } : stage,
+            ),
+          }
+        : current,
+    );
+  };
+
+  const updateStageOption = (
+    stageId: string,
+    key: string,
+    value: PipelineSettingValue,
+  ) => {
+    clearNotice();
+    setFieldErrors((current) => {
+      const nextKey = fieldKey(stageId, key);
+      if (!(nextKey in current)) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[nextKey];
+      return next;
+    });
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            stages: current.stages.map((stage) =>
+              stage.id === stageId
+                ? { ...stage, options: { ...stage.options, [key]: value } }
+                : stage,
+            ),
+          }
+        : current,
+    );
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setNotice(null);
+    setSaveError(null);
+    const { settings: nextSettings, errors: nextFieldErrors } =
+      buildSavableSettings(draft, definitions);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      // 空值/非法数字绝不回退默认值，也不调用核心保存。
+      setFieldErrors(nextFieldErrors);
+      const firstKey = Object.keys(nextFieldErrors)[0];
+      if (firstKey) {
+        const separator = firstKey.indexOf(":");
+        const stageId = firstKey.slice(0, separator);
+        const optionKey = firstKey.slice(separator + 1);
+        document.getElementById(optionInputId(stageId, optionKey))?.focus();
+      }
+      return;
+    }
+    setFieldErrors({});
+    try {
+      await onSave(nextSettings);
+      setNotice(
+        mock
+          ? "已更新当前 Mock 实例的流水线设置；不会写入磁盘，也不会改变真实核心。"
+          : "任务流水线设置已保存；禁用只影响之后的执行，不删除历史运行、关系或叙事。",
+      );
+    } catch (saveFailure) {
+      setSaveError(describeError(saveFailure, "保存任务流水线设置失败。"));
+    }
+  };
+
+  return (
+    <form className="pipeline-settings" onSubmit={handleSubmit} noValidate>
+      <div className="settings-section-heading">
+        <div>
+          <h3>任务流水线</h3>
+          <p>
+            新信息会按顺序经过 Agent 语义分类、动态关联与叙事更新。每道工序可
+            单独启停并调整该工序允许的选项。
+          </p>
+        </div>
+      </div>
+
+      {mock ? (
+        <p className="settings-warning" data-testid="pipeline-mock-note">
+          Mock 预览：这里的流水线设置只修改当前实例内存，不会写入磁盘或改变真实核心。
+        </p>
+      ) : null}
+
+      {error && !saveError ? (
+        <ErrorNotice compact message={error} onRetry={handleRefresh} />
+      ) : null}
+
+      <label className="pipeline-global">
+        <input
+          type="checkbox"
+          aria-label="启用任务流水线"
+          checked={draft.enabled}
+          onChange={(event) => updateEnabled(event.target.checked)}
+        />
+        <span>
+          <strong>启用任务流水线</strong>
+          <small>
+            停用后新任务记录为 no_work，不执行工序；不删除历史运行、关系或叙事。
+          </small>
+        </span>
+      </label>
+
+      <div className="pipeline-stage-list">
+        {definitions.map((definition) => {
+          const stage = draft.stages.find((item) => item.id === definition.id);
+          if (!stage) {
+            return null;
+          }
+          return (
+            <article
+              key={definition.id}
+              className="pipeline-stage-card"
+              data-testid="pipeline-stage"
+              aria-label={definition.name}
+            >
+              <div className="pipeline-stage-head">
+                <div className="pipeline-stage-copy">
+                  <span className="pipeline-stage-ordinal">
+                    工序 {definition.ordinal}
+                  </span>
+                  <h4>{definition.name}</h4>
+                  <p>{definition.description}</p>
+                </div>
+                <label className="pipeline-stage-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label={`${definition.name} · 启用工序`}
+                    checked={stage.enabled}
+                    onChange={(event) =>
+                      updateStageEnabled(definition.id, event.target.checked)
+                    }
+                  />
+                  <span>{stage.enabled ? "已启用" : "已停用"}</span>
+                </label>
+              </div>
+
+              <div className="pipeline-option-grid">
+                {definition.options.map((option) => (
+                  <PipelineOptionField
+                    key={option.key}
+                    stageId={definition.id}
+                    stageName={definition.name}
+                    option={option}
+                    value={stage.options[option.key]}
+                    error={fieldErrors[fieldKey(definition.id, option.key)]}
+                    onChange={(value) =>
+                      updateStageOption(definition.id, option.key, value)
+                    }
+                  />
+                ))}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      {saveError ? (
+        <p className="field-error" role="alert">
+          {saveError}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="settings-saved" role="status">
+          {notice}
+        </p>
+      ) : null}
+
+      <footer className="settings-actions">
+        <button
+          type="button"
+          className="text-button"
+          onClick={handleRefresh}
+          disabled={saving}
+        >
+          重新读取
+        </button>
+        <div className="quick-buttons">
+          <button
+            type="submit"
+            className="primary-button primary-button-small"
+            disabled={saving}
+          >
+            {saving ? "保存中…" : "保存流水线设置"}
+          </button>
+        </div>
+      </footer>
+    </form>
+  );
+}

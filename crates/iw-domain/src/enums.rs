@@ -172,6 +172,7 @@ info_enum! {
     JobType {
         ParseDocument => "parse_document",
         EmbedDocument => "embed_document",
+        ProcessPipeline => "process_pipeline",
         MemoryBootstrap => "memory_bootstrap",
         MemoryRebuild => "memory_rebuild",
         MemoryVerify => "memory_verify",
@@ -203,7 +204,10 @@ impl JobStatus {
 impl JobType {
     /// Job types bound to one item revision (`subject_type = "item"`).
     pub fn is_item_job(&self) -> bool {
-        matches!(self, JobType::ParseDocument | JobType::EmbedDocument)
+        matches!(
+            self,
+            JobType::ParseDocument | JobType::EmbedDocument | JobType::ProcessPipeline
+        )
     }
 
     /// Job types bound to a global memory subject (`subject_type = "memory_global"`).
@@ -319,6 +323,7 @@ mod tests {
             JobType,
             "parse_document",
             "embed_document",
+            "process_pipeline",
             "memory_bootstrap",
             "memory_rebuild",
             "memory_verify",
@@ -406,6 +411,7 @@ mod tests {
             vec![
                 "parse_document",
                 "embed_document",
+                "process_pipeline",
                 "memory_bootstrap",
                 "memory_rebuild",
                 "memory_verify",
@@ -455,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn job_type_classification_matches_python() {
+    fn job_type_classification_matches_subject_kind() {
         for job_type in JobType::ALL {
             assert!(
                 job_type.is_item_job() ^ job_type.is_memory_job(),
@@ -464,9 +470,10 @@ mod tests {
         }
         assert!(JobType::ParseDocument.is_item_job());
         assert!(JobType::EmbedDocument.is_item_job());
+        assert!(JobType::ProcessPipeline.is_item_job());
         assert!(JobType::MemoryCleanup.is_memory_job());
         assert!(!JobType::MemoryCleanup.is_item_job());
-        assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 2);
+        assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 3);
         assert_eq!(JobType::ALL.iter().filter(|t| t.is_memory_job()).count(), 4);
     }
 

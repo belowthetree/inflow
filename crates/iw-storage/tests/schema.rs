@@ -38,8 +38,17 @@ fn seed_one_job(db: &Db) {
 fn downgrade_to_v1(path: &std::path::Path) {
     let connection = rusqlite::Connection::open(path).expect("raw open for downgrade");
     connection
-        .execute_batch("DROP TABLE locks; PRAGMA user_version = 1;")
-        .expect("drop v2 locks and restore version 1");
+        .execute_batch(
+            "DROP TABLE IF EXISTS pipeline_logs;
+             DROP TABLE IF EXISTS pipeline_stage_runs;
+             DROP TABLE IF EXISTS pipeline_runs;
+             DROP TABLE IF EXISTS narrative_items;
+             DROP TABLE IF EXISTS narratives;
+             DROP TABLE IF EXISTS item_relations;
+             DROP TABLE locks;
+             PRAGMA user_version = 1;",
+        )
+        .expect("drop v2/v3 additions and restore version 1");
 }
 
 fn persisted_version(db: &Db) -> i32 {
@@ -54,7 +63,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 2);
+    assert_eq!(db.schema_version(), 3);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -95,6 +104,129 @@ fn fresh_database_passes_integrity_and_foreign_key_checks() {
 }
 
 #[test]
+fn pipeline_relations_and_narratives_enforce_graph_invariants() {
+    let (_dir, db) = open_temp_db();
+    seed_one_job(&db);
+    db.write(|transaction| {
+        transaction
+            .execute_batch(
+                "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at)
+             VALUES ('33333333-3333-4333-8333-333333333333', 'second', 'note',
+                     'normal', 'local_only', 1, 2, 2);
+             INSERT INTO jobs (id, item_id, type, status, priority, idempotency_key,
+                               attempts, max_attempts, subject_type, subject_id,
+                               item_revision, progress, created_at, updated_at)
+             VALUES ('44444444-4444-4444-8444-444444444444',
+                     '11111111-1111-4111-8111-111111111111',
+                     'process_pipeline', 'running', 0, 'pipeline-fixture', 1, 3,
+                     'item', '11111111-1111-4111-8111-111111111111', 1, 0, 3, 3);
+             INSERT INTO pipeline_runs (job_id, item_id, input_revision, status,
+                                        settings_json, created_at, updated_at, started_at)
+             VALUES ('44444444-4444-4444-8444-444444444444',
+                     '11111111-1111-4111-8111-111111111111', 1, 'running', '{}', 3, 3, 3);
+             INSERT INTO pipeline_stage_runs (id, job_id, stage_id, attempt, ordinal,
+                                              status, created_at, started_at)
+             VALUES ('55555555-5555-4555-8555-555555555555',
+                     '44444444-4444-4444-8444-444444444444',
+                     'semantic_classification', 1, 10, 'running', 3, 3);
+             INSERT INTO pipeline_logs (job_id, stage_run_id, attempt, level, event,
+                                        message, created_at)
+             VALUES ('44444444-4444-4444-8444-444444444444',
+                     '55555555-5555-4555-8555-555555555555', 1, 'info',
+                     'stage_started', 'started', 3);
+             INSERT INTO item_relations (id, from_item_id, to_item_id, score,
+                                         source_revision, created_at, updated_at)
+             VALUES ('66666666-6666-4666-8666-666666666666',
+                     '11111111-1111-4111-8111-111111111111',
+                     '33333333-3333-4333-8333-333333333333', 0.4, 1, 3, 3);
+             INSERT INTO narratives (id, title, purpose_key, purpose, summary,
+                                     created_at, updated_at)
+             VALUES ('77777777-7777-4777-8777-777777777777',
+                     '项目', 'project', '项目用途', '开发中', 3, 3),
+                    ('88888888-8888-4888-8888-888888888888',
+                     '旅行', 'travel', '旅游计划', '候选', 3, 3);
+             INSERT INTO narrative_items (narrative_id, item_id, added_at)
+             VALUES ('77777777-7777-4777-8777-777777777777',
+                     '11111111-1111-4111-8111-111111111111', 3),
+                    ('77777777-7777-4777-8777-777777777777',
+                     '33333333-3333-4333-8333-333333333333', 3),
+                    ('88888888-8888-4888-8888-888888888888',
+                     '11111111-1111-4111-8111-111111111111', 3);",
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("seed pipeline graph");
+
+    let memberships: i64 = db
+        .read(|connection| {
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM narrative_items
+             WHERE item_id = '11111111-1111-4111-8111-111111111111'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("one item belongs to two narratives");
+    assert_eq!(memberships, 2);
+
+    for invalid in [
+        "INSERT INTO item_relations (id, from_item_id, to_item_id, score,
+                                    source_revision, created_at, updated_at)
+         VALUES ('99999999-9999-4999-8999-999999999999',
+                 '33333333-3333-4333-8333-333333333333',
+                 '11111111-1111-4111-8111-111111111111', 0.4, 1, 4, 4)",
+        "INSERT INTO item_relations (id, from_item_id, to_item_id, score,
+                                    source_revision, created_at, updated_at)
+         VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                 '11111111-1111-4111-8111-111111111111',
+                 '11111111-1111-4111-8111-111111111111', 0.4, 1, 4, 4)",
+    ] {
+        let error = db
+            .write(|transaction| {
+                transaction
+                    .execute_batch(invalid)
+                    .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+                Ok(())
+            })
+            .expect_err("reversed/self relation must be rejected");
+        assert_eq!(error.code(), iw_domain::ErrorCode::StorageError);
+    }
+
+    db.write(|transaction| {
+        transaction
+            .execute(
+                "DELETE FROM items WHERE id = '11111111-1111-4111-8111-111111111111'",
+                [],
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("delete first item");
+    let counts: (i64, i64, i64, i64) = db
+        .read(|connection| {
+            connection
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM pipeline_runs),
+                    (SELECT COUNT(*) FROM item_relations),
+                    (SELECT COUNT(*) FROM narrative_items),
+                    (SELECT COUNT(*) FROM narrative_items
+                     WHERE narrative_id = '77777777-7777-4777-8777-777777777777')",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("cascades");
+    assert_eq!(counts, (0, 0, 1, 1));
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+}
+
+#[test]
 fn wal_mode_is_enabled_on_the_writer() {
     let (_dir, db) = open_temp_db();
     let mode: String = db
@@ -114,10 +246,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 2);
+        assert_eq!(db.schema_version(), 3);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 2);
+    assert_eq!(db.schema_version(), 3);
     assert!(
         db.read(|connection| {
             connection
@@ -154,7 +286,7 @@ fn a_newer_schema_version_is_rejected() {
 }
 
 #[test]
-fn schema_v1_upgrade_preserves_jobs_and_creates_the_lock_table() {
+fn schema_v1_upgrade_preserves_jobs_and_creates_v2_v3_tables() {
     let dir = TempDataDir::new();
     let path = dir.path().join("infoworld.db");
     {
@@ -164,7 +296,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_the_lock_table() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to v2");
-    assert_eq!(persisted_version(&db), 2);
+    assert_eq!(persisted_version(&db), 3);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -178,6 +310,23 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_the_lock_table() {
         })
         .expect("jobs and locks after migration");
     assert_eq!((jobs, locks), (1, 1));
+    let additions: i64 = db
+        .read(|connection| {
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND (
+                         name LIKE 'pipeline_%' OR name IN (
+                             'item_relations', 'narratives', 'narrative_items'
+                         )
+                     )",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("v3 tables after migration");
+    assert_eq!(additions, 6);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 }
@@ -204,7 +353,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 2);
+    assert_eq!(persisted_version(&db), 3);
     let jobs: i64 = db
         .read(|connection| {
             connection

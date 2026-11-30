@@ -39,7 +39,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ### 工作区与工具链
 
-- 虚拟 workspace（无根 package），`resolver = "2"`，成员由 `crates/*` glob 发现，当前包含 domain/storage/core/jobs/parsing/rag/agent/memory/cli/testkit。`desktop/src-tauri` 保留自己的 `Cargo.lock` 与 `target/`，不并入 workspace。**M8 起仓库不再有 Python 代码，`spikes/` 已删除**；M0.5 的七项验证结论与移植要求保留在方案附录 A，S7 的 `ts-rs`、M3 的 `pdfium-render`/Windows OCR 均已由正式 crate 声明。
+- 虚拟 workspace（无根 package），`resolver = "2"`，成员由 `crates/*` glob 发现，当前包含 domain/storage/core/jobs/parsing/rag/agent/memory/pipeline/cli/testkit。`desktop/src-tauri` 保留自己的 `Cargo.lock` 与 `target/`，不并入 workspace。**M8 起仓库不再有 Python 代码，`spikes/` 已删除**；M0.5 的七项验证结论与移植要求保留在方案附录 A，S7 的 `ts-rs`、M3 的 `pdfium-render`/Windows OCR 均已由正式 crate 声明。
 - 依赖版本集中：`base64` 0.22、`blake2` 0.10、`chrono` 0.4（serde）、`rusqlite` 0.43（`bundled`）、`reqwest` 0.13（blocking/json/rustls-no-provider）、`rustls` 0.23（ring/std/tls12）、`serde` 1、`serde_json` 1、`sha2` 0.10、`tempfile` 3、`thiserror` 2、`ts-rs` 12.0.1（`chrono-impl` + `serde-json-impl`）、`uuid` 1（`v7` + `serde`）、`windows` 0.62（仅 Windows 目标，feature 在 use site 指定）。crate 必须用 `serde.workspace = true` 继承，不得各自写版本串。
 - 构建注意：`[profile.dev.package.libsqlite3-sys] debug = false`。MSVC 14.44 在 `target/debug/build/libsqlite3-sys/...` 下编译 SQLite amalgamation 时，`cl -Z7` 会报 `D8050: failed to get command line into debug records`；关掉这一个 C 包的调试信息即可，Rust 侧不受影响（M1 落地时实测）。M4 的 ring C 文件有同样限制，`[profile.dev.package.ring] debug = false`；Rustls 使用 `rustls-no-provider` + ring，避免 AWS-LC 的同类问题，provider 由 HTTP 模块安装。
 - release profile：`codegen-units = 1`、`lto = "thin"`、`opt-level = "s"`、`strip = true`，**不设** `panic = "abort"`（解析链路要用 `catch_unwind` 隔离畸形文档）。
@@ -107,6 +107,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ## 变更记录
 
+- 2026-11-30：新增 `iw-pipeline` workspace 成员与 `PIPELINE_JOB_PRIORITY=-2`，JobType 新增 process_pipeline；不新增第三方依赖版本。验证：`cmd /c scripts\check.cmd` → fmt/clippy 通过，**1605 passed / 0 failed / 0 ignored**（含 3 条多进程子进程重复输出的既有统计口径）。新模块索引与开发流程已同步。
 - 2026-11-29：M8 T3 最终门禁复跑：`cmd /c scripts\check.cmd` → rustfmt 通过 / clippy `-D warnings` 0 警告 / cargo test 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（同口径含 3 条子进程重复打印），日志 `target/m8-t3-check.log`；仅文档更新，无代码改动。
 - 2026-11-29：M8 T1 删除 `src/`、`tests/`、`pyproject.toml`、`spikes/`，`run.bat` 重写为 Rust/Node 开发入口（app/dev、browser、check、build），`scripts/check.*` 保持纯 Rust 门禁，根 `Cargo.toml` 去掉 `spikes/*` 排除，`.gitignore` 去掉 Python/spike 条目；涉及 `Cargo.toml`、`run.bat`、`scripts/`、`.gitignore`、`docs/`；验证：`cmd /c scripts\check.cmd` 与桌面/前端门禁见 round17。
 - 2026-11-29：M7 完成 CLI/MCP 与桌面 32 command，workspace 成员新增 `iw-cli`；全仓 **1491 passed**，桌面 **10 passed**，前端 **94 passed**。

@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import type { BackgroundJob, JobCounts } from "../bridge/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { describeError } from "../bridge/DesktopBridge";
+import type { BackgroundJob, JobCounts, JobDetails } from "../bridge/types";
 import { JOB_STATUS_LABELS } from "../bridge/types";
 import type { JobsState } from "../hooks/useJobs";
 import { isActiveJob } from "../hooks/useJobs";
 import { formatDateTime } from "../lib/format";
 import { ErrorNotice } from "./ErrorNotice";
+import { JobDetailsPanel } from "./JobDetailsPanel";
+import type { JobDetailsState } from "./JobDetailsPanel";
 
 type TaskFilter = "active" | "failed" | "all";
 
@@ -19,6 +22,15 @@ interface TaskCenterProps {
   onRetry: (jobId: string) => Promise<void>;
   onCancel: (jobId: string) => Promise<void>;
   onOpenItem: (itemId: string) => void;
+  /** 只读取一张卡片的详情；不重试任务、不执行模型。 */
+  onLoadDetails: (jobId: string) => Promise<JobDetails>;
+}
+
+interface DetailView {
+  jobId: string;
+  state: JobDetailsState;
+  details: JobDetails | null;
+  error: string | null;
 }
 
 const FILTERS: { id: TaskFilter; label: string }[] = [
@@ -44,9 +56,12 @@ export function TaskCenter({
   onRetry,
   onCancel,
   onOpenItem,
+  onLoadDetails,
 }: TaskCenterProps) {
   const [filter, setFilter] = useState<TaskFilter>("active");
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<DetailView | null>(null);
+  const detailRequestRef = useRef(0);
 
   useEffect(() => {
     if (!open) {
@@ -60,6 +75,48 @@ export function TaskCenter({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose, open]);
+
+  useEffect(() => {
+    if (!open) {
+      // 关闭任务中心后丢弃详情，避免下次打开时看到旧任务或旧错误。
+      detailRequestRef.current += 1;
+      setDetail(null);
+    }
+  }, [open]);
+
+  const loadDetails = useCallback(
+    async (jobId: string) => {
+      const requestId = ++detailRequestRef.current;
+      setDetail({ jobId, state: "loading", details: null, error: null });
+      try {
+        const next = await onLoadDetails(jobId);
+        if (requestId !== detailRequestRef.current) {
+          return;
+        }
+        setDetail({ jobId, state: "ready", details: next, error: null });
+      } catch (detailError) {
+        if (requestId !== detailRequestRef.current) {
+          return;
+        }
+        setDetail({
+          jobId,
+          state: "error",
+          details: null,
+          error: describeError(detailError, "无法读取任务详情。"),
+        });
+      }
+    },
+    [onLoadDetails],
+  );
+
+  const toggleDetails = (jobId: string) => {
+    if (detail?.jobId === jobId) {
+      detailRequestRef.current += 1;
+      setDetail(null);
+      return;
+    }
+    void loadDetails(jobId);
+  };
 
   const activeCount = counts.queued + counts.running + counts.retry_wait;
   const visibleJobs = useMemo(() => {
@@ -192,6 +249,7 @@ export function TaskCenter({
           {visibleJobs.map((job) => {
             const active = isActiveJob(job);
             const pending = pendingId === job.id;
+            const expanded = detail?.jobId === job.id;
             return (
               <article
                 key={job.id}
@@ -228,12 +286,23 @@ export function TaskCenter({
                   </div>
                 ) : null}
                 <div className="task-actions">
+                  {job.itemId ? (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => onOpenItem(job.itemId)}
+                    >
+                      查看条目
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="text-button"
-                    onClick={() => onOpenItem(job.itemId)}
+                    aria-expanded={expanded}
+                    aria-controls={expanded ? `job-details-${job.id}` : undefined}
+                    onClick={() => toggleDetails(job.id)}
                   >
-                    查看条目
+                    {expanded ? "收起详情" : "详情"}
                   </button>
                   {active ? (
                     <button
@@ -260,6 +329,16 @@ export function TaskCenter({
                     </button>
                   ) : null}
                 </div>
+                {expanded && detail ? (
+                  <div id={`job-details-${job.id}`}>
+                    <JobDetailsPanel
+                      details={detail.details}
+                      state={detail.state}
+                      error={detail.error}
+                      onRetry={() => void loadDetails(job.id)}
+                    />
+                  </div>
+                ) : null}
               </article>
             );
           })}

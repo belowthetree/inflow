@@ -13,6 +13,7 @@ iw-domain = { path = "../iw-domain", features = ["ts-rs"] }
 iw-jobs = { path = "../iw-jobs" }
 iw-memory = { path = "../iw-memory" }
 iw-parsing = { path = "../iw-parsing" }
+iw-pipeline = { path = "../iw-pipeline" }
 iw-rag = { path = "../iw-rag" }
 iw-storage = { path = "../iw-storage" }
 chrono.workspace = true

@@ -25,9 +25,9 @@
 //! and an item whose `current_revision` no longer matches the job's
 //! `subject_revision` fails with `revision_conflict` instead of writing derived
 //! data for a stale revision. The canonical document, its `documents_fts` row,
-//! the active-generation chunks/FTS and the derived classification all commit
-//! together; no item revision is added and the user-visible title is not
-//! rewritten.
+//! the active-generation chunks/FTS, the derived classification, the embedding
+//! job and the semantic pipeline job all commit together; no item revision is
+//! added and the user-visible title is not rewritten.
 //!
 //! ## Retry classification
 //!
@@ -150,8 +150,9 @@ impl ParseHandler {
         }
         // Idempotency: the current revision already owns its canonical text
         // (for example inline `core.text`), so there is nothing to derive twice.
-        // The embedding job is still ensured (the idempotency key deduplicates
-        // it), so a parsed item also gains its derived vectors.
+        // The embedding and semantic pipeline jobs are still ensured (their
+        // idempotency keys deduplicate them), so a parsed item also gains its
+        // derived vectors and its pipeline run.
         if snapshot
             .documents
             .iter()
@@ -163,7 +164,7 @@ impl ParseHandler {
                     expected_revision,
                 )));
             }
-            return self.ensure_embed_job(job, item_id, expected_revision);
+            return self.ensure_derived_jobs(job, item_id, expected_revision);
         }
 
         let asset = snapshot
@@ -429,7 +430,7 @@ impl ParseHandler {
                     .iter()
                     .any(|document| document.revision() == expected_revision)
                 {
-                    enqueue_embed_in(transaction, item_id, created_at)?;
+                    enqueue_derived_in(transaction, item_id, created_at)?;
                     return Ok(CommitOutcome::AlreadyPresent);
                 }
 
@@ -472,9 +473,10 @@ impl ParseHandler {
                     &classification.tags,
                     classification.format.map(|format| format.as_str()),
                 )?;
-                // The derived embedding job joins the document/chunk commit:
-                // parse success and its embedding outbox entry never split.
-                enqueue_embed_in(transaction, item_id, created_at)?;
+                // The derived embedding and semantic pipeline jobs join the
+                // document/chunk commit: parse success and its outbox entries
+                // never split.
+                enqueue_derived_in(transaction, item_id, created_at)?;
                 Ok(CommitOutcome::Written)
             })
             .map_err(classify_commit_failure)?;
@@ -493,40 +495,41 @@ impl ParseHandler {
         }
     }
 
-    /// Ensure the current revision has its `embed_document` job.
+    /// Ensure the current revision has its derived `embed_document` and
+    /// `process_pipeline` jobs.
     ///
     /// This is the idempotent-parse path: no derived parse data is written, so
     /// the enqueue runs in its own transaction and re-checks that the job is
     /// still running and that the item revision did not move. A cancelled or
-    /// stale job therefore never enqueues work; the idempotency key makes a
+    /// stale job therefore never enqueues work; the idempotency keys make a
     /// repeated pass a no-op.
-    fn ensure_embed_job(&self, job: &Job, item_id: ItemId, expected_revision: u32) -> JobResult {
+    fn ensure_derived_jobs(&self, job: &Job, item_id: ItemId, expected_revision: u32) -> JobResult {
         let now = utc_now();
         let outcome = self
             .db
             .write(|transaction| {
                 let Some(current) = repository::get(transaction, job.id())? else {
-                    return Ok(EmbedEnqueueOutcome::JobNotRunning);
+                    return Ok(DerivedEnqueueOutcome::JobNotRunning);
                 };
                 if current.status() != JobStatus::Running {
-                    return Ok(EmbedEnqueueOutcome::JobNotRunning);
+                    return Ok(DerivedEnqueueOutcome::JobNotRunning);
                 }
                 let Some(stored_item) = repositories::get_item(transaction, item_id, false)? else {
-                    return Ok(EmbedEnqueueOutcome::ItemMissing);
+                    return Ok(DerivedEnqueueOutcome::ItemMissing);
                 };
                 if stored_item.current_revision() != expected_revision {
-                    return Ok(EmbedEnqueueOutcome::RevisionChanged);
+                    return Ok(DerivedEnqueueOutcome::RevisionChanged);
                 }
-                enqueue_embed_in(transaction, item_id, now)?;
-                Ok(EmbedEnqueueOutcome::Enqueued)
+                enqueue_derived_in(transaction, item_id, now)?;
+                Ok(DerivedEnqueueOutcome::Enqueued)
             })
             .map_err(classify_commit_failure)?;
         match outcome {
-            EmbedEnqueueOutcome::Enqueued | EmbedEnqueueOutcome::JobNotRunning => Ok(()),
-            EmbedEnqueueOutcome::ItemMissing => Err(JobFailure::fatal(
+            DerivedEnqueueOutcome::Enqueued | DerivedEnqueueOutcome::JobNotRunning => Ok(()),
+            DerivedEnqueueOutcome::ItemMissing => Err(JobFailure::fatal(
                 IwError::item_not_found(item_id).with_detail("reason", "item_deleted"),
             )),
-            EmbedEnqueueOutcome::RevisionChanged => Err(JobFailure::fatal(revision_conflict(
+            DerivedEnqueueOutcome::RevisionChanged => Err(JobFailure::fatal(revision_conflict(
                 item_id,
                 expected_revision,
             ))),
@@ -591,8 +594,8 @@ enum CommitOutcome {
     RevisionChanged,
 }
 
-/// Result of ensuring the idempotent embed job for an already parsed item.
-enum EmbedEnqueueOutcome {
+/// Result of ensuring the idempotent derived jobs for an already parsed item.
+enum DerivedEnqueueOutcome {
     Enqueued,
     JobNotRunning,
     ItemMissing,
@@ -645,12 +648,16 @@ fn filesystem_failure(message: &str, reason: &str) -> IwError {
     filesystem_error(message).with_detail("reason", reason)
 }
 
-/// Enqueue the derived `embed_document` job inside the caller's transaction.
+/// Enqueue the derived `embed_document` and `process_pipeline` jobs inside the
+/// caller's transaction.
 ///
-/// The default idempotency key (`embed_document:<item>:r<revision>`) dedupes a
-/// job that a capture already enqueued for the same revision. Enqueue failures
-/// are returned to the caller so the parse commit rolls back as one unit.
-fn enqueue_embed_in(
+/// The default idempotency keys (`embed_document:<item>:r<revision>` and
+/// `process_pipeline:<item>:r<revision>`) dedupe jobs that a capture already
+/// enqueued for the same revision. The pipeline runs at
+/// [`limits::PIPELINE_JOB_PRIORITY`] so it never overtakes parsing/embedding.
+/// Enqueue failures are returned to the caller so the parse commit rolls back as
+/// one unit.
+fn enqueue_derived_in(
     transaction: &WriteTransaction<'_>,
     item_id: iw_domain::ids::ItemId,
     now: DateTime<Utc>,
@@ -660,6 +667,15 @@ fn enqueue_embed_in(
         item_id,
         JobType::EmbedDocument,
         limits::DERIVED_JOB_PRIORITY,
+        limits::DEFAULT_MAX_ATTEMPTS,
+        None,
+        now,
+    )?;
+    JobQueue::enqueue_in(
+        transaction,
+        item_id,
+        JobType::ProcessPipeline,
+        limits::PIPELINE_JOB_PRIORITY,
         limits::DEFAULT_MAX_ATTEMPTS,
         None,
         now,

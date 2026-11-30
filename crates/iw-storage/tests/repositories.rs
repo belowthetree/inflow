@@ -24,7 +24,8 @@ use iw_storage::repositories::{
     document_by_id, documents_for_item, documents_for_items, get_item, insert_item, item_detail,
     item_details, items_by_ids, latest_document, list_items, revisions_for_item,
     revisions_for_items, sources_for_item, sources_for_items, update_item,
-    update_item_classification, update_item_with_revision_guard, ListQuery, MAX_LIST_LIMIT,
+    update_item_classification, update_item_classification_with_guard,
+    update_item_with_revision_guard, ListQuery, MAX_LIST_LIMIT,
 };
 use iw_testkit::TempDataDir;
 use serde_json::{json, Map};
@@ -696,6 +697,70 @@ fn classification_update_keeps_revision_and_updated_at() {
         .expect_err("unknown format must be rejected");
     assert_eq!(error.code(), ErrorCode::ValidationError);
     assert_eq!(error.details()["field"], "format");
+}
+
+#[test]
+fn guarded_classification_requires_the_exact_revision_and_baseline() {
+    let (_dir, db) = open_temp_db();
+    let original = item_at(item_id(ITEM_A), "原文", ts(T0));
+    db.write(|transaction| {
+        insert_item(transaction, &original)?;
+        update_item_classification(
+            transaction,
+            original.id(),
+            Some("旧分类"),
+            &["旧标签".to_owned()],
+            Some("pdf"),
+        )
+    })
+    .expect("seed classification");
+
+    let applied = db
+        .write(|transaction| {
+            update_item_classification_with_guard(
+                transaction,
+                original.id(),
+                1,
+                Some("旧分类"),
+                &["旧标签".to_owned()],
+                Some("技术/数据库"),
+                &["SQLite".to_owned(), "索引".to_owned()],
+            )
+        })
+        .expect("apply current classification");
+    assert!(applied);
+    let current = db
+        .read(|connection| get_item(connection, original.id(), false))
+        .expect("read current")
+        .expect("current item");
+    assert_eq!(current.category(), Some("技术/数据库"));
+    assert_eq!(current.tags(), ["SQLite", "索引"]);
+    assert_eq!(current.format(), Some(iw_domain::enums::ItemFormat::Pdf));
+    assert_eq!(current.current_revision(), 1);
+    assert_eq!(current.updated_at(), original.updated_at());
+
+    for stale_revision in [1, 2] {
+        let changed = db
+            .write(|transaction| {
+                update_item_classification_with_guard(
+                    transaction,
+                    original.id(),
+                    stale_revision,
+                    Some("旧分类"),
+                    &["旧标签".to_owned()],
+                    Some("不应写入"),
+                    &[],
+                )
+            })
+            .expect("stale baseline must be a clean no-op");
+        assert!(!changed, "stale revision {stale_revision} must not write");
+    }
+    let unchanged = db
+        .read(|connection| get_item(connection, original.id(), false))
+        .expect("reread")
+        .expect("item");
+    assert_eq!(unchanged.category(), Some("技术/数据库"));
+    assert_eq!(unchanged.tags(), ["SQLite", "索引"]);
 }
 
 #[test]

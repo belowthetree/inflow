@@ -17,6 +17,7 @@ import type {
   CoreCommandErrorPayload,
   DesktopBridgeInfo,
   JobCounts,
+  JobDetails,
   JobStatus,
   LibraryItem,
   ModelList,
@@ -28,6 +29,8 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineSettings,
+  PipelineSettingsView,
   SearchItemsResult,
   StorageSettings,
   WhisperDownloadCancelResult,
@@ -38,8 +41,9 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 30 个数据命令（收入、列表/搜索/详情、任务中心、Agent 问答/流式/历史、
- * 模型设置与密钥、存储/解析设置、whisper 模型下载/取消/导入）都在
+ * 全部 33 个数据命令（收入、列表/搜索/详情、任务中心与任务详情、Agent
+ * 问答/流式/历史、模型设置与密钥、存储/解析/流水线设置、whisper 模型
+ * 下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
  * ts-rs DTO，前端不再经过手写 snake→camel 映射。默认后台 Worker 在桌面启动
  * 时拉起、退出时先停止 Agent 运行再停止 Worker；不启动 Python sidecar，也不
@@ -160,6 +164,11 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<BackgroundJob>("cancel_job", { jobId });
   }
 
+  async getJobDetails(jobId: string): Promise<JobDetails> {
+    // 只透传任务 id：`job_not_found` / `validation_error` 由核心给出并原样保留。
+    return this.call<JobDetails>("get_job_details", { jobId });
+  }
+
   async getParsingSettings(): Promise<ParsingSettings> {
     return this.call<ParsingSettings>("get_parsing_settings");
   }
@@ -173,6 +182,20 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async parsingStatus(): Promise<ParsingStatus> {
     return this.call<ParsingStatus>("parsing_status");
+  }
+
+  async getPipelineSettings(): Promise<PipelineSettingsView> {
+    // definitions（控件类型/默认值/边界）也由核心返回，桥接不补工序清单。
+    return this.call<PipelineSettingsView>("get_pipeline_settings");
+  }
+
+  async updatePipelineSettings(
+    settings: PipelineSettings,
+  ): Promise<PipelineSettingsView> {
+    // 完整草稿原样转发；校验与规范化归核心，失败时保留 validation_error。
+    return this.call<PipelineSettingsView>("update_pipeline_settings", {
+      settings,
+    });
   }
 
   async getWhisperModelStatus(): Promise<WhisperModelStatus> {

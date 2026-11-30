@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §7（数据契约）、§8 M1、§9（不变量）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**M1 + M1.5 + M2 已交付（2026-11-28）**。schema v2 新增 `locks`，支持调用方事务内索引与跨进程 worker 锁；facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)。
+> 状态：**schema v3 已交付（2026-11-30）**。在既有 WAL/事务/索引之上新增流水线运行、工序日志、动态关系和多对多叙事六表；分类 CAS 供 Agent 派生写使用。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,7 +17,7 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL（29 张表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION`、`GenerationStatus`、v1→v2 `LOCKS_DDL` |
+| `src/schema.rs` | 全库唯一当前 DDL（34 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=3`、v1/v2 升级与流水线/关系/叙事表 |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
 | `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
@@ -43,13 +43,15 @@
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
 
-### schema v2（`PRAGMA user_version = 2`）
+### schema v3（`PRAGMA user_version = 3`）
 
-一张当前 DDL 加显式版本分支。与 Python schema v6 的差异（都是有意的）：
+一张当前 DDL 加显式版本分支。v3 在 v2 的 items/jobs/locks 基础上新增六表：`pipeline_runs`（每任务输入修订/设置快照/终态）、`pipeline_stage_runs`（按 attempt 保存阶段结果和错误）、`pipeline_logs`（有界结构化日志）、`item_relations`（规范化无向边和共享分类/标签证据）、`narratives`、`narrative_items`（多对多索引）。v1/v2 打开时在 `BEGIN IMMEDIATE` 中补 locks（若需要）和六表、推进 v3，旧业务行不改写；并发 opener 幂等，失败回滚。
+
+schema v2 的历史差异（仍有意义）：
 
 | 维度 | Python | 这里 | 理由 |
 | --- | --- | --- | --- |
-| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 2`；v1→v2 只加 `locks`，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；M2 开始显式分支 |
+| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 3`；v1/v2→v3 补 locks 与流水线六表，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；显式 immediate 分支 |
 | 时间 | ISO-8601 `TEXT` | `INTEGER` UTC 微秒 | 可排序、更紧凑、无解析步骤（§7.2） |
 | FTS | 试 `trigram`，退回 `unicode61` | 恒为 `trigram` | bundled SQLite 必有 FTS5；S6 证明 trigram 严格更优 |
 | `job_metadata` | 独立表 | 并入 `app_metadata` | §7.1 |
@@ -57,13 +59,14 @@
 
 `app_metadata` 里固定写入 `fts_tokenizer = trigram`；打开既有库时读回校验，缺失或不符 → `schema_error`（不允许"猜"分词器）。`schema::TABLES` 是可枚举的表清单，schema 一致性测试与 `verify_schema` 都用它。
 
-M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v1→v2 在 `BEGIN IMMEDIATE` 内以同一 `LOCKS_DDL` 建表并推进版本，提交后 `verify_schema`；并发 opener 幂等，失败回滚版本且不丢 jobs。新库当前为 **29 张普通表 + 2 张 FTS 虚表**。
+M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v3 当前为 **34 张普通表 + 2 张 FTS 虚表**；所有新表均有外键/JSON/状态约束，关系端点固定 `from_item_id < to_item_id`，叙事成员使用复合主键。
 
 ### 仓储（`repositories`）
 
 无状态自由函数：写收 `&Transaction`，读收 `&Connection`。
 
 - items：`insert_item`、`get_item`、`list_items(ListQuery)`、`items_by_ids`、`update_item_classification`（只改分类派生字段）、`update_item`、`update_item_with_revision_guard`、`count_items`。
+- **Agent 分类 CAS**：`update_item_classification_with_guard` 要求 id + current_revision + 旧 category + 旧 tags 全部匹配，只更新新 category/tags；保留 format、revision 和 updated_at，返回 false 时零写入，供流水线识别过期/并发结果。
 - **乐观并发**：`update_item_with_revision_guard` 在**同一事务**内 `SELECT` → 比较 `expected_revision` → 冲突返回 `revision_conflict`（details 带 `item_id`/`expected_revision`/`actual_revision`）且零写入 → 校验 id 不变、revision 严格递增 → 写回。
 - sources / assets / documents / revisions / chunks 各有单条与批量接口；批量（`*_for_items`）按 500 个 id 分批（低于 SQLite 999 参数上限）、空输入零 SQL、缺失 id 跳过、不产生空分组。
 - `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
@@ -142,7 +145,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 - **非 Windows 分支只在编译期检查**：本机只有 MSVC 工具链，`platform/null.rs` 的测试标记为「本机未执行」；`~user` 形式不展开。
 - **ACL 只在 NTFS 临时目录验证过**：FAT32/exFAT/网络盘、对象 ACE、回调 ACE 未验证（与现状同样只处理普通 allow/deny ACE）。
 - **`Db` 不校验表结构细节**：`verify_schema` 只比对表是否存在，不做列级比对；换来的是启动开销低。
-- **不打开 Python 时代的旧库**：旧 Python 实现 `user_version` 为 5/6，高于 Rust 的 `SCHEMA_VERSION=2`，`Db::open` 直接报 `schema_error`（"database schema version 5 is newer than supported version 2"）并在 Tauri setup 阶段 panic。这是方案「开发态不兼容旧实现」的有意决策，没有迁移路径；遇到过旧数据的机器需先把旧数据目录（默认 `%USERPROFILE%\.infoworld`）改名备份再启动（2026-11-29 本机实测：重命名为 `.infoworld.python-backup-20261129` 后全新建库启动正常）。错误目前是 panic 而非友好提示，用户体验上属于已知粗糙点。
+- **不打开 Python 时代的旧库**：旧 Python 实现 `user_version` 为 5/6，高于 Rust 的 `SCHEMA_VERSION=3`，`Db::open` 直接报 `schema_error`（"database schema version 5 is newer than supported version 3"）并在 Tauri setup 阶段 panic。这是方案「开发态不兼容旧实现」的有意决策，没有迁移路径；遇到过旧数据的机器需先把旧数据目录（默认 `%USERPROFILE%\.infoworld`）改名备份再启动（2026-11-29 本机实测：重命名为 `.infoworld.python-backup-20261129` 后全新建库启动正常）。错误目前是 panic 而非友好提示，用户体验上属于已知粗糙点。
 
 ## 测试
 
@@ -150,8 +153,8 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `iw-storage/tests/schema.rs` | 12 | 全表与 locks 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、**v1→v2 jobs 保留、3 opener 并发迁移、失败回滚** |
-| `iw-storage/tests/repositories.rs` | 17 | 往返与字段、`include_deleted`、排序与过滤、limit 0/截断、批量归组、分类更新不动时间戳、乐观并发、**两个连接真并发只有一个赢**、回滚、级联与 FTS 非级联、聚合、chunk 生命周期、坏行映射、**子进程 exit(9) 崩溃恢复** |
+| `iw-storage/tests/schema.rs` | 13 | 全表与 locks/pipeline 六表存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v3 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `iw-storage/tests/repositories.rs` | 18 | 往返与字段、分类 CAS 的 revision+旧 category/tags 基线、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复 |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
 | `iw-storage/tests/vectors.rs` | 37 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段 |
@@ -163,10 +166,11 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 
 Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`、`test_index_generations`、`test_secret_store`、`test_runtime_acl` 共 62 个用例）已逐类映射到上表；未 1:1 翻译（方案 §10：不追求逐行对应，追求断言覆盖）。
 
-门禁：`scripts\check.cmd` 全绿（fmt / clippy `-D warnings` / `cargo test --workspace` 356 passed；其中 `iw-storage` 147）。
+门禁：2026-11-30 完全权限下 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / workspace **1605 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）。
 
 ## 变更记录
 
+- 2026-11-30：schema 升 v3，新增流水线 runs/stages/logs、动态无向关系、多对多叙事六表及 v1/v2 原子升级；新增分类 CAS 仓储与 graph/迁移回归。涉及 `crates/iw-storage/src/{schema,db,repositories}.rs`、`tests/{schema,repositories}.rs`；验证：`scripts\check.cmd` → workspace **1605 passed / 0 failed / 0 ignored**。
 - 2026-11-30：新增 `find_active_item_by_file_path` 仓储查询（按 `sources.kind='file'` + 规范化路径反查最新未删除 item，供 `capture_file` 去重）。涉及 `crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test 全部通过。
 - 2026-11-29：记录「不打开 Python 时代旧库」的已知限制与处置方式（旧 `user_version=5/6` > Rust `SCHEMA_VERSION=2`，启动 panic `schema_error`；处置：旧数据目录改名备份后全新启动）；仅文档更新，无代码改动；验证：本机 `~/.infoworld` 重命名为 `.infoworld.python-backup-20261129` 后 `infoworld-desktop.exe` 默认数据目录启动 20 秒存活、新库创建成功。
 - 2026-11-29：M4 T2 审查新增 `EmbeddingIndexProgress`/`progress()`，为 hybrid 提供真实 expected/pending 覆盖计数与可见性过滤；无 schema 变化。验证：vectors **37 passed**、全仓 **770 passed**，rustfmt/clippy 通过。

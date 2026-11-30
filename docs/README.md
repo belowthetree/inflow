@@ -14,6 +14,7 @@
 | 存储与领域 | [`modules/rust-storage.md`](modules/rust-storage.md) | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
 | 用例核心 | [`modules/rust-core.md`](modules/rust-core.md) | `crates/iw-core/`、`desktop/src/bridge/generated/` |
 | 后台任务 | [`modules/rust-jobs.md`](modules/rust-jobs.md) | `crates/iw-jobs/` |
+| 任务流水线、关联与叙事 | [`modules/rust-pipeline.md`](modules/rust-pipeline.md) | `crates/iw-pipeline/` |
 | 解析与分类 | [`modules/rust-parsing.md`](modules/rust-parsing.md) | `crates/iw-parsing/` |
 | RAG 与模型接入 | [`modules/rust-rag.md`](modules/rust-rag.md) | `crates/iw-rag/` |
 | Agent 编排 | [`modules/rust-agent.md`](modules/rust-agent.md) | `crates/iw-agent/` |
@@ -41,7 +42,8 @@
 | [`ui-provider-storage-redesign.md`](ui-provider-storage-redesign.md) | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 |
 | [`ui-multi-provider-design.md`](ui-multi-provider-design.md) | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 |
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
-| [`background-organization-agent-design.md`](background-organization-agent-design.md) | 目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、独立 Agent lane、持久运行轨迹、前后台工具配置与任务模型快照 |
+| [`background-organization-agent-design.md`](background-organization-agent-design.md) | Python 时期的历史目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、持久运行轨迹；当前 Rust 流水线以新设计为准 |
+| [`pipeline-narrative-design.md`](pipeline-narrative-design.md) | 本轮实施契约：可扩展任务流水线、Agent 分类/标签、动态无向关联、多对多叙事、设置与任务日志/结果详情 |
 
 设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 `desktop-contract.md`。
 
@@ -66,6 +68,7 @@
 - [`implementation-review-round15.md`](implementation-review-round15.md) — Rust 重写 M6：持久记忆、隐私、遗忘与维护任务（已交付）
 - [`implementation-review-round16.md`](implementation-review-round16.md) — Rust 重写 M7：CLI/MCP、桌面 32 command、生成类型、模型获取与真实 GUI 验收（已交付）
 - [`implementation-review-round17.md`](implementation-review-round17.md) — M8：Python 清理与 Windows 发布验收（T0–T3 已完成；干净机/签名/whisper-cli 缺口如实列出，M8 不标记交付）
+- [`implementation-review-round18.md`](implementation-review-round18.md) — 任务流水线、Agent 分类/标签、动态关联、多对多叙事与桌面设置/任务详情（含逐批门控审查）
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

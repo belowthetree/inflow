@@ -244,6 +244,8 @@ pub const MAX_ATTEMPTS: u32 = 100;
 pub const MIN_PRIORITY: i32 = -1000;
 /// Derived embedding work yields to source parsing at equal readiness.
 pub const DERIVED_JOB_PRIORITY: i32 = -1;
+/// Semantic classification/relations/narratives run after parsing and embedding.
+pub const PIPELINE_JOB_PRIORITY: i32 = DERIVED_JOB_PRIORITY - 1;
 
 /// Highest job priority.
 // src/infoworld/jobs/models.py:34
@@ -389,6 +391,7 @@ mod tests {
         assert_eq!(MAX_ATTEMPTS, 100);
         assert_eq!(MIN_PRIORITY, -1000);
         assert_eq!(DERIVED_JOB_PRIORITY, -1);
+        assert_eq!(PIPELINE_JOB_PRIORITY, -2);
         assert_eq!(MAX_PRIORITY, 1000);
         assert_eq!(MAX_IDEMPOTENCY_KEY_LENGTH, 300);
         assert_eq!(MAX_ERROR_MESSAGE_LENGTH, 1000);

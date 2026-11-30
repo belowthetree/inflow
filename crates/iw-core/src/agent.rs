@@ -1140,6 +1140,19 @@ pub(crate) fn update_item_use_case(
                 now,
             )?;
         }
+        // Every metadata update is a new item revision for the semantic
+        // pipeline, even when there is no document to re-index: classification,
+        // relations and narratives all read the current item. The derived
+        // classification itself never calls this use case, so this cannot loop.
+        JobQueue::enqueue_in(
+            transaction,
+            item_id,
+            JobType::ProcessPipeline,
+            limits::PIPELINE_JOB_PRIORITY,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            None,
+            now,
+        )?;
         Ok(())
     })?;
     let detail = db.snapshot(|connection| repositories::item_detail(connection, item_id, false))?;

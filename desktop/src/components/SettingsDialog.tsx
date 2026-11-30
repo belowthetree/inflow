@@ -11,14 +11,18 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineSettings,
+  PipelineSettingsView,
   StorageSettings,
 } from "../bridge/types";
 import type { ParsingSettingsState } from "../hooks/useParsingSettings";
+import type { PipelineSettingsState } from "../hooks/usePipelineSettings";
 import type { ProviderStorageState } from "../hooks/useProviderStorageSettings";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
 import type { WhisperModelOrigin } from "../bridge/types";
 import { ErrorNotice } from "./ErrorNotice";
 import { ModelProvidersPanel } from "./ModelProvidersPanel";
+import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -33,6 +37,10 @@ interface SettingsDialogProps {
   providerError: string | null;
   savingModel: boolean;
   savingStorage: boolean;
+  pipelineView: PipelineSettingsView | null;
+  pipelineState: PipelineSettingsState;
+  pipelineError: string | null;
+  pipelineSaving: boolean;
   /** whisper 模型获取控制器：状态、下载/取消、导入与路径校验。 */
   whisper: WhisperModelController;
   /** 打开本机文件选择器（导入模型时由窗口能力提供）。 */
@@ -50,16 +58,18 @@ interface SettingsDialogProps {
   onListModels: (input: ModelListInput) => Promise<ModelList>;
   onTestModel: (input: ModelProbeInput) => Promise<ModelProbe>;
   onSaveStorage: (dataDir: string) => Promise<StorageSettings>;
+  onSavePipeline: (settings: PipelineSettings) => Promise<void>;
   /** Mock 的设置同样只改内存，界面必须明确说明。 */
   mock?: boolean;
 }
 
-type SettingsSection = "model" | "storage" | "parsing";
+type SettingsSection = "model" | "storage" | "parsing" | "pipeline";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
   { id: "model", label: "模型提供商", description: "连接方式与密钥" },
   { id: "storage", label: "数据存储", description: "目录与启动覆盖" },
   { id: "parsing", label: "解析引擎", description: "OCR 与 ASR" },
+  { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
 ];
 
 const OCR_MODES: { value: string; label: string }[] = [
@@ -161,6 +171,10 @@ export function SettingsDialog({
   providerError,
   savingModel,
   savingStorage,
+  pipelineView,
+  pipelineState,
+  pipelineError,
+  pipelineSaving,
   whisper,
   onPickFiles,
   onClose,
@@ -171,6 +185,7 @@ export function SettingsDialog({
   onListModels,
   onTestModel,
   onSaveStorage,
+  onSavePipeline,
   mock = false,
 }: SettingsDialogProps) {
   const [section, setSection] = useState<SettingsSection>("model");
@@ -330,7 +345,7 @@ export function SettingsDialog({
           <div>
             <span className="pane-eyebrow">PREFERENCES</span>
             <h2 id="settings-title">设置</h2>
-            <p>管理模型连接、本地数据位置与内容解析能力。</p>
+            <p>管理模型连接、本地数据位置、内容解析与任务流水线。</p>
           </div>
           <button
             type="button"
@@ -599,10 +614,8 @@ export function SettingsDialog({
                   </span>
                 </div>
                 <p className="settings-hint">
-                  可安装 faster-whisper，或指定 whisper / whisper.cpp 与模型文件；设置只保存路径。
-                </p>
-                <p className="settings-command">
-                  pip install faster-whisper · whisper.cpp 需 whisper-cli + ggml 模型
+                  使用 whisper-cli（whisper.cpp）与本机 ggml 模型文件；界面只保存
+                  命令与模型路径，语音转写由本地核心调用。
                 </p>
                 <div className="settings-grid">
                   <label className="settings-field settings-field-wide">
@@ -632,21 +645,10 @@ export function SettingsDialog({
                       }
                     />
                   </label>
-                  <label className="settings-field">
-                    <span>faster-whisper 模型</span>
-                    <input
-                      aria-label="faster-whisper 模型"
-                      placeholder="base / small / medium"
-                      value={draft.fasterWhisperModel}
-                      onChange={(event) =>
-                        update("fasterWhisperModel", event.target.value)
-                      }
-                    />
-                  </label>
                   <label className="settings-field settings-field-wide">
-                    <span>whisper / whisper-cli 命令或路径</span>
+                    <span>whisper-cli 命令或路径</span>
                     <input
-                      aria-label="whisper 命令或路径"
+                      aria-label="whisper-cli 命令或路径"
                       placeholder="留空使用 PATH，或填写 whisper-cli.exe 完整路径"
                       value={draft.asrCommand}
                       onChange={(event) =>
@@ -852,6 +854,25 @@ export function SettingsDialog({
                 onClose={onClose}
               />
             </form>
+          ) : null}
+
+          {section === "pipeline" ? (
+            <div
+              id="settings-panel-pipeline"
+              role="tabpanel"
+              aria-labelledby="settings-tab-pipeline"
+              className="settings-panel"
+            >
+              <PipelineSettingsPanel
+                view={pipelineView}
+                state={pipelineState}
+                error={pipelineError}
+                saving={pipelineSaving}
+                mock={mock}
+                onSave={onSavePipeline}
+                onRefresh={onRefresh}
+              />
+            </div>
           ) : null}
             </div>
           </div>

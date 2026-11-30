@@ -17,6 +17,7 @@ import type {
   CaptureTextResult,
   DesktopBridgeInfo,
   JobCounts,
+  JobDetails,
   JobStatus,
   LibraryItem,
   ApiKeySource,
@@ -31,6 +32,9 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineSettings,
+  PipelineSettingsView,
+  PipelineStageDefinition,
   SearchItemsResult,
   StorageSettings,
   WhisperDownloadCancelResult,
@@ -74,6 +78,103 @@ const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
   ollama: ["qwen2.5:7b", "llama3.2:3b", "bge-m3"],
 };
 
+/**
+ * 浏览器预览的流水线工序定义。
+ *
+ * 与核心 `PipelineRegistry::builtin` 的三个内置工序保持同一 id、ordinal 与
+ * 选项 key/kind/default/min/max；这里只是核心的 Mock 替身，界面仍只读
+ * definitions 渲染，不复制核心业务默认值。导出给测试桩复用同一份定义。
+ */
+export const MOCK_PIPELINE_STAGE_DEFINITIONS: PipelineStageDefinition[] = [
+  {
+    id: "semantic_classification",
+    name: "Agent 语义分类",
+    description: "阅读当前信息，产出一个分类和一组关键词标签。",
+    ordinal: 10,
+    options: [
+      {
+        key: "max_tags",
+        label: "标签数量上限",
+        description: "单次 Agent 分类最多保留的标签数。",
+        kind: "integer",
+        default: 8,
+        min: 0,
+        max: 12,
+      },
+      {
+        key: "allow_cloud",
+        label: "允许云端模型",
+        description: "仅当条目也允许云端处理时生效。",
+        kind: "boolean",
+        default: false,
+        min: null,
+        max: null,
+      },
+    ],
+  },
+  {
+    id: "relation_build",
+    name: "动态关联",
+    description: "按共享分类与关键词标签重建当前信息的关联和证据。",
+    ordinal: 20,
+    options: [
+      {
+        key: "min_score",
+        label: "最低关联分数",
+        description: "相同分类计 0.4，每个共享标签增加 0.3。",
+        kind: "number",
+        default: 0.4,
+        min: 0,
+        max: 1,
+      },
+      {
+        key: "max_candidates",
+        label: "候选数量上限",
+        description: "每次重建最多保留的高分关联数量。",
+        kind: "integer",
+        default: 50,
+        min: 1,
+        max: 200,
+      },
+    ],
+  },
+  {
+    id: "narrative_update",
+    name: "叙事更新",
+    description: "列举关联信息的多个可能用途，并更新多对多叙事索引。",
+    ordinal: 30,
+    options: [
+      {
+        key: "max_narratives",
+        label: "叙事数量上限",
+        description: "一个关联组件单次最多更新的叙事数量。",
+        kind: "integer",
+        default: 4,
+        min: 1,
+        max: 8,
+      },
+      {
+        key: "max_items",
+        label: "叙事信息上限",
+        description: "发送给模型和单个叙事允许引用的最大信息数。",
+        kind: "integer",
+        default: 12,
+        min: 2,
+        max: 50,
+      },
+      {
+        key: "allow_cloud",
+        label: "允许云端模型",
+        description: "目标与每条参考信息都必须独立允许云端处理。",
+        kind: "boolean",
+        default: false,
+        min: null,
+        max: null,
+      },
+    ],
+  },
+];
+
 interface MockAgentRun {
   sessionId: string;
   events: AgentStreamEvent[];
@@ -102,6 +203,7 @@ export class MockDesktopBridge implements DesktopBridge {
 
   private items: LibraryItem[] = [];
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
+  private pipelineSettings: PipelineSettings = defaultPipelineSettings();
   private whisperStatus: WhisperModelStatus = { ...DEFAULT_WHISPER_MODEL_STATUS };
   private providers: ModelProviderInput[] = [];
   private activeProvider = "";
@@ -710,6 +812,16 @@ export class MockDesktopBridge implements DesktopBridge {
     );
   }
 
+  async getJobDetails(_jobId: string): Promise<JobDetails> {
+    await this.wait();
+    // 浏览器预览不运行后台 Worker，没有可展示的内存任务；
+    // 这里明确报 not_found，不伪造任务行、阶段结果或日志。
+    throw new DesktopBridgeError(
+      "浏览器预览没有后台任务，因此没有任务详情；请在桌面应用中查看。",
+      "not_found",
+    );
+  }
+
   async pickFiles(): Promise<string[]> {
     // 浏览器无法安全取得本机绝对路径；桌面端按钮在 Mock 模式下不展示。
     return [];
@@ -731,6 +843,30 @@ export class MockDesktopBridge implements DesktopBridge {
     return {
       ...DEFAULT_PARSING_STATUS,
       settings: { ...this.parsingSettings },
+    };
+  }
+
+  async getPipelineSettings(): Promise<PipelineSettingsView> {
+    await this.wait();
+    return this.pipelineView();
+  }
+
+  async updatePipelineSettings(
+    settings: PipelineSettings,
+  ): Promise<PipelineSettingsView> {
+    await this.wait();
+    // 完整替换当前实例的内存设置并返回深拷贝；Mock 不复刻核心的业务校验，
+    // 也不写入磁盘（info.persistence=false）。
+    this.pipelineSettings = clonePipelineSettings(settings);
+    return this.pipelineView();
+  }
+
+  private pipelineView(): PipelineSettingsView {
+    return {
+      settings: clonePipelineSettings(this.pipelineSettings),
+      definitions: MOCK_PIPELINE_STAGE_DEFINITIONS.map(
+        clonePipelineStageDefinition,
+      ),
     };
   }
 
@@ -872,6 +1008,46 @@ function cloneItem(item: LibraryItem): LibraryItem {
     ...item,
     tags: [...item.tags],
     source: { ...item.source },
+  };
+}
+
+/** 默认流水线设置：全局与三个工序启用，选项取定义默认值（version=1）。 */
+function defaultPipelineSettings(): PipelineSettings {
+  return {
+    version: 1,
+    enabled: true,
+    stages: MOCK_PIPELINE_STAGE_DEFINITIONS.map((definition) => ({
+      id: definition.id,
+      enabled: true,
+      options: Object.fromEntries(
+        definition.options.map(
+          (option) => [option.key, option.default] as const,
+        ),
+      ),
+    })),
+  };
+}
+
+/** 设置深拷贝：工序数组与选项表都不与调用方共享。 */
+function clonePipelineSettings(settings: PipelineSettings): PipelineSettings {
+  return {
+    version: settings.version,
+    enabled: settings.enabled,
+    stages: settings.stages.map((stage) => ({
+      id: stage.id,
+      enabled: stage.enabled,
+      options: { ...stage.options },
+    })),
+  };
+}
+
+/** 定义深拷贝：调用方修改返回值不会改到 Mock 的静态定义。 */
+function clonePipelineStageDefinition(
+  definition: PipelineStageDefinition,
+): PipelineStageDefinition {
+  return {
+    ...definition,
+    options: definition.options.map((option) => ({ ...option })),
   };
 }
 

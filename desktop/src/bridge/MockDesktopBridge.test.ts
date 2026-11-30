@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DesktopBridgeError } from "./DesktopBridge";
 import { MockDesktopBridge } from "./MockDesktopBridge";
 import { createDesktopBridge } from "./createDesktopBridge";
-import type { ModelProviderInput } from "./types";
+import type { ModelProviderInput, PipelineSettings } from "./types";
 
 const fixedNow = () => new Date("2026-01-02T03:04:05.000Z");
 
@@ -440,5 +440,123 @@ describe("MockDesktopBridge", () => {
     expect(bridge.info.runtime).toBe("mock");
     expect(bridge.info.bridgeName).toBe("MockDesktopBridge");
     expect(bridge.info.persistence).toBe(false);
+  });
+
+  it("默认流水线设置含三个内置工序定义，读取返回可安全修改的深拷贝", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const view = await bridge.getPipelineSettings();
+
+    expect(view.definitions.map((definition) => definition.id)).toEqual([
+      "semantic_classification",
+      "relation_build",
+      "narrative_update",
+    ]);
+    expect(view.definitions.map((definition) => definition.ordinal)).toEqual([
+      10, 20, 30,
+    ]);
+    expect(view.settings.version).toBe(1);
+    expect(view.settings.enabled).toBe(true);
+    expect(view.settings.stages.map((stage) => stage.id)).toEqual([
+      "semantic_classification",
+      "relation_build",
+      "narrative_update",
+    ]);
+    expect(
+      view.settings.stages.map((stage) => stage.enabled),
+    ).toEqual([true, true, true]);
+    expect(view.settings.stages[0].options).toEqual({
+      max_tags: 8,
+      allow_cloud: false,
+    });
+    expect(view.settings.stages[1].options).toEqual({
+      min_score: 0.4,
+      max_candidates: 50,
+    });
+    expect(view.settings.stages[2].options).toEqual({
+      max_narratives: 4,
+      max_items: 12,
+      allow_cloud: false,
+    });
+    expect(view.definitions[1].options[0]).toMatchObject({
+      key: "min_score",
+      kind: "number",
+      default: 0.4,
+      min: 0,
+      max: 1,
+    });
+    expect(view.definitions[2].options.map((option) => option.key)).toEqual([
+      "max_narratives",
+      "max_items",
+      "allow_cloud",
+    ]);
+    expect(bridge.info.persistence).toBe(false);
+
+    // 调用方修改返回值（设置、选项或定义）不能改到 Mock 内部状态。
+    view.settings.stages[0].options.max_tags = 99;
+    view.settings.stages.push({
+      id: "semantic_classification",
+      enabled: false,
+      options: {},
+    });
+    view.definitions[0].options[0].label = "被外部改写";
+    const reloaded = await bridge.getPipelineSettings();
+    expect(reloaded.settings.stages).toHaveLength(3);
+    expect(reloaded.settings.stages[0].options.max_tags).toBe(8);
+    expect(reloaded.definitions[0].options[0].label).toBe("标签数量上限");
+  });
+
+  it("updatePipelineSettings 完整替换内存设置并返回深拷贝，不持久化", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const replaced = {
+      version: 1,
+      enabled: false,
+      stages: [
+        {
+          id: "semantic_classification",
+          enabled: false,
+          options: { max_tags: 3, allow_cloud: true },
+        },
+      ],
+    } satisfies PipelineSettings;
+
+    const saved = await bridge.updatePipelineSettings(replaced);
+    expect(saved.settings).toEqual(replaced);
+    expect(saved.settings).not.toBe(replaced);
+    expect(saved.settings.stages[0]).not.toBe(replaced.stages[0]);
+    expect(saved.settings.stages[0].options).not.toBe(
+      replaced.stages[0].options,
+    );
+    expect(saved.definitions).toHaveLength(3);
+
+    // 完整替换：未提交的工序不会被补回，下一次读取就是替换后的内容。
+    expect((await bridge.getPipelineSettings()).settings).toEqual(replaced);
+
+    // 返回值仍是深拷贝：改它不影响已保存的内存设置。
+    saved.settings.stages[0].options.max_tags = 11;
+    expect(
+      (await bridge.getPipelineSettings()).settings.stages[0].options.max_tags,
+    ).toBe(3);
+
+    // 其他实例仍是默认设置；Mock 仍声明不持久化。
+    const other = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const untouched = await other.getPipelineSettings();
+    expect(untouched.settings.enabled).toBe(true);
+    expect(untouched.settings.stages).toHaveLength(3);
+    expect(bridge.info.persistence).toBe(false);
+  });
+
+  it("getJobDetails 对无内存任务明确 not_found，不伪造任务或日志", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    await expect(bridge.getJobDetails("mock-job")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "not_found",
+    });
+    expect(await bridge.listJobs()).toEqual([]);
+    expect(await bridge.jobCounts()).toMatchObject({
+      queued: 0,
+      running: 0,
+      succeeded: 0,
+    });
   });
 });

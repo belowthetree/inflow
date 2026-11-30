@@ -140,16 +140,23 @@ fn offline_capture_embeds_hybrid_searches_answers_and_survives_restart() {
     assert_eq!(before["count"], 1);
     assert_eq!(before["hits"][0]["item_id"], item_id.as_str());
 
-    // The explicit pass runs exactly the queued embedding job.
+    // The explicit pass runs the queued embedding and the semantic pipeline.
     let jobs = core.process_jobs(10).expect("explicit worker pass");
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].job_type(), JobType::EmbedDocument);
-    assert_eq!(jobs[0].id().to_string(), job_id);
-    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
+    assert_eq!(jobs.len(), 2);
+    let embed = jobs
+        .iter()
+        .find(|job| job.job_type() == JobType::EmbedDocument)
+        .expect("the embedding job");
+    assert_eq!(embed.id().to_string(), job_id);
+    assert_eq!(embed.status(), JobStatus::Succeeded);
+    assert!(jobs
+        .iter()
+        .any(|job| job.job_type() == JobType::ProcessPipeline
+            && job.status() == JobStatus::Succeeded));
     assert!(core.process_jobs(10).expect("idle pass").is_empty());
 
     let db = storage_db(&dir);
-    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 1);
+    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 2);
     assert_eq!(
         count_sql(&db, "SELECT COUNT(*) FROM chunk_embeddings"),
         1,
@@ -303,17 +310,36 @@ fn file_capture_enqueues_parse_then_embed_and_becomes_hybrid_searchable() {
     assert_eq!(captured.item.content, "", "no document before the pass");
 
     let jobs = core.process_jobs(10).expect("worker pass");
-    assert_eq!(jobs.len(), 2, "parse and the embedding it enqueues");
-    assert_eq!(jobs[0].job_type(), JobType::ParseDocument);
-    assert_eq!(jobs[0].id().to_string(), parse_job_id);
-    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
-    assert_eq!(jobs[1].job_type(), JobType::EmbedDocument);
-    assert_eq!(jobs[1].status(), JobStatus::Succeeded);
-    assert!(
-        jobs[0].priority() > jobs[1].priority(),
-        "derived embedding must yield to source parsing even at equal timestamps"
+    assert_eq!(
+        jobs.len(),
+        3,
+        "parse, the embedding it enqueues and the semantic pipeline"
     );
-    assert_eq!(jobs[1].priority(), iw_domain::limits::DERIVED_JOB_PRIORITY);
+    let parse = jobs
+        .iter()
+        .find(|job| job.job_type() == JobType::ParseDocument)
+        .expect("the parse job");
+    assert_eq!(parse.id().to_string(), parse_job_id);
+    assert_eq!(parse.status(), JobStatus::Succeeded);
+    let embed = jobs
+        .iter()
+        .find(|job| job.job_type() == JobType::EmbedDocument)
+        .expect("the derived embedding job");
+    let pipeline = jobs
+        .iter()
+        .find(|job| job.job_type() == JobType::ProcessPipeline)
+        .expect("the derived pipeline job");
+    assert_eq!(embed.status(), JobStatus::Succeeded);
+    assert_eq!(pipeline.status(), JobStatus::Succeeded);
+    assert!(
+        parse.priority() > embed.priority() && embed.priority() > pipeline.priority(),
+        "derived embedding and pipeline must yield to source parsing"
+    );
+    assert_eq!(embed.priority(), iw_domain::limits::DERIVED_JOB_PRIORITY);
+    assert_eq!(
+        pipeline.priority(),
+        iw_domain::limits::PIPELINE_JOB_PRIORITY
+    );
 
     let loaded = core
         .get_item(&captured.item.id)
@@ -397,11 +423,19 @@ fn a_failed_parse_never_embeds_and_a_fixed_reference_can_be_retried() {
         .retry(job_id, false, Utc::now())
         .expect("retry the failed parse");
     let jobs = core.process_jobs(10).expect("retry pass");
-    assert_eq!(jobs.len(), 2);
-    assert_eq!(jobs[0].job_type(), JobType::ParseDocument);
-    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
-    assert_eq!(jobs[1].job_type(), JobType::EmbedDocument);
-    assert_eq!(jobs[1].status(), JobStatus::Succeeded);
+    assert_eq!(jobs.len(), 3);
+    let parse = jobs
+        .iter()
+        .find(|job| job.job_type() == JobType::ParseDocument)
+        .expect("the retried parse job");
+    assert_eq!(parse.status(), JobStatus::Succeeded);
+    assert!(jobs.iter().any(
+        |job| job.job_type() == JobType::EmbedDocument && job.status() == JobStatus::Succeeded
+    ));
+    assert!(jobs
+        .iter()
+        .any(|job| job.job_type() == JobType::ProcessPipeline
+            && job.status() == JobStatus::Succeeded));
     let loaded = core
         .get_item(&captured.item.id)
         .expect("detail")
@@ -426,8 +460,11 @@ fn failed_remote_embedding_keeps_the_document_and_reports_the_index_error() {
         "the first capture enqueues its embedding"
     );
     let jobs = core.process_jobs(10).expect("embed the first text");
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|job| job.status() == JobStatus::Succeeded));
+    assert!(jobs
+        .iter()
+        .any(|job| job.job_type() == JobType::EmbedDocument));
 
     // Switch to a remote embedder that cannot be reached (no real network).
     let switched = core
@@ -455,11 +492,18 @@ fn failed_remote_embedding_keeps_the_document_and_reports_the_index_error() {
         .expect("capture the second text");
     let embed_job_id = second.job_id.clone().expect("embed job id");
     let jobs = core.process_jobs(10).expect("failing embed pass");
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].id().to_string(), embed_job_id);
-    assert_eq!(jobs[0].job_type(), JobType::EmbedDocument);
-    assert_eq!(jobs[0].status(), JobStatus::RetryWait);
-    assert_eq!(jobs[0].error_code(), Some("embedding_provider_error"));
+    assert_eq!(jobs.len(), 2, "the failing embed and the semantic pipeline");
+    let failed_embed = jobs
+        .iter()
+        .find(|job| job.job_type() == JobType::EmbedDocument)
+        .expect("the failed embedding");
+    assert_eq!(failed_embed.id().to_string(), embed_job_id);
+    assert_eq!(failed_embed.status(), JobStatus::RetryWait);
+    assert_eq!(failed_embed.error_code(), Some("embedding_provider_error"));
+    assert!(jobs
+        .iter()
+        .any(|job| job.job_type() == JobType::ProcessPipeline
+            && job.status() == JobStatus::Succeeded));
 
     // The original document/chunks survive and full-text search still works.
     assert_eq!(
@@ -516,7 +560,11 @@ fn secret_content_is_never_retrievable_through_the_rag_facade() {
         .capture_text(input("机密标记内容 hiddenneon 正文"))
         .expect("capture");
     let jobs = core.process_jobs(10).expect("embed");
-    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|job| job.status() == JobStatus::Succeeded));
+    assert!(jobs
+        .iter()
+        .any(|job| job.job_type() == JobType::EmbedDocument));
     assert_eq!(
         core.search_hybrid("hiddenneon", 10, SearchMode::Hybrid, &none_filters())
             .expect("visible search")["count"],
@@ -567,20 +615,30 @@ fn repeated_worker_passes_never_duplicate_jobs_chunks_or_vectors() {
     core.capture_text(input("第二条幂等笔记 idemtwo"))
         .expect("capture the second");
     let first_pass = core.process_jobs(10).expect("first pass");
-    assert_eq!(first_pass.len(), 2);
+    assert_eq!(first_pass.len(), 4);
+    for expected in [JobType::EmbedDocument, JobType::ProcessPipeline] {
+        assert_eq!(
+            first_pass
+                .iter()
+                .filter(|job| job.job_type() == expected)
+                .count(),
+            2,
+            "{expected}"
+        );
+    }
     assert!(first_pass
         .iter()
-        .all(|job| job.job_type() == JobType::EmbedDocument));
+        .all(|job| job.status() == JobStatus::Succeeded));
     assert!(core.process_jobs(10).expect("idle pass").is_empty());
 
     let db = storage_db(&dir);
-    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 2);
+    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 4);
     let embedding_rows = count_sql(&db, "SELECT COUNT(*) FROM chunk_embeddings");
     assert!(embedding_rows >= 2);
     let chunk_rows = count_sql(&db, "SELECT COUNT(*) FROM chunks");
     let second_pass = core.process_jobs(10).expect("second idle pass");
     assert!(second_pass.is_empty());
-    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 2);
+    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 4);
     assert_eq!(
         count_sql(&db, "SELECT COUNT(*) FROM chunk_embeddings"),
         embedding_rows
@@ -591,8 +649,8 @@ fn repeated_worker_passes_never_duplicate_jobs_chunks_or_vectors() {
     core.capture_text(input("第三条幂等笔记 idemthree"))
         .expect("capture the third");
     let third_pass = core.process_jobs(10).expect("third pass");
-    assert_eq!(third_pass.len(), 1);
-    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 3);
+    assert_eq!(third_pass.len(), 2);
+    assert_eq!(count_sql(&db, "SELECT COUNT(*) FROM jobs"), 6);
     assert_eq!(
         count_sql(&db, "SELECT COUNT(*) FROM chunk_embeddings"),
         embedding_rows + 1
@@ -609,8 +667,8 @@ fn vector_index_administration_rebuilds_and_persists_dimension_changes() {
     core.capture_text(input("向量索引管理 verify-vector"))
         .expect("capture");
     let jobs = core.process_jobs(10).expect("embed");
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].status(), JobStatus::Succeeded);
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|job| job.status() == JobStatus::Succeeded));
 
     let before = core.vector_index_status().expect("vector status");
     assert_eq!(before["usable"], true);

@@ -15,6 +15,7 @@ import { useFileDrop } from "../hooks/useFileDrop";
 import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
 import { useParsingSettings } from "../hooks/useParsingSettings";
+import { usePipelineSettings } from "../hooks/usePipelineSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import { useTheme } from "../lib/theme";
@@ -85,6 +86,7 @@ export function App({ bridge }: AppProps) {
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const parsing = useParsingSettings(bridge, settingsOpen);
+  const pipeline = usePipelineSettings(bridge, settingsOpen);
   const whisper = useWhisperModel(bridge, settingsOpen, parsing.refresh);
   const providerStorage = useProviderStorageSettings(bridge, settingsOpen);
   const jobs = useJobs(bridge, {
@@ -251,7 +253,7 @@ export function App({ bridge }: AppProps) {
             aria-label="设置"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            title="模型提供商、数据存储与解析引擎"
+            title="模型提供商、数据存储、解析引擎与任务流水线"
             onClick={() => setSettingsOpen(true)}
           >
             <NavIcon name="settings" />
@@ -411,6 +413,7 @@ export function App({ bridge }: AppProps) {
         onRetry={jobs.retry}
         onCancel={jobs.cancel}
         onOpenItem={openLibraryItem}
+        onLoadDetails={(jobId) => bridge.getJobDetails(jobId)}
       />
 
       <SettingsDialog
@@ -426,16 +429,22 @@ export function App({ bridge }: AppProps) {
         providerError={providerStorage.error}
         savingModel={providerStorage.savingModel}
         savingStorage={providerStorage.savingStorage}
+        pipelineView={pipeline.view}
+        pipelineState={pipeline.state}
+        pipelineError={pipeline.error}
+        pipelineSaving={pipeline.saving}
         whisper={whisper}
         onPickFiles={() => bridge.pickFiles()}
         mock={isMock}
         onClose={() => setSettingsOpen(false)}
         onRefresh={() => {
           parsing.refresh();
+          pipeline.refresh();
           providerStorage.refresh();
           whisper.refresh();
         }}
         onSave={parsing.save}
+        onSavePipeline={pipeline.save}
         onSaveProviders={providerStorage.saveProviders}
         onSaveProviderKey={providerStorage.saveProviderKey}
         onListModels={providerStorage.listModels}

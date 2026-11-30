@@ -197,7 +197,10 @@ impl JobQueue {
                 "job_type",
                 "enqueue() only accepts item job types; use enqueue_memory() for memory jobs",
             )
-            .with_detail("allowed", vec!["embed_document", "parse_document"]));
+            .with_detail(
+                "allowed",
+                vec!["embed_document", "parse_document", "process_pipeline"],
+            ));
         }
         let priority = checked_priority(priority)?;
         let max_attempts = checked_max_attempts(max_attempts)?;

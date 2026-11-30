@@ -1,0 +1,101 @@
+# Rust 任务流水线、关联与叙事（`iw-pipeline`）
+
+> 对应方案：[`../pipeline-narrative-design.md`](../pipeline-narrative-design.md)；本轮审查：[`../implementation-review-round18.md`](../implementation-review-round18.md)
+> 覆盖代码：`crates/iw-pipeline/`；schema 位于 `iw-storage`，核心组合见 [`rust-core.md`](rust-core.md)。
+> 状态：核心与内建工序已实施并通过自动化测试；真实模型质量与大规模图性能未验证。
+
+## 职责与边界
+
+`iw-pipeline` 提供按 ordinal 排序的工序注册、持久化设置、逐 attempt 执行器、结构化结果/日志、分类与标签驱动的动态无向关系，以及 Agent 多对多叙事更新。
+
+- 依赖方向：`iw-domain ← iw-storage ← iw-jobs / iw-rag ← iw-pipeline ← iw-core`；不依赖桌面，不反依赖 `IwCore`。
+- 一个 `process_pipeline` job 对应一个 item revision 和一条 `pipeline_runs`；解析/嵌入仍由既有 handler，本 crate 不实现 DAG 或任意插件进程。
+- 模型由 core 按 RAG settings + SecretFile 注入；本 crate 不读取密钥、不开放写工具、不执行正文中的指令。
+- schema 唯一 DDL 仍在 `iw-storage::schema`；本 crate 的 store 像 jobs repository 一样只拥有本领域参数化 SQL。
+
+## 关键文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `src/contracts.rs` | 工序/设置/运行/日志/关系/叙事公共类型；`PipelineSettingValue` 自定义 Deserialize 兼容 arbitrary precision |
+| `src/registry.rs` | 有序注册、定义校验、三个内建 definitions 与 `PipelineRegistry::builtin()` |
+| `src/settings.rs` | `app_metadata.pipeline_settings` v1、严格保存、损坏读取 fail-closed |
+| `src/store.rs` | runs/stage attempts/logs、关系、叙事及成员的持久化与聚合读取 |
+| `src/runner.rs` | Continue/Skip/Stop、attempt 守卫、恢复、进度、错误脱敏与终态收敛 |
+| `src/handler.rs` | `process_pipeline` 的 `JobHandler` 适配 |
+| `src/classification.rs` | Agent 单分类与关键词标签、严格 JSON、CAS 派生写 |
+| `src/relation.rs` | 共享分类/标签候选、评分、证据和当前条目关系重建 |
+| `src/narrative.rs` | 连通组件、云策略过滤、多个可能用途与叙事 reconciliation |
+| `tests/` | 真实 SQLite/队列、fake stage/provider 的单元与集成测试 |
+
+## 当前实现
+
+### 工序协议、设置与可观测性
+
+- 内建顺序固定：`semantic_classification`(10) → `relation_build`(20) → `narrative_update`(30)。注册拒绝重复 id/ordinal、空名称和非法选项定义。
+- 设置含全局 enabled 与每个 stage 的 enabled/options；显式保存严格校验版本、stage 完整性和选项类型/范围，缺失新选项按声明默认值补齐。缺失记录使用默认全开；损坏或非法记录读取为全局和全工序禁用。
+- `StageDecision`：`Continue` 继续；`Skip` 跳过当前继续；`Stop` 成功停止后续。禁用、上游停止/失败也留下可读阶段结果。
+- 每个 attempt 的工序行与日志保留。新 attempt 将遗留 running 标 interrupted；只有整个 run 已 succeeded 才直接收敛，未完成 run 重入按幂等工序重跑，不用无指纹旧结果。
+- 每次写事务复核 jobs 仍 running 且 attempts 等于当前 attempt。失去任务或取消后旧执行者不能提交。失败同时脱敏后写 run/stage/job；详情读取 stages 按 attempt+ordinal，最新 1000 条日志按 id 升序。
+- `PipelineRunSnapshot` 为 core 的 `JobDetails` 提供 run、全部阶段与日志。非流水线任务返回 `pipeline=null`。
+
+### Agent 分类与标签
+
+- 读取当前 item 和当前 revision 正文（最多 8000 Unicode 字），以不可信 JSON envelope 调用一次 `ChatProvider::chat`，无工具、无流式。
+- 唯一合法输出为裸 `{category,tags,rationale}`；category 为单个非空字符串，tags 有界并大小写去重，rationale 脱敏且最多 500 字。非法 JSON/Schema 不写库。
+- 缺模型/不可用记录 `model_unavailable`；远端必须同时满足 stage `allow_cloud` 与 item `cloud_allowed`，否则 `cloud_policy_denied`。两条路径都保留规则分类。
+- 提交事务复核 job attempt，并通过 `update_item_classification_with_guard` 同时比较 input revision 与模型前 category/tags；过期为 Stop(superseded)。只改 category/tags，保留 format、revision、updated_at 和正文索引。
+
+### 动态关联
+
+- 候选必须非删除、非 secret、非自身，且共享 category 或标签；标签在 Rust 侧以 Unicode lowercase 复核。
+- `score=min(1, 0.4*same_category + 0.3*shared_tag_count)`；按 `min_score` 过滤，score DESC/id ASC 后最多 `max_candidates` 条。
+- 同一事务读取旧邻接、删除当前条目的 pipeline 边并重建。端点按 UUID 字符串排序，禁止自环和反向重复；证据含 shared_category/shared_tags/score_parts。
+- 结果固定含 `affected_item_ids=旧邻接∪新邻接∪当前条目`、关系计数和安全关系摘要，叙事据此处理已拆分组件。
+- `relations_for_item` / `relations_for_items` 支持稳定去重读取和图遍历。
+
+### 多对多叙事
+
+- `narratives` 保存 title/purpose_key/purpose/summary/status/origin/algorithm_version/revision；`narrative_items` 是独立复合主键成员表，只存 item id。一个 item 可属多个叙事。
+- 从同 attempt 的关系 affected 集合做去重 BFS，按当前边拆组件；旧邻接仍属于清理范围。无关系不创建叙事。
+- 每个组件有界选择成员，目标优先，正文仅当前 revision 且最多 1000 字。Agent 可返回多个用途，item_ids 必须来自实际输入且每个叙事至少两项。
+- 模型调用在事务外。提交时复核 job attempt、目标 revision、组件/关系/成员可见性、云策略与正文快照 SHA-256；变化为可重试 revision_conflict。
+- reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。未接管的 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。
+- 无模型或云拒绝只把受影响 Agent 叙事标 stale，不清空。含不可上传成员的旧叙事不参与提案匹配，防止未发送给模型的成员被误删。
+- core 提供 `list_narratives(limit,offset)` 与 `narratives_for_item(item_id)`；本轮尚无叙事可视化页。
+
+## 不变量与安全约束
+
+1. 所有写入经 `Db::write`，业务入口经 `IwCore`；模型无工具、无数据库/任务/设置权限。
+2. 每个提交复核 running+attempts；过期 revision、分类基线或叙事输入快照不得写入。
+3. secret/deleted/旧 revision 不进入模型；远端目标与每个参考条目独立满足云策略。
+4. 日志和结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；错误在返回 worker 前也脱敏。
+5. 关系无自环、无反向重复；叙事只保存索引且允许多对多，动态清理不越出受影响范围。
+6. 无模型/云拒绝不是 Agent 成功；非法输出和存储错误不伪造成功，不破坏原文或规则分类。
+
+## 已知限制
+
+- 真实远端/本地模型的分类准确率、叙事质量、延迟和实际提示注入抵抗未验证；自动化使用 fake provider。
+- 关系的 SQL 预筛使用 SQLite `lower()`，只保证 ASCII 大小写；Rust 的 Unicode 复核不能找回预筛漏掉的非 ASCII 大小写变体。后续可增加规范化标签索引。
+- 热门分类/标签的候选匹配集可能较大；当前会读取匹配集再排序 top-N，未做流式堆或独立候选上限。超大组件、超多叙事的性能未压测。
+- `narratives_for_item` 返回该条目的全部叙事，没有单独分页；`list_narratives` 为 1–200 分页。
+- 不支持任意第三方可执行工序、DAG、人工分类锁/建议复核或叙事编辑 UI。新增受信工序需实现 trait、注册并声明选项。
+- 设置变化影响之后执行的任务；成功历史任务不会被自动回填。未完成 run 的同 attempt 重入会重跑幂等工序。
+
+## 测试
+
+| 范围 | 数量 | 覆盖 |
+| --- | ---: | --- |
+| registry | 7 | 注册排序、重复 id/ordinal、定义/默认值校验 |
+| settings | 12 | 默认、round-trip、严格非法、fail-closed、未知字段 |
+| runner | 21 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开 |
+| classification | 16 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏 |
+| relation | 15 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开 |
+| narrative | 26 | 项目/旅行示例、多对多、增长/缩边/拆分、云过滤、快照冲突、读取 |
+| 合计 | **97** | **97 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
+
+核心组合另有 `iw-core/tests/pipeline.rs` 7 项，覆盖收入/修订/解析入队、无模型三阶段、任务详情/错误/重开、设置和叙事读取、默认 WorkerPool。
+
+## 变更记录
+
+- 2026-11-30：新增 `iw-pipeline` 的注册/设置/执行/日志、Agent 分类、动态关系和多对多叙事，接入 core worker 与 facade；涉及 `crates/iw-pipeline/`、`crates/iw-core/`、`crates/iw-parsing/`、`crates/iw-storage/`；验证：`cmd /c scripts\check.cmd` → workspace **1605 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径），其中 pipeline 97、核心流水线 7。

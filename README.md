@@ -2,22 +2,26 @@
 
 Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo workspace（`crates/iw-*`）+ Tauri 2 / React 桌面，**没有 Python 运行时、sidecar、命名管道或 `runtime/core.json`**。桌面、CLI 与 MCP 都调用同一个进程内 `IwCore`，数据默认保存在 `%USERPROFILE%\.infoworld`。
 
-> **状态（2026-11-29，M8）**：M0–M7 已交付，真实 GUI 已验收；M8 T1–T3 完成，最终门禁全绿：cargo 输出 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（含多进程测试子进程重复打印的 3 条，与 M7 同口径）、桌面 Rust **11 passed**、前端 **94 passed / 12 files** 且 typecheck/build 通过。NSIS/MSI **诊断安装包**（`pdfium.dll` + `infoworld` CLI，不含 whisper-cli、未签名）已生成并完成本机验收：中文+空格路径安装、安装路径 CLI/GUI 冒烟、非管理员卸载/重装/数据保留闭环均通过；默认 `npm run tauri build` 在缺真实 `whisper-cli.exe` 时明确失败。仍缺真实 whisper-cli/模型、代码签名与干净 Win11 验收，**M8 不标记交付，不能把当前产物当成已发布安装包**。详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) §7 与 [`docs/implementation-review-round17.md`](docs/implementation-review-round17.md)。
+> **当前开发状态（2026-11-30，第 18 轮）**：已新增可扩展任务流水线、Agent 分类/标签、动态关联、多对多叙事、流水线设置和任务详情。方案与审查见 [`docs/pipeline-narrative-design.md`](docs/pipeline-narrative-design.md)、[`docs/implementation-review-round18.md`](docs/implementation-review-round18.md)。真实模型质量与本轮新界面的真实 WebView 验收仍单列，不以组件测试冒充。
+>
+> **M8 发布基线（2026-11-29）**：M0–M7 已交付，真实 GUI 已验收；M8 T1–T3 完成，最终门禁全绿：cargo 输出 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（含多进程测试子进程重复打印的 3 条，与 M7 同口径）、桌面 Rust **11 passed**、前端 **94 passed / 12 files** 且 typecheck/build 通过。NSIS/MSI **诊断安装包**（`pdfium.dll` + `infoworld` CLI，不含 whisper-cli、未签名）已生成并完成本机验收：中文+空格路径安装、安装路径 CLI/GUI 冒烟、非管理员卸载/重装/数据保留闭环均通过；默认 `npm run tauri build` 在缺真实 `whisper-cli.exe` 时明确失败。仍缺真实 whisper-cli/模型、代码签名与干净 Win11 验收，**M8 不标记交付，不能把当前产物当成已发布安装包**。详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) §7 与 [`docs/implementation-review-round17.md`](docs/implementation-review-round17.md)。
 
 文档入口：[`docs/README.md`](docs/README.md)（模块索引、设计/契约、审查记录）。总方案见 [`docs/rust-core-rewrite-plan.md`](docs/rust-core-rewrite-plan.md)，桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
 
 ## 当前可用能力
 
 - **收入**：文本、本地文件、HTTP(S) URL（只保存元数据，不联网抓取）；`managed` 文件进入 SHA-256 内容寻址对象库并物理去重，`reference` 保留原路径；条目修订、软删除与重启持久化。
-- **存储**：SQLite WAL + 外键 + schema `user_version = 2`（28 张表 + 2 个 FTS 表）；FTS5 `trigram` 中文检索，查询 < 3 字退回原表 LIKE；索引代际只读活动代际；向量表与 embedding 代际绑定；对象库、DPAPI 密钥文件、数据目录 ACL（仅当前用户 + SYSTEM）。
+- **存储**：SQLite WAL + 外键 + schema `user_version = 3`（34 张普通表 + 2 个 FTS 表）；FTS5 `trigram` 中文检索，查询 < 3 字退回原表 LIKE；索引代际只读活动代际；向量表与 embedding 代际绑定；对象库、DPAPI 密钥文件、数据目录 ACL（仅当前用户 + SYSTEM）。
 - **解析**：文本/Markdown/JSON/HTML、PDF（文本层 + 扫描版 Windows OCR，OCR 最多 20 页/次）、DOCX/XLSX/PPTX、图片 OCR、音频/视频 whisper-cli ASR（非 16 kHz WAV 经 ffmpeg 前置转码）；文档输入 5 MiB、媒体 200 MiB、规范文本 1,000,000 字符、PDF 500 页、Office 解压 128 MiB 等上限集中校验；失败保留原文并返回稳定错误码。
 - **任务**：持久化任务队列，原子领取、租约/心跳、重试/取消、幂等键、崩溃恢复；默认 WorkerPool 在桌面启动时拉起，CLI 用 `process` 显式跑一次前台 pass。
+- **任务流水线**：信息经 Agent 语义分类（单个分类 + 关键词标签）→ 动态关联（共享分类/标签评分与证据）→ 叙事更新（多个可能用途）；每道工序可启停、可配置并保存逐 attempt 结果/日志。无模型时保留规则分类并明确跳过 Agent 工序。
+- **关联与叙事**：规范化无向关系只重建受影响边；叙事与信息是多对多索引，支持组件增长、缩边和拆分；核心可列出叙事或按条目反查。本轮没有叙事可视化页。
 - **RAG**：本地哈希 embedding（离线、无模型）、OpenAI 兼容 / Ollama embedding 与聊天、FTS+向量 RRF 混合召回、预过滤、抽取式/LLM 回答与引用校验、`no_answer`、`cloud_policy` 逐条拦截、多提供商模型设置与独立密钥（只写不读）。
 - **Agent**：工具注册/风险分级/scope/确认/审计、无 LLM 时的确定性计划、有界工具调用循环、流式事件（`agent_start`/`agent_events`/`agent_cancel`）、会话与消息持久化；桌面 Agent 页支持增量回复、工具状态、停止与历史会话继续。
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；默认不采集行为、不存 query 文本、无历史回填。经 CLI/MCP/Agent 使用，**没有桌面记忆视图**。
 - **CLI**：`infoworld` 二进制，16 个顶级 / 31 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
 - **MCP**：`infoworld mcp serve --stdio`，10 个工具（6 个 info + 4 个只读 memory），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
-- **桌面**：30 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签、任务中心、设置（模型提供商/数据存储/解析引擎/whisper 模型）、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
+- **桌面**：33 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签、任务中心（每卡结果/错误/日志详情）、设置（模型提供商/数据存储/解析引擎/任务流水线/whisper 模型）、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
 
 ## 开发与运行
 
@@ -82,7 +86,7 @@ cargo run -p iw-cli -- mcp serve --stdio --allow-memory-read
 ### 数据目录与秘密
 
 - 默认数据根目录 `~/.infoworld`；主库 `infoworld.db`、对象库 `objects/`、独立密钥文件 `secrets.json`、运行文件均在活动数据目录。安装/卸载/升级都不迁移数据。
-- **不兼容 Python 时代的旧库**：旧实现的数据库 `user_version=5/6`，Rust 核心（schema v2）启动时会拒绝打开并报 `schema_error`。从 Python 版升级过来的机器，先把 `~/.infoworld` 改名备份（如 `~/.infoworld.python-backup-*`）再启动，全新建库；旧数据没有迁移路径。
+- **不兼容 Python 时代的旧库**：旧实现的数据库 `user_version=5/6`，Rust 核心（schema v3）启动时会拒绝打开并报 `schema_error`。从 Python 版升级过来的机器，先把 `~/.infoworld` 改名备份（如 `~/.infoworld.python-backup-*`）再启动，全新建库；旧数据没有迁移路径。
 - 桌面“设置 → 数据存储”只更新 `bootstrap.json` 并验证可写，**不自动迁移、删除或覆盖旧数据**，重启生效；`--data-dir` 或 `INFOWORLD_DATA_DIR` 覆盖时界面禁止误修改。
 - 模型提供商 API Key 通过只写接口保存到独立 `secrets.json`（Windows DPAPI CurrentUser + ACL），读取只返回配置状态；桌面可获取模型、测试连接，草稿密钥只进入请求头。
 - whisper 模型不随安装包内置：支持用户指定、应用内固定 URL + SHA1 下载（可取消/续传/原子改名）、本地导入，落到 `<data>/models/whisper/`。
@@ -95,6 +99,7 @@ crates/
   iw-storage/   # SQLite schema、事务、仓储、FTS/LIKE、索引代际、向量、对象库、平台能力
   iw-core/      # 用例 facade、收入/列表/搜索/任务/Agent/记忆/模型设置、ts-rs DTO 导出
   iw-jobs/      # 队列、租约、进程锁/fencing、handler、WorkerPool
+  iw-pipeline/  # 可扩展工序、Agent 分类、动态关系、叙事、运行日志与设置
   iw-parsing/   # 全格式解析、PDF/Office、Windows OCR、whisper-cli ASR、设置
   iw-rag/       # 本地/远端 embedding、混合检索、回答、模型 HTTP 与设置
   iw-agent/     # 工具注册/策略/审计、有界工具循环、流式事件
@@ -122,7 +127,7 @@ cargo run -p iw-core --bin export
 - 向量检索默认暴力余弦扫描；ANN 索引、Reranker、中文 RAG 自动评测集未实现。
 - 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时切换到 Ollama/OpenAI 兼容模型。
 - Agent 写工具的策略/确认/审计已实现，但桌面确认交互与批量写工具（link/delete）未实现；CLI 默认只读。
-- 设置页 ASR 下拉仍保留旧 `faster_whisper`/`whisper` 选项，核心会拒绝；当前可用 ASR 引擎是 whisper-cli。
+- 流水线的真实模型分类/叙事质量、超大关联组件性能与本轮新界面的真实 WebView 验收尚未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事本轮只有核心存储/读取，没有可视化页。
 - 持久记忆没有桌面视图；`memory_*` 只经 CLI/MCP/Agent 使用。行为采集默认关闭、无历史回填。
 - 强退/崩溃尚未用 Job Object 兜底清理子进程；长任务心跳与多 Worker 资源编排未实现。
 - 索引重建在打开数据库时同步执行；大资料库需要后台重建与进度展示。对象库在事务失败时可能留下无引用对象，后续需要 GC。

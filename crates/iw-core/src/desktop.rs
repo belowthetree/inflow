@@ -341,7 +341,7 @@ fn decode_wire<T: DeserializeOwned>(payload: Value, label: &str) -> Result<T> {
 /// `item_id` is `""` for the four `memory_*` maintenance jobs (the payload's
 /// nullable item id); the desktop DTO historically required a string, so the
 /// empty sentinel keeps that wire shape without inventing an item.
-fn background_job_from_payload(payload: &Value) -> Result<BackgroundJob> {
+pub(crate) fn background_job_from_payload(payload: &Value) -> Result<BackgroundJob> {
     let status_text = required_text(payload, "status")?;
     let status = JobStatus::parse(&status_text, "status")
         .map_err(|_| IwError::internal("job payload contains an unknown status"))?;
