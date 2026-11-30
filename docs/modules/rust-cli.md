@@ -35,12 +35,14 @@
 
 ### MCP
 
-- 10 个工具：`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`memory_status`、`memory_overview`、`memory_find`、`memory_read`。
-- 默认只读；`info_ask` 需 `--allow-ask`，写工具需 `--allow-write`，LLM 生成需 `--allow-llm`，记忆只读工具需 `--allow-memory-read`；`--no-read` 关闭读工具。`memory:write` scope 可授予但当前版本没有写工具。
+- 16 个工具：12 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
+- 默认只读；`info_ask` 需 `--allow-ask`，写工具（`info_capture`、`info_update`、`info_pipeline_settings_update`）需 `--allow-write`，LLM 生成需 `--allow-llm`，记忆只读工具需 `--allow-memory-read`；`--no-read` 关闭读工具。`memory:write` scope 可授予但当前版本没有写工具。
+- 新增只读工具直接映射 core facade：`info_job_details` 返回 `{job, pipeline}`（非流水线 `pipeline=null`，含全部 stage attempts 与最新日志）；`info_pipeline_settings_get` 返回 settings+definitions；`info_narratives_list`（limit 1-200/默认 20）与 `info_narratives_for_item`；`info_relations_for_item` 返回无向关联与证据。按 item 的两个工具要求 item 存在，未知返回 `item_not_found`。
+- `info_pipeline_settings_update` 接受与 get 返回相同的 `settings` 对象，经 `PipelineSettings` 严格反序列化与 `desktop_update_pipeline_settings` 校验；未知 stage/option、错误类型、越界均返回 `validation_error` 且零写入。
 - 输出/正文/搜索预算：`max_output_chars` 默认 16,000（下限 256），正文 8,000，搜索 limit 20；`memory_find` limit 100、`memory_read` limit 8,000/offset 1,000,000。
 - 越权调用返回结构化 `{ok:false,error}`（`scope_not_allowed`、`memory_scope_not_allowed` 等），不执行工具；`list_tools` 只列出已授权工具。
 - stdio 用 `rmcp` 行分隔 JSON 帧；业务日志走 stderr，`main.rs` 在锁定 stdio 前先接管 MCP 分支。
-- 第 18 轮已在 DSH desktop（`@deepseek-ai/dsh-mcp-client`，stdio）中作为真实外部客户端接入并验证 `initialize`/`tools/list`/`tools/call` 与重连；配置型 bundle 位于 `.dsh/bundles/infoworld-mcp/`（隔离数据目录 + `--allow-write`），结果见 [`../mcp-verification-round18.md`](../mcp-verification-round18.md) §7。
+- 第 18 轮已在 DSH desktop（`@deepseek-ai/dsh-mcp-client`，stdio）中作为真实外部客户端接入并验证 `initialize`/`tools/list`/`tools/call` 与重连；配置型 bundle 位于 `.dsh/bundles/infoworld-mcp/`（默认读写日常库，工作区外二进制副本以规避 DSH 子进程沙箱），结果见 [`../mcp-verification-round18.md`](../mcp-verification-round18.md) §7/§9。
 
 ## 不变量与安全约束
 
@@ -55,8 +57,8 @@
 - 没有常驻核心/`core *` 命令；跨进程并发写依赖 SQLite 锁与任务租约，不提供守护进程。
 - MCP 只支持 stdio；HTTP/SSE 传输未实现。
 - `memory:write` 无工具，CLI 也无可写记忆命令之外的管理入口（更新设置、遗忘等仍限 API 能力）。
-- 真实外部 MCP 客户端未进入仓库自动化门禁；第 18 轮已用 DSH desktop 手工验证真实客户端（`docs/mcp-verification-round18.md` §7 V08），stdio 测试仍用协议帧模拟。
-- 第 18 轮验证确认仍缺任务详情（`get_job_details` 等价）、流水线设置、关联/叙事只读工具；V09–V11 因此标受限，不能用直接读库替代。
+- 真实外部 MCP 客户端未进入仓库自动化门禁；第 18 轮已用 DSH desktop 手工验证真实客户端（`docs/mcp-verification-round18.md` §7 V08、§9 重验），stdio 测试仍用协议帧模拟。
+- 叙事形成仍依赖真实模型：无模型时 `relation_build` 仍产生规则关联，但 `narrative_update` 跳过，`info_narratives_*` 只能列出空页；V11 的叙事成员场景仍受限。
 - 真实 LLM/嵌入远端调用依赖用户配置，自动化只用本地 mock/脚本 provider。
 
 ## 测试
@@ -65,12 +67,13 @@
 | --- | --- | --- |
 | CLI 契约 | `src/contracts.rs` | JSON 信封形状、退出码分类、pending 提示 |
 | CLI 端到端 | `tests/cli.rs` | 真实二进制收入/列表/搜索/详情/任务/设置/错误码/`--json` |
-| MCP 策略 | `src/mcp.rs` | 权限矩阵、scope 解析、预算、工具集合 |
-| MCP stdio | `tests/mcp_stdio.rs` | 握手、`tools/list`、`tools/call`、越权拒绝、stdout 纯协议 |
+| MCP 策略 | `src/mcp.rs` | 权限矩阵、scope 解析、预算、工具集合、job 详情/设置/叙事/关联工具 |
+| MCP stdio | `tests/mcp_stdio.rs` | 握手、`tools/list`、`tools/call`、越权拒绝、stdout 纯协议、新工具真实子进程 round-trip |
 
 M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **1491 passed / 0 failed / 0 ignored**；CLI 18 组顺序/并行真实进程调用通过。
 
 ## 变更记录
 
+- 2026-11-30：MCP 工具从 10 扩到 16（12 info + 4 memory）：新增 `info_job_details`、`info_pipeline_settings_get/update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`（新增 core facade `relations_for_item`）；设置写入走 write scope，非法值零写入。涉及 `crates/iw-core/src/pipeline.rs`、`crates/iw-cli/src/{mcp,mcp_server}.rs`、`crates/iw-cli/tests/mcp_stdio.rs`；验证：`cargo test -p iw-core pipeline` 11 passed、`cargo test -p iw-cli` 62 passed、`scripts\check.cmd` 通过、全 workspace 101 suites **1611 passed / 0 failed / 0 ignored**；第 18 轮 V09/V10 重验通过，V11 仍受限（叙事形成无模型）。
 - 2026-11-30：第 18 轮真实 MCP 验证 V01–V12 完成（8 通过 / 4 受限）；新增 DSH 配置型 bundle `.dsh/bundles/infoworld-mcp/` 并安装到 desktop profile（`mcp__infoworld__*`），确认 job 详情/流水线设置/叙事关联仍无 MCP 工具。涉及 `.dsh/bundles/infoworld-mcp/**`、`docs/mcp-verification-round18.md`；验证：`target/mcp-round18/harness/run_cases.py` V01–V06 通过、V07/V08 通过、V09–V12 受限。
 - 2026-11-29：M7 交付 clap 16 顶级/31 叶子与 rmcp 10 工具、权限/预算、真实 stdio；M8 T1 删除 Python `cli.py`/`mcp_server.py` 后，本文件成为 CLI/MCP 当前状态文档。涉及 `crates/iw-cli/**`、`docs/modules/{cli,mcp}.md`（归档）；验证：`cargo test -p iw-cli` 57 passed，全仓 1491 passed（M7 基线；M8 T1 复跑见 round17）。

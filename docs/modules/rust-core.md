@@ -51,7 +51,7 @@
 
 - `desktop_pipeline_settings` 返回内建 registry 的工序 definitions + 持久设置；`desktop_update_pipeline_settings` 严格校验后保存并返回重读结果。`PipelineSettingValue` 使用显式 Deserialize，兼容 `iw-parsing` 启用的 serde_json arbitrary precision，不能回退 untagged derive。
 - `desktop_job_details` 对任意 job 返回 `{job,pipeline}`；流水线 snapshot 在 `Db::snapshot` 一致读取，含全部 attempts、结果/错误、最新 1000 日志和设置快照。非流水线为 null，非法/未知 id 分别 validation_error/job_not_found，读取不执行任务。
-- `list_narratives` / `narratives_for_item` 直接组合 `iw-pipeline::store` 的分页/成员查询，叙事只含索引，不复制正文。
+- `list_narratives` / `narratives_for_item` / `relations_for_item` 直接组合 `iw-pipeline::store` 的分页/成员/邻接查询，叙事与关系只含索引，不复制正文；按 item 读取不触发重建。
 - 具体工序算法与安全约束见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ### RAG facade 与模型生命周期
@@ -126,6 +126,7 @@
 
 ## 变更记录
 
+- 2026-11-30：新增 `relations_for_item` facade（按 item 读取无向关联，非法 id → validation_error、未知 UUID → 空列表，不触发重建），供 MCP `info_relations_for_item` 使用；单测覆盖双端命中与内容。涉及 `crates/iw-core/src/pipeline.rs`；验证：`cargo test -p iw-core pipeline` **11 passed**、`scripts\check.cmd` 通过、全 workspace **1611 passed / 0 failed / 0 ignored**。
 - 2026-11-30：接入 `iw-pipeline`：文本/URL/修订/解析同事务 Outbox、默认 WorkerPool 真实 handler、活动 provider/SecretFile 装配、流水线设置与任务详情、叙事读取和 62 个 ts-rs 产物；自定义设置值 Deserialize 兼容 arbitrary precision。涉及 `crates/iw-core/`、`desktop/src/bridge/generated/`；验证：pipeline 集成 **7 passed**、全 workspace **1605 passed / 0 failed / 0 ignored**。
 - 2026-11-30：修复「同一文件重复收入产生重复 item 与重复解析任务」——`capture_file` 写入前按规范化路径 + storage_mode + SHA-256 反查已有未删除条目，命中则直接返回原条目且 `job_id=None`；新增回归测试 `recapturing_the_same_file_folds_into_the_existing_item`（含内容变化、managed/reference 区分两个反例）。期间抓到并修正一处越界：初版未区分 storage_mode 导致 CLI 既有用例 `add_file_managed_and_reference_and_add_url` 失败，已补 mode 条件。涉及 `crates/iw-core/src/core.rs`、`crates/iw-core/tests/files.rs`、`crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test **全部通过**（files 12/12，含新用例）。
 - 2026-11-29：M8 T1 按 M7 实际状态更新本文件的命令/facade 清单、记忆端口、WorkerPool/CLI/MCP 接线与已知限制；删除 Python 实现后不再引用旧 `src/infoworld` 当前路径。涉及 `docs/modules/rust-core.md`；验证：全仓门禁见 round17。

@@ -8,10 +8,12 @@
 //!
 //! Permission policy (mirrors the legacy Python MCP server):
 //!
-//! * read tools (`info_search`, `info_get`, `info_job_status`) are allowed by
+//! * read tools (`info_search`, `info_get`, `info_job_status`,
+//!   `info_job_details`, `info_pipeline_settings_get`, `info_narratives_list`,
+//!   `info_narratives_for_item`, `info_relations_for_item`) are allowed by
 //!   default;
-//! * `info_capture` and `info_update` are denied unless
-//!   [`McpPolicy::allow_write`] is true;
+//! * `info_capture`, `info_update` and `info_pipeline_settings_update` are
+//!   denied unless [`McpPolicy::allow_write`] is true;
 //! * `info_ask` is additionally denied unless [`McpPolicy::allow_ask`] is true,
 //!   and uses the configured chat model only when [`McpPolicy::allow_llm`] is
 //!   also true (otherwise answers stay extractive and fully local);
@@ -29,7 +31,7 @@
 
 use std::collections::BTreeSet;
 
-use iw_core::dto::{CaptureTextInput, CaptureUrlInput, LibraryItem};
+use iw_core::dto::{CaptureTextInput, CaptureUrlInput, LibraryItem, PipelineSettings};
 use iw_core::{AnswerMode, IwCore, IwError, SearchFilters, SearchMode};
 use iw_domain::enums::{ItemType, SecurityLevel};
 use rmcp::schemars;
@@ -64,6 +66,12 @@ pub const MAX_MEMORY_READ_LIMIT: u32 = 8_000;
 
 /// `memory_read` rejects `offset` above this value.
 pub const MAX_MEMORY_READ_OFFSET: u32 = 1_000_000;
+
+/// `info_narratives_list` rejects `limit` above this value.
+const MAX_NARRATIVES_LIMIT: u32 = 200;
+
+/// `info_narratives_list` rejects `offset` above this value.
+const MAX_NARRATIVES_OFFSET: u32 = 1_000_000;
 
 /// The snippet budget of one `info_search` hit.
 const MAX_SNIPPET_CHARS: usize = 400;
@@ -104,13 +112,19 @@ const MEMORY_READ_ENTRY_KEYS: [&str; 10] = [
 ];
 
 /// Unconditionally registered info tools.
-pub const INFO_TOOL_NAMES: [&str; 6] = [
+pub const INFO_TOOL_NAMES: [&str; 12] = [
     "info_search",
     "info_ask",
     "info_job_status",
     "info_get",
     "info_update",
     "info_capture",
+    "info_job_details",
+    "info_pipeline_settings_get",
+    "info_pipeline_settings_update",
+    "info_narratives_list",
+    "info_narratives_for_item",
+    "info_relations_for_item",
 ];
 
 /// Tools registered only for an explicit `memory:read` grant.
@@ -172,7 +186,8 @@ impl MemoryScope {
 pub struct McpPolicy {
     /// Read tools are allowed (the historical default).
     pub allow_read: bool,
-    /// `info_capture` / `info_update` are allowed.
+    /// `info_capture`, `info_update` and `info_pipeline_settings_update` are
+    /// allowed.
     pub allow_write: bool,
     /// `info_ask` is allowed.
     pub allow_ask: bool,
@@ -441,6 +456,40 @@ pub struct InfoCaptureInput {
     pub security_level: Option<String>,
 }
 
+/// Parameters of `info_job_details`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoJobDetailsInput {
+    /// One durable job id (canonical UUID).
+    pub job_id: String,
+}
+
+/// Parameters of `info_pipeline_settings_update`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoPipelineSettingsUpdateInput {
+    /// Pipeline settings with the same shape `info_pipeline_settings_get`
+    /// returns under `settings`; unknown fields, stages or options and
+    /// wrong-typed or out-of-range values are rejected without writing.
+    pub settings: Value,
+}
+
+/// Parameters of `info_narratives_list`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoNarrativesListInput {
+    /// Maximum number of narratives; defaults to 20 and is capped at 200.
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Row offset into the narrative page; defaults to 0.
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+/// Parameters of `info_narratives_for_item` and `info_relations_for_item`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoItemInput {
+    /// Item id (canonical UUID).
+    pub item_id: String,
+}
+
 /// The empty parameter object of `memory_status`.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct EmptyInput {}
@@ -567,6 +616,61 @@ impl<'a> McpTools<'a> {
         match self.try_info_capture(input) {
             Ok(payload) => self.finish(payload),
             Err(error) => failure_envelope(&error, Some("info_capture")),
+        }
+    }
+
+    /// One durable job plus its optional pipeline projection.
+    #[must_use]
+    pub fn info_job_details(&self, input: InfoJobDetailsInput) -> Value {
+        match self.try_info_job_details(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_job_details")),
+        }
+    }
+
+    /// The persisted pipeline settings plus every declared stage definition.
+    #[must_use]
+    pub fn info_pipeline_settings_get(&self) -> Value {
+        match self.try_info_pipeline_settings_get() {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_pipeline_settings_get")),
+        }
+    }
+
+    /// Strictly validate and persist the pipeline settings (writes need the
+    /// explicit write grant).
+    #[must_use]
+    pub fn info_pipeline_settings_update(&self, input: InfoPipelineSettingsUpdateInput) -> Value {
+        match self.try_info_pipeline_settings_update(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_pipeline_settings_update")),
+        }
+    }
+
+    /// One page of narratives, most recently updated first.
+    #[must_use]
+    pub fn info_narratives_list(&self, input: InfoNarrativesListInput) -> Value {
+        match self.try_info_narratives_list(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_narratives_list")),
+        }
+    }
+
+    /// Every narrative that contains one item.
+    #[must_use]
+    pub fn info_narratives_for_item(&self, input: InfoItemInput) -> Value {
+        match self.try_info_narratives_for_item(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_narratives_for_item")),
+        }
+    }
+
+    /// Every relation that has one item on either end.
+    #[must_use]
+    pub fn info_relations_for_item(&self, input: InfoItemInput) -> Value {
+        match self.try_info_relations_for_item(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_relations_for_item")),
         }
     }
 
@@ -903,6 +1007,112 @@ impl<'a> McpTools<'a> {
         Ok(success(fields))
     }
 
+    fn try_info_job_details(&self, input: InfoJobDetailsInput) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_job_details"));
+        }
+        let details = self.core.desktop_job_details(&input.job_id)?;
+        let Value::Object(fields) = serde_json::to_value(details)
+            .map_err(|_| IwError::internal("job details payload is not serializable"))?
+        else {
+            return Err(IwError::internal("job details payload is not an object"));
+        };
+        Ok(success(fields))
+    }
+
+    fn try_info_pipeline_settings_get(&self) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_pipeline_settings_get"));
+        }
+        let view = self.core.desktop_pipeline_settings()?;
+        let Value::Object(fields) = serde_json::to_value(view)
+            .map_err(|_| IwError::internal("pipeline settings payload is not serializable"))?
+        else {
+            return Err(IwError::internal(
+                "pipeline settings payload is not an object",
+            ));
+        };
+        Ok(success(fields))
+    }
+
+    fn try_info_pipeline_settings_update(
+        &self,
+        input: InfoPipelineSettingsUpdateInput,
+    ) -> Result<Value, IwError> {
+        if !self.policy.allow_write {
+            return Ok(denied("write", "info_pipeline_settings_update"));
+        }
+        let settings: PipelineSettings = serde_json::from_value(input.settings).map_err(|_| {
+            IwError::validation(
+                "settings",
+                "settings must match the pipeline settings contract",
+            )
+        })?;
+        let view = self.core.desktop_update_pipeline_settings(&settings)?;
+        let Value::Object(fields) = serde_json::to_value(view)
+            .map_err(|_| IwError::internal("pipeline settings payload is not serializable"))?
+        else {
+            return Err(IwError::internal(
+                "pipeline settings payload is not an object",
+            ));
+        };
+        Ok(success(fields))
+    }
+
+    fn try_info_narratives_list(&self, input: InfoNarrativesListInput) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_narratives_list"));
+        }
+        let limit = self.resolve_narratives_limit(input.limit)?;
+        let offset = self.resolve_narratives_offset(input.offset)?;
+        let narratives = self.core.list_narratives(limit, offset)?;
+        let narratives = serde_json::to_value(narratives)
+            .map_err(|_| IwError::internal("narrative payload is not serializable"))?;
+        let count = narratives.as_array().map_or(0, Vec::len);
+        let mut fields = Map::new();
+        fields.insert("count".to_owned(), json!(count));
+        fields.insert("limit".to_owned(), json!(limit));
+        fields.insert("offset".to_owned(), json!(offset));
+        fields.insert("narratives".to_owned(), narratives);
+        Ok(success(fields))
+    }
+
+    fn try_info_narratives_for_item(&self, input: InfoItemInput) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_narratives_for_item"));
+        }
+        let Some(item) = self.core.get_item(&input.item_id)? else {
+            return Err(IwError::item_not_found(&input.item_id));
+        };
+        let narratives = self.core.narratives_for_item(&item.id)?;
+        let narratives = serde_json::to_value(narratives)
+            .map_err(|_| IwError::internal("narrative payload is not serializable"))?;
+        let count = narratives.as_array().map_or(0, Vec::len);
+        let mut fields = Map::new();
+        fields.insert("item_id".to_owned(), Value::String(item.id));
+        fields.insert("count".to_owned(), json!(count));
+        fields.insert("narratives".to_owned(), narratives);
+        Ok(success(fields))
+    }
+
+    fn try_info_relations_for_item(&self, input: InfoItemInput) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_relations_for_item"));
+        }
+        let Some(item) = self.core.get_item(&input.item_id)? else {
+            return Err(IwError::item_not_found(&input.item_id));
+        };
+        let relations = self.core.relations_for_item(&item.id)?;
+        let relations = serde_json::to_value(relations)
+            .map_err(|_| IwError::internal("relation payload is not serializable"))?;
+        let count = relations.as_array().map_or(0, Vec::len);
+        let mut fields = Map::new();
+        fields.insert("item_id".to_owned(), Value::String(item.id));
+        fields.insert("count".to_owned(), json!(count));
+        fields.insert("relations".to_owned(), relations);
+        Ok(success(fields))
+    }
+
     fn try_memory_status(&self) -> Result<Value, IwError> {
         if !self.policy.allows_memory_read() {
             return Ok(denied_memory("memory_status"));
@@ -1136,6 +1346,40 @@ impl<'a> McpTools<'a> {
             }
             None => Ok(self.policy.max_text_chars),
         }
+    }
+
+    fn resolve_narratives_limit(&self, raw: Option<i64>) -> Result<u32, IwError> {
+        let limit = match raw {
+            Some(value) => u32::try_from(value).map_err(|_| {
+                IwError::validation("limit", "limit must be a non-negative integer")
+            })?,
+            None => 20,
+        };
+        if !(1..=MAX_NARRATIVES_LIMIT).contains(&limit) {
+            return Err(IwError::validation(
+                "limit",
+                format!("limit must be between 1 and {MAX_NARRATIVES_LIMIT}"),
+            )
+            .with_detail("max", MAX_NARRATIVES_LIMIT));
+        }
+        Ok(limit)
+    }
+
+    fn resolve_narratives_offset(&self, raw: Option<i64>) -> Result<u32, IwError> {
+        let offset = match raw {
+            Some(value) => u32::try_from(value).map_err(|_| {
+                IwError::validation("offset", "offset must be a non-negative integer")
+            })?,
+            None => 0,
+        };
+        if offset > MAX_NARRATIVES_OFFSET {
+            return Err(IwError::validation(
+                "offset",
+                format!("offset must be between 0 and {MAX_NARRATIVES_OFFSET}"),
+            )
+            .with_detail("max", MAX_NARRATIVES_OFFSET));
+        }
+        Ok(offset)
     }
 
     // ------------------------------------------------------------------
@@ -2493,5 +2737,388 @@ mod tests {
         let minimal = fit(huge, MIN_OUTPUT_CHARS);
         assert!(json_size(&minimal) <= MIN_OUTPUT_CHARS);
         assert_eq!(minimal["output_truncated"], true);
+    }
+
+    // ------------------------------------------------------------------
+    // Job details, pipeline settings, narratives and relations
+    // ------------------------------------------------------------------
+
+    const UNKNOWN_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+    #[test]
+    fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
+        assert_eq!(INFO_TOOL_NAMES.len(), 12);
+        for name in [
+            "info_job_details",
+            "info_pipeline_settings_get",
+            "info_pipeline_settings_update",
+            "info_narratives_list",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+        ] {
+            assert!(INFO_TOOL_NAMES.contains(&name), "missing {name}");
+        }
+
+        let fixture = fixture();
+        let no_read = McpTools::new(
+            &fixture.core,
+            McpPolicy {
+                allow_read: false,
+                allow_write: true,
+                ..McpPolicy::default()
+            },
+        );
+        for payload in [
+            no_read.info_job_details(InfoJobDetailsInput {
+                job_id: UNKNOWN_ID.to_owned(),
+            }),
+            no_read.info_pipeline_settings_get(),
+            no_read.info_narratives_list(InfoNarrativesListInput::default()),
+            no_read.info_narratives_for_item(InfoItemInput {
+                item_id: UNKNOWN_ID.to_owned(),
+            }),
+            no_read.info_relations_for_item(InfoItemInput {
+                item_id: UNKNOWN_ID.to_owned(),
+            }),
+        ] {
+            assert_eq!(error_code(&payload), "read_not_allowed");
+        }
+
+        let write_denied = McpTools::new(&fixture.core, McpPolicy::default());
+        let update = write_denied.info_pipeline_settings_update(InfoPipelineSettingsUpdateInput {
+            settings: Value::Null,
+        });
+        assert_eq!(error_code(&update), "write_not_allowed");
+        assert_eq!(
+            update["error"]["details"]["operation"],
+            "info_pipeline_settings_update"
+        );
+        assert_eq!(update["error"]["details"]["scope"], "write");
+    }
+
+    #[test]
+    fn job_details_cover_pipeline_and_non_pipeline_jobs() {
+        let fixture = fixture();
+        let tools = McpTools::new(
+            &fixture.core,
+            McpPolicy {
+                allow_write: true,
+                ..McpPolicy::default()
+            },
+        );
+        let captured = tools.info_capture(InfoCaptureInput {
+            text: Some("任务详情的虚构正文。".to_owned()),
+            title: Some("任务详情".to_owned()),
+            ..InfoCaptureInput::default()
+        });
+        assert_eq!(captured["ok"], true);
+        let item_id = captured["item_id"]
+            .as_str()
+            .expect("captured item id")
+            .to_owned();
+
+        let jobs = fixture
+            .core
+            .list_jobs(None, Some(&item_id), 10, 0)
+            .expect("list jobs");
+        let jobs = jobs["jobs"].as_array().expect("jobs array");
+        let job_id_of = |job_type: &str| -> String {
+            jobs.iter()
+                .find(|job| job["type"] == job_type)
+                .and_then(|job| job["id"].as_str())
+                .unwrap_or_else(|| panic!("a {job_type} job: {jobs:?}"))
+                .to_owned()
+        };
+        let embed_id = job_id_of("embed_document");
+        let pipeline_id = job_id_of("process_pipeline");
+
+        // A non-pipeline job still returns the full task-center row, with no
+        // pipeline projection.
+        let embed = tools.info_job_details(InfoJobDetailsInput {
+            job_id: embed_id.clone(),
+        });
+        assert_eq!(embed["ok"], true);
+        assert!(embed["pipeline"].is_null(), "no projection: {embed}");
+        let job = &embed["job"];
+        let keys: BTreeSet<&str> = job
+            .as_object()
+            .expect("job object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "id",
+                "itemId",
+                "itemTitle",
+                "type",
+                "status",
+                "progress",
+                "attempts",
+                "maxAttempts",
+                "errorCode",
+                "errorMessage",
+                "createdAt",
+                "updatedAt",
+                "startedAt",
+                "finishedAt",
+                "nextAttemptAt",
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(job["id"], embed_id.as_str());
+        assert_eq!(job["itemId"], item_id.as_str());
+        assert_eq!(job["type"], "embed_document");
+        assert_eq!(job["status"], "queued");
+        assert!(job["createdAt"]
+            .as_str()
+            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok()));
+
+        // The pipeline projection only exists once a worker claimed the job;
+        // the in-process pass records three stage attempts and durable logs.
+        fixture.core.process_jobs(usize::MAX).expect("worker pass");
+        let details = tools.info_job_details(InfoJobDetailsInput {
+            job_id: pipeline_id.clone(),
+        });
+        assert_eq!(details["ok"], true, "pipeline details: {details}");
+        let pipeline = &details["pipeline"];
+        assert!(pipeline.is_object(), "pipeline projection: {details}");
+        assert_eq!(pipeline["jobId"], pipeline_id.as_str());
+        assert_eq!(pipeline["itemId"], item_id.as_str());
+        assert_eq!(pipeline["status"], "succeeded");
+        assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(3));
+        assert!(pipeline["stages"][0]["stageId"].is_string());
+        assert!(pipeline["stages"][0]["attempt"].is_number());
+        assert!(!pipeline["logs"].as_array().expect("logs").is_empty());
+        assert!(pipeline["logs"][0]["event"].is_string());
+
+        let invalid = tools.info_job_details(InfoJobDetailsInput {
+            job_id: "not-an-id".to_owned(),
+        });
+        assert_eq!(error_code(&invalid), "validation_error");
+        assert_eq!(invalid["error"]["details"]["field"], "job_id");
+        let unknown = tools.info_job_details(InfoJobDetailsInput {
+            job_id: UNKNOWN_ID.to_owned(),
+        });
+        assert_eq!(error_code(&unknown), "job_not_found");
+    }
+
+    #[test]
+    fn pipeline_settings_round_trip_and_strict_validation() {
+        let fixture = fixture();
+        let tools = McpTools::new(
+            &fixture.core,
+            McpPolicy {
+                allow_write: true,
+                ..McpPolicy::default()
+            },
+        );
+
+        let initial = tools.info_pipeline_settings_get();
+        assert_eq!(initial["ok"], true);
+        assert_eq!(initial["settings"]["version"], 1);
+        assert_eq!(initial["settings"]["enabled"], true);
+        assert_eq!(
+            initial["settings"]["stages"].as_array().map(Vec::len),
+            Some(3)
+        );
+        assert_eq!(initial["definitions"].as_array().map(Vec::len), Some(3));
+        assert_eq!(initial["definitions"][0]["id"], "semantic_classification");
+        assert_eq!(initial["definitions"][1]["ordinal"], 20);
+
+        let before = initial["settings"].clone();
+        let mut updated = before.clone();
+        updated["enabled"] = json!(false);
+        updated["stages"][1]["enabled"] = json!(false);
+        updated["stages"][0]["options"]["max_tags"] = json!(5);
+        let applied = tools
+            .info_pipeline_settings_update(InfoPipelineSettingsUpdateInput { settings: updated });
+        assert_eq!(applied["ok"], true, "settings update: {applied}");
+        assert_eq!(applied["settings"]["enabled"], false);
+        assert_eq!(applied["settings"]["stages"][1]["enabled"], false);
+        assert_eq!(
+            applied["settings"]["stages"][0]["options"]["max_tags"].as_f64(),
+            Some(5.0)
+        );
+        let persisted = tools.info_pipeline_settings_get();
+        assert_eq!(persisted["settings"], applied["settings"]);
+
+        // Unknown stage, unknown option, wrong kind and out-of-range values are
+        // rejected by the core, and every rejection writes nothing.
+        let mut unknown_stage = persisted["settings"].clone();
+        unknown_stage["stages"]
+            .as_array_mut()
+            .expect("stages array")
+            .push(json!({"id": "unknown_stage", "enabled": true, "options": {}}));
+        let rejected = tools.info_pipeline_settings_update(InfoPipelineSettingsUpdateInput {
+            settings: unknown_stage,
+        });
+        assert_eq!(error_code(&rejected), "validation_error");
+
+        let mut unknown_option = persisted["settings"].clone();
+        unknown_option["stages"][0]["options"]["bogus_option"] = json!(true);
+        let rejected = tools.info_pipeline_settings_update(InfoPipelineSettingsUpdateInput {
+            settings: unknown_option,
+        });
+        assert_eq!(error_code(&rejected), "validation_error");
+
+        let mut wrong_kind = persisted["settings"].clone();
+        wrong_kind["stages"][0]["options"]["max_tags"] = json!(true);
+        let rejected = tools.info_pipeline_settings_update(InfoPipelineSettingsUpdateInput {
+            settings: wrong_kind,
+        });
+        assert_eq!(error_code(&rejected), "validation_error");
+
+        let mut out_of_range = persisted["settings"].clone();
+        out_of_range["stages"][0]["options"]["max_tags"] = json!(99);
+        let rejected = tools.info_pipeline_settings_update(InfoPipelineSettingsUpdateInput {
+            settings: out_of_range,
+        });
+        assert_eq!(error_code(&rejected), "validation_error");
+
+        // A structural type error returns a fixed message and never echoes the
+        // supplied value.
+        let mut wrong_type = persisted["settings"].clone();
+        wrong_type["enabled"] = json!("leak-marker");
+        let rejected = tools.info_pipeline_settings_update(InfoPipelineSettingsUpdateInput {
+            settings: wrong_type,
+        });
+        assert_eq!(error_code(&rejected), "validation_error");
+        assert_eq!(rejected["error"]["details"]["field"], "settings");
+        assert_eq!(
+            rejected["error"]["message"],
+            "settings must match the pipeline settings contract"
+        );
+        assert!(!rejected.to_string().contains("leak-marker"), "{rejected}");
+
+        assert_eq!(
+            tools.info_pipeline_settings_get()["settings"],
+            persisted["settings"]
+        );
+    }
+
+    #[test]
+    fn narratives_and_relations_are_readable_and_validate_items() {
+        let fixture = fixture();
+        let tools = McpTools::new(
+            &fixture.core,
+            McpPolicy {
+                allow_write: true,
+                ..McpPolicy::default()
+            },
+        );
+
+        let empty = tools.info_narratives_list(InfoNarrativesListInput::default());
+        assert_eq!(empty["ok"], true);
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["limit"], 20);
+        assert_eq!(empty["offset"], 0);
+        assert_eq!(empty["narratives"], json!([]));
+
+        let first = tools.info_capture(InfoCaptureInput {
+            text: Some("叙事与关联的虚构正文甲。".to_owned()),
+            title: Some("叙事关联甲".to_owned()),
+            ..InfoCaptureInput::default()
+        });
+        let second = tools.info_capture(InfoCaptureInput {
+            text: Some("叙事与关联的虚构正文乙。".to_owned()),
+            title: Some("叙事关联乙".to_owned()),
+            ..InfoCaptureInput::default()
+        });
+        assert_eq!(first["ok"], true);
+        assert_eq!(second["ok"], true);
+        let first_id = first["item_id"].as_str().expect("first item id").to_owned();
+        let second_id = second["item_id"]
+            .as_str()
+            .expect("second item id")
+            .to_owned();
+
+        // Both notes are processed locally (no model): the rule-based relation
+        // stage links them by their shared category, while no narrative is
+        // fabricated.
+        fixture.core.process_jobs(usize::MAX).expect("worker pass");
+
+        let narratives = tools.info_narratives_for_item(InfoItemInput {
+            item_id: first_id.clone(),
+        });
+        assert_eq!(narratives["ok"], true);
+        assert_eq!(narratives["item_id"], first_id.as_str());
+        assert_eq!(narratives["count"], 0);
+        assert_eq!(narratives["narratives"], json!([]));
+
+        let relations = tools.info_relations_for_item(InfoItemInput {
+            item_id: first_id.clone(),
+        });
+        assert_eq!(relations["ok"], true, "relations: {relations}");
+        assert_eq!(relations["item_id"], first_id.as_str());
+        assert_eq!(relations["count"], 1);
+        let relation = &relations["relations"][0];
+        let mut endpoints = [first_id.clone(), second_id.clone()];
+        endpoints.sort();
+        assert_eq!(relation["from_item_id"], endpoints[0].as_str());
+        assert_eq!(relation["to_item_id"], endpoints[1].as_str());
+        assert_eq!(relation["kind"], "related_to");
+        assert_eq!(relation["origin"], "pipeline");
+        assert!(relation["score"]
+            .as_f64()
+            .is_some_and(|score| (score - 0.4).abs() < 1e-9));
+        assert!(relation["created_at"].is_string());
+
+        // The other endpoint sees the same edge.
+        let mirrored = tools.info_relations_for_item(InfoItemInput {
+            item_id: second_id.clone(),
+        });
+        assert_eq!(mirrored["count"], 1);
+        assert_eq!(mirrored["relations"][0]["id"], relation["id"]);
+
+        let bad_limit = tools.info_narratives_list(InfoNarrativesListInput {
+            limit: Some(0),
+            offset: None,
+        });
+        assert_eq!(error_code(&bad_limit), "validation_error");
+        assert_eq!(bad_limit["error"]["details"]["field"], "limit");
+        let too_many = tools.info_narratives_list(InfoNarrativesListInput {
+            limit: Some(201),
+            offset: None,
+        });
+        assert_eq!(error_code(&too_many), "validation_error");
+        let bad_offset = tools.info_narratives_list(InfoNarrativesListInput {
+            limit: None,
+            offset: Some(-1),
+        });
+        assert_eq!(error_code(&bad_offset), "validation_error");
+        assert_eq!(bad_offset["error"]["details"]["field"], "offset");
+        let too_far = tools.info_narratives_list(InfoNarrativesListInput {
+            limit: None,
+            offset: Some(1_000_001),
+        });
+        assert_eq!(error_code(&too_far), "validation_error");
+        let far = tools.info_narratives_list(InfoNarrativesListInput {
+            limit: Some(1),
+            offset: Some(1_000_000),
+        });
+        assert_eq!(far["ok"], true);
+        assert_eq!(far["count"], 0);
+
+        let invalid = tools.info_narratives_for_item(InfoItemInput {
+            item_id: "not-an-id".to_owned(),
+        });
+        assert_eq!(error_code(&invalid), "validation_error");
+        assert_eq!(invalid["error"]["details"]["field"], "item_id");
+        let invalid_relation = tools.info_relations_for_item(InfoItemInput {
+            item_id: "not-an-id".to_owned(),
+        });
+        assert_eq!(error_code(&invalid_relation), "validation_error");
+        assert_eq!(invalid_relation["error"]["details"]["field"], "item_id");
+        let unknown_narrative = tools.info_narratives_for_item(InfoItemInput {
+            item_id: UNKNOWN_ID.to_owned(),
+        });
+        assert_eq!(error_code(&unknown_narrative), "item_not_found");
+        let unknown_relation = tools.info_relations_for_item(InfoItemInput {
+            item_id: UNKNOWN_ID.to_owned(),
+        });
+        assert_eq!(error_code(&unknown_relation), "item_not_found");
     }
 }

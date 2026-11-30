@@ -33,13 +33,19 @@ const QUIET_WINDOW: Duration = Duration::from_millis(300);
 /// How long the process may take to exit after stdin EOF.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-const INFO_TOOLS: [&str; 6] = [
+const INFO_TOOLS: [&str; 12] = [
     "info_search",
     "info_ask",
     "info_job_status",
     "info_get",
     "info_update",
     "info_capture",
+    "info_job_details",
+    "info_pipeline_settings_get",
+    "info_pipeline_settings_update",
+    "info_narratives_list",
+    "info_narratives_for_item",
+    "info_relations_for_item",
 ];
 
 const MEMORY_TOOLS: [&str; 4] = [
@@ -258,6 +264,11 @@ impl Server {
         );
     }
 
+    /// The isolated data directory the child server opened.
+    fn data_dir(&self) -> &std::path::Path {
+        self._dir.path()
+    }
+
     fn listed_tool_names(&mut self) -> BTreeSet<String> {
         let listed = self.call("tools/list", json!({}));
         assert!(listed.get("error").is_none(), "tools/list failed: {listed}");
@@ -382,7 +393,7 @@ fn initialize_reports_protocol_capabilities_and_trust_boundary() {
 }
 
 #[test]
-fn default_policy_exposes_only_the_six_info_tools() {
+fn default_policy_exposes_only_the_twelve_info_tools() {
     let mut server = Server::start(&[]);
     server.initialize();
     let names = server.listed_tool_names();
@@ -423,11 +434,11 @@ fn default_policy_exposes_only_the_six_info_tools() {
 }
 
 #[test]
-fn memory_read_scope_registers_all_ten_tools() {
+fn memory_read_scope_registers_all_sixteen_tools() {
     let mut server = Server::start(&["--allow-memory-read"]);
     server.initialize();
     let names = server.listed_tool_names();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 16);
     for name in INFO_TOOLS.iter().chain(MEMORY_TOOLS.iter()) {
         assert!(names.contains(*name), "missing {name}: {names:?}");
     }
@@ -467,7 +478,7 @@ fn environment_grants_match_the_flag_grants() {
     );
     server.initialize();
     let names = server.listed_tool_names();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 16);
     let captured = server.call_tool_ok(
         "info_capture",
         json!({"text": "captured through the environment grant"}),
@@ -499,6 +510,15 @@ fn default_denials_are_structured_and_keep_the_server_alive() {
     );
     assert_eq!(update["code"], "write_not_allowed");
 
+    let settings_update =
+        server.call_tool_error("info_pipeline_settings_update", json!({"settings": {}}));
+    assert_eq!(settings_update["code"], "write_not_allowed");
+    assert_eq!(
+        settings_update["details"]["operation"],
+        "info_pipeline_settings_update"
+    );
+    assert_eq!(settings_update["details"]["scope"], "write");
+
     let get = server.call_tool_error(
         "info_get",
         json!({"item_id": "00000000-0000-0000-0000-000000000000"}),
@@ -513,7 +533,7 @@ fn default_denials_are_structured_and_keep_the_server_alive() {
     assert_eq!(memory["details"]["scope"], "memory:read");
 
     server.assert_alive();
-    assert_eq!(server.listed_tool_names().len(), 6);
+    assert_eq!(server.listed_tool_names().len(), 12);
     server.shutdown();
 }
 
@@ -566,7 +586,7 @@ fn invalid_arguments_and_unknown_methods_are_handled_without_a_crash() {
     assert_eq!(unknown["error"]["message"], "resources/list");
 
     server.assert_alive();
-    assert_eq!(server.listed_tool_names().len(), 6);
+    assert_eq!(server.listed_tool_names().len(), 12);
     server.shutdown();
 }
 
@@ -637,6 +657,179 @@ fn write_search_get_update_ask_and_job_status_round_trip() {
     server.shutdown();
 }
 
+/// Run the real CLI worker pass over the server's data directory.
+///
+/// The MCP stdio session itself never starts a background worker, so a queued
+/// `process_pipeline` job only gets its run row after an external worker pass -
+/// the same split the round-18 verification used. The MCP server keeps its
+/// database open; SQLite WAL allows the second process to write.
+fn run_worker_pass(dir: &std::path::Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_infoworld"))
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--json")
+        .arg("process")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the infoworld process command");
+    assert!(
+        output.status.success(),
+        "worker pass failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("process stdout is not JSON ({error})"));
+    assert_eq!(payload["ok"], true, "worker pass failed: {payload}");
+    assert!(
+        payload["data"]["count"]
+            .as_u64()
+            .is_some_and(|count| count >= 1),
+        "the worker pass must process the queued jobs: {payload}"
+    );
+    payload
+}
+
+#[test]
+fn job_details_pipeline_settings_narratives_and_relations_round_trip() {
+    let mut server = Server::start(&["--allow-write"]);
+    server.initialize();
+
+    let captured = server.call_tool_ok(
+        "info_capture",
+        json!({"text": "stdio pipeline details body", "title": "Stdio Pipeline"}),
+    );
+    let item_id = captured["item_id"]
+        .as_str()
+        .expect("captured item id")
+        .to_owned();
+
+    let jobs = server.call_tool_ok("info_job_status", json!({"item_id": item_id}));
+    let jobs = jobs["jobs"].as_array().expect("jobs array");
+    let job_id_of = |job_type: &str| -> String {
+        jobs.iter()
+            .find(|job| job["type"] == job_type)
+            .and_then(|job| job["id"].as_str())
+            .unwrap_or_else(|| panic!("a {job_type} job: {jobs:?}"))
+            .to_owned()
+    };
+    let embed_id = job_id_of("embed_document");
+    let pipeline_id = job_id_of("process_pipeline");
+
+    // A non-pipeline job is readable immediately and carries no projection.
+    let embed = server.call_tool_ok("info_job_details", json!({"job_id": embed_id}));
+    assert_eq!(embed["job"]["type"], "embed_document");
+    assert_eq!(embed["job"]["itemId"], item_id.as_str());
+    assert!(embed["pipeline"].is_null(), "no projection: {embed}");
+
+    // The queued pipeline job has no run row until an external worker claims it.
+    run_worker_pass(server.data_dir());
+    let details = server.call_tool_ok("info_job_details", json!({"job_id": pipeline_id}));
+    let pipeline = &details["pipeline"];
+    assert!(pipeline.is_object(), "pipeline projection: {details}");
+    assert_eq!(pipeline["jobId"], pipeline_id.as_str());
+    assert_eq!(pipeline["status"], "succeeded");
+    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(3));
+    assert!(
+        pipeline["logs"]
+            .as_array()
+            .is_some_and(|logs| !logs.is_empty()),
+        "a run records its logs: {details}"
+    );
+
+    let invalid_job = server.call_tool_error("info_job_details", json!({"job_id": "not-an-id"}));
+    assert_eq!(invalid_job["code"], "validation_error");
+    assert_eq!(invalid_job["details"]["field"], "job_id");
+    let unknown_job = server.call_tool_error(
+        "info_job_details",
+        json!({"job_id": "00000000-0000-0000-0000-000000000000"}),
+    );
+    assert_eq!(unknown_job["code"], "job_not_found");
+
+    // Pipeline settings: the defaults, a valid persisted update, and a rejected
+    // update that writes nothing.
+    let settings = server.call_tool_ok("info_pipeline_settings_get", json!({}));
+    assert_eq!(settings["settings"]["version"], 1);
+    assert_eq!(settings["settings"]["enabled"], true);
+    assert_eq!(
+        settings["settings"]["stages"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(settings["definitions"].as_array().map(Vec::len), Some(3));
+
+    let mut updated = settings["settings"].clone();
+    updated["enabled"] = json!(false);
+    updated["stages"][1]["enabled"] = json!(false);
+    updated["stages"][0]["options"]["max_tags"] = json!(5);
+    let applied = server.call_tool_ok(
+        "info_pipeline_settings_update",
+        json!({"settings": updated}),
+    );
+    assert_eq!(applied["settings"]["enabled"], false);
+    assert_eq!(applied["settings"]["stages"][1]["enabled"], false);
+    let persisted = server.call_tool_ok("info_pipeline_settings_get", json!({}));
+    assert_eq!(persisted["settings"], applied["settings"]);
+    assert_eq!(
+        persisted["settings"]["stages"][0]["options"]["max_tags"].as_f64(),
+        Some(5.0)
+    );
+
+    let mut invalid_settings = persisted["settings"].clone();
+    invalid_settings["stages"]
+        .as_array_mut()
+        .expect("stages array")
+        .push(json!({"id": "unknown_stage", "enabled": true, "options": {}}));
+    let rejected = server.call_tool_error(
+        "info_pipeline_settings_update",
+        json!({"settings": invalid_settings}),
+    );
+    assert_eq!(rejected["code"], "validation_error");
+    let unchanged = server.call_tool_ok("info_pipeline_settings_get", json!({}));
+    assert_eq!(unchanged["settings"], persisted["settings"]);
+
+    // Narratives stay empty without a model; a single item yields no relation.
+    let page = server.call_tool_ok("info_narratives_list", json!({}));
+    assert_eq!(page["count"], 0);
+    assert_eq!(page["limit"], 20);
+    assert_eq!(page["offset"], 0);
+    assert_eq!(page["narratives"], json!([]));
+    let bad_limit = server.call_tool_error("info_narratives_list", json!({"limit": 0}));
+    assert_eq!(bad_limit["code"], "validation_error");
+    assert_eq!(bad_limit["details"]["field"], "limit");
+    let bad_offset = server.call_tool_error("info_narratives_list", json!({"offset": -1}));
+    assert_eq!(bad_offset["code"], "validation_error");
+    assert_eq!(bad_offset["details"]["field"], "offset");
+
+    let narratives = server.call_tool_ok("info_narratives_for_item", json!({"item_id": item_id}));
+    assert_eq!(narratives["item_id"], item_id.as_str());
+    assert_eq!(narratives["count"], 0);
+    assert_eq!(narratives["narratives"], json!([]));
+    let relations = server.call_tool_ok("info_relations_for_item", json!({"item_id": item_id}));
+    assert_eq!(relations["item_id"], item_id.as_str());
+    assert_eq!(relations["count"], 0);
+    assert_eq!(relations["relations"], json!([]));
+
+    let invalid_item =
+        server.call_tool_error("info_narratives_for_item", json!({"item_id": "not-an-id"}));
+    assert_eq!(invalid_item["code"], "validation_error");
+    assert_eq!(invalid_item["details"]["field"], "item_id");
+    let invalid_relation =
+        server.call_tool_error("info_relations_for_item", json!({"item_id": "not-an-id"}));
+    assert_eq!(invalid_relation["code"], "validation_error");
+    assert_eq!(invalid_relation["details"]["field"], "item_id");
+    let unknown_narrative_item = server.call_tool_error(
+        "info_narratives_for_item",
+        json!({"item_id": "00000000-0000-0000-0000-000000000000"}),
+    );
+    assert_eq!(unknown_narrative_item["code"], "item_not_found");
+    let unknown_item = server.call_tool_error(
+        "info_relations_for_item",
+        json!({"item_id": "00000000-0000-0000-0000-000000000000"}),
+    );
+    assert_eq!(unknown_item["code"], "item_not_found");
+
+    server.shutdown();
+}
+
 #[test]
 fn memory_tools_round_trip_over_stdio() {
     let mut server = Server::start(&["--allow-memory-read"]);
@@ -671,7 +864,7 @@ fn memory_tools_round_trip_over_stdio() {
 fn no_read_hides_reads_but_keeps_explicit_writes() {
     let mut server = Server::start(&["--no-read", "--allow-write"]);
     server.initialize();
-    assert_eq!(server.listed_tool_names().len(), 6);
+    assert_eq!(server.listed_tool_names().len(), 12);
 
     let captured = server.call_tool_ok("info_capture", json!({"text": "write only"}));
     assert_eq!(captured["captured"], "text");
@@ -680,6 +873,13 @@ fn no_read_hides_reads_but_keeps_explicit_writes() {
     assert_eq!(search["code"], "read_not_allowed");
     let get = server.call_tool_error("info_get", json!({"item_id": captured["item_id"]}));
     assert_eq!(get["code"], "read_not_allowed");
+    let details = server.call_tool_error(
+        "info_job_details",
+        json!({"job_id": "00000000-0000-0000-0000-000000000000"}),
+    );
+    assert_eq!(details["code"], "read_not_allowed");
+    let settings = server.call_tool_error("info_pipeline_settings_get", json!({}));
+    assert_eq!(settings["code"], "read_not_allowed");
 
     server.shutdown();
 }

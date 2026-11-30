@@ -20,7 +20,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **Agent**：工具注册/风险分级/scope/确认/审计、无 LLM 时的确定性计划、有界工具调用循环、流式事件（`agent_start`/`agent_events`/`agent_cancel`）、会话与消息持久化；桌面 Agent 页支持增量回复、工具状态、停止与历史会话继续。
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；默认不采集行为、不存 query 文本、无历史回填。经 CLI/MCP/Agent 使用，**没有桌面记忆视图**。
 - **CLI**：`infoworld` 二进制，16 个顶级 / 31 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
-- **MCP**：`infoworld mcp serve --stdio`，10 个工具（6 个 info + 4 个只读 memory），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
+- **MCP**：`infoworld mcp serve --stdio`，16 个工具（12 个 info + 4 个只读 memory；含任务详情、流水线设置读/写、叙事与关联读取），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
 - **桌面**：33 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签、任务中心（每卡结果/错误/日志详情）、设置（模型提供商/数据存储/解析引擎/任务流水线/whisper 模型）、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
 
 ## 开发与运行

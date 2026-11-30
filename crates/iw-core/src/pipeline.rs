@@ -21,9 +21,9 @@ use iw_domain::{IwError, Result};
 use iw_pipeline::settings as pipeline_settings;
 use iw_pipeline::store;
 use iw_pipeline::{
-    Narrative, PipelineLogEntry, PipelineOptionDefinition, PipelineOptionKind, PipelineRegistry,
-    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageRun,
-    PipelineStageSetting, StageDefinition,
+    ItemRelation, Narrative, PipelineLogEntry, PipelineOptionDefinition, PipelineOptionKind,
+    PipelineRegistry, PipelineSettingValue, PipelineSettings, PipelineSettingsView,
+    PipelineStageRun, PipelineStageSetting, StageDefinition,
 };
 use iw_storage::db::Db;
 
@@ -155,6 +155,22 @@ impl IwCore {
         let item_id = ItemId::parse(item_id, "item_id")?;
         self.db()
             .snapshot(|connection| store::narratives_for_item(connection, item_id))
+    }
+
+    /// Every relation that has `item_id` on either end, ordered `from, to, id`.
+    ///
+    /// Relations only carry item ids, kinds, scores and evidence; the item
+    /// bodies stay behind the normal item facade. The read is a single storage
+    /// snapshot and never triggers a rebuild.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "item_id"`) for a malformed id,
+    /// plus storage failures.
+    pub fn relations_for_item(&self, item_id: &str) -> Result<Vec<ItemRelation>> {
+        let item_id = ItemId::parse(item_id, "item_id")?;
+        self.db()
+            .snapshot(|connection| store::relations_for_item(connection, item_id))
     }
 }
 
@@ -518,5 +534,70 @@ mod tests {
             fail_closed,
             iw_pipeline::settings::fail_closed_settings(&definitions)
         );
+    }
+
+    fn capture_input(text: &str, title: &str) -> crate::dto::CaptureTextInput {
+        crate::dto::CaptureTextInput {
+            text: text.to_owned(),
+            title: Some(title.to_owned()),
+            item_type: None,
+            security_level: None,
+            source_app: None,
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn relations_for_item_reads_both_endpoints_and_rejects_bad_ids() {
+        let dir = iw_testkit::TempDataDir::new();
+        let core = IwCore::open(Some(dir.path())).expect("open the core");
+
+        let error = core
+            .relations_for_item("not-an-id")
+            .expect_err("malformed id");
+        assert_eq!(error.code(), iw_domain::ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "item_id");
+        let unknown = ItemId::new_v7().to_string();
+        assert!(core
+            .relations_for_item(&unknown)
+            .expect("an unknown item has no relations")
+            .is_empty());
+
+        let first = core
+            .capture_text(capture_input("关联测试正文甲。", "关联甲"))
+            .expect("capture the first note");
+        let second = core
+            .capture_text(capture_input("关联测试正文乙。", "关联乙"))
+            .expect("capture the second note");
+        let mut endpoints = [first.item.id.clone(), second.item.id.clone()];
+        endpoints.sort();
+        let now = Utc::now();
+        let relation = ItemRelation {
+            id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            from_item_id: endpoints[0].clone(),
+            to_item_id: endpoints[1].clone(),
+            kind: "related_to".to_owned(),
+            origin: "pipeline".to_owned(),
+            score: 0.6,
+            evidence: JsonMap::new(),
+            source_revision: 1,
+            created_at: now,
+            updated_at: now,
+        };
+        core.db()
+            .write(|transaction| store::insert_relation(transaction, &relation))
+            .expect("insert the relation");
+
+        let from_first = core
+            .relations_for_item(&first.item.id)
+            .expect("relations for the first endpoint");
+        assert_eq!(from_first.len(), 1);
+        assert_eq!(from_first[0].from_item_id, endpoints[0]);
+        assert_eq!(from_first[0].to_item_id, endpoints[1]);
+        let from_second = core
+            .relations_for_item(&second.item.id)
+            .expect("relations for the second endpoint");
+        assert_eq!(from_second.len(), 1);
+        assert_eq!(from_second[0].id, relation.id);
     }
 }

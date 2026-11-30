@@ -33,8 +33,8 @@ Copy-Item "E:\Project\InfoWorld\target\debug\infoworld.exe" "$env:LOCALAPPDATA\i
 
 ## 暴露的工具
 
-- 读取：`info_search`、`info_get`、`info_job_status`
-- 写入：`info_capture`（文本或 HTTP(S) URL）、`info_update`（乐观并发）
+- 读取：`info_search`、`info_get`、`info_job_status`、`info_job_details`（三阶段/attempt/日志，非流水线 `pipeline=null`）、`info_pipeline_settings_get`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`
+- 写入：`info_capture`（文本或 HTTP(S) URL）、`info_update`（乐观并发）、`info_pipeline_settings_update`（严格校验，失败零写入）
 - 提问：`info_ask`（需要 `--allow-ask`；真实 LLM 还需 `--allow-llm`）
 - 记忆：4 个只读工具（需要 `--allow-memory-read`，默认不注册）
 
@@ -45,4 +45,4 @@ Copy-Item "E:\Project\InfoWorld\target\debug\infoworld.exe" "$env:LOCALAPPDATA\i
 - 越权调用返回结构化 `ok=false` 拒绝，不会执行工具。
 - MCP 服务本身不启动后台 Worker；写入后的任务需要显式 `infoworld process`
   或桌面应用处理。
-- 没有任务详情、流水线设置、关联/叙事的读取工具（第 18 轮验收的已知能力缺口）。
+- 叙事形成仍依赖真实模型；无模型时只能读到规则关联与空叙事页。

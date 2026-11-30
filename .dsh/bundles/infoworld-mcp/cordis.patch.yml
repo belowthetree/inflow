@@ -15,4 +15,4 @@
           - '--allow-write'
         cwd: 'E:\Project\InfoWorld'
         failOnStartupError: true
-        startupTimeoutMs: 61000
+        startupTimeoutMs: 62000

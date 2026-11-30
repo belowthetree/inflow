@@ -27,12 +27,12 @@ target/mcp-round18/<task-id>/
 
 ## 2. 当前 MCP 能力与边界
 
-当前 `iw-cli` 提供 10 个工具：
+当前 `iw-cli` 提供 16 个工具（2026-11-30 工具补充后；工具补充前为 10 个）：
 
-- info：`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`
-- memory：`memory_status`、`memory_overview`、`memory_find`、`memory_read`（需显式 `--allow-memory-read`）
+- info（12）：`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`
+- memory（4）：`memory_status`、`memory_overview`、`memory_find`、`memory_read`（需显式 `--allow-memory-read`）
 
-当前**没有**流水线设置、任务详情、关联或叙事读取工具，MCP stdio 服务本身也不启动后台 Worker。因此 V09–V12 是能力/集成边界验证，不应通过直接读库来补洞。
+`info_job_details` 返回任意任务的 `{job, pipeline}`（非流水线 `pipeline=null`）；`info_pipeline_settings_update` 需要 `--allow-write` 且非法值零写入；叙事形成仍依赖真实模型（无模型时 `narrative_update` 跳过）。MCP stdio 服务本身不启动后台 Worker。
 
 ## 3. 通用 MCP 调用形状
 
@@ -115,23 +115,20 @@ target/mcp-round18/<task-id>/
 ### V09：任务详情的阶段结果、错误与日志
 
 - 目标：验证 `JobDetails` 中三阶段、逐 attempt 结果、失败错误和最新日志；同时覆盖非流水线 `pipeline=null`。
-- 当前阻塞：现有 MCP 没有 `get_job_details` 或等价工具；不能用 `info_job_status` 代替，也不能直接读库后宣称 MCP 验证通过。
-- 可执行部分：通过 `tools/list` 记录能力缺口；将任务标“受限”，附所需只读 MCP 工具建议。若后续版本已增加该工具，则按实际 schema 执行完整验证。
-- 状态：受限（2026-11-30 21:07–21:21，本会话执行；记录见 §7）。
+- 当前工具：2026-11-30 已补 `info_job_details(job_id)`；返回 `{job, pipeline}`，非流水线 `pipeline=null`。
+- 状态：通过（2026-11-30 23:24 工具补充后重验；记录见 §9；工具补充前的受限记录见 §7）。
 
 ### V10：流水线设置的读取、保存与非法值
 
 - 目标：读取 definitions/三工序；修改启停和选项；重开确认；未知 stage/option、错误类型、越界、空/非法数字均不写旧设置。
-- 当前阻塞：现有 MCP 没有 `get_pipeline_settings` / `update_pipeline_settings` 工具；不能通过桌面 command 代替 MCP 结果。
-- 可执行部分：记录 `tools/list` 缺口并标受限。若后续已暴露工具，补做完整 round-trip 和失败零写入。
-- 状态：受限（2026-11-30 21:07–21:21，本会话执行；记录见 §7）。
+- 当前工具：2026-11-30 已补 `info_pipeline_settings_get` 与需要 `--allow-write` 的 `info_pipeline_settings_update`。
+- 状态：通过（2026-11-30 23:24 工具补充后重验；记录见 §9）。
 
 ### V11：动态关联与叙事的 MCP 可见性
 
 - 目标：验证同仓库文件形成项目叙事；城市地点+机票+天气形成旅行/出差叙事；同一 item 属于两个叙事；增长/缩边/拆分后成员正确。
-- 当前阻塞：现有 MCP 没有 list/get narratives 或 relations 工具；`info_get` 不包含这些投影。不能用 SQLite 结果冒充 MCP 验证。
-- 可执行部分：记录能力缺口并标受限；如后续增加只读工具，再按 `docs/pipeline-narrative-design.md` 的样例执行。
-- 状态：受限（2026-11-30 21:07–21:21，本会话执行；记录见 §7）。
+- 当前工具：2026-11-30 已补 `info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`；叙事形成仍依赖真实模型（无模型时 `narrative_update` 跳过）。
+- 状态：受限（2026-11-30 23:24 重验：工具与规则关联已通过，叙事成员场景仍需隔离的真实模型；记录见 §9）。
 
 ### V12：真实模型质量与桌面 UI
 
@@ -170,17 +167,18 @@ target/mcp-round18/<task-id>/
 
 | 范围 | 数量 |
 | --- | ---: |
-| 通过 | V01–V08，共 8 项 |
-| 受限（能力/环境缺口，已复查） | V09–V12，共 4 项 |
+| 通过 | V01–V10，共 10 项（V09/V10 于 23:24 工具补充后重验通过） |
+| 受限（能力/环境缺口，已复查） | V11–V12，共 2 项；V11 的工具与规则关联已通过，叙事成员场景仍需真实模型 |
 | 失败 | 0 |
 | 待执行 | 0 |
-| 本会话已执行 | 12 项（2026-11-30 21:07–21:21；证据见 §7） |
+| 本会话已执行 | 12 项（2026-11-30 21:07–21:21；工具补充后 V09–V11 重验记录见 §9） |
 
 ## 7. 第 18 轮执行记录（本会话，2026-11-30）
 
 > 执行会话：DSH 桌面会话（root agent `lead`），基线 `129af18`，二进制 `<repo>/target/debug/infoworld.exe`。
 > 每项使用独立隔离目录 `<case-root>/data`；除 V05 的文档允许 Worker 触发、V07 的桌面 Worker、V08 的 DSH MCP 客户端外，全部经真实 MCP stdio `initialize` + `tools/list` + `tools/call`。
 > 证据统一保存在 `target/mcp-round18/<task-id>/`；本文所有路径均为占位符。
+> V09–V11 的 21:09 记录是 6 个新工具补充前的历史（证据归档在 `target/mcp-round18/archive-pre-tools/`）；工具补充后的重验见 §9。
 
 #### V01 执行记录（2026-11-30 21:07，Asia/Shanghai）
 - 状态：通过
@@ -282,8 +280,36 @@ target/mcp-round18/<task-id>/
 
 - 配置型 bundle：`<repo>/.dsh/bundles/infoworld-mcp/`（`package.json`、`cordis.patch.yml`、`locale/{en,zh}.json`、`icon.svg`、`README.md`），经 `plugin_manager install_bundle` 安装到 `desktop` profile。
 - patch 插入 `@deepseek-ai/dsh-mcp-client`：`serverName=infoworld`、`transport=stdio`、`failOnStartupError=true`、`startupTimeoutMs=61000`；验证阶段使用 `command=<repo>/target/debug/infoworld.exe` 与隔离目录，最终配置见下一条。
-- 模型侧工具名：`mcp__infoworld__info_{search,ask,job_status,get,update,capture}`。
+- 模型侧工具名（12 个，DSH 当前配置未授予 memory 读取）：`mcp__infoworld__info_{search,ask,job_status,get,update,capture,job_details,pipeline_settings_get,pipeline_settings_update,narratives_list,narratives_for_item,relations_for_item}`；2026-11-30 23:23 换用新二进制后重连，服务进程 PID 287792。
 - 当前（验证结束、用户确认后）配置：`command=%LOCALAPPDATA%\infoworld-mcp\bin\infoworld.exe`（工作区外的稳定副本），`args=--data-dir %USERPROFILE%\.infoworld --json mcp serve --stdio --allow-write`，即读写真实日常库；V01–V12 的证据全部产生于更早的隔离配置，未使用真实数据。
 - 为什么用工作区外副本：DSH 的子进程沙箱限制工作区内可执行文件写工作区外路径（实测工作区内的 `infoworld.exe` 打开 `%USERPROFILE%\.infoworld` 报 `runtime_acl_error`；复制到工作区外即正常）。重建 `iw-cli` 后需刷新该副本（见 bundle README 的 PowerShell 片段）并重新启用 bundle 或重启应用。
 - bundle patch 中的 `command`/`args`/`cwd` 是 DSH 配置所需的本机绝对路径；换机器、移动仓库或清理 `target/` 后需同步修改这几行（并先重新构建 `infoworld`），否则 MCP 连接会启动失败。
 - 权限边界：`info_capture`/`info_update` 需要 `--allow-write`；`info_ask` 需要 `--allow-ask`（真实 LLM 还需 `--allow-llm`）；4 个 memory 工具需要 `--allow-memory-read`；MCP 服务本身不启动后台 Worker。
+
+## 9. 工具补充后的重验（2026-11-30 23:24，Asia/Shanghai）
+
+> 本会话新增 6 个 MCP 工具（12 info + 4 memory），重建 `infoworld`、刷新 DSH 工作区外副本并在 DSH 重连后看到 12 个 `mcp__infoworld__*` 工具；以下三项用独立隔离目录重新执行。21:09 的历史受限记录见 §7，旧证据归档在 `target/mcp-round18/archive-pre-tools/`。
+
+#### V09 重验记录（2026-11-30 23:24，Asia/Shanghai）
+- 状态：通过
+- 执行环境：工具补充后的工作区（未提交）；Windows 11 10.0.22631；客户端 round18-verifier（真实 stdio JSON-RPC 2.0）；隔离目录 `<case-root>/data`
+- 实际调用：`info_capture` → `info_job_status(item_id)` → `info_job_details(embed job)` → 外部 `infoworld process`（文档允许的 Worker 触发）→ `info_job_status` 轮询 → `info_job_details(process_pipeline job)` → `info_job_details` 非法/未知 id
+- 关键断言：13 项全过。`embed_document` 任务 `pipeline=null` 且任务行含 id/type/status；`process_pipeline` 收敛 succeeded 后 pipeline 非 null，stages 为 `semantic_classification`(skipped/skip)、`relation_build`(succeeded/continue)、`narrative_update`(skipped/skip)，attempt=1、ordinal=10/20/30、logs=7、settings.stages=3、errorCode=null；非法 job_id → `validation_error`（field=job_id），未知 job → `job_not_found`
+- 证据：`target/mcp-round18/V09/`（`result.json`、`requests.jsonl`、`responses.jsonl`、`worker.json`）
+- 失败/限制：无
+
+#### V10 重验记录（2026-11-30 23:24，Asia/Shanghai）
+- 状态：通过
+- 执行环境：同上；服务参数 `--allow-write`
+- 实际调用：`info_pipeline_settings_get` → `info_pipeline_settings_update`（合法改全局/工序启停与 max_tags/min_score）→ get → 四种非法 update（未知 stage、未知 option、错误类型、越界）各一次，每次失败后 get 复核 → 关闭重开 get
+- 关键断言：12 项全过。默认 version=1、enabled=true、3 stages、definitions ordinal 10/20/30 且选项含类型/范围；合法更新后 `semantic_classification.enabled=false`、`max_tags=5`、`relation_build.min_score=0.7`，重开后保持；四种非法均返回 `validation_error`（details 含 stage_id/option/field 等）且每次 get 与更新前完全一致（零写入）
+- 证据：`target/mcp-round18/V10/`
+- 失败/限制：无
+
+#### V11 重验记录（2026-11-30 23:24，Asia/Shanghai）
+- 状态：受限
+- 执行环境：同上；两个同关键词虚构条目经外部 process 处理
+- 实际调用：`info_capture` ×2 → 外部 `process` → `info_relations_for_item` → `info_narratives_list` → `info_narratives_for_item` → 非法/未知 item
+- 关键断言：7 项全过。规则关联返回 1 条（两个 item、score=0.4、evidence 对象、无自环）；`info_narratives_list` 返回 limit/offset/count 且当前 0 条；`info_narratives_for_item` 形状正确、当前 0 条；非法 id → `validation_error`，未知 item → `item_not_found`
+- 证据：`target/mcp-round18/V11/`
+- 失败/限制：叙事形成（项目/旅行/同一 item 两个叙事/增长缩边拆分）仍需隔离的真实模型；无模型时 `narrative_update` 跳过，不能据此宣称叙事通过，故本项保持受限
