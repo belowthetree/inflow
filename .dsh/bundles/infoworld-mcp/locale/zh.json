@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "InfoWorld 信息管家 MCP",
+    "description": "通过 stdio 把本地 InfoWorld 信息管家接入为 MCP 服务器，把 info_search、info_get、info_job_status、info_capture 等工具暴露为 mcp__infoworld__* 工具。读取使用连接参数中的隔离数据目录；写入还需要 --allow-write 开关；收入 URL 只保存元数据，不会联网抓取。禁用该 bundle 即移除这些工具。"
+  }
+}

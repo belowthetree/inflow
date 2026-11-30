@@ -112,3 +112,5 @@
 - M8 的 whisper-cli/真实模型、签名、干净 Win11 等发布缺口不因本轮而改变。
 
 所有受影响模块文档、docs 索引、desktop-contract、根 README、implementation-plan 与新模块 rust-pipeline 均已同步；新增模块也加入 `.dsh/skills/dev` 的后续阅读索引。
+
+后续真实 MCP/桌面验证由其他会话按 [`mcp-verification-round18.md`](mcp-verification-round18.md) 逐项领取。2026-11-30 的验证会话已执行 V01–V12（8 通过 / 4 受限 / 0 失败），逐项记录与证据见该文档 §7；V09–V11 的能力缺口仍需新增 MCP 只读工具，V12 仍需隔离的真实模型与桌面自动化。

@@ -40,6 +40,7 @@
 - 输出/正文/搜索预算：`max_output_chars` 默认 16,000（下限 256），正文 8,000，搜索 limit 20；`memory_find` limit 100、`memory_read` limit 8,000/offset 1,000,000。
 - 越权调用返回结构化 `{ok:false,error}`（`scope_not_allowed`、`memory_scope_not_allowed` 等），不执行工具；`list_tools` 只列出已授权工具。
 - stdio 用 `rmcp` 行分隔 JSON 帧；业务日志走 stderr，`main.rs` 在锁定 stdio 前先接管 MCP 分支。
+- 第 18 轮已在 DSH desktop（`@deepseek-ai/dsh-mcp-client`，stdio）中作为真实外部客户端接入并验证 `initialize`/`tools/list`/`tools/call` 与重连；配置型 bundle 位于 `.dsh/bundles/infoworld-mcp/`（隔离数据目录 + `--allow-write`），结果见 [`../mcp-verification-round18.md`](../mcp-verification-round18.md) §7。
 
 ## 不变量与安全约束
 
@@ -54,7 +55,8 @@
 - 没有常驻核心/`core *` 命令；跨进程并发写依赖 SQLite 锁与任务租约，不提供守护进程。
 - MCP 只支持 stdio；HTTP/SSE 传输未实现。
 - `memory:write` 无工具，CLI 也无可写记忆命令之外的管理入口（更新设置、遗忘等仍限 API 能力）。
-- 真实外部 MCP 客户端（Claude Desktop 等）未在本仓库自动化验收；stdio 测试用协议帧模拟。
+- 真实外部 MCP 客户端未进入仓库自动化门禁；第 18 轮已用 DSH desktop 手工验证真实客户端（`docs/mcp-verification-round18.md` §7 V08），stdio 测试仍用协议帧模拟。
+- 第 18 轮验证确认仍缺任务详情（`get_job_details` 等价）、流水线设置、关联/叙事只读工具；V09–V11 因此标受限，不能用直接读库替代。
 - 真实 LLM/嵌入远端调用依赖用户配置，自动化只用本地 mock/脚本 provider。
 
 ## 测试
@@ -70,4 +72,5 @@ M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **
 
 ## 变更记录
 
+- 2026-11-30：第 18 轮真实 MCP 验证 V01–V12 完成（8 通过 / 4 受限）；新增 DSH 配置型 bundle `.dsh/bundles/infoworld-mcp/` 并安装到 desktop profile（`mcp__infoworld__*`），确认 job 详情/流水线设置/叙事关联仍无 MCP 工具。涉及 `.dsh/bundles/infoworld-mcp/**`、`docs/mcp-verification-round18.md`；验证：`target/mcp-round18/harness/run_cases.py` V01–V06 通过、V07/V08 通过、V09–V12 受限。
 - 2026-11-29：M7 交付 clap 16 顶级/31 叶子与 rmcp 10 工具、权限/预算、真实 stdio；M8 T1 删除 Python `cli.py`/`mcp_server.py` 后，本文件成为 CLI/MCP 当前状态文档。涉及 `crates/iw-cli/**`、`docs/modules/{cli,mcp}.md`（归档）；验证：`cargo test -p iw-cli` 57 passed，全仓 1491 passed（M7 基线；M8 T1 复跑见 round17）。

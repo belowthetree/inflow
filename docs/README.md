@@ -44,6 +44,7 @@
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
 | [`background-organization-agent-design.md`](background-organization-agent-design.md) | Python 时期的历史目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、持久运行轨迹；当前 Rust 流水线以新设计为准 |
 | [`pipeline-narrative-design.md`](pipeline-narrative-design.md) | 本轮实施契约：可扩展任务流水线、Agent 分类/标签、动态无向关联、多对多叙事、设置与任务日志/结果详情 |
+| [`mcp-verification-round18.md`](mcp-verification-round18.md) | 供其他会话逐项领取的 MCP 验证任务：真实 stdio 调用、隔离夹具、证据格式、结果状态与能力缺口 |
 
 设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 `desktop-contract.md`。
 

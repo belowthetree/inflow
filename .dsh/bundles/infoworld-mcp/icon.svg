@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <mask id="iw-lens-hole" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
+      <rect width="36" height="36" fill="#ffffff"/>
+      <circle cx="24" cy="21.5" r="3.05" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#iw-lens-hole)">
+    <rect x="6.5" y="5" width="17" height="21" rx="3.5" fill="#3E7FC1"/>
+    <rect x="10" y="9.5" width="10" height="2" rx="1" fill="#EAF2FA"/>
+    <rect x="10" y="13.5" width="7" height="2" rx="1" fill="#EAF2FA"/>
+    <rect x="10" y="17.5" width="9" height="2" rx="1" fill="#EAF2FA"/>
+  </g>
+  <circle cx="24" cy="21.5" r="5" stroke="#16324F" stroke-width="2.4"/>
+  <path d="M27.8 25.3 31 28.5" stroke="#16324F" stroke-width="2.8" stroke-linecap="round"/>
+</svg>
