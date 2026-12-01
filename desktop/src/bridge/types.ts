@@ -15,6 +15,8 @@
 
 export * from "./generated";
 
+import whisperCatalogFixture from "../test/fixtures/whisper-catalog.json";
+
 import type {
   ItemType,
   JobStatus,
@@ -184,53 +186,19 @@ export const DEFAULT_MODEL_PRESET = MODEL_PROVIDER_PRESETS[0];
 /**
  * 浏览器 Mock 的固定 whisper 模型目录。
  *
- * 真实目录由 `iw-core` 编译内置并带 SHA1；Mock 只用于界面预览，不下载、
- * 不读写本机文件。列表顺序与核心保持一致。
+ * 数据来自核心导出的 `desktop/src/test/fixtures/whisper-catalog.json`
+ * （`cargo run -p iw-core --bin export -- --fixtures desktop/src/test/fixtures`），
+ * 即内置 catalog 的公开字段（id/label/fileName/sizeBytes/sha1）；Mock 不再手写
+ * 第二份文案与字节数。真实目录由 `iw-core` 编译内置并带 SHA1；Mock 只用于界面
+ * 预览，不下载、不读写本机文件。列表顺序与核心保持一致。
  */
-export const MOCK_WHISPER_PROFILES: WhisperModelProfileInfo[] = [
-  {
-    id: "tiny",
-    fileName: "ggml-tiny.bin",
-    label: "tiny（75 MiB，兜底）",
-    sizeBytes: 77_691_713,
-  },
-  {
-    id: "base",
-    fileName: "ggml-base.bin",
-    label: "base（142 MiB）",
-    sizeBytes: 147_951_465,
-  },
-  {
-    id: "small",
-    fileName: "ggml-small.bin",
-    label: "small（466 MiB，中文起点）",
-    sizeBytes: 487_601_967,
-  },
-  {
-    id: "medium",
-    fileName: "ggml-medium.bin",
-    label: "medium（1.5 GiB）",
-    sizeBytes: 1_533_763_059,
-  },
-  {
-    id: "large-v3",
-    fileName: "ggml-large-v3.bin",
-    label: "large-v3（2.9 GiB）",
-    sizeBytes: 3_095_033_483,
-  },
-  {
-    id: "large-v3-turbo",
-    fileName: "ggml-large-v3-turbo.bin",
-    label: "large-v3-turbo（1.5 GiB）",
-    sizeBytes: 1_624_555_275,
-  },
-  {
-    id: "large-v3-turbo-q5_0",
-    fileName: "ggml-large-v3-turbo-q5_0.bin",
-    label: "large-v3-turbo-q5_0（547 MiB，推荐）",
-    sizeBytes: 574_041_195,
-  },
-];
+export const MOCK_WHISPER_PROFILES: WhisperModelProfileInfo[] =
+  whisperCatalogFixture.map(({ id, fileName, label, sizeBytes }) => ({
+    id,
+    fileName,
+    label,
+    sizeBytes,
+  }));
 
 /** 模型状态缺省值：未配置、不可用，但目录可用。 */
 export const DEFAULT_WHISPER_MODEL_STATUS: WhisperModelStatus = {

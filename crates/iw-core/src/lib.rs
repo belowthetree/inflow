@@ -29,6 +29,7 @@ mod pipeline;
 mod pipeline_model;
 mod rag;
 pub mod text;
+mod wire;
 
 pub use crate::core::IwCore;
 pub use iw_agent::AgentMode;

@@ -173,7 +173,7 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::model_settings`].
     pub fn desktop_model_settings(&self) -> Result<ModelSettings> {
-        decode_wire(self.model_settings()?, "model settings")
+        Ok(ModelSettings::from(self.model_settings_wire()?))
     }
 
     /// Replace the provider list/active provider and return the new settings.
@@ -193,7 +193,9 @@ impl IwCore {
             "providers": providers,
             "active_provider": patch.active_provider,
         });
-        decode_wire(self.save_model_providers(&request)?, "model settings")
+        Ok(ModelSettings::from(
+            self.save_model_providers_wire(&request)?,
+        ))
     }
 
     /// Write or clear one provider's write-only credential and return settings.
@@ -206,7 +208,9 @@ impl IwCore {
         input: &ModelProviderKeyInput,
     ) -> Result<ModelSettings> {
         let request = model_key_patch_value(input);
-        decode_wire(self.update_model_provider_key(&request)?, "model settings")
+        Ok(ModelSettings::from(
+            self.update_model_provider_key_wire(&request)?,
+        ))
     }
 
     /// Discover a provider's models from the settings draft (read-only).
@@ -216,7 +220,7 @@ impl IwCore {
     /// The same errors as [`IwCore::list_models`].
     pub fn desktop_list_models(&self, input: &ModelListInput) -> Result<ModelList> {
         let options = model_list_options(input);
-        decode_wire(self.list_models(Some(&options))?, "model list")
+        Ok(ModelList::from(self.list_models_wire(Some(&options))?))
     }
 
     /// Send one tiny chat request with the settings draft (read-only).
@@ -226,7 +230,7 @@ impl IwCore {
     /// The same errors as [`IwCore::test_model`].
     pub fn desktop_test_model(&self, input: &ModelProbeInput) -> Result<ModelProbe> {
         let options = model_probe_options(input);
-        decode_wire(self.test_model(Some(&options))?, "model probe")
+        Ok(ModelProbe::from(self.test_model_wire(Some(&options))?))
     }
 
     /// The running data directory plus a pending locator change.

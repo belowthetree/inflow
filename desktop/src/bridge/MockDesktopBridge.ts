@@ -51,6 +51,7 @@ import {
   DEFAULT_PARSING_STATUS,
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "./types";
+import pipelineDefinitionsFixture from "../test/fixtures/pipeline-definitions.json";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -86,99 +87,13 @@ const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
 /**
  * 浏览器预览的流水线工序定义。
  *
- * 与核心 `PipelineRegistry::builtin` 的三个内置工序保持同一 id、ordinal 与
- * 选项 key/kind/default/min/max；这里只是核心的 Mock 替身，界面仍只读
- * definitions 渲染，不复制核心业务默认值。导出给测试桩复用同一份定义。
+ * 数据来自核心导出的 `desktop/src/test/fixtures/pipeline-definitions.json`
+ * （`cargo run -p iw-core --bin export -- --fixtures desktop/src/test/fixtures`），
+ * 与 `PipelineRegistry::builtin()` 的 id/ordinal/选项 key/kind/default/min/max
+ * 逐字一致；Mock 不再手写第二份规则。导出给测试桩复用同一份定义。
  */
-export const MOCK_PIPELINE_STAGE_DEFINITIONS: PipelineStageDefinition[] = [
-  {
-    id: "semantic_classification",
-    name: "Agent 语义分类",
-    description: "阅读当前信息，产出一个分类和一组关键词标签。",
-    ordinal: 10,
-    options: [
-      {
-        key: "max_tags",
-        label: "标签数量上限",
-        description: "单次 Agent 分类最多保留的标签数。",
-        kind: "integer",
-        default: 8,
-        min: 0,
-        max: 12,
-      },
-      {
-        key: "allow_cloud",
-        label: "允许云端模型",
-        description: "仅当条目也允许云端处理时生效。",
-        kind: "boolean",
-        default: false,
-        min: null,
-        max: null,
-      },
-    ],
-  },
-  {
-    id: "relation_build",
-    name: "动态关联",
-    description: "按共享分类与关键词标签重建当前信息的关联和证据。",
-    ordinal: 20,
-    options: [
-      {
-        key: "min_score",
-        label: "最低关联分数",
-        description: "相同分类计 0.4，每个共享标签增加 0.3。",
-        kind: "number",
-        default: 0.4,
-        min: 0,
-        max: 1,
-      },
-      {
-        key: "max_candidates",
-        label: "候选数量上限",
-        description: "每次重建最多保留的高分关联数量。",
-        kind: "integer",
-        default: 50,
-        min: 1,
-        max: 200,
-      },
-    ],
-  },
-  {
-    id: "narrative_update",
-    name: "叙事更新",
-    description: "列举关联信息的多个可能用途，并更新多对多叙事索引。",
-    ordinal: 30,
-    options: [
-      {
-        key: "max_narratives",
-        label: "叙事数量上限",
-        description: "一个关联组件单次最多更新的叙事数量。",
-        kind: "integer",
-        default: 4,
-        min: 1,
-        max: 8,
-      },
-      {
-        key: "max_items",
-        label: "叙事信息上限",
-        description: "发送给模型和单个叙事允许引用的最大信息数。",
-        kind: "integer",
-        default: 12,
-        min: 2,
-        max: 50,
-      },
-      {
-        key: "allow_cloud",
-        label: "允许云端模型",
-        description: "目标与每条参考信息都必须独立允许云端处理。",
-        kind: "boolean",
-        default: false,
-        min: null,
-        max: null,
-      },
-    ],
-  },
-];
+export const MOCK_PIPELINE_STAGE_DEFINITIONS: PipelineStageDefinition[] =
+  pipelineDefinitionsFixture as unknown as PipelineStageDefinition[];
 
 interface MockAgentRun {
   sessionId: string;

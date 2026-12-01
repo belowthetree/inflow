@@ -1,7 +1,21 @@
-//! Deterministic `ts-rs` export for the desktop vertical slice.
+//! Deterministic `ts-rs` export and core data fixtures for the desktop.
+//!
+//! Two kinds of artifacts are generated from the same compiled-in contracts:
+//!
+//! * the TypeScript wire bindings under `desktop/src/bridge/generated`;
+//! * the JSON fixtures under `desktop/src/test/fixtures` that let the desktop
+//!   Mock bridge render the pipeline stage definitions and the whisper model
+//!   catalog without keeping a second hand-written copy of the core rules.
+//!
+//! A test regenerates both into a temporary directory and compares them
+//! byte-for-byte with the checked-in files, so stale fixtures fail the build.
 
 use std::path::Path;
+
+use serde::Serialize;
 use ts_rs::{Config, ExportError, TS};
+
+use iw_pipeline::{PipelineRegistry, StageDefinition};
 
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
@@ -99,6 +113,87 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     WhisperDownloadProgress::export_all(&config)?;
     WhisperDownloadCancelResult::export_all(&config)?;
     write_index(output)
+}
+
+/// Checked-in JSON fixtures consumed by the desktop Mock bridge.
+pub const FIXTURES_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../desktop/src/test/fixtures"
+);
+
+/// The built-in pipeline stage definitions, exactly as the core registers them.
+pub const PIPELINE_DEFINITIONS_FILE: &str = "pipeline-definitions.json";
+
+/// The compiled-in whisper model catalog restricted to its public fields.
+pub const WHISPER_CATALOG_FILE: &str = "whisper-catalog.json";
+
+/// One whisper catalog profile as published to the desktop fixture.
+///
+/// Only the fields a caller may see are exported. The download URL and every
+/// filesystem path stay inside the core, matching the `WhisperModelProfileInfo`
+/// wire DTO plus the frozen SHA1 used for verification.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WhisperCatalogEntry<'a> {
+    id: &'a str,
+    label: &'a str,
+    file_name: &'a str,
+    size_bytes: u64,
+    sha1: &'a str,
+}
+
+/// Regenerate the checked-in core data fixtures for the desktop Mock bridge.
+pub fn export_fixtures() -> Result<Vec<String>, ExportError> {
+    export_fixtures_to(Path::new(FIXTURES_DIR))
+}
+
+/// Write `pipeline-definitions.json` and `whisper-catalog.json` below `output`.
+///
+/// The pipeline file is [`PipelineRegistry::builtin`]'s definition list serialised
+/// with the frozen stage contract; the whisper file is
+/// [`WhisperModelCatalog::builtin`] limited to [`WhisperCatalogEntry`]. Both are
+/// deterministic, so the checked-in copies can be byte-compared.
+///
+/// # Errors
+///
+/// `ExportError::Io` when the directory or a file cannot be written. A built-in
+/// registry that fails its own validation is reported the same way: the frozen
+/// contract is broken and no fixture may be produced.
+pub fn export_fixtures_to(output: &Path) -> Result<Vec<String>, ExportError> {
+    std::fs::create_dir_all(output)?;
+
+    let definitions: Vec<StageDefinition> = PipelineRegistry::builtin()
+        .map_err(|error| ExportError::Io(std::io::Error::other(error)))?
+        .definitions();
+    write_fixture(output, PIPELINE_DEFINITIONS_FILE, &definitions)?;
+
+    let catalog = crate::models::WhisperModelCatalog::builtin();
+    let profiles: Vec<WhisperCatalogEntry<'_>> = catalog
+        .profiles()
+        .iter()
+        .map(|profile| WhisperCatalogEntry {
+            id: &profile.id,
+            label: &profile.label,
+            file_name: &profile.file_name,
+            size_bytes: profile.size_bytes,
+            sha1: &profile.sha1,
+        })
+        .collect();
+    write_fixture(output, WHISPER_CATALOG_FILE, &profiles)?;
+
+    Ok(vec![
+        PIPELINE_DEFINITIONS_FILE.to_owned(),
+        WHISPER_CATALOG_FILE.to_owned(),
+    ])
+}
+
+/// Serialise one fixture deterministically with a trailing newline.
+fn write_fixture<T: Serialize>(output: &Path, name: &str, value: &T) -> Result<(), ExportError> {
+    let mut text = serde_json::to_string_pretty(value)
+        .map_err(|error| ExportError::Io(std::io::Error::other(error)))?;
+    text.push('\n');
+    std::fs::write(output.join(name), text)?;
+    Ok(())
 }
 
 /// Remove stale bindings without deleting their parent directory. Some Windows
@@ -362,6 +457,92 @@ mod tests {
                 }
                 let checked_in = read(Path::new(GENERATED_DIR), file);
                 assert_eq!(&checked_in, contents, "stale checked-in binding: {file}");
+            }
+        });
+    }
+
+    #[test]
+    fn checked_in_core_fixtures_match_the_live_export() {
+        iw_testkit::with_temp_dir(|directory| {
+            let mut exported = export_fixtures_to(directory).expect("fixture export");
+            exported.sort();
+            assert_eq!(
+                exported,
+                vec![
+                    PIPELINE_DEFINITIONS_FILE.to_owned(),
+                    WHISPER_CATALOG_FILE.to_owned()
+                ],
+                "unexpected fixture file list"
+            );
+
+            for file in &exported {
+                let live = read(directory, file);
+                let checked_in = std::fs::read_to_string(Path::new(FIXTURES_DIR).join(file))
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "missing checked-in fixture {file}: {error}; rerun \
+                             `cargo run -p iw-core --bin export -- --fixtures desktop/src/test/fixtures`"
+                        )
+                    });
+                assert_eq!(
+                    checked_in, live,
+                    "stale checked-in fixture {file}: rerun \
+                     `cargo run -p iw-core --bin export -- --fixtures desktop/src/test/fixtures`"
+                );
+            }
+
+            // The byte comparison alone would also pass if the export silently
+            // stopped emitting the frozen contracts, so pin the expected shape.
+            let pipeline: serde_json::Value =
+                serde_json::from_str(&read(directory, PIPELINE_DEFINITIONS_FILE))
+                    .expect("pipeline fixture is valid JSON");
+            let stages = pipeline.as_array().expect("pipeline fixture is an array");
+            let stage_ids: Vec<&str> = stages
+                .iter()
+                .map(|stage| stage["id"].as_str().unwrap_or_default())
+                .collect();
+            assert_eq!(
+                stage_ids,
+                vec![
+                    "semantic_classification",
+                    "relation_build",
+                    "narrative_update"
+                ]
+            );
+            let allow_cloud: Vec<&serde_json::Value> = stages
+                .iter()
+                .flat_map(|stage| {
+                    stage["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|option| option["key"] == "allow_cloud")
+                })
+                .collect();
+            assert_eq!(allow_cloud.len(), 2, "both agent stages opt in to cloud");
+            for option in allow_cloud {
+                assert_eq!(option["kind"], "boolean");
+                assert_eq!(option["default"], true);
+            }
+
+            let whisper: serde_json::Value =
+                serde_json::from_str(&read(directory, WHISPER_CATALOG_FILE))
+                    .expect("whisper fixture is valid JSON");
+            let profiles = whisper.as_array().expect("whisper fixture is an array");
+            assert_eq!(profiles.len(), 7);
+            for profile in profiles {
+                assert!(profile.get("url").is_none(), "fixture must not carry a URL");
+                assert!(
+                    profile.get("path").is_none(),
+                    "fixture must not carry a path"
+                );
+                let sha1 = profile["sha1"].as_str().expect("sha1 is a string");
+                assert_eq!(sha1.len(), 40);
+                assert!(sha1.chars().all(|character| character.is_ascii_hexdigit()));
+                assert_eq!(
+                    profile["fileName"],
+                    format!("ggml-{}.bin", profile["id"].as_str().unwrap_or_default())
+                );
             }
         });
     }

@@ -339,6 +339,8 @@ iw-domain (零 I/O)
 > **落地状态（2026-12-01）**：Phase 0 与 Phase 1 已完成并通过全量门禁（workspace 1658 passed、桌面 Rust 16、前端 149），执行细节与逐批审查见 [`implementation-review-round19.md`](implementation-review-round19.md)。Phase 2/3 未开始。
 >
 > **Phase 2 Batch A（2026-12-02）**：A6（JobTypeSpec 单点表）、A5（设置持久化/错误映射收敛）、A1a（Value 接口 golden 测试）已落地，workspace 1668 passed；见 [`implementation-review-round20.md`](implementation-review-round20.md)。A1b（typed wire 实现）、A3（Mock fixture）与 Phase 3 未开始。
+>
+> **Phase 2 Batch B（2026-12-02）**：A1b 试点完成 model 组（删除 5 条 `decode_wire`），A3 完成 Mock fixture 驱动；workspace 1669 passed；见 [`implementation-review-round21.md`](implementation-review-round21.md)。剩余 7 条 `decode_wire`（agent 6 + parsing 1）与 Phase 3 未开始。
 
 ### Phase 0：清理与门禁（0.5 天，低风险）
 

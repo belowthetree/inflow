@@ -3,8 +3,24 @@ import { DesktopBridgeError } from "./DesktopBridge";
 import { MockDesktopBridge } from "./MockDesktopBridge";
 import { createDesktopBridge } from "./createDesktopBridge";
 import type { ModelProviderInput, PipelineSettings } from "./types";
+import pipelineDefinitions from "../test/fixtures/pipeline-definitions.json";
 
 const fixedNow = () => new Date("2026-01-02T03:04:05.000Z");
+
+/**
+ * 核心导出的工序选项默认值。
+ *
+ * Mock 的定义来自同一份 fixture，这里不再把默认值抄第二遍：核心改默认值后
+ * 只需重新导出 fixture，断言自动跟随。
+ */
+function fixtureDefault(stageId: string, key: string): boolean | number | string {
+  const stage = pipelineDefinitions.find((candidate) => candidate.id === stageId);
+  const option = stage?.options.find((candidate) => candidate.key === key);
+  if (!option) {
+    throw new Error(`fixture 缺少 ${stageId}.${key}`);
+  }
+  return option.default;
+}
 
 describe("MockDesktopBridge", () => {
   it("从空库收入文本，标题取首行并保留正文", async () => {
@@ -497,7 +513,7 @@ describe("MockDesktopBridge", () => {
     ).toEqual([true, true, true]);
     expect(view.settings.stages[0].options).toEqual({
       max_tags: 8,
-      allow_cloud: false,
+      allow_cloud: fixtureDefault("semantic_classification", "allow_cloud"),
     });
     expect(view.settings.stages[1].options).toEqual({
       min_score: 0.4,
@@ -506,7 +522,7 @@ describe("MockDesktopBridge", () => {
     expect(view.settings.stages[2].options).toEqual({
       max_narratives: 4,
       max_items: 12,
-      allow_cloud: false,
+      allow_cloud: fixtureDefault("narrative_update", "allow_cloud"),
     });
     expect(view.definitions[1].options[0]).toMatchObject({
       key: "min_score",

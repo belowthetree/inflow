@@ -62,6 +62,8 @@ use iw_storage::vectors;
 use serde_json::{json, Map, Value};
 
 use crate::core::IwCore;
+use crate::dto::{ApiKeySource, ModelProviderKind};
+use crate::wire::{to_value, ModelListWire, ModelProbeWire, ModelProviderWire, ModelSettingsWire};
 
 /// Stable wire names of the vector-index status when no generation exists.
 const STATUS_DISABLED: &str = "disabled";
@@ -322,8 +324,17 @@ impl IwCore {
     /// `storage_error` while reading settings, and credential-file errors while
     /// observing a provider slot's existence.
     pub fn model_settings(&self) -> Result<Value> {
+        to_value("model settings", &self.model_settings_wire()?)
+    }
+
+    /// The typed payload behind [`IwCore::model_settings`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::model_settings`].
+    pub(crate) fn model_settings_wire(&self) -> Result<ModelSettingsWire> {
         let settings = self.load_rag_state()?;
-        let mut entries: Vec<Value> = Vec::with_capacity(settings.providers.len());
+        let mut providers = Vec::with_capacity(settings.providers.len());
         let mut active_available = false;
         for provider in &settings.providers {
             let has_stored = self.secrets().api_key_configured(&provider.id)?;
@@ -332,24 +343,24 @@ impl IwCore {
             if provider.id == settings.active_provider {
                 active_available = available;
             }
-            entries.push(json!({
-                "id": provider.id,
-                "label": provider.label,
-                "kind": provider.kind.as_str(),
-                "model": provider.model,
-                "enabled_models": provider.enabled_models,
-                "base_url": provider.base_url,
-                "api_key_env": provider.api_key_env,
-                "api_key_configured": auth.api_key_configured,
-                "api_key_source": auth.api_key_source.as_str(),
-                "available": available,
-            }));
+            providers.push(ModelProviderWire {
+                id: provider.id.clone(),
+                label: provider.label.clone(),
+                kind: ModelProviderKind::from(provider.kind),
+                model: provider.model.clone(),
+                enabled_models: provider.enabled_models.clone(),
+                base_url: provider.base_url.clone(),
+                api_key_env: provider.api_key_env.clone(),
+                api_key_configured: auth.api_key_configured,
+                api_key_source: ApiKeySource::from(auth.api_key_source),
+                available,
+            });
         }
-        Ok(json!({
-            "active_provider": settings.active_provider,
-            "available": active_available,
-            "providers": entries,
-        }))
+        Ok(ModelSettingsWire {
+            active_provider: settings.active_provider.clone(),
+            available: active_available,
+            providers,
+        })
     }
 
     /// Replace the whole provider list and active provider atomically.
@@ -368,6 +379,15 @@ impl IwCore {
     /// before the write, `storage_error` when saving fails, and secret-file
     /// errors while applying the removals.
     pub fn save_model_providers(&self, patch: &Value) -> Result<Value> {
+        to_value("model settings", &self.save_model_providers_wire(patch)?)
+    }
+
+    /// The typed result behind [`IwCore::save_model_providers`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::save_model_providers`].
+    pub(crate) fn save_model_providers_wire(&self, patch: &Value) -> Result<ModelSettingsWire> {
         let patch = patch
             .as_object()
             .ok_or_else(|| IwError::validation("settings", "model settings must be an object"))?;
@@ -406,7 +426,7 @@ impl IwCore {
             // The legacy single-provider slot is intentionally untouched.
             self.secrets().clear_provider_api_key(&provider_id)?;
         }
-        self.model_settings()
+        self.model_settings_wire()
     }
 
     /// Save or clear one provider's write-only independent API key.
@@ -422,6 +442,21 @@ impl IwCore {
     /// `secret_not_supported` on a platform without a secret store, and
     /// storage/credential-file errors.
     pub fn update_model_provider_key(&self, patch: &Value) -> Result<Value> {
+        to_value(
+            "model settings",
+            &self.update_model_provider_key_wire(patch)?,
+        )
+    }
+
+    /// The typed result behind [`IwCore::update_model_provider_key`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::update_model_provider_key`].
+    pub(crate) fn update_model_provider_key_wire(
+        &self,
+        patch: &Value,
+    ) -> Result<ModelSettingsWire> {
         let patch = patch
             .as_object()
             .ok_or_else(|| IwError::validation("settings", "model settings must be an object"))?;
@@ -476,7 +511,7 @@ impl IwCore {
             let active_key = self.secrets().read_provider_api_key(&provider.id)?;
             build_chat_provider(&settings.llm(), active_key)?;
         }
-        self.model_settings()
+        self.model_settings_wire()
     }
 
     /// Discover the models a draft provider serves without persisting anything.
@@ -493,6 +528,15 @@ impl IwCore {
     /// `llm_unavailable` for offline/missing endpoint, and provider/transport
     /// errors from discovery (already scrubbed).
     pub fn list_models(&self, options: Option<&Value>) -> Result<Value> {
+        to_value("model list", &self.list_models_wire(options)?)
+    }
+
+    /// The typed result behind [`IwCore::list_models`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::list_models`].
+    pub(crate) fn list_models_wire(&self, options: Option<&Value>) -> Result<ModelListWire> {
         let connection = self.model_connection(options, false)?;
         let models = discover_models(
             &connection.provider,
@@ -500,10 +544,10 @@ impl IwCore {
             &connection.api_key_env,
             connection.api_key.as_deref(),
         )?;
-        Ok(json!({
-            "provider": connection.provider,
-            "models": models,
-        }))
+        Ok(ModelListWire {
+            provider: model_provider_kind(&connection.provider)?,
+            models,
+        })
     }
 
     /// Send one tiny chat request to a draft provider without persisting anything.
@@ -516,6 +560,15 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::list_models`], plus a missing model.
     pub fn test_model(&self, options: Option<&Value>) -> Result<Value> {
+        to_value("model probe", &self.test_model_wire(options)?)
+    }
+
+    /// The typed result behind [`IwCore::test_model`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::test_model`].
+    pub(crate) fn test_model_wire(&self, options: Option<&Value>) -> Result<ModelProbeWire> {
         let connection = self.model_connection(options, true)?;
         let probe = probe_chat(
             &connection.provider,
@@ -524,11 +577,11 @@ impl IwCore {
             &connection.api_key_env,
             connection.api_key.as_deref(),
         )?;
-        Ok(json!({
-            "provider": probe.provider,
-            "model": probe.model,
-            "reply": probe.reply,
-        }))
+        Ok(ModelProbeWire {
+            provider: model_provider_kind(&probe.provider)?,
+            model: probe.model,
+            reply: probe.reply,
+        })
     }
 
     /// Validate one read-only draft descriptor (no persistence, no writes).
@@ -801,6 +854,17 @@ struct DraftConnection {
 /// The offline/draft failure shape: `llm_unavailable` with a field detail.
 fn offline_draft_error(field: &str, message: &str) -> IwError {
     IwError::new(ErrorCode::LlmUnavailable, message).with_detail("field", field)
+}
+
+/// The DTO kind of one already-validated wire provider name.
+///
+/// Discovery and probing reject an unknown provider themselves, so a name that
+/// reaches this point is always one of the three stable tokens; the fallback is
+/// an internal contract error, never user input.
+fn model_provider_kind(raw: &str) -> Result<ModelProviderKind> {
+    ProviderKind::from_wire(raw)
+        .map(ModelProviderKind::from)
+        .ok_or_else(|| IwError::internal("the model payload names an unknown provider"))
 }
 
 /// Build the configured embedding provider, degrading to `None` on build errors.

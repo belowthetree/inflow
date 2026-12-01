@@ -1,0 +1,51 @@
+[
+  {
+    "id": "tiny",
+    "label": "tiny（75 MiB，兜底，中文质量差）",
+    "fileName": "ggml-tiny.bin",
+    "sizeBytes": 77691713,
+    "sha1": "bd577a113a864445d4c299885e0cb97d4ba92b5f"
+  },
+  {
+    "id": "base",
+    "label": "base（142 MiB，勉强可用）",
+    "fileName": "ggml-base.bin",
+    "sizeBytes": 147951465,
+    "sha1": "465707469ff3a37a2b9b8d8f89f2f99de7299dac"
+  },
+  {
+    "id": "small",
+    "label": "small（466 MiB，中文可用起点）",
+    "fileName": "ggml-small.bin",
+    "sizeBytes": 487601967,
+    "sha1": "55356645c2b361a969dfd0ef2c5a50d530afd8d5"
+  },
+  {
+    "id": "medium",
+    "label": "medium（1.5 GiB，质量优先）",
+    "fileName": "ggml-medium.bin",
+    "sizeBytes": 1533763059,
+    "sha1": "fd9727b6e1217c2f614f9b698455c4ffd82463b4"
+  },
+  {
+    "id": "large-v3",
+    "label": "large-v3（2.9 GiB，最高质量）",
+    "fileName": "ggml-large-v3.bin",
+    "sizeBytes": 3095033483,
+    "sha1": "ad82bf6a9043ceed055076d0fd39f5f186ff8062"
+  },
+  {
+    "id": "large-v3-turbo",
+    "label": "large-v3-turbo（1.5 GiB，速度优先）",
+    "fileName": "ggml-large-v3-turbo.bin",
+    "sizeBytes": 1624555275,
+    "sha1": "4af2b29d7ec73d781377bfd1758ca957a807e941"
+  },
+  {
+    "id": "large-v3-turbo-q5_0",
+    "label": "large-v3-turbo-q5_0（547 MiB，推荐折中）",
+    "fileName": "ggml-large-v3-turbo-q5_0.bin",
+    "sizeBytes": 574041195,
+    "sha1": "e050f7970618a659205450ad97eb95a18d69c9ee"
+  }
+]

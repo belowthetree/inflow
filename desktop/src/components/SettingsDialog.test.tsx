@@ -16,6 +16,17 @@ import {
 } from "../bridge/types";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
 import { TEST_STORAGE_SETTINGS, testPipelineSettingsView } from "../test/bridgeStub";
+import pipelineDefinitions from "../test/fixtures/pipeline-definitions.json";
+
+/** 核心导出的工序选项默认值：测试不重复写第二份默认规则。 */
+function fixtureDefault(stageId: string, key: string): boolean | number | string {
+  const stage = pipelineDefinitions.find((candidate) => candidate.id === stageId);
+  const option = stage?.options.find((candidate) => candidate.key === key);
+  if (!option) {
+    throw new Error(`fixture 缺少 ${stageId}.${key}`);
+  }
+  return option.default;
+}
 
 const status: ParsingStatus = {
   settings: { ...DEFAULT_PARSING_SETTINGS },
@@ -392,7 +403,11 @@ describe("SettingsDialog", () => {
     expect(saved?.stages[0]).toMatchObject({
       id: "semantic_classification",
       enabled: true,
-      options: { max_tags: 6, allow_cloud: true },
+      // 上面点击了一次布尔选项，保存值即 fixture 默认值的反值。
+      options: {
+        max_tags: 6,
+        allow_cloud: !fixtureDefault("semantic_classification", "allow_cloud"),
+      },
     });
     expect(saved?.stages[1]?.options.min_score).toBe(0.6);
     expect(saved?.stages[2]).toMatchObject({
