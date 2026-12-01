@@ -7,16 +7,16 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
     AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
-    CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobDetails, JobStatus,
-    LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
-    ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
-    ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings, ParsingStatus,
-    PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption, PipelineModelSettings,
-    PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
-    PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
-    PipelineStageSetting, SearchItemsResult, StorageSettings, StorageSource,
-    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
-    WhisperModelProfileInfo, WhisperModelStatus,
+    CaptureFileResult, CaptureTextInput, CaptureTextResult, DeleteItemResult, JobCounts,
+    JobDetails, JobStatus, LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput,
+    ModelProviderInput, ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings,
+    ModelProvidersPatch, ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings,
+    ParsingStatus, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
+    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
+    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
+    PipelineStageRunDetails, PipelineStageSetting, SearchItemsResult, StorageSettings,
+    StorageSource, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
+    WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -45,6 +45,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     CaptureFileResult::export_all(&config)?;
     LibraryItem::export_all(&config)?;
     SearchItemsResult::export_all(&config)?;
+    DeleteItemResult::export_all(&config)?;
     BackgroundJob::export_all(&config)?;
     JobCounts::export_all(&config)?;
     JobDetails::export_all(&config)?;

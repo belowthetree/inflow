@@ -379,6 +379,7 @@ export function App({ bridge }: AppProps) {
               listError={library.listError}
               query={library.query.trim()}
               onSelect={library.selectItem}
+              onDelete={library.deleteItem}
               onClearSearch={() => library.setQuery("")}
               onRetry={library.refresh}
             />

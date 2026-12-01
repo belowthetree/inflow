@@ -57,10 +57,10 @@
 ### 多对多叙事
 
 - `narratives` 保存 title/purpose_key/purpose/summary/status/origin/algorithm_version/revision；`narrative_items` 是独立复合主键成员表，只存 item id。一个 item 可属多个叙事。
-- 从同 attempt 的关系 affected 集合做去重 BFS，按当前边拆组件；旧邻接仍属于清理范围。无关系不创建叙事。
-- 每个组件有界选择成员，目标优先，正文仅当前 revision 且最多 1000 字。Agent 可返回多个用途，item_ids 必须来自实际输入且每个叙事至少两项。
+- 从同 attempt 的关系 affected 集合做去重 BFS，按当前边拆组件；旧邻接仍属于清理范围。无关系的**孤立 target** 不再直接跳过：单成员组件也调用一次模型，严格返回 1 条只含该 target 的叙事（`standalone=true`），其它无关系的 affected 成员仍跳过。
+- 每个组件有界选择成员，目标优先，正文仅当前 revision 且最多 1000 字。Agent 可返回多个用途，item_ids 必须来自实际输入且每个叙事至少两项；单成员组件例外，必须恰好一项。
 - 模型调用在事务外。提交时复核 job attempt、目标 revision、组件/关系/成员可见性、云策略与正文快照 SHA-256；变化为可重试 revision_conflict。
-- reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。未接管的 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。
+- reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。未接管的 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。单成员 proposal 只匹配“恰好同 target 的单成员 agent 叙事”，不会覆盖多成员叙事。
 - 无模型或云拒绝只把受影响 Agent 叙事标 stale，不清空。含不可上传成员的旧叙事不参与提案匹配，防止未发送给模型的成员被误删。
 - core 提供 `list_narratives(limit,offset)` 与 `narratives_for_item(item_id)`；本轮尚无叙事可视化页。
 
@@ -90,15 +90,17 @@
 | registry | 7 | 注册排序、重复 id/ordinal、定义/默认值校验 |
 | settings | 12 | 默认、round-trip、严格非法、fail-closed、未知字段 |
 | runner | 21 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开 |
-| classification | 16 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏 |
+| classification | 19 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏 |
 | relation | 15 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开 |
-| narrative | 26 | 项目/旅行示例、多对多、增长/缩边/拆分、云过滤、快照冲突、读取 |
-| 合计 | **97** | **97 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
+| narrative | 32 | 项目/旅行示例、多对多、增长/缩边/拆分、云过滤、快照冲突、读取、孤立单条/幂等/不覆盖多成员 |
+| model_json | 8 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
+| 合计 | **114** | **114 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
 
 核心组合另有 `iw-core/tests/pipeline.rs` 7 项，覆盖收入/修订/解析入队、无模型三阶段、任务详情/错误/重开、设置和叙事读取、默认 WorkerPool。
 
 ## 变更记录
 
+- 2026-12-01：`narrative_update` 支持孤立 target 的单条叙事：单成员组件调用一次模型，严格 1 条且 item_ids 只含 target；单成员 proposal 只匹配单成员 agent 叙事，不覆盖多成员叙事；结果增加 `standalone` 与 `relation_count`。涉及 `crates/iw-pipeline/src/narrative.rs`、`tests/narrative.rs`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed / 0 ignored**（narrative 32），真实模型单条 smoke 通过（`target/mcp-round18/standalone-narrative/`）。
 - 2026-12-01：`semantic_classification`/`narrative_update` 的 `allow_cloud` 默认改为 true（条目仍需 `cloud_allowed`，secret 永不发送）；配合 core 的云端默认迁移和流水线专用模型选择。涉及 `crates/iw-pipeline/src/registry.rs`；验证：`iw-pipeline` 测试通过，全 workspace **1647 passed / 0 failed / 0 ignored**。
 - 2026-12-01：新增容错 JSON 提取 `model_json::parse_object`（Markdown 围栏、前后解释文字、平衡对象），分类/叙事共用；`invalid_json` 改为可重试（结构/语义错误仍 fatal），错误固定消息不泄漏模型原文。涉及 `crates/iw-pipeline/src/{lib,model_json,classification,narrative}.rs`、`crates/iw-pipeline/tests/{classification,narrative}.rs`；验证：`cargo test -p iw-pipeline` **108 passed / 0 failed / 0 ignored**（含 fake provider first=retry_wait → second=succeeded），clippy/fmt 通过。
 - 2026-12-01：按第 18 轮清单 §10 用隔离的真实模型验证项目/旅行叙事、同一 item 多叙事、增长与缩边/拆分；记录模型偶发 `invalid_json` 与 item `cloud_policy` 无公开入口的缺口。涉及 `docs/mcp-verification-round18.md`、本文件；验证：MCP 读取 + 外部 Worker，最终 12 个叙事（项目 4、旅行 8），证据 `target/mcp-round18/V11-model/`。

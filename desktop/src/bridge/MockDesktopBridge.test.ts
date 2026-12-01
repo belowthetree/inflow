@@ -75,6 +75,37 @@ describe("MockDesktopBridge", () => {
     expect(await bridge.getItem("missing-id")).toBeNull();
   });
 
+  it("删除条目后从内存列表与搜索结果中移除，重复删除明确报 not_found", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const removed = await bridge.captureText({
+      text: "待删除条目",
+      tags: ["临时"],
+    });
+    const kept = await bridge.captureText({ text: "保留条目" });
+
+    expect(await bridge.deleteItem(removed.item.id)).toEqual({
+      itemId: removed.item.id,
+    });
+    expect(await bridge.getItem(removed.item.id)).toBeNull();
+
+    const listed = await bridge.searchItems();
+    expect(listed.total).toBe(1);
+    expect(listed.items.map((item) => item.id)).toEqual([kept.item.id]);
+    expect((await bridge.searchItems({ query: "保留" })).total).toBe(1);
+    expect((await bridge.searchItems({ query: "临时" })).total).toBe(0);
+
+    await expect(bridge.deleteItem(removed.item.id)).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "not_found",
+      message: "条目不存在或已被删除。",
+    });
+    await expect(bridge.deleteItem("missing-item")).rejects.toMatchObject({
+      code: "not_found",
+    });
+    // 失败不改变其余条目。
+    expect((await bridge.searchItems()).total).toBe(1);
+  });
+
   it("拒绝空内容，且不同实例的数据互不共享", async () => {
     const first = new MockDesktopBridge({ seed: false, now: fixedNow });
     const second = new MockDesktopBridge({ seed: false, now: fixedNow });

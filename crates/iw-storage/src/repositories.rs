@@ -387,6 +387,33 @@ pub fn update_item_cloud_policy(
     Ok(changed == 1)
 }
 
+/// Every non-secret, non-deleted item that has no narrative membership.
+///
+/// Used by the one-time standalone-narrative backfill: an item that belongs to
+/// no narrative may still get a single-item narrative from the new pipeline
+/// behavior, while an item already in a narrative must not be re-queued.
+pub fn items_without_narratives(connection: &Connection) -> Result<Vec<ItemId>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT i.id FROM items i
+             WHERE i.deleted_at IS NULL AND i.security_level <> 'secret'
+               AND NOT EXISTS (
+                   SELECT 1 FROM narrative_items ni WHERE ni.item_id = i.id
+               )
+             ORDER BY i.created_at ASC, i.id ASC",
+        )
+        .map_err(|error| storage("failed to select items without narratives", error))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| storage("failed to select items without narratives", error))?;
+    let mut items = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|error| storage("failed to read an item id", error))?;
+        items.push(ItemId::parse(&raw, "id")?);
+    }
+    Ok(items)
+}
+
 /// Move every non-secret, non-deleted `local_only` item to `cloud_allowed`.
 ///
 /// This is the storage half of the one-time cloud-default migration: the item's

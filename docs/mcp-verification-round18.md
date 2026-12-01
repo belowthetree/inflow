@@ -360,3 +360,14 @@ target/mcp-round18/<task-id>/
 - 关键结果：3 条全部迁移为 `cloud_allowed`；生成 3 个 `process_pipeline:cloud-migrate-v1:*` queued 任务；外部 `infoworld process` 后三阶段全部 succeeded（真实 `deepseek-flash`），MCP 读到 4 个叙事（每个 2 个成员）；复制到隔离目录的 `secrets.json` 验证后已删除。
 - 证据：`target/mcp-round18/cloud-migration/`（`readback.json`、MCP 请求/响应、迁移后的 jobs/items 记录）。
 - 限制：真实日常库尚未在本次会话触发迁移，需要用户重启桌面/CLI 让新二进制执行；旧 `pipeline_settings` 中的 `allow_cloud` 会被翻开，损坏设置保持 fail-closed；桌面 UI 仍无条目级 `cloud_policy` 入口。
+
+## 13. 孤立单条叙事、回填与条目删除（2026-12-01 21:13，Asia/Shanghai）
+
+- 对应变更：孤立条目（无动态关系）也生成且只生成一条叙事；旧库无叙事条目一次性补跑；信息卡片支持软删除。
+- 状态：通过
+- 验证方法：
+  - 真实模型：全新隔离目录、单条“敦煌旅行计划”，默认 `cloud_allowed`，`infoworld process` 后 `narrative_update` 返回 `standalone=true`、`relation_count=0`、`created_count=1`，MCP 读取该 item 恰好 1 个叙事、成员仅该 item。
+  - 回填：`iw-core` 测试模拟旧库（删除 `standalone_narrative_backfill_v1` 标记后重开），无叙事条目获得 1 个 `process_pipeline:standalone-narrative-v1:*` 任务，重开不重复；已有叙事的条目不回填。
+  - 删除：core/desktop 测试覆盖软删除后列表/搜索/详情隐藏、二次删除 `item_not_found`、pipeline 关系清理、agent 叙事移除成员/空叙事删除、user 叙事不动、不 bump revision。
+- 证据：`target/mcp-round18/standalone-narrative/`（`readback.json`、MCP 请求/响应）；core 测试 `narrative_backfill` 2 项、`desktop` 删除用例。
+- 限制：真实日常库的 4 条无叙事条目将在下次以新版本启动时由回填迁移补跑；删除没有回收站/恢复 UI，运行中的 pipeline 任务可能因 item 已删除而失败。

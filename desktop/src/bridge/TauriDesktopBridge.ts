@@ -15,6 +15,7 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CoreCommandErrorPayload,
+  DeleteItemResult,
   DesktopBridgeInfo,
   JobCounts,
   JobDetails,
@@ -146,6 +147,12 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async getItem(id: string): Promise<LibraryItem | null> {
     return this.call<LibraryItem | null>("get_item", { id });
+  }
+
+  async deleteItem(itemId: string): Promise<DeleteItemResult> {
+    // 只透传条目 id：未知/已删除条目的 item_not_found 与非法 id 的
+    // validation_error 都由核心给出并原样保留，桥接层不伪造删除成功。
+    return this.call<DeleteItemResult>("delete_item", { itemId });
   }
 
   async listJobs(options: { status?: JobStatus; limit?: number } = {}) {

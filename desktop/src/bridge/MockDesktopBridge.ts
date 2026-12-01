@@ -15,6 +15,7 @@ import type {
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
+  DeleteItemResult,
   DesktopBridgeInfo,
   JobCounts,
   JobDetails,
@@ -787,6 +788,23 @@ export class MockDesktopBridge implements DesktopBridge {
     await this.wait();
     const item = this.items.find((candidate) => candidate.id === id);
     return item ? cloneItem(item) : null;
+  }
+
+  /**
+   * 从内存条目中删除一条；列表、搜索与 total 都由同一份 `items` 派生，
+   * 因此删除后自动同步。未知/已删除条目与真实核心一样明确报错。
+   */
+  async deleteItem(itemId: string): Promise<DeleteItemResult> {
+    await this.wait();
+    const index = this.items.findIndex((item) => item.id === itemId);
+    if (index < 0) {
+      throw new DesktopBridgeError(
+        "条目不存在或已被删除。",
+        "not_found",
+      );
+    }
+    this.items.splice(index, 1);
+    return { itemId };
   }
 
   async listJobs(_options: {

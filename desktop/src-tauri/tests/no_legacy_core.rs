@@ -3,13 +3,14 @@
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen command list (36 data commands incl. the pipeline
-//! settings/model and task-detail/narrative commands, plus 2 pure window
-//! capabilities), with every data command routed through the blocking pool.
+//! exactly the frozen command list (37 data commands incl. the pipeline
+//! settings/model, task-detail/narrative and soft-delete commands, plus 2 pure
+//! window capabilities), with every data command routed through the blocking
+//! pool.
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 38] = [
+const COMMANDS: [&str; 39] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -18,6 +19,7 @@ const COMMANDS: [&str; 38] = [
     "capture_text",
     "cancel_job",
     "cancel_whisper_model_download",
+    "delete_item",
     "download_whisper_model",
     "get_agent_session",
     "get_item",
@@ -50,7 +52,7 @@ const COMMANDS: [&str; 38] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 36;
+const DATA_COMMANDS: usize = 37;
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -137,7 +139,7 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 38-command desktop contract (36 data + 2 window) is frozen"
+        "the 39-command desktop contract (37 data + 2 window) is frozen"
     );
 
     let bridge = read_source("bridge.rs");

@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M7、[第十六轮审查](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-01 任务卡片按条目聚合、详情模态窗含叙事；任务流水线设置新增流水线模型选择**。设置包含模型/存储/解析/流水线四组；任务卡片聚合解析/嵌入/流水线任务，模态窗展示阶段结果、错误、日志与该条目的叙事。全部读写仍经 `DesktopBridge`，Mock 不持久化。
+> 状态：**2026-12-01 任务卡片按条目聚合、详情模态窗含叙事；任务流水线设置新增流水线模型选择；信息卡片支持删除**。设置包含模型/存储/解析/流水线四组；任务卡片聚合解析/嵌入/流水线任务，模态窗展示阶段结果、错误、日志与该条目的叙事。全部读写仍经 `DesktopBridge`，Mock 不持久化。
 
 ## 职责与边界
 
@@ -21,7 +21,7 @@
 | `desktop/src/app/App.tsx` | 主布局：页签、任务中心/设置开关、文件选择、引用跳转、拖放回调 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 消息、流式轮询与停止、历史会话下拉、引用、失败重试 |
 | `desktop/src/components/CaptureComposer.tsx` | 文本快速收入表单（标题可空、Ctrl+Enter 提交、保存反馈） |
-| `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要 |
+| `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误 |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠） |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表） |
@@ -70,11 +70,12 @@
 - 拖放：`useFileDrop` 只在 `runtime === "tauri"` 时注册 `getCurrentWebview().onDragDropEvent`；`enter/over` 显示投放覆盖层，`drop` 后交给 `captureDroppedPaths` 逐个 `captureFile`。
 - 收入成功后的联动（`App` 的 `useFileDrop` 回调）：刷新列表与任务、打开任务中心、切到文件检索页、选中首个条目，并在 2500ms 后再刷新列表与详情以显示解析正文；失败只显示首个错误，不会标记成功。
 - `captureDroppedPaths` 去重空白路径、最多 20 个，逐文件计数 `captured/failed/skipped` 并返回 `firstError`；部分失败仍保留成功收入的结果。
+- 删除：卡片右上角“删除条目”先进入内联确认（取消/确认删除），确认后 `useLibrary.deleteItem` → `deleteItem`；成功后重读当前搜索与列表，删除选中项时按既有规则回退到首条或空详情，失败在卡内显示真实错误并保留条目；整卡主体与删除按钮是兄弟按钮，避免嵌套交互。
 
 ### 条目详情
 
 - `ItemDetail` 在类别之后、保存方式之前显示格式徽标：`formatLabel(item.format)` 命中固定中文标签（PDF/Word/Excel/PPT/HTML/Markdown/JSON/文本/图片/音频/视频），未知非空 token 转大写，缺省/`null`/空串不渲染；`.detail-format` 目前没有专属样式，视觉上仍是普通文本。
-- 格式只在详情展示；列表卡片仍只显示标签与摘要。Mock 预览的种子条目与文本收入会带上 `text`/`markdown`/`html` 等格式。
+- 格式只在详情展示；列表卡片显示类型、时间、标题、摘要与标签，并新增删除入口。
 
 ### Agent 对话与流式
 
@@ -116,9 +117,9 @@
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 38 个方法（36 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。新增 `getPipelineSettings`/`updatePipelineSettings`/`getJobDetails`/`narrativesForItem`/`getPipelineModel`/`updatePipelineModel`；错误码原样透传，不在 UI 层伪造默认设置或任务日志。
+- `DesktopBridge` 共有 39 个方法（37 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。新增 `getPipelineSettings`/`updatePipelineSettings`/`getJobDetails`/`narrativesForItem`/`getPipelineModel`/`updatePipelineModel`/`deleteItem`；错误码原样透传，不在 UI 层伪造默认设置或任务日志。
 - Mock：内存条目与会话；`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件，每次 `agentEvents` 最多返回 5 条；未知运行抛 `not_found`；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`，更新只改 `configuredDataDir` 并置 `restartRequired`。
-- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 36 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 37 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
 
 ## 不变量与安全约束
 
@@ -143,7 +144,7 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入后进列表/详情、关键词过滤与清除、列表错误重试、首次加载骨架、选择文件收入 + 任务中心 + 三组设置、页签键盘切换与 `aria` 关联、引用跳转与超出 50 条的引用目标 |
+| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入后进列表/详情、关键词过滤与清除、列表错误重试、首次加载骨架、选择文件收入 + 任务中心 + 三组设置、页签键盘切换与 `aria` 关联、引用跳转与超出 50 条的引用目标、卡片删除确认/取消/选中项回退/失败保留 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
 | `desktop/src/components/SettingsDialog.test.tsx` | 四分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存 |
@@ -157,10 +158,11 @@
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
 | `desktop/src/bridge/TauriDesktopBridge.test.ts` | generated `LibraryItem` 夹具校验、嵌入式运行说明与能力边界、收入/查询/详情及旧命令参数形状、`unsupported_operation`/`validation_error`/`secret_not_supported`/未来码原样透传、空 code 回退、普通异常 `core_unavailable` |
 
-2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 141 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；任务中心聚合/模态窗/叙事与流水线模型下拉的真实 WebView 验收仍未执行。
+2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
 
+- 2026-12-01：信息卡片新增删除按钮与内联确认；`useLibrary.deleteItem` 成功后重读列表并回退选中项，失败卡内显示真实错误；卡片主体与删除按钮改为兄弟按钮避免嵌套。桥接增至 39 方法与 68 个 generated 文件。涉及 `desktop/src/{app,components,hooks,bridge,test}/**`、`styles.css`；验证：`npm test` **13 文件 / 147 passed**、typecheck/build 通过；真实 WebView 未验收。
 - 2026-12-01：任务详情模态窗新增“叙事”区（按 item 读取 NarrativeSummary，空态/加载/错误重试，轮询不清空）；任务流水线设置新增“流水线模型”下拉（从已配置 provider+model 选择，跟随活动模型为默认，独立保存）；桥接增至 38 方法与 67 个 generated 文件；文案统一“进行中/条目”。涉及 `desktop/src/{app,components,hooks,bridge,test}/**`、`styles.css`；验证：`npm test` **13 文件 / 141 passed**、typecheck/build 通过；真实 WebView 未验收。
 - 2026-12-01：任务中心改为按条目聚合任务卡（解析/嵌入/流水线/记忆维护，类型徽标折叠 `×N`，聚合状态/进度、批量取消/重试），详情从卡内内联改为模态窗（全部任务列表 + 复用 JobDetailsPanel，按 jobId 缓存，Escape 两级关闭，轮询不清空）；顶部任务计数与 footer 明示聚合口径。涉及 `desktop/src/components/{TaskCenter,TaskCenter.test}.tsx`、`desktop/src/styles.css`；验证：`npm test` **13 文件 / 120 passed**、typecheck/build 通过；真实 WebView 未验收。
 - 2026-11-30：新增“任务流水线”设置页签、按 definitions 渲染的工序启停/动态选项、字段级数字校验，以及任务卡片的结果/错误/日志详情；新增 usePipelineSettings 与 JobDetailsPanel，清理 faster-whisper 过期文案。涉及 `desktop/src/{app,components,hooks}/`、`styles.css`；验证：**13 文件 / 115 passed**，typecheck/build 通过；真实 WebView 未验证。

@@ -86,6 +86,7 @@ use iw_memory::{
     MemoryVerifyHandler,
 };
 use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
+use iw_pipeline::store;
 use iw_pipeline::{PipelineHandler, PipelineRegistry};
 use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler};
 use iw_storage::db::Db;
@@ -99,7 +100,7 @@ use serde_json::Value;
 
 use crate::dto::{
     CaptureFileInput, CaptureFileResult, CaptureTextInput, CaptureTextResult, CaptureUrlInput,
-    CaptureUrlResult, ItemSource, LibraryItem,
+    CaptureUrlResult, DeleteItemResult, ItemSource, LibraryItem,
 };
 
 /// Largest page [`IwCore::list`] accepts (the legacy `list_details` maximum).
@@ -139,6 +140,14 @@ const URL_SOURCE_LABEL: &str = "网页链接";
 
 /// Streaming read buffer for hashing a reference file.
 const READ_CHUNK: usize = 1024 * 1024;
+
+/// Narrative origin written by the Agent pipeline, and the only origin a
+/// deletion is allowed to edit. User-authored narratives keep their membership.
+const NARRATIVE_ORIGIN_AGENT: &str = "agent";
+
+/// Narrative status for a machine-written narrative whose membership shrank and
+/// therefore needs a rebuild.
+const NARRATIVE_STATUS_STALE: &str = "stale";
 
 /// Worker threads the desktop default pool starts.
 ///
@@ -247,6 +256,10 @@ impl IwCore {
         // routing and the stored pipeline settings, so a failure must fail the
         // open instead of silently leaving the library local-only.
         core.migrate_cloud_defaults()?;
+        // The standalone-narrative behavior only affects future pipeline
+        // passes, so items that settled without a narrative need one fresh
+        // pass. This is a separate one-time marker from the cloud migration.
+        core.backfill_standalone_narratives()?;
         Ok(core)
     }
 
@@ -959,6 +972,61 @@ impl IwCore {
         };
         self.record_open_event(&detail.item().id().to_string());
         Ok(item_detail_json(&detail))
+    }
+
+    /// Soft-delete one item and clean the derived links that reference it.
+    ///
+    /// The row keeps its documents, chunks, revisions and object bytes: only
+    /// `deleted_at` and `updated_at` change, and `current_revision` is
+    /// deliberately not bumped, so a deletion is not a content revision and the
+    /// row can be restored without inventing one. The existing `deleted_at IS
+    /// NULL` filters in list/search/detail hide the item from then on.
+    ///
+    /// In the same transaction every pipeline relation touching the item is
+    /// removed. Narratives written by the Agent (`origin == "agent"`) drop the
+    /// membership: an emptied narrative is deleted, and a narrative that still
+    /// has other members becomes `stale` with its revision incremented so the
+    /// next pipeline run rebuilds it. Narratives owned by the user are left
+    /// untouched: a soft deletion never rewrites what the user wrote.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a non-UUID id, `item_not_found` when the item is
+    /// missing or already soft-deleted, plus storage failures. Every failure
+    /// rolls the whole transaction back.
+    pub fn desktop_delete_item(&self, item_id: &str) -> Result<DeleteItemResult> {
+        let parsed = ItemId::parse(item_id, "item_id")?;
+        let canonical = parsed.to_string();
+        self.db.write(|transaction| {
+            let item = repositories::get_item(transaction, parsed, false)?
+                .ok_or_else(|| IwError::item_not_found(parsed))?;
+            let created_at = item.created_at();
+            let now = utc_now();
+            // A stepped-back wall clock must not place `updated_at` before
+            // `created_at`; the delete marker itself stays the sampled `now`.
+            let deleted = item
+                .with_timestamps(created_at, now.max(created_at))?
+                .with_deleted_at(Some(now));
+            if !repositories::update_item(transaction, &deleted)? {
+                return Err(IwError::item_not_found(parsed));
+            }
+            store::delete_pipeline_relations_for_item(transaction, parsed)?;
+            for mut narrative in store::narratives_for_item(transaction, parsed)? {
+                if narrative.origin != NARRATIVE_ORIGIN_AGENT {
+                    continue;
+                }
+                narrative.item_ids.retain(|id| id != &canonical);
+                if narrative.item_ids.is_empty() {
+                    store::delete_narrative(transaction, &narrative.id)?;
+                } else {
+                    narrative.status = NARRATIVE_STATUS_STALE.to_owned();
+                    narrative.revision = narrative.revision.saturating_add(1);
+                    narrative.updated_at = now;
+                    store::update_narrative(transaction, &narrative)?;
+                }
+            }
+            Ok(DeleteItemResult { item_id: canonical })
+        })
     }
 }
 

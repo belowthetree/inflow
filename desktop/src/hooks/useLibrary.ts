@@ -26,6 +26,12 @@ export interface LibraryController {
   /** 从 Agent 引用或任务进入条目，同时退出可能遮挡它的搜索过滤。 */
   openItem: (id: string) => void;
   captureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
+  /**
+   * 软删除一个条目；成功后按当前搜索条件重新读取列表，选中项由既有
+   * 规则回退（删除选中项时选首条，列表为空时清空选中/详情）。
+   * 删除失败向上抛，不伪造成功。
+   */
+  deleteItem: (id: string) => Promise<void>;
   refresh: () => void;
   /** 重新读取当前选中条目的详情（不改变选中项）。 */
   reloadSelected: () => void;
@@ -202,6 +208,19 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     void loadItems(searchQuery);
   }, [loadItems, searchQuery]);
 
+  const deleteItem = useCallback(
+    async (id: string): Promise<void> => {
+      const result = await bridge.deleteItem(id);
+      // 删除的条目可能就是引用目标：清掉 pinned，让选中项回到列表规则。
+      if (pinnedIdRef.current === id || pinnedIdRef.current === result.itemId) {
+        pinnedIdRef.current = null;
+      }
+      // 删除失败会在上面抛出；成功后重新读取，由 loadItems 统一回退选中项。
+      await loadItems(searchQuery);
+    },
+    [bridge, loadItems, searchQuery],
+  );
+
   const reloadSelected = useCallback(() => {
     void loadDetail(selectedIdRef.current);
   }, [loadDetail]);
@@ -225,6 +244,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     selectItem,
     openItem,
     captureText,
+    deleteItem,
     refresh,
     reloadSelected,
     retryDetail,

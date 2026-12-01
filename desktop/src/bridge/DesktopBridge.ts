@@ -11,6 +11,7 @@ import type {
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
+  DeleteItemResult,
   DesktopBridgeInfo,
   JobCounts,
   JobDetails,
@@ -93,6 +94,11 @@ export interface DesktopBridge {
     limit?: number;
   }): Promise<SearchItemsResult>;
   getItem(id: string): Promise<LibraryItem | null>;
+  /**
+   * 软删除一个条目：条目从列表/搜索/详情隐藏，派生关联与叙事成员由核心清理。
+   * 未知或已删除条目抛 `item_not_found`，非法 id 抛 `validation_error`。
+   */
+  deleteItem(itemId: string): Promise<DeleteItemResult>;
   /** 任务中心：按状态列出后台解析任务，附带条目标题。 */
   listJobs(options?: {
     status?: JobStatus;

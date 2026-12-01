@@ -149,6 +149,9 @@ export function createBridgeStub(
       query: "",
     }),
     getItem: vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(null),
+    deleteItem: vi
+      .fn<DesktopBridge["deleteItem"]>()
+      .mockImplementation(async (itemId) => ({ itemId })),
     listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
     jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
       queued: 0,

@@ -197,6 +197,16 @@ pub struct SearchItemsResult {
     pub query: String,
 }
 
+/// Result of soft-deleting one item.
+///
+/// The deletion is soft: the item row keeps its documents, chunks and object
+/// bytes, and the returned id is the canonical id the caller passed in.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteItemResult {
+    pub item_id: String,
+}
+
 // ---------------------------------------------------------------------------
 // Durable job task center
 // ---------------------------------------------------------------------------

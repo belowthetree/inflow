@@ -861,7 +861,15 @@ fn shrink_deletes_empty_narratives_and_preserves_outside_members() {
         .expect("tags");
     fixture.update(&updated);
 
-    let fake = Arc::new(FakeProvider::with_replies(Vec::new()));
+    let current_id = current.id();
+    let reply = reply_with(vec![proposal(
+        "standalone_note",
+        "当前条目的独立叙事",
+        "记录当前条目本身的用途",
+        "该条目不再与旧邻居相连，仍然单独成篇。",
+        &[current_id],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
     let registry = relation_narrative_registry();
     let settings = default_narrative_settings(&registry);
     let job = fixture.claim_with_key(current.id(), Some("narrative-shrink"));
@@ -873,15 +881,38 @@ fn shrink_deletes_empty_narratives_and_preserves_outside_members() {
     );
     assert_eq!(
         fake.call_count(),
-        0,
-        "a one-item component must not call the model"
+        1,
+        "the isolated target still gets one standalone call"
     );
 
     let snapshot = fixture.snapshot(&job);
+    let skips = logs_for(&snapshot, "narrative_component_skipped");
+    assert_eq!(
+        skips.len(),
+        1,
+        "only the isolated non-target affected member is skipped"
+    );
+    assert_eq!(
+        skips[0].data.get("member_count").and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        skips[0].data.get("reason").and_then(Value::as_str),
+        Some("insufficient_eligible_items")
+    );
     let stage = stage_row(&snapshot, "narrative_update");
+    assert_eq!(result_string(stage, "outcome"), "updated");
+    assert_eq!(result_u64(stage, "created_count"), 1);
     assert_eq!(result_u64(stage, "deleted_count"), 1);
     assert_eq!(result_u64(stage, "staled_count"), 1);
     assert!(fixture.narrative(&empty.id).is_none());
+    let standalone = fixture
+        .narratives()
+        .into_iter()
+        .find(|narrative| narrative.purpose_key == "standalone_note")
+        .expect("the standalone narrative was created");
+    assert_eq!(standalone.item_ids, vec![current_id.to_string()]);
+    assert_eq!(standalone.status, "active");
     let mixed_after = fixture
         .narrative(&mixed.id)
         .expect("the mixed narrative remains");
@@ -1000,31 +1031,599 @@ fn split_components_are_processed_separately_and_keep_the_matching_uuid() {
 }
 
 // ---------------------------------------------------------------------------
-// no relations
+// isolated target: one standalone narrative
 // ---------------------------------------------------------------------------
 
 #[test]
-fn no_relations_creates_no_narrative_and_calls_no_model() {
+fn isolated_target_creates_a_single_standalone_narrative() {
     let fixture = Fixture::new();
-    let lonely = item_with("孤立条目", None, &[]);
+    let lonely = item_with("孤立条目", Some("归档"), &["solo"]);
     fixture.insert(&lonely);
-    let fake = Arc::new(FakeProvider::with_replies(Vec::new()));
+    fixture.add_document(&lonely, 1, "孤立条目的本地正文。");
+    let lonely_id = lonely.id();
+    let reply = reply_with(vec![proposal(
+        "archive_note",
+        "孤立条目叙事",
+        "记录这条孤立信息本身的用途",
+        "这条信息没有动态关系，但仍然单独成篇。",
+        &[lonely_id],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
     let registry = relation_narrative_registry();
     let settings = default_narrative_settings(&registry);
-    let job = fixture.claim(lonely.id());
+    let job = fixture.claim(lonely_id);
 
     assert_eq!(
         execute(&fixture, &job, &registry, &settings, shared(&fake), false)
-            .expect("a relation-less pipeline converges"),
+            .expect("a relation-less pipeline still narrates the target"),
         PipelineOutcome::Completed
     );
-    assert_eq!(fake.call_count(), 0);
+    assert_eq!(
+        fake.call_count(),
+        1,
+        "an isolated target gets exactly one standalone model call"
+    );
+
     let snapshot = fixture.snapshot(&job);
     let stage = stage_row(&snapshot, "narrative_update");
-    assert_eq!(result_string(stage, "outcome"), "no_relations");
-    assert_eq!(result_u64(stage, "created_count"), 0);
-    assert!(result_strings(stage, "narrative_ids").is_empty());
-    assert!(fixture.narratives().is_empty());
+    assert_eq!(stage.status, "succeeded");
+    assert_eq!(stage.decision.as_deref(), Some("continue"));
+    assert_eq!(
+        result_string(stage, "outcome"),
+        "updated",
+        "a completed standalone call never reports no_relations"
+    );
+    assert_eq!(
+        stage.result.get("standalone").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(result_u64(stage, "created_count"), 1);
+    assert_eq!(
+        result_u64(stage, "relation_count"),
+        0,
+        "the standalone pass truthfully reports zero relations"
+    );
+    assert_eq!(narrative_ids(&snapshot).len(), 1);
+    let completed = logs_for(&snapshot, "narrative_completed");
+    assert_eq!(completed.len(), 1);
+    assert_eq!(
+        completed[0]
+            .data
+            .get("relation_count")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    assert_eq!(
+        completed[0].data.get("standalone").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert!(
+        logs_for(&snapshot, "narrative_component_skipped").is_empty(),
+        "the target component is never skipped"
+    );
+
+    let narratives = fixture.narratives();
+    assert_eq!(narratives.len(), 1);
+    let narrative = &narratives[0];
+    assert_eq!(narrative.item_ids, vec![lonely_id.to_string()]);
+    assert_eq!(narrative.status, "active");
+    assert_eq!(narrative.origin, "agent");
+    assert_eq!(narrative.revision, 1);
+    assert_eq!(narrative.purpose_key, "archive_note");
+    assert_eq!(fixture.narratives_for(lonely_id), narratives);
+
+    // The prompt must be explicit about a single narrative and may only
+    // reference the one target item.
+    let calls = fake.calls();
+    assert!(calls[0].tools.is_none());
+    let system = calls[0].messages[0]
+        .get("content")
+        .and_then(Value::as_str)
+        .expect("system content");
+    assert!(
+        system.contains("exactly 1 narrative"),
+        "the standalone prompt must ask for exactly one narrative: {system}"
+    );
+    assert!(
+        system.contains(&lonely_id.to_string()),
+        "the standalone prompt must name the only allowed item id: {system}"
+    );
+    let payload = user_payload(&calls[0]);
+    assert_eq!(
+        payload["untrusted_data"]["target_item_id"].as_str(),
+        Some(lonely_id.to_string().as_str())
+    );
+    assert_eq!(payload_item_ids(&payload), vec![lonely_id.to_string()]);
+    assert!(
+        payload["untrusted_data"]["items"][0]["relations"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "the standalone prompt carries no relation evidence"
+    );
+}
+
+#[test]
+fn standalone_rerun_is_idempotent_and_updates_the_same_narrative() {
+    let fixture = Fixture::new();
+    let lonely = item_with("孤立条目", Some("归档"), &["solo"]);
+    fixture.insert(&lonely);
+    let lonely_id = lonely.id();
+    let registry = relation_narrative_registry();
+    let settings = default_narrative_settings(&registry);
+
+    let first_reply = reply_with(vec![proposal(
+        "archive_note",
+        "孤立条目叙事",
+        "记录用途",
+        "第一次摘要。",
+        &[lonely_id],
+    )]);
+    let first_fake = Arc::new(FakeProvider::replying(&first_reply));
+    let first_job = fixture.claim_with_key(lonely_id, Some("standalone-first"));
+    assert_eq!(
+        execute(
+            &fixture,
+            &first_job,
+            &registry,
+            &settings,
+            shared(&first_fake),
+            false
+        )
+        .expect("the first standalone pass completes"),
+        PipelineOutcome::Completed
+    );
+    let created = fixture.narratives();
+    assert_eq!(created.len(), 1);
+    let original = created[0].clone();
+    assert_eq!(original.item_ids, vec![lonely_id.to_string()]);
+
+    // The exact same reply must not create a second narrative.
+    let second_fake = Arc::new(FakeProvider::replying(&first_reply));
+    let second_job = fixture.claim_with_key(lonely_id, Some("standalone-second"));
+    assert_eq!(
+        execute(
+            &fixture,
+            &second_job,
+            &registry,
+            &settings,
+            shared(&second_fake),
+            false
+        )
+        .expect("the repeated standalone pass completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(second_fake.call_count(), 1);
+    let second_snapshot = fixture.snapshot(&second_job);
+    let second_stage = stage_row(&second_snapshot, "narrative_update");
+    assert_eq!(
+        result_string(second_stage, "outcome"),
+        "unchanged",
+        "an unchanged standalone rerun is not no_relations"
+    );
+    assert_eq!(result_u64(second_stage, "created_count"), 0);
+    assert_eq!(result_u64(second_stage, "updated_count"), 0);
+    assert_eq!(
+        narrative_ids(&second_snapshot),
+        vec![original.id.clone()],
+        "the unchanged rerun reports the existing narrative"
+    );
+    let after_second = fixture.narratives();
+    assert_eq!(
+        after_second.len(),
+        1,
+        "a rerun must not duplicate the standalone narrative"
+    );
+    assert_eq!(after_second[0].id, original.id);
+    assert_eq!(
+        after_second[0].revision, 1,
+        "an unchanged reply is not a rewrite"
+    );
+
+    // A changed reply updates that same narrative in place.
+    let changed_reply = reply_with(vec![proposal(
+        "archive_note",
+        "改名后的孤立条目叙事",
+        "记录用途",
+        "第二次摘要。",
+        &[lonely_id],
+    )]);
+    let third_fake = Arc::new(FakeProvider::replying(&changed_reply));
+    let third_job = fixture.claim_with_key(lonely_id, Some("standalone-third"));
+    assert_eq!(
+        execute(
+            &fixture,
+            &third_job,
+            &registry,
+            &settings,
+            shared(&third_fake),
+            false
+        )
+        .expect("the changed standalone pass completes"),
+        PipelineOutcome::Completed
+    );
+    let third_snapshot = fixture.snapshot(&third_job);
+    let third_stage = stage_row(&third_snapshot, "narrative_update");
+    assert_eq!(result_string(third_stage, "outcome"), "updated");
+    assert_eq!(result_u64(third_stage, "created_count"), 0);
+    assert_eq!(result_u64(third_stage, "updated_count"), 1);
+    let after_third = fixture.narratives();
+    assert_eq!(after_third.len(), 1);
+    assert_eq!(
+        after_third[0].id, original.id,
+        "the changed reply updates the same narrative id"
+    );
+    assert_eq!(after_third[0].title, "改名后的孤立条目叙事");
+    assert_eq!(after_third[0].summary, "第二次摘要。");
+    assert_eq!(after_third[0].revision, 2);
+    assert_eq!(after_third[0].item_ids, vec![lonely_id.to_string()]);
+    assert_eq!(after_third[0].created_at, original.created_at);
+}
+
+#[test]
+fn standalone_proposal_never_overwrites_a_multi_member_narrative() {
+    let fixture = Fixture::new();
+    let lonely = item_with("孤立条目", Some("归档"), &["solo"]);
+    let partner = item_with("旧伙伴条目", Some("归档"), &["solo"]);
+    fixture.insert(&lonely);
+    fixture.insert(&partner);
+    let lonely_id = lonely.id();
+    let partner_id = partner.id();
+    let seeded = fixture.seed_narrative(
+        "archive_note",
+        "旧的多成员叙事",
+        &[lonely_id, partner_id],
+        "active",
+        "agent",
+    );
+
+    let reply = reply_with(vec![proposal(
+        "archive_note",
+        "孤立条目叙事",
+        "记录这条孤立信息的用途",
+        "只有目标条目单独成篇。",
+        &[lonely_id],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    // Without a relation stage result the writable range is the current item
+    // alone, so the seeded partner member survives outside it.
+    let registry = narrative_registry();
+    let settings = default_narrative_settings(&registry);
+    let job = fixture.claim(lonely_id);
+
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect("the standalone detach completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(fake.call_count(), 1);
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, "narrative_update");
+    assert_eq!(result_u64(stage, "created_count"), 1);
+    assert_eq!(result_u64(stage, "staled_count"), 1);
+    assert_eq!(result_u64(stage, "deleted_count"), 0);
+
+    let narratives = fixture.narratives();
+    assert_eq!(
+        narratives.len(),
+        2,
+        "the standalone proposal created its own narrative"
+    );
+    let created = narratives
+        .iter()
+        .find(|narrative| narrative.id != seeded.id)
+        .expect("the new standalone narrative");
+    assert_eq!(created.purpose_key, "archive_note");
+    assert_eq!(created.item_ids, vec![lonely_id.to_string()]);
+    assert_eq!(created.status, "active");
+    let old = fixture
+        .narrative(&seeded.id)
+        .expect("the multi-member narrative survives without the target");
+    assert_eq!(old.item_ids, vec![partner_id.to_string()]);
+    assert_eq!(old.status, "stale");
+    assert_eq!(old.revision, 1, "cleanup is not a model update");
+    assert_eq!(
+        fixture.narratives_for(lonely_id).len(),
+        1,
+        "the target left the old multi-member narrative"
+    );
+}
+
+#[test]
+fn isolated_non_target_affected_member_is_skipped_without_an_extra_call() {
+    let fixture = Fixture::new();
+    let target = item_with("当前条目", Some("旧项目"), &["旧标签"]);
+    let neighbour = item_with("旧邻居", Some("旧项目"), &["旧标签"]);
+    fixture.insert(&target);
+    fixture.insert(&neighbour);
+    fixture.link(target.id(), neighbour.id());
+    let target_id = target.id();
+    let neighbour_id = neighbour.id();
+
+    // Revision 2 shares nothing with the old neighbour, so `relation_build`
+    // removes the only edge: the target becomes isolated while the old
+    // neighbour stays in the affected range without being the target.
+    let updated = fixture
+        .load(target_id)
+        .with_current_revision(2)
+        .expect("revision 2")
+        .with_category(Some("新项目"))
+        .expect("category")
+        .with_tags(&["新标签".to_owned()])
+        .expect("tags");
+    fixture.update(&updated);
+
+    let reply = reply_with(vec![proposal(
+        "standalone_note",
+        "当前条目叙事",
+        "记录当前条目本身的用途",
+        "当前条目单独成篇。",
+        &[target_id],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let registry = relation_narrative_registry();
+    let settings = default_narrative_settings(&registry);
+    let job = fixture.claim_with_key(target_id, Some("standalone-non-target-scope"));
+
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect("the rebuilt scope completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(
+        fake.call_count(),
+        1,
+        "only the target component may call the model"
+    );
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, "narrative_update");
+    assert_eq!(
+        result_strings(stage, "affected_item_ids"),
+        sorted_ids(&[target_id, neighbour_id])
+    );
+    let skips = logs_for(&snapshot, "narrative_component_skipped");
+    assert_eq!(
+        skips.len(),
+        1,
+        "the isolated non-target affected member is skipped"
+    );
+    assert_eq!(
+        skips[0].data.get("member_count").and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        skips[0].data.get("reason").and_then(Value::as_str),
+        Some("insufficient_eligible_items")
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        payload_item_ids(&user_payload(&calls[0])),
+        vec![target_id.to_string()],
+        "the non-target member never enters the prompt"
+    );
+    let narratives = fixture.narratives();
+    assert_eq!(narratives.len(), 1);
+    assert_eq!(narratives[0].item_ids, vec![target_id.to_string()]);
+}
+
+#[test]
+fn isolated_target_still_respects_provider_and_cloud_gates() {
+    let fixture = Fixture::new();
+    let registry = relation_narrative_registry();
+    let settings = default_narrative_settings(&registry);
+
+    // No configured provider: the historical skip, no narrative.
+    let no_provider = item_with("无模型孤立条目", None, &[]);
+    fixture.insert(&no_provider);
+    let job = fixture.claim(no_provider.id());
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, None, false)
+            .expect("the provider-less pipeline converges"),
+        PipelineOutcome::Completed
+    );
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, "narrative_update");
+    assert_eq!(stage.status, "skipped");
+    assert_eq!(result_string(stage, "reason"), "model_unavailable");
+    assert!(fixture.narratives_for(no_provider.id()).is_empty());
+
+    // An unavailable provider is never called.
+    let unavailable = Arc::new(FakeProvider::unavailable());
+    let offline = item_with("离线孤立条目", None, &[]);
+    fixture.insert(&offline);
+    let job = fixture.claim(offline.id());
+    assert_eq!(
+        execute(
+            &fixture,
+            &job,
+            &registry,
+            &settings,
+            shared(&unavailable),
+            false
+        )
+        .expect("the unavailable-provider pipeline converges"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(unavailable.call_count(), 0);
+    assert!(fixture.narratives_for(offline.id()).is_empty());
+
+    // A remote provider with a local-only target keeps the cloud skip.
+    let local_only = item_with_cloud("本地限定孤立条目", None, &[], CloudPolicy::LocalOnly);
+    fixture.insert(&local_only);
+    let remote_settings = settings_for(&registry, 4.0, 12.0, true, true);
+    let cloud_denied = Arc::new(FakeProvider::with_replies(Vec::new()));
+    let job = fixture.claim(local_only.id());
+    assert_eq!(
+        execute(
+            &fixture,
+            &job,
+            &registry,
+            &remote_settings,
+            shared(&cloud_denied),
+            true
+        )
+        .expect("the cloud skip converges"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(cloud_denied.call_count(), 0);
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, "narrative_update");
+    assert_eq!(stage.status, "skipped");
+    assert_eq!(result_string(stage, "reason"), "cloud_policy_denied");
+    assert!(fixture.narratives_for(local_only.id()).is_empty());
+
+    // A cloud-allowed target under the same remote provider still gets one call.
+    let cloud_ok = item_with_cloud("云端孤立条目", None, &[], CloudPolicy::CloudAllowed);
+    fixture.insert(&cloud_ok);
+    let cloud_id = cloud_ok.id();
+    let reply = reply_with(vec![proposal(
+        "cloud_note",
+        "云端孤立条目叙事",
+        "记录用途",
+        "摘要。",
+        &[cloud_id],
+    )]);
+    let remote = Arc::new(FakeProvider::replying(&reply));
+    let job = fixture.claim(cloud_id);
+    assert_eq!(
+        execute(
+            &fixture,
+            &job,
+            &registry,
+            &remote_settings,
+            shared(&remote),
+            true
+        )
+        .expect("the cloud standalone pass completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(remote.call_count(), 1);
+    let created = fixture.narratives_for(cloud_id);
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].item_ids, vec![cloud_id.to_string()]);
+}
+
+#[test]
+fn standalone_reply_must_be_exactly_one_narrative_about_the_target() {
+    let fixture = Fixture::new();
+    let registry = relation_narrative_registry();
+    let settings = default_narrative_settings(&registry);
+    let marker = "STANDALONE-RAW-MARKER-s42";
+
+    // Two narratives: a standalone prompt allows exactly one.
+    let two_narratives_item = item_with("孤立-两条", None, &[]);
+    fixture.insert(&two_narratives_item);
+    let two_id = two_narratives_item.id();
+    let reply = reply_with(vec![
+        proposal("first", "标题一", "用途", "摘要", &[two_id]),
+        proposal("second", "标题二", "用途", "摘要", &[two_id]),
+    ]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let job = fixture.claim_with_key(two_id, Some("standalone-two-narratives"));
+    let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+        .expect_err("two standalone narratives are rejected");
+    assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+    assert!(!failure.retryable);
+    let snapshot = fixture.snapshot(&job);
+    assert_eq!(
+        stage_row(&snapshot, "narrative_update").status,
+        "failed",
+        "the standalone overrun is a final failure"
+    );
+    assert_eq!(logs_for(&snapshot, "narrative_invalid_output").len(), 1);
+
+    // A second item id is not in the standalone prompt.
+    let extra_member_item = item_with("孤立-多余成员", None, &[]);
+    let outsider = item_with("提示外条目", None, &[]);
+    fixture.insert(&extra_member_item);
+    fixture.insert(&outsider);
+    let extra_id = extra_member_item.id();
+    let reply = reply_with(vec![proposal(
+        "p",
+        "标题",
+        "用途",
+        "摘要",
+        &[extra_id, outsider.id()],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let job = fixture.claim_with_key(extra_id, Some("standalone-extra-id"));
+    let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+        .expect_err("a standalone reply may not reference another item");
+    assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+    assert!(!failure.retryable);
+    assert_eq!(
+        failure.error.message(),
+        "the model reply referenced an item id that was not provided"
+    );
+
+    // An empty item id array is rejected.
+    let empty_ids_item = item_with("孤立-空成员", None, &[]);
+    fixture.insert(&empty_ids_item);
+    let empty_id = empty_ids_item.id();
+    let reply = json!({
+        "narratives": [{
+            "purpose_key": "p",
+            "title": "标题",
+            "purpose": "用途",
+            "summary": "摘要",
+            "item_ids": [],
+        }],
+    })
+    .to_string();
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let job = fixture.claim_with_key(empty_id, Some("standalone-empty-ids"));
+    let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+        .expect_err("an empty standalone membership is rejected");
+    assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+    assert!(!failure.retryable);
+    assert_eq!(
+        failure.error.message(),
+        "a standalone narrative must reference exactly one item"
+    );
+
+    // A duplicated target id is still rejected.
+    let duplicate_item = item_with("孤立-重复成员", None, &[]);
+    fixture.insert(&duplicate_item);
+    let duplicate_id = duplicate_item.id();
+    let reply = reply_with(vec![proposal(
+        "p",
+        "标题",
+        "用途",
+        "摘要",
+        &[duplicate_id, duplicate_id],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let job = fixture.claim_with_key(duplicate_id, Some("standalone-duplicate-id"));
+    let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+        .expect_err("a duplicate standalone id is rejected");
+    assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+    assert!(!failure.retryable);
+    assert_eq!(
+        failure.error.message(),
+        "item_ids must not contain duplicates"
+    );
+
+    // A truncated reply keeps the retryable `invalid_json` path.
+    let truncated_item = item_with("孤立-截断", None, &[]);
+    fixture.insert(&truncated_item);
+    let truncated_id = truncated_item.id();
+    let fake = Arc::new(FakeProvider::replying(&format!(
+        "{marker} {{\"narratives\":["
+    )));
+    let job = fixture.claim_with_key(truncated_id, Some("standalone-truncated"));
+    let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+        .expect_err("a truncated standalone reply is retryable");
+    assert!(failure.retryable);
+    assert_eq!(failure.error.code(), ErrorCode::InvalidJson);
+    assert_eq!(failure.error.message(), "model output is not a JSON object");
+    assert!(
+        !format!("{:?}", fixture.snapshot(&job)).contains(marker),
+        "the raw standalone reply must never be persisted"
+    );
+
+    assert!(
+        fixture.narratives().is_empty(),
+        "a rejected standalone reply wrote a narrative row"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -108,6 +108,37 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, "open_main_window", {});
   });
 
+  it("deleteItem 通过 delete_item 转发 { itemId }，并原样透传核心错误", async () => {
+    invokeMock.mockResolvedValueOnce({ itemId: "item-1" });
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.deleteItem("item-1")).resolves.toEqual({
+      itemId: "item-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "delete_item", {
+      itemId: "item-1",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "item_not_found",
+      message: "条目不存在或已被删除。",
+    });
+    await expect(bridge.deleteItem("missing")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "item_not_found",
+      message: "条目不存在或已被删除。",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "item_id must be a UUID",
+    });
+    await expect(bridge.deleteItem("not-an-id")).rejects.toMatchObject({
+      code: "validation_error",
+      message: "item_id must be a UUID",
+    });
+  });
+
   it("Agent 与模型设置按固定 camelCase 契约转发，秘密只出现在写入补丁", async () => {
     const agentResult = {
       sessionId: "session-1",

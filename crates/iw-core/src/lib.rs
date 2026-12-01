@@ -24,6 +24,7 @@ pub mod dto;
 pub mod export;
 mod memory;
 pub mod models;
+mod narrative_backfill;
 mod pipeline;
 mod pipeline_model;
 mod rag;

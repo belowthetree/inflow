@@ -181,11 +181,11 @@ pub trait PipelineStage: Send + Sync {
 
 `narrative_update` 对“旧邻接 ∪ 新邻接 ∪ 当前 item”形成的受影响关联组件执行：
 
-1. 收集组件中的有界条目快照；少于两个可见条目时不创建叙事，并清理本次受影响范围内不再成立的 Agent 叙事成员。
-2. 将标题、分类、标签、有界正文摘录和关系证据作为不可信数据交给 Agent，要求列出这些信息的多个可能用途，而不是只生成一个总摘要。
-3. 每条提案含 `purpose_key/title/purpose/summary/item_ids`；`item_ids` 必须是本次输入子集且至少两项。未知 id、空标题、未知字段、超限列表和非法 JSON 拒绝，不部分应用。
+1. 收集组件中的有界条目快照；少于两个可见条目时不创建叙事，并清理本次受影响范围内不再成立的 Agent 叙事成员。**例外（2026-12-01）**：target 自身是唯一可见成员时，调用一次模型生成 1 条只含该 target 的单条叙事；其它孤立 affected 成员仍跳过。
+2. 将标题、分类、标签、有界正文摘录和关系证据作为不可信数据交给 Agent，要求列出这些信息的多个可能用途，而不是只生成一个总摘要。单成员组件要求 exactly 1 条，只引用唯一 target。
+3. 每条提案含 `purpose_key/title/purpose/summary/item_ids`；`item_ids` 必须是本次输入子集且至少两项；单成员组件例外，必须恰好一项。未知 id、空标题、未知字段、超限列表和非法 JSON 拒绝，不部分应用。
 4. 在同一事务重算组件/输入哈希，若已变化则以可重试 `revision_conflict` 结束，不把旧模型答案贴到新组件。
-5. 优先复用“相同规范化 `purpose_key` 且成员重叠最多”的既有 Agent narrative；其次复用成员重叠最大者。匹配成功保留 narrative UUID，更新文本与完整成员集合并递增 narrative revision；未匹配提案创建新 UUID。
+5. 优先复用“相同规范化 `purpose_key` 且成员重叠最多”的既有 Agent narrative；其次复用成员重叠最大者。匹配成功保留 narrative UUID，更新文本与完整成员集合并递增 narrative revision；未匹配提案创建新 UUID。单成员 proposal 只匹配“恰好同 target 的单成员 Agent narrative”，不会把多成员叙事收缩为单条。
 6. 未被本轮提案接管的旧 Agent narrative，只移除受影响成员；仍引用范围外信息时标 `stale`，无成员时删除。未来人工叙事不由此清理。
 7. 模型不可用/云策略拒绝时，不虚构叙事，也不删除已有叙事；把触及受影响范围的 Agent 叙事标为 `stale` 并记录跳过原因。下次成功更新可恢复。
 
@@ -218,7 +218,7 @@ pub trait PipelineStage: Send + Sync {
 }]}
 ```
 
-最多 `max_narratives`，成员最多 `max_items`。模型只能引用上下文明确给出的 item id，不能创建信息、关系或执行工具。
+最多 `max_narratives`，成员最多 `max_items`。单成员组件固定最多 1 条且只含 target。模型只能引用上下文明确给出的 item id，不能创建信息、关系或执行工具。
 
 ### 5.3 云与提示注入
 

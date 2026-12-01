@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { LibraryItem, SearchItemsResult } from "../bridge/types";
@@ -9,6 +10,27 @@ import { createBridgeStub } from "../test/bridgeStub";
 
 async function openLibrary(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: "文件检索" }));
+}
+
+function makeItem(
+  id: string,
+  title: string,
+  content = `${title} 的正文`,
+): LibraryItem {
+  return {
+    id,
+    title,
+    primaryType: "note",
+    content,
+    tags: [],
+    source: { kind: "text", label: "测试" },
+    securityLevel: "normal",
+    cloudPolicy: "local_only",
+    saveMode: "inline",
+    createdAt: "2026-11-26T12:00:00.000Z",
+    updatedAt: "2026-11-26T12:00:00.000Z",
+    revision: 1,
+  };
 }
 
 describe("App 主窗口", () => {
@@ -349,5 +371,214 @@ describe("App 主窗口", () => {
     await waitFor(() => expect(searchItems.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect(screen.getByRole("heading", { name: "条目 51" })).toBeInTheDocument();
     expect(getItem).toHaveBeenLastCalledWith("item-51");
+  });
+
+  it("删除非选中条目后卡片消失，选中项与详情保持不变", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({
+      seed: false,
+      now: () => new Date("2026-11-26T12:00:00.000Z"),
+    });
+    await bridge.captureText({ text: "保留条目", title: "保留条目" });
+    await bridge.captureText({ text: "待删除条目", title: "待删除条目" });
+
+    render(<App bridge={bridge} />);
+    await openLibrary(user);
+    await screen.findByText("2 条");
+
+    await user.click(screen.getByRole("button", { name: "笔记：保留条目" }));
+    expect(
+      await screen.findByRole("heading", { name: "保留条目" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "删除条目：待删除条目" }),
+    );
+    expect(screen.getByText("确认删除该条目？")).toBeInTheDocument();
+    // 删除按钮只进入确认态，不改变当前选中项。
+    expect(
+      screen.getByRole("button", { name: "笔记：保留条目" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(
+      screen.getByRole("button", { name: "确认删除：待删除条目" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "笔记：待删除条目" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("1 条")).toBeInTheDocument();
+    const detail = screen.getByTestId("item-detail");
+    expect(
+      within(detail).getByRole("heading", { name: "保留条目" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("确认删除该条目？")).not.toBeInTheDocument();
+  });
+
+  it("删除选中条目后自动选中列表首条，删除最后一条后清空详情", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({
+      seed: false,
+      now: () => new Date("2026-11-26T12:00:00.000Z"),
+    });
+    await bridge.captureText({ text: "保留条目", title: "保留条目" });
+    await bridge.captureText({ text: "待删除条目", title: "待删除条目" });
+
+    render(<App bridge={bridge} />);
+    await openLibrary(user);
+    await screen.findByText("2 条");
+    // 列表第一项是最近收入的条目，默认即为选中项。
+    expect(
+      await screen.findByRole("heading", { name: "待删除条目" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "删除条目：待删除条目" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "确认删除：待删除条目" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "笔记：待删除条目" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "保留条目" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "笔记：保留条目" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(
+      screen.getByRole("button", { name: "删除条目：保留条目" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "确认删除：保留条目" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText("信息库还是空的")).toBeInTheDocument(),
+    );
+    expect(screen.getByText("0 条")).toBeInTheDocument();
+    expect(screen.getByText("选择一条信息")).toBeInTheDocument();
+    expect(screen.queryByTestId("item-detail")).not.toBeInTheDocument();
+  });
+
+  it("删除失败时保留卡片并在卡内显示真实错误", async () => {
+    const user = userEvent.setup();
+    const items = [makeItem("item-1", "第一条"), makeItem("item-2", "第二条")];
+    const searchItems = vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
+      items,
+      total: 2,
+      query: "",
+    });
+    const getItem = vi
+      .fn<DesktopBridge["getItem"]>()
+      .mockImplementation(
+        async (id) => items.find((item) => item.id === id) ?? null,
+      );
+    const deleteItem = vi
+      .fn<DesktopBridge["deleteItem"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError("核心拒绝删除：条目仍被引用。", "core_error"),
+      );
+    const bridge = createBridgeStub({ searchItems, getItem, deleteItem });
+
+    render(<App bridge={bridge} />);
+    await openLibrary(user);
+    await screen.findByText("2 条");
+
+    await user.click(screen.getByRole("button", { name: "删除条目：第一条" }));
+    await user.click(screen.getByRole("button", { name: "确认删除：第一条" }));
+
+    expect(deleteItem).toHaveBeenCalledWith("item-1");
+    const errorMessage = await screen.findByText(
+      "核心拒绝删除：条目仍被引用。",
+    );
+    expect(errorMessage).toHaveAttribute("role", "alert");
+
+    // 卡片、确认区都保留；失败不会触发列表刷新。
+    expect(screen.getByRole("button", { name: "笔记：第一条" })).toBeInTheDocument();
+    const card = screen
+      .getByRole("button", { name: "笔记：第一条" })
+      .closest("li") as HTMLElement;
+    expect(within(card).getByRole("alert")).toHaveTextContent(
+      "核心拒绝删除：条目仍被引用。",
+    );
+    expect(
+      screen.getByRole("button", { name: "确认删除：第一条" }),
+    ).toBeInTheDocument();
+    expect(searchItems).toHaveBeenCalledTimes(1);
+  });
+
+  it("删除按钮可键盘聚焦，确认/取消只保留一个确认", async () => {
+    const user = userEvent.setup();
+    const items = [makeItem("item-1", "条目一"), makeItem("item-2", "条目二")];
+    const deleteItem = vi
+      .fn<DesktopBridge["deleteItem"]>()
+      .mockResolvedValue({ itemId: "item-2" });
+    const bridge = createBridgeStub({
+      searchItems: vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
+        items,
+        total: 2,
+        query: "",
+      }),
+      getItem: vi
+        .fn<DesktopBridge["getItem"]>()
+        .mockImplementation(
+          async (id) => items.find((item) => item.id === id) ?? null,
+        ),
+      deleteItem,
+    });
+
+    render(<App bridge={bridge} />);
+    await openLibrary(user);
+    await screen.findByText("2 条");
+
+    const deleteSecond = screen.getByRole("button", {
+      name: "删除条目：条目二",
+    });
+    deleteSecond.focus();
+    expect(deleteSecond).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByText("确认删除该条目？")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "笔记：条目一" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // 再次点击同一删除按钮退出确认。
+    await user.click(deleteSecond);
+    expect(screen.queryByText("确认删除该条目？")).not.toBeInTheDocument();
+
+    // 打开另一张卡片的确认时，前一个确认自动关闭。
+    await user.click(deleteSecond);
+    await user.click(screen.getByRole("button", { name: "删除条目：条目一" }));
+    expect(screen.getAllByText("确认删除该条目？")).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "确认删除：条目二" }),
+    ).not.toBeInTheDocument();
+    const confirmFirst = screen.getByRole("button", {
+      name: "确认删除：条目一",
+    });
+    confirmFirst.focus();
+    expect(confirmFirst).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByText("确认删除该条目？")).not.toBeInTheDocument();
+    expect(deleteItem).not.toHaveBeenCalled();
+
+    await user.click(deleteSecond);
+    const confirmSecond = screen.getByRole("button", {
+      name: "确认删除：条目二",
+    });
+    await user.click(confirmSecond);
+    expect(deleteItem).toHaveBeenCalledWith("item-2");
+    await waitFor(() =>
+      expect(screen.queryByText("确认删除该条目？")).not.toBeInTheDocument(),
+    );
   });
 });

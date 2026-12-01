@@ -37,6 +37,7 @@
 
 - 启动固定执行 `resolve_data_dir` → `prepare_data_dir`（含 ACL fail-closed 门禁）→ `Db::open` → `index::ensure_current` → RAG 初始化 → 一次性云端默认迁移。`data_dir()` 只返回已解析根目录，不暴露写能力。
 - **云端默认迁移（2026-12-01）**：`app_metadata["cloud_policy_default_v1"]` 为标记，首次打开在单个写事务内把所有非 secret、未删除的 `local_only` 条目改为 `cloud_allowed`（不改 revision/时间戳），对无 active pipeline 任务的条目用 `process_pipeline:cloud-migrate-v1:<item>` 幂等键补一次重跑；已有 `pipeline_settings` 会把两个 Agent 工序的 `allow_cloud` 改为 true（损坏/非法设置保持 fail-closed，不覆盖）。标记与条目/入队同事务提交，重复打开不重复迁移。
+- **孤立叙事回填（2026-12-01）**：`app_metadata["standalone_narrative_backfill_v1"]` 为标记，首次打开为所有无叙事成员的非 secret、未删除条目补排一次 `process_pipeline:standalone-narrative-v1:<item>`（已有 active pipeline 任务则跳过），让升级前已 settled 的孤立条目获得新单条叙事；提交/标记同事务，重复打开不重复入队。
 - `capture_text` 接收 `CaptureTextInput { text, title?, security_level?, cloud_policy? }`，默认 `note + cloud_allowed`；显式 `local_only` 可关闭远端模型。正文精确保留，缺省标题来自 `derive_title(text, "Untitled note")`；空文本/超 1,000,000 字符为 `validation_error`，`secret` 为 `secret_not_supported`，`normal/private` 可用。
 - 分类为本地确定性 `category=笔记`、`format=text` 与现有关键词标签；source 为 `inline:<item_id>`，document 为 `core.text/1`、revision 1 与正文 SHA-256，首 revision 记录 `capture_text` patch，actor=user。M4 起 `job_id` 为同事务入队的 `embed_document` 任务，仍不即时执行。
 - item、source、document/`documents_fts`、活动代际 chunks/`chunks_fts`、revision、embed 与 process_pipeline 任务在**同一个 `Db::write`** 内提交。存储层 `index_document_in_transaction` 负责事务内索引，不开第二事务；任一步失败整体回滚。`job_id` 仍只返回 embed id，流水线任务通过任务中心查看。
@@ -52,6 +53,7 @@
 
 - `desktop_pipeline_settings` 返回内建 registry 的工序 definitions + 持久设置；`desktop_update_pipeline_settings` 严格校验后保存并返回重读结果。`PipelineSettingValue` 使用显式 Deserialize，兼容 `iw-parsing` 启用的 serde_json arbitrary precision，不能回退 untagged derive。
 - `desktop_job_details` 对任意 job 返回 `{job,pipeline}`；流水线 snapshot 在 `Db::snapshot` 一致读取，含全部 attempts、结果/错误、最新 1000 日志和设置快照。非流水线为 null，非法/未知 id 分别 validation_error/job_not_found，读取不执行任务。
+- `desktop_delete_item(item_id)`：软删除 item（写 `deleted_at`/`updated_at`，不 bump revision、不删 documents/objects/chunks），同一事务删除该 item 的 pipeline 关系边，并从 `origin=agent` 的叙事移除成员（空则删、非空标 stale + revision+1）；`origin=user` 叙事不动。返回 `DeleteItemResult { itemId }`，列表/搜索/详情通过 `deleted_at IS NULL` 隐藏。
 - `list_narratives` / `narratives_for_item` / `relations_for_item` 直接组合 `iw-pipeline::store` 的分页/成员/邻接查询，叙事与关系只含索引，不复制正文；按 item 读取不触发重建。`desktop_narratives_for_item` 把 `Narrative` 映射为 ts-rs `NarrativeSummary`，供桌面任务详情展示。
 - `desktop_pipeline_model` / `desktop_update_pipeline_model`：从已保存 provider 的 enabled_models（空则 provider.model）生成可选的 provider+model，持久化在 `app_metadata["pipeline_model"]`；半空/未知选择返回 validation_error，两个空值清除选择；`pipeline_chat_provider` 按选择覆盖模型并读取对应 provider 的独立密钥，失效选择回退活动 provider。
 - 具体工序算法与安全约束见 [`rust-pipeline.md`](rust-pipeline.md)。
@@ -128,6 +130,7 @@
 
 ## 变更记录
 
+- 2026-12-01：新增 `desktop_delete_item`（软删除 + 清理 pipeline 关系/agent 叙事成员）与一次性孤立叙事回填迁移；流水线现在为无关系 target 生成单条叙事。涉及 `crates/iw-core/src/{dto,core,export,narrative_backfill}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`；验证：全 workspace **1657 passed / 0 failed / 0 ignored**、桌面 Rust **16 passed**、前端 **147 passed** + typecheck/build。
 - 2026-12-01：云端默认改为 `cloud_allowed`（text/url/file 三处收入）；新增一次性迁移 `cloud_policy_default_v1`：旧 `local_only` 条目迁移并补跑 pipeline、存储 `allow_cloud` 翻开、标记与入队同事务；新增 `desktop_narratives_for_item`、`desktop_pipeline_model`/`desktop_update_pipeline_model` 与 `pipeline_chat_provider`（流水线专用模型，失效回退活动模型）。涉及 `crates/iw-core/src/{dto,pipeline,pipeline_model,rag,core,cloud_migration,export}.rs`、`crates/iw-storage/src/{db,repositories}.rs`、`crates/iw-jobs/src/queue.rs`、`crates/iw-pipeline/src/registry.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`；验证：全 workspace **1647 passed / 0 failed / 0 ignored**、桌面 Rust **15 passed**、前端 **141 passed** + typecheck/build；旧二进制→新二进制的真实模型迁移 smoke 通过（3 条 local_only 迁移后分类/叙事成功）。
 - 2026-12-01：`CaptureTextInput` 与 `update_item` 支持 `cloud_policy`（`local_only`/`cloud_allowed`），`LibraryItem` 增加 `cloud_policy` 投影；`update_item` 在同一事务内通过 `repositories::update_item_cloud_policy` 写该列，失败整体回滚。涉及 `crates/iw-core/src/{dto,core,agent}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts`；验证：`cargo test -p iw-core` 通过（export 测试已随生成类型更新）、`scripts\check.cmd` 通过、全 workspace **1627 passed / 0 failed / 0 ignored**。
 - 2026-11-30：新增 `relations_for_item` facade（按 item 读取无向关联，非法 id → validation_error、未知 UUID → 空列表，不触发重建），供 MCP `info_relations_for_item` 使用；单测覆盖双端命中与内容。涉及 `crates/iw-core/src/pipeline.rs`；验证：`cargo test -p iw-core pipeline` **11 passed**、`scripts\check.cmd` 通过、全 workspace **1611 passed / 0 failed / 0 ignored**。

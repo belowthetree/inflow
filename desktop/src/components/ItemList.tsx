@@ -1,5 +1,7 @@
+import { useState } from "react";
 import type { LibraryItem } from "../bridge/types";
 import { ITEM_TYPE_LABELS } from "../bridge/types";
+import { describeError } from "../bridge/DesktopBridge";
 import { formatShortDate, makeSnippet } from "../lib/format";
 import { EmptyState } from "./EmptyState";
 import { ErrorNotice } from "./ErrorNotice";
@@ -13,6 +15,8 @@ interface ItemListProps {
   listError: string | null;
   query: string;
   onSelect: (id: string) => void;
+  /** 删除条目；失败时抛出真实错误，由卡片内联展示。 */
+  onDelete: (id: string) => Promise<void>;
   onClearSearch: () => void;
   onRetry: () => void;
 }
@@ -25,9 +29,48 @@ export function ItemList({
   listError,
   query,
   onSelect,
+  onDelete,
   onClearSearch,
   onRetry,
 }: ItemListProps) {
+  // 同一时刻最多一张卡片处于确认态；pending 期间不允许再发起删除。
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+
+  const toggleConfirm = (id: string) => {
+    setDeleteError(null);
+    setConfirmingId((current) => (current === id ? null : id));
+  };
+
+  const cancelConfirm = (id: string) => {
+    setDeleteError(null);
+    setConfirmingId((current) => (current === id ? null : current));
+  };
+
+  const confirmDelete = async (id: string) => {
+    if (deletingId !== null) {
+      return;
+    }
+    setDeletingId(id);
+    setDeleteError(null);
+    try {
+      // 成功后的列表刷新由父层负责，卡片会随 items 更新而消失。
+      await onDelete(id);
+      setConfirmingId((current) => (current === id ? null : current));
+    } catch (error) {
+      setDeleteError({
+        id,
+        message: describeError(error, "删除失败，请稍后重试。"),
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   if (listState === "error" && items.length === 0) {
     return (
       <div className="list-state">
@@ -69,11 +112,19 @@ export function ItemList({
       <ul className="item-list" aria-label="条目列表">
         {items.map((item) => {
           const selected = item.id === selectedId;
+          const confirming = confirmingId === item.id;
+          const pending = deletingId === item.id;
+          const errorMessage =
+            deleteError?.id === item.id ? deleteError.message : null;
+          const confirmId = `item-delete-confirm-${item.id}`;
           return (
-            <li key={item.id}>
+            <li
+              key={item.id}
+              className={`item-card${selected ? " item-card-selected" : ""}${confirming ? " item-card-confirming" : ""}`}
+            >
               <button
                 type="button"
-                className={`item-card${selected ? " item-card-selected" : ""}`}
+                className="item-card-open"
                 onClick={() => onSelect(item.id)}
                 aria-pressed={selected}
                 aria-label={`${ITEM_TYPE_LABELS[item.primaryType]}：${item.title}`}
@@ -98,6 +149,61 @@ export function ItemList({
                   </span>
                 ) : null}
               </button>
+
+              <button
+                type="button"
+                className="item-delete-trigger"
+                aria-label={`删除条目：${item.title}`}
+                aria-expanded={confirming}
+                aria-controls={confirming ? confirmId : undefined}
+                title="删除条目"
+                disabled={deletingId !== null}
+                onClick={() => toggleConfirm(item.id)}
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  width="13"
+                  height="13"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8h6l.5-8M6.75 7v3.5M9.25 7v3.5" />
+                </svg>
+              </button>
+
+              {confirming ? (
+                <div className="item-delete-confirm" id={confirmId}>
+                  <p className="item-delete-question">确认删除该条目？</p>
+                  <div className="item-delete-actions">
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={pending}
+                      onClick={() => cancelConfirm(item.id)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button is-danger"
+                      aria-label={`确认删除：${item.title}`}
+                      disabled={pending}
+                      onClick={() => void confirmDelete(item.id)}
+                    >
+                      {pending ? "删除中…" : "确认删除"}
+                    </button>
+                  </div>
+                  {errorMessage ? (
+                    <p className="item-delete-error" role="alert">
+                      {errorMessage}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </li>
           );
         })}

@@ -12,17 +12,21 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+
 use iw_core::dto::{
-    AgentAskInput, AgentStartInput, CaptureFileInput, CaptureTextInput, JobStatus, ModelListInput,
-    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
-    ModelProvidersPatch,
+    AgentAskInput, AgentStartInput, CaptureFileInput, CaptureTextInput, DeleteItemResult,
+    JobStatus, ModelListInput, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
+    ModelProviderKind, ModelProvidersPatch,
 };
 use iw_core::IwCore;
 use iw_domain::ids::ItemId;
-use iw_domain::models::Item;
+use iw_domain::models::{Item, JsonMap};
 use iw_domain::validate::utc_now;
 use iw_domain::{ErrorCode, IwError};
 use iw_parsing::load_settings as load_parsing_settings;
+use iw_pipeline::store;
+use iw_pipeline::{ItemRelation, Narrative};
 use iw_storage::db::Db;
 use iw_storage::repositories;
 use iw_testkit::{EnvVarGuard, TempDataDir};
@@ -644,4 +648,265 @@ fn storage_settings_report_source_and_locator_restart() {
     assert_eq!(Path::new(&moved.data_dir), target.as_path());
     assert!(!moved.restart_required);
     assert!(moved.can_update, "the settings source stays editable");
+}
+
+/// One seeded narrative with a fixed shape; the deletion test only varies
+/// origin, id and membership.
+fn seeded_narrative(
+    id: &str,
+    origin: &str,
+    item_ids: Vec<String>,
+    now: DateTime<Utc>,
+) -> Narrative {
+    Narrative {
+        id: id.to_owned(),
+        title: "删除测试叙事".to_owned(),
+        purpose_key: "software_project".to_owned(),
+        purpose: "跟踪项目用途".to_owned(),
+        summary: "删除成员测试。".to_owned(),
+        status: "active".to_owned(),
+        origin: origin.to_owned(),
+        algorithm_version: 1,
+        revision: 1,
+        item_ids,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[test]
+fn delete_item_soft_deletes_hides_the_item_and_never_bumps_the_revision() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let kept = core
+        .capture_text(text_input("保留下来的正文。", "保留"))
+        .expect("capture the kept note");
+    let removed = core
+        .capture_text(text_input("删除测试正文：预算终稿。", "删除目标"))
+        .expect("capture the deleted note");
+    let item_id = removed.item.id.clone();
+    assert_eq!(removed.item.revision, 1);
+
+    let result = core
+        .desktop_delete_item(&item_id)
+        .expect("soft-delete the item");
+    assert_eq!(
+        result,
+        DeleteItemResult {
+            item_id: item_id.clone()
+        }
+    );
+    let wire = serde_json::to_value(&result).expect("serialize the delete result");
+    assert_eq!(wire, serde_json::json!({ "itemId": item_id }));
+
+    // The three default reads hide the row from then on.
+    assert!(
+        core.get_item(&item_id).expect("soft-deleted get").is_none(),
+        "get_item hides a soft-deleted item"
+    );
+    let error = core
+        .get_item_detail(&item_id)
+        .expect_err("soft-deleted detail");
+    assert_eq!(error.code(), ErrorCode::ItemNotFound);
+    assert!(
+        core.list(100, 0)
+            .expect("list")
+            .iter()
+            .all(|item| item.id != item_id),
+        "list hides the deleted item"
+    );
+    assert!(
+        core.search("预算终稿", 10).expect("search").is_empty(),
+        "search hides the deleted item"
+    );
+
+    // Soft deletion keeps the children and the revision: only the delete
+    // marker and `updated_at` change.
+    let deleted = core
+        .get_item_including_deleted(&item_id, true)
+        .expect("include-deleted read")
+        .expect("stored row");
+    assert_eq!(
+        deleted.revision, removed.item.revision,
+        "a soft deletion is not a content revision"
+    );
+    assert!(deleted.deleted_at.is_some(), "deleted_at is recorded");
+    assert!(deleted.updated_at >= removed.item.updated_at);
+    let detail = core
+        .get_item_detail_including_deleted(&item_id, true)
+        .expect("detail including deleted");
+    assert!(detail["deleted_at"].is_string());
+    assert_eq!(detail["current_revision"], 1);
+    assert_eq!(
+        detail["documents"].as_array().map(Vec::len),
+        Some(1),
+        "documents stay recoverable"
+    );
+
+    // Idempotent deletion is `item_not_found`; a malformed id is validation.
+    let error = core
+        .desktop_delete_item(&item_id)
+        .expect_err("second delete is item_not_found");
+    assert_eq!(error.code(), ErrorCode::ItemNotFound);
+    let error = core
+        .desktop_delete_item("not-an-id")
+        .expect_err("malformed id");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "item_id");
+
+    // The other item is untouched.
+    assert!(core.get_item(&kept.item.id).expect("kept item").is_some());
+    assert!(core
+        .list(100, 0)
+        .expect("list")
+        .iter()
+        .any(|item| item.id == kept.item.id));
+}
+
+#[test]
+fn delete_item_removes_every_pipeline_relation_on_both_endpoints() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let alpha = core
+        .capture_text(text_input("关联删除正文甲。", "关联甲"))
+        .expect("capture the first note");
+    let beta = core
+        .capture_text(text_input("关联删除正文乙。", "关联乙"))
+        .expect("capture the second note");
+    let mut endpoints = [alpha.item.id.clone(), beta.item.id.clone()];
+    endpoints.sort();
+
+    let now = utc_now();
+    let relation = ItemRelation {
+        id: "44444444-4444-4444-8444-444444444444".to_owned(),
+        from_item_id: endpoints[0].clone(),
+        to_item_id: endpoints[1].clone(),
+        kind: "related_to".to_owned(),
+        origin: "pipeline".to_owned(),
+        score: 0.6,
+        evidence: JsonMap::new(),
+        source_revision: 1,
+        created_at: now,
+        updated_at: now,
+    };
+    let db = storage_db(&dir);
+    db.write(|transaction| store::insert_relation(transaction, &relation))
+        .expect("seed the pipeline relation");
+    assert_eq!(
+        core.relations_for_item(&alpha.item.id)
+            .expect("relations before deletion")
+            .len(),
+        1
+    );
+    assert_eq!(
+        core.relations_for_item(&beta.item.id)
+            .expect("reverse relations before deletion")
+            .len(),
+        1
+    );
+
+    core.desktop_delete_item(&alpha.item.id)
+        .expect("delete the first endpoint");
+
+    for endpoint in [&alpha.item.id, &beta.item.id] {
+        assert!(
+            core.relations_for_item(endpoint)
+                .expect("relations after deletion")
+                .is_empty(),
+            "a relation touching the deleted item is removed on both ends"
+        );
+    }
+}
+
+#[test]
+fn delete_item_edits_agent_narratives_and_leaves_user_narratives_intact() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let alpha = core
+        .capture_text(text_input("叙事删除正文甲。", "叙事甲"))
+        .expect("capture the first note");
+    let beta = core
+        .capture_text(text_input("叙事删除正文乙。", "叙事乙"))
+        .expect("capture the second note");
+    let alpha_id = alpha.item.id.clone();
+    let beta_id = beta.item.id.clone();
+    let mut membership = vec![alpha_id.clone(), beta_id.clone()];
+    membership.sort();
+
+    let now = utc_now();
+    let shared = seeded_narrative(
+        "11111111-1111-4111-8111-111111111111",
+        "agent",
+        membership.clone(),
+        now,
+    );
+    let solo = seeded_narrative(
+        "22222222-2222-4222-8222-222222222222",
+        "agent",
+        vec![alpha_id.clone()],
+        now,
+    );
+    let user = seeded_narrative(
+        "33333333-3333-4333-8333-333333333333",
+        "user",
+        membership.clone(),
+        now,
+    );
+    let db = storage_db(&dir);
+    db.write(|transaction| {
+        store::insert_narrative(transaction, &shared)?;
+        store::insert_narrative(transaction, &solo)?;
+        store::insert_narrative(transaction, &user)?;
+        Ok(())
+    })
+    .expect("seed the narratives");
+
+    core.desktop_delete_item(&alpha_id)
+        .expect("delete the item");
+
+    let page = core.list_narratives(10, 0).expect("narrative page");
+    assert_eq!(
+        page.len(),
+        2,
+        "the agent narrative emptied by the deletion is removed"
+    );
+    let shared_after = page
+        .iter()
+        .find(|narrative| narrative.id == shared.id)
+        .expect("the surviving agent narrative");
+    assert_eq!(shared_after.item_ids, vec![beta_id.clone()]);
+    assert_eq!(shared_after.status, "stale");
+    assert_eq!(shared_after.revision, shared.revision + 1);
+    assert_eq!(shared_after.created_at, shared.created_at);
+    assert!(shared_after.updated_at >= shared.updated_at);
+    assert!(
+        !page.iter().any(|narrative| narrative.id == solo.id),
+        "an agent narrative with only the deleted member is removed"
+    );
+
+    let user_after = page
+        .iter()
+        .find(|narrative| narrative.id == user.id)
+        .expect("the user narrative stays");
+    assert_eq!(
+        user_after, &user,
+        "a user-authored narrative is never rewritten by a soft deletion"
+    );
+
+    // Membership cleanup is visible from both sides: the deleted item is only
+    // still referenced by the untouched user narrative.
+    let for_alpha = core
+        .narratives_for_item(&alpha_id)
+        .expect("narratives for the deleted item");
+    assert_eq!(for_alpha.len(), 1);
+    assert_eq!(for_alpha[0].id, user.id);
+    let for_beta = core
+        .narratives_for_item(&beta_id)
+        .expect("narratives for the surviving item");
+    let beta_ids: Vec<&str> = for_beta
+        .iter()
+        .map(|narrative| narrative.id.as_str())
+        .collect();
+    assert!(beta_ids.contains(&shared.id.as_str()));
+    assert!(beta_ids.contains(&user.id.as_str()));
 }
