@@ -361,6 +361,35 @@ impl JobQueue {
     // Inspection
     // ------------------------------------------------------------------
 
+    /// Whether `item_id` already has an active job of `job_type`.
+    ///
+    /// Active means `queued`, `running` or `retry_wait`; a terminal job
+    /// (`succeeded`, `failed`, `cancelled`) never blocks a new enqueue. Runs in
+    /// the caller's transaction so a decision and its follow-up enqueue commit
+    /// atomically.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the job ledger cannot be read.
+    pub fn has_active_item_job(
+        tx: &Transaction<'_>,
+        item_id: ItemId,
+        job_type: JobType,
+    ) -> Result<bool> {
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM jobs
+                 WHERE item_id = ?1 AND type = ?2
+                   AND status IN ('queued', 'running', 'retry_wait')",
+                (item_id.to_string(), job_type.as_str()),
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                IwError::storage(format!("failed to inspect active item jobs: {error}"))
+            })?;
+        Ok(count > 0)
+    }
+
     /// Load one job or fail with `job_not_found`.
     pub fn get(&self, job_id: JobId) -> Result<Job> {
         self.db

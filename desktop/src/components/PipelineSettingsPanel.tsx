@@ -2,13 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type {
+  PipelineModelInput,
+  PipelineModelSettings,
   PipelineOptionDefinition,
   PipelineSettingValue,
   PipelineSettings,
   PipelineSettingsView,
   PipelineStageDefinition,
 } from "../bridge/types";
-import type { PipelineSettingsState } from "../hooks/usePipelineSettings";
+import type {
+  PipelineModelState,
+  PipelineSettingsState,
+} from "../hooks/usePipelineSettings";
 import { ErrorNotice } from "./ErrorNotice";
 
 interface PipelineSettingsPanelProps {
@@ -16,9 +21,15 @@ interface PipelineSettingsPanelProps {
   state: PipelineSettingsState;
   error: string | null;
   saving: boolean;
+  /** 流水线专用模型的可选项与已保存选择；与工序设置独立读取。 */
+  pipelineModel: PipelineModelSettings | null;
+  pipelineModelState: PipelineModelState;
+  pipelineModelError: string | null;
+  pipelineModelSaving: boolean;
   /** Mock 只在内存中保存，界面必须明确说明。 */
   mock?: boolean;
   onSave: (settings: PipelineSettings) => Promise<void>;
+  onSavePipelineModel: (input: PipelineModelInput) => Promise<void>;
   onRefresh: () => void;
 }
 
@@ -128,6 +139,111 @@ function optionValueText(value: PipelineSettingValue | undefined): string {
   return "";
 }
 
+/** 下拉选项的稳定编码：`providerId::model`；核心的 provider id 不含分隔符。 */
+function pipelineModelValue(providerId: string, model: string): string {
+  return `${providerId}::${model}`;
+}
+
+/** 把下拉值还原成写请求；空值表示清除并跟随活动模型。 */
+function pipelineModelInput(value: string): PipelineModelInput | null {
+  if (value === "") {
+    return { providerId: null, model: null };
+  }
+  const separator = value.indexOf("::");
+  if (separator < 0) {
+    return null;
+  }
+  return {
+    providerId: value.slice(0, separator),
+    model: value.slice(separator + 2),
+  };
+}
+
+interface PipelineModelSectionProps {
+  model: PipelineModelSettings | null;
+  state: PipelineModelState;
+  error: string | null;
+  saving: boolean;
+  onSave: (input: PipelineModelInput) => Promise<void>;
+  onRetry: () => void;
+}
+
+/**
+ * 流水线专用模型选择：只列出已保存提供商可用的 provider+model，保存走独立
+ * 命令，不进入工序草稿的保存按钮，也不改变 Agent/问答的活动模型。
+ */
+function PipelineModelSection({
+  model,
+  state,
+  error,
+  saving,
+  onSave,
+  onRetry,
+}: PipelineModelSectionProps) {
+  const options = model?.options ?? [];
+  const selected = model?.selected ?? null;
+  const value = selected
+    ? pipelineModelValue(selected.providerId, selected.model)
+    : "";
+  const disabled = saving || options.length === 0;
+
+  const handleChange = (next: string) => {
+    const input = pipelineModelInput(next);
+    if (!input) {
+      return;
+    }
+    // 错误由 hook 写入 modelError 并在这里展示；避免未处理的 rejection。
+    void onSave(input).catch(() => undefined);
+  };
+
+  return (
+    <section className="pipeline-model" aria-label="流水线模型设置">
+      <div className="pipeline-model-copy">
+        <h4>流水线模型</h4>
+        <p>只影响分类与叙事，不改变 Agent/问答的活动模型。</p>
+      </div>
+
+      {state === "loading" && !model ? (
+        <p className="settings-loading" role="status">
+          正在读取流水线模型…
+        </p>
+      ) : null}
+      {error ? (
+        <ErrorNotice compact message={error} onRetry={onRetry} />
+      ) : null}
+
+      <label className="settings-field pipeline-model-field">
+        <span>流水线模型</span>
+        <select
+          aria-label="流水线模型"
+          value={value}
+          disabled={disabled}
+          onChange={(event) => handleChange(event.target.value)}
+        >
+          <option value="">跟随活动模型</option>
+          {options.map((option) => (
+            <option
+              key={pipelineModelValue(option.providerId, option.model)}
+              value={pipelineModelValue(option.providerId, option.model)}
+            >
+              {`${option.providerLabel} · ${option.model}`}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {state === "ready" && options.length === 0 ? (
+        <p className="settings-hint">还没有配置模型提供商</p>
+      ) : null}
+      {saving ? (
+        <p className="settings-hint" role="status">
+          正在保存流水线模型…
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 interface PipelineOptionFieldProps {
   stageId: string;
   stageName: string;
@@ -213,8 +329,13 @@ export function PipelineSettingsPanel({
   state,
   error,
   saving,
+  pipelineModel,
+  pipelineModelState,
+  pipelineModelError,
+  pipelineModelSaving,
   mock = false,
   onSave,
+  onSavePipelineModel,
   onRefresh,
 }: PipelineSettingsPanelProps) {
   const [draft, setDraft] = useState<PipelineSettings | null>(() =>
@@ -239,27 +360,6 @@ export function PipelineSettingsPanel({
     () => (view ? sortedDefinitions(view.definitions) : []),
     [view],
   );
-
-  if (!view || !draft) {
-    return (
-      <div className="pipeline-settings">
-        <div className="settings-section-heading">
-          <div>
-            <h3>任务流水线</h3>
-            <p>按工序处理新信息、重建关联并生成叙事；停用只影响之后的执行。</p>
-          </div>
-        </div>
-        {!draft || state === "loading" || state === "idle" ? (
-          <p className="settings-loading" role="status">
-            正在读取任务流水线设置…
-          </p>
-        ) : null}
-        {error ? (
-          <ErrorNotice compact message={error} onRetry={onRefresh} />
-        ) : null}
-      </div>
-    );
-  }
 
   const clearNotice = () => {
     setNotice(null);
@@ -322,6 +422,9 @@ export function PipelineSettingsPanel({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!draft) {
+      return;
+    }
     setNotice(null);
     setSaveError(null);
     const { settings: nextSettings, errors: nextFieldErrors } =
@@ -369,109 +472,140 @@ export function PipelineSettingsPanel({
         </p>
       ) : null}
 
-      {error && !saveError ? (
-        <ErrorNotice compact message={error} onRetry={handleRefresh} />
-      ) : null}
+      <PipelineModelSection
+        model={pipelineModel}
+        state={pipelineModelState}
+        error={pipelineModelError}
+        saving={pipelineModelSaving}
+        onSave={onSavePipelineModel}
+        onRetry={handleRefresh}
+      />
 
-      <label className="pipeline-global">
-        <input
-          type="checkbox"
-          aria-label="启用任务流水线"
-          checked={draft.enabled}
-          onChange={(event) => updateEnabled(event.target.checked)}
-        />
-        <span>
-          <strong>启用任务流水线</strong>
-          <small>
-            停用后新任务记录为 no_work，不执行工序；不删除历史运行、关系或叙事。
-          </small>
-        </span>
-      </label>
+      {view && draft ? (
+        <>
+          {error && !saveError ? (
+            <ErrorNotice compact message={error} onRetry={handleRefresh} />
+          ) : null}
 
-      <div className="pipeline-stage-list">
-        {definitions.map((definition) => {
-          const stage = draft.stages.find((item) => item.id === definition.id);
-          if (!stage) {
-            return null;
-          }
-          return (
-            <article
-              key={definition.id}
-              className="pipeline-stage-card"
-              data-testid="pipeline-stage"
-              aria-label={definition.name}
+          <label className="pipeline-global">
+            <input
+              type="checkbox"
+              aria-label="启用任务流水线"
+              checked={draft.enabled}
+              onChange={(event) => updateEnabled(event.target.checked)}
+            />
+            <span>
+              <strong>启用任务流水线</strong>
+              <small>
+                停用后新任务记录为 no_work，不执行工序；不删除历史运行、关系或叙事。
+              </small>
+            </span>
+          </label>
+
+          <div className="pipeline-stage-list">
+            {definitions.map((definition) => {
+              const stage = draft.stages.find(
+                (item) => item.id === definition.id,
+              );
+              if (!stage) {
+                return null;
+              }
+              return (
+                <article
+                  key={definition.id}
+                  className="pipeline-stage-card"
+                  data-testid="pipeline-stage"
+                  aria-label={definition.name}
+                >
+                  <div className="pipeline-stage-head">
+                    <div className="pipeline-stage-copy">
+                      <span className="pipeline-stage-ordinal">
+                        工序 {definition.ordinal}
+                      </span>
+                      <h4>{definition.name}</h4>
+                      <p>{definition.description}</p>
+                    </div>
+                    <label className="pipeline-stage-toggle">
+                      <input
+                        type="checkbox"
+                        aria-label={`${definition.name} · 启用工序`}
+                        checked={stage.enabled}
+                        onChange={(event) =>
+                          updateStageEnabled(
+                            definition.id,
+                            event.target.checked,
+                          )
+                        }
+                      />
+                      <span>{stage.enabled ? "已启用" : "已停用"}</span>
+                    </label>
+                  </div>
+
+                  <div className="pipeline-option-grid">
+                    {definition.options.map((option) => (
+                      <PipelineOptionField
+                        key={option.key}
+                        stageId={definition.id}
+                        stageName={definition.name}
+                        option={option}
+                        value={stage.options[option.key]}
+                        error={
+                          fieldErrors[fieldKey(definition.id, option.key)]
+                        }
+                        onChange={(value) =>
+                          updateStageOption(definition.id, option.key, value)
+                        }
+                      />
+                    ))}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {saveError ? (
+            <p className="field-error" role="alert">
+              {saveError}
+            </p>
+          ) : null}
+          {notice ? (
+            <p className="settings-saved" role="status">
+              {notice}
+            </p>
+          ) : null}
+
+          <footer className="settings-actions">
+            <button
+              type="button"
+              className="text-button"
+              onClick={handleRefresh}
+              disabled={saving}
             >
-              <div className="pipeline-stage-head">
-                <div className="pipeline-stage-copy">
-                  <span className="pipeline-stage-ordinal">
-                    工序 {definition.ordinal}
-                  </span>
-                  <h4>{definition.name}</h4>
-                  <p>{definition.description}</p>
-                </div>
-                <label className="pipeline-stage-toggle">
-                  <input
-                    type="checkbox"
-                    aria-label={`${definition.name} · 启用工序`}
-                    checked={stage.enabled}
-                    onChange={(event) =>
-                      updateStageEnabled(definition.id, event.target.checked)
-                    }
-                  />
-                  <span>{stage.enabled ? "已启用" : "已停用"}</span>
-                </label>
-              </div>
-
-              <div className="pipeline-option-grid">
-                {definition.options.map((option) => (
-                  <PipelineOptionField
-                    key={option.key}
-                    stageId={definition.id}
-                    stageName={definition.name}
-                    option={option}
-                    value={stage.options[option.key]}
-                    error={fieldErrors[fieldKey(definition.id, option.key)]}
-                    onChange={(value) =>
-                      updateStageOption(definition.id, option.key, value)
-                    }
-                  />
-                ))}
-              </div>
-            </article>
-          );
-        })}
-      </div>
-
-      {saveError ? (
-        <p className="field-error" role="alert">
-          {saveError}
-        </p>
-      ) : null}
-      {notice ? (
-        <p className="settings-saved" role="status">
-          {notice}
-        </p>
-      ) : null}
-
-      <footer className="settings-actions">
-        <button
-          type="button"
-          className="text-button"
-          onClick={handleRefresh}
-          disabled={saving}
-        >
-          重新读取
-        </button>
-        <div className="quick-buttons">
-          <button
-            type="submit"
-            className="primary-button primary-button-small"
-            disabled={saving}
-          >
-            {saving ? "保存中…" : "保存流水线设置"}
-          </button>
-        </div>
-      </footer>
+              重新读取
+            </button>
+            <div className="quick-buttons">
+              <button
+                type="submit"
+                className="primary-button primary-button-small"
+                disabled={saving}
+              >
+                {saving ? "保存中…" : "保存流水线设置"}
+              </button>
+            </div>
+          </footer>
+        </>
+      ) : (
+        <>
+          {!draft || state === "loading" || state === "idle" ? (
+            <p className="settings-loading" role="status">
+              正在读取任务流水线设置…
+            </p>
+          ) : null}
+          {error ? (
+            <ErrorNotice compact message={error} onRetry={handleRefresh} />
+          ) : null}
+        </>
+      )}
     </form>
   );
 }

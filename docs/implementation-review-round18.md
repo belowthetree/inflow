@@ -113,4 +113,4 @@
 
 所有受影响模块文档、docs 索引、desktop-contract、根 README、implementation-plan 与新模块 rust-pipeline 均已同步；新增模块也加入 `.dsh/skills/dev` 的后续阅读索引。
 
-后续真实 MCP/桌面验证由其他会话按 [`mcp-verification-round18.md`](mcp-verification-round18.md) 逐项领取。2026-11-30 的验证会话已执行 V01–V12；2026-12-01 补充 6 个 MCP 工具后用真实模型重验 V11 通过，并修复 `cloud_policy` 无公开入口与模型非 JSON 不可重试两处问题；最新汇总 11 通过 / 1 受限 / 0 失败（V12 仍需真实模型质量与桌面 WebView 验收），记录见该文档 §7、§9、§10、§11。
+后续真实 MCP/桌面验证由其他会话按 [`mcp-verification-round18.md`](mcp-verification-round18.md) 逐项领取。2026-11-30 的验证会话已执行 V01–V12；2026-12-01 补充 6 个 MCP 工具后用真实模型重验 V11 通过，修复 `cloud_policy` 无公开入口与模型非 JSON 不可重试，并进一步把云端处理改为默认允许、迁移旧条目、增加流水线专用模型与任务详情叙事列表；最新汇总 11 通过 / 1 受限 / 0 失败（V12 仍需真实模型质量与桌面 WebView 验收），记录见该文档 §7、§9、§10、§11、§12。

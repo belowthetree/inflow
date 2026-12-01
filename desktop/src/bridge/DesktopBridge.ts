@@ -23,8 +23,11 @@ import type {
   ModelProviderKeyInput,
   ModelProvidersPatch,
   ModelSettings,
+  NarrativeSummary,
   ParsingSettings,
   ParsingStatus,
+  PipelineModelInput,
+  PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
   SearchItemsResult,
@@ -104,6 +107,11 @@ export interface DesktopBridge {
    * 非流水线任务的 `pipeline` 为 null；未知任务抛 `job_not_found`。
    */
   getJobDetails(jobId: string): Promise<JobDetails>;
+  /**
+   * 一个条目所属的全部叙事摘要（最近更新在前）；未知条目返回空数组。
+   * 只读取索引，不重建叙事、不调用模型。
+   */
+  narrativesForItem(itemId: string): Promise<NarrativeSummary[]>;
   getParsingSettings(): Promise<ParsingSettings>;
   /** 完整的九字段草稿；核心负责校验并返回保存后的设置。 */
   updateParsingSettings(settings: ParsingSettings): Promise<ParsingSettings>;
@@ -118,6 +126,16 @@ export interface DesktopBridge {
    * 版本/工序/选项或取值非法时抛 `validation_error`，不部分保存。
    */
   updatePipelineSettings(settings: PipelineSettings): Promise<PipelineSettingsView>;
+  /**
+   * 流水线专用模型的可选项与已保存选择。选项来自已保存的提供商模型池；
+   * `selected` 只在仍精确匹配一个选项时返回，否则为 null（跟随活动模型）。
+   */
+  getPipelineModel(): Promise<PipelineModelSettings>;
+  /**
+   * 保存或清除流水线专用模型；只影响分类与叙事，不改变 Agent/问答的活动
+   * 模型。两个字段都为 null/空表示清除，半空或未知 provider/model 抛错。
+   */
+  updatePipelineModel(input: PipelineModelInput): Promise<PipelineModelSettings>;
   /**
    * whisper.cpp 模型与 ASR 可用性（只含文件名/大小/可用性，不含本机路径）。
    * 核心负责校验、下载、导入与写入 ASR 设置，界面不直接读写文件。

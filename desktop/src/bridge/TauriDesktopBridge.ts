@@ -27,8 +27,11 @@ import type {
   ModelProviderKeyInput,
   ModelProvidersPatch,
   ModelSettings,
+  NarrativeSummary,
   ParsingSettings,
   ParsingStatus,
+  PipelineModelInput,
+  PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
   SearchItemsResult,
@@ -169,6 +172,11 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<JobDetails>("get_job_details", { jobId });
   }
 
+  async narrativesForItem(itemId: string): Promise<NarrativeSummary[]> {
+    // 只透传条目 id：malformed id 的 validation_error 与未知条目的空列表都由核心决定。
+    return this.call<NarrativeSummary[]>("narratives_for_item", { itemId });
+  }
+
   async getParsingSettings(): Promise<ParsingSettings> {
     return this.call<ParsingSettings>("get_parsing_settings");
   }
@@ -196,6 +204,18 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<PipelineSettingsView>("update_pipeline_settings", {
       settings,
     });
+  }
+
+  async getPipelineModel(): Promise<PipelineModelSettings> {
+    // 选项与已保存选择都由核心读取并过滤，桥接不补默认值或模型目录。
+    return this.call<PipelineModelSettings>("get_pipeline_model");
+  }
+
+  async updatePipelineModel(
+    input: PipelineModelInput,
+  ): Promise<PipelineModelSettings> {
+    // 半空/未知选择的 validation_error 原样透传，不在这里猜测可用模型。
+    return this.call<PipelineModelSettings>("update_pipeline_model", { input });
   }
 
   async getWhisperModelStatus(): Promise<WhisperModelStatus> {

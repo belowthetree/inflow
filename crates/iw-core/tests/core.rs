@@ -886,27 +886,45 @@ fn the_core_is_shareable_across_threads() {
 }
 
 #[test]
-fn capture_text_cloud_policy_defaults_to_local_only_and_accepts_cloud_allowed() {
+fn capture_text_cloud_policy_defaults_to_cloud_allowed_and_honours_local_only() {
     let dir = TempDataDir::new();
     let core = open_core(&dir);
 
-    // The frozen default: text without a cloud policy stays local-only.
+    // The current default: text without a cloud policy may use remote models.
     let default = core
         .capture_text(input("默认云策略正文"))
         .expect("capture with the default policy")
         .item;
-    assert_eq!(default.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(default.cloud_policy, CloudPolicy::CloudAllowed);
     let loaded = core
         .get_item(&default.id)
         .expect("get the default item")
         .expect("the default item exists");
-    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
     assert_eq!(
         core.get_item_detail(&default.id).expect("default detail")["cloud_policy"],
+        "cloud_allowed"
+    );
+
+    // An explicit local_only still opts the text out of remote processing.
+    let mut local_input = input("只允许本地处理的正文");
+    local_input.cloud_policy = Some(CloudPolicy::LocalOnly);
+    let local = core
+        .capture_text(local_input)
+        .expect("capture with an explicit local policy")
+        .item;
+    assert_eq!(local.cloud_policy, CloudPolicy::LocalOnly);
+    let loaded = core
+        .get_item(&local.id)
+        .expect("get the local-only item")
+        .expect("the local-only item exists");
+    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(
+        core.get_item_detail(&local.id).expect("local-only detail")["cloud_policy"],
         "local_only"
     );
 
-    // A caller may opt the text into remote-model processing.
+    // A caller may opt the text into remote-model processing explicitly.
     let mut allowed_input = input("允许远端模型处理的正文");
     allowed_input.cloud_policy = Some(CloudPolicy::CloudAllowed);
     let allowed = core
@@ -931,7 +949,11 @@ fn update_item_changes_cloud_policy_and_rejects_unknown_values() {
     let dir = TempDataDir::new();
     let core = open_core(&dir);
     let captured = core
-        .capture_text(input("云策略更新正文"))
+        .capture_text({
+            let mut input = input("云策略更新正文");
+            input.cloud_policy = Some(CloudPolicy::LocalOnly);
+            input
+        })
         .expect("capture the policy note")
         .item;
     assert_eq!(captured.cloud_policy, CloudPolicy::LocalOnly);

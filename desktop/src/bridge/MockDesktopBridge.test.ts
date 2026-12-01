@@ -559,4 +559,146 @@ describe("MockDesktopBridge", () => {
       succeeded: 0,
     });
   });
+
+  it("流水线模型选项按提供商顺序生成，enabledModels 为空时回退到 provider.model", async () => {
+    const bridge = new MockDesktopBridge({
+      seed: false,
+      seedProviders: false,
+      now: fixedNow,
+    });
+    expect(await bridge.getPipelineModel()).toEqual({
+      options: [],
+      selected: null,
+    });
+
+    await bridge.saveModelProviders({
+      providers: [
+        {
+          ...opencodeProvider,
+          enabledModels: ["deepseek-v4.1-flash", "kimi-k3", "deepseek-v4.1-flash"],
+        },
+        { ...ollamaProvider, enabledModels: [] },
+      ],
+      activeProvider: "opencode_go",
+    });
+
+    const view = await bridge.getPipelineModel();
+    expect(view.options).toEqual([
+      {
+        providerId: "opencode_go",
+        providerLabel: "OpenCode Go",
+        model: "deepseek-v4.1-flash",
+      },
+      {
+        providerId: "opencode_go",
+        providerLabel: "OpenCode Go",
+        model: "kimi-k3",
+      },
+      {
+        providerId: "ollama",
+        providerLabel: "Ollama",
+        model: "qwen2.5:7b",
+      },
+    ]);
+    expect(view.selected).toBeNull();
+  });
+
+  it("保存与清除流水线模型，半空或未知选择被拒绝", async () => {
+    const bridge = new MockDesktopBridge({
+      seed: false,
+      seedProviders: false,
+      now: fixedNow,
+    });
+    await bridge.saveModelProviders({
+      providers: [opencodeProvider, ollamaProvider],
+      activeProvider: "opencode_go",
+    });
+
+    const saved = await bridge.updatePipelineModel({
+      providerId: "ollama",
+      model: "qwen2.5:7b",
+    });
+    expect(saved.selected).toEqual({
+      providerId: "ollama",
+      providerLabel: "Ollama",
+      model: "qwen2.5:7b",
+    });
+    expect((await bridge.getPipelineModel()).selected).toEqual(saved.selected);
+
+    await expect(
+      bridge.updatePipelineModel({ providerId: "ollama", model: null }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.updatePipelineModel({ providerId: null, model: "qwen2.5:7b" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.updatePipelineModel({ providerId: "missing", model: "qwen2.5:7b" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.updatePipelineModel({
+        providerId: "ollama",
+        model: "missing-model",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+
+    // 失败不改变已保存选择。
+    expect((await bridge.getPipelineModel()).selected?.model).toBe("qwen2.5:7b");
+
+    const cleared = await bridge.updatePipelineModel({
+      providerId: null,
+      model: null,
+    });
+    expect(cleared.selected).toBeNull();
+    // 空串等价于未提供，因此两个空串也清除选择。
+    expect(
+      (await bridge.updatePipelineModel({ providerId: "", model: "  " }))
+        .selected,
+    ).toBeNull();
+  });
+
+  it("保存提供商后失效的流水线选择降级为跟随活动模型", async () => {
+    const bridge = new MockDesktopBridge({
+      seed: false,
+      seedProviders: false,
+      now: fixedNow,
+    });
+    await bridge.saveModelProviders({
+      providers: [opencodeProvider, ollamaProvider],
+      activeProvider: "opencode_go",
+    });
+    await bridge.updatePipelineModel({
+      providerId: "ollama",
+      model: "qwen2.5:7b",
+    });
+
+    // 移除 ollama 后，选择不再匹配任何当前选项。
+    await bridge.saveModelProviders({
+      providers: [opencodeProvider],
+      activeProvider: "opencode_go",
+    });
+    const invalidated = await bridge.getPipelineModel();
+    expect(invalidated.selected).toBeNull();
+    expect(invalidated.options.map((option) => option.providerId)).toEqual([
+      "opencode_go",
+      "opencode_go",
+    ]);
+
+    // 重新添加提供商后按当前选项重新匹配，与核心的读取时校验一致。
+    await bridge.saveModelProviders({
+      providers: [opencodeProvider, ollamaProvider],
+      activeProvider: "opencode_go",
+    });
+    expect((await bridge.getPipelineModel()).selected?.providerId).toBe(
+      "ollama",
+    );
+  });
+
+  it("浏览器预览没有叙事索引，narrativesForItem 返回空列表", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    await expect(
+      bridge.narrativesForItem("mock-seed-welcome"),
+    ).resolves.toEqual([]);
+    await expect(bridge.narrativesForItem("missing-item")).resolves.toEqual([]);
+  });
 });

@@ -684,6 +684,55 @@ pub(crate) fn chat_provider_for_agent(
     active_chat_provider(secrets, &settings)
 }
 
+/// Build the chat provider used by the pipeline stages.
+///
+/// `choice` is the validated `(provider_id, model)` pipeline-only selection.
+/// When it is absent, unknown or no longer one of that provider's models, the
+/// active Agent provider is used instead, so a stale selection never blocks a
+/// pipeline run. The returned flag is `true` when the effective provider is
+/// remote (anything but a local Ollama server), which is what lets the
+/// cloud-gated stages send cloud-allowed content to a model.
+///
+/// The credential is read from the selected provider's own slot and only lives
+/// inside the provider instance; no caller receives it.
+///
+/// # Errors
+///
+/// Credential-file errors while reading the selected provider's key, plus chat
+/// provider construction failures.
+pub(crate) fn pipeline_chat_provider(
+    secrets: &SecretFile,
+    settings: &RagSettings,
+    choice: Option<(&str, &str)>,
+) -> Result<(Option<Arc<dyn ChatProvider>>, bool)> {
+    let selected = choice
+        .and_then(|(provider_id, model)| {
+            settings
+                .provider_by_id(provider_id)
+                .filter(|provider| {
+                    provider.model == model
+                        || provider
+                            .enabled_models
+                            .iter()
+                            .any(|enabled| enabled == model)
+                })
+                .map(|provider| (provider, model.to_owned()))
+        })
+        .or_else(|| {
+            settings
+                .active_llm_provider()
+                .map(|provider| (provider, provider.model.clone()))
+        });
+    let Some((provider, model)) = selected else {
+        return Ok((None, false));
+    };
+    let remote = provider.kind != ProviderKind::Ollama;
+    let mut llm = provider.to_llm_settings();
+    llm.model = model;
+    let key = secrets.read_provider_api_key(&provider.id)?;
+    Ok((build_chat_provider(&llm, key)?, remote))
+}
+
 /// Run hybrid retrieval over one database and return the wire payload.
 ///
 /// Shared by [`IwCore::search_hybrid`] and the agent `InfoPort` adapter so both
@@ -957,4 +1006,91 @@ fn rag_answer_value(answer: &RagAnswer) -> Value {
         "excluded_cloud_items": answer.excluded_cloud_items,
         "citation_warnings": answer.citation_warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iw_testkit::TempDataDir;
+
+    fn settings(providers: Value, active_provider: &str) -> RagSettings {
+        RagSettings::from_value(&json!({
+            "providers": providers,
+            "active_provider": active_provider,
+        }))
+        .expect("valid test settings")
+    }
+
+    fn test_secrets(dir: &TempDataDir) -> SecretFile {
+        SecretFile::new(dir.join("secrets.json"))
+    }
+
+    fn providers() -> Value {
+        json!([
+            {
+                "id": "alpha",
+                "label": "Alpha",
+                "kind": "openai_compatible",
+                "model": "active-model",
+                "enabled_models": ["active-model", "pipeline-model"],
+                "base_url": "http://127.0.0.1:9/v1",
+                "api_key_env": ""
+            },
+            {
+                "id": "local",
+                "label": "Local",
+                "kind": "ollama",
+                "model": "local-model",
+                "base_url": "http://127.0.0.1:9",
+                "api_key_env": ""
+            }
+        ])
+    }
+
+    #[test]
+    fn pipeline_chat_provider_prefers_the_selection_and_degrades_to_the_active_model() {
+        let dir = TempDataDir::new();
+        let secrets = test_secrets(&dir);
+        let settings = settings(providers(), "alpha");
+
+        // A valid selection builds its own model and reports a remote provider.
+        let (provider, remote) =
+            pipeline_chat_provider(&secrets, &settings, Some(("alpha", "pipeline-model")))
+                .expect("the selected provider builds");
+        let provider = provider.expect("a provider instance");
+        assert_eq!(provider.model(), "pipeline-model");
+        assert!(remote, "a non-Ollama provider is remote");
+
+        // No choice, an unknown provider and an unknown model all fall back to
+        // the active Agent model instead of failing the pipeline run.
+        for choice in [
+            None,
+            Some(("missing", "pipeline-model")),
+            Some(("alpha", "missing-model")),
+        ] {
+            let (provider, remote) = pipeline_chat_provider(&secrets, &settings, choice)
+                .expect("the fallback provider builds");
+            let provider = provider.expect("the active provider");
+            assert_eq!(provider.model(), "active-model");
+            assert!(remote);
+        }
+
+        // A local Ollama selection is not remote, so cloud-gated stages keep
+        // their local-only policy.
+        let (provider, remote) =
+            pipeline_chat_provider(&secrets, &settings, Some(("local", "local-model")))
+                .expect("the local provider builds");
+        assert!(provider.is_some());
+        assert!(!remote);
+
+        // No saved provider at all means no chat provider, never a fake one.
+        let (provider, remote) = pipeline_chat_provider(
+            &secrets,
+            &RagSettings::default(),
+            Some(("alpha", "pipeline-model")),
+        )
+        .expect("offline settings");
+        assert!(provider.is_none());
+        assert!(!remote);
+    }
 }

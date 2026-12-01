@@ -22,8 +22,8 @@ use iw_storage::repositories::{
     assets_for_items, chunks_for_document, count_chunks_for_generation, count_items,
     delete_chunks_for_document, delete_chunks_for_generation, document_by_content_hash,
     document_by_id, documents_for_item, documents_for_items, get_item, insert_item, item_detail,
-    item_details, items_by_ids, latest_document, list_items, revisions_for_item,
-    revisions_for_items, sources_for_item, sources_for_items, update_item,
+    item_details, items_by_ids, latest_document, list_items, migrate_local_items_to_cloud,
+    revisions_for_item, revisions_for_items, sources_for_item, sources_for_items, update_item,
     update_item_classification, update_item_classification_with_guard,
     update_item_with_revision_guard, ListQuery, MAX_LIST_LIMIT,
 };
@@ -1635,4 +1635,94 @@ fn crash_child(database_path: &str) -> ! {
     });
     eprintln!("crash child: the guarded write returned instead of exiting");
     std::process::exit(8);
+}
+
+#[test]
+fn migrate_local_items_to_cloud_moves_only_eligible_rows() {
+    let (_dir, db) = open_temp_db();
+    let now = ts(T0);
+    let local = item_at(item_id(ITEM_A), "本地条目", now);
+    let allowed = Item::from_parts(
+        item_id(ITEM_B),
+        "已允许云端",
+        ItemType::Note,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        None,
+        None,
+        None,
+        &[],
+        None,
+    )
+    .expect("build the cloud-allowed item");
+    let secret = Item::from_parts(
+        item_id(ITEM_C),
+        "secret 条目",
+        ItemType::Note,
+        SecurityLevel::Secret,
+        CloudPolicy::LocalOnly,
+        1,
+        now,
+        now,
+        None,
+        None,
+        None,
+        &[],
+        None,
+    )
+    .expect("build the secret item");
+    let deleted = item_at(item_id(ITEM_D), "已删除的本地条目", now).with_deleted_at(Some(now));
+
+    let migrated = db
+        .write(|transaction| {
+            insert_item(transaction, &local)?;
+            insert_item(transaction, &allowed)?;
+            insert_item(transaction, &secret)?;
+            insert_item(transaction, &deleted)?;
+            let migrated = migrate_local_items_to_cloud(transaction)?;
+            assert_eq!(
+                migrated,
+                vec![local.id()],
+                "only the non-secret, live local_only row is migrated"
+            );
+            assert!(
+                migrate_local_items_to_cloud(transaction)?.is_empty(),
+                "a second pass has nothing left to migrate"
+            );
+            Ok(migrated)
+        })
+        .expect("run the migration");
+
+    assert_eq!(migrated, vec![local.id()]);
+    db.read(|connection| {
+        let migrated_item = get_item(connection, local.id(), true)?.expect("the local item");
+        assert_eq!(migrated_item.cloud_policy(), CloudPolicy::CloudAllowed);
+        assert_eq!(migrated_item.current_revision(), 1, "no revision bump");
+        assert_eq!(migrated_item.updated_at(), now, "no timestamp rewrite");
+        assert_eq!(
+            get_item(connection, allowed.id(), true)?
+                .expect("the allowed item")
+                .cloud_policy(),
+            CloudPolicy::CloudAllowed
+        );
+        assert_eq!(
+            get_item(connection, secret.id(), true)?
+                .expect("the secret item")
+                .cloud_policy(),
+            CloudPolicy::LocalOnly,
+            "secret content is never widened"
+        );
+        assert_eq!(
+            get_item(connection, deleted.id(), true)?
+                .expect("the deleted item")
+                .cloud_policy(),
+            CloudPolicy::LocalOnly,
+            "a soft-deleted item stays untouched"
+        );
+        Ok(())
+    })
+    .expect("read the migrated rows");
 }

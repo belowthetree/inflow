@@ -18,7 +18,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// 启动桌面壳。
 ///
 /// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
-/// Worker，并以 `Arc<IwCore>` 管理。全部 33 个数据 command 直接调用
+/// Worker，并以 `Arc<IwCore>` 管理。全部 36 个数据 command 直接调用
 /// `iw-core` 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
 /// 生命周期顺序固定：核心打开失败或 Worker 启动失败都会让 setup 失败
@@ -60,7 +60,10 @@ pub fn run() {
             bridge::retry_job,
             bridge::get_pipeline_settings,
             bridge::update_pipeline_settings,
+            bridge::get_pipeline_model,
+            bridge::update_pipeline_model,
             bridge::get_job_details,
+            bridge::narratives_for_item,
             bridge::agent_ask,
             bridge::agent_start,
             bridge::agent_events,

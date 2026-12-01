@@ -387,6 +387,50 @@ pub fn update_item_cloud_policy(
     Ok(changed == 1)
 }
 
+/// Move every non-secret, non-deleted `local_only` item to `cloud_allowed`.
+///
+/// This is the storage half of the one-time cloud-default migration: the item's
+/// revision and timestamps are untouched, because routing is not a metadata
+/// edit. Secret content is never widened (a stored secret is an anomaly the
+/// capture path refuses), and soft-deleted rows stay as they were.
+///
+/// The ids are selected first and the update runs inside the caller's
+/// transaction, so the returned list is exactly the set the migration must give
+/// a fresh pipeline pass.
+///
+/// # Errors
+///
+/// `storage_error` when the rows cannot be read or written, and
+/// `validation_error` if a stored id is not a valid [`ItemId`].
+pub fn migrate_local_items_to_cloud(tx: &Transaction<'_>) -> Result<Vec<ItemId>> {
+    const SELECT_SQL: &str = "SELECT id FROM items \
+         WHERE cloud_policy = 'local_only' AND security_level <> 'secret' AND deleted_at IS NULL \
+         ORDER BY created_at ASC, id ASC";
+    const UPDATE_SQL: &str = "UPDATE items SET cloud_policy = 'cloud_allowed' \
+         WHERE cloud_policy = 'local_only' AND security_level <> 'secret' AND deleted_at IS NULL";
+
+    let migrated = {
+        let mut statement = tx
+            .prepare(SELECT_SQL)
+            .map_err(|error| storage("failed to select local-only items", error))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| storage("failed to select local-only items", error))?;
+        let mut migrated = Vec::new();
+        for row in rows {
+            let raw = row.map_err(|error| storage("failed to read a local-only item id", error))?;
+            migrated.push(ItemId::parse(&raw, "id")?);
+        }
+        migrated
+    };
+
+    if !migrated.is_empty() {
+        tx.execute(UPDATE_SQL, [])
+            .map_err(|error| storage("failed to migrate the item cloud policy", error))?;
+    }
+    Ok(migrated)
+}
+
 /// Read-modify-write one item behind an optimistic-concurrency check.
 ///
 /// Inside `tx` this first selects the row (soft-deleted rows count as missing

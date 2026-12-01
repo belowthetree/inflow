@@ -641,10 +641,43 @@ fn narrative_reads_use_the_store_and_validate_item_ids() {
         .expect("narratives for the item");
     assert_eq!(by_item.len(), 1);
     assert_eq!(by_item[0].id, narrative.id);
+
+    // The desktop projection maps every field and keeps the newest-first store
+    // order; the item id format and both timestamps stay stable.
+    let summaries = core
+        .desktop_narratives_for_item(&captured.item.id)
+        .expect("desktop narratives for the item");
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[0];
+    assert_eq!(summary.id, narrative.id);
+    assert_eq!(summary.title, narrative.title);
+    assert_eq!(summary.purpose_key, narrative.purpose_key);
+    assert_eq!(summary.purpose, narrative.purpose);
+    assert_eq!(summary.summary, narrative.summary);
+    assert_eq!(summary.status, narrative.status);
+    assert_eq!(summary.origin, narrative.origin);
+    assert_eq!(summary.algorithm_version, narrative.algorithm_version);
+    assert_eq!(summary.revision, narrative.revision);
+    assert_eq!(summary.item_ids, vec![captured.item.id.clone()]);
+    assert!(
+        summary.created_at.ends_with("+00:00") && summary.created_at.contains('.'),
+        "the projection uses the shared microsecond RFC 3339 format: {}",
+        summary.created_at
+    );
+    let error = core
+        .desktop_narratives_for_item("not-an-id")
+        .expect_err("desktop narrative read rejects a malformed id");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "item_id");
+
     let unrelated = ItemId::new_v7().to_string();
     assert!(core
         .narratives_for_item(&unrelated)
         .expect("unrelated item")
+        .is_empty());
+    assert!(core
+        .desktop_narratives_for_item(&unrelated)
+        .expect("unknown item has no desktop narratives")
         .is_empty());
 }
 
@@ -691,9 +724,11 @@ fn cloud_policy_gates_remote_stages_and_cloud_allowed_reaches_the_model_check() 
     core.desktop_update_pipeline_settings(&view.settings)
         .expect("enable allow_cloud");
 
-    // A default (`local_only`) item is skipped with `cloud_policy_denied`.
+    // An explicit local_only item is skipped with `cloud_policy_denied`.
+    let mut denied_input = text_input("只允许本地处理的正文。", "本地条目");
+    denied_input.cloud_policy = Some(CloudPolicy::LocalOnly);
     let denied = core
-        .capture_text(text_input("只允许本地处理的正文。", "本地条目"))
+        .capture_text(denied_input)
         .expect("capture the local-only item")
         .item;
     assert_eq!(denied.cloud_policy, CloudPolicy::LocalOnly);

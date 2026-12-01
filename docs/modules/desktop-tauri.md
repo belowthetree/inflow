@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 相关方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M7、§16、[`../implementation-review-round16.md`](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 33 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-11-30）**；新增流水线设置和任务详情。旧 Python/sidecar 路径仍保持删除。
+> 状态：**桌面 36 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-01）**；新增叙事读取与流水线专用模型命令。旧 Python/sidecar 路径仍保持删除。
 
 ## 职责与边界
 
@@ -15,8 +15,8 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、35 个 command 注册、退出时 Agent/Worker 清理 |
-| `desktop/src-tauri/src/bridge.rs` | 33 个数据 command、参数限幅、`run_core_blocking`、`pick_files`/`open_main_window` |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、38 个 command 注册、退出时 Agent/Worker 清理 |
+| `desktop/src-tauri/src/bridge.rs` | 36 个数据 command、参数限幅、`run_core_blocking`、`pick_files`/`open_main_window` |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
 | `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
@@ -37,14 +37,14 @@
 
 ### Command 清单
 
-35 个 command = 33 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+38 个 command = 36 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
 | 收入 | `capture_text`、`capture_file` |
 | 列表/搜索/详情 | `search_items`、`get_item` |
-| 任务中心 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`get_job_details` |
-| 流水线设置 | `get_pipeline_settings`、`update_pipeline_settings` |
+| 任务中心 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`get_job_details`、`narratives_for_item` |
+| 流水线设置 | `get_pipeline_settings`、`update_pipeline_settings`、`get_pipeline_model`、`update_pipeline_model` |
 | Agent | `agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` |
 | 模型设置 | `get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model` |
 | 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
@@ -98,7 +98,7 @@
 | `bridge::command_tests`（7） | 阻塞池成功/错误透传、panic → 无路径 internal_error、查询限幅、文件收入、Worker/Agent 关闭、流水线设置与任务详情真实 facade |
 | `bridge::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（3） | 命令清单冻结为 35 个；新命令签名/调用检查；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（3） | 命令清单冻结为 38 个；新命令签名/调用检查；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -108,6 +108,7 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 
 ## 变更记录
 
+- 2026-12-01：数据 command 增至 36（总 38），新增 `narratives_for_item`、`get_pipeline_model`、`update_pipeline_model`；桥接测试覆盖叙事空结果、模型选项/保存/非法输入透传。涉及 `desktop/src-tauri/src/{bridge,lib}.rs`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **15 passed**。
 - 2026-12-01：`LibraryItem` 增加 `cloudPolicy`、`CaptureTextInput` 增加可选 `cloudPolicy`；桌面桥接测试的 `CaptureTextInput` 夹具补字段，前端 mock/测试夹具补 `cloudPolicy: "local_only"`；桌面 UI 尚未暴露该设置。涉及 `desktop/src-tauri/src/bridge.rs`、`desktop/src/bridge/generated/**`、`desktop/src/**`；验证：`desktop/src-tauri cargo test` **14 passed**，前端 **115 passed** + typecheck。
 - 2026-11-30：新增流水线设置与任务详情三个 command，默认 WorkerPool 包含 process_pipeline；清单/参数/返回/错误结构测试同步。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`tests/no_legacy_core.rs`；验证：desktop Rust **14 passed**，前端 **98 passed** + typecheck。
 - 2026-11-29（M8 T3）：最终审计复跑全绿（desktop Rust **11 passed**、workspace 1491 passed 同口径、前端 94 passed）；安装路径 CLI/GUI 冒烟与中文+空格路径安装通过，C 盘非管理员卸载/重装/数据保留闭环通过；工作区目录内卸载失败定位为本机沙箱/ACL 环境坑（非包缺陷）；MSI 实装需管理员未验证。仅文档更新；证据日志 `target/m8-t3-*.log`，细节见 `desktop-contract.md` §7 与 round17 §3 T3。

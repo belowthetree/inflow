@@ -87,7 +87,7 @@ use iw_memory::{
 };
 use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
 use iw_pipeline::{PipelineHandler, PipelineRegistry};
-use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler, ProviderKind};
+use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler};
 use iw_storage::db::Db;
 use iw_storage::index;
 use iw_storage::objects::ObjectStore;
@@ -188,15 +188,17 @@ impl IwCore {
     ///
     /// The order is fixed: `resolve_data_dir` → `prepare_data_dir` (directory
     /// layout plus DACL gate) → `Db::open` → `index::ensure_current` → RAG
-    /// wiring (secret file, v1 credential migration, vector generation). The
-    /// ACL gate therefore runs before the database is opened for writing.
+    /// wiring (secret file, v1 credential migration, vector generation) → the
+    /// one-time cloud-default migration. The ACL gate therefore runs before the
+    /// database is opened for writing.
     ///
     /// # Errors
     ///
     /// `data_directory_error` / `runtime_acl_error` from the path layer,
     /// `schema_error` / `storage_error` from SQLite, chunker/storage failures
-    /// from the initial index build, and secret/vector-index failures from the
-    /// RAG wiring.
+    /// from the initial index build, secret/vector-index failures from the RAG
+    /// wiring, and a failed cloud-default migration (it retries on the next
+    /// open because its marker commits with the rows it describes).
     pub fn open(explicit_data_dir: Option<&Path>) -> Result<Self> {
         let resolution = resolve_data_dir(explicit_data_dir)?;
         let paths = prepare_data_dir(&resolution)?;
@@ -241,6 +243,10 @@ impl IwCore {
         // the core is fully open even when the configured remote embedder is
         // temporarily unavailable (the failure is recorded on the index).
         core.initialise_rag_index()?;
+        // The one-time cloud-default migration is not derived state: it rewrites
+        // routing and the stored pipeline settings, so a failure must fail the
+        // open instead of silently leaving the library local-only.
+        core.migrate_cloud_defaults()?;
         Ok(core)
     }
 
@@ -377,7 +383,10 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        let cloud_policy = input.cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        // Cloud processing is allowed by default; an explicit `local_only` from
+        // the caller (CLI/MCP/desktop) still wins, and secret content is refused
+        // before anything is written.
+        let cloud_policy = input.cloud_policy.unwrap_or(CloudPolicy::CloudAllowed);
         let classification = classify_item(
             Some(&title),
             ItemType::Webpage,
@@ -498,7 +507,9 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        // Cloud processing is allowed by default; an explicit `local_only` from
+        // the caller still wins.
+        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::CloudAllowed);
         let source_app = clean_optional(source_app, "source_app")?;
         let metadata = metadata.unwrap_or_default();
 
@@ -985,18 +996,23 @@ impl WorkerHandlers {
                 Ok(Arc::new(EmbedHandler::new(Arc::clone(&self.db), embedder)))
             }
             JobType::ProcessPipeline => {
-                // The registry is a frozen constant set; settings and the chat
-                // provider are re-read for every job so a settings/model change
-                // applies without restarting the worker. The credential is read
-                // only inside `active_chat_provider` and never leaves it.
+                // The registry is a frozen constant set; settings, the
+                // pipeline-only model choice and the chat provider are re-read
+                // for every job so a settings/model change applies without
+                // restarting the worker. A removed or invalidated pipeline
+                // selection falls back to the active Agent model. The credential
+                // is read only inside `pipeline_chat_provider` and never leaves
+                // it.
                 let registry = PipelineRegistry::builtin()?;
                 let definitions = registry.definitions();
                 let settings = crate::pipeline::load_pipeline_settings(&self.db, &definitions)?;
                 let rag = load_rag_settings(&self.db)?;
-                let provider = crate::rag::active_chat_provider(&self.secrets, &rag)?;
-                let remote_provider = rag
-                    .active_llm_provider()
-                    .is_some_and(|active| active.kind != ProviderKind::Ollama);
+                let choice = crate::pipeline_model::load_pipeline_model_choice(&self.db)?;
+                let pipeline_model = choice
+                    .as_ref()
+                    .map(|(provider_id, model)| (provider_id.as_str(), model.as_str()));
+                let (provider, remote_provider) =
+                    crate::rag::pipeline_chat_provider(&self.secrets, &rag, pipeline_model)?;
                 Ok(Arc::new(PipelineHandler::new(
                     Arc::clone(&self.db),
                     registry,
@@ -1082,7 +1098,9 @@ pub(crate) fn capture_text_use_case(
         source_app,
         metadata,
     } = input;
-    let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+    // Cloud processing is allowed by default; an explicit `local_only` from the
+    // calling CLI/MCP/agent input still wins.
+    let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::CloudAllowed);
 
     if text.trim().is_empty() {
         return Err(IwError::validation("text", "text must not be empty"));

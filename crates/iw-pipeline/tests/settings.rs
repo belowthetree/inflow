@@ -111,7 +111,7 @@ fn defaults_enable_every_builtin_stage_with_definition_defaults() {
     );
     assert_eq!(
         option(&settings, "semantic_classification", "allow_cloud"),
-        &PipelineSettingValue::Bool(false)
+        &PipelineSettingValue::Bool(true)
     );
     assert_eq!(
         option(&settings, "relation_build", "min_score"),
@@ -131,7 +131,7 @@ fn defaults_enable_every_builtin_stage_with_definition_defaults() {
     );
     assert_eq!(
         option(&settings, "narrative_update", "allow_cloud"),
-        &PipelineSettingValue::Bool(false)
+        &PipelineSettingValue::Bool(true)
     );
 
     let validated = validate_settings(&settings, &definitions).expect("defaults are valid");

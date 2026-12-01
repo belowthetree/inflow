@@ -414,6 +414,7 @@ export function App({ bridge }: AppProps) {
         onCancel={jobs.cancel}
         onOpenItem={openLibraryItem}
         onLoadDetails={(jobId) => bridge.getJobDetails(jobId)}
+        onLoadNarratives={(itemId) => bridge.narrativesForItem(itemId)}
       />
 
       <SettingsDialog
@@ -433,6 +434,10 @@ export function App({ bridge }: AppProps) {
         pipelineState={pipeline.state}
         pipelineError={pipeline.error}
         pipelineSaving={pipeline.saving}
+        pipelineModel={pipeline.pipelineModel}
+        pipelineModelState={pipeline.modelState}
+        pipelineModelError={pipeline.modelError}
+        pipelineModelSaving={pipeline.modelSaving}
         whisper={whisper}
         onPickFiles={() => bridge.pickFiles()}
         mock={isMock}
@@ -445,6 +450,7 @@ export function App({ bridge }: AppProps) {
         }}
         onSave={parsing.save}
         onSavePipeline={pipeline.save}
+        onSavePipelineModel={pipeline.saveModel}
         onSaveProviders={providerStorage.saveProviders}
         onSaveProviderKey={providerStorage.saveProviderKey}
         onListModels={providerStorage.listModels}

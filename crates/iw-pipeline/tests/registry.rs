@@ -263,3 +263,40 @@ fn registry_is_result_typed_for_callers() {
     let result: Result<()> = PipelineRegistry::new().register(stage("alpha", 10));
     result.expect("registration remains Result-typed");
 }
+
+#[test]
+fn builtin_cloud_gates_default_to_allowed() {
+    let definitions = iw_pipeline::registry::builtin_definitions();
+    let mut cloud_gated = Vec::new();
+    for definition in &definitions {
+        for option in &definition.options {
+            if option.key != "allow_cloud" {
+                continue;
+            }
+            cloud_gated.push(definition.id.as_str());
+            assert_eq!(
+                option.kind,
+                PipelineOptionKind::Boolean,
+                "{} allow_cloud must stay boolean",
+                definition.id
+            );
+            assert_eq!(
+                option.default,
+                PipelineSettingValue::Bool(true),
+                "{} must default to allowing cloud models",
+                definition.id
+            );
+            assert!(
+                option.description.contains("默认允许云端模型"),
+                "{} allow_cloud must explain its default: {}",
+                definition.id,
+                option.description
+            );
+        }
+    }
+    assert_eq!(
+        cloud_gated,
+        ["semantic_classification", "narrative_update"],
+        "exactly the two model-backed stages own a cloud gate"
+    );
+}

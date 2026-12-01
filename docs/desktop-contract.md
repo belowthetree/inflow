@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-11-30，第 18 轮）**。35 个 command = 33 个数据 + 2 个纯窗口；新增流水线设置与任务详情。
+> 状态：**当前契约（2026-12-01）**。38 个 command = 36 个数据 + 2 个纯窗口；新增叙事读取与流水线专用模型命令。
 > 代码位置：`desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/{dto,desktop}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（35 = 33 数据 + 2 纯窗口）
+## 3. Tauri command 清单（38 = 36 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -33,8 +33,11 @@
 | 任务 | `job_counts` | — | `JobCounts` |
 | 任务 | `cancel_job` / `retry_job` | `jobId: string` | `BackgroundJob` |
 | 任务 | `get_job_details` | `jobId: string` | `JobDetails`；非流水线 `pipeline=null`，含阶段结果/错误/最新日志；非法 id/未知 id 透传 validation_error/job_not_found |
+| 任务 | `narratives_for_item` | `itemId: string` | `NarrativeSummary[]`（最近更新在前；非法 id → validation_error，未知条目空数组） |
 | 流水线 | `get_pipeline_settings` | — | `PipelineSettingsView`（settings + 按 ordinal 排列的工序 definitions） |
 | 流水线 | `update_pipeline_settings` | `settings: PipelineSettings` | `PipelineSettingsView`；严格校验，失败不写旧设置 |
+| 流水线 | `get_pipeline_model` | — | `PipelineModelSettings`（options + selected；selected 失效时为 null） |
+| 流水线 | `update_pipeline_model` | `input: PipelineModelInput` | `PipelineModelSettings`；两个空值清除，半空/未知 provider/model 透传 validation_error |
 | Agent | `agent_ask` | `input: AgentAskInput` | `AgentAskResult`（同步一次性回答） |
 | Agent | `agent_start` | `input: AgentStartInput` | `AgentRunStarted`（流式运行） |
 | Agent | `agent_events` | `runId: string`、`cursor: number` | `AgentRunPage`（游标拉取 `AgentStreamEvent`） |
@@ -111,6 +114,7 @@
 
 ## 变更记录
 
+- 2026-12-01：数据 command 增至 36（总 38）；新增 `narratives_for_item`、`get_pipeline_model`、`update_pipeline_model` 与 `NarrativeSummary`/`PipelineModel*` DTO；item 云端策略默认 `cloud_allowed` 并由 core 一次性迁移旧数据。generated 增至 **67 个文件**（66 导出 + index）。涉及 `crates/iw-core/src/{dto,pipeline,pipeline_model,rag,core,cloud_migration}.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1647 passed**、桌面 Rust **15 passed**、前端 **13 files / 141 passed** + typecheck/build。
 - 2026-12-01：`LibraryItem` 新增必填 `cloudPolicy`（来自 item `cloud_policy`），`CaptureTextInput` 新增可选 `cloudPolicy`；CLI/MCP 已可设置，桌面 UI 尚无入口。生成类型 `desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts` 已用 `cargo run -p iw-core --bin export` 更新，前端 mock/测试夹具同步；验证：`npm run typecheck`、`npm test` 115 passed、`desktop/src-tauri cargo test` 14 passed。
 - 2026-11-30：桌面契约扩至 35 command（33 数据 + 2 窗口），新增流水线设置读取/保存与任务详情；generated 增至 62 个文件，明确设置严格校验、pipeline=null 和日志脱敏。验证：workspace **1605 passed**、desktop Rust **14 passed**、前端 **13 files / 115 passed** 且 typecheck/build 通过；真实 WebView 限制见 round18。
 - 2026-11-29：M7 交付 30 个数据 command + 2 个窗口 command、ts-rs 生成类型与 `IwError` 透传；M8 T1 删除 Python 后把本文件补齐为当前桌面契约，`ipc-contract.md` 标记 superseded。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/dto.rs`、`desktop/src/bridge/**`；验证：`desktop/src-tauri` `cargo test` 10 passed、`desktop` Vitest 94 passed + typecheck/build 通过（M7 主代理实测，M8 T1 复跑见 round17）。

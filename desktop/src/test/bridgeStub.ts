@@ -197,6 +197,15 @@ export function createBridgeStub(
         },
         definitions: testPipelineSettingsView().definitions,
       })),
+    narrativesForItem: vi
+      .fn<DesktopBridge["narrativesForItem"]>()
+      .mockResolvedValue([]),
+    getPipelineModel: vi
+      .fn<DesktopBridge["getPipelineModel"]>()
+      .mockResolvedValue({ options: [], selected: null }),
+    updatePipelineModel: vi
+      .fn<DesktopBridge["updatePipelineModel"]>()
+      .mockResolvedValue({ options: [], selected: null }),
     getWhisperModelStatus: vi
       .fn<DesktopBridge["getWhisperModelStatus"]>()
       .mockResolvedValue({ ...DEFAULT_WHISPER_MODEL_STATUS }),

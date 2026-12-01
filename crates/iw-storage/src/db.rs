@@ -57,6 +57,69 @@ pub fn ts_from_micros_opt(value: Option<i64>) -> Result<Option<DateTime<Utc>>> {
     }
 }
 
+/// Read one `app_metadata` value by key.
+///
+/// A missing row is `Ok(None)`; a real SQL failure is a stable `storage_error`
+/// whose message never contains a data-directory path (the diagnostics live in
+/// `details`).
+///
+/// # Errors
+///
+/// `storage_error` when the row cannot be read.
+pub fn read_metadata(connection: &Connection, key: &str) -> Result<Option<String>> {
+    match connection.query_row(
+        "SELECT value FROM app_metadata WHERE key = ?1",
+        (key,),
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(value) => Ok(Some(value)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(metadata_error("failed to read app metadata", key, &error)),
+    }
+}
+
+/// Upsert one `app_metadata` value inside the caller's transaction.
+///
+/// The caller owns the transaction boundary, so a metadata marker can commit
+/// atomically with the rows it describes.
+///
+/// # Errors
+///
+/// `storage_error` when the row cannot be written.
+pub fn write_metadata(transaction: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
+    transaction
+        .execute(
+            "INSERT INTO app_metadata(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        .map_err(|error| metadata_error("failed to write app metadata", key, &error))?;
+    Ok(())
+}
+
+/// Delete one `app_metadata` value inside the caller's transaction.
+///
+/// Idempotent: deleting a missing key succeeds without changing anything. The
+/// caller owns the transaction boundary, so a deletion can commit atomically
+/// with the rows it relates to.
+///
+/// # Errors
+///
+/// `storage_error` when the row cannot be deleted.
+pub fn delete_metadata(transaction: &Transaction<'_>, key: &str) -> Result<()> {
+    transaction
+        .execute("DELETE FROM app_metadata WHERE key = ?1", (key,))
+        .map_err(|error| metadata_error("failed to delete app metadata", key, &error))?;
+    Ok(())
+}
+
+/// Map a metadata statement failure without leaking the database path.
+fn metadata_error(context: &str, key: &str, error: &rusqlite::Error) -> IwError {
+    IwError::storage(context)
+        .with_detail("key", key)
+        .with_detail("reason", error.to_string())
+}
+
 /// The database handle: one write connection, on-demand read connections.
 #[derive(Debug)]
 pub struct Db {

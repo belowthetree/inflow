@@ -406,6 +406,76 @@ pub struct JobDetails {
 }
 
 // ---------------------------------------------------------------------------
+// Narratives of one item
+// ---------------------------------------------------------------------------
+
+/// One narrative that contains an item, as read by the desktop detail page.
+///
+/// This is a flat projection of the `iw-pipeline` `Narrative` contract; the
+/// item bodies stay behind the normal item facade and `item_ids` is the full
+/// membership, so the detail page can navigate to the related items without a
+/// second aggregate read. Timestamps are RFC 3339 UTC strings (microseconds).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeSummary {
+    pub id: String,
+    pub title: String,
+    pub purpose_key: String,
+    pub purpose: String,
+    pub summary: String,
+    pub status: String,
+    pub origin: String,
+    pub algorithm_version: u32,
+    pub revision: u32,
+    pub item_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline-only model selection
+// ---------------------------------------------------------------------------
+
+/// One model that the pipeline stages can be pinned to.
+///
+/// The pair `(provider_id, model)` is the stable identity; `provider_label` is
+/// display text only. Every provider/model pair comes from the saved provider
+/// settings, so an option can never name a model the pipeline could not build.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineModelOption {
+    pub provider_id: String,
+    pub provider_label: String,
+    pub model: String,
+}
+
+/// The pipeline model choices plus the persisted selection.
+///
+/// `selected` is `null` when nothing was saved or when the saved pair no longer
+/// matches a configured provider/model; the worker then uses the active Agent
+/// model. Saving is validated against the same `options` list this view returns.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineModelSettings {
+    pub options: Vec<PipelineModelOption>,
+    pub selected: Option<PipelineModelOption>,
+}
+
+/// A pipeline model selection request.
+///
+/// Both fields absent (or empty) clears the pipeline-only choice; both present
+/// must name one of the current options. Exactly one field is rejected, so an
+/// accidental partial save can never change the pipeline model.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PipelineModelInput {
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
 // Agent question, streaming and history
 // ---------------------------------------------------------------------------
 

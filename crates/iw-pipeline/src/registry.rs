@@ -74,9 +74,9 @@ pub fn semantic_classification_definition() -> StageDefinition {
             option(
                 "allow_cloud",
                 "允许云端模型",
-                "仅当条目也允许云端处理时生效。",
+                "默认允许云端模型，但条目本身仍须允许云端处理；secret 内容永不发送。",
                 PipelineOptionKind::Boolean,
-                PipelineSettingValue::Bool(false),
+                PipelineSettingValue::Bool(true),
                 None,
                 None,
             ),
@@ -143,9 +143,9 @@ pub fn narrative_update_definition() -> StageDefinition {
             option(
                 "allow_cloud",
                 "允许云端模型",
-                "目标与每条参考信息都必须独立允许云端处理。",
+                "默认允许云端模型；目标与每条参考信息仍须独立允许云端处理，secret 内容永不发送。",
                 PipelineOptionKind::Boolean,
-                PipelineSettingValue::Bool(false),
+                PipelineSettingValue::Bool(true),
                 None,
                 None,
             ),

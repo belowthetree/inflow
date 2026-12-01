@@ -240,10 +240,25 @@ fn cloud_policy_is_settable_on_capture_and_visible_in_list_and_show() {
     assert_eq!(shown.code, 0, "{}", shown.stderr);
     assert_eq!(shown.json()["data"]["cloudPolicy"], "cloud_allowed");
 
-    // The default stays local_only for existing callers.
+    // The default is now cloud_allowed, while an explicit local_only still wins.
     let default = run(&dir, &["--json", "add-text", "default policy"]);
     assert_eq!(default.code, 0, "{}", default.stderr);
-    assert_eq!(default.json()["data"]["item"]["cloudPolicy"], "local_only");
+    assert_eq!(
+        default.json()["data"]["item"]["cloudPolicy"],
+        "cloud_allowed"
+    );
+    let local = run(
+        &dir,
+        &[
+            "--json",
+            "add-text",
+            "local policy",
+            "--cloud-policy",
+            "local_only",
+        ],
+    );
+    assert_eq!(local.code, 0, "{}", local.stderr);
+    assert_eq!(local.json()["data"]["item"]["cloudPolicy"], "local_only");
 
     // An unknown value is a field-scoped input error with exit code 4.
     let invalid = run(
@@ -260,7 +275,7 @@ fn cloud_policy_is_settable_on_capture_and_visible_in_list_and_show() {
     );
     assert_eq!(
         run(&dir, &["--json", "list"]).json()["data"]["count"],
-        2,
+        3,
         "rejected captures must not be stored"
     );
 }

@@ -29,7 +29,8 @@ use iw_storage::db::Db;
 
 use crate::core::IwCore;
 use crate::dto::{
-    JobDetails, PipelineLogEntryDetails, PipelineOptionDefinition as PipelineOptionDefinitionDto,
+    JobDetails, NarrativeSummary, PipelineLogEntryDetails,
+    PipelineOptionDefinition as PipelineOptionDefinitionDto,
     PipelineOptionKind as PipelineOptionKindDto, PipelineRunDetails,
     PipelineSettingValue as PipelineSettingValueDto, PipelineSettings as PipelineSettingsDto,
     PipelineSettingsView as PipelineSettingsViewDto,
@@ -157,6 +158,26 @@ impl IwCore {
             .snapshot(|connection| store::narratives_for_item(connection, item_id))
     }
 
+    /// Every narrative that contains `item_id`, most recently updated first.
+    ///
+    /// The desktop projection maps every `Narrative` field onto
+    /// [`NarrativeSummary`]; no row is filtered and a malformed id keeps the
+    /// store's `validation_error`. An unknown (but well-formed) item id is a
+    /// normal empty result: narratives only carry membership, never a foreign
+    /// key to the item table.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "item_id"`) for a malformed id,
+    /// plus storage failures.
+    pub fn desktop_narratives_for_item(&self, item_id: &str) -> Result<Vec<NarrativeSummary>> {
+        Ok(self
+            .narratives_for_item(item_id)?
+            .into_iter()
+            .map(narrative_summary)
+            .collect())
+    }
+
     /// Every relation that has `item_id` on either end, ordered `from, to, id`.
     ///
     /// Relations only carry item ids, kinds, scores and evidence; the item
@@ -171,6 +192,28 @@ impl IwCore {
         let item_id = ItemId::parse(item_id, "item_id")?;
         self.db()
             .snapshot(|connection| store::relations_for_item(connection, item_id))
+    }
+}
+
+/// Map one persisted narrative onto the desktop wire projection.
+///
+/// The stored narrative owns all values and nothing is derived here, so the DTO
+/// is a faithful copy plus the shared RFC 3339 timestamp format. `item_ids`
+/// keeps the store's membership order.
+fn narrative_summary(narrative: Narrative) -> NarrativeSummary {
+    NarrativeSummary {
+        id: narrative.id,
+        title: narrative.title,
+        purpose_key: narrative.purpose_key,
+        purpose: narrative.purpose,
+        summary: narrative.summary,
+        status: narrative.status,
+        origin: narrative.origin,
+        algorithm_version: narrative.algorithm_version,
+        revision: narrative.revision,
+        item_ids: narrative.item_ids,
+        created_at: timestamp(narrative.created_at),
+        updated_at: timestamp(narrative.updated_at),
     }
 }
 
@@ -440,6 +483,59 @@ mod tests {
         assert_eq!(details.logs[0].stage_id.as_deref(), Some("relation_build"));
         assert!(chrono::DateTime::parse_from_rfc3339(&details.created_at).is_ok());
         assert_eq!(details.settings, settings_dto(settings));
+    }
+
+    #[test]
+    fn narrative_summary_maps_every_field_and_the_microsecond_rfc3339_time() {
+        use chrono::{Duration, TimeZone};
+
+        let created = Utc
+            .with_ymd_and_hms(2024, 5, 6, 7, 8, 9)
+            .single()
+            .expect("a valid timestamp")
+            + Duration::microseconds(123_456);
+        let updated = Utc
+            .with_ymd_and_hms(2024, 5, 7, 8, 9, 10)
+            .single()
+            .expect("a valid timestamp");
+        let narrative = Narrative {
+            id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            title: "项目用途".to_owned(),
+            purpose_key: "software_project".to_owned(),
+            purpose: "跟踪项目用途".to_owned(),
+            summary: "索引与正文共同描述项目。".to_owned(),
+            status: "active".to_owned(),
+            origin: "pipeline".to_owned(),
+            algorithm_version: 3,
+            revision: 7,
+            item_ids: vec![
+                "22222222-2222-4222-8222-222222222222".to_owned(),
+                "33333333-3333-4333-8333-333333333333".to_owned(),
+            ],
+            created_at: created,
+            updated_at: updated,
+        };
+
+        assert_eq!(
+            narrative_summary(narrative),
+            NarrativeSummary {
+                id: "11111111-1111-4111-8111-111111111111".to_owned(),
+                title: "项目用途".to_owned(),
+                purpose_key: "software_project".to_owned(),
+                purpose: "跟踪项目用途".to_owned(),
+                summary: "索引与正文共同描述项目。".to_owned(),
+                status: "active".to_owned(),
+                origin: "pipeline".to_owned(),
+                algorithm_version: 3,
+                revision: 7,
+                item_ids: vec![
+                    "22222222-2222-4222-8222-222222222222".to_owned(),
+                    "33333333-3333-4333-8333-333333333333".to_owned(),
+                ],
+                created_at: "2024-05-06T07:08:09.123456+00:00".to_owned(),
+                updated_at: "2024-05-07T08:09:10.000000+00:00".to_owned(),
+            }
+        );
     }
 
     #[test]

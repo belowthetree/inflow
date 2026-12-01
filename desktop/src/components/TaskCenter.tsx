@@ -5,6 +5,7 @@ import type {
   JobCounts,
   JobDetails,
   JobStatus,
+  NarrativeSummary,
 } from "../bridge/types";
 import { JOB_STATUS_LABELS } from "../bridge/types";
 import type { JobsState } from "../hooks/useJobs";
@@ -29,6 +30,8 @@ interface TaskCenterProps {
   onOpenItem: (itemId: string) => void;
   /** 只读取一个任务的详情；不重试任务、不执行模型。 */
   onLoadDetails: (jobId: string) => Promise<JobDetails>;
+  /** 只读取一个条目的叙事摘要；不重建叙事、不调用模型。 */
+  onLoadNarratives: (itemId: string) => Promise<NarrativeSummary[]>;
 }
 
 /** 聚合卡片上按任务类型折叠的徽标状态：failed > active > succeeded > cancelled。 */
@@ -73,6 +76,16 @@ interface DetailsModal {
   selectedJobId: string;
   /** 按 jobId 缓存已读取的详情；切换任务命中缓存时不再请求。 */
   cache: Record<string, DetailView>;
+}
+
+type NarrativeLoadState = "loading" | "ready" | "error";
+
+/** 模态窗所属条目的叙事读取结果；与选中任务无关。 */
+interface NarrativesView {
+  itemId: string;
+  state: NarrativeLoadState;
+  narratives: NarrativeSummary[];
+  error: string | null;
 }
 
 const FILTERS: { id: TaskFilter; label: string }[] = [
@@ -150,6 +163,90 @@ function jobTypeChipLabel(type: string): string {
 /** 单个任务在模态窗中的状态文案；运行中不区分解析/嵌入/流水线。 */
 function jobStatusLabel(job: BackgroundJob): string {
   return job.status === "running" ? "进行中" : JOB_STATUS_LABELS[job.status];
+}
+
+interface NarrativeSectionProps {
+  itemId: string | null;
+  view: NarrativesView | null;
+  onRetry: () => void;
+}
+
+/**
+ * 模态窗右侧顶部的叙事区：展示该条目的全部叙事摘要，与当前选中的任务无关。
+ *
+ * 只渲染摘要字段（标题、用途、状态、成员数），不渲染叙事正文，也不提供
+ * 重建入口；读取失败只重试叙事，不重试任务。
+ */
+function NarrativeSection({ itemId, view, onRetry }: NarrativeSectionProps) {
+  if (!itemId) {
+    return (
+      <section className="task-narratives" aria-label="叙事">
+        <h5>叙事</h5>
+        <p className="task-narratives-empty">
+          该任务不属于信息条目，没有叙事。
+        </p>
+      </section>
+    );
+  }
+
+  if (!view || view.state === "loading") {
+    return (
+      <section className="task-narratives" aria-label="叙事">
+        <h5>叙事</h5>
+        <p className="settings-loading" role="status">
+          正在读取该条目的叙事…
+        </p>
+      </section>
+    );
+  }
+
+  if (view.state === "error") {
+    return (
+      <section className="task-narratives" aria-label="叙事">
+        <h5>叙事</h5>
+        <ErrorNotice
+          compact
+          message={view.error ?? "无法读取该条目的叙事。"}
+          onRetry={onRetry}
+        />
+      </section>
+    );
+  }
+
+  if (view.narratives.length === 0) {
+    return (
+      <section className="task-narratives" aria-label="叙事">
+        <h5>叙事</h5>
+        <p className="task-narratives-empty">
+          该条目还没有叙事：需要允许云端、配置可用的流水线模型，并重跑流水线。
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="task-narratives" aria-label="叙事">
+      <h5>叙事（{view.narratives.length}）</h5>
+      <ul className="task-narrative-list">
+        {view.narratives.map((narrative) => (
+          <li key={narrative.id} className="task-narrative">
+            <div className="task-narrative-head">
+              <strong>{narrative.title}</strong>
+              <span className="task-narrative-status">{narrative.status}</span>
+            </div>
+            {narrative.purpose ? (
+              <p className="task-narrative-purpose" title={narrative.purpose}>
+                {narrative.purpose}
+              </p>
+            ) : null}
+            <span className="task-narrative-meta">
+              {narrative.itemIds.length} 个条目
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function compareJobsByUpdatedAt(
@@ -307,13 +404,17 @@ export function TaskCenter({
   onCancel,
   onOpenItem,
   onLoadDetails,
+  onLoadNarratives,
 }: TaskCenterProps) {
   const [filter, setFilter] = useState<TaskFilter>("active");
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [modal, setModal] = useState<DetailsModal | null>(null);
+  const [narratives, setNarratives] = useState<NarrativesView | null>(null);
   const modalRef = useRef<DetailsModal | null>(null);
   const detailRequestRef = useRef(0);
   const activeDetailJobRef = useRef<string | null>(null);
+  const narrativeRequestRef = useRef(0);
+  const activeNarrativeItemRef = useRef<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
@@ -332,9 +433,12 @@ export function TaskCenter({
   );
 
   const closeModal = useCallback(() => {
-    // 递增请求序号，关闭后迟到的详情响应一律丢弃。
+    // 递增请求序号，关闭后迟到的详情与叙事响应一律丢弃。
     detailRequestRef.current += 1;
     activeDetailJobRef.current = null;
+    narrativeRequestRef.current += 1;
+    activeNarrativeItemRef.current = null;
+    setNarratives(null);
     modalRef.current = null;
     setModal(null);
     const target = returnFocusRef.current;
@@ -343,6 +447,39 @@ export function TaskCenter({
       target.focus();
     }
   }, []);
+
+  const loadNarratives = useCallback(
+    async (itemId: string) => {
+      const requestId = ++narrativeRequestRef.current;
+      activeNarrativeItemRef.current = itemId;
+      setNarratives({ itemId, state: "loading", narratives: [], error: null });
+      try {
+        const list = await onLoadNarratives(itemId);
+        // 关闭模态窗、组消失或切换到其他条目后，迟到响应不得写入。
+        if (
+          requestId !== narrativeRequestRef.current ||
+          activeNarrativeItemRef.current !== itemId
+        ) {
+          return;
+        }
+        setNarratives({ itemId, state: "ready", narratives: list, error: null });
+      } catch (narrativeError) {
+        if (
+          requestId !== narrativeRequestRef.current ||
+          activeNarrativeItemRef.current !== itemId
+        ) {
+          return;
+        }
+        setNarratives({
+          itemId,
+          state: "error",
+          narratives: [],
+          error: describeError(narrativeError, "无法读取该条目的叙事。"),
+        });
+      }
+    },
+    [onLoadNarratives],
+  );
 
   const loadJobDetails = useCallback(
     async (jobId: string, options: { force?: boolean } = {}) => {
@@ -432,6 +569,14 @@ export function TaskCenter({
     modalRef.current = next;
     setModal(next);
     void loadJobDetails(latest.id);
+
+    // 叙事属于条目而不是任务：模态窗打开时按 itemId 读取一次，切换任务不再请求。
+    const itemId = group.itemId;
+    activeNarrativeItemRef.current = itemId;
+    setNarratives(null);
+    if (itemId) {
+      void loadNarratives(itemId);
+    }
   };
 
   const selectJob = (jobId: string) => {
@@ -474,11 +619,14 @@ export function TaskCenter({
 
   useEffect(() => {
     if (!open) {
-      // 关闭任务中心后丢弃详情，避免下次打开时看到旧任务或旧错误。
+      // 关闭任务中心后丢弃详情与叙事，避免下次打开时看到旧任务或旧错误。
       detailRequestRef.current += 1;
       activeDetailJobRef.current = null;
+      narrativeRequestRef.current += 1;
+      activeNarrativeItemRef.current = null;
       modalRef.current = null;
       setModal(null);
+      setNarratives(null);
     }
   }, [open]);
 
@@ -847,6 +995,15 @@ export function TaskCenter({
               </nav>
 
               <div className="task-details-panel">
+                <NarrativeSection
+                  itemId={modalGroup.itemId}
+                  view={narratives}
+                  onRetry={() => {
+                    if (modalGroup.itemId) {
+                      void loadNarratives(modalGroup.itemId);
+                    }
+                  }}
+                />
                 <JobDetailsPanel
                   details={selectedDetail?.details ?? null}
                   state={selectedDetail?.state ?? "loading"}

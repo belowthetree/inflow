@@ -10,7 +10,8 @@ use crate::dto::{
     CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobDetails, JobStatus,
     LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
     ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
-    ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
+    ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption, PipelineModelSettings,
     PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
     PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
     PipelineStageSetting, SearchItemsResult, StorageSettings, StorageSource,
@@ -57,6 +58,10 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     PipelineStageRunDetails::export_all(&config)?;
     PipelineLogEntryDetails::export_all(&config)?;
     PipelineRunDetails::export_all(&config)?;
+    NarrativeSummary::export_all(&config)?;
+    PipelineModelOption::export_all(&config)?;
+    PipelineModelSettings::export_all(&config)?;
+    PipelineModelInput::export_all(&config)?;
     JobStatus::export_all(&config)?;
     AgentAskInput::export_all(&config)?;
     AgentStartInput::export_all(&config)?;

@@ -3,13 +3,13 @@
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen command list (33 data commands incl. the pipeline
-//! settings/task-detail commands, plus 2 pure window capabilities), with every
-//! data command routed through the blocking pool.
+//! exactly the frozen command list (36 data commands incl. the pipeline
+//! settings/model and task-detail/narrative commands, plus 2 pure window
+//! capabilities), with every data command routed through the blocking pool.
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 35] = [
+const COMMANDS: [&str; 38] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -24,6 +24,7 @@ const COMMANDS: [&str; 35] = [
     "get_job_details",
     "get_model_settings",
     "get_parsing_settings",
+    "get_pipeline_model",
     "get_pipeline_settings",
     "get_storage_settings",
     "get_whisper_model_status",
@@ -31,6 +32,7 @@ const COMMANDS: [&str; 35] = [
     "list_agent_sessions",
     "list_jobs",
     "list_models",
+    "narratives_for_item",
     "open_main_window",
     "parsing_status",
     "pick_files",
@@ -42,12 +44,13 @@ const COMMANDS: [&str; 35] = [
     "test_model",
     "update_model_provider_key",
     "update_parsing_settings",
+    "update_pipeline_model",
     "update_pipeline_settings",
     "update_storage_settings",
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 33;
+const DATA_COMMANDS: usize = 36;
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -134,7 +137,7 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 35-command desktop contract (33 data + 2 window) is frozen"
+        "the 38-command desktop contract (36 data + 2 window) is frozen"
     );
 
     let bridge = read_source("bridge.rs");

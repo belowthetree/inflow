@@ -30,8 +30,12 @@ import type {
   ModelProviderKind,
   ModelProvidersPatch,
   ModelSettings,
+  NarrativeSummary,
   ParsingSettings,
   ParsingStatus,
+  PipelineModelInput,
+  PipelineModelOption,
+  PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
   PipelineStageDefinition,
@@ -207,6 +211,11 @@ export class MockDesktopBridge implements DesktopBridge {
   private whisperStatus: WhisperModelStatus = { ...DEFAULT_WHISPER_MODEL_STATUS };
   private providers: ModelProviderInput[] = [];
   private activeProvider = "";
+  /** 流水线专用模型的原始选择；读取时再按当前选项过滤，失效即 selected=null。 */
+  private pipelineModelSelection: {
+    providerId: string;
+    model: string;
+  } | null = null;
   private providerKeys = new Map<string, string>();
   private agentRuns = new Map<string, MockAgentRun>();
   private agentSessions = new Map<
@@ -860,6 +869,92 @@ export class MockDesktopBridge implements DesktopBridge {
     // 也不写入磁盘（info.persistence=false）。
     this.pipelineSettings = clonePipelineSettings(settings);
     return this.pipelineView();
+  }
+
+  async getPipelineModel(): Promise<PipelineModelSettings> {
+    await this.wait();
+    return this.pipelineModelView();
+  }
+
+  async updatePipelineModel(
+    input: PipelineModelInput,
+  ): Promise<PipelineModelSettings> {
+    await this.wait();
+    // 与核心一致：空串等价于未提供；两个都空表示清除，半空则拒绝。
+    const providerId = input.providerId?.trim() || null;
+    const model = input.model?.trim() || null;
+    if (providerId === null && model === null) {
+      this.pipelineModelSelection = null;
+      return this.pipelineModelView();
+    }
+    if (providerId === null || model === null) {
+      throw new DesktopBridgeError(
+        "流水线模型必须同时提供提供商与模型。",
+        "invalid_input",
+      );
+    }
+    const options = this.pipelineModelOptions();
+    if (!options.some((option) => option.providerId === providerId)) {
+      throw new DesktopBridgeError(
+        "流水线模型的提供商不存在。",
+        "invalid_input",
+      );
+    }
+    if (
+      !options.some(
+        (option) =>
+          option.providerId === providerId && option.model === model,
+      )
+    ) {
+      throw new DesktopBridgeError(
+        "流水线模型不在该提供商的模型列表中。",
+        "invalid_input",
+      );
+    }
+    this.pipelineModelSelection = { providerId, model };
+    return this.pipelineModelView();
+  }
+
+  /**
+   * 由已保存提供商生成选项：`enabledModels` 非空时按序去重，否则回退到
+   * provider.model；label 为空时用 id，避免设置页出现空行。
+   *
+   * 与核心 `pipeline_model_options` 保持同一规则；这是 Mock 替身，不联网。
+   */
+  private pipelineModelOptions(): PipelineModelOption[] {
+    const options: PipelineModelOption[] = [];
+    for (const provider of this.providers) {
+      const label = provider.label.trim() || provider.id;
+      const enabled = normalizeModelList(provider.enabledModels);
+      const models =
+        enabled.length > 0 ? enabled : normalizeModelList([provider.model]);
+      for (const model of models) {
+        options.push({ providerId: provider.id, providerLabel: label, model });
+      }
+    }
+    return options;
+  }
+
+  /** 选择只在仍精确匹配一个当前选项时返回，失效选择降级为跟随活动模型。 */
+  private pipelineModelView(): PipelineModelSettings {
+    const options = this.pipelineModelOptions();
+    const selection = this.pipelineModelSelection;
+    return {
+      options,
+      selected: selection
+        ? (options.find(
+            (option) =>
+              option.providerId === selection.providerId &&
+              option.model === selection.model,
+          ) ?? null)
+        : null,
+    };
+  }
+
+  async narrativesForItem(_itemId: string): Promise<NarrativeSummary[]> {
+    await this.wait();
+    // 浏览器预览不运行后台 Worker，也没有叙事索引；返回空列表，不伪造叙事。
+    return [];
   }
 
   private pipelineView(): PipelineSettingsView {

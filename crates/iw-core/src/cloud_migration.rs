@@ -1,0 +1,151 @@
+//! One-time migration of the pre-cloud-default library.
+//!
+//! Before the cloud default moved to "allowed", every capture was stored as
+//! `local_only` and both remote pipeline stages defaulted to `allow_cloud =
+//! false`. That combination silently kept remote models out of the library, so
+//! a single migration brings an existing data directory to the new default:
+//!
+//! 1. the persisted pipeline settings (`app_metadata["pipeline_settings"]`) get
+//!    `allow_cloud = true` for `semantic_classification` and `narrative_update`,
+//!    keeping every other option and both enable flags untouched;
+//! 2. every non-secret, non-deleted `local_only` item becomes `cloud_allowed`
+//!    (revision and timestamps untouched — routing is not a metadata edit) and
+//!    gets one fresh `process_pipeline` job unless an active pipeline job
+//!    already exists for it;
+//! 3. the marker `app_metadata["cloud_policy_default_v1"] = "done"` commits in
+//!    the **same** transaction as the item rewrites and enqueues, so a failed
+//!    migration rolls back completely and retries on the next open.
+//!
+//! ## Failure policy
+//!
+//! * A stored settings payload that does not parse (or does not validate against
+//!   the built-in definitions) is left **untouched**: [`load_settings`] already
+//!   fails closed on it, and the migration must never replace corrupt or
+//!   unknown-version settings with the permissive defaults.
+//! * A missing settings row needs no write: the definitions already default to
+//!   `allow_cloud = true`.
+//! * Every storage/queue failure is returned to the caller; the open fails
+//!   instead of leaving the library in a half-migrated state.
+//!
+//! Re-running is safe: the marker short-circuits, the item update only matches
+//! `local_only` rows, and the fixed migration job key is idempotent.
+
+use iw_domain::enums::JobType;
+use iw_domain::limits;
+use iw_domain::validate::utc_now;
+use iw_domain::Result;
+use iw_jobs::queue::JobQueue;
+use iw_pipeline::settings::{save_settings, validate_settings, PIPELINE_SETTINGS_KEY};
+use iw_pipeline::{PipelineRegistry, PipelineSettingValue, PipelineSettings};
+use iw_storage::db::{read_metadata, write_metadata};
+use iw_storage::repositories::migrate_local_items_to_cloud;
+
+use crate::core::IwCore;
+
+/// `app_metadata` key holding the one-time migration marker.
+pub(crate) const CLOUD_POLICY_DEFAULT_MIGRATION_KEY: &str = "cloud_policy_default_v1";
+
+/// Value written once the migration has completed.
+const CLOUD_POLICY_DEFAULT_MIGRATION_VALUE: &str = "done";
+
+/// Prefix of the idempotency key of the pipeline job enqueued per migrated item.
+///
+/// The key is deliberately independent from the revision-based capture key, so
+/// an item whose capture pipeline already succeeded still gets one pass under
+/// the new defaults while a second migration cannot queue a duplicate.
+const MIGRATION_JOB_KEY_PREFIX: &str = "process_pipeline:cloud-migrate-v1:";
+
+/// Stages whose `allow_cloud` default moved from `false` to `true`.
+const CLOUD_GATED_STAGE_IDS: [&str; 2] = ["semantic_classification", "narrative_update"];
+
+impl IwCore {
+    /// Apply the one-time cloud-default migration, if it has not run yet.
+    ///
+    /// The settings rewrite happens before the item transaction because
+    /// [`save_settings`] owns its own transaction. Both steps are idempotent, so
+    /// a failure after the settings write but before the marker simply retries
+    /// the same work on the next open.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the marker or the settings row cannot be read or
+    /// written, `validation_error`/`internal_error` from the pipeline contracts,
+    /// and queue failures from the per-item `process_pipeline` enqueue.
+    pub(crate) fn migrate_cloud_defaults(&self) -> Result<()> {
+        if self.cloud_default_migration_marker()?.is_some() {
+            return Ok(());
+        }
+        self.migrate_stored_pipeline_settings()?;
+        self.migrate_items_and_write_marker()
+    }
+
+    /// The stored marker value, if the migration already ran.
+    fn cloud_default_migration_marker(&self) -> Result<Option<String>> {
+        self.db()
+            .read(|connection| read_metadata(connection, CLOUD_POLICY_DEFAULT_MIGRATION_KEY))
+    }
+
+    /// Widen the persisted `allow_cloud` options while keeping everything else.
+    ///
+    /// A missing row means "the new defaults", and an unreadable or invalid
+    /// payload is preserved verbatim so the fail-closed load path keeps working.
+    fn migrate_stored_pipeline_settings(&self) -> Result<()> {
+        let Some(raw) = self
+            .db()
+            .read(|connection| read_metadata(connection, PIPELINE_SETTINGS_KEY))?
+        else {
+            return Ok(());
+        };
+        let Ok(stored) = serde_json::from_str::<PipelineSettings>(&raw) else {
+            // Corrupt JSON: keep it fail-closed instead of overwriting it.
+            return Ok(());
+        };
+        let definitions = PipelineRegistry::builtin()?.definitions();
+        let Ok(mut settings) = validate_settings(&stored, &definitions) else {
+            // A structurally invalid payload is equally unreadable for the
+            // background loader; do not replace it with permissive defaults.
+            return Ok(());
+        };
+        for stage in &mut settings.stages {
+            if CLOUD_GATED_STAGE_IDS.contains(&stage.id.as_str()) {
+                stage
+                    .options
+                    .insert("allow_cloud".to_owned(), PipelineSettingValue::Bool(true));
+            }
+        }
+        save_settings(self.db(), &settings, &definitions)?;
+        Ok(())
+    }
+
+    /// Rewrite the items, enqueue their fresh pipeline pass and set the marker.
+    ///
+    /// All three steps share one `Db::write` transaction: a failure leaves the
+    /// items, the job ledger and the marker exactly as they were.
+    fn migrate_items_and_write_marker(&self) -> Result<()> {
+        let now = utc_now();
+        self.db().write(|transaction| {
+            for item_id in migrate_local_items_to_cloud(transaction)? {
+                // An active pipeline job will run under the new defaults on its
+                // own; only a settled (or absent) job needs a fresh pass.
+                if JobQueue::has_active_item_job(transaction, item_id, JobType::ProcessPipeline)? {
+                    continue;
+                }
+                let key = format!("{MIGRATION_JOB_KEY_PREFIX}{item_id}");
+                JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::ProcessPipeline,
+                    limits::PIPELINE_JOB_PRIORITY,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    Some(&key),
+                    now,
+                )?;
+            }
+            write_metadata(
+                transaction,
+                CLOUD_POLICY_DEFAULT_MIGRATION_KEY,
+                CLOUD_POLICY_DEFAULT_MIGRATION_VALUE,
+            )
+        })
+    }
+}

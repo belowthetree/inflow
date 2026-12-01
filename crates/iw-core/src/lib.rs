@@ -17,6 +17,7 @@
 
 mod admin;
 mod agent;
+mod cloud_migration;
 pub mod core;
 mod desktop;
 pub mod dto;
@@ -24,6 +25,7 @@ pub mod export;
 mod memory;
 pub mod models;
 mod pipeline;
+mod pipeline_model;
 mod rag;
 pub mod text;
 

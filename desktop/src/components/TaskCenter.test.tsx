@@ -6,6 +6,7 @@ import type {
   BackgroundJob,
   JobCounts,
   JobDetails,
+  NarrativeSummary,
   PipelineRunDetails,
   PipelineStageRunDetails,
 } from "../bridge/types";
@@ -160,6 +161,26 @@ function jobDetails(
   return { job: source, pipeline: null, ...overrides };
 }
 
+function narrative(
+  overrides: Partial<NarrativeSummary> = {},
+): NarrativeSummary {
+  return {
+    id: "narrative-1",
+    title: "季度报告与预算",
+    purposeKey: "quarterly_review",
+    purpose: "用于季度复盘与预算讨论。",
+    summary: "叙事正文摘要不应出现在任务详情里。",
+    status: "active",
+    origin: "pipeline",
+    algorithmVersion: 1,
+    revision: 1,
+    itemIds: [ITEM_ID, OTHER_ITEM_ID],
+    createdAt: "2026-11-26T12:00:00.000000+00:00",
+    updatedAt: "2026-11-26T12:00:01.000000+00:00",
+    ...overrides,
+  };
+}
+
 function centerProps(
   overrides: Partial<Parameters<typeof TaskCenter>[0]> = {},
 ) {
@@ -177,6 +198,9 @@ function centerProps(
     onLoadDetails: vi
       .fn<(jobId: string) => Promise<JobDetails>>()
       .mockResolvedValue(jobDetails()),
+    onLoadNarratives: vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockResolvedValue([]),
     ...overrides,
   };
 }
@@ -828,5 +852,191 @@ describe("TaskCenter", () => {
       screen.queryByRole("dialog", { name: /任务详情/ }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
+  });
+
+  it("详情模态窗展示该条目的全部叙事摘要，不渲染正文", async () => {
+    const user = userEvent.setup();
+    let resolveNarratives!: (list: NarrativeSummary[]) => void;
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockImplementation(
+        () =>
+          new Promise<NarrativeSummary[]>((resolve) => {
+            resolveNarratives = resolve;
+          }),
+      );
+    renderCenter({ onLoadNarratives });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(
+      await screen.findByText("正在读取该条目的叙事…"),
+    ).toBeInTheDocument();
+    expect(onLoadNarratives).toHaveBeenCalledTimes(1);
+    expect(onLoadNarratives).toHaveBeenCalledWith(ITEM_ID);
+
+    resolveNarratives([
+      narrative(),
+      narrative({
+        id: "narrative-2",
+        title: "项目风险清单",
+        purpose: "跟踪风险与负责人。",
+        status: "draft",
+        itemIds: [ITEM_ID],
+      }),
+    ]);
+
+    expect(
+      await screen.findByRole("heading", { name: "叙事（2）" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("季度报告与预算")).toBeInTheDocument();
+    expect(screen.getByText("用于季度复盘与预算讨论。")).toBeInTheDocument();
+    expect(screen.getByText("2 个条目")).toBeInTheDocument();
+    expect(screen.getByText("项目风险清单")).toBeInTheDocument();
+    expect(screen.getByText("1 个条目")).toBeInTheDocument();
+    expect(screen.getByText("active")).toBeInTheDocument();
+    expect(screen.getByText("draft")).toBeInTheDocument();
+    // 只展示摘要字段，叙事正文与摘要不进入任务详情。
+    expect(
+      screen.queryByText("叙事正文摘要不应出现在任务详情里。"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("条目没有叙事时说明需要允许云端、配置模型并重跑流水线", async () => {
+    const user = userEvent.setup();
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockResolvedValue([]);
+    renderCenter({ onLoadNarratives });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+
+    expect(
+      await screen.findByText(
+        "该条目还没有叙事：需要允许云端、配置可用的流水线模型，并重跑流水线。",
+      ),
+    ).toBeInTheDocument();
+    expect(onLoadNarratives).toHaveBeenCalledWith(ITEM_ID);
+  });
+
+  it("叙事读取失败显示错误，重试只重新读取叙事", async () => {
+    const user = userEvent.setup();
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockRejectedValueOnce(new Error("核心读取叙事失败"))
+      .mockResolvedValueOnce([narrative()]);
+    const onLoadDetails = vi
+      .fn<(jobId: string) => Promise<JobDetails>>()
+      .mockResolvedValue(jobDetails({ pipeline: pipelineRun() }));
+    renderCenter({ onLoadNarratives, onLoadDetails });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(await screen.findByText("核心读取叙事失败")).toBeInTheDocument();
+    expect(onLoadDetails).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+
+    expect(await screen.findByText("季度报告与预算")).toBeInTheDocument();
+    expect(onLoadNarratives).toHaveBeenCalledTimes(2);
+    expect(onLoadNarratives).toHaveBeenLastCalledWith(ITEM_ID);
+    // 只重试叙事：任务详情没有被重新请求，原有详情仍在。
+    expect(onLoadDetails).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("流水线运行")).toBeInTheDocument();
+  });
+
+  it("模态窗内切换任务不会重复请求同一 item 的叙事", async () => {
+    const user = userEvent.setup();
+    const { parse, pipeline } = groupedJobs();
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockResolvedValue([narrative()]);
+    renderCenter({
+      jobs: [parse, pipeline],
+      counts: { ...emptyCounts, running: 1, succeeded: 1 },
+      onLoadNarratives,
+    });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(await screen.findByText("季度报告与预算")).toBeInTheDocument();
+
+    const dialog = screen.getByRole("dialog", { name: /任务详情/ });
+    await user.click(
+      within(dialog).getByRole("button", { name: /解析文档/ }),
+    );
+
+    expect(onLoadNarratives).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("季度报告与预算")).toBeInTheDocument();
+  });
+
+  it("任务列表轮询刷新不清掉已加载的叙事", async () => {
+    const user = userEvent.setup();
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockResolvedValue([narrative()]);
+    const props = centerProps({ onLoadNarratives });
+    const { rerender } = render(<TaskCenter {...props} />);
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(await screen.findByText("季度报告与预算")).toBeInTheDocument();
+
+    rerender(<TaskCenter {...props} jobs={[job({ progress: 88 })]} />);
+
+    expect(screen.getByRole("dialog", { name: /任务详情/ })).toBeInTheDocument();
+    expect(screen.getByText("季度报告与预算")).toBeInTheDocument();
+    expect(onLoadNarratives).toHaveBeenCalledTimes(1);
+  });
+
+  it("itemId 为空的记忆维护任务不请求叙事并说明不适用", async () => {
+    const user = userEvent.setup();
+    const memory = job({
+      id: "job-memory",
+      itemId: "",
+      itemTitle: null,
+      type: "memory_verify",
+      status: "succeeded",
+      progress: 100,
+    });
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockResolvedValue([]);
+    renderCenter({
+      jobs: [memory],
+      counts: { ...emptyCounts, running: 0, succeeded: 1 },
+      onLoadNarratives,
+    });
+
+    await user.click(screen.getByRole("tab", { name: "全部" }));
+    await user.click(screen.getByRole("button", { name: "详情" }));
+
+    expect(
+      await screen.findByText("该任务不属于信息条目，没有叙事。"),
+    ).toBeInTheDocument();
+    expect(onLoadNarratives).not.toHaveBeenCalled();
+  });
+
+  it("关闭模态窗后迟到的叙事响应被丢弃", async () => {
+    const user = userEvent.setup();
+    let resolveNarratives!: (list: NarrativeSummary[]) => void;
+    const onLoadNarratives = vi
+      .fn<(itemId: string) => Promise<NarrativeSummary[]>>()
+      .mockImplementation(
+        () =>
+          new Promise<NarrativeSummary[]>((resolve) => {
+            resolveNarratives = resolve;
+          }),
+      );
+    renderCenter({ onLoadNarratives });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    await screen.findByText("正在读取该条目的叙事…");
+
+    await user.click(screen.getByRole("button", { name: "关闭任务详情" }));
+    resolveNarratives([narrative()]);
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /任务详情/ }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText("季度报告与预算")).not.toBeInTheDocument();
   });
 });

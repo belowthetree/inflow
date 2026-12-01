@@ -1994,3 +1994,51 @@ fn concurrent_terminal_transitions_keep_exactly_one_winner() {
         );
     }
 }
+
+#[test]
+fn has_active_item_job_only_sees_queued_running_and_retry_wait() {
+    let (_dir, db, queue) = fixture();
+    let item = seed_item(&db, 1);
+    let now = at(0);
+    let active = |job_type: JobType| {
+        db.write(|transaction| JobQueue::has_active_item_job(transaction, item.id(), job_type))
+            .expect("inspect active item jobs")
+    };
+
+    // No job at all.
+    assert!(!active(JobType::ParseDocument));
+    assert!(!active(JobType::ProcessPipeline));
+
+    // A queued job is active, and only for its own type.
+    let parse = enqueue_parse(&queue, item.id(), "active-queued", 0, 2, now);
+    assert!(active(JobType::ParseDocument));
+    assert!(
+        !active(JobType::ProcessPipeline),
+        "the filter is per job type"
+    );
+    assert!(!active(JobType::EmbedDocument));
+
+    // A running job stays active.
+    let claimed = claim(&queue, now, 60);
+    assert_eq!(claimed.id(), parse.id());
+    assert!(active(JobType::ParseDocument));
+
+    // A terminal job is no longer active.
+    queue
+        .succeed(claimed.id(), 100, now)
+        .expect("succeed the parse job");
+    assert!(!active(JobType::ParseDocument));
+
+    // A retryable failure becomes retry_wait, which is active again.
+    let retried = enqueue_parse(&queue, item.id(), "active-retry", 0, 3, now);
+    let claimed = claim(&queue, now, 60);
+    assert_eq!(claimed.id(), retried.id());
+    queue
+        .fail(claimed.id(), "transient", None, true, now, None)
+        .expect("schedule a retry");
+    assert_eq!(
+        queue.get(retried.id()).expect("get the job").status(),
+        JobStatus::RetryWait
+    );
+    assert!(active(JobType::ParseDocument));
+}

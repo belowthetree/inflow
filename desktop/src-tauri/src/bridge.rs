@@ -14,9 +14,10 @@ use iw_core::dto::{
     AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureFileInput,
     CaptureFileResult, CaptureTextInput, CaptureTextResult, JobCounts, JobDetails, LibraryItem,
     ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderKeyInput,
-    ModelProvidersPatch, ModelSettings, ParsingSettings, ParsingStatus, PipelineSettings,
-    PipelineSettingsView, SearchItemsResult, StorageSettings, WhisperDownloadCancelResult,
-    WhisperDownloadProgress, WhisperModelStatus,
+    ModelProvidersPatch, ModelSettings, NarrativeSummary, ParsingSettings, ParsingStatus,
+    PipelineModelInput, PipelineModelSettings, PipelineSettings, PipelineSettingsView,
+    SearchItemsResult, StorageSettings, WhisperDownloadCancelResult, WhisperDownloadProgress,
+    WhisperModelStatus,
 };
 use iw_core::{IwCore, IwError};
 use tauri::State;
@@ -183,6 +184,32 @@ pub async fn update_pipeline_settings(
     run_core_blocking(move || core.desktop_update_pipeline_settings(&settings)).await
 }
 
+/// The models the pipeline stages can be pinned to plus the saved selection.
+///
+/// The options come from the saved provider list (`enabledModels`, falling back
+/// to the provider's `model`); the bridge adds no option or default of its own.
+#[tauri::command]
+pub async fn get_pipeline_model(
+    core: State<'_, Arc<IwCore>>,
+) -> Result<PipelineModelSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_pipeline_model()).await
+}
+
+/// Save or clear the pipeline-only model choice and return the re-read view.
+///
+/// A half-empty pair and an unknown provider/model are core `validation_error`s
+/// (field `provider_id`/`model`/`pipeline_model`); nothing is written and the
+/// error is passed through unchanged.
+#[tauri::command]
+pub async fn update_pipeline_model(
+    input: PipelineModelInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<PipelineModelSettings, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_update_pipeline_model(&input)).await
+}
+
 /// One durable job plus its optional pipeline projection.
 ///
 /// Works for every job type: a non-pipeline job returns `pipeline: null`, an
@@ -195,6 +222,20 @@ pub async fn get_job_details(
 ) -> Result<JobDetails, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.desktop_job_details(&job_id)).await
+}
+
+/// Every narrative that contains one item, most recently updated first.
+///
+/// A malformed id is the core's `validation_error`
+/// (`details["field"] = "item_id"`); an unknown (but well-formed) id is a normal
+/// empty list. The read never rebuilds narratives or touches a model.
+#[tauri::command]
+pub async fn narratives_for_item(
+    item_id: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<Vec<NarrativeSummary>, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_narratives_for_item(&item_id)).await
 }
 
 #[tauri::command]
@@ -583,7 +624,10 @@ mod selection_tests {
 mod command_tests {
     use std::sync::Arc;
 
-    use iw_core::dto::{CaptureTextInput, LibraryItem, PipelineOptionKind, PipelineSettingValue};
+    use iw_core::dto::{
+        CaptureTextInput, LibraryItem, PipelineModelInput, PipelineModelOption, PipelineOptionKind,
+        PipelineSettingValue,
+    };
     use iw_core::{IwCore, IwError};
     use iw_testkit::TempDataDir;
 
@@ -877,5 +921,101 @@ mod command_tests {
         .expect_err("malformed job id");
         assert_eq!(error.code().as_str(), "validation_error");
         assert_eq!(error.details()["field"], "job_id");
+    }
+
+    #[test]
+    fn narrative_and_pipeline_model_commands_read_and_round_trip_through_the_core() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+
+        // `narratives_for_item`: an empty library answers an empty list and a
+        // malformed id is the core's validation_error passed through unchanged.
+        let unknown = "00000000-0000-7000-8000-000000000000".to_owned();
+        let narratives = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_narratives_for_item(&unknown)
+        }))
+        .expect("narratives for an unknown item");
+        assert!(narratives.is_empty());
+
+        let error = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_narratives_for_item("not-an-id")
+        }))
+        .expect_err("a malformed item id is rejected");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "item_id");
+
+        // `get_pipeline_model`: the options are the saved provider's models and
+        // nothing is selected before the first save.
+        core.save_model_providers(&serde_json::json!({
+            "providers": [{
+                "id": "alpha",
+                "label": "Alpha",
+                "kind": "openai_compatible",
+                "model": "a-model",
+                "enabled_models": ["a-model", "a2-model"],
+                "base_url": "http://127.0.0.1:9/v1",
+                "api_key_env": "",
+            }],
+            "active_provider": "alpha",
+        }))
+        .expect("save the test provider");
+        let view = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_pipeline_model()
+        }))
+        .expect("the pipeline model view");
+        assert_eq!(view.options.len(), 2);
+        assert_eq!(view.options[1].model, "a2-model");
+        assert_eq!(view.options[1].provider_label, "Alpha");
+        assert!(view.selected.is_none());
+
+        // `update_pipeline_model`: the returned view and a fresh re-read agree.
+        let saved = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || {
+                core.desktop_update_pipeline_model(&PipelineModelInput {
+                    provider_id: Some("alpha".to_owned()),
+                    model: Some("a2-model".to_owned()),
+                })
+            }
+        }))
+        .expect("save the pipeline model");
+        let selected = saved.selected.clone().expect("the saved selection");
+        assert_eq!(
+            selected,
+            PipelineModelOption {
+                provider_id: "alpha".to_owned(),
+                provider_label: "Alpha".to_owned(),
+                model: "a2-model".to_owned(),
+            }
+        );
+        let view = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_pipeline_model()
+        }))
+        .expect("re-read the pipeline model view");
+        assert_eq!(view.selected, Some(selected.clone()));
+
+        // An invalid pair keeps the stable validation_error and writes nothing.
+        let error = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || {
+                core.desktop_update_pipeline_model(&PipelineModelInput {
+                    provider_id: Some("alpha".to_owned()),
+                    model: Some("missing-model".to_owned()),
+                })
+            }
+        }))
+        .expect_err("an unknown pipeline model is rejected");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "model");
+        let view = tauri::async_runtime::block_on(super::run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_pipeline_model()
+        }))
+        .expect("the unchanged pipeline model view");
+        assert_eq!(view.selected, Some(selected));
     }
 }

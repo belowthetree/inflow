@@ -559,6 +559,86 @@ describe("TauriDesktopBridge", () => {
     });
   });
 
+  it("叙事与流水线模型命令按同名 command 和 camelCase 参数转发，稳定错误码原样透传", async () => {
+    const narratives = [
+      {
+        id: "narrative-1",
+        title: "季度报告与预算",
+        purposeKey: "quarterly_review",
+        purpose: "用于季度复盘与预算讨论。",
+        summary: "叙事正文",
+        status: "active",
+        origin: "pipeline",
+        algorithmVersion: 1,
+        revision: 2,
+        itemIds: ["item-1", "item-2"],
+        createdAt: "2026-11-29T10:00:00Z",
+        updatedAt: "2026-11-29T10:01:00Z",
+      },
+    ];
+    const model = {
+      options: [
+        {
+          providerId: "opencode_go",
+          providerLabel: "OpenCode Go",
+          model: "deepseek-v4.1-flash",
+        },
+      ],
+      selected: {
+        providerId: "opencode_go",
+        providerLabel: "OpenCode Go",
+        model: "deepseek-v4.1-flash",
+      },
+    };
+    invokeMock
+      .mockResolvedValueOnce(narratives)
+      .mockResolvedValueOnce(model)
+      .mockResolvedValueOnce(model);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.narrativesForItem("item-1")).resolves.toEqual(
+      narratives,
+    );
+    await expect(bridge.getPipelineModel()).resolves.toEqual(model);
+    await expect(
+      bridge.updatePipelineModel({
+        providerId: "opencode_go",
+        model: "deepseek-v4.1-flash",
+      }),
+    ).resolves.toEqual(model);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "narratives_for_item", {
+      itemId: "item-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "get_pipeline_model", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "update_pipeline_model", {
+      input: { providerId: "opencode_go", model: "deepseek-v4.1-flash" },
+    });
+
+    // malformed item id 与非法模型选择都保留核心的 validation_error。
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "item_id must be a UUID",
+    });
+    await expect(bridge.narrativesForItem("not-an-id")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "item_id must be a UUID",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "pipeline model provider is not available",
+    });
+    await expect(
+      bridge.updatePipelineModel({ providerId: "missing", model: "m" }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "pipeline model provider is not available",
+    });
+  });
+
   it("空 code 回退 core_error，非结构化异常仍映射为 core_unavailable", async () => {
     const bridge = new TauriDesktopBridge();
 

@@ -11,12 +11,17 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineModelInput,
+  PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
   StorageSettings,
 } from "../bridge/types";
 import type { ParsingSettingsState } from "../hooks/useParsingSettings";
-import type { PipelineSettingsState } from "../hooks/usePipelineSettings";
+import type {
+  PipelineModelState,
+  PipelineSettingsState,
+} from "../hooks/usePipelineSettings";
 import type { ProviderStorageState } from "../hooks/useProviderStorageSettings";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
 import type { WhisperModelOrigin } from "../bridge/types";
@@ -41,6 +46,11 @@ interface SettingsDialogProps {
   pipelineState: PipelineSettingsState;
   pipelineError: string | null;
   pipelineSaving: boolean;
+  /** 流水线专用模型；与工序设置独立读取，失败只影响模型区。 */
+  pipelineModel: PipelineModelSettings | null;
+  pipelineModelState: PipelineModelState;
+  pipelineModelError: string | null;
+  pipelineModelSaving: boolean;
   /** whisper 模型获取控制器：状态、下载/取消、导入与路径校验。 */
   whisper: WhisperModelController;
   /** 打开本机文件选择器（导入模型时由窗口能力提供）。 */
@@ -59,6 +69,8 @@ interface SettingsDialogProps {
   onTestModel: (input: ModelProbeInput) => Promise<ModelProbe>;
   onSaveStorage: (dataDir: string) => Promise<StorageSettings>;
   onSavePipeline: (settings: PipelineSettings) => Promise<void>;
+  /** 独立保存流水线模型，不进入工序草稿的保存按钮。 */
+  onSavePipelineModel: (input: PipelineModelInput) => Promise<void>;
   /** Mock 的设置同样只改内存，界面必须明确说明。 */
   mock?: boolean;
 }
@@ -175,6 +187,10 @@ export function SettingsDialog({
   pipelineState,
   pipelineError,
   pipelineSaving,
+  pipelineModel,
+  pipelineModelState,
+  pipelineModelError,
+  pipelineModelSaving,
   whisper,
   onPickFiles,
   onClose,
@@ -186,6 +202,7 @@ export function SettingsDialog({
   onTestModel,
   onSaveStorage,
   onSavePipeline,
+  onSavePipelineModel,
   mock = false,
 }: SettingsDialogProps) {
   const [section, setSection] = useState<SettingsSection>("model");
@@ -868,8 +885,13 @@ export function SettingsDialog({
                 state={pipelineState}
                 error={pipelineError}
                 saving={pipelineSaving}
+                pipelineModel={pipelineModel}
+                pipelineModelState={pipelineModelState}
+                pipelineModelError={pipelineModelError}
+                pipelineModelSaving={pipelineModelSaving}
                 mock={mock}
                 onSave={onSavePipeline}
+                onSavePipelineModel={onSavePipelineModel}
                 onRefresh={onRefresh}
               />
             </div>

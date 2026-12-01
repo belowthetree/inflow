@@ -106,7 +106,7 @@ fn item_detail_facade_keeps_the_python_shape_and_missing_policy() {
     assert_eq!(detail["primary_type"], "note");
     assert_eq!(detail["current_revision"], 1);
     assert_eq!(detail["security_level"], "normal");
-    assert_eq!(detail["cloud_policy"], "local_only");
+    assert_eq!(detail["cloud_policy"], "cloud_allowed");
     assert!(detail["created_at"].as_str().is_some(), "created_at");
     assert_eq!(detail["sources"].as_array().map(Vec::len), Some(1));
     assert_eq!(detail["sources"][0]["kind"], "text");

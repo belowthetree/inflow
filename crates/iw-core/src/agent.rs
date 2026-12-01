@@ -1785,7 +1785,7 @@ mod tests {
         assert_eq!(detail["primary_type"], "note");
         assert_eq!(detail["current_revision"], 1);
         assert_eq!(detail["security_level"], "normal");
-        assert_eq!(detail["cloud_policy"], "local_only");
+        assert_eq!(detail["cloud_policy"], "cloud_allowed");
         let sources = detail["sources"].as_array().expect("sources");
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0]["kind"], "text");

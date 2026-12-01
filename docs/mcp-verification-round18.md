@@ -351,3 +351,12 @@ target/mcp-round18/<task-id>/
   - 桌面 UI 仍没有 `cloud_policy` 入口（只能 CLI/MCP 设置）；默认仍为 `local_only`。
   - 本次真实模型调用没有再次触发 `invalid_json`；重试路径由 fake provider 集成测试证明，不是真实 provider 故障复现。
   - JSON 提取规则是“第一个 `{` 开始的平衡对象”；若解释文字里先出现对象片段，会落到结构校验（fatal validation_error）而非重试，属已知边界。
+
+## 12. 云端默认与迁移复验（2026-12-01 15:20，Asia/Shanghai）
+
+- 对应变更：按要求把云端处理改为默认允许——新条目默认 `cloud_allowed`，两个 Agent 工序 `allow_cloud` 默认 true；旧 `local_only` 条目由 core 一次性迁移并补跑一次 pipeline；新增“流水线专用模型”选择与任务详情叙事列表。
+- 状态：通过
+- 验证方法：用**旧版二进制**在全新隔离目录创建 3 条旅行文本（默认 `local_only`）并跑完管线（分类/叙事因 `cloud_policy_denied` 跳过）；再用**新版二进制**首次打开同目录触发迁移，最后用 MCP 读取。
+- 关键结果：3 条全部迁移为 `cloud_allowed`；生成 3 个 `process_pipeline:cloud-migrate-v1:*` queued 任务；外部 `infoworld process` 后三阶段全部 succeeded（真实 `deepseek-flash`），MCP 读到 4 个叙事（每个 2 个成员）；复制到隔离目录的 `secrets.json` 验证后已删除。
+- 证据：`target/mcp-round18/cloud-migration/`（`readback.json`、MCP 请求/响应、迁移后的 jobs/items 记录）。
+- 限制：真实日常库尚未在本次会话触发迁移，需要用户重启桌面/CLI 让新二进制执行；旧 `pipeline_settings` 中的 `allow_cloud` 会被翻开，损坏设置保持 fail-closed；桌面 UI 仍无条目级 `cloud_policy` 入口。

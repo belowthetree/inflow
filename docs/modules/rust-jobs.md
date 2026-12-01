@@ -77,7 +77,7 @@
 | 范围 | 数量 | 覆盖 |
 | --- | ---: | --- |
 | models 内联 | 7 | subject、文本/数值/时间、查询、六状态 |
-| `tests/queue.rs` | 30 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争 |
+| `tests/queue.rs` | 31 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争/active item job 检测 |
 | `tests/locks.rs` | 14 | 首锁、拒绝、续期、接管、旧 owner 失效、Drop、边界、并发唯一赢家 |
 | `tests/worker.rs` | 16 | handler 映射、进度/取消/panic、run、pool 配置、第二 pool、实际两 loop |
 | `tests/concurrent.rs` | 3 | 两独立子进程 20 job 各一次；handler 内 kill 后 reclaim 完成；持锁 pool kill 后 token=2 接管 |
@@ -87,6 +87,7 @@
 
 ## 变更记录
 
+- 2026-12-01：新增 `JobQueue::has_active_item_job(tx, item_id, job_type)`（queued/running/retry_wait），供 core 的云端默认迁移判断是否补跑 pipeline；不改变任务表结构或幂等语义。涉及 `crates/iw-jobs/src/queue.rs`、`tests/queue.rs`；验证：`iw-jobs` **31 passed**，全 workspace **1647 passed**。
 - 2026-11-30：新增 item 任务类型 `process_pipeline`，默认幂等键与 allowed 列表同步；core 注册真实 PipelineHandler，priority=-2 保证解析/嵌入优先。涉及 `crates/iw-domain/`、`crates/iw-jobs/src/queue.rs`、`crates/iw-core/`；验证：全 workspace **1605 passed**，流水线自身 **97 passed**。
 - 2026-11-29：记录「强杀后 5 分钟重启窗口」已知限制（进程锁按 UUID+300s 租约，不看 PID；强杀残留锁行导致重启报 `job_state_error`，到期自动回收）；仅文档更新，无代码改动；验证：本机默认数据目录实测强杀残留 → 到期后 fencing 1→2 接管、应用正常启动。
 - 2026-11-29：M6 core 每 pass 注册 bootstrap/rebuild/verify/cleanup，与 parse/embed 同 registry；维护使用 memory_global subject，不伪造 item UUID。验证：全仓 **1393 passed**、core **74 passed**。

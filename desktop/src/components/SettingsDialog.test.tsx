@@ -6,6 +6,8 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PipelineModelInput,
+  PipelineModelSettings,
   PipelineSettings,
 } from "../bridge/types";
 import {
@@ -69,6 +71,23 @@ const modelSettings: ModelSettings = {
   ],
 };
 
+function pipelineModelSettings(
+  overrides: Partial<PipelineModelSettings> = {},
+): PipelineModelSettings {
+  return {
+    options: [
+      {
+        providerId: "opencode_go",
+        providerLabel: "OpenCode Go",
+        model: "deepseek-v4.1-flash",
+      },
+      { providerId: "ollama", providerLabel: "Ollama", model: "qwen2.5:7b" },
+    ],
+    selected: null,
+    ...overrides,
+  };
+}
+
 function renderDialog(
   overrides: Partial<Parameters<typeof SettingsDialog>[0]> = {},
 ) {
@@ -89,6 +108,10 @@ function renderDialog(
     pipelineState: "ready" as const,
     pipelineError: null,
     pipelineSaving: false,
+    pipelineModel: pipelineModelSettings(),
+    pipelineModelState: "ready" as const,
+    pipelineModelError: null,
+    pipelineModelSaving: false,
     whisper: whisperController(),
     onPickFiles: vi.fn().mockResolvedValue([]),
     onClose: vi.fn(),
@@ -107,6 +130,7 @@ function renderDialog(
     }),
     onSaveStorage: vi.fn().mockResolvedValue(TEST_STORAGE_SETTINGS),
     onSavePipeline: vi.fn().mockResolvedValue(undefined),
+    onSavePipelineModel: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
   render(<SettingsDialog {...props} />);
@@ -506,5 +530,91 @@ describe("SettingsDialog", () => {
     expect(screen.getByTestId("pipeline-mock-note")).toHaveTextContent(
       "不会写入磁盘",
     );
+  });
+
+  it("流水线页顶部显示模型下拉，选择后走独立保存命令", async () => {
+    const user = userEvent.setup();
+    const onSavePipelineModel = vi
+      .fn<(input: PipelineModelInput) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const props = renderDialog({ onSavePipelineModel });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    expect(
+      screen.getByRole("heading", { name: "流水线模型" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("只影响分类与叙事，不改变 Agent/问答的活动模型。"),
+    ).toBeInTheDocument();
+
+    const select = screen.getByLabelText("流水线模型");
+    expect(select).toHaveValue("");
+    expect(select).toBeEnabled();
+    expect(
+      within(select).getByRole("option", { name: "跟随活动模型" }),
+    ).toBeInTheDocument();
+    expect(
+      within(select).getByRole("option", { name: "Ollama · qwen2.5:7b" }),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(select, "opencode_go::deepseek-v4.1-flash");
+
+    expect(onSavePipelineModel).toHaveBeenCalledTimes(1);
+    expect(onSavePipelineModel).toHaveBeenCalledWith({
+      providerId: "opencode_go",
+      model: "deepseek-v4.1-flash",
+    });
+    // 模型选择不混入工序草稿的保存按钮。
+    expect(props.onSavePipeline).not.toHaveBeenCalled();
+  });
+
+  it("选择跟随活动模型会以空值清除流水线模型", async () => {
+    const user = userEvent.setup();
+    const onSavePipelineModel = vi
+      .fn<(input: PipelineModelInput) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    renderDialog({
+      onSavePipelineModel,
+      pipelineModel: pipelineModelSettings({
+        selected: {
+          providerId: "opencode_go",
+          providerLabel: "OpenCode Go",
+          model: "deepseek-v4.1-flash",
+        },
+      }),
+    });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    const select = screen.getByLabelText("流水线模型");
+    expect(select).toHaveValue("opencode_go::deepseek-v4.1-flash");
+
+    await user.selectOptions(select, "");
+
+    expect(onSavePipelineModel).toHaveBeenCalledWith({
+      providerId: null,
+      model: null,
+    });
+  });
+
+  it("没有可配置模型时禁用下拉并说明原因", async () => {
+    const user = userEvent.setup();
+    renderDialog({ pipelineModel: pipelineModelSettings({ options: [] }) });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    expect(screen.getByLabelText("流水线模型")).toBeDisabled();
+    expect(screen.getByText("还没有配置模型提供商")).toBeInTheDocument();
+  });
+
+  it("流水线模型保存中禁用下拉，失败时显示真实错误", async () => {
+    const user = userEvent.setup();
+    renderDialog({
+      pipelineModelSaving: true,
+      pipelineModelError: "核心拒绝保存流水线模型",
+    });
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+
+    expect(screen.getByLabelText("流水线模型")).toBeDisabled();
+    expect(screen.getByText("正在保存流水线模型…")).toBeInTheDocument();
+    expect(screen.getByText("核心拒绝保存流水线模型")).toBeInTheDocument();
   });
 });
