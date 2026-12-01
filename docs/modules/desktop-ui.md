@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M7、[第十六轮审查](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-11-30 第 18 轮已新增任务流水线设置与任务详情**。设置包含模型/存储/解析/流水线四组；任务卡片可查看阶段结果、错误和日志。全部读写仍经 `DesktopBridge`，Mock 不持久化。
+> 状态：**2026-12-01 任务卡片改为按条目聚合、详情改为模态窗**；任务流水线设置与详情见第 18 轮。设置包含模型/存储/解析/流水线四组；任务卡片聚合解析/嵌入/流水线任务，模态窗展示阶段结果、错误和日志。全部读写仍经 `DesktopBridge`，Mock 不持久化。
 
 ## 职责与边界
 
@@ -24,7 +24,7 @@
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要 |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠） |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
-| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：筛选、进度、错误、取消/重试/定位条目、每卡内联详情 |
+| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗 |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
 | `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 任务流水线四分组 |
 | `desktop/src/components/PipelineSettingsPanel.tsx` | 按核心 definitions 渲染工序卡片与动态选项，草稿校验、保存与真实错误 |
@@ -94,9 +94,11 @@
 
 - `useJobs` 在面板关闭时每 4s、打开时每 1.5s 拉取 `listJobs({ limit: 100 })` 与 `jobCounts()`；`runtime !== "tauri"` 时不轮询，直接置 `ready` 且无任务。
 - 仅在任务“首次观察之后由非 succeeded 变为 succeeded”时触发 `onSettled`（`App` 用它刷新列表与详情），首次看到的历史任务不触发。
-- `TaskCenter` 三个筛选（进行中/失败/全部，失败含 `cancelled`）、五个状态计数、进度条、尝试次数、错误码与原因、进行中可取消、失败/已取消可重试；Escape 与遮罩点击关闭。
-- 每张卡片新增“详情/收起详情”，仅调用 `getJobDetails`，卡片内联展开而非嵌套 dialog。展示任务状态/类型/错误，以及按 attempt/ordinal 排列的阶段结果、错误、阶段/全局日志；pipeline=null 时明确无工序记录。
-- 详情读取有 loading/error/重试；切换或收起使旧请求失效，轮询刷新不清空当前详情。itemId 为空字符串的维护任务不显示“查看条目”。
+- `TaskCenter` 按 `itemId` 聚合任务卡：同一条目的解析/嵌入/流水线/记忆任务合并为一张卡，类型徽标按最差状态着色、同类任务折叠 `×N`；`itemId` 为空的维护任务每个 job 单独成卡。组状态优先级 `running > queued > retry_wait > failed > cancelled > succeeded`，进度取组内平均，组内按 `updatedAt`/id 倒序、组间按最新更新时间倒序。
+- 三个筛选（进行中/失败/全部，失败含 `cancelled`）按聚合组过滤；顶部五状态计数仍从 `jobCounts` 按任务计，footer 明示“同一条目的任务已合并为一张卡片”；进行中卡片可批量取消 active job，失败/已取消卡片可批量重试 retryable job。
+- 点“详情”打开模态窗（`role="dialog"`）：左侧列出该条目全部任务（类型/状态/尝试/更新时间），右侧复用 `JobDetailsPanel` 展示选中任务详情；默认加载最新任务，按 jobId 缓存，加载/错误/重试沿用详情组件的 state；轮询刷新不清空模态窗，组从列表消失时自动关闭。
+- Escape 两级关闭（先模态窗、再任务中心），遮罩点击分别关闭；打开聚焦关闭按钮、关闭回焦“详情”按钮。模态窗没有焦点陷阱（已知限制）。`itemId` 为空时卡片不显示“查看条目”。
+- 详情只调用 `getJobDetails`，不重试任务、不执行模型；切换/关闭使迟到响应失效。
 
 ### 设置与模型提供商
 
@@ -128,7 +130,7 @@
 
 ## 已知限制
 
-- 本轮流水线设置与任务详情已通过 Vitest/typecheck/build，但**真实 Tauri WebView 的新增交互、视觉布局与真实核心数据联动尚未验收**；详情组件使用 DTO fixture，Mock 没有后台任务。真实模型的分类/叙事质量也未验证。
+- 任务中心聚合卡片与详情模态窗已通过 Vitest/typecheck/build，但**真实 Tauri WebView 的视觉布局、左右栏滚动、深色主题与 820px/84vh 尺寸未验收**；Mock 没有后台任务，真实核心数据下的批量操作也未在 GUI 验收。模态窗没有焦点陷阱。真实模型的分类/叙事质量未验证。
 - M7 已在隔离目录真实 GUI 验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；真实大模型下载/推理未在 GUI 中验收，安装包（NSIS/MSI）与干净机器验收由 M8 继续。
 - 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球、拖放）只有 Windows 实现验证。
 - 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。
@@ -144,7 +146,7 @@
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
 | `desktop/src/components/SettingsDialog.test.tsx` | 四分组与键盘、模型/存储/解析错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存 |
-| `desktop/src/components/TaskCenter.test.tsx` | 进行中/失败/全部、取消/重试、每卡详情、结果/错误/日志、非流水线、读取失败重试、迟到响应与空 itemId |
+| `desktop/src/components/TaskCenter.test.tsx` | 聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭 |
 | `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、保存后使用核心视图、失败与重试、迟到读取失效 |
 | `desktop/src/components/ItemDetail.test.tsx` | 文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”） |
 | `desktop/src/floating/FloatingBall.test.tsx` | 点击唤起主窗口、展开保存并提示仅内存、空内容报错与收起、核心未连接提示、面板内主窗口入口、球体拖放收入计数 |
@@ -154,10 +156,11 @@
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
 | `desktop/src/bridge/TauriDesktopBridge.test.ts` | generated `LibraryItem` 夹具校验、嵌入式运行说明与能力边界、收入/查询/详情及旧命令参数形状、`unsupported_operation`/`validation_error`/`secret_not_supported`/未来码原样透传、空 code 回退、普通异常 `core_unavailable` |
 
-第 18 轮主代理执行 `npm test`：**13 个测试文件 / 115 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。M7/M8 的 94 项与真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；本轮新增 UI 的真实 WebView 验收仍未执行。
+2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 120 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；任务中心聚合/模态窗的真实 WebView 验收仍未执行。
 
 ## 变更记录
 
+- 2026-12-01：任务中心改为按条目聚合任务卡（解析/嵌入/流水线/记忆维护，类型徽标折叠 `×N`，聚合状态/进度、批量取消/重试），详情从卡内内联改为模态窗（全部任务列表 + 复用 JobDetailsPanel，按 jobId 缓存，Escape 两级关闭，轮询不清空）；顶部任务计数与 footer 明示聚合口径。涉及 `desktop/src/components/{TaskCenter,TaskCenter.test}.tsx`、`desktop/src/styles.css`；验证：`npm test` **13 文件 / 120 passed**、typecheck/build 通过；真实 WebView 未验收。
 - 2026-11-30：新增“任务流水线”设置页签、按 definitions 渲染的工序启停/动态选项、字段级数字校验，以及任务卡片的结果/错误/日志详情；新增 usePipelineSettings 与 JobDetailsPanel，清理 faster-whisper 过期文案。涉及 `desktop/src/{app,components,hooks}/`、`styles.css`；验证：**13 文件 / 115 passed**，typecheck/build 通过；真实 WebView 未验证。
 - 2026-11-30：设置对话框改为固定尺寸 860×620（`width: 860px; height: 620px`，`max-width/max-height` 兜底小窗口；≤620px 窄屏仍全屏），避免内容高度变化导致弹窗跳动。涉及 `desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，typecheck/build 通过。
 - 2026-11-30：设置对话框页签由顶部横排改为左侧竖排（`settings-body` 横向 flex 容器：左列 `settings-tabs` 竖排页签，`aria-orientation="vertical"`，键盘导航不变；右列 `settings-main` 承载 mock 提示与 `settings-content`），≤620px 窄屏自动回退为顶部横排。涉及 `desktop/src/components/SettingsDialog.tsx`、`desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，`npm run typecheck`、`npm run build` 通过；因用户正运行 `tauri:dev` 占用 dev 服务器与文件锁，可视化截图未重跑，请在应用内打开设置确认。

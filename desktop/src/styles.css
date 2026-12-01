@@ -1613,6 +1613,55 @@ body.floating-page {
   line-height: 1.45;
 }
 
+.task-type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 9px;
+}
+
+.task-type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-muted);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.task-type-chip-active {
+  border-color: rgba(192, 127, 46, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.task-type-chip-succeeded {
+  background: rgba(28, 122, 76, 0.1);
+  color: #1c7a4c;
+}
+
+.task-type-chip-failed {
+  background: rgba(179, 38, 30, 0.1);
+  color: var(--danger-ink);
+}
+
+.task-type-chip-cancelled {
+  background: var(--panel-muted);
+  color: var(--muted);
+}
+
+.task-type-chip-count {
+  color: inherit;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
 .task-progress {
   height: 5px;
   overflow: hidden;
@@ -1661,6 +1710,11 @@ body.floating-page {
   opacity: 0.85;
 }
 
+.task-error-more {
+  font-size: 11px;
+  opacity: 0.9;
+}
+
 .task-actions {
   display: flex;
   justify-content: flex-end;
@@ -1698,6 +1752,159 @@ body.floating-page {
 
   .task-counts {
     gap: 6px 10px;
+  }
+}
+
+/* ---------- 任务详情（模态窗） ---------- */
+
+.task-details-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(20, 24, 32, 0.44);
+}
+
+.task-details-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(820px, 100%);
+  max-height: 84vh;
+  padding: 20px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(20, 24, 32, 0.24);
+}
+
+.task-details-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.task-details-header h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+.task-details-header p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.task-details-close {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.task-details-close:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.task-details-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
+  gap: 14px;
+  min-height: 0;
+  margin-top: 16px;
+}
+
+.task-details-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.task-details-job {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-muted);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-details-job:hover {
+  border-color: var(--accent);
+}
+
+.task-details-job.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.task-details-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.task-details-job-type {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.task-details-job-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.task-details-panel {
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.task-details-panel .job-details {
+  margin-top: 0;
+}
+
+@media (max-width: 720px) {
+  .task-details-backdrop {
+    padding: 12px;
+  }
+
+  .task-details-dialog {
+    max-height: 92vh;
+    padding: 16px;
+  }
+
+  .task-details-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .task-details-jobs {
+    max-height: 30vh;
   }
 }
 
@@ -3832,6 +4039,35 @@ body.floating-page {
 [data-theme="dark"] .task-status-retry_wait {
   background: var(--amber-bg);
   color: var(--amber-ink);
+}
+
+/* 聚合卡片类型徽标 */
+[data-theme="dark"] .task-type-chip-active {
+  border-color: rgba(214, 154, 91, 0.35);
+}
+
+[data-theme="dark"] .task-type-chip-succeeded {
+  background: rgba(143, 190, 164, 0.14);
+  color: #9dc4ab;
+}
+
+[data-theme="dark"] .task-type-chip-failed {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+[data-theme="dark"] .task-type-chip-cancelled {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+}
+
+/* 任务详情模态窗 */
+[data-theme="dark"] .task-details-backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+[data-theme="dark"] .task-details-dialog {
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
 }
 
 [data-theme="dark"] .task-error {
