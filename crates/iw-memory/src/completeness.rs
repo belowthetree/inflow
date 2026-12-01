@@ -55,12 +55,12 @@ use uuid::Uuid;
 
 use iw_domain::enums::JobStatus;
 use iw_domain::{ErrorCode, IwError, Result};
+use iw_storage::db::{read_metadata, storage_error};
 use iw_storage::vectors::EMBEDDING_ACTIVE_KEY;
 
 use crate::composition::{CoverageDto, CoverageReasonDto};
 use crate::contracts::{MemoryAudience, COMPLETENESS_ALGORITHM_VERSION};
 use crate::integrity::{latest_checks, LatestCheck};
-use crate::outbox::storage_error;
 use crate::settings::load_memory_settings;
 use crate::timezones::{format_utc_micros, MemoryTimeZone};
 
@@ -1626,14 +1626,7 @@ fn newest_ready_embedding_generation(conn: &Connection) -> Result<Option<(i64, S
 }
 
 fn metadata_int(conn: &Connection, key: &str) -> Result<i64> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_metadata WHERE key = ?1",
-            [key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| storage_error("failed to read app_metadata", &error))?;
+    let raw = read_metadata(conn, key)?;
     Ok(raw
         .and_then(|value| value.trim().parse::<i64>().ok())
         .unwrap_or(0)

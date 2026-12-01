@@ -52,7 +52,7 @@ use iw_jobs::models::Job;
 use iw_jobs::queue::JobQueue;
 use iw_jobs::repository;
 use iw_jobs::worker::{JobFailure, JobHandler, JobResult};
-use iw_storage::db::{ts_to_micros, Db};
+use iw_storage::db::{storage_error, ts_to_micros, Db};
 use iw_storage::objects::ObjectStore;
 
 use crate::completeness::{CompletenessQuery, CompletenessService};
@@ -891,8 +891,4 @@ fn classify_maintenance_failure(error: IwError) -> JobFailure {
     } else {
         JobFailure::fatal(error)
     }
-}
-
-fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }

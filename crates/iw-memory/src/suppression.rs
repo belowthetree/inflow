@@ -28,6 +28,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use iw_domain::{ErrorCode, IwError, Result};
+use iw_storage::db::storage_error;
 
 use crate::contracts::{
     normalize_subject_filters, subject_json, MemoryIntent, MemoryKind,
@@ -384,8 +385,4 @@ fn suppression_table_has_rows(conn: &Connection) -> Result<bool> {
 fn canonical_uuid(value: &str) -> Result<String> {
     use iw_domain::validate::parse_uuid;
     parse_uuid(value.trim(), "suppression_id").map(|uuid| uuid.to_string())
-}
-
-fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }

@@ -149,6 +149,7 @@ M3 当时基线（仅存档；Python 实现在 M8 已删除，以下 `pytest` �
 
 ## 变更记录
 
+- 2026-12-02：架构优化 Phase 2：`settings.rs` 的 app_metadata 读取由 COUNT+SELECT 两条查询改为一次 `read_metadata`，保存走 `write_metadata`；缺失/损坏/未知版本回默认的语义不变。涉及 `crates/iw-parsing/src/settings.rs`；验证：`cargo test -p iw-parsing` **311 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-11-30：parse 正常提交与已有文档幂等路径同事务 ensure embed + process_pipeline；新增两类派生入队失败的独立回滚测试。涉及 `crates/iw-parsing/src/handler.rs`、`tests/handler.rs`；验证：handler **15 passed**，全 workspace **1605 passed / 0 failed**。
 - 2026-11-29：M8 T1 更新 PDF DLL 发现说明（`spikes/` 已删除、开发期依赖 `IW_PDFIUM_DLL`/`.venv`）与 M7 桌面接线状态，删除 Python 实现的当前依赖表述。涉及 `docs/modules/rust-parsing.md`；验证：全仓门禁见 round17。
 - 2026-11-29：M4 core 集成在 parse 成功/幂等路径同事务确保 embed 入队，派生优先级 -1 低于 source parse；入队失败回滚、取消/失败不 enqueue。涉及 `crates/iw-parsing/src/handler.rs`、`tests/handler.rs`；验证：handler **13 passed**、全仓 **950 passed**。

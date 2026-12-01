@@ -41,6 +41,7 @@ use serde_json::Value;
 
 use iw_domain::enums::{ActorKind, CloudPolicy, SecurityLevel};
 use iw_domain::{ErrorCode, IwError, Result};
+use iw_storage::db::storage_error;
 
 use crate::composition::{CoverageDto, CoverageReasonDto};
 use crate::contracts::{
@@ -50,7 +51,6 @@ use crate::contracts::{
 };
 use crate::entry_store::{EntrySnapshot, EntryStore};
 use crate::events::SuppressionKey;
-use crate::outbox::storage_error;
 use crate::settings::MemorySettings;
 use crate::suppression::{identity_semantic_key, SuppressionIdentity};
 use crate::suppression_key::{compute_signature, verification_key, verify_stored_suppressions};

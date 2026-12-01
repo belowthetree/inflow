@@ -1,7 +1,7 @@
 //! Persistence of the `rag_settings` document in `app_metadata`.
 
 use iw_domain::{IwError, Result};
-use iw_storage::db::Db;
+use iw_storage::db::{read_metadata, write_metadata, Db};
 use serde_json::Value;
 
 use super::types::{LlmProvider, LlmSettings, RagSettings};
@@ -25,7 +25,7 @@ const MIGRATED_SETTINGS_VERSION: u32 = 1;
 ///
 /// `storage_error` when reading `app_metadata` fails.
 pub fn load_rag_settings(db: &Db) -> Result<RagSettings> {
-    let Some(raw) = read_metadata(db, RAG_SETTINGS_KEY)? else {
+    let Some(raw) = db.read(|connection| read_metadata(connection, RAG_SETTINGS_KEY))? else {
         return Ok(RagSettings::default());
     };
     Ok(decode_stored_settings(&raw).unwrap_or_default())
@@ -49,16 +49,7 @@ pub fn save_rag_settings(db: &Db, settings: &RagSettings) -> Result<()> {
     let encoded = serde_json::to_string(&Value::Object(payload)).map_err(|error| {
         IwError::internal(format!("failed to encode the RAG settings: {error}"))
     })?;
-    db.write(|transaction| {
-        transaction
-            .execute(
-                "INSERT INTO app_metadata(key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (RAG_SETTINGS_KEY, encoded.as_str()),
-            )
-            .map(|_| ())
-            .map_err(|error| db.map_error("failed to write the RAG settings", &error))
-    })
+    db.write(|transaction| write_metadata(transaction, RAG_SETTINGS_KEY, &encoded))
 }
 
 /// Whether the stored payload predates the provider list.
@@ -72,7 +63,7 @@ pub fn save_rag_settings(db: &Db, settings: &RagSettings) -> Result<()> {
 ///
 /// `storage_error` when reading `app_metadata` fails.
 pub fn rag_settings_payload_is_legacy(db: &Db) -> Result<bool> {
-    let Some(raw) = read_metadata(db, RAG_SETTINGS_KEY)? else {
+    let Some(raw) = db.read(|connection| read_metadata(connection, RAG_SETTINGS_KEY))? else {
         return Ok(false);
     };
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
@@ -84,19 +75,6 @@ pub fn rag_settings_payload_is_legacy(db: &Db) -> Result<bool> {
 // ---------------------------------------------------------------------------
 // Persistence internals
 // ---------------------------------------------------------------------------
-
-/// Read one `app_metadata` value, treating a missing key as `Ok(None)`.
-fn read_metadata(db: &Db, key: &str) -> Result<Option<String>> {
-    db.read(|connection| {
-        connection
-            .query_row(
-                "SELECT (SELECT value FROM app_metadata WHERE key = ?1)",
-                [key],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .map_err(|error| db.map_error("failed to read the RAG settings", &error))
-    })
-}
 
 /// Decode a stored document, enforcing the version policy.
 fn decode_stored_settings(raw: &str) -> Result<RagSettings> {

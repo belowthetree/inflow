@@ -23,8 +23,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusqlite::Transaction;
+
 use iw_domain::{IwError, Result};
-use iw_storage::db::Db;
+use iw_storage::db::{read_metadata, write_metadata, Db};
 
 use crate::contracts::{
     PipelineOptionDefinition, PipelineOptionKind, PipelineSettingValue, PipelineSettings,
@@ -199,20 +201,26 @@ pub fn save_settings(
     definitions: &[StageDefinition],
 ) -> Result<PipelineSettings> {
     let validated = validate_settings(settings, definitions)?;
-    let encoded = serde_json::to_string(&validated).map_err(|error| {
+    db.write(|transaction| save_settings_in(transaction, &validated))?;
+    Ok(validated)
+}
+
+/// Write already-validated settings inside the caller's transaction.
+///
+/// The caller owns the transaction boundary, so a pipeline-settings write can
+/// commit atomically with the rows it describes. `settings` is stored verbatim:
+/// callers must pass the canonical form returned by [`validate_settings`] when
+/// the payload came from user input.
+///
+/// # Errors
+///
+/// `internal_error` when the payload cannot be encoded, `storage_error` when the
+/// upsert fails.
+pub fn save_settings_in(transaction: &Transaction<'_>, settings: &PipelineSettings) -> Result<()> {
+    let encoded = serde_json::to_string(settings).map_err(|error| {
         IwError::internal(format!("failed to encode pipeline settings: {error}"))
     })?;
-    db.write(|transaction| {
-        transaction
-            .execute(
-                "INSERT INTO app_metadata(key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (PIPELINE_SETTINGS_KEY, encoded.as_str()),
-            )
-            .map_err(|error| db.map_error("failed to save pipeline settings", &error))?;
-        Ok(())
-    })?;
-    Ok(validated)
+    write_metadata(transaction, PIPELINE_SETTINGS_KEY, &encoded)
 }
 
 /// Load persisted settings for background use.
@@ -226,17 +234,7 @@ pub fn save_settings(
 ///
 /// `storage_error` when the `app_metadata` row cannot be read at all.
 pub fn load_settings(db: &Db, definitions: &[StageDefinition]) -> Result<PipelineSettings> {
-    let stored = db.read(|connection| {
-        use rusqlite::OptionalExtension;
-        connection
-            .query_row(
-                "SELECT value FROM app_metadata WHERE key = ?1",
-                (PIPELINE_SETTINGS_KEY,),
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| db.map_error("failed to read pipeline settings", &error))
-    })?;
+    let stored = db.read(|connection| read_metadata(connection, PIPELINE_SETTINGS_KEY))?;
     Ok(match stored {
         None => default_settings(definitions),
         Some(raw) => decode_stored(&raw, definitions),

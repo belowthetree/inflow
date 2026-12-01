@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use iw_domain::ids::MemoryEntryId;
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::ts_to_micros;
+use iw_storage::db::{storage_error, ts_to_micros};
 
 use crate::contracts::{canonical_json, sha256_hex, MemoryAudience};
 use crate::timezones::truncate_micros;
@@ -685,10 +685,6 @@ fn confirmation_required(reason: &'static str) -> IwError {
         "a valid one-time confirmation token is required",
     )
     .with_detail("reason", reason)
-}
-
-fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }
 
 #[cfg(test)]

@@ -82,11 +82,9 @@ impl Job {
         item_revision: Option<u32>,
         now: DateTime<Utc>,
     ) -> Result<Self> {
-        let subject_type = if job_type.is_item_job() {
-            JobSubjectType::Item
-        } else {
-            JobSubjectType::MemoryGlobal
-        };
+        // The subject kind is static metadata of the closed `JobType` enum:
+        // take it from the domain table instead of re-deriving it here.
+        let subject_type = job_type.spec().subject;
         Self::from_parts(JobParts {
             id: JobId::new_v7(),
             item_id,

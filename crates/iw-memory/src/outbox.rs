@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use iw_domain::models::JsonMap;
 use iw_domain::{IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_from_micros_opt, ts_to_micros};
 
 use crate::contracts::canonical_json;
 
@@ -401,11 +401,6 @@ impl MemoryOutbox {
             .map_err(|error| storage_error("failed to prune consumed outbox rows", &error))?;
         Ok(removed)
     }
-}
-
-/// Map a `rusqlite` failure to a stable storage error without leaking a path.
-pub(crate) fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }
 
 fn head_sequence(conn: &Connection) -> Result<i64> {

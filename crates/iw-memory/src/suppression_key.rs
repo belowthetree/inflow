@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::ts_to_micros;
+use iw_storage::db::{storage_error, ts_to_micros};
 
 use crate::contracts::{
     canonical_json, sha256_hex, MemoryIntent, MemoryKind, SUPPRESSION_ALGORITHM_VERSION,
@@ -426,10 +426,6 @@ pub(crate) fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
 fn suppression_key_error(message: &str) -> IwError {
     IwError::new(ErrorCode::MemorySuppressionKeyMissing, message)
         .with_detail("key_file", SUPPRESSION_KEY_FILENAME)
-}
-
-fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }
 
 #[cfg(test)]

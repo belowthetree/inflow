@@ -107,6 +107,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ## 变更记录
 
+- 2026-12-02：架构优化 Phase 2：`iw-domain` 新增 `JobTypeSpec`/`JOB_TYPE_SPECS` 单点表（job_type、subject、priority、worker），`is_item_job`/`is_memory_job`、`iw-jobs` 的 subject 与 `iw-core` worker 集合均由表派生；新增 domain/core/storage 三道防漏登记测试（每型恰好一行、worker 集合、schema CHECK 覆盖）。涉及 `crates/iw-domain/src/enums.rs`、`crates/iw-jobs/src/{models,queue}.rs`、`crates/iw-core/src/core.rs`、`crates/iw-storage/tests/schema.rs`；验证：`cargo test -p iw-domain -p iw-jobs -p iw-storage` **369 passed**、workspace **1668 passed / 0 failed**。
 - 2026-11-30：新增 `iw-pipeline` workspace 成员与 `PIPELINE_JOB_PRIORITY=-2`，JobType 新增 process_pipeline；不新增第三方依赖版本。验证：`cmd /c scripts\check.cmd` → fmt/clippy 通过，**1605 passed / 0 failed / 0 ignored**（含 3 条多进程子进程重复输出的既有统计口径）。新模块索引与开发流程已同步。
 - 2026-11-29：M8 T3 最终门禁复跑：`cmd /c scripts\check.cmd` → rustfmt 通过 / clippy `-D warnings` 0 警告 / cargo test 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（同口径含 3 条子进程重复打印），日志 `target/m8-t3-check.log`；仅文档更新，无代码改动。
 - 2026-11-29：M8 T1 删除 `src/`、`tests/`、`pyproject.toml`、`spikes/`，`run.bat` 重写为 Rust/Node 开发入口（app/dev、browser、check、build），`scripts/check.*` 保持纯 Rust 门禁，根 `Cargo.toml` 去掉 `spikes/*` 排除，`.gitignore` 去掉 Python/spike 条目；涉及 `Cargo.toml`、`run.bat`、`scripts/`、`.gitignore`、`docs/`；验证：`cmd /c scripts\check.cmd` 与桌面/前端门禁见 round17。

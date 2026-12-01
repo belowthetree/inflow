@@ -29,7 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use iw_domain::{IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_to_micros};
 
 use crate::composition::{CoverageDto, CoverageReasonDto};
 use crate::contracts::{
@@ -562,8 +562,4 @@ fn coverage_block(
         stale: partial,
         reasons,
     }
-}
-
-fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }

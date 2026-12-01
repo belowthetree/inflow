@@ -8,15 +8,15 @@
 //! of silently reused under a different formula.
 
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use iw_domain::{IwError, Result};
-use iw_storage::db::ts_to_micros;
+use iw_storage::db::{read_metadata, storage_error, ts_to_micros, write_metadata};
 
 use crate::contracts::{canonical_json, sha256_hex};
-use crate::outbox::{storage_error, MemoryOutbox, OutboxAppend};
+use crate::outbox::{MemoryOutbox, OutboxAppend};
 use crate::timezones::resolve_time_zone;
 
 /// `app_metadata` key holding the canonical settings payload.
@@ -583,15 +583,7 @@ pub fn merge_memory_settings(current: &MemorySettings, patch: &Value) -> Result<
 /// A database failure is returned as a stable `storage_error` instead of being
 /// hidden behind defaults.
 pub fn load_memory_settings(conn: &Connection) -> Result<MemorySettings> {
-    let stored: Option<rusqlite::types::Value> = conn
-        .query_row(
-            "SELECT value FROM app_metadata WHERE key = ?1",
-            [MEMORY_SETTINGS_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| storage_error("failed to load memory settings", &error))?;
-    let Some(rusqlite::types::Value::Text(text)) = stored else {
+    let Some(text) = read_metadata(conn, MEMORY_SETTINGS_KEY)? else {
         return Ok(MemorySettings::default());
     };
     match serde_json::from_str::<Value>(&text) {
@@ -604,13 +596,7 @@ pub fn load_memory_settings(conn: &Connection) -> Result<MemorySettings> {
 pub fn save_memory_settings(tx: &Transaction<'_>, settings: &MemorySettings) -> Result<()> {
     settings.validate()?;
     let encoded = canonical_json(&settings.to_value())?;
-    tx.execute(
-        "INSERT INTO app_metadata(key, value) VALUES (?1, ?2) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![MEMORY_SETTINGS_KEY, encoded],
-    )
-    .map_err(|error| storage_error("failed to save memory settings", &error))?;
-    Ok(())
+    write_metadata(tx, MEMORY_SETTINGS_KEY, &encoded)
 }
 
 /// Return the API/DTO payload (non-sensitive settings plus `settings_hash`).

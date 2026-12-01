@@ -72,6 +72,7 @@
 - [`implementation-review-round17.md`](implementation-review-round17.md) — M8：Python 清理与 Windows 发布验收（T0–T3 已完成；干净机/签名/whisper-cli 缺口如实列出，M8 不标记交付）
 - [`implementation-review-round18.md`](implementation-review-round18.md) — 任务流水线、Agent 分类/标签、动态关联、多对多叙事与桌面设置/任务详情（含逐批门控审查）
 - [`implementation-review-round19.md`](implementation-review-round19.md) — 架构优化 Phase 0–1：依赖清理、DTO/command 契约门禁与五个巨型文件拆分（含逐批门控与真实测试数字）
+- [`implementation-review-round20.md`](implementation-review-round20.md) — 架构优化 Phase 2 Batch A：JobType 单点表、设置持久化/错误映射收敛、Value 接口 golden 契约测试
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

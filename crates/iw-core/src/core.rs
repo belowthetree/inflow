@@ -67,6 +67,7 @@ use sha2::{Digest, Sha256};
 
 use iw_domain::enums::{
     ActorKind, CloudPolicy, ItemType, JobType, SecurityLevel, SourceKind, StorageMode,
+    JOB_TYPE_SPECS,
 };
 use iw_domain::ids::{AssetId, DocumentId, ItemId, RevisionId, SourceId};
 use iw_domain::limits;
@@ -156,17 +157,21 @@ const NARRATIVE_STATUS_STALE: &str = "stale";
 /// lock so a second desktop instance cannot process the same database.
 const DESKTOP_WORKER_COUNT: u32 = 1;
 
-/// Every real job type the desktop worker executes. A missing handler would
-/// persist a non-retryable `unsupported_operation`, so the list is fixed here.
-const WORKER_JOB_TYPES: [JobType; 7] = [
-    JobType::ParseDocument,
-    JobType::EmbedDocument,
-    JobType::ProcessPipeline,
-    JobType::MemoryBootstrap,
-    JobType::MemoryRebuild,
-    JobType::MemoryVerify,
-    JobType::MemoryCleanup,
-];
+/// Every real job type the desktop worker executes, filtered from the domain's
+/// static [`JOB_TYPE_SPECS`] table (`worker = true` rows, declaration order).
+///
+/// The table is the single source of truth: a job type is worker-executable
+/// exactly when its domain row says so, and a missing handler would persist a
+/// non-retryable `unsupported_operation`. [`WorkerHandlers::build`] still
+/// matches every [`JobType`] exhaustively, so the compiler also rejects a table
+/// entry that has no handler.
+fn worker_job_types() -> Vec<JobType> {
+    JOB_TYPE_SPECS
+        .iter()
+        .filter(|spec| spec.worker)
+        .map(|spec| spec.job_type)
+        .collect()
+}
 
 /// The use-case facade over `iw-storage`.
 ///
@@ -714,7 +719,7 @@ impl IwCore {
         }
         let source = self.worker_handlers();
         let mut handlers = HandlerRegistry::new();
-        for job_type in WORKER_JOB_TYPES {
+        for job_type in worker_job_types() {
             handlers.register(ReloadingHandler {
                 handlers: source.clone(),
                 job_type,
@@ -1108,7 +1113,7 @@ impl WorkerHandlers {
     /// Build the complete registry used by one explicit `process_jobs` pass.
     fn registry(&self) -> Result<HandlerRegistry> {
         let mut handlers = HandlerRegistry::new();
-        for job_type in WORKER_JOB_TYPES {
+        for job_type in worker_job_types() {
             handlers.register_shared(self.build(job_type)?)?;
         }
         Ok(handlers)
@@ -1847,4 +1852,48 @@ fn hex_digest(digest: &[u8]) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The desktop worker registers exactly the worker-tagged rows of the domain
+    /// table, in declaration order: the seven known types and nothing else.
+    ///
+    /// A new `JobType` needs a `worker = true` row *and* an arm in
+    /// [`WorkerHandlers::build`]'s exhaustive match; this test pins the set the
+    /// registry and the pool see.
+    #[test]
+    fn worker_job_types_come_from_the_domain_table() {
+        let from_table: Vec<JobType> = JOB_TYPE_SPECS
+            .iter()
+            .filter(|spec| spec.worker)
+            .map(|spec| spec.job_type)
+            .collect();
+        let worker = worker_job_types();
+        assert_eq!(
+            worker, from_table,
+            "the set must come from the domain table"
+        );
+        assert_eq!(
+            worker,
+            vec![
+                JobType::ParseDocument,
+                JobType::EmbedDocument,
+                JobType::ProcessPipeline,
+                JobType::MemoryBootstrap,
+                JobType::MemoryRebuild,
+                JobType::MemoryVerify,
+                JobType::MemoryCleanup,
+            ],
+            "the registered set and order must stay stable"
+        );
+        assert_eq!(worker.len(), 7);
+        assert_eq!(
+            worker.len(),
+            JobType::ALL.len(),
+            "every known job type must be worker-executable while the table says so"
+        );
+    }
 }

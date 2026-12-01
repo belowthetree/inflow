@@ -52,10 +52,9 @@ use serde_json::json;
 
 use iw_domain::enums::{ItemType, SecurityLevel, SourceKind, StorageMode};
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_to_micros};
 
 use crate::contracts::{MemoryAudience, COMPOSITION_ALGORITHM_VERSION};
-use crate::outbox::storage_error;
 use crate::settings::load_memory_settings;
 use crate::timezones::{format_utc_micros, local_day, MemoryTimeZone};
 

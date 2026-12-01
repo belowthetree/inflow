@@ -84,6 +84,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 变更记录
 
+- 2026-12-02：架构优化 Phase 2：`settings/store.rs` 的私有 `read_metadata` 与保存 SQL 收敛到 `iw_storage::db::{read_metadata,write_metadata,storage_error}`；v1→v2 迁移、decode 与 validation 语义不变。涉及 `crates/iw-rag/src/settings/store.rs`；验证：`cargo test -p iw-rag` **217 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-12-01：架构优化 Phase 1：`settings.rs` 2374 行拆为 `settings/**`（types/validation/store/catalog/secrets），`chat.rs` 1933 行拆为 `chat/**`（openai/ollama/stream/discover）；`lib.rs` 与公开签名不变，v1→v2 迁移与密钥来源判定未改。涉及 `crates/iw-rag/src/{settings,chat}`；验证：`cargo test -p iw-rag` **217 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-11-29：M8 T1 更新桌面接入状态（M7 已交付模型设置/whisper 模型 command；真实远端模型与 GUI 大模型下载仍未验证）；涉及 `docs/modules/rust-rag.md`；验证：全仓门禁见 round17。
 

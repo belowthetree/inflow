@@ -170,6 +170,7 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 
 ## 变更记录
 
+- 2026-12-02：架构优化 Phase 2：`db.rs` 新增公开 `storage_error(context, &rusqlite::Error)`（message=context、details 含 reason/key，不含路径），`metadata_error` 复用它；`iw-memory`/`iw-parsing`/`iw-pipeline`/`iw-rag` 的 app_metadata SQL 统一到 `read_metadata`/`write_metadata`（`events` 的首值优先 `DO NOTHING` 例外保留）；`iw-pipeline` 新增 `save_settings_in(tx, ...)`。涉及 `crates/iw-storage/src/db.rs`、`crates/iw-{memory,parsing,pipeline,rag}/...`；验证：6 个相关 crate **1191 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-11-30：schema 升 v3，新增流水线 runs/stages/logs、动态无向关系、多对多叙事六表及 v1/v2 原子升级；新增分类 CAS 仓储与 graph/迁移回归。涉及 `crates/iw-storage/src/{schema,db,repositories}.rs`、`tests/{schema,repositories}.rs`；验证：`scripts\check.cmd` → workspace **1605 passed / 0 failed / 0 ignored**。
 - 2026-11-30：新增 `find_active_item_by_file_path` 仓储查询（按 `sources.kind='file'` + 规范化路径反查最新未删除 item，供 `capture_file` 去重）。涉及 `crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test 全部通过。
 - 2026-11-29：记录「不打开 Python 时代旧库」的已知限制与处置方式（旧 `user_version=5/6` > Rust `SCHEMA_VERSION=2`，启动 panic `schema_error`；处置：旧数据目录改名备份后全新启动）；仅文档更新，无代码改动；验证：本机 `~/.infoworld` 重命名为 `.infoworld.python-backup-20261129` 后 `infoworld-desktop.exe` 默认数据目录启动 20 秒存活、新库创建成功。

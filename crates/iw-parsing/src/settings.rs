@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use iw_domain::models::JsonMap;
 use iw_domain::{limits, IwError, Result};
-use iw_storage::db::Db;
+use iw_storage::db::{read_metadata, write_metadata, Db};
 use serde_json::Value;
 
 /// `app_metadata` key holding the persisted parsing settings.
@@ -312,26 +312,7 @@ pub fn merge_settings(current: &ParsingSettings, patch: &JsonMap) -> Result<Pars
 /// `storage_error` when the database row cannot be read at all (as opposed to
 /// the value being absent or unusable).
 pub fn load_settings(db: &Db) -> Result<ParsingSettings> {
-    let stored = db.read(|connection| {
-        let present: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM app_metadata WHERE key = ?1",
-                (PARSING_SETTINGS_KEY,),
-                |row| row.get(0),
-            )
-            .map_err(|error| db.map_error("failed to read parsing settings", &error))?;
-        if present == 0 {
-            return Ok(None);
-        }
-        let value: String = connection
-            .query_row(
-                "SELECT value FROM app_metadata WHERE key = ?1",
-                (PARSING_SETTINGS_KEY,),
-                |row| row.get(0),
-            )
-            .map_err(|error| db.map_error("failed to read parsing settings", &error))?;
-        Ok(Some(value))
-    })?;
+    let stored = db.read(|connection| read_metadata(connection, PARSING_SETTINGS_KEY))?;
     Ok(stored
         .as_deref()
         .map_or_else(ParsingSettings::default, decode_stored))
@@ -347,16 +328,7 @@ pub fn load_settings(db: &Db) -> Result<ParsingSettings> {
 /// `storage_error` when the upsert fails; the transaction rolls back.
 pub fn save_settings(db: &Db, settings: &ParsingSettings) -> Result<()> {
     let encoded = settings.to_stored_json()?;
-    db.write(|transaction| {
-        transaction
-            .execute(
-                "INSERT INTO app_metadata(key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (PARSING_SETTINGS_KEY, encoded.as_str()),
-            )
-            .map_err(|error| db.map_error("failed to save parsing settings", &error))?;
-        Ok(())
-    })
+    db.write(|transaction| write_metadata(transaction, PARSING_SETTINGS_KEY, &encoded))
 }
 
 /// Decode one stored JSON payload, falling back to defaults on any defect.

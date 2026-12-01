@@ -395,6 +395,47 @@ fn a_failed_v1_upgrade_rolls_back_the_version_and_keeps_jobs() {
 }
 
 #[test]
+fn jobs_type_check_lists_every_known_job_type() {
+    let (_dir, db) = open_temp_db();
+    let ddl: String = db
+        .read(|connection| {
+            connection
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("jobs table DDL");
+
+    // Cut the interval that spans both `type NOT IN (...)` CHECK clauses of the
+    // jobs table: the first opens the item-job rule, the second closes the
+    // memory-job rule, and the `NOT (subject_type = ...)` CHECK behind it is the
+    // next, unrelated constraint. A containment gate only: the DDL itself stays
+    // the contract.
+    let start = ddl
+        .find("type NOT IN")
+        .expect("jobs table must constrain `type`");
+    let end = ddl[start..]
+        .find("NOT (subject_type")
+        .map(|offset| start + offset)
+        .expect("the subject_type CHECK must follow the type rules");
+    let type_rules = &ddl[start..end];
+    assert!(type_rules.contains("subject_type = 'item'"));
+    assert!(type_rules.contains("subject_type = 'memory_global'"));
+
+    for spec in iw_domain::enums::JOB_TYPE_SPECS {
+        let wire = format!("'{}'", spec.job_type.as_str());
+        assert!(
+            type_rules.contains(&wire),
+            "jobs.type CHECK must list the {:?} wire name {wire}; got {type_rules}",
+            spec.job_type
+        );
+    }
+}
+
+#[test]
 fn chunks_fts_uses_the_trigram_tokenizer_and_matches_chinese() {
     let (_dir, db) = open_temp_db();
     // Populate the virtual table directly: chunk inserts belong to the index

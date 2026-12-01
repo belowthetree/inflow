@@ -43,7 +43,7 @@ use std::sync::Arc;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, Transaction};
 
-use iw_domain::enums::{JobStatus, JobSubjectType, JobType};
+use iw_domain::enums::{JobStatus, JobSubjectType, JobType, JOB_TYPE_SPECS};
 use iw_domain::ids::{ItemId, JobId};
 use iw_domain::limits;
 use iw_domain::{ErrorCode, IwError, Result};
@@ -197,10 +197,7 @@ impl JobQueue {
                 "job_type",
                 "enqueue() only accepts item job types; use enqueue_memory() for memory jobs",
             )
-            .with_detail(
-                "allowed",
-                vec!["embed_document", "parse_document", "process_pipeline"],
-            ));
+            .with_detail("allowed", allowed_job_types(JobSubjectType::Item)));
         }
         let priority = checked_priority(priority)?;
         let max_attempts = checked_max_attempts(max_attempts)?;
@@ -305,15 +302,7 @@ impl JobQueue {
                 "job_type",
                 "enqueue_memory() only accepts memory job types",
             )
-            .with_detail(
-                "allowed",
-                vec![
-                    "memory_bootstrap",
-                    "memory_cleanup",
-                    "memory_rebuild",
-                    "memory_verify",
-                ],
-            ));
+            .with_detail("allowed", allowed_job_types(JobSubjectType::MemoryGlobal)));
         }
         let subject_id = checked_memory_subject_id(subject_id)?;
         let algorithm_version = checked_algorithm_version(algorithm_version)?;
@@ -845,6 +834,22 @@ fn normalize_error_message(message: Option<&str>) -> Option<String> {
     let mut truncated = head.trim_end().to_owned();
     truncated.push('…');
     Some(truncated)
+}
+
+/// Wire names of every job type bound to `subject`, sorted the way the previous
+/// hand-written `allowed` lists were.
+///
+/// The list is read from [`JOB_TYPE_SPECS`] (sorted) so a rejection message
+/// cannot list a set that drifted from the domain table; the sort preserves the
+/// exact detail value callers already receive.
+fn allowed_job_types(subject: JobSubjectType) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = JOB_TYPE_SPECS
+        .iter()
+        .filter(|spec| spec.subject == subject)
+        .map(|spec| spec.job_type.as_str())
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 fn default_item_key(job_type: JobType, item_id: ItemId, revision: u32) -> String {

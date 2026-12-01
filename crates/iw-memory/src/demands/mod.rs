@@ -56,7 +56,7 @@ use uuid::Uuid;
 use iw_domain::enums::{ActorKind, CloudPolicy, SecurityLevel};
 use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_from_micros_opt, ts_to_micros};
 
 use crate::contracts::{
     canonical_json, entry_content_hash, normalize_subject_filters, sha256_hex, subject_json,
@@ -64,7 +64,7 @@ use crate::contracts::{
     MemoryStatus, DEMAND_ALGORITHM_VERSION, MAX_MEMORY_TITLE_CHARS, SUPPRESSION_ALGORITHM_VERSION,
 };
 use crate::events::{load_or_create_suppression_key, observation_started_at, read_suppression_key};
-use crate::outbox::{storage_error, MemoryOutbox, OutboxAppend, PROJECTION_DEMANDS};
+use crate::outbox::{MemoryOutbox, OutboxAppend, PROJECTION_DEMANDS};
 use crate::settings::MemorySettings;
 use crate::timezones::{
     format_utc_micros, local_day, previous_window_bounds, resolve_time_zone, truncate_micros,

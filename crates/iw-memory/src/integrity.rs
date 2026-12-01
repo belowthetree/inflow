@@ -20,9 +20,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use iw_domain::{IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_to_micros};
 
-use crate::outbox::storage_error;
 use crate::timezones::truncate_micros;
 
 /// The only persisted result values (mirrors the table CHECK constraint).

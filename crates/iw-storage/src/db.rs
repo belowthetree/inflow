@@ -113,11 +113,18 @@ pub fn delete_metadata(transaction: &Transaction<'_>, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// Map one `rusqlite` failure to a stable storage error without a local path.
+///
+/// The message stays the generic `context` and the SQLite text goes into
+/// `details["reason"]`, so a data-directory path can never be echoed into a log
+/// line (§9.10). Callers that know which key failed add that as a detail.
+pub fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
+    IwError::storage(context).with_detail("reason", error.to_string())
+}
+
 /// Map a metadata statement failure without leaking the database path.
 fn metadata_error(context: &str, key: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(context)
-        .with_detail("key", key)
-        .with_detail("reason", error.to_string())
+    storage_error(context, error).with_detail("key", key)
 }
 
 /// The database handle: one write connection, on-demand read connections.

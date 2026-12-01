@@ -39,13 +39,13 @@ use uuid::Uuid;
 use iw_domain::enums::{CloudPolicy, SecurityLevel};
 use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_to_micros};
+use iw_storage::db::{read_metadata, storage_error, ts_from_micros, ts_to_micros};
 
 use crate::contracts::{
     canonical_json, classify_intent, normalize_subject_filters, sha256_hex, subject_json,
     MemoryEventType, MemoryIntent, EVENT_ALGORITHM_VERSION, MEMORY_EVENT_ORIGIN,
 };
-use crate::outbox::{storage_error, MemoryOutbox, OutboxAppend};
+use crate::outbox::{MemoryOutbox, OutboxAppend};
 use crate::settings::MemorySettings;
 use crate::timezones::{format_utc_micros, parse_utc_micros, truncate_micros};
 
@@ -496,15 +496,7 @@ impl MemoryEventService {
 
 /// Return when behaviour learning was first enabled, if it ever was.
 pub fn observation_started_at(conn: &Connection) -> Result<Option<DateTime<Utc>>> {
-    let stored: Option<rusqlite::types::Value> = conn
-        .query_row(
-            "SELECT value FROM app_metadata WHERE key = ?1",
-            [OBSERVATION_STARTED_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| storage_error("failed to read the observation watermark", &error))?;
-    let Some(rusqlite::types::Value::Text(text)) = stored else {
+    let Some(text) = read_metadata(conn, OBSERVATION_STARTED_KEY)? else {
         return Ok(None);
     };
     Ok(parse_utc_micros(&text).ok())
@@ -516,6 +508,8 @@ pub fn mark_observation_started(tx: &Transaction<'_>, now: DateTime<Utc>) -> Res
         return Ok(existing);
     }
     let now = truncate_micros(now);
+    // Deliberately not `write_metadata`: the first instant wins, so an upsert
+    // would overwrite it. Only the failure mapping is shared.
     tx.execute(
         "INSERT INTO app_metadata(key, value) VALUES (?1, ?2) \
          ON CONFLICT(key) DO NOTHING",

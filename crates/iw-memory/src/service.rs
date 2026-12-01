@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -44,7 +44,7 @@ use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::models::Job;
 use iw_jobs::queue::JobQueue;
-use iw_storage::db::Db;
+use iw_storage::db::{read_metadata, Db};
 use iw_storage::objects::ObjectStore;
 
 use crate::completeness::{CompletenessQuery, CompletenessService};
@@ -913,14 +913,7 @@ fn resolve_audience(value: &str) -> Result<MemoryAudience> {
 }
 
 fn settings_payload(conn: &Connection) -> Result<Value> {
-    let stored: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_metadata WHERE key = ?1",
-            [MEMORY_SETTINGS_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| IwError::storage(format!("failed to read memory settings: {error}")))?;
+    let stored = read_metadata(conn, MEMORY_SETTINGS_KEY)?;
     let settings = load_memory_settings(conn)?;
     let mut payload = memory_settings_payload(&settings);
     insert_field(&mut payload, "defaults", json!(stored.is_none()));

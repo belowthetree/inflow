@@ -38,7 +38,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_to_micros};
 use iw_storage::{index, vectors};
 
 use crate::completeness::CompletenessDto;
@@ -49,7 +49,7 @@ use crate::contracts::{
 };
 use crate::demands::DemandListDto;
 use crate::entries::permission_epoch;
-use crate::outbox::{storage_error, MemoryOutbox};
+use crate::outbox::MemoryOutbox;
 use crate::settings::MemorySettings;
 use crate::timezones::{
     format_utc_micros, local_day, local_to_utc, resolve_time_zone, truncate_micros,

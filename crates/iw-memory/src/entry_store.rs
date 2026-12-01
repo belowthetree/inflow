@@ -28,7 +28,7 @@ use iw_domain::enums::{ActorKind, CloudPolicy, SecurityLevel};
 use iw_domain::ids::MemoryEntryId;
 use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_storage::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros};
+use iw_storage::db::{storage_error, ts_from_micros, ts_from_micros_opt, ts_to_micros};
 
 use crate::contracts::{
     entry_content_hash, normalize_subject_filters, subject_json, MemoryEvidenceState, MemoryIntent,
@@ -1072,10 +1072,6 @@ fn decode_subject(encoded: &str) -> Result<Vec<JsonMap>> {
 fn corrupt(field: &str) -> IwError {
     IwError::internal(format!("memory entry row has an invalid {field} field"))
         .with_detail("field", field)
-}
-
-fn storage_error(context: &str, error: &rusqlite::Error) -> IwError {
-    IwError::storage(format!("{context}: {error}"))
 }
 
 struct RawEntryRow {

@@ -2,6 +2,8 @@
 
 use super::*;
 
+use iw_storage::db::{read_metadata, write_metadata};
+
 /// `app_metadata` key holding the permission (visibility) epoch.
 pub const PERMISSION_EPOCH_KEY: &str = "memory_permission_epoch";
 /// `app_metadata` key holding the permission-epoch update instant.
@@ -99,19 +101,7 @@ pub struct AuditRecord<'a> {
 
 /// Return the current permission epoch (`0` when never bumped).
 pub fn permission_epoch(conn: &Connection) -> Result<i64> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_metadata WHERE key = ?1",
-            [PERMISSION_EPOCH_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            IwError::storage(format!(
-                "failed to read the memory permission epoch: {error}"
-            ))
-        })?;
-    let Some(raw) = raw else {
+    let Some(raw) = read_metadata(conn, PERMISSION_EPOCH_KEY)? else {
         return Ok(0);
     };
     match raw.trim().parse::<i64>() {
@@ -130,16 +120,7 @@ pub fn bump_permission_epoch(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result
             format_utc_micros(truncate_micros(now)),
         ),
     ] {
-        tx.execute(
-            "INSERT INTO app_metadata(key, value) VALUES (?1, ?2) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )
-        .map_err(|error| {
-            IwError::storage(format!(
-                "failed to update the memory permission epoch: {error}"
-            ))
-        })?;
+        write_metadata(tx, key, &value)?;
     }
     Ok(next)
 }

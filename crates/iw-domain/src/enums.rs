@@ -6,6 +6,7 @@
 //! `validation_error` with the full `allowed` list in `details`.
 
 use crate::error::{IwError, Result};
+use crate::limits;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -188,6 +189,83 @@ info_enum! {
     }
 }
 
+/// Static metadata for one [`JobType`].
+///
+/// [`JOB_TYPE_SPECS`] is the single source of truth for the subject a job type
+/// points at, the priority its work uses and whether the desktop worker
+/// registers a handler for it. [`JobType::is_item_job`],
+/// [`JobType::is_memory_job`], the subject derivation in `iw-jobs` and the
+/// worker registration in `iw-core` are all derived from it, so a new job type
+/// cannot be half-registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobTypeSpec {
+    /// The job type this row describes.
+    pub job_type: JobType,
+    /// What the job's `subject_id` column points at.
+    pub subject: JobSubjectType,
+    /// Canonical priority of this type's work (higher runs first): a user
+    /// request parses at the neutral `0`, embedding is derived work at `-1`,
+    /// the semantic pipeline runs after both at `-2`, and memory maintenance is
+    /// neutral. The queue API still takes an explicit priority per enqueue;
+    /// this is the documented default for new call sites.
+    pub priority: i32,
+    /// Whether the desktop worker must register a real handler for this type.
+    pub worker: bool,
+}
+
+/// One row per [`JobType`], in declaration order.
+///
+/// Adding a variant to [`JobType`] without a row here fails the
+/// `job_type_specs_cover_every_job_type` test, and the derived views
+/// ([`JobType::is_item_job`], [`JobType::is_memory_job`]) follow these rows
+/// rather than their own `matches!` lists.
+pub const JOB_TYPE_SPECS: &[JobTypeSpec] = &[
+    JobTypeSpec {
+        job_type: JobType::ParseDocument,
+        subject: JobSubjectType::Item,
+        // A parse is the user-requested work itself, so it keeps the neutral
+        // priority the capture facade has always passed to `enqueue_in`.
+        priority: 0,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::EmbedDocument,
+        subject: JobSubjectType::Item,
+        priority: limits::DERIVED_JOB_PRIORITY,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::ProcessPipeline,
+        subject: JobSubjectType::Item,
+        priority: limits::PIPELINE_JOB_PRIORITY,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::MemoryBootstrap,
+        subject: JobSubjectType::MemoryGlobal,
+        priority: 0,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::MemoryRebuild,
+        subject: JobSubjectType::MemoryGlobal,
+        priority: 0,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::MemoryVerify,
+        subject: JobSubjectType::MemoryGlobal,
+        priority: 0,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::MemoryCleanup,
+        subject: JobSubjectType::MemoryGlobal,
+        priority: 0,
+        worker: true,
+    },
+];
+
 impl JobStatus {
     /// Statuses a job can never leave (legacy `TERMINAL_JOB_STATUSES`).
     pub const TERMINAL: &'static [JobStatus] = &[
@@ -202,23 +280,33 @@ impl JobStatus {
 }
 
 impl JobType {
+    /// The static metadata row for this type.
+    ///
+    /// Every variant has exactly one row, which the
+    /// `job_type_specs_cover_every_job_type` test enforces, so this lookup
+    /// cannot fail for a value of this enum.
+    #[must_use]
+    pub fn spec(&self) -> &'static JobTypeSpec {
+        JOB_TYPE_SPECS
+            .iter()
+            .find(|spec| spec.job_type == *self)
+            .expect("every JobType has exactly one JOB_TYPE_SPECS row")
+    }
+
     /// Job types bound to one item revision (`subject_type = "item"`).
+    ///
+    /// Derived from [`JobTypeSpec::subject`] instead of a second hand-written
+    /// list, so the table is the only place the classification lives.
     pub fn is_item_job(&self) -> bool {
-        matches!(
-            self,
-            JobType::ParseDocument | JobType::EmbedDocument | JobType::ProcessPipeline
-        )
+        self.spec().subject == JobSubjectType::Item
     }
 
     /// Job types bound to a global memory subject (`subject_type = "memory_global"`).
+    ///
+    /// Derived from [`JobTypeSpec::subject`] for the same reason as
+    /// [`JobType::is_item_job`].
     pub fn is_memory_job(&self) -> bool {
-        matches!(
-            self,
-            JobType::MemoryBootstrap
-                | JobType::MemoryRebuild
-                | JobType::MemoryVerify
-                | JobType::MemoryCleanup
-        )
+        self.spec().subject == JobSubjectType::MemoryGlobal
     }
 }
 
@@ -475,6 +563,66 @@ mod tests {
         assert!(!JobType::MemoryCleanup.is_item_job());
         assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 3);
         assert_eq!(JobType::ALL.iter().filter(|t| t.is_memory_job()).count(), 4);
+    }
+
+    #[test]
+    fn job_type_specs_cover_every_job_type_exactly_once() {
+        assert_eq!(
+            JOB_TYPE_SPECS.len(),
+            JobType::ALL.len(),
+            "JOB_TYPE_SPECS must have exactly one row per job type"
+        );
+        for job_type in JobType::ALL {
+            let rows: Vec<&JobTypeSpec> = JOB_TYPE_SPECS
+                .iter()
+                .filter(|spec| spec.job_type == *job_type)
+                .collect();
+            assert_eq!(
+                rows.len(),
+                1,
+                "{job_type} must appear exactly once in JOB_TYPE_SPECS"
+            );
+            assert_eq!(
+                rows[0].job_type.as_str(),
+                job_type.as_str(),
+                "{job_type} wire name must match its spec row"
+            );
+        }
+        for spec in JOB_TYPE_SPECS {
+            let job_type = spec.job_type;
+            assert_eq!(
+                spec.subject == JobSubjectType::Item,
+                job_type.is_item_job(),
+                "{job_type}: is_item_job must follow the spec subject"
+            );
+            assert_eq!(
+                spec.subject == JobSubjectType::MemoryGlobal,
+                job_type.is_memory_job(),
+                "{job_type}: is_memory_job must follow the spec subject"
+            );
+        }
+    }
+
+    #[test]
+    fn job_type_specs_encode_the_documented_priorities() {
+        for spec in JOB_TYPE_SPECS {
+            // Exhaustive on purpose: a new variant fails to compile here until
+            // its canonical priority is decided.
+            let expected = match spec.job_type {
+                JobType::ParseDocument => 0,
+                JobType::EmbedDocument => limits::DERIVED_JOB_PRIORITY,
+                JobType::ProcessPipeline => limits::PIPELINE_JOB_PRIORITY,
+                JobType::MemoryBootstrap
+                | JobType::MemoryRebuild
+                | JobType::MemoryVerify
+                | JobType::MemoryCleanup => 0,
+            };
+            assert_eq!(
+                spec.priority, expected,
+                "{}: JOB_TYPE_SPECS priority must stay documented",
+                spec.job_type
+            );
+        }
     }
 
     #[test]
