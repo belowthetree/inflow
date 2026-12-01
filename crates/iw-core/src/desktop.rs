@@ -8,14 +8,13 @@
 //!
 //! The facades are deliberately thin compositions of the existing use cases:
 //! jobs use the durable queue, Agent/model/parsing/history calls delegate to the
-//! M5/M4/Python-shaped JSON facades and only decode the wire payload into the
-//! camelCase DTO. No new business rule and no write outside the existing use
-//! cases is added here.
+//! M5/M4/Python-shaped typed wire facades and map that wire into the camelCase
+//! DTO without a second JSON decode. No new business rule and no write outside
+//! the existing use cases is added here.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
 use iw_agent::DEFAULT_AGENT_LIMIT;
@@ -24,7 +23,7 @@ use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::queue::JobQueue;
 use iw_parsing::{
-    build_parsing_status, load_settings, merge_settings, save_settings,
+    build_parsing_status, load_settings, merge_settings, save_settings, ParsingEngineStatusPayload,
     ParsingSettings as DomainParsingSettings,
 };
 use iw_storage::paths::{read_bootstrap_data_dir, update_bootstrap_data_dir, DataDirSource};
@@ -34,8 +33,8 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, JobCounts, ModelList,
     ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
-    ModelProvidersPatch, ModelSettings, ParsingSettings, ParsingStatus, StorageSettings,
-    StorageSource,
+    ModelProvidersPatch, ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    StorageSettings, StorageSource,
 };
 
 impl IwCore {
@@ -101,14 +100,14 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::agent_ask`].
     pub fn desktop_agent_ask(&self, input: &AgentAskInput) -> Result<AgentAskResult> {
-        let payload = self.agent_ask(
+        let wire = self.agent_ask_wire(
             &input.question,
             input.session_id.as_deref(),
             crate::AgentMode::Auto,
             DEFAULT_AGENT_LIMIT,
             &BTreeSet::new(),
         )?;
-        decode_wire(payload, "agent answer")
+        Ok(AgentAskResult::from(wire))
     }
 
     /// Start one streaming Agent run and return the immediate receipt.
@@ -123,9 +122,9 @@ impl IwCore {
             None => crate::AgentMode::Auto,
         };
         let limit = input.limit.unwrap_or(DEFAULT_AGENT_LIMIT);
-        let payload =
-            self.agent_start(&input.question, input.session_id.as_deref(), mode, limit)?;
-        decode_wire(payload, "agent run receipt")
+        let wire =
+            self.agent_start_wire(&input.question, input.session_id.as_deref(), mode, limit)?;
+        Ok(AgentRunStarted::from(wire))
     }
 
     /// Read the incremental events after `cursor` and the terminal result.
@@ -134,7 +133,7 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::agent_events`].
     pub fn desktop_agent_events(&self, run_id: &str, cursor: u64) -> Result<AgentRunPage> {
-        decode_wire(self.agent_events(run_id, cursor)?, "agent event page")
+        Ok(AgentRunPage::from(self.agent_events_wire(run_id, cursor)?))
     }
 
     /// Ask a streaming run to stop.
@@ -143,7 +142,7 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::agent_cancel`].
     pub fn desktop_agent_cancel(&self, run_id: &str) -> Result<AgentCancelResult> {
-        decode_wire(self.agent_cancel(run_id)?, "agent cancel result")
+        Ok(AgentCancelResult::from(self.agent_cancel_wire(run_id)?))
     }
 
     /// One page of persisted Agent sessions, newest first.
@@ -152,10 +151,9 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::list_agent_sessions`].
     pub fn desktop_list_agent_sessions(&self, limit: u32, offset: u32) -> Result<AgentSessionList> {
-        decode_wire(
-            self.list_agent_sessions(limit, offset)?,
-            "agent session list",
-        )
+        Ok(AgentSessionList::from(
+            self.list_agent_sessions_wire(limit, offset)?,
+        ))
     }
 
     /// One persisted Agent session with its messages in sequence order.
@@ -164,7 +162,9 @@ impl IwCore {
     ///
     /// The same errors as [`IwCore::get_agent_session`].
     pub fn desktop_get_agent_session(&self, session_id: &str) -> Result<AgentSessionDetail> {
-        decode_wire(self.get_agent_session(session_id)?, "agent session")
+        Ok(AgentSessionDetail::from(
+            self.get_agent_session_wire(session_id)?,
+        ))
     }
 
     /// Safe multi-provider model settings (never a credential).
@@ -323,21 +323,23 @@ impl IwCore {
     /// [`build_parsing_status`].
     pub fn desktop_parsing_status(&self) -> Result<ParsingStatus> {
         let settings = load_settings(self.db())?;
-        let status = build_parsing_status(&settings)?;
-        decode_wire(status, "parsing status")
+        let payload = build_parsing_status(&settings)?;
+        Ok(ParsingStatus {
+            settings: parsing_settings_dto(&payload.settings),
+            ocr: parsing_engine_status_dto(payload.ocr),
+            asr: parsing_engine_status_dto(payload.asr),
+        })
     }
 }
 
-/// Decode one already-produced wire payload into its desktop DTO.
-///
-/// A mismatch is an internal contract bug, never user input: the error
-/// deliberately drops the payload so content, paths and credentials cannot leak.
-fn decode_wire<T: DeserializeOwned>(payload: Value, label: &str) -> Result<T> {
-    serde_json::from_value(payload).map_err(|_| {
-        IwError::internal(format!(
-            "the {label} payload does not match the desktop contract"
-        ))
-    })
+/// Convert one typed engine status into the desktop DTO.
+fn parsing_engine_status_dto(status: ParsingEngineStatusPayload) -> ParsingEngineStatus {
+    ParsingEngineStatus {
+        mode: status.mode,
+        engine: status.engine,
+        available: status.available,
+        detail: status.detail,
+    }
 }
 
 /// Build the task-center row from one `Job.to_dict()` payload.

@@ -1,11 +1,12 @@
 //! Frozen JSON wire contracts for the `serde_json::Value` facades in `iw-core`.
 //!
-//! The desktop wire layer ([`iw_core::desktop`]) decodes these snake_case
-//! payloads into the camelCase DTOs of `crate::dto` (`decode_wire`). A typed-wire
-//! refactor must not move a single top-level (or array-element) key, so every
-//! payload exercised here is compared against a complete frozen key set — never
-//! a subset — and a failure prints `added=[...] missing=[...]` with the exact
-//! drift so the refactor can be located.
+//! The desktop wire layer ([`iw_core::desktop`]) maps these snake_case payloads
+//! straight into the camelCase DTOs of `crate::dto` (one typed wire struct per
+//! payload, no second JSON decode). A typed-wire refactor must not move a single
+//! top-level (or array-element) key, so every payload exercised here is compared
+//! against a complete frozen key set — never a subset — and a failure prints
+//! `added=[...] missing=[...]` with the exact drift so the refactor can be
+//! located.
 //!
 //! Every test opens a real [`IwCore`] over a throw-away [`TempDataDir`], builds
 //! its fixtures through public use cases only (`capture_text`, `process_jobs`,
@@ -619,15 +620,18 @@ fn model_wire_keys_are_frozen() {
 #[test]
 fn parsing_status_wire_keys_are_frozen() {
     let dir = TempDataDir::new();
-    // `iw-core` keeps no `Value`-returning parsing-status facade: the desktop
-    // facade decodes `iw_parsing::build_parsing_status` on the persisted
-    // settings, so the frozen payload is that exact builder output read from the
-    // core's database file (read-only, second handle).
+    // The typed `iw_parsing::build_parsing_status` payload is the source of
+    // truth; the desktop facade maps its fields straight into the DTO. The
+    // frozen key set is asserted on that payload read from the core's database
+    // file (read-only, second handle).
     let core = open_core(&dir);
     drop(core);
     let db = Db::open(dir.join("infoworld.db")).expect("open the data directory database");
     let settings = iw_parsing::load_settings(&db).expect("persisted parsing settings");
     let status = iw_parsing::build_parsing_status(&settings).expect("parsing status payload");
+    // The typed payload is the source of truth; serialize it into the public
+    // snake_case `Value` shape before asserting the frozen key set.
+    let status = serde_json::to_value(status).expect("parsing status wire");
 
     assert_keys("parsing_status", &status, &["asr", "ocr", "settings"]);
     assert_keys(

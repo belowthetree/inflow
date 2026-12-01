@@ -10,7 +10,7 @@ use std::path::Path;
 use iw_domain::ErrorCode;
 use iw_parsing::{
     build_default_registry, build_default_registry_with_library, build_ocr_engine,
-    build_parsing_status, build_transcriber, OcrEngine, ParseInput, ParserRegistry,
+    build_parsing_status_value, build_transcriber, OcrEngine, ParseInput, ParserRegistry,
     ParsingSettings, PdfiumLibrary, WindowsOcrEngine,
 };
 use iw_testkit::TempDataDir;
@@ -171,7 +171,7 @@ fn auto_settings_prefer_real_windows_ocr_and_report_the_resolved_language() {
     let auto = settings(&[("windows_ocr_language", json!("zh-Hans-CN"))]);
     assert_eq!(auto.ocr_engine(), "auto");
 
-    let status = build_parsing_status(&auto).expect("parsing status");
+    let status = build_parsing_status_value(&auto).expect("parsing status");
     assert_eq!(status["ocr"]["mode"], "auto");
     assert_eq!(status["ocr"]["engine"], "windows-ocr");
     assert_eq!(status["ocr"]["available"], json!(true));
@@ -205,7 +205,7 @@ fn status_shape_is_stable_and_details_never_echo_configured_paths() {
         ("asr_model", json!(r"C:\Models\secret-ggml.bin")),
         ("asr_language", json!("en")),
     ]);
-    let status = build_parsing_status(&configured).expect("parsing status");
+    let status = build_parsing_status_value(&configured).expect("parsing status");
     let top = status.as_object().expect("status is an object");
     assert_eq!(top.len(), 3);
     assert_eq!(status["settings"], Value::Object(configured.to_map()));
@@ -269,7 +269,7 @@ fn status_shape_is_stable_and_details_never_echo_configured_paths() {
 #[test]
 fn off_settings_report_honest_null_engines_in_status() {
     let off = settings(&[("ocr_engine", json!("off")), ("asr_engine", json!("off"))]);
-    let status = build_parsing_status(&off).expect("parsing status");
+    let status = build_parsing_status_value(&off).expect("parsing status");
     assert_eq!(status["ocr"]["engine"], "null");
     assert_eq!(status["ocr"]["available"], json!(false));
     assert_eq!(status["ocr"]["detail"], "OCR is disabled");
@@ -393,7 +393,7 @@ fn windows_ocr_settings_are_honestly_unavailable_off_windows() {
     let ocr = build_ocr_engine(&windows).expect("Windows OCR engine");
     assert_eq!(ocr.name(), "windows-ocr");
     assert!(!ocr.available());
-    let status = build_parsing_status(&windows).expect("parsing status");
+    let status = build_parsing_status_value(&windows).expect("parsing status");
     assert_eq!(status["ocr"]["engine"], "windows-ocr");
     assert_eq!(status["ocr"]["available"], json!(false));
     assert!(status["ocr"]["detail"]
@@ -449,7 +449,7 @@ fn building_engines_and_status_never_execute_the_configured_programs() {
     // it must not spawn the configured programs.
     let transcriber = build_transcriber(&configured).expect("transcriber");
     let ocr = build_ocr_engine(&configured).expect("OCR engine");
-    let status = build_parsing_status(&configured).expect("parsing status");
+    let status = build_parsing_status_value(&configured).expect("parsing status");
     let registry = registry(&configured);
     assert!(registry.get("builtin.image_ocr").is_some());
     assert!(ocr.available());

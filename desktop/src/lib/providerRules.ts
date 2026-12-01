@@ -1,0 +1,367 @@
+/**
+ * 模型提供商面板的纯规则。
+ *
+ * 这里只放**没有 React 状态**的转换与校验：展示标签、草稿形状、id 分配、
+ * 保存载荷与候选过滤。服务端设置是唯一数据来源；本文件不保留第二份默认值，
+ * 只描述“草稿 → 待保存载荷”的规范化规则，供 hook 与子组件共用。
+ *
+ * 校验文案与提交顺序必须与核心保持一致：id 形状、id 唯一、至少一个模型、
+ * 非 Ollama 必须有 Base URL。
+ */
+
+import type {
+  ApiKeySource,
+  ModelProviderInput,
+  ModelProviderKind,
+  ModelProviderSettings,
+} from "../bridge/types";
+import { MODEL_PROVIDER_PRESETS } from "../bridge/types";
+
+/** 提供商种类的展示文案；键必须与 generated `ModelProviderKind` 完全一致。 */
+const KIND_LABELS: Record<ModelProviderKind, string> = {
+  opencode_go: "OpenCode Go",
+  openai_compatible: "OpenAI 兼容",
+  ollama: "Ollama",
+};
+
+/**
+ * 面板内的提供商草稿：`ModelProviderInput` 加上只在界面存在的编辑状态。
+ *
+ * `persisted` 决定获取模型/测试连接时是否带上 providerId（未保存的提供商
+ * 核心不认识它的 id）；密钥三兄弟（draft/clear/show）描述“待写入”的意图，
+ * 绝不回填已保存的密钥。
+ */
+export interface ProviderDraft extends ModelProviderInput {
+  persisted: boolean;
+  apiKeyConfigured: boolean;
+  apiKeySource: ApiKeySource;
+  available: boolean;
+  apiKeyDraft: string;
+  clearKey: boolean;
+  showKey: boolean;
+}
+
+export type AddMode = "preset" | "custom";
+
+/** 自定义提供商表单；只在添加区使用，提交时转成草稿。 */
+export interface CustomProviderForm {
+  label: string;
+  kind: ModelProviderKind;
+  model: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+}
+
+/** 添加区自定义表单的初始值（OpenAI 兼容 + OPENAI_API_KEY）。 */
+export const DEFAULT_CUSTOM_PROVIDER_FORM: CustomProviderForm = {
+  label: "",
+  kind: "openai_compatible",
+  model: "",
+  baseUrl: "",
+  apiKeyEnv: "OPENAI_API_KEY",
+};
+
+/** 密钥状态的展示类名与文案（卡片上的圆点 + 说明）。 */
+export interface CredentialState {
+  className: string;
+  text: string;
+}
+
+export function kindLabel(kind: ModelProviderKind): string {
+  return KIND_LABELS[kind];
+}
+
+export function sourceLabel(source: ApiKeySource, apiKeyEnv: string): string {
+  switch (source) {
+    case "store":
+      return "独立密钥存储";
+    case "environment":
+      return apiKeyEnv ? `环境变量 ${apiKeyEnv}` : "环境变量";
+    default:
+      return "未配置";
+  }
+}
+
+/** 去空白、去重并保留首次出现顺序；保存与候选合并都用这一份规则。 */
+export function uniqueModels(values: string[]): string[] {
+  const models: string[] = [];
+  for (const value of values) {
+    const cleaned = value.trim();
+    if (cleaned && !models.includes(cleaned)) {
+      models.push(cleaned);
+    }
+  }
+  return models;
+}
+
+/** 服务端设置 → 草稿：密钥意图一律清空，模型列表为空时回填当前模型。 */
+export function toDraft(provider: ModelProviderSettings): ProviderDraft {
+  const enabledModels =
+    provider.enabledModels.length > 0
+      ? [...provider.enabledModels]
+      : provider.model
+        ? [provider.model]
+        : [];
+  return {
+    id: provider.id,
+    label: provider.label,
+    kind: provider.kind,
+    model: provider.model || enabledModels[0] || "",
+    enabledModels,
+    baseUrl: provider.baseUrl,
+    apiKeyEnv: provider.apiKeyEnv,
+    persisted: true,
+    apiKeyConfigured: provider.apiKeyConfigured,
+    apiKeySource: provider.apiKeySource,
+    available: provider.available,
+    apiKeyDraft: "",
+    clearKey: false,
+    showKey: false,
+  };
+}
+
+/** 在现有草稿中为新提供商分配 id：先试 kind，再试 kind-2、kind-3…… */
+export function nextProviderId(
+  kind: ModelProviderKind,
+  drafts: ProviderDraft[],
+): string {
+  const used = new Set(drafts.map((draft) => draft.id));
+  if (!used.has(kind)) {
+    return kind;
+  }
+  let index = 2;
+  while (used.has(`${kind}-${index}`)) {
+    index += 1;
+  }
+  return `${kind}-${index}`;
+}
+
+/** 未保存的草稿统一从这里生成，避免密钥意图字段各写一份。 */
+function draftFromInput(
+  input: ModelProviderInput,
+  drafts: ProviderDraft[],
+): ProviderDraft {
+  return {
+    ...input,
+    id: nextProviderId(input.kind, drafts),
+    persisted: false,
+    apiKeyConfigured: false,
+    apiKeySource: "none",
+    available: false,
+    apiKeyDraft: "",
+    clearKey: false,
+    showKey: false,
+  };
+}
+
+/** 内置预设 → 草稿；未知种类返回 null（不用兜底值伪造提供商）。 */
+export function presetDraft(
+  kind: ModelProviderKind,
+  drafts: ProviderDraft[],
+): ProviderDraft | null {
+  const preset = MODEL_PROVIDER_PRESETS.find((item) => item.kind === kind);
+  if (!preset) {
+    return null;
+  }
+  return draftFromInput(
+    {
+      id: preset.kind,
+      label: preset.label,
+      kind: preset.kind,
+      model: preset.model,
+      enabledModels: [preset.model],
+      baseUrl: preset.baseUrl,
+      apiKeyEnv: preset.apiKeyEnv,
+    },
+    drafts,
+  );
+}
+
+/** 某个种类的内置 Base URL；未知种类返回 null。 */
+export function presetBaseUrl(kind: ModelProviderKind): string | null {
+  return MODEL_PROVIDER_PRESETS.find((item) => item.kind === kind)?.baseUrl ?? null;
+}
+
+/** 追加一个空模型行；已经有空行时返回空补丁，避免堆积多个空行。 */
+export function addModelRow(draft: ProviderDraft): Partial<ProviderDraft> {
+  if (draft.enabledModels.some((value) => !value.trim())) {
+    return {};
+  }
+  return {
+    enabledModels: [...draft.enabledModels, ""],
+    model: draft.model || "",
+  };
+}
+
+/** 改名一行模型；改的正是当前模型时，当前模型跟着改名。 */
+export function renameModelRow(
+  draft: ProviderDraft,
+  index: number,
+  value: string,
+): Partial<ProviderDraft> {
+  const previous = draft.enabledModels[index] ?? "";
+  const enabledModels = [...draft.enabledModels];
+  enabledModels[index] = value;
+  return {
+    enabledModels,
+    model: draft.model === previous ? value : draft.model,
+  };
+}
+
+/** 删除一行模型；删掉的正是当前模型时回落到剩下的第一个模型。 */
+export function removeModelRow(
+  draft: ProviderDraft,
+  index: number,
+): Partial<ProviderDraft> {
+  const removed = draft.enabledModels[index] ?? "";
+  const enabledModels = draft.enabledModels.filter(
+    (_value, position) => position !== index,
+  );
+  const remaining = uniqueModels(enabledModels);
+  return {
+    enabledModels,
+    model: draft.model === removed ? (remaining[0] ?? "") : draft.model,
+  };
+}
+
+/** 把行内单选落成当前模型。 */
+export function chooseModel(model: string): Partial<ProviderDraft> {
+  return { model };
+}
+
+/** 把候选模型并入模型列表；去重去空白，当前模型为空时取第一个。 */
+export function addSelectedModels(
+  draft: ProviderDraft,
+  models: string[],
+): Partial<ProviderDraft> | null {
+  if (models.length === 0) {
+    return null;
+  }
+  const enabledModels = uniqueModels([...draft.enabledModels, ...models]);
+  return {
+    enabledModels,
+    model: draft.model || enabledModels[0] || "",
+  };
+}
+
+/** 自定义表单的校验；返回可直接展示的错误文案，通过时返回 null。 */
+export function validateCustomForm(form: CustomProviderForm): string | null {
+  if (!form.model.trim()) {
+    return "请填写自定义提供商的模型。";
+  }
+  if (form.kind !== "ollama" && !form.baseUrl.trim()) {
+    return "自定义提供商需要 Base URL。";
+  }
+  return null;
+}
+
+/** 自定义表单 → 草稿；显示名称留空时回落到种类文案。 */
+export function customDraft(
+  form: CustomProviderForm,
+  drafts: ProviderDraft[],
+): ProviderDraft {
+  const model = form.model.trim();
+  return draftFromInput(
+    {
+      id: form.kind,
+      label: form.label.trim() || kindLabel(form.kind),
+      kind: form.kind,
+      model,
+      enabledModels: [model],
+      baseUrl: form.baseUrl.trim(),
+      apiKeyEnv: form.apiKeyEnv.trim(),
+    },
+    drafts,
+  );
+}
+
+/** 草稿的密钥状态：待写入 / 待清除 / 本地端点 / 已配置 / 缺少密钥。 */
+export function credentialState(draft: ProviderDraft): CredentialState {
+  if (draft.apiKeyDraft.trim()) {
+    return { className: "is-configured", text: "待保存新密钥" };
+  }
+  if (draft.clearKey) {
+    return { className: "is-missing", text: "待清除密钥" };
+  }
+  if (draft.kind === "ollama" && !draft.apiKeyEnv) {
+    return { className: "is-configured", text: "本地端点，无需密钥" };
+  }
+  if (draft.apiKeyConfigured) {
+    return { className: "is-configured", text: "密钥已配置" };
+  }
+  return { className: "is-missing", text: "缺少密钥" };
+}
+
+/** 整表保存前的校验；返回第一条错误文案，通过时返回 null。 */
+export function validateDrafts(drafts: ProviderDraft[]): string | null {
+  const ids = new Set<string>();
+  for (const draft of drafts) {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(draft.id)) {
+      return `提供商 id 非法：${draft.id}`;
+    }
+    if (ids.has(draft.id)) {
+      return "提供商 id 不能重复。";
+    }
+    ids.add(draft.id);
+    if (!uniqueModels(draft.enabledModels).length) {
+      return `提供商「${draft.label || draft.id}」至少需要一个模型。`;
+    }
+    if (draft.kind !== "ollama" && !draft.baseUrl.trim()) {
+      return `提供商「${draft.label || draft.id}」缺少 Base URL。`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 草稿 → 保存载荷：模型列表补上当前模型并去重，Base URL 去掉尾部斜杠。
+ *
+ * 默认显示名称与核心的回落规则一致（种类文案），避免保存出空标签。
+ */
+export function toProviderInputs(drafts: ProviderDraft[]): ModelProviderInput[] {
+  return drafts.map((draft) => {
+    const enabledModels = uniqueModels([...draft.enabledModels, draft.model]);
+    const model = draft.model.trim() || enabledModels[0] || "";
+    return {
+      id: draft.id,
+      label: draft.label.trim() || kindLabel(draft.kind),
+      kind: draft.kind,
+      model,
+      enabledModels,
+      baseUrl: draft.baseUrl.trim().replace(/\/+$/, ""),
+      apiKeyEnv: draft.apiKeyEnv.trim(),
+    };
+  });
+}
+
+/** 保存时的活动提供商：失效或为空时回落到第一个，没有提供商则为空串。 */
+export function effectiveActiveProvider(
+  providers: ModelProviderInput[],
+  activeId: string,
+): string {
+  if (!providers.length) {
+    return "";
+  }
+  return activeId && providers.some((provider) => provider.id === activeId)
+    ? activeId
+    : providers[0].id;
+}
+
+/**
+ * 候选模型的可见子集：有关键词时按关键词过滤（含已添加项，用于全选），
+ * 没有关键词时隐藏已加入模型列表的项。
+ */
+export function filterCandidates(
+  candidates: string[],
+  query: string,
+  enabledModels: string[],
+): string[] {
+  const keyword = query.trim();
+  if (!keyword) {
+    return candidates.filter((candidate) => !enabledModels.includes(candidate));
+  }
+  const needle = keyword.toLocaleLowerCase("zh-CN");
+  return candidates.filter((candidate) =>
+    candidate.toLocaleLowerCase("zh-CN").includes(needle),
+  );
+}

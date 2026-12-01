@@ -29,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iw_domain::{IwError, Result};
-use serde_json::{Map, Value};
+use serde::{Serialize, Serializer};
+use serde_json::Value;
 
 use crate::asr::{
     NullTranscriber, WhisperCliTranscriber, ASR_LANGUAGE_ENV, WHISPER_CLI_ENV, WHISPER_MODEL_ENV,
@@ -83,7 +84,60 @@ pub fn build_transcriber(settings: &ParsingSettings) -> Result<Arc<dyn Transcrib
     Ok(build_transcriber_kind(settings, None)?.into_arc())
 }
 
-/// Build the `{settings, ocr:{mode,engine,available,detail}, asr:{...}}` status.
+/// Safe availability summary of one parsing engine.
+#[derive(Debug, Clone, Serialize)]
+pub struct ParsingEngineStatusPayload {
+    /// The configured engine mode (`auto`, `windows`, `tesseract`, `off`, ...).
+    pub mode: String,
+    /// The engine that was actually constructed (`windows-ocr`, `null`, ...).
+    pub engine: String,
+    /// Whether the engine is usable right now.
+    pub available: bool,
+    /// Safe diagnostic text (never a command, path or secret).
+    pub detail: String,
+}
+
+/// The typed `{settings, ocr, asr}` parsing-status payload.
+///
+/// This is the single source of truth for the status wire shape. `settings`
+/// serializes exactly like the persisted [`ParsingSettings::to_map`] object, so
+/// the snake_case key set is frozen by the contract test.
+#[derive(Debug, Clone, Serialize)]
+pub struct ParsingStatusPayload {
+    #[serde(serialize_with = "serialize_settings")]
+    pub settings: ParsingSettings,
+    pub ocr: ParsingEngineStatusPayload,
+    pub asr: ParsingEngineStatusPayload,
+}
+
+impl ParsingStatusPayload {
+    fn new(
+        settings: &ParsingSettings,
+        ocr: ParsingEngineStatusPayload,
+        asr: ParsingEngineStatusPayload,
+    ) -> Self {
+        Self {
+            settings: settings.clone(),
+            ocr,
+            asr,
+        }
+    }
+}
+
+/// Serialize the nine persisted settings fields through [`ParsingSettings::to_map`].
+fn serialize_settings<S>(
+    settings: &ParsingSettings,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    settings.to_map().serialize(serializer)
+}
+
+/// Build the typed `{settings, ocr:{mode,engine,available,detail}, asr:{...}}`
+/// status. Use [`build_parsing_status_value`] when the public `Value` shape is
+/// what the caller needs.
 ///
 /// The shape matches the Python status payload. `detail` is safe diagnostic text
 /// only: it can contain a resolved Windows recognizer language name or a
@@ -95,30 +149,36 @@ pub fn build_transcriber(settings: &ParsingSettings) -> Result<Arc<dyn Transcrib
 ///
 /// Propagates the same construction errors as [`build_ocr_engine`] and
 /// [`build_transcriber`].
-pub fn build_parsing_status(settings: &ParsingSettings) -> Result<Value> {
+pub fn build_parsing_status(settings: &ParsingSettings) -> Result<ParsingStatusPayload> {
     let ocr = build_ocr(settings)?;
     let transcriber = build_transcriber_kind(settings, None)?;
-    let mut status = Map::new();
-    status.insert("settings".to_owned(), Value::Object(settings.to_map()));
-    status.insert(
-        "ocr".to_owned(),
-        Value::Object(engine_status(
-            settings.ocr_engine(),
-            ocr.name(),
-            ocr.available(),
-            &ocr.detail(),
-        )),
-    );
-    status.insert(
-        "asr".to_owned(),
-        Value::Object(engine_status(
-            settings.asr_engine(),
-            transcriber.name(),
-            transcriber.available(),
-            &transcriber.detail(),
-        )),
-    );
-    Ok(Value::Object(status))
+    Ok(ParsingStatusPayload::new(
+        settings,
+        ParsingEngineStatusPayload {
+            mode: settings.ocr_engine().to_owned(),
+            engine: ocr.name().to_owned(),
+            available: ocr.available(),
+            detail: ocr.detail(),
+        },
+        ParsingEngineStatusPayload {
+            mode: settings.asr_engine().to_owned(),
+            engine: transcriber.name().to_owned(),
+            available: transcriber.available(),
+            detail: transcriber.detail(),
+        },
+    ))
+}
+
+/// Serialize [`build_parsing_status`] into its public `Value` shape.
+///
+/// # Errors
+///
+/// Propagates the engine-construction errors of [`build_parsing_status`], plus
+/// an `internal_error` if the payload cannot be serialized (a programming bug).
+pub fn build_parsing_status_value(settings: &ParsingSettings) -> Result<Value> {
+    let payload = build_parsing_status(settings)?;
+    serde_json::to_value(payload)
+        .map_err(|_| IwError::internal("the parsing status payload cannot be serialized"))
 }
 
 /// Build the registry with all ten built-in parsers and the default pdfium
@@ -385,13 +445,4 @@ fn whisper_detail(engine: &WhisperCliTranscriber) -> String {
         (true, true) => "whisper-cli is not usable",
     }
     .to_owned()
-}
-
-fn engine_status(mode: &str, engine: &str, available: bool, detail: &str) -> Map<String, Value> {
-    let mut status = Map::new();
-    status.insert("mode".to_owned(), Value::from(mode));
-    status.insert("engine".to_owned(), Value::from(engine));
-    status.insert("available".to_owned(), Value::Bool(available));
-    status.insert("detail".to_owned(), Value::from(detail));
-    status
 }

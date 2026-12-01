@@ -74,6 +74,7 @@
 - [`implementation-review-round19.md`](implementation-review-round19.md) — 架构优化 Phase 0–1：依赖清理、DTO/command 契约门禁与五个巨型文件拆分（含逐批门控与真实测试数字）
 - [`implementation-review-round20.md`](implementation-review-round20.md) — 架构优化 Phase 2 Batch A：JobType 单点表、设置持久化/错误映射收敛、Value 接口 golden 契约测试
 - [`implementation-review-round21.md`](implementation-review-round21.md) — 架构优化 Phase 2 Batch B：model 组 typed wire（删除 5 条 decode_wire）、Mock 改为核心 fixture 驱动
+- [`implementation-review-round22.md`](implementation-review-round22.md) — Phase 2 收尾（decode_wire 归零）+ Phase 3：三个前端巨型组件拆分与 `iw-memory` 导出面收窄
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

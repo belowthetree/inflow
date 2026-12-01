@@ -49,8 +49,8 @@ use serde_json::Value;
 
 use crate::core::IwCore;
 use crate::dto::{
-    ParsingStatus, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
-    WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
+    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
+    WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 /// Directory below `<data>/models` holding managed whisper.cpp weights.
@@ -1370,9 +1370,7 @@ impl IwCore {
     /// `iw-parsing` engine-construction failures for the status payload.
     pub fn whisper_model_status(&self) -> Result<WhisperModelStatus> {
         let settings = load_settings(self.db())?;
-        let payload = build_parsing_status(&settings)?;
-        let status: ParsingStatus = serde_json::from_value(payload)
-            .map_err(|_| IwError::internal("parsing status contract mismatch"))?;
+        let status = build_parsing_status(&settings)?;
         Ok(WhisperModelStatus {
             engine: status.asr.engine,
             mode: status.asr.mode,

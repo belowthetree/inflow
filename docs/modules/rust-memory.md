@@ -80,6 +80,7 @@ T0 仅交付隐私安全的公共值对象与纯函数：规范化 subject、can
 
 ## 变更记录
 
+- 2026-12-02：架构优化 Phase 3：`lib.rs` 导出面收窄（`pub mod` 20→9、公开名字 286→138、文件 168→127 行）；保留 `iw-core`/`iw-agent`/`iw-cli` 与 `tests/**` 实际使用的集合，其余模块改 `pub(crate)`；7 个仍为 `pub` 的模块因内部 unused/dead_code 警告暂留。涉及 `crates/iw-memory/src/lib.rs`；验证：`cargo test -p iw-memory -p iw-core -p iw-agent` **583 passed**、workspace **1669 passed / 0 failed**。
 - 2026-12-02：架构优化 Phase 2：`settings.rs`/`entries/audit.rs`/`events.rs`/`completeness.rs`/`service.rs` 的 app_metadata 读写统一到 `iw_storage::db::{read_metadata,write_metadata,storage_error}`，删除 8 处私有 `storage_error`；损坏设置仍静默降级默认，观测水位仍保留 `ON CONFLICT DO NOTHING`。涉及 `crates/iw-memory/src/**`；验证：`cargo test -p iw-memory` **229 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-12-01：架构优化 Phase 1：`demands.rs` 3093 行拆为 `demands/**`（dto/store/state_machine/event_scan/audit/service/tests），`entries.rs` 2149 行拆为 `entries/**`（command/query/confirmation/forget/cursor/audit）；`lib.rs` 公开导出未变，`forget` 仍在调用方同一事务内删除。涉及 `crates/iw-memory/src/{demands,entries}`；验证：`cargo test -p iw-memory` **229 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-11-29：M8 T1 更新入口状态：CLI/MCP 已在 M7 接入，桌面仍无记忆视图；涉及 `docs/modules/rust-memory.md`；验证：全仓门禁见 round17。

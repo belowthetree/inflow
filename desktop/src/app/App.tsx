@@ -420,25 +420,41 @@ export function App({ bridge }: AppProps) {
 
       <SettingsDialog
         open={settingsOpen}
-        settings={parsing.settings}
-        status={parsing.status}
-        state={parsing.state}
-        error={parsing.error}
-        saving={parsing.saving}
-        modelSettings={providerStorage.modelSettings}
-        storage={providerStorage.storage}
-        providerState={providerStorage.state}
-        providerError={providerStorage.error}
-        savingModel={providerStorage.savingModel}
-        savingStorage={providerStorage.savingStorage}
-        pipelineView={pipeline.view}
-        pipelineState={pipeline.state}
-        pipelineError={pipeline.error}
-        pipelineSaving={pipeline.saving}
-        pipelineModel={pipeline.pipelineModel}
-        pipelineModelState={pipeline.modelState}
-        pipelineModelError={pipeline.modelError}
-        pipelineModelSaving={pipeline.modelSaving}
+        parsing={{
+          settings: parsing.settings,
+          status: parsing.status,
+          state: parsing.state,
+          error: parsing.error,
+          saving: parsing.saving,
+          onSave: parsing.save,
+        }}
+        models={{
+          settings: providerStorage.modelSettings,
+          providerState: providerStorage.state,
+          providerError: providerStorage.error,
+          savingModel: providerStorage.savingModel,
+          onSaveProviders: providerStorage.saveProviders,
+          onSaveProviderKey: providerStorage.saveProviderKey,
+          onListModels: providerStorage.listModels,
+          onTestModel: providerStorage.testModel,
+        }}
+        storage={{
+          settings: providerStorage.storage,
+          saving: providerStorage.savingStorage,
+          onSave: providerStorage.saveStorage,
+        }}
+        pipeline={{
+          view: pipeline.view,
+          state: pipeline.state,
+          error: pipeline.error,
+          saving: pipeline.saving,
+          model: pipeline.pipelineModel,
+          modelState: pipeline.modelState,
+          modelError: pipeline.modelError,
+          modelSaving: pipeline.modelSaving,
+          onSave: pipeline.save,
+          onSavePipelineModel: pipeline.saveModel,
+        }}
         whisper={whisper}
         onPickFiles={() => bridge.pickFiles()}
         mock={isMock}
@@ -449,14 +465,6 @@ export function App({ bridge }: AppProps) {
           providerStorage.refresh();
           whisper.refresh();
         }}
-        onSave={parsing.save}
-        onSavePipeline={pipeline.save}
-        onSavePipelineModel={pipeline.saveModel}
-        onSaveProviders={providerStorage.saveProviders}
-        onSaveProviderKey={providerStorage.saveProviderKey}
-        onListModels={providerStorage.listModels}
-        onTestModel={providerStorage.testModel}
-        onSaveStorage={providerStorage.saveStorage}
       />
     </div>
   );

@@ -49,8 +49,8 @@ use iw_agent::contracts::MAX_AUDIT_PAGE_LIMIT;
 use iw_agent::{
     finish_streaming_history, get_session, list_sessions_page, new_run_id, normalize_session_id,
     start_streaming_history, AgentAuditStore, AgentEvent, AgentMode, AgentRunRegistry,
-    AgentRunResult, AgentService, AgentServiceOptions, AgentTurn, EventType, InfoPort,
-    MemoryReadPort, Risk, RunStatus, ToolCallRecord, ToolPhase,
+    AgentRunResult, AgentService, AgentServiceOptions, AgentTurn, InfoPort, MemoryReadPort, Risk,
+    RunStatus, ToolCallRecord,
 };
 use iw_domain::enums::{ActorKind, CloudPolicy, JobType};
 use iw_domain::ids::{AgentRunId, DocumentId, ItemId, JobId, RevisionId};
@@ -73,6 +73,10 @@ use serde_json::{json, Value};
 use crate::core::{capture_text_use_case, item_detail_json, IwCore};
 use crate::dto::CaptureTextInput;
 use crate::memory::CoreMemoryPort;
+use crate::wire::{
+    to_value, AgentCancelWire, AgentEventWire, AgentResultWire, AgentRunPageWire,
+    AgentRunStartedWire, AgentSessionDetailWire, AgentSessionListWire,
+};
 
 /// Longest summary accepted by the item-update use case (matches Python).
 const MAX_SUMMARY_CHARS: usize = 4_000;
@@ -177,8 +181,8 @@ enum RunPayload {
     /// the resolved request mode, used only if a worker panics before it can
     /// store its final payload.
     Pending(AgentMode),
-    /// The final Python-shaped payload produced by `AgentService`.
-    Final(Value),
+    /// The final typed wire produced by [`AgentResultWire::from_payload`].
+    Final(AgentResultWire),
 }
 
 // ----------------------------------------------------------------------
@@ -310,7 +314,7 @@ impl AgentRuntime {
         mode: AgentMode,
         limit: u32,
         confirmed_tools: &BTreeSet<String>,
-    ) -> Result<Value> {
+    ) -> Result<AgentResultWire> {
         let session = match session_id {
             Some(value) => value.trim().to_owned(),
             None => generated_session_id(),
@@ -328,7 +332,7 @@ impl AgentRuntime {
                 cancel: None,
             },
         )?;
-        Ok(normalize_wire_payload(payload))
+        AgentResultWire::from_payload(&payload, mode, &session)
     }
 
     // ------------------------------------------------------------------
@@ -341,7 +345,7 @@ impl AgentRuntime {
         session_id: Option<&str>,
         mode: AgentMode,
         limit: u32,
-    ) -> Result<Value> {
+    ) -> Result<AgentRunStartedWire> {
         if self.registry.is_closed() {
             return Err(IwError::service_closed());
         }
@@ -392,7 +396,7 @@ impl AgentRuntime {
                         cancel: Some(&cancel),
                     },
                 ) {
-                    Ok(value) => normalize_wire_payload(value),
+                    Ok(value) => value,
                     // Structured and unexpected errors are both reported as the
                     // stable `llm_unavailable` payload; no error text can leak into
                     // history or the run result.
@@ -418,9 +422,11 @@ impl AgentRuntime {
                 let _ = finish_streaming_history(&db, &worker_session, &turn, utc_now());
 
                 let typed = typed_result(&payload, &worker_session);
+                let wire = AgentResultWire::from_payload(&payload, mode, &worker_session)
+                    .unwrap_or_else(|_| AgentResultWire::failure(&worker_session, mode));
                 {
                     let mut payloads = payloads.lock().unwrap_or_else(|poison| poison.into_inner());
-                    payloads.insert(started_run_id, RunPayload::Final(payload));
+                    payloads.insert(started_run_id, RunPayload::Final(wire));
                 }
                 let _ = registry.finish(started_run_id, typed);
             });
@@ -428,48 +434,50 @@ impl AgentRuntime {
             self.payloads().remove(&run_id);
             return Err(error);
         }
-        Ok(json!({
-            "run_id": run_id.to_string(),
-            "session_id": session,
-        }))
+        Ok(AgentRunStartedWire {
+            run_id: run_id.to_string(),
+            session_id: session,
+        })
     }
 
     // ------------------------------------------------------------------
     // Run inspection and cancellation
     // ------------------------------------------------------------------
 
-    pub(crate) fn events(&self, run_id: &str, cursor: u64) -> Result<Value> {
+    pub(crate) fn events(&self, run_id: &str, cursor: u64) -> Result<AgentRunPageWire> {
         let run_id = parse_run_id(run_id)?;
         let page = self.registry.read(run_id, cursor)?;
         let result = if page.done {
             let payload = self.payloads().get(&run_id).cloned();
             match payload {
-                Some(RunPayload::Final(value)) => Some(normalize_wire_payload(value)),
+                Some(RunPayload::Final(wire)) => Some(wire),
                 Some(RunPayload::Pending(mode)) => page
                     .result
                     .as_ref()
-                    .map(|result| wire_from_typed(result, mode)),
+                    .map(|result| AgentResultWire::from_typed(result, mode)),
                 None => page
                     .result
                     .as_ref()
-                    .map(|result| wire_from_typed(result, AgentMode::Auto)),
+                    .map(|result| AgentResultWire::from_typed(result, AgentMode::Auto)),
             }
         } else {
             None
         };
-        Ok(json!({
-            "run_id": run_id.to_string(),
-            "cursor": page.cursor,
-            "events": page.events.iter().map(event_json).collect::<Vec<Value>>(),
-            "done": page.done,
-            "result": result,
-        }))
+        Ok(AgentRunPageWire {
+            run_id: run_id.to_string(),
+            cursor: page.cursor,
+            events: page.events.iter().map(AgentEventWire::from).collect(),
+            done: page.done,
+            result,
+        })
     }
 
-    pub(crate) fn cancel(&self, run_id: &str) -> Result<Value> {
+    pub(crate) fn cancel(&self, run_id: &str) -> Result<AgentCancelWire> {
         let run_id = parse_run_id(run_id)?;
         let cancelled = self.registry.cancel(run_id)?;
-        Ok(json!({"cancelled": cancelled.cancelled}))
+        Ok(AgentCancelWire {
+            cancelled: cancelled.cancelled,
+        })
     }
 
     // ------------------------------------------------------------------
@@ -490,18 +498,18 @@ impl AgentRuntime {
         ))
     }
 
-    pub(crate) fn list_sessions(&self, limit: u32, offset: u32) -> Result<Value> {
+    pub(crate) fn list_sessions(&self, limit: u32, offset: u32) -> Result<AgentSessionListWire> {
         let page = self
             .db
             .read(|connection| list_sessions_page(connection, limit, offset))?;
-        Ok(page.to_json())
+        Ok(AgentSessionListWire::from(&page))
     }
 
-    pub(crate) fn get_session(&self, session_id: &str) -> Result<Value> {
+    pub(crate) fn get_session(&self, session_id: &str) -> Result<AgentSessionDetailWire> {
         let detail = self
             .db
             .read(|connection| get_session(connection, session_id))?;
-        Ok(detail.to_json())
+        AgentSessionDetailWire::try_from(&detail)
     }
 
     // ------------------------------------------------------------------
@@ -550,13 +558,30 @@ impl IwCore {
         limit: u32,
         confirmed_tools: &BTreeSet<String>,
     ) -> Result<Value> {
-        let payload =
-            self.agent_runtime()
-                .ask(question, session_id, mode, limit, confirmed_tools)?;
+        let wire = self.agent_ask_wire(question, session_id, mode, limit, confirmed_tools)?;
+        to_value("agent answer", &wire)
+    }
+
+    /// The typed result behind [`IwCore::agent_ask`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::agent_ask`].
+    pub(crate) fn agent_ask_wire(
+        &self,
+        question: &str,
+        session_id: Option<&str>,
+        mode: AgentMode,
+        limit: u32,
+        confirmed_tools: &BTreeSet<String>,
+    ) -> Result<AgentResultWire> {
+        let wire = self
+            .agent_runtime()
+            .ask(question, session_id, mode, limit, confirmed_tools)?;
         // Exactly one top-level `ask` behaviour event; the agent's internal
         // info/memory tool calls are never captured as user actions.
         self.record_ask_event(question, &SearchFilters::none(), session_id);
-        Ok(payload)
+        Ok(wire)
     }
 
     /// Validate synchronously, persist the user turn and start a background run.
@@ -578,6 +603,24 @@ impl IwCore {
         mode: AgentMode,
         limit: u32,
     ) -> Result<Value> {
+        to_value(
+            "agent run receipt",
+            &self.agent_start_wire(question, session_id, mode, limit)?,
+        )
+    }
+
+    /// The typed receipt behind [`IwCore::agent_start`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::agent_start`].
+    pub(crate) fn agent_start_wire(
+        &self,
+        question: &str,
+        session_id: Option<&str>,
+        mode: AgentMode,
+        limit: u32,
+    ) -> Result<AgentRunStartedWire> {
         let started = self
             .agent_runtime()
             .start(question, session_id, mode, limit)?;
@@ -594,6 +637,15 @@ impl IwCore {
     ///
     /// `agent_run_not_found` for an unknown, expired or closed run.
     pub fn agent_events(&self, run_id: &str, cursor: u64) -> Result<Value> {
+        to_value("agent event page", &self.agent_events_wire(run_id, cursor)?)
+    }
+
+    /// The typed page behind [`IwCore::agent_events`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::agent_events`].
+    pub(crate) fn agent_events_wire(&self, run_id: &str, cursor: u64) -> Result<AgentRunPageWire> {
         self.agent_runtime().events(run_id, cursor)
     }
 
@@ -603,6 +655,15 @@ impl IwCore {
     ///
     /// `agent_run_not_found` for an unknown, expired or closed run.
     pub fn agent_cancel(&self, run_id: &str) -> Result<Value> {
+        to_value("agent cancel result", &self.agent_cancel_wire(run_id)?)
+    }
+
+    /// The typed receipt behind [`IwCore::agent_cancel`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::agent_cancel`].
+    pub(crate) fn agent_cancel_wire(&self, run_id: &str) -> Result<AgentCancelWire> {
         self.agent_runtime().cancel(run_id)
     }
 
@@ -626,6 +687,22 @@ impl IwCore {
     ///
     /// `validation_error` for a limit outside 1–100; `storage_error`.
     pub fn list_agent_sessions(&self, limit: u32, offset: u32) -> Result<Value> {
+        to_value(
+            "agent session list",
+            &self.list_agent_sessions_wire(limit, offset)?,
+        )
+    }
+
+    /// The typed page behind [`IwCore::list_agent_sessions`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::list_agent_sessions`].
+    pub(crate) fn list_agent_sessions_wire(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<AgentSessionListWire> {
         self.agent_runtime().list_sessions(limit, offset)
     }
 
@@ -639,6 +716,18 @@ impl IwCore {
     /// `validation_error` for an invalid id; `agent_session_not_found` for an
     /// unknown session; `storage_error`.
     pub fn get_agent_session(&self, session_id: &str) -> Result<Value> {
+        to_value("agent session", &self.get_agent_session_wire(session_id)?)
+    }
+
+    /// The typed detail behind [`IwCore::get_agent_session`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::get_agent_session`].
+    pub(crate) fn get_agent_session_wire(
+        &self,
+        session_id: &str,
+    ) -> Result<AgentSessionDetailWire> {
         self.agent_runtime().get_session(session_id)
     }
 
@@ -688,20 +777,6 @@ fn write_mode_requested(confirmed_tools: &BTreeSet<String>) -> bool {
         .any(|name| WRITE_TOOLS.contains(&name.trim()))
 }
 
-/// Guarantee the facade result always carries `citations` (the LLM path of the
-/// service keeps the Python shape, which only has citations on the
-/// deterministic path) while preserving every other produced field.
-fn normalize_wire_payload(payload: Value) -> Value {
-    match payload {
-        Value::Object(mut map) => {
-            map.entry("citations".to_owned())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            Value::Object(map)
-        }
-        other => other,
-    }
-}
-
 fn failure_payload(session_id: &str, mode: AgentMode) -> Value {
     json!({
         "mode": mode.as_str(),
@@ -712,28 +787,6 @@ fn failure_payload(session_id: &str, mode: AgentMode) -> Value {
         "tool_trace": [],
         "session_id": session_id,
     })
-}
-
-fn event_json(event: &AgentEvent) -> Value {
-    match event.event_type {
-        EventType::Text => json!({
-            "type": EventType::Text.as_str(),
-            "text": event.text,
-        }),
-        EventType::Tool => {
-            let mut value = json!({
-                "type": EventType::Tool.as_str(),
-                "phase": event.phase.map(ToolPhase::as_str),
-                "name": event.name,
-            });
-            if let (Some(phase), Some(ok)) = (event.phase, event.ok) {
-                if phase == ToolPhase::End {
-                    value["ok"] = Value::Bool(ok);
-                }
-            }
-            value
-        }
-    }
 }
 
 fn payload_citations(payload: &Value) -> Vec<JsonMap> {
@@ -833,37 +886,6 @@ fn trace_record(map: &serde_json::Map<String, Value>) -> ToolCallRecord {
         arguments,
         risk,
     }
-}
-
-/// Compose the wire result when only the frozen typed result exists (the run
-/// worker panicked before it could store its final payload).
-fn wire_from_typed(result: &AgentRunResult, mode: AgentMode) -> Value {
-    json!({
-        "mode": mode.as_str(),
-        "status": result.status.as_str(),
-        "answer": result.answer,
-        "steps": result.steps,
-        "citations": [],
-        "tool_trace": result
-            .tool_trace
-            .iter()
-            .map(|record| json!({
-                "name": record.name,
-                "ok": record.ok,
-                "error_code": record.error_code,
-                "confirmed": record.confirmed,
-                "arguments": Value::Object(record.arguments.clone()),
-                "risk": record.risk.as_str(),
-            }))
-            .collect::<Vec<Value>>(),
-        "session_id": result.session_id,
-        "messages": result
-            .messages
-            .iter()
-            .cloned()
-            .map(Value::Object)
-            .collect::<Vec<Value>>(),
-    })
 }
 
 // ----------------------------------------------------------------------
@@ -1387,11 +1409,15 @@ mod tests {
         }
     }
 
+    fn wire_value<T: serde::Serialize>(wire: &T) -> Value {
+        serde_json::to_value(wire).expect("typed wire payload")
+    }
+
     fn wait_for_done(runtime: &AgentRuntime, run_id: &str, cursor: u64) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut cursor = cursor;
         loop {
-            let page = runtime.events(run_id, cursor).expect("run page");
+            let page = wire_value(&runtime.events(run_id, cursor).expect("run page"));
             cursor = page["cursor"].as_u64().expect("cursor");
             if page["done"].as_bool() == Some(true) {
                 return page["result"].clone();
@@ -1422,7 +1448,7 @@ mod tests {
         let started = runtime
             .start("Question", Some("session-stream"), AgentMode::Llm, 8)
             .expect("start");
-        let run_id = started["run_id"].as_str().expect("run id").to_owned();
+        let run_id = started.run_id;
         first_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("first delta");
@@ -1430,7 +1456,7 @@ mod tests {
         // `agent_events` copies what is already recorded and never waits for
         // the provider that is still blocked mid-stream.
         let read_started = Instant::now();
-        let page = runtime.events(&run_id, 0).expect("first page");
+        let page = wire_value(&runtime.events(&run_id, 0).expect("first page"));
         assert!(read_started.elapsed() < Duration::from_millis(500));
         assert_eq!(page["done"], false);
         assert_eq!(page["cursor"], 1);
@@ -1446,7 +1472,7 @@ mod tests {
         assert_eq!(result["status"], "answered");
         assert_eq!(result["mode"], "llm");
         assert_eq!(result["answer"], "first second");
-        let tail = runtime.events(&run_id, cursor).expect("tail page");
+        let tail = wire_value(&runtime.events(&run_id, cursor).expect("tail page"));
         assert_eq!(
             tail["events"].as_array().expect("tail events"),
             &vec![json!({"type": "text", "text": " second"})]
@@ -1475,12 +1501,12 @@ mod tests {
         let started = runtime
             .start("Question", Some("session-cancel"), AgentMode::Llm, 8)
             .expect("start");
-        let run_id = started["run_id"].as_str().expect("run id").to_owned();
+        let run_id = started.run_id;
         first_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("first delta");
 
-        assert_eq!(runtime.cancel(&run_id).expect("cancel")["cancelled"], true);
+        assert!(runtime.cancel(&run_id).expect("cancel").cancelled);
         cancel_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("provider observed cancellation");
@@ -1488,10 +1514,7 @@ mod tests {
         assert_eq!(result["status"], "cancelled");
         assert_eq!(result["answer"], "first");
         assert_eq!(result["mode"], "llm");
-        assert_eq!(
-            runtime.cancel(&run_id).expect("cancel again")["cancelled"],
-            false
-        );
+        assert!(!runtime.cancel(&run_id).expect("cancel again").cancelled);
 
         let detail = fixture
             .core
@@ -1514,7 +1537,7 @@ mod tests {
         let started = runtime
             .start("Question", Some("session-shutdown"), AgentMode::Llm, 8)
             .expect("start");
-        let run_id = started["run_id"].as_str().expect("run id").to_owned();
+        let run_id = started.run_id;
         first_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("first delta");
@@ -1574,15 +1597,17 @@ mod tests {
         let denied_runtime = fixture
             .core
             .agent_with_provider_for_tests(Arc::new(denied_provider));
-        let denied = denied_runtime
-            .ask(
-                "更新标题",
-                Some("session-write-deny"),
-                AgentMode::Llm,
-                8,
-                &BTreeSet::new(),
-            )
-            .expect("denied ask");
+        let denied = wire_value(
+            &denied_runtime
+                .ask(
+                    "更新标题",
+                    Some("session-write-deny"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::new(),
+                )
+                .expect("denied ask"),
+        );
         assert_eq!(denied["status"], "answered");
         assert_eq!(denied["mode"], "llm");
         assert!(denied["citations"].as_array().is_some_and(Vec::is_empty));
@@ -1634,15 +1659,17 @@ mod tests {
         let confirmed_runtime = fixture
             .core
             .agent_with_provider_for_tests(Arc::new(confirmed_provider));
-        let confirmed = confirmed_runtime
-            .ask(
-                "更新标题",
-                Some("session-write-ok"),
-                AgentMode::Llm,
-                8,
-                &BTreeSet::from(["info_update".to_owned()]),
-            )
-            .expect("confirmed ask");
+        let confirmed = wire_value(
+            &confirmed_runtime
+                .ask(
+                    "更新标题",
+                    Some("session-write-ok"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::from(["info_update".to_owned()]),
+                )
+                .expect("confirmed ask"),
+        );
         assert_eq!(confirmed["status"], "answered");
         let trace = confirmed["tool_trace"].as_array().expect("trace");
         assert_eq!(trace[0]["ok"], true);
@@ -1684,15 +1711,17 @@ mod tests {
             .agent_with_provider_for_tests(Arc::new(provider));
         // Confirming a different write tool enables the write mode but does
         // not confirm the high-risk update.
-        let payload = runtime
-            .ask(
-                "更新标题",
-                Some("session-needs-confirmation"),
-                AgentMode::Llm,
-                8,
-                &BTreeSet::from(["info_capture".to_owned()]),
-            )
-            .expect("ask");
+        let payload = wire_value(
+            &runtime
+                .ask(
+                    "更新标题",
+                    Some("session-needs-confirmation"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::from(["info_capture".to_owned()]),
+                )
+                .expect("ask"),
+        );
         let trace = payload["tool_trace"].as_array().expect("trace");
         assert_eq!(trace[0]["error_code"], "confirmation_required");
         assert_eq!(trace[0]["confirmed"], false);
@@ -1727,15 +1756,17 @@ mod tests {
         let runtime = fixture
             .core
             .agent_with_provider_for_tests(Arc::new(provider));
-        let payload = runtime
-            .ask(
-                "更新标题",
-                Some("session-conflict"),
-                AgentMode::Llm,
-                8,
-                &BTreeSet::from(["info_update".to_owned()]),
-            )
-            .expect("ask");
+        let payload = wire_value(
+            &runtime
+                .ask(
+                    "更新标题",
+                    Some("session-conflict"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::from(["info_update".to_owned()]),
+                )
+                .expect("ask"),
+        );
         let trace = payload["tool_trace"].as_array().expect("trace");
         assert_eq!(trace[0]["ok"], false);
         assert_eq!(trace[0]["error_code"], "revision_conflict");
@@ -1869,15 +1900,17 @@ mod tests {
         assert!(names.contains(&"memory_read"));
         assert!(service.policy().allowed_scopes.contains("memory:read"));
 
-        let payload = runtime
-            .ask(
-                "What is the budget?",
-                Some("session-memory-port"),
-                AgentMode::Llm,
-                8,
-                &BTreeSet::new(),
-            )
-            .expect("agent ask");
+        let payload = wire_value(
+            &runtime
+                .ask(
+                    "What is the budget?",
+                    Some("session-memory-port"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::new(),
+                )
+                .expect("agent ask"),
+        );
         assert_eq!(payload["status"], "answered");
         assert_eq!(payload["answer"], "The budget is 1000 dollars");
         let trace = payload["tool_trace"].as_array().expect("tool trace");

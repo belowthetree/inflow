@@ -68,7 +68,8 @@ pub use asr::{
 pub use builtin::{
     build_default_registry, build_default_registry_with_library,
     build_default_registry_with_library_and_scratch, build_ocr_engine, build_parsing_status,
-    build_transcriber,
+    build_parsing_status_value, build_transcriber, ParsingEngineStatusPayload,
+    ParsingStatusPayload,
 };
 pub use chunking::{chunk_text, TextChunker, CHUNKER_VERSION};
 pub use classification::{

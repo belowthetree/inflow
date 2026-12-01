@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsDialog } from "./SettingsDialog";
+import type { SettingsDialogProps } from "./SettingsDialog";
 import type {
   ModelSettings,
   ParsingSettings,
@@ -100,34 +101,30 @@ function pipelineModelSettings(
 }
 
 function renderDialog(
-  overrides: Partial<Parameters<typeof SettingsDialog>[0]> = {},
+  overrides: {
+    parsing?: Partial<SettingsDialogProps["parsing"]>;
+    models?: Partial<SettingsDialogProps["models"]>;
+    storage?: Partial<SettingsDialogProps["storage"]>;
+    pipeline?: Partial<SettingsDialogProps["pipeline"]>;
+    whisper?: WhisperModelController;
+    onPickFiles?: () => Promise<string[]>;
+    mock?: boolean;
+  } = {},
 ) {
-  const props: Parameters<typeof SettingsDialog>[0] = {
-    open: true,
+  const parsing: SettingsDialogProps["parsing"] = {
     settings: { ...DEFAULT_PARSING_SETTINGS },
     status,
     state: "ready",
     error: null,
     saving: false,
-    modelSettings,
-    storage: { ...TEST_STORAGE_SETTINGS },
+    onSave: vi.fn().mockResolvedValue(undefined),
+    ...overrides.parsing,
+  };
+  const models: SettingsDialogProps["models"] = {
+    settings: modelSettings,
     providerState: "ready",
     providerError: null,
     savingModel: false,
-    savingStorage: false,
-    pipelineView: testPipelineSettingsView(),
-    pipelineState: "ready" as const,
-    pipelineError: null,
-    pipelineSaving: false,
-    pipelineModel: pipelineModelSettings(),
-    pipelineModelState: "ready" as const,
-    pipelineModelError: null,
-    pipelineModelSaving: false,
-    whisper: whisperController(),
-    onPickFiles: vi.fn().mockResolvedValue([]),
-    onClose: vi.fn(),
-    onRefresh: vi.fn(),
-    onSave: vi.fn().mockResolvedValue(undefined),
     onSaveProviders: vi.fn().mockResolvedValue(modelSettings),
     onSaveProviderKey: vi.fn().mockResolvedValue(modelSettings),
     onListModels: vi.fn().mockResolvedValue({
@@ -139,13 +136,53 @@ function renderDialog(
       model: "deepseek-v4.1-flash",
       reply: "pong",
     }),
-    onSaveStorage: vi.fn().mockResolvedValue(TEST_STORAGE_SETTINGS),
-    onSavePipeline: vi.fn().mockResolvedValue(undefined),
-    onSavePipelineModel: vi.fn().mockResolvedValue(undefined),
-    ...overrides,
+    ...overrides.models,
   };
-  render(<SettingsDialog {...props} />);
-  return props;
+  const storage: SettingsDialogProps["storage"] = {
+    settings: { ...TEST_STORAGE_SETTINGS },
+    saving: false,
+    onSave: vi.fn().mockResolvedValue(TEST_STORAGE_SETTINGS),
+    ...overrides.storage,
+  };
+  const pipeline: SettingsDialogProps["pipeline"] = {
+    view: testPipelineSettingsView(),
+    state: "ready",
+    error: null,
+    saving: false,
+    model: pipelineModelSettings(),
+    modelState: "ready",
+    modelError: null,
+    modelSaving: false,
+    onSave: vi.fn().mockResolvedValue(undefined),
+    onSavePipelineModel: vi.fn().mockResolvedValue(undefined),
+    ...overrides.pipeline,
+  };
+  const onRefresh = vi.fn();
+  render(
+    <SettingsDialog
+      open
+      parsing={parsing}
+      models={models}
+      storage={storage}
+      pipeline={pipeline}
+      whisper={overrides.whisper ?? whisperController()}
+      onPickFiles={overrides.onPickFiles ?? vi.fn().mockResolvedValue([])}
+      onClose={vi.fn()}
+      onRefresh={onRefresh}
+      mock={overrides.mock}
+    />,
+  );
+  return {
+    parsing,
+    models,
+    storage,
+    pipeline,
+    onRefresh,
+    // 断言沿用旧名字，指向同一批 mock。
+    onSave: parsing.onSave,
+    onSavePipeline: pipeline.onSave,
+    onSaveStorage: storage.onSave,
+  };
 }
 
 describe("SettingsDialog", () => {
@@ -175,7 +212,7 @@ describe("SettingsDialog", () => {
 
   it("模型设置读取失败时显示错误并允许重新读取", async () => {
     const user = userEvent.setup();
-    const props = renderDialog({ providerError: "核心连接中断" });
+    const props = renderDialog({ models: { providerError: "核心连接中断" } });
 
     expect(screen.getByText("核心连接中断")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
@@ -206,10 +243,12 @@ describe("SettingsDialog", () => {
     const user = userEvent.setup();
     renderDialog({
       storage: {
-        ...TEST_STORAGE_SETTINGS,
-        dataDir: "C:\\OldActive",
-        configuredDataDir: "D:\\PendingTarget",
-        restartRequired: true,
+        settings: {
+          ...TEST_STORAGE_SETTINGS,
+          dataDir: "C:\\OldActive",
+          configuredDataDir: "D:\\PendingTarget",
+          restartRequired: true,
+        },
       },
     });
     await user.click(screen.getByRole("tab", { name: /数据存储/ }));
@@ -223,11 +262,13 @@ describe("SettingsDialog", () => {
     const user = userEvent.setup();
     renderDialog({
       storage: {
-        ...TEST_STORAGE_SETTINGS,
-        dataDir: "C:\\EnvActive",
-        configuredDataDir: "D:\\SavedButOverridden",
-        source: "environment",
-        canUpdate: false,
+        settings: {
+          ...TEST_STORAGE_SETTINGS,
+          dataDir: "C:\\EnvActive",
+          configuredDataDir: "D:\\SavedButOverridden",
+          source: "environment",
+          canUpdate: false,
+        },
       },
     });
     await user.click(screen.getByRole("tab", { name: /数据存储/ }));
@@ -276,7 +317,9 @@ describe("SettingsDialog", () => {
 
   it("显示后端错误并允许重新检测", async () => {
     const user = userEvent.setup();
-    const props = renderDialog({ state: "error", error: "核心连接中断" });
+    const props = renderDialog({
+      parsing: { state: "error", error: "核心连接中断" },
+    });
     await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
 
     expect(screen.getByText("核心连接中断")).toBeInTheDocument();
@@ -432,7 +475,7 @@ describe("SettingsDialog", () => {
       max: null,
     });
     custom.settings.stages[0].options.prompt_locale = "zh";
-    const props = renderDialog({ pipelineView: custom });
+    const props = renderDialog({ pipeline: { view: custom } });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
     const input = screen.getByLabelText("Agent 语义分类 · 提示语言");
@@ -453,9 +496,11 @@ describe("SettingsDialog", () => {
   it("流水线读取失败时显示真实错误并允许重新读取", async () => {
     const user = userEvent.setup();
     const props = renderDialog({
-      pipelineView: null,
-      pipelineState: "error",
-      pipelineError: "核心连接中断，无法读取流水线设置。",
+      pipeline: {
+        view: null,
+        state: "error",
+        error: "核心连接中断，无法读取流水线设置。",
+      },
     });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
@@ -472,7 +517,7 @@ describe("SettingsDialog", () => {
       .fn<(settings: PipelineSettings) => Promise<void>>()
       .mockRejectedValueOnce(new Error("核心拒绝保存：选项超出范围"))
       .mockResolvedValueOnce(undefined);
-    renderDialog({ onSavePipeline });
+    renderDialog({ pipeline: { onSave: onSavePipeline } });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
     const maxTags = screen.getByLabelText("Agent 语义分类 · 标签数量上限");
@@ -552,7 +597,7 @@ describe("SettingsDialog", () => {
     const onSavePipelineModel = vi
       .fn<(input: PipelineModelInput) => Promise<void>>()
       .mockResolvedValue(undefined);
-    const props = renderDialog({ onSavePipelineModel });
+    const props = renderDialog({ pipeline: { onSavePipelineModel } });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
     expect(
@@ -589,14 +634,16 @@ describe("SettingsDialog", () => {
       .fn<(input: PipelineModelInput) => Promise<void>>()
       .mockResolvedValue(undefined);
     renderDialog({
-      onSavePipelineModel,
-      pipelineModel: pipelineModelSettings({
-        selected: {
-          providerId: "opencode_go",
-          providerLabel: "OpenCode Go",
-          model: "deepseek-v4.1-flash",
-        },
-      }),
+      pipeline: {
+        onSavePipelineModel,
+        model: pipelineModelSettings({
+          selected: {
+            providerId: "opencode_go",
+            providerLabel: "OpenCode Go",
+            model: "deepseek-v4.1-flash",
+          },
+        }),
+      },
     });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
@@ -613,7 +660,7 @@ describe("SettingsDialog", () => {
 
   it("没有可配置模型时禁用下拉并说明原因", async () => {
     const user = userEvent.setup();
-    renderDialog({ pipelineModel: pipelineModelSettings({ options: [] }) });
+    renderDialog({ pipeline: { model: pipelineModelSettings({ options: [] }) } });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
     expect(screen.getByLabelText("流水线模型")).toBeDisabled();
@@ -623,8 +670,10 @@ describe("SettingsDialog", () => {
   it("流水线模型保存中禁用下拉，失败时显示真实错误", async () => {
     const user = userEvent.setup();
     renderDialog({
-      pipelineModelSaving: true,
-      pipelineModelError: "核心拒绝保存流水线模型",
+      pipeline: {
+        modelSaving: true,
+        modelError: "核心拒绝保存流水线模型",
+      },
     });
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
 
