@@ -41,9 +41,10 @@
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
 | `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（51 个文件），禁止手改 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（67 个文件：66 类型 + `index.ts`），禁止手改 |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 39） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
@@ -162,6 +163,7 @@
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 0：新增 `desktop/src/bridge/commandContract.test.ts`，断言 `lib.rs` 的 `generate_handler!`、`TauriDesktopBridge.ts` 的 `invoke` 与 `docs/desktop-contract.md` §3 三份命令清单逐项相等（当前 39）。涉及 `desktop/src/bridge/commandContract.test.ts`；验证：`npm test` **14 files / 149 passed**、typecheck 通过。
 - 2026-12-01：信息卡片新增删除按钮与内联确认；`useLibrary.deleteItem` 成功后重读列表并回退选中项，失败卡内显示真实错误；卡片主体与删除按钮改为兄弟按钮避免嵌套。桥接增至 39 方法与 68 个 generated 文件。涉及 `desktop/src/{app,components,hooks,bridge,test}/**`、`styles.css`；验证：`npm test` **13 文件 / 147 passed**、typecheck/build 通过；真实 WebView 未验收。
 - 2026-12-01：任务详情模态窗新增“叙事”区（按 item 读取 NarrativeSummary，空态/加载/错误重试，轮询不清空）；任务流水线设置新增“流水线模型”下拉（从已配置 provider+model 选择，跟随活动模型为默认，独立保存）；桥接增至 38 方法与 67 个 generated 文件；文案统一“进行中/条目”。涉及 `desktop/src/{app,components,hooks,bridge,test}/**`、`styles.css`；验证：`npm test` **13 文件 / 141 passed**、typecheck/build 通过；真实 WebView 未验收。
 - 2026-12-01：任务中心改为按条目聚合任务卡（解析/嵌入/流水线/记忆维护，类型徽标折叠 `×N`，聚合状态/进度、批量取消/重试），详情从卡内内联改为模态窗（全部任务列表 + 复用 JobDetailsPanel，按 jobId 缓存，Escape 两级关闭，轮询不清空）；顶部任务计数与 footer 明示聚合口径。涉及 `desktop/src/components/{TaskCenter,TaskCenter.test}.tsx`、`desktop/src/styles.css`；验证：`npm test` **13 文件 / 120 passed**、typecheck/build 通过；真实 WebView 未验收。

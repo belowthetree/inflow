@@ -45,7 +45,7 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 33 个数据命令（收入、列表/搜索/详情、任务中心与任务详情、Agent
+ * 全部 37 个数据命令（收入、列表/搜索/详情、任务中心与任务详情、Agent
  * 问答/流式/历史、模型设置与密钥、存储/解析/流水线设置、whisper 模型
  * 下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的

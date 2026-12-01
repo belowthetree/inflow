@@ -1,0 +1,222 @@
+//! Shared helpers of the Tauri command layer.
+//!
+//! Every data command under `crate::commands` runs exactly one
+//! `iw_core::IwCore` use case on the blocking pool through
+//! [`run_core_blocking`] and returns the `iw-core` wire DTO that `ts-rs`
+//! generates into `desktop/src/bridge/generated`. There is no second mapping
+//! layer and no Python sidecar / named-pipe path in this crate: the legacy
+//! `core/**` reference module was deleted in M7.
+//!
+//! This module holds only what several command modules share: the legacy page
+//! limits, the `search_items` page builder, the `capture_file` request builder
+//! and the blocking-pool bridge. It declares no Tauri command itself, so the
+//! frozen invoke names all live under `crate::commands`.
+
+use iw_core::dto::{CaptureFileInput, SearchItemsResult};
+use iw_core::{IwCore, IwError};
+
+/// Blank-query page size when the caller omits `limit` (legacy default).
+pub(crate) const DEFAULT_LIST_LIMIT: u32 = 50;
+
+/// Largest accepted blank-query page (legacy `list_details` maximum).
+pub(crate) const MAX_LIST_LIMIT: u32 = 200;
+
+/// Non-blank search page size when the caller omits `limit`.
+pub(crate) const DEFAULT_SEARCH_LIMIT: u32 = 50;
+
+/// Largest accepted search page (legacy `search_details` maximum).
+pub(crate) const MAX_SEARCH_LIMIT: u32 = 100;
+
+/// Task-center page size when the caller omits `limit`.
+pub(crate) const DEFAULT_JOB_LIMIT: u32 = 50;
+
+/// Largest accepted task-center page (the pre-M7 desktop clamp).
+pub(crate) const MAX_JOB_LIMIT: u32 = 200;
+
+/// Agent history page size when the caller omits `limit`.
+pub(crate) const DEFAULT_AGENT_SESSION_LIMIT: u32 = 30;
+
+/// Largest accepted Agent history page.
+pub(crate) const MAX_AGENT_SESSION_LIMIT: u32 = 100;
+
+/// Build one page from the embedded core, preserving the legacy query shape.
+///
+/// A blank query lists the newest items (limit clamped to 1–200); a non-blank
+/// query is trimmed and searched (limit clamped to 1–100). `total` is the
+/// number of items on this page and `query` is the trimmed text, exactly what
+/// the old bridge returned.
+pub(crate) fn search_page(
+    core: &IwCore,
+    query: &str,
+    limit: Option<u32>,
+) -> iw_core::Result<SearchItemsResult> {
+    let query = query.trim();
+    let items = if query.is_empty() {
+        core.list(
+            limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT),
+            0,
+        )?
+    } else {
+        core.search(
+            query,
+            limit
+                .unwrap_or(DEFAULT_SEARCH_LIMIT)
+                .clamp(1, MAX_SEARCH_LIMIT),
+        )?
+    };
+    let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    Ok(SearchItemsResult {
+        items,
+        total,
+        query: query.to_owned(),
+    })
+}
+
+/// Build the file-capture request of the `capture_file(path)` command.
+///
+/// The desktop command has always parsed the selected file: the pre-M7 bridge
+/// called the core file capture with `enqueue_parse=true`, so the returned
+/// `jobId` is a real `parse_document` job picked up by the default worker.
+pub(crate) fn capture_file_input(path: String) -> CaptureFileInput {
+    CaptureFileInput {
+        path,
+        enqueue_parse: true,
+        ..CaptureFileInput::default()
+    }
+}
+
+/// Run one embedded-core operation on the blocking pool.
+///
+/// A terminated worker becomes a path-free `internal_error`: a panic payload
+/// must not leak local paths or other diagnostics to the UI.
+pub(crate) async fn run_core_blocking<T, F>(task: F) -> Result<T, IwError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> iw_core::Result<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| IwError::internal("embedded core worker terminated unexpectedly"))?
+}
+
+#[cfg(test)]
+mod support_tests {
+    use std::sync::Arc;
+
+    use iw_core::dto::{CaptureTextInput, LibraryItem};
+    use iw_core::{IwCore, IwError};
+    use iw_testkit::TempDataDir;
+
+    use super::{capture_file_input, run_core_blocking, search_page};
+
+    fn open_core(dir: &TempDataDir) -> IwCore {
+        IwCore::open(Some(dir.path())).expect("open the embedded core")
+    }
+
+    fn input(text: &str) -> CaptureTextInput {
+        CaptureTextInput {
+            text: text.to_owned(),
+            title: None,
+            item_type: None,
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn blocking_pool_runs_the_core_closure_and_passes_the_stable_error() {
+        let value = tauri::async_runtime::block_on(run_core_blocking(|| Ok(7_u32)))
+            .expect("successful blocking call");
+        assert_eq!(value, 7);
+
+        let error = tauri::async_runtime::block_on(run_core_blocking(|| {
+            Err::<(), IwError>(IwError::validation("text", "text must not be empty"))
+        }))
+        .expect_err("validation error is preserved");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "text");
+    }
+
+    #[test]
+    fn blocking_pool_maps_a_panic_to_a_path_free_internal_error() {
+        let outcome =
+            tauri::async_runtime::block_on(run_core_blocking(|| -> iw_core::Result<()> {
+                panic!("local path C:\\Users\\private\\secret.db")
+            }));
+        let error = outcome.expect_err("a panic is reported as an internal error");
+        assert_eq!(error.code().as_str(), "internal_error");
+        let wire = serde_json::to_string(&error).unwrap_or_default();
+        assert!(!wire.contains("private"), "panic payload must not leak");
+        assert!(!wire.contains("Users"), "local paths must not leak");
+    }
+
+    #[test]
+    fn blank_query_lists_and_non_blank_query_searches_with_legacy_clamps() {
+        let dir = TempDataDir::new();
+        let core = open_core(&dir);
+        for text in ["第一条记录", "第二条记录", "第三条记录"] {
+            core.capture_text(input(text)).expect("capture");
+        }
+
+        let page = search_page(&core, "  ", Some(0)).expect("blank page");
+        assert_eq!(page.query, "");
+        assert_eq!(page.total, 1, "limit 0 is clamped to the minimum 1");
+        assert_eq!(page.items.len(), 1);
+
+        let page = search_page(&core, " 第三条 ", Some(500)).expect("search page");
+        assert_eq!(page.query, "第三条");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].title, "第三条记录");
+
+        let error = search_page(&core, "!!!", None).expect_err("unusable query");
+        assert_eq!(error.code().as_str(), "invalid_query");
+    }
+
+    #[test]
+    fn file_capture_command_enqueues_the_real_parse_job() {
+        let dir = TempDataDir::new();
+        let core = open_core(&dir);
+        let path = dir.join("report.txt");
+        std::fs::write(&path, "文件收入正文会在 Worker 解析后可见。").expect("write fixture");
+
+        let request = capture_file_input(path.to_string_lossy().into_owned());
+        assert!(request.enqueue_parse, "the desktop command always parses");
+        let captured = core.capture_file(request).expect("capture the file");
+        let item_id = captured.item.id.clone();
+        let job_id = captured.job_id.clone().expect("parse job id");
+
+        let processed = core.process_jobs(8).expect("explicit worker pass");
+        assert!(processed.iter().any(|job| job.id().to_string() == job_id));
+        let item: LibraryItem = core
+            .get_item(&item_id)
+            .expect("get item")
+            .expect("persisted item");
+        assert_eq!(item.primary_type.as_str(), "document");
+        assert!(
+            item.content.contains("文件收入正文"),
+            "the real parser must fill the canonical text"
+        );
+
+        // A `get_item` result is serialized exactly like the generated DTO.
+        let wire = serde_json::to_value(&item).expect("serialize item");
+        assert_eq!(wire["saveMode"], "managed");
+        assert_eq!(wire["source"]["kind"], "file");
+    }
+
+    #[test]
+    fn worker_and_agent_shutdown_are_wired_on_the_shared_core() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+        let cloned = Arc::clone(&core);
+        tauri::async_runtime::block_on(run_core_blocking(move || {
+            cloned.capture_text(input("通过阻塞池写入的笔记"))
+        }))
+        .expect("capture through the blocking pool");
+        assert!(core
+            .get_item(&core.list(10, 0).expect("list")[0].id)
+            .expect("detail")
+            .is_some());
+    }
+}

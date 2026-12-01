@@ -30,7 +30,7 @@ pub struct CaptureTextInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
-    /// Whether the captured text may be sent to a remote model. Defaults to `local_only`.
+    /// Whether the captured text may be sent to a remote model. Defaults to `cloud_allowed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
@@ -49,7 +49,7 @@ pub struct CaptureTextInput {
 /// The field set is frozen by the M3 contract: `path`, `storage_mode`,
 /// `title`, `mime_type`, `item_type`, `security_level`, `cloud_policy`,
 /// `source_app`, `metadata` and `enqueue_parse`. Defaults are `managed`,
-/// `normal`, `local_only` and `enqueue_parse = false`; the core resolves them,
+/// `normal`, `cloud_allowed` and `enqueue_parse = false`; the core resolves them,
 /// so `None` always means "use the default". The desktop command keeps its
 /// pre-M7 `capture_file(path)` shape: it builds this DTO with
 /// `enqueue_parse = true` so the default worker parses the file.
@@ -80,7 +80,7 @@ pub struct CaptureFileInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
-    /// Whether content may leave the machine; defaults to `local_only`.
+    /// Whether content may leave the machine; defaults to `cloud_allowed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
@@ -164,9 +164,10 @@ pub struct CaptureFileResult {
 
 /// Everything the caller may say about a URL capture.
 ///
-/// The URL capture is metadata only: it performs no network access, stores no
-/// document and enqueues no job. Defaults are `normal` and `local_only`, so
-/// `None` always means "use the default".
+/// The URL capture performs no network access and stores no document; it
+/// records the item, source and first revision, then enqueues a
+/// `process_pipeline` job so the rule-based relation stage can run. Defaults
+/// are `normal` and `cloud_allowed`, so `None` always means "use the default".
 #[derive(Debug, Clone, Default)]
 pub struct CaptureUrlInput {
     /// HTTP(S) URL to persist. Validated and lightly normalised by the domain.
@@ -175,7 +176,7 @@ pub struct CaptureUrlInput {
     pub title: Option<String>,
     /// Data classification; `secret` is refused.
     pub security_level: Option<SecurityLevel>,
-    /// Whether the URL may leave the machine; defaults to `local_only`.
+    /// Whether the URL may leave the machine; defaults to `cloud_allowed`.
     pub cloud_policy: Option<CloudPolicy>,
     /// Which application produced the URL, when known.
     pub source_app: Option<String>,

@@ -10,11 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 iw-core = { path = "../iw-core" }
-iw-domain = { path = "../iw-domain" }
-iw-jobs = { path = "../iw-jobs" }
-iw-memory = { path = "../iw-memory" }
-iw-parsing = { path = "../iw-parsing" }
-iw-rag = { path = "../iw-rag" }
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
@@ -27,4 +22,3 @@ iw-testkit = { path = "../iw-testkit" }
 # Test-only: mark rows soft-deleted directly so the CLI `--include-deleted`
 # plumbing can be exercised without adding a delete verb to the product API.
 iw-storage = { path = "../iw-storage" }
-tempfile.workspace = true

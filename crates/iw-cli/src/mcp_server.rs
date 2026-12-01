@@ -72,7 +72,7 @@ impl InfoWorldServer {
     /// Hybrid search (full-text + vector, RRF fused) of InfoWorld items.
     #[tool(
         name = "info_search",
-        description = "Hybrid search (full-text + vector, RRF fused) of InfoWorld items. Returns item_id, document_id, chunk_id, snippet, score, type, channel ranks, source locators, and an explicit degraded flag when the vector channel is unavailable."
+        description = "Hybrid search (full-text + vector, RRF fused) of InfoWorld items. Returns item_id, document_id, chunk_id, snippet, score, primary_type, channel ranks, source locators, and an explicit degraded flag when the vector channel is unavailable."
     )]
     fn info_search(&self, Parameters(input): Parameters<InfoSearchInput>) -> CallToolResult {
         CallToolResult::structured(self.tools().info_search(input))
@@ -108,7 +108,7 @@ impl InfoWorldServer {
     /// Update whitelisted metadata using optimistic concurrency.
     #[tool(
         name = "info_update",
-        description = "Update whitelisted item metadata (title, summary, category, tags, cloud_policy) using expected_revision for optimistic concurrency. cloud_policy accepts local_only (default) or cloud_allowed; remote-model pipeline stages only process cloud_allowed items. Requires explicit write permission. Returns revision_conflict without writing when the revision is stale."
+        description = "Update whitelisted item metadata (title, summary, category, tags, cloud_policy) using expected_revision for optimistic concurrency. cloud_policy accepts cloud_allowed (default) or local_only; remote-model pipeline stages only process cloud_allowed items. Requires explicit write permission. Returns revision_conflict without writing when the revision is stale."
     )]
     fn info_update(&self, Parameters(input): Parameters<InfoUpdateInput>) -> CallToolResult {
         CallToolResult::structured(self.tools().info_update(input))
@@ -117,7 +117,7 @@ impl InfoWorldServer {
     /// Capture a text note or an HTTP(S) URL.
     #[tool(
         name = "info_capture",
-        description = "Capture a text note or an HTTP(S) URL. cloud_policy accepts local_only (default) or cloud_allowed; remote-model pipeline stages only process cloud_allowed items. Requires explicit write permission (deny by default). File paths, SQL, shell, deletion, and secrets are not supported."
+        description = "Capture a text note or an HTTP(S) URL. cloud_policy accepts cloud_allowed (default) or local_only; remote-model pipeline stages only process cloud_allowed items. Requires explicit write permission (deny by default). File paths, SQL, shell, deletion, and secrets are not supported."
     )]
     fn info_capture(&self, Parameters(input): Parameters<InfoCaptureInput>) -> CallToolResult {
         CallToolResult::structured(self.tools().info_capture(input))

@@ -17,9 +17,9 @@
 | `src/embeddings.rs` | 本地 hashing 向量、Python 参考兼容、向量/文本/批量校验 |
 | `src/embed_handler.rs` | 真实 EmbedDocument handler 与 guarded 增量向量写入 |
 | `src/hybrid.rs` | FTS/向量 RRF、降级、状态进度与上下文预算 |
-| `src/settings.rs` | rag_settings v2、迁移/合并与提供商状态纯逻辑 |
+| `src/settings/**` | rag_settings v2、迁移/合并与提供商状态纯逻辑：`types`/`validation`/`store`/`catalog`/`secrets` |
 | `src/http.rs` | 可替换 HTTP、Rustls ring、流式限流/取消与脱敏 |
-| `src/chat.rs` | OpenAI/Ollama chat、工具调用、模型发现与连接探测 |
+| `src/chat/**` | OpenAI/Ollama chat、工具调用、模型发现与连接探测：`openai`/`ollama`/`stream`/`discover` |
 | `src/answer.rs` | 抽取/LLM 回答、引用校验与逐条云策略 |
 
 ## 当前实现
@@ -84,6 +84,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 1：`settings.rs` 2374 行拆为 `settings/**`（types/validation/store/catalog/secrets），`chat.rs` 1933 行拆为 `chat/**`（openai/ollama/stream/discover）；`lib.rs` 与公开签名不变，v1→v2 迁移与密钥来源判定未改。涉及 `crates/iw-rag/src/{settings,chat}`；验证：`cargo test -p iw-rag` **217 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-11-29：M8 T1 更新桌面接入状态（M7 已交付模型设置/whisper 模型 command；真实远端模型与 GUI 大模型下载仍未验证）；涉及 `docs/modules/rust-rag.md`；验证：全仓门禁见 round17。
 
 - 2026-11-29：M4 T6–T8 交付回答/引用/云策略、core 双 handler 与模型密钥生命周期；主代理修复 provider detail 路径回显、回答上限集中化与派生 embed 优先级。验证：answer **25 passed**、iw-rag **217 passed**、全仓 **950 passed**、桌面 Rust **59 passed / 1 ignored**、前端 **86 passed**、旧 RAG+模型规格 **216 passed**；真实端点与桌面 GUI 未验证。

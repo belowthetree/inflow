@@ -1,4 +1,5 @@
-mod bridge;
+mod commands;
+mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,8 +19,9 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// 启动桌面壳。
 ///
 /// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
-/// Worker，并以 `Arc<IwCore>` 管理。全部 37 个数据 command 直接调用
-/// `iw-core` 用例，不再启动或连接 Python sidecar，也不读取命名管道。
+/// Worker，并以 `Arc<IwCore>` 管理。全部 37 个数据 command 按领域拆在
+/// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `iw-core`
+/// 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
 /// 生命周期顺序固定：核心打开失败或 Worker 启动失败都会让 setup 失败
 /// （不伪装成功）；退出时先停止 Agent 运行，再停止 Worker 并释放
@@ -49,46 +51,48 @@ pub fn run() {
             app.manage(embedded);
             Ok(())
         })
+        // The invoke name is derived from the function name, so the module
+        // path never changes the string the frontend sends.
         .invoke_handler(tauri::generate_handler![
-            bridge::capture_text,
-            bridge::capture_file,
-            bridge::search_items,
-            bridge::get_item,
-            bridge::delete_item,
-            bridge::list_jobs,
-            bridge::job_counts,
-            bridge::cancel_job,
-            bridge::retry_job,
-            bridge::get_pipeline_settings,
-            bridge::update_pipeline_settings,
-            bridge::get_pipeline_model,
-            bridge::update_pipeline_model,
-            bridge::get_job_details,
-            bridge::narratives_for_item,
-            bridge::agent_ask,
-            bridge::agent_start,
-            bridge::agent_events,
-            bridge::agent_cancel,
-            bridge::list_agent_sessions,
-            bridge::get_agent_session,
-            bridge::get_model_settings,
-            bridge::save_model_providers,
-            bridge::update_model_provider_key,
-            bridge::list_models,
-            bridge::test_model,
-            bridge::get_storage_settings,
-            bridge::update_storage_settings,
-            bridge::get_parsing_settings,
-            bridge::update_parsing_settings,
-            bridge::parsing_status,
-            bridge::get_whisper_model_status,
-            bridge::download_whisper_model,
-            bridge::cancel_whisper_model_download,
-            bridge::whisper_model_download_progress,
-            bridge::import_whisper_model,
-            bridge::set_whisper_model_path,
-            bridge::pick_files,
-            bridge::open_main_window,
+            commands::library::capture_text,
+            commands::library::capture_file,
+            commands::library::search_items,
+            commands::library::get_item,
+            commands::library::delete_item,
+            commands::jobs::list_jobs,
+            commands::jobs::job_counts,
+            commands::jobs::cancel_job,
+            commands::jobs::retry_job,
+            commands::pipeline::get_pipeline_settings,
+            commands::pipeline::update_pipeline_settings,
+            commands::pipeline::get_pipeline_model,
+            commands::pipeline::update_pipeline_model,
+            commands::jobs::get_job_details,
+            commands::jobs::narratives_for_item,
+            commands::agent::agent_ask,
+            commands::agent::agent_start,
+            commands::agent::agent_events,
+            commands::agent::agent_cancel,
+            commands::agent::list_agent_sessions,
+            commands::agent::get_agent_session,
+            commands::models::get_model_settings,
+            commands::models::save_model_providers,
+            commands::models::update_model_provider_key,
+            commands::models::list_models,
+            commands::models::test_model,
+            commands::settings::get_storage_settings,
+            commands::settings::update_storage_settings,
+            commands::settings::get_parsing_settings,
+            commands::settings::update_parsing_settings,
+            commands::settings::parsing_status,
+            commands::whisper::get_whisper_model_status,
+            commands::whisper::download_whisper_model,
+            commands::whisper::cancel_whisper_model_download,
+            commands::whisper::whisper_model_download_progress,
+            commands::whisper::import_whisper_model,
+            commands::whisper::set_whisper_model_path,
+            commands::window::pick_files,
+            commands::window::open_main_window,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build InfoWorld desktop shell");

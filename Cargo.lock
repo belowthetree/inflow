@@ -1197,17 +1197,11 @@ dependencies = [
  "chrono",
  "clap",
  "iw-core",
- "iw-domain",
- "iw-jobs",
- "iw-memory",
- "iw-parsing",
- "iw-rag",
  "iw-storage",
  "iw-testkit",
  "rmcp",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 

@@ -7,7 +7,7 @@
 ## 职责与边界
 
 - 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
-- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`bridge.rs` 只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
+- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 39 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
 - 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
 - DTO 唯一来源是 `crates/iw-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
@@ -16,7 +16,8 @@
 | 文件 | 当前作用 |
 | --- | --- |
 | `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、39 个 command 注册、退出时 Agent/Worker 清理 |
-| `desktop/src-tauri/src/bridge.rs` | 37 个数据 command、参数限幅、`run_core_blocking`、`pick_files`/`open_main_window` |
+| `desktop/src-tauri/src/commands/**` | 39 个 command 按域拆分（library/jobs/pipeline/agent/models/settings/whisper/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
 | `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
@@ -108,6 +109,7 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 1：`bridge.rs` 1075 行拆为 `support.rs` + `commands/{library,jobs,pipeline,agent,models,settings,whisper,window}.rs`，`lib.rs` 改为模块路径注册；39 个 command 名与签名不变；`no_legacy_core.rs` 改为遍历 `src/commands/**` 并逐命令断言一次 core 调用（做过增删命令的变异验证）。涉及 `desktop/src-tauri/src/{lib.rs,support.rs,commands/**}`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **16 passed**、fmt/clippy 通过；仓库根 `cargo fmt --all --check` 通过。
 - 2026-12-01：数据 command 增至 37（总 39），新增 `delete_item`；桥接测试覆盖返回 `{itemId}`、二次删除/非法 id 错误透传。涉及 `desktop/src-tauri/src/{bridge,lib}.rs`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **16 passed**。
 - 2026-12-01：数据 command 增至 36（总 38），新增 `narratives_for_item`、`get_pipeline_model`、`update_pipeline_model`；桥接测试覆盖叙事空结果、模型选项/保存/非法输入透传。涉及 `desktop/src-tauri/src/{bridge,lib}.rs`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **15 passed**。
 - 2026-12-01：`LibraryItem` 增加 `cloudPolicy`、`CaptureTextInput` 增加可选 `cloudPolicy`；桌面桥接测试的 `CaptureTextInput` 夹具补字段，前端 mock/测试夹具补 `cloudPolicy: "local_only"`；桌面 UI 尚未暴露该设置。涉及 `desktop/src-tauri/src/bridge.rs`、`desktop/src/bridge/generated/**`、`desktop/src/**`；验证：`desktop/src-tauri cargo test` **14 passed**，前端 **115 passed** + typecheck。

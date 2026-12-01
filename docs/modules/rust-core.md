@@ -86,7 +86,7 @@
 - `CaptureTextInput`、`ItemSource`、`LibraryItem`、`CaptureTextResult`、`SearchItemsResult` 及领域字符串枚举由 ts-rs 生成 TypeScript。`DateTime<Utc>` 输出 string，计数使用 number，不生成 JSON 无法传输的 bigint。
 - category/format/location 在 None 时省略并生成 optional 属性，兼容既有 React/Mock；`SearchItemsResult.total` 是本页条数。
 - `iw-domain` 的 `ts-rs` feature 默认关闭，只有 `iw-core` 启用；domain 仍零 I/O。
-- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **62 个 TypeScript binding 文件**，覆盖既有 DTO 与流水线设置/阶段/日志/JobDetails。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮主代理用该路径逐文件 SHA-256 比对 62 个产物一致。
+- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **67 个 TypeScript binding 文件**（66 个类型 + `index.ts`），覆盖既有 DTO 与流水线设置/阶段/日志/JobDetails。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮主代理用该路径逐文件 SHA-256 比对 67 个产物一致。
 - 导出保留目标目录、只清理 `.ts` 文件；测试在两个临时目录真实生成，检查确定性、关键形状、无 `any`、无陈旧/多余产物，并逐字比对 checked-in 文件。
 
 ## 不变量与安全约束
@@ -130,6 +130,7 @@
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 0：补齐 `Job`/`ItemType`/`SecurityLevel`/`CloudPolicy`/`StorageMode` re-export，`iw-cli` 不再直连下层 crate；修正 `dto.rs` 中 `cloud_policy` 默认值注释（`local_only` → `cloud_allowed`）与 `capture_url` 会入队 `process_pipeline` 的说明，并重生 2 个 TS 绑定；新增 `tests/export_contract.rs`，要求 `dto.rs` 中每个 `TS` 派生类型都出现在 generated index（已用临时 DTO 探针验证门禁会变红）。涉及 `crates/iw-core/src/{lib.rs,dto.rs}`、`desktop/src/bridge/generated/{CaptureTextInput,CaptureFileInput}.ts`、`crates/iw-core/tests/export_contract.rs`；验证：`cargo test -p iw-core` **155 passed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-12-01：新增 `desktop_delete_item`（软删除 + 清理 pipeline 关系/agent 叙事成员）与一次性孤立叙事回填迁移；流水线现在为无关系 target 生成单条叙事。涉及 `crates/iw-core/src/{dto,core,export,narrative_backfill}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`；验证：全 workspace **1657 passed / 0 failed / 0 ignored**、桌面 Rust **16 passed**、前端 **147 passed** + typecheck/build。
 - 2026-12-01：云端默认改为 `cloud_allowed`（text/url/file 三处收入）；新增一次性迁移 `cloud_policy_default_v1`：旧 `local_only` 条目迁移并补跑 pipeline、存储 `allow_cloud` 翻开、标记与入队同事务；新增 `desktop_narratives_for_item`、`desktop_pipeline_model`/`desktop_update_pipeline_model` 与 `pipeline_chat_provider`（流水线专用模型，失效回退活动模型）。涉及 `crates/iw-core/src/{dto,pipeline,pipeline_model,rag,core,cloud_migration,export}.rs`、`crates/iw-storage/src/{db,repositories}.rs`、`crates/iw-jobs/src/queue.rs`、`crates/iw-pipeline/src/registry.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`；验证：全 workspace **1647 passed / 0 failed / 0 ignored**、桌面 Rust **15 passed**、前端 **141 passed** + typecheck/build；旧二进制→新二进制的真实模型迁移 smoke 通过（3 条 local_only 迁移后分类/叙事成功）。
 - 2026-12-01：`CaptureTextInput` 与 `update_item` 支持 `cloud_policy`（`local_only`/`cloud_allowed`），`LibraryItem` 增加 `cloud_policy` 投影；`update_item` 在同一事务内通过 `repositories::update_item_cloud_policy` 写该列，失败整体回滚。涉及 `crates/iw-core/src/{dto,core,agent}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts`；验证：`cargo test -p iw-core` 通过（export 测试已随生成类型更新）、`scripts\check.cmd` 通过、全 workspace **1627 passed / 0 failed / 0 ignored**。

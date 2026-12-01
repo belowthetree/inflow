@@ -16,17 +16,17 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/main.rs` | 入口；先处理 MCP stdio（独占 stdout），再跑普通 CLI |
-| `src/cli.rs` | clap 命令树、dispatch、人读/`--json` 输出、add pending 提示 |
+| `src/cli/**` | `args`（clap 命令树与参数）、`dispatch`（入口/退出码/错误上报）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`models` |
 | `src/contracts.rs` | 稳定 JSON 信封（`ok/data`、`ok/error`）与退出码映射 |
-| `src/mcp.rs` | `McpPolicy`、scope/权限矩阵、输出预算、工具名集合（传输无关） |
-| `src/mcp_server.rs` | 官方 `rmcp` stdio server、10 个工具注册与结构化拒绝 |
+| `src/mcp/**` | `policy`（scope/权限/预算）、`inputs`（15 个工具入参 DTO）、`tools`（16 个工具实现）、`wire`（JSON 形状）、`budget`（输出裁剪）、`tests` |
+| `src/mcp_server.rs` | 官方 `rmcp` stdio server、16 个工具注册与结构化拒绝 |
 | `tests/cli.rs`、`tests/mcp_stdio.rs` | 真实二进制顺序/并行调用、stdio 握手与权限测试 |
 
 ## 当前实现
 
 ### CLI
 
-- 16 个顶层命令 / 31 个叶子：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index {status,rebuild,vectors,pending}`、`rag {status,settings,configure}`、`agent {ask,audit}`、`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit}`、`models {status,list,download,import,use}`、`mcp serve`。
+- 17 个顶层命令 / 36 个叶子：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index {status,rebuild,vectors,pending}`、`rag {status,settings,configure}`、`agent {ask,audit}`、`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit}`、`models {status,list,download,import,use}`、`mcp serve`。
 - 全局选项：`--data-dir <DIR>`、`--json`。
 - 成功 `--json`：stdout `{"ok":true,"data":...}`；失败：stderr `{"ok":false,"error":{"code","message","details","operation?"}}`。
 - 退出码：`0` 成功、`1` 执行失败、`2` 用法错误、`3` 未找到、`4` 输入/校验、`5` 权限/策略拒绝（映射见 `contracts::exit_code_for`）。
@@ -75,6 +75,7 @@ M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 0+1：`iw-cli` 只依赖 `iw-core`（删除 `iw-domain`/`iw-jobs`/`iw-memory`/`iw-parsing`/`iw-rag` 与未用 `tempfile`）；`cli.rs` 2590 行拆为 `cli/**`，`mcp.rs` 3143 行拆为 `mcp/**`；修正 `info_search`/`info_capture`/`info_update` 描述中过期的 `type` 与 `local_only` 默认值。涉及 `crates/iw-cli/Cargo.toml`、`crates/iw-cli/src/**`；验证：`cargo test -p iw-cli` **64 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）、前端 **149 passed** + typecheck、桌面 Rust **16 passed**。
 - 2026-12-01：云端默认改为允许（新条目/CLI/MCP 默认 `cloud_allowed`，可显式 `local_only`；旧条目由 core 迁移）；CLI/MCP 行为不变，仅默认值变化。涉及 `crates/iw-core/src/{core,cloud_migration}.rs`；验证：workspace **1647 passed**、`iw-cli` 测试通过。
 - 2026-12-01：MCP `info_capture`/`info_update` 与 CLI `add*` 新增 `cloud_policy` 入口；`info_get` 返回真实 `cloud_policy`；模型非 JSON 输出在流水线改为可重试（CLI 只消费结果）。涉及 `crates/iw-core/src/{dto,core,agent}.rs`、`crates/iw-cli/src/{cli,mcp,mcp_server}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts`；验证：`cargo test -p iw-cli` **64 passed**、`scripts\check.cmd` 通过、全 workspace **1627 passed / 0 failed / 0 ignored**，前端 115 + typecheck、桌面 Rust 14。
 - 2026-12-01：按第 18 轮清单 §10 在隔离目录复用现有 provider 完成真实模型叙事验证（项目/旅行/同一 item 多叙事/增长/拆分，MCP 读取通过）；记录 item `cloud_policy` 无公开入口与模型偶发 `invalid_json`。涉及 `docs/mcp-verification-round18.md`；验证：MCP + `infoworld process`，证据 `target/mcp-round18/V11-model/`。

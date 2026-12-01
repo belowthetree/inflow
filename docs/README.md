@@ -32,7 +32,7 @@
 | [`information-butler-design.md`](information-butler-design.md) | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 |
 | [`rust-core-rewrite-plan.md`](rust-core-rewrite-plan.md) | **M0–M7 已交付，M8 进行中**：用 Rust 全量替换 Python 核心；单进程嵌入式形态、crate 布局、依赖选型、schema v1、M0–M8 步骤、语义不变量、测试移植矩阵与风险 |
 | [`implementation-plan.md`](implementation-plan.md) | 迭代顺序、任务分派与文件边界、主代理审查清单、当前执行状态 |
-| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 32 个 command、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界；取代 `ipc-contract.md` |
+| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 39 个 command、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界；取代 `ipc-contract.md` |
 | [`ipc-contract.md`](ipc-contract.md) | **已废弃（SUPERSEDED）**：M7 前的命名管道 JSON-RPC IPC v1，仅作历史契约归档，不是当前协议 |
 | [`rag-agent-mcp-design.md`](rag-agent-mcp-design.md) | 迭代 3 设计：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 |
 | [`agent-streaming-design.md`](agent-streaming-design.md) | Agent 流式回答：`agent_start`/`agent_events`/`agent_cancel` 契约与 Rust/React 分层 |
@@ -45,6 +45,7 @@
 | [`background-organization-agent-design.md`](background-organization-agent-design.md) | Python 时期的历史目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、持久运行轨迹；当前 Rust 流水线以新设计为准 |
 | [`pipeline-narrative-design.md`](pipeline-narrative-design.md) | 本轮实施契约：可扩展任务流水线、Agent 分类/标签、动态无向关联、多对多叙事、设置与任务日志/结果详情 |
 | [`mcp-verification-round18.md`](mcp-verification-round18.md) | 供其他会话逐项领取的 MCP 验证任务：真实 stdio 调用、隔离夹具、证据格式、结果状态与能力缺口 |
+| [`architecture-review-2026-12.md`](architecture-review-2026-12.md) | **架构审查与优化方案（只读，2026-12-01，基线 `26d5b88`）**：11 个 crate 依赖图与文件规模盘点；15 条问题（P0 双轨契约/MCP 描述漂移/Mock 与核心相反/`memory:write` 门禁/设置持久化分叉；P1 闭集注册/巨型文件/core 职责/桥接拆分/导出面/未用依赖/扩展门禁；P2 前端组件/CLI 呈现/文档漂移）；四阶段路线与验收口径 |
 
 设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 `desktop-contract.md`。
 
@@ -70,6 +71,7 @@
 - [`implementation-review-round16.md`](implementation-review-round16.md) — Rust 重写 M7：CLI/MCP、桌面 32 command、生成类型、模型获取与真实 GUI 验收（已交付）
 - [`implementation-review-round17.md`](implementation-review-round17.md) — M8：Python 清理与 Windows 发布验收（T0–T3 已完成；干净机/签名/whisper-cli 缺口如实列出，M8 不标记交付）
 - [`implementation-review-round18.md`](implementation-review-round18.md) — 任务流水线、Agent 分类/标签、动态关联、多对多叙事与桌面设置/任务详情（含逐批门控审查）
+- [`implementation-review-round19.md`](implementation-review-round19.md) — 架构优化 Phase 0–1：依赖清理、DTO/command 契约门禁与五个巨型文件拆分（含逐批门控与真实测试数字）
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

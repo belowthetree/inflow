@@ -18,7 +18,8 @@
 | `src/timezones.rs` | system/内置规则时区、UTC 微秒、左闭右开日历窗口与 DST |
 | `src/events.rs` | 显式行为事件、幂等/冲突、HMAC 突发折叠、query 隐私与保留期 |
 | `src/outbox.rs` | 同事务 outbox、逐投影 checkpoint、重试与裁剪 |
-| `src/demands.rs` | 7/30/90 需求窗口、状态机、幂等重放与语义修订 |
+| `src/demands/**` | 7/30/90 需求窗口：`dto`、`store`、`state_machine`、`event_scan`、`audit`、`service` |
+| `src/entries/**` | 条目服务：`command`（CRUD/反馈/证据）、`query`（find/read/授权）、`confirmation`、`forget`（跨表事务）、`cursor`、`audit` |
 | `src/composition.rs` | 七计量/九维、桶/N/A、hash 冲突与覆盖 |
 | `src/completeness.rs` | item×五能力、当前 revision/代际、unknown/N/A 与完整性观测 |
 | `src/entry_store.rs` | 当前投影+完整语义修订与确认绑定 |
@@ -79,6 +80,7 @@ T0 仅交付隐私安全的公共值对象与纯函数：规范化 subject、can
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 1：`demands.rs` 3093 行拆为 `demands/**`（dto/store/state_machine/event_scan/audit/service/tests），`entries.rs` 2149 行拆为 `entries/**`（command/query/confirmation/forget/cursor/audit）；`lib.rs` 公开导出未变，`forget` 仍在调用方同一事务内删除。涉及 `crates/iw-memory/src/{demands,entries}`；验证：`cargo test -p iw-memory` **217 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-11-29：M8 T1 更新入口状态：CLI/MCP 已在 M7 接入，桌面仍无记忆视图；涉及 `docs/modules/rust-memory.md`；验证：全仓门禁见 round17。
 
 - 2026-11-29：M6 T6/T7 交付 MemoryService、core/真实 MemoryReadPort、入口事件与维护 worker，并完成 13 表/遗忘/隐私/全量审计；验证：iw-memory **229 passed**、core **74 passed**、iw-agent **191 passed**、全仓 **1393 passed**，Python 记忆规格 **226 passed**，rustfmt/clippy 通过；真实 GUI/CLI/MCP 未验证。

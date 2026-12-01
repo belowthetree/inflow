@@ -25,7 +25,7 @@
 | `src/handler.rs` | `process_pipeline` 的 `JobHandler` 适配 |
 | `src/classification.rs` | Agent 单分类与关键词标签、严格 JSON、CAS 派生写 |
 | `src/relation.rs` | 共享分类/标签候选、评分、证据和当前条目关系重建 |
-| `src/narrative.rs` | 连通组件、云策略过滤、多个可能用途与叙事 reconciliation |
+| `src/narrative/**` | 连通组件、云策略过滤、多个可能用途与叙事 reconciliation：`stage`/`plan`/`prompt`/`parse`/`snapshot`/`reconcile` |
 | `tests/` | 真实 SQLite/队列、fake stage/provider 的单元与集成测试 |
 
 ## 当前实现
@@ -100,6 +100,7 @@
 
 ## 变更记录
 
+- 2026-12-01：架构优化 Phase 1：`narrative.rs` 2063 行拆为 `narrative/**`（stage/plan/prompt/parse/snapshot/reconcile）；提交前二次 `build_plan` + `snapshot_hash` 的 CAS 语义与 `SYSTEM_PROMPT` 原文保留。涉及 `crates/iw-pipeline/src/narrative`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-12-01：`narrative_update` 支持孤立 target 的单条叙事：单成员组件调用一次模型，严格 1 条且 item_ids 只含 target；单成员 proposal 只匹配单成员 agent 叙事，不覆盖多成员叙事；结果增加 `standalone` 与 `relation_count`。涉及 `crates/iw-pipeline/src/narrative.rs`、`tests/narrative.rs`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed / 0 ignored**（narrative 32），真实模型单条 smoke 通过（`target/mcp-round18/standalone-narrative/`）。
 - 2026-12-01：`semantic_classification`/`narrative_update` 的 `allow_cloud` 默认改为 true（条目仍需 `cloud_allowed`，secret 永不发送）；配合 core 的云端默认迁移和流水线专用模型选择。涉及 `crates/iw-pipeline/src/registry.rs`；验证：`iw-pipeline` 测试通过，全 workspace **1647 passed / 0 failed / 0 ignored**。
 - 2026-12-01：新增容错 JSON 提取 `model_json::parse_object`（Markdown 围栏、前后解释文字、平衡对象），分类/叙事共用；`invalid_json` 改为可重试（结构/语义错误仍 fatal），错误固定消息不泄漏模型原文。涉及 `crates/iw-pipeline/src/{lib,model_json,classification,narrative}.rs`、`crates/iw-pipeline/tests/{classification,narrative}.rs`；验证：`cargo test -p iw-pipeline` **108 passed / 0 failed / 0 ignored**（含 fake provider first=retry_wait → second=succeeded），clippy/fmt 通过。
