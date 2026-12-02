@@ -19,16 +19,16 @@
 | `desktop/src/main.tsx` | 主窗口入口：`createDesktopBridge({ seedMockData: true, mockLatencyMs: 140 })`，StrictMode 挂载 `App` |
 | `desktop/src/floating.tsx` | 悬浮球入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
 | `desktop/src/app/App.tsx` | 主布局：页签、任务中心/设置开关、文件选择、引用跳转、拖放回调 |
-| `desktop/src/components/AgentPanel.tsx` | Agent 消息、流式轮询与停止、历史会话下拉、引用、失败重试 |
+| `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（185 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts` |
 | `desktop/src/components/CaptureComposer.tsx` | 文本快速收入表单（标题可空、Ctrl+Enter 提交、保存反馈） |
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误 |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠） |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
-| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表） |
+| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
-| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 任务流水线四分组 |
+| `desktop/src/components/SettingsDialog.tsx` | 设置对话框（322 行）：模型提供商 / 数据存储 / 解析引擎 / 任务流水线四分组；props 为 `parsing/models/storage/pipeline` 四个 controller 对象，分区组件在 `components/settings/` |
 | `desktop/src/components/PipelineSettingsPanel.tsx` | 流水线模型下拉（已配置 provider+model）、按核心 definitions 渲染工序卡片与动态选项，草稿校验、保存与真实错误 |
-| `desktop/src/components/ModelProvidersPanel.tsx` | 提供商卡片、编辑器、模型行、获取模型、测试连接、保存与撤销 |
+| `desktop/src/components/ModelProvidersPanel.tsx` | 提供商卡片、编辑器、模型行、获取模型、测试连接、保存与撤销（329 行）；规则在 `lib/providerRules.ts`，草稿/发现/探测在 `hooks/useProviderDrafts.ts`、`useModelDiscovery.ts`、`useConnectionProbe.ts`，子组件在 `components/model-providers/` |
 | `desktop/src/components/DevModeBanner.tsx` | `persistence=false` 时显示开发模式横幅 |
 | `desktop/src/components/ErrorNotice.tsx` | 通用错误块，可选重试 |
 | `desktop/src/components/EmptyState.tsx` | 通用空状态，可选操作按钮 |
@@ -37,6 +37,8 @@
 | `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
 | `desktop/src/hooks/usePipelineSettings.ts` | 设置打开时读取流水线视图与流水线模型（独立错误）、完整草稿保存、模型保存/清除、迟到读取失效与真实错误 |
 | `desktop/src/hooks/useFileDrop.ts` | 监听 Tauri 拖放事件，逐个收入并提示结果 |
+| `desktop/src/hooks/useAsyncResource.ts` | 共享异步原语：`useRequestGuard`（迟到响应作废）、`useAsyncResource`（data/state/error/load/refresh，可选轮询）、`useSaveAction`（saving + 错误文案 + 失败重抛） |
+| `desktop/src/hooks/useAgentStream.ts`、`useAgentHistory.ts` | Agent 流式轮询/停止/迟到失效与历史会话加载/切换 |
 | `desktop/src/hooks/useParsingSettings.ts` | OCR/ASR 设置读取、保存与引擎状态 |
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
@@ -163,6 +165,7 @@
 
 ## 变更记录
 
+- 2026-12-02：架构优化 Phase 3 收尾：AgentPanel 699→185（拆 `components/agent-panel/` + `useAgentStream`/`useAgentHistory`/`agentText`）；6 个数据 hook 统一到 `useAsyncResource`/`useSaveAction`（净 −78 行，+9 共享 hook 测试）；provider 客户端校验合并为 `validateProviderInputs`，Mock 删除 40 行内联校验。涉及 `desktop/src/{components,hooks,lib,bridge}/**`；验证：`npm test` **16 files / 173 passed**、typecheck 通过；现有组件/hook 测试断言未改（E3 两处边缘文案/语义变化见 round23）。
 - 2026-12-02：架构优化 Phase 3：ModelProvidersPanel 1222→329、TaskCenter 1024→364、SettingsDialog 905→322；新增 `components/{model-providers,task-center,settings}/**`、`lib/{providerRules,jobGroups}.ts` 与 5 个 hooks，TaskCenter 新增 15 项纯单测；SettingsDialog 的 25 个 flat props 归并为 `parsing/models/storage/pipeline` 四个 controller 对象，App 删除 24 条逐条转发。涉及 `desktop/src/{components,app,hooks,lib}/**`；验证：`npm test` **15 files / 164 passed**、typecheck 通过；现有组件测试断言未改（仅测试 props 构造适配）。
 - 2026-12-02：架构优化 Phase 2 Batch B：Mock 的流水线工序定义与 whisper 目录改为读取核心导出的 fixture（`desktop/src/test/fixtures/{pipeline-definitions,whisper-catalog}.json`），删除 `MockDesktopBridge.ts` 约 90 行与 `types.ts` 约 45 行内联副本；`allow_cloud` 默认值随之修正为核实的 `true`，两处前端断言改为从 fixture 派生期望值。涉及 `desktop/src/bridge/{MockDesktopBridge.ts,MockDesktopBridge.test.ts,types.ts}`、`desktop/src/test/fixtures/**`、`desktop/src/components/SettingsDialog.test.tsx`；验证：`npm test` **14 files / 149 passed**、typecheck 通过；fixture 与核心逐字节一致性由 `cargo test -p iw-core` 的 `checked_in_core_fixtures_match_the_live_export` 保证。
 - 2026-12-01：架构优化 Phase 0：新增 `desktop/src/bridge/commandContract.test.ts`，断言 `lib.rs` 的 `generate_handler!`、`TauriDesktopBridge.ts` 的 `invoke` 与 `docs/desktop-contract.md` §3 三份命令清单逐项相等（当前 39）。涉及 `desktop/src/bridge/commandContract.test.ts`；验证：`npm test` **14 files / 149 passed**、typecheck 通过。

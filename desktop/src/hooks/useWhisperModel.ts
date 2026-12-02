@@ -5,6 +5,7 @@ import type {
   WhisperDownloadProgress,
   WhisperModelStatus,
 } from "../bridge/types";
+import { useAsyncResource } from "./useAsyncResource";
 
 export type WhisperModelState = "idle" | "loading" | "ready" | "error";
 
@@ -38,16 +39,25 @@ export function useWhisperModel(
   enabled: boolean,
   onModelChanged?: () => void,
 ): WhisperModelController {
-  const [status, setStatus] = useState<WhisperModelStatus | null>(null);
-  const [state, setState] = useState<WhisperModelState>("idle");
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<WhisperDownloadProgress | null>(
     null,
   );
   const [notice, setNotice] = useState<string | null>(null);
-  const requestRef = useRef(0);
   const pollRef = useRef<number | null>(null);
+
+  const model = useAsyncResource<WhisperModelStatus | null>({
+    loader: () => bridge.getWhisperModelStatus(),
+    initial: null,
+    errorMessage: "无法读取 whisper 模型状态。",
+    enabled,
+  });
+  const {
+    setData: setStatus,
+    setError,
+    markReady,
+    refresh,
+  } = model;
 
   const stopPolling = useCallback(() => {
     if (pollRef.current !== null) {
@@ -56,33 +66,13 @@ export function useWhisperModel(
     }
   }, []);
 
-  const load = useCallback(async () => {
-    const requestId = ++requestRef.current;
-    setState("loading");
-    setError(null);
-    try {
-      const next = await bridge.getWhisperModelStatus();
-      if (requestId !== requestRef.current) {
-        return;
-      }
-      setStatus(next);
-      setState("ready");
-    } catch (loadError) {
-      if (requestId !== requestRef.current) {
-        return;
-      }
-      setState("error");
-      setError(describeError(loadError, "无法读取 whisper 模型状态。"));
-    }
-  }, [bridge]);
-
   useEffect(() => {
     if (!enabled) {
       return undefined;
     }
-    void load();
+    // 关闭面板或卸载时停止下载进度轮询（进度轮询只由下载启动）。
     return stopPolling;
-  }, [enabled, load, stopPolling]);
+  }, [enabled, stopPolling]);
 
   useEffect(() => stopPolling, [stopPolling]);
 
@@ -111,7 +101,7 @@ export function useWhisperModel(
       try {
         const next = await action();
         setStatus(next);
-        setState("ready");
+        markReady();
         setNotice(successMessage);
         onModelChanged?.();
       } catch (failure) {
@@ -122,7 +112,7 @@ export function useWhisperModel(
         setProgress(null);
       }
     },
-    [onModelChanged, stopPolling],
+    [markReady, onModelChanged, setError, setStatus, stopPolling],
   );
 
   const download = useCallback(
@@ -153,7 +143,7 @@ export function useWhisperModel(
     } catch (cancelError) {
       setError(describeError(cancelError, "无法取消模型下载。"));
     }
-  }, [bridge]);
+  }, [bridge, setError]);
 
   const importModel = useCallback(
     async (path: string) => {
@@ -175,14 +165,10 @@ export function useWhisperModel(
     [bridge, run],
   );
 
-  const refresh = useCallback(() => {
-    void load();
-  }, [load]);
-
   return {
-    status,
-    state,
-    error,
+    status: model.data,
+    state: model.state,
+    error: model.error,
     busy,
     progress,
     notice,

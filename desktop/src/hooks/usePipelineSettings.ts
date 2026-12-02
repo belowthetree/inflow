@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
-import { describeError } from "../bridge/DesktopBridge";
 import type {
   PipelineModelInput,
   PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
 } from "../bridge/types";
+import {
+  useAsyncResource,
+  useRequestGuard,
+  useSaveAction,
+} from "./useAsyncResource";
 
 export type PipelineSettingsState = "idle" | "loading" | "ready" | "error";
 /** 流水线模型的读取状态；与工序设置相互独立，互不阻塞。 */
@@ -51,140 +55,120 @@ export function usePipelineSettings(
   bridge: DesktopBridge,
   enabled: boolean,
 ): PipelineSettingsController {
-  const [view, setView] = useState<PipelineSettingsView | null>(null);
-  const [state, setState] = useState<PipelineSettingsState>("idle");
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const requestRef = useRef(0);
-
-  const [pipelineModel, setPipelineModel] =
-    useState<PipelineModelSettings | null>(null);
-  const [modelState, setModelState] = useState<PipelineModelState>("idle");
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [modelSaving, setModelSaving] = useState(false);
-  const modelRequestRef = useRef(0);
+  const viewGuard = useRequestGuard();
+  const modelGuard = useRequestGuard();
+  /** 保存中禁止重复提交；界面同时禁用下拉。 */
   const modelSavingRef = useRef(false);
+  /** 在途模型保存的请求序号，用于判断迟到的保存错误是否仍然相关。 */
+  const modelSaveIdRef = useRef<number | null>(null);
 
-  const load = useCallback(async () => {
-    const requestId = ++requestRef.current;
-    setState("loading");
-    setError(null);
-    try {
-      const next = await bridge.getPipelineSettings();
-      if (requestId !== requestRef.current) {
-        return;
-      }
-      setView(next);
-      setState("ready");
-    } catch (loadError) {
-      if (requestId !== requestRef.current) {
-        return;
-      }
-      setState("error");
-      setError(describeError(loadError, "无法读取任务流水线设置。"));
-    }
-  }, [bridge]);
+  const view = useAsyncResource<PipelineSettingsView | null>({
+    loader: () => bridge.getPipelineSettings(),
+    initial: null,
+    errorMessage: "无法读取任务流水线设置。",
+    enabled,
+    guard: viewGuard,
+    // 关闭面板或卸载后，迟到的读取结果不能再写入状态。
+    invalidateOnDisable: true,
+  });
 
-  const loadModel = useCallback(async () => {
-    const requestId = ++modelRequestRef.current;
-    setModelState("loading");
-    setModelError(null);
-    try {
-      const next = await bridge.getPipelineModel();
-      if (requestId !== modelRequestRef.current) {
-        return;
-      }
-      setPipelineModel(next);
-      setModelState("ready");
-    } catch (loadError) {
-      if (requestId !== modelRequestRef.current) {
-        return;
-      }
-      // 只写模型区错误：工序设置继续按自己的读取结果渲染。
-      setModelState("error");
-      setModelError(describeError(loadError, "无法读取流水线模型设置。"));
-    }
-  }, [bridge]);
+  const model = useAsyncResource<PipelineModelSettings | null>({
+    loader: () => bridge.getPipelineModel(),
+    initial: null,
+    // 只写模型区错误：工序设置继续按自己的读取结果渲染。
+    errorMessage: "无法读取流水线模型设置。",
+    enabled,
+    guard: modelGuard,
+    invalidateOnDisable: true,
+  });
 
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
-    void load();
-    void loadModel();
-    return () => {
-      // 关闭面板或卸载后，迟到的读取结果不能再写入状态。
-      requestRef.current += 1;
-      modelRequestRef.current += 1;
-    };
-  }, [enabled, load, loadModel]);
+  const {
+    setData: setView,
+    setError: setViewError,
+    markReady: markViewReady,
+    refresh: refreshView,
+  } = view;
+  const {
+    setData: setModel,
+    setError: setModelError,
+    markReady: markModelReady,
+    refresh: refreshModel,
+  } = model;
+
+  const { saving, run: runSave } = useSaveAction({ onError: setViewError });
+
+  const onModelSaveError = useCallback(
+    (message: string | null) => {
+      const requestId = modelSaveIdRef.current;
+      // 已有更新的模型读取/保存时，旧保存的错误不再回写，避免覆盖新状态。
+      if (
+        message === null ||
+        (requestId !== null && modelGuard.isCurrent(requestId))
+      ) {
+        setModelError(message);
+      }
+    },
+    [modelGuard, setModelError],
+  );
+
+  const { saving: modelSaving, run: runModelSave } = useSaveAction({
+    onError: onModelSaveError,
+  });
 
   const refresh = useCallback(() => {
-    void load();
-    void loadModel();
-  }, [load, loadModel]);
+    refreshView();
+    refreshModel();
+  }, [refreshModel, refreshView]);
 
   const save = useCallback(
     async (settings: PipelineSettings) => {
       // 保存优先于仍在途的读取，避免旧读取结果覆盖刚保存的视图。
-      requestRef.current += 1;
-      setSaving(true);
-      setError(null);
-      try {
+      viewGuard.invalidate();
+      await runSave(async () => {
         const next = await bridge.updatePipelineSettings(settings);
         setView(next);
-        setState("ready");
-      } catch (saveError) {
-        setError(describeError(saveError, "保存任务流水线设置失败。"));
-        throw saveError;
-      } finally {
-        setSaving(false);
-      }
+        markViewReady();
+      }, "保存任务流水线设置失败。");
     },
-    [bridge],
+    [bridge, markViewReady, runSave, setView, viewGuard],
   );
 
   const saveModel = useCallback(
     async (input: PipelineModelInput) => {
       if (modelSavingRef.current) {
-        // 保存中禁止重复提交；界面同时禁用下拉。
         return;
       }
       modelSavingRef.current = true;
       // 保存优先于仍在途的模型读取，避免旧读取覆盖刚保存的选择。
-      const requestId = ++modelRequestRef.current;
-      setModelSaving(true);
-      setModelError(null);
+      const requestId = modelGuard.next();
+      modelSaveIdRef.current = requestId;
       try {
-        const next = await bridge.updatePipelineModel(input);
-        if (requestId !== modelRequestRef.current) {
-          return;
-        }
-        setPipelineModel(next);
-        setModelState("ready");
-      } catch (saveError) {
-        if (requestId === modelRequestRef.current) {
-          setModelError(describeError(saveError, "保存流水线模型失败。"));
-        }
-        throw saveError;
+        await runModelSave(async () => {
+          const next = await bridge.updatePipelineModel(input);
+          if (!modelGuard.isCurrent(requestId)) {
+            return;
+          }
+          setModel(next);
+          markModelReady();
+        }, "保存流水线模型失败。");
       } finally {
+        modelSaveIdRef.current = null;
         modelSavingRef.current = false;
-        setModelSaving(false);
       }
     },
-    [bridge],
+    [bridge, markModelReady, modelGuard, runModelSave, setModel],
   );
 
   return {
-    view,
-    state,
-    error,
+    view: view.data,
+    state: view.state,
+    error: view.error,
     saving,
     refresh,
     save,
-    pipelineModel,
-    modelState,
-    modelError,
+    pipelineModel: model.data,
+    modelState: model.state,
+    modelError: model.error,
     modelSaving,
     saveModel,
   };

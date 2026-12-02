@@ -343,6 +343,8 @@ iw-domain (零 I/O)
 > **Phase 2 Batch B（2026-12-02）**：A1b 试点完成 model 组（删除 5 条 `decode_wire`），A3 完成 Mock fixture 驱动；workspace 1669 passed；见 [`implementation-review-round21.md`](implementation-review-round21.md)。剩余 7 条 `decode_wire`（agent 6 + parsing 1）与 Phase 3 未开始。
 >
 > **Phase 2 完成 + Phase 3 主体（2026-12-02）**：agent 6 条与 parsing status 完成 typed wire，桌面 `decode_wire` **归零**；ModelProvidersPanel/TaskCenter/SettingsDialog 拆分（1222→329、1024→364、905→322），`iw-memory` 导出名 286→138；workspace 1669 passed、前端 164 passed；见 [`implementation-review-round22.md`](implementation-review-round22.md)。Phase 3 剩余：`useAsyncResource` 统一、AgentPanel 拆分、provider 校验合并、whisper 迁移评估。
+>
+> **Phase 3 收尾（2026-12-02）**：异步 hook 统一（`useAsyncResource`/`useSaveAction`，净 −78 行）、AgentPanel 699→185、provider 客户端校验合并；前端 16 files / 173 passed；whisper 迁移评估结论为暂缓，建议独立立项；见 [`implementation-review-round23.md`](implementation-review-round23.md)。**Phase 0–3 的审查建议已全部落地**（whisper 迁移为后续独立项）。
 
 ### Phase 0：清理与门禁（0.5 天，低风险）
 

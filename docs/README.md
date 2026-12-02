@@ -75,6 +75,7 @@
 - [`implementation-review-round20.md`](implementation-review-round20.md) — 架构优化 Phase 2 Batch A：JobType 单点表、设置持久化/错误映射收敛、Value 接口 golden 契约测试
 - [`implementation-review-round21.md`](implementation-review-round21.md) — 架构优化 Phase 2 Batch B：model 组 typed wire（删除 5 条 decode_wire）、Mock 改为核心 fixture 驱动
 - [`implementation-review-round22.md`](implementation-review-round22.md) — Phase 2 收尾（decode_wire 归零）+ Phase 3：三个前端巨型组件拆分与 `iw-memory` 导出面收窄
+- [`implementation-review-round23.md`](implementation-review-round23.md) — Phase 3 收尾：异步 hook 统一、AgentPanel 拆分、provider 校验去重与 whisper 迁移评估
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

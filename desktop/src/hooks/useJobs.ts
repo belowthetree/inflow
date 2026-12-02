@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { BackgroundJob, JobCounts } from "../bridge/types";
+import { useRequestGuard } from "./useAsyncResource";
 
 export type JobsState = "idle" | "loading" | "ready" | "error";
 
@@ -52,7 +53,7 @@ export function useJobs(
   const [state, setState] = useState<JobsState>("idle");
   const [error, setError] = useState<string | null>(null);
 
-  const requestRef = useRef(0);
+  const requestGuard = useRequestGuard();
   const statusRef = useRef(new Map<string, BackgroundJob["status"]>());
   const onSettledRef = useRef(options.onSettled);
 
@@ -84,14 +85,14 @@ export function useJobs(
       return;
     }
 
-    const requestId = ++requestRef.current;
+    const requestId = requestGuard.next();
     setState((current) => (current === "idle" ? "loading" : current));
     void Promise.all([
       bridge.listJobs({ limit: JOB_LIST_LIMIT }),
       bridge.jobCounts(),
     ])
       .then(([nextJobs, nextCounts]) => {
-        if (requestId !== requestRef.current) {
+        if (!requestGuard.isCurrent(requestId)) {
           return;
         }
         applyJobs(nextJobs);
@@ -100,13 +101,13 @@ export function useJobs(
         setError(null);
       })
       .catch((jobsError: unknown) => {
-        if (requestId !== requestRef.current) {
+        if (!requestGuard.isCurrent(requestId)) {
           return;
         }
         setState("error");
         setError(describeError(jobsError, "无法读取后台任务。"));
       });
-  }, [applyJobs, bridge]);
+  }, [applyJobs, bridge, requestGuard]);
 
   useEffect(() => {
     if (bridge.info.runtime !== "tauri") {

@@ -6,6 +6,7 @@ import type {
   CaptureTextResult,
   LibraryItem,
 } from "../bridge/types";
+import { useRequestGuard } from "./useAsyncResource";
 
 export type ListState = "loading" | "ready" | "error";
 export type DetailState = "idle" | "loading" | "ready" | "error";
@@ -59,8 +60,8 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
   const [detailState, setDetailState] = useState<DetailState>("idle");
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  const listRequestRef = useRef(0);
-  const detailRequestRef = useRef(0);
+  const listGuard = useRequestGuard();
+  const detailGuard = useRequestGuard();
   const selectedIdRef = useRef(selectedId);
   const pinnedIdRef = useRef<string | null>(null);
 
@@ -82,7 +83,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
 
   const loadItems = useCallback(
     async (keyword: string, preferredId?: string) => {
-      const requestId = ++listRequestRef.current;
+      const requestId = listGuard.next();
       setListState("loading");
       setListError(null);
       try {
@@ -90,7 +91,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
           query: keyword,
           limit: LIST_LIMIT,
         });
-        if (requestId !== listRequestRef.current) {
+        if (!listGuard.isCurrent(requestId)) {
           return;
         }
         setItems(result.items);
@@ -109,7 +110,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
           return result.items[0]?.id ?? null;
         });
       } catch (error) {
-        if (requestId !== listRequestRef.current) {
+        if (!listGuard.isCurrent(requestId)) {
           return;
         }
         setListState("error");
@@ -117,7 +118,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         setLoadedOnce(true);
       }
     },
-    [bridge],
+    [bridge, listGuard],
   );
 
   useEffect(() => {
@@ -126,7 +127,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
 
   const loadDetail = useCallback(
     async (id: string | null) => {
-      const requestId = ++detailRequestRef.current;
+      const requestId = detailGuard.next();
       if (!id) {
         setSelectedItem(null);
         setDetailState("idle");
@@ -138,7 +139,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
       setDetailError(null);
       try {
         const item = await bridge.getItem(id);
-        if (requestId !== detailRequestRef.current) {
+        if (!detailGuard.isCurrent(requestId)) {
           return;
         }
         if (!item) {
@@ -150,7 +151,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         setSelectedItem(item);
         setDetailState("ready");
       } catch (error) {
-        if (requestId !== detailRequestRef.current) {
+        if (!detailGuard.isCurrent(requestId)) {
           return;
         }
         setSelectedItem(null);
@@ -158,7 +159,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         setDetailError(describeError(error, "无法读取条目详情。"));
       }
     },
-    [bridge],
+    [bridge, detailGuard],
   );
 
   useEffect(() => {

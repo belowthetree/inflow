@@ -1,0 +1,291 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { describeError } from "../bridge/DesktopBridge";
+import type { AgentFailure, AgentMessage } from "../lib/agentText";
+import {
+  AGENT_POLL_INTERVAL_MS,
+  answerText,
+  createAgentId,
+  delay,
+  isUnavailableStatus,
+  toolActivity,
+} from "../lib/agentText";
+
+/**
+ * 流式一问一答的耦合点，由面板注入。
+ *
+ * 用回调而不是把草稿/历史状态塞进本 hook，避免 hook 之间互相持有对方：
+ * - `clearDraft`：追加用户消息后清空输入框；
+ * - `isHistoryOpen` / `onRunFinished`：本轮结束且历史面板打开时刷新会话列表。
+ */
+export interface AgentStreamOptions {
+  clearDraft?: () => void;
+  isHistoryOpen?: () => boolean;
+  onRunFinished?: () => void;
+}
+
+export interface AgentStreamController {
+  messages: AgentMessage[];
+  pending: boolean;
+  failure: AgentFailure | null;
+  /** 当前会话 ID；`agentStart` 会把它换成核心分配的 ID。 */
+  sessionId: string;
+  /** 提问并发起流式轮询；`appendUser=false` 用于重试上一条问题。 */
+  ask: (rawQuestion: string, appendUser?: boolean) => Promise<void>;
+  /** 让当前运行失效并可选择把流式消息标记为已停止。 */
+  stop: (markStopped: boolean) => void;
+  clearFailure: () => void;
+  /** 载入历史会话的消息，并把后续提问接到该会话。 */
+  applySession: (sessionId: string, messages: AgentMessage[]) => void;
+  /** 新对话：让旧请求失效、换新 ID 并清空消息与错误。 */
+  startNewSession: () => void;
+}
+
+/**
+ * Agent 流式轮询。
+ *
+ * 关键不变量（勿改）：
+ * - 每次提问先自增 `requestRef` 作为代次；所有 await 之后都要重新比对，
+ *   迟到的事件与结果一律丢弃，避免把旧答案写进新会话；
+ * - `pendingRef` 与 `pending` 同步，保证流式期间 Enter/发送按钮不会重复提交；
+ * - 停止只发取消请求并让代次失效，已经收到的部分文本保留为“已停止生成”；
+ * - 卸载时只请求取消并自增代次，不再更新任何 React 状态。
+ */
+export function useAgentStream(
+  bridge: DesktopBridge,
+  options: AgentStreamOptions = {},
+): AgentStreamController {
+  const [sessionId, setSessionId] = useState(() => createAgentId("session"));
+  const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<AgentFailure | null>(null);
+  const sessionRef = useRef(sessionId);
+  const requestRef = useRef(0);
+  const pendingRef = useRef(false);
+  const runRef = useRef<string | null>(null);
+  const optionsRef = useRef(options);
+
+  useEffect(() => {
+    optionsRef.current = options;
+  });
+
+  useEffect(() => {
+    const currentBridge = bridge;
+    return () => {
+      // 卸载时只请求取消，不再更新任何 React 状态。
+      requestRef.current += 1;
+      const runId = runRef.current;
+      runRef.current = null;
+      if (runId) {
+        void currentBridge.agentCancel(runId).catch(() => undefined);
+      }
+    };
+  }, [bridge]);
+
+  const stop = useCallback(
+    (markStopped: boolean) => {
+      requestRef.current += 1;
+      pendingRef.current = false;
+      setPending(false);
+      const runId = runRef.current;
+      runRef.current = null;
+      if (runId) {
+        void bridge.agentCancel(runId).catch(() => undefined);
+      }
+      if (markStopped) {
+        setMessages((current) =>
+          current.map((message) =>
+            message.streaming
+              ? {
+                  ...message,
+                  streaming: false,
+                  activity: undefined,
+                  status: "cancelled",
+                  unavailable: true,
+                  content: message.content.trim()
+                    ? message.content
+                    : "已停止生成。",
+                }
+              : message,
+          ),
+        );
+      }
+    },
+    [bridge],
+  );
+
+  const clearFailure = useCallback(() => {
+    setFailure(null);
+  }, []);
+
+  const applySession = useCallback(
+    (targetSessionId: string, nextMessages: AgentMessage[]) => {
+      sessionRef.current = targetSessionId;
+      setSessionId(targetSessionId);
+      setMessages(nextMessages);
+    },
+    [],
+  );
+
+  const startNewSession = useCallback(() => {
+    // 让未完成的旧请求失效，避免其答案误入新会话。
+    stop(false);
+    const nextSessionId = createAgentId("session");
+    sessionRef.current = nextSessionId;
+    setSessionId(nextSessionId);
+    setMessages([]);
+    setFailure(null);
+  }, [stop]);
+
+  const ask = useCallback(
+    async (rawQuestion: string, appendUser = true) => {
+      const question = rawQuestion.trim();
+      if (!question || pendingRef.current) {
+        return;
+      }
+
+      const requestId = ++requestRef.current;
+      const questionSessionId = sessionRef.current;
+      pendingRef.current = true;
+      setPending(true);
+      setFailure(null);
+      if (appendUser) {
+        setMessages((current) => [
+          ...current,
+          { id: createAgentId("message"), role: "user", content: question },
+        ]);
+        optionsRef.current.clearDraft?.();
+      }
+
+      const messageId = createAgentId("message");
+      setMessages((current) => [
+        ...current,
+        {
+          id: messageId,
+          role: "agent",
+          content: "",
+          streaming: true,
+          activity: "正在连接模型…",
+          mode: "streaming",
+        },
+      ]);
+
+      let streamed = "";
+      const updateStreaming = (
+        patch:
+          | Partial<AgentMessage>
+          | ((message: AgentMessage) => AgentMessage),
+      ) => {
+        setMessages((current) =>
+          current.map((message) => {
+            if (message.id !== messageId) {
+              return message;
+            }
+            return typeof patch === "function"
+              ? patch(message)
+              : { ...message, ...patch };
+          }),
+        );
+      };
+
+      try {
+        const started = await bridge.agentStart({
+          question,
+          sessionId: questionSessionId,
+        });
+        if (requestId !== requestRef.current) {
+          void bridge.agentCancel(started.runId).catch(() => undefined);
+          return;
+        }
+        runRef.current = started.runId;
+        sessionRef.current = started.sessionId;
+        setSessionId(started.sessionId);
+
+        let cursor = 0;
+        while (requestId === requestRef.current) {
+          const page = await bridge.agentEvents(started.runId, cursor);
+          if (requestId !== requestRef.current) {
+            return;
+          }
+          cursor = page.cursor;
+          for (const event of page.events) {
+            if (event.type === "text" && typeof event.text === "string") {
+              streamed += event.text;
+              const content = streamed;
+              updateStreaming({ content, activity: undefined });
+            } else if (
+              event.type === "tool" &&
+              event.phase === "start" &&
+              event.name
+            ) {
+              updateStreaming({ activity: toolActivity(event.name) });
+            } else if (event.type === "tool" && event.phase === "end") {
+              updateStreaming({ activity: undefined });
+            }
+          }
+
+          if (page.done) {
+            const result = page.result;
+            const finalText = streamed.trim()
+              ? streamed
+              : (result?.answer ?? "");
+            const status =
+              result?.status ?? (finalText ? "answered" : "empty_reply");
+            updateStreaming((message) => ({
+              ...message,
+              content: finalText || answerText(status, null),
+              citations: result?.citations ?? [],
+              status,
+              steps: result?.steps,
+              mode: result?.mode,
+              streaming: false,
+              activity: undefined,
+              unavailable: isUnavailableStatus(status),
+            }));
+            if (optionsRef.current.isHistoryOpen?.()) {
+              optionsRef.current.onRunFinished?.();
+            }
+            return;
+          }
+          await delay(AGENT_POLL_INTERVAL_MS);
+        }
+      } catch (askError) {
+        if (requestId === requestRef.current) {
+          updateStreaming((message) => ({
+            ...message,
+            streaming: false,
+            activity: undefined,
+            unavailable: true,
+            content: message.content.trim() || "回答中断。",
+          }));
+          setFailure({
+            question,
+            message: describeError(
+              askError,
+              "Agent 暂时无法回答，请稍后重试。",
+            ),
+          });
+        }
+      } finally {
+        if (requestId === requestRef.current) {
+          pendingRef.current = false;
+          setPending(false);
+          runRef.current = null;
+        }
+      }
+    },
+    [bridge],
+  );
+
+  return {
+    messages,
+    pending,
+    failure,
+    sessionId,
+    ask,
+    stop,
+    clearFailure,
+    applySession,
+    startNewSession,
+  };
+}

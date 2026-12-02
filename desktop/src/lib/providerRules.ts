@@ -292,25 +292,58 @@ export function credentialState(draft: ProviderDraft): CredentialState {
   return { className: "is-missing", text: "缺少密钥" };
 }
 
-/** 整表保存前的校验；返回第一条错误文案，通过时返回 null。 */
-export function validateDrafts(drafts: ProviderDraft[]): string | null {
+/**
+ * 待保存载荷的校验：面板草稿与 Mock 桥接共用这一份规则，核心仍是最终权威。
+ *
+ * 覆盖两条旧路径的并集：id 形状、id 唯一、当前模型非空、当前模型必须属于
+ * 已启用的模型列表、非 Ollama 必须有 Base URL，以及活动提供商与列表的一致性。
+ * 文案沿用 Mock 桥接（对外错误消息不能变），逐条返回第一条错误。
+ */
+export function validateProviderInputs(
+  providers: ModelProviderInput[],
+  activeProvider: string,
+): string | null {
   const ids = new Set<string>();
-  for (const draft of drafts) {
-    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(draft.id)) {
-      return `提供商 id 非法：${draft.id}`;
+  for (const provider of providers) {
+    const id = provider.id.trim();
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) {
+      return `提供商 id 非法：${id}`;
     }
-    if (ids.has(draft.id)) {
+    if (ids.has(id)) {
       return "提供商 id 不能重复。";
     }
-    ids.add(draft.id);
-    if (!uniqueModels(draft.enabledModels).length) {
-      return `提供商「${draft.label || draft.id}」至少需要一个模型。`;
+    ids.add(id);
+    const label = provider.label || id;
+    const model = provider.model.trim();
+    if (!model) {
+      return `提供商「${label}」还没有模型。`;
     }
-    if (draft.kind !== "ollama" && !draft.baseUrl.trim()) {
-      return `提供商「${draft.label || draft.id}」缺少 Base URL。`;
+    const enabled = uniqueModels(provider.enabledModels);
+    if (enabled.length > 0 && !enabled.includes(model)) {
+      return "当前模型必须属于已启用的模型列表。";
+    }
+    if (provider.kind !== "ollama" && !provider.baseUrl.trim()) {
+      return `提供商「${label}」缺少 Base URL。`;
     }
   }
+  if (providers.length > 0 && !ids.has(activeProvider)) {
+    return "活动提供商不存在。";
+  }
+  if (providers.length === 0 && activeProvider) {
+    return "没有提供商时不能设置活动提供商。";
+  }
   return null;
+}
+
+/**
+ * 整表保存前的校验；返回第一条错误文案，通过时返回 null。
+ *
+ * 草稿先按保存规则构造成载荷，再交给唯一的 `validateProviderInputs`；
+ * 活动提供商由保存流程用 `effectiveActiveProvider` 校正，草稿层不重复判断。
+ */
+export function validateDrafts(drafts: ProviderDraft[]): string | null {
+  const inputs = toProviderInputs(drafts);
+  return validateProviderInputs(inputs, effectiveActiveProvider(inputs, ""));
 }
 
 /**

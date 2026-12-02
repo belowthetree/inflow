@@ -52,6 +52,7 @@ import {
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "./types";
 import pipelineDefinitionsFixture from "../test/fixtures/pipeline-definitions.json";
+import { validateProviderInputs } from "../lib/providerRules";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -434,47 +435,12 @@ export class MockDesktopBridge implements DesktopBridge {
   ): Promise<ModelSettings> {
     await this.wait();
     const { providers, activeProvider } = settings;
-    const seen = new Set<string>();
-    for (const provider of providers) {
-      const id = provider.id.trim();
-      if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) {
-        throw new DesktopBridgeError(`提供商 id 非法：${id}`, "invalid_input");
-      }
-      if (seen.has(id)) {
-        throw new DesktopBridgeError("提供商 id 不能重复。", "invalid_input");
-      }
-      seen.add(id);
-      const model = provider.model.trim();
-      if (!model) {
-        throw new DesktopBridgeError(
-          `提供商「${provider.label || id}」还没有模型。`,
-          "invalid_input",
-        );
-      }
-      const enabled = normalizeModelList(provider.enabledModels);
-      if (enabled.length > 0 && !enabled.includes(model)) {
-        throw new DesktopBridgeError(
-          "当前模型必须属于已启用的模型列表。",
-          "invalid_input",
-        );
-      }
-      if (provider.kind !== "ollama" && !provider.baseUrl.trim()) {
-        throw new DesktopBridgeError(
-          `提供商「${provider.label || id}」缺少 Base URL。`,
-          "invalid_input",
-        );
-      }
+    // 客户端校验只保留一份：规则与文案由 providerRules 提供，与面板同源。
+    const validation = validateProviderInputs(providers, activeProvider);
+    if (validation) {
+      throw new DesktopBridgeError(validation, "invalid_input");
     }
-    if (providers.length > 0 && !seen.has(activeProvider)) {
-      throw new DesktopBridgeError("活动提供商不存在。", "invalid_input");
-    }
-    if (providers.length === 0 && activeProvider) {
-      throw new DesktopBridgeError(
-        "没有提供商时不能设置活动提供商。",
-        "invalid_input",
-      );
-    }
-    const kept = new Set(seen);
+    const kept = new Set(providers.map((provider) => provider.id.trim()));
     for (const id of [...this.providerKeys.keys()]) {
       if (!kept.has(id)) {
         this.providerKeys.delete(id);
