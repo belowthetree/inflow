@@ -2,7 +2,7 @@
 
 Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo workspace（`crates/iw-*`）+ Tauri 2 / React 桌面，**没有 Python 运行时、sidecar、命名管道或 `runtime/core.json`**。桌面、CLI 与 MCP 都调用同一个进程内 `IwCore`，数据默认保存在 `%USERPROFILE%\.infoworld`。
 
-> **当前开发状态（2026-12-02，第 25 轮）**：文件检索已按确认原型落地全部/分类/叙事三视图；分类使用真实计数与存储阶段过滤，叙事可浏览摘要并打开成员原文。桌面契约 41 command，前端 218 项、Rust workspace 1674 项、桌面 Rust 20 项测试通过，最终 Chromium 14 项验收通过。真实 Tauri WebView 与真实数据时序仍未验收。详见 [`docs/implementation-review-round25.md`](docs/implementation-review-round25.md)。
+> **当前开发状态（2026-12-03，第 26 轮）**：文件检索已按确认原型落地全部/分类/叙事三视图；设置新增「向量检索」与内置 ONNX 模型，下载/重建进度显示在应用窗口右上角，任务中心徽标改为正在运行数。桌面契约 51 command，前端 240 项、Rust workspace 1691 项、桌面 Rust 20 项测试通过。真实 Tauri WebView 与真实数据时序仍未验收。详见 [`docs/implementation-review-round26.md`](docs/implementation-review-round26.md)。
 >
 > **第 18 轮任务流水线基线（2026-11-30）**：已新增可扩展任务流水线、Agent 分类/标签、动态关联、多对多叙事、流水线设置和任务详情。方案与审查见 [`docs/pipeline-narrative-design.md`](docs/pipeline-narrative-design.md)、[`docs/implementation-review-round18.md`](docs/implementation-review-round18.md)。真实模型质量与本轮新界面的真实 WebView 验收仍单列，不以组件测试冒充。
 >
@@ -18,7 +18,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **任务**：持久化任务队列，原子领取、租约/心跳、重试/取消、幂等键、崩溃恢复；默认 WorkerPool 在桌面启动时拉起，CLI 用 `process` 显式跑一次前台 pass。
 - **任务流水线**：信息经 Agent 语义分类（单个分类 + 关键词标签）→ 动态关联（共享分类/标签评分与证据）→ 叙事更新（多个可能用途）；每道工序可启停、可配置并保存逐 attempt 结果/日志。云端处理默认允许（旧条目一次性迁移），并可在设置里从已配置模型中选择流水线专用模型；无模型时保留规则分类并明确跳过 Agent 工序。孤立条目（无任何动态关系）也会生成且只生成一条叙事。
 - **关联与叙事**：规范化无向关系只重建受影响边；叙事与信息是多对多索引，支持组件增长、缩边和拆分；核心可分页列出叙事或按条目反查，任务详情与文件检索的独立叙事视图均可浏览，成员可跳回原始条目；孤立条目有单条叙事。
-- **RAG**：本地哈希 embedding（离线、无模型）、OpenAI 兼容 / Ollama embedding 与聊天、FTS+向量 RRF 混合召回、预过滤、抽取式/LLM 回答与引用校验、`no_answer`、`cloud_policy` 逐条拦截、多提供商模型设置与独立密钥（只写不读）。
+- **RAG**：内置哈希 embedding（离线、无模型）、**应用内 ONNX 本地推理（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2，模型按需下载到 `models/embeddings`）**、OpenAI 兼容 / Ollama embedding 与聊天、FTS+向量 RRF 混合召回、预过滤、抽取式/LLM 回答与引用校验、`no_answer`、`cloud_policy` 逐条拦截（含远端 embedding 只索引 cloud_allowed）、多提供商模型设置与独立密钥（只写不读）。
 - **Agent**：工具注册/风险分级/scope/确认/审计、无 LLM 时的确定性计划、有界工具调用循环、流式事件（`agent_start`/`agent_events`/`agent_cancel`）、会话与消息持久化；桌面 Agent 页支持增量回复、工具状态、停止与历史会话继续。
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；默认不采集行为、不存 query 文本、无历史回填。经 CLI/MCP/Agent 使用，**没有桌面记忆视图**。
 - **CLI**：`infoworld` 二进制，16 个顶级 / 31 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
@@ -127,7 +127,7 @@ cargo run -p iw-core --bin export
 - **未实机验证**：真实 whisper-cli + ggml 推理、真实 Tesseract、非 Windows 桌面交互、真实远端 embedding 端点（自动化只用本地 mock）。真实远端 LLM 已于 2026-12-01 在隔离目录验证分类/叙事场景（`docs/mcp-verification-round18.md` §10），但质量、延迟与提示注入未系统评测。PDF/Office/Windows OCR/ffmpeg 转码已在开发机实测。
 - 开发期 PDF 依赖本机 `pdfium.dll`（`IW_PDFIUM_DLL` 或应用目录）；仓库不再附带 spike/venv 内的原生库。
 - 向量检索默认暴力余弦扫描；ANN 索引、Reranker、中文 RAG 自动评测集未实现。
-- 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时切换到 Ollama/OpenAI 兼容模型。
+- 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时在设置「向量检索」中下载内置 ONNX 模型（bge-small/bge-m3/MiniLM）或切换到 Ollama/OpenAI 兼容模型。ONNX Runtime 静态链接进桌面二进制，安装包体积与首次推理内存尚未在安装包上验收。
 - Agent 写工具的策略/确认/审计已实现，但桌面确认交互与批量写工具（link/delete）未实现；CLI 默认只读。
 - 流水线已用真实模型在隔离目录验证分类/叙事场景（项目/旅行/多叙事/增长拆分/孤立单条），但准确率、提示注入、超大关联组件性能与新三视图的真实 Tauri WebView 验收仍未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事浏览为只读，首版只取最近 200 条且成员逐个读取，没有分页加载更多或编辑页。
 - 删除为软删除（隐藏列表/搜索/详情并清理关系与 agent 叙事成员），没有回收站/恢复 UI；桌面 Agent 仍无 delete 工具。

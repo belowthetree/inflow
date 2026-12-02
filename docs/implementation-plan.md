@@ -5,6 +5,8 @@
 
 ## 当前执行状态（2026-12-02）
 
+> **2026-12-03 向量检索设置与应用内 ONNX 推理落地**：设置新增「向量检索」分区，支持应用内 `builtin_onnx`（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2）与 Ollama/OpenAI 兼容两种模式；模型目录、三源下载（ModelScope → hf-mirror → HF）、Range 续传、SHA-256、清单原子写、进度/取消/校验/删除、typed 向量状态、chunk 级重建进度与右上角进度胶囊；远端 embedding 按 `cloud_policy` 只索引 cloud_allowed。任务中心侧栏徽标与“进行中”页签改为 running 任务数。桌面 contract 为 **51 command**（49 数据 + 2 窗口），generated 78 文件。详见 [`implementation-review-round26.md`](implementation-review-round26.md)。当前 workspace **1691 passed / 0 failed / 0 ignored**、桌面 Rust **20 passed**、前端 **22 files / 240 passed** + typecheck/build；内置 bge-small 真实下载与本地推理端到端通过。
+>
 > **2026-12-02 文件检索三视图落地**：按用户确认原型实现全部/分类/叙事浏览；核心新增真实分类计数、存储阶段类别过滤与叙事分页投影，桌面 contract 为 41 command，React 新增 `components/library-workspace/`、独立样式与集合状态。详见 [`implementation-review-round25.md`](implementation-review-round25.md)。当前 workspace **1674 passed / 0 failed / 0 ignored**、桌面 Rust **20 passed**、前端 **20 files / 218 passed** + typecheck/build；最终 Chromium 14 项断言通过。真实 Tauri WebView 与真实核心数据时序仍未验收，叙事首版读取最近 200 条。
 >
 > **2026-12-01 至 2026-12-02 架构优化**：分四阶段落地依赖清理、DTO/command/fixture/wire 契约门禁、typed wire（`decode_wire` 归零）、JobType/设置持久化收敛、Mock fixture 化、8 个后端巨型文件拆分、4 个前端巨型组件拆分与 `iw-memory` 导出面收窄；whisper 模型管理迁移评估后暂缓。逐项实现与验证数字见各模块文档的「变更记录」；当前全量门禁以本文件最新一轮状态为准。

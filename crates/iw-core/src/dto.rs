@@ -1044,3 +1044,156 @@ pub struct WhisperDownloadProgress {
 pub struct WhisperDownloadCancelResult {
     pub cancelled: bool,
 }
+
+// ---------------------------------------------------------------------------
+// Built-in embedding models and vector settings
+// ---------------------------------------------------------------------------
+
+/// The embedding block of `rag_settings` exposed to the settings page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingSettingsView {
+    /// `local_hashing`, `builtin_onnx`, `openai_compatible` or `ollama`.
+    pub provider: String,
+    /// Catalog id for built-in models, the provider model otherwise.
+    pub model: String,
+    pub dimensions: u32,
+    /// Remote endpoint; empty for local providers.
+    pub base_url: String,
+    /// Environment variable name; empty for local providers.
+    pub api_key_env: String,
+}
+
+/// One catalog entry with its local installation state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingModelInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub dimensions: u32,
+    #[ts(type = "number")]
+    pub max_tokens: u32,
+    pub languages: String,
+    pub license: String,
+    pub license_url: String,
+    #[ts(type = "number")]
+    pub download_bytes: u64,
+    pub installed: bool,
+    /// Whether this is the currently selected built-in model.
+    pub selected: bool,
+    /// RFC 3339 installation time; `null` when not installed.
+    pub installed_at: Option<String>,
+}
+
+/// Catalog plus the active built-in selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingModelsStatus {
+    pub models: Vec<EmbeddingModelInfo>,
+    /// Selected catalog id when the provider is `builtin_onnx`.
+    pub active_model: Option<String>,
+    pub downloading: bool,
+}
+
+/// Typed vector-index status (the settings page copy of `vector_index`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingVectorStatus {
+    #[ts(type = "number")]
+    pub generation: i64,
+    #[ts(type = "number")]
+    #[serde(alias = "index_generation")]
+    pub index_generation: i64,
+    #[serde(alias = "provider_id")]
+    pub provider_id: String,
+    pub model: String,
+    pub dimensions: u32,
+    pub status: String,
+    #[ts(type = "number")]
+    #[serde(alias = "chunk_count")]
+    pub chunk_count: u64,
+    #[ts(type = "number")]
+    #[serde(alias = "expected_chunk_count")]
+    pub expected_chunk_count: u64,
+    #[ts(type = "number")]
+    #[serde(alias = "pending_chunks")]
+    pub pending_chunks: u64,
+    pub usable: bool,
+    #[serde(alias = "provider_available")]
+    pub provider_available: bool,
+    #[serde(alias = "last_error")]
+    pub last_error: Option<String>,
+}
+
+/// Everything the embedding settings section needs in one read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingPage {
+    pub settings: EmbeddingSettingsView,
+    pub models: EmbeddingModelsStatus,
+    pub vector: EmbeddingVectorStatus,
+}
+
+/// Partial `embedding` settings update from the descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingSettingsInput {
+    /// Required provider wire value.
+    pub provider: String,
+    /// Catalog id (built-in) or provider model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dimensions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub api_key_env: Option<String>,
+}
+
+/// Progress of the single in-flight built-in model download.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingDownloadProgress {
+    pub active: bool,
+    /// Catalog id of the running download; empty when `active` is false.
+    pub model_id: String,
+    #[ts(type = "number")]
+    pub downloaded_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    /// Relative file being fetched; empty when inactive.
+    pub file: String,
+    #[ts(type = "number")]
+    pub files_done: u32,
+    #[ts(type = "number")]
+    pub files_total: u32,
+}
+
+/// Result of asking the core to cancel the in-flight embedding download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingDownloadCancelResult {
+    pub cancelled: bool,
+}
+
+/// Progress of the in-flight vector rebuild.
+///
+/// The rebuild is one blocking core call; the settings page polls this shape
+/// from a second command. `completed_chunks`/`total_chunks` count chunks, not
+/// batches, and `total_chunks` may be zero until the rebuild snapshots the
+/// active chunk generation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingRebuildProgress {
+    pub active: bool,
+    #[ts(type = "number")]
+    pub completed_chunks: u64,
+    #[ts(type = "number")]
+    pub total_chunks: u64,
+}

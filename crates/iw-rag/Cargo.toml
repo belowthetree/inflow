@@ -10,6 +10,7 @@ iw-storage = { path = "../iw-storage" }
 iw-jobs = { path = "../iw-jobs" }
 blake2.workspace = true
 chrono.workspace = true
+fastembed = { version = "7.8", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "fancy-regex"] }
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

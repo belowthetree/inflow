@@ -21,6 +21,7 @@ mod cloud_migration;
 pub mod core;
 mod desktop;
 pub mod dto;
+mod embedding_models;
 pub mod export;
 mod memory;
 pub mod models;

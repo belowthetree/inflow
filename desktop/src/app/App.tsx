@@ -6,12 +6,15 @@ import { AgentPanel } from "../components/AgentPanel";
 import { DevModeBanner } from "../components/DevModeBanner";
 import { LibraryPage } from "../components/library-workspace/LibraryPage";
 import { SettingsDialog } from "../components/SettingsDialog";
+import type { SettingsSection } from "../components/SettingsDialog";
+import { EmbeddingProgressBadge } from "../components/settings/EmbeddingProgressBadge";
 import { TaskCenter } from "../components/TaskCenter";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
 import { useLibraryCollections } from "../hooks/useLibraryCollections";
 import { useParsingSettings } from "../hooks/useParsingSettings";
+import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import { usePipelineSettings } from "../hooks/usePipelineSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
 import { useWhisperModel } from "../hooks/useWhisperModel";
@@ -80,9 +83,13 @@ export function App({ bridge }: AppProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("agent");
   const [taskOpen, setTaskOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(
+    null,
+  );
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const parsing = useParsingSettings(bridge, settingsOpen);
+  const embedding = useEmbeddingSettings(bridge, settingsOpen);
   const pipeline = usePipelineSettings(bridge, settingsOpen);
   const whisper = useWhisperModel(bridge, settingsOpen, parsing.refresh);
   const providerStorage = useProviderStorageSettings(bridge, settingsOpen);
@@ -234,16 +241,12 @@ export function App({ bridge }: AppProps) {
           >
             <NavIcon name="tasks" />
             <span className="sidebar-action-label">任务中心</span>
-            {jobs.activeCount > 0 ? (
-              <span className="task-badge" aria-label={`${jobs.activeCount} 个进行中任务`}>
-                {jobs.activeCount}
-              </span>
-            ) : jobs.failedCount > 0 ? (
+            {jobs.runningCount > 0 ? (
               <span
-                className="task-badge task-badge-error"
-                aria-label={`${jobs.failedCount} 个失败任务`}
+                className="task-badge"
+                aria-label={`${jobs.runningCount} 个正在进行的任务`}
               >
-                {jobs.failedCount}
+                {jobs.runningCount}
               </span>
             ) : null}
           </button>
@@ -254,7 +257,10 @@ export function App({ bridge }: AppProps) {
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
             title="模型提供商、数据存储、解析引擎与任务流水线"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              setSettingsSection(null);
+              setSettingsOpen(true);
+            }}
           >
             <NavIcon name="settings" />
             <span className="sidebar-action-label">设置</span>
@@ -402,17 +408,33 @@ export function App({ bridge }: AppProps) {
           onSave: pipeline.save,
           onSavePipelineModel: pipeline.saveModel,
         }}
+        embedding={embedding}
         whisper={whisper}
         onPickFiles={() => bridge.pickFiles()}
+        initialSection={settingsSection ?? undefined}
         mock={isMock}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsSection(null);
+        }}
         onRefresh={() => {
           parsing.refresh();
+          embedding.refresh();
           pipeline.refresh();
           providerStorage.refresh();
           whisper.refresh();
         }}
       />
+
+      <div className="app-progress-anchor">
+        <EmbeddingProgressBadge
+          embedding={embedding}
+          onOpen={() => {
+            setSettingsSection("embedding");
+            setSettingsOpen(true);
+          }}
+        />
+      </div>
     </div>
   );
 }

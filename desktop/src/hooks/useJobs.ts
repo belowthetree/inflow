@@ -12,6 +12,8 @@ export interface JobsController {
   state: JobsState;
   error: string | null;
   activeCount: number;
+  /** 当前真正处于 running 的任务数（不含排队/待重试）。 */
+  runningCount: number;
   failedCount: number;
   /** 立即重新读取任务列表与计数。 */
   refresh: () => void;
@@ -155,6 +157,7 @@ export function useJobs(
     state,
     error,
     activeCount,
+    runningCount: counts.running,
     failedCount: counts.failed,
     refresh,
     retry,

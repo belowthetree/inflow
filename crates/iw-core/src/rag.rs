@@ -42,7 +42,7 @@ use iw_domain::limits;
 use iw_domain::retrieval::SearchFilters;
 use iw_domain::{redact_sensitive, ErrorCode, IwError, Result};
 use iw_rag::answer::AnswerService;
-use iw_rag::build_embedding_provider;
+use iw_rag::builtin::catalog;
 use iw_rag::chat::{build_chat_provider, discover_models, probe_chat};
 use iw_rag::contracts::{
     AnswerCitation, AnswerMode, ChatProvider, EmbeddingProvider, HybridHit, HybridSearchResult,
@@ -51,8 +51,8 @@ use iw_rag::contracts::{
 use iw_rag::hybrid::HybridSearcher;
 use iw_rag::settings::{
     load_rag_settings, merge_rag_settings_value, provider_auth_status_from_env,
-    provider_available_from_env, rag_settings_payload_is_legacy, save_rag_settings, ProviderKind,
-    RagSettings,
+    provider_available_from_env, rag_settings_payload_is_legacy, save_rag_settings,
+    EmbeddingProviderKind, ProviderKind, RagSettings,
 };
 use iw_storage::db::Db;
 use iw_storage::index;
@@ -62,7 +62,11 @@ use iw_storage::vectors;
 use serde_json::{json, Map, Value};
 
 use crate::core::IwCore;
-use crate::dto::{ApiKeySource, ModelProviderKind};
+use crate::dto::{
+    ApiKeySource, EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingSettingsInput,
+    EmbeddingSettingsView, EmbeddingVectorStatus, ModelProviderKind,
+};
 use crate::wire::{to_value, ModelListWire, ModelProbeWire, ModelProviderWire, ModelSettingsWire};
 
 /// Stable wire names of the vector-index status when no generation exists.
@@ -93,7 +97,7 @@ impl IwCore {
                 self.secrets().migrate_legacy_api_key(&provider.id)?;
             }
         }
-        if let Some(embedder) = build_optional_embedder(&settings) {
+        if let Some(embedder) = build_optional_embedder(self.db(), &settings) {
             let embedder: &dyn iw_storage::vectors::Embedder = embedder.as_ref();
             vectors::ensure_current(self.db(), embedder)?;
         }
@@ -114,7 +118,7 @@ impl IwCore {
     /// channel as disabled instead of failing the whole request.
     fn optional_embedder(&self) -> Result<(RagSettings, Option<Arc<dyn EmbeddingProvider>>)> {
         let settings = self.load_rag_state()?;
-        let embedder = build_optional_embedder(&settings);
+        let embedder = build_optional_embedder(self.db(), &settings);
         Ok((settings, embedder))
     }
 
@@ -197,11 +201,20 @@ impl IwCore {
     pub fn update_rag_settings(&self, patch: &Value) -> Result<Value> {
         let current = self.load_rag_state()?;
         let merged = merge_rag_settings_value(&current, patch)?;
+        if merged.embedding.provider == EmbeddingProviderKind::BuiltinOnnx
+            && !self.embedding_models().installed(&merged.embedding.model)?
+        {
+            return Err(IwError::validation(
+                "embedding.model",
+                "the selected built-in embedding model is not downloaded",
+            )
+            .with_detail("model", merged.embedding.model.clone()));
+        }
         let embedding_changed = merged.embedding != current.embedding;
         let model_changed = merged.providers != current.providers
             || merged.active_provider != current.active_provider;
         let new_embedder = if embedding_changed {
-            Some(build_embedding_provider(&merged.embedding)?)
+            Some(self.embedder(&merged.embedding)?)
         } else {
             None
         };
@@ -211,6 +224,12 @@ impl IwCore {
             build_chat_provider(&merged.llm(), None)?;
         }
         save_rag_settings(self.db(), &merged)?;
+        if embedding_changed {
+            // The built-in provider cache is keyed by directory/id/width, but a
+            // switch away from `builtin_onnx` must still release the loaded
+            // ONNX session (bge-m3 holds hundreds of MB).
+            self.clear_embedder_cache();
+        }
         if let Some(embedder) = &new_embedder {
             let embedder: &dyn iw_storage::vectors::Embedder = embedder.as_ref();
             vectors::ensure_current(self.db(), embedder)?;
@@ -259,6 +278,175 @@ impl IwCore {
         self.vector_payload(embedder.as_deref())
     }
 
+    /// The embedding settings section in one read.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` while reading settings or the vector row, plus
+    /// `filesystem_error` when a model directory cannot be inspected.
+    pub fn embedding_page(&self) -> Result<EmbeddingPage> {
+        let settings = self.load_rag_state()?;
+        let view = embedding_settings_view(&settings);
+        let mut models = Vec::with_capacity(catalog::MODEL_COUNT);
+        let active = if settings.embedding.provider == EmbeddingProviderKind::BuiltinOnnx {
+            Some(settings.embedding.model.clone())
+        } else {
+            None
+        };
+        for spec in catalog::models() {
+            let install = self.embedding_models().status(spec.id)?;
+            models.push(EmbeddingModelInfo {
+                id: spec.id.to_owned(),
+                name: spec.name.to_owned(),
+                description: spec.description.to_owned(),
+                dimensions: spec.dimensions,
+                max_tokens: spec.max_tokens as u32,
+                languages: spec.languages.to_owned(),
+                license: spec.license.to_owned(),
+                license_url: spec.license_url.to_owned(),
+                download_bytes: spec.total_bytes(),
+                installed: install.installed,
+                selected: active.as_deref() == Some(spec.id),
+                installed_at: install.installed_at,
+            });
+        }
+        let vector: EmbeddingVectorStatus = serde_json::from_value(self.vector_index_status()?)
+            .map_err(|_| IwError::internal("the vector status payload has an unexpected shape"))?;
+        Ok(EmbeddingPage {
+            settings: view,
+            models: EmbeddingModelsStatus {
+                models,
+                active_model: active,
+                downloading: self.embedding_models().progress().active,
+            },
+            vector,
+        })
+    }
+
+    /// Persist one partial `embedding` settings update, without rebuilding.
+    ///
+    /// The provider is built **before** the write so an unusable configuration
+    /// cannot replace the previous one. A built-in model must already be
+    /// installed; selecting it does not start a download. The vector generation
+    /// is deliberately left untouched: the settings page asks the user to run
+    /// [`IwCore::rebuild_vector_index`], which keeps this call fast.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an unknown provider/model, a dimension mismatch
+    /// or a not-downloaded built-in model; provider/`storage_error` otherwise.
+    pub fn save_embedding_settings(&self, input: &EmbeddingSettingsInput) -> Result<EmbeddingPage> {
+        let current = self.load_rag_state()?;
+        let mut embedding = Map::new();
+        embedding.insert("provider".to_owned(), Value::String(input.provider.clone()));
+        if let Some(model) = &input.model {
+            embedding.insert("model".to_owned(), Value::String(model.clone()));
+        }
+        if let Some(dimensions) = input.dimensions {
+            embedding.insert("dimensions".to_owned(), json!(dimensions));
+        }
+        if let Some(base_url) = &input.base_url {
+            embedding.insert("base_url".to_owned(), Value::String(base_url.clone()));
+        }
+        if let Some(api_key_env) = &input.api_key_env {
+            embedding.insert("api_key_env".to_owned(), Value::String(api_key_env.clone()));
+        }
+        let patch = json!({ "embedding": Value::Object(embedding) });
+        let merged = merge_rag_settings_value(&current, &patch)?;
+        if merged.embedding.provider == EmbeddingProviderKind::BuiltinOnnx
+            && !self.embedding_models().installed(&merged.embedding.model)?
+        {
+            return Err(IwError::validation(
+                "embedding.model",
+                "the selected built-in embedding model is not downloaded",
+            )
+            .with_detail("model", merged.embedding.model.clone()));
+        }
+        // Build (do not persist) the provider first: a configuration that
+        // cannot produce a provider must not replace the previous one.
+        let _ = self.embedder(&merged.embedding)?;
+        save_rag_settings(self.db(), &merged)?;
+        self.clear_embedder_cache();
+        self.embedding_page()
+    }
+
+    /// Download one catalog model into `<data>/models/embeddings` (blocking).
+    ///
+    /// The settings page calls this from a blocking command and polls
+    /// [`IwCore::embedding_model_download_progress`] from another command.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an unknown id, `job_state_error` when a download
+    /// is already running, `model_http_error` for transport/verification
+    /// failures, `llm_cancelled` when cancelled and `filesystem_error` for
+    /// local writes.
+    pub fn download_embedding_model(&self, model_id: &str) -> Result<EmbeddingModelsStatus> {
+        self.embedding_models().download(model_id, &|| false)?;
+        self.clear_embedder_cache();
+        let page = self.embedding_page()?;
+        Ok(page.models)
+    }
+
+    /// Ask the in-flight embedding model download to stop.
+    #[must_use]
+    pub fn cancel_embedding_model_download(&self) -> EmbeddingDownloadCancelResult {
+        EmbeddingDownloadCancelResult {
+            cancelled: self.embedding_models().cancel(),
+        }
+    }
+
+    /// Progress of the in-flight embedding model download.
+    #[must_use]
+    pub fn embedding_model_download_progress(&self) -> EmbeddingDownloadProgress {
+        let progress = self.embedding_models().progress();
+        EmbeddingDownloadProgress {
+            active: progress.active,
+            model_id: progress.model_id.unwrap_or_default(),
+            downloaded_bytes: progress.downloaded_bytes,
+            total_bytes: progress.total_bytes,
+            file: progress.file,
+            files_done: progress.files_done,
+            files_total: progress.files_total,
+        }
+    }
+
+    /// Recompute every SHA-256 of an installed built-in model.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an unknown id and `filesystem_error` for local
+    /// I/O; a content mismatch is reported as `Ok(false)`.
+    pub fn verify_embedding_model(&self, model_id: &str) -> Result<bool> {
+        self.embedding_models().verify(model_id)
+    }
+
+    /// Delete one installed model directory.
+    ///
+    /// The selected built-in model cannot be removed; switch the provider or
+    /// select another model first.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an unknown id or the active model,
+    /// `job_state_error` while downloading it and `filesystem_error` on I/O.
+    pub fn delete_embedding_model(&self, model_id: &str) -> Result<EmbeddingModelsStatus> {
+        let settings = self.load_rag_state()?;
+        if settings.embedding.provider == EmbeddingProviderKind::BuiltinOnnx
+            && settings.embedding.model == model_id
+        {
+            return Err(IwError::validation(
+                "model_id",
+                "the active built-in embedding model cannot be deleted",
+            )
+            .with_detail("model", model_id.to_owned()));
+        }
+        self.embedding_models().remove(model_id)?;
+        self.clear_embedder_cache();
+        let page = self.embedding_page()?;
+        Ok(page.models)
+    }
+
     /// Embed every active chunk into a fresh vector generation.
     ///
     /// Unlike startup this is an explicit administrative request: a configured
@@ -272,7 +460,7 @@ impl IwCore {
     /// `vector_index_too_large` / provider / storage errors from the rebuild.
     pub fn rebuild_vector_index(&self) -> Result<Value> {
         let settings = self.load_rag_state()?;
-        let embedder = build_embedding_provider(&settings.embedding)?;
+        let embedder = self.embedder(&settings.embedding)?;
         if !embedder.available() {
             return Err(IwError::new(
                 ErrorCode::EmbeddingUnavailable,
@@ -284,8 +472,41 @@ impl IwCore {
             ));
         }
         let storage_embedder: &dyn iw_storage::vectors::Embedder = embedder.as_ref();
-        vectors::rebuild(self.db(), storage_embedder)?;
+        let progress = self.rebuild_progress_state();
+        if let Ok(mut state) = progress.lock() {
+            *state = EmbeddingRebuildProgress {
+                active: true,
+                completed_chunks: 0,
+                total_chunks: 0,
+            };
+        }
+        let mut on_progress = |done: usize, total: usize| {
+            if let Ok(mut state) = progress.lock() {
+                state.completed_chunks = done as u64;
+                state.total_chunks = total as u64;
+            }
+        };
+        let result = vectors::rebuild_with_progress(self.db(), storage_embedder, &mut on_progress);
+        if let Ok(mut state) = progress.lock() {
+            state.active = false;
+            if result.is_ok() {
+                state.completed_chunks = state.total_chunks;
+            }
+        }
+        result?;
         self.vector_payload(Some(embedder.as_ref()))
+    }
+
+    /// Progress of the in-flight explicit vector rebuild.
+    ///
+    /// Returns the default (inactive, zero counters) after a restart or before
+    /// the first rebuild; this value is never persisted.
+    #[must_use]
+    pub fn vector_rebuild_progress(&self) -> EmbeddingRebuildProgress {
+        self.rebuild_progress_state()
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_default()
     }
 
     /// Build the vector-index status payload from storage state.
@@ -798,7 +1019,7 @@ pub(crate) fn search_hybrid_value(
     filters: &SearchFilters,
 ) -> Result<Value> {
     let settings = load_rag_state(db)?;
-    let embedder = build_optional_embedder(&settings);
+    let embedder = build_optional_embedder(db, &settings);
     let searcher = HybridSearcher::with_config(
         Arc::clone(db),
         embedder,
@@ -825,7 +1046,7 @@ pub(crate) fn ask_value(
     filters: &SearchFilters,
 ) -> Result<Value> {
     let settings = load_rag_state(db)?;
-    let embedder = build_optional_embedder(&settings);
+    let embedder = build_optional_embedder(db, &settings);
     let searcher = HybridSearcher::with_config(
         Arc::clone(db),
         embedder,
@@ -868,8 +1089,21 @@ fn model_provider_kind(raw: &str) -> Result<ModelProviderKind> {
 }
 
 /// Build the configured embedding provider, degrading to `None` on build errors.
-fn build_optional_embedder(settings: &RagSettings) -> Option<Arc<dyn EmbeddingProvider>> {
-    build_embedding_provider(&settings.embedding).ok()
+///
+/// The built-in ONNX models live at `<data>/models/embeddings`; the data root is
+/// derived from the open database path (`<data>/infoworld.db`), so the free
+/// retrieval/answer helpers do not need a back-reference to `IwCore`.
+fn build_optional_embedder(db: &Db, settings: &RagSettings) -> Option<Arc<dyn EmbeddingProvider>> {
+    let models_root = db.path().parent().map(|root| {
+        root.join("models")
+            .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR)
+    });
+    match models_root {
+        Some(root) => {
+            iw_rag::build_embedding_provider_with_models(&settings.embedding, Some(&root)).ok()
+        }
+        None => iw_rag::build_embedding_provider(&settings.embedding).ok(),
+    }
 }
 
 /// Reject keys outside the allowed set without echoing any value.
@@ -923,7 +1157,8 @@ fn providers_patch_with_inheritance(raw: &[Value], current: &RagSettings) -> Vec
 /// The complete embedding-generation status payload (Python field semantics).
 fn vector_status_value(db: &Db, embedder: Option<&dyn EmbeddingProvider>) -> Result<Value> {
     let status = vectors::status(db)?;
-    let progress = vectors::progress(db)?;
+    let remote = embedder.is_some_and(|provider| provider.is_remote());
+    let progress = vectors::progress_for(db, remote)?;
     let chunk_generation = db.read(index::active_generation)?;
     let provider_available = embedder.is_some_and(|provider| provider.available());
     let configured = embedder.is_some();
@@ -981,6 +1216,17 @@ fn vector_status_value(db: &Db, embedder: Option<&dyn EmbeddingProvider>) -> Res
         "provider_available": provider_available,
         "last_error": status.last_error,
     }))
+}
+
+/// The `embedding` block of `rag_settings` as the settings page DTO.
+fn embedding_settings_view(settings: &RagSettings) -> EmbeddingSettingsView {
+    EmbeddingSettingsView {
+        provider: settings.embedding.provider.as_str().to_owned(),
+        model: settings.embedding.model.clone(),
+        dimensions: settings.embedding.dimensions,
+        base_url: settings.embedding.base_url.clone(),
+        api_key_env: settings.embedding.api_key_env.clone(),
+    }
 }
 
 /// The `embedding` block of `rag_status`.

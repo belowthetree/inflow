@@ -190,26 +190,14 @@ pub trait ChatProvider: Send + Sync {
     }
 }
 
-/// Storage-compatible embedding with availability and query convenience.
+/// Storage-compatible embedding with availability.
+///
+/// Query embedding lives on the [`Embedder`] supertrait
+/// (`Embedder::embed_query`), so storage's retrieval path and every provider
+/// share one definition.
 pub trait EmbeddingProvider: Embedder {
     /// Configuration availability only; this method must not probe the network.
     fn available(&self) -> bool;
-
-    /// Embed exactly one query while preserving the provider/model identity.
-    fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
-        let vectors = self.embed(&[query.to_owned()])?;
-        if vectors.len() != 1 {
-            return Err(IwError::new(
-                ErrorCode::EmbeddingProviderError,
-                "embedding provider returned a wrong number of query vectors",
-            )
-            .with_detail("provider", self.provider_id().to_owned()));
-        }
-        match vectors.into_iter().next() {
-            Some(vector) => Ok(vector),
-            None => Err(IwError::internal("one query vector disappeared")),
-        }
-    }
 }
 
 #[cfg(test)]

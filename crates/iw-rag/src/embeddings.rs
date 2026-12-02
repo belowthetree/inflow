@@ -429,6 +429,10 @@ impl Embedder for OpenAICompatibleEmbedding {
         OPENAI_COMPATIBLE_PROVIDER_ID
     }
 
+    fn is_remote(&self) -> bool {
+        !is_loopback_url(&self.config.base_url)
+    }
+
     fn model(&self) -> &str {
         &self.config.model
     }
@@ -441,12 +445,6 @@ impl Embedder for OpenAICompatibleEmbedding {
         validate_texts(texts)?;
         self.embed_validated(texts, "documents")
     }
-}
-
-impl EmbeddingProvider for OpenAICompatibleEmbedding {
-    fn available(&self) -> bool {
-        openai_available(&self.config)
-    }
 
     fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
         validate_text(query, "query")?;
@@ -454,6 +452,12 @@ impl EmbeddingProvider for OpenAICompatibleEmbedding {
             self.embed_validated(&[query.to_owned()], "query")?,
             self.provider_id(),
         )
+    }
+}
+
+impl EmbeddingProvider for OpenAICompatibleEmbedding {
+    fn available(&self) -> bool {
+        openai_available(&self.config)
     }
 }
 
@@ -523,6 +527,10 @@ impl Embedder for OllamaEmbedding {
         OLLAMA_PROVIDER_ID
     }
 
+    fn is_remote(&self) -> bool {
+        !is_loopback_url(&self.config.base_url)
+    }
+
     fn model(&self) -> &str {
         &self.config.model
     }
@@ -535,12 +543,6 @@ impl Embedder for OllamaEmbedding {
         validate_texts(texts)?;
         self.embed_validated(texts)
     }
-}
-
-impl EmbeddingProvider for OllamaEmbedding {
-    fn available(&self) -> bool {
-        ollama_available(&self.config)
-    }
 
     fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
         validate_text(query, "query")?;
@@ -548,6 +550,12 @@ impl EmbeddingProvider for OllamaEmbedding {
             self.embed_validated(&[query.to_owned()])?,
             self.provider_id(),
         )
+    }
+}
+
+impl EmbeddingProvider for OllamaEmbedding {
+    fn available(&self) -> bool {
+        ollama_available(&self.config)
     }
 }
 
@@ -564,7 +572,25 @@ impl EmbeddingProvider for OllamaEmbedding {
 pub fn build_embedding_provider(
     settings: &EmbeddingSettings,
 ) -> Result<Arc<dyn EmbeddingProvider>> {
-    build_embedding_provider_for(settings.provider, settings, None)
+    build_embedding_provider_for(settings.provider, settings, None, None)
+}
+
+/// Build a provider that can resolve a built-in ONNX model directory.
+///
+/// `models_root` is the parent directory holding one subdirectory per built-in
+/// model (`<data>/models/embeddings`). It is ignored by every non-built-in
+/// provider, so callers can pass it unconditionally.
+///
+/// # Errors
+///
+/// The same errors as [`build_embedding_provider`], plus
+/// `embedding_unavailable` when a built-in provider is requested without a
+/// model root or with an unknown catalog id.
+pub fn build_embedding_provider_with_models(
+    settings: &EmbeddingSettings,
+    models_root: Option<&std::path::Path>,
+) -> Result<Arc<dyn EmbeddingProvider>> {
+    build_embedding_provider_for(settings.provider, settings, None, models_root)
 }
 
 /// Build a provider from a raw storage wire name plus settings.
@@ -587,7 +613,7 @@ pub fn build_embedding_provider_from_name(
         IwError::new(ErrorCode::InvalidRagSettings, "unknown embedding provider")
             .with_detail("provider", redact_sensitive(name, 64))
     })?;
-    build_embedding_provider_for(kind, settings, None)
+    build_embedding_provider_for(kind, settings, None, None)
 }
 
 /// Build a provider against an injected transport (tests and future reuse).
@@ -602,18 +628,46 @@ pub fn build_embedding_provider_with_transport(
     settings: &EmbeddingSettings,
     transport: Arc<dyn HttpTransport>,
 ) -> Result<Arc<dyn EmbeddingProvider>> {
-    build_embedding_provider_for(settings.provider, settings, Some(transport))
+    build_embedding_provider_for(settings.provider, settings, Some(transport), None)
 }
 
 fn build_embedding_provider_for(
     kind: EmbeddingProviderKind,
     settings: &EmbeddingSettings,
     transport: Option<Arc<dyn HttpTransport>>,
+    models_root: Option<&std::path::Path>,
 ) -> Result<Arc<dyn EmbeddingProvider>> {
     match kind {
         EmbeddingProviderKind::LocalHashing => Ok(Arc::new(HashingEmbedding::with_dimensions(
             settings.dimensions,
         )?)),
+        EmbeddingProviderKind::BuiltinOnnx => {
+            let spec = crate::builtin::catalog::model(&settings.model).ok_or_else(|| {
+                IwError::new(
+                    ErrorCode::EmbeddingUnavailable,
+                    "unknown built-in embedding model",
+                )
+                .with_detail("model", settings.model.clone())
+            })?;
+            if settings.dimensions != spec.dimensions {
+                return Err(IwError::new(
+                    ErrorCode::EmbeddingDimensionMismatch,
+                    "built-in embedding dimensions do not match the catalog",
+                )
+                .with_detail("expected", spec.dimensions)
+                .with_detail("actual", settings.dimensions));
+            }
+            let root = models_root.ok_or_else(|| {
+                IwError::new(
+                    ErrorCode::EmbeddingUnavailable,
+                    "built-in embedding models are not configured",
+                )
+            })?;
+            Ok(crate::builtin::provider::shared_provider(
+                spec,
+                root.join(spec.id),
+            ))
+        }
         EmbeddingProviderKind::OpenAiCompatible => {
             let transport = match transport {
                 Some(transport) => transport,
@@ -664,6 +718,23 @@ fn api_key(config: &RemoteEmbeddingConfig) -> Option<String> {
         return None;
     }
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Whether a configured endpoint stays on this machine.
+///
+/// Loopback providers (default Ollama, LM Studio, a local vLLM/TEI) may index
+/// `local_only` items: the bytes never leave the host. Anything else — including
+/// a private-LAN address — is treated as remote. A URL that cannot be parsed is
+/// conservatively remote.
+fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.host_str() {
+        Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]") => true,
+        Some(host) => host.starts_with("127."),
+        None => false,
+    }
 }
 
 fn openai_available(config: &RemoteEmbeddingConfig) -> bool {
@@ -1265,6 +1336,26 @@ fn embedding_dimension_mismatch(expected: usize, actual: usize) -> IwError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_embedding_endpoints_are_not_remote() {
+        for url in [
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:1234/v1",
+            "http://localhost:11434",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(is_loopback_url(url), "{url} must stay local");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://192.168.1.5:11434",
+            "http://10.0.0.8:8000/v1",
+            "not a url",
+        ] {
+            assert!(!is_loopback_url(url), "{url} must be remote");
+        }
+    }
 
     #[test]
     fn tokenization_keeps_underscores_and_letters() {

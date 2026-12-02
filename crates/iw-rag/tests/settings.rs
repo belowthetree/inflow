@@ -536,6 +536,55 @@ fn embedding_settings_reject_invalid_values() {
 }
 
 #[test]
+fn builtin_embedding_settings_are_pinned_to_the_catalog() {
+    let builtin = decode_ok(json!({
+        "embedding": {"provider": "builtin_onnx", "model": "bge-small-zh-v1.5"}
+    }));
+    assert_eq!(
+        builtin.embedding.provider,
+        EmbeddingProviderKind::BuiltinOnnx
+    );
+    assert_eq!(builtin.embedding.model, "bge-small-zh-v1.5");
+    assert_eq!(builtin.embedding.dimensions, 512);
+    assert_eq!(builtin.embedding.base_url, "");
+    assert_eq!(builtin.embedding.api_key_env, "");
+
+    let unknown = EmbeddingSettings::from_dict(&object(json!({
+        "provider": "builtin_onnx",
+        "model": "not-a-catalog-model"
+    })))
+    .expect_err("unknown built-in model");
+    assert_eq!(field(&unknown), "embedding.model");
+
+    let wrong_width = EmbeddingSettings::from_dict(&object(json!({
+        "provider": "builtin_onnx",
+        "model": "bge-m3",
+        "dimensions": 512
+    })))
+    .expect_err("catalog dimensions are fixed");
+    assert_eq!(field(&wrong_width), "embedding.dimensions");
+
+    let remote = decode_ok(json!({
+        "embedding": {
+            "provider": "openai_compatible",
+            "base_url": "https://api.example.test/v1",
+            "model": "text-embedding-3-small",
+            "dimensions": 1536,
+            "api_key_env": "EMBED_KEY"
+        }
+    }));
+    let merged = merge_ok(&remote, json!({"embedding": {"provider": "builtin_onnx"}}));
+    assert_eq!(
+        merged.embedding.provider,
+        EmbeddingProviderKind::BuiltinOnnx
+    );
+    assert_eq!(merged.embedding.model, "bge-small-zh-v1.5");
+    assert_eq!(merged.embedding.dimensions, 512);
+    assert_eq!(merged.embedding.base_url, "");
+    assert_eq!(merged.embedding.api_key_env, "");
+}
+
+#[test]
 fn embedding_settings_accept_remote_configuration_and_boundaries() {
     let ollama =
         EmbeddingSettings::from_parts(EmbeddingProviderKind::Ollama, "bge-m3", 1024, "", "", 30.0)

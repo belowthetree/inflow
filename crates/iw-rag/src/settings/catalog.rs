@@ -62,6 +62,7 @@ const DEFAULT_OLLAMA_EMBEDDING_MODEL: &str = "bge-m3";
 pub(super) fn default_embedding_model(provider: &str) -> &'static str {
     match provider {
         "local_hashing" => LOCAL_HASHING_MODEL,
+        "builtin_onnx" => crate::builtin::catalog::DEFAULT_MODEL_ID,
         "ollama" => DEFAULT_OLLAMA_EMBEDDING_MODEL,
         _ => "",
     }
@@ -71,6 +72,7 @@ pub(super) fn default_embedding_model(provider: &str) -> &'static str {
 pub(super) fn default_embedding_dimensions(provider: &str) -> u32 {
     match provider {
         "local_hashing" => limits::LOCAL_HASHING_DIMENSIONS,
+        "builtin_onnx" => crate::builtin::catalog::default_model().dimensions,
         "openai_compatible" => 1536,
         "ollama" => 1024,
         _ => limits::LOCAL_HASHING_DIMENSIONS,

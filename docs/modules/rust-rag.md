@@ -15,6 +15,7 @@
 | `src/contracts.rs` | M4 公共检索、回答、ChatProvider 与 EmbeddingProvider 契约 |
 | `src/lib.rs` | crate 公开出口 |
 | `src/embeddings.rs` | 本地 hashing 向量、Python 参考兼容、向量/文本/批量校验 |
+| `src/builtin/**` | 内置 ONNX 模型目录（3 个）、pin 的文件/SHA256/许可、fastembed 本地推理 provider 与进程内缓存 |
 | `src/embed_handler.rs` | 真实 EmbedDocument handler 与 guarded 增量向量写入 |
 | `src/hybrid.rs` | FTS/向量 RRF、降级、状态进度与上下文预算 |
 | `src/settings/**` | rag_settings v2、迁移/合并与提供商状态纯逻辑：`types`/`validation`/`store`/`catalog`/`secrets` |
@@ -31,6 +32,16 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - `HashingEmbedding` 默认 `local_hashing/hashing-v2-384`，16–8192 维；词元 casefold、CJK 单字 0.5/重叠二元 1.0、BLAKE2b-64 定位/符号与 1+ln(count) 权重，f64 L2 归一后 f32 输出。固定维度/有限值，单文本 32000 字、单次 1024 条；零特征输出零向量。与 Python 参考向量和 CJK/混合 token 相似度在 1e-6 内一致。
 - `EmbedHandler` 只按 job item/revision 处理当前 document/chunks。`ensure_current` 后用 `index_item_with_guard` 增量写入，guard 在活动代际复核后、delete/insert 前同事务重读 job running 与 item revision；取消 Skip 零写，stale revision 回滚并 fatal，Worker 不覆盖取消。
 - 删除/secret/无当前文档或 chunks 为幂等成功；provider 不可用/临时模型网络/I/O/存储/internal 与代际竞争可重试，非法输入、revision/维度/永久索引错误 fatal。core 已同时注册 parse/embed；首次 ensure 可能同步重建。
+
+### 内置 ONNX 向量模型（应用内推理）
+
+- `builtin_onnx` 是第四个 embedding provider（wire 名 `builtin_onnx`），与 `local_hashing`/`openai_compatible`/`ollama` 并列。设置里的 `model` 是冻结目录 id：`bge-small-zh-v1.5`（512 维，默认）、`bge-m3`（1024 维，8192 上下文）、`all-MiniLM-L6-v2`（384 维，英文）。
+- `builtin::catalog` 编译进每个模型的维度、上下文、pooling（BGE 用 CLS，MiniLM 用 mean）、query/document 前缀、许可、5 个文件的精确字节数与 SHA-256，以及 ModelScope → hf-mirror → Hugging Face 三个固定下载源；调用方只能传目录 id，不能传 URL 或路径。
+- `builtin::provider::BuiltinOnnxEmbedding` 用 `fastembed`（ONNX Runtime + tokenizers）加载用户目录里的 `model_int8.onnx` + tokenizer 四件套；**构造不读文件**，首个 `embed` 才加载会话并缓存在 provider 内。`available()` 只做文件存在/长度检查，不探测网络、不加载模型。批量 32，线程数取 `available_parallelism` 上限 4，输出再次校验维度/有限值（fastembed 已做 L2 归一）。检索路径调用 storage `Embedder::embed_query`，内置 provider 用 `query_prefix`，批量文档用 `document_prefix`，两条前缀不会混用。
+- 进程级 provider 缓存以 `(目录, 模型 id, 维度)` 为键，检索、worker、状态读取复用同一个 ONNX 会话；下载/删除/切换（含通用 `update_rag_settings`）后由 core 调 `clear_model_cache()`。
+- `EmbeddingSettings::normalize` 对 `builtin_onnx` 强制目录 id 与目录维度，拒绝 `base_url`/`api_key_env`；`merge` 从远端切到内置时清空这两个字段并填默认模型/维度。
+- `build_embedding_provider_with_models(settings, models_root)` 是带模型目录的构造入口；旧的 `build_embedding_provider` 对 `builtin_onnx` 返回 `embedding_unavailable`（测试/非 core 调用不会猜目录）。
+- 远端 provider 的 `Embedder::is_remote()` 按端点判定：loopback（`localhost`/`127.0.0.0/8`/`::1`，例如默认 Ollama、LM Studio）视为本地，仍索引 `local_only`；其他地址（含私网）视为远端，storage 的重建、索引、覆盖计数与 pending 回填只选 `cloud_allowed`。查询向量本身仍会发给远端/本地服务。
 
 ### hybrid RRF 与上下文
 
@@ -75,15 +86,17 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 已知限制
 
-本地/远端向量、EmbedHandler、hybrid RRF、rag_settings v2、HTTP、聊天/流式、模型操作、回答与 core 集成均已验收。casefold 的完整 Unicode full-fold 仍有边界；并发代际移动沿用 storage 返回 0 的语义。真实远端 provider/TLS/工具方言、非 Windows 秘密分支与真实 I/O 故障注入未验证；桌面模型设置/whisper 模型 command 已在 M7 交付，真实远端模型与真实大模型下载/推理未在 GUI 实机验收。
+本地/远端向量、EmbedHandler、hybrid RRF、rag_settings v2、HTTP、聊天/流式、模型操作、回答与 core 集成均已验收。内置 ONNX 推理把 `fastembed`（ONNX Runtime + tokenizers）引入 `iw-rag`：Windows 静态链接 ONNX Runtime，二进制明显变大；`bge-m3` 加载需数百 MB 内存，暂只支持 CPU、批量 32、无 GPU/DirectML 选择；目录只有 3 个模型，导入自定义 ONNX 未提供。casefold 的完整 Unicode full-fold 仍有边界；并发代际移动沿用 storage 返回 0 的语义。真实远端 provider/TLS/工具方言、非 Windows 秘密分支与真实 I/O 故障注入未验证；桌面模型设置/whisper 模型 command 已在 M7 交付。内置 bge-small 的 ONNX 加载与 512 维嵌入已用真实下载文件实测（约 0.15 s），但应用内下载/取消/续传与桌面界面尚未实机验收。
 
 ## 测试
 
-- 内联 **21**；embeddings 15、embed_handler 9、hybrid 19、settings 48、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25。`iw-rag` 合计 **217 passed / 0 failed / 0 ignored**；回答顺序/并行各 **25 passed**。
+- 内联 **28**；embeddings 15、embed_handler 9、hybrid 19、settings 48、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25。`iw-rag` 合计 **218 passed / 0 failed / 0 ignored**；回答顺序/并行各 **25 passed**。
+- 本轮新增：`builtin::catalog` 4 项（id 唯一/文件齐全/三源 URL/维度）、`builtin::provider` 2 项（缺文件不可用、身份稳定）、`embeddings::tests::loopback_embedding_endpoints_are_not_remote`；`tests/settings.rs` 新增 `builtin_embedding_settings_are_pinned_to_the_catalog`（unknown model、维度不符、merge 清空远端字段）。`cargo test -p iw-rag --lib` **28 passed**；`--test settings` **49 passed**；ONNX 真实加载用临时 spike 实测（bge-small int8、512 维、0.15 s，验证后移除测试文件）；真实 bge-small 下载 + 本地推理另已端到端通过。
 - 全仓 **950 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过；桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck 通过；旧 RAG+模型设置规格 **216 passed**，真实端点未验证。
 
 ## 变更记录
 
+- 2026-12-02：新增 `builtin_onnx` 内置 ONNX 向量模型（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2）：冻结目录（维度、pooling、前缀、许可、5 文件 SHA-256、三源 URL）、fastembed 用户自定义模型加载、进程级会话缓存、`build_embedding_provider_with_models`、设置强制目录维度/清空远端字段、远端 `Embedder::is_remote`。涉及 `crates/iw-rag/src/{builtin/**,settings/{types,catalog,validation}.rs,embeddings.rs,lib.rs,hybrid.rs}`、`tests/{settings.rs,builtin_spike.rs}`；验证：`cargo test -p iw-rag --lib` **27 passed**、`--test settings` **49 passed**、真实 bge-small int8 加载/嵌入 0.15 s。
 - 2026-12-02：架构优化 Phase 2：`settings/store.rs` 的私有 `read_metadata` 与保存 SQL 收敛到 `iw_storage::db::{read_metadata,write_metadata,storage_error}`；v1→v2 迁移、decode 与 validation 语义不变。涉及 `crates/iw-rag/src/settings/store.rs`；验证：`cargo test -p iw-rag` **217 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-12-01：架构优化 Phase 1：`settings.rs` 2374 行拆为 `settings/**`（types/validation/store/catalog/secrets），`chat.rs` 1933 行拆为 `chat/**`（openai/ollama/stream/discover）；`lib.rs` 与公开签名不变，v1→v2 迁移与密钥来源判定未改。涉及 `crates/iw-rag/src/{settings,chat}`；验证：`cargo test -p iw-rag` **217 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-11-29：M8 T1 更新桌面接入状态（M7 已交付模型设置/whisper 模型 command；真实远端模型与 GUI 大模型下载仍未验证）；涉及 `docs/modules/rust-rag.md`；验证：全仓门禁见 round17。

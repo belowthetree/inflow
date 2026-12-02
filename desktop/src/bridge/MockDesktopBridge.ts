@@ -18,6 +18,15 @@ import type {
   CategorySummary,
   DeleteItemResult,
   DesktopBridgeInfo,
+  EmbeddingDownloadCancelResult,
+  EmbeddingDownloadProgress,
+  EmbeddingModelInfo,
+  EmbeddingModelsStatus,
+  EmbeddingPage,
+  EmbeddingRebuildProgress,
+  EmbeddingSettingsInput,
+  EmbeddingSettingsView,
+  EmbeddingVectorStatus,
   JobCounts,
   JobDetails,
   JobStatus,
@@ -91,6 +100,52 @@ const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
   ollama: ["qwen2.5:7b", "llama3.2:3b", "bge-m3"],
 };
 
+/** 浏览器预览的内置 ONNX 模型目录，与核心目录的公开字段一致。 */
+const MOCK_EMBEDDING_CATALOG: EmbeddingModelInfo[] = [
+  {
+    id: "bge-small-zh-v1.5",
+    name: "BGE Small 中文",
+    description: "体积最小、速度最快的中文模型，适合作为默认选择。",
+    dimensions: 512,
+    maxTokens: 512,
+    languages: "中文",
+    license: "MIT",
+    licenseUrl: "https://huggingface.co/BAAI/bge-small-zh-v1.5",
+    downloadBytes: 24_343_727,
+    installed: false,
+    selected: false,
+    installedAt: null,
+  },
+  {
+    id: "bge-m3",
+    name: "BGE-M3 多语",
+    description: "质量最好、支持 8192 上下文的多语模型；下载与内存占用较大。",
+    dimensions: 1024,
+    maxTokens: 8192,
+    languages: "中文 / 英文 / 多语",
+    license: "MIT",
+    licenseUrl: "https://huggingface.co/BAAI/bge-m3",
+    downloadBytes: 585_542_422,
+    installed: false,
+    selected: false,
+    installedAt: null,
+  },
+  {
+    id: "all-MiniLM-L6-v2",
+    name: "MiniLM 英文",
+    description: "最小的英文模型，速度快；中文内容不建议使用。",
+    dimensions: 384,
+    maxTokens: 256,
+    languages: "英文",
+    license: "Apache-2.0",
+    licenseUrl: "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
+    downloadBytes: 23_685_172,
+    installed: false,
+    selected: false,
+    installedAt: null,
+  },
+];
+
 /**
  * 浏览器预览的流水线工序定义。
  *
@@ -146,6 +201,29 @@ export class MockDesktopBridge implements DesktopBridge {
     model: string;
   } | null = null;
   private providerKeys = new Map<string, string>();
+  /** 浏览器预览的 embedding 设置与内置模型安装状态（仅内存）。 */
+  private embeddingSettings: EmbeddingSettingsView = {
+    provider: "builtin_onnx",
+    model: "bge-small-zh-v1.5",
+    dimensions: 512,
+    baseUrl: "",
+    apiKeyEnv: "",
+  };
+  private installedEmbeddingModels = new Set<string>(["bge-small-zh-v1.5"]);
+  private embeddingVector: EmbeddingVectorStatus = {
+    generation: 3,
+    indexGeneration: 2,
+    providerId: "builtin_onnx",
+    model: "bge-small-zh-v1.5",
+    dimensions: 512,
+    status: "ready",
+    chunkCount: 12,
+    expectedChunkCount: 12,
+    pendingChunks: 0,
+    usable: true,
+    providerAvailable: true,
+    lastError: null,
+  };
   private agentRuns = new Map<string, MockAgentRun>();
   private agentSessions = new Map<
     string,
@@ -973,6 +1051,182 @@ export class MockDesktopBridge implements DesktopBridge {
       detail: "浏览器预览没有语音转写引擎；路径只在当前实例内存中生效",
     };
     return this.snapshotWhisperStatus();
+  }
+
+  async getEmbeddingPage(): Promise<EmbeddingPage> {
+    await this.wait();
+    return this.embeddingPage();
+  }
+
+  async saveEmbeddingSettings(
+    input: EmbeddingSettingsInput,
+  ): Promise<EmbeddingPage> {
+    await this.wait();
+    const provider = input.provider.trim().toLowerCase();
+    if (
+      !["local_hashing", "builtin_onnx", "ollama", "openai_compatible"].includes(
+        provider,
+      )
+    ) {
+      throw new DesktopBridgeError("未知的嵌入提供商。", "validation_error");
+    }
+    let model = this.embeddingSettings.model;
+    let dimensions = this.embeddingSettings.dimensions;
+    let baseUrl = "";
+    let apiKeyEnv = "";
+    if (provider === "builtin_onnx") {
+      const spec = MOCK_EMBEDDING_CATALOG.find(
+        (entry) => entry.id === (input.model ?? this.embeddingSettings.model),
+      );
+      if (!spec) {
+        throw new DesktopBridgeError("未知的内置向量模型。", "validation_error");
+      }
+      if (!this.installedEmbeddingModels.has(spec.id)) {
+        throw new DesktopBridgeError(
+          "该内置模型尚未下载，请先下载再启用。",
+          "validation_error",
+        );
+      }
+      model = spec.id;
+      dimensions = spec.dimensions;
+    } else if (provider === "local_hashing") {
+      model = "hashing-v2";
+      dimensions = input.dimensions ?? 384;
+    } else {
+      model = (input.model ?? "").trim();
+      if (!model) {
+        throw new DesktopBridgeError(
+          "请填写向量模型名称。",
+          "validation_error",
+        );
+      }
+      dimensions = input.dimensions ?? (provider === "ollama" ? 1024 : 1536);
+      baseUrl = (
+        input.baseUrl ??
+        (provider === "ollama" ? "http://127.0.0.1:11434" : "")
+      ).trim();
+      if (provider === "openai_compatible" && !baseUrl) {
+        throw new DesktopBridgeError(
+          "OpenAI 兼容提供商需要 Base URL。",
+          "validation_error",
+        );
+      }
+      apiKeyEnv = (input.apiKeyEnv ?? "").trim();
+    }
+    this.embeddingSettings = {
+      provider,
+      model,
+      dimensions,
+      baseUrl,
+      apiKeyEnv,
+    };
+    // 设置变了但 Mock 不会真的嵌入：把向量状态标成需要重建，重建按钮可恢复。
+    this.embeddingVector = {
+      ...this.embeddingVector,
+      providerId: provider === "builtin_onnx" ? "builtin_onnx" : provider,
+      model,
+      dimensions,
+      status: "empty",
+      usable: false,
+      pendingChunks: this.embeddingVector.expectedChunkCount,
+      lastError: "设置已更改，需要重建向量",
+    };
+    return this.embeddingPage();
+  }
+
+  async downloadEmbeddingModel(_modelId: string): Promise<EmbeddingModelsStatus> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "浏览器预览不支持下载模型；请在桌面应用中下载。",
+      "unsupported_operation",
+    );
+  }
+
+  async cancelEmbeddingModelDownload(): Promise<EmbeddingDownloadCancelResult> {
+    return { cancelled: false };
+  }
+
+  async embeddingModelDownloadProgress(): Promise<EmbeddingDownloadProgress> {
+    return {
+      active: false,
+      modelId: "",
+      downloadedBytes: 0,
+      totalBytes: 0,
+      file: "",
+      filesDone: 0,
+      filesTotal: 0,
+    };
+  }
+
+  async getVectorRebuildProgress(): Promise<EmbeddingRebuildProgress> {
+    return { active: false, completedChunks: 0, totalChunks: 0 };
+  }
+
+  async deleteEmbeddingModel(modelId: string): Promise<EmbeddingModelsStatus> {
+    await this.wait();
+    if (
+      this.embeddingSettings.provider === "builtin_onnx" &&
+      this.embeddingSettings.model === modelId
+    ) {
+      throw new DesktopBridgeError(
+        "使用中的内置模型不能删除，请先切换模型。",
+        "validation_error",
+      );
+    }
+    if (!this.installedEmbeddingModels.has(modelId)) {
+      throw new DesktopBridgeError("该模型尚未安装。", "validation_error");
+    }
+    this.installedEmbeddingModels.delete(modelId);
+    return this.embeddingPage().models;
+  }
+
+  async verifyEmbeddingModel(modelId: string): Promise<boolean> {
+    await this.wait();
+    return this.installedEmbeddingModels.has(modelId);
+  }
+
+  async getVectorStatus(): Promise<EmbeddingVectorStatus> {
+    return { ...this.embeddingVector };
+  }
+
+  async rebuildVectorIndex(): Promise<EmbeddingVectorStatus> {
+    await this.wait();
+    const expected = this.embeddingVector.expectedChunkCount;
+    this.embeddingVector = {
+      ...this.embeddingVector,
+      status: "ready",
+      usable: true,
+      pendingChunks: 0,
+      chunkCount: expected,
+      expectedChunkCount: expected,
+      lastError: null,
+    };
+    return { ...this.embeddingVector };
+  }
+
+  private embeddingPage(): EmbeddingPage {
+    const activeModel =
+      this.embeddingSettings.provider === "builtin_onnx"
+        ? this.embeddingSettings.model
+        : null;
+    const models = MOCK_EMBEDDING_CATALOG.map((model) => {
+      const installed = this.installedEmbeddingModels.has(model.id);
+      return {
+        ...model,
+        installed,
+        selected: activeModel === model.id,
+        installedAt: installed ? "2026-12-02T12:00:00Z" : null,
+      };
+    });
+    return {
+      settings: { ...this.embeddingSettings },
+      models: {
+        models,
+        activeModel,
+        downloading: false,
+      },
+      vector: { ...this.embeddingVector },
+    };
   }
 
   private applyMockModelPath(rawPath: string): void {

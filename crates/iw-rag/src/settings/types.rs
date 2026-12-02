@@ -82,6 +82,8 @@ impl fmt::Display for ProviderKind {
 pub enum EmbeddingProviderKind {
     /// The in-process hashing embedder (offline default).
     LocalHashing,
+    /// An in-process ONNX model from the built-in catalog.
+    BuiltinOnnx,
     /// Any OpenAI-compatible `/embeddings` endpoint.
     OpenAiCompatible,
     /// Local Ollama `/api/embed` endpoint.
@@ -90,13 +92,19 @@ pub enum EmbeddingProviderKind {
 
 impl EmbeddingProviderKind {
     /// Every embedding provider kind, in canonical order.
-    pub const ALL: [Self; 3] = [Self::LocalHashing, Self::OpenAiCompatible, Self::Ollama];
+    pub const ALL: [Self; 4] = [
+        Self::LocalHashing,
+        Self::BuiltinOnnx,
+        Self::OpenAiCompatible,
+        Self::Ollama,
+    ];
 
     /// The stable snake_case wire value.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::LocalHashing => "local_hashing",
+            Self::BuiltinOnnx => "builtin_onnx",
             Self::OpenAiCompatible => "openai_compatible",
             Self::Ollama => "ollama",
         }
@@ -107,6 +115,7 @@ impl EmbeddingProviderKind {
     pub fn from_wire(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "local_hashing" => Some(Self::LocalHashing),
+            "builtin_onnx" => Some(Self::BuiltinOnnx),
             "openai_compatible" => Some(Self::OpenAiCompatible),
             "ollama" => Some(Self::Ollama),
             _ => None,
@@ -262,6 +271,7 @@ impl EmbeddingSettings {
             MIN_TIMEOUT_SECONDS,
             MAX_TIMEOUT_SECONDS,
         )?;
+        let mut dimensions = dimensions;
         let model = match self.provider {
             EmbeddingProviderKind::LocalHashing => {
                 if !base_url.is_empty() {
@@ -271,6 +281,37 @@ impl EmbeddingSettings {
                     ));
                 }
                 LOCAL_HASHING_MODEL.to_owned()
+            }
+            EmbeddingProviderKind::BuiltinOnnx => {
+                if !base_url.is_empty() {
+                    return Err(IwError::validation(
+                        "embedding.base_url",
+                        "embedding.base_url is not used by a built-in model",
+                    ));
+                }
+                if !api_key_env.is_empty() {
+                    return Err(IwError::validation(
+                        "embedding.api_key_env",
+                        "embedding.api_key_env is not used by a built-in model",
+                    ));
+                }
+                let spec = crate::builtin::catalog::model(&model).ok_or_else(|| {
+                    let allowed: Vec<&str> = crate::builtin::catalog::models()
+                        .iter()
+                        .map(|model| model.id)
+                        .collect();
+                    IwError::validation("embedding.model", "unknown built-in embedding model")
+                        .with_detail("allowed", allowed)
+                })?;
+                if dimensions != spec.dimensions {
+                    return Err(IwError::validation(
+                        "embedding.dimensions",
+                        "embedding.dimensions is fixed by the built-in model",
+                    )
+                    .with_detail("expected", spec.dimensions));
+                }
+                dimensions = spec.dimensions;
+                spec.id.to_owned()
             }
             EmbeddingProviderKind::OpenAiCompatible => {
                 if base_url.is_empty() {
@@ -333,13 +374,20 @@ impl EmbeddingSettings {
             "unknown embedding setting",
         )?;
         let provider = decode_embedding_provider(value)?;
+        let (default_model, default_dimensions) = match provider {
+            EmbeddingProviderKind::BuiltinOnnx => {
+                let spec = crate::builtin::catalog::default_model();
+                (spec.id, spec.dimensions)
+            }
+            _ => (LOCAL_HASHING_MODEL, limits::LOCAL_HASHING_DIMENSIONS),
+        };
         let model = optional_text(
             value,
             "model",
             "embedding.model",
             limits::MAX_SETTING_MODEL_CHARS,
         )?
-        .unwrap_or_else(|| LOCAL_HASHING_MODEL.to_owned());
+        .unwrap_or_else(|| default_model.to_owned());
         let dimensions = decode_u32(
             value,
             "dimensions",
@@ -347,7 +395,7 @@ impl EmbeddingSettings {
             limits::MIN_EMBEDDING_DIMENSIONS,
             limits::MAX_EMBEDDING_DIMENSIONS,
         )?
-        .unwrap_or(limits::LOCAL_HASHING_DIMENSIONS);
+        .unwrap_or(default_dimensions);
         let base_url = optional_text(
             value,
             "base_url",

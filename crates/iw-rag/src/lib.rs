@@ -4,6 +4,7 @@
 //! storage/vector abstraction: the crate uses `iw-storage` and `iw-domain` types.
 
 pub mod answer;
+pub mod builtin;
 pub mod chat;
 pub mod contracts;
 pub mod embed_handler;
@@ -34,10 +35,10 @@ pub use contracts::{
 pub use embed_handler::EmbedHandler;
 pub use embeddings::{
     build_embedding_provider, build_embedding_provider_from_name,
-    build_embedding_provider_with_transport, cosine_similarity, normalize_vector,
-    validate_dimensions, validate_text, validate_texts, HashingEmbedding, OllamaEmbedding,
-    OpenAICompatibleEmbedding, RemoteEmbeddingConfig, DEFAULT_EMBED_BATCH_SIZE,
-    DEFAULT_OLLAMA_EMBEDDING_DIMENSIONS, DEFAULT_OLLAMA_EMBEDDING_MODEL,
+    build_embedding_provider_with_models, build_embedding_provider_with_transport,
+    cosine_similarity, normalize_vector, validate_dimensions, validate_text, validate_texts,
+    HashingEmbedding, OllamaEmbedding, OpenAICompatibleEmbedding, RemoteEmbeddingConfig,
+    DEFAULT_EMBED_BATCH_SIZE, DEFAULT_OLLAMA_EMBEDDING_DIMENSIONS, DEFAULT_OLLAMA_EMBEDDING_MODEL,
     DEFAULT_REMOTE_EMBEDDING_TIMEOUT_SECONDS, LOCAL_HASHING_DIMENSIONS, LOCAL_HASHING_MODEL,
     LOCAL_HASHING_PROVIDER_ID, MAX_EMBEDDING_DIMENSIONS, MAX_EMBEDDING_TEXTS,
     MAX_EMBEDDING_TEXT_CHARS, MAX_EMBED_BATCH, MIN_EMBEDDING_DIMENSIONS, OLLAMA_PROVIDER_ID,

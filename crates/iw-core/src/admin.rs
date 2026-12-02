@@ -219,7 +219,7 @@ impl IwCore {
             .with_detail("max", 1000));
         }
         let settings = crate::rag::load_rag_state(self.db())?;
-        let embedder = iw_rag::build_embedding_provider(&settings.embedding)?;
+        let embedder = self.embedder(&settings.embedding)?;
         if !embedder.available() {
             return Err(IwError::new(
                 ErrorCode::EmbeddingUnavailable,
@@ -229,7 +229,7 @@ impl IwCore {
         }
         let storage_embedder: &dyn vectors::Embedder = embedder.as_ref();
         let embedded_chunks = vectors::index_pending(self.db(), storage_embedder, limit)?;
-        let pending = vectors::pending_items(self.db(), limit.min(100))?;
+        let pending = vectors::pending_items_for(self.db(), limit.min(100), embedder.is_remote())?;
         let pending_items: Vec<String> = pending.iter().map(ToString::to_string).collect();
         let vector_index = self.vector_index_status()?;
         Ok(json!({
@@ -247,7 +247,7 @@ impl IwCore {
         let Ok(settings) = crate::rag::load_rag_state(self.db()) else {
             return;
         };
-        let Ok(embedder) = iw_rag::build_embedding_provider(&settings.embedding) else {
+        let Ok(embedder) = self.embedder(&settings.embedding) else {
             return;
         };
         if !embedder.available() {

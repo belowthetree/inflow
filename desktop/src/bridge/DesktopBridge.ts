@@ -14,6 +14,13 @@ import type {
   CategorySummary,
   DeleteItemResult,
   DesktopBridgeInfo,
+  EmbeddingDownloadCancelResult,
+  EmbeddingDownloadProgress,
+  EmbeddingModelsStatus,
+  EmbeddingPage,
+  EmbeddingRebuildProgress,
+  EmbeddingSettingsInput,
+  EmbeddingVectorStatus,
   JobCounts,
   JobDetails,
   JobStatus,
@@ -180,6 +187,34 @@ export interface DesktopBridge {
   importWhisperModel(path: string): Promise<WhisperModelStatus>;
   /** 校验并选中一个已存在的本机 ggml 文件（不复制）。 */
   setWhisperModelPath(path: string): Promise<WhisperModelStatus>;
+  /**
+   * 向量检索设置页：embedding 设置、内置 ONNX 模型目录与安装状态、
+   * 当前向量代际状态一次读取。读取不触发下载或重建。
+   */
+  getEmbeddingPage(): Promise<EmbeddingPage>;
+  /**
+   * 保存 embedding 设置，不重建索引。选择内置模型时该模型必须已下载；
+   * 成功后界面应提示用户重建向量。
+   */
+  saveEmbeddingSettings(input: EmbeddingSettingsInput): Promise<EmbeddingPage>;
+  /**
+   * 下载一个内置模型（阻塞到完成）；下载期间轮询
+   * `embeddingModelDownloadProgress`，取消经 `cancelEmbeddingModelDownload`。
+   */
+  downloadEmbeddingModel(modelId: string): Promise<EmbeddingModelsStatus>;
+  cancelEmbeddingModelDownload(): Promise<EmbeddingDownloadCancelResult>;
+  /** 单次内置模型下载的进度；没有进行中的下载时 active=false。 */
+  embeddingModelDownloadProgress(): Promise<EmbeddingDownloadProgress>;
+  /** 删除一个未使用的内置模型目录。 */
+  deleteEmbeddingModel(modelId: string): Promise<EmbeddingModelsStatus>;
+  /** 重新校验已安装模型的 SHA-256；不匹配返回 false。 */
+  verifyEmbeddingModel(modelId: string): Promise<boolean>;
+  /** 当前向量代际的 typed 状态（与 rag_status.vector_index 同源）。 */
+  getVectorStatus(): Promise<EmbeddingVectorStatus>;
+  /** 全量重建向量代际（阻塞，可能很久）；失败原样抛核心错误。 */
+  rebuildVectorIndex(): Promise<EmbeddingVectorStatus>;
+  /** 重建期间轮询的 chunk 级进度；没有进行中的重建时 active=false。 */
+  getVectorRebuildProgress(): Promise<EmbeddingRebuildProgress>;
   /**
    * 打开本机多选文件对话框，返回用户显式选择的绝对路径。
    * 取消选择返回空数组；浏览器 Mock 返回空数组。

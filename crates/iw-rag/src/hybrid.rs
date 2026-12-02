@@ -338,8 +338,13 @@ impl HybridSearcher {
         let usable = bound && identity_matches && provider_available;
         // "Incomplete" means a current-revision chunk has no vector in the
         // active generation. Storage counts the exact coverage without this
-        // layer writing SQL or limiting the result to one pending item.
-        let progress = vectors::progress(&self.db)?;
+        // layer writing SQL or limiting the result to one pending item; a
+        // remote embedder scopes the count to cloud_allowed rows.
+        let remote = self
+            .embedder
+            .as_deref()
+            .is_some_and(|provider| provider.is_remote());
+        let progress = vectors::progress_for(&self.db, remote)?;
         let incomplete = usable && progress.pending_chunks > 0;
 
         let degraded_reason = if status_text == STATUS_DISABLED {

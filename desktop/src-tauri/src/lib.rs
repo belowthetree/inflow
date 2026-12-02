@@ -19,7 +19,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// 启动桌面壳。
 ///
 /// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
-/// Worker，并以 `Arc<IwCore>` 管理。全部 39 个数据 command 按领域拆在
+/// Worker，并以 `Arc<IwCore>` 管理。全部 49 个数据 command 按领域拆在
 /// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `iw-core`
 /// 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
@@ -93,6 +93,16 @@ pub fn run() {
             commands::whisper::whisper_model_download_progress,
             commands::whisper::import_whisper_model,
             commands::whisper::set_whisper_model_path,
+            commands::embedding::get_embedding_page,
+            commands::embedding::save_embedding_settings,
+            commands::embedding::download_embedding_model,
+            commands::embedding::cancel_embedding_model_download,
+            commands::embedding::embedding_model_download_progress,
+            commands::embedding::delete_embedding_model,
+            commands::embedding::verify_embedding_model,
+            commands::embedding::get_vector_status,
+            commands::embedding::rebuild_vector_index,
+            commands::embedding::get_vector_rebuild_progress,
             commands::window::pick_files,
             commands::window::open_main_window,
         ])

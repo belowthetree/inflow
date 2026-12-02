@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { BackgroundJob, JobCounts } from "../bridge/types";
@@ -45,6 +45,7 @@ function Harness({
     <div>
       <span data-testid="status">{jobs.jobs[0]?.status ?? "none"}</span>
       <span data-testid="active">{jobs.activeCount}</span>
+      <span data-testid="running">{jobs.runningCount}</span>
       <span data-testid="error">{jobs.error ?? ""}</span>
     </div>
   );
@@ -76,6 +77,26 @@ afterEach(() => {
 });
 
 describe("useJobs", () => {
+  it("runningCount 只计 running，activeCount 仍含排队/重试", async () => {
+    const listJobs = vi
+      .fn<DesktopBridge["listJobs"]>()
+      .mockResolvedValue([makeJob("running")]);
+    const bridge = tauriBridge(listJobs);
+    vi.mocked(bridge.jobCounts).mockResolvedValue({
+      ...counts,
+      queued: 2,
+      retry_wait: 1,
+      running: 1,
+    });
+
+    render(<Harness bridge={bridge} onSettled={vi.fn()} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("status")).toHaveTextContent("running"),
+    );
+    expect(screen.getByTestId("active")).toHaveTextContent("4");
+    expect(screen.getByTestId("running")).toHaveTextContent("1");
+  });
+
   it("轮询到 succeeded 时触发一次 onSettled", async () => {
     vi.useFakeTimers();
     const listJobs = vi
@@ -92,6 +113,7 @@ describe("useJobs", () => {
     });
     expect(screen.getByTestId("status")).toHaveTextContent("running");
     expect(screen.getByTestId("active")).toHaveTextContent("1");
+    expect(screen.getByTestId("running")).toHaveTextContent("1");
     expect(onSettled).not.toHaveBeenCalled();
 
     await act(async () => {

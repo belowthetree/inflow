@@ -482,6 +482,64 @@ describe("MockDesktopBridge", () => {
     });
   });
 
+  it("向量检索页在内存中保存/删除/重建，但下载明确拒绝", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    const page = await bridge.getEmbeddingPage();
+    expect(page.models.models).toHaveLength(3);
+    expect(page.settings.provider).toBe("builtin_onnx");
+    expect(
+      page.models.models.find((model) => model.id === "bge-small-zh-v1.5")
+        ?.installed,
+    ).toBe(true);
+
+    await expect(
+      bridge.downloadEmbeddingModel("bge-m3"),
+    ).rejects.toMatchObject({ code: "unsupported_operation" });
+    expect(await bridge.cancelEmbeddingModelDownload()).toEqual({
+      cancelled: false,
+    });
+    expect((await bridge.embeddingModelDownloadProgress()).active).toBe(false);
+
+    await expect(
+      bridge.saveEmbeddingSettings({
+        provider: "builtin_onnx",
+        model: "bge-m3",
+        dimensions: 1024,
+      }),
+    ).rejects.toMatchObject({ code: "validation_error" });
+
+    const saved = await bridge.saveEmbeddingSettings({
+      provider: "ollama",
+      model: "bge-m3",
+      dimensions: 1024,
+    });
+    expect(saved.settings.provider).toBe("ollama");
+    expect(saved.settings.model).toBe("bge-m3");
+    expect(saved.vector.usable).toBe(false);
+    expect(saved.models.activeModel).toBeNull();
+
+    const rebuilt = await bridge.rebuildVectorIndex();
+    expect(rebuilt.usable).toBe(true);
+    expect(rebuilt.pendingChunks).toBe(0);
+    expect(await bridge.getVectorRebuildProgress()).toEqual({
+      active: false,
+      completedChunks: 0,
+      totalChunks: 0,
+    });
+
+    expect(await bridge.verifyEmbeddingModel("bge-small-zh-v1.5")).toBe(true);
+    const afterDelete = await bridge.deleteEmbeddingModel(
+      "bge-small-zh-v1.5",
+    );
+    expect(
+      afterDelete.models.find((model) => model.id === "bge-small-zh-v1.5")
+        ?.installed,
+    ).toBe(false);
+    await expect(
+      bridge.deleteEmbeddingModel("bge-small-zh-v1.5"),
+    ).rejects.toMatchObject({ code: "validation_error" });
+  });
+
   it("非 Tauri 环境由 createDesktopBridge 选择 Mock", () => {
     const bridge = createDesktopBridge({ seedMockData: false });
     expect(bridge.info.runtime).toBe("mock");

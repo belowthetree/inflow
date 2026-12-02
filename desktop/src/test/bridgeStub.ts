@@ -4,6 +4,11 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MOCK_PIPELINE_STAGE_DEFINITIONS } from "../bridge/MockDesktopBridge";
 import type { PipelineSettingsView } from "../bridge/types";
 import type { StorageSettings } from "../bridge/types";
+import type {
+  EmbeddingPage,
+  EmbeddingRebuildProgress,
+  EmbeddingVectorStatus,
+} from "../bridge/types";
 import {
   DEFAULT_MODEL_SETTINGS,
   DEFAULT_PARSING_SETTINGS,
@@ -28,6 +33,86 @@ export const TEST_STORAGE_SETTINGS: StorageSettings = {
   source: "settings",
   canUpdate: true,
   restartRequired: false,
+};
+
+export const TEST_EMBEDDING_VECTOR: EmbeddingVectorStatus = {
+  generation: 3,
+  indexGeneration: 2,
+  providerId: "builtin_onnx",
+  model: "bge-small-zh-v1.5",
+  dimensions: 512,
+  status: "ready",
+  chunkCount: 12,
+  expectedChunkCount: 12,
+  pendingChunks: 0,
+  usable: true,
+  providerAvailable: true,
+  lastError: null,
+};
+
+export const TEST_EMBEDDING_PAGE: EmbeddingPage = {
+  settings: {
+    provider: "builtin_onnx",
+    model: "bge-small-zh-v1.5",
+    dimensions: 512,
+    baseUrl: "",
+    apiKeyEnv: "",
+  },
+  models: {
+    activeModel: "bge-small-zh-v1.5",
+    downloading: false,
+    models: [
+      {
+        id: "bge-small-zh-v1.5",
+        name: "BGE Small 中文",
+        description: "体积最小、速度最快的中文模型。",
+        dimensions: 512,
+        maxTokens: 512,
+        languages: "中文",
+        license: "MIT",
+        licenseUrl: "https://huggingface.co/BAAI/bge-small-zh-v1.5",
+        downloadBytes: 24_343_727,
+        installed: true,
+        selected: true,
+        installedAt: "2026-12-02T12:00:00Z",
+      },
+      {
+        id: "bge-m3",
+        name: "BGE-M3 多语",
+        description: "支持 8192 上下文的多语模型。",
+        dimensions: 1024,
+        maxTokens: 8192,
+        languages: "中文 / 英文 / 多语",
+        license: "MIT",
+        licenseUrl: "https://huggingface.co/BAAI/bge-m3",
+        downloadBytes: 585_542_422,
+        installed: false,
+        selected: false,
+        installedAt: null,
+      },
+      {
+        id: "all-MiniLM-L6-v2",
+        name: "MiniLM 英文",
+        description: "最小的英文模型。",
+        dimensions: 384,
+        maxTokens: 256,
+        languages: "英文",
+        license: "Apache-2.0",
+        licenseUrl: "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
+        downloadBytes: 23_685_172,
+        installed: false,
+        selected: false,
+        installedAt: null,
+      },
+    ],
+  },
+  vector: TEST_EMBEDDING_VECTOR,
+};
+
+export const TEST_EMBEDDING_REBUILD_PROGRESS: EmbeddingRebuildProgress = {
+  active: false,
+  completedChunks: 0,
+  totalChunks: 0,
 };
 
 /**
@@ -239,6 +324,61 @@ export function createBridgeStub(
     setWhisperModelPath: vi
       .fn<DesktopBridge["setWhisperModelPath"]>()
       .mockResolvedValue({ ...MANAGED_MODEL_STATUS }),
+    getEmbeddingPage: vi
+      .fn<DesktopBridge["getEmbeddingPage"]>()
+      .mockImplementation(async () => structuredClone(TEST_EMBEDDING_PAGE)),
+    saveEmbeddingSettings: vi
+      .fn<DesktopBridge["saveEmbeddingSettings"]>()
+      .mockImplementation(async (input) => {
+        const page = structuredClone(TEST_EMBEDDING_PAGE);
+        page.settings = {
+          provider: input.provider,
+          model: input.model ?? page.settings.model,
+          dimensions: input.dimensions ?? page.settings.dimensions,
+          baseUrl: input.baseUrl ?? "",
+          apiKeyEnv: input.apiKeyEnv ?? "",
+        };
+        return page;
+      }),
+    downloadEmbeddingModel: vi
+      .fn<DesktopBridge["downloadEmbeddingModel"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError(
+          "测试桥接不支持下载模型。",
+          "unsupported_operation",
+        ),
+      ),
+    cancelEmbeddingModelDownload: vi
+      .fn<DesktopBridge["cancelEmbeddingModelDownload"]>()
+      .mockResolvedValue({ cancelled: false }),
+    embeddingModelDownloadProgress: vi
+      .fn<DesktopBridge["embeddingModelDownloadProgress"]>()
+      .mockResolvedValue({
+        active: false,
+        modelId: "",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        file: "",
+        filesDone: 0,
+        filesTotal: 0,
+      }),
+    deleteEmbeddingModel: vi
+      .fn<DesktopBridge["deleteEmbeddingModel"]>()
+      .mockImplementation(
+        async () => structuredClone(TEST_EMBEDDING_PAGE.models),
+      ),
+    verifyEmbeddingModel: vi
+      .fn<DesktopBridge["verifyEmbeddingModel"]>()
+      .mockResolvedValue(true),
+    getVectorStatus: vi
+      .fn<DesktopBridge["getVectorStatus"]>()
+      .mockImplementation(async () => structuredClone(TEST_EMBEDDING_VECTOR)),
+    rebuildVectorIndex: vi
+      .fn<DesktopBridge["rebuildVectorIndex"]>()
+      .mockImplementation(async () => structuredClone(TEST_EMBEDDING_VECTOR)),
+    getVectorRebuildProgress: vi
+      .fn<DesktopBridge["getVectorRebuildProgress"]>()
+      .mockResolvedValue({ ...TEST_EMBEDDING_REBUILD_PROGRESS }),
     pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
   };

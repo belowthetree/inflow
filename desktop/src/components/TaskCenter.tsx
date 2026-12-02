@@ -228,9 +228,11 @@ export function TaskCenter({
           <div>
             <h2 id="task-center-title">任务中心</h2>
             <p>
-              {activeGroups.length > 0
-                ? `${activeGroups.length} 个条目正在后台处理`
-                : "后台任务均已处理完毕"}
+              {counts.running > 0
+                ? `${counts.running} 个任务正在后台处理`
+                : activeGroups.length > 0
+                  ? `${activeGroups.length} 个条目排队等待处理`
+                  : "后台任务均已处理完毕"}
             </p>
           </div>
           <div className="task-center-header-actions">
@@ -280,7 +282,7 @@ export function TaskCenter({
           {FILTERS.map((item) => {
             const count =
               item.id === "active"
-                ? activeGroups.length
+                ? counts.running
                 : item.id === "failed"
                   ? failedGroups.length
                   : 0;
@@ -291,6 +293,11 @@ export function TaskCenter({
                 role="tab"
                 aria-selected={filter === item.id}
                 className={`task-filter${filter === item.id ? " is-active" : ""}`}
+                title={
+                  item.id === "active"
+                    ? "正在运行的任务数；排队与待重试见上方统计"
+                    : undefined
+                }
                 onClick={() => setFilter(item.id)}
               >
                 {item.label}

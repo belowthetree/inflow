@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M1.5–M7、§9 不变量、附录 A-S7
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付；2026-12-02 新增分类浏览与叙事桌面投影**。core 提供分类计数、分类内列表/检索与叙事分页；桌面 contract 为 41 command（39 数据 + 2 窗口），生成 69 个 TS 文件。
+> 状态：**M1.5–M7 已交付；2026-12-03 新增向量重建进度**。core 提供分类计数、分类内列表/检索、叙事分页、embedding 页与 chunk 级重建进度；桌面 contract 为 51 command（49 数据 + 2 窗口），生成 78 个 TS 文件。
 
 ## 职责与边界
 
@@ -19,6 +19,7 @@
 | --- | --- |
 | `crates/iw-core/src/core.rs` | `IwCore`：启动、文本/文件收入、双 handler worker 与聚合读取 |
 | `crates/iw-core/src/rag.rs` | RAG facade、共享检索/问答用例、模型设置/秘密边界、草稿发现/探测与 JSON payload 映射 |
+| `crates/iw-core/src/embedding_models.rs` | 内置 ONNX 模型目录管理：下载/续传/SHA-256/清单/删除/校验，单活动下载与进度 |
 | `crates/iw-core/src/agent.rs` | Agent 组合：`CoreInfoPort`、`AgentRuntime`、流式运行/取消/历史/审计 facade 与 wire 转换 |
 | `crates/iw-core/src/text.rs` | 结构化 chunker v1 与本地文本分类的兼容 re-export |
 | `crates/iw-core/src/memory.rs` | 记忆 facade 与公共 `update_item`；条目修订同事务入队 embed + pipeline |
@@ -61,6 +62,7 @@
 ### RAG facade 与模型生命周期
 
 - `rag.rs` 提供 search_hybrid/ask/rag settings/status/vector rebuild 等 JSON 同形用例；启动执行 legacy provider 密钥迁移与 ensure_current，远端 embedding 构建失败不阻止 FTS 降级。显式 rebuild 传播 provider/存储错误。
+- 内置 ONNX 模型新增 `embedding_page`/`save_embedding_settings`/`download_embedding_model`/`cancel_embedding_model_download`/`embedding_model_download_progress`/`delete_embedding_model`/`verify_embedding_model` 与 typed `get_vector_status`/`rebuild_vector_index` 用例。`save_embedding_settings` **只保存不重建**（内置模型必须已安装；维度由目录固定），重建由显式命令触发；模型文件在 `<data>/models/embeddings/<id>/`，下载固定目录 id、ModelScope → hf-mirror → HF 回退、`.part` Range 续传、逐文件 SHA-256、清单原子写；同一进程只允许一个下载，进度/取消通过共享状态读取。
 - `model_settings` 返回活动 provider、各 provider 配置、`api_key_configured/source` 和 available；真实密钥只在 SecretFile 与 ChatProvider 之间使用。整表保存先校验/构建再写，移除 provider 清独立槽且 legacy slot 不动；key 空值不改、clear/replace 互斥、未知 id 拒绝。草稿 list_models/test_model 按请求→独立存储→环境回退，不持久化。
 
 ### Agent 组合与流式用例
@@ -88,7 +90,7 @@
 - `CaptureTextInput`、`ItemSource`、`LibraryItem`、`CaptureTextResult`、`SearchItemsResult` 及领域字符串枚举由 ts-rs 生成 TypeScript。`DateTime<Utc>` 输出 string，计数使用 number，不生成 JSON 无法传输的 bigint。
 - category/format/location 在 None 时省略并生成 optional 属性，兼容既有 React/Mock；`SearchItemsResult.total` 是本页条数。
 - `iw-domain` 的 `ts-rs` feature 默认关闭，只有 `iw-core` 启用；domain 仍零 I/O。
-- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **69 个 TypeScript binding 文件**（68 个类型 + `index.ts`），新增 `CategorySummary {name,count:number}` 并覆盖既有 DTO。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮主代理用该路径逐文件 SHA-256 比对 69 个产物一致。
+- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **78 个 TypeScript binding 文件**（77 个类型 + `index.ts`），新增 `EmbeddingRebuildProgress` 并覆盖既有 DTO。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮用该路径重新生成后替换 generated，并由导出测试逐字节比对 78 个产物一致。
 - 导出保留目标目录、只清理 `.ts` 文件；测试在两个临时目录真实生成，检查确定性、关键形状、无 `any`、无陈旧/多余产物，并逐字比对 checked-in 文件。
 
 ## 不变量与安全约束
@@ -119,18 +121,24 @@
 | --- | --- | --- |
 | facade 集成 | `crates/iw-core/tests/core.rs` | 17：字段/来源/文档/revision/chunk、回滚、重启、CJK/英文、候选窗去重、limit、软删除、映射、线程共享，以及分类列表/检索、分类计数与非法类别 |
 | 文件收入 | `crates/iw-core/tests/files.rs` | 11：managed/reference、去重、真 parse/搜索/重开、无 enqueue、错误脱敏、事务回滚、坏对象、设置切换与真实 OCR |
-| RAG 与模型 | `crates/iw-core/tests/rag.rs` | 14：离线 capture→embed→hybrid/ask/重开、文件 parse+embed、失败重试/恢复、向量管理、provider/独立密钥/草稿操作与脱敏 |
-| 分块与分类 | `crates/iw-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
+| RAG 与模型 | `crates/iw-core/tests/rag.rs` | 15：离线 capture→embed→hybrid/ask/重开、文件 parse+embed、失败重试/恢复、向量管理、provider/独立密钥/草稿操作与脱敏、embedding page/catalog 与未安装拦截 |
+| 内置向量模型 | `crates/iw-core/src/embedding_models.rs` 内联 | 5：多文件下载+清单+状态、SHA 不符不安装、取消保留 `.part`、单活动下载/禁止删除、未知 id || 分块与分类 | `crates/iw-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
 | Agent 集成 | `crates/iw-core/tests/agent.rs` | 7：真库离线 capture→process→agent_ask、no_answer、流式事件/历史、重开、分页排序、未知/非法输入、llm_unavailable、启动回滚与完成 best-effort |
 | Agent 内联 | `crates/iw-core/src/agent.rs` | 7：provider 注入的增量流式/取消保留文本/关闭清理、写工具默认拒绝与审计脱敏、确认写入、确认缺失、revision 冲突不写、InfoPort 工具 JSON |
 | 流水线集成 | `crates/iw-core/tests/pipeline.rs` | 9：文本/URL/修订入队、解析幂等、无模型三阶段、详情结果/日志/错误与重开、设置严格校验、叙事按条目/分页投影与非法 limit、默认 WorkerPool |
 | 导出 | `crates/iw-core/src/export.rs` | 1：确定性、当前产物、关键形状、无 `any`/陈旧文件；含流水线 DTO 与 durationMs=null |
 | 存储事务 | `crates/iw-storage/tests/index.rs` | 17：含事务内提交、调用方失败、故障 chunker、ready/幂等/委托一致性 |
-| 全仓门禁 | `scripts/check.cmd` | 2026-12-02 rustfmt 与 clippy 通过，106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径）；`iw-core` **167 passed**，桌面 Rust **20 passed** |
+| 全仓门禁 | `scripts/check.cmd` | 2026-12-03 rustfmt 与 clippy 通过，106 条 `test result: ok` 朴素求和 workspace **1691 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径）；桌面 Rust **20 passed** |
 
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-03：向量重建新增 chunk 级进度：`IwCore` 持有非持久化 `EmbeddingRebuildProgress` 状态，`rebuild_vector_index` 通过 storage `rebuild_with_progress` 回调更新，新增 `vector_rebuild_progress()` 与 Tauri `get_vector_rebuild_progress`；进度在重建结束后置 inactive，完成数对齐总数。新增 `EmbeddingRebuildProgress` DTO（generated 78 文件）。涉及 `crates/iw-core/src/{core.rs,rag.rs,dto.rs,export.rs}`、`desktop/src-tauri/src/{lib.rs,commands/embedding.rs}`；验证：core RAG rebuild 测试通过、desktop Rust **20 passed**。
+
+- 2026-12-02（审查修正）：通用 `update_rag_settings` 在 embedding 变化时同样 `clear_embedder_cache()`（避免切走后 ONNX 会话常驻）；模型下载落盘改为 `flush + sync_all` 后再 rename；真实 bge-small 下载端到端验证通过（24,343,727 B、5/5 SHA 一致、installed/verify/重建/向量写入）。涉及 `crates/iw-core/src/{rag.rs,embedding_models.rs}`；验证：`cargo test -p iw-rag --lib` **28 passed**、`--test settings` **49 passed**、`--test remote_embeddings` **23 passed**、`iw-storage --test vectors` **39 passed**。
+
+- 2026-12-02：新增内置 ONNX 向量模型管理 `embedding_models.rs` 与 embedding facade/typed DTO：下载（三源回退、Range 续传、SHA-256、清单原子写）、取消/进度、删除、校验；`save_embedding_settings` 保存不重建，向量重建独立触发；启动/worker/检索通过 `embedder()` 使用 `<data>/models/embeddings` 并共享进程级会话。远端 embedding 的候选/计数按 `is_remote()` 过滤 local_only。涉及 `crates/iw-core/src/{embedding_models.rs,rag.rs,core.rs,admin.rs,dto.rs,export.rs,lib.rs}`；验证：`cargo test -p iw-core --lib embedding_models` **5 passed**、facade 用例 **1 passed**、desktop Rust **20 passed**、全 workspace **1690 passed / 0 failed**。
 
 - 2026-12-02：新增 `list_in_category`/`search_in_category`（分别在 ListQuery/SearchFilters 阶段过滤）、`desktop_list_categories` 与 `desktop_list_narratives`；新增 `CategorySummary` 导出，叙事分页与按条目读取共用映射。主代理预审修正测试 source kind、补删空分类断言。涉及 `crates/iw-core/src/{core,pipeline,dto,export}.rs`、`tests/{core,pipeline}.rs`、`desktop/src/bridge/generated/**`；验证：`cargo test -p iw-core` **167 passed**、69 个绑定逐字节一致、workspace **1674 passed**。
 - 2026-12-02：架构优化 Phase 2 收尾：agent 6 条（ask/receipt/event page/cancel/session list/detail）与 parsing status 完成 typed wire；`RunPayload::Final` 改存 `AgentResultWire`，`desktop.rs` 的 `decode_wire` 全部删除（含函数定义），`wire_contract` 冻结值未变。涉及 `crates/iw-core/src/{wire.rs,agent.rs,desktop.rs,models.rs}`、`crates/iw-parsing/src/{builtin,lib}.rs`；验证：workspace **1669 passed / 0 failed**、`iw-core` **163 passed**、桌面 Rust **16 passed**、前端 **15 files / 164 passed** + typecheck。

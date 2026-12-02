@@ -185,6 +185,8 @@ impl AgentModeArg {
 pub(super) enum EmbeddingProviderArg {
     #[value(name = "local_hashing")]
     LocalHashing,
+    #[value(name = "builtin_onnx")]
+    BuiltinOnnx,
     #[value(name = "openai_compatible")]
     OpenAiCompatible,
     #[value(name = "ollama")]
@@ -195,6 +197,7 @@ impl EmbeddingProviderArg {
     pub(super) fn wire(self) -> &'static str {
         match self {
             Self::LocalHashing => "local_hashing",
+            Self::BuiltinOnnx => "builtin_onnx",
             Self::OpenAiCompatible => "openai_compatible",
             Self::Ollama => "ollama",
         }

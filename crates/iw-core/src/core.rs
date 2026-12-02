@@ -89,7 +89,10 @@ use iw_memory::{
 use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
 use iw_pipeline::store;
 use iw_pipeline::{PipelineHandler, PipelineRegistry};
-use iw_rag::{build_embedding_provider, load_rag_settings, EmbedHandler};
+use iw_rag::{
+    build_embedding_provider, build_embedding_provider_with_models, load_rag_settings,
+    EmbedHandler, EmbeddingProvider, EmbeddingProviderKind, EmbeddingSettings,
+};
 use iw_storage::db::Db;
 use iw_storage::index;
 use iw_storage::objects::ObjectStore;
@@ -101,7 +104,8 @@ use serde_json::Value;
 
 use crate::dto::{
     CaptureFileInput, CaptureFileResult, CaptureTextInput, CaptureTextResult, CaptureUrlInput,
-    CaptureUrlResult, CategorySummary, DeleteItemResult, ItemSource, LibraryItem,
+    CaptureUrlResult, CategorySummary, DeleteItemResult, EmbeddingRebuildProgress, ItemSource,
+    LibraryItem,
 };
 
 /// Largest page [`IwCore::list`] accepts (the legacy `list_details` maximum).
@@ -190,6 +194,11 @@ pub struct IwCore {
     /// The service owns file/network I/O only; the facade in `crate::models`
     /// composes it with the persisted ASR settings.
     models: crate::models::WhisperModels,
+    /// Built-in ONNX embedding models below `<data>/models/embeddings`.
+    embedding_models: crate::embedding_models::EmbeddingModels,
+    /// Chunk-level progress of the in-flight explicit vector rebuild. The
+    /// rebuild itself is one blocking call; a second command reads this state.
+    vector_rebuild_progress: Arc<Mutex<EmbeddingRebuildProgress>>,
     /// The optional long-running desktop worker pool. `None` for CLI/process
     /// callers that use the explicit [`IwCore::process_jobs`] pass, and after a
     /// graceful [`IwCore::stop_worker`]. Declared **after** `agent` so the
@@ -241,6 +250,11 @@ impl IwCore {
         // The controlled model directory is derived from the same resolved data
         // dir; the service creates it lazily and never reads unrelated state.
         let models_root = paths.models().join(crate::models::WHISPER_MODEL_SUBDIR);
+        let embedding_models = crate::embedding_models::EmbeddingModels::new(
+            paths
+                .models()
+                .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
+        );
         let core = Self {
             storage: resolution,
             paths,
@@ -251,6 +265,8 @@ impl IwCore {
             memory,
             agent,
             models: crate::models::WhisperModels::new(models_root),
+            embedding_models,
+            vector_rebuild_progress: Arc::new(Mutex::new(EmbeddingRebuildProgress::default())),
             worker: Mutex::new(None),
         };
         // Credential migration and the embedding generation are derived state:
@@ -272,6 +288,48 @@ impl IwCore {
     #[must_use]
     pub fn data_dir(&self) -> &Path {
         self.paths.root()
+    }
+
+    /// Built-in embedding model acquisition (files, downloads, verification).
+    #[must_use]
+    pub(crate) fn embedding_models(&self) -> &crate::embedding_models::EmbeddingModels {
+        &self.embedding_models
+    }
+
+    /// Shared chunk counter for the in-flight explicit vector rebuild.
+    #[must_use]
+    pub(crate) fn rebuild_progress_state(&self) -> Arc<Mutex<EmbeddingRebuildProgress>> {
+        Arc::clone(&self.vector_rebuild_progress)
+    }
+
+    /// Drop cached in-process providers after a settings/model change.
+    pub(crate) fn clear_embedder_cache(&self) {
+        iw_rag::builtin::clear_model_cache();
+    }
+
+    /// Build the embedding provider for `settings`.
+    ///
+    /// Built-in ONNX sessions are cached process-wide by `iw-rag`, keyed by the
+    /// model directory and identity, so repeated retrieval/worker calls reuse
+    /// the loaded session. Remote and hashing providers keep the previous
+    /// "build per call" behaviour.
+    ///
+    /// # Errors
+    ///
+    /// Bubbles the provider construction errors; a built-in model whose files
+    /// are missing still constructs a provider whose `available()` is `false`,
+    /// exactly like an unconfigured remote provider.
+    pub(crate) fn embedder(
+        &self,
+        settings: &EmbeddingSettings,
+    ) -> Result<Arc<dyn EmbeddingProvider>> {
+        if settings.provider == EmbeddingProviderKind::BuiltinOnnx {
+            return build_embedding_provider_with_models(
+                settings,
+                Some(self.embedding_models.root()),
+            );
+        }
+        build_embedding_provider(settings)
     }
 
     /// The immutable facts about how the data directory was selected.
@@ -1148,7 +1206,12 @@ impl WorkerHandlers {
             }
             JobType::EmbedDocument => {
                 let rag = load_rag_settings(&self.db)?;
-                let embedder = build_embedding_provider(&rag.embedding)?;
+                let root = self
+                    .root
+                    .join("models")
+                    .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR);
+                let embedder =
+                    iw_rag::build_embedding_provider_with_models(&rag.embedding, Some(&root))?;
                 Ok(Arc::new(EmbedHandler::new(Arc::clone(&self.db), embedder)))
             }
             JobType::ProcessPipeline => {

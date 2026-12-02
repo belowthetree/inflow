@@ -95,7 +95,10 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 
 ### 向量索引（`vectors`）
 
-- `Embedder` trait 由上层注入（M4 的 `iw-rag` 实现本地哈希 / OpenAI 兼容 / Ollama）。实现方必须 **L2 归一化**并保证 `dimensions()` 与实际宽度一致。
+- `Embedder` trait 由上层注入（M4 的 `iw-rag` 实现本地哈希 / 内置 ONNX / OpenAI 兼容 / Ollama）。实现方必须 **L2 归一化**并保证 `dimensions()` 与实际宽度一致。
+- `Embedder::is_remote()`（默认 false）标记会把文本发出本机的 provider：远端重建只选 `cloud_policy = 'cloud_allowed'` 的 chunk，逐条目 `index_document_with_guard` 同样过滤；`progress_for(db, cloud_allowed_only)` 与 `pending_items_for(db, limit, cloud_allowed_only)` 让覆盖计数/回填与索引口径一致，`local_only` 条目不会永远显示为 pending。
+- 查询语义在 `Embedder::embed_query`（默认委托 `embed`），`search_text` 只走这条路径；BGE 等需要 query instruction 的 provider 覆写它，避免查询被套上 document 前缀。loopback 端点由 `iw-rag` 的 `is_remote` 判定，storage 不解析 URL。
+- `rebuild_with_progress(db, embedder, &mut |completed, total| ...)` 在快照后与每批嵌入后回调；`rebuild` 保持原签名（no-op 回调）。进度按 chunk 计，远端 provider 的 total 已排除 local_only。
 - BLOB 布局：小端 f32 密排，与 Python `struct.pack("<Nf")` 字节级一致（有断言）。相似度是**点积**（向量已归一化），`similarity <= 0` 与非有限值丢弃；维度不符、BLOB 解不开、域字段解析失败的行**逐行跳过**，单条脏数据不影响整体检索。
 - 代际：`MAX(generation)+1`；先在一个事务里标残留 `building` → `failed` 并插 `building`，嵌入在事务外进行，再用第二个事务复核 chunk 代际未变、写向量、置 `ready`、写指针、清错误、裁剪旧代际。中途 chunk 代际变了 → `vector_index_generation_changed` 并把该代际标 `failed`。
 - 错误记录在 `app_metadata`：`active_embedding_generation`、`embedding_last_error`（`"{code}: {message}"`，截 500 字符）。
@@ -157,7 +160,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | `iw-storage/tests/repositories.rs` | 20 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组 |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
-| `iw-storage/tests/vectors.rs` | 37 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段 |
+| `iw-storage/tests/vectors.rs` | 40 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段、远端重建排除 local_only 与 scoped 计数、检索只走 query 侧、重建 chunk 进度 |
 | `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
 | `iw-storage/tests/paths.rs` | 11 | 四级优先级、`can_update`、损坏 bootstrap 回落、相对路径/`~`/未知字段、更新后重读一致、写入不覆盖目标库、非法形状不落盘 |
 | `iw-storage/tests/platform.rs` | 12 | SDDL 内容只含 SY+用户、新建文件继承、`current_sddl`、DPAPI 往返、空实现 fail-closed |
@@ -169,6 +172,10 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-03：新增 `rebuild_with_progress`（逐批 chunk 回调，`rebuild` 保持 no-op 包装）；`embed_rows_with_progress` 在每批后报告已完成/总数。`tests/vectors.rs` 新增单调进度用例。涉及 `crates/iw-storage/src/vectors.rs`、`tests/vectors.rs`；验证：`cargo test -p iw-storage --test vectors` → **40 passed / 0 failed**。
+
+- 2026-12-02：`Embedder` 新增 `is_remote()`（默认 false）与 `embed_query`（默认委托 `embed`，检索改用该路径）；远端重建/逐条目索引只选 `cloud_policy='cloud_allowed'` 的 chunk；新增 `progress_for`/`pending_items_for` scoped 计数与回填，避免 local_only 条目永久 incomplete。`tests/vectors.rs` 新增 remote rebuild 与 query-only search 用例（本地夹具改为可配置 cloud_policy）。涉及 `crates/iw-storage/src/vectors.rs`、`tests/vectors.rs`；验证：`cargo test -p iw-storage --test vectors` → **39 passed / 0 failed**。
 
 - 2026-12-02：新增 `list_category_counts` 分类聚合（排除软删除/NULL/trim 空白，count desc + category asc），供核心桌面分类计数；测试覆盖排序、空白、软删除与删空分组。涉及 `crates/iw-storage/src/repositories.rs`、`tests/repositories.rs`；验证：`cargo test -p iw-storage --test repositories` **20 passed**、workspace **1674 passed**。
 - 2026-12-02：架构优化 Phase 2：`db.rs` 新增公开 `storage_error(context, &rusqlite::Error)`（message=context、details 含 reason/key，不含路径），`metadata_error` 复用它；`iw-memory`/`iw-parsing`/`iw-pipeline`/`iw-rag` 的 app_metadata SQL 统一到 `read_metadata`/`write_metadata`（`events` 的首值优先 `DO NOTHING` 例外保留）；`iw-pipeline` 新增 `save_settings_in(tx, ...)`。涉及 `crates/iw-storage/src/db.rs`、`crates/iw-{memory,parsing,pipeline,rag}/...`；验证：6 个相关 crate **1191 passed / 0 failed**、workspace **1668 passed / 0 failed**。

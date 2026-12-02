@@ -409,6 +409,62 @@ describe("TauriDesktopBridge", () => {
     expect(status).not.toHaveProperty("path");
   });
 
+  it("向量检索命令按同名 command 与 camelCase 参数转发", async () => {
+    invokeMock.mockResolvedValue({});
+    const bridge = new TauriDesktopBridge();
+    const input = {
+      provider: "builtin_onnx",
+      model: "bge-small-zh-v1.5",
+      dimensions: 512,
+    };
+
+    await bridge.getEmbeddingPage();
+    await bridge.saveEmbeddingSettings(input);
+    await bridge.downloadEmbeddingModel("bge-m3");
+    await bridge.cancelEmbeddingModelDownload();
+    await bridge.embeddingModelDownloadProgress();
+    await bridge.deleteEmbeddingModel("all-MiniLM-L6-v2");
+    await bridge.verifyEmbeddingModel("bge-small-zh-v1.5");
+    await bridge.getVectorStatus();
+    await bridge.rebuildVectorIndex();
+    await bridge.getVectorRebuildProgress();
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_embedding_page", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "save_embedding_settings", {
+      input,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "download_embedding_model", {
+      modelId: "bge-m3",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      4,
+      "cancel_embedding_model_download",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      5,
+      "embedding_model_download_progress",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "delete_embedding_model", {
+      modelId: "all-MiniLM-L6-v2",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(7, "verify_embedding_model", {
+      modelId: "bge-small-zh-v1.5",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(8, "get_vector_status", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      9,
+      "rebuild_vector_index",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      10,
+      "get_vector_rebuild_progress",
+      {},
+    );
+  });
+
   it("把核心 IwError 的稳定错误码原样透传，不伪装保存成功", async () => {
     invokeMock.mockRejectedValueOnce({
       code: "unauthorized",

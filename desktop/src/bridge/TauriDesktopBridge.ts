@@ -18,6 +18,13 @@ import type {
   CoreCommandErrorPayload,
   DeleteItemResult,
   DesktopBridgeInfo,
+  EmbeddingDownloadCancelResult,
+  EmbeddingDownloadProgress,
+  EmbeddingModelsStatus,
+  EmbeddingPage,
+  EmbeddingRebuildProgress,
+  EmbeddingSettingsInput,
+  EmbeddingVectorStatus,
   JobCounts,
   JobDetails,
   JobStatus,
@@ -46,7 +53,7 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 39 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、任务中心与
+ * 全部 49 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、任务中心与
  * 任务详情、Agent 问答/流式/历史、模型设置与密钥、存储/解析/流水线设置、
  * whisper 模型下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
@@ -276,6 +283,63 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async setWhisperModelPath(path: string): Promise<WhisperModelStatus> {
     return this.call<WhisperModelStatus>("set_whisper_model_path", { path });
+  }
+
+  async getEmbeddingPage(): Promise<EmbeddingPage> {
+    return this.call<EmbeddingPage>("get_embedding_page");
+  }
+
+  async saveEmbeddingSettings(
+    input: EmbeddingSettingsInput,
+  ): Promise<EmbeddingPage> {
+    return this.call<EmbeddingPage>("save_embedding_settings", { input });
+  }
+
+  async downloadEmbeddingModel(
+    modelId: string,
+  ): Promise<EmbeddingModelsStatus> {
+    return this.call<EmbeddingModelsStatus>("download_embedding_model", {
+      modelId,
+    });
+  }
+
+  async cancelEmbeddingModelDownload(): Promise<EmbeddingDownloadCancelResult> {
+    return this.call<EmbeddingDownloadCancelResult>(
+      "cancel_embedding_model_download",
+    );
+  }
+
+  async embeddingModelDownloadProgress(): Promise<EmbeddingDownloadProgress> {
+    return this.call<EmbeddingDownloadProgress>(
+      "embedding_model_download_progress",
+    );
+  }
+
+  async deleteEmbeddingModel(
+    modelId: string,
+  ): Promise<EmbeddingModelsStatus> {
+    return this.call<EmbeddingModelsStatus>("delete_embedding_model", {
+      modelId,
+    });
+  }
+
+  async verifyEmbeddingModel(modelId: string): Promise<boolean> {
+    return this.call<boolean>("verify_embedding_model", { modelId });
+  }
+
+  async getVectorStatus(): Promise<EmbeddingVectorStatus> {
+    return this.call<EmbeddingVectorStatus>("get_vector_status");
+  }
+
+  async rebuildVectorIndex(): Promise<EmbeddingVectorStatus> {
+    // 阻塞命令：大库重建可能很久；界面负责在等待期间禁用按钮。
+    return this.call<EmbeddingVectorStatus>("rebuild_vector_index");
+  }
+
+  async getVectorRebuildProgress(): Promise<EmbeddingRebuildProgress> {
+    return this.call<EmbeddingRebuildProgress>(
+      "get_vector_rebuild_progress",
+    );
   }
 
   async pickFiles(): Promise<string[]> {

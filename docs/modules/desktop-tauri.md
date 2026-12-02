@@ -2,12 +2,12 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 相关方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M7、§16、[`../implementation-review-round16.md`](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 39 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-02）**；新增分类统计、分类内列表/搜索与叙事分页读取。旧 Python/sidecar 路径保持删除。
+> 状态：**桌面 49 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-03）**；新增向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
 
 ## 职责与边界
 
 - 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
-- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 41 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
+- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 51 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
 - 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
 - DTO 唯一来源是 `crates/iw-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
@@ -15,8 +15,8 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、41 个 command 注册、退出时 Agent/Worker 清理；资源测试 scratch 尊重 `CARGO_TARGET_DIR` |
-| `desktop/src-tauri/src/commands/**` | 41 个 command 按域拆分（library/jobs/pipeline/agent/models/settings/whisper/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、51 个 command 注册、退出时 Agent/Worker 清理；资源测试 scratch 尊重 `CARGO_TARGET_DIR` |
+| `desktop/src-tauri/src/commands/**` | 51 个 command 按域拆分（library/jobs/pipeline/agent/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
@@ -38,7 +38,7 @@
 
 ### Command 清单
 
-41 个 command = 39 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+51 个 command = 49 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
@@ -50,6 +50,7 @@
 | 模型设置 | `get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model` |
 | 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
 | whisper 模型 | `get_whisper_model_status`、`download_whisper_model`、`cancel_whisper_model_download`、`whisper_model_download_progress`、`import_whisper_model`、`set_whisper_model_path` |
+| 向量检索 | `get_embedding_page`、`save_embedding_settings`、`download_embedding_model`、`cancel_embedding_model_download`、`embedding_model_download_progress`、`delete_embedding_model`、`verify_embedding_model`、`get_vector_status`、`rebuild_vector_index` |
 | 纯窗口 | `pick_files`、`open_main_window` |
 
 ### 参数、返回与错误
@@ -100,7 +101,7 @@
 | `bridge::command_tests`（7） | 阻塞池成功/错误透传、panic → 无路径 internal_error、查询限幅、文件收入、Worker/Agent 关闭、流水线设置与任务详情真实 facade |
 | `bridge::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（4） | 命令清单冻结为 41 个；分类/叙事参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（4） | 命令清单冻结为 51 个；分类/叙事参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -111,6 +112,10 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-03：新增 `get_vector_rebuild_progress`（51 command = 49 数据 + 2 窗口），重建命令仍阻塞，进度由独立命令读取；`no_legacy_core` 冻结清单/模块数同步。涉及 `commands/embedding.rs`、`lib.rs`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **20 passed**（lib 16 + no_legacy_core 4）。
+
+- 2026-12-02：数据 command 增至 48（总 50），新增 `commands/embedding.rs` 的 9 个向量检索 command（页读取/保存、下载/取消/进度/删除/校验、typed 向量状态与全量重建）；`no_legacy_core` 冻结清单与模块数同步更新。涉及 `desktop/src-tauri/src/{lib.rs,commands/{mod,embedding}.rs}`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **20 passed**（lib 16 + no_legacy_core 4）。
 
 - 2026-12-02：数据 command 增至 39（总 41），新增 `list_categories`、`list_narratives`；`search_items` 增加可选 category 并路由核心分类过滤；`no_legacy_core` 冻结 41 命令与参数形状。资源测试 scratch 改为优先使用 `CARGO_TARGET_DIR`，兼容独立构建目录。涉及 `desktop/src-tauri/src/{lib.rs,support.rs,commands/**}`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **20 passed**，`scripts\check.cmd` workspace **1674 passed**；真实 WebView 未验收。
 - 2026-12-02：悬浮球改为固定 96×96 的纸质圆圈（前端落地），`capabilities/floating.json` 去掉不再使用的 `core:window:allow-set-size`，只保留 `allow-start-dragging` 与拖放事件监听；Rust command 与其余权限不变。涉及 `desktop/src-tauri/capabilities/floating.json`；验证：desktop `cargo test` 见本轮结果，前端 `npm test` **216 passed**、typecheck/build 通过。

@@ -16,7 +16,11 @@ import {
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "../bridge/types";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
-import { TEST_STORAGE_SETTINGS, testPipelineSettingsView } from "../test/bridgeStub";
+import {
+  TEST_EMBEDDING_PAGE,
+  TEST_STORAGE_SETTINGS,
+  testPipelineSettingsView,
+} from "../test/bridgeStub";
 import pipelineDefinitions from "../test/fixtures/pipeline-definitions.json";
 
 /** 核心导出的工序选项默认值：测试不重复写第二份默认规则。 */
@@ -106,6 +110,7 @@ function renderDialog(
     models?: Partial<SettingsDialogProps["models"]>;
     storage?: Partial<SettingsDialogProps["storage"]>;
     pipeline?: Partial<SettingsDialogProps["pipeline"]>;
+    embedding?: Partial<SettingsDialogProps["embedding"]>;
     whisper?: WhisperModelController;
     onPickFiles?: () => Promise<string[]>;
     mock?: boolean;
@@ -158,6 +163,26 @@ function renderDialog(
     ...overrides.pipeline,
   };
   const onRefresh = vi.fn();
+  const embedding: SettingsDialogProps["embedding"] = {
+    page: structuredClone(TEST_EMBEDDING_PAGE),
+    state: "ready",
+    error: null,
+    saving: false,
+    downloading: false,
+    progress: null,
+    rebuilding: false,
+    rebuildProgress: null,
+    notice: null,
+    setNotice: vi.fn(),
+    save: vi.fn().mockResolvedValue(undefined),
+    download: vi.fn().mockResolvedValue(undefined),
+    cancelDownload: vi.fn().mockResolvedValue(undefined),
+    deleteModel: vi.fn().mockResolvedValue(undefined),
+    verifyModel: vi.fn().mockResolvedValue(true),
+    rebuild: vi.fn().mockResolvedValue(undefined),
+    refresh: vi.fn(),
+    ...overrides.embedding,
+  };
   render(
     <SettingsDialog
       open
@@ -165,6 +190,7 @@ function renderDialog(
       models={models}
       storage={storage}
       pipeline={pipeline}
+      embedding={embedding}
       whisper={overrides.whisper ?? whisperController()}
       onPickFiles={overrides.onPickFiles ?? vi.fn().mockResolvedValue([])}
       onClose={vi.fn()}
@@ -186,7 +212,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("四个分组默认显示模型提供商面板", () => {
+  it("五个分组默认显示模型提供商面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -199,6 +225,7 @@ describe("SettingsDialog", () => {
       "模型提供商连接方式与密钥",
       "数据存储目录与启动覆盖",
       "解析引擎OCR 与 ASR",
+      "向量检索模型与索引重建",
       "任务流水线工序、关联与叙事",
     ]);
 

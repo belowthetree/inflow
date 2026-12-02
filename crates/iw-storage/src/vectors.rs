@@ -180,6 +180,14 @@ pub trait Embedder: Send + Sync {
     /// Vector width; a change forces a rebuild.
     fn dimensions(&self) -> u32;
 
+    /// Whether this provider sends text to another machine.
+    ///
+    /// Remote providers must never index `local_only` items: rebuilds,
+    /// incremental writes and coverage counters all filter those rows out.
+    fn is_remote(&self) -> bool {
+        false
+    }
+
     /// Embed a batch of texts.
     ///
     /// The result must have the same length as `texts`, and every vector must
@@ -190,6 +198,31 @@ pub trait Embedder: Send + Sync {
     /// Whatever the provider reports (network, quota, model failure) as an
     /// [`IwError`]; the caller records it and marks the build failed.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
+
+    /// Embed one search query.
+    ///
+    /// Providers whose model needs a query-side instruction (BGE, E5) override
+    /// this; the default keeps the historical `embed` semantics. Retrieval uses
+    /// this method so document and query prefixes never mix.
+    ///
+    /// # Errors
+    ///
+    /// The provider's error, or `embedding_provider_error` when it returns a
+    /// wrong number of vectors.
+    fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
+        let vectors = self.embed(&[query.to_owned()])?;
+        if vectors.len() != 1 {
+            return Err(IwError::new(
+                ErrorCode::EmbeddingProviderError,
+                "embedding provider returned a wrong number of query vectors",
+            )
+            .with_detail("provider", self.provider_id().to_owned()));
+        }
+        vectors
+            .into_iter()
+            .next()
+            .ok_or_else(|| IwError::internal("one query vector disappeared"))
+    }
 }
 
 /// Public state of the active embedding generation.
@@ -569,16 +602,34 @@ pub fn ensure_current(db: &Db, embedder: &dyn Embedder) -> Result<EmbeddingIndex
 ///   build;
 /// * `storage_error` when SQLite rejects a statement.
 pub fn rebuild(db: &Db, embedder: &dyn Embedder) -> Result<EmbeddingIndexStatus> {
+    rebuild_with_progress(db, embedder, &mut |_, _| {})
+}
+
+/// [`rebuild`] with chunk-level progress.
+///
+/// `on_progress(completed_chunks, total_chunks)` runs once with `(0, total)`
+/// after the snapshot and after every embedded batch. It is called on the
+/// caller's thread, so it must stay cheap (the core stores two atomics).
+///
+/// # Errors
+///
+/// The same errors as [`rebuild`].
+pub fn rebuild_with_progress(
+    db: &Db,
+    embedder: &dyn Embedder,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<EmbeddingIndexStatus> {
     let identity = ProviderIdentity::from_embedder(embedder)?;
 
     let (index_generation, chunks) = db.snapshot(|connection| {
         let index_generation = active_index_generation(connection)?;
         let chunks = if index_generation > 0 {
-            query_chunk_rows(
-                connection,
-                CHUNK_ROWS_SQL,
-                &[SqlValue::Integer(index_generation)],
-            )?
+            let sql = if embedder.is_remote() {
+                CHUNK_ROWS_CLOUD_SQL
+            } else {
+                CHUNK_ROWS_SQL
+            };
+            query_chunk_rows(connection, sql, &[SqlValue::Integer(index_generation)])?
         } else {
             Vec::new()
         };
@@ -600,7 +651,8 @@ pub fn rebuild(db: &Db, embedder: &dyn Embedder) -> Result<EmbeddingIndexStatus>
     }
 
     let generation = begin_generation(db, index_generation, &identity)?;
-    let rows = match embed_rows(embedder, &identity, &chunks) {
+    on_progress(0, chunks.len());
+    let rows = match embed_rows_with_progress(embedder, &identity, &chunks, on_progress) {
         Ok(rows) => rows,
         Err(error) => {
             fail_generation(db, generation, &error);
@@ -694,9 +746,14 @@ pub fn index_document_with_guard(
         let Some(item_id) = document_item(connection, document_id)? else {
             return Ok((None, Vec::new()));
         };
+        let sql = if embedder.is_remote() {
+            ITEM_CHUNK_ROWS_CLOUD_SQL
+        } else {
+            ITEM_CHUNK_ROWS_SQL
+        };
         let chunks = query_chunk_rows(
             connection,
-            ITEM_CHUNK_ROWS_SQL,
+            sql,
             &[
                 SqlValue::Text(item_id.to_string()),
                 SqlValue::Integer(current.chunk_generation),
@@ -776,6 +833,16 @@ pub fn index_item_with_guard(
 ///
 /// `storage_error` when SQLite rejects the query.
 pub fn pending_items(db: &Db, limit: u32) -> Result<Vec<ItemId>> {
+    pending_items_for(db, limit, false)
+}
+
+/// [`pending_items`] scoped to the provider: a remote embedder never backfills
+/// `local_only` items.
+///
+/// # Errors
+///
+/// `storage_error` when SQLite rejects the query.
+pub fn pending_items_for(db: &Db, limit: u32, cloud_allowed_only: bool) -> Result<Vec<ItemId>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -783,9 +850,14 @@ pub fn pending_items(db: &Db, limit: u32) -> Result<Vec<ItemId>> {
     if !current.is_bound() {
         return Ok(Vec::new());
     }
+    let sql = if cloud_allowed_only {
+        PENDING_ITEMS_CLOUD_SQL
+    } else {
+        PENDING_ITEMS_SQL
+    };
     db.read(|connection| {
         let mut statement = connection
-            .prepare(PENDING_ITEMS_SQL)
+            .prepare(sql)
             .map_err(|error| storage("failed to prepare the pending-item query", &error))?;
         let mapped = statement
             .query_map(
@@ -812,32 +884,52 @@ pub fn pending_items(db: &Db, limit: u32) -> Result<Vec<ItemId>> {
 /// `expected_chunk_count`/`pending_chunks` fields. Counts never include secret,
 /// deleted or stale-revision rows. An absent generation has zero pending chunks.
 pub fn progress(db: &Db) -> Result<EmbeddingIndexProgress> {
+    progress_for(db, false)
+}
+
+/// [`progress`] scoped to the provider: remote embedders must not count
+/// `local_only` rows, otherwise the coverage status would stay incomplete
+/// forever (those rows are intentionally never embedded).
+///
+/// # Errors
+///
+/// `storage_error` when SQLite rejects the count queries.
+pub fn progress_for(db: &Db, cloud_allowed_only: bool) -> Result<EmbeddingIndexProgress> {
     let current = snapshot(db)?;
+    let extra = if cloud_allowed_only {
+        " AND i.cloud_policy = 'cloud_allowed'"
+    } else {
+        ""
+    };
+    let expected_sql = format!(
+        "SELECT COUNT(*) FROM chunks c
+         JOIN documents d ON d.id = c.document_id
+         JOIN items i ON i.id = c.item_id
+         WHERE c.generation = ?1 AND d.revision = i.current_revision
+           AND i.deleted_at IS NULL AND i.security_level <> 'secret'{extra}"
+    );
+    let pending_sql = format!(
+        "SELECT COUNT(*) FROM chunks c
+         JOIN documents d ON d.id = c.document_id
+         JOIN items i ON i.id = c.item_id
+         LEFT JOIN chunk_embeddings e
+           ON e.chunk_id = c.id AND e.generation = ?1
+         WHERE c.generation = ?2 AND d.revision = i.current_revision
+           AND i.deleted_at IS NULL AND i.security_level <> 'secret'{extra}
+           AND e.chunk_id IS NULL"
+    );
     db.read(|connection| {
         let expected = if current.chunk_generation > 0 {
-            connection.query_row(
-                "SELECT COUNT(*) FROM chunks c
-                 JOIN documents d ON d.id = c.document_id
-                 JOIN items i ON i.id = c.item_id
-                 WHERE c.generation = ?1 AND d.revision = i.current_revision
-                   AND i.deleted_at IS NULL AND i.security_level <> 'secret'",
-                [current.chunk_generation],
-                |row| row.get::<_, i64>(0),
-            )
+            connection.query_row(&expected_sql, [current.chunk_generation], |row| {
+                row.get::<_, i64>(0)
+            })
         } else {
             Ok(0)
         }
         .map_err(|error| storage("failed to count expected embedding chunks", &error))?;
         let pending = if current.status.generation > 0 && current.chunk_generation > 0 {
             connection.query_row(
-                "SELECT COUNT(*) FROM chunks c
-                 JOIN documents d ON d.id = c.document_id
-                 JOIN items i ON i.id = c.item_id
-                 LEFT JOIN chunk_embeddings e
-                   ON e.chunk_id = c.id AND e.generation = ?1
-                 WHERE c.generation = ?2 AND d.revision = i.current_revision
-                   AND i.deleted_at IS NULL AND i.security_level <> 'secret'
-                   AND e.chunk_id IS NULL",
+                &pending_sql,
                 params![current.status.generation, current.chunk_generation],
                 |row| row.get::<_, i64>(0),
             )
@@ -861,7 +953,7 @@ pub fn progress(db: &Db) -> Result<EmbeddingIndexProgress> {
 /// The same errors as [`index_item`].
 pub fn index_pending(db: &Db, embedder: &dyn Embedder, limit: u32) -> Result<usize> {
     let mut written = 0;
-    for item_id in pending_items(db, limit)? {
+    for item_id in pending_items_for(db, limit, embedder.is_remote())? {
         written += index_item(db, embedder, item_id)?;
     }
     Ok(written)
@@ -895,18 +987,7 @@ pub fn search_text(
     if !current.is_bound() {
         return Ok(Vec::new());
     }
-    let vectors = embedder.embed(&[query.to_owned()])?;
-    let vector = if vectors.len() == 1 {
-        // `swap_remove` on a one-element vector cannot panic.
-        let mut vectors = vectors;
-        vectors.swap_remove(0)
-    } else {
-        return Err(IwError::new(
-            ErrorCode::EmbeddingProviderError,
-            "embedding provider returned a wrong number of vectors",
-        )
-        .with_detail("provider", embedder.provider_id().to_owned()));
-    };
+    let vector = embedder.embed_query(query)?;
     if vector.len() != current.status.dimensions as usize {
         return Err(dimension_mismatch(
             current.status.dimensions as usize,
@@ -1138,6 +1219,29 @@ WHERE c.item_id = ?1 AND c.generation = ?2
   AND i.deleted_at IS NULL AND i.security_level <> 'secret'
 ORDER BY c.document_id ASC, c.ordinal ASC";
 
+/// Rebuild candidates when the provider is remote: `local_only` rows stay out.
+const CHUNK_ROWS_CLOUD_SQL: &str = "
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title
+FROM chunks c
+JOIN documents d ON d.id = c.document_id
+JOIN items i ON i.id = c.item_id
+WHERE c.generation = ?1 AND d.revision = i.current_revision
+  AND i.deleted_at IS NULL AND i.security_level <> 'secret'
+  AND i.cloud_policy = 'cloud_allowed'
+ORDER BY c.item_id ASC, c.document_id ASC, c.ordinal ASC";
+
+/// Per-item incremental candidates for a remote provider.
+const ITEM_CHUNK_ROWS_CLOUD_SQL: &str = "
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title
+FROM chunks c
+JOIN documents d ON d.id = c.document_id
+JOIN items i ON i.id = c.item_id
+WHERE c.item_id = ?1 AND c.generation = ?2
+  AND d.revision = i.current_revision
+  AND i.deleted_at IS NULL AND i.security_level <> 'secret'
+  AND i.cloud_policy = 'cloud_allowed'
+ORDER BY c.document_id ASC, c.ordinal ASC";
+
 /// A chunk of the active generation, with everything an embedding needs.
 struct ChunkRow {
     chunk_id: ChunkId,
@@ -1260,6 +1364,20 @@ JOIN items i ON i.id = c.item_id
 LEFT JOIN chunk_embeddings e ON e.chunk_id = c.id AND e.generation = ?1
 WHERE c.generation = ?2 AND d.revision = i.current_revision
   AND i.deleted_at IS NULL AND i.security_level <> 'secret'
+  AND e.chunk_id IS NULL
+ORDER BY c.item_id ASC
+LIMIT ?3";
+
+/// Pending items for a remote provider: `local_only` rows stay out.
+const PENDING_ITEMS_CLOUD_SQL: &str = "
+SELECT DISTINCT c.item_id
+FROM chunks c
+JOIN documents d ON d.id = c.document_id
+JOIN items i ON i.id = c.item_id
+LEFT JOIN chunk_embeddings e ON e.chunk_id = c.id AND e.generation = ?1
+WHERE c.generation = ?2 AND d.revision = i.current_revision
+  AND i.deleted_at IS NULL AND i.security_level <> 'secret'
+  AND i.cloud_policy = 'cloud_allowed'
   AND e.chunk_id IS NULL
 ORDER BY c.item_id ASC
 LIMIT ?3";
@@ -1411,6 +1529,15 @@ fn embed_rows(
     identity: &ProviderIdentity,
     chunks: &[ChunkRow],
 ) -> Result<Vec<EmbeddingRow>> {
+    embed_rows_with_progress(embedder, identity, chunks, &mut |_, _| {})
+}
+
+fn embed_rows_with_progress(
+    embedder: &dyn Embedder,
+    identity: &ProviderIdentity,
+    chunks: &[ChunkRow],
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<EmbeddingRow>> {
     let mut embedded = Vec::with_capacity(chunks.len());
     for batch in chunks.chunks(BATCH_SIZE) {
         let texts: Vec<String> = batch.iter().map(embedding_text).collect();
@@ -1423,6 +1550,7 @@ fn embed_rows(
                 vector,
             });
         }
+        on_progress(embedded.len(), chunks.len());
     }
     Ok(embedded)
 }

@@ -274,8 +274,8 @@ describe("TaskCenter", () => {
       within(card).queryByRole("button", { name: "重试" }),
     ).not.toBeInTheDocument();
 
-    // 顶部计数仍按任务计，只加说明；筛选徽标按组数。
-    expect(screen.getByText("1 个条目正在后台处理")).toBeInTheDocument();
+    // 顶部与“进行中”页签都按正在运行的任务计；排队/待重试只进上方统计。
+    expect(screen.getByText("1 个任务正在后台处理")).toBeInTheDocument();
     const stats = screen.getByLabelText("任务统计（按任务计）");
     expect(stats).toHaveTextContent(/进行中\s*1/);
     expect(stats).toHaveTextContent(/完成\s*2/);
@@ -287,6 +287,25 @@ describe("TaskCenter", () => {
         "同一条目的解析、嵌入与流水线任务已合并为一张卡片；上方统计按任务计。",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("进行中页签显示正在运行的任务数，不是总数或分组数", () => {
+    renderCenter({
+      jobs: [
+        job({ id: "job-run", status: "running" }),
+        job({ id: "job-queued-1", status: "queued" }),
+        job({ id: "job-queued-2", status: "queued" }),
+      ],
+      counts: { ...zeroCounts, queued: 2, running: 1 },
+    });
+
+    expect(screen.getByText("1 个任务正在后台处理")).toBeInTheDocument();
+    const activeTab = screen.getByRole("tab", { name: /进行中/ });
+    expect(within(activeTab).getByText("1")).toBeInTheDocument();
+    expect(within(activeTab).queryByText("3")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("任务统计（按任务计）")).toHaveTextContent(
+      /排队\s*2/,
+    );
   });
 
   it("进行中聚合卡片显示进度、尝试次数与批量取消按钮", () => {

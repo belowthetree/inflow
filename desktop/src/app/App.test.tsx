@@ -6,11 +6,12 @@ import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type {
+  EmbeddingModelsStatus,
   LibraryItem,
   NarrativeSummary,
   SearchItemsResult,
 } from "../bridge/types";
-import { createBridgeStub } from "../test/bridgeStub";
+import { createBridgeStub, TEST_EMBEDDING_PAGE } from "../test/bridgeStub";
 
 async function openLibrary(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: "文件检索" }));
@@ -55,6 +56,94 @@ describe("App 主窗口", () => {
     await openLibrary(user);
     expect(await screen.findByText("信息库还是空的")).toBeInTheDocument();
     expect(screen.getByText("选择一条信息")).toBeInTheDocument();
+  });
+
+  it("任务中心徽标只显示正在运行数，为 0 时不显示失败总数", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub({
+      info: {
+        runtime: "tauri",
+        bridgeName: "TestBridge",
+        storage: "local-core",
+        persistence: true,
+        description: "任务计数测试",
+      },
+      jobCounts: vi.fn().mockResolvedValue({
+        queued: 0,
+        running: 0,
+        retry_wait: 0,
+        succeeded: 455,
+        failed: 49,
+        cancelled: 0,
+      }),
+      listJobs: vi.fn().mockResolvedValue([]),
+    });
+    const { container } = render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("button", { name: "任务中心" }));
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("任务统计（按任务计）"),
+      ).toHaveTextContent(/失败\s*49/),
+    );
+    await user.click(screen.getByRole("button", { name: "关闭任务中心" }));
+
+    expect(container.querySelector(".task-badge")).toBeNull();
+  });
+
+  it("下载进度显示在应用窗口右上角，关闭设置后仍可见", async () => {
+    const user = userEvent.setup();
+    let resolveDownload: ((models: EmbeddingModelsStatus) => void) | undefined;
+    const bridge = createBridgeStub({
+      info: {
+        runtime: "tauri",
+        bridgeName: "TestBridge",
+        storage: "local-core",
+        persistence: true,
+        description: "下载进度测试",
+      },
+      getEmbeddingPage: vi
+        .fn()
+        .mockResolvedValue(structuredClone(TEST_EMBEDDING_PAGE)),
+      downloadEmbeddingModel: vi.fn(
+        () =>
+          new Promise<EmbeddingModelsStatus>((resolve) => {
+            resolveDownload = resolve;
+          }),
+      ),
+    });
+    render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("tab", { name: /向量检索/ }));
+    const m3 = await screen.findByRole("article", { name: "BGE-M3 多语" });
+    await user.click(within(m3).getByRole("button", { name: "下载模型" }));
+
+    const badge = await screen.findByRole("button", {
+      name: /点击查看向量检索/,
+    });
+    expect(badge).toHaveTextContent("模型下载");
+
+    await user.click(screen.getByRole("button", { name: "关闭设置" }));
+    expect(
+      screen.getByRole("button", { name: /点击查看向量检索/ }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /点击查看向量检索/ }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "向量检索" }),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveDownload?.(TEST_EMBEDDING_PAGE.models);
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: /点击查看向量检索/ }),
+      ).not.toBeInTheDocument(),
+    );
   });
 
   it("Mock 设置页可打开任务流水线，并明确说明不会持久化", async () => {

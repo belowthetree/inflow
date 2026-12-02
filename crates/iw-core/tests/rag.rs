@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use iw_core::dto::{CaptureFileInput, CaptureTextInput};
+use iw_core::dto::{CaptureFileInput, CaptureTextInput, EmbeddingSettingsInput};
 use iw_core::{AnswerMode, IwCore, SearchFilters, SearchMode};
 use iw_domain::enums::{JobStatus, JobType};
 use iw_domain::ErrorCode;
@@ -686,6 +686,10 @@ fn vector_index_administration_rebuilds_and_persists_dimension_changes() {
     assert_eq!(rebuilt["usable"], true);
     assert!(rebuilt["generation"].as_i64().expect("generation") > generation_before);
     assert_eq!(rebuilt["pending_chunks"], 0);
+    let progress = core.vector_rebuild_progress();
+    assert!(!progress.active);
+    assert!(progress.total_chunks > 0);
+    assert_eq!(progress.completed_chunks, progress.total_chunks);
 
     let changed = core
         .update_rag_settings(&json!({"embedding": {"dimensions": 512}}))
@@ -1435,4 +1439,42 @@ fn provider_failures_are_scrubbed_and_never_echo_the_draft_key() {
             .contains(&dir.path().to_string_lossy().into_owned()),
         "the provider error echoed the data directory: {error}"
     );
+}
+
+#[test]
+fn embedding_page_lists_the_catalog_and_refuses_uninstalled_builtin_models() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    let page = core.embedding_page().expect("embedding page");
+    assert_eq!(page.models.models.len(), 3);
+    assert!(page.models.models.iter().all(|model| !model.installed));
+    assert_eq!(page.settings.provider, "local_hashing");
+
+    let error = core
+        .save_embedding_settings(&EmbeddingSettingsInput {
+            provider: "builtin_onnx".to_owned(),
+            model: Some("bge-small-zh-v1.5".to_owned()),
+            dimensions: Some(512),
+            base_url: None,
+            api_key_env: None,
+        })
+        .expect_err("an uninstalled built-in model must be refused");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+
+    // The remote provider is built (not called) before the write, so an
+    // unreachable Ollama endpoint still saves; retrieval degrades later.
+    let saved = core
+        .save_embedding_settings(&EmbeddingSettingsInput {
+            provider: "ollama".to_owned(),
+            model: Some("bge-m3".to_owned()),
+            dimensions: Some(1024),
+            base_url: Some("http://127.0.0.1:11434".to_owned()),
+            api_key_env: None,
+        })
+        .expect("save an Ollama embedding config");
+    assert_eq!(saved.settings.provider, "ollama");
+    assert_eq!(saved.settings.model, "bge-m3");
+    assert_eq!(saved.settings.dimensions, 1024);
+    assert!(saved.models.active_model.is_none());
 }

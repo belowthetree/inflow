@@ -63,6 +63,7 @@ struct TestEmbedder {
     provider: String,
     model: String,
     dimensions: u32,
+    remote: bool,
 }
 
 impl TestEmbedder {
@@ -75,7 +76,14 @@ impl TestEmbedder {
             provider: provider.to_owned(),
             model: model.to_owned(),
             dimensions,
+            remote: false,
         }
+    }
+
+    /// Mark this fake as a provider that sends text off-machine.
+    fn remote(mut self) -> Self {
+        self.remote = true;
+        self
     }
 }
 
@@ -90,6 +98,10 @@ impl Embedder for TestEmbedder {
 
     fn dimensions(&self) -> u32 {
         self.dimensions
+    }
+
+    fn is_remote(&self) -> bool {
+        self.remote
     }
 
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -119,6 +131,37 @@ fn marker_vector(text: &str, dimensions: u32) -> Vec<f32> {
         }
     }
     vector
+}
+
+/// A provider that only supports query embedding. Retrieval must call
+/// `Embedder::embed_query`; document embedding during a search is a bug.
+struct QueryOnlyEmbedder {
+    inner: TestEmbedder,
+}
+
+impl Embedder for QueryOnlyEmbedder {
+    fn provider_id(&self) -> &str {
+        self.inner.provider_id()
+    }
+
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+
+    fn dimensions(&self) -> u32 {
+        self.inner.dimensions()
+    }
+
+    fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        Err(IwError::new(
+            ErrorCode::EmbeddingProviderError,
+            "search must not embed documents",
+        ))
+    }
+
+    fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
+        self.inner.embed_query(query)
+    }
 }
 
 /// A provider that always fails, like a dead HTTP endpoint.
@@ -267,6 +310,7 @@ struct Doc {
     tags: Vec<String>,
     item_type: String,
     security_level: String,
+    cloud_policy: String,
     updated_at: i64,
     deleted_at: Option<i64>,
     source_locator: Option<String>,
@@ -283,6 +327,7 @@ impl Doc {
             tags: Vec::new(),
             item_type: "note".to_owned(),
             security_level: "normal".to_owned(),
+            cloud_policy: "local_only".to_owned(),
             updated_at: NOW,
             deleted_at: None,
             source_locator: None,
@@ -316,6 +361,13 @@ impl Doc {
     #[must_use]
     fn security(mut self, level: &str) -> Self {
         self.security_level = level.to_owned();
+        self
+    }
+
+    /// Allow this item to leave the machine.
+    #[must_use]
+    fn cloud_allowed(mut self) -> Self {
+        self.cloud_policy = "cloud_allowed".to_owned();
         self
     }
 
@@ -382,12 +434,13 @@ fn seed_document(store: &Store, generation: i64, doc: &Doc) -> Seeded {
                      id, title, primary_type, security_level, cloud_policy,
                      current_revision, created_at, updated_at, category,
                      tags_json, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, 'local_only', 1, ?5, ?6, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     seeded.item.to_string(),
                     doc.title,
                     doc.item_type,
                     doc.security_level,
+                    doc.cloud_policy,
                     NOW,
                     doc.updated_at,
                     doc.category,
@@ -1207,6 +1260,66 @@ fn rebuild_builds_a_ready_generation_and_stores_every_chunk() {
 }
 
 #[test]
+fn remote_rebuild_skips_local_only_items_and_scopes_progress() {
+    let store = Store::with_chunk_generation();
+    let remote = TestEmbedder::new(4).remote();
+    let _cloud = seed_document(
+        &store,
+        1,
+        &Doc::new(1, "云端", "向量召回：这条允许离开本机。").cloud_allowed(),
+    );
+    let local = seed_document(
+        &store,
+        1,
+        &Doc::new(2, "本地", "天气很好：这条只允许本地处理。"),
+    );
+
+    let status = vectors::rebuild(&store.db, &remote).expect("remote rebuild");
+    assert_eq!(status.status, GenerationStatus::Ready);
+    assert_eq!(status.chunk_count, 1);
+    assert_eq!(count(&store, status.generation), 1);
+
+    let scoped = vectors::progress_for(&store.db, true).expect("scoped progress");
+    assert_eq!(scoped.expected_chunk_count, 1);
+    assert_eq!(scoped.pending_chunks, 0);
+
+    let all = vectors::progress_for(&store.db, false).expect("all progress");
+    assert_eq!(all.expected_chunk_count, 2);
+    assert_eq!(all.pending_chunks, 1);
+
+    assert_eq!(
+        vectors::pending_items_for(&store.db, 10, true).expect("scoped pending"),
+        Vec::new()
+    );
+    assert_eq!(
+        vectors::pending_items_for(&store.db, 10, false).expect("all pending"),
+        vec![local.item]
+    );
+}
+
+#[test]
+fn rebuild_reports_monotonic_chunk_progress() {
+    let store = Store::with_chunk_generation();
+    for (number, text) in [
+        (1, "向量召回：使用嵌入向量进行语义召回。"),
+        (2, "今天天气很好，适合散步。"),
+        (3, "会议纪要：评审要点。"),
+    ] {
+        seed_document(&store, 1, &Doc::new(number, "文档", text));
+    }
+
+    let mut seen = Vec::new();
+    let mut on_progress = |done: usize, total: usize| seen.push((done, total));
+    let status = vectors::rebuild_with_progress(&store.db, &TestEmbedder::new(4), &mut on_progress)
+        .expect("rebuild with progress");
+
+    assert_eq!(status.chunk_count, 3);
+    assert_eq!(seen.first(), Some(&(0, 3)));
+    assert_eq!(seen.last(), Some(&(3, 3)));
+    assert!(seen.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+}
+
+#[test]
 fn rebuild_only_embeds_visible_current_revision_chunks() {
     let store = Store::with_chunk_generation();
     let embedder = TestEmbedder::new(4);
@@ -1534,6 +1647,32 @@ fn search_text_ranks_the_topical_chunk_first() {
             .expect("search")
             .is_empty()
     );
+}
+
+#[test]
+fn search_uses_the_query_side_embedding_path() {
+    let store = Store::with_chunk_generation();
+    seed_document(
+        &store,
+        1,
+        &Doc::new(1, "向量召回方案", "向量召回：使用嵌入向量进行语义召回。"),
+    );
+    vectors::rebuild(&store.db, &TestEmbedder::new(4)).expect("rebuild");
+
+    // `embed` would fail loudly if retrieval reused the document path; only
+    // `embed_query` can produce the hit.
+    let query_only = QueryOnlyEmbedder {
+        inner: TestEmbedder::new(4),
+    };
+    let hits = vectors::search_text(
+        &store.db,
+        &query_only,
+        "向量召回",
+        10,
+        &SearchFilters::none(),
+    )
+    .expect("query-side search");
+    assert_eq!(ids(&hits), vec![item_of(1)]);
 }
 
 #[test]

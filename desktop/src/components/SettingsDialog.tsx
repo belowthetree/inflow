@@ -17,6 +17,7 @@ import type {
   StorageSettings,
 } from "../bridge/types";
 import type { ParsingSettingsState } from "../hooks/useParsingSettings";
+import type { EmbeddingSettingsController } from "../hooks/useEmbeddingSettings";
 import type {
   PipelineModelState,
   PipelineSettingsState,
@@ -26,6 +27,7 @@ import type { WhisperModelController } from "../hooks/useWhisperModel";
 import { ModelProvidersPanel } from "./ModelProvidersPanel";
 import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
 import { ParsingSettingsSection } from "./settings/ParsingSettingsSection";
+import { EmbeddingSettingsSection } from "./settings/EmbeddingSettingsSection";
 import { StorageSettingsSection } from "./settings/StorageSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
 
@@ -83,22 +85,32 @@ export interface SettingsDialogProps {
   models: ModelsController;
   storage: StorageController;
   pipeline: PipelineController;
+  /** 向量检索分区：embedding 设置、内置模型下载与索引重建。 */
+  embedding: EmbeddingSettingsController;
   /** whisper 模型获取控制器：状态、下载/取消、导入与路径校验。 */
   whisper: WhisperModelController;
   /** 打开本机文件选择器（导入模型时由窗口能力提供）。 */
   onPickFiles: () => Promise<string[]>;
   onClose: () => void;
   onRefresh: () => void;
+  /** 打开时定位到的分区；省略时回到模型提供商。 */
+  initialSection?: SettingsSection;
   /** Mock 的设置同样只改内存，界面必须明确说明。 */
   mock?: boolean;
 }
 
-type SettingsSection = "model" | "storage" | "parsing" | "pipeline";
+export type SettingsSection =
+  | "model"
+  | "storage"
+  | "parsing"
+  | "embedding"
+  | "pipeline";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
   { id: "model", label: "模型提供商", description: "连接方式与密钥" },
   { id: "storage", label: "数据存储", description: "目录与启动覆盖" },
   { id: "parsing", label: "解析引擎", description: "OCR 与 ASR" },
+  { id: "embedding", label: "向量检索", description: "模型与索引重建" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
 ];
 
@@ -108,21 +120,25 @@ export function SettingsDialog({
   models,
   storage,
   pipeline,
+  embedding,
   whisper,
   onPickFiles,
   onClose,
   onRefresh,
+  initialSection,
   mock = false,
 }: SettingsDialogProps) {
-  const [section, setSection] = useState<SettingsSection>("model");
+  const [section, setSection] = useState<SettingsSection>(
+    initialSection ?? "model",
+  );
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setSection("model");
+      setSection(initialSection ?? "model");
       setNotice(null);
     }
-  }, [open]);
+  }, [initialSection, open]);
 
   useEffect(() => {
     if (!open) {
@@ -191,7 +207,7 @@ export function SettingsDialog({
           <div>
             <span className="pane-eyebrow">PREFERENCES</span>
             <h2 id="settings-title">设置</h2>
-            <p>管理模型连接、本地数据位置、内容解析与任务流水线。</p>
+            <p>管理模型连接、本地数据位置、内容解析、向量检索与任务流水线。</p>
           </div>
           <button
             type="button"
@@ -288,6 +304,14 @@ export function SettingsDialog({
                 onClose={onClose}
                 whisper={whisper}
                 whisperForm={whisperForm}
+              />
+
+              <EmbeddingSettingsSection
+                active={section === "embedding"}
+                controller={embedding}
+                mock={mock}
+                onRefresh={onRefresh}
+                onClose={onClose}
               />
 
               {section === "pipeline" ? (

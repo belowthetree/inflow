@@ -22,16 +22,18 @@ use crate::dto::{
     AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
     AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
     CaptureFileResult, CaptureTextInput, CaptureTextResult, CategorySummary, DeleteItemResult,
-    JobCounts, JobDetails, JobStatus, LibraryItem, ModelList, ModelListInput, ModelProbe,
-    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
-    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
-    ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
-    PipelineModelInput, PipelineModelOption, PipelineModelSettings, PipelineOptionDefinition,
-    PipelineOptionKind, PipelineRunDetails, PipelineSettingValue, PipelineSettings,
-    PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails, PipelineStageSetting,
-    SearchItemsResult, StorageSettings, StorageSource, WhisperDownloadCancelResult,
-    WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo,
-    WhisperModelStatus,
+    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingSettingsInput,
+    EmbeddingSettingsView, EmbeddingVectorStatus, JobCounts, JobDetails, JobStatus, LibraryItem,
+    ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
+    ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
+    ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption, PipelineModelSettings,
+    PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
+    PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
+    PipelineStageSetting, SearchItemsResult, StorageSettings, StorageSource,
+    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
+    WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -114,6 +116,15 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     WhisperModelStatus::export_all(&config)?;
     WhisperDownloadProgress::export_all(&config)?;
     WhisperDownloadCancelResult::export_all(&config)?;
+    EmbeddingSettingsView::export_all(&config)?;
+    EmbeddingModelInfo::export_all(&config)?;
+    EmbeddingModelsStatus::export_all(&config)?;
+    EmbeddingVectorStatus::export_all(&config)?;
+    EmbeddingPage::export_all(&config)?;
+    EmbeddingSettingsInput::export_all(&config)?;
+    EmbeddingDownloadProgress::export_all(&config)?;
+    EmbeddingDownloadCancelResult::export_all(&config)?;
+    EmbeddingRebuildProgress::export_all(&config)?;
     write_index(output)
 }
 

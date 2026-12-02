@@ -62,8 +62,13 @@ const PROVIDER_KIND_NAMES: [&str; 3] = ["opencode_go", "openai_compatible", "oll
 /// Wire names accepted by the derived `llm` object (`none` means offline).
 const LLM_PROVIDER_NAMES: [&str; 4] = ["none", "opencode_go", "openai_compatible", "ollama"];
 
-/// Wire names of the three embedding provider kinds.
-const EMBEDDING_PROVIDER_NAMES: [&str; 3] = ["local_hashing", "openai_compatible", "ollama"];
+/// Wire names of the four embedding provider kinds.
+const EMBEDDING_PROVIDER_NAMES: [&str; 4] = [
+    "local_hashing",
+    "builtin_onnx",
+    "openai_compatible",
+    "ollama",
+];
 
 /// Fields of the `embedding` object (also the merge whitelist).
 pub(super) const EMBEDDING_FIELDS: [&str; 6] = [
@@ -297,6 +302,10 @@ fn merge_embedding(current: &EmbeddingSettings, patch: &JsonMap) -> Result<Embed
         }
         if provider == "local_hashing" && !patch.contains_key("base_url") {
             data.insert("base_url".to_owned(), Value::String(String::new()));
+        }
+        if provider == "builtin_onnx" {
+            data.insert("base_url".to_owned(), Value::String(String::new()));
+            data.insert("api_key_env".to_owned(), Value::String(String::new()));
         }
     }
     for (key, value) in patch {

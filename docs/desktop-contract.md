@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-02）**。41 个 command = 39 个数据 + 2 个纯窗口；新增分类统计/分类内检索与叙事分页读取。
+> 状态：**当前契约（2026-12-02）**。51 个 command = 49 个数据 + 2 个纯窗口；新增向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（41 = 39 数据 + 2 纯窗口）
+## 3. Tauri command 清单（51 = 49 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -61,6 +61,16 @@
 | whisper | `cancel_whisper_model_download` | — | `WhisperDownloadCancelResult` |
 | whisper | `whisper_model_download_progress` | — | `WhisperDownloadProgress` |
 | whisper | `import_whisper_model` / `set_whisper_model_path` | `path: string` | `WhisperModelStatus` |
+| 向量 | `get_embedding_page` | — | `EmbeddingPage`（embedding 设置 + 3 个内置模型目录/安装状态 + typed 向量状态）；不触发下载或重建 |
+| 向量 | `save_embedding_settings` | `input: EmbeddingSettingsInput` | `EmbeddingPage`；只保存 `embedding`，不重建；内置模型必须已安装，维度由目录固定 |
+| 向量 | `download_embedding_model` | `modelId: string` | `EmbeddingModelsStatus`；固定目录 id、三源回退、Range 续传、SHA-256 校验、`.part` 原子改名；阻塞到完成 |
+| 向量 | `cancel_embedding_model_download` | — | `EmbeddingDownloadCancelResult`；下一次仍可续传 |
+| 向量 | `embedding_model_download_progress` | — | `EmbeddingDownloadProgress`（active/modelId/字节/当前文件/文件计数） |
+| 向量 | `delete_embedding_model` | `modelId: string` | `EmbeddingModelsStatus`；使用中的模型拒绝删除 |
+| 向量 | `verify_embedding_model` | `modelId: string` | `boolean`；逐个文件重算 SHA-256，不一致返回 false |
+| 向量 | `get_vector_status` | — | `EmbeddingVectorStatus`（generation/indexGeneration/provider/model/dimensions/status/chunkCount/expectedChunkCount/pendingChunks/usable/providerAvailable/lastError） |
+| 向量 | `rebuild_vector_index` | — | `EmbeddingVectorStatus`；全量重建，阻塞，失败透传核心错误 |
+| 向量 | `get_vector_rebuild_progress` | — | `EmbeddingRebuildProgress`（active/completedChunks/totalChunks）；重建期间轮询，不持久化 |
 | 窗口 | `pick_files` | — | `string[]`（用户显式选择） |
 | 窗口 | `open_main_window` | — | `void` |
 
@@ -68,7 +78,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **69 个生成文件**（68 个类型 + `index.ts`）覆盖收入、分类/检索、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置和 whisper 模型状态；新增 `CategorySummary { name, count }`。
+- 当前 **78 个生成文件**（77 个类型 + `index.ts`）覆盖收入、分类/检索、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态和向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）。
 
 ## 5. 错误映射
 
@@ -117,6 +127,8 @@
 
 ## 变更记录
 
+- 2026-12-03：新增 `get_vector_rebuild_progress`（总 51 = 49 数据 + 2 窗口），返回 `EmbeddingRebuildProgress { active, completedChunks, totalChunks }`；generated 78 文件（77 类型 + index）。涉及 `crates/iw-core/src/{dto,rag,core,export}.rs`、`desktop/src-tauri/src/commands/embedding.rs`、`desktop/src/bridge/**`；验证：desktop Rust **20 passed**、前端 **22 文件 / 240 passed**、workspace **1691 passed**。
+
 - 2026-12-02：数据 command 增至 39（总 41）；新增 `list_categories`、`list_narratives` 与 `CategorySummary`，`search_items` 增加可选 category 并在存储查询/检索阶段过滤。generated 实际为 **69 个文件**（68 类型 + index）。涉及 `crates/iw-{storage,core}`、`desktop/src-tauri/**`、`desktop/src/bridge/**`；验证：workspace **1674 passed**、桌面 Rust **20 passed**、前端 **218 passed** + typecheck/build，69 个绑定与临时导出逐字节一致。
 - 2026-12-01：数据 command 增至 37（总 39）；新增 `delete_item` 与 `DeleteItemResult`，软删除 item 并清理 pipeline 关系/agent 叙事成员；流水线孤立 target 生成单条叙事，core 新增一次性回填。generated 增至 **68 个文件**（67 导出 + index）。涉及 `crates/iw-core/src/{dto,core,export,narrative_backfill}.rs`、`crates/iw-storage/src/repositories.rs`、`crates/iw-pipeline/src/narrative.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1657 passed**、桌面 Rust **16 passed**、前端 **13 files / 147 passed** + typecheck/build。
 - 2026-12-01：数据 command 增至 36（总 38）；新增 `narratives_for_item`、`get_pipeline_model`、`update_pipeline_model` 与 `NarrativeSummary`/`PipelineModel*` DTO；item 云端策略默认 `cloud_allowed` 并由 core 一次性迁移旧数据。generated 增至 **67 个文件**（66 导出 + index）。涉及 `crates/iw-core/src/{dto,pipeline,pipeline_model,rag,core,cloud_migration}.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1647 passed**、桌面 Rust **15 passed**、前端 **13 files / 141 passed** + typecheck/build。
@@ -125,3 +137,5 @@
 - 2026-11-29：M7 交付 30 个数据 command + 2 个窗口 command、ts-rs 生成类型与 `IwError` 透传；M8 T1 删除 Python 后把本文件补齐为当前桌面契约，`ipc-contract.md` 标记 superseded。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/dto.rs`、`desktop/src/bridge/**`；验证：`desktop/src-tauri` `cargo test` 10 passed、`desktop` Vitest 94 passed + typecheck/build 通过（M7 主代理实测，M8 T1 复跑见 round17）。
 - 2026-11-29（M8 T2）：新增 §7 Windows 打包与运行时资源；`tauri.conf.json` 补 `externalBin`/`resources`/WebView2/NSIS currentUser，`build.rs` 增加 dev/test 资源跳过，`lib.rs` 增加 bundled resource 解析与测试，新增 `scripts/prepare-tauri-bundle.ps1`；验证：真实 NSIS+MSI（无 whisper-cli 诊断版）、MSI File 表/静默安装目录检查、安装后 CLI 中文 PDF 解析；未验证项见 §7。涉及 `tauri.conf.json`、`build.rs`、`src/lib.rs`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`。
 - 2026-11-29（M8 T3）：§7 更新验收结果——安装路径 CLI/GUI 冒烟通过、C 盘非管理员卸载/重装/数据保留闭环通过、工作区目录卸载失败定位为本机沙箱/ACL 环境坑、MSI 实装因需管理员权限未验证。仅文档更新；验证：全仓门禁 1491 passed / desktop 11 passed / 前端 94 passed（`target/m8-t3-*.log`），详见 round17 §3 T3。
+
+- 2026-12-02：数据 command 增至 48（总 50），新增 `get_embedding_page`、`save_embedding_settings`、`download_embedding_model`、`cancel_embedding_model_download`、`embedding_model_download_progress`、`delete_embedding_model`、`verify_embedding_model`、`get_vector_status`、`rebuild_vector_index`；新增 8 个 embedding 生成类型（generated 77 文件）。涉及 `crates/iw-core/src/{dto,rag}.rs`、`desktop/src-tauri/src/commands/embedding.rs`、`desktop/src-tauri/src/lib.rs`、`desktop/src/bridge/**`；验证：workspace **1690 passed / 0 failed**、桌面 Rust **20 passed**、前端 **21 文件 / 232 passed** + typecheck/build。

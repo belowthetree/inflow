@@ -3,10 +3,10 @@
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen command list (39 data commands incl. the pipeline
-//! settings/model, task-detail and narrative reads, the category list and
-//! soft-delete commands, plus 2 pure window capabilities), with every data
-//! command routed through the blocking pool exactly once.
+//! exactly the frozen command list (49 data commands incl. the pipeline
+//! settings/model, task-detail and narrative reads, the category list,
+//! soft-delete and embedding/vector commands, plus 2 pure window capabilities),
+//! with every data command routed through the blocking pool exactly once.
 //!
 //! The command layer lives in `src/commands/**`; `src/support.rs` holds the
 //! shared helpers and declares no command. The assertions below therefore walk
@@ -14,18 +14,23 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 41] = [
+const COMMANDS: [&str; 51] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
     "agent_start",
     "capture_file",
     "capture_text",
+    "cancel_embedding_model_download",
     "cancel_job",
     "cancel_whisper_model_download",
+    "delete_embedding_model",
     "delete_item",
+    "download_embedding_model",
     "download_whisper_model",
+    "embedding_model_download_progress",
     "get_agent_session",
+    "get_embedding_page",
     "get_item",
     "get_job_details",
     "get_model_settings",
@@ -33,8 +38,11 @@ const COMMANDS: [&str; 41] = [
     "get_pipeline_model",
     "get_pipeline_settings",
     "get_storage_settings",
+    "get_vector_rebuild_progress",
+    "get_vector_status",
     "get_whisper_model_status",
     "import_whisper_model",
+    "job_counts",
     "list_agent_sessions",
     "list_categories",
     "list_jobs",
@@ -44,8 +52,9 @@ const COMMANDS: [&str; 41] = [
     "open_main_window",
     "parsing_status",
     "pick_files",
-    "job_counts",
+    "rebuild_vector_index",
     "retry_job",
+    "save_embedding_settings",
     "save_model_providers",
     "search_items",
     "set_whisper_model_path",
@@ -55,17 +64,18 @@ const COMMANDS: [&str; 41] = [
     "update_pipeline_model",
     "update_pipeline_settings",
     "update_storage_settings",
+    "verify_embedding_model",
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 39;
+const DATA_COMMANDS: usize = 49;
 
 /// The two pure window capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
 
 /// Every domain module below `src/commands/`.
-const COMMAND_MODULES: [&str; 8] = [
-    "agent", "jobs", "library", "models", "pipeline", "settings", "whisper", "window",
+const COMMAND_MODULES: [&str; 9] = [
+    "agent", "embedding", "jobs", "library", "models", "pipeline", "settings", "whisper", "window",
 ];
 
 fn manifest_dir() -> PathBuf {
@@ -205,12 +215,12 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 41-command desktop contract (39 data + 2 window) is frozen"
+        "the 51-command desktop contract (49 data + 2 window) is frozen"
     );
     assert_eq!(
         COMMANDS.len() - WINDOW_COMMANDS.len(),
         DATA_COMMANDS,
-        "the frozen list splits into 39 data commands and 2 window capabilities"
+        "the frozen list splits into 49 data commands and 2 window capabilities"
     );
 
     let sources = command_sources();
