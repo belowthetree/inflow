@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { LibraryItem } from "../bridge/types";
-import { ITEM_TYPE_LABELS } from "../bridge/types";
+import { formatLabel, ITEM_TYPE_LABELS } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
 import { formatShortDate, makeSnippet } from "../lib/format";
 import { EmptyState } from "./EmptyState";
@@ -19,6 +19,9 @@ interface ItemListProps {
   onDelete: (id: string) => Promise<void>;
   onClearSearch: () => void;
   onRetry: () => void;
+  /** 分类视图里“该类别没有条目”的诚实空态；缺省沿用信息库空态。 */
+  emptyTitle?: string;
+  emptyDescription?: string;
 }
 
 export function ItemList({
@@ -32,6 +35,8 @@ export function ItemList({
   onDelete,
   onClearSearch,
   onRetry,
+  emptyTitle,
+  emptyDescription,
 }: ItemListProps) {
   // 同一时刻最多一张卡片处于确认态；pending 期间不允许再发起删除。
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -95,8 +100,11 @@ export function ItemList({
       />
     ) : (
       <EmptyState
-        title="信息库还是空的"
-        description="在上方收入第一条文字，开始建立你的信息库。"
+        title={emptyTitle ?? "信息库还是空的"}
+        description={
+          emptyDescription ??
+          "在上方收入第一条文字，开始建立你的信息库。"
+        }
       />
     );
   }
@@ -117,6 +125,7 @@ export function ItemList({
           const errorMessage =
             deleteError?.id === item.id ? deleteError.message : null;
           const confirmId = `item-delete-confirm-${item.id}`;
+          const itemFormat = formatLabel(item.format);
           return (
             <li
               key={item.id}
@@ -141,6 +150,16 @@ export function ItemList({
                 <span className="item-card-snippet">
                   {makeSnippet(item.content)}
                 </span>
+                {item.category || itemFormat ? (
+                  <span className="item-card-meta">
+                    {item.category ? (
+                      <span className="item-card-category">{item.category}</span>
+                    ) : null}
+                    {itemFormat ? (
+                      <span className="item-card-format">{itemFormat}</span>
+                    ) : null}
+                  </span>
+                ) : null}
                 {item.tags.length > 0 ? (
                   <span className="item-card-tags">
                     {item.tags.map((tag) => (

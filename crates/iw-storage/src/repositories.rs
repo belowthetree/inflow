@@ -516,6 +516,42 @@ pub fn count_items(conn: &Connection) -> Result<u64> {
     count_to_u64(count)
 }
 
+/// Count the visible items of every category, largest category first.
+///
+/// Only rows the desktop can show take part: soft-deleted items are excluded,
+/// and so is everything that carries no usable category — both a `NULL` column
+/// and a value that is blank after trimming. There is deliberately no
+/// "uncategorised" bucket, so the result is exactly the category list the
+/// library page renders.
+///
+/// The order is `count DESC, category ASC`: the biggest category leads the list
+/// and equally sized categories keep a stable, locale-independent (binary) name
+/// order, so two reads of an unchanged library return the same page.
+pub fn list_category_counts(conn: &Connection) -> Result<Vec<(String, u64)>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT category, COUNT(*) FROM items
+             WHERE deleted_at IS NULL
+               AND category IS NOT NULL
+               AND trim(category) <> ''
+             GROUP BY category
+             ORDER BY COUNT(*) DESC, category ASC",
+        )
+        .map_err(|error| storage("failed to count categories", error))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|error| storage("failed to count categories", error))?;
+    let mut counts = Vec::new();
+    for row in rows {
+        let (category, count) =
+            row.map_err(|error| storage("failed to read a category count", error))?;
+        counts.push((category, count_to_u64(count)?));
+    }
+    Ok(counts)
+}
+
 // ---------------------------------------------------------------------------
 // sources
 // ---------------------------------------------------------------------------

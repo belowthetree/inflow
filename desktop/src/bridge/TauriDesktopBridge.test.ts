@@ -96,6 +96,104 @@ describe("TauriDesktopBridge", () => {
     });
   });
 
+  it("searchItems 只在显式类别时多传 category，省略时保持旧参数形状", async () => {
+    invokeMock.mockResolvedValue({ items: [], total: 0, query: "" });
+    const bridge = new TauriDesktopBridge();
+
+    await bridge.searchItems({ query: "周报", limit: 20 });
+    expect(invokeMock).toHaveBeenLastCalledWith("search_items", {
+      query: "周报",
+      limit: 20,
+    });
+    // 旧形状里不能多出 category 键（核心把缺失与 null 都当作“不分类”）。
+    const legacyArgs = invokeMock.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(legacyArgs).not.toHaveProperty("category");
+
+    await bridge.searchItems({ query: "", limit: 50, category: "架构设计" });
+    expect(invokeMock).toHaveBeenLastCalledWith("search_items", {
+      query: "",
+      limit: 50,
+      category: "架构设计",
+    });
+
+    await bridge.searchItems({ query: "周报", category: "架构设计" });
+    expect(invokeMock).toHaveBeenLastCalledWith("search_items", {
+      query: "周报",
+      limit: null,
+      category: "架构设计",
+    });
+  });
+
+  it("listCategories 与 listNarratives 按同名 command 转发，分页缺省传 null 并由核心校验", async () => {
+    const categories = [
+      { name: "信息管理", count: 2 },
+      { name: "架构设计", count: 1 },
+    ];
+    const narratives = [
+      {
+        id: "narrative-1",
+        title: "季度报告与预算",
+        purposeKey: "quarterly_review",
+        purpose: "用于季度复盘与预算讨论。",
+        summary: "叙事正文",
+        status: "active",
+        origin: "pipeline",
+        algorithmVersion: 1,
+        revision: 2,
+        itemIds: ["item-1", "item-2"],
+        createdAt: "2026-11-29T10:00:00Z",
+        updatedAt: "2026-11-29T10:01:00Z",
+      },
+    ];
+    invokeMock
+      .mockResolvedValueOnce(categories)
+      .mockResolvedValueOnce(narratives)
+      .mockResolvedValueOnce(narratives);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.listCategories()).resolves.toEqual(categories);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "list_categories", {});
+
+    // 缺省分页交给核心默认值：桥接只发 null，不在前端补 50/0。
+    await expect(bridge.listNarratives()).resolves.toEqual(narratives);
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "list_narratives", {
+      limit: null,
+      offset: null,
+    });
+
+    await expect(
+      bridge.listNarratives({ limit: 200, offset: 7 }),
+    ).resolves.toEqual(narratives);
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "list_narratives", {
+      limit: 200,
+      offset: 7,
+    });
+
+    // 越界分页是核心的 validation_error，桥接不夹取、不返回空页冒充成功。
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "limit must be between 1 and 200",
+    });
+    await expect(bridge.listNarratives({ limit: 0 })).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "limit must be between 1 and 200",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("list_narratives", {
+      limit: 0,
+      offset: null,
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "core_error",
+      message: "分类快照读取失败",
+    });
+    await expect(bridge.listCategories()).rejects.toMatchObject({
+      code: "core_error",
+      message: "分类快照读取失败",
+    });
+  });
+
   it("getItem 与 openMainWindow 调用固定命令", async () => {
     invokeMock.mockResolvedValueOnce(item);
     invokeMock.mockResolvedValueOnce(undefined);

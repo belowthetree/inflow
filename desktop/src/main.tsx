@@ -4,6 +4,7 @@ import { App } from "./app/App";
 import { createDesktopBridge } from "./bridge/createDesktopBridge";
 import { applyInitialTheme } from "./lib/theme";
 import "./styles.css";
+import "./library-workspace.css";
 
 applyInitialTheme();
 

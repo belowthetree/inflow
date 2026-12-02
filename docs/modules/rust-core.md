@@ -2,7 +2,7 @@
 
 > 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M1.5–M7、§9 不变量、附录 A-S7
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付；2026-11-30 新增任务流水线核心组合**。文本/URL/文件解析/修订可进入 `process_pipeline`，core 统一提供流水线设置、任务详情和叙事读取；桌面 contract 由 32 扩至 35 command。
+> 状态：**M1.5–M7 已交付；2026-12-02 新增分类浏览与叙事桌面投影**。core 提供分类计数、分类内列表/检索与叙事分页；桌面 contract 为 41 command（39 数据 + 2 窗口），生成 69 个 TS 文件。
 
 ## 职责与边界
 
@@ -54,7 +54,7 @@
 - `desktop_pipeline_settings` 返回内建 registry 的工序 definitions + 持久设置；`desktop_update_pipeline_settings` 严格校验后保存并返回重读结果。`PipelineSettingValue` 使用显式 Deserialize，兼容 `iw-parsing` 启用的 serde_json arbitrary precision，不能回退 untagged derive。
 - `desktop_job_details` 对任意 job 返回 `{job,pipeline}`；流水线 snapshot 在 `Db::snapshot` 一致读取，含全部 attempts、结果/错误、最新 1000 日志和设置快照。非流水线为 null，非法/未知 id 分别 validation_error/job_not_found，读取不执行任务。
 - `desktop_delete_item(item_id)`：软删除 item（写 `deleted_at`/`updated_at`，不 bump revision、不删 documents/objects/chunks），同一事务删除该 item 的 pipeline 关系边，并从 `origin=agent` 的叙事移除成员（空则删、非空标 stale + revision+1）；`origin=user` 叙事不动。返回 `DeleteItemResult { itemId }`，列表/搜索/详情通过 `deleted_at IS NULL` 隐藏。
-- `list_narratives` / `narratives_for_item` / `relations_for_item` 直接组合 `iw-pipeline::store` 的分页/成员/邻接查询，叙事与关系只含索引，不复制正文；按 item 读取不触发重建。`desktop_narratives_for_item` 把 `Narrative` 映射为 ts-rs `NarrativeSummary`，供桌面任务详情展示。
+- `list_narratives` / `narratives_for_item` / `relations_for_item` 直接组合 `iw-pipeline::store` 的分页/成员/邻接查询，叙事与关系只含索引，不复制正文；按 item 读取不触发重建。`desktop_narratives_for_item` 与新增 `desktop_list_narratives(limit,offset)` 共用 `narrative_summary` 映射，分别供任务详情与独立叙事浏览。
 - `desktop_pipeline_model` / `desktop_update_pipeline_model`：从已保存 provider 的 enabled_models（空则 provider.model）生成可选的 provider+model，持久化在 `app_metadata["pipeline_model"]`；半空/未知选择返回 validation_error，两个空值清除选择；`pipeline_chat_provider` 按选择覆盖模型并读取对应 provider 的独立密钥，失效选择回退活动 provider。
 - 具体工序算法与安全约束见 [`rust-pipeline.md`](rust-pipeline.md)。
 
@@ -78,6 +78,8 @@
 
 - `list(limit, offset)` 接受 1–200，按 `created_at DESC, id DESC` 返回批量聚合详情；`get_item` 对非法 UUID 返回 `validation_error(field=item_id)`，不存在或软删除返回 `Ok(None)`。
 - `search(query, limit)` 接受 1–100，先安全分词，读取 `min(limit*4,400)` 个活动代际 chunk 候选，按排名对 item 去重后截到 limit。这样同一 item 的多个命中不会挤占整页；<3 字查询继续走 LIKE，secret/deleted/旧 revision 不可见。
+- `list_in_category(category,limit)` 用 `ListQuery.category` 在 SQL 阶段过滤；`search_in_category(query,category,limit)` 与原 search 共用 `search_with_filters`，把 `SearchFilters.category` 传入 `search_chunks` 后再排名/去重/截页，不能先取全局页再前端过滤。两者 trim 类别、空白返回 `validation_error(field=category)`，原 list/search 行为不变。
+- `desktop_list_categories()` 在一次 snapshot 调用仓储 `list_category_counts`，只返回未删除且非空类别及 `CategorySummary {name,count}`，不读正文、不执行分类或模型。
 - list/search 都通过 `item_details` 的批量关联查询读取来源、资产、文档和修订，无逐条 N+1；正文取最新 revision，无文档时为空串。
 - `LibraryItem` 映射保持桌面语义：文本来源“手动输入”与 `inline:<id>`，文件/URL 来源标签，缺省 `save_mode=inline`，时间为 RFC3339 UTC。
 
@@ -86,7 +88,7 @@
 - `CaptureTextInput`、`ItemSource`、`LibraryItem`、`CaptureTextResult`、`SearchItemsResult` 及领域字符串枚举由 ts-rs 生成 TypeScript。`DateTime<Utc>` 输出 string，计数使用 number，不生成 JSON 无法传输的 bigint。
 - category/format/location 在 None 时省略并生成 optional 属性，兼容既有 React/Mock；`SearchItemsResult.total` 是本页条数。
 - `iw-domain` 的 `ts-rs` feature 默认关闭，只有 `iw-core` 启用；domain 仍零 I/O。
-- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **67 个 TypeScript binding 文件**（66 个类型 + `index.ts`），覆盖既有 DTO 与流水线设置/阶段/日志/JobDetails。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮主代理用该路径逐文件 SHA-256 比对 67 个产物一致。
+- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **69 个 TypeScript binding 文件**（68 个类型 + `index.ts`），新增 `CategorySummary {name,count:number}` 并覆盖既有 DTO。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮主代理用该路径逐文件 SHA-256 比对 69 个产物一致。
 - 导出保留目标目录、只清理 `.ts` 文件；测试在两个临时目录真实生成，检查确定性、关键形状、无 `any`、无陈旧/多余产物，并逐字比对 checked-in 文件。
 
 ## 不变量与安全约束
@@ -115,21 +117,22 @@
 
 | 范围 | 位置 | 数量与覆盖 |
 | --- | --- | --- |
-| facade 集成 | `crates/iw-core/tests/core.rs` | 12：字段/来源/文档/revision/chunk、回滚、重启、CJK/英文、候选窗去重、limit、软删除、映射、线程共享 |
+| facade 集成 | `crates/iw-core/tests/core.rs` | 17：字段/来源/文档/revision/chunk、回滚、重启、CJK/英文、候选窗去重、limit、软删除、映射、线程共享，以及分类列表/检索、分类计数与非法类别 |
 | 文件收入 | `crates/iw-core/tests/files.rs` | 11：managed/reference、去重、真 parse/搜索/重开、无 enqueue、错误脱敏、事务回滚、坏对象、设置切换与真实 OCR |
 | RAG 与模型 | `crates/iw-core/tests/rag.rs` | 14：离线 capture→embed→hybrid/ask/重开、文件 parse+embed、失败重试/恢复、向量管理、provider/独立密钥/草稿操作与脱敏 |
 | 分块与分类 | `crates/iw-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
 | Agent 集成 | `crates/iw-core/tests/agent.rs` | 7：真库离线 capture→process→agent_ask、no_answer、流式事件/历史、重开、分页排序、未知/非法输入、llm_unavailable、启动回滚与完成 best-effort |
 | Agent 内联 | `crates/iw-core/src/agent.rs` | 7：provider 注入的增量流式/取消保留文本/关闭清理、写工具默认拒绝与审计脱敏、确认写入、确认缺失、revision 冲突不写、InfoPort 工具 JSON |
-| 流水线集成 | `crates/iw-core/tests/pipeline.rs` | 7：文本/URL/修订入队、解析幂等、无模型三阶段、详情结果/日志/错误与重开、设置严格校验、叙事读取、默认 WorkerPool |
+| 流水线集成 | `crates/iw-core/tests/pipeline.rs` | 9：文本/URL/修订入队、解析幂等、无模型三阶段、详情结果/日志/错误与重开、设置严格校验、叙事按条目/分页投影与非法 limit、默认 WorkerPool |
 | 导出 | `crates/iw-core/src/export.rs` | 1：确定性、当前产物、关键形状、无 `any`/陈旧文件；含流水线 DTO 与 durationMs=null |
 | 存储事务 | `crates/iw-storage/tests/index.rs` | 17：含事务内提交、调用方失败、故障 chunker、ready/幂等/委托一致性 |
-| 全仓门禁 | `scripts/check.cmd` | 2026-11-30 完全权限下 rustfmt 与 clippy 通过，workspace **1605 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径）；流水线 crate **97 passed**，核心流水线 **7 passed** |
+| 全仓门禁 | `scripts/check.cmd` | 2026-12-02 rustfmt 与 clippy 通过，106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径）；`iw-core` **167 passed**，桌面 Rust **20 passed** |
 
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
 
+- 2026-12-02：新增 `list_in_category`/`search_in_category`（分别在 ListQuery/SearchFilters 阶段过滤）、`desktop_list_categories` 与 `desktop_list_narratives`；新增 `CategorySummary` 导出，叙事分页与按条目读取共用映射。主代理预审修正测试 source kind、补删空分类断言。涉及 `crates/iw-core/src/{core,pipeline,dto,export}.rs`、`tests/{core,pipeline}.rs`、`desktop/src/bridge/generated/**`；验证：`cargo test -p iw-core` **167 passed**、69 个绑定逐字节一致、workspace **1674 passed**。
 - 2026-12-02：架构优化 Phase 2 收尾：agent 6 条（ask/receipt/event page/cancel/session list/detail）与 parsing status 完成 typed wire；`RunPayload::Final` 改存 `AgentResultWire`，`desktop.rs` 的 `decode_wire` 全部删除（含函数定义），`wire_contract` 冻结值未变。涉及 `crates/iw-core/src/{wire.rs,agent.rs,desktop.rs,models.rs}`、`crates/iw-parsing/src/{builtin,lib}.rs`；验证：workspace **1669 passed / 0 failed**、`iw-core` **163 passed**、桌面 Rust **16 passed**、前端 **15 files / 164 passed** + typecheck。
 - 2026-12-02：架构优化 Phase 2 Batch B：新增 `wire.rs`，为 model 组引入 snake_case wire 结构体（`ModelSettingsWire`/`ModelProviderWire`/`ModelListWire`/`ModelProbeWire`）与 `From<Wire> for Dto`；`model_settings`/`save_model_providers`/`update_model_provider_key`/`list_models`/`test_model` 改为 `to_value(wire)`，桌面这 5 条路径删除 `decode_wire`（剩 agent 6 + parsing 1）；export 新增 `--fixtures` 导出 `pipeline-definitions.json`/`whisper-catalog.json` 并加逐字节一致性门禁。涉及 `crates/iw-core/src/{wire.rs,rag.rs,desktop.rs,export.rs,bin/export.rs}`、`desktop/src/test/fixtures/**`；验证：`cargo test -p iw-core` **163 passed**、workspace **1669 passed / 0 failed**、前端 **149 passed** + typecheck。
 - 2026-12-02：架构优化 Phase 2：`WORKER_JOB_TYPES` 固定数组改为从 `iw_domain::enums::JOB_TYPE_SPECS` 过滤 `worker` 得到（仍 7 种、顺序不变）；新增 `tests/wire_contract.rs`，冻结桌面 `decode_wire` 所依赖的 6 组 Value 接口顶层 key 集（item/job/agent/model/parsing/memory），作为 typed wire 重构基线。涉及 `crates/iw-core/src/core.rs`、`crates/iw-core/tests/wire_contract.rs`；验证：`cargo test -p iw-core` **162 passed**、workspace **1668 passed / 0 failed**、桌面 Rust **16 passed**、前端 **149 passed** + typecheck。

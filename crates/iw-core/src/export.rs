@@ -21,16 +21,17 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
     AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
-    CaptureFileResult, CaptureTextInput, CaptureTextResult, DeleteItemResult, JobCounts,
-    JobDetails, JobStatus, LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput,
-    ModelProviderInput, ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings,
-    ModelProvidersPatch, ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings,
-    ParsingStatus, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
-    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
-    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
-    PipelineStageRunDetails, PipelineStageSetting, SearchItemsResult, StorageSettings,
-    StorageSource, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
-    WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
+    CaptureFileResult, CaptureTextInput, CaptureTextResult, CategorySummary, DeleteItemResult,
+    JobCounts, JobDetails, JobStatus, LibraryItem, ModelList, ModelListInput, ModelProbe,
+    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
+    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
+    PipelineModelInput, PipelineModelOption, PipelineModelSettings, PipelineOptionDefinition,
+    PipelineOptionKind, PipelineRunDetails, PipelineSettingValue, PipelineSettings,
+    PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails, PipelineStageSetting,
+    SearchItemsResult, StorageSettings, StorageSource, WhisperDownloadCancelResult,
+    WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo,
+    WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -59,6 +60,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     CaptureFileResult::export_all(&config)?;
     LibraryItem::export_all(&config)?;
     SearchItemsResult::export_all(&config)?;
+    CategorySummary::export_all(&config)?;
     DeleteItemResult::export_all(&config)?;
     BackgroundJob::export_all(&config)?;
     JobCounts::export_all(&config)?;
@@ -319,6 +321,14 @@ mod tests {
             assert!(read(output, "CaptureFileInput.ts").contains("enqueueParse: boolean"));
             assert!(read(output, "CaptureFileResult.ts").contains("jobId: string | null"));
             assert!(read(output, "SearchItemsResult.ts").contains("total: number"));
+            // The category summary keeps the frozen `{name, count}` shape and a
+            // JavaScript `number` counter.
+            let category = read(output, "CategorySummary.ts");
+            assert!(
+                category
+                    .contains("export type CategorySummary = { name: string, count: number, };"),
+                "CategorySummary:\n{category}"
+            );
             assert!(read(output, "ItemType.ts").contains("\"note\""));
             let security = read(output, "SecurityLevel.ts");
             for needle in ["\"normal\"", "\"private\"", "\"secret\""] {

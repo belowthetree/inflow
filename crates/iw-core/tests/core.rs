@@ -1025,3 +1025,221 @@ fn update_item_changes_cloud_policy_and_rejects_unknown_values() {
     assert_eq!(error.code(), ErrorCode::ValidationError);
     assert_eq!(error.details()["field"], "cloud_policy");
 }
+
+/// Re-file one item into `category` through the public update facade.
+fn set_category(core: &IwCore, item_id: &str, category: &str) {
+    let revision = core
+        .get_item(item_id)
+        .expect("read the item")
+        .expect("the captured item")
+        .revision;
+    let mut patch = JsonMap::new();
+    patch.insert("category".to_owned(), serde_json::json!(category));
+    core.update_item(item_id, revision, &patch)
+        .expect("re-file the item");
+}
+
+#[test]
+fn list_in_category_reads_only_that_category_with_the_aggregate_shape() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let mut ids = Vec::new();
+    for text in [
+        "笔记甲正文。",
+        "笔记乙正文。",
+        "项目甲正文。",
+        "项目乙正文。",
+    ] {
+        ids.push(core.capture_text(input(text)).expect("capture").item.id);
+    }
+    set_category(&core, &ids[0], "笔记");
+    set_category(&core, &ids[1], "笔记");
+    set_category(&core, &ids[2], "项目");
+    set_category(&core, &ids[3], "项目");
+    core.desktop_delete_item(&ids[3])
+        .expect("soft-delete one item of 项目");
+
+    let notes = core.list_in_category("笔记", 200).expect("the 笔记 page");
+    assert_eq!(notes.len(), 2, "only 笔记 items are listed");
+    assert!(notes
+        .iter()
+        .all(|item| item.category.as_deref() == Some("笔记")));
+    let mut note_ids: Vec<&str> = notes.iter().map(|item| item.id.as_str()).collect();
+    note_ids.sort_unstable();
+    let mut expected = vec![ids[0].as_str(), ids[1].as_str()];
+    expected.sort_unstable();
+    assert_eq!(note_ids, expected);
+    assert!(
+        notes[0].created_at >= notes[1].created_at,
+        "the page keeps the newest-first list order"
+    );
+    // The aggregate read is the one `list` uses: the body and the source come
+    // from the batched child queries, not from a second per-item round trip.
+    assert!(
+        notes.iter().all(|item| item.content.contains("正文")),
+        "each row carries its latest revision body"
+    );
+    assert!(notes.iter().all(|item| item.source.kind.as_str() == "text"));
+
+    // Soft-deleted items stay hidden even though their category still exists.
+    let projects = core.list_in_category("项目", 200).expect("the 项目 page");
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].id, ids[2]);
+
+    // An unknown category is an ordinary empty page, not an error.
+    assert!(core
+        .list_in_category("论文", 200)
+        .expect("an unknown category")
+        .is_empty());
+
+    // The category is trimmed before it is used as a filter.
+    assert_eq!(
+        core.list_in_category("  笔记  ", 200)
+            .expect("trimmed category")
+            .len(),
+        2
+    );
+
+    // A blank category is a caller bug: never "no filter at all".
+    for blank in ["", "   ", "\t"] {
+        let error = core
+            .list_in_category(blank, 200)
+            .expect_err("a blank category is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "category");
+    }
+
+    // The page size keeps the list bounds 1–200.
+    for limit in [0_u32, 201] {
+        let error = core
+            .list_in_category("笔记", limit)
+            .expect_err("an out-of-range page is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "limit");
+    }
+}
+
+#[test]
+fn search_in_category_filters_during_retrieval_and_keeps_the_search_semantics() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    // Two notes share the keyword; A is re-filed first and B last, so B is the
+    // newest row and the LIKE path ranks it first globally.
+    let a = core
+        .capture_text(input("记录甲"))
+        .expect("capture A")
+        .item
+        .id;
+    let b = core
+        .capture_text(input("记录乙"))
+        .expect("capture B")
+        .item
+        .id;
+    set_category(&core, &a, "项目");
+    set_category(&core, &b, "笔记");
+
+    // The global page ranks B first: a category filter applied *after* taking
+    // that page would therefore return nothing for 项目.
+    let global = core.search("记录", 1).expect("the global search page");
+    assert_eq!(global.len(), 1);
+    assert_eq!(global[0].id, b);
+    let projects = core
+        .search_in_category("记录", "项目", 1)
+        .expect("the 项目 search page");
+    assert_eq!(
+        projects.len(),
+        1,
+        "the category must filter at retrieval, not after the page is cut"
+    );
+    assert_eq!(projects[0].id, a);
+
+    // The same keyword in the other category, and an unknown one.
+    let notes = core
+        .search_in_category("记录", "笔记", 5)
+        .expect("the 笔记 search page");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, b);
+    assert!(core
+        .search_in_category("记录", "论文", 5)
+        .expect("an unknown category")
+        .is_empty());
+
+    // A blank category is a field-scoped validation error on this path too.
+    for blank in ["", "   "] {
+        let error = core
+            .search_in_category("记录", blank, 5)
+            .expect_err("a blank category is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "category");
+    }
+
+    // The legacy search semantics are untouched: tokenising still rejects an
+    // unusable query first, and the page size keeps the 1–100 search bounds.
+    let error = core
+        .search_in_category("!!!", "笔记", 5)
+        .expect_err("an unusable query is still invalid_query");
+    assert_eq!(error.code(), ErrorCode::InvalidQuery);
+    for limit in [0_u32, 101] {
+        let error = core
+            .search_in_category("记录", "笔记", limit)
+            .expect_err("an out-of-range page is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "limit");
+    }
+
+    // Without a category the unfiltered facade returns both items.
+    assert_eq!(core.search("记录", 10).expect("unfiltered search").len(), 2);
+}
+
+#[test]
+fn desktop_categories_count_visible_items_and_read_no_body() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    assert!(
+        core.desktop_list_categories()
+            .expect("the categories of an empty library")
+            .is_empty(),
+        "no items means no categories"
+    );
+
+    let mut ids = Vec::new();
+    for text in [
+        "分类正文一。",
+        "分类正文二。",
+        "分类正文三。",
+        "分类正文四。",
+    ] {
+        ids.push(core.capture_text(input(text)).expect("capture").item.id);
+    }
+    set_category(&core, &ids[0], "项目");
+    set_category(&core, &ids[1], "项目");
+    core.desktop_delete_item(&ids[0])
+        .expect("soft-delete one 项目 item");
+
+    let categories = core.desktop_list_categories().expect("the category list");
+    let names: Vec<&str> = categories.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["笔记", "项目"], "count DESC, then name ASC");
+    assert_eq!(categories[0].count, 2, "the two untouched 笔记 notes");
+    assert_eq!(
+        categories[1].count, 1,
+        "the deleted 项目 item must not be counted"
+    );
+    assert_eq!(
+        serde_json::to_value(&categories).expect("serialize the categories"),
+        serde_json::json!([
+            { "name": "笔记", "count": 2 },
+            { "name": "项目", "count": 1 }
+        ]),
+        "the wire shape is the frozen CategorySummary"
+    );
+
+    // Reading categories is a pure snapshot read: a second call is identical and
+    // the library is untouched (no classification run, no revision bump).
+    let again = core.desktop_list_categories().expect("a second read");
+    assert_eq!(again, categories);
+    assert_eq!(
+        core.list(10, 0).expect("list the library").len(),
+        3,
+        "reading categories writes nothing"
+    );
+}

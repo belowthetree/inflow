@@ -3,8 +3,10 @@
 > 对应方案：`docs/information-butler-design.md`  
 > 当前目标：先交付可运行、可测试的本地核心垂直切片，再逐层增加桌面集成、解析、RAG、Agent 和安全能力。
 
-## 当前执行状态（2026-12-01）
+## 当前执行状态（2026-12-02）
 
+> **2026-12-02 文件检索三视图落地**：按用户确认原型实现全部/分类/叙事浏览；核心新增真实分类计数、存储阶段类别过滤与叙事分页投影，桌面 contract 为 41 command，React 新增 `components/library-workspace/`、独立样式与集合状态。详见 [`implementation-review-round25.md`](implementation-review-round25.md)。当前 workspace **1674 passed / 0 failed / 0 ignored**、桌面 Rust **20 passed**、前端 **20 files / 218 passed** + typecheck/build；最终 Chromium 14 项断言通过。真实 Tauri WebView 与真实核心数据时序仍未验收，叙事首版读取最近 200 条。
+>
 > **2026-12-01 架构优化 Phase 0–1**：按 [`architecture-review-2026-12.md`](architecture-review-2026-12.md) 落地依赖清理、DTO/command 契约门禁与五个巨型文件拆分（`iw-cli`/`iw-memory`/`iw-pipeline`/`iw-rag`/`desktop`），行为不变；详见 [`implementation-review-round19.md`](implementation-review-round19.md)。当前 workspace **1658 passed / 0 failed / 0 ignored**，桌面 Rust **16 passed**，前端 **14 files / 149 passed** + typecheck。Phase 2（typed wire、JobType 注册表、设置持久化收敛）与 Phase 3（前端拆分、导出面收窄）未开始。
 >
 > **2026-12-02 架构优化 Phase 2 Batch A**：JobType 收敛到 `iw-domain::JOB_TYPE_SPECS`（worker 集合/ subject / priority 由表派生 + 三道门禁）；`app_metadata` 读写与 `storage_error` 收敛到 `iw-storage::db`；新增 `wire_contract` 冻结桌面 12 条 `decode_wire` 路径的 JSON key 集。详见 [`implementation-review-round20.md`](implementation-review-round20.md)。当前 workspace **1668 passed / 0 failed**、桌面 Rust **16 passed**、前端 **149 passed** + typecheck。下一步：A1b typed wire、A3 Mock fixture。

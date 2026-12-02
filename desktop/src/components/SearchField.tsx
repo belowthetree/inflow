@@ -1,9 +1,10 @@
 interface SearchFieldProps {
   value: string;
   onChange: (value: string) => void;
+  placeholder?: string;
 }
 
-export function SearchField({ value, onChange }: SearchFieldProps) {
+export function SearchField({ value, onChange, placeholder }: SearchFieldProps) {
   return (
     <div className="search-field" role="search">
       <svg
@@ -29,7 +30,7 @@ export function SearchField({ value, onChange }: SearchFieldProps) {
         id="library-search"
         type="search"
         value={value}
-        placeholder="搜索标题、正文或标签"
+        placeholder={placeholder ?? "搜索标题、正文或标签"}
         autoComplete="off"
         onChange={(event) => onChange(event.target.value)}
       />

@@ -1093,7 +1093,7 @@ button:disabled {
   width: 62%;
 }
 
-/* ---------- 悬浮球 ---------- */
+/* ---------- 悬浮球（纸质圆圈） ---------- */
 
 body.floating-page {
   background: transparent;
@@ -1112,70 +1112,102 @@ body.floating-page {
 
 .floating-ball-wrap {
   position: relative;
-  width: 80px;
-  height: 80px;
+  width: 96px;
+  height: 96px;
 }
 
 .floating-ball {
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: radial-gradient(circle at 32% 24%, #d4943f, #a5661e 72%);
-  color: #fff;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
+  position: relative;
+  width: 96px;
+  height: 96px;
+  display: grid;
+  place-items: center;
   padding: 0;
-  box-shadow: 0 3px 8px rgba(94, 62, 22, 0.26);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   cursor: grab;
   user-select: none;
   touch-action: none;
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  transition: transform 0.16s ease;
 }
 
 .floating-ball:hover {
-  box-shadow: 0 4px 11px rgba(94, 62, 22, 0.32);
+  transform: translateY(-2px);
 }
 
 .floating-ball:active {
   cursor: grabbing;
-  transform: scale(0.97);
+  transform: scale(0.985);
 }
 
-.floating-ball-mark {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  line-height: 1.1;
+.floating-ring {
+  display: block;
+  width: 88px;
+  height: 88px;
+  filter: drop-shadow(0 1px 1.6px rgba(74, 52, 19, 0.26))
+    drop-shadow(0 6px 12px rgba(74, 52, 19, 0.2));
+  transition: transform 0.16s ease;
 }
 
-.floating-ball-label {
-  font-size: 9px;
-  opacity: 0.72;
-  letter-spacing: 0.05em;
+[data-theme="dark"] .floating-ring {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55))
+    drop-shadow(0 7px 16px rgba(0, 0, 0, 0.42));
 }
 
-.floating-ball.is-drop-target {
-  outline: 2px dashed rgba(255, 255, 255, 0.9);
-  outline-offset: 3px;
-  box-shadow: 0 0 0 6px rgba(192, 127, 46, 0.3),
-    0 6px 16px rgba(94, 62, 22, 0.35);
-  transform: scale(1.03);
+/* 纸带拉扯：按下/文件悬停时每条纸带按自己的幅度向外张开并轻微转向，
+   松开或指针离开时按相反顺序弹回（延迟写在 --d 上）。 */
+.floating-ring .strip {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transition: transform 0.32s cubic-bezier(0.22, 0.9, 0.28, 1);
+  transition-delay: var(--d, 0ms);
+}
+
+.floating-ball.is-pulled .floating-ring .strip {
+  transform: scale(calc(1 + var(--p, 0.6) * 0.1)) rotate(var(--r, 0deg));
+}
+
+.floating-ball.is-drop-target .floating-ring .strip {
+  transform: scale(calc(1 + var(--p, 0.6) * 0.14))
+    rotate(calc(var(--r, 0deg) * 1.5));
+}
+
+.floating-ball.is-drop-target .floating-ring {
+  transform: scale(1.02);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-ring .strip {
+    transition: none;
+  }
+}
+
+.floating-ball.is-drop-target::before {
+  content: "";
+  position: absolute;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 241, 214, 0.9);
+  box-shadow: 0 0 0 4px rgba(47, 32, 10, 0.18);
+  pointer-events: none;
 }
 
 .floating-drop-overlay {
   position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: rgba(66, 45, 14, 0.62);
-  color: #fff;
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  left: 50%;
+  top: 50%;
+  padding: 4px 9px;
+  border: 1px solid rgba(176, 146, 98, 0.55);
+  border-radius: 4px;
+  background: linear-gradient(170deg, #fffdf5, #efe2c6);
+  color: #4a3f2a;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  box-shadow: 0 3px 7px rgba(40, 26, 6, 0.34);
+  transform: translate(-50%, -50%) rotate(-4deg);
   pointer-events: none;
 }
 
@@ -1206,31 +1238,6 @@ body.floating-page {
   color: var(--danger-ink);
 }
 
-.floating-quick-button {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 27px;
-  height: 27px;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--accent-strong);
-  display: grid;
-  place-items: center;
-  font-size: 18px;
-  font-weight: 400;
-  line-height: 1;
-  padding: 0 0 1px;
-  box-shadow: 0 3px 10px rgba(94, 62, 22, 0.18);
-  transition: background 0.12s ease, transform 0.12s ease;
-}
-
-.floating-quick-button:hover {
-  background: var(--accent-soft);
-  transform: scale(1.06);
-}
-
 .floating-inline-error {
   position: absolute;
   left: 4px;
@@ -1250,100 +1257,7 @@ body.floating-page {
   -webkit-box-orient: vertical;
 }
 
-.quick-capture {
-  width: calc(100% - 12px);
-  max-height: calc(100vh - 12px);
-  margin: 6px;
-  padding: 13px 14px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 16px 44px rgba(82, 62, 34, 0.22);
-  overflow-y: auto;
-}
-
-.quick-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.quick-title {
-  font-size: 13px;
-  font-weight: 650;
-  margin-right: auto;
-}
-
-.quick-header .mode-pill {
-  font-size: 9.5px;
-  padding: 2px 7px;
-}
-
-.quick-close {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: none;
-  background: var(--panel-muted);
-  color: var(--muted);
-  display: grid;
-  place-items: center;
-  font-size: 15px;
-  line-height: 1;
-  padding: 0;
-}
-
-.quick-close:hover {
-  background: var(--line);
-  color: var(--ink);
-}
-
-.quick-note {
-  margin: 0;
-  padding: 6px 8px;
-  background: var(--amber-bg);
-  border: 1px solid var(--amber-line);
-  border-radius: 7px;
-  color: var(--amber-ink);
-  font-size: 10px;
-  line-height: 1.45;
-}
-
-.quick-textarea {
-  width: 100%;
-  height: 104px;
-  min-height: 76px;
-  resize: none;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 9px 10px;
-  background: var(--panel-muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-  outline: none;
-}
-
-.quick-textarea:focus {
-  border-color: var(--accent);
-  background: var(--panel);
-}
-
-.quick-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.quick-status {
-  font-size: 10px;
-  color: var(--muted);
-  line-height: 1.35;
-}
-
+/* 设置页行内按钮组（ModelProvidersPanel / PipelineSettingsPanel 共用） */
 .quick-buttons {
   display: flex;
   align-items: center;
@@ -4180,8 +4094,7 @@ body.floating-page {
 [data-theme="dark"] .primary-button,
 [data-theme="dark"] .task-badge,
 [data-theme="dark"] .sidebar .brand-mark,
-[data-theme="dark"] .agent-welcome-mark,
-[data-theme="dark"] .floating-ball {
+[data-theme="dark"] .agent-welcome-mark {
   color: #241a10;
 }
 
@@ -4295,11 +4208,6 @@ body.floating-page {
 }
 
 /* 悬浮球与遮罩 */
-[data-theme="dark"] .floating-ball {
-  background: radial-gradient(circle at 32% 24%, #e0a768, #b87c3a 72%);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
 [data-theme="dark"] .floating-drop-status,
 [data-theme="dark"] .floating-drop-error {
   background: rgba(37, 31, 26, 0.94);

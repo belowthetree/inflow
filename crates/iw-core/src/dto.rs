@@ -198,6 +198,19 @@ pub struct SearchItemsResult {
     pub query: String,
 }
 
+/// One entry of the desktop category list.
+///
+/// `name` is the stored category verbatim; `count` is the number of visible
+/// (not soft-deleted) items that carry it. The count stays a JSON number on the
+/// wire, like the other counters.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CategorySummary {
+    pub name: String,
+    #[ts(type = "number")]
+    pub count: u64,
+}
+
 /// Result of soft-deleting one item.
 ///
 /// The deletion is soft: the item row keeps its documents, chunks and object

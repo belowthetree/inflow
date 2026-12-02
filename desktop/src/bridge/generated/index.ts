@@ -18,6 +18,7 @@ export type { CaptureFileInput } from "./CaptureFileInput";
 export type { CaptureFileResult } from "./CaptureFileResult";
 export type { CaptureTextInput } from "./CaptureTextInput";
 export type { CaptureTextResult } from "./CaptureTextResult";
+export type { CategorySummary } from "./CategorySummary";
 export type { CloudPolicy } from "./CloudPolicy";
 export type { DeleteItemResult } from "./DeleteItemResult";
 export type { ItemFormat } from "./ItemFormat";

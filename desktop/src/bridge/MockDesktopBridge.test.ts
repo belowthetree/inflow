@@ -740,12 +740,191 @@ describe("MockDesktopBridge", () => {
     );
   });
 
-  it("浏览器预览没有叙事索引，narrativesForItem 返回空列表", async () => {
+  it("分类计数由内存条目派生：跳过空类别与已删条目，count DESC / name ASC", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    // seed 的 3 条：信息管理 ×2、架构设计 ×1，按计数降序。
+    expect(await bridge.listCategories()).toEqual([
+      { name: "信息管理", count: 2 },
+      { name: "架构设计", count: 1 },
+    ]);
+
+    // 文本收入默认分类“笔记”，计数立即反映新条目。
+    const created = await bridge.captureText({ text: "一条新笔记" });
+    expect(created.item.category).toBe("笔记");
+    const categories = await bridge.listCategories();
+    expect(categories).toEqual([
+      { name: "信息管理", count: 2 },
+      { name: "架构设计", count: 1 },
+      { name: "笔记", count: 1 },
+    ]);
+    // 同计数按名称码位升序（与存储层 ORDER BY name 一致）。
+    const tied = categories.filter((entry) => entry.count === 1);
+    expect(tied.map((entry) => entry.name)).toEqual(
+      [...tied.map((entry) => entry.name)].sort(),
+    );
+
+    // 删除后计数下降；不再有可见条目的分类整条消失。
+    await bridge.deleteItem("mock-seed-welcome");
+    expect(await bridge.listCategories()).toEqual([
+      { name: "信息管理", count: 1 },
+      { name: "架构设计", count: 1 },
+      { name: "笔记", count: 1 },
+    ]);
+    await bridge.deleteItem(created.item.id);
+    await bridge.deleteItem("mock-seed-checklist");
+    expect(await bridge.listCategories()).toEqual([
+      { name: "架构设计", count: 1 },
+    ]);
+  });
+
+  it("searchItems 精确过滤可选类别，省略类别时行为不变", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    // 省略类别 = 旧的全局列表/搜索语义。
+    expect((await bridge.searchItems()).total).toBe(3);
+    expect((await bridge.searchItems({ query: "信息" })).total).toBe(2);
+
+    const architecture = await bridge.searchItems({ category: "架构设计" });
+    expect(architecture.total).toBe(1);
+    expect(architecture.items.map((item) => item.id)).toEqual([
+      "mock-seed-tauri",
+    ]);
+
+    // 类别与关键词同时生效：命中另一类别的关键词不会跨类别返回。
+    expect(
+      (
+        await bridge.searchItems({ query: "检查", category: "信息管理" })
+      ).items.map((item) => item.id),
+    ).toEqual(["mock-seed-checklist"]);
+    expect(
+      (await bridge.searchItems({ query: "检查", category: "架构设计" })).total,
+    ).toBe(0);
+
+    // 未知类别是空结果，不是全部条目。
+    expect(await bridge.searchItems({ category: "不存在" })).toEqual({
+      items: [],
+      total: 0,
+      query: "",
+    });
+
+    // Mock 不复刻核心的空白类别校验：空白等价于未提供（不做过滤）。
+    expect((await bridge.searchItems({ category: "  " })).total).toBe(3);
+
+    // 收入条目的默认类别可被精确筛选。
+    const created = await bridge.captureText({ text: "类别筛选演示" });
+    expect(
+      (await bridge.searchItems({ category: "笔记" })).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([created.item.id]);
+  });
+
+  it("listNarratives 返回显式内存叙事：最近更新在前、支持分页与副本", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    const all = await bridge.listNarratives();
+    expect(all.map((narrative) => narrative.id)).toEqual([
+      "mock-narrative-desktop-architecture",
+      "mock-narrative-capture-flow",
+    ]);
+    expect(all[0].itemIds).toEqual(["mock-seed-tauri", "mock-seed-welcome"]);
+    expect(all[0]).toMatchObject({
+      status: "active",
+      origin: "pipeline",
+      algorithmVersion: 1,
+      purposeKey: "architecture_review",
+    });
+    // 默认分页不裁剪演示数据，上限被夹到核心的 1–200。
+    expect((await bridge.listNarratives({ limit: 500 })).length).toBe(2);
+    expect((await bridge.listNarratives({ limit: 1 })).map((n) => n.id)).toEqual(
+      ["mock-narrative-desktop-architecture"],
+    );
+    expect(
+      (await bridge.listNarratives({ limit: 1, offset: 1 })).map((n) => n.id),
+    ).toEqual(["mock-narrative-capture-flow"]);
+    expect(await bridge.listNarratives({ offset: 10 })).toEqual([]);
+
+    // 返回值是副本：改成员数组或标题都不能改到 Mock 内部状态。
+    all[0].itemIds.push("外部修改");
+    all[0].title = "被外部改写";
+    const reloaded = await bridge.listNarratives();
+    expect(reloaded[0].itemIds).toEqual([
+      "mock-seed-tauri",
+      "mock-seed-welcome",
+    ]);
+    expect(reloaded[0].title).toBe("桌面壳与信息管家的架构取舍");
+
+    // seed=false 时没有条目也就没有演示叙事。
+    const empty = new MockDesktopBridge({ seed: false, now: fixedNow });
+    expect(await empty.listNarratives()).toEqual([]);
+  });
+
+  it("narrativesForItem 按成员过滤，未知条目与新建条目为空", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    expect(
+      (await bridge.narrativesForItem("mock-seed-welcome")).map((n) => n.id),
+    ).toEqual([
+      "mock-narrative-desktop-architecture",
+      "mock-narrative-capture-flow",
+    ]);
+    expect(
+      (await bridge.narrativesForItem("mock-seed-tauri")).map((n) => n.id),
+    ).toEqual(["mock-narrative-desktop-architecture"]);
+    expect(
+      (await bridge.narrativesForItem("mock-seed-checklist")).map((n) => n.id),
+    ).toEqual(["mock-narrative-capture-flow"]);
+
+    const created = await bridge.captureText({ text: "不属于任何叙事的新条目" });
+    expect(await bridge.narrativesForItem(created.item.id)).toEqual([]);
+  });
+
+  it("删除条目后叙事不留悬空成员，失去全部成员的叙事消失", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    await bridge.deleteItem("mock-seed-welcome");
+    const afterFirst = await bridge.listNarratives();
+    expect(afterFirst.map((narrative) => narrative.id)).toEqual([
+      "mock-narrative-desktop-architecture",
+      "mock-narrative-capture-flow",
+    ]);
+    expect(
+      afterFirst.every(
+        (narrative) => !narrative.itemIds.includes("mock-seed-welcome"),
+      ),
+    ).toBe(true);
+    expect(afterFirst[0].itemIds).toEqual(["mock-seed-tauri"]);
+
+    // 架构叙事失去最后一个成员后整条消失，不再出现在列表或条目详情里。
+    await bridge.deleteItem("mock-seed-tauri");
+    const afterSecond = await bridge.listNarratives();
+    expect(afterSecond.map((narrative) => narrative.id)).toEqual([
+      "mock-narrative-capture-flow",
+    ]);
+    expect(
+      afterSecond.every(
+        (narrative) =>
+          !narrative.itemIds.includes("mock-seed-welcome") &&
+          !narrative.itemIds.includes("mock-seed-tauri"),
+      ),
+    ).toBe(true);
+    expect(
+      (await bridge.narrativesForItem("mock-seed-welcome")).map((n) => n.id),
+    ).toEqual([]);
+    expect(
+      (await bridge.narrativesForItem("mock-seed-checklist")).map((n) => n.id),
+    ).toEqual(["mock-narrative-capture-flow"]);
+  });
+
+  it("seed=false 且无叙事时 narrativesForItem 返回空列表", async () => {
     const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
 
     await expect(
       bridge.narrativesForItem("mock-seed-welcome"),
     ).resolves.toEqual([]);
     await expect(bridge.narrativesForItem("missing-item")).resolves.toEqual([]);
+    await expect(bridge.listNarratives()).resolves.toEqual([]);
+    await expect(bridge.listCategories()).resolves.toEqual([]);
   });
 });

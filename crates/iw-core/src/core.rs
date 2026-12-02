@@ -101,7 +101,7 @@ use serde_json::Value;
 
 use crate::dto::{
     CaptureFileInput, CaptureFileResult, CaptureTextInput, CaptureTextResult, CaptureUrlInput,
-    CaptureUrlResult, DeleteItemResult, ItemSource, LibraryItem,
+    CaptureUrlResult, CategorySummary, DeleteItemResult, ItemSource, LibraryItem,
 };
 
 /// Largest page [`IwCore::list`] accepts (the legacy `list_details` maximum).
@@ -847,6 +847,46 @@ impl IwCore {
     /// `invalid_query` for an unusable query, `validation_error`
     /// (`details["field"] = "limit"`) outside 1–100, plus storage failures.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<LibraryItem>> {
+        self.search_with_filters(query, limit, &SearchFilters::none())
+    }
+
+    /// Search one category only, with the exact [`IwCore::search`] semantics.
+    ///
+    /// The category is a *retrieval* filter: `SearchFilters` carries it into the
+    /// storage query, so the candidate window and the ranking are computed from
+    /// this category's chunks only. Taking a global page first and dropping
+    /// foreign-category items afterwards would silently return short pages and
+    /// is never done here. Tokenising, the `min(limit * 4, 400)` candidate
+    /// window, per-item de-duplication and the search-event record are shared
+    /// with [`IwCore::search`], so ranking and the memory signal stay identical.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "category"`) for a blank or
+    /// over-long category, `invalid_query` for an unusable query,
+    /// `validation_error` (`details["field"] = "limit"`) outside 1–100, plus
+    /// storage failures.
+    pub fn search_in_category(
+        &self,
+        query: &str,
+        category: &str,
+        limit: u32,
+    ) -> Result<Vec<LibraryItem>> {
+        let category = normalized_category(category)?;
+        let filters = SearchFilters::builder()
+            .category(Some(category.as_str()))?
+            .build()?;
+        self.search_with_filters(query, limit, &filters)
+    }
+
+    /// The one implementation behind [`IwCore::search`] and
+    /// [`IwCore::search_in_category`].
+    fn search_with_filters(
+        &self,
+        query: &str,
+        limit: u32,
+        filters: &SearchFilters,
+    ) -> Result<Vec<LibraryItem>> {
         // Tokenise first so an empty query is `invalid_query` even when `limit`
         // is also out of range, matching the legacy error precedence.
         let _tokens = tokenize_search_query(query)?;
@@ -856,13 +896,7 @@ impl IwCore {
 
         let items = self.db.snapshot(|connection| {
             let generation = index::active_generation(connection)?;
-            let hits = search_chunks(
-                connection,
-                query,
-                candidates,
-                generation,
-                &SearchFilters::none(),
-            )?;
+            let hits = search_chunks(connection, query, candidates, generation, filters)?;
             let mut ordered: Vec<ItemId> = Vec::with_capacity(hits.len().min(page));
             let mut seen: HashSet<ItemId> = HashSet::with_capacity(hits.len());
             for hit in &hits {
@@ -888,8 +922,57 @@ impl IwCore {
                 .map(|detail| library_item(&detail))
                 .collect())
         })?;
-        self.record_search_event(query, &SearchFilters::none());
+        self.record_search_event(query, filters);
         Ok(items)
+    }
+
+    /// List one category only, newest first (`created_at DESC, id DESC`).
+    ///
+    /// This is the blank-query half of the desktop category view: the category
+    /// is a `ListQuery` filter, so it is applied by the storage query itself and
+    /// the page is never cut down afterwards. The aggregate read (items plus
+    /// batched sources/assets/documents/revisions in one snapshot) is the same
+    /// one [`IwCore::list`] uses, and soft-deleted items stay hidden.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "category"`) for a blank
+    /// category, `validation_error` (`details["field"] = "limit"`) outside
+    /// 1–200, plus storage failures.
+    pub fn list_in_category(&self, category: &str, limit: u32) -> Result<Vec<LibraryItem>> {
+        let category = normalized_category(category)?;
+        let limit = checked_limit(limit, MAX_LIST_LIMIT)?;
+        let query = ListQuery::new(limit).with_category(category);
+        self.db.snapshot(|connection| {
+            let items = repositories::list_items(connection, &query)?;
+            if items.is_empty() {
+                return Ok(Vec::new());
+            }
+            let ids: Vec<ItemId> = items.iter().map(Item::id).collect();
+            // `item_details` batches the child tables and keeps the
+            // `created_at DESC, id DESC` order of `list_items`.
+            let details = repositories::item_details(connection, &ids, false)?;
+            Ok(details.iter().map(library_item).collect())
+        })
+    }
+
+    /// Every category with at least one visible item, largest category first.
+    ///
+    /// One storage snapshot answers the whole list: the counts come from
+    /// `repositories::list_category_counts`, which already excludes soft-deleted
+    /// rows and empty categories and orders by `count DESC, name ASC`. No
+    /// document body is read, no classification runs and no model is called, so
+    /// opening the category view cannot mutate the library.
+    ///
+    /// # Errors
+    ///
+    /// Storage failures only.
+    pub fn desktop_list_categories(&self) -> Result<Vec<CategorySummary>> {
+        let counts = self.db.snapshot(repositories::list_category_counts)?;
+        Ok(counts
+            .into_iter()
+            .map(|(name, count)| CategorySummary { name, count })
+            .collect())
     }
 
     /// Load one item with its latest-revision text, or `Ok(None)` when absent.
@@ -1835,6 +1918,23 @@ fn checked_limit(value: u32, maximum: u32) -> Result<u32> {
         );
     }
     Ok(value)
+}
+
+/// Trim one explicit category filter, rejecting a blank one.
+///
+/// The category filter is opt-in: callers omit it (or send `null`) to keep the
+/// unfiltered behaviour. An explicitly supplied blank string is a caller bug, so
+/// it is a `validation_error` instead of being silently treated as "no filter" —
+/// otherwise a stale selection in the UI would quietly widen the page.
+fn normalized_category(category: &str) -> Result<String> {
+    let trimmed = category.trim();
+    if trimmed.is_empty() {
+        return Err(IwError::validation(
+            "category",
+            "category must not be blank",
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Lower-case SHA-256 hex digest of the exact text bytes.

@@ -3,17 +3,14 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import { AgentPanel } from "../components/AgentPanel";
-import { CaptureComposer } from "../components/CaptureComposer";
 import { DevModeBanner } from "../components/DevModeBanner";
-import { ErrorNotice } from "../components/ErrorNotice";
-import { ItemDetail } from "../components/ItemDetail";
-import { ItemList } from "../components/ItemList";
-import { SearchField } from "../components/SearchField";
+import { LibraryPage } from "../components/library-workspace/LibraryPage";
 import { SettingsDialog } from "../components/SettingsDialog";
 import { TaskCenter } from "../components/TaskCenter";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
+import { useLibraryCollections } from "../hooks/useLibraryCollections";
 import { useParsingSettings } from "../hooks/useParsingSettings";
 import { usePipelineSettings } from "../hooks/usePipelineSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
@@ -89,16 +86,24 @@ export function App({ bridge }: AppProps) {
   const pipeline = usePipelineSettings(bridge, settingsOpen);
   const whisper = useWhisperModel(bridge, settingsOpen, parsing.refresh);
   const providerStorage = useProviderStorageSettings(bridge, settingsOpen);
+  const collections = useLibraryCollections(
+    bridge,
+    activeTab === "library",
+    library.view,
+  );
   const jobs = useJobs(bridge, {
     enabled: taskOpen,
     onSettled: () => {
       library.refresh();
       library.reloadSelected();
+      // 任务完成会改变分类计数与叙事成员。
+      collections.refresh();
     },
   });
   const fileDrop = useFileDrop(bridge, (items) => {
     library.refresh();
     jobs.refresh();
+    collections.refresh();
     setTaskOpen(true);
     setActiveTab("library");
     const first = items[0];
@@ -166,11 +171,6 @@ export function App({ bridge }: AppProps) {
     : info.persistence
       ? "本地核心"
       : "核心未连接";
-  const countLabel = !library.loadedOnce
-    ? "读取中"
-    : library.query.trim()
-      ? `${library.total} 条匹配`
-      : `${library.total} 条`;
 
   return (
     <div className="app-shell">
@@ -322,77 +322,24 @@ export function App({ bridge }: AppProps) {
         </section>
 
         <main
-          className="workspace"
+          className="library-workspace"
           id="workspace-panel-library"
           role="tabpanel"
           aria-labelledby="workspace-tab-library"
           hidden={activeTab !== "library"}
         >
-          <section className="library-pane" aria-label="文件检索与收入">
-            <div className="pane-heading">
-              <div>
-                <span className="pane-eyebrow">LOCAL LIBRARY</span>
-                <h1>文件检索</h1>
-                <p>先保存，再理解</p>
-              </div>
-              <span className="item-count" aria-live="polite">{countLabel}</span>
-            </div>
-
-            <CaptureComposer onCapture={library.captureText} savedHint={savedHint} />
-
-            {!isMock ? (
-              <div className="file-capture-row">
-                <button
-                  type="button"
-                  className="file-picker-button"
-                  disabled={picking}
-                  onClick={() => void handlePickFiles()}
-                >
-                  {picking ? "选择中…" : "选择文件…"}
-                </button>
-                <p className="file-drop-hint">
-                  或将 PDF、Word、Excel、PPT 或 HTML 文件拖入窗口
-                </p>
-              </div>
-            ) : null}
-            {pickerError ? (
-              <p className="field-error file-drop-error" role="alert">{pickerError}</p>
-            ) : null}
-            {fileDrop.message ? (
-              <p className="file-drop-status" role="status">{fileDrop.message}</p>
-            ) : null}
-            {fileDrop.error ? (
-              <p className="field-error file-drop-error" role="alert">{fileDrop.error}</p>
-            ) : null}
-
-            <SearchField value={library.query} onChange={library.setQuery} />
-
-            {library.listError && library.items.length > 0 ? (
-              <ErrorNotice compact message={library.listError} onRetry={library.refresh} />
-            ) : null}
-
-            <ItemList
-              items={library.items}
-              selectedId={library.selectedId}
-              listState={library.listState}
-              loadedOnce={library.loadedOnce}
-              listError={library.listError}
-              query={library.query.trim()}
-              onSelect={library.selectItem}
-              onDelete={library.deleteItem}
-              onClearSearch={() => library.setQuery("")}
-              onRetry={library.refresh}
-            />
-          </section>
-
-          <section className="detail-pane" aria-label="条目详情">
-            <ItemDetail
-              item={library.selectedItem}
-              state={library.detailState}
-              error={library.detailError}
-              onRetry={library.retryDetail}
-            />
-          </section>
+          <LibraryPage
+            bridge={bridge}
+            library={library}
+            collections={collections}
+            savedHint={savedHint}
+            isMock={isMock}
+            picking={picking}
+            pickerError={pickerError}
+            fileDropMessage={fileDrop.message}
+            fileDropError={fileDrop.error}
+            onPickFiles={() => void handlePickFiles()}
+          />
         </main>
       </div>
 

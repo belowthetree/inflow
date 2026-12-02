@@ -1,0 +1,378 @@
+import { useState } from "react";
+import type { KeyboardEvent } from "react";
+import type { DesktopBridge } from "../../bridge/DesktopBridge";
+import type { CaptureTextInput, CaptureTextResult } from "../../bridge/types";
+import type { LibraryController, LibraryView } from "../../hooks/useLibrary";
+import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
+import { CaptureComposer } from "../CaptureComposer";
+import { ErrorNotice } from "../ErrorNotice";
+import { ItemDetail } from "../ItemDetail";
+import { ItemList } from "../ItemList";
+import { SearchField } from "../SearchField";
+import { CategorySidebar } from "./CategorySidebar";
+import { LIBRARY_VIEW_HEADINGS, LIBRARY_VIEW_TABS } from "./libraryLabels";
+import { NarrativeBrowser } from "./NarrativeBrowser";
+
+/**
+ * 文件检索页依赖的状态控制器：`useLibrary` 的既有字段加三视图字段。
+ *
+ * 视图字段由 `useLibrary` 提供；这里只组合类型，不复制实现，页面本身
+ * 不持有列表/详情状态。
+ */
+export type LibraryPageLibrary = LibraryController & {
+  view: LibraryView;
+  setView: (view: LibraryView) => void;
+  category: string | null;
+  setCategory: (category: string | null) => void;
+};
+
+export interface LibraryPageProps {
+  bridge: DesktopBridge;
+  library: LibraryPageLibrary;
+  /** 分类与叙事集合（`useLibraryCollections`）。 */
+  collections: LibraryCollectionsController;
+  savedHint: string;
+  isMock: boolean;
+  picking: boolean;
+  pickerError: string | null;
+  fileDropMessage: string | null;
+  fileDropError: string | null;
+  onPickFiles: () => void;
+}
+
+const CAPTURE_DRAWER_ID = "library-capture-drawer";
+const VIEW_PANEL_ID = "library-view-panel";
+
+const PLUS_ICON = (
+  <svg
+    className="library-icon"
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+  >
+    <path
+      d="M12 5v14M5 12h14"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+/**
+ * 页签徽标：只在计数可信时显示。
+ *
+ * “全部条目”用列表总数；选中类别时该总数只代表类别内结果，会误导，
+ * 所以此时不显示徽标。分类/叙事徽标只在集合读取成功后显示。
+ */
+function tabCount(
+  view: LibraryView,
+  library: LibraryPageLibrary,
+  collections: LibraryCollectionsController,
+): number | null {
+  if (view === "categories") {
+    return collections.categoriesState === "ready"
+      ? collections.categories.length
+      : null;
+  }
+  if (view === "narratives") {
+    return collections.narrativesState === "ready"
+      ? collections.narratives.length
+      : null;
+  }
+  return library.loadedOnce && !library.category ? library.total : null;
+}
+
+/**
+ * 文件检索三视图：全部条目 / 分类浏览 / 叙事浏览。
+ *
+ * 页面只组合状态与组件：列表/搜索/详情来自 `useLibrary`，分类与叙事来自
+ * `useLibraryCollections`；收入抽屉默认收起到“收入条目”按钮后面。
+ */
+export function LibraryPage({
+  bridge,
+  library,
+  collections,
+  savedHint,
+  isMock,
+  picking,
+  pickerError,
+  fileDropMessage,
+  fileDropError,
+  onPickFiles,
+}: LibraryPageProps) {
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const view = library.view;
+  const isNarratives = view === "narratives";
+
+  const changeView = (next: LibraryView) => {
+    if (next === view) {
+      return;
+    }
+    // `useLibrary.setView` 自己负责清空关键词；这里不再重复写 query。
+    library.setView(next);
+  };
+
+  const handleViewKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % LIBRARY_VIEW_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + LIBRARY_VIEW_TABS.length) % LIBRARY_VIEW_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = LIBRARY_VIEW_TABS.length - 1;
+    }
+    if (nextIndex === null) {
+      return;
+    }
+    event.preventDefault();
+    const next = LIBRARY_VIEW_TABS[nextIndex];
+    changeView(next.id);
+    document.getElementById(`library-view-tab-${next.id}`)?.focus();
+  };
+
+  const handleCapture = async (
+    input: CaptureTextInput,
+  ): Promise<CaptureTextResult> => {
+    const result = await library.captureText(input);
+    // 新条目会改变分类计数；集合读取失败不影响本次收入结果。
+    collections.refresh();
+    return result;
+  };
+
+  const handleDelete = async (itemId: string) => {
+    await library.deleteItem(itemId);
+    // 只有核心删除成功后才更新分类计数；失败仍由卡片展示原错误。
+    collections.refreshCategories();
+  };
+
+  const narrativeTotal = collections.narratives.length;
+  const countLabel = isNarratives
+    ? collections.narrativesState === "loading" && narrativeTotal === 0
+      ? "读取中"
+      : `${narrativeTotal} 条叙事`
+    : !library.loadedOnce
+      ? "读取中"
+      : library.query.trim()
+        ? `${library.total} 条匹配`
+        : `${library.total} 条`;
+
+  const heading = LIBRARY_VIEW_HEADINGS[view];
+  const filterNote = isNarratives
+    ? "最近 200 条本地叙事"
+    : view === "categories"
+      ? (library.category ?? "全部分类")
+      : "按最近更新";
+  const categoryScope = view === "categories" ? library.category : null;
+
+  return (
+    <div className="library-page">
+      <header className="library-page-header">
+        <div>
+          <span className="pane-eyebrow">LOCAL LIBRARY</span>
+          <h1>文件检索</h1>
+          <p>不只找到一条信息，也看见它所属的分类与故事。</p>
+        </div>
+        <div className="library-header-actions">
+          <span className="library-total" aria-live="polite">
+            {countLabel}
+          </span>
+          <button
+            type="button"
+            className="primary-button library-capture-toggle"
+            aria-expanded={captureOpen}
+            aria-controls={CAPTURE_DRAWER_ID}
+            onClick={() => setCaptureOpen((open) => !open)}
+          >
+            {PLUS_ICON}
+            收入条目
+          </button>
+        </div>
+      </header>
+
+      {captureOpen ? (
+        <section
+          className="library-capture-drawer"
+          id={CAPTURE_DRAWER_ID}
+          aria-label="收入条目"
+        >
+          <CaptureComposer onCapture={handleCapture} savedHint={savedHint} />
+
+          {!isMock ? (
+            <div className="library-file-row">
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={picking}
+                onClick={() => onPickFiles()}
+              >
+                {picking ? "选择中…" : "选择文件…"}
+              </button>
+              <p className="file-drop-hint">
+                或将 PDF、Word、Excel、PPT 或 HTML 文件拖入窗口
+              </p>
+            </div>
+          ) : null}
+
+          {pickerError ? (
+            <p className="field-error file-drop-error" role="alert">
+              {pickerError}
+            </p>
+          ) : null}
+          {fileDropMessage ? (
+            <p className="file-drop-status" role="status">
+              {fileDropMessage}
+            </p>
+          ) : null}
+          {fileDropError ? (
+            <p className="field-error file-drop-error" role="alert">
+              {fileDropError}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      <section className="library-browser" aria-label="信息浏览">
+        <div className="library-toolbar">
+          <div className="library-view-tabs" role="tablist" aria-label="浏览方式">
+            {LIBRARY_VIEW_TABS.map((tab, index) => {
+              const count = tabCount(tab.id, library, collections);
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  id={`library-view-tab-${tab.id}`}
+                  className={`library-view-tab${view === tab.id ? " is-active" : ""}`}
+                  aria-label={tab.label}
+                  aria-selected={view === tab.id}
+                  aria-controls={VIEW_PANEL_ID}
+                  tabIndex={view === tab.id ? 0 : -1}
+                  onClick={() => changeView(tab.id)}
+                  onKeyDown={(event) => handleViewKeyDown(event, index)}
+                >
+                  {tab.label}
+                  {count === null ? null : (
+                    <span className="library-tab-count">{count}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <SearchField
+            value={library.query}
+            onChange={library.setQuery}
+            placeholder={
+              isNarratives ? "搜索叙事标题、用途或摘要" : "搜索标题、正文或标签"
+            }
+          />
+        </div>
+
+        <div className="library-subheader">
+          <div className="library-view-heading">
+            <strong>{heading.title}</strong>
+            <span>{heading.description}</span>
+          </div>
+          <span className="library-filter-note">{filterNote}</span>
+        </div>
+
+        <div
+          className="library-view-body"
+          id={VIEW_PANEL_ID}
+          role="tabpanel"
+          aria-labelledby={`library-view-tab-${view}`}
+        >
+          {isNarratives ? (
+            <NarrativeBrowser
+              bridge={bridge}
+              narratives={collections.narratives}
+              state={collections.narrativesState}
+              error={collections.narrativesError}
+              query={library.query}
+              onRetry={collections.refreshNarratives}
+              onClearSearch={() => library.setQuery("")}
+              onOpenItem={library.openItem}
+            />
+          ) : (
+            <div
+              className={`library-items-layout${view === "categories" ? " with-categories" : ""}`}
+            >
+              {view === "categories" ? (
+                <CategorySidebar
+                  categories={collections.categories}
+                  state={collections.categoriesState}
+                  error={collections.categoriesError}
+                  selected={library.category}
+                  totalCount={library.category ? null : library.total}
+                  onSelect={library.setCategory}
+                  onRetry={collections.refreshCategories}
+                />
+              ) : null}
+
+              <section className="library-results-panel" aria-label="条目结果">
+                <div className="library-results-caption">
+                  <span className="library-active-filter">
+                    {view === "categories"
+                      ? (library.category ?? "全部分类")
+                      : "最近更新"}
+                  </span>
+                  <span>按最近更新</span>
+                </div>
+
+                {library.listError && library.items.length > 0 ? (
+                  <div className="library-inline-error">
+                    <ErrorNotice
+                      compact
+                      message={library.listError}
+                      onRetry={library.refresh}
+                    />
+                  </div>
+                ) : null}
+
+                <div className="library-results-scroll">
+                  <ItemList
+                    items={library.items}
+                    selectedId={library.selectedId}
+                    listState={library.listState}
+                    loadedOnce={library.loadedOnce}
+                    listError={library.listError}
+                    query={library.query.trim()}
+                    onSelect={library.selectItem}
+                    onDelete={handleDelete}
+                    onClearSearch={() => library.setQuery("")}
+                    onRetry={library.refresh}
+                    emptyTitle={
+                      categoryScope
+                        ? `“${categoryScope}”下还没有条目`
+                        : undefined
+                    }
+                    emptyDescription={
+                      categoryScope
+                        ? "选择全部分类，或改用关键词搜索其他类别。"
+                        : undefined
+                    }
+                  />
+                </div>
+              </section>
+
+              <section className="library-detail-pane" aria-label="条目详情">
+                <ItemDetail
+                  item={library.selectedItem}
+                  state={library.detailState}
+                  error={library.detailError}
+                  onRetry={library.retryDetail}
+                />
+              </section>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
  * 契约门禁：Tauri command 的四份清单必须始终一致。
  *
  * 1. `desktop/src-tauri/src/lib.rs` 的 `generate_handler!` 注册；
- * 2. `desktop/src-tauri/src/bridge.rs` 的 `#[tauri::command]` 函数；
+ * 2. `desktop/src-tauri/src/commands/**` 的 `#[tauri::command]` 函数；
  * 3. `desktop/src/bridge/TauriDesktopBridge.ts` 的 `invoke` 调用；
  * 4. `docs/desktop-contract.md` §3 的命令表。
  *
@@ -71,7 +71,7 @@ describe("Tauri command contract", () => {
   it("registers exactly the commands the TS bridge invokes", () => {
     const registered = registeredCommands();
     const invoked = invokedCommands();
-    expect(registered.size).toBe(39);
+    expect(registered.size).toBe(41);
     expect(difference(invoked, registered)).toEqual([]);
     expect(difference(registered, invoked)).toEqual([]);
   });

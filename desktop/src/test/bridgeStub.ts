@@ -148,6 +148,13 @@ export function createBridgeStub(
       total: 0,
       query: "",
     }),
+    // 新增集合读取的默认空值：需要数据的测试自己覆盖这两个桩。
+    listCategories: vi
+      .fn<DesktopBridge["listCategories"]>()
+      .mockResolvedValue([]),
+    listNarratives: vi
+      .fn<DesktopBridge["listNarratives"]>()
+      .mockResolvedValue([]),
     getItem: vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(null),
     deleteItem: vi
       .fn<DesktopBridge["deleteItem"]>()

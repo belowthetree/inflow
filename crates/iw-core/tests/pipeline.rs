@@ -806,3 +806,93 @@ fn the_desktop_worker_pool_claims_process_pipeline_jobs() {
     assert!(details.pipeline.is_some());
     assert_eq!(details.job.status, JobStatus::Succeeded);
 }
+
+#[test]
+fn desktop_list_narratives_pages_the_shared_projection() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let captured = core
+        .capture_text(text_input("叙事分页的正文。", "叙事分页"))
+        .expect("capture the note");
+    let item_id = captured.item.id.clone();
+
+    // Seed three narratives through the public store contract, one second
+    // apart, so "most recently updated first" is a real ordering.
+    let db = storage_db(&dir);
+    let base = Utc::now();
+    let mut seeded = Vec::new();
+    for index in 0..3_u32 {
+        let stamp = base + chrono::Duration::seconds(i64::from(index));
+        let narrative = Narrative {
+            id: format!("22222222-2222-4222-8222-{index:012}"),
+            title: format!("叙事 {index}"),
+            purpose_key: "software_project".to_owned(),
+            purpose: "跟踪项目用途".to_owned(),
+            summary: format!("摘要 {index}"),
+            status: "active".to_owned(),
+            origin: "agent".to_owned(),
+            algorithm_version: 1,
+            revision: 1,
+            item_ids: vec![item_id.clone()],
+            created_at: stamp,
+            updated_at: stamp,
+        };
+        db.write(|transaction| store::insert_narrative(transaction, &narrative))
+            .expect("insert the narrative");
+        seeded.push(narrative);
+    }
+
+    // The first page is the two newest narratives, mapping every field.
+    let first = core.desktop_list_narratives(2, 0).expect("the first page");
+    assert_eq!(first.len(), 2);
+    let titles: Vec<&str> = first.iter().map(|entry| entry.title.as_str()).collect();
+    assert_eq!(titles, ["叙事 2", "叙事 1"], "updated_at DESC");
+    let newest = &seeded[2];
+    let mapped = &first[0];
+    assert_eq!(mapped.id, newest.id);
+    assert_eq!(mapped.purpose_key, newest.purpose_key);
+    assert_eq!(mapped.purpose, newest.purpose);
+    assert_eq!(mapped.summary, newest.summary);
+    assert_eq!(mapped.status, newest.status);
+    assert_eq!(mapped.origin, newest.origin);
+    assert_eq!(mapped.algorithm_version, newest.algorithm_version);
+    assert_eq!(mapped.revision, newest.revision);
+    assert_eq!(mapped.item_ids, vec![item_id.clone()]);
+    assert!(
+        mapped.created_at.ends_with("+00:00") && mapped.created_at.contains('.'),
+        "the projection keeps the shared microsecond RFC 3339 format: {}",
+        mapped.created_at
+    );
+
+    // The second page holds the oldest narrative and the page past the end is an
+    // ordinary empty result.
+    let second = core.desktop_list_narratives(2, 2).expect("the second page");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].title, "叙事 0");
+    assert!(core
+        .desktop_list_narratives(2, 3)
+        .expect("a page past the end")
+        .is_empty());
+
+    // Both narrative reads share one mapping: the paged list and the per-item
+    // list must be identical for the same item.
+    let all = core
+        .desktop_list_narratives(200, 0)
+        .expect("every narrative");
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all,
+        core.desktop_narratives_for_item(&item_id)
+            .expect("the narratives of the item")
+    );
+
+    // The store-level read is unchanged and the desktop page validates 1–200.
+    assert_eq!(core.list_narratives(2, 0).expect("the store page").len(), 2);
+    for limit in [0_u32, 201] {
+        let error = core
+            .desktop_list_narratives(limit, 0)
+            .expect_err("an out-of-range page is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "limit");
+    }
+}

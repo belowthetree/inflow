@@ -2,12 +2,12 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M7、[第十六轮审查](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-01 任务卡片按条目聚合、详情模态窗含叙事；任务流水线设置新增流水线模型选择；信息卡片支持删除**。设置包含模型/存储/解析/流水线四组；任务卡片聚合解析/嵌入/流水线任务，模态窗展示阶段结果、错误、日志与该条目的叙事。全部读写仍经 `DesktopBridge`，Mock 不持久化。
+> 状态：**2026-12-02 文件检索已按确认原型落地全部/分类/叙事三视图**；分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。
 
 ## 职责与边界
 
 - 负责主窗口界面：左侧导航两个页签（`Agent 对话` / `文件检索`）、侧栏底部的任务中心与设置、底部运行模式自述。
-- 负责悬浮球窗口（`floating.html`）：点击唤起主窗口、原生拖动、展开快速收入面板、接收文件投放。
+- 负责悬浮球窗口（`floating.html`）：一枚实心纸质圆圈，点击唤起主窗口、原生拖动、接收文件投放；不再提供「+」快速收入面板。
 - 负责界面状态机（空/加载/错误/重试/选中）、错误如实呈现、轮询与取消；所有数据读写只经 `DesktopBridge`。
 - 明确不负责：不访问 SQLite、不调用 Python、不直接读写本机文件（只使用拖放/文件选择器给出的绝对路径）、不发网络请求；检索、解析、分类、Agent 编排、模型调用与密钥存储都在核心。
 - Mock 与真实桥接的边界：浏览器与 Vitest 使用纯内存 `MockDesktopBridge`（`info.persistence=false`，界面必须显示开发模式横幅并禁止暗示已落盘）；Tauri WebView 使用 `TauriDesktopBridge`，连接失败即抛错，不得显示伪造的“已保存”。
@@ -32,8 +32,12 @@
 | `desktop/src/components/DevModeBanner.tsx` | `persistence=false` 时显示开发模式横幅 |
 | `desktop/src/components/ErrorNotice.tsx` | 通用错误块，可选重试 |
 | `desktop/src/components/EmptyState.tsx` | 通用空状态，可选操作按钮 |
-| `desktop/src/floating/FloatingBall.tsx` | 悬浮球：唤起主窗口、拖动、快速收入面板、文件投放 |
-| `desktop/src/hooks/useLibrary.ts` | 列表/搜索（180ms 防抖、上限 50）/选中详情/收入的轻量状态机 |
+| `desktop/src/floating/FloatingBall.tsx` | 悬浮球：纸质圆圈外观、唤起主窗口、拖动、文件投放（拖入时显示纸签「松开收入」） |
+| `desktop/src/floating/PaperRing.tsx` | 悬浮球外观：11 条纸带绕心互压、全封闭无孔，固定种子生成 SVG，纸纹/手撕边/压叠投影均为 SVG 滤镜；每条纸带带拉扯参数（幅度/延迟/转向），深浅主题各一套纸色 |
+| `desktop/src/hooks/useLibrary.ts` | 全部/分类/叙事视图、类别过滤、列表/搜索（180ms 防抖、上限 50）/选中详情/收入状态机；引用与收入回全部视图 |
+| `desktop/src/hooks/useLibraryCollections.ts` | 分类计数与最近 200 条叙事资源；按文件页/叙事视图启停，独立错误、刷新与迟到响应失效 |
+| `desktop/src/components/library-workspace/` | `LibraryPage` 三视图组合与收入抽屉、`CategorySidebar` 分类栏、`NarrativeBrowser` 叙事卡片/详情/成员读取、`libraryLabels.ts` 文案过滤 |
+| `desktop/src/library-workspace.css` | 文件检索独立样式：分类三栏、全部/叙事两栏、深色主题、1100–560px 响应式与 reduced-motion |
 | `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
 | `desktop/src/hooks/usePipelineSettings.ts` | 设置打开时读取流水线视图与流水线模型（独立错误）、完整草稿保存、模型保存/清除、迟到读取失效与真实错误 |
 | `desktop/src/hooks/useFileDrop.ts` | 监听 Tauri 拖放事件，逐个收入并提示结果 |
@@ -43,15 +47,15 @@
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
 | `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（67 个文件：66 类型 + `index.ts`），禁止手改 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（69 个文件：68 类型 + `index.ts`），禁止手改；含 `CategorySummary` |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 39） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 41） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
 | `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
-| `desktop/src/platform/tauriWindow.ts` | 运行时判定、悬浮窗尺寸（96×96 / 372×324）、原生拖动 |
+| `desktop/src/platform/tauriWindow.ts` | 运行时判定与原生拖动（浮窗固定 96×96，不再改尺寸） |
 | `desktop/src/styles.css` | 全局样式（浅色主题、导航、卡片、悬浮球） |
 | `desktop/src/test/setup.ts` | Vitest 初始化：jest-dom 匹配器与每例 `cleanup` |
 | `desktop/src/test/bridgeStub.ts` | 完整 `DesktopBridge` 测试桩与默认设置 |
@@ -64,7 +68,9 @@
 - 主题切换：`lib/theme.ts` 读写 localStorage `infoworld.theme`（仅 `light`/`dark`，默认 light），`main.tsx` 与 `floating.tsx` 挂载前 `applyInitialTheme()` 防闪烁；`App` 侧栏底部有「深色模式/浅色模式」切换按钮（`aria-label` 随当前主题变化）。
 - `App` 默认页签为 `agent`；两个 `role="tab"` 按钮（`workspace-tab-agent|library`）带 `aria-selected`、`aria-controls`，仅当前页签 `tabIndex=0`，方向键/Home/End 在 `handleTabKeyDown` 中切换并移动焦点。
 - 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标优先显示进行中数量，其次失败数量；运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
-- 文件检索页顶部显示 `读取中` / `N 条匹配` / `N 条`；主区为“列表 + 详情”双栏，收入控件位于列表栏顶部。
+- 文件检索页已按用户确认的原型落地：默认“分类浏览”，另可切换“全部条目”“叙事浏览”；顶部保留 `读取中` / `N 条匹配` / `N 条`（叙事情为 `N 条叙事`），收入控件默认收起到“收入条目”抽屉。分类为三栏（类别/条目/详情），全部为两栏，叙事为“叙事卡片 + 详情”两栏；页签支持左右/Home/End。
+- 分类栏读取 `listCategories` 的真实计数，选择类别后 `searchItems({category})` 在核心查询阶段过滤，关键词仍可在类别内搜索；选中类别后不显示不可信的全局总数。叙事读取 `listNarratives({limit:200,offset:0})`，本地按标题/用途/摘要过滤；成员逐个 `getItem`，有加载/错误重试/缺失条目状态，点击成员回到全部视图与原文。任务 settled、文件/文本收入刷新对应集合，删除成功后刷新分类计数（失败不刷新），切走视图的迟到集合/成员响应作废。
+- 真实实现位于 `components/library-workspace/` 与 `library-workspace.css`；原型 HTML 与验收截图已按用户要求在交付后移除，仅保留实现、测试与审查记录。
 
 ### 文件收入与拖放
 
@@ -78,7 +84,7 @@
 ### 条目详情
 
 - `ItemDetail` 在类别之后、保存方式之前显示格式徽标：`formatLabel(item.format)` 命中固定中文标签（PDF/Word/Excel/PPT/HTML/Markdown/JSON/文本/图片/音频/视频），未知非空 token 转大写，缺省/`null`/空串不渲染；`.detail-format` 目前没有专属样式，视觉上仍是普通文本。
-- 格式只在详情展示；列表卡片显示类型、时间、标题、摘要与标签，并新增删除入口。
+- 列表卡片显示类型、时间、标题、摘要、类别、格式与标签，并保留删除入口；`ItemList` 支持按当前类别显示无条目空态，不混淆关键词无结果与整个信息库为空。
 
 ### Agent 对话与流式
 
@@ -120,13 +126,13 @@
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 39 个方法（37 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。新增 `getPipelineSettings`/`updatePipelineSettings`/`getJobDetails`/`narrativesForItem`/`getPipelineModel`/`updatePipelineModel`/`deleteItem`；错误码原样透传，不在 UI 层伪造默认设置或任务日志。
-- Mock：内存条目与会话；`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件，每次 `agentEvents` 最多返回 5 条；未知运行抛 `not_found`；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`，更新只改 `configuredDataDir` 并置 `restartRequired`。
-- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 37 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+- `DesktopBridge` 共有 41 个方法（39 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。本轮新增 `listCategories`/`listNarratives`，`searchItems` 增加可选 `category`（省略时 Tauri invoke 保持旧参数形状）；错误码原样透传，不在 UI 层伪造默认设置或任务日志。
+- Mock：内存条目、会话、分类与显式演示叙事；分类从当前条目派生，文本收入默认“笔记”，叙事分页/按条目反查并随删除清理成员，不暗示真实 Worker 或模型结果。`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 39 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
 
 ## 不变量与安全约束
 
-- Mock 必须可识别且不持久化：`info.persistence=false` 时主窗口显示 `DevModeBanner`、悬浮球提示“数据仅保存在当前窗口内存”、设置页显示 Mock 提示；Mock 不写磁盘、不发 IPC。
+- Mock 必须可识别且不持久化：`info.persistence=false` 时主窗口显示 `DevModeBanner`、悬浮球标题标注“开发模式……仅内存数据”、设置页显示 Mock 提示；Mock 不写磁盘、不发 IPC。
 - 密钥只写不读：`ModelProviderSettings` 没有任何密钥字段，界面只读取 `apiKeyConfigured` / `apiKeySource`；草稿 Key 仅存在于组件内的 `apiKeyDraft`，只作为 `listModels` / `testModel` / `updateModelProviderKey` 的入参发送，任何读取响应都不回传密钥。
 - 不伪造成功：核心/连接错误一律抛出并展示；收入成功文案区分“已保存”与“开发模式，仅当前会话”。
 - 本机路径：只接受拖放或文件选择器给出的绝对路径，界面不提供目录、通配符或任意路径输入；`ItemDetail` 只对 `file` 来源默认折叠本机路径，`text` 的 `inline:` 地址不渲染。
@@ -135,10 +141,11 @@
 
 ## 已知限制
 
+- 文件检索三视图已通过 Vitest、typecheck/build 与最终 Vite 构建的 Chromium 验收，但**真实 Tauri WebView 的分类/叙事布局、真实核心数据时序与滚动仍未验收**。叙事首版只显示最近 200 条，成员逐个 `getItem`（成员很多时有多次桥接调用），暂无分页加载更多或叙事编辑；条目总数仍是本页条数，选中类别后隐藏不可信的全局总数。
 - 任务中心聚合卡片与详情模态窗已通过 Vitest/typecheck/build，但**真实 Tauri WebView 的视觉布局、左右栏滚动、深色主题与 820px/84vh 尺寸未验收**；Mock 没有后台任务，真实核心数据下的批量操作也未在 GUI 验收。模态窗没有焦点陷阱。真实模型的分类/叙事质量未验证。
 - M7 已在隔离目录真实 GUI 验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；真实大模型下载/推理未在 GUI 中验收，安装包（NSIS/MSI）与干净机器验收由 M8 继续。
 - 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球、拖放）只有 Windows 实现验证。
-- 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。
+- 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。纸质圆圈的 SVG 滤镜（纸纹、手撕边、压叠投影）只在 Vite 预览的 Chromium 中核对过；真实 Tauri 透明浮窗下的渲染开销、拖动手感与拖入纸签的浮层遮挡未在 GUI 验收。
 - 与设计差异：Agent 输入区文案曾写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊；M7 界面已接历史会话，文案以实际组件为准。
 - Mock 无文件收入、无后台任务、无真实模型调用：相关按钮在 Mock 下隐藏或明确拒绝，不能据此判断真实链路。
 - 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
@@ -147,24 +154,41 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入后进列表/详情、关键词过滤与清除、列表错误重试、首次加载骨架、选择文件收入 + 任务中心 + 三组设置、页签键盘切换与 `aria` 关联、引用跳转与超出 50 条的引用目标、卡片删除确认/取消/选中项回退/失败保留 |
+| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入抽屉与文本/文件收入、关键词过滤与清除、列表错误重试、任务中心/设置、页签键盘切换、引用跳转与超出 50 条目标、删除回退/失败保留、分类/叙事集合刷新 |
+| `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 19：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量 |
+| `desktop/src/components/ItemList.test.tsx` | 5：类别/格式展示、类别空态、删除确认与错误、原有无结果语义 |
+| `desktop/src/hooks/useLibrary.test.tsx` | 7：初始分类视图、类别立即过滤、视图/openItem/captureText 语义、删除/刷新保留类别、引用 pinned 与迟到响应 |
+| `desktop/src/hooks/useLibraryCollections.test.tsx` | 8：集合启停、最近 200 条叙事、独立错误、refresh 规则、禁用 no-op 与分类/叙事迟到响应失效 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
 | `desktop/src/components/SettingsDialog.test.tsx` | 四分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存 |
 | `desktop/src/components/TaskCenter.test.tsx` | 聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃 |
 | `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、模型读取失败隔离、保存后使用核心视图、模型保存成功/失败/保存中抑制、失败与重试、迟到读取失效 |
 | `desktop/src/components/ItemDetail.test.tsx` | 文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”） |
-| `desktop/src/floating/FloatingBall.test.tsx` | 点击唤起主窗口、展开保存并提示仅内存、空内容报错与收起、核心未连接提示、面板内主窗口入口、球体拖放收入计数 |
+| `desktop/src/floating/FloatingBall.test.tsx` | 3：点击唤起主窗口、纸质圆圈渲染且无旧快速收入入口、文件拖放收入计数 |
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
 | `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
-| `desktop/src/bridge/MockDesktopBridge.test.ts` | 内存收入与标题推导、搜索与条数限制、返回副本与未知 id、空内容与实例隔离、`persistence=false`、宿主回调、拒绝文件收入、Agent 演示引用、流式游标/取消、会话落库与列表/详情、多提供商与独立密钥、校验、草稿获取/测试、目录只改待重启目标、非 Tauri 选择 Mock |
-| `desktop/src/bridge/TauriDesktopBridge.test.ts` | generated `LibraryItem` 夹具校验、嵌入式运行说明与能力边界、收入/查询/详情及旧命令参数形状、`unsupported_operation`/`validation_error`/`secret_not_supported`/未来码原样透传、空 code 回退、普通异常 `core_unavailable` |
+| `desktop/src/bridge/MockDesktopBridge.test.ts` | 29：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界 |
+| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 20：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常 |
+
+2026-12-02 文件检索真实页面落地验证：`npm test` **20 文件 / 218 passed / 0 failed**，`npm run typecheck` 与 `npm run build` 通过（仅既有 Tauri dynamic-import 警告）；`scripts\check.cmd` workspace **1674 passed / 0 failed / 0 ignored**，桌面 Rust **20 passed**。最终 Vite 构建 + Chromium 的临时 `target/validate-library-ui.mjs` **14 项断言通过**，覆盖分类计数/过滤/类别内搜索、叙事成员、成员跳回、收入抽屉、深色主题与 760px 无横向溢出；应用脚本/console 错误为 0（另有既有 `/favicon.ico` 404，与本轮无关）。截图已在人工核对后按用户要求删除；这不是 Tauri WebView 验收。
+
+2026-12-02 文件检索 HTML 原型验证：临时 `target/validate-library-prototype.mjs`（jsdom）**17 项断言全部通过**，覆盖默认计数、分类过滤、分类内搜索、空态/重置、全部视图、叙事切换、成员跳回、Ctrl+K、主题切换与控制台零错误；Playwright/Chromium 实际渲染全部/分类/叙事三个 1440×1000 视图及 760px 窄屏，页面错误与 console error 均为 0，分类预览曾用于人工核对，后按用户要求删除。本轮未改 `desktop/src/`，因此未把上述原型断言计为应用 Vitest，也未重跑应用全量测试。
 
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
 
+- 2026-12-02：按用户要求移除新增的检索/悬浮球 HTML 原型与预览 PNG（含 target 临时截图），不删除既有历史图片；真实 React/Rust 实现与测试保留，文档中的当前失效引用同步清理。验证：`git diff --check` 与前端全量测试复核。
+- 2026-12-02：悬浮球纸圈增加拉扯反馈：按下纸圈或文件悬停时，约四成纸带按各自幅度（`--p` / `--d` / `--r`）向外张开并轻微转向，松开或指针离开时按相反顺序弹性收回；纸带下垫一层纸底，拉扯缝隙里露出的仍是纸而不是桌面。涉及 `desktop/src/floating/{PaperRing.tsx,FloatingBall.tsx,FloatingBall.test.tsx}`、`desktop/src/styles.css`；验证：`npm test` → **20 文件 / 218 项全过**（悬浮球 4 项，新增「按下拉扯、松开收回」），`npm run typecheck`、`npm run build` 通过，Vite 预览 + Edge 无头核对 idle / pressed / drop / 浅色四态；真实浮窗下的动画帧率与拖动时的收回时机未验收。
+
+- 2026-12-02：按确认原型落地文件检索全部/分类/叙事三视图：新增 `components/library-workspace/`、`library-workspace.css`、`useLibraryCollections`；`useLibrary` 增加视图/类别状态，DesktopBridge/Mock 增加分类与叙事读取；收入改为抽屉，条目卡补类别/格式，叙事成员可跳回原文。修复审查发现的全部分类计数误显示、叙事搜索提示与删除后分类计数未刷新。涉及 `desktop/src/{app,components,hooks,bridge,test}/**`、`desktop/src/main.tsx`；验证：**20 文件 / 218 passed**、typecheck/build、Chromium 14 项通过；真实 Tauri WebView 未验收。
+- 2026-12-02：悬浮球改为「纸质圆圈」并落地：新增 `floating/PaperRing.tsx`（11 条纸带绕心互压、全封闭无孔，固定种子生成 SVG；纸纹 `feTurbulence`、手撕边 `feDisplacementMap`、压叠 `feDropShadow`、深浅主题两套纸色），`FloatingBall.tsx` 换成 96×96 浮窗内的纸圈按钮，**移除「+」快速收入面板与 372×324 展开**（文字收入统一走主窗口）；`tauriWindow.ts` 删除 `FLOATING_WINDOW_SIZE`/`resizeFloatingWindow`，`capabilities/floating.json` 去掉 `core:window:allow-set-size`；清理 `.floating-quick-button`、`.quick-capture` 等样式（保留设置页共用的 `.quick-buttons`）。涉及 `desktop/src/floating/{FloatingBall.tsx,PaperRing.tsx,FloatingBall.test.tsx}`、`desktop/src/platform/tauriWindow.ts`、`desktop/src/styles.css`、`desktop/src-tauri/capabilities/floating.json`、`docs/ui-floating-paper-prototype.html`；验证：`npm test` → **20 文件 / 216 项全过**（悬浮球用例由 8 项收敛为「点击开主窗 / 纸圈渲染且无快速收入入口 / 拖文件收入」3 项），`npm run typecheck`、`npm run build` 通过，Vite 预览 + Edge 无头在 96×96 iframe 中核对纸圈渲染；真实 Tauri 透明浮窗下的拖动手感与高 DPI 未验收。
+
+- 2026-12-02：悬浮球「纸质圆圈」评审稿定稿为 A 案：11 条纸带绕心放射、互相压住且全封闭（无中心孔、无「+」），手撕外缘 + SVG 纸纹，页面收敛为终稿形态（1:1 桌面实景、悬停/拖入状态、快速收入面板「入口待定」、规格与落地步骤）；未改动 `desktop/src/`。涉及 `docs/ui-floating-paper-prototype.html`；验证：Edge 无头渲染 1460px / 1040px、浅色与深色界面、深色与浅色桌面逐屏人工核对，中心与纸带间无缝隙；因未改应用代码，未重跑 Vitest，真实 Tauri 浮窗未验证。
+
+- 2026-12-02：新增文件检索页独立 HTML 交互原型（全部/分类/叙事、当前视图搜索、详情联动、成员跳回、深色主题与响应式），仅含虚构演示数据，未改 React/Rust 或真实契约。涉及 `docs/ui-library-retrieval-prototype.html`、`docs/ui-library-retrieval-prototype.png`、`docs/implementation-review-round24.md`；验证：jsdom **17 项通过**，Playwright/Chromium 三个桌面视图与 760px 窄屏渲染无脚本/console 错误；真实 Tauri WebView 与数据接入未验证。
 - 2026-12-02：架构优化 Phase 3 收尾：AgentPanel 699→185（拆 `components/agent-panel/` + `useAgentStream`/`useAgentHistory`/`agentText`）；6 个数据 hook 统一到 `useAsyncResource`/`useSaveAction`（净 −78 行，+9 共享 hook 测试）；provider 客户端校验合并为 `validateProviderInputs`，Mock 删除 40 行内联校验。涉及 `desktop/src/{components,hooks,lib,bridge}/**`；验证：`npm test` **16 files / 173 passed**、typecheck 通过；现有组件/hook 测试断言未改（E3 两处边缘文案/语义变化见 round23）。
 - 2026-12-02：架构优化 Phase 3：ModelProvidersPanel 1222→329、TaskCenter 1024→364、SettingsDialog 905→322；新增 `components/{model-providers,task-center,settings}/**`、`lib/{providerRules,jobGroups}.ts` 与 5 个 hooks，TaskCenter 新增 15 项纯单测；SettingsDialog 的 25 个 flat props 归并为 `parsing/models/storage/pipeline` 四个 controller 对象，App 删除 24 条逐条转发。涉及 `desktop/src/{components,app,hooks,lib}/**`；验证：`npm test` **15 files / 164 passed**、typecheck 通过；现有组件测试断言未改（仅测试 props 构造适配）。
 - 2026-12-02：架构优化 Phase 2 Batch B：Mock 的流水线工序定义与 whisper 目录改为读取核心导出的 fixture（`desktop/src/test/fixtures/{pipeline-definitions,whisper-catalog}.json`），删除 `MockDesktopBridge.ts` 约 90 行与 `types.ts` 约 45 行内联副本；`allow_cloud` 默认值随之修正为核实的 `true`，两处前端断言改为从 fixture 派生期望值。涉及 `desktop/src/bridge/{MockDesktopBridge.ts,MockDesktopBridge.test.ts,types.ts}`、`desktop/src/test/fixtures/**`、`desktop/src/components/SettingsDialog.test.tsx`；验证：`npm test` **14 files / 149 passed**、typecheck 通过；fixture 与核心逐字节一致性由 `cargo test -p iw-core` 的 `checked_in_core_fixtures_match_the_live_export` 保证。

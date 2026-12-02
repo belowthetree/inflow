@@ -178,6 +178,31 @@ impl IwCore {
             .collect())
     }
 
+    /// One page of narratives projected onto the desktop wire DTO.
+    ///
+    /// A thin composition of [`IwCore::list_narratives`] and the shared
+    /// [`narrative_summary`] mapping, so the paged read and the per-item read
+    /// cannot drift apart. The page keeps the store's `updated_at DESC` order,
+    /// `limit` is validated by the store (1–200) and reading never rebuilds a
+    /// narrative or calls a model — narratives only carry membership and the
+    /// item bodies are read through the normal item facade.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "limit"`) for a limit outside
+    /// 1–200, plus storage failures.
+    pub fn desktop_list_narratives(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<NarrativeSummary>> {
+        Ok(self
+            .list_narratives(limit, offset)?
+            .into_iter()
+            .map(narrative_summary)
+            .collect())
+    }
+
     /// Every relation that has `item_id` on either end, ordered `from, to, id`.
     ///
     /// Relations only carry item ids, kinds, scores and evidence; the item

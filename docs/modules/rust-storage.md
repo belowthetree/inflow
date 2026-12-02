@@ -65,7 +65,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 
 无状态自由函数：写收 `&Transaction`，读收 `&Connection`。
 
-- items：`insert_item`、`get_item`、`list_items(ListQuery)`、`items_by_ids`、`update_item_classification`（只改分类派生字段）、`update_item`、`update_item_with_revision_guard`、`count_items`。
+- items：`insert_item`、`get_item`、`list_items(ListQuery)`、`items_by_ids`、`update_item_classification`（只改分类派生字段）、`update_item`、`update_item_with_revision_guard`、`count_items`；新增 `list_category_counts` 只统计未删除且 trim 非空的 category，按 `count DESC, category ASC` 返回 `(name,count)`，供桌面分类栏一次 snapshot 读取。
 - **Agent 分类 CAS**：`update_item_classification_with_guard` 要求 id + current_revision + 旧 category + 旧 tags 全部匹配，只更新新 category/tags；保留 format、revision 和 updated_at，返回 false 时零写入，供流水线识别过期/并发结果。
 - **乐观并发**：`update_item_with_revision_guard` 在**同一事务**内 `SELECT` → 比较 `expected_revision` → 冲突返回 `revision_conflict`（details 带 `item_id`/`expected_revision`/`actual_revision`）且零写入 → 校验 id 不变、revision 严格递增 → 写回。
 - sources / assets / documents / revisions / chunks 各有单条与批量接口；批量（`*_for_items`）按 500 个 id 分批（低于 SQLite 999 参数上限）、空输入零 SQL、缺失 id 跳过、不产生空分组。
@@ -154,7 +154,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
 | `iw-storage/tests/schema.rs` | 13 | 全表与 locks/pipeline 六表存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v3 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
-| `iw-storage/tests/repositories.rs` | 18 | 往返与字段、分类 CAS 的 revision+旧 category/tags 基线、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复 |
+| `iw-storage/tests/repositories.rs` | 20 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组 |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
 | `iw-storage/tests/vectors.rs` | 37 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段 |
@@ -166,10 +166,11 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 
 Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`、`test_index_generations`、`test_secret_store`、`test_runtime_acl` 共 62 个用例）已逐类映射到上表；未 1:1 翻译（方案 §10：不追求逐行对应，追求断言覆盖）。
 
-门禁：2026-11-30 完全权限下 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / workspace **1605 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）。
+门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
 
+- 2026-12-02：新增 `list_category_counts` 分类聚合（排除软删除/NULL/trim 空白，count desc + category asc），供核心桌面分类计数；测试覆盖排序、空白、软删除与删空分组。涉及 `crates/iw-storage/src/repositories.rs`、`tests/repositories.rs`；验证：`cargo test -p iw-storage --test repositories` **20 passed**、workspace **1674 passed**。
 - 2026-12-02：架构优化 Phase 2：`db.rs` 新增公开 `storage_error(context, &rusqlite::Error)`（message=context、details 含 reason/key，不含路径），`metadata_error` 复用它；`iw-memory`/`iw-parsing`/`iw-pipeline`/`iw-rag` 的 app_metadata SQL 统一到 `read_metadata`/`write_metadata`（`events` 的首值优先 `DO NOTHING` 例外保留）；`iw-pipeline` 新增 `save_settings_in(tx, ...)`。涉及 `crates/iw-storage/src/db.rs`、`crates/iw-{memory,parsing,pipeline,rag}/...`；验证：6 个相关 crate **1191 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-11-30：schema 升 v3，新增流水线 runs/stages/logs、动态无向关系、多对多叙事六表及 v1/v2 原子升级；新增分类 CAS 仓储与 graph/迁移回归。涉及 `crates/iw-storage/src/{schema,db,repositories}.rs`、`tests/{schema,repositories}.rs`；验证：`scripts\check.cmd` → workspace **1605 passed / 0 failed / 0 ignored**。
 - 2026-11-30：新增 `find_active_item_by_file_path` 仓储查询（按 `sources.kind='file'` + 规范化路径反查最新未删除 item，供 `capture_file` 去重）。涉及 `crates/iw-storage/src/repositories.rs`；验证：`scripts\check.cmd` → rustfmt / clippy / cargo test 全部通过。

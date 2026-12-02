@@ -39,30 +39,65 @@ pub(crate) const DEFAULT_AGENT_SESSION_LIMIT: u32 = 30;
 /// Largest accepted Agent history page.
 pub(crate) const MAX_AGENT_SESSION_LIMIT: u32 = 100;
 
+/// Narrative page size when the caller omits `limit` (the desktop default).
+pub(crate) const DEFAULT_NARRATIVE_LIMIT: u32 = 50;
+
+/// First narrative page when the caller omits `offset`.
+pub(crate) const DEFAULT_NARRATIVE_OFFSET: u32 = 0;
+
 /// Build one page from the embedded core, preserving the legacy query shape.
 ///
 /// A blank query lists the newest items (limit clamped to 1–200); a non-blank
 /// query is trimmed and searched (limit clamped to 1–100). `total` is the
 /// number of items on this page and `query` is the trimmed text, exactly what
 /// the old bridge returned.
+///
+/// `category` is additive: omitting it (or sending `null`) keeps the unfiltered
+/// page above unchanged, while a supplied value switches to the category-scoped
+/// facade of the same query kind — `list_in_category` for a blank query and
+/// `search_in_category` for a non-blank one, so the filter is applied by the
+/// storage query/retrieval instead of by trimming a global page afterwards. A
+/// blank-but-supplied category is rejected by the core as
+/// `validation_error(field=category)`.
 pub(crate) fn search_page(
     core: &IwCore,
     query: &str,
     limit: Option<u32>,
+    category: Option<&str>,
 ) -> iw_core::Result<SearchItemsResult> {
     let query = query.trim();
-    let items = if query.is_empty() {
-        core.list(
-            limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT),
-            0,
-        )?
-    } else {
-        core.search(
-            query,
-            limit
-                .unwrap_or(DEFAULT_SEARCH_LIMIT)
-                .clamp(1, MAX_SEARCH_LIMIT),
-        )?
+    let items = match category {
+        None => {
+            if query.is_empty() {
+                core.list(
+                    limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT),
+                    0,
+                )?
+            } else {
+                core.search(
+                    query,
+                    limit
+                        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+                        .clamp(1, MAX_SEARCH_LIMIT),
+                )?
+            }
+        }
+        Some(category) => {
+            if query.is_empty() {
+                core.list_in_category(
+                    category,
+                    limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT),
+                )?
+            } else {
+                core.search_in_category(
+                    query,
+                    category,
+                    limit
+                        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+                        .clamp(1, MAX_SEARCH_LIMIT),
+                )?
+            }
+        }
     };
     let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
     Ok(SearchItemsResult {
@@ -160,18 +195,76 @@ mod support_tests {
             core.capture_text(input(text)).expect("capture");
         }
 
-        let page = search_page(&core, "  ", Some(0)).expect("blank page");
+        let page = search_page(&core, "  ", Some(0), None).expect("blank page");
         assert_eq!(page.query, "");
         assert_eq!(page.total, 1, "limit 0 is clamped to the minimum 1");
         assert_eq!(page.items.len(), 1);
 
-        let page = search_page(&core, " 第三条 ", Some(500)).expect("search page");
+        let page = search_page(&core, " 第三条 ", Some(500), None).expect("search page");
         assert_eq!(page.query, "第三条");
         assert_eq!(page.total, 1);
         assert_eq!(page.items[0].title, "第三条记录");
 
-        let error = search_page(&core, "!!!", None).expect_err("unusable query");
+        let error = search_page(&core, "!!!", None, None).expect_err("unusable query");
         assert_eq!(error.code().as_str(), "invalid_query");
+    }
+
+    #[test]
+    fn category_scoped_pages_use_the_category_facades_and_reject_blank_categories() {
+        let dir = TempDataDir::new();
+        let core = open_core(&dir);
+        let mut ids = Vec::new();
+        for text in ["笔记记录一", "笔记记录二", "项目记录"] {
+            ids.push(core.capture_text(input(text)).expect("capture").item.id);
+        }
+        // Two categories so the filter cannot pass by accident: the first two
+        // notes become 笔记 and the third becomes 项目.
+        for (id, category) in [(&ids[0], "笔记"), (&ids[1], "笔记"), (&ids[2], "项目")] {
+            let revision = core
+                .get_item(id)
+                .expect("read the item")
+                .expect("the captured item")
+                .revision;
+            let mut patch = serde_json::Map::new();
+            patch.insert("category".to_owned(), serde_json::json!(category));
+            core.update_item(id, revision, &patch)
+                .expect("set the category");
+        }
+
+        // A blank query restricted to 笔记 lists only that category.
+        let page = search_page(&core, "  ", None, Some("笔记")).expect("category page");
+        assert_eq!(page.total, 2, "the 项目 note is not on the 笔记 page");
+        assert!(page
+            .items
+            .iter()
+            .all(|item| item.category.as_deref() == Some("笔记")));
+
+        // The keyword matches all three notes globally, but a category-scoped
+        // search can only return the hits of that category.
+        let global = search_page(&core, "记录", None, None).expect("global search");
+        assert_eq!(global.total, 3, "the keyword matches every note");
+        let scoped = search_page(&core, "记录", None, Some("项目")).expect("scoped search");
+        assert_eq!(scoped.total, 1);
+        assert_eq!(scoped.items[0].id, ids[2]);
+        let scoped = search_page(&core, "记录", None, Some("笔记")).expect("notes search");
+        assert_eq!(scoped.total, 2);
+        assert!(scoped
+            .items
+            .iter()
+            .all(|item| item.category.as_deref() == Some("笔记")));
+
+        let empty = search_page(&core, "记录", None, Some("论文")).expect("empty category");
+        assert!(empty.items.is_empty(), "a foreign category has no hits");
+
+        // An explicitly blank category is a caller bug, never "no filter".
+        let error = search_page(&core, "记录", None, Some("   "))
+            .expect_err("a blank category is rejected");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "category");
+        let error = search_page(&core, "  ", None, Some(""))
+            .expect_err("a blank category is rejected on the list path too");
+        assert_eq!(error.code().as_str(), "validation_error");
+        assert_eq!(error.details()["field"], "category");
     }
 
     #[test]

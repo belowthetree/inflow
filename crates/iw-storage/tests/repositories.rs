@@ -22,10 +22,11 @@ use iw_storage::repositories::{
     assets_for_items, chunks_for_document, count_chunks_for_generation, count_items,
     delete_chunks_for_document, delete_chunks_for_generation, document_by_content_hash,
     document_by_id, documents_for_item, documents_for_items, get_item, insert_item, item_detail,
-    item_details, items_by_ids, latest_document, list_items, migrate_local_items_to_cloud,
-    revisions_for_item, revisions_for_items, sources_for_item, sources_for_items, update_item,
-    update_item_classification, update_item_classification_with_guard,
-    update_item_with_revision_guard, ListQuery, MAX_LIST_LIMIT,
+    item_details, items_by_ids, latest_document, list_category_counts, list_items,
+    migrate_local_items_to_cloud, revisions_for_item, revisions_for_items, sources_for_item,
+    sources_for_items, update_item, update_item_classification,
+    update_item_classification_with_guard, update_item_with_revision_guard, ListQuery,
+    MAX_LIST_LIMIT,
 };
 use iw_testkit::TempDataDir;
 use serde_json::{json, Map};
@@ -43,6 +44,8 @@ const ITEM_B: &str = "00000000-0000-4000-8000-000000000002";
 const ITEM_C: &str = "00000000-0000-4000-8000-000000000003";
 const ITEM_D: &str = "00000000-0000-4000-8000-000000000004";
 const ITEM_E: &str = "00000000-0000-4000-8000-000000000005";
+const ITEM_F: &str = "00000000-0000-4000-8000-000000000006";
+const ITEM_G: &str = "00000000-0000-4000-8000-000000000007";
 const ITEM_MISSING: &str = "00000000-0000-4000-8000-0000000000ff";
 
 const SOURCE_1: &str = "10000000-0000-4000-8000-000000000001";
@@ -454,6 +457,111 @@ fn list_items_orders_and_filters() {
         .read(|connection| list_items(connection, &ListQuery::new(2).with_offset(50)))
         .expect("past the end");
     assert!(beyond.is_empty());
+}
+
+#[test]
+fn category_counts_exclude_deleted_and_blank_and_sort_by_count_then_name() {
+    let (_dir, db) = open_temp_db();
+    assert!(
+        db.read(list_category_counts)
+            .expect("empty library")
+            .is_empty(),
+        "an empty library has no category at all"
+    );
+
+    let a = item_at(item_id(ITEM_A), "A", ts(T0))
+        .with_category(Some("笔记"))
+        .expect("category");
+    let b = item_at(item_id(ITEM_B), "B", ts(T0 + ONE_SECOND))
+        .with_category(Some("笔记"))
+        .expect("deleted category")
+        .with_deleted_at(Some(ts(T0 + 4 * ONE_SECOND)));
+    let c = item_at(item_id(ITEM_C), "C", ts(T0))
+        .with_category(Some("项目"))
+        .expect("category");
+    let d = item_at(item_id(ITEM_D), "D", ts(T0 + 2 * ONE_SECOND))
+        .with_category(Some("项目"))
+        .expect("category");
+    let e = item_at(item_id(ITEM_E), "E", ts(T0 + 3 * ONE_SECOND))
+        .with_category(Some("论文"))
+        .expect("category");
+    // No category at all, and a stored value that is only whitespace: neither is
+    // a real category, so neither may appear in the list. The domain normaliser
+    // folds a blank category to `None`, so the whitespace row is written directly
+    // to exercise the storage-side guard.
+    let f = item_at(item_id(ITEM_F), "F", ts(T0));
+    let g = item_at(item_id(ITEM_G), "G", ts(T0))
+        .with_category(Some("暂存"))
+        .expect("category");
+
+    db.write(|transaction| {
+        for item in [&a, &b, &c, &d, &e, &f, &g] {
+            insert_item(transaction, item)?;
+        }
+        Ok(())
+    })
+    .expect("seed items");
+    db.write(|transaction| {
+        transaction
+            .execute(
+                "UPDATE items SET category = '   ' WHERE id = ?1",
+                [item_id(ITEM_G).to_string()],
+            )
+            .map_err(sql_error)?;
+        Ok(())
+    })
+    .expect("blank out one category");
+    assert_eq!(
+        count_items_of(&db),
+        7,
+        "all seven rows exist, so the exclusions below are real"
+    );
+
+    let counts = db.read(list_category_counts).expect("category counts");
+    assert_eq!(
+        counts,
+        vec![
+            ("项目".to_owned(), 2),
+            ("笔记".to_owned(), 1),
+            ("论文".to_owned(), 1),
+        ],
+        "count DESC, then name ASC; failed/deleted/blank rows are excluded"
+    );
+    assert!(
+        counts
+            .iter()
+            .all(|(name, count)| !name.trim().is_empty() && *count > 0),
+        "no empty category and no zero count is ever reported"
+    );
+
+    // Soft-deleting one row lowers its count, and deleting the last visible row
+    // of a category removes the group entirely.
+    let deleted =
+        changed_item(&c, "C", 1, c.updated_at()).with_deleted_at(Some(ts(T0 + 5 * ONE_SECOND)));
+    db.write(|transaction| update_item(transaction, &deleted).map(|_| ()))
+        .expect("soft-delete one 项目 item");
+    let counts = db.read(list_category_counts).expect("category counts");
+    assert_eq!(counts.len(), 3, "the other groups are unchanged");
+    let projects = counts
+        .iter()
+        .find(|(name, _)| name == "项目")
+        .expect("the remaining 项目 item");
+    assert_eq!(projects.1, 1, "the deleted item stops counting");
+
+    let deleted =
+        changed_item(&d, "D", 1, d.updated_at()).with_deleted_at(Some(ts(T0 + 6 * ONE_SECOND)));
+    db.write(|transaction| update_item(transaction, &deleted).map(|_| ()))
+        .expect("soft-delete the last 项目 item");
+    let counts = db.read(list_category_counts).expect("category counts");
+    assert_eq!(
+        counts.len(),
+        2,
+        "a category with no visible item disappears"
+    );
+    assert!(
+        counts.iter().all(|(name, _)| name != "项目"),
+        "项目 must not be reported with a zero count: {counts:?}"
+    );
 }
 
 #[test]

@@ -14,6 +14,7 @@ import type {
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
+  CategorySummary,
   CoreCommandErrorPayload,
   DeleteItemResult,
   DesktopBridgeInfo,
@@ -45,9 +46,9 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 37 个数据命令（收入、列表/搜索/详情、任务中心与任务详情、Agent
- * 问答/流式/历史、模型设置与密钥、存储/解析/流水线设置、whisper 模型
- * 下载/取消/导入）都在
+ * 全部 39 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、任务中心与
+ * 任务详情、Agent 问答/流式/历史、模型设置与密钥、存储/解析/流水线设置、
+ * whisper 模型下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
  * ts-rs DTO，前端不再经过手写 snake→camel 映射。默认后台 Worker 在桌面启动
  * 时拉起、退出时先停止 Agent 运行再停止 Worker；不启动 Python sidecar，也不
@@ -137,11 +138,32 @@ export class TauriDesktopBridge implements DesktopBridge {
   }
 
   async searchItems(
-    input: { query?: string; limit?: number } = {},
+    input: { query?: string; limit?: number; category?: string } = {},
   ): Promise<SearchItemsResult> {
-    return this.call<SearchItemsResult>("search_items", {
+    // 省略 category 时保持旧的 { query, limit } 参数形状；只有显式类别才多传
+    // 一个字段，空白取值的 validation_error 由核心给出并原样透传。
+    const args: Record<string, unknown> = {
       query: input.query ?? "",
       limit: input.limit ?? null,
+    };
+    if (input.category !== undefined) {
+      args.category = input.category;
+    }
+    return this.call<SearchItemsResult>("search_items", args);
+  }
+
+  async listCategories(): Promise<CategorySummary[]> {
+    // 计数与排序都由核心在同一次快照里给出，桥接层不再聚合或重排。
+    return this.call<CategorySummary[]>("list_categories");
+  }
+
+  async listNarratives(
+    options: { limit?: number; offset?: number } = {},
+  ): Promise<NarrativeSummary[]> {
+    // 缺省用 null 让核心套用它自己的默认值（50/0）与 1–200 校验。
+    return this.call<NarrativeSummary[]>("list_narratives", {
+      limit: options.limit ?? null,
+      offset: options.offset ?? null,
     });
   }
 

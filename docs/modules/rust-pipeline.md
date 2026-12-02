@@ -62,7 +62,7 @@
 - 模型调用在事务外。提交时复核 job attempt、目标 revision、组件/关系/成员可见性、云策略与正文快照 SHA-256；变化为可重试 revision_conflict。
 - reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。未接管的 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。单成员 proposal 只匹配“恰好同 target 的单成员 agent 叙事”，不会覆盖多成员叙事。
 - 无模型或云拒绝只把受影响 Agent 叙事标 stale，不清空。含不可上传成员的旧叙事不参与提案匹配，防止未发送给模型的成员被误删。
-- core 提供 `list_narratives(limit,offset)` 与 `narratives_for_item(item_id)`；本轮尚无叙事可视化页。
+- core 提供 `list_narratives(limit,offset)` 与 `narratives_for_item(item_id)`；2026-12-02 桌面文件检索已新增独立叙事浏览（最近 200 条摘要 + 成员原文），生成算法与 reconciliation 不变。
 
 ## 不变量与安全约束
 
@@ -96,10 +96,11 @@
 | model_json | 8 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
 | 合计 | **114** | **114 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
 
-核心组合另有 `iw-core/tests/pipeline.rs` 7 项，覆盖收入/修订/解析入队、无模型三阶段、任务详情/错误/重开、设置和叙事读取、默认 WorkerPool。
+核心组合另有 `iw-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型三阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
 
 ## 变更记录
 
+- 2026-12-02：桌面文件检索新增独立叙事浏览，core 复用 `list_narratives` 增加桌面 DTO 分页投影；叙事生成/存储/reconciliation 未改。涉及 `crates/iw-core/src/pipeline.rs`、`desktop/src/components/library-workspace/**`；验证：`iw-core/tests/pipeline.rs` **9 passed**、workspace **1674 passed**、前端 **218 passed**；真实模型质量与 WebView 未验收。
 - 2026-12-02：架构优化 Phase 2：`settings.rs` 的 app_metadata 读写收敛到共享 helper，新增 `save_settings_in(tx, &PipelineSettings)` 供上层同事务组合，`save_settings(db)` 校验后委托；损坏设置仍 fail-closed。涉及 `crates/iw-pipeline/src/settings.rs`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed**、workspace **1668 passed / 0 failed**。
 - 2026-12-01：架构优化 Phase 1：`narrative.rs` 2063 行拆为 `narrative/**`（stage/plan/prompt/parse/snapshot/reconcile）；提交前二次 `build_plan` + `snapshot_hash` 的 CAS 语义与 `SYSTEM_PROMPT` 原文保留。涉及 `crates/iw-pipeline/src/narrative`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）。
 - 2026-12-01：`narrative_update` 支持孤立 target 的单条叙事：单成员组件调用一次模型，严格 1 条且 item_ids 只含 target；单成员 proposal 只匹配单成员 agent 叙事，不覆盖多成员叙事；结果增加 `standalone` 与 `relation_count`。涉及 `crates/iw-pipeline/src/narrative.rs`、`tests/narrative.rs`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed / 0 ignored**（narrative 32），真实模型单条 smoke 通过（`target/mcp-round18/standalone-narrative/`）。

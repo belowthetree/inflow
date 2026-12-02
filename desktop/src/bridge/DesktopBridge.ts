@@ -11,6 +11,7 @@ import type {
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
+  CategorySummary,
   DeleteItemResult,
   DesktopBridgeInfo,
   JobCounts,
@@ -88,11 +89,31 @@ export interface DesktopBridge {
    * `path` 必须是绝对路径；桥接层不提供目录、通配符或远程路径能力。
    */
   captureFile(path: string): Promise<CaptureFileResult>;
-  /** 列表/搜索的分页参数；空查询按核心列表语义返回最新条目。 */
+  /**
+   * 列表/搜索的分页参数；空查询按核心列表语义返回最新条目。
+   *
+   * `category` 是附加过滤：省略（或 `undefined`）保持旧的全局列表/搜索行为，
+   * 显式传值则由核心在存储查询/检索阶段只返回该分类的条目。空白分类值由
+   * 核心拒绝为 `validation_error`，桥接层不自行猜测或修正。
+   */
   searchItems(input?: {
     query?: string;
     limit?: number;
+    category?: string;
   }): Promise<SearchItemsResult>;
+  /**
+   * 每个仍有可见条目的分类及其真实计数（`count DESC, name ASC`）。
+   * 只读取索引：不解析正文、不触发分类或模型。
+   */
+  listCategories(): Promise<CategorySummary[]>;
+  /**
+   * 一页叙事摘要（最近更新在前）；`limit` 缺省 50、`offset` 缺省 0，
+   * 越界取值由核心返回 `validation_error` 而不是静默截断。
+   */
+  listNarratives(options?: {
+    limit?: number;
+    offset?: number;
+  }): Promise<NarrativeSummary[]>;
   getItem(id: string): Promise<LibraryItem | null>;
   /**
    * 软删除一个条目：条目从列表/搜索/详情隐藏，派生关联与叙事成员由核心清理。

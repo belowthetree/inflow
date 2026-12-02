@@ -3,10 +3,10 @@
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen command list (37 data commands incl. the pipeline
-//! settings/model, task-detail/narrative and soft-delete commands, plus 2 pure
-//! window capabilities), with every data command routed through the blocking
-//! pool exactly once.
+//! exactly the frozen command list (39 data commands incl. the pipeline
+//! settings/model, task-detail and narrative reads, the category list and
+//! soft-delete commands, plus 2 pure window capabilities), with every data
+//! command routed through the blocking pool exactly once.
 //!
 //! The command layer lives in `src/commands/**`; `src/support.rs` holds the
 //! shared helpers and declares no command. The assertions below therefore walk
@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 39] = [
+const COMMANDS: [&str; 41] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -36,8 +36,10 @@ const COMMANDS: [&str; 39] = [
     "get_whisper_model_status",
     "import_whisper_model",
     "list_agent_sessions",
+    "list_categories",
     "list_jobs",
     "list_models",
+    "list_narratives",
     "narratives_for_item",
     "open_main_window",
     "parsing_status",
@@ -56,7 +58,7 @@ const COMMANDS: [&str; 39] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 37;
+const DATA_COMMANDS: usize = 39;
 
 /// The two pure window capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
@@ -203,12 +205,12 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 39-command desktop contract (37 data + 2 window) is frozen"
+        "the 41-command desktop contract (39 data + 2 window) is frozen"
     );
     assert_eq!(
         COMMANDS.len() - WINDOW_COMMANDS.len(),
         DATA_COMMANDS,
-        "the frozen list splits into 37 data commands and 2 window capabilities"
+        "the frozen list splits into 39 data commands and 2 window capabilities"
     );
 
     let sources = command_sources();
@@ -302,6 +304,89 @@ fn the_handler_registers_exactly_the_frozen_commands() {
         !production_all.contains("CoreError"),
         "core commands return the stable iw-core error, not the legacy transport error"
     );
+}
+
+#[test]
+fn library_and_narrative_commands_expose_the_frozen_parameter_shapes() {
+    let library_source = read_source("commands/library.rs");
+    let library = production(&library_source);
+    let jobs_source = read_source("commands/jobs.rs");
+    let jobs = production(&jobs_source);
+
+    // `search_items` gained the optional category: the two legacy parameters
+    // keep their names/positions and the category stays optional, so an older
+    // frontend that omits it keeps the unfiltered behaviour.
+    let search = command_block(library, "search_items");
+    assert!(
+        search.contains("query: String,"),
+        "search_items keeps the positional query string"
+    );
+    assert!(
+        search.contains("limit: Option<u32>,"),
+        "search_items keeps the optional limit"
+    );
+    assert!(
+        search.contains("category: Option<String>,"),
+        "search_items accepts the optional category filter"
+    );
+    assert!(
+        search.contains(") -> Result<SearchItemsResult, IwError>"),
+        "search_items returns the frozen SearchItemsResult"
+    );
+    assert!(
+        search.contains("search_page(&core, &query, limit, category.as_deref())"),
+        "search_items delegates the page (clamps, category routing) to support::search_page"
+    );
+
+    let categories = command_block(library, "list_categories");
+    assert!(
+        categories.contains("core: State<'_, Arc<IwCore>>,"),
+        "list_categories takes no other argument"
+    );
+    assert!(
+        categories.contains(") -> Result<Vec<CategorySummary>, IwError>"),
+        "list_categories returns the generated CategorySummary list"
+    );
+    assert!(
+        categories.contains("core.desktop_list_categories()"),
+        "list_categories reads the core snapshot instead of counting in the shell"
+    );
+
+    // `list_narratives` pages with the desktop defaults (50/0) and leaves the
+    // 1–200 range validation to the core.
+    let narratives = command_block(jobs, "list_narratives");
+    assert!(
+        narratives.contains("limit: Option<u32>,") && narratives.contains("offset: Option<u32>,"),
+        "list_narratives takes optional limit/offset"
+    );
+    assert!(
+        narratives.contains(") -> Result<Vec<NarrativeSummary>, IwError>"),
+        "list_narratives reuses the frozen NarrativeSummary"
+    );
+    assert!(
+        narratives.contains("limit.unwrap_or(DEFAULT_NARRATIVE_LIMIT)"),
+        "list_narratives defaults the page size to 50"
+    );
+    assert!(
+        narratives.contains("offset.unwrap_or(DEFAULT_NARRATIVE_OFFSET)"),
+        "list_narratives defaults the offset to 0"
+    );
+    assert!(
+        narratives.contains("core.desktop_list_narratives(limit, offset)"),
+        "list_narratives forwards the page unchanged; the core validates 1–200"
+    );
+
+    for (name, block) in [
+        ("search_items", search),
+        ("list_categories", categories),
+        ("list_narratives", narratives),
+    ] {
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
 }
 
 #[test]

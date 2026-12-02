@@ -1,5 +1,5 @@
 //! Task-center and narrative commands: durable jobs, job details and the
-//! narratives that contain one item.
+//! narrative reads (one page, and the narratives of one item).
 
 use std::sync::Arc;
 
@@ -7,7 +7,10 @@ use iw_core::dto::{BackgroundJob, JobCounts, JobDetails, NarrativeSummary};
 use iw_core::{IwCore, IwError};
 use tauri::State;
 
-use crate::support::{run_core_blocking, DEFAULT_JOB_LIMIT, MAX_JOB_LIMIT};
+use crate::support::{
+    run_core_blocking, DEFAULT_JOB_LIMIT, DEFAULT_NARRATIVE_LIMIT, DEFAULT_NARRATIVE_OFFSET,
+    MAX_JOB_LIMIT,
+};
 
 #[tauri::command]
 pub async fn list_jobs(
@@ -72,6 +75,25 @@ pub async fn narratives_for_item(
     run_core_blocking(move || core.desktop_narratives_for_item(&item_id)).await
 }
 
+/// One page of narratives, most recently updated first.
+///
+/// `limit` defaults to 50 and `offset` to 0. The core keeps its 1–200
+/// validation, so an out-of-range page is the stable
+/// `validation_error(field=limit)` instead of a silent clamp. The payload is the
+/// same [`NarrativeSummary`] the per-item read returns: membership ids only, no
+/// document bodies, and reading never rebuilds a narrative or calls a model.
+#[tauri::command]
+pub async fn list_narratives(
+    limit: Option<u32>,
+    offset: Option<u32>,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<Vec<NarrativeSummary>, IwError> {
+    let core = Arc::clone(core.inner());
+    let limit = limit.unwrap_or(DEFAULT_NARRATIVE_LIMIT);
+    let offset = offset.unwrap_or(DEFAULT_NARRATIVE_OFFSET);
+    run_core_blocking(move || core.desktop_list_narratives(limit, offset)).await
+}
+
 #[cfg(test)]
 mod jobs_tests {
     use std::sync::Arc;
@@ -81,6 +103,8 @@ mod jobs_tests {
     use iw_testkit::TempDataDir;
 
     use crate::support::run_core_blocking;
+
+    use super::{DEFAULT_NARRATIVE_LIMIT, DEFAULT_NARRATIVE_OFFSET};
 
     fn open_core(dir: &TempDataDir) -> IwCore {
         IwCore::open(Some(dir.path())).expect("open the embedded core")
@@ -96,6 +120,45 @@ mod jobs_tests {
             source_app: None,
             metadata: None,
         }
+    }
+
+    #[test]
+    fn list_narratives_command_pages_with_the_desktop_defaults_and_core_limits() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+
+        // The desktop defaults are fixed and are what the command falls back to.
+        assert_eq!(DEFAULT_NARRATIVE_LIMIT, 50);
+        assert_eq!(DEFAULT_NARRATIVE_OFFSET, 0);
+
+        // An empty library answers an empty page: no narrative is fabricated and
+        // no model is called.
+        let page = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_list_narratives(DEFAULT_NARRATIVE_LIMIT, DEFAULT_NARRATIVE_OFFSET)
+        }))
+        .expect("the narrative page of an empty library");
+        assert!(page.is_empty());
+
+        // The core keeps the 1–200 validation: no clamp, stable error field.
+        for limit in [0_u32, 201] {
+            let error = tauri::async_runtime::block_on(run_core_blocking({
+                let core = Arc::clone(&core);
+                move || core.desktop_list_narratives(limit, 0)
+            }))
+            .expect_err("an out-of-range narrative page is rejected");
+            assert_eq!(error.code().as_str(), "validation_error");
+            assert_eq!(error.details()["field"], "limit");
+            assert_eq!(error.details()["max"], 200);
+        }
+
+        // An offset past the end is an ordinary empty page, never an error.
+        let page = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_list_narratives(50, 7)
+        }))
+        .expect("an offset past the end");
+        assert!(page.is_empty());
     }
 
     #[test]

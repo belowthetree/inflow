@@ -1,7 +1,7 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-01）**。39 个 command = 37 个数据 + 2 个纯窗口；新增叙事读取、流水线专用模型与条目删除命令。
-> 代码位置：`desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/{dto,desktop}.rs`、`desktop/src/bridge/`
+> 状态：**当前契约（2026-12-02）**。41 个 command = 39 个数据 + 2 个纯窗口；新增分类统计/分类内检索与叙事分页读取。
+> 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
 ## 1. 形态与边界
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（39 = 37 数据 + 2 纯窗口）
+## 3. Tauri command 清单（41 = 39 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -27,7 +27,9 @@
 | --- | --- | --- | --- |
 | 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult` |
 | 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，返回真实 parse job id） |
-| 检索 | `search_items` | `query: string`、`limit?: number` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100），`total` 为本页条数 |
+| 检索 | `search_items` | `query: string`、`limit?: number`、`category?: string` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100）；category 在存储查询/检索阶段精确过滤，空白 category → validation_error；`total` 为本页条数 |
+| 检索 | `list_categories` | — | `CategorySummary[] { name, count }`；未删除且非空类别，按 count desc/name asc，不读正文 |
+| 检索 | `list_narratives` | `limit?: number`、`offset?: number` | `NarrativeSummary[]`；默认 50/0，limit 1–200，最近更新在前，不重建叙事 |
 | 检索 | `get_item` | `id: string` | `LibraryItem \| null`（非法 UUID → `validation_error`，不存在 → null） |
 | 任务 | `list_jobs` | `status?: string`、`limit?: number` | `BackgroundJob[]`（默认 50，上限 200） |
 | 任务 | `job_counts` | — | `JobCounts` |
@@ -66,7 +68,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **62 个生成文件**覆盖收入、检索、任务、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentStreamEvent`）、模型设置/密钥补丁、存储/解析设置和 whisper 模型状态。
+- 当前 **69 个生成文件**（68 个类型 + `index.ts`）覆盖收入、分类/检索、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置和 whisper 模型状态；新增 `CategorySummary { name, count }`。
 
 ## 5. 错误映射
 
@@ -115,6 +117,7 @@
 
 ## 变更记录
 
+- 2026-12-02：数据 command 增至 39（总 41）；新增 `list_categories`、`list_narratives` 与 `CategorySummary`，`search_items` 增加可选 category 并在存储查询/检索阶段过滤。generated 实际为 **69 个文件**（68 类型 + index）。涉及 `crates/iw-{storage,core}`、`desktop/src-tauri/**`、`desktop/src/bridge/**`；验证：workspace **1674 passed**、桌面 Rust **20 passed**、前端 **218 passed** + typecheck/build，69 个绑定与临时导出逐字节一致。
 - 2026-12-01：数据 command 增至 37（总 39）；新增 `delete_item` 与 `DeleteItemResult`，软删除 item 并清理 pipeline 关系/agent 叙事成员；流水线孤立 target 生成单条叙事，core 新增一次性回填。generated 增至 **68 个文件**（67 导出 + index）。涉及 `crates/iw-core/src/{dto,core,export,narrative_backfill}.rs`、`crates/iw-storage/src/repositories.rs`、`crates/iw-pipeline/src/narrative.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1657 passed**、桌面 Rust **16 passed**、前端 **13 files / 147 passed** + typecheck/build。
 - 2026-12-01：数据 command 增至 36（总 38）；新增 `narratives_for_item`、`get_pipeline_model`、`update_pipeline_model` 与 `NarrativeSummary`/`PipelineModel*` DTO；item 云端策略默认 `cloud_allowed` 并由 core 一次性迁移旧数据。generated 增至 **67 个文件**（66 导出 + index）。涉及 `crates/iw-core/src/{dto,pipeline,pipeline_model,rag,core,cloud_migration}.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1647 passed**、桌面 Rust **15 passed**、前端 **13 files / 141 passed** + typecheck/build。
 - 2026-12-01：`LibraryItem` 新增必填 `cloudPolicy`（来自 item `cloud_policy`），`CaptureTextInput` 新增可选 `cloudPolicy`；CLI/MCP 已可设置，桌面 UI 尚无入口。生成类型 `desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts` 已用 `cargo run -p iw-core --bin export` 更新，前端 mock/测试夹具同步；验证：`npm run typecheck`、`npm test` 115 passed、`desktop/src-tauri cargo test` 14 passed。

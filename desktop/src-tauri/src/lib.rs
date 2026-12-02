@@ -19,7 +19,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// 启动桌面壳。
 ///
 /// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
-/// Worker，并以 `Arc<IwCore>` 管理。全部 37 个数据 command 按领域拆在
+/// Worker，并以 `Arc<IwCore>` 管理。全部 39 个数据 command 按领域拆在
 /// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `iw-core`
 /// 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
@@ -58,6 +58,7 @@ pub fn run() {
             commands::library::capture_file,
             commands::library::search_items,
             commands::library::get_item,
+            commands::library::list_categories,
             commands::library::delete_item,
             commands::jobs::list_jobs,
             commands::jobs::job_counts,
@@ -69,6 +70,7 @@ pub fn run() {
             commands::pipeline::update_pipeline_model,
             commands::jobs::get_job_details,
             commands::jobs::narratives_for_item,
+            commands::jobs::list_narratives,
             commands::agent::agent_ask,
             commands::agent::agent_start,
             commands::agent::agent_events,
@@ -157,8 +159,9 @@ mod resource_tests {
     /// A unique directory below `target/`; bundle tests never touch the real
     /// data directory or the repository sources.
     fn scratch_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
             .join(format!(
                 "desktop-bundle-resource-test-{}",
                 std::process::id()

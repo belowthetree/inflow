@@ -5,11 +5,20 @@ import { App } from "./App";
 import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
-import type { LibraryItem, SearchItemsResult } from "../bridge/types";
+import type {
+  LibraryItem,
+  NarrativeSummary,
+  SearchItemsResult,
+} from "../bridge/types";
 import { createBridgeStub } from "../test/bridgeStub";
 
 async function openLibrary(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tab", { name: "文件检索" }));
+}
+
+/** 收入控件默认收在“收入条目”抽屉里，测试按需展开。 */
+async function openCapture(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "收入条目" }));
 }
 
 function makeItem(
@@ -75,6 +84,7 @@ describe("App 主窗口", () => {
     render(<App bridge={bridge} />);
     await openLibrary(user);
     await screen.findByText("信息库还是空的");
+    await openCapture(user);
 
     await user.type(
       screen.getByLabelText("内容"),
@@ -139,9 +149,10 @@ describe("App 主窗口", () => {
     await openLibrary(user);
 
     expect(await screen.findByText("核心连接中断")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("核心连接中断");
+    const results = screen.getByRole("region", { name: "条目结果" });
+    expect(within(results).getByRole("alert")).toHaveTextContent("核心连接中断");
 
-    await user.click(screen.getByRole("button", { name: "重试" }));
+    await user.click(within(results).getByRole("button", { name: "重试" }));
     await waitFor(() => expect(searchItems).toHaveBeenCalledTimes(2));
   });
 
@@ -200,6 +211,9 @@ describe("App 主窗口", () => {
     const captureFile = vi
       .fn<DesktopBridge["captureFile"]>()
       .mockResolvedValue({ item: selectedFile, jobId: "job-1" });
+    const listCategories = vi
+      .fn<DesktopBridge["listCategories"]>()
+      .mockResolvedValue([]);
     const bridge = createBridgeStub({
       info: {
         runtime: "tauri",
@@ -209,6 +223,7 @@ describe("App 主窗口", () => {
         description: "测试文件选择器",
       },
       captureFile,
+      listCategories,
       pickFiles: vi
         .fn<DesktopBridge["pickFiles"]>()
         .mockResolvedValue(["C:\\docs\\report.pdf"]),
@@ -225,12 +240,17 @@ describe("App 主窗口", () => {
     render(<App bridge={bridge} />);
     await openLibrary(user);
     await screen.findByText("信息库还是空的");
+    await openCapture(user);
 
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
     expect(captureFile).toHaveBeenCalledWith("C:\\docs\\report.pdf");
     expect(await screen.findByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
     expect(await screen.findByText(/已收入 1 个文件/)).toBeInTheDocument();
+    // 文件收入后集合会重新读取分类计数（初始化 + 收入后刷新）。
+    await waitFor(() =>
+      expect(listCategories.mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
 
     await user.click(screen.getByRole("button", { name: "关闭任务中心" }));
     await user.click(screen.getByRole("button", { name: "设置" }));
@@ -250,6 +270,60 @@ describe("App 主窗口", () => {
     expect(
       await screen.findByLabelText("Agent 语义分类 · 标签数量上限"),
     ).toHaveValue(8);
+  });
+
+  it("文件检索默认分类视图，并可切换到叙事视图读取成员", async () => {
+    const user = userEvent.setup();
+    const item = makeItem("item-1", "产品记录");
+    const narrative: NarrativeSummary = {
+      id: "narrative-1",
+      title: "产品叙事",
+      purposeKey: "product",
+      purpose: "产品迭代",
+      summary: "一段由流水线生成的上下文。",
+      status: "active",
+      origin: "agent",
+      algorithmVersion: 1,
+      revision: 1,
+      itemIds: [item.id],
+      createdAt: "2026-11-26T12:00:00.000Z",
+      updatedAt: "2026-11-26T12:00:00.000Z",
+    };
+    const bridge = createBridgeStub({
+      searchItems: vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
+        items: [item],
+        total: 1,
+        query: "",
+      }),
+      getItem: vi
+        .fn<DesktopBridge["getItem"]>()
+        .mockImplementation(async (id) => (id === item.id ? item : null)),
+      listCategories: vi
+        .fn<DesktopBridge["listCategories"]>()
+        .mockResolvedValue([{ name: "产品与研发", count: 1 }]),
+      listNarratives: vi
+        .fn<DesktopBridge["listNarratives"]>()
+        .mockResolvedValue([narrative]),
+    });
+
+    render(<App bridge={bridge} />);
+    await openLibrary(user);
+
+    expect(
+      await screen.findByRole("button", { name: /产品与研发/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "分类浏览" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await user.click(screen.getByRole("tab", { name: "叙事浏览" }));
+    expect(
+      await screen.findByRole("button", { name: /产品叙事/ }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "打开成员条目：产品记录" }),
+    ).toBeInTheDocument();
   });
 
   it("主导航支持按钮与方向键切换，选中态和面板关联正确", async () => {

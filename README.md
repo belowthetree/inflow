@@ -2,7 +2,9 @@
 
 Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo workspace（`crates/iw-*`）+ Tauri 2 / React 桌面，**没有 Python 运行时、sidecar、命名管道或 `runtime/core.json`**。桌面、CLI 与 MCP 都调用同一个进程内 `IwCore`，数据默认保存在 `%USERPROFILE%\.infoworld`。
 
-> **当前开发状态（2026-11-30，第 18 轮）**：已新增可扩展任务流水线、Agent 分类/标签、动态关联、多对多叙事、流水线设置和任务详情。方案与审查见 [`docs/pipeline-narrative-design.md`](docs/pipeline-narrative-design.md)、[`docs/implementation-review-round18.md`](docs/implementation-review-round18.md)。真实模型质量与本轮新界面的真实 WebView 验收仍单列，不以组件测试冒充。
+> **当前开发状态（2026-12-02，第 25 轮）**：文件检索已按确认原型落地全部/分类/叙事三视图；分类使用真实计数与存储阶段过滤，叙事可浏览摘要并打开成员原文。桌面契约 41 command，前端 218 项、Rust workspace 1674 项、桌面 Rust 20 项测试通过，最终 Chromium 14 项验收通过。真实 Tauri WebView 与真实数据时序仍未验收。详见 [`docs/implementation-review-round25.md`](docs/implementation-review-round25.md)。
+>
+> **第 18 轮任务流水线基线（2026-11-30）**：已新增可扩展任务流水线、Agent 分类/标签、动态关联、多对多叙事、流水线设置和任务详情。方案与审查见 [`docs/pipeline-narrative-design.md`](docs/pipeline-narrative-design.md)、[`docs/implementation-review-round18.md`](docs/implementation-review-round18.md)。真实模型质量与本轮新界面的真实 WebView 验收仍单列，不以组件测试冒充。
 >
 > **M8 发布基线（2026-11-29）**：M0–M7 已交付，真实 GUI 已验收；M8 T1–T3 完成，最终门禁全绿：cargo 输出 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（含多进程测试子进程重复打印的 3 条，与 M7 同口径）、桌面 Rust **11 passed**、前端 **94 passed / 12 files** 且 typecheck/build 通过。NSIS/MSI **诊断安装包**（`pdfium.dll` + `infoworld` CLI，不含 whisper-cli、未签名）已生成并完成本机验收：中文+空格路径安装、安装路径 CLI/GUI 冒烟、非管理员卸载/重装/数据保留闭环均通过；默认 `npm run tauri build` 在缺真实 `whisper-cli.exe` 时明确失败。仍缺真实 whisper-cli/模型、代码签名与干净 Win11 验收，**M8 不标记交付，不能把当前产物当成已发布安装包**。详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) §7 与 [`docs/implementation-review-round17.md`](docs/implementation-review-round17.md)。
 
@@ -15,13 +17,13 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **解析**：文本/Markdown/JSON/HTML、PDF（文本层 + 扫描版 Windows OCR，OCR 最多 20 页/次）、DOCX/XLSX/PPTX、图片 OCR、音频/视频 whisper-cli ASR（非 16 kHz WAV 经 ffmpeg 前置转码）；文档输入 5 MiB、媒体 200 MiB、规范文本 1,000,000 字符、PDF 500 页、Office 解压 128 MiB 等上限集中校验；失败保留原文并返回稳定错误码。
 - **任务**：持久化任务队列，原子领取、租约/心跳、重试/取消、幂等键、崩溃恢复；默认 WorkerPool 在桌面启动时拉起，CLI 用 `process` 显式跑一次前台 pass。
 - **任务流水线**：信息经 Agent 语义分类（单个分类 + 关键词标签）→ 动态关联（共享分类/标签评分与证据）→ 叙事更新（多个可能用途）；每道工序可启停、可配置并保存逐 attempt 结果/日志。云端处理默认允许（旧条目一次性迁移），并可在设置里从已配置模型中选择流水线专用模型；无模型时保留规则分类并明确跳过 Agent 工序。孤立条目（无任何动态关系）也会生成且只生成一条叙事。
-- **关联与叙事**：规范化无向关系只重建受影响边；叙事与信息是多对多索引，支持组件增长、缩边和拆分；核心可列出叙事或按条目反查，任务详情模态窗可查看该条目的叙事；孤立条目有单条叙事。
+- **关联与叙事**：规范化无向关系只重建受影响边；叙事与信息是多对多索引，支持组件增长、缩边和拆分；核心可分页列出叙事或按条目反查，任务详情与文件检索的独立叙事视图均可浏览，成员可跳回原始条目；孤立条目有单条叙事。
 - **RAG**：本地哈希 embedding（离线、无模型）、OpenAI 兼容 / Ollama embedding 与聊天、FTS+向量 RRF 混合召回、预过滤、抽取式/LLM 回答与引用校验、`no_answer`、`cloud_policy` 逐条拦截、多提供商模型设置与独立密钥（只写不读）。
 - **Agent**：工具注册/风险分级/scope/确认/审计、无 LLM 时的确定性计划、有界工具调用循环、流式事件（`agent_start`/`agent_events`/`agent_cancel`）、会话与消息持久化；桌面 Agent 页支持增量回复、工具状态、停止与历史会话继续。
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；默认不采集行为、不存 query 文本、无历史回填。经 CLI/MCP/Agent 使用，**没有桌面记忆视图**。
 - **CLI**：`infoworld` 二进制，16 个顶级 / 31 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
 - **MCP**：`infoworld mcp serve --stdio`，16 个工具（12 个 info + 4 个只读 memory；含任务详情、流水线设置读/写、叙事与关联读取），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
-- **桌面**：37 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签、信息卡片删除（软删除 + 内联确认）、任务中心（按条目聚合解析/嵌入/流水线任务，详情模态窗含叙事）、设置（模型提供商/数据存储/解析引擎/任务流水线含流水线模型/whisper 模型）、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
+- **桌面**：39 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签，文件检索支持全部条目、真实分类计数与类别内搜索、叙事摘要与成员原文，保留信息卡片删除、收入与引用跳转；任务中心（按条目聚合任务，详情含叙事）、设置、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
 
 ## 开发与运行
 
@@ -127,7 +129,7 @@ cargo run -p iw-core --bin export
 - 向量检索默认暴力余弦扫描；ANN 索引、Reranker、中文 RAG 自动评测集未实现。
 - 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时切换到 Ollama/OpenAI 兼容模型。
 - Agent 写工具的策略/确认/审计已实现，但桌面确认交互与批量写工具（link/delete）未实现；CLI 默认只读。
-- 流水线已用真实模型在隔离目录验证分类/叙事场景（项目/旅行/多叙事/增长拆分/孤立单条），但准确率、提示注入、超大关联组件性能与本轮新界面的真实 WebView 验收仍未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事只在任务详情模态窗只读展示，没有独立可视化/编辑页。
+- 流水线已用真实模型在隔离目录验证分类/叙事场景（项目/旅行/多叙事/增长拆分/孤立单条），但准确率、提示注入、超大关联组件性能与新三视图的真实 Tauri WebView 验收仍未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事浏览为只读，首版只取最近 200 条且成员逐个读取，没有分页加载更多或编辑页。
 - 删除为软删除（隐藏列表/搜索/详情并清理关系与 agent 叙事成员），没有回收站/恢复 UI；桌面 Agent 仍无 delete 工具。
 - 远端模型驱动的 Agent 工序要求条目 `cloud_policy=cloud_allowed`；2026-12-01 起新条目默认允许、旧条目由 core 一次性迁移，CLI `add*` 的 `--cloud-policy` 与 MCP `info_capture`/`info_update` 仍可逐条关闭；桌面 UI 尚无条目级入口。流水线可另选专用模型（设置 → 任务流水线 → 流水线模型），失效选择回退活动模型。
 - 持久记忆没有桌面视图；`memory_*` 只经 CLI/MCP/Agent 使用。行为采集默认关闭、无历史回填。

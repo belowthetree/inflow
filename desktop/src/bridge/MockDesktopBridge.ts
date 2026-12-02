@@ -15,6 +15,7 @@ import type {
   CaptureFileResult,
   CaptureTextInput,
   CaptureTextResult,
+  CategorySummary,
   DeleteItemResult,
   DesktopBridgeInfo,
   JobCounts,
@@ -77,6 +78,11 @@ type MockCaptureTextInput = CaptureTextInput & { tags?: string[] };
 
 const MAX_TITLE_LENGTH = 42;
 const DEFAULT_SEARCH_LIMIT = 50;
+/** 文本收入的默认分类；真实核心由本地分类生成，Mock 用固定演示值。 */
+const MOCK_DEFAULT_CATEGORY = "笔记";
+/** 叙事的默认分页与上限，与核心 `list_narratives` 的 1–200 校验一致。 */
+const DEFAULT_NARRATIVE_LIMIT = 50;
+const MAX_NARRATIVE_LIMIT = 200;
 
 /** 浏览器预览的演示模型目录：不联网，也不代表提供商真实列表。 */
 const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
@@ -111,6 +117,7 @@ interface MockAgentRun {
  *
  * 重要：它不会写磁盘、不会发 IPC、也不会共享给其他窗口。
  * 刷新页面后数据即丢失；界面必须通过 info.persistence=false 明确提示。
+ * 分类计数由内存条目派生，叙事是显式演示数据，两者都不代表真实核心结果。
  */
 export class MockDesktopBridge implements DesktopBridge {
   readonly info: DesktopBridgeInfo = {
@@ -123,6 +130,11 @@ export class MockDesktopBridge implements DesktopBridge {
   };
 
   private items: LibraryItem[] = [];
+  /**
+   * 演示叙事：只从内存条目派生成员关系，不做任何真实聚合或模型调用。
+   * 随 seed 一起创建，删除条目时同步清理成员，避免出现悬空 itemIds。
+   */
+  private narratives: NarrativeSummary[] = [];
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
   private pipelineSettings: PipelineSettings = defaultPipelineSettings();
   private whisperStatus: WhisperModelStatus = { ...DEFAULT_WHISPER_MODEL_STATUS };
@@ -165,6 +177,8 @@ export class MockDesktopBridge implements DesktopBridge {
 
     if (options.seed ?? true) {
       this.items = buildSeedItems(this.now());
+      // 叙事成员只引用上面这批演示条目；seed=false 时没有条目也就没有叙事。
+      this.narratives = buildSeedNarratives(this.now());
     }
     if (options.seedProviders ?? true) {
       this.providers = [
@@ -622,6 +636,7 @@ export class MockDesktopBridge implements DesktopBridge {
       primaryType: "note",
       content: text,
       tags: normalizeTags(input.tags ?? []),
+      category: MOCK_DEFAULT_CATEGORY,
       format: "text",
       source: { kind: "text", label: "手动输入" },
       securityLevel: input.securityLevel ?? "normal",
@@ -646,16 +661,23 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   async searchItems(
-    input: { query?: string; limit?: number } = {},
+    input: { query?: string; limit?: number; category?: string } = {},
   ): Promise<SearchItemsResult> {
     await this.wait();
 
     const query = (input.query ?? "").trim();
     const tokens = query.toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean);
     const limit = Math.max(1, input.limit ?? DEFAULT_SEARCH_LIMIT);
+    // 类别是精确匹配（区分大小写，与存储里的原文一致）；省略或空白表示不过滤。
+    // Mock 不复刻核心对空白类别的 validation_error。
+    const category = input.category?.trim() || null;
 
     const matched = this.items
-      .filter((item) => tokens.every((token) => matchesToken(item, token)))
+      .filter(
+        (item) =>
+          (!category || item.category === category) &&
+          tokens.every((token) => matchesToken(item, token)),
+      )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
     return {
@@ -665,6 +687,32 @@ export class MockDesktopBridge implements DesktopBridge {
     };
   }
 
+  /** 由内存条目派生分类计数：跳过已删除与空类别，按 count DESC, name ASC。 */
+  async listCategories(): Promise<CategorySummary[]> {
+    await this.wait();
+    return categoryCounts(this.items);
+  }
+
+  /**
+   * 一页演示叙事：最近更新在前，`offset`/`limit` 按核心语义分页。
+   *
+   * 与真实核心不同，Mock 对越界 `limit` 直接夹到 1–200 而不是报
+   * `validation_error`（Mock 不复刻核心的业务校验）；`seed=false` 时为空数组。
+   */
+  async listNarratives(
+    options: { limit?: number; offset?: number } = {},
+  ): Promise<NarrativeSummary[]> {
+    await this.wait();
+    const limit = Math.max(
+      1,
+      Math.min(MAX_NARRATIVE_LIMIT, options.limit ?? DEFAULT_NARRATIVE_LIMIT),
+    );
+    const offset = Math.max(0, options.offset ?? 0);
+    return sortNarratives(this.narratives)
+      .slice(offset, offset + limit)
+      .map(cloneNarrative);
+  }
+
   async getItem(id: string): Promise<LibraryItem | null> {
     await this.wait();
     const item = this.items.find((candidate) => candidate.id === id);
@@ -672,8 +720,10 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   /**
-   * 从内存条目中删除一条；列表、搜索与 total 都由同一份 `items` 派生，
-   * 因此删除后自动同步。未知/已删除条目与真实核心一样明确报错。
+   * 从内存条目中删除一条；列表、搜索、分类计数与 total 都由同一份 `items`
+   * 派生，因此删除后自动同步。叙事成员同步清理：被删条目不再出现在
+   * `itemIds` 里，失去全部成员的演示叙事一并移除，不留悬空成员。
+   * 未知/已删除条目与真实核心一样明确报错。
    */
   async deleteItem(itemId: string): Promise<DeleteItemResult> {
     await this.wait();
@@ -685,6 +735,12 @@ export class MockDesktopBridge implements DesktopBridge {
       );
     }
     this.items.splice(index, 1);
+    this.narratives = this.narratives
+      .map((narrative) => ({
+        ...narrative,
+        itemIds: narrative.itemIds.filter((id) => id !== itemId),
+      }))
+      .filter((narrative) => narrative.itemIds.length > 0);
     return { itemId };
   }
 
@@ -850,10 +906,14 @@ export class MockDesktopBridge implements DesktopBridge {
     };
   }
 
-  async narrativesForItem(_itemId: string): Promise<NarrativeSummary[]> {
+  async narrativesForItem(itemId: string): Promise<NarrativeSummary[]> {
     await this.wait();
-    // 浏览器预览不运行后台 Worker，也没有叙事索引；返回空列表，不伪造叙事。
-    return [];
+    // 只按成员关系过滤演示叙事；未知条目自然返回空数组，不伪造叙事。
+    return sortNarratives(
+      this.narratives.filter((narrative) =>
+        narrative.itemIds.includes(itemId),
+      ),
+    ).map(cloneNarrative);
   }
 
   private pipelineView(): PipelineSettingsView {
@@ -1006,6 +1066,45 @@ function cloneItem(item: LibraryItem): LibraryItem {
   };
 }
 
+/**
+ * 分类计数：跳过空类别，按 `count DESC, name ASC` 排序。
+ *
+ * 名称比较用码位序（与存储层的 `ORDER BY name` 一致），而不是 `localeCompare`
+ * 的拼音序，避免 Mock 与核心的次序不同。已删除条目不在 `items` 里，因此
+ * 天然不计入。
+ */
+function categoryCounts(items: LibraryItem[]): CategorySummary[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const name = item.category?.trim();
+    if (!name) {
+      continue;
+    }
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort(
+      (left, right) =>
+        right.count - left.count ||
+        (left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
+    );
+}
+
+/** 最近更新在前；同一时间戳用 id 兜底，保证分页顺序稳定。 */
+function sortNarratives(narratives: NarrativeSummary[]): NarrativeSummary[] {
+  return [...narratives].sort(
+    (left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt) ||
+      left.id.localeCompare(right.id),
+  );
+}
+
+/** 叙事深拷贝：成员数组不与调用方共享。 */
+function cloneNarrative(narrative: NarrativeSummary): NarrativeSummary {
+  return { ...narrative, itemIds: [...narrative.itemIds] };
+}
+
 /** 默认流水线设置：全局与三个工序启用，选项取定义默认值（version=1）。 */
 function defaultPipelineSettings(): PipelineSettings {
   return {
@@ -1058,6 +1157,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       content:
         "先保存，再理解。\n\n这里是桌面端的开发预览，所有内容都来自内存 Mock。后续接入本地核心后，文本、文件与链接会统一进入信息库，并可检索、分类和关联。\n\n可以试着在左侧收入一段文字，或搜索“悬浮球”。",
       tags: ["入门", "信息管家"],
+      category: "信息管理",
       format: "markdown",
       source: { kind: "text", label: "系统示例" },
       securityLevel: "normal",
@@ -1074,6 +1174,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       content:
         "Tauri 只负责窗口、托盘、悬浮球与操作系统集成，不直接在界面层实现业务逻辑。\n\n主窗口、悬浮球、CLI 和 MCP 都应通过同一个应用服务访问数据；桌面端通过 DesktopBridge 与核心通信，IPC 细节留在桥接层。",
       tags: ["架构", "Tauri"],
+      category: "架构设计",
       format: "html",
       source: {
         kind: "url",
@@ -1094,6 +1195,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       content:
         "1. 收到任何内容先创建条目，不以模型可用或格式支持为前提。\n2. 原文与派生数据分离，解析失败不删除条目。\n3. 收入接口只负责持久化与任务入队，不阻塞等待 OCR 或向量。\n4. 所有入口使用同一应用服务，不各自实现写库。\n5. 删除先进入回收站，永久清除需要二次确认。",
       tags: ["检查清单", "收入"],
+      category: "信息管理",
       format: "text",
       source: { kind: "text", label: "设计文档摘录" },
       securityLevel: "normal",
@@ -1102,6 +1204,50 @@ function buildSeedItems(now: Date): LibraryItem[] {
       createdAt: minutesAgo(1440),
       updatedAt: minutesAgo(1440),
       revision: 1,
+    },
+  ];
+}
+
+/**
+ * 演示叙事：显式内存数据，成员只引用 `buildSeedItems` 里的条目。
+ *
+ * 与真实核心一致地“最近更新在前”，但不做真实聚合、不调用模型；
+ * `seed=false` 时不创建任何叙事，`listNarratives` 因此返回空数组。
+ */
+function buildSeedNarratives(now: Date): NarrativeSummary[] {
+  const minutesAgo = (minutes: number) =>
+    new Date(now.getTime() - minutes * 60_000).toISOString();
+
+  return [
+    {
+      id: "mock-narrative-desktop-architecture",
+      title: "桌面壳与信息管家的架构取舍",
+      purposeKey: "architecture_review",
+      purpose: "用于讨论桌面壳、桥接层与本地核心的职责边界。",
+      summary:
+        "Tauri 只负责窗口与系统集成，数据统一经 DesktopBridge 进入同一个应用服务；界面层不直接实现业务逻辑。",
+      status: "active",
+      origin: "pipeline",
+      algorithmVersion: 1,
+      revision: 2,
+      itemIds: ["mock-seed-tauri", "mock-seed-welcome"],
+      createdAt: minutesAgo(360),
+      updatedAt: minutesAgo(60),
+    },
+    {
+      id: "mock-narrative-capture-flow",
+      title: "信息收入的固定流程",
+      purposeKey: "capture_checklist",
+      purpose: "用于复盘收入流程与入库后的派生步骤。",
+      summary:
+        "收到内容先建条目，原文与派生数据分离；收入只负责持久化与入队，解析失败不丢条目。",
+      status: "active",
+      origin: "pipeline",
+      algorithmVersion: 1,
+      revision: 1,
+      itemIds: ["mock-seed-checklist", "mock-seed-welcome"],
+      createdAt: minutesAgo(1500),
+      updatedAt: minutesAgo(1440),
     },
   ];
 }

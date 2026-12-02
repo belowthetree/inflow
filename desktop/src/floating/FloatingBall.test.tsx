@@ -1,10 +1,9 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { CaptureFileResult, LibraryItem } from "../bridge/types";
-import { createBridgeStub } from "../test/bridgeStub";
 
 const { dragListeners } = vi.hoisted(() => ({
   dragListeners: [] as Array<(event: unknown) => void>,
@@ -77,7 +76,7 @@ describe("FloatingBall 悬浮球", () => {
     dragListeners.length = 0;
   });
 
-  it("点击球体打开主窗口", async () => {
+  it("点击纸圈打开主窗口", async () => {
     const user = userEvent.setup();
     const onOpenMainWindow = vi.fn();
     const bridge = new MockDesktopBridge({ seed: false, onOpenMainWindow });
@@ -90,96 +89,34 @@ describe("FloatingBall 悬浮球", () => {
     expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
   });
 
-  it("展开快速收入、保存文本并提示仅内存数据", async () => {
-    const user = userEvent.setup();
+  it("渲染纸质圆圈，且不再提供快速收入入口", () => {
     const bridge = new MockDesktopBridge({ seed: false });
+    const { container } = render(<FloatingBall bridge={bridge} />);
 
-    render(<FloatingBall bridge={bridge} />);
-    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
-
-    expect(screen.getByLabelText("快速收入内容")).toBeInTheDocument();
+    const ring = container.querySelector(".floating-ring");
+    expect(ring).not.toBeNull();
+    // 11 条纸带各自带拉扯参数，纸圈必然是大量路径而不是位图。
+    expect(container.querySelectorAll(".floating-ring .strip")).toHaveLength(11);
+    expect(ring?.querySelectorAll("path").length ?? 0).toBeGreaterThan(20);
     expect(
-      screen.getByText(/数据仅保存在当前窗口内存中/),
-    ).toBeInTheDocument();
-
-    await user.type(
-      screen.getByLabelText("快速收入内容"),
-      "路过时记下的一个想法",
-    );
-    await user.click(screen.getByRole("button", { name: "保存" }));
-
-    expect(
-      await screen.findByText("已保存（仅当前窗口内存）"),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText("快速收入内容")).toHaveValue("");
-
-    const result = await bridge.searchItems({ query: "想法" });
-    expect(result.total).toBe(1);
-    expect(result.items[0]?.content).toBe("路过时记下的一个想法");
+      screen.queryByRole("button", { name: "快速收入文本" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("快速收入内容")).not.toBeInTheDocument();
   });
 
-  it("空内容保存时给出错误，收起后回到球体", async () => {
-    const user = userEvent.setup();
+  it("按下纸圈时拉扯纸带，松开后收回", async () => {
     const bridge = new MockDesktopBridge({ seed: false });
+    const { container } = render(<FloatingBall bridge={bridge} />);
+    const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
 
-    render(<FloatingBall bridge={bridge} />);
-    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
-    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(container.querySelector(".floating-ball")).toBe(ball);
+    expect(ball).not.toHaveClass("is-pulled");
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "请输入要保存的内容。",
-    );
+    fireEvent.pointerDown(ball, { button: 0, clientX: 12, clientY: 12 });
+    expect(ball).toHaveClass("is-pulled");
 
-    await user.click(
-      screen.getByRole("button", { name: "收起快速收入" }),
-    );
-    expect(
-      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
-    ).toBeInTheDocument();
-  });
-
-  it("核心未连接时明确提示，不伪装保存成功", async () => {
-    const user = userEvent.setup();
-    const bridge = createBridgeStub({
-      info: {
-        runtime: "tauri",
-        bridgeName: "TauriDesktopBridge",
-        storage: "pending-core",
-        persistence: false,
-        description: "本地核心服务尚未接入。",
-      },
-      captureText: vi
-        .fn<DesktopBridge["captureText"]>()
-        .mockRejectedValue(new Error("本地核心服务尚未接入")),
-    });
-
-    render(<FloatingBall bridge={bridge} />);
-    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
-
-    expect(screen.getByText("核心未连接")).toBeInTheDocument();
-    expect(
-      screen.getByText(/本地核心服务尚未连接，当前无法保存数据/),
-    ).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText("快速收入内容"), "不能保存的内容");
-    await user.click(screen.getByRole("button", { name: "保存" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "本地核心服务尚未接入",
-    );
-    expect(screen.queryByText(/已保存/)).not.toBeInTheDocument();
-  });
-
-  it("快速面板中的主窗口入口也走桥接层", async () => {
-    const user = userEvent.setup();
-    const onOpenMainWindow = vi.fn();
-    const bridge = new MockDesktopBridge({ seed: false, onOpenMainWindow });
-
-    render(<FloatingBall bridge={bridge} />);
-    await user.click(screen.getByRole("button", { name: "快速收入文本" }));
-    await user.click(screen.getByRole("button", { name: "主窗口" }));
-
-    expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
+    fireEvent.pointerUp(window);
+    await waitFor(() => expect(ball).not.toHaveClass("is-pulled"));
   });
 
   it("把文件拖到悬浮球上直接收入并提示数量", async () => {
@@ -197,6 +134,9 @@ describe("FloatingBall 悬浮球", () => {
       });
     });
     expect(screen.getByText("松开收入")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+    ).toHaveClass("is-drop-target");
 
     await act(async () => {
       listener({
