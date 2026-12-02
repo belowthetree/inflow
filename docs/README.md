@@ -45,7 +45,6 @@
 | [`background-organization-agent-design.md`](background-organization-agent-design.md) | Python 时期的历史目标设计（未实施）：后台静默分类/标签、整理意图 Outbox、持久运行轨迹；当前 Rust 流水线以新设计为准 |
 | [`pipeline-narrative-design.md`](pipeline-narrative-design.md) | 本轮实施契约：可扩展任务流水线、Agent 分类/标签、动态无向关联、多对多叙事、设置与任务日志/结果详情 |
 | [`mcp-verification-round18.md`](mcp-verification-round18.md) | 供其他会话逐项领取的 MCP 验证任务：真实 stdio 调用、隔离夹具、证据格式、结果状态与能力缺口 |
-| [`architecture-review-2026-12.md`](architecture-review-2026-12.md) | **架构审查与优化方案（只读，2026-12-01，基线 `26d5b88`）**：11 个 crate 依赖图与文件规模盘点；15 条问题（P0 双轨契约/MCP 描述漂移/Mock 与核心相反/`memory:write` 门禁/设置持久化分叉；P1 闭集注册/巨型文件/core 职责/桥接拆分/导出面/未用依赖/扩展门禁；P2 前端组件/CLI 呈现/文档漂移）；四阶段路线与验收口径 |
 
 设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 `desktop-contract.md`。
 
@@ -71,11 +70,6 @@
 - [`implementation-review-round16.md`](implementation-review-round16.md) — Rust 重写 M7：CLI/MCP、桌面 32 command、生成类型、模型获取与真实 GUI 验收（已交付）
 - [`implementation-review-round17.md`](implementation-review-round17.md) — M8：Python 清理与 Windows 发布验收（T0–T3 已完成；干净机/签名/whisper-cli 缺口如实列出，M8 不标记交付）
 - [`implementation-review-round18.md`](implementation-review-round18.md) — 任务流水线、Agent 分类/标签、动态关联、多对多叙事与桌面设置/任务详情（含逐批门控审查）
-- [`implementation-review-round19.md`](implementation-review-round19.md) — 架构优化 Phase 0–1：依赖清理、DTO/command 契约门禁与五个巨型文件拆分（含逐批门控与真实测试数字）
-- [`implementation-review-round20.md`](implementation-review-round20.md) — 架构优化 Phase 2 Batch A：JobType 单点表、设置持久化/错误映射收敛、Value 接口 golden 契约测试
-- [`implementation-review-round21.md`](implementation-review-round21.md) — 架构优化 Phase 2 Batch B：model 组 typed wire（删除 5 条 decode_wire）、Mock 改为核心 fixture 驱动
-- [`implementation-review-round22.md`](implementation-review-round22.md) — Phase 2 收尾（decode_wire 归零）+ Phase 3：三个前端巨型组件拆分与 `iw-memory` 导出面收窄
-- [`implementation-review-round23.md`](implementation-review-round23.md) — Phase 3 收尾：异步 hook 统一、AgentPanel 拆分、provider 校验去重与 whisper 迁移评估
 - [`implementation-review-round24.md`](implementation-review-round24.md) — 文件检索页独立 HTML 原型：全部/分类/叙事三视图、交互审查与 Chromium 渲染验证（未改应用实现）
 - [`implementation-review-round25.md`](implementation-review-round25.md) — 文件检索三视图落地：分类计数/类别内检索、叙事分页与成员详情、41 command、React 三视图及全量门禁
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
