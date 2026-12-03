@@ -61,8 +61,8 @@ pub use store::{
     RAG_SETTINGS_VERSION,
 };
 pub use types::{
-    ApiKeySource, EmbeddingProviderKind, EmbeddingSettings, LlmProvider, LlmSettings,
-    ProviderAuthStatus, ProviderKind, RagSettings,
+    ApiKeySource, EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings, LlmProvider,
+    LlmSettings, ProviderAuthStatus, ProviderKind, RagSettings,
 };
 pub use validation::{
     merge_rag_settings, merge_rag_settings_value, resolve_chat_provider_kind, MAX_CANDIDATE_LIMIT,

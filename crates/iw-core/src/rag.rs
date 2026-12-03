@@ -64,8 +64,8 @@ use serde_json::{json, Map, Value};
 use crate::core::IwCore;
 use crate::dto::{
     ApiKeySource, EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
-    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingSettingsInput,
-    EmbeddingSettingsView, EmbeddingVectorStatus, ModelProviderKind,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
+    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, ModelProviderKind,
 };
 use crate::wire::{to_value, ModelListWire, ModelProbeWire, ModelProviderWire, ModelSettingsWire};
 
@@ -312,6 +312,8 @@ impl IwCore {
         }
         let vector: EmbeddingVectorStatus = serde_json::from_value(self.vector_index_status()?)
             .map_err(|_| IwError::internal("the vector status payload has an unexpected shape"))?;
+        let embedder = build_optional_embedder(self.db(), &settings);
+        let runtime = embedding_runtime(&settings, embedder.as_deref());
         Ok(EmbeddingPage {
             settings: view,
             models: EmbeddingModelsStatus {
@@ -320,6 +322,7 @@ impl IwCore {
                 downloading: self.embedding_models().progress().active,
             },
             vector,
+            runtime,
         })
     }
 
@@ -350,6 +353,9 @@ impl IwCore {
         }
         if let Some(api_key_env) = &input.api_key_env {
             embedding.insert("api_key_env".to_owned(), Value::String(api_key_env.clone()));
+        }
+        if let Some(device) = &input.device {
+            embedding.insert("device".to_owned(), Value::String(device.clone()));
         }
         let patch = json!({ "embedding": Value::Object(embedding) });
         let merged = merge_rag_settings_value(&current, &patch)?;
@@ -1226,6 +1232,32 @@ fn embedding_settings_view(settings: &RagSettings) -> EmbeddingSettingsView {
         dimensions: settings.embedding.dimensions,
         base_url: settings.embedding.base_url.clone(),
         api_key_env: settings.embedding.api_key_env.clone(),
+        device: settings.embedding.device.as_str().to_owned(),
+    }
+}
+
+/// The runtime accelerator state for the settings page.
+///
+/// This never loads the ONNX session: before the first embedding call the
+/// provider reports `active_device = null`, after a fallback it reports `cpu`
+/// with a short reason.
+fn embedding_runtime(
+    settings: &RagSettings,
+    embedder: Option<&dyn EmbeddingProvider>,
+) -> EmbeddingRuntimeStatus {
+    let requested_device = settings.embedding.device.as_str().to_owned();
+    let report = embedder.and_then(EmbeddingProvider::device_report);
+    match report {
+        Some(report) => EmbeddingRuntimeStatus {
+            requested_device,
+            active_device: report.active.map(str::to_owned),
+            fallback_reason: report.detail,
+        },
+        None => EmbeddingRuntimeStatus {
+            requested_device,
+            active_device: None,
+            fallback_reason: None,
+        },
     }
 }
 

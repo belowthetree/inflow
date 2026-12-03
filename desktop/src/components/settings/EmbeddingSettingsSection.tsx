@@ -23,6 +23,41 @@ const VECTOR_STATUS_LABELS: Record<string, string> = {
   disabled: "未启用",
 };
 
+/** 内置 ONNX 的推理设备选项；文案与核心 `EmbeddingDevice` 的两种取值一一对应。 */
+const DEVICE_OPTIONS: {
+  value: "auto" | "cpu";
+  label: string;
+  hint: string;
+}[] = [
+  {
+    value: "auto",
+    label: "自动（优先 GPU）",
+    hint: "使用 DirectML 在显卡上推理；GPU 不可用时自动回退 CPU。",
+  },
+  {
+    value: "cpu",
+    label: "仅 CPU",
+    hint: "始终使用 CPU；适合 GPU 被占用或驱动异常时。",
+  },
+];
+
+/**
+ * 运行设备文案：`activeDevice` 只可能是 `gpu` / `cpu` / `null`（尚未加载）。
+ * 契约之外的值原样透出，不猜测也不改写。
+ */
+function runtimeDeviceLabel(activeDevice: string | null): string {
+  if (activeDevice === "gpu") {
+    return "GPU（DirectML）";
+  }
+  if (activeDevice === "cpu") {
+    return "CPU";
+  }
+  if (activeDevice === null) {
+    return "尚未加载（首次嵌入时确定）";
+  }
+  return activeDevice;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -230,6 +265,31 @@ export function EmbeddingSettingsSection({
       ? page.settings.model
       : page.models.activeModel;
   const progress = controller.progress;
+  /** 已保存的设备偏好；缺省或不认识的值一律按默认的 `auto` 显示。 */
+  const device: "auto" | "cpu" =
+    page.settings.device === "cpu" ? "cpu" : "auto";
+  // 只有内置 ONNX 有推理设备：哈希是 CPU-only，外部提供商的硬件不在本机。
+  const deviceLocked = page.settings.provider !== "builtin_onnx";
+  const deviceDisabled =
+    deviceLocked || controller.saving || controller.downloading;
+  const runtimeDevice = runtimeDeviceLabel(page.runtime.activeDevice);
+
+  const handleDeviceChange = async (next: "auto" | "cpu") => {
+    if (next === device) {
+      return;
+    }
+    try {
+      await controller.save({
+        provider: "builtin_onnx",
+        model: selectedBuiltin ?? page.settings.model,
+        dimensions: page.settings.dimensions,
+        device: next,
+      });
+      controller.setNotice("推理设备已保存；切换设备后建议重建向量索引。");
+    } catch {
+      // 错误已由 hook 写入 controller.error。
+    }
+  };
 
   return (
     <div
@@ -447,6 +507,43 @@ export function EmbeddingSettingsSection({
               );
             })}
           </div>
+          <fieldset
+            className="settings-section embedding-mode"
+            disabled={deviceDisabled}
+            aria-labelledby="embedding-device-title"
+          >
+            <legend className="settings-section-title">
+              <h4 id="embedding-device-title">推理设备</h4>
+            </legend>
+            <div className="embedding-mode-options">
+              {DEVICE_OPTIONS.map((option) => (
+                <label className="embedding-radio" key={option.value}>
+                  <input
+                    type="radio"
+                    name="embedding-device"
+                    value={option.value}
+                    checked={device === option.value}
+                    onChange={() => void handleDeviceChange(option.value)}
+                  />
+                  <span>
+                    <strong>{option.label}</strong>
+                    <small>{option.hint}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {deviceLocked ? (
+              <p className="settings-hint">
+                当前使用内置哈希，选择本机模型后可配置推理设备。
+              </p>
+            ) : null}
+            <p className="settings-hint" role="status">
+              当前设备：{runtimeDevice}
+              {page.runtime.fallbackReason
+                ? `；${page.runtime.fallbackReason}`
+                : ""}
+            </p>
+          </fieldset>
         </section>
       ) : (
         <form
@@ -575,6 +672,12 @@ export function EmbeddingSettingsSection({
             <dt>模型</dt>
             <dd>{page.vector.model || "—"}</dd>
           </div>
+          {page.settings.provider === "builtin_onnx" ? (
+            <div>
+              <dt>推理设备</dt>
+              <dd>{runtimeDevice}</dd>
+            </div>
+          ) : null}
           <div>
             <dt>维度</dt>
             <dd>{page.vector.dimensions || "—"}</dd>

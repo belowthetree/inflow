@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddingSettingsSection } from "./EmbeddingSettingsSection";
@@ -276,7 +276,96 @@ describe("EmbeddingSettingsSection", () => {
       }),
     });
     expect(screen.getByText("下载失败：网络中断")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("设置已保存");
+    expect(
+      screen.getByText("设置已保存；如果向量状态未就绪，请重建向量。"),
+    ).toBeInTheDocument();
+  });
+
+  it("本机模式显示两个推理设备选项，默认自动并报告当前 GPU", () => {
+    const page = structuredClone(TEST_EMBEDDING_PAGE);
+    page.runtime = {
+      requestedDevice: "auto",
+      activeDevice: "gpu",
+      fallbackReason: null,
+    };
+    renderSection({ page });
+
+    const auto = screen.getByRole("radio", { name: /自动（优先 GPU）/ });
+    const cpu = screen.getByRole("radio", { name: /仅 CPU/ });
+    expect(auto).toBeChecked();
+    expect(cpu).not.toBeChecked();
+    expect(auto).toBeEnabled();
+    expect(screen.getByText("当前设备：GPU（DirectML）")).toBeInTheDocument();
+
+    const meta = document.querySelector(".embedding-vector-meta");
+    expect(meta).not.toBeNull();
+    expect(
+      within(meta as HTMLElement).getByText("推理设备"),
+    ).toBeInTheDocument();
+    expect(
+      within(meta as HTMLElement).getByText("GPU（DirectML）"),
+    ).toBeInTheDocument();
+  });
+
+  it("切换推理设备保存当前内置模型与维度，并提示重建", async () => {
+    const user = userEvent.setup();
+    const value = renderSection();
+
+    await user.click(screen.getByRole("radio", { name: /仅 CPU/ }));
+
+    await waitFor(() =>
+      expect(value.save).toHaveBeenCalledWith({
+        provider: "builtin_onnx",
+        model: "bge-small-zh-v1.5",
+        dimensions: 512,
+        device: "cpu",
+      }),
+    );
+    await waitFor(() =>
+      expect(value.setNotice).toHaveBeenCalledWith(
+        "推理设备已保存；切换设备后建议重建向量索引。",
+      ),
+    );
+  });
+
+  it("CPU 回退时显示回退原因", () => {
+    const page = structuredClone(TEST_EMBEDDING_PAGE);
+    page.runtime = {
+      requestedDevice: "auto",
+      activeDevice: "cpu",
+      fallbackReason: "DirectML 不可用：未找到兼容的显卡。",
+    };
+    renderSection({ page });
+
+    const status = screen.getByText(/当前设备：CPU/);
+    expect(status).toHaveTextContent("DirectML 不可用：未找到兼容的显卡。");
+    // 回退只影响运行状态，已保存的偏好仍然是 auto。
+    expect(
+      screen.getByRole("radio", { name: /自动（优先 GPU）/ }),
+    ).toBeChecked();
+  });
+
+  it("内置哈希模式下禁用推理设备并提示先选择本机模型", () => {
+    const page = structuredClone(TEST_EMBEDDING_PAGE);
+    page.settings = {
+      ...page.settings,
+      provider: "local_hashing",
+      model: "hashing-v2",
+      dimensions: 384,
+    };
+    renderSection({ page });
+
+    expect(
+      screen.getByRole("radio", { name: /自动（优先 GPU）/ }),
+    ).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /仅 CPU/ })).toBeDisabled();
+    expect(
+      screen.getByText("当前使用内置哈希，选择本机模型后可配置推理设备。"),
+    ).toBeInTheDocument();
+    // 非内置提供商没有本机推理设备，状态区不应出现误导性的设备行。
+    const meta = document.querySelector(".embedding-vector-meta");
+    expect(meta).not.toBeNull();
+    expect(within(meta as HTMLElement).queryByText("推理设备")).toBeNull();
   });
 
   it("Mock 模式禁用下载并说明原因", () => {

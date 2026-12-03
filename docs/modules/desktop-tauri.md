@@ -22,7 +22,7 @@
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
 | `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
 | `desktop/src-tauri/build.rs` | Tauri 构建脚本；dev/test 在打包输入未暂存时隐去安装包资源，release 严格校验 |
-| `scripts/prepare-tauri-bundle.ps1` | 打包前暂存真实 `infoworld`/`pdfium.dll`（可选真实 `whisper-cli`），缺资源即失败 |
+| `scripts/prepare-tauri-bundle.ps1` | 打包前暂存真实 `infoworld`/`pdfium.dll`/`DirectML.dll`（1.15+，可选真实 `whisper-cli`），缺必需资源即失败 |
 | `crates/iw-core/src/dto.rs`、`desktop` feature | 全部 wire DTO 与 ts-rs 导出 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 转发与 `IwError` 保留（稳定码不折回） |
 | `desktop/src/bridge/types.ts`、`generated/` | 前端只 re-export 生成类型 |
@@ -70,9 +70,10 @@
 
 ### 打包与运行时资源（M8 T2）
 
-- `npm run tauri build` 的 `beforeBuildCommand` 先构建前端，再执行 `scripts/prepare-tauri-bundle.ps1`；脚本从当前源码构建 release `infoworld`（`iw-cli`）并复制真实 `pdfium.dll`，`whisper-cli` 只能来自真实文件（参数/`INFOWORLD_WHISPER_CLI`/已暂存/PATH），缺失时明确失败、不建占位。
-- `tauri.conf.json`：`externalBin` 收录 `infoworld`/`whisper-cli`（源文件名带 `x86_64-pc-windows-msvc` 后缀），`resources` 把 `pdfium.dll` 映射到资源目录；NSIS `currentUser` + WebView2 `downloadBootstrapper(silent)`；NSIS/MSI 双 target。
+- `npm run tauri build` 的 `beforeBuildCommand` 先构建前端，再执行 `scripts/prepare-tauri-bundle.ps1`；脚本从当前源码构建 release `infoworld`（`iw-cli`）并复制真实 `pdfium.dll` 与 ONNX Runtime 构建缓存里的 `DirectML.dll`（要求版本 1.15+，排除 `tmp.*` 缓存目录），`whisper-cli` 只能来自真实文件（参数/`INFOWORLD_WHISPER_CLI`/已暂存/PATH），缺失时明确失败、不建占位。
+- `tauri.conf.json`：`externalBin` 收录 `infoworld`/`whisper-cli`（源文件名带 `x86_64-pc-windows-msvc` 后缀），`resources` 把 `pdfium.dll` 与 `DirectML.dll` 映射到 exe 同目录；NSIS `currentUser` + WebView2 `downloadBootstrapper(silent)`；NSIS/MSI 双 target。
 - `lib.rs::configure_bundled_resources` 在 `IwCore::open` 前解析 `resource_dir()`/exe 目录中真实存在的 `pdfium.dll`、`whisper-cli.exe`，仅在调用方未设置环境变量时导出 `IW_PDFIUM_DLL` / `INFOWORLD_WHISPER_CLI`。缺少可选 sidecar 不阻止启动。
+- `DirectML.dll` 例外：它是 ONNX Runtime 静态库的**加载期导入**，在 `main` 之前就要解析，不能像 pdfium 那样在 setup 里改环境变量；因此安装包必须把它放在 exe 同目录（Windows 资源目录在 Windows 上就是 exe 目录），开发/测试机未放新 DLL 时由核心回退 CPU 并在设置页显示原因。
 - 主程序安装名为 `infoworld-desktop.exe`：Windows 大小写不敏感，若改成 `InfoWorld.exe` 会与 CLI `infoworld.exe` 冲突（实测 WiX ICE30），故不设置 `mainBinaryName`；详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
 - 真实结果与未验证项（whisper-cli 缺失、未签名、WebView2 启动异常）同样登记在 `desktop-contract.md` §7，不在本文件重复。
 
@@ -91,7 +92,7 @@
 - 安装后 CLI 已实测：包内 `pdfium.dll` 解析 25 页中文 PDF 成功；桌面 GUI 在安装路径的启动证据仍缺。
 - M7 真实 GUI 已验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码（开发目录启动）；真实大模型下载/推理未在 GUI 中验收。
 - 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球）仅有 Windows 实现验证。
-- 模型与 `pdfium.dll` 不随源码仓库分发；开发期 PDF 测试依赖 `IW_PDFIUM_DLL` 或本机开发环境提供的 DLL；安装包由 `prepare-tauri-bundle.ps1` 暂存真实 DLL。
+- 模型与 `pdfium.dll`/`DirectML.dll` 不随源码仓库分发；开发期 PDF 测试依赖 `IW_PDFIUM_DLL` 或本机开发环境提供的 DLL；安装包由 `prepare-tauri-bundle.ps1` 暂存真实 DLL。DirectML 资源进入 `bundle.resources` 后尚未实际构建安装包验证；未放置 1.15+ DLL 的运行只能使用 CPU 向量推理。
 - `agent_events` 用游标轮询而非 Tauri Channel；事件顺序与完成的跨进程语义由 core 保证，真实高并发 UI 压力未测。
 
 ## 测试
@@ -112,6 +113,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-03：安装包资源新增 `DirectML.dll`（1.15+）staging：`prepare-tauri-bundle.ps1` 从 ort 构建缓存/参数解析并校验版本，`tauri.conf.json` 映射到 exe 同目录，`build.rs` 的 release 输入清单同步；`EmbeddingSettingsInput`/`EmbeddingPage` 经核心 DTO 透传 device/runtime（command 名与数量不变，51 = 49 数据 + 2 窗口）。涉及 `desktop/src-tauri/{build.rs,tauri.conf.json}`、`scripts/prepare-tauri-bundle.ps1`；验证：desktop `cargo test` **20 passed**（lib 16 + no_legacy_core 4）、`scripts\check.cmd` **1695 passed**；`npm run tauri build` 与安装器未验证。
 
 - 2026-12-03：新增 `get_vector_rebuild_progress`（51 command = 49 数据 + 2 窗口），重建命令仍阻塞，进度由独立命令读取；`no_legacy_core` 冻结清单/模块数同步。涉及 `commands/embedding.rs`、`lib.rs`、`tests/no_legacy_core.rs`；验证：desktop `cargo test` **20 passed**（lib 16 + no_legacy_core 4）。
 

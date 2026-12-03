@@ -1450,6 +1450,12 @@ fn embedding_page_lists_the_catalog_and_refuses_uninstalled_builtin_models() {
     assert_eq!(page.models.models.len(), 3);
     assert!(page.models.models.iter().all(|model| !model.installed));
     assert_eq!(page.settings.provider, "local_hashing");
+    assert_eq!(page.settings.device, "auto");
+    assert_eq!(page.runtime.requested_device, "auto");
+    assert_eq!(
+        page.runtime.active_device, None,
+        "the hashing provider has no device and never loads a session"
+    );
 
     let error = core
         .save_embedding_settings(&EmbeddingSettingsInput {
@@ -1458,6 +1464,7 @@ fn embedding_page_lists_the_catalog_and_refuses_uninstalled_builtin_models() {
             dimensions: Some(512),
             base_url: None,
             api_key_env: None,
+            device: None,
         })
         .expect_err("an uninstalled built-in model must be refused");
     assert_eq!(error.code(), ErrorCode::ValidationError);
@@ -1471,10 +1478,13 @@ fn embedding_page_lists_the_catalog_and_refuses_uninstalled_builtin_models() {
             dimensions: Some(1024),
             base_url: Some("http://127.0.0.1:11434".to_owned()),
             api_key_env: None,
+            device: Some("cpu".to_owned()),
         })
         .expect("save an Ollama embedding config");
     assert_eq!(saved.settings.provider, "ollama");
     assert_eq!(saved.settings.model, "bge-m3");
     assert_eq!(saved.settings.dimensions, 1024);
+    assert_eq!(saved.settings.device, "cpu");
+    assert_eq!(saved.runtime.requested_device, "cpu");
     assert!(saved.models.active_model.is_none());
 }

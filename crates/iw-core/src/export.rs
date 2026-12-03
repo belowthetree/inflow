@@ -23,17 +23,17 @@ use crate::dto::{
     AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
     CaptureFileResult, CaptureTextInput, CaptureTextResult, CategorySummary, DeleteItemResult,
     EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
-    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingSettingsInput,
-    EmbeddingSettingsView, EmbeddingVectorStatus, JobCounts, JobDetails, JobStatus, LibraryItem,
-    ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
-    ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
-    ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings, ParsingStatus,
-    PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption, PipelineModelSettings,
-    PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
-    PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
-    PipelineStageSetting, SearchItemsResult, StorageSettings, StorageSource,
-    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
-    WhisperModelProfileInfo, WhisperModelStatus,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
+    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, JobCounts, JobDetails,
+    JobStatus, LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput,
+    ModelProviderInput, ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings,
+    ModelProvidersPatch, ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings,
+    ParsingStatus, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
+    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
+    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
+    PipelineStageRunDetails, PipelineStageSetting, SearchItemsResult, StorageSettings,
+    StorageSource, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
+    WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -120,6 +120,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     EmbeddingModelInfo::export_all(&config)?;
     EmbeddingModelsStatus::export_all(&config)?;
     EmbeddingVectorStatus::export_all(&config)?;
+    EmbeddingRuntimeStatus::export_all(&config)?;
     EmbeddingPage::export_all(&config)?;
     EmbeddingSettingsInput::export_all(&config)?;
     EmbeddingDownloadProgress::export_all(&config)?;

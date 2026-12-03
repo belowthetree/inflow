@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-02）**。51 个 command = 49 个数据 + 2 个纯窗口；新增向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
+> 状态：**当前契约（2026-12-03）**。51 个 command = 49 个数据 + 2 个纯窗口；向量检索设置新增推理设备（`auto`/`cpu`）与运行时设备状态，内置 ONNX 模型可在 Windows 上使用 DirectML GPU。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -61,8 +61,8 @@
 | whisper | `cancel_whisper_model_download` | — | `WhisperDownloadCancelResult` |
 | whisper | `whisper_model_download_progress` | — | `WhisperDownloadProgress` |
 | whisper | `import_whisper_model` / `set_whisper_model_path` | `path: string` | `WhisperModelStatus` |
-| 向量 | `get_embedding_page` | — | `EmbeddingPage`（embedding 设置 + 3 个内置模型目录/安装状态 + typed 向量状态）；不触发下载或重建 |
-| 向量 | `save_embedding_settings` | `input: EmbeddingSettingsInput` | `EmbeddingPage`；只保存 `embedding`，不重建；内置模型必须已安装，维度由目录固定 |
+| 向量 | `get_embedding_page` | — | `EmbeddingPage`（embedding 设置含 `device` + 3 个内置模型目录/安装状态 + typed 向量状态 + `runtime` 运行设备/回退原因）；不触发下载、重建或模型加载 |
+| 向量 | `save_embedding_settings` | `input: EmbeddingSettingsInput`（`device?` 可选） | `EmbeddingPage`；只保存 `embedding`，不重建；内置模型必须已安装，维度由目录固定 |
 | 向量 | `download_embedding_model` | `modelId: string` | `EmbeddingModelsStatus`；固定目录 id、三源回退、Range 续传、SHA-256 校验、`.part` 原子改名；阻塞到完成 |
 | 向量 | `cancel_embedding_model_download` | — | `EmbeddingDownloadCancelResult`；下一次仍可续传 |
 | 向量 | `embedding_model_download_progress` | — | `EmbeddingDownloadProgress`（active/modelId/字节/当前文件/文件计数） |
@@ -78,7 +78,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **78 个生成文件**（77 个类型 + `index.ts`）覆盖收入、分类/检索、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态和向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）。
+- 当前 **79 个生成文件**（78 个类型 + `index.ts`）覆盖收入、分类/检索、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态和向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingRuntimeStatus`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）。
 
 ## 5. 错误映射
 
@@ -99,11 +99,12 @@
 - **构建入口**：仓库根 `run.bat build`，或 `desktop/` 下 `npm run tauri build`（等价 `npm run tauri:build`）。`bundle.beforeBuildCommand` 先做前端构建，再运行 `scripts/prepare-tauri-bundle.ps1` 暂存真实原生输入；脚本从不创建空文件/占位二进制。
 - **bundle 配置**（`desktop/src-tauri/tauri.conf.json`）：
   - `externalBin = ["binaries/infoworld", "binaries/whisper-cli"]`；Tauri 要求源文件名带 `-<target-triple>` 后缀（本机 `x86_64-pc-windows-msvc`），安装后成为安装根 `infoworld.exe`（CLI/MCP）与 `whisper-cli.exe`（ASR sidecar）。
-  - `resources = { "binaries/pdfium.dll": "pdfium.dll" }`；安装后位于资源目录（Windows 安装根）。
+  - `resources = { "binaries/pdfium.dll": "pdfium.dll", "binaries/DirectML.dll": "DirectML.dll" }`；安装后位于资源目录（Windows 安装根）。`DirectML.dll` 必须是 1.15+（ONNX Runtime DirectML 构建的运行时），由 `prepare-tauri-bundle.ps1` 从 ort 构建缓存/参数暂存并校验版本；Windows 自带的 1.8 不满足。
   - `targets = ["nsis", "msi"]`；`windows.webviewInstallMode = downloadBootstrapper(silent)`；`windows.nsis.installMode = currentUser`（安装无需管理员权限；干净机首次安装 WebView2 需联网）。
   - 安装包文件名：`InfoWorld_0.1.0_x64-setup.exe`、`InfoWorld_0.1.0_x64_en-US.msi`。
 - **主程序文件名**：实际为 Cargo bin `infoworld-desktop.exe`，不是方案 §16.2 的 `InfoWorld.exe`。Windows 文件名大小写不敏感，`InfoWorld.exe` 会与 CLI sidecar `infoworld.exe` 在同一安装目录冲突（实测 WiX `light.exe` ICE30：同一目标文件由两个 component 安装）；因此没有设置 `mainBinaryName`。产品名/快捷方式/卸载项仍为 `InfoWorld`。
 - **运行时路径**（`desktop/src-tauri/src/lib.rs`）：`setup` 在打开核心前，用 `resource_dir()` 优先、exe 目录兜底，仅在文件真实存在且环境变量未设置时导出 `IW_PDFIUM_DLL` / `INFOWORLD_WHISPER_CLI`。缺少可选 `whisper-cli` 时不设置变量，ASR 按 `transcription_unavailable` 报告，不影响应用启动；生产 release 构建不读取 Python/开发目录（`iw-parsing` 的 dev 回退只在 `debug_assertions` 下存在）。
+- **DirectML 例外**：`DirectML.dll` 是静态链接的 ONNX Runtime 的加载期导入，进程启动时就要解析，不能像 pdfium 那样在 `setup` 里改环境变量。安装包必须把它放在 exe 同目录（Windows 的 `resource_dir()` 就是 exe 目录）；开发/测试机没有 1.15+ DLL 时核心自动回退 CPU，并在设置页 `runtime.fallbackReason` 显示原因。
 - **开发/测试**：`build.rs` 在非 release 且打包输入未暂存时，对 Tauri 构建脚本隐去 `bundle.externalBin/resources`（仅 dev/test 语义），使干净 checkout 的 `cargo test`/`cargo build` 不依赖安装包资源；release 构建始终严格校验真实输入。
 - **真实构建证据（2026-11-29，本机）**：
   - `npm run tauri build` 真实结果：**失败**——缺真实 `whisper-cli.exe`，`prepare-tauri-bundle.ps1` 明确报缺口并拒绝生成占位（日志 `target/m8-t2-plain-build-2.log`）。
@@ -120,12 +121,15 @@
   - 本机默认 WebView2 profile 创建失败（`0x800700AA`/`0x8000FFFF`）仍需隔离环境绕过；干净 Win11 首启（含 WebView2 bootstrapper 下载安装）未验证。
   - 无真实 whisper-cli + ggml 模型：ASR 未随包交付、未做真实转写。
   - 无代码签名证书：安装包未签名，SmartScreen/企业分发未验收。
+  - `DirectML.dll` 资源 staging 已实现（版本校验、`tmp.*` 缓存排除），但未实际重跑 `npm run tauri build`/安装器验证；GPU 推理只在开发测试机（DirectML 1.15.4）实测，安装后的 GPU 链路未验收。
   - MSI 为 per-machine，非管理员会话 `msiexec /qn` 返回 1925；管理员实装未验证（NSIS currentUser 是无需管理员的主推形态）。
   - WebView2 离线分发（`offlineInstaller`）、自动更新不在 M8 范围。
 
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
 
 ## 变更记录
+
+- 2026-12-03：`EmbeddingSettingsView` 新增 `device`（`auto`/`cpu`），`EmbeddingSettingsInput` 新增可选 `device`，`EmbeddingPage` 新增 `runtime`（`requestedDevice`/`activeDevice`/`fallbackReason`），新增生成类型 `EmbeddingRuntimeStatus`（generated **79 文件**）；内置 ONNX 在 Windows 上可用 DirectML GPU，失败时回退 CPU。command 数量不变（51 = 49 数据 + 2 窗口）。涉及 `crates/iw-core/src/{dto,rag}.rs`、`desktop/src/bridge/**`、`desktop/src-tauri/{tauri.conf.json,build.rs}`；验证：workspace **1695 passed / 0 failed**、桌面 Rust **20 passed**、前端 **22 文件 / 246 passed** + typecheck/build（仅既有 Tauri dynamic-import 警告）；`npm run tauri build`/安装器未验证。
 
 - 2026-12-03：新增 `get_vector_rebuild_progress`（总 51 = 49 数据 + 2 窗口），返回 `EmbeddingRebuildProgress { active, completedChunks, totalChunks }`；generated 78 文件（77 类型 + index）。涉及 `crates/iw-core/src/{dto,rag,core,export}.rs`、`desktop/src-tauri/src/commands/embedding.rs`、`desktop/src/bridge/**`；验证：desktop Rust **20 passed**、前端 **22 文件 / 240 passed**、workspace **1691 passed**。
 

@@ -160,6 +160,9 @@ pub(super) fn handle_rag_configure(
         "api_key_env",
         args.embedding_api_key_env.as_deref(),
     );
+    if let Some(device) = args.embedding_device {
+        embedding.insert("device".to_owned(), json!(device.wire()));
+    }
 
     let mut llm = Map::new();
     if let Some(provider) = args.llm_provider {

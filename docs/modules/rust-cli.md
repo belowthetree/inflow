@@ -27,7 +27,7 @@
 ### CLI
 
 - 17 个顶层命令 / 36 个叶子：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index {status,rebuild,vectors,pending}`、`rag {status,settings,configure}`、`agent {ask,audit}`、`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit}`、`models {status,list,download,import,use}`、`mcp serve`。
-- `rag configure --embedding-provider` 新增 `builtin_onnx`（应用内 ONNX）：要求模型已下载到 `<data>/models/embeddings/<id>`，维度由目录固定；CLI 目前不提供内置模型下载/删除命令，这些操作在桌面设置页完成。
+- `rag configure --embedding-provider` 新增 `builtin_onnx`（应用内 ONNX）：要求模型已下载到 `<data>/models/embeddings/<id>`，维度由目录固定；CLI 目前不提供内置模型下载/删除命令，这些操作在桌面设置页完成。`--embedding-device auto|cpu` 设置内置 ONNX 的推理设备（缺省 auto），非法值由 clap 以用法错误拒绝；该命令经 `update_rag_settings` 同步 ensure/重建向量代际。
 - 全局选项：`--data-dir <DIR>`、`--json`。
 - 成功 `--json`：stdout `{"ok":true,"data":...}`；失败：stderr `{"ok":false,"error":{"code","message","details","operation?"}}`。
 - 退出码：`0` 成功、`1` 执行失败、`2` 用法错误、`3` 未找到、`4` 输入/校验、`5` 权限/策略拒绝（映射见 `contracts::exit_code_for`）。
@@ -76,6 +76,7 @@ M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **
 
 ## 变更记录
 
+- 2026-12-03：`rag configure` 新增 `--embedding-device auto|cpu`，把设备写入 `embedding.device` 并复用核心校验/重建；测试覆盖 cpu 生效与非法值用法错误。涉及 `crates/iw-cli/src/cli/{args,index_rag}.rs`、`tests/cli.rs`；验证：`scripts\check.cmd` **1695 passed / 0 failed**。
 - 2026-12-02：`rag configure --embedding-provider` 新增 `builtin_onnx` 取值，转发核心的目录维度校验；内置模型下载/删除仍只在桌面设置页。涉及 `crates/iw-cli/src/cli/args.rs`；验证：`cargo check --workspace --all-targets` 通过（CLI 测试见全量门禁）。
 
 - 2026-12-01：架构优化 Phase 0+1：`iw-cli` 只依赖 `iw-core`（删除 `iw-domain`/`iw-jobs`/`iw-memory`/`iw-parsing`/`iw-rag` 与未用 `tempfile`）；`cli.rs` 2590 行拆为 `cli/**`，`mcp.rs` 3143 行拆为 `mcp/**`；修正 `info_search`/`info_capture`/`info_update` 描述中过期的 `type` 与 `local_only` 默认值。涉及 `crates/iw-cli/Cargo.toml`、`crates/iw-cli/src/**`；验证：`cargo test -p iw-cli` **64 passed / 0 failed**、`scripts\check.cmd` 全绿（workspace **1658 passed / 0 failed**）、前端 **149 passed** + typecheck、桌面 Rust **16 passed**。

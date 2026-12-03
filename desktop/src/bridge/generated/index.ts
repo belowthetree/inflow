@@ -27,6 +27,7 @@ export type { EmbeddingModelInfo } from "./EmbeddingModelInfo";
 export type { EmbeddingModelsStatus } from "./EmbeddingModelsStatus";
 export type { EmbeddingPage } from "./EmbeddingPage";
 export type { EmbeddingRebuildProgress } from "./EmbeddingRebuildProgress";
+export type { EmbeddingRuntimeStatus } from "./EmbeddingRuntimeStatus";
 export type { EmbeddingSettingsInput } from "./EmbeddingSettingsInput";
 export type { EmbeddingSettingsView } from "./EmbeddingSettingsView";
 export type { EmbeddingVectorStatus } from "./EmbeddingVectorStatus";

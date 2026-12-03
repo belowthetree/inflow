@@ -23,7 +23,7 @@ use iw_rag::embeddings::{
     MAX_EMBEDDING_TEXT_CHARS, MAX_EMBED_BATCH, OLLAMA_PROVIDER_ID, OPENAI_COMPATIBLE_PROVIDER_ID,
 };
 use iw_rag::http::{HttpRequest, HttpTransport, ReqwestTransport, MAX_HTTP_BODY_BYTES, USER_AGENT};
-use iw_rag::settings::{EmbeddingProviderKind, EmbeddingSettings};
+use iw_rag::settings::{EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings};
 use iw_storage::vectors::{blob_to_vector, vector_to_blob, Embedder};
 use iw_testkit::EnvVarGuard;
 use serde_json::{json, Value};
@@ -901,6 +901,7 @@ fn build_embedding_provider_builds_remote_providers_from_settings() {
         "http://127.0.0.1:9/v1",
         TEST_KEY_ENV,
         12.5,
+        EmbeddingDevice::Auto,
     )
     .expect("valid OpenAI embedding settings");
     let provider = build_embedding_provider(&openai_settings).expect("build the OpenAI provider");
@@ -924,9 +925,16 @@ fn build_embedding_provider_builds_remote_providers_from_settings() {
         "the settings timeout must be used"
     );
 
-    let ollama_settings =
-        EmbeddingSettings::from_parts(EmbeddingProviderKind::Ollama, "bge-m3", 1024, "", "", 30.0)
-            .expect("valid Ollama embedding settings");
+    let ollama_settings = EmbeddingSettings::from_parts(
+        EmbeddingProviderKind::Ollama,
+        "bge-m3",
+        1024,
+        "",
+        "",
+        30.0,
+        EmbeddingDevice::Auto,
+    )
+    .expect("valid Ollama embedding settings");
     let provider = build_embedding_provider(&ollama_settings).expect("build the Ollama provider");
     assert_eq!(provider.provider_id(), OLLAMA_PROVIDER_ID);
     assert_eq!(provider.model(), "bge-m3");
@@ -964,6 +972,7 @@ fn build_embedding_provider_never_contacts_a_remote_endpoint_for_local_hashing()
         "",
         "",
         30.0,
+        EmbeddingDevice::Cpu,
     )
     .expect("valid local settings");
     let provider = build_embedding_provider(&settings).expect("build local");

@@ -205,6 +205,21 @@ impl EmbeddingProviderArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum EmbeddingDeviceArg {
+    Auto,
+    Cpu,
+}
+
+impl EmbeddingDeviceArg {
+    pub(super) fn wire(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum LlmProviderArg {
     None,
     #[value(name = "opencode_go")]
@@ -406,6 +421,9 @@ pub(super) struct RagConfigureArgs {
     /// Name of an environment variable holding the API key
     #[arg(long)]
     pub(super) embedding_api_key_env: Option<String>,
+    /// Built-in ONNX inference device: automatic (GPU first) or CPU only
+    #[arg(long, value_enum)]
+    pub(super) embedding_device: Option<EmbeddingDeviceArg>,
     #[arg(long, value_enum)]
     pub(super) llm_provider: Option<LlmProviderArg>,
     #[arg(long)]

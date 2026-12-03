@@ -11,7 +11,8 @@ use super::catalog::{
     OPENCODE_GO_BASE_URL, OPENCODE_GO_MODEL,
 };
 use super::types::{
-    EmbeddingProviderKind, EmbeddingSettings, LlmProvider, LlmSettings, ProviderKind, RagSettings,
+    EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings, LlmProvider, LlmSettings,
+    ProviderKind, RagSettings,
 };
 
 /// Lowest accepted sampling temperature.
@@ -71,13 +72,14 @@ const EMBEDDING_PROVIDER_NAMES: [&str; 4] = [
 ];
 
 /// Fields of the `embedding` object (also the merge whitelist).
-pub(super) const EMBEDDING_FIELDS: [&str; 6] = [
+pub(super) const EMBEDDING_FIELDS: [&str; 7] = [
     "provider",
     "model",
     "dimensions",
     "base_url",
     "api_key_env",
     "timeout_seconds",
+    "device",
 ];
 
 /// Fields of the derived `llm` object (also the merge whitelist).
@@ -694,6 +696,20 @@ pub(super) fn decode_embedding_provider(map: &JsonMap) -> Result<EmbeddingProvid
         Some(_) => Err(IwError::validation(
             "embedding.provider",
             "embedding.provider must be text",
+        )),
+    }
+}
+
+/// Decode the built-in ONNX device choice (default: automatic).
+pub(super) fn decode_embedding_device(map: &JsonMap) -> Result<EmbeddingDevice> {
+    const ALLOWED: [&str; 2] = ["auto", "cpu"];
+    match map.get("device") {
+        None => Ok(EmbeddingDevice::Auto),
+        Some(Value::String(raw)) => EmbeddingDevice::from_wire(raw)
+            .ok_or_else(|| invalid_choice("embedding.device", &ALLOWED)),
+        Some(_) => Err(IwError::validation(
+            "embedding.device",
+            "embedding.device must be text",
         )),
     }
 }

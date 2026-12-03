@@ -17,10 +17,10 @@ use iw_rag::settings::{
     environment_key_present, load_rag_settings, merge_rag_settings, merge_rag_settings_value,
     provider_auth_status, provider_auth_status_from_env, provider_available,
     provider_available_from_env, rag_settings_payload_is_legacy, resolve_chat_provider_kind,
-    save_rag_settings, ApiKeySource, EmbeddingProviderKind, EmbeddingSettings, LlmProvider,
-    LlmSettings, ProviderKind, RagSettings, MAX_ENABLED_MODELS, MAX_PROVIDERS, OLLAMA_BASE_URL,
-    OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL, OPENCODE_GO_MODEL, RAG_SETTINGS_KEY,
-    RAG_SETTINGS_VERSION,
+    save_rag_settings, ApiKeySource, EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings,
+    LlmProvider, LlmSettings, ProviderKind, RagSettings, MAX_ENABLED_MODELS, MAX_PROVIDERS,
+    OLLAMA_BASE_URL, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL, OPENCODE_GO_MODEL,
+    RAG_SETTINGS_KEY, RAG_SETTINGS_VERSION,
 };
 use iw_storage::db::Db;
 use iw_storage::secrets::provider_secret_name;
@@ -269,7 +269,8 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
             "dimensions": 384,
             "base_url": "",
             "api_key_env": "",
-            "timeout_seconds": 30.0
+            "timeout_seconds": 30.0,
+            "device": "auto"
         },
         "providers": [],
         "active_provider": "",
@@ -536,6 +537,49 @@ fn embedding_settings_reject_invalid_values() {
 }
 
 #[test]
+fn embedding_device_defaults_to_auto_and_round_trips() {
+    let defaults = decode_ok(json!({
+        "embedding": {"provider": "builtin_onnx", "model": "bge-small-zh-v1.5"}
+    }));
+    assert_eq!(defaults.embedding.device, EmbeddingDevice::Auto);
+    assert_eq!(defaults.embedding.to_dict()["device"], json!("auto"));
+
+    let cpu = decode_ok(json!({
+        "embedding": {
+            "provider": "builtin_onnx",
+            "model": "bge-small-zh-v1.5",
+            "device": "cpu"
+        }
+    }));
+    assert_eq!(cpu.embedding.device, EmbeddingDevice::Cpu);
+    assert_eq!(
+        EmbeddingSettings::from_dict(&cpu.embedding.to_dict()).expect("re-decode the embedding"),
+        cpu.embedding
+    );
+
+    // The device survives an unrelated patch and can be switched explicitly.
+    let kept = merge_ok(&cpu, json!({"embedding": {"timeout_seconds": 10.0}}));
+    assert_eq!(kept.embedding.device, EmbeddingDevice::Cpu);
+    let switched = merge_ok(&cpu, json!({"embedding": {"device": "auto"}}));
+    assert_eq!(switched.embedding.device, EmbeddingDevice::Auto);
+
+    for invalid in ["gpu", "cuda", "directml"] {
+        let error = decode_error(json!({
+            "embedding": {
+                "provider": "builtin_onnx",
+                "model": "bge-small-zh-v1.5",
+                "device": invalid
+            }
+        }));
+        assert_eq!(field(&error), "embedding.device");
+        assert!(
+            !rendered(&error).contains(invalid),
+            "the rejected device must not be echoed"
+        );
+    }
+}
+
+#[test]
 fn builtin_embedding_settings_are_pinned_to_the_catalog() {
     let builtin = decode_ok(json!({
         "embedding": {"provider": "builtin_onnx", "model": "bge-small-zh-v1.5"}
@@ -586,9 +630,16 @@ fn builtin_embedding_settings_are_pinned_to_the_catalog() {
 
 #[test]
 fn embedding_settings_accept_remote_configuration_and_boundaries() {
-    let ollama =
-        EmbeddingSettings::from_parts(EmbeddingProviderKind::Ollama, "bge-m3", 1024, "", "", 30.0)
-            .expect("a valid Ollama embedding configuration");
+    let ollama = EmbeddingSettings::from_parts(
+        EmbeddingProviderKind::Ollama,
+        "bge-m3",
+        1024,
+        "",
+        "",
+        30.0,
+        EmbeddingDevice::Auto,
+    )
+    .expect("a valid Ollama embedding configuration");
     assert_eq!(ollama.to_dict()["provider"], json!("ollama"));
     assert_eq!(ollama.to_dict()["dimensions"], json!(1024));
 
@@ -599,6 +650,7 @@ fn embedding_settings_accept_remote_configuration_and_boundaries() {
         "https://api.example.test/v1/",
         "INFOWORLD_EMBED_KEY",
         12.5,
+        EmbeddingDevice::Auto,
     )
     .expect("a valid compatible embedding configuration");
     assert_eq!(compatible.base_url, "https://api.example.test/v1");

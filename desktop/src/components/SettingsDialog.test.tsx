@@ -237,6 +237,28 @@ describe("SettingsDialog", () => {
     expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
   });
 
+  it("向量检索分区显示推理设备偏好与运行状态", async () => {
+    const user = userEvent.setup();
+    const page = structuredClone(TEST_EMBEDDING_PAGE);
+    page.settings.device = "cpu";
+    page.runtime = {
+      requestedDevice: "cpu",
+      activeDevice: "cpu",
+      fallbackReason: "DirectML 不可用：未找到兼容的显卡。",
+    };
+    renderDialog({ embedding: { page } });
+
+    await user.click(screen.getByRole("tab", { name: /向量检索/ }));
+
+    expect(screen.getByRole("radio", { name: /仅 CPU/ })).toBeChecked();
+    expect(
+      screen.getByRole("radio", { name: /自动（优先 GPU）/ }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByText(/当前设备：CPU；DirectML 不可用/),
+    ).toBeInTheDocument();
+  });
+
   it("模型设置读取失败时显示错误并允许重新读取", async () => {
     const user = userEvent.setup();
     const props = renderDialog({ models: { providerError: "核心连接中断" } });

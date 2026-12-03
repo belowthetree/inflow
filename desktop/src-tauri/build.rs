@@ -18,6 +18,7 @@ fn bundle_inputs_are_staged() -> bool {
         format!("binaries/infoworld-{target}.exe"),
         format!("binaries/whisper-cli-{target}.exe"),
         "binaries/pdfium.dll".to_owned(),
+        "binaries/DirectML.dll".to_owned(),
     ]
     .iter()
     .all(|candidate| Path::new(candidate).is_file())

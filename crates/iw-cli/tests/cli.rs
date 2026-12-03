@@ -626,6 +626,20 @@ fn rag_status_settings_and_configure_round_trip() {
     assert_eq!(configured_data["vector_index"]["dimensions"], 128);
     assert_eq!(configured_data["vector_index"]["usable"], true);
 
+    let device = run(
+        &dir,
+        &["--json", "rag", "configure", "--embedding-device", "cpu"],
+    );
+    assert_eq!(device.code, 0, "{}", device.stderr);
+    let device_data = device.json()["data"].clone();
+    assert_eq!(device_data["settings"]["embedding"]["device"], "cpu");
+
+    let bad_device = run(
+        &dir,
+        &["--json", "rag", "configure", "--embedding-device", "gpu"],
+    );
+    assert_eq!(bad_device.code, ExitCode::Usage.as_i32());
+
     let empty = run(&dir, &["--json", "rag", "configure"]);
     assert_eq!(empty.code, ExitCode::Invalid.as_i32());
     let error = empty.error_json();

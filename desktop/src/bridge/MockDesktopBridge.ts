@@ -208,6 +208,7 @@ export class MockDesktopBridge implements DesktopBridge {
     dimensions: 512,
     baseUrl: "",
     apiKeyEnv: "",
+    device: "auto",
   };
   private installedEmbeddingModels = new Set<string>(["bge-small-zh-v1.5"]);
   private embeddingVector: EmbeddingVectorStatus = {
@@ -1072,6 +1073,14 @@ export class MockDesktopBridge implements DesktopBridge {
     }
     let model = this.embeddingSettings.model;
     let dimensions = this.embeddingSettings.dimensions;
+    let device = this.embeddingSettings.device;
+    if (input.device !== undefined) {
+      const nextDevice = input.device.trim().toLowerCase();
+      if (nextDevice !== "auto" && nextDevice !== "cpu") {
+        throw new DesktopBridgeError("未知的推理设备。", "validation_error");
+      }
+      device = nextDevice;
+    }
     let baseUrl = "";
     let apiKeyEnv = "";
     if (provider === "builtin_onnx") {
@@ -1119,6 +1128,7 @@ export class MockDesktopBridge implements DesktopBridge {
       dimensions,
       baseUrl,
       apiKeyEnv,
+      device,
     };
     // 设置变了但 Mock 不会真的嵌入：把向量状态标成需要重建，重建按钮可恢复。
     this.embeddingVector = {
@@ -1226,6 +1236,12 @@ export class MockDesktopBridge implements DesktopBridge {
         downloading: false,
       },
       vector: { ...this.embeddingVector },
+      // 浏览器预览不执行真实推理：会话未加载，activeDevice 只能是 null。
+      runtime: {
+        requestedDevice: this.embeddingSettings.device,
+        activeDevice: null,
+        fallbackReason: null,
+      },
     };
   }
 

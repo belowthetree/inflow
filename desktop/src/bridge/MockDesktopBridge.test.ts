@@ -540,6 +540,49 @@ describe("MockDesktopBridge", () => {
     ).rejects.toMatchObject({ code: "validation_error" });
   });
 
+  it("保存内置推理设备偏好，拒绝未知设备", async () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    const initial = await bridge.getEmbeddingPage();
+    expect(initial.settings.device).toBe("auto");
+    expect(initial.runtime).toEqual({
+      requestedDevice: "auto",
+      activeDevice: null,
+      fallbackReason: null,
+    });
+
+    const saved = await bridge.saveEmbeddingSettings({
+      provider: "builtin_onnx",
+      model: "bge-small-zh-v1.5",
+      dimensions: 512,
+      device: "cpu",
+    });
+    expect(saved.settings.device).toBe("cpu");
+    expect(saved.runtime.requestedDevice).toBe("cpu");
+    // 切换设备同样算设置变更：向量需要重建。
+    expect(saved.vector.usable).toBe(false);
+    expect(saved.vector.lastError).toBe("设置已更改，需要重建向量");
+
+    // 省略 device 时保留当前偏好。
+    const kept = await bridge.saveEmbeddingSettings({
+      provider: "builtin_onnx",
+      model: "bge-small-zh-v1.5",
+      dimensions: 512,
+    });
+    expect(kept.settings.device).toBe("cpu");
+
+    await expect(
+      bridge.saveEmbeddingSettings({
+        provider: "builtin_onnx",
+        model: "bge-small-zh-v1.5",
+        dimensions: 512,
+        device: "cuda",
+      }),
+    ).rejects.toMatchObject({
+      code: "validation_error",
+      message: "未知的推理设备。",
+    });
+  });
+
   it("非 Tauri 环境由 createDesktopBridge 选择 Mock", () => {
     const bridge = createDesktopBridge({ seedMockData: false });
     expect(bridge.info.runtime).toBe("mock");

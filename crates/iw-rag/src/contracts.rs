@@ -190,6 +190,21 @@ pub trait ChatProvider: Send + Sync {
     }
 }
 
+/// Runtime acceleration state of one embedding provider.
+///
+/// This is a diagnostics value, not a credential or a path: the detail is a
+/// short, already-redacted reason for a CPU fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceReport {
+    /// The configured preference: `auto` or `cpu`.
+    pub requested: &'static str,
+    /// The device actually in use once a session has loaded: `gpu` or `cpu`.
+    /// `None` before the first embedding call (loading is lazy).
+    pub active: Option<&'static str>,
+    /// Why the GPU was not used; `None` when there is no fallback.
+    pub detail: Option<String>,
+}
+
 /// Storage-compatible embedding with availability.
 ///
 /// Query embedding lives on the [`Embedder`] supertrait
@@ -198,6 +213,12 @@ pub trait ChatProvider: Send + Sync {
 pub trait EmbeddingProvider: Embedder {
     /// Configuration availability only; this method must not probe the network.
     fn available(&self) -> bool;
+
+    /// Runtime accelerator state. Providers without a device concept (hashing,
+    /// remote HTTP) keep the default `None`.
+    fn device_report(&self) -> Option<DeviceReport> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -38,9 +38,11 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - `builtin_onnx` 是第四个 embedding provider（wire 名 `builtin_onnx`），与 `local_hashing`/`openai_compatible`/`ollama` 并列。设置里的 `model` 是冻结目录 id：`bge-small-zh-v1.5`（512 维，默认）、`bge-m3`（1024 维，8192 上下文）、`all-MiniLM-L6-v2`（384 维，英文）。
 - `builtin::catalog` 编译进每个模型的维度、上下文、pooling（BGE 用 CLS，MiniLM 用 mean）、query/document 前缀、许可、5 个文件的精确字节数与 SHA-256，以及 ModelScope → hf-mirror → Hugging Face 三个固定下载源；调用方只能传目录 id，不能传 URL 或路径。
 - `builtin::provider::BuiltinOnnxEmbedding` 用 `fastembed`（ONNX Runtime + tokenizers）加载用户目录里的 `model_int8.onnx` + tokenizer 四件套；**构造不读文件**，首个 `embed` 才加载会话并缓存在 provider 内。`available()` 只做文件存在/长度检查，不探测网络、不加载模型。批量 32，线程数取 `available_parallelism` 上限 4，输出再次校验维度/有限值（fastembed 已做 L2 归一）。检索路径调用 storage `Embedder::embed_query`，内置 provider 用 `query_prefix`，批量文档用 `document_prefix`，两条前缀不会混用。
-- 进程级 provider 缓存以 `(目录, 模型 id, 维度)` 为键，检索、worker、状态读取复用同一个 ONNX 会话；下载/删除/切换（含通用 `update_rag_settings`）后由 core 调 `clear_model_cache()`。
-- `EmbeddingSettings::normalize` 对 `builtin_onnx` 强制目录 id 与目录维度，拒绝 `base_url`/`api_key_env`；`merge` 从远端切到内置时清空这两个字段并填默认模型/维度。
+- **推理设备**：`embedding.device` 取 `auto`（默认，优先 GPU）或 `cpu`（强制 CPU）；对 hashing/远端 provider 只是保留用户选择，不产生硬件行为。Windows 上 `auto` 通过 `fastembed/directml`（内部启用 `ort/directml`，并为 DML 关闭 memory pattern/并行执行）把 `DirectML` 执行提供器交给会话；其它平台没有 DirectML 运行时，始终走 CPU。GPU 会话创建失败或首次推理失败（显卡/驱动/DirectML 版本/显存/算子不支持）时，provider 重建一次 CPU 会话并重试同一批，`DeviceReport` 记录 requested/active/detail，detail 经 `redact_sensitive` 截断且不含绝对路径；索引失败不会因 GPU 不可用而中断。`EmbeddingProvider::device_report` 对 hashing/远端 provider 默认返回 `None`。
+- 进程级 provider 缓存以 `(目录, 模型 id, 维度, device)` 为键，检索、worker、状态读取复用同一个 ONNX 会话；下载/删除/切换（含通用 `update_rag_settings` 与桌面保存）后由 core 调 `clear_model_cache()`。读取 `EmbeddingPage.runtime` 不会触发模型加载：会话加载前 `activeDevice` 为 `null`。
+- `EmbeddingSettings::normalize` 对 `builtin_onnx` 强制目录 id 与目录维度，拒绝 `base_url`/`api_key_env`，并原样保留 device；`merge` 从远端切到内置时清空这两个字段并填默认模型/维度，device 随当前值延续（旧 payload 缺字段时默认 `auto`）。
 - `build_embedding_provider_with_models(settings, models_root)` 是带模型目录的构造入口；旧的 `build_embedding_provider` 对 `builtin_onnx` 返回 `embedding_unavailable`（测试/非 core 调用不会猜目录）。
+- **运行时交付**：ONNX Runtime 的 DirectML 构建依赖 `DirectML.dll`（1.15+；Windows 11 自带的是 1.8，会让 `SkipLayerNormalization` 在首次推理时报 `E_INVALIDARG` 并触发 CPU 回退）。安装包通过 `scripts/prepare-tauri-bundle.ps1` 把 ONNX Runtime 构建缓存里的 1.15.4 复制到 `desktop/src-tauri/binaries/DirectML.dll`，再由 `bundle.resources` 映射到 exe 同目录；Windows 的 DLL 搜索顺序只允许应用目录覆盖 `System32`，因此安装包必须把该文件放在 exe 旁。开发/测试机未放置新 DLL 时会自动回退 CPU，不会伪装 GPU 生效。
 - 远端 provider 的 `Embedder::is_remote()` 按端点判定：loopback（`localhost`/`127.0.0.0/8`/`::1`，例如默认 Ollama、LM Studio）视为本地，仍索引 `local_only`；其他地址（含私网）视为远端，storage 的重建、索引、覆盖计数与 pending 回填只选 `cloud_allowed`。查询向量本身仍会发给远端/本地服务。
 
 ### hybrid RRF 与上下文
@@ -52,7 +54,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ### rag_settings v2 与提供商
 
-- `EmbeddingSettings`/`LlmProvider`/`LlmSettings`/`RagSettings` 实现严格校验、normalize、JSON 字典与 `app_metadata.rag_settings` v2 读写；缺失/损坏/不支持版本/非法字段回退离线默认，真实 DB 错误以 storage_error 返回，非法保存不覆盖旧值。
+- `EmbeddingSettings`/`LlmProvider`/`LlmSettings`/`RagSettings` 实现严格校验、normalize、JSON 字典与 `app_metadata.rag_settings` v2 读写；缺失/损坏/不支持版本/非法字段回退离线默认，真实 DB 错误以 storage_error 返回，非法保存不覆盖旧值。`embedding` 新增可选 `device`（`auto`/`cpu`）后仍是 version 2：缺字段按 `auto` 解码，`to_dict` 总会写出；旧版本二进制读到该字段会按未知字段回退默认，这是降级方向的已知兼容限制，升级方向不受影响。
 - 提供商最多 32、enabled_models 最多 64，id 与 `provider_secret_name` 规则一致且唯一，活动 id 必须存在；OpenCode Go/OpenAI 兼容/Ollama 预设、模型与 URL/env/采样/超时预算均按旧语义。`llm` 是活动 provider 的派生镜像；providers 存在时忽略输入镜像，v1 非 none 迁移为单活动 provider。
 - merge 只接受 embedding、llm 与 5 个检索预算键，llm 补丁改活动 provider；none 只移除活动并让剩余首项接管，未知/api_key/providers/active_provider 补丁拒绝。状态纯函数接收 stored-key 布尔与环境谓词，不读秘密、不联网。
 - 设置与错误不含真实密钥、模型路径或 active id 回显；主代理移除了模型不在启用列表和 active_provider 不存在时的值 details，并新增路径形态输入的回归。真实 SecretFile 独立槽与 core 密钥生命周期已在 T7 验收。
@@ -83,18 +85,28 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 2. 引用只能指向实际上下文；无证据返回 no_answer，不编造。
 3. `local_only` 内容不得进入远端请求，秘密只写不读，错误不得回显凭据/绝对路径。
 4. handler 由 core 装配，jobs 不反依赖 rag；不得绕过当前 revision/代际写向量。
+5. 设备状态必须如实：只有真正创建并完成推理的 GPU 会话才报告 `active=gpu`；GPU 会话/推理失败必须回退 CPU、重试同一批并记录 `fallbackReason`，不得静默伪装 GPU 生效，也不得让一次 GPU 失败中断索引。
+6. 设备是 provider 缓存键的一部分；切换设备必须清空缓存。设备相关的错误/状态只保留经过脱敏的短原因，不含模型路径、用户目录或凭据。
 
 ## 已知限制
 
-本地/远端向量、EmbedHandler、hybrid RRF、rag_settings v2、HTTP、聊天/流式、模型操作、回答与 core 集成均已验收。内置 ONNX 推理把 `fastembed`（ONNX Runtime + tokenizers）引入 `iw-rag`：Windows 静态链接 ONNX Runtime，二进制明显变大；`bge-m3` 加载需数百 MB 内存，暂只支持 CPU、批量 32、无 GPU/DirectML 选择；目录只有 3 个模型，导入自定义 ONNX 未提供。casefold 的完整 Unicode full-fold 仍有边界；并发代际移动沿用 storage 返回 0 的语义。真实远端 provider/TLS/工具方言、非 Windows 秘密分支与真实 I/O 故障注入未验证；桌面模型设置/whisper 模型 command 已在 M7 交付。内置 bge-small 的 ONNX 加载与 512 维嵌入已用真实下载文件实测（约 0.15 s），但应用内下载/取消/续传与桌面界面尚未实机验收。
+- **平台**：GPU 加速只在 Windows 的 ONNX Runtime DirectML 构建上提供；Linux/macOS 始终 CPU。当前没有 CUDA/TensorRT 提供器，也没有多 GPU 设备选择（默认交给 DirectML 选第一块适配器）。
+- **运行时版本**：DirectML EP 需要 `DirectML.dll` 1.15+（本次关联 1.15.4）。Windows 11 自带的是 1.8，用它时 bge-m3 的 `SkipLayerNormalization` 会在首次推理报 `E_INVALIDARG`，provider 会回退 CPU 并在状态中给出原因。安装包已加入 DirectML 资源 staging，但 `npm run tauri build` 与安装器实机验收尚未执行；未放置新 DLL 的开发/测试运行只能得到 CPU 结果。
+- **设备切换与索引一致性**：设备不参与向量代际身份；保存设备后桌面只提示重建，不自动重建。同一模型 CPU 与 DirectML 的 int8 输出存在数值差异（本轮 bge-m3 8 条文本的最小余弦 **0.9824**），混用两代向量会轻微降低一致性；切换设备后建议重建向量索引。CLI 的 `rag configure` 走 `update_rag_settings`，会同步 ensure/重建代际。
+- **模型与内存**：目录只有 3 个模型，导入自定义 ONNX 未提供；`bge-m3` 加载需数百 MB 内存；批量固定 32，没有按 GPU 显存自动调大。DirectML 上游处于 sustained engineering，未来升级 ONNX Runtime/ort 时需复核该 EP 是否仍随构建提供。
+- **设置兼容**：`embedding.device` 是 v2 的可选字段，旧 payload 缺字段按 `auto` 读取；旧版本二进制读到新字段会按未知字段回退离线默认（只影响降级方向）。
+- 远端 provider/TLS/工具方言、非 Windows 秘密分支与真实 I/O 故障注入未验证；应用内下载/取消/续传与桌面界面尚未实机验收。casefold 的完整 Unicode full-fold 仍有边界；并发代际移动沿用 storage 返回 0 的语义。
 
 ## 测试
 
-- 内联 **28**；embeddings 15、embed_handler 9、hybrid 19、settings 48、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25。`iw-rag` 合计 **218 passed / 0 failed / 0 ignored**；回答顺序/并行各 **25 passed**。
-- 本轮新增：`builtin::catalog` 4 项（id 唯一/文件齐全/三源 URL/维度）、`builtin::provider` 2 项（缺文件不可用、身份稳定）、`embeddings::tests::loopback_embedding_endpoints_are_not_remote`；`tests/settings.rs` 新增 `builtin_embedding_settings_are_pinned_to_the_catalog`（unknown model、维度不符、merge 清空远端字段）。`cargo test -p iw-rag --lib` **28 passed**；`--test settings` **49 passed**；ONNX 真实加载用临时 spike 实测（bge-small int8、512 维、0.15 s，验证后移除测试文件）；真实 bge-small 下载 + 本地推理另已端到端通过。
-- 全仓 **950 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过；桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck 通过；旧 RAG+模型设置规格 **216 passed**，真实端点未验证。
+- 内联 **29**；embeddings 15、embed_handler 9、hybrid 19、settings 50、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **229 passed / 0 failed / 0 ignored**。
+- 本轮新增：`builtin::provider::shared_provider_separates_devices`（设备进入缓存键、未加载时 `active=None`）、`tests/settings.rs::embedding_device_defaults_to_auto_and_round_trips`（默认 auto、显式 cpu、merge 保留/切换、非法值不回声）、`tests/gpu_embedding.rs` 2 项（父进程 staging 新版 DirectML 后重执行子进程；子进程断言 `active=gpu`、`detail=None` 并打印批量耗时）。
+- 真实 GPU 验证（`INFOWORLD_GPU_TEST=1` + `INFOWORLD_GPU_MODEL_DIR`，debug 构建，RTX 5070 Ti，DirectML 1.15.4）：bge-m3 int8 8 条文本 **8.5–8.8 ms/text**；同机 CPU 基线条目约 **20.1 ms/text**（临时 spike）。System32 的 DirectML 1.8 场景实测进入 CPU 回退并记录 `active=cpu` + 原因。
+- 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-03：内置 ONNX 向量模型新增 GPU 支持：`embedding.device`（`auto`/`cpu`，默认 auto）、Windows DirectML 执行提供器（`fastembed/directml` + `ort/directml`）、会话创建与推理双重 CPU 回退、`DeviceReport`/`EmbeddingPage.runtime` 设备状态、provider 缓存键含设备、CLI `--embedding-device`、安装包 DirectML 1.15+ staging。涉及 `crates/iw-rag/src/{builtin/provider.rs,contracts.rs,settings/**,embeddings.rs,lib.rs}`、`crates/iw-rag/tests/{settings.rs,remote_embeddings.rs,gpu_embedding.rs}`、`crates/iw-core/src/{dto.rs,rag.rs,export.rs}`、`crates/iw-cli/src/cli/{args.rs,index_rag.rs}`、`desktop/src/**`、`desktop/src-tauri/{build.rs,tauri.conf.json}`、`scripts/prepare-tauri-bundle.ps1`；验证：真实 DirectML bge-m3 int8 **8.5–8.8 ms/text**、`scripts\check.cmd` **1695 passed / 0 failed**、桌面 Rust **20 passed**、前端 **246 passed** + typecheck。
 
 - 2026-12-02：新增 `builtin_onnx` 内置 ONNX 向量模型（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2）：冻结目录（维度、pooling、前缀、许可、5 文件 SHA-256、三源 URL）、fastembed 用户自定义模型加载、进程级会话缓存、`build_embedding_provider_with_models`、设置强制目录维度/清空远端字段、远端 `Embedder::is_remote`。涉及 `crates/iw-rag/src/{builtin/**,settings/{types,catalog,validation}.rs,embeddings.rs,lib.rs,hybrid.rs}`、`tests/{settings.rs,builtin_spike.rs}`；验证：`cargo test -p iw-rag --lib` **27 passed**、`--test settings` **49 passed**、真实 bge-small int8 加载/嵌入 0.15 s。
 - 2026-12-02：架构优化 Phase 2：`settings/store.rs` 的私有 `read_metadata` 与保存 SQL 收敛到 `iw_storage::db::{read_metadata,write_metadata,storage_error}`；v1→v2 迁移、decode 与 validation 语义不变。涉及 `crates/iw-rag/src/settings/store.rs`；验证：`cargo test -p iw-rag` **217 passed / 0 failed**、workspace **1668 passed / 0 failed**。

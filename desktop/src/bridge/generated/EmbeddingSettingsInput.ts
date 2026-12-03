@@ -11,4 +11,8 @@ provider: string,
 /**
  * Catalog id (built-in) or provider model.
  */
-model?: string, dimensions?: number, baseUrl?: string, apiKeyEnv?: string, };
+model?: string, dimensions?: number, baseUrl?: string, apiKeyEnv?: string, 
+/**
+ * Built-in inference device: `auto` or `cpu`.
+ */
+device?: string, };

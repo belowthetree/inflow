@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Stages the real native inputs required by the Tauri Windows bundle.
 
@@ -9,6 +9,10 @@
         and copies it to `desktop/src-tauri/binaries/infoworld-<target>.exe`;
       * copies a real `pdfium.dll` (default: the x64 DLL from the repository
         pypdfium2 virtualenv) to `desktop/src-tauri/binaries/pdfium.dll`;
+      * copies the DirectML runtime (`DirectML.dll`, version 1.15+) that the
+        Windows ONNX Runtime build was linked against, so the installed app can
+        use the GPU execution provider (the Windows inbox copy is older and is
+        never used implicitly);
       * copies a real `whisper-cli.exe` when one is available (parameter,
         `INFOWORLD_WHISPER_CLI`, an already staged file, or PATH).
 
@@ -36,9 +40,21 @@
     Explicit real `whisper-cli.exe` path. Defaults to
     `INFOWORLD_WHISPER_CLI`, the already staged sidecar, then PATH.
 
+.PARAMETER DirectMlDll
+    Explicit real `DirectML.dll` path (version 1.15 or newer). Defaults to
+    `IW_DIRECTML_DLL`, the already staged file, then the ONNX Runtime build
+    cache written by the `ort` build script (`%LOCALAPPDATA%\ort.pyke.io`).
+    The Windows inbox copy (1.8 in current Windows 11 builds) is too old for
+    the DirectML execution provider and is never picked implicitly.
+
 .PARAMETER AllowMissingWhisper
     Build diagnostics without the whisper-cli sidecar. Equivalent to setting
     `IW_ALLOW_MISSING_WHISPER=1`. The resulting installer has no ASR.
+
+.PARAMETER AllowMissingDirectMl
+    Build diagnostics without the DirectML runtime. Equivalent to setting
+    `IW_ALLOW_MISSING_DIRECTML=1`. The resulting installer has no GPU
+    acceleration and falls back to CPU.
 
 .EXAMPLE
     .\scripts\prepare-tauri-bundle.ps1
@@ -53,7 +69,9 @@ param(
     [string]$Target = "",
     [string]$PdfiumDll = "",
     [string]$WhisperCli = "",
-    [switch]$AllowMissingWhisper
+    [string]$DirectMlDll = "",
+    [switch]$AllowMissingWhisper,
+    [switch]$AllowMissingDirectMl
 )
 
 $ErrorActionPreference = "Stop"
@@ -167,7 +185,7 @@ if ($Target -ne $hostTuple) {
 
 $allowMissing = $AllowMissingWhisper -or ($env:IW_ALLOW_MISSING_WHISPER -eq "1")
 
-Write-Host "[1/4] 构建 release CLI/MCP 二进制 (iw-cli -> infoworld) ..." -ForegroundColor Cyan
+Write-Host "[1/5] 构建 release CLI/MCP 二进制 (iw-cli -> infoworld) ..." -ForegroundColor Cyan
 Push-Location $repoRoot
 try {
     & $cargoPath build --release --package iw-cli --bin infoworld
@@ -188,7 +206,7 @@ New-Item -ItemType Directory -Path $bundleDir -Force | Out-Null
 $cliStaged = Join-Path $bundleDir "infoworld-$Target.exe"
 Copy-Item -LiteralPath $cliSource -Destination $cliStaged -Force
 
-Write-Host "[2/4] 准备 pdfium.dll ..." -ForegroundColor Cyan
+Write-Host "[2/5] 准备 pdfium.dll ..." -ForegroundColor Cyan
 $pdfiumCandidates = @()
 if ($PdfiumDll) { $pdfiumCandidates += $PdfiumDll }
 if ($env:IW_PDFIUM_DLL) { $pdfiumCandidates += $env:IW_PDFIUM_DLL }
@@ -206,7 +224,46 @@ if ($sourcePath -ne (Join-Path $stagedDirectory "pdfium.dll")) {
     Copy-Item -LiteralPath $pdfiumSource -Destination $pdfiumStaged -Force
 }
 
-Write-Host "[3/4] 准备 whisper-cli sidecar ..." -ForegroundColor Cyan
+Write-Host "[3/5] 准备 DirectML.dll ..." -ForegroundColor Cyan
+$allowMissingDirectMl = $AllowMissingDirectMl -or ($env:IW_ALLOW_MISSING_DIRECTML -eq "1")
+$directMlCandidates = @()
+if ($DirectMlDll) { $directMlCandidates += $DirectMlDll }
+if ($env:IW_DIRECTML_DLL) { $directMlCandidates += $env:IW_DIRECTML_DLL }
+$directMlCandidates += (Join-Path $bundleDir "DirectML.dll")
+$ortCache = Join-Path $env:LOCALAPPDATA "ort.pyke.io\dfbin\$Target"
+if (Test-Path -LiteralPath $ortCache -PathType Container) {
+    Get-ChildItem -LiteralPath $ortCache -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "tmp.*" } |
+        Sort-Object LastWriteTime -Descending |
+        ForEach-Object { $directMlCandidates += (Join-Path $_.FullName "DirectML.dll") }
+}
+$directMlSource = First-ExistingFile $directMlCandidates
+$directMlStaged = Join-Path $bundleDir "DirectML.dll"
+if ($directMlSource) {
+    Assert-TargetArchitecture $directMlSource "DirectML.dll"
+    $directMlVersion = (Get-Item -LiteralPath $directMlSource).VersionInfo.FileVersionRaw
+    if ($null -eq $directMlVersion -or $directMlVersion -lt [version]"1.15") {
+        throw "[错误] DirectML.dll 版本过旧（$directMlVersion）：ONNX Runtime 1.31 的 DirectML EP 需要 1.15+；不会用 Windows 自带的 1.8 版本冒充 GPU 支持。"
+    }
+    $stagedDirectory = (Resolve-Path -LiteralPath $bundleDir).Path
+    $sourcePath = (Resolve-Path -LiteralPath $directMlSource).Path
+    if ($sourcePath -ne $directMlStaged) {
+        Copy-Item -LiteralPath $directMlSource -Destination $directMlStaged -Force
+    }
+    Write-Host "    [就绪] $(Get-FileSummary $directMlStaged)  version=$directMlVersion" -ForegroundColor Green
+}
+else {
+    $message = "DirectML.dll 缺失：GPU 向量推理需要 ONNX Runtime 构建缓存里的 DirectML 1.15+，" +
+        "请先在有 ort DirectML 依赖的机器上完成一次 Windows 构建（缓存位于 %LOCALAPPDATA%\ort.pyke.io），" +
+        "或用 -DirectMlDll / IW_DIRECTML_DLL 指向真实文件。"
+    if (-not $allowMissingDirectMl) {
+        throw "[错误] $message"
+    }
+    Write-Warning $message
+    Write-Warning "已跳过 DirectML.dll；该安装包只能使用 CPU 向量推理。"
+}
+
+Write-Host "[4/5] 准备 whisper-cli sidecar ..." -ForegroundColor Cyan
 $whisperCandidates = @()
 if ($WhisperCli) { $whisperCandidates += $WhisperCli }
 if ($env:INFOWORLD_WHISPER_CLI) { $whisperCandidates += $env:INFOWORLD_WHISPER_CLI }
@@ -239,9 +296,14 @@ else {
 
 $pdfiumLicenseNote = if (Test-Path -LiteralPath $pdfiumLicense) { $pdfiumLicense } else { "未找到许可证文本" }
 
-Write-Host "[4/4] 打包资源清单" -ForegroundColor Cyan
+Write-Host "[5/5] 打包资源清单" -ForegroundColor Cyan
 Write-Host "    $(Get-FileSummary $cliStaged)"
 Write-Host "    $(Get-FileSummary $pdfiumStaged)"
+if (Test-Path -LiteralPath $directMlStaged -PathType Leaf) {
+    Write-Host "    $(Get-FileSummary $directMlStaged)"
+    Write-Host "    DirectML 来源: $directMlSource"
+    Write-Host "    DirectML 许可证: MIT（Microsoft DirectML）"
+}
 Write-Host "    pdfium 来源: $pdfiumSource"
 Write-Host "    pdfium 许可证: Chromium PDFium / BSD-3-Clause; pypdfium2 wrapper BSD-3-Clause + Apache-2.0"
 Write-Host "    许可证文本: $pdfiumLicenseNote"

@@ -2278,6 +2278,7 @@ dependencies = [
  "iw-domain",
  "iw-jobs",
  "iw-storage",
+ "ort",
  "reqwest",
  "rustls",
  "serde",

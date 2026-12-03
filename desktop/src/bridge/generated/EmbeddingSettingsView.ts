@@ -19,4 +19,8 @@ baseUrl: string,
 /**
  * Environment variable name; empty for local providers.
  */
-apiKeyEnv: string, };
+apiKeyEnv: string, 
+/**
+ * Built-in inference device preference: `auto` or `cpu`.
+ */
+device: string, };

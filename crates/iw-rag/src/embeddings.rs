@@ -666,6 +666,7 @@ fn build_embedding_provider_for(
             Ok(crate::builtin::provider::shared_provider(
                 spec,
                 root.join(spec.id),
+                settings.device,
             ))
         }
         EmbeddingProviderKind::OpenAiCompatible => {

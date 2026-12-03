@@ -3,9 +3,11 @@
 > 对应方案：`docs/information-butler-design.md`  
 > 当前目标：先交付可运行、可测试的本地核心垂直切片，再逐层增加桌面集成、解析、RAG、Agent 和安全能力。
 
-## 当前执行状态（2026-12-02）
+## 当前执行状态（2026-12-03）
 
-> **2026-12-03 向量检索设置与应用内 ONNX 推理落地**：设置新增「向量检索」分区，支持应用内 `builtin_onnx`（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2）与 Ollama/OpenAI 兼容两种模式；模型目录、三源下载（ModelScope → hf-mirror → HF）、Range 续传、SHA-256、清单原子写、进度/取消/校验/删除、typed 向量状态、chunk 级重建进度与右上角进度胶囊；远端 embedding 按 `cloud_policy` 只索引 cloud_allowed。任务中心侧栏徽标与“进行中”页签改为 running 任务数。桌面 contract 为 **51 command**（49 数据 + 2 窗口），generated 78 文件。详见 [`implementation-review-round26.md`](implementation-review-round26.md)。当前 workspace **1691 passed / 0 failed / 0 ignored**、桌面 Rust **20 passed**、前端 **22 files / 240 passed** + typecheck/build；内置 bge-small 真实下载与本地推理端到端通过。
+> **2026-12-03 内置 ONNX 向量模型 GPU 支持落地**：新增 `embedding.device`（`auto`/`cpu`，默认 auto）与 Windows DirectML 执行提供器；GPU 会话创建/推理失败自动回退 CPU，`EmbeddingPage.runtime` 暴露实际设备与脱敏后的回退原因；provider 缓存按设备隔离，CLI 新增 `--embedding-device`，安装包新增 DirectML 1.15+ staging。真实 GPU 实测 bge-m3 int8 **8.5–8.8 ms/text**（CPU 基线约 20.1 ms/text）。桌面 contract 保持 **51 command**（49 数据 + 2 窗口），generated 增至 **79 文件**。详见 [`implementation-review-round27.md`](implementation-review-round27.md)。当前 workspace **1695 passed / 0 failed / 0 ignored**、桌面 Rust **20 passed**、前端 **22 files / 246 passed** + typecheck；`npm run tauri build`/安装包 GPU 链路未验证。
+>
+> **2026-12-03 向量检索设置与应用内 ONNX 推理落地**：设置新增「向量检索」分区，支持应用内 `builtin_onnx`（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2）与 Ollama/OpenAI 兼容两种模式；模型目录、三源下载（ModelScope → hf-mirror → HF）、Range 续传、SHA-256、清单原子写、进度/取消/校验/删除、typed 向量状态、chunk 级重建进度与右上角进度胶囊；远端 embedding 按 `cloud_policy` 只索引 cloud_allowed。任务中心侧栏徽标与“进行中”页签改为 running 任务数。详见 [`implementation-review-round26.md`](implementation-review-round26.md)。
 >
 > **2026-12-02 文件检索三视图落地**：按用户确认原型实现全部/分类/叙事浏览；核心新增真实分类计数、存储阶段类别过滤与叙事分页投影，桌面 contract 为 41 command，React 新增 `components/library-workspace/`、独立样式与集合状态。详见 [`implementation-review-round25.md`](implementation-review-round25.md)。当前 workspace **1674 passed / 0 failed / 0 ignored**、桌面 Rust **20 passed**、前端 **20 files / 218 passed** + typecheck/build；最终 Chromium 14 项断言通过。真实 Tauri WebView 与真实核心数据时序仍未验收，叙事首版读取最近 200 条。
 >

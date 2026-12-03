@@ -23,14 +23,14 @@ use super::catalog::{
 };
 use super::store::{decode_active_provider, decode_providers, migrate_legacy_llm};
 use super::validation::{
-    cleaned_environment_name, cleaned_text, cleaned_url, decode_embedding_provider,
-    decode_llm_provider, decode_number, decode_provider_kind, decode_u32, decode_usize,
-    model_names_from_json, normalized_model_names, number_in_range, optional_text,
-    reject_unknown_fields, u32_in_range, usize_in_range, validate_provider_id, EMBEDDING_FIELDS,
-    LLM_FIELDS, MAX_CANDIDATE_LIMIT, MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS,
-    MAX_MAX_TOKENS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS, MIN_CANDIDATE_LIMIT,
-    MIN_CONTEXT_CHUNKS_PER_ITEM, MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_RRF_K, MIN_TEMPERATURE,
-    MIN_TIMEOUT_SECONDS, PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
+    cleaned_environment_name, cleaned_text, cleaned_url, decode_embedding_device,
+    decode_embedding_provider, decode_llm_provider, decode_number, decode_provider_kind,
+    decode_u32, decode_usize, model_names_from_json, normalized_model_names, number_in_range,
+    optional_text, reject_unknown_fields, u32_in_range, usize_in_range, validate_provider_id,
+    EMBEDDING_FIELDS, LLM_FIELDS, MAX_CANDIDATE_LIMIT, MAX_CONTEXT_CHUNKS_PER_ITEM,
+    MAX_CONTEXT_MAX_CHARS, MAX_MAX_TOKENS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS,
+    MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM, MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS,
+    MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS, PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
 };
 
 /// One chat-model transport kind. `none` (offline) is not a kind: it is the
@@ -129,6 +129,51 @@ impl fmt::Display for EmbeddingProviderKind {
     }
 }
 
+/// Which accelerator the built-in ONNX provider should use.
+///
+/// Only the built-in provider has a device: hashing is CPU-only by design and
+/// remote providers own their own hardware. The value is still stored for every
+/// embedding configuration so switching back to a built-in model keeps the
+/// user's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EmbeddingDevice {
+    /// Try the GPU execution provider and fall back to CPU when unusable.
+    #[default]
+    Auto,
+    /// Use the CPU execution provider only.
+    Cpu,
+}
+
+impl EmbeddingDevice {
+    /// Every device choice, in canonical order (the default first).
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Cpu];
+
+    /// The stable snake_case wire value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+        }
+    }
+
+    /// Parse a wire value case-insensitively; `None` for anything unknown.
+    #[must_use]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "cpu" => Some(Self::Cpu),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for EmbeddingDevice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// Where a provider's credential would come from, if anywhere.
 ///
 /// This is configuration state only: the credential value never enters this
@@ -202,6 +247,8 @@ pub struct EmbeddingSettings {
     pub api_key_env: String,
     /// Request timeout in seconds.
     pub timeout_seconds: f64,
+    /// Accelerator used by the built-in ONNX provider (`auto` or `cpu`).
+    pub device: EmbeddingDevice,
 }
 
 impl Default for EmbeddingSettings {
@@ -213,6 +260,7 @@ impl Default for EmbeddingSettings {
             base_url: String::new(),
             api_key_env: String::new(),
             timeout_seconds: DEFAULT_EMBEDDING_TIMEOUT_SECONDS,
+            device: EmbeddingDevice::Auto,
         }
     }
 }
@@ -223,6 +271,7 @@ impl EmbeddingSettings {
     /// # Errors
     ///
     /// `validation_error` with `details["field"]` naming the offending setting.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         provider: EmbeddingProviderKind,
         model: impl Into<String>,
@@ -230,6 +279,7 @@ impl EmbeddingSettings {
         base_url: impl Into<String>,
         api_key_env: impl Into<String>,
         timeout_seconds: f64,
+        device: EmbeddingDevice,
     ) -> Result<Self> {
         Self {
             provider,
@@ -238,6 +288,7 @@ impl EmbeddingSettings {
             base_url: base_url.into(),
             api_key_env: api_key_env.into(),
             timeout_seconds,
+            device,
         }
         .normalize()
     }
@@ -345,6 +396,7 @@ impl EmbeddingSettings {
             base_url,
             api_key_env,
             timeout_seconds,
+            device: self.device,
         })
     }
 
@@ -418,6 +470,7 @@ impl EmbeddingSettings {
             MAX_TIMEOUT_SECONDS,
         )?
         .unwrap_or(DEFAULT_EMBEDDING_TIMEOUT_SECONDS);
+        let device = decode_embedding_device(value)?;
         Self {
             provider,
             model,
@@ -425,6 +478,7 @@ impl EmbeddingSettings {
             base_url,
             api_key_env,
             timeout_seconds,
+            device,
         }
         .normalize()
     }
@@ -445,6 +499,10 @@ impl EmbeddingSettings {
             Value::String(self.api_key_env.clone()),
         );
         map.insert("timeout_seconds".to_owned(), json!(self.timeout_seconds));
+        map.insert(
+            "device".to_owned(),
+            Value::String(self.device.as_str().to_owned()),
+        );
         map
     }
 }

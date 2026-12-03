@@ -2,7 +2,7 @@
 
 文档分三层：**模块文档**记录当前真实状态，**设计/契约文档**解释原理与跨层契约，**审查记录**是历史归档。开工先读模块文档，需要背景再读设计与审查记录。
 
-> **当前状态（2026-12-03，第 26 轮）**：核心已全量 Rust 化，桌面为 Tauri 2 + React + 进程内 `iw-core`，没有 Python sidecar、命名管道或 `runtime/core.json`。文件检索已落地全部/分类/叙事三视图，设置新增「向量检索」与内置 ONNX 模型（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2），下载/重建进度固定显示在**应用窗口右上角**；桌面契约 **51 command**（49 数据 + 2 窗口）。workspace **1691 passed**、桌面 Rust **20 passed**、前端 **240 passed**（22 文件）通过。M8 发布缺口（whisper-cli/模型、签名、干净 Win11）仍未关闭，真实 Tauri WebView 的新界面验收单列。
+> **当前状态（2026-12-03，第 27 轮）**：核心已全量 Rust 化，桌面为 Tauri 2 + React + 进程内 `iw-core`，没有 Python sidecar、命名管道或 `runtime/core.json`。文件检索已落地全部/分类/叙事三视图，设置新增「向量检索」与内置 ONNX 模型（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2），并新增推理设备（Windows DirectML GPU，自动优先、失败回退 CPU）；下载/重建进度固定显示在**应用窗口右上角**；桌面契约 **51 command**（49 数据 + 2 窗口）。workspace **1695 passed**、桌面 Rust **20 passed**、前端 **246 passed**（22 文件）通过。M8 发布缺口（whisper-cli/模型、签名、干净 Win11）仍未关闭，真实 Tauri WebView 的新界面验收单列；安装包 DirectML 资源与 GPU 链路未验收。
 
 ## 模块文档（当前实现，随代码维护）
 
@@ -73,6 +73,7 @@
 - [`implementation-review-round24.md`](implementation-review-round24.md) — 文件检索页独立 HTML 原型：全部/分类/叙事三视图、交互审查与 Chromium 渲染验证（未改应用实现）
 - [`implementation-review-round25.md`](implementation-review-round25.md) — 文件检索三视图落地：分类计数/类别内检索、叙事分页与成员详情、41 command、React 三视图及全量门禁
 - [`implementation-review-round26.md`](implementation-review-round26.md) — 向量检索设置与应用内 ONNX 推理：fastembed + 3 个模型、三源下载/SHA-256、设置页模型管理、右上角下载/重建进度、远端 cloud_policy 过滤、51 command 与全量门禁
+- [`implementation-review-round27.md`](implementation-review-round27.md) — 内置 ONNX 向量模型 GPU 支持：DirectML 执行提供器、CPU 回退、设备设置/状态、CLI 设备参数、安装包 DirectML staging 与真实 GPU 实测
 - [`ui-provider-storage-review.md`](ui-provider-storage-review.md) — 界面、提供商与存储重设计的主代理审核
 - [`ui-agent-preview.png`](ui-agent-preview.png) — Agent 对话界面原型图（非文档）
 

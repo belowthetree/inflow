@@ -1062,6 +1062,8 @@ pub struct EmbeddingSettingsView {
     pub base_url: String,
     /// Environment variable name; empty for local providers.
     pub api_key_env: String,
+    /// Built-in inference device preference: `auto` or `cpu`.
+    pub device: String,
 }
 
 /// One catalog entry with its local installation state.
@@ -1126,6 +1128,21 @@ pub struct EmbeddingVectorStatus {
     pub last_error: Option<String>,
 }
 
+/// Runtime accelerator state of the built-in embedding provider.
+///
+/// Reading this is cheap: before the first embedding call `activeDevice` is
+/// `null` because loading the ONNX session is lazy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingRuntimeStatus {
+    /// Configured preference: `auto` or `cpu`.
+    pub requested_device: String,
+    /// Actual device once a session has loaded: `gpu` or `cpu`.
+    pub active_device: Option<String>,
+    /// Short reason when the GPU was not used; never a path or secret.
+    pub fallback_reason: Option<String>,
+}
+
 /// Everything the embedding settings section needs in one read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1133,6 +1150,7 @@ pub struct EmbeddingPage {
     pub settings: EmbeddingSettingsView,
     pub models: EmbeddingModelsStatus,
     pub vector: EmbeddingVectorStatus,
+    pub runtime: EmbeddingRuntimeStatus,
 }
 
 /// Partial `embedding` settings update from the descriptor.
@@ -1154,6 +1172,10 @@ pub struct EmbeddingSettingsInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub api_key_env: Option<String>,
+    /// Built-in inference device: `auto` or `cpu`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device: Option<String>,
 }
 
 /// Progress of the single in-flight built-in model download.

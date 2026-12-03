@@ -10,11 +10,22 @@ iw-storage = { path = "../iw-storage" }
 iw-jobs = { path = "../iw-jobs" }
 blake2.workspace = true
 chrono.workspace = true
-fastembed = { version = "7.8", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "fancy-regex"] }
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# The built-in ONNX models expose GPU inference through ONNX Runtime's DirectML
+# execution provider on Windows. `fastembed/directml` also turns off the memory
+# pattern and parallel execution for DML sessions; `ort` is taken directly
+# because fastembed does not re-export the `DirectML` provider type. Both are
+# target-specific: no other target ships a DirectML runtime.
+[target.'cfg(windows)'.dependencies]
+fastembed = { version = "7.8", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "fancy-regex", "directml"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"] }
+
+[target.'cfg(not(windows))'.dependencies]
+fastembed = { version = "7.8", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "fancy-regex"] }
 
 [dev-dependencies]
 iw-testkit = { path = "../iw-testkit" }

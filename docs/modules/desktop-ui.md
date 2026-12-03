@@ -27,7 +27,7 @@
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
 | `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线五分组；props 为 `parsing/models/storage/embedding/pipeline` 五个 controller 对象，分区组件在 `components/settings/` |
-| `desktop/src/components/settings/EmbeddingSettingsSection.tsx` | 向量检索分区：外部提供商表单、内置模型卡片（下载/取消/进度/校验/删除/使用）、向量状态与重建 |
+| `desktop/src/components/settings/EmbeddingSettingsSection.tsx` | 向量检索分区：外部提供商表单、内置模型卡片（下载/取消/进度/校验/删除/使用）、推理设备（自动/仅 CPU）与运行设备/回退原因、向量状态与重建 |
 | `desktop/src/hooks/useEmbeddingSettings.ts` | 向量页读取、保存、下载进度轮询/取消、删除/校验、重建与迟到响应失效 |
 | `desktop/src/components/PipelineSettingsPanel.tsx` | 流水线模型下拉（已配置 provider+model）、按核心 definitions 渲染工序卡片与动态选项，草稿校验、保存与真实错误 |
 | `desktop/src/components/ModelProvidersPanel.tsx` | 提供商卡片、编辑器、模型行、获取模型、测试连接、保存与撤销（329 行）；规则在 `lib/providerRules.ts`，草稿/发现/探测在 `hooks/useProviderDrafts.ts`、`useModelDiscovery.ts`、`useConnectionProbe.ts`，子组件在 `components/model-providers/` |
@@ -124,6 +124,7 @@
 - 保存顺序：`saveModelProviders(providers, activeProvider)` → 对有草稿密钥或清除标记的提供商逐个 `updateModelProviderKey` → 用最后一次响应刷新草稿；成功提示“密钥不包含在任何读取响应中”。
 - 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）与 ASR（`auto`/`off`/`whisper_cpp`），保存后重新读取 `parsing_status` 展示引擎可用性。2026-11-30 起已删除 faster-whisper 安装文案和纯 UI 模型输入；核心九字段 DTO 仍原样保存，不再展示废弃引擎作为可用能力。
 - 向量检索：模式单选（应用内本地推理 / 外部提供商）；本地模型 3 张卡片显示维度、上下文、大小、语言、许可与安装状态，支持下载（500ms 轮询进度/文件计数/取消）、校验、删除（使用中禁用）与启用；外部表单支持 Ollama/OpenAI 兼容的模型、维度、Base URL 与密钥环境变量。底部显示向量代际、覆盖块数、pending、`usable` 与「重建向量索引」，重建中显示 chunk 进度。**应用窗口右上角**固定进度胶囊，下载/重建共用，点击跳到设置的向量检索；保存设置不会自动重建。
+- 推理设备（2026-12-03）：内置模型区块新增「自动（优先 GPU）/ 仅 CPU」单选，只有 `provider === "builtin_onnx"` 时可操作（哈希/外部提供商禁用并提示）；选中值来自 `settings.device`，切换立即保存 `{provider:"builtin_onnx", model, dimensions, device}` 并提示重建。设备控件下方以 `role="status"` 显示 `runtime.activeDevice`（`gpu`→“GPU（DirectML）”、`cpu`→“CPU”、`null`→“尚未加载（首次嵌入时确定）”）并在有 `runtime.fallbackReason` 时追加原因；向量状态 meta 只在内置 provider 下显示「推理设备」行，非内置 provider 不再展示误导性的设备状态。
 - whisper 模型区提供状态、档案下载/取消/进度、导入本地文件与指定路径；只显示文件名/大小/可用性，不显示本机绝对路径。
 
 ### 桥接接口与实现选择
@@ -147,7 +148,7 @@
 - 文件检索三视图已通过 Vitest、typecheck/build 与最终 Vite 构建的 Chromium 验收，但**真实 Tauri WebView 的分类/叙事布局、真实核心数据时序与滚动仍未验收**。叙事首版只显示最近 200 条，成员逐个 `getItem`（成员很多时有多次桥接调用），暂无分页加载更多或叙事编辑；条目总数仍是本页条数，选中类别后隐藏不可信的全局总数。
 - 任务中心聚合卡片与详情模态窗已通过 Vitest/typecheck/build，但**真实 Tauri WebView 的视觉布局、左右栏滚动、深色主题与 820px/84vh 尺寸未验收**；Mock 没有后台任务，真实核心数据下的批量操作也未在 GUI 验收。模态窗没有焦点陷阱。真实模型的分类/叙事质量未验证。
 - M7 已在隔离目录真实 GUI 验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；真实大模型下载/推理未在 GUI 中验收，安装包（NSIS/MSI）与干净机器验收由 M8 继续。
-- 向量检索设置页已通过 Vitest（组件 13 项 + 全量 240 项）与 typecheck/build，但**真实 Tauri WebView 未验收**：下载进度轮询、取消、完成后自动刷新、重建期间的长等待，以及 ONNX Runtime 静态链接后的安装包体积/首次推理内存都未在 GUI 实机验证。Mock 明确不支持下载模型。
+- 向量检索设置页已通过 Vitest（组件 17 项 + 全量 246 项）与 typecheck，但**真实 Tauri WebView 未验收**：下载进度轮询、取消、完成后自动刷新、重建期间的长等待、推理设备单选与 `runtime` 状态（尤其真实 DirectML 回退原因）、以及 ONNX Runtime 静态链接后的安装包体积/首次推理内存都未在 GUI 实机验证。Mock 明确不支持下载模型，且 `activeDevice` 固定为 `null`。
 - 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球、拖放）只有 Windows 实现验证。
 - 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。纸质圆圈的 SVG 滤镜（纸纹、手撕边、压叠投影）只在 Vite 预览的 Chromium 中核对过；真实 Tauri 透明浮窗下的渲染开销、拖动手感与拖入纸签的浮层遮挡未在 GUI 验收。
 - 与设计差异：Agent 输入区文案曾写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊；M7 界面已接历史会话，文案以实际组件为准。
@@ -165,8 +166,8 @@
 | `desktop/src/hooks/useLibraryCollections.test.tsx` | 8：集合启停、最近 200 条叙事、独立错误、refresh 规则、禁用 no-op 与分类/叙事迟到响应失效 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
-| `desktop/src/components/SettingsDialog.test.tsx` | 21：五分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存 |
-| `desktop/src/components/settings/EmbeddingSettingsSection.test.tsx` | 13：三模型与使用中状态、外部/本地模式切换、两列模式容器、切换时按需滚动、完整参数保存、维度本地校验、下载/进度/取消、安装后校验/删除/启用、使用中禁删、重建 chunk 进度、错误与 Mock 禁用 |
+| `desktop/src/components/SettingsDialog.test.tsx` | 22：五分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存、向量分区设备偏好与运行状态 |
+| `desktop/src/components/settings/EmbeddingSettingsSection.test.tsx` | 17：三模型与使用中状态、外部/本地模式切换、两列模式容器、切换时按需滚动、完整参数保存、维度本地校验、下载/进度/取消、安装后校验/删除/启用、使用中禁删、重建 chunk 进度、错误与 Mock 禁用、推理设备单选/保存/GPU 状态/CPU 回退原因/哈希禁用 |
 | `desktop/src/components/settings/EmbeddingProgressBadge.test.tsx` | 3：无操作不渲染、下载百分比与跳转、重建 chunk 进度 |
 | `desktop/src/components/TaskCenter.test.tsx` | 25：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃 |
 | `desktop/src/hooks/useJobs.test.tsx` | 3：轮询 settled、读取失败重试、runningCount 与 activeCount 区分 |
@@ -186,6 +187,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-03：向量检索分区新增推理设备（自动优先 GPU / 仅 CPU）单选、实际运行设备与 CPU 回退原因显示；保存设备会带上 `provider/model/dimensions/device` 并提示重建；向量状态 meta 的「推理设备」行仅在内置 provider 下显示。Mock/测试 fixture 同步 `device` 与 `runtime`，新增设备/回退/哈希禁用用例。涉及 `desktop/src/components/settings/EmbeddingSettingsSection.tsx`、`desktop/src/bridge/MockDesktopBridge.ts`、`desktop/src/test/bridgeStub.ts` 与测试；验证：`npm test` → **22 文件 / 246 passed**、typecheck 通过；真实 Tauri WebView 与安装包未验收。
 
 - 2026-12-03：**应用窗口右上角**新增下载/重建进度胶囊（App 根节点的 fixed 层，z-index 高于设置/任务中心遮罩；点击打开设置的向量检索分区），设置弹窗内不再放进度；向量区显示重建 chunk 进度。修复阻塞命令首拍 `active=false` 时轮询提前停止的问题（下载/重建都持续轮询到命令结束）。任务中心侧栏徽标与“进行中”页签改为 `counts.running`，running=0 时不显示徽标（不再回退失败数）。涉及 `components/settings/EmbeddingProgressBadge.tsx`、`App.tsx`、`SettingsDialog.tsx`、`EmbeddingSettingsSection.tsx`、`hooks/useEmbeddingSettings.ts`、`hooks/useJobs.ts`、`TaskCenter.tsx`、样式与测试；验证：`npm test` → **22 文件 / 240 passed**，typecheck/build 通过。
 

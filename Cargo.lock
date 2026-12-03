@@ -1611,6 +1611,7 @@ dependencies = [
  "iw-jobs",
  "iw-storage",
  "iw-testkit",
+ "ort",
  "reqwest",
  "rustls",
  "serde",

@@ -60,8 +60,8 @@ pub use settings::{
     environment_key_present, load_rag_settings, merge_rag_settings, merge_rag_settings_value,
     provider_auth_status, provider_auth_status_from_env, provider_available,
     provider_available_from_env, rag_settings_payload_is_legacy, resolve_chat_provider_kind,
-    save_rag_settings, ApiKeySource, EmbeddingProviderKind, EmbeddingSettings, LlmProvider,
-    LlmSettings, ProviderAuthStatus, ProviderKind, RagSettings, MAX_ENABLED_MODELS, MAX_PROVIDERS,
-    OLLAMA_BASE_URL, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL, OPENCODE_GO_MODEL,
-    RAG_SETTINGS_KEY, RAG_SETTINGS_VERSION,
+    save_rag_settings, ApiKeySource, EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings,
+    LlmProvider, LlmSettings, ProviderAuthStatus, ProviderKind, RagSettings, MAX_ENABLED_MODELS,
+    MAX_PROVIDERS, OLLAMA_BASE_URL, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL,
+    OPENCODE_GO_MODEL, RAG_SETTINGS_KEY, RAG_SETTINGS_VERSION,
 };

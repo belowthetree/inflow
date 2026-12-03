@@ -57,6 +57,7 @@ export const TEST_EMBEDDING_PAGE: EmbeddingPage = {
     dimensions: 512,
     baseUrl: "",
     apiKeyEnv: "",
+    device: "auto",
   },
   models: {
     activeModel: "bge-small-zh-v1.5",
@@ -107,6 +108,12 @@ export const TEST_EMBEDDING_PAGE: EmbeddingPage = {
     ],
   },
   vector: TEST_EMBEDDING_VECTOR,
+  // 测试桥接不执行真实推理：与浏览器预览的 Mock 桥接保持一致，尚未加载会话。
+  runtime: {
+    requestedDevice: "auto",
+    activeDevice: null,
+    fallbackReason: null,
+  },
 };
 
 export const TEST_EMBEDDING_REBUILD_PROGRESS: EmbeddingRebuildProgress = {
@@ -337,6 +344,11 @@ export function createBridgeStub(
           dimensions: input.dimensions ?? page.settings.dimensions,
           baseUrl: input.baseUrl ?? "",
           apiKeyEnv: input.apiKeyEnv ?? "",
+          device: input.device ?? page.settings.device,
+        };
+        page.runtime = {
+          ...page.runtime,
+          requestedDevice: page.settings.device,
         };
         return page;
       }),
