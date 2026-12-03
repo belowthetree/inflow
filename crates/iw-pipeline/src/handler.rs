@@ -31,6 +31,7 @@ pub struct PipelineHandler {
     registry: PipelineRegistry,
     settings: PipelineSettings,
     provider: Option<Arc<dyn ChatProvider>>,
+    embedder: Option<Arc<dyn iw_rag::EmbeddingProvider>>,
     remote_provider: bool,
 }
 
@@ -54,8 +55,19 @@ impl PipelineHandler {
             registry,
             settings,
             provider,
+            embedder: None,
             remote_provider,
         }
+    }
+
+    /// Inject the embedding provider used by [`SemanticIndexStage`](crate::semantic_index::SemanticIndexStage).
+    ///
+    /// A `None` embedder is not an error: the stage records a skip so the
+    /// classification/relation/narrative results of the run are preserved.
+    #[must_use]
+    pub fn with_embedder(mut self, embedder: Option<Arc<dyn iw_rag::EmbeddingProvider>>) -> Self {
+        self.embedder = embedder;
+        self
     }
 
     /// The registry this handler executes.
@@ -78,7 +90,8 @@ impl PipelineHandler {
             self.settings.clone(),
             self.provider.clone(),
             self.remote_provider,
-        );
+        )
+        .with_embedder(self.embedder.clone());
         runner.execute(job)
     }
 }

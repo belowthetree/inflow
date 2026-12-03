@@ -1,6 +1,6 @@
 # Rust 后台任务（M2 `iw-jobs`）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §4.1、§7.1、§8 M2、§9
+> 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §12（后台任务系统）
 > 覆盖代码：`crates/iw-jobs/`
 > 状态：**M2 队列已交付；parse/embed/memory/process_pipeline 均已接入 core（2026-11-30）**。core 每 pass 注册全部七类 handler；流水线工序的独立结果/日志见 [`rust-pipeline.md`](rust-pipeline.md)。
 

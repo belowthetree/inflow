@@ -3,7 +3,7 @@
 //! The root of the dependency graph: enumerated domain values, typed ids,
 //! stable error codes, boundary limits and pure validation helpers.
 //!
-//! Design rules (see `docs/rust-core-rewrite-plan.md` §5):
+//! Design rules (see `docs/modules/rust-workspace.md`):
 //!
 //! * **zero I/O** — no `rusqlite`, no `reqwest`, no `windows`, no filesystem;
 //!   everything here is a value or a pure function, so it can be used from any

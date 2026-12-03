@@ -11,6 +11,7 @@ pub mod narrative;
 pub mod registry;
 pub mod relation;
 pub mod runner;
+pub mod semantic_index;
 pub mod settings;
 pub mod store;
 
@@ -21,3 +22,4 @@ pub(crate) use iw_domain::Result;
 pub use contracts::*;
 pub use handler::PipelineHandler;
 pub use registry::PipelineRegistry;
+pub use semantic_index::{semantic_index_definition, SemanticIndexStage};

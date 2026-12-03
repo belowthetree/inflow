@@ -1,6 +1,6 @@
 # Rust 解析与分类（M3 `iw-parsing`）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §5、§6、§8 M3、§9、§10、附录 A-S1～S4
+> 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §7（可扩展解析与信息收入）
 > 覆盖代码：`crates/iw-parsing/`
 > 状态：**M3 已交付；2026-11-30 起 parse 成功同事务接入语义流水线**。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
 
@@ -8,7 +8,7 @@
 
 `iw-parsing` 负责把不可信本地字节转换为规范文本与诊断元数据，提供结构化分块、确定性分类、OCR/ASR 适配和真实 parse job handler。解析器本身不写数据库、不联网、不执行文档内容；持久化由 handler 组合 `iw-storage`/`iw-jobs`，外部 UI 仍必须经 `iw-core`。
 
-依赖方向固定为 `iw-domain ← iw-storage ← iw-jobs ← iw-parsing ← iw-core`，禁止 jobs 反向依赖 parsing。详细公共契约和逐批任务卡见 [`../implementation-review-round12.md`](../implementation-review-round12.md)。
+依赖方向固定为 `iw-domain ← iw-storage ← iw-jobs ← iw-parsing ← iw-core`，禁止 jobs 反向依赖 parsing。
 
 ## 关键文件
 

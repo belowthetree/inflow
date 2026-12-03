@@ -85,5 +85,58 @@
         "max": null
       }
     ]
+  },
+  {
+    "id": "semantic_index",
+    "name": "语义实体索引",
+    "description": "把当前信息的分类、标签和叙事写成向量，供按实体语义检索。",
+    "ordinal": 40,
+    "options": [
+      {
+        "key": "index_categories",
+        "label": "索引分类",
+        "description": "为当前信息的分类标签建立向量。",
+        "kind": "boolean",
+        "default": true,
+        "min": null,
+        "max": null
+      },
+      {
+        "key": "index_tags",
+        "label": "索引标签",
+        "description": "为当前信息的每个标签建立向量。",
+        "kind": "boolean",
+        "default": true,
+        "min": null,
+        "max": null
+      },
+      {
+        "key": "index_narratives",
+        "label": "索引叙事",
+        "description": "为当前信息所属叙事的标题与摘要建立向量。",
+        "kind": "boolean",
+        "default": true,
+        "min": null,
+        "max": null
+      },
+      {
+        "key": "max_narratives",
+        "label": "叙事数量上限",
+        "description": "单次最多为多少个所属叙事建立向量。",
+        "kind": "integer",
+        "default": 20.0,
+        "min": 1.0,
+        "max": 100.0
+      },
+      {
+        "key": "allow_cloud",
+        "label": "允许云端向量模型",
+        "description": "默认允许云端模型，但条目本身仍须允许云端处理；local_only 条目不会发送给远端 embedding。",
+        "kind": "boolean",
+        "default": true,
+        "min": null,
+        "max": null
+      }
+    ]
   }
 ]

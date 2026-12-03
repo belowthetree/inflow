@@ -296,7 +296,11 @@ fn builtin_cloud_gates_default_to_allowed() {
     }
     assert_eq!(
         cloud_gated,
-        ["semantic_classification", "narrative_update"],
-        "exactly the two model-backed stages own a cloud gate"
+        [
+            "semantic_classification",
+            "narrative_update",
+            "semantic_index"
+        ],
+        "the model-backed stages and the remote-embedding stage own a cloud gate"
     );
 }

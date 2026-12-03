@@ -11,11 +11,11 @@ user-invocable: true
 
 项目速览：核心为 Cargo workspace（`crates/iw-*`，SQLite/FTS5/向量/解析/RAG/Agent/记忆 + `iw-cli`），`desktop/` 为 Tauri 2 + React + TypeScript，桌面进程内直接使用 `iw-core`；**仓库已无 Python 运行时、sidecar 或命名管道**。所有写入必须走 `iw-core` facade，CLI/MCP/桌面都复用同一核心。
 
-文档约定：**当前状态按模块一个文件**（`docs/modules/*.md`），设计/契约/审查记录是历史归档。每次收工都要改对应模块文档，不要只在对话里说明。
+文档约定：**当前状态按模块一个文件**（`docs/modules/*.md`），设计/契约文档解释原理与跨层契约。历史审查记录、Python 归档模块文档、已废弃契约与迭代计划已于 2026-12-03 删除。每次收工都要改对应模块文档，不要只在对话里说明。
 
 ## 1. 读文档（开工前必做）
 
-读取顺序：先 `docs/README.md`（总索引与更新规则）→ 再本模块的 `docs/modules/<模块>.md`（当前真实状态、不变量、已知限制）→ 最后按需读设计/契约/审查记录中的相关小节。路径相对仓库根目录；文档较长时先按标题 `grep` 定位，再用 `read` 的 `offset/limit` 读相关小节，不要整篇塞进上下文。
+读取顺序：先 `docs/README.md`（总索引与更新规则）→ 再本模块的 `docs/modules/<模块>.md`（当前真实状态、不变量、已知限制）→ 最后按需读设计/契约文档中的相关小节。路径相对仓库根目录；文档较长时先按标题 `grep` 定位，再用 `read` 的 `offset/limit` 读相关小节，不要整篇塞进上下文。
 
 模块文档索引（改哪个模块就读哪份，跨模块改动读多份）：
 
@@ -34,27 +34,23 @@ user-invocable: true
 | 桌面界面 | `docs/modules/desktop-ui.md` | `desktop/src/` |
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
 
-历史 Python 模块文档（`docs/modules/{domain,storage,memory,services-api,parsing,jobs,rag,agent,mcp,cli,ipc-runtime}.md`）已在 M8 归档：只记录已删除的 Python 实现，**不要作为当前实现依据**，也不得据其指导 `pytest`/venv/常驻核心。
+历史 Python 模块文档、历轮审查记录（`docs/implementation-review*.md`）、旧 IPC 契约与迭代计划已删除；需要历史背景时看模块文档的「变更记录」与 Git 历史，不要引用已不存在的文件。
 
 设计与契约文档（只在需要背景、契约细节或历史决策时读）：
 
 | 文档 | 内容 | 什么时候读 |
 | --- | --- | --- |
 | `docs/information-butler-design.md` | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 | 跨模块改动、确认产品边界与数据模型时 |
-| `docs/implementation-plan.md` | 迭代顺序、任务分派与文件边界、主代理审查清单、当前执行状态 | 规划任务、分派子代理前 |
-| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 32 个 command、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
-| `docs/ipc-contract.md` | **已废弃（SUPERSEDED）**：M7 前命名管道 JSON-RPC 契约，仅历史参考 | 查历史 IPC 决策时，不要再按其实现 |
-| `docs/rust-core-rewrite-plan.md` | Rust 全量替换方案：crate 布局、M0–M8 里程碑、语义不变量、测试移植矩阵、风险 | 跨 crate 改动、判断当前里程碑边界时 |
+| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 51 个 command（49 数据 + 2 窗口）、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
 | `docs/rag-agent-mcp-design.md` | 迭代 3：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 | 改检索、Embedding、问答、Agent 工具、MCP 时 |
 | `docs/agent-streaming-design.md` | Agent 流式回答：`agent_start`/`agent_events`/`agent_cancel` 契约与 Python/Rust/React 分层 | 改流式回复、停止生成时 |
 | `docs/agent-history-design.md` | 历史会话：schema v4、会话列表/详情契约与分层实现 | 改会话持久化、历史列表、切换继续时 |
 | `docs/ui-provider-storage-redesign.md` | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 | 改桌面布局、设置页、数据目录时 |
 | `docs/ui-multi-provider-design.md` | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 | 改模型提供商卡片、密钥、模型行时 |
 | `docs/ui-model-discovery.md` | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 | 改「获取模型」「测试连接」或端点选择时 |
+| `docs/pipeline-narrative-design.md` | 任务流水线实施契约：可扩展工序、Agent 分类/标签、动态关联、多对多叙事、设置与任务详情 | 改流水线工序、关联、叙事或流水线设置时 |
 | `docs/persistent-memory-design.md` | 持久记忆设计：数据组成、完成度与高频需求；目标核心 schema v5 + jobs schema v2 + `memory_settings` | 规划记忆、统计或完成度相关功能时 |
 | `docs/persistent-memory-implementation.md` | 持久记忆本轮实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 | 修改记忆模块、API/IPC 契约或排查集成问题时 |
-| `docs/implementation-review.md`、`round2` ~ `round18`、`docs/ui-provider-storage-review.md` | 各轮编码与审查记录：交付、验证结果、已知限制、涉及文件 | 查历史决策与遗留项；写新一轮审查记录时作模板 |
-| `docs/ui-agent-preview.png` | Agent 对话界面原型图 | 对齐界面视觉时 |
 
 规则：模块文档与代码冲突时以代码和测试为准，并当场修正模块文档；本轮新增的契约、实现说明和已知限制写进模块文档，跨层契约变化同步更新 `docs/desktop-contract.md`。
 
@@ -85,7 +81,7 @@ user-invocable: true
 
 看实际改动，不要只看子代理的自述：先 `git status` / `git diff` 读真实 diff，再对照计划逐项检查。
 
-审查清单（结合 `implementation-plan.md` §5）：
+审查清单：
 
 1. 是否只改了授权范围内的文件，是否遵循对应模块文档与设计契约。
 2. 数据库迁移、外键、事务、路径处理、对象去重与索引代际是否正确；失败时原文是否会丢。
@@ -146,9 +142,9 @@ cargo test
 4. 同步外围文档：
    - 公共契约（Tauri command、DTO、schema 迁移、设置版本）变更：更新 `docs/desktop-contract.md` 与对应设计文档；
    - 能力变化：更新 `README.md` 的「当前可用能力」与相关示例命令；
-   - 大轮次或跨模块交付：另外写一份新的 `docs/implementation-review-roundN.md`，并更新 `docs/implementation-plan.md` 的「当前执行状态」。
+   - 大轮次或跨模块交付：把关键决策、契约变化与已知限制写进对应模块文档与设计文档，并在 `docs/README.md` 的「当前状态」更新能力与门禁数字；不再另写审查记录。
 5. 新增模块时：按既有结构新建 `docs/modules/<slug>.md`（职责与边界、关键文件、当前实现、不变量与安全约束、已知限制、测试、变更记录），更新 `docs/README.md` 的模块索引，并同步更新本技能第 1 节的模块文档索引。
-6. 历史设计/审查记录只追加、不重写；模块文档只描述当前真实状态，历史过程放「变更记录」一行带过。M8 归档的 Python 模块文档不得再作为当前状态依据。
+6. 模块文档只描述当前真实状态，历史过程放「变更记录」一行带过；设计/契约文档里的历史小节只追加、不重写。
 
 ## 收尾
 

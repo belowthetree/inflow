@@ -750,7 +750,7 @@ fn job_details_pipeline_settings_narratives_and_relations_round_trip() {
     assert!(pipeline.is_object(), "pipeline projection: {details}");
     assert_eq!(pipeline["jobId"], pipeline_id.as_str());
     assert_eq!(pipeline["status"], "succeeded");
-    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(3));
+    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(4));
     assert!(
         pipeline["logs"]
             .as_array()
@@ -774,9 +774,9 @@ fn job_details_pipeline_settings_narratives_and_relations_round_trip() {
     assert_eq!(settings["settings"]["enabled"], true);
     assert_eq!(
         settings["settings"]["stages"].as_array().map(Vec::len),
-        Some(3)
+        Some(4)
     );
-    assert_eq!(settings["definitions"].as_array().map(Vec::len), Some(3));
+    assert_eq!(settings["definitions"].as_array().map(Vec::len), Some(4));
 
     let mut updated = settings["settings"].clone();
     updated["enabled"] = json!(false);

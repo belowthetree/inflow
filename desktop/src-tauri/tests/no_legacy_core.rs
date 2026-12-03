@@ -75,7 +75,15 @@ const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
 
 /// Every domain module below `src/commands/`.
 const COMMAND_MODULES: [&str; 9] = [
-    "agent", "embedding", "jobs", "library", "models", "pipeline", "settings", "whisper", "window",
+    "agent",
+    "embedding",
+    "jobs",
+    "library",
+    "models",
+    "pipeline",
+    "settings",
+    "whisper",
+    "window",
 ];
 
 fn manifest_dir() -> PathBuf {

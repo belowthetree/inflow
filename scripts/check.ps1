@@ -6,7 +6,7 @@
     Resolves the Rust toolchain exactly like run.bat does (PATH first, then
     INFOWORLD_TOOLCHAIN, then ..\InfoWorld-toolchain next to the repository),
     then runs the three checks every milestone must pass
-    (docs/rust-core-rewrite-plan.md section 8).
+    (docs/README.md, documentation update rules).
 
 .PARAMETER Fix
     Apply rustfmt instead of only checking formatting.

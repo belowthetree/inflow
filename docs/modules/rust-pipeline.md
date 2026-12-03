@@ -1,8 +1,8 @@
 # Rust 任务流水线、关联与叙事（`iw-pipeline`）
 
-> 对应方案：[`../pipeline-narrative-design.md`](../pipeline-narrative-design.md)；本轮审查：[`../implementation-review-round18.md`](../implementation-review-round18.md)
+> 对应方案：[`../pipeline-narrative-design.md`](../pipeline-narrative-design.md)
 > 覆盖代码：`crates/iw-pipeline/`；schema 位于 `iw-storage`，核心组合见 [`rust-core.md`](rust-core.md)。
-> 状态：核心与内建工序已实施并通过自动化测试；真实模型质量与大规模图性能未验证。
+> 状态：核心与内建工序已实施并通过自动化测试；新增 `semantic_index` 实体向量工序；真实模型质量与大规模图性能未验证。
 
 ## 职责与边界
 
@@ -26,14 +26,15 @@
 | `src/classification.rs` | Agent 单分类与关键词标签、严格 JSON、CAS 派生写 |
 | `src/relation.rs` | 共享分类/标签候选、评分、证据和当前条目关系重建 |
 | `src/narrative/**` | 连通组件、云策略过滤、多个可能用途与叙事 reconciliation：`stage`/`plan`/`prompt`/`parse`/`snapshot`/`reconcile` |
+| `src/semantic_index.rs` | `semantic_index`(40)：把当前条目的分类、标签和所属叙事写成实体向量；无 embedder/云拒绝/embedding 失败均为 skip |
 | `tests/` | 真实 SQLite/队列、fake stage/provider 的单元与集成测试 |
 
 ## 当前实现
 
 ### 工序协议、设置与可观测性
 
-- 内建顺序固定：`semantic_classification`(10) → `relation_build`(20) → `narrative_update`(30)。注册拒绝重复 id/ordinal、空名称和非法选项定义。
-- 设置含全局 enabled 与每个 stage 的 enabled/options；显式保存严格校验版本、stage 完整性和选项类型/范围，缺失新选项按声明默认值补齐。缺失记录使用默认全开；损坏或非法记录读取为全局和全工序禁用。
+- 内建顺序固定：`semantic_classification`(10) → `relation_build`(20) → `narrative_update`(30) → `semantic_index`(40)。注册拒绝重复 id/ordinal、空名称和非法选项定义。
+- 设置含全局 enabled 与每个 stage 的 enabled/options；显式保存严格校验版本、stage 完整性和选项类型/范围，缺失新选项按声明默认值补齐。**读取**时只有"payload 早于新增 stage"才补启用默认值：已出现的 stage 必须恰好是按 ordinal 排列的前缀（例如升级前的三工序设置），空列表或缺中间工序仍是损坏数据，整体 fail-closed；未知/重复 stage 同样失败关闭。
 - `StageDecision`：`Continue` 继续；`Skip` 跳过当前继续；`Stop` 成功停止后续。禁用、上游停止/失败也留下可读阶段结果。
 - 每个 attempt 的工序行与日志保留。新 attempt 将遗留 running 标 interrupted；只有整个 run 已 succeeded 才直接收敛，未完成 run 重入按幂等工序重跑，不用无指纹旧结果。
 - 每次写事务复核 jobs 仍 running 且 attempts 等于当前 attempt。失去任务或取消后旧执行者不能提交。失败同时脱敏后写 run/stage/job；详情读取 stages 按 attempt+ordinal，最新 1000 条日志按 id 升序。
@@ -64,6 +65,15 @@
 - 无模型或云拒绝只把受影响 Agent 叙事标 stale，不清空。含不可上传成员的旧叙事不参与提案匹配，防止未发送给模型的成员被误删。
 - core 提供 `list_narratives(limit,offset)` 与 `narratives_for_item(item_id)`；2026-12-02 桌面文件检索已新增独立叙事浏览（最近 200 条摘要 + 成员原文），生成算法与 reconciliation 不变。
 
+### 语义实体索引（T5，2026-12-03）
+
+- `semantic_index`(40) 只读当前条目的分类、标签和所属叙事；分类/标签原文作为文本，叙事用 `标题\n摘要`（空的部分省略）。选项：`index_categories`/`index_tags`/`index_narratives`（默认 true）、`max_narratives`（默认 20，1–100）、`allow_cloud`（默认 true）。
+- 向量写入 `iw_storage::entity_vectors`，键为 `(category|tag|narrative, 分类原文/小写标签/叙事 UUID)`；标签 key 统一 `to_lowercase`，与标签在归一化、关联评分和使用计数里的大小写不敏感比较一致，"Rust"/"rust" 不会成为两行。provider/model/维度是身份，文本哈希未变时跳过，切换 embedding 配置会覆盖。读取按当前身份过滤。
+- embedder 由 core 按 RAG settings 注入 `StageContext.embedder`；`None`/`available=false` 记 `embedding_unavailable`，远端 embedder 且条目不是 `cloud_allowed` 或 `allow_cloud=false` 记 `cloud_policy_denied`，secret/旧 revision 也跳过。
+- 远端 embedder 额外按成员复核叙事：叙事标题/摘要由全体成员正文生成，所以仍含 `local_only`、secret 或已删除成员的叙事不进向量（与叙事工序"目标与每条参考信息独立满足云策略"一致），结果与日志记 `narratives_cloud_blocked`；本地 embedder 不做这一步。
+- **best-effort**：embedding provider 报错只记 `embedding_provider_error` 并 skip，不重试、不把分类/关系/叙事的成功变成流水线失败；下一次 pipeline pass 会重新尝试。超长 key/text 记 `invalid_entity` 同样 skip；`storage_error`/`database_closed` 不是 provider 失败，按可重试失败上抛，避免瞬时 SQLite 错误被静默吞掉。
+- 桌面流水线设置页按 definitions 自动渲染第 4 道工序（无需硬编码）；MCP `info_pipeline_settings_get/update` 同样返回/接受 4 道工序。
+
 ## 不变量与安全约束
 
 1. 所有写入经 `Db::write`，业务入口经 `IwCore`；模型无工具、无数据库/任务/设置权限。
@@ -75,30 +85,37 @@
 
 ## 已知限制
 
-- 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分，见 `docs/mcp-verification-round18.md` §10/§11）；分类准确率/延迟/提示注入抵抗仍未系统评测。模型偶发返回非 JSON 已加固：接受 Markdown 围栏/前后解释文字，仍不可解析时 `invalid_json` 可重试（固定消息、无原文），结构/语义错误仍 fatal；首个 `{` 提取规则在解释文字先含对象片段时会落到 fatal 校验，属已知边界。
+- 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分）；分类准确率/延迟/提示注入抵抗仍未系统评测。模型偶发返回非 JSON 已加固：接受 Markdown 围栏/前后解释文字，仍不可解析时 `invalid_json` 可重试（固定消息、无原文），结构/语义错误仍 fatal；首个 `{` 提取规则在解释文字先含对象片段时会落到 fatal 校验，属已知边界。
 - 远端模型要求 item `cloud_policy=cloud_allowed`；2026-12-01 起新条目默认允许、旧条目由 core 迁移，core/CLI/MCP 均可设置（`capture_text.cloud_policy`、`update_item` patch、`--cloud-policy`），桌面 UI 尚无条目级入口。流水线可另选专用 provider+model（设置页「任务流水线 → 流水线模型」），失效选择回退活动模型。
 - 关系的 SQL 预筛使用 SQLite `lower()`，只保证 ASCII 大小写；Rust 的 Unicode 复核不能找回预筛漏掉的非 ASCII 大小写变体。后续可增加规范化标签索引。
 - 热门分类/标签的候选匹配集可能较大；当前会读取匹配集再排序 top-N，未做流式堆或独立候选上限。超大组件、超多叙事的性能未压测。
 - `narratives_for_item` 返回该条目的全部叙事，没有单独分页；`list_narratives` 为 1–200 分页。
 - 不支持任意第三方可执行工序、DAG、人工分类锁/建议复核或叙事编辑 UI。新增受信工序需实现 trait、注册并声明选项。
-- 设置变化影响之后执行的任务；成功历史任务不会被自动回填。未完成 run 的同 attempt 重入会重跑幂等工序。
+- 设置变化影响之后执行的任务；成功历史任务不会被自动回填。未完成 run 的同 attempt 重入会重跑幂等工序。`semantic_index` 也是 best-effort：provider 失败只跳过，不会为旧条目补写向量；需要重建实体向量时重跑该条目的 pipeline。
+- 实体向量表按 `(kind,key)` 覆盖，分类/标签改名后旧 key 不会自动删除（可能被其他条目继续使用）；叙事删除后旧向量行保留。`semantic_entity_search` 会按使用计数/叙事存在性把它们挡在命中之外，但表里不会清理，批量清理/重建实体向量的维护任务尚未提供。
+- 标签 key 统一小写，命中里的标签显示为小写形式（原文拼写只在条目标签里保留）。
 
 ## 测试
 
 | 范围 | 数量 | 覆盖 |
 | --- | ---: | --- |
-| registry | 7 | 注册排序、重复 id/ordinal、定义/默认值校验 |
-| settings | 12 | 默认、round-trip、严格非法、fail-closed、未知字段 |
+| registry | 8 | 注册排序、重复 id/ordinal、定义/默认值校验、cloud 门默认允许 |
+| settings | 15 | 默认、round-trip、严格非法、fail-closed、未知字段、旧 payload 缺新工序时补默认值、空列表/缺中间工序仍 fail-closed |
 | runner | 21 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开 |
 | classification | 19 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏 |
 | relation | 15 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开 |
-| narrative | 32 | 项目/旅行示例、多对多、增长/缩边/拆分、云过滤、快照冲突、读取、孤立单条/幂等/不覆盖多成员 |
-| model_json | 8 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
-| 合计 | **114** | **114 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
+| narrative | 32 | 项目/旅行示例、多对多、增长/缩边/拆分、云过滤、快照冲突、读取、孤立单条/幂等/不覆盖多成员、四道内建工序路径 |
+| semantic_index | 16 | 集成 13：分类/标签/叙事写入、二次运行不再嵌入、无 embedder/secret/旧 revision/云端拒绝（含 `allow_cloud=false`）跳过、provider 失败 skip、存储失败可重试、超长实体 `invalid_entity`、远端跳过含 local_only 成员的叙事、选项开关与叙事上限、标签 key 小写；单测 3：定义冻结、标题/摘要拼接 |
+| model_json | 7 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
+| 合计 | **133** | **133 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
 
-核心组合另有 `iw-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型三阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
+核心组合另有 `iw-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型四阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
 
 ## 变更记录
+
+- 2026-12-03（审查修正）：`semantic_index` 远端 embedder 跳过仍含 `local_only`/secret/已删除成员的叙事（记 `narratives_cloud_blocked`）；`index_entities` 错误按码分流（provider 失败 skip、超长实体 `invalid_entity` skip、存储错误可重试）；标签 key 统一小写；读取旧设置只在"已出现 stage 恰好是按 ordinal 的前缀"时补启用默认值，空列表与缺中间工序恢复 fail-closed。涉及 `crates/iw-pipeline/src/{semantic_index,settings}.rs`、`tests/{semantic_index,settings}.rs`；验证：`cargo test -p iw-pipeline` **133 passed / 0 failed**、workspace **1720 passed / 1 ignored**、clippy `-D warnings` 通过。
+
+- 2026-12-03：新增 `semantic_index`(40) 工序，把当前条目的分类、标签和所属叙事写入 `entity_embeddings`；`StageContext`/`PipelineRunner`/`PipelineHandler` 增加可选 embedder（builder 注入，不破坏既有调用），旧设置缺该工序时读取补默认值；embedding 失败按 skip 处理，不影响流水线成功。涉及 `crates/iw-pipeline/src/{semantic_index.rs,contracts.rs,registry.rs,runner.rs,handler.rs,settings.rs,lib.rs}`、`tests/{semantic_index.rs,registry.rs,settings.rs,narrative.rs}`；验证：`cargo test -p iw-pipeline` **122 passed / 0 failed**、workspace **1710 passed / 0 failed**。
 
 - 2026-12-02：桌面文件检索新增独立叙事浏览，core 复用 `list_narratives` 增加桌面 DTO 分页投影；叙事生成/存储/reconciliation 未改。涉及 `crates/iw-core/src/pipeline.rs`、`desktop/src/components/library-workspace/**`；验证：`iw-core/tests/pipeline.rs` **9 passed**、workspace **1674 passed**、前端 **218 passed**；真实模型质量与 WebView 未验收。
 - 2026-12-02：架构优化 Phase 2：`settings.rs` 的 app_metadata 读写收敛到共享 helper，新增 `save_settings_in(tx, &PipelineSettings)` 供上层同事务组合，`save_settings(db)` 校验后委托；损坏设置仍 fail-closed。涉及 `crates/iw-pipeline/src/settings.rs`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed**、workspace **1668 passed / 0 failed**。
@@ -106,5 +123,5 @@
 - 2026-12-01：`narrative_update` 支持孤立 target 的单条叙事：单成员组件调用一次模型，严格 1 条且 item_ids 只含 target；单成员 proposal 只匹配单成员 agent 叙事，不覆盖多成员叙事；结果增加 `standalone` 与 `relation_count`。涉及 `crates/iw-pipeline/src/narrative.rs`、`tests/narrative.rs`；验证：`cargo test -p iw-pipeline` **114 passed / 0 failed / 0 ignored**（narrative 32），真实模型单条 smoke 通过（`target/mcp-round18/standalone-narrative/`）。
 - 2026-12-01：`semantic_classification`/`narrative_update` 的 `allow_cloud` 默认改为 true（条目仍需 `cloud_allowed`，secret 永不发送）；配合 core 的云端默认迁移和流水线专用模型选择。涉及 `crates/iw-pipeline/src/registry.rs`；验证：`iw-pipeline` 测试通过，全 workspace **1647 passed / 0 failed / 0 ignored**。
 - 2026-12-01：新增容错 JSON 提取 `model_json::parse_object`（Markdown 围栏、前后解释文字、平衡对象），分类/叙事共用；`invalid_json` 改为可重试（结构/语义错误仍 fatal），错误固定消息不泄漏模型原文。涉及 `crates/iw-pipeline/src/{lib,model_json,classification,narrative}.rs`、`crates/iw-pipeline/tests/{classification,narrative}.rs`；验证：`cargo test -p iw-pipeline` **108 passed / 0 failed / 0 ignored**（含 fake provider first=retry_wait → second=succeeded），clippy/fmt 通过。
-- 2026-12-01：按第 18 轮清单 §10 用隔离的真实模型验证项目/旅行叙事、同一 item 多叙事、增长与缩边/拆分；记录模型偶发 `invalid_json` 与 item `cloud_policy` 无公开入口的缺口。涉及 `docs/mcp-verification-round18.md`、本文件；验证：MCP 读取 + 外部 Worker，最终 12 个叙事（项目 4、旅行 8），证据 `target/mcp-round18/V11-model/`。
+- 2026-12-01：用隔离的真实模型验证项目/旅行叙事、同一 item 多叙事、增长与缩边/拆分；记录模型偶发 `invalid_json` 与 item `cloud_policy` 无公开入口的缺口。涉及本文件；验证：MCP 读取 + 外部 Worker，最终 12 个叙事（项目 4、旅行 8），证据 `target/mcp-round18/V11-model/`。
 - 2026-11-30：新增 `iw-pipeline` 的注册/设置/执行/日志、Agent 分类、动态关系和多对多叙事，接入 core worker 与 facade；涉及 `crates/iw-pipeline/`、`crates/iw-core/`、`crates/iw-parsing/`、`crates/iw-storage/`；验证：`cmd /c scripts\check.cmd` → workspace **1605 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径），其中 pipeline 97、核心流水线 7。

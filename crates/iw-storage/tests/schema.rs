@@ -45,10 +45,11 @@ fn downgrade_to_v1(path: &std::path::Path) {
              DROP TABLE IF EXISTS narrative_items;
              DROP TABLE IF EXISTS narratives;
              DROP TABLE IF EXISTS item_relations;
+             DROP TABLE IF EXISTS entity_embeddings;
              DROP TABLE locks;
              PRAGMA user_version = 1;",
         )
-        .expect("drop v2/v3 additions and restore version 1");
+        .expect("drop v2/v3/v4 additions and restore version 1");
 }
 
 fn persisted_version(db: &Db) -> i32 {
@@ -63,7 +64,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), 4);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -246,10 +247,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 3);
+        assert_eq!(db.schema_version(), 4);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), 4);
     assert!(
         db.read(|connection| {
             connection
@@ -286,7 +287,7 @@ fn a_newer_schema_version_is_rejected() {
 }
 
 #[test]
-fn schema_v1_upgrade_preserves_jobs_and_creates_v2_v3_tables() {
+fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     let dir = TempDataDir::new();
     let path = dir.path().join("infoworld.db");
     {
@@ -296,7 +297,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_v2_v3_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to v2");
-    assert_eq!(persisted_version(&db), 3);
+    assert_eq!(persisted_version(&db), 4);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -317,7 +318,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_v2_v3_tables() {
                     "SELECT COUNT(*) FROM sqlite_master
                      WHERE type = 'table' AND (
                          name LIKE 'pipeline_%' OR name IN (
-                             'item_relations', 'narratives', 'narrative_items'
+                             'item_relations', 'narratives', 'narrative_items', 'entity_embeddings'
                          )
                      )",
                     [],
@@ -325,8 +326,8 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_v2_v3_tables() {
                 )
                 .map_err(|error| iw_domain::IwError::storage(error.to_string()))
         })
-        .expect("v3 tables after migration");
-    assert_eq!(additions, 6);
+        .expect("v2/v3/v4 tables after migration");
+    assert_eq!(additions, 7);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 }
@@ -353,7 +354,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 3);
+    assert_eq!(persisted_version(&db), 4);
     let jobs: i64 = db
         .read(|connection| {
             connection

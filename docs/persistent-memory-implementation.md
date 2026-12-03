@@ -3,8 +3,8 @@
 > **实现现状（M8，2026-11-29）：本文写于 Python 核心时期，是与当时实现对齐的设计/契约；Python 实现已删除，当前为 Rust 实现。** 对应现状见 modules/rust-memory.md。
 
 > 文档类型：实施计划 + 跨层契约（本轮交付用）。设计依据：`docs/persistent-memory-design.md`。
-> 交付后的真实状态写入 `docs/modules/memory.md`，审查记录见 `docs/implementation-review-round7.md`；本文只记录本轮拆分、文件边界与固定接口。
-> 状态：**已交付（P0–P3 核心）**。schema v5、jobs v2、`memory/` 模块、API/IPC/CLI/MCP/Agent 工具与测试均已落盘；未交付项见第 1 节与 `docs/modules/memory.md` 的「已知限制」。
+> 交付后的真实状态写入 `docs/modules/rust-memory.md`；本文只记录本轮拆分、文件边界与固定接口。
+> 状态：**已交付（P0–P3 核心）**。schema v5、jobs v2、`memory/` 模块、API/IPC/CLI/MCP/Agent 工具与测试均已落盘；未交付项见第 1 节与 `docs/modules/rust-memory.md` 的「已知限制」。
 
 ## 1. 本轮范围
 
@@ -41,7 +41,7 @@
 | S3 门面与任务（主代理） | `memory/service.py`、`memory/jobs.py`、`memory/__init__.py` |
 | S4 API/IPC | `api/application.py`、`api/serialization.py`、`ipc/protocol.py`、`ipc/application.py`、`tests/test_memory_api.py` |
 | S5 CLI/MCP/Agent | `cli.py`、`mcp_server.py`、`agent/tools.py`、`agent/registry.py`（仅 memory 工具相关）、`tests/test_memory_cli.py`、`tests/test_memory_mcp.py` |
-| S6 文档 | `docs/modules/memory.md`、`docs/modules/{storage,jobs,services-api,ipc-runtime,mcp,cli,agent}.md`、`docs/ipc-contract.md`、`README.md`、`docs/implementation-plan.md`、`docs/implementation-review-round7.md` |
+| S6 文档 | `docs/modules/rust-memory.md` 等模块文档、`README.md` |
 
 禁止：`git commit/push`、修改他人文件、修改 `memory/__init__.py`（主代理整合）、真实用户数据目录（测试一律 `tmp_path`）、绕过应用服务直接写库（模块内部即服务层，允许参数化 SQL）。
 

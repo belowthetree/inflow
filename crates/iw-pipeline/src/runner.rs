@@ -95,6 +95,7 @@ pub struct PipelineRunner {
     registry: PipelineRegistry,
     settings: crate::contracts::PipelineSettings,
     provider: Option<Arc<dyn ChatProvider>>,
+    embedder: Option<Arc<dyn iw_rag::EmbeddingProvider>>,
     remote_provider: bool,
 }
 
@@ -137,8 +138,20 @@ impl PipelineRunner {
             registry,
             settings,
             provider,
+            embedder: None,
             remote_provider,
         }
+    }
+
+    /// Inject the embedding provider used by stages that derive vectors.
+    ///
+    /// This is a builder instead of a constructor argument so the existing
+    /// pipeline call sites (and tests that do not need vectors) stay source
+    /// compatible. A `None` embedder makes `semantic_index` skip cleanly.
+    #[must_use]
+    pub fn with_embedder(mut self, embedder: Option<Arc<dyn iw_rag::EmbeddingProvider>>) -> Self {
+        self.embedder = embedder;
+        self
     }
 
     /// Execute one claimed job and persist its pipeline projection.
@@ -212,6 +225,7 @@ impl PipelineRunner {
                 self.provider.clone(),
                 self.remote_provider,
             );
+            context.embedder = self.embedder.clone();
             let outcome = stage.execute(&mut context);
             match outcome {
                 Ok(outcome) => {

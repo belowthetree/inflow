@@ -1,8 +1,8 @@
 # 存储层（Rust `iw-storage`）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §7（数据契约）、§8 M1、§9（不变量）
+> 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**schema v3 已交付（2026-11-30）**。在既有 WAL/事务/索引之上新增流水线运行、工序日志、动态关系和多对多叙事六表；分类 CAS 供 Agent 派生写使用。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**schema v4 已交付（2026-12-03）**。在 v3 的流水线/关系/叙事之上新增分类、标签、叙事的语义实体向量表；v3 其余不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,12 +17,13 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL（34 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=3`、v1/v2 升级与流水线/关系/叙事表 |
+| `src/schema.rs` | 全库唯一当前 DDL（35 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=4`、v1/v2/v3 升级与流水线/关系/叙事/实体向量表 |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
 | `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
 | `src/index.rs` | 索引代际状态机、`Chunker` trait、重建/单文档索引/旧代际裁剪 |
 | `src/vectors.rs` | `Embedder` trait、f32 BLOB、点积检索、嵌入代际与增量补建 |
+| `src/entity_vectors.rs` | 分类/标签/叙事实体向量：按 provider/model/维度身份写入、跳过未变化文本、余弦近邻查询、使用计数与"仍在使用"（live）计数 |
 | `src/objects.rs` | SHA-256 内容寻址对象库（原子写、物理去重、临时文件清理） |
 | `src/paths.rs` | 数据目录优先级、`bootstrap.json`、`DataPaths`、`prepare_data_dir`（建目录 + ACL 门禁） |
 | `src/platform/mod.rs`、`win.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows 真实实现（DPAPI + SDDL）与 fail-closed 空实现 |
@@ -43,15 +44,15 @@
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
 
-### schema v3（`PRAGMA user_version = 3`）
+### schema v4（`PRAGMA user_version = 4`）
 
-一张当前 DDL 加显式版本分支。v3 在 v2 的 items/jobs/locks 基础上新增六表：`pipeline_runs`（每任务输入修订/设置快照/终态）、`pipeline_stage_runs`（按 attempt 保存阶段结果和错误）、`pipeline_logs`（有界结构化日志）、`item_relations`（规范化无向边和共享分类/标签证据）、`narratives`、`narrative_items`（多对多索引）。v1/v2 打开时在 `BEGIN IMMEDIATE` 中补 locks（若需要）和六表、推进 v3，旧业务行不改写；并发 opener 幂等，失败回滚。
+v4 在 v3 上新增 `entity_embeddings(kind, entity_key, text_hash, provider_id, model, dimensions, vector, updated_at)`，`kind` 限定 `category`/`tag`/`narrative`，主键 `(kind, entity_key)`；向量按当前 embedding 身份覆盖，读路径按身份过滤，旧身份行忽略而不是混排。v3 的流水线六表（`pipeline_runs`、`pipeline_stage_runs`、`pipeline_logs`、`item_relations`、`narratives`、`narrative_items`）保持不变。v1/v2/v3 打开时在 `BEGIN IMMEDIATE` 中补 locks、流水线六表和实体向量表并推进 v4；旧业务行不改写，并发 opener 幂等，失败回滚。
 
 schema v2 的历史差异（仍有意义）：
 
 | 维度 | Python | 这里 | 理由 |
 | --- | --- | --- | --- |
-| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 3`；v1/v2→v3 补 locks 与流水线六表，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；显式 immediate 分支 |
+| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 4`；v1/v2/v3→v4 补 locks、流水线六表与 `entity_embeddings`，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；显式 immediate 分支 |
 | 时间 | ISO-8601 `TEXT` | `INTEGER` UTC 微秒 | 可排序、更紧凑、无解析步骤（§7.2） |
 | FTS | 试 `trigram`，退回 `unicode61` | 恒为 `trigram` | bundled SQLite 必有 FTS5；S6 证明 trigram 严格更优 |
 | `job_metadata` | 独立表 | 并入 `app_metadata` | §7.1 |
@@ -59,7 +60,7 @@ schema v2 的历史差异（仍有意义）：
 
 `app_metadata` 里固定写入 `fts_tokenizer = trigram`；打开既有库时读回校验，缺失或不符 → `schema_error`（不允许"猜"分词器）。`schema::TABLES` 是可枚举的表清单，schema 一致性测试与 `verify_schema` 都用它。
 
-M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v3 当前为 **34 张普通表 + 2 张 FTS 虚表**；所有新表均有外键/JSON/状态约束，关系端点固定 `from_item_id < to_item_id`，叙事成员使用复合主键。
+M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v4 当前为 **35 张普通表 + 2 张 FTS 虚表**；所有新表均有外键/JSON/状态约束，关系端点固定 `from_item_id < to_item_id`，叙事成员使用复合主键，实体向量表用 `length(vector) = dimensions * 4` 约束 BLOB 宽度。
 
 ### 仓储（`repositories`）
 
@@ -156,7 +157,8 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `iw-storage/tests/schema.rs` | 13 | 全表与 locks/pipeline 六表存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v3 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `iw-storage/tests/schema.rs` | 14 | 全表与 locks/pipeline 六表/entity_embeddings 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v4 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `src/entity_vectors.rs` 单测 | 5 | 实体向量写入/近邻排序、身份变化隐藏旧行、空条目跳过与失败不写入、超长 key/text 拒绝、重复索引为 no-op、live 计数忽略已停用标签/已删除叙事 |
 | `iw-storage/tests/repositories.rs` | 20 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组 |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
@@ -172,6 +174,10 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-03（审查修正）：`entity_vectors` 新增 `live_entity_count`（当前身份下仍在使用的实体数：分类/标签至少一个可见条目、叙事仍存在），`search_entities` 遇到无法解码或宽度不符的 BLOB 行改为跳过而不是整次报错；单测增至 5 项。涉及 `crates/iw-storage/src/entity_vectors.rs`；验证：`cargo test -p iw-storage --lib` **12 passed**、workspace **1720 passed / 1 ignored**。
+
+- 2026-12-03：schema 升 v4，新增 `entity_embeddings` 实体向量表与 `entity_vectors` 模块（分类/标签/叙事向量、身份过滤、跳未变化文本、近邻与使用计数）；v1/v2/v3 升级补表并推进 v4。涉及 `crates/iw-storage/src/{schema,db,lib,entity_vectors}.rs`、`tests/schema.rs`；验证：`cargo test -p iw-storage` 通过、`scripts\check.cmd` **1710 passed / 0 failed**。
 
 - 2026-12-03：新增 `rebuild_with_progress`（逐批 chunk 回调，`rebuild` 保持 no-op 包装）；`embed_rows_with_progress` 在每批后报告已完成/总数。`tests/vectors.rs` 新增单调进度用例。涉及 `crates/iw-storage/src/vectors.rs`、`tests/vectors.rs`；验证：`cargo test -p iw-storage --test vectors` → **40 passed / 0 failed**。
 

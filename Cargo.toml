@@ -1,4 +1,4 @@
-# InfoWorld Rust workspace (target architecture, see docs/rust-core-rewrite-plan.md).
+# InfoWorld Rust workspace (module docs: docs/README.md).
 #
 # Layout rules that every crate must respect:
 #   * members are discovered by the `crates/*` glob, so adding a crate needs no

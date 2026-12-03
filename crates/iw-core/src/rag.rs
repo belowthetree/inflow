@@ -146,6 +146,96 @@ impl IwCore {
         Ok(payload)
     }
 
+    /// Semantic search over pipeline entities (categories, tags, narratives).
+    ///
+    /// The query is embedded with the configured embedding provider and
+    /// compared against the entity vectors written by the `semantic_index`
+    /// pipeline stage. `kind` is `category`, `tag` or `narrative`; hidden secret
+    /// and deleted items never contributed such vectors in the first place.
+    ///
+    /// `total` counts the entities of that kind that are still in use under the
+    /// current embedding identity. A category or tag no visible item uses any
+    /// more (a renamed label, a deleted item) is left out of `hits`; a narrative
+    /// that no longer exists is left out too.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an unknown kind or limit, `invalid_query` for a
+    /// blank query, `embedding_unavailable` when the configured provider is not
+    /// installed, plus provider/storage failures.
+    pub fn semantic_entity_search(&self, query: &str, kind: &str, limit: u32) -> Result<Value> {
+        let kind = iw_storage::entity_vectors::EntityKind::parse(kind)?;
+        let settings = self.load_rag_state()?;
+        let embedder = self.embedder(&settings.embedding)?;
+        if !embedder.available() {
+            return Err(IwError::new(
+                ErrorCode::EmbeddingUnavailable,
+                "the embedding provider for semantic entity search is unavailable",
+            )
+            .with_detail("provider", embedder.provider_id().to_owned()));
+        }
+        let hits = iw_storage::entity_vectors::search_entities(
+            self.db(),
+            embedder.as_ref(),
+            query,
+            kind,
+            limit,
+        )?;
+        let total =
+            iw_storage::entity_vectors::live_entity_count(self.db(), embedder.as_ref(), kind)?;
+        let hits = self.db().read(|connection| {
+            let mut out = Vec::with_capacity(hits.len());
+            for hit in hits {
+                let (title, summary, item_count) = match kind {
+                    iw_storage::entity_vectors::EntityKind::Category
+                    | iw_storage::entity_vectors::EntityKind::Tag => (
+                        Some(hit.key.clone()),
+                        None,
+                        iw_storage::entity_vectors::usage_count(connection, kind, &hit.key)?,
+                    ),
+                    iw_storage::entity_vectors::EntityKind::Narrative => {
+                        let Some(narrative) = iw_pipeline::store::narrative(connection, &hit.key)?
+                        else {
+                            continue;
+                        };
+                        (
+                            Some(narrative.title.clone()),
+                            Some(narrative.summary.clone()),
+                            narrative.item_ids.len() as u64,
+                        )
+                    }
+                };
+                // A label no visible item uses any more is stale derived data:
+                // the vector row survives a rename or a delete, the entity does not.
+                if item_count == 0
+                    && !matches!(kind, iw_storage::entity_vectors::EntityKind::Narrative)
+                {
+                    continue;
+                }
+                out.push(json!({
+                    "kind": kind.as_str(),
+                    "key": hit.key,
+                    "score": hit.score,
+                    "title": title,
+                    "summary": summary,
+                    "item_count": item_count,
+                }));
+            }
+            Ok(out)
+        })?;
+        Ok(json!({
+            "query": query,
+            "kind": kind.as_str(),
+            "provider_id": embedder.provider_id(),
+            "model": embedder.model(),
+            "dimensions": embedder.dimensions(),
+            "total": total,
+            "hits": hits,
+            "degraded": false,
+            "degraded_reason": Option::<String>::None,
+        }))
+    }
+
     /// Answer `question` from retrieved evidence and return a stable payload.
     ///
     /// `mode` is `auto` (LLM when available, extractive otherwise), `llm`

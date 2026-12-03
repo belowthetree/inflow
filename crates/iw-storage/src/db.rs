@@ -419,9 +419,10 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     }
 
     // v1 → v2 adds cross-process locks; v2 → v3 adds pipeline runs/logs,
-    // dynamic relations and narratives. One immediate transaction serialises
-    // concurrent openers; IF NOT EXISTS makes an opener that read the old
-    // version before waiting harmless, and no existing row is rewritten.
+    // dynamic relations and narratives; v3 → v4 adds the semantic entity
+    // embedding table. One immediate transaction serialises concurrent openers;
+    // IF NOT EXISTS makes an opener that read the old version before waiting
+    // harmless, and no existing row is rewritten.
     if version < schema::SCHEMA_VERSION {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -433,8 +434,11 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
             .execute_batch(schema::PIPELINE_DDL)
             .map_err(|error| storage("failed to create the pipeline schema", &error))?;
         transaction
+            .execute_batch(schema::ENTITY_VECTORS_DDL)
+            .map_err(|error| storage("failed to create the entity embedding table", &error))?;
+        transaction
             .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
-            .map_err(|error| storage("failed to record schema version 3", &error))?;
+            .map_err(|error| storage("failed to record the schema version", &error))?;
         transaction
             .commit()
             .map_err(|error| storage("failed to commit the schema migration", &error))?;

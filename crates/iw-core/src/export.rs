@@ -528,7 +528,8 @@ mod tests {
                 vec![
                     "semantic_classification",
                     "relation_build",
-                    "narrative_update"
+                    "narrative_update",
+                    "semantic_index"
                 ]
             );
             let allow_cloud: Vec<&serde_json::Value> = stages
@@ -541,7 +542,11 @@ mod tests {
                         .filter(|option| option["key"] == "allow_cloud")
                 })
                 .collect();
-            assert_eq!(allow_cloud.len(), 2, "both agent stages opt in to cloud");
+            assert_eq!(
+                allow_cloud.len(),
+                3,
+                "both agent stages and the remote-embedding stage opt in to cloud"
+            );
             for option in allow_cloud {
                 assert_eq!(option["kind"], "boolean");
                 assert_eq!(option["default"], true);

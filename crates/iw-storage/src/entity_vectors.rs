@@ -1,0 +1,755 @@
+//! Semantic vectors for pipeline-derived entities.
+//!
+//! Chunk vectors answer "which text is close to this query"; this module answers
+//! the same question for the small, reusable labels the pipeline produces:
+//! item categories, tags and narrative titles/summaries. It is deliberately
+//! separate from [`crate::vectors`] because entities have no chunk generation,
+//! no per-item coverage counters and no rebuild window: one row per entity is
+//! overwritten when the embedding identity or the entity text changes.
+//!
+//! Vectors are assumed L2-normalised by [`Embedder`] (the same contract as
+//! [`crate::vectors`]), so similarity is a plain dot product. Reads are bound to
+//! the current provider id, model and width; rows left behind by an older
+//! embedding configuration are ignored instead of mixed into one ranking.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use chrono::Utc;
+use iw_domain::{ErrorCode, IwError, Result};
+use rusqlite::{params, OptionalExtension};
+use sha2::{Digest, Sha256};
+
+use crate::db::Db;
+use crate::vectors::{blob_to_vector, vector_to_blob, Embedder};
+
+/// Largest accepted entity key (category, tag or narrative UUID).
+pub const MAX_ENTITY_KEY_CHARS: usize = 200;
+
+/// Largest accepted text handed to the embedder for one entity.
+pub const MAX_ENTITY_TEXT_CHARS: usize = 8_000;
+
+/// Entities embedded per provider call.
+pub const MAX_ENTITY_BATCH: usize = 64;
+
+/// Smallest accepted semantic search limit.
+pub const MIN_SEARCH_LIMIT: u32 = 1;
+
+/// Largest accepted semantic search limit.
+pub const MAX_SEARCH_LIMIT: u32 = 100;
+
+/// What kind of pipeline entity a vector belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EntityKind {
+    /// The item's single category label.
+    Category,
+    /// One tag label.
+    Tag,
+    /// One narrative (keyed by its UUID).
+    Narrative,
+}
+
+impl EntityKind {
+    /// Every entity kind, in canonical order.
+    pub const ALL: [Self; 3] = [Self::Category, Self::Tag, Self::Narrative];
+
+    /// The stable snake_case wire/storage value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Category => "category",
+            Self::Tag => "tag",
+            Self::Narrative => "narrative",
+        }
+    }
+
+    /// Parse a stable wire value.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` with `details["field"] = "kind"` for anything else.
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "category" => Ok(Self::Category),
+            "tag" => Ok(Self::Tag),
+            "narrative" => Ok(Self::Narrative),
+            _ => Err(IwError::validation("kind", "unknown entity kind")),
+        }
+    }
+}
+
+impl fmt::Display for EntityKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// One entity text to embed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityEntry {
+    /// Entity kind.
+    pub kind: EntityKind,
+    /// Stable key: the category, the tag, or the narrative UUID.
+    pub key: String,
+    /// Text handed to the embedder.
+    pub text: String,
+}
+
+/// One semantic entity search hit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityHit {
+    /// Entity kind.
+    pub kind: EntityKind,
+    /// Stored entity key.
+    pub key: String,
+    /// Cosine similarity (vectors are normalised, so a plain dot product).
+    pub score: f64,
+}
+
+/// Embed and upsert every valid entity entry.
+///
+/// Entries are deduplicated by `(kind, key)` (first occurrence wins), blank
+/// keys/texts are skipped, and the provider is called in batches. The write is
+/// one transaction; an embedding failure leaves every previous row untouched.
+///
+/// Returns the number of rows written.
+///
+/// # Errors
+///
+/// `validation_error` for an over-long key/text, the provider's error, or
+/// `storage_error` when SQLite rejects the write.
+pub fn index_entities(db: &Db, embedder: &dyn Embedder, entries: &[EntityEntry]) -> Result<usize> {
+    let prepared = prepare_entries(entries)?;
+    if prepared.is_empty() {
+        return Ok(0);
+    }
+
+    let dimensions = embedder.dimensions();
+    if dimensions == 0 {
+        return Err(IwError::new(
+            ErrorCode::EmbeddingDimensionMismatch,
+            "the embedding provider reports zero dimensions",
+        ));
+    }
+
+    // Skip entities whose text and embedding identity did not change. Pipeline
+    // runs touch the same category/tag/narrative labels repeatedly; re-embedding
+    // them every time would make `semantic_index` the most expensive stage.
+    let provider_id = embedder.provider_id().to_owned();
+    let model = embedder.model().to_owned();
+    let prepared = db.read(|connection| {
+        let mut changed = Vec::new();
+        for entry in prepared {
+            let existing: Option<(String, String, String, i64)> = connection
+                .query_row(
+                    "SELECT text_hash, provider_id, model, dimensions FROM entity_embeddings
+                     WHERE kind = ?1 AND entity_key = ?2",
+                    params![entry.kind.as_str(), &entry.key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .map_err(|error| {
+                    IwError::storage(format!("failed to read an entity embedding: {error}"))
+                })?;
+            let hash = text_hash(&entry.text);
+            let unchanged =
+                existing.is_some_and(|(old_hash, old_provider, old_model, old_dims)| {
+                    old_hash == hash
+                        && old_provider == provider_id
+                        && old_model == model
+                        && old_dims == i64::from(dimensions)
+                });
+            if !unchanged {
+                changed.push((entry, hash));
+            }
+        }
+        Ok(changed)
+    })?;
+    if prepared.is_empty() {
+        return Ok(0);
+    }
+
+    let mut rows = Vec::with_capacity(prepared.len());
+    for batch in prepared.chunks(MAX_ENTITY_BATCH) {
+        let texts: Vec<String> = batch.iter().map(|(entry, _)| entry.text.clone()).collect();
+        let vectors = embedder.embed(&texts)?;
+        if vectors.len() != texts.len() {
+            return Err(IwError::new(
+                ErrorCode::EmbeddingProviderError,
+                "the embedding provider returned a wrong number of entity vectors",
+            ));
+        }
+        for ((entry, hash), vector) in batch.iter().zip(vectors) {
+            if vector.len() != dimensions as usize || vector.iter().any(|value| !value.is_finite())
+            {
+                return Err(IwError::new(
+                    ErrorCode::EmbeddingDimensionMismatch,
+                    "the embedding provider returned an invalid entity vector",
+                )
+                .with_detail("expected_dimensions", dimensions));
+            }
+            rows.push((
+                entry.kind,
+                entry.key.clone(),
+                hash.clone(),
+                vector_to_blob(&vector),
+            ));
+        }
+    }
+
+    let provider_id = embedder.provider_id().to_owned();
+    let model = embedder.model().to_owned();
+    let now = Utc::now().timestamp_micros();
+    db.write(|transaction| {
+        for (kind, key, hash, blob) in &rows {
+            transaction
+                .execute(
+                    "INSERT INTO entity_embeddings(
+                         kind, entity_key, text_hash, provider_id, model, dimensions, vector, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(kind, entity_key) DO UPDATE SET
+                         text_hash = excluded.text_hash,
+                         provider_id = excluded.provider_id,
+                         model = excluded.model,
+                         dimensions = excluded.dimensions,
+                         vector = excluded.vector,
+                         updated_at = excluded.updated_at",
+                    params![
+                        kind.as_str(),
+                        key,
+                        hash,
+                        provider_id,
+                        model,
+                        i64::from(dimensions),
+                        blob,
+                        now
+                    ],
+                )
+                .map_err(|error| {
+                    IwError::storage(format!("failed to write an entity embedding: {error}"))
+                })?;
+        }
+        Ok(())
+    })?;
+    Ok(rows.len())
+}
+
+/// Embed `query` and return the closest entities of one kind.
+///
+/// Only rows written by the current provider id, model and width are
+/// considered; a row whose stored vector cannot be decoded or has another width
+/// is skipped. The query uses [`Embedder::embed_query`] so a built-in model's
+/// query instruction is applied exactly like chunk retrieval.
+///
+/// # Errors
+///
+/// `invalid_query` for a blank/over-long query, `validation_error` for an
+/// out-of-range limit, the provider's error, or `storage_error`.
+pub fn search_entities(
+    db: &Db,
+    embedder: &dyn Embedder,
+    query: &str,
+    kind: EntityKind,
+    limit: u32,
+) -> Result<Vec<EntityHit>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(IwError::new(
+            ErrorCode::InvalidQuery,
+            "the semantic entity query is empty",
+        ));
+    }
+    if query.chars().count() > MAX_ENTITY_TEXT_CHARS {
+        return Err(IwError::new(
+            ErrorCode::InvalidQuery,
+            "the semantic entity query is too long",
+        )
+        .with_detail("maximum_chars", MAX_ENTITY_TEXT_CHARS));
+    }
+    if !(MIN_SEARCH_LIMIT..=MAX_SEARCH_LIMIT).contains(&limit) {
+        return Err(IwError::validation(
+            "limit",
+            format!("limit must be between {MIN_SEARCH_LIMIT} and {MAX_SEARCH_LIMIT}"),
+        ));
+    }
+
+    let query_vector = embedder.embed_query(query)?;
+    let dimensions = embedder.dimensions();
+    if query_vector.len() != dimensions as usize
+        || query_vector.iter().any(|value| !value.is_finite())
+    {
+        return Err(IwError::new(
+            ErrorCode::EmbeddingDimensionMismatch,
+            "the embedding provider returned an invalid query vector",
+        )
+        .with_detail("expected_dimensions", dimensions));
+    }
+
+    let provider_id = embedder.provider_id().to_owned();
+    let model = embedder.model().to_owned();
+    db.read(|connection| {
+        let mut statement = connection
+            .prepare(
+                "SELECT entity_key, vector FROM entity_embeddings
+                 WHERE kind = ?1 AND provider_id = ?2 AND model = ?3 AND dimensions = ?4",
+            )
+            .map_err(|error| {
+                IwError::storage(format!("failed to prepare an entity search: {error}"))
+            })?;
+        let rows = statement
+            .query_map(
+                params![kind.as_str(), provider_id, model, i64::from(dimensions)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .map_err(|error| {
+                IwError::storage(format!("failed to read entity embeddings: {error}"))
+            })?;
+        let mut hits = Vec::new();
+        for row in rows {
+            let (key, blob) = row.map_err(|error| {
+                IwError::storage(format!("failed to read an entity embedding: {error}"))
+            })?;
+            // A row whose BLOB cannot be decoded (only possible if the table was
+            // written without the width CHECK) or whose width does not match the
+            // current identity is skipped instead of failing the whole search.
+            let Ok(vector) = blob_to_vector(&blob) else {
+                continue;
+            };
+            if vector.len() != dimensions as usize {
+                continue;
+            }
+            let mut score = 0.0f64;
+            for (left, right) in query_vector.iter().zip(vector.iter()) {
+                score += f64::from(*left) * f64::from(*right);
+            }
+            hits.push(EntityHit {
+                kind,
+                key,
+                score: score.clamp(-1.0, 1.0),
+            });
+        }
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        hits.truncate(limit as usize);
+        Ok(hits)
+    })
+}
+
+/// Number of readable entity vectors for `kind` under the current identity.
+///
+/// # Errors
+///
+/// `storage_error` when the count cannot be read.
+pub fn entity_count(db: &Db, embedder: &dyn Embedder, kind: EntityKind) -> Result<u64> {
+    let provider_id = embedder.provider_id().to_owned();
+    let model = embedder.model().to_owned();
+    let dimensions = embedder.dimensions();
+    db.read(|connection| {
+        connection
+            .query_row(
+                "SELECT COUNT(*) FROM entity_embeddings
+                 WHERE kind = ?1 AND provider_id = ?2 AND model = ?3 AND dimensions = ?4",
+                params![kind.as_str(), provider_id, model, i64::from(dimensions)],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| {
+                IwError::storage(format!("failed to count entity embeddings: {error}"))
+            })
+            .and_then(|count| {
+                u64::try_from(count)
+                    .map_err(|_| IwError::storage("the stored entity embedding count is negative"))
+            })
+    })
+}
+
+/// Number of entity vectors for `kind` under the current identity whose entity
+/// is still in use.
+///
+/// A row survives a rename or a delete, so [`entity_count`] also counts labels
+/// no visible item uses any more. This is the number a search can actually
+/// return: a category or tag needs at least one visible item (same predicate as
+/// [`usage_count`]), a narrative must still exist.
+///
+/// # Errors
+///
+/// `storage_error` when the count cannot be read.
+pub fn live_entity_count(db: &Db, embedder: &dyn Embedder, kind: EntityKind) -> Result<u64> {
+    let provider_id = embedder.provider_id().to_owned();
+    let model = embedder.model().to_owned();
+    let dimensions = embedder.dimensions();
+    let in_use = match kind {
+        EntityKind::Category => {
+            "EXISTS (SELECT 1 FROM items i
+                     WHERE i.category = entity_embeddings.entity_key
+                       AND i.deleted_at IS NULL AND i.security_level <> 'secret')"
+        }
+        EntityKind::Tag => {
+            "EXISTS (SELECT 1 FROM items i, json_each(i.tags_json) AS tag
+                     WHERE lower(tag.value) = lower(entity_embeddings.entity_key)
+                       AND i.deleted_at IS NULL AND i.security_level <> 'secret')"
+        }
+        EntityKind::Narrative => {
+            "EXISTS (SELECT 1 FROM narratives n WHERE n.id = entity_embeddings.entity_key)"
+        }
+    };
+    let sql = format!(
+        "SELECT COUNT(*) FROM entity_embeddings
+         WHERE kind = ?1 AND provider_id = ?2 AND model = ?3 AND dimensions = ?4
+           AND {in_use}"
+    );
+    db.read(|connection| {
+        connection
+            .query_row(
+                &sql,
+                params![kind.as_str(), provider_id, model, i64::from(dimensions)],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| {
+                IwError::storage(format!("failed to count live entity embeddings: {error}"))
+            })
+            .and_then(|count| {
+                u64::try_from(count).map_err(|_| {
+                    IwError::storage("the stored live entity embedding count is negative")
+                })
+            })
+    })
+}
+
+/// How many visible items currently use a category/tag or belong to a narrative.
+///
+/// Secret and deleted items are excluded for categories/tags; narrative
+/// membership is returned as stored (the narrative itself filters visibility
+/// when it is read).
+///
+/// # Errors
+///
+/// `storage_error` when the count cannot be read.
+pub fn usage_count(connection: &rusqlite::Connection, kind: EntityKind, key: &str) -> Result<u64> {
+    let sql = match kind {
+        EntityKind::Category => {
+            "SELECT COUNT(*) FROM items
+             WHERE category = ?1 AND deleted_at IS NULL AND security_level <> 'secret'"
+        }
+        EntityKind::Tag => {
+            "SELECT COUNT(DISTINCT items.id) FROM items, json_each(items.tags_json) AS tag
+             WHERE lower(tag.value) = lower(?1) AND items.deleted_at IS NULL
+               AND items.security_level <> 'secret'"
+        }
+        EntityKind::Narrative => "SELECT COUNT(*) FROM narrative_items WHERE narrative_id = ?1",
+    };
+    connection
+        .query_row(sql, params![key], |row| row.get::<_, i64>(0))
+        .map_err(|error| IwError::storage(format!("failed to count entity usage: {error}")))
+        .and_then(|count| {
+            u64::try_from(count)
+                .map_err(|_| IwError::storage("the stored entity usage count is negative"))
+        })
+}
+
+fn prepare_entries(entries: &[EntityEntry]) -> Result<Vec<EntityEntry>> {
+    let mut unique: BTreeMap<(EntityKind, String), EntityEntry> = BTreeMap::new();
+    for entry in entries {
+        let key = entry.key.trim();
+        let text = entry.text.trim();
+        if key.is_empty() || text.is_empty() {
+            continue;
+        }
+        if key.chars().count() > MAX_ENTITY_KEY_CHARS {
+            return Err(IwError::validation(
+                "entity_key",
+                format!("entity_key must be at most {MAX_ENTITY_KEY_CHARS} characters"),
+            )
+            .with_detail("kind", entry.kind.as_str()));
+        }
+        if text.chars().count() > MAX_ENTITY_TEXT_CHARS {
+            return Err(IwError::validation(
+                "entity_text",
+                format!("entity_text must be at most {MAX_ENTITY_TEXT_CHARS} characters"),
+            )
+            .with_detail("kind", entry.kind.as_str()));
+        }
+        unique
+            .entry((entry.kind, key.to_owned()))
+            .or_insert_with(|| EntityEntry {
+                kind: entry.kind,
+                key: key.to_owned(),
+                text: text.to_owned(),
+            });
+    }
+    Ok(unique.into_values().collect())
+}
+
+fn text_hash(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iw_testkit::TempDataDir;
+
+    /// Three dimensions derived from the text so similar strings stay similar.
+    struct FakeEmbedder {
+        provider: &'static str,
+        model: &'static str,
+        fail: bool,
+    }
+
+    impl FakeEmbedder {
+        fn new() -> Self {
+            Self {
+                provider: "fake",
+                model: "fake-v1",
+                fail: false,
+            }
+        }
+    }
+
+    impl Embedder for FakeEmbedder {
+        fn provider_id(&self) -> &str {
+            self.provider
+        }
+
+        fn model(&self) -> &str {
+            self.model
+        }
+
+        fn dimensions(&self) -> u32 {
+            3
+        }
+
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            if self.fail {
+                return Err(IwError::new(
+                    ErrorCode::EmbeddingProviderError,
+                    "fake provider failure",
+                ));
+            }
+            Ok(texts
+                .iter()
+                .map(|text| {
+                    let mut vector = [0.0f32; 3];
+                    for (index, character) in text.chars().enumerate() {
+                        vector[index % 3] += (character as u32 % 13) as f32;
+                    }
+                    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+                    vector
+                        .iter()
+                        .map(|value| if norm > 0.0 { value / norm } else { 0.0 })
+                        .collect()
+                })
+                .collect())
+        }
+    }
+
+    fn open_db() -> (TempDataDir, Db) {
+        let dir = TempDataDir::new();
+        let db = Db::open(dir.path().join("infoworld.db")).expect("open");
+        (dir, db)
+    }
+
+    fn entry(kind: EntityKind, key: &str, text: &str) -> EntityEntry {
+        EntityEntry {
+            kind,
+            key: key.to_owned(),
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn entities_round_trip_and_are_ranked_by_similarity() {
+        let (_dir, db) = open_db();
+        let embedder = FakeEmbedder::new();
+        let entries = [
+            entry(EntityKind::Category, "预算管理", "预算管理"),
+            entry(EntityKind::Category, "项目规划", "项目规划"),
+            entry(EntityKind::Tag, "成本控制", "成本控制"),
+            entry(EntityKind::Narrative, "nar-1", "项目预算与成本控制"),
+        ];
+        assert_eq!(index_entities(&db, &embedder, &entries).expect("index"), 4);
+        // Re-running with the same text/identity is a no-op.
+        assert_eq!(
+            index_entities(&db, &embedder, &entries).expect("reindex"),
+            0
+        );
+
+        let hits = search_entities(&db, &embedder, "预算", EntityKind::Category, 10)
+            .expect("search categories");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].kind, EntityKind::Category);
+        // Ranking is deterministic and every hit belongs to the requested kind.
+        assert!(hits.iter().all(|hit| hit.kind == EntityKind::Category));
+        assert!(hits[0].score >= hits[1].score);
+
+        let narratives = search_entities(&db, &embedder, "预算", EntityKind::Narrative, 10)
+            .expect("search narratives");
+        assert_eq!(narratives.len(), 1);
+        assert_eq!(narratives[0].key, "nar-1");
+        assert_eq!(
+            entity_count(&db, &embedder, EntityKind::Tag).expect("count"),
+            1
+        );
+    }
+
+    #[test]
+    fn identity_changes_hide_old_rows_and_upserts_replace_text() {
+        let (_dir, db) = open_db();
+        let first = FakeEmbedder::new();
+        index_entities(
+            &db,
+            &first,
+            &[entry(EntityKind::Category, "预算", "预算管理")],
+        )
+        .expect("index");
+        let hits = search_entities(&db, &first, "预算", EntityKind::Category, 10).expect("search");
+        assert_eq!(hits.len(), 1);
+
+        let other = FakeEmbedder {
+            model: "fake-v2",
+            ..FakeEmbedder::new()
+        };
+        assert_eq!(
+            search_entities(&db, &other, "预算", EntityKind::Category, 10)
+                .expect("search new identity")
+                .len(),
+            0
+        );
+        index_entities(
+            &db,
+            &other,
+            &[entry(EntityKind::Category, "预算", "预算管理")],
+        )
+        .expect("reindex");
+        assert_eq!(
+            search_entities(&db, &other, "预算", EntityKind::Category, 10)
+                .expect("search")
+                .len(),
+            1
+        );
+        assert_eq!(
+            entity_count(&db, &first, EntityKind::Category).expect("count"),
+            0
+        );
+    }
+
+    #[test]
+    fn blank_entries_are_skipped_and_failures_leave_rows_untouched() {
+        let (_dir, db) = open_db();
+        let embedder = FakeEmbedder::new();
+        assert_eq!(
+            index_entities(
+                &db,
+                &embedder,
+                &[
+                    entry(EntityKind::Tag, " ", "x"),
+                    entry(EntityKind::Tag, "x", " "),
+                    entry(EntityKind::Tag, "有效", "有效"),
+                ]
+            )
+            .expect("index"),
+            1
+        );
+        let failing = FakeEmbedder {
+            fail: true,
+            ..FakeEmbedder::new()
+        };
+        assert!(
+            index_entities(&db, &failing, &[entry(EntityKind::Tag, "新标签", "新标签")]).is_err()
+        );
+        assert_eq!(
+            entity_count(&db, &embedder, EntityKind::Tag).expect("count"),
+            1
+        );
+
+        let error =
+            search_entities(&db, &embedder, "  ", EntityKind::Tag, 10).expect_err("blank query");
+        assert_eq!(error.code(), ErrorCode::InvalidQuery);
+        let error =
+            search_entities(&db, &embedder, "x", EntityKind::Tag, 0).expect_err("zero limit");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+    }
+
+    #[test]
+    fn over_long_keys_and_texts_are_rejected() {
+        let (_dir, db) = open_db();
+        let embedder = FakeEmbedder::new();
+        let key = "k".repeat(MAX_ENTITY_KEY_CHARS + 1);
+        let error = index_entities(&db, &embedder, &[entry(EntityKind::Tag, &key, "text")])
+            .expect_err("long key");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        let text = "t".repeat(MAX_ENTITY_TEXT_CHARS + 1);
+        let error = index_entities(&db, &embedder, &[entry(EntityKind::Tag, "k", &text)])
+            .expect_err("long text");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+    }
+
+    #[test]
+    fn live_counts_ignore_labels_no_visible_item_uses() {
+        let (_dir, db) = open_db();
+        let embedder = FakeEmbedder::new();
+        index_entities(
+            &db,
+            &embedder,
+            &[
+                entry(EntityKind::Category, "预算管理", "预算管理"),
+                entry(EntityKind::Category, "已停用分类", "已停用分类"),
+                entry(EntityKind::Tag, "成本控制", "成本控制"),
+                entry(EntityKind::Tag, "孤立标签", "孤立标签"),
+                entry(
+                    EntityKind::Narrative,
+                    "33333333-3333-4333-8333-333333333333",
+                    "项目预算与成本控制",
+                ),
+                entry(
+                    EntityKind::Narrative,
+                    "44444444-4444-4444-8444-444444444444",
+                    "已删除叙事",
+                ),
+            ],
+        )
+        .expect("index");
+        db.write(|transaction| {
+            transaction
+                .execute_batch(
+                    "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                        current_revision, created_at, updated_at, category, tags_json)
+                     VALUES ('11111111-1111-4111-8111-111111111111', '预算复盘', 'note', 'normal',
+                             'cloud_allowed', 1, 1, 1, '预算管理', '[\"成本控制\"]'),
+                            ('22222222-2222-4222-8222-222222222222', '已删除条目', 'note', 'normal',
+                             'cloud_allowed', 1, 1, 1, '已停用分类', '[\"孤立标签\"]');
+                     UPDATE items SET deleted_at = 1
+                      WHERE id = '22222222-2222-4222-8222-222222222222';
+                     INSERT INTO narratives (id, title, purpose_key, purpose, summary, status, origin,
+                                             algorithm_version, revision, created_at, updated_at)
+                     VALUES ('33333333-3333-4333-8333-333333333333', '项目预算', 'project', '复盘',
+                             '控制成本', 'active', 'agent', 1, 1, 1, 1);",
+                )
+                .map_err(|error| IwError::storage(error.to_string()))?;
+            Ok(())
+        })
+        .expect("seed visible rows");
+
+        for kind in EntityKind::ALL {
+            assert_eq!(
+                entity_count(&db, &embedder, kind).expect("rows"),
+                2,
+                "{kind}"
+            );
+            assert_eq!(
+                live_entity_count(&db, &embedder, kind).expect("live"),
+                1,
+                "{kind}"
+            );
+        }
+    }
+}

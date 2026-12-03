@@ -1,6 +1,6 @@
 # Rust RAG 与模型接入（M4 `iw-rag`）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M4、§9、§10；任务卡与审查见 [`../implementation-review-round13.md`](../implementation-review-round13.md)
+> 相关设计：[`../rag-agent-mcp-design.md`](../rag-agent-mcp-design.md)、[`../ui-multi-provider-design.md`](../ui-multi-provider-design.md)、[`../ui-model-discovery.md`](../ui-model-discovery.md)
 > 覆盖代码：`crates/iw-rag/`
 > 状态：**已交付（2026-11-29，M4 T0–T8 全部通过）**
 
@@ -77,7 +77,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - `AnswerService` 保留完整 RagAnswer 字段：auto/extractive/llm、检索 degraded、无证据/空回复/INSUFFICIENT_EVIDENCE 的 no_answer、真实引用与非法引用剥离/警告；抽取每块 2 句/总共 5 句/900 字，LLM 回复 4000 字并标记 truncated，弱向量不冒充证据。
 - 远端 openai_compatible/opencode_go 在组装 prompt 前逐条排除非 cloud_allowed；全排除不调用模型并报告 `cloud_policy_excluded`。Ollama 本地内容不按远端过滤，secret 由检索层不可见。实际捕获 messages 的测试覆盖这些边界。
 - IwCore 每次 worker pass 同时注册 ParseHandler/EmbedHandler，parse 成功/已有文档幂等路径同事务确保 embed 任务；capture_text 的 item/source/document/revision/chunks 与 embed 入队同事务，返回 job id。embed 用 `DERIVED_JOB_PRIORITY=-1`，低于 source parse 的 0，避免同时间戳顺序倒置。
-- core 提供 hybrid/ask/rag settings/status/vector rebuild/model settings/独立密钥/草稿发现与探测；模型状态只有 `api_key_configured/source` 等配置状态，真实 key 只在 SecretFile→ChatProvider 内存在。完整用例与真库闭环在 `iw-core/tests/rag.rs`。
+- core 提供 hybrid/ask/rag settings/status/vector rebuild/model settings/独立密钥/草稿发现与探测；模型状态只有 `api_key_configured/source` 等配置状态，真实 key 只在 SecretFile→ChatProvider 内存在。`semantic_entity_search(query, kind, limit)` 复用当前 embedding provider 与 `iw_storage::entity_vectors`，对流水线写入的分类/标签/叙事向量做余弦检索，返回 provider/model/dimensions、total（仍在使用的实体数）、命中 label/score/item_count；未知 kind 与空查询分别返回 validation/invalid_query，provider 不可用返回 `embedding_unavailable`。完整用例与真库闭环在 `iw-core/tests/rag.rs`。
 
 ## 不变量与安全约束
 
@@ -105,6 +105,8 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-03：核心新增 `semantic_entity_search`，复用当前 embedding provider 读取流水线实体向量（分类/标签/叙事）；查询向量使用 `embed_query`（BGE query 前缀），结果附 usage count 与叙事标题/摘要；未知 kind/空查询/provider 不可用分别报错。涉及 `crates/iw-core/src/rag.rs`、`crates/iw-core/tests/rag.rs`；验证：定向 **1 passed**、workspace **1710 passed / 0 failed**。
 
 - 2026-12-03：内置 ONNX 向量模型新增 GPU 支持：`embedding.device`（`auto`/`cpu`，默认 auto）、Windows DirectML 执行提供器（`fastembed/directml` + `ort/directml`）、会话创建与推理双重 CPU 回退、`DeviceReport`/`EmbeddingPage.runtime` 设备状态、provider 缓存键含设备、CLI `--embedding-device`、安装包 DirectML 1.15+ staging。涉及 `crates/iw-rag/src/{builtin/provider.rs,contracts.rs,settings/**,embeddings.rs,lib.rs}`、`crates/iw-rag/tests/{settings.rs,remote_embeddings.rs,gpu_embedding.rs}`、`crates/iw-core/src/{dto.rs,rag.rs,export.rs}`、`crates/iw-cli/src/cli/{args.rs,index_rag.rs}`、`desktop/src/**`、`desktop/src-tauri/{build.rs,tauri.conf.json}`、`scripts/prepare-tauri-bundle.ps1`；验证：真实 DirectML bge-m3 int8 **8.5–8.8 ms/text**、`scripts\check.cmd` **1695 passed / 0 failed**、桌面 Rust **20 passed**、前端 **246 passed** + typecheck。
 

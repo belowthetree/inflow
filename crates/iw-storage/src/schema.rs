@@ -1,4 +1,5 @@
-//! The current v3 schema (plan §7 and `docs/pipeline-narrative-design.md`).
+//! The current v4 schema (plan §7, `docs/pipeline-narrative-design.md` and the
+//! semantic entity index).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -19,7 +20,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -205,6 +206,34 @@ pub(crate) const PIPELINE_DDL: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_narrative_items_item
         ON narrative_items(item_id, narrative_id);
+";
+
+/// Semantic vectors for pipeline-derived entities (categories, tags and
+/// narratives), introduced in schema v4.
+///
+/// One row per entity per current embedding identity. A provider/model/width
+/// change overwrites the row; rows for entities that are no longer produced are
+/// left in place and are ignored by identity-filtered reads (they are cheap and
+/// avoid deleting a label another item may still use).
+pub(crate) const ENTITY_VECTORS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS entity_embeddings (
+        kind TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        text_hash TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (kind, entity_key),
+        CHECK (kind IN ('category', 'tag', 'narrative')),
+        CHECK (length(entity_key) BETWEEN 1 AND 200),
+        CHECK (length(text_hash) = 64),
+        CHECK (dimensions > 0),
+        CHECK (length(vector) = dimensions * 4)
+    );
+    CREATE INDEX IF NOT EXISTS idx_entity_embeddings_kind
+        ON entity_embeddings(kind);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -963,6 +992,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     "CREATE INDEX idx_jobs_subject ON jobs(subject_type, subject_id, created_at DESC)",
     LOCKS_DDL,
     PIPELINE_DDL,
+    ENTITY_VECTORS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1005,4 +1035,5 @@ pub const TABLES: &[&str] = &[
     "item_relations",
     "narratives",
     "narrative_items",
+    "entity_embeddings",
 ];

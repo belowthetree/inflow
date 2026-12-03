@@ -2,13 +2,9 @@
 
 Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo workspace（`crates/iw-*`）+ Tauri 2 / React 桌面，**没有 Python 运行时、sidecar、命名管道或 `runtime/core.json`**。桌面、CLI 与 MCP 都调用同一个进程内 `IwCore`，数据默认保存在 `%USERPROFILE%\.infoworld`。
 
-> **当前开发状态（2026-12-03，第 27 轮）**：文件检索已按确认原型落地全部/分类/叙事三视图；设置新增「向量检索」、内置 ONNX 模型与**推理设备（自动优先 GPU / 仅 CPU）**，Windows 上通过 DirectML 使用显卡推理并在不可用时回退 CPU；下载/重建进度显示在应用窗口右上角，任务中心徽标改为正在运行数。桌面契约 51 command，前端 246 项、Rust workspace 1695 项、桌面 Rust 20 项测试通过。真实 Tauri WebView、安装包 GPU 链路与真实数据时序仍未验收。详见 [`docs/implementation-review-round27.md`](docs/implementation-review-round27.md)。
->
-> **第 18 轮任务流水线基线（2026-11-30）**：已新增可扩展任务流水线、Agent 分类/标签、动态关联、多对多叙事、流水线设置和任务详情。方案与审查见 [`docs/pipeline-narrative-design.md`](docs/pipeline-narrative-design.md)、[`docs/implementation-review-round18.md`](docs/implementation-review-round18.md)。真实模型质量与本轮新界面的真实 WebView 验收仍单列，不以组件测试冒充。
->
-> **M8 发布基线（2026-11-29）**：M0–M7 已交付，真实 GUI 已验收；M8 T1–T3 完成，最终门禁全绿：cargo 输出 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（含多进程测试子进程重复打印的 3 条，与 M7 同口径）、桌面 Rust **11 passed**、前端 **94 passed / 12 files** 且 typecheck/build 通过。NSIS/MSI **诊断安装包**（`pdfium.dll` + `infoworld` CLI，不含 whisper-cli、未签名）已生成并完成本机验收：中文+空格路径安装、安装路径 CLI/GUI 冒烟、非管理员卸载/重装/数据保留闭环均通过；默认 `npm run tauri build` 在缺真实 `whisper-cli.exe` 时明确失败。仍缺真实 whisper-cli/模型、代码签名与干净 Win11 验收，**M8 不标记交付，不能把当前产物当成已发布安装包**。详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) §7 与 [`docs/implementation-review-round17.md`](docs/implementation-review-round17.md)。
+> **当前开发状态（2026-12-03）**：文件检索已按确认原型落地全部/分类/叙事三视图；设置新增「向量检索」、内置 ONNX 模型与推理设备（Windows DirectML GPU，自动优先、失败回退 CPU）；流水线新增分类/标签/叙事实体向量（schema v4、`semantic_index` 工序），下载/重建进度显示在应用窗口右上角。桌面契约 51 command，前端 246 项、Rust workspace 1720 项（另有 1 项 opt-in 演示测试 ignored）、桌面 Rust 20 项测试通过。真实 Tauri WebView、安装包 GPU 链路与真实数据时序仍未验收；发布缺口（真实 whisper-cli/模型、代码签名、干净 Win11）见「当前边界」。
 
-文档入口：[`docs/README.md`](docs/README.md)（模块索引、设计/契约、审查记录）。总方案见 [`docs/rust-core-rewrite-plan.md`](docs/rust-core-rewrite-plan.md)，桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
+文档入口：[`docs/README.md`](docs/README.md)（模块索引、设计/契约）。总方案见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
 
 ## 当前可用能力
 
@@ -19,6 +15,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **任务流水线**：信息经 Agent 语义分类（单个分类 + 关键词标签）→ 动态关联（共享分类/标签评分与证据）→ 叙事更新（多个可能用途）；每道工序可启停、可配置并保存逐 attempt 结果/日志。云端处理默认允许（旧条目一次性迁移），并可在设置里从已配置模型中选择流水线专用模型；无模型时保留规则分类并明确跳过 Agent 工序。孤立条目（无任何动态关系）也会生成且只生成一条叙事。
 - **关联与叙事**：规范化无向关系只重建受影响边；叙事与信息是多对多索引，支持组件增长、缩边和拆分；核心可分页列出叙事或按条目反查，任务详情与文件检索的独立叙事视图均可浏览，成员可跳回原始条目；孤立条目有单条叙事。
 - **RAG**：内置哈希 embedding（离线、无模型）、**应用内 ONNX 本地推理（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2，模型按需下载到 `models/embeddings`；Windows 可选 DirectML GPU，默认自动优先 GPU、失败回退 CPU）**、OpenAI 兼容 / Ollama embedding 与聊天、FTS+向量 RRF 混合召回、预过滤、抽取式/LLM 回答与引用校验、`no_answer`、`cloud_policy` 逐条拦截（含远端 embedding 只索引 cloud_allowed）、多提供商模型设置与独立密钥（只写不读）。
+- **实体向量**：流水线 `semantic_index` 把条目的分类、标签和叙事写成独立实体向量（schema v4），供按分类/标签/叙事语义检索；远端 embedding 会跳过仍含 `local_only`/secret 成员的叙事，标签 key 统一小写。`IwCore::semantic_entity_search` 已提供（只返回仍在使用的实体），桌面/CLI 入口后续接入。
 - **Agent**：工具注册/风险分级/scope/确认/审计、无 LLM 时的确定性计划、有界工具调用循环、流式事件（`agent_start`/`agent_events`/`agent_cancel`）、会话与消息持久化；桌面 Agent 页支持增量回复、工具状态、停止与历史会话继续。
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；默认不采集行为、不存 query 文本、无历史回填。经 CLI/MCP/Agent 使用，**没有桌面记忆视图**。
 - **CLI**：`infoworld` 二进制，16 个顶级 / 31 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
@@ -124,7 +121,7 @@ cargo run -p iw-core --bin export
 ## 当前边界
 
 - **发布未完成**：已生成 NSIS/MSI 诊断安装包（真实 `pdfium.dll`/`infoworld` CLI，**缺 whisper-cli、未签名、不含模型**）；默认构建在缺 `whisper-cli.exe` 时失败。安装路径 GUI 启动、干净 Win11 验收、签名与 WebView2 离线分发仍未完成，当前不能声称已有可发布安装包（详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) §7）。
-- **未实机验证**：真实 whisper-cli + ggml 推理、真实 Tesseract、非 Windows 桌面交互、真实远端 embedding 端点（自动化只用本地 mock）。真实远端 LLM 已于 2026-12-01 在隔离目录验证分类/叙事场景（`docs/mcp-verification-round18.md` §10），但质量、延迟与提示注入未系统评测。PDF/Office/Windows OCR/ffmpeg 转码已在开发机实测。
+- **未实机验证**：真实 whisper-cli + ggml 推理、真实 Tesseract、非 Windows 桌面交互、真实远端 embedding 端点（自动化只用本地 mock）。真实远端 LLM 已于 2026-12-01 在隔离目录验证分类/叙事场景，但质量、延迟与提示注入未系统评测。PDF/Office/Windows OCR/ffmpeg 转码已在开发机实测。
 - 开发期 PDF 依赖本机 `pdfium.dll`（`IW_PDFIUM_DLL` 或应用目录）；仓库不再附带 spike/venv 内的原生库。
 - 向量检索默认暴力余弦扫描；ANN 索引、Reranker、中文 RAG 自动评测集未实现。
 - 默认本地哈希 embedding 是词法近似信号，不是语义模型；需要语义质量时在设置「向量检索」中下载内置 ONNX 模型（bge-small/bge-m3/MiniLM）或切换到 Ollama/OpenAI 兼容模型。ONNX Runtime 静态链接进桌面二进制，安装包体积与首次推理内存尚未在安装包上验收。

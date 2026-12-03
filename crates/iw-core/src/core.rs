@@ -1232,13 +1232,27 @@ impl WorkerHandlers {
                     .map(|(provider_id, model)| (provider_id.as_str(), model.as_str()));
                 let (provider, remote_provider) =
                     crate::rag::pipeline_chat_provider(&self.secrets, &rag, pipeline_model)?;
-                Ok(Arc::new(PipelineHandler::new(
-                    Arc::clone(&self.db),
-                    registry,
-                    settings,
-                    provider,
-                    remote_provider,
-                )))
+                // `semantic_index` derives vectors from the same configured
+                // embedding provider as chunk indexing. A provider that cannot
+                // be built (for example an unreachable remote endpoint) is not a
+                // pipeline failure: the stage records a skip.
+                let pipeline_embedder = {
+                    let root = self
+                        .root
+                        .join("models")
+                        .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR);
+                    iw_rag::build_embedding_provider_with_models(&rag.embedding, Some(&root)).ok()
+                };
+                Ok(Arc::new(
+                    PipelineHandler::new(
+                        Arc::clone(&self.db),
+                        registry,
+                        settings,
+                        provider,
+                        remote_provider,
+                    )
+                    .with_embedder(pipeline_embedder),
+                ))
             }
             JobType::MemoryBootstrap => Ok(Arc::new(MemoryBootstrapHandler::new(
                 Arc::clone(&self.db),

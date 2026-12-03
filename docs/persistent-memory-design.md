@@ -19,9 +19,9 @@
 
 当前核心 `SCHEMA_VERSION = 4`，v4 只新增 Agent 会话和消息，不包含记忆表（[database.py:21-297](../src/infoworld/storage/database.py#L21-L297)）。当前 `jobs.item_id` 是带 `ON DELETE CASCADE` 的非空外键，`Job` 领域模型也要求 UUID item id；现有任务类型只有 `parse_document` 和 `embed_document`（[repository.py:21-61](../src/infoworld/jobs/repository.py#L21-L61)、[models.py:51-56](../src/infoworld/jobs/models.py#L51-L56)、[models.py:111-139](../src/infoworld/jobs/models.py#L111-L139)）。因此全局记忆任务**不能假装直接复用现有 jobs**。
 
-Agent 工具经注册表执行 scope、写权限、高风险确认、输出限流和审计，历史消息不参与检索、向量索引或模型上下文（[modules/agent.md:86-104](modules/agent.md#L86-L104)）。`agent_ask` 当前不写历史，只有流式 `agent_start` 路径落库（[modules/agent.md:106-114](modules/agent.md#L106-L114)），所以行为采集不能只依赖 schema v4 历史表。
+Agent 工具经注册表执行 scope、写权限、高风险确认、输出限流和审计，历史消息不参与检索、向量索引或模型上下文。`agent_ask` 不写历史，只有流式 `agent_start` 路径落库（当前实现见 [`modules/rust-agent.md`](modules/rust-agent.md)），所以行为采集不能只依赖 schema v4 历史表。
 
-解析失败不会伪造空正文成功；未知格式、依赖缺失和超限有稳定错误。当前 OCR/ASR 只产纯文本，模型分类、置信度与可撤销来源尚未实现（[modules/parsing.md:92-114](modules/parsing.md#L92-L114)）。完成度必须呈现这些真实缺口，不能用“任务跑过”替代“当前可用”。
+解析失败不会伪造空正文成功；未知格式、依赖缺失和超限有稳定错误。OCR/ASR 只产纯文本，模型分类、置信度与可撤销来源尚未实现（当前实现见 [`modules/rust-parsing.md`](modules/rust-parsing.md)）。完成度必须呈现这些真实缺口，不能用“任务跑过”替代“当前可用”。
 
 当前 `update_item` 只修改 title/summary/category/tags，尚无来源永久删除或 security/cloud 更新公共命令。因此 §9.4 的闭环是后续受控 item 生命周期服务依赖：必须提供带 expected_revision、权限审计、同事务 outbox/permission_epoch 的 source-delete 与 security/cloud-change 服务路径；若这些依赖未交付，对应能力不得宣称 v5 已验收，更不能用测试直接 SQL 冒充业务闭环。
 

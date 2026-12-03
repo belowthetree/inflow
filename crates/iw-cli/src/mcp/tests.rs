@@ -1005,7 +1005,7 @@ fn job_details_cover_pipeline_and_non_pipeline_jobs() {
         .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok()));
 
     // The pipeline projection only exists once a worker claimed the job;
-    // the in-process pass records three stage attempts and durable logs.
+    // the in-process pass records four stage attempts and durable logs.
     fixture.core.process_jobs(usize::MAX).expect("worker pass");
     let details = tools.info_job_details(InfoJobDetailsInput {
         job_id: pipeline_id.clone(),
@@ -1016,7 +1016,7 @@ fn job_details_cover_pipeline_and_non_pipeline_jobs() {
     assert_eq!(pipeline["jobId"], pipeline_id.as_str());
     assert_eq!(pipeline["itemId"], item_id.as_str());
     assert_eq!(pipeline["status"], "succeeded");
-    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(3));
+    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(4));
     assert!(pipeline["stages"][0]["stageId"].is_string());
     assert!(pipeline["stages"][0]["attempt"].is_number());
     assert!(!pipeline["logs"].as_array().expect("logs").is_empty());
@@ -1050,9 +1050,9 @@ fn pipeline_settings_round_trip_and_strict_validation() {
     assert_eq!(initial["settings"]["enabled"], true);
     assert_eq!(
         initial["settings"]["stages"].as_array().map(Vec::len),
-        Some(3)
+        Some(4)
     );
-    assert_eq!(initial["definitions"].as_array().map(Vec::len), Some(3));
+    assert_eq!(initial["definitions"].as_array().map(Vec::len), Some(4));
     assert_eq!(initial["definitions"][0]["id"], "semantic_classification");
     assert_eq!(initial["definitions"][1]["ordinal"], 20);
 

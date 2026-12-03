@@ -568,6 +568,17 @@ pub fn narratives_for_item(conn: &Connection, item_id: ItemId) -> Result<Vec<Nar
     Ok(narratives)
 }
 
+/// Load one narrative by id, including its complete membership.
+pub fn narrative(conn: &Connection, narrative_id: &str) -> Result<Option<Narrative>> {
+    let sql = format!("SELECT {NARRATIVE_COLUMNS} FROM narratives WHERE id = ?1");
+    let mut narratives = collect_rows(conn, &sql, params![narrative_id], row_to_narrative)?;
+    if narratives.is_empty() {
+        return Ok(None);
+    }
+    attach_narrative_items(conn, &mut narratives)?;
+    Ok(narratives.pop())
+}
+
 /// Every narrative that contains at least one of `item_ids`, deduplicated and
 /// ordered most recently updated first.
 ///

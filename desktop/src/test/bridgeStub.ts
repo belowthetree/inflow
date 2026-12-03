@@ -123,7 +123,7 @@ export const TEST_EMBEDDING_REBUILD_PROGRESS: EmbeddingRebuildProgress = {
 };
 
 /**
- * 测试用流水线设置视图：三个内置工序与 Mock/核心同名同序。
+ * 测试用流水线设置视图：四个内置工序与 Mock/核心同名同序。
  *
  * 每次调用都返回深拷贝，避免测试之间共享阶段对象或选项表。
  */

@@ -1,6 +1,6 @@
 # Rust 持久记忆（M6 `iw-memory`）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M6、§9；任务卡与审查见 [`../implementation-review-round15.md`](../implementation-review-round15.md)
+> 相关设计：[`../persistent-memory-design.md`](../persistent-memory-design.md)、[`../persistent-memory-implementation.md`](../persistent-memory-implementation.md)
 > 覆盖代码：`crates/iw-memory/`
 > 状态：**已交付（2026-11-29，M6 T0–T7 全部通过）**；M7 起 CLI/MCP 已接入，桌面仍无记忆视图。
 

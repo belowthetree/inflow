@@ -309,7 +309,7 @@ class AgentEngine:
 
 ### 6.5 入口与开关
 
-- API/IPC 新方法见 `docs/ipc-contract.md`：`update_item`、`search_hybrid`、`ask`、`agent_ask`、`agent_audit`、`rag_status`、`get_rag_settings`、`update_rag_settings`、`rebuild_vector_index`、`vector_index_status`、`index_pending_vectors`。
+- API/IPC 新方法：`update_item`、`search_hybrid`、`ask`、`agent_ask`、`agent_audit`、`rag_status`、`get_rag_settings`、`update_rag_settings`、`rebuild_vector_index`、`vector_index_status`、`index_pending_vectors`（当时登记在旧 IPC 契约，该契约已删除；当前桌面 command 见 [`desktop-contract.md`](desktop-contract.md)）。
 - CLI：`search --mode`、`ask`、`agent ask`、`agent audit`、`index status|rebuild|vectors|pending`、`rag status|settings|configure`。
 - MCP：`info_search`（hybrid）、`info_ask`、`info_job_status`、`info_update` 新增；策略新增 `allow_ask`、`allow_llm`，分别对应 `--allow-ask` / `--allow-llm` 与环境变量。默认无 ask、无 llm、无写权限。
 - `InfoService.update_item` 在同一事务内写新修订、新规范文档（正文复制、标题刷新）与分块，保证 `documents.revision = items.current_revision` 的检索不变量；随后同步/异步更新向量。

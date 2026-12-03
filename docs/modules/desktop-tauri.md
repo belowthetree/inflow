@@ -1,7 +1,7 @@
 # 模块：桌面桥接（desktop-tauri）
 
 > 代码位置：`desktop/src-tauri/src/`
-> 相关方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M7、§16、[`../implementation-review-round16.md`](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
 > 状态：**桌面 49 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-03）**；新增向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
 
 ## 职责与边界
@@ -113,6 +113,10 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-03（审查修正）：对 `desktop/src-tauri` 运行 `cargo fmt`：`commands/pipeline.rs` 新增断言的缩进修正，`tests/no_legacy_core.rs` 的 `COMMAND_MODULES` 数组改为一行一个（上一轮 b6cc37d 遗留的格式问题）。涉及 `desktop/src-tauri/src/commands/pipeline.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：`cargo fmt --check` 通过、`cargo test` **20 passed**（lib 16 + no_legacy_core 4）。`scripts\check.cmd` 仍只覆盖 Cargo workspace，不含本 crate 的 rustfmt。
+
+- 2026-12-03：流水线设置/详情适配第 4 道 `semantic_index` 工序（command 名/数量不变，仍 51）；桌面测试的工序断言从 3 改 4。涉及 `desktop/src-tauri/src/commands/{jobs,pipeline}.rs`；验证：desktop `cargo test`（独立 target）**20 passed**、`scripts\check.cmd` **1710 passed**。
 
 - 2026-12-03：安装包资源新增 `DirectML.dll`（1.15+）staging：`prepare-tauri-bundle.ps1` 从 ort 构建缓存/参数解析并校验版本，`tauri.conf.json` 映射到 exe 同目录，`build.rs` 的 release 输入清单同步；`EmbeddingSettingsInput`/`EmbeddingPage` 经核心 DTO 透传 device/runtime（command 名与数量不变，51 = 49 数据 + 2 窗口）。涉及 `desktop/src-tauri/{build.rs,tauri.conf.json}`、`scripts/prepare-tauri-bundle.ps1`；验证：desktop `cargo test` **20 passed**（lib 16 + no_legacy_core 4）、`scripts\check.cmd` **1695 passed**；`npm run tauri build` 与安装器未验证。
 

@@ -198,7 +198,8 @@ mod jobs_tests {
             [
                 "semantic_classification",
                 "relation_build",
-                "narrative_update"
+                "narrative_update",
+                "semantic_index"
             ]
         );
         assert!(!pipeline.logs.is_empty(), "a run keeps its durable logs");

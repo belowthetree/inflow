@@ -442,7 +442,7 @@ describe("SettingsDialog", () => {
     expect(controller.usePath).toHaveBeenCalledWith("D:\\ai\\ggml-medium.bin");
   });
 
-  it("任务流水线页签按顺序显示三道工序，启停与选项编辑后保存完整草稿", async () => {
+  it("任务流水线页签按顺序显示四道工序，启停与选项编辑后保存完整草稿", async () => {
     const user = userEvent.setup();
     const props = renderDialog();
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
@@ -455,6 +455,7 @@ describe("SettingsDialog", () => {
       "Agent 语义分类",
       "动态关联",
       "叙事更新",
+      "语义实体索引",
     ]);
     expect(screen.getByRole("checkbox", { name: "启用任务流水线" })).toBeChecked();
     expect(screen.getByText(/no_work/)).toBeInTheDocument();
@@ -491,6 +492,7 @@ describe("SettingsDialog", () => {
       "semantic_classification",
       "relation_build",
       "narrative_update",
+      "semantic_index",
     ]);
     expect(saved?.stages[0]).toMatchObject({
       id: "semantic_classification",

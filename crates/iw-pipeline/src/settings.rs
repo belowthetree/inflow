@@ -20,6 +20,11 @@
 //! Missing options inside an otherwise well-formed stage are filled from the
 //! definition defaults. This keeps an older saved payload usable when a new
 //! option is added to a stage; unknown options are still rejected.
+//!
+//! Missing *stages* are filled the same way, but only for a payload that
+//! predates the stage: the declared stages it does know must be a prefix of the
+//! declared list in ordinal order. An empty list or a hole in the middle is
+//! corrupt, not old, and still fails closed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -263,10 +268,63 @@ pub fn settings_view(db: &Db, definitions: &[StageDefinition]) -> Result<Pipelin
 fn decode_stored(raw: &str, definitions: &[StageDefinition]) -> PipelineSettings {
     let parsed: std::result::Result<PipelineSettings, _> = serde_json::from_str(raw);
     match parsed {
-        Ok(settings) => validate_settings(&settings, definitions)
-            .unwrap_or_else(|_| fail_closed_settings(definitions)),
+        Ok(settings) => {
+            // Additive stages (for example `semantic_index`) must not invalidate
+            // an older payload. Stages the payload predates get their enabled
+            // defaults; an unknown/duplicate stage, or a gap that is not simply
+            // "older", still fails validation and falls back to the fail-closed
+            // snapshot.
+            let settings = with_missing_stage_defaults(settings, definitions);
+            validate_settings(&settings, definitions)
+                .unwrap_or_else(|_| fail_closed_settings(definitions))
+        }
         Err(_) => fail_closed_settings(definitions),
     }
+}
+
+/// Fill stages that the stored payload predates with their declared defaults.
+///
+/// Only a payload that is a prefix of the declared stage list in ordinal order
+/// is widened: every declared stage up to the newest stage the payload knows
+/// must already be present, and only stages after it may be missing. Any other
+/// gap (an empty list, a hole in the middle) is corruption rather than age, so
+/// the payload is returned untouched and strict validation keeps failing closed
+/// — a damaged setting must never widen what an Agent stage is allowed to do.
+fn with_missing_stage_defaults(
+    settings: PipelineSettings,
+    definitions: &[StageDefinition],
+) -> PipelineSettings {
+    let ordered = sorted_definitions(definitions);
+    let present: BTreeSet<&str> = settings
+        .stages
+        .iter()
+        .map(|stage| stage.id.as_str())
+        .collect();
+    let Some(newest_known) = ordered
+        .iter()
+        .rposition(|definition| present.contains(definition.id.as_str()))
+    else {
+        // No declared stage at all: an empty list or only unknown ids. Strict
+        // validation rejects both.
+        return settings;
+    };
+    if ordered[..=newest_known]
+        .iter()
+        .any(|definition| !present.contains(definition.id.as_str()))
+    {
+        return settings;
+    }
+    let missing: Vec<&StageDefinition> = ordered[newest_known + 1..]
+        .iter()
+        .copied()
+        .filter(|definition| !present.contains(definition.id.as_str()))
+        .collect();
+    if missing.is_empty() {
+        return settings;
+    }
+    let mut stages = settings.stages;
+    stages.extend(missing.into_iter().map(default_stage_setting));
+    PipelineSettings { stages, ..settings }
 }
 
 fn definition_index(definitions: &[StageDefinition]) -> Result<BTreeMap<&str, &StageDefinition>> {

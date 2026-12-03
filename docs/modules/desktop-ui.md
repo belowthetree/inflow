@@ -1,7 +1,7 @@
 # 模块：桌面界面（desktop-ui）
 
 > 代码位置：`desktop/src/`
-> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[Rust 核心重写](../rust-core-rewrite-plan.md) §8 M7、[第十六轮审查](../implementation-review-round16.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
 > 状态：**2026-12-02 文件检索已按确认原型落地全部/分类/叙事三视图**；分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。
 
 ## 职责与边界
@@ -116,7 +116,7 @@
 ### 设置与模型提供商
 
 - 五个分组（`model` / `storage` / `parsing` / `embedding` / `pipeline`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
-- 任务流水线页：顶部“流水线模型”下拉（已配置 provider+model，首项“跟随活动模型”），独立保存、只影响分类/叙事，不改变 Agent/问答活动模型；无模型时禁用并提示。其下是全局 enabled、按 definitions ordinal 排序的 Agent 分类/动态关联/叙事更新三张工序卡片、每工序启停和 options。boolean/integer/number/text 控件由核心 definition 驱动；草稿保存后使用核心返回视图，失败保留草稿和真实错误。空白/非法/非整数数字有字段级错误并阻止保存，不回退默认值；范围与业务规则仍由核心校验。
+- 任务流水线页：顶部“流水线模型”下拉（已配置 provider+model，首项“跟随活动模型”），独立保存、只影响分类/叙事，不改变 Agent/问答活动模型；无模型时禁用并提示。其下是全局 enabled、按 definitions ordinal 排序的四张工序卡片（Agent 分类 / 动态关联 / 叙事更新 / 语义实体索引）、每工序启停和 options。boolean/integer/number/text 控件由核心 definition 驱动；草稿保存后使用核心返回视图，失败保留草稿和真实错误。空白/非法/非整数数字有字段级错误并阻止保存，不回退默认值；范围与业务规则仍由核心校验。
 - 全局停用语义是之后任务记录 no_work、不执行工序；不删除历史运行、关系或叙事。设置内容在固定窗口内部滚动。
 - 数据存储：展示活动目录、默认目录、配置目录与来源标签（显式 CLI 参数/环境变量覆盖/已保存设置/默认目录）；`canUpdate=false` 时禁用输入并解释是被 `--data-dir` 还是 `INFOWORLD_DATA_DIR` 锁定；保存提示重启生效、不迁移不删除。
 - 模型提供商：卡片显示名称、kind、密钥状态圆点、当前标记与“编辑/设为当前/删除”；删除需内联确认。添加支持预设（OpenCode Go / OpenAI 兼容 / Ollama）或自定义，添加后进入编辑。
@@ -184,9 +184,13 @@
 
 2026-12-02 文件检索 HTML 原型验证：临时 `target/validate-library-prototype.mjs`（jsdom）**17 项断言全部通过**，覆盖默认计数、分类过滤、分类内搜索、空态/重置、全部视图、叙事切换、成员跳回、Ctrl+K、主题切换与控制台零错误；Playwright/Chromium 实际渲染全部/分类/叙事三个 1440×1000 视图及 760px 窄屏，页面错误与 console error 均为 0，分类预览曾用于人工核对，后按用户要求删除。本轮未改 `desktop/src/`，因此未把上述原型断言计为应用 Vitest，也未重跑应用全量测试。
 
-2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果见 [`../implementation-review-round17.md`](../implementation-review-round17.md)；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
+2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-03（审查修正）：`test/bridgeStub.ts` 的注释"三个内置工序"改为四个（代码与 fixture 本就是四工序）。涉及 `desktop/src/test/bridgeStub.ts`；验证：`npm test` **22 文件 / 246 passed**、typecheck 通过。
+
+- 2026-12-03：流水线设置页随核心 definitions 自动显示第 4 道工序「语义实体索引」（分类/标签/叙事向量化选项）并保存完整草稿；Mock/fixture 同步到四工序。涉及 `desktop/src/components/SettingsDialog.test.tsx`、`desktop/src/bridge/MockDesktopBridge.test.ts`、`desktop/src/test/fixtures/pipeline-definitions.json`；验证：`npm test` **22 文件 / 246 passed**、typecheck 通过；真实 WebView 未验收。
 
 - 2026-12-03：向量检索分区新增推理设备（自动优先 GPU / 仅 CPU）单选、实际运行设备与 CPU 回退原因显示；保存设备会带上 `provider/model/dimensions/device` 并提示重建；向量状态 meta 的「推理设备」行仅在内置 provider 下显示。Mock/测试 fixture 同步 `device` 与 `runtime`，新增设备/回退/哈希禁用用例。涉及 `desktop/src/components/settings/EmbeddingSettingsSection.tsx`、`desktop/src/bridge/MockDesktopBridge.ts`、`desktop/src/test/bridgeStub.ts` 与测试；验证：`npm test` → **22 文件 / 246 passed**、typecheck 通过；真实 Tauri WebView 与安装包未验收。
 
@@ -202,7 +206,7 @@
 
 - 2026-12-02：悬浮球「纸质圆圈」评审稿定稿为 A 案：11 条纸带绕心放射、互相压住且全封闭（无中心孔、无「+」），手撕外缘 + SVG 纸纹，页面收敛为终稿形态（1:1 桌面实景、悬停/拖入状态、快速收入面板「入口待定」、规格与落地步骤）；未改动 `desktop/src/`。涉及 `docs/ui-floating-paper-prototype.html`；验证：Edge 无头渲染 1460px / 1040px、浅色与深色界面、深色与浅色桌面逐屏人工核对，中心与纸带间无缝隙；因未改应用代码，未重跑 Vitest，真实 Tauri 浮窗未验证。
 
-- 2026-12-02：新增文件检索页独立 HTML 交互原型（全部/分类/叙事、当前视图搜索、详情联动、成员跳回、深色主题与响应式），仅含虚构演示数据，未改 React/Rust 或真实契约。涉及 `docs/ui-library-retrieval-prototype.html`、`docs/ui-library-retrieval-prototype.png`、`docs/implementation-review-round24.md`；验证：jsdom **17 项通过**，Playwright/Chromium 三个桌面视图与 760px 窄屏渲染无脚本/console 错误；真实 Tauri WebView 与数据接入未验证。
+- 2026-12-02：新增文件检索页独立 HTML 交互原型（全部/分类/叙事、当前视图搜索、详情联动、成员跳回、深色主题与响应式），仅含虚构演示数据，未改 React/Rust 或真实契约。涉及 `docs/ui-library-retrieval-prototype.html`、`docs/ui-library-retrieval-prototype.png`（原型产物与审查记录已删除）；验证：jsdom **17 项通过**，Playwright/Chromium 三个桌面视图与 760px 窄屏渲染无脚本/console 错误；真实 Tauri WebView 与数据接入未验证。
 - 2026-12-02：架构优化 Phase 3 收尾：AgentPanel 699→185（拆 `components/agent-panel/` + `useAgentStream`/`useAgentHistory`/`agentText`）；6 个数据 hook 统一到 `useAsyncResource`/`useSaveAction`（净 −78 行，+9 共享 hook 测试）；provider 客户端校验合并为 `validateProviderInputs`，Mock 删除 40 行内联校验。涉及 `desktop/src/{components,hooks,lib,bridge}/**`；验证：`npm test` **16 files / 173 passed**、typecheck 通过；现有组件/hook 测试断言未改。E3 合并后的两处边缘变化：草稿「model 非空但启用列表全空」按保存语义通过、空显示名文案改为种类文案。
 - 2026-12-02：架构优化 Phase 3：ModelProvidersPanel 1222→329、TaskCenter 1024→364、SettingsDialog 905→322；新增 `components/{model-providers,task-center,settings}/**`、`lib/{providerRules,jobGroups}.ts` 与 5 个 hooks，TaskCenter 新增 15 项纯单测；SettingsDialog 的 25 个 flat props 归并为 `parsing/models/storage/pipeline` 四个 controller 对象，App 删除 24 条逐条转发。涉及 `desktop/src/{components,app,hooks,lib}/**`；验证：`npm test` **15 files / 164 passed**、typecheck 通过；现有组件测试断言未改（仅测试 props 构造适配）。
 - 2026-12-02：架构优化 Phase 2 Batch B：Mock 的流水线工序定义与 whisper 目录改为读取核心导出的 fixture（`desktop/src/test/fixtures/{pipeline-definitions,whisper-catalog}.json`），删除 `MockDesktopBridge.ts` 约 90 行与 `types.ts` 约 45 行内联副本；`allow_cloud` 默认值随之修正为核实的 `true`，两处前端断言改为从 fixture 派生期望值。涉及 `desktop/src/bridge/{MockDesktopBridge.ts,MockDesktopBridge.test.ts,types.ts}`、`desktop/src/test/fixtures/**`、`desktop/src/components/SettingsDialog.test.tsx`；验证：`npm test` **14 files / 149 passed**、typecheck 通过；fixture 与核心逐字节一致性由 `cargo test -p iw-core` 的 `checked_in_core_fixtures_match_the_live_export` 保证。
@@ -213,7 +217,7 @@
 - 2026-11-30：新增“任务流水线”设置页签、按 definitions 渲染的工序启停/动态选项、字段级数字校验，以及任务卡片的结果/错误/日志详情；新增 usePipelineSettings 与 JobDetailsPanel，清理 faster-whisper 过期文案。涉及 `desktop/src/{app,components,hooks}/`、`styles.css`；验证：**13 文件 / 115 passed**，typecheck/build 通过；真实 WebView 未验证。
 - 2026-11-30：设置对话框改为固定尺寸 860×620（`width: 860px; height: 620px`，`max-width/max-height` 兜底小窗口；≤620px 窄屏仍全屏），避免内容高度变化导致弹窗跳动。涉及 `desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，typecheck/build 通过。
 - 2026-11-30：设置对话框页签由顶部横排改为左侧竖排（`settings-body` 横向 flex 容器：左列 `settings-tabs` 竖排页签，`aria-orientation="vertical"`，键盘导航不变；右列 `settings-main` 承载 mock 提示与 `settings-content`），≤620px 窄屏自动回退为顶部横排。涉及 `desktop/src/components/SettingsDialog.tsx`、`desktop/src/styles.css`；验证：`npm test` → **12 文件 / 94 项全过**，`npm run typecheck`、`npm run build` 通过；因用户正运行 `tauri:dev` 占用 dev 服务器与文件锁，可视化截图未重跑，请在应用内打开设置确认。
-- 2026-11-30：新 UI 落地——styles.css 全面改为「焦糖暖纸」浅色 + 新增「暖夜」深色主题（`[data-theme="dark"]` 覆盖块），侧栏由墨绿渐变改浅色扁平面板，悬浮球/任务中心/设置/标签组同步换色并去除大渐变；新增 `lib/theme.ts`（localStorage `infoworld.theme`，两个入口挂载前应用）与 `App` 侧栏主题切换按钮。涉及 `desktop/src/styles.css`、`desktop/src/lib/theme.ts`、`desktop/src/app/App.tsx`、`desktop/src/main.tsx`、`desktop/src/floating.tsx`；验证：`npm test` → **12 文件 / 94 项全过**、`npm run typecheck` 与 `npm run build` 通过，Vite 预览双主题 Edge 截图人工核对（`docs/ui-app-shot-{light,dark}.png`）。注：styles 重写曾派发子代理（t1-styles）两次均无声失败且无改动，最终由主代理直接完成。
+- 2026-11-30：新 UI 落地——styles.css 全面改为「焦糖暖纸」浅色 + 新增「暖夜」深色主题（`[data-theme="dark"]` 覆盖块），侧栏由墨绿渐变改浅色扁平面板，悬浮球/任务中心/设置/标签组同步换色并去除大渐变；新增 `lib/theme.ts`（localStorage `infoworld.theme`，两个入口挂载前应用）与 `App` 侧栏主题切换按钮。涉及 `desktop/src/styles.css`、`desktop/src/lib/theme.ts`、`desktop/src/app/App.tsx`、`desktop/src/main.tsx`、`desktop/src/floating.tsx`；验证：`npm test` → **12 文件 / 94 项全过**、`npm run typecheck` 与 `npm run build` 通过，Vite 预览双主题 Edge 截图人工核对（截图已删除）。注：styles 重写曾派发子代理（t1-styles）两次均无声失败且无改动，最终由主代理直接完成。
 - 2026-11-29：新增新 UI 视觉方向的可交互网页演示（扁平化卡片式设计：浅色=柔和温暖的笔记本暖纸色调，奶茶/焦糖/陶土三种强调色可切换；深色=暖调「深夜咖啡」。功能与现版一致：Agent 对话/文件检索/任务中心/设置/悬浮球），仅供设计评审，未改动 `desktop/src/`。验证：Edge 无头截图人工核对四个主题视图（奶茶/焦糖/陶土/暖夜）。注：演示文件 `docs/ui-redesign-demo.html` 与对比截图在新 UI 落地后已删除（2026-11-30）。
 - 2026-11-29：M7 完成全页面生成类型接线（任务、Agent 流式/历史、模型提供商、whisper 模型、存储/解析设置）并保留 Mock 边界；M8 T1 按当前实现修正桥接方法数、命令清单与 Python/unsupported 过期表述。涉及 `desktop/src/bridge/**`、`desktop/src/components/**`、`desktop/src/hooks/**`；验证：前端 **94 passed / 12 files**，typecheck/build 通过，真实 GUI 见 round16。
 - 2026-11-28：本轮桌面 DTO 改为 re-export `ts-rs` 产物，Tauri 桥接声明嵌入式单核心并原样透传稳定领域码，未移植 21 个数据方法明确 `unsupported_operation`。涉及 `desktop/src/bridge/{types.ts,DesktopBridge.ts,TauriDesktopBridge.ts,TauriDesktopBridge.test.ts}` 与 `desktop/src/bridge/generated/`；验证：**12 文件 / 86 passed**，typecheck/build 通过，隔离 WebView 重启竖切通过。

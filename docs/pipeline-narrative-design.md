@@ -2,14 +2,14 @@
 
 > 状态：本轮实施契约（2026-11-30）。以当前 Rust workspace 与 Tauri 进程内 `IwCore` 为基线。
 >
-> 本文落实“信息按工序处理、Agent 分类/标签、分类与标签形成关联、关联信息组合成多对多叙事、设置与任务详情可见”的需求。旧 `background-organization-agent-design.md` 是 Python 时期的未实施目标；本文不恢复 Python、sidecar 或 IPC，也不要求兼容旧实现。
+> 本文落实“信息按工序处理、Agent 分类/标签、分类与标签形成关联、关联信息组合成多对多叙事、设置与任务详情可见”的需求。旧的后台整理 Agent 目标设计（Python 时期，未实施）已删除；本文不恢复 Python、sidecar 或 IPC，也不要求兼容旧实现。
 
 ## 1. 目标、边界与验收
 
 ### 1.1 目标
 
 1. 新文本、URL、成功解析的文件和显式条目修订进入同一套可扩展语义流水线；每道工序可继续、跳过自身、成功终止后续工序，或以可重试/不可重试错误结束。
-2. 内置 `semantic_classification`（Agent 产出一个分类和关键词标签）、`relation_build`（按分类/标签重建动态关联）、`narrative_update`（Agent 按关联组件列举可能用途）三道工序。
+2. 内置 `semantic_classification`（Agent 产出一个分类和关键词标签）、`relation_build`（按分类/标签重建动态关联）、`narrative_update`（Agent 按关联组件列举可能用途）三道工序。**2026-12-03 追加 `semantic_index`(40)**：把条目的分类、标签和所属叙事写入实体向量，当前 registry 为四道工序（实现见 [`modules/rust-pipeline.md`](modules/rust-pipeline.md)）。
 3. 每条流水线任务持久化工序结果、结构化日志和错误；任务卡片提供“详情”，可查看所有尝试，而非只看最后一个错误。
 4. 设置新增“任务流水线”页签，列出每道工序、顺序、启停及该工序允许的选项；校验在核心完成。
 5. 叙事只保存信息索引，不复制正文；同一信息可属于多个叙事。内容、分类或关系变化只重建受影响范围。
@@ -345,4 +345,4 @@ cd src-tauri; cargo test
 
 - 对照实际 diff 逐批审查，不能只看子代理自述；失败用同一子代理返工或主代理小修。
 - 全量跑 workspace、desktop Rust、Vitest、typecheck/build，记录真实数字。
-- 更新 rust-storage/jobs/parsing/core/rag（若改）/pipeline/desktop-ui/desktop-tauri 模块文档、desktop-contract、根 README、docs 索引和 implementation-review-round18；无用户要求不执行任何 Git 写操作。
+- 更新 rust-storage/jobs/parsing/core/rag（若改）/pipeline/desktop-ui/desktop-tauri 模块文档、desktop-contract、根 README 与 docs 索引；无用户要求不执行任何 Git 写操作。

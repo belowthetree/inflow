@@ -209,7 +209,7 @@ fn core_db(dir: &TempDataDir) -> std::sync::Arc<Db> {
 }
 
 #[test]
-fn pipeline_runs_without_a_model_and_records_three_stages() {
+fn pipeline_runs_without_a_model_and_records_four_stages() {
     let dir = TempDataDir::new();
     let core = open_core(&dir);
     let captured = core
@@ -236,7 +236,7 @@ fn pipeline_runs_without_a_model_and_records_three_stages() {
     assert_eq!(pipeline.status, "succeeded");
     assert_eq!(pipeline.outcome.as_deref(), Some("completed"));
     assert!(pipeline.error_code.is_none());
-    assert_eq!(pipeline.stages.len(), 3, "all three stages are recorded");
+    assert_eq!(pipeline.stages.len(), 4, "all four stages are recorded");
     let stage_ids: Vec<&str> = pipeline
         .stages
         .iter()
@@ -247,7 +247,8 @@ fn pipeline_runs_without_a_model_and_records_three_stages() {
         vec![
             "semantic_classification",
             "relation_build",
-            "narrative_update"
+            "narrative_update",
+            "semantic_index"
         ]
     );
 
@@ -269,6 +270,16 @@ fn pipeline_runs_without_a_model_and_records_three_stages() {
     let narrative = &pipeline.stages[2];
     assert_eq!(narrative.status, "skipped");
     assert_eq!(narrative.result["reason"], "model_unavailable");
+    // The local hashing embedder is available even without a chat model, so the
+    // semantic entity stage still writes the rule-based category/tag vectors.
+    let semantic = &pipeline.stages[3];
+    assert_eq!(semantic.status, "succeeded");
+    assert_eq!(semantic.decision.as_deref(), Some("continue"));
+    assert!(
+        semantic.result["total"].as_u64().unwrap_or(0) >= 1,
+        "the semantic index result keeps its counts: {:?}",
+        semantic.result
+    );
     assert!(
         pipeline
             .logs
@@ -411,7 +422,7 @@ fn pipeline_settings_round_trip_and_strict_validation() {
         .expect("read the pipeline settings");
     assert_eq!(initial.settings.version, 1);
     assert!(initial.settings.enabled);
-    assert_eq!(initial.settings.stages.len(), 3);
+    assert_eq!(initial.settings.stages.len(), 4);
     let definition_stage_ids: Vec<&str> = initial
         .definitions
         .iter()
@@ -422,7 +433,8 @@ fn pipeline_settings_round_trip_and_strict_validation() {
         vec![
             "semantic_classification",
             "relation_build",
-            "narrative_update"
+            "narrative_update",
+            "semantic_index"
         ]
     );
     assert_eq!(
@@ -431,7 +443,7 @@ fn pipeline_settings_round_trip_and_strict_validation() {
             .iter()
             .map(|definition| definition.ordinal)
             .collect::<Vec<_>>(),
-        vec![10, 20, 30]
+        vec![10, 20, 30, 40]
     );
     assert!(initial.definitions.iter().any(|definition| definition
         .options
@@ -580,7 +592,7 @@ fn pipeline_settings_round_trip_and_strict_validation() {
         .stages
         .iter()
         .all(|stage| !stage.enabled));
-    assert_eq!(fail_closed.definitions.len(), 3);
+    assert_eq!(fail_closed.definitions.len(), 4);
 }
 
 #[test]

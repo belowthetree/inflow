@@ -1,6 +1,6 @@
 # Rust Agent 编排与流式（M5 `iw-agent`）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M5、§9；任务卡与审查见 [`../implementation-review-round14.md`](../implementation-review-round14.md)
+> 相关设计：[`../rag-agent-mcp-design.md`](../rag-agent-mcp-design.md)、[`../agent-streaming-design.md`](../agent-streaming-design.md)、[`../agent-history-design.md`](../agent-history-design.md)
 > 覆盖代码：`crates/iw-agent/`
 > 状态：**已交付（2026-11-29，M5 T0–T6 全部通过）**；M7 起桌面/CLI/MCP 已接入（桌面经 `agent_start` + 游标 `agent_events` 轮询，不是 Tauri Channel）。
 

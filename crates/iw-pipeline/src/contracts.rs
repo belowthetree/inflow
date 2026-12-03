@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use iw_domain::models::JsonMap;
 use iw_domain::{IwError, Result};
 use iw_jobs::models::Job;
-use iw_rag::ChatProvider;
+use iw_rag::{ChatProvider, EmbeddingProvider};
 use iw_storage::Db;
 use serde::{Deserialize, Serialize};
 
@@ -194,6 +194,10 @@ pub struct StageContext<'a> {
     pub input_revision: u32,
     pub settings: &'a PipelineStageSetting,
     pub provider: Option<Arc<dyn ChatProvider>>,
+    /// Embedding provider injected by the core for stages that derive vectors
+    /// (currently `semantic_index`). `None` means "not configured"; a stage must
+    /// skip instead of failing the pipeline.
+    pub embedder: Option<Arc<dyn EmbeddingProvider>>,
     pub remote_provider: bool,
     pub(crate) logs: Vec<PipelineLogDraft>,
 }
@@ -216,6 +220,7 @@ impl<'a> StageContext<'a> {
             input_revision,
             settings,
             provider,
+            embedder: None,
             remote_provider,
             logs: Vec::new(),
         }

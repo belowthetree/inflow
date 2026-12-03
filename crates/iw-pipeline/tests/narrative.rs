@@ -3101,7 +3101,7 @@ fn secret_deleted_or_wrong_type_subjects_are_fatal_before_the_model() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn builtin_registry_orders_the_three_stages_and_really_executes_them() {
+fn builtin_registry_orders_the_four_stages_and_really_executes_them() {
     let registry = PipelineRegistry::builtin().expect("the builtin registry must build");
     let definitions = registry.definitions();
     let ids: Vec<&str> = definitions
@@ -3113,15 +3113,16 @@ fn builtin_registry_orders_the_three_stages_and_really_executes_them() {
         [
             "semantic_classification",
             "relation_build",
-            "narrative_update"
+            "narrative_update",
+            "semantic_index"
         ]
     );
     let ordinals: Vec<u32> = definitions
         .iter()
         .map(|definition| definition.ordinal)
         .collect();
-    assert_eq!(ordinals, [10, 20, 30]);
-    assert_eq!(registry.len(), 3);
+    assert_eq!(ordinals, [10, 20, 30, 40]);
+    assert_eq!(registry.len(), 4);
     assert_eq!(
         registry
             .stage("narrative_update")
@@ -3179,6 +3180,12 @@ fn builtin_registry_orders_the_three_stages_and_really_executes_them() {
         assert_eq!(stage.status, "succeeded", "{stage_id}");
         assert_eq!(stage.decision.as_deref(), Some("continue"), "{stage_id}");
     }
+    // No embedder was injected into this runner, so the last stage records a
+    // clean skip instead of failing the pipeline.
+    let semantic = stage_row(&snapshot, "semantic_index");
+    assert_eq!(semantic.status, "skipped");
+    assert_eq!(semantic.decision.as_deref(), Some("skip"));
+    assert_eq!(semantic.result["reason"], "embedding_unavailable");
     assert_eq!(fixture.load(current.id()).category(), Some("技术/软件"));
     let narratives = fixture.narratives();
     assert_eq!(narratives.len(), 1);

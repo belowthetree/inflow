@@ -1,0 +1,552 @@
+//! Semantic vectors for the pipeline's own outputs (T5).
+//!
+//! `semantic_classification` produces a category and tags; `narrative_update`
+//! produces narrative titles/summaries. This stage turns those reusable labels
+//! into entity vectors so callers can answer "which categories/tags/narratives
+//! are semantically close to this query" without sending the whole document
+//! corpus through the chunk index.
+//!
+//! The stage never calls a chat model. It uses the embedding provider injected
+//! by the core; when that provider is remote, the item must still be
+//! `cloud_allowed` and the stage's own `allow_cloud` option must be on. A
+//! narrative title/summary is model-written from every member's body, so a
+//! remote embedder additionally skips narratives that still have a `local_only`,
+//! secret or deleted member. A missing/unavailable provider is a skip, not a
+//! failure: the pipeline's classification/relation/narrative results must not be
+//! lost just because the vector model is not installed.
+
+use std::collections::BTreeSet;
+
+use iw_domain::enums::{CloudPolicy, SecurityLevel};
+use iw_domain::{ErrorCode, IwError};
+use iw_rag::EmbeddingProvider;
+use iw_storage::entity_vectors::{self, EntityEntry, EntityKind};
+use iw_storage::repositories;
+
+use crate::contracts::{
+    PipelineSettingValue, PipelineStage, StageContext, StageDefinition, StageFailure, StageOutcome,
+};
+use crate::registry::option;
+
+/// Stage id used by settings and the task-details view.
+pub const STAGE_ID: &str = "semantic_index";
+
+/// Stage ordinal: after classification, relations and narratives.
+pub const STAGE_ORDINAL: u32 = 40;
+
+/// Default bound on narratives embedded for one item.
+pub const DEFAULT_MAX_NARRATIVES: i64 = 20;
+
+/// Hard bound on narratives per run; the narrative stage itself produces at
+/// most a handful per component, so this only protects against a huge graph.
+pub const MAX_NARRATIVES: i64 = 100;
+
+/// Member ids checked per query when a remote embedder needs the per-member
+/// cloud policy of the item's narratives.
+const MEMBER_ID_BATCH: usize = 64;
+
+/// The stage definition.
+#[must_use]
+pub fn semantic_index_definition() -> StageDefinition {
+    StageDefinition {
+        id: STAGE_ID.to_owned(),
+        name: "语义实体索引".to_owned(),
+        description: "把当前信息的分类、标签和叙事写成向量，供按实体语义检索。".to_owned(),
+        ordinal: STAGE_ORDINAL,
+        options: vec![
+            option(
+                "index_categories",
+                "索引分类",
+                "为当前信息的分类标签建立向量。",
+                crate::contracts::PipelineOptionKind::Boolean,
+                PipelineSettingValue::Bool(true),
+                None,
+                None,
+            ),
+            option(
+                "index_tags",
+                "索引标签",
+                "为当前信息的每个标签建立向量。",
+                crate::contracts::PipelineOptionKind::Boolean,
+                PipelineSettingValue::Bool(true),
+                None,
+                None,
+            ),
+            option(
+                "index_narratives",
+                "索引叙事",
+                "为当前信息所属叙事的标题与摘要建立向量。",
+                crate::contracts::PipelineOptionKind::Boolean,
+                PipelineSettingValue::Bool(true),
+                None,
+                None,
+            ),
+            option(
+                "max_narratives",
+                "叙事数量上限",
+                "单次最多为多少个所属叙事建立向量。",
+                crate::contracts::PipelineOptionKind::Integer,
+                PipelineSettingValue::Number(DEFAULT_MAX_NARRATIVES as f64),
+                Some(1.0),
+                Some(MAX_NARRATIVES as f64),
+            ),
+            option(
+                "allow_cloud",
+                "允许云端向量模型",
+                "默认允许云端模型，但条目本身仍须允许云端处理；local_only 条目不会发送给远端 embedding。",
+                crate::contracts::PipelineOptionKind::Boolean,
+                PipelineSettingValue::Bool(true),
+                None,
+                None,
+            ),
+        ],
+    }
+}
+
+/// Built-in stage that writes category/tag/narrative vectors.
+#[derive(Debug)]
+pub struct SemanticIndexStage {
+    definition: StageDefinition,
+}
+
+impl SemanticIndexStage {
+    /// Build the stage with its frozen definition.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            definition: semantic_index_definition(),
+        }
+    }
+}
+
+impl Default for SemanticIndexStage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PipelineStage for SemanticIndexStage {
+    fn definition(&self) -> &StageDefinition {
+        &self.definition
+    }
+
+    fn execute(
+        &self,
+        context: &mut StageContext<'_>,
+    ) -> std::result::Result<StageOutcome, StageFailure> {
+        let Some(item_id) = context.job.item_id() else {
+            return Err(StageFailure::fatal(
+                IwError::validation("item_id", "process_pipeline jobs require an item")
+                    .with_detail("stage_id", STAGE_ID),
+            ));
+        };
+        let input_revision = context.input_revision;
+
+        let embedder = match context.embedder.clone() {
+            Some(embedder) if embedder.available() => embedder,
+            _ => {
+                context.log(
+                    "info",
+                    "semantic_index_skipped",
+                    "semantic entity indexing skipped because no embedding provider is available",
+                    empty_data(),
+                );
+                return Ok(StageOutcome::skipped("embedding_unavailable"));
+            }
+        };
+
+        let (item, narratives) = context
+            .db
+            .read(|connection| {
+                let item = repositories::get_item(connection, item_id, false)?;
+                let narratives = crate::store::narratives_for_item(connection, item_id)?;
+                Ok((item, narratives))
+            })
+            .map_err(StageFailure::retryable)?;
+
+        let Some(item) = item else {
+            return Err(StageFailure::fatal(
+                IwError::item_not_found(item_id).with_detail("stage_id", STAGE_ID),
+            ));
+        };
+        if item.security_level() == SecurityLevel::Secret {
+            context.log(
+                "info",
+                "semantic_index_skipped",
+                "semantic entity indexing skipped for a secret item",
+                empty_data(),
+            );
+            return Ok(StageOutcome::skipped("secret_not_indexed"));
+        }
+        if item.current_revision() != input_revision {
+            context.log(
+                "info",
+                "semantic_index_skipped",
+                "semantic entity indexing skipped because the item revision is no longer current",
+                empty_data(),
+            );
+            return Ok(StageOutcome::skipped("revision_superseded"));
+        }
+
+        let allow_cloud = option_bool(context, "allow_cloud", true);
+        if embedder.is_remote()
+            && !(allow_cloud && item.cloud_policy() == CloudPolicy::CloudAllowed)
+        {
+            let mut data = identity_data(embedder.as_ref());
+            data.insert(
+                "cloud_policy".to_owned(),
+                serde_json::Value::String(item.cloud_policy().as_str().to_owned()),
+            );
+            data.insert(
+                "allow_cloud".to_owned(),
+                serde_json::Value::Bool(allow_cloud),
+            );
+            data.insert(
+                "reason".to_owned(),
+                serde_json::Value::String("cloud_policy_denied".to_owned()),
+            );
+            context.log(
+                "warning",
+                "semantic_index_skipped",
+                "semantic entity indexing skipped because the cloud policy does not allow a remote embedding provider",
+                data,
+            );
+            return Ok(StageOutcome::skipped("cloud_policy_denied"));
+        }
+
+        // A narrative title/summary is written from every member's body, so a
+        // remote embedder must not receive one that still has a local_only,
+        // secret or deleted member — the same per-member rule the narrative
+        // stage applies before it prompts a remote chat model.
+        let remote_blocked = if embedder.is_remote() {
+            let blocked = narratives_blocked_for_remote(context, &narratives)?;
+            if !blocked.is_empty() {
+                let mut data = identity_data(embedder.as_ref());
+                data.insert(
+                    "narratives_cloud_blocked".to_owned(),
+                    serde_json::Value::from(blocked.len()),
+                );
+                context.log(
+                    "warning",
+                    "semantic_index_narratives_skipped",
+                    "narratives with a member that may not be sent to a remote embedding provider were skipped",
+                    data,
+                );
+            }
+            blocked
+        } else {
+            BTreeSet::new()
+        };
+
+        let entries = build_entries(context, &item, &narratives, &remote_blocked)?;
+        if entries.is_empty() {
+            context.log(
+                "info",
+                "semantic_index_skipped",
+                "semantic entity indexing skipped because there is nothing to index",
+                identity_data(embedder.as_ref()),
+            );
+            return Ok(StageOutcome::skipped("no_entities"));
+        }
+        let categories = entries
+            .iter()
+            .filter(|entry| entry.kind == EntityKind::Category)
+            .count();
+        let tags = entries
+            .iter()
+            .filter(|entry| entry.kind == EntityKind::Tag)
+            .count();
+        let narratives = entries
+            .iter()
+            .filter(|entry| entry.kind == EntityKind::Narrative)
+            .count();
+
+        match entity_vectors::index_entities(context.db, embedder.as_ref(), &entries) {
+            Ok(_) => {}
+            Err(error) => {
+                // Entity vectors are derived data: a failing embedding provider
+                // must never turn an otherwise successful classification /
+                // relation / narrative run into a failed pipeline. The skip is
+                // logged with a redacted reason and the next pipeline pass can
+                // retry. A storage failure is not a provider failure, though: it
+                // stays retryable so a transient SQLite error is not silently
+                // dropped, and an invalid entity gets its own skip reason.
+                let code = error.code();
+                let reason = match code {
+                    ErrorCode::StorageError | ErrorCode::DatabaseClosed => {
+                        return Err(StageFailure::retryable(error));
+                    }
+                    ErrorCode::ValidationError => "invalid_entity",
+                    _ => "embedding_provider_error",
+                };
+                let message = match reason {
+                    "invalid_entity" => {
+                        "semantic entity indexing was skipped because an entity key or text is invalid"
+                    }
+                    _ => "semantic entity indexing was skipped because the embedding provider failed",
+                };
+                let mut data = identity_data(embedder.as_ref());
+                data.insert(
+                    "reason".to_owned(),
+                    serde_json::Value::String(reason.to_owned()),
+                );
+                data.insert(
+                    "error_code".to_owned(),
+                    serde_json::Value::String(code.as_str().to_owned()),
+                );
+                data.insert(
+                    "detail".to_owned(),
+                    serde_json::Value::String(iw_domain::redact_sensitive(&error.to_string(), 200)),
+                );
+                context.log("warning", "semantic_index_skipped", message, data);
+                return Ok(StageOutcome::skipped(reason));
+            }
+        }
+
+        let mut data = identity_data(embedder.as_ref());
+        data.insert("categories".to_owned(), serde_json::Value::from(categories));
+        data.insert("tags".to_owned(), serde_json::Value::from(tags));
+        data.insert("narratives".to_owned(), serde_json::Value::from(narratives));
+        data.insert("total".to_owned(), serde_json::Value::from(entries.len()));
+        if !remote_blocked.is_empty() {
+            data.insert(
+                "narratives_cloud_blocked".to_owned(),
+                serde_json::Value::from(remote_blocked.len()),
+            );
+        }
+        context.log(
+            "info",
+            "semantic_index_completed",
+            "semantic entity vectors were written for the current item",
+            data.clone(),
+        );
+
+        let mut result = data;
+        result.insert(
+            "reason".to_owned(),
+            serde_json::Value::String("indexed".to_owned()),
+        );
+        Ok(StageOutcome::completed(result))
+    }
+}
+
+fn build_entries(
+    context: &StageContext<'_>,
+    item: &iw_domain::models::Item,
+    narratives: &[crate::contracts::Narrative],
+    remote_blocked: &BTreeSet<String>,
+) -> std::result::Result<Vec<EntityEntry>, StageFailure> {
+    let mut entries = Vec::new();
+    if option_bool(context, "index_categories", true) {
+        if let Some(category) = item
+            .category()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            entries.push(EntityEntry {
+                kind: EntityKind::Category,
+                key: category.to_owned(),
+                text: category.to_owned(),
+            });
+        }
+    }
+    if option_bool(context, "index_tags", true) {
+        for tag in item.tags() {
+            let tag = tag.trim();
+            if tag.is_empty() {
+                continue;
+            }
+            entries.push(EntityEntry {
+                kind: EntityKind::Tag,
+                // Tags are compared case-insensitively everywhere else
+                // (normalisation, relation scoring, usage counts), so the vector
+                // key is lower-cased too: "Rust" and "rust" from different items
+                // must not become two rows that each report the same usage.
+                key: tag.to_lowercase(),
+                text: tag.to_owned(),
+            });
+        }
+    }
+    if option_bool(context, "index_narratives", true) {
+        let max = option_integer(context, "max_narratives", DEFAULT_MAX_NARRATIVES)
+            .clamp(1, MAX_NARRATIVES) as usize;
+        for narrative in narratives
+            .iter()
+            .filter(|narrative| !remote_blocked.contains(&narrative.id))
+            .take(max)
+        {
+            let text = narrative_text(narrative);
+            if text.is_empty() {
+                continue;
+            }
+            entries.push(EntityEntry {
+                kind: EntityKind::Narrative,
+                key: narrative.id.clone(),
+                text,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// Ids of the narratives whose membership may not be sent to a remote provider.
+///
+/// A narrative is model-written from every member's title, category, tags and
+/// body excerpt, so one `local_only`, secret or deleted member taints the stored
+/// title/summary even when the item that triggers this stage is `cloud_allowed`.
+/// Membership is read as stored; the narrative stage applies the same per-member
+/// rule before it prompts a remote chat model.
+fn narratives_blocked_for_remote(
+    context: &StageContext<'_>,
+    narratives: &[crate::contracts::Narrative],
+) -> std::result::Result<BTreeSet<String>, StageFailure> {
+    let mut member_ids: Vec<String> = narratives
+        .iter()
+        .flat_map(|narrative| narrative.item_ids.iter().cloned())
+        .collect();
+    member_ids.sort();
+    member_ids.dedup();
+    if member_ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let blocked_members = context
+        .db
+        .read(|connection| {
+            let mut blocked = BTreeSet::new();
+            for batch in member_ids.chunks(MEMBER_ID_BATCH) {
+                let placeholders = vec!["?"; batch.len()].join(",");
+                let sql = format!(
+                    "SELECT id FROM items WHERE id IN ({placeholders})
+                     AND (cloud_policy <> 'cloud_allowed' OR deleted_at IS NOT NULL
+                          OR security_level = 'secret')"
+                );
+                let mut statement = connection.prepare(&sql).map_err(|error| {
+                    IwError::storage(format!(
+                        "failed to prepare the narrative member check: {error}"
+                    ))
+                })?;
+                let rows = statement
+                    .query_map(rusqlite::params_from_iter(batch.iter()), |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|error| {
+                        IwError::storage(format!("failed to read narrative members: {error}"))
+                    })?;
+                for row in rows {
+                    blocked.insert(row.map_err(|error| {
+                        IwError::storage(format!("failed to read a narrative member: {error}"))
+                    })?);
+                }
+            }
+            Ok(blocked)
+        })
+        .map_err(StageFailure::retryable)?;
+    Ok(narratives
+        .iter()
+        .filter(|narrative| {
+            narrative
+                .item_ids
+                .iter()
+                .any(|member| blocked_members.contains(member))
+        })
+        .map(|narrative| narrative.id.clone())
+        .collect())
+}
+
+fn narrative_text(narrative: &crate::contracts::Narrative) -> String {
+    let title = narrative.title.trim();
+    let summary = narrative.summary.trim();
+    match (title.is_empty(), summary.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => title.to_owned(),
+        (true, false) => summary.to_owned(),
+        (false, false) => format!("{title}\n{summary}"),
+    }
+}
+
+fn option_bool(context: &StageContext<'_>, key: &str, default: bool) -> bool {
+    match context.settings.options.get(key) {
+        Some(PipelineSettingValue::Bool(value)) => *value,
+        _ => default,
+    }
+}
+
+fn option_integer(context: &StageContext<'_>, key: &str, default: i64) -> i64 {
+    match context.settings.options.get(key) {
+        Some(PipelineSettingValue::Number(value)) if value.is_finite() => *value as i64,
+        _ => default,
+    }
+}
+
+fn empty_data() -> iw_domain::models::JsonMap {
+    iw_domain::models::JsonMap::new()
+}
+
+fn identity_data(embedder: &dyn EmbeddingProvider) -> iw_domain::models::JsonMap {
+    let mut data = iw_domain::models::JsonMap::new();
+    data.insert(
+        "provider_id".to_owned(),
+        serde_json::Value::String(embedder.provider_id().to_owned()),
+    );
+    data.insert(
+        "model".to_owned(),
+        serde_json::Value::String(embedder.model().to_owned()),
+    );
+    data.insert(
+        "dimensions".to_owned(),
+        serde_json::Value::from(embedder.dimensions()),
+    );
+    data.insert(
+        "remote".to_owned(),
+        serde_json::Value::Bool(embedder.is_remote()),
+    );
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn definition_is_frozen_at_ordinal_forty() {
+        let definition = semantic_index_definition();
+        assert_eq!(definition.id, STAGE_ID);
+        assert_eq!(definition.ordinal, 40);
+        assert_eq!(definition.options.len(), 5);
+        assert!(definition
+            .options
+            .iter()
+            .any(|option| option.key == "max_narratives"));
+    }
+
+    #[test]
+    fn narrative_text_joins_title_and_summary_without_blank_parts() {
+        let mut narrative = crate::contracts::Narrative {
+            id: "n".to_owned(),
+            title: "项目预算".to_owned(),
+            purpose_key: "p".to_owned(),
+            purpose: "说明".to_owned(),
+            summary: "控制成本".to_owned(),
+            status: "active".to_owned(),
+            origin: "agent".to_owned(),
+            algorithm_version: 1,
+            revision: 1,
+            item_ids: Vec::new(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        assert_eq!(narrative_text(&narrative), "项目预算\n控制成本");
+        narrative.summary = "  ".to_owned();
+        assert_eq!(narrative_text(&narrative), "项目预算");
+        narrative.title = " ".to_owned();
+        assert_eq!(narrative_text(&narrative), "");
+    }
+
+    /// The stage contract must at least construct without a database: the core
+    /// wires the real one, and this guards against an accidental private field.
+    #[test]
+    fn stage_keeps_its_definition() {
+        let stage = SemanticIndexStage::new();
+        assert_eq!(stage.definition().id, STAGE_ID);
+    }
+}

@@ -1,6 +1,6 @@
 # Rust 用例核心（iw-core）
 
-> 对应方案：[`../rust-core-rewrite-plan.md`](../rust-core-rewrite-plan.md) §8 M1.5–M7、§9 不变量、附录 A-S7
+> 相关设计：[`../information-butler-design.md`](../information-butler-design.md)；桌面契约见 [`../desktop-contract.md`](../desktop-contract.md)
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
 > 状态：**M1.5–M7 已交付；2026-12-03 新增向量重建进度**。core 提供分类计数、分类内列表/检索、叙事分页、embedding 页与 chunk 级重建进度；桌面 contract 为 51 command（49 数据 + 2 窗口），生成 78 个 TS 文件。
 
@@ -8,7 +8,7 @@
 
 `iw-core` 是 Rust 业务用例的唯一 facade：组合数据目录、数据库、仓储与索引，向 Tauri/CLI/MCP 提供应用能力并定义 wire DTO。UI 不获得 `Db`、Repository 或连接，不得绕过 facade 写库。
 
-- 当前公开用例：`open`、`data_dir`、`capture_text`、`capture_url`、`capture_file`、`process_jobs`、`list`、`search`、`get_item`、`update_item`，`search_hybrid`、`ask`、`rag_settings`、`update_rag_settings`、`rag_status`、`vector_index_status`、`rebuild_vector_index`、`model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、whisper 模型状态/下载/取消/导入/指定路径，Agent facade（`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`agent_audit`、`list_agent_sessions`、`get_agent_session`），任务 facade（`list_jobs`、`job_counts`、`cancel_job`、`retry_job`）、索引/管理 facade 与桌面 `desktop_*` 适配层，以及 `shutdown`。
+- 当前公开用例：`open`、`data_dir`、`capture_text`、`capture_url`、`capture_file`、`process_jobs`、`list`、`search`、`get_item`、`update_item`，`search_hybrid`、`semantic_entity_search`、`ask`、`rag_settings`、`update_rag_settings`、`rag_status`、`vector_index_status`、`rebuild_vector_index`、`model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、whisper 模型状态/下载/取消/导入/指定路径，Agent facade（`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`agent_audit`、`list_agent_sessions`、`get_agent_session`），任务 facade（`list_jobs`、`job_counts`、`cancel_job`、`retry_job`）、索引/管理 facade 与桌面 `desktop_*` 适配层，以及 `shutdown`。
 - `iw-core` re-export `ErrorCode`/`IwError`/`Result` 与 `AgentMode`/`AnswerMode`/`SearchMode`/`SearchFilters`，调用方无需直接依赖 `iw-domain`/`iw-rag`/`iw-agent` 的契约类型；错误保持 `{"code","message","details"}` 与稳定领域码。
 - 暂驻本 crate 的结构分块与文本分类已在 M3 移入 `iw-parsing`；`iw-core::text` 仅保留 M1.5 测试兼容 re-export，生产路径使用 `TextChunker`/`classify_text`/`classify_item`，算法版本仍为 `1`。
 - 本文件不覆盖 `iw-storage` 的持久化原语（见 [`rust-storage.md`](rust-storage.md)）；Agent 策略/工具/运行注册表/历史仓储本体见 [`rust-agent.md`](rust-agent.md)，本文件只描述 core 的组合与 facade。
@@ -48,7 +48,7 @@
 - `CaptureFileInput` 固定 10 个字段，默认 managed/normal/cloud_allowed、`enqueue_parse=false`。managed 先由 ObjectStore 完整落盘，再在一个事务写 item/source/asset/首 revision 与可选 `parse_document` job；reference 流式 hash/记录 canonical 路径，不复制或修改原文件。inline、目录、缺失/非普通文件、secret 被拒绝，路径错误不回显绝对路径。
 - 返回 `CaptureFileResult { item, job_id }`；无 enqueue 时 job_id=null 且无 job。对象先写允许失败后留下孤儿，但 item/source/asset/revision/job 不允许部分提交；相同 managed 字节物理去重。
 - **同文件重复收入去重（2026-11-30）**：写入前先按规范化路径反查（`find_active_item_by_file_path`），同路径 + 同 storage_mode + 同 SHA-256 直接返回已有条目、`job_id=None`，不再开重复 item/job；内容变化或换 storage_mode 仍是新收入。只挡得住顺序调用，并发同刻双写不保证（桌面为单进程单线程触发，可接受）。
-- `process_jobs(max_jobs)` 在调用线程显式运行，每 pass 重载 parsing/RAG/流水线设置并注册 ParseHandler/EmbedHandler/PipelineHandler/记忆维护 handler；ASR scratch 为 `<data>/tmp`。parse 成功同事务入队 embed + pipeline，文本收入/URL/条目修订也在各自写入事务入队 pipeline。流水线 provider 优先使用流水线专用模型选择（`pipeline_model` 元数据，见下），选择缺失/失效时回退当前活动 RAG provider；Ollama 为 local，其余 provider 为 remote；密钥不进入设置/日志/DTO。
+- `process_jobs(max_jobs)` 在调用线程显式运行，每 pass 重载 parsing/RAG/流水线设置并注册 ParseHandler/EmbedHandler/PipelineHandler/记忆维护 handler；ASR scratch 为 `<data>/tmp`。parse 成功同事务入队 embed + pipeline，文本收入/URL/条目修订也在各自写入事务入队 pipeline。流水线 provider 优先使用流水线专用模型选择（`pipeline_model` 元数据，见下），选择缺失/失效时回退当前活动 RAG provider；Ollama 为 local，其余 provider 为 remote；密钥不进入设置/日志/DTO。`PipelineHandler` 还注入同一 RAG 设置的 embedding provider 供 `semantic_index` 使用；embedder 构建失败只让该工序 skip，不影响 pipeline 成功。
 
 ### 流水线 facade 与任务详情
 
@@ -61,7 +61,7 @@
 
 ### RAG facade 与模型生命周期
 
-- `rag.rs` 提供 search_hybrid/ask/rag settings/status/vector rebuild 等 JSON 同形用例；启动执行 legacy provider 密钥迁移与 ensure_current，远端 embedding 构建失败不阻止 FTS 降级。显式 rebuild 传播 provider/存储错误。
+- `rag.rs` 提供 search_hybrid/ask/rag settings/status/vector rebuild 等 JSON 同形用例；启动执行 legacy provider 密钥迁移与 ensure_current，远端 embedding 构建失败不阻止 FTS 降级。显式 rebuild 传播 provider/存储错误。`semantic_entity_search(query, kind, limit)` 用当前 embedding provider 对 `entity_embeddings` 做近邻检索，返回命中的分类/标签/叙事、分数、标题/摘要与使用数；`total` 只计仍在使用的实体（`live_entity_count`），已停用标签与已删除叙事不进 `hits`；provider 不可用/未知 kind/空查询分别报错。
 - 内置 ONNX 模型新增 `embedding_page`/`save_embedding_settings`/`download_embedding_model`/`cancel_embedding_model_download`/`embedding_model_download_progress`/`delete_embedding_model`/`verify_embedding_model` 与 typed `get_vector_status`/`rebuild_vector_index` 用例。`save_embedding_settings` **只保存不重建**（内置模型必须已安装；维度由目录固定），重建由显式命令触发；模型文件在 `<data>/models/embeddings/<id>/`，下载固定目录 id、ModelScope → hf-mirror → HF 回退、`.part` Range 续传、逐文件 SHA-256、清单原子写；同一进程只允许一个下载，进度/取消通过共享状态读取。
 - `model_settings` 返回活动 provider、各 provider 配置、`api_key_configured/source` 和 available；真实密钥只在 SecretFile 与 ChatProvider 之间使用。整表保存先校验/构建再写，移除 provider 清独立槽且 legacy slot 不动；key 空值不改、clear/replace 互斥、未知 id 拒绝。草稿 list_models/test_model 按请求→独立存储→环境回退，不持久化。
 
@@ -125,7 +125,8 @@
 | 内置向量模型 | `crates/iw-core/src/embedding_models.rs` 内联 | 5：多文件下载+清单+状态、SHA 不符不安装、取消保留 `.part`、单活动下载/禁止删除、未知 id || 分块与分类 | `crates/iw-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
 | Agent 集成 | `crates/iw-core/tests/agent.rs` | 7：真库离线 capture→process→agent_ask、no_answer、流式事件/历史、重开、分页排序、未知/非法输入、llm_unavailable、启动回滚与完成 best-effort |
 | Agent 内联 | `crates/iw-core/src/agent.rs` | 7：provider 注入的增量流式/取消保留文本/关闭清理、写工具默认拒绝与审计脱敏、确认写入、确认缺失、revision 冲突不写、InfoPort 工具 JSON |
-| 流水线集成 | `crates/iw-core/tests/pipeline.rs` | 9：文本/URL/修订入队、解析幂等、无模型三阶段、详情结果/日志/错误与重开、设置严格校验、叙事按条目/分页投影与非法 limit、默认 WorkerPool |
+| 流水线集成 | `crates/iw-core/tests/pipeline.rs` | 9：文本/URL/修订入队、解析幂等、无模型四阶段、详情结果/日志/错误与重开、设置严格校验、叙事按条目/分页投影与非法 limit、默认 WorkerPool |
+| 实体向量检索 | `crates/iw-core/tests/rag.rs` | 16：新增 `semantic_entity_search_reads_pipeline_entity_vectors`（分类/叙事命中、usage count、未知 kind/空查询）；其余 RAG 用例不变 |
 | 导出 | `crates/iw-core/src/export.rs` | 1：确定性、当前产物、关键形状、无 `any`/陈旧文件；含流水线 DTO 与 durationMs=null |
 | 存储事务 | `crates/iw-storage/tests/index.rs` | 17：含事务内提交、调用方失败、故障 chunker、ready/幂等/委托一致性 |
 | 全仓门禁 | `scripts/check.cmd` | 2026-12-03 rustfmt 与 clippy 通过，106 条 `test result: ok` 朴素求和 workspace **1691 passed / 0 failed / 0 ignored**（含多进程子进程重复输出 3 条既有口径）；桌面 Rust **20 passed** |
@@ -133,6 +134,10 @@
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-03（审查修正）：`semantic_entity_search` 的 `total` 改用 `live_entity_count`，命中里丢弃已停用的分类/标签与已删除叙事；`entity_demo` 改为 `#[ignore]`（opt-in，不再作为"通过"的空测试计入）；`tests/rag.rs` 实体检索用例补陈旧行断言。涉及 `crates/iw-core/src/rag.rs`、`tests/{rag,entity_demo}.rs`；验证：`cargo test -p iw-core --test rag` **16 passed**、workspace **1720 passed / 1 ignored**。
+
+- 2026-12-03：新增 `semantic_entity_search`（分类/标签/叙事实体近邻检索），`PipelineHandler` 注入 embedding provider 供 `semantic_index` 使用；流水线设置/详情适配四道工序；新增 `crates/iw-core/tests/entity_demo.rs`（opt-in，真实 bge-m3 生成前后对比 JSON）。涉及 `crates/iw-core/src/{rag,core,pipeline,export}.rs`、`tests/{rag,pipeline,entity_demo}.rs`、`desktop/src/test/fixtures/pipeline-definitions.json`；验证：`cargo test -p iw-core` 通过、workspace **1710 passed / 0 failed**、桌面 Rust **20 passed**。
 
 - 2026-12-03：向量重建新增 chunk 级进度：`IwCore` 持有非持久化 `EmbeddingRebuildProgress` 状态，`rebuild_vector_index` 通过 storage `rebuild_with_progress` 回调更新，新增 `vector_rebuild_progress()` 与 Tauri `get_vector_rebuild_progress`；进度在重建结束后置 inactive，完成数对齐总数。新增 `EmbeddingRebuildProgress` DTO（generated 78 文件）。涉及 `crates/iw-core/src/{core.rs,rag.rs,dto.rs,export.rs}`、`desktop/src-tauri/src/{lib.rs,commands/embedding.rs}`；验证：core RAG rebuild 测试通过、desktop Rust **20 passed**。
 

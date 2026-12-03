@@ -24,6 +24,7 @@ use crate::contracts::{
 };
 use crate::narrative::NarrativeUpdateStage;
 use crate::relation::RelationBuildStage;
+use crate::semantic_index::SemanticIndexStage;
 
 /// Largest accepted `stage_id` length (also enforced by the schema).
 pub const MAX_STAGE_ID_CHARS: usize = 100;
@@ -34,7 +35,7 @@ pub const MAX_OPTION_KEY_CHARS: usize = 100;
 /// Largest accepted default/declared text option length.
 const MAX_OPTION_TEXT_CHARS: usize = 500;
 
-fn option(
+pub(crate) fn option(
     key: &str,
     label: &str,
     description: &str,
@@ -159,6 +160,7 @@ pub fn builtin_definitions() -> Vec<StageDefinition> {
         semantic_classification_definition(),
         relation_build_definition(),
         narrative_update_definition(),
+        crate::semantic_index::semantic_index_definition(),
     ]
 }
 
@@ -179,9 +181,9 @@ impl PipelineRegistry {
         Self::default()
     }
 
-    /// The three built-in stages in their frozen execution order:
-    /// `semantic_classification` (10), `relation_build` (20) and
-    /// `narrative_update` (30).
+    /// The four built-in stages in their frozen execution order:
+    /// `semantic_classification` (10), `relation_build` (20),
+    /// `narrative_update` (30) and `semantic_index` (40).
     ///
     /// Registration is fallible because [`PipelineRegistry::register`] validates
     /// every definition; the built-in definitions are frozen constants, so a
@@ -197,6 +199,7 @@ impl PipelineRegistry {
         registry.register(SemanticClassificationStage::new())?;
         registry.register(RelationBuildStage::new())?;
         registry.register(NarrativeUpdateStage::new())?;
+        registry.register(SemanticIndexStage::new())?;
         Ok(registry)
     }
 

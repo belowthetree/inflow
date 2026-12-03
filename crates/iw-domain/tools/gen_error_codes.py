@@ -52,13 +52,12 @@ EXCLUDED = {
     "instance_lock_error": "单实例锁 / 连接文件",
 }
 
-#: Required by the M0 contract (`IwError::invalid_params`) and by
-#: docs/rust-core-rewrite-plan.md:260, but the legacy code base only ever
-#: spelled it positionally (`_RequestError(id, INVALID_PARAMS, "invalid_params")`),
-#: so the literal scan cannot see it. Carried over because the plan's §8 list
-#: is the normative surface.
+#: Required by the M0 contract (`IwError::invalid_params`), but the legacy code
+#: base only ever spelled it positionally
+#: (`_RequestError(id, INVALID_PARAMS, "invalid_params")`), so the literal scan
+#: cannot see it. Carried over because the stable code set is normative.
 CONTRACT_ONLY = {
-    "invalid_params": ("src/infoworld/ipc/protocol.py:504", "计划 §8 明列的域码；Python 只在位置参数中出现"),
+    "invalid_params": ("src/infoworld/ipc/protocol.py:504", "契约明列的域码；Python 只在位置参数中出现"),
 }
 
 #: Codes kept for a non-IPC reason even though the *first* literal lives in the

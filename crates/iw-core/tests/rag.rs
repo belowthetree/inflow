@@ -1488,3 +1488,105 @@ fn embedding_page_lists_the_catalog_and_refuses_uninstalled_builtin_models() {
     assert_eq!(saved.runtime.requested_device, "cpu");
     assert!(saved.models.active_model.is_none());
 }
+
+#[test]
+fn semantic_entity_search_reads_pipeline_entity_vectors() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let db = storage_db(&dir);
+    let item_id = "33333333-3333-4333-8333-333333333333";
+    let narrative_id = "44444444-4444-4444-8444-444444444444";
+    db.write(|transaction| {
+        transaction
+            .execute_batch(&format!(
+                "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                    current_revision, created_at, updated_at, category, tags_json)
+                 VALUES ('{item_id}', '预算复盘', 'note', 'normal', 'cloud_allowed', 1, 1, 1,
+                         '预算管理', '[\"成本控制\"]');
+                 INSERT INTO narratives (id, title, purpose_key, purpose, summary, status, origin,
+                                         algorithm_version, revision, created_at, updated_at)
+                 VALUES ('{narrative_id}', '项目预算', 'project', '项目复盘',
+                         '控制成本与预算', 'active', 'agent', 1, 1, 1, 1);
+                 INSERT INTO narrative_items (narrative_id, item_id, added_at)
+                 VALUES ('{narrative_id}', '{item_id}', 1);"
+            ))
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("seed pipeline entities");
+
+    let embedder =
+        iw_rag::build_embedding_provider(&iw_rag::EmbeddingSettings::default()).expect("embedder");
+    iw_storage::entity_vectors::index_entities(
+        &db,
+        embedder.as_ref(),
+        &[
+            iw_storage::entity_vectors::EntityEntry {
+                kind: iw_storage::entity_vectors::EntityKind::Category,
+                key: "预算管理".to_owned(),
+                text: "预算管理".to_owned(),
+            },
+            iw_storage::entity_vectors::EntityEntry {
+                kind: iw_storage::entity_vectors::EntityKind::Tag,
+                key: "成本控制".to_owned(),
+                text: "成本控制".to_owned(),
+            },
+            iw_storage::entity_vectors::EntityEntry {
+                kind: iw_storage::entity_vectors::EntityKind::Narrative,
+                key: narrative_id.to_owned(),
+                text: "项目预算\n控制成本与预算".to_owned(),
+            },
+            // Stale rows: a category no visible item uses any more and a
+            // narrative that no longer exists. Neither may reach a caller.
+            iw_storage::entity_vectors::EntityEntry {
+                kind: iw_storage::entity_vectors::EntityKind::Category,
+                key: "已停用分类".to_owned(),
+                text: "已停用分类".to_owned(),
+            },
+            iw_storage::entity_vectors::EntityEntry {
+                kind: iw_storage::entity_vectors::EntityKind::Narrative,
+                key: "99999999-9999-4999-8999-999999999999".to_owned(),
+                text: "已删除叙事".to_owned(),
+            },
+        ],
+    )
+    .expect("index entity vectors");
+
+    let result = core
+        .semantic_entity_search("预算", "category", 10)
+        .expect("category search");
+    assert_eq!(result["kind"], "category");
+    assert_eq!(result["provider_id"], "local_hashing");
+    assert_eq!(result["degraded"], false);
+    assert_eq!(
+        result["total"], 1,
+        "only the category still in use is counted"
+    );
+    let hits = result["hits"].as_array().expect("hits");
+    assert_eq!(hits.len(), 1, "the stale category is left out: {hits:?}");
+    assert_eq!(hits[0]["key"], "预算管理");
+    assert_eq!(hits[0]["item_count"], 1);
+    assert!(hits[0]["score"].as_f64().unwrap_or(0.0).is_finite());
+
+    let narrative = core
+        .semantic_entity_search("预算", "narrative", 10)
+        .expect("narrative search");
+    assert_eq!(
+        narrative["total"], 1,
+        "the deleted narrative is not counted"
+    );
+    let narrative_hits = narrative["hits"].as_array().expect("hits");
+    assert_eq!(narrative_hits.len(), 1, "{narrative_hits:?}");
+    assert_eq!(narrative["hits"][0]["key"], narrative_id);
+    assert_eq!(narrative["hits"][0]["title"], "项目预算");
+    assert_eq!(narrative["hits"][0]["item_count"], 1);
+
+    let error = core
+        .semantic_entity_search("预算", "unknown", 10)
+        .expect_err("unknown kind");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    let error = core
+        .semantic_entity_search("  ", "category", 10)
+        .expect_err("blank query");
+    assert_eq!(error.code(), ErrorCode::InvalidQuery);
+}

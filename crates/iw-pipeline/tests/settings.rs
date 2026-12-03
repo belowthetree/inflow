@@ -101,7 +101,8 @@ fn defaults_enable_every_builtin_stage_with_definition_defaults() {
         [
             "semantic_classification",
             "relation_build",
-            "narrative_update"
+            "narrative_update",
+            "semantic_index"
         ]
     );
     assert!(settings.stages.iter().all(|stage| stage.enabled));
@@ -193,6 +194,72 @@ fn missing_row_loads_defaults() {
     let definitions = builtin_definitions();
     let loaded = load_settings(&db, &definitions).expect("load defaults");
     assert_eq!(loaded, default_settings(&definitions));
+    drop(db);
+    drop(dir);
+}
+
+#[test]
+fn older_payload_without_a_new_stage_gets_its_enabled_defaults() {
+    let (dir, _path, db) = fixture();
+    let definitions = builtin_definitions();
+    let mut older = default_settings(&definitions);
+    older.stages.retain(|stage| stage.id != "semantic_index");
+    let encoded = serde_json::to_string(&older).expect("encode the older payload");
+    db.write(|transaction| {
+        iw_storage::db::write_metadata(transaction, PIPELINE_SETTINGS_KEY, &encoded)
+    })
+    .expect("store the older payload");
+
+    let loaded = load_settings(&db, &definitions).expect("load the older payload");
+    let semantic = loaded
+        .stages
+        .iter()
+        .find(|stage| stage.id == "semantic_index")
+        .expect("the additive stage is filled in");
+    assert!(semantic.enabled);
+    assert_eq!(
+        semantic.options.get("max_narratives"),
+        Some(&PipelineSettingValue::Number(20.0))
+    );
+    assert_eq!(
+        semantic.options.get("index_narratives"),
+        Some(&PipelineSettingValue::Bool(true))
+    );
+    drop(db);
+    drop(dir);
+}
+
+#[test]
+fn a_payload_missing_a_middle_stage_still_fails_closed() {
+    let (dir, _path, db) = fixture();
+    let definitions = builtin_definitions();
+    let mut holed = default_settings(&definitions);
+    holed.stages.retain(|stage| stage.id != "relation_build");
+    let encoded = serde_json::to_string(&holed).expect("encode the holed payload");
+    raw_write(&db, &encoded);
+
+    let loaded = load_settings(&db, &definitions).expect("load the holed payload");
+    assert_eq!(
+        loaded,
+        fail_closed_settings(&definitions),
+        "a hole before the newest known stage is corruption, not an older payload"
+    );
+    drop(db);
+    drop(dir);
+}
+
+#[test]
+fn an_empty_stage_list_still_fails_closed() {
+    let (dir, _path, db) = fixture();
+    let definitions = builtin_definitions();
+    raw_write(&db, r#"{"version":1,"enabled":true,"stages":[]}"#);
+
+    let loaded = load_settings(&db, &definitions).expect("load the empty payload");
+    assert_eq!(
+        loaded,
+        fail_closed_settings(&definitions),
+        "an empty stage list must never widen the pipeline"
+    );
     drop(db);
     drop(dir);
 }
@@ -390,7 +457,8 @@ fn structurally_invalid_stored_settings_fail_closed() {
     let (dir, _path, db) = fixture();
     let definitions = builtin_definitions();
     let invalid = mutate(&default_settings(&definitions), |settings| {
-        settings.stages.pop();
+        let duplicate = settings.stages[0].clone();
+        settings.stages.push(duplicate);
     });
     let encoded = serde_json::to_string(&invalid).expect("encode invalid settings");
     raw_write(&db, &encoded);
@@ -445,7 +513,7 @@ fn definitions_are_ordered_by_ordinal_regardless_of_input_order() {
         .iter()
         .map(|definition| definition.ordinal)
         .collect();
-    assert_eq!(ordinals, [30, 20, 10]);
+    assert_eq!(ordinals, [40, 30, 20, 10]);
     let ids: Vec<&str> = settings
         .stages
         .iter()
@@ -456,7 +524,8 @@ fn definitions_are_ordered_by_ordinal_regardless_of_input_order() {
         [
             "semantic_classification",
             "relation_build",
-            "narrative_update"
+            "narrative_update",
+            "semantic_index"
         ]
     );
     let validated = validate_settings(&settings, &definitions).expect("valid");

@@ -92,7 +92,7 @@
 - 秘密只写不读：model provider key 只在 `update_model_provider_key` 输入中出现，读取设置只返回配置状态。
 - 文件能力只处理用户显式选择的路径；不开放任意路径扫描。
 - 模型不打包、不内置大文件；下载失败/取消不留下半个文件。
-- `ipc-contract.md` 的命名管道、令牌、连接文件字段在 M7/M8 后全部失效；不要按旧字段新增桌面实现。
+- M7/M8 之前的命名管道、令牌、连接文件字段已全部失效（旧 IPC 契约已删除）；不要按旧字段新增桌面实现。
 
 ## 7. Windows 打包与运行时资源（M8 T2）
 
@@ -137,9 +137,9 @@
 - 2026-12-01：数据 command 增至 37（总 39）；新增 `delete_item` 与 `DeleteItemResult`，软删除 item 并清理 pipeline 关系/agent 叙事成员；流水线孤立 target 生成单条叙事，core 新增一次性回填。generated 增至 **68 个文件**（67 导出 + index）。涉及 `crates/iw-core/src/{dto,core,export,narrative_backfill}.rs`、`crates/iw-storage/src/repositories.rs`、`crates/iw-pipeline/src/narrative.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1657 passed**、桌面 Rust **16 passed**、前端 **13 files / 147 passed** + typecheck/build。
 - 2026-12-01：数据 command 增至 36（总 38）；新增 `narratives_for_item`、`get_pipeline_model`、`update_pipeline_model` 与 `NarrativeSummary`/`PipelineModel*` DTO；item 云端策略默认 `cloud_allowed` 并由 core 一次性迁移旧数据。generated 增至 **67 个文件**（66 导出 + index）。涉及 `crates/iw-core/src/{dto,pipeline,pipeline_model,rag,core,cloud_migration}.rs`、`desktop/src-tauri/src/{bridge,lib}.rs`、`desktop/src/bridge/**`；验证：workspace **1647 passed**、桌面 Rust **15 passed**、前端 **13 files / 141 passed** + typecheck/build。
 - 2026-12-01：`LibraryItem` 新增必填 `cloudPolicy`（来自 item `cloud_policy`），`CaptureTextInput` 新增可选 `cloudPolicy`；CLI/MCP 已可设置，桌面 UI 尚无入口。生成类型 `desktop/src/bridge/generated/{CaptureTextInput,LibraryItem}.ts` 已用 `cargo run -p iw-core --bin export` 更新，前端 mock/测试夹具同步；验证：`npm run typecheck`、`npm test` 115 passed、`desktop/src-tauri cargo test` 14 passed。
-- 2026-11-30：桌面契约扩至 35 command（33 数据 + 2 窗口），新增流水线设置读取/保存与任务详情；generated 增至 62 个文件，明确设置严格校验、pipeline=null 和日志脱敏。验证：workspace **1605 passed**、desktop Rust **14 passed**、前端 **13 files / 115 passed** 且 typecheck/build 通过；真实 WebView 限制见 round18。
-- 2026-11-29：M7 交付 30 个数据 command + 2 个窗口 command、ts-rs 生成类型与 `IwError` 透传；M8 T1 删除 Python 后把本文件补齐为当前桌面契约，`ipc-contract.md` 标记 superseded。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/dto.rs`、`desktop/src/bridge/**`；验证：`desktop/src-tauri` `cargo test` 10 passed、`desktop` Vitest 94 passed + typecheck/build 通过（M7 主代理实测，M8 T1 复跑见 round17）。
+- 2026-11-30：桌面契约扩至 35 command（33 数据 + 2 窗口），新增流水线设置读取/保存与任务详情；generated 增至 62 个文件，明确设置严格校验、pipeline=null 和日志脱敏。验证：workspace **1605 passed**、desktop Rust **14 passed**、前端 **13 files / 115 passed** 且 typecheck/build 通过；真实 WebView 限制未验收。
+- 2026-11-29：M7 交付 30 个数据 command + 2 个窗口 command、ts-rs 生成类型与 `IwError` 透传；M8 T1 删除 Python 后把本文件补齐为当前桌面契约，旧 IPC 契约标记 superseded（现已删除）。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`crates/iw-core/src/dto.rs`、`desktop/src/bridge/**`；验证：`desktop/src-tauri` `cargo test` 10 passed、`desktop` Vitest 94 passed + typecheck/build 通过（M7 主代理实测）。
 - 2026-11-29（M8 T2）：新增 §7 Windows 打包与运行时资源；`tauri.conf.json` 补 `externalBin`/`resources`/WebView2/NSIS currentUser，`build.rs` 增加 dev/test 资源跳过，`lib.rs` 增加 bundled resource 解析与测试，新增 `scripts/prepare-tauri-bundle.ps1`；验证：真实 NSIS+MSI（无 whisper-cli 诊断版）、MSI File 表/静默安装目录检查、安装后 CLI 中文 PDF 解析；未验证项见 §7。涉及 `tauri.conf.json`、`build.rs`、`src/lib.rs`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`。
-- 2026-11-29（M8 T3）：§7 更新验收结果——安装路径 CLI/GUI 冒烟通过、C 盘非管理员卸载/重装/数据保留闭环通过、工作区目录卸载失败定位为本机沙箱/ACL 环境坑、MSI 实装因需管理员权限未验证。仅文档更新；验证：全仓门禁 1491 passed / desktop 11 passed / 前端 94 passed（`target/m8-t3-*.log`），详见 round17 §3 T3。
+- 2026-11-29（M8 T3）：§7 更新验收结果——安装路径 CLI/GUI 冒烟通过、C 盘非管理员卸载/重装/数据保留闭环通过、工作区目录卸载失败定位为本机沙箱/ACL 环境坑、MSI 实装因需管理员权限未验证。仅文档更新；验证：全仓门禁 1491 passed / desktop 11 passed / 前端 94 passed（`target/m8-t3-*.log`）；未验证项见 §7。
 
 - 2026-12-02：数据 command 增至 48（总 50），新增 `get_embedding_page`、`save_embedding_settings`、`download_embedding_model`、`cancel_embedding_model_download`、`embedding_model_download_progress`、`delete_embedding_model`、`verify_embedding_model`、`get_vector_status`、`rebuild_vector_index`；新增 8 个 embedding 生成类型（generated 77 文件）。涉及 `crates/iw-core/src/{dto,rag}.rs`、`desktop/src-tauri/src/commands/embedding.rs`、`desktop/src-tauri/src/lib.rs`、`desktop/src/bridge/**`；验证：workspace **1690 passed / 0 failed**、桌面 Rust **20 passed**、前端 **21 文件 / 232 passed** + typecheck/build。

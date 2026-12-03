@@ -101,13 +101,14 @@ mod pipeline_tests {
             [
                 "semantic_classification",
                 "relation_build",
-                "narrative_update"
+                "narrative_update",
+                "semantic_index"
             ],
-            "the bridge returns the three built-in definitions in ordinal order"
+            "the bridge returns the four built-in definitions in ordinal order"
         );
         assert_eq!(view.settings.version, 1);
         assert!(view.settings.enabled, "the default pipeline is enabled");
-        assert_eq!(view.settings.stages.len(), 3);
+        assert_eq!(view.settings.stages.len(), 4);
         assert_eq!(view.settings.stages[0].id, "semantic_classification");
 
         // The control metadata is the core's, not a bridge default: kind,
@@ -126,6 +127,7 @@ mod pipeline_tests {
         assert_eq!(wire["definitions"][1]["options"][0]["key"], "min_score");
         assert_eq!(wire["definitions"][1]["options"][0]["min"], 0.0);
         assert_eq!(wire["settings"]["stages"][2]["id"], "narrative_update");
+        assert_eq!(wire["settings"]["stages"][3]["id"], "semantic_index");
 
         // The complete draft is forwarded unchanged and the returned view is
         // the canonical form re-read after the save.

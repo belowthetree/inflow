@@ -25,6 +25,7 @@
 //! | [`search`] | FTS5 `trigram` MATCH / `LIKE` fallback, snippets, filters |
 //! | [`index`] | index generations and chunk lifecycle |
 //! | [`vectors`] | embedding generations and cosine-similarity search |
+//! | [`entity_vectors`] | semantic vectors for pipeline categories, tags and narratives |
 //! | [`objects`] | SHA-256 content-addressed object store |
 //! | [`paths`] | data-directory precedence and well-known subpaths |
 //! | [`secrets`] | provider API keys in `secrets.json` (DPAPI on Windows) |
@@ -49,6 +50,7 @@
 //!   reports configured-or-not, never the value (§9.10).
 
 pub mod db;
+pub mod entity_vectors;
 pub mod index;
 pub mod objects;
 pub mod paths;
