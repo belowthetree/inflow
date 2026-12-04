@@ -9,7 +9,12 @@
 //! The rules mirror the Python service:
 //!
 //! * a trusted user-authored `note` may be created `active`; preferences and
-//!   demands are created as `candidate`; `origin` is always `user`;
+//!   demands are created as `candidate`; a user entry always has `origin = user`;
+//!   an agent entry (T5.2) is forced to `candidate` + `normal` + `local_only`,
+//!   may only be a preference or a note, and stays invisible to context and
+//!   retrieval until the user confirms it; a rule entry (T5.3b) may only be a
+//!   `candidate` preference and is forced to `is_derived = true` + `normal` +
+//!   `local_only`; every other origin is rejected;
 //! * `confirm` is the only way to make a preference active; `reject` clears the
 //!   confirmation and blocks confirm; `pin` only affects ordering/retention and
 //!   never confirms, reactivates, or bypasses a suppression;

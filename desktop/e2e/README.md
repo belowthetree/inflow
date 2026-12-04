@@ -1,11 +1,13 @@
-# `desktop/e2e` — 真实 WebView 端到端骨架（T0.3 / T6.3）
+# `desktop/e2e` — 真实 WebView 端到端骨架（T0.3 / T6.3 / T5.5c）
 
 用 WebView2 远程调试 + Playwright over CDP 驱动**真实 Tauri 桌面应用**，验证：
 启动与列表、UI 收入 → 任务中心四道工序 → 详情分类与标签、分类视图计数与过滤、
 检索方式（关键词 / 混合 / 语义）与标签过滤、详情的关联跳转 / 所属叙事 / 分类标签
-纠错与人工分类锁、任务完成后的列表与分类计数自动刷新，以及密码保险箱闭环与
+纠错与人工分类锁、任务完成后的列表与分类计数自动刷新，密码保险箱闭环与
 「新收入默认本地」（密码收入 → 描述可检索 → 点击后才显示明文 → 分类工序
-`cloud_policy_denied`、provider 分类调用数不增加；勾选云端开关后才调用模型）。
+`cloud_policy_denied`、provider 分类调用数不增加；勾选云端开关后才调用模型），
+以及设置页「记忆」分区（三个采集开关的默认值与保存、两步清除行为历史、
+条目列表刷新）与 Agent 输入区「允许本次写入」的默认值与发送后复位。
 
 依赖单独放在本目录（`playwright-core` 只连 CDP，不下载浏览器），不改 `desktop/package.json`。
 
@@ -54,9 +56,11 @@ scripts\e2e-webview.cmd
   `ctx.providerStats()` 读它，用分类调用数证明「默认本地」的条目没有外发。
 - `crates/iw-core/examples/e2e_seed.rs` — 通过 `IwCore::open` 打开数据目录、配 provider、
   `capture_text` 写入夹具、`process_jobs(usize::MAX)`，并校验每条都跑完四道工序，
-  最后打印一行 JSON 摘要（条目数 / 分类数 / 叙事数 / 每条的分类与标签）。
+  最后打印一行 JSON 摘要（条目数 / 分类数 / 叙事数 / 每条的分类与标签）。记忆分区
+  只有查看 / 反馈入口，所以它还经 `memory_upsert` 写一条候选偏好（列表显示「检索偏好」）
+  并排空它触发的重建任务，供场景 08 断言条目列表与「清除行为历史」的保留计数。
 - `run.mjs` — 编排：fake provider → seed → Vite → 应用 → CDP → 场景 → 报告 → 清理。
-- `scenarios/*.mjs` — 七个场景，断言文本、角色与计数，每步记录耗时。
+- `scenarios/*.mjs` — 八个场景，断言文本、角色与计数，每步记录耗时。
 
 ## 场景与覆盖范围
 
@@ -69,10 +73,12 @@ scripts\e2e-webview.cmd
 | 05 | `detail-context-and-correction` | 关联信息与关联跳转、所属叙事与用途、分类/标签内联纠错与 `role=status` 提示、人工分类锁（流水线重跑不覆盖）、分类计数随纠错刷新 |
 | 06 | `auto-refresh-after-settle` | 收入笔记后不切换视图：卡片分类/标签从规则结果自动变成模型结果（T6.0），分类侧栏模型分类计数 +1、规则分类消失 |
 | 07 | `secret-vault` | 密码模式收入（不渲染 `#capture-cloud`）→ 列表锁标且卡片无明文 → 描述关键词可检索 → 详情点击「显示密码」后 DOM 才出现明文、复制给出可见状态、切条目后明文消失、云策略「本地处理」+ 开关禁用 → 分类工序 `skipped` + `cloud_policy_denied` 且 `stats.classifications` 不增加；默认本地（普通收入不勾云端）同样 skipped，勾选云端后 `succeeded` 且分类调用数 +1 |
+| 08 | `memory-settings` | 设置 →「记忆」分区：三个开关存在、全新数据目录下 `memory-demand-collection` 勾选（T5.1b）而 `memory-store-query-text` / `memory-session-preferences` 不勾、「默认设置」徽标在；关掉采集 → `memory-settings-save` 可用 → 保存 → `memory-settings-saved` + 版本 +1 → 关掉再打开仍是保存值；`memory-clear-history` → 两步确认 → `memory-clear-result` 三个计数 + 条目列表重读（已点开的正文被重置、正文只在 `memory-entry-content` 里）；Agent `agent-allow-writes` 默认不勾、勾选后发送即复位、本轮正常结束；页面文本 / DOM 属性 / `localStorage` 键数 / console error 里没有一次性令牌 |
 
-顺序有依赖：02 收入一条、04/05/06 都建立在前面场景的库状态上；场景 07 排在最后，
+顺序有依赖：02 收入一条、04/05/06 都建立在前面场景的库状态上；场景 07
 只依赖 seed 与已写入的条目，不假设任何计数（每次运行自己收入密码 / 默认本地 /
-云端三条），所以可单独阅读。任一场景失败即停止，后续场景标记为未运行
+云端三条），所以可单独阅读；场景 08 只依赖 seed（含一条记忆条目）与设置分区自己
+写入的值，三个开关先读后断言。任一场景失败即停止，后续场景标记为未运行
 （`report.json` 里只有已跑的场景）。
 
 断言只读真实 DOM：卡片标题 / 片段 / 分类 / `#标签` / `相关度 x.xxx`、详情元信息与
@@ -123,4 +129,15 @@ pageerror 文本（场景 7 用它断言密钥没有进日志）。
 - 场景 7 的密码条目在详情里点「显示密码」后明文只存在于 `.detail-secret-value`；
   场景分别断言了点击前的 `page.content()`、切换条目后的页面文本与 DOM 源、以及
   `localStorage` 与 console error 里都没有密钥串。
-- 未覆盖：原生文件对话框、安装包/签名、Agent 流式、设置页、布局与主题。
+- 场景 8 的一次性确认令牌不可见，只能反证：申请确认与清除之后都断言
+  「`localStorage` 键数从基线不变」「所有元素属性值不含 `token` 字样」「URL 与
+  页面文本不含 `token`」。桌面没有独立的行为事件命令，事件由核心在检索 / 提问时
+  自行记录，所以 `memory-clear-result` 的 `clearedEvents` 随前面场景的有效操作数
+  变化（本次运行 44），场景只断言它是非负整数并把三个计数打到 stdout；
+  `clearedDerivedDemands` 恒为 0（没有需求投影），`keptEntries` 必须等于清除前的
+  条目列表条数。
+- 场景 8 的 Agent 轮次用 fake provider 的固定回答（非流式 `llm` 路径即可完成），
+  不校验回答内容，只要求本轮结束、无错误块、复选框已复位；写授权的真实写入路径
+  （模型发起 `memory_upsert` / `info_capture` 工具调用）仍不在 E2E 覆盖内。
+- 未覆盖：原生文件对话框、安装包/签名、Agent 真实模型与工具调用、设置页其余分区、
+  布局与主题。

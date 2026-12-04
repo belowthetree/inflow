@@ -409,6 +409,7 @@ export function App({ bridge }: AppProps) {
           onSavePipelineModel: pipeline.saveModel,
         }}
         embedding={embedding}
+        bridge={bridge}
         whisper={whisper}
         onPickFiles={() => bridge.pickFiles()}
         initialSection={settingsSection ?? undefined}

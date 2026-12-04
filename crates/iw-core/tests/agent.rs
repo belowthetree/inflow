@@ -1323,3 +1323,226 @@ fn failed_agent_turns_are_not_replayed_as_history() {
     );
     assert!(!requests[0].to_string().contains("失败的回答"));
 }
+
+// ---------------------------------------------------------------------------
+// Session-end candidate preferences (T5.3b)
+// ---------------------------------------------------------------------------
+
+/// Persist `turns` user turns for one session, like earlier streaming runs did.
+fn seed_user_turns(dir: &TempDataDir, session_id: &str, turns: u32) {
+    let db = storage_db(dir);
+    for index in 0..turns {
+        iw_agent::start_streaming_history(
+            &db,
+            session_id,
+            &format!("历史问题 {index}"),
+            chrono::Utc::now(),
+        )
+        .expect("persist a historical user turn");
+    }
+}
+
+/// Capture and index two notes that the same `QUESTION` retrieves.
+fn capture_two_cited_items(core: &IwCore) -> (String, String) {
+    let first = core
+        .capture_text(capture_input(NOTE_TEXT, "预算"))
+        .expect("capture the first note")
+        .item
+        .id;
+    let second = core
+        .capture_text(capture_input(
+            "项目预算复盘：差旅、采购与会议支出明细。",
+            "预算复盘",
+        ))
+        .expect("capture the second note")
+        .item
+        .id;
+    core.process_jobs(usize::MAX)
+        .expect("drain the capture jobs");
+    (first, second)
+}
+
+/// Set the authoritative category/tags of one item through the public facade.
+fn set_citation_labels(core: &IwCore, item_id: &str, category: &str, tags: &[&str]) {
+    let item = core
+        .get_item(item_id)
+        .expect("read the item")
+        .expect("the captured item");
+    let mut patch = serde_json::Map::new();
+    patch.insert("category".to_owned(), json!(category));
+    patch.insert("tags".to_owned(), json!(tags));
+    core.update_item(item_id, item.revision, &patch)
+        .expect("set the item labels");
+}
+
+fn candidate_entries(core: &IwCore) -> Vec<Value> {
+    let page = core
+        .memory_find(&json!({"kind": "preference", "query": "会话偏好候选", "limit": 20}))
+        .expect("find candidate entries");
+    page["entries"].as_array().cloned().unwrap_or_default()
+}
+
+/// Capture two cited notes, label them with the same category and persist the
+/// two user turns the proposal requires.
+fn prepare_preference_session(dir: &TempDataDir, core: &IwCore) -> (String, String) {
+    let (first, second) = capture_two_cited_items(core);
+    set_citation_labels(core, &first, "预算", &["财务"]);
+    set_citation_labels(core, &second, "预算", &["财务"]);
+    seed_user_turns(dir, "session-pref-wiring", 2);
+    (first, second)
+}
+
+#[test]
+fn agent_ask_stores_no_candidate_while_the_setting_is_off() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let _ = prepare_preference_session(&dir, &core);
+    let payload = core
+        .agent_ask(
+            QUESTION,
+            Some("session-pref-wiring"),
+            AgentMode::Auto,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("agent ask");
+    assert_eq!(payload["status"], "answered");
+    assert!(
+        payload["citations"]
+            .as_array()
+            .is_some_and(|citations| citations.len() >= 2),
+        "the deterministic answer cites both notes: {payload}"
+    );
+    assert!(candidate_entries(&core).is_empty());
+    assert_eq!(
+        core.memory_audit(20, Some("session_preference_candidate"))
+            .expect("the candidate audit page")["count"],
+        0
+    );
+}
+
+#[test]
+fn agent_ask_creates_candidates_without_changing_its_payload() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let _ = prepare_preference_session(&dir, &core);
+    let baseline = core
+        .agent_ask(
+            QUESTION,
+            Some("session-pref-wiring"),
+            AgentMode::Auto,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("the baseline agent ask");
+    assert!(candidate_entries(&core).is_empty());
+
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+    let payload = core
+        .agent_ask(
+            QUESTION,
+            Some("session-pref-wiring"),
+            AgentMode::Auto,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("the agent ask with the candidate derivation on");
+    assert_eq!(
+        payload, baseline,
+        "the candidate derivation must not change the agent payload"
+    );
+
+    let entries = candidate_entries(&core);
+    assert!(!entries.is_empty());
+    for entry in &entries {
+        assert_eq!(entry["status"], "candidate");
+        assert_eq!(entry["origin"], "rule");
+        assert_eq!(entry["is_derived"], true);
+    }
+}
+
+#[test]
+fn a_failing_proposal_never_changes_the_agent_answer() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let _ = prepare_preference_session(&dir, &core);
+    let baseline = core
+        .agent_ask(
+            QUESTION,
+            Some("session-pref-wiring"),
+            AgentMode::Auto,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("the baseline agent ask");
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+
+    // Inject a write failure into the proposal transaction only.
+    let db = storage_db(&dir);
+    install_trigger(
+        &db,
+        "CREATE TRIGGER reject_session_preference BEFORE INSERT ON memory_entries \
+         BEGIN SELECT RAISE(ABORT, 'no session preferences'); END;",
+    );
+    let payload = core
+        .agent_ask(
+            QUESTION,
+            Some("session-pref-wiring"),
+            AgentMode::Auto,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("the proposal failure is swallowed");
+    assert_eq!(
+        payload, baseline,
+        "a failing proposal must not change the agent payload"
+    );
+    assert!(candidate_entries(&core).is_empty());
+    install_trigger(&db, "DROP TRIGGER reject_session_preference");
+}
+
+#[test]
+fn the_streaming_completion_proposes_candidates_from_the_second_turn() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let _ = prepare_preference_session(&dir, &core);
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+
+    let first = start_and_wait(
+        &core,
+        QUESTION,
+        Some("session-pref-stream"),
+        AgentMode::Deterministic,
+    );
+    assert_eq!(first["status"], "answered");
+    assert!(
+        first["citations"]
+            .as_array()
+            .is_some_and(|citations| citations.len() >= 2),
+        "the deterministic answer cites both notes: {first}"
+    );
+    // Only one persisted user turn so far: nothing may be proposed yet.
+    assert!(candidate_entries(&core).is_empty());
+
+    let second = start_and_wait(
+        &core,
+        QUESTION,
+        Some("session-pref-stream"),
+        AgentMode::Deterministic,
+    );
+    assert_eq!(second["status"], "answered");
+    let entries = candidate_entries(&core);
+    assert!(
+        !entries.is_empty(),
+        "the completion path proposed candidates"
+    );
+    assert_eq!(entries.len(), 2, "category 预算 and tag 财务");
+    assert_eq!(
+        core.memory_audit(20, Some("session_preference_candidate"))
+            .expect("the candidate audit page")["count"],
+        2
+    );
+}

@@ -81,7 +81,8 @@ fn memory_facade_round_trip_over_a_real_data_dir() {
     let dir = TempDataDir::new();
     let core = open(&dir);
     let settings = core.memory_settings().expect("settings");
-    assert_eq!(settings["demand_collection_enabled"], false);
+    assert_eq!(settings["demand_collection_enabled"], true);
+    assert_eq!(settings["store_query_text"], false);
     assert_eq!(settings["defaults"], true);
 
     let mut filter = Map::new();
@@ -168,9 +169,12 @@ fn memory_facade_round_trip_over_a_real_data_dir() {
 fn entry_points_record_one_event_each_only_after_opt_in() {
     let dir = TempDataDir::new();
     let core = open(&dir);
+    // Collection is on by default, so the "off" phase opts out explicitly.
+    core.update_memory_settings(&json!({"demand_collection_enabled": false}))
+        .expect("disable collection");
     let pre_opt_in_item = capture(&core, "alpha body before the opt-in", "Alpha before");
 
-    // Learning is off by default: every explicit action writes nothing.
+    // Learning is disabled: every explicit action writes nothing.
     assert_eq!(
         core.memory_status().expect("status")["counts"]["events"],
         json!(0)
@@ -463,6 +467,129 @@ fn privacy_boundaries_hold_across_core_facades() {
 }
 
 // ---------------------------------------------------------------------------
+// Agent memory writes (T5.2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn agent_memory_writes_wait_for_the_user_confirmation() {
+    let dir = TempDataDir::new();
+    let core = open(&dir);
+    let title = "回答语言";
+    let content = "用户偏好用中文回答";
+    let created = core
+        .memory_agent_upsert("preference", title, content, Some("organize"))
+        .expect("agent upsert");
+    assert_eq!(created["status"], "candidate");
+    assert_eq!(created["origin"], "agent");
+    assert_eq!(created["is_derived"], json!(false));
+    assert_eq!(created["security_level"], "normal");
+    assert_eq!(created["cloud_policy"], "local_only");
+    assert_eq!(created["revision"], 1);
+    let entry_id = created["entry_id"].as_str().expect("entry id").to_owned();
+
+    // A candidate agent entry never reaches the automatic context. The origin
+    // matters, not the kind: an agent `note` would be a trusted user assertion
+    // had the user written it, so it must wait for the confirmation as well.
+    let agent_note = core
+        .memory_agent_upsert("note", "工作时段", "上午九点到下午六点", None)
+        .expect("agent note");
+    assert_eq!(agent_note["status"], "candidate");
+    assert_eq!(agent_note["origin"], "agent");
+    let note_id = agent_note["entry_id"]
+        .as_str()
+        .expect("note entry id")
+        .to_owned();
+    let context = core
+        .memory_context(None, None, "local", None, None)
+        .expect("context before confirm");
+    assert_eq!(context["entries"], json!([]));
+
+    // An agent may only confirm or pin: reject, unpin and anything else fail
+    // with the same stable error, before any write.
+    for action in ["reject", "unpin", "promote"] {
+        let error = core
+            .memory_agent_feedback(&entry_id, action, 1)
+            .expect_err("the agent may not perform that action");
+        assert_eq!(error.code(), ErrorCode::MemoryInvalidQuery, "{action}");
+        assert_eq!(error.details()["field"], "action", "{action}");
+    }
+    let still_candidate = core
+        .memory_find(&json!({"query": title}))
+        .expect("find after the rejected actions");
+    assert_eq!(still_candidate["entries"][0]["status"], "candidate");
+    assert_eq!(still_candidate["entries"][0]["revision"], 1);
+
+    // Confirming activates it, so it becomes part of the context.
+    let confirmed = core
+        .memory_agent_feedback(&entry_id, "confirm", 1)
+        .expect("confirm the agent entry");
+    assert_eq!(confirmed["status"], "active");
+    assert_eq!(confirmed["origin"], "agent");
+    let context = core
+        .memory_context(None, None, "local", None, None)
+        .expect("context after confirm");
+    let entries = context["entries"].as_array().expect("context entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["entry_id"], entry_id.as_str());
+    assert_eq!(entries[0]["user_confirmed"], true);
+
+    // The user facade is unchanged: a user note is still created active and the
+    // user keeps the final say (they may reject an agent entry).
+    let user_note = core
+        .memory_upsert(
+            "note",
+            "用户笔记",
+            "用户自己写的正文",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("user upsert");
+    assert_eq!(user_note["status"], "active");
+    let rejected = core
+        .memory_feedback(&entry_id, "reject", 2)
+        .expect("the user rejects the agent entry");
+    assert_eq!(rejected["status"], "rejected");
+    let context = core
+        .memory_context(None, None, "local", None, None)
+        .expect("context after the rejection");
+    let entries = context["entries"].as_array().expect("context entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["title"], "用户笔记");
+
+    // The still-unconfirmed agent note stays out, and an agent may confirm it.
+    assert_eq!(
+        core.memory_agent_feedback(&note_id, "confirm", 1)
+            .expect("confirm the agent note")["status"],
+        "active"
+    );
+    let context = core
+        .memory_context(None, None, "local", None, None)
+        .expect("context with the confirmed note");
+    let entries = context["entries"].as_array().expect("context entries");
+    assert_eq!(entries.len(), 2);
+    assert!(entries
+        .iter()
+        .any(|entry| entry["entry_id"] == note_id.as_str()));
+
+    // A demand is not an agent memory, and the audit rows keep the whitelist.
+    assert_eq!(
+        core.memory_agent_upsert("demand", "需求", "内容", None)
+            .expect_err("agents cannot create demands")
+            .code(),
+        ErrorCode::MemoryInvalidQuery
+    );
+    let audit =
+        serde_json::to_string(&core.memory_audit(50, None).expect("audit")).expect("audit json");
+    assert!(!audit.contains(title), "{audit}");
+    assert!(!audit.contains(content), "{audit}");
+    let status = serde_json::to_string(&core.memory_status().expect("status")).expect("status");
+    assert!(!status.contains(title), "{status}");
+    assert!(!status.contains(content), "{status}");
+}
+
+// ---------------------------------------------------------------------------
 // Clear behaviour history (T5.1)
 // ---------------------------------------------------------------------------
 
@@ -545,4 +672,204 @@ fn memory_clear_behavior_history_round_trips_through_the_facade() {
             .code(),
         ErrorCode::ValidationError
     );
+}
+
+// ---------------------------------------------------------------------------
+// Session-end candidate preferences (T5.3b)
+// ---------------------------------------------------------------------------
+
+/// Persist `turns` user turns for one session, like earlier streaming runs did.
+///
+/// The `message` evidence link points at the session's newest persisted turn, so
+/// a real proposal needs real conversation history.
+fn seed_user_turns(dir: &TempDataDir, session_id: &str, turns: u32) {
+    let db = iw_storage::db::Db::open(dir.join("infoworld.db")).expect("open a second connection");
+    for index in 0..turns {
+        iw_agent::start_streaming_history(
+            &db,
+            session_id,
+            &format!("历史问题 {index}"),
+            chrono::Utc::now(),
+        )
+        .expect("persist a historical user turn");
+    }
+}
+
+/// Set the authoritative category/tags of one item through the public facade.
+fn set_labels(core: &IwCore, item_id: &str, category: &str, tags: &[&str]) {
+    let item = core
+        .get_item(item_id)
+        .expect("read the item")
+        .expect("the captured item");
+    let mut patch = Map::new();
+    patch.insert("category".to_owned(), json!(category));
+    patch.insert("tags".to_owned(), json!(tags));
+    core.update_item(item_id, item.revision, &patch)
+        .expect("set the item labels");
+}
+
+fn candidate_entries(core: &IwCore) -> Vec<Value> {
+    let page = core
+        .memory_find(&json!({"kind": "preference", "query": "会话偏好候选", "limit": 20}))
+        .expect("find candidate entries");
+    page["entries"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn memory_status_and_settings_expose_the_session_preference_gate() {
+    let dir = TempDataDir::new();
+    let core = open(&dir);
+    assert_eq!(
+        core.memory_settings().expect("settings")["session_preference_candidates"],
+        json!(false)
+    );
+    assert_eq!(
+        core.memory_status().expect("status")["settings"]["session_preference_candidates"],
+        json!(false)
+    );
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+    assert_eq!(
+        core.memory_status().expect("status")["settings"]["session_preference_candidates"],
+        json!(true)
+    );
+}
+
+#[test]
+fn session_preferences_aggregate_citations_and_wait_for_confirmation() {
+    let dir = TempDataDir::new();
+    let core = open(&dir);
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+    let first = capture(&core, "预算甲正文，只包含预算。", "预算甲");
+    let second = capture(&core, "预算乙正文，同样只包含预算。", "预算乙");
+    set_labels(&core, &first, "预算", &["财务", "工作"]);
+    set_labels(&core, &second, "预算", &["财务"]);
+    seed_user_turns(&dir, "session-labels", 2);
+
+    // Duplicate citations are collapsed; `tag=工作` has a single cited entry and
+    // is dropped, leaving `category=预算` and `tag=财务`.
+    let outcome = core
+        .memory_propose_session_preferences(
+            "session-labels",
+            &[first.clone(), first.clone(), second.clone()],
+            2,
+        )
+        .expect("propose session preferences");
+    assert_eq!(outcome["created"].as_array().map(Vec::len), Some(2));
+    assert_eq!(outcome["refreshed"], json!([]));
+    assert_eq!(outcome["skipped_reason"], Value::Null);
+
+    let entries = candidate_entries(&core);
+    assert_eq!(entries.len(), 2);
+    let subjects: Vec<Value> = entries
+        .iter()
+        .map(|entry| entry["subject"].clone())
+        .collect();
+    assert!(subjects.contains(&json!([{"type": "category", "value": "预算"}])));
+    assert!(subjects.contains(&json!([{"type": "tag", "value": "财务"}])));
+    for entry in &entries {
+        assert_eq!(entry["kind"], "preference");
+        assert_eq!(entry["status"], "candidate");
+        assert_eq!(entry["origin"], "rule");
+        assert_eq!(entry["is_derived"], true);
+        let title = entry["title"].as_str().expect("title");
+        assert!(title.starts_with("会话偏好候选："), "{title}");
+        let content = entry["content"].as_str().expect("content");
+        // Only the deterministic template: never the cited item body/title.
+        assert!(!content.contains("预算甲正文"), "{content}");
+        assert!(!content.contains("同样只包含预算"), "{content}");
+    }
+
+    // Candidates are invisible to the automatic context until confirmed.
+    let before = core
+        .memory_context(None, None, "local", None, None)
+        .expect("context before the confirmation");
+    assert!(before["entries"].as_array().is_some_and(Vec::is_empty));
+    let entry = &entries[0];
+    let entry_id = entry["entry_id"].as_str().expect("entry id").to_owned();
+    let revision = entry["revision"].as_u64().expect("revision") as u32;
+    assert_eq!(
+        core.memory_feedback(&entry_id, "confirm", revision)
+            .expect("confirm the candidate")["status"],
+        "active"
+    );
+    let after = core
+        .memory_context(None, None, "local", None, None)
+        .expect("context after the confirmation");
+    assert!(after["entries"].as_array().is_some_and(|entries| entries
+        .iter()
+        .any(|entry| entry["entry_id"] == entry_id.as_str())));
+}
+
+#[test]
+fn session_preferences_skip_deleted_and_secret_citations() {
+    let dir = TempDataDir::new();
+    let core = open(&dir);
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+    let first = capture(&core, "预算甲正文。", "预算甲");
+    let second = capture(&core, "预算乙正文。", "预算乙");
+    let deleted = capture(&core, "预算丙正文。", "预算丙");
+    let secret = capture(&core, "预算丁正文。", "预算丁");
+    for item_id in [&first, &second, &deleted, &secret] {
+        set_labels(&core, item_id, "预算", &[]);
+    }
+    seed_user_turns(&dir, "session-skip", 2);
+    core.desktop_delete_item(&deleted)
+        .expect("soft-delete one cited item");
+    let db = iw_storage::db::Db::open(dir.join("infoworld.db")).expect("open a second connection");
+    db.write(|transaction| {
+        transaction
+            .execute(
+                "UPDATE items SET security_level = 'secret' WHERE id = ?1",
+                [&secret],
+            )
+            .map_err(|error| iw_core::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("escalate one cited item to secret");
+
+    let outcome = core
+        .memory_propose_session_preferences("session-skip", &[first, second, deleted, secret], 2)
+        .expect("propose session preferences");
+    assert_eq!(outcome["created"].as_array().map(Vec::len), Some(1));
+    let entries = candidate_entries(&core);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["subject"],
+        json!([{"type": "category", "value": "预算"}])
+    );
+    // The audit count proves the deleted/secret ids never contributed.
+    let audit = core
+        .memory_audit(20, Some("session_preference_candidate"))
+        .expect("the candidate audit page");
+    assert_eq!(audit["count"], 1);
+    assert_eq!(audit["entries"][0]["details"]["item_count"], 2);
+    assert_eq!(audit["entries"][0]["details"]["subject_value"], "预算");
+}
+
+#[test]
+fn session_preferences_are_gated_by_the_setting_and_the_turn_count() {
+    let dir = TempDataDir::new();
+    let core = open(&dir);
+    let first = capture(&core, "预算甲正文。", "预算甲");
+    let second = capture(&core, "预算乙正文。", "预算乙");
+    set_labels(&core, &first, "预算", &[]);
+    set_labels(&core, &second, "预算", &[]);
+
+    let disabled = core
+        .memory_propose_session_preferences("session-gate", &[first.clone(), second.clone()], 2)
+        .expect("the disabled gate is not an error");
+    assert_eq!(disabled["skipped_reason"], "disabled");
+    assert!(candidate_entries(&core).is_empty());
+
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the candidate derivation");
+    seed_user_turns(&dir, "session-gate", 2);
+    let short = core
+        .memory_propose_session_preferences("session-gate", &[first, second], 1)
+        .expect("a one-turn session is skipped");
+    assert_eq!(short["skipped_reason"], "insufficient_turns");
+    assert!(candidate_entries(&core).is_empty());
 }

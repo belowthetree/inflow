@@ -51,6 +51,8 @@ export function AgentPanel({
     messages,
     pending,
     failure,
+    allowWrites,
+    setAllowWrites,
     ask,
     stop: stopActiveRun,
     clearFailure,
@@ -175,8 +177,10 @@ export function AgentPanel({
         draft={draft}
         pending={pending}
         isMock={isMock}
+        allowWrites={allowWrites}
         inputRef={inputRef}
         onDraftChange={setDraft}
+        onAllowWritesChange={setAllowWrites}
         onSubmit={() => void ask(draft)}
         onStop={() => stopActiveRun(true)}
       />

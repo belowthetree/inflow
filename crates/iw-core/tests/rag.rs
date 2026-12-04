@@ -807,6 +807,53 @@ fn update_rag_settings_persists_the_post_fusion_rerank_knobs() {
     );
 }
 
+#[test]
+fn update_rag_settings_persists_the_memory_demand_knobs() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    // Defaults: the boost is off and the demand read budget is five.
+    let defaults = core.rag_settings().expect("default settings");
+    assert_eq!(defaults["memory_demand_boost"], json!(0.0));
+    assert_eq!(defaults["memory_demand_limit"], json!(5));
+
+    let status = core
+        .update_rag_settings(&json!({
+            "memory_demand_boost": 0.5,
+            "memory_demand_limit": 8
+        }))
+        .expect("enable the demand boost");
+    assert_eq!(status["settings"]["memory_demand_boost"], json!(0.5));
+    assert_eq!(status["settings"]["memory_demand_limit"], json!(8));
+
+    // The settings are durable and read back through the same payload.
+    let stored = core.rag_settings().expect("read settings");
+    assert_eq!(stored["memory_demand_boost"], json!(0.5));
+    assert_eq!(stored["memory_demand_limit"], json!(8));
+
+    // Out-of-range values are rejected and never replace the stored document.
+    for (patch, field) in [
+        (json!({"memory_demand_boost": 1.5}), "memory_demand_boost"),
+        (json!({"memory_demand_boost": -0.1}), "memory_demand_boost"),
+        (json!({"memory_demand_limit": 0}), "memory_demand_limit"),
+        (json!({"memory_demand_limit": 21}), "memory_demand_limit"),
+        (json!({"memory_demand_limit": "8"}), "memory_demand_limit"),
+    ] {
+        let error = core
+            .update_rag_settings(&patch)
+            .expect_err("invalid memory demand setting");
+        assert_eq!(error.code(), ErrorCode::ValidationError, "{patch}");
+        assert_eq!(error.details()["field"], field, "{patch}");
+    }
+    assert_eq!(core.rag_settings().expect("settings unchanged"), stored);
+
+    drop(core);
+    let reopened = open_core(&dir);
+    let stored = reopened.rag_settings().expect("settings after restart");
+    assert_eq!(stored["memory_demand_boost"], json!(0.5));
+    assert_eq!(stored["memory_demand_limit"], json!(8));
+}
+
 // ---------------------------------------------------------------------------
 // Model settings, provider list atomicity and credentials
 // ---------------------------------------------------------------------------

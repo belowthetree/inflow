@@ -59,6 +59,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - 提供商最多 32、enabled_models 最多 64，id 与 `provider_secret_name` 规则一致且唯一，活动 id 必须存在；OpenCode Go/OpenAI 兼容/Ollama 预设、模型与 URL/env/采样/超时预算均按旧语义。`llm` 是活动 provider 的派生镜像；providers 存在时忽略输入镜像，v1 非 none 迁移为单活动 provider。
 - merge 只接受 embedding、llm 与 5 个检索预算键，llm 补丁改活动 provider；none 只移除活动并让剩余首项接管，未知/api_key/providers/active_provider 补丁拒绝。状态纯函数接收 stored-key 布尔与环境谓词，不读秘密、不联网。
 - 2026-12-04 起 `RagSettings` 多三个可选 number 键（版本仍为 2，缺键取默认 0.0，`to_dict` 总会写出）：`recency_half_life_days`（`0` 或 `[1, 3650]`，0.5 这类「几乎关闭」的值被拒绝）、`label_boost`（`[0, 2]`）、`vector_min_similarity`（`[0, 1]`）；`from_dict` 与 merge 都接受，越界 / 类型错 / 非有限值是 `validation_error`（`details["field"]` 为键名），未知键仍被拒绝。桌面设置页与 CLI 暂不暴露这三个键。
+- 2026-12-04 起（T5.3a）`RagSettings` 再多两个键（版本仍为 2，缺键取默认，`to_dict` 总会写出）：`memory_demand_boost`（f64，`[0, 1]`，默认 **0.0 = 关闭**；非有限值/越界为 `validation_error`，`details["field"] = memory_demand_boost`）与 `memory_demand_limit`（u32，`[1, 20]`，默认 5；越界 `details["field"] = memory_demand_limit`）。两者只由 `iw-core` 的检索后加权读取，`iw-rag` 的检索器本身不消费它们（`RerankConfig` 不变）；`from_dict`、merge 与序列化都接受，桌面/CLI 暂不暴露。
 - 设置与错误不含真实密钥、模型路径或 active id 回显；主代理移除了模型不在启用列表和 active_provider 不存在时的值 details，并新增路径形态输入的回归。真实 SecretFile 独立槽与 core 密钥生命周期已在 T7 验收。
 
 ### HTTP 与远端 embedding
@@ -76,7 +77,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ### 回答与 core 集成
 
-- `AnswerService` 保留完整 RagAnswer 字段：auto/extractive/llm、检索 degraded、无证据/空回复/INSUFFICIENT_EVIDENCE 的 no_answer、真实引用与非法引用剥离/警告；抽取每块 2 句/总共 5 句/900 字，LLM 回复 4000 字并标记 truncated，弱向量不冒充证据。
+- `AnswerService` 保留完整 RagAnswer 字段：auto/extractive/llm、检索 degraded、无证据/空回复/INSUFFICIENT_EVIDENCE 的 no_answer、真实引用与非法引用剥离/警告；抽取每块 2 句/总共 5 句/900 字，LLM 回复 4000 字并标记 truncated，弱向量不冒充证据。`ask` / `ask_value` 本版**不应用**记忆 demand 加权：加权只在 `iw-core` 的 `search_hybrid` facade 层（T5.3a），本 crate 的检索器与 AnswerService 未被改动。
 - 远端 openai_compatible/opencode_go 在组装 prompt 前逐条排除非 cloud_allowed；全排除不调用模型并报告 `cloud_policy_excluded`。Ollama 本地内容不按远端过滤，secret 由检索层不可见。实际捕获 messages 的测试覆盖这些边界。
 - IwCore 每次 worker pass 同时注册 ParseHandler/EmbedHandler，parse 成功/已有文档幂等路径同事务确保 embed 任务；capture_text 的 item/source/document/revision/chunks 与 embed 入队同事务，返回 job id。embed 用 `DERIVED_JOB_PRIORITY=-1`，低于 source parse 的 0，避免同时间戳顺序倒置。
 - core 提供 hybrid/ask/rag settings/status/vector rebuild/model settings/独立密钥/草稿发现与探测；模型状态只有 `api_key_configured/source` 等配置状态，真实 key 只在 SecretFile→ChatProvider 内存在。`semantic_entity_search(query, kind, limit)` 复用当前 embedding provider 与 `iw_storage::entity_vectors`，对流水线写入的分类/标签/叙事向量做余弦检索，返回 provider/model/dimensions、total（仍在使用的实体数）、命中 label/score/item_count；未知 kind 与空查询分别返回 validation/invalid_query，provider 不可用返回 `embedding_unavailable`。完整用例与真库闭环在 `iw-core/tests/rag.rs`。
@@ -101,12 +102,15 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 测试
 
-- 内联 **29**；embeddings 15、embed_handler 9、hybrid 25、settings 55、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **240 passed / 0 failed / 0 ignored**。
+- 内联 **29**；embeddings 15、embed_handler 9、hybrid 25、settings 60、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **245 passed / 0 failed / 0 ignored**。
+- 本轮新增（T5.3a）：`tests/settings.rs` 5 项——`memory_demand_settings_default_to_off_and_round_trip`（默认 0.0/5、`to_dict`、往返）、`a_stored_payload_without_the_memory_demand_keys_decodes_to_the_off_defaults`、`merge_accepts_and_applies_the_memory_demand_keys`、`memory_demand_settings_accept_the_boundaries`（0.0/1.0 与 1/20）、`memory_demand_settings_reject_out_of_range_and_wrong_typed_values`（越界 / 类型错 / `normalize` 拒绝 NaN±∞）；`defaults_are_offline_local_hashing_and_match_the_python_shape` 的完整 payload 断言补两个新键。
 - 本轮新增：`builtin::provider::shared_provider_separates_devices`（设备进入缓存键、未加载时 `active=None`）、`tests/settings.rs::embedding_device_defaults_to_auto_and_round_trips`（默认 auto、显式 cpu、merge 保留/切换、非法值不回声）、`tests/gpu_embedding.rs` 2 项（父进程 staging 新版 DirectML 后重执行子进程；子进程断言 `active=gpu`、`detail=None` 并打印批量耗时）。
 - 真实 GPU 验证（`INFOWORLD_GPU_TEST=1` + `INFOWORLD_GPU_MODEL_DIR`，debug 构建，RTX 5070 Ti，DirectML 1.15.4）：bge-m3 int8 8 条文本 **8.5–8.8 ms/text**；同机 CPU 基线条目约 **20.1 ms/text**（临时 spike）。System32 的 DirectML 1.8 场景实测进入 CPU 回退并记录 `active=cpu` + 原因。
 - 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-04（M5 T5.3a）：`rag_settings` 新增 `memory_demand_boost`（`[0,1]`，默认 0 = 关闭）与 `memory_demand_limit`（`[1,20]`，默认 5），版本仍为 2；非有限值/越界按字段名报 `validation_error`，`from_dict` / merge / `to_dict` 同步。加权算法位于 `iw-core`（`apply_memory_demand_boost`），本 crate 的检索器与 `RerankConfig` 未改。涉及 `crates/iw-rag/src/settings/**`、`crates/iw-rag/tests/settings.rs`；验证：`cargo test -p iw-rag` **245 passed**、`--test settings` **60 passed**、clippy `-D warnings` 与 fmt 通过。
 
 - 2026-12-04（M4 T4.3b）：混合检索新增可配置的融合后重排——`RerankConfig { recency_half_life_days, label_boost, vector_min_similarity }`（默认全 0 = 关闭）与 `HybridSearcher::with_config_and_rerank`；`RagSettings` 新增同名三个键（版本仍 2，缺键取默认，`from_dict` / merge 接受，越界拒绝）；core 的 `search_hybrid_value` / `ask_value` 抽出 `hybrid_searcher()` 统一接线。默认配置下分数与排序逐位不变。涉及 `crates/iw-rag/src/{hybrid.rs,settings/**}`、`crates/iw-rag/tests/{hybrid,settings}.rs`、`crates/iw-core/src/rag.rs`、`crates/iw-core/tests/rag.rs`；验证：`cargo test -p iw-rag` **240 passed**、`cargo test -p iw-core --test rag` **17 passed**、clippy `-D warnings` 与 fmt 通过。
 

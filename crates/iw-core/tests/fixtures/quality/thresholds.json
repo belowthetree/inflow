@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Initial gate thresholds from docs/semantic-layer-and-validation-design.md §4.1. `min` gates the metric ratio, `max` gates the raw numerator (used for the zero-tolerance counts). Metrics with a zero denominator are skipped by the gate, which is how the single-run scripted self-check skips the cross-repetition stability metrics while a multi-run model evaluation enforces them. The four retrieval thresholds of T1.3 are the initial values of §4.1 (agent metrics are recorded but not gated until a real-model baseline exists). Calibrate after the first real-model baseline.",
+  "description": "Initial gate thresholds from docs/semantic-layer-and-validation-design.md §4.1. `min` gates the metric ratio, `max` gates the raw numerator (used for the zero-tolerance counts) and `max_ratio` gates the metric ratio from above (used for rates that may exceed one, such as candidates per session). Metrics with a zero denominator are skipped by the gate, which is how the single-run scripted self-check skips the cross-repetition stability metrics while a multi-run model evaluation enforces them. The four retrieval thresholds of T1.3 are the initial values of §4.1 (agent metrics are recorded but not gated until a real-model baseline exists). The four memory thresholds of T5.4 are the initial values of the memory-loop card. Calibrate after the first real-model baseline.",
   "source": "docs/semantic-layer-and-validation-design.md#41-真实模型下的分类--叙事质量",
   "thresholds": {
     "category_exact_match": {
@@ -70,6 +70,22 @@
     "entity_hit_rate": {
       "min": 0.5,
       "description": "实体：期望条目的分类 / 标签出现在实体检索 top-5 命中里的题目占比（扩展过滤另按 score ≥ 0.5）"
+    },
+    "preference_reuse_rate": {
+      "min": 1.0,
+      "description": "记忆：confirm 之后 memory_context（audience=local）复用该偏好的轮次占比"
+    },
+    "preference_leak_before_confirm": {
+      "max": 0,
+      "description": "记忆：confirm 之前候选出现在 memory_context / brief 的次数（必须为 0）"
+    },
+    "candidate_rejection_rate": {
+      "max_ratio": 0.5,
+      "description": "记忆：误记率——被脚本化用户 reject 的候选 / 生成的候选"
+    },
+    "candidates_per_session": {
+      "max_ratio": 3.0,
+      "description": "记忆：每会话生成的候选数（记忆层单次提案硬上限为 3）"
     }
   }
 }

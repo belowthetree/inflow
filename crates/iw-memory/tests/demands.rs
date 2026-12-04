@@ -2124,7 +2124,9 @@ fn demand_identity_is_unique_and_validated() {
 
 #[test]
 fn disabled_collection_produces_no_events_or_demands() {
+    // Collection is on by default, so this test opts out explicitly.
     let mut harness = Harness::with_settings(MemorySettings {
+        demand_collection_enabled: false,
         time_zone: "UTC".to_owned(),
         ..MemorySettings::default()
     });

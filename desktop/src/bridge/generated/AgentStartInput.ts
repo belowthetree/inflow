@@ -4,6 +4,14 @@
  * Input for starting one streaming Agent run.
  *
  * `mode` and `limit` stay absent unless the caller supplies them, so the core
- * keeps its documented defaults (`auto`, 8 steps).
+ * keeps its documented defaults (`auto`, 8 steps). `confirmedTools` is the
+ * per-run write grant, validated with the same whitelist as `AgentAskInput`:
+ * confirming one of the four write tools switches this run to the write-capable
+ * service, an absent or empty list keeps it read-only.
  */
-export type AgentStartInput = { question: string, sessionId?: string, mode?: string, limit?: number, };
+export type AgentStartInput = { question: string, sessionId?: string, mode?: string, limit?: number, 
+/**
+ * Explicitly confirmed write tools; validated, and a confirmed write tool
+ * grants write mode to this run.
+ */
+confirmedTools?: Array<string>, };

@@ -3,6 +3,7 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { AgentFailure, AgentMessage } from "../lib/agentText";
 import {
+  AGENT_CONFIRMED_TOOLS,
   AGENT_POLL_INTERVAL_MS,
   answerText,
   createAgentId,
@@ -30,6 +31,14 @@ export interface AgentStreamController {
   failure: AgentFailure | null;
   /** 当前会话 ID；`agentStart` 会把它换成核心分配的 ID。 */
   sessionId: string;
+  /**
+   * 本次发送是否允许 Agent 写入（「允许本次写入」复选框）。
+   *
+   * 只是逐次授权：每次真正发出提问后立即复位，缺省关闭；关闭时
+   * `agentStart` 不携带 `confirmedTools`，保持只读。
+   */
+  allowWrites: boolean;
+  setAllowWrites: (value: boolean) => void;
   /** 提问并发起流式轮询；`appendUser=false` 用于重试上一条问题。 */
   ask: (rawQuestion: string, appendUser?: boolean) => Promise<void>;
   /** 让当前运行失效并可选择把流式消息标记为已停止。 */
@@ -59,11 +68,18 @@ export function useAgentStream(
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<AgentFailure | null>(null);
+  const [allowWrites, setAllowWritesState] = useState(false);
   const sessionRef = useRef(sessionId);
   const requestRef = useRef(0);
   const pendingRef = useRef(false);
   const runRef = useRef<string | null>(null);
+  const allowWritesRef = useRef(false);
   const optionsRef = useRef(options);
+
+  const setAllowWrites = useCallback((value: boolean) => {
+    allowWritesRef.current = value;
+    setAllowWritesState(value);
+  }, []);
 
   useEffect(() => {
     optionsRef.current = options;
@@ -146,6 +162,12 @@ export function useAgentStream(
 
       const requestId = ++requestRef.current;
       const questionSessionId = sessionRef.current;
+      // 逐次写授权：只对这一次提问生效，发送后立即复位，下一次回到只读。
+      const confirmedTools = allowWritesRef.current
+        ? [...AGENT_CONFIRMED_TOOLS]
+        : null;
+      allowWritesRef.current = false;
+      setAllowWritesState(false);
       pendingRef.current = true;
       setPending(true);
       setFailure(null);
@@ -192,6 +214,8 @@ export function useAgentStream(
         const started = await bridge.agentStart({
           question,
           sessionId: questionSessionId,
+          // 未勾选「允许本次写入」时不出现该字段，保持旧的只读参数形状。
+          ...(confirmedTools ? { confirmedTools } : {}),
         });
         if (requestId !== requestRef.current) {
           void bridge.agentCancel(started.runId).catch(() => undefined);
@@ -282,6 +306,8 @@ export function useAgentStream(
     pending,
     failure,
     sessionId,
+    allowWrites,
+    setAllowWrites,
     ask,
     stop,
     clearFailure,

@@ -172,10 +172,10 @@ fn error_code<T: std::fmt::Debug>(result: iw_domain::Result<T>) -> ErrorCode {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn settings_are_default_off_and_updates_are_atomic() {
+fn settings_default_to_collection_on_and_updates_are_atomic() {
     let harness = Harness::new();
     let payload = harness.service.settings().expect("settings");
-    assert_eq!(payload["demand_collection_enabled"], false);
+    assert_eq!(payload["demand_collection_enabled"], true);
     assert_eq!(payload["store_query_text"], false);
     assert_eq!(payload["settings_revision"], 1);
     assert_eq!(payload["defaults"], true);
@@ -186,9 +186,9 @@ fn settings_are_default_off_and_updates_are_atomic() {
 
     let updated = harness
         .service
-        .update_settings(&json!({"demand_collection_enabled": true}), "user")
-        .expect("enable collection");
-    assert_eq!(updated["demand_collection_enabled"], true);
+        .update_settings(&json!({"demand_collection_enabled": false}), "user")
+        .expect("disable collection");
+    assert_eq!(updated["demand_collection_enabled"], false);
     assert_eq!(updated["settings_revision"], 2);
     assert_eq!(updated["defaults"], false);
 
@@ -210,7 +210,7 @@ fn settings_are_default_off_and_updates_are_atomic() {
         .expect("audit rows");
     assert!(audits
         .iter()
-        .any(|operation| operation == "collection_enabled"));
+        .any(|operation| operation == "collection_disabled"));
     assert!(audits
         .iter()
         .any(|operation| operation == "settings_update"));
@@ -238,6 +238,11 @@ fn settings_are_default_off_and_updates_are_atomic() {
 #[test]
 fn behaviour_events_are_gated_idempotent_and_query_private() {
     let harness = Harness::new();
+    // Collection is on by default; opt out explicitly to cover the gated path.
+    harness
+        .service
+        .update_settings(&json!({"demand_collection_enabled": false}), "user")
+        .expect("disable collection");
     let mut request = EventRequest::new("action-1", "search");
     request.filters = vec![subject_filter("tag", "work")];
     request.query_text = Some("secret query".to_owned());
@@ -447,6 +452,109 @@ fn upsert_feedback_find_and_read_round_trip() {
         .expect("page one (old revision is still readable)");
     assert_eq!(full["content"], "Ship t");
     assert_eq!(full["next_offset"], 6);
+}
+
+#[test]
+fn agent_upsert_only_creates_candidate_entries() {
+    let harness = Harness::new();
+    let created = harness
+        .service
+        .upsert_agent(&MemoryUpsertRequest {
+            kind: "preference".to_owned(),
+            title: "  回答语言  ".to_owned(),
+            content: "  用户偏好用中文回答  ".to_owned(),
+            intent: Some("organize".to_owned()),
+            subject: Some(vec![subject_filter("tag", "work")]),
+            // A revision is meaningless without an entry: it is ignored.
+            expected_revision: Some(99),
+            actor: "agent".to_owned(),
+            ..MemoryUpsertRequest::default()
+        })
+        .expect("agent create");
+    assert_eq!(created["status"], "candidate");
+    assert_eq!(created["origin"], "agent");
+    assert_eq!(created["is_derived"], json!(false));
+    assert_eq!(created["security_level"], "normal");
+    assert_eq!(created["cloud_policy"], "local_only");
+    assert_eq!(created["title"], "回答语言");
+    assert_eq!(created["content"], "用户偏好用中文回答");
+    assert_eq!(created["intent"], "organize");
+    assert_eq!(created["revision"], 1);
+    assert_eq!(created["user_confirmed_at"], Value::Null);
+    let entry_id = created["entry_id"].as_str().expect("entry id").to_owned();
+
+    // The create path is the same one the user facade uses: one outbox row, one
+    // audit row and one bounded rebuild request.
+    let outbox = harness.count("memory_outbox");
+    assert!(outbox >= 1, "the entry outbox row is written");
+    let audit = harness
+        .service
+        .audit(10, Some("entry_create"))
+        .expect("audit rows");
+    assert_eq!(audit["count"], 1);
+    assert_eq!(audit["entries"][0]["actor"], "agent");
+    let status = harness.service.status().expect("status");
+    assert_eq!(status["jobs"]["memory_rebuild"]["queued"], 1);
+
+    // An agent can never correct an existing entry: `entry_id` is rejected
+    // before any write and the stored entry stays untouched.
+    let error = harness
+        .service
+        .upsert_agent(&MemoryUpsertRequest {
+            kind: "preference".to_owned(),
+            title: "回答语言".to_owned(),
+            content: "被 agent 改写".to_owned(),
+            entry_id: Some(entry_id.clone()),
+            expected_revision: Some(1),
+            actor: "agent".to_owned(),
+            ..MemoryUpsertRequest::default()
+        })
+        .expect_err("agents cannot correct an entry");
+    assert_eq!(error.code(), ErrorCode::MemoryInvalidQuery);
+    assert_eq!(error.details()["field"], "entry_id");
+    let read = harness
+        .service
+        .find(&MemoryFindQuery {
+            query: Some("回答语言".to_owned()),
+            ..MemoryFindQuery::default()
+        })
+        .expect("find");
+    assert_eq!(read["count"], 1);
+    assert_eq!(read["entries"][0]["revision"], 1);
+
+    // A demand (or any other kind) is not an agent memory.
+    let error = harness
+        .service
+        .upsert_agent(&MemoryUpsertRequest {
+            kind: "demand".to_owned(),
+            title: "需求".to_owned(),
+            content: "内容".to_owned(),
+            actor: "agent".to_owned(),
+            ..MemoryUpsertRequest::default()
+        })
+        .expect_err("agents cannot create demands");
+    assert_eq!(error.code(), ErrorCode::MemoryInvalidQuery);
+    assert_eq!(error.details()["field"], "kind");
+
+    // Suppression still applies to the agent path.
+    let token = harness.token_for_forget(&entry_id, 1);
+    harness
+        .service
+        .forget(&entry_id, 1, &token, "user", "local")
+        .expect("forget");
+    let error = harness
+        .service
+        .upsert_agent(&MemoryUpsertRequest {
+            kind: "preference".to_owned(),
+            title: "回答语言".to_owned(),
+            content: "用户偏好用中文回答".to_owned(),
+            intent: Some("organize".to_owned()),
+            subject: Some(vec![subject_filter("tag", "work")]),
+            actor: "agent".to_owned(),
+            ..MemoryUpsertRequest::default()
+        })
+        .expect_err("a forgotten identity cannot be recreated");
+    assert_eq!(error.code(), ErrorCode::MemorySuppressed);
 }
 
 #[test]

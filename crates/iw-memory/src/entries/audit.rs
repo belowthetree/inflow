@@ -10,11 +10,13 @@ pub const PERMISSION_EPOCH_KEY: &str = "memory_permission_epoch";
 pub const PERMISSION_EPOCH_UPDATED_KEY: &str = "memory_permission_epoch_updated_at";
 
 /// Every audit operation the memory lifecycle may write.
-pub const MEMORY_AUDIT_OPERATIONS: [&str; 27] = [
+pub const MEMORY_AUDIT_OPERATIONS: [&str; 30] = [
     "settings_update",
     "collection_enabled",
     "collection_disabled",
     "query_text_enabled",
+    "session_preference_candidates_enabled",
+    "session_preference_candidates_disabled",
     "backfill_requested",
     "entry_create",
     "entry_update",
@@ -38,10 +40,11 @@ pub const MEMORY_AUDIT_OPERATIONS: [&str; 27] = [
     "cloud_send_allowed",
     "cloud_send_denied",
     "cursor_expired",
+    "session_preference_candidate",
 ];
 
 /// Audit detail keys that are safe to persist (everything else is dropped).
-pub const AUDIT_DETAIL_KEYS: [&str; 20] = [
+pub const AUDIT_DETAIL_KEYS: [&str; 23] = [
     "action_id",
     "algorithm_version",
     "audience",
@@ -59,7 +62,10 @@ pub const AUDIT_DETAIL_KEYS: [&str; 20] = [
     "read_mode",
     "reason_code",
     "settings_revision",
+    "subject_type",
+    "subject_value",
     "suppression_id",
+    "turns",
     "unknown_count",
     "window_days",
 ];

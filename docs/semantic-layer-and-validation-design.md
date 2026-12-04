@@ -294,10 +294,12 @@ core 已有全部用例（`list_narratives`、`narratives_for_item`、`relations
 | T4.2 | `relation_build` 语义通道 | `iw-pipeline/src/relation.rs`、tests | T4.1 |
 | T4.3 | 排序（时间 / 标签 / 阈值）与实体扩展 | `iw-rag/src/{hybrid,settings/**}`、`iw-core/src/rag.rs`、tests | T4.1、T1.1 |
 | T5.1 | 记忆默认开启（不存 query 文本）、`memory_clear_behavior_history` core facade + CLI、设置可关 | `iw-memory/src/settings.rs`、`iw-core/src/memory.rs`、`iw-cli/src/cli/**`、tests | 决策（已定） |
-| T5.2 | agent 写记忆工具（`memory_upsert` / `memory_feedback`）与确认、审计白名单 | `iw-agent/src/{tools,contracts}.rs`、`iw-core/src/{memory,agent}.rs`、tests | T5.1 |
-| T5.3 | 记忆驱动检索（demand 加权）与会话后候选偏好 | `iw-core/src/{memory,rag}.rs`、`iw-memory`、tests | T5.2 |
-| T5.4 | 记忆评测维度（偏好被复用、误记率）并入质量评测 | `iw-core/tests/quality_eval.rs`、`fixtures/quality/**` | T5.3 |
-| T5.5 | 桌面记忆设置分区（采集开关、清除历史、条目查看） | `desktop/src/**`、tests | T5.1 |
+| T5.1b | 采集默认开启（`demand_collection_enabled=true`，`store_query_text` 仍 false）——T5.1 只做了清除历史，默认值未翻 | `iw-memory/src/settings.rs`、相关 tests、`docs/modules/rust-memory.md` | T5.1 |
+| T5.2 | agent 写记忆工具（`memory_upsert` / `memory_feedback`）与确认、审计白名单；`iw-memory` 允许 `origin=agent` 的 candidate 条目 | `iw-agent/src/{tools,contracts}.rs`、`iw-memory/src/{entries/command.rs,service.rs}`、`iw-core/src/{memory,agent}.rs`、tests | T5.1b |
+| T5.3a | 记忆驱动检索：demand 条目给候选加权（`memory_demand_boost`，默认关闭） | `iw-core/src/{memory,rag}.rs`、`iw-rag/src/settings/**`、tests | T5.2 |
+| T5.3b | 会话后候选偏好（有界、幂等、待用户确认）——任务卡在 T5.3a 审查后定稿 | `iw-memory/src/**`、`iw-core/src/{memory,agent}.rs`、tests | T5.3a |
+| T5.4 | 记忆评测维度（偏好被复用、误记率）并入质量评测 | `iw-core/tests/quality_eval.rs`、`fixtures/quality/**` | T5.3b |
+| T5.5 | 桌面记忆设置分区（采集开关、清除历史、条目查看）+ agent 写记忆的桌面确认入口 | `iw-core/src/{dto,desktop,export}.rs`、`desktop/src-tauri/**`、`desktop/src/**`、tests | T5.1b、T5.2 |
 | T6.1 | 三个 Tauri command + DTO + 冻结清单 | `desktop/src-tauri/src/**`、`iw-core/src/{dto,desktop,export}.rs`、tests | T1.1、T4.3 |
 | T6.2 | 桌面 UI：混合检索、标签过滤、详情关联 / 叙事、纠错与人工锁 | `desktop/src/**`、tests | T6.1 |
 | T6.3 | E2E 场景扩展 | `desktop/e2e/**` | T0.3、T6.2 |
@@ -426,6 +428,387 @@ core 已有全部用例（`list_narratives`、`narratives_for_item`、`relations
   3. run.mjs 登记新场景；失败即停止并把后续场景标为未运行（沿用现有口径）。
 依赖：T3.6
 先读：desktop/e2e/{run.mjs,README.md,scenarios/*.mjs}、docs/modules/desktop-ui.md
+```
+
+```text
+[T5.1b] 记忆采集默认开启
+目标：把决策 3 落到代码——新库默认 `demand_collection_enabled = true`，`store_query_text` 仍为 false（只存规范化哈希）；
+      设置可关（既有 `update_memory_settings` / CLI `memory update-settings` 不变）
+验收：cargo test -p iw-memory
+      cargo test -p iw-core          # 含 tests/memory.rs 与 T3.3 零泄漏、T3.4 零写入断言
+      cargo test -p iw-cli
+      cargo clippy -p iw-memory -p iw-core -p iw-cli --all-targets -- -D warnings
+      cargo fmt --all -- --check
+边界：crates/iw-memory/src/settings.rs、crates/iw-memory/src/service.rs（仅文档注释）、
+      crates/iw-memory/tests/**、crates/iw-core/tests/**、crates/iw-cli/tests/**、docs/modules/rust-memory.md
+      禁止改 crates/iw-memory/src/{events,entries,demands}/**、crates/iw-core/src/**、crates/iw-cli/src/**、
+      desktop/**、docs/semantic-layer-and-validation-design.md、docs/persistent-memory-*.md
+契约（主代理定稿，不得改名）：
+  1. `MemorySettings::default()` 的 `demand_collection_enabled` 改为 true；`store_query_text` 保持 false。
+  2. 从持久化 map 读取时，缺省 `demand_collection_enabled` 键的回退值改为 true（显式存过 false 的库保持 false）。
+  3. `apply_memory_settings_update` 的开/关转移语义、审计与 revision 递增不变。
+  4. 既有断言「默认 false」的测试改为断言 true；需要「采集关闭」隔离的测试显式
+     `update_memory_settings({"demand_collection_enabled": false})` 或构造 settings 时置 false，
+     不得删除或放宽其它断言。
+  5. 采集开启后行为事件会真实落库：T3.3 的「行为事件不含密钥」、T3.4 的「被拒收入零写入」
+     必须仍然通过（若某用例因事件行数变化而失败，按真实语义修断言，不许改成恒真）。
+  6. 文档：`docs/modules/rust-memory.md` 写明默认值、关闭方式与「不存 query 文本」。
+依赖：T5.1（已完成）
+先读：crates/iw-memory/src/{settings.rs,service.rs,events.rs}、crates/iw-memory/tests/{foundation,status,service,events}.rs、
+      crates/iw-core/tests/memory.rs、crates/iw-core/src/memory.rs、docs/modules/rust-memory.md
+```
+
+```text
+[T5.2] agent 写记忆工具（memory_upsert / memory_feedback）
+目标：让 agent 能在用户确认后写记忆：条目固定 `kind ∈ {preference, note}`、`status = candidate`、`origin = agent`，
+      未经用户 `confirm` 不得进入上下文或检索；审计只记白名单字段，不记 content / title
+验收：cargo test -p iw-memory
+      cargo test -p iw-agent
+      cargo test -p iw-core          # 含 tests/agent.rs 的写工具、确认、审计与隔离用例
+      cargo clippy -p iw-memory -p iw-agent -p iw-core --all-targets -- -D warnings
+      cargo fmt --all -- --check
+边界：crates/iw-memory/src/{entries/command.rs,service.rs}、crates/iw-agent/src/{contracts.rs,tools.rs,service.rs,registry.rs}、
+      crates/iw-core/src/{memory.rs,agent.rs}、crates/iw-{memory,agent,core}/tests/**、
+      docs/modules/{rust-memory,rust-agent,rust-core}.md
+      禁止改 crates/iw-cli/**、desktop/**、crates/iw-memory/src/{events,demands,context}/**、
+      docs/semantic-layer-and-validation-design.md、docs/persistent-memory-*.md
+契约（主代理定稿，不得改名）：
+  1. iw-memory：`EntryService::create` 允许 `origin == ActorKind::Agent`，且此时强制
+     `status = MemoryStatus::Candidate`、`is_derived = false`、`security_level = normal`、`cloud_policy = local_only`；
+     其它 origin（rule/system）仍拒绝；`kind` 只允许 `preference` / `note`，其它 kind 报
+     `memory_invalid_query(field=kind)`；`actor` 记为 "agent"。既有 user 路径逐字不变。
+  2. iw-memory：`MemoryService` 新增 `upsert_agent(&MemoryUpsertRequest)`（忽略 `entry_id` / `expected_revision`，
+     只创建，不允许 agent 改已有条目）与既有 `feedback` 复用（actor 由调用方给）。
+  3. iw-core：新增两个 facade
+     `memory_agent_upsert(kind, title, content, intent) -> Result<Value>`（actor="agent"、origin=agent）
+     与 `memory_agent_feedback(entry_id, action, expected_revision) -> Result<Value>`（actor="agent"；
+     `action` 只允许 `confirm` / `pin`，`reject` / `unpin` 报 `memory_invalid_query(field=action)`）；
+     既有 `memory_upsert` / `memory_feedback`（user）签名与行为不变。
+  4. iw-agent：`contracts.rs` 新增
+     `pub trait MemoryWritePort: Send + Sync { fn upsert(&self, kind: &str, title: &str, content: &str, intent: Option<&str>) -> Result<Value>; fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value>; }`
+     并从 `iw-agent` 的 `lib.rs` 导出；`tools.rs` 新增 `MEMORY_WRITE_SCOPE = "memory:write"` 与
+     `register_memory_write_tools(registry, memory_write)`，注册两个工具：
+     - `memory_upsert`：`Risk::HighWrite`、scope `memory:write`、`require_confirmation = true`、
+       `audit_arguments = {kind, intent}`（**不得**包含 title / content）、参数 `kind`（enum preference|note）、
+       `title`（≤200 字）、`content`（≤2000 字）、`intent`（可选）；
+     - `memory_feedback`：`Risk::HighWrite`、scope `memory:write`、`require_confirmation = true`、
+       `audit_arguments = {entry_id, action, expected_revision}`，参数 `entry_id`、`action`（enum confirm|pin）、
+       `expected_revision`（≥1）。
+     两者 `audit_error_details` 复用 `MEMORY_AUDIT_DETAILS`，且错误 details 不得回显 content / title。
+  5. iw-agent：`AgentService::new` 增加 `memory_write: Option<Arc<dyn MemoryWritePort>>` 参数
+     （放在 `memory` 之后）；非空时注册写工具并把 `memory:write` 加入 `allowed_scopes`；
+     写工具仍受 registry 的 `policy.allow_writes` 与 `confirmed_tools` 双重门控（未确认 → 拒绝）。
+  6. iw-core：`CoreMemoryWritePort` 实现该 trait（转发到 3 的两个 facade）；`AgentRuntime` 持有
+     `Arc<dyn MemoryWritePort>` 并在 `service()` 里传入；`WRITE_TOOLS` 增加 `"memory_upsert"`、
+     `"memory_feedback"`（确认这两个工具之一即进入写模式，与 info_capture / info_update 一致）。
+  7. 上下文隔离：agent 写的条目在用户 `confirm` 之前不得出现在 `memory_brief` / `memory_context`
+     （依赖既有 `context.rs` 规则：origin != user 且未确认 → 不注入）；用测试锁死。
+  8. 审计：agent 审计行只含白名单字段；断言 `content` / `title` 不出现在 `agent_audit` 的任何列。
+依赖：T5.1b
+先读：crates/iw-memory/src/{entries/command.rs,service.rs,entry_store.rs,context.rs}、crates/iw-agent/src/{contracts.rs,tools.rs,service.rs,registry.rs}、
+      crates/iw-core/src/{memory.rs,agent.rs}、crates/iw-core/tests/agent.rs（既有 memory 只读工具用例）、
+      docs/persistent-memory-implementation.md（§5 参数白名单、审计操作）、docs/modules/{rust-memory,rust-agent}.md
+```
+
+```text
+[T5.3a] 记忆驱动检索：demand 加权（默认关闭）
+目标：检索后按「已生效的 demand 条目」给候选加权，让用户反复关注的主题排得更前；默认权重 0 时逐位不变
+验收：cargo test -p iw-rag
+      cargo test -p iw-agent
+      cargo test -p iw-core
+      cargo test -p iw-cli            # 只为确认编译与既有 CLI 行为不变
+      cargo clippy -p iw-rag -p iw-agent -p iw-core --all-targets -- -D warnings
+      cargo fmt --all -- --check
+边界：crates/iw-rag/src/settings/**、crates/iw-agent/src/contracts.rs、crates/iw-agent/tests/**、
+      crates/iw-core/src/{rag.rs,agent.rs,memory.rs}、crates/iw-core/tests/**、
+      docs/modules/{rust-rag,rust-agent,rust-core}.md
+      禁止改 crates/iw-rag/src/hybrid.rs（检索器本身不动）、crates/iw-memory/**、crates/iw-cli/src/**、
+      desktop/**、docs/semantic-layer-and-validation-design.md、docs/persistent-memory-*.md
+契约（主代理定稿，不得改名）：
+  1. rag_settings 新增两键（照 T4.3b 三项的既有做法：结构体字段 + Default + validate + 解码 + 序列化 + patch 白名单）：
+     - `memory_demand_boost`：f64，范围 0.0–1.0，默认 0.0（= 关闭）；非有限值 / 越界 → `validation_error(field=memory_demand_boost)`。
+     - `memory_demand_limit`：u32，范围 1–20，默认 5；越界 → `validation_error(field=memory_demand_limit)`。
+  2. iw-agent：`MemoryReadPort` 增加 `fn demands(&self, windows: &[u32], limit: u32) -> Result<Value>`（audience 固定 "local"）；
+     既有 `find` / `read` 签名不变；iw-agent 的测试假端口补该方法。
+  3. iw-core：`CoreMemoryPort` 实现 `demands`（转发 `MemoryService::demands(windows, limit, "local", None)`）；
+     `CoreInfoPort` 增加 `memory: Arc<dyn MemoryReadPort>` 字段并在 `AgentRuntime::build` 传入；
+     `rag.rs` 新增
+     `pub(crate) fn apply_memory_demand_boost(result: &mut HybridSearchResult, demands: &Value, boost: f64)`
+     与 `pub(crate) fn search_hybrid_value_with_memory(db, memory: Option<&dyn MemoryReadPort>, query, limit, mode, filters)`；
+     `IwCore::search_hybrid` 与 `CoreInfoPort::search_hybrid` 都走带 memory 的版本，`search_hybrid_value` 保留原签名并以 `None` 委托。
+  4. 加权算法（确定性，不得引入随机或时间依赖）：
+     - `boost <= 0.0` → 直接返回，**不读 demand**（默认配置逐位不变）。
+     - 读 demand 失败 → 放弃加权、结果不变、**不报错**（检索不能因记忆不可用而失败）。
+     - 只保留 `status == "active"` 的 demand（candidate / archived / rejected 一律忽略）；
+       每条 demand 的权重 `w_d = max(所有 window 的 decayed_score)`；若所有 `w_d <= 0` → 不加权；
+       归一化 `w = w_d / max_w`（落在 (0, 1]）。
+     - 命中规则（subject 形如 `{type, value}`，比较前 trim + ASCII 小写）：
+       `category` → `hit.category`；`tag` → `hit.tags` 任一；`primary_type` → `hit.primary_type`；
+       `item` → `hit.item_id`；其它 type（source / source_kind / source_app / storage_mode / mime_type）本版不匹配。
+     - `m = max(所有命中 demand 的 w)`；`m > 0` 时 `hit.score *= 1.0 + boost * m`。
+     - 重排沿用检索器既有比较器：`score DESC, updated_at DESC, chunk_id ASC`。
+     - `degraded` / `degraded_reason` / `vector` / `channels` 不变；不写库、不调模型、不记行为事件；
+       **wire payload 不新增字段**（`hybrid_result_value` 不变）。
+  5. `ask` / `ask_value` 本版**不加权**（在文档里写明），避免改 `iw-rag` 检索器与 AnswerService。
+  6. 测试至少覆盖：
+     - iw-rag：两键的默认值、范围校验、patch 合并与序列化往返。
+     - iw-core（纯函数）：`apply_memory_demand_boost` 的命中 / 不命中 / candidate 忽略 / 空 demand / 归一化 / 重排次序；
+       `boost = 0` 时结果与未加权**完全相等**；demand 读取失败时结果不变且不报错；
+       一条 wiring 用例证明 `IwCore::search_hybrid` 与 agent `InfoPort::search_hybrid` 在开启权重时都会加权
+       （用测试假端口注入 demand JSON，不依赖真实事件投影）。
+     - iw-agent：假端口的 `demands` 与既有 `find` / `read` 行为不变。
+依赖：T5.2
+先读：crates/iw-rag/src/settings/{mod.rs,types.rs,validation.rs}（照 recency_half_life_days / label_boost 的做法）、
+      crates/iw-rag/src/{hybrid.rs,contracts.rs}（HybridHit 字段与最终排序比较器）、crates/iw-core/src/rag.rs
+      （search_hybrid / search_hybrid_value / hybrid_searcher / hybrid_result_value）、crates/iw-core/src/{agent.rs,memory.rs}、
+      crates/iw-memory/src/demands/dto.rs（DemandItemDto / DemandWindowDto 字段）、docs/modules/{rust-rag,rust-core}.md
+```
+
+```text
+[T5.3b] 会话后候选偏好（默认关闭）
+目标：会话结束后，从「该会话答案引用的条目标签」里提出**候选** preference 供用户确认；不调模型、不解析模型输出、
+      不使用用户查询文本；默认关闭，候选在用户 confirm 之前不进入上下文与检索
+验收：cargo test -p iw-memory
+      cargo test -p iw-core
+      cargo test -p iw-agent          # 只为确认端口与工具未受影响
+      cargo test -p iw-cli            # 只为确认编译与既有 CLI 行为不变
+      cargo clippy -p iw-memory -p iw-core --all-targets -- -D warnings
+      cargo fmt --all -- --check
+边界：crates/iw-memory/src/{settings.rs,service.rs,entries/**,suppression.rs,lib.rs}（可新增 `crates/iw-memory/src/session_preferences.rs`）、
+      crates/iw-core/src/{memory.rs,agent.rs}、crates/iw-{memory,core}/tests/**、docs/modules/{rust-memory,rust-core}.md
+      禁止改 crates/iw-memory/src/{events.rs,demands/**,context.rs,evidence.rs,entry_store.rs}（只读参考）、
+      crates/iw-cli/src/**、crates/iw-agent/src/**、crates/iw-rag/**、desktop/**、
+      docs/semantic-layer-and-validation-design.md、docs/persistent-memory-*.md
+契约（主代理定稿，不得改名）：
+  1. memory_settings 新增 `session_preference_candidates: bool`，默认 false；进 merge 白名单、payload、status DTO 与
+     审计；设置版本号不变；`store_query_text` / `demand_collection_enabled` 不动。
+  2. iw-memory 新增
+     `pub struct SessionLabel { pub subject_type: String, pub value: String, pub item_ids: Vec<String> }`（type 只允许 `category` / `tag`）
+     `pub struct SessionPreferenceRequest { pub session_id: String, pub turns: u32, pub labels: Vec<SessionLabel>, pub max_candidates: u32 }`
+     `pub struct SessionPreferenceOutcome { pub created: Vec<String>, pub refreshed: Vec<String>, pub skipped_reason: Option<String> }`（`created` / `refreshed` 是 entry_id）
+     `MemoryService::propose_session_preferences(&SessionPreferenceRequest) -> Result<SessionPreferenceOutcome>`，单事务：
+     a. 设置关闭 → `{created: [], refreshed: [], skipped_reason: Some("disabled")}`，**零写入**（不建密钥、不写审计、不写 outbox）。
+     b. `turns < 2` → `skipped_reason: Some("insufficient_turns")`，零写入。
+     c. 只保留 `item_ids.len() >= 2` 的 label；按 `item_ids.len() DESC, subject_type ASC, value ASC` 取前 `min(max_candidates, 3)`。
+     d. **判重与遗忘都按「标签」而不是按模板文本**（主代理审查后修订，2026-12-04）：
+        - 已有条目查询：`kind = 'preference' AND intent IS NULL AND origin = 'rule' AND is_derived = 1 AND subject_json = ?`
+          （**不得**匹配 user / agent 条目，也不得把 title / content 放进 WHERE——模板里带 turns 与条目数，
+          按文本判重会让同一标签跨会话不断新建候选）；
+          命中（任何 status，含 rejected / active）→ 只补一条 `message` 证据，**不新建条目**，entry_id 记入 `refreshed`；
+          该条目已有 `>= 20` 条证据时跳过补链（防膨胀），仍记入 `refreshed`。
+        - 没有 → 新建条目：`kind = Preference`、`status = Candidate`、`origin = ActorKind::Rule`、`is_derived = true`、
+          `security_level = Normal`、`cloud_policy = LocalOnly`、`intent = None`、`subject = [{type, value}]`、
+          `evidence_state = Missing`；随后 `link_evidence` 一条 message 证据并 `recompute_evidence`（应变为 `supported`），
+          写 outbox + 审计（`operation = "session_preference_candidate"`，details 只含 `subject_type` / `subject_value` /
+          `turns` / `item_count`，**不含 title / content / 查询文本**），entry_id 记入 `created`。
+        - 遗忘按标签生效：新增 `SuppressionStore::check_session_label_identity(conn, subject_json)` 与
+          `write_forget` 的第二行签名——遗忘一条会话候选（`kind = Preference && origin = Rule && is_derived && intent IS NULL`）时，
+          除既有的 title/content 签名外再写一条「标签级」签名（`signature_with_key(key, Preference, None, subject_json,
+          "session-preference-label\n{subject_json}", VERSION)`）；提案路径只查标签级签名，命中即跳过该 label。
+          这样用户忘记过一次的主题不会因为 turns / 条目数变化而再次被提出来。
+     e. 模板（纯拼接，确定性）：`title = format!("会话偏好候选：{subject_type}={value}")`（≤120 字，超长截断）、
+        `content = format!("该会话中 {turns} 次提问的答案集中在 {subject_type}={value}（{n} 条条目）。")`（≤300 字）。
+        **不得**包含用户查询文本、模型回答、条目正文或标题。已有候选的 title / content 保持首次生成的值（补证据不改语义、
+        不 bump revision、不清确认）。
+     f. `EntryService::create` 扩展：允许 `origin == ActorKind::Rule` **仅当** `kind == Preference && status == Candidate`，
+        并在该分支强制 `is_derived = true`、`normal` / `local_only`；其它 origin / kind 组合仍拒绝。
+        既有 user / agent 路径逐字不变。
+     g. message 证据的序号用「该会话最新一条 user 消息的 sequence」（由记忆层自己查 `agent_messages`），不是 turns 计数；
+        查不到任何 user 消息 → 整个提案返回 `skipped_reason: Some("no_session_message")` 且零写入，
+        **不得**因为序号空洞让整笔事务失败。
+  3. iw-core 新增
+     `IwCore::memory_propose_session_preferences(session_id: &str, cited_item_ids: &[String], turns: u32) -> Result<Value>`：
+     批量读被引用条目（`repositories::item_details`，跳过已删除与 `secret`），聚合成 labels（category 与每个 tag 各一条，
+     同一 label 去重并收集 item_ids），`max_candidates = 3`，转发到 memory 服务并返回 `{created, refreshed, skipped_reason}`。
+  4. 接线（best-effort，绝不影响 agent 调用）：`agent_ask_wire` 成功返回后、以及 `agent_start` 的流式完成路径各调用一次
+     `memory_propose_session_preferences`（`turns` = 该会话已持久化的用户轮数，`cited_item_ids` 取结果里的 citation item_id）；
+     任何错误都**吞掉**（不写错误到返回值、不记录行为事件、不改 agent 返回 payload）。
+  5. 候选不得进入上下文：`memory_context` / `memory_brief` 在用户 `confirm` 之前不包含候选（依赖 context.rs 既有规则，
+     不改 context.rs）；用户 `confirm`（既有 `memory_feedback`）之后才可能出现。
+  6. 测试至少覆盖：
+     - iw-memory：关闭零写入；`turns < 2` 跳过；`item_ids.len() < 2` 的 label 被忽略；模板内容不含查询文本；
+       同 session 重复调用 → 1 条目 + 1 条证据（幂等）；已有同身份条目只补证据；forgotten 跳过；
+       候选不进 `memory_context`、confirm 后才进；审计不含 title / content。
+     - iw-core：citations → labels 聚合（category 与 tag、跳过删除 / secret、去重）；设置关闭时 agent 路径零写入；
+       开启时 `agent_ask` 成功后出现候选条目且 agent 返回值不变；propose 失败不影响 agent 返回。
+依赖：T5.3a
+先读：crates/iw-memory/src/{settings.rs,service.rs,entries/{mod.rs,command.rs},evidence.rs,context.rs,suppression.rs}、
+      crates/iw-core/src/{memory.rs,agent.rs,wire.rs}（AgentResultWire.citations）、crates/iw-core/tests/{memory.rs,agent.rs}、
+      docs/persistent-memory-implementation.md（条目创建 / 证据 / 审计口径）、docs/modules/{rust-memory,rust-core}.md
+```
+
+```text
+[T5.4] 记忆评测维度（偏好被复用、误记率）并入质量评测
+目标：给记忆闭环加可回归的量化维度，全部在脚本化自检里跑（不依赖真实模型），并进 gate
+验收：cargo test -p iw-core --test quality_eval            # 非 ignored 的自检必须全绿
+      cargo test -p iw-core                               # 其它 suites 不受影响
+      cargo clippy -p iw-core --all-targets -- -D warnings
+      cargo fmt --all -- --check
+边界：crates/iw-core/tests/quality_eval.rs、crates/iw-core/tests/common/quality_metrics.rs、
+      crates/iw-core/tests/fixtures/quality/**、docs/modules/rust-core.md（测试小节）
+      禁止改 crates/*/src/**、其它 tests、desktop/**、docs/semantic-layer-and-validation-design.md
+契约（主代理定稿，不得改名）：
+  1. `quality_metrics.rs` 新增四个 `Metric`（沿用既有 `Metric::new(name, numerator, denominator)`）：
+     - `preference_reuse_rate`：confirm 之后的后续轮次里，`memory_context`（audience=local）包含该偏好的轮次 / 后续轮次总数。
+     - `preference_leak_before_confirm`：confirm 之前候选出现在 `memory_context` / brief 的次数（必须为 0）。
+     - `candidate_rejection_rate`（误记率）：被「脚本化用户」reject 的候选 / 生成的候选总数。
+     - `candidates_per_session`：生成的候选数 / 会话数（用 `max` 阈值封顶）。
+  2. `thresholds.json` 增加对应四条（版本号不变）：`preference_reuse_rate.min = 1.0`、
+     `preference_leak_before_confirm.max = 0`、`candidate_rejection_rate.max_ratio = 0.5`、
+     `candidates_per_session.max_ratio = 3.0`（比例上限用 `max_ratio`；既有 `max` 是分子上限，语义不改）；零分母的指标按既有规则 skipped，不得算失败。
+  3. 自检场景（脚本化、确定性，不新增 `#[ignore]`）：
+     - 打开 `session_preference_candidates` 与 `memory_demand_boost`（用 `update_memory_settings` / `update_rag_settings`）；
+     - 两轮 agent 问答，答案引用 ≥2 条同分类条目 → 断言出现候选；confirm 前 `memory_context` 不含候选（leak = 0）；
+     - 对「期望标签」里的候选 confirm、对不在期望里的候选 reject（这就是误记率的分子）；
+     - 再跑一轮 → 断言 confirm 的偏好出现在 `memory_context`（reuse = 1.0），且 agent 返回 payload 不变；
+     - 默认设置（两个开关都关）再跑一遍 → 候选数为 0、demand 读取不改变检索结果（与关闭时逐位相等）。
+  4. 报告 JSON 增加 `memory` 小节（四个指标的 numerator / denominator / ratio 与 gate 结论）；
+     顶层 `invariants` 增加 `preference_leak_before_confirm_zero`；既有指标与断言不得删除或放宽。
+  5. 真实模型运行器（`#[ignore]` 的 `quality_eval` runner）里四个指标照常计算并写入报告；
+     没有记忆数据的运行按零分母 skipped。
+依赖：T5.3b
+先读：crates/iw-core/tests/quality_eval.rs（自检用例与报告结构、gate 调用点）、crates/iw-core/tests/common/quality_metrics.rs
+      （Metric / Threshold / evaluate_gate）、crates/iw-core/tests/fixtures/quality/{thresholds,items,questions}.json、
+      crates/iw-core/src/{memory.rs,agent.rs}、docs/modules/rust-core.md
+```
+
+```text
+[T5.5a] 桌面记忆后端：DTO、facade、command、桥接、agent 写确认入参
+目标：把记忆设置、清除历史、条目查看 / 反馈与「agent 写工具逐次确认」暴露给桌面（58 → 65 command）；UI 属 T5.5b
+验收：cargo test -p iw-core                      # 含 export 逐字节比对与 tests/desktop.rs 新 facade 用例
+      cd desktop/src-tauri && cargo test          # 冻结清单 65
+      cd desktop && npm test && npm run typecheck # 桥接与 generated 更新后必须全绿
+      cargo clippy -p iw-core --all-targets -- -D warnings；cargo fmt --all -- --check；cd desktop/src-tauri && cargo fmt --check
+边界：crates/iw-core/src/{dto.rs,desktop.rs,export.rs,agent.rs}（`agent.rs` 仅限流式写授权那一条）、crates/iw-core/tests/{desktop.rs,agent.rs}、
+      desktop/src-tauri/src/**、desktop/src-tauri/tests/no_legacy_core.rs、
+      desktop/src/bridge/**（含 generated）、desktop/src/test/bridgeStub.ts、
+      docs/desktop-contract.md、docs/modules/{rust-core,desktop-tauri,desktop-ui}.md
+      禁止改 crates/iw-core/src/{core.rs,memory.rs}、crates/iw-memory/**、crates/iw-cli/**、desktop/e2e/**、
+      docs/semantic-layer-and-validation-design.md
+契约（主代理定稿，不得改名）：
+  1. DTO（crates/iw-core/src/dto.rs，camelCase）：
+     MemorySettingsView { demandCollectionEnabled, storeQueryText, sessionPreferenceCandidates: boolean,
+                          settingsRevision: number, defaults: boolean }            —— Serialize + TS
+     MemorySettingsInput { demandCollectionEnabled?, storeQueryText?, sessionPreferenceCandidates?: boolean }
+                                                                                    —— Deserialize + TS（三个都 optional）
+     MemoryConfirmationInput { operation: string, targetId?: string, expectedRevision?: number } —— Deserialize + TS
+     MemoryConfirmationResult { token: string, operation: string }                  —— Serialize + TS；手写 Debug 把 token 打成 [redacted]
+     MemoryClearBehaviorHistoryInput { confirmationToken: string }                  —— Deserialize + TS；手写 Debug 打成 [redacted]
+     MemoryClearBehaviorHistoryResult { clearedEvents, clearedDerivedDemands, keptEntries: number, occurredAt: string }
+     MemoryEntrySummary { entryId, kind, status, origin: string, isDerived, pinned, userConfirmed: boolean,
+                          intent: string | null, evidenceState: string, revision: number, updatedAt: string, ref: string }
+     MemoryEntryPage { entries: MemoryEntrySummary[], count: number, limit: number, cursor: string | null }
+     MemoryEntryDetail { entry: MemoryEntrySummary, content: string, current: boolean, nextOffset: number | null }
+     MemoryFeedbackInput { entryId: string, action: string, expectedRevision: number } —— Deserialize + TS
+     AgentAskInput / AgentStartInput 新增 `confirmedTools?: string[]`（`#[serde(default)]` + `#[ts(optional)]`）。
+  2. facade（crates/iw-core/src/desktop.rs）：
+     desktop_memory_settings() -> Result<MemorySettingsView>                        # 投影 memory_settings() 的非敏感字段
+     desktop_update_memory_settings(&MemorySettingsInput) -> Result<MemorySettingsView>
+         # 三个字段全 None → validation_error(field=settings)；否则转发 update_memory_settings(patch) 后读回
+     desktop_memory_request_confirmation(&MemoryConfirmationInput) -> Result<MemoryConfirmationResult>
+         # operation 只允许 memory_clear_behavior_history / memory_forget / memory_suppression_release（既有白名单），audience 固定 local
+     desktop_memory_clear_behavior_history(&MemoryClearBehaviorHistoryInput) -> Result<MemoryClearBehaviorHistoryResult>
+     desktop_memory_find(limit: Option<u32>, cursor: Option<&str>) -> Result<MemoryEntryPage>
+         # limit 缺省 20 / 1–100；audience local；只投影 MemoryEntrySummary 的字段（不含 content / subject / hash / 路径）
+     desktop_memory_read(reference: &str, offset: Option<u32>) -> Result<MemoryEntryDetail>   # offset 缺省 0；nextOffset 非空表示还有正文
+     desktop_memory_feedback(&MemoryFeedbackInput) -> Result<MemoryEntrySummary>
+     desktop_agent_ask / desktop_agent_start：把 input.confirmed_tools 校验后传给 agent_ask_wire / agent_start_wire
+         # 白名单 ["info_capture", "info_update", "memory_upsert", "memory_feedback"]；未知名字 → validation_error(field=confirmed_tools)；
+         # 超过 4 个或重复按集合去重；缺省 / 空数组 = 只读（与现状逐字一致）。
+         # 流式路径必须真的授权（主代理审查后修订）：`AgentRuntime::start` 与 `agent_start_wire` 增加
+         # `confirmed_tools: &BTreeSet<String>` 形参（`service(write_mode_requested(...))`，worker 里传同一集合）；
+         # 公开 `IwCore::agent_start` 签名与只读行为不变（传空集合）。
+  3. Tauri command（desktop/src-tauri/src/commands/，新文件 memory.rs，沿用 run_core_blocking）：
+     get_memory_settings / update_memory_settings / memory_request_confirmation / memory_clear_behavior_history /
+     memory_find / memory_read / memory_feedback（参数名 camelCase：`input`、`reference`、`limit`、`cursor`、`offset`）
+     注册进 lib.rs generate_handler!；no_legacy_core.rs 冻结清单 58 → 65（63 数据 + 2 窗口），同步计数注释。
+  4. 桥接（desktop/src/bridge/）：DesktopBridge 新增 getMemorySettings / updateMemorySettings /
+     memoryRequestConfirmation / memoryClearBehaviorHistory / memoryFind / memoryRead / memoryFeedback；
+     TauriDesktopBridge 用 this.call 调同名 command；MockDesktopBridge 内存实现（条目 / 令牌只在内存，不落 localStorage）；
+     bridgeStub 同步；commandContract.test.ts 的 58 改 65；agentAsk / agentStart 透传可选 confirmedTools。
+  5. export.rs 导出 10 个新类型并补 TS 形状断言；generated 90 → 100 文件（99 类型 + index）；
+     重新导出必须走临时目录 + Copy-Item（Rust 进程不能写 desktop/），不得手改 generated。
+  6. 错误原样透传 IwError（validation_error / memory_confirmation_required / memory_revision_conflict /
+     memory_not_found / memory_suppressed / memory_invalid_ref 等）；令牌不得出现在错误 details、日志或审计。
+  7. 不改任何界面行为（UI 属 T5.5b）；`npm run typecheck` 必须保持绿。
+依赖：T5.1b、T5.2、T5.3b、T5.4（均已审查通过）
+先读：docs/desktop-contract.md（§3 命令表、§4 生成类型、§5 错误映射）、docs/modules/{desktop-tauri,rust-core}.md、
+      crates/iw-core/src/{dto.rs,desktop.rs,export.rs,memory.rs}（memory_settings / update_memory_settings /
+      memory_request_confirmation / memory_clear_behavior_history / memory_find / memory_read / memory_feedback 的签名与返回形状）、
+      crates/iw-core/src/agent.rs（agent_ask_wire / agent_start_wire / WRITE_TOOLS）、
+      desktop/src-tauri/src/{lib.rs,commands/{mod.rs,library.rs},support.rs}、desktop/src-tauri/tests/no_legacy_core.rs、
+      desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge}.ts
+```
+
+```text
+[T5.5b] 桌面记忆 UI：设置分区、条目查看与反馈、Agent 写授权开关
+目标：把 T5.5a 的桥接做成可用界面（只改前端，不改 Rust）
+验收：cd desktop && npm test && npm run typecheck      # 两者必须全绿
+      组件单测覆盖下列每条契约；不得用快照或恒真断言凑绿
+边界：desktop/src/**（components/、hooks/、styles.css、test/）、docs/modules/desktop-ui.md
+      禁止改 desktop/src-tauri/**、crates/**、desktop/e2e/**、desktop/src/bridge/generated/**、
+      docs/desktop-contract.md、docs/semantic-layer-and-validation-design.md、package.json
+契约（主代理定稿，不得改名）：
+  1. 设置页新增「记忆」分区（`desktop/src/components/settings/MemorySettingsSection.tsx`，挂进 SettingsDialog）：
+     - 三个开关：`memory-demand-collection`（行为采集）、`memory-store-query-text`（保存查询文本，默认关，
+       旁边说明「关闭时只保存规范化哈希」）、`memory-session-preferences`（会话后候选偏好，默认关）；
+       `memory-settings-save` 保存（只提交被改动的字段；三个都没改时禁用）；`memory-settings-defaults-badge`
+       在 `view.defaults === true` 时显示「默认设置」；保存成功后用返回的 view 覆盖本地状态并显示 `settingsRevision`。
+     - 清除行为历史：点 `memory-clear-history` → 先 `memoryRequestConfirmation({operation:"memory_clear_behavior_history"})`
+       拿一次性令牌（只在内存）→ 弹出确认 `memory-clear-history-confirm` → `memoryClearBehaviorHistory({confirmationToken})`；
+       成功后显示 `clearedEvents` / `clearedDerivedDemands` / `keptEntries` 并刷新条目列表；
+       `memory_confirmation_required` →「确认已过期，请重新发起」。
+     - 令牌不得写 URL / localStorage / console，不得拼进错误文案；关闭分区或卸载时清掉令牌。
+  2. 条目查看（同一分区下半部分）：
+     - 列表 `memory-entry-list`，每条 `memory-entry`（标题 + 徽标：kind / status / pinned / userConfirmed / evidenceState）；
+       `memory-load-more` 在 `cursor !== null` 时显示，否则隐藏；列表项**不含正文**。
+     - 点条目 → `memoryRead(entry.ref)` → 详情显示 `memory-entry-content`；`nextOffset !== null` 时显示
+       `memory-entry-content-more`（「加载更多正文」），点击后带 offset 追加（拼接，不覆盖）。
+     - 反馈按钮 `memory-feedback-confirm` / `memory-feedback-reject` / `memory-feedback-pin`
+       （已 pinned 时文案与 action 改为 unpin），必带 `expectedRevision = entry.revision`；
+       成功后用返回的 `MemoryEntrySummary` 替换列表里的那一条；`memory_revision_conflict` →「条目已被修改，请重新读取」
+       并自动重读该条。
+     - 文案映射：`memory_not_found` →「条目不存在或已被遗忘」；`memory_suppressed` →「该主题已被遗忘」；
+       `memory_invalid_ref` →「引用已失效」；`memory_cursor_expired` →「列表已过期，请重新加载」；
+       `validation_error` 按 `details.field`（settings / limit / operation / action / confirmed_tools）给字段级提示；其它走 `describeError`。
+  3. Agent 面板写授权：`useAgentStream` 的发送入口新增「允许本次写入」复选框 `agent-allow-writes`（默认不勾选，
+     每次发送后复位）；勾选时 `agentStart` 传 `confirmedTools: ["info_capture","info_update","memory_upsert","memory_feedback"]`，
+     不勾选**不传该字段**；复选框旁说明「允许后 Agent 可在本次对话中新增 / 修改条目与记忆条目，高风险操作仍需逐次确认」。
+     工具活动里出现 `memory_upsert` / `memory_feedback` 时给出可读文案（复用既有 `toolActivity`，不得把工具参数里的
+     title / content 显示出来）。
+  4. 不改任何既有界面行为；既有测试断言不得删除或放宽（只允许为新 props / 新字段补必要夹具）。
+依赖：T5.5a（已审查通过）
+先读：docs/modules/desktop-ui.md、desktop/src/components/{SettingsDialog.tsx,AgentPanel.tsx}、
+      desktop/src/components/settings/（既有分区的写法）、desktop/src/hooks/{useAgentStream.ts,usePipelineSettings.ts}、
+      desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge}.ts（T5.5a 新增的七个方法与 DTO）、
+      desktop/src/test/bridgeStub.ts、desktop/src/components/SettingsDialog.test.tsx 与 AgentPanel.test.tsx（测试写法）
+```
+
+```text
+[T5.5c] E2E 场景 08：记忆设置分区与写授权开关（真实 WebView）
+目标：用真实 Tauri WebView 验收 T5.5a / T5.5b 的记忆分区、清除历史两步确认与「允许本次写入」复位
+验收：node desktop/e2e/run.mjs      # exit 0，target/e2e/report.json，8/8 场景，无 console error（连续两次）
+      node --check desktop/e2e/*.mjs desktop/e2e/scenarios/*.mjs
+边界：desktop/e2e/**、crates/iw-core/examples/e2e_seed.rs（仅在需要时）、docs/modules/desktop-ui.md（只补 E2E 覆盖说明）
+      禁止改 desktop/src/**、desktop/src-tauri/**、crates/*/src/**、docs/desktop-contract.md
+契约：
+  1. 新场景 `desktop/e2e/scenarios/08-memory-settings.mjs`，在 `run.mjs` 登记（放在 07 之后），步骤至少包含：
+     - 打开设置 → `settings-tab-memory` → 等 `settings-panel-memory`；
+     - 断言三个开关存在；全新数据目录下 `memory-demand-collection` 为勾选（T5.1b 默认开启）、
+       `memory-store-query-text` 与 `memory-session-preferences` 为未勾选；
+     - 关掉 `memory-demand-collection` → `memory-settings-save` 变为可用 → 点击 → 出现 `memory-settings-saved`、
+       `memory-settings-revision` 递增；关掉面板再打开后开关仍是保存后的值；
+     - 点 `memory-clear-history` → 出现 `memory-clear-history-confirm` → 点击 → 出现 `memory-clear-result`（含三个计数），
+       `memory-entry-list` 已刷新；
+     - 打开 Agent 面板：`agent-allow-writes` 存在且默认未勾选；勾选后发一条问题（确定性模式即可），
+       发送后复选框**已复位为未勾选**；运行正常结束、无 console error；
+     - 收尾把 `memory-demand-collection` 重新打开并保存，最后 `ctx.screenshot("memory-settings")`。
+  2. 断言页面文本、`localStorage`（键数不变）与 console error 里没有一次性令牌（令牌本身不可见，
+     用「`localStorage` 键数不变 + DOM 源不含 `token` 字样的属性值」这类可观察事实）。
+  3. 不改既有 7 个场景的断言；失败即停止并把后续场景标为未运行（沿用现有口径）。
+依赖：T5.5b
+先读：desktop/e2e/{run.mjs,README.md,scenarios/*.mjs}、desktop/src/components/settings/MemorySettingsSection.tsx、
+      desktop/src/components/{SettingsDialog.tsx,AgentPanel.tsx}、docs/modules/desktop-ui.md
 ```
 
 ## 6. 执行口径
@@ -558,3 +941,32 @@ core 已有全部用例（`list_narratives`、`narratives_for_item`、`relations
   - 遗留：30 秒自动隐藏的「到时」路径未在 E2E 等待（只验切换条目 / 卸载，单测用 fake timers 覆盖）；剪贴板不可用分支本次未实走（真实 WebView 允许写剪贴板，场景按文案兼容两种状态）；`key_unavailable` 与真实解密失败仍只在单测 / T3.3 覆盖。
 - 2026-12-04 **M3 收口（主代理）**：全量门禁 `scripts\check.cmd` 通过（rustfmt + clippy `-D warnings` + test；119 条 `test result: ok`，**1921 passed / 0 failed / 4 ignored**），桌面 Rust `cargo test` **29 passed** + `cargo fmt --check` + clippy，前端 `npm test` **26 文件 / 343 passed** + `npm run typecheck` exit 0，真实 WebView `node desktop/e2e/run.mjs` **7/7 场景**（`consoleErrors` / `warnings` / `http404` 全空）。已同步 `README.md`（当前开发状态、任务流水线默认策略、桌面 command 数与能力、当前边界）、`docs/README.md`（当前状态与契约索引）、`docs/modules/{rust-core,desktop-tauri}.md` 的状态行与门禁数字。M3 至此交付：保险箱（schema v6）、零泄漏证据、`private ⇒ local_only` 不变量、新收入默认 `local_only`、桌面三命令 + UI + E2E 闭环。
   - M3 遗留汇总：详情页云策略开关之外没有全局默认设置；`updateSecret` 无界面入口；30 秒到时与剪贴板不可用两条路径只有单测；迁移失败注入未测；真实模型下的请求体未验证（脚本化 provider 只证明代码路径不外发）；master key 丢失不可恢复（UI 未明示）。
+- 2026-12-04 **T5.1b 记忆采集默认开启：通过**。`MemorySettings::default()` 的 `demand_collection_enabled` 改 `true`（`store_query_text` 仍 `false`），从持久化 map 读取时缺省该键也回退 `true`、显式 `false` 原样保留；`apply_memory_settings_update` 的开/关转移、审计与 revision 递增未动；`service.rs` 只改顶部文档注释。主代理读真实 diff（提交后 `git diff` 即本轮全部改动）并复跑 `cargo test -p iw-memory`（**236 passed**）、`cargo test -p iw-core`（**248 passed / 4 ignored**）、`cargo test -p iw-cli`（**67 passed**）、`cargo test -p iw-agent`（**225 passed**，子代理未跑、主代理补跑）、clippy（三个 crate）与 fmt 干净；T3.3 `secret_vault` 与 T3.4 `cloud_policy` 一行未改即通过。
+  - 既有断言处理核对：默认值写错的 4 处改为断言 `true`（foundation / status / service / iw-core memory），需要「采集关闭」隔离的 5 处改为显式关闭或显式落一份 `false` 的库（demands / events fixture / service / iw-core entry_points / foundation 转移用例），其余断言逐字保留；新增 1 条锁「缺键回退 true、显式 false 保留」。
+  - 遗留：默认开启后首个事件会在数据目录创建抑制 HMAC 密钥文件，且每个顶层动作多一次「事件 + outbox」同事务写（性能未测）；CLI `--enable-collection` 现在等价于「保持开启」，严格的开关覆盖未补；全量门禁待 M5 收口。
+- 2026-12-04 **T5.2 agent 写记忆工具：通过（含主代理一处注释修正）**。`iw-memory`：`EntryService::create` 允许 `origin ∈ {user, agent}`，agent 条目强制 `candidate` + `normal` + `local_only` + `is_derived=false`、`kind` 只允许 `preference`/`note`（其它报 `memory_invalid_query(field=kind)`），`origin` 不再硬编码 `user`；`MemoryService::upsert_agent` 只创建、拒绝 `entry_id`、忽略 `expected_revision`，复用规范化 / suppression / outbox / 审计 / rebuild job。`iw-core`：`memory_agent_upsert` / `memory_agent_feedback`（`reject` / `unpin` → `memory_invalid_query(field=action)`，actor 均为 `agent`）与 `CoreMemoryWritePort`；既有 user 路径签名与行为不变。`iw-agent`：`MemoryWritePort`（`lib.rs` 导出）、`MEMORY_WRITE_SCOPE = "memory:write"`、两个 `HighWrite` + `require_confirmation` 工具 `memory_upsert`（审计白名单 `{kind, intent}`）/ `memory_feedback`（`{entry_id, action, expected_revision}`），`AgentService::new` 新增 `memory_write` 参数并授 `memory:write`；`iw-core` 的 `WRITE_TOOLS` 扩到四项、`AgentRuntime` 持有写端口并始终传入。主代理读真实 diff 并复跑 `cargo test -p iw-memory`（**239 passed**）、`cargo test -p iw-agent`（**232 passed**）、`cargo test -p iw-core`（**251 passed / 4 ignored**）、`cargo test -p iw-cli`（**67 passed**）、clippy（三个 crate）与 fmt 干净；新增 14 条用例覆盖 spec / 门控 / 候选隔离 / 审计白名单 / 参数校验。
+  - 主代理修正：`crates/iw-memory/src/entries/mod.rs` 顶部规则注释仍写「`origin` is always `user`」，已改为说明 agent 条目的强制约束（该文件不在子代理边界内）。
+  - 行为说明（接受）：生产只读 service 也会**注册**两个写工具（模型才能提出请求），因此未确认调用先撞 `write_not_allowed`（`allow_writes` 门），只有进入写模式后才返回 `confirmation_required`——与既有 `info_*` 写工具一致。
+  - 遗留：MCP / CLI / 桌面仍未暴露写工具（`memory:write` 在 MCP 侧无工具）；`agent_start` 不收 `confirmed_tools`，所以目前只有 `agent_ask` 能真正执行写工具——桌面确认入口（`confirmedTools` 进 `AgentAskInput` / `AgentStartInput`）属 T5.5；`memory_feedback` 的错误 details 按 `MEMORY_AUDIT_DETAILS` 过滤掉 revision 字段（工具输出仍给模型完整 details）。
+- 2026-12-04 **T5.3a 记忆驱动检索（demand 加权，默认关闭）：通过（主代理接受两处偏离）**。`rag_settings` 新增 `memory_demand_boost`（f64 0–1，默认 0 = 关闭）与 `memory_demand_limit`（u32 1–20，默认 5），照 T4.3b 三项的做法加进字段白名单 / merge / validate / 解码 / 序列化，设置版本号未动；`MemoryReadPort` 增加 `demands(windows, limit)`（audience 固定 `local`），`CoreMemoryPort` 转发 `MemoryService::demands`；`rag.rs` 新增 `search_hybrid_value_with_memory` 与纯函数 `apply_memory_demand_boost`（只认 `status == active`、`w_d = max(window.decayed_score)`、按最强 demand 归一化、命中 `category` / `tag` / `primary_type` / `item`、`score *= 1 + boost * m`、用检索器同一比较器重排；`boost <= 0` 不读 demand、读失败静默降级；`degraded` / `vector` / `channels` 与 wire payload 不变）；`IwCore::search_hybrid` 与 agent `InfoPort::search_hybrid` 都走带 memory 的版本，`ask` / `ask_value` 不加权。主代理读真实 diff 并复跑 `cargo test -p iw-rag`（**245 passed**）、`cargo test -p iw-agent`（**234 passed**）、`cargo test -p iw-core`（**264 passed / 4 ignored**）、`cargo test -p iw-memory`（**239 passed**）、`cargo test -p iw-cli`（**67 passed**）、clippy（三个 crate）与 fmt 干净。
+  - 接受的偏离：1) `search_hybrid_value` 保留原签名，由 `search_hybrid_value_with_memory(..., None, ...)` 委托给它（任务卡写的是反向；反向会让它成为 dead_code，而 `#[allow]` 被禁，语义等价）；2) `crates/iw-rag/tests/settings.rs` 不在任务卡列出的可写路径里，但完整 payload 断言必须随 `to_dict` 新增两键更新（逐键相等，未放宽）。
+  - 遗留：功能默认关闭（`memory_demand_boost = 0`），需要用户在设置里显式开启；`ask` 路径不加权；demand 读取失败静默降级；`windows` 传 `&[]` 依赖记忆层默认 7/30/90；一次并行编译出现 rustc `STATUS_STACK_BUFFER_OVERRUN`（环境性，重跑即过）。
+- 2026-12-04 **T5.3b 会话后候选偏好（默认关闭）：通过（主代理修订契约后返工一次）**。`memory_settings` 新增 `session_preference_candidates`（默认 `false`）；`MemoryService::propose_session_preferences` 单事务提案（关闭零写入、`turns < 2` 跳过、标签需 ≥2 条条目、按 `item_ids.len() DESC, type ASC, value ASC` 取前 3、模板拼接 title/content、outbox + 审计只含 `subject_type` / `subject_value` / `turns` / `item_count`）；`EntryService::create` 允许受限的 `origin = rule`（仅 `preference` + `candidate`，强制 `is_derived` / `normal` / `local_only`）；`iw-core` 的 `memory_propose_session_preferences` 聚合被引用条目的 category / tag（跳过删除与 secret），`agent_ask` 返回后与 `agent_start` 完成路径各 best-effort 调一次（吞错、不记行为事件、payload 不变）；候选在用户 `confirm` 前不进 `memory_context` / `memory_brief`（`context.rs` 未改）。主代理读真实代码并复跑 `cargo test -p iw-memory`（**257 passed**）、`cargo test -p iw-core`（**272 passed / 4 ignored**）、`cargo test -p iw-agent`（**234 passed**）、`cargo test -p iw-cli`（**67 passed**）、clippy 与 fmt 干净。
+  - **主代理修订（返工一次）**：初版按「title + content」判重与遗忘，而模板里带 `turns` 与条目数，导致同一标签跨会话不断新建候选、用户忘记过的标签会因计数变化复活。改为**按标签**：已有条目查询只按 `kind=preference AND intent IS NULL AND origin=rule AND is_derived=1 AND subject_json`（绝不匹配 user / agent 条目；已有候选的文本保持首次值，不 bump revision、不清确认）；遗忘会话候选时额外写一行标签级签名（`check_session_label_identity` / `write_forget` 第二行，`verify_stored_suppressions` 未改），提案只查标签级签名；message 证据改用会话最新 user 消息的真实 `sequence`（无 user 消息 → `no_session_message` 零写入，不再因序号空洞让事务失败）；单条候选证据 ≥20 条后不再补链。
+  - 遗留：解除抑制一次只删一行（候选有两行，沿用 demand 的既有模式）；真实 LLM 流式路径未跑（deterministic 覆盖完成路径）；功能默认关闭，需要设置里显式开启；没有 CLI / 桌面入口（属 T5.5）。
+- 2026-12-04 **T5.4 记忆评测维度：通过（主代理接受一处阈值键名偏离）**。`quality_metrics.rs` 新增 `MemoryRound` / `MemoryObservation` / `memory_metrics`（`preference_reuse_rate` / `preference_leak_before_confirm` / `candidate_rejection_rate` / `candidates_per_session`）与 `Threshold::max_ratio`；`thresholds.json` 加四条（版本号仍 1）；`quality_eval.rs` 新增确定性记忆场景 `evaluate_memory`（单轮不提案、两轮出候选、第二会话只刷新不复制、confirm 前泄漏探测、按期望标签 confirm / reject、confirm 后复用且 agent payload 不变、默认关闭时零候选且检索逐位相等），报告加 `memory` 小节与不变量 `preference_leak_before_confirm_zero`。主代理读真实代码并复跑 `cargo test -p iw-core --test quality_eval`（**21 passed / 1 ignored**）、`cargo test -p iw-core`（**276 passed / 4 ignored**）、clippy 与 fmt 干净；子代理另实跑一次 `INFOWORLD_QUALITY_EVAL=1 … --ignored` 运行器（gate passed，四项记忆指标 reuse 2/2、leak 0/5、rejection 1/3、per-session 3/2）。
+  - 接受的偏离：契约写 `candidate_rejection_rate.max = 0.5` / `candidates_per_session.max = 3`，但既有 `Threshold.max` 是**分子上限（usize）**，装不下比例；新增显式 `max_ratio`（数值与契约一致，既有 `max` 语义一字未改）。
+  - 遗留：真实模型运行器未跑（本机无 provider；记忆路径与模型无关）；`candidates_per_session` 阈值 3.0 与记忆层单次提案硬上限 3 同值，自检用两个会话留余量（1.5），若改成单会话需重估。
+- 2026-12-04 **T5.5a 桌面记忆后端：通过（主代理要求返工三处后通过）**。10 个记忆 DTO（含两个令牌 DTO 的 `Debug` 脱敏）、8 个 facade、7 个 Tauri command（**58 → 65 = 63 数据 + 2 窗口**）、桥接七方法、generated **90 → 100**（99 类型 + index）；`AgentAskInput` / `AgentStartInput` 新增可选 `confirmedTools`（白名单四项、trim、去重、超过 4 个或未知名字 → `validation_error(field=confirmed_tools)`，缺省 = 只读）。主代理读真实代码并复跑 `cargo test -p iw-core`（**284 passed / 4 ignored**）、`--lib export`（2）、`--test export_contract`（1）、`cargo test -p iw-memory`（**257**）、`cargo test -p iw-agent`（**234**）、`cargo test -p iw-cli`（**67**）、桌面 `cargo test`（**30**）、`npm test`（**26 文件 / 349 passed**）、`npm run typecheck`（exit 0）、clippy 与 fmt 干净。
+  - **返工 1（流式写授权）**：初版 `agent_start_wire` 没有 `confirmed_tools` 形参、流式固定只读，而桌面主面板用的正是流式 `agent_start`——若不授权，T5.5b 的「允许本次写入」在真实界面上就是摆设。改为 `AgentRuntime::start` / `agent_start_wire` 增加 `confirmed_tools: &BTreeSet<String>`（`service(write_mode_requested(...))` 同步构建，worker 传同一集合）；公开 `IwCore::agent_start` 签名与只读行为不变（传空集合）；新增内联用例覆盖「无授权 `write_not_allowed` / 授权后落 candidate / 公开 `agent_start` 仍只读 / 未知名字 `validation_error`」。
+  - **返工 2（`memory_read` 翻页）**：`MemoryEntryDetail` 加 `nextOffset`，facade / command / 桥接加可选 `offset`，避免超过 2000 字的条目正文被静默截断（测试：2400 字分两页、拼接等于原文、越过末尾返回空页）。
+  - **返工 3（Mock 校验 `confirmedTools`）**：Mock 的 `agentAsk` / `agentStart` 按同一白名单校验（仍不执行写入），让 UI 错误分支在浏览器预览里也能测。
+  - 接受的实现差异：`memory_suppression_release` 这个操作名不存在，facade 用记忆层真实的 5 个操作白名单；`userConfirmed` 只能按 payload 的时间戳 + revision / evidence epoch 计算（无内容哈希可绑定）；Mock 游标不是 keyset、不保留历史 revision。
+  - 遗留：流式写入只在脚本化 provider 下验证，真实远端 provider 未实机跑；页大小固定为记忆层默认 2000（DTO 未暴露页大小）；UI 属 T5.5b。
+- 2026-12-05 **T5.5b 桌面记忆 UI：通过（含主代理一处注释修正）**。新增 `desktop/src/components/settings/MemorySettingsSection.tsx`（设置页第六分区：三个开关 + `defaults` 徽标 + 只提交改动字段、清除行为历史两步确认、条目列表 / 详情翻页 / confirm·reject·pin 反馈）与 `desktop/src/lib/memoryText.ts`（标签与错误码文案映射）；`useAgentStream` 新增「允许本次写入」（`agent-allow-writes`，默认不勾、不勾不传 `confirmedTools`、每次发送后复位），`AgentComposer` 提供复选框与说明，工具活动文案只读 `event.name`。主代理读真实代码（令牌只在 ref、`changedPatch`、`expectedRevision`、`memory-load-more` / `memory-entry-content-more` 的显示条件）并复跑 `npm test`（**27 文件 / 367 passed**）与 `npm run typecheck`（exit 0）。
+  - 主代理修正：`dto.rs` 的 `AgentStartInput` 注释、`generated/AgentStartInput.ts` 与 `DesktopBridge.ts` 的 `agentStart` 注释仍写「流式只读 / 不授权写入」，与 T5.5a 返工后的实现矛盾；已改为「确认写工具即授权本次运行」，重新导出后只有 `AgentStartInput.ts` 变动，`--lib export`（2）与 `--test export_contract`（1）通过。
+  - 遗留：真实 WebView 未验收（属 T5.5c）；Mock 与真实核心的差异（Mock 的 `agentStart` 只校验不写、`memoryRead` 无历史 revision、cursor 为私有偏移串、清除恒返回 0/0）意味着这些分支只在单测覆盖；`MemorySettingsSection` 单文件 769 行，后续可拆。
+- 2026-12-05 **T5.5c E2E 场景 08（记忆设置与写授权）：通过（主代理独立复跑）**。新增 `desktop/e2e/scenarios/08-memory-settings.mjs`（8 步）并登记；`e2e_seed.rs` 扩边界写 1 条 candidate 偏好并排空 memory rebuild（记忆分区没有创建入口，否则列表为空、`keptEntries` 无从断言），`run.mjs` 的 `verifySeed` 加 `memoryEntries === 1`。场景断言：三开关默认值（采集开 / 查询文本关 / 会话候选关）与「默认设置」徽标；关采集 → 保存 → revision 1→2 且重开面板后仍是保存值；清除行为历史两步确认 → 三个计数 → 条目列表刷新且保留用户条目；Agent 面板「允许本次写入」默认不勾、勾选后发送并复位；收尾恢复采集（revision 2→3）；全程 `localStorage` 键数不变、DOM 属性 / 页面文本 / console 无令牌。主代理重建 debug 应用后独立跑 `cmd /c scripts\e2e-webview.cmd`：**exit 0、8/8 场景、`consoleErrors` / `warnings` / `http404` 全空**，清除计数 45 / 0 / 1。
+  - 遗留：fake provider 不会发起 `memory_upsert` / `info_capture`，所以「勾选写入 → 真实落一条 candidate」的端到端链路未覆盖（由 T5.2 / T5.5a 的脚本化用例覆盖）；真实远端 provider 的流式写入未实机跑。
+- 2026-12-05 **M5 收口（主代理）**：全量门禁 `scripts\check.cmd` 通过（rustfmt + clippy `-D warnings` + test；120 条 `test result: ok`，**1993 passed / 0 failed / 4 ignored**），桌面 Rust `cargo test` **30 passed** + `cargo fmt --check`，前端 `npm test` **27 文件 / 367 passed** + `npm run typecheck` exit 0，真实 WebView `node desktop/e2e/run.mjs` **8/8 场景**。已同步 `README.md`（当前开发状态、持久记忆与桌面能力、当前边界）、`docs/README.md`（当前状态与契约索引）、`docs/modules/rust-core.md`（状态行与全仓门禁行）。M5 至此交付：采集默认开启、agent 写记忆（逐次确认、只落 candidate）、记忆驱动检索（demand 加权，默认关）、会话后候选偏好（默认关）、记忆评测四维度、桌面记忆设置与条目反馈、Agent 写授权。
+  - M5 遗留汇总：MCP 侧仍只有 4 个只读记忆工具（`memory:write` 无工具）；没有独立记忆浏览页（只有设置分区）；`memory_demand_boost` 与 `session_preference_candidates` 默认关闭；`ask` 路径不加权；解除抑制一次只删一行；`memory_read` 页大小固定 2000；真实模型下的记忆评测阈值未校准；真实远端 provider 的流式写入未实机跑。

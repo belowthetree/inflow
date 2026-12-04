@@ -1,6 +1,6 @@
 //! Tauri command layer, split by domain.
 //!
-//! The 56 data command names are a frozen frontend contract: the WebView invokes
+//! The 63 data command names are a frozen frontend contract: the WebView invokes
 //! `capture_text`, `list_jobs`, `pick_files`, ... by function name, and Tauri
 //! derives the invoke name from the function name, so registering a
 //! `commands::<module>::<command>` path in `tauri::generate_handler!` never
@@ -17,6 +17,7 @@ pub mod agent;
 pub mod embedding;
 pub mod jobs;
 pub mod library;
+pub mod memory;
 pub mod models;
 pub mod pipeline;
 pub mod settings;

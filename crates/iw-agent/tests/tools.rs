@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use iw_agent::{
-    build_info_tools, AgentAuditStore, AgentPolicy, AuditOutcome, InfoPort, MemoryReadPort, Risk,
-    ToolContext, ToolRegistry,
+    build_info_tools, AgentAuditStore, AgentPolicy, AuditOutcome, InfoPort, MemoryReadPort,
+    MemoryWritePort, Risk, ToolContext, ToolRegistry,
 };
 use iw_domain::enums::ItemType;
 use iw_domain::models::JsonMap;
@@ -504,8 +504,10 @@ impl InfoPort for FakeInfo {
 struct FakeMemory {
     find_result: Mutex<Result<Value>>,
     read_result: Mutex<Result<Value>>,
+    demands_result: Mutex<Result<Value>>,
     find_calls: Mutex<Vec<(String, u32, u32)>>,
     read_calls: Mutex<Vec<String>>,
+    demands_calls: Mutex<Vec<(Vec<u32>, u32)>>,
 }
 
 impl FakeMemory {
@@ -532,8 +534,14 @@ impl FakeMemory {
                     "content_length": 36,
                 },
             }))),
+            demands_result: Mutex::new(Ok(json!({
+                "demands": [],
+                "count": 0,
+                "windows": [7, 30, 90],
+            }))),
             find_calls: Mutex::new(Vec::new()),
             read_calls: Mutex::new(Vec::new()),
+            demands_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -552,6 +560,13 @@ impl FakeMemory {
     fn read_calls(&self) -> Vec<String> {
         self.read_calls.lock().expect("read calls lock").clone()
     }
+
+    fn demands_calls(&self) -> Vec<(Vec<u32>, u32)> {
+        self.demands_calls
+            .lock()
+            .expect("demands calls lock")
+            .clone()
+    }
 }
 
 impl MemoryReadPort for FakeMemory {
@@ -569,6 +584,141 @@ impl MemoryReadPort for FakeMemory {
             .expect("read calls lock")
             .push(reference.to_owned());
         self.read_result.lock().expect("read result lock").clone()
+    }
+
+    fn demands(&self, windows: &[u32], limit: u32) -> Result<Value> {
+        self.demands_calls
+            .lock()
+            .expect("demands calls lock")
+            .push((windows.to_vec(), limit));
+        self.demands_result
+            .lock()
+            .expect("demands result lock")
+            .clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UpsertCall {
+    kind: String,
+    title: String,
+    content: String,
+    intent: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct FeedbackCall {
+    entry_id: String,
+    action: String,
+    expected_revision: u32,
+}
+
+/// Fake write seam recording every call and scripting one result per method.
+struct FakeMemoryWrite {
+    upsert_result: Mutex<Result<Value>>,
+    feedback_result: Mutex<Result<Value>>,
+    upsert_calls: Mutex<Vec<UpsertCall>>,
+    feedback_calls: Mutex<Vec<FeedbackCall>>,
+}
+
+impl FakeMemoryWrite {
+    fn new() -> Self {
+        Self {
+            upsert_result: Mutex::new(Ok(json!({
+                "entry_id": "entry-written",
+                "kind": "preference",
+                "status": "candidate",
+                "origin": "agent",
+                "is_derived": false,
+                "title": "回答语言",
+                "content": "SECRET WRITTEN CONTENT",
+                "intent": "organize",
+                "pinned": false,
+                "security_level": "normal",
+                "cloud_policy": "local_only",
+                "evidence_state": "missing",
+                "revision": 1,
+                "last_activity_at": null,
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            }))),
+            feedback_result: Mutex::new(Ok(json!({
+                "entry_id": "entry-written",
+                "kind": "preference",
+                "status": "active",
+                "origin": "agent",
+                "is_derived": false,
+                "title": "回答语言",
+                "content": "SECRET WRITTEN CONTENT",
+                "intent": "organize",
+                "pinned": false,
+                "security_level": "normal",
+                "cloud_policy": "local_only",
+                "evidence_state": "missing",
+                "revision": 2,
+                "last_activity_at": null,
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            }))),
+            upsert_calls: Mutex::new(Vec::new()),
+            feedback_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set_upsert_error(&self, error: IwError) {
+        *self.upsert_result.lock().expect("upsert result lock") = Err(error);
+    }
+
+    fn set_feedback_error(&self, error: IwError) {
+        *self.feedback_result.lock().expect("feedback result lock") = Err(error);
+    }
+
+    fn upsert_calls(&self) -> Vec<UpsertCall> {
+        self.upsert_calls.lock().expect("upsert calls lock").clone()
+    }
+
+    fn feedback_calls(&self) -> Vec<FeedbackCall> {
+        self.feedback_calls
+            .lock()
+            .expect("feedback calls lock")
+            .clone()
+    }
+}
+
+impl MemoryWritePort for FakeMemoryWrite {
+    fn upsert(
+        &self,
+        kind: &str,
+        title: &str,
+        content: &str,
+        intent: Option<&str>,
+    ) -> Result<Value> {
+        self.upsert_calls
+            .lock()
+            .expect("upsert calls lock")
+            .push(UpsertCall {
+                kind: kind.to_owned(),
+                title: title.to_owned(),
+                content: content.to_owned(),
+                intent: intent.map(ToOwned::to_owned),
+            });
+        self.upsert_result
+            .lock()
+            .expect("upsert result lock")
+            .clone()
+    }
+
+    fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value> {
+        self.feedback_calls
+            .lock()
+            .expect("feedback calls lock")
+            .push(FeedbackCall {
+                entry_id: entry_id.to_owned(),
+                action: action.to_owned(),
+                expected_revision,
+            });
+        self.feedback_result
+            .lock()
+            .expect("feedback result lock")
+            .clone()
     }
 }
 
@@ -622,22 +772,74 @@ fn memory_policy() -> AgentPolicy {
     }
 }
 
+/// Policy that grants `memory:write` and allows writes; confirmation is still
+/// required per tool.
+fn memory_write_policy() -> AgentPolicy {
+    AgentPolicy {
+        allowed_scopes: ["info:read", "memory:read", "memory:write"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect(),
+        allow_writes: true,
+        ..AgentPolicy::default()
+    }
+}
+
+fn confirmed_context(session_id: &str, tools: &[&str]) -> ToolContext {
+    ToolContext {
+        session_id: session_id.to_owned(),
+        actor: "agent".to_owned(),
+        confirmed_tools: tools.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
 fn read_registry(info: &Arc<FakeInfo>) -> ToolRegistry {
-    build_info_tools(Arc::clone(info) as Arc<dyn InfoPort>, None, false, false).expect("build read")
+    build_info_tools(
+        Arc::clone(info) as Arc<dyn InfoPort>,
+        None,
+        None,
+        false,
+        false,
+    )
+    .expect("build read")
 }
 
 fn write_registry(info: &Arc<FakeInfo>) -> ToolRegistry {
-    build_info_tools(Arc::clone(info) as Arc<dyn InfoPort>, None, true, false).expect("build write")
+    build_info_tools(
+        Arc::clone(info) as Arc<dyn InfoPort>,
+        None,
+        None,
+        true,
+        false,
+    )
+    .expect("build write")
 }
 
 fn memory_registry(info: &Arc<FakeInfo>, memory: &Arc<FakeMemory>) -> ToolRegistry {
     build_info_tools(
         Arc::clone(info) as Arc<dyn InfoPort>,
         Some(Arc::clone(memory) as Arc<dyn MemoryReadPort>),
+        None,
         false,
         true,
     )
     .expect("build memory")
+}
+
+/// A registry over both memory ports (read + write) and no info write tools.
+fn memory_write_registry(
+    info: &Arc<FakeInfo>,
+    memory: &Arc<FakeMemory>,
+    memory_write: &Arc<FakeMemoryWrite>,
+) -> ToolRegistry {
+    build_info_tools(
+        Arc::clone(info) as Arc<dyn InfoPort>,
+        Some(Arc::clone(memory) as Arc<dyn MemoryReadPort>),
+        Some(Arc::clone(memory_write) as Arc<dyn MemoryWritePort>),
+        false,
+        true,
+    )
+    .expect("build memory write")
 }
 
 // ----------------------------------------------------------------------
@@ -800,7 +1002,14 @@ fn read_registry_rejects_unregistered_write_and_memory_tools() {
     let context = context("read-only");
     let policy = read_policy();
 
-    for name in ["info_capture", "info_update", "memory_find", "memory_read"] {
+    for name in [
+        "info_capture",
+        "info_update",
+        "memory_find",
+        "memory_read",
+        "memory_upsert",
+        "memory_feedback",
+    ] {
         let outcome = registry.invoke(name, &JsonMap::new(), &context, &policy, None);
         assert!(!outcome.ok, "{name} must not be registered");
         assert_eq!(
@@ -2600,8 +2809,14 @@ fn memory_tools_need_both_the_switch_and_a_port() {
     let info = Arc::new(FakeInfo::new());
     let memory = Arc::new(FakeMemory::new());
 
-    let no_port = build_info_tools(Arc::clone(&info) as Arc<dyn InfoPort>, None, false, true)
-        .expect("build without memory port");
+    let no_port = build_info_tools(
+        Arc::clone(&info) as Arc<dyn InfoPort>,
+        None,
+        None,
+        false,
+        true,
+    )
+    .expect("build without memory port");
     assert_eq!(
         no_port.names(),
         vec![
@@ -2619,6 +2834,7 @@ fn memory_tools_need_both_the_switch_and_a_port() {
     let no_switch = build_info_tools(
         Arc::clone(&info) as Arc<dyn InfoPort>,
         Some(Arc::clone(&memory) as Arc<dyn MemoryReadPort>),
+        None,
         false,
         false,
     )
@@ -2862,6 +3078,48 @@ fn memory_read_compacts_content_and_audits_nothing() {
 }
 
 #[test]
+fn memory_demands_on_the_fake_port_do_not_change_find_or_read() {
+    // T5.3a extends the read seam with the demand projection used by the
+    // retrieval boost. The fake records the call and answers with the empty
+    // default set, and the two frozen tools keep their exact behaviour.
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+
+    let demands = memory.demands(&[7, 30], 3).expect("fake demands");
+    assert_eq!(demands["count"], 0);
+    assert_eq!(demands["demands"], json!([]));
+    assert_eq!(memory.demands_calls(), vec![(vec![7, 30], 3)]);
+    // The default (empty) window list is accepted and forwarded verbatim.
+    memory.demands(&[], 5).expect("default windows");
+    assert_eq!(memory.demands_calls(), vec![(vec![7, 30], 3), (vec![], 5)]);
+
+    let registry = memory_registry(&info, &memory);
+    let found = registry.invoke(
+        "memory_find",
+        &object(json!({"query": "budget", "limit": 5})),
+        &context("memory-demands-session"),
+        &memory_policy(),
+        None,
+    );
+    assert!(found.ok);
+    assert_eq!(found.output["count"], 0);
+    assert_eq!(memory.find_calls(), vec![("budget".to_owned(), 5, 0)]);
+
+    let read = registry.invoke(
+        "memory_read",
+        &object(json!({"reference": "memory:ref:one"})),
+        &context("memory-demands-session"),
+        &memory_policy(),
+        None,
+    );
+    assert!(read.ok);
+    assert_eq!(read.output["reference"], "memory:ref:one");
+    assert_eq!(memory.read_calls(), vec!["memory:ref:one".to_owned()]);
+    // Only the explicit demands calls were recorded; tools never read demands.
+    assert_eq!(memory.demands_calls().len(), 2);
+}
+
+#[test]
 fn memory_error_details_are_filtered_by_the_whitelist() {
     let info = Arc::new(FakeInfo::new());
     let memory = Arc::new(FakeMemory::new());
@@ -2898,6 +3156,535 @@ fn memory_error_details_are_filtered_by_the_whitelist() {
     assert!(!rendered.contains("private query"));
     assert!(!rendered.contains("memory:ref:secret"));
     assert!(!rendered.contains("alice"));
+}
+
+// ----------------------------------------------------------------------
+// memory write tools
+// ----------------------------------------------------------------------
+
+#[test]
+fn memory_write_specs_are_confirmed_high_risk_with_narrow_audits() {
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+    let memory_write = Arc::new(FakeMemoryWrite::new());
+    let registry = memory_write_registry(&info, &memory, &memory_write);
+
+    assert_eq!(
+        registry.names(),
+        vec![
+            "info_search",
+            "info_get",
+            "info_ask",
+            "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
+            "memory_find",
+            "memory_read",
+            "memory_upsert",
+            "memory_feedback",
+        ]
+    );
+
+    let expected_details: BTreeSet<String> = [
+        "audience",
+        "entry_id",
+        "expected",
+        "field",
+        "intent",
+        "kind",
+        "limit",
+        "max",
+        "offset",
+        "operation",
+        "reason",
+        "revision",
+        "status",
+    ]
+    .into_iter()
+    .map(ToOwned::to_owned)
+    .collect();
+
+    let upsert = registry.get("memory_upsert").expect("memory upsert spec");
+    assert_eq!(upsert.risk, Risk::HighWrite);
+    assert_eq!(upsert.scopes, BTreeSet::from(["memory:write".to_owned()]));
+    assert!(upsert.require_confirmation);
+    assert_eq!(
+        upsert.audit_arguments,
+        Some(
+            ["intent", "kind"]
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect::<BTreeSet<String>>()
+        )
+    );
+    assert_eq!(upsert.audit_error_details, Some(expected_details.clone()));
+    let upsert_audit = upsert.audit_arguments.clone().expect("audit whitelist");
+    assert!(!upsert_audit.contains("title"));
+    assert!(!upsert_audit.contains("content"));
+    assert_eq!(
+        upsert.parameters.get("required"),
+        Some(&json!(["kind", "title", "content"]))
+    );
+    let upsert_properties = upsert
+        .parameters
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("upsert properties");
+    assert_eq!(
+        upsert_properties["kind"]["enum"],
+        json!(["preference", "note"])
+    );
+    assert_eq!(upsert_properties["title"]["maxLength"], json!(200));
+    assert_eq!(upsert_properties["content"]["maxLength"], json!(2_000));
+    assert_eq!(upsert_properties["title"]["type"], json!("string"));
+    assert_eq!(upsert_properties["content"]["type"], json!("string"));
+
+    let feedback = registry.get("memory_feedback").expect("feedback spec");
+    assert_eq!(feedback.risk, Risk::HighWrite);
+    assert_eq!(feedback.scopes, BTreeSet::from(["memory:write".to_owned()]));
+    assert!(feedback.require_confirmation);
+    assert_eq!(
+        feedback.audit_arguments,
+        Some(
+            ["entry_id", "action", "expected_revision"]
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect::<BTreeSet<String>>()
+        )
+    );
+    assert_eq!(feedback.audit_error_details, Some(expected_details));
+    let feedback_audit = feedback.audit_arguments.clone().expect("audit whitelist");
+    assert!(!feedback_audit.contains("title"));
+    assert!(!feedback_audit.contains("content"));
+    assert_eq!(
+        feedback.parameters.get("required"),
+        Some(&json!(["entry_id", "action", "expected_revision"]))
+    );
+    let feedback_properties = feedback
+        .parameters
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("feedback properties");
+    assert_eq!(
+        feedback_properties["action"]["enum"],
+        json!(["confirm", "pin"])
+    );
+    assert_eq!(
+        feedback_properties["expected_revision"]["minimum"],
+        json!(1)
+    );
+    assert_eq!(
+        feedback_properties["expected_revision"]["type"],
+        json!("integer")
+    );
+}
+
+#[test]
+fn memory_write_tools_are_gated_by_scope_write_and_confirmation() {
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+    let memory_write = Arc::new(FakeMemoryWrite::new());
+    let registry = memory_write_registry(&info, &memory, &memory_write);
+    let arguments = object(json!({
+        "kind": "preference",
+        "title": "回答语言",
+        "content": "用户偏好用中文回答",
+    }));
+
+    // 1. `memory:read` alone never implies `memory:write`.
+    let denied_scope = registry.invoke(
+        "memory_upsert",
+        &arguments,
+        &context("memory-write-scope"),
+        &memory_policy(),
+        None,
+    );
+    assert!(!denied_scope.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&denied_scope),
+        Some("scope_not_allowed")
+    );
+    assert_eq!(
+        denied_scope.output["error"]["details"]["required_scopes"],
+        json!(["memory:write"])
+    );
+
+    // 2. The scope alone does not grant writes while `allow_writes` is false.
+    let denied_write = registry.invoke(
+        "memory_upsert",
+        &arguments,
+        &context("memory-write-disabled"),
+        &AgentPolicy {
+            allowed_scopes: ["info:read", "memory:read", "memory:write"]
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect(),
+            ..AgentPolicy::default()
+        },
+        None,
+    );
+    assert!(!denied_write.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&denied_write),
+        Some("write_not_allowed")
+    );
+    assert_eq!(
+        denied_write.output["error"]["details"]["risk"],
+        "high_write"
+    );
+
+    // 3. With writes allowed, an unconfirmed call still never reaches the port.
+    for (name, payload) in [
+        (
+            "memory_upsert",
+            json!({"kind": "preference", "title": "回答语言", "content": "用户偏好用中文回答"}),
+        ),
+        (
+            "memory_feedback",
+            json!({"entry_id": "entry-written", "action": "confirm", "expected_revision": 1}),
+        ),
+    ] {
+        let outcome = registry.invoke(
+            name,
+            &object(payload),
+            &context("memory-write-unconfirmed"),
+            &memory_write_policy(),
+            None,
+        );
+        assert!(!outcome.ok, "{name}");
+        assert_eq!(
+            iw_agent::outcome_error_code(&outcome),
+            Some("confirmation_required"),
+            "{name}"
+        );
+        assert_eq!(
+            outcome.output["error"]["details"],
+            json!({"risk": "high_write", "tool": name}),
+            "{name}"
+        );
+    }
+    assert!(memory_write.upsert_calls().is_empty());
+    assert!(memory_write.feedback_calls().is_empty());
+}
+
+#[test]
+fn memory_upsert_writes_one_candidate_and_audits_only_whitelisted_arguments() {
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+    let memory_write = Arc::new(FakeMemoryWrite::new());
+    let mut registry = memory_write_registry(&info, &memory, &memory_write);
+    let audit = audit_fixture();
+    registry.set_audit(Some(audit.store.clone()));
+
+    let outcome = registry.invoke(
+        "memory_upsert",
+        &object(json!({
+            "kind": "preference",
+            "title": "回答语言",
+            "content": "用户偏好用中文回答",
+            "intent": "organize",
+        })),
+        &confirmed_context("memory-write-ok", &["memory_upsert"]),
+        &memory_write_policy(),
+        None,
+    );
+
+    assert!(outcome.ok, "{:?}", outcome.error);
+    assert_eq!(outcome.output["ok"], true);
+    let entry = outcome.output["entry"].as_object().expect("entry object");
+    let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let mut expected = MEMORY_ENTRY_KEYS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(keys, expected);
+    assert_eq!(outcome.output["entry"]["status"], "candidate");
+    assert_eq!(outcome.output["entry"]["origin"], "agent");
+    let rendered = serde_json::to_string(&outcome.output).expect("json");
+    assert!(
+        !rendered.contains("SECRET WRITTEN CONTENT"),
+        "the write result must never echo the stored content"
+    );
+
+    let calls = memory_write.upsert_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].kind, "preference");
+    assert_eq!(calls[0].title, "回答语言");
+    assert_eq!(calls[0].content, "用户偏好用中文回答");
+    assert_eq!(calls[0].intent.as_deref(), Some("organize"));
+
+    let rows = audit
+        .store
+        .list(Some("memory-write-ok"), 10)
+        .expect("list audit");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, AuditOutcome::Ok);
+    assert_eq!(
+        rows[0].arguments,
+        object(json!({"kind": "preference", "intent": "organize"}))
+    );
+    let rendered_audit = serde_json::to_string(&rows[0].to_json()).expect("audit json");
+    assert!(!rendered_audit.contains("回答语言"), "{rendered_audit}");
+    assert!(
+        !rendered_audit.contains("用户偏好用中文回答"),
+        "{rendered_audit}"
+    );
+}
+
+#[test]
+fn memory_feedback_confirms_with_the_expected_revision_and_audits_it() {
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+    let memory_write = Arc::new(FakeMemoryWrite::new());
+    let mut registry = memory_write_registry(&info, &memory, &memory_write);
+    let audit = audit_fixture();
+    registry.set_audit(Some(audit.store.clone()));
+
+    let outcome = registry.invoke(
+        "memory_feedback",
+        &object(json!({
+            "entry_id": "entry-written",
+            "action": "confirm",
+            "expected_revision": 1,
+        })),
+        &confirmed_context("memory-feedback-ok", &["memory_feedback"]),
+        &memory_write_policy(),
+        None,
+    );
+
+    assert!(outcome.ok, "{:?}", outcome.error);
+    assert_eq!(outcome.output["entry"]["status"], "active");
+    assert_eq!(outcome.output["entry"]["entry_id"], "entry-written");
+    let calls = memory_write.feedback_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].entry_id, "entry-written");
+    assert_eq!(calls[0].action, "confirm");
+    assert_eq!(calls[0].expected_revision, 1);
+
+    let rows = audit
+        .store
+        .list(Some("memory-feedback-ok"), 10)
+        .expect("list audit");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].arguments,
+        object(json!({
+            "entry_id": "entry-written",
+            "action": "confirm",
+            "expected_revision": 1,
+        }))
+    );
+    let rendered = serde_json::to_string(&rows[0].to_json()).expect("json");
+    assert!(!rendered.contains("SECRET WRITTEN CONTENT"), "{rendered}");
+    assert!(!rendered.contains("回答语言"), "{rendered}");
+}
+
+#[test]
+fn memory_write_tools_validate_kind_action_and_expected_revision() {
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+    let memory_write = Arc::new(FakeMemoryWrite::new());
+    let registry = memory_write_registry(&info, &memory, &memory_write);
+    let context = confirmed_context(
+        "memory-write-validation",
+        &["memory_upsert", "memory_feedback"],
+    );
+
+    let demand = registry.invoke(
+        "memory_upsert",
+        &object(json!({
+            "kind": "demand",
+            "title": "标题",
+            "content": "内容",
+        })),
+        &context,
+        &memory_write_policy(),
+        None,
+    );
+    assert!(!demand.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&demand),
+        Some("validation_error")
+    );
+    assert_eq!(demand.output["error"]["details"]["field"], "kind");
+
+    let long_title = "t".repeat(201);
+    let oversized = registry.invoke(
+        "memory_upsert",
+        &object(json!({
+            "kind": "note",
+            "title": long_title,
+            "content": "内容",
+        })),
+        &context,
+        &memory_write_policy(),
+        None,
+    );
+    assert!(!oversized.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&oversized),
+        Some("invalid_arguments")
+    );
+    assert_eq!(oversized.output["error"]["details"]["field"], "title");
+    assert_eq!(oversized.output["error"]["details"]["max_length"], 200);
+
+    let long_content = "c".repeat(2_001);
+    let oversized = registry.invoke(
+        "memory_upsert",
+        &object(json!({
+            "kind": "note",
+            "title": "标题",
+            "content": long_content,
+        })),
+        &context,
+        &memory_write_policy(),
+        None,
+    );
+    assert!(!oversized.ok);
+    assert_eq!(
+        oversized.output["error"]["details"]["field"], "content",
+        "{oversized:?}"
+    );
+    assert_eq!(oversized.output["error"]["details"]["max_length"], 2_000);
+
+    let reject = registry.invoke(
+        "memory_feedback",
+        &object(json!({
+            "entry_id": "entry-written",
+            "action": "reject",
+            "expected_revision": 1,
+        })),
+        &context,
+        &memory_write_policy(),
+        None,
+    );
+    assert!(!reject.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&reject),
+        Some("validation_error")
+    );
+    assert_eq!(reject.output["error"]["details"]["field"], "action");
+
+    let zero_revision = registry.invoke(
+        "memory_feedback",
+        &object(json!({
+            "entry_id": "entry-written",
+            "action": "confirm",
+            "expected_revision": 0,
+        })),
+        &context,
+        &memory_write_policy(),
+        None,
+    );
+    assert!(!zero_revision.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&zero_revision),
+        Some("validation_error")
+    );
+    assert_eq!(
+        zero_revision.output["error"]["details"]["field"],
+        "expected_revision"
+    );
+
+    assert!(memory_write.upsert_calls().is_empty());
+    assert!(memory_write.feedback_calls().is_empty());
+}
+
+#[test]
+fn memory_write_error_details_never_echo_the_payload() {
+    let info = Arc::new(FakeInfo::new());
+    let memory = Arc::new(FakeMemory::new());
+    let memory_write = Arc::new(FakeMemoryWrite::new());
+    memory_write.set_upsert_error(
+        IwError::new(ErrorCode::MemorySuppressed, "memory entry is suppressed")
+            .with_detail("field", "content")
+            .with_detail("reason", "suppressed")
+            .with_detail("content", "PRIVATE MEMORY BODY")
+            .with_detail("title", "private title")
+            .with_detail("path", "C:\\Users\\alice\\private.db"),
+    );
+    let mut registry = memory_write_registry(&info, &memory, &memory_write);
+    let audit = audit_fixture();
+    registry.set_audit(Some(audit.store.clone()));
+
+    let outcome = registry.invoke(
+        "memory_upsert",
+        &object(json!({
+            "kind": "note",
+            "title": "private title",
+            "content": "PRIVATE MEMORY BODY",
+        })),
+        &confirmed_context("memory-write-error", &["memory_upsert"]),
+        &memory_write_policy(),
+        None,
+    );
+
+    assert!(!outcome.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&outcome),
+        Some("memory_suppressed")
+    );
+    assert_eq!(
+        outcome.output["error"]["details"],
+        json!({"field": "content", "reason": "suppressed"})
+    );
+    let rendered = serde_json::to_string(&outcome.output).expect("json");
+    assert!(!rendered.contains("PRIVATE MEMORY BODY"), "{rendered}");
+    assert!(!rendered.contains("private title"), "{rendered}");
+    assert!(!rendered.contains("alice"), "{rendered}");
+
+    let rows = audit
+        .store
+        .list(Some("memory-write-error"), 10)
+        .expect("list audit");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].error_code.as_deref(), Some("memory_suppressed"));
+    let rendered_audit = serde_json::to_string(&rows[0].to_json()).expect("json");
+    assert!(
+        !rendered_audit.contains("PRIVATE MEMORY BODY"),
+        "{rendered_audit}"
+    );
+    assert!(
+        !rendered_audit.contains("private title"),
+        "{rendered_audit}"
+    );
+    assert_eq!(rows[0].arguments, object(json!({"kind": "note"})));
+
+    // The feedback teardown applies the same whitelist.
+    memory_write.set_feedback_error(
+        IwError::new(
+            ErrorCode::MemoryRevisionConflict,
+            "memory entry revision conflict",
+        )
+        .with_detail("entry_id", "entry-written")
+        .with_detail("expected_revision", 1)
+        .with_detail("title", "private title")
+        .with_detail("content", "PRIVATE MEMORY BODY"),
+    );
+    let outcome = registry.invoke(
+        "memory_feedback",
+        &object(json!({
+            "entry_id": "entry-written",
+            "action": "pin",
+            "expected_revision": 1,
+        })),
+        &confirmed_context("memory-feedback-error", &["memory_feedback"]),
+        &memory_write_policy(),
+        None,
+    );
+    assert!(!outcome.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&outcome),
+        Some("memory_revision_conflict")
+    );
+    assert_eq!(
+        outcome.output["error"]["details"],
+        json!({"entry_id": "entry-written"})
+    );
+    let rendered = serde_json::to_string(&outcome.output).expect("json");
+    assert!(!rendered.contains("PRIVATE MEMORY BODY"), "{rendered}");
+    assert!(!rendered.contains("private title"), "{rendered}");
 }
 
 // ----------------------------------------------------------------------

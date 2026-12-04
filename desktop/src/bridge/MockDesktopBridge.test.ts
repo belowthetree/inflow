@@ -1585,4 +1585,201 @@ describe("MockDesktopBridge", () => {
       bridge.updateSecret({ itemId: "missing-item", expectedRevision: 1, secret: "x" }),
     ).rejects.toMatchObject({ code: "item_not_found" });
   });
+
+  it("记忆设置只存在内存：空补丁报错，保存后版本号前移且不再是默认值", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    const initial = await bridge.getMemorySettings();
+    expect(initial).toEqual({
+      demandCollectionEnabled: true,
+      storeQueryText: false,
+      sessionPreferenceCandidates: false,
+      settingsRevision: 1,
+      defaults: true,
+    });
+    // 返回副本：改返回值不影响下一次读取。
+    initial.storeQueryText = true;
+    expect((await bridge.getMemorySettings()).storeQueryText).toBe(false);
+
+    await expect(bridge.updateMemorySettings({})).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      details: { field: "settings" },
+    });
+
+    const updated = await bridge.updateMemorySettings({
+      sessionPreferenceCandidates: true,
+    });
+    expect(updated).toEqual({
+      demandCollectionEnabled: true,
+      storeQueryText: false,
+      sessionPreferenceCandidates: true,
+      settingsRevision: 2,
+      defaults: false,
+    });
+  });
+
+  it("记忆条目列表分页、详情读出正文，反馈推进版本并校验版本冲突", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+    // 预览有一页演示条目，列表不含正文。
+    const page = await bridge.memoryFind({ limit: 2 });
+    expect(page.count).toBe(2);
+    expect(page.limit).toBe(2);
+    const cursor = page.cursor;
+    expect(cursor).not.toBeNull();
+    expect(page.entries[0]).not.toHaveProperty("content");
+
+    const second = await bridge.memoryFind({ limit: 2, cursor: cursor ?? undefined });
+    expect(second.entries).toHaveLength(1);
+    expect(second.cursor).toBeNull();
+
+    await expect(bridge.memoryFind({ limit: 0 })).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "limit" },
+    });
+    await expect(bridge.memoryFind({ limit: 101 })).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "limit" },
+    });
+    await expect(
+      bridge.memoryFind({ cursor: "unknown-cursor" }),
+    ).rejects.toMatchObject({ code: "memory_cursor_expired" });
+
+    const detail = await bridge.memoryRead(page.entries[1].ref);
+    expect(detail.entry.entryId).toBe(page.entries[1].entryId);
+    expect(detail.current).toBe(true);
+    expect(detail.content.length).toBeGreaterThan(0);
+    expect(detail.entry).not.toHaveProperty("content");
+    // 演示正文本就很短：一页读完时 nextOffset 为 null。
+    expect(detail.nextOffset).toBeNull();
+    // 显式 offset 按码点切页；读完仍报 null。
+    const offsetDetail = await bridge.memoryRead(page.entries[1].ref, 5);
+    expect(offsetDetail.content).toBe(
+      Array.from(detail.content).slice(5).join(""),
+    );
+    expect(offsetDetail.nextOffset).toBeNull();
+
+    const confirmed = await bridge.memoryFeedback({
+      entryId: page.entries[1].entryId,
+      action: "confirm",
+      expectedRevision: 1,
+    });
+    expect(confirmed).toMatchObject({
+      status: "active",
+      userConfirmed: true,
+      revision: 2,
+    });
+    expect(confirmed.ref).not.toBe(page.entries[1].ref);
+    // Mock 不保留历史版本：只有当前版本的引用可读，新引用指向新版本。
+    expect((await bridge.memoryRead(confirmed.ref)).entry.revision).toBe(2);
+    await expect(
+      bridge.memoryFeedback({
+        entryId: page.entries[1].entryId,
+        action: "confirm",
+        expectedRevision: 1,
+      }),
+    ).rejects.toMatchObject({ code: "memory_revision_conflict" });
+    await expect(
+      bridge.memoryFeedback({
+        entryId: "missing-entry",
+        action: "confirm",
+        expectedRevision: 1,
+      }),
+    ).rejects.toMatchObject({ code: "memory_not_found" });
+    await expect(
+      bridge.memoryFeedback({
+        entryId: page.entries[1].entryId,
+        action: "bogus",
+        expectedRevision: 2,
+      }),
+    ).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "action" },
+    });
+  });
+
+  it("Agent 写授权按核心白名单校验但 Mock 仍然只读", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    // 缺省与空数组都是只读，照常回答。
+    const plain = await bridge.agentAsk({ question: "总结" });
+    expect(plain.sessionId).toBeTruthy();
+    const empty = await bridge.agentAsk({ question: "总结", confirmedTools: [] });
+    expect(empty.sessionId).toBeTruthy();
+    const started = await bridge.agentStart({
+      question: "总结",
+      confirmedTools: ["info_capture", " info_capture "],
+    });
+    expect(started.runId).toBeTruthy();
+
+    // 未知名字、空名与超过 4 个都按 core 的稳定错误处理。
+    for (const confirmedTools of [
+      ["info_search"],
+      [""],
+      ["info_capture", "info_update", "memory_upsert", "memory_feedback", "info_capture"],
+    ]) {
+      await expect(
+        bridge.agentAsk({ question: "总结", confirmedTools }),
+      ).rejects.toMatchObject({
+        name: "DesktopBridgeError",
+        code: "validation_error",
+        details: { field: "confirmed_tools" },
+      });
+    }
+    await expect(
+      bridge.agentStart({
+        question: "总结",
+        confirmedTools: ["bogus"],
+      }),
+    ).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "confirmed_tools" },
+    });
+
+    // 校验通过也不会写入：Mock 没有真实代理或记忆写入链路。
+    const result = await bridge.agentAsk({
+      question: "总结",
+      confirmedTools: ["memory_upsert"],
+    });
+    expect(result.status).toBeDefined();
+  });
+
+  it("清除行为历史走两步一次性令牌，令牌只在内存且不能重放", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    await expect(
+      bridge.memoryRequestConfirmation({ operation: "memory_unknown" }),
+    ).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "operation" },
+    });
+
+    const issued = await bridge.memoryRequestConfirmation({
+      operation: "memory_clear_behavior_history",
+    });
+    expect(issued.operation).toBe("memory_clear_behavior_history");
+    expect(issued.token).toMatch(/^mock-token-/);
+
+    // 别的操作签发的令牌不能清除历史。
+    const other = await bridge.memoryRequestConfirmation({
+      operation: "memory_forget",
+      targetId: "entry-1",
+    });
+    await expect(
+      bridge.memoryClearBehaviorHistory({ confirmationToken: other.token }),
+    ).rejects.toMatchObject({ code: "memory_confirmation_required" });
+
+    const cleared = await bridge.memoryClearBehaviorHistory({
+      confirmationToken: issued.token,
+    });
+    expect(cleared.occurredAt).toBe("2026-01-02T03:04:05.000Z");
+    expect(cleared.keptEntries).toBe((await bridge.memoryFind()).count);
+    expect(cleared.clearedEvents).toBe(0);
+    expect(cleared.clearedDerivedDemands).toBe(0);
+
+    await expect(
+      bridge.memoryClearBehaviorHistory({ confirmationToken: issued.token }),
+    ).rejects.toMatchObject({ code: "memory_confirmation_required" });
+  });
 });
+

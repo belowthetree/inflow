@@ -30,6 +30,19 @@ export interface AgentFailure {
 /** 流式事件轮询间隔（毫秒）。 */
 export const AGENT_POLL_INTERVAL_MS = 120;
 
+/**
+ * 「允许本次写入」勾选后传给 `agentStart` 的写工具白名单。
+ *
+ * 与核心 `WRITE_TOOLS` 一致：四个写工具之外的取值会被核心拒绝为
+ * `validation_error(field=confirmed_tools)`，因此界面不提供自定义入口。
+ */
+export const AGENT_CONFIRMED_TOOLS: readonly string[] = [
+  "info_capture",
+  "info_update",
+  "memory_upsert",
+  "memory_feedback",
+];
+
 const UNAVAILABLE_STATUSES = new Set([
   "llm_unavailable",
   "empty_reply",
@@ -71,6 +84,11 @@ export function toolActivity(name: string): string {
       return "正在检索本地信息…";
     case "info_ask":
       return "正在整理引用与回答…";
+    case "memory_upsert":
+      // 写工具的参数里可能有标题与正文：这里只按工具名给固定文案。
+      return "正在写入记忆条目…";
+    case "memory_feedback":
+      return "正在确认记忆条目…";
     default:
       return `正在调用 ${name}…`;
   }

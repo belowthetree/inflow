@@ -1130,4 +1130,175 @@ describe("TauriDesktopBridge", () => {
       message: "桌面 IPC 通道不可用",
     });
   });
+
+  it("记忆命令按同名 command 与 camelCase 参数转发，令牌只在一次性返回值里", async () => {
+    const settings = {
+      demandCollectionEnabled: true,
+      storeQueryText: false,
+      sessionPreferenceCandidates: false,
+      settingsRevision: 2,
+      defaults: false,
+    };
+    const entry = {
+      entryId: "entry-1",
+      kind: "preference",
+      status: "active",
+      origin: "user",
+      isDerived: false,
+      pinned: false,
+      userConfirmed: true,
+      intent: null,
+      evidenceState: "supported",
+      revision: 2,
+      updatedAt: "2026-01-02T03:04:05.000000+00:00",
+      ref: "iwmem1.abc",
+    };
+    const page = { entries: [entry], count: 1, limit: 20, cursor: null };
+    const detail = {
+      entry,
+      content: "记忆正文",
+      current: true,
+      nextOffset: 2_000,
+    };
+    const tail = { entry, content: "剩余正文", current: true, nextOffset: null };
+    invokeMock.mockResolvedValueOnce(settings);
+    invokeMock.mockResolvedValueOnce(settings);
+    invokeMock.mockResolvedValueOnce({
+      token: "one-time-token",
+      operation: "memory_clear_behavior_history",
+    });
+    invokeMock.mockResolvedValueOnce({
+      clearedEvents: 1,
+      clearedDerivedDemands: 0,
+      keptEntries: 2,
+      occurredAt: "2026-01-02T03:04:05.000000+00:00",
+    });
+    invokeMock.mockResolvedValueOnce(page);
+    invokeMock.mockResolvedValueOnce(detail);
+    invokeMock.mockResolvedValueOnce(tail);
+    invokeMock.mockResolvedValueOnce(entry);
+    invokeMock.mockResolvedValueOnce(page);
+    invokeMock.mockRejectedValueOnce({
+      code: "memory_confirmation_required",
+      message: "一次性确认令牌无效或已使用",
+    });
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.getMemorySettings()).resolves.toEqual(settings);
+    await expect(
+      bridge.updateMemorySettings({ storeQueryText: true }),
+    ).resolves.toEqual(settings);
+    await expect(
+      bridge.memoryRequestConfirmation({
+        operation: "memory_clear_behavior_history",
+      }),
+    ).resolves.toEqual({
+      token: "one-time-token",
+      operation: "memory_clear_behavior_history",
+    });
+    await expect(
+      bridge.memoryClearBehaviorHistory({
+        confirmationToken: "one-time-token",
+      }),
+    ).resolves.toMatchObject({ clearedEvents: 1, keptEntries: 2 });
+    await expect(
+      bridge.memoryFind({ limit: 10, cursor: "cursor-1" }),
+    ).resolves.toEqual(page);
+    await expect(bridge.memoryRead("iwmem1.abc")).resolves.toEqual(detail);
+    await expect(bridge.memoryRead("iwmem1.abc", 2_000)).resolves.toEqual(tail);
+    await expect(
+      bridge.memoryFeedback({
+        entryId: "entry-1",
+        action: "confirm",
+        expectedRevision: 1,
+      }),
+    ).resolves.toEqual(entry);
+    // 缺省分页用 null 让核心套用它自己的 20 / 1–100 校验。
+    await bridge.memoryFind();
+    await expect(
+      bridge.memoryClearBehaviorHistory({ confirmationToken: "consumed" }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "memory_confirmation_required",
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_memory_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_memory_settings", {
+      input: { storeQueryText: true },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      "memory_request_confirmation",
+      { input: { operation: "memory_clear_behavior_history" } },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      4,
+      "memory_clear_behavior_history",
+      { input: { confirmationToken: "one-time-token" } },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "memory_find", {
+      limit: 10,
+      cursor: "cursor-1",
+    });
+    // 缺省 offset 时不传该字段；显式 offset 原样转发翻页。
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "memory_read", {
+      reference: "iwmem1.abc",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(7, "memory_read", {
+      reference: "iwmem1.abc",
+      offset: 2_000,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(8, "memory_feedback", {
+      input: { entryId: "entry-1", action: "confirm", expectedRevision: 1 },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(9, "memory_find", {
+      limit: null,
+      cursor: null,
+    });
+  });
+
+  it("agentAsk / agentStart 透传可选 confirmedTools，缺省时不新增字段", async () => {
+    const agentResult = {
+      sessionId: "session-1",
+      mode: "auto",
+      status: "answered",
+      answer: "回答",
+      steps: 1,
+      citations: [],
+    };
+    const receipt = { runId: "run-1", sessionId: "session-1" };
+    invokeMock.mockResolvedValueOnce(agentResult);
+    invokeMock.mockResolvedValueOnce(agentResult);
+    invokeMock.mockResolvedValueOnce(receipt);
+    invokeMock.mockResolvedValueOnce(receipt);
+    const bridge = new TauriDesktopBridge();
+
+    await bridge.agentAsk({
+      question: "总结周报",
+      confirmedTools: ["info_capture", "memory_feedback"],
+    });
+    await bridge.agentAsk({ question: "总结周报" });
+    await bridge.agentStart({
+      question: "总结周报",
+      confirmedTools: ["info_capture"],
+    });
+    await bridge.agentStart({ question: "总结周报" });
+
+    // 确认列表原样透传；缺省时不出现 confirmedTools 键，保持旧的只读参数形状。
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "agent_ask", {
+      input: {
+        question: "总结周报",
+        confirmedTools: ["info_capture", "memory_feedback"],
+      },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "agent_ask", {
+      input: { question: "总结周报" },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "agent_start", {
+      input: { question: "总结周报", confirmedTools: ["info_capture"] },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "agent_start", {
+      input: { question: "总结周报" },
+    });
+  });
 });

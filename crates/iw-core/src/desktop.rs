@@ -20,11 +20,12 @@ use serde_json::{json, Map, Value};
 
 use iw_agent::DEFAULT_AGENT_LIMIT;
 use iw_domain::enums::JobStatus;
-use iw_domain::ids::ItemId;
+use iw_domain::ids::{ItemId, MemoryEntryId};
 use iw_domain::models::JsonMap;
 use iw_domain::retrieval::SearchFilters;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::queue::JobQueue;
+use iw_memory::{encode_ref, MemoryRef, ENTRY_ALGORITHM_VERSION};
 use iw_parsing::{
     build_parsing_status, load_settings, merge_settings, save_settings, ParsingEngineStatusPayload,
     ParsingSettings as DomainParsingSettings,
@@ -39,10 +40,13 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureSecretInput,
     CaptureSecretResult, EntitySearchHit, EntitySearchInput, EntitySearchResult, HybridSearchHit,
-    HybridSearchInput, HybridSearchResult, ItemRelationSummary, JobCounts, LibraryItem, ModelList,
-    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
-    ModelProvidersPatch, ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus,
-    RevealSecretResult, StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
+    HybridSearchInput, HybridSearchResult, ItemRelationSummary, JobCounts, LibraryItem,
+    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
+    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
+    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList, ModelListInput,
+    ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProvidersPatch,
+    ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus, RevealSecretResult,
+    StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
 };
 use crate::SearchMode;
 
@@ -103,36 +107,54 @@ impl IwCore {
         background_job_from_payload(&self.retry_job(job_id)?)
     }
 
-    /// One non-streaming Agent question (`auto`, limit 8, read-only tools).
+    /// One non-streaming Agent question (`auto`, limit 8).
+    ///
+    /// `input.confirmed_tools` is the per-call write grant. Absent or empty
+    /// means read-only (the historical behaviour); every name must be one of
+    /// [`DESKTOP_WRITE_TOOLS`], duplicates are collapsed and more than four
+    /// entries is a `validation_error(field=confirmed_tools)`.
     ///
     /// # Errors
     ///
-    /// The same errors as [`IwCore::agent_ask`].
+    /// The same errors as [`IwCore::agent_ask`], plus `validation_error` for an
+    /// unknown or oversized `confirmed_tools` list.
     pub fn desktop_agent_ask(&self, input: &AgentAskInput) -> Result<AgentAskResult> {
+        let confirmed_tools = confirmed_write_tools(input.confirmed_tools.as_deref())?;
         let wire = self.agent_ask_wire(
             &input.question,
             input.session_id.as_deref(),
             crate::AgentMode::Auto,
             DEFAULT_AGENT_LIMIT,
-            &BTreeSet::new(),
+            &confirmed_tools,
         )?;
         Ok(AgentAskResult::from(wire))
     }
 
     /// Start one streaming Agent run and return the immediate receipt.
     ///
+    /// `input.confirmed_tools` is the per-run write grant, validated with the
+    /// same whitelist as [`IwCore::desktop_agent_ask`]: confirming one of the
+    /// write tools builds the write-capable service for the run, an absent or
+    /// empty list keeps it read-only (the historical behaviour).
+    ///
     /// # Errors
     ///
     /// The same errors as [`IwCore::agent_start`], plus `validation_error` for a
-    /// supplied unknown `mode`.
+    /// supplied unknown `mode` or an unknown/oversized `confirmed_tools` list.
     pub fn desktop_agent_start(&self, input: &AgentStartInput) -> Result<AgentRunStarted> {
         let mode = match input.mode.as_deref() {
             Some(raw) => crate::AgentMode::parse(raw)?,
             None => crate::AgentMode::Auto,
         };
         let limit = input.limit.unwrap_or(DEFAULT_AGENT_LIMIT);
-        let wire =
-            self.agent_start_wire(&input.question, input.session_id.as_deref(), mode, limit)?;
+        let confirmed_tools = confirmed_write_tools(input.confirmed_tools.as_deref())?;
+        let wire = self.agent_start_wire(
+            &input.question,
+            input.session_id.as_deref(),
+            mode,
+            limit,
+            &confirmed_tools,
+        )?;
         Ok(AgentRunStarted::from(wire))
     }
 
@@ -529,6 +551,190 @@ impl IwCore {
             Ok(summaries)
         })
     }
+
+    /// The non-sensitive memory settings plus the `defaults` marker.
+    ///
+    /// Only the five fields the settings page edits are projected; retention,
+    /// half-life, snapshot policy, the settings hash and the permission epoch
+    /// stay in the core. Reading never writes and never records a behaviour
+    /// event.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the settings row or permission epoch cannot be read.
+    pub fn desktop_memory_settings(&self) -> Result<MemorySettingsView> {
+        memory_settings_view(&self.memory_settings()?)
+    }
+
+    /// Atomically merge one partial memory settings update.
+    ///
+    /// Every absent field keeps its stored value; an update that names no field
+    /// at all is a `validation_error(field=settings)` instead of a no-op. The
+    /// returned view is the settings read back after the write (the memory layer
+    /// re-reads inside the same call, so the revision is the saved one).
+    ///
+    /// # Errors
+    ///
+    /// `validation_error(field=settings)` for an empty patch,
+    /// `validation_error` for an unknown or invalid value, plus storage errors.
+    pub fn desktop_update_memory_settings(
+        &self,
+        input: &MemorySettingsInput,
+    ) -> Result<MemorySettingsView> {
+        let patch = memory_settings_patch(input);
+        if patch.is_empty() {
+            return Err(IwError::validation(
+                "settings",
+                "at least one memory setting must be supplied",
+            ));
+        }
+        memory_settings_view(&self.update_memory_settings(&Value::Object(patch))?)
+    }
+
+    /// Issue one target-bound one-time confirmation token.
+    ///
+    /// The audience is always `local` and `operation` must be one of the memory
+    /// layer's existing confirmation operations; an unknown name is the memory
+    /// layer's `validation_error(field=operation)`. The returned token is the
+    /// only unhashed token on the desktop wire: it is never logged, never part
+    /// of an error detail and the result's `Debug` redacts it.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an unknown operation or a missing target,
+    /// `memory_not_found` for an unknown entry/suppression, plus storage errors.
+    pub fn desktop_memory_request_confirmation(
+        &self,
+        input: &MemoryConfirmationInput,
+    ) -> Result<MemoryConfirmationResult> {
+        let payload = self.memory_request_confirmation(
+            &input.operation,
+            input.target_id.as_deref(),
+            input.expected_revision,
+            "local",
+        )?;
+        Ok(MemoryConfirmationResult {
+            token: memory_required_text(&payload, "confirmation_token")?,
+            operation: memory_required_text(&payload, "operation")?,
+        })
+    }
+
+    /// Delete the retained behaviour history after consuming a one-time token.
+    ///
+    /// One memory transaction: the token is consumed first, every event and
+    /// every derived demand is hard-deleted, user-authored entries are kept and
+    /// no suppression is written. The token is never echoed into the result,
+    /// an error detail or a log line.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an empty token, `memory_confirmation_required` for
+    /// an unknown, expired or already-used token, plus storage errors.
+    pub fn desktop_memory_clear_behavior_history(
+        &self,
+        input: &MemoryClearBehaviorHistoryInput,
+    ) -> Result<MemoryClearBehaviorHistoryResult> {
+        let payload = self.memory_clear_behavior_history(&input.confirmation_token)?;
+        let cleared = payload.get("cleared").unwrap_or(&Value::Null);
+        Ok(MemoryClearBehaviorHistoryResult {
+            cleared_events: required_count(cleared, "events")?,
+            cleared_derived_demands: required_count(cleared, "derived_demands")?,
+            kept_entries: required_count(&payload, "kept_entries")?,
+            occurred_at: memory_required_text(&payload, "occurred_at")?,
+        })
+    }
+
+    /// One keyset-paged memory entry list for the local audience.
+    ///
+    /// `limit` defaults to 20 and is validated against 1–100 before any read;
+    /// `cursor` is the opaque cursor a previous page returned. Only the display
+    /// fields of [`MemoryEntrySummary`] are projected, so the entry body, its
+    /// subject filter, the hashes and every path stay in the core.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error(field=limit)` for an out-of-range page size,
+    /// `memory_cursor_expired` / `memory_scope_changed` for a stale cursor, plus
+    /// storage errors.
+    pub fn desktop_memory_find(
+        &self,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<MemoryEntryPage> {
+        let limit = limit.unwrap_or(MEMORY_FIND_LIMIT);
+        validate_page_limit(limit, MEMORY_FIND_LIMIT_MAX)?;
+        let mut params = Map::new();
+        params.insert("limit".to_owned(), json!(limit));
+        params.insert("audience".to_owned(), json!("local"));
+        if let Some(cursor) = cursor {
+            params.insert("cursor".to_owned(), json!(cursor));
+        }
+        let payload = self.memory_find(&Value::Object(params))?;
+        let entries = payload
+            .get("entries")
+            .and_then(Value::as_array)
+            .ok_or_else(|| IwError::internal("memory find payload does not contain entries"))?;
+        let entries = entries
+            .iter()
+            .map(memory_entry_summary)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(MemoryEntryPage {
+            count: required_count(&payload, "count")?,
+            limit: required_count(&payload, "limit")?,
+            cursor: optional_text(&payload, "cursor"),
+            entries,
+        })
+    }
+
+    /// Read the current (or retained) revision behind one `iwmem1.` reference.
+    ///
+    /// The response carries the entry summary, one content page starting at
+    /// `offset` (default 0) and whether the reference still points at the current
+    /// revision. `next_offset` is `null` once the body ends, so a long entry is
+    /// read page by page instead of being silently truncated. Reading never
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// `memory_invalid_ref` for a malformed or stale reference,
+    /// `memory_source_changed` when the stored revision no longer matches,
+    /// `memory_not_found` for a forgotten entry, plus storage errors.
+    pub fn desktop_memory_read(
+        &self,
+        reference: &str,
+        offset: Option<u32>,
+    ) -> Result<MemoryEntryDetail> {
+        let payload =
+            self.memory_read(reference, offset.unwrap_or(0), MEMORY_READ_LIMIT, "local")?;
+        let entry = payload
+            .get("entry")
+            .ok_or_else(|| IwError::internal("memory read payload does not contain entry"))?;
+        Ok(MemoryEntryDetail {
+            entry: memory_entry_summary(entry)?,
+            content: memory_required_text(&payload, "content")?,
+            current: required_bool(&payload, "current")?,
+            next_offset: optional_count(&payload, "next_offset")?,
+        })
+    }
+
+    /// Apply one trusted `confirm` / `reject` / `pin` / `unpin` action.
+    ///
+    /// `expected_revision` must be the revision the caller read; a stale value
+    /// is reported before any write. The returned summary is the updated entry.
+    ///
+    /// # Errors
+    ///
+    /// `memory_revision_conflict` for a stale revision, `memory_not_found` for an
+    /// unknown entry, `validation_error` for an unknown action,
+    /// `memory_suppressed` after a forget, plus storage errors.
+    pub fn desktop_memory_feedback(
+        &self,
+        input: &MemoryFeedbackInput,
+    ) -> Result<MemoryEntrySummary> {
+        let payload =
+            self.memory_feedback(&input.entry_id, &input.action, input.expected_revision)?;
+        memory_entry_summary(&payload)
+    }
 }
 
 /// Hybrid retrieval page size when the caller omits `limit`.
@@ -542,6 +748,150 @@ const DEFAULT_ENTITY_LIMIT: u32 = 10;
 
 /// Largest accepted entity search page.
 const MAX_ENTITY_LIMIT: u32 = 100;
+
+/// Memory entry page size when the caller omits `limit`.
+const MEMORY_FIND_LIMIT: u32 = iw_memory::contracts::DEFAULT_FIND_LIMIT;
+
+/// Largest accepted memory entry page (the memory layer's own maximum).
+const MEMORY_FIND_LIMIT_MAX: u32 = iw_memory::contracts::MAX_FIND_LIMIT;
+
+/// Content page size of one `memoryRead` call (the memory layer's default).
+///
+/// The detail DTO exposes a single page, so the facade asks for the layer's
+/// default read page instead of inventing a second offset protocol.
+const MEMORY_READ_LIMIT: u32 = iw_memory::contracts::DEFAULT_READ_LIMIT;
+
+/// Tool names that may grant write mode for one desktop agent call.
+///
+/// This is exactly the agent library's write-tool set; a read-only tool name is
+/// never a valid confirmation and a list longer than this set is rejected.
+const DESKTOP_WRITE_TOOLS: [&str; 4] = [
+    "info_capture",
+    "info_update",
+    "memory_upsert",
+    "memory_feedback",
+];
+
+/// Validate the optional per-call write grant of an agent request.
+///
+/// An absent or empty list keeps the run read-only (the historical behaviour).
+/// Names are trimmed so `" info_capture "` confirms the tool; a name outside
+/// [`DESKTOP_WRITE_TOOLS`], or a raw list longer than the whitelist, is the same
+/// `validation_error(field=confirmed_tools)`.
+fn confirmed_write_tools(raw: Option<&[String]>) -> Result<BTreeSet<String>> {
+    let Some(names) = raw else {
+        return Ok(BTreeSet::new());
+    };
+    if names.len() > DESKTOP_WRITE_TOOLS.len() {
+        return Err(IwError::validation(
+            "confirmed_tools",
+            format!(
+                "at most {} agent write tools may be confirmed",
+                DESKTOP_WRITE_TOOLS.len()
+            ),
+        ));
+    }
+    let mut tools = BTreeSet::new();
+    for name in names {
+        let cleaned = name.trim();
+        if !DESKTOP_WRITE_TOOLS.contains(&cleaned) {
+            return Err(IwError::validation(
+                "confirmed_tools",
+                "a confirmed tool must be one of the agent write tools",
+            ));
+        }
+        tools.insert(cleaned.to_owned());
+    }
+    Ok(tools)
+}
+
+/// The snake_case memory settings patch; only the fields the caller supplied.
+fn memory_settings_patch(input: &MemorySettingsInput) -> JsonMap {
+    let mut patch = Map::new();
+    if let Some(value) = input.demand_collection_enabled {
+        patch.insert("demand_collection_enabled".to_owned(), json!(value));
+    }
+    if let Some(value) = input.store_query_text {
+        patch.insert("store_query_text".to_owned(), json!(value));
+    }
+    if let Some(value) = input.session_preference_candidates {
+        patch.insert("session_preference_candidates".to_owned(), json!(value));
+    }
+    patch
+}
+
+/// Project the memory settings payload into the five editable fields.
+fn memory_settings_view(payload: &Value) -> Result<MemorySettingsView> {
+    Ok(MemorySettingsView {
+        demand_collection_enabled: required_bool(payload, "demand_collection_enabled")?,
+        store_query_text: required_bool(payload, "store_query_text")?,
+        session_preference_candidates: required_bool(payload, "session_preference_candidates")?,
+        settings_revision: required_count(payload, "settings_revision")?,
+        defaults: required_bool(payload, "defaults")?,
+    })
+}
+
+/// Project one memory entry payload into the display summary.
+///
+/// The body, subject filter, content/algorithm hashes and every path are
+/// deliberately not copied: the entry list must stay a display projection.
+fn memory_entry_summary(payload: &Value) -> Result<MemoryEntrySummary> {
+    Ok(MemoryEntrySummary {
+        entry_id: memory_required_text(payload, "entry_id")?,
+        kind: memory_required_text(payload, "kind")?,
+        status: memory_required_text(payload, "status")?,
+        origin: memory_required_text(payload, "origin")?,
+        is_derived: required_bool(payload, "is_derived")?,
+        pinned: required_bool(payload, "pinned")?,
+        user_confirmed: confirmation_is_current(payload),
+        intent: optional_text(payload, "intent"),
+        evidence_state: memory_required_text(payload, "evidence_state")?,
+        revision: required_count(payload, "revision")?,
+        updated_at: memory_required_text(payload, "updated_at")?,
+        entry_ref: memory_entry_ref(payload)?,
+    })
+}
+
+/// Whether a stored user confirmation still binds the current entry state.
+///
+/// The wire payload never exposes `confirmed_content_hash`, so the check covers
+/// the two identity fields it does expose (revision and evidence epoch): a
+/// confirmation that no longer matches either reads as not confirmed.
+fn confirmation_is_current(payload: &Value) -> bool {
+    let present = payload
+        .get("user_confirmed_at")
+        .is_some_and(|value| !value.is_null());
+    let revision_bound = payload.get("confirmed_revision").and_then(Value::as_u64)
+        == payload.get("revision").and_then(Value::as_u64);
+    let epoch_bound = payload
+        .get("confirmed_evidence_epoch")
+        .and_then(Value::as_i64)
+        == payload.get("evidence_epoch").and_then(Value::as_i64);
+    present && revision_bound && epoch_bound
+}
+
+/// The revision-bound `iwmem1.` reference of one entry payload.
+///
+/// `memory_find` and `memory_read` already carry the exact reference of the
+/// revision they returned. `memory_feedback` does not, so it is rebuilt from the
+/// same public fields the memory layer encodes (id, revision, content hash and
+/// algorithm version); nothing is invented when a field is missing.
+fn memory_entry_ref(payload: &Value) -> Result<String> {
+    if let Some(existing) = payload.get("ref").and_then(Value::as_str) {
+        return Ok(existing.to_owned());
+    }
+    let entry_id = MemoryEntryId::parse(&memory_required_text(payload, "entry_id")?, "entry_id")?;
+    let revision = required_count(payload, "revision")?;
+    let content_hash = memory_required_text(payload, "content_hash")?;
+    let algorithm_version = optional_text(payload, "algorithm_version")
+        .unwrap_or_else(|| ENTRY_ALGORITHM_VERSION.to_owned());
+    encode_ref(&MemoryRef {
+        entry_id,
+        revision,
+        content_hash,
+        algorithm_version,
+    })
+}
 
 /// Reject one out-of-range page size with the stable `limit` field detail.
 fn validate_page_limit(limit: u32, max: u32) -> Result<()> {
@@ -834,6 +1184,45 @@ fn required_text(payload: &Value, key: &str) -> Result<String> {
 
 fn optional_text(payload: &Value, key: &str) -> Option<String> {
     payload.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// One required string field of a memory payload.
+///
+/// The message names the key only: no entry body, subject or token ever becomes
+/// part of an error message.
+fn memory_required_text(payload: &Value, key: &str) -> Result<String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| IwError::internal(format!("memory payload is missing {key}")))
+}
+
+/// One required boolean field of a core payload.
+fn required_bool(payload: &Value, key: &str) -> Result<bool> {
+    payload
+        .get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| IwError::internal(format!("payload is missing {key}")))
+}
+
+/// One required non-negative counter of a core payload.
+fn required_count(payload: &Value, key: &str) -> Result<u32> {
+    let raw = payload
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| IwError::internal(format!("payload is missing {key}")))?;
+    u32::try_from(raw).map_err(|_| IwError::internal(format!("payload {key} is out of range")))
+}
+
+/// One optional non-negative counter (`null` and absent both mean `None`).
+fn optional_count(payload: &Value, key: &str) -> Result<Option<u32>> {
+    match payload.get(key).and_then(Value::as_u64) {
+        Some(raw) => u32::try_from(raw)
+            .map(Some)
+            .map_err(|_| IwError::internal(format!("payload {key} is out of range"))),
+        None => Ok(None),
+    }
 }
 
 /// The snake_case provider object accepted by `save_model_providers`.

@@ -453,8 +453,7 @@ describe("AgentPanel", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("同一会话复用 sessionId，新对话生成新 ID 并清空消息", async () => {
-    const user = userEvent.setup();
+  it("同一会话复用 sessionId，新对话生成新 ID 并清空消息", async () => {    const user = userEvent.setup();
     const agentStart = vi
       .fn<DesktopBridge["agentStart"]>()
       .mockImplementation(async (input) => ({
@@ -495,5 +494,110 @@ describe("AgentPanel", () => {
     await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(3));
     expect(agentStart.mock.calls[2]?.[0].sessionId).toBeTruthy();
     expect(agentStart.mock.calls[2]?.[0].sessionId).not.toBe(firstSessionId);
+  });
+
+  it("勾选允许本次写入才传 confirmedTools，且每次发送后复位", async () => {
+    const user = userEvent.setup();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-write", sessionId: "session-write" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          done: true,
+          events: [textEvent("回答")],
+          result: result("session-write", { answer: "回答" }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    const allowWrites = screen.getByTestId("agent-allow-writes");
+    expect(allowWrites).not.toBeChecked();
+    expect(
+      screen.getByText(/允许后 Agent 可在本次对话中新增 \/ 修改条目与记忆条目/),
+    ).toBeInTheDocument();
+
+    const input = screen.getByLabelText("向 Agent 提问");
+    await user.type(input, "第一个问题{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(1));
+    // 未勾选时不新增该字段，保持旧的只读参数形状。
+    expect(agentStart.mock.calls[0]?.[0]).not.toHaveProperty("confirmedTools");
+    expect(allowWrites).not.toBeChecked();
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "停止生成" }),
+      ).not.toBeInTheDocument(),
+    );
+
+    await user.click(allowWrites);
+    expect(allowWrites).toBeChecked();
+    await user.type(input, "写入一条记忆{Enter}");
+    await waitFor(() => expect(agentStart).toHaveBeenCalledTimes(2));
+    expect(agentStart.mock.calls[1]?.[0].confirmedTools).toEqual([
+      "info_capture",
+      "info_update",
+      "memory_upsert",
+      "memory_feedback",
+    ]);
+    // 逐次授权：发送后立即复位，下一次回到只读。
+    await waitFor(() => expect(allowWrites).not.toBeChecked());
+  });
+
+  it("记忆写工具的活动文案可读且不显示工具参数里的标题与正文", async () => {
+    const user = userEvent.setup();
+    // 核心事件类型没有 arguments 字段；这里额外塞入 title/content，验证界面只按
+    // 工具名给固定文案，绝不把工具参数渲染出来（未来核心若透传参数也不能泄漏）。
+    const toolEvent = (
+      name: string,
+      extra: Record<string, unknown> = {},
+    ): AgentStreamEvent =>
+      ({ type: "tool", phase: "start", name, ...extra }) as AgentStreamEvent;
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-memory", sessionId: "session-memory" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValueOnce(
+        page({
+          cursor: 1,
+          events: [
+            toolEvent("memory_upsert", {
+              title: "机密笔记标题",
+              content: "机密笔记正文",
+            }),
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 2,
+          events: [
+            toolEvent("memory_feedback", {
+              title: "机密笔记标题",
+              content: "机密笔记正文",
+            }),
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 3,
+          events: [],
+          done: true,
+          result: result("session-memory", { answer: "已写入" }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "记住这条{Enter}");
+
+    expect(await screen.findByText("正在写入记忆条目…")).toBeInTheDocument();
+    expect(
+      await screen.findByText("正在确认记忆条目…"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("机密笔记标题")).not.toBeInTheDocument();
+    expect(screen.queryByText("机密笔记正文")).not.toBeInTheDocument();
   });
 });

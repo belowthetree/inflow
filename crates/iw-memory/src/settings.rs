@@ -34,10 +34,11 @@ const MAX_INTEGRITY_AGE_DAYS: u32 = 365;
 const MAX_SETTINGS_REVISION: u32 = 1_000_000;
 const WINDOW_CHOICES: [u32; 3] = [7, 30, 90];
 
-const SETTING_KEYS: [&str; 14] = [
+const SETTING_KEYS: [&str; 15] = [
     "version",
     "demand_collection_enabled",
     "store_query_text",
+    "session_preference_candidates",
     "event_retention_days",
     "daily_snapshot_retention_days",
     "monthly_snapshot_retention_months",
@@ -51,9 +52,10 @@ const SETTING_KEYS: [&str; 14] = [
     "time_zone",
 ];
 
-const PATCH_KEYS: [&str; 12] = [
+const PATCH_KEYS: [&str; 13] = [
     "demand_collection_enabled",
     "store_query_text",
+    "session_preference_candidates",
     "event_retention_days",
     "daily_snapshot_retention_days",
     "monthly_snapshot_retention_months",
@@ -230,6 +232,10 @@ pub struct MemorySettings {
     pub version: u32,
     pub demand_collection_enabled: bool,
     pub store_query_text: bool,
+    /// Opt-in for session-end candidate preferences derived from cited entry
+    /// labels. Off by default; a candidate never reaches context or retrieval
+    /// until the user confirms it.
+    pub session_preference_candidates: bool,
     pub event_retention_days: u32,
     pub daily_snapshot_retention_days: u32,
     pub monthly_snapshot_retention_months: u32,
@@ -247,8 +253,13 @@ impl Default for MemorySettings {
     fn default() -> Self {
         Self {
             version: MEMORY_SETTINGS_VERSION,
-            demand_collection_enabled: false,
+            // Product decision 3: a fresh library collects behaviour by default,
+            // while query text stays off (only normalised hashes are stored).
+            demand_collection_enabled: true,
             store_query_text: false,
+            // Session-end preference candidates are opt-in: a fresh library
+            // never derives a preference from what an answer cited.
+            session_preference_candidates: false,
             event_retention_days: 180,
             daily_snapshot_retention_days: 90,
             monthly_snapshot_retention_months: 12,
@@ -357,6 +368,7 @@ impl MemorySettings {
             "version": self.version,
             "demand_collection_enabled": self.demand_collection_enabled,
             "store_query_text": self.store_query_text,
+            "session_preference_candidates": self.session_preference_candidates,
             "event_retention_days": self.event_retention_days,
             "daily_snapshot_retention_days": self.daily_snapshot_retention_days,
             "monthly_snapshot_retention_months": self.monthly_snapshot_retention_months,
@@ -394,8 +406,15 @@ impl MemorySettings {
         }
         let settings = Self {
             version,
-            demand_collection_enabled: bool_setting(map, "demand_collection_enabled", false)?,
+            // A library that never stored the key predates the opt-out and is
+            // treated as collecting; an explicit `false` is preserved.
+            demand_collection_enabled: bool_setting(map, "demand_collection_enabled", true)?,
             store_query_text: bool_setting(map, "store_query_text", false)?,
+            session_preference_candidates: bool_setting(
+                map,
+                "session_preference_candidates",
+                false,
+            )?,
             event_retention_days: ranged_setting(
                 map,
                 "event_retention_days",
@@ -543,15 +562,17 @@ pub fn merge_memory_settings(current: &MemorySettings, patch: &Value) -> Result<
     merged.insert("settings_revision".to_owned(), json!(revision));
     for (key, raw) in patch_map {
         let value = match key.as_str() {
-            "demand_collection_enabled" | "store_query_text" => match raw {
-                Value::Bool(value) => Value::Bool(*value),
-                _ => {
-                    return Err(IwError::validation(
-                        format!("settings.{key}"),
-                        format!("{key} must be a boolean"),
-                    ));
+            "demand_collection_enabled" | "store_query_text" | "session_preference_candidates" => {
+                match raw {
+                    Value::Bool(value) => Value::Bool(*value),
+                    _ => {
+                        return Err(IwError::validation(
+                            format!("settings.{key}"),
+                            format!("{key} must be a boolean"),
+                        ));
+                    }
                 }
-            },
+            }
             "high_frequency" => HighFrequencyThresholds::from_value(raw)?.to_value(),
             "time_zone" => {
                 let Value::String(value) = raw else {
@@ -662,6 +683,29 @@ pub fn apply_memory_settings_update(
         record_settings_audit(
             tx,
             "query_text_enabled",
+            actor,
+            None,
+            None,
+            &Map::new(),
+            now,
+        )?;
+    }
+    // The candidate derivation gate is audited on both transitions; the row
+    // carries no labels, titles or session content.
+    if updated.session_preference_candidates && !current.session_preference_candidates {
+        record_settings_audit(
+            tx,
+            "session_preference_candidates_enabled",
+            actor,
+            None,
+            None,
+            &Map::new(),
+            now,
+        )?;
+    } else if current.session_preference_candidates && !updated.session_preference_candidates {
+        record_settings_audit(
+            tx,
+            "session_preference_candidates_disabled",
             actor,
             None,
             None,

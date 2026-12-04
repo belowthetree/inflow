@@ -2,12 +2,12 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
-> 状态：**桌面 56 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-04）**；新增混合检索、实体语义检索、条目纠错与人工分类锁、条目关联读与密码保险箱三命令（`capture_secret` / `update_secret` / `reveal_secret`），另含向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
+> 状态：**桌面 63 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-04）**；新增混合检索、实体语义检索、条目纠错与人工分类锁、条目关联读、密码保险箱三命令（`capture_secret` / `update_secret` / `reveal_secret`）与记忆闭环七命令（设置、一次性确认、清除行为历史、条目浏览/详情/反馈），另含向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
 
 ## 职责与边界
 
 - 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
-- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 55 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
+- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 63 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
 - 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
 - DTO 唯一来源是 `crates/iw-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
@@ -15,8 +15,8 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、55 个 command 注册、退出时 Agent/Worker 清理；资源测试 scratch 尊重 `CARGO_TARGET_DIR` |
-| `desktop/src-tauri/src/commands/**` | 55 个 command 按域拆分（library/jobs/pipeline/agent/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、63 个 command 注册、退出时 Agent/Worker 清理；资源测试 scratch 尊重 `CARGO_TARGET_DIR` |
+| `desktop/src-tauri/src/commands/**` | 63 个 command 按域拆分（library/jobs/pipeline/agent/memory/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
@@ -38,7 +38,7 @@
 
 ### Command 清单
 
-58 个 command = 56 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+65 个 command = 63 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
@@ -48,6 +48,7 @@
 | 任务中心与叙事 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`get_job_details`、`narratives_for_item`、`list_narratives` |
 | 流水线设置 | `get_pipeline_settings`、`update_pipeline_settings`、`get_pipeline_model`、`update_pipeline_model` |
 | Agent | `agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` |
+| 记忆 | `get_memory_settings`、`update_memory_settings`、`memory_request_confirmation`、`memory_clear_behavior_history`、`memory_find`、`memory_read`、`memory_feedback` |
 | 模型设置 | `get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model` |
 | 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
 | whisper 模型 | `get_whisper_model_status`、`download_whisper_model`、`cancel_whisper_model_download`、`whisper_model_download_progress`、`import_whisper_model`、`set_whisper_model_path` |
@@ -68,6 +69,7 @@
 - `reveal_secret(itemId)`：`core.desktop_reveal_secret` 本地解密并返回 `RevealSecretResult { secret }`；这是**唯一返回明文的 command**（不写库、不记行为事件、不调模型），命令层不缓存、不记录、不写日志。非法 id → `validation_error`，缺失/已软删 → `item_not_found`，无密钥 → `secret_store_error(reason=no_secret)`，解密/密钥失败 → `secret_store_error(reason=decrypt_failed/key_unavailable)`。
 - `capture_file(path)` 固定 `enqueue_parse=true`，返回真实 parse job id，由桌面默认 Worker 处理。
 - `list_jobs` 默认 50、上限 200；`list_agent_sessions` 默认 30、上限 100。
+- 记忆七命令都只做一次 `run_core_blocking`：`get_memory_settings` 返回五个可编辑字段；`update_memory_settings(input)` 转发部分补丁（全缺省 → `validation_error(field=settings)`）；`memory_request_confirmation(input)` 返回一次性 `{token, operation}`（audience 固定 `local`，未知操作 → `validation_error(field=operation)`）；`memory_clear_behavior_history(input)` 消费令牌并返回 `{clearedEvents, clearedDerivedDemands, keptEntries, occurredAt}`（令牌已用/过期 → `memory_confirmation_required`）；`memory_find(limit?, cursor?)` 缺省 20、1–100，只投影 12 个展示字段；`memory_read(reference, offset?)` 从 `offset`（缺省 0）读一页正文并返回 `{entry, content, current, nextOffset}`（`nextOffset` 为 null 表示读完）；`memory_feedback(input)` 返回更新后的摘要（过期版本 → `memory_revision_conflict`）。命令层不缓存、不记录令牌；`agent_ask` / `agent_start` 的 `confirmedTools` 都由核心校验（错误 `validation_error(field=confirmed_tools)`），确认写工具后流式运行同样可写、缺省/空数组仍只读。
 - 所有错误返回核心 `IwError {code,message,details}`；`run_core_blocking` 的 join 失败映射为不含路径的 `internal_error`，不把稳定码吞成通用错误。
 - 前端保留非空稳定码；只有空 code 回退 `core_error`、非结构化异常回退 `core_unavailable`。
 
@@ -112,7 +114,7 @@
 | `commands::{jobs,pipeline}::*_tests`（4） | 叙事分页与流水线模型、任务详情投影、流水线设置读写；错误码透传 |
 | `commands::window::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（6） | 命令清单冻结为 58 个（56 数据 + 2 窗口）；分类/叙事/语义层/关联/密码保险箱的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（7） | 命令清单冻结为 65 个（63 数据 + 2 窗口）；分类/叙事/语义层/关联/密码保险箱/记忆七命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -123,6 +125,10 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-04（M5 T5.5a 审查修订）：`memory_read` 增加可选 `offset` 形参（`reference: String`、`offset: Option<u32>`，Tauri 省略时按 0 处理），`MemoryEntryDetail` 增加 `nextOffset`，长正文按记忆层默认 2000 字/页翻页；`no_legacy_core.rs` 的参数形状断言同步为 `reference` + `offset` 与 `core.desktop_memory_read(&reference, offset)`。流式写授权：`agent_start` 的 `confirmedTools` 从「只校验」变为真正生效（核心 `agent_start_wire` / `AgentRuntime::start` 增加授权形参），命令签名与参数名不变。涉及 `desktop/src-tauri/src/commands/memory.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：desktop `cargo test` **30 passed / 0 failed / 0 ignored**、`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 干净。
+
+- 2026-12-04（M5 T5.5a）：新增 7 个数据 command（**65 = 63 数据 + 2 窗口**）——`get_memory_settings`、`update_memory_settings`（`input: MemorySettingsInput`）、`memory_request_confirmation`（`input: MemoryConfirmationInput` → `MemoryConfirmationResult`）、`memory_clear_behavior_history`（`input: MemoryClearBehaviorHistoryInput` → `MemoryClearBehaviorHistoryResult`）、`memory_find`（`limit?`、`cursor?` → `MemoryEntryPage`）、`memory_read`（`reference: String` → `MemoryEntryDetail`）与 `memory_feedback`（`input: MemoryFeedbackInput` → `MemoryEntrySummary`），全部落在新文件 `commands/memory.rs`，与既有命令同构（每个一次 `run_core_blocking` + 一个 `core: State<'_, Arc<IwCore>>`，参数 camelCase `input` / `reference` / `limit` / `cursor`）。`lib.rs` 的 `generate_handler!` 注册七项并同步计数注释为 63，`commands/mod.rs` 增加 `pub mod memory`；`tests/no_legacy_core.rs` 冻结清单 58 → 65、`DATA_COMMANDS` 56 → 63、`COMMAND_MODULES` 9 → 10（按字母序插入七个名字），新增 `memory_commands_take_typed_inputs_and_forward_to_the_core` 断言输入 DTO 名、返回类型、委托调用与单次阻塞调用。命令层不缓存/不记录令牌（令牌只在 `memory_request_confirmation` 的返回值里出现一次），错误对象原样透传。涉及 `desktop/src-tauri/src/{lib.rs,commands/{memory,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：desktop `cargo test` **30 passed / 0 failed / 0 ignored**（lib 23 + `no_legacy_core` 7）、`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 干净；UI 与真实 WebView 往返属 T5.5b。
 
 - 2026-12-04（M3 T3.5）：新增 3 个数据 command（**58 = 56 数据 + 2 窗口**）——`capture_secret`（`input: CaptureSecretInput` → `CaptureSecretResult`）、`update_secret`（`input: UpdateSecretInput` → `LibraryItem`）、`reveal_secret`（`itemId: String` → `RevealSecretResult`），全部落在 `commands/library.rs`，与既有命令同构（每个一次 `run_core_blocking`、一个 `core: State<'_, Arc<IwCore>>`，错误对象原样透传；`reveal_secret` 是唯一返回明文的 command，不缓存/不记录）。`lib.rs` 的 `generate_handler!` 注册三项，`src/{lib.rs,commands/mod}.rs` 计数注释同步为 56；`tests/no_legacy_core.rs` 冻结清单 55 → 58、`DATA_COMMANDS` 53 → 56（按字母序插入三个名字），并新增 `secret_commands_take_typed_inputs_and_return_typed_dtos` 断言输入 DTO 名、返回类型、委托调用与单次阻塞调用；`library_tests` 新增密码命令往返（收入 → 只换密钥不 bump revision → 解密 → `revision_conflict` / `secret_store_error(reason=no_secret)`）。涉及 `desktop/src-tauri/src/{lib.rs,commands/{library,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：desktop `cargo test` **29 passed / 0 failed / 0 ignored**（lib 23 + `no_legacy_core` 6）、`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 干净；真实 WebView 往返与 UI 接线属 T3.6 / T3.7。
 

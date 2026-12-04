@@ -27,7 +27,10 @@ use crate::dto::{
     EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
     EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
     EntitySearchResult, HybridSearchHit, HybridSearchInput, HybridSearchResult,
-    ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem, ModelList, ModelListInput,
+    ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem,
+    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
+    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
+    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList, ModelListInput,
     ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
     ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
     ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
@@ -141,6 +144,18 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     EmbeddingDownloadProgress::export_all(&config)?;
     EmbeddingDownloadCancelResult::export_all(&config)?;
     EmbeddingRebuildProgress::export_all(&config)?;
+    // Persistent memory: settings, one-time confirmations, entry browsing and
+    // feedback. The token-bearing types are the only memory secrets on the wire.
+    MemorySettingsView::export_all(&config)?;
+    MemorySettingsInput::export_all(&config)?;
+    MemoryConfirmationInput::export_all(&config)?;
+    MemoryConfirmationResult::export_all(&config)?;
+    MemoryClearBehaviorHistoryInput::export_all(&config)?;
+    MemoryClearBehaviorHistoryResult::export_all(&config)?;
+    MemoryEntrySummary::export_all(&config)?;
+    MemoryEntryPage::export_all(&config)?;
+    MemoryEntryDetail::export_all(&config)?;
+    MemoryFeedbackInput::export_all(&config)?;
     write_index(output)
 }
 
@@ -532,6 +547,125 @@ mod tests {
                     "ItemRelationSummary missing {needle}:\n{relation}"
                 );
             }
+
+            // Persistent memory: the settings view keeps JavaScript numbers, the
+            // two token-bearing types stay plain strings, and the entry DTOs keep
+            // `null` for absent intent/cursor while never exposing the body,
+            // subject filter or hashes.
+            let memory_settings = read(output, "MemorySettingsView.ts");
+            for needle in [
+                "demandCollectionEnabled: boolean",
+                "storeQueryText: boolean",
+                "sessionPreferenceCandidates: boolean",
+                "settingsRevision: number",
+                "defaults: boolean",
+            ] {
+                assert!(
+                    memory_settings.contains(needle),
+                    "MemorySettingsView missing {needle}:\n{memory_settings}"
+                );
+            }
+            let memory_settings_input = read(output, "MemorySettingsInput.ts");
+            for needle in [
+                "demandCollectionEnabled?: boolean",
+                "storeQueryText?: boolean",
+                "sessionPreferenceCandidates?: boolean",
+            ] {
+                assert!(
+                    memory_settings_input.contains(needle),
+                    "MemorySettingsInput missing {needle}:\n{memory_settings_input}"
+                );
+            }
+            let confirmation_input = read(output, "MemoryConfirmationInput.ts");
+            for needle in [
+                "operation: string",
+                "targetId?: string",
+                "expectedRevision?: number",
+            ] {
+                assert!(
+                    confirmation_input.contains(needle),
+                    "MemoryConfirmationInput missing {needle}:\n{confirmation_input}"
+                );
+            }
+            let confirmation = read(output, "MemoryConfirmationResult.ts");
+            assert!(confirmation.contains("token: string"), "{confirmation}");
+            assert!(confirmation.contains("operation: string"), "{confirmation}");
+            let clear_input = read(output, "MemoryClearBehaviorHistoryInput.ts");
+            assert!(
+                clear_input.contains("confirmationToken: string"),
+                "{clear_input}"
+            );
+            let clear_result = read(output, "MemoryClearBehaviorHistoryResult.ts");
+            for needle in [
+                "clearedEvents: number",
+                "clearedDerivedDemands: number",
+                "keptEntries: number",
+                "occurredAt: string",
+            ] {
+                assert!(
+                    clear_result.contains(needle),
+                    "MemoryClearBehaviorHistoryResult missing {needle}:\n{clear_result}"
+                );
+            }
+            let memory_entry = read(output, "MemoryEntrySummary.ts");
+            for needle in [
+                "entryId: string",
+                "kind: string",
+                "status: string",
+                "origin: string",
+                "isDerived: boolean",
+                "pinned: boolean",
+                "userConfirmed: boolean",
+                "intent: string | null",
+                "evidenceState: string",
+                "revision: number",
+                "updatedAt: string",
+                "ref: string",
+            ] {
+                assert!(
+                    memory_entry.contains(needle),
+                    "MemoryEntrySummary missing {needle}:\n{memory_entry}"
+                );
+            }
+            let memory_page = read(output, "MemoryEntryPage.ts");
+            for needle in [
+                "entries: Array<MemoryEntrySummary>",
+                "count: number",
+                "limit: number",
+                "cursor: string | null",
+            ] {
+                assert!(
+                    memory_page.contains(needle),
+                    "MemoryEntryPage missing {needle}:\n{memory_page}"
+                );
+            }
+            let memory_detail = read(output, "MemoryEntryDetail.ts");
+            for needle in [
+                "entry: MemoryEntrySummary",
+                "content: string",
+                "current: boolean",
+                "nextOffset: number | null",
+            ] {
+                assert!(
+                    memory_detail.contains(needle),
+                    "MemoryEntryDetail missing {needle}:\n{memory_detail}"
+                );
+            }
+            let memory_feedback = read(output, "MemoryFeedbackInput.ts");
+            for needle in [
+                "entryId: string",
+                "action: string",
+                "expectedRevision: number",
+            ] {
+                assert!(
+                    memory_feedback.contains(needle),
+                    "MemoryFeedbackInput missing {needle}:\n{memory_feedback}"
+                );
+            }
+            // The per-call write grant stays optional on both agent inputs, so an
+            // older frontend that omits it keeps the read-only behaviour.
+            assert!(read(output, "AgentAskInput.ts").contains("confirmedTools?: Array<string>"));
+            assert!(read(output, "AgentStartInput.ts").contains("confirmedTools?: Array<string>"));
 
             let stream = read(output, "AgentStreamEvent.ts");
             assert!(stream.contains("text?: string"));

@@ -8,6 +8,7 @@ import type {
   EmbeddingPage,
   EmbeddingRebuildProgress,
   EmbeddingVectorStatus,
+  MemorySettingsView,
 } from "../bridge/types";
 import {
   DEFAULT_MODEL_SETTINGS,
@@ -122,6 +123,15 @@ export const TEST_EMBEDDING_REBUILD_PROGRESS: EmbeddingRebuildProgress = {
   totalChunks: 0,
 };
 
+/** 默认记忆设置：与核心默认值一致（采集开、查询文本关、候选关）。 */
+export const TEST_MEMORY_SETTINGS: MemorySettingsView = {
+  demandCollectionEnabled: true,
+  storeQueryText: false,
+  sessionPreferenceCandidates: false,
+  settingsRevision: 1,
+  defaults: true,
+};
+
 /**
  * 测试用流水线设置视图：四个内置工序与 Mock/核心同名同序。
  *
@@ -195,6 +205,67 @@ export function createBridgeStub(
     getAgentSession: vi
       .fn<DesktopBridge["getAgentSession"]>()
       .mockRejectedValue(new Error("会话不存在。")),
+    // 记忆相关的默认空值：需要数据的测试自己覆盖这些桩。
+    getMemorySettings: vi
+      .fn<DesktopBridge["getMemorySettings"]>()
+      .mockResolvedValue({ ...TEST_MEMORY_SETTINGS }),
+    updateMemorySettings: vi
+      .fn<DesktopBridge["updateMemorySettings"]>()
+      .mockImplementation(async (input) => ({
+        demandCollectionEnabled:
+          input.demandCollectionEnabled ??
+          TEST_MEMORY_SETTINGS.demandCollectionEnabled,
+        storeQueryText:
+          input.storeQueryText ?? TEST_MEMORY_SETTINGS.storeQueryText,
+        sessionPreferenceCandidates:
+          input.sessionPreferenceCandidates ??
+          TEST_MEMORY_SETTINGS.sessionPreferenceCandidates,
+        settingsRevision: TEST_MEMORY_SETTINGS.settingsRevision + 1,
+        defaults: false,
+      })),
+    memoryRequestConfirmation: vi
+      .fn<DesktopBridge["memoryRequestConfirmation"]>()
+      .mockImplementation(async (input) => ({
+        token: "test-confirmation-token",
+        operation: input.operation,
+      })),
+    memoryClearBehaviorHistory: vi
+      .fn<DesktopBridge["memoryClearBehaviorHistory"]>()
+      .mockResolvedValue({
+        clearedEvents: 0,
+        clearedDerivedDemands: 0,
+        keptEntries: 0,
+        occurredAt: "2026-01-02T03:04:05.000Z",
+      }),
+    memoryFind: vi
+      .fn<DesktopBridge["memoryFind"]>()
+      .mockImplementation(async (options = {}) => ({
+        entries: [],
+        count: 0,
+        limit: options.limit ?? 20,
+        cursor: null,
+      })),
+    memoryRead: vi
+      .fn<DesktopBridge["memoryRead"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError("测试桥接没有记忆条目。", "memory_invalid_ref"),
+      ),
+    memoryFeedback: vi
+      .fn<DesktopBridge["memoryFeedback"]>()
+      .mockImplementation(async (input) => ({
+        entryId: input.entryId,
+        kind: "preference",
+        status: input.action === "reject" ? "rejected" : "active",
+        origin: "user",
+        isDerived: false,
+        pinned: input.action === "pin",
+        userConfirmed: input.action !== "reject",
+        intent: null,
+        evidenceState: "supported",
+        revision: input.expectedRevision + 1,
+        updatedAt: "2026-01-02T03:04:05.000Z",
+        ref: `iwmem1.test-${input.expectedRevision + 1}`,
+      })),
     getModelSettings: vi
       .fn<DesktopBridge["getModelSettings"]>()
       .mockResolvedValue({ ...DEFAULT_MODEL_SETTINGS }),

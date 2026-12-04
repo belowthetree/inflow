@@ -31,6 +31,7 @@ import * as searchModesScenario from "./scenarios/04-search-modes-and-tags.mjs";
 import * as detailContextScenario from "./scenarios/05-detail-context-and-correction.mjs";
 import * as autoRefreshScenario from "./scenarios/06-auto-refresh-after-settle.mjs";
 import * as secretVaultScenario from "./scenarios/07-secret-vault.mjs";
+import * as memorySettingsScenario from "./scenarios/08-memory-settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -46,6 +47,7 @@ const APPLY_SCENARIOS = [
   detailContextScenario,
   autoRefreshScenario,
   secretVaultScenario,
+  memorySettingsScenario,
 ];
 
 const CDP_PORT = Number(process.env.INFOWORLD_E2E_CDP_PORT ?? "9333");
@@ -714,6 +716,12 @@ function verifySeed(seed, fixture, expectations) {
   assert(
     byId.size === fixture.items.length,
     `seed 摘要应只含 ${fixture.items.length} 条夹具条目，实际 ${byId.size} 条`,
+  );
+  // 场景 08 的记忆分区只有查看 / 反馈入口，条目列表必须有 seed 写入的那一条，
+  // 否则「清除行为历史」的保留计数与列表刷新都无从断言。
+  assert(
+    seed.memoryEntries === 1,
+    `seed 摘要 memoryEntries=${seed.memoryEntries}，应为 1（记忆条目夹具）`,
   );
   for (const item of fixture.items) {
     const expected = expectations.expectedByTitle.get(item.title);

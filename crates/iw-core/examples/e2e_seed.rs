@@ -15,6 +15,12 @@
 //! as a note, the provider is the scripted OpenAI-compatible loopback server of
 //! the E2E harness, and the whole job queue is drained in one explicit pass.
 //!
+//! One user-authored memory entry is written after the pipeline: the desktop
+//! memory settings section (E2E scenario 08) has no create entry point, so the
+//! entry list would otherwise stay empty and「清除行为历史」could not show that
+//! user entries survive. The entry is a `candidate` preference with the
+//! `retrieve` intent, which is exactly what the section renders as「检索偏好」.
+//!
 //! The last line on stdout is exactly one JSON object: the item/category/
 //! narrative counts plus the per-item category and tags the pipeline actually
 //! stored. `desktop/e2e/run.mjs` parses that line, so it can check the real
@@ -45,6 +51,13 @@ const REQUIRED_STAGES: [&str; 4] = [
     "narrative_update",
     "semantic_index",
 ];
+
+/// Title/body of the seeded memory entry; the scenario asserts the body only
+/// appears after opening the entry (the list is a display projection).
+const MEMORY_TITLE: &str = "E2E 记忆条目：优先检索工作笔记";
+/// The body carries the same `E2E` marker so a leak into the list is visible.
+const MEMORY_CONTENT: &str =
+    "E2E 夹具：用户写下的一条偏好，用于验收记忆分区的条目列表与「清除行为历史」保留用户条目。";
 
 const USAGE: &str = "用法: cargo run -p iw-core --example e2e_seed -- \
 --data-dir <目录> --provider-base-url <URL> --fixture <JSON>";
@@ -96,6 +109,8 @@ fn run() -> std::result::Result<(), Failure> {
         .map_err(|error| format!("处理任务队列失败: {error}"))?;
 
     verify_pipelines(&core, &captured, &processed)?;
+    seed_memory_entry(&core)?;
+    let memory_entries = memory_entry_count(&core)?;
 
     let items = core
         .list(SUMMARY_PAGE_LIMIT, 0)
@@ -126,6 +141,7 @@ fn run() -> std::result::Result<(), Failure> {
         "categories": categories.len(),
         "narratives": narratives.len(),
         "processedJobs": processed.len(),
+        "memoryEntries": memory_entries,
         "classifications": classifications,
     });
     let encoded =
@@ -312,4 +328,37 @@ fn verify_pipelines(
         }
     }
     Ok(())
+}
+
+/// Write the one fixture memory entry the desktop memory section lists.
+///
+/// The create also asks the durable queue for one bounded memory rebuild; the
+/// queue is drained right away so the desktop never starts with a
+/// fixture-owned pending job (the task center would otherwise show it mid-run).
+fn seed_memory_entry(core: &IwCore) -> std::result::Result<(), Failure> {
+    core.memory_upsert(
+        "preference",
+        MEMORY_TITLE,
+        MEMORY_CONTENT,
+        Some("retrieve"),
+        None,
+        None,
+        None,
+    )
+    .map_err(|error| format!("写入记忆条目失败: {error}"))?;
+    core.process_jobs(usize::MAX)
+        .map_err(|error| format!("处理记忆重建任务失败: {error}"))?;
+    Ok(())
+}
+
+/// Read the fixture entry count back through the desktop list projection.
+fn memory_entry_count(core: &IwCore) -> std::result::Result<usize, Failure> {
+    let payload = core
+        .memory_find(&json!({ "limit": 20 }))
+        .map_err(|error| format!("读取记忆条目失败: {error}"))?;
+    payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .ok_or_else(|| "memory_find 返回的 payload 不含 entries".to_owned())
 }

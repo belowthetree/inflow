@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsDialog } from "./SettingsDialog";
 import type { SettingsDialogProps } from "./SettingsDialog";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type {
   ModelSettings,
   ParsingSettings,
@@ -19,6 +20,7 @@ import type { WhisperModelController } from "../hooks/useWhisperModel";
 import {
   TEST_EMBEDDING_PAGE,
   TEST_STORAGE_SETTINGS,
+  createBridgeStub,
   testPipelineSettingsView,
 } from "../test/bridgeStub";
 import pipelineDefinitions from "../test/fixtures/pipeline-definitions.json";
@@ -112,6 +114,7 @@ function renderDialog(
     pipeline?: Partial<SettingsDialogProps["pipeline"]>;
     embedding?: Partial<SettingsDialogProps["embedding"]>;
     whisper?: WhisperModelController;
+    bridge?: DesktopBridge;
     onPickFiles?: () => Promise<string[]>;
     mock?: boolean;
   } = {},
@@ -163,6 +166,7 @@ function renderDialog(
     ...overrides.pipeline,
   };
   const onRefresh = vi.fn();
+  const bridge = overrides.bridge ?? createBridgeStub();
   const embedding: SettingsDialogProps["embedding"] = {
     page: structuredClone(TEST_EMBEDDING_PAGE),
     state: "ready",
@@ -191,6 +195,7 @@ function renderDialog(
       storage={storage}
       pipeline={pipeline}
       embedding={embedding}
+      bridge={bridge}
       whisper={overrides.whisper ?? whisperController()}
       onPickFiles={overrides.onPickFiles ?? vi.fn().mockResolvedValue([])}
       onClose={vi.fn()}
@@ -212,7 +217,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("五个分组默认显示模型提供商面板", () => {
+  it("六个分组默认显示模型提供商面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -227,6 +232,7 @@ describe("SettingsDialog", () => {
       "解析引擎OCR 与 ASR",
       "向量检索模型与索引重建",
       "任务流水线工序、关联与叙事",
+      "记忆采集、条目与反馈",
     ]);
 
     expect(
@@ -235,6 +241,27 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("当前可用")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
+  });
+
+  it("记忆分区读取桥接设置并在重新打开时保持分区", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("tab", { name: /记忆/ }));
+
+    expect(
+      await screen.findByRole("heading", { name: "记忆" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("memory-settings-defaults-badge"),
+    ).toHaveTextContent("默认设置");
+    expect(screen.getByTestId("memory-demand-collection")).toBeChecked();
+    expect(screen.getByTestId("memory-store-query-text")).not.toBeChecked();
+    expect(screen.getByTestId("memory-session-preferences")).not.toBeChecked();
+    expect(screen.getByTestId("memory-settings-save")).toBeDisabled();
+    expect(screen.getByTestId("memory-settings-revision")).toHaveTextContent(
+      "设置版本 1",
+    );
   });
 
   it("向量检索分区显示推理设备偏好与运行状态", async () => {

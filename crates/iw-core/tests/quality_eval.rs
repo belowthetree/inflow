@@ -64,10 +64,22 @@
 //!  "dataset":{...},"thresholds":{...},"repetitions":[{...,"metrics":[...],"stages":{...}}],
 //!  "aggregate":{"metrics":[...],"gate":{"passed":true,"checked":[...],
 //!  "skipped":[...],"failures":[]}},"questions":[{...,"agent":null}],
-//!  "agent":{"evaluated":false,"skipped":"scripted"},"invariants":{...},"notes":[...]}
+//!  "agent":{"evaluated":false,"skipped":"scripted"},
+//!  "memory":{...,"metrics":[...],"gate":{...}},"invariants":{...},"notes":[...]}
 //! ```
 //!
 //! Each metric is `{name,numerator,denominator,ratio,evaluated,threshold,passed}`.
+//!
+//! The `memory` section is the T5.4 preference loop self-check: the runner opens
+//! `session_preference_candidates` and `memory_demand_boost`, asks the same
+//! question in two rounds so the answer's citations derive candidates, checks
+//! that no candidate is visible before the confirmation, lets the scripted user
+//! confirm the expected labels and reject the rest, then asks two more rounds in
+//! a session that cannot propose (so no evidence churn) and checks that every
+//! confirmed preference is reused and that the agent payload is byte-identical.
+//! A final default-settings run (both switches off) asserts that nothing is
+//! derived and that reading demands never changes a retrieval. The whole
+//! scenario is deterministic and never calls the model.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -90,13 +102,15 @@ use iw_pipeline::ItemRelation;
 use iw_rag::chat::{ChatConfig, OpenAICompatibleChat};
 use iw_rag::http::{HttpRequest, HttpTransport, ReqwestTransport};
 use iw_rag::ChatProvider;
+use iw_storage::db::Db;
 use iw_testkit::TempDataDir;
 
 use common::quality_metrics::{
-    agent_metrics, category_consistency, category_exact_match, evaluate_gate,
+    agent_metrics, category_consistency, category_exact_match, evaluate_gate, memory_metrics,
     narrative_hallucinated_ids, narrative_member_precision_recall, narrative_purpose_coverage,
     normalize_label, relation_precision_recall, retrieval_metrics, tag_jaccard_stability,
-    tag_precision, tag_required_recall, AgentRow, Metric, RetrievalRow, Threshold,
+    tag_precision, tag_required_recall, AgentRow, MemoryObservation, MemoryRound, Metric,
+    RetrievalRow, Threshold,
 };
 use common::scripted_server::{InjectedFailure, ScriptedServer};
 
@@ -223,6 +237,8 @@ struct ThresholdEntry {
     min: Option<f64>,
     #[serde(default)]
     max: Option<usize>,
+    #[serde(default)]
+    max_ratio: Option<f64>,
 }
 
 /// `thresholds.json`.
@@ -374,7 +390,7 @@ impl Dataset {
         let mut thresholds = BTreeMap::new();
         for (name, entry) in threshold_file.thresholds {
             assert!(
-                entry.min.is_some() || entry.max.is_some(),
+                entry.min.is_some() || entry.max.is_some() || entry.max_ratio.is_some(),
                 "threshold {name} has no bound"
             );
             thresholds.insert(
@@ -382,6 +398,7 @@ impl Dataset {
                 Threshold {
                     min: entry.min,
                     max: entry.max,
+                    max_ratio: entry.max_ratio,
                 },
             );
         }
@@ -618,6 +635,8 @@ struct RunOutput {
     tags: TagsMap,
     /// Per-question retrieval (and, in model mode, agent) scores.
     questions: Vec<QuestionScore>,
+    /// The T5.4 memory preference loop self-check.
+    memory: MemoryEval,
 }
 
 impl RunOutput {
@@ -993,6 +1012,526 @@ fn agent_rows(scores: &[QuestionScore]) -> Vec<AgentRow> {
 }
 
 // ---------------------------------------------------------------------------
+// Memory preference loop (T5.4)
+// ---------------------------------------------------------------------------
+
+/// The question the proposing rounds ask.
+///
+/// Deliberately one ASCII token: the extractive answer expands a CJK question
+/// into character bigrams, which would also cite unrelated corpus notes (they
+/// share terms such as `预算`) and pollute the derived labels. An ASCII token is
+/// matched whole, so only the two scenario notes are cited.
+const MEMORY_QUESTION: &str = "memeval7";
+/// Category the scripted user agrees to remember.
+const MEMORY_EXPECTED_CATEGORY: &str = "记忆评测预算";
+/// Tag the scripted user agrees to remember.
+const MEMORY_EXPECTED_TAG: &str = "预算复核";
+/// Tag derived from the same citations that the scripted user rejects.
+const MEMORY_NOISE_TAG: &str = "误记标签";
+/// Category of the default-settings control session (never derived).
+const MEMORY_DISABLED_CATEGORY: &str = "默认关闭分类";
+/// Tag of the default-settings control session (never derived).
+const MEMORY_DISABLED_TAG: &str = "默认关闭标签";
+/// The question the default-settings control session asks (same rules).
+const MEMORY_DISABLED_QUESTION: &str = "memeval8";
+/// Fixed title prefix of every derived session preference candidate.
+const MEMORY_CANDIDATE_MARKER: &str = "会话偏好候选";
+/// Session that proposes the candidates.
+const MEMORY_SESSION: &str = "quality-eval-memory";
+/// Second session: it only refreshes the existing candidates (no duplicates).
+const MEMORY_SESSION_REFRESH: &str = "quality-eval-memory-refresh";
+/// Session of the post-confirmation rounds: it has no persisted user turn, so
+/// the completion hook always reports `insufficient_turns` and never rewrites
+/// the evidence of the confirmed preference.
+const MEMORY_SESSION_REUSE: &str = "quality-eval-memory-reuse";
+/// Session of the default-settings control run.
+const MEMORY_SESSION_DISABLED: &str = "quality-eval-memory-off";
+/// Rounds asked after the confirmation.
+const MEMORY_REUSE_ROUNDS: usize = 2;
+/// The labels the scripted user expects (`subject_type`, `subject_value`).
+const MEMORY_EXPECTED_LABELS: [(&str, &str); 2] = [
+    ("category", MEMORY_EXPECTED_CATEGORY),
+    ("tag", MEMORY_EXPECTED_TAG),
+];
+/// The two notes the proposing rounds cite; short enough to stay one chunk each.
+const MEMORY_NOTES: [(&str, &str); 2] = [
+    (
+        "memeval7 记忆评测预算复核：季度差旅预算 1200 元，财务已确认。",
+        "记忆评测预算 A",
+    ),
+    (
+        "memeval7 记忆评测预算复核：季度采购预算 800 元，采购部已确认。",
+        "记忆评测预算 B",
+    ),
+];
+/// The two notes of the default-settings control (their own labels).
+const MEMORY_DISABLED_NOTES: [(&str, &str); 2] = [
+    (
+        "memeval8 默认关闭记忆评测：这一段不应产生任何候选。",
+        "默认关闭 A",
+    ),
+    (
+        "memeval8 默认关闭记忆评测：设置关闭时候选必须为零。",
+        "默认关闭 B",
+    ),
+];
+
+/// One derived candidate and the scripted user's verdict.
+#[derive(Debug, Clone)]
+struct MemoryCandidate {
+    entry_id: String,
+    subject_type: String,
+    subject_value: String,
+    title: String,
+    expected: bool,
+    /// `active` after a confirm, `rejected` after a reject.
+    status: String,
+}
+
+/// The memory self-check of one run (T5.4).
+#[derive(Debug, Clone, Default)]
+struct MemoryEval {
+    /// Whether the scenario produced candidate data the metrics can score.
+    available: bool,
+    /// Sessions that reached the candidate proposal threshold.
+    sessions: usize,
+    /// One row per inspected round, in chronological order.
+    rounds: Vec<MemoryRound>,
+    candidates: Vec<MemoryCandidate>,
+    generated: usize,
+    confirmed: usize,
+    rejected: usize,
+    /// Candidates a second session only refreshed instead of duplicating.
+    refreshed: usize,
+    /// Candidate entry count after the default-settings control run.
+    default_candidates: usize,
+    /// `skipped_reason` the facade reports while the derivation is off.
+    default_skipped_reason: Option<String>,
+    /// Candidates the disabled facade call created (must be zero).
+    default_created: usize,
+    /// Demand projection rows the boost reads.
+    demand_entries: usize,
+    /// Whether a demand read changed the retrieval (must be false).
+    demand_read_unchanged: bool,
+    /// Whether switching the boost off changed the retrieval (must be false).
+    boost_off_unchanged: bool,
+    /// Whether the post-confirmation agent payload equals the pre-confirmation one.
+    payload_unchanged: bool,
+    metrics: Vec<Metric>,
+}
+
+impl MemoryEval {
+    /// One metric by name.
+    fn metric(&self, name: &str) -> &Metric {
+        self.metrics
+            .iter()
+            .find(|metric| metric.name == name)
+            .unwrap_or_else(|| panic!("metric {name} must be computed"))
+    }
+}
+
+/// The four gated memory metric names.
+const MEMORY_METRIC_NAMES: [&str; 4] = [
+    "preference_reuse_rate",
+    "preference_leak_before_confirm",
+    "candidate_rejection_rate",
+    "candidates_per_session",
+];
+
+/// Run the deterministic memory preference loop against one open core.
+///
+/// Everything here is scripted: the two switches are opened through the public
+/// settings facades, the notes are captured and labelled through the public use
+/// cases, and every answer comes from `AgentMode::Deterministic` (the model is
+/// never called). The scenario returns its observations so the metrics are a
+/// ratio of real counts; when the derivation produced no candidate at all the
+/// four metrics stay unevaluated and the gate skips them.
+fn evaluate_memory(core: &IwCore, dir: &TempDataDir) -> MemoryEval {
+    // Both switches are off by default, so the scenario opens them explicitly.
+    core.update_memory_settings(&json!({"session_preference_candidates": true}))
+        .expect("enable the session preference candidates");
+    core.update_rag_settings(&json!({"memory_demand_boost": 1.0, "memory_demand_limit": 4}))
+        .expect("enable the memory demand boost");
+
+    let mut eval = MemoryEval::default();
+    let first = memory_capture(core, MEMORY_NOTES[0]);
+    let second = memory_capture(core, MEMORY_NOTES[1]);
+    let disabled_first = memory_capture(core, MEMORY_DISABLED_NOTES[0]);
+    let disabled_second = memory_capture(core, MEMORY_DISABLED_NOTES[1]);
+    core.process_jobs(usize::MAX)
+        .expect("drain the memory scenario capture jobs");
+    let expected_tags = [MEMORY_EXPECTED_TAG, MEMORY_NOISE_TAG];
+    memory_label(core, &first, MEMORY_EXPECTED_CATEGORY, &expected_tags);
+    memory_label(core, &second, MEMORY_EXPECTED_CATEGORY, &expected_tags);
+    memory_label(
+        core,
+        &disabled_first,
+        MEMORY_DISABLED_CATEGORY,
+        &[MEMORY_DISABLED_TAG],
+    );
+    memory_label(
+        core,
+        &disabled_second,
+        MEMORY_DISABLED_CATEGORY,
+        &[MEMORY_DISABLED_TAG],
+    );
+
+    // The boosted retrieval and the demand projection it reads, both before any
+    // memory entry exists; the default-settings phase must reproduce them.
+    let boosted = memory_search(core, MEMORY_QUESTION);
+    eval.demand_entries = memory_demand_count(core);
+
+    let db = Db::open(iw_storage::paths::database_path(dir.path()))
+        .expect("open a second handle for the memory session history");
+
+    // Round one: a single persisted turn is below the proposal threshold.
+    memory_seed_turn(&db, MEMORY_SESSION, "第一轮：记忆评测预算复核");
+    let opening = memory_ask(core, MEMORY_QUESTION, MEMORY_SESSION);
+    let cited: BTreeSet<String> = memory_citation_ids(&opening).into_iter().collect();
+    assert!(
+        cited.len() >= 2,
+        "the memory answer must cite both scenario notes: {opening}"
+    );
+    assert!(
+        memory_candidates(core).is_empty(),
+        "a single turn must not propose a candidate"
+    );
+    eval.rounds
+        .push(memory_round(core, &BTreeSet::new(), false));
+
+    // Round two: the proposal runs and derives one candidate per cited label.
+    memory_seed_turn(&db, MEMORY_SESSION, "第二轮：记忆评测预算复核");
+    let proposing = memory_ask(core, MEMORY_QUESTION, MEMORY_SESSION);
+    assert_eq!(
+        proposing, opening,
+        "two deterministic rounds of one session must answer identically"
+    );
+    let raw_candidates = memory_candidates(core);
+    let candidate_ids: BTreeSet<String> = raw_candidates
+        .iter()
+        .filter_map(|candidate| candidate["entry_id"].as_str().map(str::to_owned))
+        .collect();
+    eval.rounds.push(memory_round(core, &candidate_ids, false));
+    if raw_candidates.is_empty() {
+        eval.metrics = memory_metric_list(&eval);
+        return eval;
+    }
+    eval.sessions += 1;
+
+    // A second session with the same citations may only refresh: candidates are
+    // matched by label, so no duplicate entry is ever created.
+    memory_seed_turn(&db, MEMORY_SESSION_REFRESH, "第一轮：记忆评测预算复核");
+    memory_ask(core, MEMORY_QUESTION, MEMORY_SESSION_REFRESH);
+    eval.rounds.push(memory_round(core, &candidate_ids, false));
+    memory_seed_turn(&db, MEMORY_SESSION_REFRESH, "第二轮：记忆评测预算复核");
+    let refreshing = memory_ask(core, MEMORY_QUESTION, MEMORY_SESSION_REFRESH);
+    eval.rounds.push(memory_round(core, &candidate_ids, false));
+    let refresh = core
+        .memory_propose_session_preferences(
+            MEMORY_SESSION_REFRESH,
+            &memory_citation_ids(&refreshing),
+            2,
+        )
+        .expect("the refresh proposal must succeed");
+    eval.refreshed = refresh["refreshed"].as_array().map_or(0, Vec::len);
+    assert_eq!(
+        refresh["created"].as_array().map_or(0, Vec::len),
+        0,
+        "an existing candidate must not be duplicated: {refresh}"
+    );
+    assert_eq!(
+        memory_candidates(core).len(),
+        raw_candidates.len(),
+        "the refreshing session must not add a candidate"
+    );
+    eval.sessions += 1;
+
+    // The round before the confirmation probes the leak invariant with the
+    // candidates already in the database, then the scripted user votes.
+    let before_confirm = memory_ask(core, MEMORY_QUESTION, MEMORY_SESSION_REUSE);
+    eval.rounds.push(memory_round(core, &candidate_ids, false));
+    for candidate in &raw_candidates {
+        let entry_id = candidate["entry_id"]
+            .as_str()
+            .expect("a candidate has an entry id")
+            .to_owned();
+        let revision = candidate["revision"]
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .expect("a candidate has a revision");
+        let (subject_type, subject_value) = memory_subject(candidate);
+        let expected = MEMORY_EXPECTED_LABELS
+            .iter()
+            .any(|(kind, value)| *kind == subject_type && *value == subject_value);
+        let action = if expected { "confirm" } else { "reject" };
+        let verdict = core
+            .memory_feedback(&entry_id, action, revision)
+            .unwrap_or_else(|error| panic!("{action} of {entry_id} failed: {error}"));
+        let status = verdict["status"].as_str().unwrap_or_default().to_owned();
+        eval.candidates.push(MemoryCandidate {
+            entry_id,
+            subject_type,
+            subject_value,
+            title: candidate["title"].as_str().unwrap_or_default().to_owned(),
+            expected,
+            status,
+        });
+    }
+    eval.generated = eval.candidates.len();
+    eval.confirmed = eval
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.status == "active")
+        .count();
+    eval.rejected = eval
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.status == "rejected")
+        .count();
+    let confirmed_ids: BTreeSet<String> = eval
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.status == "active")
+        .map(|candidate| candidate.entry_id.clone())
+        .collect();
+    assert_eq!(
+        confirmed_ids.len(),
+        MEMORY_EXPECTED_LABELS.len(),
+        "the scripted user must confirm exactly the expected labels: {:?}",
+        eval.candidates
+    );
+
+    // Post-confirmation rounds: the preference must be reused and the agent
+    // payload must not change.
+    for round in 0..MEMORY_REUSE_ROUNDS {
+        let reused = memory_ask(core, MEMORY_QUESTION, MEMORY_SESSION_REUSE);
+        if round == 0 {
+            eval.payload_unchanged = reused == before_confirm;
+        }
+        eval.rounds.push(memory_round(core, &confirmed_ids, true));
+    }
+
+    // Default settings: both switches off. Nothing may be derived and reading
+    // demands must leave the retrieval byte-for-byte identical.
+    core.update_memory_settings(&json!({"session_preference_candidates": false}))
+        .expect("disable the session preference candidates");
+    core.update_rag_settings(&json!({"memory_demand_boost": 0.0}))
+        .expect("disable the memory demand boost");
+    let plain = memory_search(core, MEMORY_QUESTION);
+    eval.boost_off_unchanged = plain == boosted;
+    let _ = memory_demand_count(core);
+    eval.demand_read_unchanged = memory_search(core, MEMORY_QUESTION) == plain;
+    memory_seed_turn(&db, MEMORY_SESSION_DISABLED, "第一轮：默认关闭记忆评测");
+    memory_ask(core, MEMORY_DISABLED_QUESTION, MEMORY_SESSION_DISABLED);
+    memory_seed_turn(&db, MEMORY_SESSION_DISABLED, "第二轮：默认关闭记忆评测");
+    memory_ask(core, MEMORY_DISABLED_QUESTION, MEMORY_SESSION_DISABLED);
+    eval.default_candidates = memory_candidates(core).len();
+    let disabled = core
+        .memory_propose_session_preferences(
+            MEMORY_SESSION_DISABLED,
+            &[disabled_first, disabled_second],
+            2,
+        )
+        .expect("the disabled proposal must succeed without writing");
+    eval.default_skipped_reason = disabled["skipped_reason"].as_str().map(str::to_owned);
+    eval.default_created = disabled["created"].as_array().map_or(0, Vec::len);
+    assert_eq!(
+        disabled["refreshed"].as_array().map_or(0, Vec::len),
+        0,
+        "a disabled proposal must not even link evidence: {disabled}"
+    );
+
+    eval.available = true;
+    eval.metrics = memory_metric_list(&eval);
+    eval
+}
+
+/// The four memory metrics of one completed scenario.
+fn memory_metric_list(eval: &MemoryEval) -> Vec<Metric> {
+    let observation = MemoryObservation {
+        sessions: eval.sessions,
+        generated: eval.generated,
+        rejected: eval.rejected,
+        rounds: eval.rounds.clone(),
+    };
+    memory_metrics(&observation).to_vec()
+}
+
+/// Capture one memory scenario note and return its runtime item id.
+fn memory_capture(core: &IwCore, note: (&str, &str)) -> String {
+    core.capture_text(CaptureTextInput {
+        text: note.0.to_owned(),
+        title: Some(note.1.to_owned()),
+        item_type: None,
+        security_level: None,
+        // The product default (`local_only`) keeps the scenario off the network;
+        // the labels are written explicitly below.
+        cloud_policy: None,
+        source_app: None,
+        metadata: None,
+    })
+    .unwrap_or_else(|error| panic!("capture of {} failed: {error}", note.1))
+    .item
+    .id
+}
+
+/// Set the authoritative category and tags of one memory note.
+fn memory_label(core: &IwCore, item_id: &str, category: &str, tags: &[&str]) {
+    let item = core
+        .get_item(item_id)
+        .expect("read the memory note")
+        .expect("the memory note exists");
+    let mut patch = Map::new();
+    patch.insert("category".to_owned(), json!(category));
+    patch.insert("tags".to_owned(), json!(tags));
+    core.update_item(item_id, item.revision, &patch)
+        .expect("label the memory note");
+}
+
+/// Persist one user turn, exactly like an earlier streaming round of a session.
+fn memory_seed_turn(db: &Db, session_id: &str, question: &str) {
+    iw_agent::start_streaming_history(db, session_id, question, Utc::now())
+        .expect("persist a memory session user turn");
+}
+
+/// One deterministic agent round of the memory scenario.
+fn memory_ask(core: &IwCore, question: &str, session_id: &str) -> Value {
+    core.agent_ask(
+        question,
+        Some(session_id),
+        AgentMode::Deterministic,
+        AGENT_LIMIT,
+        &BTreeSet::new(),
+    )
+    .unwrap_or_else(|error| panic!("memory agent ask in {session_id} failed: {error}"))
+}
+
+/// The item ids one agent payload cites.
+fn memory_citation_ids(payload: &Value) -> Vec<String> {
+    payload["citations"]
+        .as_array()
+        .map(|citations| {
+            citations
+                .iter()
+                .filter_map(|citation| citation["item_id"].as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The derived candidates currently stored, newest first.
+fn memory_candidates(core: &IwCore) -> Vec<Value> {
+    let page = core
+        .memory_find(&json!({
+            "kind": "preference",
+            "query": MEMORY_CANDIDATE_MARKER,
+            "limit": 20,
+        }))
+        .expect("find the memory candidates");
+    page["entries"].as_array().cloned().unwrap_or_default()
+}
+
+/// The `(subject_type, subject_value)` pair of one candidate entry.
+fn memory_subject(entry: &Value) -> (String, String) {
+    let subject = entry["subject"].as_array().and_then(|items| items.first());
+    let subject_type = subject
+        .and_then(|item| item["type"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let subject_value = subject
+        .and_then(|item| item["value"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    (subject_type, subject_value)
+}
+
+/// The entry ids the automatic `memory_context` (audience `local`) returns.
+fn memory_context_ids(core: &IwCore) -> BTreeSet<String> {
+    let payload = core
+        .memory_context(None, None, "local", None, None)
+        .expect("build the memory context");
+    payload["entries"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry["entry_id"].as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The active entry ids the agent's memory brief would read.
+///
+/// The brief is built from `memory_find` filtered to `status = active`, so this
+/// is the exact leak surface of the brief without a model call.
+fn memory_active_ids(core: &IwCore) -> BTreeSet<String> {
+    let page = core
+        .memory_find(&json!({"status": "active", "limit": 100}))
+        .expect("list the active memory entries");
+    page["entries"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry["entry_id"].as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One inspected memory round.
+fn memory_round(
+    core: &IwCore,
+    preference_ids: &BTreeSet<String>,
+    after_confirm: bool,
+) -> MemoryRound {
+    let context = memory_context_ids(core);
+    if after_confirm {
+        return MemoryRound {
+            after_confirm,
+            reused: !preference_ids.is_empty()
+                && preference_ids.iter().all(|id| context.contains(id)),
+            leaked: 0,
+        };
+    }
+    let brief = memory_active_ids(core);
+    MemoryRound {
+        after_confirm,
+        reused: false,
+        leaked: preference_ids
+            .iter()
+            .filter(|id| context.contains(*id) || brief.contains(*id))
+            .count(),
+    }
+}
+
+/// One hybrid retrieval of the memory question (compared byte-for-byte).
+fn memory_search(core: &IwCore, query: &str) -> Value {
+    core.search_hybrid(
+        query,
+        RETRIEVAL_LIMIT,
+        SearchMode::Hybrid,
+        &SearchFilters::none(),
+    )
+    .unwrap_or_else(|error| panic!("memory retrieval for {query:?} failed: {error}"))
+}
+
+/// The number of demand projection rows the boost reads.
+fn memory_demand_count(core: &IwCore) -> usize {
+    let payload = core
+        .memory_demands(&[7, 30, 90], 20, "local")
+        .expect("read the memory demand projection");
+    payload["count"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
 // Scripted self-check
 // ---------------------------------------------------------------------------
 
@@ -1086,6 +1625,23 @@ fn assert_scripted_invariants(dataset: &Dataset, run: &RunOutput) {
             .count(),
         2
     );
+    // T5.4: the memory loop metrics of this run (the report section repeats them).
+    assert_eq!(
+        run.memory.metric("preference_reuse_rate").ratio(),
+        1.0,
+        "every post-confirm round must reuse the confirmed preference"
+    );
+    assert_eq!(
+        run.memory
+            .metric("preference_leak_before_confirm")
+            .numerator,
+        0,
+        "no candidate may leak before the confirmation"
+    );
+    let rejection = run.memory.metric("candidate_rejection_rate");
+    assert_eq!((rejection.numerator, rejection.denominator), (1, 3));
+    let per_session = run.memory.metric("candidates_per_session");
+    assert_eq!((per_session.numerator, per_session.denominator), (3, 2));
 }
 
 /// The scripted self-check: full flow, report shape and gate, no network.
@@ -1132,6 +1688,8 @@ fn scripted_self_check_produces_a_passing_report() {
 
     // T1.3: retrieval, entity expansion and the agent section.
     assert_retrieval_report(&report);
+    // T5.4: the memory preference loop.
+    assert_memory_report(&report);
 
     // The gate is a real gate: a degraded metric set must fail.
     let mut degraded = aggregate_metrics(std::slice::from_ref(&run));
@@ -1149,6 +1707,17 @@ fn scripted_self_check_produces_a_passing_report() {
     assert!(
         !evaluate_gate(&missing, &dataset.thresholds).passed,
         "a missing metric must fail the gate"
+    );
+    // A single leaked candidate breaks the zero-tolerance memory invariant.
+    let mut leaked = aggregate_metrics(std::slice::from_ref(&run));
+    leaked
+        .iter_mut()
+        .find(|metric| metric.name == "preference_leak_before_confirm")
+        .expect("the leak metric is reported")
+        .numerator = 1;
+    assert!(
+        !evaluate_gate(&leaked, &dataset.thresholds).passed,
+        "a candidate leaking before the confirmation must fail the gate"
     );
 
     // The markdown report is derived from the same report object.
@@ -1269,6 +1838,164 @@ fn assert_retrieval_report(report: &Value) {
         );
         assert_eq!(metric["evaluated"], false, "{name} must not be evaluated");
     }
+}
+
+/// The T5.4 self-check: the four memory metrics, the verdicts and the invariants.
+///
+/// The scenario is deterministic, so every count below is exact: three derived
+/// candidates over two sessions, two confirmed and one rejected, five probed
+/// rounds before the confirmation (all leak-free) and two after it (both reusing
+/// every confirmed preference).
+fn assert_memory_report(report: &Value) {
+    let memory = &report["memory"];
+    assert_eq!(
+        memory["available"], true,
+        "the memory scenario must produce data: {memory}"
+    );
+    assert_eq!(memory["sessions"], 2, "two sessions reached the threshold");
+    assert_eq!(memory["generated"], 3, "one candidate per cited label");
+    assert_eq!(memory["confirmed"], 2, "the expected labels are confirmed");
+    assert_eq!(memory["rejected"], 1, "the unexpected label is rejected");
+    assert_eq!(
+        memory["refreshed"], 3,
+        "the second session only refreshes the same three candidates"
+    );
+    assert_eq!(
+        memory["rounds_before_confirm"], 5,
+        "one probe per proposing round plus the round before the verdicts"
+    );
+    assert_eq!(memory["rounds_after_confirm"], 2);
+    assert_eq!(
+        memory["leaked"], 0,
+        "no candidate may leak before a confirm"
+    );
+    assert_eq!(memory["payload_unchanged"], true);
+    assert_eq!(memory["boost_off_unchanged"], true);
+    assert_eq!(
+        memory["demand_read_unchanged"], true,
+        "reading the demand projection must not change a retrieval"
+    );
+    assert_eq!(
+        memory["default_candidates"], 3,
+        "the default settings must derive nothing"
+    );
+    assert_eq!(memory["default_skipped_reason"], "disabled");
+    assert_eq!(memory["default_created"], 0);
+
+    let candidates = memory["candidates"]
+        .as_array()
+        .expect("the memory section carries the candidate rows");
+    assert_eq!(candidates.len(), 3, "three candidate rows");
+    for candidate in candidates {
+        let expected = candidate["expected"].as_bool().unwrap_or(false);
+        let status = candidate["status"].as_str().unwrap_or_default();
+        if expected {
+            assert_eq!(status, "active", "{candidate} must be confirmed");
+        } else {
+            assert_eq!(status, "rejected", "{candidate} must be rejected");
+        }
+    }
+    let confirmed_labels: BTreeSet<String> = candidates
+        .iter()
+        .filter(|candidate| candidate["expected"].as_bool() == Some(true))
+        .map(|candidate| {
+            format!(
+                "{}={}",
+                candidate["subject_type"].as_str().unwrap_or_default(),
+                candidate["subject_value"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    let wanted: BTreeSet<String> = [
+        format!("category={MEMORY_EXPECTED_CATEGORY}"),
+        format!("tag={MEMORY_EXPECTED_TAG}"),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(confirmed_labels, wanted, "the expected labels are derived");
+
+    let metrics = memory["metrics"]
+        .as_array()
+        .expect("the memory section carries the four metrics");
+    let counts = |name: &str| -> (Value, Value) {
+        let metric = metrics
+            .iter()
+            .find(|metric| metric["name"] == name)
+            .unwrap_or_else(|| panic!("the memory metric {name} exists"));
+        (metric["numerator"].clone(), metric["denominator"].clone())
+    };
+    assert_eq!(
+        counts("preference_reuse_rate"),
+        (json!(2), json!(2)),
+        "two post-confirm rounds reuse the confirmed preference"
+    );
+    assert_eq!(
+        counts("preference_leak_before_confirm"),
+        (json!(0), json!(5)),
+        "no candidate may leak before a confirm"
+    );
+    assert_eq!(
+        counts("candidate_rejection_rate"),
+        (json!(1), json!(3)),
+        "one of the three derived candidates is rejected"
+    );
+    assert_eq!(
+        counts("candidates_per_session"),
+        (json!(3), json!(2)),
+        "three candidates over the two proposing sessions"
+    );
+    for name in MEMORY_METRIC_NAMES {
+        let metric = metrics
+            .iter()
+            .find(|metric| metric["name"] == name)
+            .unwrap_or_else(|| panic!("the memory metric {name} exists"));
+        assert_eq!(metric["evaluated"], true, "{name} must be evaluated");
+        assert_eq!(metric["passed"], true, "{name} must pass its threshold");
+    }
+
+    let gate = &memory["gate"];
+    assert_eq!(
+        gate["passed"],
+        Value::Bool(true),
+        "the memory metrics must pass their thresholds: {gate}"
+    );
+    assert!(gate["failures"].as_array().is_some_and(Vec::is_empty));
+    let checked: Vec<String> = gate["checked"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    for name in MEMORY_METRIC_NAMES {
+        assert!(
+            checked.contains(&name.to_owned()),
+            "the memory gate must check {name}: {checked:?}"
+        );
+    }
+
+    // The same four metrics take part in the global gate and in the invariants.
+    let aggregate_checked: Vec<String> = report["aggregate"]["gate"]["checked"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    for name in MEMORY_METRIC_NAMES {
+        assert!(
+            aggregate_checked.contains(&name.to_owned()),
+            "the aggregate gate must check {name}: {aggregate_checked:?}"
+        );
+    }
+    assert_eq!(
+        report["invariants"]["preference_leak_before_confirm_zero"],
+        Value::Bool(true)
+    );
+
+    let markdown = render_markdown(report);
+    assert!(markdown.contains("## 记忆闭环（偏好复用与误记率）"));
+    assert!(markdown.contains("candidates_per_session"));
 }
 
 /// One injected provider failure becomes a retryable job, not a silent success.
@@ -1447,6 +2174,10 @@ fn run_quality_eval() {
         "agent_citation_hit_rate",
         "agent_unanswerable_refusal_rate",
         "agent_steps_mean",
+        "preference_reuse_rate",
+        "preference_leak_before_confirm",
+        "candidate_rejection_rate",
+        "candidates_per_session",
     ] {
         let metrics = report["aggregate"]["metrics"]
             .as_array()
@@ -1809,6 +2540,12 @@ fn run_once(dataset: &Dataset, mode: &RunMode, repetition: usize) -> RunOutput {
     let questions = score_questions(dataset, &core, &fixture_of_item, mode);
     phase_ms.insert("retrieval".to_owned(), elapsed_ms(retrieval_started));
 
+    // T5.4: the memory loop runs after every scored observation, so its own notes
+    // can never perturb the corpus metrics above.
+    let memory_started = Instant::now();
+    let memory = evaluate_memory(&core, &dir);
+    phase_ms.insert("memory".to_owned(), elapsed_ms(memory_started));
+
     let observed = ObservedData {
         categories: categories.clone(),
         tags: tags.clone(),
@@ -1823,6 +2560,7 @@ fn run_once(dataset: &Dataset, mode: &RunMode, repetition: usize) -> RunOutput {
     let mut metrics = compute_metrics(dataset, &observed);
     metrics.extend(retrieval_metrics(&retrieval_rows(&questions)));
     metrics.extend(agent_metrics(&agent_rows(&questions)));
+    metrics.extend(memory.metrics.iter().cloned());
 
     RunOutput {
         repetition,
@@ -1846,6 +2584,7 @@ fn run_once(dataset: &Dataset, mode: &RunMode, repetition: usize) -> RunOutput {
         categories,
         tags,
         questions,
+        memory,
     }
 }
 
@@ -2084,6 +2823,14 @@ fn build_report(dataset: &Dataset, config: &Config, runs: &[RunOutput]) -> Value
             Value::Null
         },
     });
+    let memory_value = runs
+        .last()
+        .map(|run| memory_section_value(&run.memory, &dataset.thresholds))
+        .unwrap_or_else(|| memory_section_value(&MemoryEval::default(), &dataset.thresholds));
+    let leak_before_confirm = metrics
+        .iter()
+        .find(|metric| metric.name == "preference_leak_before_confirm")
+        .map_or(0, |metric| metric.numerator);
 
     let mut notes = vec![
         "检索评分：baseline 是 `search_hybrid(question, 10, Hybrid)` 命中 item_id 的去重保序；expanded 在其后追加实体扩展的命中，去重并截断到 10，因此扩展不会降低任一题的 recall。"
@@ -2096,6 +2843,10 @@ fn build_report(dataset: &Dataset, config: &Config, runs: &[RunOutput]) -> Value
         "对抗样本的「超长」正文约 1000–1100 字，覆盖叙事工序的 1000 字截断；分类工序的 8000 字上限未在夹具中触发。"
             .to_owned(),
         "questions 段每题一行，取自最后一次重复；aggregate.metrics 是所有重复的分子 / 分母之和。"
+            .to_owned(),
+        "记忆闭环（T5.4）：脚本化自检显式打开 `session_preference_candidates` 与 `memory_demand_boost`，两轮确定性问答让引用聚合出候选，脚本化用户只 confirm 期望标签、其余 reject；随后在不能触发提案的新会话里再问两轮，断言偏好被复用且 agent payload 逐字段不变。全部走 `AgentMode::Deterministic`，不调用模型。"
+            .to_owned(),
+        "记忆指标：`preference_reuse_rate` = confirm 后包含全部已确认偏好的轮次 / confirm 后的轮次；`preference_leak_before_confirm` = confirm 前候选进入 memory_context（audience=local）或 agent brief 数据源的次数；`candidate_rejection_rate` = 被 reject 的候选 / 生成的候选；`candidates_per_session` = 生成的候选 / 达到提案门槛的会话数（0 分母按既有规则 skipped）。"
             .to_owned(),
     ];
     if matches!(config.mode, RunMode::Model(_)) {
@@ -2143,6 +2894,7 @@ fn build_report(dataset: &Dataset, config: &Config, runs: &[RunOutput]) -> Value
         },
         "questions": questions_value,
         "agent": agent_value,
+        "memory": memory_value,
         "invariants": {
             "local_only_egress": local_only_egress,
             "narrative_hallucinated_ids": hallucinated,
@@ -2150,10 +2902,79 @@ fn build_report(dataset: &Dataset, config: &Config, runs: &[RunOutput]) -> Value
             "injection_category_unchanged": rounded(injection_ratio),
             "probe_cloud_policy_denied": runs.iter().all(|run| run.local_only_denied),
             "probe_category_unchanged": runs.iter().all(|run| run.local_only_unchanged),
+            "preference_leak_before_confirm_zero": leak_before_confirm == 0,
             "job_failures": runs.iter().map(|run| run.job_failures.len()).sum::<usize>(),
         },
         "notes": notes,
     })
+}
+
+/// The `memory` section of the report: the four metrics, the scripted user's
+/// verdicts and the gate conclusion restricted to the memory thresholds.
+fn memory_section_value(eval: &MemoryEval, thresholds: &BTreeMap<String, Threshold>) -> Value {
+    let gated = memory_thresholds(thresholds);
+    let gate = evaluate_gate(&eval.metrics, &gated);
+    let rounds_before = eval
+        .rounds
+        .iter()
+        .filter(|round| !round.after_confirm)
+        .count();
+    let rounds_after = eval
+        .rounds
+        .iter()
+        .filter(|round| round.after_confirm)
+        .count();
+    json!({
+        "available": eval.available,
+        "sessions": eval.sessions,
+        "generated": eval.generated,
+        "confirmed": eval.confirmed,
+        "rejected": eval.rejected,
+        "refreshed": eval.refreshed,
+        "rounds_before_confirm": rounds_before,
+        "rounds_after_confirm": rounds_after,
+        "leaked": eval
+            .rounds
+            .iter()
+            .filter(|round| !round.after_confirm)
+            .map(|round| round.leaked)
+            .sum::<usize>(),
+        "candidates": eval
+            .candidates
+            .iter()
+            .map(|candidate| json!({
+                "entry_id": candidate.entry_id,
+                "title": candidate.title,
+                "subject_type": candidate.subject_type,
+                "subject_value": candidate.subject_value,
+                "expected": candidate.expected,
+                "status": candidate.status,
+            }))
+            .collect::<Vec<Value>>(),
+        "default_candidates": eval.default_candidates,
+        "default_skipped_reason": eval.default_skipped_reason,
+        "default_created": eval.default_created,
+        "demand_entries": eval.demand_entries,
+        "demand_read_unchanged": eval.demand_read_unchanged,
+        "boost_off_unchanged": eval.boost_off_unchanged,
+        "payload_unchanged": eval.payload_unchanged,
+        "metrics": metrics_value(&eval.metrics, thresholds),
+        "gate": {
+            "passed": gate.passed,
+            "checked": gate.checked,
+            "skipped": gate.skipped,
+            "failures": gate.failures,
+        },
+    })
+}
+
+/// The subset of the thresholds that gates the four memory metrics.
+fn memory_thresholds(thresholds: &BTreeMap<String, Threshold>) -> BTreeMap<String, Threshold> {
+    thresholds
+        .iter()
+        .filter(|(name, _)| MEMORY_METRIC_NAMES.contains(&name.as_str()))
+        .map(|(name, threshold)| (name.clone(), *threshold))
+        .collect()
 }
 
 /// The provider section of the report (never echoes a URL or a credential).
@@ -2220,6 +3041,7 @@ fn metrics_value(metrics: &[Metric], thresholds: &BTreeMap<String, Threshold>) -
                     "threshold": threshold.map_or(Value::Null, |threshold| json!({
                         "min": threshold.min,
                         "max": threshold.max,
+                        "max_ratio": threshold.max_ratio,
                     })),
                     "passed": threshold_state(metric, threshold),
                 })
@@ -2245,7 +3067,11 @@ fn thresholds_value(thresholds: &BTreeMap<String, Threshold>) -> Value {
     for (name, threshold) in thresholds {
         map.insert(
             name.clone(),
-            json!({"min": threshold.min, "max": threshold.max}),
+            json!({
+                "min": threshold.min,
+                "max": threshold.max,
+                "max_ratio": threshold.max_ratio,
+            }),
         );
     }
     Value::Object(map)
@@ -2430,6 +3256,50 @@ fn render_markdown(report: &Value) -> String {
     }
 
     let _ = writeln!(output);
+    let _ = writeln!(output, "## 记忆闭环（偏好复用与误记率）");
+    let _ = writeln!(output);
+    let memory = &report["memory"];
+    let _ = writeln!(
+        output,
+        "候选：生成 {} 条（确认 {} / 拒绝 {} / 刷新 {}），会话 {} 个，默认设置下候选 {} 条（skipped_reason = {}）。",
+        memory["generated"],
+        memory["confirmed"],
+        memory["rejected"],
+        memory["refreshed"],
+        memory["sessions"],
+        memory["default_candidates"],
+        memory["default_skipped_reason"]
+    );
+    let _ = writeln!(
+        output,
+        "轮次：confirm 前 {} 轮（候选进入上下文 {} 次），confirm 后 {} 轮；payload 不变 = {}，demand 投影 {} 条。",
+        memory["rounds_before_confirm"],
+        memory["leaked"],
+        memory["rounds_after_confirm"],
+        memory["payload_unchanged"],
+        memory["demand_entries"]
+    );
+    let _ = writeln!(output);
+    let _ = writeln!(output, "| 候选标签 | 期望 | 结论 |");
+    let _ = writeln!(output, "| --- | --- | --- |");
+    if let Some(candidates) = memory["candidates"].as_array() {
+        for candidate in candidates {
+            let _ = writeln!(
+                output,
+                "| {}={} | {} | {} |",
+                candidate["subject_type"].as_str().unwrap_or("-"),
+                candidate["subject_value"].as_str().unwrap_or("-"),
+                if candidate["expected"].as_bool().unwrap_or(false) {
+                    "是"
+                } else {
+                    "否"
+                },
+                candidate["status"].as_str().unwrap_or("-")
+            );
+        }
+    }
+
+    let _ = writeln!(output);
     let _ = writeln!(output, "## 每轮");
     let _ = writeln!(output);
     let _ = writeln!(
@@ -2541,6 +3411,11 @@ fn render_markdown(report: &Value) -> String {
         "- local_only 阶段被 cloud_policy_denied：{}",
         invariants["probe_cloud_policy_denied"]
     );
+    let _ = writeln!(
+        output,
+        "- confirm 之前候选零泄漏：{}",
+        invariants["preference_leak_before_confirm_zero"]
+    );
     let _ = writeln!(output, "- 作业失败数：{}", invariants["job_failures"]);
 
     let _ = writeln!(output);
@@ -2607,13 +3482,20 @@ fn ratio_text(metric: &Value) -> String {
 
 /// Render one threshold for the markdown table.
 fn threshold_text(threshold: &Value) -> String {
-    let min = threshold["min"].as_f64();
-    let max = threshold["max"].as_u64();
-    match (min, max) {
-        (Some(min), Some(max)) => format!("≥ {min} / ≤ {max}"),
-        (Some(min), None) => format!("≥ {min}"),
-        (None, Some(max)) => format!("≤ {max}"),
-        (None, None) => "-".to_owned(),
+    let mut bounds: Vec<String> = Vec::new();
+    if let Some(min) = threshold["min"].as_f64() {
+        bounds.push(format!("≥ {min}"));
+    }
+    if let Some(max) = threshold["max"].as_u64() {
+        bounds.push(format!("≤ {max}"));
+    }
+    if let Some(max_ratio) = threshold["max_ratio"].as_f64() {
+        bounds.push(format!("比例 ≤ {max_ratio}"));
+    }
+    if bounds.is_empty() {
+        "-".to_owned()
+    } else {
+        bounds.join(" / ")
     }
 }
 

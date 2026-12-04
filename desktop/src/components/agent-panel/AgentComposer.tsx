@@ -4,8 +4,11 @@ export interface AgentComposerProps {
   draft: string;
   pending: boolean;
   isMock: boolean;
+  /** 本次发送是否允许 Agent 写入；发送后由 hook 复位。 */
+  allowWrites: boolean;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onDraftChange: (draft: string) => void;
+  onAllowWritesChange: (allow: boolean) => void;
   /** Enter（未按 Shift、非输入法组合中）或发送按钮都走这里。 */
   onSubmit: () => void;
   onStop: () => void;
@@ -20,8 +23,10 @@ export function AgentComposer({
   draft,
   pending,
   isMock,
+  allowWrites,
   inputRef,
   onDraftChange,
+  onAllowWritesChange,
   onSubmit,
   onStop,
 }: AgentComposerProps) {
@@ -55,6 +60,22 @@ export function AgentComposer({
         onChange={(event) => onDraftChange(event.target.value)}
         onKeyDown={handleKeyDown}
       />
+      <div className="agent-write-grant">
+        <label className="agent-write-grant-label" htmlFor="agent-allow-writes">
+          <input
+            id="agent-allow-writes"
+            data-testid="agent-allow-writes"
+            type="checkbox"
+            checked={allowWrites}
+            disabled={pending}
+            onChange={(event) => onAllowWritesChange(event.target.checked)}
+          />
+          <span>允许本次写入</span>
+        </label>
+        <small>
+          允许后 Agent 可在本次对话中新增 / 修改条目与记忆条目，高风险操作仍需逐次确认
+        </small>
+      </div>
       <div className="agent-composer-footer">
         <span>
           Enter 发送 · Shift + Enter 换行

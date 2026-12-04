@@ -56,12 +56,14 @@ use serde_json::{json, Value};
 
 use crate::audit::{AgentAuditStore, AuditRecord, DEFAULT_AUDIT_LIMIT};
 use crate::contracts::{
-    AgentEvent, AgentMode, AgentPolicy, AgentRunResult, InfoPort, MemoryReadPort, ToolCallRecord,
-    ToolContext, ToolPhase, MAX_SCOPE_CHARS, MAX_SESSION_ID_CHARS,
+    AgentEvent, AgentMode, AgentPolicy, AgentRunResult, InfoPort, MemoryReadPort, MemoryWritePort,
+    ToolCallRecord, ToolContext, ToolPhase, MAX_SCOPE_CHARS, MAX_SESSION_ID_CHARS,
 };
 use crate::engine::{AgentEngine, AgentRunOptions, MAX_PROMPT_CHARS};
 use crate::registry::ToolRegistry;
-use crate::tools::{build_info_tools, MEMORY_READ_SCOPE, READ_SCOPE, WRITE_SCOPE};
+use crate::tools::{
+    build_info_tools, MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE, READ_SCOPE, WRITE_SCOPE,
+};
 
 /// Default retrieval budget of one agent question (matches Python).
 pub const DEFAULT_AGENT_LIMIT: u32 = 8;
@@ -154,6 +156,12 @@ impl AgentService {
     /// `memory` port opts into the `memory:read` scope and registers the
     /// read-only memory tools; without one they are not visible to the model.
     ///
+    /// Supplying a `memory_write` port registers `memory_upsert` /
+    /// `memory_feedback` and grants the `memory:write` scope. Those tools are
+    /// `high_write` with `require_confirmation`, so a read-only policy still
+    /// denies them (`write_not_allowed`) and an unconfirmed call is rejected
+    /// (`confirmation_required`) before the port is reached.
+    ///
     /// # Errors
     ///
     /// `internal_error` when a static tool definition is malformed (a
@@ -161,18 +169,23 @@ impl AgentService {
     pub fn new(
         info: Arc<dyn InfoPort>,
         memory: Option<Arc<dyn MemoryReadPort>>,
+        memory_write: Option<Arc<dyn MemoryWritePort>>,
         provider: Option<Arc<dyn ChatProvider>>,
         audit: AgentAuditStore,
         allow_writes: bool,
     ) -> Result<Self> {
         let allow_memory = memory.is_some();
-        let registry = build_info_tools(info, memory, allow_writes, allow_memory)?;
+        let allow_memory_write = memory_write.is_some();
+        let registry = build_info_tools(info, memory, memory_write, allow_writes, allow_memory)?;
         let mut allowed_scopes = BTreeSet::from([READ_SCOPE.to_owned()]);
         if allow_writes {
             allowed_scopes.insert(WRITE_SCOPE.to_owned());
         }
         if allow_memory {
             allowed_scopes.insert(MEMORY_READ_SCOPE.to_owned());
+        }
+        if allow_memory_write {
+            allowed_scopes.insert(MEMORY_WRITE_SCOPE.to_owned());
         }
         let policy = AgentPolicy {
             allowed_scopes,

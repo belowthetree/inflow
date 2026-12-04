@@ -22,13 +22,29 @@
 //! path, query text, suppression signature or one-time token is ever fabricated
 //! into a diagnostic field.
 //!
-//! ## Opt-in behaviour learning
+//! ## Behaviour learning (on by default)
 //!
-//! `record_event` is a no-op (and creates no local signing key) while
-//! `demand_collection_enabled` is off. `store_query_text` is a separate opt-in;
-//! without it the normalised query is compared in-memory only and never stored.
+//! A fresh library collects behaviour: `demand_collection_enabled` defaults to
+//! `true`, so `record_event` persists events and creates the local signing key
+//! on first use. Users can opt out (`update_memory_settings`
+//! `{"demand_collection_enabled": false}`); while it is off `record_event` is a
+//! no-op and creates no local signing key. A library that explicitly stored
+//! `false` stays off.
+//! `store_query_text` is a separate opt-in and stays off by default; without it
+//! the normalised query hash is compared in-memory only and the text itself is
+//! never stored.
 //! The facade never infers subjects from free text and never records an
 //! internal/derived call on its own.
+//!
+//! ## Session-end candidate preferences (off by default)
+//!
+//! `session_preference_candidates` is a separate opt-in. When it is enabled a
+//! caller may hand the labels of the entries an answer cited to
+//! [`MemoryService::propose_session_preferences`]; the facade creates at most
+//! three deterministic, evidence-linked `candidate` preferences (rule origin,
+//! derived) after a session with two or more persisted turns. Candidates never
+//! enter context or retrieval until the user confirms them, and a forgotten
+//! label is skipped.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +54,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use iw_domain::enums::{ActorKind, JobType};
+use iw_domain::enums::{ActorKind, CloudPolicy, JobType, SecurityLevel};
 use iw_domain::limits;
 use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
@@ -62,6 +78,9 @@ use crate::entries::{
 };
 use crate::events::{EventDto, EventRequest, MemoryEventService};
 use crate::outbox::{MemoryOutbox, OutboxAppend};
+use crate::session_preferences::{
+    propose_session_preferences_in, SessionPreferenceOutcome, SessionPreferenceRequest,
+};
 use crate::settings::{
     apply_memory_settings_update, load_memory_settings, memory_settings_payload,
     MEMORY_SETTINGS_KEY,
@@ -128,6 +147,9 @@ impl Default for MemoryFindQuery {
 /// `kind`/`title`/`content` are always required (the Python facade requires the
 /// same three); `entry_id` switches the call to a correction and then
 /// `expected_revision` becomes mandatory.
+///
+/// [`MemoryService::upsert_agent`] takes the same shape but only ever creates:
+/// a supplied `entry_id` is rejected and `expected_revision` is ignored.
 #[derive(Debug, Clone)]
 pub struct MemoryUpsertRequest {
     pub kind: String,
@@ -588,6 +610,82 @@ impl MemoryService {
             request_rebuild_job(tx, now);
             Ok(created)
         })
+    }
+
+    /// Create one agent-authored entry; an agent can never correct an existing
+    /// one.
+    ///
+    /// The entry is always a `candidate` written with `origin = agent`, the safe
+    /// `normal` / `local_only` policy and `is_derived = false`, so it stays out of
+    /// every context and retrieval surface until the user confirms it. Title and
+    /// content normalisation, the suppression check, the same-transaction
+    /// outbox/audit rows and the bounded rebuild request are shared with
+    /// [`Self::upsert`]. `expected_revision` is meaningless (there is nothing to
+    /// revise) and is ignored; a supplied `entry_id` is rejected before any write
+    /// because an agent may not modify an existing entry.
+    ///
+    /// # Errors
+    ///
+    /// `memory_invalid_query` for a supplied `entry_id`, a demand/unknown kind or
+    /// an invalid intent; `validation_error` for an empty/oversized title or
+    /// content; `memory_suppressed` when the identity was forgotten; storage
+    /// errors from the single transaction.
+    pub fn upsert_agent(&self, request: &MemoryUpsertRequest) -> Result<Value> {
+        if request.entry_id.is_some() {
+            return Err(IwError::new(
+                ErrorCode::MemoryInvalidQuery,
+                "an agent may only create a new memory entry",
+            )
+            .with_detail("field", "entry_id"));
+        }
+        let now = self.now();
+        let actor = request.actor.trim().to_owned();
+        let intent = request
+            .intent
+            .as_deref()
+            .map(MemoryIntent::parse)
+            .transpose()?;
+        let kind = MemoryKind::parse(&request.kind)?;
+        self.db.write(|tx| {
+            let mut create = EntryCreate::new(kind, &request.title, &request.content);
+            create.intent = intent;
+            if let Some(subject) = request.subject.as_deref() {
+                create.subject = subject;
+            }
+            create.status = MemoryStatus::Candidate;
+            create.origin = ActorKind::Agent;
+            create.security_level = SecurityLevel::Normal;
+            create.cloud_policy = CloudPolicy::LocalOnly;
+            create.actor = &actor;
+            let created = self.entries().create(tx, &create, now)?;
+            request_rebuild_job(tx, now);
+            Ok(created)
+        })
+    }
+
+    /// Propose bounded session-end candidate preferences.
+    ///
+    /// Off by default (`memory_settings.session_preference_candidates`). While
+    /// the gate is closed, or the session has fewer than two persisted user
+    /// turns, the call writes nothing and reports a stable `skipped_reason`.
+    /// Otherwise at most three labels with at least two cited entries become
+    /// `candidate` preferences built from a deterministic template plus one
+    /// `message` evidence link; a repeated call for the same semantic identity
+    /// only re-links that (idempotent) evidence. The title/body never contain
+    /// query text, model answers or cited entry content, and candidates stay out
+    /// of context and retrieval until the user confirms them.
+    ///
+    /// # Errors
+    ///
+    /// Storage errors from the single all-or-nothing transaction; labels with an
+    /// unsupported subject type or fewer than two cited entries are ignored.
+    pub fn propose_session_preferences(
+        &self,
+        request: &SessionPreferenceRequest,
+    ) -> Result<SessionPreferenceOutcome> {
+        let now = self.now();
+        self.db
+            .write(|tx| propose_session_preferences_in(tx, &self.data_dir, request, now))
     }
 
     /// Apply trusted `confirm` / `reject` / `pin` / `unpin`.

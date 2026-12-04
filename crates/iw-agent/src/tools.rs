@@ -1,4 +1,5 @@
-//! Real information tools bound to [`InfoPort`] and [`MemoryReadPort`].
+//! Real information tools bound to [`InfoPort`], [`MemoryReadPort`] and
+//! [`MemoryWritePort`].
 //!
 //! [`build_info_tools`] is the only place the agent layer attaches real
 //! capabilities to the registry. Every handler is deliberately thin: it
@@ -19,6 +20,11 @@
 //! * `memory_find`/`memory_read` are registered only when `allow_memory` is set
 //!   *and* a [`MemoryReadPort`] is supplied. They require the separate
 //!   `memory:read` scope, which is never implied by `info:read`.
+//! * `memory_upsert`/`memory_feedback` are registered when a
+//!   [`MemoryWritePort`] is supplied. They are `high_write` under the separate
+//!   `memory:write` scope and always require explicit confirmation, so the
+//!   registry's `allow_writes` check and the confirmation gate both have to pass
+//!   before the model can write memory.
 //!
 //! ## Stable tool payloads
 //!
@@ -36,6 +42,8 @@
 //! | `info_update` | `{ok, item_id, revision, item}` |
 //! | `memory_find` | `{ok, count, entries, offset}` |
 //! | `memory_read` | `{ok, reference, current, content, entry}` |
+//! | `memory_upsert` | `{ok, entry}` |
+//! | `memory_feedback` | `{ok, entry}` |
 //!
 //! The jobs payload wraps the single job returned by
 //! [`InfoPort::job_status`]; unlike the Python multi-job tool this port can
@@ -43,9 +51,11 @@
 //!
 //! ## Persistent-memory audit whitelists
 //!
-//! Memory tools record only numeric budgets (`{limit, offset}`) and a fixed
-//! flat whitelist of error details. Query text, references, titles, content
-//! and cursors never reach the audit log even though the model supplied them.
+//! Memory tools record only numeric budgets (`{limit, offset}`), the upsert
+//! `{kind, intent}` / feedback `{entry_id, action, expected_revision}` pairs and
+//! a fixed flat whitelist of error details. Query text, references, titles,
+//! content, cursors and memory bodies never reach the audit log even though the
+//! model supplied them.
 
 use std::sync::Arc;
 
@@ -57,7 +67,7 @@ use iw_domain::{IwError, Result};
 use iw_rag::{AnswerMode, SearchMode};
 use serde_json::{json, Value};
 
-use crate::contracts::{InfoPort, MemoryReadPort, Risk, ToolSpec};
+use crate::contracts::{InfoPort, MemoryReadPort, MemoryWritePort, Risk, ToolSpec};
 use crate::registry::ToolRegistry;
 
 /// Scope required by the four read-only information tools.
@@ -66,6 +76,8 @@ pub const READ_SCOPE: &str = "info:read";
 pub const WRITE_SCOPE: &str = "info:write";
 /// Scope required by the optional persistent-memory read tools.
 pub const MEMORY_READ_SCOPE: &str = "memory:read";
+/// Scope required by the optional persistent-memory write tools.
+pub const MEMORY_WRITE_SCOPE: &str = "memory:write";
 
 /// Default `info_search` hit limit (matches the Python tool).
 pub const DEFAULT_SEARCH_LIMIT: u32 = 10;
@@ -120,6 +132,10 @@ const MAX_NARRATIVE_TITLE_CHARS: usize = 200;
 const MAX_NARRATIVE_PURPOSE_CHARS: usize = 500;
 /// Longest narrative summary kept for the model.
 const MAX_NARRATIVE_SUMMARY_CHARS: usize = 800;
+/// Longest memory title accepted by `memory_upsert`.
+const MAX_MEMORY_TITLE_CHARS: u32 = 200;
+/// Longest memory content accepted by `memory_upsert`.
+const MAX_MEMORY_CONTENT_CHARS: u32 = 2_000;
 
 /// Item metadata exposed by `info_get` and the write tools.
 const ITEM_KEYS: [&str; 13] = [
@@ -215,6 +231,21 @@ const MEMORY_READ_ENTRY_KEYS: [&str; 10] = [
 /// Audit whitelist for memory tools: numeric budgets only.
 const MEMORY_AUDIT_ARGUMENTS: [&str; 2] = ["limit", "offset"];
 
+/// Audit whitelist for `memory_upsert`: the kind and the optional intent only.
+///
+/// `title` and `content` are deliberately absent: they are the user's semantic
+/// content and must never reach the audit log.
+const MEMORY_UPSERT_AUDIT_ARGUMENTS: [&str; 2] = ["kind", "intent"];
+
+/// Audit whitelist for `memory_feedback`: the entry, the action and the revision.
+const MEMORY_FEEDBACK_AUDIT_ARGUMENTS: [&str; 3] = ["entry_id", "action", "expected_revision"];
+
+/// The entry kinds an agent may ask to remember.
+const MEMORY_WRITE_KINDS: [&str; 2] = ["preference", "note"];
+
+/// The only feedback actions an agent may perform (a user stays authoritative).
+const MEMORY_WRITE_ACTIONS: [&str; 2] = ["confirm", "pin"];
+
 /// Error-detail whitelist for memory tools: flat, non-content metadata only.
 const MEMORY_AUDIT_DETAILS: [&str; 13] = [
     "audience",
@@ -241,6 +272,8 @@ const CAPTURE_DESCRIPTION: &str =
 const UPDATE_DESCRIPTION: &str = "Update an item's title/summary/category/tags using its current revision for optimistic concurrency. Requires write permission and explicit confirmation.";
 const MEMORY_FIND_DESCRIPTION: &str = "Find semantic memories the user has stored (notes, preferences, learned demand summaries). Returns entry ids, titles, status and opaque refs; use memory_read for content. Requires the memory:read scope.";
 const MEMORY_READ_DESCRIPTION: &str = "Read one stored semantic memory by its opaque reference (from memory_find). Returns the revision text and an entry summary. Requires the memory:read scope.";
+const MEMORY_UPSERT_DESCRIPTION: &str = "Propose one new memory entry (a preference or a note) for the user to confirm. The entry starts as a candidate and stays invisible to retrieval and context until the user confirms it. Ask the user first: this is a high-risk write that the host must explicitly confirm, and it never modifies an existing entry. Requires the memory:write scope.";
+const MEMORY_FEEDBACK_DESCRIPTION: &str = "Confirm or pin one stored memory entry using its current revision. Confirming activates a candidate so later runs may use it; an agent may never reject or unpin. Requires the memory:write scope and explicit confirmation.";
 const CATEGORIES_DESCRIPTION: &str = "List the categories of the local library with their visible item counts, largest first. Use it to learn the category vocabulary before filtering info_search.";
 const NARRATIVES_FOR_ITEM_DESCRIPTION: &str = "List the narratives (recurring projects or topics, with the purpose they serve) that contain one item. Use it when the question asks what an item is for or which bigger topic it belongs to.";
 const RELATIONS_FOR_ITEM_DESCRIPTION: &str = "List the items related to one item with the relation kind, score and the shared category or tags behind the link. Use it when the question asks what else is related to an item.";
@@ -253,6 +286,12 @@ const ENTITY_SEARCH_DESCRIPTION: &str = "Semantic search over the library's pipe
 /// Write tools are registered only when `allow_writes` is true; registration is
 /// not permission — the registry still enforces scopes and confirmation.
 ///
+/// `memory_write` supplies the optional memory-write seam. When it is present the
+/// two memory write tools are registered (and the caller is expected to grant
+/// `memory:write`); they stay subject to the registry's `policy.allow_writes`
+/// check and to explicit confirmation on every call, so a read-only policy still
+/// denies them and an unconfirmed call is rejected before the port is reached.
+///
 /// # Errors
 ///
 /// `internal_error` when a static tool definition is malformed (a programming
@@ -260,6 +299,7 @@ const ENTITY_SEARCH_DESCRIPTION: &str = "Semantic search over the library's pipe
 pub fn build_info_tools(
     info: Arc<dyn InfoPort>,
     memory: Option<Arc<dyn MemoryReadPort>>,
+    memory_write: Option<Arc<dyn MemoryWritePort>>,
     allow_writes: bool,
     allow_memory: bool,
 ) -> Result<ToolRegistry> {
@@ -271,7 +311,10 @@ pub fn build_info_tools(
         }
     }
     if allow_writes {
-        register_write_tools(&mut registry, info)?;
+        register_write_tools(&mut registry, Arc::clone(&info))?;
+    }
+    if let Some(memory_write) = memory_write {
+        register_memory_write_tools(&mut registry, memory_write)?;
     }
     Ok(registry)
 }
@@ -595,6 +638,110 @@ fn register_memory_tools(
             }),
         )?,
         move |arguments, _context| handle_memory_read(memory.as_ref(), arguments),
+    )?;
+    Ok(())
+}
+
+/// Register the two confirmed memory-write tools.
+///
+/// Both are `high_write` under `memory:write` and set
+/// `require_confirmation = true`, so a call is denied before the port is reached
+/// unless the host explicitly confirmed that tool for the invocation. Audit
+/// whitelists keep `title`/`content` out of the audit log.
+fn register_memory_write_tools(
+    registry: &mut ToolRegistry,
+    memory_write: Arc<dyn MemoryWritePort>,
+) -> Result<()> {
+    let write_spec = |name: &str,
+                      description: &str,
+                      audit_arguments: &[&str],
+                      parameters: Value|
+     -> Result<ToolSpec> {
+        let mut spec = ToolSpec::new(
+            name,
+            description,
+            Risk::HighWrite,
+            [MEMORY_WRITE_SCOPE],
+            object_schema(parameters)?,
+        )?;
+        spec.require_confirmation = true;
+        spec.audit_arguments = Some(
+            audit_arguments
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+        );
+        spec.audit_error_details = Some(
+            MEMORY_AUDIT_DETAILS
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+        );
+        Ok(spec)
+    };
+
+    let upsert = Arc::clone(&memory_write);
+    registry.register(
+        write_spec(
+            "memory_upsert",
+            MEMORY_UPSERT_DESCRIPTION,
+            &MEMORY_UPSERT_AUDIT_ARGUMENTS,
+            json!({
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": MEMORY_WRITE_KINDS,
+                        "description": "preference (a durable user preference) or note (a fact worth remembering).",
+                    },
+                    "title": {
+                        "type": "string",
+                        "maxLength": MAX_MEMORY_TITLE_CHARS,
+                        "description": "Short title the user will recognize the memory by.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "maxLength": MAX_MEMORY_CONTENT_CHARS,
+                        "description": "The memory itself, in one or two sentences.",
+                    },
+                    "intent": {
+                        "type": "string",
+                        "description": "Optional purpose label, e.g. retrieve, summarize or organize.",
+                    },
+                },
+                "required": ["kind", "title", "content"],
+            }),
+        )?,
+        move |arguments, _context| handle_memory_upsert(upsert.as_ref(), arguments),
+    )?;
+
+    registry.register(
+        write_spec(
+            "memory_feedback",
+            MEMORY_FEEDBACK_DESCRIPTION,
+            &MEMORY_FEEDBACK_AUDIT_ARGUMENTS,
+            json!({
+                "type": "object",
+                "properties": {
+                    "entry_id": {
+                        "type": "string",
+                        "description": "Entry id returned by memory_find or memory_upsert.",
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": MEMORY_WRITE_ACTIONS,
+                        "description": "confirm (activate the candidate) or pin (keep it in front).",
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The revision the model believes is current.",
+                    },
+                },
+                "required": ["entry_id", "action", "expected_revision"],
+            }),
+        )?,
+        move |arguments, _context| handle_memory_feedback(memory_write.as_ref(), arguments),
     )?;
     Ok(())
 }
@@ -1278,6 +1425,41 @@ fn handle_memory_read(memory: &dyn MemoryReadPort, arguments: &JsonMap) -> Resul
 // ----------------------------------------------------------------------
 // Write handlers
 // ----------------------------------------------------------------------
+
+fn handle_memory_upsert(memory: &dyn MemoryWritePort, arguments: &JsonMap) -> Result<Value> {
+    let kind = required_text(arguments, "kind")?.to_ascii_lowercase();
+    if !MEMORY_WRITE_KINDS.contains(&kind.as_str()) {
+        return Err(IwError::validation(
+            "kind",
+            "kind must be preference or note",
+        ));
+    }
+    let title = required_text(arguments, "title")?;
+    let content = required_text(arguments, "content")?;
+    let intent = optional_text(arguments, "intent")?;
+    let entry = memory.upsert(&kind, &title, &content, intent.as_deref())?;
+    Ok(json!({
+        "ok": true,
+        "entry": subset(&entry, &MEMORY_ENTRY_KEYS),
+    }))
+}
+
+fn handle_memory_feedback(memory: &dyn MemoryWritePort, arguments: &JsonMap) -> Result<Value> {
+    let entry_id = required_text(arguments, "entry_id")?;
+    let action = required_text(arguments, "action")?.to_ascii_lowercase();
+    if !MEMORY_WRITE_ACTIONS.contains(&action.as_str()) {
+        return Err(IwError::validation(
+            "action",
+            "action must be confirm or pin",
+        ));
+    }
+    let expected_revision = positive_u32(arguments, "expected_revision")?;
+    let entry = memory.feedback(&entry_id, &action, expected_revision)?;
+    Ok(json!({
+        "ok": true,
+        "entry": subset(&entry, &MEMORY_ENTRY_KEYS),
+    }))
+}
 
 fn handle_capture(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
     // Preserve the caller's text verbatim (Python does too) but reject

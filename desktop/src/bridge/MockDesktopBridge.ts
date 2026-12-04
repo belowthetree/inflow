@@ -41,6 +41,16 @@ import type {
   JobDetails,
   JobStatus,
   LibraryItem,
+  MemoryClearBehaviorHistoryInput,
+  MemoryClearBehaviorHistoryResult,
+  MemoryConfirmationInput,
+  MemoryConfirmationResult,
+  MemoryEntryDetail,
+  MemoryEntryPage,
+  MemoryEntrySummary,
+  MemoryFeedbackInput,
+  MemorySettingsInput,
+  MemorySettingsView,
   ApiKeySource,
   ModelList,
   ModelListInput,
@@ -122,6 +132,63 @@ const MOCK_HIT_SCORE = 1;
  * 语义相似度。
  */
 const MOCK_RELATION_SCORE = 0.4;
+
+/**
+ * 记忆层既有的一次性确认操作白名单，与核心 `CONFIRMATION_OPERATIONS` 一致。
+ *
+ * Mock 只按这份名单校验 `memoryRequestConfirmation` 的 `operation`，不执行
+ * 任何真实副作用（遗忘、重建、清除都只发生在真实核心）。
+ */
+const MOCK_CONFIRMATION_OPERATIONS = [
+  "memory_forget",
+  "memory_rebuild",
+  "memory_clear_behavior_history",
+  "memory_clear_all",
+  "memory_release_suppression",
+];
+
+/** 记忆条目反馈动作，与核心 `MemoryFeedbackAction` 一致。 */
+const MOCK_FEEDBACK_ACTIONS = ["confirm", "reject", "pin", "unpin"];
+
+/** 记忆正文单页码点数，与核心 `MemoryService::read` 的默认读页一致。 */
+const MOCK_MEMORY_READ_PAGE = 2_000;
+
+/** Agent 写工具白名单，与核心 `WRITE_TOOLS` 一致。 */
+const MOCK_WRITE_TOOLS = [
+  "info_capture",
+  "info_update",
+  "memory_upsert",
+  "memory_feedback",
+];
+
+/**
+ * 校验逐次写授权，与核心桌面 facade 同规则。
+ *
+ * 缺省或空数组 = 只读；名字去 trim 后必须属于写工具白名单；原始数组超过 4 个
+ * （即去重前已超上限）与未知名字都抛同一个 `validation_error`。Mock 仍不执行
+ * 任何写入：这里只让预览的失败路径与核心一致。
+ */
+function validateConfirmedTools(confirmedTools?: string[]): void {
+  if (!confirmedTools || confirmedTools.length === 0) {
+    return;
+  }
+  if (confirmedTools.length > MOCK_WRITE_TOOLS.length) {
+    throw new DesktopBridgeError(
+      "最多只能确认 4 个 Agent 写工具。",
+      "validation_error",
+      { field: "confirmed_tools" },
+    );
+  }
+  for (const name of confirmedTools) {
+    if (!MOCK_WRITE_TOOLS.includes(name.trim())) {
+      throw new DesktopBridgeError(
+        "确认的 Agent 写工具不在白名单内。",
+        "validation_error",
+        { field: "confirmed_tools" },
+      );
+    }
+  }
+}
 
 /** 浏览器预览的演示模型目录：不联网，也不代表提供商真实列表。 */
 const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
@@ -274,6 +341,25 @@ export class MockDesktopBridge implements DesktopBridge {
       messages: AgentSessionMessage[];
     }
   >();
+  /**
+   * 浏览器预览的记忆设置与条目；与核心一样只存在内存，刷新即丢失。
+   *
+   * 条目正文只在这个 Map 里，`memoryFind` 的列表投影永远不含它；
+   * `memoryRead` 是读出正文的唯一入口。
+   */
+  private memorySettings: MemorySettingsView = {
+    demandCollectionEnabled: true,
+    storeQueryText: false,
+    sessionPreferenceCandidates: false,
+    settingsRevision: 1,
+    defaults: true,
+  };
+  private memoryEntries: MemoryEntrySummary[] = [];
+  private memoryBodies = new Map<string, string>();
+  /**
+   * 一次性确认令牌：只在内存里，不写 `localStorage`、不写日志；消费即删除。
+   */
+  private memoryTokens = new Map<string, { operation: string; used: boolean }>();
   private storageSettings: StorageSettings = {
     dataDir: "mock://memory/infoworld",
     defaultDataDir: "mock://memory/infoworld",
@@ -296,6 +382,7 @@ export class MockDesktopBridge implements DesktopBridge {
       this.items = buildSeedItems(this.now());
       // 叙事成员只引用上面这批演示条目；seed=false 时没有条目也就没有叙事。
       this.narratives = buildSeedNarratives(this.now());
+      this.seedMemoryEntries();
     }
     if (options.seedProviders ?? true) {
       this.providers = [
@@ -315,11 +402,14 @@ export class MockDesktopBridge implements DesktopBridge {
 
   async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
     await this.wait();
+    // 与核心同规则校验逐次写授权；Mock 仍然只读，不执行写入。
+    validateConfirmedTools(input.confirmedTools);
     return this.buildAgentResult(input);
   }
 
   async agentStart(input: AgentStartInput): Promise<AgentRunStarted> {
     await this.wait();
+    validateConfirmedTools(input.confirmedTools);
     const result = this.buildAgentResult(input);
     const answer = result.answer ?? "";
     const events: AgentStreamEvent[] = [
@@ -462,6 +552,260 @@ export class MockDesktopBridge implements DesktopBridge {
         citations: message.citations.map((citation) => ({ ...citation })),
       })),
     };
+  }
+
+  async getMemorySettings(): Promise<MemorySettingsView> {
+    await this.wait();
+    return { ...this.memorySettings };
+  }
+
+  async updateMemorySettings(
+    input: MemorySettingsInput,
+  ): Promise<MemorySettingsView> {
+    await this.wait();
+    if (
+      input.demandCollectionEnabled === undefined &&
+      input.storeQueryText === undefined &&
+      input.sessionPreferenceCandidates === undefined
+    ) {
+      throw new DesktopBridgeError("至少需要一个记忆设置字段。", "validation_error", {
+        field: "settings",
+      });
+    }
+    this.memorySettings = {
+      demandCollectionEnabled:
+        input.demandCollectionEnabled ?? this.memorySettings.demandCollectionEnabled,
+      storeQueryText:
+        input.storeQueryText ?? this.memorySettings.storeQueryText,
+      sessionPreferenceCandidates:
+        input.sessionPreferenceCandidates ??
+        this.memorySettings.sessionPreferenceCandidates,
+      settingsRevision: this.memorySettings.settingsRevision + 1,
+      defaults: false,
+    };
+    return { ...this.memorySettings };
+  }
+
+  async memoryRequestConfirmation(
+    input: MemoryConfirmationInput,
+  ): Promise<MemoryConfirmationResult> {
+    await this.wait();
+    // 与核心一致的确认操作白名单；Mock 只签发票，不执行副作用。
+    if (!MOCK_CONFIRMATION_OPERATIONS.includes(input.operation)) {
+      throw new DesktopBridgeError("未知的一次性确认操作。", "validation_error", {
+        field: "operation",
+      });
+    }
+    const token = `mock-token-${this.nextId()}`;
+    this.memoryTokens.set(token, { operation: input.operation, used: false });
+    return { token, operation: input.operation };
+  }
+
+  async memoryClearBehaviorHistory(
+    input: MemoryClearBehaviorHistoryInput,
+  ): Promise<MemoryClearBehaviorHistoryResult> {
+    await this.wait();
+    const issued = this.memoryTokens.get(input.confirmationToken);
+    if (
+      !issued ||
+      issued.used ||
+      issued.operation !== "memory_clear_behavior_history"
+    ) {
+      throw new DesktopBridgeError(
+        "一次性确认令牌无效或已使用。",
+        "memory_confirmation_required",
+      );
+    }
+    // 令牌一次性：消费即删除，重放与核心一样失败关闭。
+    this.memoryTokens.delete(input.confirmationToken);
+    return {
+      clearedEvents: 0,
+      clearedDerivedDemands: 0,
+      keptEntries: this.memoryEntries.length,
+      occurredAt: this.now().toISOString(),
+    };
+  }
+
+  async memoryFind(
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<MemoryEntryPage> {
+    await this.wait();
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new DesktopBridgeError("limit 必须是 1–100 的整数。", "validation_error", {
+        field: "limit",
+      });
+    }
+    const offset = this.memoryCursorOffset(options.cursor);
+    const entries = this.memoryEntries
+      .slice(offset, offset + limit)
+      .map((entry) => ({ ...entry }));
+    const nextOffset = offset + entries.length;
+    return {
+      entries,
+      count: entries.length,
+      limit,
+      cursor:
+        nextOffset < this.memoryEntries.length
+          ? `mock-memory-cursor:${nextOffset}`
+          : null,
+    };
+  }
+
+  async memoryRead(
+    reference: string,
+    offset = 0,
+  ): Promise<MemoryEntryDetail> {
+    await this.wait();
+    const entry = this.memoryEntries.find(
+      (candidate) => candidate.ref === reference,
+    );
+    if (!entry) {
+      throw new DesktopBridgeError("记忆引用无效或版本已变化。", "memory_invalid_ref");
+    }
+    // 与核心一致：按 Unicode 码点偏移切一页，读完时 nextOffset 为 null。
+    const characters = Array.from(this.memoryBodies.get(entry.entryId) ?? "");
+    const start = Math.min(Math.max(0, offset), characters.length);
+    const end = Math.min(start + MOCK_MEMORY_READ_PAGE, characters.length);
+    return {
+      entry: { ...entry },
+      content: characters.slice(start, end).join(""),
+      // Mock 不保留历史版本：已知的引用都指向当前版本。
+      current: true,
+      nextOffset: end < characters.length ? end : null,
+    };
+  }
+
+  async memoryFeedback(
+    input: MemoryFeedbackInput,
+  ): Promise<MemoryEntrySummary> {
+    await this.wait();
+    const index = this.memoryEntries.findIndex(
+      (candidate) => candidate.entryId === input.entryId,
+    );
+    if (index < 0) {
+      throw new DesktopBridgeError("记忆条目不存在。", "memory_not_found");
+    }
+    if (!MOCK_FEEDBACK_ACTIONS.includes(input.action)) {
+      throw new DesktopBridgeError("未知的记忆反馈操作。", "validation_error", {
+        field: "action",
+      });
+    }
+    const entry = this.memoryEntries[index];
+    if (entry.revision !== input.expectedRevision) {
+      throw new DesktopBridgeError("记忆条目版本冲突。", "memory_revision_conflict");
+    }
+    const revision = entry.revision + 1;
+    const updated: MemoryEntrySummary = {
+      ...entry,
+      status:
+        input.action === "reject"
+          ? "rejected"
+          : input.action === "confirm"
+            ? "active"
+            : entry.status,
+      pinned:
+        input.action === "pin"
+          ? true
+          : input.action === "unpin"
+            ? false
+            : entry.pinned,
+      // reject 清掉确认；confirm 建立确认；pin/unpin 保留原有确认（与核心一致）。
+      userConfirmed:
+        input.action === "reject"
+          ? false
+          : input.action === "confirm"
+            ? true
+            : entry.userConfirmed,
+      revision,
+      updatedAt: this.now().toISOString(),
+      // 引用绑定版本：旧引用不会读到新版本。
+      ref: `mock-mem:${entry.entryId}:${revision}`,
+    };
+    this.memoryEntries[index] = updated;
+    return { ...updated };
+  }
+
+  /** Mock 的记忆游标：只是条目偏移，越界或未知都按核心的过期错误处理。 */
+  private memoryCursorOffset(cursor?: string): number {
+    if (!cursor) {
+      return 0;
+    }
+    const prefix = "mock-memory-cursor:";
+    const raw = cursor.startsWith(prefix)
+      ? Number(cursor.slice(prefix.length))
+      : Number.NaN;
+    if (
+      !Number.isInteger(raw) ||
+      raw < 0 ||
+      raw > this.memoryEntries.length
+    ) {
+      throw new DesktopBridgeError("记忆游标已过期。", "memory_cursor_expired");
+    }
+    return raw;
+  }
+
+  /** 浏览器预览的演示记忆条目：正文只在内存，随实例销毁。 */
+  private seedMemoryEntries(): void {
+    const now = this.now();
+    const seeded: Array<{
+      id: string;
+      kind: string;
+      status: string;
+      origin: string;
+      intent: string | null;
+      evidenceState: string;
+      body: string;
+      confirmed: boolean;
+    }> = [
+      {
+        id: "mem-preference-1",
+        kind: "preference",
+        status: "active",
+        origin: "user",
+        intent: "organize",
+        evidenceState: "supported",
+        body: "偏好演示：回答先给结论，再给要点。",
+        confirmed: true,
+      },
+      {
+        id: "mem-note-1",
+        kind: "note",
+        status: "active",
+        origin: "user",
+        intent: null,
+        evidenceState: "missing",
+        body: "笔记演示：周报在每周五下午提交。",
+        confirmed: false,
+      },
+      {
+        id: "mem-candidate-1",
+        kind: "preference",
+        status: "candidate",
+        origin: "rule",
+        intent: null,
+        evidenceState: "supported",
+        body: "候选演示：会话结束后生成的偏好候选，等待用户确认。",
+        confirmed: false,
+      },
+    ];
+    this.memoryEntries = seeded.map((entry, index) => {
+      this.memoryBodies.set(entry.id, entry.body);
+      return {
+        entryId: entry.id,
+        kind: entry.kind,
+        status: entry.status,
+        origin: entry.origin,
+        isDerived: entry.origin === "rule",
+        pinned: false,
+        userConfirmed: entry.confirmed,
+        intent: entry.intent,
+        evidenceState: entry.evidenceState,
+        revision: 1,
+        updatedAt: new Date(now.getTime() - index * 60_000).toISOString(),
+        ref: `mock-mem:${entry.id}:1`,
+      };
+    });
   }
 
   private recordUserMessage(sessionId: string, question: string): void {

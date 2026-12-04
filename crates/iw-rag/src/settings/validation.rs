@@ -69,6 +69,16 @@ pub const MAX_LABEL_BOOST: f64 = 2.0;
 /// Highest accepted `vector_min_similarity`.
 pub const MAX_VECTOR_MIN_SIMILARITY: f64 = 1.0;
 
+/// Highest accepted `memory_demand_boost` (`0` turns the boost off).
+pub const MAX_MEMORY_DEMAND_BOOST: f64 = 1.0;
+
+/// Lowest accepted `memory_demand_limit` (one demand is still useful).
+pub const MIN_MEMORY_DEMAND_LIMIT: u32 = 1;
+
+/// Highest accepted `memory_demand_limit`: a page of five is the default and
+/// twenty keeps the post-fusion walk bounded.
+pub const MAX_MEMORY_DEMAND_LIMIT: u32 = 20;
+
 /// Wire names of the three saved provider kinds.
 const PROVIDER_KIND_NAMES: [&str; 3] = ["opencode_go", "openai_compatible", "ollama"];
 
@@ -122,7 +132,7 @@ pub(super) const PROVIDER_FIELDS: [&str; 10] = [
 
 /// Fields accepted by [`RagSettings::from_dict`] (`version` and `llm` are
 /// tolerated for stored/legacy payloads only).
-pub(super) const RAG_SETTINGS_FIELDS: [&str; 13] = [
+pub(super) const RAG_SETTINGS_FIELDS: [&str; 15] = [
     "embedding",
     "providers",
     "active_provider",
@@ -134,13 +144,15 @@ pub(super) const RAG_SETTINGS_FIELDS: [&str; 13] = [
     "recency_half_life_days",
     "label_boost",
     "vector_min_similarity",
+    "memory_demand_boost",
+    "memory_demand_limit",
     "version",
     "llm",
 ];
 
 /// Fields accepted by [`merge_rag_settings`]; notably **no** `providers`,
 /// `active_provider` or `api_key`.
-const MERGE_FIELDS: [&str; 10] = [
+const MERGE_FIELDS: [&str; 12] = [
     "embedding",
     "llm",
     "fts_candidate_limit",
@@ -151,6 +163,8 @@ const MERGE_FIELDS: [&str; 10] = [
     "recency_half_life_days",
     "label_boost",
     "vector_min_similarity",
+    "memory_demand_boost",
+    "memory_demand_limit",
 ];
 
 /// Validate and merge a partial settings update.
@@ -267,6 +281,24 @@ pub fn merge_rag_settings(current: &RagSettings, patch: &JsonMap) -> Result<RagS
         MAX_VECTOR_MIN_SIMILARITY,
     )? {
         merged.vector_min_similarity = value;
+    }
+    if let Some(value) = decode_number(
+        patch,
+        "memory_demand_boost",
+        "memory_demand_boost",
+        0.0,
+        MAX_MEMORY_DEMAND_BOOST,
+    )? {
+        merged.memory_demand_boost = value;
+    }
+    if let Some(value) = decode_u32(
+        patch,
+        "memory_demand_limit",
+        "memory_demand_limit",
+        MIN_MEMORY_DEMAND_LIMIT,
+        MAX_MEMORY_DEMAND_LIMIT,
+    )? {
+        merged.memory_demand_limit = value;
     }
     merged.normalize()
 }

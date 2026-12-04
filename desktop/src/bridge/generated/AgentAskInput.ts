@@ -3,5 +3,9 @@
 /**
  * One non-streaming Agent question. `sessionId` is optional just like the
  * pre-M7 command; the core generates an id when it is absent.
+ *
+ * `confirmedTools` is the per-call write grant: only the four write tools
+ * (`info_capture`, `info_update`, `memory_upsert`, `memory_feedback`) are
+ * accepted, and an absent or empty list keeps the run read-only.
  */
-export type AgentAskInput = { question: string, sessionId?: string, };
+export type AgentAskInput = { question: string, sessionId?: string, confirmedTools?: Array<string>, };

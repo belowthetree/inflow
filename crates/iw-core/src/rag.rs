@@ -26,6 +26,18 @@
 //! credential slot; an explicit `llm` request without an available provider is
 //! `llm_unavailable`, while `auto` honestly falls back to extractive answers.
 //!
+//! ## Memory demand boost
+//!
+//! `search_hybrid` optionally re-ranks the fused hits by the user's active
+//! memory demands ([`apply_memory_demand_boost`]); the weight and the read
+//! budget come from `rag_settings.memory_demand_boost` / `memory_demand_limit`.
+//! The default weight is `0`, which skips the memory read entirely and leaves
+//! the result bit-for-bit unchanged, and a failed read only drops the boost —
+//! retrieval never fails because memory is unavailable. `ask` / `ask_value`
+//! deliberately do **not** boost in this version: answers keep consuming the
+//! plain retrieval result so the `iw-rag` searcher and `AnswerService` stay
+//! untouched.
+//!
 //! ## Vector-index administration
 //!
 //! `vector_index_status` reports the same complete status shape Python's
@@ -39,6 +51,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chrono::SecondsFormat;
+use iw_agent::MemoryReadPort;
 use iw_domain::limits;
 use iw_domain::retrieval::SearchFilters;
 use iw_domain::{redact_sensitive, ErrorCode, IwError, Result};
@@ -68,6 +81,7 @@ use crate::dto::{
     EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
     EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, ModelProviderKind,
 };
+use crate::memory::CoreMemoryPort;
 use crate::wire::{to_value, ModelListWire, ModelProbeWire, ModelProviderWire, ModelSettingsWire};
 
 /// Stable wire names of the vector-index status when no generation exists.
@@ -142,9 +156,42 @@ impl IwCore {
         mode: SearchMode,
         filters: &SearchFilters,
     ) -> Result<Value> {
-        let payload = search_hybrid_value(&self.db_handle(), query, limit, mode, filters)?;
+        // The real memory port is built once per search; it is only read when a
+        // non-zero demand boost is configured.
+        let memory = CoreMemoryPort::new(self.memory_service().clone());
+        let payload = self.search_hybrid_with_port(Some(&memory), query, limit, mode, filters)?;
         self.record_search_event(query, filters);
         Ok(payload)
+    }
+
+    /// The body of [`IwCore::search_hybrid`] with the memory seam injected.
+    ///
+    /// Production passes the core's real [`CoreMemoryPort`]. The test seam
+    /// below passes a fake so the memory-demand wiring can be asserted without
+    /// a real event projection.
+    fn search_hybrid_with_port(
+        &self,
+        memory: Option<&dyn MemoryReadPort>,
+        query: &str,
+        limit: u32,
+        mode: SearchMode,
+        filters: &SearchFilters,
+    ) -> Result<Value> {
+        search_hybrid_value_with_memory(&self.db_handle(), memory, query, limit, mode, filters)
+    }
+
+    /// Test seam: run exactly what [`IwCore::search_hybrid`] runs, but with an
+    /// injected memory port instead of the core's real one.
+    #[cfg(test)]
+    pub(crate) fn search_hybrid_with_memory_for_tests(
+        &self,
+        memory: &dyn MemoryReadPort,
+        query: &str,
+        limit: u32,
+        mode: SearchMode,
+        filters: &SearchFilters,
+    ) -> Result<Value> {
+        self.search_hybrid_with_port(Some(memory), query, limit, mode, filters)
     }
 
     /// Semantic search over pipeline entities (categories, tags, narratives).
@@ -1046,6 +1093,40 @@ pub(crate) fn pipeline_chat_provider(
 ///
 /// Shared by [`IwCore::search_hybrid`] and the agent `InfoPort` adapter so both
 /// paths use exactly one retrieval implementation.
+///
+/// The optional `memory` seam is used only when `memory_demand_boost > 0`; at
+/// the default weight no demand is read at all, so results are bit-for-bit the
+/// plain RRF order. A failed demand read is swallowed on purpose: memory is a
+/// ranking hint, never a retrieval dependency. Without a seam this is exactly
+/// [`search_hybrid_value`].
+pub(crate) fn search_hybrid_value_with_memory(
+    db: &Arc<Db>,
+    memory: Option<&dyn MemoryReadPort>,
+    query: &str,
+    limit: u32,
+    mode: SearchMode,
+    filters: &SearchFilters,
+) -> Result<Value> {
+    let Some(memory) = memory else {
+        return search_hybrid_value(db, query, limit, mode, filters);
+    };
+    let settings = load_rag_state(db)?;
+    let searcher = hybrid_searcher(db, &settings)?;
+    let mut result = searcher.search(query, limit, mode, filters, None)?;
+    if settings.memory_demand_boost > 0.0 {
+        // The empty window list means the memory layer's own 7/30/90 set.
+        if let Ok(demands) = memory.demands(&[], settings.memory_demand_limit) {
+            apply_memory_demand_boost(&mut result, &demands, settings.memory_demand_boost);
+        }
+    }
+    Ok(hybrid_result_value(&result))
+}
+
+/// Run hybrid retrieval without any memory seam (the original behaviour).
+///
+/// Public retrieval paths pass the real port through
+/// [`search_hybrid_value_with_memory`]; this stays the one implementation for
+/// callers that have no memory to read and never applies the demand boost.
 pub(crate) fn search_hybrid_value(
     db: &Arc<Db>,
     query: &str,
@@ -1057,6 +1138,172 @@ pub(crate) fn search_hybrid_value(
     let searcher = hybrid_searcher(db, &settings)?;
     let result = searcher.search(query, limit, mode, filters, None)?;
     Ok(hybrid_result_value(&result))
+}
+
+/// One active demand's decayed weight and its `(type, value)` subject filters.
+struct DemandWeight {
+    weight: f64,
+    subjects: Vec<(String, String)>,
+}
+
+/// The lowercase label set one hit can be matched against.
+struct HitLabels {
+    category: Option<String>,
+    tags: Vec<String>,
+    primary_type: String,
+    item_id: String,
+}
+
+impl HitLabels {
+    /// Pre-lowercase the hit's mappable fields once per hit.
+    fn new(hit: &HybridHit) -> Self {
+        Self {
+            category: hit.category.as_deref().map(cleaned_label),
+            tags: hit.tags.iter().map(|tag| cleaned_label(tag)).collect(),
+            primary_type: cleaned_label(hit.primary_type.as_str()),
+            item_id: cleaned_label(&hit.item_id.to_string()),
+        }
+    }
+
+    /// Whether any of the demand's subjects names this hit.
+    fn matches(&self, subjects: &[(String, String)]) -> bool {
+        subjects
+            .iter()
+            .any(|(subject_type, value)| match subject_type.as_str() {
+                "category" => self.category.as_deref() == Some(value.as_str()),
+                "tag" => self.tags.iter().any(|tag| tag == value),
+                "primary_type" => self.primary_type == *value,
+                "item" => self.item_id == *value,
+                // source / source_kind / source_app / storage_mode / mime_type and
+                // every other (or future) type simply do not match in this version.
+                _ => false,
+            })
+    }
+}
+
+/// Apply the optional memory-demand boost to one fused result.
+///
+/// `demands` is the `memory_demands` payload. Only `status == "active"` entries
+/// are considered (candidate/archived/rejected are ignored); a demand's weight
+/// is the largest finite `windows[].decayed_score`, normalised against the
+/// strongest demand so every weight lands in `(0, 1]`. Each hit then takes the
+/// strongest weight among the demands it matches and is multiplied by
+/// `1 + boost * weight`; the final order is the searcher's own
+/// `score DESC, updated_at DESC, chunk_id ASC` comparator.
+///
+/// This is a pure, deterministic step: no clock, randomness, I/O or event
+/// recording, and `boost <= 0` returns before touching the result (so the
+/// default configuration is bit-for-bit unchanged). Every other field of the
+/// result, including the wire payload built from it, is left alone.
+pub(crate) fn apply_memory_demand_boost(
+    result: &mut HybridSearchResult,
+    demands: &Value,
+    boost: f64,
+) {
+    if boost <= 0.0 || !boost.is_finite() {
+        return;
+    }
+    let Some(items) = demands.get("demands").and_then(Value::as_array) else {
+        return;
+    };
+    let mut weighted: Vec<DemandWeight> = Vec::new();
+    for item in items {
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, cleaned_label);
+        if status != "active" {
+            continue;
+        }
+        let weight = demand_decayed_score(item);
+        if weight <= 0.0 {
+            continue;
+        }
+        let subjects = demand_subjects(item);
+        if subjects.is_empty() {
+            continue;
+        }
+        weighted.push(DemandWeight { weight, subjects });
+    }
+    let maximum = weighted
+        .iter()
+        .map(|demand| demand.weight)
+        .fold(0.0_f64, f64::max);
+    if maximum <= 0.0 {
+        return;
+    }
+    let mut changed = false;
+    for hit in &mut result.hits {
+        let labels = HitLabels::new(hit);
+        let mut matched = 0.0_f64;
+        for demand in &weighted {
+            let weight = demand.weight / maximum;
+            if weight > matched && labels.matches(&demand.subjects) {
+                matched = weight;
+            }
+        }
+        if matched > 0.0 {
+            hit.score *= 1.0 + boost * matched;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    // The exact comparator `HybridSearcher::fuse` uses after fusion.
+    result.hits.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| right.updated_at.cmp(&left.updated_at))
+            .then_with(|| left.chunk_id.cmp(&right.chunk_id))
+    });
+}
+
+/// The largest finite `decayed_score` over one demand's windows (`<= 0` when
+/// none is usable).
+fn demand_decayed_score(item: &Value) -> f64 {
+    item.get("windows")
+        .and_then(Value::as_array)
+        .map(|windows| {
+            windows
+                .iter()
+                .filter_map(|window| window.get("decayed_score").and_then(Value::as_f64))
+                .filter(|score| score.is_finite())
+                .fold(0.0_f64, f64::max)
+        })
+        .unwrap_or(0.0)
+}
+
+/// The demand's `{type, value}` filters, trimmed and ASCII-lowercased.
+///
+/// A `subject` array is the DTO's shape; a single object is tolerated because
+/// the comparison itself is defined on one filter.
+fn demand_subjects(item: &Value) -> Vec<(String, String)> {
+    let filters: Vec<&Value> = match item.get("subject") {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(object) if object.is_object() => vec![object],
+        _ => return Vec::new(),
+    };
+    filters
+        .iter()
+        .filter_map(|filter| {
+            let subject_type = filter
+                .get("type")
+                .and_then(Value::as_str)
+                .map(cleaned_label)?;
+            let value = filter
+                .get("value")
+                .and_then(Value::as_str)
+                .map(cleaned_label)?;
+            (!value.is_empty()).then_some((subject_type, value))
+        })
+        .collect()
+}
+
+/// Trim and ASCII-lowercase one label before comparison.
+fn cleaned_label(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
 }
 
 /// Answer one question over one database and return the wire payload.
@@ -1581,5 +1828,562 @@ mod tests {
         .expect("offline settings");
         assert!(provider.is_none());
         assert!(!remote);
+    }
+
+    // ------------------------------------------------------------------
+    // Memory-driven retrieval: demand boost (T5.3a)
+    // ------------------------------------------------------------------
+
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use chrono::{DateTime, Utc};
+    use iw_domain::enums::{CloudPolicy, ItemType, SecurityLevel};
+    use iw_domain::ids::{ChunkId, DocumentId, ItemId};
+
+    use crate::dto::CaptureTextInput;
+
+    /// A fixed lowercase hyphenated UUID for deterministic identifiers.
+    fn uuid_text(n: u128) -> String {
+        format!("00000000-0000-7000-8000-{n:012x}")
+    }
+
+    fn item_id(n: u128) -> ItemId {
+        ItemId::parse(&uuid_text(n), "item_id").expect("item id")
+    }
+
+    fn chunk_id(n: u128) -> ChunkId {
+        ChunkId::parse(&uuid_text(n), "chunk_id").expect("chunk id")
+    }
+
+    fn document_id(n: u128) -> DocumentId {
+        DocumentId::parse(&uuid_text(n), "document_id").expect("document id")
+    }
+
+    fn time(seconds: u32) -> DateTime<Utc> {
+        let text = format!("2026-01-01T00:00:{seconds:02}Z");
+        text.parse().expect("timestamp")
+    }
+
+    fn hit(
+        item: u128,
+        chunk: u128,
+        score: f64,
+        category: Option<&str>,
+        tags: &[&str],
+        updated_at: DateTime<Utc>,
+    ) -> HybridHit {
+        HybridHit {
+            item_id: item_id(item),
+            document_id: document_id(item),
+            chunk_id: chunk_id(chunk),
+            title: format!("hit-{item}"),
+            primary_type: ItemType::Note,
+            category: category.map(str::to_owned),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            snippet: String::new(),
+            content: String::new(),
+            score,
+            updated_at,
+            source_locator: None,
+            cloud_policy: CloudPolicy::LocalOnly,
+            security_level: SecurityLevel::Normal,
+            fts_rank: Some(1),
+            vector_rank: None,
+            vector_similarity: None,
+        }
+    }
+
+    fn result_with(hits: Vec<HybridHit>) -> HybridSearchResult {
+        HybridSearchResult {
+            query: "budget".to_owned(),
+            mode: SearchMode::Fts,
+            hits,
+            degraded: true,
+            degraded_reason: Some("vector_disabled".to_owned()),
+            vector: json!({"status": "disabled", "usable": false}),
+            channels: BTreeMap::from([("fts".to_owned(), 2)]),
+        }
+    }
+
+    fn window(score: Value) -> Value {
+        json!({"window_days": 7, "decayed_score": score})
+    }
+
+    fn demand(status: &str, subjects: Value, windows: Value) -> Value {
+        json!({
+            "entry_id": "entry-1",
+            "kind": "demand",
+            "status": status,
+            "subject": subjects,
+            "windows": windows,
+        })
+    }
+
+    fn active(subjects: Value, windows: Value) -> Value {
+        demand("active", subjects, windows)
+    }
+
+    fn fixture_demands(subject_type: &str, value: &str, score: f64) -> Value {
+        json!({"demands": [active(
+            json!([{"type": subject_type, "value": value}]),
+            json!([window(json!(score))]),
+        )]})
+    }
+
+    fn score_of(result: &HybridSearchResult, item: u128) -> f64 {
+        result
+            .hits
+            .iter()
+            .find(|hit| hit.item_id == item_id(item))
+            .expect("the hit exists")
+            .score
+    }
+
+    fn item_order(result: &HybridSearchResult) -> Vec<u128> {
+        result
+            .hits
+            .iter()
+            .map(|hit| {
+                let text = hit.item_id.to_string();
+                u128::from_str_radix(&text[24..], 16).expect("numeric suffix")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn demand_boost_matches_category_tag_primary_type_and_item() {
+        let mut unmatched = hit(5, 5, 0.5, Some("Other"), &["other"], time(0));
+        unmatched.primary_type = ItemType::Document;
+        let mut result = result_with(vec![
+            hit(1, 1, 0.5, Some("Work"), &["misc"], time(0)),
+            hit(2, 2, 0.5, Some("Misc"), &["Budget"], time(0)),
+            hit(3, 3, 0.5, None, &[], time(0)),
+            hit(10, 4, 0.5, None, &[], time(0)),
+            unmatched,
+        ]);
+        let demands = json!({"demands": [
+            active(json!([{"type": "category", "value": "  WORK "}]), json!([window(json!(1.0))])),
+            active(json!([{"type": "tag", "value": "budget"}]), json!([window(json!(1.0))])),
+            active(json!([{"type": "primary_type", "value": "Note"}]), json!([window(json!(1.0))])),
+            active(
+                json!([{"type": "item", "value": uuid_text(10).to_ascii_uppercase()}]),
+                json!([window(json!(1.0))]),
+            ),
+        ]});
+        apply_memory_demand_boost(&mut result, &demands, 0.5);
+
+        // Every mapped subject type matches after trim + ASCII lowercase; the
+        // strongest (and only) weight normalises to 1, so the multiplier is 1.5.
+        for item in [1, 2, 3, 10] {
+            assert!(
+                (score_of(&result, item) - 0.75).abs() < 1e-12,
+                "item {item} must be boosted"
+            );
+        }
+        assert_eq!(score_of(&result, 5), 0.5, "an unmatched hit is untouched");
+        assert_eq!(result.hits.len(), 5, "the boost never drops or adds hits");
+    }
+
+    #[test]
+    fn demand_boost_ignores_non_active_statuses() {
+        let mut result = result_with(vec![hit(1, 1, 0.5, Some("Work"), &[], time(0))]);
+        let matched = json!([{"type": "category", "value": "work"}]);
+        let windows = json!([window(json!(9.0))]);
+        let demands = json!({"demands": [
+            demand("candidate", matched.clone(), windows.clone()),
+            demand("archived", matched.clone(), windows.clone()),
+            demand("rejected", matched.clone(), windows.clone()),
+            demand("stale", matched.clone(), windows.clone()),
+            // Active but without any positive weight: still no boost.
+            active(matched, json!([window(json!(0.0)), window(json!(-2.0))])),
+        ]});
+        let before = result.clone();
+        apply_memory_demand_boost(&mut result, &demands, 1.0);
+        assert_eq!(
+            result, before,
+            "candidate / archived / rejected / stale / zero-weight demands never count"
+        );
+    }
+
+    #[test]
+    fn demand_boost_tolerates_empty_and_malformed_payloads() {
+        let mut result = result_with(vec![hit(1, 1, 0.5, Some("Work"), &[], time(0))]);
+        let before = result.clone();
+        for payload in [
+            json!({}),
+            json!(null),
+            json!({"demands": []}),
+            json!({"demands": [1, "x", null]}),
+            json!({"demands": [{"status": "active"}]}),
+            json!({"demands": [active(json!([]), json!([window(json!(1.0))]))]}),
+            json!({"demands": [active(
+                json!([{"type": 7, "value": true}]),
+                json!([window(json!(1.0))]),
+            )]}),
+            json!({"demands": [active(
+                json!([{"type": "source", "value": "text"}]),
+                json!([window(json!(1.0))]),
+            )]}),
+        ] {
+            apply_memory_demand_boost(&mut result, &payload, 1.0);
+            assert_eq!(result, before, "payload {payload} must be a no-op");
+        }
+    }
+
+    #[test]
+    fn demand_boost_normalises_weights_against_the_strongest_demand() {
+        let mut result = result_with(vec![
+            hit(1, 1, 0.4, Some("Work"), &[], time(0)),
+            hit(2, 2, 0.4, Some("Misc"), &[], time(0)),
+        ]);
+        let demands = json!({"demands": [
+            active(
+                json!([{"type": "category", "value": "work"}]),
+                json!([window(json!(4.0))]),
+            ),
+            active(
+                json!([{"type": "category", "value": "misc"}]),
+                json!([window(json!(1.0))]),
+            ),
+        ]});
+        apply_memory_demand_boost(&mut result, &demands, 1.0);
+
+        // w(work) = 4/4 = 1 -> x2; w(misc) = 1/4 = 0.25 -> x1.25.
+        assert!((score_of(&result, 1) - 0.8).abs() < 1e-12);
+        assert!((score_of(&result, 2) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn demand_boost_uses_the_strongest_window_and_ignores_unusable_scores() {
+        let mut result = result_with(vec![hit(1, 1, 0.4, Some("Work"), &[], time(0))]);
+        let demands = json!({"demands": [
+            active(
+                json!([{"type": "category", "value": "work"}]),
+                json!([
+                    window(json!(0.0)),
+                    window(json!(3.0)),
+                    window(json!(1.0)),
+                    window(json!("7")),
+                    window(json!(-1.0)),
+                    json!({"window_days": 30}),
+                ]),
+            ),
+        ]});
+        apply_memory_demand_boost(&mut result, &demands, 0.5);
+        // The max finite window is 3.0 and it is the only demand, so it
+        // normalises to 1 and multiplies by 1.5.
+        assert!((score_of(&result, 1) - 0.6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn demand_boost_resorts_with_the_searcher_comparator() {
+        let mut result = result_with(vec![
+            // 0.5 x2 = 1.0, chunk 2, base timestamp.
+            hit(1, 2, 0.5, Some("Work"), &[], time(0)),
+            // Already 1.0, chunk 1, base timestamp.
+            hit(2, 1, 1.0, None, &[], time(0)),
+            // 0.2 untouched.
+            hit(3, 3, 0.2, None, &[], time(1)),
+            // 0.5 x2 = 1.0, chunk 9, newest timestamp -> wins the tie.
+            hit(4, 9, 0.5, Some("Work"), &[], time(2)),
+        ]);
+        let before = result.clone();
+        let demands = fixture_demands("category", "work", 1.0);
+        apply_memory_demand_boost(&mut result, &demands, 1.0);
+
+        // score DESC, then updated_at DESC, then chunk_id ASC.
+        assert_eq!(item_order(&result), vec![4, 2, 1, 3]);
+        assert_eq!(score_of(&result, 2), 1.0, "an unmatched score stays");
+        assert_eq!(score_of(&result, 4), 1.0);
+        // The diagnostics are never rewritten by the boost.
+        assert_eq!(result.degraded, before.degraded);
+        assert_eq!(result.degraded_reason, before.degraded_reason);
+        assert_eq!(result.vector, before.vector);
+        assert_eq!(result.channels, before.channels);
+    }
+
+    #[test]
+    fn demand_boost_at_zero_is_bit_for_bit_unchanged() {
+        let result = result_with(vec![
+            hit(1, 1, 0.5, Some("Work"), &["Budget"], time(0)),
+            hit(2, 2, 0.4, None, &[], time(1)),
+        ]);
+        let demands = fixture_demands("category", "work", 9.0);
+        for boost in [0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
+            let mut copy = result.clone();
+            apply_memory_demand_boost(&mut copy, &demands, boost);
+            assert_eq!(copy, result, "boost {boost} must be a no-op");
+        }
+    }
+
+    /// Fake read seam for the retrieval wiring: records demand reads and
+    /// returns the injected payload (or a scripted error).
+    struct FakeMemory {
+        demands: Mutex<Result<Value>>,
+        calls: Mutex<Vec<(Vec<u32>, u32)>>,
+    }
+
+    impl FakeMemory {
+        fn new(payload: Value) -> Self {
+            Self {
+                demands: Mutex::new(Ok(payload)),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn failing(error: IwError) -> Self {
+            Self {
+                demands: Mutex::new(Err(error)),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(Vec<u32>, u32)> {
+            self.calls.lock().expect("demand calls").clone()
+        }
+    }
+
+    impl MemoryReadPort for FakeMemory {
+        fn find(&self, _query: &str, _limit: u32, _offset: u32) -> Result<Value> {
+            Ok(json!({"entries": [], "count": 0}))
+        }
+
+        fn read(&self, _reference: &str) -> Result<Value> {
+            Ok(json!({"current": false}))
+        }
+
+        fn demands(&self, windows: &[u32], limit: u32) -> Result<Value> {
+            self.calls
+                .lock()
+                .expect("demand calls")
+                .push((windows.to_vec(), limit));
+            self.demands.lock().expect("demand result").clone()
+        }
+    }
+
+    fn capture(core: &IwCore, text: &str, title: &str) -> String {
+        core.capture_text(CaptureTextInput {
+            text: text.to_owned(),
+            title: Some(title.to_owned()),
+            security_level: None,
+            item_type: None,
+            source_app: None,
+            metadata: None,
+            cloud_policy: None,
+        })
+        .expect("capture the note")
+        .item
+        .id
+    }
+
+    /// The item id of the last (weakest) baseline FTS hit.
+    fn weakest_hit(payload: &Value) -> String {
+        payload["hits"]
+            .as_array()
+            .expect("hits")
+            .last()
+            .expect("at least one hit")["item_id"]
+            .as_str()
+            .expect("item id")
+            .to_owned()
+    }
+
+    #[test]
+    fn memory_aware_search_skips_the_demand_read_until_the_boost_is_enabled() {
+        let dir = TempDataDir::new();
+        let core = IwCore::open(Some(dir.path())).expect("open the core");
+        let captured = capture(&core, "budget alpha plan", "Budget alpha");
+        assert!(!captured.is_empty());
+        let memory = FakeMemory::new(json!({"demands": []}));
+        let db = core.db_handle();
+        let filters = SearchFilters::none();
+        let base = search_hybrid_value(&db, "budget", 10, SearchMode::Fts, &filters)
+            .expect("memory-free search");
+        let with_memory = search_hybrid_value_with_memory(
+            &db,
+            Some(&memory),
+            "budget",
+            10,
+            SearchMode::Fts,
+            &filters,
+        )
+        .expect("memory-aware search");
+        assert_eq!(
+            with_memory, base,
+            "the default configuration is bit-for-bit unchanged"
+        );
+        assert!(
+            memory.calls().is_empty(),
+            "no demand is read while the boost is off"
+        );
+
+        // Without a seam the result is the same memory-free shape.
+        let without_seam =
+            search_hybrid_value_with_memory(&db, None, "budget", 10, SearchMode::Fts, &filters)
+                .expect("seamless search");
+        assert_eq!(without_seam, base);
+    }
+
+    #[test]
+    fn memory_aware_search_boosts_active_demands_and_swallows_read_failures() {
+        let dir = TempDataDir::new();
+        let core = IwCore::open(Some(dir.path())).expect("open the core");
+        capture(&core, "budget alpha plan", "Budget alpha");
+        capture(&core, "budget beta plan extra", "Budget beta");
+        let db = core.db_handle();
+        let filters = SearchFilters::none();
+        let baseline = search_hybrid_value(&db, "budget", 10, SearchMode::Fts, &filters)
+            .expect("baseline search");
+        assert_eq!(baseline["count"], 2, "both notes must be retrievable");
+        let target = weakest_hit(&baseline);
+
+        // Default: the boost is off, so the real settings never read memory.
+        let off = FakeMemory::new(json!({"demands": []}));
+        let unboosted = search_hybrid_value_with_memory(
+            &db,
+            Some(&off),
+            "budget",
+            10,
+            SearchMode::Fts,
+            &filters,
+        )
+        .expect("unboosted search");
+        assert_eq!(unboosted, baseline);
+        assert!(off.calls().is_empty());
+
+        core.update_rag_settings(&json!({
+            "memory_demand_boost": 1.0,
+            "memory_demand_limit": 3
+        }))
+        .expect("enable the demand boost");
+        // The real demand DTO carries title/content; the boost reads neither and
+        // they must never reach the retrieval payload.
+        let memory = FakeMemory::new(json!({"demands": [{
+            "entry_id": "entry-1",
+            "kind": "demand",
+            "status": "active",
+            "title": "demand-title-must-never-leak",
+            "content": "demand-content-must-never-leak",
+            "subject": [{"type": "item", "value": target}],
+            "windows": [window(json!(3.0))],
+        }]}));
+        let boosted = search_hybrid_value_with_memory(
+            &db,
+            Some(&memory),
+            "budget",
+            10,
+            SearchMode::Fts,
+            &filters,
+        )
+        .expect("boosted search");
+
+        // The port is asked once, with the memory layer's default windows and
+        // the configured limit.
+        assert_eq!(memory.calls(), vec![(Vec::new(), 3)]);
+        assert_eq!(boosted["count"], baseline["count"]);
+        assert_eq!(boosted["degraded"], baseline["degraded"]);
+        assert_eq!(boosted["degraded_reason"], baseline["degraded_reason"]);
+        assert_eq!(boosted["vector"], baseline["vector"]);
+        assert_eq!(boosted["channels"], baseline["channels"]);
+        assert_eq!(
+            boosted["hits"][0]["item_id"],
+            json!(target),
+            "the demanded topic is ranked first"
+        );
+        // Only the score changes; every other hit field is identical.
+        let plain_hit = baseline["hits"]
+            .as_array()
+            .expect("hits")
+            .iter()
+            .find(|hit| hit["item_id"] == json!(target))
+            .expect("the target hit");
+        let boosted_hit = &boosted["hits"][0];
+        for key in [
+            "item_id",
+            "document_id",
+            "chunk_id",
+            "title",
+            "primary_type",
+            "category",
+            "tags",
+            "snippet",
+            "content",
+            "updated_at",
+            "source_locator",
+            "cloud_policy",
+            "security_level",
+            "fts_rank",
+            "vector_rank",
+            "vector_similarity",
+        ] {
+            assert_eq!(boosted_hit[key], plain_hit[key], "{key} must not change");
+        }
+        let plain_score = plain_hit["score"].as_f64().expect("score");
+        let boosted_score = boosted_hit["score"].as_f64().expect("score");
+        assert_eq!(
+            boosted_score,
+            plain_score * 2.0,
+            "one active demand with weight 1 doubles the score"
+        );
+        let rendered = serde_json::to_string(&boosted).expect("serialise the payload");
+        assert!(!rendered.contains("must-never-leak"), "{rendered}");
+
+        // A failed demand read never fails retrieval and leaves the result
+        // exactly as the unboosted search.
+        let failing = FakeMemory::failing(IwError::new(
+            ErrorCode::MemoryInvalidQuery,
+            "memory unavailable",
+        ));
+        let degraded = search_hybrid_value_with_memory(
+            &db,
+            Some(&failing),
+            "budget",
+            10,
+            SearchMode::Fts,
+            &filters,
+        )
+        .expect("retrieval must not fail on a memory error");
+        assert_eq!(degraded, baseline);
+        assert_eq!(failing.calls().len(), 1);
+    }
+
+    #[test]
+    fn iwcore_search_hybrid_wiring_boosts_through_the_memory_port() {
+        let dir = TempDataDir::new();
+        let core = IwCore::open(Some(dir.path())).expect("open the core");
+        capture(&core, "budget alpha plan", "Budget alpha");
+        capture(&core, "budget beta plan extra", "Budget beta");
+        let filters = SearchFilters::none();
+        let db = core.db_handle();
+
+        // The real facade at the default weight is the memory-free search.
+        let real = core
+            .search_hybrid("budget", 10, SearchMode::Fts, &filters)
+            .expect("plain facade search");
+        let plain = search_hybrid_value(&db, "budget", 10, SearchMode::Fts, &filters)
+            .expect("memory-free search");
+        assert_eq!(real, plain);
+
+        // With the weight enabled and no demands the real port changes nothing.
+        core.update_rag_settings(&json!({"memory_demand_boost": 1.0}))
+            .expect("enable the demand boost");
+        let real_with_boost = core
+            .search_hybrid("budget", 10, SearchMode::Fts, &filters)
+            .expect("facade search with the boost enabled");
+        assert_eq!(real_with_boost, plain, "an empty demand list is a no-op");
+
+        // The injected port drives the same body the facade runs: the strongest
+        // baseline hit is boosted first.
+        let target = weakest_hit(&plain);
+        let memory = FakeMemory::new(json!({"demands": [active(
+            json!([{"type": "item", "value": target}]),
+            json!([window(json!(3.0))]),
+        )]}));
+        let boosted = core
+            .search_hybrid_with_memory_for_tests(&memory, "budget", 10, SearchMode::Fts, &filters)
+            .expect("wired search");
+        assert_eq!(boosted["hits"][0]["item_id"], json!(target));
+        assert_eq!(memory.calls(), vec![(Vec::new(), 5)]);
     }
 }

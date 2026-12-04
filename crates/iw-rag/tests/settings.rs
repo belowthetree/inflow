@@ -263,6 +263,8 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
     assert_eq!(settings.recency_half_life_days, 0.0);
     assert_eq!(settings.label_boost, 0.0);
     assert_eq!(settings.vector_min_similarity, 0.0);
+    assert_eq!(settings.memory_demand_boost, 0.0);
+    assert_eq!(settings.memory_demand_limit, 5);
 
     // The complete v2 payload shape, frozen with the Python `to_dict()`.
     let expected = json!({
@@ -294,7 +296,9 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
         "max_context_chunks_per_item": 2,
         "recency_half_life_days": 0.0,
         "label_boost": 0.0,
-        "vector_min_similarity": 0.0
+        "vector_min_similarity": 0.0,
+        "memory_demand_boost": 0.0,
+        "memory_demand_limit": 5
     });
     assert_eq!(settings.to_value(), expected);
     // `version` belongs to the stored document, not to the DTO.
@@ -1190,6 +1194,134 @@ fn rerank_settings_reject_out_of_range_and_wrong_typed_values() {
     let error = decode_error(json!({"rerank_boost": 1}));
     assert_eq!(field(&error), "settings");
     assert_eq!(error.details()["unknown"], json!(["rerank_boost"]));
+}
+
+// ---------------------------------------------------------------------------
+// Memory-driven retrieval settings (demand boost / demand limit)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn memory_demand_settings_default_to_off_and_round_trip() {
+    // The default is "off": retrieval is bit-for-bit unchanged unless a user
+    // opts in, and the limit is the page size the boost would read.
+    let defaults = RagSettings::default();
+    assert_eq!(defaults.memory_demand_boost, 0.0);
+    assert_eq!(defaults.memory_demand_limit, 5);
+    let payload = defaults.to_dict();
+    assert_eq!(payload["memory_demand_boost"], json!(0.0));
+    assert_eq!(payload["memory_demand_limit"], json!(5));
+    assert_eq!(decode_ok(Value::Object(payload)), defaults);
+
+    let enabled = decode_ok(json!({
+        "memory_demand_boost": 0.6,
+        "memory_demand_limit": 12
+    }));
+    assert!((enabled.memory_demand_boost - 0.6).abs() < f64::EPSILON);
+    assert_eq!(enabled.memory_demand_limit, 12);
+    assert_eq!(enabled.to_dict()["memory_demand_boost"], json!(0.6));
+    assert_eq!(enabled.to_dict()["memory_demand_limit"], json!(12));
+    // The stored payload reproduces the same settings, exactly like a restart.
+    assert_eq!(
+        decode_ok(Value::Object(enabled.to_dict())),
+        enabled,
+        "the two keys survive a to_dict/from_dict round trip"
+    );
+}
+
+#[test]
+fn a_stored_payload_without_the_memory_demand_keys_decodes_to_the_off_defaults() {
+    // Version-2 payloads written before these keys existed must keep working
+    // and must not enable the boost.
+    let stored = decode_ok(json!({
+        "providers": [{"id": "go", "kind": "opencode_go"}],
+        "active_provider": "go",
+        "rrf_k": 30
+    }));
+    assert_eq!(stored.memory_demand_boost, 0.0);
+    assert_eq!(stored.memory_demand_limit, 5);
+    assert_eq!(stored.rrf_k, 30, "the existing keys still decode");
+}
+
+#[test]
+fn merge_accepts_and_applies_the_memory_demand_keys() {
+    let merged = merge_ok(
+        &RagSettings::default(),
+        json!({"memory_demand_boost": 0.75, "memory_demand_limit": 3}),
+    );
+    assert!((merged.memory_demand_boost - 0.75).abs() < f64::EPSILON);
+    assert_eq!(merged.memory_demand_limit, 3);
+    // Unrelated settings keep their defaults.
+    assert_eq!(merged.rrf_k, 60);
+    assert_eq!(merged.fts_candidate_limit, 60);
+    assert_eq!(merged.recency_half_life_days, 0.0);
+
+    // A later patch that only touches one key leaves the other alone.
+    let kept = merge_ok(&merged, json!({"memory_demand_limit": 1}));
+    assert_eq!(kept.memory_demand_limit, 1);
+    assert!((kept.memory_demand_boost - 0.75).abs() < f64::EPSILON);
+
+    // `0` is the explicit way to turn the boost back off.
+    let off = merge_ok(&merged, json!({"memory_demand_boost": 0.0}));
+    assert_eq!(off.memory_demand_boost, 0.0);
+    assert_eq!(off.memory_demand_limit, 3);
+}
+
+#[test]
+fn memory_demand_settings_accept_the_boundaries() {
+    let accepted = decode_ok(json!({
+        "memory_demand_boost": 1.0,
+        "memory_demand_limit": 20
+    }));
+    assert_eq!(accepted.memory_demand_boost, 1.0);
+    assert_eq!(accepted.memory_demand_limit, 20);
+
+    let shortest = decode_ok(json!({"memory_demand_limit": 1}));
+    assert_eq!(shortest.memory_demand_limit, 1);
+    assert_eq!(shortest.memory_demand_boost, 0.0);
+}
+
+#[test]
+fn memory_demand_settings_reject_out_of_range_and_wrong_typed_values() {
+    let cases: Vec<(Value, &str)> = vec![
+        (json!({"memory_demand_boost": 1.5}), "memory_demand_boost"),
+        (json!({"memory_demand_boost": -0.1}), "memory_demand_boost"),
+        (json!({"memory_demand_boost": "0.5"}), "memory_demand_boost"),
+        (json!({"memory_demand_boost": false}), "memory_demand_boost"),
+        (json!({"memory_demand_limit": 0}), "memory_demand_limit"),
+        (json!({"memory_demand_limit": 21}), "memory_demand_limit"),
+        (json!({"memory_demand_limit": "5"}), "memory_demand_limit"),
+        (json!({"memory_demand_limit": true}), "memory_demand_limit"),
+    ];
+    for (payload, expected_field) in cases {
+        let error = decode_error(payload.clone());
+        assert_eq!(field(&error), expected_field, "payload {payload}");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+    }
+
+    // JSON cannot carry NaN/infinity, so `normalize` is the struct-level entry
+    // point that must reject a non-finite boost as well.
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let settings = RagSettings {
+            memory_demand_boost: value,
+            ..RagSettings::default()
+        };
+        let error = settings.normalize().expect_err("non-finite boost");
+        assert_eq!(field(&error), "memory_demand_boost");
+    }
+    let limit = RagSettings {
+        memory_demand_limit: 0,
+        ..RagSettings::default()
+    };
+    let error = limit.normalize().expect_err("zero limit");
+    assert_eq!(field(&error), "memory_demand_limit");
+
+    // Merge patches enforce the same ranges.
+    let error = merge_error(&RagSettings::default(), json!({"memory_demand_boost": 1.5}));
+    assert_eq!(field(&error), "memory_demand_boost");
+    let error = merge_error(&RagSettings::default(), json!({"memory_demand_limit": 0}));
+    assert_eq!(field(&error), "memory_demand_limit");
+    let error = merge_error(&RagSettings::default(), json!({"memory_demand_limit": 21}));
+    assert_eq!(field(&error), "memory_demand_limit");
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo workspace（`crates/iw-*`）+ Tauri 2 / React 桌面，**没有 Python 运行时、sidecar、命名管道或 `runtime/core.json`**。桌面、CLI 与 MCP 都调用同一个进程内 `IwCore`，数据默认保存在 `%USERPROFILE%\.infoworld`。
 
-> **当前开发状态（2026-12-04）**：文件检索已按确认原型落地全部/分类/叙事三视图；设置新增「向量检索」、内置 ONNX 模型与推理设备（Windows DirectML GPU，自动优先、失败回退 CPU）；流水线新增分类/标签/叙事实体向量（schema v4、`semantic_index` 工序）、默认关闭的语义关联通道（schema v5 条目级向量）与人工分类锁；Agent 已能调用分类/标签/叙事/关联/实体语义检索工具并带入多轮历史与记忆摘要。下载/重建进度显示在应用窗口右上角。桌面契约 58 command（混合检索、实体语义检索、条目纠错、关联读与密码保险箱三命令），文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错；前端 343 项、Rust workspace 1921 项（另有 4 项 opt-in 运行器 ignored）、桌面 Rust 29 项测试通过；真实 WebView E2E 7/7 场景（检索方式与标签过滤、关联跳转、叙事用途、分类/标签纠错与人工锁、任务完成后自动刷新、密码保险箱闭环与默认本地）。密码保险箱已贯通：收入抽屉「密码」模式、详情「显示密码 / 复制 / 30 秒自动隐藏」、列表锁形标记，密钥 AES-256-GCM 单独存放（schema v6）且零泄漏测试覆盖远端请求体与磁盘字节。新收入默认 `local_only`（云端处理需显式开启），`private` 条目永不允许外发。真实 Tauri WebView 的其余新界面、安装包 GPU 链路与真实数据时序仍未验收；发布缺口（真实 whisper-cli/模型、代码签名、干净 Win11）见「当前边界」。
+> **当前开发状态（2026-12-05）**：文件检索已按确认原型落地全部/分类/叙事三视图；设置新增「向量检索」、内置 ONNX 模型与推理设备（Windows DirectML GPU，自动优先、失败回退 CPU）、「记忆」分区（采集 / 查询文本 / 会话候选偏好三个开关、清除行为历史、条目查看与反馈）；流水线新增分类/标签/叙事实体向量（schema v4、`semantic_index` 工序）、默认关闭的语义关联通道（schema v5 条目级向量）与人工分类锁；Agent 已能调用分类/标签/叙事/关联/实体语义检索工具并带入多轮历史与记忆摘要，勾选「允许本次写入」后可在本次对话中写条目与记忆条目。下载/重建进度显示在应用窗口右上角。桌面契约 65 command（混合检索、实体语义检索、条目纠错、关联读、密码保险箱三命令与记忆七命令），文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错；前端 367 项、Rust workspace 1993 项（另有 4 项 opt-in 运行器 ignored）、桌面 Rust 30 项测试通过；真实 WebView E2E 8/8 场景（检索方式与标签过滤、关联跳转、叙事用途、分类/标签纠错与人工锁、任务完成后自动刷新、密码保险箱闭环与默认本地、记忆设置与写授权）。密码保险箱已贯通：收入抽屉「密码」模式、详情「显示密码 / 复制 / 30 秒自动隐藏」、列表锁形标记，密钥 AES-256-GCM 单独存放（schema v6）且零泄漏测试覆盖远端请求体与磁盘字节。新收入默认 `local_only`（云端处理需显式开启），`private` 条目永不允许外发。记忆闭环：行为采集默认开启（不存 query 文本）、agent 写记忆需逐次确认且只落 candidate、检索可按 active demand 加权（默认关）、会话后候选偏好（默认关）。真实远端 provider 的流式写入、安装包 GPU 链路与真实数据时序仍未验收；发布缺口（真实 whisper-cli/模型、代码签名、干净 Win11）见「当前边界」。
 
 文档入口：[`docs/README.md`](docs/README.md)（模块索引、设计/契约）。总方案见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
 
@@ -17,10 +17,10 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **RAG**：内置哈希 embedding（离线、无模型）、**应用内 ONNX 本地推理（bge-small-zh-v1.5 / bge-m3 / all-MiniLM-L6-v2，模型按需下载到 `models/embeddings`；Windows 可选 DirectML GPU，默认自动优先 GPU、失败回退 CPU）**、OpenAI 兼容 / Ollama embedding 与聊天、FTS+向量 RRF 混合召回、预过滤、抽取式/LLM 回答与引用校验、`no_answer`、`cloud_policy` 逐条拦截（含远端 embedding 只索引 cloud_allowed）、多提供商模型设置与独立密钥（只写不读）。
 - **实体向量**：流水线 `semantic_index` 把条目的分类、标签和叙事写成独立实体向量（schema v4），供按分类/标签/叙事语义检索；远端 embedding 会跳过仍含 `local_only`/secret 成员的叙事，标签 key 统一小写。`IwCore::semantic_entity_search` 已提供（只返回仍在使用的实体），桌面/CLI 入口后续接入。
 - **Agent**：工具注册/风险分级/scope/确认/审计、无 LLM 时的确定性计划、有界工具调用循环、流式事件（`agent_start`/`agent_events`/`agent_cancel`）、会话与消息持久化；桌面 Agent 页支持增量回复、工具状态、停止与历史会话继续。
-- **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；默认不采集行为、不存 query 文本、无历史回填。经 CLI/MCP/Agent 使用，**没有桌面记忆视图**。
+- **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；**行为采集默认开启、不存 query 文本**（可在设置里关闭）、无历史回填；agent 可在用户逐次确认后写 candidate 条目（`memory_upsert` / `memory_feedback`，只允许 preference / note 与 confirm / pin）；检索可按 active demand 加权（默认关）、会话后可生成候选偏好（默认关）；桌面「记忆」分区可开关、清除行为历史、查看条目并 confirm / reject / pin。经 CLI/MCP/Agent/桌面使用。
 - **CLI**：`infoworld` 二进制，18 个顶级 / 37 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
 - **MCP**：`infoworld mcp serve --stdio`，17 个工具（13 个 info + 4 个只读 memory；含任务详情、流水线设置读/写、叙事与关联读取、分类/标签/叙事实体语义检索），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
-- **桌面**：56 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签，文件检索支持全部条目、真实分类计数与类别内搜索、叙事摘要与成员原文，保留信息卡片删除、收入（普通 / 密码两种模式）与引用跳转；详情可显示密码、复制并 30 秒自动隐藏，也可切换条目云策略；任务中心（按条目聚合任务，详情含叙事）、设置、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
+- **桌面**：63 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签，文件检索支持全部条目、真实分类计数与类别内搜索、叙事摘要与成员原文，保留信息卡片删除、收入（普通 / 密码两种模式）与引用跳转；详情可显示密码、复制并 30 秒自动隐藏，也可切换条目云策略；设置含「记忆」分区；Agent 面板有「允许本次写入」逐次授权；任务中心（按条目聚合任务，详情含叙事）、设置、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
 
 ## 开发与运行
 
@@ -130,7 +130,7 @@ cargo run -p iw-core --bin export
 - 流水线已用真实模型在隔离目录验证分类/叙事场景（项目/旅行/多叙事/增长拆分/孤立单条），但准确率、提示注入、超大关联组件性能与新三视图的真实 Tauri WebView 验收仍未完成；关系 SQL 预筛的非 ASCII 大小写变体存在已知限制。叙事浏览为只读，首版只取最近 200 条且成员逐个读取，没有分页加载更多或编辑页。
 - 删除为软删除（隐藏列表/搜索/详情并清理关系与 agent 叙事成员），没有回收站/恢复 UI；桌面 Agent 仍无 delete 工具。
 - 远端模型驱动的 Agent 工序要求条目 `cloud_policy=cloud_allowed`；2026-12-04 起新收入默认 `local_only`（云端处理显式开启），`private` 条目永不允许 `cloud_allowed`，CLI `add*` 的 `--cloud-policy` 与 MCP `info_capture`/`info_update` 可逐条设置；桌面在收入抽屉提供「允许云端模型处理」开关、详情可切换（`private` 条目禁用），但没有全局默认设置。流水线可另选专用模型（设置 → 任务流水线 → 流水线模型），失效选择回退活动模型。
-- 持久记忆没有桌面视图；`memory_*` 只经 CLI/MCP/Agent 使用。行为采集默认关闭、无历史回填。
+- 持久记忆的桌面入口只有设置分区（开关 / 清除 / 条目查看与反馈），没有独立的记忆浏览页；MCP 侧仍只有 4 个只读记忆工具，`memory:write` 在 MCP 无对应工具。行为采集默认开启（可在设置里关闭）、无历史回填；会话候选偏好与 demand 加权默认关闭。
 - 强退/崩溃尚未用 Job Object 兜底清理子进程；长任务心跳与多 Worker 资源编排未实现。
 - 索引重建在打开数据库时同步执行；大资料库需要后台重建与进度展示。对象库在事务失败时可能留下无引用对象，后续需要 GC。
 - 尚无 CI 配置；门禁目前靠本地脚本。安装包签名与自动更新不在 M8 范围。

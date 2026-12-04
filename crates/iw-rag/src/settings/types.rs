@@ -29,10 +29,10 @@ use super::validation::{
     optional_text, recency_half_life_in_range, reject_unknown_fields, u32_in_range, usize_in_range,
     validate_provider_id, EMBEDDING_FIELDS, LLM_FIELDS, MAX_CANDIDATE_LIMIT,
     MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS, MAX_LABEL_BOOST, MAX_MAX_TOKENS,
-    MAX_RECENCY_HALF_LIFE_DAYS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS,
-    MAX_VECTOR_MIN_SIMILARITY, MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM,
-    MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS,
-    PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
+    MAX_MEMORY_DEMAND_BOOST, MAX_MEMORY_DEMAND_LIMIT, MAX_RECENCY_HALF_LIFE_DAYS, MAX_RRF_K,
+    MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS, MAX_VECTOR_MIN_SIMILARITY, MIN_CANDIDATE_LIMIT,
+    MIN_CONTEXT_CHUNKS_PER_ITEM, MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_MEMORY_DEMAND_LIMIT,
+    MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS, PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
 };
 
 /// One chat-model transport kind. `none` (offline) is not a kind: it is the
@@ -1073,6 +1073,11 @@ pub struct RagSettings {
     pub label_boost: f64,
     /// Lowest vector similarity kept before fusion; `0` = off.
     pub vector_min_similarity: f64,
+    /// Multiplicative boost for hits that match an active memory demand; `0` =
+    /// off (the default, so retrieval is unchanged until a user opts in).
+    pub memory_demand_boost: f64,
+    /// Number of active demand entries the boost considers.
+    pub memory_demand_limit: u32,
 }
 
 impl Default for RagSettings {
@@ -1089,6 +1094,8 @@ impl Default for RagSettings {
             recency_half_life_days: 0.0,
             label_boost: 0.0,
             vector_min_similarity: 0.0,
+            memory_demand_boost: 0.0,
+            memory_demand_limit: 5,
         }
     }
 }
@@ -1203,6 +1210,18 @@ impl RagSettings {
             0.0,
             MAX_VECTOR_MIN_SIMILARITY,
         )?;
+        let memory_demand_boost = number_in_range(
+            self.memory_demand_boost,
+            "memory_demand_boost",
+            0.0,
+            MAX_MEMORY_DEMAND_BOOST,
+        )?;
+        let memory_demand_limit = u32_in_range(
+            self.memory_demand_limit,
+            "memory_demand_limit",
+            MIN_MEMORY_DEMAND_LIMIT,
+            MAX_MEMORY_DEMAND_LIMIT,
+        )?;
         Ok(Self {
             embedding,
             providers,
@@ -1215,6 +1234,8 @@ impl RagSettings {
             recency_half_life_days,
             label_boost,
             vector_min_similarity,
+            memory_demand_boost,
+            memory_demand_limit,
         })
     }
 
@@ -1331,6 +1352,22 @@ impl RagSettings {
             MAX_VECTOR_MIN_SIMILARITY,
         )?
         .unwrap_or(defaults.vector_min_similarity);
+        let memory_demand_boost = decode_number(
+            value,
+            "memory_demand_boost",
+            "memory_demand_boost",
+            0.0,
+            MAX_MEMORY_DEMAND_BOOST,
+        )?
+        .unwrap_or(defaults.memory_demand_boost);
+        let memory_demand_limit = decode_u32(
+            value,
+            "memory_demand_limit",
+            "memory_demand_limit",
+            MIN_MEMORY_DEMAND_LIMIT,
+            MAX_MEMORY_DEMAND_LIMIT,
+        )?
+        .unwrap_or(defaults.memory_demand_limit);
         Self {
             embedding,
             providers,
@@ -1343,6 +1380,8 @@ impl RagSettings {
             recency_half_life_days,
             label_boost,
             vector_min_similarity,
+            memory_demand_boost,
+            memory_demand_limit,
         }
         .normalize()
     }
@@ -1411,6 +1450,14 @@ impl RagSettings {
         map.insert(
             "vector_min_similarity".to_owned(),
             json!(self.vector_min_similarity),
+        );
+        map.insert(
+            "memory_demand_boost".to_owned(),
+            json!(self.memory_demand_boost),
+        );
+        map.insert(
+            "memory_demand_limit".to_owned(),
+            json!(self.memory_demand_limit),
         );
         map
     }

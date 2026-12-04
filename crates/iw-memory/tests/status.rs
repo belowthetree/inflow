@@ -125,10 +125,10 @@ fn status_reports_every_section_on_an_empty_database() {
         status.settings["settings_hash"],
         json!(settings.settings_hash())
     );
-    assert_eq!(status.settings["demand_collection_enabled"], json!(false));
+    assert_eq!(status.settings["demand_collection_enabled"], json!(true));
     assert_eq!(status.settings["store_query_text"], json!(false));
     assert_eq!(status.settings["settings_revision"], json!(1));
-    assert!(!status.collection.enabled);
+    assert!(status.collection.enabled);
     assert!(!status.collection.store_query_text);
     assert_eq!(status.collection.observation_started_at, None);
     assert_eq!(status.collection.backfill_status, "none");

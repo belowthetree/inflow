@@ -408,6 +408,29 @@ pub trait InfoPort: Send + Sync {
 pub trait MemoryReadPort: Send + Sync {
     fn find(&self, query: &str, limit: u32, offset: u32) -> Result<Value>;
     fn read(&self, reference: &str) -> Result<Value>;
+
+    /// The 7/30/90-day demand projection used by the retrieval boost.
+    ///
+    /// `windows` is the caller's window list; empty means the default 7/30/90
+    /// set owned by the memory layer. `limit` bounds how many entries are
+    /// returned. The audience is always `"local"`: the boost only ever ranks
+    /// locally rendered retrieval results, never a model request. The payload
+    /// is the memory facade's `demands` JSON (`{"demands": [...], "count", ...}`);
+    /// callers must tolerate unknown members because only `status`, `subject`
+    /// and `windows[].decayed_score` are read.
+    fn demands(&self, windows: &[u32], limit: u32) -> Result<Value>;
+}
+
+/// Optional agent memory-write seam; core supplies the production implementation.
+///
+/// Both methods act as the `agent` actor: [`Self::upsert`] only ever creates a
+/// `candidate` `preference`/`note` entry and [`Self::feedback`] is limited to
+/// `confirm`/`pin`, so an agent can never reject, unpin or rewrite what the user
+/// stored. The transport layer is responsible for asking the user before a call.
+pub trait MemoryWritePort: Send + Sync {
+    fn upsert(&self, kind: &str, title: &str, content: &str, intent: Option<&str>)
+        -> Result<Value>;
+    fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value>;
 }
 
 /// Compact answer view used by the deterministic plan; full RAG evidence is

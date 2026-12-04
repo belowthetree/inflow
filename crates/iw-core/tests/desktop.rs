@@ -16,9 +16,11 @@ use chrono::{DateTime, Utc};
 
 use iw_core::dto::{
     AgentAskInput, AgentStartInput, CaptureFileInput, CaptureSecretInput, CaptureTextInput,
-    DeleteItemResult, EntitySearchInput, HybridSearchInput, JobStatus, ModelListInput,
-    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
-    ModelProvidersPatch, RevealSecretResult, UpdateItemInput, UpdateSecretInput,
+    DeleteItemResult, EntitySearchInput, HybridSearchInput, JobStatus,
+    MemoryClearBehaviorHistoryInput, MemoryConfirmationInput, MemoryEntryPage, MemoryFeedbackInput,
+    MemorySettingsInput, ModelListInput, ModelProbeInput, ModelProviderInput,
+    ModelProviderKeyInput, ModelProviderKind, ModelProvidersPatch, RevealSecretResult,
+    UpdateItemInput, UpdateSecretInput,
 };
 use iw_core::IwCore;
 use iw_domain::ids::ItemId;
@@ -342,6 +344,7 @@ fn typed_agent_and_history_facades_round_trip_offline() {
         .desktop_agent_ask(&AgentAskInput {
             question: "项目预算".to_owned(),
             session_id: Some("desktop-ask".to_owned()),
+            confirmed_tools: None,
         })
         .expect("typed agent ask");
     assert_eq!(answer.mode, "deterministic");
@@ -357,6 +360,7 @@ fn typed_agent_and_history_facades_round_trip_offline() {
             session_id: None,
             mode: None,
             limit: None,
+            confirmed_tools: None,
         })
         .expect("typed agent start");
     assert!(started.run_id.starts_with("run-"));
@@ -420,6 +424,7 @@ fn typed_agent_and_history_facades_round_trip_offline() {
             session_id: None,
             mode: Some("bogus".to_owned()),
             limit: None,
+            confirmed_tools: None,
         })
         .expect_err("unknown agent mode");
     assert_eq!(error.code(), ErrorCode::ValidationError);
@@ -1771,4 +1776,504 @@ fn secret_dtos_never_print_their_plaintext_in_debug() {
         "RevealSecretResult leaks the secret: {debug}"
     );
     assert_eq!(debug, "RevealSecretResult { secret: \"[redacted]\" }");
+}
+
+// ---------------------------------------------------------------------------
+// Persistent memory (T5.5a): settings, confirmations, entries and feedback
+// ---------------------------------------------------------------------------
+
+fn memory_settings_input(
+    demand_collection_enabled: Option<bool>,
+    store_query_text: Option<bool>,
+    session_preference_candidates: Option<bool>,
+) -> MemorySettingsInput {
+    MemorySettingsInput {
+        demand_collection_enabled,
+        store_query_text,
+        session_preference_candidates,
+    }
+}
+
+/// Create one user note through the public memory facade and return its id.
+fn create_note(core: &IwCore, title: &str, content: &str) -> String {
+    let created = core
+        .memory_upsert("note", title, content, None, None, None, None)
+        .expect("create a user note");
+    created["entry_id"]
+        .as_str()
+        .expect("a created entry carries its id")
+        .to_owned()
+}
+
+#[test]
+fn memory_settings_facade_projects_updates_and_rejects_empty_patches() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    let view = core.desktop_memory_settings().expect("settings view");
+    assert!(view.demand_collection_enabled);
+    assert!(!view.store_query_text);
+    assert!(!view.session_preference_candidates);
+    assert_eq!(view.settings_revision, 1);
+    assert!(view.defaults, "a fresh data dir never saved settings");
+
+    let updated = core
+        .desktop_update_memory_settings(&memory_settings_input(None, Some(true), Some(true)))
+        .expect("enable query text and candidate preferences");
+    assert!(updated.store_query_text);
+    assert!(updated.session_preference_candidates);
+    assert!(
+        updated.demand_collection_enabled,
+        "an absent field keeps its stored value"
+    );
+    assert_eq!(
+        updated.settings_revision, 2,
+        "every accepted write bumps the revision"
+    );
+    assert!(!updated.defaults, "a saved row is no longer a default");
+
+    // One field at a time keeps the other two values.
+    let toggled = core
+        .desktop_update_memory_settings(&memory_settings_input(Some(false), None, None))
+        .expect("disable behaviour collection");
+    assert!(!toggled.demand_collection_enabled);
+    assert!(toggled.store_query_text);
+    assert!(toggled.session_preference_candidates);
+    assert_eq!(toggled.settings_revision, 3);
+
+    // A patch with no field at all is a validation error, not a silent no-op.
+    let error = core
+        .desktop_update_memory_settings(&memory_settings_input(None, None, None))
+        .expect_err("an empty settings patch is rejected");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "settings");
+    assert_eq!(
+        core.desktop_memory_settings()
+            .expect("settings after the rejected patch")
+            .settings_revision,
+        3,
+        "the rejected patch wrote nothing"
+    );
+}
+
+#[test]
+fn memory_clear_is_a_two_step_one_time_token_flow() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let entry_id = create_note(&core, "Handwritten note", "Keep this entry after the clear");
+
+    let issued = core
+        .desktop_memory_request_confirmation(&MemoryConfirmationInput {
+            operation: "memory_clear_behavior_history".to_owned(),
+            target_id: None,
+            expected_revision: None,
+        })
+        .expect("issue the one-time token");
+    assert_eq!(issued.operation, "memory_clear_behavior_history");
+    assert!(!issued.token.is_empty(), "the token is the proof of intent");
+
+    let cleared = core
+        .desktop_memory_clear_behavior_history(&MemoryClearBehaviorHistoryInput {
+            confirmation_token: issued.token.clone(),
+        })
+        .expect("clear the behaviour history");
+    assert_eq!(cleared.cleared_events, 0);
+    assert_eq!(cleared.cleared_derived_demands, 0);
+    assert_eq!(cleared.kept_entries, 1, "the user note survives the clear");
+    assert!(!cleared.occurred_at.is_empty());
+
+    // A consumed token cannot be replayed; an empty token is invalid.
+    let replay = core
+        .desktop_memory_clear_behavior_history(&MemoryClearBehaviorHistoryInput {
+            confirmation_token: issued.token.clone(),
+        })
+        .expect_err("a consumed token is rejected");
+    assert_eq!(replay.code(), ErrorCode::MemoryConfirmationRequired);
+    let empty = core
+        .desktop_memory_clear_behavior_history(&MemoryClearBehaviorHistoryInput {
+            confirmation_token: String::new(),
+        })
+        .expect_err("an empty token is rejected");
+    assert_eq!(empty.code(), ErrorCode::ValidationError);
+
+    // Unknown operations and missing targets stay the memory layer's errors.
+    let unknown = core
+        .desktop_memory_request_confirmation(&MemoryConfirmationInput {
+            operation: "memory_unknown_operation".to_owned(),
+            target_id: None,
+            expected_revision: None,
+        })
+        .expect_err("an unknown confirmation operation is rejected");
+    assert_eq!(unknown.code(), ErrorCode::ValidationError);
+    assert_eq!(unknown.details()["field"], "operation");
+    let missing_target = core
+        .desktop_memory_request_confirmation(&MemoryConfirmationInput {
+            operation: "memory_forget".to_owned(),
+            target_id: None,
+            expected_revision: None,
+        })
+        .expect_err("an entry target is required");
+    assert_eq!(missing_target.code(), ErrorCode::ValidationError);
+    assert_eq!(missing_target.details()["field"], "target_id");
+
+    // The entry survived and is still listed with its id.
+    let page = core
+        .desktop_memory_find(None, None)
+        .expect("find after clear");
+    assert_eq!(page.count, 1);
+    assert_eq!(page.entries[0].entry_id, entry_id);
+
+    // Neither the issued result nor the clear input prints its token.
+    let result_debug = format!("{issued:?}");
+    assert!(
+        !result_debug.contains(&issued.token),
+        "MemoryConfirmationResult leaks the token: {result_debug}"
+    );
+    assert!(result_debug.contains("[redacted]"));
+    let input = MemoryClearBehaviorHistoryInput {
+        confirmation_token: issued.token.clone(),
+    };
+    let input_debug = format!("{input:?}");
+    assert!(
+        !input_debug.contains(&issued.token),
+        "MemoryClearBehaviorHistoryInput leaks the token: {input_debug}"
+    );
+    assert!(input_debug.contains("[redacted]"));
+}
+
+#[test]
+fn memory_find_pages_and_projects_only_the_display_fields() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    create_note(&core, "First preference", "The body of the first entry");
+    create_note(&core, "Second preference", "The body of the second entry");
+
+    let page: MemoryEntryPage = core.desktop_memory_find(None, None).expect("default page");
+    assert_eq!(page.count, 2);
+    assert_eq!(page.limit, 20, "the facade default is 20");
+    assert_eq!(page.entries.len(), 2);
+    assert!(page.cursor.is_none(), "two entries fit one page");
+
+    // Exactly the twelve display fields: the body, the subject filter and both
+    // hashes never leave the core.
+    let wire = serde_json::to_value(&page.entries[0]).expect("serialize the summary");
+    let mut keys: Vec<&str> = wire
+        .as_object()
+        .expect("a summary is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "entryId",
+            "evidenceState",
+            "intent",
+            "isDerived",
+            "kind",
+            "origin",
+            "pinned",
+            "ref",
+            "revision",
+            "status",
+            "updatedAt",
+            "userConfirmed",
+        ]
+    );
+    let rendered = serde_json::to_string(&page).expect("serialize the page");
+    assert!(
+        !rendered.contains("The body of"),
+        "the entry body must not reach the list: {rendered}"
+    );
+    for forbidden in ["\"content\"", "subject", "contentHash", "algorithmVersion"] {
+        assert!(
+            !rendered.contains(forbidden),
+            "the list leaks {forbidden}: {rendered}"
+        );
+    }
+    assert!(page.entries[0].entry_ref.starts_with("iwmem1."));
+
+    // The page size is validated before any read.
+    for limit in [0, 101] {
+        let error = core
+            .desktop_memory_find(Some(limit), None)
+            .expect_err("out-of-range page size");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "limit");
+    }
+
+    // One entry per page leaves a cursor; the second page is the other entry.
+    let first = core
+        .desktop_memory_find(Some(1), None)
+        .expect("one-entry page");
+    assert_eq!(first.count, 1);
+    assert_eq!(first.limit, 1);
+    let cursor = first.cursor.clone().expect("a second page exists");
+    let second = core
+        .desktop_memory_find(Some(1), Some(&cursor))
+        .expect("second page");
+    assert_eq!(second.count, 1);
+    assert_ne!(second.entries[0].entry_id, first.entries[0].entry_id);
+    assert!(second.cursor.is_none(), "the second page is the last one");
+
+    // A cursor the memory layer does not know fails closed.
+    let error = core
+        .desktop_memory_find(None, Some("not-a-cursor"))
+        .expect_err("an unknown cursor is rejected");
+    assert_eq!(error.code(), ErrorCode::MemoryCursorExpired);
+}
+
+#[test]
+fn memory_read_returns_the_current_and_a_retained_revision() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let entry_id = create_note(&core, "Project alpha", "The current body");
+    let page = core
+        .desktop_memory_find(None, None)
+        .expect("find the entry");
+    let summary = page.entries[0].clone();
+    assert_eq!(summary.revision, 1);
+
+    let detail = core
+        .desktop_memory_read(&summary.entry_ref, None)
+        .expect("read the current revision");
+    assert_eq!(detail.content, "The current body");
+    assert!(
+        detail.current,
+        "the reference points at the current revision"
+    );
+    assert_eq!(
+        detail.next_offset, None,
+        "a short body fits one page and reports no next offset"
+    );
+    assert_eq!(detail.entry.entry_id, entry_id);
+    assert_eq!(detail.entry.entry_ref, summary.entry_ref);
+    assert_eq!(detail.entry.revision, 1);
+
+    // A correction moves the entry to revision 2; the old reference still reads
+    // its retained revision and reports `current = false`.
+    core.memory_upsert(
+        "note",
+        "Project alpha",
+        "The corrected body",
+        None,
+        None,
+        Some(&entry_id),
+        Some(1),
+    )
+    .expect("correct the entry");
+    let retained = core
+        .desktop_memory_read(&summary.entry_ref, None)
+        .expect("read the retained revision");
+    assert!(!retained.current);
+    assert_eq!(retained.content, "The current body");
+    assert_eq!(retained.entry.revision, 1);
+
+    let current = core
+        .desktop_memory_find(None, None)
+        .expect("find after the correction");
+    assert_eq!(current.entries[0].revision, 2);
+    let detail = core
+        .desktop_memory_read(&current.entries[0].entry_ref, Some(0))
+        .expect("read the new revision");
+    assert!(detail.current);
+    assert_eq!(detail.content, "The corrected body");
+
+    // A malformed reference is the memory layer's stable error.
+    let error = core
+        .desktop_memory_read("not-a-reference", None)
+        .expect_err("a malformed reference is rejected");
+    assert_eq!(error.code(), ErrorCode::MemoryInvalidRef);
+}
+
+#[test]
+fn memory_read_pages_a_long_body_instead_of_truncating_it() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    // 2,400 code points: the memory layer's read page is 2,000, so the body spans
+    // two pages and the first page must not look complete.
+    let body = "长正文分页校验。".repeat(300);
+    assert_eq!(body.chars().count(), 2_400);
+    create_note(&core, "Long memory", &body);
+    let summary = core
+        .desktop_memory_find(None, None)
+        .expect("find the long entry")
+        .entries
+        .remove(0);
+
+    let first = core
+        .desktop_memory_read(&summary.entry_ref, None)
+        .expect("read the first page");
+    assert_eq!(first.content.chars().count(), 2_000);
+    assert!(body.starts_with(&first.content));
+    let next = first
+        .next_offset
+        .expect("the body continues after the first page");
+    assert_eq!(next, 2_000);
+
+    let second = core
+        .desktop_memory_read(&summary.entry_ref, Some(next))
+        .expect("read the second page");
+    assert_eq!(second.content.chars().count(), 400);
+    assert_eq!(second.next_offset, None, "the second page ends the body");
+    assert_eq!(
+        format!("{}{}", first.content, second.content),
+        body,
+        "both pages concatenate to the stored body"
+    );
+    assert_eq!(second.entry.entry_id, summary.entry_id);
+    assert!(second.current);
+
+    // A later legal page size is honoured by the offset, not re-served.
+    let tail = core
+        .desktop_memory_read(&summary.entry_ref, Some(2_400))
+        .expect("read past the end");
+    assert_eq!(tail.content, "");
+    assert_eq!(tail.next_offset, None);
+}
+
+#[test]
+fn memory_feedback_applies_actions_and_rejects_stale_revisions() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let entry_id = create_note(&core, "Project alpha", "Remember the budget");
+
+    let confirmed = core
+        .desktop_memory_feedback(&MemoryFeedbackInput {
+            entry_id: entry_id.clone(),
+            action: "confirm".to_owned(),
+            expected_revision: 1,
+        })
+        .expect("confirm the entry");
+    assert_eq!(confirmed.status, "active");
+    assert!(confirmed.user_confirmed, "a fresh confirmation is current");
+    assert_eq!(confirmed.revision, 2);
+    assert!(confirmed.entry_ref.starts_with("iwmem1."));
+    let rendered = serde_json::to_string(&confirmed).expect("serialize the summary");
+    assert!(
+        !rendered.contains("Remember the budget"),
+        "the feedback summary never carries the body: {rendered}"
+    );
+
+    // The previous revision is stale: reported before any write.
+    let error = core
+        .desktop_memory_feedback(&MemoryFeedbackInput {
+            entry_id: entry_id.clone(),
+            action: "confirm".to_owned(),
+            expected_revision: 1,
+        })
+        .expect_err("a stale revision is rejected");
+    assert_eq!(error.code(), ErrorCode::MemoryRevisionConflict);
+
+    // Pin/unpin keep the confirmation valid and keep bumping the revision.
+    let pinned = core
+        .desktop_memory_feedback(&MemoryFeedbackInput {
+            entry_id: entry_id.clone(),
+            action: "pin".to_owned(),
+            expected_revision: 2,
+        })
+        .expect("pin the entry");
+    assert!(pinned.pinned);
+    assert_eq!(pinned.revision, 3);
+    assert!(pinned.user_confirmed);
+    let unpinned = core
+        .desktop_memory_feedback(&MemoryFeedbackInput {
+            entry_id: entry_id.clone(),
+            action: "unpin".to_owned(),
+            expected_revision: 3,
+        })
+        .expect("unpin the entry");
+    assert!(!unpinned.pinned);
+    assert_eq!(unpinned.revision, 4);
+
+    let missing = core
+        .desktop_memory_feedback(&MemoryFeedbackInput {
+            entry_id: "00000000-0000-4000-8000-000000000000".to_owned(),
+            action: "confirm".to_owned(),
+            expected_revision: 1,
+        })
+        .expect_err("an unknown entry is not found");
+    assert_eq!(missing.code(), ErrorCode::MemoryNotFound);
+
+    let unknown = core
+        .desktop_memory_feedback(&MemoryFeedbackInput {
+            entry_id,
+            action: "bogus".to_owned(),
+            expected_revision: 4,
+        })
+        .expect_err("an unknown action is rejected");
+    assert_eq!(unknown.code(), ErrorCode::ValidationError);
+    assert_eq!(unknown.details()["field"], "action");
+}
+
+#[test]
+fn agent_facades_validate_the_confirmed_write_tools() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    core.capture_text(text_input(
+        "项目预算为 1000 元，由财务在周五前确认。",
+        "预算",
+    ))
+    .expect("capture");
+    core.process_jobs(8).expect("process the derived embed job");
+
+    // Absent and empty lists keep the read-only behaviour and still answer.
+    for confirmed_tools in [None, Some(Vec::new())] {
+        let answer = core
+            .desktop_agent_ask(&AgentAskInput {
+                question: "项目预算".to_owned(),
+                session_id: None,
+                confirmed_tools,
+            })
+            .expect("read-only ask");
+        assert_eq!(answer.mode, "deterministic");
+        assert_eq!(answer.status, "answered");
+    }
+
+    // A duplicate of one write tool collapses (and is trimmed) instead of failing.
+    let answer = core
+        .desktop_agent_ask(&AgentAskInput {
+            question: "项目预算".to_owned(),
+            session_id: None,
+            confirmed_tools: Some(vec!["info_capture".to_owned(), " info_capture ".to_owned()]),
+        })
+        .expect("one deduplicated write grant");
+    assert_eq!(answer.status, "answered");
+
+    // Unknown names, a blank name and an oversized list are the same error.
+    for confirmed_tools in [
+        vec!["info_search".to_owned()],
+        vec![String::new()],
+        vec![
+            "info_capture".to_owned(),
+            "info_update".to_owned(),
+            "memory_upsert".to_owned(),
+            "memory_feedback".to_owned(),
+            "info_capture".to_owned(),
+        ],
+    ] {
+        let error = core
+            .desktop_agent_ask(&AgentAskInput {
+                question: "项目预算".to_owned(),
+                session_id: None,
+                confirmed_tools: Some(confirmed_tools),
+            })
+            .expect_err("an invalid write grant is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "confirmed_tools");
+    }
+
+    // The streaming receipt validates the same list; the run stays read-only.
+    let error = core
+        .desktop_agent_start(&AgentStartInput {
+            question: "项目预算".to_owned(),
+            session_id: None,
+            mode: None,
+            limit: None,
+            confirmed_tools: Some(vec!["bogus".to_owned()]),
+        })
+        .expect_err("an unknown write tool is rejected before the run starts");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "confirmed_tools");
 }

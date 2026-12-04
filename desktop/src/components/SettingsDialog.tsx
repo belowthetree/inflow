@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type {
   ModelList,
   ModelListInput,
@@ -28,6 +29,7 @@ import { ModelProvidersPanel } from "./ModelProvidersPanel";
 import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
 import { ParsingSettingsSection } from "./settings/ParsingSettingsSection";
 import { EmbeddingSettingsSection } from "./settings/EmbeddingSettingsSection";
+import { MemorySettingsSection } from "./settings/MemorySettingsSection";
 import { StorageSettingsSection } from "./settings/StorageSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
 
@@ -87,6 +89,11 @@ export interface SettingsDialogProps {
   pipeline: PipelineController;
   /** 向量检索分区：embedding 设置、内置模型下载与索引重建。 */
   embedding: EmbeddingSettingsController;
+  /**
+   * 记忆分区的数据入口：设置、清除行为历史与条目查看都经这个桥接读取。
+   * 令牌与正文只留在分区组件的内存里，不落到对话框状态。
+   */
+  bridge: DesktopBridge;
   /** whisper 模型获取控制器：状态、下载/取消、导入与路径校验。 */
   whisper: WhisperModelController;
   /** 打开本机文件选择器（导入模型时由窗口能力提供）。 */
@@ -104,7 +111,8 @@ export type SettingsSection =
   | "storage"
   | "parsing"
   | "embedding"
-  | "pipeline";
+  | "pipeline"
+  | "memory";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
   { id: "model", label: "模型提供商", description: "连接方式与密钥" },
@@ -112,6 +120,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "parsing", label: "解析引擎", description: "OCR 与 ASR" },
   { id: "embedding", label: "向量检索", description: "模型与索引重建" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
+  { id: "memory", label: "记忆", description: "采集、条目与反馈" },
 ];
 
 export function SettingsDialog({
@@ -121,6 +130,7 @@ export function SettingsDialog({
   storage,
   pipeline,
   embedding,
+  bridge,
   whisper,
   onPickFiles,
   onClose,
@@ -207,7 +217,7 @@ export function SettingsDialog({
           <div>
             <span className="pane-eyebrow">PREFERENCES</span>
             <h2 id="settings-title">设置</h2>
-            <p>管理模型连接、本地数据位置、内容解析、向量检索与任务流水线。</p>
+            <p>管理模型连接、本地数据位置、内容解析、向量检索、任务流水线与记忆。</p>
           </div>
           <button
             type="button"
@@ -337,6 +347,11 @@ export function SettingsDialog({
                   />
                 </div>
               ) : null}
+
+              <MemorySettingsSection
+                active={section === "memory"}
+                bridge={bridge}
+              />
             </div>
           </div>
         </div>

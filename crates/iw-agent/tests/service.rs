@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iw_agent::{
-    AgentAuditStore, AgentEvent, AgentMode, AgentService, AgentServiceOptions, AuditOutcome,
-    InfoPort, MemoryReadPort, ToolPhase,
+    AgentAuditStore, AgentEvent, AgentMode, AgentPolicy, AgentService, AgentServiceOptions,
+    AuditOutcome, InfoPort, MemoryReadPort, MemoryWritePort, ToolContext, ToolPhase,
 };
 use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
@@ -170,6 +170,7 @@ struct FakeMemory {
     find_result: Mutex<Result<Value>>,
     find_calls: Mutex<Vec<(String, u32, u32)>>,
     read_calls: Mutex<Vec<String>>,
+    demands_calls: Mutex<Vec<(Vec<u32>, u32)>>,
 }
 
 impl FakeMemory {
@@ -178,11 +179,16 @@ impl FakeMemory {
             find_result: Mutex::new(Ok(json!({"count": 1, "entries": [memory_entry()]}))),
             find_calls: Mutex::new(Vec::new()),
             read_calls: Mutex::new(Vec::new()),
+            demands_calls: Mutex::new(Vec::new()),
         }
     }
 
     fn find_calls(&self) -> Vec<(String, u32, u32)> {
         self.find_calls.lock().expect("find calls").clone()
+    }
+
+    fn demands_calls(&self) -> Vec<(Vec<u32>, u32)> {
+        self.demands_calls.lock().expect("demands calls").clone()
     }
 }
 
@@ -201,6 +207,77 @@ impl MemoryReadPort for FakeMemory {
             .expect("read calls")
             .push(reference.to_owned());
         Ok(json!({"ref": reference, "current": true, "content": "memory"}))
+    }
+
+    fn demands(&self, windows: &[u32], limit: u32) -> Result<Value> {
+        self.demands_calls
+            .lock()
+            .expect("demands calls")
+            .push((windows.to_vec(), limit));
+        Ok(json!({"demands": [], "count": 0, "windows": [7, 30, 90]}))
+    }
+}
+
+/// Minimal write seam: records the calls and answers with a candidate entry.
+struct FakeMemoryWrite {
+    upsert_calls: Mutex<Vec<MemoryUpsertCall>>,
+    feedback_calls: Mutex<Vec<(String, String, u32)>>,
+}
+
+#[derive(Debug, Clone)]
+struct MemoryUpsertCall {
+    kind: String,
+    title: String,
+    content: String,
+    intent: Option<String>,
+}
+
+impl FakeMemoryWrite {
+    fn new() -> Self {
+        Self {
+            upsert_calls: Mutex::new(Vec::new()),
+            feedback_calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl MemoryWritePort for FakeMemoryWrite {
+    fn upsert(
+        &self,
+        kind: &str,
+        title: &str,
+        content: &str,
+        intent: Option<&str>,
+    ) -> Result<Value> {
+        self.upsert_calls
+            .lock()
+            .expect("upsert calls")
+            .push(MemoryUpsertCall {
+                kind: kind.to_owned(),
+                title: title.to_owned(),
+                content: content.to_owned(),
+                intent: intent.map(ToOwned::to_owned),
+            });
+        Ok(json!({
+            "entry_id": "entry-agent",
+            "kind": kind,
+            "status": "candidate",
+            "origin": "agent",
+            "revision": 1,
+        }))
+    }
+
+    fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value> {
+        self.feedback_calls.lock().expect("feedback calls").push((
+            entry_id.to_owned(),
+            action.to_owned(),
+            expected_revision,
+        ));
+        Ok(json!({
+            "entry_id": entry_id,
+            "status": "active",
+            "revision": expected_revision + 1,
+        }))
     }
 }
 
@@ -320,6 +397,7 @@ fn service_with(
         } else {
             None
         },
+        None,
         provider,
         ports.store.clone(),
         allow_writes,
@@ -473,6 +551,33 @@ fn trace_names(trace: &Value) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+// ----------------------------------------------------------------------
+// memory read seam
+// ----------------------------------------------------------------------
+
+#[test]
+fn memory_read_port_demands_are_additive_to_find_and_read() {
+    // T5.3a adds the demand projection to the read seam; the two frozen
+    // methods keep their recorded behaviour.
+    let memory = FakeMemory::new();
+    let demands = memory.demands(&[], 5).expect("fake demands");
+    assert_eq!(demands["count"], 0);
+    assert_eq!(demands["demands"], json!([]));
+    assert_eq!(memory.demands_calls(), vec![(Vec::new(), 5)]);
+
+    let found = memory.find("", 5, 0).expect("fake find");
+    assert_eq!(found["count"], 1);
+    assert_eq!(memory.find_calls(), vec![(String::new(), 5, 0)]);
+
+    let read = memory.read("memory:ref:one").expect("fake read");
+    assert_eq!(read["content"], "memory");
+    assert_eq!(
+        memory.demands_calls().len(),
+        1,
+        "find/read never read demands"
+    );
 }
 
 // ----------------------------------------------------------------------
@@ -1415,4 +1520,87 @@ fn construction_has_no_side_effects_and_exposes_the_registry() {
     assert!(!read_only.policy().allow_writes);
     assert!(!read_only.policy().allowed_scopes.contains("memory:read"));
     assert!(read_only.registry().get("memory_find").is_none());
+}
+
+#[test]
+fn a_memory_write_port_registers_the_confirmed_write_tools_and_scope() {
+    let ports = ports_fixture();
+    let write = Arc::new(FakeMemoryWrite::new());
+    let service = AgentService::new(
+        Arc::clone(&ports.info) as Arc<dyn InfoPort>,
+        Some(Arc::clone(&ports.memory) as Arc<dyn MemoryReadPort>),
+        Some(Arc::clone(&write) as Arc<dyn MemoryWritePort>),
+        None,
+        ports.store.clone(),
+        true,
+    )
+    .expect("build service with the memory write port");
+
+    assert_eq!(
+        service.registry().names(),
+        vec![
+            "info_search",
+            "info_get",
+            "info_ask",
+            "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
+            "memory_find",
+            "memory_read",
+            "info_capture",
+            "info_update",
+            "memory_upsert",
+            "memory_feedback",
+        ]
+    );
+    let policy = service.policy();
+    assert!(policy.allowed_scopes.contains("memory:read"));
+    assert!(policy.allowed_scopes.contains("memory:write"));
+    // Registration is not permission: both tools still demand confirmation.
+    for name in ["memory_upsert", "memory_feedback"] {
+        let spec = service.registry().get(name).expect("write spec");
+        assert!(spec.require_confirmation, "{name}");
+        assert_eq!(
+            spec.scopes,
+            BTreeSet::from(["memory:write".to_owned()]),
+            "{name}"
+        );
+    }
+
+    // A confirmed call through this service reaches the port with the exact
+    // arguments and never rewrites them.
+    let policy = AgentPolicy {
+        allowed_scopes: ["info:read", "memory:read", "memory:write"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect(),
+        allow_writes: true,
+        ..AgentPolicy::default()
+    };
+    let confirmed = ToolContext {
+        session_id: "memory-write-agent".to_owned(),
+        actor: "agent".to_owned(),
+        confirmed_tools: BTreeSet::from(["memory_upsert".to_owned()]),
+    };
+    let outcome = service.registry().invoke(
+        "memory_upsert",
+        &object(json!({"kind": "note", "title": "标题", "content": "正文"})),
+        &confirmed,
+        &policy,
+        None,
+    );
+    assert!(outcome.ok, "{:?}", outcome.error);
+    let calls = write.upsert_calls.lock().expect("upsert calls");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].kind, "note");
+    assert_eq!(calls[0].title, "标题");
+    assert_eq!(calls[0].content, "正文");
+    assert_eq!(calls[0].intent, None);
+
+    // Without the port the tools are not visible to the model at all.
+    let read_only = service_with(&ports, None, false, false);
+    assert!(read_only.registry().get("memory_upsert").is_none());
+    assert!(!read_only.policy().allowed_scopes.contains("memory:write"));
 }

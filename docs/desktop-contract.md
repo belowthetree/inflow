@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-04）**。58 个 command = 56 个数据 + 2 个纯窗口；语义层新增混合检索（`search_hybrid`）、实体语义检索（`semantic_entity_search`）、条目纠错与人工分类锁（`update_item`）、详情关联读（`relations_for_item`）以及密码保险箱（`capture_secret` / `update_secret` / `reveal_secret`）。向量检索设置含推理设备（`auto`/`cpu`）与运行时设备状态，内置 ONNX 模型可在 Windows 上使用 DirectML GPU。
+> 状态：**当前契约（2026-12-04）**。65 个 command = 63 个数据 + 2 个纯窗口；语义层新增混合检索（`search_hybrid`）、实体语义检索（`semantic_entity_search`）、条目纠错与人工分类锁（`update_item`）、详情关联读（`relations_for_item`）、密码保险箱（`capture_secret` / `update_secret` / `reveal_secret`）以及记忆设置 / 一次性确认 / 条目浏览与反馈（`get_memory_settings` 等 7 个）。向量检索设置含推理设备（`auto`/`cpu`）与运行时设备状态，内置 ONNX 模型可在 Windows 上使用 DirectML GPU。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（58 = 56 数据 + 2 纯窗口）
+## 3. Tauri command 清单（65 = 63 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -48,12 +48,19 @@
 | 流水线 | `update_pipeline_settings` | `settings: PipelineSettings` | `PipelineSettingsView`；严格校验，失败不写旧设置 |
 | 流水线 | `get_pipeline_model` | — | `PipelineModelSettings`（options + selected；selected 失效时为 null） |
 | 流水线 | `update_pipeline_model` | `input: PipelineModelInput` | `PipelineModelSettings`；两个空值清除，半空/未知 provider/model 透传 validation_error |
-| Agent | `agent_ask` | `input: AgentAskInput` | `AgentAskResult`（同步一次性回答） |
-| Agent | `agent_start` | `input: AgentStartInput` | `AgentRunStarted`（流式运行） |
+| Agent | `agent_ask` | `input: AgentAskInput`（`question`、`sessionId?`、`confirmedTools?`） | `AgentAskResult`（同步一次性回答）；`confirmedTools` 只接受 `info_capture` / `info_update` / `memory_upsert` / `memory_feedback`（未知名字、空名或原始数组超过 4 个 → `validation_error(field=confirmed_tools)`，重复项去重并 trim），缺省或空数组 = 只读 |
+| Agent | `agent_start` | `input: AgentStartInput`（`question`、`sessionId?`、`mode?`、`limit?`、`confirmedTools?`） | `AgentRunStarted`（流式运行）；`confirmedTools` 与 `agent_ask` 同一白名单与错误规则，确认写工具后该次流式运行同样可用写工具（服务在同步阶段构建，provider 配置坏了仍让 start 失败）；缺省或空数组 = 只读 |
 | Agent | `agent_events` | `runId: string`、`cursor: number` | `AgentRunPage`（游标拉取 `AgentStreamEvent`） |
 | Agent | `agent_cancel` | `runId: string` | `AgentCancelResult` |
 | Agent | `list_agent_sessions` | `limit?: number`、`offset?: number` | `AgentSessionList`（默认 30，上限 100） |
 | Agent | `get_agent_session` | `sessionId: string` | `AgentSessionDetail` |
+| 记忆 | `get_memory_settings` | — | `MemorySettingsView { demandCollectionEnabled, storeQueryText, sessionPreferenceCandidates, settingsRevision, defaults }`；只投影五个可编辑字段，保留期 / 哈希 / 权限 epoch 留在核心，读取不写库 |
+| 记忆 | `update_memory_settings` | `input: MemorySettingsInput`（三个字段都可选） | `MemorySettingsView`（写后读回）；缺省字段保持原值，三个字段全缺省 → `validation_error(field=settings)` 且不写任何设置，每次接受写入 bump `settingsRevision` |
+| 记忆 | `memory_request_confirmation` | `input: MemoryConfirmationInput`（`operation`、`targetId?`、`expectedRevision?`） | `MemoryConfirmationResult { token, operation }`；`operation` 只允许既有确认白名单（未知 → `validation_error(field=operation)`），audience 固定 `local`，令牌只返回一次且不进日志 / 错误 details / 审计，`Debug` 打 `[redacted]` |
+| 记忆 | `memory_clear_behavior_history` | `input: MemoryClearBehaviorHistoryInput`（`confirmationToken`） | `MemoryClearBehaviorHistoryResult { clearedEvents, clearedDerivedDemands, keptEntries, occurredAt }`；单事务先消费一次性令牌再删事件与派生 demand，用户条目保留且不写抑制；令牌已用 / 过期 / 未知 → `memory_confirmation_required`，空令牌 → `validation_error` |
+| 记忆 | `memory_find` | `limit?: number`、`cursor?: string` | `MemoryEntryPage { entries, count, limit, cursor }`；`limit` 缺省 20、1–100（越界 `validation_error(field=limit)`），audience `local`，`cursor` 为不透明服务端游标（失效 → `memory_cursor_expired`）；条目只含 12 个展示字段，正文 / subject / 哈希 / 路径不出核心 |
+| 记忆 | `memory_read` | `reference: string`、`offset?: number` | `MemoryEntryDetail { entry, content, current, nextOffset }`；`reference` 是条目列表里的 `ref`，`content` 是从 `offset`（缺省 0）开始的一页正文（记忆层默认 2000 字/页），`nextOffset` 非 null 时带上它再读下一页、为 null 表示正文读完；`current=false` 表示指向保留的历史版本；非法 / 过期引用 → `memory_invalid_ref`，内容变更 → `memory_source_changed`，遗忘条目 → `memory_not_found`，读取不写库 |
+| 记忆 | `memory_feedback` | `input: MemoryFeedbackInput`（`entryId`、`action`、`expectedRevision`） | `MemoryEntrySummary`（更新后的条目摘要）；`action` = `confirm`/`reject`/`pin`/`unpin`（未知 → `validation_error(field=action)`），过期版本 → `memory_revision_conflict`（写前拒绝），未知条目 → `memory_not_found`，遗忘后 → `memory_suppressed` |
 | 模型 | `get_model_settings` | — | `ModelSettings` |
 | 模型 | `save_model_providers` | `settings: ModelProvidersPatch` | `ModelSettings` |
 | 模型 | `update_model_provider_key` | `settings: ModelProviderKeyInput` | `ModelSettings`（密钥只写） |
@@ -85,13 +92,14 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **90 个生成文件**（89 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态和向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingRuntimeStatus`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）。
+- 当前 **100 个生成文件**（99 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态、向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingRuntimeStatus`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）以及记忆闭环（`MemorySettingsView`/`MemorySettingsInput`/`MemoryConfirmationInput`/`MemoryConfirmationResult`/`MemoryClearBehaviorHistoryInput`/`MemoryClearBehaviorHistoryResult`/`MemoryEntrySummary`/`MemoryEntryPage`/`MemoryEntryDetail`/`MemoryFeedbackInput`；`AgentAskInput`/`AgentStartInput` 增加可选 `confirmedTools`）。
 
 ## 5. 错误映射
 
 - Rust 侧错误统一为 `IwError { code, message, details }`（`crates/iw-domain/src/error.rs`），Tauri 原样序列化给前端。
 - 前端 `TauriDesktopBridge.mapInvokeError`：有非空 `code` 时**原样保留**稳定码（如 `validation_error`、`unsupported_operation`、`secret_not_supported`、`job_not_found`、`secret_store_error`），只 trim 消息；空 `code` 回退 `core_error`，非结构化异常回退 `core_unavailable`。
-- `details` 一并挂到 `DesktopBridgeError.details`（原样、不改写）：`secret_store_error` 的 `{ reason }`（`no_secret` / `decrypt_failed` / `key_unavailable`）是界面给可读文案的依据；错误消息与 `details` 都不得包含密钥明文。
+- `details` 一并挂到 `DesktopBridgeError.details`（原样、不改写）：`secret_store_error` 的 `{ reason }`（`no_secret` / `decrypt_failed` / `key_unavailable`）是界面给可读文案的依据；记忆命令的 `validation_error` 带 `{ field }`（`settings` / `limit` / `operation` / `target_id` / `action` / `confirmed_tools`），`memory_revision_conflict` 带 `{ entry_id, expected_revision, current_revision }`。错误消息与 `details` 都不得包含密钥明文、记忆条目正文或一次性令牌。
+- 记忆闭环的稳定码原样透传：`memory_confirmation_required`（令牌缺失 / 已用 / 过期）、`memory_revision_conflict`（过期版本）、`memory_not_found`、`memory_suppressed`（遗忘后）、`memory_invalid_ref`（引用非法 / 版本不存在）、`memory_source_changed`（引用不再匹配存储版本）、`memory_cursor_expired` / `memory_scope_changed`（过期游标）、`memory_cloud_denied`（云端受众，桌面固定 `local`）。界面按这些码区分“重试 / 重新读取 / 需要重新确认”，不把它折回 `core_error`。
 - 领域失败不伪造成功、不返回空列表/默认设置兜底；界面按稳定码展示可诊断错误。
 - 稳定码全集与保留/排除理由见 [`../crates/iw-domain/ERROR_CODES.md`](../crates/iw-domain/ERROR_CODES.md)；权威运行时集合是 `ErrorCode::ALL`。
 
@@ -99,6 +107,7 @@
 
 - 秘密只写不读：model provider key 只在 `update_model_provider_key` 输入中出现，读取设置只返回配置状态。
 - 密码保险箱：`reveal_secret` 是整条桥接链上唯一返回明文的命令（明文不进 URL / `localStorage` / console / 日志 / 错误）；`LibraryItem` 只暴露 `hasSecret`，列表、检索命中、任务详情与 Agent 工具只看到描述。`UpdateSecretInput` / `RevealSecretResult` 的 `Debug` 都把密钥打成 `[redacted]`，`CaptureSecretInput` 同样。
+- 记忆闭环：`memory_request_confirmation` 是唯一签发一次性令牌的命令，`memory_clear_behavior_history` 消费它；令牌只存哈希、只在返回值出现一次，不进日志 / 错误 details / 审计，两个承载令牌的 DTO（`MemoryConfirmationResult` / `MemoryClearBehaviorHistoryInput`）的 `Debug` 都打 `[redacted]`。`memory_find` 的列表投影不含条目正文、subject、内容哈希或任何路径；正文只经 `memory_read` 返回。Mock 的条目正文与令牌同样只在实例内存，不落 `localStorage`。
 - 文件能力只处理用户显式选择的路径；不开放任意路径扫描。
 - 模型不打包、不内置大文件；下载失败/取消不留下半个文件。
 - M7/M8 之前的命名管道、令牌、连接文件字段已全部失效（旧 IPC 契约已删除）；不要按旧字段新增桌面实现。
@@ -137,6 +146,10 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
 
 ## 变更记录
+
+- 2026-12-04（M5 T5.5a 审查修订）：流式写授权与正文翻页。`AgentRuntime::start` / `agent_start_wire` 增加 `confirmed_tools` 形参：确认写工具时同步构建**可写** service（provider 配置坏了照样让 start 失败），worker 用同一份授权；公开 `IwCore::agent_start` 签名与只读行为不变（传空集合），`desktop_agent_start` 把校验后的集合传下去，`agent_start` 的命令契约从「固定只读」改为「与 `agent_ask` 同一白名单、确认后可写」。`MemoryEntryDetail` 增加 `nextOffset: number | null`，`memory_read` 增加可选 `offset`（命令 `offset?`、桥接 `memoryRead(reference, offset?)`，省略时不传该字段），长正文按记忆层默认 2000 字/页翻页而不是静默截断。Mock 的 `agentAsk` / `agentStart` 按同一白名单校验 `confirmedTools`（未知名字 / 原始数组超过 4 个 → `validation_error(field=confirmed_tools)`，仍然不执行写入），`memoryRead` 支持码点偏移分页。generated 仍为 **100 文件 = 99 类型 + index**（仅 `MemoryEntryDetail.ts` 变化）。涉及 `crates/iw-core/src/{agent,desktop,dto,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/src/commands/memory.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/**`、`desktop/src/test/bridgeStub.ts`；验证：`cargo test -p iw-core` **284 passed / 0 failed / 4 ignored**（`tests/desktop.rs` 25、`agent.rs` 内联 16）、`--lib export` **2 passed**、`--test export_contract` **1 passed**、desktop `cargo test` **30 passed** + `cargo fmt --check`、`cargo clippy -p iw-core --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 干净、`npm test` **26 文件 / 349 passed**、`npm run typecheck` exit 0。
+
+- 2026-12-04（M5 T5.5a）：command 增至 **65 = 63 数据 + 2 窗口**，把记忆设置、一次性确认、清除行为历史、条目浏览/详情/反馈与「agent 写工具逐次确认」暴露给桌面（UI 属 T5.5b，本轮未改任何组件）。新增 7 个 command：`get_memory_settings`、`update_memory_settings`（`input: MemorySettingsInput`，三字段全缺省 → `validation_error(field=settings)`）、`memory_request_confirmation`（`input: MemoryConfirmationInput` → `MemoryConfirmationResult { token, operation }`，audience 固定 `local`，未知 operation 透传记忆层 `validation_error(field=operation)`）、`memory_clear_behavior_history`（`input: MemoryClearBehaviorHistoryInput` → `{clearedEvents, clearedDerivedDemands, keptEntries, occurredAt}`，令牌一次性，重放 → `memory_confirmation_required`）、`memory_find`（`limit?` 缺省 20/1–100、`cursor?`，返回 `MemoryEntryPage`，条目只含 12 个展示字段）、`memory_read`（`reference` → `MemoryEntryDetail { entry, content, current }`）与 `memory_feedback`（`input: MemoryFeedbackInput` → 更新后的 `MemoryEntrySummary`，过期版本 → `memory_revision_conflict`）。`AgentAskInput` / `AgentStartInput` 增加可选 `confirmedTools`（白名单 `info_capture` / `info_update` / `memory_upsert` / `memory_feedback`，未知名字/空名/原始数组超过 4 个 → `validation_error(field=confirmed_tools)`，重复项 trim 后去重；缺省/空数组 = 只读；流式运行仍由核心固定只读）。DTO 在 `crates/iw-core/src/dto.rs`（`MemoryConfirmationResult` / `MemoryClearBehaviorHistoryInput` 手写 `Debug` 打 `[redacted]`），facade 在 `desktop.rs`（`desktop_memory_*` 共 7 个 + `confirmed_write_tools`），导出清单加入 10 个类型后 generated **100 文件 = 99 类型 + index**（与 checked-in 逐字节一致）。桥接新增 7 个方法（Tauri 同名 `this.call`；Mock 纯内存：条目/正文/令牌都在实例内，`memoryFind` 用私有偏移游标，`memoryRead` 只读当前版本），`bridgeStub` 同步，`commandContract.test.ts` 58 → 65。涉及 `crates/iw-core/src/{dto,desktop,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/src/{lib.rs,commands/{memory,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/**`、`desktop/src/test/bridgeStub.ts`；验证：`cargo test -p iw-core` **282 passed / 0 failed / 4 ignored**（`tests/desktop.rs` 24，含新增 6 条）、`cargo test -p iw-core --lib export` **2 passed**、`--test export_contract` **1 passed**、desktop `cargo test` **30 passed / 0 failed**（lib 23 + `no_legacy_core` 7）、`cargo clippy -p iw-core --all-targets -- -D warnings` 与 `cargo fmt --all -- --check`、desktop `cargo fmt --check` 干净、`npm test` **26 文件 / 348 passed**、`npm run typecheck` exit 0。
 
 - 2026-12-04（M3 T3.5）：command 增至 **58 = 56 数据 + 2 窗口**，把 T3.2 的三个保险箱用例暴露给桌面。新增 `capture_secret`（`input: CaptureSecretInput` → `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线，密钥只进 `secrets` 行，缺省 `private + local_only`，返回值不含明文）、`update_secret`（`input: UpdateSecretInput` → 写后读回 `LibraryItem`；改描述 bump revision 并重新入队，只换密钥不 bump；空 patch `validation_error(field=patch)`、过期 `revision_conflict`、缺失 `item_not_found`）与 `reveal_secret`（`itemId` → `RevealSecretResult { secret }`，全链路唯一返回明文的命令，`secret_store_error` 带 `details.reason`）。core facade 在 `crates/iw-core/src/desktop.rs`（`desktop_capture_secret` / `desktop_update_secret` 转发 `IwCore::update_secret` 后 `get_item` 读回 / `desktop_reveal_secret`），DTO 在 `dto.rs`（`UpdateSecretInput` 只 `Deserialize`、`RevealSecretResult` 只 `Serialize`，两者的 `Debug` 都把密钥打成 `[redacted]`），导出清单加入两个类型后 generated **90 文件 = 89 类型 + index**（与 checked-in 逐字节一致）。桥接新增 `captureSecret` / `updateSecret` / `revealSecret`：`TauriDesktopBridge` 用 `this.call` 同名转发（`{ input }` / `{ itemId }`），`MockDesktopBridge` 为内存实现（明文只在实例内 `secrets` Map，不落 `localStorage`），`desktop/src/test/bridgeStub.ts` 同步；`DesktopBridgeError` 增加可选 `details` 承载核心 `IwError.details`（§5），`commandContract.test.ts` 命令数 55 → 58。同轮把前端因 `LibraryItem.hasSecret` 缺失而红的 typecheck 修绿：所有构造 `LibraryItem` 的 mock / fixture / stub 与 `useLibrary` 的命中占位补 `hasSecret`（普通条目 `false`），不改任何界面行为（UI 属 T3.6）。涉及 `crates/iw-core/src/{dto,desktop,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/src/{lib.rs,commands/{library,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/**`、`desktop/src/test/bridgeStub.ts`、`desktop/src/**`（仅补 `hasSecret` 字段）；验证：`cargo test -p iw-core` **248 passed / 0 failed / 4 ignored**（`tests/desktop.rs` 18 条，含新增 4 条）、`cargo test -p iw-core --lib export` **2 passed**、`--test export_contract` **1 passed**、desktop `cargo test` **29 passed / 0 failed / 0 ignored**（lib 23 + `no_legacy_core` 6）、`cargo clippy -p iw-core --all-targets -- -D warnings` 与两侧 `cargo fmt --check` 干净、`npm test` **26 文件 / 319 passed**、`npm run typecheck` 由红转绿。
 

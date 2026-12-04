@@ -799,6 +799,10 @@ pub struct PipelineModelInput {
 
 /// One non-streaming Agent question. `sessionId` is optional just like the
 /// pre-M7 command; the core generates an id when it is absent.
+///
+/// `confirmedTools` is the per-call write grant: only the four write tools
+/// (`info_capture`, `info_update`, `memory_upsert`, `memory_feedback`) are
+/// accepted, and an absent or empty list keeps the run read-only.
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAskInput {
@@ -806,12 +810,18 @@ pub struct AgentAskInput {
     #[serde(default)]
     #[ts(optional)]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirmed_tools: Option<Vec<String>>,
 }
 
 /// Input for starting one streaming Agent run.
 ///
 /// `mode` and `limit` stay absent unless the caller supplies them, so the core
-/// keeps its documented defaults (`auto`, 8 steps).
+/// keeps its documented defaults (`auto`, 8 steps). `confirmedTools` is the
+/// per-run write grant, validated with the same whitelist as `AgentAskInput`:
+/// confirming one of the four write tools switches this run to the write-capable
+/// service, an absent or empty list keeps it read-only.
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStartInput {
@@ -825,6 +835,11 @@ pub struct AgentStartInput {
     #[serde(default)]
     #[ts(optional)]
     pub limit: Option<u32>,
+    /// Explicitly confirmed write tools; validated, and a confirmed write tool
+    /// grants write mode to this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirmed_tools: Option<Vec<String>>,
 }
 
 /// One citation shared by live answers and persisted history.
@@ -967,6 +982,188 @@ pub struct AgentSessionDetail {
     #[serde(alias = "updated_at")]
     pub updated_at: String,
     pub messages: Vec<AgentSessionMessage>,
+}
+
+// ---------------------------------------------------------------------------
+// Persistent memory: settings, confirmations, entries and feedback
+// ---------------------------------------------------------------------------
+
+/// The non-sensitive memory settings the desktop settings page edits.
+///
+/// This is a projection of `MemoryService::settings()`: retention, half-life,
+/// snapshot and hashing fields stay in the core, and `settings_hash` /
+/// `permission_epoch` are never part of the DTO. `defaults` is `true` while no
+/// settings row has ever been saved, so the page can label the values as
+/// defaults instead of user choices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySettingsView {
+    /// Whether explicit behaviour events are collected (default `true`).
+    pub demand_collection_enabled: bool,
+    /// Whether the literal query text is retained (default `false`; only the
+    /// normalised hash is stored otherwise).
+    pub store_query_text: bool,
+    /// Whether session-end candidate preferences are proposed (default `false`).
+    pub session_preference_candidates: bool,
+    /// Monotonic settings revision; every accepted write bumps it.
+    pub settings_revision: u32,
+    /// `true` while no settings row was ever saved.
+    pub defaults: bool,
+}
+
+/// A partial memory settings update; every absent field keeps its stored value.
+///
+/// A request with no field at all is a `validation_error(field=settings)`
+/// rather than a silent no-op, exactly like the other settings patches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySettingsInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub demand_collection_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub store_query_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_preference_candidates: Option<bool>,
+}
+
+/// A request for one target-bound one-time confirmation token.
+///
+/// `operation` must be one of the memory layer's existing confirmation
+/// operations (`memory_clear_behavior_history`, `memory_forget`, ...); the token
+/// is bound to `targetId` / `expectedRevision` when supplied.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryConfirmationInput {
+    pub operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_revision: Option<u32>,
+}
+
+/// One issued one-time confirmation token; it is returned to the caller once.
+///
+/// This is the only memory DTO that carries an unhashed token and it is
+/// produced only by `desktop_memory_request_confirmation`; its `Debug`
+/// implementation redacts the value so no log line or panic message can print
+/// it.
+#[derive(Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryConfirmationResult {
+    pub token: String,
+    pub operation: String,
+}
+
+impl std::fmt::Debug for MemoryConfirmationResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MemoryConfirmationResult")
+            .field("token", &"[redacted]")
+            .field("operation", &self.operation)
+            .finish()
+    }
+}
+
+/// The one-time token that authorises a behaviour-history clear.
+///
+/// Deserialize-only; its `Debug` implementation redacts the token.
+#[derive(Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryClearBehaviorHistoryInput {
+    pub confirmation_token: String,
+}
+
+impl std::fmt::Debug for MemoryClearBehaviorHistoryInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MemoryClearBehaviorHistoryInput")
+            .field("confirmation_token", &"[redacted]")
+            .finish()
+    }
+}
+
+/// Counts of one completed behaviour-history clear.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryClearBehaviorHistoryResult {
+    /// Deleted `memory_events` rows.
+    pub cleared_events: u32,
+    /// Deleted derived demand entries.
+    pub cleared_derived_demands: u32,
+    /// User-authored entries that survived the clear.
+    pub kept_entries: u32,
+    /// Instant the clear committed (RFC 3339, UTC).
+    pub occurred_at: String,
+}
+
+/// One memory entry as the entry list shows it.
+///
+/// Only display fields are projected: the body (`content`), the subject filter,
+/// the content/algorithm hashes and every path or key material stay in the
+/// core. `ref` is the revision-bound `iwmem1.` reference `memoryRead` consumes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntrySummary {
+    pub entry_id: String,
+    pub kind: String,
+    pub status: String,
+    pub origin: String,
+    pub is_derived: bool,
+    pub pinned: bool,
+    /// Whether a user confirmation still binds the current revision and
+    /// evidence epoch (a stale confirmation reports `false`).
+    pub user_confirmed: bool,
+    /// Explicit intent of a demand/preference entry; `null` otherwise.
+    pub intent: Option<String>,
+    pub evidence_state: String,
+    pub revision: u32,
+    pub updated_at: String,
+    /// Revision-bound `iwmem1.` reference; the only key accepted by
+    /// `memory_read`.
+    #[serde(rename = "ref")]
+    pub entry_ref: String,
+}
+
+/// One keyset-paged memory entry list; `cursor` is opaque and server-side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntryPage {
+    pub entries: Vec<MemoryEntrySummary>,
+    /// Entries on this page (`entries.len()`).
+    pub count: u32,
+    /// Page size the core applied (1–100, default 20).
+    pub limit: u32,
+    /// Opaque cursor for the next page; `null` on the last page.
+    pub cursor: Option<String>,
+}
+
+/// One entry plus the bounded text page of the requested revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntryDetail {
+    pub entry: MemoryEntrySummary,
+    /// Content page starting at the requested offset (at most the read page
+    /// size).
+    pub content: String,
+    /// `false` when the reference points at a retained older revision.
+    pub current: bool,
+    /// Offset of the next content page, or `null` when the body ended.
+    pub next_offset: Option<u32>,
+}
+
+/// Apply one trusted feedback action (`confirm` / `reject` / `pin` / `unpin`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryFeedbackInput {
+    pub entry_id: String,
+    pub action: String,
+    /// Revision the caller read; a stale value is `memory_revision_conflict`.
+    pub expected_revision: u32,
 }
 
 // ---------------------------------------------------------------------------

@@ -51,7 +51,7 @@ use iw_agent::{
     finish_streaming_history, get_session, list_sessions_page, new_run_id, normalize_session_id,
     start_streaming_history, AgentAuditStore, AgentEvent, AgentMessageRole, AgentMode,
     AgentRunRegistry, AgentRunResult, AgentService, AgentServiceOptions, AgentTurn, InfoPort,
-    MemoryReadPort, Risk, RunStatus, ToolCallRecord, DEFAULT_SYSTEM_PROMPT,
+    MemoryReadPort, MemoryWritePort, Risk, RunStatus, ToolCallRecord, DEFAULT_SYSTEM_PROMPT,
 };
 use iw_domain::enums::{ActorKind, CloudPolicy, JobType};
 use iw_domain::ids::{AgentRunId, DocumentId, ItemId, JobId, RevisionId};
@@ -73,7 +73,7 @@ use serde_json::{json, Value};
 
 use crate::core::{capture_text_use_case, item_detail_json, IwCore};
 use crate::dto::CaptureTextInput;
-use crate::memory::CoreMemoryPort;
+use crate::memory::{CoreMemoryPort, CoreMemoryWritePort};
 use crate::wire::{
     to_value, AgentCancelWire, AgentEventWire, AgentResultWire, AgentRunPageWire,
     AgentRunStartedWire, AgentSessionDetailWire, AgentSessionListWire,
@@ -90,7 +90,12 @@ const MAX_PORT_NARRATIVE_ITEM_IDS: usize = 12;
 
 /// Tool names that grant the write mode for one agent call. A read-only tool in
 /// `confirmed_tools` never enables writes.
-const WRITE_TOOLS: [&str; 2] = ["info_capture", "info_update"];
+const WRITE_TOOLS: [&str; 4] = [
+    "info_capture",
+    "info_update",
+    "memory_upsert",
+    "memory_feedback",
+];
 
 /// Newest persisted turns read for one run, before the engine clips them.
 ///
@@ -117,7 +122,9 @@ const MEMORY_BRIEF_PREFIX: &str = "Known memory about the user (context only, ma
 /// cases use (`crate::rag` / `crate::core`), so the agent never re-implements
 /// retrieval, capture or update semantics. The persistent-memory read seam is a
 /// separate [`CoreMemoryPort`](crate::memory::CoreMemoryPort) over the same
-/// [`MemoryService`]; it is never faked and never mixed into item retrieval.
+/// [`MemoryService`]; it is never faked. Retrieval reads exactly one projection
+/// from it — the active demand list used by the optional ranking boost — and
+/// never inserts memory content into item retrieval.
 pub(crate) struct CoreInfoPort {
     db: Arc<Db>,
     chunker: TextChunker,
@@ -125,6 +132,10 @@ pub(crate) struct CoreInfoPort {
     /// Controlled built-in embedding model root; semantic entity search needs
     /// it to build the same provider the facade uses.
     embedding_models_root: PathBuf,
+    /// The same read seam the agent memory tools use. Retrieval reads only the
+    /// demand projection from it, so `search_hybrid` can rank active topics
+    /// first without a second memory implementation.
+    memory: Arc<dyn MemoryReadPort>,
 }
 
 impl CoreInfoPort {
@@ -148,7 +159,16 @@ impl InfoPort for CoreInfoPort {
         mode: SearchMode,
         filters: &SearchFilters,
     ) -> Result<Value> {
-        crate::rag::search_hybrid_value(&self.db, query, limit, mode, filters)
+        // Same implementation as the public facade, plus the optional memory
+        // demand boost; the port reads only the demand projection.
+        crate::rag::search_hybrid_value_with_memory(
+            &self.db,
+            Some(self.memory.as_ref()),
+            query,
+            limit,
+            mode,
+            filters,
+        )
     }
 
     fn ask(
@@ -325,6 +345,9 @@ pub(crate) struct AgentRuntime {
     secrets: Arc<SecretFile>,
     port: Arc<CoreInfoPort>,
     memory: Arc<dyn MemoryReadPort>,
+    memory_write: Arc<dyn MemoryWritePort>,
+    /// Concrete facade for the session-end candidate-preference hook.
+    memory_service: MemoryService,
     audit: AgentAuditStore,
     registry: Arc<AgentRunRegistry>,
     payloads: Arc<Mutex<HashMap<AgentRunId, RunPayload>>>,
@@ -374,19 +397,28 @@ impl AgentRuntime {
         embedding_models_root: PathBuf,
         provider: Option<Arc<dyn ChatProvider>>,
     ) -> Self {
+        // The streaming completion hook needs the concrete facade (the ports
+        // below only expose the agent seams); the clone is cheap and shares the
+        // same database handle and data directory.
+        let memory_service = memory.clone();
+        let memory_write: Arc<dyn MemoryWritePort> =
+            Arc::new(CoreMemoryWritePort::new(memory.clone()));
+        let memory: Arc<dyn MemoryReadPort> = Arc::new(CoreMemoryPort::new(memory));
         let port = Arc::new(CoreInfoPort {
             db: Arc::clone(&db),
             chunker,
             secrets: Arc::clone(&secrets),
             embedding_models_root,
+            memory: Arc::clone(&memory),
         });
-        let memory: Arc<dyn MemoryReadPort> = Arc::new(CoreMemoryPort::new(memory));
         let audit = AgentAuditStore::new(Arc::clone(&db));
         Self {
             db,
             secrets,
             port,
             memory,
+            memory_write,
+            memory_service,
             audit,
             registry: Arc::new(AgentRunRegistry::new()),
             payloads: Arc::new(Mutex::new(HashMap::new())),
@@ -412,10 +444,13 @@ impl AgentRuntime {
         let info: Arc<dyn InfoPort> = self.port.clone();
         // A real persistent-memory read port is always supplied, so the two
         // memory tools are registered (scope-gated by `memory:read`) and never
-        // fabricated. The default policy stays read-only.
+        // fabricated. The agent memory-write port is supplied as well; the two
+        // write tools stay behind the registry's `allow_writes` and explicit
+        // confirmation gates. The default policy stays read-only.
         AgentService::new(
             info,
             Some(Arc::clone(&self.memory)),
+            Some(Arc::clone(&self.memory_write)),
             provider,
             self.audit.clone(),
             allow_writes,
@@ -561,6 +596,7 @@ impl AgentRuntime {
         session_id: Option<&str>,
         mode: AgentMode,
         limit: u32,
+        confirmed_tools: &BTreeSet<String>,
     ) -> Result<AgentRunStartedWire> {
         if self.registry.is_closed() {
             return Err(IwError::service_closed());
@@ -572,9 +608,12 @@ impl AgentRuntime {
         // Validate exactly like `agent_ask` before anything is written.
         let (question, _session, limit) =
             AgentService::validate_request(question, &session, limit)?;
-        // Build the read-only service synchronously so a broken provider
-        // configuration fails the start instead of being reported later.
-        let service = Arc::new(self.service(false)?);
+        // Build the service for this run synchronously so a broken provider
+        // configuration fails the start instead of being reported later. The
+        // write grant is fixed here, exactly like `agent_ask`: a confirmed write
+        // tool switches the run to the write-capable service, an empty grant
+        // keeps it read-only.
+        let service = Arc::new(self.service(write_mode_requested(confirmed_tools))?);
         // The current user turn is persisted by `start_streaming_history` below,
         // so the earlier turns are read *first*: the question being asked now
         // must not also appear inside the history.
@@ -594,8 +633,12 @@ impl AgentRuntime {
         let registry = Arc::clone(&self.registry);
         let payloads = Arc::clone(&self.payloads);
         let db = Arc::clone(&self.db);
+        let memory_service = self.memory_service.clone();
         let worker_session = session.clone();
         let worker_question = question.clone();
+        // The worker owns the grant for the rest of the run; `context.rs` only
+        // reads it, so the clone is taken once before the closure moves in.
+        let confirmed_tools = confirmed_tools.clone();
         let started = self
             .registry
             .start_worker(run_id, &session, move |started_run_id| {
@@ -612,7 +655,7 @@ impl AgentRuntime {
                     AgentServiceOptions {
                         mode,
                         limit,
-                        confirmed_tools: BTreeSet::new(),
+                        confirmed_tools: confirmed_tools.clone(),
                         history,
                         system_prompt,
                         on_event: Some(&mut on_event),
@@ -643,6 +686,28 @@ impl AgentRuntime {
                     citations: &citations,
                 };
                 let _ = finish_streaming_history(&db, &worker_session, &turn, utc_now());
+
+                // T5.3b completion hook: best effort, after the turn is durable
+                // and before the result is published. A failure is swallowed on
+                // purpose and never changes the run result, the history or the
+                // audit trail.
+                let cited_item_ids: Vec<String> = citations
+                    .iter()
+                    .filter_map(|citation| {
+                        citation
+                            .get("item_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                let turns = crate::memory::persisted_user_turns(&db, &worker_session);
+                let _ = crate::memory::propose_session_preferences(
+                    &memory_service,
+                    &db,
+                    &worker_session,
+                    &cited_item_ids,
+                    turns,
+                );
 
                 let typed = typed_result(&payload, &worker_session);
                 let wire = AgentResultWire::from_payload(&payload, mode, &worker_session)
@@ -804,14 +869,37 @@ impl IwCore {
         // Exactly one top-level `ask` behaviour event; the agent's internal
         // info/memory tool calls are never captured as user actions.
         self.record_ask_event(question, &SearchFilters::none(), session_id);
+        self.propose_session_preferences_best_effort(
+            wire.session_id.as_str(),
+            &wire
+                .citations
+                .iter()
+                .map(|citation| citation.item_id.clone())
+                .collect::<Vec<_>>(),
+        );
         Ok(wire)
+    }
+
+    /// T5.3b hook: propose session-end candidate preferences after a successful
+    /// answer.
+    ///
+    /// Best effort by contract: every error is swallowed, no behaviour event is
+    /// written and the agent payload is never touched. The turn count is the
+    /// persisted user-turn count of the session (an `agent_ask` session that
+    /// never streamed has none, so the memory layer reports
+    /// `insufficient_turns`).
+    fn propose_session_preferences_best_effort(&self, session_id: &str, cited_item_ids: &[String]) {
+        let turns = crate::memory::persisted_user_turns(self.db(), session_id);
+        let _ = self.memory_propose_session_preferences(session_id, cited_item_ids, turns);
     }
 
     /// Validate synchronously, persist the user turn and start a background run.
     ///
     /// Returns `{"run_id": "run-<uuid>", "session_id": "..."}` immediately.
     /// Generated session ids are `agent-<uuid>`; a supplied id must already
-    /// match the persisted history shape. The run is created read-only.
+    /// match the persisted history shape. The run is created read-only: this
+    /// facade always passes an empty write grant, so no caller of the public
+    /// API can enable write tools through it.
     ///
     /// # Errors
     ///
@@ -828,11 +916,15 @@ impl IwCore {
     ) -> Result<Value> {
         to_value(
             "agent run receipt",
-            &self.agent_start_wire(question, session_id, mode, limit)?,
+            &self.agent_start_wire(question, session_id, mode, limit, &BTreeSet::new())?,
         )
     }
 
     /// The typed receipt behind [`IwCore::agent_start`].
+    ///
+    /// `confirmed_tools` is the per-run write grant: confirming one of the write
+    /// tools builds the write-capable service for this run (the provider is still
+    /// resolved synchronously, so a broken configuration fails the start).
     ///
     /// # Errors
     ///
@@ -843,10 +935,11 @@ impl IwCore {
         session_id: Option<&str>,
         mode: AgentMode,
         limit: u32,
+        confirmed_tools: &BTreeSet<String>,
     ) -> Result<AgentRunStartedWire> {
-        let started = self
-            .agent_runtime()
-            .start(question, session_id, mode, limit)?;
+        let started =
+            self.agent_runtime()
+                .start(question, session_id, mode, limit, confirmed_tools)?;
         // One top-level `ask` event for the streaming entry point, recorded
         // after the run and its user turn were accepted.
         self.record_ask_event(question, &SearchFilters::none(), session_id);
@@ -1499,6 +1592,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::dto::AgentStartInput;
 
     // ------------------------------------------------------------------
     // Fixture and fake providers
@@ -1694,6 +1788,21 @@ mod tests {
         }
     }
 
+    /// Wait for one run started through the public `IwCore` facade.
+    fn wait_for_public_done(core: &IwCore, run_id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cursor = 0;
+        loop {
+            let page = core.agent_events(run_id, cursor).expect("public run page");
+            cursor = page["cursor"].as_u64().expect("cursor");
+            if page["done"].as_bool() == Some(true) {
+                return page["result"].clone();
+            }
+            assert!(Instant::now() < deadline, "run did not finish in time");
+            sleep(Duration::from_millis(2));
+        }
+    }
+
     fn audit_rows(core: &IwCore, session: &str) -> Vec<Value> {
         core.agent_audit(Some(session), 50)
             .expect("audit page")
@@ -1713,7 +1822,13 @@ mod tests {
         let gate = Arc::new(provider);
         let runtime = fixture.core.agent_with_provider_for_tests(gate.clone());
         let started = runtime
-            .start("Question", Some("session-stream"), AgentMode::Llm, 8)
+            .start(
+                "Question",
+                Some("session-stream"),
+                AgentMode::Llm,
+                8,
+                &BTreeSet::new(),
+            )
             .expect("start");
         let run_id = started.run_id;
         first_rx
@@ -1766,7 +1881,13 @@ mod tests {
             .core
             .agent_with_provider_for_tests(Arc::new(provider));
         let started = runtime
-            .start("Question", Some("session-cancel"), AgentMode::Llm, 8)
+            .start(
+                "Question",
+                Some("session-cancel"),
+                AgentMode::Llm,
+                8,
+                &BTreeSet::new(),
+            )
             .expect("start");
         let run_id = started.run_id;
         first_rx
@@ -1802,7 +1923,13 @@ mod tests {
             .core
             .agent_with_provider_for_tests(Arc::new(provider));
         let started = runtime
-            .start("Question", Some("session-shutdown"), AgentMode::Llm, 8)
+            .start(
+                "Question",
+                Some("session-shutdown"),
+                AgentMode::Llm,
+                8,
+                &BTreeSet::new(),
+            )
             .expect("start");
         let run_id = started.run_id;
         first_rx
@@ -1821,6 +1948,7 @@ mod tests {
                 Some("session-closed"),
                 AgentMode::Deterministic,
                 8,
+                &BTreeSet::new(),
             )
             .expect_err("closed runtime must reject new work");
         assert_eq!(error.code(), ErrorCode::ServiceClosed);
@@ -2125,6 +2253,147 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
+    // Memory-driven retrieval wiring (T5.3a)
+    // ------------------------------------------------------------------
+
+    /// Fake read seam for the retrieval boost: records demand reads and answers
+    /// with the injected payload. `find`/`read` keep empty defaults so the test
+    /// proves the boost never substitutes another memory implementation.
+    struct FakeDemandMemory {
+        demands: Mutex<Result<Value>>,
+        calls: Mutex<Vec<(Vec<u32>, u32)>>,
+    }
+
+    impl FakeDemandMemory {
+        fn new(payload: Value) -> Self {
+            Self {
+                demands: Mutex::new(Ok(payload)),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn failing(error: IwError) -> Self {
+            Self {
+                demands: Mutex::new(Err(error)),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(Vec<u32>, u32)> {
+            self.calls.lock().expect("demand calls").clone()
+        }
+    }
+
+    impl MemoryReadPort for FakeDemandMemory {
+        fn find(&self, _query: &str, _limit: u32, _offset: u32) -> Result<Value> {
+            Ok(json!({"entries": [], "count": 0}))
+        }
+
+        fn read(&self, _reference: &str) -> Result<Value> {
+            Ok(json!({"current": false}))
+        }
+
+        fn demands(&self, windows: &[u32], limit: u32) -> Result<Value> {
+            self.calls
+                .lock()
+                .expect("demand calls")
+                .push((windows.to_vec(), limit));
+            self.demands.lock().expect("demand result").clone()
+        }
+    }
+
+    fn demand_payload(item_id: &str, score: f64) -> Value {
+        json!({"demands": [{
+            "entry_id": "entry-1",
+            "kind": "demand",
+            "status": "active",
+            "subject": [{"type": "item", "value": item_id}],
+            "windows": [{"window_days": 7, "decayed_score": score}],
+        }]})
+    }
+
+    fn port_with_memory(fixture: &Fixture, memory: Arc<FakeDemandMemory>) -> CoreInfoPort {
+        CoreInfoPort {
+            db: fixture.core.db_handle(),
+            chunker: *fixture.core.chunker(),
+            secrets: Arc::new(SecretFile::new(fixture._dir.join("secrets.json"))),
+            embedding_models_root: fixture
+                .core
+                .data_dir()
+                .join("models")
+                .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
+            memory,
+        }
+    }
+
+    fn weakest_item(payload: &Value) -> String {
+        payload["hits"]
+            .as_array()
+            .expect("hits")
+            .last()
+            .expect("at least one hit")["item_id"]
+            .as_str()
+            .expect("item id")
+            .to_owned()
+    }
+
+    #[test]
+    fn info_port_search_hybrid_applies_the_memory_demand_boost() {
+        let fixture = fixture();
+        let core = &fixture.core;
+        capture_note(core, "budget alpha");
+        capture_note(core, "budget beta");
+        core.update_rag_settings(&json!({
+            "memory_demand_boost": 1.0,
+            "memory_demand_limit": 4
+        }))
+        .expect("enable the demand boost");
+        let filters = SearchFilters::none();
+        let baseline = crate::rag::search_hybrid_value(
+            &core.db_handle(),
+            "budget",
+            10,
+            SearchMode::Fts,
+            &filters,
+        )
+        .expect("baseline search");
+        assert_eq!(baseline["count"], 2, "both notes must be retrievable");
+        let target = weakest_item(&baseline);
+
+        // An active demand on the weaker hit lifts it to the top, exactly like
+        // the facade path; only the score changes.
+        let memory = Arc::new(FakeDemandMemory::new(demand_payload(&target, 3.0)));
+        let port = port_with_memory(&fixture, Arc::clone(&memory));
+        let boosted = InfoPort::search_hybrid(&port, "budget", 10, SearchMode::Fts, &filters)
+            .expect("agent InfoPort search");
+        assert_eq!(boosted["hits"][0]["item_id"], json!(target));
+        assert_eq!(memory.calls(), vec![(Vec::new(), 4)]);
+        let plain_hit = baseline["hits"]
+            .as_array()
+            .expect("hits")
+            .iter()
+            .find(|hit| hit["item_id"] == json!(target))
+            .expect("the target hit");
+        let plain_score = plain_hit["score"].as_f64().expect("score");
+        let boosted_score = boosted["hits"][0]["score"].as_f64().expect("score");
+        assert_eq!(boosted_score, plain_score * 2.0);
+        assert_eq!(boosted["degraded"], baseline["degraded"]);
+        assert_eq!(boosted["degraded_reason"], baseline["degraded_reason"]);
+        assert_eq!(boosted["vector"], baseline["vector"]);
+        assert_eq!(boosted["channels"], baseline["channels"]);
+
+        // A failed demand read is swallowed by the port path as well.
+        let failing = Arc::new(FakeDemandMemory::failing(IwError::new(
+            ErrorCode::MemoryInvalidQuery,
+            "memory unavailable",
+        )));
+        let port = port_with_memory(&fixture, failing);
+        let degraded = InfoPort::search_hybrid(&port, "budget", 10, SearchMode::Fts, &filters)
+            .expect("the InfoPort must not fail on a memory error");
+        assert_eq!(degraded, baseline);
+    }
+
+    // ------------------------------------------------------------------
     // Persistent memory: real read port, scope, audit and isolation
     // ------------------------------------------------------------------
 
@@ -2217,6 +2486,332 @@ mod tests {
                 .code(),
             ErrorCode::AgentSessionNotFound
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Agent memory writes (T5.2)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn agent_memory_writes_are_candidates_until_confirmed() {
+        let fixture = fixture();
+        let title = "回答语言";
+        let content = "用户偏好用中文回答";
+        let upsert_arguments =
+            json!({"kind": "preference", "title": title, "content": content, "intent": "organize"});
+
+        // 1. The two write tools are registered so the model can propose them,
+        //    but a read-only policy still denies the write before the port.
+        let denied_runtime =
+            fixture
+                .core
+                .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(vec![
+                    tool_reply("memory_upsert", upsert_arguments.clone()),
+                    text_reply("未确认"),
+                ])));
+        let denied = wire_value(
+            &denied_runtime
+                .ask(
+                    "记住我的语言偏好",
+                    Some("session-memory-write-deny"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::new(),
+                )
+                .expect("denied ask"),
+        );
+        let trace = denied["tool_trace"].as_array().expect("trace");
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["name"], "memory_upsert");
+        assert_eq!(trace[0]["ok"], false);
+        assert_eq!(trace[0]["error_code"], "write_not_allowed");
+        assert_eq!(
+            fixture
+                .core
+                .memory_find(&json!({"query": title}))
+                .expect("find")["count"],
+            0
+        );
+        let rows = audit_rows(&fixture.core, "session-memory-write-deny");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["outcome"], "denied");
+        assert_eq!(rows[0]["error_code"], "write_not_allowed");
+        let rendered = rows[0].to_string();
+        assert!(!rendered.contains(title), "{rendered}");
+        assert!(!rendered.contains(content), "{rendered}");
+
+        // 2. Confirming the write tool enables the write service, so the upsert
+        //    runs as an agent candidate entry.
+        let created_runtime =
+            fixture
+                .core
+                .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(vec![
+                    tool_reply("memory_upsert", upsert_arguments),
+                    text_reply("已记下"),
+                ])));
+        let created = wire_value(
+            &created_runtime
+                .ask(
+                    "记住我的语言偏好",
+                    Some("session-memory-write-ok"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::from(["memory_upsert".to_owned()]),
+                )
+                .expect("confirmed ask"),
+        );
+        let trace = created["tool_trace"].as_array().expect("trace");
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["name"], "memory_upsert");
+        assert_eq!(trace[0]["ok"], true);
+        assert_eq!(trace[0]["confirmed"], true);
+        assert_eq!(trace[0]["risk"], "high_write");
+
+        let found = fixture
+            .core
+            .memory_find(&json!({"query": title}))
+            .expect("find the agent entry");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["entries"][0]["origin"], "agent");
+        assert_eq!(found["entries"][0]["status"], "candidate");
+        assert_eq!(found["entries"][0]["security_level"], "normal");
+        assert_eq!(found["entries"][0]["cloud_policy"], "local_only");
+        let entry_id = found["entries"][0]["entry_id"]
+            .as_str()
+            .expect("entry id")
+            .to_owned();
+
+        // 3. The audit row keeps the whitelist only: never the title or the
+        //    remembered body, in any column.
+        let rows = audit_rows(&fixture.core, "session-memory-write-ok");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["outcome"], "ok");
+        assert_eq!(rows[0]["confirmed"], true);
+        assert_eq!(
+            rows[0]["arguments"],
+            json!({"kind": "preference", "intent": "organize"})
+        );
+        let rendered = rows[0].to_string();
+        assert!(!rendered.contains(title), "{rendered}");
+        assert!(!rendered.contains(content), "{rendered}");
+        let audit_page =
+            serde_json::to_string(&fixture.core.agent_audit(None, 50).expect("full audit page"))
+                .expect("audit json");
+        assert!(!audit_page.contains(title), "{audit_page}");
+        assert!(!audit_page.contains(content), "{audit_page}");
+
+        // 4. Before the user confirms, the candidate reaches neither the model
+        //    brief nor the automatic context.
+        let probe_runtime = fixture
+            .core
+            .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(Vec::new())));
+        assert!(
+            probe_runtime.system_prompt().is_none(),
+            "a candidate agent entry must not be briefed"
+        );
+        let context = fixture
+            .core
+            .memory_context(None, None, "local", None, None)
+            .expect("context");
+        assert_eq!(context["entries"], json!([]));
+
+        // 5. The agent may confirm (never reject or unpin). Confirming makes the
+        //    entry active, so it now enters the brief and the context.
+        assert_eq!(
+            fixture
+                .core
+                .memory_agent_feedback(&entry_id, "reject", 1)
+                .expect_err("agents cannot reject")
+                .code(),
+            ErrorCode::MemoryInvalidQuery
+        );
+        assert_eq!(
+            fixture
+                .core
+                .memory_agent_feedback(&entry_id, "unpin", 1)
+                .expect_err("agents cannot unpin")
+                .code(),
+            ErrorCode::MemoryInvalidQuery
+        );
+        let confirmed = fixture
+            .core
+            .memory_agent_feedback(&entry_id, "confirm", 1)
+            .expect("confirm the agent entry");
+        assert_eq!(confirmed["status"], "active");
+        assert_eq!(confirmed["origin"], "agent");
+        let brief = probe_runtime
+            .system_prompt()
+            .expect("briefed system prompt");
+        assert!(brief.contains(title), "{brief}");
+        assert!(!brief.contains(content), "{brief}");
+        let context = fixture
+            .core
+            .memory_context(None, None, "local", None, None)
+            .expect("context after confirm");
+        let entries = context["entries"].as_array().expect("context entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["entry_id"], entry_id.as_str());
+        assert_eq!(entries[0]["user_confirmed"], true);
+
+        // 6. The second write tool (feedback) runs end to end with its own
+        //    confirmation and audits only the whitelisted arguments.
+        let pin_runtime =
+            fixture
+                .core
+                .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(vec![
+                    tool_reply(
+                        "memory_feedback",
+                        json!({"entry_id": entry_id, "action": "pin", "expected_revision": 2}),
+                    ),
+                    text_reply("已置顶"),
+                ])));
+        let pinned = wire_value(
+            &pin_runtime
+                .ask(
+                    "置顶这条记忆",
+                    Some("session-memory-feedback-ok"),
+                    AgentMode::Llm,
+                    8,
+                    &BTreeSet::from(["memory_feedback".to_owned()]),
+                )
+                .expect("feedback ask"),
+        );
+        let trace = pinned["tool_trace"].as_array().expect("trace");
+        assert_eq!(trace[0]["name"], "memory_feedback");
+        assert_eq!(trace[0]["ok"], true);
+        let rows = audit_rows(&fixture.core, "session-memory-feedback-ok");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["arguments"],
+            json!({"entry_id": entry_id, "action": "pin", "expected_revision": 2})
+        );
+        let rendered = rows[0].to_string();
+        assert!(!rendered.contains(title), "{rendered}");
+        assert!(!rendered.contains(content), "{rendered}");
+    }
+
+    #[test]
+    fn streaming_runs_follow_the_confirmed_write_grant() {
+        let fixture = fixture();
+        let title = "流式记忆";
+        let content = "流式运行写入的偏好";
+        let upsert_arguments = json!({"kind": "preference", "title": title, "content": content});
+
+        // 1. Without a grant the streaming run stays read-only: the write attempt
+        //    is denied and audited, and no entry is created.
+        let denied_runtime =
+            fixture
+                .core
+                .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(vec![
+                    tool_reply("memory_upsert", upsert_arguments.clone()),
+                    text_reply("未确认"),
+                ])));
+        let started = denied_runtime
+            .start(
+                "记住这条",
+                Some("session-stream-memory-deny"),
+                AgentMode::Llm,
+                8,
+                &BTreeSet::new(),
+            )
+            .expect("start the read-only run");
+        let denied = wait_for_done(&denied_runtime, &started.run_id, 0);
+        let trace = denied["tool_trace"].as_array().expect("trace");
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["name"], "memory_upsert");
+        assert_eq!(trace[0]["ok"], false);
+        assert_eq!(trace[0]["error_code"], "write_not_allowed");
+        assert_eq!(
+            fixture
+                .core
+                .memory_find(&json!({"query": title}))
+                .expect("find after the denied run")["count"],
+            0
+        );
+
+        // 2. Confirming the write tool switches this streaming run to the
+        //    write-capable service: the upsert lands as an agent candidate.
+        let created_runtime =
+            fixture
+                .core
+                .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(vec![
+                    tool_reply("memory_upsert", upsert_arguments),
+                    text_reply("已记下"),
+                ])));
+        let started = created_runtime
+            .start(
+                "记住这条",
+                Some("session-stream-memory-ok"),
+                AgentMode::Llm,
+                8,
+                &BTreeSet::from(["memory_upsert".to_owned()]),
+            )
+            .expect("start the confirmed run");
+        let created = wait_for_done(&created_runtime, &started.run_id, 0);
+        let trace = created["tool_trace"].as_array().expect("trace");
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["name"], "memory_upsert");
+        assert_eq!(trace[0]["ok"], true);
+        assert_eq!(trace[0]["confirmed"], true);
+
+        let found = fixture
+            .core
+            .memory_find(&json!({"query": title}))
+            .expect("find the agent entry");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["entries"][0]["origin"], "agent");
+        assert_eq!(found["entries"][0]["status"], "candidate");
+
+        // 3. The public facade keeps its four-argument signature and its
+        //    read-only grant: a deterministic run only calls the read tool.
+        let receipt = fixture
+            .core
+            .agent_start("项目预算", None, AgentMode::Deterministic, 8)
+            .expect("the public start keeps its signature");
+        let run_id = receipt["run_id"].as_str().expect("run id").to_owned();
+        let result = wait_for_public_done(&fixture.core, &run_id);
+        let trace = result["tool_trace"].as_array().expect("trace");
+        assert!(
+            trace
+                .iter()
+                .all(|call| call["risk"] == "read" && call["confirmed"] == false),
+            "the public start never grants a write tool: {trace:?}"
+        );
+
+        // 4. An unknown tool name is still rejected before anything is written.
+        let error = fixture
+            .core
+            .desktop_agent_start(&AgentStartInput {
+                question: "记住这条".to_owned(),
+                session_id: Some("session-stream-memory-bad".to_owned()),
+                mode: None,
+                limit: None,
+                confirmed_tools: Some(vec!["bogus".to_owned()]),
+            })
+            .expect_err("an unknown write tool is rejected");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+        assert_eq!(error.details()["field"], "confirmed_tools");
+    }
+
+    #[test]
+    fn every_write_tool_enables_the_write_mode() {
+        for name in [
+            "info_capture",
+            "info_update",
+            "memory_upsert",
+            "memory_feedback",
+        ] {
+            assert!(
+                write_mode_requested(&BTreeSet::from([name.to_owned()])),
+                "{name} must enable writes"
+            );
+        }
+        for name in ["info_search", "info_ask", "memory_find", "memory_read"] {
+            assert!(
+                !write_mode_requested(&BTreeSet::from([name.to_owned()])),
+                "{name} must never enable writes"
+            );
+        }
     }
 
     // ------------------------------------------------------------------

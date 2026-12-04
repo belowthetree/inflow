@@ -32,6 +32,16 @@ import type {
   JobDetails,
   JobStatus,
   LibraryItem,
+  MemoryClearBehaviorHistoryInput,
+  MemoryClearBehaviorHistoryResult,
+  MemoryConfirmationInput,
+  MemoryConfirmationResult,
+  MemoryEntryDetail,
+  MemoryEntryPage,
+  MemoryEntrySummary,
+  MemoryFeedbackInput,
+  MemorySettingsInput,
+  MemorySettingsView,
   ModelList,
   ModelListInput,
   ModelProbe,
@@ -68,9 +78,19 @@ import type {
  */
 export interface DesktopBridge {
   readonly info: DesktopBridgeInfo;
-  /** 在当前信息库上运行只读 Agent；会话历史持久化由核心审计负责。 */
+  /**
+   * 在当前信息库上运行 Agent；会话历史持久化由核心审计负责。
+   *
+   * `input.confirmedTools` 是逐次写授权：只接受 `info_capture` /
+   * `info_update` / `memory_upsert` / `memory_feedback`，缺省或空数组保持只读。
+   */
   agentAsk(input: AgentAskInput): Promise<AgentAskResult>;
-  /** 启动一次流式运行，立即返回 runId。 */
+  /**
+   * 启动一次流式运行，立即返回 runId。
+   *
+   * `input.confirmedTools` 与 `agentAsk` 同义：逐次写授权，按同一白名单校验，
+   * 确认了写工具的这一次运行才允许写入，缺省或空数组保持只读。
+   */
   agentStart(input: AgentStartInput): Promise<AgentRunStarted>;
   /** 读取 runId 在 cursor 之后的新增事件；不等待模型。 */
   agentEvents(runId: string, cursor: number): Promise<AgentRunPage>;
@@ -83,6 +103,65 @@ export interface DesktopBridge {
   }): Promise<AgentSessionList>;
   /** 读取一个历史会话的完整消息；未知会话抛错。 */
   getAgentSession(sessionId: string): Promise<AgentSessionDetail>;
+  /**
+   * 记忆设置页：只返回界面可编辑的五个字段（采集开关、查询文本开关、
+   * 会话候选开关、设置版本号、是否仍为默认值）。保留期等内部策略留在核心。
+   */
+  getMemorySettings(): Promise<MemorySettingsView>;
+  /**
+   * 合并保存记忆设置并返回保存后的视图；缺省字段保持原值。
+   *
+   * 一个字段都不给抛 `validation_error(field=settings)`，不写任何设置；
+   * 未知取值或非法值由核心拒绝。
+   */
+  updateMemorySettings(
+    input: MemorySettingsInput,
+  ): Promise<MemorySettingsView>;
+  /**
+   * 为一次性高风险操作申请确认令牌；`operation` 必须属于记忆层既有白名单，
+   * 未知操作抛 `validation_error(field=operation)`。
+   *
+   * 这是唯一返回未哈希令牌的桥接方法：令牌只用于紧接着的第二步，不缓存、
+   * 不落 `localStorage`、不写日志。
+   */
+  memoryRequestConfirmation(
+    input: MemoryConfirmationInput,
+  ): Promise<MemoryConfirmationResult>;
+  /**
+   * 消费一次性令牌并清除行为历史（事件与派生 demand），用户条目保留。
+   *
+   * 令牌已用/过期/未知抛 `memory_confirmation_required` 且不改变任何数据；
+   * 令牌为空抛 `validation_error`。
+   */
+  memoryClearBehaviorHistory(
+    input: MemoryClearBehaviorHistoryInput,
+  ): Promise<MemoryClearBehaviorHistoryResult>;
+  /**
+   * 一页记忆条目（`local` 受众）。`limit` 缺省 20、范围 1–100（越界是
+   * `validation_error(field=limit)`）；`cursor` 是上一页返回的不透明游标。
+   *
+   * 列表只含展示字段：条目标题/正文、subject、哈希与路径都不出核心。
+   */
+  memoryFind(options?: {
+    limit?: number;
+    cursor?: string;
+  }): Promise<MemoryEntryPage>;
+  /**
+   * 按条目列表里的 `ref` 读取一个条目（当前或保留的历史版本）。
+   *
+   * 返回条目摘要、从 `offset` 开始的一页正文（缺省 0）与 `current`
+   * （ref 是否仍指向当前版本）。`nextOffset` 为 null 表示正文已读完；非 null
+   * 时带上它再读下一页，长正文不会被静默截断。非法引用抛
+   * `memory_invalid_ref`，遗忘条目抛 `memory_not_found`。
+   */
+  memoryRead(reference: string, offset?: number): Promise<MemoryEntryDetail>;
+  /**
+   * 对条目执行 `confirm` / `reject` / `pin` / `unpin` 并返回更新后的摘要。
+   *
+   * `expectedRevision` 必须是调用方读到的版本；过期值抛
+   * `memory_revision_conflict`（写前拒绝），未知条目抛 `memory_not_found`。
+   */
+  memoryFeedback(input: MemoryFeedbackInput): Promise<MemoryEntrySummary>;
   getModelSettings(): Promise<ModelSettings>;
   /** 保存提供商列表与活动提供商；密钥不经过这个方法。 */
   saveModelProviders(settings: ModelProvidersPatch): Promise<ModelSettings>;

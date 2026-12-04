@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-04 文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错，并接通密码保险箱（收入密码模式、详情显示/复制/自动隐藏、列表锁标记）与详情云策略开关**；三视图（全部/分类/叙事）沿用 2026-12-02 的确认原型，分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。密码闭环与「新收入默认 local_only」已由真实 Tauri WebView E2E 场景 07（`desktop/e2e/scenarios/07-secret-vault.mjs`）验收。
+> 状态：**2026-12-04 文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错，并接通密码保险箱（收入密码模式、详情显示/复制/自动隐藏、列表锁标记）与详情云策略开关**；三视图（全部/分类/叙事）沿用 2026-12-02 的确认原型，分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。密码闭环与「新收入默认 local_only」已由真实 Tauri WebView E2E 场景 07（`desktop/e2e/scenarios/07-secret-vault.mjs`）验收。**2026-12-05 设置页新增「记忆」分区（三个采集开关、两步清除行为历史、条目列表 / 详情 / 反馈），Agent 输入区新增「允许本次写入」逐次授权（发送后复位）；两者已由真实 Tauri WebView E2E 场景 08（`desktop/e2e/scenarios/08-memory-settings.mjs`）验收。**
 
 ## 职责与边界
 
@@ -19,14 +19,16 @@
 | `desktop/src/main.tsx` | 主窗口入口：`createDesktopBridge({ seedMockData: true, mockLatencyMs: 140 })`，StrictMode 挂载 `App` |
 | `desktop/src/floating.tsx` | 悬浮球入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
 | `desktop/src/app/App.tsx` | 主布局：页签、任务中心/设置开关、文件选择、引用跳转、拖放回调 |
-| `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（185 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts` |
+| `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（189 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts`；「允许本次写入」的勾选状态在 `useAgentStream`，发送后复位 |
 | `desktop/src/components/CaptureComposer.tsx` | 收入抽屉的普通/密码两种模式：普通模式为文本收入（标题可空、Ctrl+Enter 提交、云端开关默认关闭、保存反馈）；密码模式为「描述 + 密码」，密钥不落 localStorage、成功后立即清空且不渲染云端开关 |
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误、`hasSecret` 的锁形标记（`aria-label="含密码"`，永不显示明文） |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠）、密码区（显示密码/复制/30 秒自动隐藏、`secret_store_error` 文案）与云策略显示/切换 |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
-| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线五分组；props 为 `parsing/models/storage/embedding/pipeline` 五个 controller 对象，分区组件在 `components/settings/` |
+| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线 / 记忆六分组；props 为 `parsing/models/storage/pipeline/embedding` 控制器、记忆分区用的 `bridge` 与 `whisper` 控制器，分区组件在 `components/settings/` |
+| `desktop/src/components/settings/MemorySettingsSection.tsx` | 记忆分区：三个采集开关（只提交改动字段）、默认设置徽标与设置版本、两步清除行为历史（一次性令牌只在组件 ref）、条目列表 / 详情正文翻页 / 反馈（confirm / reject / pin→unpin） |
+| `desktop/src/lib/memoryText.ts` | 记忆界面纯函数：kind/status/evidence/intent 文案、条目标题（不含正文）与稳定错误码文案映射（含 `validation_error` 字段级提示） |
 | `desktop/src/components/settings/EmbeddingSettingsSection.tsx` | 向量检索分区：外部提供商表单、内置模型卡片（下载/取消/进度/校验/删除/使用）、推理设备（自动/仅 CPU）与运行设备/回退原因、向量状态与重建 |
 | `desktop/src/hooks/useEmbeddingSettings.ts` | 向量页读取、保存、下载进度轮询/取消、删除/校验、重建与迟到响应失效 |
 | `desktop/src/components/PipelineSettingsPanel.tsx` | 流水线模型下拉（已配置 provider+model）、按核心 definitions 渲染工序卡片与动态选项，草稿校验、保存与真实错误 |
@@ -49,10 +51,10 @@
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
 | `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（69 个文件：68 类型 + `index.ts`），禁止手改；含 `CategorySummary` |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（100 个文件：99 类型 + `index.ts`），禁止手改；含 `CategorySummary` 与记忆闭环的 10 个类型 |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 55） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 65） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
@@ -100,6 +102,7 @@
 - `ask()` 先 `agentStart({ question, sessionId })`，再每 120ms 调 `agentEvents(runId, cursor)`；`text` 事件累加正文，`tool/start` 显示“正在检索本地信息…”等活动文案，`tool/end` 清除活动，`done` 时优先进累计文本、其次 `result.answer`，并按 `status` 兜底文案（`llm_unavailable` / `empty_reply` / `no_answer` / `cancelled`）。
 - 停止：`stopActiveRun(true)` 递增 `requestRef`、调用 `agentCancel(runId)`、停止轮询，保留已收到文本并把消息标为 `cancelled`；组件卸载同样只取消运行、不再更新 React 状态。
 - 输入：Enter 发送、Shift+Enter 换行、输入法合成期间不发送；`pending` 时发送按钮禁用且 `pendingRef` 阻止重复提交。
+- **允许本次写入（2026-12-05，M5 T5.5b）**：输入区上方有复选框 `agent-allow-writes`（`id` + `data-testid`）与说明「允许后 Agent 可在本次对话中新增 / 修改条目与记忆条目，高风险操作仍需逐次确认」。默认不勾选、流式期间禁用；勾选时 `agentStart` 附带 `confirmedTools: ["info_capture","info_update","memory_upsert","memory_feedback"]`，不勾选时**不出现该字段**（保持旧的只读参数形状）。授权逐次有效：每次真正发出提问时 `useAgentStream` 先把 `allowWritesRef` 复位并 `setAllowWrites(false)`，失败重试与后续提问都回到只读。工具活动文案复用 `lib/agentText.ts` 的 `toolActivity`：`memory_upsert` →「正在写入记忆条目…」、`memory_feedback` →「正在确认记忆条目…」；文案只按**工具名**生成，不读取或渲染工具参数里的 title / content。
 - 失败：保留已收文本、展示错误卡与“重试上一条问题”，重试不重复追加用户消息。
 - 引用：点击引用调用 `App.openLibraryItem`，切到文件检索并打开详情；`useLibrary` 用 `pinnedIdRef` 允许引用目标超出当前 50 条列表。
 
@@ -123,7 +126,7 @@
 
 ### 设置与模型提供商
 
-- 五个分组（`model` / `storage` / `parsing` / `embedding` / `pipeline`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
+- 六个分组（`model` / `storage` / `parsing` / `embedding` / `pipeline` / `memory`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
 - 任务流水线页：顶部“流水线模型”下拉（已配置 provider+model，首项“跟随活动模型”），独立保存、只影响分类/叙事，不改变 Agent/问答活动模型；无模型时禁用并提示。其下是全局 enabled、按 definitions ordinal 排序的四张工序卡片（Agent 分类 / 动态关联 / 叙事更新 / 语义实体索引）、每工序启停和 options。boolean/integer/number/text 控件由核心 definition 驱动；草稿保存后使用核心返回视图，失败保留草稿和真实错误。空白/非法/非整数数字有字段级错误并阻止保存，不回退默认值；范围与业务规则仍由核心校验。
 - 全局停用语义是之后任务记录 no_work、不执行工序；不删除历史运行、关系或叙事。设置内容在固定窗口内部滚动。
 - 数据存储：展示活动目录、默认目录、配置目录与来源标签（显式 CLI 参数/环境变量覆盖/已保存设置/默认目录）；`canUpdate=false` 时禁用输入并解释是被 `--data-dir` 还是 `INFOWORLD_DATA_DIR` 锁定；保存提示重启生效、不迁移不删除。
@@ -135,12 +138,22 @@
 - 推理设备（2026-12-03）：内置模型区块新增「自动（优先 GPU）/ 仅 CPU」单选，只有 `provider === "builtin_onnx"` 时可操作（哈希/外部提供商禁用并提示）；选中值来自 `settings.device`，切换立即保存 `{provider:"builtin_onnx", model, dimensions, device}` 并提示重建。设备控件下方以 `role="status"` 显示 `runtime.activeDevice`（`gpu`→“GPU（DirectML）”、`cpu`→“CPU”、`null`→“尚未加载（首次嵌入时确定）”）并在有 `runtime.fallbackReason` 时追加原因；向量状态 meta 只在内置 provider 下显示「推理设备」行，非内置 provider 不再展示误导性的设备状态。
 - whisper 模型区提供状态、档案下载/取消/进度、导入本地文件与指定路径；只显示文件名/大小/可用性，不显示本机绝对路径。
 
+### 记忆设置、条目与反馈（2026-12-05，M5 T5.5b）
+
+- 设置页新增「记忆」分区（`MemorySettingsSection`，挂进 `SettingsDialog` 并由 `App` 传入同一个 `DesktopBridge`）。分区只在被选中时读取：`getMemorySettings` + `memoryFind({ limit: 20 })`，切走分区保留草稿但不再发请求。
+- 三个开关：`memory-demand-collection`（行为采集，默认开）、`memory-store-query-text`（保存查询文本，默认关，说明「关闭时只保存规范化哈希」）、`memory-session-preferences`（会话后候选偏好，默认关）。草稿与已保存视图逐字段比较，`memory-settings-save` **只提交改动过的字段**，三个都没改时禁用；保存成功用核心返回的视图覆盖草稿并显示新的 `settingsRevision`，失败保留草稿与真实错误。分区标题右侧在 `view.defaults === true` 时显示 `memory-settings-defaults-badge`（「默认设置」），保存成功后该徽标消失（核心已持久化）。
+- 清除行为历史是两步：点 `memory-clear-history` → `memoryRequestConfirmation({ operation: "memory_clear_behavior_history" })` 拿一次性令牌 → 出现确认区 `memory-clear-history-confirm` → 点确认才 `memoryClearBehaviorHistory({ confirmationToken })`。成功显示 `clearedEvents` / `clearedDerivedDemands` / `keptEntries`（`memory-clear-result`）并重新读取第一页条目；`memory_confirmation_required` 显示「确认已过期，请重新发起」并关闭确认区（令牌一次性，不复用）。取消或切走分区即丢弃令牌。
+- 条目列表 `memory-entry-list` 的每条 `memory-entry` 只渲染标题（`intent` 中文 + kind，或在没有 intent 时用 kind）与 kind / status / pinned / userConfirmed / evidenceState 徽标，**不含正文**；`memory-load-more` 只在核心返回的 `cursor !== null` 时出现，按 `{ limit, cursor }` 追加下一页。
+- 点条目 → `memoryRead(entry.ref)` → 详情 `memory-entry-content`；`nextOffset !== null` 时出现 `memory-entry-content-more`（「加载更多正文」），点击带 `offset` 再读一页并**拼接**（覆盖会丢已读内容）。反馈按钮 `memory-feedback-confirm` / `memory-feedback-reject` / `memory-feedback-pin` 都带 `expectedRevision = entry.revision`；已 pinned 时第三个按钮文案与动作改为「取消固定」/`unpin`。成功用返回的 `MemoryEntrySummary` 原地替换列表里的那一条（不重读整页），版本冲突显示「条目已被修改，请重新读取」并按当前引用自动重读该条。
+- 错误文案映射在 `lib/memoryText.ts`：`memory_not_found` →「条目不存在或已被遗忘」、`memory_suppressed` →「该主题已被遗忘」、`memory_invalid_ref` →「引用已失效」、`memory_cursor_expired` →「列表已过期，请重新加载」、`memory_confirmation_required` →「确认已过期，请重新发起」、`memory_revision_conflict` →「条目已被修改，请重新读取」；`validation_error` 按 `details.field`（`settings` / `limit` / `operation` / `action` / `confirmed_tools`）给字段级提示，未知字段与其它错误走 `describeError`。
+- 样式：`.memory-*`（开关卡片、清除确认、条目列表与徽标、详情正文 `pre`、反馈按钮）追加在 `styles.css` 末尾，沿用主题变量，深色主题自动生效。
+
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 58 个方法（56 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。2026-12-04 新增 `searchHybrid` / `semanticEntitySearch` / `updateItem` / `relationsForItem` 四个方法（Tauri 侧原样转发 `{ input }` / `{ itemId }`，校验与降级语义归核心），`searchItems` 的入参类型新增可选 `tags`；同日（T3.5）新增 `captureSecret` / `updateSecret` / `revealSecret` 三个密码方法，`revealSecret` 是唯一返回明文的方法，`DesktopBridgeError` 增加可选 `details`（承载核心 `IwError.details`，如 `secret_store_error` 的 `{ reason }`）。错误码原样透传，不在 UI 层伪造默认设置或任务日志。T3.6 已把 `hasSecret` 接到列表锁形标记与详情「显示密码」，并在详情新增云策略显示/切换（`updateItem`）。
-- Mock：内存条目、会话、分类与显式演示叙事；分类从当前条目派生，文本收入默认“笔记”，叙事分页/按条目反查并随删除清理成员，关联由共享分类/标签从当前条目派生（`score` 固定 0.4、`semanticSimilarity` 恒 null、仅内存），`searchItems` 的标签为全部包含且忽略大小写；均不暗示真实 Worker 或模型结果。`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`。密码：`captureSecret` 把描述当普通条目（可列表/检索，缺省 `private + local_only`），明文只存在实例内的 `secrets` Map（`revealSecret` 是唯一出口，不落 `localStorage`），`updateSecret` 只在前移描述时 bump revision；没有密钥时抛 `secret_store_error` 且 `details.reason = "no_secret"`。
-- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 56 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留并附 `details`，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+- `DesktopBridge` 共有 65 个方法（63 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。2026-12-04 新增 `searchHybrid` / `semanticEntitySearch` / `updateItem` / `relationsForItem` 四个方法（Tauri 侧原样转发 `{ input }` / `{ itemId }`，校验与降级语义归核心），`searchItems` 的入参类型新增可选 `tags`；同日（T3.5）新增 `captureSecret` / `updateSecret` / `revealSecret` 三个密码方法，`revealSecret` 是唯一返回明文的方法，`DesktopBridgeError` 增加可选 `details`（承载核心 `IwError.details`，如 `secret_store_error` 的 `{ reason }`）。T5.5a 新增记忆七方法 `getMemorySettings` / `updateMemorySettings` / `memoryRequestConfirmation` / `memoryClearBehaviorHistory` / `memoryFind` / `memoryRead` / `memoryFeedback`（Tauri 侧分别转发 `{}` / `{ input }` / `{ limit, cursor }` / `{ reference }` 或 `{ reference, offset }`），`agentAsk` / `agentStart` 的入参新增可选 `confirmedTools`，缺省时不新增字段。错误码原样透传，不在 UI 层伪造默认设置或任务日志。T3.6 已把 `hasSecret` 接到列表锁形标记与详情「显示密码」，并在详情新增云策略显示/切换（`updateItem`）。记忆界面属 T5.5b，本轮未接任何组件。
+- Mock：内存条目、会话、分类与显式演示叙事；分类从当前条目派生，文本收入默认“笔记”，叙事分页/按条目反查并随删除清理成员，关联由共享分类/标签从当前条目派生（`score` 固定 0.4、`semanticSimilarity` 恒 null、仅内存），`searchItems` 的标签为全部包含且忽略大小写；均不暗示真实 Worker 或模型结果。`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`。密码：`captureSecret` 把描述当普通条目（可列表/检索，缺省 `private + local_only`），明文只存在实例内的 `secrets` Map（`revealSecret` 是唯一出口，不落 `localStorage`），`updateSecret` 只在前移描述时 bump revision；没有密钥时抛 `secret_store_error` 且 `details.reason = "no_secret"`。记忆：设置、演示条目、正文与一次性令牌都只在实例内存（刷新即丢失、不落 `localStorage`），`memoryFind` 用 Mock 私有偏移游标分页、列表不含正文，`memoryRead` 只读当前版本（Mock 不保留历史 revision）并按码点偏移分页（默认 2000 字/页，读完 `nextOffset=null`），`memoryFeedback` 校验 revision 并 bump，两步清除与核心一样一次性消费令牌；Mock 的 `agentAsk`/`agentStart` 按核心白名单校验 `confirmedTools`（未知名字 / 原始数组超过 4 个 → `validation_error(field=confirmed_tools)`），但始终只读、不产生写入。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 63 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留并附 `details`，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
 
 ## 不变量与安全约束
 
@@ -152,6 +165,10 @@
 - 密码保险箱界面：`revealSecret` 是唯一能拿到明文的桥接方法，界面只在 `ItemDetail` 的 `SecretSection` 里持有明文；明文只出现在点击「显示密码」后的一个文本节点，**不写 URL / `localStorage` / console / `data-*` / `aria-*` / 日志**。明文 30 秒后、切换条目或关闭详情即丢弃并清理定时器；「复制」失败只提示无法访问剪贴板，不把明文拼进错误文案。
 - 密码收入缺省安全：密码模式不渲染云端开关、不传 `cloudPolicy`（核心缺省 `private + local_only`）；密码只存在于收入表单 state，成功后立即清空。`private` 条目的云策略控件禁用并说明只能在本地处理，界面不提供放宽 `private + cloud_allowed` 的入口（核心仍会拒绝）。
 - 云策略写入使用 `expectedRevision`：`revision_conflict` 保留用户选择并提示重试，不伪造成功；成功后只以核心写后读回的 `LibraryItem` 回填详情与列表。
+- 记忆界面默认只读：Agent 不勾选「允许本次写入」时 `agentStart` **不带** `confirmedTools`，核心按缺省只读运行；勾选只对这一次发送有效，发出后立即复位，失败重试也不继承（`useAgentStream` 的 `allowWritesRef` 在 `ask` 内先复位再发请求）。
+- 记忆令牌只在内存：一次性令牌只存放在 `MemorySettingsSection` 的 `confirmationTokenRef`，不写 URL / `localStorage` / console，也不拼进任何错误文案或 DOM 属性；切走分区与卸载都会清空它，清除失败后不复用。清除必须在第二步确认之后才消费令牌，`memory_confirmation_required` 只显示「确认已过期，请重新发起」。
+- 记忆正文与工具参数不外泄：条目列表只渲染核心给出的展示字段，正文只在点击条目后经 `memoryRead` 进入组件 state（`memory-entry-content` 的一个文本节点）；`toolActivity` 只按工具名给固定文案，不读取工具参数里的 title / content。
+- 记忆写入都带版本：反馈固定发送 `expectedRevision = entry.revision`，`memory_revision_conflict` 显示「条目已被修改，请重新读取」并按当前引用自动重读该条，不静默重放写入。
 - 旧请求必须失效：卸载、新对话、切换历史会话都先递增 `requestRef` 并取消运行，避免旧回答或旧列表写入新状态。
 
 ## 已知限制
@@ -166,6 +183,7 @@
 - Mock 无文件收入、无后台任务、无真实模型调用：相关按钮在 Mock 下隐藏或明确拒绝，不能据此判断真实链路。
 - 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
 - 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
+- 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
 
 ## 测试
 
@@ -178,10 +196,11 @@
 | `desktop/src/hooks/useLibrary.test.tsx` | 19：初始分类视图、类别立即过滤、视图/openItem/captureText 语义、`captureSecret` 走同一刷新路径（回到 all、置顶并选中密码条目）、删除/刷新保留类别、引用 pinned 与迟到响应 |
 | `desktop/src/components/library-workspace/ItemDetailPanel.test.tsx` | 6：关联与叙事接线、纠错缺省走 `bridge.updateItem`、自定义回调与 `editable` 覆盖、同条目重读刷新上下文、密码缺省走 `bridge.revealSecret`、云策略缺省走 `bridge.updateItem` 并回传写后条目 |
 | `desktop/src/hooks/useLibraryCollections.test.tsx` | 8：集合启停、最近 200 条叙事、独立错误、refresh 规则、禁用 no-op 与分类/叙事迟到响应失效 |
-| `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
+| `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置；「允许本次写入」（不勾选不带 `confirmedTools`、勾选带四个写工具、发送后复位）与记忆写工具的活动文案不显示工具参数里的 title / content |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
-| `desktop/src/components/SettingsDialog.test.tsx` | 22：五分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存、向量分区设备偏好与运行状态 |
+| `desktop/src/components/SettingsDialog.test.tsx` | 23：六分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存、向量分区设备偏好与运行状态、记忆分区读取（默认设置徽标、三开关初始值、保存禁用、设置版本） |
 | `desktop/src/components/settings/EmbeddingSettingsSection.test.tsx` | 17：三模型与使用中状态、外部/本地模式切换、两列模式容器、切换时按需滚动、完整参数保存、维度本地校验、下载/进度/取消、安装后校验/删除/启用、使用中禁删、重建 chunk 进度、错误与 Mock 禁用、推理设备单选/保存/GPU 状态/CPU 回退原因/哈希禁用 |
+| `desktop/src/components/settings/MemorySettingsSection.test.tsx` | 15：三开关初始值来自 `getMemorySettings` 且未改时保存禁用、只提交改动字段与保存后覆盖视图/版本/徽标消失、`defaults` 徽标、两步清除（先 request 后 confirm、成功计数并刷新列表、令牌不落 localStorage / console / URL / DOM）、切走分区丢弃令牌、`memory_confirmation_required` 文案、条目徽标且列表不含正文、`cursor=null` 隐藏加载更多并按游标追加、正文 `nextOffset` 翻页拼接、反馈 `expectedRevision` 与列表原地替换、已 pinned 发 `unpin`、版本冲突文案与自动重读、`memory_not_found` / `memory_suppressed` / `memory_invalid_ref` / `memory_cursor_expired` / `validation_error(field=limit)` 文案映射与 `describeError` 兜底 |
 | `desktop/src/components/settings/EmbeddingProgressBadge.test.tsx` | 3：无操作不渲染、下载百分比与跳转、重建 chunk 进度 |
 | `desktop/src/components/TaskCenter.test.tsx` | 25：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃 |
 | `desktop/src/hooks/useJobs.test.tsx` | 3：轮询 settled、读取失败重试、runningCount 与 activeCount 区分 |
@@ -191,8 +210,10 @@
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
 | `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
-| `desktop/src/bridge/MockDesktopBridge.test.ts` | 39：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（描述可检索、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`） |
-| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 25：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传） |
+| `desktop/src/bridge/MockDesktopBridge.test.ts` | 43：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（描述可检索、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存） |
+| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 27：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传）；记忆七命令的 command 名与参数（`update_memory_settings`/`memory_request_confirmation`/`memory_clear_behavior_history`/`memory_feedback` 的 `{ input }`、`memory_find` 缺省 `{ limit: null, cursor: null }`、`memory_read` 的 `{ reference }`（省略 offset）与 `{ reference, offset }` 翻页）、`memory_confirmation_required` 透传，以及 `agentAsk`/`agentStart` 透传 `confirmedTools`、缺省时不新增字段 |
+
+2026-12-05 记忆 UI 落地验证：`npm test` **27 文件 / 367 passed / 0 failed**（新增 `MemorySettingsSection.test.tsx` 15 项；`AgentPanel.test.tsx` +2、`SettingsDialog.test.tsx` +1），`npm run typecheck` exit 0。未运行 `scripts\check.cmd`、`desktop/e2e` 与任何 Rust 测试（本任务只改前端）。
 
 2026-12-02 文件检索真实页面落地验证：`npm test` **20 文件 / 218 passed / 0 failed**，`npm run typecheck` 与 `npm run build` 通过（仅既有 Tauri dynamic-import 警告）；`scripts\check.cmd` workspace **1674 passed / 0 failed / 0 ignored**，桌面 Rust **20 passed**。最终 Vite 构建 + Chromium 的临时 `target/validate-library-ui.mjs` **14 项断言通过**，覆盖分类计数/过滤/类别内搜索、叙事成员、成员跳回、收入抽屉、深色主题与 760px 无横向溢出；应用脚本/console 错误为 0（另有既有 `/favicon.ico` 404，与本轮无关）。截图已在人工核对后按用户要求删除；这不是 Tauri WebView 验收。
 
@@ -201,6 +222,16 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-05（M5 T5.5c）：真实 Tauri WebView 验收记忆设置分区与「允许本次写入」。新 `desktop/e2e/scenarios/08-memory-settings.mjs`（8 步）在 `run.mjs` 的 `APPLY_SCENARIOS` 里排在 07 之后：打开设置 → `settings-tab-memory` → 等 `settings-panel-memory`，断言三个开关存在、全新数据目录下 `memory-demand-collection` 勾选（T5.1b）而 `memory-store-query-text` / `memory-session-preferences` 不勾、`memory-settings-defaults-badge` 在、未改动时 `memory-settings-save` 禁用；关掉采集后保存按钮可用 → 保存 → `memory-settings-saved`（含新版本）且 `memory-settings-revision` 1→2、徽标消失；关掉设置再打开后三个开关仍是保存后的值；点开条目读取正文（`memory-entry-content`，列表投影里没有正文）后 `memory-clear-history` → `memory-clear-history-confirm` → `memory-clear-result` 的三个计数（三次运行分别为 42/0/1、43/0/1、44/0/1，事件数随前面场景的操作数变化），且列表被重新读取（已点开的正文被重置、条数等于保留数）；Agent `agent-allow-writes` 默认不勾选、勾选后发送即复位（以 `.agent-stop-button` 消失判定本轮结束，`llm · 1 步` 的回答来自 fake provider）、无错误块、无 console error；收尾重新开启采集并保存（版本 2→3）；全程断言页面文本 / DOM 属性值 / URL / `localStorage` 键数（基线 0）与 console error 里没有一次性令牌。`e2e_seed.rs` 经 `memory_upsert` 写一条候选偏好（`intent=retrieve`，列表显示「检索偏好」）并排空它触发的重建任务，摘要增加 `memoryEntries`（`run.mjs` 断言为 1），因为记忆分区只有查看 / 反馈入口、没有创建入口。涉及 `desktop/e2e/{run.mjs,README.md,scenarios/08-memory-settings.mjs}`、`crates/iw-core/examples/e2e_seed.rs`；验证：`cmd /c scripts\e2e-webview.cmd` 连续三次 exit 0、**8/8 场景通过**（最后一次在最终代码上），`target/e2e/report.json` 的 `ok=true`、`consoleErrors=[]`、`warnings=[]`、`http404=[]`，既有 7 个场景的断言一行未改。
+  - 未验证：Agent 的真实工具调用（模型发起 `memory_upsert` / `info_capture`）与真实远端 provider；`clearedEvents` 随前面场景的有效操作数变化，场景只断言它是非负整数并打到 stdout；`clearedDerivedDemands` 恒为 0（本次运行没有需求投影）；设置页其余分区、布局与主题仍不在 E2E 覆盖内。
+
+- 2026-12-05（M5 T5.5b，只改前端）：设置页新增「记忆」分区并给 Agent 输入区加逐次写授权。新 `components/settings/MemorySettingsSection.tsx`（769 行）挂进 `SettingsDialog`（新增第六分区 `memory` 与 `bridge` prop，`App` 传入同一个桥接）：设置读取 `getMemorySettings`、三个开关只提交改动字段（`memory-settings-save`，未改时禁用）、`settingsRevision` 与 `memory-settings-defaults-badge`、两步清除行为历史（`memory-clear-history` → `memoryRequestConfirmation` 的一次性令牌只进组件 ref → `memory-clear-history-confirm` → `memoryClearBehaviorHistory`，成功显示三个计数并重读列表，`memory_confirmation_required` →「确认已过期，请重新发起」）、条目列表（徽标、无正文、`cursor !== null` 才显示 `memory-load-more`）、详情正文分页（`memory-entry-content-more` 用 offset 拼接）与反馈（`expectedRevision`、列表原地替换、冲突文案与自动重读、pinned → `unpin`）。新 `lib/memoryText.ts` 提供标签与错误码映射（`validation_error` 按 `details.field` 给字段级提示，其它走 `describeError`）。`useAgentStream` 增加 `allowWrites` / `setAllowWrites`（`ask` 内先复位再带可选 `confirmedTools`，不勾选时不出现该字段）；`AgentComposer` 增加 `agent-allow-writes` 复选框与说明；`lib/agentText.ts` 增加 `AGENT_CONFIRMED_TOOLS` 与 `memory_upsert` / `memory_feedback` 的 `toolActivity` 文案（不读工具参数）。样式追加 `.memory-*` 与 `.agent-write-grant`。涉及 `desktop/src/components/settings/{MemorySettingsSection.tsx,MemorySettingsSection.test.tsx}`、`desktop/src/lib/memoryText.ts`、`desktop/src/components/{SettingsDialog.tsx,SettingsDialog.test.tsx,AgentPanel.tsx,AgentPanel.test.tsx,agent-panel/AgentComposer.tsx}`、`desktop/src/hooks/useAgentStream.ts`、`desktop/src/lib/agentText.ts`、`desktop/src/app/App.tsx`、`desktop/src/styles.css`；验证：`npm test` **27 文件 / 367 passed**、`npm run typecheck` exit 0。既有断言只改了一处：`SettingsDialog.test.tsx` 的分区清单断言从五项扩到六项（新增「记忆」，用例名同步改为「六个分组」），并给 `renderDialog` 补了必需的 `bridge` 夹具；其余既有测试未改。
+  - 未验证：真实 Tauri WebView 的记忆分区布局、清除/反馈的真实核心时序、深层分页与错误分支；Mock 与核心的差异见下条。
+
+- 2026-12-04（M5 T5.5a 审查修订，仍未接组件）：`memoryRead(reference, offset?)` 增加可选 `offset`（Tauri 侧省略时不传该字段，显式给出时传 `{ reference, offset }`），`MemoryEntryDetail` 增加 `nextOffset`；Mock 的 `memoryRead` 按码点偏移分页（默认 2000 字/页，读完 `nextOffset=null`）。Mock 的 `agentAsk` / `agentStart` 现在按核心白名单校验 `confirmedTools`（缺省/空数组只读；未知名字或原始数组超过 4 个 → `validation_error(field=confirmed_tools)`），仍不执行写入。测试：`MockDesktopBridge.test.ts` 42 → 43（新增“Agent 写授权按核心白名单校验但 Mock 仍然只读”）；`TauriDesktopBridge.test.ts` 仍为 27（记忆命令用例内补 offset 翻页与省略字段断言）。涉及 `desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,MockDesktopBridge.test,TauriDesktopBridge.test}.ts`、`desktop/src/bridge/generated/MemoryEntryDetail.ts`、`desktop/src/test/bridgeStub.ts`；验证：`npm test` **26 文件 / 349 passed**、`npm run typecheck` exit 0。
+
+- 2026-12-04（M5 T5.5a）：桥接新增记忆七方法（UI 属 T5.5b，本轮不动任何组件）。`DesktopBridge` 增加 `getMemorySettings` / `updateMemorySettings` / `memoryRequestConfirmation` / `memoryClearBehaviorHistory` / `memoryFind` / `memoryRead` / `memoryFeedback`；`TauriDesktopBridge` 用 `this.call` 同名转发（`{}` / `{ input }` / `{ limit: null 或值, cursor: null 或值 }` / `{ reference }`），`MockDesktopBridge` 为纯内存实现（设置、演示条目、正文与一次性令牌都只在实例内；`memoryFind` 用 Mock 私有偏移游标 `mock-memory-cursor:<offset>`，非法游标 → `memory_cursor_expired`；`memoryRead` 只读当前版本、未知引用 → `memory_invalid_ref`；`memoryFeedback` 校验 revision、`reject` 清确认、`pin`/`unpin` 保留确认；两步清除一次性消费令牌且 `memory_forget` 的令牌不能清除历史）。`agentAsk` / `agentStart` 的入参新增可选 `confirmedTools`（缺省时序列化不出该字段，保持旧只读参数形状；Mock 始终只读）。`desktop/src/test/bridgeStub.ts` 补七个默认桩与 `TEST_MEMORY_SETTINGS`，`commandContract.test.ts` 58 → 65，generated 增至 **100 文件 = 99 类型 + index**。测试：`TauriDesktopBridge.test.ts` 25 → 27（记忆七命令的 command 名/参数、缺省分页 `null`、`memory_confirmation_required` 透传、`confirmedTools` 透传与缺省不新增字段）、`MockDesktopBridge.test.ts` 39 → 42（设置副本与空补丁、条目分页/详情/反馈与四类错误、两步令牌不能重放）。涉及 `desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test}.ts`、`desktop/src/bridge/MockDesktopBridge.test.ts`、`desktop/src/bridge/TauriDesktopBridge.test.ts`、`desktop/src/bridge/generated/**`、`desktop/src/test/bridgeStub.ts`；验证：`npm test` **26 文件 / 348 passed**、`npm run typecheck` exit 0。
 
 - 2026-12-04（M3 T3.7）：真实 Tauri WebView 验收密码闭环与「新收入默认 `local_only`」。`desktop/e2e/scenarios/07-secret-vault.mjs`（12 步）用固定唯一密钥 `Zq7-e2e-secret-needle-9f3a`：密码模式收入（断言密码模式不渲染 `#capture-cloud`、`#capture-secret` 为 `type=password` / `autoComplete=new-password`、`#capture-text` 的 label 为「描述」、成功后清空输入）→ 列表锁标 `aria-label="含密码"` 且卡片文本与摘要不含密钥（摘要来自描述）→ 用描述里的独特词检索命中 → 打开详情断言 `secret-plaintext` 不存在、`page.content()` 无密钥，点「显示密码」后明文等于密钥，点「复制」出现「已复制到剪贴板」（WebView 剪贴板不可用时接受「无法访问剪贴板」，本次实走已复制）→ 云策略「本地处理」且开关禁用 → 切到其他条目再回来明文消失 → 任务详情四道工序中 `semantic_classification` 为 `skipped` 且结果 JSON 含 `cloud_policy_denied`、fake provider 分类调用数 8→8；再验默认本地（普通收入不勾云端）分类 skipped 且 8→8，勾选云端后 succeeded 且 8→9。全程断言页面文本 / DOM 源 / `localStorage`（0 个键保持不变）/ console error 无密钥。`run.mjs` 的场景 state 增加 `providerBaseUrl`，`ctx` 增加只读 `providerStats()`（`fetch` `/healthz`）与 `consoleErrorTexts()`。涉及 `desktop/e2e/{run.mjs,README.md,scenarios/07-secret-vault.mjs}`；验证：真实 WebView `cmd /c scripts\e2e-webview.cmd` 连续两次 exit 0、**7/7 场景通过**，`target/e2e/report.json` 的 `ok=true`、`consoleErrors=[]`、`warnings=[]`、`http404=[]`。
   - 已知限制：30 秒自动隐藏的「到时」行为未在 E2E 等待（只验切换条目 / 卸载）；剪贴板失败分支只按文案接受，本次实走「已复制到剪贴板」；`key_unavailable`（DPAPI 不可用）与真实解密失败仍只在单测覆盖。

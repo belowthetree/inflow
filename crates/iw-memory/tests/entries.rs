@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
 
-use iw_domain::enums::CloudPolicy;
+use iw_domain::enums::{ActorKind, CloudPolicy, SecurityLevel};
 use iw_domain::ids::MemoryEntryId;
 use iw_domain::{ErrorCode, IwError, Result as IwResult};
 use iw_memory::{
@@ -830,6 +830,132 @@ fn audit_rows_contain_only_allowlisted_metadata() {
         assert!(!details_json.contains("Next title"));
         assert!(!details_json.contains("secret content"));
         assert!(!details_json.contains("iwmem1."));
+    }
+    let entries = harness.read_conn(|conn| Ok(count(conn, "memory_entries")));
+    assert_eq!(entries, 0);
+}
+
+#[test]
+fn agent_entries_are_forced_to_candidate_normal_and_local() {
+    let harness = Harness::new();
+    let created = harness.create(
+        {
+            let mut request = EntryCreate::new(
+                MemoryKind::Preference,
+                "  回答语言  ",
+                "  用户偏好用中文回答  ",
+            );
+            request.origin = ActorKind::Agent;
+            // An agent cannot ask for an unsafe status or policy: both are
+            // replaced before the write.
+            request.status = MemoryStatus::Active;
+            request.security_level = SecurityLevel::Private;
+            request.cloud_policy = CloudPolicy::CloudAllowed;
+            request.actor = "agent";
+            request
+        },
+        now(),
+    );
+    assert_eq!(value_str(&created, "origin"), "agent");
+    assert_eq!(value_str(&created, "status"), "candidate");
+    assert_eq!(value_str(&created, "security_level"), "normal");
+    assert_eq!(value_str(&created, "cloud_policy"), "local_only");
+    assert_eq!(created["is_derived"], json!(false));
+    assert_eq!(value_u64(&created, "revision"), 1);
+    assert_eq!(created["user_confirmed_at"], Value::Null);
+    // Title normalisation is shared with the user path (whitespace collapsed),
+    // while content keeps its internal text with the edges trimmed.
+    assert_eq!(value_str(&created, "title"), "回答语言");
+    assert_eq!(value_str(&created, "content"), "用户偏好用中文回答");
+
+    // The user path is unchanged: a trusted user note may still start active.
+    let note = harness.note("Project alpha", "Ship it", at(1));
+    assert_eq!(value_str(&note, "status"), "active");
+    assert_eq!(value_str(&note, "origin"), "user");
+
+    let audit = harness.read_conn(|conn| {
+        let mut statement = conn
+            .prepare("SELECT actor, operation FROM memory_audit ORDER BY created_at, id")
+            .map_err(|error| IwError::storage(error.to_string()))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| IwError::storage(error.to_string()))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|error| IwError::storage(error.to_string()))?;
+        Ok(rows)
+    });
+    assert_eq!(
+        audit,
+        vec![
+            ("agent".to_owned(), "entry_create".to_owned()),
+            ("user".to_owned(), "entry_create".to_owned()),
+        ]
+    );
+    let details = harness.read_conn(|conn| {
+        let mut statement = conn
+            .prepare("SELECT details_json FROM memory_audit")
+            .map_err(|error| IwError::storage(error.to_string()))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| IwError::storage(error.to_string()))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|error| IwError::storage(error.to_string()))?;
+        Ok(rows)
+    });
+    for row in details {
+        assert!(!row.contains("回答语言"));
+        assert!(!row.contains("用户偏好用中文回答"));
+    }
+
+    // A confirmed agent entry becomes active but keeps its agent origin, so the
+    // context builder still trusts only the explicit confirmation.
+    let id = entry_id(&created);
+    let confirmed = harness.feedback(&id, MemoryFeedbackAction::Confirm, 1, at(2));
+    assert_eq!(value_str(&confirmed, "status"), "active");
+    assert_eq!(value_str(&confirmed, "origin"), "agent");
+}
+
+#[test]
+fn agent_entries_reject_demand_kind_and_other_origins() {
+    let harness = Harness::new();
+    let error = harness
+        .db
+        .write(|tx| {
+            let mut request = EntryCreate::new(MemoryKind::Demand, "Demand", "text");
+            request.origin = ActorKind::Agent;
+            harness.service.create(tx, &request, now())
+        })
+        .expect_err("an agent may not create a demand");
+    assert_eq!(error.code(), ErrorCode::MemoryInvalidQuery);
+    assert_eq!(error.details()["field"], "kind");
+    assert_eq!(error.details()["kind"], "demand");
+
+    // T5.3b: a `rule` origin is accepted only for a candidate preference, so the
+    // same origin on a note is a kind rejection rather than an origin rejection.
+    let error = harness
+        .db
+        .write(|tx| {
+            let mut request = EntryCreate::new(MemoryKind::Note, "Note", "text");
+            request.origin = ActorKind::Rule;
+            harness.service.create(tx, &request, now())
+        })
+        .expect_err("a rule may not create a note");
+    assert_eq!(error.code(), ErrorCode::MemoryInvalidQuery);
+    assert_eq!(error.details()["field"], "kind");
+
+    for origin in [ActorKind::System, ActorKind::Model] {
+        let error = harness
+            .db
+            .write(|tx| {
+                let mut request = EntryCreate::new(MemoryKind::Note, "Note", "text");
+                request.origin = origin;
+                harness.service.create(tx, &request, now())
+            })
+            .expect_err("only user, agent and rule entries are accepted here");
+        assert_eq!(error.code(), ErrorCode::MemoryInvalidQuery);
+        assert_eq!(error.details()["field"], "origin");
     }
     let entries = harness.read_conn(|conn| Ok(count(conn, "memory_entries")));
     assert_eq!(entries, 0);

@@ -3,12 +3,12 @@
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen command list (56 data commands incl. the pipeline
+//! exactly the frozen command list (63 data commands incl. the pipeline
 //! settings/model, task-detail, narrative and relation reads, the category list,
 //! soft-delete, hybrid/entity retrieval, metadata correction, the password
-//! vault captures/updates/reveals and embedding/vector commands, plus 2 pure
-//! window capabilities), with every data command routed through the blocking
-//! pool exactly once.
+//! vault captures/updates/reveals, embedding/vector commands and the memory
+//! settings/confirmation/entry commands, plus 2 pure window capabilities), with
+//! every data command routed through the blocking pool exactly once.
 //!
 //! The command layer lives in `src/commands/**`; `src/support.rs` holds the
 //! shared helpers and declares no command. The assertions below therefore walk
@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 58] = [
+const COMMANDS: [&str; 65] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -36,6 +36,7 @@ const COMMANDS: [&str; 58] = [
     "get_embedding_page",
     "get_item",
     "get_job_details",
+    "get_memory_settings",
     "get_model_settings",
     "get_parsing_settings",
     "get_pipeline_model",
@@ -51,6 +52,11 @@ const COMMANDS: [&str; 58] = [
     "list_jobs",
     "list_models",
     "list_narratives",
+    "memory_clear_behavior_history",
+    "memory_feedback",
+    "memory_find",
+    "memory_read",
+    "memory_request_confirmation",
     "narratives_for_item",
     "open_main_window",
     "parsing_status",
@@ -67,6 +73,7 @@ const COMMANDS: [&str; 58] = [
     "set_whisper_model_path",
     "test_model",
     "update_item",
+    "update_memory_settings",
     "update_model_provider_key",
     "update_parsing_settings",
     "update_pipeline_model",
@@ -77,17 +84,18 @@ const COMMANDS: [&str; 58] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 56;
+const DATA_COMMANDS: usize = 63;
 
 /// The two pure window capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
 
 /// Every domain module below `src/commands/`.
-const COMMAND_MODULES: [&str; 9] = [
+const COMMAND_MODULES: [&str; 10] = [
     "agent",
     "embedding",
     "jobs",
     "library",
+    "memory",
     "models",
     "pipeline",
     "settings",
@@ -232,12 +240,12 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 58-command desktop contract (56 data + 2 window) is frozen"
+        "the 65-command desktop contract (63 data + 2 window) is frozen"
     );
     assert_eq!(
         COMMANDS.len() - WINDOW_COMMANDS.len(),
         DATA_COMMANDS,
-        "the frozen list splits into 56 data commands and 2 window capabilities"
+        "the frozen list splits into 63 data commands and 2 window capabilities"
     );
 
     let sources = command_sources();
@@ -615,6 +623,138 @@ fn secret_commands_take_typed_inputs_and_return_typed_dtos() {
         ("capture_secret", capture),
         ("update_secret", update),
         ("reveal_secret", reveal),
+    ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>,"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+/// The T5.5a memory commands take the generated DTOs and forward them unchanged.
+///
+/// The settings patch, limit range, operation whitelist, one-time token
+/// consumption and revision guard all stay in the core facade; the commands are
+/// one typed argument and exactly one blocking call each.
+#[test]
+fn memory_commands_take_typed_inputs_and_forward_to_the_core() {
+    let source = read_source("commands/memory.rs");
+    let memory = production(&source);
+
+    let settings = command_block(memory, "get_memory_settings");
+    assert!(
+        settings.contains("core: State<'_, Arc<IwCore>>,"),
+        "get_memory_settings takes no other argument"
+    );
+    assert!(
+        settings.contains(") -> Result<MemorySettingsView, IwError>"),
+        "get_memory_settings returns the generated settings view"
+    );
+    assert!(
+        settings.contains("core.desktop_memory_settings()"),
+        "get_memory_settings reads the core view instead of building defaults"
+    );
+
+    let update = command_block(memory, "update_memory_settings");
+    assert!(
+        update.contains("input: MemorySettingsInput,"),
+        "update_memory_settings takes the generated partial settings DTO"
+    );
+    assert!(
+        update.contains(") -> Result<MemorySettingsView, IwError>"),
+        "update_memory_settings returns the saved view"
+    );
+    assert!(
+        update.contains("core.desktop_update_memory_settings(&input)"),
+        "update_memory_settings forwards the patch unchanged; the empty-patch guard stays in the core"
+    );
+
+    // The two-step confirmation: the request returns the one-time token and the
+    // clear consumes it; both take the generated DTOs.
+    let request = command_block(memory, "memory_request_confirmation");
+    assert!(
+        request.contains("input: MemoryConfirmationInput,"),
+        "memory_request_confirmation takes the generated confirmation DTO"
+    );
+    assert!(
+        request.contains(") -> Result<MemoryConfirmationResult, IwError>"),
+        "memory_request_confirmation returns the single-use token result"
+    );
+    assert!(
+        request.contains("core.desktop_memory_request_confirmation(&input)"),
+        "memory_request_confirmation forwards the request unchanged; the operation whitelist stays in the core"
+    );
+
+    let clear = command_block(memory, "memory_clear_behavior_history");
+    assert!(
+        clear.contains("input: MemoryClearBehaviorHistoryInput,"),
+        "memory_clear_behavior_history takes the generated token DTO"
+    );
+    assert!(
+        clear.contains(") -> Result<MemoryClearBehaviorHistoryResult, IwError>"),
+        "memory_clear_behavior_history returns the cleared counts"
+    );
+    assert!(
+        clear.contains("core.desktop_memory_clear_behavior_history(&input)"),
+        "memory_clear_behavior_history forwards the token unchanged; consumption stays in the core"
+    );
+
+    // Browsing: camelCase `limit` / `cursor` parameters and the `reference` read.
+    let find = command_block(memory, "memory_find");
+    assert!(
+        find.contains("limit: Option<u32>,") && find.contains("cursor: Option<String>,"),
+        "memory_find takes the optional limit/cursor page arguments"
+    );
+    assert!(
+        find.contains(") -> Result<MemoryEntryPage, IwError>"),
+        "memory_find returns the generated entry page"
+    );
+    assert!(
+        find.contains("core.desktop_memory_find(limit, cursor.as_deref())"),
+        "memory_find forwards the page; the 1-100 range stays in the core"
+    );
+
+    let read = command_block(memory, "memory_read");
+    assert!(
+        read.contains("reference: String,") && read.contains("offset: Option<u32>,"),
+        "memory_read takes the revision-bound reference plus the optional content offset"
+    );
+    assert!(
+        read.contains(") -> Result<MemoryEntryDetail, IwError>"),
+        "memory_read returns the generated entry detail"
+    );
+    assert!(
+        read.contains("core.desktop_memory_read(&reference, offset)"),
+        "memory_read forwards the reference and offset unchanged; revision checks stay in the core"
+    );
+
+    let feedback = command_block(memory, "memory_feedback");
+    assert!(
+        feedback.contains("input: MemoryFeedbackInput,"),
+        "memory_feedback takes the generated action DTO"
+    );
+    assert!(
+        feedback.contains(") -> Result<MemoryEntrySummary, IwError>"),
+        "memory_feedback returns the updated entry summary"
+    );
+    assert!(
+        feedback.contains("core.desktop_memory_feedback(&input)"),
+        "memory_feedback forwards the action; the revision guard stays in the core"
+    );
+
+    for (name, block) in [
+        ("get_memory_settings", settings),
+        ("update_memory_settings", update),
+        ("memory_request_confirmation", request),
+        ("memory_clear_behavior_history", clear),
+        ("memory_find", find),
+        ("memory_read", read),
+        ("memory_feedback", feedback),
     ] {
         assert!(
             block.contains("core: State<'_, Arc<IwCore>>,"),

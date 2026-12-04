@@ -90,7 +90,16 @@ impl EntryService {
     // ------------------------------------------------------------------
     // Create / update
     // ------------------------------------------------------------------
-    /// Create one trusted user-authored entry.
+    /// Create one trusted `user`-, `agent`- or derived `rule`-authored entry.
+    ///
+    /// A user entry may start `active` when its kind allows it. An agent entry is
+    /// always forced to `candidate`, `normal`, `local_only` and `is_derived =
+    /// false`, and may only be a preference or a note: until the user confirms
+    /// it, no context builder or retrieval path may surface it. A rule entry
+    /// (T5.3b session-end candidates) may only be a `candidate` preference and is
+    /// always `is_derived = true`, `normal` / `local_only`; it is still invisible
+    /// until the user confirms it. Every other origin (parser / model / system)
+    /// is rejected here.
     pub fn create(
         &self,
         tx: &Transaction<'_>,
@@ -98,15 +107,44 @@ impl EntryService {
         now: DateTime<Utc>,
     ) -> Result<Value> {
         let now = truncate_micros(now);
-        if request.origin != ActorKind::User {
+        if !matches!(
+            request.origin,
+            ActorKind::User | ActorKind::Agent | ActorKind::Rule
+        ) {
             return Err(IwError::new(
                 ErrorCode::MemoryInvalidQuery,
-                "entries created through this service are user-authored",
+                "entries created through this service must be user-, agent- or rule-authored",
             )
             .with_detail("field", "origin"));
         }
+        let agent = request.origin == ActorKind::Agent;
+        let rule = request.origin == ActorKind::Rule;
+        if rule
+            && !(request.kind == MemoryKind::Preference
+                && request.status == MemoryStatus::Candidate)
+        {
+            return Err(IwError::new(
+                ErrorCode::MemoryInvalidQuery,
+                "a rule may only create a candidate preference entry",
+            )
+            .with_detail("field", "kind")
+            .with_detail("kind", request.kind.as_str()));
+        }
+        if agent && !matches!(request.kind, MemoryKind::Preference | MemoryKind::Note) {
+            return Err(IwError::new(
+                ErrorCode::MemoryInvalidQuery,
+                "an agent may only create a preference or note entry",
+            )
+            .with_detail("field", "kind")
+            .with_detail("kind", request.kind.as_str()));
+        }
+        let status = if agent || rule {
+            MemoryStatus::Candidate
+        } else {
+            request.status
+        };
         let allowed = allowed_create_statuses(request.kind);
-        if !allowed.contains(&request.status) {
+        if !allowed.contains(&status) {
             return Err(IwError::new(
                 ErrorCode::MemoryInvalidQuery,
                 "this entry kind cannot be created in that status",
@@ -135,15 +173,23 @@ impl EntryService {
         self.suppressions.ensure_not_suppressed(tx, &identity)?;
         let entry = NewEntry {
             kind: request.kind,
-            status: request.status,
-            origin: ActorKind::User,
-            is_derived: false,
+            status,
+            origin: request.origin,
+            is_derived: rule,
             title: request.title.to_owned(),
             content: request.content.to_owned(),
             intent: request.intent,
             subject,
-            security_level: request.security_level,
-            cloud_policy: request.cloud_policy,
+            security_level: if agent || rule {
+                SecurityLevel::Normal
+            } else {
+                request.security_level
+            },
+            cloud_policy: if agent || rule {
+                CloudPolicy::LocalOnly
+            } else {
+                request.cloud_policy
+            },
             pinned: false,
             evidence_state: MemoryEvidenceState::Missing,
             evidence_epoch: 0,

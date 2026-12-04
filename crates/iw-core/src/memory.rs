@@ -12,8 +12,12 @@
 //!   status, context, audit, upsert/feedback/confirmation/forget/rebuild;
 //! * [`CoreMemoryPort`], the only implementation of the agent's read seam. It
 //!   returns the entry/ref/content structure the frozen `memory_find` /
-//!   `memory_read` tools expect; it never writes, never sees another audience
-//!   and never returns a secret entry;
+//!   `memory_read` tools expect, plus the demand projection (`demands`) the
+//!   retrieval boost reads; it never writes, never sees another audience and
+//!   never returns a secret entry;
+//! * [`CoreMemoryWritePort`], the agent's write seam: it only creates candidate
+//!   agent entries and only applies `confirm`/`pin`, so the model can propose a
+//!   memory but never rewrite, reject or unpin what the user stored;
 //! * best-effort entry-point capture: after a top-level action succeeds the
 //!   core records exactly one explicit event (when learning is enabled),
 //!   with a fixed intent and structured item/metadata subject. Event capture
@@ -27,17 +31,22 @@
 //! index or the agent transcript; the two read tools are the only path from a
 //! model to remembered content.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use iw_agent::MemoryReadPort;
+use iw_agent::{MemoryReadPort, MemoryWritePort};
+use iw_domain::enums::SecurityLevel;
+use iw_domain::ids::ItemId;
 use iw_domain::models::JsonMap;
 use iw_domain::retrieval::SearchFilters;
-use iw_domain::{IwError, Result};
+use iw_domain::{ErrorCode, IwError, Result};
 use iw_memory::contracts::DEFAULT_READ_LIMIT as MEMORY_DEFAULT_READ_LIMIT;
 use iw_memory::{
     subject_filter, EventRequest, MemoryEventType, MemoryFindQuery, MemoryRebuildRequest,
-    MemoryService, MemoryUpsertRequest,
+    MemoryService, MemoryUpsertRequest, SessionLabel, SessionPreferenceRequest,
 };
+use iw_storage::db::Db;
+use iw_storage::repositories;
 use serde_json::{json, Map, Value};
 
 use crate::agent::update_item_use_case;
@@ -157,6 +166,101 @@ impl MemoryReadPort for CoreMemoryPort {
         self.service
             .read(reference, 0, MEMORY_DEFAULT_READ_LIMIT, "local")
     }
+
+    fn demands(&self, windows: &[u32], limit: u32) -> Result<Value> {
+        // Retrieval ranking is a local rendering concern, so the agent-facing
+        // seam always reads the `local` audience; the memory facade owns the
+        // default 7/30/90 window set when `windows` is empty.
+        self.service.demands(windows, limit, "local", None)
+    }
+}
+
+/// The agent's write seam over the persistent-memory facade.
+///
+/// Writes only, and only the safe directions: `upsert` creates one `candidate`
+/// `preference`/`note` entry with `origin = agent` (it can never correct an
+/// existing entry) and `feedback` is limited to `confirm`/`pin`. The model can
+/// therefore propose a memory or activate one the user approved, but never
+/// reject, unpin or rewrite what the user stored. Both calls act as the `agent`
+/// actor, so memory audit rows and revisions record who wrote them.
+pub(crate) struct CoreMemoryWritePort {
+    service: MemoryService,
+}
+
+impl CoreMemoryWritePort {
+    /// Build the port over the core's memory facade.
+    pub(crate) fn new(service: MemoryService) -> Self {
+        Self { service }
+    }
+}
+
+impl MemoryWritePort for CoreMemoryWritePort {
+    fn upsert(
+        &self,
+        kind: &str,
+        title: &str,
+        content: &str,
+        intent: Option<&str>,
+    ) -> Result<Value> {
+        agent_upsert_value(&self.service, kind, title, content, intent)
+    }
+
+    fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value> {
+        agent_feedback_value(&self.service, entry_id, action, expected_revision)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Agent write implementation (shared by the facade and the Agent port)
+// ---------------------------------------------------------------------------
+
+/// Create one agent-authored entry: always a candidate, never a correction.
+///
+/// The subject is never inferred from free text and an existing `entry_id` can
+/// never be supplied, so an agent write can only add a new, unconfirmed
+/// candidate.
+pub(crate) fn agent_upsert_value(
+    service: &MemoryService,
+    kind: &str,
+    title: &str,
+    content: &str,
+    intent: Option<&str>,
+) -> Result<Value> {
+    service.upsert_agent(&MemoryUpsertRequest {
+        kind: kind.to_owned(),
+        title: title.to_owned(),
+        content: content.to_owned(),
+        intent: intent.map(str::to_owned),
+        subject: None,
+        entry_id: None,
+        expected_revision: None,
+        actor: "agent".to_owned(),
+    })
+}
+
+/// Apply the only two agent feedback actions: `confirm` and `pin`.
+///
+/// `reject` and `unpin` stay user-only, so the user keeps the final say over what
+/// is remembered; any other value is the same stable
+/// `memory_invalid_query(field=action)` error.
+pub(crate) fn agent_feedback_value(
+    service: &MemoryService,
+    entry_id: &str,
+    action: &str,
+    expected_revision: u32,
+) -> Result<Value> {
+    let action = match action.trim().to_ascii_lowercase().as_str() {
+        "confirm" => "confirm",
+        "pin" => "pin",
+        _ => {
+            return Err(IwError::new(
+                ErrorCode::MemoryInvalidQuery,
+                "an agent may only confirm or pin a memory entry",
+            )
+            .with_detail("field", "action"))
+        }
+    };
+    service.feedback(entry_id, action, expected_revision, "agent")
 }
 
 impl IwCore {
@@ -284,6 +388,39 @@ impl IwCore {
     pub fn memory_demands(&self, windows: &[u32], limit: u32, audience: &str) -> Result<Value> {
         self.memory_service()
             .demands(windows, limit, audience, None)
+    }
+
+    /// Propose bounded candidate preferences from a session's cited entry labels.
+    ///
+    /// Reads every cited item in one batch (skipping missing, soft-deleted and
+    /// `secret` items), groups the authoritative `category` and each `tag` into
+    /// one label per distinct label, and forwards at most three labels with at
+    /// least two cited entries to the memory facade. The payload is
+    /// `{created, refreshed, skipped_reason}`: `created`/`refreshed` are entry
+    /// ids, and `skipped_reason` is `disabled` or `insufficient_turns` when the
+    /// opt-in gate is off or the session is too short. Nothing derived here ever
+    /// contains query text, answer text or item content; the memory layer builds
+    /// a deterministic template and candidate entries stay out of context until
+    /// the user confirms them. The caller treats failures as best effort.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the item batch or the single memory transaction
+    /// fails; `validation_error` for a malformed `session_id` reaching the
+    /// evidence link.
+    pub fn memory_propose_session_preferences(
+        &self,
+        session_id: &str,
+        cited_item_ids: &[String],
+        turns: u32,
+    ) -> Result<Value> {
+        propose_session_preferences(
+            self.memory_service(),
+            self.db(),
+            session_id,
+            cited_item_ids,
+            turns,
+        )
     }
 
     /// Structured, literal, keyset-paged entry search.
@@ -432,6 +569,46 @@ impl IwCore {
     ) -> Result<Value> {
         self.memory_service()
             .feedback(entry_id, action, expected_revision, "user")
+    }
+
+    /// Create one agent-authored memory entry as the trusted `agent` actor.
+    ///
+    /// The entry is always a `candidate` `preference`/`note` with `origin =
+    /// agent`, `normal` / `local_only` and `is_derived = false`; it stays out of
+    /// every context and retrieval surface until a user `confirm`. This facade
+    /// only creates — there is no agent correction path.
+    ///
+    /// # Errors
+    ///
+    /// `memory_invalid_query` for a demand/unknown kind or an invalid intent,
+    /// `validation_error` for an empty/oversized title or content,
+    /// `memory_suppressed` after a forget, plus storage errors.
+    pub fn memory_agent_upsert(
+        &self,
+        kind: &str,
+        title: &str,
+        content: &str,
+        intent: Option<&str>,
+    ) -> Result<Value> {
+        agent_upsert_value(self.memory_service(), kind, title, content, intent)
+    }
+
+    /// Apply one agent feedback action: `confirm` or `pin` only.
+    ///
+    /// An agent may never `reject` or `unpin` a memory entry.
+    ///
+    /// # Errors
+    ///
+    /// `memory_invalid_query` (`field=action`) for `reject`/`unpin` or any other
+    /// value, `memory_revision_conflict` for a stale revision, `memory_not_found`
+    /// for an unknown entry, plus storage errors.
+    pub fn memory_agent_feedback(
+        &self,
+        entry_id: &str,
+        action: &str,
+        expected_revision: u32,
+    ) -> Result<Value> {
+        agent_feedback_value(self.memory_service(), entry_id, action, expected_revision)
     }
 
     /// Issue one target-bound one-time confirmation token.
@@ -733,6 +910,110 @@ fn subject_params(map: &Map<String, Value>) -> Result<Vec<JsonMap>> {
     Ok(subject)
 }
 
+// ---------------------------------------------------------------------------
+// Session-end candidate preferences (T5.3b)
+// ---------------------------------------------------------------------------
+
+/// Maximum labels one proposal forwards (the memory layer clamps to three).
+const SESSION_PREFERENCE_MAX_CANDIDATES: u32 = 3;
+
+/// Aggregate citations into labels and propose candidate preferences.
+///
+/// Shared by [`IwCore::memory_propose_session_preferences`] and the streaming
+/// completion hook, which has no `&IwCore` back-reference.
+pub(crate) fn propose_session_preferences(
+    memory: &MemoryService,
+    db: &Db,
+    session_id: &str,
+    cited_item_ids: &[String],
+    turns: u32,
+) -> Result<Value> {
+    let mut ids: Vec<ItemId> = Vec::with_capacity(cited_item_ids.len());
+    let mut seen: HashSet<ItemId> = HashSet::with_capacity(cited_item_ids.len());
+    for raw in cited_item_ids {
+        let Ok(item_id) = ItemId::parse(raw.trim(), "item_id") else {
+            // A citation must never fail the proposal; malformed ids are skipped.
+            continue;
+        };
+        if seen.insert(item_id) {
+            ids.push(item_id);
+        }
+    }
+    let mut labels: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    if !ids.is_empty() {
+        let details = db.read(|connection| repositories::item_details(connection, &ids, false))?;
+        for detail in details {
+            let item = detail.item();
+            if item.deleted_at().is_some() || item.security_level() == SecurityLevel::Secret {
+                continue;
+            }
+            let item_id = item.id().to_string();
+            if let Some(category) = item
+                .category()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                labels
+                    .entry(("category".to_owned(), category.to_owned()))
+                    .or_default()
+                    .insert(item_id.clone());
+            }
+            for tag in item.tags() {
+                let tag = tag.trim();
+                if tag.is_empty() {
+                    continue;
+                }
+                labels
+                    .entry(("tag".to_owned(), tag.to_owned()))
+                    .or_default()
+                    .insert(item_id.clone());
+            }
+        }
+    }
+    let labels: Vec<SessionLabel> = labels
+        .into_iter()
+        .map(|((subject_type, value), item_ids)| SessionLabel {
+            subject_type,
+            value,
+            item_ids: item_ids.into_iter().collect(),
+        })
+        .collect();
+    let request = SessionPreferenceRequest {
+        session_id: session_id.to_owned(),
+        turns,
+        labels,
+        max_candidates: SESSION_PREFERENCE_MAX_CANDIDATES,
+    };
+    let outcome = memory.propose_session_preferences(&request)?;
+    Ok(json!({
+        "created": outcome.created,
+        "refreshed": outcome.refreshed,
+        "skipped_reason": outcome.skipped_reason,
+    }))
+}
+
+/// The number of user turns persisted for one session (0 when never written).
+///
+/// Read failures degrade to zero: a proposal is best effort and must never make
+/// an agent call fail.
+pub(crate) fn persisted_user_turns(db: &Db, session_id: &str) -> u32 {
+    let count = db.read(|connection| {
+        connection
+            .query_row(
+                "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?1 AND role = 'user'",
+                [session_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| {
+                IwError::storage(format!("failed to count persisted user turns: {error}"))
+            })
+    });
+    match count {
+        Ok(total) => u32::try_from(total).unwrap_or(u32::MAX),
+        Err(_) => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -820,5 +1101,22 @@ mod tests {
         );
         let bad_ref = port.read("not-a-ref").expect_err("invalid ref");
         assert_eq!(bad_ref.code(), ErrorCode::MemoryInvalidRef);
+    }
+
+    #[test]
+    fn port_reads_the_local_demand_projection_for_the_retrieval_boost() {
+        let (_dir, port) = fixture();
+        // No demand entries have been projected: the payload is the empty list
+        // with the memory layer's default 7/30/90 windows.
+        let demands = port.demands(&[], 5).expect("demands");
+        assert_eq!(demands["windows"], json!([7, 30, 90]));
+        assert_eq!(demands["demands"], json!([]));
+        assert_eq!(demands["count"], 0);
+        // An explicit window list is forwarded as-is.
+        let custom = port.demands(&[7], 2).expect("custom windows");
+        assert_eq!(custom["windows"], json!([7]));
+        // The fake-free port never exposes entry bodies through this read.
+        assert!(demands.get("content").is_none());
+        assert!(demands.get("title").is_none());
     }
 }

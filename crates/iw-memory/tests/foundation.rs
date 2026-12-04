@@ -114,7 +114,9 @@ fn default_settings_are_safe_and_round_trip() {
     let dir = TempDataDir::new();
     let db = open(&dir);
     let defaults = MemorySettings::default();
-    assert!(!defaults.demand_collection_enabled);
+    // Product decision 3: a fresh library collects behaviour, but never stores
+    // query text.
+    assert!(defaults.demand_collection_enabled);
     assert!(!defaults.store_query_text);
     assert_eq!(defaults.event_retention_days, 180);
     assert_eq!(defaults.daily_snapshot_retention_days, 90);
@@ -136,7 +138,7 @@ fn default_settings_are_safe_and_round_trip() {
 
     let payload = memory_settings_payload(&defaults);
     assert_eq!(payload["version"], json!(1));
-    assert_eq!(payload["demand_collection_enabled"], json!(false));
+    assert_eq!(payload["demand_collection_enabled"], json!(true));
     assert_eq!(payload["store_query_text"], json!(false));
     assert_eq!(payload["high_frequency"]["window_days"], json!(30));
     assert_eq!(
@@ -148,8 +150,8 @@ fn default_settings_are_safe_and_round_trip() {
         save_memory_settings(tx, &defaults)?;
         let loaded = load_memory_settings(tx)?;
         assert_eq!(loaded, defaults);
-        let updated = merge_memory_settings(&loaded, &json!({"demand_collection_enabled": true}))?;
-        assert!(updated.demand_collection_enabled);
+        let updated = merge_memory_settings(&loaded, &json!({"demand_collection_enabled": false}))?;
+        assert!(!updated.demand_collection_enabled);
         assert_eq!(updated.settings_revision, 2);
         assert_ne!(updated.settings_hash(), loaded.settings_hash());
         save_memory_settings(tx, &updated)?;
@@ -251,6 +253,39 @@ fn corrupt_settings_payloads_fall_back_to_safe_defaults() {
 }
 
 #[test]
+fn partial_settings_default_collection_on_and_keep_an_explicit_off() {
+    // Product decision 3: a payload that predates the key (or omits it) is
+    // treated as collecting, while query text stays off.
+    let legacy = json!({"version": 1, "half_life_days": 14});
+    let loaded = MemorySettings::from_value(&legacy).expect("legacy payload");
+    assert!(loaded.demand_collection_enabled);
+    assert!(!loaded.store_query_text);
+    assert_eq!(loaded.half_life_days, 14);
+
+    // An explicit `false` is never overridden by the new default.
+    let explicit = json!({"version": 1, "demand_collection_enabled": false});
+    let opted_out = MemorySettings::from_value(&explicit).expect("explicit opt-out payload");
+    assert!(!opted_out.demand_collection_enabled);
+
+    // The same holds after a round trip through the database.
+    let dir = TempDataDir::new();
+    let db = open(&dir);
+    db.write(|tx| {
+        save_memory_settings(
+            tx,
+            &MemorySettings {
+                demand_collection_enabled: false,
+                ..MemorySettings::default()
+            },
+        )
+    })
+    .expect("persist the opt-out");
+    let reloaded = db.read(load_memory_settings).expect("reload the opt-out");
+    assert!(!reloaded.demand_collection_enabled);
+    assert!(!reloaded.store_query_text);
+}
+
+#[test]
 fn settings_load_reports_database_errors() {
     let dir = TempDataDir::new();
     let db = open(&dir);
@@ -271,6 +306,19 @@ fn settings_update_invalidates_derivations_in_one_transaction() {
     let dir = TempDataDir::new();
     let db = open(&dir);
     seed_ready_snapshot_and_cursor(&db);
+    // Collection is on by default; persist an explicit opt-out first so this
+    // test still exercises the off -> on transition, its audit row and the
+    // revision bump.
+    db.write(|tx| {
+        save_memory_settings(
+            tx,
+            &MemorySettings {
+                demand_collection_enabled: false,
+                ..MemorySettings::default()
+            },
+        )
+    })
+    .expect("seed a collection-off library");
     let now = now();
     let update = db
         .write(|tx| {

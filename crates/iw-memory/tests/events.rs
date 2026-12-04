@@ -41,7 +41,10 @@ fn enabled() -> MemorySettings {
 }
 
 fn disabled() -> MemorySettings {
+    // Collection is on by default, so every "disabled" fixture opts out
+    // explicitly instead of relying on the default.
     MemorySettings {
+        demand_collection_enabled: false,
         time_zone: "UTC".to_owned(),
         ..MemorySettings::default()
     }

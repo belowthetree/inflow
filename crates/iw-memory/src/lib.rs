@@ -25,6 +25,7 @@
 //! | `entry_store` | current entry projection plus complete semantic revisions |
 //! | `evidence` | single-source evidence links, strict policy and staleness |
 //! | `entries` | trusted entry service: create/feedback/find/read/forget |
+//! | `session_preferences` | session-end candidate preferences (opt-in, bounded, evidence-linked, candidate-only) |
 //! | `confirmations` | one-time target-bound confirmation tokens |
 //! | `suppression` | forget-suppression matching, writing and release |
 //! | `suppression_key` | local HMAC signing-key helpers for suppressions |
@@ -45,6 +46,7 @@ pub mod entries;
 pub mod entry_store;
 pub mod events;
 pub mod service;
+pub mod session_preferences;
 pub mod suppression;
 pub mod suppression_key;
 
@@ -116,6 +118,7 @@ pub use outbox::{
     PROJECTION_DEMANDS,
 };
 pub use service::{MemoryFindQuery, MemoryRebuildRequest, MemoryService, MemoryUpsertRequest};
+pub use session_preferences::{SessionLabel, SessionPreferenceOutcome, SessionPreferenceRequest};
 pub use settings::{
     apply_memory_settings_update, load_memory_settings, memory_settings_payload,
     merge_memory_settings, save_memory_settings, HighFrequencyThresholds, MemorySettings,

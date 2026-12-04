@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
+use iw_domain::enums::ActorKind;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_storage::db::storage_error;
 
@@ -45,6 +46,13 @@ use crate::suppression_key::{
 pub const FORGET_REASON_CODE: &str = "memory_forget";
 /// Demand identity prefix used by the derived-demand signature (matches Python).
 pub const DEMAND_SEMANTIC_PREFIX: &str = "demand";
+/// Semantic-text prefix of the label-level session-preference suppression.
+///
+/// A session candidate is derived from a `(type, value)` label, not from one
+/// generated title/content pair, so forgetting it also signs the label; the
+/// proposal path checks this signature so a different turn/item count cannot
+/// resurrect the forgotten label.
+pub const SESSION_PREFERENCE_LABEL_PREFIX: &str = "session-preference-label";
 
 /// The normalised semantic identity checked against suppressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,11 +227,47 @@ impl SuppressionStore {
         suppression_exists(conn, &signature.signature)
     }
 
+    /// Check the label-level identity of a forgotten session preference
+    /// candidate.
+    ///
+    /// The signed material is `Preference` / no intent / the canonical subject
+    /// with the [`SESSION_PREFERENCE_LABEL_PREFIX`] text, matching the second
+    /// row `write_forget` writes for a session candidate. Verification uses the
+    /// read-only key path and an empty suppression table short-circuits without
+    /// touching the key file.
+    pub fn check_session_label_identity(
+        &self,
+        conn: &Connection,
+        subject_json: &str,
+    ) -> Result<Option<SuppressionHit>> {
+        if !suppression_table_has_rows(conn)? {
+            return Ok(None);
+        }
+        let key = verification_key(&self.data_dir)?;
+        verify_stored_suppressions(conn, &key)?;
+        let encoded = canonical_subject(subject_json)?;
+        let signature = signature_with_key(
+            &key,
+            MemoryKind::Preference,
+            None,
+            &encoded,
+            &session_preference_label_text(&encoded),
+            SUPPRESSION_ALGORITHM_VERSION,
+        )?;
+        suppression_exists(conn, &signature.signature)
+    }
+
     /// Write the durable suppression(s) for a forgotten entry.
     ///
     /// This is the only writer allowed to create a key, and only while no
     /// suppression exists yet. An existing unusable key fails the whole forget
     /// (the caller's transaction rolls back), never "deleted but relearnable".
+    ///
+    /// A session preference candidate (`preference` / `rule` / derived / no
+    /// intent) writes a second label-level row next to the ordinary
+    /// title/content one, so a future proposal for the same `(type, value)`
+    /// label is suppressed regardless of its `turns`/item count. A derived
+    /// demand keeps its own second row exactly as before.
     pub fn write_forget(
         &self,
         conn: &Connection,
@@ -254,8 +298,28 @@ impl SuppressionStore {
             &signature.algorithm_version,
             now,
         )?;
+        let mut suppression_ids = vec![suppression_id.clone()];
+        if is_session_preference_candidate(entry) {
+            let label_signature = signature_with_key(
+                &key,
+                MemoryKind::Preference,
+                None,
+                &identity.subject_json,
+                &session_preference_label_text(&identity.subject_json),
+                SUPPRESSION_ALGORITHM_VERSION,
+            )?;
+            let label_id = create_suppression(
+                conn,
+                &label_signature.signature,
+                &label_signature.key_id,
+                Some(FORGET_REASON_CODE),
+                &label_signature.algorithm_version,
+                now,
+            )?;
+            suppression_ids.push(label_id);
+        }
         Ok(ForgetSuppression {
-            suppression_ids: vec![suppression_id.clone()],
+            suppression_ids,
             suppression_id,
             key_id: key.key_id().to_owned(),
             algorithm_version: SUPPRESSION_ALGORITHM_VERSION.to_owned(),
@@ -338,6 +402,19 @@ fn demand_semantic_text(intent: MemoryIntent, subject_json: &str) -> String {
         "{DEMAND_SEMANTIC_PREFIX} {} {subject_json}",
         intent.as_str()
     )
+}
+
+/// Signed semantic text for one session-preference label identity.
+fn session_preference_label_text(encoded_subject: &str) -> String {
+    format!("{SESSION_PREFERENCE_LABEL_PREFIX}\n{encoded_subject}")
+}
+
+/// Whether one entry is a derived session preference candidate (T5.3b).
+fn is_session_preference_candidate(entry: &EntrySnapshot) -> bool {
+    entry.kind == MemoryKind::Preference
+        && entry.origin == ActorKind::Rule
+        && entry.is_derived
+        && entry.intent.is_none()
 }
 
 /// Canonicalise one stored subject array before hashing.

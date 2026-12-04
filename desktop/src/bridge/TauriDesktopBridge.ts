@@ -36,6 +36,16 @@ import type {
   JobDetails,
   JobStatus,
   LibraryItem,
+  MemoryClearBehaviorHistoryInput,
+  MemoryClearBehaviorHistoryResult,
+  MemoryConfirmationInput,
+  MemoryConfirmationResult,
+  MemoryEntryDetail,
+  MemoryEntryPage,
+  MemoryEntrySummary,
+  MemoryFeedbackInput,
+  MemorySettingsInput,
+  MemorySettingsView,
   ModelList,
   ModelListInput,
   ModelProbe,
@@ -63,9 +73,10 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 53 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、关联条目、
+ * 全部 63 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、关联条目、
  * 混合检索与实体语义检索、条目纠错、任务中心与任务详情、Agent 问答/流式/历史、
- * 模型设置与密钥、存储/解析/流水线设置、whisper 模型下载/取消/导入）都在
+ * 记忆设置/一次性确认/条目浏览与反馈、模型设置与密钥、存储/解析/流水线设置、
+ * whisper 模型下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
  * ts-rs DTO，前端不再经过手写 snake→camel 映射。默认后台 Worker 在桌面启动
  * 时拉起、退出时先停止 Agent 运行再停止 Worker；不启动 Python sidecar，也不
@@ -110,6 +121,68 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async getAgentSession(sessionId: string): Promise<AgentSessionDetail> {
     return this.call<AgentSessionDetail>("get_agent_session", { sessionId });
+  }
+
+  async getMemorySettings(): Promise<MemorySettingsView> {
+    // 只读投影：保留期/哈希等内部策略留在核心，桥接不补默认值。
+    return this.call<MemorySettingsView>("get_memory_settings");
+  }
+
+  async updateMemorySettings(
+    input: MemorySettingsInput,
+  ): Promise<MemorySettingsView> {
+    // 部分补丁原样转发：空补丁 / 非法取值的 validation_error 由核心给出。
+    return this.call<MemorySettingsView>("update_memory_settings", { input });
+  }
+
+  async memoryRequestConfirmation(
+    input: MemoryConfirmationInput,
+  ): Promise<MemoryConfirmationResult> {
+    // 一次性令牌只出现在这个返回值里：桥接不缓存、不记录、不持久化。
+    return this.call<MemoryConfirmationResult>(
+      "memory_request_confirmation",
+      { input },
+    );
+  }
+
+  async memoryClearBehaviorHistory(
+    input: MemoryClearBehaviorHistoryInput,
+  ): Promise<MemoryClearBehaviorHistoryResult> {
+    // 令牌只进入 Rust 命令参数；消费、计数与审计都在核心的单事务里完成。
+    return this.call<MemoryClearBehaviorHistoryResult>(
+      "memory_clear_behavior_history",
+      { input },
+    );
+  }
+
+  async memoryFind(
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<MemoryEntryPage> {
+    // 缺省用 null 让核心套用它自己的 20 / 1–100 校验；游标原样透传。
+    return this.call<MemoryEntryPage>("memory_find", {
+      limit: options.limit ?? null,
+      cursor: options.cursor ?? null,
+    });
+  }
+
+  async memoryRead(
+    reference: string,
+    offset?: number,
+  ): Promise<MemoryEntryDetail> {
+    // 引用原样转发：版本绑定、内容分页与 current 都由核心决定。缺省 offset
+    // 时不传该字段，核心按 0 处理并沿用同一套分页。
+    const args: Record<string, unknown> = { reference };
+    if (offset !== undefined) {
+      args.offset = offset;
+    }
+    return this.call<MemoryEntryDetail>("memory_read", args);
+  }
+
+  async memoryFeedback(
+    input: MemoryFeedbackInput,
+  ): Promise<MemoryEntrySummary> {
+    // 版本守卫在核心：memory_revision_conflict / memory_not_found 原样透传。
+    return this.call<MemoryEntrySummary>("memory_feedback", { input });
   }
 
   async getModelSettings(): Promise<ModelSettings> {
