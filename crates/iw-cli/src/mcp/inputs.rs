@@ -148,6 +148,21 @@ pub struct InfoItemInput {
     pub item_id: String,
 }
 
+/// Parameters of `info_entity_search`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoEntitySearchInput {
+    /// Free-text query embedded and compared with the entity vectors.
+    pub query: String,
+    /// Entity kind: `category`, `tag` or `narrative` (case-insensitive).
+    pub kind: String,
+    /// Maximum number of hits; defaults to 10 and is capped at 20. The wire
+    /// type matches the other paged tools (`Option<i64>`) so an out-of-range
+    /// value is answered with the `validation_error` envelope instead of a
+    /// transport-level deserialisation failure.
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
 /// The empty parameter object of `memory_status`.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct EmptyInput {}

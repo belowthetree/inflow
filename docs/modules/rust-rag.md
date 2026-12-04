@@ -48,6 +48,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 ### hybrid RRF 与上下文
 
 - `HybridSearcher` 复用 storage 的 `search_chunks`/`search_text` 与活动代际，不手写 SQL或代际写。FTS/向量候选默认各 60，RRF k=60；每 document 每通道取最佳块，rank 从 1，融合按 score desc、updated_at desc、chunk_id asc，最终每 document 只留一个代表。
+- **可选的融合后重排（2026-12-04，M4 T4.3b）**：`RerankConfig` 三个默认 0（关闭）的旋钮，由 `with_config_and_rerank` 注入（`with_config` / `new` 行为不变）。`vector_min_similarity > 0` 在融合前 `retain` 掉相似度低于阈值的向量候选（被过滤的候选不再占 rank，`channels["vector"]` 报过滤后的数量）；`label_boost > 0` 对「分类或任一标签包含某个长度 ≥ 2 的查询 token」的命中乘 `1 + boost`；`recency_half_life_days > 0` 再乘 `0.5^(age_days / half_life)`（`now` 每次 search 只取一次，顺序是先 label 后 recency）。三项为 0 时不进入任何乘法 / `powf`，分数与排序逐位不变。
 - `fts` 模式不调用 embedder并标 `mode_fts`；无 provider/代际不匹配/provider 不可用/不完整/存储查询错误分别报告 `vector_disabled`/`vector_index_unavailable`/`embedding_provider_unavailable`/`vector_index_incomplete`/`vector_search_error`。向量失败不抹掉 FTS 结果，vector-only 不可用时不伪造命中。
 - vector 状态 JSON 包含 generation/index_generation/provider/model/dimensions/status/chunk_count、真实 `expected_chunk_count`/`pending_chunks`、usable/provider_available/last_error；secret/deleted/旧 revision 不进入计数。incomplete 直接用 pending>0 判断。
 - `collect_context` 按名次、每条目块数与 Unicode 字符合计预算生成连续编号 Citation；第一条超预算时保留标题并截断片段，不把多字节字符切碎。
@@ -57,6 +58,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - `EmbeddingSettings`/`LlmProvider`/`LlmSettings`/`RagSettings` 实现严格校验、normalize、JSON 字典与 `app_metadata.rag_settings` v2 读写；缺失/损坏/不支持版本/非法字段回退离线默认，真实 DB 错误以 storage_error 返回，非法保存不覆盖旧值。`embedding` 新增可选 `device`（`auto`/`cpu`）后仍是 version 2：缺字段按 `auto` 解码，`to_dict` 总会写出；旧版本二进制读到该字段会按未知字段回退默认，这是降级方向的已知兼容限制，升级方向不受影响。
 - 提供商最多 32、enabled_models 最多 64，id 与 `provider_secret_name` 规则一致且唯一，活动 id 必须存在；OpenCode Go/OpenAI 兼容/Ollama 预设、模型与 URL/env/采样/超时预算均按旧语义。`llm` 是活动 provider 的派生镜像；providers 存在时忽略输入镜像，v1 非 none 迁移为单活动 provider。
 - merge 只接受 embedding、llm 与 5 个检索预算键，llm 补丁改活动 provider；none 只移除活动并让剩余首项接管，未知/api_key/providers/active_provider 补丁拒绝。状态纯函数接收 stored-key 布尔与环境谓词，不读秘密、不联网。
+- 2026-12-04 起 `RagSettings` 多三个可选 number 键（版本仍为 2，缺键取默认 0.0，`to_dict` 总会写出）：`recency_half_life_days`（`0` 或 `[1, 3650]`，0.5 这类「几乎关闭」的值被拒绝）、`label_boost`（`[0, 2]`）、`vector_min_similarity`（`[0, 1]`）；`from_dict` 与 merge 都接受，越界 / 类型错 / 非有限值是 `validation_error`（`details["field"]` 为键名），未知键仍被拒绝。桌面设置页与 CLI 暂不暴露这三个键。
 - 设置与错误不含真实密钥、模型路径或 active id 回显；主代理移除了模型不在启用列表和 active_provider 不存在时的值 details，并新增路径形态输入的回归。真实 SecretFile 独立槽与 core 密钥生命周期已在 T7 验收。
 
 ### HTTP 与远端 embedding
@@ -99,12 +101,14 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 测试
 
-- 内联 **29**；embeddings 15、embed_handler 9、hybrid 19、settings 50、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **229 passed / 0 failed / 0 ignored**。
+- 内联 **29**；embeddings 15、embed_handler 9、hybrid 25、settings 55、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **240 passed / 0 failed / 0 ignored**。
 - 本轮新增：`builtin::provider::shared_provider_separates_devices`（设备进入缓存键、未加载时 `active=None`）、`tests/settings.rs::embedding_device_defaults_to_auto_and_round_trips`（默认 auto、显式 cpu、merge 保留/切换、非法值不回声）、`tests/gpu_embedding.rs` 2 项（父进程 staging 新版 DirectML 后重执行子进程；子进程断言 `active=gpu`、`detail=None` 并打印批量耗时）。
 - 真实 GPU 验证（`INFOWORLD_GPU_TEST=1` + `INFOWORLD_GPU_MODEL_DIR`，debug 构建，RTX 5070 Ti，DirectML 1.15.4）：bge-m3 int8 8 条文本 **8.5–8.8 ms/text**；同机 CPU 基线条目约 **20.1 ms/text**（临时 spike）。System32 的 DirectML 1.8 场景实测进入 CPU 回退并记录 `active=cpu` + 原因。
 - 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-04（M4 T4.3b）：混合检索新增可配置的融合后重排——`RerankConfig { recency_half_life_days, label_boost, vector_min_similarity }`（默认全 0 = 关闭）与 `HybridSearcher::with_config_and_rerank`；`RagSettings` 新增同名三个键（版本仍 2，缺键取默认，`from_dict` / merge 接受，越界拒绝）；core 的 `search_hybrid_value` / `ask_value` 抽出 `hybrid_searcher()` 统一接线。默认配置下分数与排序逐位不变。涉及 `crates/iw-rag/src/{hybrid.rs,settings/**}`、`crates/iw-rag/tests/{hybrid,settings}.rs`、`crates/iw-core/src/rag.rs`、`crates/iw-core/tests/rag.rs`；验证：`cargo test -p iw-rag` **240 passed**、`cargo test -p iw-core --test rag` **17 passed**、clippy `-D warnings` 与 fmt 通过。
 
 - 2026-12-03：核心新增 `semantic_entity_search`，复用当前 embedding provider 读取流水线实体向量（分类/标签/叙事）；查询向量使用 `embed_query`（BGE query 前缀），结果附 usage count 与叙事标题/摘要；未知 kind/空查询/provider 不可用分别报错。涉及 `crates/iw-core/src/rag.rs`、`crates/iw-core/tests/rag.rs`；验证：定向 **1 passed**、workspace **1710 passed / 0 failed**。
 

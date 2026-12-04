@@ -111,6 +111,33 @@ pub fn relation_build_definition() -> StageDefinition {
                 Some(1.0),
                 Some(200.0),
             ),
+            option(
+                "semantic_candidates",
+                "语义候选数量上限",
+                "每次重建最多并入多少个已存向量下的语义近邻；0 表示不查语义近邻。",
+                PipelineOptionKind::Integer,
+                PipelineSettingValue::Number(20.0),
+                Some(0.0),
+                Some(100.0),
+            ),
+            option(
+                "semantic_min_similarity",
+                "语义最低相似度",
+                "语义近邻的最低余弦相似度；低于它的近邻不会并入候选。",
+                PipelineOptionKind::Number,
+                PipelineSettingValue::Number(0.7),
+                Some(0.0),
+                Some(1.0),
+            ),
+            option(
+                "semantic_weight",
+                "语义权重",
+                "0 表示关闭语义通道；开启后语义相似度只加分不减分，标签已有的分数不会被压低。",
+                PipelineOptionKind::Number,
+                PipelineSettingValue::Number(0.0),
+                Some(0.0),
+                Some(1.0),
+            ),
         ],
     }
 }

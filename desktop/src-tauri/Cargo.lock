@@ -2292,6 +2292,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "iw-domain",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

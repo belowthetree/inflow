@@ -1,4 +1,5 @@
 import type {
+  BackgroundJob,
   JobDetails,
   PipelineLogEntryDetails,
   PipelineRunDetails,
@@ -29,6 +30,25 @@ function formatDuration(durationMs: number | null): string {
 
 function hasJsonContent(value: Record<string, unknown>): boolean {
   return Object.keys(value).length > 0;
+}
+
+/**
+ * `pipeline` 为空时的说明。
+ *
+ * 流水线任务在排队/刚开始运行时，运行记录可能还没落库；这时不能说“不是流水线
+ * 任务”，而要说明工序记录会稍后出现。只有真正没有流水线的任务（或流水线任务
+ * 已结束却没有记录）才用原来的文案。
+ */
+function missingPipelineMessage(job: BackgroundJob): string {
+  if (job.type === "process_pipeline") {
+    if (job.status === "queued" || job.status === "retry_wait") {
+      return "流水线任务尚未开始，工序记录会在开始后出现。";
+    }
+    if (job.status === "running") {
+      return "流水线任务正在运行，工序记录会在完成后出现。";
+    }
+  }
+  return "该任务不是流水线任务，没有工序记录。";
 }
 
 function LogList({ logs }: { logs: PipelineLogEntryDetails[] }) {
@@ -284,9 +304,7 @@ export function JobDetailsPanel({
       {pipeline ? (
         <PipelineDetails pipeline={pipeline} />
       ) : (
-        <p className="job-details-empty">
-          该任务不是流水线任务，没有工序记录。
-        </p>
+        <p className="job-details-empty">{missingPipelineMessage(job)}</p>
       )}
     </div>
   );

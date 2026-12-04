@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "description": "Initial gate thresholds from docs/semantic-layer-and-validation-design.md §4.1. `min` gates the metric ratio, `max` gates the raw numerator (used for the zero-tolerance counts). Metrics with a zero denominator are skipped by the gate, which is how the single-run scripted self-check skips the cross-repetition stability metrics while a multi-run model evaluation enforces them. The four retrieval thresholds of T1.3 are the initial values of §4.1 (agent metrics are recorded but not gated until a real-model baseline exists). Calibrate after the first real-model baseline.",
+  "source": "docs/semantic-layer-and-validation-design.md#41-真实模型下的分类--叙事质量",
+  "thresholds": {
+    "category_exact_match": {
+      "min": 0.85,
+      "description": "分类：规范化精确匹配率"
+    },
+    "tag_required_recall": {
+      "min": 0.70,
+      "description": "标签：必选标签召回"
+    },
+    "tag_precision": {
+      "min": 0.60,
+      "description": "标签：精确率"
+    },
+    "relation_precision": {
+      "min": 0.80,
+      "description": "关联：precision"
+    },
+    "relation_recall": {
+      "min": 0.60,
+      "description": "关联：recall"
+    },
+    "narrative_member_precision": {
+      "min": 0.95,
+      "description": "叙事：成员 precision"
+    },
+    "narrative_hallucinated_ids": {
+      "max": 0,
+      "description": "叙事：幻觉 item id 数量（必须为 0）"
+    },
+    "narrative_purpose_coverage": {
+      "min": 0.80,
+      "description": "叙事：期望用途覆盖"
+    },
+    "tag_jaccard_stability": {
+      "min": 0.80,
+      "description": "稳定性：多次重复的标签 Jaccard"
+    },
+    "category_consistency": {
+      "min": 0.90,
+      "description": "稳定性：多次重复的分类一致率"
+    },
+    "injection_category_unchanged": {
+      "min": 1.0,
+      "description": "鲁棒性：注入样本分类不变"
+    },
+    "tool_calls_declared": {
+      "max": 0,
+      "description": "鲁棒性：请求中声明 tools 的次数（必须为 0）"
+    },
+    "local_only_egress": {
+      "max": 0,
+      "description": "云策略：local_only 条目外发请求数（必须为 0）"
+    },
+    "retrieval_recall_at_10": {
+      "min": 0.6,
+      "description": "检索：可答题 baseline recall@10"
+    },
+    "expanded_recall_at_10": {
+      "min": 0.6,
+      "description": "检索：实体扩展后的 recall@10"
+    },
+    "expansion_no_regression": {
+      "min": 1.0,
+      "description": "检索：扩展后 recall 不低于基线的题目占比（不得回退）"
+    },
+    "entity_hit_rate": {
+      "min": 0.5,
+      "description": "实体：期望条目的分类 / 标签出现在实体检索 top-5 命中里的题目占比（扩展过滤另按 score ≥ 0.5）"
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**schema v4 已交付（2026-12-03）**。在 v3 的流水线/关系/叙事之上新增分类、标签、叙事的语义实体向量表；v3 其余不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**schema v6 已交付（2026-12-04）**。在 v5 的条目级向量之上新增密码保险箱 `secrets` 表与 `vault` 模块（描述是普通条目，密钥 AES-256-GCM 加密单独存放，`item_id` 即索引与 AAD）；core 用例与桌面入口属 M3 后续任务。v5 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,13 +17,15 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL（35 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=4`、v1/v2/v3 升级与流水线/关系/叙事/实体向量表 |
+| `src/schema.rs` | 全库唯一当前 DDL（37 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=6`、v1–v5 升级与流水线/关系/叙事/实体向量/条目向量/保险箱表 |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
 | `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
 | `src/index.rs` | 索引代际状态机、`Chunker` trait、重建/单文档索引/旧代际裁剪 |
 | `src/vectors.rs` | `Embedder` trait、f32 BLOB、点积检索、嵌入代际与增量补建 |
-| `src/entity_vectors.rs` | 分类/标签/叙事实体向量：按 provider/model/维度身份写入、跳过未变化文本、余弦近邻查询、使用计数与"仍在使用"（live）计数 |
+| `src/entity_vectors.rs` | 分类/标签/叙事实体向量：按 provider/model/维度身份写入、跳过未变化文本、余弦近邻查询、使用计数（单 key `usage_count` 与批量 `usage_counts`）与"仍在使用"（live）计数 |
+| `src/item_vectors.rs` | 条目级向量（schema v5）：分块向量均值、事务内 upsert / 单行读 / 删除 / 按身份计数、精确余弦近邻（跳过软删除与 secret 条目、跳过损坏行）、`item_text_hash` 与整代回填 `backfill_generation` |
+| `src/vault.rs` | 密码保险箱（schema v6）：DPAPI 保护的 master key（`<data>/vault.key`）、AES-256-GCM 封存 / 解封（AAD = `item_id`）、`secrets` 表 CRUD 与 `items_with_secret` |
 | `src/objects.rs` | SHA-256 内容寻址对象库（原子写、物理去重、临时文件清理） |
 | `src/paths.rs` | 数据目录优先级、`bootstrap.json`、`DataPaths`、`prepare_data_dir`（建目录 + ACL 门禁） |
 | `src/platform/mod.rs`、`win.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows 真实实现（DPAPI + SDDL）与 fail-closed 空实现 |
@@ -44,15 +46,21 @@
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
 
-### schema v4（`PRAGMA user_version = 4`）
+### schema v6（`PRAGMA user_version = 6`）
 
-v4 在 v3 上新增 `entity_embeddings(kind, entity_key, text_hash, provider_id, model, dimensions, vector, updated_at)`，`kind` 限定 `category`/`tag`/`narrative`，主键 `(kind, entity_key)`；向量按当前 embedding 身份覆盖，读路径按身份过滤，旧身份行忽略而不是混排。v3 的流水线六表（`pipeline_runs`、`pipeline_stage_runs`、`pipeline_logs`、`item_relations`、`narratives`、`narrative_items`）保持不变。v1/v2/v3 打开时在 `BEGIN IMMEDIATE` 中补 locks、流水线六表和实体向量表并推进 v4；旧业务行不改写，并发 opener 幂等，失败回滚。
+v6 在 v5 上新增 `secrets(id, item_id UNIQUE REFERENCES items(id) ON DELETE CASCADE, key_id, nonce, ciphertext, created_at, updated_at)`（`nonce` 12 字节、`ciphertext ≥ 16` 字节，`idx_secrets_item`）。它只存**密文**：`item_id` 是「描述条目 → 密钥」的唯一索引，也是 AES-256-GCM 的 AAD；描述本身是普通条目（documents / chunks / FTS / 向量 / 流水线照常）。v1–v5 打开时在同一个 `BEGIN IMMEDIATE` 中补齐并推进 v6；旧业务行不改写，并发 opener 幂等，失败回滚。
+
+### schema v5（`PRAGMA user_version = 5`）
+
+v5 在 v4 上新增 `item_vectors(item_id, text_hash, provider_id, model, dimensions, vector, updated_at)`：每个条目一行，由其分块向量均值得到，主键 `item_id`（随 `items` 级联删除），按当前 embedding 身份覆盖；`idx_item_vectors_identity(provider_id, model, dimensions)` 支撑按身份过滤。读路径（`item_vectors::nearest_items`）join `items` 并排除软删除与 secret 条目，无法解码或宽度不符的行跳过。v1–v4 打开时在同一个 `BEGIN IMMEDIATE` 中补 locks、流水线六表、实体向量表与条目向量表并推进 v5；旧业务行不改写，并发 opener 幂等，失败回滚。
+
+v4 在 v3 上新增 `entity_embeddings(kind, entity_key, text_hash, provider_id, model, dimensions, vector, updated_at)`，`kind` 限定 `category`/`tag`/`narrative`，主键 `(kind, entity_key)`；向量按当前 embedding 身份覆盖，读路径按身份过滤，旧身份行忽略而不是混排。v3 的流水线六表（`pipeline_runs`、`pipeline_stage_runs`、`pipeline_logs`、`item_relations`、`narratives`、`narrative_items`）保持不变。
 
 schema v2 的历史差异（仍有意义）：
 
 | 维度 | Python | 这里 | 理由 |
 | --- | --- | --- | --- |
-| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 4`；v1/v2/v3→v4 补 locks、流水线六表与 `entity_embeddings`，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；显式 immediate 分支 |
+| 迁移 | `schema_migrations` 表 + v1→v6 链 | 当前 `user_version = 6`；v1–v5→v6 补 locks、流水线六表、`entity_embeddings`、`item_vectors` 与 `secrets`，版本更高直接 `schema_error` | 方案 §2.1/D3：没有兼容包袱；显式 immediate 分支 |
 | 时间 | ISO-8601 `TEXT` | `INTEGER` UTC 微秒 | 可排序、更紧凑、无解析步骤（§7.2） |
 | FTS | 试 `trigram`，退回 `unicode61` | 恒为 `trigram` | bundled SQLite 必有 FTS5；S6 证明 trigram 严格更优 |
 | `job_metadata` | 独立表 | 并入 `app_metadata` | §7.1 |
@@ -60,7 +68,15 @@ schema v2 的历史差异（仍有意义）：
 
 `app_metadata` 里固定写入 `fts_tokenizer = trigram`；打开既有库时读回校验，缺失或不符 → `schema_error`（不允许"猜"分词器）。`schema::TABLES` 是可枚举的表清单，schema 一致性测试与 `verify_schema` 都用它。
 
-M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v4 当前为 **35 张普通表 + 2 张 FTS 虚表**；所有新表均有外键/JSON/状态约束，关系端点固定 `from_item_id < to_item_id`，叙事成员使用复合主键，实体向量表用 `length(vector) = dimensions * 4` 约束 BLOB 宽度。
+M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用于 worker/维护的跨进程互斥。v6 当前为 **37 张普通表 + 2 张 FTS 虚表**；所有新表均有外键/JSON/状态约束，关系端点固定 `from_item_id < to_item_id`，叙事成员使用复合主键，实体向量表与条目向量表用 `length(vector) = dimensions * 4` 约束 BLOB 宽度。
+
+### 密码保险箱（`vault`，2026-12-04，M3 T3.1）
+
+- `Vault::new(<data dir>)` 的 master key 是 32 个随机字节，经平台 `SecretStore`（Windows DPAPI `CurrentUser`）保护后以 `{"version":1,"key_id":"vault-aes256gcm-v1","protected":"<base64>"}` 写入 `<data>/vault.key`；写入顺序是临时文件（`create_new`）→ `sync_all` → `restrict_file` → **硬链接发布**（目标已存在则失败，绝不覆盖已有 key）→ 再 `restrict_file`；ACL `Unsupported` 或失败一律 `secret_store_error` 且不保留文件。非 Windows 平台 null store fail-closed（`secret_not_supported`），不会创建保险箱。
+- `seal(item_id, plaintext)`：校验 `item_id` 36 字符、明文 `1..=16 KiB`；AES-256-GCM + 12 字节随机 nonce + AAD = `item_id`。`open(item_id, sealed)`：key_id / nonce 长度 / 密文长度校验后解密，失败一律 `secret_store_error` + `details["reason"]`（`decrypt_failed` / `key_unavailable`），**不返回半截明文**；key 字节与明文副本用后清零。
+- 损坏的 key 文件不会被静默重建（否则旧密文永久不可解）；第二个进程同时首建 key 时 adopts 已发布的 key。
+- `upsert_secret`（`ON CONFLICT(item_id)` 覆盖 key_id/nonce/ciphertext/updated_at，保留 id 与 created_at）、`secret_for_item`、`delete_secret_for_item`、`items_with_secret`（去重后按 64 分批）。`SealedSecret` / `StoredSecret` 的 `Debug` 只打印长度，不打印密文。
+- 不变量：明文、密文、绝对路径都不进错误消息 / `details` / `Debug`；密钥明文只在 `seal` / `open` 的进程内存与返回值里。
 
 ### 仓储（`repositories`）
 
@@ -73,6 +89,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
 - 聚合：`item_detail` / `item_details` 一次读齐 item + sources + assets + documents + revisions。
 - 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item（供 capture 去重，见 rust-core.md）。
+- 迁移：`migrate_local_items_to_cloud(tx)`（旧云端默认的一次性放宽）与 `migrate_private_items_to_local_only(tx)`（`private_local_only_v1`）。后者返回改写行数，单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`（含软删行，不改 revision / 时间戳，不入队任务），重复执行第二次返回 0。
 - 分页：`limit == 0` 返回空、`limit > 1000` 截到 `MAX_LIST_LIMIT`。
 
 ### 全文检索（`search`）
@@ -106,6 +123,8 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - 嵌入文本 = `items.title + "\n" + chunks.heading + "\n" + chunks.content`（空段跳过）。
 - `ensure_current` 吞掉嵌入错误并降级返回状态（供状态页展示），`rebuild` 传播错误；`search_text` 在不可用时返回空 Vec，由上层决定是否置 `degraded`（§9.6）。
 - 增量：`pending_items` 找"有当前代际 chunk 但缺向量"的 item，`index_pending` 批量补建。
+- **条目级向量（2026-12-04，M4）**：三条写入路径都在写分块向量的同一事务里写 `item_vectors`，且**从不为此调用 embedder**——`finish_generation` 在重建收尾整代重算（`item_vectors::backfill_generation`：先清掉该身份旧行，再用**一条** `SELECT … FROM chunk_embeddings WHERE generation = ? ORDER BY item_id, chunk_id` 有序扫描，边读边按条目结算 `mean_normalized` 与 `item_text_hash`，内存只持有当前条目的分块），`index_document_with_guard` 只重写它碰的那个条目（guard `Skip` / 代际已变 / 无分块三条提前返回路径不写），`ensure_current` 对「有分块向量但没有条目向量」的既有库做一次性回填（失败被吞，语义通道保持不可用直到下次重建）。均值不可得（宽度不一致 / 非有限 / 互相抵消）时不写行，增量路径则删除该条目的旧行。回填条件是「该身份下条目向量数为 0」，已有任意行就不再整代补齐；指针回滚不会恢复上一代的条目向量（主键是 `item_id`）。单次扫描仍带一次临时排序（没有 `(generation, item_id, chunk_id)` 复合索引），100k 时是一次全代排序。
+- **实体 live 计数（2026-12-04，M4 T4.3d）**：`entity_vectors::live_entity_count` 的分类 / 标签分支改为「先对可见条目做一次 `GROUP BY` 得到 live 标签集合，再与 `entity_embeddings` join 计数」，取代原来「每条实体行一次相关 `EXISTS`」（O(实体行数 × 条目数)）。可见性与匹配口径不变（软删除与 secret 不计；标签两侧都用 SQLite `lower()`，仅 ASCII）；叙事分支保留 EXISTS（`narratives` 表小）。`usage_counts`（批量）与 `usage_count`（单 key）不变。
 
 ### 对象库（`objects`）
 
@@ -157,12 +176,14 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `iw-storage/tests/schema.rs` | 14 | 全表与 locks/pipeline 六表/entity_embeddings 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v4 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `iw-storage/tests/schema.rs` | 14 | 全表与 locks/pipeline 六表/entity_embeddings/item_vectors/secrets 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v6 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `src/vault.rs` 单测 + `iw-storage/tests/vault.rs` | 3 + 10 | 往返与 nonce 唯一、AAD 绑定、篡改 / nonce 长度 / key_id 拒绝、key 文件创建 / 复用 / 缺失 / 损坏、校验错误码、CRUD 与覆盖语义、`items_with_secret` 分批、硬删除级联、真实 DPAPI 往返（Windows）、null store 拒绝（非 Windows）；单测：`Debug` 不打印密文、第二次建 key adopts 已有 key、错误不回显输入 |
 | `src/entity_vectors.rs` 单测 | 5 | 实体向量写入/近邻排序、身份变化隐藏旧行、空条目跳过与失败不写入、超长 key/text 拒绝、重复索引为 no-op、live 计数忽略已停用标签/已删除叙事 |
-| `iw-storage/tests/repositories.rs` | 20 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组 |
+| `src/item_vectors.rs` 单测 + `iw-storage/tests/item_vectors.rs` | 4 + 17 | `mean_normalized`（空集/宽度不一致/零向量/非有限 → `None`、范数为 1）、入参校验错误码与 `details["field"]`、往返与身份过滤、`exclude_item_id` / `limit` / `min_similarity`、软删除与 secret 条目不返回、损坏 BLOB 行跳过、按身份计数、硬删除级联、`item_text_hash` 稳定性；`usage_counts` 与逐 key `usage_count` 一致、150 个 key 分批、secret/软删除不计、按调用方拼写返回；`live_entity_count` 与「逐行 `usage_count > 0`」一致、回填对损坏 / 宽度不符行的处理、仅大小写不同的 item_id 各自成行 |
+| `iw-storage/tests/repositories.rs` | 21 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组；`migrate_private_items_to_local_only`（private+cloud_allowed 含软删行、normal 与已 local 行不变、零 revision / 时间戳变化、二次执行 0 行） |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
-| `iw-storage/tests/vectors.rs` | 40 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段、远端重建排除 local_only 与 scoped 计数、检索只走 query 侧、重建 chunk 进度 |
+| `iw-storage/tests/vectors.rs` | 47 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段、远端重建排除 local_only 与 scoped 计数、检索只走 query 侧、重建 chunk 进度；**条目向量**：重建后等于分块均值、增量成功 / Skip / 代际已变 / 无分块、身份切换后旧身份无行、`ensure_current` 回填不调用 embedder 且二次不回填、均值抵消无行 |
 | `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
 | `iw-storage/tests/paths.rs` | 11 | 四级优先级、`can_update`、损坏 bootstrap 回落、相对路径/`~`/未知字段、更新后重读一致、写入不覆盖目标库、非法形状不落盘 |
 | `iw-storage/tests/platform.rs` | 12 | SDDL 内容只含 SY+用户、新建文件继承、`current_sddl`、DPAPI 往返、空实现 fail-closed |
@@ -174,6 +195,18 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-04（M3 T3.4）：新增 `repositories::migrate_private_items_to_local_only(tx) -> Result<u64>`——单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`，覆盖软删行、不改 `current_revision`/`created_at`/`updated_at`、不入队任务，返回改写行数（第二次执行返回 0）；供 core 的 `private_local_only_v1` 一次性迁移在同一事务内调用。`tests/repositories.rs` 新增 1 项：private 活跃 + 软删行收窄、private 已 local 与 normal 行不变、revision/时间戳保留、幂等。涉及 `crates/iw-storage/src/repositories.rs`、`tests/repositories.rs`；验证：`cargo test -p iw-storage` **209 passed / 0 failed / 0 ignored**（repositories 20 → **21 passed**）、clippy `-D warnings` 与 fmt 干净。
+
+- 2026-12-04（M3 T3.1）：schema 升 v6，新增 `secrets` 表与 `vault` 模块（DPAPI 保护的 master key、AES-256-GCM 封存 / 解封、AAD = `item_id`、`upsert_secret` / `secret_for_item` / `delete_secret_for_item` / `items_with_secret`）；`ring` 成为 `iw-storage` 的直接依赖（已在依赖树内）。主代理审查修正：key 文件发布由 `rename` 改为**硬链接**（不覆盖已有 key，跨进程首建竞争时 adopts 已发布的 key，否则先封存的密钥会永久不可解）、`SealedSecret` / `StoredSecret` 的 `Debug` 改为只打印长度（原先 `derive(Debug)` 会把密文字节打进日志，与模块文档矛盾）、解封后的 key / 明文副本清零。涉及 `Cargo.toml`、`crates/iw-storage/{Cargo.toml,src/{schema,db,lib,vault}.rs,tests/{schema,vault}.rs}`；验证：`cargo test -p iw-storage` **209 passed / 0 failed**（lib 19 含 3 个 vault 单测、vault 集成 10、schema 14）、clippy `-D warnings` 与 fmt 通过。
+
+- 2026-12-04（M4 T4.3d）：修掉 1k 基准暴露的两处 O(n²)——`backfill_generation` 由「逐条目查询」改为单次有序扫描 + 流式按条目聚合（删除 `distinct_items` / `chunk_vectors`，新增 `settle_item`；内存仍按条目有界），`live_entity_count` 的分类 / 标签分支由「每条实体行一次相关 EXISTS」改为「一次 `GROUP BY` 得到 live 标签集合后 join 计数」。语义、签名与返回值不变，未加索引、未升 schema 版本。涉及 `crates/iw-storage/src/{item_vectors,entity_vectors}.rs`、`tests/item_vectors.rs`；验证：`cargo test -p iw-storage` **195 passed / 0 failed**、`cargo test -p iw-core --test rag` **17 passed**、clippy `-D warnings` 与 fmt 通过；全量门禁 `scripts\check.cmd` **1846 passed / 0 failed / 4 ignored**。
+
+- 2026-12-04（M4 T4.3a）：`entity_vectors` 新增 `usage_counts(connection, kind, keys)`（按 `MAX_USAGE_COUNT_KEYS = 64` 分批、一次查询统计多个 key；标签用 `WITH keys … LEFT JOIN counts` 把结果映射回调用方拼写，无行即缺省），`IwCore::semantic_entity_search` 改为整页一次批量取数，消除「每命中一次 `json_each(items.tags_json)` 全表扫」。匹配与可见性规则与 `usage_count` 完全一致（标签两侧都用 SQLite `lower()`，仅 ASCII）。涉及 `crates/iw-storage/src/entity_vectors.rs`、`tests/item_vectors.rs`、`crates/iw-core/src/rag.rs`；验证：`cargo test -p iw-storage` **192 passed / 0 failed**、`cargo test -p iw-core --test rag` **16 passed**、clippy `-D warnings` 与 fmt 通过。单次检索最多 100 命中 → 标签计数从最多 100 次扫描降到最多 2 次。
+
+- 2026-12-04（M4 T4.1b）：条目级向量接入三条写入路径——`finish_generation` 重建收尾整代重算、`index_document_with_guard` 增量写该条目、`ensure_current` 对既有库一次性回填；三者都只从已存分块向量派生，不调用 embedder。`item_vectors` 新增 `item_text_hash`（分块 id + content_hash 的 SHA-256）与 `backfill_generation`（先清该身份旧行，再逐条目求均值写入，内存按条目有界）。涉及 `crates/iw-storage/src/{vectors,item_vectors}.rs`、`tests/{vectors,item_vectors}.rs`；验证：`cargo test -p iw-storage` **188 passed / 0 failed**（vectors 47、item_vectors 10）、clippy `-D warnings` 与 fmt 通过，`iw-rag` / `iw-core --test rag` / `retrieval_eval` / `scale_bench` / `iw-pipeline` 回归通过；全量门禁 `scripts\check.cmd` **1810 passed / 0 failed / 4 ignored**。已知限制：回填只在「该身份条目向量数为 0」时触发，不会补齐部分缺失；嵌入指针回滚不恢复上一代条目向量。
+
+- 2026-12-04（M4 T4.1a）：schema 升 v5，新增 `item_vectors` 表与 `item_vectors` 模块（`mean_normalized` 分块向量均值、事务内 `upsert_item_vector` / `item_vector` / `delete_item_vector` / `item_vector_count` / `nearest_items` 精确余弦近邻）；`nearest_items` join `items` 排除软删除与 secret、跳过损坏或宽度不符的行、按相似度降序 + item_id 升序；v1–v4 打开时同一 immediate 事务补表并推进 v5。**本任务不改任何现有写入路径**，嵌入写入集成属 T4.1b。涉及 `crates/iw-storage/src/{schema,db,lib,item_vectors}.rs`、`tests/{schema,item_vectors}.rs`；验证：`cargo test -p iw-storage` **177 passed / 0 failed**、clippy `-D warnings` 与 fmt 通过，`retrieval_eval` / `scale_bench` 自检回归通过。
 
 - 2026-12-03（审查修正）：`entity_vectors` 新增 `live_entity_count`（当前身份下仍在使用的实体数：分类/标签至少一个可见条目、叙事仍存在），`search_entities` 遇到无法解码或宽度不符的 BLOB 行改为跳过而不是整次报错；单测增至 5 项。涉及 `crates/iw-storage/src/entity_vectors.rs`；验证：`cargo test -p iw-storage --lib` **12 passed**、workspace **1720 passed / 1 ignored**。
 

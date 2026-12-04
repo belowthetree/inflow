@@ -621,6 +621,13 @@ describe("MockDesktopBridge", () => {
     expect(view.settings.stages[1].options).toEqual({
       min_score: 0.4,
       max_candidates: 50,
+      // T4.2 的语义通道选项：默认权重 0（关闭），跟随 fixture 默认值。
+      semantic_candidates: fixtureDefault("relation_build", "semantic_candidates"),
+      semantic_min_similarity: fixtureDefault(
+        "relation_build",
+        "semantic_min_similarity",
+      ),
+      semantic_weight: fixtureDefault("relation_build", "semantic_weight"),
     });
     expect(view.settings.stages[2].options).toEqual({
       max_narratives: 4,
@@ -937,6 +944,34 @@ describe("MockDesktopBridge", () => {
     ).toEqual([created.item.id]);
   });
 
+  it("searchItems 支持全部包含的标签过滤（忽略大小写），空数组不过滤", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+    const created = await bridge.captureText({
+      text: "标签过滤演示正文",
+      tags: ["Budget", "季度"],
+    });
+
+    // 省略 tags 与传空数组都保持旧的全局列表行为。
+    expect((await bridge.searchItems()).total).toBe(4);
+    expect((await bridge.searchItems({ tags: [] })).total).toBe(4);
+
+    // 单个标签忽略大小写。
+    const budget = await bridge.searchItems({ tags: ["budget"] });
+    expect(budget.items.map((item) => item.id)).toEqual([created.item.id]);
+
+    // 全部包含：两个标签都命中才返回；缺一个就是空结果。
+    expect((await bridge.searchItems({ tags: ["BUDGET", "季度"] })).total).toBe(1);
+    expect((await bridge.searchItems({ tags: ["budget", "入门"] })).total).toBe(0);
+
+    // 标签与类别、关键词同时生效。
+    expect(
+      (await bridge.searchItems({ category: "笔记", tags: ["预算"] })).total,
+    ).toBe(0);
+    expect(
+      (await bridge.searchItems({ query: "演示", tags: ["budget"] })).total,
+    ).toBe(1);
+  });
+
   it("listNarratives 返回显式内存叙事：最近更新在前、支持分页与副本", async () => {
     const bridge = new MockDesktopBridge({ now: fixedNow });
 
@@ -997,6 +1032,48 @@ describe("MockDesktopBridge", () => {
     expect(await bridge.narrativesForItem(created.item.id)).toEqual([]);
   });
 
+  it("relationsForItem 由共享分类与标签派生关联，未知条目为空", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    // welcome 与 checklist 共享分类「信息管理」；welcome 与 tauri 没有任何
+    // 共享分类/标签，因此不构成关联。
+    const relations = await bridge.relationsForItem("mock-seed-welcome");
+    expect(relations).toEqual([
+      {
+        relationId: "mock-relation-mock-seed-welcome-mock-seed-checklist",
+        otherItemId: "mock-seed-checklist",
+        otherTitle: "信息收入检查清单",
+        kind: "related_to",
+        score: 0.4,
+        sharedCategory: "信息管理",
+        sharedTags: [],
+        semanticSimilarity: null,
+      },
+    ]);
+    expect(await bridge.relationsForItem("mock-seed-tauri")).toEqual([]);
+    expect(await bridge.relationsForItem("missing-item")).toEqual([]);
+
+    // 共享标签也算关联：给两个新条目同一标签（大小写不同），evidence 保留
+    // 各自条目的写法。
+    const first = await bridge.captureText({
+      text: "关联派生演示甲",
+      tags: ["Budget"],
+    });
+    const second = await bridge.captureText({
+      text: "关联派生演示乙",
+      tags: ["budget"],
+    });
+    const firstRelations = await bridge.relationsForItem(first.item.id);
+    expect(firstRelations).toHaveLength(1);
+    expect(firstRelations[0].otherItemId).toBe(second.item.id);
+    expect(firstRelations[0].sharedCategory).toBe("笔记");
+    expect(firstRelations[0].sharedTags).toEqual(["Budget"]);
+
+    // 仅内存派生：删除对端后关联随之消失，不做持久化修补。
+    await bridge.deleteItem(second.item.id);
+    expect(await bridge.relationsForItem(first.item.id)).toEqual([]);
+  });
+
   it("删除条目后叙事不留悬空成员，失去全部成员的叙事消失", async () => {
     const bridge = new MockDesktopBridge({ now: fixedNow });
 
@@ -1043,5 +1120,469 @@ describe("MockDesktopBridge", () => {
     await expect(bridge.narrativesForItem("missing-item")).resolves.toEqual([]);
     await expect(bridge.listNarratives()).resolves.toEqual([]);
     await expect(bridge.listCategories()).resolves.toEqual([]);
+  });
+
+  it("searchHybrid 匹配标题/正文/标签/分类，支持类别与标签过滤", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    const all = await bridge.searchHybrid({ query: "" });
+    expect(all).toMatchObject({
+      query: "",
+      mode: "hybrid",
+      count: 3,
+      degraded: false,
+      degradedReason: null,
+    });
+    // 最近更新在前，同一时间戳用 id 兜底。
+    expect(all.hits.map((hit) => hit.itemId)).toEqual([
+      "mock-seed-welcome",
+      "mock-seed-tauri",
+      "mock-seed-checklist",
+    ]);
+
+    // 大小写不敏感的标签命中：seed 里是 "Tauri"，用小写查也能命中。
+    expect(
+      (await bridge.searchHybrid({ query: "tauri" })).hits.map(
+        (hit) => hit.itemId,
+      ),
+    ).toEqual(["mock-seed-tauri"]);
+    // 分类也参与词面匹配（searchItems 不含分类，这里必须单独覆盖）。
+    expect(
+      (await bridge.searchHybrid({ query: "架构设计" })).hits.map(
+        (hit) => hit.itemId,
+      ),
+    ).toEqual(["mock-seed-tauri"]);
+    // 多个 token 是 AND：某个词不在同一条目里就不命中。
+    expect((await bridge.searchHybrid({ query: "架构 检查" })).hits).toEqual([]);
+
+    // 关键词 + 类别精确过滤 + 标签 AND 过滤同时生效。
+    expect(
+      (
+        await bridge.searchHybrid({
+          query: "信息",
+          category: "信息管理",
+          tags: ["入门"],
+        })
+      ).hits.map((hit) => hit.itemId),
+    ).toEqual(["mock-seed-welcome"]);
+    expect(
+      (await bridge.searchHybrid({ query: "", tags: ["架构", "入门"] })).hits,
+    ).toEqual([]);
+    // 未知类别是空结果，不是全部条目。
+    expect(
+      await bridge.searchHybrid({ query: "", category: "不存在" }),
+    ).toMatchObject({ count: 0, hits: [] });
+
+    // 命中字段与条目一一对应，documentId/chunkId 只是稳定占位值。
+    const welcomeHit = (await bridge.searchHybrid({ query: "入门" })).hits[0];
+    expect(welcomeHit).toMatchObject({
+      itemId: "mock-seed-welcome",
+      documentId: "mock-seed-welcome",
+      chunkId: "mock-seed-welcome#0",
+      title: "欢迎使用 InfoWorld 信息管家",
+      primaryType: "note",
+      category: "信息管理",
+      tags: ["入门", "信息管家"],
+      score: 1,
+      updatedAt: "2026-01-02T02:22:05.000Z",
+      sourceLocator: null,
+      cloudPolicy: "local_only",
+      securityLevel: "normal",
+    });
+    expect(welcomeHit.snippet.startsWith("先保存，再理解。")).toBe(true);
+    expect(welcomeHit.snippet.length).toBeLessThanOrEqual(120);
+    // 只有真实定位串才进 sourceLocator：文本条目为 null，url 条目用其 location。
+    expect(
+      (await bridge.searchHybrid({ query: "tauri" })).hits[0]?.sourceLocator,
+    ).toBe("https://example.invalid/infoworld/design");
+
+    // 返回值是副本：改命中标签不会改到内存条目。
+    welcomeHit.tags.push("外部修改");
+    expect((await bridge.getItem("mock-seed-welcome"))?.tags).toEqual([
+      "入门",
+      "信息管家",
+    ]);
+
+    // vector 也走同一词面匹配（Mock 没有向量通道），mode 原样回显。
+    const vector = await bridge.searchHybrid({ query: "tauri", mode: "vector" });
+    expect(vector.mode).toBe("vector");
+    expect(vector.count).toBe(1);
+
+    // 未知模式明确报错，不把未知值当作可用检索。
+    await expect(
+      bridge.searchHybrid({ query: "", mode: "mystery" }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+    });
+  });
+
+  it("searchHybrid 的 limit 缺省 20、上限 100，越界被夹取而不是报错", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    for (let index = 0; index < 120; index += 1) {
+      await bridge.captureText({ text: `批量条目 ${index}` });
+    }
+
+    expect((await bridge.searchHybrid({ query: "批量" })).count).toBe(20);
+    expect((await bridge.searchHybrid({ query: "批量", limit: 1 })).count).toBe(
+      1,
+    );
+    // Mock 不复刻核心的 validation_error(field=limit)：上下越界都夹取。
+    expect((await bridge.searchHybrid({ query: "批量", limit: 0 })).count).toBe(
+      1,
+    );
+    const capped = await bridge.searchHybrid({ query: "批量", limit: 500 });
+    expect(capped.count).toBe(100);
+    expect(capped.hits).toHaveLength(100);
+  });
+
+  it("semanticEntitySearch 从内存条目派生分类与标签，narrative 为空结果", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+
+    const categories = await bridge.semanticEntitySearch({
+      query: "",
+      kind: "category",
+    });
+    expect(categories).toEqual({
+      query: "",
+      kind: "category",
+      // 词面 Mock 如实标出身份，界面不会把这些分数当成真实嵌入结果。
+      providerId: "mock",
+      model: "mock-lexical",
+      dimensions: 0,
+      total: 2,
+      hits: [
+        {
+          kind: "category",
+          key: "信息管理",
+          score: 1,
+          title: "信息管理",
+          summary: null,
+          itemCount: 2,
+        },
+        {
+          kind: "category",
+          key: "架构设计",
+          score: 1,
+          title: "架构设计",
+          summary: null,
+          itemCount: 1,
+        },
+      ],
+    });
+
+    // 标签是大小写不敏感的子串匹配，只命中 "Tauri"；total 仍统计全部 label。
+    const tags = await bridge.semanticEntitySearch({ query: "ta", kind: "tag" });
+    expect(tags.hits.map((hit) => hit.key)).toEqual(["Tauri"]);
+    expect(tags.total).toBe(6);
+    expect(tags.hits[0]).toMatchObject({
+      kind: "tag",
+      score: 1,
+      itemCount: 1,
+    });
+
+    // limit 只裁剪本页，total 是该 kind 下仍在用的 label 总数。
+    const limited = await bridge.semanticEntitySearch({
+      query: "",
+      kind: "tag",
+      limit: 1,
+    });
+    expect(limited.hits).toHaveLength(1);
+    expect(limited.total).toBe(6);
+
+    // Mock 不做叙事嵌入：narrative 明确返回空结果，不编造叙事命中。
+    expect(
+      await bridge.semanticEntitySearch({ query: "架构", kind: "narrative" }),
+    ).toMatchObject({ kind: "narrative", total: 0, hits: [] });
+
+    // itemCount 跟随条目变化：给欢迎条目补一个已有标签后计数 +1。
+    await bridge.updateItem({
+      itemId: "mock-seed-welcome",
+      expectedRevision: 1,
+      tags: ["入门", "信息管家", "架构"],
+    });
+    expect(
+      (await bridge.semanticEntitySearch({ query: "架构", kind: "tag" })).hits,
+    ).toEqual([
+      {
+        kind: "tag",
+        key: "架构",
+        score: 1,
+        title: "架构",
+        summary: null,
+        itemCount: 2,
+      },
+    ]);
+
+    // 删除唯一条目后 label 失去全部使用者，从命中与 total 一起消失。
+    await bridge.deleteItem("mock-seed-checklist");
+    const afterDelete = await bridge.semanticEntitySearch({
+      query: "",
+      kind: "tag",
+    });
+    expect(afterDelete.hits.map((hit) => hit.key)).not.toContain("检查清单");
+    expect(afterDelete.total).toBe(4);
+
+    await expect(
+      bridge.semanticEntitySearch({ query: "", kind: "unknown" }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+    });
+
+    const empty = new MockDesktopBridge({ seed: false, now: fixedNow });
+    expect(
+      await empty.semanticEntitySearch({ query: "", kind: "category" }),
+    ).toMatchObject({ total: 0, hits: [] });
+  });
+
+  it("updateItem 只写出现的字段并 revision+1，冲突/缺条目/未知策略明确报错", async () => {
+    const bridge = new MockDesktopBridge({ now: fixedNow });
+    const before = await bridge.getItem("mock-seed-tauri");
+    expect(before).toMatchObject({
+      title: "Tauri 2 桌面壳的职责边界",
+      category: "架构设计",
+      tags: ["架构", "Tauri"],
+      revision: 2,
+    });
+
+    const updated = await bridge.updateItem({
+      itemId: "mock-seed-tauri",
+      expectedRevision: 2,
+      title: "Tauri 2 桌面壳的边界",
+    });
+    expect(updated).toMatchObject({
+      id: "mock-seed-tauri",
+      title: "Tauri 2 桌面壳的边界",
+      // 未出现的字段保持原值，不被清空。
+      category: "架构设计",
+      tags: ["架构", "Tauri"],
+      content: before?.content,
+      cloudPolicy: "local_only",
+      revision: 3,
+      createdAt: before?.createdAt,
+      updatedAt: "2026-01-02T03:04:05.000Z",
+    });
+    // 返回的是副本：改返回值不会改到内存条目。
+    updated.tags.push("外部修改");
+    expect((await bridge.getItem("mock-seed-tauri"))?.tags).toEqual([
+      "架构",
+      "Tauri",
+    ]);
+    // 写后读回同步到列表与检索。
+    expect(
+      (await bridge.searchItems({ query: "桌面壳的边界" })).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual(["mock-seed-tauri"]);
+
+    // `summary` 在核心是存储元数据，桌面 LibraryItem 不含该字段：接受但不回显。
+    const withSummary = await bridge.updateItem({
+      itemId: "mock-seed-welcome",
+      expectedRevision: 1,
+      summary: "一行摘要",
+    });
+    expect(withSummary).not.toHaveProperty("summary");
+    expect(withSummary.revision).toBe(2);
+
+    const edited = await bridge.updateItem({
+      itemId: "mock-seed-tauri",
+      expectedRevision: 3,
+      category: "桌面架构",
+      tags: ["架构", "Tauri", "桌面"],
+      cloudPolicy: "cloud_allowed",
+    });
+    expect(edited).toMatchObject({
+      title: "Tauri 2 桌面壳的边界",
+      category: "桌面架构",
+      tags: ["架构", "Tauri", "桌面"],
+      cloudPolicy: "cloud_allowed",
+      revision: 4,
+    });
+    // 分类计数与实体检索由同一份 items 派生，立即反映新分类。
+    expect((await bridge.listCategories()).map((entry) => entry.name)).toContain(
+      "桌面架构",
+    );
+    expect(
+      (
+        await bridge.semanticEntitySearch({ query: "桌面", kind: "category" })
+      ).hits.map((hit) => hit.key),
+    ).toEqual(["桌面架构"]);
+
+    // 过期 revision 在写入前拒绝：一个字段都不改。
+    await expect(
+      bridge.updateItem({
+        itemId: "mock-seed-tauri",
+        expectedRevision: 3,
+        title: "过期写入",
+      }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "revision_conflict",
+    });
+    expect((await bridge.getItem("mock-seed-tauri"))?.title).toBe(
+      "Tauri 2 桌面壳的边界",
+    );
+
+    // 未知内容策略是校验失败，同样不落库。
+    await expect(
+      bridge.updateItem({
+        itemId: "mock-seed-tauri",
+        expectedRevision: 4,
+        cloudPolicy: "secret",
+      }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+    });
+    expect((await bridge.getItem("mock-seed-tauri"))?.cloudPolicy).toBe(
+      "cloud_allowed",
+    );
+
+    await expect(
+      bridge.updateItem({
+        itemId: "missing-item",
+        expectedRevision: 1,
+        title: "无处可写",
+      }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "item_not_found",
+      message: "条目不存在或已被删除。",
+    });
+
+    // 已删除条目与不存在条目一样报 item_not_found。
+    await bridge.deleteItem("mock-seed-tauri");
+    await expect(
+      bridge.updateItem({
+        itemId: "mock-seed-tauri",
+        expectedRevision: 5,
+        title: "已删除",
+      }),
+    ).rejects.toMatchObject({ code: "item_not_found" });
+  });
+
+  it("captureSecret 把描述当普通条目，明文只由 revealSecret 返回", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const captured = await bridge.captureSecret({
+      description: "  工作邮箱密码：登录邮件系统。  ",
+      secret: " Zx9Qv2Lm7T0p ",
+      title: "邮箱密码",
+    });
+
+    expect(captured.jobId).toBeNull();
+    expect(captured.item).toMatchObject({
+      title: "邮箱密码",
+      primaryType: "note",
+      content: "工作邮箱密码：登录邮件系统。",
+      category: "笔记",
+      hasSecret: true,
+      securityLevel: "private",
+      cloudPolicy: "local_only",
+      saveMode: "inline",
+      revision: 1,
+    });
+    // 返回 DTO 里没有明文：只有保险箱（内存 Map）持有它。
+    expect(JSON.stringify(captured)).not.toContain("Zx9Qv2Lm7T0p");
+
+    // 描述和普通条目一样进入列表/搜索，条目只带锁标记。
+    expect((await bridge.searchItems()).items.map((item) => item.id)).toEqual([
+      captured.item.id,
+    ]);
+    expect((await bridge.searchItems({ query: "邮箱" })).total).toBe(1);
+    expect((await bridge.getItem(captured.item.id))?.hasSecret).toBe(true);
+    // 普通收入不带密码。
+    const plain = await bridge.captureText({ text: "普通正文" });
+    expect(plain.item.hasSecret).toBe(false);
+
+    // 明文按条目 id 取回，保留调用方的原始字节（不 trim）。
+    expect(await bridge.revealSecret(captured.item.id)).toEqual({
+      secret: " Zx9Qv2Lm7T0p ",
+    });
+
+    // 输入校验与稳定码：空描述/空密码、secret 级别、未知条目。
+    await expect(
+      bridge.captureSecret({ description: "   ", secret: "x" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.captureSecret({ description: "有描述", secret: "   " }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      bridge.captureSecret({
+        description: "有描述",
+        secret: "x",
+        securityLevel: "secret",
+      }),
+    ).rejects.toMatchObject({ code: "secret_not_supported" });
+    await expect(bridge.revealSecret("missing-item")).rejects.toMatchObject({
+      code: "item_not_found",
+    });
+    // 没有密码的普通条目：稳定码 + 可读原因，不返回空串冒充成功。
+    await expect(bridge.revealSecret(plain.item.id)).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "secret_store_error",
+      details: { reason: "no_secret" },
+    });
+  });
+
+  it("updateSecret 只前移描述 revision，只换密钥不动 revision 与时间戳", async () => {
+    // 可变时钟：密钥变更不该刷新 updatedAt，描述变更才刷新。
+    let clock = new Date("2026-01-02T03:04:05.000Z");
+    const bridge = new MockDesktopBridge({ seed: false, now: () => clock });
+    const captured = await bridge.captureSecret({
+      description: "旧描述",
+      secret: "old-secret",
+      title: "邮箱密码",
+    });
+    const itemId = captured.item.id;
+    clock = new Date("2026-01-02T04:05:06.000Z");
+
+    // 只换密钥：条目 revision / updatedAt 都不动（正文没变）。
+    const rotated = await bridge.updateSecret({
+      itemId,
+      expectedRevision: 1,
+      secret: "new-secret",
+    });
+    expect(rotated).toMatchObject({
+      id: itemId,
+      title: "邮箱密码",
+      content: "旧描述",
+      hasSecret: true,
+      revision: 1,
+      updatedAt: "2026-01-02T03:04:05.000Z",
+    });
+    expect(await bridge.revealSecret(itemId)).toEqual({ secret: "new-secret" });
+
+    // 改描述：revision 前移、正文与 updatedAt 更新，密钥保留。
+    clock = new Date("2026-01-02T05:06:07.000Z");
+    const rewritten = await bridge.updateSecret({
+      itemId,
+      expectedRevision: 1,
+      description: "新描述",
+    });
+    expect(rewritten).toMatchObject({
+      content: "新描述",
+      hasSecret: true,
+      revision: 2,
+      updatedAt: "2026-01-02T05:06:07.000Z",
+    });
+    expect(await bridge.revealSecret(itemId)).toEqual({ secret: "new-secret" });
+    expect((await bridge.searchItems({ query: "新描述" })).total).toBe(1);
+    expect((await bridge.searchItems({ query: "旧描述" })).total).toBe(0);
+
+    // 过期 revision、空 patch、缺失条目都保留稳定码且不写任何字段。
+    await expect(
+      bridge.updateSecret({ itemId, expectedRevision: 1, secret: "stale" }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "revision_conflict",
+    });
+    expect(await bridge.revealSecret(itemId)).toEqual({ secret: "new-secret" });
+    await expect(
+      bridge.updateSecret({ itemId, expectedRevision: 2 }),
+    ).rejects.toMatchObject({ code: "validation_error" });
+    await expect(
+      bridge.updateSecret({ itemId: "missing-item", expectedRevision: 1, secret: "x" }),
+    ).rejects.toMatchObject({ code: "item_not_found" });
   });
 });

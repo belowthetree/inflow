@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Utc};
 use iw_agent::{
     build_info_tools, AgentAuditStore, AgentPolicy, AuditOutcome, InfoPort, MemoryReadPort, Risk,
     ToolContext, ToolRegistry,
@@ -31,7 +32,7 @@ const ITEM_ID: &str = "123e4567-e89b-42d3-a456-426614174001";
 const NEW_ITEM_ID: &str = "123e4567-e89b-42d3-a456-426614174002";
 const ITEM_TITLE: &str = "Budget Plan";
 
-const HIT_KEYS: [&str; 13] = [
+const HIT_KEYS: [&str; 14] = [
     "item_id",
     "document_id",
     "chunk_id",
@@ -41,6 +42,7 @@ const HIT_KEYS: [&str; 13] = [
     "tags",
     "snippet",
     "score",
+    "updated_at",
     "source_locator",
     "fts_rank",
     "vector_rank",
@@ -115,12 +117,24 @@ struct FakeInfo {
     job_result: Mutex<Result<Value>>,
     capture_result: Mutex<Result<Value>>,
     update_result: Mutex<Result<Value>>,
+    categories_result: Mutex<Result<Value>>,
+    narratives_result: Mutex<Result<Value>>,
+    relations_result: Mutex<Result<Value>>,
+    entity_result: Mutex<Result<Value>>,
+    /// Per-call overrides consumed in order before `search_result` is reused.
+    search_queue: Mutex<Vec<Result<Value>>>,
+    /// Per-call entity payloads consumed in call order.
+    entity_queue: Mutex<Vec<Result<Value>>>,
     search_calls: Mutex<Vec<SearchCall>>,
     ask_calls: Mutex<Vec<AskCall>>,
     get_calls: Mutex<Vec<String>>,
     job_calls: Mutex<Vec<String>>,
     capture_calls: Mutex<Vec<(String, Option<String>)>>,
     update_calls: Mutex<Vec<(String, u32, JsonMap)>>,
+    categories_calls: Mutex<u32>,
+    narratives_calls: Mutex<Vec<String>>,
+    relations_calls: Mutex<Vec<String>>,
+    entity_calls: Mutex<Vec<(String, String, u32)>>,
 }
 
 impl FakeInfo {
@@ -183,12 +197,32 @@ impl FakeInfo {
                 "updated_at": "2026-01-01T00:00:00+00:00",
                 "deleted_at": null,
             }))),
+            categories_result: Mutex::new(Ok(json!({"categories": []}))),
+            narratives_result: Mutex::new(Ok(json!({"item_id": "", "narratives": []}))),
+            relations_result: Mutex::new(Ok(json!({"item_id": "", "relations": []}))),
+            entity_result: Mutex::new(Ok(json!({
+                "query": "",
+                "kind": "category",
+                "provider_id": "local_hashing",
+                "model": "hashing-v2",
+                "dimensions": 512,
+                "total": 0,
+                "hits": [],
+                "degraded": false,
+                "degraded_reason": null,
+            }))),
+            search_queue: Mutex::new(Vec::new()),
+            entity_queue: Mutex::new(Vec::new()),
             search_calls: Mutex::new(Vec::new()),
             ask_calls: Mutex::new(Vec::new()),
             get_calls: Mutex::new(Vec::new()),
             job_calls: Mutex::new(Vec::new()),
             capture_calls: Mutex::new(Vec::new()),
             update_calls: Mutex::new(Vec::new()),
+            categories_calls: Mutex::new(0),
+            narratives_calls: Mutex::new(Vec::new()),
+            relations_calls: Mutex::new(Vec::new()),
+            entity_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -216,8 +250,101 @@ impl FakeInfo {
         *self.update_result.lock().expect("update result lock") = Err(error);
     }
 
+    fn set_categories(&self, payload: Value) {
+        *self
+            .categories_result
+            .lock()
+            .expect("categories result lock") = Ok(payload);
+    }
+
+    fn set_narratives(&self, payload: Value) {
+        *self
+            .narratives_result
+            .lock()
+            .expect("narratives result lock") = Ok(payload);
+    }
+
+    fn set_narratives_error(&self, error: IwError) {
+        *self
+            .narratives_result
+            .lock()
+            .expect("narratives result lock") = Err(error);
+    }
+
+    fn set_relations(&self, payload: Value) {
+        *self.relations_result.lock().expect("relations result lock") = Ok(payload);
+    }
+
+    fn set_relations_error(&self, error: IwError) {
+        *self.relations_result.lock().expect("relations result lock") = Err(error);
+    }
+
+    fn set_entity(&self, payload: Value) {
+        *self.entity_result.lock().expect("entity result lock") = Ok(payload);
+    }
+
+    fn push_search(&self, payload: Value) {
+        self.search_queue
+            .lock()
+            .expect("search queue lock")
+            .push(Ok(payload));
+    }
+
+    fn push_search_error(&self, error: IwError) {
+        self.search_queue
+            .lock()
+            .expect("search queue lock")
+            .push(Err(error));
+    }
+
+    fn push_entity(&self, payload: Value) {
+        self.entity_queue
+            .lock()
+            .expect("entity queue lock")
+            .push(Ok(payload));
+    }
+
+    fn push_entity_error(&self, error: IwError) {
+        self.entity_queue
+            .lock()
+            .expect("entity queue lock")
+            .push(Err(error));
+    }
+
+    fn categories_calls(&self) -> u32 {
+        *self.categories_calls.lock().expect("categories calls lock")
+    }
+
+    fn narratives_calls(&self) -> Vec<String> {
+        self.narratives_calls
+            .lock()
+            .expect("narratives calls lock")
+            .clone()
+    }
+
+    fn relations_calls(&self) -> Vec<String> {
+        self.relations_calls
+            .lock()
+            .expect("relations calls lock")
+            .clone()
+    }
+
+    fn entity_calls(&self) -> Vec<(String, String, u32)> {
+        self.entity_calls.lock().expect("entity calls lock").clone()
+    }
+
     fn search_calls(&self) -> Vec<SearchCall> {
         self.search_calls.lock().expect("search calls lock").clone()
+    }
+
+    /// Take the next scripted payload, if one is queued.
+    fn next_queued(queue: &Mutex<Vec<Result<Value>>>) -> Option<Result<Value>> {
+        let mut queue = queue.lock().expect("queue lock");
+        if queue.is_empty() {
+            None
+        } else {
+            Some(queue.remove(0))
+        }
     }
 
     fn ask_calls(&self) -> Vec<AskCall> {
@@ -261,6 +388,9 @@ impl InfoPort for FakeInfo {
                 mode,
                 filters: filters.clone(),
             });
+        if let Some(result) = Self::next_queued(&self.search_queue) {
+            return result;
+        }
         self.search_result
             .lock()
             .expect("search result lock")
@@ -322,6 +452,51 @@ impl InfoPort for FakeInfo {
         self.update_result
             .lock()
             .expect("update result lock")
+            .clone()
+    }
+
+    fn list_categories(&self) -> Result<Value> {
+        *self.categories_calls.lock().expect("categories calls lock") += 1;
+        self.categories_result
+            .lock()
+            .expect("categories result lock")
+            .clone()
+    }
+
+    fn narratives_for_item(&self, item_id: &str) -> Result<Value> {
+        self.narratives_calls
+            .lock()
+            .expect("narratives calls lock")
+            .push(item_id.to_owned());
+        self.narratives_result
+            .lock()
+            .expect("narratives result lock")
+            .clone()
+    }
+
+    fn relations_for_item(&self, item_id: &str) -> Result<Value> {
+        self.relations_calls
+            .lock()
+            .expect("relations calls lock")
+            .push(item_id.to_owned());
+        self.relations_result
+            .lock()
+            .expect("relations result lock")
+            .clone()
+    }
+
+    fn semantic_entity_search(&self, query: &str, kind: &str, limit: u32) -> Result<Value> {
+        self.entity_calls.lock().expect("entity calls lock").push((
+            query.to_owned(),
+            kind.to_owned(),
+            limit,
+        ));
+        if let Some(result) = Self::next_queued(&self.entity_queue) {
+            return result;
+        }
+        self.entity_result
+            .lock()
+            .expect("entity result lock")
             .clone()
     }
 }
@@ -541,6 +716,42 @@ fn search_result(hits: Vec<Value>) -> Value {
     })
 }
 
+/// One search hit with an explicit item id (the shared [`hit`] fixture always
+/// uses `ITEM_ID`).
+fn hit_for(item_id: &str, snippet: &str) -> Value {
+    let mut value = hit(snippet);
+    value["item_id"] = json!(item_id);
+    value
+}
+
+/// One semantic entity payload, shaped like the core `semantic_entity_search`.
+fn entity_result(kind: &str, hits: Vec<Value>) -> Value {
+    let total = hits.len();
+    json!({
+        "query": "project budget",
+        "kind": kind,
+        "provider_id": "local_hashing",
+        "model": "hashing-v2",
+        "dimensions": 512,
+        "total": total,
+        "hits": hits,
+        "degraded": false,
+        "degraded_reason": null,
+    })
+}
+
+/// One entity hit: `key` is the label the expansion filters on.
+fn entity_hit(kind: &str, key: &str, score: f64) -> Value {
+    json!({
+        "kind": kind,
+        "key": key,
+        "score": score,
+        "title": key,
+        "summary": null,
+        "item_count": 2,
+    })
+}
+
 // ----------------------------------------------------------------------
 // registration, scopes and schemas
 // ----------------------------------------------------------------------
@@ -552,7 +763,16 @@ fn read_registry_exposes_only_the_read_tools_in_stable_order() {
 
     assert_eq!(
         registry.names(),
-        vec!["info_search", "info_get", "info_ask", "info_job_status"]
+        vec![
+            "info_search",
+            "info_get",
+            "info_ask",
+            "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
+        ]
     );
     for name in registry.names() {
         let spec = registry.get(name).expect("registered spec");
@@ -647,6 +867,10 @@ fn write_registry_registers_risk_gated_tools_and_schemas() {
             "info_get",
             "info_ask",
             "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
             "info_capture",
             "info_update",
         ]
@@ -830,6 +1054,511 @@ fn info_search_rejects_missing_and_blank_queries_before_the_port() {
     assert!(info.search_calls().is_empty());
 }
 
+#[test]
+fn info_search_forwards_the_updated_window_and_rejects_bad_times() {
+    let info = Arc::new(FakeInfo::new());
+    info.set_search(search_result(vec![hit("budget")]));
+    let registry = read_registry(&info);
+    let context = context("search-window");
+
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({
+            "query": "budget",
+            "updated_after": "2026-01-01T00:00:00Z",
+            "updated_before": "2026-02-01T12:30:00+08:00",
+        })),
+        &context,
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    let call = &info.search_calls()[0];
+    assert_eq!(
+        call.filters.updated_after(),
+        Some(
+            DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                .expect("rfc3339")
+                .with_timezone(&Utc)
+        )
+    );
+    assert_eq!(
+        call.filters.updated_before(),
+        Some(
+            DateTime::parse_from_rfc3339("2026-02-01T12:30:00+08:00")
+                .expect("rfc3339")
+                .with_timezone(&Utc)
+        )
+    );
+
+    let malformed = registry.invoke(
+        "info_search",
+        &object(json!({"query": "budget", "updated_after": "last friday"})),
+        &context,
+        &read_policy(),
+        None,
+    );
+    assert!(!malformed.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&malformed),
+        Some("validation_error")
+    );
+    assert_eq!(
+        malformed.output["error"]["details"]["field"],
+        "updated_after"
+    );
+
+    let inverted = registry.invoke(
+        "info_search",
+        &object(json!({
+            "query": "budget",
+            "updated_after": "2026-03-01T00:00:00Z",
+            "updated_before": "2026-02-01T00:00:00Z",
+        })),
+        &context,
+        &read_policy(),
+        None,
+    );
+    assert!(!inverted.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&inverted),
+        Some("validation_error")
+    );
+    assert_eq!(
+        inverted.output["error"]["details"]["field"],
+        "updated_before"
+    );
+    assert_eq!(
+        info.search_calls().len(),
+        1,
+        "invalid filters never reach the port"
+    );
+}
+
+// ----------------------------------------------------------------------
+// info_search entity expansion
+// ----------------------------------------------------------------------
+
+#[test]
+fn info_search_expansion_constants_match_the_contract() {
+    assert_eq!(iw_agent::tools::ENTITY_EXPANSION_LIMIT, 5);
+    assert_eq!(iw_agent::tools::ENTITY_EXPANSION_MIN_SCORE, 0.5);
+    assert_eq!(iw_agent::tools::ENTITY_EXPANSION_MAX_LABELS, 2);
+}
+
+#[test]
+fn info_search_expansion_schema_defaults_to_on() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+    let properties = registry
+        .get("info_search")
+        .expect("search spec")
+        .parameters
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("search properties");
+    assert_eq!(properties["expand_entities"]["type"], "boolean");
+    assert_eq!(properties["expand_entities"]["default"], true);
+    assert!(
+        properties["expand_entities"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("expand_entities")),
+        "the parameter description must name the switch"
+    );
+    assert!(
+        registry
+            .get("info_search")
+            .expect("search spec")
+            .description
+            .contains("expand_entities=false"),
+        "the tool description must document the opt-out"
+    );
+
+    let invalid = registry.invoke(
+        "info_search",
+        &object(json!({"query": "budget", "expand_entities": "yes"})),
+        &context("search-expansion-schema"),
+        &read_policy(),
+        None,
+    );
+    assert!(!invalid.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&invalid),
+        Some("invalid_arguments")
+    );
+    assert!(info.search_calls().is_empty());
+}
+
+#[test]
+fn info_search_disabling_expansion_keeps_the_plain_baseline() {
+    let info = Arc::new(FakeInfo::new());
+    info.set_search(search_result(vec![hit("budget")]));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget", "expand_entities": false})),
+        &context("search-expansion-off"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["query"], "project budget");
+    assert_eq!(outcome.output["count"], 1);
+    assert_eq!(outcome.output["degraded"], false);
+    assert!(outcome.output["degraded_reason"].is_null());
+    assert_eq!(
+        outcome.output["expansion"],
+        json!({"requested": false, "labels": [], "searches": 0, "error": null})
+    );
+    assert_eq!(info.search_calls().len(), 1);
+    assert_eq!(info.search_calls()[0].query, "project budget");
+    assert!(info.entity_calls().is_empty());
+}
+
+#[test]
+fn info_search_expands_by_label_and_interleaves_the_rankings() {
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![
+        hit_for("item-b1", "budget b1"),
+        hit_for("item-b2", "budget b2"),
+        hit_for("item-b3", "budget b3"),
+    ]));
+    info.push_search(search_result(vec![
+        hit_for("item-c1", "category hit"),
+        hit_for("item-shared", "shared hit"),
+    ]));
+    info.push_search(search_result(vec![
+        hit_for("item-t1", "tag hit"),
+        hit_for("item-shared", "shared hit"),
+    ]));
+    info.push_entity(entity_result(
+        "category",
+        vec![entity_hit("category", "planning", 0.9)],
+    ));
+    info.push_entity(entity_result("tag", vec![entity_hit("tag", "budget", 0.8)]));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget", "limit": 4})),
+        &context("search-expansion-merge"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["count"], 4, "the hit limit is enforced");
+    assert_eq!(
+        outcome.output["expansion"],
+        json!({
+            "requested": true,
+            "labels": [
+                {"kind": "category", "label": "planning", "score": 0.9},
+                {"kind": "tag", "label": "budget", "score": 0.8},
+            ],
+            "searches": 2,
+            "error": null,
+        })
+    );
+    let item_ids: Vec<&str> = outcome.output["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .map(|row| row["item_id"].as_str().expect("item id"))
+        .collect();
+    assert_eq!(
+        item_ids,
+        vec!["item-c1", "item-t1", "item-shared", "item-b1"],
+        "rank 1 of each list, de-duplicated by item id, then the baseline fill"
+    );
+    let unique: BTreeSet<&str> = item_ids.iter().copied().collect();
+    assert_eq!(unique.len(), item_ids.len(), "no item id repeats");
+
+    let calls = info.search_calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].query, "project budget");
+    assert_eq!(calls[0].limit, 4);
+    assert_eq!(calls[0].mode, SearchMode::Hybrid);
+    assert!(calls[0].filters.is_empty());
+    assert_eq!(calls[1].query, "project budget");
+    assert_eq!(calls[1].filters.category(), Some("planning"));
+    assert!(calls[1].filters.tags().is_empty());
+    assert_eq!(calls[2].filters.category(), None);
+    assert_eq!(calls[2].filters.tags(), ["budget".to_owned()]);
+    assert_eq!(
+        info.entity_calls(),
+        vec![
+            ("project budget".to_owned(), "category".to_owned(), 5),
+            ("project budget".to_owned(), "tag".to_owned(), 5),
+        ]
+    );
+}
+
+#[test]
+fn info_search_expansion_drops_weak_labels_and_caps_each_kind() {
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![
+        hit_for("item-b1", "budget b1"),
+        hit_for("item-b2", "budget b2"),
+        hit_for("item-b3", "budget b3"),
+    ]));
+    info.push_search(search_result(vec![hit_for("item-z1", "zeta hit")]));
+    info.push_search(search_result(vec![hit_for("item-a1", "alpha hit")]));
+    info.push_entity(entity_result(
+        "category",
+        vec![
+            entity_hit("category", "zeta", 0.9),
+            entity_hit("category", "beta", 0.7),
+            entity_hit("category", "alpha", 0.7),
+            entity_hit("category", "low", 0.49),
+        ],
+    ));
+    info.push_entity(entity_result(
+        "tag",
+        vec![
+            entity_hit("tag", "weak", 0.499),
+            entity_hit("tag", "weaker", 0.2),
+        ],
+    ));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget", "limit": 3})),
+        &context("search-expansion-threshold"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(
+        outcome.output["expansion"]["labels"],
+        json!([
+            {"kind": "category", "label": "zeta", "score": 0.9},
+            {"kind": "category", "label": "alpha", "score": 0.7},
+        ]),
+        "labels below 0.5 are dropped, ties sort by key, and each kind keeps two"
+    );
+    assert_eq!(outcome.output["expansion"]["searches"], 2);
+    assert!(outcome.output["expansion"]["error"].is_null());
+
+    let calls = info.search_calls();
+    assert_eq!(calls.len(), 3, "one baseline search plus one per label");
+    assert_eq!(calls[1].filters.category(), Some("zeta"));
+    assert_eq!(calls[2].filters.category(), Some("alpha"));
+    assert_eq!(outcome.output["count"], 3);
+    let item_ids: Vec<&str> = outcome.output["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .map(|row| row["item_id"].as_str().expect("item id"))
+        .collect();
+    assert_eq!(item_ids, vec!["item-z1", "item-a1", "item-b1"]);
+}
+
+#[test]
+fn info_search_skips_the_kind_the_caller_already_filtered() {
+    // Both dimensions are given: nothing is widened.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit("budget")]));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({
+            "query": "project budget",
+            "category": "finance",
+            "tags": ["budget"],
+        })),
+        &context("search-expansion-both-filtered"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(
+        outcome.output["expansion"],
+        json!({"requested": true, "labels": [], "searches": 0, "error": null})
+    );
+    assert_eq!(info.search_calls().len(), 1);
+    assert!(info.entity_calls().is_empty());
+
+    // Only the category is given: the tag kind still expands.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit_for("item-b1", "budget")]));
+    info.push_search(search_result(vec![hit_for("item-t1", "tag hit")]));
+    info.push_entity(entity_result("tag", vec![entity_hit("tag", "tagged", 0.9)]));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget", "category": "finance"})),
+        &context("search-expansion-category-filtered"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(
+        info.entity_calls(),
+        vec![("project budget".to_owned(), "tag".to_owned(), 5)]
+    );
+    assert_eq!(
+        outcome.output["expansion"]["labels"],
+        json!([{"kind": "tag", "label": "tagged", "score": 0.9}])
+    );
+    assert_eq!(outcome.output["expansion"]["searches"], 1);
+    let calls = info.search_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].filters.category(), Some("finance"));
+    assert_eq!(calls[1].filters.tags(), ["tagged".to_owned()]);
+
+    // Only the tags are given: the category kind still expands.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit_for("item-b1", "budget")]));
+    info.push_search(search_result(vec![hit_for("item-c1", "category hit")]));
+    info.push_entity(entity_result(
+        "category",
+        vec![entity_hit("category", "planning", 0.9)],
+    ));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget", "tags": ["budget"]})),
+        &context("search-expansion-tags-filtered"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(
+        info.entity_calls(),
+        vec![("project budget".to_owned(), "category".to_owned(), 5)]
+    );
+    assert_eq!(outcome.output["expansion"]["searches"], 1);
+    let calls = info.search_calls();
+    assert_eq!(calls[1].filters.category(), Some("planning"));
+    assert_eq!(calls[1].filters.tags(), ["budget".to_owned()]);
+}
+
+#[test]
+fn info_search_fts_mode_never_expands() {
+    let info = Arc::new(FakeInfo::new());
+    info.set_search(search_result(vec![hit("budget")]));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "budget", "mode": "fts"})),
+        &context("search-expansion-fts"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["count"], 1);
+    assert_eq!(
+        outcome.output["expansion"],
+        json!({"requested": false, "labels": [], "searches": 0, "error": null})
+    );
+    assert_eq!(info.search_calls().len(), 1);
+    assert_eq!(info.search_calls()[0].mode, SearchMode::Fts);
+    assert!(info.entity_calls().is_empty());
+}
+
+#[test]
+fn info_search_expansion_failures_fall_back_to_the_baseline() {
+    // The entity channel fails: the baseline ranking is returned as-is.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit("budget")]));
+    info.push_entity_error(IwError::new(
+        ErrorCode::StorageError,
+        "entity vectors unavailable",
+    ));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget"})),
+        &context("search-expansion-entity-error"),
+        &read_policy(),
+        None,
+    );
+    assert!(
+        outcome.ok,
+        "an expansion failure must not fail the tool call"
+    );
+    assert_eq!(outcome.output["count"], 1);
+    assert_eq!(outcome.output["hits"][0]["item_id"], ITEM_ID);
+    assert_eq!(
+        outcome.output["expansion"],
+        json!({"requested": true, "labels": [], "searches": 0, "error": "storage_error"})
+    );
+    assert_eq!(info.search_calls().len(), 1);
+
+    // A label whose filtered search fails abandons the whole expansion.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit_for("item-b1", "budget")]));
+    info.push_search_error(IwError::new(
+        ErrorCode::StorageError,
+        "filtered search failed",
+    ));
+    info.push_entity(entity_result(
+        "category",
+        vec![entity_hit("category", "planning", 0.9)],
+    ));
+    info.push_entity(entity_result("tag", Vec::new()));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget"})),
+        &context("search-expansion-search-error"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["count"], 1);
+    assert_eq!(outcome.output["hits"][0]["item_id"], "item-b1");
+    assert_eq!(
+        outcome.output["expansion"],
+        json!({"requested": true, "labels": [], "searches": 0, "error": "storage_error"})
+    );
+
+    // A malformed entity payload is a controlled internal error.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit_for("item-b1", "budget")]));
+    info.push_entity(json!({"query": "project budget", "hits": "not-an-array"}));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget"})),
+        &context("search-expansion-entity-shape"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["count"], 1);
+    assert_eq!(outcome.output["expansion"]["error"], "internal_error");
+    assert_eq!(info.entity_calls().len(), 1);
+
+    // A malformed filtered payload is a controlled internal error too.
+    let info = Arc::new(FakeInfo::new());
+    info.push_search(search_result(vec![hit_for("item-b1", "budget")]));
+    info.push_search(json!({"query": "project budget"}));
+    info.push_entity(entity_result(
+        "category",
+        vec![entity_hit("category", "planning", 0.9)],
+    ));
+    info.push_entity(entity_result("tag", Vec::new()));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project budget"})),
+        &context("search-expansion-search-shape"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["hits"][0]["item_id"], "item-b1");
+    assert_eq!(outcome.output["expansion"]["error"], "internal_error");
+}
+
 // ----------------------------------------------------------------------
 // info_get
 // ----------------------------------------------------------------------
@@ -902,6 +1631,584 @@ fn info_get_keeps_the_domain_error_code() {
     assert_eq!(outcome.output["error"]["operation"], "info_get");
     assert_eq!(outcome.output["error"]["details"]["item_id"], ITEM_ID);
     assert_eq!(info.get_calls(), vec![ITEM_ID.to_owned()]);
+}
+
+#[test]
+fn info_get_merges_narratives_and_related_items() {
+    let info = Arc::new(FakeInfo::new());
+    let narratives: Vec<Value> = (1..=7)
+        .map(|index| {
+            json!({
+                "id": format!("narrative-{index}"),
+                "title": format!("Narrative {index}"),
+                "purpose_key": "project",
+                "purpose": "Project follow-up",
+                "summary": "Narrative summary",
+                "status": "active",
+                "item_count": 3,
+                "item_ids": [ITEM_ID],
+            })
+        })
+        .collect();
+    info.set_narratives(json!({"item_id": ITEM_ID, "narratives": narratives}));
+    let relations: Vec<Value> = (1..=12)
+        .map(|index| {
+            json!({
+                "relation_id": format!("relation-{index}"),
+                "other_item_id": format!("other-{index:02}"),
+                "kind": "related_to",
+                "score": 0.5,
+                "shared_category": "finance",
+                "shared_tags": ["budget"],
+            })
+        })
+        .collect();
+    info.set_relations(json!({"item_id": ITEM_ID, "relations": relations}));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_get",
+        &object(json!({"item_id": ITEM_ID})),
+        &context("get-merge"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    let narratives = outcome.output["narratives"].as_array().expect("narratives");
+    assert_eq!(narratives.len(), 5);
+    let mut keys: Vec<&str> = narratives[0]
+        .as_object()
+        .expect("narrative object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["id", "purpose", "summary", "title"]);
+    assert_eq!(narratives[0]["id"], "narrative-1");
+
+    let related = outcome.output["related"].as_array().expect("related");
+    assert_eq!(related.len(), 10);
+    let mut keys: Vec<&str> = related[0]
+        .as_object()
+        .expect("related object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["other_item_id", "score"]);
+    assert_eq!(related[0]["other_item_id"], "other-01");
+    assert_eq!(related[0]["score"], 0.5);
+    assert_eq!(info.narratives_calls(), vec![ITEM_ID.to_owned()]);
+    assert_eq!(info.relations_calls(), vec![ITEM_ID.to_owned()]);
+}
+
+#[test]
+fn info_get_fails_when_either_semantic_read_fails() {
+    let info = Arc::new(FakeInfo::new());
+    info.set_narratives_error(IwError::new(
+        ErrorCode::StorageError,
+        "failed while reading the narrative table",
+    ));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_get",
+        &object(json!({"item_id": ITEM_ID})),
+        &context("get-narrative-failure"),
+        &read_policy(),
+        None,
+    );
+    assert!(!outcome.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&outcome),
+        Some("storage_error")
+    );
+    assert!(
+        info.relations_calls().is_empty(),
+        "the failure is not swallowed"
+    );
+
+    // The relation read can fail on its own too; the drill-down item and
+    // sources must not mask it as "no related items".
+    let info = Arc::new(FakeInfo::new());
+    info.set_relations_error(IwError::new(ErrorCode::ValidationError, "invalid item id"));
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_get",
+        &object(json!({"item_id": "bad-id"})),
+        &context("get-relation-failure"),
+        &read_policy(),
+        None,
+    );
+    assert!(!outcome.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&outcome),
+        Some("validation_error")
+    );
+}
+
+// ----------------------------------------------------------------------
+// semantic-layer tools
+// ----------------------------------------------------------------------
+
+#[test]
+fn semantic_tool_specs_are_read_only_scoped_and_schema_bounded() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+
+    for name in [
+        "info_categories",
+        "info_narratives_for_item",
+        "info_relations_for_item",
+        "info_entity_search",
+    ] {
+        let spec = registry.get(name).expect("registered spec");
+        assert_eq!(spec.risk, Risk::Read, "{name}");
+        assert_eq!(
+            spec.scopes,
+            BTreeSet::from(["info:read".to_owned()]),
+            "{name}"
+        );
+        assert!(!spec.description.is_empty(), "{name}");
+        assert_eq!(
+            spec.parameters.get("type"),
+            Some(&json!("object")),
+            "{name}"
+        );
+        assert!(spec.audit_arguments.is_none(), "{name}");
+        assert!(spec.audit_error_details.is_none(), "{name}");
+    }
+
+    let categories = registry.get("info_categories").expect("categories");
+    assert!(categories.parameters.get("required").is_none());
+    assert_eq!(
+        categories
+            .parameters
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(serde_json::Map::len),
+        Some(0)
+    );
+
+    for name in ["info_narratives_for_item", "info_relations_for_item"] {
+        let spec = registry.get(name).expect("item-scoped spec");
+        assert_eq!(
+            spec.parameters.get("required"),
+            Some(&json!(["item_id"])),
+            "{name}"
+        );
+    }
+
+    let entity = registry.get("info_entity_search").expect("entity search");
+    assert_eq!(
+        entity.parameters.get("required"),
+        Some(&json!(["query", "kind"]))
+    );
+    let properties = entity
+        .parameters
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("entity properties");
+    assert_eq!(
+        properties["kind"]["enum"],
+        json!(["category", "tag", "narrative"])
+    );
+    assert_eq!(properties["limit"]["minimum"], json!(1));
+    assert_eq!(properties["limit"]["maximum"], json!(20));
+    assert_eq!(properties["query"]["maxLength"], json!(2_000));
+}
+
+#[test]
+fn info_categories_caps_the_list_at_the_shared_budget() {
+    let info = Arc::new(FakeInfo::new());
+    let categories: Vec<Value> = (0..55)
+        .map(|index| json!({"name": format!("category-{index:02}"), "count": 55 - index}))
+        .collect();
+    info.set_categories(json!({"categories": categories}));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_categories",
+        &JsonMap::new(),
+        &context("categories-session"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["count"], 50);
+    let rows = outcome.output["categories"].as_array().expect("categories");
+    assert_eq!(rows.len(), 50);
+    let mut keys: Vec<&str> = rows[0]
+        .as_object()
+        .expect("category object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["count", "name"]);
+    assert_eq!(rows[0]["name"], "category-00");
+    assert_eq!(rows[0]["count"], 55);
+    assert_eq!(info.categories_calls(), 1);
+}
+
+#[test]
+fn info_categories_rejects_unknown_arguments() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_categories",
+        &object(json!({"limit": 5})),
+        &context("categories-unknown"),
+        &read_policy(),
+        None,
+    );
+    assert!(!outcome.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&outcome),
+        Some("invalid_arguments")
+    );
+    assert_eq!(info.categories_calls(), 0);
+}
+
+#[test]
+fn info_narratives_for_item_clips_text_and_member_ids() {
+    let info = Arc::new(FakeInfo::new());
+    let narratives: Vec<Value> = (0..7)
+        .map(|index| {
+            json!({
+                "id": format!("narrative-{index}"),
+                "title": "t".repeat(250),
+                "purpose_key": "project",
+                "purpose": "p".repeat(600),
+                "summary": "s".repeat(900),
+                "status": "active",
+                "item_count": 20,
+                "item_ids": (0..20)
+                    .map(|member| format!("member-{member:02}"))
+                    .collect::<Vec<String>>(),
+            })
+        })
+        .collect();
+    info.set_narratives(json!({"item_id": ITEM_ID, "narratives": narratives}));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_narratives_for_item",
+        &object(json!({"item_id": ITEM_ID})),
+        &context("narratives-session"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["item_id"], ITEM_ID);
+    assert_eq!(outcome.output["count"], 5);
+    let rows = outcome.output["narratives"].as_array().expect("narratives");
+    assert_eq!(rows.len(), 5);
+    let mut keys: Vec<&str> = rows[0]
+        .as_object()
+        .expect("narrative object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    let mut expected = vec![
+        "id",
+        "title",
+        "purpose",
+        "summary",
+        "status",
+        "item_count",
+        "item_ids",
+    ];
+    expected.sort_unstable();
+    assert_eq!(keys, expected);
+    assert_eq!(
+        rows[0]["title"].as_str().expect("title").chars().count(),
+        200
+    );
+    assert_eq!(
+        rows[0]["purpose"]
+            .as_str()
+            .expect("purpose")
+            .chars()
+            .count(),
+        500
+    );
+    assert_eq!(
+        rows[0]["summary"]
+            .as_str()
+            .expect("summary")
+            .chars()
+            .count(),
+        800
+    );
+    assert_eq!(rows[0]["item_count"], 20, "the total membership is kept");
+    let member_ids = rows[0]["item_ids"].as_array().expect("item ids");
+    assert_eq!(member_ids.len(), 12);
+    assert_eq!(member_ids[0], "member-00");
+    assert_eq!(member_ids[11], "member-11");
+    assert_eq!(info.narratives_calls(), vec![ITEM_ID.to_owned()]);
+}
+
+#[test]
+fn info_narratives_for_item_requires_a_valid_item_id() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+
+    let missing = registry.invoke(
+        "info_narratives_for_item",
+        &JsonMap::new(),
+        &context("narratives-missing"),
+        &read_policy(),
+        None,
+    );
+    assert!(!missing.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&missing),
+        Some("invalid_arguments")
+    );
+
+    let blank = registry.invoke(
+        "info_narratives_for_item",
+        &object(json!({"item_id": "   "})),
+        &context("narratives-blank"),
+        &read_policy(),
+        None,
+    );
+    assert!(!blank.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&blank),
+        Some("validation_error")
+    );
+    assert_eq!(blank.output["error"]["details"]["field"], "item_id");
+    assert!(info.narratives_calls().is_empty());
+}
+
+#[test]
+fn info_relations_for_item_caps_relations_and_keeps_shared_evidence() {
+    let info = Arc::new(FakeInfo::new());
+    let relations: Vec<Value> = (0..12)
+        .map(|index| {
+            json!({
+                "relation_id": format!("relation-{index:02}"),
+                "other_item_id": format!("other-{index:02}"),
+                "kind": "related_to",
+                "score": 0.75,
+                "shared_category": "finance",
+                "shared_tags": ["budget", "q1"],
+            })
+        })
+        .collect();
+    info.set_relations(json!({"item_id": ITEM_ID, "relations": relations}));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_relations_for_item",
+        &object(json!({"item_id": ITEM_ID})),
+        &context("relations-session"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["item_id"], ITEM_ID);
+    assert_eq!(outcome.output["count"], 10);
+    let rows = outcome.output["relations"].as_array().expect("relations");
+    assert_eq!(rows.len(), 10);
+    let mut keys: Vec<&str> = rows[0]
+        .as_object()
+        .expect("relation object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "kind",
+            "other_item_id",
+            "score",
+            "shared_category",
+            "shared_tags"
+        ]
+    );
+    assert_eq!(rows[0]["other_item_id"], "other-00");
+    assert_eq!(rows[0]["kind"], "related_to");
+    assert_eq!(rows[0]["score"], 0.75);
+    assert_eq!(rows[0]["shared_category"], "finance");
+    assert_eq!(rows[0]["shared_tags"], json!(["budget", "q1"]));
+    assert_eq!(info.relations_calls(), vec![ITEM_ID.to_owned()]);
+}
+
+#[test]
+fn info_relations_for_item_requires_a_valid_item_id() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+
+    let missing = registry.invoke(
+        "info_relations_for_item",
+        &JsonMap::new(),
+        &context("relations-missing"),
+        &read_policy(),
+        None,
+    );
+    assert!(!missing.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&missing),
+        Some("invalid_arguments")
+    );
+    assert!(info.relations_calls().is_empty());
+}
+
+#[test]
+fn info_entity_search_forwards_the_query_kind_and_strict_limit() {
+    let info = Arc::new(FakeInfo::new());
+    info.set_entity(json!({
+        "query": "预算",
+        "kind": "tag",
+        "provider_id": "local_hashing",
+        "model": "hashing-v2",
+        "dimensions": 512,
+        "total": 4,
+        "hits": [
+            {
+                "kind": "tag",
+                "key": "预算",
+                "score": 0.123456,
+                "title": "预算",
+                "summary": null,
+                "item_count": 3,
+            },
+            {
+                "kind": "tag",
+                "key": "成本",
+                "score": 0.5,
+                "title": "成本",
+                "summary": null,
+                "item_count": 2,
+            },
+            {
+                "kind": "tag",
+                "key": "should-be-dropped",
+                "score": 0.9,
+                "title": "should-be-dropped",
+                "summary": null,
+                "item_count": 1,
+            },
+        ],
+        "degraded": false,
+        "degraded_reason": null,
+    }));
+    let registry = read_registry(&info);
+
+    let outcome = registry.invoke(
+        "info_entity_search",
+        &object(json!({"query": "预算", "kind": " TAG ", "limit": 2})),
+        &context("entity-session"),
+        &read_policy(),
+        None,
+    );
+
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["query"], "预算");
+    assert_eq!(outcome.output["kind"], "tag");
+    assert_eq!(outcome.output["total"], 4);
+    let hits = outcome.output["hits"].as_array().expect("hits");
+    assert_eq!(hits.len(), 2, "the caller budget is enforced");
+    let mut keys: Vec<&str> = hits[0]
+        .as_object()
+        .expect("hit object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["item_count", "key", "kind", "score", "summary", "title"]
+    );
+    assert_eq!(hits[0]["key"], "预算");
+    assert_eq!(hits[0]["score"], 0.123, "scores keep three decimals");
+    assert_eq!(hits[0]["item_count"], 3);
+    assert_eq!(
+        info.entity_calls(),
+        vec![("预算".to_owned(), "tag".to_owned(), 2)]
+    );
+}
+
+#[test]
+fn info_entity_search_defaults_the_limit_and_rejects_bad_budgets() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+    let context = context("entity-budget");
+
+    let defaulted = registry.invoke(
+        "info_entity_search",
+        &object(json!({"query": "budget", "kind": "category"})),
+        &context,
+        &read_policy(),
+        None,
+    );
+    assert!(defaulted.ok);
+    assert_eq!(
+        info.entity_calls(),
+        vec![("budget".to_owned(), "category".to_owned(), 10)]
+    );
+
+    for limit in [0, 21] {
+        let outcome = registry.invoke(
+            "info_entity_search",
+            &object(json!({"query": "budget", "kind": "category", "limit": limit})),
+            &context,
+            &read_policy(),
+            None,
+        );
+        assert!(!outcome.ok, "limit {limit}");
+        assert_eq!(
+            iw_agent::outcome_error_code(&outcome),
+            Some("validation_error"),
+            "limit {limit}"
+        );
+        assert_eq!(outcome.output["error"]["details"]["field"], "limit");
+    }
+    assert_eq!(info.entity_calls().len(), 1);
+}
+
+#[test]
+fn info_entity_search_rejects_missing_and_unknown_kinds() {
+    let info = Arc::new(FakeInfo::new());
+    let registry = read_registry(&info);
+
+    let missing = registry.invoke(
+        "info_entity_search",
+        &object(json!({"query": "budget"})),
+        &context("entity-missing-kind"),
+        &read_policy(),
+        None,
+    );
+    assert!(!missing.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&missing),
+        Some("invalid_arguments")
+    );
+
+    let unknown = registry.invoke(
+        "info_entity_search",
+        &object(json!({"query": "budget", "kind": "item"})),
+        &context("entity-unknown-kind"),
+        &read_policy(),
+        None,
+    );
+    assert!(!unknown.ok);
+    assert_eq!(
+        iw_agent::outcome_error_code(&unknown),
+        Some("validation_error")
+    );
+    assert_eq!(unknown.output["error"]["details"]["field"], "kind");
+    assert!(info.entity_calls().is_empty());
 }
 
 // ----------------------------------------------------------------------
@@ -1297,7 +2604,16 @@ fn memory_tools_need_both_the_switch_and_a_port() {
         .expect("build without memory port");
     assert_eq!(
         no_port.names(),
-        vec!["info_search", "info_get", "info_ask", "info_job_status"]
+        vec![
+            "info_search",
+            "info_get",
+            "info_ask",
+            "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
+        ]
     );
 
     let no_switch = build_info_tools(
@@ -1309,7 +2625,16 @@ fn memory_tools_need_both_the_switch_and_a_port() {
     .expect("build memory switch off");
     assert_eq!(
         no_switch.names(),
-        vec!["info_search", "info_get", "info_ask", "info_job_status"]
+        vec![
+            "info_search",
+            "info_get",
+            "info_ask",
+            "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
+        ]
     );
 }
 
@@ -1326,6 +2651,10 @@ fn memory_specs_use_the_memory_scope_and_audit_whitelists() {
             "info_get",
             "info_ask",
             "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
             "memory_find",
             "memory_read",
         ]

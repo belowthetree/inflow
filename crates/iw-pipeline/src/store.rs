@@ -26,6 +26,7 @@ use iw_domain::ids::ItemId;
 use iw_domain::models::JsonMap;
 use iw_domain::{IwError, Result};
 use iw_storage::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros, ts_to_micros_opt};
+use serde_json::Value;
 
 use crate::contracts::{
     ItemRelation, Narrative, PipelineLogDraft, PipelineLogEntry, PipelineRun, PipelineStageRun,
@@ -411,6 +412,63 @@ pub fn load_snapshot(conn: &Connection, job_id: &str) -> Result<Option<PipelineR
         stage_runs: list_stage_runs(conn, job_id)?,
         logs: list_logs(conn, job_id)?,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// manual classification lock
+// ---------------------------------------------------------------------------
+
+/// Whether the user explicitly edited the classification of `item_id`.
+///
+/// The lock is derived from the existing `revisions` table (no schema change): a
+/// revision whose `patch_json.operation` is `update_item` and whose `fields`
+/// object contains `category` or `tags` means the user changed the classification
+/// through the item-correction use case, so the pipeline must not overwrite it.
+///
+/// Every revision of the item is inspected, not only the newest one: a later
+/// title-only correction must not silently hand the classification back to the
+/// model. There is no unlock yet; re-enabling automatic classification is a
+/// separate action (see the module docs).
+///
+/// Data-level problems are **fail-open**: no revision at all, or a patch that is
+/// not a JSON object with an `operation`, reports `false`, because letting the
+/// model re-classify is better than locking an item forever on a corrupt row. A
+/// real SQLite failure is **not** swallowed: it is returned as `storage_error`,
+/// so the stage retries instead of overwriting a human edit because of a
+/// transient error. Nothing is written here.
+///
+/// # Errors
+///
+/// `storage_error` when the revision rows cannot be read.
+pub fn classification_locked(conn: &Connection, item_id: ItemId) -> Result<bool> {
+    let mut statement = conn
+        .prepare("SELECT patch_json FROM revisions WHERE item_id = ?1 ORDER BY revision DESC")
+        .map_err(|error| storage("failed to prepare the classification lock read", error))?;
+    let rows = statement
+        .query_map(params![item_id.to_string()], |row| row.get::<_, String>(0))
+        .map_err(|error| storage("failed to read the classification lock revisions", error))?;
+    for row in rows {
+        let raw =
+            row.map_err(|error| storage("failed to read a classification lock revision", error))?;
+        if manual_classification_patch(&raw) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether one stored revision patch records an explicit `category`/`tags` edit.
+fn manual_classification_patch(raw: &str) -> bool {
+    let Ok(Value::Object(patch)) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    if patch.get("operation").and_then(Value::as_str) != Some("update_item") {
+        return false;
+    }
+    patch
+        .get("fields")
+        .and_then(Value::as_object)
+        .is_some_and(|fields| fields.contains_key("category") || fields.contains_key("tags"))
 }
 
 // ---------------------------------------------------------------------------

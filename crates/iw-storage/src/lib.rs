@@ -1,6 +1,6 @@
 //! # iw-storage
 //!
-//! SQLite persistence for the InfoWorld core: connection handling, schema v1,
+//! SQLite persistence for the InfoWorld core: connection handling, schema v6,
 //! transactions, repositories, full-text search, vector index, the
 //! content-addressed object store, data-directory resolution and platform
 //! secrets.
@@ -19,16 +19,18 @@
 //!
 //! | module | responsibility |
 //! | --- | --- |
-//! | [`schema`] | the single v1 DDL and `PRAGMA user_version` bookkeeping |
+//! | [`schema`] | the single current DDL and `PRAGMA user_version` bookkeeping |
 //! | [`db`] | open/configure/migrate, write transactions, read snapshots, SQLite→[`iw_domain::IwError`] mapping |
 //! | [`repositories`] | items, sources, assets, documents, chunks, revisions |
 //! | [`search`] | FTS5 `trigram` MATCH / `LIKE` fallback, snippets, filters |
 //! | [`index`] | index generations and chunk lifecycle |
 //! | [`vectors`] | embedding generations and cosine-similarity search |
 //! | [`entity_vectors`] | semantic vectors for pipeline categories, tags and narratives |
+//! | [`item_vectors`] | item-level vectors derived from chunk means, with exact neighbour search |
 //! | [`objects`] | SHA-256 content-addressed object store |
 //! | [`paths`] | data-directory precedence and well-known subpaths |
 //! | [`secrets`] | provider API keys in `secrets.json` (DPAPI on Windows) |
+//! | [`vault`] | password vault: master key, AES-256-GCM sealing and the `secrets` table |
 //! | [`platform`] | `SecretStore` / `DirAcl` traits with Windows and null impls |
 //!
 //! ## Connection model
@@ -52,6 +54,7 @@
 pub mod db;
 pub mod entity_vectors;
 pub mod index;
+pub mod item_vectors;
 pub mod objects;
 pub mod paths;
 pub mod platform;
@@ -59,6 +62,7 @@ pub mod repositories;
 pub mod schema;
 pub mod search;
 pub mod secrets;
+pub mod vault;
 pub mod vectors;
 
 pub use db::Db;

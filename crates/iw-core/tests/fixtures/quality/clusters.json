@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "description": "The eight expected narrative clusters. `members` must equal the items carrying the same `cluster` in items.json (the self-check enforces it). `category` / `tags` / `required_tags` are the expected classification of every member; `purpose` is the human-readable purpose the narrative should carry.",
+  "clusters": [
+    {
+      "id": "project_planning",
+      "label": "项目规划",
+      "category": "项目规划",
+      "purpose": "规划项目范围、预算、排期与里程碑，支撑交付决策",
+      "tags": ["预算", "排期", "里程碑"],
+      "required_tags": ["预算", "排期"],
+      "members": [
+        "work-01",
+        "work-02",
+        "work-03",
+        "work-04",
+        "work-05",
+        "work-06",
+        "work-07",
+        "work-21",
+        "work-23"
+      ]
+    },
+    {
+      "id": "meeting_notes",
+      "label": "会议纪要",
+      "category": "会议纪要",
+      "purpose": "记录会议议题、决议与后续跟进事项，供复盘与追踪",
+      "tags": ["会议", "决议", "跟进"],
+      "required_tags": ["会议", "决议"],
+      "members": [
+        "work-08",
+        "work-09",
+        "work-10",
+        "work-11",
+        "work-12",
+        "work-13",
+        "work-14",
+        "work-22"
+      ]
+    },
+    {
+      "id": "code_work",
+      "label": "代码实现",
+      "category": "代码实现",
+      "purpose": "记录代码实现、接口约定、重构与缺陷修复的技术细节",
+      "tags": ["代码", "重构", "接口"],
+      "required_tags": ["代码", "重构"],
+      "members": [
+        "work-15",
+        "work-16",
+        "work-17",
+        "work-18",
+        "work-19",
+        "work-20"
+      ]
+    },
+    {
+      "id": "course_notes",
+      "label": "课程笔记",
+      "category": "课程笔记",
+      "purpose": "整理课程章节、作业与习题，用于复习与查漏补缺",
+      "tags": ["课程", "作业", "复习"],
+      "required_tags": ["课程", "作业"],
+      "members": [
+        "study-01",
+        "study-02",
+        "study-03",
+        "study-04",
+        "study-05",
+        "study-06",
+        "study-07",
+        "study-08",
+        "study-09",
+        "study-10",
+        "study-21",
+        "study-22"
+      ]
+    },
+    {
+      "id": "reading_digest",
+      "label": "阅读摘要",
+      "category": "阅读摘要",
+      "purpose": "提炼阅读材料的作者观点、书摘与读后感",
+      "tags": ["阅读", "书摘", "书评"],
+      "required_tags": ["阅读", "书摘"],
+      "members": [
+        "study-11",
+        "study-12",
+        "study-13",
+        "study-14",
+        "study-15",
+        "study-16",
+        "study-17",
+        "study-18",
+        "study-19",
+        "study-20",
+        "study-23",
+        "study-24"
+      ]
+    },
+    {
+      "id": "travel_plan",
+      "label": "旅行计划",
+      "category": "旅行计划",
+      "purpose": "规划旅行行程、交通、住宿与签证材料",
+      "tags": ["旅行", "行程", "订票"],
+      "required_tags": ["旅行", "行程"],
+      "members": [
+        "life-01",
+        "life-02",
+        "life-03",
+        "life-04",
+        "life-05",
+        "life-06",
+        "life-07",
+        "life-21"
+      ]
+    },
+    {
+      "id": "health_management",
+      "label": "健康管理",
+      "category": "健康管理",
+      "purpose": "跟踪运动、睡眠、饮食与体检指标，管理健康状态",
+      "tags": ["健康", "运动", "睡眠"],
+      "required_tags": ["健康", "运动"],
+      "members": [
+        "life-08",
+        "life-09",
+        "life-10",
+        "life-11",
+        "life-12",
+        "life-13",
+        "life-14",
+        "life-22"
+      ]
+    },
+    {
+      "id": "home_affairs",
+      "label": "家庭事务",
+      "category": "家庭事务",
+      "purpose": "安排家务、家庭开销与家人事项",
+      "tags": ["家庭", "家务", "开销"],
+      "required_tags": ["家庭", "家务"],
+      "members": [
+        "life-15",
+        "life-16",
+        "life-17",
+        "life-18",
+        "life-19",
+        "life-20",
+        "life-23"
+      ]
+    }
+  ]
+}

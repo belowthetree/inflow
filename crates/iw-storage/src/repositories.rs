@@ -458,6 +458,29 @@ pub fn migrate_local_items_to_cloud(tx: &Transaction<'_>) -> Result<Vec<ItemId>>
     Ok(migrated)
 }
 
+/// Narrow every `private` item that may still use remote models to `local_only`.
+///
+/// This is the storage half of the `private_local_only_v1` migration: it runs
+/// after [`migrate_local_items_to_cloud`], which widens every non-secret
+/// `local_only` row, and puts the `private` rows back under the invariant that
+/// private content never leaves the machine. Soft-deleted rows are included (the
+/// invariant is about the stored data, not its visibility); `current_revision`,
+/// `created_at` and `updated_at` are untouched because routing is not a metadata
+/// edit, and nothing is enqueued. A row already `local_only` does not match, so
+/// running the statement twice changes nothing.
+///
+/// # Errors
+///
+/// `storage_error` when the rows cannot be written.
+pub fn migrate_private_items_to_local_only(tx: &Transaction<'_>) -> Result<u64> {
+    const UPDATE_SQL: &str = "UPDATE items SET cloud_policy = 'local_only' \
+         WHERE security_level = 'private' AND cloud_policy = 'cloud_allowed'";
+    let changed = tx
+        .execute(UPDATE_SQL, [])
+        .map_err(|error| storage("failed to narrow private items to local_only", error))?;
+    Ok(changed as u64)
+}
+
 /// Read-modify-write one item behind an optimistic-concurrency check.
 ///
 /// Inside `tx` this first selects the row (soft-deleted rows count as missing

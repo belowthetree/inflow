@@ -1,0 +1,126 @@
+# `desktop/e2e` — 真实 WebView 端到端骨架（T0.3 / T6.3）
+
+用 WebView2 远程调试 + Playwright over CDP 驱动**真实 Tauri 桌面应用**，验证：
+启动与列表、UI 收入 → 任务中心四道工序 → 详情分类与标签、分类视图计数与过滤、
+检索方式（关键词 / 混合 / 语义）与标签过滤、详情的关联跳转 / 所属叙事 / 分类标签
+纠错与人工分类锁、任务完成后的列表与分类计数自动刷新，以及密码保险箱闭环与
+「新收入默认本地」（密码收入 → 描述可检索 → 点击后才显示明文 → 分类工序
+`cloud_policy_denied`、provider 分类调用数不增加；勾选云端开关后才调用模型）。
+
+依赖单独放在本目录（`playwright-core` 只连 CDP，不下载浏览器），不改 `desktop/package.json`。
+
+## 前置
+
+1. Node.js ≥ 20.19，`npm install`（本目录，需要网络）。
+2. WebView2 运行时（Win11 自带；`HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`）。
+3. 一次 debug 构建：`cd desktop && npm run tauri:dev`（产物
+   `desktop/src-tauri/target/debug/infoworld-desktop.exe`；debug 构建按 `devUrl` 加载
+   `http://127.0.0.1:1420`，所以本骨架会自己拉起 Vite dev server）。
+4. Rust 工具链（seed 用 `cargo run -p iw-core --example e2e_seed`）。
+
+## 运行
+
+```bat
+scripts\e2e-webview.cmd
+```
+
+它会设置 `INFOWORLD_DATA_DIR=<repo>\target\e2e\data`、
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 --remote-allow-origins=*`，
+然后执行 `node desktop/e2e/run.mjs`。也可以直接跑 `node desktop/e2e/run.mjs`
+（需要 `cargo` 在 PATH 上）。
+
+产物：`target/e2e/report.json` + `target/e2e/screenshots/*.png`。
+任一断言失败、`console.error`、`pageerror`、或出现非 favicon 的 404 时退出码非 0；
+后续场景依赖前一个场景写入的数据，失败即停止并把后续场景标为未运行。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `INFOWORLD_DATA_DIR` | `target/e2e/data` | 数据目录；在 `target/e2e` 下时每次运行前重建 |
+| `INFOWORLD_E2E_CDP_PORT` | `9333` | CDP 端口，必须与 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 一致 |
+| `INFOWORLD_E2E_APP` | `desktop/src-tauri/target/debug/infoworld-desktop.exe` | debug 应用路径 |
+| `INFOWORLD_E2E_SEED_BIN` | 无 | 已编译的 `e2e_seed`，给了就跳过 `cargo run` |
+| `INFOWORLD_E2E_KEEP_DATA` | 无 | `1` = 保留数据目录与 WebView2 profile |
+| `INFOWORLD_E2E_SKIP_VITE` | 无 | `1` = 不启动 Vite（应用已内嵌前端资源时） |
+| `INFOWORLD_E2E_TIMEOUT_MS` | `120000` | 等待 CDP 端口的上限 |
+
+## 组成
+
+- `fixtures/seed.json` — 六条笔记（工作 / 学习 / 生活 × 2），标题与正文带确定性关键词。
+- `fake-provider.mjs` — OpenAI 兼容 chat completions（含 SSE）：按 prompt 内容返回
+  分类 JSON 与叙事 JSON；导出 `classifyText` 给 `run.mjs` 与场景 6 计算期望值，保证
+  期望与模型回答不会各写一份。`GET /healthz` 暴露调用计数，便于诊断；场景 7 通过
+  `ctx.providerStats()` 读它，用分类调用数证明「默认本地」的条目没有外发。
+- `crates/iw-core/examples/e2e_seed.rs` — 通过 `IwCore::open` 打开数据目录、配 provider、
+  `capture_text` 写入夹具、`process_jobs(usize::MAX)`，并校验每条都跑完四道工序，
+  最后打印一行 JSON 摘要（条目数 / 分类数 / 叙事数 / 每条的分类与标签）。
+- `run.mjs` — 编排：fake provider → seed → Vite → 应用 → CDP → 场景 → 报告 → 清理。
+- `scenarios/*.mjs` — 七个场景，断言文本、角色与计数，每步记录耗时。
+
+## 场景与覆盖范围
+
+| # | 场景 | 覆盖 |
+| --- | --- | --- |
+| 01 | `startup-and-list` | 真实 Tauri 桥接（不是 Mock）、分类侧栏计数等于 seed、条目列表与页头总数 |
+| 02 | `capture-pipeline-detail` | UI 收入一条笔记 → 任务中心四道工序 → 详情出现模型分类与标签 |
+| 03 | `categories` | 分类计数（含 UI 收入后）、“全部分类”总数、选择分类后的列表与过滤条件 |
+| 04 | `search-modes-and-tags` | 检索方式组（`role=group`、默认“关键词”）、混合命中的相关度与片段、语义 ↔ 关键词切换、标签 AND 过滤、叙事视图下控件不渲染 |
+| 05 | `detail-context-and-correction` | 关联信息与关联跳转、所属叙事与用途、分类/标签内联纠错与 `role=status` 提示、人工分类锁（流水线重跑不覆盖）、分类计数随纠错刷新 |
+| 06 | `auto-refresh-after-settle` | 收入笔记后不切换视图：卡片分类/标签从规则结果自动变成模型结果（T6.0），分类侧栏模型分类计数 +1、规则分类消失 |
+| 07 | `secret-vault` | 密码模式收入（不渲染 `#capture-cloud`）→ 列表锁标且卡片无明文 → 描述关键词可检索 → 详情点击「显示密码」后 DOM 才出现明文、复制给出可见状态、切条目后明文消失、云策略「本地处理」+ 开关禁用 → 分类工序 `skipped` + `cloud_policy_denied` 且 `stats.classifications` 不增加；默认本地（普通收入不勾云端）同样 skipped，勾选云端后 `succeeded` 且分类调用数 +1 |
+
+顺序有依赖：02 收入一条、04/05/06 都建立在前面场景的库状态上；场景 07 排在最后，
+只依赖 seed 与已写入的条目，不假设任何计数（每次运行自己收入密码 / 默认本地 /
+云端三条），所以可单独阅读。任一场景失败即停止，后续场景标记为未运行
+（`report.json` 里只有已跑的场景）。
+
+断言只读真实 DOM：卡片标题 / 片段 / 分类 / `#标签` / `相关度 x.xxx`、详情元信息与
+`#detail-title`、`role` 与 `aria-*`、任务中心状态与计数、密码区与云策略的
+`data-testid`。每个失败都会带上实际值。
+
+## 场景辅助（`ctx`）
+
+`run.mjs` 的 `makeHarness` 提供：`step` / `screenshot` / `assert` / `textOf` /
+`waitForCondition` / `waitForText`，以及读真实 DOM 的
+`categoryCounts()`、`itemTitles()`、`itemCategories()`、`itemCards()`（标题 / 片段 /
+分类 / `#标签` / 相关度）、`tagList()`（详情里的 `#标签`）、`stageIds()`、
+`taskRowTitles()`、`taskCounts()`（任务中心状态统计），外加 `fixture`、
+`expectedCategories`、`expectedCategoriesAfterCapture` 与 `expectedFor(title)`
+（fake provider 会给该条目的分类与标签）。
+
+另外两个只读辅助：`providerStats()` 用 `fetch` 读 fake provider 的
+`GET <baseUrl 去掉 /v1>/healthz`，返回 `{ requests, classifications, narratives,
+other, errors }`；`consoleErrorTexts()` 返回本次运行已收集的 console error /
+pageerror 文本（场景 7 用它断言密钥没有进日志）。
+
+## 已知限制
+
+- 只跑 debug（devUrl）构建；打包后的 release 用内嵌资源，需 `INFOWORLD_E2E_SKIP_VITE=1`，
+  尚未纳入本骨架的验收。
+- Vite dev server 不提供 `/favicon.ico`，Chromium 会记一条无 URL 的 404；本骨架把
+  favicon 请求代理成 204，并在只剩 favicon 404 时把它记为 warning 而不是失败。
+- 应用被强杀会在数据库留下 `jobs.worker` 锁直到租约过期；本骨架每次重建数据目录，
+  并以 WM_CLOSE 优雅关闭应用释放锁。
+- 场景 6 的收入命令本身会把视图切到“全部条目”（`useLibrary.captureText` 的既有行为），
+  所以“不切换视图”指的是收入之后不再做视图切换。分类侧栏只在该视图之外渲染，
+  因此计数断言在最后一步切到分类视图读取；视图切换本身不会重读分类
+  （`useLibraryCollections` 只在文件页启停时读取），读到的是任务完成时
+  `onSettled → collections.refresh()` 写下的数据。
+- 场景 6 需要读到“收入后、流水线完成前”的规则分类结果。列表只会在下一轮任务轮询
+  （面板关闭时 4 秒）后自动重读，所以这个窗口足够宽；若未来轮询变快、窗口被压到
+  一两个 tick 内，该步会带着实际值失败而不是假通过。
+- 混合 / 语义检索依赖核心的向量通道。默认 `local_hashing` 通道可用；若核心报告降级，
+  场景 4 断言 `.library-degraded-note` 的 `role="status"` 与“降级”文案，不把降级当失败。
+- 任务详情模态窗对进行中的任务按 `JOB_DETAILS_POLL_MS`（1.5 秒）静默重读详情
+  （T6.4）：流水线任务还排队/刚运行时打开，右侧先显示“尚未开始/正在运行”的说明，
+  工序记录落库后同一模态窗内自动出现，不需要关掉重开；终态任务不再轮询。
+  场景 2 因此改成收入后立即打开详情，并在不关窗的前提下等四道工序出现。
+- 场景 7 的「复制」只要求出现可见状态：WebView2 的剪贴板可能不可用，此时组件显示
+  「无法访问剪贴板，请手动选择并复制。」（`role=alert`），场景按
+  「已复制到剪贴板 / 无法访问剪贴板」两条都接受，并把实际走到的分支打到 stdout
+  （`[e2e] 复制状态：…`）。30 秒自动隐藏的时序不单独等待，只断言「切条目后明文消失」。
+- 场景 7 的密码条目在详情里点「显示密码」后明文只存在于 `.detail-secret-value`；
+  场景分别断言了点击前的 `page.content()`、切换条目后的页面文本与 DOM 源、以及
+  `localStorage` 与 console error 里都没有密钥串。
+- 未覆盖：原生文件对话框、安装包/签名、Agent 流式、设置页、布局与主题。

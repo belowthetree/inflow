@@ -668,6 +668,31 @@ impl MemoryService {
         })
     }
 
+    /// Delete every retained behaviour event and every demand derived from
+    /// them after consuming a one-time token.
+    ///
+    /// One transaction: the token is consumed before anything is deleted, the
+    /// derived demand entries are hard-deleted with their revisions/evidence/
+    /// windows, user-authored entries are kept, and no suppression is written
+    /// (new behaviour can derive a fresh demand). Ready snapshots become stale,
+    /// every paging cursor is invalidated and the demand checkpoint advances so
+    /// the next read starts from the empty event history. The audit row records
+    /// counts only.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an empty token;
+    /// `memory_confirmation_required` for an unknown, expired or already-used
+    /// token; storage errors from the single transaction.
+    pub fn clear_behavior_history(&self, confirmation_token: &str) -> Result<Value> {
+        let now = self.now();
+        self.db.write(|tx| {
+            let settings = load_memory_settings(tx)?;
+            self.entries()
+                .clear_behavior_history(tx, confirmation_token, &settings, now)
+        })
+    }
+
     /// Rebuild the derived projections and publish one overview snapshot.
     ///
     /// `bootstrap`/`current` refresh the retained demand projection (bounded);

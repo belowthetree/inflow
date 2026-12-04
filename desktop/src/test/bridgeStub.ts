@@ -235,6 +235,53 @@ export function createBridgeStub(
       })),
     captureText: vi.fn<DesktopBridge["captureText"]>(),
     captureFile: vi.fn<DesktopBridge["captureFile"]>(),
+    captureSecret: vi
+      .fn<DesktopBridge["captureSecret"]>()
+      .mockImplementation(async (input) => ({
+        item: {
+          id: "secret-item",
+          title: input.title ?? "密码条目",
+          primaryType: "note",
+          content: input.description,
+          tags: [],
+          source: { kind: "text", label: "测试桥接" },
+          securityLevel: input.securityLevel ?? "private",
+          cloudPolicy: "local_only",
+          hasSecret: true,
+          saveMode: "inline",
+          createdAt: "2026-01-02T03:04:05.000Z",
+          updatedAt: "2026-01-02T03:04:05.000Z",
+          revision: 1,
+        },
+        jobId: null,
+      })),
+    updateSecret: vi
+      .fn<DesktopBridge["updateSecret"]>()
+      .mockImplementation(async (input) => ({
+        id: input.itemId,
+        title: "密码条目",
+        primaryType: "note",
+        content: input.description ?? "原描述",
+        tags: [],
+        source: { kind: "text", label: "测试桥接" },
+        securityLevel: "private",
+        cloudPolicy: "local_only",
+        hasSecret: true,
+        saveMode: "inline",
+        createdAt: "2026-01-02T03:04:05.000Z",
+        updatedAt: "2026-01-02T03:04:05.000Z",
+        revision:
+          input.expectedRevision + (input.description === undefined ? 0 : 1),
+      })),
+    revealSecret: vi
+      .fn<DesktopBridge["revealSecret"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError(
+          "这个条目没有保存密码。",
+          "secret_store_error",
+          { reason: "no_secret" },
+        ),
+      ),
     searchItems: vi.fn<DesktopBridge["searchItems"]>().mockResolvedValue({
       items: [],
       total: 0,
@@ -247,10 +294,51 @@ export function createBridgeStub(
     listNarratives: vi
       .fn<DesktopBridge["listNarratives"]>()
       .mockResolvedValue([]),
+    // 新增检索/纠错的默认空值：需要数据的测试自己覆盖这三个桩。
+    searchHybrid: vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockImplementation(async (input) => ({
+        query: input.query,
+        mode: input.mode ?? "hybrid",
+        count: 0,
+        degraded: false,
+        degradedReason: null,
+        hits: [],
+      })),
+    semanticEntitySearch: vi
+      .fn<DesktopBridge["semanticEntitySearch"]>()
+      .mockImplementation(async (input) => ({
+        query: input.query,
+        kind: input.kind,
+        providerId: "mock",
+        model: "mock-lexical",
+        dimensions: 0,
+        total: 0,
+        hits: [],
+      })),
     getItem: vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(null),
     deleteItem: vi
       .fn<DesktopBridge["deleteItem"]>()
       .mockImplementation(async (itemId) => ({ itemId })),
+    updateItem: vi
+      .fn<DesktopBridge["updateItem"]>()
+      .mockImplementation(async (input) => ({
+        id: input.itemId,
+        title: input.title ?? "测试条目",
+        primaryType: "note",
+        content: "测试正文",
+        tags: [...(input.tags ?? [])],
+        category: input.category,
+        source: { kind: "text", label: "测试桥接" },
+        securityLevel: "normal",
+        cloudPolicy:
+          input.cloudPolicy === "cloud_allowed" ? "cloud_allowed" : "local_only",
+        hasSecret: false,
+        saveMode: "inline",
+        createdAt: "2026-01-02T03:04:05.000Z",
+        updatedAt: "2026-01-02T03:04:05.000Z",
+        revision: input.expectedRevision + 1,
+      })),
     listJobs: vi.fn<DesktopBridge["listJobs"]>().mockResolvedValue([]),
     jobCounts: vi.fn<DesktopBridge["jobCounts"]>().mockResolvedValue({
       queued: 0,
@@ -301,6 +389,9 @@ export function createBridgeStub(
       })),
     narrativesForItem: vi
       .fn<DesktopBridge["narrativesForItem"]>()
+      .mockResolvedValue([]),
+    relationsForItem: vi
+      .fn<DesktopBridge["relationsForItem"]>()
       .mockResolvedValue([]),
     getPipelineModel: vi
       .fn<DesktopBridge["getPipelineModel"]>()

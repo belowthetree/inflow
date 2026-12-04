@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 
-use iw_domain::enums::{CloudPolicy, ItemFormat, JobStatus, JobType, SecurityLevel};
-use iw_domain::ids::{DocumentId, ItemId};
-use iw_domain::models::{Document, Item, JsonMap};
+use iw_domain::enums::{
+    ActorKind, CloudPolicy, ItemFormat, ItemType, JobStatus, JobType, SecurityLevel,
+};
+use iw_domain::ids::{DocumentId, ItemId, RevisionId};
+use iw_domain::models::{Document, Item, JsonMap, Revision};
 use iw_domain::validate::utc_now;
 use iw_domain::{ErrorCode, IwError};
 use iw_jobs::{HandlerRegistry, Job, JobQueue, Worker};
@@ -87,6 +89,12 @@ impl Fixture {
             .claim_next(Utc::now(), 300, None)
             .expect("claim a job")
             .expect("a ready job")
+    }
+
+    fn add_revision(&self, revision: &Revision) {
+        self.db
+            .write(|transaction| repositories::add_revision(transaction, revision))
+            .expect("insert revision");
     }
 
     fn load_item(&self, item: ItemId) -> Item {
@@ -291,6 +299,56 @@ fn stage_row(snapshot: &PipelineRunSnapshot, attempt: u32) -> &PipelineStageRun 
         .iter()
         .find(|run| run.stage_id == "semantic_classification" && run.attempt == attempt)
         .expect("semantic classification stage row")
+}
+
+/// One stage row of the current attempt, whatever the stage id.
+fn stage_row_by_id<'a>(snapshot: &'a PipelineRunSnapshot, stage_id: &str) -> &'a PipelineStageRun {
+    snapshot
+        .stage_runs
+        .iter()
+        .find(|run| run.stage_id == stage_id && run.attempt == 1)
+        .unwrap_or_else(|| panic!("{stage_id} stage row"))
+}
+
+/// The revision patch shape `IwCore::update_item` writes for one correction.
+fn update_item_revision(item: &Item, fields: Value, now: DateTime<Utc>) -> Revision {
+    let mut patch = JsonMap::new();
+    patch.insert(
+        "operation".to_owned(),
+        Value::String("update_item".to_owned()),
+    );
+    patch.insert("fields".to_owned(), fields);
+    Revision::from_parts(
+        RevisionId::new_v7(),
+        item.id(),
+        item.current_revision(),
+        patch,
+        ActorKind::User,
+        now,
+    )
+    .expect("valid update_item revision")
+}
+
+/// The first revision patch of a text capture (`capture_text` + `details`).
+fn capture_text_revision(item: &Item, now: DateTime<Utc>) -> Revision {
+    let mut patch = JsonMap::new();
+    patch.insert(
+        "operation".to_owned(),
+        Value::String("capture_text".to_owned()),
+    );
+    patch.insert(
+        "details".to_owned(),
+        serde_json::json!({ "title": item.title() }),
+    );
+    Revision::from_parts(
+        RevisionId::new_v7(),
+        item.id(),
+        item.current_revision(),
+        patch,
+        ActorKind::User,
+        now,
+    )
+    .expect("valid capture revision")
 }
 
 fn logs_for<'a>(snapshot: &'a PipelineRunSnapshot, event: &str) -> Vec<&'a PipelineLogEntry> {
@@ -1119,6 +1177,148 @@ fn a_stale_item_revision_stops_without_calling_the_model() {
     let stored = fixture.load_item(item.id());
     assert_eq!(stored.category(), Some("并发分类"));
     assert_eq!(stored.current_revision(), 2);
+}
+
+#[test]
+fn a_capture_revision_never_locks_the_classification() {
+    let fixture = Fixture::new();
+    let created = fixed_time();
+    let item = base_item("采集修订条目")
+        .with_current_revision(2)
+        .expect("revision")
+        .with_category(Some("规则分类"))
+        .expect("category")
+        .with_timestamps(created, created)
+        .expect("timestamps");
+    fixture.insert(&item);
+    fixture.add_document(&item, 2, "正文内容不参与锁判定。");
+    // A capture revision is not a human classification edit: it has no `fields`
+    // object at all, so the stage keeps its normal model path.
+    fixture.add_revision(&capture_text_revision(&item, created));
+    let job = fixture.claim_pipeline(item.id());
+
+    let fake = Arc::new(FakeProvider::replying(
+        r#"{"category":"技术","tags":["SQLite"],"rationale":"capture is not a lock"}"#,
+    ));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    assert_eq!(
+        runner.execute(&job).expect("classification completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(fake.call_count(), 1);
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, 1);
+    assert_eq!(result_string(stage, "outcome"), "applied");
+    assert_eq!(result_string(stage, "category"), "技术");
+    assert_eq!(fixture.load_item(item.id()).category(), Some("技术"));
+}
+
+#[test]
+fn a_manual_classification_edit_locks_the_model_out() {
+    let fixture = Fixture::new();
+    let created = fixed_time();
+    let item = Item::from_parts(
+        ItemId::new_v7(),
+        "人工分类条目",
+        ItemType::Note,
+        SecurityLevel::Normal,
+        CloudPolicy::LocalOnly,
+        2,
+        created,
+        created,
+        None,
+        None,
+        Some("人工分类"),
+        &["人工标签".to_owned()],
+        Some("text"),
+    )
+    .expect("valid item");
+    fixture.insert(&item);
+    fixture.add_document(&item, 2, "用户手工改过分类，正文不应再交给模型。");
+    // The exact patch `update_item_use_case` writes: operation + fields.category.
+    fixture.add_revision(&update_item_revision(
+        &item,
+        serde_json::json!({ "category": "人工分类" }),
+        created,
+    ));
+    let job = fixture.claim_pipeline(item.id());
+    assert_eq!(job.item_revision(), Some(2));
+
+    // The remote-provider policy makes the narrative stage skip without a model
+    // call, so any recorded call could only come from the classification stage.
+    let fake = Arc::new(FakeProvider::replying(
+        r#"{"category":"模型分类","tags":["模型标签"],"rationale":"must not run"}"#,
+    ));
+    let registry = PipelineRegistry::builtin().expect("built-in registry");
+    let mut settings = default_settings(&registry.definitions());
+    for stage in &mut settings.stages {
+        if stage.id == "narrative_update" {
+            stage
+                .options
+                .insert("allow_cloud".to_owned(), PipelineSettingValue::Bool(false));
+        }
+    }
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), true);
+
+    assert_eq!(
+        runner.execute(&job).expect("the locked pipeline completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(
+        fake.call_count(),
+        0,
+        "a locked classification must not reach the model"
+    );
+
+    let snapshot = fixture.snapshot(&job);
+    assert_eq!(snapshot.run.status, "succeeded");
+    assert_eq!(snapshot.run.outcome.as_deref(), Some("completed"));
+
+    let stage = stage_row(&snapshot, 1);
+    assert_eq!(stage.status, "skipped");
+    assert_eq!(stage.decision.as_deref(), Some("skip"));
+    assert_eq!(result_reason(stage), "classification_locked");
+
+    let locked_logs = logs_for(&snapshot, "classification_locked");
+    assert_eq!(locked_logs.len(), 1, "one info log records the lock");
+    let log = locked_logs[0];
+    assert_eq!(log.level, "info");
+    let mut keys: Vec<&str> = log.data.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["input_revision", "item_id"]);
+    assert_eq!(
+        log.data["item_id"],
+        serde_json::json!(item.id().to_string())
+    );
+    assert_eq!(log.data["input_revision"], serde_json::json!(2));
+    assert!(
+        !log.message.contains("人工分类"),
+        "the lock log never contains item text"
+    );
+
+    // The manual values survive untouched and the classification never wrote a
+    // revision of its own.
+    let stored = fixture.load_item(item.id());
+    assert_eq!(stored.category(), Some("人工分类"));
+    assert_eq!(
+        stored.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+        ["人工标签"]
+    );
+    assert_eq!(stored.current_revision(), 2);
+    assert_eq!(fixture.revision_rows(item.id()), 1);
+
+    // The later stages still execute: relation_build keeps working and
+    // narrative_update runs its own (cloud-denied) skip path.
+    let relation_stage = stage_row_by_id(&snapshot, "relation_build");
+    assert_eq!(relation_stage.status, "succeeded");
+    assert_eq!(relation_stage.decision.as_deref(), Some("continue"));
+    let narrative_stage = stage_row_by_id(&snapshot, "narrative_update");
+    assert_eq!(narrative_stage.status, "skipped");
+    assert_eq!(narrative_stage.decision.as_deref(), Some("skip"));
+    assert_eq!(result_reason(narrative_stage), "cloud_policy_denied");
 }
 
 #[test]

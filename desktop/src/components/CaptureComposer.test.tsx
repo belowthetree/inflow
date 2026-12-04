@@ -1,0 +1,285 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  CaptureSecretInput,
+  CaptureSecretResult,
+  CaptureTextInput,
+  CaptureTextResult,
+} from "../bridge/types";
+import { CaptureComposer } from "./CaptureComposer";
+
+function makeResult(title: string): CaptureTextResult {
+  return {
+    item: {
+      id: "item-1",
+      title,
+      primaryType: "note",
+      content: "正文",
+      tags: [],
+      source: { kind: "text", label: "测试" },
+      securityLevel: "normal",
+      cloudPolicy: "local_only",
+      hasSecret: false,
+      saveMode: "inline",
+      createdAt: "2026-12-04T10:00:00.000Z",
+      updatedAt: "2026-12-04T10:00:00.000Z",
+      revision: 1,
+    },
+    jobId: "job-1",
+  };
+}
+
+function makeSecretResult(title: string): CaptureSecretResult {
+  const result = makeResult(title);
+  return {
+    item: {
+      ...result.item,
+      id: "secret-item",
+      securityLevel: "private",
+      hasSecret: true,
+    },
+    jobId: null,
+  };
+}
+
+function renderComposer(
+  onCapture = vi.fn<(input: CaptureTextInput) => Promise<CaptureTextResult>>(),
+  onCaptureSecret = vi.fn<
+    (input: CaptureSecretInput) => Promise<CaptureSecretResult>
+  >(),
+) {
+  render(
+    <CaptureComposer
+      onCapture={onCapture}
+      onCaptureSecret={onCaptureSecret}
+      savedHint="已保存"
+    />,
+  );
+  return {
+    onCapture,
+    onCaptureSecret,
+    text: screen.getByLabelText("内容"),
+    title: screen.getByLabelText("标题（可选）"),
+    cloud: screen.getByLabelText("允许云端模型处理这条内容"),
+    submit: screen.getByRole("button", { name: "收入信息库" }),
+  };
+}
+
+describe("CaptureComposer", () => {
+  it("keeps cloud processing off by default and never sends a policy", async () => {
+    const user = userEvent.setup();
+    const { onCapture, text, title, cloud, submit } = renderComposer(
+      vi.fn(async () => makeResult("默认本地")),
+    );
+
+    expect(cloud).not.toBeChecked();
+    await user.type(text, "默认本地的正文");
+    await user.type(title, "默认本地");
+    await user.click(submit);
+
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    const input = onCapture.mock.calls[0][0];
+    expect(input.text).toBe("默认本地的正文");
+    expect(input.title).toBe("默认本地");
+    // `undefined` keeps the core default (`local_only`); the UI must not opt in.
+    expect(input.cloudPolicy).toBeUndefined();
+  });
+
+  it("sends cloud_allowed only when the box is ticked, then clears it", async () => {
+    const user = userEvent.setup();
+    const { onCapture, text, title, cloud, submit } = renderComposer(
+      vi.fn(async () => makeResult("显式云端")),
+    );
+
+    await user.type(text, "显式云端的正文");
+    await user.type(title, "  显式云端  ");
+    await user.click(cloud);
+    expect(cloud).toBeChecked();
+    await user.click(submit);
+
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    const input = onCapture.mock.calls[0][0];
+    expect(input.cloudPolicy).toBe("cloud_allowed");
+    // The title is trimmed and an empty one stays undefined.
+    expect(input.title).toBe("显式云端");
+
+    // A successful capture resets the draft and the opt-in: the next note must
+    // not silently inherit "allow cloud".
+    expect(cloud).not.toBeChecked();
+    expect(text).toHaveValue("");
+    expect(title).toHaveValue("");
+    expect(await screen.findByText(/已收入「显式云端」/)).toBeInTheDocument();
+
+    await user.type(text, "第二条正文");
+    await user.click(submit);
+    expect(onCapture).toHaveBeenCalledTimes(2);
+    expect(onCapture.mock.calls[1][0].cloudPolicy).toBeUndefined();
+  });
+
+  it("refuses an empty note without calling the bridge", async () => {
+    const user = userEvent.setup();
+    const { onCapture, text, cloud, submit } = renderComposer();
+
+    await user.click(cloud);
+    await user.type(text, "   ");
+    await user.click(submit);
+
+    expect(onCapture).not.toHaveBeenCalled();
+    expect(await screen.findByRole("alert")).toHaveTextContent("请输入要保存的内容。");
+    // A rejected capture keeps the choice so the user can fix the text and retry.
+    expect(cloud).toBeChecked();
+  });
+
+  it("shows the bridge error and keeps the draft when the capture fails", async () => {
+    const user = userEvent.setup();
+    const { onCapture, text, cloud, submit } = renderComposer(
+      vi.fn(async () => {
+        throw new Error("validation_error: private content requires cloud_policy = local_only");
+      }),
+    );
+
+    await user.type(text, "会失败的正文");
+    await user.click(cloud);
+    await user.click(submit);
+
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("alert")).toHaveTextContent("private content requires");
+    expect(text).toHaveValue("会失败的正文");
+    expect(cloud).toBeChecked();
+  });
+});
+
+describe("CaptureComposer 密码模式", () => {
+  it("提交调 captureSecret、不传 cloudPolicy，密码框为 password 且成功后清空", async () => {
+    const user = userEvent.setup();
+    localStorage.clear();
+    const onCapture = vi.fn<
+      (input: CaptureTextInput) => Promise<CaptureTextResult>
+    >();
+    const onCaptureSecret = vi.fn<
+      (input: CaptureSecretInput) => Promise<CaptureSecretResult>
+    >(async () => makeSecretResult("银行"));
+    renderComposer(onCapture, onCaptureSecret);
+
+    await user.click(screen.getByRole("button", { name: "密码" }));
+    expect(screen.getByRole("button", { name: "密码" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const description = screen.getByLabelText("描述");
+    const secret = screen.getByLabelText("密码");
+    // 描述复用收入正文的 id，密钥是独立输入。
+    expect(description).toHaveAttribute("id", "capture-text");
+    expect(secret).toHaveAttribute("id", "capture-secret");
+    // 密码框必须是掩码输入且不参与浏览器自动填充。
+    expect(secret).toHaveAttribute("type", "password");
+    expect(secret).toHaveAttribute("autocomplete", "new-password");
+    // 密码模式不渲染云端复选框：密钥条目缺省 private + local_only。
+    expect(
+      screen.queryByLabelText("允许云端模型处理这条内容"),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector("#capture-cloud")).toBeNull();
+
+    await user.type(description, "  银行登录  ");
+    await user.type(screen.getByLabelText("标题（可选）"), "  银行  ");
+    await user.type(secret, "s3cret-pass");
+    expect(secret).toHaveValue("s3cret-pass");
+    // 明文不落 localStorage。
+    expect(localStorage.length).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+
+    expect(onCaptureSecret).toHaveBeenCalledTimes(1);
+    expect(onCapture).not.toHaveBeenCalled();
+    const input = onCaptureSecret.mock.calls[0][0];
+    expect(input).toEqual({
+      description: "银行登录",
+      secret: "s3cret-pass",
+      title: "银行",
+    });
+    expect(input).not.toHaveProperty("cloudPolicy");
+    expect(await screen.findByText(/已收入「银行」/)).toBeInTheDocument();
+    // 成功后立即清空描述、标题与密码。
+    expect(screen.getByLabelText("描述")).toHaveValue("");
+    expect(screen.getByLabelText("标题（可选）")).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("");
+    expect(localStorage.length).toBe(0);
+
+    // 切换模式也会清空上一次的成功反馈。
+    await user.click(screen.getByRole("button", { name: "普通" }));
+    expect(screen.queryByText(/已收入「银行」/)).not.toBeInTheDocument();
+  });
+
+  it("不渲染云端复选框；切换模式清空错误、反馈与密钥", async () => {
+    const user = userEvent.setup();
+    const onCaptureSecret = vi.fn<
+      (input: CaptureSecretInput) => Promise<CaptureSecretResult>
+    >(async () => makeSecretResult("银行"));
+    renderComposer(vi.fn(), onCaptureSecret);
+
+    await user.click(screen.getByRole("button", { name: "密码" }));
+    expect(
+      screen.queryByLabelText("允许云端模型处理这条内容"),
+    ).not.toBeInTheDocument();
+
+    // 空描述：本地报错，不调用桥接。
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "请输入用于检索的描述。",
+    );
+    expect(onCaptureSecret).not.toHaveBeenCalled();
+
+    await user.type(screen.getByLabelText("描述"), "银行登录");
+    await user.type(screen.getByLabelText("密码"), "临时密码");
+
+    await user.click(screen.getByRole("button", { name: "普通" }));
+    // 错误与反馈清空，明文不留在 state。
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("内容")).toBeInTheDocument();
+    const cloud = screen.getByLabelText("允许云端模型处理这条内容");
+    expect(cloud).not.toBeChecked();
+    expect(document.querySelector("#capture-cloud")).toBe(cloud);
+
+    await user.click(screen.getByRole("button", { name: "密码" }));
+    expect(screen.getByLabelText("密码")).toHaveValue("");
+  });
+
+  it("缺少描述或密码时都不调用桥接", async () => {
+    const user = userEvent.setup();
+    const onCaptureSecret = vi.fn<
+      (input: CaptureSecretInput) => Promise<CaptureSecretResult>
+    >(async () => makeSecretResult("银行"));
+    renderComposer(vi.fn(), onCaptureSecret);
+
+    await user.click(screen.getByRole("button", { name: "密码" }));
+    await user.type(screen.getByLabelText("描述"), "银行登录");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("请输入密码。");
+    expect(onCaptureSecret).not.toHaveBeenCalled();
+  });
+
+  it("密码收入失败显示真实错误并保留输入", async () => {
+    const user = userEvent.setup();
+    const onCaptureSecret = vi.fn<
+      (input: CaptureSecretInput) => Promise<CaptureSecretResult>
+    >(async () => {
+      throw new Error("validation_error: description too long");
+    });
+    renderComposer(vi.fn(), onCaptureSecret);
+
+    await user.click(screen.getByRole("button", { name: "密码" }));
+    await user.type(screen.getByLabelText("描述"), "银行登录");
+    await user.type(screen.getByLabelText("密码"), "s3cret-pass");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "validation_error: description too long",
+    );
+    // 失败不伪造成功，保留草稿便于改正后重试。
+    expect(screen.getByLabelText("密码")).toHaveValue("s3cret-pass");
+    expect(screen.getByLabelText("描述")).toHaveValue("银行登录");
+  });
+});

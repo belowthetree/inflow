@@ -154,9 +154,16 @@ function pipelineRun(
   };
 }
 
+/**
+ * 任务详情夹具。
+ *
+ * 缺省来源是**终态**任务：详情模态窗会对进行中的任务每 1.5 秒静默重读
+ * （`useJobDetailsCache`），用终态夹具才能让「读取次数」类断言不受轮询影响；
+ * 需要进行中行为的用例显式传入 `queued` / `running` 来源。
+ */
 function jobDetails(
   overrides: Partial<JobDetails> = {},
-  source: BackgroundJob = job(),
+  source: BackgroundJob = job({ status: "succeeded" }),
 ): JobDetails {
   return { job: source, pipeline: null, ...overrides };
 }
@@ -766,6 +773,80 @@ describe("TaskCenter", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("流水线运行")).not.toBeInTheDocument();
     expect(onLoadDetails).toHaveBeenCalledWith("job-1");
+  });
+
+  it("排队中的流水线任务详情说明工序记录会在开始后出现", async () => {
+    const user = userEvent.setup();
+    const queued = job({
+      id: "job-pipeline",
+      type: "process_pipeline",
+      status: "queued",
+      progress: 0,
+    });
+    const onLoadDetails = vi
+      .fn<(jobId: string) => Promise<JobDetails>>()
+      .mockResolvedValue(jobDetails({}, queued));
+    renderCenter({
+      jobs: [queued],
+      counts: { ...zeroCounts, queued: 1 },
+      onLoadDetails,
+    });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(
+      await screen.findByText("流水线任务尚未开始，工序记录会在开始后出现。"),
+    ).toBeInTheDocument();
+    // 不能把排队中的流水线任务误判成“不是流水线任务”。
+    expect(
+      screen.queryByText("该任务不是流水线任务，没有工序记录。"),
+    ).not.toBeInTheDocument();
+    expect(onLoadDetails).toHaveBeenCalledWith("job-pipeline");
+  });
+
+  it("运行中的流水线任务详情说明工序记录会在完成后出现", async () => {
+    const user = userEvent.setup();
+    const running = job({
+      id: "job-pipeline",
+      type: "process_pipeline",
+      status: "running",
+      progress: 40,
+    });
+    const onLoadDetails = vi
+      .fn<(jobId: string) => Promise<JobDetails>>()
+      .mockResolvedValue(jobDetails({}, running));
+    renderCenter({ jobs: [running], onLoadDetails });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(
+      await screen.findByText("流水线任务正在运行，工序记录会在完成后出现。"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("该任务不是流水线任务，没有工序记录。"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("已结束的流水线任务没有工序记录时仍如实说明", async () => {
+    const user = userEvent.setup();
+    const succeeded = job({
+      id: "job-pipeline",
+      type: "process_pipeline",
+      status: "succeeded",
+      progress: 100,
+    });
+    const onLoadDetails = vi
+      .fn<(jobId: string) => Promise<JobDetails>>()
+      .mockResolvedValue(jobDetails({}, succeeded));
+    renderCenter({
+      jobs: [succeeded],
+      counts: { ...zeroCounts, succeeded: 1 },
+      onLoadDetails,
+    });
+
+    await user.click(screen.getByRole("tab", { name: "全部" }));
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    expect(
+      await screen.findByText("该任务不是流水线任务，没有工序记录。"),
+    ).toBeInTheDocument();
   });
 
   it("详情读取失败显示错误，并可重试当前任务", async () => {

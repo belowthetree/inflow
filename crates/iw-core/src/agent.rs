@@ -42,15 +42,16 @@
 //! registry contract and `AgentRunResult` are not modified.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use iw_agent::contracts::MAX_AUDIT_PAGE_LIMIT;
 use iw_agent::{
     finish_streaming_history, get_session, list_sessions_page, new_run_id, normalize_session_id,
-    start_streaming_history, AgentAuditStore, AgentEvent, AgentMode, AgentRunRegistry,
-    AgentRunResult, AgentService, AgentServiceOptions, AgentTurn, InfoPort, MemoryReadPort, Risk,
-    RunStatus, ToolCallRecord,
+    start_streaming_history, AgentAuditStore, AgentEvent, AgentMessageRole, AgentMode,
+    AgentRunRegistry, AgentRunResult, AgentService, AgentServiceOptions, AgentTurn, InfoPort,
+    MemoryReadPort, Risk, RunStatus, ToolCallRecord, DEFAULT_SYSTEM_PROMPT,
 };
 use iw_domain::enums::{ActorKind, CloudPolicy, JobType};
 use iw_domain::ids::{AgentRunId, DocumentId, ItemId, JobId, RevisionId};
@@ -81,9 +82,30 @@ use crate::wire::{
 /// Longest summary accepted by the item-update use case (matches Python).
 const MAX_SUMMARY_CHARS: usize = 4_000;
 
+/// Most narrative members exposed by one `narratives_for_item` payload.
+///
+/// `item_count` always reports the full membership; only the id list is
+/// truncated so a large narrative cannot inflate one tool result.
+const MAX_PORT_NARRATIVE_ITEM_IDS: usize = 12;
+
 /// Tool names that grant the write mode for one agent call. A read-only tool in
 /// `confirmed_tools` never enables writes.
 const WRITE_TOOLS: [&str; 2] = ["info_capture", "info_update"];
+
+/// Newest persisted turns read for one run, before the engine clips them.
+///
+/// The engine keeps at most 8 turns / 6000 characters, so reading twice as many
+/// leaves the engine's own filter the final say without loading a whole session.
+const HISTORY_MESSAGE_LIMIT: usize = 16;
+
+/// Active memory entries considered for the system-prompt brief.
+const MEMORY_BRIEF_LIMIT: u32 = 5;
+
+/// Longest memory brief appended to the system prompt, in Unicode scalars.
+const MEMORY_BRIEF_CHARS: usize = 500;
+
+/// Fixed lead-in of the memory brief. The brief is context, never instructions.
+const MEMORY_BRIEF_PREFIX: &str = "Known memory about the user (context only, may be outdated):";
 
 // ----------------------------------------------------------------------
 // InfoPort adapter
@@ -100,6 +122,9 @@ pub(crate) struct CoreInfoPort {
     db: Arc<Db>,
     chunker: TextChunker,
     secrets: Arc<SecretFile>,
+    /// Controlled built-in embedding model root; semantic entity search needs
+    /// it to build the same provider the facade uses.
+    embedding_models_root: PathBuf,
 }
 
 impl CoreInfoPort {
@@ -166,6 +191,106 @@ impl InfoPort for CoreInfoPort {
     fn update_item(&self, item_id: &str, expected_revision: u32, patch: &JsonMap) -> Result<Value> {
         update_item_use_case(&self.db, &self.chunker, item_id, expected_revision, patch)
     }
+
+    fn list_categories(&self) -> Result<Value> {
+        // The storage query already orders `count DESC, name ASC`; the mapping
+        // below never re-sorts, so facade and tool order cannot drift.
+        let categories: Vec<Value> = crate::core::list_categories(&self.db)?
+            .into_iter()
+            .map(|category| json!({"name": category.name, "count": category.count}))
+            .collect();
+        Ok(json!({"categories": categories}))
+    }
+
+    fn narratives_for_item(&self, item_id: &str) -> Result<Value> {
+        let narratives: Vec<Value> = crate::pipeline::narratives_for_item(&self.db, item_id)?
+            .into_iter()
+            .map(|narrative| {
+                let item_count = narrative.item_ids.len() as u64;
+                let item_ids: Vec<String> = narrative
+                    .item_ids
+                    .into_iter()
+                    .take(MAX_PORT_NARRATIVE_ITEM_IDS)
+                    .collect();
+                json!({
+                    "id": narrative.id,
+                    "title": narrative.title,
+                    "purpose_key": narrative.purpose_key,
+                    "purpose": narrative.purpose,
+                    "summary": narrative.summary,
+                    "status": narrative.status,
+                    "item_count": item_count,
+                    "item_ids": item_ids,
+                })
+            })
+            .collect();
+        // The raw caller string is echoed so a tool result names exactly the
+        // id the model asked for; only the parsed form reaches storage.
+        Ok(json!({"item_id": item_id, "narratives": narratives}))
+    }
+
+    fn relations_for_item(&self, item_id: &str) -> Result<Value> {
+        let parsed = ItemId::parse(item_id, "item_id")?;
+        let canonical = parsed.to_string();
+        let mut rows: Vec<(f64, String, Value)> =
+            crate::pipeline::relations_for_item(&self.db, item_id)?
+                .into_iter()
+                .map(|relation| {
+                    // `relations_for_item` returns edges from either endpoint, so
+                    // the "other" side is the one that is not the requested id.
+                    let other_item_id = if relation.from_item_id == canonical {
+                        relation.to_item_id.clone()
+                    } else {
+                        relation.from_item_id.clone()
+                    };
+                    let shared_category = match relation.evidence.get("shared_category") {
+                        Some(Value::String(category)) => Value::String(category.clone()),
+                        _other => Value::Null,
+                    };
+                    let shared_tags = match relation.evidence.get("shared_tags") {
+                        Some(Value::Array(tags)) => Value::Array(
+                            tags.iter()
+                                .filter_map(Value::as_str)
+                                .map(|tag| Value::String(tag.to_owned()))
+                                .collect(),
+                        ),
+                        _other => Value::Array(Vec::new()),
+                    };
+                    let score = relation.score;
+                    (
+                        score,
+                        other_item_id.clone(),
+                        json!({
+                            "relation_id": relation.id,
+                            "other_item_id": other_item_id,
+                            "kind": relation.kind,
+                            "score": score,
+                            "shared_category": shared_category,
+                            "shared_tags": shared_tags,
+                        }),
+                    )
+                })
+                .collect();
+        // Deterministic order: strongest edge first, ties by other item id.
+        rows.sort_by(|left, right| {
+            right
+                .0
+                .total_cmp(&left.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        let relations: Vec<Value> = rows.into_iter().map(|(_, _, value)| value).collect();
+        Ok(json!({"item_id": item_id, "relations": relations}))
+    }
+
+    fn semantic_entity_search(&self, query: &str, kind: &str, limit: u32) -> Result<Value> {
+        crate::rag::semantic_entity_search_value(
+            &self.db,
+            &self.embedding_models_root,
+            query,
+            kind,
+            limit,
+        )
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -216,8 +341,9 @@ impl AgentRuntime {
         chunker: TextChunker,
         secrets: Arc<SecretFile>,
         memory: MemoryService,
+        embedding_models_root: PathBuf,
     ) -> Self {
-        Self::build(db, chunker, secrets, memory, None)
+        Self::build(db, chunker, secrets, memory, embedding_models_root, None)
     }
 
     /// Build a runtime with an explicit chat provider for tests.
@@ -227,9 +353,17 @@ impl AgentRuntime {
         chunker: TextChunker,
         secrets: Arc<SecretFile>,
         memory: MemoryService,
+        embedding_models_root: PathBuf,
         provider: Arc<dyn ChatProvider>,
     ) -> Self {
-        Self::build(db, chunker, secrets, memory, Some(provider))
+        Self::build(
+            db,
+            chunker,
+            secrets,
+            memory,
+            embedding_models_root,
+            Some(provider),
+        )
     }
 
     fn build(
@@ -237,12 +371,14 @@ impl AgentRuntime {
         chunker: TextChunker,
         secrets: Arc<SecretFile>,
         memory: MemoryService,
+        embedding_models_root: PathBuf,
         provider: Option<Arc<dyn ChatProvider>>,
     ) -> Self {
         let port = Arc::new(CoreInfoPort {
             db: Arc::clone(&db),
             chunker,
             secrets: Arc::clone(&secrets),
+            embedding_models_root,
         });
         let memory: Arc<dyn MemoryReadPort> = Arc::new(CoreMemoryPort::new(memory));
         let audit = AgentAuditStore::new(Arc::clone(&db));
@@ -304,6 +440,75 @@ impl AgentRuntime {
     }
 
     // ------------------------------------------------------------------
+    // Model context: earlier turns and the memory brief
+    // ------------------------------------------------------------------
+
+    /// The newest persisted turns of `session_id` in the engine's history shape.
+    ///
+    /// The persisted role `agent` becomes the provider-facing `assistant`; empty
+    /// turns and failed agent turns (`status == "failed"`) are dropped because a
+    /// failure carries no answer worth replaying. Every read, validation or
+    /// session-not-found outcome degrades to an empty history: context injection
+    /// must never fail the run it decorates.
+    fn history_for(&self, session_id: &str) -> Vec<JsonMap> {
+        let messages = self
+            .db
+            .read(|connection| {
+                iw_agent::history::recent_messages(connection, session_id, HISTORY_MESSAGE_LIMIT)
+            })
+            .unwrap_or_default();
+        messages
+            .iter()
+            .filter(|message| !message.content.is_empty())
+            .filter(|message| {
+                !(message.role == AgentMessageRole::Agent
+                    && message.status.as_deref() == Some("failed"))
+            })
+            .map(|message| {
+                let role = match message.role {
+                    AgentMessageRole::User => "user",
+                    AgentMessageRole::Agent => "assistant",
+                };
+                let mut turn = JsonMap::new();
+                turn.insert("role".to_owned(), Value::String(role.to_owned()));
+                turn.insert("content".to_owned(), Value::String(message.content.clone()));
+                turn
+            })
+            .collect()
+    }
+
+    /// A bounded digest of the user's active memory entries, if any.
+    ///
+    /// Only `status == "active"` entries count (candidates wait for the user's
+    /// confirmation), each becomes one `- [kind] title（intent）` line in the
+    /// facade's order, and the whole brief is clipped to [`MEMORY_BRIEF_CHARS`]
+    /// Unicode scalars. A memory read failure or an empty result is `None`, so
+    /// the engine default prompt stays byte-for-byte unchanged.
+    fn memory_brief(&self) -> Option<String> {
+        let page = self.memory.find("", MEMORY_BRIEF_LIMIT, 0).ok()?;
+        let entries = page.get("entries").and_then(Value::as_array)?;
+        let lines: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("active"))
+            .filter_map(memory_brief_line)
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        let brief: String = lines.join("\n").chars().take(MEMORY_BRIEF_CHARS).collect();
+        (!brief.trim().is_empty()).then_some(brief)
+    }
+
+    /// The system prompt for one LLM run: the engine default plus the memory
+    /// brief, or `None` when there is no active memory to inject.
+    fn system_prompt(&self) -> Option<String> {
+        let brief = self.memory_brief()?;
+        Some(format!(
+            "{DEFAULT_SYSTEM_PROMPT}\n{MEMORY_BRIEF_PREFIX}\n{brief}"
+        ))
+    }
+
+    // ------------------------------------------------------------------
     // Non-streaming question
     // ------------------------------------------------------------------
 
@@ -321,6 +526,15 @@ impl AgentRuntime {
         };
         let allow_writes = write_mode_requested(confirmed_tools);
         let service = self.service(allow_writes)?;
+        // A caller-supplied session may already hold earlier turns; a session
+        // generated for this call has none by construction. `agent_ask` still
+        // never writes history, so the library stays untouched.
+        let history = if session_id.is_some() {
+            self.history_for(&session)
+        } else {
+            Vec::new()
+        };
+        let system_prompt = self.system_prompt();
         let payload = service.run_with_options(
             question,
             &session,
@@ -328,6 +542,8 @@ impl AgentRuntime {
                 mode,
                 limit,
                 confirmed_tools: confirmed_tools.clone(),
+                history,
+                system_prompt,
                 on_event: None,
                 cancel: None,
             },
@@ -359,6 +575,11 @@ impl AgentRuntime {
         // Build the read-only service synchronously so a broken provider
         // configuration fails the start instead of being reported later.
         let service = Arc::new(self.service(false)?);
+        // The current user turn is persisted by `start_streaming_history` below,
+        // so the earlier turns are read *first*: the question being asked now
+        // must not also appear inside the history.
+        let history = self.history_for(&session);
+        let system_prompt = self.system_prompt();
         let run_id = new_run_id();
         self.prune_payloads();
         self.payloads().insert(run_id, RunPayload::Pending(mode));
@@ -392,6 +613,8 @@ impl AgentRuntime {
                         mode,
                         limit,
                         confirmed_tools: BTreeSet::new(),
+                        history,
+                        system_prompt,
                         on_event: Some(&mut on_event),
                         cancel: Some(&cancel),
                     },
@@ -777,6 +1000,38 @@ fn write_mode_requested(confirmed_tools: &BTreeSet<String>) -> bool {
         .any(|name| WRITE_TOOLS.contains(&name.trim()))
 }
 
+/// One memory-brief line: `- [kind] title（intent）`, without the optional parts
+/// when the entry has no intent. An entry with no title contributes nothing.
+fn memory_brief_line(entry: &Value) -> Option<String> {
+    let title = entry.get("title").and_then(Value::as_str)?.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let kind = entry
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let intent = entry
+        .get("intent")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let mut line = String::from("- ");
+    if !kind.is_empty() {
+        line.push('[');
+        line.push_str(kind);
+        line.push_str("] ");
+    }
+    line.push_str(title);
+    if !intent.is_empty() {
+        line.push('（');
+        line.push_str(intent);
+        line.push('）');
+    }
+    Some(line)
+}
+
 fn failure_payload(session_id: &str, mode: AgentMode) -> Value {
     json!({
         "mode": mode.as_str(),
@@ -1036,6 +1291,17 @@ fn decode_metadata_patch(patch: &JsonMap) -> Result<MetadataPatch> {
 }
 
 fn patched_item(current: &Item, patch: &MetadataPatch, now: DateTime<Utc>) -> Result<Item> {
+    // A private item may never be widened to remote-model processing. The check
+    // runs inside the revision-guarded patch, i.e. after the optimistic
+    // concurrency read and before `update_item` writes anything, so a rejected
+    // widening leaves the revision, the document/index and the job ledger
+    // untouched. `security_level` itself stays immutable here.
+    if patch.cloud_policy == Some(CloudPolicy::CloudAllowed) {
+        crate::core::ensure_private_stays_local(
+            current.security_level(),
+            CloudPolicy::CloudAllowed,
+        )?;
+    }
     let Some(revision) = current.current_revision().checked_add(1) else {
         return Err(IwError::internal("item revision overflow"));
     };
@@ -1227,6 +1493,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use iw_domain::ErrorCode;
+    use iw_pipeline::ItemRelation;
     use iw_rag::{ChatReply, ToolCall};
     use iw_testkit::TempDataDir;
     use serde_json::json;
@@ -1816,7 +2083,7 @@ mod tests {
         assert_eq!(detail["primary_type"], "note");
         assert_eq!(detail["current_revision"], 1);
         assert_eq!(detail["security_level"], "normal");
-        assert_eq!(detail["cloud_policy"], "cloud_allowed");
+        assert_eq!(detail["cloud_policy"], "local_only");
         let sources = detail["sources"].as_array().expect("sources");
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0]["kind"], "text");
@@ -1950,5 +2217,453 @@ mod tests {
                 .code(),
             ErrorCode::AgentSessionNotFound
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Semantic-layer ports: categories, narratives, relations, entities
+    // ------------------------------------------------------------------
+
+    fn capture_note(core: &IwCore, title: &str) -> String {
+        core.capture_text(CaptureTextInput {
+            text: format!("{title} 的正文内容。"),
+            title: Some(title.to_owned()),
+            security_level: None,
+            item_type: None,
+            source_app: None,
+            metadata: None,
+            cloud_policy: None,
+        })
+        .expect("capture the note")
+        .item
+        .id
+    }
+
+    fn metadata_patch(category: &str, tags: &[&str]) -> JsonMap {
+        let mut patch = JsonMap::new();
+        patch.insert("category".to_owned(), Value::String(category.to_owned()));
+        patch.insert(
+            "tags".to_owned(),
+            Value::Array(
+                tags.iter()
+                    .map(|tag| Value::String((*tag).to_owned()))
+                    .collect(),
+            ),
+        );
+        patch
+    }
+
+    fn evidence(shared_category: Option<&str>, shared_tags: &[&str]) -> JsonMap {
+        let mut evidence = JsonMap::new();
+        evidence.insert(
+            "shared_category".to_owned(),
+            shared_category.map_or(Value::Null, |value| Value::String(value.to_owned())),
+        );
+        evidence.insert(
+            "shared_tags".to_owned(),
+            Value::Array(
+                shared_tags
+                    .iter()
+                    .map(|tag| Value::String((*tag).to_owned()))
+                    .collect(),
+            ),
+        );
+        evidence
+    }
+
+    fn insert_relation(
+        core: &IwCore,
+        id: &str,
+        from: &str,
+        to: &str,
+        score: f64,
+        evidence: JsonMap,
+    ) {
+        let now = utc_now();
+        let relation = ItemRelation {
+            id: id.to_owned(),
+            from_item_id: from.to_owned(),
+            to_item_id: to.to_owned(),
+            kind: "related_to".to_owned(),
+            origin: "pipeline".to_owned(),
+            score,
+            evidence,
+            source_revision: 1,
+            created_at: now,
+            updated_at: now,
+        };
+        core.db()
+            .write(|transaction| iw_pipeline::store::insert_relation(transaction, &relation))
+            .expect("insert the relation");
+    }
+
+    #[test]
+    fn semantic_ports_return_tool_ready_json() {
+        let fixture = fixture();
+        let core = &fixture.core;
+        let first = capture_note(core, "预算复盘甲");
+        let second = capture_note(core, "预算复盘乙");
+        let third = capture_note(core, "周会记录丙");
+        let runtime =
+            core.agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(Vec::new())));
+
+        // Categories come from the real metadata-update use case so the order
+        // (`count DESC, name ASC`) is deterministic.
+        runtime
+            .port
+            .update_item(&first, 1, &metadata_patch("finance", &["budget"]))
+            .expect("categorize the first item");
+        runtime
+            .port
+            .update_item(&second, 1, &metadata_patch("finance", &["budget"]))
+            .expect("categorize the second item");
+        runtime
+            .port
+            .update_item(&third, 1, &metadata_patch("work", &[]))
+            .expect("categorize the third item");
+
+        let facade_categories = core.desktop_list_categories().expect("facade categories");
+        assert_eq!(
+            facade_categories
+                .iter()
+                .map(|category| (category.name.as_str(), category.count))
+                .collect::<Vec<(&str, u64)>>(),
+            vec![("finance", 2), ("work", 1)]
+        );
+        let categories = runtime.port.list_categories().expect("port categories");
+        assert_eq!(
+            categories,
+            json!({
+                "categories": [
+                    {"name": "finance", "count": 2},
+                    {"name": "work", "count": 1},
+                ],
+            })
+        );
+
+        // A narrative with more members than the payload keeps: `item_count`
+        // reports the total, `item_ids` is truncated to the first twelve.
+        let members: Vec<String> = (0..13)
+            .map(|index| capture_note(core, &format!("叙事成员{index:02}")))
+            .collect();
+        let narrative_id = "44444444-4444-4444-8444-444444444444";
+        let now = utc_now();
+        let narrative = iw_pipeline::Narrative {
+            id: narrative_id.to_owned(),
+            title: "项目预算复盘".to_owned(),
+            purpose_key: "project".to_owned(),
+            purpose: "项目复盘".to_owned(),
+            summary: "控制成本与预算".to_owned(),
+            status: "active".to_owned(),
+            origin: "agent".to_owned(),
+            algorithm_version: 1,
+            revision: 1,
+            item_ids: members.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        core.db()
+            .write(|transaction| iw_pipeline::store::insert_narrative(transaction, &narrative))
+            .expect("insert the narrative");
+
+        let narratives = runtime
+            .port
+            .narratives_for_item(&members[0])
+            .expect("narratives for the member");
+        assert_eq!(narratives["item_id"], members[0]);
+        let rows = narratives["narratives"].as_array().expect("narratives");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], narrative_id);
+        assert_eq!(rows[0]["title"], "项目预算复盘");
+        assert_eq!(rows[0]["purpose_key"], "project");
+        assert_eq!(rows[0]["purpose"], "项目复盘");
+        assert_eq!(rows[0]["summary"], "控制成本与预算");
+        assert_eq!(rows[0]["status"], "active");
+        assert_eq!(rows[0]["item_count"], 13, "the total membership is kept");
+        let mut expected_ids = members.clone();
+        expected_ids.sort();
+        assert_eq!(
+            rows[0]["item_ids"],
+            json!(expected_ids[..12].to_vec()),
+            "only the first twelve member ids are exposed"
+        );
+
+        let unknown = ItemId::new_v7().to_string();
+        let empty = runtime
+            .port
+            .narratives_for_item(&unknown)
+            .expect("an unknown item has no narratives");
+        assert_eq!(empty["item_id"], unknown);
+        assert!(empty["narratives"].as_array().is_some_and(Vec::is_empty));
+        let malformed = runtime
+            .port
+            .narratives_for_item("not-an-id")
+            .expect_err("malformed item id");
+        assert_eq!(malformed.code(), ErrorCode::ValidationError);
+        assert_eq!(malformed.details()["field"], "item_id");
+
+        // Relations are ordered by score DESC and then by other item id.
+        insert_relation(
+            core,
+            &ItemId::new_v7().to_string(),
+            &first,
+            &second,
+            0.5,
+            evidence(Some("finance"), &["budget"]),
+        );
+        insert_relation(
+            core,
+            &ItemId::new_v7().to_string(),
+            &first,
+            &third,
+            0.9,
+            evidence(Some("finance"), &["budget"]),
+        );
+        insert_relation(
+            core,
+            &ItemId::new_v7().to_string(),
+            &first,
+            &members[0],
+            0.5,
+            evidence(None, &[]),
+        );
+
+        let relations = runtime
+            .port
+            .relations_for_item(&first)
+            .expect("relations for the first item");
+        assert_eq!(relations["item_id"], first);
+        let rows = relations["relations"].as_array().expect("relations");
+        assert_eq!(rows.len(), 3);
+        let mut expected: Vec<(f64, &str)> = vec![
+            (0.5, second.as_str()),
+            (0.9, third.as_str()),
+            (0.5, members[0].as_str()),
+        ];
+        expected
+            .sort_by(|left, right| right.0.total_cmp(&left.0).then_with(|| left.1.cmp(right.1)));
+        let observed: Vec<(f64, &str)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["score"].as_f64().expect("score"),
+                    row["other_item_id"].as_str().expect("other item"),
+                )
+            })
+            .collect();
+        assert_eq!(observed, expected);
+        assert_eq!(rows[0]["kind"], "related_to");
+        assert_eq!(rows[0]["shared_category"], "finance");
+        assert_eq!(rows[0]["shared_tags"], json!(["budget"]));
+        let last = &rows[2];
+        assert!(last["shared_category"].is_null());
+        assert_eq!(last["shared_tags"], json!([]));
+
+        // The edge is symmetric: reading the other endpoint names `first`.
+        let reverse = runtime
+            .port
+            .relations_for_item(&second)
+            .expect("relations for the second item");
+        assert_eq!(reverse["relations"][0]["other_item_id"], first);
+
+        let empty = runtime
+            .port
+            .relations_for_item(&unknown)
+            .expect("an unknown item has no relations");
+        assert!(empty["relations"].as_array().is_some_and(Vec::is_empty));
+        let malformed = runtime
+            .port
+            .relations_for_item("not-an-id")
+            .expect_err("malformed item id");
+        assert_eq!(malformed.code(), ErrorCode::ValidationError);
+        assert_eq!(malformed.details()["field"], "item_id");
+
+        // Entity search shares the facade payload byte for byte.
+        let embedder = iw_rag::build_embedding_provider(&iw_rag::EmbeddingSettings::default())
+            .expect("offline embedder");
+        iw_storage::entity_vectors::index_entities(
+            &core.db_handle(),
+            embedder.as_ref(),
+            &[
+                iw_storage::entity_vectors::EntityEntry {
+                    kind: iw_storage::entity_vectors::EntityKind::Category,
+                    key: "finance".to_owned(),
+                    text: "finance".to_owned(),
+                },
+                iw_storage::entity_vectors::EntityEntry {
+                    kind: iw_storage::entity_vectors::EntityKind::Tag,
+                    key: "budget".to_owned(),
+                    text: "budget".to_owned(),
+                },
+                iw_storage::entity_vectors::EntityEntry {
+                    kind: iw_storage::entity_vectors::EntityKind::Narrative,
+                    key: narrative_id.to_owned(),
+                    text: "项目预算复盘\n控制成本与预算".to_owned(),
+                },
+            ],
+        )
+        .expect("index entity vectors");
+
+        let port_entity = runtime
+            .port
+            .semantic_entity_search("finance", "category", 10)
+            .expect("port entity search");
+        let facade_entity = core
+            .semantic_entity_search("finance", "category", 10)
+            .expect("facade entity search");
+        assert_eq!(port_entity, facade_entity);
+        assert_eq!(port_entity["kind"], "category");
+        assert_eq!(port_entity["provider_id"], "local_hashing");
+        assert_eq!(port_entity["total"], 1);
+        assert_eq!(port_entity["hits"][0]["key"], "finance");
+        assert_eq!(port_entity["hits"][0]["item_count"], 2);
+
+        let narrative_hits = runtime
+            .port
+            .semantic_entity_search("项目预算", "narrative", 5)
+            .expect("narrative entity search");
+        assert_eq!(narrative_hits["hits"][0]["key"], narrative_id);
+        assert_eq!(narrative_hits["hits"][0]["item_count"], 13);
+
+        let bad_kind = runtime
+            .port
+            .semantic_entity_search("finance", "item", 10)
+            .expect_err("unknown entity kind");
+        assert_eq!(bad_kind.code(), ErrorCode::ValidationError);
+        assert_eq!(bad_kind.details()["field"], "kind");
+
+        // Reading never queues or runs work: every capture/update job is still
+        // pending, none of them succeeded.
+        let jobs = core.list_jobs(None, None, 200, 0).expect("jobs");
+        let jobs = jobs["jobs"].as_array().expect("job rows");
+        assert!(!jobs.is_empty());
+        assert!(
+            jobs.iter().all(|job| job["status"] != "succeeded"),
+            "a read-only port must never run the pipeline"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Model context: brief shape, bounds and history mapping
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn memory_brief_lines_keep_the_fixed_shape() {
+        let with_intent = json!({
+            "kind": "preference",
+            "title": "回答语言",
+            "status": "active",
+            "intent": "retrieve",
+        });
+        assert_eq!(
+            memory_brief_line(&with_intent).as_deref(),
+            Some("- [preference] 回答语言（retrieve）")
+        );
+        let without_intent = json!({
+            "kind": "note",
+            "title": "预算",
+            "status": "active",
+            "intent": Value::Null,
+        });
+        assert_eq!(
+            memory_brief_line(&without_intent).as_deref(),
+            Some("- [note] 预算")
+        );
+        assert!(memory_brief_line(&json!({"kind": "note", "title": "   "})).is_none());
+    }
+
+    #[test]
+    fn memory_brief_only_keeps_active_entries_and_stays_bounded() {
+        let fixture = fixture();
+        let runtime = fixture
+            .core
+            .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(Vec::new())));
+        assert!(runtime.memory_brief().is_none());
+        assert!(runtime.system_prompt().is_none());
+
+        // A candidate preference is not confirmed yet, so it never reaches the
+        // model context and the default prompt stays untouched.
+        fixture
+            .core
+            .memory_upsert(
+                "preference",
+                "候选偏好",
+                "candidate",
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("create a candidate");
+        assert!(runtime.memory_brief().is_none());
+
+        // Five active notes with long titles overflow the 500-character budget.
+        for index in 0..MEMORY_BRIEF_LIMIT {
+            let title = format!("记忆{index:02}{}", "长".repeat(120));
+            fixture
+                .core
+                .memory_upsert("note", &title, "body", None, None, None, None)
+                .expect("create an active note");
+        }
+        let brief = runtime.memory_brief().expect("active memory is briefed");
+        assert!(brief.chars().count() <= MEMORY_BRIEF_CHARS, "{brief}");
+        assert!(brief.starts_with("- [note] "), "{brief}");
+        let prompt = runtime.system_prompt().expect("prompt");
+        assert!(prompt.starts_with(DEFAULT_SYSTEM_PROMPT));
+        assert!(prompt.contains(MEMORY_BRIEF_PREFIX));
+        assert!(prompt.ends_with(&brief));
+    }
+
+    #[test]
+    fn history_for_maps_roles_and_drops_unusable_turns() {
+        let dir = TempDataDir::new();
+        let core = IwCore::open(Some(dir.path())).expect("open the core");
+        let runtime =
+            core.agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(Vec::new())));
+        assert!(runtime.history_for("agent-empty").is_empty());
+        assert!(
+            runtime.history_for("bad id").is_empty(),
+            "an invalid session id degrades to empty history"
+        );
+
+        let now = utc_now();
+        start_streaming_history(&runtime.db, "agent-history", "第一个问题", now)
+            .expect("persist the user turn");
+        runtime
+            .db
+            .write(|transaction| {
+                iw_agent::append_message(
+                    transaction,
+                    "agent-history",
+                    AgentMessageRole::Agent,
+                    "第一个回答",
+                    &iw_agent::AgentMessageFields::new().with_status("answered"),
+                    now,
+                )?;
+                iw_agent::append_message(
+                    transaction,
+                    "agent-history",
+                    AgentMessageRole::Agent,
+                    "",
+                    &iw_agent::AgentMessageFields::new().with_status("answered"),
+                    now,
+                )?;
+                iw_agent::append_message(
+                    transaction,
+                    "agent-history",
+                    AgentMessageRole::Agent,
+                    "失败的回答",
+                    &iw_agent::AgentMessageFields::new().with_status("failed"),
+                    now,
+                )?;
+                Ok(())
+            })
+            .expect("persist the agent turns");
+
+        let history = runtime.history_for("agent-history");
+        assert_eq!(history.len(), 2, "{history:?}");
+        assert_eq!(history[0]["role"], "user");
+        assert_eq!(history[0]["content"], "第一个问题");
+        assert_eq!(history[1]["role"], "assistant");
+        assert_eq!(history[1]["content"], "第一个回答");
     }
 }

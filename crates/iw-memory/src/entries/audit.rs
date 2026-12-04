@@ -41,15 +41,18 @@ pub const MEMORY_AUDIT_OPERATIONS: [&str; 27] = [
 ];
 
 /// Audit detail keys that are safe to persist (everything else is dropped).
-pub const AUDIT_DETAIL_KEYS: [&str; 17] = [
+pub const AUDIT_DETAIL_KEYS: [&str; 20] = [
     "action_id",
     "algorithm_version",
     "audience",
     "confirmation_id",
     "count",
+    "derived_demands",
     "entry_revision",
     "event_id",
+    "events",
     "item_count",
+    "kept_entries",
     "key_id",
     "limit",
     "operation",

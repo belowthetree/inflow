@@ -644,6 +644,53 @@ pub fn get_session(connection: &Connection, session_id: &str) -> Result<AgentSes
     })
 }
 
+/// The newest `limit` messages of one session, in ascending sequence order.
+///
+/// This is the read seam the core uses to put earlier conversation turns into
+/// the model context of the next run. It is deliberately more forgiving than
+/// [`get_session`]: `limit == 0` and an unknown session both return an empty
+/// list instead of an error, so context injection can never fail a run. It is
+/// read-only (it never touches `updated_at`) and an invalid session id is still
+/// the ordinary `validation_error` of [`normalize_session_id`].
+///
+/// # Errors
+///
+/// `validation_error` for an invalid session id; `storage_error` when SQLite or
+/// the stored rows fail to decode.
+pub fn recent_messages(
+    connection: &Connection,
+    session_id: &str,
+    limit: usize,
+) -> Result<Vec<AgentSessionMessage>> {
+    let session_id = normalize_session_id(session_id)?;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    // `LIMIT` is an i64 in SQLite; a caller asking for more rows than that can
+    // only ever receive the whole session, so clamping is lossless.
+    let bound = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM agent_messages \
+             WHERE session_id = ?1 ORDER BY sequence DESC LIMIT ?2"
+        ))
+        .map_err(|error| storage_error("failed to prepare the recent agent messages", &error))?;
+    let rows = statement
+        .query_map(params![session_id, bound], map_message_row)
+        .map_err(|error| storage_error("failed to read the recent agent messages", &error))?;
+    let mut messages = Vec::with_capacity(limit.min(64));
+    for row in rows {
+        messages.push(
+            row.map_err(|error| storage_error("failed to read the recent agent messages", &error))?
+                .into_message()?,
+        );
+    }
+    // The query walked backwards to stay index-friendly; the contract returns
+    // the newest page in the transcript's own ascending order.
+    messages.reverse();
+    Ok(messages)
+}
+
 // ----------------------------------------------------------------------
 // Streaming-run composition helpers (owned by core)
 // ----------------------------------------------------------------------
@@ -915,5 +962,84 @@ mod tests {
         assert_eq!(error.code(), iw_domain::ErrorCode::StorageError);
         assert!(decode_citations("{}").is_err());
         assert!(decode_citations("[1]").is_err());
+    }
+
+    #[test]
+    fn recent_messages_is_a_forgiving_read_of_the_newest_page() {
+        let dir = iw_testkit::TempDataDir::new();
+        let db = Db::open(dir.path().join("infoworld.db")).expect("open database");
+        let now = Utc::now();
+        db.write(|transaction| {
+            ensure_session(transaction, "session-recent", "第一个问题", now)?;
+            for (role, content) in [
+                (AgentMessageRole::User, "第一个问题"),
+                (AgentMessageRole::Agent, "第一个回答"),
+                (AgentMessageRole::User, "第二个问题"),
+            ] {
+                append_message(
+                    transaction,
+                    "session-recent",
+                    role,
+                    content,
+                    &AgentMessageFields::default(),
+                    now,
+                )?;
+            }
+            Ok(())
+        })
+        .expect("persist the transcript");
+        let updated_at = |db: &Db| {
+            db.read(|connection| {
+                connection
+                    .query_row(
+                        "SELECT updated_at FROM agent_sessions WHERE session_id = 'session-recent'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|error| db.map_error("read session timestamp", &error))
+            })
+            .expect("session timestamp")
+        };
+        let stamp = updated_at(&db);
+
+        // The newest page arrives oldest-first, exactly like the transcript.
+        let newest = db
+            .read(|connection| recent_messages(connection, "session-recent", 2))
+            .expect("newest page");
+        assert_eq!(
+            newest
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["第一个回答", "第二个问题"]
+        );
+        assert_eq!(newest[0].role, AgentMessageRole::Agent);
+
+        // Forgiveness: zero and an unknown session are empty, not errors.
+        for limit in [0_usize, 1, 99] {
+            assert!(
+                db.read(|connection| recent_messages(connection, "session-recent", limit))
+                    .expect("read")
+                    .len()
+                    <= limit
+            );
+        }
+        assert!(db
+            .read(|connection| recent_messages(connection, "session-missing", 5))
+            .expect("unknown session")
+            .is_empty());
+
+        // An invalid id keeps the existing validation error shape.
+        let invalid = db
+            .read(|connection| recent_messages(connection, "bad id", 5))
+            .expect_err("invalid session id");
+        assert_eq!(invalid.code(), iw_domain::ErrorCode::ValidationError);
+        assert_eq!(
+            invalid.details().get("field").and_then(Value::as_str),
+            Some("session_id")
+        );
+
+        // Reading the transcript never refreshes the session timestamp.
+        assert_eq!(updated_at(&db), stamp);
     }
 }

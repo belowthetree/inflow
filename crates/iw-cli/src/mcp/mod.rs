@@ -10,8 +10,8 @@
 //!
 //! * read tools (`info_search`, `info_get`, `info_job_status`,
 //!   `info_job_details`, `info_pipeline_settings_get`, `info_narratives_list`,
-//!   `info_narratives_for_item`, `info_relations_for_item`) are allowed by
-//!   default;
+//!   `info_narratives_for_item`, `info_relations_for_item`,
+//!   `info_entity_search`) are allowed by default;
 //! * `info_capture`, `info_update` and `info_pipeline_settings_update` are
 //!   denied unless [`McpPolicy::allow_write`] is true;
 //! * `info_ask` is additionally denied unless [`McpPolicy::allow_ask`] is true,
@@ -39,9 +39,10 @@ mod wire;
 mod tests;
 
 pub use inputs::{
-    EmptyInput, InfoAskInput, InfoCaptureInput, InfoGetInput, InfoItemInput, InfoJobDetailsInput,
-    InfoJobStatusInput, InfoNarrativesListInput, InfoPipelineSettingsUpdateInput, InfoSearchInput,
-    InfoUpdateInput, MemoryFindInput, MemoryOverviewInput, MemoryReadInput,
+    EmptyInput, InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoGetInput, InfoItemInput,
+    InfoJobDetailsInput, InfoJobStatusInput, InfoNarrativesListInput,
+    InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput, MemoryFindInput,
+    MemoryOverviewInput, MemoryReadInput,
 };
 pub use policy::{
     is_memory_tool, policy_from_flags, McpFlags, McpPolicy, MemoryScope, DEFAULT_MAX_OUTPUT_CHARS,

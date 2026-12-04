@@ -1,19 +1,49 @@
-import type { LibraryItem } from "../bridge/types";
+import { useEffect, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { describeError, DesktopBridgeError } from "../bridge/DesktopBridge";
+import type {
+  CloudPolicy,
+  ItemRelationSummary,
+  LibraryItem,
+  NarrativeSummary,
+  RevealSecretResult,
+  UpdateItemInput,
+} from "../bridge/types";
 import {
   formatLabel,
   ITEM_TYPE_LABELS,
   SAVE_MODE_LABELS,
   SECURITY_LEVEL_LABELS,
 } from "../bridge/types";
+import { useRequestGuard } from "../hooks/useAsyncResource";
 import type { DetailState } from "../hooks/useLibrary";
 import { formatDateTime } from "../lib/format";
 import { ErrorNotice } from "./ErrorNotice";
 
-interface ItemDetailProps {
+export interface ItemDetailProps {
   item: LibraryItem | null;
   state: DetailState;
   error: string | null;
   onRetry: () => void;
+  relations?: ItemRelationSummary[];
+  relationsState?: "idle" | "loading" | "ready" | "error";
+  relationsError?: string | null;
+  onRetryRelations?: () => void;
+  onOpenItem?: (itemId: string) => void;
+  narratives?: NarrativeSummary[];
+  narrativesState?: "idle" | "loading" | "ready" | "error";
+  narrativesError?: string | null;
+  onRetryNarratives?: () => void;
+  editable?: boolean;
+  onUpdateItem?: (input: UpdateItemInput) => Promise<LibraryItem>;
+  onItemUpdated?: (item: LibraryItem) => void;
+  /**
+   * 本地解密一个条目的密码；缺省不渲染「显示密码」入口。
+   *
+   * 这是界面里唯一能拿到明文的回调：明文只保存在 `SecretSection` 的组件
+   * state，不写 URL / `localStorage` / console，30 秒或切换条目后丢弃。
+   */
+  onRevealSecret?: (itemId: string) => Promise<RevealSecretResult>;
 }
 
 const SOURCE_KIND_LABELS = {
@@ -22,7 +52,646 @@ const SOURCE_KIND_LABELS = {
   file: "本地文件",
 } as const;
 
-export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
+/** 明文在详情里最多停留 30 秒；到点、切换条目或关闭详情都立即隐藏。 */
+const SECRET_VISIBLE_MS = 30_000;
+
+const CLOUD_POLICY_LABELS: Record<CloudPolicy, string> = {
+  local_only: "本地处理",
+  cloud_allowed: "允许云端模型处理",
+};
+
+/**
+ * `secret_store_error` 的稳定原因 → 可读文案；其他错误按桥接错误原文展示。
+ *
+ * 只读取 `details.reason`（`no_secret` / `decrypt_failed` / `key_unavailable`），
+ * 不把它写进日志或持久化，也不回显任何密钥内容。
+ */
+function secretErrorText(error: unknown): string {
+  if (error instanceof DesktopBridgeError && error.code === "secret_store_error") {
+    const details = error.details;
+    const reason =
+      typeof details === "object" && details !== null && "reason" in details
+        ? (details as { reason?: unknown }).reason
+        : undefined;
+    if (reason === "no_secret") {
+      return "这条记录没有保存密码";
+    }
+    if (reason === "decrypt_failed") {
+      return "密码解密失败，数据可能被改动";
+    }
+    if (reason === "key_unavailable") {
+      return "本机保险箱密钥不可用";
+    }
+  }
+  return describeError(error, "无法读取密码。");
+}
+
+/** 标签草稿按空白拆分、去空、区分大小写去重并保留首个拼写。 */
+function splitTagDraft(draft: string): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const token of draft.split(/\s+/)) {
+    if (!token || seen.has(token)) {
+      continue;
+    }
+    seen.add(token);
+    tags.push(token);
+  }
+  return tags;
+}
+
+/** 一条关联的展示内容：对端标题、分数、共享分类/标签与语义相似度。 */
+function RelationRowContent({ relation }: { relation: ItemRelationSummary }) {
+  const extra = [
+    relation.sharedCategory ? `共享分类 ${relation.sharedCategory}` : null,
+    relation.sharedTags.length > 0
+      ? `共享标签 ${relation.sharedTags.join("、")}`
+      : null,
+    relation.semanticSimilarity !== null
+      ? `语义 ${relation.semanticSimilarity.toFixed(2)}`
+      : null,
+  ].filter((part): part is string => part !== null);
+
+  return (
+    <>
+      <strong>{relation.otherTitle ?? "已删除的条目"}</strong>
+      <span>
+        <b>{relation.score.toFixed(2)}</b>
+        {extra.map((part) => ` · ${part}`).join("")}
+      </span>
+    </>
+  );
+}
+
+interface RelationsSectionProps {
+  relations: ItemRelationSummary[];
+  state: "idle" | "loading" | "ready" | "error";
+  error: string | null;
+  onRetry?: () => void;
+  onOpenItem?: (itemId: string) => void;
+}
+
+/** 关联信息区：只展示核心已算好的关联摘要，不触发重新计算。 */
+function RelationsSection({
+  relations,
+  state,
+  error,
+  onRetry,
+  onOpenItem,
+}: RelationsSectionProps) {
+  let body: ReactNode = null;
+  if (state === "error") {
+    body = (
+      <ErrorNotice
+        compact
+        message={error ?? "无法读取关联信息。"}
+        onRetry={onRetry}
+      />
+    );
+  } else if (state === "loading") {
+    body = <p role="status">读取关联中…</p>;
+  } else if (state === "ready") {
+    body =
+      relations.length === 0 ? (
+        <p>暂无关联</p>
+      ) : (
+        <ul>
+          {relations.map((relation) => (
+            <li key={relation.relationId} className="detail-relation-item">
+              {onOpenItem ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenItem(relation.otherItemId)}
+                >
+                  <RelationRowContent relation={relation} />
+                </button>
+              ) : (
+                <RelationRowContent relation={relation} />
+              )}
+            </li>
+          ))}
+        </ul>
+      );
+  }
+
+  return (
+    <section
+      className="detail-section detail-relations"
+      aria-labelledby="detail-relations-title"
+    >
+      <h3 id="detail-relations-title">关联信息</h3>
+      {body}
+    </section>
+  );
+}
+
+interface NarrativesSectionProps {
+  narratives: NarrativeSummary[];
+  state: "idle" | "loading" | "ready" | "error";
+  error: string | null;
+  onRetry?: () => void;
+}
+
+/** 所属叙事与用途区：只读摘要，不提供成员跳转。 */
+function NarrativesSection({
+  narratives,
+  state,
+  error,
+  onRetry,
+}: NarrativesSectionProps) {
+  let body: ReactNode = null;
+  if (state === "error") {
+    body = (
+      <ErrorNotice
+        compact
+        message={error ?? "无法读取所属叙事。"}
+        onRetry={onRetry}
+      />
+    );
+  } else if (state === "loading") {
+    body = <p role="status">读取叙事中…</p>;
+  } else if (state === "ready") {
+    body =
+      narratives.length === 0 ? (
+        <p>暂无叙事</p>
+      ) : (
+        <ul>
+          {narratives.map((narrative) => (
+            <li key={narrative.id} className="detail-narrative-item">
+              <strong>{narrative.title}</strong>
+              {narrative.purpose ? <span>{narrative.purpose}</span> : null}
+              <p>{narrative.summary}</p>
+            </li>
+          ))}
+        </ul>
+      );
+  }
+
+  return (
+    <section
+      className="detail-section detail-narratives"
+      aria-labelledby="detail-narratives-title"
+    >
+      <h3 id="detail-narratives-title">所属叙事与用途</h3>
+      {body}
+    </section>
+  );
+}
+
+interface CategoryTagEditorProps {
+  item: LibraryItem;
+  onUpdateItem: (input: UpdateItemInput) => Promise<LibraryItem>;
+  onItemUpdated?: (item: LibraryItem) => void;
+  onRevisionConflict: () => void;
+}
+
+/**
+ * 分类与标签的内联纠错。
+ *
+ * 只提交 `category` / `tags` 两个字段；成功以 `onUpdateItem` 返回的条目为准
+ * （由调用方把写后条目传回），不写本地乐观状态。`revision_conflict` 提示后
+ * 交给上层重读详情；其他失败保留草稿并显示真实错误。
+ */
+function CategoryTagEditor({
+  item,
+  onUpdateItem,
+  onItemUpdated,
+  onRevisionConflict,
+}: CategoryTagEditorProps) {
+  const [editing, setEditing] = useState(false);
+  const [categoryDraft, setCategoryDraft] = useState("");
+  const [tagsDraft, setTagsDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  // 切换条目时退出编辑态并丢弃草稿，避免把上一条的草稿带到下一条。
+  useEffect(() => {
+    setEditing(false);
+    setCategoryDraft("");
+    setTagsDraft("");
+    setSaveError(null);
+    setSaving(false);
+    setSaved(false);
+  }, [item.id]);
+
+  const startEditing = () => {
+    setCategoryDraft(item.category ?? "");
+    setTagsDraft(item.tags.join(" "));
+    setSaveError(null);
+    setSaved(false);
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setSaveError(null);
+  };
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving) {
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    setSaved(false);
+    try {
+      const updated = await onUpdateItem({
+        itemId: item.id,
+        expectedRevision: item.revision,
+        // 空分类交给核心 normalize_category 归一为无分类。
+        category: categoryDraft.trim() === "" ? "" : categoryDraft,
+        tags: splitTagDraft(tagsDraft),
+      });
+      onItemUpdated?.(updated);
+      setEditing(false);
+      setSaved(true);
+    } catch (failure) {
+      if (
+        failure instanceof DesktopBridgeError &&
+        failure.code === "revision_conflict"
+      ) {
+        setSaveError("条目已被更新，已重新读取，请重试");
+        onRevisionConflict();
+      } else {
+        setSaveError(describeError(failure, "保存失败"));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="detail-edit">
+      {editing ? (
+        <form onSubmit={(event) => void submit(event)}>
+          <div className="detail-edit-fields">
+            <label>
+              <span>分类</span>
+              <input
+                aria-label="分类"
+                value={categoryDraft}
+                onChange={(event) => setCategoryDraft(event.target.value)}
+                placeholder="留空表示无分类"
+                disabled={saving}
+              />
+            </label>
+            <label>
+              <span>标签（空格分隔）</span>
+              <input
+                aria-label="标签（空格分隔）"
+                value={tagsDraft}
+                onChange={(event) => setTagsDraft(event.target.value)}
+                placeholder="例如 架构 设计"
+                disabled={saving}
+              />
+            </label>
+          </div>
+          <div className="detail-edit-actions">
+            <button
+              type="submit"
+              className="primary-button primary-button-small"
+              disabled={saving}
+              aria-busy={saving}
+            >
+              {saving ? "保存中…" : "保存"}
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={cancelEditing}
+              disabled={saving}
+            >
+              取消
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button type="button" className="text-button" onClick={startEditing}>
+          编辑分类与标签
+        </button>
+      )}
+
+      {saveError ? (
+        <p className="detail-edit-error" role="alert">
+          {saveError}
+        </p>
+      ) : null}
+
+      {saved ? (
+        <p className="detail-edit-success" role="status">
+          已保存，流水线不会再覆盖此分类
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+interface SecretSectionProps {
+  itemId: string;
+  onRevealSecret: (itemId: string) => Promise<RevealSecretResult>;
+}
+
+/**
+ * 密码保险箱区：按需本地解密、显示 / 复制、30 秒自动隐藏。
+ *
+ * 安全边界：
+ * - 明文只存在于本组件 state，不写 URL / `localStorage` / console / DOM 属性，
+ *   只出现在「显示密码」之后的那一个文本节点；
+ * - 切换条目、关闭详情（卸载）立即丢弃明文并清掉自动隐藏定时器，同时作废
+ *   在途解密请求，避免上一条的明文写进新条目的界面；
+ * - 复制不可用（浏览器未授权或 WebView 无剪贴板）时给出可见提示，不抛异常。
+ */
+function SecretSection({ itemId, onRevealSecret }: SecretSectionProps) {
+  const [secret, setSecret] = useState<string | null>(null);
+  const [revealing, setRevealing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "unavailable">(
+    "idle",
+  );
+  const guard = useRequestGuard();
+
+  // 切换条目：丢弃明文与错误；卸载时作废在途解密，迟到响应不再写入。
+  useEffect(() => {
+    setSecret(null);
+    setRevealing(false);
+    setError(null);
+    setCopyStatus("idle");
+    return () => {
+      guard.invalidate();
+    };
+  }, [itemId, guard]);
+
+  // 30 秒自动隐藏。明文被替换 / 清空或组件卸载时清掉旧定时器。
+  useEffect(() => {
+    if (secret === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSecret(null);
+      setCopyStatus("idle");
+    }, SECRET_VISIBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [secret]);
+
+  const reveal = async () => {
+    if (revealing) {
+      return;
+    }
+    const requestId = guard.next();
+    setRevealing(true);
+    setError(null);
+    setCopyStatus("idle");
+    try {
+      const result = await onRevealSecret(itemId);
+      if (!guard.isCurrent(requestId)) {
+        return;
+      }
+      setSecret(result.secret);
+    } catch (failure) {
+      if (!guard.isCurrent(requestId)) {
+        return;
+      }
+      setSecret(null);
+      setError(secretErrorText(failure));
+    } finally {
+      if (guard.isCurrent(requestId)) {
+        setRevealing(false);
+      }
+    }
+  };
+
+  const hide = () => {
+    setSecret(null);
+    setCopyStatus("idle");
+  };
+
+  const copy = async () => {
+    if (secret === null) {
+      return;
+    }
+    const clipboard = navigator.clipboard;
+    if (!clipboard || typeof clipboard.writeText !== "function") {
+      setCopyStatus("unavailable");
+      return;
+    }
+    try {
+      await clipboard.writeText(secret);
+      setCopyStatus("copied");
+    } catch {
+      // 只报「无法复制」，不把明文拼进错误文案。
+      setCopyStatus("unavailable");
+    }
+  };
+
+  return (
+    <section
+      className="detail-section detail-secret"
+      aria-labelledby="detail-secret-title"
+    >
+      <h3 id="detail-secret-title">密码</h3>
+      {secret === null ? (
+        <div className="detail-secret-actions">
+          <button
+            type="button"
+            className="ghost-button"
+            data-testid="secret-reveal"
+            disabled={revealing}
+            aria-busy={revealing}
+            onClick={() => void reveal()}
+          >
+            {revealing ? "读取中…" : "显示密码"}
+          </button>
+          <span className="detail-secret-hint">
+            密码只在本机解密，不会发送到云端；30 秒后自动隐藏。
+          </span>
+        </div>
+      ) : (
+        <div className="detail-secret-revealed">
+          <code className="detail-secret-value" data-testid="secret-plaintext">
+            {secret}
+          </code>
+          <div className="detail-secret-actions">
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="secret-copy"
+              onClick={() => void copy()}
+            >
+              复制
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              data-testid="secret-hide"
+              onClick={hide}
+            >
+              隐藏
+            </button>
+            <span className="detail-secret-hint">30 秒后自动隐藏。</span>
+          </div>
+        </div>
+      )}
+      {copyStatus === "copied" ? (
+        <p className="detail-secret-copy-status" role="status">
+          已复制到剪贴板
+        </p>
+      ) : null}
+      {copyStatus === "unavailable" ? (
+        <p className="detail-secret-copy-status field-error" role="alert">
+          无法访问剪贴板，请手动选择并复制。
+        </p>
+      ) : null}
+      {error ? (
+        <p className="detail-secret-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+interface CloudPolicySectionProps {
+  item: LibraryItem;
+  onUpdateItem?: (input: UpdateItemInput) => Promise<LibraryItem>;
+  onItemUpdated?: (item: LibraryItem) => void;
+  onRevisionConflict: () => void;
+}
+
+/**
+ * 云策略展示与切换：本地处理 / 允许云端模型处理。
+ *
+ * 只提交 `cloudPolicy` 与 `expectedRevision`，成功以核心写后读回的条目为准，
+ * 由调用方通过 `onItemUpdated` 回填。`securityLevel === "private"` 时控件禁用
+ * 并说明原因（核心也会拒绝 `private + cloud_allowed`）。`revision_conflict`
+ * 保留当前选择并提示重试，其余失败回退到原策略并显示真实错误。
+ */
+function CloudPolicySection({
+  item,
+  onUpdateItem,
+  onItemUpdated,
+  onRevisionConflict,
+}: CloudPolicySectionProps) {
+  const [draft, setDraft] = useState<CloudPolicy>(item.cloudPolicy);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  // 只跟随条目 id：同一条目被重新读取（冲突后重试）时保留用户选择，因此
+  // 刻意不依赖 item.cloudPolicy，避免重读覆盖草稿。
+  useEffect(() => {
+    setDraft(item.cloudPolicy);
+    setSaving(false);
+    setError(null);
+    setSaved(false);
+  }, [item.id]);
+
+  const locked = item.securityLevel === "private";
+
+  const changePolicy = async (next: CloudPolicy) => {
+    if (saving || locked || !onUpdateItem) {
+      return;
+    }
+    setDraft(next);
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const updated = await onUpdateItem({
+        itemId: item.id,
+        expectedRevision: item.revision,
+        cloudPolicy: next,
+      });
+      setDraft(updated.cloudPolicy);
+      onItemUpdated?.(updated);
+      setSaved(true);
+    } catch (failure) {
+      if (
+        failure instanceof DesktopBridgeError &&
+        failure.code === "revision_conflict"
+      ) {
+        // 保留用户选择（草稿），由上层重读详情后直接重试。
+        setError("条目已被更新，已重新读取，请重试");
+        onRevisionConflict();
+      } else {
+        setDraft(item.cloudPolicy);
+        setError(describeError(failure, "保存云策略失败，请稍后重试。"));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section
+      className="detail-section detail-cloud"
+      aria-labelledby="detail-cloud-title"
+    >
+      <h3 id="detail-cloud-title">云策略</h3>
+      <p className="detail-cloud-current">
+        当前策略：
+        <strong data-testid="cloud-policy-current">
+          {CLOUD_POLICY_LABELS[item.cloudPolicy]}
+        </strong>
+      </p>
+      {onUpdateItem ? (
+        <label className="detail-cloud-toggle">
+          <input
+            type="checkbox"
+            data-testid="cloud-policy-toggle"
+            checked={draft === "cloud_allowed"}
+            disabled={locked || saving}
+            onChange={(event) =>
+              void changePolicy(
+                event.target.checked ? "cloud_allowed" : "local_only",
+              )
+            }
+          />
+          <span>允许云端模型处理这条内容</span>
+        </label>
+      ) : null}
+      {locked ? (
+        <p className="detail-cloud-note">私密条目只能在本地处理</p>
+      ) : null}
+      {saving ? (
+        <p className="detail-cloud-status" role="status">
+          正在保存云策略…
+        </p>
+      ) : null}
+      {saved ? (
+        <p className="detail-cloud-status" role="status">
+          已保存云策略
+        </p>
+      ) : null}
+      {error ? (
+        <p className="detail-edit-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+export function ItemDetail({
+  item,
+  state,
+  error,
+  onRetry,
+  relations,
+  relationsState = "idle",
+  relationsError = null,
+  onRetryRelations,
+  onOpenItem,
+  narratives,
+  narrativesState = "idle",
+  narrativesError = null,
+  onRetryNarratives,
+  editable = false,
+  onUpdateItem,
+  onItemUpdated,
+  onRevealSecret,
+}: ItemDetailProps) {
   if (state === "idle") {
     return (
       <div className="detail-placeholder">
@@ -104,7 +773,27 @@ export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
         </ul>
       ) : null}
 
+      {editable && onUpdateItem ? (
+        <CategoryTagEditor
+          item={item}
+          onUpdateItem={onUpdateItem}
+          onItemUpdated={onItemUpdated}
+          onRevisionConflict={onRetry}
+        />
+      ) : null}
+
+      <CloudPolicySection
+        item={item}
+        onUpdateItem={editable ? onUpdateItem : undefined}
+        onItemUpdated={onItemUpdated}
+        onRevisionConflict={onRetry}
+      />
+
       <div className="detail-content">{item.content || "（无正文）"}</div>
+
+      {item.hasSecret && onRevealSecret ? (
+        <SecretSection itemId={item.id} onRevealSecret={onRevealSecret} />
+      ) : null}
 
       <section className="detail-section" aria-labelledby="detail-source">
         <h3 id="detail-source">来源</h3>
@@ -140,6 +829,25 @@ export function ItemDetail({ item, state, error, onRetry }: ItemDetailProps) {
           ) : null}
         </dl>
       </section>
+
+      {relations !== undefined ? (
+        <RelationsSection
+          relations={relations}
+          state={relationsState}
+          error={relationsError}
+          onRetry={onRetryRelations}
+          onOpenItem={onOpenItem}
+        />
+      ) : null}
+
+      {narratives !== undefined ? (
+        <NarrativesSection
+          narratives={narratives}
+          state={narrativesState}
+          error={narrativesError}
+          onRetry={onRetryNarratives}
+        />
+      ) : null}
 
       <footer className="detail-footer">
         <span>

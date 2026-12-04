@@ -98,11 +98,11 @@ fn item_cloud_policy(dir: &TempDataDir, id: &str) -> CloudPolicy {
 }
 
 // ---------------------------------------------------------------------------
-// New captures default to cloud_allowed
+// New captures default to local_only
 // ---------------------------------------------------------------------------
 
 #[test]
-fn every_capture_entry_point_defaults_to_cloud_allowed() {
+fn every_capture_entry_point_defaults_to_local_only() {
     let dir = TempDataDir::new();
     let core = open_core(&dir);
 
@@ -111,12 +111,12 @@ fn every_capture_entry_point_defaults_to_cloud_allowed() {
         .capture_text(text_input("默认云策略的文本"))
         .expect("capture the text")
         .item;
-    assert_eq!(text.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(text.cloud_policy, CloudPolicy::LocalOnly);
     let loaded = core
         .get_item(&text.id)
         .expect("get the text")
         .expect("text");
-    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
 
     // URL without an explicit policy.
     let url = core
@@ -126,9 +126,9 @@ fn every_capture_entry_point_defaults_to_cloud_allowed() {
         })
         .expect("capture the URL")
         .item;
-    assert_eq!(url.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(url.cloud_policy, CloudPolicy::LocalOnly);
     let loaded = core.get_item(&url.id).expect("get the URL").expect("url");
-    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
 
     // File without an explicit policy.
     let path = dir.join("cloud-default.txt");
@@ -137,62 +137,62 @@ fn every_capture_entry_point_defaults_to_cloud_allowed() {
         .capture_file(CaptureFileInput::new(path.to_string_lossy().into_owned()))
         .expect("capture the file")
         .item;
-    assert_eq!(file.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(file.cloud_policy, CloudPolicy::LocalOnly);
     let loaded = core
         .get_item(&file.id)
         .expect("get the file")
         .expect("file");
-    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
 
-    // An explicit local_only still opts every entry point out of cloud routing.
-    let mut local_text = text_input("显式本地文本");
-    local_text.cloud_policy = Some(CloudPolicy::LocalOnly);
+    // An explicit cloud_allowed still opts every entry point into cloud routing.
+    let mut allowed_text = text_input("显式云端文本");
+    allowed_text.cloud_policy = Some(CloudPolicy::CloudAllowed);
     let text = core
-        .capture_text(local_text)
-        .expect("capture the local text")
+        .capture_text(allowed_text)
+        .expect("capture the cloud text")
         .item;
-    assert_eq!(text.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(text.cloud_policy, CloudPolicy::CloudAllowed);
     assert_eq!(
         core.get_item(&text.id)
-            .expect("get the local text")
+            .expect("get the cloud text")
             .expect("text")
             .cloud_policy,
-        CloudPolicy::LocalOnly
+        CloudPolicy::CloudAllowed
     );
 
     let url = core
         .capture_url(CaptureUrlInput {
-            url: "https://example.com/cloud/local".to_owned(),
-            cloud_policy: Some(CloudPolicy::LocalOnly),
+            url: "https://example.com/cloud/allowed".to_owned(),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
             ..CaptureUrlInput::default()
         })
-        .expect("capture the local URL")
+        .expect("capture the cloud URL")
         .item;
-    assert_eq!(url.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(url.cloud_policy, CloudPolicy::CloudAllowed);
     assert_eq!(
         core.get_item(&url.id)
-            .expect("get the local URL")
+            .expect("get the cloud URL")
             .expect("url")
             .cloud_policy,
-        CloudPolicy::LocalOnly
+        CloudPolicy::CloudAllowed
     );
 
-    let path = dir.join("cloud-local.txt");
-    std::fs::write(&path, b"file local policy").expect("write the second fixture file");
+    let path = dir.join("cloud-allowed.txt");
+    std::fs::write(&path, b"file cloud policy").expect("write the second fixture file");
     let file = core
         .capture_file(CaptureFileInput {
-            cloud_policy: Some(CloudPolicy::LocalOnly),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
             ..CaptureFileInput::new(path.to_string_lossy().into_owned())
         })
-        .expect("capture the local file")
+        .expect("capture the cloud file")
         .item;
-    assert_eq!(file.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(file.cloud_policy, CloudPolicy::CloudAllowed);
     assert_eq!(
         core.get_item(&file.id)
-            .expect("get the local file")
+            .expect("get the cloud file")
             .expect("file")
             .cloud_policy,
-        CloudPolicy::LocalOnly
+        CloudPolicy::CloudAllowed
     );
 }
 

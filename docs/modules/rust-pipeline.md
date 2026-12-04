@@ -44,7 +44,8 @@
 
 - 读取当前 item 和当前 revision 正文（最多 8000 Unicode 字），以不可信 JSON envelope 调用一次 `ChatProvider::chat`，无工具、无流式。
 - 唯一合法输出为裸 `{category,tags,rationale}`；category 为单个非空字符串，tags 有界并大小写去重，rationale 脱敏且最多 500 字。非法 JSON/Schema 不写库。
-- 缺模型/不可用记录 `model_unavailable`；远端必须同时满足 stage `allow_cloud` 与 item `cloud_allowed`，否则 `cloud_policy_denied`。2026-12-01 起两者默认都为允许（新条目默认 `cloud_allowed`，旧条目由 core 一次性迁移；两个 Agent 工序的 `allow_cloud` 默认 true），显式 `local_only`/关闭工序仍生效。两条路径都保留规则分类。
+- 缺模型/不可用记录 `model_unavailable`；远端必须同时满足 stage `allow_cloud` 与 item `cloud_allowed`，否则 `cloud_policy_denied`。两个 Agent 工序的 `allow_cloud` 默认 true，但**条目级默认自 2026-12-04（T3.4）起为 `local_only`**（新条目默认不外发，`cloud_allowed` 需显式开启；`security_level=private` 的条目永不允许 `cloud_allowed`），显式 `local_only`/关闭工序仍生效。两条路径都保留规则分类。
+- **人工分类锁（2026-12-04，T6.2a）**：读取 item 之后、调用模型之前，`store::classification_locked(conn, item_id)` 扫描该条目的**全部 revision**——任一条的 `patch_json.operation == "update_item"` 且 `fields` 含 `category` 或 `tags` 即视为用户显式改过分类（粘性锁：之后只改标题不会把分类交还给模型；目前没有解锁动作）。命中则直接 `Skip(classification_locked)`（不调用模型、不进入 provider/云策略判断），并记一条 `info` 日志 `classification_locked`（data 只含 `item_id` 与 `input_revision`，不含正文）；`relation_build`/`narrative_update` 照常执行。旧 revision 的 superseded 判定排在锁之前。数据层 fail-open（无 revision、`patch_json` 不是对象 → false，宁可让模型重算也不永久锁死），SQL 失败则上抛 `storage_error` 让工序重试（不因瞬时错误覆盖人工编辑）；不升 schema、不改 `revisions` 写入。
 - 提交事务复核 job attempt，并通过 `update_item_classification_with_guard` 同时比较 input revision 与模型前 category/tags；过期为 Stop(superseded)。只改 category/tags，保留 format、revision、updated_at 和正文索引。
 
 ### 动态关联
@@ -53,6 +54,7 @@
 - `score=min(1, 0.4*same_category + 0.3*shared_tag_count)`；按 `min_score` 过滤，score DESC/id ASC 后最多 `max_candidates` 条。
 - 同一事务读取旧邻接、删除当前条目的 pipeline 边并重建。端点按 UUID 字符串排序，禁止自环和反向重复；证据含 shared_category/shared_tags/score_parts。
 - 结果固定含 `affected_item_ids=旧邻接∪新邻接∪当前条目`、关系计数和安全关系摘要，叙事据此处理已拆分组件。
+- **语义通道（2026-12-04，M4 T4.2）**：选项 `semantic_candidates`（默认 20，0–100）、`semantic_min_similarity`（默认 0.7，0–1）、`semantic_weight`（**默认 0 = 关闭**，0–1）。启用条件：`semantic_weight > 0` 且 `semantic_candidates > 0` → `StageContext.embedder` 可用 → 当前条目在 embedder 身份下有已存条目向量（`iw_storage::item_vectors`）；任一不满足或读取出错都降级为未启用（reason 为 `disabled` / `embedding_unavailable` / `item_vector_unavailable` / `storage_error`），**不失败、不调用任何模型**（只读已存向量，读在写事务之前）。打分 `score = min(1, label + (1 − label) × semantic_weight × similarity)`——只加分不减分；纯语义近邻（无共享分类/标签）也作为候选。启用时证据追加 `score_parts.label`、`score_parts.semantic` 与 `semantic_similarity`；未启用时候选、分数、证据与旧行为逐字相同。stage result 固定带 `semantic{active,reason,candidates,edges}`；请求了但未启用时记一条 `relation_build_semantic_skipped` warning（只含枚举 reason，不回显底层错误）。
 - `relations_for_item` / `relations_for_items` 支持稳定去重读取和图遍历。
 
 ### 多对多叙事
@@ -86,7 +88,7 @@
 ## 已知限制
 
 - 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分）；分类准确率/延迟/提示注入抵抗仍未系统评测。模型偶发返回非 JSON 已加固：接受 Markdown 围栏/前后解释文字，仍不可解析时 `invalid_json` 可重试（固定消息、无原文），结构/语义错误仍 fatal；首个 `{` 提取规则在解释文字先含对象片段时会落到 fatal 校验，属已知边界。
-- 远端模型要求 item `cloud_policy=cloud_allowed`；2026-12-01 起新条目默认允许、旧条目由 core 迁移，core/CLI/MCP 均可设置（`capture_text.cloud_policy`、`update_item` patch、`--cloud-policy`），桌面 UI 尚无条目级入口。流水线可另选专用 provider+model（设置页「任务流水线 → 流水线模型」），失效选择回退活动模型。
+- 远端模型要求 item `cloud_policy=cloud_allowed`；自 2026-12-04（T3.4）起新条目默认 `local_only`（旧库由 core 一次性迁移，`private` 行一律收窄为 `local_only`），core/CLI/MCP 均可设置（`capture_text.cloud_policy`、`update_item` patch、`--cloud-policy`），桌面 UI 尚无条目级入口。流水线可另选专用 provider+model（设置页「任务流水线 → 流水线模型」），失效选择回退活动模型。
 - 关系的 SQL 预筛使用 SQLite `lower()`，只保证 ASCII 大小写；Rust 的 Unicode 复核不能找回预筛漏掉的非 ASCII 大小写变体。后续可增加规范化标签索引。
 - 热门分类/标签的候选匹配集可能较大；当前会读取匹配集再排序 top-N，未做流式堆或独立候选上限。超大组件、超多叙事的性能未压测。
 - `narratives_for_item` 返回该条目的全部叙事，没有单独分页；`list_narratives` 为 1–200 分页。
@@ -102,17 +104,20 @@
 | registry | 8 | 注册排序、重复 id/ordinal、定义/默认值校验、cloud 门默认允许 |
 | settings | 15 | 默认、round-trip、严格非法、fail-closed、未知字段、旧 payload 缺新工序时补默认值、空列表/缺中间工序仍 fail-closed |
 | runner | 21 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开 |
-| classification | 19 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏 |
-| relation | 15 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开 |
+| classification | 21 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏；人工分类锁 2 项（`capture_text` revision 不锁；`update_item` revision 锁 → `skipped` + `classification_locked`、模型调用 0、后续工序照常） |
+| classification_lock | 7 | 锁推导本身：无 revision / `capture_text` revision / 只改标题不锁；改 category 或 tags 锁；之后的标题修订不解锁；损坏 patch fail-open；SQL 失败上抛 `storage_error` |
+| relation | 24 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开；语义通道 9 项（默认关闭逐字不变、加分融合、无向量/身份不符/无 embedder 降级、阈值与上限、secret/软删除近邻不成边、选项越界 fail-closed、读失败降级） |
 | narrative | 32 | 项目/旅行示例、多对多、增长/缩边/拆分、云过滤、快照冲突、读取、孤立单条/幂等/不覆盖多成员、四道内建工序路径 |
 | semantic_index | 16 | 集成 13：分类/标签/叙事写入、二次运行不再嵌入、无 embedder/secret/旧 revision/云端拒绝（含 `allow_cloud=false`）跳过、provider 失败 skip、存储失败可重试、超长实体 `invalid_entity`、远端跳过含 local_only 成员的叙事、选项开关与叙事上限、标签 key 小写；单测 3：定义冻结、标题/摘要拼接 |
 | model_json | 7 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
-| 合计 | **133** | **133 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过 |
+| 合计 | **151** | **151 passed / 0 failed / 0 ignored**（2026-12-04 T6.2a 后实测），rustfmt 与 clippy `-D warnings` 通过 |
 
 核心组合另有 `iw-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型四阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
 
 ## 变更记录
 
+- 2026-12-04（M6 T6.2a，主代理修正后）：`semantic_classification` 增加人工分类锁。`store::classification_locked(conn, item_id)` 扫描该条目**全部** revision 的 `patch_json`（`operation == update_item` 且 `fields` 含 `category`/`tags` 即锁），不升 schema、不改 revision 写入；数据层 fail-open（无 revision / 非对象 → false），SQL 失败上抛 `storage_error`。命中时在读取 item 之后、provider 判断之前 `Skip(classification_locked)` 并记只含 `item_id`/`input_revision` 的 `info` 日志，模型调用为 0，`relation_build`/`narrative_update` 仍执行；旧 revision 的 superseded 判定优先。**主代理修正**：初版只看最新一条 revision（用户先改分类、之后只改标题就会解锁，模型随即覆盖人工分类）且吞掉 SQL 错误（瞬时错误下同样会覆盖），已改为扫描全部 revision 并上抛 SQL 错误，新增 `tests/classification_lock.rs` 7 项。涉及 `crates/iw-pipeline/src/{classification,store}.rs`、`crates/iw-pipeline/tests/{classification,classification_lock}.rs`；验证：`cargo test -p iw-pipeline` **151 passed / 0 failed**。已知限制：没有解锁动作。
+- 2026-12-04（M4 T4.2）：`relation_build` 增加语义通道——新增 `semantic_candidates` / `semantic_min_similarity` / `semantic_weight`（默认 0 = 关闭）三个选项；只读已存条目向量查近邻（不调用模型），`score = min(1, label + (1 − label) × w × similarity)` 只加分不减分；启用时证据追加 `score_parts.label` / `score_parts.semantic` / `semantic_similarity`，result 固定带 `semantic{active,reason,candidates,edges}`；无 embedder / 无向量 / 身份不符 / 读失败都降级为未启用并记 reason。默认权重下候选、分数、证据与旧行为逐字相同（新增选项会按定义默认值补进旧设置，因此默认必须为 0）。涉及 `crates/iw-pipeline/src/{relation,registry}.rs`、新 `tests/relation_semantic.rs`；验证：`cargo test -p iw-pipeline` **142 passed / 0 failed**、clippy `-D warnings` 与 fmt 通过；全量门禁 `scripts\check.cmd` **1819 passed / 0 failed / 4 ignored**。
 - 2026-12-03（审查修正）：`semantic_index` 远端 embedder 跳过仍含 `local_only`/secret/已删除成员的叙事（记 `narratives_cloud_blocked`）；`index_entities` 错误按码分流（provider 失败 skip、超长实体 `invalid_entity` skip、存储错误可重试）；标签 key 统一小写；读取旧设置只在"已出现 stage 恰好是按 ordinal 的前缀"时补启用默认值，空列表与缺中间工序恢复 fail-closed。涉及 `crates/iw-pipeline/src/{semantic_index,settings}.rs`、`tests/{semantic_index,settings}.rs`；验证：`cargo test -p iw-pipeline` **133 passed / 0 failed**、workspace **1720 passed / 1 ignored**、clippy `-D warnings` 通过。
 
 - 2026-12-03：新增 `semantic_index`(40) 工序，把当前条目的分类、标签和所属叙事写入 `entity_embeddings`；`StageContext`/`PipelineRunner`/`PipelineHandler` 增加可选 embedder（builder 注入，不破坏既有调用），旧设置缺该工序时读取补默认值；embedding 失败按 skip 处理，不影响流水线成功。涉及 `crates/iw-pipeline/src/{semantic_index.rs,contracts.rs,registry.rs,runner.rs,handler.rs,settings.rs,lib.rs}`、`tests/{semantic_index.rs,registry.rs,settings.rs,narrative.rs}`；验证：`cargo test -p iw-pipeline` **122 passed / 0 failed**、workspace **1710 passed / 0 failed**。

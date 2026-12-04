@@ -260,6 +260,9 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
     assert_eq!(settings.context_max_chars, 6000);
     assert_eq!(settings.rrf_k, 60);
     assert_eq!(settings.max_context_chunks_per_item, 2);
+    assert_eq!(settings.recency_half_life_days, 0.0);
+    assert_eq!(settings.label_boost, 0.0);
+    assert_eq!(settings.vector_min_similarity, 0.0);
 
     // The complete v2 payload shape, frozen with the Python `to_dict()`.
     let expected = json!({
@@ -288,7 +291,10 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
         "vector_candidate_limit": 60,
         "context_max_chars": 6000,
         "rrf_k": 60,
-        "max_context_chunks_per_item": 2
+        "max_context_chunks_per_item": 2,
+        "recency_half_life_days": 0.0,
+        "label_boost": 0.0,
+        "vector_min_similarity": 0.0
     });
     assert_eq!(settings.to_value(), expected);
     // `version` belongs to the stored document, not to the DTO.
@@ -1006,6 +1012,184 @@ fn budget_ranges_are_enforced_and_boundaries_accepted() {
         let error = decode_error(payload.clone());
         assert_eq!(field(&error), expected_field, "payload {payload}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Post-fusion rerank settings (recency / label boost / vector floor)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rerank_settings_default_to_off_and_round_trip() {
+    let defaults = RagSettings::default();
+    assert_eq!(defaults.recency_half_life_days, 0.0);
+    assert_eq!(defaults.label_boost, 0.0);
+    assert_eq!(defaults.vector_min_similarity, 0.0);
+    let payload = defaults.to_dict();
+    assert_eq!(payload["recency_half_life_days"], json!(0.0));
+    assert_eq!(payload["label_boost"], json!(0.0));
+    assert_eq!(payload["vector_min_similarity"], json!(0.0));
+    assert_eq!(decode_ok(Value::Object(payload)), defaults);
+
+    let enabled = decode_ok(json!({
+        "recency_half_life_days": 30.0,
+        "label_boost": 0.5,
+        "vector_min_similarity": 0.35
+    }));
+    assert!((enabled.recency_half_life_days - 30.0).abs() < f64::EPSILON);
+    assert!((enabled.label_boost - 0.5).abs() < f64::EPSILON);
+    assert!((enabled.vector_min_similarity - 0.35).abs() < f64::EPSILON);
+    assert_eq!(enabled.to_dict()["recency_half_life_days"], json!(30.0));
+    assert_eq!(enabled.to_dict()["label_boost"], json!(0.5));
+    assert_eq!(enabled.to_dict()["vector_min_similarity"], json!(0.35));
+    // The stored payload reproduces the same settings, exactly like a restart.
+    assert_eq!(
+        decode_ok(Value::Object(enabled.to_dict())),
+        enabled,
+        "the three keys survive a to_dict/from_dict round trip"
+    );
+}
+
+#[test]
+fn a_stored_payload_without_the_rerank_keys_decodes_to_the_off_defaults() {
+    // Version-2 payloads written before these keys existed must keep working
+    // and must not enable any rerank step.
+    let stored = decode_ok(json!({
+        "embedding": {"provider": "local_hashing"},
+        "providers": [{"id": "go", "kind": "opencode_go"}],
+        "active_provider": "go",
+        "fts_candidate_limit": 40,
+        "vector_candidate_limit": 80,
+        "context_max_chars": 4000,
+        "rrf_k": 30,
+        "max_context_chunks_per_item": 3
+    }));
+    assert_eq!(stored.recency_half_life_days, 0.0);
+    assert_eq!(stored.label_boost, 0.0);
+    assert_eq!(stored.vector_min_similarity, 0.0);
+    assert_eq!(stored.rrf_k, 30, "the existing keys still decode");
+    assert_eq!(stored.fts_candidate_limit, 40);
+}
+
+#[test]
+fn merge_accepts_and_applies_the_rerank_keys() {
+    let merged = merge_ok(
+        &RagSettings::default(),
+        json!({
+            "recency_half_life_days": 30,
+            "label_boost": 0.5,
+            "vector_min_similarity": 0.35
+        }),
+    );
+    assert!((merged.recency_half_life_days - 30.0).abs() < f64::EPSILON);
+    assert!((merged.label_boost - 0.5).abs() < f64::EPSILON);
+    assert!((merged.vector_min_similarity - 0.35).abs() < f64::EPSILON);
+    // Unrelated budgets keep their defaults.
+    assert_eq!(merged.rrf_k, 60);
+    assert_eq!(merged.fts_candidate_limit, 60);
+
+    // A later patch that only touches one key leaves the other two alone.
+    let kept = merge_ok(&merged, json!({"label_boost": 0.0}));
+    assert_eq!(kept.label_boost, 0.0);
+    assert!((kept.recency_half_life_days - 30.0).abs() < f64::EPSILON);
+    assert!((kept.vector_min_similarity - 0.35).abs() < f64::EPSILON);
+}
+
+#[test]
+fn rerank_settings_accept_the_boundaries() {
+    let accepted = decode_ok(json!({
+        "recency_half_life_days": 3650,
+        "label_boost": 2.0,
+        "vector_min_similarity": 1.0
+    }));
+    assert!((accepted.recency_half_life_days - 3650.0).abs() < f64::EPSILON);
+    assert!((accepted.label_boost - 2.0).abs() < f64::EPSILON);
+    assert!((accepted.vector_min_similarity - 1.0).abs() < f64::EPSILON);
+
+    let off = decode_ok(json!({
+        "recency_half_life_days": 0.0,
+        "label_boost": 0.0,
+        "vector_min_similarity": 0.0
+    }));
+    assert_eq!(off, RagSettings::default());
+
+    let shortest = decode_ok(json!({"recency_half_life_days": 1}));
+    assert!((shortest.recency_half_life_days - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn rerank_settings_reject_out_of_range_and_wrong_typed_values() {
+    let cases: Vec<(Value, &str)> = vec![
+        (
+            json!({"recency_half_life_days": 0.5}),
+            "recency_half_life_days",
+        ),
+        (
+            json!({"recency_half_life_days": 3651}),
+            "recency_half_life_days",
+        ),
+        (
+            json!({"recency_half_life_days": -1}),
+            "recency_half_life_days",
+        ),
+        (
+            json!({"recency_half_life_days": "30"}),
+            "recency_half_life_days",
+        ),
+        (json!({"label_boost": 2.5}), "label_boost"),
+        (json!({"label_boost": -0.1}), "label_boost"),
+        (json!({"label_boost": false}), "label_boost"),
+        (
+            json!({"vector_min_similarity": 1.5}),
+            "vector_min_similarity",
+        ),
+        (
+            json!({"vector_min_similarity": -0.1}),
+            "vector_min_similarity",
+        ),
+        (
+            json!({"vector_min_similarity": "0.5"}),
+            "vector_min_similarity",
+        ),
+    ];
+    for (payload, expected_field) in cases {
+        let error = decode_error(payload.clone());
+        assert_eq!(field(&error), expected_field, "payload {payload}");
+        assert_eq!(error.code(), ErrorCode::ValidationError);
+    }
+
+    // A non-finite half-life is rejected by `normalize` (JSON cannot carry NaN,
+    // so this is the struct-level entry point the decoder also uses).
+    let nan = RagSettings {
+        recency_half_life_days: f64::NAN,
+        ..RagSettings::default()
+    };
+    let error = nan.normalize().expect_err("NaN is out of range");
+    assert_eq!(field(&error), "recency_half_life_days");
+    let infinite = RagSettings {
+        label_boost: f64::INFINITY,
+        ..RagSettings::default()
+    };
+    let error = infinite.normalize().expect_err("infinity is out of range");
+    assert_eq!(field(&error), "label_boost");
+
+    // Merge patches enforce the same ranges.
+    let error = merge_error(
+        &RagSettings::default(),
+        json!({"recency_half_life_days": 0.5}),
+    );
+    assert_eq!(field(&error), "recency_half_life_days");
+    let error = merge_error(&RagSettings::default(), json!({"label_boost": 2.5}));
+    assert_eq!(field(&error), "label_boost");
+    let error = merge_error(
+        &RagSettings::default(),
+        json!({"vector_min_similarity": 1.5}),
+    );
+    assert_eq!(field(&error), "vector_min_similarity");
+
+    // Unknown keys next to the new ones are still rejected, not ignored.
+    let error = decode_error(json!({"rerank_boost": 1}));
+    assert_eq!(field(&error), "settings");
+    assert_eq!(error.details()["unknown"], json!(["rerank_boost"]));
 }
 
 // ---------------------------------------------------------------------------

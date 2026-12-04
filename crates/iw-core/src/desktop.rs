@@ -12,30 +12,39 @@
 //! DTO without a second JSON decode. No new business rule and no write outside
 //! the existing use cases is added here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use iw_agent::DEFAULT_AGENT_LIMIT;
 use iw_domain::enums::JobStatus;
+use iw_domain::ids::ItemId;
 use iw_domain::models::JsonMap;
+use iw_domain::retrieval::SearchFilters;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::queue::JobQueue;
 use iw_parsing::{
     build_parsing_status, load_settings, merge_settings, save_settings, ParsingEngineStatusPayload,
     ParsingSettings as DomainParsingSettings,
 };
+use iw_pipeline::store as pipeline_store;
+use iw_pipeline::ItemRelation;
 use iw_storage::paths::{read_bootstrap_data_dir, update_bootstrap_data_dir, DataDirSource};
+use iw_storage::repositories;
 
 use crate::core::IwCore;
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
-    AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, JobCounts, ModelList,
+    AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureSecretInput,
+    CaptureSecretResult, EntitySearchHit, EntitySearchInput, EntitySearchResult, HybridSearchHit,
+    HybridSearchInput, HybridSearchResult, ItemRelationSummary, JobCounts, LibraryItem, ModelList,
     ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
     ModelProvidersPatch, ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus,
-    StorageSettings, StorageSource,
+    RevealSecretResult, StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
 };
+use crate::SearchMode;
 
 impl IwCore {
     /// The desktop task-center page: newest jobs with optional status filter.
@@ -330,6 +339,433 @@ impl IwCore {
             asr: parsing_engine_status_dto(payload.asr),
         })
     }
+
+    /// One hybrid (full-text + vector) retrieval page in the desktop shapes.
+    ///
+    /// `limit` defaults to 20 and is validated here (1–100,
+    /// `validation_error(field=limit)`) because the retrieval layer only rejects
+    /// zero; `mode` defaults to `hybrid` and keeps `SearchMode::parse`'s own
+    /// error for an unknown value. The filters go through
+    /// [`SearchFilters::builder`], so a malformed RFC 3339 stamp is a
+    /// `validation_error` named after the offending key and an inverted window
+    /// keeps the builder's `updated_before` error.
+    ///
+    /// The retrieval itself is [`IwCore::search_hybrid`], so the behaviour event
+    /// is recorded exactly as for the CLI/MCP/agent paths; the payload is then
+    /// projected field by field (no re-implementation of fusion or ordering).
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::search_hybrid`] plus the `limit` and filter
+    /// validation above.
+    pub fn desktop_search_hybrid(&self, input: &HybridSearchInput) -> Result<HybridSearchResult> {
+        let limit = input.limit.unwrap_or(DEFAULT_HYBRID_LIMIT);
+        validate_page_limit(limit, MAX_HYBRID_LIMIT)?;
+        let mode = match input.mode.as_deref() {
+            Some(raw) => SearchMode::parse(raw)?,
+            None => SearchMode::Hybrid,
+        };
+        let filters = hybrid_filters(input)?;
+        let payload = self.search_hybrid(&input.query, limit, mode, &filters)?;
+        Ok(hybrid_result_dto(&input.query, mode, &payload))
+    }
+
+    /// Semantic near-neighbour search over pipeline entities.
+    ///
+    /// `limit` defaults to 10 and is validated here (1–100,
+    /// `validation_error(field=limit)`); `kind` (`category`, `tag`, `narrative`)
+    /// stays with the core, which also decides `embedding_unavailable` and the
+    /// stale-entity policy. The payload is projected without re-scoring.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::semantic_entity_search`] plus the `limit`
+    /// validation above.
+    pub fn desktop_semantic_entity_search(
+        &self,
+        input: &EntitySearchInput,
+    ) -> Result<EntitySearchResult> {
+        let limit = input.limit.unwrap_or(DEFAULT_ENTITY_LIMIT);
+        validate_page_limit(limit, MAX_ENTITY_LIMIT)?;
+        let payload = self.semantic_entity_search(&input.query, &input.kind, limit)?;
+        Ok(entity_search_dto(&input.query, &input.kind, &payload))
+    }
+
+    /// Correct the whitelisted metadata of one item and return the new read.
+    ///
+    /// Only the fields the caller actually supplied become a patch key, so an
+    /// absent field is never overwritten with `null`. The write is
+    /// [`IwCore::update_item`] with the caller's `expected_revision`
+    /// (`revision_conflict` before any write when it is stale), and the returned
+    /// item is the [`IwCore::get_item`] read-back, exactly the shape the detail
+    /// page already renders.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id/patch or an empty patch,
+    /// `revision_conflict` for a stale revision, `item_not_found` for a missing
+    /// item, plus storage errors.
+    pub fn desktop_update_item(&self, input: &UpdateItemInput) -> Result<LibraryItem> {
+        let patch = update_item_patch(input);
+        self.update_item(&input.item_id, input.expected_revision, &patch)?;
+        self.get_item(&input.item_id)?
+            .ok_or_else(|| IwError::internal("the updated item could not be read back"))
+    }
+
+    /// Capture one password: a searchable description plus a sealed secret.
+    ///
+    /// The request is forwarded unchanged to [`IwCore::capture_secret`], which
+    /// validates the pair and writes the description item and the vault row in
+    /// one transaction. The returned DTO carries only the description item and
+    /// its embed job; the plaintext never leaves the vault on this path.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`IwCore::capture_secret`]: `validation_error` for a
+    /// blank/oversized description or secret and for `private` +
+    /// `cloud_allowed` (`details.reason = "private_requires_local_only"`),
+    /// `secret_not_supported` for the `secret` security level, plus storage and
+    /// vault failures.
+    pub fn desktop_capture_secret(
+        &self,
+        input: &CaptureSecretInput,
+    ) -> Result<CaptureSecretResult> {
+        self.capture_secret(input.clone())
+    }
+
+    /// Replace the description and/or the secret of one existing item.
+    ///
+    /// Only the fields the caller actually supplied are forwarded, so an absent
+    /// field keeps its stored value; a description-only request takes the normal
+    /// text-update path (new document revision, re-index, pipeline) while a
+    /// secret-only request leaves the revision alone. The returned item is the
+    /// [`IwCore::get_item`] read-back with the batched `has_secret` flag, exactly
+    /// the shape the detail page renders.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id or an empty patch,
+    /// `revision_conflict` for a stale `expected_revision` before any write,
+    /// `item_not_found` for a missing or soft-deleted item, plus storage and
+    /// vault failures.
+    pub fn desktop_update_secret(&self, input: &UpdateSecretInput) -> Result<LibraryItem> {
+        self.update_secret(
+            &input.item_id,
+            input.expected_revision,
+            input.description.as_deref(),
+            input.secret.as_deref(),
+        )?;
+        self.get_item(&input.item_id)?
+            .ok_or_else(|| IwError::internal("the updated item could not be read back"))
+    }
+
+    /// Decrypt one stored secret for local display.
+    ///
+    /// This is a pure local read: [`IwCore::reveal_secret`] neither writes the
+    /// database nor records a behaviour event nor calls a model, and no other
+    /// command, tool or facade ever returns plaintext. The `Debug`
+    /// implementation of [`RevealSecretResult`] redacts the value.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id, `item_not_found` for a missing or
+    /// soft-deleted item, `secret_store_error` with
+    /// `details.reason = "no_secret"` when no secret row exists, and the vault's
+    /// own `secret_store_error` (`decrypt_failed` / `key_unavailable`).
+    pub fn desktop_reveal_secret(&self, item_id: &str) -> Result<RevealSecretResult> {
+        Ok(RevealSecretResult {
+            secret: self.reveal_secret(item_id)?,
+        })
+    }
+
+    /// Every relation that has `item_id` on either end, projected for the detail
+    /// page.
+    ///
+    /// One [`iw_storage::Db::snapshot`] reads both the relations and the
+    /// counterpart titles, so a title can never come from a different state than
+    /// the edge itself. A missing or soft-deleted counterpart keeps its edge and
+    /// reports `other_title = None`; a well-formed but unknown item id is a normal
+    /// empty list. The page is ordered `score DESC, other_item_id ASC`.
+    ///
+    /// The read never writes, never triggers a pipeline and never calls a model:
+    /// relations are the pipeline's derived output, not something the detail page
+    /// recomputes.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` (`details["field"] = "item_id"`) for a malformed id,
+    /// plus storage failures.
+    pub fn desktop_relations_for_item(&self, item_id: &str) -> Result<Vec<ItemRelationSummary>> {
+        let item_id = ItemId::parse(item_id, "item_id")?;
+        let target = item_id.to_string();
+        self.db().snapshot(|connection| {
+            let relations = pipeline_store::relations_for_item(connection, item_id)?;
+            if relations.is_empty() {
+                return Ok(Vec::new());
+            }
+            // Titles are looked up in one batched read; missing and soft-deleted
+            // ids are simply absent from the map and stay `None` in the summary.
+            let others: Vec<ItemId> = relations
+                .iter()
+                .filter_map(|relation| other_end(relation, &target))
+                .filter_map(|raw| ItemId::parse(raw, "item_id").ok())
+                .collect();
+            let titles: HashMap<ItemId, String> =
+                repositories::items_by_ids(connection, &others, false)?
+                    .into_iter()
+                    .map(|item| (item.id(), item.title().to_owned()))
+                    .collect();
+            let mut summaries: Vec<ItemRelationSummary> = relations
+                .iter()
+                .map(|relation| relation_summary(relation, &target, &titles))
+                .collect();
+            summaries.sort_by(|left, right| {
+                right
+                    .score
+                    .partial_cmp(&left.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| left.other_item_id.cmp(&right.other_item_id))
+            });
+            Ok(summaries)
+        })
+    }
+}
+
+/// Hybrid retrieval page size when the caller omits `limit`.
+const DEFAULT_HYBRID_LIMIT: u32 = 20;
+
+/// Largest accepted hybrid retrieval page.
+const MAX_HYBRID_LIMIT: u32 = 100;
+
+/// Entity search page size when the caller omits `limit`.
+const DEFAULT_ENTITY_LIMIT: u32 = 10;
+
+/// Largest accepted entity search page.
+const MAX_ENTITY_LIMIT: u32 = 100;
+
+/// Reject one out-of-range page size with the stable `limit` field detail.
+fn validate_page_limit(limit: u32, max: u32) -> Result<()> {
+    if !(1..=max).contains(&limit) {
+        return Err(IwError::validation(
+            "limit",
+            format!("limit must be between 1 and {max}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse one RFC 3339 instant; the error names the request key, never the value.
+fn rfc3339_instant(raw: &str, field: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .map(|instant| instant.with_timezone(&Utc))
+        .map_err(|_| IwError::validation(field, format!("{field} must be an RFC 3339 timestamp")))
+}
+
+/// Build the retrieval filters from the request; absent fields stay unset.
+fn hybrid_filters(input: &HybridSearchInput) -> Result<SearchFilters> {
+    let mut builder = SearchFilters::builder();
+    if let Some(category) = input.category.as_deref() {
+        builder = builder.category(Some(category))?;
+    }
+    if let Some(tags) = input.tags.as_deref() {
+        builder = builder.tags(tags)?;
+    }
+    if let Some(raw) = input.updated_after.as_deref() {
+        builder = builder.updated_after(rfc3339_instant(raw, "updated_after")?);
+    }
+    if let Some(raw) = input.updated_before.as_deref() {
+        builder = builder.updated_before(rfc3339_instant(raw, "updated_before")?);
+    }
+    builder.build()
+}
+
+/// Project the core's `HybridSearchResult.to_dict()` payload into the DTO.
+///
+/// Missing keys fall back to the request/empty values instead of panicking: the
+/// facade is a projection, not a second retrieval implementation.
+fn hybrid_result_dto(requested: &str, mode: SearchMode, payload: &Value) -> HybridSearchResult {
+    let hits: Vec<HybridSearchHit> = payload
+        .get("hits")
+        .and_then(Value::as_array)
+        .map(|hits| hits.iter().map(hybrid_hit_dto).collect())
+        .unwrap_or_default();
+    let count = payload
+        .get("count")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or_else(|| u32::try_from(hits.len()).unwrap_or(u32::MAX));
+    HybridSearchResult {
+        query: optional_text(payload, "query").unwrap_or_else(|| requested.to_owned()),
+        mode: optional_text(payload, "mode").unwrap_or_else(|| mode.as_str().to_owned()),
+        count,
+        degraded: payload
+            .get("degraded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        degraded_reason: optional_text(payload, "degraded_reason"),
+        hits,
+    }
+}
+
+/// Project one fused hit; the union type and policy stay their wire strings.
+fn hybrid_hit_dto(hit: &Value) -> HybridSearchHit {
+    HybridSearchHit {
+        item_id: optional_text(hit, "item_id").unwrap_or_default(),
+        document_id: optional_text(hit, "document_id").unwrap_or_default(),
+        chunk_id: optional_text(hit, "chunk_id").unwrap_or_default(),
+        title: optional_text(hit, "title").unwrap_or_default(),
+        primary_type: optional_text(hit, "primary_type").unwrap_or_default(),
+        category: optional_text(hit, "category"),
+        tags: string_list(hit, "tags"),
+        snippet: optional_text(hit, "snippet").unwrap_or_default(),
+        score: numeric(hit, "score").unwrap_or(0.0),
+        updated_at: optional_text(hit, "updated_at").unwrap_or_default(),
+        source_locator: optional_text(hit, "source_locator"),
+        cloud_policy: optional_text(hit, "cloud_policy").unwrap_or_default(),
+        security_level: optional_text(hit, "security_level").unwrap_or_default(),
+    }
+}
+
+/// Project the core's entity-search payload into the DTO.
+fn entity_search_dto(
+    requested_query: &str,
+    requested_kind: &str,
+    payload: &Value,
+) -> EntitySearchResult {
+    let hits: Vec<EntitySearchHit> = payload
+        .get("hits")
+        .and_then(Value::as_array)
+        .map(|hits| hits.iter().map(entity_hit_dto).collect())
+        .unwrap_or_default();
+    EntitySearchResult {
+        query: optional_text(payload, "query").unwrap_or_else(|| requested_query.to_owned()),
+        kind: optional_text(payload, "kind").unwrap_or_else(|| requested_kind.to_owned()),
+        provider_id: optional_text(payload, "provider_id").unwrap_or_default(),
+        model: optional_text(payload, "model").unwrap_or_default(),
+        dimensions: payload
+            .get("dimensions")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(0),
+        total: payload.get("total").and_then(Value::as_u64).unwrap_or(0),
+        hits,
+    }
+}
+
+/// Project one entity hit; `title`/`summary` are absent for categories and tags.
+fn entity_hit_dto(hit: &Value) -> EntitySearchHit {
+    EntitySearchHit {
+        kind: optional_text(hit, "kind").unwrap_or_default(),
+        key: optional_text(hit, "key").unwrap_or_default(),
+        score: numeric(hit, "score").unwrap_or(0.0),
+        title: optional_text(hit, "title"),
+        summary: optional_text(hit, "summary"),
+        item_count: hit.get("item_count").and_then(Value::as_u64).unwrap_or(0),
+    }
+}
+
+/// The snake_case metadata patch of an item correction; present fields only.
+///
+/// A field the caller omitted is not inserted at all, so the storage update keeps
+/// the stored value instead of clearing it.
+fn update_item_patch(input: &UpdateItemInput) -> JsonMap {
+    let mut patch = Map::new();
+    for (key, value) in [
+        ("title", &input.title),
+        ("summary", &input.summary),
+        ("category", &input.category),
+        ("cloud_policy", &input.cloud_policy),
+    ] {
+        if let Some(value) = value {
+            patch.insert(key.to_owned(), Value::String(value.clone()));
+        }
+    }
+    if let Some(tags) = &input.tags {
+        patch.insert(
+            "tags".to_owned(),
+            Value::Array(tags.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    patch
+}
+
+/// The opposite endpoint of `relation` relative to `item_id`.
+///
+/// Stored relations name both endpoints, so at most one side matches. A row that
+/// does not mention the requested item (impossible for the scoped read) yields
+/// `None` and can never contribute a bogus "other" item.
+fn other_end<'a>(relation: &'a ItemRelation, item_id: &str) -> Option<&'a str> {
+    let (from, to) = (relation.from_item_id.as_str(), relation.to_item_id.as_str());
+    if from == item_id {
+        Some(to)
+    } else if to == item_id {
+        Some(from)
+    } else {
+        None
+    }
+}
+
+/// Project one stored relation into the detail-page wire DTO.
+///
+/// Only stored values are copied: the shared fields come from the relation's own
+/// `evidence` object, so a relation built without the semantic channel reports
+/// `semantic_similarity = null` instead of an invented score. A counterpart that
+/// is missing from `titles` (deleted or gone) keeps the edge with `other_title =
+/// null`.
+fn relation_summary(
+    relation: &ItemRelation,
+    item_id: &str,
+    titles: &HashMap<ItemId, String>,
+) -> ItemRelationSummary {
+    let other = other_end(relation, item_id);
+    ItemRelationSummary {
+        relation_id: relation.id.clone(),
+        other_item_id: other.unwrap_or_default().to_owned(),
+        other_title: other
+            .and_then(|raw| ItemId::parse(raw, "item_id").ok())
+            .and_then(|id| titles.get(&id).cloned()),
+        kind: relation.kind.clone(),
+        score: relation.score,
+        shared_category: relation
+            .evidence
+            .get("shared_category")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        shared_tags: relation
+            .evidence
+            .get("shared_tags")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        semantic_similarity: relation
+            .evidence
+            .get("semantic_similarity")
+            .and_then(Value::as_f64),
+    }
+}
+
+fn string_list(payload: &Value, key: &str) -> Vec<String> {
+    payload
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn numeric(payload: &Value, key: &str) -> Option<f64> {
+    payload.get(key).and_then(Value::as_f64)
 }
 
 /// Convert one typed engine status into the desktop DTO.

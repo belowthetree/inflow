@@ -3,10 +3,12 @@
 //! These tests do not launch a WebView. They prove the two properties that a
 //! unit test cannot reach from a command body: the legacy Python/named-pipe
 //! executable path is gone from the crate, and the Tauri handler registers
-//! exactly the frozen command list (49 data commands incl. the pipeline
-//! settings/model, task-detail and narrative reads, the category list,
-//! soft-delete and embedding/vector commands, plus 2 pure window capabilities),
-//! with every data command routed through the blocking pool exactly once.
+//! exactly the frozen command list (56 data commands incl. the pipeline
+//! settings/model, task-detail, narrative and relation reads, the category list,
+//! soft-delete, hybrid/entity retrieval, metadata correction, the password
+//! vault captures/updates/reveals and embedding/vector commands, plus 2 pure
+//! window capabilities), with every data command routed through the blocking
+//! pool exactly once.
 //!
 //! The command layer lives in `src/commands/**`; `src/support.rs` holds the
 //! shared helpers and declares no command. The assertions below therefore walk
@@ -14,12 +16,13 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 51] = [
+const COMMANDS: [&str; 58] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
     "agent_start",
     "capture_file",
+    "capture_secret",
     "capture_text",
     "cancel_embedding_model_download",
     "cancel_job",
@@ -53,22 +56,28 @@ const COMMANDS: [&str; 51] = [
     "parsing_status",
     "pick_files",
     "rebuild_vector_index",
+    "relations_for_item",
     "retry_job",
+    "reveal_secret",
     "save_embedding_settings",
     "save_model_providers",
+    "search_hybrid",
     "search_items",
+    "semantic_entity_search",
     "set_whisper_model_path",
     "test_model",
+    "update_item",
     "update_model_provider_key",
     "update_parsing_settings",
     "update_pipeline_model",
     "update_pipeline_settings",
+    "update_secret",
     "update_storage_settings",
     "verify_embedding_model",
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 49;
+const DATA_COMMANDS: usize = 56;
 
 /// The two pure window capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
@@ -223,12 +232,12 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 51-command desktop contract (49 data + 2 window) is frozen"
+        "the 58-command desktop contract (56 data + 2 window) is frozen"
     );
     assert_eq!(
         COMMANDS.len() - WINDOW_COMMANDS.len(),
         DATA_COMMANDS,
-        "the frozen list splits into 49 data commands and 2 window capabilities"
+        "the frozen list splits into 56 data commands and 2 window capabilities"
     );
 
     let sources = command_sources();
@@ -331,9 +340,9 @@ fn library_and_narrative_commands_expose_the_frozen_parameter_shapes() {
     let jobs_source = read_source("commands/jobs.rs");
     let jobs = production(&jobs_source);
 
-    // `search_items` gained the optional category: the two legacy parameters
-    // keep their names/positions and the category stays optional, so an older
-    // frontend that omits it keeps the unfiltered behaviour.
+    // `search_items` gained the optional category and tags: the legacy
+    // parameters keep their names/positions and both filters stay optional, so
+    // an older frontend that omits them keeps the unfiltered behaviour.
     let search = command_block(library, "search_items");
     assert!(
         search.contains("query: String,"),
@@ -348,12 +357,18 @@ fn library_and_narrative_commands_expose_the_frozen_parameter_shapes() {
         "search_items accepts the optional category filter"
     );
     assert!(
+        search.contains("tags: Option<Vec<String>>,"),
+        "search_items accepts the optional tag filter after the category"
+    );
+    assert!(
         search.contains(") -> Result<SearchItemsResult, IwError>"),
         "search_items returns the frozen SearchItemsResult"
     );
     assert!(
-        search.contains("search_page(&core, &query, limit, category.as_deref())"),
-        "search_items delegates the page (clamps, category routing) to support::search_page"
+        search.contains("search_page(")
+            && search.contains("category.as_deref()")
+            && search.contains("tags.as_deref()"),
+        "search_items delegates the page (clamps, category/tag routing) to support::search_page"
     );
 
     let categories = command_block(library, "list_categories");
@@ -459,6 +474,150 @@ fn pipeline_and_job_detail_commands_forward_typed_arguments_to_the_core() {
     ] {
         assert!(
             block.contains("core: State<'_, Arc<IwCore>>"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+#[test]
+fn hybrid_entity_and_correction_commands_forward_typed_inputs_to_the_core() {
+    let library_source = read_source("commands/library.rs");
+    let library = production(&library_source);
+
+    let hybrid = command_block(library, "search_hybrid");
+    assert!(
+        hybrid.contains("input: HybridSearchInput,"),
+        "search_hybrid takes the generated request DTO"
+    );
+    assert!(
+        hybrid.contains(") -> Result<HybridSearchResult, IwError>"),
+        "search_hybrid returns the generated result DTO"
+    );
+    assert!(
+        hybrid.contains("core.desktop_search_hybrid(&input)"),
+        "search_hybrid forwards the request unchanged; validation stays in the core"
+    );
+
+    let entity = command_block(library, "semantic_entity_search");
+    assert!(
+        entity.contains("input: EntitySearchInput,"),
+        "semantic_entity_search takes the generated request DTO"
+    );
+    assert!(
+        entity.contains(") -> Result<EntitySearchResult, IwError>"),
+        "semantic_entity_search returns the generated result DTO"
+    );
+    assert!(
+        entity.contains("core.desktop_semantic_entity_search(&input)"),
+        "semantic_entity_search forwards the request unchanged; kind/limit stay in the core"
+    );
+
+    let update = command_block(library, "update_item");
+    assert!(
+        update.contains("input: UpdateItemInput,"),
+        "update_item takes the generated correction DTO"
+    );
+    assert!(
+        update.contains(") -> Result<LibraryItem, IwError>"),
+        "update_item returns the read-back LibraryItem"
+    );
+    assert!(
+        update.contains("core.desktop_update_item(&input)"),
+        "update_item forwards the patch unchanged; the revision guard stays in the core"
+    );
+
+    // The detail page's relation read is a plain id + typed list, one snapshot.
+    let relations = command_block(library, "relations_for_item");
+    assert!(
+        relations.contains("item_id: String,"),
+        "relations_for_item takes the item id (Tauri exposes it to invoke as itemId)"
+    );
+    assert!(
+        relations.contains(") -> Result<Vec<ItemRelationSummary>, IwError>"),
+        "relations_for_item returns the generated ItemRelationSummary list"
+    );
+    assert!(
+        relations.contains("core.desktop_relations_for_item(&item_id)"),
+        "relations_for_item forwards the id unchanged; ordering/projection stay in the core"
+    );
+
+    for (name, block) in [
+        ("search_hybrid", hybrid),
+        ("semantic_entity_search", entity),
+        ("update_item", update),
+        ("relations_for_item", relations),
+    ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>,"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+#[test]
+fn secret_commands_take_typed_inputs_and_return_typed_dtos() {
+    let library_source = read_source("commands/library.rs");
+    let library = production(&library_source);
+
+    let capture = command_block(library, "capture_secret");
+    assert!(
+        capture.contains("input: CaptureSecretInput,"),
+        "capture_secret takes the generated password-capture DTO"
+    );
+    assert!(
+        capture.contains(") -> Result<CaptureSecretResult, IwError>"),
+        "capture_secret returns the generated description item + job id"
+    );
+    assert!(
+        capture.contains("core.desktop_capture_secret(&input)"),
+        "capture_secret forwards the pair unchanged; validation and the vault stay in the core"
+    );
+
+    let update = command_block(library, "update_secret");
+    assert!(
+        update.contains("input: UpdateSecretInput,"),
+        "update_secret takes the generated change DTO"
+    );
+    assert!(
+        update.contains(") -> Result<LibraryItem, IwError>"),
+        "update_secret returns the read-back LibraryItem with hasSecret"
+    );
+    assert!(
+        update.contains("core.desktop_update_secret(&input)"),
+        "update_secret forwards the change unchanged; the revision guard stays in the core"
+    );
+
+    let reveal = command_block(library, "reveal_secret");
+    assert!(
+        reveal.contains("item_id: String,"),
+        "reveal_secret takes the item id (Tauri exposes it to invoke as itemId)"
+    );
+    assert!(
+        reveal.contains(") -> Result<RevealSecretResult, IwError>"),
+        "reveal_secret returns the single-field plaintext DTO"
+    );
+    assert!(
+        reveal.contains("core.desktop_reveal_secret(&item_id)"),
+        "reveal_secret forwards the id unchanged; decryption stays in the core"
+    );
+
+    for (name, block) in [
+        ("capture_secret", capture),
+        ("update_secret", update),
+        ("reveal_secret", reveal),
+    ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>,"),
             "{name} runs against the one embedded core"
         );
         assert_eq!(

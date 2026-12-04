@@ -15,6 +15,16 @@
 //! [`AgentMode::Llm`] without an available provider is an `llm_unavailable`
 //! error (the Python `ChatError` semantics).
 //!
+//! Earlier conversation turns ([`AgentServiceOptions::history`]) are forwarded
+//! to the LLM path only; they enter the model context after the system prompt
+//! and before the current question. The deterministic path ignores them, so the
+//! offline plan is byte-for-byte unchanged. History is never written to the
+//! audit trail, retrieval or the vector index.
+//!
+//! An explicit [`AgentServiceOptions::system_prompt`] replaces the engine's
+//! default prompt on the LLM path only; core uses it to append its bounded
+//! memory brief. `None` leaves the engine default verbatim.
+//!
 //! ## Deterministic plan
 //!
 //! Every step goes through [`ToolRegistry::invoke`], so scope checks,
@@ -77,6 +87,16 @@ pub struct AgentServiceOptions<'a> {
     /// Cooperative cancellation flag polled between deterministic steps and
     /// forwarded to the model provider.
     pub cancel: Option<&'a dyn Fn() -> bool>,
+    /// Earlier conversation turns passed to the LLM path, oldest first.
+    ///
+    /// Each entry is a `{role, content}` map in the engine's history shape; the
+    /// engine filters and bounds it. The deterministic path ignores it.
+    pub history: Vec<JsonMap>,
+    /// Replaces the engine's default system prompt for the LLM path when set.
+    ///
+    /// `None` (the default) keeps `DEFAULT_SYSTEM_PROMPT` verbatim. The
+    /// deterministic path ignores it.
+    pub system_prompt: Option<String>,
 }
 
 impl<'a> AgentServiceOptions<'a> {
@@ -95,6 +115,8 @@ impl Default for AgentServiceOptions<'_> {
             confirmed_tools: BTreeSet::new(),
             on_event: None,
             cancel: None,
+            history: Vec::new(),
+            system_prompt: None,
         }
     }
 }
@@ -229,6 +251,8 @@ impl AgentService {
             confirmed_tools,
             on_event,
             cancel,
+            history,
+            system_prompt,
             ..
         } = options;
         let confirmed = normalize_confirmed_tools(&confirmed_tools)?;
@@ -237,11 +261,27 @@ impl AgentService {
                 if !self.provider_available() {
                     return Err(llm_unavailable_error(self.provider.as_deref()));
                 }
-                self.run_llm(&question, &session_id, &confirmed, on_event, cancel)
+                self.run_llm(
+                    &question,
+                    &session_id,
+                    &confirmed,
+                    history,
+                    system_prompt.as_deref(),
+                    on_event,
+                    cancel,
+                )
             }
             AgentMode::Auto => {
                 if self.provider_available() {
-                    self.run_llm(&question, &session_id, &confirmed, on_event, cancel)
+                    self.run_llm(
+                        &question,
+                        &session_id,
+                        &confirmed,
+                        history,
+                        system_prompt.as_deref(),
+                        on_event,
+                        cancel,
+                    )
                 } else {
                     self.run_deterministic(
                         &question,
@@ -291,6 +331,8 @@ impl AgentService {
         question: &str,
         session_id: &str,
         confirmed_tools: &BTreeSet<String>,
+        history: Vec<JsonMap>,
+        system_prompt: Option<&str>,
         on_event: Option<&'a mut dyn FnMut(&AgentEvent)>,
         cancel: Option<&'a dyn Fn() -> bool>,
     ) -> Result<Value> {
@@ -300,14 +342,25 @@ impl AgentService {
         };
         let mut context = ToolContext::new(session_id)?;
         context.confirmed_tools = confirmed_tools.clone();
+        // `AgentRunOptions` carries the history slice and the observer under one
+        // lifetime, and the history is owned by this call, so the caller's
+        // observer is forwarded through a local adapter with the same borrow.
+        let mut on_event = on_event;
+        let mut forward = |event: &AgentEvent| {
+            if let Some(callback) = on_event.as_mut() {
+                callback(event);
+            }
+        };
         let result = self.engine.run_with_options(
             question,
             self.provider.as_deref(),
             &context,
             &policy,
             AgentRunOptions {
-                on_event,
+                system_prompt,
+                on_event: Some(&mut forward),
                 cancel,
+                history: &history,
                 ..AgentRunOptions::default()
             },
         )?;
@@ -654,6 +707,8 @@ mod tests {
         assert!(options.confirmed_tools.is_empty());
         assert!(options.on_event.is_none());
         assert!(options.cancel.is_none());
+        assert!(options.history.is_empty());
+        assert!(options.system_prompt.is_none());
     }
 
     #[test]

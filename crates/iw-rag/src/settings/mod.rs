@@ -14,7 +14,9 @@
 //!   "llm": {"provider": "opencode_go", "model": "...", ...},
 //!   "fts_candidate_limit": 60, "vector_candidate_limit": 60,
 //!   "context_max_chars": 6000, "rrf_k": 60,
-//!   "max_context_chunks_per_item": 2
+//!   "max_context_chunks_per_item": 2,
+//!   "recency_half_life_days": 0.0, "label_boost": 0.0,
+//!   "vector_min_similarity": 0.0
 //! }
 //! ```
 //!
@@ -66,7 +68,9 @@ pub use types::{
 };
 pub use validation::{
     merge_rag_settings, merge_rag_settings_value, resolve_chat_provider_kind, MAX_CANDIDATE_LIMIT,
-    MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS, MAX_MAX_TOKENS, MAX_RRF_K, MAX_TEMPERATURE,
-    MAX_TIMEOUT_SECONDS, MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM, MIN_CONTEXT_MAX_CHARS,
-    MIN_MAX_TOKENS, MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS,
+    MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS, MAX_LABEL_BOOST, MAX_MAX_TOKENS,
+    MAX_RECENCY_HALF_LIFE_DAYS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS,
+    MAX_VECTOR_MIN_SIMILARITY, MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM,
+    MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_RECENCY_HALF_LIFE_DAYS, MIN_RRF_K, MIN_TEMPERATURE,
+    MIN_TIMEOUT_SECONDS,
 };

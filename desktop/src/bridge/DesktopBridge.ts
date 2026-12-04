@@ -9,6 +9,8 @@ import type {
   AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
+  CaptureSecretInput,
+  CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
@@ -21,6 +23,11 @@ import type {
   EmbeddingRebuildProgress,
   EmbeddingSettingsInput,
   EmbeddingVectorStatus,
+  EntitySearchInput,
+  EntitySearchResult,
+  HybridSearchInput,
+  HybridSearchResult,
+  ItemRelationSummary,
   JobCounts,
   JobDetails,
   JobStatus,
@@ -39,8 +46,11 @@ import type {
   PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
+  RevealSecretResult,
   SearchItemsResult,
   StorageSettings,
+  UpdateItemInput,
+  UpdateSecretInput,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -102,11 +112,18 @@ export interface DesktopBridge {
    * `category` 是附加过滤：省略（或 `undefined`）保持旧的全局列表/搜索行为，
    * 显式传值则由核心在存储查询/检索阶段只返回该分类的条目。空白分类值由
    * 核心拒绝为 `validation_error`，桥接层不自行猜测或修正。
+   *
+   * `tags` 是附加的「全部包含」过滤（大小写不敏感）：省略、`undefined` 或
+   * 空数组保持上面四条旧路径不变；非空时列表/分类页在桌面侧按标签过滤
+   * （`total` 是过滤后的条数），无分类的关键词页在**命令内部**改走混合检索
+   * 并在桌面侧按 `itemId` 去重后读回条目。界面要的是带相关度与命中片段的
+   * 语义检索时用 `searchHybrid`，不要靠这个命令顺带触发混合检索。
    */
   searchItems(input?: {
     query?: string;
     limit?: number;
     category?: string;
+    tags?: string[];
   }): Promise<SearchItemsResult>;
   /**
    * 每个仍有可见条目的分类及其真实计数（`count DESC, name ASC`）。
@@ -121,12 +138,64 @@ export interface DesktopBridge {
     limit?: number;
     offset?: number;
   }): Promise<NarrativeSummary[]>;
+  /**
+   * 一次混合检索（FTS + 向量）。`limit` 缺省 20、1–100（越界是核心的
+   * `validation_error`，桥接层不夹取）；`mode` 为 `hybrid`/`fts`/`vector`；
+   * `category` 精确过滤、`tags` 是全部包含的 AND 过滤。
+   *
+   * `degraded` 明确标出向量通道是否降级，`degradedReason` 给出原因：
+   * 降级结果依然是真实答案，不会被伪装成空结果。
+   */
+  searchHybrid(input: HybridSearchInput): Promise<HybridSearchResult>;
+  /**
+   * 分类 / 标签 / 叙事实体的语义近邻检索。`kind` 取
+   * `category`/`tag`/`narrative`，`limit` 缺省 10、1–100。
+   * `total` 是该 kind 下仍在用的实体总数（不受本页裁剪影响）；无可用嵌入时
+   * 核心返回 `embedding_unavailable`，空白查询返回 `invalid_query`。
+   */
+  semanticEntitySearch(input: EntitySearchInput): Promise<EntitySearchResult>;
   getItem(id: string): Promise<LibraryItem | null>;
   /**
    * 软删除一个条目：条目从列表/搜索/详情隐藏，派生关联与叙事成员由核心清理。
    * 未知或已删除条目抛 `item_not_found`，非法 id 抛 `validation_error`。
    */
   deleteItem(itemId: string): Promise<DeleteItemResult>;
+  /**
+   * 纠错一个条目的白名单元数据（标题 / 摘要 / 分类 / 标签 / 云端策略）并返回
+   * 写后读回的 `LibraryItem`。
+   *
+   * 只写 `input` 里出现的字段，缺省字段保持原值；`expectedRevision` 必须是
+   * 调用方读到的版本，过期值在写入前就被拒绝为 `revision_conflict`。缺失条目
+   * 抛 `item_not_found`，空 patch 或非法 id 抛 `validation_error`。
+   */
+  updateItem(input: UpdateItemInput): Promise<LibraryItem>;
+  /**
+   * 收入一个密码：可检索的描述 + 保险箱封存的密钥。
+   *
+   * 描述走普通文本收入的同一条路径（文档、分块、FTS、向量、流水线），密钥只
+   * 进入保险箱行；返回值只有描述条目与 embed 任务 id，明文永远不经过这里。
+   * 缺省 `securityLevel=private`、`cloudPolicy=local_only`；`private` 请求
+   * `cloud_allowed` 抛 `validation_error`，`secret` 级别抛
+   * `secret_not_supported`。
+   */
+  captureSecret(input: CaptureSecretInput): Promise<CaptureSecretResult>;
+  /**
+   * 换掉一个密码条目的描述和/或密钥，返回写后读回的 `LibraryItem`。
+   *
+   * 只写给出的字段：改描述会前移 revision 并重新入队，只换密钥不改 revision。
+   * 两个字段都缺省抛 `validation_error(field=patch)`，`expectedRevision`
+   * 过期在写前抛 `revision_conflict`，缺失条目抛 `item_not_found`。
+   */
+  updateSecret(input: UpdateSecretInput): Promise<LibraryItem>;
+  /**
+   * 本地解密一个条目的密钥供用户查看；不写库、不记行为事件、不调用模型。
+   *
+   * 这是**唯一**返回明文的桥接方法：明文只停留在返回值与调用方内存，不缓存、
+   * 不落 `localStorage`、不写日志。条目没有密钥或解密失败时抛
+   * `secret_store_error`，`details.reason` 为 `no_secret` / `decrypt_failed` /
+   * `key_unavailable`，界面据此给可读文案。
+   */
+  revealSecret(itemId: string): Promise<RevealSecretResult>;
   /** 任务中心：按状态列出后台解析任务，附带条目标题。 */
   listJobs(options?: {
     status?: JobStatus;
@@ -146,6 +215,14 @@ export interface DesktopBridge {
    * 只读取索引，不重建叙事、不调用模型。
    */
   narrativesForItem(itemId: string): Promise<NarrativeSummary[]>;
+  /**
+   * 一个条目在两端任一命中的关联摘要，按 `score DESC, otherItemId ASC` 排序。
+   *
+   * 只读一次存储快照，不写库、不触发流水线、不调用模型；`otherTitle` 是对端
+   * 条目当前标题，对端缺失或已软删除时为 null。非法 id 抛 `validation_error`，
+   * 未知（但合法）的条目返回空数组。
+   */
+  relationsForItem(itemId: string): Promise<ItemRelationSummary[]>;
   getParsingSettings(): Promise<ParsingSettings>;
   /** 完整的九字段草稿；核心负责校验并返回保存后的设置。 */
   updateParsingSettings(settings: ParsingSettings): Promise<ParsingSettings>;
@@ -242,11 +319,23 @@ export type DesktopBridgeErrorCode = string;
 
 export class DesktopBridgeError extends Error {
   readonly code: DesktopBridgeErrorCode;
+  /**
+   * 核心 `IwError.details` 的原样载体（例如 `secret_store_error` 的
+   * `{ reason: "no_secret" }`）；桥接自身产生的错误没有 details。
+   *
+   * 只用于让界面按稳定原因给文案，不得写入日志或持久化。
+   */
+  readonly details?: unknown;
 
-  constructor(message: string, code: DesktopBridgeErrorCode = "ipc_error") {
+  constructor(
+    message: string,
+    code: DesktopBridgeErrorCode = "ipc_error",
+    details?: unknown,
+  ) {
     super(message);
     this.name = "DesktopBridgeError";
     this.code = code;
+    this.details = details;
   }
 }
 

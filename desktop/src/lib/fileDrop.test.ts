@@ -13,6 +13,7 @@ const item = {
   source: { kind: "file", label: "report.pdf", location: "C:\\docs\\report.pdf" },
   securityLevel: "normal",
   cloudPolicy: "local_only",
+  hasSecret: false,
   saveMode: "managed",
   createdAt: "2026-11-26T12:00:00.000000+00:00",
   updatedAt: "2026-11-26T12:00:00.000000+00:00",

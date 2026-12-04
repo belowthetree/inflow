@@ -64,6 +64,7 @@ T0 仅交付隐私安全的公共值对象与纯函数：规范化 subject、can
 
 - EntryStore 当前投影+完整修订同事务，确认绑定 revision/content hash/evidence epoch/未撤销；证据一行一来源、严格策略与 stale/secret/删除隔离，派生无证据归档、可信用户 note 可保留 missing。
 - 一次性令牌只存哈希，绑定 operation/target/revision/hash/audience/action/epoch/scopes，事务消费，重放/过期/篡改失败；forget 先 HMAC suppression，再删派生条目/证据/关联事件并失效快照/游标，绝不删权威数据。
+- `clear_behavior_history(token)`（T5.1）在同一事务里先消费 `memory_clear_behavior_history`/`memory_scope` 一次性令牌，再删全部 `memory_events`、全部派生需求（`kind='demand' AND is_derived=1`，revisions/evidence/滚动窗口按 forget 级联）、所有滚动窗口、**观测水位 `memory_observation_started_at`**（清除后不得再声称被抹掉的时段「已被观测」，下一条新事件重新起算）、失效 ready 快照/全部游标并把 demands checkpoint 推进到 outbox head；不写 suppression，用户手写 preference/note/非派生 demand 保留（只有派生条目会因失去证据被归档），下一次读取从空事件历史重算，新行为可重新推导需求；审计 details 只有 `events`/`derived_demands`/`kept_entries` 计数。
 - 快照全键匹配、building→ready 原子切换，失败保旧 payload，无 ready 返回 bootstrap/partial不暗切 live；上下文 active/可信确认/证据/权限/相关/suppression 全满足，默认≤6条/2000字、摘录≤280。
 - MemoryService 门面保持 audience/read_mode/事务；cloud 无授权即 memory_cloud_denied；MemoryReadPort 由 core 真实提供，记忆内容不进入 item/向量检索或历史。
 
@@ -74,11 +75,13 @@ T0 仅交付隐私安全的公共值对象与纯函数：规范化 subject、can
 
 ## 测试
 
-- 内联 **30**；foundation 17、events 15、demands 36、composition 18、completeness 28、entry_store 15、entries 10、forgetting 12、snapshots 14、context 4、status 8、jobs 10、service 12。`iw-memory` 合计 **229 passed / 0 failed / 0 ignored**；全部核心记忆/遗忘/维护/门面测试通过。
-- core 组合 `tests/memory.rs` **5** 加内联/Agent 回归；全仓 **1393 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过。
+- 内联 **30**；foundation 17、events 15、demands 36、composition 18、completeness 28、entry_store 15、entries 10、forgetting 12、snapshots 14、context 4、status 8、jobs 10、service 12、clear_behavior 5。`iw-memory` 合计 **234 passed / 0 failed / 0 ignored**；全部核心记忆/遗忘/维护/门面测试通过。
+- core 组合 `tests/memory.rs` **6** 加内联/Agent 回归；全仓门禁由主代理统一执行。
 - 旧 Python `test_memory_*` 共 **226 个测试函数 / 226 passed**（M8 前基线），13 张 memory 表与正文不复制断言有覆盖；M7 已交付 CLI 10 个 memory 子命令与 MCP 4 个只读记忆工具，桌面仍无记忆视图。
 
 ## 变更记录
+
+- 2026-12-04：T5.1 新增 `MemoryService::clear_behavior_history(&self, confirmation_token) -> Result<Value>`（`entries/clear.rs`）：消费一次性 `memory_clear_behavior_history`/`memory_scope` 令牌（空 token → `validation_error(field=confirmation_token)`，其余沿用确认错误码）后，同一事务删除全部行为事件与派生需求、按 forget 级联删 revisions/evidence/滚动窗口（不写 suppression）、失效 ready 快照/全部游标并推进 demands checkpoint，保留用户手写条目并重算失去事件证据的条目；返回 `{cleared:{events,derived_demands},kept_entries,occurred_at}`，审计 details 只有计数（`AUDIT_DETAIL_KEYS` 补 `events`/`derived_demands`/`kept_entries`）。**主代理审查补充**：清除时一并删除观测水位 `memory_observation_started_at`（否则被抹掉的时段仍会被报告为「已观测」），新增用例覆盖「清除后水位为空 → 下一条事件重新起算」。涉及 `crates/iw-memory/src/{entries/{mod,clear,audit},service}.rs`、`tests/clear_behavior.rs`；验证：`cargo test -p iw-memory` **235 passed / 0 failed / 0 ignored**（clear_behavior 6）、`cargo test -p iw-core --test memory` **6 passed**、`cargo test -p iw-cli` **67 passed**、clippy `-D warnings` 与 fmt 干净。
 
 - 2026-12-02：架构优化 Phase 3：`lib.rs` 导出面收窄（`pub mod` 20→9、公开名字 286→138、文件 168→127 行）；保留 `iw-core`/`iw-agent`/`iw-cli` 与 `tests/**` 实际使用的集合，其余模块改 `pub(crate)`；7 个仍为 `pub` 的模块因内部 unused/dead_code 警告暂留。涉及 `crates/iw-memory/src/lib.rs`；验证：`cargo test -p iw-memory -p iw-core -p iw-agent` **583 passed**、workspace **1669 passed / 0 failed**。
 - 2026-12-02：架构优化 Phase 2：`settings.rs`/`entries/audit.rs`/`events.rs`/`completeness.rs`/`service.rs` 的 app_metadata 读写统一到 `iw_storage::db::{read_metadata,write_metadata,storage_error}`，删除 8 处私有 `storage_error`；损坏设置仍静默降级默认，观测水位仍保留 `ON CONFLICT DO NOTHING`。涉及 `crates/iw-memory/src/**`；验证：`cargo test -p iw-memory` **229 passed / 0 failed**、workspace **1668 passed / 0 failed**。

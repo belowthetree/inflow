@@ -1,5 +1,5 @@
-//! The current v4 schema (plan §7, `docs/pipeline-narrative-design.md` and the
-//! semantic entity index).
+//! The current v6 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! semantic entity index, the item-level vectors and the password vault).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -9,7 +9,7 @@
 //!
 //! | Python | here | why |
 //! | --- | --- | --- |
-//! | `schema_migrations` table + v1→v6 chain | dropped, `PRAGMA user_version = 2` | no migration burden (§2.1) |
+//! | `schema_migrations` table + v1→v6 chain | dropped, versioned by `PRAGMA user_version` | no migration burden (§2.1) |
 //! | ISO-8601 `TEXT` timestamps | `INTEGER` UTC microseconds | sortable, compact, no parse step (§7.2) |
 //! | `unicode61` FTS fallback | `trigram` always | bundled SQLite always has FTS5; S6 proved trigram is strictly better |
 //! | `job_metadata` table | folded into `app_metadata` | §7.1 |
@@ -20,7 +20,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 6;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -234,6 +234,55 @@ pub(crate) const ENTITY_VECTORS_DDL: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_entity_embeddings_kind
         ON entity_embeddings(kind);
+";
+
+/// Item-level semantic vectors, introduced in schema v5.
+///
+/// One row per item, derived from the mean of the item's chunk vectors, so the
+/// relation builder can compare two items without joining every chunk. The row
+/// is overwritten in place when the embedding identity or the item text
+/// changes; rows for items that no longer have chunks are left in place and are
+/// ignored by the identity-filtered reads in [`crate::item_vectors`].
+pub(crate) const ITEM_VECTORS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS item_vectors (
+        item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        text_hash TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(item_id) = 36),
+        CHECK (length(text_hash) = 64),
+        CHECK (dimensions > 0),
+        CHECK (length(vector) = dimensions * 4)
+    );
+    CREATE INDEX IF NOT EXISTS idx_item_vectors_identity
+        ON item_vectors(provider_id, model, dimensions);
+";
+
+/// Password vault rows, introduced in schema v6.
+///
+/// The description of a password is an ordinary item (documents, chunks, FTS
+/// and vectors); this table only stores the sealed password plus the unique
+/// `item_id` that indexes it. `ciphertext` is AES-256-GCM output including the
+/// authentication tag, so its lower bound is the 16-byte tag. `key_id` is the
+/// rotation hook and `nonce` is the 12-byte GCM nonce.
+pub(crate) const SECRETS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS secrets (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE,
+        key_id TEXT NOT NULL,
+        nonce BLOB NOT NULL,
+        ciphertext BLOB NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(key_id) BETWEEN 1 AND 64),
+        CHECK (length(nonce) = 12),
+        CHECK (length(ciphertext) >= 16)
+    );
+    CREATE INDEX IF NOT EXISTS idx_secrets_item ON secrets(item_id);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -993,6 +1042,8 @@ pub(crate) const STATEMENTS: &[&str] = &[
     LOCKS_DDL,
     PIPELINE_DDL,
     ENTITY_VECTORS_DDL,
+    ITEM_VECTORS_DDL,
+    SECRETS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1036,4 +1087,6 @@ pub const TABLES: &[&str] = &[
     "narratives",
     "narrative_items",
     "entity_embeddings",
+    "item_vectors",
+    "secrets",
 ];

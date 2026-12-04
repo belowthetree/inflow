@@ -12,12 +12,12 @@
 //! the current provider id, model and width; rows left behind by an older
 //! embedding configuration are ignored instead of mixed into one ranking.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use chrono::Utc;
 use iw_domain::{ErrorCode, IwError, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, params_from_iter, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use crate::db::Db;
@@ -31,6 +31,9 @@ pub const MAX_ENTITY_TEXT_CHARS: usize = 8_000;
 
 /// Entities embedded per provider call.
 pub const MAX_ENTITY_BATCH: usize = 64;
+
+/// Largest number of keys counted by one `IN (...)` query.
+pub const MAX_USAGE_COUNT_KEYS: usize = 64;
 
 /// Smallest accepted semantic search limit.
 pub const MIN_SEARCH_LIMIT: u32 = 1;
@@ -374,6 +377,11 @@ pub fn entity_count(db: &Db, embedder: &dyn Embedder, kind: EntityKind) -> Resul
 /// return: a category or tag needs at least one visible item (same predicate as
 /// [`usage_count`]), a narrative must still exist.
 ///
+/// The visible labels of categories and tags are grouped once and joined against
+/// the entity rows, so the work is one scan of `items` rather than a correlated
+/// `EXISTS` per entity row (which re-walked `items` and its `json_each` tags for
+/// every stored label).
+///
 /// # Errors
 ///
 /// `storage_error` when the count cannot be read.
@@ -381,30 +389,38 @@ pub fn live_entity_count(db: &Db, embedder: &dyn Embedder, kind: EntityKind) -> 
     let provider_id = embedder.provider_id().to_owned();
     let model = embedder.model().to_owned();
     let dimensions = embedder.dimensions();
-    let in_use = match kind {
+    let sql = match kind {
         EntityKind::Category => {
-            "EXISTS (SELECT 1 FROM items i
-                     WHERE i.category = entity_embeddings.entity_key
-                       AND i.deleted_at IS NULL AND i.security_level <> 'secret')"
+            "WITH live(label) AS (
+                 SELECT category FROM items
+                 WHERE deleted_at IS NULL AND security_level <> 'secret'
+                   AND category IS NOT NULL
+                 GROUP BY category
+             )
+             SELECT COUNT(*) FROM entity_embeddings e
+             JOIN live ON live.label = e.entity_key
+             WHERE e.kind = ?1 AND e.provider_id = ?2 AND e.model = ?3 AND e.dimensions = ?4"
         }
         EntityKind::Tag => {
-            "EXISTS (SELECT 1 FROM items i, json_each(i.tags_json) AS tag
-                     WHERE lower(tag.value) = lower(entity_embeddings.entity_key)
-                       AND i.deleted_at IS NULL AND i.security_level <> 'secret')"
+            "WITH live(label) AS (
+                 SELECT lower(tag.value) FROM items, json_each(items.tags_json) AS tag
+                 WHERE items.deleted_at IS NULL AND items.security_level <> 'secret'
+                 GROUP BY lower(tag.value)
+             )
+             SELECT COUNT(*) FROM entity_embeddings e
+             JOIN live ON live.label = lower(e.entity_key)
+             WHERE e.kind = ?1 AND e.provider_id = ?2 AND e.model = ?3 AND e.dimensions = ?4"
         }
         EntityKind::Narrative => {
-            "EXISTS (SELECT 1 FROM narratives n WHERE n.id = entity_embeddings.entity_key)"
+            "SELECT COUNT(*) FROM entity_embeddings e
+             WHERE e.kind = ?1 AND e.provider_id = ?2 AND e.model = ?3 AND e.dimensions = ?4
+               AND EXISTS (SELECT 1 FROM narratives n WHERE n.id = e.entity_key)"
         }
     };
-    let sql = format!(
-        "SELECT COUNT(*) FROM entity_embeddings
-         WHERE kind = ?1 AND provider_id = ?2 AND model = ?3 AND dimensions = ?4
-           AND {in_use}"
-    );
     db.read(|connection| {
         connection
             .query_row(
-                &sql,
+                sql,
                 params![kind.as_str(), provider_id, model, i64::from(dimensions)],
                 |row| row.get::<_, i64>(0),
             )
@@ -448,6 +464,104 @@ pub fn usage_count(connection: &rusqlite::Connection, kind: EntityKind, key: &st
             u64::try_from(count)
                 .map_err(|_| IwError::storage("the stored entity usage count is negative"))
         })
+}
+
+/// Usage counts for many keys of one kind.
+///
+/// Same visibility rules and matching as [`usage_count`] (category: exact
+/// match; tag: `lower(tag.value) = lower(key)`; narrative: membership rows as
+/// stored). Keys with no rows are absent from the map, and callers read a
+/// missing key as `0`. `keys` is deduplicated and counted in chunks of
+/// [`MAX_USAGE_COUNT_KEYS`], so one call is a bounded number of queries
+/// instead of one query per key.
+///
+/// The map is keyed by the caller's spelling: a tag key is matched
+/// case-insensitively but stored under the string that was passed in, so two
+/// keys differing only in case both receive the same count.
+///
+/// # Errors
+///
+/// `storage_error` when a count cannot be read.
+pub fn usage_counts(
+    connection: &rusqlite::Connection,
+    kind: EntityKind,
+    keys: &[String],
+) -> Result<BTreeMap<String, u64>> {
+    let unique: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+    let mut counts = BTreeMap::new();
+    let unique: Vec<&str> = unique.into_iter().collect();
+    for chunk in unique.chunks(MAX_USAGE_COUNT_KEYS) {
+        collect_usage_counts(connection, kind, chunk, &mut counts)?;
+    }
+    Ok(counts)
+}
+
+/// Count one chunk of already-deduplicated keys into `counts`.
+fn collect_usage_counts(
+    connection: &rusqlite::Connection,
+    kind: EntityKind,
+    keys: &[&str],
+    counts: &mut BTreeMap<String, u64>,
+) -> Result<()> {
+    let placeholders = vec!["?"; keys.len()].join(", ");
+    let lowered = (1..=keys.len())
+        .map(|index| format!("lower(?{index})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = (1..=keys.len())
+        .map(|index| format!("(?{index})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = match kind {
+        EntityKind::Category => format!(
+            "SELECT category, COUNT(*) FROM items
+             WHERE category IN ({placeholders}) AND deleted_at IS NULL
+               AND security_level <> 'secret'
+             GROUP BY category"
+        ),
+        // The grouped label counts are joined back to the caller's own spelling,
+        // so the result map never leaks a lower-cased key.
+        EntityKind::Tag => format!(
+            "WITH keys(value) AS (VALUES {values}),
+             counts(label, total) AS (
+                 SELECT lower(tag.value), COUNT(DISTINCT items.id)
+                 FROM items, json_each(items.tags_json) AS tag
+                 WHERE lower(tag.value) IN ({lowered})
+                   AND items.deleted_at IS NULL AND items.security_level <> 'secret'
+                 GROUP BY lower(tag.value)
+             )
+             SELECT keys.value, COALESCE(counts.total, 0)
+             FROM keys LEFT JOIN counts ON counts.label = lower(keys.value)"
+        ),
+        EntityKind::Narrative => format!(
+            "SELECT narrative_id, COUNT(*) FROM narrative_items
+             WHERE narrative_id IN ({placeholders})
+             GROUP BY narrative_id"
+        ),
+    };
+    let mut statement = connection.prepare(&sql).map_err(|error| {
+        IwError::storage(format!("failed to prepare an entity usage count: {error}"))
+    })?;
+    let rows = statement
+        .query_map(params_from_iter(keys.iter().copied()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|error| {
+            IwError::storage(format!("failed to read entity usage counts: {error}"))
+        })?;
+    for row in rows {
+        let (key, total) = row.map_err(|error| {
+            IwError::storage(format!("failed to read an entity usage count: {error}"))
+        })?;
+        let total = u64::try_from(total)
+            .map_err(|_| IwError::storage("the stored entity usage count is negative"))?;
+        // "No rows" is absent from the map: a category/narrative is only
+        // returned when a row matched, and a tag's zero total means the same.
+        if total > 0 {
+            counts.insert(key, total);
+        }
+    }
+    Ok(())
 }
 
 fn prepare_entries(entries: &[EntityEntry]) -> Result<Vec<EntityEntry>> {

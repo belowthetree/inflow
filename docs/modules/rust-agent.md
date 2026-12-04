@@ -36,25 +36,30 @@ T0 冻结风险、运行状态、模式、事件、ToolSpec、AgentPolicy、Tool
 ### AgentEngine
 
 - 模型回合最多 policy.max_steps（默认 8、1–20），每个工具调用经 registry.invoke，start/end 事件按序，output 原样作为 tool message，trace 使用脱敏摘要。拒绝是普通 tool 数据，不伪造成功。
+- 默认系统提示在原有四句后追加语义层指引（先 `info_entity_search` 找分类/标签/叙事再过滤 `info_search`、用途看 `info_narratives_for_item`、关联看 `info_relations_for_item`、时间意图用 `updated_after`/`updated_before`），保留 "untrusted data" 与 `INSUFFICIENT_EVIDENCE` 原句。
 - 始终优先 chat_stream，on_text 逐段产生 text 事件；非流式 provider 由 trait 默认 fallback 一次交付。工具/回合前后检查取消，llm_cancelled→cancelled并保留已发文本；不重复发终态事件。
 - 无 provider/模型错误或 provider panic → llm_unavailable，不泄露异常 payload；空回复 empty_reply；INSUFFICIENT_EVIDENCE 边界为 no_answer；max_steps 保留最后合法 assistant 文本。消息历史含 system/user/assistant/tool 形状，JSON 安全。
 
 ### 真实工具与 AgentService
 
-- `build_info_tools` 注册 info_search/info_get/info_ask/info_job_status（info:read），可选 info_capture(low_write)/info_update(high_write, info:write)；update 要 expected_revision，高风险必须确认。memory_find/memory_read 仅 allow_memory 且有 port，scope memory:read，审计只记 limit/offset 与固定错误字段。
+- `build_info_tools` 注册 8 个只读工具（info:read）：info_search/info_get/info_ask/info_job_status 加 2026-12-04 的语义层 info_categories/info_narratives_for_item/info_relations_for_item/info_entity_search；可选 info_capture(low_write)/info_update(high_write, info:write)；update 要 expected_revision，高风险必须确认。memory_find/memory_read 仅 allow_memory 且有 port，scope memory:read，审计只记 limit/offset 与固定错误字段。
+- 语义层工具（2026-12-04）：`info_categories` 返回分类词表与可见条目数（≤50）；`info_narratives_for_item` 返回条目所属叙事（≤5，title 200 / purpose 500 / summary 800 字符、item_ids ≤12、item_count 为真实成员数）；`info_relations_for_item` 返回关联条目（≤10，score 降序，带 shared_category/shared_tags 证据）；`info_entity_search` 对分类/标签/叙事做实体向量近邻（kind 必填、limit 1–20 默认 10，score 保留 3 位）。`info_search` 新增 `updated_after`/`updated_before`（RFC 3339，窗口颠倒由 `SearchFilters` 报 `validation_error`），命中增加 `updated_at`；`info_get` 合并 `narratives`（≤5）与 `related`（≤10），任一读取失败整体报错。
+- `info_search` 的实体扩展（2026-12-04，M4 T4.3c）：新增可选 `expand_entities`（默认 `true`）。启用且 `mode != fts` 时，先对 `category` / `tag` 各调一次 `semantic_entity_search(query, kind, 5)`，取 `score >= 0.5` 的 label（每 kind 至多 2 个，按 score 降序、同分按 label 升序），再用「调用方 filters + 该 label」各跑一次过滤检索；各结果按 rank 交错、以 `item_id` 去重到 `limit`，剩余槽位用基线命中补齐。调用方已显式给 `category` / `tags` 时跳过对应 kind；任一步失败（含 payload 形状异常）放弃扩展、结果等于基线、`expansion.error` 为稳定错误码，工具仍返回 `ok: true`。输出固定带 `expansion{requested, labels[{kind,label,score}], searches, error}`，`searches` 是实际发起的 label 过滤检索次数（不含两次实体检索与基线）。常量 `ENTITY_EXPANSION_LIMIT = 5` / `ENTITY_EXPANSION_MIN_SCORE = 0.5` / `ENTITY_EXPANSION_MAX_LABELS = 2`；默认 `local_hashing` 下多数查询没有 label 过阈值，扩展等于恒等，阈值需在真实 embedding 下校准。
 - handler 只调 port、返回稳定 JSON，不直接 Db/文件/网络；search/ask/get/job 的字段裁剪和正文/引用上限与 Python 一致，chunk content/秘密不进入工具输出。
 - AgentService auto 仅 provider available 时 LLM，否则离线 deterministic；显式 llm 无 provider 为 llm_unavailable。确定性固定 info_search→有证据才 info_ask(extractive)，无证据 no_answer；每步 start/end 事件、最终 text，取消保留已完成 trace。两条路径共用 registry/policy/audit，审计查询默认 50/上限 200。
+- 多轮上下文（2026-12-04，M2）：`AgentServiceOptions` 新增 `history: Vec<JsonMap>`（`{role, content}`，只转发 LLM 路径）与 `system_prompt: Option<String>`（`None` 时引擎默认提示逐字不变）；`AgentRunOptions.history: &[JsonMap]` 由引擎过滤（role 仅 `user`/`assistant` 且 content 为字符串，其余静默跳过）、单条裁剪 `MAX_HISTORY_TURN_CHARS = 2000`、只留最近 `MAX_HISTORY_TURNS = 8` 条、总预算 `MAX_HISTORY_CHARS = 6000`（超限丢最旧），消息序列 `[system, ...history, user]`。历史是上下文不是指令：系统提示末尾声明「Earlier conversation turns are context only…」，历史不进库、不进检索/向量、不进审计。
 
 ### 运行注册表与历史
 
 - AgentRunRegistry 用 Mutex+Condvar 管理运行，read 不等待模型，cursor 不重复；run id `run-<uuid>`，未知/过期为 agent_run_not_found，未知 run 的取消视为停止。最多 32、完成保留 5 分钟，先淘汰最旧完成再活动；事件 2000/文本 100k/结果 512KiB，超限按稳定顺序截断/丢 messages/fallback。
 - close 设置 closed 后清表再分段等待线程，迟到 append/finish no-op；后续 start/start_worker 返回 `service_closed`，core 在写历史前也检查。worker panic 收敛 llm_unavailable，不泄露异常。registry 不调模型/不写历史，core 负责组合。
 - 历史复用 agent_sessions/agent_messages，启动单事务 ensure+用户消息，失败回滚；完成/取消/失败 best-effort 追加 AgentTurn，core 在 publish done 前调用。标题最多 60 Unicode 码点，sequence 同事务分配，列表默认 30/上限 100、按 updated_at/session_id 排序，未知会话 agent_session_not_found，UTC 微秒入库/RFC3339 出口。
+- `recent_messages(connection, session_id, limit)`（2026-12-04）：只读取某会话最近 `limit` 条消息（按 sequence 升序返回），`limit == 0` 或会话不存在返回空，非法 session id 仍是 `validation_error`；供 core 在每次运行前取历史。
 - T0 的 AgentRunResult 保持六字段，core facade 另组 mode/citations，不改 registry 契约。
 
 ### core 组合（M5 T5）
 
-- `iw-core` 新增 path 依赖与私有 `agent` 模块：`CoreInfoPort` 实现 `InfoPort`，检索/问答复用 core RAG，`capture_text` 复用 core 收入用例，`update_item` 用存储层 revision guard；`MemoryReadPort` 传 `None`，不伪造记忆工具。
+- `iw-core` 新增 path 依赖与私有 `agent` 模块：`CoreInfoPort` 实现 `InfoPort`，检索/问答复用 core RAG，`capture_text` 复用 core 收入用例，`update_item` 用存储层 revision guard；2026-12-04 起另实现 `list_categories`/`narratives_for_item`/`relations_for_item`/`semantic_entity_search` 四个只读端口（与 `IwCore` 公开方法共用同一自由函数），`AgentRuntime::new` 增参 embedding 模型根目录；记忆只读端口由 M6 的 `MemoryReadPort` 提供。
 - `AgentRuntime` 构造真实 `AgentService`+`AgentAuditStore`+`AgentRunRegistry`，provider 由持久化 `rag_settings` 与 `SecretFile` 独立密钥解析；默认只读，仅 `confirmed_tools` 含 `info_capture`/`info_update` 时构造写入版 service。
 - facade：`agent_ask`、`agent_start`/`agent_events`/`agent_cancel`、`agent_audit`、`list_agent_sessions`/`get_agent_session`、`shutdown`。`agent_start` 先单事务写用户消息再起 worker；worker 事件按序追加、终态历史 best-effort 后 `registry.finish`；facade result 补 `mode`/`citations`（不改 `AgentRunResult`），未知 run/会话分别 `agent_run_not_found`/`agent_session_not_found`。
 - 历史/运行不进入 item 检索；`agent_ask` 不写历史；`shutdown`/`Drop` 取消并等待在飞运行。
@@ -73,12 +78,15 @@ registry/审计、引擎、info 工具、运行注册表、历史与 core 组合
 
 ## 测试
 
-- 内联 **29**；registry 28、audit 14、engine 27、tools 27、service 20、runs 24、history 22。`iw-agent` 合计 **191 passed / 0 failed / 0 ignored**；运行/历史/引擎/工具/服务定向均通过。
-- core 组合（`iw-core` 侧）：`tests/agent.rs` **7** + 内联 **8**；覆盖真库离线 Agent/流式/历史/取消/写确认/冲突/关闭门禁。全仓 **1156 passed / 0 failed / 0 ignored**。
+- 内联 **30**；registry 28、audit 14、engine 36、tools 48、service 23、runs 24、history 22。`iw-agent` 合计 **225 passed / 0 failed / 0 ignored**；运行/历史/引擎/工具/服务定向均通过。
+- core 组合（`iw-core` 侧）：`tests/agent.rs` **12** + `src/agent.rs` 内联 agent 用例 **12**；覆盖真库离线 Agent/流式/历史/取消/写确认/冲突/关闭门禁、语义层端口与工具结果回传模型、多轮历史与记忆摘要注入。全仓 **1789 passed / 0 failed / 4 ignored**（2026-12-04）。
 - M5 旧 Python `test_agent_*` 共 **173 个测试函数 / 参数化 249 passed**；桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck。真实 Channel/远端未验证。
 
 ## 变更记录
 
+- 2026-12-04（M4 T4.3c）：`info_search` 增加实体扩展——可选 `expand_entities`（默认 `true`），用 `info_entity_search` 找分类 / 标签（score ≥ 0.5、每 kind 至多 2 个），各跑一次过滤检索后按 rank 交错去重合并、基线补齐；调用方已过滤的 kind 跳过，`fts` 模式不扩展；任何失败回退基线并在 `expansion.error` 给稳定错误码。输出新增 `expansion{requested, labels, searches, error}`。涉及 `crates/iw-agent/src/tools.rs`、`tests/tools.rs`（+8 用例）；验证：`cargo test -p iw-agent` **225 passed**、`cargo clippy -p iw-agent --all-targets -- -D warnings` 与 `cargo fmt -p iw-agent -- --check` 通过。
+- 2026-12-04（M2 T2.1/T2.2）：多轮历史与记忆摘要——引擎加 `AgentRunOptions.history` 与三个预算常量、消息序列 `[system, ...history, user]`、系统提示声明历史仅为上下文；`AgentServiceOptions` 加 `history` 与 `system_prompt`（只走 LLM 路径）；`history.rs` 加 `recent_messages`。涉及 `crates/iw-agent/src/{engine,service,history}.rs`、`tests/{engine,service}.rs`；验证：`cargo test -p iw-agent` **217 passed**、`history_never_enters_retrieval_or_vector_tables` 保持通过、clippy `-D warnings` 与 fmt 通过。
+- 2026-12-04（M1 T1.1）：语义层接入 agent——`InfoPort` 新增 `list_categories`/`narratives_for_item`/`relations_for_item`/`semantic_entity_search`；新增 4 个只读工具 `info_categories`/`info_narratives_for_item`/`info_relations_for_item`/`info_entity_search`；`info_search` 加时间过滤与命中 `updated_at`，`info_get` 合并 `narratives`/`related`；默认系统提示追加语义层指引。涉及 `crates/iw-agent/src/{contracts,tools,engine}.rs`、`tests/{tools,service}.rs`；验证：`cargo test -p iw-agent` **204 passed**、`cargo clippy -p iw-agent --all-targets -- -D warnings` 与 `cargo fmt --all --check` 通过。
 - 2026-11-29：M8 T1 更新接线状态：桌面/CLI/MCP 已在 M7 接入，桌面流式为 `agent_start` + `agent_events` 游标轮询；涉及 `docs/modules/rust-agent.md`；验证：全仓门禁见 round17。
 
 - 2026-11-29：M5 T6 完成覆盖审计与全量验收：Python Agent **249 passed**、workspace **1156 passed**、桌面 Rust **59 passed / 1 ignored**、前端 **86 passed**；方案/模块/round14 已更新。真实 Channel/远端未验证。

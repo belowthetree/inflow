@@ -12,6 +12,8 @@ import type {
   AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
+  CaptureSecretInput,
+  CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
@@ -25,6 +27,11 @@ import type {
   EmbeddingRebuildProgress,
   EmbeddingSettingsInput,
   EmbeddingVectorStatus,
+  EntitySearchInput,
+  EntitySearchResult,
+  HybridSearchInput,
+  HybridSearchResult,
+  ItemRelationSummary,
   JobCounts,
   JobDetails,
   JobStatus,
@@ -43,8 +50,11 @@ import type {
   PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
+  RevealSecretResult,
   SearchItemsResult,
   StorageSettings,
+  UpdateItemInput,
+  UpdateSecretInput,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -53,9 +63,9 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 49 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、任务中心与
- * 任务详情、Agent 问答/流式/历史、模型设置与密钥、存储/解析/流水线设置、
- * whisper 模型下载/取消/导入）都在
+ * 全部 53 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、关联条目、
+ * 混合检索与实体语义检索、条目纠错、任务中心与任务详情、Agent 问答/流式/历史、
+ * 模型设置与密钥、存储/解析/流水线设置、whisper 模型下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
  * ts-rs DTO，前端不再经过手写 snake→camel 映射。默认后台 Worker 在桌面启动
  * 时拉起、退出时先停止 Agent 运行再停止 Worker；不启动 Python sidecar，也不
@@ -144,17 +154,45 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<CaptureFileResult>("capture_file", { path });
   }
 
+  async captureSecret(
+    input: CaptureSecretInput,
+  ): Promise<CaptureSecretResult> {
+    // 描述与密钥原样转发：封存、缺省 private + local_only 与校验都在核心，
+    // 返回值只有描述条目，明文不经过这条路径。
+    return this.call<CaptureSecretResult>("capture_secret", { input });
+  }
+
+  async updateSecret(input: UpdateSecretInput): Promise<LibraryItem> {
+    // 只透传给出的字段与 expectedRevision：revision_conflict / item_not_found
+    // / validation_error(field=patch) 都由核心在写入路径上给出并原样保留。
+    return this.call<LibraryItem>("update_secret", { input });
+  }
+
+  async revealSecret(itemId: string): Promise<RevealSecretResult> {
+    // 唯一返回明文的命令：桥接层不缓存、不记录，失败时把 secret_store_error
+    // 与 details.reason 原样抛给界面，不在这里改写原因。
+    return this.call<RevealSecretResult>("reveal_secret", { itemId });
+  }
+
   async searchItems(
-    input: { query?: string; limit?: number; category?: string } = {},
+    input: {
+      query?: string;
+      limit?: number;
+      category?: string;
+      tags?: string[];
+    } = {},
   ): Promise<SearchItemsResult> {
-    // 省略 category 时保持旧的 { query, limit } 参数形状；只有显式类别才多传
-    // 一个字段，空白取值的 validation_error 由核心给出并原样透传。
+    // 省略 category/tags 时保持旧的 { query, limit } 参数形状；只有显式给出
+    // 的过滤条件才多传一个字段，空白取值与非法标签由核心给出并原样透传。
     const args: Record<string, unknown> = {
       query: input.query ?? "",
       limit: input.limit ?? null,
     };
     if (input.category !== undefined) {
       args.category = input.category;
+    }
+    if (input.tags !== undefined) {
+      args.tags = input.tags;
     }
     return this.call<SearchItemsResult>("search_items", args);
   }
@@ -178,10 +216,28 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<LibraryItem | null>("get_item", { id });
   }
 
+  async searchHybrid(input: HybridSearchInput): Promise<HybridSearchResult> {
+    // 请求原样转发：limit 缺省/1–100、mode 与时间戳校验、降级报告都归核心。
+    return this.call<HybridSearchResult>("search_hybrid", { input });
+  }
+
+  async semanticEntitySearch(
+    input: EntitySearchInput,
+  ): Promise<EntitySearchResult> {
+    // kind/limit 校验与 embedding_unavailable 都由核心给出并原样透传。
+    return this.call<EntitySearchResult>("semantic_entity_search", { input });
+  }
+
   async deleteItem(itemId: string): Promise<DeleteItemResult> {
     // 只透传条目 id：未知/已删除条目的 item_not_found 与非法 id 的
     // validation_error 都由核心给出并原样保留，桥接层不伪造删除成功。
     return this.call<DeleteItemResult>("delete_item", { itemId });
+  }
+
+  async updateItem(input: UpdateItemInput): Promise<LibraryItem> {
+    // 只透传白名单补丁与 expectedRevision：revision_conflict / item_not_found
+    // 由核心在写入路径上给出，桥接层不读旧值也不伪造写后状态。
+    return this.call<LibraryItem>("update_item", { input });
   }
 
   async listJobs(options: { status?: JobStatus; limit?: number } = {}) {
@@ -211,6 +267,11 @@ export class TauriDesktopBridge implements DesktopBridge {
   async narrativesForItem(itemId: string): Promise<NarrativeSummary[]> {
     // 只透传条目 id：malformed id 的 validation_error 与未知条目的空列表都由核心决定。
     return this.call<NarrativeSummary[]>("narratives_for_item", { itemId });
+  }
+
+  async relationsForItem(itemId: string): Promise<ItemRelationSummary[]> {
+    // 只透传条目 id：排序、对端标题与 evidence 投影都在核心的一次快照里完成。
+    return this.call<ItemRelationSummary[]>("relations_for_item", { itemId });
   }
 
   async getParsingSettings(): Promise<ParsingSettings> {
@@ -387,6 +448,7 @@ function mapInvokeError(
     return new DesktopBridgeError(
       error.message.trim() || `桌面核心请求失败：${command}`,
       code,
+      error.details,
     );
   }
 

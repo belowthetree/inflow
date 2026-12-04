@@ -142,9 +142,34 @@ export function ItemList({
                   <span className={`type-badge type-${item.primaryType}`}>
                     {ITEM_TYPE_LABELS[item.primaryType]}
                   </span>
-                  <time dateTime={item.updatedAt}>
-                    {formatShortDate(item.updatedAt)}
-                  </time>
+                  <span className="item-card-top-meta">
+                    {item.hasSecret ? (
+                      <span
+                        className="item-card-secret"
+                        role="img"
+                        aria-label="含密码"
+                        title="含密码"
+                      >
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="11"
+                          height="11"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+                          <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+                        </svg>
+                      </span>
+                    ) : null}
+                    <time dateTime={item.updatedAt}>
+                      {formatShortDate(item.updatedAt)}
+                    </time>
+                  </span>
                 </span>
                 <span className="item-card-title">{item.title}</span>
                 <span className="item-card-snippet">

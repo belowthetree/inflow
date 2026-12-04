@@ -46,6 +46,7 @@ use crate::contracts::{
     PipelineSettingValue, PipelineStage, StageContext, StageDefinition, StageFailure, StageOutcome,
 };
 use crate::registry::semantic_classification_definition;
+use crate::store;
 
 /// Number of tags kept when the stage setting is absent (the declared default).
 const DEFAULT_MAX_TAGS: usize = 8;
@@ -64,6 +65,8 @@ const MAX_MODEL_CHARS: usize = 200;
 const REASON_MODEL_UNAVAILABLE: &str = "model_unavailable";
 /// Skip reason: a remote provider is not allowed for this stage/item.
 const REASON_CLOUD_POLICY_DENIED: &str = "cloud_policy_denied";
+/// Skip reason: the user explicitly edited the classification, so it is locked.
+const REASON_CLASSIFICATION_LOCKED: &str = "classification_locked";
 /// Stop reason: a newer item revision or classification took over.
 const REASON_SUPERSEDED: &str = "superseded";
 
@@ -130,12 +133,15 @@ impl PipelineStage for SemanticClassificationStage {
         let db = context.db;
 
         // Item and its current-revision body are read before any model call. A
-        // database failure is transparent and therefore retryable.
-        let (item, document) = db
+        // database failure is transparent and therefore retryable. The manual
+        // classification lock is derived from the newest revision in the same
+        // read, so the decision uses one consistent view of the item.
+        let (item, document, locked) = db
             .read(|connection| {
                 let item = repositories::get_item(connection, item_id, false)?;
                 let document = repositories::latest_document(connection, item_id)?;
-                Ok((item, document))
+                let locked = store::classification_locked(connection, item_id)?;
+                Ok((item, document, locked))
             })
             .map_err(StageFailure::retryable)?;
 
@@ -174,6 +180,22 @@ impl PipelineStage for SemanticClassificationStage {
                 REASON_SUPERSEDED,
                 superseded_result(input_revision, configured_provider.as_deref()),
             ));
+        }
+
+        // A human classification edit locks the model out of the derived columns.
+        // The revision check above comes first: a stale job must stop rather than
+        // skip. The lock never reaches a provider and its log carries no content.
+        if locked {
+            let mut data = JsonMap::new();
+            data.insert("item_id".to_owned(), Value::String(item_id.to_string()));
+            data.insert("input_revision".to_owned(), Value::from(input_revision));
+            context.log(
+                "info",
+                REASON_CLASSIFICATION_LOCKED,
+                "semantic classification skipped because the user edited the classification",
+                data,
+            );
+            return Ok(StageOutcome::skipped(REASON_CLASSIFICATION_LOCKED));
         }
 
         let provider = match configured_provider {

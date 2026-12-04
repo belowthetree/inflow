@@ -48,6 +48,33 @@
         "default": 50.0,
         "min": 1.0,
         "max": 200.0
+      },
+      {
+        "key": "semantic_candidates",
+        "label": "语义候选数量上限",
+        "description": "每次重建最多并入多少个已存向量下的语义近邻；0 表示不查语义近邻。",
+        "kind": "integer",
+        "default": 20.0,
+        "min": 0.0,
+        "max": 100.0
+      },
+      {
+        "key": "semantic_min_similarity",
+        "label": "语义最低相似度",
+        "description": "语义近邻的最低余弦相似度；低于它的近邻不会并入候选。",
+        "kind": "number",
+        "default": 0.7,
+        "min": 0.0,
+        "max": 1.0
+      },
+      {
+        "key": "semantic_weight",
+        "label": "语义权重",
+        "description": "0 表示关闭语义通道；开启后语义相似度只加分不减分，标签已有的分数不会被压低。",
+        "kind": "number",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
       }
     ]
   },

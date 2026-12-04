@@ -1,13 +1,15 @@
 use super::budget::fit;
 use super::inputs::{
-    InfoAskInput, InfoCaptureInput, InfoGetInput, InfoItemInput, InfoJobDetailsInput,
-    InfoJobStatusInput, InfoNarrativesListInput, InfoPipelineSettingsUpdateInput, InfoSearchInput,
-    InfoUpdateInput, MemoryFindInput, MemoryOverviewInput, MemoryReadInput,
+    InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoGetInput, InfoItemInput,
+    InfoJobDetailsInput, InfoJobStatusInput, InfoNarrativesListInput,
+    InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput, MemoryFindInput,
+    MemoryOverviewInput, MemoryReadInput,
 };
 use super::policy::{
-    McpPolicy, DEFAULT_MAX_SEARCH_LIMIT, MAX_CITATIONS, MAX_MEMORY_FIND_LIMIT,
-    MAX_MEMORY_READ_LIMIT, MAX_MEMORY_READ_OFFSET, MAX_NARRATIVES_LIMIT, MAX_NARRATIVES_OFFSET,
-    MAX_SNIPPET_CHARS, MEMORY_ENTRY_KEYS, MEMORY_READ_ENTRY_KEYS,
+    McpPolicy, DEFAULT_ENTITY_SEARCH_LIMIT, DEFAULT_MAX_SEARCH_LIMIT, ENTITY_SEARCH_KINDS,
+    MAX_CITATIONS, MAX_ENTITY_SEARCH_LIMIT, MAX_MEMORY_FIND_LIMIT, MAX_MEMORY_READ_LIMIT,
+    MAX_MEMORY_READ_OFFSET, MAX_NARRATIVES_LIMIT, MAX_NARRATIVES_OFFSET, MAX_SNIPPET_CHARS,
+    MEMORY_ENTRY_KEYS, MEMORY_READ_ENTRY_KEYS,
 };
 use super::wire::{
     build_filters, denied, denied_memory, document_payload, insert_optional_text, item_fields,
@@ -148,6 +150,15 @@ impl<'a> McpTools<'a> {
         match self.try_info_relations_for_item(input) {
             Ok(payload) => self.finish(payload),
             Err(error) => failure_envelope(&error, Some("info_relations_for_item")),
+        }
+    }
+
+    /// Semantic search over the pipeline entity vectors.
+    #[must_use]
+    pub fn info_entity_search(&self, input: InfoEntitySearchInput) -> Value {
+        match self.try_info_entity_search(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_entity_search")),
         }
     }
 
@@ -602,6 +613,49 @@ impl<'a> McpTools<'a> {
         Ok(success(fields))
     }
 
+    fn try_info_entity_search(&self, input: InfoEntitySearchInput) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_entity_search"));
+        }
+        let kind = Self::resolve_entity_kind(&input.kind)?;
+        let limit = Self::resolve_entity_limit(input.limit)?;
+        let data = self
+            .core
+            .semantic_entity_search(&input.query, &kind, limit)?;
+        let mut hits: Vec<Value> = Vec::new();
+        if let Some(rows) = data.get("hits").and_then(Value::as_array) {
+            for row in rows {
+                let mut entry = Map::new();
+                for key in ["kind", "key"] {
+                    entry.insert(key.to_owned(), row.get(key).cloned().unwrap_or(Value::Null));
+                }
+                entry.insert(
+                    "score".to_owned(),
+                    json!(round_entity_score(row.get("score"))),
+                );
+                for key in ["title", "summary", "item_count"] {
+                    entry.insert(key.to_owned(), row.get(key).cloned().unwrap_or(Value::Null));
+                }
+                hits.push(Value::Object(entry));
+            }
+        }
+        let mut fields = Map::new();
+        fields.insert(
+            "query".to_owned(),
+            data.get("query").cloned().unwrap_or(Value::Null),
+        );
+        fields.insert(
+            "kind".to_owned(),
+            data.get("kind").cloned().unwrap_or(Value::Null),
+        );
+        fields.insert(
+            "total".to_owned(),
+            data.get("total").cloned().unwrap_or(Value::Null),
+        );
+        fields.insert("hits".to_owned(), Value::Array(hits));
+        Ok(success(fields))
+    }
+
     fn try_memory_status(&self) -> Result<Value, IwError> {
         if !self.policy.allows_memory_read() {
             return Ok(denied_memory("memory_status"));
@@ -822,6 +876,32 @@ impl<'a> McpTools<'a> {
         Ok(limit)
     }
 
+    /// Normalize the entity kind; unknown kinds never reach the core.
+    fn resolve_entity_kind(raw: &str) -> Result<String, IwError> {
+        let kind = raw.trim().to_ascii_lowercase();
+        if !ENTITY_SEARCH_KINDS.contains(&kind.as_str()) {
+            return Err(IwError::validation(
+                "kind",
+                "kind must be one of: category, tag, narrative",
+            ));
+        }
+        Ok(kind)
+    }
+
+    /// Bound the entity-search page size (1-20, default 10).
+    fn resolve_entity_limit(raw: Option<i64>) -> Result<u32, IwError> {
+        let limit = raw.unwrap_or(i64::from(DEFAULT_ENTITY_SEARCH_LIMIT));
+        if !(1..=i64::from(MAX_ENTITY_SEARCH_LIMIT)).contains(&limit) {
+            return Err(IwError::validation(
+                "limit",
+                format!("limit must be between 1 and {MAX_ENTITY_SEARCH_LIMIT}"),
+            )
+            .with_detail("max", MAX_ENTITY_SEARCH_LIMIT));
+        }
+        // The range check above bounds the value, so the narrowing cannot fail.
+        Ok(u32::try_from(limit).unwrap_or(MAX_ENTITY_SEARCH_LIMIT))
+    }
+
     fn resolve_text_limit(&self, raw: Option<i64>) -> Result<usize, IwError> {
         match raw {
             Some(value) => {
@@ -948,4 +1028,15 @@ impl<'a> McpTools<'a> {
         entry.insert("sources".to_owned(), Value::Array(sources));
         Value::Object(entry)
     }
+}
+
+/// Round one entity similarity to three decimal places for the wire.
+///
+/// A missing or non-finite score becomes `0.0` so the envelope stays valid JSON.
+fn round_entity_score(raw: Option<&Value>) -> f64 {
+    let score = raw.and_then(Value::as_f64).unwrap_or_default();
+    if !score.is_finite() {
+        return 0.0;
+    }
+    (score * 1000.0).round() / 1000.0
 }

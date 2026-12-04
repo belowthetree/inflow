@@ -89,10 +89,7 @@ use iw_memory::{
 use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
 use iw_pipeline::store;
 use iw_pipeline::{PipelineHandler, PipelineRegistry};
-use iw_rag::{
-    build_embedding_provider, build_embedding_provider_with_models, load_rag_settings,
-    EmbedHandler, EmbeddingProvider, EmbeddingProviderKind, EmbeddingSettings,
-};
+use iw_rag::{load_rag_settings, EmbedHandler, EmbeddingProvider, EmbeddingSettings};
 use iw_storage::db::Db;
 use iw_storage::index;
 use iw_storage::objects::ObjectStore;
@@ -100,12 +97,13 @@ use iw_storage::paths::{prepare_data_dir, resolve_data_dir, DataDirResolution, D
 use iw_storage::repositories::{self, ListQuery};
 use iw_storage::search::{search_chunks, tokenize_search_query};
 use iw_storage::secrets::SecretFile;
+use iw_storage::vault::{self, Vault};
 use serde_json::Value;
 
 use crate::dto::{
-    CaptureFileInput, CaptureFileResult, CaptureTextInput, CaptureTextResult, CaptureUrlInput,
-    CaptureUrlResult, CategorySummary, DeleteItemResult, EmbeddingRebuildProgress, ItemSource,
-    LibraryItem,
+    CaptureFileInput, CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
+    CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary, DeleteItemResult,
+    EmbeddingRebuildProgress, ItemSource, LibraryItem,
 };
 
 /// Largest page [`IwCore::list`] accepts (the legacy `list_details` maximum).
@@ -246,6 +244,9 @@ impl IwCore {
             chunker,
             Arc::clone(&secrets),
             memory.clone(),
+            paths
+                .models()
+                .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
         );
         // The controlled model directory is derived from the same resolved data
         // dir; the service creates it lazily and never reads unrelated state.
@@ -277,6 +278,11 @@ impl IwCore {
         // routing and the stored pipeline settings, so a failure must fail the
         // open instead of silently leaving the library local-only.
         core.migrate_cloud_defaults()?;
+        // The widening migration above leaves `security_level = private` rows
+        // alone only because it skips `secret`; a private row stored as
+        // `cloud_allowed` under the old default is narrowed back here, in its
+        // own transaction and after the widening step.
+        core.migrate_private_items_to_local_only()?;
         // The standalone-narrative behavior only affects future pipeline
         // passes, so items that settled without a narrative need one fresh
         // pass. This is a separate one-time marker from the cloud migration.
@@ -323,13 +329,7 @@ impl IwCore {
         &self,
         settings: &EmbeddingSettings,
     ) -> Result<Arc<dyn EmbeddingProvider>> {
-        if settings.provider == EmbeddingProviderKind::BuiltinOnnx {
-            return build_embedding_provider_with_models(
-                settings,
-                Some(self.embedding_models.root()),
-            );
-        }
-        build_embedding_provider(settings)
+        crate::rag::build_embedder_with_root(settings, self.embedding_models.root())
     }
 
     /// The immutable facts about how the data directory was selected.
@@ -398,6 +398,9 @@ impl IwCore {
             self.chunker,
             Arc::clone(&self.secrets),
             self.memory.clone(),
+            self.paths
+                .models()
+                .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
             provider,
         )
     }
@@ -409,24 +412,296 @@ impl IwCore {
     /// derived from the first meaningful line. Classification is local and
     /// deterministic and follows the requested `item_type` (default `note`);
     /// `source_app` and the JSON-object `metadata` are stored on the source row
-    /// exactly like the legacy `capture_text`. `secret` is refused before
-    /// anything is written, and the whole capture commits or rolls back as one
-    /// transaction. The returned `job_id` is the `embed_document` job that was
-    /// enqueued in that same transaction; it starts `queued` and only runs on an
-    /// explicit [`IwCore::process_jobs`] pass. The semantic pipeline job is
-    /// enqueued in the same transaction but its id is not returned.
+    /// exactly like the legacy `capture_text`. `security_level` defaults to
+    /// `normal` and `cloud_policy` to `local_only` (remote processing is opt-in);
+    /// `secret` is refused and a `private` item that asks for `cloud_allowed` is
+    /// rejected before anything is written. The whole capture commits or rolls
+    /// back as one transaction. The returned `job_id` is the `embed_document` job
+    /// that was enqueued in that same transaction; it starts `queued` and only
+    /// runs on an explicit [`IwCore::process_jobs`] pass. The semantic pipeline
+    /// job is enqueued in the same transaction but its id is not returned.
     ///
     /// # Errors
     ///
-    /// `validation_error` for empty/oversized text, an invalid title or
-    /// non-object metadata, `secret_not_supported` for a `secret` security
-    /// level, plus storage failures from the single write transaction.
+    /// `validation_error` for empty/oversized text, an invalid title,
+    /// non-object metadata or `private` content that requests `cloud_allowed`
+    /// (`details.field = "cloud_policy"`,
+    /// `details.reason = "private_requires_local_only"`), `secret_not_supported`
+    /// for a `secret` security level, plus storage failures from the single write
+    /// transaction.
     pub fn capture_text(&self, input: CaptureTextInput) -> Result<CaptureTextResult> {
         let captured = capture_text_use_case(&self.db, &self.chunker, input)?;
         // One explicit top-level capture, best effort; learning is off by
         // default and a capture failure never fails the stored item.
         self.record_capture_event(&captured.item.id);
         Ok(captured)
+    }
+
+    /// Persist one password: a searchable description plus a sealed secret.
+    ///
+    /// The description follows the exact [`IwCore::capture_text`] path, with
+    /// `security_level = private` and `cloud_policy = local_only` when the caller
+    /// omits them. The vault seals `secret` and its `secrets` row joins the same
+    /// write transaction as the item/document/chunks/revision/jobs, so a failure
+    /// on either side rolls both back. The secret is stored verbatim (it is only
+    /// trimmed for the non-empty check) and never reaches a document, index,
+    /// event, log or returned DTO; only the local [`IwCore::reveal_secret`] call
+    /// returns it.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a blank/oversized description or secret, a
+    /// `private` item that requests `cloud_allowed`
+    /// (`details.reason = "private_requires_local_only"`),
+    /// `secret_not_supported` for the `secret` security level, plus storage and
+    /// vault failures from the single write transaction.
+    pub fn capture_secret(&self, input: CaptureSecretInput) -> Result<CaptureSecretResult> {
+        let CaptureSecretInput {
+            description,
+            secret,
+            title,
+            security_level,
+            cloud_policy,
+        } = input;
+        validate_secret(&secret)?;
+        let security_level = security_level.unwrap_or(SecurityLevel::Private);
+        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        let vault = Vault::new(self.paths.root());
+        let captured = capture_text_and_secret(
+            &self.db,
+            &self.chunker,
+            CaptureTextInput {
+                text: description,
+                title,
+                item_type: None,
+                security_level: Some(security_level),
+                cloud_policy: Some(cloud_policy),
+                source_app: None,
+                metadata: None,
+            },
+            Some((&vault, secret.as_bytes())),
+        )?;
+        // Same one explicit top-level capture event as `capture_text`; the event
+        // carries only the item id, never any secret material.
+        self.record_capture_event(&captured.item.id);
+        Ok(CaptureSecretResult {
+            item: captured.item,
+            job_id: captured.job_id,
+        })
+    }
+
+    /// Replace the description and/or the secret of one existing item.
+    ///
+    /// A supplied `description` is validated exactly like a text capture, is
+    /// written as a new document revision (new content hash, rebuilt chunks,
+    /// `EmbedDocument` + `ProcessPipeline` enqueued) and bumps the item revision;
+    /// `{"description": true}` is recorded as the revision's operation fields. A
+    /// supplied `secret` is sealed and upserted (the row keeps its id) and does
+    /// **not** bump the revision. Both writes share one transaction, so a stale
+    /// `expected_revision` or a failing vault write leaves the description and
+    /// the secret exactly as they were.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id, a non-positive
+    /// `expected_revision`, an invalid description/secret or an empty patch,
+    /// `item_not_found` for a missing or soft-deleted item, `revision_conflict`
+    /// for a stale `expected_revision` before any write, plus storage and vault
+    /// failures.
+    pub fn update_secret(
+        &self,
+        item_id: &str,
+        expected_revision: u32,
+        description: Option<&str>,
+        secret: Option<&str>,
+    ) -> Result<LibraryItem> {
+        let item_id = ItemId::parse(item_id, "item_id")?;
+        if expected_revision < 1 {
+            return Err(IwError::validation(
+                "expected_revision",
+                "expected_revision must be a positive integer",
+            ));
+        }
+        if description.is_none() && secret.is_none() {
+            return Err(IwError::validation(
+                "patch",
+                "provide a description or a secret to update",
+            ));
+        }
+        if let Some(description) = description {
+            validate_capture_text(description)?;
+        }
+        if let Some(secret) = secret {
+            validate_secret(secret)?;
+        }
+        let canonical = item_id.to_string();
+        let vault = Vault::new(self.paths.root());
+        self.db.write(|transaction| {
+            // The revision guard runs before *any* write in this transaction, so
+            // a stale caller can never change the description or the secret.
+            let current = repositories::get_item(transaction, item_id, false)?
+                .ok_or_else(|| IwError::item_not_found(item_id))?;
+            let actual = current.current_revision();
+            if actual != expected_revision {
+                return Err(revision_conflict(item_id, expected_revision, actual));
+            }
+
+            if let Some(description) = description {
+                let revision = current
+                    .current_revision()
+                    .checked_add(1)
+                    .ok_or_else(|| IwError::internal("item revision overflow"))?;
+                let now = utc_now();
+                let updated = Item::from_parts(
+                    current.id(),
+                    current.title(),
+                    current.primary_type(),
+                    current.security_level(),
+                    current.cloud_policy(),
+                    revision,
+                    current.created_at(),
+                    now,
+                    current.summary(),
+                    current.deleted_at(),
+                    current.category(),
+                    current.tags(),
+                    current.format().map(|format| format.as_str()),
+                )?;
+                if !repositories::update_item(transaction, &updated)? {
+                    return Err(IwError::item_not_found(item_id));
+                }
+
+                let content_hash = sha256_hex(description);
+                let document = Document::from_parts(
+                    DocumentId::new_v7(),
+                    item_id,
+                    revision,
+                    description,
+                    PARSER_ID,
+                    PARSER_VERSION,
+                    &content_hash,
+                    now,
+                    None,
+                )?;
+                repositories::add_document(transaction, &document, updated.title())?;
+                let generation = index::active_generation(transaction)?;
+                index::index_document_in_transaction(
+                    transaction,
+                    &self.chunker,
+                    &document,
+                    generation,
+                )?;
+
+                let mut fields = JsonMap::new();
+                fields.insert("description".to_owned(), Value::Bool(true));
+                let mut patch = JsonMap::new();
+                patch.insert(
+                    "operation".to_owned(),
+                    Value::String("update_secret".to_owned()),
+                );
+                patch.insert("fields".to_owned(), Value::Object(fields));
+                let revision_row = Revision::from_parts(
+                    RevisionId::new_v7(),
+                    item_id,
+                    revision,
+                    patch,
+                    ActorKind::User,
+                    now,
+                )?;
+                repositories::add_revision(transaction, &revision_row)?;
+
+                let _ = JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::EmbedDocument,
+                    limits::DERIVED_JOB_PRIORITY,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    None,
+                    now,
+                )?;
+                JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::ProcessPipeline,
+                    limits::PIPELINE_JOB_PRIORITY,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    None,
+                    now,
+                )?;
+            }
+
+            if let Some(secret) = secret {
+                // The row id is only a primary key: any UUIDv7 is accepted and
+                // an existing row keeps its own id on update.
+                let sealed = vault.seal(&canonical, secret.as_bytes())?;
+                vault::upsert_secret(
+                    transaction,
+                    &DocumentId::new_v7().to_string(),
+                    &canonical,
+                    &sealed,
+                )?;
+            }
+            Ok(())
+        })?;
+
+        // Read the committed state back with the same projection as every other
+        // read path (including the batched `has_secret` lookup). No behaviour
+        // event is recorded: an update_secret is not an open/search/capture.
+        let item = self.db.snapshot(|connection| {
+            let Some(detail) = repositories::item_detail(connection, item_id, false)? else {
+                return Ok(None);
+            };
+            let mut item = library_item(&detail);
+            item.has_secret = !vault::items_with_secret(connection, &[item_id])?.is_empty();
+            Ok(Some(item))
+        })?;
+        item.ok_or_else(|| IwError::internal("the updated item could not be read back"))
+    }
+
+    /// Decrypt the stored secret of one item for local display.
+    ///
+    /// The item must exist, not be soft-deleted and own a `secrets` row. The
+    /// call is a pure local read: it never writes the database, never calls a
+    /// model, never records a behaviour event and never logs the plaintext. Only
+    /// the desktop `reveal_secret` command exposes it; agent/MCP/CLI never see a
+    /// key tool.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id, `item_not_found` for a missing or
+    /// soft-deleted item, `secret_store_error` with `details["reason"] =
+    /// "no_secret"` when no secret row exists and the vault's own
+    /// `secret_store_error` (`reason = "decrypt_failed"` / `"key_unavailable"`)
+    /// when decryption fails. Non-UTF-8 plaintext is `secret_store_error` with
+    /// `reason = "decrypt_failed"`.
+    pub fn reveal_secret(&self, item_id: &str) -> Result<String> {
+        let parsed = ItemId::parse(item_id, "item_id")?;
+        let canonical = parsed.to_string();
+        let stored = self.db.snapshot(|connection| {
+            if repositories::get_item(connection, parsed, false)?.is_none() {
+                return Err(IwError::item_not_found(parsed));
+            }
+            vault::secret_for_item(connection, &canonical)
+        })?;
+        let Some(stored) = stored else {
+            return Err(
+                IwError::new(ErrorCode::SecretStoreError, "the item has no stored secret")
+                    .with_detail("reason", "no_secret"),
+            );
+        };
+        let sealed = vault::SealedSecret {
+            key_id: stored.key_id,
+            nonce: stored.nonce,
+            ciphertext: stored.ciphertext,
+        };
+        let plaintext = Vault::new(self.paths.root()).open(&canonical, &sealed)?;
+        String::from_utf8(plaintext).map_err(|_| {
+            IwError::new(
+                ErrorCode::SecretStoreError,
+                "the stored secret is not valid UTF-8",
+            )
+            .with_detail("reason", "decrypt_failed")
+        })
     }
 
     /// Persist an HTTP(S) URL as a web page without any network access.
@@ -439,13 +714,16 @@ impl IwCore {
     /// validated by the domain's `normalize_http_url` (http/https only, bounded
     /// length, no credentials, no whitespace/control characters); a missing
     /// title is derived from the host and path exactly like the legacy
-    /// `_title_from_url`.
+    /// `_title_from_url`. `security_level` defaults to `normal` and
+    /// `cloud_policy` to `local_only`.
     ///
     /// # Errors
     ///
     /// `invalid_url` for a malformed/non-HTTP URL, `validation_error` for an
-    /// invalid explicit title, `secret_not_supported` for `secret` content,
-    /// plus storage failures from the single write transaction.
+    /// invalid explicit title or `private` content that requests
+    /// `cloud_allowed` (`details.reason = "private_requires_local_only"`),
+    /// `secret_not_supported` for `secret` content, plus storage failures from
+    /// the single write transaction.
     pub fn capture_url(&self, input: CaptureUrlInput) -> Result<CaptureUrlResult> {
         let url = normalize_http_url(&input.url)?;
         let title = match input.title {
@@ -459,10 +737,10 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        // Cloud processing is allowed by default; an explicit `local_only` from
-        // the caller (CLI/MCP/desktop) still wins, and secret content is refused
-        // before anything is written.
-        let cloud_policy = input.cloud_policy.unwrap_or(CloudPolicy::CloudAllowed);
+        // Cloud processing is opt-in; private content is refused before
+        // anything is written unless the caller keeps it local.
+        let cloud_policy = input.cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        ensure_private_stays_local(security_level, cloud_policy)?;
         let classification = classify_item(
             Some(&title),
             ItemType::Webpage,
@@ -540,7 +818,8 @@ impl IwCore {
     /// `reference` hashes the file without copying or modifying it and records
     /// its canonical absolute path. `inline`, directories, missing or
     /// non-regular files and `secret` content are refused before anything is
-    /// written. Errors never echo the absolute path.
+    /// written, and a `private` file that requests `cloud_allowed` is refused
+    /// before the object store sees a byte. Errors never echo the absolute path.
     ///
     /// The returned shape is `{ item, job_id }`: `job_id` is only present when
     /// `enqueue_parse` was set, and the job starts in `queued` state — this call
@@ -549,12 +828,13 @@ impl IwCore {
     /// # Errors
     ///
     /// `validation_error` for an empty/missing/invalid path, a blank title, an
-    /// invalid MIME type or `inline` storage; `directory_capture_unsupported`
-    /// for a directory; `secret_not_supported` for secret content;
-    /// `object_store_error` / `filesystem_error` when the bytes cannot be
-    /// stored, hashed or read; plus storage failures from the single write
-    /// transaction (which rolls the item, source, asset, revision and job back
-    /// together).
+    /// invalid MIME type or `inline` storage, or `private` content that requests
+    /// `cloud_allowed` (`details.reason = "private_requires_local_only"`);
+    /// `directory_capture_unsupported` for a directory; `secret_not_supported`
+    /// for secret content; `object_store_error` / `filesystem_error` when the
+    /// bytes cannot be stored, hashed or read; plus storage failures from the
+    /// single write transaction (which rolls the item, source, asset, revision
+    /// and job back together).
     pub fn capture_file(&self, input: CaptureFileInput) -> Result<CaptureFileResult> {
         let CaptureFileInput {
             path,
@@ -583,9 +863,10 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        // Cloud processing is allowed by default; an explicit `local_only` from
-        // the caller still wins.
-        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::CloudAllowed);
+        // Cloud processing is opt-in; private content is refused before the
+        // object store or the database sees anything.
+        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        ensure_private_stays_local(security_level, cloud_policy)?;
         let source_app = clean_optional(source_app, "source_app")?;
         let metadata = metadata.unwrap_or_default();
 
@@ -880,9 +1161,18 @@ impl IwCore {
             }
             let ids: Vec<ItemId> = items.iter().map(Item::id).collect();
             // `item_details` batches the child tables and keeps the
-            // `created_at DESC, id DESC` order of `list_items`.
+            // `created_at DESC, id DESC` order of `list_items`; the secret
+            // ownership lookup is one more batched query, never one per row.
             let details = repositories::item_details(connection, &ids, include_deleted)?;
-            Ok(details.iter().map(library_item).collect())
+            let with_secret = vault::items_with_secret(connection, &ids)?;
+            Ok(details
+                .iter()
+                .map(|detail| {
+                    let mut item = library_item(detail);
+                    item.has_secret = with_secret.contains(&detail.item().id());
+                    item
+                })
+                .collect())
         })
     }
 
@@ -974,10 +1264,15 @@ impl IwCore {
                 .into_iter()
                 .map(|detail| (detail.item().id(), detail))
                 .collect();
+            let with_secret = vault::items_with_secret(connection, &ordered)?;
             Ok(ordered
                 .iter()
-                .filter_map(|item_id| by_id.remove(item_id))
-                .map(|detail| library_item(&detail))
+                .filter_map(|item_id| {
+                    let detail = by_id.remove(item_id)?;
+                    let mut item = library_item(&detail);
+                    item.has_secret = with_secret.contains(item_id);
+                    Some(item)
+                })
                 .collect())
         })?;
         self.record_search_event(query, filters);
@@ -1008,9 +1303,18 @@ impl IwCore {
             }
             let ids: Vec<ItemId> = items.iter().map(Item::id).collect();
             // `item_details` batches the child tables and keeps the
-            // `created_at DESC, id DESC` order of `list_items`.
+            // `created_at DESC, id DESC` order of `list_items`; the secret
+            // ownership lookup is one more batched query, never one per row.
             let details = repositories::item_details(connection, &ids, false)?;
-            Ok(details.iter().map(library_item).collect())
+            let with_secret = vault::items_with_secret(connection, &ids)?;
+            Ok(details
+                .iter()
+                .map(|detail| {
+                    let mut item = library_item(detail);
+                    item.has_secret = with_secret.contains(&detail.item().id());
+                    item
+                })
+                .collect())
         })
     }
 
@@ -1026,11 +1330,7 @@ impl IwCore {
     ///
     /// Storage failures only.
     pub fn desktop_list_categories(&self) -> Result<Vec<CategorySummary>> {
-        let counts = self.db.snapshot(repositories::list_category_counts)?;
-        Ok(counts
-            .into_iter()
-            .map(|(name, count)| CategorySummary { name, count })
-            .collect())
+        list_categories(self.db())
     }
 
     /// Load one item with its latest-revision text, or `Ok(None)` when absent.
@@ -1064,11 +1364,13 @@ impl IwCore {
     ) -> Result<Option<LibraryItem>> {
         let item_id = ItemId::parse(item_id, "item_id")?;
         let item = self.db.snapshot(|connection| {
-            Ok(
-                repositories::item_detail(connection, item_id, include_deleted)?
-                    .as_ref()
-                    .map(library_item),
-            )
+            let Some(detail) = repositories::item_detail(connection, item_id, include_deleted)?
+            else {
+                return Ok(None);
+            };
+            let mut item = library_item(&detail);
+            item.has_secret = !vault::items_with_secret(connection, &[item_id])?.is_empty();
+            Ok(Some(item))
         })?;
         if let Some(item) = &item {
             self.record_open_event(&item.id);
@@ -1280,6 +1582,24 @@ impl WorkerHandlers {
     }
 }
 
+/// Every category with at least one visible item, largest category first.
+///
+/// This is the free-function body of [`IwCore::desktop_list_categories`] so the
+/// agent `InfoPort` adapter in [`crate::agent`] reuses the exact read: one
+/// storage snapshot, the same `count DESC, name ASC` order, no classification
+/// run and no model call.
+///
+/// # Errors
+///
+/// Storage failures only.
+pub(crate) fn list_categories(db: &Db) -> Result<Vec<CategorySummary>> {
+    let counts = db.snapshot(repositories::list_category_counts)?;
+    Ok(counts
+        .into_iter()
+        .map(|(name, count)| CategorySummary { name, count })
+        .collect())
+}
+
 /// One desktop pool handler that rebuilds its real handler for every job.
 ///
 /// A long-running pool is started once, but parsing/RAG settings (including the
@@ -1306,6 +1626,26 @@ impl JobHandler for ReloadingHandler {
     }
 }
 
+/// Refuse to route `private` content to a remote model.
+///
+/// `private` means "never leaves this machine", so the only stored policy a
+/// private item may have is `local_only`. Every capture entry point and the
+/// metadata-update use case call this **before** their first write; the error is
+/// field-scoped, stable and carries no body text, path or secret.
+pub(crate) fn ensure_private_stays_local(
+    security_level: SecurityLevel,
+    cloud_policy: CloudPolicy,
+) -> Result<()> {
+    if security_level == SecurityLevel::Private && cloud_policy != CloudPolicy::LocalOnly {
+        return Err(IwError::validation(
+            "cloud_policy",
+            "private content requires cloud_policy = local_only",
+        )
+        .with_detail("reason", "private_requires_local_only"));
+    }
+    Ok(())
+}
+
 /// Persist one inline text note; the single write transaction of
 /// [`IwCore::capture_text`].
 ///
@@ -1322,6 +1662,22 @@ pub(crate) fn capture_text_use_case(
     chunker: &TextChunker,
     input: CaptureTextInput,
 ) -> Result<CaptureTextResult> {
+    capture_text_and_secret(db, chunker, input, None)
+}
+
+/// Shared body of [`capture_text_use_case`] and [`IwCore::capture_secret`].
+///
+/// `secret` is `Some` only for a password capture. In that case the seal and the
+/// `secrets` row are written by the same `db.write` transaction that stores the
+/// item, source, document, chunks, revision and jobs, so the description and its
+/// key are always present or absent together. Nothing secret-bearing is ever put
+/// into a row, revision patch or job argument.
+fn capture_text_and_secret(
+    db: &Db,
+    chunker: &TextChunker,
+    input: CaptureTextInput,
+    secret: Option<(&Vault, &[u8])>,
+) -> Result<CaptureTextResult> {
     let CaptureTextInput {
         text,
         title,
@@ -1331,20 +1687,11 @@ pub(crate) fn capture_text_use_case(
         source_app,
         metadata,
     } = input;
-    // Cloud processing is allowed by default; an explicit `local_only` from the
-    // calling CLI/MCP/agent input still wins.
-    let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::CloudAllowed);
+    // Cloud processing is opt-in: a capture that does not ask for it stays
+    // local, and private content may never be routed to a remote model.
+    let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
 
-    if text.trim().is_empty() {
-        return Err(IwError::validation("text", "text must not be empty"));
-    }
-    if text.chars().count() > limits::MAX_TEXT_CHARS {
-        return Err(IwError::validation(
-            "text",
-            format!("text must be at most {} characters", limits::MAX_TEXT_CHARS),
-        )
-        .with_detail("max_length", limits::MAX_TEXT_CHARS));
-    }
+    validate_capture_text(&text)?;
     let title = match title {
         Some(title) => normalize_title(&title)?,
         None => derive_title(&text, UNTITLED_NOTE),
@@ -1360,9 +1707,11 @@ pub(crate) fn capture_text_use_case(
         )
         .with_detail("field", "security_level"));
     }
+    ensure_private_stays_local(security_level, cloud_policy)?;
     // `JsonMap` is already an object map, so `None` and a provided map are the
     // only shapes; the default keeps the source metadata empty.
     let metadata = metadata.unwrap_or_default();
+    let has_secret = secret.is_some();
 
     let classification = classify_item(
         Some(&title),
@@ -1453,6 +1802,20 @@ pub(crate) fn capture_text_use_case(
             None,
             now,
         )?;
+        // Password capture: the sealed secret commits with its description. A
+        // vault failure here propagates and rolls every row above back.
+        if let Some((vault, secret)) = secret {
+            let canonical = item_id.to_string();
+            let sealed = vault.seal(&canonical, secret)?;
+            // Any UUIDv7 is a valid row id; on an upsert an existing row keeps
+            // its own id, so this one is only used by the first write.
+            vault::upsert_secret(
+                transaction,
+                &DocumentId::new_v7().to_string(),
+                &canonical,
+                &sealed,
+            )?;
+        }
         Ok(Some(enqueued.job.id().to_string()))
     })?;
 
@@ -1463,10 +1826,60 @@ pub(crate) fn capture_text_use_case(
         vec![document],
         vec![revision],
     );
-    Ok(CaptureTextResult {
-        item: library_item(&detail),
-        job_id,
-    })
+    let mut item = library_item(&detail);
+    item.has_secret = has_secret;
+    Ok(CaptureTextResult { item, job_id })
+}
+
+/// Validate the text of a text/secret capture exactly like [`IwCore::capture_text`].
+fn validate_capture_text(text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(IwError::validation("text", "text must not be empty"));
+    }
+    if text.chars().count() > limits::MAX_TEXT_CHARS {
+        return Err(IwError::validation(
+            "text",
+            format!("text must be at most {} characters", limits::MAX_TEXT_CHARS),
+        )
+        .with_detail("max_length", limits::MAX_TEXT_CHARS));
+    }
+    Ok(())
+}
+
+/// Validate one vault plaintext before any database work.
+///
+/// The blank check is on the trimmed form; the bytes that get sealed are always
+/// the caller's original string (never a trimmed copy), and the size limit
+/// counts UTF-8 bytes like [`Vault::seal`] does.
+fn validate_secret(secret: &str) -> Result<()> {
+    if secret.trim().is_empty() {
+        return Err(IwError::validation("secret", "secret must not be empty"));
+    }
+    if secret.len() > vault::MAX_SECRET_PLAINTEXT_BYTES {
+        return Err(IwError::validation(
+            "secret",
+            format!(
+                "secret must be at most {} bytes",
+                vault::MAX_SECRET_PLAINTEXT_BYTES
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The same optimistic-concurrency error shape as
+/// `iw_storage::repositories::update_item_with_revision_guard`.
+fn revision_conflict(item_id: ItemId, expected_revision: u32, actual_revision: u32) -> IwError {
+    IwError::new(
+        ErrorCode::RevisionConflict,
+        format!(
+            "item revision conflict: expected revision {expected_revision}, \
+             database holds revision {actual_revision}"
+        ),
+    )
+    .with_detail("item_id", item_id.to_string())
+    .with_detail("expected_revision", expected_revision)
+    .with_detail("actual_revision", actual_revision)
 }
 
 /// The revision patch of the first revision of a captured text.
@@ -1797,6 +2210,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         source: item_source(detail),
         security_level: item.security_level(),
         cloud_policy: item.cloud_policy(),
+        has_secret: false,
         save_mode: save_mode(detail),
         created_at: item.created_at(),
         updated_at: item.updated_at(),

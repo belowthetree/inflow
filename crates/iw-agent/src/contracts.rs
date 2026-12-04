@@ -370,6 +370,38 @@ pub trait InfoPort: Send + Sync {
     fn job_status(&self, job_id: &str) -> Result<Value>;
     fn capture_text(&self, text: &str, title: Option<&str>) -> Result<Value>;
     fn update_item(&self, item_id: &str, expected_revision: u32, patch: &JsonMap) -> Result<Value>;
+
+    /// Every category with at least one visible item, largest first.
+    ///
+    /// Returns `{"categories": [{"name", "count"}]}` ordered by `count` DESC,
+    /// `name` ASC. Reading never classifies, rebuilds or calls a model.
+    fn list_categories(&self) -> Result<Value>;
+
+    /// Every narrative that contains `item_id`.
+    ///
+    /// Returns `{"item_id", "narratives": [{"id", "title", "purpose_key",
+    /// "purpose", "summary", "status", "item_count", "item_ids"}]}`, where
+    /// `item_count` is the total membership and `item_ids` is truncated to the
+    /// first 12 members. A well-formed unknown id is an empty list, while a
+    /// malformed id keeps the domain `validation_error`.
+    fn narratives_for_item(&self, item_id: &str) -> Result<Value>;
+
+    /// Every relation that has `item_id` on either end.
+    ///
+    /// Returns `{"item_id", "relations": [{"relation_id", "other_item_id",
+    /// "kind", "score", "shared_category", "shared_tags"}]}` ordered by
+    /// `score` DESC, `other_item_id` ASC. A well-formed unknown id is an empty
+    /// list, a malformed id keeps the domain `validation_error`.
+    fn relations_for_item(&self, item_id: &str) -> Result<Value>;
+
+    /// Semantic search over the pipeline entities (categories, tags,
+    /// narratives) that already carry vectors.
+    ///
+    /// `kind` is `category`, `tag` or `narrative`; `limit` is the caller's
+    /// budget. The payload is the core `semantic_entity_search` shape
+    /// (`query` / `kind` / `provider_id` / `model` / `dimensions` / `total` /
+    /// `hits` / `degraded` / `degraded_reason`).
+    fn semantic_entity_search(&self, query: &str, kind: &str, limit: u32) -> Result<Value>;
 }
 
 /// Optional read-only memory seam; M6 supplies the production implementation.

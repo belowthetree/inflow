@@ -35,6 +35,7 @@
 //! provider failures. Startup brings the generation current but never blocks the
 //! core on a temporarily unavailable remote embedder.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use chrono::SecondsFormat;
@@ -48,11 +49,11 @@ use iw_rag::contracts::{
     AnswerCitation, AnswerMode, ChatProvider, EmbeddingProvider, HybridHit, HybridSearchResult,
     RagAnswer, SearchMode,
 };
-use iw_rag::hybrid::HybridSearcher;
+use iw_rag::hybrid::{HybridSearcher, RerankConfig};
 use iw_rag::settings::{
     load_rag_settings, merge_rag_settings_value, provider_auth_status_from_env,
     provider_available_from_env, rag_settings_payload_is_legacy, save_rag_settings,
-    EmbeddingProviderKind, ProviderKind, RagSettings,
+    EmbeddingProviderKind, EmbeddingSettings, ProviderKind, RagSettings,
 };
 use iw_storage::db::Db;
 use iw_storage::index;
@@ -164,76 +165,13 @@ impl IwCore {
     /// blank query, `embedding_unavailable` when the configured provider is not
     /// installed, plus provider/storage failures.
     pub fn semantic_entity_search(&self, query: &str, kind: &str, limit: u32) -> Result<Value> {
-        let kind = iw_storage::entity_vectors::EntityKind::parse(kind)?;
-        let settings = self.load_rag_state()?;
-        let embedder = self.embedder(&settings.embedding)?;
-        if !embedder.available() {
-            return Err(IwError::new(
-                ErrorCode::EmbeddingUnavailable,
-                "the embedding provider for semantic entity search is unavailable",
-            )
-            .with_detail("provider", embedder.provider_id().to_owned()));
-        }
-        let hits = iw_storage::entity_vectors::search_entities(
+        semantic_entity_search_value(
             self.db(),
-            embedder.as_ref(),
+            self.embedding_models().root(),
             query,
             kind,
             limit,
-        )?;
-        let total =
-            iw_storage::entity_vectors::live_entity_count(self.db(), embedder.as_ref(), kind)?;
-        let hits = self.db().read(|connection| {
-            let mut out = Vec::with_capacity(hits.len());
-            for hit in hits {
-                let (title, summary, item_count) = match kind {
-                    iw_storage::entity_vectors::EntityKind::Category
-                    | iw_storage::entity_vectors::EntityKind::Tag => (
-                        Some(hit.key.clone()),
-                        None,
-                        iw_storage::entity_vectors::usage_count(connection, kind, &hit.key)?,
-                    ),
-                    iw_storage::entity_vectors::EntityKind::Narrative => {
-                        let Some(narrative) = iw_pipeline::store::narrative(connection, &hit.key)?
-                        else {
-                            continue;
-                        };
-                        (
-                            Some(narrative.title.clone()),
-                            Some(narrative.summary.clone()),
-                            narrative.item_ids.len() as u64,
-                        )
-                    }
-                };
-                // A label no visible item uses any more is stale derived data:
-                // the vector row survives a rename or a delete, the entity does not.
-                if item_count == 0
-                    && !matches!(kind, iw_storage::entity_vectors::EntityKind::Narrative)
-                {
-                    continue;
-                }
-                out.push(json!({
-                    "kind": kind.as_str(),
-                    "key": hit.key,
-                    "score": hit.score,
-                    "title": title,
-                    "summary": summary,
-                    "item_count": item_count,
-                }));
-            }
-            Ok(out)
-        })?;
-        Ok(json!({
-            "query": query,
-            "kind": kind.as_str(),
-            "provider_id": embedder.provider_id(),
-            "model": embedder.model(),
-            "dimensions": embedder.dimensions(),
-            "total": total,
-            "hits": hits,
-            "degraded": false,
-            "degraded_reason": Option::<String>::None,
-        }))
+        )
     }
 
     /// Answer `question` from retrieved evidence and return a stable payload.
@@ -278,7 +216,8 @@ impl IwCore {
 
     /// Validate and persist a partial RAG settings update, then return status.
     ///
-    /// Only the merge whitelist (embedding, legacy `llm`, retrieval budgets) is
+    /// Only the merge whitelist (embedding, legacy `llm`, retrieval budgets and
+    /// the post-fusion rerank knobs) is
     /// accepted; `providers`/`active_provider` patches are deliberately rejected
     /// here and belong to [`IwCore::save_model_providers`]. A changed embedding
     /// provider is built **before** the write and its generation is rebuilt
@@ -1115,14 +1054,7 @@ pub(crate) fn search_hybrid_value(
     filters: &SearchFilters,
 ) -> Result<Value> {
     let settings = load_rag_state(db)?;
-    let embedder = build_optional_embedder(db, &settings);
-    let searcher = HybridSearcher::with_config(
-        Arc::clone(db),
-        embedder,
-        settings.rrf_k,
-        settings.fts_candidate_limit,
-        settings.vector_candidate_limit,
-    )?;
+    let searcher = hybrid_searcher(db, &settings)?;
     let result = searcher.search(query, limit, mode, filters, None)?;
     Ok(hybrid_result_value(&result))
 }
@@ -1142,18 +1074,31 @@ pub(crate) fn ask_value(
     filters: &SearchFilters,
 ) -> Result<Value> {
     let settings = load_rag_state(db)?;
-    let embedder = build_optional_embedder(db, &settings);
-    let searcher = HybridSearcher::with_config(
+    let searcher = hybrid_searcher(db, &settings)?;
+    let provider = active_chat_provider(secrets, &settings)?;
+    let service = AnswerService::new(searcher, provider, settings);
+    let answer = service.ask(question, limit, mode, filters)?;
+    Ok(rag_answer_value(&answer))
+}
+
+/// Build the retrieval searcher from the persisted settings.
+///
+/// Fusion, candidate windows and the three post-fusion rerank knobs all come
+/// from `rag_settings`, so retrieval and answers always share one configuration.
+fn hybrid_searcher(db: &Arc<Db>, settings: &RagSettings) -> Result<HybridSearcher> {
+    let embedder = build_optional_embedder(db, settings);
+    HybridSearcher::with_config_and_rerank(
         Arc::clone(db),
         embedder,
         settings.rrf_k,
         settings.fts_candidate_limit,
         settings.vector_candidate_limit,
-    )?;
-    let provider = active_chat_provider(secrets, &settings)?;
-    let service = AnswerService::new(searcher, provider, settings);
-    let answer = service.ask(question, limit, mode, filters)?;
-    Ok(rag_answer_value(&answer))
+        RerankConfig {
+            recency_half_life_days: settings.recency_half_life_days,
+            label_boost: settings.label_boost,
+            vector_min_similarity: settings.vector_min_similarity,
+        },
+    )
 }
 
 /// One validated read-only discovery/probe descriptor.
@@ -1200,6 +1145,118 @@ fn build_optional_embedder(db: &Db, settings: &RagSettings) -> Option<Arc<dyn Em
         }
         None => iw_rag::build_embedding_provider(&settings.embedding).ok(),
     }
+}
+
+/// Build the configured embedding provider against the controlled model root.
+///
+/// Shared by [`IwCore::embedder`](crate::core::IwCore::embedder) and
+/// [`semantic_entity_search_value`], so a search invoked through the agent
+/// `InfoPort` uses the exact same provider construction as the facade. Only the
+/// built-in ONNX provider reads the root; remote and hashing providers ignore
+/// it.
+pub(crate) fn build_embedder_with_root(
+    settings: &EmbeddingSettings,
+    models_root: &Path,
+) -> Result<Arc<dyn EmbeddingProvider>> {
+    if settings.provider == EmbeddingProviderKind::BuiltinOnnx {
+        return iw_rag::build_embedding_provider_with_models(settings, Some(models_root));
+    }
+    iw_rag::build_embedding_provider(settings)
+}
+
+/// Semantic search over the pipeline entity vectors (categories/tags/narratives).
+///
+/// This is the free-function body of
+/// [`IwCore::semantic_entity_search`], shared with the agent `InfoPort` adapter
+/// so both return the identical payload. It only reads the configured embedding
+/// provider and the persisted entity vectors: no write, no pipeline run and no
+/// chat model call.
+///
+/// # Errors
+///
+/// `validation_error` for an unknown kind or limit, `invalid_query` for a
+/// blank query, `embedding_unavailable` when the configured provider is not
+/// installed, plus provider/storage failures.
+pub(crate) fn semantic_entity_search_value(
+    db: &Db,
+    embedding_models_root: &Path,
+    query: &str,
+    kind: &str,
+    limit: u32,
+) -> Result<Value> {
+    let kind = iw_storage::entity_vectors::EntityKind::parse(kind)?;
+    let settings = load_rag_state(db)?;
+    let embedder = build_embedder_with_root(&settings.embedding, embedding_models_root)?;
+    if !embedder.available() {
+        return Err(IwError::new(
+            ErrorCode::EmbeddingUnavailable,
+            "the embedding provider for semantic entity search is unavailable",
+        )
+        .with_detail("provider", embedder.provider_id().to_owned()));
+    }
+    let hits =
+        iw_storage::entity_vectors::search_entities(db, embedder.as_ref(), query, kind, limit)?;
+    let total = iw_storage::entity_vectors::live_entity_count(db, embedder.as_ref(), kind)?;
+    let hits = db.read(|connection| {
+        // One bounded set of batched counts for the whole page instead of one
+        // `json_each(items.tags_json)` scan per hit.
+        let counts = match kind {
+            iw_storage::entity_vectors::EntityKind::Category
+            | iw_storage::entity_vectors::EntityKind::Tag => {
+                let keys: Vec<String> = hits.iter().map(|hit| hit.key.clone()).collect();
+                iw_storage::entity_vectors::usage_counts(connection, kind, &keys)?
+            }
+            iw_storage::entity_vectors::EntityKind::Narrative => std::collections::BTreeMap::new(),
+        };
+        let mut out = Vec::with_capacity(hits.len());
+        for hit in hits {
+            let (title, summary, item_count) = match kind {
+                iw_storage::entity_vectors::EntityKind::Category
+                | iw_storage::entity_vectors::EntityKind::Tag => (
+                    Some(hit.key.clone()),
+                    None,
+                    counts.get(&hit.key).copied().unwrap_or(0),
+                ),
+                iw_storage::entity_vectors::EntityKind::Narrative => {
+                    let Some(narrative) = iw_pipeline::store::narrative(connection, &hit.key)?
+                    else {
+                        continue;
+                    };
+                    (
+                        Some(narrative.title.clone()),
+                        Some(narrative.summary.clone()),
+                        narrative.item_ids.len() as u64,
+                    )
+                }
+            };
+            // A label no visible item uses any more is stale derived data:
+            // the vector row survives a rename or a delete, the entity does not.
+            if item_count == 0 && !matches!(kind, iw_storage::entity_vectors::EntityKind::Narrative)
+            {
+                continue;
+            }
+            out.push(json!({
+                "kind": kind.as_str(),
+                "key": hit.key,
+                "score": hit.score,
+                "title": title,
+                "summary": summary,
+                "item_count": item_count,
+            }));
+        }
+        Ok(out)
+    })?;
+    Ok(json!({
+        "query": query,
+        "kind": kind.as_str(),
+        "provider_id": embedder.provider_id(),
+        "model": embedder.model(),
+        "dimensions": embedder.dimensions(),
+        "total": total,
+        "hits": hits,
+        "degraded": false,
+        "degraded_reason": Option::<String>::None,
+    }))
 }
 
 /// Reject keys outside the allowed set without echoing any value.

@@ -886,27 +886,27 @@ fn the_core_is_shareable_across_threads() {
 }
 
 #[test]
-fn capture_text_cloud_policy_defaults_to_cloud_allowed_and_honours_local_only() {
+fn capture_text_cloud_policy_defaults_to_local_only_and_honours_cloud_allowed() {
     let dir = TempDataDir::new();
     let core = open_core(&dir);
 
-    // The current default: text without a cloud policy may use remote models.
+    // The current default: text without a cloud policy stays local.
     let default = core
         .capture_text(input("默认云策略正文"))
         .expect("capture with the default policy")
         .item;
-    assert_eq!(default.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(default.cloud_policy, CloudPolicy::LocalOnly);
     let loaded = core
         .get_item(&default.id)
         .expect("get the default item")
         .expect("the default item exists");
-    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
     assert_eq!(
         core.get_item_detail(&default.id).expect("default detail")["cloud_policy"],
-        "cloud_allowed"
+        "local_only"
     );
 
-    // An explicit local_only still opts the text out of remote processing.
+    // An explicit local_only is still honoured.
     let mut local_input = input("只允许本地处理的正文");
     local_input.cloud_policy = Some(CloudPolicy::LocalOnly);
     let local = core

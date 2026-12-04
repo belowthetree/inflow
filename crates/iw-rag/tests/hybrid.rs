@@ -21,9 +21,10 @@ use iw_domain::{ErrorCode, IwError};
 use iw_rag::contracts::EmbeddingProvider;
 use iw_rag::embeddings::HashingEmbedding;
 use iw_rag::hybrid::{
-    HybridSearcher, DEFAULT_MAX_CONTEXT_CHUNKS_PER_ITEM, DEGRADED_EMBEDDING_PROVIDER_UNAVAILABLE,
-    DEGRADED_MODE_FTS, DEGRADED_VECTOR_DISABLED, DEGRADED_VECTOR_INDEX_INCOMPLETE,
-    DEGRADED_VECTOR_INDEX_UNAVAILABLE, DEGRADED_VECTOR_SEARCH_ERROR,
+    HybridSearcher, RerankConfig, DEFAULT_MAX_CONTEXT_CHUNKS_PER_ITEM,
+    DEGRADED_EMBEDDING_PROVIDER_UNAVAILABLE, DEGRADED_MODE_FTS, DEGRADED_VECTOR_DISABLED,
+    DEGRADED_VECTOR_INDEX_INCOMPLETE, DEGRADED_VECTOR_INDEX_UNAVAILABLE,
+    DEGRADED_VECTOR_SEARCH_ERROR,
 };
 use iw_rag::{HybridHit, SearchMode};
 use iw_storage::db::Db;
@@ -1314,6 +1315,19 @@ fn constructor_and_context_budgets_reject_zero() {
         .expect("zero settings are invalid");
         assert_eq!(error.code(), ErrorCode::ValidationError);
         assert_eq!(error_field(&error), Some(field));
+
+        // The rerank-aware constructor validates the same fusion settings.
+        let error = HybridSearcher::with_config_and_rerank(
+            Arc::clone(&store.db),
+            Some(Arc::clone(&embedder)),
+            rrf_k,
+            fts_limit,
+            vector_limit,
+            RerankConfig::default(),
+        )
+        .err()
+        .expect("zero settings are invalid with rerank too");
+        assert_eq!(error_field(&error), Some(field));
     }
 
     let searcher = default_searcher(&store);
@@ -1324,4 +1338,406 @@ fn constructor_and_context_budgets_reject_zero() {
         assert_eq!(error.code(), ErrorCode::ValidationError);
         assert_eq!(error_field(&error), Some(field));
     }
+}
+
+// ----------------------------------------------------------------------
+// 13. Post-fusion rerank: default off, then recency / label / floor
+// ----------------------------------------------------------------------
+
+fn with_rerank(store: &Store, rerank: RerankConfig) -> HybridSearcher {
+    with_rerank_window(store, 60, 60, 60, rerank)
+}
+
+fn with_rerank_window(
+    store: &Store,
+    rrf_k: u32,
+    fts_limit: u32,
+    vector_limit: u32,
+    rerank: RerankConfig,
+) -> HybridSearcher {
+    HybridSearcher::with_config_and_rerank(
+        Arc::clone(&store.db),
+        Some(Arc::new(HashingEmbedding::new())),
+        rrf_k,
+        fts_limit,
+        vector_limit,
+        rerank,
+    )
+    .expect("valid searcher configuration")
+}
+
+fn days_ago(days: i64) -> DateTime<Utc> {
+    Utc::now() - chrono::Duration::days(days)
+}
+
+/// The recency factor the rerank must apply to a hit updated `updated_at`.
+fn recency_factor(updated_at: DateTime<Utc>, half_life_days: f64) -> f64 {
+    let age_days = (Utc::now() - updated_at).num_seconds().max(0) as f64 / 86_400.0;
+    0.5_f64.powf(age_days / half_life_days)
+}
+
+/// Compare a decayed score with the value computed from the test clock.
+///
+/// The searcher reads its own `Utc::now()` a few milliseconds before the test
+/// recomputes the factor, so the comparison is relative, never bit-exact.
+fn assert_score_close(actual: f64, expected: f64) {
+    let tolerance = expected.abs() * 1e-6 + 1e-15;
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "score {actual} is not within {tolerance} of {expected}"
+    );
+}
+
+fn hit_for(hits: &[iw_rag::HybridHit], item_id: ItemId) -> &iw_rag::HybridHit {
+    hits.iter()
+        .find(|hit| hit.item_id == item_id)
+        .unwrap_or_else(|| panic!("the expected item is missing from the hits"))
+}
+
+#[test]
+fn rerank_defaults_leave_scores_order_and_fields_untouched() {
+    let store = Store::new();
+    let tags = vec!["budget".to_owned()];
+    let note = item("Budget note")
+        .with_category(Some("预算"))
+        .expect("category")
+        .with_tags(&tags)
+        .expect("tags");
+    store.seed(&note, "rerankneedle budget planning notes");
+    store.seed(
+        &item("Second note"),
+        "rerankneedle second copy of the same planning notes",
+    );
+    build_default_indices(&store);
+
+    // `new` has always meant "no rerank"; the explicit zero values must be the
+    // exact same configuration.
+    let plain = default_searcher(&store);
+    let defaults = with_rerank(&store, RerankConfig::default());
+    let explicit_zero = with_rerank(
+        &store,
+        RerankConfig {
+            recency_half_life_days: 0.0,
+            label_boost: 0.0,
+            vector_min_similarity: 0.0,
+        },
+    );
+    for mode in [SearchMode::Hybrid, SearchMode::Fts, SearchMode::Vector] {
+        let baseline = plain
+            .search(
+                "rerankneedle budget",
+                10,
+                mode,
+                &SearchFilters::none(),
+                None,
+            )
+            .expect("baseline search");
+        let off = defaults
+            .search(
+                "rerankneedle budget",
+                10,
+                mode,
+                &SearchFilters::none(),
+                None,
+            )
+            .expect("default rerank search");
+        let zero = explicit_zero
+            .search(
+                "rerankneedle budget",
+                10,
+                mode,
+                &SearchFilters::none(),
+                None,
+            )
+            .expect("explicit zero search");
+        assert_eq!(baseline, off, "the default rerank must not change {mode:?}");
+        assert_eq!(off, zero, "explicit zeros equal the default {mode:?}");
+        for (left, right) in baseline.hits.iter().zip(off.hits.iter()) {
+            assert_eq!(
+                left.score.to_bits(),
+                right.score.to_bits(),
+                "scores must stay bit-identical ({mode:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn recency_half_life_makes_a_newer_weaker_hit_overtake_an_older_stronger_one() {
+    let store = Store::new();
+    // The term frequency wins the full-text ranking for the older document, so
+    // its representative hit has the strictly better RRF score.
+    let old_at = days_ago(400);
+    let new_at = days_ago(1);
+    let old = item_at("Old note", old_at);
+    store.seed(
+        &old,
+        "recencyflip recencyflip recencyflip recencyflip recencyflip recencyflip \
+         recencyflip recencyflip alpha bravo charlie delta echo foxtrot golf hotel \
+         india juliet kilo lima mike november oscar papa quebec romeo sierra tango",
+    );
+    let new = item_at("New note", new_at);
+    store.seed(&new, "recencyflip");
+    build_default_indices(&store);
+
+    let filters = SearchFilters::none();
+    let before = with_rerank(&store, RerankConfig::default())
+        .search("recencyflip", 10, SearchMode::Fts, &filters, None)
+        .expect("baseline search");
+    assert_eq!(before.hits.len(), 2);
+    assert_eq!(
+        before.hits[0].item_id,
+        old.id(),
+        "without rerank the higher RRF score wins"
+    );
+    let base_old = hit_for(&before.hits, old.id()).score;
+    let base_new = hit_for(&before.hits, new.id()).score;
+    assert!(base_old > base_new);
+
+    let after = with_rerank(
+        &store,
+        RerankConfig {
+            recency_half_life_days: 30.0,
+            ..RerankConfig::default()
+        },
+    )
+    .search("recencyflip", 10, SearchMode::Fts, &filters, None)
+    .expect("recency search");
+    assert_eq!(after.hits.len(), 2);
+    assert_eq!(
+        after.hits[0].item_id,
+        new.id(),
+        "the recency decay must pull the newer item to the top"
+    );
+    assert_score_close(
+        hit_for(&after.hits, old.id()).score,
+        base_old * recency_factor(old_at, 30.0),
+    );
+    assert_score_close(
+        hit_for(&after.hits, new.id()).score,
+        base_new * recency_factor(new_at, 30.0),
+    );
+}
+
+#[test]
+fn recency_orders_equal_rrf_hits_by_age() {
+    let store = Store::new();
+    // One candidate per channel: the long document wins full text, the short one
+    // wins the vector channel, so both contribute exactly 1/(k+1).
+    let older_at = days_ago(10);
+    let newer_at = days_ago(1);
+    let older = item_at("Older note", older_at);
+    store.seed(
+        &older,
+        "rrfrecencyneedle rrfrecencyneedle rrfrecencyneedle rrfrecencyneedle \
+         rrfrecencyneedle rrfrecencyneedle rrfrecencyneedle rrfrecencyneedle \
+         alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo \
+         lima mike november oscar papa quebec romeo sierra tango",
+    );
+    let newer = item_at("Newer note", newer_at);
+    store.seed(&newer, "rrfrecencyneedle");
+    build_default_indices(&store);
+    let filters = SearchFilters::none();
+    let before = with_rerank_window(&store, 60, 1, 1, RerankConfig::default())
+        .search("rrfrecencyneedle", 10, SearchMode::Hybrid, &filters, None)
+        .expect("baseline search");
+    assert_eq!(channel(&before, "fts"), 1);
+    assert_eq!(channel(&before, "vector"), 1);
+    assert_eq!(before.hits.len(), 2);
+    assert!(
+        (before.hits[0].score - before.hits[1].score).abs() < 1e-12,
+        "both documents only have a rank-1 contribution"
+    );
+    assert_eq!(before.hits[0].item_id, newer.id());
+    let base = before.hits[0].score;
+
+    let after = with_rerank_window(
+        &store,
+        60,
+        1,
+        1,
+        RerankConfig {
+            recency_half_life_days: 30.0,
+            ..RerankConfig::default()
+        },
+    )
+    .search("rrfrecencyneedle", 10, SearchMode::Hybrid, &filters, None)
+    .expect("recency search");
+    assert_eq!(after.hits.len(), 2);
+    assert_eq!(
+        after.hits[0].item_id,
+        newer.id(),
+        "equal RRF scores leave the newer item first"
+    );
+    let expected_newer = base * recency_factor(newer_at, 30.0);
+    let expected_older = base * recency_factor(older_at, 30.0);
+    assert_score_close(hit_for(&after.hits, newer.id()).score, expected_newer);
+    assert_score_close(hit_for(&after.hits, older.id()).score, expected_older);
+    assert!(hit_for(&after.hits, newer.id()).score > hit_for(&after.hits, older.id()).score);
+}
+
+#[test]
+fn label_boost_multiplies_a_tagged_hit_and_lifts_it() {
+    let store = Store::new();
+    // Lower-case comparison: the stored tag is capitalised, the query is not.
+    let tags = vec!["Budget".to_owned()];
+    let tagged = item_at("Tagged note", days_ago(30))
+        .with_category(Some("预算"))
+        .expect("category")
+        .with_tags(&tags)
+        .expect("tags");
+    store.seed(&tagged, "budget");
+    // The plain document repeats the term, so it wins the full-text ranking and
+    // starts first; it has no matching label.
+    let plain = item_at("Plain note", days_ago(1));
+    store.seed(
+        &plain,
+        "budget budget budget budget budget budget budget budget\n\
+         budget budget budget budget budget budget budget budget",
+    );
+    build_default_indices(&store);
+
+    let filters = SearchFilters::none();
+    let before = with_rerank(&store, RerankConfig::default())
+        .search("budget", 10, SearchMode::Fts, &filters, None)
+        .expect("baseline search");
+    assert_eq!(before.hits.len(), 2);
+    assert_eq!(
+        before.hits[0].item_id,
+        plain.id(),
+        "the higher term frequency must rank first without a boost"
+    );
+    let base_tagged = hit_for(&before.hits, tagged.id()).score;
+    let base_plain = hit_for(&before.hits, plain.id()).score;
+    assert!(base_plain > base_tagged);
+
+    let boost = 0.5;
+    let after = with_rerank(
+        &store,
+        RerankConfig {
+            label_boost: boost,
+            ..RerankConfig::default()
+        },
+    )
+    .search("budget", 10, SearchMode::Fts, &filters, None)
+    .expect("boosted search");
+    assert_eq!(
+        after.hits[0].item_id,
+        tagged.id(),
+        "the label hit must rise above the stronger plain hit"
+    );
+    assert!((hit_for(&after.hits, tagged.id()).score - base_tagged * (1.0 + boost)).abs() < 1e-15);
+    assert!((hit_for(&after.hits, plain.id()).score - base_plain).abs() < 1e-15);
+}
+
+#[test]
+fn vector_min_similarity_filters_the_weak_vector_candidates() {
+    let store = Store::new();
+    for (index, text) in [
+        "floorneedle alpha alpha alpha",
+        "floorneedle bravo",
+        "floorneedle charlie delta echo foxtrot",
+    ]
+    .iter()
+    .enumerate()
+    {
+        store.seed(&item(&format!("Floor note {index}")), text);
+    }
+    build_default_indices(&store);
+
+    let filters = SearchFilters::none();
+    let baseline = with_rerank(&store, RerankConfig::default())
+        .search("floorneedle", 10, SearchMode::Vector, &filters, None)
+        .expect("baseline vector search");
+    assert_eq!(baseline.hits.len(), 3);
+    let similarities: Vec<f64> = baseline
+        .hits
+        .iter()
+        .map(|hit| hit.vector_similarity.expect("vector similarities"))
+        .collect();
+    let minimum = similarities.iter().copied().fold(f64::INFINITY, f64::min);
+    let maximum = similarities
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        maximum > minimum,
+        "the fixture must keep distinct similarities: {similarities:?}"
+    );
+    let threshold = (minimum + maximum) / 2.0;
+    assert!(threshold > 0.0 && threshold <= 1.0);
+
+    let filtered = with_rerank(
+        &store,
+        RerankConfig {
+            vector_min_similarity: threshold,
+            ..RerankConfig::default()
+        },
+    )
+    .search("floorneedle", 10, SearchMode::Vector, &filters, None)
+    .expect("filtered vector search");
+    let expected: usize = similarities
+        .iter()
+        .filter(|value| **value >= threshold)
+        .count();
+    assert!(expected >= 1 && expected < baseline.hits.len());
+    assert_eq!(filtered.hits.len(), expected);
+    assert_eq!(
+        channel(&filtered, "vector"),
+        u32::try_from(expected).unwrap()
+    );
+    assert!(filtered.hits.iter().all(|hit| hit
+        .vector_similarity
+        .is_some_and(|value| value >= threshold)));
+    // The floor filters candidates before fusion, so the retained hits are
+    // ranked by RRF over the surviving candidates.
+    for (index, hit) in filtered.hits.iter().enumerate() {
+        let rank = u32::try_from(index + 1).unwrap();
+        let expected_score = 1.0 / (f64::from(iw_rag::DEFAULT_RRF_K) + f64::from(rank));
+        assert!((hit.score - expected_score).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn recency_and_label_reranks_compose() {
+    let store = Store::new();
+    let tags = vec!["budget".to_owned()];
+    let tagged_at = days_ago(5);
+    let plain_at = days_ago(1);
+    let tagged = item_at("Compose tagged", tagged_at)
+        .with_tags(&tags)
+        .expect("tags");
+    store.seed(&tagged, "budget");
+    let plain = item_at("Compose plain", plain_at);
+    store.seed(
+        &plain,
+        "budget budget budget budget budget budget budget budget\n\
+         budget budget budget budget budget budget budget budget",
+    );
+    build_default_indices(&store);
+
+    let filters = SearchFilters::none();
+    let before = with_rerank(&store, RerankConfig::default())
+        .search("budget", 10, SearchMode::Fts, &filters, None)
+        .expect("baseline search");
+    let base_tagged = hit_for(&before.hits, tagged.id()).score;
+    let base_plain = hit_for(&before.hits, plain.id()).score;
+
+    let boost = 0.5;
+    let half_life = 30.0;
+    let combined = with_rerank(
+        &store,
+        RerankConfig {
+            recency_half_life_days: half_life,
+            label_boost: boost,
+            vector_min_similarity: 0.0,
+        },
+    )
+    .search("budget", 10, SearchMode::Fts, &filters, None)
+    .expect("combined rerank search");
+    let expected_tagged = base_tagged * (1.0 + boost) * recency_factor(tagged_at, half_life);
+    let expected_plain = base_plain * recency_factor(plain_at, half_life);
+    assert_score_close(hit_for(&combined.hits, tagged.id()).score, expected_tagged);
+    assert_score_close(hit_for(&combined.hits, plain.id()).score, expected_plain);
+    assert_eq!(combined.hits[0].item_id, tagged.id());
 }

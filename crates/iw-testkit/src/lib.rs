@@ -18,6 +18,8 @@
 //! 3. `std::env::temp_dir()` (the normal case);
 //! 4. `<workspace>/target/testkit-tmp` (build-tree fallback).
 
+pub mod corpus;
+
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};

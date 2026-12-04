@@ -1,7 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type {
+  HybridSearchHit,
+  HybridSearchResult,
   LibraryItem,
   SearchItemsResult,
 } from "../bridge/types";
@@ -23,6 +26,7 @@ function makeItem(id: string, title: string, category?: string): LibraryItem {
     source: { kind: "text", label: "手动输入" },
     securityLevel: "normal",
     cloudPolicy: "local_only",
+    hasSecret: false,
     saveMode: "inline",
     createdAt: "2026-12-01T10:00:00.000000+00:00",
     updatedAt: "2026-12-01T10:00:00.000000+00:00",
@@ -42,6 +46,44 @@ function deferred<T>() {
     reject = fail;
   });
   return { promise, resolve, reject };
+}
+
+function makeHit(
+  itemId: string,
+  title: string,
+  overrides: Partial<HybridSearchHit> = {},
+): HybridSearchHit {
+  return {
+    itemId,
+    documentId: `doc-${itemId}`,
+    chunkId: `chunk-${itemId}-0`,
+    title,
+    primaryType: "note",
+    category: null,
+    tags: [],
+    snippet: `${title} 的命中片段`,
+    score: 0.812,
+    updatedAt: "2026-12-01T10:00:00.000000+00:00",
+    sourceLocator: null,
+    cloudPolicy: "local_only",
+    securityLevel: "normal",
+    ...overrides,
+  };
+}
+
+function hybridResult(
+  hits: HybridSearchHit[],
+  overrides: Partial<HybridSearchResult> = {},
+): HybridSearchResult {
+  return {
+    query: "",
+    mode: "hybrid",
+    count: hits.length,
+    degraded: false,
+    degradedReason: null,
+    hits,
+    ...overrides,
+  };
 }
 
 afterEach(() => {
@@ -268,6 +310,54 @@ describe("useLibrary 视图与类别", () => {
     });
   });
 
+  it("captureSecret 走同一刷新路径：回到 all 并置顶选中密码条目", async () => {
+    const existing = [makeItem("item-a", "A", "架构设计")];
+    const created = {
+      ...makeItem("item-secret", "银行登录", "笔记"),
+      hasSecret: true,
+      securityLevel: "private" as const,
+    };
+    const captureSecret = vi
+      .fn<DesktopBridge["captureSecret"]>()
+      .mockResolvedValue({ item: created, jobId: null });
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValueOnce(page(existing));
+    searchItems.mockResolvedValue(page([created, ...existing]));
+    const getItem = vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(created);
+    const bridge = createBridgeStub({ captureSecret, searchItems, getItem });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    act(() => {
+      result.current.setCategory("架构设计");
+    });
+    await waitFor(() => expect(searchItems).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      await result.current.captureSecret({
+        description: "银行登录",
+        secret: "s3cret-pass",
+      });
+    });
+
+    expect(captureSecret).toHaveBeenCalledWith({
+      description: "银行登录",
+      secret: "s3cret-pass",
+    });
+    expect(result.current.view).toBe("all");
+    expect(result.current.category).toBeNull();
+    expect(result.current.query).toBe("");
+    expect(result.current.selectedId).toBe(created.id);
+    expect(result.current.items[0]?.id).toBe(created.id);
+    expect(result.current.items[0]?.hasSecret).toBe(true);
+    expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+      query: "",
+      limit: 50,
+    });
+  });
+
   it("删除与刷新保留当前类别，选中项按既有规则回退", async () => {
     let items = [
       makeItem("item-a", "A", "架构设计"),
@@ -376,5 +466,459 @@ describe("useLibrary 视图与类别", () => {
     expect(result.current.items.map((item) => item.id)).toEqual(["item-fresh"]);
     expect(result.current.listState).toBe("ready");
     expect(result.current.selectedId).toBe("item-fresh");
+  });
+});
+
+describe("useLibrary 检索方式与标签过滤", () => {
+  it("默认仍是关键词模式：只调 searchItems，hits 与 degraded 保持 null", async () => {
+    const listed = [makeItem("item-a", "A")];
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page(listed));
+    const searchHybrid = vi.fn<DesktopBridge["searchHybrid"]>();
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+
+    expect(result.current.searchMode).toBe("keyword");
+    expect(result.current.tags).toEqual([]);
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+    expect(searchItems.mock.calls[0]?.[0]).toEqual({ query: "", limit: 50 });
+    expect(searchHybrid).not.toHaveBeenCalled();
+    expect(result.current.hits).toBeNull();
+    expect(result.current.degraded).toBeNull();
+
+    // 关键词模式下的搜索仍然只走 searchItems。
+    act(() => {
+      result.current.setQuery("周报");
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "周报",
+        limit: 50,
+      }),
+    );
+    expect(searchHybrid).not.toHaveBeenCalled();
+  });
+
+  it("混合 / 语义模式走 searchHybrid，并按 itemId 去重条目与计数", async () => {
+    // 同一个条目命中两个 chunk：命中列表保留两段，条目与计数只算一次。
+    const hits = [
+      makeHit("item-a", "A", { chunkId: "chunk-a-0", score: 0.91 }),
+      makeHit("item-a", "A", { chunkId: "chunk-a-1", score: 0.72 }),
+      makeHit("item-b", "B", { chunkId: "chunk-b-0", score: 0.53 }),
+    ];
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValue(hybridResult(hits));
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    act(() => {
+      result.current.setSearchMode("hybrid");
+    });
+    act(() => {
+      result.current.setQuery("检索");
+    });
+
+    await waitFor(() => expect(searchHybrid).toHaveBeenCalledTimes(1));
+    expect(searchHybrid.mock.calls[0]?.[0]).toEqual({
+      query: "检索",
+      limit: 20,
+      mode: "hybrid",
+    });
+    // 命中与计数由同一次响应写入：等状态落地再断言，避免只等到“调用已发出”。
+    await waitFor(() => expect(result.current.hits).toEqual(hits));
+    expect(result.current.items.map((item) => item.id)).toEqual([
+      "item-a",
+      "item-b",
+    ]);
+    expect(result.current.total).toBe(2);
+    expect(result.current.degraded).toBeNull();
+    await waitFor(() => expect(result.current.selectedId).toBe("item-a"));
+
+    // 切到语义模式：mode 换成 vector，仍是 limit 20，立即重读（不防抖）。
+    act(() => {
+      result.current.setSearchMode("semantic");
+    });
+    await waitFor(() => expect(searchHybrid).toHaveBeenCalledTimes(2));
+    expect(searchHybrid.mock.calls[1]?.[0]).toEqual({
+      query: "检索",
+      limit: 20,
+      mode: "vector",
+    });
+  });
+
+  it("空关键词忽略检索方式：仍走 searchItems，hits 归零", async () => {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([makeItem("item-a", "A")]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValue(hybridResult([makeHit("item-a", "A")]));
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    // 语义模式下清空关键词：回到列表读取，不调 searchHybrid。
+    act(() => {
+      result.current.setSearchMode("semantic");
+    });
+    await waitFor(() => expect(searchItems).toHaveBeenCalledTimes(2));
+    expect(searchItems.mock.calls[1]?.[0]).toEqual({ query: "", limit: 50 });
+    expect(searchHybrid).not.toHaveBeenCalled();
+    expect(result.current.hits).toBeNull();
+
+    // 有关键词才换通道。
+    act(() => {
+      result.current.setQuery("检索");
+    });
+    await waitFor(() => expect(result.current.hits).not.toBeNull());
+    expect(searchHybrid).toHaveBeenCalledTimes(1);
+
+    // 再次清空关键词：hits 必须回到 null（界面回到条目列表）。
+    act(() => {
+      result.current.setQuery("");
+    });
+    await waitFor(() => expect(result.current.hits).toBeNull());
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "",
+        limit: 50,
+      }),
+    );
+  });
+
+  it("把降级标记映射成原因，缺省原因用 vector_index_unavailable", async () => {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValueOnce(
+        hybridResult([makeHit("item-a", "A")], {
+          degraded: true,
+          degradedReason: "embedding_unavailable",
+        }),
+      )
+      .mockResolvedValue(
+        hybridResult([], { degraded: true, degradedReason: null }),
+      );
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    act(() => {
+      result.current.setSearchMode("hybrid");
+    });
+    act(() => {
+      result.current.setQuery("检索");
+    });
+    await waitFor(() =>
+      expect(result.current.degraded).toEqual({ reason: "embedding_unavailable" }),
+    );
+    // 降级结果仍是真实答案：命中照常保留。
+    expect(result.current.hits).toHaveLength(1);
+
+    act(() => {
+      result.current.setSearchMode("semantic");
+    });
+    await waitFor(() =>
+      expect(result.current.degraded).toEqual({
+        reason: "vector_index_unavailable",
+      }),
+    );
+  });
+
+  it("标签透传给关键词与混合两条通道，空标签不新增字段", async () => {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValue(hybridResult([makeHit("item-a", "A")]));
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    // 去空白、去重后立即按标签重读（不防抖）。
+    act(() => {
+      result.current.setTags([" 架构 ", "架构", "入门"]);
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "",
+        limit: 50,
+        tags: ["架构", "入门"],
+      }),
+    );
+    expect(result.current.tags).toEqual(["架构", "入门"]);
+
+    // 混合通道同样带标签过滤。
+    act(() => {
+      result.current.setSearchMode("hybrid");
+    });
+    act(() => {
+      result.current.setQuery("周报");
+    });
+    await waitFor(() => expect(searchHybrid).toHaveBeenCalledTimes(1));
+    expect(searchHybrid.mock.calls[0]?.[0]).toEqual({
+      query: "周报",
+      limit: 20,
+      mode: "hybrid",
+      tags: ["架构", "入门"],
+    });
+
+    // 清空标签：两条通道都回到旧参数形状（不出现 tags 键）。
+    act(() => {
+      result.current.setTags([]);
+    });
+    await waitFor(() => expect(searchHybrid).toHaveBeenCalledTimes(2));
+    expect(searchHybrid.mock.calls[1]?.[0]).toEqual({
+      query: "周报",
+      limit: 20,
+      mode: "hybrid",
+    });
+
+    act(() => {
+      result.current.setSearchMode("keyword");
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "周报",
+        limit: 50,
+      }),
+    );
+  });
+
+  it("searchHybrid 失败进入错误态，不静默回退到关键词结果", async () => {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([makeItem("item-a", "A")]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockRejectedValue(new DesktopBridgeError("查询不能为空。", "invalid_query"));
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    act(() => {
+      result.current.setSearchMode("semantic");
+    });
+    await waitFor(() => expect(searchItems).toHaveBeenCalledTimes(2));
+    const keywordCalls = searchItems.mock.calls.length;
+
+    act(() => {
+      result.current.setQuery("检索");
+    });
+    await waitFor(() => expect(result.current.listState).toBe("error"));
+
+    expect(searchHybrid).toHaveBeenCalledTimes(1);
+    expect(result.current.listError).toBe("查询不能为空。");
+    // 没有静默回退：失败后不再补一次 searchItems。
+    expect(searchItems.mock.calls.length).toBe(keywordCalls);
+    // 命中列表形态保留（空命中 + 错误），不伪造命中，也不留旧条目。
+    expect(result.current.hits).toEqual([]);
+    expect(result.current.items).toEqual([]);
+    expect(result.current.total).toBe(0);
+  });
+
+  it("检索方式与标签变化立即重读并清掉引用定位", async () => {
+    const listed = [makeItem("item-a", "A"), makeItem("item-b", "B")];
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page(listed));
+    const bridge = createBridgeStub({ searchItems });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    // 引用目标不在列表里：pinned 仍然生效。
+    act(() => {
+      result.current.openItem("item-ref");
+    });
+    expect(result.current.selectedId).toBe("item-ref");
+
+    // 标签变化清掉 pinned：选中项按列表规则回到首条。
+    act(() => {
+      result.current.setTags(["架构"]);
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "",
+        limit: 50,
+        tags: ["架构"],
+      }),
+    );
+    await waitFor(() => expect(result.current.selectedId).toBe("item-a"));
+
+    // 检索方式变化同样立即重读（不等待 180ms 防抖）。
+    const callsBeforeMode = searchItems.mock.calls.length;
+    act(() => {
+      result.current.setSearchMode("hybrid");
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.length).toBe(callsBeforeMode + 1),
+    );
+    expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+      query: "",
+      limit: 50,
+      tags: ["架构"],
+    });
+  });
+
+  it("进入叙事视图清空标签过滤，检索方式保留", async () => {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([]));
+    const bridge = createBridgeStub({ searchItems });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    act(() => {
+      result.current.setTags(["架构"]);
+    });
+    act(() => {
+      result.current.setSearchMode("semantic");
+    });
+    await waitFor(() => expect(result.current.tags).toEqual(["架构"]));
+    expect(result.current.searchMode).toBe("semantic");
+
+    act(() => {
+      result.current.setView("narratives");
+    });
+    await waitFor(() => expect(result.current.tags).toEqual([]));
+    expect(result.current.view).toBe("narratives");
+    expect(result.current.searchMode).toBe("semantic");
+  });
+});
+
+describe("useLibrary 纠错回填与可见性", () => {
+  it("applyUpdatedItem 用写后条目替换详情与列表条目，不重新读取核心", async () => {
+    const original = makeItem("item-a", "原标题", "旧分类");
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([original]));
+    const getItem = vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(original);
+    const bridge = createBridgeStub({ searchItems, getItem });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.selectedItem?.id).toBe("item-a"));
+
+    const updated: LibraryItem = {
+      ...original,
+      title: "新标题",
+      category: "新分类",
+      tags: ["新标签"],
+      revision: 2,
+    };
+    act(() => {
+      result.current.applyUpdatedItem(updated);
+    });
+
+    expect(result.current.selectedItem).toEqual(updated);
+    expect(result.current.items[0]).toMatchObject({
+      id: "item-a",
+      title: "新标题",
+      category: "新分类",
+      tags: ["新标签"],
+      revision: 2,
+    });
+    expect(getItem).toHaveBeenCalledTimes(1);
+    expect(searchItems).toHaveBeenCalledTimes(1);
+  });
+
+  it("applyUpdatedItem 同步命中列表里同 id 的命中", async () => {
+    const hit = makeHit("item-a", "旧标题", { category: "旧分类", tags: ["旧"] });
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValue(hybridResult([hit]));
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+    act(() => {
+      result.current.setSearchMode("hybrid");
+    });
+    act(() => {
+      result.current.setQuery("检索");
+    });
+    await waitFor(() => expect(result.current.hits).toHaveLength(1));
+
+    act(() => {
+      result.current.applyUpdatedItem({
+        ...makeItem("item-a", "新标题"),
+        category: "新分类",
+        tags: ["新标签"],
+      });
+    });
+
+    expect(result.current.hits?.[0]).toMatchObject({
+      itemId: "item-a",
+      title: "新标题",
+      category: "新分类",
+      tags: ["新标签"],
+    });
+  });
+
+  it("openItem 与 captureText 清掉标签过滤，目标不会被过滤隐藏", async () => {
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([]));
+    const getItem = vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(null);
+    const captureText = vi
+      .fn<DesktopBridge["captureText"]>()
+      .mockResolvedValue({ item: makeItem("item-new", "新条目"), jobId: null });
+    const bridge = createBridgeStub({ searchItems, getItem, captureText });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.listState).toBe("ready"));
+
+    act(() => {
+      result.current.setTags(["架构"]);
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "",
+        limit: 50,
+        tags: ["架构"],
+      }),
+    );
+
+    act(() => {
+      result.current.openItem("item-ref");
+    });
+    await waitFor(() => expect(result.current.tags).toEqual([]));
+    expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({ query: "", limit: 50 });
+
+    act(() => {
+      result.current.setTags(["入门"]);
+    });
+    await waitFor(() =>
+      expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({
+        query: "",
+        limit: 50,
+        tags: ["入门"],
+      }),
+    );
+
+    await act(async () => {
+      await result.current.captureText({ text: "新条目" });
+    });
+    expect(result.current.tags).toEqual([]);
+    expect(searchItems.mock.calls.at(-1)?.[0]).toEqual({ query: "", limit: 50 });
   });
 });

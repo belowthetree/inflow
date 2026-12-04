@@ -20,6 +20,14 @@
 //! API, exactly like the legacy Python `IndexManager.active_generation`; no
 //! generation lifecycle is managed here.
 //!
+//! ## Optional post-fusion rerank
+//!
+//! `rag_settings` can enable three default-off knobs ([`RerankConfig`]): a
+//! vector-similarity floor applied to the vector candidates before fusion, a
+//! recency decay and a category/tag boost applied to the fused score. Each
+//! value at `0` skips its step entirely, so the default configuration keeps the
+//! plain-RRF scores and order bit for bit.
+//!
 //! ## Degradation is explicit, never silent
 //!
 //! A missing, disabled, incomplete or failing vector channel must not make the
@@ -57,6 +65,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use iw_domain::ids::{DocumentId, ItemId};
 use iw_domain::retrieval::{ChunkSearchHit, SearchFilters, VectorHit};
 use iw_domain::{ErrorCode, IwError, Result};
@@ -103,6 +112,21 @@ const STATUS_DISABLED: &str = "disabled";
 /// Status text used when a provider is configured but no generation exists.
 const STATUS_EMPTY: &str = "empty";
 
+/// Seconds in one day, for the recency half-life decay.
+const SECONDS_PER_DAY: f64 = 86_400.0;
+
+/// Post-fusion rerank knobs. Every value at `0` leaves scores and order untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RerankConfig {
+    /// Half-life in days of the recency decay applied after fusion; `0` = off.
+    pub recency_half_life_days: f64,
+    /// Multiplicative boost for hits whose category or a tag contains a query
+    /// token; `0` = off.
+    pub label_boost: f64,
+    /// Lowest vector similarity kept before fusion; `0` = off.
+    pub vector_min_similarity: f64,
+}
+
 /// The vector channel state behind one search result.
 struct VectorChannel {
     /// JSON-safe status payload (`HybridSearchResult::vector`).
@@ -120,6 +144,7 @@ pub struct HybridSearcher {
     rrf_k: u32,
     fts_candidate_limit: u32,
     vector_candidate_limit: u32,
+    rerank: RerankConfig,
 }
 
 impl HybridSearcher {
@@ -136,6 +161,7 @@ impl HybridSearcher {
             rrf_k: DEFAULT_RRF_K,
             fts_candidate_limit: DEFAULT_FTS_CANDIDATE_LIMIT,
             vector_candidate_limit: DEFAULT_VECTOR_CANDIDATE_LIMIT,
+            rerank: RerankConfig::default(),
         }
     }
 
@@ -154,12 +180,41 @@ impl HybridSearcher {
         fts_candidate_limit: u32,
         vector_candidate_limit: u32,
     ) -> Result<Self> {
+        Self::with_config_and_rerank(
+            db,
+            embedder,
+            rrf_k,
+            fts_candidate_limit,
+            vector_candidate_limit,
+            RerankConfig::default(),
+        )
+    }
+
+    /// Build a searcher with explicit fusion, candidate and rerank settings.
+    ///
+    /// The rerank values are taken as given: `rag_settings` already validates
+    /// them (finite, in range), and a non-positive value simply disables its
+    /// step.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` with `details["field"]` set to the offending fusion /
+    /// candidate setting.
+    pub fn with_config_and_rerank(
+        db: Arc<Db>,
+        embedder: Option<Arc<dyn EmbeddingProvider>>,
+        rrf_k: u32,
+        fts_candidate_limit: u32,
+        vector_candidate_limit: u32,
+        rerank: RerankConfig,
+    ) -> Result<Self> {
         Ok(Self {
             db,
             embedder,
             rrf_k: positive_u32(rrf_k, "rrf_k")?,
             fts_candidate_limit: positive_u32(fts_candidate_limit, "fts_candidate_limit")?,
             vector_candidate_limit: positive_u32(vector_candidate_limit, "vector_candidate_limit")?,
+            rerank,
         })
     }
 
@@ -214,6 +269,12 @@ impl HybridSearcher {
                 }
             }
             vector_hits.truncate(to_usize(vector_limit));
+            // The similarity floor drops weak candidates only; the score of a
+            // retained hit is never rescaled here.
+            if self.rerank.vector_min_similarity > 0.0 {
+                let minimum = self.rerank.vector_min_similarity;
+                vector_hits.retain(|hit| hit.similarity() >= minimum);
+            }
         }
 
         let degraded_reason: Option<String> = if mode == SearchMode::Fts {
@@ -223,7 +284,10 @@ impl HybridSearcher {
         };
         let degraded = degraded_reason.is_some();
 
-        let fused = self.fuse(&fts_hits, &vector_hits, &tokens);
+        // One clock read per search, so the recency decay is consistent across
+        // every hit of this result.
+        let now = Utc::now();
+        let fused = self.fuse(&fts_hits, &vector_hits, &tokens, now);
         let hits = fused.into_iter().take(to_usize(checked_limit)).collect();
 
         let mut channels: BTreeMap<String, u32> = BTreeMap::new();
@@ -385,11 +449,15 @@ impl HybridSearcher {
     }
 
     /// Fuse the per-channel chunk candidates into one hit per document.
+    ///
+    /// `now` is the single clock read of this search; it only matters when the
+    /// recency rerank is enabled.
     fn fuse(
         &self,
         fts_hits: &[ChunkSearchHit],
         vector_hits: &[VectorHit],
         tokens: &[String],
+        now: DateTime<Utc>,
     ) -> Vec<HybridHit> {
         let mut best_fts: BTreeMap<DocumentId, (u32, &ChunkSearchHit)> = BTreeMap::new();
         for (offset, hit) in fts_hits.iter().enumerate() {
@@ -420,7 +488,7 @@ impl HybridSearcher {
                 score += reciprocal_rank(self.rrf_k, *rank);
             }
             if let Some(hit) = fuse_document(fts_entry, vector_entry, score, tokens) {
-                fused.push(hit);
+                fused.push(self.rerank_hit(hit, tokens, now));
             }
         }
 
@@ -433,6 +501,42 @@ impl HybridSearcher {
         });
         fused
     }
+
+    /// Apply the optional post-fusion rerank to one representative hit.
+    ///
+    /// The label boost is applied first (a flat multiplier on the fused RRF
+    /// score), then the recency decay. Both steps are skipped entirely at `0`,
+    /// so the default configuration never multiplies, never calls `powf` and
+    /// therefore leaves the score bit-for-bit unchanged.
+    fn rerank_hit(&self, mut hit: HybridHit, tokens: &[String], now: DateTime<Utc>) -> HybridHit {
+        if self.rerank.label_boost > 0.0 && label_matches(&hit, tokens) {
+            hit.score *= 1.0 + self.rerank.label_boost;
+        }
+        if self.rerank.recency_half_life_days > 0.0 {
+            let age_seconds = (now - hit.updated_at).num_seconds().max(0);
+            let age_days = age_seconds as f64 / SECONDS_PER_DAY;
+            hit.score *= 0.5_f64.powf(age_days / self.rerank.recency_half_life_days);
+        }
+        hit
+    }
+}
+
+/// Whether a query token labels this hit (category or any tag contains it).
+///
+/// Tokens shorter than two characters are ignored: a single character matches
+/// almost any CJK label and would boost the whole page. Both sides are lowered
+/// so `Budget` matches `budget`.
+fn label_matches(hit: &HybridHit, tokens: &[String]) -> bool {
+    let category = hit.category.as_deref().map(str::to_lowercase);
+    let tags: Vec<String> = hit.tags.iter().map(|tag| tag.to_lowercase()).collect();
+    tokens.iter().any(|token| {
+        let token = token.to_lowercase();
+        token.chars().count() >= 2
+            && (category
+                .as_deref()
+                .is_some_and(|value| value.contains(token.as_str()))
+                || tags.iter().any(|tag| tag.contains(token.as_str())))
+    })
 }
 
 /// Pick the representative chunk of one fused document.

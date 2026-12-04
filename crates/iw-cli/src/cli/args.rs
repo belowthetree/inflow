@@ -60,6 +60,9 @@ pub(super) enum Command {
     /// Persistent memory: status, composition, entries, settings
     Memory(MemoryCommand),
     #[command(subcommand)]
+    /// Semantic search over pipeline entities (categories, tags, narratives)
+    Entities(EntitiesCommand),
+    #[command(subcommand)]
     /// whisper.cpp model acquisition and ASR status
     Models(ModelCommand),
     #[command(subcommand)]
@@ -101,6 +104,8 @@ impl Command {
             Self::Memory(MemoryCommand::Settings) => "memory settings",
             Self::Memory(MemoryCommand::UpdateSettings(_)) => "memory update-settings",
             Self::Memory(MemoryCommand::Audit(_)) => "memory audit",
+            Self::Memory(MemoryCommand::ClearBehavior(_)) => "memory clear-behavior",
+            Self::Entities(EntitiesCommand::Search(_)) => "entities search",
             Self::Models(ModelCommand::Status) => "models status",
             Self::Models(ModelCommand::List) => "models list",
             Self::Models(ModelCommand::Download(_)) => "models download",
@@ -488,6 +493,8 @@ pub(super) enum MemoryCommand {
     UpdateSettings(MemoryUpdateSettingsArgs),
     /// Show recent memory lifecycle audit rows
     Audit(MemoryAuditArgs),
+    /// Clear all behaviour history and its derived demands (irreversible)
+    ClearBehavior(MemoryClearBehaviorArgs),
 }
 
 #[derive(Debug, Args)]
@@ -558,6 +565,31 @@ pub(super) struct MemoryUpdateSettingsArgs {
 #[derive(Debug, Args)]
 pub(super) struct MemoryAuditArgs {
     #[arg(long, allow_negative_numbers = true, default_value_t = 50)]
+    pub(super) limit: i64,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct MemoryClearBehaviorArgs {
+    /// One-time token issued by a previous run without --confirm
+    #[arg(long, value_name = "TOKEN")]
+    pub(super) confirm: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum EntitiesCommand {
+    /// Semantically search categories, tags or narratives
+    Search(EntitiesSearchArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct EntitiesSearchArgs {
+    /// Query text embedded and compared with the entity vectors
+    #[arg(long)]
+    pub(super) query: String,
+    /// Entity kind: category, tag or narrative
+    #[arg(long)]
+    pub(super) kind: String,
+    #[arg(long, allow_negative_numbers = true, default_value_t = 10)]
     pub(super) limit: i64,
 }
 

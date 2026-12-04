@@ -23,10 +23,10 @@ use iw_storage::repositories::{
     delete_chunks_for_document, delete_chunks_for_generation, document_by_content_hash,
     document_by_id, documents_for_item, documents_for_items, get_item, insert_item, item_detail,
     item_details, items_by_ids, latest_document, list_category_counts, list_items,
-    migrate_local_items_to_cloud, revisions_for_item, revisions_for_items, sources_for_item,
-    sources_for_items, update_item, update_item_classification,
-    update_item_classification_with_guard, update_item_with_revision_guard, ListQuery,
-    MAX_LIST_LIMIT,
+    migrate_local_items_to_cloud, migrate_private_items_to_local_only, revisions_for_item,
+    revisions_for_items, sources_for_item, sources_for_items, update_item,
+    update_item_classification, update_item_classification_with_guard,
+    update_item_with_revision_guard, ListQuery, MAX_LIST_LIMIT,
 };
 use iw_testkit::TempDataDir;
 use serde_json::{json, Map};
@@ -1829,6 +1829,87 @@ fn migrate_local_items_to_cloud_moves_only_eligible_rows() {
                 .cloud_policy(),
             CloudPolicy::LocalOnly,
             "a soft-deleted item stays untouched"
+        );
+        Ok(())
+    })
+    .expect("read the migrated rows");
+}
+
+#[test]
+fn migrate_private_items_to_local_only_narrows_only_private_cloud_allowed_rows() {
+    let (_dir, db) = open_temp_db();
+    let now = ts(T0);
+    let active = item_at(item_id(ITEM_A), "private 活跃条目", now)
+        .with_security_level(SecurityLevel::Private)
+        .with_cloud_policy(CloudPolicy::CloudAllowed);
+    let deleted = item_at(item_id(ITEM_B), "private 已删除条目", now)
+        .with_security_level(SecurityLevel::Private)
+        .with_cloud_policy(CloudPolicy::CloudAllowed)
+        .with_deleted_at(Some(now));
+    let already_local = item_at(item_id(ITEM_C), "private 本地条目", now)
+        .with_security_level(SecurityLevel::Private);
+    let normal_allowed = item_at(item_id(ITEM_D), "normal 云端条目", now)
+        .with_cloud_policy(CloudPolicy::CloudAllowed);
+    let normal_local = item_at(item_id(ITEM_E), "normal 本地条目", now);
+
+    let rewritten = db
+        .write(|transaction| {
+            insert_item(transaction, &active)?;
+            insert_item(transaction, &deleted)?;
+            insert_item(transaction, &already_local)?;
+            insert_item(transaction, &normal_allowed)?;
+            insert_item(transaction, &normal_local)?;
+            let rewritten = migrate_private_items_to_local_only(transaction)?;
+            assert_eq!(
+                rewritten, 2,
+                "the live and the soft-deleted private cloud_allowed rows match"
+            );
+            assert_eq!(
+                migrate_private_items_to_local_only(transaction)?,
+                0,
+                "a second pass has nothing left to narrow"
+            );
+            Ok(rewritten)
+        })
+        .expect("run the private migration");
+
+    assert_eq!(rewritten, 2);
+    db.read(|connection| {
+        let active = get_item(connection, active.id(), true)?.expect("the active item");
+        assert_eq!(active.cloud_policy(), CloudPolicy::LocalOnly);
+        assert_eq!(active.current_revision(), 1, "no revision bump");
+        assert_eq!(active.created_at(), now, "no created_at rewrite");
+        assert_eq!(active.updated_at(), now, "no timestamp rewrite");
+
+        let deleted = get_item(connection, deleted.id(), true)?.expect("the deleted item");
+        assert_eq!(deleted.cloud_policy(), CloudPolicy::LocalOnly);
+        assert_eq!(
+            deleted.deleted_at(),
+            Some(now),
+            "the row stays soft-deleted"
+        );
+        assert_eq!(deleted.current_revision(), 1);
+        assert_eq!(deleted.updated_at(), now);
+
+        assert_eq!(
+            get_item(connection, already_local.id(), true)?
+                .expect("the already-local item")
+                .cloud_policy(),
+            CloudPolicy::LocalOnly,
+            "a private row that is already local is not rewritten"
+        );
+        assert_eq!(
+            get_item(connection, normal_allowed.id(), true)?
+                .expect("the normal cloud-allowed item")
+                .cloud_policy(),
+            CloudPolicy::CloudAllowed,
+            "normal content keeps its explicit policy"
+        );
+        assert_eq!(
+            get_item(connection, normal_local.id(), true)?
+                .expect("the normal local item")
+                .cloud_policy(),
+            CloudPolicy::LocalOnly
         );
         Ok(())
     })

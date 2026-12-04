@@ -1,17 +1,28 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
-import type { CaptureTextInput, CaptureTextResult } from "../../bridge/types";
-import type { LibraryController, LibraryView } from "../../hooks/useLibrary";
+import type {
+  CaptureSecretInput,
+  CaptureSecretResult,
+  CaptureTextInput,
+  CaptureTextResult,
+  LibraryItem,
+} from "../../bridge/types";
+import type {
+  LibraryController,
+  LibrarySearchMode,
+  LibraryView,
+} from "../../hooks/useLibrary";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
 import { CaptureComposer } from "../CaptureComposer";
 import { ErrorNotice } from "../ErrorNotice";
-import { ItemDetail } from "../ItemDetail";
 import { ItemList } from "../ItemList";
 import { SearchField } from "../SearchField";
 import { CategorySidebar } from "./CategorySidebar";
+import { ItemDetailPanel } from "./ItemDetailPanel";
 import { LIBRARY_VIEW_HEADINGS, LIBRARY_VIEW_TABS } from "./libraryLabels";
 import { NarrativeBrowser } from "./NarrativeBrowser";
+import { SemanticHitList } from "./SemanticHitList";
 
 /**
  * 文件检索页依赖的状态控制器：`useLibrary` 的既有字段加三视图字段。
@@ -42,6 +53,26 @@ export interface LibraryPageProps {
 
 const CAPTURE_DRAWER_ID = "library-capture-drawer";
 const VIEW_PANEL_ID = "library-view-panel";
+
+/** 检索方式按钮：顺序固定，`keyword` 是默认（旧行为）。 */
+const SEARCH_MODE_TABS: { id: LibrarySearchMode; label: string }[] = [
+  { id: "keyword", label: "关键词" },
+  { id: "hybrid", label: "混合" },
+  { id: "semantic", label: "语义" },
+];
+
+/** 标签输入的提交口径：按空白拆分、丢空串、按首次出现去重。 */
+function parseTags(value: string): string[] {
+  const seen = new Set<string>();
+  for (const raw of value.split(/\s+/)) {
+    const tag = raw.trim();
+    if (!tag) {
+      continue;
+    }
+    seen.add(tag);
+  }
+  return [...seen];
+}
 
 const PLUS_ICON = (
   <svg
@@ -102,8 +133,20 @@ export function LibraryPage({
   onPickFiles,
 }: LibraryPageProps) {
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [tagDraft, setTagDraft] = useState(() => library.tags.join(" "));
   const view = library.view;
   const isNarratives = view === "narratives";
+
+  // 标签过滤的受控值来自 controller（进入叙事视图等外部变化会清空它）；
+  // 输入过程中本地草稿保持原样，回车/失焦提交时才写回 controller。
+  const tagsText = library.tags.join(" ");
+  useEffect(() => {
+    setTagDraft(tagsText);
+  }, [tagsText]);
+
+  const commitTags = () => {
+    library.setTags(parseTags(tagDraft));
+  };
 
   const changeView = (next: LibraryView) => {
     if (next === view) {
@@ -145,10 +188,26 @@ export function LibraryPage({
     return result;
   };
 
+  const handleCaptureSecret = async (
+    input: CaptureSecretInput,
+  ): Promise<CaptureSecretResult> => {
+    const result = await library.captureSecret(input);
+    // 密码条目的描述同样进入列表与流水线；刷新路径与普通收入一致。
+    collections.refresh();
+    return result;
+  };
+
   const handleDelete = async (itemId: string) => {
     await library.deleteItem(itemId);
     // 只有核心删除成功后才更新分类计数；失败仍由卡片展示原错误。
     collections.refreshCategories();
+  };
+
+  const handleItemUpdated = (updated: LibraryItem) => {
+    // 纠错返回的是核心写后读回的条目：直接放回详情与列表，不伪造也不重读。
+    library.applyUpdatedItem(updated);
+    // 分类可能变了，分类计数与叙事成员随之变化。
+    collections.refresh();
   };
 
   const narrativeTotal = collections.narratives.length;
@@ -156,11 +215,13 @@ export function LibraryPage({
     ? collections.narrativesState === "loading" && narrativeTotal === 0
       ? "读取中"
       : `${narrativeTotal} 条叙事`
-    : !library.loadedOnce
-      ? "读取中"
-      : library.query.trim()
-        ? `${library.total} 条匹配`
-        : `${library.total} 条`;
+    : library.hits !== null
+      ? `${library.total} 条语义匹配`
+      : !library.loadedOnce
+        ? "读取中"
+        : library.query.trim()
+          ? `${library.total} 条匹配`
+          : `${library.total} 条`;
 
   const heading = LIBRARY_VIEW_HEADINGS[view];
   const filterNote = isNarratives
@@ -201,7 +262,11 @@ export function LibraryPage({
           id={CAPTURE_DRAWER_ID}
           aria-label="收入条目"
         >
-          <CaptureComposer onCapture={handleCapture} savedHint={savedHint} />
+          <CaptureComposer
+            onCapture={handleCapture}
+            onCaptureSecret={handleCaptureSecret}
+            savedHint={savedHint}
+          />
 
           {!isMock ? (
             <div className="library-file-row">
@@ -272,6 +337,44 @@ export function LibraryPage({
               isNarratives ? "搜索叙事标题、用途或摘要" : "搜索标题、正文或标签"
             }
           />
+
+          {!isNarratives ? (
+            <div className="library-search-controls">
+              {/* 检索方式只影响非空关键词；默认关键词即旧行为。 */}
+              <div className="library-mode-group" role="group" aria-label="检索方式">
+                {SEARCH_MODE_TABS.map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    className={`library-mode-button${library.searchMode === mode.id ? " is-active" : ""}`}
+                    aria-pressed={library.searchMode === mode.id}
+                    onClick={() => library.setSearchMode(mode.id)}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* 标签是 AND 过滤；本地草稿在回车/失焦时按空白拆分提交。 */}
+              <input
+                type="text"
+                className="library-tag-filter"
+                aria-label="按标签过滤"
+                autoComplete="off"
+                value={tagDraft}
+                placeholder="标签，多个用空格分隔"
+                onChange={(event) => setTagDraft(event.target.value)}
+                onBlur={commitTags}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") {
+                    return;
+                  }
+                  event.preventDefault();
+                  commitTags();
+                }}
+              />
+            </div>
+          ) : null}
         </div>
 
         <div className="library-subheader">
@@ -316,6 +419,12 @@ export function LibraryPage({
               ) : null}
 
               <section className="library-results-panel" aria-label="条目结果">
+                {library.degraded ? (
+                  <p className="library-degraded-note" role="status">
+                    {`向量通道已降级（${library.degraded.reason}），当前只有关键词结果。`}
+                  </p>
+                ) : null}
+
                 <div className="library-results-caption">
                   <span className="library-active-filter">
                     {view === "categories"
@@ -336,37 +445,52 @@ export function LibraryPage({
                 ) : null}
 
                 <div className="library-results-scroll">
-                  <ItemList
-                    items={library.items}
-                    selectedId={library.selectedId}
-                    listState={library.listState}
-                    loadedOnce={library.loadedOnce}
-                    listError={library.listError}
-                    query={library.query.trim()}
-                    onSelect={library.selectItem}
-                    onDelete={handleDelete}
-                    onClearSearch={() => library.setQuery("")}
-                    onRetry={library.refresh}
-                    emptyTitle={
-                      categoryScope
-                        ? `“${categoryScope}”下还没有条目`
-                        : undefined
-                    }
-                    emptyDescription={
-                      categoryScope
-                        ? "选择全部分类，或改用关键词搜索其他类别。"
-                        : undefined
-                    }
-                  />
+                  {library.hits !== null ? (
+                    <SemanticHitList
+                      hits={library.hits}
+                      selectedId={library.selectedId}
+                      listState={library.listState}
+                      listError={library.listError}
+                      onSelect={library.selectItem}
+                      onRetry={library.refresh}
+                      onClearSearch={() => library.setQuery("")}
+                    />
+                  ) : (
+                    <ItemList
+                      items={library.items}
+                      selectedId={library.selectedId}
+                      listState={library.listState}
+                      loadedOnce={library.loadedOnce}
+                      listError={library.listError}
+                      query={library.query.trim()}
+                      onSelect={library.selectItem}
+                      onDelete={handleDelete}
+                      onClearSearch={() => library.setQuery("")}
+                      onRetry={library.refresh}
+                      emptyTitle={
+                        categoryScope
+                          ? `“${categoryScope}”下还没有条目`
+                          : undefined
+                      }
+                      emptyDescription={
+                        categoryScope
+                          ? "选择全部分类，或改用关键词搜索其他类别。"
+                          : undefined
+                      }
+                    />
+                  )}
                 </div>
               </section>
 
               <section className="library-detail-pane" aria-label="条目详情">
-                <ItemDetail
+                <ItemDetailPanel
+                  bridge={bridge}
                   item={library.selectedItem}
                   state={library.detailState}
                   error={library.detailError}
                   onRetry={library.retryDetail}
+                  onOpenItem={library.openItem}
+                  onItemUpdated={handleItemUpdated}
                 />
               </section>
             </div>

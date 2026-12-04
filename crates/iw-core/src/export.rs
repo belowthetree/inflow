@@ -21,18 +21,21 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
     AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
-    CaptureFileResult, CaptureTextInput, CaptureTextResult, CategorySummary, DeleteItemResult,
-    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
-    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
-    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, JobCounts, JobDetails,
-    JobStatus, LibraryItem, ModelList, ModelListInput, ModelProbe, ModelProbeInput,
-    ModelProviderInput, ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings,
-    ModelProvidersPatch, ModelSettings, NarrativeSummary, ParsingEngineStatus, ParsingSettings,
-    ParsingStatus, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
-    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
-    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
-    PipelineStageRunDetails, PipelineStageSetting, SearchItemsResult, StorageSettings,
-    StorageSource, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
+    CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
+    CaptureTextResult, CategorySummary, DeleteItemResult, EmbeddingDownloadCancelResult,
+    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
+    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
+    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
+    EntitySearchResult, HybridSearchHit, HybridSearchInput, HybridSearchResult,
+    ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem, ModelList, ModelListInput,
+    ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
+    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
+    PipelineModelInput, PipelineModelOption, PipelineModelSettings, PipelineOptionDefinition,
+    PipelineOptionKind, PipelineRunDetails, PipelineSettingValue, PipelineSettings,
+    PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails, PipelineStageSetting,
+    RevealSecretResult, SearchItemsResult, StorageSettings, StorageSource, UpdateItemInput,
+    UpdateSecretInput, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
     WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
 };
 
@@ -60,10 +63,21 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     CaptureTextResult::export_all(&config)?;
     CaptureFileInput::export_all(&config)?;
     CaptureFileResult::export_all(&config)?;
+    CaptureSecretInput::export_all(&config)?;
+    CaptureSecretResult::export_all(&config)?;
+    UpdateSecretInput::export_all(&config)?;
+    RevealSecretResult::export_all(&config)?;
     LibraryItem::export_all(&config)?;
     SearchItemsResult::export_all(&config)?;
     CategorySummary::export_all(&config)?;
     DeleteItemResult::export_all(&config)?;
+    HybridSearchInput::export_all(&config)?;
+    HybridSearchHit::export_all(&config)?;
+    HybridSearchResult::export_all(&config)?;
+    EntitySearchInput::export_all(&config)?;
+    EntitySearchHit::export_all(&config)?;
+    EntitySearchResult::export_all(&config)?;
+    UpdateItemInput::export_all(&config)?;
     BackgroundJob::export_all(&config)?;
     JobCounts::export_all(&config)?;
     JobDetails::export_all(&config)?;
@@ -78,6 +92,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     PipelineLogEntryDetails::export_all(&config)?;
     PipelineRunDetails::export_all(&config)?;
     NarrativeSummary::export_all(&config)?;
+    ItemRelationSummary::export_all(&config)?;
     PipelineModelOption::export_all(&config)?;
     PipelineModelSettings::export_all(&config)?;
     PipelineModelInput::export_all(&config)?;
@@ -316,6 +331,7 @@ mod tests {
             for needle in [
                 "primaryType: ItemType",
                 "securityLevel: SecurityLevel",
+                "hasSecret: boolean",
                 "saveMode: StorageMode",
                 "category?: string",
                 "format?: ItemFormat",
@@ -329,6 +345,42 @@ mod tests {
                 );
             }
             assert!(read(output, "CaptureTextResult.ts").contains("jobId: string | null"));
+            // The password capture keeps the description and the secret in one
+            // input but only the description item in the result.
+            let secret_input = read(output, "CaptureSecretInput.ts");
+            for needle in [
+                "description: string",
+                "secret: string",
+                "title?: string",
+                "securityLevel?: SecurityLevel",
+                "cloudPolicy?: CloudPolicy",
+            ] {
+                assert!(
+                    secret_input.contains(needle),
+                    "CaptureSecretInput missing {needle}:\n{secret_input}"
+                );
+            }
+            assert!(read(output, "CaptureSecretResult.ts").contains("item: LibraryItem"));
+            assert!(read(output, "CaptureSecretResult.ts").contains("jobId: string | null"));
+            // The update keeps the secret optional in the request and the plaintext
+            // behind a single-field result.
+            let update_secret = read(output, "UpdateSecretInput.ts");
+            for needle in [
+                "itemId: string",
+                "expectedRevision: number",
+                "description?: string",
+                "secret?: string",
+            ] {
+                assert!(
+                    update_secret.contains(needle),
+                    "UpdateSecretInput missing {needle}:\n{update_secret}"
+                );
+            }
+            let reveal = read(output, "RevealSecretResult.ts");
+            assert!(
+                reveal.contains("secret: string"),
+                "RevealSecretResult:\n{reveal}"
+            );
             assert!(read(output, "CaptureFileInput.ts").contains("path: string"));
             assert!(read(output, "CaptureFileInput.ts").contains("enqueueParse: boolean"));
             assert!(read(output, "CaptureFileResult.ts").contains("jobId: string | null"));
@@ -391,6 +443,96 @@ mod tests {
             // u64 wire counters must stay TypeScript `number`, never `bigint`.
             assert!(read(output, "AgentSessionList.ts").contains("total: number"));
             assert!(read(output, "AgentCitation.ts").contains("index: number"));
+
+            // The M6 semantic-layer entry points: request DTOs keep optional
+            // fields, result DTOs keep nullable fields, and the u64 counters stay
+            // JavaScript numbers.
+            let hybrid_input = read(output, "HybridSearchInput.ts");
+            for needle in [
+                "query: string",
+                "limit?: number",
+                "mode?: string",
+                "category?: string",
+                "tags?: Array<string>",
+                "updatedAfter?: string",
+                "updatedBefore?: string",
+            ] {
+                assert!(
+                    hybrid_input.contains(needle),
+                    "HybridSearchInput missing {needle}:\n{hybrid_input}"
+                );
+            }
+            let hybrid_hit = read(output, "HybridSearchHit.ts");
+            for needle in [
+                "itemId: string",
+                "documentId: string",
+                "chunkId: string",
+                "primaryType: string",
+                "category: string | null",
+                "score: number",
+                "updatedAt: string",
+                "sourceLocator: string | null",
+                "cloudPolicy: string",
+                "securityLevel: string",
+            ] {
+                assert!(
+                    hybrid_hit.contains(needle),
+                    "HybridSearchHit missing {needle}:\n{hybrid_hit}"
+                );
+            }
+            let hybrid_result = read(output, "HybridSearchResult.ts");
+            assert!(hybrid_result.contains("count: number"));
+            assert!(hybrid_result.contains("degraded: boolean"));
+            assert!(hybrid_result.contains("degradedReason: string | null"));
+            assert!(hybrid_result.contains("hits: Array<HybridSearchHit>"));
+            let entity_input = read(output, "EntitySearchInput.ts");
+            assert!(entity_input.contains("kind: string"));
+            assert!(entity_input.contains("limit?: number"));
+            let entity_hit = read(output, "EntitySearchHit.ts");
+            assert!(entity_hit.contains("key: string"));
+            assert!(entity_hit.contains("score: number"));
+            assert!(entity_hit.contains("title: string | null"));
+            assert!(entity_hit.contains("summary: string | null"));
+            assert!(entity_hit.contains("itemCount: number"));
+            let entity_result = read(output, "EntitySearchResult.ts");
+            assert!(entity_result.contains("providerId: string"));
+            assert!(entity_result.contains("model: string"));
+            assert!(entity_result.contains("dimensions: number"));
+            assert!(entity_result.contains("total: number"));
+            assert!(entity_result.contains("hits: Array<EntitySearchHit>"));
+            let update_input = read(output, "UpdateItemInput.ts");
+            for needle in [
+                "itemId: string",
+                "expectedRevision: number",
+                "title?: string",
+                "summary?: string",
+                "category?: string",
+                "tags?: Array<string>",
+                "cloudPolicy?: string",
+            ] {
+                assert!(
+                    update_input.contains(needle),
+                    "UpdateItemInput missing {needle}:\n{update_input}"
+                );
+            }
+
+            let relation = read(output, "ItemRelationSummary.ts");
+            for needle in [
+                "relationId: string",
+                "otherItemId: string",
+                "otherTitle: string | null",
+                "kind: string",
+                "score: number",
+                "sharedCategory: string | null",
+                "sharedTags: Array<string>",
+                "semanticSimilarity: number | null",
+            ] {
+                assert!(
+                    relation.contains(needle),
+                    "ItemRelationSummary missing {needle}:\n{relation}"
+                );
+            }
+
             let stream = read(output, "AgentStreamEvent.ts");
             assert!(stream.contains("text?: string"));
             assert!(stream.contains("ok?: boolean"));

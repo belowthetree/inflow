@@ -57,6 +57,18 @@ pub const MIN_CONTEXT_CHUNKS_PER_ITEM: usize = 1;
 /// Highest accepted `max_context_chunks_per_item`.
 pub const MAX_CONTEXT_CHUNKS_PER_ITEM: usize = 20;
 
+/// Lowest accepted non-zero `recency_half_life_days` (`0` turns the decay off).
+pub const MIN_RECENCY_HALF_LIFE_DAYS: f64 = 1.0;
+
+/// Highest accepted `recency_half_life_days`.
+pub const MAX_RECENCY_HALF_LIFE_DAYS: f64 = 3650.0;
+
+/// Highest accepted `label_boost`.
+pub const MAX_LABEL_BOOST: f64 = 2.0;
+
+/// Highest accepted `vector_min_similarity`.
+pub const MAX_VECTOR_MIN_SIMILARITY: f64 = 1.0;
+
 /// Wire names of the three saved provider kinds.
 const PROVIDER_KIND_NAMES: [&str; 3] = ["opencode_go", "openai_compatible", "ollama"];
 
@@ -110,7 +122,7 @@ pub(super) const PROVIDER_FIELDS: [&str; 10] = [
 
 /// Fields accepted by [`RagSettings::from_dict`] (`version` and `llm` are
 /// tolerated for stored/legacy payloads only).
-pub(super) const RAG_SETTINGS_FIELDS: [&str; 10] = [
+pub(super) const RAG_SETTINGS_FIELDS: [&str; 13] = [
     "embedding",
     "providers",
     "active_provider",
@@ -119,13 +131,16 @@ pub(super) const RAG_SETTINGS_FIELDS: [&str; 10] = [
     "context_max_chars",
     "rrf_k",
     "max_context_chunks_per_item",
+    "recency_half_life_days",
+    "label_boost",
+    "vector_min_similarity",
     "version",
     "llm",
 ];
 
 /// Fields accepted by [`merge_rag_settings`]; notably **no** `providers`,
 /// `active_provider` or `api_key`.
-const MERGE_FIELDS: [&str; 7] = [
+const MERGE_FIELDS: [&str; 10] = [
     "embedding",
     "llm",
     "fts_candidate_limit",
@@ -133,14 +148,17 @@ const MERGE_FIELDS: [&str; 7] = [
     "context_max_chars",
     "rrf_k",
     "max_context_chunks_per_item",
+    "recency_half_life_days",
+    "label_boost",
+    "vector_min_similarity",
 ];
 
 /// Validate and merge a partial settings update.
 ///
-/// Only `embedding`, `llm` and the five retrieval-budget keys are accepted.
-/// `providers`, `active_provider` and any secret field (notably `api_key`) are
-/// rejected with `details["field"] = "settings"` instead of being ignored, so a
-/// caller can never believe a credential was stored.
+/// Only `embedding`, `llm` and the eight retrieval-budget / rerank keys are
+/// accepted. `providers`, `active_provider` and any secret field (notably
+/// `api_key`) are rejected with `details["field"] = "settings"` instead of being
+/// ignored, so a caller can never believe a credential was stored.
 ///
 /// A legacy `llm` patch modifies the **active** provider: it creates one with
 /// `id = kind` when none is active, and removes only the active provider when
@@ -228,6 +246,27 @@ pub fn merge_rag_settings(current: &RagSettings, patch: &JsonMap) -> Result<RagS
         MAX_CONTEXT_CHUNKS_PER_ITEM,
     )? {
         merged.max_context_chunks_per_item = value;
+    }
+    if let Some(value) = decode_number(
+        patch,
+        "recency_half_life_days",
+        "recency_half_life_days",
+        0.0,
+        MAX_RECENCY_HALF_LIFE_DAYS,
+    )? {
+        merged.recency_half_life_days = value;
+    }
+    if let Some(value) = decode_number(patch, "label_boost", "label_boost", 0.0, MAX_LABEL_BOOST)? {
+        merged.label_boost = value;
+    }
+    if let Some(value) = decode_number(
+        patch,
+        "vector_min_similarity",
+        "vector_min_similarity",
+        0.0,
+        MAX_VECTOR_MIN_SIMILARITY,
+    )? {
+        merged.vector_min_similarity = value;
     }
     merged.normalize()
 }
@@ -756,6 +795,22 @@ pub(super) fn number_in_range(value: f64, field: &str, minimum: f64, maximum: f6
             format!("{field} must be between {minimum} and {maximum}"),
         ))
     }
+}
+
+/// Bounds-check `recency_half_life_days`: `0` (decay off) or one day and up.
+///
+/// The accepted set is deliberately non-contiguous, so `0.5` days is rejected
+/// instead of silently behaving like "almost off".
+pub(super) fn recency_half_life_in_range(value: f64, field: &str) -> Result<f64> {
+    if value == 0.0 {
+        return Ok(0.0);
+    }
+    number_in_range(
+        value,
+        field,
+        MIN_RECENCY_HALF_LIFE_DAYS,
+        MAX_RECENCY_HALF_LIFE_DAYS,
+    )
 }
 
 /// The range error for integer settings.

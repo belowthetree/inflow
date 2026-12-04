@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-03）**。51 个 command = 49 个数据 + 2 个纯窗口；向量检索设置新增推理设备（`auto`/`cpu`）与运行时设备状态，内置 ONNX 模型可在 Windows 上使用 DirectML GPU。
+> 状态：**当前契约（2026-12-04）**。58 个 command = 56 个数据 + 2 个纯窗口；语义层新增混合检索（`search_hybrid`）、实体语义检索（`semantic_entity_search`）、条目纠错与人工分类锁（`update_item`）、详情关联读（`relations_for_item`）以及密码保险箱（`capture_secret` / `update_secret` / `reveal_secret`）。向量检索设置含推理设备（`auto`/`cpu`）与运行时设备状态，内置 ONNX 模型可在 Windows 上使用 DirectML GPU。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（51 = 49 数据 + 2 纯窗口）
+## 3. Tauri command 清单（58 = 56 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -27,16 +27,23 @@
 | --- | --- | --- | --- |
 | 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult` |
 | 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，返回真实 parse job id） |
-| 检索 | `search_items` | `query: string`、`limit?: number`、`category?: string` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100）；category 在存储查询/检索阶段精确过滤，空白 category → validation_error；`total` 为本页条数 |
+| 收入 | `capture_secret` | `input: CaptureSecretInput`（`description`、`secret`、`title?`、`securityLevel?`、`cloudPolicy?`） | `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行（AES-256-GCM，AAD=`itemId`）；缺省 `securityLevel=private`、`cloudPolicy=local_only`；`private` 请求 `cloud_allowed` → `validation_error(field=cloud_policy, reason=private_requires_local_only)`，`securityLevel=secret` → `secret_not_supported`；返回值只含描述条目与 embed job id，**永远不含明文** |
+| 检索 | `search_items` | `query: string`、`limit?: number`、`category?: string`、`tags?: string[]` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100）；category 在存储查询/检索阶段精确过滤，空白 category → validation_error；`tags` 缺省或空数组时四条旧路径逐字不变，非空时按「全部包含」（大小写不敏感）过滤：有 category 的页与空查询页在存储调用之后由桌面侧过滤（`total` 为过滤后条数），无 category 的关键词页改走混合检索并按 `itemId` 去重；`total` 为本页条数 |
 | 检索 | `list_categories` | — | `CategorySummary[] { name, count }`；未删除且非空类别，按 count desc/name asc，不读正文 |
 | 检索 | `list_narratives` | `limit?: number`、`offset?: number` | `NarrativeSummary[]`；默认 50/0，limit 1–200，最近更新在前，不重建叙事 |
+| 检索 | `search_hybrid` | `input: HybridSearchInput`（`query`、`limit?`、`mode?`、`category?`、`tags?`、`updatedAfter?`、`updatedBefore?`） | `HybridSearchResult { query, mode, count, degraded, degradedReason, hits[] }`；`limit` 缺省 20、1–100（越界 `validation_error(field=limit)`，不 clamp），`mode` 缺省 `hybrid`（`hybrid`/`fts`/`vector`，非法值透传 `validation_error(field=mode)`），时间戳非法 → `validation_error(field=updatedAfter/updatedBefore)`，窗口颠倒 → `validation_error(field=updated_before)`；调用核心公开 `search_hybrid`（含记忆事件记录），不做二次排序 |
+| 检索 | `semantic_entity_search` | `input: EntitySearchInput`（`query`、`kind`、`limit?`） | `EntitySearchResult { query, kind, providerId, model, dimensions, total, hits[] }`；`kind` = `category`/`tag`/`narrative`（核心校验），`limit` 缺省 10、1–100（越界 `validation_error(field=limit)`）；无可用嵌入 → `embedding_unavailable`，空白 query → `invalid_query` |
 | 检索 | `get_item` | `id: string` | `LibraryItem \| null`（非法 UUID → `validation_error`，不存在 → null） |
 | 任务 | `list_jobs` | `status?: string`、`limit?: number` | `BackgroundJob[]`（默认 50，上限 200） |
 | 任务 | `job_counts` | — | `JobCounts` |
 | 任务 | `cancel_job` / `retry_job` | `jobId: string` | `BackgroundJob` |
 | 任务 | `get_job_details` | `jobId: string` | `JobDetails`；非流水线 `pipeline=null`，含阶段结果/错误/最新日志；非法 id/未知 id 透传 validation_error/job_not_found |
 | 任务 | `narratives_for_item` | `itemId: string` | `NarrativeSummary[]`（最近更新在前；非法 id → validation_error，未知条目空数组） |
+| 条目 | `relations_for_item` | `itemId: string` | `ItemRelationSummary[] { relationId, otherItemId, otherTitle, kind, score, sharedCategory, sharedTags, semanticSimilarity }`；按 `score DESC, otherItemId ASC`，`otherTitle` 是对端当前标题（缺失/已软删除 → null），共享字段取自 `evidence`；一次快照只读，不写库/不跑流水线/不调模型；非法 id → validation_error，未知条目空数组 |
 | 条目 | `delete_item` | `itemId: string` | `DeleteItemResult { itemId }`；软删除并清理关系/agent 叙事成员；未知/已删 → item_not_found，非法 id → validation_error |
+| 条目 | `update_item` | `input: UpdateItemInput`（`itemId`、`expectedRevision`、`title?`、`summary?`、`category?`、`tags?`、`cloudPolicy?`） | `LibraryItem`（写后读回）；只写出现的字段（缺省字段不清空），空 patch/非法 id → `validation_error`，过期 revision → `revision_conflict`（写前拒绝），缺失条目 → `item_not_found`；显式改过 `category`/`tags` 后，该条目的最新 revision 成为人工分类锁，流水线的 `semantic_classification` 以 `skipped` + `classification_locked` 跳过且不调用模型（锁从既有 `revisions` 推导，不升 schema） |
+| 条目 | `update_secret` | `input: UpdateSecretInput`（`itemId`、`expectedRevision`、`description?`、`secret?`） | `LibraryItem`（写后读回，含 `hasSecret`）；改描述 = 新 document revision + 重建 chunks + 入队 embed/pipeline 且 revision +1，只换密钥 = 覆盖同一 `itemId` 的 `secrets` 行且**不** bump revision；两个字段都缺省 → `validation_error(field=patch)`，过期 revision → `revision_conflict`（写前拒绝），缺失/已软删条目 → `item_not_found` |
+| 条目 | `reveal_secret` | `itemId: string` | `RevealSecretResult { secret }`；本地解密，**整条桥接链上唯一返回明文的入口**，不写库、不记行为事件、不调用模型；非法 id → `validation_error`，缺失/已软删 → `item_not_found`，无密钥 → `secret_store_error(reason=no_secret)`，解密/密钥失败 → `secret_store_error(reason=decrypt_failed/key_unavailable)` |
 | 流水线 | `get_pipeline_settings` | — | `PipelineSettingsView`（settings + 按 ordinal 排列的工序 definitions） |
 | 流水线 | `update_pipeline_settings` | `settings: PipelineSettings` | `PipelineSettingsView`；严格校验，失败不写旧设置 |
 | 流水线 | `get_pipeline_model` | — | `PipelineModelSettings`（options + selected；selected 失效时为 null） |
@@ -78,18 +85,20 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **79 个生成文件**（78 个类型 + `index.ts`）覆盖收入、分类/检索、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态和向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingRuntimeStatus`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）。
+- 当前 **90 个生成文件**（89 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态和向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingRuntimeStatus`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）。
 
 ## 5. 错误映射
 
 - Rust 侧错误统一为 `IwError { code, message, details }`（`crates/iw-domain/src/error.rs`），Tauri 原样序列化给前端。
-- 前端 `TauriDesktopBridge.mapInvokeError`：有非空 `code` 时**原样保留**稳定码（如 `validation_error`、`unsupported_operation`、`secret_not_supported`、`job_not_found`），只 trim 消息；空 `code` 回退 `core_error`，非结构化异常回退 `core_unavailable`。
+- 前端 `TauriDesktopBridge.mapInvokeError`：有非空 `code` 时**原样保留**稳定码（如 `validation_error`、`unsupported_operation`、`secret_not_supported`、`job_not_found`、`secret_store_error`），只 trim 消息；空 `code` 回退 `core_error`，非结构化异常回退 `core_unavailable`。
+- `details` 一并挂到 `DesktopBridgeError.details`（原样、不改写）：`secret_store_error` 的 `{ reason }`（`no_secret` / `decrypt_failed` / `key_unavailable`）是界面给可读文案的依据；错误消息与 `details` 都不得包含密钥明文。
 - 领域失败不伪造成功、不返回空列表/默认设置兜底；界面按稳定码展示可诊断错误。
 - 稳定码全集与保留/排除理由见 [`../crates/iw-domain/ERROR_CODES.md`](../crates/iw-domain/ERROR_CODES.md)；权威运行时集合是 `ErrorCode::ALL`。
 
 ## 6. 安全与版本约束
 
 - 秘密只写不读：model provider key 只在 `update_model_provider_key` 输入中出现，读取设置只返回配置状态。
+- 密码保险箱：`reveal_secret` 是整条桥接链上唯一返回明文的命令（明文不进 URL / `localStorage` / console / 日志 / 错误）；`LibraryItem` 只暴露 `hasSecret`，列表、检索命中、任务详情与 Agent 工具只看到描述。`UpdateSecretInput` / `RevealSecretResult` 的 `Debug` 都把密钥打成 `[redacted]`，`CaptureSecretInput` 同样。
 - 文件能力只处理用户显式选择的路径；不开放任意路径扫描。
 - 模型不打包、不内置大文件；下载失败/取消不留下半个文件。
 - M7/M8 之前的命名管道、令牌、连接文件字段已全部失效（旧 IPC 契约已删除）；不要按旧字段新增桌面实现。
@@ -128,6 +137,14 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
 
 ## 变更记录
+
+- 2026-12-04（M3 T3.5）：command 增至 **58 = 56 数据 + 2 窗口**，把 T3.2 的三个保险箱用例暴露给桌面。新增 `capture_secret`（`input: CaptureSecretInput` → `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线，密钥只进 `secrets` 行，缺省 `private + local_only`，返回值不含明文）、`update_secret`（`input: UpdateSecretInput` → 写后读回 `LibraryItem`；改描述 bump revision 并重新入队，只换密钥不 bump；空 patch `validation_error(field=patch)`、过期 `revision_conflict`、缺失 `item_not_found`）与 `reveal_secret`（`itemId` → `RevealSecretResult { secret }`，全链路唯一返回明文的命令，`secret_store_error` 带 `details.reason`）。core facade 在 `crates/iw-core/src/desktop.rs`（`desktop_capture_secret` / `desktop_update_secret` 转发 `IwCore::update_secret` 后 `get_item` 读回 / `desktop_reveal_secret`），DTO 在 `dto.rs`（`UpdateSecretInput` 只 `Deserialize`、`RevealSecretResult` 只 `Serialize`，两者的 `Debug` 都把密钥打成 `[redacted]`），导出清单加入两个类型后 generated **90 文件 = 89 类型 + index**（与 checked-in 逐字节一致）。桥接新增 `captureSecret` / `updateSecret` / `revealSecret`：`TauriDesktopBridge` 用 `this.call` 同名转发（`{ input }` / `{ itemId }`），`MockDesktopBridge` 为内存实现（明文只在实例内 `secrets` Map，不落 `localStorage`），`desktop/src/test/bridgeStub.ts` 同步；`DesktopBridgeError` 增加可选 `details` 承载核心 `IwError.details`（§5），`commandContract.test.ts` 命令数 55 → 58。同轮把前端因 `LibraryItem.hasSecret` 缺失而红的 typecheck 修绿：所有构造 `LibraryItem` 的 mock / fixture / stub 与 `useLibrary` 的命中占位补 `hasSecret`（普通条目 `false`），不改任何界面行为（UI 属 T3.6）。涉及 `crates/iw-core/src/{dto,desktop,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/src/{lib.rs,commands/{library,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/**`、`desktop/src/test/bridgeStub.ts`、`desktop/src/**`（仅补 `hasSecret` 字段）；验证：`cargo test -p iw-core` **248 passed / 0 failed / 4 ignored**（`tests/desktop.rs` 18 条，含新增 4 条）、`cargo test -p iw-core --lib export` **2 passed**、`--test export_contract` **1 passed**、desktop `cargo test` **29 passed / 0 failed / 0 ignored**（lib 23 + `no_legacy_core` 6）、`cargo clippy -p iw-core --all-targets -- -D warnings` 与两侧 `cargo fmt --check` 干净、`npm test` **26 文件 / 319 passed**、`npm run typecheck` 由红转绿。
+
+- 2026-12-04（M3 T3.4）：条目级云策略默认从 `cloud_allowed` 改为 `local_only`（云端处理必须显式开启），且 `security_level=private` 的条目永不能被改成 `cloud_allowed`——四种收入与 `update_item` 在任何写入前返回 `validation_error(field=cloud_policy, reason=private_requires_local_only)`，既有违规行由 core 的 `private_local_only_v1` 一次性迁移收窄。command 数量、`LibraryItem.cloudPolicy` 形状与生成类型均不变，桌面只透传；桌面侧仅更新测试夹具/断言（`search_hybrid` 命中的 `cloudPolicy` 与 `update_item` 读回改为 `local_only`）。涉及 `crates/iw-core/src/{core,agent,cloud_migration}.rs`、`crates/iw-storage/src/repositories.rs`、`desktop/src-tauri/src/commands/library.rs`（仅测试）；验证结果见 T3.4 任务回报。
+
+- 2026-12-04（T6.2a）：command 增至 **55 = 53 数据 + 2 窗口**。新增 `relations_for_item`（`itemId` → `ItemRelationSummary[]`，一次 `run_core_blocking`；facade `IwCore::desktop_relations_for_item` 在**一次存储快照**里读关系与对端标题，按 `score DESC, otherItemId ASC` 排序，`otherTitle` 对缺失/已软删除对端为 null，共享字段取自 `evidence`，不写库/不跑流水线/不调模型）与生成类型 `ItemRelationSummary`（generated 现 **86 文件** = 85 类型 + index，index 增加 `ItemRelationSummary` 导出行）。`search_items` **新增可选 `tags`**：缺省/空数组时四条旧路径逐字不变；非空时分类页与空查询页在存储调用之后由桌面侧按「全部包含、大小写不敏感」过滤（`total` 为过滤后条数），无 category 的关键词页改走混合检索（`SearchFilters` 携带标签）并按 `itemId` 去重读回 `LibraryItem`；标签取值由 `SearchFilters::builder` 报 `validation_error`。人工分类锁：`iw-pipeline` 新增 `store::classification_locked(conn, item_id)`，扫描该条目**全部** revision 的 `patch_json`（任一条 `operation = update_item` 且 `fields` 含 `category`/`tags` 即锁，粘性；无 revision / 非对象 fail-open，SQL 失败上抛 `storage_error`）；`semantic_classification` 在读取条目后、调用模型前检查，命中即 `skipped` + `classification_locked` 并记一条只含 `item_id`/`input_revision` 的 `info` 日志。涉及 `crates/iw-core/src/{dto,desktop,export}.rs`、`crates/iw-core/tests/desktop.rs`、`crates/iw-pipeline/src/{classification,store}.rs`、`crates/iw-pipeline/tests/classification.rs`、`desktop/src-tauri/src/{support.rs,commands/library.rs,lib.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/**`、`desktop/src/test/bridgeStub.ts`；验证结果见本次任务回报（`cargo test -p iw-core`、`cargo test -p iw-pipeline`、desktop `cargo test`/clippy/fmt、`npm test`/`npm run typecheck`）。
+
+- 2026-12-04：新增 3 个数据 command（总 54 = 52 数据 + 2 窗口）：`search_hybrid`、`semantic_entity_search`、`update_item`，以及 7 个生成类型 `HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`/`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`/`UpdateItemInput`（generated **86 文件** = 85 类型 + index）。三者都是「一次 `run_core_blocking` + 一个 `Arc<IwCore>`」，facade 在 `crates/iw-core/src/desktop.rs`：混合检索调用公开 `IwCore::search_hybrid`（保留记忆事件），`limit` 缺省 20/1–100 由 facade 校验并映射 payload；实体检索 `limit` 缺省 10/1–100、`kind` 交核心；纠错只把 `Some` 字段转成 patch 再 `update_item` + `get_item` 读回。涉及 `crates/iw-core/src/{dto,desktop,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/src/{lib.rs,commands/{library,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/generated/**`；验证：`cargo test -p iw-core` **206 passed / 0 failed / 4 ignored**、desktop `cargo test` **24 passed**（lib 19 + no_legacy_core 5）、两侧 clippy `-D warnings` 与 `cargo fmt --check` 干净、`npm run typecheck` 通过；真实 WebView 往返属 T6.2/T6.3。
 
 - 2026-12-03：`EmbeddingSettingsView` 新增 `device`（`auto`/`cpu`），`EmbeddingSettingsInput` 新增可选 `device`，`EmbeddingPage` 新增 `runtime`（`requestedDevice`/`activeDevice`/`fallbackReason`），新增生成类型 `EmbeddingRuntimeStatus`（generated **79 文件**）；内置 ONNX 在 Windows 上可用 DirectML GPU，失败时回退 CPU。command 数量不变（51 = 49 数据 + 2 窗口）。涉及 `crates/iw-core/src/{dto,rag}.rs`、`desktop/src/bridge/**`、`desktop/src-tauri/{tauri.conf.json,build.rs}`；验证：workspace **1695 passed / 0 failed**、桌面 Rust **20 passed**、前端 **22 文件 / 246 passed** + typecheck/build（仅既有 Tauri dynamic-import 警告）；`npm run tauri build`/安装器未验证。
 

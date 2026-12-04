@@ -9,6 +9,7 @@ iw-domain = { path = "../iw-domain" }
 base64.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -16,30 +16,33 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/main.rs` | 入口；先处理 MCP stdio（独占 stdout），再跑普通 CLI |
-| `src/cli/**` | `args`（clap 命令树与参数）、`dispatch`（入口/退出码/错误上报）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`models` |
+| `src/cli/**` | `args`（clap 命令树与参数）、`dispatch`（入口/退出码/错误上报）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
 | `src/contracts.rs` | 稳定 JSON 信封（`ok/data`、`ok/error`）与退出码映射 |
-| `src/mcp/**` | `policy`（scope/权限/预算）、`inputs`（15 个工具入参 DTO）、`tools`（16 个工具实现）、`wire`（JSON 形状）、`budget`（输出裁剪）、`tests` |
-| `src/mcp_server.rs` | 官方 `rmcp` stdio server、16 个工具注册与结构化拒绝 |
+| `src/mcp/**` | `policy`（scope/权限/预算）、`inputs`（工具入参 DTO）、`tools`（17 个工具实现）、`wire`（JSON 形状）、`budget`（输出裁剪）、`tests` |
+| `src/mcp_server.rs` | 官方 `rmcp` stdio server、17 个工具注册与结构化拒绝 |
 | `tests/cli.rs`、`tests/mcp_stdio.rs` | 真实二进制顺序/并行调用、stdio 握手与权限测试 |
 
 ## 当前实现
 
 ### CLI
 
-- 17 个顶层命令 / 36 个叶子：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index {status,rebuild,vectors,pending}`、`rag {status,settings,configure}`、`agent {ask,audit}`、`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit}`、`models {status,list,download,import,use}`、`mcp serve`。
+- 18 个顶层命令 / 38 个叶子：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index {status,rebuild,vectors,pending}`、`rag {status,settings,configure}`、`agent {ask,audit}`、`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit,clear-behavior}`、`entities {search}`、`models {status,list,download,import,use}`、`mcp serve`。
+- `memory clear-behavior [--confirm <TOKEN>]`（T5.1）：不带 `--confirm` 只向 core 申请一次性 token（`operation=memory_clear_behavior_history`，`memory_scope` 目标），打印 token、过期时间与“带 `--confirm <token>` 重新执行”提示；带 token 调用 `memory_clear_behavior_history` 并打印 `events / derived_demands / kept_entries`。空 token 为 `validation_error`（退出码 4），无效/过期/已用 token 为 `memory_confirmation_required`（退出码 5）且不删数据；`--json` 走既有信封，不新增 MCP 工具。
 - `rag configure --embedding-provider` 新增 `builtin_onnx`（应用内 ONNX）：要求模型已下载到 `<data>/models/embeddings/<id>`，维度由目录固定；CLI 目前不提供内置模型下载/删除命令，这些操作在桌面设置页完成。`--embedding-device auto|cpu` 设置内置 ONNX 的推理设备（缺省 auto），非法值由 clap 以用法错误拒绝；该命令经 `update_rag_settings` 同步 ensure/重建向量代际。
 - 全局选项：`--data-dir <DIR>`、`--json`。
 - 成功 `--json`：stdout `{"ok":true,"data":...}`；失败：stderr `{"ok":false,"error":{"code","message","details","operation?"}}`。
 - 退出码：`0` 成功、`1` 执行失败、`2` 用法错误、`3` 未找到、`4` 输入/校验、`5` 权限/策略拒绝（映射见 `contracts::exit_code_for`）。
 - `add`/`add-text`/`add-url` 在任务仍 pending 时提示“运行 `infoworld process` 或启动桌面处理”；`process` 显式跑一次前台 Worker pass；不自动启动常驻 worker。
 - `add-url` 只保存 URL 元数据，不联网抓取。
+- `entities search --query <Q> --kind <category|tag|narrative> [--limit N]`：把查询嵌入后与流水线写下的分类 / 标签 / 叙事实体向量比对；`--kind` 大小写不敏感、非法值由 core 返回 `validation_error`（退出码 4），`--limit` 1–20、默认 10。人类可读每行 `score  kind  key  title (item_count)`，空结果打印 `No entities.`；`--json` 走既有信封。
 
 ### MCP
 
-- 16 个工具：12 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
-- `info_capture`/`info_update` 接受 `cloud_policy`（默认 `cloud_allowed`，可显式 `local_only`），`info_get`/`info_capture` 的 item 字段会返回当前值；CLI `add`/`add-text`/`add-url` 提供 `--cloud-policy`。
+- 17 个工具：13 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`、`info_entity_search`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
+- `info_capture`/`info_update` 接受 `cloud_policy`（默认 `local_only`，可显式 `cloud_allowed`；`private` 条目不能被放宽成 `cloud_allowed`，否则 `validation_error(field=cloud_policy, reason=private_requires_local_only)`），`info_get`/`info_capture` 的 item 字段会返回当前值；CLI `add`/`add-text`/`add-url` 提供 `--cloud-policy`。CLI/MCP 只透传，默认值由 core 决定。
 - 默认只读；`info_ask` 需 `--allow-ask`，写工具（`info_capture`、`info_update`、`info_pipeline_settings_update`）需 `--allow-write`，LLM 生成需 `--allow-llm`，记忆只读工具需 `--allow-memory-read`；`--no-read` 关闭读工具。`memory:write` scope 可授予但当前版本没有写工具。
 - 新增只读工具直接映射 core facade：`info_job_details` 返回 `{job, pipeline}`（非流水线 `pipeline=null`，含全部 stage attempts 与最新日志）；`info_pipeline_settings_get` 返回 settings+definitions；`info_narratives_list`（limit 1-200/默认 20）与 `info_narratives_for_item`；`info_relations_for_item` 返回无向关联与证据。按 item 的两个工具要求 item 存在，未知返回 `item_not_found`。
+- `info_entity_search` 映射 `IwCore::semantic_entity_search`：`kind` 仅 `category`/`tag`/`narrative`（大小写不敏感，其余 `validation_error` 且 `details["field"]="kind"`），`limit` 1–20、默认 10（越界 `validation_error`，`details["field"]="limit"`），空白 `query` 由 core 返回 `invalid_query`；输出裁剪为 `{query,kind,total,hits:[{kind,key,score,title,summary,item_count}]}`（`score` 保留 3 位小数，不返回 `provider_id`/`model`/`dimensions`/`degraded*`）。
 - `info_pipeline_settings_update` 接受与 get 返回相同的 `settings` 对象，经 `PipelineSettings` 严格反序列化与 `desktop_update_pipeline_settings` 校验；未知 stage/option、错误类型、越界均返回 `validation_error` 且零写入。
 - 输出/正文/搜索预算：`max_output_chars` 默认 16,000（下限 256），正文 8,000，搜索 limit 20；`memory_find` limit 100、`memory_read` limit 8,000/offset 1,000,000。
 - 越权调用返回结构化 `{ok:false,error}`（`scope_not_allowed`、`memory_scope_not_allowed` 等），不执行工具；`list_tools` 只列出已授权工具。
@@ -58,7 +61,7 @@
 
 - 没有常驻核心/`core *` 命令；跨进程并发写依赖 SQLite 锁与任务租约，不提供守护进程。
 - MCP 只支持 stdio；HTTP/SSE 传输未实现。
-- `memory:write` 无工具，CLI 也无可写记忆命令之外的管理入口（更新设置、遗忘等仍限 API 能力）。
+- `memory:write` 无工具；CLI 只提供记忆设置、审计与 `memory clear-behavior` 三个管理入口，遗忘/取消抑制等仍限 API 能力。
 - 真实外部 MCP 客户端未进入仓库自动化门禁；第 18 轮已用 DSH desktop 手工验证真实客户端，stdio 测试仍用协议帧模拟。
 - 叙事形成依赖真实模型；2026-12-01 已在隔离目录复用现有 provider 验证项目/旅行/同一 item 多叙事/增长/拆分。`cloud_policy` 已可通过 MCP `info_capture`/`info_update` 与 CLI `add*` 的 `--cloud-policy` 逐条关闭（默认允许，旧条目由 core 迁移）；模型偶发非 JSON 已改为可重试。
 - 真实 LLM/嵌入远端调用依赖用户配置，自动化只用本地 mock/脚本 provider。
@@ -69,12 +72,18 @@
 | --- | --- | --- |
 | CLI 契约 | `src/contracts.rs` | JSON 信封形状、退出码分类、pending 提示 |
 | CLI 端到端 | `tests/cli.rs` | 真实二进制收入/列表/搜索/详情/任务/设置/错误码/`--json` |
-| MCP 策略 | `src/mcp.rs` | 权限矩阵、scope 解析、预算、工具集合、job 详情/设置/叙事/关联工具 |
+| MCP 策略 | `src/mcp.rs` | 权限矩阵、scope 解析、预算、工具集合、job 详情/设置/叙事/关联/实体检索工具 |
 | MCP stdio | `tests/mcp_stdio.rs` | 握手、`tools/list`、`tools/call`、越权拒绝、stdout 纯协议、新工具真实子进程 round-trip |
 
 M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **1491 passed / 0 failed / 0 ignored**；CLI 18 组顺序/并行真实进程调用通过。
 
 ## 变更记录
+
+- 2026-12-04（M3 T3.4）：`info_capture` / `info_update` 的工具描述改为「`cloud_policy` 默认 `local_only`（原 `cloud_allowed`），`private` 条目不能被放宽成 `cloud_allowed`（`validation_error(field=cloud_policy, reason=private_requires_local_only)`）」；CLI `--cloud-policy` 帮助文字与 `mcp/inputs.rs` 字段说明保持既有 `local_only (default)`。CLI/MCP 只透传，不新增参数、不改行为；`tests/cli.rs` 的默认断言改为 `local_only`，`mcp_stdio.rs` 仍显式使用 `cloud_allowed`/`local_only` 覆盖两条路径。涉及 `crates/iw-cli/src/{mcp_server.rs,cli/args.rs}`、`tests/cli.rs`；验证：`cargo test -p iw-cli` **67 passed / 0 failed / 0 ignored**、clippy `-D warnings` 与 fmt 干净。
+
+- 2026-12-04：T5.1 新增叶子命令 `infoworld memory clear-behavior [--confirm <TOKEN>]`（18 顶级 / 37 → 38 叶子）：不带 `--confirm` 仅申请一次性 `memory_clear_behavior_history` token 并打印 token/过期时间/确认提示，带 token 才调用 core 清除行为历史并打印 `events/derived_demands/kept_entries`；错误/过期/已用 token 原样透传 `memory_confirmation_required`（退出码 5），不新增 MCP 工具。涉及 `crates/iw-cli/src/cli/{args,dispatch,memory}.rs`、`crates/iw-cli/tests/cli.rs`；验证：`cargo test -p iw-cli` **67 passed / 0 failed**（lib 29 + cli 25 + mcp_stdio 13）、`cargo clippy -p iw-memory -p iw-core -p iw-cli --all-targets -- -D warnings` 干净、`cargo fmt --all --check` 通过。
+
+- 2026-12-04：语义层接入 MCP 与 CLI（设计文档 T1.2）：新增只读工具 `info_entity_search`（`INFO_TOOL_NAMES` 12 → 13，工具总数 16 → 17）与 `infoworld entities search`（18 顶级 / 37 叶子），两者都只调用 `IwCore::semantic_entity_search`；MCP 侧校验 kind/limit 并裁剪输出（`score` 3 位小数，不返回 provider/model/dimensions/degraded），CLI 侧人类可读为 `score  kind  key  title (item_count)`、空结果 `No entities.`。涉及 `crates/iw-cli/src/{mcp/{policy,inputs,tools,mod,tests},mcp_server,cli/{args,dispatch,mod,entities}}.rs`、`crates/iw-cli/tests/{cli,mcp_stdio}.rs`；验证：`cargo test -p iw-cli` **66 passed / 0 failed**（lib 29 + cli 24 + mcp_stdio 13）、`cargo clippy -p iw-cli --all-targets -- -D warnings` 干净、`cargo fmt -p iw-cli -- --check` 通过。
 
 - 2026-12-03：MCP 流水线设置/任务详情适配第 4 道 `semantic_index` 工序（settings 读/写与 job details stages 断言），无新增 CLI/MCP 工具。涉及 `crates/iw-cli/src/mcp/tests.rs`、`crates/iw-cli/tests/mcp_stdio.rs`；验证：`cargo test -p iw-cli` 通过、workspace **1710 passed / 0 failed**。
 

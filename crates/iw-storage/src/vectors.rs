@@ -69,6 +69,17 @@
 //! block startup" rule: it reports a failed rebuild through [`status`] rather
 //! than propagating it. The explicit [`rebuild`] call does propagate.
 //!
+//! ## Item vectors
+//!
+//! Every path that stores chunk vectors also stores the derived item vector that
+//! [`crate::item_vectors`] serves to the relation builder, always inside the same
+//! write transaction as the chunk rows: the rebuild recreates the whole
+//! generation at the end of `finish_generation`, [`index_document_with_guard`]
+//! rewrites the one item it touched, and [`ensure_current`] backfills a library
+//! that was written before item vectors existed — its first open after the
+//! upgrade. All three derive the vector from chunk vectors that are already
+//! stored, so no path ever asks the provider for an item vector.
+//!
 //! Rebuilds are serialised by the `BEGIN IMMEDIATE` writer lock, not by a
 //! dedicated rebuild mutex: two processes that rebuild at the same time each
 //! commit a complete generation, and the pointer moved by whichever commits last
@@ -95,6 +106,7 @@ use iw_domain::ids::{ChunkId, DocumentId, ItemId};
 use iw_domain::retrieval::{SearchFilters, VectorHit};
 
 use crate::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros, Db};
+use crate::item_vectors;
 use crate::schema::GenerationStatus;
 
 /// The write-transaction type handed to an incremental-write guard.
@@ -558,12 +570,20 @@ pub fn status(db: &Db) -> Result<EmbeddingIndexStatus> {
 /// in full-text-only mode); they are recorded and visible through
 /// [`EmbeddingIndexStatus::last_error`] and [`is_usable`].
 ///
+/// A database that already holds chunk vectors but no item vectors — every
+/// library written before item vectors existed — gets them backfilled here, once,
+/// on its first open: the rows are derived from the stored chunk vectors and the
+/// embedder is not called. That backfill is best effort too: it runs on the
+/// startup path, so a failure only means the semantic channel stays unavailable
+/// until the next rebuild, which recomputes the rows anyway.
+///
 /// # Errors
 ///
 /// `storage_error` when SQLite rejects a status or metadata query.
 pub fn ensure_current(db: &Db, embedder: &dyn Embedder) -> Result<EmbeddingIndexStatus> {
     let current = snapshot(db)?;
     if !current.needs_rebuild(embedder) {
+        backfill_item_vectors(db, &current);
         return Ok(current.status);
     }
     if current.chunk_generation <= 0 {
@@ -659,7 +679,7 @@ pub fn rebuild_with_progress(
             return Err(error);
         }
     };
-    match finish_generation(db, generation, index_generation, &rows) {
+    match finish_generation(db, generation, index_generation, &identity, &rows) {
         Ok(()) => status(db),
         Err(error) => {
             fail_generation(db, generation, &error);
@@ -780,6 +800,11 @@ pub fn index_document_with_guard(
         }
         delete_embeddings_for_item(tx, item_id, Some(generation))?;
         let written = add_embeddings(tx, generation, &embedded)?;
+        // `embedded` holds every current chunk of the item — siblings of this
+        // document included, because the delete above was per item — so the item
+        // vector is derived from the item's full chunk set. Written in the same
+        // transaction as the chunk rows it describes.
+        write_item_vector(tx, &identity, &item_id.to_string(), &embedded)?;
         refresh_generation_count(tx, generation)?;
         Ok(written)
     })?;
@@ -1466,11 +1491,18 @@ fn fail_generation(db: &Db, generation: i64, error: &IwError) {
     });
 }
 
-/// Write the vectors, flip the generation to `ready` and move the pointer.
+/// Write the vectors, derive the generation's item vectors, flip the generation
+/// to `ready` and move the pointer.
+///
+/// The item vectors are recomputed for the whole generation
+/// ([`item_vectors::backfill_generation`]) in the same transaction, so the
+/// semantic channel never observes a half-rebuilt generation: a failure rolls
+/// the whole finalisation back and the caller marks the generation failed.
 fn finish_generation(
     db: &Db,
     generation: i64,
     index_generation: i64,
+    identity: &ProviderIdentity,
     rows: &[EmbeddingRow],
 ) -> Result<()> {
     db.write(|tx| {
@@ -1484,6 +1516,13 @@ fn finish_generation(
             .with_detail("current", current));
         }
         add_embeddings(tx, generation, rows)?;
+        item_vectors::backfill_generation(
+            tx,
+            generation,
+            &identity.provider_id,
+            &identity.model,
+            identity.dimensions,
+        )?;
         let count = count_embeddings(tx, generation)?;
         let count = i64::try_from(count)
             .map_err(|_| IwError::internal("embedding count does not fit in SQLite INTEGER"))?;
@@ -1511,6 +1550,46 @@ fn finish_generation(
     })
 }
 
+/// One-off item-vector backfill for a library written before item vectors
+/// existed.
+///
+/// Does nothing unless a `ready` generation is bound to the active chunk
+/// generation, holds at least one vector and has no item vector under its
+/// identity yet — the state of every database created before schema v5's write
+/// path existed. The rows are derived from stored chunk vectors only, so the
+/// embedder is never called.
+///
+/// Every failure is swallowed by design: this runs on the startup path, where
+/// degrading is required and a missing item vector only disables the semantic
+/// channel until the next rebuild.
+fn backfill_item_vectors(db: &Db, current: &Snapshot) {
+    if !current.is_bound() {
+        return;
+    }
+    let generation = current.status.generation;
+    let provider_id = current.status.provider_id.clone();
+    let model = current.status.model.clone();
+    let dimensions = current.status.dimensions;
+    let outcome = (|| -> Result<()> {
+        let stored = db.read(|connection| count_embeddings(connection, generation))?;
+        if stored == 0 {
+            // Nothing was ever embedded: there is nothing to derive from.
+            return Ok(());
+        }
+        if item_vectors::item_vector_count(db, &provider_id, &model, dimensions)? > 0 {
+            // Already backfilled (or rebuilt with item vectors in place).
+            return Ok(());
+        }
+        db.write(|tx| {
+            item_vectors::backfill_generation(tx, generation, &provider_id, &model, dimensions)?;
+            Ok(())
+        })?;
+        Ok(())
+    })();
+    // Swallowing the failure is deliberate; see the doc comment above.
+    let _ = outcome;
+}
+
 /// Recompute `chunk_count` after an incremental write.
 fn refresh_generation_count(tx: &Transaction<'_>, generation: i64) -> Result<()> {
     let count = count_embeddings(tx, generation)?;
@@ -1522,6 +1601,49 @@ fn refresh_generation_count(tx: &Transaction<'_>, generation: i64) -> Result<()>
     )
     .map_err(|error| storage("failed to refresh the embedding chunk count", &error))?;
     Ok(())
+}
+
+/// Store one item's derived vector from the chunk rows just written for it.
+///
+/// The mean of the item's chunk vectors is re-normalised by
+/// [`item_vectors::mean_normalized`] and fingerprinted with
+/// [`item_vectors::item_text_hash`]. When the mean is undefined — the item's
+/// vectors cancel out, or a row's components are not finite — the item's row is
+/// deleted instead of being left stale, so a reader never sees a vector that no
+/// longer describes the item's text.
+///
+/// Never calls the embedder: everything it needs was already computed for the
+/// chunk rows in `rows`.
+fn write_item_vector(
+    tx: &Transaction<'_>,
+    identity: &ProviderIdentity,
+    item_id: &str,
+    rows: &[EmbeddingRow],
+) -> Result<()> {
+    let mut parts = Vec::with_capacity(rows.len());
+    let mut vectors = Vec::with_capacity(rows.len());
+    for row in rows {
+        parts.push((row.chunk_id.to_string(), row.content_hash.clone()));
+        vectors.push(row.vector.clone());
+    }
+    match item_vectors::mean_normalized(&vectors) {
+        Some(vector) => {
+            let text_hash = item_vectors::item_text_hash(&parts);
+            item_vectors::upsert_item_vector(
+                tx,
+                item_id,
+                &text_hash,
+                &identity.provider_id,
+                &identity.model,
+                identity.dimensions,
+                &vector,
+            )
+        }
+        None => {
+            item_vectors::delete_item_vector(tx, item_id)?;
+            Ok(())
+        }
+    }
 }
 
 fn embed_rows(

@@ -4,9 +4,12 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { BackgroundJob, JobCounts } from "../bridge/types";
 import { useJobs } from "./useJobs";
 
-function makeJob(status: BackgroundJob["status"]): BackgroundJob {
+function makeJob(
+  status: BackgroundJob["status"],
+  id = "job-1",
+): BackgroundJob {
   return {
-    id: "job-1",
+    id,
     itemId: "11111111-1111-1111-1111-111111111111",
     itemTitle: "报告.pdf",
     type: "parse_document",
@@ -131,6 +134,100 @@ describe("useJobs", () => {
       await vi.advanceTimersByTimeAsync(1600);
     });
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("第一次轮询就已是 succeeded 的任务也会触发一次 onSettled", async () => {
+    vi.useFakeTimers();
+    const listJobs = vi
+      .fn<DesktopBridge["listJobs"]>()
+      .mockResolvedValue([makeJob("succeeded")]);
+    const bridge = tauriBridge(listJobs);
+    const onSettled = vi.fn();
+
+    render(<Harness bridge={bridge} onSettled={onSettled} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId("status")).toHaveTextContent("succeeded");
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onSettled.mock.calls[0]?.[0]).toMatchObject({
+      id: "job-1",
+      status: "succeeded",
+    });
+  });
+
+  it("同一轮返回多个 succeeded 时只触发一次 onSettled", async () => {
+    vi.useFakeTimers();
+    const listJobs = vi
+      .fn<DesktopBridge["listJobs"]>()
+      .mockResolvedValue([
+        makeJob("succeeded", "job-1"),
+        makeJob("succeeded", "job-2"),
+        makeJob("succeeded", "job-3"),
+      ]);
+    const bridge = tauriBridge(listJobs);
+    const onSettled = vi.fn();
+
+    render(<Harness bridge={bridge} onSettled={onSettled} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    // 参数是列表顺序里的第一个刚完成的任务。
+    expect(onSettled.mock.calls[0]?.[0]).toMatchObject({
+      id: "job-1",
+      status: "succeeded",
+    });
+  });
+
+  it("连续两轮都是同一个 succeeded 任务时只触发一次", async () => {
+    vi.useFakeTimers();
+    const listJobs = vi
+      .fn<DesktopBridge["listJobs"]>()
+      .mockResolvedValue([makeJob("succeeded")]);
+    const bridge = tauriBridge(listJobs);
+    const onSettled = vi.fn();
+
+    render(<Harness bridge={bridge} onSettled={onSettled} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSettled).toHaveBeenCalledTimes(1);
+
+    // 第二轮仍是 succeeded，属于稳定状态，不重复触发。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    expect(listJobs).toHaveBeenCalledTimes(2);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("新出现的 failed / cancelled 任务不触发 onSettled", async () => {
+    vi.useFakeTimers();
+    const listJobs = vi
+      .fn<DesktopBridge["listJobs"]>()
+      .mockResolvedValue([
+        makeJob("failed", "job-1"),
+        makeJob("cancelled", "job-2"),
+      ]);
+    const bridge = tauriBridge(listJobs);
+    const onSettled = vi.fn();
+
+    render(<Harness bridge={bridge} onSettled={onSettled} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId("status")).toHaveTextContent("failed");
+    expect(onSettled).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    expect(onSettled).not.toHaveBeenCalled();
   });
 
   it("读取失败时保留错误信息，重试后可恢复", async () => {

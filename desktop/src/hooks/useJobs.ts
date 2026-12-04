@@ -39,7 +39,11 @@ const JOB_LIST_LIMIT = 100;
  * 任务中心的轮询状态。
  *
  * - 面板打开时 1.5 秒刷新一次；关闭时 4 秒刷新标题栏徽标即可；
- * - 只在任务从“进行中”变为“已完成”时触发 `onSettled`，用于刷新信息库；
+ * - 每轮轮询后，只要有任务“刚完成”就触发 `onSettled`，用于刷新信息库：
+ *   既包括状态跃迁（非 succeeded → succeeded），也包括首次观察到时就已经是
+ *   succeeded 的任务（流水线可能在两次轮询之间就跑完）。同一轮里不管有几个
+ *   刚完成的任务，都只回调一次，参数取列表顺序里的第一个；稳定状态（同一 id
+ *   连续多轮 succeeded）不重复触发，failed / cancelled 不触发；
  * - 浏览器 Mock 模式不轮询，也没有真实后台任务。
  */
 export function useJobs(
@@ -65,14 +69,15 @@ export function useJobs(
 
   const applyJobs = useCallback((next: BackgroundJob[]) => {
     const previous = statusRef.current;
-    for (const job of next) {
-      if (!previous.has(job.id)) {
-        // 首次观察到的历史任务不触发“刚完成”回调。
-        continue;
-      }
-      if (previous.get(job.id) !== "succeeded" && job.status === "succeeded") {
-        onSettledRef.current?.(job);
-      }
+    // 上一轮没见过这个 id（首次观察即已完成）或上一轮不是 succeeded（状态跃迁）
+    // 都算“刚完成”；`previous.get` 对未记录的 id 返回 undefined，两种情况一并覆盖。
+    const settled = next.find(
+      (job) =>
+        job.status === "succeeded" && previous.get(job.id) !== "succeeded",
+    );
+    if (settled) {
+      // 每轮至多回调一次：同一轮多个刚完成的任务只通知第一个。
+      onSettledRef.current?.(settled);
     }
     statusRef.current = new Map(next.map((job) => [job.id, job.status]));
     setJobs(next);

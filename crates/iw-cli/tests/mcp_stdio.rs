@@ -33,7 +33,7 @@ const QUIET_WINDOW: Duration = Duration::from_millis(300);
 /// How long the process may take to exit after stdin EOF.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-const INFO_TOOLS: [&str; 12] = [
+const INFO_TOOLS: [&str; 13] = [
     "info_search",
     "info_ask",
     "info_job_status",
@@ -46,6 +46,7 @@ const INFO_TOOLS: [&str; 12] = [
     "info_narratives_list",
     "info_narratives_for_item",
     "info_relations_for_item",
+    "info_entity_search",
 ];
 
 const MEMORY_TOOLS: [&str; 4] = [
@@ -393,7 +394,7 @@ fn initialize_reports_protocol_capabilities_and_trust_boundary() {
 }
 
 #[test]
-fn default_policy_exposes_only_the_twelve_info_tools() {
+fn default_policy_exposes_only_the_thirteen_info_tools() {
     let mut server = Server::start(&[]);
     server.initialize();
     let names = server.listed_tool_names();
@@ -434,11 +435,11 @@ fn default_policy_exposes_only_the_twelve_info_tools() {
 }
 
 #[test]
-fn memory_read_scope_registers_all_sixteen_tools() {
+fn memory_read_scope_registers_all_seventeen_tools() {
     let mut server = Server::start(&["--allow-memory-read"]);
     server.initialize();
     let names = server.listed_tool_names();
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 17);
     for name in INFO_TOOLS.iter().chain(MEMORY_TOOLS.iter()) {
         assert!(names.contains(*name), "missing {name}: {names:?}");
     }
@@ -478,7 +479,7 @@ fn environment_grants_match_the_flag_grants() {
     );
     server.initialize();
     let names = server.listed_tool_names();
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 17);
     let captured = server.call_tool_ok(
         "info_capture",
         json!({"text": "captured through the environment grant"}),
@@ -533,7 +534,7 @@ fn default_denials_are_structured_and_keep_the_server_alive() {
     assert_eq!(memory["details"]["scope"], "memory:read");
 
     server.assert_alive();
-    assert_eq!(server.listed_tool_names().len(), 12);
+    assert_eq!(server.listed_tool_names().len(), 13);
     server.shutdown();
 }
 
@@ -586,7 +587,7 @@ fn invalid_arguments_and_unknown_methods_are_handled_without_a_crash() {
     assert_eq!(unknown["error"]["message"], "resources/list");
 
     server.assert_alive();
-    assert_eq!(server.listed_tool_names().len(), 12);
+    assert_eq!(server.listed_tool_names().len(), 13);
     server.shutdown();
 }
 
@@ -937,7 +938,7 @@ fn memory_tools_round_trip_over_stdio() {
 fn no_read_hides_reads_but_keeps_explicit_writes() {
     let mut server = Server::start(&["--no-read", "--allow-write"]);
     server.initialize();
-    assert_eq!(server.listed_tool_names().len(), 12);
+    assert_eq!(server.listed_tool_names().len(), 13);
 
     let captured = server.call_tool_ok("info_capture", json!({"text": "write only"}));
     assert_eq!(captured["captured"], "text");

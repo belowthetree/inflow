@@ -11,7 +11,7 @@
 //!
 //! ## Permission boundaries
 //!
-//! * The four read tools are registered unconditionally and require
+//! * The eight read tools are registered unconditionally and require
 //!   `info:read` (the default policy scope).
 //! * `info_capture`/`info_update` are registered only with `allow_writes` and
 //!   require `info:write`; writes stay denied by default because
@@ -24,10 +24,14 @@
 //!
 //! | tool | payload |
 //! | --- | --- |
-//! | `info_search` | `{ok, query, count, hits, degraded, degraded_reason}` |
+//! | `info_search` | `{ok, query, count, hits, degraded, degraded_reason, expansion}` |
 //! | `info_ask` | `{ok, status, answer, citations, grounded, mode, degraded, degraded_reason}` |
-//! | `info_get` | `{ok, item_id, item, sources, document}` |
+//! | `info_get` | `{ok, item_id, item, sources, document, narratives, related}` |
 //! | `info_job_status` | `{ok, job}` |
+//! | `info_categories` | `{ok, count, categories}` |
+//! | `info_narratives_for_item` | `{ok, item_id, count, narratives}` |
+//! | `info_relations_for_item` | `{ok, item_id, count, relations}` |
+//! | `info_entity_search` | `{ok, query, kind, total, hits}` |
 //! | `info_capture` | `{ok, item_id, captured: "text", item}` |
 //! | `info_update` | `{ok, item_id, revision, item}` |
 //! | `memory_find` | `{ok, count, entries, offset}` |
@@ -45,6 +49,7 @@
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use iw_domain::enums::ItemType;
 use iw_domain::models::JsonMap;
 use iw_domain::retrieval::SearchFilters;
@@ -76,6 +81,22 @@ pub const DEFAULT_MEMORY_FIND_LIMIT: u32 = 10;
 pub const MAX_MEMORY_FIND_LIMIT: u32 = 100;
 /// Maximum `memory_find` offset; out-of-range offsets are rejected.
 pub const MAX_MEMORY_FIND_OFFSET: u32 = 1_000_000;
+/// Default `info_entity_search` hit limit.
+pub const DEFAULT_ENTITY_SEARCH_LIMIT: u32 = 10;
+/// Maximum `info_entity_search` hit limit; out-of-range limits are rejected.
+pub const MAX_ENTITY_SEARCH_LIMIT: u32 = 20;
+/// Maximum narratives kept by `info_narratives_for_item` and `info_get`.
+pub const MAX_TOOL_NARRATIVES: usize = 5;
+/// Maximum relations kept by `info_relations_for_item` and `info_get`.
+pub const MAX_TOOL_RELATIONS: usize = 10;
+/// Maximum categories kept by `info_categories`.
+pub const MAX_TOOL_CATEGORIES: usize = 50;
+/// Entity hits requested per kind before expansion.
+pub const ENTITY_EXPANSION_LIMIT: u32 = 5;
+/// Lowest entity similarity that may drive a filtered search.
+pub const ENTITY_EXPANSION_MIN_SCORE: f64 = 0.5;
+/// Most labels used per kind, so one search never fans out without bound.
+pub const ENTITY_EXPANSION_MAX_LABELS: usize = 2;
 
 /// Longest snippet kept for one search hit.
 const MAX_SNIPPET_CHARS: usize = 400;
@@ -91,6 +112,14 @@ const MAX_TITLE_CHARS: u32 = 500;
 const MAX_CAPTURE_TEXT_CHARS: u32 = 200_000;
 /// Longest query/question accepted by the read schemas.
 const MAX_QUERY_CHARS: u32 = 2_000;
+/// Maximum narrative members kept by one model-visible narrative.
+const MAX_NARRATIVE_ITEM_IDS: usize = 12;
+/// Longest narrative title kept for the model.
+const MAX_NARRATIVE_TITLE_CHARS: usize = 200;
+/// Longest narrative purpose kept for the model.
+const MAX_NARRATIVE_PURPOSE_CHARS: usize = 500;
+/// Longest narrative summary kept for the model.
+const MAX_NARRATIVE_SUMMARY_CHARS: usize = 800;
 
 /// Item metadata exposed by `info_get` and the write tools.
 const ITEM_KEYS: [&str; 13] = [
@@ -110,7 +139,7 @@ const ITEM_KEYS: [&str; 13] = [
 ];
 
 /// One search hit exposed to the model (never the raw chunk content).
-const HIT_KEYS: [&str; 13] = [
+const HIT_KEYS: [&str; 14] = [
     "item_id",
     "document_id",
     "chunk_id",
@@ -120,11 +149,21 @@ const HIT_KEYS: [&str; 13] = [
     "tags",
     "snippet",
     "score",
+    "updated_at",
     "source_locator",
     "fts_rank",
     "vector_rank",
     "vector_similarity",
 ];
+
+/// One narrative reference inside `info_get` (no membership list).
+const NARRATIVE_REF_KEYS: [&str; 4] = ["id", "title", "purpose", "summary"];
+
+/// The entity kinds `info_entity_search` accepts.
+const ENTITY_KINDS: [&str; 3] = ["category", "tag", "narrative"];
+
+/// The entity kinds that can filter an `info_search` expansion search.
+const EXPANSION_KINDS: [&str; 2] = ["category", "tag"];
 
 /// One numbered answer citation exposed to the model.
 const CITATION_KEYS: [&str; 7] = [
@@ -193,7 +232,7 @@ const MEMORY_AUDIT_DETAILS: [&str; 13] = [
     "status",
 ];
 
-const SEARCH_DESCRIPTION: &str = "Search the user's local information library (notes, files, web pages) by keywords. Returns ranked hits with item ids, snippets, and citation metadata; use info_get for full text.";
+const SEARCH_DESCRIPTION: &str = "Search the user's local information library (notes, files, web pages) by keywords. Returns ranked hits with item ids, snippets, and citation metadata; use info_get for full text. By default the query is also expanded with entity semantic search (category and tag labels that match the question); set expand_entities=false to run one plain search.";
 const GET_DESCRIPTION: &str = "Read one item from the local information library: metadata, sources, and the latest canonical text.";
 const ASK_DESCRIPTION: &str = "Ask a question and answer it only from retrieved local evidence. Returns status, answer, and numbered citations. The default extractive mode is fully offline.";
 const JOB_STATUS_DESCRIPTION: &str = "Check one background parsing/embedding job by job id.";
@@ -202,6 +241,10 @@ const CAPTURE_DESCRIPTION: &str =
 const UPDATE_DESCRIPTION: &str = "Update an item's title/summary/category/tags using its current revision for optimistic concurrency. Requires write permission and explicit confirmation.";
 const MEMORY_FIND_DESCRIPTION: &str = "Find semantic memories the user has stored (notes, preferences, learned demand summaries). Returns entry ids, titles, status and opaque refs; use memory_read for content. Requires the memory:read scope.";
 const MEMORY_READ_DESCRIPTION: &str = "Read one stored semantic memory by its opaque reference (from memory_find). Returns the revision text and an entry summary. Requires the memory:read scope.";
+const CATEGORIES_DESCRIPTION: &str = "List the categories of the local library with their visible item counts, largest first. Use it to learn the category vocabulary before filtering info_search.";
+const NARRATIVES_FOR_ITEM_DESCRIPTION: &str = "List the narratives (recurring projects or topics, with the purpose they serve) that contain one item. Use it when the question asks what an item is for or which bigger topic it belongs to.";
+const RELATIONS_FOR_ITEM_DESCRIPTION: &str = "List the items related to one item with the relation kind, score and the shared category or tags behind the link. Use it when the question asks what else is related to an item.";
+const ENTITY_SEARCH_DESCRIPTION: &str = "Semantic search over the library's pipeline entities: categories, tags and narratives. Maps a natural-language question to the closest labels or narratives so they can filter info_search.";
 
 /// Build the registry of real information tools for `info`.
 ///
@@ -264,6 +307,11 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
                         "enum": ["hybrid", "fts", "vector"],
                         "description": "hybrid (default), fts, or vector only.",
                     },
+                    "expand_entities": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Expand the query with category / tag entity search and merge the label-filtered results (default true); expand_entities=false runs one plain search.",
+                    },
                     "item_type": {
                         "type": "string",
                         "description": "Optional item type filter, e.g. note or webpage.",
@@ -277,6 +325,14 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
                         "items": {"type": "string"},
                         "maxItems": 8,
                         "description": "Optional tag filter (all tags must match).",
+                    },
+                    "updated_after": {
+                        "type": "string",
+                        "description": "Optional inclusive lower bound on updated_at (RFC 3339, e.g. 2026-01-01T00:00:00Z).",
+                    },
+                    "updated_before": {
+                        "type": "string",
+                        "description": "Optional inclusive upper bound on updated_at (RFC 3339). Must not be earlier than updated_after.",
                     },
                 },
                 "required": ["query"],
@@ -353,6 +409,7 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
         move |arguments, _context| handle_ask(ask.as_ref(), arguments),
     )?;
 
+    let jobs = Arc::clone(&info);
     registry.register(
         ToolSpec::new(
             "info_job_status",
@@ -371,7 +428,97 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
                 "required": ["job_id"],
             }))?,
         )?,
-        move |arguments, _context| handle_job_status(info.as_ref(), arguments),
+        move |arguments, _context| handle_job_status(jobs.as_ref(), arguments),
+    )?;
+
+    let categories = Arc::clone(&info);
+    registry.register(
+        ToolSpec::new(
+            "info_categories",
+            CATEGORIES_DESCRIPTION,
+            Risk::Read,
+            [READ_SCOPE],
+            object_schema(json!({
+                "type": "object",
+                "properties": {},
+            }))?,
+        )?,
+        move |arguments, _context| handle_categories(categories.as_ref(), arguments),
+    )?;
+
+    let narratives = Arc::clone(&info);
+    registry.register(
+        ToolSpec::new(
+            "info_narratives_for_item",
+            NARRATIVES_FOR_ITEM_DESCRIPTION,
+            Risk::Read,
+            [READ_SCOPE],
+            object_schema(json!({
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "string",
+                        "description": "Item id returned by info_search or info_get.",
+                    },
+                },
+                "required": ["item_id"],
+            }))?,
+        )?,
+        move |arguments, _context| handle_narratives_for_item(narratives.as_ref(), arguments),
+    )?;
+
+    let relations = Arc::clone(&info);
+    registry.register(
+        ToolSpec::new(
+            "info_relations_for_item",
+            RELATIONS_FOR_ITEM_DESCRIPTION,
+            Risk::Read,
+            [READ_SCOPE],
+            object_schema(json!({
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "string",
+                        "description": "Item id returned by info_search or info_get.",
+                    },
+                },
+                "required": ["item_id"],
+            }))?,
+        )?,
+        move |arguments, _context| handle_relations_for_item(relations.as_ref(), arguments),
+    )?;
+
+    let entities = Arc::clone(&info);
+    registry.register(
+        ToolSpec::new(
+            "info_entity_search",
+            ENTITY_SEARCH_DESCRIPTION,
+            Risk::Read,
+            [READ_SCOPE],
+            object_schema(json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language question or topic to map onto the library's labels and narratives.",
+                        "maxLength": MAX_QUERY_CHARS,
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ENTITY_KINDS,
+                        "description": "Entity kind to search: category, tag or narrative.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_ENTITY_SEARCH_LIMIT,
+                        "description": "Maximum number of hits (default 10, max 20).",
+                    },
+                },
+                "required": ["query", "kind"],
+            }))?,
+        )?,
+        move |arguments, _context| handle_entity_search(entities.as_ref(), arguments),
     )?;
     Ok(())
 }
@@ -535,25 +682,15 @@ fn handle_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
     )?;
     let mode = search_mode(arguments)?;
     let filters = search_filters(arguments)?;
+    let expand_entities = optional_bool(arguments, "expand_entities")?.unwrap_or(true);
 
     let payload = info.search_hybrid(&query, limit, mode, &filters)?;
-    let hits: Vec<Value> = payload
-        .get("hits")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item.is_object())
-                .map(compact_hit)
-                .collect()
-        })
-        .unwrap_or_default();
-    let count = hits.len();
+    let mut hits = compact_hits(&payload);
     let query_value = payload
         .get("query")
         .filter(|value| value.is_string())
         .cloned()
-        .unwrap_or(Value::String(query));
+        .unwrap_or(Value::String(query.clone()));
     let degraded = payload
         .get("degraded")
         .and_then(Value::as_bool)
@@ -562,6 +699,29 @@ fn handle_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
         .get("degraded_reason")
         .cloned()
         .unwrap_or(Value::Null);
+
+    // Entity expansion is best effort: a failed expansion reports its stable
+    // error code and the baseline ranking is returned unchanged, so the tool
+    // call never fails because the semantic layer did. `fts` is left alone
+    // because the caller explicitly asked for full-text ranking only.
+    let requested = expand_entities && mode != SearchMode::Fts;
+    let mut labels: Vec<Value> = Vec::new();
+    let mut searches = 0usize;
+    let mut expansion_error: Option<&'static str> = None;
+    if requested {
+        let expanded = expanded_hits(info, &query, limit, mode, &filters, &hits);
+        match expanded {
+            Ok((merged, found_labels, issued_searches)) => {
+                hits = merged;
+                labels = found_labels;
+                searches = issued_searches;
+            }
+            Err(error) => {
+                expansion_error = Some(error.code().as_str());
+            }
+        }
+    }
+    let count = hits.len();
     Ok(json!({
         "ok": true,
         "query": query_value,
@@ -569,12 +729,217 @@ fn handle_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
         "hits": hits,
         "degraded": degraded,
         "degraded_reason": degraded_reason,
+        "expansion": {
+            "requested": requested,
+            "labels": labels,
+            "searches": searches,
+            "error": expansion_error,
+        },
     }))
+}
+
+// ----------------------------------------------------------------------
+// Entity-expanded search
+// ----------------------------------------------------------------------
+
+/// One entity label strong enough to filter an expansion search.
+struct ExpansionLabel {
+    /// The entity kind that produced it (`category` or `tag`).
+    kind: &'static str,
+    label: String,
+    score: f64,
+}
+
+/// Run the entity expansion: pick labels, search once per label, merge.
+///
+/// Returns the merged hits, the label report and the number of filtered
+/// searches issued. A port failure or a malformed payload is returned to
+/// [`handle_search`], which falls back to the baseline ranking.
+fn expanded_hits(
+    info: &dyn InfoPort,
+    query: &str,
+    limit: u32,
+    mode: SearchMode,
+    filters: &SearchFilters,
+    baseline: &[Value],
+) -> Result<(Vec<Value>, Vec<Value>, usize)> {
+    let labels = expansion_labels(info, query, filters)?;
+    let mut filtered: Vec<Vec<Value>> = Vec::with_capacity(labels.len());
+    let mut searches = 0usize;
+    for label in &labels {
+        // A label that no longer builds a filter is stale entity data, not
+        // caller input: it simply does not expand.
+        let Some(label_filters) = expansion_filters(filters, label.kind, &label.label) else {
+            continue;
+        };
+        let payload = info.search_hybrid(query, limit, mode, &label_filters)?;
+        let Some(items) = payload.get("hits").and_then(Value::as_array) else {
+            return Err(IwError::internal("search payload has no hits array"));
+        };
+        searches += 1;
+        filtered.push(compact_hits_array(items));
+    }
+    let cap = usize::try_from(limit).unwrap_or(MAX_SEARCH_LIMIT as usize);
+    let merged = merge_expanded(cap, baseline, &filtered);
+    let label_values: Vec<Value> = labels
+        .iter()
+        .map(|label| {
+            json!({
+                "kind": label.kind,
+                "label": label.label,
+                "score": rounded_score(Some(&Value::from(label.score))),
+            })
+        })
+        .collect();
+    Ok((merged, label_values, searches))
+}
+
+/// The labels above the expansion cutoff, best first, at most
+/// [`ENTITY_EXPANSION_MAX_LABELS`] per kind.
+///
+/// A kind the caller already filtered is skipped: the caller's own filter is
+/// the stronger statement about that dimension.
+fn expansion_labels(
+    info: &dyn InfoPort,
+    query: &str,
+    filters: &SearchFilters,
+) -> Result<Vec<ExpansionLabel>> {
+    let mut labels: Vec<ExpansionLabel> = Vec::new();
+    for kind in EXPANSION_KINDS {
+        if expansion_skipped(kind, filters) {
+            continue;
+        }
+        let payload = info.semantic_entity_search(query, kind, ENTITY_EXPANSION_LIMIT)?;
+        let Some(hits) = payload.get("hits").and_then(Value::as_array) else {
+            return Err(IwError::internal("entity search payload has no hits array"));
+        };
+        let mut candidates: Vec<ExpansionLabel> = Vec::new();
+        for hit in hits {
+            let Some(label) = hit.get("key").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(score) = hit.get("score").and_then(Value::as_f64) else {
+                continue;
+            };
+            if score >= ENTITY_EXPANSION_MIN_SCORE {
+                candidates.push(ExpansionLabel {
+                    kind,
+                    label: label.to_owned(),
+                    score,
+                });
+            }
+        }
+        // Strongest first; equal scores keep a stable, caller-visible order.
+        candidates.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.label.cmp(&right.label))
+        });
+        candidates.truncate(ENTITY_EXPANSION_MAX_LABELS);
+        labels.extend(candidates);
+    }
+    Ok(labels)
+}
+
+/// Whether the caller's own filter already constrains this entity kind.
+fn expansion_skipped(kind: &str, filters: &SearchFilters) -> bool {
+    match kind {
+        "category" => filters.category().is_some(),
+        _ => !filters.tags().is_empty(),
+    }
+}
+
+/// The caller's filters plus one expansion label, or `None` when the builder
+/// rejects the label.
+fn expansion_filters(base: &SearchFilters, kind: &str, label: &str) -> Option<SearchFilters> {
+    let mut builder = SearchFilters::builder();
+    if let Some(item_type) = base.item_type() {
+        builder = builder.item_type(item_type);
+    }
+    if let Some(security_level) = base.security_level() {
+        builder = builder.security_level(security_level).ok()?;
+    }
+    if let Some(updated_after) = base.updated_after() {
+        builder = builder.updated_after(updated_after);
+    }
+    if let Some(updated_before) = base.updated_before() {
+        builder = builder.updated_before(updated_before);
+    }
+    // The dimension the label targets is empty: the caller's own category /
+    // tags would have skipped this kind.
+    builder = builder.category(base.category()).ok()?;
+    let mut tags = base.tags().to_vec();
+    if kind == "category" {
+        builder = builder.category(Some(label)).ok()?;
+    } else {
+        tags.push(label.to_owned());
+    }
+    builder = builder.tags(&tags).ok()?;
+    builder.build().ok()
+}
+
+/// Merge the label-filtered hit lists into one ranking of at most `cap`.
+///
+/// The lists are interleaved by rank (first of every list, then second of every
+/// list, ...) and de-duplicated by `item_id`, so a strong label can displace a
+/// weak unfiltered hit. The baseline then fills the remaining slots. With no
+/// label contributing a hit the baseline ranking is returned untouched, so an
+/// expansion that finds nothing is the identity.
+fn merge_expanded(cap: usize, baseline: &[Value], filtered: &[Vec<Value>]) -> Vec<Value> {
+    if filtered.iter().all(Vec::is_empty) {
+        return baseline.iter().take(cap).cloned().collect();
+    }
+    let mut merged: Vec<Value> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut rank = 0usize;
+    while merged.len() < cap {
+        let mut progressed = false;
+        for list in filtered {
+            let Some(hit) = list.get(rank) else {
+                continue;
+            };
+            progressed = true;
+            push_unique_hit(&mut merged, &mut seen, hit, cap);
+            if merged.len() >= cap {
+                break;
+            }
+        }
+        if !progressed {
+            break;
+        }
+        rank += 1;
+    }
+    for hit in baseline {
+        if merged.len() >= cap {
+            break;
+        }
+        push_unique_hit(&mut merged, &mut seen, hit, cap);
+    }
+    merged
+}
+
+/// Append `hit` unless its `item_id` is already present or `cap` is reached.
+fn push_unique_hit(merged: &mut Vec<Value>, seen: &mut Vec<String>, hit: &Value, cap: usize) {
+    if merged.len() >= cap {
+        return;
+    }
+    if let Some(item_id) = hit.get("item_id").and_then(Value::as_str) {
+        if seen.iter().any(|existing| existing.as_str() == item_id) {
+            return;
+        }
+        seen.push(item_id.to_owned());
+    }
+    merged.push(hit.clone());
 }
 
 fn handle_get(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
     let item_id = required_text(arguments, "item_id")?;
     let detail = info.get_item(&item_id)?;
+    // The two semantic-layer reads are part of one result: a failure from
+    // either is returned unchanged instead of being shown as "no context".
+    let narratives_payload = info.narratives_for_item(&item_id)?;
+    let relations_payload = info.relations_for_item(&item_id)?;
     let item_id_value = detail
         .get("id")
         .filter(|value| value.is_string())
@@ -591,12 +956,43 @@ fn handle_get(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
+    let narratives: Vec<Value> = narratives_payload
+        .get("narratives")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .take(MAX_TOOL_NARRATIVES)
+                .map(|item| subset(&compact_narrative(item), &NARRATIVE_REF_KEYS))
+                .collect()
+        })
+        .unwrap_or_default();
+    let related: Vec<Value> = relations_payload
+        .get("relations")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .take(MAX_TOOL_RELATIONS)
+                .map(|item| {
+                    json!({
+                        "other_item_id": item.get("other_item_id").cloned().unwrap_or(Value::Null),
+                        "score": item.get("score").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(json!({
         "ok": true,
         "item_id": item_id_value,
         "item": subset(&detail, &ITEM_KEYS),
         "sources": sources,
         "document": latest_document(&detail),
+        "narratives": narratives,
+        "related": related,
     }))
 }
 
@@ -657,6 +1053,156 @@ fn handle_job_status(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> 
     let job_id = required_text(arguments, "job_id")?;
     let job = info.job_status(&job_id)?;
     Ok(json!({"ok": true, "job": job}))
+}
+
+fn handle_categories(info: &dyn InfoPort, _arguments: &JsonMap) -> Result<Value> {
+    let payload = info.list_categories()?;
+    let categories: Vec<Value> = payload
+        .get("categories")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .take(MAX_TOOL_CATEGORIES)
+                .map(|item| {
+                    json!({
+                        "name": item.get("name").cloned().unwrap_or(Value::Null),
+                        "count": item.get("count").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "count": categories.len(),
+        "categories": categories,
+    }))
+}
+
+fn handle_narratives_for_item(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
+    let item_id = required_text(arguments, "item_id")?;
+    let payload = info.narratives_for_item(&item_id)?;
+    let item_id_value = payload
+        .get("item_id")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::String(item_id));
+    let narratives: Vec<Value> = payload
+        .get("narratives")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .take(MAX_TOOL_NARRATIVES)
+                .map(compact_narrative)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "item_id": item_id_value,
+        "count": narratives.len(),
+        "narratives": narratives,
+    }))
+}
+
+fn handle_relations_for_item(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
+    let item_id = required_text(arguments, "item_id")?;
+    let payload = info.relations_for_item(&item_id)?;
+    let item_id_value = payload
+        .get("item_id")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::String(item_id));
+    let relations: Vec<Value> = payload
+        .get("relations")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .take(MAX_TOOL_RELATIONS)
+                .map(|item| {
+                    json!({
+                        "other_item_id": item.get("other_item_id").cloned().unwrap_or(Value::Null),
+                        "kind": item.get("kind").cloned().unwrap_or(Value::Null),
+                        "score": item.get("score").cloned().unwrap_or(Value::Null),
+                        "shared_category": item.get("shared_category").cloned().unwrap_or(Value::Null),
+                        "shared_tags": item
+                            .get("shared_tags")
+                            .filter(|value| value.is_array())
+                            .cloned()
+                            .unwrap_or_else(|| Value::Array(Vec::new())),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "item_id": item_id_value,
+        "count": relations.len(),
+        "relations": relations,
+    }))
+}
+
+fn handle_entity_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
+    let query = required_text(arguments, "query")?;
+    let kind = entity_kind(arguments)?;
+    let limit = strict_u32(
+        arguments,
+        "limit",
+        DEFAULT_ENTITY_SEARCH_LIMIT,
+        1,
+        MAX_ENTITY_SEARCH_LIMIT,
+    )?;
+    let payload = info.semantic_entity_search(&query, &kind, limit)?;
+    let cap = usize::try_from(limit).unwrap_or(MAX_ENTITY_SEARCH_LIMIT as usize);
+    let hits: Vec<Value> = payload
+        .get("hits")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .take(cap)
+                .map(|item| {
+                    json!({
+                        "kind": item.get("kind").cloned().unwrap_or(Value::Null),
+                        "key": item.get("key").cloned().unwrap_or(Value::Null),
+                        "score": rounded_score(item.get("score")),
+                        "title": item.get("title").cloned().unwrap_or(Value::Null),
+                        "summary": item.get("summary").cloned().unwrap_or(Value::Null),
+                        "item_count": item.get("item_count").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = payload
+        .get("total")
+        .and_then(Value::as_u64)
+        .unwrap_or(hits.len() as u64);
+    let query_value = payload
+        .get("query")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::String(query));
+    let kind_value = payload
+        .get("kind")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::String(kind));
+    Ok(json!({
+        "ok": true,
+        "query": query_value,
+        "kind": kind_value,
+        "total": total,
+        "hits": hits,
+    }))
 }
 
 // ----------------------------------------------------------------------
@@ -900,6 +1446,17 @@ fn answer_mode(arguments: &JsonMap) -> Result<AnswerMode> {
     }
 }
 
+fn optional_bool(arguments: &JsonMap, field: &str) -> Result<Option<bool>> {
+    match arguments.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_other) => Err(IwError::validation(
+            field,
+            format!("{field} must be a boolean"),
+        )),
+    }
+}
+
 fn optional_tags(arguments: &JsonMap) -> Result<Vec<String>> {
     match arguments.get("tags") {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -929,13 +1486,51 @@ fn search_filters(arguments: &JsonMap) -> Result<SearchFilters> {
         .transpose()?;
     let category = optional_text(arguments, "category")?;
     let tags = optional_tags(arguments)?;
+    let updated_after = filter_timestamp(arguments, "updated_after")?;
+    let updated_before = filter_timestamp(arguments, "updated_before")?;
     let mut builder = SearchFilters::builder();
     if let Some(item_type) = item_type {
         builder = builder.item_type(item_type);
     }
     builder = builder.category(category.as_deref())?;
     builder = builder.tags(&tags)?;
+    if let Some(updated_after) = updated_after {
+        builder = builder.updated_after(updated_after);
+    }
+    if let Some(updated_before) = updated_before {
+        builder = builder.updated_before(updated_before);
+    }
+    // The builder rejects an inverted window as `validation_error`
+    // (`details["field"] = "updated_before"`), so the tool must not pre-check it.
     builder.build()
+}
+
+/// Parse one optional RFC 3339 time bound into a UTC instant.
+///
+/// A malformed timestamp is a `validation_error` naming the field; the time
+/// window itself is validated by `SearchFilters::builder`.
+fn filter_timestamp(arguments: &JsonMap, field: &str) -> Result<Option<DateTime<Utc>>> {
+    let Some(text) = optional_text(arguments, field)? else {
+        return Ok(None);
+    };
+    let parsed = DateTime::parse_from_rfc3339(&text).map_err(|_error| {
+        IwError::validation(field, format!("{field} must be an RFC 3339 timestamp"))
+    })?;
+    Ok(Some(parsed.with_timezone(&Utc)))
+}
+
+/// The `kind` argument of `info_entity_search`: one of `category`, `tag`,
+/// `narrative` (case-insensitive), normalized to its stable wire form.
+fn entity_kind(arguments: &JsonMap) -> Result<String> {
+    let kind = required_text(arguments, "kind")?;
+    let normalized = kind.to_ascii_lowercase();
+    if !ENTITY_KINDS.contains(&normalized.as_str()) {
+        return Err(IwError::validation(
+            "kind",
+            "kind must be one of category, tag or narrative",
+        ));
+    }
+    Ok(normalized)
 }
 
 // ----------------------------------------------------------------------
@@ -955,6 +1550,24 @@ fn subset(value: &Value, keys: &[&str]) -> Value {
     Value::Object(output)
 }
 
+/// The compacted hits of one search payload; a payload without a `hits` array
+/// yields no hits (the baseline search stays tolerant of the port shape).
+fn compact_hits(payload: &Value) -> Vec<Value> {
+    payload
+        .get("hits")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |items| compact_hits_array(items))
+}
+
+/// Compact every object entry of a raw `hits` array.
+fn compact_hits_array(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .filter(|item| item.is_object())
+        .map(compact_hit)
+        .collect()
+}
+
 fn compact_hit(hit: &Value) -> Value {
     let mut compact = match subset(hit, &HIT_KEYS) {
         Value::Object(mapping) => mapping,
@@ -969,6 +1582,50 @@ fn compact_hit(hit: &Value) -> Value {
         }
     }
     Value::Object(compact)
+}
+
+/// One narrative projected for the model: bounded text and at most twelve
+/// member ids, while `item_count` keeps the true total membership.
+fn compact_narrative(narrative: &Value) -> Value {
+    let item_ids: Vec<Value> = narrative
+        .get("item_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .take(MAX_NARRATIVE_ITEM_IDS)
+                .map(|item_id| Value::String(item_id.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "id": narrative.get("id").cloned().unwrap_or(Value::Null),
+        "title": bounded_field(narrative, "title", MAX_NARRATIVE_TITLE_CHARS),
+        "purpose": bounded_field(narrative, "purpose", MAX_NARRATIVE_PURPOSE_CHARS),
+        "summary": bounded_field(narrative, "summary", MAX_NARRATIVE_SUMMARY_CHARS),
+        "status": narrative.get("status").cloned().unwrap_or(Value::Null),
+        "item_count": narrative.get("item_count").cloned().unwrap_or(Value::Null),
+        "item_ids": item_ids,
+    })
+}
+
+/// One field clipped to `maximum` characters; a missing or non-string value is
+/// explicit `null` so the model-visible shape stays stable.
+fn bounded_field(value: &Value, field: &str, maximum: usize) -> Value {
+    match value.get(field).and_then(Value::as_str) {
+        Some(text) => Value::String(clip_chars(text, maximum)),
+        None => Value::Null,
+    }
+}
+
+/// Round a similarity score to three decimals (the tool contract); a missing or
+/// non-numeric score stays `null`.
+fn rounded_score(value: Option<&Value>) -> Value {
+    match value.and_then(Value::as_f64) {
+        Some(score) => Value::from((score * 1_000.0).round() / 1_000.0),
+        None => Value::Null,
+    }
 }
 
 fn clip_chars(text: &str, maximum: usize) -> String {

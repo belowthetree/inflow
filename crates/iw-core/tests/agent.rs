@@ -12,11 +12,15 @@
 //! it and the application write path stays the only writer.
 
 use std::collections::BTreeSet;
-use std::thread::sleep;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, sleep, JoinHandle};
 use std::time::{Duration, Instant};
 
 use iw_core::dto::CaptureTextInput;
-use iw_core::{AgentMode, AnswerMode, IwCore, SearchFilters, SearchMode};
+use iw_core::{AgentMode, AnswerMode, CloudPolicy, IwCore, SearchFilters, SearchMode};
 use iw_domain::enums::{JobStatus, JobType};
 use iw_domain::ErrorCode;
 use iw_storage::db::Db;
@@ -107,6 +111,315 @@ fn install_trigger(db: &Db, sql: &str) {
         Ok(())
     })
     .expect("install the test trigger");
+}
+
+// ----------------------------------------------------------------------
+// Scripted loopback chat server
+// ----------------------------------------------------------------------
+
+/// Provider model id used by the scripted streaming server.
+const SCRIPTED_CHAT_MODEL: &str = "scripted-agent-model";
+
+/// A loopback OpenAI-compatible chat endpoint answering both the two pipeline
+/// stages (routed by their system prompt) and the agent turns (one queued reply
+/// per request).
+///
+/// The pipeline runs its jobs concurrently, so a strict request-order queue
+/// would cross the classification and narrative replies; routing by prompt keeps
+/// the scripted pipeline deterministic. An agent request has no pipeline prompt
+/// and consumes the next explicitly queued turn.
+struct ScriptedChatServer {
+    address: SocketAddr,
+    agent_replies: Arc<Mutex<Vec<Value>>>,
+    requests: Arc<Mutex<Vec<Value>>>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl ScriptedChatServer {
+    /// Start the server with no agent turns queued yet.
+    fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind a loopback listener");
+        let address = listener.local_addr().expect("loopback address");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let agent_replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let handle = thread::spawn({
+            let agent_replies = Arc::clone(&agent_replies);
+            let requests = Arc::clone(&requests);
+            let shutdown = Arc::clone(&shutdown);
+            move || {
+                while !shutdown.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _peer)) => {
+                            let _ = serve_scripted(stream, &agent_replies, &requests);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            sleep(Duration::from_millis(1));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+        Self {
+            address,
+            agent_replies,
+            requests,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://{}/v1", self.address)
+    }
+
+    /// Queue one more agent assistant message.
+    fn push(&self, message: Value) {
+        self.agent_replies
+            .lock()
+            .expect("reply queue lock")
+            .push(message);
+    }
+
+    /// Every decoded request body, in arrival order.
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().expect("request log lock").clone()
+    }
+}
+
+impl Drop for ScriptedChatServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The scripted classification stage reply (one fixed category and tags).
+fn classification_message() -> Value {
+    let content = json!({
+        "category": "项目规划",
+        "tags": ["预算", "里程碑"],
+        "rationale": "scripted classification",
+    })
+    .to_string();
+    json!({"role": "assistant", "content": content})
+}
+
+/// The scripted narrative stage reply, referencing exactly the sent item ids.
+fn narrative_message(items: &[Value]) -> Value {
+    let item_ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.get("item_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    if item_ids.is_empty() {
+        return json!({"role": "assistant", "content": json!({"narratives": []}).to_string()});
+    }
+    let content = json!({
+        "narratives": [{
+            "purpose_key": "project_planning",
+            "title": "项目规划：范围、预算与里程碑",
+            "purpose": "规划项目范围、预算、排期与里程碑",
+            "summary": "这条信息归入项目规划。",
+            "item_ids": item_ids,
+        }],
+    })
+    .to_string();
+    json!({"role": "assistant", "content": content})
+}
+
+/// One buffered `chat.completion` envelope around one assistant message.
+fn completion(message: Value) -> Value {
+    json!({
+        "id": "chatcmpl-scripted",
+        "object": "chat.completion",
+        "model": SCRIPTED_CHAT_MODEL,
+        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+    })
+}
+
+/// One assistant tool-call message (arguments encoded as the wire string).
+fn tool_call_reply(id: &str, name: &str, arguments: Value) -> Value {
+    json!({
+        "role": "assistant",
+        "content": Value::Null,
+        "tool_calls": [{
+            "id": id,
+            "type": "function",
+            "function": {"name": name, "arguments": arguments.to_string()},
+        }],
+    })
+}
+
+/// One assistant text message.
+fn text_reply(text: &str) -> Value {
+    json!({"role": "assistant", "content": text})
+}
+
+fn serve_scripted(
+    mut stream: TcpStream,
+    agent_replies: &Mutex<Vec<Value>>,
+    requests: &Mutex<Vec<Value>>,
+) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let Some(body) = read_request_body(&mut stream)? else {
+        return Ok(());
+    };
+    let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    requests
+        .lock()
+        .expect("request log lock")
+        .push(request.clone());
+    let message = scripted_reply(&request, agent_replies);
+    let streaming = request
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let (content_type, payload) = if streaming {
+        ("text/event-stream", sse_body(&message))
+    } else {
+        ("application/json", completion(message).to_string())
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(payload.as_bytes())?;
+    stream.flush()
+}
+
+/// Pick the scripted assistant message for one request.
+fn scripted_reply(request: &Value, agent_replies: &Mutex<Vec<Value>>) -> Value {
+    let system = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.first())
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if system.contains("InfoWorld semantic classification stage") {
+        return classification_message();
+    }
+    if system.contains("InfoWorld narrative stage") {
+        let items = untrusted_items(request);
+        return narrative_message(&items);
+    }
+    let mut queue = agent_replies.lock().expect("reply queue lock");
+    if queue.is_empty() {
+        json!({"role": "assistant", "content": "no scripted reply"})
+    } else {
+        queue.remove(0)
+    }
+}
+
+/// The `items` array of the `untrusted_data` envelope in the last user message.
+fn untrusted_items(request: &Value) -> Vec<Value> {
+    let content = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        })
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(key) = content.find("\"untrusted_data\"") else {
+        return Vec::new();
+    };
+    let Some(start) = content[..key].rfind('{') else {
+        return Vec::new();
+    };
+    let Ok(envelope) = serde_json::from_str::<Value>(&content[start..]) else {
+        return Vec::new();
+    };
+    envelope
+        .get("untrusted_data")
+        .and_then(|payload| payload.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Read one HTTP/1.1 request body (`Content-Length` framed).
+fn read_request_body(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+    let mut buffer: Vec<u8> = Vec::new();
+    let header_end = loop {
+        let mut chunk = [0u8; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position;
+        }
+        if buffer.len() > 64 * 1024 {
+            return Ok(None);
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let mut content_length = 0_usize;
+    for line in head.split("\r\n").skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            content_length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = buffer[(header_end + 4).min(buffer.len())..].to_vec();
+    while body.len() < content_length {
+        let mut chunk = [0u8; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    Ok(Some(body))
+}
+
+/// One SSE body: a single delta chunk carrying the whole message, then `[DONE]`.
+fn sse_body(message: &Value) -> String {
+    let delta = message.get("tool_calls").map_or_else(
+        || {
+            json!({
+                "role": "assistant",
+                "content": message.get("content").cloned().unwrap_or(Value::Null),
+            })
+        },
+        |calls| json!({"role": "assistant", "tool_calls": calls}),
+    );
+    let chunk = json!({
+        "id": "chatcmpl-scripted",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": null}],
+    });
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+/// The JSON tool result a later model turn received for `name`.
+fn tool_result(messages: &[Value], name: &str) -> Option<Value> {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool" && message["name"] == name)
+        .and_then(|message| message["content"].as_str())
+        .and_then(|content| serde_json::from_str(content).ok())
 }
 
 #[test]
@@ -556,4 +869,457 @@ fn start_failure_rolls_back_and_completion_history_is_best_effort() {
         .collect();
     assert_eq!(roles, vec!["user"]);
     install_trigger(&db, "DROP TRIGGER reject_agent_completion");
+}
+
+#[test]
+fn semantic_tools_return_entity_and_narrative_evidence_to_the_model() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let mut budget_input = capture_input("项目预算与里程碑已经确认。", "预算与里程碑");
+    // The scripted provider is remote, so this item must opt in explicitly;
+    // the product default is `local_only`.
+    budget_input.cloud_policy = Some(CloudPolicy::CloudAllowed);
+    let first = core
+        .capture_text(budget_input)
+        .expect("capture the note")
+        .item
+        .id;
+
+    // The classification and narrative stages are scripted by the server; the
+    // narrative references exactly the item id the stage sent.
+    let server = ScriptedChatServer::start();
+    core.save_model_providers(&json!({
+        "providers": [{
+            "id": "scripted-agent",
+            "label": "Scripted agent provider",
+            "kind": "openai_compatible",
+            "model": SCRIPTED_CHAT_MODEL,
+            "base_url": server.base_url(),
+            "api_key_env": "",
+        }],
+        "active_provider": "scripted-agent",
+    }))
+    .expect("save the scripted provider");
+
+    // One worker pass runs the classification, narrative and semantic index
+    // stages, so the entity vectors and the narrative really exist.
+    let processed = core.process_jobs(usize::MAX).expect("one worker pass");
+    assert!(
+        processed
+            .iter()
+            .any(|job| job.job_type() == JobType::ProcessPipeline
+                && job.status() == JobStatus::Succeeded),
+        "the pipeline must succeed: {processed:?}"
+    );
+    let narratives = core.narratives_for_item(&first).expect("narratives");
+    assert_eq!(narratives.len(), 1, "the narrative stage kept the cluster");
+    assert_eq!(narratives[0].item_ids, vec![first.clone()]);
+    let categories = core.desktop_list_categories().expect("categories");
+    assert_eq!(categories.len(), 1);
+    let category = categories[0].name.clone();
+    assert_eq!(category, "项目规划");
+    assert_eq!(categories[0].count, 1);
+
+    // Now script the agent turns: entity search, narrative drill-down, answer.
+    server.push(tool_call_reply(
+        "call-1",
+        "info_entity_search",
+        json!({"query": category, "kind": "category", "limit": 5}),
+    ));
+    server.push(tool_call_reply(
+        "call-2",
+        "info_narratives_for_item",
+        json!({"item_id": first}),
+    ));
+    server.push(text_reply("预算属于项目规划，和相关条目一起复盘。"));
+
+    let payload = core
+        .agent_ask(
+            "预算相关的信息有什么用途？",
+            Some("semantic-tools"),
+            AgentMode::Llm,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("agent ask");
+    assert_eq!(payload["mode"], "llm");
+    assert_eq!(payload["status"], "answered");
+    assert_eq!(payload["answer"], "预算属于项目规划，和相关条目一起复盘。");
+    let trace = payload["tool_trace"].as_array().expect("tool trace");
+    let names: Vec<&str> = trace
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["info_entity_search", "info_narratives_for_item"]
+    );
+    assert!(trace.iter().all(|row| row["ok"] == true), "{trace:?}");
+
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        5,
+        "two pipeline turns and three agent turns"
+    );
+    let agent_requests: Vec<&Value> = requests
+        .iter()
+        .filter(|request| {
+            request
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|tools| !tools.is_empty())
+        })
+        .collect();
+    assert_eq!(agent_requests.len(), 3, "{requests:?}");
+
+    // The agent declares the semantic tools to the model.
+    let declared: Vec<&str> = agent_requests[0]["tools"]
+        .as_array()
+        .expect("declared tools")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(declared.contains(&"info_entity_search"), "{declared:?}");
+    assert!(
+        declared.contains(&"info_narratives_for_item"),
+        "{declared:?}"
+    );
+
+    // The entity-search result reaches the next model turn with real fields.
+    let messages = agent_requests[1]["messages"].as_array().expect("messages");
+    let entity = tool_result(messages, "info_entity_search").expect("entity tool result");
+    assert_eq!(entity["ok"], true);
+    assert_eq!(entity["kind"], "category");
+    let hits = entity["hits"].as_array().expect("entity hits");
+    assert_eq!(hits[0]["key"], category);
+    assert_eq!(hits[0]["item_count"], 1);
+    assert!(hits[0]["score"].as_f64().is_some_and(f64::is_finite));
+
+    // The narrative result follows in the next turn with the stored purpose.
+    let messages = agent_requests[2]["messages"].as_array().expect("messages");
+    let drill_down =
+        tool_result(messages, "info_narratives_for_item").expect("narrative tool result");
+    assert_eq!(drill_down["ok"], true);
+    assert_eq!(drill_down["item_id"], first.as_str());
+    assert_eq!(drill_down["count"], 1);
+    let rows = drill_down["narratives"].as_array().expect("narratives");
+    assert_eq!(rows[0]["purpose"], "规划项目范围、预算、排期与里程碑");
+    assert_eq!(rows[0]["item_count"], 1);
+    assert_eq!(rows[0]["item_ids"], json!([first.clone()]));
+    assert!(rows[0]["title"]
+        .as_str()
+        .is_some_and(|title| title.contains("项目规划")));
+
+    // The run was audited like every other tool attempt.
+    let rows = core.agent_audit(Some("semantic-tools"), 10).expect("audit");
+    let rows = rows.as_array().expect("audit rows");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["outcome"], "ok");
+    }
+}
+
+// ----------------------------------------------------------------------
+// Model context: earlier turns and the memory brief (T2.2)
+// ----------------------------------------------------------------------
+
+/// Register the scripted loopback server as the active chat provider.
+fn save_scripted_provider(core: &IwCore, server: &ScriptedChatServer) {
+    core.save_model_providers(&json!({
+        "providers": [{
+            "id": "scripted-agent",
+            "label": "Scripted agent provider",
+            "kind": "openai_compatible",
+            "model": SCRIPTED_CHAT_MODEL,
+            "base_url": server.base_url(),
+            "api_key_env": "",
+        }],
+        "active_provider": "scripted-agent",
+    }))
+    .expect("save the scripted provider");
+}
+
+/// `(role, content)` of every message one provider request carried.
+fn request_messages(request: &Value) -> Vec<(&str, &str)> {
+    request["messages"]
+        .as_array()
+        .expect("request messages")
+        .iter()
+        .map(|message| {
+            (
+                message["role"].as_str().expect("message role"),
+                message["content"].as_str().expect("message content"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_second_streaming_run_replays_the_previous_turns_of_its_session() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let server = ScriptedChatServer::start();
+    save_scripted_provider(&core, &server);
+
+    server.push(text_reply("第一轮回答"));
+    let first = start_and_wait(
+        &core,
+        "第一轮问题",
+        Some("session-multi-turn"),
+        AgentMode::Llm,
+    );
+    assert_eq!(first["status"], "answered");
+
+    server.push(text_reply("第二轮回答"));
+    let second = start_and_wait(
+        &core,
+        "第二轮问题",
+        Some("session-multi-turn"),
+        AgentMode::Llm,
+    );
+    assert_eq!(second["status"], "answered");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(
+        request_messages(&requests[0]),
+        vec![
+            ("system", iw_agent::DEFAULT_SYSTEM_PROMPT),
+            ("user", "第一轮问题"),
+        ]
+    );
+    assert_eq!(
+        request_messages(&requests[1]),
+        vec![
+            ("system", iw_agent::DEFAULT_SYSTEM_PROMPT),
+            ("user", "第一轮问题"),
+            ("assistant", "第一轮回答"),
+            ("user", "第二轮问题"),
+        ]
+    );
+    // The engine persists the current user turn before starting the worker, so
+    // loading history afterwards would duplicate the question; the pre-write
+    // read must leave exactly one copy.
+    let repeated = requests[1]["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|message| message["content"] == json!("第二轮问题"))
+        .count();
+    assert_eq!(repeated, 1, "{}", requests[1]);
+}
+
+#[test]
+fn agent_ask_replays_history_only_for_an_existing_session() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let server = ScriptedChatServer::start();
+    save_scripted_provider(&core, &server);
+
+    server.push(text_reply("历史回答"));
+    let first = start_and_wait(
+        &core,
+        "历史问题",
+        Some("session-ask-history"),
+        AgentMode::Llm,
+    );
+    assert_eq!(first["status"], "answered");
+
+    server.push(text_reply("追问回答"));
+    let follow_up = core
+        .agent_ask(
+            "追问问题",
+            Some("session-ask-history"),
+            AgentMode::Llm,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("follow-up ask");
+    assert_eq!(follow_up["status"], "answered");
+
+    server.push(text_reply("新会话回答"));
+    let fresh = core
+        .agent_ask(
+            "新问题",
+            Some("session-ask-fresh"),
+            AgentMode::Llm,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("fresh ask");
+    assert_eq!(fresh["status"], "answered");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert_eq!(
+        request_messages(&requests[1]),
+        vec![
+            ("system", iw_agent::DEFAULT_SYSTEM_PROMPT),
+            ("user", "历史问题"),
+            ("assistant", "历史回答"),
+            ("user", "追问问题"),
+        ]
+    );
+    assert_eq!(
+        request_messages(&requests[2]),
+        vec![
+            ("system", iw_agent::DEFAULT_SYSTEM_PROMPT),
+            ("user", "新问题"),
+        ],
+        "a session this call does not share starts without history"
+    );
+    // Reading a transcript is not writing one: `agent_ask` is still trace-free.
+    assert_eq!(
+        core.list_agent_sessions(30, 0).expect("sessions")["total"],
+        1
+    );
+}
+
+#[test]
+fn active_memory_is_briefed_into_the_system_prompt() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let server = ScriptedChatServer::start();
+    save_scripted_provider(&core, &server);
+
+    // 1. No memory at all: the provider sees the untouched default prompt.
+    server.push(text_reply("无记忆回答"));
+    let plain = core
+        .agent_ask(
+            "第一个问题",
+            Some("session-memory-brief"),
+            AgentMode::Llm,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("plain ask");
+    assert_eq!(plain["status"], "answered");
+
+    // 2. A candidate preference waits for confirmation and stays out.
+    let created = core
+        .memory_upsert(
+            "preference",
+            "回答语言",
+            "用户偏好用中文回答",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create the preference");
+    assert_eq!(created["status"], "candidate");
+    server.push(text_reply("候选期回答"));
+    let candidate = core
+        .agent_ask(
+            "第二个问题",
+            Some("session-memory-brief"),
+            AgentMode::Llm,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("candidate ask");
+    assert_eq!(candidate["status"], "answered");
+
+    // 3. Confirming it makes it active, so the next run gets the brief.
+    let entry_id = created["entry_id"].as_str().expect("entry id").to_owned();
+    let revision = u32::try_from(created["revision"].as_u64().expect("revision"))
+        .expect("revision fits in u32");
+    let confirmed = core
+        .memory_feedback(&entry_id, "confirm", revision)
+        .expect("confirm the preference");
+    assert_eq!(confirmed["status"], "active");
+    server.push(text_reply("有记忆回答"));
+    let briefed = core
+        .agent_ask(
+            "第三个问题",
+            Some("session-memory-brief"),
+            AgentMode::Llm,
+            8,
+            &BTreeSet::new(),
+        )
+        .expect("briefed ask");
+    assert_eq!(briefed["status"], "answered");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    let plain_system = requests[0]["messages"][0]["content"]
+        .as_str()
+        .expect("system");
+    assert_eq!(plain_system, iw_agent::DEFAULT_SYSTEM_PROMPT);
+    let candidate_system = requests[1]["messages"][0]["content"]
+        .as_str()
+        .expect("system");
+    assert_eq!(
+        candidate_system,
+        iw_agent::DEFAULT_SYSTEM_PROMPT,
+        "a candidate memory entry must not reach the model"
+    );
+    let system = requests[2]["messages"][0]["content"]
+        .as_str()
+        .expect("system");
+    assert!(
+        system.starts_with(iw_agent::DEFAULT_SYSTEM_PROMPT),
+        "{system}"
+    );
+    let brief_start = system
+        .find("Known memory about the user")
+        .expect("brief prefix");
+    assert!(
+        brief_start > iw_agent::DEFAULT_SYSTEM_PROMPT.len(),
+        "the brief is appended after the default prompt: {system}"
+    );
+    assert!(system.contains("[preference] 回答语言"), "{system}");
+    // The brief lives inside the system message, not as an extra history turn.
+    assert_eq!(
+        requests[2]["messages"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        requests[2]
+    );
+}
+
+#[test]
+fn failed_agent_turns_are_not_replayed_as_history() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let db = storage_db(&dir);
+    let now = chrono::Utc::now();
+    iw_agent::start_streaming_history(&db, "session-failed-turn", "第一轮问题", now)
+        .expect("persist the first user turn");
+    db.write(|transaction| {
+        iw_agent::append_message(
+            transaction,
+            "session-failed-turn",
+            iw_agent::AgentMessageRole::Agent,
+            "失败的回答",
+            &iw_agent::AgentMessageFields::new().with_status("failed"),
+            now,
+        )
+    })
+    .expect("persist the failed agent turn");
+
+    let server = ScriptedChatServer::start();
+    save_scripted_provider(&core, &server);
+    server.push(text_reply("成功回答"));
+    let result = start_and_wait(
+        &core,
+        "第二轮问题",
+        Some("session-failed-turn"),
+        AgentMode::Llm,
+    );
+    assert_eq!(result["status"], "answered");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(
+        request_messages(&requests[0]),
+        vec![
+            ("system", iw_agent::DEFAULT_SYSTEM_PROMPT),
+            ("user", "第一轮问题"),
+            ("user", "第二轮问题"),
+        ],
+        "a failed agent turn carries no answer worth replaying"
+    );
+    assert!(!requests[0].to_string().contains("失败的回答"));
 }

@@ -25,12 +25,16 @@
 //! * `forget` consumes a one-time target-bound token, writes the durable
 //!   suppression first, isolates pending outbox work, hard-deletes memory
 //!   semantics only, marks ready snapshots stale, invalidates every cursor, and
-//!   never touches items/sources/assets/documents/chunks/jobs/agent history.
+//!   never touches items/sources/assets/documents/chunks/jobs/agent history;
+//! * `clear_behavior_history` consumes one `memory_scope` token, deletes every
+//!   behaviour event and every derived demand (with its revisions/evidence/
+//!   windows), keeps user-authored entries and writes no suppression.
 //!
 //! Audit rows contain only an allow-listed metadata whitelist; titles, content,
 //! queries, paths, refs and previews are never written.
 
 mod audit;
+mod clear;
 mod command;
 mod confirmation;
 mod cursor;

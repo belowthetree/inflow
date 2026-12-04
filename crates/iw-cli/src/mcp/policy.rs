@@ -34,6 +34,15 @@ pub(super) const MAX_NARRATIVES_LIMIT: u32 = 200;
 /// `info_narratives_list` rejects `offset` above this value.
 pub(super) const MAX_NARRATIVES_OFFSET: u32 = 1_000_000;
 
+/// `info_entity_search` returns ten hits when the caller passes no `limit`.
+pub(super) const DEFAULT_ENTITY_SEARCH_LIMIT: u32 = 10;
+
+/// `info_entity_search` rejects `limit` outside 1-20.
+pub(super) const MAX_ENTITY_SEARCH_LIMIT: u32 = 20;
+
+/// The entity kinds `info_entity_search` accepts (case-insensitive).
+pub(super) const ENTITY_SEARCH_KINDS: [&str; 3] = ["category", "tag", "narrative"];
+
 /// The snippet budget of one `info_search` hit.
 pub(super) const MAX_SNIPPET_CHARS: usize = 400;
 
@@ -73,7 +82,7 @@ pub(super) const MEMORY_READ_ENTRY_KEYS: [&str; 10] = [
 ];
 
 /// Unconditionally registered info tools.
-pub const INFO_TOOL_NAMES: [&str; 12] = [
+pub const INFO_TOOL_NAMES: [&str; 13] = [
     "info_search",
     "info_ask",
     "info_job_status",
@@ -86,6 +95,7 @@ pub const INFO_TOOL_NAMES: [&str; 12] = [
     "info_narratives_list",
     "info_narratives_for_item",
     "info_relations_for_item",
+    "info_entity_search",
 ];
 
 /// Tools registered only for an explicit `memory:read` grant.

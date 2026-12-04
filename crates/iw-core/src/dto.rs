@@ -8,7 +8,8 @@
 //! Inputs are camelCase on the wire too (`rename_all = "camelCase"`), matching
 //! the pre-M7 command argument shapes. Secret-bearing inputs deliberately
 //! derive neither `Debug` nor `Serialize`, so a key cannot be logged or echoed
-//! through a response type.
+//! through a response type; the one response that does carry a plaintext
+//! (`RevealSecretResult`) is serialize-only and redacts it in `Debug`.
 
 use chrono::{DateTime, Utc};
 use iw_domain::enums::{CloudPolicy, ItemFormat, ItemType, SecurityLevel, SourceKind, StorageMode};
@@ -30,7 +31,8 @@ pub struct CaptureTextInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
-    /// Whether the captured text may be sent to a remote model. Defaults to `cloud_allowed`.
+    /// Whether the captured text may be sent to a remote model. Defaults to
+    /// `local_only`; `cloud_allowed` is opt-in and is refused for `private` text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
@@ -49,7 +51,7 @@ pub struct CaptureTextInput {
 /// The field set is frozen by the M3 contract: `path`, `storage_mode`,
 /// `title`, `mime_type`, `item_type`, `security_level`, `cloud_policy`,
 /// `source_app`, `metadata` and `enqueue_parse`. Defaults are `managed`,
-/// `normal`, `cloud_allowed` and `enqueue_parse = false`; the core resolves them,
+/// `normal`, `local_only` and `enqueue_parse = false`; the core resolves them,
 /// so `None` always means "use the default". The desktop command keeps its
 /// pre-M7 `capture_file(path)` shape: it builds this DTO with
 /// `enqueue_parse = true` so the default worker parses the file.
@@ -80,7 +82,8 @@ pub struct CaptureFileInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
-    /// Whether content may leave the machine; defaults to `cloud_allowed`.
+    /// Whether content may leave the machine; defaults to `local_only`, and
+    /// `cloud_allowed` is refused for a `private` file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
@@ -108,7 +111,7 @@ impl CaptureFileInput {
     }
 }
 
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemSource {
     pub kind: SourceKind,
@@ -118,7 +121,7 @@ pub struct ItemSource {
     pub location: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryItem {
     pub id: String,
@@ -136,6 +139,9 @@ pub struct LibraryItem {
     pub security_level: SecurityLevel,
     /// Whether the item may be sent to a remote model.
     pub cloud_policy: CloudPolicy,
+    /// Whether a sealed secret is stored for this item. The secret itself is
+    /// only ever returned by the local-only `reveal_secret` use case.
+    pub has_secret: bool,
     pub save_mode: StorageMode,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -153,6 +159,111 @@ pub struct CaptureTextResult {
     pub job_id: Option<String>,
 }
 
+/// One password capture: a searchable description plus a sealed secret.
+///
+/// `description` is ordinary item text and follows the exact `capture_text`
+/// path (documents, chunks, FTS, vectors, pipeline), while `secret` is sealed by
+/// the vault and never enters an item, index, event or DTO.
+///
+/// Like the other secret-bearing inputs this type is deserialize-only, and its
+/// `Debug` implementation redacts the secret so a log line cannot echo it. A
+/// missing `securityLevel` defaults to `private` and a missing `cloudPolicy` to
+/// `local_only`.
+#[derive(Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSecretInput {
+    /// The user-written description; it is the item's canonical text.
+    pub description: String,
+    /// The password itself; stored verbatim (no trimming) and sealed.
+    pub secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+}
+
+impl std::fmt::Debug for CaptureSecretInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CaptureSecretInput")
+            .field("description", &self.description)
+            .field("secret", &"[redacted]")
+            .field("title", &self.title)
+            .field("security_level", &self.security_level)
+            .field("cloud_policy", &self.cloud_policy)
+            .finish()
+    }
+}
+
+/// Result shape of a password capture: the description item plus its embed job.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSecretResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+}
+
+/// One change to an existing password item: a new description and/or secret.
+///
+/// A supplied `description` is validated exactly like a text capture and written
+/// as a new document revision (the item revision moves); a supplied `secret` is
+/// re-sealed in place and does not change the revision. A request with neither
+/// field is a `validation_error(field=patch)`; `expected_revision` must be the
+/// revision the caller read, and a stale value is rejected before the first
+/// write.
+///
+/// The type is deserialize-only and its `Debug` implementation redacts the
+/// secret, so a log line can never echo the plaintext.
+#[derive(Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSecretInput {
+    pub item_id: String,
+    pub expected_revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateSecretInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UpdateSecretInput")
+            .field("item_id", &self.item_id)
+            .field("expected_revision", &self.expected_revision)
+            .field("description", &self.description)
+            .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+/// The decrypted secret of one item, returned only by the local reveal command.
+///
+/// This is the single wire type that carries plaintext and it is produced only by
+/// `IwCore::reveal_secret`; it is serialize-only and its `Debug` implementation
+/// redacts the value so no log or panic message can print it.
+#[derive(Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealSecretResult {
+    pub secret: String,
+}
+
+impl std::fmt::Debug for RevealSecretResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RevealSecretResult")
+            .field("secret", &"[redacted]")
+            .finish()
+    }
+}
+
 /// Result shape of a file capture: the same `{ item, job_id }` as a text
 /// capture, with `job_id = null` unless `enqueue_parse` was requested.
 #[derive(Debug, Clone, Serialize, TS)]
@@ -167,7 +278,7 @@ pub struct CaptureFileResult {
 /// The URL capture performs no network access and stores no document; it
 /// records the item, source and first revision, then enqueues a
 /// `process_pipeline` job so the rule-based relation stage can run. Defaults
-/// are `normal` and `cloud_allowed`, so `None` always means "use the default".
+/// are `normal` and `local_only`, so `None` always means "use the default".
 #[derive(Debug, Clone, Default)]
 pub struct CaptureUrlInput {
     /// HTTP(S) URL to persist. Validated and lightly normalised by the domain.
@@ -176,7 +287,8 @@ pub struct CaptureUrlInput {
     pub title: Option<String>,
     /// Data classification; `secret` is refused.
     pub security_level: Option<SecurityLevel>,
-    /// Whether the URL may leave the machine; defaults to `cloud_allowed`.
+    /// Whether the URL may leave the machine; defaults to `local_only`, and
+    /// `cloud_allowed` is refused for a `private` URL.
     pub cloud_policy: Option<CloudPolicy>,
     /// Which application produced the URL, when known.
     pub source_app: Option<String>,
@@ -219,6 +331,164 @@ pub struct CategorySummary {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteItemResult {
     pub item_id: String,
+}
+
+// ---------------------------------------------------------------------------
+// Hybrid retrieval, entity search and item metadata correction
+// ---------------------------------------------------------------------------
+
+/// One hybrid retrieval request (`hybrid`, `fts` or `vector`).
+///
+/// `limit` defaults to 20 and must be 1–100; `mode` defaults to `hybrid` and is
+/// parsed by `iw-rag` (an unknown value is a `validation_error(field=mode)`).
+/// `updated_after`/`updated_before` are RFC 3339 instants: a malformed stamp is
+/// a `validation_error` whose `field` is the offending key, and an inverted
+/// window is rejected by the domain filter builder. `tags` are an AND filter.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HybridSearchInput {
+    pub query: String,
+    /// Page size; the core resolves the `20` default and the 1–100 range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    /// Retrieval mode: `hybrid` (default), `fts` or `vector`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<String>,
+    /// Exact category filter; blank means no category filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
+    /// Tags the item must all carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+    /// Inclusive lower bound on `updated_at` (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_after: Option<String>,
+    /// Inclusive upper bound on `updated_at` (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_before: Option<String>,
+}
+
+/// One fused hybrid-retrieval hit projected from the core payload.
+///
+/// The hit is chunk-level: `item_id`/`document_id`/`chunk_id` identify it, and
+/// `snippet` is the highlighted excerpt. Timestamps are RFC 3339 UTC strings.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HybridSearchHit {
+    pub item_id: String,
+    pub document_id: String,
+    pub chunk_id: String,
+    pub title: String,
+    pub primary_type: String,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub snippet: String,
+    pub score: f64,
+    pub updated_at: String,
+    pub source_locator: Option<String>,
+    pub cloud_policy: String,
+    pub security_level: String,
+}
+
+/// One hybrid retrieval page plus the explicit degradation report.
+///
+/// `count` is the number of hits on this page and `degraded` mirrors the core:
+/// a degraded page is still a real answer, never a silent empty result.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HybridSearchResult {
+    pub query: String,
+    pub mode: String,
+    pub count: u32,
+    pub degraded: bool,
+    pub degraded_reason: Option<String>,
+    pub hits: Vec<HybridSearchHit>,
+}
+
+/// One semantic entity-search request over categories, tags or narratives.
+///
+/// `limit` defaults to 10 and must be 1–100; `kind` is `category`, `tag` or
+/// `narrative` and is validated by the core.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EntitySearchInput {
+    pub query: String,
+    /// Entity kind: `category`, `tag` or `narrative`.
+    pub kind: String,
+    /// Page size; the core resolves the `10` default and the 1–100 range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+}
+
+/// One entity near-neighbour hit.
+///
+/// `key` is the stored label (category/tag) or the narrative id; `title` and
+/// `summary` are the readable projection, and `item_count` counts the visible
+/// items that still use the entity.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EntitySearchHit {
+    pub kind: String,
+    pub key: String,
+    pub score: f64,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    #[ts(type = "number")]
+    pub item_count: u64,
+}
+
+/// One entity search page plus the embedding identity it ran under.
+///
+/// `total` counts every entity of that kind still in use under the current
+/// embedding identity (not only this page), and the provider fields make the
+/// numeric scores interpretable.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EntitySearchResult {
+    pub query: String,
+    pub kind: String,
+    pub provider_id: String,
+    pub model: String,
+    pub dimensions: u32,
+    #[ts(type = "number")]
+    pub total: u64,
+    pub hits: Vec<EntitySearchHit>,
+}
+
+/// One item metadata correction with optimistic concurrency.
+///
+/// Only the fields that are present (`Some`) are written; an absent field is
+/// left untouched, and a request with no field at all is a
+/// `validation_error`. `expected_revision` must be the revision the caller read;
+/// a stale value is `revision_conflict` before the first write.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateItemInput {
+    pub item_id: String,
+    pub expected_revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+    /// `local_only` or `cloud_allowed`; `secret` is not a policy value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cloud_policy: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +724,30 @@ pub struct NarrativeSummary {
     pub item_ids: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Item relations of one item
+// ---------------------------------------------------------------------------
+
+/// One relation that has the requested item on either end.
+///
+/// `other_item_id` is the opposite endpoint and `other_title` is that item's
+/// current title (`null` when the counterpart is missing or soft-deleted).
+/// `shared_category`/`shared_tags`/`semantic_similarity` are copied out of the
+/// stored `evidence` object and are `null`/empty when the relation was built
+/// without that channel. `score` is the stored normalised `[0, 1]` value.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemRelationSummary {
+    pub relation_id: String,
+    pub other_item_id: String,
+    pub other_title: Option<String>,
+    pub kind: String,
+    pub score: f64,
+    pub shared_category: Option<String>,
+    pub shared_tags: Vec<String>,
+    pub semantic_similarity: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------

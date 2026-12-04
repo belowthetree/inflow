@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-02 文件检索已按确认原型落地全部/分类/叙事三视图**；分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。
+> 状态：**2026-12-04 文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错，并接通密码保险箱（收入密码模式、详情显示/复制/自动隐藏、列表锁标记）与详情云策略开关**；三视图（全部/分类/叙事）沿用 2026-12-02 的确认原型，分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。密码闭环与「新收入默认 local_only」已由真实 Tauri WebView E2E 场景 07（`desktop/e2e/scenarios/07-secret-vault.mjs`）验收。
 
 ## 职责与边界
 
@@ -20,9 +20,9 @@
 | `desktop/src/floating.tsx` | 悬浮球入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
 | `desktop/src/app/App.tsx` | 主布局：页签、任务中心/设置开关、文件选择、引用跳转、拖放回调 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（185 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts` |
-| `desktop/src/components/CaptureComposer.tsx` | 文本快速收入表单（标题可空、Ctrl+Enter 提交、保存反馈） |
-| `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误 |
-| `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠） |
+| `desktop/src/components/CaptureComposer.tsx` | 收入抽屉的普通/密码两种模式：普通模式为文本收入（标题可空、Ctrl+Enter 提交、云端开关默认关闭、保存反馈）；密码模式为「描述 + 密码」，密钥不落 localStorage、成功后立即清空且不渲染云端开关 |
+| `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误、`hasSecret` 的锁形标记（`aria-label="含密码"`，永不显示明文） |
+| `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠）、密码区（显示密码/复制/30 秒自动隐藏、`secret_store_error` 文案）与云策略显示/切换 |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
@@ -36,9 +36,9 @@
 | `desktop/src/components/EmptyState.tsx` | 通用空状态，可选操作按钮 |
 | `desktop/src/floating/FloatingBall.tsx` | 悬浮球：纸质圆圈外观、唤起主窗口、拖动、文件投放（拖入时显示纸签「松开收入」） |
 | `desktop/src/floating/PaperRing.tsx` | 悬浮球外观：11 条纸带绕心互压、全封闭无孔，固定种子生成 SVG，纸纹/手撕边/压叠投影均为 SVG 滤镜；每条纸带带拉扯参数（幅度/延迟/转向），深浅主题各一套纸色 |
-| `desktop/src/hooks/useLibrary.ts` | 全部/分类/叙事视图、类别过滤、列表/搜索（180ms 防抖、上限 50）/选中详情/收入状态机；引用与收入回全部视图 |
+| `desktop/src/hooks/useLibrary.ts` | 全部/分类/叙事视图、类别过滤、列表/搜索（180ms 防抖、上限 50）/选中详情/收入状态机（文本与密码共用写后刷新路径）；引用与收入回全部视图 |
 | `desktop/src/hooks/useLibraryCollections.ts` | 分类计数与最近 200 条叙事资源；按文件页/叙事视图启停，独立错误、刷新与迟到响应失效 |
-| `desktop/src/components/library-workspace/` | `LibraryPage` 三视图组合与收入抽屉、`CategorySidebar` 分类栏、`NarrativeBrowser` 叙事卡片/详情/成员读取、`libraryLabels.ts` 文案过滤 |
+| `desktop/src/components/library-workspace/` | `LibraryPage` 三视图组合、检索方式与标签过滤、收入抽屉；`CategorySidebar` 分类栏；`NarrativeBrowser` 叙事卡片/详情/成员读取；`SemanticHitList` 语义命中列表（相关度 + 命中片段）；`ItemDetailPanel` 详情 + 关联 + 叙事用途 + 纠错；`libraryLabels.ts` 文案过滤 |
 | `desktop/src/library-workspace.css` | 文件检索独立样式：分类三栏、全部/叙事两栏、深色主题、1100–560px 响应式与 reduced-motion |
 | `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
 | `desktop/src/hooks/usePipelineSettings.ts` | 设置打开时读取流水线视图与流水线模型（独立错误）、完整草稿保存、模型保存/清除、迟到读取失效与真实错误 |
@@ -52,7 +52,7 @@
 | `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（69 个文件：68 类型 + `index.ts`），禁止手改；含 `CategorySummary` |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 41） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 55） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
@@ -72,11 +72,15 @@
 - 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标只显示 `counts.running`（真正正在运行的任务数），为 0 时不显示、不再回退失败数；任务中心“进行中”页签同样显示 running 任务数，排队/待重试只进上方统计。运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
 - 文件检索页已按用户确认的原型落地：默认“分类浏览”，另可切换“全部条目”“叙事浏览”；顶部保留 `读取中` / `N 条匹配` / `N 条`（叙事情为 `N 条叙事`），收入控件默认收起到“收入条目”抽屉。分类为三栏（类别/条目/详情），全部为两栏，叙事为“叙事卡片 + 详情”两栏；页签支持左右/Home/End。
 - 分类栏读取 `listCategories` 的真实计数，选择类别后 `searchItems({category})` 在核心查询阶段过滤，关键词仍可在类别内搜索；选中类别后不显示不可信的全局总数。叙事读取 `listNarratives({limit:200,offset:0})`，本地按标题/用途/摘要过滤；成员逐个 `getItem`，有加载/错误重试/缺失条目状态，点击成员回到全部视图与原文。任务 settled、文件/文本收入刷新对应集合，删除成功后刷新分类计数（失败不刷新），切走视图的迟到集合/成员响应作废。
+- 检索方式与标签过滤（2026-12-04，M6 T6.2b）：工具栏有「关键词 / 混合 / 语义」三按钮（`aria-pressed`，默认关键词 = 旧行为）与标签输入（回车 / 失焦按空白拆分提交，全部包含的 AND 过滤）；叙事视图隐藏两者。`useLibrary` 规则：空关键词始终走 `searchItems`；非空关键词 + 混合/语义走 `searchHybrid({limit:20, mode: hybrid|vector})`，命中是 chunk 级，由 `SemanticHitList` 渲染（类型、时间、标题、命中片段、分类、标签、`相关度 x.xxx`，无删除按钮），按 `itemId` 去重计数；`degraded` 时显示 `role=status` 的降级说明。`searchHybrid` 失败进入错误态并保持命中列表形态，**不回退**到关键词结果。标签 / 模式变化立即重读（不经 180ms 防抖）并清掉引用定位；进入叙事视图清空标签；引用跳转（`openItem`）与收入（`captureText`）清掉类别、关键词与标签，保证目标可见。
+- 详情面板（2026-12-04，M6 T6.2c）：`ItemDetailPanel` = `ItemDetail` + 关联条目（`relationsForItem`，显示对端标题、分数、共享分类/标签、语义相似度，可点击跳到对端）+ 所属叙事与用途（`narrativesForItem`，标题 / 用途 / 摘要）+ 分类与标签内联纠错。纠错只提交 `category` 与 `tags`（`expectedRevision` 取当前 revision），成功以核心写后读回的 `LibraryItem` 为准（`useLibrary.applyUpdatedItem` 放回详情、列表条目与命中，不重读），并提示「流水线不会再覆盖此分类」（核心的人工分类锁）；`revision_conflict` 提示后由上层重读详情，其他错误保留草稿。关联 / 叙事两路独立状态机（`useItemContext`），同一条目被重新读取时两路各重读一次。
 - 真实实现位于 `components/library-workspace/` 与 `library-workspace.css`；原型 HTML 与验收截图已按用户要求在交付后移除，仅保留实现、测试与审查记录。
 
 ### 文件收入与拖放
 
 - 文本：`CaptureComposer` → `useLibrary.captureText` → 清空查询、新条目置顶、选中该条目并再读一次 `searchItems("")`；空文本在本地报错，Ctrl+Enter 提交。
+- **云策略显式开关（2026-12-04，M3 T3.4 审查）**：`CaptureComposer` 在标题之后、提交按钮之前渲染复选框 `#capture-cloud`（「允许云端模型处理这条内容」）。核心自 T3.4 起把新收入缺省为 `local_only`，因此该框**默认不勾选**、不勾选时**不传** `cloudPolicy`（由核心缺省生效）；勾选时传 `cloudPolicy: "cloud_allowed"`。收入成功后连同草稿一起复位，下一条不会继承上一次的选择；收入失败或本地校验失败时保留勾选，便于改正后重试。
+- **密码收入模式（2026-12-04，M3 T3.6）**：抽屉顶部有「普通 / 密码」两个 `aria-pressed` 按钮（`role="group"`，键盘可达）。密码模式下：描述复用 `#capture-text`（label「描述」）、标题 `#capture-title`、密钥 `#capture-secret`（`type="password"`、`autoComplete="new-password"`）；提交调 `useLibrary.captureSecret` → `bridge.captureSecret({ description, secret, title })`，**不传** `cloudPolicy` / `securityLevel`（核心缺省 `private + local_only`），错误走 `describeError`。密码模式**不渲染** `#capture-cloud`；普通模式复选框行为不变。密码只存在于组件 state，不写 `localStorage`，提交成功后立即清空；失败保留草稿便于重试。切换模式清空错误与反馈，切回普通模式立即清空密钥输入。
 - 文件选择：仅非 Mock 模式渲染“选择文件…”，点击后 `bridge.pickFiles()` → `fileDrop.capturePaths(paths)`，`picking` 期间按钮禁用。
 - 拖放：`useFileDrop` 只在 `runtime === "tauri"` 时注册 `getCurrentWebview().onDragDropEvent`；`enter/over` 显示投放覆盖层，`drop` 后交给 `captureDroppedPaths` 逐个 `captureFile`。
 - 收入成功后的联动（`App` 的 `useFileDrop` 回调）：刷新列表与任务、打开任务中心、切到文件检索页、选中首个条目，并在 2500ms 后再刷新列表与详情以显示解析正文；失败只显示首个错误，不会标记成功。
@@ -86,6 +90,9 @@
 ### 条目详情
 
 - `ItemDetail` 在类别之后、保存方式之前显示格式徽标：`formatLabel(item.format)` 命中固定中文标签（PDF/Word/Excel/PPT/HTML/Markdown/JSON/文本/图片/音频/视频），未知非空 token 转大写，缺省/`null`/空串不渲染；`.detail-format` 目前没有专属样式，视觉上仍是普通文本。
+- **密码显示（2026-12-04，M3 T3.6）**：`hasSecret` 且提供了 `onRevealSecret`（`ItemDetailPanel` 缺省接 `bridge.revealSecret`）时显示「密码」区与「显示密码」。点击后本地解密，明文只进入 `SecretSection` 的组件 state 并渲染在一个文本节点，同时出现「复制」（`navigator.clipboard.writeText`，不可用或失败时给出 `role="alert"` 的可见提示，不把明文拼进错误）与「隐藏」。**30 秒**后、切换条目或关闭详情自动隐藏；切换/卸载同时清理自动隐藏定时器并作废在途解密（`useRequestGuard`），上一条的明文不会写进新条目。`secret_store_error` 按 `error.details.reason` 给可读文案：`no_secret` →「这条记录没有保存密码」、`decrypt_failed` →「密码解密失败，数据可能被改动」、`key_unavailable` →「本机保险箱密钥不可用」，其它原因走 `describeError` 兜底。明文不进 URL / `localStorage` / console / DOM 属性。
+- **云策略（2026-12-04，M3 T3.6）**：详情显示「当前策略：本地处理 / 允许云端模型处理」；`editable && onUpdateItem` 时提供复选框，提交 `updateItem({ itemId, expectedRevision, cloudPolicy })`。成功以核心写后读回的 `LibraryItem` 走既有 `onItemUpdated` 回填（`LibraryPage` → `useLibrary.applyUpdatedItem` + 刷新分类/叙事集合）。`securityLevel === "private"` 时控件禁用并说明「私密条目只能在本地处理」（界面不提供放宽入口）。`revision_conflict` 沿用 T6.2c 文案「条目已被更新，已重新读取，请重试」、保留用户选择并触发上层重读详情；其它失败回退原策略并显示真实错误。
+- 列表卡片对 `hasSecret` 条目显示锁形标记（`role="img"` + `aria-label="含密码"`），卡片与列表永不显示密钥明文。
 - 列表卡片显示类型、时间、标题、摘要、类别、格式与标签，并保留删除入口；`ItemList` 支持按当前类别显示无条目空态，不混淆关键词无结果与整个信息库为空。
 
 ### Agent 对话与流式
@@ -105,10 +112,11 @@
 ### 任务中心
 
 - `useJobs` 在面板关闭时每 4s、打开时每 1.5s 拉取 `listJobs({ limit: 100 })` 与 `jobCounts()`；`runtime !== "tauri"` 时不轮询，直接置 `ready` 且无任务。
-- 仅在任务“首次观察之后由非 succeeded 变为 succeeded”时触发 `onSettled`（`App` 用它刷新列表与详情），首次看到的历史任务不触发。
+- 仅在任务“首次观察之后由非 succeeded 变为 succeeded”时触发 `onSettled`（`App` 用它刷新列表与详情），首次看到的历史任务不触发。2026-12-04 起「新观察到的任务已经是 succeeded」也会触发（每轮轮询至多一次、取列表首个），否则流水线在轮询间隔内完成时列表与分类计数不会刷新。
 - `TaskCenter` 按 `itemId` 聚合任务卡：同一条目的解析/嵌入/流水线/记忆任务合并为一张卡，类型徽标按最差状态着色、同类任务折叠 `×N`；`itemId` 为空的维护任务每个 job 单独成卡。组状态优先级 `running > queued > retry_wait > failed > cancelled > succeeded`，进度取组内平均，组内按 `updatedAt`/id 倒序、组间按最新更新时间倒序。
 - 三个筛选（进行中/失败/全部，失败含 `cancelled`）按聚合组过滤；顶部五状态计数仍从 `jobCounts` 按任务计，footer 明示“同一条目的任务已合并为一张卡片”；进行中卡片可批量取消 active job，失败/已取消卡片可批量重试 retryable job。
 - 点“详情”打开模态窗（`role="dialog"`）：左侧列出该条目全部任务（类型/状态/尝试/更新时间），右侧复用 `JobDetailsPanel` 展示选中任务详情；默认加载最新任务，按 jobId 缓存，加载/错误/重试沿用详情组件的 state；轮询刷新不清空模态窗，组从列表消失时自动关闭。
+- 进行中的任务详情自动重读（2026-12-04，M6 T6.4）：选中的任务详情已到达且状态为 `queued` / `running` / `retry_wait` 时，`useJobDetailsCache` 每 `JOB_DETAILS_POLL_MS = 1500` 静默重读一次（不切到 loading、不闪烁；瞬时失败保留上一份详情，下一轮重试；同一任务同一时刻只有一个在途请求），进入终态、关闭模态窗、切换任务或卸载即停止。`pipeline == null` 时 `JobDetailsPanel` 按任务类型与状态区分文案：流水线任务排队/待重试显示「尚未开始，工序记录会在开始后出现」、运行中显示「正在运行，工序记录会在完成后出现」，其余才是「该任务不是流水线任务」。
 - Escape 两级关闭（先模态窗、再任务中心），遮罩点击分别关闭；打开聚焦关闭按钮、关闭回焦“详情”按钮。模态窗没有焦点陷阱（已知限制）。`itemId` 为空时卡片不显示“查看条目”。
 - 详情只调用 `getJobDetails`，不重试任务、不执行模型；切换/关闭使迟到响应失效。
 - 模态窗顶部新增“叙事”区：打开时按 `itemId` 调 `narrativesForItem`，展示该条目的叙事标题、用途、状态与成员数；空态提示需要允许云端、配置流水线模型并重跑流水线；读取失败可单独重试叙事，不重试任务。轮询刷新不清空；无 itemId 的维护任务提示“不属于信息条目”。
@@ -130,9 +138,9 @@
 ### 桥接接口与实现选择
 
 - `createDesktopBridge` 以 `"__TAURI_INTERNALS__" in window` 判定：Tauri 用 `TauriDesktopBridge`，否则 `MockDesktopBridge`（默认 `seed: true`、`latencyMs: 120`）。
-- `DesktopBridge` 共有 51 个方法（49 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。本轮新增 `getVectorRebuildProgress` 与右上角进度胶囊；错误码原样透传，不在 UI 层伪造默认设置或任务日志。
-- Mock：内存条目、会话、分类与显式演示叙事；分类从当前条目派生，文本收入默认“笔记”，叙事分页/按条目反查并随删除清理成员，不暗示真实 Worker 或模型结果。`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`。
-- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 49 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
+- `DesktopBridge` 共有 58 个方法（56 数据 + 2 窗口），全部异步，失败抛 `DesktopBridgeError`。2026-12-04 新增 `searchHybrid` / `semanticEntitySearch` / `updateItem` / `relationsForItem` 四个方法（Tauri 侧原样转发 `{ input }` / `{ itemId }`，校验与降级语义归核心），`searchItems` 的入参类型新增可选 `tags`；同日（T3.5）新增 `captureSecret` / `updateSecret` / `revealSecret` 三个密码方法，`revealSecret` 是唯一返回明文的方法，`DesktopBridgeError` 增加可选 `details`（承载核心 `IwError.details`，如 `secret_store_error` 的 `{ reason }`）。错误码原样透传，不在 UI 层伪造默认设置或任务日志。T3.6 已把 `hasSecret` 接到列表锁形标记与详情「显示密码」，并在详情新增云策略显示/切换（`updateItem`）。
+- Mock：内存条目、会话、分类与显式演示叙事；分类从当前条目派生，文本收入默认“笔记”，叙事分页/按条目反查并随删除清理成员，关联由共享分类/标签从当前条目派生（`score` 固定 0.4、`semanticSimilarity` 恒 null、仅内存），`searchItems` 的标签为全部包含且忽略大小写；均不暗示真实 Worker 或模型结果。`agentStart` 把演示回答切成最多 8 段 `text` 事件并前置两个 `tool` 事件；`captureFile`、任务与文件选择器明确拒绝或返回空；数据目录固定为 `mock://memory/infoworld`。密码：`captureSecret` 把描述当普通条目（可列表/检索，缺省 `private + local_only`），明文只存在实例内的 `secrets` Map（`revealSecret` 是唯一出口，不落 `localStorage`），`updateSecret` 只在前移描述时 bump revision；没有密钥时抛 `secret_store_error` 且 `details.reason = "no_secret"`。
+- Tauri：`invoke(command, args)` 同名转发到进程内 `IwCore`，不再启动 Python sidecar 或使用命名管道。全部 56 个数据方法使用 generated DTO 直连核心，`pickFiles`/`openMainWindow` 保留为纯窗口能力。结构化非空 code 原样保留并附 `details`，空 code 回退 `core_error`，非结构化异常归 `core_unavailable`；`info` 声明 `storage: "local-core"`、`persistence: true`。
 
 ## 不变量与安全约束
 
@@ -141,6 +149,9 @@
 - 不伪造成功：核心/连接错误一律抛出并展示；收入成功文案区分“已保存”与“开发模式，仅当前会话”。
 - 本机路径：只接受拖放或文件选择器给出的绝对路径，界面不提供目录、通配符或任意路径输入；`ItemDetail` 只对 `file` 来源默认折叠本机路径，`text` 的 `inline:` 地址不渲染。
 - 收入失败不丢条目：解析任务失败时条目与来源仍可列出与查看，任务中心显示稳定错误码。
+- 密码保险箱界面：`revealSecret` 是唯一能拿到明文的桥接方法，界面只在 `ItemDetail` 的 `SecretSection` 里持有明文；明文只出现在点击「显示密码」后的一个文本节点，**不写 URL / `localStorage` / console / `data-*` / `aria-*` / 日志**。明文 30 秒后、切换条目或关闭详情即丢弃并清理定时器；「复制」失败只提示无法访问剪贴板，不把明文拼进错误文案。
+- 密码收入缺省安全：密码模式不渲染云端开关、不传 `cloudPolicy`（核心缺省 `private + local_only`）；密码只存在于收入表单 state，成功后立即清空。`private` 条目的云策略控件禁用并说明只能在本地处理，界面不提供放宽 `private + cloud_allowed` 的入口（核心仍会拒绝）。
+- 云策略写入使用 `expectedRevision`：`revision_conflict` 保留用户选择并提示重试，不伪造成功；成功后只以核心写后读回的 `LibraryItem` 回填详情与列表。
 - 旧请求必须失效：卸载、新对话、切换历史会话都先递增 `requestRef` 并取消运行，避免旧回答或旧列表写入新状态。
 
 ## 已知限制
@@ -154,15 +165,18 @@
 - 与设计差异：Agent 输入区文案曾写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊；M7 界面已接历史会话，文案以实际组件为准。
 - Mock 无文件收入、无后台任务、无真实模型调用：相关按钮在 Mock 下隐藏或明确拒绝，不能据此判断真实链路。
 - 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
+- 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
 
 ## 测试
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
 | `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入抽屉与文本/文件收入、关键词过滤与清除、列表错误重试、任务中心/设置、页签键盘切换、引用跳转与超出 50 条目标、删除回退/失败保留、分类/叙事集合刷新 |
-| `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 19：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量 |
-| `desktop/src/components/ItemList.test.tsx` | 5：类别/格式展示、类别空态、删除确认与错误、原有无结果语义 |
-| `desktop/src/hooks/useLibrary.test.tsx` | 7：初始分类视图、类别立即过滤、视图/openItem/captureText 语义、删除/刷新保留类别、引用 pinned 与迟到响应 |
+| `desktop/src/components/CaptureComposer.test.tsx` | 8：普通模式 4 项（默认不勾选不传 `cloudPolicy`、勾选传 `cloud_allowed` 且成功后复位（含第二条不继承）、空文本不调桥接且保留勾选、桥接报错显示真实错误并保留草稿）+ 密码模式 4 项（提交 `captureSecret` 不传 `cloudPolicy`、密钥框 `type=password`/`autoComplete=new-password`、成功后清空描述与密钥、不渲染 `#capture-cloud`、切换模式清空密钥与错误、缺字段不调桥接、失败保留输入） |
+| `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 28：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、密码模式提交走 `library.captureSecret` 并 `collections.refresh()`、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量；检索方式切换与 `aria-pressed`、标签提交、命中列表渲染与选中、降级提示、叙事视图隐藏控件、详情面板关联与纠错回填、真实 `useLibrary` 接线 |
+| `desktop/src/components/ItemList.test.tsx` | 7：类别/格式展示、类别空态、删除确认与错误、原有无结果语义、`hasSecret` 锁形标记（`aria-label="含密码"`）与普通条目无标记、卡片文本不含明文 |
+| `desktop/src/hooks/useLibrary.test.tsx` | 19：初始分类视图、类别立即过滤、视图/openItem/captureText 语义、`captureSecret` 走同一刷新路径（回到 all、置顶并选中密码条目）、删除/刷新保留类别、引用 pinned 与迟到响应 |
+| `desktop/src/components/library-workspace/ItemDetailPanel.test.tsx` | 6：关联与叙事接线、纠错缺省走 `bridge.updateItem`、自定义回调与 `editable` 覆盖、同条目重读刷新上下文、密码缺省走 `bridge.revealSecret`、云策略缺省走 `bridge.updateItem` 并回传写后条目 |
 | `desktop/src/hooks/useLibraryCollections.test.tsx` | 8：集合启停、最近 200 条叙事、独立错误、refresh 规则、禁用 no-op 与分类/叙事迟到响应失效 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置 |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
@@ -172,13 +186,13 @@
 | `desktop/src/components/TaskCenter.test.tsx` | 25：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃 |
 | `desktop/src/hooks/useJobs.test.tsx` | 3：轮询 settled、读取失败重试、runningCount 与 activeCount 区分 |
 | `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、模型读取失败隔离、保存后使用核心视图、模型保存成功/失败/保存中抑制、失败与重试、迟到读取失效 |
-| `desktop/src/components/ItemDetail.test.tsx` | 文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”） |
+| `desktop/src/components/ItemDetail.test.tsx` | 31：文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”）、分类/标签纠错；密码显示（`hasSecret` 门控、明文与复制、剪贴板不可用提示、`vi.useFakeTimers()` 驱动 30 秒自动隐藏、切换条目/卸载清理定时器、`secret_store_error` 三种 `reason` 文案与兜底、明文不写 `localStorage`/console/DOM 属性）；云策略（normal 切换并回填、private 禁用、`revision_conflict` 保留选择、其它失败回退） |
 | `desktop/src/floating/FloatingBall.test.tsx` | 3：点击唤起主窗口、纸质圆圈渲染且无旧快速收入入口、文件拖放收入计数 |
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
 | `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
-| `desktop/src/bridge/MockDesktopBridge.test.ts` | 29：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界 |
-| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 20：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常 |
+| `desktop/src/bridge/MockDesktopBridge.test.ts` | 39：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（描述可检索、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`） |
+| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 25：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传） |
 
 2026-12-02 文件检索真实页面落地验证：`npm test` **20 文件 / 218 passed / 0 failed**，`npm run typecheck` 与 `npm run build` 通过（仅既有 Tauri dynamic-import 警告）；`scripts\check.cmd` workspace **1674 passed / 0 failed / 0 ignored**，桌面 Rust **20 passed**。最终 Vite 构建 + Chromium 的临时 `target/validate-library-ui.mjs` **14 项断言通过**，覆盖分类计数/过滤/类别内搜索、叙事成员、成员跳回、收入抽屉、深色主题与 760px 无横向溢出；应用脚本/console 错误为 0（另有既有 `/favicon.ico` 404，与本轮无关）。截图已在人工核对后按用户要求删除；这不是 Tauri WebView 验收。
 
@@ -187,6 +201,34 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-04（M3 T3.7）：真实 Tauri WebView 验收密码闭环与「新收入默认 `local_only`」。`desktop/e2e/scenarios/07-secret-vault.mjs`（12 步）用固定唯一密钥 `Zq7-e2e-secret-needle-9f3a`：密码模式收入（断言密码模式不渲染 `#capture-cloud`、`#capture-secret` 为 `type=password` / `autoComplete=new-password`、`#capture-text` 的 label 为「描述」、成功后清空输入）→ 列表锁标 `aria-label="含密码"` 且卡片文本与摘要不含密钥（摘要来自描述）→ 用描述里的独特词检索命中 → 打开详情断言 `secret-plaintext` 不存在、`page.content()` 无密钥，点「显示密码」后明文等于密钥，点「复制」出现「已复制到剪贴板」（WebView 剪贴板不可用时接受「无法访问剪贴板」，本次实走已复制）→ 云策略「本地处理」且开关禁用 → 切到其他条目再回来明文消失 → 任务详情四道工序中 `semantic_classification` 为 `skipped` 且结果 JSON 含 `cloud_policy_denied`、fake provider 分类调用数 8→8；再验默认本地（普通收入不勾云端）分类 skipped 且 8→8，勾选云端后 succeeded 且 8→9。全程断言页面文本 / DOM 源 / `localStorage`（0 个键保持不变）/ console error 无密钥。`run.mjs` 的场景 state 增加 `providerBaseUrl`，`ctx` 增加只读 `providerStats()`（`fetch` `/healthz`）与 `consoleErrorTexts()`。涉及 `desktop/e2e/{run.mjs,README.md,scenarios/07-secret-vault.mjs}`；验证：真实 WebView `cmd /c scripts\e2e-webview.cmd` 连续两次 exit 0、**7/7 场景通过**，`target/e2e/report.json` 的 `ok=true`、`consoleErrors=[]`、`warnings=[]`、`http404=[]`。
+  - 已知限制：30 秒自动隐藏的「到时」行为未在 E2E 等待（只验切换条目 / 卸载）；剪贴板失败分支只按文案接受，本次实走「已复制到剪贴板」；`key_unavailable`（DPAPI 不可用）与真实解密失败仍只在单测覆盖。
+
+- 2026-12-04（M3 T3.6）：桌面 UI 接通密码保险箱与云策略。`CaptureComposer` 增加「普通 / 密码」模式（`role="group"` + 两个 `aria-pressed` 按钮，键盘可达）：密码模式描述复用 `#capture-text`（label「描述」）、标题 `#capture-title`、密钥 `#capture-secret`（`type="password"`、`autoComplete="new-password"`），提交经 `useLibrary.captureSecret` → `bridge.captureSecret({ description, secret, title })`，不传 `cloudPolicy`/`securityLevel`（核心缺省 `private + local_only`），不渲染 `#capture-cloud`；明文不写 `localStorage`、成功后立即清空，失败保留草稿，切换模式清空错误/反馈并在切回普通模式时清空密钥。`ItemDetail` 新增密码区（`hasSecret` + `onRevealSecret`）：经 `ItemDetailPanel` 缺省的 `bridge.revealSecret` 本地解密，显示明文与「复制」（剪贴板不可用给出可见提示），30 秒 / 切换条目 / 卸载自动隐藏并清理定时器、作废在途解密，`secret_store_error` 按 `details.reason` 给三种可读文案；明文只在组件 state，不进 URL / `localStorage` / console / DOM 属性。同文件新增云策略显示与复选框（`updateItem({ itemId, expectedRevision, cloudPolicy })`，成功经 `onItemUpdated` 回填，`securityLevel === "private"` 禁用并提示，`revision_conflict` 保留选择并触发详情重读）。`ItemList` 对 `hasSecret` 显示 `role="img"` + `aria-label="含密码"` 的锁形标记。`useLibrary` 新增 `captureSecret`，并抽出 `commitCapturedItem` 让文本与密码收入共用同一刷新路径；`LibraryPage` 接线并 `collections.refresh()`。新增 `.capture-mode-*`、`.capture-secret-*`、`.item-card-secret`、`.detail-secret-*`、`.detail-cloud-*` 样式。涉及 `desktop/src/components/{CaptureComposer,ItemDetail,ItemList}.tsx`、`desktop/src/components/library-workspace/{LibraryPage,ItemDetailPanel}.tsx`、`desktop/src/hooks/useLibrary.ts`、`desktop/src/styles.css` 与上述测试文件。验证：`npm test` **26 文件 / 343 passed**（较 T3.5 的 319 增加 24 项）、`npm run typecheck` exit 0；真实 Tauri WebView 的密码闭环与 E2E 场景 07 属 T3.7，未在本轮验收。
+  - 已知限制：真实 WebView 的剪贴板权限、30 秒自动隐藏时序与 DPAPI 失败（`key_unavailable`）未实机验证；`updateSecret`（改描述/换密钥）尚无界面入口，密码条目的描述与密钥纠错属后续任务。
+
+- 2026-12-04（M3 T3.5）：桥接层补齐三个密码方法（UI 属 T3.6，本轮不改任何界面行为）。`DesktopBridge` 新增 `captureSecret`（`CaptureSecretInput` → `CaptureSecretResult`）、`updateSecret`（`UpdateSecretInput` → 读回 `LibraryItem`）、`revealSecret`（`itemId` → `RevealSecretResult`，唯一返回明文的方法）；`TauriDesktopBridge` 用 `this.call` 同名转发 `{ input }` / `{ itemId }`；`MockDesktopBridge` 为**仅内存**实现——描述当普通条目（可列表/检索，缺省 `private + local_only`），明文只存实例内的 `secrets` Map（不落 `localStorage`、不进入条目正文），`revealSecret` 是唯一出口，`updateSecret` 只在改描述时前移 revision 与 `updatedAt`，没有密钥时抛 `secret_store_error` + `details.reason = "no_secret"`；`bridgeStub` 同步三个默认桩。`DesktopBridgeError` 增加可选 `details` 并承载核心 `IwError.details`（`TauriDesktopBridge.mapInvokeError` 原样透传，`core_error`/`core_unavailable` 仍无 details）。同轮修复 T3.2 遗留的 typecheck 失败：所有构造 `LibraryItem` 的 mock/fixture/stub 与 `useLibrary` 的检索命中占位补 `hasSecret`（普通条目 `false`，命中占位不代表真实锁状态，界面不得据此判断密码），`npm run typecheck` 由红转绿。涉及 `desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test}.ts`、`desktop/src/bridge/{MockDesktopBridge,TauriDesktopBridge}.test.ts`、`desktop/src/test/bridgeStub.ts`、`desktop/src/{app,components,floating,hooks,lib}/**`（仅补 `hasSecret` 字段）；验证：`npm test` **26 文件 / 319 passed**（新增 3 条桥接用例）、`npm run typecheck` 通过。
+
+- 2026-12-04（M3 T3.4 审查，主代理修）：补上桌面缺失的「显式允许云端处理」入口。核心把新收入缺省改为 `local_only` 后，桌面 `capture_text` 传的 `cloud_policy` 一直是 `None`，等于分类 / 叙事工序全部 `cloud_policy_denied` 跳过；主代理复跑真实 WebView E2E 证实场景 02 因此失败（详情永远等不到模型分类与标签）。修法：`CaptureComposer` 新增复选框 `#capture-cloud`（默认不勾选、不勾选不传字段、成功后复位、失败保留），`styles.css` 加 `.capture-cloud-toggle`；E2E 场景 02 / 06 收入前勾选该框。新增 `CaptureComposer.test.tsx` 4 项。涉及 `desktop/src/components/{CaptureComposer.tsx,CaptureComposer.test.tsx}`、`desktop/src/styles.css`、`desktop/e2e/scenarios/{02-capture,06-auto-refresh-after-settle}.mjs`；验证：`npm test` **26 文件 / 316 passed**、真实 WebView `node desktop/e2e/run.mjs` **6/6 场景通过**（`consoleErrors` 为空）。`npm run typecheck` 仍因 T3.2 遗留的 `LibraryItem.hasSecret` 缺失而红，属 T3.5 范围。
+  - 已知限制：详情页还没有云策略显示与切换入口（属 T3.6）；没有全局默认设置，用户只能在每次收入时勾选。
+
+- 2026-12-04（M6 T6.3 / T6.4）：真实 WebView E2E 扩到 6 个场景并修掉它发现的任务详情缺陷。T6.3：`desktop/e2e/scenarios/` 新增 `04-search-modes-and-tags`（检索方式三按钮、命中列表的相关度与片段、标签 AND 过滤、叙事视图隐藏控件）、`05-detail-context-and-correction`（关联跳转、叙事用途、分类/标签纠错、人工锁在流水线任务完成后仍保留用户写入的分类）、`06-auto-refresh-after-settle`（收入后不切视图等列表自动重读模型分类/标签）；`run.mjs` 的 `ctx` 增加 `itemCards()` / `taskCounts()`。T6.4：详情模态窗对进行中的任务每 1.5 s 静默重读（终态 / 关闭 / 切换即停），`JobDetailsPanel` 区分「流水线任务尚未开始 / 正在运行」与「不是流水线任务」；场景 02 改为收入后立即打开详情、不关窗等四道工序出现。主代理把 `TaskCenter.test.tsx` 的 `jobDetails()` 缺省来源改为终态任务，使「读取次数」类断言不受轮询影响（轮询本身由 `useJobDetailsCache.test.tsx` 的 7 个用例覆盖）。涉及 `desktop/e2e/**`、`desktop/src/hooks/{useJobDetailsCache.ts,useJobDetailsCache.test.tsx}`、`desktop/src/components/{JobDetailsPanel.tsx,TaskCenter.test.tsx}`；验证：`npm test` **25 文件 / 312 passed**、`npm run typecheck` 通过；真实 WebView `node desktop/e2e/run.mjs` **6/6 场景通过**、`consoleErrors` 为空。
+  - 已知限制：收入后 `useLibrary` 强制切到「全部条目」，分类侧栏只在其他视图渲染，所以「不切换视图」与「侧栏计数 +1」无法同时观察（E2E 先验列表自动重读，再切一次分类视图读计数）；原生文件对话框、安装包 / 签名、Agent 流式、设置页、布局与主题仍不在 E2E 覆盖内。
+
+- 2026-12-04（M6 T6.2b / T6.2c + 主代理接线）：文件检索页接入语义层入口。T6.2b：`useLibrary` 新增 `searchMode`（`keyword`/`hybrid`/`semantic`，默认关键词）、`tags`、`hits`、`degraded`；`LibraryPage` 工具栏加检索方式三按钮与标签输入；新 `SemanticHitList` 渲染 chunk 级命中（相关度 + 命中片段）。T6.2c：`ItemDetail` 新增可选的关联区、叙事用途区与分类/标签内联纠错；新 `useItemContext`（两路独立状态机 + 请求守卫）与 `ItemDetailPanel`（接线）。主代理接线：`LibraryPage` 用 `ItemDetailPanel` 替换 `ItemDetail`（`onOpenItem` 跳对端、`onItemUpdated` → `useLibrary.applyUpdatedItem` + 刷新分类 / 叙事集合）；`useLibrary` 新增 `applyUpdatedItem`（写后条目放回详情 / 列表 / 命中，不重读），`openItem` / `captureText` 清掉标签过滤；`useItemContext` 增加 `reloadToken`，同一条目被重新读取时重读关联与叙事。涉及 `desktop/src/hooks/{useLibrary,useItemContext}.ts`、`desktop/src/components/{ItemDetail.tsx,library-workspace/*}`、`desktop/src/styles.css`、`desktop/src/bridge/DesktopBridge.ts`（`searchItems` 注释澄清）；验证：`npm test` **24 文件 / 302 passed**、`npm run typecheck` 通过；真实 Tauri WebView 未验收（T6.3）。
+  - Mock 差异：`MockDesktopBridge` 的 `limit` 越界夹取、空白 query 不过滤（核心分别是 `validation_error` 与 `invalid_query`），UI 错误分支不能依赖 Mock 行为。
+  - `UpdateItemInput.summary` 核心会写入存储元数据，但桌面 `LibraryItem` 没有该字段，写后无法回显。
+
+- 2026-12-04（M6 T6.2a 桥接层）：只做后端与桥接，未改 UI 组件（接线属 T6.2b / T6.2c）。`DesktopBridge` 新增 `relationsForItem(itemId)`，`searchItems` 入参类型新增可选 `tags: string[]`（`TauriDesktopBridge` 只在显式给出时传 `tags`，省略保持旧 `{query,limit,category?}` 形状）；`MockDesktopBridge` 从内存条目派生关联（共享分类/标签、`score` 固定 0.4、`semanticSimilarity` 恒 null、仅内存不持久化、未知条目空数组），`searchItems` 支持全部包含且大小写不敏感的标签过滤；`bridgeStub` 补 `relationsForItem` 空桩；契约门禁命令数 54 → 55。涉及 `desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test}.ts`、`desktop/src/bridge/{MockDesktopBridge,TauriDesktopBridge}.test.ts`、`desktop/src/test/bridgeStub.ts`；验证：`npm test` **22 文件 / 259 passed**、`npm run typecheck` 通过；真实 Tauri WebView 未验收。
+
+- 2026-12-04（M6 T6.1b）：桥接层补齐 T6.1 注册的三个 command——`DesktopBridge` 新增 `searchHybrid` / `semanticEntitySearch` / `updateItem`（类型从 `./types` 导入），`TauriDesktopBridge` 按 `this.call<T>("cmd", { input })` 原样转发，`MockDesktopBridge` 提供**仅内存、不持久化**的实现（混合检索是标题/正文/标签/分类的子串匹配、`degraded` 恒 false、分数固定 1；实体检索从内存条目派生分类/标签 label 与 `itemCount`、`narrative` 恒空、身份标为 `mock`/`mock-lexical`；纠错按核心顺序报 `item_not_found` → `revision_conflict` → 未知 `cloudPolicy` 的 `validation_error`，只写出现的字段并 `revision + 1`）。契约门禁 `commandContract.test.ts` 的命令数 51 → 54。涉及 `desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test}.ts`、`desktop/src/bridge/{MockDesktopBridge,TauriDesktopBridge}.test.ts`、`desktop/src/test/bridgeStub.ts`；验证：`npm test` **22 文件 / 255 passed**、`npm run typecheck` 通过。
+  - 有意的 Mock 差异（注释已写明）：`limit` 越界夹取、空白 query 不过滤（核心分别是 `validation_error` 与 `invalid_query`）；未知 `mode` / `kind` / `cloudPolicy` 明确报错。UI 的错误分支不能依赖 Mock 行为。
+  - `UpdateItemInput.summary` 核心会写入存储元数据，但桌面 `LibraryItem` 没有该字段，写后无法回显；T6.2 若要在详情页展示摘要需先补 DTO。
+
+- 2026-12-04（M4 T4.2 / M6 T6.0）：`relation_build` 新增的三个语义通道选项（`semantic_candidates` 20 / `semantic_min_similarity` 0.7 / `semantic_weight` 0）随核心 definitions 自动出现在流水线设置页；`MockDesktopBridge.test.ts` 的 `stages[1].options` 断言改为跟随 fixture 默认值。修复任务完成后列表与分类 / 叙事计数不刷新的缺陷：`useJobs` 现在对「新观察到的 succeeded 任务」也触发一次 `onSettled`（每轮轮询至多一次，取列表首个），此前只在「先看到非 succeeded、再变 succeeded」时触发，流水线在轮询间隔内完成时刷新被漏掉。涉及 `desktop/src/hooks/{useJobs.ts,useJobs.test.tsx}`、`desktop/src/bridge/MockDesktopBridge.test.ts`；验证：`npm test` **22 文件 / 250 passed**、`npm run typecheck` 通过；真实 Tauri WebView 未验收（E2E 场景仍用切页强制重读）。
+
+- 2026-12-03（审查修正）：`test/bridgeStub.ts` 的注释"三个内置工序"改为四个（代码与 fixture 本就是四工序）。涉及 `desktop/src/test/bridgeStub.ts`；验证：`npm test` **22 文件 / 246 passed**、typecheck 通过。
 
 - 2026-12-03（审查修正）：`test/bridgeStub.ts` 的注释"三个内置工序"改为四个（代码与 fixture 本就是四工序）。涉及 `desktop/src/test/bridgeStub.ts`；验证：`npm test` **22 文件 / 246 passed**、typecheck 通过。
 

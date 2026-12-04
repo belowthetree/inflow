@@ -1,18 +1,20 @@
 use super::agent::{handle_agent_ask, handle_agent_audit};
 use super::args::{
-    AgentCommand, Cli, Command, IndexCommand, McpCommand, McpServeArgs, MemoryCommand,
-    ModelCommand, RagCommand,
+    AgentCommand, Cli, Command, EntitiesCommand, IndexCommand, McpCommand, McpServeArgs,
+    MemoryCommand, ModelCommand, RagCommand,
 };
 use super::capture::{handle_add, handle_add_text, handle_add_url, handle_list, handle_show};
+use super::entities::handle_entities_search;
 use super::index_rag::{
     handle_index_pending, handle_index_rebuild, handle_index_status, handle_index_vectors,
     handle_rag_configure, handle_rag_settings, handle_rag_status,
 };
 use super::jobs::{handle_cancel, handle_jobs, handle_process, handle_retry};
 use super::memory::{
-    handle_memory_audit, handle_memory_completeness, handle_memory_composition,
-    handle_memory_demands, handle_memory_find, handle_memory_overview, handle_memory_read,
-    handle_memory_settings, handle_memory_status, handle_memory_update_settings,
+    handle_memory_audit, handle_memory_clear_behavior, handle_memory_completeness,
+    handle_memory_composition, handle_memory_demands, handle_memory_find, handle_memory_overview,
+    handle_memory_read, handle_memory_settings, handle_memory_status,
+    handle_memory_update_settings,
 };
 use super::models::{
     handle_models_download, handle_models_import, handle_models_list, handle_models_status,
@@ -224,6 +226,12 @@ pub(super) fn dispatch(
             handle_memory_update_settings(args, core, json, out)
         }
         Command::Memory(MemoryCommand::Audit(args)) => handle_memory_audit(args, core, json, out),
+        Command::Memory(MemoryCommand::ClearBehavior(args)) => {
+            handle_memory_clear_behavior(args, core, json, out)
+        }
+        Command::Entities(EntitiesCommand::Search(args)) => {
+            handle_entities_search(args, core, json, out)
+        }
         Command::Models(ModelCommand::Status) => handle_models_status(core, json, out),
         Command::Models(ModelCommand::List) => handle_models_list(core, json, out),
         Command::Models(ModelCommand::Download(args)) => {

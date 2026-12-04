@@ -138,6 +138,32 @@ impl InfoPort for FakeInfo {
         ));
         self.update_result.lock().expect("update lock").clone()
     }
+
+    fn list_categories(&self) -> Result<Value> {
+        Ok(json!({"categories": []}))
+    }
+
+    fn narratives_for_item(&self, item_id: &str) -> Result<Value> {
+        Ok(json!({"item_id": item_id, "narratives": []}))
+    }
+
+    fn relations_for_item(&self, item_id: &str) -> Result<Value> {
+        Ok(json!({"item_id": item_id, "relations": []}))
+    }
+
+    fn semantic_entity_search(&self, query: &str, kind: &str, _limit: u32) -> Result<Value> {
+        Ok(json!({
+            "query": query,
+            "kind": kind,
+            "provider_id": "local_hashing",
+            "model": "hashing-v2",
+            "dimensions": 512,
+            "total": 0,
+            "hits": [],
+            "degraded": false,
+            "degraded_reason": null,
+        }))
+    }
 }
 
 struct FakeMemory {
@@ -1110,6 +1136,153 @@ fn llm_memory_tools_use_the_memory_scope_and_audit_whitelist() {
     assert!(!rendered.contains("private keyword"));
 }
 
+// ----------------------------------------------------------------------
+// conversation history
+// ----------------------------------------------------------------------
+
+fn history_message(role: &str, content: &str) -> JsonMap {
+    let mut message = JsonMap::new();
+    message.insert("role".to_owned(), Value::String(role.to_owned()));
+    message.insert("content".to_owned(), Value::String(content.to_owned()));
+    message
+}
+
+#[test]
+fn history_is_forwarded_to_the_llm_path() {
+    let ports = ports_fixture();
+    let provider = Arc::new(FakeChat::new(vec![text_reply("Follow-up answer")]));
+    let service = service_with(
+        &ports,
+        Some(Arc::clone(&provider) as Arc<dyn ChatProvider>),
+        false,
+        true,
+    );
+    let history = vec![
+        history_message("user", "What did I note about the budget?"),
+        history_message("assistant", "You noted a 1000 dollar budget."),
+    ];
+
+    let payload = service
+        .run_with_options(
+            QUESTION,
+            "sess-history",
+            AgentServiceOptions {
+                mode: AgentMode::Llm,
+                history,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("llm run with history");
+
+    assert_eq!(payload["mode"], "llm");
+    assert_eq!(payload["status"], "answered");
+    assert_eq!(payload["answer"], "Follow-up answer");
+    let messages = payload["messages"].as_array().expect("messages");
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message["role"].as_str().expect("role").to_owned())
+            .collect::<Vec<_>>(),
+        vec!["system", "user", "assistant", "user", "assistant"]
+    );
+    assert_eq!(messages[1]["content"], "What did I note about the budget?");
+    assert_eq!(messages[2]["content"], "You noted a 1000 dollar budget.");
+    assert_eq!(messages[3]["content"], QUESTION);
+    assert_eq!(payload["tool_trace"], json!([]));
+    assert!(
+        ports.info.search_calls().is_empty(),
+        "history never enters retrieval"
+    );
+    assert!(
+        ports
+            .store
+            .list(Some("sess-history"), 10)
+            .expect("audit rows")
+            .is_empty(),
+        "history is never written to the audit trail"
+    );
+
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .messages
+            .iter()
+            .map(|message| message["role"].as_str().expect("role").to_owned())
+            .collect::<Vec<_>>(),
+        vec!["system", "user", "assistant", "user"]
+    );
+    assert_eq!(
+        calls[0].messages[1]["content"],
+        "What did I note about the budget?"
+    );
+    assert_eq!(
+        calls[0].messages[2]["content"],
+        "You noted a 1000 dollar budget."
+    );
+    assert_eq!(calls[0].messages[3]["content"], QUESTION);
+}
+
+#[test]
+fn an_empty_history_leaves_the_llm_message_sequence_unchanged() {
+    let ports = ports_fixture();
+    let provider = Arc::new(FakeChat::new(vec![text_reply("Direct answer")]));
+    let service = service_with(
+        &ports,
+        Some(Arc::clone(&provider) as Arc<dyn ChatProvider>),
+        false,
+        true,
+    );
+
+    service.run(QUESTION, "sess-no-history").expect("llm run");
+
+    let calls = provider.calls();
+    assert_eq!(calls[0].messages.len(), 2);
+    assert_eq!(calls[0].messages[0]["role"], "system");
+    assert_eq!(calls[0].messages[1]["content"], QUESTION);
+}
+
+#[test]
+fn the_deterministic_path_ignores_history() {
+    let ports = ports_fixture();
+    let provider = Arc::new(FakeChat::new(vec![text_reply("never used")]));
+    let service = service_with(
+        &ports,
+        Some(Arc::clone(&provider) as Arc<dyn ChatProvider>),
+        false,
+        true,
+    );
+    let history = vec![
+        history_message("user", "earlier question"),
+        history_message("assistant", "earlier answer"),
+    ];
+
+    let payload = service
+        .run_with_options(
+            QUESTION,
+            "sess-deterministic-history",
+            AgentServiceOptions {
+                mode: AgentMode::Deterministic,
+                history,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("deterministic run");
+
+    assert_eq!(payload["mode"], "deterministic");
+    assert_eq!(payload["status"], "answered");
+    assert_eq!(payload["steps"], 2);
+    assert!(payload.get("messages").is_none());
+    let rendered = serde_json::to_string(&payload).expect("json");
+    assert!(!rendered.contains("earlier question"));
+    assert_eq!(provider.call_count(), 0);
+    assert_eq!(
+        ports.info.search_calls(),
+        vec![(QUESTION.to_owned(), 8, SearchMode::Hybrid)],
+        "the offline plan only receives the current question"
+    );
+}
+
 #[test]
 fn requests_are_validated_before_any_provider_or_port_call() {
     let ports = ports_fixture();
@@ -1209,6 +1382,10 @@ fn construction_has_no_side_effects_and_exposes_the_registry() {
             "info_get",
             "info_ask",
             "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
             "memory_find",
             "memory_read",
             "info_capture",
@@ -1224,7 +1401,16 @@ fn construction_has_no_side_effects_and_exposes_the_registry() {
     let read_only = service_with(&ports, None, false, false);
     assert_eq!(
         read_only.registry().names(),
-        vec!["info_search", "info_get", "info_ask", "info_job_status"]
+        vec![
+            "info_search",
+            "info_get",
+            "info_ask",
+            "info_job_status",
+            "info_categories",
+            "info_narratives_for_item",
+            "info_relations_for_item",
+            "info_entity_search",
+        ]
     );
     assert!(!read_only.policy().allow_writes);
     assert!(!read_only.policy().allowed_scopes.contains("memory:read"));

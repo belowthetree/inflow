@@ -477,6 +477,23 @@ impl IwCore {
         )
     }
 
+    /// Delete every retained behaviour event and every demand derived from
+    /// them, after consuming a one-time `memory_clear_behavior_history` token.
+    ///
+    /// User-authored entries are kept and no suppression is written; ready
+    /// snapshots, paging cursors and the demand checkpoint are invalidated so
+    /// the next read starts from the empty event history. This facade never
+    /// records a behaviour event itself.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for an empty token; `memory_confirmation_required`
+    /// for an unknown, expired or already-used token; storage errors.
+    pub fn memory_clear_behavior_history(&self, confirmation_token: &str) -> Result<Value> {
+        self.memory_service()
+            .clear_behavior_history(confirmation_token)
+    }
+
     /// Rebuild the derived projections and publish one overview snapshot.
     ///
     /// # Errors

@@ -13,9 +13,12 @@ import type {
   AgentStreamEvent,
   BackgroundJob,
   CaptureFileResult,
+  CaptureSecretInput,
+  CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  CloudPolicy,
   DeleteItemResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
@@ -27,6 +30,13 @@ import type {
   EmbeddingSettingsInput,
   EmbeddingSettingsView,
   EmbeddingVectorStatus,
+  EntitySearchHit,
+  EntitySearchInput,
+  EntitySearchResult,
+  HybridSearchHit,
+  HybridSearchInput,
+  HybridSearchResult,
+  ItemRelationSummary,
   JobCounts,
   JobDetails,
   JobStatus,
@@ -50,8 +60,11 @@ import type {
   PipelineSettings,
   PipelineSettingsView,
   PipelineStageDefinition,
+  RevealSecretResult,
   SearchItemsResult,
   StorageSettings,
+  UpdateItemInput,
+  UpdateSecretInput,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -92,6 +105,23 @@ const MOCK_DEFAULT_CATEGORY = "笔记";
 /** 叙事的默认分页与上限，与核心 `list_narratives` 的 1–200 校验一致。 */
 const DEFAULT_NARRATIVE_LIMIT = 50;
 const MAX_NARRATIVE_LIMIT = 200;
+/** 混合检索的缺省分页与上限，与核心 facade 的 20 / 100 一致。 */
+const DEFAULT_HYBRID_LIMIT = 20;
+const MAX_HYBRID_LIMIT = 100;
+/** 实体检索的缺省分页与上限，与核心 facade 的 10 / 100 一致。 */
+const DEFAULT_ENTITY_LIMIT = 10;
+const MAX_ENTITY_LIMIT = 100;
+/** 命中片段只做截断，不做高亮：Mock 没有解析层，重排片段就是伪造。 */
+const MOCK_SNIPPET_LENGTH = 120;
+/** Mock 的检索分数：词面命中只有“命中/不命中”，没有可解释的相关度。 */
+const MOCK_HIT_SCORE = 1;
+/**
+ * Mock 关联的固定分数：真实核心的“同分类”基础分是 0.4。
+ *
+ * Mock 没有关系表，也没有向量通道，所以只有一个可解释的固定值，不伪造
+ * 语义相似度。
+ */
+const MOCK_RELATION_SCORE = 0.4;
 
 /** 浏览器预览的演示模型目录：不联网，也不代表提供商真实列表。 */
 const MOCK_MODEL_CATALOG: Record<ModelProviderKind, string[]> = {
@@ -185,6 +215,14 @@ export class MockDesktopBridge implements DesktopBridge {
   };
 
   private items: LibraryItem[] = [];
+  /**
+   * 浏览器预览的密码保险箱：明文只在这个 Map 里，**不写 localStorage、不落
+   * 磁盘、不进入条目正文**；`revealSecret` 是唯一读出明文的入口。
+   *
+   * 真实核心把密文留在 `secrets` 表；Mock 没有加密层，因此这里只模拟
+   * “描述可检索、密钥按需返回”的可见行为，不代表真实保险箱强度。
+   */
+  private secrets = new Map<string, string>();
   /**
    * 演示叙事：只从内存条目派生成员关系，不做任何真实聚合或模型调用。
    * 随 seed 一起创建，删除条目时同步清理成员，避免出现悬空 itemIds。
@@ -720,6 +758,7 @@ export class MockDesktopBridge implements DesktopBridge {
       source: { kind: "text", label: "手动输入" },
       securityLevel: input.securityLevel ?? "normal",
       cloudPolicy: "local_only",
+      hasSecret: false,
       saveMode: "inline",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -739,8 +778,66 @@ export class MockDesktopBridge implements DesktopBridge {
     );
   }
 
+  /**
+   * 内存密码收入：描述是普通条目正文，密钥只进 `secrets` Map。
+   *
+   * 描述走与 `captureText` 相同的内存路径（可被列表/搜索命中），返回的
+   * `{ item, jobId: null }` 只含描述条目；缺省 `securityLevel=private`、
+   * `cloudPolicy=local_only`，与真实核心一致。浏览器预览不运行后台 Worker，
+   * 因此 `jobId` 恒为 null，也不伪造嵌入任务。
+   */
+  async captureSecret(
+    input: CaptureSecretInput,
+  ): Promise<CaptureSecretResult> {
+    await this.wait();
+
+    const description = input.description.trim();
+    if (!description) {
+      throw new DesktopBridgeError("描述不能为空。", "invalid_input");
+    }
+    if (!input.secret.trim()) {
+      throw new DesktopBridgeError("密码不能为空。", "invalid_input");
+    }
+    if (input.securityLevel === "secret") {
+      throw new DesktopBridgeError(
+        "秘密级别需要独立保险库，请用密码模式保存。",
+        "secret_not_supported",
+      );
+    }
+
+    const timestamp = this.now().toISOString();
+    const explicitTitle = input.title?.trim();
+    const item: LibraryItem = {
+      id: this.nextId(),
+      title: explicitTitle || deriveTitle(description),
+      primaryType: "note",
+      content: description,
+      tags: [],
+      category: MOCK_DEFAULT_CATEGORY,
+      format: "text",
+      source: { kind: "text", label: "手动输入" },
+      securityLevel: input.securityLevel ?? "private",
+      // 与核心的缺省一致：密码条目的描述也默认只在本机处理。
+      cloudPolicy: "local_only",
+      hasSecret: true,
+      saveMode: "inline",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      revision: 1,
+    };
+
+    this.secrets.set(item.id, input.secret);
+    this.items = [item, ...this.items];
+    return { item: cloneItem(item), jobId: null };
+  }
+
   async searchItems(
-    input: { query?: string; limit?: number; category?: string } = {},
+    input: {
+      query?: string;
+      limit?: number;
+      category?: string;
+      tags?: string[];
+    } = {},
   ): Promise<SearchItemsResult> {
     await this.wait();
 
@@ -750,11 +847,21 @@ export class MockDesktopBridge implements DesktopBridge {
     // 类别是精确匹配（区分大小写，与存储里的原文一致）；省略或空白表示不过滤。
     // Mock 不复刻核心对空白类别的 validation_error。
     const category = input.category?.trim() || null;
+    // 标签是“全部包含”的 AND 过滤，比较时忽略大小写；省略或空数组不过滤。
+    const requiredTags = (input.tags ?? [])
+      .map((tag) => tag.trim())
+      .filter(Boolean)
+      .map((tag) => tag.toLocaleLowerCase("zh-CN"));
 
     const matched = this.items
       .filter(
         (item) =>
           (!category || item.category === category) &&
+          requiredTags.every((required) =>
+            item.tags.some(
+              (tag) => tag.toLocaleLowerCase("zh-CN") === required,
+            ),
+          ) &&
           tokens.every((token) => matchesToken(item, token)),
       )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -799,6 +906,125 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   /**
+   * 内存混合检索：**仅内存、不持久化**，也不做向量。
+   *
+   * 三种 `mode` 都退化为同一个不区分大小写的子串匹配（覆盖标题、正文、标签
+   * 与分类），因此这里没有可降级的通道，`degraded` 恒为 false——这不是核心
+   * 的降级语义，只是 Mock 没有向量通道；`score` 固定为 1。
+   *
+   * `category` 是精确过滤（区分大小写，与存储原文一致），`tags` 是全部包含的
+   * AND 过滤。`limit` 缺省 20 并夹到 1–100（Mock 不复刻核心对越界 limit 的
+   * `validation_error`）；未知 `mode` 仍明确报错，不把未知模式当作可用检索。
+   * 空白 query 等价于不过滤，与 `searchItems` 的空查询语义一致。
+   */
+  async searchHybrid(input: HybridSearchInput): Promise<HybridSearchResult> {
+    await this.wait();
+
+    const mode = (input.mode ?? "hybrid").trim().toLowerCase();
+    if (mode !== "hybrid" && mode !== "fts" && mode !== "vector") {
+      throw new DesktopBridgeError("未知的检索模式。", "validation_error");
+    }
+    const query = input.query.trim();
+    const tokens = query
+      .toLocaleLowerCase("zh-CN")
+      .split(/\s+/)
+      .filter(Boolean);
+    const limit = Math.max(
+      1,
+      Math.min(MAX_HYBRID_LIMIT, input.limit ?? DEFAULT_HYBRID_LIMIT),
+    );
+    const category = input.category?.trim() || null;
+    const requiredTags = (input.tags ?? [])
+      .map((tag) => tag.trim())
+      .filter(Boolean);
+
+    const matched = this.items
+      .filter(
+        (item) =>
+          (!category || item.category === category) &&
+          requiredTags.every((tag) => item.tags.includes(tag)) &&
+          tokens.every((token) => matchesHybridToken(item, token)),
+      )
+      .sort(
+        (left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          left.id.localeCompare(right.id),
+      );
+
+    const hits = matched.slice(0, limit).map(hybridHit);
+    return {
+      query,
+      mode,
+      count: hits.length,
+      degraded: false,
+      degradedReason: null,
+      hits,
+    };
+  }
+
+  /**
+   * 内存实体检索：**仅内存、不持久化**，也不做嵌入。
+   *
+   * 分类与标签都从当前内存条目派生（空白 label 跳过、已删条目自然不计入），
+   * `narrative` 直接返回空结果，因为 Mock 不做叙事嵌入也不编造叙事命中。
+   * 匹配是 label 上的不区分大小写子串匹配，`score` 固定为 1；`providerId` /
+   * `model` / `dimensions` 显式标成 mock 词面身份，界面不会把这些分数当成
+   * 真实嵌入结果。
+   *
+   * `limit` 缺省 10 并夹到 1–100（Mock 不复刻核心的 `validation_error`）；
+   * `total` 是该 kind 下仍在用的 label 总数，不受本页裁剪影响。空白 query
+   * 等价于不过滤；未知 `kind` 明确报错。
+   */
+  async semanticEntitySearch(
+    input: EntitySearchInput,
+  ): Promise<EntitySearchResult> {
+    await this.wait();
+
+    const kind = input.kind.trim().toLowerCase();
+    if (kind !== "category" && kind !== "tag" && kind !== "narrative") {
+      throw new DesktopBridgeError("未知的实体类型。", "validation_error");
+    }
+    const query = input.query.trim();
+    const limit = Math.max(
+      1,
+      Math.min(MAX_ENTITY_LIMIT, input.limit ?? DEFAULT_ENTITY_LIMIT),
+    );
+    const identity = {
+      query,
+      kind,
+      // 词面命中没有嵌入模型：身份字段如实标成 mock，不冒用内置模型名。
+      providerId: "mock",
+      model: "mock-lexical",
+      dimensions: 0,
+    };
+    if (kind === "narrative") {
+      return { ...identity, total: 0, hits: [] };
+    }
+
+    const needle = query.toLocaleLowerCase("zh-CN");
+    const counts = entityLabelCounts(this.items, kind);
+    const hits = [...counts.entries()]
+      .filter(
+        ([label]) =>
+          !needle || label.toLocaleLowerCase("zh-CN").includes(needle),
+      )
+      .sort(([left], [right]) => compareLabels(left, right))
+      .slice(0, limit)
+      .map(
+        ([label, itemCount]): EntitySearchHit => ({
+          kind,
+          key: label,
+          score: MOCK_HIT_SCORE,
+          // 分类/标签的 label 就是它的可读投影；summary 不编造。
+          title: label,
+          summary: null,
+          itemCount,
+        }),
+      );
+    return { ...identity, total: counts.size, hits };
+  }
+
+  /**
    * 从内存条目中删除一条；列表、搜索、分类计数与 total 都由同一份 `items`
    * 派生，因此删除后自动同步。叙事成员同步清理：被删条目不再出现在
    * `itemIds` 里，失去全部成员的演示叙事一并移除，不留悬空成员。
@@ -821,6 +1047,147 @@ export class MockDesktopBridge implements DesktopBridge {
       }))
       .filter((narrative) => narrative.itemIds.length > 0);
     return { itemId };
+  }
+
+  /**
+   * 内存条目纠错：**仅内存、不持久化**。
+   *
+   * 与核心同一顺序：缺失条目 `item_not_found` → 过期 `expectedRevision`
+   * `revision_conflict`（写前拒绝，一个字段都不改）→ 未知 `cloudPolicy`
+   * `validation_error`。只写 `input` 里出现的字段，其余字段保持原值；
+   * 成功后 `revision + 1` 并刷新 `updatedAt`，返回写后读回的副本。
+   *
+   * `summary` 在核心落在条目的存储元数据里，桌面 `LibraryItem` 不含该字段，
+   * 因此 Mock 接受它但没有可回显的位置（与真实读回形状一致）。
+   */
+  async updateItem(input: UpdateItemInput): Promise<LibraryItem> {
+    await this.wait();
+
+    const index = this.items.findIndex((item) => item.id === input.itemId);
+    if (index < 0) {
+      throw new DesktopBridgeError(
+        "条目不存在或已被删除。",
+        "item_not_found",
+      );
+    }
+    const current = this.items[index];
+    if (current.revision !== input.expectedRevision) {
+      throw new DesktopBridgeError(
+        "条目已被其他修改更新，请重新读取后再试。",
+        "revision_conflict",
+      );
+    }
+    // `cloudPolicy` 是 wire 字符串：`secret` 不是策略值，未知 token 明确报错。
+    const cloudPolicy =
+      input.cloudPolicy === undefined
+        ? undefined
+        : wireCloudPolicy(input.cloudPolicy);
+
+    const updated: LibraryItem = {
+      ...current,
+      tags: [...current.tags],
+      source: { ...current.source },
+      revision: current.revision + 1,
+      updatedAt: this.now().toISOString(),
+    };
+    if (input.title !== undefined) {
+      updated.title = input.title;
+    }
+    if (input.category !== undefined) {
+      updated.category = input.category;
+    }
+    if (input.tags !== undefined) {
+      updated.tags = [...input.tags];
+    }
+    if (cloudPolicy !== undefined) {
+      updated.cloudPolicy = cloudPolicy;
+    }
+    this.items[index] = updated;
+    return cloneItem(updated);
+  }
+
+  /**
+   * 内存密码纠错：**仅内存、不持久化**。
+   *
+   * 判定顺序与 `updateItem` 一致：缺失条目 `item_not_found` → 过期
+   * `expectedRevision` `revision_conflict`（写前拒绝）→ 两个字段都缺省
+   * `validation_error`。改描述才前移 revision 并刷新 `updatedAt`（正文变了），
+   * 只换密钥只更新 `secrets`，条目 revision 与时间戳都不动。
+   */
+  async updateSecret(input: UpdateSecretInput): Promise<LibraryItem> {
+    await this.wait();
+
+    const index = this.items.findIndex((item) => item.id === input.itemId);
+    if (index < 0) {
+      throw new DesktopBridgeError(
+        "条目不存在或已被删除。",
+        "item_not_found",
+      );
+    }
+    const current = this.items[index];
+    if (current.revision !== input.expectedRevision) {
+      throw new DesktopBridgeError(
+        "条目已被其他修改更新，请重新读取后再试。",
+        "revision_conflict",
+      );
+    }
+    if (input.description === undefined && input.secret === undefined) {
+      throw new DesktopBridgeError(
+        "需要提供新的描述或密码。",
+        "validation_error",
+      );
+    }
+    const description = input.description?.trim();
+    if (input.description !== undefined && !description) {
+      throw new DesktopBridgeError("描述不能为空。", "validation_error");
+    }
+    if (input.secret !== undefined && !input.secret.trim()) {
+      throw new DesktopBridgeError("密码不能为空。", "validation_error");
+    }
+
+    const updated: LibraryItem = {
+      ...current,
+      tags: [...current.tags],
+      source: { ...current.source },
+    };
+    if (description !== undefined) {
+      updated.content = description;
+      updated.revision = current.revision + 1;
+      updated.updatedAt = this.now().toISOString();
+    }
+    if (input.secret !== undefined) {
+      this.secrets.set(updated.id, input.secret);
+      updated.hasSecret = true;
+    }
+    this.items[index] = updated;
+    return cloneItem(updated);
+  }
+
+  /**
+   * 内存解密：唯一返回明文的入口，明文只来自 `secrets` 这个内存 Map。
+   *
+   * 缺失条目 `item_not_found`；没有密钥 `secret_store_error` 且
+   * `details.reason = "no_secret"`（Mock 没有加密层，不会出现
+   * `decrypt_failed` / `key_unavailable`，不伪造这两种原因）。
+   */
+  async revealSecret(itemId: string): Promise<RevealSecretResult> {
+    await this.wait();
+
+    if (!this.items.some((item) => item.id === itemId)) {
+      throw new DesktopBridgeError(
+        "条目不存在或已被删除。",
+        "item_not_found",
+      );
+    }
+    const secret = this.secrets.get(itemId);
+    if (secret === undefined) {
+      throw new DesktopBridgeError(
+        "这个条目没有保存密码。",
+        "secret_store_error",
+        { reason: "no_secret" },
+      );
+    }
+    return { secret };
   }
 
   async listJobs(_options: {
@@ -993,6 +1360,57 @@ export class MockDesktopBridge implements DesktopBridge {
         narrative.itemIds.includes(itemId),
       ),
     ).map(cloneNarrative);
+  }
+
+  /**
+   * 由内存条目派生关联摘要：**仅内存、不持久化**，也不重建关系图。
+   *
+   * 真实核心的关联是关系表的派生结果；Mock 没有关系表，因此把共享分类或至少
+   * 一个标签的其他内存条目当作候选对端——这正是 `relation_build` 的规则边。
+   * 共享分类/标签从双方当前值算出（标签比较忽略大小写，证据保留左侧写法），
+   * `score` 固定为同分类基础分 0.4，`semanticSimilarity` 恒为 null（Mock 没有
+   * 向量通道），`otherTitle` 取对端标题、对端不存在时为 null。未知条目返回空
+   * 数组，与核心一致；这里不写任何状态。
+   */
+  async relationsForItem(itemId: string): Promise<ItemRelationSummary[]> {
+    await this.wait();
+    const item = this.items.find((candidate) => candidate.id === itemId);
+    if (!item) {
+      return [];
+    }
+
+    const relations: ItemRelationSummary[] = [];
+    for (const other of this.items) {
+      if (other.id === item.id) {
+        continue;
+      }
+      const shared = sharedCategory(item, other);
+      const tags = sharedTags(item, other);
+      if (!shared && tags.length === 0) {
+        continue;
+      }
+      relations.push({
+        relationId: `mock-relation-${item.id}-${other.id}`,
+        otherItemId: other.id,
+        otherTitle:
+          this.items.find((candidate) => candidate.id === other.id)?.title ??
+          null,
+        kind: "related_to",
+        score: MOCK_RELATION_SCORE,
+        sharedCategory: shared,
+        sharedTags: tags,
+        semanticSimilarity: null,
+      });
+    }
+    return relations.sort(
+      (left, right) =>
+        right.score - left.score ||
+        (left.otherItemId < right.otherItemId
+          ? -1
+          : left.otherItemId > right.otherItemId
+            ? 1
+            : 0),
+    );
   }
 
   private pipelineView(): PipelineSettingsView {
@@ -1309,6 +1727,87 @@ function matchesToken(item: LibraryItem, token: string): boolean {
   return haystack.includes(token);
 }
 
+/**
+ * 混合检索的匹配字段：标题/正文/标签/分类统一小写后做子串判断。
+ *
+ * 与 `searchItems` 的 `matchesToken` 分开，是因为混合检索把分类也算进命中面，
+ * 而列表搜索保持旧的“标题/正文/标签”语义不变。
+ */
+function matchesHybridToken(item: LibraryItem, token: string): boolean {
+  const haystack = [
+    item.title,
+    item.content,
+    item.tags.join(" "),
+    item.category ?? "",
+  ]
+    .join("\n")
+    .toLocaleLowerCase("zh-CN");
+  return haystack.includes(token);
+}
+
+/**
+ * 把一个内存条目投影成混合检索命中。
+ *
+ * Mock 没有真实的文档/分块层：`documentId` 用条目 id、`chunkId` 用
+ * `item.id#0` 这样的稳定占位值，只用于对齐字段，不代表核心的 chunk 编号。
+ * `sourceLocator` 只取真实定位串；没有定位串时为 null，不拿展示文案冒充定位。
+ */
+function hybridHit(item: LibraryItem): HybridSearchHit {
+  return {
+    itemId: item.id,
+    documentId: item.id,
+    chunkId: `${item.id}#0`,
+    title: item.title,
+    primaryType: item.primaryType,
+    category: item.category ?? null,
+    tags: [...item.tags],
+    snippet: item.content.slice(0, MOCK_SNIPPET_LENGTH),
+    score: MOCK_HIT_SCORE,
+    updatedAt: item.updatedAt,
+    sourceLocator: item.source.location ?? null,
+    cloudPolicy: item.cloudPolicy,
+    securityLevel: item.securityLevel,
+  };
+}
+
+/**
+ * 从内存条目派生某个实体种类的 label → 条目数。
+ *
+ * 空白 label 跳过；同一条目重复出现的同一个 label 只计一次。
+ */
+function entityLabelCounts(
+  items: LibraryItem[],
+  kind: "category" | "tag",
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const labels = kind === "category" ? [item.category ?? ""] : item.tags;
+    const seen = new Set<string>();
+    for (const raw of labels) {
+      const label = raw.trim();
+      if (!label || seen.has(label)) {
+        continue;
+      }
+      seen.add(label);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/** 把纠错请求里的 wire 策略字符串收窄成 generated 的 `CloudPolicy`。 */
+function wireCloudPolicy(raw: string): CloudPolicy {
+  if (raw === "local_only" || raw === "cloud_allowed") {
+    return raw;
+  }
+  throw new DesktopBridgeError("未知的内容云端策略。", "validation_error");
+}
+
+/** label 用码位序比较（与存储层 `ORDER BY name` 一致），不用拼音序。 */
+function compareLabels(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function normalizeTags(tags: string[]): string[] {
   const seen = new Set<string>();
   for (const tag of tags) {
@@ -1326,6 +1825,42 @@ function deriveTitle(text: string): string {
     return firstLine;
   }
   return `${firstLine.slice(0, MAX_TITLE_LENGTH)}…`;
+}
+
+/**
+ * 两个内存条目的共享分类；与存储原文一致（区分大小写），没有则为 null。
+ *
+ * 对应 `relation_build` 的规则边：同分类是最基础的关联信号。
+ */
+function sharedCategory(left: LibraryItem, right: LibraryItem): string | null {
+  const category = left.category?.trim();
+  if (!category) {
+    return null;
+  }
+  return right.category === category ? category : null;
+}
+
+/**
+ * 两个内存条目的共享标签：忽略大小写、去重，证据保留左侧条目的写法。
+ *
+ * 与核心 `relation_build` 的证据语义一致——匹配不区分大小写，但报告的是条目
+ * 自己的标签文本，不把比较时的小写形态写回结果。
+ */
+function sharedTags(left: LibraryItem, right: LibraryItem): string[] {
+  const rightKeys = new Set(
+    right.tags.map((tag) => tag.toLocaleLowerCase("zh-CN")),
+  );
+  const shared: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of left.tags) {
+    const key = tag.toLocaleLowerCase("zh-CN");
+    if (!rightKeys.has(key) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    shared.push(tag);
+  }
+  return shared;
 }
 
 function cloneItem(item: LibraryItem): LibraryItem {
@@ -1432,6 +1967,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       source: { kind: "text", label: "系统示例" },
       securityLevel: "normal",
       cloudPolicy: "local_only",
+      hasSecret: false,
       saveMode: "inline",
       createdAt: minutesAgo(42),
       updatedAt: minutesAgo(42),
@@ -1453,6 +1989,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       },
       securityLevel: "normal",
       cloudPolicy: "local_only",
+      hasSecret: false,
       saveMode: "inline",
       createdAt: minutesAgo(180),
       updatedAt: minutesAgo(120),
@@ -1470,6 +2007,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       source: { kind: "text", label: "设计文档摘录" },
       securityLevel: "normal",
       cloudPolicy: "local_only",
+      hasSecret: false,
       saveMode: "inline",
       createdAt: minutesAgo(1440),
       updatedAt: minutesAgo(1440),

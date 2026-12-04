@@ -26,11 +26,13 @@ use super::validation::{
     cleaned_environment_name, cleaned_text, cleaned_url, decode_embedding_device,
     decode_embedding_provider, decode_llm_provider, decode_number, decode_provider_kind,
     decode_u32, decode_usize, model_names_from_json, normalized_model_names, number_in_range,
-    optional_text, reject_unknown_fields, u32_in_range, usize_in_range, validate_provider_id,
-    EMBEDDING_FIELDS, LLM_FIELDS, MAX_CANDIDATE_LIMIT, MAX_CONTEXT_CHUNKS_PER_ITEM,
-    MAX_CONTEXT_MAX_CHARS, MAX_MAX_TOKENS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS,
-    MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM, MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS,
-    MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS, PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
+    optional_text, recency_half_life_in_range, reject_unknown_fields, u32_in_range, usize_in_range,
+    validate_provider_id, EMBEDDING_FIELDS, LLM_FIELDS, MAX_CANDIDATE_LIMIT,
+    MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS, MAX_LABEL_BOOST, MAX_MAX_TOKENS,
+    MAX_RECENCY_HALF_LIFE_DAYS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS,
+    MAX_VECTOR_MIN_SIMILARITY, MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM,
+    MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS,
+    PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
 };
 
 /// One chat-model transport kind. `none` (offline) is not a kind: it is the
@@ -1064,6 +1066,13 @@ pub struct RagSettings {
     pub rrf_k: u32,
     /// Maximum number of chunks kept per item in one context.
     pub max_context_chunks_per_item: usize,
+    /// Half-life in days of the recency decay applied after fusion; `0` = off.
+    pub recency_half_life_days: f64,
+    /// Multiplicative boost for hits whose category or a tag contains a query
+    /// token; `0` = off.
+    pub label_boost: f64,
+    /// Lowest vector similarity kept before fusion; `0` = off.
+    pub vector_min_similarity: f64,
 }
 
 impl Default for RagSettings {
@@ -1077,6 +1086,9 @@ impl Default for RagSettings {
             context_max_chars: DEFAULT_CONTEXT_MAX_CHARS,
             rrf_k: DEFAULT_RRF_K,
             max_context_chunks_per_item: DEFAULT_MAX_CONTEXT_CHUNKS_PER_ITEM,
+            recency_half_life_days: 0.0,
+            label_boost: 0.0,
+            vector_min_similarity: 0.0,
         }
     }
 }
@@ -1182,6 +1194,15 @@ impl RagSettings {
             MIN_CONTEXT_CHUNKS_PER_ITEM,
             MAX_CONTEXT_CHUNKS_PER_ITEM,
         )?;
+        let recency_half_life_days =
+            recency_half_life_in_range(self.recency_half_life_days, "recency_half_life_days")?;
+        let label_boost = number_in_range(self.label_boost, "label_boost", 0.0, MAX_LABEL_BOOST)?;
+        let vector_min_similarity = number_in_range(
+            self.vector_min_similarity,
+            "vector_min_similarity",
+            0.0,
+            MAX_VECTOR_MIN_SIMILARITY,
+        )?;
         Ok(Self {
             embedding,
             providers,
@@ -1191,6 +1212,9 @@ impl RagSettings {
             context_max_chars,
             rrf_k,
             max_context_chunks_per_item,
+            recency_half_life_days,
+            label_boost,
+            vector_min_similarity,
         })
     }
 
@@ -1289,6 +1313,24 @@ impl RagSettings {
             MAX_CONTEXT_CHUNKS_PER_ITEM,
         )?
         .unwrap_or(defaults.max_context_chunks_per_item);
+        let recency_half_life_days = decode_number(
+            value,
+            "recency_half_life_days",
+            "recency_half_life_days",
+            0.0,
+            MAX_RECENCY_HALF_LIFE_DAYS,
+        )?
+        .unwrap_or(defaults.recency_half_life_days);
+        let label_boost = decode_number(value, "label_boost", "label_boost", 0.0, MAX_LABEL_BOOST)?
+            .unwrap_or(defaults.label_boost);
+        let vector_min_similarity = decode_number(
+            value,
+            "vector_min_similarity",
+            "vector_min_similarity",
+            0.0,
+            MAX_VECTOR_MIN_SIMILARITY,
+        )?
+        .unwrap_or(defaults.vector_min_similarity);
         Self {
             embedding,
             providers,
@@ -1298,6 +1340,9 @@ impl RagSettings {
             context_max_chars,
             rrf_k,
             max_context_chunks_per_item,
+            recency_half_life_days,
+            label_boost,
+            vector_min_similarity,
         }
         .normalize()
     }
@@ -1357,6 +1402,15 @@ impl RagSettings {
         map.insert(
             "max_context_chunks_per_item".to_owned(),
             json!(self.max_context_chunks_per_item),
+        );
+        map.insert(
+            "recency_half_life_days".to_owned(),
+            json!(self.recency_half_life_days),
+        );
+        map.insert("label_boost".to_owned(), json!(self.label_boost));
+        map.insert(
+            "vector_min_similarity".to_owned(),
+            json!(self.vector_min_similarity),
         );
         map
     }

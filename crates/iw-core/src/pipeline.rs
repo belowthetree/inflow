@@ -153,9 +153,7 @@ impl IwCore {
     /// `validation_error` (`details["field"] = "item_id"`) for a malformed id,
     /// plus storage failures.
     pub fn narratives_for_item(&self, item_id: &str) -> Result<Vec<Narrative>> {
-        let item_id = ItemId::parse(item_id, "item_id")?;
-        self.db()
-            .snapshot(|connection| store::narratives_for_item(connection, item_id))
+        narratives_for_item(self.db(), item_id)
     }
 
     /// Every narrative that contains `item_id`, most recently updated first.
@@ -214,10 +212,39 @@ impl IwCore {
     /// `validation_error` (`details["field"] = "item_id"`) for a malformed id,
     /// plus storage failures.
     pub fn relations_for_item(&self, item_id: &str) -> Result<Vec<ItemRelation>> {
-        let item_id = ItemId::parse(item_id, "item_id")?;
-        self.db()
-            .snapshot(|connection| store::relations_for_item(connection, item_id))
+        relations_for_item(self.db(), item_id)
     }
+}
+
+/// Every narrative that contains `item_id`, most recently updated first.
+///
+/// This is the free-function body of [`IwCore::narratives_for_item`] so the
+/// agent `InfoPort` adapter in [`crate::agent`] reuses the exact read instead of
+/// re-implementing it: one storage snapshot, no write, no rebuild and no model
+/// call. A malformed id keeps the store's `validation_error`; a well-formed but
+/// unknown id is a normal empty result.
+///
+/// # Errors
+///
+/// `validation_error` (`details["field"] = "item_id"`) for a malformed id, plus
+/// storage failures.
+pub(crate) fn narratives_for_item(db: &Db, item_id: &str) -> Result<Vec<Narrative>> {
+    let item_id = ItemId::parse(item_id, "item_id")?;
+    db.snapshot(|connection| store::narratives_for_item(connection, item_id))
+}
+
+/// Every relation that has `item_id` on either end, ordered `from, to, id`.
+///
+/// This is the free-function body of [`IwCore::relations_for_item`]; the agent
+/// adapter shares it so tool reads and facade reads can never drift apart.
+///
+/// # Errors
+///
+/// `validation_error` (`details["field"] = "item_id"`) for a malformed id, plus
+/// storage failures.
+pub(crate) fn relations_for_item(db: &Db, item_id: &str) -> Result<Vec<ItemRelation>> {
+    let item_id = ItemId::parse(item_id, "item_id")?;
+    db.snapshot(|connection| store::relations_for_item(connection, item_id))
 }
 
 /// Map one persisted narrative onto the desktop wire projection.
@@ -486,7 +513,14 @@ mod tests {
             view.definitions[1].options[0].kind,
             PipelineOptionKindDto::Number
         );
-        assert_eq!(view.settings.stages[1].options.len(), 2);
+        // `relation_build` declares `min_score`, `max_candidates` and the three
+        // semantic-channel options (T4.2).
+        assert_eq!(view.settings.stages[1].options.len(), 5);
+        assert_eq!(
+            view.settings.stages[1].options.get("semantic_weight"),
+            Some(&PipelineSettingValueDto::Number(0.0)),
+            "the semantic channel is off by default"
+        );
     }
 
     #[test]

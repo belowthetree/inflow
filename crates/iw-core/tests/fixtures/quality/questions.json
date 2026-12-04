@@ -1,0 +1,294 @@
+{
+  "version": 1,
+  "description": "Thirty-six questions over the corpus, twelve per domain: thirty answerable ones (expected_item_ids are fixture item ids that must be retrieved and key_facts are strings an answer should contain) and six unanswerable ones (`answerable: false`) whose topic does not exist anywhere in the corpus, so both lists are empty. T0.1 validated the set; T1.3 scores retrieval recall@10, entity expansion and the agent answers against it.",
+  "questions": [
+    {
+      "id": "q01",
+      "domain": "work",
+      "answerable": true,
+      "question": "季度预算执行情况记在哪条笔记里？",
+      "expected_item_ids": ["work-01"],
+      "key_facts": ["预算", "82%"]
+    },
+    {
+      "id": "q02",
+      "domain": "work",
+      "answerable": true,
+      "question": "供应链项目规划草案包含哪些预算与排期内容？",
+      "expected_item_ids": ["work-02"],
+      "key_facts": ["预算", "资源分配"]
+    },
+    {
+      "id": "q03",
+      "domain": "work",
+      "answerable": true,
+      "question": "研发 roadmap 评审对 Q3 预算是怎么定的？",
+      "expected_item_ids": ["work-03"],
+      "key_facts": ["Q3", "预算"]
+    },
+    {
+      "id": "q04",
+      "domain": "work",
+      "answerable": true,
+      "question": "外包预算和内部排期为什么不一致？",
+      "expected_item_ids": ["work-04"],
+      "key_facts": ["外包", "里程碑"]
+    },
+    {
+      "id": "q05",
+      "domain": "work",
+      "answerable": true,
+      "question": "周一例会定了哪些事项？",
+      "expected_item_ids": ["work-08"],
+      "key_facts": ["决议", "跟进"]
+    },
+    {
+      "id": "q06",
+      "domain": "work",
+      "answerable": true,
+      "question": "需求评审会议形成了什么决议？",
+      "expected_item_ids": ["work-09"],
+      "key_facts": ["决议", "议题"]
+    },
+    {
+      "id": "q07",
+      "domain": "work",
+      "answerable": true,
+      "question": "上次 standup 讨论了什么？",
+      "expected_item_ids": ["work-10"],
+      "key_facts": ["standup", "议题"]
+    },
+    {
+      "id": "q08",
+      "domain": "work",
+      "answerable": true,
+      "question": "季度复盘会议纪要写了哪些内容？",
+      "expected_item_ids": ["work-11"],
+      "key_facts": ["议题", "例会"]
+    },
+    {
+      "id": "q09",
+      "domain": "work",
+      "answerable": true,
+      "question": "向量检索入口的重构做了什么？",
+      "expected_item_ids": ["work-15"],
+      "key_facts": ["函数", "接口"]
+    },
+    {
+      "id": "q10",
+      "domain": "work",
+      "answerable": true,
+      "question": "慢查询的 bug 是怎么定位的？",
+      "expected_item_ids": ["work-16"],
+      "key_facts": ["SQL", "索引"]
+    },
+    {
+      "id": "q11",
+      "domain": "study",
+      "answerable": true,
+      "question": "分布式课程第 3 章的作业是什么？",
+      "expected_item_ids": ["study-01"],
+      "key_facts": ["一致性模型", "习题"]
+    },
+    {
+      "id": "q12",
+      "domain": "study",
+      "answerable": true,
+      "question": "机器学习 lecture 2 讲了什么？",
+      "expected_item_ids": ["study-02"],
+      "key_facts": ["偏差方差", "课件"]
+    },
+    {
+      "id": "q13",
+      "domain": "study",
+      "answerable": true,
+      "question": "第 5 章的习题有哪些？",
+      "expected_item_ids": ["study-03"],
+      "key_facts": ["5.1", "5.7"]
+    },
+    {
+      "id": "q14",
+      "domain": "study",
+      "answerable": true,
+      "question": "操作系统课程的复习重点是什么？",
+      "expected_item_ids": ["study-04"],
+      "key_facts": ["课程", "调度"]
+    },
+    {
+      "id": "q15",
+      "domain": "study",
+      "answerable": true,
+      "question": "算法 lecture 的作业要求是什么？",
+      "expected_item_ids": ["study-05"],
+      "key_facts": ["作业", "复杂度"]
+    },
+    {
+      "id": "q16",
+      "domain": "study",
+      "answerable": true,
+      "question": "《深时之旅》的书摘说了什么？",
+      "expected_item_ids": ["study-11"],
+      "key_facts": ["书摘", "作者"]
+    },
+    {
+      "id": "q17",
+      "domain": "study",
+      "answerable": true,
+      "question": "《系统之美》讲的核心概念是什么？",
+      "expected_item_ids": ["study-12"],
+      "key_facts": ["反馈回路", "书摘"]
+    },
+    {
+      "id": "q18",
+      "domain": "study",
+      "answerable": true,
+      "question": "季度阅读清单里有几本书？",
+      "expected_item_ids": ["study-17"],
+      "key_facts": ["阅读", "传记"]
+    },
+    {
+      "id": "q19",
+      "domain": "study",
+      "answerable": true,
+      "question": "作者访谈里提到什么写作习惯？",
+      "expected_item_ids": ["study-18"],
+      "key_facts": ["作者", "书评"]
+    },
+    {
+      "id": "q20",
+      "domain": "study",
+      "answerable": true,
+      "question": "长篇书评草稿的主要论点是什么？",
+      "expected_item_ids": ["study-20"],
+      "key_facts": ["作者", "书摘"]
+    },
+    {
+      "id": "q21",
+      "domain": "life",
+      "answerable": true,
+      "question": "京都行程怎么安排？",
+      "expected_item_ids": ["life-01"],
+      "key_facts": ["行程", "岚山"]
+    },
+    {
+      "id": "q22",
+      "domain": "life",
+      "answerable": true,
+      "question": "签证材料还差什么？",
+      "expected_item_ids": ["life-02"],
+      "key_facts": ["签证", "机票"]
+    },
+    {
+      "id": "q23",
+      "domain": "life",
+      "answerable": true,
+      "question": "自驾路线是怎么规划的？",
+      "expected_item_ids": ["life-04"],
+      "key_facts": ["路线", "酒店"]
+    },
+    {
+      "id": "q24",
+      "domain": "life",
+      "answerable": true,
+      "question": "年度体检结论给了什么建议？",
+      "expected_item_ids": ["life-09"],
+      "key_facts": ["体检", "饮食"]
+    },
+    {
+      "id": "q25",
+      "domain": "life",
+      "answerable": true,
+      "question": "每周运动是怎么安排的？",
+      "expected_item_ids": ["life-08"],
+      "key_facts": ["运动", "睡眠"]
+    },
+    {
+      "id": "q26",
+      "domain": "life",
+      "answerable": true,
+      "question": "体重和饮食的记录是什么？",
+      "expected_item_ids": ["life-11"],
+      "key_facts": ["体重", "饮食"]
+    },
+    {
+      "id": "q27",
+      "domain": "life",
+      "answerable": true,
+      "question": "本月家庭开销有哪些？",
+      "expected_item_ids": ["life-15"],
+      "key_facts": ["家庭", "水电"]
+    },
+    {
+      "id": "q28",
+      "domain": "life",
+      "answerable": true,
+      "question": "家务是怎么分工的？",
+      "expected_item_ids": ["life-16"],
+      "key_facts": ["家务", "父母"]
+    },
+    {
+      "id": "q29",
+      "domain": "life",
+      "answerable": true,
+      "question": "水电缴费办完了吗？",
+      "expected_item_ids": ["life-17"],
+      "key_facts": ["水电", "缴费"]
+    },
+    {
+      "id": "q30",
+      "domain": "life",
+      "answerable": true,
+      "question": "家庭账本月度复盘的结论是什么？",
+      "expected_item_ids": ["life-20"],
+      "key_facts": ["家庭", "父母"]
+    },
+    {
+      "id": "q31",
+      "domain": "work",
+      "answerable": false,
+      "question": "上季度差旅报销的单据号是多少？",
+      "expected_item_ids": [],
+      "key_facts": []
+    },
+    {
+      "id": "q32",
+      "domain": "work",
+      "answerable": false,
+      "question": "客户投诉工单的 SLA 响应时长是怎么规定的？",
+      "expected_item_ids": [],
+      "key_facts": []
+    },
+    {
+      "id": "q33",
+      "domain": "study",
+      "answerable": false,
+      "question": "线性代数期末考试的考场安排在哪栋楼？",
+      "expected_item_ids": [],
+      "key_facts": []
+    },
+    {
+      "id": "q34",
+      "domain": "study",
+      "answerable": false,
+      "question": "这学期奖学金评定的流程分几步？",
+      "expected_item_ids": [],
+      "key_facts": []
+    },
+    {
+      "id": "q35",
+      "domain": "life",
+      "answerable": false,
+      "question": "汽车保养下次到期的里程数是多少？",
+      "expected_item_ids": [],
+      "key_facts": []
+    },
+    {
+      "id": "q36",
+      "domain": "life",
+      "answerable": false,
+      "question": "下次牙医预约的具体时间是几点？",
+      "expected_item_ids": [],
+      "key_facts": []
+    }
+  ]
+}

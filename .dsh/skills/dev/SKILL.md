@@ -40,6 +40,7 @@ user-invocable: true
 
 | 文档 | 内容 | 什么时候读 |
 | --- | --- | --- |
+| `docs/semantic-layer-and-validation-design.md` | **设计提案（实施中）**：agent 语义层、多轮上下文、记忆闭环、敏感信息、语义关联与排序、桌面入口、规模化；含三类验证设计与任务卡 | 改 agent 工具、检索排序、记忆、敏感信息或验证基建时 |
 | `docs/information-butler-design.md` | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 | 跨模块改动、确认产品边界与数据模型时 |
 | `docs/desktop-contract.md` | **当前桌面契约**：Tauri 51 个 command（49 数据 + 2 窗口）、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
 | `docs/rag-agent-mcp-design.md` | 迭代 3：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 | 改检索、Embedding、问答、Agent 工具、MCP 时 |

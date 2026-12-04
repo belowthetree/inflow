@@ -1,6 +1,7 @@
 use super::args::{
-    MemoryAuditArgs, MemoryCompletenessArgs, MemoryCompositionArgs, MemoryDemandsArgs,
-    MemoryFindArgs, MemoryOverviewArgs, MemoryReadArgs, MemoryUpdateSettingsArgs,
+    MemoryAuditArgs, MemoryClearBehaviorArgs, MemoryCompletenessArgs, MemoryCompositionArgs,
+    MemoryDemandsArgs, MemoryFindArgs, MemoryOverviewArgs, MemoryReadArgs,
+    MemoryUpdateSettingsArgs,
 };
 use super::present::{print_json, print_memory_status, print_pretty_json, text_field};
 use super::u32_arg;
@@ -484,5 +485,59 @@ pub(super) fn handle_memory_audit(
             text_field(entry, "outcome")
         );
     }
+    Ok(())
+}
+
+/// Operation label the one-time token is bound to (shared with `iw-memory`).
+const CLEAR_BEHAVIOR_OPERATION: &str = "memory_clear_behavior_history";
+
+/// Issue or use the one-time confirmation token for a behaviour-history clear.
+///
+/// Without `--confirm` the command only issues the token and prints it with its
+/// expiry; the destructive call needs the token back, so a stray invocation can
+/// never clear history on its own.
+pub(super) fn handle_memory_clear_behavior(
+    args: &MemoryClearBehaviorArgs,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), IwError> {
+    let Some(token) = args.confirm.as_deref() else {
+        let data =
+            core.memory_request_confirmation(CLEAR_BEHAVIOR_OPERATION, None, None, "local")?;
+        if json {
+            print_json(out, &success_envelope(data));
+            return Ok(());
+        }
+        let _ = writeln!(
+            out,
+            "Confirmation token: {}",
+            text_field(&data, "confirmation_token")
+        );
+        let _ = writeln!(
+            out,
+            "Expires at:         {}",
+            text_field(&data, "expires_at")
+        );
+        let _ = writeln!(
+            out,
+            "Re-run with --confirm <token> to confirm clearing the behaviour history."
+        );
+        return Ok(());
+    };
+    let data = core.memory_clear_behavior_history(token)?;
+    if json {
+        print_json(out, &success_envelope(data));
+        return Ok(());
+    }
+    let cleared = data.get("cleared").cloned().unwrap_or(Value::Null);
+    let _ = writeln!(
+        out,
+        "Behaviour history cleared: events={} derived_demands={} kept_entries={}",
+        text_field(&cleared, "events"),
+        text_field(&cleared, "derived_demands"),
+        text_field(&data, "kept_entries")
+    );
+    let _ = writeln!(out, "Occurred at: {}", text_field(&data, "occurred_at"));
     Ok(())
 }

@@ -19,7 +19,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// 启动桌面壳。
 ///
 /// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
-/// Worker，并以 `Arc<IwCore>` 管理。全部 49 个数据 command 按领域拆在
+/// Worker，并以 `Arc<IwCore>` 管理。全部 56 个数据 command 按领域拆在
 /// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `iw-core`
 /// 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
@@ -56,10 +56,17 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::library::capture_text,
             commands::library::capture_file,
+            commands::library::capture_secret,
             commands::library::search_items,
             commands::library::get_item,
             commands::library::list_categories,
             commands::library::delete_item,
+            commands::library::search_hybrid,
+            commands::library::semantic_entity_search,
+            commands::library::update_item,
+            commands::library::update_secret,
+            commands::library::reveal_secret,
+            commands::library::relations_for_item,
             commands::jobs::list_jobs,
             commands::jobs::job_counts,
             commands::jobs::cancel_job,

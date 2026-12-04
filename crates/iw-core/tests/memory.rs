@@ -461,3 +461,88 @@ fn privacy_boundaries_hold_across_core_facades() {
         .as_array()
         .is_some_and(Vec::is_empty));
 }
+
+// ---------------------------------------------------------------------------
+// Clear behaviour history (T5.1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn memory_clear_behavior_history_round_trips_through_the_facade() {
+    let dir = TempDataDir::new();
+    let core = open(&dir);
+    core.update_memory_settings(&json!({"demand_collection_enabled": true}))
+        .expect("enable collection");
+    let created = core
+        .memory_upsert(
+            "note",
+            "Handwritten note",
+            "Keep this entry after the clear",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create a user note");
+    let entry_id = created["entry_id"].as_str().expect("entry id").to_owned();
+    core.memory_record_event("core-clear-action", "search", &[], None, None)
+        .expect("record an explicit event");
+    assert_eq!(
+        core.memory_status().expect("status")["counts"]["events"],
+        json!(1)
+    );
+
+    let issued = core
+        .memory_request_confirmation("memory_clear_behavior_history", None, None, "local")
+        .expect("issue the one-time token");
+    assert_eq!(issued["operation"], "memory_clear_behavior_history");
+    assert_eq!(issued["target_kind"], "memory_scope");
+    let token = issued["confirmation_token"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+
+    // An invalid token fails closed and leaves the event history alone.
+    let bad = "f".repeat(64);
+    let error = core
+        .memory_clear_behavior_history(&bad)
+        .expect_err("unknown token");
+    assert_eq!(error.code(), ErrorCode::MemoryConfirmationRequired);
+    assert_eq!(
+        core.memory_status().expect("status")["counts"]["events"],
+        json!(1)
+    );
+
+    let cleared = core
+        .memory_clear_behavior_history(&token)
+        .expect("clear the behaviour history");
+    assert_eq!(
+        cleared["cleared"],
+        json!({"events": 1, "derived_demands": 0})
+    );
+    assert_eq!(cleared["kept_entries"], 1);
+    assert!(cleared["occurred_at"].as_str().is_some());
+    let status = core.memory_status().expect("status after clear");
+    assert_eq!(status["counts"]["events"], json!(0));
+    assert_eq!(status["counts"]["entries"], json!(1));
+
+    // The user entry survived and is still readable through the facade.
+    let found = core
+        .memory_find(&json!({"query": "Handwritten note"}))
+        .expect("find after clear");
+    assert_eq!(found["count"], 1);
+    assert_eq!(found["entries"][0]["entry_id"], entry_id.as_str());
+
+    // The one-time token cannot be replayed and an empty token is invalid.
+    assert_eq!(
+        core.memory_clear_behavior_history(&token)
+            .expect_err("consumed token")
+            .code(),
+        ErrorCode::MemoryConfirmationRequired
+    );
+    assert_eq!(
+        core.memory_clear_behavior_history("")
+            .expect_err("empty token")
+            .code(),
+        ErrorCode::ValidationError
+    );
+}

@@ -11,12 +11,36 @@
 //! 2. reads the old adjacency;
 //! 3. deletes every `origin = 'pipeline'` edge that has the current item on
 //!    either end;
-//! 4. selects candidates with one parameterised `WHERE category = ? OR
+//! 4. selects label candidates with one parameterised `WHERE category = ? OR
 //!    EXISTS (json_each(tags_json) ...)` query — never a full-table scan — from
 //!    non-deleted, non-secret items other than the current one;
 //! 5. scores them `min(1, same_category*0.4 + shared_tag_count*0.3)`, drops
 //!    scores below `min_score`, orders `score DESC, item id ASC`, truncates to
 //!    `max_candidates` and inserts the surviving edges.
+//!
+//! ## Semantic channel (T4.2)
+//!
+//! `semantic_weight` (default `0`, which keeps the channel off) blends already
+//! stored item-level vectors (`iw_storage::item_vectors`) into the same
+//! ranking. The read happens *before* the write transaction and only reuses
+//! vectors an earlier embedding write produced: this stage never calls a model.
+//! When the channel is enabled the stage reads the current item's vector under
+//! the active embedder identity (provider id, model, width), takes its
+//! `semantic_candidates` nearest items at or above `semantic_min_similarity`
+//! and scores
+//!
+//! ```text
+//! label    = min(1, same_category*0.4 + shared_tag_count*0.3)
+//! semantic = semantic_weight * similarity
+//! score    = min(1, label + (1 - label) * semantic)
+//! ```
+//!
+//! so a label score is only ever raised and a pure semantic edge starts from a
+//! zero label. Every reason the channel cannot run — no embedder, no stored
+//! vector, a different embedding identity or a storage error — degrades to
+//! "not enabled" with that reason in the stage result; it never fails the
+//! stage. With the default weight the candidates, the scores and the evidence
+//! are exactly the label-only ones.
 //!
 //! Edges are stored normalised: the endpoint strings are ordered, so
 //! `from_item_id < to_item_id`, there is no self loop and `(A,B)`/`(B,A)` cannot
@@ -41,7 +65,7 @@
 //! recomputed in Rust with Unicode `to_lowercase`, so the stored evidence only
 //! lists tags the item really shares.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params_from_iter, Connection};
@@ -56,6 +80,7 @@ use iw_domain::validate::utc_now;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::models::Job;
 use iw_jobs::repository as jobs_repository;
+use iw_storage::item_vectors::{self, ItemNeighbor, ItemVectorQuery};
 use iw_storage::repositories;
 
 use crate::contracts::{
@@ -72,6 +97,15 @@ const DEFAULT_MAX_CANDIDATES: usize = 50;
 /// Declared upper bound of `max_candidates`.
 const MAX_CANDIDATES_OPTION: f64 = 200.0;
 
+/// `semantic_candidates` default, matching the declared option default.
+const DEFAULT_SEMANTIC_CANDIDATES: usize = 20;
+/// Declared upper bound of `semantic_candidates` (also the storage page cap).
+const MAX_SEMANTIC_CANDIDATES_OPTION: f64 = 100.0;
+/// `semantic_min_similarity` default, matching the declared option default.
+const DEFAULT_SEMANTIC_MIN_SIMILARITY: f64 = 0.7;
+/// `semantic_weight` default: zero keeps the semantic channel off.
+const DEFAULT_SEMANTIC_WEIGHT: f64 = 0.0;
+
 /// Score contribution of one shared category.
 const CATEGORY_SCORE: f64 = 0.4;
 /// Score contribution of one shared tag.
@@ -79,6 +113,15 @@ const TAG_SCORE: f64 = 0.3;
 
 const KIND_RELATED_TO: &str = "related_to";
 const ORIGIN_PIPELINE: &str = "pipeline";
+
+/// Semantic reason: the option pair switched the channel off.
+const SEMANTIC_REASON_DISABLED: &str = "disabled";
+/// Semantic reason: no embedding provider, or it is not available.
+const SEMANTIC_REASON_EMBEDDING_UNAVAILABLE: &str = "embedding_unavailable";
+/// Semantic reason: no stored item vector under the current identity.
+const SEMANTIC_REASON_ITEM_VECTOR_UNAVAILABLE: &str = "item_vector_unavailable";
+/// Semantic reason: reading the vector or its neighbours failed.
+const SEMANTIC_REASON_STORAGE_ERROR: &str = "storage_error";
 
 /// Stop reason: a newer item revision took the item over.
 const REASON_SUPERSEDED: &str = "superseded";
@@ -136,6 +179,13 @@ impl PipelineStage for RelationBuildStage {
         let input_revision = context.input_revision;
         let min_score = min_score(context.settings).map_err(StageFailure::fatal)?;
         let max_candidates = max_candidates(context.settings).map_err(StageFailure::fatal)?;
+        let semantic_candidates =
+            semantic_candidates_option(context.settings).map_err(StageFailure::fatal)?;
+        let semantic_min_similarity =
+            semantic_min_similarity_option(context.settings).map_err(StageFailure::fatal)?;
+        let semantic_weight =
+            semantic_weight_option(context.settings).map_err(StageFailure::fatal)?;
+        let semantic_requested = semantic_weight > 0.0 && semantic_candidates > 0;
         let db = context.db;
 
         // Early, non-transactional check so a missing/secret/deleted item or a
@@ -175,6 +225,26 @@ impl PipelineStage for RelationBuildStage {
                 REASON_SUPERSEDED,
                 superseded_result(input_revision, item_revision),
             ));
+        }
+
+        // The semantic channel is read before the write transaction and
+        // degrades to "not enabled" on any failure: a missing vector, another
+        // embedding identity or a storage error must keep the label channel
+        // working instead of failing the stage.
+        let semantic = read_semantic_channel(
+            context,
+            item_id,
+            semantic_weight,
+            semantic_candidates,
+            semantic_min_similarity,
+        );
+        if semantic_requested && !semantic.active {
+            context.log(
+                "warning",
+                "relation_build_semantic_skipped",
+                "relation build ran without the requested semantic channel",
+                semantic_skipped_log_data(&semantic, semantic_weight, semantic_candidates),
+            );
         }
 
         // One short transaction: delete + insert + the affected range are one
@@ -218,10 +288,12 @@ impl PipelineStage for RelationBuildStage {
                     current.tags(),
                     min_score,
                     max_candidates,
+                    &semantic,
                 )?;
                 let now = utc_now();
                 let mut summaries = Vec::with_capacity(candidates.len());
                 let mut new_neighbours = BTreeSet::new();
+                let mut semantic_edges = 0usize;
                 for candidate in &candidates {
                     let current_id = item_id.to_string();
                     let (from, to) = if current_id < candidate.item_id {
@@ -229,7 +301,7 @@ impl PipelineStage for RelationBuildStage {
                     } else {
                         (candidate.item_id.clone(), current_id)
                     };
-                    let evidence = evidence_map(candidate);
+                    let evidence = evidence_map(candidate, &semantic);
                     let relation = ItemRelation {
                         id: Uuid::now_v7().to_string(),
                         from_item_id: from,
@@ -243,6 +315,9 @@ impl PipelineStage for RelationBuildStage {
                         updated_at: now,
                     };
                     store::insert_relation(transaction, &relation)?;
+                    if candidate.semantic_similarity > 0.0 {
+                        semantic_edges += 1;
+                    }
                     new_neighbours.insert(candidate.item_id.clone());
                     summaries.push(relation_summary(&relation, item_id));
                 }
@@ -255,6 +330,10 @@ impl PipelineStage for RelationBuildStage {
                     relation_count: summaries.len(),
                     removed_count: removed,
                     relations: summaries,
+                    semantic_active: semantic.active,
+                    semantic_reason: semantic.reason,
+                    semantic_candidate_count: semantic.neighbour_count(),
+                    semantic_edge_count: semantic_edges,
                 }))
             })
             .map_err(failure)?;
@@ -300,6 +379,69 @@ struct RelationRebuild {
     relation_count: usize,
     removed_count: usize,
     relations: Vec<JsonMap>,
+    /// Whether the semantic channel contributed to this rebuild.
+    semantic_active: bool,
+    /// Why the channel did not run; `None` when it did.
+    semantic_reason: Option<&'static str>,
+    /// Semantic neighbours that were read (`0` when the channel was off).
+    semantic_candidate_count: usize,
+    /// Kept edges that carry a semantic component.
+    semantic_edge_count: usize,
+}
+
+/// The semantic channel of one rebuild.
+///
+/// `active` is the only flag the scorer branches on: when it is false the
+/// similarity map is empty and the weight is zero, so the label-only scoring,
+/// evidence and stage result are reproduced exactly.
+struct SemanticChannel {
+    active: bool,
+    reason: Option<&'static str>,
+    weight: f64,
+    /// Similarity of each neighbour keyed by item id (`BTreeMap` keeps the
+    /// merged candidate order deterministic).
+    similarities: BTreeMap<String, f64>,
+}
+
+impl SemanticChannel {
+    /// A channel that did not run, with the reason recorded for the result.
+    fn inactive(reason: &'static str) -> Self {
+        Self {
+            active: false,
+            reason: Some(reason),
+            weight: 0.0,
+            similarities: BTreeMap::new(),
+        }
+    }
+
+    /// Stored similarity of one label candidate; zero when it is not a
+    /// neighbour.
+    fn similarity(&self, item_id: &str) -> f64 {
+        if !self.active {
+            return 0.0;
+        }
+        self.similarities.get(item_id).copied().unwrap_or(0.0)
+    }
+
+    /// The semantic component the score formula uses:
+    /// `semantic_weight * similarity`.
+    fn weighted(&self, similarity: f64) -> f64 {
+        if !self.active {
+            return 0.0;
+        }
+        self.weight * similarity
+    }
+
+    /// `min(1, label + (1 - label) * weighted)`: additive, so the label part is
+    /// never reduced.
+    fn score(&self, label: f64, similarity: f64) -> f64 {
+        (label + (1.0 - label) * self.weighted(similarity)).min(1.0)
+    }
+
+    /// Number of neighbours the channel read.
+    fn neighbour_count(&self) -> usize {
+        self.similarities.len()
+    }
 }
 
 /// One scored candidate edge.
@@ -310,6 +452,9 @@ struct Candidate {
     shared_tags: Vec<String>,
     category_part: f64,
     tag_part: f64,
+    /// Stored cosine similarity to the current item; `0.0` when the candidate
+    /// is not a semantic neighbour or the channel is off.
+    semantic_similarity: f64,
 }
 
 /// A candidate row as read from `items`; tags are still JSON text.
@@ -324,7 +469,7 @@ struct CandidateRow {
 // ---------------------------------------------------------------------------
 
 /// Select, score and bound the candidates that share a category or a tag with
-/// the current item.
+/// the current item, merging the semantic neighbours when that channel ran.
 fn candidates_in(
     connection: &Connection,
     item_id: ItemId,
@@ -332,10 +477,15 @@ fn candidates_in(
     tags: &[String],
     min_score: f64,
     max_candidates: usize,
+    semantic: &SemanticChannel,
 ) -> Result<Vec<Candidate>> {
     let current_lowered: Vec<String> = tags.iter().map(|tag| tag.to_lowercase()).collect();
     let rows = candidate_rows(connection, item_id, category, tags)?;
     let mut candidates = Vec::new();
+    // Label candidates, whether or not they survive `min_score`: a neighbour
+    // that shares a label must not be added a second time as a pure semantic
+    // candidate with a zero label.
+    let mut labelled: BTreeSet<String> = BTreeSet::new();
     for row in rows {
         let shared_category = match (category, row.category.as_deref()) {
             (Some(current), Some(candidate)) if current == candidate => Some(current.to_owned()),
@@ -355,13 +505,16 @@ fn candidates_in(
         if shared_category.is_none() && shared_tags.is_empty() {
             continue;
         }
+        labelled.insert(row.item_id.clone());
         let category_part = if shared_category.is_some() {
             CATEGORY_SCORE
         } else {
             0.0
         };
         let tag_part = TAG_SCORE * shared_tags.len() as f64;
-        let score = (category_part + tag_part).min(1.0);
+        let label = label_score(category_part, tag_part);
+        let semantic_similarity = semantic.similarity(&row.item_id);
+        let score = semantic.score(label, semantic_similarity);
         if score < min_score {
             continue;
         }
@@ -372,7 +525,33 @@ fn candidates_in(
             shared_tags,
             category_part,
             tag_part,
+            semantic_similarity,
         });
+    }
+
+    // A neighbour that shares no category or tag is still a candidate when the
+    // semantic channel ran: its label part is zero and its whole score comes
+    // from the similarity. With the channel off the map is empty, so no pure
+    // semantic candidate can appear.
+    if semantic.active {
+        for (item_id, similarity) in &semantic.similarities {
+            if labelled.contains(item_id) {
+                continue;
+            }
+            let score = semantic.score(0.0, *similarity);
+            if score < min_score {
+                continue;
+            }
+            candidates.push(Candidate {
+                item_id: item_id.clone(),
+                score,
+                shared_category: None,
+                shared_tags: Vec::new(),
+                category_part: 0.0,
+                tag_part: 0.0,
+                semantic_similarity: *similarity,
+            });
+        }
     }
 
     candidates.sort_by(|left, right| {
@@ -383,6 +562,11 @@ fn candidates_in(
     });
     candidates.truncate(max_candidates);
     Ok(candidates)
+}
+
+/// The label part of the score: `min(1, category + tags)`.
+fn label_score(category_part: f64, tag_part: f64) -> f64 {
+    (category_part + tag_part).min(1.0)
 }
 
 /// Read the bounded candidate rows with one parameterised query.
@@ -464,7 +648,7 @@ fn candidate_rows(
 // result and evidence
 // ---------------------------------------------------------------------------
 
-fn evidence_map(candidate: &Candidate) -> JsonMap {
+fn evidence_map(candidate: &Candidate, semantic: &SemanticChannel) -> JsonMap {
     let mut evidence = JsonMap::new();
     evidence.insert(
         "shared_category".to_owned(),
@@ -487,6 +671,22 @@ fn evidence_map(candidate: &Candidate) -> JsonMap {
     let mut parts = JsonMap::new();
     parts.insert("category".to_owned(), Value::from(candidate.category_part));
     parts.insert("tags".to_owned(), Value::from(candidate.tag_part));
+    // The semantic keys only exist when the channel ran, so a default rebuild
+    // keeps its historical evidence shape byte for byte.
+    if semantic.active {
+        parts.insert(
+            "label".to_owned(),
+            Value::from(label_score(candidate.category_part, candidate.tag_part)),
+        );
+        parts.insert(
+            "semantic".to_owned(),
+            Value::from(semantic.weighted(candidate.semantic_similarity)),
+        );
+        evidence.insert(
+            "semantic_similarity".to_owned(),
+            Value::from(candidate.semantic_similarity),
+        );
+    }
     evidence.insert("score_parts".to_owned(), Value::Object(parts));
     evidence
 }
@@ -551,7 +751,34 @@ fn applied_result(report: &RelationRebuild, input_revision: u32) -> JsonMap {
                 .collect(),
         ),
     );
+    result.insert(
+        "semantic".to_owned(),
+        semantic_result(
+            report.semantic_active,
+            report.semantic_reason,
+            report.semantic_candidate_count,
+            report.semantic_edge_count,
+        ),
+    );
     result
+}
+
+/// The `semantic` block of a stage result.
+fn semantic_result(
+    active: bool,
+    reason: Option<&'static str>,
+    candidates: usize,
+    edges: usize,
+) -> Value {
+    let mut semantic = JsonMap::new();
+    semantic.insert("active".to_owned(), Value::Bool(active));
+    semantic.insert(
+        "reason".to_owned(),
+        reason.map_or(Value::Null, |reason| Value::String(reason.to_owned())),
+    );
+    semantic.insert("candidates".to_owned(), Value::from(candidates));
+    semantic.insert("edges".to_owned(), Value::from(edges));
+    Value::Object(semantic)
 }
 
 fn superseded_result(input_revision: u32, actual_revision: u32) -> JsonMap {
@@ -566,6 +793,7 @@ fn superseded_result(input_revision: u32, actual_revision: u32) -> JsonMap {
     result.insert("relation_count".to_owned(), Value::from(0_u32));
     result.insert("removed_count".to_owned(), Value::from(0_u32));
     result.insert("relations".to_owned(), Value::Array(Vec::new()));
+    result.insert("semantic".to_owned(), semantic_result(false, None, 0, 0));
     result
 }
 
@@ -602,6 +830,40 @@ fn rebuild_log_data(
     );
     data.insert("min_score".to_owned(), Value::from(min_score));
     data.insert("max_candidates".to_owned(), Value::from(max_candidates));
+    if report.semantic_active {
+        data.insert(
+            "semantic_candidates".to_owned(),
+            Value::from(report.semantic_candidate_count),
+        );
+        data.insert(
+            "semantic_edges".to_owned(),
+            Value::from(report.semantic_edge_count),
+        );
+    }
+    data
+}
+
+/// Log data for a requested-but-unavailable semantic channel.
+///
+/// Only the enumerated reason and the requested bounds are recorded; the
+/// underlying storage/provider error is never echoed.
+fn semantic_skipped_log_data(
+    semantic: &SemanticChannel,
+    weight: f64,
+    candidates: usize,
+) -> JsonMap {
+    let mut data = JsonMap::new();
+    data.insert(
+        "reason".to_owned(),
+        Value::String(
+            semantic
+                .reason
+                .unwrap_or(SEMANTIC_REASON_DISABLED)
+                .to_owned(),
+        ),
+    );
+    data.insert("semantic_weight".to_owned(), Value::from(weight));
+    data.insert("semantic_candidates".to_owned(), Value::from(candidates));
     data
 }
 
@@ -665,6 +927,152 @@ fn max_candidates(settings: &crate::contracts::PipelineStageSetting) -> Result<u
         ));
     }
     Ok(*number as usize)
+}
+
+/// Read and bound the declared `semantic_candidates` option.
+///
+/// `0` is valid and disables the semantic channel, the same as a zero
+/// `semantic_weight`.
+fn semantic_candidates_option(settings: &crate::contracts::PipelineStageSetting) -> Result<usize> {
+    let Some(value) = settings.options.get("semantic_candidates") else {
+        return Ok(DEFAULT_SEMANTIC_CANDIDATES);
+    };
+    let PipelineSettingValue::Number(number) = value else {
+        return Err(IwError::validation(
+            "semantic_candidates",
+            "semantic_candidates must be an integer between 0 and 100",
+        ));
+    };
+    if !number.is_finite()
+        || number.fract() != 0.0
+        || !(0.0..=MAX_SEMANTIC_CANDIDATES_OPTION).contains(number)
+    {
+        return Err(IwError::validation(
+            "semantic_candidates",
+            "semantic_candidates must be an integer between 0 and 100",
+        ));
+    }
+    Ok(*number as usize)
+}
+
+/// Read and bound the declared `semantic_min_similarity` option.
+fn semantic_min_similarity_option(
+    settings: &crate::contracts::PipelineStageSetting,
+) -> Result<f64> {
+    let Some(value) = settings.options.get("semantic_min_similarity") else {
+        return Ok(DEFAULT_SEMANTIC_MIN_SIMILARITY);
+    };
+    let PipelineSettingValue::Number(number) = value else {
+        return Err(IwError::validation(
+            "semantic_min_similarity",
+            "semantic_min_similarity must be a finite number between 0 and 1",
+        ));
+    };
+    if !number.is_finite() || !(0.0..=1.0).contains(number) {
+        return Err(IwError::validation(
+            "semantic_min_similarity",
+            "semantic_min_similarity must be a finite number between 0 and 1",
+        ));
+    }
+    Ok(*number)
+}
+
+/// Read and bound the declared `semantic_weight` option.
+fn semantic_weight_option(settings: &crate::contracts::PipelineStageSetting) -> Result<f64> {
+    let Some(value) = settings.options.get("semantic_weight") else {
+        return Ok(DEFAULT_SEMANTIC_WEIGHT);
+    };
+    let PipelineSettingValue::Number(number) = value else {
+        return Err(IwError::validation(
+            "semantic_weight",
+            "semantic_weight must be a finite number between 0 and 1",
+        ));
+    };
+    if !number.is_finite() || !(0.0..=1.0).contains(number) {
+        return Err(IwError::validation(
+            "semantic_weight",
+            "semantic_weight must be a finite number between 0 and 1",
+        ));
+    }
+    Ok(*number)
+}
+
+// ---------------------------------------------------------------------------
+// semantic channel
+// ---------------------------------------------------------------------------
+
+/// Read the stored neighbours of the current item under the active embedder
+/// identity, before the write transaction.
+///
+/// This never calls a model: it only reuses vectors an embedding write already
+/// stored. Every failure degrades to [`SemanticChannel::inactive`] with the
+/// reason recorded, so a missing vector or an unreadable table cannot fail a
+/// rebuild; the caller logs the skip.
+fn read_semantic_channel(
+    context: &StageContext<'_>,
+    item_id: ItemId,
+    weight: f64,
+    limit: usize,
+    min_similarity: f64,
+) -> SemanticChannel {
+    if weight <= 0.0 || limit == 0 {
+        return SemanticChannel::inactive(SEMANTIC_REASON_DISABLED);
+    }
+    let Some(embedder) = context
+        .embedder
+        .as_ref()
+        .filter(|embedder| embedder.available())
+    else {
+        return SemanticChannel::inactive(SEMANTIC_REASON_EMBEDDING_UNAVAILABLE);
+    };
+    let provider_id = embedder.provider_id().to_owned();
+    let model = embedder.model().to_owned();
+    let dimensions = embedder.dimensions();
+    let current_id = item_id.to_string();
+
+    let stored = match context
+        .db
+        .read(|connection| item_vectors::item_vector(connection, &current_id))
+    {
+        Ok(stored) => stored,
+        Err(_) => return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+    };
+    let Some(stored) = stored else {
+        return SemanticChannel::inactive(SEMANTIC_REASON_ITEM_VECTOR_UNAVAILABLE);
+    };
+    // A vector from another provider/model/width is not comparable: the
+    // identity-filtered read would silently mix two embedding spaces.
+    if stored.provider_id != provider_id || stored.model != model || stored.dimensions != dimensions
+    {
+        return SemanticChannel::inactive(SEMANTIC_REASON_ITEM_VECTOR_UNAVAILABLE);
+    }
+
+    let query = ItemVectorQuery {
+        vector: stored.vector,
+        provider_id,
+        model,
+        dimensions,
+        exclude_item_id: Some(current_id),
+        limit: u32::try_from(limit).unwrap_or(item_vectors::MAX_ITEM_NEIGHBORS),
+        min_similarity,
+    };
+    match item_vectors::nearest_items(context.db, &query) {
+        Ok(neighbours) => SemanticChannel {
+            active: true,
+            reason: None,
+            weight,
+            similarities: neighbours
+                .into_iter()
+                .map(
+                    |ItemNeighbor {
+                         item_id,
+                         similarity,
+                     }| (item_id, similarity),
+                )
+                .collect(),
+        },
+        Err(_) => SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+    }
 }
 
 // ---------------------------------------------------------------------------

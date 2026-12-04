@@ -3,10 +3,18 @@ import { DesktopBridgeError } from "./DesktopBridge";
 import { TauriDesktopBridge } from "./TauriDesktopBridge";
 import type {
   BackgroundJob,
+  CaptureSecretInput,
+  EntitySearchInput,
+  EntitySearchResult,
+  HybridSearchInput,
+  HybridSearchResult,
+  ItemRelationSummary,
   JobDetails,
   LibraryItem,
   PipelineSettings,
   PipelineSettingsView,
+  UpdateItemInput,
+  UpdateSecretInput,
 } from "./types";
 import {
   DEFAULT_PARSING_SETTINGS,
@@ -29,6 +37,7 @@ const item = {
   source: { kind: "text" as const, label: "手动输入", location: "inline:item-1" },
   securityLevel: "normal" as const,
   cloudPolicy: "local_only",
+  hasSecret: false,
   saveMode: "inline" as const,
   createdAt: "2026-11-26T12:00:00.000000+00:00",
   updatedAt: "2026-11-26T12:00:00.000000+00:00",
@@ -120,6 +129,36 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("search_items", {
       query: "周报",
       limit: null,
+      category: "架构设计",
+    });
+  });
+
+  it("searchItems 只在显式传入时多传 tags，省略时保持旧参数形状", async () => {
+    invokeMock.mockResolvedValue({ items: [], total: 0, query: "" });
+    const bridge = new TauriDesktopBridge();
+
+    await bridge.searchItems({ query: "周报", tags: ["预算", "季度"] });
+    expect(invokeMock).toHaveBeenLastCalledWith("search_items", {
+      query: "周报",
+      limit: null,
+      tags: ["预算", "季度"],
+    });
+
+    // 空数组照原样转发：由核心的过滤器决定“空即不过滤”。
+    await bridge.searchItems({ query: "", tags: [] });
+    expect(invokeMock).toHaveBeenLastCalledWith("search_items", {
+      query: "",
+      limit: null,
+      tags: [],
+    });
+
+    // 省略 tags 时旧形状里不能多出 tags 键。
+    await bridge.searchItems({ query: "", limit: 5, category: "架构设计" });
+    const args = invokeMock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+    expect(args).not.toHaveProperty("tags");
+    expect(args).toMatchObject({
+      query: "",
+      limit: 5,
       category: "架构设计",
     });
   });
@@ -234,6 +273,219 @@ describe("TauriDesktopBridge", () => {
     await expect(bridge.deleteItem("not-an-id")).rejects.toMatchObject({
       code: "validation_error",
       message: "item_id must be a UUID",
+    });
+  });
+
+  it("混合检索、实体检索与条目纠错按同名 command 转发 { input }，稳定错误码原样透传", async () => {
+    const hybridInput = {
+      query: "预算",
+      limit: 10,
+      mode: "fts",
+      category: "信息管理",
+      tags: ["预算"],
+    } satisfies HybridSearchInput;
+    const hybridResult = {
+      query: "预算",
+      mode: "fts",
+      count: 1,
+      degraded: true,
+      degradedReason: "vector channel unavailable",
+      hits: [
+        {
+          itemId: "item-1",
+          documentId: "item-1",
+          chunkId: "item-1#0",
+          title: "真实核心条目",
+          primaryType: "note",
+          category: "信息管理",
+          tags: ["预算"],
+          snippet: "预算正文片段",
+          score: 0.5,
+          updatedAt: "2026-11-26T12:00:00.000000+00:00",
+          sourceLocator: null,
+          cloudPolicy: "local_only",
+          securityLevel: "normal",
+        },
+      ],
+    } satisfies HybridSearchResult;
+    const entityInput = {
+      query: "预算",
+      kind: "tag",
+      limit: 10,
+    } satisfies EntitySearchInput;
+    const entityResult = {
+      query: "预算",
+      kind: "tag",
+      providerId: "builtin_onnx",
+      model: "bge-small-zh-v1.5",
+      dimensions: 512,
+      total: 1,
+      hits: [
+        {
+          kind: "tag",
+          key: "预算",
+          score: 0.9,
+          title: null,
+          summary: null,
+          itemCount: 1,
+        },
+      ],
+    } satisfies EntitySearchResult;
+    const updateInput = {
+      itemId: "item-1",
+      expectedRevision: 1,
+      title: "纠正后的标题",
+      tags: ["预算", "季度"],
+      cloudPolicy: "cloud_allowed",
+    } satisfies UpdateItemInput;
+    invokeMock
+      .mockResolvedValueOnce(hybridResult)
+      .mockResolvedValueOnce(entityResult)
+      .mockResolvedValueOnce(item);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.searchHybrid(hybridInput)).resolves.toEqual(hybridResult);
+    await expect(bridge.semanticEntitySearch(entityInput)).resolves.toEqual(
+      entityResult,
+    );
+    await expect(bridge.updateItem(updateInput)).resolves.toEqual(item);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "search_hybrid", {
+      input: hybridInput,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "semantic_entity_search", {
+      input: entityInput,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "update_item", {
+      input: updateInput,
+    });
+    // 请求原样转发：桥接层不补 limit/mode 缺省、不裁剪 tags、不改名补丁字段。
+    expect(invokeMock.mock.calls[0]?.[1]).toEqual({ input: hybridInput });
+    expect(invokeMock.mock.calls[2]?.[1]).toEqual({ input: updateInput });
+
+    // 核心的校验/并发/缺条目错误都保留稳定码，桥接不夹取也不重试写入。
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "limit must be between 1 and 100",
+    });
+    await expect(
+      bridge.searchHybrid({ query: "预算", limit: 0 }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "limit must be between 1 and 100",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "embedding_unavailable",
+      message: "嵌入提供商不可用。",
+    });
+    await expect(
+      bridge.semanticEntitySearch({ query: "预算", kind: "tag" }),
+    ).rejects.toMatchObject({
+      code: "embedding_unavailable",
+      message: "嵌入提供商不可用。",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "revision_conflict",
+      message: "条目已被其他修改更新。",
+    });
+    await expect(
+      bridge.updateItem({ itemId: "item-1", expectedRevision: 1, title: "旧读" }),
+    ).rejects.toMatchObject({
+      code: "revision_conflict",
+      message: "条目已被其他修改更新。",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "item_not_found",
+      message: "条目不存在或已被删除。",
+    });
+    await expect(
+      bridge.updateItem({ itemId: "missing", expectedRevision: 1, title: "x" }),
+    ).rejects.toMatchObject({ code: "item_not_found" });
+  });
+
+  it("密码命令按同名 command 转发 { input } / { itemId }，明文只在返回值里", async () => {
+    const captureInput = {
+      description: "公司邮箱密码：用于登录邮件系统。",
+      secret: "Zx9Qv2Lm7T0p",
+      title: "邮箱密码",
+    } satisfies CaptureSecretInput;
+    const updateInput = {
+      itemId: "item-1",
+      expectedRevision: 1,
+      secret: "Qw8Er7Ty6Ui5",
+    } satisfies UpdateSecretInput;
+    const secretItem = { ...item, hasSecret: true };
+    invokeMock
+      .mockResolvedValueOnce({ item: secretItem, jobId: "job-embed" })
+      .mockResolvedValueOnce(secretItem)
+      .mockResolvedValueOnce({ secret: "Qw8Er7Ty6Ui5" });
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.captureSecret(captureInput)).resolves.toEqual({
+      item: secretItem,
+      jobId: "job-embed",
+    });
+    await expect(bridge.updateSecret(updateInput)).resolves.toEqual(secretItem);
+    await expect(bridge.revealSecret("item-1")).resolves.toEqual({
+      secret: "Qw8Er7Ty6Ui5",
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "capture_secret", {
+      input: captureInput,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_secret", {
+      input: updateInput,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "reveal_secret", {
+      itemId: "item-1",
+    });
+    // 请求原样转发：桥接层不补缺省 private/local_only，也不裁剪字段。
+    expect(invokeMock.mock.calls[0]?.[1]).toEqual({ input: captureInput });
+    expect(invokeMock.mock.calls[1]?.[1]).toEqual({ input: updateInput });
+
+    // 核心的校验/并发/缺条目/保险箱错误都保留稳定码，桥接不重试也不改写。
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "provide a description or a secret to update",
+    });
+    await expect(
+      bridge.updateSecret({ itemId: "item-1", expectedRevision: 1 }),
+    ).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "provide a description or a secret to update",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "revision_conflict",
+      message: "条目已被其他修改更新。",
+    });
+    await expect(
+      bridge.updateSecret({ itemId: "item-1", expectedRevision: 1, secret: "x" }),
+    ).rejects.toMatchObject({ code: "revision_conflict" });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "item_not_found",
+      message: "条目不存在或已被删除。",
+    });
+    await expect(bridge.revealSecret("missing")).rejects.toMatchObject({
+      code: "item_not_found",
+    });
+
+    // `secret_store_error` 的稳定原因随错误一起透传，界面据此给可读文案。
+    invokeMock.mockRejectedValueOnce({
+      code: "secret_store_error",
+      message: "这个条目没有保存密码。",
+      details: { reason: "no_secret" },
+    });
+    await expect(bridge.revealSecret("item-1")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "secret_store_error",
+      details: { reason: "no_secret" },
     });
   });
 
@@ -742,6 +994,42 @@ describe("TauriDesktopBridge", () => {
       code: "job_not_found",
       message: "任务不存在。",
     });
+  });
+
+  it("relationsForItem 通过 relations_for_item 转发 { itemId }，稳定错误码原样透传", async () => {
+    const relations = [
+      {
+        relationId: "relation-1",
+        otherItemId: "item-2",
+        otherTitle: "相关条目",
+        kind: "related_to",
+        score: 0.4,
+        sharedCategory: "项目",
+        sharedTags: ["预算"],
+        semanticSimilarity: null,
+      },
+    ] satisfies ItemRelationSummary[];
+    invokeMock.mockResolvedValueOnce(relations);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.relationsForItem("item-1")).resolves.toEqual(relations);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "relations_for_item", {
+      itemId: "item-1",
+    });
+
+    // malformed id 与未知条目的行为都由核心决定，桥接层不伪造。
+    invokeMock.mockRejectedValueOnce({
+      code: "validation_error",
+      message: "item_id must be a UUID",
+    });
+    await expect(bridge.relationsForItem("not-an-id")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      message: "item_id must be a UUID",
+    });
+
+    invokeMock.mockResolvedValueOnce([]);
+    await expect(bridge.relationsForItem("item-3")).resolves.toEqual([]);
   });
 
   it("叙事与流水线模型命令按同名 command 和 camelCase 参数转发，稳定错误码原样透传", async () => {

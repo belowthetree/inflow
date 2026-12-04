@@ -10,7 +10,12 @@ export type LibraryItem = { id: string, title: string, primaryType: ItemType, co
 /**
  * Whether the item may be sent to a remote model.
  */
-cloudPolicy: CloudPolicy, saveMode: StorageMode, createdAt: string, updatedAt: string, revision: number, 
+cloudPolicy: CloudPolicy, 
+/**
+ * Whether a sealed secret is stored for this item. The secret itself is
+ * only ever returned by the local-only `reveal_secret` use case.
+ */
+hasSecret: boolean, saveMode: StorageMode, createdAt: string, updatedAt: string, revision: number, 
 /**
  * Soft-deletion timestamp; only populated by `include_deleted` reads.
  */

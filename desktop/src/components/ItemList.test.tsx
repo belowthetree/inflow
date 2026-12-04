@@ -18,6 +18,7 @@ function makeItem(
     source: { kind: "text", label: "测试" },
     securityLevel: "normal",
     cloudPolicy: "local_only",
+    hasSecret: false,
     saveMode: "inline",
     createdAt: "2026-12-01T10:00:00.000Z",
     updatedAt: "2026-12-01T10:00:00.000Z",
@@ -137,5 +138,31 @@ describe("ItemList", () => {
     expect(screen.getByText("没有匹配的条目")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "清除搜索" }));
     expect(onClearSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("密码条目显示锁形标记，卡片文本不含明文", () => {
+    const plaintext = "hunter2-should-never-render";
+    const secretItem = makeItem("secret-1", "银行登录", {
+      hasSecret: true,
+      content: "银行登录的描述",
+    });
+    renderList({ items: [secretItem] });
+
+    const card = screen.getByRole("button", { name: "笔记：银行登录" });
+    const listItem = card.closest("li") as HTMLElement;
+
+    // 可见锁形标记带稳定 aria-label；明文从不出现在卡片（条目本身也没有它）。
+    expect(within(listItem).getByLabelText("含密码")).toBeInTheDocument();
+    expect(listItem.textContent).not.toContain(plaintext);
+    expect(screen.queryByText(plaintext)).not.toBeInTheDocument();
+  });
+
+  it("普通条目没有锁形标记", () => {
+    const item = makeItem("item-1", "普通笔记");
+    renderList({ items: [item] });
+
+    const card = screen.getByRole("button", { name: "笔记：普通笔记" });
+    const listItem = card.closest("li") as HTMLElement;
+    expect(within(listItem).queryByLabelText("含密码")).not.toBeInTheDocument();
   });
 });

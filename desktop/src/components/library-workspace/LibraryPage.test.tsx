@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type {
   CategorySummary,
+  HybridSearchHit,
   LibraryItem,
   NarrativeSummary,
 } from "../../bridge/types";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
+import { useLibrary } from "../../hooks/useLibrary";
 import { createBridgeStub } from "../../test/bridgeStub";
 import { LibraryPage } from "./LibraryPage";
 import type { LibraryPageLibrary } from "./LibraryPage";
@@ -26,6 +28,7 @@ function makeItem(
     source: { kind: "text", label: "测试" },
     securityLevel: "normal",
     cloudPolicy: "local_only",
+    hasSecret: false,
     saveMode: "inline",
     createdAt: "2026-12-01T10:00:00.000Z",
     updatedAt: "2026-12-01T10:00:00.000Z",
@@ -54,6 +57,27 @@ function makeNarrative(
   };
 }
 
+function makeHit(
+  overrides: Partial<HybridSearchHit> = {},
+): HybridSearchHit {
+  return {
+    itemId: "item-a",
+    documentId: "doc-a",
+    chunkId: "chunk-a-0",
+    title: "本地检索笔记",
+    primaryType: "note",
+    category: "产品与研发",
+    tags: ["检索"],
+    snippet: "命中片段：混合检索把词面与向量结果合并。",
+    score: 0.812,
+    updatedAt: "2026-12-01T10:00:00.000Z",
+    sourceLocator: null,
+    cloudPolicy: "local_only",
+    securityLevel: "normal",
+    ...overrides,
+  };
+}
+
 function makeLibrary(
   overrides: Partial<LibraryPageLibrary> = {},
 ): LibraryPageLibrary {
@@ -75,6 +99,16 @@ function makeLibrary(
       item: makeItem("captured-item", input.title ?? "新条目"),
       jobId: null,
     })),
+    captureSecret: vi
+      .fn<LibraryPageLibrary["captureSecret"]>()
+      .mockImplementation(async (input) => ({
+        item: makeItem("secret-item", input.title ?? "密码条目", {
+          hasSecret: true,
+          securityLevel: "private",
+        }),
+        jobId: null,
+      })),
+    applyUpdatedItem: vi.fn(),
     deleteItem: vi.fn(async () => undefined),
     refresh: vi.fn(),
     reloadSelected: vi.fn(),
@@ -83,6 +117,12 @@ function makeLibrary(
     setView: vi.fn(),
     category: null,
     setCategory: vi.fn(),
+    searchMode: "keyword",
+    setSearchMode: vi.fn(),
+    tags: [],
+    setTags: vi.fn(),
+    hits: null,
+    degraded: null,
   };
   return { ...base, ...overrides };
 }
@@ -473,6 +513,39 @@ describe("LibraryPage 三视图", () => {
     expect(await screen.findByText(/已收入「新条目」/)).toBeInTheDocument();
   });
 
+  it("密码模式提交走 library.captureSecret 并刷新集合", async () => {
+    const user = userEvent.setup();
+    const captureSecret = vi.fn<
+      LibraryPageLibrary["captureSecret"]
+    >(async () => ({
+      item: makeItem("secret-item", "银行登录", {
+        hasSecret: true,
+        securityLevel: "private",
+      }),
+      jobId: null,
+    }));
+    const refresh = vi.fn();
+    const { collections } = renderPage({
+      library: makeLibrary({ captureSecret }),
+      collections: makeCollections({ refresh }),
+    });
+
+    await user.click(screen.getByRole("button", { name: "收入条目" }));
+    await user.click(screen.getByRole("button", { name: "密码" }));
+    await user.type(screen.getByLabelText("描述"), "银行登录");
+    await user.type(screen.getByLabelText("密码"), "s3cret-pass");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+
+    await waitFor(() => expect(captureSecret).toHaveBeenCalledTimes(1));
+    expect(captureSecret).toHaveBeenCalledWith({
+      description: "银行登录",
+      secret: "s3cret-pass",
+      title: undefined,
+    });
+    expect(collections.refresh).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/已收入「银行登录」/)).toBeInTheDocument();
+  });
+
   it("非 Mock 模式抽屉内提供文件选择，Mock 模式不提供", async () => {
     const user = userEvent.setup();
     const onPickFiles = vi.fn();
@@ -538,5 +611,265 @@ describe("LibraryPage controller 契约", () => {
     expect(deleteItem).toHaveBeenCalledWith("item-1");
     await waitFor(() => expect(refreshCategories).toHaveBeenCalledTimes(1));
     expect(collections.refreshCategories).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LibraryPage 检索模式与标签过滤", () => {
+  it("检索方式切换写回 controller，aria-pressed 跟随当前模式", async () => {
+    const user = userEvent.setup();
+    const setSearchMode = vi.fn();
+    renderPage({ library: makeLibrary({ searchMode: "keyword", setSearchMode }) });
+
+    const group = screen.getByRole("group", { name: "检索方式" });
+    expect(
+      within(group).getByRole("button", { name: "关键词" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "混合" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(group).getByRole("button", { name: "语义" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await user.click(within(group).getByRole("button", { name: "语义" }));
+    expect(setSearchMode).toHaveBeenCalledWith("semantic");
+  });
+
+  it("标签输入由 controller 受控，回车与失焦都按空白拆分提交", async () => {
+    const user = userEvent.setup();
+    const setTags = vi.fn();
+    renderPage({ library: makeLibrary({ tags: ["架构", "入门"], setTags }) });
+
+    const input = screen.getByLabelText("按标签过滤");
+    expect(input).toHaveValue("架构 入门");
+
+    await user.clear(input);
+    await user.type(input, "检索  语义 检索");
+    await user.keyboard("{Enter}");
+    expect(setTags).toHaveBeenLastCalledWith(["检索", "语义"]);
+
+    await user.clear(input);
+    await user.type(input, "架构");
+    await user.tab();
+    expect(setTags).toHaveBeenLastCalledWith(["架构"]);
+  });
+
+  it("命中列表显示标题、片段与相关度，整卡可选中且不提供删除", async () => {
+    const user = userEvent.setup();
+    const selectItem = vi.fn();
+    const hit = makeHit({
+      itemId: "item-a",
+      title: "本地检索笔记",
+      snippet: "命中片段：混合检索把词面与向量结果合并。",
+    });
+    const { unmount } = renderPage({
+      library: makeLibrary({ hits: [hit], total: 1, selectItem }),
+    });
+
+    expect(
+      screen.getByText("命中片段：混合检索把词面与向量结果合并。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("相关度 0.812")).toBeInTheDocument();
+    expect(screen.getByText("1 条语义匹配")).toBeInTheDocument();
+    // 命中列表不提供删除（删除属于条目本身，只在关键词卡片上出现）。
+    expect(
+      screen.queryByRole("button", { name: /删除条目/ }),
+    ).not.toBeInTheDocument();
+
+    const card = screen.getByRole("button", { name: "笔记：本地检索笔记" });
+    expect(card).toHaveAttribute("aria-pressed", "false");
+    await user.click(card);
+    expect(selectItem).toHaveBeenCalledWith("item-a");
+
+    unmount();
+    renderPage({
+      library: makeLibrary({ hits: [hit], total: 1, selectedId: "item-a" }),
+    });
+    expect(
+      screen.getByRole("button", { name: "笔记：本地检索笔记" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("向量通道降级时如实显示降级原因", () => {
+    renderPage({
+      library: makeLibrary({
+        hits: [makeHit()],
+        total: 1,
+        degraded: { reason: "vector_index_unavailable" },
+      }),
+    });
+
+    expect(
+      screen.getByText(
+        "向量通道已降级（vector_index_unavailable），当前只有关键词结果。",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("叙事视图隐藏检索方式与标签过滤", () => {
+    renderPage({
+      library: makeLibrary({ view: "narratives" }),
+      collections: makeCollections({ narrativesState: "ready", narratives: [] }),
+    });
+
+    expect(
+      screen.queryByRole("group", { name: "检索方式" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("按标签过滤")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 用真实 `useLibrary` 接线的页面包装：验证控件确实改动过滤条件并触发桥接重读，
+ * 而不只是把回调转给 controller。
+ */
+function PageWithLibrary({ bridge }: { bridge: DesktopBridge }) {
+  const library = useLibrary(bridge);
+  return (
+    <LibraryPage
+      bridge={bridge}
+      library={library}
+      collections={makeCollections()}
+      savedHint="已保存"
+      isMock
+      picking={false}
+      pickerError={null}
+      fileDropMessage={null}
+      fileDropError={null}
+      onPickFiles={vi.fn()}
+    />
+  );
+}
+
+describe("LibraryPage 与 useLibrary 接线", () => {
+  it("标签提交后按标签重新读取列表", async () => {
+    const user = userEvent.setup();
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue({ items: [], total: 0, query: "" });
+    const bridge = createBridgeStub({ searchItems });
+
+    render(<PageWithLibrary bridge={bridge} />);
+    await waitFor(() => expect(searchItems).toHaveBeenCalledTimes(1));
+
+    await user.type(screen.getByLabelText("按标签过滤"), "架构 入门");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(searchItems).toHaveBeenLastCalledWith({
+        query: "",
+        limit: 50,
+        tags: ["架构", "入门"],
+      }),
+    );
+  });
+
+  it("切到混合模式后关键词改走 searchHybrid 并渲染命中", async () => {
+    const user = userEvent.setup();
+    const hit = makeHit({
+      itemId: "item-a",
+      title: "向量检索落地",
+      snippet: "混合命中片段",
+    });
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValue({
+        query: "检索",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [hit],
+      });
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue({ items: [], total: 0, query: "" });
+    const bridge = createBridgeStub({ searchItems, searchHybrid });
+
+    render(<PageWithLibrary bridge={bridge} />);
+    await waitFor(() => expect(searchItems).toHaveBeenCalledTimes(1));
+
+    await user.type(screen.getByLabelText("搜索信息"), "检索");
+    await user.click(screen.getByRole("button", { name: "混合" }));
+
+    await waitFor(() => expect(searchHybrid).toHaveBeenCalledTimes(1));
+    expect(searchHybrid.mock.calls[0]?.[0]).toEqual({
+      query: "检索",
+      limit: 20,
+      mode: "hybrid",
+    });
+    expect(await screen.findByText("混合命中片段")).toBeInTheDocument();
+    expect(screen.getByText("1 条语义匹配")).toBeInTheDocument();
+  });
+
+  it("详情面板展示关联，纠错保存后把写后条目交回 controller 并刷新集合", async () => {
+    const user = userEvent.setup();
+    const selected = makeItem("item-a", "被选条目", {
+      category: "旧分类",
+      tags: ["旧"],
+    });
+    const relationsForItem = vi
+      .fn<DesktopBridge["relationsForItem"]>()
+      .mockResolvedValue([
+        {
+          relationId: "rel-1",
+          otherItemId: "item-b",
+          otherTitle: "关联条目",
+          kind: "related_to",
+          score: 0.4,
+          sharedCategory: "旧分类",
+          sharedTags: [],
+          semanticSimilarity: null,
+        },
+      ]);
+    const narrativesForItem = vi
+      .fn<DesktopBridge["narrativesForItem"]>()
+      .mockResolvedValue([]);
+    const updateItem = vi
+      .fn<DesktopBridge["updateItem"]>()
+      .mockImplementation(async (input) =>
+        makeItem("item-a", "被选条目", {
+          category: input.category,
+          tags: input.tags ?? [],
+          revision: input.expectedRevision + 1,
+        }),
+      );
+    const bridge = createBridgeStub({
+      relationsForItem,
+      narrativesForItem,
+      updateItem,
+    });
+    const library = makeLibrary({
+      selectedId: "item-a",
+      selectedItem: selected,
+      detailState: "ready",
+    });
+    const collections = makeCollections();
+
+    renderPage({ bridge, library, collections });
+
+    expect(await screen.findByText("关联条目")).toBeInTheDocument();
+    expect(relationsForItem).toHaveBeenCalledWith("item-a");
+
+    await user.click(screen.getByRole("button", { name: "编辑分类与标签" }));
+    const categoryInput = screen.getByLabelText("分类");
+    await user.clear(categoryInput);
+    await user.type(categoryInput, "新分类");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() =>
+      expect(updateItem).toHaveBeenCalledWith({
+        itemId: "item-a",
+        expectedRevision: 1,
+        category: "新分类",
+        tags: ["旧"],
+      }),
+    );
+    expect(library.applyUpdatedItem).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "item-a", revision: 2, category: "新分类" }),
+    );
+    expect(collections.refresh).toHaveBeenCalled();
   });
 });

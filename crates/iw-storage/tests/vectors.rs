@@ -19,6 +19,7 @@ use iw_domain::ids::{ChunkId, DocumentId, ItemId};
 use iw_domain::retrieval::{SearchFilters, VectorHit};
 
 use iw_storage::db::Db;
+use iw_storage::item_vectors::{self, item_text_hash, ItemVector, ItemVectorQuery};
 use iw_storage::schema::GenerationStatus;
 use iw_storage::vectors::{
     self, add_embeddings, blob_to_vector, count_embeddings, delete_embeddings_for_item,
@@ -542,6 +543,81 @@ fn count(store: &Store, generation: i64) -> u64 {
         .db
         .read(|connection| count_embeddings(connection, generation))
         .expect("count the stored vectors")
+}
+
+/// Read one stored item vector.
+fn item_vector_of(store: &Store, item: ItemId) -> Option<ItemVector> {
+    store
+        .db
+        .read(|connection| item_vectors::item_vector(connection, &item.to_string()))
+        .expect("read an item vector")
+}
+
+/// Number of item vectors stored under one identity.
+fn item_vector_count_for(store: &Store, provider: &str, model: &str, dimensions: u32) -> u64 {
+    item_vectors::item_vector_count(&store.db, provider, model, dimensions)
+        .expect("count item vectors")
+}
+
+/// Add one more chunk to an already seeded item/document, so an item can carry
+/// several chunk vectors whose mean becomes its item vector.
+fn seed_extra_chunk(
+    store: &Store,
+    generation: i64,
+    seeded: &Seeded,
+    number: u128,
+    ordinal: i64,
+    content: &str,
+) -> (ChunkId, String) {
+    let chunk = chunk_of(number);
+    let hash = content_hash(number);
+    let length = i64::try_from(content.chars().count()).expect("content length");
+    store
+        .db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO chunks(
+                     id, document_id, item_id, revision, generation, ordinal,
+                     content, content_hash, char_start, char_end, chunker_version, created_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, 0, ?8, 'v1', ?9)",
+                params![
+                    chunk.to_string(),
+                    seeded.document.to_string(),
+                    seeded.item.to_string(),
+                    generation,
+                    ordinal,
+                    content,
+                    hash,
+                    length,
+                    NOW,
+                ],
+            )
+            .map_err(to_storage)?;
+            Ok(())
+        })
+        .expect("seed an extra chunk");
+    (chunk, hash)
+}
+
+/// Add one chunk vector for an explicit `(chunk, item, hash)` triple.
+fn add_chunk_vector(
+    store: &Store,
+    generation: i64,
+    chunk: ChunkId,
+    item: ItemId,
+    content_hash: &str,
+    vector: Vec<f32>,
+) {
+    let row = EmbeddingRow {
+        chunk_id: chunk,
+        item_id: item,
+        content_hash: content_hash.to_owned(),
+        vector,
+    };
+    store
+        .db
+        .write(|tx| add_embeddings(tx, generation, std::slice::from_ref(&row)))
+        .expect("add a chunk embedding");
 }
 
 fn stored_vector(store: &Store, chunk: ChunkId, generation: i64) -> Vec<f32> {
@@ -2175,4 +2251,432 @@ fn progress_counts_current_visible_chunks_and_pending_vectors() {
     let filtered = vectors::progress(&store.db).expect("filtered progress");
     assert_eq!(filtered.expected_chunk_count, 2);
     assert_eq!(filtered.pending_chunks, 1);
+}
+
+// ----------------------------------------------------------------------
+// 8. Item vectors derived by the embedding write paths (T4.1b)
+// ----------------------------------------------------------------------
+
+/// Same provider/model/dimensions as [`TestEmbedder`] but counts every provider
+/// call, so a test can prove that a path never embedded anything.
+struct CountingEmbedder {
+    inner: TestEmbedder,
+    calls: Arc<AtomicUsize>,
+}
+
+impl CountingEmbedder {
+    fn named(provider: &str, model: &str, dimensions: u32) -> Self {
+        Self {
+            inner: TestEmbedder::named(provider, model, dimensions),
+            calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Embedder for CountingEmbedder {
+    fn provider_id(&self) -> &str {
+        self.inner.provider_id()
+    }
+
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+
+    fn dimensions(&self) -> u32 {
+        self.inner.dimensions()
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.embed(texts)
+    }
+}
+
+/// Moves the active embedding-generation pointer to a fresh empty `ready`
+/// generation from a second connection while it embeds — a competing rebuild
+/// that left no vectors of its own behind.
+struct GenerationPointerMover {
+    path: std::path::PathBuf,
+    index_generation: i64,
+    dimensions: u32,
+}
+
+impl Embedder for GenerationPointerMover {
+    fn provider_id(&self) -> &str {
+        "test"
+    }
+
+    fn model(&self) -> &str {
+        "test-v1-4"
+    }
+
+    fn dimensions(&self) -> u32 {
+        self.dimensions
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let competing = Db::open(&self.path).expect("a second connection");
+        competing
+            .write(|tx| {
+                let generation: i64 = tx
+                    .query_row(
+                        "SELECT COALESCE(MAX(generation), 0) + 1 FROM embedding_generations",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(to_storage)?;
+                tx.execute(
+                    "INSERT INTO embedding_generations(
+                         generation, index_generation, provider_id, model, dimensions,
+                         status, chunk_count, created_at, completed_at)
+                     VALUES (?1, ?2, 'test', 'test-v1-4', ?3, 'ready', 0, ?4, ?4)",
+                    params![
+                        generation,
+                        self.index_generation,
+                        i64::from(self.dimensions),
+                        NOW
+                    ],
+                )
+                .map_err(to_storage)?;
+                tx.execute(
+                    "INSERT INTO app_metadata(key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![EMBEDDING_ACTIVE_KEY, generation.to_string()],
+                )
+                .map_err(to_storage)?;
+                Ok(())
+            })
+            .expect("move the active embedding generation");
+        Ok(texts
+            .iter()
+            .map(|text| marker_vector(text, self.dimensions))
+            .collect())
+    }
+}
+
+#[test]
+fn rebuild_derives_one_item_vector_per_item_with_chunks() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    let first = seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    let second = seed_document(&store, 1, &Doc::new(2, "文档", "天气很好。"));
+    // A second chunk on the first item: the item vector must be their mean.
+    let (extra_chunk, extra_hash) = seed_extra_chunk(&store, 1, &first, 101, 1, "会议纪要内容。");
+
+    let status = vectors::rebuild(&store.db, &embedder).expect("rebuild");
+    assert_eq!(status.chunk_count, 3);
+    assert_eq!(
+        item_vector_count_for(&store, "test", "test-v1-4", 4),
+        2,
+        "one item vector per item that has chunks"
+    );
+
+    let stored = item_vector_of(&store, first.item).expect("the first item has a vector");
+    assert_eq!(stored.item_id, first.item.to_string());
+    assert_eq!(stored.provider_id, "test");
+    assert_eq!(stored.model, "test-v1-4");
+    assert_eq!(stored.dimensions, 4);
+    let expected = item_vectors::mean_normalized(&[
+        stored_vector(&store, first.chunk, status.generation),
+        stored_vector(&store, extra_chunk, status.generation),
+    ])
+    .expect("a defined mean");
+    for (actual, wanted) in stored.vector.iter().zip(expected.iter()) {
+        assert!(
+            (actual - wanted).abs() < 1e-5,
+            "{:?} is not the chunk mean {expected:?}",
+            stored.vector
+        );
+    }
+    assert_eq!(
+        stored.text_hash,
+        item_text_hash(&[
+            (first.chunk.to_string(), content_hash(1)),
+            (extra_chunk.to_string(), extra_hash),
+        ])
+    );
+
+    // A single-chunk item is its own mean, and the hash covers that chunk.
+    let single = item_vector_of(&store, second.item).expect("the second item has a vector");
+    assert_eq!(single.vector, vec![0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(
+        single.text_hash,
+        item_text_hash(&[(second.chunk.to_string(), content_hash(2))])
+    );
+}
+
+#[test]
+fn incremental_writes_derive_an_item_vector_only_when_they_write() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    let seeded = seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    vectors::rebuild(&store.db, &embedder).expect("rebuild");
+    assert!(item_vector_of(&store, seeded.item).is_some());
+
+    let fresh = seed_document(&store, 1, &Doc::new(2, "文档", "会议纪要内容。"));
+    assert_eq!(
+        item_vector_of(&store, fresh.item),
+        None,
+        "a freshly seeded item has no vector yet"
+    );
+
+    // A guard that skips leaves no item vector behind.
+    let skipped = vectors::index_document_with_guard(&store.db, &embedder, fresh.document, |_| {
+        Ok(GuardDecision::Skip)
+    })
+    .expect("a skipping guard is a no-op");
+    assert_eq!(skipped, 0);
+    assert_eq!(item_vector_of(&store, fresh.item), None);
+
+    // No chunks means nothing to derive from.
+    let before = item_vector_count_for(&store, "test", "test-v1-4", 4);
+    assert_eq!(
+        vectors::index_document(&store.db, &embedder, document_of(99)).expect("unknown document"),
+        0
+    );
+    assert_eq!(
+        item_vector_count_for(&store, "test", "test-v1-4", 4),
+        before
+    );
+
+    // The writing path derives the vector from the rows it just stored.
+    let written = vectors::index_document(&store.db, &embedder, fresh.document).expect("index");
+    assert_eq!(written, 1);
+    let stored = item_vector_of(&store, fresh.item).expect("the item vector appears");
+    assert_eq!(stored.vector, vec![0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(
+        stored.text_hash,
+        item_text_hash(&[(fresh.chunk.to_string(), content_hash(2))])
+    );
+    assert_eq!(
+        item_vector_count_for(&store, "test", "test-v1-4", 4),
+        before + 1
+    );
+}
+
+#[test]
+fn a_moved_generation_writes_no_item_vector() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    vectors::rebuild(&store.db, &embedder).expect("rebuild");
+    let fresh = seed_document(&store, 1, &Doc::new(2, "文档", "会议纪要内容。"));
+    assert_eq!(item_vector_of(&store, fresh.item), None);
+
+    let mover = GenerationPointerMover {
+        path: store.db.path().to_path_buf(),
+        index_generation: 1,
+        dimensions: 4,
+    };
+    let written = vectors::index_document_with_guard(&store.db, &mover, fresh.document, |_| {
+        Ok(GuardDecision::Proceed)
+    })
+    .expect("a moved generation is reported as zero written");
+    assert_eq!(written, 0);
+    assert_eq!(
+        item_vector_of(&store, fresh.item),
+        None,
+        "a write that lost the generation race must not leave an item vector"
+    );
+}
+
+#[test]
+fn a_provider_change_rewrites_item_vectors_under_the_new_identity() {
+    let store = Store::with_chunk_generation();
+    let four = TestEmbedder::new(4);
+    seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    seed_document(&store, 1, &Doc::new(2, "文档", "天气很好。"));
+    vectors::rebuild(&store.db, &four).expect("first rebuild");
+    assert_eq!(item_vector_count_for(&store, "test", "test-v1-4", 4), 2);
+
+    let eight = TestEmbedder::new(8);
+    let changed = vectors::ensure_current(&store.db, &eight).expect("rebuild for 8");
+    assert_eq!(changed.dimensions, 8);
+    assert_eq!(
+        item_vector_count_for(&store, "test", "test-v1-4", 4),
+        0,
+        "the previous identity's rows are gone"
+    );
+    assert_eq!(item_vector_count_for(&store, "test", "test-v1-8", 8), 2);
+
+    let stored = item_vector_of(&store, item_of(1)).expect("the new identity row");
+    assert_eq!(stored.model, "test-v1-8");
+    assert_eq!(stored.dimensions, 8);
+    assert_eq!(stored.vector, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+    // The old identity is not visible to a neighbour search any more.
+    let old_identity = ItemVectorQuery {
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+        provider_id: "test".to_owned(),
+        model: "test-v1-4".to_owned(),
+        dimensions: 4,
+        exclude_item_id: None,
+        limit: 10,
+        min_similarity: -1.0,
+    };
+    assert!(item_vectors::nearest_items(&store.db, &old_identity)
+        .expect("search the old identity")
+        .is_empty());
+
+    let new_identity = ItemVectorQuery {
+        vector: vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        provider_id: "test".to_owned(),
+        model: "test-v1-8".to_owned(),
+        dimensions: 8,
+        exclude_item_id: None,
+        limit: 10,
+        min_similarity: -1.0,
+    };
+    assert_eq!(
+        item_vectors::nearest_items(&store.db, &new_identity)
+            .expect("search the new identity")
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn ensure_current_backfills_an_existing_library_without_embedding() {
+    let store = Store::with_chunk_generation();
+    // The seeded generation's identity, so `ensure_current` sees a current
+    // generation and only the item vectors are missing.
+    let embedder = CountingEmbedder::named("seed", "seed-v1", 4);
+    let first = seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    let second = seed_document(&store, 1, &Doc::new(2, "文档", "天气很好。"));
+    let generation = seed_embedding_generation(&store, 1, 4);
+    add_vector(&store, generation, 1, vec![1.0, 0.0, 0.0, 0.0]);
+    add_vector(&store, generation, 2, vec![0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 0);
+
+    let status = vectors::ensure_current(&store.db, &embedder).expect("ensure");
+    assert_eq!(status.generation, generation);
+    assert_eq!(embedder.call_count(), 0, "the backfill must never embed");
+    assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 2);
+    let stored = item_vector_of(&store, first.item).expect("backfilled row");
+    assert_eq!(stored.provider_id, "seed");
+    assert_eq!(stored.model, "seed-v1");
+    assert_eq!(stored.vector, vec![1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        stored.text_hash,
+        item_text_hash(&[(first.chunk.to_string(), content_hash(1))])
+    );
+    assert_eq!(
+        item_vector_of(&store, second.item)
+            .expect("second backfilled row")
+            .vector,
+        vec![0.0, 1.0, 0.0, 0.0]
+    );
+
+    // A second call is a no-op: the rows exist, so nothing is derived again and
+    // the provider is still never called.
+    let again = vectors::ensure_current(&store.db, &embedder).expect("ensure again");
+    assert_eq!(again, status);
+    assert_eq!(embedder.call_count(), 0);
+    assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 2);
+}
+
+#[test]
+fn an_undefined_mean_leaves_the_item_without_a_vector() {
+    let store = Store::with_chunk_generation();
+    let embedder = CountingEmbedder::named("seed", "seed-v1", 4);
+    let cancelling = seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    let (extra_chunk, extra_hash) = seed_extra_chunk(&store, 1, &cancelling, 101, 1, "日程安排。");
+    let ordinary = seed_document(&store, 1, &Doc::new(2, "文档", "天气很好。"));
+    let generation = seed_embedding_generation(&store, 1, 4);
+    // Two opposite unit vectors: their mean is the zero vector, which
+    // `mean_normalized` refuses to normalise.
+    add_chunk_vector(
+        &store,
+        generation,
+        cancelling.chunk,
+        cancelling.item,
+        &content_hash(1),
+        vec![1.0, 0.0, 0.0, 0.0],
+    );
+    add_chunk_vector(
+        &store,
+        generation,
+        extra_chunk,
+        cancelling.item,
+        &extra_hash,
+        vec![-1.0, 0.0, 0.0, 0.0],
+    );
+    add_chunk_vector(
+        &store,
+        generation,
+        ordinary.chunk,
+        ordinary.item,
+        &content_hash(2),
+        vec![0.0, 1.0, 0.0, 0.0],
+    );
+
+    vectors::ensure_current(&store.db, &embedder).expect("ensure");
+    assert_eq!(embedder.call_count(), 0);
+    assert_eq!(
+        item_vector_of(&store, cancelling.item),
+        None,
+        "an item whose chunk vectors cancel out gets no item vector"
+    );
+    assert!(
+        item_vector_of(&store, ordinary.item).is_some(),
+        "the item with a defined mean still gets its vector"
+    );
+    assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 1);
+}
+
+#[test]
+fn backfill_generation_clears_the_identity_and_skips_unusable_rows() {
+    let store = Store::with_chunk_generation();
+    let first = seed_document(&store, 1, &Doc::new(1, "文档", "向量召回说明。"));
+    let second = seed_document(&store, 1, &Doc::new(2, "文档", "天气很好。"));
+    let stale = seed_document(&store, 1, &Doc::new(3, "文档", "日程安排。"));
+    let generation = seed_embedding_generation(&store, 1, 4);
+    add_vector(&store, generation, 1, vec![1.0, 0.0, 0.0, 0.0]);
+    add_vector(&store, generation, 2, vec![0.0, 1.0, 0.0, 0.0]);
+    // A row of the same identity that the stored chunks do not justify: the
+    // rewrite must drop it, because this generation has no vectors for it.
+    store
+        .db
+        .write(|tx| {
+            item_vectors::upsert_item_vector(
+                tx,
+                &stale.item.to_string(),
+                &item_text_hash(&[(stale.chunk.to_string(), content_hash(3))]),
+                "seed",
+                "seed-v1",
+                4,
+                &[0.0, 0.0, 0.0, 1.0],
+            )
+        })
+        .expect("seed a stale item vector");
+
+    let written = store
+        .db
+        .write(|tx| item_vectors::backfill_generation(tx, generation, "seed", "seed-v1", 4))
+        .expect("backfill the generation");
+    assert_eq!(written, 2);
+    assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 2);
+    assert_eq!(item_vector_of(&store, stale.item), None);
+    assert_eq!(
+        item_vector_of(&store, first.item)
+            .expect("first row")
+            .text_hash,
+        item_text_hash(&[(first.chunk.to_string(), content_hash(1))])
+    );
+
+    // An undecodable chunk vector is skipped, so the item loses its derived row
+    // instead of producing a wrong one.
+    corrupt_blob(&store, second.chunk, generation, &[0x00, 0x00]);
+    let written = store
+        .db
+        .write(|tx| item_vectors::backfill_generation(tx, generation, "seed", "seed-v1", 4))
+        .expect("backfill again");
+    assert_eq!(written, 1);
+    assert_eq!(item_vector_of(&store, second.item), None);
+    assert!(item_vector_of(&store, first.item).is_some());
+    assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 1);
 }

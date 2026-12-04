@@ -17,6 +17,7 @@ mod agent;
 mod args;
 mod capture;
 mod dispatch;
+mod entities;
 mod index_rag;
 mod jobs;
 mod memory;

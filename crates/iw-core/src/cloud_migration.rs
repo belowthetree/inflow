@@ -29,6 +29,18 @@
 //!
 //! Re-running is safe: the marker short-circuits, the item update only matches
 //! `local_only` rows, and the fixed migration job key is idempotent.
+//!
+//! ## Follow-up migration: `private_local_only_v1`
+//!
+//! The widening migration above runs first and does not look at
+//! `security_level = private` (it only skips `secret`), so an existing private
+//! row that the old permissive default stored as `cloud_allowed` would stay
+//! routable. [`IwCore::migrate_private_items_to_local_only`] runs immediately
+//! after it, in its own transaction with its own marker, and narrows exactly
+//! those rows back to `local_only` (soft-deleted rows included, no revision or
+//! timestamp change, no job enqueued). It is independent of the widening
+//! migration so an already-migrated library still gets the invariant, and its
+//! marker is written in the same transaction as the rewrite.
 
 use iw_domain::enums::JobType;
 use iw_domain::limits;
@@ -38,7 +50,9 @@ use iw_jobs::queue::JobQueue;
 use iw_pipeline::settings::{save_settings, validate_settings, PIPELINE_SETTINGS_KEY};
 use iw_pipeline::{PipelineRegistry, PipelineSettingValue, PipelineSettings};
 use iw_storage::db::{read_metadata, write_metadata};
-use iw_storage::repositories::migrate_local_items_to_cloud;
+use iw_storage::repositories::{
+    migrate_local_items_to_cloud, migrate_private_items_to_local_only as narrow_private_items,
+};
 
 use crate::core::IwCore;
 
@@ -47,6 +61,12 @@ pub(crate) const CLOUD_POLICY_DEFAULT_MIGRATION_KEY: &str = "cloud_policy_defaul
 
 /// Value written once the migration has completed.
 const CLOUD_POLICY_DEFAULT_MIGRATION_VALUE: &str = "done";
+
+/// `app_metadata` key holding the one-time private-policy migration marker.
+pub(crate) const PRIVATE_LOCAL_ONLY_MIGRATION_KEY: &str = "private_local_only_v1";
+
+/// Value written once the private-policy migration has completed.
+const PRIVATE_LOCAL_ONLY_MIGRATION_VALUE: &str = "done";
 
 /// Prefix of the idempotency key of the pipeline job enqueued per migrated item.
 ///
@@ -145,6 +165,35 @@ impl IwCore {
                 transaction,
                 CLOUD_POLICY_DEFAULT_MIGRATION_KEY,
                 CLOUD_POLICY_DEFAULT_MIGRATION_VALUE,
+            )
+        })
+    }
+
+    /// Apply the one-time `private => local_only` migration, if needed.
+    ///
+    /// Runs after [`IwCore::migrate_cloud_defaults`] on every open. The rewrite
+    /// and the marker share one transaction: a failure rolls both back and the
+    /// open fails, so the next open retries. The rewritten rows do not get a
+    /// fresh pipeline pass because routing is not a metadata edit; an item that
+    /// was private already never reached a remote model.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the marker or the items cannot be read or written.
+    pub(crate) fn migrate_private_items_to_local_only(&self) -> Result<()> {
+        if self
+            .db()
+            .read(|connection| read_metadata(connection, PRIVATE_LOCAL_ONLY_MIGRATION_KEY))?
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.db().write(|transaction| {
+            narrow_private_items(transaction)?;
+            write_metadata(
+                transaction,
+                PRIVATE_LOCAL_ONLY_MIGRATION_KEY,
+                PRIVATE_LOCAL_ONLY_MIGRATION_VALUE,
             )
         })
     }

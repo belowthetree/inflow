@@ -7,9 +7,10 @@ use serde_json::{json, Value};
 use super::{
     budget::{fit, json_size, truncate_field_to_fit, truncate_nested_text_to_fit},
     inputs::{
-        InfoAskInput, InfoCaptureInput, InfoGetInput, InfoItemInput, InfoJobDetailsInput,
-        InfoJobStatusInput, InfoNarrativesListInput, InfoPipelineSettingsUpdateInput,
-        InfoSearchInput, InfoUpdateInput, MemoryFindInput, MemoryOverviewInput, MemoryReadInput,
+        InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoGetInput, InfoItemInput,
+        InfoJobDetailsInput, InfoJobStatusInput, InfoNarrativesListInput,
+        InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput, MemoryFindInput,
+        MemoryOverviewInput, MemoryReadInput,
     },
     policy::{
         policy_from_flags, McpFlags, McpPolicy, MemoryScope, INFO_TOOL_NAMES, MEMORY_ENTRY_KEYS,
@@ -875,7 +876,7 @@ const UNKNOWN_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 #[test]
 fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
-    assert_eq!(INFO_TOOL_NAMES.len(), 12);
+    assert_eq!(INFO_TOOL_NAMES.len(), 13);
     for name in [
         "info_job_details",
         "info_pipeline_settings_get",
@@ -883,6 +884,7 @@ fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
         "info_narratives_list",
         "info_narratives_for_item",
         "info_relations_for_item",
+        "info_entity_search",
     ] {
         assert!(INFO_TOOL_NAMES.contains(&name), "missing {name}");
     }
@@ -907,6 +909,11 @@ fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
         }),
         no_read.info_relations_for_item(InfoItemInput {
             item_id: UNKNOWN_ID.to_owned(),
+        }),
+        no_read.info_entity_search(InfoEntitySearchInput {
+            query: "预算".to_owned(),
+            kind: "category".to_owned(),
+            limit: None,
         }),
     ] {
         assert_eq!(error_code(&payload), "read_not_allowed");
@@ -1248,4 +1255,130 @@ fn narratives_and_relations_are_readable_and_validate_items() {
         item_id: UNKNOWN_ID.to_owned(),
     });
     assert_eq!(error_code(&unknown_relation), "item_not_found");
+}
+
+#[test]
+fn entity_search_ranks_entities_and_keeps_the_trimmed_shape() {
+    let fixture = fixture();
+    let tools = McpTools::new(&fixture.core, McpPolicy::default());
+
+    // An empty corpus still answers: no hits, no provider identity leaked.
+    let empty = tools.info_entity_search(InfoEntitySearchInput {
+        query: "预算".to_owned(),
+        kind: "category".to_owned(),
+        limit: None,
+    });
+    assert_eq!(empty["ok"], true, "empty entity search: {empty}");
+    assert_eq!(empty["query"], "预算");
+    assert_eq!(empty["kind"], "category");
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["hits"], json!([]));
+    for hidden in ["provider_id", "model", "dimensions", "degraded"] {
+        assert!(empty.get(hidden).is_none(), "{hidden} must stay hidden");
+    }
+
+    // Real pipeline output: give one note a category and a tag, let the
+    // pipeline write the entity vectors, then search them back.
+    let captured = fixture
+        .core
+        .capture_text(iw_core::dto::CaptureTextInput {
+            text: "预算复盘与成本控制的虚构正文。".to_owned(),
+            title: Some("预算复盘".to_owned()),
+            item_type: None,
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+        })
+        .expect("capture the entity fixture");
+    let item_id = captured.item.id.clone();
+    let mut patch = serde_json::Map::new();
+    patch.insert("category".to_owned(), json!("预算管理"));
+    patch.insert("tags".to_owned(), json!(["成本控制"]));
+    fixture
+        .core
+        .update_item(&item_id, 1, &patch)
+        .expect("categorize the fixture");
+    fixture.core.process_jobs(usize::MAX).expect("worker pass");
+
+    let found = tools.info_entity_search(InfoEntitySearchInput {
+        query: "预算".to_owned(),
+        kind: "category".to_owned(),
+        limit: None,
+    });
+    assert_eq!(found["ok"], true, "category search: {found}");
+    assert_eq!(found["kind"], "category");
+    assert_eq!(found["total"], 1);
+    let hits = found["hits"].as_array().expect("hits");
+    assert_eq!(hits.len(), 1, "one live category: {hits:?}");
+    let hit = &hits[0];
+    let mut keys: Vec<&str> = hit
+        .as_object()
+        .expect("hit object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["item_count", "key", "kind", "score", "summary", "title"]
+    );
+    assert_eq!(hit["kind"], "category");
+    assert_eq!(hit["key"], "预算管理");
+    assert_eq!(hit["title"], "预算管理");
+    assert!(hit["summary"].is_null());
+    assert_eq!(hit["item_count"], 1);
+    let score = hit["score"].as_f64().expect("score");
+    assert!(score.is_finite());
+    assert_eq!(
+        score,
+        (score * 1000.0).round() / 1000.0,
+        "the score keeps three decimal places"
+    );
+
+    // The kind is case-insensitive and the tag vectors are ranked too.
+    let tag = tools.info_entity_search(InfoEntitySearchInput {
+        query: "成本".to_owned(),
+        kind: "TAG".to_owned(),
+        limit: Some(20),
+    });
+    assert_eq!(tag["ok"], true, "tag search: {tag}");
+    assert_eq!(tag["kind"], "tag");
+    assert_eq!(tag["hits"][0]["key"], "成本控制");
+
+    // No narrative exists yet: an empty page is a success, not an error.
+    let narrative = tools.info_entity_search(InfoEntitySearchInput {
+        query: "预算".to_owned(),
+        kind: "narrative".to_owned(),
+        limit: Some(1),
+    });
+    assert_eq!(narrative["ok"], true);
+    assert_eq!(narrative["kind"], "narrative");
+    assert_eq!(narrative["hits"], json!([]));
+
+    // Validation: unknown kind, out-of-range limit and blank query.
+    let bad_kind = tools.info_entity_search(InfoEntitySearchInput {
+        query: "预算".to_owned(),
+        kind: "item".to_owned(),
+        limit: None,
+    });
+    assert_eq!(error_code(&bad_kind), "validation_error");
+    assert_eq!(bad_kind["error"]["details"]["field"], "kind");
+    assert_eq!(bad_kind["error"]["operation"], "info_entity_search");
+    for limit in [-1, 0, 21] {
+        let bad_limit = tools.info_entity_search(InfoEntitySearchInput {
+            query: "预算".to_owned(),
+            kind: "category".to_owned(),
+            limit: Some(limit),
+        });
+        assert_eq!(error_code(&bad_limit), "validation_error");
+        assert_eq!(bad_limit["error"]["details"]["field"], "limit");
+        assert_eq!(bad_limit["error"]["details"]["max"], 20);
+    }
+    let blank = tools.info_entity_search(InfoEntitySearchInput {
+        query: "   ".to_owned(),
+        kind: "category".to_owned(),
+        limit: None,
+    });
+    assert_eq!(error_code(&blank), "invalid_query");
 }

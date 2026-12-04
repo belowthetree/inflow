@@ -420,9 +420,10 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
 
     // v1 → v2 adds cross-process locks; v2 → v3 adds pipeline runs/logs,
     // dynamic relations and narratives; v3 → v4 adds the semantic entity
-    // embedding table. One immediate transaction serialises concurrent openers;
-    // IF NOT EXISTS makes an opener that read the old version before waiting
-    // harmless, and no existing row is rewritten.
+    // embedding table; v4 → v5 adds item-level vectors; v5 → v6 adds the
+    // password-vault `secrets` table. One immediate transaction serialises
+    // concurrent openers; IF NOT EXISTS makes an opener that read the old
+    // version before waiting harmless, and no existing row is rewritten.
     if version < schema::SCHEMA_VERSION {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -436,6 +437,12 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         transaction
             .execute_batch(schema::ENTITY_VECTORS_DDL)
             .map_err(|error| storage("failed to create the entity embedding table", &error))?;
+        transaction
+            .execute_batch(schema::ITEM_VECTORS_DDL)
+            .map_err(|error| storage("failed to create the item vector table", &error))?;
+        transaction
+            .execute_batch(schema::SECRETS_DDL)
+            .map_err(|error| storage("failed to create the secrets table", &error))?;
         transaction
             .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
             .map_err(|error| storage("failed to record the schema version", &error))?;

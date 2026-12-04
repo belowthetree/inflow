@@ -756,6 +756,57 @@ fn vector_index_administration_rebuilds_and_persists_dimension_changes() {
     );
 }
 
+#[test]
+fn update_rag_settings_persists_the_post_fusion_rerank_knobs() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    // Default: every rerank step is off, so retrieval keeps the plain RRF order.
+    let defaults = core.rag_settings().expect("default settings");
+    assert_eq!(defaults["recency_half_life_days"], json!(0.0));
+    assert_eq!(defaults["label_boost"], json!(0.0));
+    assert_eq!(defaults["vector_min_similarity"], json!(0.0));
+
+    let status = core
+        .update_rag_settings(&json!({"recency_half_life_days": 30}))
+        .expect("enable the recency decay");
+    assert_eq!(status["settings"]["recency_half_life_days"], json!(30.0));
+    assert_eq!(status["settings"]["label_boost"], json!(0.0));
+
+    // The setting is durable and reads back through the settings payload.
+    let stored = core.rag_settings().expect("read settings");
+    assert_eq!(stored["recency_half_life_days"], json!(30.0));
+    assert_eq!(stored["label_boost"], json!(0.0));
+    assert_eq!(stored["vector_min_similarity"], json!(0.0));
+
+    // Out-of-range values are rejected and never replace the stored document.
+    for (patch, field) in [
+        (
+            json!({"recency_half_life_days": 0.5}),
+            "recency_half_life_days",
+        ),
+        (json!({"label_boost": 2.5}), "label_boost"),
+        (
+            json!({"vector_min_similarity": 1.5}),
+            "vector_min_similarity",
+        ),
+    ] {
+        let error = core
+            .update_rag_settings(&patch)
+            .expect_err("invalid rerank setting");
+        assert_eq!(error.code(), ErrorCode::ValidationError, "{patch}");
+        assert_eq!(error.details()["field"], field, "{patch}");
+    }
+    assert_eq!(core.rag_settings().expect("settings unchanged"), stored);
+
+    drop(core);
+    let reopened = open_core(&dir);
+    assert_eq!(
+        reopened.rag_settings().expect("settings after restart")["recency_half_life_days"],
+        json!(30.0)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Model settings, provider list atomicity and credentials
 // ---------------------------------------------------------------------------

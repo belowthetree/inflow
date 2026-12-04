@@ -240,13 +240,10 @@ fn cloud_policy_is_settable_on_capture_and_visible_in_list_and_show() {
     assert_eq!(shown.code, 0, "{}", shown.stderr);
     assert_eq!(shown.json()["data"]["cloudPolicy"], "cloud_allowed");
 
-    // The default is now cloud_allowed, while an explicit local_only still wins.
+    // The default is now local_only; cloud processing is opt-in.
     let default = run(&dir, &["--json", "add-text", "default policy"]);
     assert_eq!(default.code, 0, "{}", default.stderr);
-    assert_eq!(
-        default.json()["data"]["item"]["cloudPolicy"],
-        "cloud_allowed"
-    );
+    assert_eq!(default.json()["data"]["item"]["cloudPolicy"], "local_only");
     let local = run(
         &dir,
         &[
@@ -849,6 +846,128 @@ fn memory_settings_aggregates_find_and_read_round_trip() {
 }
 
 #[test]
+fn memory_clear_behavior_requires_a_token_and_clears_history() {
+    let dir = TempDataDir::new();
+    // Seed one behaviour event and one user note through the core facade; the
+    // CLI itself has no event writer.
+    {
+        let core = iw_core::IwCore::open(Some(dir.path())).expect("open the core");
+        core.update_memory_settings(&serde_json::json!({"demand_collection_enabled": true}))
+            .expect("enable collection");
+        core.memory_record_event("cli-clear-action", "search", &[], None, None)
+            .expect("record an event");
+        core.memory_upsert(
+            "note",
+            "Kept note",
+            "Survives the clear",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create a note");
+    }
+
+    // Without --confirm the command only issues the one-time token.
+    let issued = run(&dir, &["--json", "memory", "clear-behavior"]);
+    assert_eq!(issued.code, ExitCode::Ok.as_i32(), "{}", issued.stderr);
+    let issued_data = issued.json()["data"].clone();
+    assert_eq!(issued_data["operation"], "memory_clear_behavior_history");
+    assert_eq!(issued_data["target_kind"], "memory_scope");
+    let token = issued_data["confirmation_token"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    assert_eq!(token.len(), 64);
+    assert!(issued_data["expires_at"].as_str().is_some());
+
+    // The human-readable form prints the token and the confirmation hint.
+    let human = run(&dir, &["memory", "clear-behavior"]);
+    assert_eq!(human.code, ExitCode::Ok.as_i32(), "{}", human.stderr);
+    assert!(human.stdout.contains("Confirmation token:"));
+    assert!(human.stdout.contains("--confirm"));
+
+    // A wrong token is the existing confirmation refusal (exit code 5) and
+    // deletes nothing.
+    let bad = "f".repeat(64);
+    let rejected = run(
+        &dir,
+        &["--json", "memory", "clear-behavior", "--confirm", &bad],
+    );
+    assert_eq!(
+        rejected.code,
+        ExitCode::Denied.as_i32(),
+        "{}",
+        rejected.stderr
+    );
+    assert_eq!(
+        rejected.error_json()["error"]["code"],
+        "memory_confirmation_required"
+    );
+    let status = run(&dir, &["--json", "memory", "status"]);
+    assert_eq!(
+        status.json()["data"]["counts"]["events"],
+        serde_json::json!(1)
+    );
+
+    // The valid token clears the event history and keeps the user note.
+    let cleared = run(
+        &dir,
+        &["--json", "memory", "clear-behavior", "--confirm", &token],
+    );
+    assert_eq!(cleared.code, ExitCode::Ok.as_i32(), "{}", cleared.stderr);
+    let data = cleared.json()["data"].clone();
+    assert_eq!(
+        data["cleared"],
+        serde_json::json!({"events": 1, "derived_demands": 0})
+    );
+    assert_eq!(data["kept_entries"], serde_json::json!(1));
+    let status = run(&dir, &["--json", "memory", "status"]);
+    assert_eq!(
+        status.json()["data"]["counts"]["events"],
+        serde_json::json!(0)
+    );
+    assert_eq!(
+        status.json()["data"]["counts"]["entries"],
+        serde_json::json!(1)
+    );
+
+    // The consumed token cannot be replayed.
+    let replay = run(
+        &dir,
+        &["--json", "memory", "clear-behavior", "--confirm", &token],
+    );
+    assert_eq!(replay.code, ExitCode::Denied.as_i32());
+    assert_eq!(
+        replay.error_json()["error"]["code"],
+        "memory_confirmation_required"
+    );
+
+    // Human-readable clear output.
+    let second = run(&dir, &["--json", "memory", "clear-behavior"]);
+    let second_token = second.json()["data"]["confirmation_token"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    let human_cleared = run(
+        &dir,
+        &["memory", "clear-behavior", "--confirm", &second_token],
+    );
+    assert_eq!(
+        human_cleared.code,
+        ExitCode::Ok.as_i32(),
+        "{}",
+        human_cleared.stderr
+    );
+    assert!(
+        human_cleared.stdout.contains("Behaviour history cleared:"),
+        "{}",
+        human_cleared.stdout
+    );
+    assert!(human_cleared.stdout.contains("events=0"));
+}
+
+#[test]
 fn show_include_deleted_and_list_filters_work_through_the_core() {
     let dir = TempDataDir::new();
     let note_id = capture_text(&dir, "普通笔记正文", "普通笔记").0;
@@ -1148,4 +1267,146 @@ fn models_download_rejects_unknown_profiles_without_network_access() {
         !rejected.stderr.contains("https"),
         "an unknown profile must fail before any URL is selected"
     );
+}
+
+#[test]
+fn entities_search_ranks_pipeline_entities_and_validates_arguments() {
+    let dir = TempDataDir::new();
+    let (item_id, _) = capture_text(&dir, "预算复盘与成本控制的虚构正文。", "预算复盘");
+
+    // Give the note a category and a tag through the facade, then let the
+    // pipeline write the entity vectors. The default local hashing embedder is
+    // always available, so no model provider is needed.
+    {
+        let core = iw_core::IwCore::open(Some(dir.path())).expect("open the core");
+        let mut patch = serde_json::Map::new();
+        patch.insert("category".to_owned(), serde_json::json!("预算管理"));
+        patch.insert("tags".to_owned(), serde_json::json!(["成本控制"]));
+        core.update_item(&item_id, 1, &patch)
+            .expect("categorize the note");
+        core.process_jobs(usize::MAX).expect("worker pass");
+    }
+
+    let found = run(
+        &dir,
+        &[
+            "--json", "entities", "search", "--query", "预算", "--kind", "category",
+        ],
+    );
+    assert_eq!(found.code, ExitCode::Ok.as_i32(), "{}", found.stderr);
+    let data = found.json()["data"].clone();
+    assert_eq!(data["query"], "预算");
+    assert_eq!(data["kind"], "category");
+    assert_eq!(data["total"], 1);
+    let hits = data["hits"].as_array().expect("hits");
+    assert_eq!(hits.len(), 1, "one live category: {hits:?}");
+    assert_eq!(hits[0]["kind"], "category");
+    assert_eq!(hits[0]["key"], "预算管理");
+    assert_eq!(hits[0]["title"], "预算管理");
+    assert!(hits[0]["summary"].is_null());
+    assert_eq!(hits[0]["item_count"], 1);
+    let score = hits[0]["score"].as_f64().expect("score");
+    assert!(score.is_finite());
+
+    // The kind is case-insensitive and the tag vectors are ranked too.
+    let tags = run(
+        &dir,
+        &[
+            "--json", "entities", "search", "--query", "成本", "--kind", "TAG", "--limit", "5",
+        ],
+    );
+    assert_eq!(tags.code, ExitCode::Ok.as_i32(), "{}", tags.stderr);
+    let tags_data = tags.json()["data"].clone();
+    assert_eq!(tags_data["kind"], "tag");
+    assert_eq!(tags_data["hits"][0]["key"], "成本控制");
+    assert_eq!(tags_data["hits"][0]["item_count"], 1);
+
+    // A kind with no vectors is an empty page, and the human rendering says so.
+    let empty = run(
+        &dir,
+        &[
+            "--json",
+            "entities",
+            "search",
+            "--query",
+            "预算",
+            "--kind",
+            "narrative",
+        ],
+    );
+    assert_eq!(empty.code, ExitCode::Ok.as_i32(), "{}", empty.stderr);
+    let empty_data = empty.json()["data"].clone();
+    assert_eq!(empty_data["total"], 0);
+    assert_eq!(empty_data["hits"], serde_json::json!([]));
+
+    let human = run(
+        &dir,
+        &[
+            "entities",
+            "search",
+            "--query",
+            "预算",
+            "--kind",
+            "narrative",
+        ],
+    );
+    assert_eq!(human.code, ExitCode::Ok.as_i32());
+    assert_eq!(human.stdout.trim(), "No entities.");
+
+    let human_hit = run(
+        &dir,
+        &[
+            "entities", "search", "--query", "预算", "--kind", "category",
+        ],
+    );
+    assert_eq!(human_hit.code, ExitCode::Ok.as_i32());
+    let line = human_hit
+        .stdout
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        line.contains("category") && line.contains("预算管理 (1)"),
+        "unexpected human line: {line}"
+    );
+
+    // Errors keep the documented exit codes and the failure envelope.
+    let bad_kind = run(
+        &dir,
+        &[
+            "--json", "entities", "search", "--query", "预算", "--kind", "item",
+        ],
+    );
+    assert_eq!(bad_kind.code, ExitCode::Invalid.as_i32());
+    let bad_kind_error = bad_kind.error_json();
+    assert_eq!(bad_kind_error["error"]["code"], "validation_error");
+    assert_eq!(bad_kind_error["error"]["details"]["field"], "kind");
+    assert_eq!(bad_kind_error["error"]["operation"], "entities search");
+    assert!(bad_kind.stdout.is_empty());
+
+    for limit in ["0", "21"] {
+        let bad_limit = run(
+            &dir,
+            &[
+                "--json", "entities", "search", "--query", "预算", "--kind", "category", "--limit",
+                limit,
+            ],
+        );
+        assert_eq!(bad_limit.code, ExitCode::Invalid.as_i32(), "{limit}");
+        let error = bad_limit.error_json();
+        assert_eq!(error["error"]["code"], "validation_error");
+        assert_eq!(error["error"]["details"]["field"], "limit");
+        assert_eq!(error["error"]["details"]["max"], 20);
+    }
+
+    let blank = run(
+        &dir,
+        &[
+            "--json", "entities", "search", "--query", "   ", "--kind", "category",
+        ],
+    );
+    assert_eq!(blank.code, ExitCode::Invalid.as_i32());
+    assert_eq!(blank.error_json()["error"]["code"], "invalid_query");
+    assert!(blank.stdout.is_empty());
 }

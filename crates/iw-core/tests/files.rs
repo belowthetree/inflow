@@ -500,7 +500,9 @@ fn capture_file_options_and_empty_files_are_recorded() {
             mime_type: Some("Image/PNG; charset=binary".to_owned()),
             item_type: Some(ItemType::Image),
             security_level: Some(SecurityLevel::Private),
-            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            // Private content must stay local; an explicit cloud policy is
+            // still accepted when it does not widen the item.
+            cloud_policy: Some(CloudPolicy::LocalOnly),
             source_app: Some("Explorer".to_owned()),
             metadata: Some(metadata),
             enqueue_parse: false,
