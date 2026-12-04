@@ -1,6 +1,6 @@
 # 语义层接入、记忆闭环与验证体系设计（实施中）
 
-> 状态：**设计提案，实施中**（2026-12-04）。M0 验证基建先行，M1–M7 按优先级推进；每阶段完成后由主代理审查并跑门禁。
+> 状态：**M0–M6 与 M5 记忆闭环已交付（2026-12-05）**；只剩 M7 规模化与收尾。**后续任务、任务卡草案与移交须知见 §10**；每批的审查结论与遗留见 §9。
 > 范围：让 agent 真正用上分类 / 标签 / 叙事 / 关联 / 实体向量；补上多轮上下文、记忆闭环与敏感信息处理；建立「真实模型质量」「真实 WebView 交互」「大规模数据性能」三类验证。
 > 相关文档：[`modules/rust-agent.md`](modules/rust-agent.md)、[`modules/rust-core.md`](modules/rust-core.md)、[`modules/rust-rag.md`](modules/rust-rag.md)、[`modules/rust-pipeline.md`](modules/rust-pipeline.md)、[`modules/rust-memory.md`](modules/rust-memory.md)、[`modules/desktop-ui.md`](modules/desktop-ui.md)、[`desktop-contract.md`](desktop-contract.md)
 
@@ -304,6 +304,8 @@ core 已有全部用例（`list_narratives`、`narratives_for_item`、`relations
 | T6.2 | 桌面 UI：混合检索、标签过滤、详情关联 / 叙事、纠错与人工锁 | `desktop/src/**`、tests | T6.1 |
 | T6.3 | E2E 场景扩展 | `desktop/e2e/**` | T0.3、T6.2 |
 | T7.x | 规模化优化（按基准结果拆分） | 待定 | T0.2 |
+
+> T7.x 的任务卡草案（T7.0–T7.4）与移交说明见 §10.3 / §10.5。
 
 ```text
 [T3.4] private ⇒ local_only 校验、既有行迁移、新收入默认 local_only
@@ -970,3 +972,93 @@ core 已有全部用例（`list_narratives`、`narratives_for_item`、`relations
   - 遗留：fake provider 不会发起 `memory_upsert` / `info_capture`，所以「勾选写入 → 真实落一条 candidate」的端到端链路未覆盖（由 T5.2 / T5.5a 的脚本化用例覆盖）；真实远端 provider 的流式写入未实机跑。
 - 2026-12-05 **M5 收口（主代理）**：全量门禁 `scripts\check.cmd` 通过（rustfmt + clippy `-D warnings` + test；120 条 `test result: ok`，**1993 passed / 0 failed / 4 ignored**），桌面 Rust `cargo test` **30 passed** + `cargo fmt --check`，前端 `npm test` **27 文件 / 367 passed** + `npm run typecheck` exit 0，真实 WebView `node desktop/e2e/run.mjs` **8/8 场景**。已同步 `README.md`（当前开发状态、持久记忆与桌面能力、当前边界）、`docs/README.md`（当前状态与契约索引）、`docs/modules/rust-core.md`（状态行与全仓门禁行）。M5 至此交付：采集默认开启、agent 写记忆（逐次确认、只落 candidate）、记忆驱动检索（demand 加权，默认关）、会话后候选偏好（默认关）、记忆评测四维度、桌面记忆设置与条目反馈、Agent 写授权。
   - M5 遗留汇总：MCP 侧仍只有 4 个只读记忆工具（`memory:write` 无工具）；没有独立记忆浏览页（只有设置分区）；`memory_demand_boost` 与 `session_preference_candidates` 默认关闭；`ask` 路径不加权；解除抑制一次只删一行；`memory_read` 页大小固定 2000；真实模型下的记忆评测阈值未校准；真实远端 provider 的流式写入未实机跑。
+
+## 10. 后续任务与移交（2026-12-05）
+
+### 10.1 当前状态
+
+- 已交付：M0–M6 全部，以及 M5 记忆闭环（T5.1b–T5.5c）。两次提交：`97192d2`（M0–M3）、`d253bea`（M5）。
+- 门禁数字（2026-12-05，M5 收口）：`scripts\check.cmd` 120 suites **1993 passed / 0 failed / 4 ignored**；桌面 Rust **30 passed**；前端 **27 文件 / 367 passed** + typecheck；真实 WebView E2E **8/8 场景**。
+- 每批的审查结论与遗留见 §9；各模块的当前实现见 `docs/modules/*.md`；能力与边界见 `README.md`「当前边界」。
+
+### 10.2 剩余任务
+
+| 编号 | 任务 | 状态 | 依赖 |
+| --- | --- | --- | --- |
+| T7.0 | 串行重跑 1k release 基线，记录当前数字 | 待派 | — |
+| T7.1 | `chunk_embeddings` 复合索引 / 回填改写 / 重建上限 | 待派 | T7.0 |
+| T7.2 | 关系候选上限与 SQL 侧 top-N | 待派 | T7.0 |
+| T7.3 | 向量 ANN（先方案后实现） | 待派 | T7.0、T7.1 |
+| T7.4 | 10k / 100k 基准与预算重标定 | 待派 | T7.1–T7.3 |
+| 收尾 | 全量门禁 + `README` / `docs/README` / 模块文档终审（Timeline 里的 `m1-plus` 占位） | 待派 | M7 |
+
+### 10.3 M7 任务卡（草案；T7.0 的数字出来后确认或调整优先级）
+
+```text
+[T7.0] 1k release 基线复测
+目标：把当前代码的 1k 规模数字写进 §9，据此确认 T7.1–T7.4 的优先级与预算
+验收：cargo test -p iw-core --test scale_bench -- --ignored --nocapture（release 模式；或 scripts\scale-bench.cmd）
+      → target/scale-bench/report.json；把 写入条/秒、混合检索 p95、relation_build 每条 p95、semantic_index 每条 p95、
+        实体检索 p95、RSS 写进 §9
+约束：必须串行（并行会污染 p95），不与其它 cargo 任务同时跑
+已知：1k 的检索 p95 由固定开销主导（设置读取、embedder 构建、连接打开、record_search_event 写事务），预算不能线性外推
+先读：crates/iw-core/tests/scale_bench.rs、crates/iw-testkit/src/corpus.rs、§4.3、§9 里 M0 / M4 的基准记录
+
+[T7.1] chunk_embeddings 复合索引、回填与重建上限
+已知：backfill_generation 逐条目查 chunk_embeddings（WHERE generation = ? AND item_id = ?），表上只有单列索引
+      (generation) 与 (item_id)；T4.3d 改成单次有序扫描后仍带一次临时排序，100k 会退化。
+      vectors::MAX_REBUILD_CHUNKS = 200_000 让 100k（约 216k 分块）的一次性重建直接 vector_index_too_large。
+目标：加 (generation, item_id, chunk_id) 复合索引（schema 迁移，版本号 +1）或把回填改成不排序的流式聚合；
+      决定 MAX_REBUILD_CHUNKS 的处理（提高上限 / 增量批量 / 分代重建），并让基准能真实跑完 100k 的向量重建
+验收：cargo test -p iw-storage；1k 基准的 vector_build_ms 不回退；100k 重建不再 vector_index_too_large
+      （或明确记录新的上限与分批策略）；EXPLAIN QUERY PLAN 不再出现临时排序
+边界：crates/iw-storage/src/{schema.rs,vectors.rs,index.rs}、crates/iw-storage/tests/**、docs/modules/rust-storage.md
+      禁止改 crates/iw-rag/**、crates/iw-core/src/**、desktop/**
+依赖：T7.0
+先读：crates/iw-storage/src/{schema.rs,vectors.rs,index.rs}、docs/modules/rust-storage.md、§9 的 M0 / T4.1b / T4.3d 记录
+
+[T7.2] 关系候选上限与 SQL 侧 top-N
+已知：关系候选必须非删除、非 secret、非自身且共享 category 或标签；SQL 预筛用 SQLite lower()（只保证 ASCII），
+      Rust 侧 Unicode 复核；热门分类/标签的候选匹配集可能很大，当前读取匹配集再排序 top-N，未做流式堆或独立候选上限。
+目标：给候选集加显式上限（配置项，默认值保证旧行为可复现）与 SQL 侧 top-N；把非 ASCII 大小写变体的已知限制写进模块文档
+验收：cargo test -p iw-pipeline；relation_build 每条 p95 在 1k 不回退；新增「热门标签候选上限」用例；默认配置下旧行为可复现
+边界：crates/iw-pipeline/src/{relation.rs,store.rs}、crates/iw-pipeline/tests/**、docs/modules/rust-pipeline.md
+      禁止改 crates/iw-storage/**、crates/iw-core/src/**、desktop/**
+依赖：T7.0
+先读：crates/iw-pipeline/src/{relation.rs,store.rs}、docs/modules/rust-pipeline.md、§3.5
+
+[T7.3] 向量 ANN（先方案，后实现）
+已知：当前是暴力余弦扫描；§4.3 预算要求 100k 混合检索 p95 ≤ 400 ms（暴力）/ ANN 后 ≤ 80 ms。
+目标：先写方案（sqlite-vec 或 hnsw 的存储布局、索引代际、迁移路径、回退到暴力扫描的开关、默认仍暴力扫描），
+      方案评审后再开实现任务卡
+验收：方案文档（docs/ 下新文件或本文件新增小节）+ 1k / 10k 的预期对比口径；实现另开任务卡
+边界：本任务只写文档，不改代码
+依赖：T7.0、T7.1
+先读：crates/iw-storage/src/{vectors.rs,item_vectors.rs,entity_vectors.rs}、crates/iw-rag/src/hybrid.rs、§3.8、§4.3
+
+[T7.4] 10k / 100k 基准与预算重标定
+已知：100k 全量流水线约 2 小时（每条约 14 次 Db::write），基准用 INFOWORLD_SCALE_PIPELINE_ITEMS 采样；
+      tag 实体检索 O(命中 × 条目) 已在 M4 批量化。
+目标：按 §4.3 的指标表跑 10k / 100k，把真实数字与重标定后的预算写进 §4.3 与 §9
+验收：target/scale-bench/report.json 的 10k / 100k 数字；§4.3 预算表更新；超预算项各对应一条 T7.x 任务
+边界：crates/iw-core/tests/scale_bench.rs、crates/iw-testkit/src/corpus.rs、scripts/scale-bench.cmd、本文件 §4.3 / §9
+依赖：T7.1–T7.3
+```
+
+### 10.4 其它可选后续（已记录在案，不属于 M7）
+
+- **M3 遗留**：详情页云策略开关之外没有全局默认设置；`updateSecret`（改描述 / 换密钥）没有界面入口；30 秒自动隐藏的「到时」路径与剪贴板不可用分支只有单测；`private_local_only_v1` 迁移的失败注入未测；真实模型下的请求体未验证（脚本化 provider 只证明代码路径不外发）；master key 丢失不可恢复且 UI 未明示。
+- **M5 遗留**：MCP 侧仍只有 4 个只读记忆工具（`memory:write` 无对应工具）；没有独立的记忆浏览页（只有设置分区）；`memory_demand_boost` 与 `session_preference_candidates` 默认关闭；`ask` 路径不加权；解除抑制一次只删一行（会话候选有两行签名）；`memory_read` 页大小固定 2000；真实模型下的记忆评测阈值未校准；真实远端 provider 的流式写入未实机跑。
+- **M8 发布缺口**（不在本轮范围）：whisper-cli 与模型、代码签名、干净 Win11 验收、WebView2 离线分发、CI 配置。
+- **`README.md`「当前边界」里的既有项**：Reranker、中文 RAG 自动评测集、回收站 / 恢复 UI、后台索引重建与进度、对象库 GC、Job Object 兜底清理子进程、长任务心跳与多 Worker 编排。
+
+### 10.5 移交须知（环境与纪律）
+
+- **工具链**：`cargo` 不在 PATH，用仓库旁的 `E:\Project\InfoWorld-toolchain`（每条命令前设 `CARGO_HOME` / `RUSTUP_HOME` / `PATH`）；门禁用 `scripts\check.cmd`（不要直接跑 `.ps1`）。
+- **导出 TS 绑定**：Rust 进程不能写 `desktop/`，用 `cargo run -q -p iw-core --bin export -- <临时目录>` 再 `Copy-Item` 进 `desktop/src/bridge/generated/`，然后跑 `cargo test -p iw-core --lib export` 与 `--test export_contract`；不得手改 generated。
+- **测试**：用 `iw_testkit::TempDataDir`（本机 `%TEMP%` 对测试进程不可写）。
+- **真实 WebView E2E**：先 `cd desktop/src-tauri && cargo build`，再 `cmd /c scripts\e2e-webview.cmd`；报告在 `target/e2e/report.json`，截图在 `target/e2e/screenshots/`。
+- **文档行尾**统一 LF（CRLF 会让 diff 变成整文件噪音）。
+- **执行纪律**见 §6：实现类子代理固定 `dsh-opencode-go` / `deepseek-v4.1-flash`；一次一关；主代理读真实 diff、亲自复跑验收命令与全量门禁；子代理禁止任何 Git 写操作；不得删除或放宽既有断言；全量门禁由主代理在批次收口时跑。
+- **提交**：未经用户明确要求不执行 `git commit` / `push`。
+- **进度**：Timeline 树 `tree-4cd8a4909afbcab9` 里 `m7-scale` 与 `m1-plus` 两个叶子是本节的镜像；细节以本文件为准。

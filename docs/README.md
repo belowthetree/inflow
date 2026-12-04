@@ -42,7 +42,7 @@
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
 | [`pipeline-narrative-design.md`](pipeline-narrative-design.md) | 任务流水线实施契约：可扩展工序、Agent 分类/标签、动态无向关联、多对多叙事、设置与任务日志/结果详情 |
 
-设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 `desktop-contract.md`。
+设计文档描述「为什么这样设计」与跨层契约，代码变化后以模块文档为准；契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 `desktop-contract.md`。**剩余任务（M7 规模化与收尾）的任务卡草案、遗留清单与移交须知见 [`semantic-layer-and-validation-design.md`](semantic-layer-and-validation-design.md) §10。**
 
 ## 文档更新规则
 
