@@ -2,14 +2,14 @@
 
 Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo workspace（`crates/iw-*`）+ Tauri 2 / React 桌面，**没有 Python 运行时、sidecar、命名管道或 `runtime/core.json`**。桌面、CLI 与 MCP 都调用同一个进程内 `IwCore`，数据默认保存在 `%USERPROFILE%\.infoworld`。
 
-> **当前开发状态（2026-12-05）**：文件检索已按确认原型落地全部/分类/叙事三视图；设置新增「向量检索」、内置 ONNX 模型与推理设备（Windows DirectML GPU，自动优先、失败回退 CPU）、「记忆」分区（采集 / 查询文本 / 会话候选偏好三个开关、清除行为历史、条目查看与反馈）；流水线新增分类/标签/叙事实体向量（schema v4、`semantic_index` 工序）、默认关闭的语义关联通道（schema v5 条目级向量）与人工分类锁；Agent 已能调用分类/标签/叙事/关联/实体语义检索工具并带入多轮历史与记忆摘要，勾选「允许本次写入」后可在本次对话中写条目与记忆条目。下载/重建进度显示在应用窗口右上角。桌面契约 65 command（混合检索、实体语义检索、条目纠错、关联读、密码保险箱三命令与记忆七命令），文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错；前端 367 项、Rust workspace 1993 项（另有 4 项 opt-in 运行器 ignored）、桌面 Rust 30 项测试通过；真实 WebView E2E 8/8 场景（检索方式与标签过滤、关联跳转、叙事用途、分类/标签纠错与人工锁、任务完成后自动刷新、密码保险箱闭环与默认本地、记忆设置与写授权）。密码保险箱已贯通：收入抽屉「密码」模式、详情「显示密码 / 复制 / 30 秒自动隐藏」、列表锁形标记，密钥 AES-256-GCM 单独存放（schema v6）且零泄漏测试覆盖远端请求体与磁盘字节。新收入默认 `local_only`（云端处理需显式开启），`private` 条目永不允许外发。记忆闭环：行为采集默认开启（不存 query 文本）、agent 写记忆需逐次确认且只落 candidate、检索可按 active demand 加权（默认关）、会话后候选偏好（默认关）。真实远端 provider 的流式写入、安装包 GPU 链路与真实数据时序仍未验收；发布缺口（真实 whisper-cli/模型、代码签名、干净 Win11）见「当前边界」。
+> **当前开发状态（2026-12-05）**：主窗口已升级为 **Search-First 搜索工作台**（居中 Google 风格搜索框、实时本地 FTS + 向量混合检索与实体语义直达、按 Enter 触发 Perplexity / AI Overview 风格 Agent 深度推荐与双轨富图文呈现：Track A 10 类结构化块 + Track B 离线沙箱即时视图；左侧可折叠搜索历史抽屉与底部设置/任务中心入口；右侧多格式受控详情抽屉与 `iw-asset://` 缩略图/音视频 Range/PDF 预览；空态一键展开既有全部/分类/叙事三视图）。存储升至 schema v7（新增 `search_history` 表与 `agent_messages.presentation_json`），桌面契约扩至 **70 command（68 数据 + 2 窗口）**与 **111 个 ts-rs 生成文件**；其余既有能力保持不变：向量检索（内置 ONNX + Windows DirectML GPU）、记忆分区与 Agent 逐次写授权、密码保险箱（schema v6 AES-256-GCM）、默认 `local_only` 与 `private` 禁外发、流水线四工序与人工分类锁。本次 Search-First 改版已在 Linux 离线环境通过前端 **30 文件 / 376 项 Vitest**、`typecheck` / `vite build`，以及 Rust 全仓 `cargo check --all-targets`、`iw-domain` / `iw-storage` / `iw-agent` 全量测试、`iw-core` 呈现/资产预览/导出契约测试与 `desktop/src-tauri` 契约门禁；Windows 实机 ACL 集成测试、真实 WebView2 布局/`iw-asset://` 播放与 E2E 场景适配待 Windows 环境验收。
 
 文档入口：[`docs/README.md`](docs/README.md)（模块索引、设计/契约）。总方案见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
 
 ## 当前可用能力
 
 - **收入**：文本、本地文件、HTTP(S) URL（只保存元数据，不联网抓取）；`managed` 文件进入 SHA-256 内容寻址对象库并物理去重，`reference` 保留原路径；条目修订、软删除与重启持久化。
-- **存储**：SQLite WAL + 外键 + schema `user_version = 3`（34 张普通表 + 2 个 FTS 表）；FTS5 `trigram` 中文检索，查询 < 3 字退回原表 LIKE；索引代际只读活动代际；向量表与 embedding 代际绑定；对象库、DPAPI 密钥文件、数据目录 ACL（仅当前用户 + SYSTEM）。
+- **存储**：SQLite WAL + 外键 + schema `user_version = 7`（38 张普通表 + 2 个 FTS 表，含密码保险箱 `secrets` 与 Search-First 搜索历史 `search_history`）；FTS5 `trigram` 中文检索，查询 < 3 字退回原表 LIKE；索引代际只读活动代际；向量表与 embedding 代际绑定；对象库、DPAPI 密钥文件、数据目录 ACL（仅当前用户 + SYSTEM）。
 - **解析**：文本/Markdown/JSON/HTML、PDF（文本层 + 扫描版 Windows OCR，OCR 最多 20 页/次）、DOCX/XLSX/PPTX、图片 OCR、音频/视频 whisper-cli ASR（非 16 kHz WAV 经 ffmpeg 前置转码）；文档输入 5 MiB、媒体 200 MiB、规范文本 1,000,000 字符、PDF 500 页、Office 解压 128 MiB 等上限集中校验；失败保留原文并返回稳定错误码。
 - **任务**：持久化任务队列，原子领取、租约/心跳、重试/取消、幂等键、崩溃恢复；默认 WorkerPool 在桌面启动时拉起，CLI 用 `process` 显式跑一次前台 pass。
 - **任务流水线**：信息经 Agent 语义分类（单个分类 + 关键词标签）→ 动态关联（共享分类/标签评分与证据）→ 叙事更新（多个可能用途）；每道工序可启停、可配置并保存逐 attempt 结果/日志。新收入默认 `local_only`，云端处理需在收入时显式开启（桌面收入抽屉的「允许云端模型处理」或 CLI `--cloud-policy`），`private` 条目永不允许外发；可在设置里从已配置模型中选择流水线专用模型；无模型时保留规则分类并明确跳过 Agent 工序。孤立条目（无任何动态关系）也会生成且只生成一条叙事。
@@ -20,7 +20,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；**行为采集默认开启、不存 query 文本**（可在设置里关闭）、无历史回填；agent 可在用户逐次确认后写 candidate 条目（`memory_upsert` / `memory_feedback`，只允许 preference / note 与 confirm / pin）；检索可按 active demand 加权（默认关）、会话后可生成候选偏好（默认关）；桌面「记忆」分区可开关、清除行为历史、查看条目并 confirm / reject / pin。经 CLI/MCP/Agent/桌面使用。
 - **CLI**：`infoworld` 二进制，18 个顶级 / 37 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
 - **MCP**：`infoworld mcp serve --stdio`，17 个工具（13 个 info + 4 个只读 memory；含任务详情、流水线设置读/写、叙事与关联读取、分类/标签/叙事实体语义检索），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
-- **桌面**：63 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口 Agent/文件检索双页签，文件检索支持全部条目、真实分类计数与类别内搜索、叙事摘要与成员原文，保留信息卡片删除、收入（普通 / 密码两种模式）与引用跳转；详情可显示密码、复制并 30 秒自动隐藏，也可切换条目云策略；设置含「记忆」分区；Agent 面板有「允许本次写入」逐次授权；任务中心（按条目聚合任务，详情含叙事）、设置、悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
+- **桌面**：68 个数据 command + 2 个窗口 command 与 `iw-asset://` 受控资产协议直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口采用 Search-First 搜索主页（居中搜索框、实时文本+向量多格式多视图检索、Enter 触发 Perplexity 风格 Agent 深度推荐与双轨富呈现）、左侧可折叠搜索历史抽屉（底部固定任务中心/设置/主题切换）、右侧多格式条目详情抽屉（含密码按需解密与云策略切换），空态可一键展开完整三视图本地信息库；保留悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
 
 ## 开发与运行
 

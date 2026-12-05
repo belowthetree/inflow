@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
@@ -13,11 +13,12 @@ import type {
 } from "../bridge/types";
 import { createBridgeStub, TEST_EMBEDDING_PAGE } from "../test/bridgeStub";
 
+/** 从 Search-First 首页进入本地信息库浏览（分类浏览视图）。 */
 async function openLibrary(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: "文件检索" }));
+  await user.click(screen.getByRole("button", { name: /^分类浏览/ }));
 }
 
-/** 收入控件默认收在“收入条目”抽屉里，测试按需展开。 */
+/** 收入控件在 LibraryPage 中收在“收入条目”按钮下，按需展开。 */
 async function openCapture(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "收入条目" }));
 }
@@ -44,8 +45,12 @@ function makeItem(
   };
 }
 
-describe("App 主窗口", () => {
-  it("明确显示开发模式与内存数据提示，并在检索页呈现空状态", async () => {
+describe("App Search-First 主窗口", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("明确显示开发模式、居中搜索框与左侧历史抽屉，并可进入检索页空状态", async () => {
     const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: false });
     render(<App bridge={bridge} />);
@@ -54,9 +59,102 @@ describe("App 主窗口", () => {
     expect(screen.getByTestId("dev-banner")).toHaveTextContent("不会写入磁盘");
     expect(screen.getByTestId("dev-banner")).toHaveTextContent("MockDesktopBridge");
 
+    // Search-First 居中搜索框与左侧历史抽屉及底部设置按钮
+    expect(
+      screen.getByLabelText("搜索本地信息或按 Enter 问 Agent"),
+    ).toBeInTheDocument();
+    const drawer = screen.getByRole("complementary", { name: "搜索历史侧栏" });
+    expect(within(drawer).getByRole("button", { name: "设置" })).toBeInTheDocument();
+
     await openLibrary(user);
     expect(await screen.findByText("信息库还是空的")).toBeInTheDocument();
     expect(screen.getByText("选择一条信息")).toBeInTheDocument();
+  });
+
+  it("输入关键词实时检索本地条目，点击结果记录历史并打开详情抽屉", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: true });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "Tauri");
+
+    // 实时双路检索结果显示在搜索框下方
+    const hitButton = await screen.findByRole("button", {
+      name: /Tauri 2 桌面壳的职责边界/,
+    });
+    expect(hitButton).toBeInTheDocument();
+
+    // 点击命中项打开右侧详情抽屉并记入左侧搜索历史
+    await user.click(hitButton);
+    const detailDialog = await screen.findByRole("dialog", {
+      name: /条目详情：Tauri 2 桌面壳的职责边界/,
+    });
+    expect(detailDialog).toHaveTextContent("Tauri 只负责窗口、托盘、悬浮球与操作系统集成");
+
+    const drawer = screen.getByRole("complementary", { name: "搜索历史侧栏" });
+    expect(await within(drawer).findByText("Tauri")).toBeInTheDocument();
+    expect(within(drawer).getByText("本地检索")).toBeInTheDocument();
+  });
+
+  it("按 Enter 发送给 Agent 展示双轨推荐、记录历史并支持点击引用与恢复会话", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+    await bridge.captureText({
+      text: "悬浮球设计\n\n拖动到屏幕边缘，点击后打开快速收入。",
+      title: "悬浮球设计",
+    });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "悬浮球{Enter}");
+
+    // Perplexity 风格 Agent 推荐面板与 Track A 结构化视图渲染在本地结果上方
+    const recommend = await screen.findByTestId("agent-recommend-section");
+    expect(
+      await within(recommend).findByText(/基于当前内存条目的演示回答/),
+    ).toBeInTheDocument();
+    expect(within(recommend).getByTestId("agent-presentation")).toBeInTheDocument();
+
+    // 点击核验依据打开条目详情抽屉（流式收尾后挂载引用栏）
+    await user.click(
+      await within(recommend).findByRole("button", { name: /\[1\]\s*悬浮球设计/ }),
+    );
+    const drawerDialog = await screen.findByRole("dialog", {
+      name: /条目详情：悬浮球设计/,
+    });
+    expect(drawerDialog).toHaveTextContent("拖动到屏幕边缘");
+    await user.click(screen.getByRole("button", { name: "关闭条目详情" }));
+
+    // 左侧历史抽屉记录了 AI 推荐条目；回到新搜索后点击该历史可恢复 Agent 推荐
+    const historyDrawer = screen.getByRole("complementary", {
+      name: "搜索历史侧栏",
+    });
+    const historyEntry = await within(historyDrawer).findByRole("button", {
+      name: /AI 推荐.*悬浮球/,
+    });
+    await user.click(within(historyDrawer).getByRole("button", { name: /新搜索/ }));
+    expect(screen.queryByTestId("agent-recommend-section")).not.toBeInTheDocument();
+
+    await user.click(historyEntry);
+    expect(
+      await screen.findByTestId("agent-recommend-section"),
+    ).toHaveTextContent(/基于当前内存条目的演示回答/);
+  });
+
+  it("左侧历史抽屉可收起与展开，收起后仍保留底部设置入口", async () => {
+    const user = userEvent.setup();
+    render(<App bridge={new MockDesktopBridge({ seed: false })} />);
+
+    const drawer = screen.getByRole("complementary", { name: "搜索历史侧栏" });
+    expect(drawer).toHaveClass("is-open");
+
+    await user.click(screen.getByRole("button", { name: "收起搜索历史侧栏" }));
+    expect(drawer).toHaveClass("is-collapsed");
+    expect(within(drawer).getByRole("button", { name: "设置" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "展开搜索历史侧栏" }));
+    expect(drawer).toHaveClass("is-open");
   });
 
   it("任务中心徽标只显示正在运行数，为 0 时不显示失败总数", async () => {
@@ -210,7 +308,12 @@ describe("App 主窗口", () => {
       expect(screen.queryByText("Tauri 桌面壳笔记")).not.toBeInTheDocument(),
     );
 
-    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    const librarySearchWrap = screen
+      .getByLabelText("搜索信息")
+      .closest(".search-field") as HTMLElement;
+    await user.click(
+      within(librarySearchWrap).getByRole("button", { name: "清除搜索" }),
+    );
     expect(await screen.findByText("2 条")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "笔记：悬浮球交互草案" }));
@@ -336,9 +439,10 @@ describe("App 主窗口", () => {
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
     expect(captureFile).toHaveBeenCalledWith("C:\\docs\\report.pdf");
-    expect(await screen.findByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("dialog", { name: "任务中心" }),
+    ).toBeInTheDocument();
     expect(await screen.findByText(/已收入 1 个文件/)).toBeInTheDocument();
-    // 文件收入后集合会重新读取分类计数（初始化 + 收入后刷新）。
     await waitFor(() =>
       expect(listCategories.mock.calls.length).toBeGreaterThanOrEqual(2),
     );
@@ -417,53 +521,6 @@ describe("App 主窗口", () => {
     ).toBeInTheDocument();
   });
 
-  it("主导航支持按钮与方向键切换，选中态和面板关联正确", async () => {
-    const user = userEvent.setup();
-    render(<App bridge={new MockDesktopBridge({ seed: false })} />);
-
-    const agentTab = screen.getByRole("tab", { name: "Agent 对话" });
-    const libraryTab = screen.getByRole("tab", { name: "文件检索" });
-    expect(agentTab).toHaveAttribute("aria-selected", "true");
-    expect(agentTab).toHaveAttribute("aria-controls", "workspace-panel-agent");
-
-    await user.click(libraryTab);
-    expect(libraryTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel", { name: "文件检索" })).toBeVisible();
-
-    await user.keyboard("{ArrowLeft}");
-    expect(agentTab).toHaveAttribute("aria-selected", "true");
-    expect(agentTab).toHaveFocus();
-    expect(screen.getByRole("tabpanel", { name: "Agent 对话" })).toBeVisible();
-  });
-
-  it("Agent 引用切换到文件检索并打开对应详情", async () => {
-    const user = userEvent.setup();
-    const bridge = new MockDesktopBridge({ seed: false });
-    await bridge.captureText({
-      text: "悬浮球设计\n\n拖动到屏幕边缘，点击后打开快速收入。",
-      title: "悬浮球设计",
-    });
-    render(<App bridge={bridge} />);
-
-    await user.type(screen.getByLabelText("向 Agent 提问"), "悬浮球");
-    await user.click(screen.getByRole("button", { name: "发送问题" }));
-    expect(await screen.findByText(/基于当前内存条目的演示回答/)).toBeInTheDocument();
-
-    await user.click(
-      screen.getByRole("button", { name: "打开引用 1：悬浮球设计" }),
-    );
-    expect(screen.getByRole("tab", { name: "文件检索" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(
-      await screen.findByRole("heading", { name: "悬浮球设计" }),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("item-detail")).toHaveTextContent(
-      "拖动到屏幕边缘",
-    );
-  });
-
   it("引用目标不在当前 50 条结果中时仍保留目标详情", async () => {
     const user = userEvent.setup();
     const items: LibraryItem[] = Array.from({ length: 51 }, (_, index) => ({
@@ -490,7 +547,9 @@ describe("App 主窗口", () => {
     });
     const getItem = vi
       .fn<DesktopBridge["getItem"]>()
-      .mockImplementation(async (id) => items.find((item) => item.id === id) ?? null);
+      .mockImplementation(
+        async (id) => items.find((item) => item.id === id) ?? null,
+      );
     const agentStart = vi
       .fn<DesktopBridge["agentStart"]>()
       .mockResolvedValue({ runId: "run-51", sessionId: "citation-session" });
@@ -499,13 +558,13 @@ describe("App 主窗口", () => {
       .mockResolvedValue({
         runId: "run-51",
         cursor: 1,
-        events: [{ type: "text", text: "找到第 51 条。" }],
+        events: [{ type: "text", text: "找到第 51 条。[1]" }],
         done: true,
         result: {
           sessionId: "citation-session",
           mode: "llm",
           status: "answered",
-          answer: "找到第 51 条。",
+          answer: "找到第 51 条。[1]",
           steps: 1,
           citations: [
             {
@@ -528,14 +587,18 @@ describe("App 主窗口", () => {
     });
     render(<App bridge={bridge} />);
 
-    await user.type(screen.getByLabelText("向 Agent 提问"), "查找末页{Enter}");
+    await user.type(
+      screen.getByLabelText("搜索本地信息或按 Enter 问 Agent"),
+      "查找末页{Enter}",
+    );
     await user.click(
-      await screen.findByRole("button", { name: "打开引用 1：条目 51" }),
+      await screen.findByRole("button", { name: /\[1\]\s*条目 51/ }),
     );
 
-    expect(await screen.findByRole("heading", { name: "条目 51" })).toBeInTheDocument();
-    await waitFor(() => expect(searchItems.mock.calls.length).toBeGreaterThanOrEqual(2));
-    expect(screen.getByRole("heading", { name: "条目 51" })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", {
+      name: /条目详情：条目 51/,
+    });
+    expect(within(dialog).getByRole("heading", { name: "条目 51" })).toBeInTheDocument();
     expect(getItem).toHaveBeenLastCalledWith("item-51");
   });
 
@@ -561,7 +624,6 @@ describe("App 主窗口", () => {
       screen.getByRole("button", { name: "删除条目：待删除条目" }),
     );
     expect(screen.getByText("确认删除该条目？")).toBeInTheDocument();
-    // 删除按钮只进入确认态，不改变当前选中项。
     expect(
       screen.getByRole("button", { name: "笔记：保留条目" }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -595,7 +657,6 @@ describe("App 主窗口", () => {
     render(<App bridge={bridge} />);
     await openLibrary(user);
     await screen.findByText("2 条");
-    // 列表第一项是最近收入的条目，默认即为选中项。
     expect(
       await screen.findByRole("heading", { name: "待删除条目" }),
     ).toBeInTheDocument();
@@ -667,7 +728,6 @@ describe("App 主窗口", () => {
     );
     expect(errorMessage).toHaveAttribute("role", "alert");
 
-    // 卡片、确认区都保留；失败不会触发列表刷新。
     expect(screen.getByRole("button", { name: "笔记：第一条" })).toBeInTheDocument();
     const card = screen
       .getByRole("button", { name: "笔记：第一条" })
@@ -716,11 +776,9 @@ describe("App 主窗口", () => {
       screen.getByRole("button", { name: "笔记：条目一" }),
     ).toHaveAttribute("aria-pressed", "true");
 
-    // 再次点击同一删除按钮退出确认。
     await user.click(deleteSecond);
     expect(screen.queryByText("确认删除该条目？")).not.toBeInTheDocument();
 
-    // 打开另一张卡片的确认时，前一个确认自动关闭。
     await user.click(deleteSecond);
     await user.click(screen.getByRole("button", { name: "删除条目：条目一" }));
     expect(screen.getAllByText("确认删除该条目？")).toHaveLength(1);

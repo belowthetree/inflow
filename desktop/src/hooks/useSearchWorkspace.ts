@@ -1,0 +1,567 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { describeError } from "../bridge/DesktopBridge";
+import type {
+  AgentSearchContext,
+  EntitySearchHit,
+  HybridSearchHit,
+  SearchHistoryEntry,
+} from "../bridge/types";
+import { historyMessage } from "../lib/agentText";
+import type { AgentStreamController } from "./useAgentStream";
+import { useAgentStream } from "./useAgentStream";
+
+export type SearchStage = "idle" | "live" | "agent";
+export type SearchMode = "hybrid" | "fts" | "vector";
+export type ResultViewMode = "auto" | "list" | "grid" | "gallery";
+export type ResultSplitMode = "combined" | "agent" | "local";
+export type HomeBrowseTab = null | "all" | "categories" | "narratives";
+
+const VIEW_MODE_STORAGE_KEY = "iw.search.viewMode";
+const ALLOW_WIDGETS_STORAGE_KEY = "iw.agent.allowWidgets";
+const LIVE_SEARCH_DEBOUNCE_MS = 180;
+
+function loadStoredViewMode(): ResultViewMode {
+  try {
+    const raw = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (raw === "auto" || raw === "list" || raw === "grid" || raw === "gallery") {
+      return raw;
+    }
+  } catch {
+    // 忽略无 localStorage 或隐私模式错误。
+  }
+  return "auto";
+}
+
+function loadStoredAllowWidgets(): boolean {
+  try {
+    const raw = window.localStorage.getItem(ALLOW_WIDGETS_STORAGE_KEY);
+    if (raw === "false") {
+      return false;
+    }
+  } catch {
+    // 忽略存储不可用场景。
+  }
+  return true;
+}
+
+function hitMatchesFormat(hit: HybridSearchHit, format: string): boolean {
+  if (!format) {
+    return true;
+  }
+  if (format === "secret") {
+    return hit.hasSecret;
+  }
+  const normalized = format.toLowerCase();
+  if (hit.format && hit.format.toLowerCase() === normalized) {
+    return true;
+  }
+  return hit.primaryType.toLowerCase() === normalized;
+}
+
+export interface SearchWorkspaceOptions {
+  onHistoryMutated?: () => void;
+  onOpenItem?: (itemId: string) => void;
+}
+
+export interface SearchWorkspaceController {
+  stage: SearchStage;
+  browseTab: HomeBrowseTab;
+  setBrowseTab: (tab: HomeBrowseTab) => void;
+  query: string;
+  setQuery: (value: string) => void;
+  searchMode: SearchMode;
+  setSearchMode: (mode: SearchMode) => void;
+  categoryFilter: string | null;
+  setCategoryFilter: (category: string | null) => void;
+  tagFilters: string[];
+  toggleTagFilter: (tag: string) => void;
+  clearFilters: () => void;
+  formatFilter: string | null;
+  setFormatFilter: (format: string | null) => void;
+  hasActiveFilters: boolean;
+  viewMode: ResultViewMode;
+  setViewMode: (mode: ResultViewMode) => void;
+  resultSplit: ResultSplitMode;
+  setResultSplit: (split: ResultSplitMode) => void;
+  allowWidgets: boolean;
+  setAllowWidgets: (value: boolean) => void;
+  // 实时本地检索状态
+  hits: HybridSearchHit[];
+  totalHits: number;
+  liveLoading: boolean;
+  liveError: string | null;
+  degraded: boolean;
+  degradedReason: string | null;
+  entityHits: EntitySearchHit[];
+  // 历史还原状态
+  activeHistoryId: string | null;
+  restoringHistory: boolean;
+  restoreError: string | null;
+  // Agent 流式会话
+  agent: AgentStreamController;
+  // 动作
+  runLiveSearchNow: (overrideQuery?: string) => Promise<HybridSearchHit[]>;
+  submitToAgent: (
+    overrideQuery?: string,
+    options?: { followUp?: boolean },
+  ) => Promise<void>;
+  restoreHistoryEntry: (entry: SearchHistoryEntry) => Promise<void>;
+  resetToHome: () => void;
+  /** 仅清空筛选并回到对应阶段；不丢已生成的历史。 */
+  refreshCurrentSearch: () => void;
+}
+
+export function useSearchWorkspace(
+  bridge: DesktopBridge,
+  options: SearchWorkspaceOptions = {},
+): SearchWorkspaceController {
+  const [stage, setStage] = useState<SearchStage>("idle");
+  const [browseTab, setBrowseTab] = useState<HomeBrowseTab>(null);
+  const [query, setQueryState] = useState("");
+  const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
+  const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  const [tagFilters, setTagFilters] = useState<string[]>([]);
+  const [formatFilter, setFormatFilter] = useState<string | null>(null);
+  const [viewMode, setViewModeState] = useState<ResultViewMode>(loadStoredViewMode);
+  const [resultSplit, setResultSplit] = useState<ResultSplitMode>("combined");
+  const [allowWidgets, setAllowWidgetsState] = useState<boolean>(
+    loadStoredAllowWidgets,
+  );
+
+  const [rawHits, setRawHits] = useState<HybridSearchHit[]>([]);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [degraded, setDegraded] = useState(false);
+  const [degradedReason, setDegradedReason] = useState<string | null>(null);
+  const [entityHits, setEntityHits] = useState<EntitySearchHit[]>([]);
+
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [restoringHistory, setRestoringHistory] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  const searchRequestRef = useRef(0);
+  const restoreRequestRef = useRef(0);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  const agent = useAgentStream(bridge, {
+    onRunFinished: () => {
+      optionsRef.current.onHistoryMutated?.();
+    },
+  });
+
+  const setViewMode = useCallback((mode: ResultViewMode) => {
+    setViewModeState(mode);
+    try {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // 忽略存储写入异常。
+    }
+  }, []);
+
+  const setAllowWidgets = useCallback((value: boolean) => {
+    setAllowWidgetsState(value);
+    try {
+      window.localStorage.setItem(
+        ALLOW_WIDGETS_STORAGE_KEY,
+        value ? "true" : "false",
+      );
+    } catch {
+      // 忽略存储写入异常。
+    }
+  }, []);
+
+  const hits = useMemo(() => {
+    if (!formatFilter) {
+      return rawHits;
+    }
+    return rawHits.filter((hit) => hitMatchesFormat(hit, formatFilter));
+  }, [rawHits, formatFilter]);
+
+  const hasActiveFilters = Boolean(
+    categoryFilter || tagFilters.length > 0 || formatFilter,
+  );
+
+  const executeLiveSearch = useCallback(
+    async (params: {
+      query: string;
+      mode: SearchMode;
+      category: string | null;
+      tags: string[];
+    }): Promise<HybridSearchHit[]> => {
+      const requestId = ++searchRequestRef.current;
+      const trimmed = params.query.trim();
+      if (!trimmed && !params.category && params.tags.length === 0) {
+        setRawHits([]);
+        setEntityHits([]);
+        setLiveLoading(false);
+        setLiveError(null);
+        setDegraded(false);
+        setDegradedReason(null);
+        return [];
+      }
+
+      setLiveLoading(true);
+      setLiveError(null);
+
+      try {
+        const hybridPromise = bridge.searchHybrid({
+          query: trimmed,
+          mode: params.mode,
+          limit: 30,
+          ...(params.category ? { category: params.category } : {}),
+          ...(params.tags.length > 0 ? { tags: params.tags } : {}),
+        });
+
+        // 并发做分类/标签/叙事实体直达提示；嵌入不可用时静默降级为空数组。
+        const entityPromise = trimmed
+          ? Promise.allSettled([
+              bridge.semanticEntitySearch({
+                query: trimmed,
+                kind: "category",
+                limit: 3,
+              }),
+              bridge.semanticEntitySearch({
+                query: trimmed,
+                kind: "tag",
+                limit: 4,
+              }),
+              bridge.semanticEntitySearch({
+                query: trimmed,
+                kind: "narrative",
+                limit: 2,
+              }),
+            ])
+          : Promise.resolve([]);
+
+        const [hybridResult, entitySettled] = await Promise.all([
+          hybridPromise,
+          entityPromise,
+        ]);
+
+        if (requestId !== searchRequestRef.current) {
+          return [];
+        }
+
+        // 按 itemId 去重，保留最高分 chunk，避免同一条目多段刷屏。
+        const deduped: HybridSearchHit[] = [];
+        const seenItems = new Set<string>();
+        for (const hit of hybridResult.hits) {
+          if (!seenItems.has(hit.itemId)) {
+            seenItems.add(hit.itemId);
+            deduped.push(hit);
+          }
+        }
+
+        const mergedEntities: EntitySearchHit[] = [];
+        for (const entry of entitySettled) {
+          if (entry.status === "fulfilled") {
+            mergedEntities.push(...entry.value.hits);
+          }
+        }
+
+        setRawHits(deduped);
+        setDegraded(hybridResult.degraded);
+        setDegradedReason(hybridResult.degradedReason ?? null);
+        setEntityHits(mergedEntities);
+        return deduped;
+      } catch (err) {
+        if (requestId === searchRequestRef.current) {
+          setLiveError(describeError(err, "本地检索失败，请稍后重试。"));
+          setRawHits([]);
+          setEntityHits([]);
+        }
+        return [];
+      } finally {
+        if (requestId === searchRequestRef.current) {
+          setLiveLoading(false);
+        }
+      }
+    },
+    [bridge],
+  );
+
+  const setQuery = useCallback((value: string) => {
+    setQueryState(value);
+    setRestoreError(null);
+    const trimmed = value.trim();
+    if (trimmed) {
+      setBrowseTab(null);
+      setStage((current) => (current === "idle" ? "live" : current));
+    } else if (!categoryFilter && tagFilters.length === 0 && !formatFilter) {
+      setStage((current) => (current === "live" ? "idle" : current));
+    }
+  }, [categoryFilter, tagFilters.length, formatFilter]);
+
+  // 实时输入/筛选防抖触发本地双路检索。
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed && !categoryFilter && tagFilters.length === 0 && !formatFilter) {
+      searchRequestRef.current += 1;
+      setRawHits([]);
+      setEntityHits([]);
+      setLiveLoading(false);
+      setLiveError(null);
+      setDegraded(false);
+      setDegradedReason(null);
+      return;
+    }
+
+    if (stage === "idle") {
+      setStage("live");
+      setBrowseTab(null);
+    }
+
+    const timer = window.setTimeout(() => {
+      void executeLiveSearch({
+        query: trimmed,
+        mode: searchMode,
+        category: categoryFilter,
+        tags: tagFilters,
+      });
+    }, LIVE_SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    query,
+    searchMode,
+    categoryFilter,
+    tagFilters,
+    formatFilter,
+    executeLiveSearch,
+    stage,
+  ]);
+
+  const toggleTagFilter = useCallback((tag: string) => {
+    const cleaned = tag.trim();
+    if (!cleaned) return;
+    setTagFilters((current) =>
+      current.includes(cleaned)
+        ? current.filter((item) => item !== cleaned)
+        : [...current, cleaned],
+    );
+  }, []);
+
+  const clearFilters = useCallback(() => {
+    setCategoryFilter(null);
+    setTagFilters([]);
+    setFormatFilter(null);
+  }, []);
+
+  const runLiveSearchNow = useCallback(
+    async (overrideQuery?: string) => {
+      const targetQuery = (overrideQuery ?? query).trim();
+      return executeLiveSearch({
+        query: targetQuery,
+        mode: searchMode,
+        category: categoryFilter,
+        tags: tagFilters,
+      });
+    },
+    [query, searchMode, categoryFilter, tagFilters, executeLiveSearch],
+  );
+
+  const submitToAgent = useCallback(
+    async (
+      overrideQuery?: string,
+      submitOptions: { followUp?: boolean } = {},
+    ) => {
+      const target = (overrideQuery ?? query).trim();
+      if (!target) {
+        return;
+      }
+      setRestoreError(null);
+      setBrowseTab(null);
+      setStage("agent");
+      setResultSplit("combined");
+
+      let currentHits = hits;
+      if (overrideQuery !== undefined && overrideQuery.trim() !== query.trim()) {
+        setQueryState(target);
+        currentHits = await executeLiveSearch({
+          query: target,
+          mode: searchMode,
+          category: categoryFilter,
+          tags: tagFilters,
+        });
+      } else if (currentHits.length === 0 && !liveLoading) {
+        currentHits = await executeLiveSearch({
+          query: target,
+          mode: searchMode,
+          category: categoryFilter,
+          tags: tagFilters,
+        });
+      }
+
+      if (!submitOptions.followUp) {
+        setActiveHistoryId(null);
+        agent.startNewSession();
+      }
+
+      const searchContext: AgentSearchContext = {
+        liveHitItemIds: currentHits.slice(0, 20).map((hit) => hit.itemId),
+        searchMode,
+        ...(categoryFilter ? { category: categoryFilter } : {}),
+        ...(tagFilters.length > 0 ? { tags: [...tagFilters] } : {}),
+        ...(formatFilter ? { format: formatFilter } : {}),
+        allowWidgets,
+      };
+
+      await agent.ask(target, true, searchContext);
+      optionsRef.current.onHistoryMutated?.();
+    },
+    [
+      query,
+      hits,
+      liveLoading,
+      searchMode,
+      categoryFilter,
+      tagFilters,
+      formatFilter,
+      allowWidgets,
+      executeLiveSearch,
+      agent,
+    ],
+  );
+
+  const restoreHistoryEntry = useCallback(
+    async (entry: SearchHistoryEntry) => {
+      const reqId = ++restoreRequestRef.current;
+      setActiveHistoryId(entry.id);
+      setRestoreError(null);
+      setBrowseTab(null);
+
+      const mode: SearchMode =
+        entry.searchMode === "fts" || entry.searchMode === "vector"
+          ? entry.searchMode
+          : "hybrid";
+      const nextCategory = entry.filters.category ?? null;
+      const nextTags = entry.filters.tags ? [...entry.filters.tags] : [];
+      const nextFormat = entry.filters.format ?? null;
+
+      setQueryState(entry.query);
+      setSearchMode(mode);
+      setCategoryFilter(nextCategory);
+      setTagFilters(nextTags);
+      setFormatFilter(nextFormat);
+
+      void executeLiveSearch({
+        query: entry.query,
+        mode,
+        category: nextCategory,
+        tags: nextTags,
+      });
+
+      if (entry.kind === "agent" && entry.sessionId) {
+        setStage("agent");
+        setResultSplit("combined");
+        setRestoringHistory(true);
+        agent.stop(false);
+        try {
+          const detail = await bridge.getAgentSession(entry.sessionId);
+          if (reqId !== restoreRequestRef.current) {
+            return;
+          }
+          agent.applySession(
+            detail.sessionId,
+            detail.messages.map(historyMessage),
+          );
+          agent.clearFailure();
+        } catch (err) {
+          if (reqId === restoreRequestRef.current) {
+            setRestoreError(
+              describeError(err, "历史 Agent 会话已不可用，已为你恢复本地检索结果。"),
+            );
+          }
+        } finally {
+          if (reqId === restoreRequestRef.current) {
+            setRestoringHistory(false);
+          }
+        }
+      } else {
+        agent.startNewSession();
+        setStage("live");
+        if (entry.clickedItemId) {
+          optionsRef.current.onOpenItem?.(entry.clickedItemId);
+        }
+      }
+    },
+    [bridge, agent, executeLiveSearch],
+  );
+
+  const resetToHome = useCallback(() => {
+    searchRequestRef.current += 1;
+    restoreRequestRef.current += 1;
+    agent.startNewSession();
+    setQueryState("");
+    setCategoryFilter(null);
+    setTagFilters([]);
+    setFormatFilter(null);
+    setRawHits([]);
+    setEntityHits([]);
+    setLiveError(null);
+    setLiveLoading(false);
+    setDegraded(false);
+    setDegradedReason(null);
+    setActiveHistoryId(null);
+    setRestoreError(null);
+    setBrowseTab(null);
+    setResultSplit("combined");
+    setStage("idle");
+  }, [agent]);
+
+  const refreshCurrentSearch = useCallback(() => {
+    const trimmed = query.trim();
+    if (!trimmed && !categoryFilter && tagFilters.length === 0) {
+      return;
+    }
+    void executeLiveSearch({
+      query: trimmed,
+      mode: searchMode,
+      category: categoryFilter,
+      tags: tagFilters,
+    });
+  }, [query, searchMode, categoryFilter, tagFilters, executeLiveSearch]);
+
+  return {
+    stage,
+    browseTab,
+    setBrowseTab,
+    query,
+    setQuery,
+    searchMode,
+    setSearchMode,
+    categoryFilter,
+    setCategoryFilter,
+    tagFilters,
+    toggleTagFilter,
+    clearFilters,
+    formatFilter,
+    setFormatFilter,
+    hasActiveFilters,
+    viewMode,
+    setViewMode,
+    resultSplit,
+    setResultSplit,
+    allowWidgets,
+    setAllowWidgets,
+    hits,
+    totalHits: hits.length,
+    liveLoading,
+    liveError,
+    degraded,
+    degradedReason,
+    entityHits,
+    activeHistoryId,
+    restoringHistory,
+    restoreError,
+    agent,
+    runLiveSearchNow,
+    submitToAgent,
+    restoreHistoryEntry,
+    resetToHome,
+    refreshCurrentSearch,
+  };
+}

@@ -305,6 +305,7 @@ describe("TauriDesktopBridge", () => {
           sourceLocator: null,
           cloudPolicy: "local_only",
           securityLevel: "normal",
+          hasSecret: false,
         },
       ],
     } satisfies HybridSearchResult;
@@ -1299,6 +1300,50 @@ describe("TauriDesktopBridge", () => {
     });
     expect(invokeMock).toHaveBeenNthCalledWith(4, "agent_start", {
       input: { question: "总结周报" },
+    });
+  });
+
+  it("搜索历史命令按同名 command 与 camelCase 参数转发", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ entries: [], total: 0 })
+      .mockResolvedValueOnce({ id: "h-1" })
+      .mockResolvedValueOnce({ id: "h-1", pinned: true })
+      .mockResolvedValueOnce({ deletedId: "h-1" })
+      .mockResolvedValueOnce({ clearedCount: 2 });
+    const bridge = new TauriDesktopBridge();
+
+    await bridge.listSearchHistory({ query: "周报", limit: 20, offset: 5 });
+    await bridge.recordSearchHistory({
+      query: "周报",
+      searchMode: "hybrid",
+      clickedItemId: "item-1",
+      resultCount: 3,
+    });
+    await bridge.pinSearchHistory({ id: "h-1", pinned: true });
+    await bridge.deleteSearchHistory("h-1");
+    await bridge.clearSearchHistory({ includePinned: false });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "list_search_history", {
+      query: "周报",
+      limit: 20,
+      offset: 5,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "record_search_history", {
+      input: {
+        query: "周报",
+        searchMode: "hybrid",
+        clickedItemId: "item-1",
+        resultCount: 3,
+      },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "pin_search_history", {
+      input: { id: "h-1", pinned: true },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "delete_search_history", {
+      id: "h-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "clear_search_history", {
+      input: { includePinned: false },
     });
   });
 });

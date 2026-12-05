@@ -14,7 +14,10 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  ClearSearchHistoryInput,
+  ClearSearchHistoryResult,
   DeleteItemResult,
+  DeleteSearchHistoryResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
   EmbeddingDownloadProgress,
@@ -56,7 +59,11 @@ import type {
   PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
+  PinSearchHistoryInput,
+  RecordSearchHistoryInput,
   RevealSecretResult,
+  SearchHistoryEntry,
+  SearchHistoryPage,
   SearchItemsResult,
   StorageSettings,
   UpdateItemInput,
@@ -103,6 +110,24 @@ export interface DesktopBridge {
   }): Promise<AgentSessionList>;
   /** 读取一个历史会话的完整消息；未知会话抛错。 */
   getAgentSession(sessionId: string): Promise<AgentSessionDetail>;
+  /** 左侧抽屉搜索历史：置顶优先、按更新时间倒序；支持按关键词过滤。 */
+  listSearchHistory(options?: {
+    query?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<SearchHistoryPage>;
+  /** 记录一条即时搜索点击（10 分钟内同查询合并）；不写入密码明文。 */
+  recordSearchHistory(
+    input: RecordSearchHistoryInput,
+  ): Promise<SearchHistoryEntry>;
+  /** 置顶或取消置顶一条搜索历史。 */
+  pinSearchHistory(input: PinSearchHistoryInput): Promise<SearchHistoryEntry>;
+  /** 删除单条搜索历史；若独占某个 Agent 会话则级联清理该会话。 */
+  deleteSearchHistory(id: string): Promise<DeleteSearchHistoryResult>;
+  /** 清空搜索历史；不影响条目库与持久记忆。 */
+  clearSearchHistory(
+    input?: ClearSearchHistoryInput,
+  ): Promise<ClearSearchHistoryResult>;
   /**
    * 记忆设置页：只返回界面可编辑的五个字段（采集开关、查询文本开关、
    * 会话候选开关、设置版本号、是否仍为默认值）。保留期等内部策略留在核心。

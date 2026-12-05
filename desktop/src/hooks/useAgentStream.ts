@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
+import type { AgentSearchContext } from "../bridge/types";
 import type { AgentFailure, AgentMessage } from "../lib/agentText";
 import {
   AGENT_CONFIRMED_TOOLS,
@@ -11,6 +12,7 @@ import {
   isUnavailableStatus,
   toolActivity,
 } from "../lib/agentText";
+import { mergePresentationRecords } from "../lib/presentationTypes";
 
 /**
  * 流式一问一答的耦合点，由面板注入。
@@ -40,7 +42,11 @@ export interface AgentStreamController {
   allowWrites: boolean;
   setAllowWrites: (value: boolean) => void;
   /** 提问并发起流式轮询；`appendUser=false` 用于重试上一条问题。 */
-  ask: (rawQuestion: string, appendUser?: boolean) => Promise<void>;
+  ask: (
+    rawQuestion: string,
+    appendUser?: boolean,
+    searchContext?: AgentSearchContext,
+  ) => Promise<void>;
   /** 让当前运行失效并可选择把流式消息标记为已停止。 */
   stop: (markStopped: boolean) => void;
   clearFailure: () => void;
@@ -154,7 +160,11 @@ export function useAgentStream(
   }, [stop]);
 
   const ask = useCallback(
-    async (rawQuestion: string, appendUser = true) => {
+    async (
+      rawQuestion: string,
+      appendUser = true,
+      searchContext?: AgentSearchContext,
+    ) => {
       const question = rawQuestion.trim();
       if (!question || pendingRef.current) {
         return;
@@ -186,6 +196,7 @@ export function useAgentStream(
           id: messageId,
           role: "agent",
           content: "",
+          toolSteps: [],
           streaming: true,
           activity: "正在连接模型…",
           mode: "streaming",
@@ -193,6 +204,7 @@ export function useAgentStream(
       ]);
 
       let streamed = "";
+      let streamedPresentation: Record<string, unknown> | undefined;
       const updateStreaming = (
         patch:
           | Partial<AgentMessage>
@@ -216,6 +228,7 @@ export function useAgentStream(
           sessionId: questionSessionId,
           // 未勾选「允许本次写入」时不出现该字段，保持旧的只读参数形状。
           ...(confirmedTools ? { confirmedTools } : {}),
+          ...(searchContext ? { searchContext } : {}),
         });
         if (requestId !== requestRef.current) {
           void bridge.agentCancel(started.runId).catch(() => undefined);
@@ -242,9 +255,45 @@ export function useAgentStream(
               event.phase === "start" &&
               event.name
             ) {
-              updateStreaming({ activity: toolActivity(event.name) });
+              const name = event.name;
+              const label = toolActivity(name);
+              updateStreaming((message) => ({
+                ...message,
+                activity: label,
+                toolSteps: [
+                  ...(message.toolSteps ?? []),
+                  {
+                    id: createAgentId("step"),
+                    name,
+                    label,
+                    done: false,
+                  },
+                ],
+              }));
             } else if (event.type === "tool" && event.phase === "end") {
-              updateStreaming({ activity: undefined });
+              const name = event.name;
+              const ok = event.ok;
+              updateStreaming((message) => {
+                const steps = [...(message.toolSteps ?? [])];
+                for (let index = steps.length - 1; index >= 0; index -= 1) {
+                  if (!steps[index].done && (!name || steps[index].name === name)) {
+                    steps[index] = { ...steps[index], done: true, ok };
+                    break;
+                  }
+                }
+                return { ...message, activity: undefined, toolSteps: steps };
+              });
+            } else if (
+              event.type === "presentation" &&
+              event.presentation &&
+              typeof event.presentation === "object"
+            ) {
+              streamedPresentation = mergePresentationRecords(
+                streamedPresentation,
+                event.presentation,
+              );
+              const nextPresentation = streamedPresentation;
+              updateStreaming({ presentation: nextPresentation });
             }
           }
 
@@ -255,10 +304,13 @@ export function useAgentStream(
               : (result?.answer ?? "");
             const status =
               result?.status ?? (finalText ? "answered" : "empty_reply");
+            const finalPresentation =
+              streamedPresentation ?? result?.presentation ?? undefined;
             updateStreaming((message) => ({
               ...message,
               content: finalText || answerText(status, null),
               citations: result?.citations ?? [],
+              ...(finalPresentation ? { presentation: finalPresentation } : {}),
               status,
               steps: result?.steps,
               mode: result?.mode,
@@ -266,7 +318,7 @@ export function useAgentStream(
               activity: undefined,
               unavailable: isUnavailableStatus(status),
             }));
-            if (optionsRef.current.isHistoryOpen?.()) {
+            if (optionsRef.current.isHistoryOpen?.() ?? true) {
               optionsRef.current.onRunFinished?.();
             }
             return;

@@ -1,5 +1,6 @@
-//! The current v6 schema (plan §7, `docs/pipeline-narrative-design.md`, the
-//! semantic entity index, the item-level vectors and the password vault).
+//! The current v7 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! semantic entity index, the item-level vectors, the password vault and the
+//! Search-First history & Agent presentation layer).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -20,7 +21,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -285,6 +286,35 @@ pub(crate) const SECRETS_DDL: &str = "
     CREATE INDEX IF NOT EXISTS idx_secrets_item ON secrets(item_id);
 ";
 
+/// Search-First left-drawer history, introduced in schema v7.
+///
+/// Records user-committed searches (`agent` runs and `instant_click` opens),
+/// decoupled from the persistent-memory behavior-collection toggles so users
+/// can view, pin, delete or clear their search history explicitly.
+pub(crate) const SEARCH_HISTORY_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS search_history (
+        id TEXT PRIMARY KEY NOT NULL,
+        query TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('agent', 'instant_click')),
+        search_mode TEXT NOT NULL DEFAULT 'hybrid'
+            CHECK (search_mode IN ('hybrid', 'fts', 'vector')),
+        filters_json TEXT NOT NULL DEFAULT '{}'
+            CHECK (json_valid(filters_json)),
+        session_id TEXT REFERENCES agent_sessions(session_id) ON DELETE SET NULL,
+        clicked_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        result_count INTEGER NOT NULL DEFAULT 0 CHECK (result_count >= 0),
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(trim(query)) BETWEEN 1 AND 2000)
+    );
+    CREATE INDEX IF NOT EXISTS idx_search_history_order
+        ON search_history(pinned DESC, updated_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_search_history_session
+        ON search_history(session_id);
+";
+
 /// Ordered DDL statements for a fresh database.
 ///
 /// Order matters: foreign keys require the referenced table to exist first, so
@@ -531,6 +561,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
         mode TEXT,
         steps INTEGER,
         citations TEXT NOT NULL DEFAULT '[]',
+        presentation_json TEXT,
         created_at INTEGER NOT NULL,
         UNIQUE (session_id, sequence)
     )
@@ -1044,6 +1075,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     ENTITY_VECTORS_DDL,
     ITEM_VECTORS_DDL,
     SECRETS_DDL,
+    SEARCH_HISTORY_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1089,4 +1121,5 @@ pub const TABLES: &[&str] = &[
     "entity_embeddings",
     "item_vectors",
     "secrets",
+    "search_history",
 ];

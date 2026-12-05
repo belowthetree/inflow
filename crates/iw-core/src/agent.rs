@@ -72,8 +72,9 @@ use iw_storage::secrets::SecretFile;
 use serde_json::{json, Value};
 
 use crate::core::{capture_text_use_case, item_detail_json, IwCore};
-use crate::dto::CaptureTextInput;
+use crate::dto::{AgentSearchContext, CaptureTextInput};
 use crate::memory::{CoreMemoryPort, CoreMemoryWritePort};
+use crate::presentation::{build_fallback_presentation, CorePresentationPort};
 use crate::wire::{
     to_value, AgentCancelWire, AgentEventWire, AgentResultWire, AgentRunPageWire,
     AgentRunStartedWire, AgentSessionDetailWire, AgentSessionListWire,
@@ -598,6 +599,40 @@ impl AgentRuntime {
         limit: u32,
         confirmed_tools: &BTreeSet<String>,
     ) -> Result<AgentRunStartedWire> {
+        self.start_internal(question, session_id, mode, limit, confirmed_tools, false, None)
+    }
+
+    pub(crate) fn start_desktop(
+        &self,
+        question: &str,
+        session_id: Option<&str>,
+        mode: AgentMode,
+        limit: u32,
+        confirmed_tools: &BTreeSet<String>,
+        search_context: Option<&AgentSearchContext>,
+    ) -> Result<AgentRunStartedWire> {
+        self.start_internal(
+            question,
+            session_id,
+            mode,
+            limit,
+            confirmed_tools,
+            true,
+            search_context,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_internal(
+        &self,
+        question: &str,
+        session_id: Option<&str>,
+        mode: AgentMode,
+        limit: u32,
+        confirmed_tools: &BTreeSet<String>,
+        desktop_presentation: bool,
+        search_context: Option<&AgentSearchContext>,
+    ) -> Result<AgentRunStartedWire> {
         if self.registry.is_closed() {
             return Err(IwError::service_closed());
         }
@@ -613,21 +648,61 @@ impl AgentRuntime {
         // write grant is fixed here, exactly like `agent_ask`: a confirmed write
         // tool switches the run to the write-capable service, an empty grant
         // keeps it read-only.
-        let service = Arc::new(self.service(write_mode_requested(confirmed_tools))?);
+        let mut built_service = self.service(write_mode_requested(confirmed_tools))?;
+        let allow_widgets = search_context.is_some_and(|ctx| ctx.allow_widgets);
+        if desktop_presentation {
+            built_service.attach_presentation(
+                Arc::new(CorePresentationPort::new(Arc::clone(&self.db))),
+                allow_widgets,
+            )?;
+        }
+        let service = Arc::new(built_service);
         // The current user turn is persisted by `start_streaming_history` below,
         // so the earlier turns are read *first*: the question being asked now
         // must not also appear inside the history.
         let history = self.history_for(&session);
-        let system_prompt = self.system_prompt();
+        let live_hit_ids: Vec<String> = search_context
+            .map(|ctx| ctx.live_hit_item_ids.iter().take(20).cloned().collect())
+            .unwrap_or_default();
+        let system_prompt = if desktop_presentation {
+            Some(self.desktop_system_prompt(&live_hit_ids, allow_widgets))
+        } else {
+            self.system_prompt()
+        };
         let run_id = new_run_id();
         self.prune_payloads();
         self.payloads().insert(run_id, RunPayload::Pending(mode));
 
         // The user turn is persisted before the worker exists. A failure here
         // returns to the caller (and the transaction left no session behind).
-        if let Err(error) = start_streaming_history(&self.db, &session, &question, utc_now()) {
+        let started_at = utc_now();
+        if let Err(error) = start_streaming_history(&self.db, &session, &question, started_at) {
             self.payloads().remove(&run_id);
             return Err(error);
+        }
+        if desktop_presentation {
+            let history_mode = search_context
+                .and_then(|ctx| ctx.search_mode.as_deref())
+                .unwrap_or("hybrid");
+            let history_filters = iw_storage::search_history::SearchHistoryFilters {
+                category: search_context.and_then(|ctx| ctx.category.clone()),
+                tags: search_context.map(|ctx| ctx.tags.clone()).unwrap_or_default(),
+                format: search_context.and_then(|ctx| ctx.format.clone()),
+                updated_after: None,
+                updated_before: None,
+            };
+            let result_count = u64::try_from(live_hit_ids.len()).unwrap_or(0);
+            let _ = self.db.write(|tx| {
+                iw_storage::search_history::upsert_agent_search(
+                    tx,
+                    &session,
+                    &question,
+                    history_mode,
+                    &history_filters,
+                    result_count,
+                    started_at,
+                )
+            });
         }
 
         let registry = Arc::clone(&self.registry);
@@ -642,8 +717,17 @@ impl AgentRuntime {
         let started = self
             .registry
             .start_worker(run_id, &session, move |started_run_id| {
+                let captured_presentation: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
                 let event_registry = Arc::clone(&registry);
+                let event_presentation = Arc::clone(&captured_presentation);
                 let mut on_event = move |event: &AgentEvent| {
+                    if event.event_type == iw_agent::EventType::Presentation {
+                        if let Some(pres) = &event.presentation {
+                            if let Ok(mut guard) = event_presentation.lock() {
+                                *guard = Some(pres.clone());
+                            }
+                        }
+                    }
                     let _ =
                         event_registry.append_events(started_run_id, std::slice::from_ref(event));
                 };
@@ -672,6 +756,24 @@ impl AgentRuntime {
                 // Completion history is best effort and happens *before* the run
                 // result is published, so `done == true` implies a readable turn.
                 let citations = payload_citations(&payload);
+                let mut final_presentation = captured_presentation
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone());
+                if desktop_presentation && final_presentation.is_none() {
+                    if let Some(fallback) = build_fallback_presentation(
+                        &db,
+                        &worker_question,
+                        &citations,
+                        &live_hit_ids,
+                    ) {
+                        let _ = registry.append_events(
+                            started_run_id,
+                            &[AgentEvent::presentation(fallback.clone())],
+                        );
+                        final_presentation = Some(fallback);
+                    }
+                }
                 let turn = AgentTurn {
                     content: payload
                         .get("answer")
@@ -684,6 +786,7 @@ impl AgentRuntime {
                         .and_then(Value::as_u64)
                         .and_then(|value| u32::try_from(value).ok()),
                     citations: &citations,
+                    presentation: final_presentation.as_ref(),
                 };
                 let _ = finish_streaming_history(&db, &worker_session, &turn, utc_now());
 
@@ -710,8 +813,11 @@ impl AgentRuntime {
                 );
 
                 let typed = typed_result(&payload, &worker_session);
-                let wire = AgentResultWire::from_payload(&payload, mode, &worker_session)
+                let mut wire = AgentResultWire::from_payload(&payload, mode, &worker_session)
                     .unwrap_or_else(|_| AgentResultWire::failure(&worker_session, mode));
+                if desktop_presentation {
+                    wire.presentation = final_presentation;
+                }
                 {
                     let mut payloads = payloads.lock().unwrap_or_else(|poison| poison.into_inner());
                     payloads.insert(started_run_id, RunPayload::Final(wire));
@@ -726,6 +832,46 @@ impl AgentRuntime {
             run_id: run_id.to_string(),
             session_id: session,
         })
+    }
+
+    fn desktop_system_prompt(&self, live_hit_ids: &[String], allow_widgets: bool) -> String {
+        let mut prompt = self
+            .system_prompt()
+            .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned());
+        prompt.push_str(
+            "\n\nSearch-First recommendation instructions:\n\
+             - The user pressed Enter from the live search page to ask for deeper synthesis and NEW recommendations.\n\
+             - After retrieving evidence, call `ui_present` whenever structured visual recommendations (recommended `item_cards`, `comparison_table`, `timeline`, `gallery`, `narrative_cluster`, `relation_map`, `metric_strip`, `followup_queries`) improve clarity.\n\
+             - Only reference real item ids returned by tools; never invent ids or request secret plaintext.",
+        );
+        if allow_widgets {
+            prompt.push_str(
+                "\n- When standard blocks are not expressive enough (e.g. interactive charts, visual diagrams or custom calculators), you may call `ui_render_widget` with self-contained offline HTML/CSS/SVG/JS scoped only to verified `item_ids`.",
+            );
+        }
+        if !live_hit_ids.is_empty() {
+            let parsed: Vec<ItemId> = live_hit_ids
+                .iter()
+                .filter_map(|raw| ItemId::parse(raw, "item_id").ok())
+                .take(12)
+                .collect();
+            if let Ok(items) = self
+                .db
+                .read(|conn| repositories::items_by_ids(conn, &parsed, false))
+            {
+                if !items.is_empty() {
+                    prompt.push_str(
+                        "\n\nItems already shown in the user's live search results (context only; prioritise discovering complementary items, relations or narratives rather than merely repeating these):",
+                    );
+                    for item in items {
+                        let cat = item.category().unwrap_or("未分类");
+                        let title: String = item.title().chars().take(80).collect();
+                        prompt.push_str(&format!("\n- [{}] {} ({})", item.id(), title, cat));
+                    }
+                }
+            }
+        }
+        prompt
     }
 
     // ------------------------------------------------------------------
@@ -942,6 +1088,27 @@ impl IwCore {
                 .start(question, session_id, mode, limit, confirmed_tools)?;
         // One top-level `ask` event for the streaming entry point, recorded
         // after the run and its user turn were accepted.
+        self.record_ask_event(question, &SearchFilters::none(), session_id);
+        Ok(started)
+    }
+
+    pub(crate) fn agent_start_desktop_wire(
+        &self,
+        question: &str,
+        session_id: Option<&str>,
+        mode: AgentMode,
+        limit: u32,
+        confirmed_tools: &BTreeSet<String>,
+        search_context: Option<&AgentSearchContext>,
+    ) -> Result<AgentRunStartedWire> {
+        let started = self.agent_runtime().start_desktop(
+            question,
+            session_id,
+            mode,
+            limit,
+            confirmed_tools,
+            search_context,
+        )?;
         self.record_ask_event(question, &SearchFilters::none(), session_id);
         Ok(started)
     }
@@ -2787,6 +2954,7 @@ mod tests {
                 mode: None,
                 limit: None,
                 confirmed_tools: Some(vec!["bogus".to_owned()]),
+                search_context: None,
             })
             .expect_err("an unknown write tool is rejected");
         assert_eq!(error.code(), ErrorCode::ValidationError);

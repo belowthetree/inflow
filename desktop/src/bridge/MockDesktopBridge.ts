@@ -18,8 +18,11 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  ClearSearchHistoryInput,
+  ClearSearchHistoryResult,
   CloudPolicy,
   DeleteItemResult,
+  DeleteSearchHistoryResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
   EmbeddingDownloadProgress,
@@ -70,7 +73,12 @@ import type {
   PipelineSettings,
   PipelineSettingsView,
   PipelineStageDefinition,
+  PinSearchHistoryInput,
+  RecordSearchHistoryInput,
   RevealSecretResult,
+  SearchHistoryEntry,
+  SearchHistoryFilters,
+  SearchHistoryPage,
   SearchItemsResult,
   StorageSettings,
   UpdateItemInput,
@@ -331,6 +339,7 @@ export class MockDesktopBridge implements DesktopBridge {
     lastError: null,
   };
   private agentRuns = new Map<string, MockAgentRun>();
+  private searchHistory: SearchHistoryEntry[] = [];
   private agentSessions = new Map<
     string,
     {
@@ -416,6 +425,23 @@ export class MockDesktopBridge implements DesktopBridge {
       { type: "tool", phase: "start", name: "info_search" },
       { type: "tool", phase: "end", name: "info_search", ok: true },
     ];
+    if (result.presentation) {
+      events.push({
+        type: "tool",
+        phase: "start",
+        name: "ui_present",
+      });
+      events.push({
+        type: "presentation",
+        presentation: result.presentation,
+      });
+      events.push({
+        type: "tool",
+        phase: "end",
+        name: "ui_present",
+        ok: true,
+      });
+    }
     if (answer) {
       const chunkSize = Math.max(4, Math.ceil(answer.length / 8));
       for (let index = 0; index < answer.length; index += chunkSize) {
@@ -442,6 +468,23 @@ export class MockDesktopBridge implements DesktopBridge {
       assistantSaved: false,
     });
     this.recordUserMessage(result.sessionId, input.question);
+    this.upsertAgentSearchHistory(
+      input.question,
+      result.sessionId,
+      input.searchContext?.searchMode ?? "hybrid",
+      {
+        ...(input.searchContext?.category
+          ? { category: input.searchContext.category }
+          : {}),
+        ...(input.searchContext?.tags && input.searchContext.tags.length > 0
+          ? { tags: [...input.searchContext.tags] }
+          : {}),
+        ...(input.searchContext?.format
+          ? { format: input.searchContext.format }
+          : {}),
+      },
+      result.citations.length,
+    );
     return { runId, sessionId: result.sessionId };
   }
 
@@ -550,8 +593,175 @@ export class MockDesktopBridge implements DesktopBridge {
       messages: session.messages.map((message) => ({
         ...message,
         citations: message.citations.map((citation) => ({ ...citation })),
+        ...(message.presentation
+          ? { presentation: structuredClone(message.presentation) }
+          : {}),
       })),
     };
+  }
+
+  async listSearchHistory(
+    options: { query?: string; limit?: number; offset?: number } = {},
+  ): Promise<SearchHistoryPage> {
+    await this.wait();
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    const offset = Math.max(0, options.offset ?? 0);
+    const filter = options.query?.trim().toLocaleLowerCase("zh-CN") ?? "";
+    const filtered = this.searchHistory
+      .filter(
+        (entry) =>
+          !filter || entry.query.toLocaleLowerCase("zh-CN").includes(filter),
+      )
+      .sort(
+        (left, right) =>
+          Number(right.pinned) - Number(left.pinned) ||
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          right.id.localeCompare(left.id),
+      );
+    return {
+      entries: filtered.slice(offset, offset + limit).map(cloneSearchHistory),
+      total: filtered.length,
+    };
+  }
+
+  async recordSearchHistory(
+    input: RecordSearchHistoryInput,
+  ): Promise<SearchHistoryEntry> {
+    await this.wait();
+    const query = input.query.trim();
+    if (!query) {
+      throw new DesktopBridgeError("搜索关键词不能为空。", "validation_error", {
+        field: "query",
+      });
+    }
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const searchMode = input.searchMode?.trim() || "hybrid";
+    const filters: SearchHistoryFilters = cloneSearchFilters(input.filters);
+    const resultCount = Math.max(0, input.resultCount ?? 0);
+    const tenMinutesMs = 10 * 60 * 1000;
+
+    const existing = this.searchHistory.find(
+      (entry) =>
+        entry.kind === "instant_click" &&
+        entry.query === query &&
+        nowDate.getTime() - new Date(entry.updatedAt).getTime() <= tenMinutesMs,
+    );
+    if (existing) {
+      existing.searchMode = searchMode;
+      existing.filters = filters;
+      existing.clickedItemId = input.clickedItemId ?? existing.clickedItemId;
+      existing.resultCount = resultCount;
+      existing.updatedAt = nowIso;
+      return cloneSearchHistory(existing);
+    }
+
+    const created: SearchHistoryEntry = {
+      id: this.nextId(),
+      query,
+      kind: "instant_click",
+      searchMode,
+      filters,
+      sessionId: null,
+      clickedItemId: input.clickedItemId ?? null,
+      resultCount,
+      pinned: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.searchHistory.unshift(created);
+    return cloneSearchHistory(created);
+  }
+
+  async pinSearchHistory(
+    input: PinSearchHistoryInput,
+  ): Promise<SearchHistoryEntry> {
+    await this.wait();
+    const entry = this.searchHistory.find((candidate) => candidate.id === input.id);
+    if (!entry) {
+      throw new DesktopBridgeError("搜索历史记录不存在。", "not_found");
+    }
+    entry.pinned = input.pinned;
+    return cloneSearchHistory(entry);
+  }
+
+  async deleteSearchHistory(id: string): Promise<DeleteSearchHistoryResult> {
+    await this.wait();
+    const index = this.searchHistory.findIndex((candidate) => candidate.id === id);
+    if (index < 0) {
+      throw new DesktopBridgeError("搜索历史记录不存在。", "not_found");
+    }
+    const [removed] = this.searchHistory.splice(index, 1);
+    if (
+      removed.sessionId &&
+      !this.searchHistory.some((other) => other.sessionId === removed.sessionId)
+    ) {
+      this.agentSessions.delete(removed.sessionId);
+    }
+    return { deletedId: id };
+  }
+
+  async clearSearchHistory(
+    input: ClearSearchHistoryInput = { includePinned: false },
+  ): Promise<ClearSearchHistoryResult> {
+    await this.wait();
+    const kept: SearchHistoryEntry[] = [];
+    const removed: SearchHistoryEntry[] = [];
+    for (const entry of this.searchHistory) {
+      if (!input.includePinned && entry.pinned) {
+        kept.push(entry);
+      } else {
+        removed.push(entry);
+      }
+    }
+    this.searchHistory = kept;
+    const keptSessions = new Set(
+      kept.map((entry) => entry.sessionId).filter((sid): sid is string => Boolean(sid)),
+    );
+    for (const entry of removed) {
+      if (entry.sessionId && !keptSessions.has(entry.sessionId)) {
+        this.agentSessions.delete(entry.sessionId);
+      }
+    }
+    return { clearedCount: removed.length };
+  }
+
+  private upsertAgentSearchHistory(
+    rawQuery: string,
+    sessionId: string,
+    searchMode: string,
+    filters: SearchHistoryFilters,
+    resultCount: number,
+  ): void {
+    const query = rawQuery.trim();
+    if (!query) {
+      return;
+    }
+    const nowIso = this.now().toISOString();
+    const existing = this.searchHistory.find(
+      (entry) => entry.kind === "agent" && entry.sessionId === sessionId,
+    );
+    if (existing) {
+      existing.query = query;
+      existing.searchMode = searchMode;
+      existing.filters = cloneSearchFilters(filters);
+      existing.resultCount = Math.max(0, resultCount);
+      existing.updatedAt = nowIso;
+      return;
+    }
+    this.searchHistory.unshift({
+      id: this.nextId(),
+      query,
+      kind: "agent",
+      searchMode,
+      filters: cloneSearchFilters(filters),
+      sessionId,
+      clickedItemId: null,
+      resultCount: Math.max(0, resultCount),
+      pinned: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
   }
 
   async getMemorySettings(): Promise<MemorySettingsView> {
@@ -856,25 +1066,41 @@ export class MockDesktopBridge implements DesktopBridge {
       mode: result.mode,
       steps: result.steps,
       citations: result.citations.map((citation) => ({ ...citation })),
+      ...(result.presentation
+        ? { presentation: structuredClone(result.presentation) }
+        : {}),
       createdAt: now,
     });
     session.updatedAt = now;
     run.assistantSaved = true;
   }
 
-  private buildAgentResult(input: AgentAskInput): AgentAskResult {
+  private buildAgentResult(
+    input: AgentAskInput | AgentStartInput,
+  ): AgentAskResult {
     const question = input.question.trim();
     if (!question) {
       throw new DesktopBridgeError("问题不能为空。", "invalid_input");
     }
 
+    const searchContext =
+      "searchContext" in input ? input.searchContext : undefined;
+    const liveIds = new Set(searchContext?.liveHitItemIds ?? []);
+
     const tokens = question
       .toLocaleLowerCase("zh-CN")
       .split(/\s+/)
       .filter(Boolean);
-    const matches = this.items
-      .filter((item) => tokens.some((token) => matchesToken(item, token)))
-      .slice(0, 3);
+    const directMatches = this.items.filter((item) =>
+      tokens.some((token) => matchesToken(item, token)),
+    );
+    // 优先补充实时结果之外的新条目，再合并直接命中。
+    const extraMatches = directMatches.filter((item) => !liveIds.has(item.id));
+    const ordered = [
+      ...extraMatches,
+      ...directMatches.filter((item) => liveIds.has(item.id)),
+    ];
+    const matches = ordered.slice(0, 4);
     const citations = matches.map((item, index) => ({
       index: index + 1,
       itemId: item.id,
@@ -885,6 +1111,13 @@ export class MockDesktopBridge implements DesktopBridge {
       snippet: item.content.slice(0, 180),
     }));
 
+    const presentation = buildMockPresentation(
+      question,
+      matches,
+      liveIds,
+      Boolean(searchContext?.allowWidgets),
+    );
+
     return {
       sessionId: input.sessionId ?? this.nextId(),
       mode: "mock",
@@ -892,11 +1125,12 @@ export class MockDesktopBridge implements DesktopBridge {
       answer:
         matches.length > 0
           ? `这是仅基于当前内存条目的演示回答：找到${matches
-              .map((item) => `「${item.title}」`)
+              .map((item, index) => `「${item.title}」[${index + 1}]`)
               .join("、")}。请打开引用核对原文。`
           : "当前内存条目中没有找到足够依据。这条演示回答不会写入磁盘。",
       steps: 1,
       citations,
+      ...(presentation ? { presentation } : {}),
     };
   }
 
@@ -2111,6 +2345,191 @@ function hybridHit(item: LibraryItem): HybridSearchHit {
     sourceLocator: item.source.location ?? null,
     cloudPolicy: item.cloudPolicy,
     securityLevel: item.securityLevel,
+    ...(item.format ? { format: item.format } : {}),
+    sourceKind: item.source.kind,
+    ...(item.source.kind === "url" && item.source.location
+      ? { sourceUrl: item.source.location }
+      : {}),
+    hasSecret: item.hasSecret,
+    ftsRank: 1,
+    ...(item.assetPreview ? { assetPreview: { ...item.assetPreview } } : {}),
+  };
+}
+
+function cloneSearchFilters(
+  filters?: SearchHistoryFilters,
+): SearchHistoryFilters {
+  if (!filters) {
+    return {};
+  }
+  return {
+    ...(filters.category ? { category: filters.category } : {}),
+    ...(filters.tags && filters.tags.length > 0 ? { tags: [...filters.tags] } : {}),
+    ...(filters.format ? { format: filters.format } : {}),
+    ...(filters.updatedAfter ? { updatedAfter: filters.updatedAfter } : {}),
+    ...(filters.updatedBefore ? { updatedBefore: filters.updatedBefore } : {}),
+  };
+}
+
+function cloneSearchHistory(entry: SearchHistoryEntry): SearchHistoryEntry {
+  return {
+    ...entry,
+    filters: cloneSearchFilters(entry.filters),
+  };
+}
+
+function buildMockPresentation(
+  question: string,
+  matches: LibraryItem[],
+  liveIds: Set<string>,
+  allowWidgets: boolean,
+): Record<string, unknown> | undefined {
+  if (matches.length === 0) {
+    return undefined;
+  }
+  const newCount = matches.filter((item) => !liveIds.has(item.id)).length;
+  const blocks: Array<Record<string, unknown>> = [
+    {
+      type: "metric_strip",
+      metrics: [
+        { label: "推荐条目", value: `${matches.length} 条` },
+        {
+          label: "新增补充",
+          value: `${newCount} 条`,
+          hint: newCount > 0 ? "实时检索未直接命中" : "基于当前检索结果提炼",
+        },
+        {
+          label: "覆盖分类",
+          value: `${new Set(matches.map((item) => item.category ?? "未分类")).size} 类`,
+        },
+      ],
+    },
+    {
+      type: "item_cards",
+      heading: "Agent 推荐与拓展关联",
+      display: "grid",
+      items: matches.map((item) => ({
+        itemId: item.id,
+        reason: liveIds.has(item.id)
+          ? "与查询高度相关，建议结合上下文核对细节。"
+          : "在实时列表之外发现的关联条目。",
+        highlight: item.content.slice(0, 140),
+        badge: liveIds.has(item.id) ? "关键依据" : "Agent 新发现",
+        resolved: {
+          itemId: item.id,
+          title: item.title,
+          primaryType: item.primaryType,
+          format: item.format ?? null,
+          category: item.category ?? null,
+          tags: [...item.tags],
+          sourceKind: item.source.kind,
+          sourceUrl:
+            item.source.kind === "url" ? (item.source.location ?? null) : null,
+          hasSecret: item.hasSecret,
+          cloudPolicy: item.cloudPolicy,
+          securityLevel: item.securityLevel,
+          updatedAt: item.updatedAt,
+          assetPreview: item.assetPreview ?? null,
+        },
+      })),
+    },
+  ];
+
+  if (matches.length >= 2) {
+    blocks.push({
+      type: "comparison_table",
+      heading: "条目维度对比",
+      columns: ["分类", "格式", "标签"],
+      rows: matches.map((item) => ({
+        label: item.title,
+        itemId: item.id,
+        cells: [
+          item.category ?? "未分类",
+          item.format ?? item.primaryType,
+          item.tags.join(" / ") || "—",
+        ],
+      })),
+    });
+  }
+
+  if (
+    allowWidgets &&
+    /(图表|可视化|对比|统计|分布|时间线|widget|chart)/i.test(question)
+  ) {
+    const categoryCountsMap = new Map<string, number>();
+    for (const item of matches) {
+      const key = item.category ?? "未分类";
+      categoryCountsMap.set(key, (categoryCountsMap.get(key) ?? 0) + 1);
+    }
+    const rowsHtml = [...categoryCountsMap.entries()]
+      .map(([name, count]) => {
+        const pct = Math.round((count / matches.length) * 100);
+        const safeName = name
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        return `<div class="bar-row"><span class="bar-label">${safeName}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><span class="bar-val">${count}</span></div>`;
+      })
+      .join("");
+    const widgetId = `mock-widget-${matches.length}`;
+    blocks.push({
+      type: "widget_slot",
+      widgetId,
+      title: "命中条目分类分布（演示沙箱视图）",
+      summary: `基于 ${matches.length} 条命中结果即时生成的离线分布图。`,
+      runtime: "sandbox_html_v1",
+      payload: {
+        widgetId,
+        title: "命中条目分类分布（演示沙箱视图）",
+        summary: `基于 ${matches.length} 条命中结果即时生成的离线分布图。`,
+        allowedItemIds: matches.map((item) => item.id),
+        allowedItems: matches.map((item) => ({
+          itemId: item.id,
+          title: item.title,
+          primaryType: item.primaryType,
+          format: item.format ?? null,
+          category: item.category ?? null,
+          tags: [...item.tags],
+          hasSecret: item.hasSecret,
+          updatedAt: item.updatedAt,
+          assetPreview: item.assetPreview ?? null,
+        })),
+        height: 190,
+        html: `<div class="card"><h4>分类分布</h4>${rowsHtml}</div>`,
+        css: `.card{font-family:var(--font-sans,sans-serif);color:var(--ink,#3d3527);padding:4px 2px;}h4{margin:0 0 10px;font-size:13px;}.bar-row{display:grid;grid-template-columns:84px 1fr 28px;gap:10px;align-items:center;margin:8px 0;font-size:12px;}.bar-track{height:10px;border-radius:999px;background:var(--panel-subtle,#efe7d8);overflow:hidden;}.bar-fill{height:100%;background:var(--accent,#c07f2e);border-radius:999px;}.bar-val{text-align:right;font-variant-numeric:tabular-nums;}`,
+        js: `window.addEventListener("load",()=>{window.iwHost?.resize(document.body.scrollHeight + 24);});`,
+      },
+    });
+  }
+
+  blocks.push({
+    type: "followup_queries",
+    heading: "继续探索",
+    queries: [
+      {
+        label: "对比核心差异",
+        query: `对比 ${question} 相关条目的核心差异`,
+        intent: "compare",
+      },
+      {
+        label: "图表可视化",
+        query: `用图表可视化 ${question} 的关键要点`,
+        intent: "expand",
+      },
+      {
+        label: "整理待办清单",
+        query: `整理 ${question} 的待办检查清单`,
+        intent: "refine",
+      },
+    ],
+  });
+
+  return {
+    schemaVersion: 1,
+    title: `关于「${question}」的深度推荐`,
+    subtitle: `结合本地检索命中与关联上下文，整理了 ${matches.length} 条相关条目。`,
+    layout: "stack",
+    blocks,
   };
 }
 

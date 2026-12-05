@@ -8,4 +8,4 @@
  * Unknown `type` values are forwarded verbatim; the frontend ignores events it
  * does not understand yet.
  */
-export type AgentStreamEvent = { type: string, text?: string, phase?: string, name?: string, ok?: boolean, };
+export type AgentStreamEvent = { type: string, text?: string, phase?: string, name?: string, ok?: boolean, presentation?: Record<string, unknown>, };

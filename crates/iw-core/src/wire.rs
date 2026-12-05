@@ -268,6 +268,8 @@ pub(crate) struct AgentResultWire {
     pub(crate) session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) messages: Option<Vec<JsonMap>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) presentation: Option<Value>,
 }
 
 impl AgentResultWire {
@@ -332,6 +334,7 @@ impl AgentResultWire {
                 Value::Array(items) => items.iter().filter_map(Value::as_object).cloned().collect(),
                 _other => Vec::new(),
             }),
+            presentation: payload.get("presentation").cloned().filter(Value::is_object),
         })
     }
 
@@ -352,6 +355,7 @@ impl AgentResultWire {
                 .collect(),
             session_id: result.session_id.clone(),
             messages: Some(result.messages.clone()),
+            presentation: None,
         }
     }
 
@@ -366,6 +370,7 @@ impl AgentResultWire {
             tool_trace: Vec::new(),
             session_id: session_id.to_owned(),
             messages: None,
+            presentation: None,
         }
     }
 }
@@ -379,13 +384,14 @@ impl From<AgentResultWire> for AgentAskResult {
             answer: wire.answer,
             steps: u64::from(wire.steps),
             citations: wire.citations.into_iter().map(Into::into).collect(),
+            presentation: wire.presentation,
         }
     }
 }
 
-/// One streamed event in the frozen `{type,text}` or
-/// `{type,phase,name[,ok]}` shape. Unused optional fields are skipped instead
-/// of serialized as `null`.
+/// One streamed event in the frozen `{type,text}`, `{type,phase,name[,ok]}`
+/// or `{type:"presentation",presentation}` shape. Unused optional fields are
+/// skipped instead of serialized as `null`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct AgentEventWire {
     #[serde(rename = "type")]
@@ -398,6 +404,8 @@ pub(crate) struct AgentEventWire {
     pub(crate) name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) presentation: Option<Value>,
 }
 
 impl From<&AgentEvent> for AgentEventWire {
@@ -409,6 +417,7 @@ impl From<&AgentEvent> for AgentEventWire {
                 phase: None,
                 name: None,
                 ok: None,
+                presentation: None,
             },
             EventType::Tool => Self {
                 kind: EventType::Tool.as_str().to_owned(),
@@ -421,6 +430,15 @@ impl From<&AgentEvent> for AgentEventWire {
                     (Some(ToolPhase::End), Some(ok)) => Some(ok),
                     _other => None,
                 },
+                presentation: None,
+            },
+            EventType::Presentation => Self {
+                kind: EventType::Presentation.as_str().to_owned(),
+                text: None,
+                phase: None,
+                name: None,
+                ok: None,
+                presentation: event.presentation.clone(),
             },
         }
     }
@@ -434,6 +452,7 @@ impl From<AgentEventWire> for AgentStreamEvent {
             phase: wire.phase,
             name: wire.name,
             ok: wire.ok,
+            presentation: wire.presentation,
         }
     }
 }
@@ -563,6 +582,8 @@ pub(crate) struct AgentSessionMessageWire {
     pub(crate) mode: Option<String>,
     pub(crate) steps: Option<u32>,
     pub(crate) citations: Vec<AgentCitationWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) presentation: Option<Value>,
     pub(crate) created_at: String,
 }
 
@@ -582,6 +603,7 @@ impl TryFrom<&TypedSessionMessage> for AgentSessionMessageWire {
                 .iter()
                 .map(AgentCitationWire::from_map)
                 .collect::<Result<Vec<_>>>()?,
+            presentation: message.presentation.clone(),
             created_at: format_timestamp(message.created_at),
         })
     }
@@ -597,6 +619,7 @@ impl From<AgentSessionMessageWire> for AgentSessionMessage {
             mode: wire.mode,
             steps: wire.steps.map(u64::from),
             citations: wire.citations.into_iter().map(Into::into).collect(),
+            presentation: wire.presentation,
             created_at: wire.created_at,
         }
     }

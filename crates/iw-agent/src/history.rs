@@ -64,7 +64,7 @@ pub const MAX_SESSION_LIMIT: u32 = 100;
 const SESSION_COLUMNS: &str = "s.session_id, s.title, s.created_at, s.updated_at, \
      (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.session_id) AS message_count";
 const MESSAGE_COLUMNS: &str =
-    "id, session_id, sequence, role, content, status, mode, steps, citations, created_at";
+    "id, session_id, sequence, role, content, status, mode, steps, citations, presentation_json, created_at";
 
 /// One stored conversation summary (the list row shape).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,7 @@ pub struct AgentSessionMessage {
     pub mode: Option<String>,
     pub steps: Option<u32>,
     pub citations: Vec<JsonMap>,
+    pub presentation: Option<Value>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -129,7 +130,7 @@ impl AgentSessionMessage {
     /// JSON-safe representation (timestamps as RFC 3339 with microseconds).
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "id": self.id,
             "role": self.role.as_str(),
             "content": self.content,
@@ -143,7 +144,13 @@ impl AgentSessionMessage {
                 .map(Value::Object)
                 .collect::<Vec<_>>(),
             "created_at": format_timestamp(self.created_at),
-        })
+        });
+        if let Some(presentation) = &self.presentation {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("presentation".to_owned(), presentation.clone());
+            }
+        }
+        obj
     }
 }
 
@@ -226,6 +233,8 @@ pub struct AgentMessageFields<'a> {
     pub steps: Option<u32>,
     /// Core citations (snake_case objects); stored as a JSON array.
     pub citations: &'a [JsonMap],
+    /// Optional structured/sandboxed rich presentation JSON snapshot.
+    pub presentation: Option<&'a Value>,
 }
 
 impl<'a> AgentMessageFields<'a> {
@@ -262,6 +271,13 @@ impl<'a> AgentMessageFields<'a> {
         self.citations = citations;
         self
     }
+
+    /// Set the optional rich presentation payload.
+    #[must_use]
+    pub fn with_presentation(mut self, presentation: &'a Value) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
 }
 
 /// Terminal agent turn of one streaming run (completion, cancellation or
@@ -278,6 +294,8 @@ pub struct AgentTurn<'a> {
     pub steps: Option<u32>,
     /// Citations produced by the run.
     pub citations: &'a [JsonMap],
+    /// Optional rich presentation payload emitted by the run.
+    pub presentation: Option<&'a Value>,
 }
 
 impl<'a> AgentTurn<'a> {
@@ -315,6 +333,13 @@ impl<'a> AgentTurn<'a> {
     #[must_use]
     pub fn with_citations(mut self, citations: &'a [JsonMap]) -> Self {
         self.citations = citations;
+        self
+    }
+
+    /// Set the optional rich presentation payload.
+    #[must_use]
+    pub fn with_presentation(mut self, presentation: &'a Value) -> Self {
+        self.presentation = Some(presentation);
         self
     }
 }
@@ -471,6 +496,7 @@ pub fn append_message(
 ) -> Result<AgentSessionMessage> {
     let session_id = normalize_session_id(session_id)?;
     let citations_json = encode_citations(fields.citations)?;
+    let presentation_json = encode_presentation(fields.presentation)?;
     let now = truncate_to_micros(now)?;
     let stamp = ts_to_micros(now);
 
@@ -499,8 +525,8 @@ pub fn append_message(
     transaction
         .execute(
             "INSERT INTO agent_messages(\
-             id, session_id, sequence, role, content, status, mode, steps, citations, created_at\
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             id, session_id, sequence, role, content, status, mode, steps, citations, presentation_json, created_at\
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 message_id,
                 session_id,
@@ -511,6 +537,7 @@ pub fn append_message(
                 fields.mode,
                 steps,
                 citations_json,
+                presentation_json,
                 stamp,
             ],
         )
@@ -530,6 +557,7 @@ pub fn append_message(
         mode: fields.mode.map(ToOwned::to_owned),
         steps: fields.steps,
         citations: fields.citations.to_vec(),
+        presentation: fields.presentation.cloned(),
         created_at: now,
     })
 }
@@ -745,6 +773,7 @@ pub fn finish_streaming_history(
         mode: turn.mode,
         steps: turn.steps,
         citations: turn.citations,
+        presentation: turn.presentation,
     };
     db.write(|transaction| {
         append_message(
@@ -792,6 +821,7 @@ struct RawMessageRow {
     mode: Option<String>,
     steps: Option<i64>,
     citations: String,
+    presentation_json: Option<String>,
     created_at: i64,
 }
 
@@ -813,6 +843,7 @@ impl RawMessageRow {
             mode: self.mode,
             steps,
             citations: decode_citations(&self.citations)?,
+            presentation: decode_presentation(self.presentation_json.as_deref())?,
             created_at: ts_from_micros(self.created_at)?,
         })
     }
@@ -837,13 +868,52 @@ fn map_message_row(row: &Row<'_>) -> rusqlite::Result<RawMessageRow> {
         mode: row.get(6)?,
         steps: row.get(7)?,
         citations: row.get(8)?,
-        created_at: row.get(9)?,
+        presentation_json: row.get(9)?,
+        created_at: row.get(10)?,
     })
 }
 
 // ----------------------------------------------------------------------
 // Small helpers
 // ----------------------------------------------------------------------
+
+fn encode_presentation(presentation: Option<&Value>) -> Result<Option<String>> {
+    let Some(value) = presentation else {
+        return Ok(None);
+    };
+    if !value.is_object() {
+        return Err(IwError::validation(
+            "presentation",
+            "presentation must be a JSON object",
+        ));
+    }
+    serde_json::to_string(value).map(Some).map_err(|_| {
+        IwError::validation(
+            "presentation",
+            "presentation must be JSON-serialisable",
+        )
+    })
+}
+
+fn decode_presentation(raw: Option<&str>) -> Result<Option<Value>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let decoded: Value = serde_json::from_str(text).map_err(|_| {
+        IwError::storage("stored agent_messages.presentation_json is not valid JSON")
+            .with_detail("field", "agent_messages.presentation_json")
+    })?;
+    if !decoded.is_object() {
+        return Err(IwError::storage(
+            "stored agent_messages.presentation_json must be a JSON object",
+        )
+        .with_detail("field", "agent_messages.presentation_json"));
+    }
+    Ok(Some(decoded))
+}
 
 fn encode_citations(citations: &[JsonMap]) -> Result<String> {
     let value = Value::Array(

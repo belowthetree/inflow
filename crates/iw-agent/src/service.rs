@@ -57,12 +57,14 @@ use serde_json::{json, Value};
 use crate::audit::{AgentAuditStore, AuditRecord, DEFAULT_AUDIT_LIMIT};
 use crate::contracts::{
     AgentEvent, AgentMode, AgentPolicy, AgentRunResult, InfoPort, MemoryReadPort, MemoryWritePort,
-    ToolCallRecord, ToolContext, ToolPhase, MAX_SCOPE_CHARS, MAX_SESSION_ID_CHARS,
+    PresentationPort, ToolCallRecord, ToolContext, ToolPhase, MAX_SCOPE_CHARS,
+    MAX_SESSION_ID_CHARS,
 };
 use crate::engine::{AgentEngine, AgentRunOptions, MAX_PROMPT_CHARS};
 use crate::registry::ToolRegistry;
 use crate::tools::{
-    build_info_tools, MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE, READ_SCOPE, WRITE_SCOPE,
+    build_info_tools, register_presentation_tools, MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE,
+    READ_SCOPE, UI_PRESENT_SCOPE, WRITE_SCOPE,
 };
 
 /// Default retrieval budget of one agent question (matches Python).
@@ -211,6 +213,20 @@ impl AgentService {
     #[must_use]
     pub fn policy(&self) -> &AgentPolicy {
         &self.policy
+    }
+
+    /// Attach desktop-only rich presentation tools (`ui_present`, and optionally
+    /// `ui_render_widget`) and grant the `ui:present` scope.
+    pub fn attach_presentation(
+        &mut self,
+        port: Arc<dyn PresentationPort>,
+        allow_widgets: bool,
+    ) -> Result<()> {
+        register_presentation_tools(self.engine.registry_mut(), port, allow_widgets)?;
+        self.policy
+            .allowed_scopes
+            .insert(UI_PRESENT_SCOPE.to_owned());
+        Ok(())
     }
 
     /// Validate the request fields shared by every entry point.

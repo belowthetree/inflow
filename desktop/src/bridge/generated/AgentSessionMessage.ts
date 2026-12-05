@@ -4,4 +4,4 @@ import type { AgentCitation } from "./AgentCitation";
 /**
  * One persisted message of a historical Agent session.
  */
-export type AgentSessionMessage = { id: string, role: string, content: string, status: string | null, mode: string | null, steps: number, citations: Array<AgentCitation>, createdAt: string, };
+export type AgentSessionMessage = { id: string, role: string, content: string, status: string | null, mode: string | null, steps: number, citations: Array<AgentCitation>, presentation?: Record<string, unknown>, createdAt: string, };

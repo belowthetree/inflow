@@ -495,6 +495,7 @@ fn invalid_events_are_dropped_or_normalised() {
             phase: None,
             name: None,
             ok: None,
+            presentation: None,
         },
         text(""),
         AgentEvent {
@@ -503,6 +504,7 @@ fn invalid_events_are_dropped_or_normalised() {
             phase: None,
             name: Some("info_search".to_owned()),
             ok: None,
+            presentation: None,
         },
         AgentEvent::tool(ToolPhase::Start, "   ", None),
         AgentEvent::tool(ToolPhase::End, "info_search", None),
@@ -513,9 +515,11 @@ fn invalid_events_are_dropped_or_normalised() {
             phase: Some(ToolPhase::Start),
             name: Some("ignored".to_owned()),
             ok: Some(true),
+            presentation: None,
         },
+        AgentEvent::presentation(serde_json::json!({ "schemaVersion": 1, "blocks": [] })),
     ];
-    assert_eq!(registry.append_events(id, &raw), 3);
+    assert_eq!(registry.append_events(id, &raw), 4);
     let page = registry.read(id, 0).expect("read");
     assert_eq!(
         page.events,
@@ -526,6 +530,7 @@ fn invalid_events_are_dropped_or_normalised() {
                 phase: Some(ToolPhase::End),
                 name: Some("info_search".to_owned()),
                 ok: Some(false),
+                presentation: None,
             },
             AgentEvent {
                 event_type: EventType::Tool,
@@ -533,8 +538,10 @@ fn invalid_events_are_dropped_or_normalised() {
                 phase: Some(ToolPhase::End),
                 name: Some("info_ask".to_owned()),
                 ok: Some(true),
+                presentation: None,
             },
             text("hi"),
+            AgentEvent::presentation(serde_json::json!({ "schemaVersion": 1, "blocks": [] })),
         ]
     );
     registry.close();

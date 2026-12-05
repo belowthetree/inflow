@@ -1,12 +1,12 @@
 # 模块：桌面界面（desktop-ui）
 
 > 代码位置：`desktop/src/`
-> 相关设计：[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-04 文件检索页已接入检索方式（关键词/混合/语义）、标签过滤、关联条目、叙事用途与分类/标签纠错，并接通密码保险箱（收入密码模式、详情显示/复制/自动隐藏、列表锁标记）与详情云策略开关**；三视图（全部/分类/叙事）沿用 2026-12-02 的确认原型，分类使用核心真实计数与存储阶段过滤，叙事读取最近 200 条本地索引并可打开成员原文。悬浮球改为实心纸质圆圈（`PaperRing`），移除「+」与快速收入面板，浮窗固定 96×96。任务中心、设置、删除与引用跳转保留；全部读写仍经 `DesktopBridge`，Mock 不持久化。密码闭环与「新收入默认 local_only」已由真实 Tauri WebView E2E 场景 07（`desktop/e2e/scenarios/07-secret-vault.mjs`）验收。**2026-12-05 设置页新增「记忆」分区（三个采集开关、两步清除行为历史、条目列表 / 详情 / 反馈），Agent 输入区新增「允许本次写入」逐次授权（发送后复位）；两者已由真实 Tauri WebView E2E 场景 08（`desktop/e2e/scenarios/08-memory-settings.mjs`）验收。**
+> 相关设计：[Search-First 交互重设计](../search-first-redesign.md)、[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），点击任意结果或引用打开右侧滑出详情抽屉（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。
 
 ## 职责与边界
 
-- 负责主窗口界面：左侧导航两个页签（`Agent 对话` / `文件检索`）、侧栏底部的任务中心与设置、底部运行模式自述。
+- 负责主窗口界面：Search-First 统一搜索工作台（居中搜索框 → 吸顶双路实时检索 → Perplexity 风格 Agent 深度推荐与双轨视图）、左侧可折叠搜索历史抽屉与底部任务中心/设置/主题入口、右侧多格式条目详情滑出抽屉，以及空态快速展开的完整本地信息库三视图（全部/分类/叙事）。
 - 负责悬浮球窗口（`floating.html`）：一枚实心纸质圆圈，点击唤起主窗口、原生拖动、接收文件投放；不再提供「+」快速收入面板。
 - 负责界面状态机（空/加载/错误/重试/选中）、错误如实呈现、轮询与取消；所有数据读写只经 `DesktopBridge`。
 - 明确不负责：不访问 SQLite、不调用 Python、不直接读写本机文件（只使用拖放/文件选择器给出的绝对路径）、不发网络请求；检索、解析、分类、Agent 编排、模型调用与密钥存储都在核心。
@@ -18,7 +18,14 @@
 | --- | --- |
 | `desktop/src/main.tsx` | 主窗口入口：`createDesktopBridge({ seedMockData: true, mockLatencyMs: 140 })`，StrictMode 挂载 `App` |
 | `desktop/src/floating.tsx` | 悬浮球入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
-| `desktop/src/app/App.tsx` | 主布局：页签、任务中心/设置开关、文件选择、引用跳转、拖放回调 |
+| `desktop/src/app/App.tsx` | Search-First 主布局：左侧历史抽屉（`Ctrl+B` 折叠）、`SearchHomePage`、右侧 `ItemDetailDrawer`、任务中心/设置/文件拖放与右上角进度胶囊 |
+| `desktop/src/components/history-drawer/SearchHistoryDrawer.tsx` | 左侧搜索历史抽屉：新搜索、历史过滤、置顶/时间分组、`AI 推荐`/`本地检索` 徽标、置顶/删除/清空确认框，底部常驻任务中心、设置、主题切换与模式状态 |
+| `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、`+` 快速收入与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入 |
+| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览（图片 Lightbox/音视频/PDF/JSON 树/表格/密码隔离）、格式分发卡片与 `auto/list/grid/gallery` 四视图结果流 |
+| `desktop/src/components/agent-presentation/{PresentationHost,WidgetSandboxFrame}.tsx` | Track A 10 类声明式视图宿主 + Track B 零信任离线沙箱 `iframe`（仅 `allow-scripts`、零联网 CSP、每实例 `nonce` `postMessage` 桥与 `allowedItemIds` 资产域隔离） |
+| `desktop/src/components/ItemDetailDrawer.tsx` | 右侧滑出条目详情抽屉：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认与 Escape 关闭 |
+| `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`iw-asset://` 受控资产 URL 构造与双轨 presentation 安全解析 |
+| `desktop/src/search-workspace.css` | Search-First 主工作区、历史抽屉、四视图结果流、双轨呈现与深浅双主题样式 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（189 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts`；「允许本次写入」的勾选状态在 `useAgentStream`，发送后复位 |
 | `desktop/src/components/CaptureComposer.tsx` | 收入抽屉的普通/密码两种模式：普通模式为文本收入（标题可空、Ctrl+Enter 提交、云端开关默认关闭、保存反馈）；密码模式为「描述 + 密码」，密钥不落 localStorage、成功后立即清空且不渲染云端开关 |
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误、`hasSecret` 的锁形标记（`aria-label="含密码"`，永不显示明文） |
@@ -51,10 +58,10 @@
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
 | `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（100 个文件：99 类型 + `index.ts`），禁止手改；含 `CategorySummary` 与记忆闭环的 10 个类型 |
-| `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、切片式流式运行、内存会话/提供商/目录 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（111 个文件：110 类型 + `index.ts`），禁止手改；含搜索历史、受控资产预览、扩展检索命中与双轨 Agent 上下文 |
+| `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、搜索历史、切片式流式运行与双轨演示 presentation、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 65） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 70） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
@@ -222,6 +229,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-05（Search-First 改版）：主窗口从「Agent 对话 / 文件检索」双页签重构为 Search-First 统一搜索工作台。新增左侧可折叠搜索历史抽屉 `SearchHistoryDrawer`（时间与置顶分组、过滤、置顶、单条二次确认删除、清空确认框、底部常驻任务中心/设置/深浅色切换/运行模式，`Ctrl+B` 快捷键），单一稳定树 `SearchHomePage` + `SearchHeroBar`（居中 Hero ⇄ 吸顶平滑过渡不断焦、中文输入法 `isComposing` 保护、`+` 快速收入普通/密码/文件、检索通道与分类/格式/标签筛选、空态「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用 `LibraryPage`）、`EntityQuickStrip`、`SearchResultFeed`（`auto` 智能图片聚类 / `list` / `grid` / `gallery` 四视图 + `formatRegistry` 按格式差异化卡片 + 密码遮罩最高优先级）、`AgentRecommendSection`（Perplexity 风格思考轨迹、安全 Markdown + 点击引用、追问与逐次复位写授权）、`PresentationHost`（Track A 10 类结构块）与 `WidgetSandboxFrame`（Track B `sandbox="allow-scripts"` 无 `allow-same-origin`、零联网 CSP、`nonce` `postMessage` 桥与 `allowedItemIds` 隔离）、`ItemDetailDrawer` + `FormatContentViewer`（图片 Lightbox / 音视频 / PDF 双视图 / JSON 树 / 表格 / 安全 Markdown）。同步升级 `DesktopBridge` / `TauriDesktopBridge` / `MockDesktopBridge` / `bridgeStub` 与 `commandContract.test.ts`（65 → 70）、`useAgentStream`（支持 `searchContext`、`toolSteps` 与 `presentation` 流式事件）。涉及 `desktop/src/{app,bridge,components/{history-drawer,search-home,presenters,agent-presentation,ItemDetailDrawer.tsx},hooks/{useAgentStream,useSearchHistory,useSearchWorkspace}.ts,lib/{agentText,assetUrl,presentationTypes}.ts,search-workspace.css,main.tsx,test/bridgeStub.ts}`；验证：`npm test` **30 文件 / 376 passed / 0 failed**（新增 `SearchHistoryDrawer.test.tsx`、`PresentationHost.test.tsx`、`formatRegistry.test.tsx` 与桥接/App Search-First 测试）、`npm run typecheck` 与 `npm run build` exit 0；真实 Windows Tauri WebView2 视觉/动画、既有 `desktop/e2e` 场景适配与 `iw-asset://` 真实媒体流式播放待实机验收。
 
 - 2026-12-05（M5 T5.5c）：真实 Tauri WebView 验收记忆设置分区与「允许本次写入」。新 `desktop/e2e/scenarios/08-memory-settings.mjs`（8 步）在 `run.mjs` 的 `APPLY_SCENARIOS` 里排在 07 之后：打开设置 → `settings-tab-memory` → 等 `settings-panel-memory`，断言三个开关存在、全新数据目录下 `memory-demand-collection` 勾选（T5.1b）而 `memory-store-query-text` / `memory-session-preferences` 不勾、`memory-settings-defaults-badge` 在、未改动时 `memory-settings-save` 禁用；关掉采集后保存按钮可用 → 保存 → `memory-settings-saved`（含新版本）且 `memory-settings-revision` 1→2、徽标消失；关掉设置再打开后三个开关仍是保存后的值；点开条目读取正文（`memory-entry-content`，列表投影里没有正文）后 `memory-clear-history` → `memory-clear-history-confirm` → `memory-clear-result` 的三个计数（三次运行分别为 42/0/1、43/0/1、44/0/1，事件数随前面场景的操作数变化），且列表被重新读取（已点开的正文被重置、条数等于保留数）；Agent `agent-allow-writes` 默认不勾选、勾选后发送即复位（以 `.agent-stop-button` 消失判定本轮结束，`llm · 1 步` 的回答来自 fake provider）、无错误块、无 console error；收尾重新开启采集并保存（版本 2→3）；全程断言页面文本 / DOM 属性值 / URL / `localStorage` 键数（基线 0）与 console error 里没有一次性令牌。`e2e_seed.rs` 经 `memory_upsert` 写一条候选偏好（`intent=retrieve`，列表显示「检索偏好」）并排空它触发的重建任务，摘要增加 `memoryEntries`（`run.mjs` 断言为 1），因为记忆分区只有查看 / 反馈入口、没有创建入口。涉及 `desktop/e2e/{run.mjs,README.md,scenarios/08-memory-settings.mjs}`、`crates/iw-core/examples/e2e_seed.rs`；验证：`cmd /c scripts\e2e-webview.cmd` 连续三次 exit 0、**8/8 场景通过**（最后一次在最终代码上），`target/e2e/report.json` 的 `ok=true`、`consoleErrors=[]`、`warnings=[]`、`http404=[]`，既有 7 个场景的断言一行未改。
   - 未验证：Agent 的真实工具调用（模型发起 `memory_upsert` / `info_capture`）与真实远端 provider；`clearedEvents` 随前面场景的有效操作数变化，场景只断言它是非负整数并打到 stdout；`clearedDerivedDemands` 恒为 0（本次运行没有需求投影）；设置页其余分区、布局与主题仍不在 E2E 覆盖内。

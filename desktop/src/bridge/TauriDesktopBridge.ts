@@ -17,8 +17,11 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  ClearSearchHistoryInput,
+  ClearSearchHistoryResult,
   CoreCommandErrorPayload,
   DeleteItemResult,
+  DeleteSearchHistoryResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
   EmbeddingDownloadProgress,
@@ -60,7 +63,11 @@ import type {
   PipelineModelSettings,
   PipelineSettings,
   PipelineSettingsView,
+  PinSearchHistoryInput,
+  RecordSearchHistoryInput,
   RevealSecretResult,
+  SearchHistoryEntry,
+  SearchHistoryPage,
   SearchItemsResult,
   StorageSettings,
   UpdateItemInput,
@@ -73,8 +80,8 @@ import type {
 /**
  * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
  *
- * 全部 63 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、关联条目、
- * 混合检索与实体语义检索、条目纠错、任务中心与任务详情、Agent 问答/流式/历史、
+ * 全部 68 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、关联条目、
+ * 混合检索与实体语义检索、搜索历史抽屉、条目纠错、任务中心与任务详情、Agent 问答/流式/历史、
  * 记忆设置/一次性确认/条目浏览与反馈、模型设置与密钥、存储/解析/流水线设置、
  * whisper 模型下载/取消/导入）都在
  * `spawn_blocking` 上调用同一个 `Arc<IwCore>`；Rust 侧返回 generated 里的
@@ -121,6 +128,40 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async getAgentSession(sessionId: string): Promise<AgentSessionDetail> {
     return this.call<AgentSessionDetail>("get_agent_session", { sessionId });
+  }
+
+  async listSearchHistory(
+    options: { query?: string; limit?: number; offset?: number } = {},
+  ): Promise<SearchHistoryPage> {
+    return this.call<SearchHistoryPage>("list_search_history", {
+      query: options.query ?? null,
+      limit: options.limit ?? null,
+      offset: options.offset ?? null,
+    });
+  }
+
+  async recordSearchHistory(
+    input: RecordSearchHistoryInput,
+  ): Promise<SearchHistoryEntry> {
+    return this.call<SearchHistoryEntry>("record_search_history", { input });
+  }
+
+  async pinSearchHistory(
+    input: PinSearchHistoryInput,
+  ): Promise<SearchHistoryEntry> {
+    return this.call<SearchHistoryEntry>("pin_search_history", { input });
+  }
+
+  async deleteSearchHistory(id: string): Promise<DeleteSearchHistoryResult> {
+    return this.call<DeleteSearchHistoryResult>("delete_search_history", { id });
+  }
+
+  async clearSearchHistory(
+    input?: ClearSearchHistoryInput,
+  ): Promise<ClearSearchHistoryResult> {
+    return this.call<ClearSearchHistoryResult>("clear_search_history", {
+      input: input ?? null,
+    });
   }
 
   async getMemorySettings(): Promise<MemorySettingsView> {

@@ -29,6 +29,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [`search-first-redesign.md`](search-first-redesign.md) | **已确认设计方案（实施中）**：搜索优先单主工作区、输入实时混合检索、回车 Agent 深度推荐（Perplexity 形态）、左侧搜索历史抽屉、多格式展示与 `iw-asset://` 预览、声明式 + 沙箱化即时编程双轨扩展 |
 | [`semantic-layer-and-validation-design.md`](semantic-layer-and-validation-design.md) | **设计提案（实施中）**：agent 语义层接入、多轮上下文、记忆闭环、敏感信息处理、语义关联与排序、桌面入口与规模化；含真实模型质量 / 真实 WebView / 大规模性能三类验证与任务卡 |
 | [`information-butler-design.md`](information-butler-design.md) | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 |
 | [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 65 个 command（63 数据 + 2 窗口）、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 |

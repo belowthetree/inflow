@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 65] = [
+const COMMANDS: [&str; 70] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -27,8 +27,10 @@ const COMMANDS: [&str; 65] = [
     "cancel_embedding_model_download",
     "cancel_job",
     "cancel_whisper_model_download",
+    "clear_search_history",
     "delete_embedding_model",
     "delete_item",
+    "delete_search_history",
     "download_embedding_model",
     "download_whisper_model",
     "embedding_model_download_progress",
@@ -52,6 +54,7 @@ const COMMANDS: [&str; 65] = [
     "list_jobs",
     "list_models",
     "list_narratives",
+    "list_search_history",
     "memory_clear_behavior_history",
     "memory_feedback",
     "memory_find",
@@ -61,7 +64,9 @@ const COMMANDS: [&str; 65] = [
     "open_main_window",
     "parsing_status",
     "pick_files",
+    "pin_search_history",
     "rebuild_vector_index",
+    "record_search_history",
     "relations_for_item",
     "retry_job",
     "reveal_secret",
@@ -84,15 +89,16 @@ const COMMANDS: [&str; 65] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 63;
+const DATA_COMMANDS: usize = 68;
 
 /// The two pure window capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
 
 /// Every domain module below `src/commands/`.
-const COMMAND_MODULES: [&str; 10] = [
+const COMMAND_MODULES: [&str; 11] = [
     "agent",
     "embedding",
+    "history",
     "jobs",
     "library",
     "memory",
@@ -240,12 +246,12 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     expected.sort();
     assert_eq!(
         registered, expected,
-        "the 65-command desktop contract (63 data + 2 window) is frozen"
+        "the 70-command desktop contract (68 data + 2 window) is frozen"
     );
     assert_eq!(
         COMMANDS.len() - WINDOW_COMMANDS.len(),
         DATA_COMMANDS,
-        "the frozen list splits into 63 data commands and 2 window capabilities"
+        "the frozen list splits into 68 data commands and 2 window capabilities"
     );
 
     let sources = command_sources();

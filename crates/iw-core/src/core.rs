@@ -2212,6 +2212,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         cloud_policy: item.cloud_policy(),
         has_secret: false,
         save_mode: save_mode(detail),
+        asset_preview: crate::asset_preview::best_asset_preview(detail.assets()),
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),

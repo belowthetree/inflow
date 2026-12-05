@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-04）**。65 个 command = 63 个数据 + 2 个纯窗口；语义层新增混合检索（`search_hybrid`）、实体语义检索（`semantic_entity_search`）、条目纠错与人工分类锁（`update_item`）、详情关联读（`relations_for_item`）、密码保险箱（`capture_secret` / `update_secret` / `reveal_secret`）以及记忆设置 / 一次性确认 / 条目浏览与反馈（`get_memory_settings` 等 7 个）。向量检索设置含推理设备（`auto`/`cpu`）与运行时设备状态，内置 ONNX 模型可在 Windows 上使用 DirectML GPU。
+> 状态：**当前契约（2026-12-05）**。70 个 command = 68 个数据 + 2 个纯窗口；Search-First 改版新增左侧搜索历史抽屉 5 个命令（`list_search_history` / `record_search_history` / `pin_search_history` / `delete_search_history` / `clear_search_history`）、`iw-asset://` 受控本机资产预览协议，以及 Agent 双轨富呈现（`AgentSearchContext`、`AgentStreamEvent.presentation`、`AgentAskResult.presentation`、`AgentSessionMessage.presentation`）与扩展后的 `HybridSearchHit` / `LibraryItem.assetPreview`。既有能力保持：混合检索、实体语义检索、条目纠错与人工分类锁、详情关联读、密码保险箱、记忆闭环及 ONNX DirectML 向量检索。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（65 = 63 数据 + 2 纯窗口）
+## 3. Tauri command 清单（70 = 68 数据 + 2 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -49,11 +49,16 @@
 | 流水线 | `get_pipeline_model` | — | `PipelineModelSettings`（options + selected；selected 失效时为 null） |
 | 流水线 | `update_pipeline_model` | `input: PipelineModelInput` | `PipelineModelSettings`；两个空值清除，半空/未知 provider/model 透传 validation_error |
 | Agent | `agent_ask` | `input: AgentAskInput`（`question`、`sessionId?`、`confirmedTools?`） | `AgentAskResult`（同步一次性回答）；`confirmedTools` 只接受 `info_capture` / `info_update` / `memory_upsert` / `memory_feedback`（未知名字、空名或原始数组超过 4 个 → `validation_error(field=confirmed_tools)`，重复项去重并 trim），缺省或空数组 = 只读 |
-| Agent | `agent_start` | `input: AgentStartInput`（`question`、`sessionId?`、`mode?`、`limit?`、`confirmedTools?`） | `AgentRunStarted`（流式运行）；`confirmedTools` 与 `agent_ask` 同一白名单与错误规则，确认写工具后该次流式运行同样可用写工具（服务在同步阶段构建，provider 配置坏了仍让 start 失败）；缺省或空数组 = 只读 |
-| Agent | `agent_events` | `runId: string`、`cursor: number` | `AgentRunPage`（游标拉取 `AgentStreamEvent`） |
+| Agent | `agent_start` | `input: AgentStartInput`（`question`、`sessionId?`、`mode?`、`limit?`、`confirmedTools?`、`searchContext?`） | `AgentRunStarted`（流式运行）；`confirmedTools` 与 `agent_ask` 同一白名单与错误规则，确认写工具后该次流式运行同样可用写工具；可选 `searchContext` 传入搜索页实时命中 ID（核心按 SQLite 校验后去重推荐）与 `allowWidgets` 开关；自动写入/更新 `search_history(kind='agent')`，并在流式事件与持久化消息中携带可选 `presentation` |
+| Agent | `agent_events` | `runId: string`、`cursor: number` | `AgentRunPage`（游标拉取 `AgentStreamEvent`，含 `text` / `tool` / `presentation` 事件） |
 | Agent | `agent_cancel` | `runId: string` | `AgentCancelResult` |
 | Agent | `list_agent_sessions` | `limit?: number`、`offset?: number` | `AgentSessionList`（默认 30，上限 100） |
-| Agent | `get_agent_session` | `sessionId: string` | `AgentSessionDetail` |
+| Agent | `get_agent_session` | `sessionId: string` | `AgentSessionDetail`（每条助手消息可含已持久化的 `presentation`） |
+| 搜索历史 | `list_search_history` | `query?: string`、`limit?: number`、`offset?: number` | `SearchHistoryPage { entries, total }`；置顶优先、按 `updatedAt DESC` 排序，支持子串过滤；`limit` 缺省 50、1–200 |
+| 搜索历史 | `record_search_history` | `input: RecordSearchHistoryInput`（`query`、`searchMode?`、`filters?`、`clickedItemId?`、`resultCount?`） | `SearchHistoryEntry`（`kind='instant_click'`）；10 分钟内同查询去重合并，空白查询 → `validation_error` |
+| 搜索历史 | `pin_search_history` | `input: PinSearchHistoryInput`（`id`、`pinned`） | `SearchHistoryEntry`；切换置顶状态，未知 id → `not_found` |
+| 搜索历史 | `delete_search_history` | `id: string` | `DeleteSearchHistoryResult { deletedId }`；删除单条历史并级联清理其独占的 `agent_sessions`，不触碰条目库与记忆 |
+| 搜索历史 | `clear_search_history` | `input?: ClearSearchHistoryInput`（`includePinned`） | `ClearSearchHistoryResult { clearedCount }`；清空搜索历史并级联清理独占会话，不影响条目库与持久记忆 |
 | 记忆 | `get_memory_settings` | — | `MemorySettingsView { demandCollectionEnabled, storeQueryText, sessionPreferenceCandidates, settingsRevision, defaults }`；只投影五个可编辑字段，保留期 / 哈希 / 权限 epoch 留在核心，读取不写库 |
 | 记忆 | `update_memory_settings` | `input: MemorySettingsInput`（三个字段都可选） | `MemorySettingsView`（写后读回）；缺省字段保持原值，三个字段全缺省 → `validation_error(field=settings)` 且不写任何设置，每次接受写入 bump `settingsRevision` |
 | 记忆 | `memory_request_confirmation` | `input: MemoryConfirmationInput`（`operation`、`targetId?`、`expectedRevision?`） | `MemoryConfirmationResult { token, operation }`；`operation` 只允许既有确认白名单（未知 → `validation_error(field=operation)`），audience 固定 `local`，令牌只返回一次且不进日志 / 错误 details / 审计，`Debug` 打 `[redacted]` |
@@ -92,7 +97,14 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **100 个生成文件**（99 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent、模型设置/密钥补丁、存储/解析设置、whisper 模型状态、向量检索（`EmbeddingPage`/`EmbeddingSettingsView`/`EmbeddingRuntimeStatus`/`EmbeddingModelInfo`/`EmbeddingModelsStatus`/`EmbeddingVectorStatus`/`EmbeddingSettingsInput`/`EmbeddingDownloadProgress`/`EmbeddingDownloadCancelResult`/`EmbeddingRebuildProgress`）以及记忆闭环（`MemorySettingsView`/`MemorySettingsInput`/`MemoryConfirmationInput`/`MemoryConfirmationResult`/`MemoryClearBehaviorHistoryInput`/`MemoryClearBehaviorHistoryResult`/`MemoryEntrySummary`/`MemoryEntryPage`/`MemoryEntryDetail`/`MemoryFeedbackInput`；`AgentAskInput`/`AgentStartInput` 增加可选 `confirmedTools`）。
+- 当前 **111 个生成文件**（110 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产预览（`AssetPreviewMeta`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置、whisper 模型状态、向量检索与记忆闭环。
+
+## 4.1 受控本机资产预览协议（`iw-asset://`）
+
+- 桌面壳在 `desktop/src-tauri/src/asset_protocol.rs` 注册异步自定义协议 `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`（Windows WebView2 映射为 `http://iw-asset.localhost/<itemId>/<assetId>[?thumb=1]`）。
+- 只接受合法 UUID 对，经 `IwCore::resolve_local_asset` 校验条目存在且未软删除、资产属于该条目、存储键合法，并执行 MIME 白名单（放行静态图片 `png/jpeg/webp/gif/bmp/avif`、音视频 `mp3/wav/ogg/flac/m4a/mp4/webm/mov` 与 `application/pdf`；**明确拒绝** `image/svg+xml`、`text/html` 与脚本 MIME，并附 `X-Content-Type-Options: nosniff`）。
+- `?thumb=1` 对图片返回经 `IwCore::read_asset_thumbnail` 生成并原子缓存于 `<data>/cache/thumbs/<sha256>.jpg` 的 480px JPEG 缩略图；音视频与 PDF 支持 HTTP `Range` 请求返回 `206 Partial Content`。
+- `tauri.conf.json` 的 CSP 仅对 `img-src` / `media-src` 放行 `iw-asset: http://iw-asset.localhost` 与 `blob:`，`frame-src` 仅放行 `'self' data:`；Track B 即时生成小组件运行在无 `allow-same-origin`、零联网 CSP 的 `iframe` 沙箱中，只能经宿主 `postMessage` 白名单请求 `allowedItemIds` 内的资产。
 
 ## 5. 错误映射
 
@@ -146,6 +158,11 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
 
 ## 变更记录
+
+- 2026-12-05（Search-First 改版）：command 增至 **70 = 68 数据 + 2 窗口**，generated 增至 **111 文件 = 110 类型 + index**，新增 `iw-asset://` 受控本机资产预览协议（§4.1）。
+  - 新增搜索历史 5 个 command（`commands/history.rs`）：`list_search_history`、`record_search_history`、`pin_search_history`、`delete_search_history`、`clear_search_history`，对应 schema v7 `search_history` 表（统一记录 `agent` 与 `instant_click`；10 分钟去重合并；删除/清空级联清理独占 `agent_sessions`，不影响条目库与持久记忆）。
+  - `HybridSearchHit` 新增 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`；`LibraryItem` 新增可选 `assetPreview: AssetPreviewMeta`；`AgentStartInput` 新增可选 `searchContext: AgentSearchContext`（传递当前实时命中 ID 列表与 `allowWidgets` 开关）；`AgentStreamEvent` / `AgentAskResult` / `AgentSessionMessage` 新增可选 `presentation`（Track A 结构化呈现 + Track B 沙箱即时视图）。
+  - 涉及 `crates/iw-storage/src/{schema,db,search_history,lib}.rs`、`crates/iw-agent/src/{contracts,runs,engine,tools,service,history,lib}.rs`、`crates/iw-core/src/{asset_preview,presentation,dto,core,wire,agent,desktop,export,lib}.rs`、`desktop/src-tauri/src/{asset_protocol,lib,commands/{history,mod}}.rs`、`desktop/src-tauri/tauri.conf.json`、`desktop/src/bridge/**`、`desktop/src/{app,components,hooks,lib,search-workspace.css}`；验证（Linux 离线）：`iw-domain`/`iw-storage`/`iw-agent` 全绿、`iw-core` `presentation`/`asset_preview`/`export`/`export_contract` 全绿、`desktop/src-tauri` `no_legacy_core`/`asset_protocol` 全绿、前端 Vitest **30 文件 / 376 passed**、`npm run typecheck` 与 `npm run build` 通过；真实 Windows WebView2、Windows ACL 与真实远端大模型工具调用待 Windows 实机验收。
 
 - 2026-12-04（M5 T5.5a 审查修订）：流式写授权与正文翻页。`AgentRuntime::start` / `agent_start_wire` 增加 `confirmed_tools` 形参：确认写工具时同步构建**可写** service（provider 配置坏了照样让 start 失败），worker 用同一份授权；公开 `IwCore::agent_start` 签名与只读行为不变（传空集合），`desktop_agent_start` 把校验后的集合传下去，`agent_start` 的命令契约从「固定只读」改为「与 `agent_ask` 同一白名单、确认后可写」。`MemoryEntryDetail` 增加 `nextOffset: number | null`，`memory_read` 增加可选 `offset`（命令 `offset?`、桥接 `memoryRead(reference, offset?)`，省略时不传该字段），长正文按记忆层默认 2000 字/页翻页而不是静默截断。Mock 的 `agentAsk` / `agentStart` 按同一白名单校验 `confirmedTools`（未知名字 / 原始数组超过 4 个 → `validation_error(field=confirmed_tools)`，仍然不执行写入），`memoryRead` 支持码点偏移分页。generated 仍为 **100 文件 = 99 类型 + index**（仅 `MemoryEntryDetail.ts` 变化）。涉及 `crates/iw-core/src/{agent,desktop,dto,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/src/commands/memory.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/**`、`desktop/src/test/bridgeStub.ts`；验证：`cargo test -p iw-core` **284 passed / 0 failed / 4 ignored**（`tests/desktop.rs` 25、`agent.rs` 内联 16）、`--lib export` **2 passed**、`--test export_contract` **1 passed**、desktop `cargo test` **30 passed** + `cargo fmt --check`、`cargo clippy -p iw-core --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 干净、`npm test` **26 文件 / 349 passed**、`npm run typecheck` exit 0。
 

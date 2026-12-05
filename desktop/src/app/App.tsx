@@ -1,22 +1,30 @@
-import { useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
-import { AgentPanel } from "../components/AgentPanel";
+import type {
+  CaptureSecretInput,
+  CaptureTextInput,
+  HybridSearchHit,
+  LibraryItem,
+} from "../bridge/types";
 import { DevModeBanner } from "../components/DevModeBanner";
-import { LibraryPage } from "../components/library-workspace/LibraryPage";
+import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryDrawer";
+import { ItemDetailDrawer } from "../components/ItemDetailDrawer";
+import { SearchHomePage } from "../components/search-home/SearchHomePage";
 import { SettingsDialog } from "../components/SettingsDialog";
 import type { SettingsSection } from "../components/SettingsDialog";
 import { EmbeddingProgressBadge } from "../components/settings/EmbeddingProgressBadge";
 import { TaskCenter } from "../components/TaskCenter";
+import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
 import { useLibraryCollections } from "../hooks/useLibraryCollections";
 import { useParsingSettings } from "../hooks/useParsingSettings";
-import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import { usePipelineSettings } from "../hooks/usePipelineSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
+import { useSearchHistory } from "../hooks/useSearchHistory";
+import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import { useTheme } from "../lib/theme";
 
@@ -24,104 +32,123 @@ interface AppProps {
   bridge: DesktopBridge;
 }
 
-type WorkspaceTab = "agent" | "library";
+const DRAWER_OPEN_STORAGE_KEY = "iw.drawer.open";
 
-const WORKSPACE_TABS: { id: WorkspaceTab; label: string }[] = [
-  { id: "agent", label: "Agent 对话" },
-  { id: "library", label: "文件检索" },
-];
-
-function NavIcon({ name }: { name: WorkspaceTab | "tasks" | "settings" }) {
-  const paths: Record<WorkspaceTab | "tasks" | "settings", ReactNode> = {
-    agent: (
-      <>
-        <path d="M7 7.5h10M7 11h6" />
-        <path d="M20 11.5a7.5 7.5 0 0 1-11.1 6.6L4 19.5l1.5-4.4A7.5 7.5 0 1 1 20 11.5Z" />
-      </>
-    ),
-    library: (
-      <>
-        <circle cx="10.5" cy="10.5" r="6.25" />
-        <path d="m15.2 15.2 4.3 4.3M8 8.5h5M8 11.5h3" />
-      </>
-    ),
-    tasks: (
-      <>
-        <path d="M9 6h10M9 12h10M9 18h10" />
-        <path d="m4 6 1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
-      </>
-    ),
-    settings: (
-      <>
-        <circle cx="12" cy="12" r="3.25" />
-        <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
-      </>
-    ),
-  };
-  return (
-    <svg
-      className="nav-icon"
-      viewBox="0 0 24 24"
-      width="19"
-      height="19"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {paths[name]}
-    </svg>
-  );
+function loadInitialDrawerOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(DRAWER_OPEN_STORAGE_KEY);
+    if (raw === "false") {
+      return false;
+    }
+  } catch {
+    // 隐私模式或测试环境无 localStorage 时默认展开。
+  }
+  return true;
 }
 
-/** 主窗口：左侧双页签，Agent 与文件检索共享同一 DesktopBridge。 */
+/**
+ * 主窗口（Search-First 架构）：
+ * - 左侧可折叠/常驻搜索历史抽屉，底部固定任务中心、设置与主题切换；
+ * - 主工作区以居中 Google 风格搜索框为入口，输入即触发本地文本+向量检索，
+ *   按 Enter 发送给 Agent 深度推荐与双轨富图文编排；
+ * - 右侧滑出条目详情抽屉承载多格式受控预览、密码按需解密与关联叙事。
+ */
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
   const { theme, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("agent");
+  const [drawerOpen, setDrawerOpenState] = useState<boolean>(
+    loadInitialDrawerOpen,
+  );
+  const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(
-    null,
-  );
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection | null>(null);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const setDrawerOpen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    setDrawerOpenState((prev) => {
+      const value = typeof next === "function" ? next(prev) : next;
+      try {
+        window.localStorage.setItem(
+          DRAWER_OPEN_STORAGE_KEY,
+          value ? "true" : "false",
+        );
+      } catch {
+        // 忽略存储写入异常。
+      }
+      return value;
+    });
+  }, []);
+
   const parsing = useParsingSettings(bridge, settingsOpen);
   const embedding = useEmbeddingSettings(bridge, settingsOpen);
   const pipeline = usePipelineSettings(bridge, settingsOpen);
   const whisper = useWhisperModel(bridge, settingsOpen, parsing.refresh);
   const providerStorage = useProviderStorageSettings(bridge, settingsOpen);
-  const collections = useLibraryCollections(
-    bridge,
-    activeTab === "library",
-    library.view,
+  const collections = useLibraryCollections(bridge, true, library.view);
+  const history = useSearchHistory(bridge);
+
+  const openLibraryItem = useCallback(
+    (itemId: string) => {
+      library.openItem(itemId);
+      setDetailDrawerOpen(true);
+      setTaskOpen(false);
+    },
+    [library],
   );
+
+  const workspace = useSearchWorkspace(bridge, {
+    onHistoryMutated: () => {
+      void history.refresh();
+    },
+    onOpenItem: openLibraryItem,
+  });
+
   const jobs = useJobs(bridge, {
     enabled: taskOpen,
     onSettled: () => {
       library.refresh();
       library.reloadSelected();
-      // 任务完成会改变分类计数与叙事成员。
       collections.refresh();
+      workspace.refreshCurrentSearch();
     },
   });
+
   const fileDrop = useFileDrop(bridge, (items) => {
     library.refresh();
     jobs.refresh();
     collections.refresh();
+    workspace.refreshCurrentSearch();
     setTaskOpen(true);
-    setActiveTab("library");
     const first = items[0];
     if (first) {
-      library.selectItem(first.id);
+      library.openItem(first.id);
+      setDetailDrawerOpen(true);
       window.setTimeout(() => {
         library.refresh();
         library.reloadSelected();
+        workspace.refreshCurrentSearch();
       }, 2500);
     }
   });
+
+  // 全局快捷键：Ctrl/Cmd + B 切换搜索历史侧栏
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setDrawerOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [setDrawerOpen]);
+
   const { info } = bridge;
   const isMock = info.runtime === "mock";
 
@@ -143,33 +170,60 @@ export function App({ bridge }: AppProps) {
     }
   };
 
-  const openLibraryItem = (itemId: string) => {
-    library.openItem(itemId);
-    setActiveTab("library");
-    setTaskOpen(false);
+  const handleCaptureText = async (input: CaptureTextInput) => {
+    const result = await library.captureText(input);
+    collections.refresh();
+    workspace.refreshCurrentSearch();
+    return result;
   };
 
-  const handleTabKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ) => {
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      nextIndex = (index + 1) % WORKSPACE_TABS.length;
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + WORKSPACE_TABS.length) % WORKSPACE_TABS.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = WORKSPACE_TABS.length - 1;
+  const handleCaptureSecret = async (input: CaptureSecretInput) => {
+    const result = await library.captureSecret(input);
+    collections.refresh();
+    workspace.refreshCurrentSearch();
+    return result;
+  };
+
+  const handleSelectHit = (hit: HybridSearchHit) => {
+    const activeQuery = workspace.query.trim();
+    if (activeQuery) {
+      void history.recordInstantClick({
+        query: activeQuery,
+        searchMode: workspace.searchMode,
+        filters: {
+          ...(workspace.categoryFilter
+            ? { category: workspace.categoryFilter }
+            : {}),
+          ...(workspace.tagFilters.length > 0
+            ? { tags: [...workspace.tagFilters] }
+            : {}),
+          ...(workspace.formatFilter ? { format: workspace.formatFilter } : {}),
+        },
+        clickedItemId: hit.itemId,
+        resultCount: workspace.totalHits,
+      });
     }
-    if (nextIndex === null) {
-      return;
-    }
-    event.preventDefault();
-    const next = WORKSPACE_TABS[nextIndex];
-    setActiveTab(next.id);
-    document.getElementById(`workspace-tab-${next.id}`)?.focus();
+    openLibraryItem(hit.itemId);
+  };
+
+  const handleItemUpdated = (updated: LibraryItem) => {
+    library.applyUpdatedItem(updated);
+    collections.refresh();
+    workspace.refreshCurrentSearch();
+  };
+
+  const handleDeleteFromDrawer = async (itemId: string) => {
+    await library.deleteItem(itemId);
+    collections.refreshCategories();
+    workspace.refreshCurrentSearch();
+  };
+
+  const handleNewSearch = () => {
+    workspace.resetToHome();
+    setDetailDrawerOpen(false);
+    window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 0);
   };
 
   const savedHint = isMock ? "开发模式，仅当前会话" : "已保存";
@@ -180,174 +234,68 @@ export function App({ bridge }: AppProps) {
       : "核心未连接";
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar" aria-label="InfoWorld 导航">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">IW</span>
-          <span className="brand-copy">
-            <span className="brand-title">InfoWorld</span>
-            <span className="brand-subtitle">本地优先的信息管家</span>
-          </span>
-        </div>
+    <div
+      className={`search-app-shell${drawerOpen ? " has-drawer-open" : " has-drawer-collapsed"}`}
+    >
+      <SearchHistoryDrawer
+        open={drawerOpen}
+        onToggleOpen={() => setDrawerOpen((open) => !open)}
+        history={history}
+        activeHistoryId={workspace.activeHistoryId}
+        onSelectEntry={(entry) => {
+          void workspace.restoreHistoryEntry(entry);
+        }}
+        onNewSearch={handleNewSearch}
+        taskOpen={taskOpen}
+        runningTaskCount={jobs.runningCount}
+        onOpenTasks={() => setTaskOpen(true)}
+        settingsOpen={settingsOpen}
+        onOpenSettings={() => {
+          setSettingsSection(null);
+          setSettingsOpen(true);
+        }}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        info={info}
+        modeLabel={modeLabel}
+      />
 
-        <div className="local-first-note">
-          <span className="local-first-dot" aria-hidden="true" />
-          <span>
-            <strong>你的信息，由你掌控</strong>
-            <small>收入、检索与解析都在本地完成</small>
-          </span>
-        </div>
-
-        <nav className="primary-nav" aria-label="主导航">
-          <div
-            className="workspace-tabs"
-            role="tablist"
-            aria-label="工作区"
-            aria-orientation="vertical"
-          >
-            {WORKSPACE_TABS.map((tab, index) => (
-              <button
-                type="button"
-                role="tab"
-                id={`workspace-tab-${tab.id}`}
-                key={tab.id}
-                className={`workspace-tab${activeTab === tab.id ? " is-active" : ""}`}
-                aria-label={tab.label}
-                aria-selected={activeTab === tab.id}
-                aria-controls={`workspace-panel-${tab.id}`}
-                tabIndex={activeTab === tab.id ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(event) => handleTabKeyDown(event, index)}
-              >
-                <NavIcon name={tab.id} />
-                <span className="workspace-tab-label">{tab.label}</span>
-                {activeTab === tab.id ? (
-                  <span className="active-tab-mark" aria-hidden="true" />
-                ) : null}
-              </button>
-            ))}
-          </div>
-        </nav>
-
-        <div className="sidebar-footer">
-          <button
-            type="button"
-            className="sidebar-action"
-            aria-label="任务中心"
-            aria-haspopup="dialog"
-            aria-expanded={taskOpen}
-            title="查看后台解析任务"
-            onClick={() => setTaskOpen(true)}
-          >
-            <NavIcon name="tasks" />
-            <span className="sidebar-action-label">任务中心</span>
-            {jobs.runningCount > 0 ? (
-              <span
-                className="task-badge"
-                aria-label={`${jobs.runningCount} 个正在进行的任务`}
-              >
-                {jobs.runningCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            className="sidebar-action"
-            aria-label="设置"
-            aria-haspopup="dialog"
-            aria-expanded={settingsOpen}
-            title="模型提供商、数据存储、解析引擎与任务流水线"
-            onClick={() => {
-              setSettingsSection(null);
-              setSettingsOpen(true);
-            }}
-          >
-            <NavIcon name="settings" />
-            <span className="sidebar-action-label">设置</span>
-          </button>
-          <button
-            type="button"
-            className="sidebar-action"
-            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            onClick={toggleTheme}
-          >
-            <svg
-              className="nav-icon"
-              viewBox="0 0 24 24"
-              width="19"
-              height="19"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              {theme === "dark" ? (
-                <>
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
-                </>
-              ) : (
-                <path d="M20 13.5A8.1 8.1 0 0 1 10.5 4 8.1 8.1 0 1 0 20 13.5Z" />
-              )}
-            </svg>
-            <span className="sidebar-action-label">
-              {theme === "dark" ? "浅色模式" : "深色模式"}
-            </span>
-          </button>
-          <div
-            className={`runtime-status${isMock ? " runtime-status-mock" : ""}`}
-            title={`${info.bridgeName} · ${info.description}`}
-          >
-            <span className="runtime-dot" aria-hidden="true" />
-            <span className="runtime-copy">
-              <strong>{modeLabel}</strong>
-              <small>{isMock ? "内存预览 · 不持久化" : info.bridgeName}</small>
-            </span>
-          </div>
-        </div>
-      </aside>
-
-      <div className="app-stage">
+      <div className="search-app-stage">
         <DevModeBanner info={info} />
 
-        <section
-          className="agent-tab-panel"
-          id="workspace-panel-agent"
-          role="tabpanel"
-          aria-labelledby="workspace-tab-agent"
-          hidden={activeTab !== "agent"}
-        >
-          <AgentPanel
-            bridge={bridge}
-            modeLabel={modeLabel}
-            onOpenCitation={openLibraryItem}
-          />
-        </section>
-
-        <main
-          className="library-workspace"
-          id="workspace-panel-library"
-          role="tabpanel"
-          aria-labelledby="workspace-tab-library"
-          hidden={activeTab !== "library"}
-        >
-          <LibraryPage
-            bridge={bridge}
-            library={library}
-            collections={collections}
-            savedHint={savedHint}
-            isMock={isMock}
-            picking={picking}
-            pickerError={pickerError}
-            fileDropMessage={fileDrop.message}
-            fileDropError={fileDrop.error}
-            onPickFiles={() => void handlePickFiles()}
-          />
-        </main>
+        <SearchHomePage
+          bridge={bridge}
+          workspace={workspace}
+          library={library}
+          collections={collections}
+          searchInputRef={searchInputRef}
+          selectedItemId={detailDrawerOpen ? library.selectedId : null}
+          savedHint={savedHint}
+          isMock={isMock}
+          picking={picking}
+          pickerError={pickerError}
+          fileDropMessage={fileDrop.message}
+          fileDropError={fileDrop.error}
+          onPickFiles={() => void handlePickFiles()}
+          onCaptureText={handleCaptureText}
+          onCaptureSecret={handleCaptureSecret}
+          onSelectHit={handleSelectHit}
+          onOpenItem={openLibraryItem}
+        />
       </div>
+
+      <ItemDetailDrawer
+        open={detailDrawerOpen}
+        bridge={bridge}
+        item={library.selectedItem}
+        state={library.detailState}
+        error={library.detailError}
+        onClose={() => setDetailDrawerOpen(false)}
+        onRetry={library.retryDetail}
+        onOpenItem={openLibraryItem}
+        onItemUpdated={handleItemUpdated}
+        onDeleteItem={handleDeleteFromDrawer}
+      />
 
       {fileDrop.active ? (
         <div className="drop-overlay" role="status" aria-live="polite">

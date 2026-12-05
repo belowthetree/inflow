@@ -421,9 +421,11 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // v1 → v2 adds cross-process locks; v2 → v3 adds pipeline runs/logs,
     // dynamic relations and narratives; v3 → v4 adds the semantic entity
     // embedding table; v4 → v5 adds item-level vectors; v5 → v6 adds the
-    // password-vault `secrets` table. One immediate transaction serialises
-    // concurrent openers; IF NOT EXISTS makes an opener that read the old
-    // version before waiting harmless, and no existing row is rewritten.
+    // password-vault `secrets` table; v6 → v7 adds `search_history` (with
+    // one-time backfill from existing `agent_sessions`) and the nullable
+    // `agent_messages.presentation_json` column. One immediate transaction
+    // serialises concurrent openers; IF NOT EXISTS makes an opener that read
+    // the old version before waiting harmless, and no existing row is rewritten.
     if version < schema::SCHEMA_VERSION {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -443,6 +445,13 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         transaction
             .execute_batch(schema::SECRETS_DDL)
             .map_err(|error| storage("failed to create the secrets table", &error))?;
+        transaction
+            .execute_batch(schema::SEARCH_HISTORY_DDL)
+            .map_err(|error| storage("failed to create the search_history table", &error))?;
+        ensure_agent_message_presentation_column(&transaction)?;
+        if version < 7 {
+            backfill_agent_sessions_into_search_history(&transaction)?;
+        }
         transaction
             .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
             .map_err(|error| storage("failed to record the schema version", &error))?;
@@ -477,6 +486,85 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         )),
     }?;
     verify_schema(connection, path)
+}
+
+/// Idempotently add `agent_messages.presentation_json` during v6 -> v7 upgrade.
+fn ensure_agent_message_presentation_column(transaction: &Transaction<'_>) -> Result<()> {
+    let mut statement = transaction
+        .prepare("PRAGMA table_info(agent_messages)")
+        .map_err(|error| storage("failed to inspect agent_messages columns", &error))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| storage("failed to read agent_messages columns", &error))?;
+    let mut has_column = false;
+    for row in rows {
+        if row.map_err(|error| storage("failed to read agent_messages column", &error))?
+            == "presentation_json"
+        {
+            has_column = true;
+            break;
+        }
+    }
+    drop(statement);
+    if !has_column {
+        transaction
+            .execute_batch("ALTER TABLE agent_messages ADD COLUMN presentation_json TEXT")
+            .map_err(|error| {
+                storage("failed to add presentation_json to agent_messages", &error)
+            })?;
+    }
+    Ok(())
+}
+
+/// One-time migration backfill: project existing `agent_sessions` into
+/// `search_history` (`kind = 'agent'`) so upgrading users keep their drawer history.
+fn backfill_agent_sessions_into_search_history(transaction: &Transaction<'_>) -> Result<()> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT s.session_id, s.title, s.created_at, s.updated_at
+             FROM agent_sessions s
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM search_history h WHERE h.session_id = s.session_id
+             )
+             ORDER BY s.created_at ASC, s.session_id ASC",
+        )
+        .map_err(|error| storage("failed to query agent_sessions for history backfill", &error))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|error| storage("failed to read agent_sessions for history backfill", &error))?;
+    let mut pending = Vec::new();
+    for row in rows {
+        pending.push(row.map_err(|error| {
+            storage("failed to read agent_sessions row for history backfill", &error)
+        })?);
+    }
+    drop(statement);
+
+    for (session_id, title, created_at, updated_at) in pending {
+        let query = title.trim();
+        if query.is_empty() {
+            continue;
+        }
+        let bounded: String = query.chars().take(2000).collect();
+        let id = uuid::Uuid::now_v7().to_string();
+        transaction
+            .execute(
+                "INSERT INTO search_history (
+                    id, query, kind, search_mode, filters_json, session_id,
+                    clicked_item_id, result_count, pinned, created_at, updated_at
+                 ) VALUES (?1, ?2, 'agent', 'hybrid', '{}', ?3, NULL, 0, 0, ?4, ?5)",
+                rusqlite::params![id, bounded, session_id, created_at, updated_at],
+            )
+            .map_err(|error| storage("failed to backfill search_history from agent_sessions", &error))?;
+    }
+    Ok(())
 }
 
 /// Verify that every expected table exists and that SQLite agrees the file is sane.

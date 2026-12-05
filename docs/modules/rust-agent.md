@@ -2,7 +2,7 @@
 
 > 相关设计：[`../rag-agent-mcp-design.md`](../rag-agent-mcp-design.md)、[`../agent-streaming-design.md`](../agent-streaming-design.md)、[`../agent-history-design.md`](../agent-history-design.md)
 > 覆盖代码：`crates/iw-agent/`
-> 状态：**已交付（2026-11-29，M5 T0–T6 全部通过）**；M7 起桌面/CLI/MCP 已接入（桌面经 `agent_start` + 游标 `agent_events` 轮询，不是 Tauri Channel）。
+> 状态：**已交付；2026-12-05 扩展双轨富呈现支持**（`EventType::Presentation`、`PresentationPort`、`ui_present` / `ui_render_widget` 只读呈现工具及 `agent_messages.presentation_json` 持久化）。桌面/CLI/MCP 已接入（桌面经 `agent_start` + 游标 `agent_events` 轮询）。
 
 ## 职责与边界
 
@@ -85,6 +85,8 @@ registry/审计、引擎、info 工具、运行注册表、历史与 core 组合
 - M5 旧 Python `test_agent_*` 共 **173 个测试函数 / 参数化 249 passed**；桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck。真实 Channel/远端未验证。
 
 ## 变更记录
+
+- 2026-12-05（Search-First 改版）：扩展双轨富呈现能力——`contracts.rs` 新增 `EventType::Presentation`、`AgentEvent.presentation: Option<Value>` 与 `PresentationPort` trait（`validate_presentation` / `validate_widget`）；`tools.rs` 新增 `UI_PRESENT_SCOPE = "ui:present"` 与 `register_presentation_tools(registry, port, allow_widgets)` 注册只读工具 `ui_present` 与可选 `ui_render_widget`；`engine.rs` 在两工具成功返回 `presentation` 对象时发出 `AgentEvent::presentation`；`runs.rs` 规范化保留 `presentation` 事件；`service.rs` 新增 `AgentService::attach_presentation`；`history.rs` 扩展 `AgentSessionMessage` / `AgentMessageFields` / `AgentTurn` 读写 `agent_messages.presentation_json`（仅在 `Some` 时写入 JSON 保持旧线格式兼容）。涉及 `crates/iw-agent/src/{contracts,runs,engine,tools,service,history,lib}.rs`、`crates/iw-agent/tests/runs.rs`；验证（Linux 离线）：`cargo test -p iw-agent --offline` **234 passed / 0 failed**。
 
 - 2026-12-04（M5 T5.3a）：`MemoryReadPort` 新增 `demands(windows, limit)`（audience 固定 `"local"`，空 windows 用内存层默认 7/30/90），`find` / `read` 签名与行为不变；`tests/{service,tools}.rs` 的假端口补该方法（记录窗口与 limit、返回空 demand 集）并加用例锁住「demands 不改变 find/read 行为」。涉及 `crates/iw-agent/src/contracts.rs`、`tests/{service,tools}.rs`；验证：`cargo test -p iw-agent` **234 passed**（service 25、tools 55）、`cargo clippy -p iw-agent --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 通过。
 

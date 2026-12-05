@@ -205,6 +205,45 @@ export function createBridgeStub(
     getAgentSession: vi
       .fn<DesktopBridge["getAgentSession"]>()
       .mockRejectedValue(new Error("会话不存在。")),
+    listSearchHistory: vi
+      .fn<DesktopBridge["listSearchHistory"]>()
+      .mockResolvedValue({ entries: [], total: 0 }),
+    recordSearchHistory: vi
+      .fn<DesktopBridge["recordSearchHistory"]>()
+      .mockImplementation(async (input) => ({
+        id: "hist-test",
+        query: input.query,
+        kind: "instant_click",
+        searchMode: input.searchMode ?? "hybrid",
+        filters: input.filters ?? {},
+        sessionId: null,
+        clickedItemId: input.clickedItemId ?? null,
+        resultCount: input.resultCount ?? 0,
+        pinned: false,
+        createdAt: "2026-01-02T03:04:05.000Z",
+        updatedAt: "2026-01-02T03:04:05.000Z",
+      })),
+    pinSearchHistory: vi
+      .fn<DesktopBridge["pinSearchHistory"]>()
+      .mockImplementation(async (input) => ({
+        id: input.id,
+        query: "测试查询",
+        kind: "agent",
+        searchMode: "hybrid",
+        filters: {},
+        sessionId: null,
+        clickedItemId: null,
+        resultCount: 0,
+        pinned: input.pinned,
+        createdAt: "2026-01-02T03:04:05.000Z",
+        updatedAt: "2026-01-02T03:04:05.000Z",
+      })),
+    deleteSearchHistory: vi
+      .fn<DesktopBridge["deleteSearchHistory"]>()
+      .mockImplementation(async (id) => ({ deletedId: id })),
+    clearSearchHistory: vi
+      .fn<DesktopBridge["clearSearchHistory"]>()
+      .mockResolvedValue({ clearedCount: 0 }),
     // 记忆相关的默认空值：需要数据的测试自己覆盖这些桩。
     getMemorySettings: vi
       .fn<DesktopBridge["getMemorySettings"]>()

@@ -89,6 +89,7 @@ pub enum AgentMode {
 wire_enum!(EventType, "type", {
     Text => "text",
     Tool => "tool",
+    Presentation => "presentation",
 });
 wire_enum!(ToolPhase, "phase", {
     Start => "start",
@@ -294,14 +295,15 @@ pub struct AgentRunResult {
     pub messages: Vec<JsonMap>,
 }
 
-/// One text/tool event emitted in arrival order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One text/tool/presentation event emitted in arrival order.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AgentEvent {
     pub event_type: EventType,
     pub text: Option<String>,
     pub phase: Option<ToolPhase>,
     pub name: Option<String>,
     pub ok: Option<bool>,
+    pub presentation: Option<Value>,
 }
 
 impl AgentEvent {
@@ -313,6 +315,7 @@ impl AgentEvent {
             phase: None,
             name: None,
             ok: None,
+            presentation: None,
         }
     }
 
@@ -324,6 +327,19 @@ impl AgentEvent {
             phase: Some(phase),
             name: Some(name.into()),
             ok,
+            presentation: None,
+        }
+    }
+
+    #[must_use]
+    pub fn presentation(payload: Value) -> Self {
+        Self {
+            event_type: EventType::Presentation,
+            text: None,
+            phase: None,
+            name: None,
+            ok: None,
+            presentation: Some(payload),
         }
     }
 }
@@ -431,6 +447,17 @@ pub trait MemoryWritePort: Send + Sync {
     fn upsert(&self, kind: &str, title: &str, content: &str, intent: Option<&str>)
         -> Result<Value>;
     fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value>;
+}
+
+/// Optional rich-presentation seam consumed by desktop UI tools (`ui_present`,
+/// `ui_render_widget`); implemented by `iw-core` to validate, ground item ids
+/// against SQLite and sanitize sandboxed widgets.
+pub trait PresentationPort: Send + Sync {
+    /// Validate and ground a Track A declarative presentation view.
+    fn validate_presentation(&self, arguments: &JsonMap) -> Result<Value>;
+
+    /// Validate, statically sanitize and scope a Track B sandboxed HTML widget.
+    fn validate_widget(&self, arguments: &JsonMap) -> Result<Value>;
 }
 
 /// Compact answer view used by the deterministic plan; full RAG evidence is

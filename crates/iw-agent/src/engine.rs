@@ -164,6 +164,11 @@ impl AgentEngine {
         &self.registry
     }
 
+    /// Mutable access for optional capability attachment (e.g. desktop UI presentation tools).
+    pub fn registry_mut(&mut self) -> &mut ToolRegistry {
+        &mut self.registry
+    }
+
     /// The audit sink forwarded to tool invocations, if one was configured.
     #[must_use]
     pub fn audit(&self) -> Option<&AgentAuditStore> {
@@ -425,8 +430,20 @@ impl AgentEngine {
                 );
                 emit(
                     &mut on_event,
-                    &AgentEvent::tool(ToolPhase::End, name, Some(outcome.ok)),
+                    &AgentEvent::tool(ToolPhase::End, name.clone(), Some(outcome.ok)),
                 );
+                if outcome.ok
+                    && (name == "ui_present" || name == "ui_render_widget")
+                {
+                    if let Some(presentation) = outcome.output.get("presentation") {
+                        if presentation.is_object() {
+                            emit(
+                                &mut on_event,
+                                &AgentEvent::presentation(presentation.clone()),
+                            );
+                        }
+                    }
+                }
                 let record = self.registry.trace_record(
                     &call.name,
                     &call.arguments,

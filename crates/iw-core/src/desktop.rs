@@ -33,20 +33,29 @@ use iw_parsing::{
 use iw_pipeline::store as pipeline_store;
 use iw_pipeline::ItemRelation;
 use iw_storage::paths::{read_bootstrap_data_dir, update_bootstrap_data_dir, DataDirSource};
-use iw_storage::repositories;
+use iw_storage::search_history::{
+    self, RecordInstantClickParams, SearchHistoryFilters as StorageHistoryFilters,
+    SearchHistoryKind as StorageHistoryKind, SearchHistoryRecord,
+    DEFAULT_SEARCH_HISTORY_LIMIT,
+};
+use iw_storage::{repositories, vault};
 
+use crate::asset_preview::best_asset_preview;
 use crate::core::IwCore;
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureSecretInput,
-    CaptureSecretResult, EntitySearchHit, EntitySearchInput, EntitySearchResult, HybridSearchHit,
-    HybridSearchInput, HybridSearchResult, ItemRelationSummary, JobCounts, LibraryItem,
-    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
-    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
-    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList, ModelListInput,
-    ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProvidersPatch,
-    ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus, RevealSecretResult,
-    StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
+    CaptureSecretResult, ClearSearchHistoryInput, ClearSearchHistoryResult,
+    DeleteSearchHistoryResult, EntitySearchHit, EntitySearchInput, EntitySearchResult,
+    HybridSearchHit, HybridSearchInput, HybridSearchResult, ItemRelationSummary, JobCounts,
+    LibraryItem, MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult,
+    MemoryConfirmationInput, MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage,
+    MemoryEntrySummary, MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList,
+    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
+    ModelProvidersPatch, ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    PinSearchHistoryInput, RecordSearchHistoryInput, RevealSecretResult, SearchHistoryEntry,
+    SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage, StorageSettings, StorageSource,
+    UpdateItemInput, UpdateSecretInput,
 };
 use crate::SearchMode;
 
@@ -148,12 +157,13 @@ impl IwCore {
         };
         let limit = input.limit.unwrap_or(DEFAULT_AGENT_LIMIT);
         let confirmed_tools = confirmed_write_tools(input.confirmed_tools.as_deref())?;
-        let wire = self.agent_start_wire(
+        let wire = self.agent_start_desktop_wire(
             &input.question,
             input.session_id.as_deref(),
             mode,
             limit,
             &confirmed_tools,
+            input.search_context.as_ref(),
         )?;
         Ok(AgentRunStarted::from(wire))
     }
@@ -389,7 +399,142 @@ impl IwCore {
         };
         let filters = hybrid_filters(input)?;
         let payload = self.search_hybrid(&input.query, limit, mode, &filters)?;
-        Ok(hybrid_result_dto(&input.query, mode, &payload))
+        let mut result = hybrid_result_dto(&input.query, mode, &payload);
+        self.enrich_hybrid_hits(&mut result.hits);
+        Ok(result)
+    }
+
+    /// Enrich hybrid hits in one batched read snapshot with `format`, `sourceKind`,
+    /// `sourceUrl`, `hasSecret` (never plaintext) and `assetPreview`.
+    fn enrich_hybrid_hits(&self, hits: &mut [HybridSearchHit]) {
+        if hits.is_empty() {
+            return;
+        }
+        let mut ids = Vec::with_capacity(hits.len());
+        let mut seen = BTreeSet::new();
+        for hit in hits.iter() {
+            if let Ok(id) = ItemId::parse(&hit.item_id, "item_id") {
+                if seen.insert(id) {
+                    ids.push(id);
+                }
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let Ok((items, sources_map, assets_map, secret_ids)) = self.db_handle().snapshot(|conn| {
+            let items = repositories::items_by_ids(conn, &ids, false)?;
+            let active_ids: Vec<ItemId> = items.iter().map(|item| item.id()).collect();
+            let sources_map = repositories::sources_for_items(conn, &active_ids)?;
+            let assets_map = repositories::assets_for_items(conn, &active_ids)?;
+            let secret_ids = vault::items_with_secret(conn, &active_ids)?;
+            Ok((items, sources_map, assets_map, secret_ids))
+        }) else {
+            return;
+        };
+        let item_map: HashMap<String, iw_domain::models::Item> = items
+            .into_iter()
+            .map(|item| (item.id().to_string(), item))
+            .collect();
+        for hit in hits.iter_mut() {
+            if let Some(item) = item_map.get(&hit.item_id) {
+                let id = item.id();
+                hit.format = item.format();
+                hit.has_secret = secret_ids.contains(&id);
+                if let Some(source) = sources_map.get(&id).and_then(|list| list.first()) {
+                    hit.source_kind = Some(source.kind());
+                    if source.kind() == iw_domain::enums::SourceKind::Url {
+                        hit.source_url = Some(source.uri().to_owned());
+                    }
+                }
+                if let Some(assets) = assets_map.get(&id) {
+                    hit.asset_preview = best_asset_preview(assets);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Search-First left-drawer search history facades
+    // -----------------------------------------------------------------------
+
+    /// List persisted Search-First drawer history entries (pinned first, newest first).
+    pub fn desktop_list_search_history(
+        &self,
+        query: Option<&str>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<SearchHistoryPage> {
+        let limit = limit.unwrap_or(DEFAULT_SEARCH_HISTORY_LIMIT);
+        let offset = offset.unwrap_or(0);
+        let page = self
+            .db_handle()
+            .read(|conn| search_history::list_page(conn, query, limit, offset))?;
+        Ok(SearchHistoryPage {
+            entries: page
+                .entries
+                .into_iter()
+                .map(search_history_entry_dto)
+                .collect(),
+            total: page.total,
+        })
+    }
+
+    /// Record an `instant_click` search history entry (merges duplicates within 10 minutes).
+    pub fn desktop_record_search_history(
+        &self,
+        input: &RecordSearchHistoryInput,
+    ) -> Result<SearchHistoryEntry> {
+        let mode = input.search_mode.as_deref().unwrap_or("hybrid");
+        let filters = input
+            .filters
+            .as_ref()
+            .map(storage_history_filters)
+            .unwrap_or_default();
+        let record = self.db_handle().write(|tx| {
+            search_history::record_instant_click(
+                tx,
+                &RecordInstantClickParams {
+                    query: &input.query,
+                    search_mode: mode,
+                    filters: &filters,
+                    clicked_item_id: input.clicked_item_id.as_deref(),
+                    result_count: input.result_count.unwrap_or(0),
+                },
+                iw_domain::validate::utc_now(),
+            )
+        })?;
+        Ok(search_history_entry_dto(record))
+    }
+
+    /// Pin or unpin one search history entry.
+    pub fn desktop_pin_search_history(
+        &self,
+        input: &PinSearchHistoryInput,
+    ) -> Result<SearchHistoryEntry> {
+        let record = self
+            .db_handle()
+            .write(|tx| search_history::set_pinned(tx, &input.id, input.pinned))?;
+        Ok(search_history_entry_dto(record))
+    }
+
+    /// Delete one search history entry and its exclusively-owned Agent session.
+    pub fn desktop_delete_search_history(&self, id: &str) -> Result<DeleteSearchHistoryResult> {
+        let deleted_id = self
+            .db_handle()
+            .write(|tx| search_history::delete_entry(tx, id))?;
+        Ok(DeleteSearchHistoryResult { deleted_id })
+    }
+
+    /// Clear search history entries (and their orphaned Agent sessions).
+    pub fn desktop_clear_search_history(
+        &self,
+        input: &ClearSearchHistoryInput,
+    ) -> Result<ClearSearchHistoryResult> {
+        let cleared_count = self
+            .db_handle()
+            .write(|tx| search_history::clear_entries(tx, input.include_pinned))?;
+        Ok(ClearSearchHistoryResult { cleared_count })
     }
 
     /// Semantic near-neighbour search over pipeline entities.
@@ -973,6 +1118,55 @@ fn hybrid_hit_dto(hit: &Value) -> HybridSearchHit {
         source_locator: optional_text(hit, "source_locator"),
         cloud_policy: optional_text(hit, "cloud_policy").unwrap_or_default(),
         security_level: optional_text(hit, "security_level").unwrap_or_default(),
+        format: None,
+        source_kind: None,
+        source_url: None,
+        has_secret: false,
+        fts_rank: hit
+            .get("fts_rank")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        vector_rank: hit
+            .get("vector_rank")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        vector_similarity: numeric(hit, "vector_similarity"),
+        asset_preview: None,
+    }
+}
+
+fn storage_history_filters(filters: &SearchHistoryFilters) -> StorageHistoryFilters {
+    StorageHistoryFilters {
+        category: filters.category.clone(),
+        tags: filters.tags.clone(),
+        format: filters.format.clone(),
+        updated_after: filters.updated_after.clone(),
+        updated_before: filters.updated_before.clone(),
+    }
+}
+
+fn search_history_entry_dto(record: SearchHistoryRecord) -> SearchHistoryEntry {
+    SearchHistoryEntry {
+        id: record.id,
+        query: record.query,
+        kind: match record.kind {
+            StorageHistoryKind::Agent => SearchHistoryKind::Agent,
+            StorageHistoryKind::InstantClick => SearchHistoryKind::InstantClick,
+        },
+        search_mode: record.search_mode,
+        filters: SearchHistoryFilters {
+            category: record.filters.category,
+            tags: record.filters.tags,
+            format: record.filters.format,
+            updated_after: record.filters.updated_after,
+            updated_before: record.filters.updated_before,
+        },
+        session_id: record.session_id,
+        clicked_item_id: record.clicked_item_id,
+        result_count: record.result_count,
+        pinned: record.pinned,
+        created_at: iw_agent::format_timestamp(record.created_at),
+        updated_at: iw_agent::format_timestamp(record.updated_at),
     }
 }
 

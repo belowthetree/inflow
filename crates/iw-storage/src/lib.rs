@@ -1,6 +1,6 @@
 //! # iw-storage
 //!
-//! SQLite persistence for the InfoWorld core: connection handling, schema v6,
+//! SQLite persistence for the InfoWorld core: connection handling, schema v7,
 //! transactions, repositories, full-text search, vector index, the
 //! content-addressed object store, data-directory resolution and platform
 //! secrets.
@@ -61,6 +61,7 @@ pub mod platform;
 pub mod repositories;
 pub mod schema;
 pub mod search;
+pub mod search_history;
 pub mod secrets;
 pub mod vault;
 pub mod vectors;

@@ -4,4 +4,4 @@ import type { AgentCitation } from "./AgentCitation";
 /**
  * Result of one non-streaming Agent question.
  */
-export type AgentAskResult = { sessionId: string, mode: string, status: string, answer: string | null, steps: number, citations: Array<AgentCitation>, };
+export type AgentAskResult = { sessionId: string, mode: string, status: string, answer: string | null, steps: number, citations: Array<AgentCitation>, presentation?: Record<string, unknown>, };

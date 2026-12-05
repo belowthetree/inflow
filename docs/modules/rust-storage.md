@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**schema v6 已交付（2026-12-04）**。在 v5 的条目级向量之上新增密码保险箱 `secrets` 表与 `vault` 模块（描述是普通条目，密钥 AES-256-GCM 加密单独存放，`item_id` 即索引与 AAD）；core 用例与桌面入口属 M3 后续任务。v5 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**schema v7 已交付（2026-12-05）**。在 v6 之上新增 Search-First 搜索历史表 `search_history`（统一记录 `agent` 与 `instant_click` 历史，支持 10 分钟去重、置顶排序与独占会话级联删除）及 `agent_messages.presentation_json` 可选列，并提供 v6 → v7 幂等迁移与历史 `agent_sessions` 回填。v6 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,7 +17,8 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL（37 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=6`、v1–v5 升级与流水线/关系/叙事/实体向量/条目向量/保险箱表 |
+| `src/schema.rs` | 全库唯一当前 DDL（38 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=7`、v1–v6 升级与流水线/关系/叙事/实体向量/条目向量/保险箱/搜索历史表 |
+| `src/search_history.rs` | 搜索历史存储原语（schema v7）：`record_instant_click`（10 分钟去重合并）、`upsert_agent_search`、`list_page`（置顶优先/关键词过滤）、`set_pinned`、`delete_entry` 与 `clear_entries`（级联清理独占 `agent_sessions`） |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
 | `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
@@ -195,6 +196,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-05（Search-First 改版）：schema 升 v7（`SCHEMA_VERSION = 7`，38 张普通表 + 2 张 FTS 虚表），新增 `search_history` 表（`idx_search_history_order`、`idx_search_history_session`）与 `agent_messages.presentation_json TEXT` 可选列；`db.rs` 新增 v6 → v7 幂等迁移，补建表与列并把既有 `agent_sessions` 回填为 `search_history(kind='agent')`。新增 `src/search_history.rs` 实现 10 分钟去重合并、置顶优先分页与关键词过滤、单条删除及清空（仅级联删除不再被其他历史引用的 `agent_sessions`，绝不触碰条目库与记忆表）。涉及 `crates/iw-storage/src/{schema,db,search_history,lib}.rs`、`crates/iw-storage/tests/{schema,search_history}.rs`；验证（Linux 离线）：`cargo test -p iw-storage --offline` **197 passed / 0 failed**（`schema` 15、`search_history` 2）。
 
 - 2026-12-04（M3 T3.4）：新增 `repositories::migrate_private_items_to_local_only(tx) -> Result<u64>`——单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`，覆盖软删行、不改 `current_revision`/`created_at`/`updated_at`、不入队任务，返回改写行数（第二次执行返回 0）；供 core 的 `private_local_only_v1` 一次性迁移在同一事务内调用。`tests/repositories.rs` 新增 1 项：private 活跃 + 软删行收窄、private 已 local 与 normal 行不变、revision/时间戳保留、幂等。涉及 `crates/iw-storage/src/repositories.rs`、`tests/repositories.rs`；验证：`cargo test -p iw-storage` **209 passed / 0 failed / 0 ignored**（repositories 20 → **21 passed**）、clippy `-D warnings` 与 fmt 干净。
 

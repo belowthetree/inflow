@@ -1781,5 +1781,66 @@ describe("MockDesktopBridge", () => {
       bridge.memoryClearBehaviorHistory({ confirmationToken: issued.token }),
     ).rejects.toMatchObject({ code: "memory_confirmation_required" });
   });
+
+  it("搜索历史支持即时点击 10 分钟去重、置顶排序、级联删除独占会话与清空", async () => {
+    let clock = new Date("2026-12-05T10:00:00.000Z");
+    const bridge = new MockDesktopBridge({ seed: true, now: () => clock });
+
+    const firstClick = await bridge.recordSearchHistory({
+      query: "Tauri",
+      searchMode: "hybrid",
+      clickedItemId: "mock-seed-tauri",
+      resultCount: 1,
+    });
+    expect(firstClick.kind).toBe("instant_click");
+
+    // 5 分钟内同查询去重合并
+    clock = new Date("2026-12-05T10:05:00.000Z");
+    const merged = await bridge.recordSearchHistory({
+      query: "Tauri",
+      searchMode: "fts",
+      clickedItemId: "mock-seed-tauri",
+      resultCount: 2,
+    });
+    expect(merged.id).toBe(firstClick.id);
+    expect(merged.resultCount).toBe(2);
+
+    // Agent 提交记入历史并携带 sessionId
+    clock = new Date("2026-12-05T10:06:00.000Z");
+    const started = await bridge.agentStart({
+      question: "对比架构设计图表",
+      searchContext: {
+        liveHitItemIds: ["mock-seed-tauri"],
+        searchMode: "hybrid",
+        allowWidgets: true,
+      },
+    });
+    const page1 = await bridge.listSearchHistory();
+    expect(page1.total).toBe(2);
+    expect(page1.entries[0].kind).toBe("agent");
+    expect(page1.entries[0].sessionId).toBe(started.sessionId);
+
+    // 置顶旧条目后排到首位
+    await bridge.pinSearchHistory({ id: firstClick.id, pinned: true });
+    const pinnedList = await bridge.listSearchHistory();
+    expect(pinnedList.entries[0].id).toBe(firstClick.id);
+    expect(pinnedList.entries[0].pinned).toBe(true);
+
+    // 清空（保留置顶）会移除未置顶的 Agent 历史并清理其独占会话
+    const cleared = await bridge.clearSearchHistory({ includePinned: false });
+    expect(cleared.clearedCount).toBe(1);
+    expect((await bridge.listSearchHistory()).entries.map((e) => e.id)).toEqual([
+      firstClick.id,
+    ]);
+    await expect(bridge.getAgentSession(started.sessionId)).rejects.toMatchObject({
+      code: "not_found",
+    });
+
+    // 删除剩余置顶历史
+    expect(await bridge.deleteSearchHistory(firstClick.id)).toEqual({
+      deletedId: firstClick.id,
+    });
+    expect((await bridge.listSearchHistory()).total).toBe(0);
+  });
 });
 

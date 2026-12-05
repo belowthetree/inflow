@@ -36,8 +36,9 @@ pub mod tools;
 pub use audit::{AgentAuditStore, AuditEntry, AuditRecord, DEFAULT_AUDIT_LIMIT};
 pub use contracts::{
     AgentCancelResult, AgentEvent, AgentMode, AgentPolicy, AgentRunPage, AgentRunResult,
-    AgentStartResult, AuditOutcome, EventType, InfoPort, MemoryReadPort, MemoryWritePort, Risk,
-    RunStatus, ToolCallRecord, ToolContext, ToolOutcome, ToolPhase, ToolSpec,
+    AgentStartResult, AuditOutcome, EventType, InfoPort, MemoryReadPort, MemoryWritePort,
+    PresentationPort, Risk, RunStatus, ToolCallRecord, ToolContext, ToolOutcome, ToolPhase,
+    ToolSpec,
 };
 pub use engine::{
     AgentEngine, AgentRunOptions, DEFAULT_SYSTEM_PROMPT, INSUFFICIENT_EVIDENCE, MAX_PROMPT_CHARS,
@@ -59,7 +60,8 @@ pub use runs::{
 };
 pub use service::{AgentService, AgentServiceOptions, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT};
 pub use tools::{
-    build_info_tools, DEFAULT_ASK_LIMIT, DEFAULT_MEMORY_FIND_LIMIT, DEFAULT_SEARCH_LIMIT,
-    MAX_ASK_LIMIT, MAX_MEMORY_FIND_LIMIT, MAX_MEMORY_FIND_OFFSET, MAX_SEARCH_LIMIT,
-    MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE, READ_SCOPE, WRITE_SCOPE,
+    build_info_tools, register_presentation_tools, DEFAULT_ASK_LIMIT, DEFAULT_MEMORY_FIND_LIMIT,
+    DEFAULT_SEARCH_LIMIT, MAX_ASK_LIMIT, MAX_MEMORY_FIND_LIMIT, MAX_MEMORY_FIND_OFFSET,
+    MAX_SEARCH_LIMIT, MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE, READ_SCOPE, UI_PRESENT_SCOPE,
+    WRITE_SCOPE,
 };

@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
-> 状态：**桌面 63 个数据 command + 2 个窗口 command 已接入进程内 `IwCore`（2026-12-04）**；新增混合检索、实体语义检索、条目纠错与人工分类锁、条目关联读、密码保险箱三命令（`capture_secret` / `update_secret` / `reveal_secret`）与记忆闭环七命令（设置、一次性确认、清除行为历史、条目浏览/详情/反馈），另含向量检索设置、内置 ONNX 模型下载/校验/删除、向量重建与重建进度。
+> 状态：**桌面 68 个数据 command + 2 个窗口 command 与 `iw-asset://` 受控资产协议已接入进程内 `IwCore`（2026-12-05）**；Search-First 改版新增搜索历史五命令（`commands/history.rs`）、受控本机资产缩略图与 Range 流式协议（`asset_protocol.rs`），并同步更新 CSP 与 111 个 ts-rs 生成类型。
 
 ## 职责与边界
 
@@ -15,8 +15,9 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、63 个 command 注册、退出时 Agent/Worker 清理；资源测试 scratch 尊重 `CARGO_TARGET_DIR` |
-| `desktop/src-tauri/src/commands/**` | 63 个 command 按域拆分（library/jobs/pipeline/agent/memory/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、`iw-asset` 异步协议注册、70 个 command 注册、退出时 Agent/Worker 清理 |
+| `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]` 受控资产协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
+| `desktop/src-tauri/src/commands/**` | 70 个 command 按域拆分（library/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
@@ -125,6 +126,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-05（Search-First 改版）：新增 5 个搜索历史数据 command（**70 = 68 数据 + 2 窗口**，11 个命令模块）落在新文件 `commands/history.rs`（`list_search_history`、`record_search_history`、`pin_search_history`、`delete_search_history`、`clear_search_history`，全部经一次 `run_core_blocking` 委托 `Arc<IwCore>`）；新增 `asset_protocol.rs` 注册异步自定义协议 `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`（严格 UUID 校验、委托 `IwCore::resolve_local_asset` 做未软删与 MIME 安全白名单校验、图片 `?thumb=1` 缩略图缓存、音视频/PDF HTTP `Range` 206 分段、`X-Content-Type-Options: nosniff`）；更新 `tauri.conf.json` CSP 放行 `iw-asset: http://iw-asset.localhost` 媒体/图片与 `frame-src 'self' data:`；`tests/no_legacy_core.rs` 冻结清单同步至 70（68 数据 + 2 窗口，11 模块）。涉及 `desktop/src-tauri/src/{lib.rs,asset_protocol.rs,commands/{history,mod}.rs}`、`desktop/src-tauri/{tauri.conf.json,tests/no_legacy_core.rs}`；验证（Linux 离线）：`cargo check --all-targets --offline` 通过、`no_legacy_core` **7 passed**、`asset_protocol` URI 解析单测通过；Windows 实机 WebView2 `http://iw-asset.localhost/` 往返与需 `IwCore::open` ACL 环境的其余测试待 Windows 实机验证。
 
 - 2026-12-04（M5 T5.5a 审查修订）：`memory_read` 增加可选 `offset` 形参（`reference: String`、`offset: Option<u32>`，Tauri 省略时按 0 处理），`MemoryEntryDetail` 增加 `nextOffset`，长正文按记忆层默认 2000 字/页翻页；`no_legacy_core.rs` 的参数形状断言同步为 `reference` + `offset` 与 `core.desktop_memory_read(&reference, offset)`。流式写授权：`agent_start` 的 `confirmedTools` 从「只校验」变为真正生效（核心 `agent_start_wire` / `AgentRuntime::start` 增加授权形参），命令签名与参数名不变。涉及 `desktop/src-tauri/src/commands/memory.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：desktop `cargo test` **30 passed / 0 failed / 0 ignored**、`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 干净。
 

@@ -31,3 +31,4 @@ realtest/
 # Local leftovers from the pre-M8 Python environment. Untracked and not used by
 # the build/runtime; kept ignored so `git status` stays focused on the repo.
 .venv/
+node_modules/

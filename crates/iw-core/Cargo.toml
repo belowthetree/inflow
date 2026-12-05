@@ -17,6 +17,7 @@ iw-pipeline = { path = "../iw-pipeline" }
 iw-rag = { path = "../iw-rag" }
 iw-storage = { path = "../iw-storage" }
 chrono.workspace = true
+image.workspace = true
 # The controlled whisper.cpp model download is the only network path in the
 # core besides the RAG providers; the workspace already pins reqwest/rustls for
 # `iw-rag`, so this adds no new external crate.
@@ -29,6 +30,7 @@ sha2.workspace = true
 # existing JSON facades; ts-rs ignores aliases for output, and this feature keeps
 # its proc macro from warning about the attribute on every build.
 ts-rs = { workspace = true, features = ["no-serde-warnings"] }
+uuid.workspace = true
 
 [dev-dependencies]
 iw-testkit = { path = "../iw-testkit" }

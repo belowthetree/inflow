@@ -1,3 +1,4 @@
+mod asset_protocol;
 mod commands;
 mod support;
 
@@ -30,6 +31,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("iw-asset", asset_protocol::handle_asset_protocol)
         .setup(|app| {
             // Resolve the packaged native resources before the embedded core
             // opens. `iw-parsing` reads these variables when it builds the
@@ -117,6 +119,11 @@ pub fn run() {
             commands::memory::memory_find,
             commands::memory::memory_read,
             commands::memory::memory_feedback,
+            commands::history::list_search_history,
+            commands::history::record_search_history,
+            commands::history::pin_search_history,
+            commands::history::delete_search_history,
+            commands::history::clear_search_history,
             commands::window::pick_files,
             commands::window::open_main_window,
         ])

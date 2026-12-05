@@ -1,0 +1,427 @@
+import { useMemo, useState } from "react";
+import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
+import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
+import { SafeMarkdown } from "./SafeMarkdown";
+
+export interface FormatContentViewerProps {
+  item: LibraryItem;
+  runtime: BridgeRuntime;
+}
+
+function tryParseJson(content: string): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = content.trim();
+  if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) {
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseTabularLines(content: string): string[][] | null {
+  const lines = content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length < 2) {
+    return null;
+  }
+  const delimiter = lines[0].includes("\t")
+    ? "\t"
+    : lines[0].includes(",")
+      ? ","
+      : null;
+  if (!delimiter) {
+    return null;
+  }
+  const rows = lines.slice(0, 80).map((line) =>
+    line.split(delimiter).map((cell) => cell.trim().replace(/^"|"$/g, "")),
+  );
+  if (rows[0].length < 2) {
+    return null;
+  }
+  return rows;
+}
+
+function safeHostname(url?: string): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.hostname;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function JsonNode({
+  name,
+  value,
+  depth = 0,
+}: {
+  name?: string;
+  value: unknown;
+  depth?: number;
+}) {
+  const [open, setOpen] = useState(depth < 2);
+
+  if (value === null || typeof value !== "object") {
+    const typeClass =
+      value === null
+        ? "json-null"
+        : typeof value === "string"
+          ? "json-string"
+          : typeof value === "number"
+            ? "json-number"
+            : "json-bool";
+    return (
+      <div className="json-leaf">
+        {name !== undefined ? <span className="json-key">{name}: </span> : null}
+        <span className={typeClass}>
+          {typeof value === "string" ? `"${value}"` : String(value)}
+        </span>
+      </div>
+    );
+  }
+
+  const isArray = Array.isArray(value);
+  const entries = isArray
+    ? value.map((item, idx) => [String(idx), item] as const)
+    : Object.entries(value as Record<string, unknown>);
+
+  return (
+    <div className="json-branch">
+      <button
+        type="button"
+        className="json-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="json-caret" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
+        {name !== undefined ? <span className="json-key">{name}: </span> : null}
+        <span className="json-meta">
+          {isArray ? `Array(${entries.length})` : `Object(${entries.length})`}
+        </span>
+      </button>
+      {open ? (
+        <div className="json-children">
+          {entries.slice(0, 100).map(([k, v]) => (
+            <JsonNode key={k} name={k} value={v} depth={depth + 1} />
+          ))}
+          {entries.length > 100 ? (
+            <div className="json-meta">… 其余 {entries.length - 100} 项已折叠</div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 多格式受控预览器：根据 `hasSecret`、`assetPreview.previewKind`、`format`
+ * 与 `primaryType` 提供专属展示视图。
+ *
+ * 安全不变量：
+ * - 密码条目（`hasSecret=true`）绝不渲染明文，只展示保险箱提示；
+ * - 本机资产仅经 `buildAssetPreviewUrl`（`iw-asset://`）读取，且绝不注入未转义 HTML。
+ */
+export function FormatContentViewer({ item, runtime }: FormatContentViewerProps) {
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
+  const [rawMode, setRawMode] = useState(false);
+
+  const asset = item.assetPreview;
+  const previewKind = asset?.previewKind;
+  const format = item.format?.toLowerCase() ?? "";
+
+  const parsedJson = useMemo(() => {
+    if (format === "json" || item.content.trim().startsWith("{") || item.content.trim().startsWith("[")) {
+      return tryParseJson(item.content);
+    }
+    return { ok: false as const };
+  }, [format, item.content]);
+
+  const parsedTable = useMemo(() => {
+    if (format === "excel") {
+      return parseTabularLines(item.content);
+    }
+    return null;
+  }, [format, item.content]);
+
+  // 1. 密码保险箱条目：仅提示安全隔离状态，解密由 ItemDetail 的 SecretSection 独占负责。
+  if (item.hasSecret) {
+    return (
+      <section className="format-viewer format-viewer-secret" aria-label="密码保险箱条目">
+        <div className="format-secret-banner">
+          <span className="format-secret-icon" aria-hidden="true">
+            🔒
+          </span>
+          <div>
+            <strong>加密密码条目（本地隔离）</strong>
+            <p>
+              上方正文仅为可检索描述；密码明文封存在本机保险箱，请在下方密码区按需解密（30 秒自动隐藏）。
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // 2. 图片资产预览 + Lightbox
+  if (asset && previewKind === "image") {
+    const previewUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId, {
+      label: asset.originalName || item.title,
+    });
+    return (
+      <section className="format-viewer format-viewer-media" aria-label="图片预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">图片资产</span>
+          <span className="format-viewer-meta">
+            {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
+          </span>
+          <button
+            type="button"
+            className="ghost-button compact-btn"
+            onClick={() => setLightboxOpen(true)}
+          >
+            放大查看
+          </button>
+        </div>
+        <button
+          type="button"
+          className="format-image-stage"
+          onClick={() => setLightboxOpen(true)}
+          aria-label="点击放大查看图片"
+        >
+          <img
+            src={previewUrl}
+            alt={item.title}
+            className="format-image-preview"
+            loading="lazy"
+          />
+        </button>
+        {lightboxOpen ? (
+          <div
+            className="format-lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`图片预览：${item.title}`}
+            onClick={() => setLightboxOpen(false)}
+          >
+            <div
+              className="format-lightbox-content"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="format-lightbox-bar">
+                <strong>{asset.originalName || item.title}</strong>
+                <button
+                  type="button"
+                  className="ghost-button compact-btn"
+                  onClick={() => setLightboxOpen(false)}
+                >
+                  关闭
+                </button>
+              </div>
+              <img src={previewUrl} alt={item.title} className="format-lightbox-img" />
+            </div>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  // 3. 音频播放 + 转写
+  if (asset && previewKind === "audio") {
+    const mediaUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId);
+    return (
+      <section className="format-viewer format-viewer-media" aria-label="音频预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">音频资产</span>
+          <span className="format-viewer-meta">
+            {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
+          </span>
+        </div>
+        {runtime === "tauri" ? (
+          <audio controls preload="metadata" src={mediaUrl} className="format-audio-player" />
+        ) : (
+          <p className="format-mock-media-note">
+            浏览器预览模式不读取本机音频文件；在桌面应用中可直接经受控协议播放。
+          </p>
+        )}
+      </section>
+    );
+  }
+
+  // 4. 视频播放 + 转写
+  if (asset && previewKind === "video") {
+    const mediaUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId);
+    return (
+      <section className="format-viewer format-viewer-media" aria-label="视频预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">视频资产</span>
+          <span className="format-viewer-meta">
+            {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
+          </span>
+        </div>
+        {runtime === "tauri" ? (
+          <video controls preload="metadata" src={mediaUrl} className="format-video-player" />
+        ) : (
+          <p className="format-mock-media-note">
+            浏览器预览模式不读取本机视频文件；在桌面应用中支持 Range 分段流式播放。
+          </p>
+        )}
+      </section>
+    );
+  }
+
+  // 5. PDF 资产双视图（解析正文 / 原件预览）
+  if (asset && previewKind === "pdf") {
+    const pdfUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId);
+    return (
+      <section className="format-viewer format-viewer-pdf" aria-label="PDF 预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">PDF 文档</span>
+          <span className="format-viewer-meta">
+            {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
+          </span>
+          {runtime === "tauri" ? (
+            <div className="format-mode-pills" role="group" aria-label="PDF 视图模式">
+              <button
+                type="button"
+                className={`format-pill${pdfMode === "text" ? " is-active" : ""}`}
+                onClick={() => setPdfMode("text")}
+              >
+                解析文本
+              </button>
+              <button
+                type="button"
+                className={`format-pill${pdfMode === "embed" ? " is-active" : ""}`}
+                onClick={() => setPdfMode("embed")}
+              >
+                原件预览
+              </button>
+            </div>
+          ) : null}
+        </div>
+        {pdfMode === "embed" && runtime === "tauri" ? (
+          <object
+            data={pdfUrl}
+            type="application/pdf"
+            className="format-pdf-frame"
+            aria-label={asset.originalName || item.title}
+          >
+            <p className="format-mock-media-note">
+              当前 WebView 无法内嵌 PDF，已保留下方解析文本视图。
+            </p>
+          </object>
+        ) : null}
+      </section>
+    );
+  }
+
+  // 6. JSON 结构树视图
+  if (parsedJson.ok) {
+    return (
+      <section className="format-viewer format-viewer-json" aria-label="JSON 结构视图">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">JSON 结构</span>
+          <button
+            type="button"
+            className="ghost-button compact-btn"
+            onClick={() => setRawMode((current) => !current)}
+          >
+            {rawMode ? "树形视图" : "格式化原文"}
+          </button>
+        </div>
+        {rawMode ? (
+          <pre className="format-code-pre">
+            <code>{JSON.stringify(parsedJson.value, null, 2)}</code>
+          </pre>
+        ) : (
+          <div className="json-tree-container">
+            <JsonNode value={parsedJson.value} />
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // 7. Excel / 表格视图
+  if (parsedTable) {
+    const [header, ...bodyRows] = parsedTable;
+    return (
+      <section className="format-viewer format-viewer-table" aria-label="表格数据视图">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">表格视图</span>
+          <span className="format-viewer-meta">
+            {header.length} 列 · {bodyRows.length} 行
+          </span>
+          <button
+            type="button"
+            className="ghost-button compact-btn"
+            onClick={() => setRawMode((current) => !current)}
+          >
+            {rawMode ? "表格视图" : "原始文本"}
+          </button>
+        </div>
+        {!rawMode ? (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  {header.map((col, idx) => (
+                    <th key={idx}>{col}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, rIdx) => (
+                  <tr key={rIdx}>
+                    {header.map((_, cIdx) => (
+                      <td key={cIdx}>{row[cIdx] ?? ""}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  // 8. 网页书签卡
+  if (item.primaryType === "webpage" || item.source.kind === "url") {
+    const domain = safeHostname(item.source.location);
+    return (
+      <section className="format-viewer format-viewer-webpage" aria-label="网页摘录预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">网页快照</span>
+          {domain ? <span className="format-domain-chip">{domain}</span> : null}
+        </div>
+        {item.content.trim() ? <SafeMarkdown text={item.content} /> : null}
+      </section>
+    );
+  }
+
+  // 9. Markdown 排版视图
+  if (format === "markdown" && item.content.trim()) {
+    return (
+      <section className="format-viewer format-viewer-markdown" aria-label="Markdown 排版预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">Markdown 排版</span>
+        </div>
+        <SafeMarkdown text={item.content} />
+      </section>
+    );
+  }
+
+  return null;
+}

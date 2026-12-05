@@ -5,6 +5,7 @@ import { createDesktopBridge } from "./bridge/createDesktopBridge";
 import { applyInitialTheme } from "./lib/theme";
 import "./styles.css";
 import "./library-workspace.css";
+import "./search-workspace.css";
 
 applyInitialTheme();
 

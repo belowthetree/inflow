@@ -2175,6 +2175,7 @@ name = "iw-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
  "iw-agent",
  "iw-domain",
  "iw-jobs",
@@ -2189,6 +2190,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ts-rs",
+ "uuid",
 ]
 
 [[package]]

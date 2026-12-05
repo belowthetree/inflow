@@ -7,12 +7,23 @@
  */
 import type { AgentCitation, AgentSessionMessage } from "../bridge/types";
 
-/** 面板内一条消息；流式期间由增量事件补齐 content/activity。 */
+/** 单次工具调用步骤，用于 Perplexity 风格思考轨迹展示。 */
+export interface AgentToolStep {
+  id: string;
+  name: string;
+  label: string;
+  done: boolean;
+  ok?: boolean;
+}
+
+/** 面板内一条消息；流式期间由增量事件补齐 content/activity/presentation。 */
 export interface AgentMessage {
   id: string;
   role: "user" | "agent";
   content: string;
   citations?: AgentCitation[];
+  presentation?: Record<string, unknown>;
+  toolSteps?: AgentToolStep[];
   status?: string;
   steps?: number;
   mode?: string;
@@ -84,6 +95,18 @@ export function toolActivity(name: string): string {
       return "正在检索本地信息…";
     case "info_ask":
       return "正在整理引用与回答…";
+    case "info_entity_search":
+      return "正在按分类/标签拓展语义关联…";
+    case "info_categories":
+      return "正在读取信息库分类概览…";
+    case "info_narratives_for_item":
+      return "正在查找相关叙事脉络…";
+    case "info_relations_for_item":
+      return "正在追踪条目关联关系…";
+    case "ui_present":
+      return "正在编排结构化推荐视图…";
+    case "ui_render_widget":
+      return "正在构建离线沙箱可视化视图…";
     case "memory_upsert":
       // 写工具的参数里可能有标题与正文：这里只按工具名给固定文案。
       return "正在写入记忆条目…";
@@ -117,6 +140,7 @@ export function historyMessage(message: AgentSessionMessage): AgentMessage {
     role: "agent",
     content: message.content || answerText(status, null),
     citations: message.citations,
+    ...(message.presentation ? { presentation: message.presentation } : {}),
     status,
     steps: message.steps ?? undefined,
     mode: message.mode ?? undefined,

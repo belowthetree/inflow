@@ -1,0 +1,525 @@
+import { useMemo, useState } from "react";
+import type { DesktopBridgeInfo, SearchHistoryEntry } from "../../bridge/types";
+import type { SearchHistoryController } from "../../hooks/useSearchHistory";
+import { formatSessionTime } from "../../lib/agentText";
+import type { ThemeName } from "../../lib/theme";
+
+export interface SearchHistoryDrawerProps {
+  open: boolean;
+  onToggleOpen: () => void;
+  history: SearchHistoryController;
+  activeHistoryId: string | null;
+  onSelectEntry: (entry: SearchHistoryEntry) => void;
+  onNewSearch: () => void;
+  // 底部常驻操作区
+  taskOpen: boolean;
+  runningTaskCount: number;
+  onOpenTasks: () => void;
+  settingsOpen: boolean;
+  onOpenSettings: () => void;
+  theme: ThemeName;
+  onToggleTheme: () => void;
+  info: DesktopBridgeInfo;
+  modeLabel: string;
+}
+
+interface HistoryGroup {
+  key: string;
+  label: string;
+  entries: SearchHistoryEntry[];
+}
+
+function groupHistoryEntries(entries: SearchHistoryEntry[]): HistoryGroup[] {
+  const pinned: SearchHistoryEntry[] = [];
+  const today: SearchHistoryEntry[] = [];
+  const yesterday: SearchHistoryEntry[] = [];
+  const week: SearchHistoryEntry[] = [];
+  const earlier: SearchHistoryEntry[] = [];
+
+  const now = new Date();
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const startOfYesterday = startOfToday - oneDayMs;
+  const startOfWeek = startOfToday - 6 * oneDayMs;
+
+  for (const entry of entries) {
+    if (entry.pinned) {
+      pinned.push(entry);
+      continue;
+    }
+    const ts = new Date(entry.updatedAt).getTime();
+    if (Number.isNaN(ts) || ts >= startOfToday) {
+      today.push(entry);
+    } else if (ts >= startOfYesterday) {
+      yesterday.push(entry);
+    } else if (ts >= startOfWeek) {
+      week.push(entry);
+    } else {
+      earlier.push(entry);
+    }
+  }
+
+  return [
+    { key: "pinned", label: "置顶", entries: pinned },
+    { key: "today", label: "今天", entries: today },
+    { key: "yesterday", label: "昨天", entries: yesterday },
+    { key: "week", label: "最近 7 天", entries: week },
+    { key: "earlier", label: "更早", entries: earlier },
+  ].filter((group) => group.entries.length > 0);
+}
+
+/**
+ * 左侧抽屉侧栏：展示统一搜索历史（Agent 推荐 + 即时检索点击），
+ * 底部常驻任务中心、设置按钮、主题切换与运行模式状态。
+ */
+export function SearchHistoryDrawer({
+  open,
+  onToggleOpen,
+  history,
+  activeHistoryId,
+  onSelectEntry,
+  onNewSearch,
+  taskOpen,
+  runningTaskCount,
+  onOpenTasks,
+  settingsOpen,
+  onOpenSettings,
+  theme,
+  onToggleTheme,
+  info,
+  modeLabel,
+}: SearchHistoryDrawerProps) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [clearIncludePinned, setClearIncludePinned] = useState(false);
+
+  const groups = useMemo(
+    () => groupHistoryEntries(history.entries),
+    [history.entries],
+  );
+  const isMock = info.runtime === "mock";
+
+  const handleConfirmClear = async () => {
+    const ok = await history.clearAll(clearIncludePinned);
+    if (ok) {
+      setClearModalOpen(false);
+      setClearIncludePinned(false);
+    }
+  };
+
+  return (
+    <>
+      <aside
+        className={`history-drawer${open ? " is-open" : " is-collapsed"}`}
+        aria-label="搜索历史侧栏"
+      >
+        <div className="history-drawer-top">
+          <div className="history-brand-row">
+            <button
+              type="button"
+              className="brand brand-home-btn"
+              onClick={onNewSearch}
+              title="返回搜索主页"
+            >
+              <span className="brand-mark" aria-hidden="true">
+                IW
+              </span>
+              {open ? (
+                <span className="brand-copy">
+                  <span className="brand-title">InfoWorld</span>
+                  <span className="brand-subtitle">本地优先 · 搜索工作台</span>
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              className="drawer-icon-btn"
+              aria-label={open ? "收起搜索历史侧栏" : "展开搜索历史侧栏"}
+              aria-expanded={open}
+              title={open ? "收起侧栏 (Ctrl+B)" : "展开侧栏 (Ctrl+B)"}
+              onClick={onToggleOpen}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="17"
+                height="17"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+          </div>
+
+          {open ? (
+            <div className="history-controls">
+              <button
+                type="button"
+                className="new-search-button"
+                onClick={onNewSearch}
+              >
+                <span aria-hidden="true">＋</span>
+                <span>新搜索</span>
+              </button>
+
+              <div className="history-filter-wrap">
+                <label className="sr-only" htmlFor="history-filter-input">
+                  筛选搜索历史
+                </label>
+                <input
+                  id="history-filter-input"
+                  type="search"
+                  className="history-filter-input"
+                  placeholder="筛选历史记录…"
+                  value={history.filter}
+                  onChange={(event) => history.setFilter(event.target.value)}
+                />
+                {history.entries.length > 0 ? (
+                  <button
+                    type="button"
+                    className="history-clear-trigger"
+                    title="清空搜索历史"
+                    onClick={() => setClearModalOpen(true)}
+                  >
+                    清空
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="rail-icon-action"
+              aria-label="新搜索"
+              title="新搜索"
+              onClick={onNewSearch}
+            >
+              ＋
+            </button>
+          )}
+        </div>
+
+        {open ? (
+          <div className="history-list-scroll" aria-label="搜索历史列表">
+            {history.error ? (
+              <div className="history-error" role="alert">
+                <span>{history.error}</span>
+                <button
+                  type="button"
+                  className="ghost-button compact-btn"
+                  onClick={() => void history.refresh()}
+                >
+                  重试
+                </button>
+              </div>
+            ) : null}
+
+            {history.loading && history.entries.length === 0 ? (
+              <p className="history-empty-note" role="status">
+                读取搜索历史…
+              </p>
+            ) : null}
+
+            {!history.loading && history.entries.length === 0 ? (
+              <div className="history-empty-state">
+                <strong>
+                  {history.filter.trim() ? "没有匹配的历史" : "还没有搜索记录"}
+                </strong>
+                <p>
+                  {history.filter.trim()
+                    ? "换个关键词试试，或清空筛选条件。"
+                    : "输入关键词点击结果，或按 Enter 提问 Agent 后会自动记录在这里。"}
+                </p>
+              </div>
+            ) : null}
+
+            {groups.map((group) => (
+              <section
+                className="history-group"
+                key={group.key}
+                aria-label={group.label}
+              >
+                <h2 className="history-group-title">{group.label}</h2>
+                <ul className="history-group-list">
+                  {group.entries.map((entry) => {
+                    const isActive = activeHistoryId === entry.id;
+                    const isBusy = history.busyId === entry.id;
+                    const isConfirming = confirmDeleteId === entry.id;
+                    return (
+                      <li
+                        key={entry.id}
+                        className={`history-item${isActive ? " is-active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="history-item-main"
+                          onClick={() => onSelectEntry(entry)}
+                          title={entry.query}
+                        >
+                          <span className="history-item-top">
+                            <span
+                              className={`history-kind-badge is-${entry.kind}`}
+                            >
+                              {entry.kind === "agent" ? "✦ AI 推荐" : "本地检索"}
+                            </span>
+                            <span className="history-item-time">
+                              {formatSessionTime(entry.updatedAt)}
+                            </span>
+                          </span>
+                          <span className="history-item-query">
+                            {entry.query}
+                          </span>
+                          <span className="history-item-meta">
+                            {entry.resultCount > 0
+                              ? `${entry.resultCount} 条关联`
+                              : "快速检索"}
+                            {entry.filters.category
+                              ? ` · ${entry.filters.category}`
+                              : ""}
+                          </span>
+                        </button>
+
+                        <div className="history-item-actions">
+                          {isConfirming ? (
+                            <>
+                              <button
+                                type="button"
+                                className="history-mini-btn is-danger"
+                                disabled={isBusy}
+                                aria-label={`确认删除「${entry.query}」`}
+                                onClick={async () => {
+                                  const ok = await history.remove(entry.id);
+                                  if (ok) {
+                                    setConfirmDeleteId(null);
+                                  }
+                                }}
+                              >
+                                确认
+                              </button>
+                              <button
+                                type="button"
+                                className="history-mini-btn"
+                                disabled={isBusy}
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className={`history-mini-btn${entry.pinned ? " is-pinned" : ""}`}
+                                disabled={isBusy}
+                                aria-label={
+                                  entry.pinned
+                                    ? `取消置顶「${entry.query}」`
+                                    : `置顶「${entry.query}」`
+                                }
+                                title={entry.pinned ? "取消置顶" : "置顶"}
+                                onClick={() => void history.togglePin(entry)}
+                              >
+                                {entry.pinned ? "★" : "☆"}
+                              </button>
+                              <button
+                                type="button"
+                                className="history-mini-btn"
+                                disabled={isBusy}
+                                aria-label={`删除历史「${entry.query}」`}
+                                title="删除"
+                                onClick={() => setConfirmDeleteId(entry.id)}
+                              >
+                                ×
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="history-rail-spacer" />
+        )}
+
+        <div className="sidebar-footer history-drawer-footer">
+          <button
+            type="button"
+            className="sidebar-action"
+            aria-label="任务中心"
+            aria-haspopup="dialog"
+            aria-expanded={taskOpen}
+            title="查看后台解析任务"
+            onClick={onOpenTasks}
+          >
+            <svg
+              className="nav-icon"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M9 6h10M9 12h10M9 18h10" />
+              <path d="m4 6 1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
+            </svg>
+            {open ? (
+              <span className="sidebar-action-label">任务中心</span>
+            ) : null}
+            {runningTaskCount > 0 ? (
+              <span
+                className="task-badge"
+                aria-label={`${runningTaskCount} 个正在进行的任务`}
+              >
+                {runningTaskCount}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-action"
+            aria-label="设置"
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
+            title="模型提供商、数据存储、解析引擎、向量检索与记忆设置"
+            onClick={onOpenSettings}
+          >
+            <svg
+              className="nav-icon"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3.25" />
+              <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
+            </svg>
+            {open ? <span className="sidebar-action-label">设置</span> : null}
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-action"
+            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            onClick={onToggleTheme}
+          >
+            <svg
+              className="nav-icon"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {theme === "dark" ? (
+                <>
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
+                </>
+              ) : (
+                <path d="M20 13.5A8.1 8.1 0 0 1 10.5 4 8.1 8.1 0 1 0 20 13.5Z" />
+              )}
+            </svg>
+            {open ? (
+              <span className="sidebar-action-label">
+                {theme === "dark" ? "浅色模式" : "深色模式"}
+              </span>
+            ) : null}
+          </button>
+
+          {open ? (
+            <div
+              className={`runtime-status${isMock ? " runtime-status-mock" : ""}`}
+              title={`${info.bridgeName} · ${info.description}`}
+            >
+              <span className="runtime-dot" aria-hidden="true" />
+              <span className="runtime-copy">
+                <strong>{modeLabel}</strong>
+                <small>
+                  {isMock ? "内存预览 · 不持久化" : info.bridgeName}
+                </small>
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </aside>
+
+      {clearModalOpen ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => setClearModalOpen(false)}
+        >
+          <div
+            className="history-clear-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-history-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3 id="clear-history-title">清空搜索历史？</h3>
+            <p>
+              此操作会移除历史列表及其独占的问答会话；您的本地条目库与持久记忆不会受到任何影响。
+            </p>
+            <label className="history-clear-checkbox">
+              <input
+                type="checkbox"
+                checked={clearIncludePinned}
+                onChange={(event) =>
+                  setClearIncludePinned(event.target.checked)
+                }
+              />
+              <span>同时清空已置顶的历史记录</span>
+            </label>
+            <div className="history-clear-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={history.clearing}
+                onClick={() => setClearModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                disabled={history.clearing}
+                onClick={() => void handleConfirmClear()}
+              >
+                {history.clearing ? "清空中…" : "确认清空"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

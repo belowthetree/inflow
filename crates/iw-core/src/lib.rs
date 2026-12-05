@@ -17,6 +17,7 @@
 
 mod admin;
 mod agent;
+pub mod asset_preview;
 mod cloud_migration;
 pub mod core;
 mod desktop;
@@ -28,6 +29,7 @@ pub mod models;
 mod narrative_backfill;
 mod pipeline;
 mod pipeline_model;
+pub mod presentation;
 mod rag;
 pub mod text;
 mod wire;

@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md)；桌面契约见 [`../desktop-contract.md`](../desktop-contract.md)
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付；2026-12-05 新增语义层桌面入口 facade（T6.1）、关联读 / 标签过滤（T6.2a）、密码保险箱 core 用例与桌面 facade（T3.2 / T3.5）、`private ⇒ local_only` 不变量与默认 `local_only`（T3.4）、记忆闭环（T5.1b–T5.5a：采集默认开启、agent 写记忆、demand 加权、会话候选偏好、桌面记忆 facade 与 `confirmedTools`）**。core 提供分类计数、分类内列表/检索、叙事分页、关联条目投影、embedding 页与 chunk 级重建进度、`desktop_search_hybrid`/`desktop_semantic_entity_search`/`desktop_update_item`/`desktop_relations_for_item`/`desktop_capture_secret`/`desktop_update_secret`/`desktop_reveal_secret` 与 7 个 `desktop_memory_*` facade；桌面 contract 为 65 command（63 数据 + 2 窗口），生成 100 个 TS 文件（99 类型 + index）。
+> 状态：**M1.5–M7 已交付；2026-12-05 交付 Search-First 后端能力**：新增受控本机资产解析与 480px JPEG 缩略图缓存（`asset_preview.rs`）、双轨 Agent 呈现校验/SQLite 水合与沙箱静态安全护栏（`presentation.rs`）、桌面流式上下文去重推荐与自动搜索历史写入（`agent_start_desktop_wire`）、5 个 `desktop_*_search_history` facade 与扩展后的 `desktop_search_hybrid` 命中投影；桌面 contract 为 70 command（68 数据 + 2 窗口），生成 111 个 TS 文件（110 类型 + index）。
 
 ## 职责与边界
 
@@ -24,7 +24,9 @@
 | `crates/iw-core/src/text.rs` | 结构化 chunker v1 与本地文本分类的兼容 re-export |
 | `crates/iw-core/src/memory.rs` | 记忆 facade 与公共 `update_item`；条目修订同事务入队 embed + pipeline；会话引用标签聚合与候选偏好提案 |
 | `crates/iw-core/src/pipeline.rs` | 流水线设置读取/严格保存、任务详情 DTO 映射、叙事列表/按条目读取 |
-| `crates/iw-core/src/dto.rs` | 本轮桌面 DTO 的唯一 Rust 定义 |
+| `crates/iw-core/src/asset_preview.rs` | 受控本机资产解析（UUID / 软删 / MIME 白名单拒绝 SVG·HTML·JS）、480px JPEG 原子缩略图缓存（`<data>/cache/thumbs/`）与字节 Range 读取 |
+| `crates/iw-core/src/presentation.rs` | `CorePresentationPort`：Track A 结构块校验与 SQLite 单快照水合（自动过滤幻觉/软删条目、永不漏密）、Track B 64 KiB 上限与静态安全检查、`build_fallback_presentation` |
+| `crates/iw-core/src/dto.rs` | 桌面 DTO 唯一 Rust 定义（含搜索历史、`AssetPreviewMeta`、`AgentSearchContext` 与可选 `presentation`） |
 | `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出、barrel 与 checked-in 产物比对 |
 | `crates/iw-core/tests/core.rs` | 收入、回滚、重启、检索、映射与线程共享集成测试 |
 | `crates/iw-core/tests/files.rs` | managed/reference 文件收入、显式 parse pass、失败/回滚、重启与设置切换 |
@@ -157,6 +159,8 @@
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-05（Search-First 改版）：新增 `asset_preview.rs`（受控本机资产解析、MIME 白名单、`read_asset_thumbnail` 原子缩略图缓存与 HTTP Range 切片）与 `presentation.rs`（`CorePresentationPort`：Track A 10 类声明式块校验 + SQLite 单快照水合 + 剥离幻觉/软删 ID + 绝不泄露密码明文；Track B 64 KiB 限制 + 静态安全扫描 + `allowedItemIds` 收窄；无显式工具调用时由引用自动合成 `build_fallback_presentation`）。`agent.rs` 新增 `AgentRuntime::start_desktop` / `IwCore::agent_start_desktop_wire`（挂载 `CorePresentationPort`、按 SQLite 核验后的 `live_hit_item_ids` 注入去重推荐提示词、自动 upsert `search_history(kind='agent')`、捕获流式 `presentation` 并持久化到 `agent_messages.presentation_json`），保持公开 `IwCore::agent_start` 签名不变。`desktop.rs` 扩展 `desktop_search_hybrid` 在单快照内批量补全 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`assetPreview`，新增 5 个 `desktop_*_search_history` facade；`export.rs` 同步至 **111 个生成文件（110 类型 + index）**。涉及 `crates/iw-core/{Cargo.toml,src/{asset_preview,presentation,dto,core,wire,agent,desktop,export,lib}.rs,tests/desktop.rs}`、`desktop/src/bridge/generated/**`；验证（Linux 离线）：`cargo check --workspace --all-targets --offline` 通过，`iw-core` `presentation`/`asset_preview`/`export`（6 passed）与 `export_contract`（1 passed）通过；依赖 `IwCore::open` Windows ACL 的集成测试（含新增 `tests/desktop.rs` 用例）已通过编译检查，待 Windows 实机运行验证。
 
 - 2026-12-04（M5 T5.5a 审查修订，允许改 `agent.rs` 仅限本条）：流式写授权 + 正文翻页。`AgentRuntime::start(question, session_id, mode, limit, confirmed_tools)` 与 `agent_start_wire` 增加授权形参：`write_mode_requested(confirmed_tools)` 决定同步构建的 service（`self.service(allow_writes)`，provider 配置坏了仍让 start 失败），授权在闭包前克隆一次并交给 `AgentServiceOptions.confirmed_tools`，worker 不再固定空集合；公开 `IwCore::agent_start(question, session_id, mode, limit)` 签名与只读行为不变（传 `&BTreeSet::new()`），`desktop_agent_start` 把校验后的集合传下去。内联测试新增 `streaming_runs_follow_the_confirmed_write_grant`（无授权 → `write_not_allowed` 且零条目；授权 `memory_upsert` → 流式 run 落一条 agent candidate；公开 `agent_start` 只出现 read 风险且未确认的调用；未知名字 → `validation_error(field=confirmed_tools)`），并给 4 处既有 `runtime.start(...)` 调用补空集合。`MemoryEntryDetail` 增加 `nextOffset: Option<u32>`，`desktop_memory_read(reference, offset: Option<u32>)` 把 `offset` 交给记忆层读页并投影 `next_offset`；`tests/desktop.rs` 新增 `memory_read_pages_a_long_body_instead_of_truncating_it`（2400 字 → 2000 + 400，两页拼接等于原文、第二页 `nextOffset=null`、越过末尾返回空页）。涉及 `crates/iw-core/src/{agent,desktop,dto,export}.rs`、`crates/iw-core/tests/desktop.rs`；验证：`cargo test -p iw-core` **284 passed / 0 failed / 4 ignored**（`tests/desktop.rs` 25、`agent.rs` 内联 16）、`--lib export` **2 passed**、`--test export_contract` **1 passed**、`cargo clippy -p iw-core --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 干净。
 

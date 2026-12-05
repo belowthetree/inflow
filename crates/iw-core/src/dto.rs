@@ -121,6 +121,18 @@ pub struct ItemSource {
     pub location: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetPreviewMeta {
+    pub asset_id: String,
+    pub mime_type: String,
+    pub original_name: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    /// `image` | `audio` | `video` | `pdf` | `file`
+    pub preview_kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryItem {
@@ -143,6 +155,10 @@ pub struct LibraryItem {
     /// only ever returned by the local-only `reveal_secret` use case.
     pub has_secret: bool,
     pub save_mode: StorageMode,
+    /// Controlled preview descriptor for the item's primary local asset, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asset_preview: Option<AssetPreviewMeta>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
@@ -394,6 +410,29 @@ pub struct HybridSearchHit {
     pub source_locator: Option<String>,
     pub cloud_policy: String,
     pub security_level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format: Option<ItemFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_kind: Option<SourceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub has_secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fts_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vector_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vector_similarity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asset_preview: Option<AssetPreviewMeta>,
 }
 
 /// One hybrid retrieval page plus the explicit degradation report.
@@ -822,6 +861,31 @@ pub struct AgentAskInput {
 /// per-run write grant, validated with the same whitelist as `AgentAskInput`:
 /// confirming one of the four write tools switches this run to the write-capable
 /// service, an absent or empty list keeps it read-only.
+/// Optional live-search context forwarded when the user presses Enter from the
+/// Search-First homepage so the Agent can deduplicate and expand beyond the
+/// items already visible on screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSearchContext {
+    /// Item ids currently shown in the live hybrid-search list (verified by core; max 20).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_hit_item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub search_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format: Option<String>,
+    /// Whether sandboxed Track B `ui_render_widget` tool is enabled for this run.
+    #[serde(default)]
+    pub allow_widgets: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStartInput {
@@ -840,6 +904,10 @@ pub struct AgentStartInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub confirmed_tools: Option<Vec<String>>,
+    /// Optional Search-First live context for deduplicated recommendations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub search_context: Option<AgentSearchContext>,
 }
 
 /// One citation shared by live answers and persisted history.
@@ -872,6 +940,9 @@ pub struct AgentAskResult {
     #[ts(type = "number")]
     pub steps: u64,
     pub citations: Vec<AgentCitation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, unknown>")]
+    pub presentation: Option<serde_json::Value>,
 }
 
 /// Receipt returned immediately when a streaming run was registered.
@@ -907,6 +978,9 @@ pub struct AgentStreamEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, unknown>")]
+    pub presentation: Option<serde_json::Value>,
 }
 
 /// Events after a caller-supplied cursor plus the final result once finished.
@@ -966,6 +1040,9 @@ pub struct AgentSessionMessage {
     #[ts(type = "number")]
     pub steps: Option<u64>,
     pub citations: Vec<AgentCitation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, unknown>")]
+    pub presentation: Option<serde_json::Value>,
     #[serde(alias = "created_at")]
     pub created_at: String,
 }
@@ -1709,4 +1786,104 @@ pub struct EmbeddingRebuildProgress {
     pub completed_chunks: u64,
     #[ts(type = "number")]
     pub total_chunks: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Search-First left-drawer search history (schema v7)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchHistoryKind {
+    Agent,
+    InstantClick,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHistoryFilters {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_before: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHistoryEntry {
+    pub id: String,
+    pub query: String,
+    pub kind: SearchHistoryKind,
+    pub search_mode: String,
+    pub filters: SearchHistoryFilters,
+    pub session_id: Option<String>,
+    pub clicked_item_id: Option<String>,
+    #[ts(type = "number")]
+    pub result_count: u64,
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHistoryPage {
+    pub entries: Vec<SearchHistoryEntry>,
+    #[ts(type = "number")]
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordSearchHistoryInput {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub search_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub filters: Option<SearchHistoryFilters>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clicked_item_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub result_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PinSearchHistoryInput {
+    pub id: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSearchHistoryResult {
+    pub deleted_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearSearchHistoryInput {
+    #[serde(default)]
+    pub include_pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearSearchHistoryResult {
+    #[ts(type = "number")]
+    pub cleared_count: u64,
 }

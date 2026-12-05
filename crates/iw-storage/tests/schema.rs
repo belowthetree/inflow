@@ -48,10 +48,11 @@ fn downgrade_to_v1(path: &std::path::Path) {
              DROP TABLE IF EXISTS entity_embeddings;
              DROP TABLE IF EXISTS item_vectors;
              DROP TABLE IF EXISTS secrets;
+             DROP TABLE IF EXISTS search_history;
              DROP TABLE locks;
              PRAGMA user_version = 1;",
         )
-        .expect("drop v2/v3/v4/v5/v6 additions and restore version 1");
+        .expect("drop v2/v3/v4/v5/v6/v7 additions and restore version 1");
 }
 
 fn persisted_version(db: &Db) -> i32 {
@@ -66,7 +67,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 6);
+    assert_eq!(db.schema_version(), 7);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -249,10 +250,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 6);
+        assert_eq!(db.schema_version(), 7);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 6);
+    assert_eq!(db.schema_version(), 7);
     assert!(
         db.read(|connection| {
             connection
@@ -299,7 +300,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 6);
+    assert_eq!(persisted_version(&db), 7);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -321,7 +322,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
                      WHERE type = 'table' AND (
                          name LIKE 'pipeline_%' OR name IN (
                              'item_relations', 'narratives', 'narrative_items',
-                             'entity_embeddings', 'item_vectors', 'secrets'
+                             'entity_embeddings', 'item_vectors', 'secrets', 'search_history'
                          )
                      )",
                     [],
@@ -329,8 +330,8 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
                 )
                 .map_err(|error| iw_domain::IwError::storage(error.to_string()))
         })
-        .expect("v2/v3/v4/v5/v6 tables after migration");
-    assert_eq!(additions, 9);
+        .expect("v2/v3/v4/v5/v6/v7 tables after migration");
+    assert_eq!(additions, 10);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 }
@@ -357,7 +358,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 6);
+    assert_eq!(persisted_version(&db), 7);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -589,4 +590,48 @@ fn deleting_an_item_cascades_to_sources_and_documents() {
         })
         .expect("counts");
     assert_eq!(counts, (0, 0), "ON DELETE CASCADE must clean up children");
+}
+
+#[test]
+fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let db = Db::open(&path).expect("create initial db");
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_sessions(session_id, title, created_at, updated_at)
+                 VALUES ('session-legacy-1', '预算审批流程', 1000, 2000)",
+                [],
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+            Ok(())
+        })
+        .expect("seed legacy session");
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS search_history;
+             PRAGMA user_version = 6;",
+        )
+        .expect("simulate v6 db");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v6->v7 migration");
+    assert_eq!(persisted_version(&db), 7);
+
+    let page = db
+        .read(|conn| iw_storage::search_history::list_page(conn, None, 20, 0))
+        .expect("list backfilled history");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.entries[0].query, "预算审批流程");
+    assert_eq!(
+        page.entries[0].session_id.as_deref(),
+        Some("session-legacy-1")
+    );
+    assert_eq!(
+        page.entries[0].kind,
+        iw_storage::search_history::SearchHistoryKind::Agent
+    );
 }

@@ -67,7 +67,9 @@ use iw_domain::{IwError, Result};
 use iw_rag::{AnswerMode, SearchMode};
 use serde_json::{json, Value};
 
-use crate::contracts::{InfoPort, MemoryReadPort, MemoryWritePort, Risk, ToolSpec};
+use crate::contracts::{
+    InfoPort, MemoryReadPort, MemoryWritePort, PresentationPort, Risk, ToolSpec,
+};
 use crate::registry::ToolRegistry;
 
 /// Scope required by the four read-only information tools.
@@ -78,6 +80,8 @@ pub const WRITE_SCOPE: &str = "info:write";
 pub const MEMORY_READ_SCOPE: &str = "memory:read";
 /// Scope required by the optional persistent-memory write tools.
 pub const MEMORY_WRITE_SCOPE: &str = "memory:write";
+/// Scope required by the desktop UI presentation tools (`ui_present`, `ui_render_widget`).
+pub const UI_PRESENT_SCOPE: &str = "ui:present";
 
 /// Default `info_search` hit limit (matches the Python tool).
 pub const DEFAULT_SEARCH_LIMIT: u32 = 10;
@@ -1876,4 +1880,84 @@ fn object_schema(value: Value) -> Result<JsonMap> {
         Value::Object(mapping) => Ok(mapping),
         _other => Err(IwError::internal("tool schema must be a JSON object")),
     }
+}
+
+/// Register the desktop-only UI presentation tools (`ui_present` and optionally
+/// `ui_render_widget`) onto an existing registry.
+///
+/// Both tools are `Risk::Read` under the `ui:present` scope so CLI/MCP registries
+/// never expose them unless explicitly attached.
+pub fn register_presentation_tools(
+    registry: &mut ToolRegistry,
+    port: Arc<dyn PresentationPort>,
+    allow_widgets: bool,
+) -> Result<()> {
+    let present_schema = object_schema(json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "maxLength": 200 },
+            "subtitle": { "type": "string", "maxLength": 400 },
+            "layout": { "type": "string", "enum": ["stack", "grid", "split"] },
+            "blocks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 12,
+                "items": { "type": "object" }
+            }
+        },
+        "required": ["blocks"],
+        "additionalProperties": false
+    }))?;
+    let present_spec = ToolSpec::new(
+        "ui_present",
+        "Render a rich structured search-recommendation view (cards, comparison tables, timelines, galleries, narrative clusters, relation maps, metrics, or follow-up queries) referencing real item ids.",
+        Risk::Read,
+        [UI_PRESENT_SCOPE],
+        present_schema,
+    )?;
+    let port_a = Arc::clone(&port);
+    registry.register(present_spec, move |arguments, _context| {
+        let presentation = port_a.validate_presentation(arguments)?;
+        Ok(json!({
+            "ok": true,
+            "presentation": presentation,
+        }))
+    })?;
+
+    if allow_widgets {
+        let widget_schema = object_schema(json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "maxLength": 160 },
+                "summary": { "type": "string", "maxLength": 400 },
+                "html": { "type": "string", "maxLength": 48000 },
+                "css": { "type": "string", "maxLength": 16000 },
+                "js": { "type": "string", "maxLength": 32000 },
+                "item_ids": {
+                    "type": "array",
+                    "maxItems": 24,
+                    "items": { "type": "string" }
+                },
+                "height": { "type": "integer", "minimum": 120, "maximum": 900 }
+            },
+            "required": ["title", "summary", "html"],
+            "additionalProperties": false
+        }))?;
+        let widget_spec = ToolSpec::new(
+            "ui_render_widget",
+            "Render a self-contained offline HTML/CSS/SVG/JS interactive visualization widget inside a zero-network sandboxed iframe scoped only to verified item_ids.",
+            Risk::Read,
+            [UI_PRESENT_SCOPE],
+            widget_schema,
+        )?;
+        registry.register(widget_spec, move |arguments, _context| {
+            let presentation = port.validate_widget(arguments)?;
+            Ok(json!({
+                "ok": true,
+                "presentation": presentation,
+            }))
+        })?;
+    }
+
+    Ok(())
 }

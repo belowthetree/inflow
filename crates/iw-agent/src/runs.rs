@@ -845,6 +845,7 @@ fn normalise_event(event: &AgentEvent, remaining: usize) -> Option<AgentEvent> {
                 phase: None,
                 name: None,
                 ok: None,
+                presentation: None,
             })
         }
         EventType::Tool => {
@@ -863,7 +864,15 @@ fn normalise_event(event: &AgentEvent, remaining: usize) -> Option<AgentEvent> {
                     ToolPhase::Start => None,
                     ToolPhase::End => Some(event.ok.unwrap_or(false)),
                 },
+                presentation: None,
             })
+        }
+        EventType::Presentation => {
+            let payload = event.presentation.as_ref()?;
+            if !payload.is_object() {
+                return None;
+            }
+            Some(AgentEvent::presentation(payload.clone()))
         }
     }
 }

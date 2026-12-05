@@ -74,6 +74,7 @@ function makeHit(
     sourceLocator: null,
     cloudPolicy: "local_only",
     securityLevel: "normal",
+    hasSecret: false,
     ...overrides,
   };
 }

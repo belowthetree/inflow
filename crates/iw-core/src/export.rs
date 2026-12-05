@@ -19,27 +19,30 @@ use iw_pipeline::{PipelineRegistry, StageDefinition};
 
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
-    AgentSessionDetail, AgentSessionList, AgentSessionMessage, AgentSessionSummary,
-    AgentStartInput, AgentStreamEvent, ApiKeySource, BackgroundJob, CaptureFileInput,
-    CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
-    CaptureTextResult, CategorySummary, DeleteItemResult, EmbeddingDownloadCancelResult,
-    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
-    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
-    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
-    EntitySearchResult, HybridSearchHit, HybridSearchInput, HybridSearchResult,
+    AgentSearchContext, AgentSessionDetail, AgentSessionList, AgentSessionMessage,
+    AgentSessionSummary, AgentStartInput, AgentStreamEvent, ApiKeySource, AssetPreviewMeta,
+    BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureSecretInput, CaptureSecretResult,
+    CaptureTextInput, CaptureTextResult, CategorySummary, ClearSearchHistoryInput,
+    ClearSearchHistoryResult, DeleteItemResult, DeleteSearchHistoryResult,
+    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
+    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
+    EntitySearchInput, EntitySearchResult, HybridSearchHit, HybridSearchInput, HybridSearchResult,
     ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem,
     MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
     MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
     MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList, ModelListInput,
     ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
     ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
-    ParsingEngineStatus, ParsingSettings, ParsingStatus, PipelineLogEntryDetails,
-    PipelineModelInput, PipelineModelOption, PipelineModelSettings, PipelineOptionDefinition,
-    PipelineOptionKind, PipelineRunDetails, PipelineSettingValue, PipelineSettings,
-    PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails, PipelineStageSetting,
-    RevealSecretResult, SearchItemsResult, StorageSettings, StorageSource, UpdateItemInput,
-    UpdateSecretInput, WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo,
-    WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
+    ParsingEngineStatus, ParsingSettings, ParsingStatus, PinSearchHistoryInput,
+    PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption, PipelineModelSettings,
+    PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
+    PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
+    PipelineStageSetting, RecordSearchHistoryInput, RevealSecretResult, SearchHistoryEntry,
+    SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage, SearchItemsResult, StorageSettings,
+    StorageSource, UpdateItemInput, UpdateSecretInput, WhisperDownloadCancelResult,
+    WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo,
+    WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -156,6 +159,18 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     MemoryEntryPage::export_all(&config)?;
     MemoryEntryDetail::export_all(&config)?;
     MemoryFeedbackInput::export_all(&config)?;
+    // Search-First: asset previews, search context and search history.
+    AssetPreviewMeta::export_all(&config)?;
+    AgentSearchContext::export_all(&config)?;
+    SearchHistoryKind::export_all(&config)?;
+    SearchHistoryFilters::export_all(&config)?;
+    SearchHistoryEntry::export_all(&config)?;
+    SearchHistoryPage::export_all(&config)?;
+    RecordSearchHistoryInput::export_all(&config)?;
+    PinSearchHistoryInput::export_all(&config)?;
+    DeleteSearchHistoryResult::export_all(&config)?;
+    ClearSearchHistoryInput::export_all(&config)?;
+    ClearSearchHistoryResult::export_all(&config)?;
     write_index(output)
 }
 
