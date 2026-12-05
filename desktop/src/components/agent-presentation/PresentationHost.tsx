@@ -6,7 +6,7 @@ import type {
   RelationMapBlock,
 } from "../../lib/presentationTypes";
 import { parseAgentPresentation } from "../../lib/presentationTypes";
-import { getPresenterMeta, resolvePresenterKind } from "../presenters/formatRegistry";
+import { getPresenterMeta, PresenterIcon, resolvePresenterKind } from "../presenters/formatRegistry";
 import { WidgetSandboxFrame } from "./WidgetSandboxFrame";
 
 export interface PresentationHostProps {
@@ -209,7 +209,8 @@ function renderBlock(
                   <div className="pres-card-body">
                     <div className="pres-card-top">
                       <span className={`hit-format-badge ${meta.accentClass}`}>
-                        {meta.icon} {meta.badge}
+                        <PresenterIcon meta={meta} />
+                        {meta.badge}
                       </span>
                       {entry.badge ? (
                         <span className="pres-rec-badge">{entry.badge}</span>
@@ -221,7 +222,7 @@ function renderBlock(
                     ) : null}
                     {resolved.hasSecret ? (
                       <p className="pres-card-secret">
-                        🔒 加密密码条目 · 点击打开详情按需本地解密
+                        加密密码条目 · 点击打开详情按需本地解密
                       </p>
                     ) : entry.highlight ? (
                       <p className="pres-card-highlight">{entry.highlight}</p>

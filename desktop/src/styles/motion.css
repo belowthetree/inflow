@@ -1,0 +1,16 @@
+/* 动效克制：prefers-reduced-motion 全局关闭。来源 styles.css 原行 5848-5861；规范 §5 */
+
+/* ============================================================
+   动效克制（规范 §5）：prefers-reduced-motion 下关闭全部动画与过渡
+   ============================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

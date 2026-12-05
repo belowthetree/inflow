@@ -1,0 +1,59 @@
+/* 主题变量 · 石墨（深色）。来源 styles.css 原行 4215-4271；规范 §2.3。入口中紧随 tokens 之后导入 */
+
+/* ============================================================
+   深色主题「石墨」（data-theme="dark"）
+   近黑底 + 近白强调；由 lib/theme.ts 切换。
+   ============================================================ */
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0c0e;
+  --bg-2: #15171a;
+  --bg-soft: #0f1013;
+  --rail: rgba(17, 18, 21, 0.82);
+  --panel: #141518;
+  --panel-2: #1b1d21;
+  --panel-3: #0f1013;
+  --panel-muted: #1b1d21;
+  --glass: rgba(20, 21, 24, 0.72);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --ink: #eceef1;
+  --ink-soft: #a8adb7;
+  --muted: #858a94;
+  --muted-soft: #858a94;
+  --accent: #f3f4f6;
+  --accent-strong: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.07);
+  --accent-soft-2: rgba(255, 255, 255, 0.1);
+  --accent-line: rgba(255, 255, 255, 0.22);
+  --ai: #f3f4f6;
+  --ai-soft: rgba(255, 255, 255, 0.07);
+  --ai-line: rgba(255, 255, 255, 0.2);
+  --on-accent: #0b0c0e;
+  --grad: linear-gradient(180deg, #ffffff, #d9dce2);
+  --glow: rgba(255, 255, 255, 0.1);
+  --ok: #d4d4d8;
+  --ok-soft: rgba(255, 255, 255, 0.1);
+  --live: #34a853;
+  --danger-bg: rgba(234, 67, 53, 0.1);
+  --danger-line: rgba(234, 67, 53, 0.3);
+  --danger-ink: #eceef1;
+  --amber-bg: rgba(66, 133, 244, 0.16);
+  --amber-line: rgba(66, 133, 244, 0.4);
+  --amber-ink: #8ab4f8;
+  --shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.03),
+    0 12px 30px -20px rgba(0, 0, 0, 0.9);
+  --shadow-2: 0 34px 80px -34px rgba(0, 0, 0, 0.95),
+    0 0 0 1px rgba(255, 255, 255, 0.04);
+  --ring: linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.08));
+  --mark: rgba(255, 255, 255, 0.12);
+  --scroll: rgba(255, 255, 255, 0.2);
+  --grid: rgba(255, 255, 255, 0.035);
+  --orb-1: rgba(255, 255, 255, 0.05);
+  --orb-2: rgba(255, 255, 255, 0.035);
+  --orb-3: rgba(255, 255, 255, 0.03);
+  --logo-bg: #f3f4f6;
+  --logo-ink: #0b0c0e;
+}

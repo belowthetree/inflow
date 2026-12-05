@@ -1,0 +1,285 @@
+/* 侧栏、工作区页签、运行模式状态点。来源 styles.css 原行 2373-2654 */
+
+/* ---------- 双页签工作台与新版设置 ---------- */
+
+[hidden] {
+  display: none !important;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.sidebar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 24px 16px 18px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  background: var(--bg-soft);
+  border-right: 1px solid var(--line);
+}
+
+.sidebar .brand {
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.sidebar .brand-title {
+  color: var(--ink);
+  font-size: 17px;
+  letter-spacing: -0.01em;
+}
+
+.sidebar .brand-subtitle {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.local-first-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 27px 4px 25px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.local-first-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.local-first-note strong,
+.local-first-note small {
+  display: block;
+}
+
+.local-first-note strong {
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.local-first-note small {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.primary-nav {
+  min-height: 0;
+}
+
+.workspace-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.workspace-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: var(--ink-soft);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.workspace-tab:hover {
+  color: var(--ink);
+  background: var(--panel);
+}
+
+.workspace-tab.is-active {
+  color: var(--accent-strong);
+  border-color: transparent;
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.workspace-tab:focus-visible,
+.sidebar-action:focus-visible {
+  outline-color: var(--accent);
+}
+
+.nav-icon {
+  flex: 0 0 auto;
+}
+
+.active-tab-mark {
+  position: absolute;
+  right: 10px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* 底部三列图标按钮（规范 §6.2）：图标 + 11px 文字；运行模式状态块跨整行。
+   折叠态在 drawer.css 里恢复为纵向单列。 */
+.sidebar-footer {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-top: auto;
+  padding-top: 20px;
+}
+
+.sidebar-action {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 11px;
+  text-align: center;
+  transition: background 140ms var(--ease), color 140ms var(--ease);
+}
+
+.sidebar-action:hover {
+  color: var(--ink);
+  background: var(--panel);
+}
+
+.sidebar-action .task-badge {
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  min-width: 17px;
+  height: 17px;
+  line-height: 17px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+}
+
+.runtime-status {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 14px 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+/* 运行模式状态点：在线=绿（--live），带 2.6s 脉冲（规范 §5） */
+.runtime-dot {
+  position: relative;
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--live);
+}
+
+.runtime-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--live);
+  opacity: 0.35;
+  animation: live-pulse 2.6s var(--ease) infinite;
+}
+
+@keyframes live-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.35;
+  }
+  70%,
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.runtime-status-mock .runtime-dot {
+  background: var(--amber-ink);
+}
+
+.runtime-status-mock .runtime-dot::after {
+  background: var(--amber-ink);
+  animation: none;
+  opacity: 0;
+}
+
+.runtime-copy {
+  min-width: 0;
+}
+
+.runtime-copy strong,
+.runtime-copy small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-copy strong {
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.runtime-copy small {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.app-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.app-stage .dev-banner {
+  padding: 8px 24px;
+  font-size: 11px;
+}
+
+.agent-tab-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+

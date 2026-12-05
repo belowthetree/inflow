@@ -53,6 +53,32 @@ const SPLIT_MODES: Array<{ id: ResultSplitMode; label: string }> = [
   { id: "local", label: "全部本地结果" },
 ];
 
+/** 快速浏览三卡的线性图标（24×24 viewBox，描边风格，中性色块内使用）。 */
+const BROWSE_GLYPHS = {
+  all: "M12 4l8 4.5-8 4.5-8-4.5zM4 13l8 4.5 8-4.5",
+  categories:
+    "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
+  narratives:
+    "M12 6.8C10.4 5.2 7.9 4.6 4.5 4.6v13.2c3.4 0 5.9.6 7.5 2.2 1.6-1.6 4.1-2.2 7.5-2.2V4.6c-3.4 0-5.9.6-7.5 2.2zM12 6.8v13.2",
+} as const;
+
+function BrowseGlyph({ path }: { path: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={path} />
+    </svg>
+  );
+}
+
 /**
  * Search-First 统一主页：
  * - 单一稳定组件树，保证 `<SearchHeroBar>` 在 `idle → live → agent → browse`
@@ -162,20 +188,32 @@ export function SearchHomePage({
             <div className="search-quick-browse" aria-label="快速浏览本地信息库">
               <button
                 type="button"
-                className="quick-browse-btn"
+                className="quick-browse-card"
                 onClick={() => openBrowseTab("all")}
               >
-                全部条目
+                <span className="quick-browse-icon" aria-hidden="true">
+                  <BrowseGlyph path={BROWSE_GLYPHS.all} />
+                </span>
+                <span className="quick-browse-text">
+                  <strong>全部条目</strong>
+                  <small>文本与文件</small>
+                </span>
                 {library.loadedOnce ? (
                   <span className="quick-browse-count">{library.total}</span>
                 ) : null}
               </button>
               <button
                 type="button"
-                className="quick-browse-btn"
+                className="quick-browse-card"
                 onClick={() => openBrowseTab("categories")}
               >
-                分类浏览
+                <span className="quick-browse-icon" aria-hidden="true">
+                  <BrowseGlyph path={BROWSE_GLYPHS.categories} />
+                </span>
+                <span className="quick-browse-text">
+                  <strong>分类浏览</strong>
+                  <small>按类别</small>
+                </span>
                 {collections.categoriesState === "ready" ? (
                   <span className="quick-browse-count">
                     {collections.categories.length}
@@ -184,10 +222,16 @@ export function SearchHomePage({
               </button>
               <button
                 type="button"
-                className="quick-browse-btn"
+                className="quick-browse-card"
                 onClick={() => openBrowseTab("narratives")}
               >
-                叙事浏览
+                <span className="quick-browse-icon" aria-hidden="true">
+                  <BrowseGlyph path={BROWSE_GLYPHS.narratives} />
+                </span>
+                <span className="quick-browse-text">
+                  <strong>叙事浏览</strong>
+                  <small>按主题</small>
+                </span>
                 {collections.narrativesState === "ready" ? (
                   <span className="quick-browse-count">
                     {collections.narratives.length}

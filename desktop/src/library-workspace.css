@@ -1,16 +1,14 @@
 /*
  * 文件检索三视图（全部 / 分类 / 叙事）。
  *
- * 所有规则都收敛在 `.library-workspace` 子树内（以 `--library-*` 局部变量
- * 补充原型的紫/绿点缀），不改 styles.css 中 Agent、任务中心与设置的既有
- * 规则；颜色继续走全局暖纸/暖夜主题变量。
+ * 所有规则都收敛在 `.library-workspace` 子树内，颜色走全局晨雾/石墨主题
+ * 变量；装饰性紫/绿点缀已按设计规范移除（彩色只出现在品牌标、格式图标、
+ * 缩略图与状态点四处），仅保留叙事状态所需的语义绿。
  */
 
 .library-workspace {
-  --library-purple: #806c8d;
-  --library-purple-soft: #f0eaf2;
-  --library-green: #61785c;
-  --library-green-soft: #e9efe4;
+  /* 叙事状态语义绿：成功/就绪（深色用亮绿保证对比度） */
+  --library-ok: #188038;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -22,10 +20,7 @@
 }
 
 [data-theme="dark"] .library-workspace {
-  --library-purple: #c0a9ca;
-  --library-purple-soft: #332a36;
-  --library-green: #a2b99a;
-  --library-green-soft: #293226;
+  --library-ok: #81c995;
 }
 
 .library-workspace :focus-visible {
@@ -329,16 +324,6 @@
   height: 13px;
 }
 
-.library-category-button:nth-child(3n) .library-category-glyph {
-  background: var(--library-green-soft);
-  color: var(--library-green);
-}
-
-.library-category-button:nth-child(4n) .library-category-glyph {
-  background: var(--library-purple-soft);
-  color: var(--library-purple);
-}
-
 .library-category-name {
   min-width: 0;
   flex: 1;
@@ -545,7 +530,7 @@
   gap: 6px;
   min-width: 0;
   overflow: hidden;
-  color: var(--library-purple);
+  color: var(--ink-soft);
   font-size: 10px;
   font-weight: 620;
   text-overflow: ellipsis;
@@ -566,7 +551,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--library-green);
+  color: var(--library-ok);
   font-size: 9.5px;
   white-space: nowrap;
 }

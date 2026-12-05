@@ -1,0 +1,287 @@
+/* Agent 深度推荐面板：入口横幅、推荐卡、步骤、追问、引用。来源 search-workspace.css 原行 1047-1300；规范 §6.6/§6.8 */
+
+/* ---------- Agent 深度推荐面板（Perplexity / AI Overview） ---------- */
+
+/* Agent 推荐卡：圆角 20、--line 边框、阴影 2、顶部柔光；
+   左上/右下 1px AI 渐变描边（规范 §4/§6.6） */
+.agent-recommend-card {
+  position: relative;
+  background: linear-gradient(180deg, var(--accent-soft-2), transparent 120px),
+    var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 14px 18px;
+  box-shadow: var(--shadow-2);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agent-recommend-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    var(--ai-line) 0%,
+    transparent 30%,
+    transparent 70%,
+    var(--ai-line) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.agent-recommend-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.agent-recommend-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* Agent 卡标题 15.5px/650（规范 §6.6） */
+.agent-recommend-title h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+}
+
+/* 卡头强调块 38×38（规范 §6.8）；CTA 横幅里的同名块为 36×36（results.css） */
+.agent-recommend-title .agent-sparkle {
+  width: 38px;
+  height: 38px;
+}
+
+.agent-recommend-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.agent-recommend-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.widget-toggle-pill {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-muted);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.widget-toggle-pill.is-on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.agent-inline-notice {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-line);
+  color: var(--amber-ink);
+  font-size: 12.5px;
+}
+
+.agent-steps-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+  padding: 8px 12px;
+}
+
+.agent-steps-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  font-weight: 500;
+  padding: 0;
+}
+
+.agent-steps-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-steps-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.step-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.step-name {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.agent-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.agent-followup-bubble {
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: var(--panel-muted);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.followup-badge {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.agent-answer-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agent-answer-turn.is-unavailable {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+  border: 1px dashed var(--line-strong);
+}
+
+.agent-streaming-placeholder {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.agent-citations-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-citations-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.agent-citations-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.citation-pill {
+  border: 1px solid var(--line);
+  background: var(--panel-muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.citation-pill:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.citation-num {
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+
+.agent-followup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-followup-row {
+  display: flex;
+  gap: 8px;
+}
+
+.agent-followup-input {
+  flex: 1 1 auto;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-muted);
+  font-size: 13.5px;
+}
+
+.agent-followup-input:focus {
+  border-color: var(--accent);
+  background: var(--panel);
+  outline: none;
+}
+
+.agent-write-grant {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+}
+

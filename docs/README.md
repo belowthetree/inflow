@@ -40,7 +40,7 @@
 | [`persistent-memory-implementation.md`](persistent-memory-implementation.md) | 持久记忆实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 |
 | [`ui-provider-storage-redesign.md`](ui-provider-storage-redesign.md) | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 |
 | [`ui-multi-provider-design.md`](ui-multi-provider-design.md) | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 |
-| [`ui-design-spec.md`](ui-design-spec.md) | **已确认设计方案（待实施）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范、落地步骤与验收清单 | 改桌面界面样式、主题变量、图标配色时 |
+| [`ui-design-spec.md`](ui-design-spec.md) | **已实施（2026-12-06）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范、落地步骤与验收清单 | 改桌面界面样式、主题变量、图标配色时 |
 | [`ui-model-discovery.md`](ui-model-discovery.md) | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 |
 | [`pipeline-narrative-design.md`](pipeline-narrative-design.md) | 任务流水线实施契约：可扩展工序、Agent 分类/标签、动态无向关联、多对多叙事、设置与任务日志/结果详情 |
 

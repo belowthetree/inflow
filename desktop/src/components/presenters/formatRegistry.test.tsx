@@ -106,7 +106,7 @@ describe("formatRegistry & SearchResultFeed 多格式展示", () => {
 
     expect(screen.getByRole("region", { name: "视觉媒体聚类" })).toBeInTheDocument();
     expect(screen.getByText("相关图片（2）")).toBeInTheDocument();
-    expect(screen.getByText("密码保险箱")).toBeInTheDocument();
+    expect(screen.getByText("本地加密")).toBeInTheDocument();
     expect(screen.getByText("••••••••••••")).toBeInTheDocument();
     expect(screen.getByText("文本 + 语义")).toBeInTheDocument();
     expect(screen.getByText("tauri.app")).toBeInTheDocument();

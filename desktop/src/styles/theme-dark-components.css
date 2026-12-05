@@ -1,0 +1,127 @@
+/* 深色主题组件覆盖（石墨）。来源 styles.css 原行 4272-4396；靠 [data-theme] 更高优先级覆盖基础样式 */
+
+
+/* 选中底色随主题变量（浅色淡墨、深色淡白） */
+[data-theme="dark"] ::selection {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+[data-theme="dark"] .skeleton-card {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="dark"] .empty-state {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="dark"] .item-card:hover {
+  background: var(--panel);
+}
+
+/* 删除按钮与卡内确认沿用石墨危险色变量，避免浅色描边过亮。 */
+[data-theme="dark"] .item-delete-trigger:hover,
+[data-theme="dark"] .item-delete-trigger:focus-visible,
+[data-theme="dark"] .item-card-confirming .item-delete-trigger {
+  border-color: var(--danger-line);
+}
+
+[data-theme="dark"] .item-delete-error {
+  background: var(--panel-muted);
+}
+
+/* 类型徽标基础样式已随主题变量中性化，无需深色覆盖。 */
+
+/* 语义状态色：成功=绿（深色用亮绿保证对比度） */
+[data-theme="dark"] .task-status-succeeded {
+  background: rgba(52, 168, 83, 0.16);
+  color: #81c995;
+}
+
+[data-theme="dark"] .task-status-failed {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+[data-theme="dark"] .task-status-retry_wait {
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+}
+
+/* 聚合卡片类型徽标 */
+[data-theme="dark"] .task-type-chip-succeeded {
+  background: rgba(52, 168, 83, 0.16);
+  color: #81c995;
+}
+
+[data-theme="dark"] .task-type-chip-failed {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+[data-theme="dark"] .task-type-chip-cancelled {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+}
+
+/* 任务详情模态窗 */
+[data-theme="dark"] .task-details-backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+[data-theme="dark"] .task-details-dialog {
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .task-error {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+[data-theme="dark"] .task-row-failed {
+  border-color: var(--danger-line);
+}
+
+[data-theme="dark"] .engine-dot.is-available {
+  background: var(--live);
+}
+
+[data-theme="dark"] .error-notice-mark,
+[data-theme="dark"] .agent-error-mark {
+  background: var(--danger-bg);
+}
+
+[data-theme="dark"] .error-notice .text-button:hover {
+  background: var(--danger-bg);
+}
+
+/* 悬浮球与遮罩 */
+[data-theme="dark"] .floating-drop-status,
+[data-theme="dark"] .floating-drop-error {
+  background: rgba(27, 29, 33, 0.94);
+}
+
+[data-theme="dark"] .floating-inline-error {
+  background: var(--danger-bg);
+}
+
+[data-theme="dark"] .drop-overlay {
+  background: rgba(11, 12, 14, 0.85);
+}
+
+[data-theme="dark"] .task-center-backdrop,
+[data-theme="dark"] .settings-backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .task-center {
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="dark"] .settings-dialog {
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .agent-message-body {
+  box-shadow: none;
+}
+

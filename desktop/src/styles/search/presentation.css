@@ -1,0 +1,481 @@
+/* Track A 声明式呈现块与 Track B 离线沙箱即时视图。来源 search-workspace.css 原行 1301-1779 */
+
+/* ---------- 双轨 PresentationHost ---------- */
+
+.presentation-host {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+}
+
+.presentation-header h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.presentation-header p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.presentation-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.presentation-blocks.is-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.pres-block-heading {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.pres-callout {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+}
+
+.pres-callout.is-warning {
+  border-left-color: var(--danger-ink);
+  background: var(--danger-bg);
+}
+
+.pres-callout h4 {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+}
+
+.pres-callout p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.pres-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.pres-metric-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pres-metric-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.pres-metric-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+
+.pres-metric-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pres-cards-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pres-cards-layout.is-grid,
+.pres-cards-layout.is-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.pres-item-card {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.pres-item-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.pres-card-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-soft);
+}
+
+.pres-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pres-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pres-rec-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.pres-card-title {
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.pres-card-reason {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--accent-strong);
+}
+
+.pres-card-highlight,
+.pres-card-secret {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pres-card-tags,
+.pres-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pres-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--ink-soft);
+}
+
+.pres-tag.is-cat {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.pres-item-pill {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  color: var(--accent-strong);
+}
+
+.pres-table-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--accent-strong);
+  font-weight: 600;
+  text-decoration: underline;
+  text-align: left;
+}
+
+.pres-timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-left: 2px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pres-timeline-item {
+  position: relative;
+  padding-left: 10px;
+}
+
+.pres-timeline-dot {
+  position: absolute;
+  left: -21px;
+  top: 5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.pres-timeline-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pres-timeline-date {
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.pres-timeline-content p {
+  margin: 4px 0 6px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.pres-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.pres-gallery-tile {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+}
+
+.pres-gallery-tile img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  display: block;
+}
+
+.pres-gallery-placeholder {
+  aspect-ratio: 4 / 3;
+  background: var(--bg-soft);
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pres-gallery-caption {
+  display: block;
+  padding: 7px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pres-cluster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.pres-cluster-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pres-cluster-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pres-cluster-purpose {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pres-cluster-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.pres-relation-svg {
+  width: 100%;
+  height: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.pres-edge-line {
+  stroke: var(--line-strong);
+  stroke-width: 1.6;
+}
+
+.pres-edge-label {
+  fill: var(--muted);
+  font-size: 10.5px;
+}
+
+.pres-node-box {
+  fill: var(--panel-muted);
+  stroke: var(--accent);
+  stroke-width: 1.4;
+}
+
+.pres-node.is-clickable {
+  cursor: pointer;
+}
+
+.pres-node.is-clickable:hover .pres-node-box {
+  fill: var(--accent-soft);
+}
+
+.pres-node-label {
+  fill: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pres-followup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pres-followup-chip {
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pres-followup-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* ---------- Track B 离线沙箱即时视图 ---------- */
+
+.widget-sandbox-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.widget-sandbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.widget-sandbox-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.widget-sandbox-badge {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent-strong);
+}
+
+.widget-sandbox-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.widget-sandbox-summary {
+  margin: 0;
+  padding: 8px 14px 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.widget-sandbox-note {
+  margin: 0;
+  padding: 4px 14px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.widget-sandbox-iframe {
+  width: 100%;
+  border: 0;
+  display: block;
+  background: transparent;
+}
+
+.widget-source-inspector {
+  border-top: 1px solid var(--line);
+  background: var(--panel-muted);
+  padding: 10px 14px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.widget-source-inspector pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+

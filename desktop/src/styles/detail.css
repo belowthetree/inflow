@@ -1,0 +1,223 @@
+/* 条目详情面板。来源 styles.css 原行 1002-1222 */
+
+/* ---------- 详情 ---------- */
+
+.detail-pane {
+  min-width: 0;
+  overflow-y: auto;
+  padding: 34px 40px 48px;
+  background: var(--bg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.item-detail,
+.detail-loading,
+.detail-placeholder,
+.detail-state {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.detail-topline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.detail-revision {
+  font-size: 10.5px;
+  color: var(--muted-soft);
+}
+
+.item-detail h2 {
+  margin: 12px 0 0;
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  word-break: break-word;
+}
+
+.detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.detail-security {
+  color: var(--ink-soft);
+}
+
+.tag-list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding: 0;
+}
+
+.tag-list li {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.detail-content {
+  margin-top: 24px;
+  padding: 22px 24px;
+  min-height: 140px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  font-size: 14.5px;
+  line-height: 1.85;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.detail-section {
+  margin-top: 26px;
+}
+
+.detail-section h3 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.source-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.source-grid > div {
+  background: var(--panel);
+  padding: 11px 13px;
+}
+
+.source-grid dt {
+  font-size: 10px;
+  color: var(--muted-soft);
+  margin-bottom: 3px;
+}
+
+.source-grid dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  word-break: break-word;
+}
+
+.source-location {
+  grid-column: 1 / -1;
+}
+
+.source-location code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.source-path summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--accent-strong);
+}
+
+.source-path code {
+  display: block;
+  margin-top: 4px;
+}
+
+.detail-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 34px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--muted-soft);
+}
+
+.detail-footer code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.detail-placeholder {
+  min-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--muted);
+}
+
+.detail-placeholder-mark {
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted-soft);
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 16px;
+}
+
+.detail-placeholder h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 620;
+  color: var(--ink-soft);
+}
+
+.detail-placeholder p {
+  margin: 7px 0 0;
+  font-size: 12px;
+}
+
+.detail-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.detail-loading .skeleton-line {
+  height: 12px;
+  width: 94%;
+}
+
+.detail-loading .skeleton-line-title {
+  height: 28px;
+  width: 62%;
+}
+

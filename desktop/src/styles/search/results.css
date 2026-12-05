@@ -1,0 +1,195 @@
+/* 吸顶搜索头、结果画布、实体直达条、工具栏与视图切换。来源 search-workspace.css 原行 868-1046；规范 §6.5/§6.9 */
+
+/* ---------- 活动态：吸顶搜索头 + 结果画布 ---------- */
+
+.search-home-active {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.search-sticky-header {
+  flex: 0 0 auto;
+  padding: 14px 24px 12px;
+  background: var(--glass);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(20px) saturate(140%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.search-browse-bar {
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.search-browse-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.search-browse-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.entity-quick-strip {
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+}
+
+.entity-strip-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.entity-strip-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.entity-chip {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.entity-chip.is-active,
+.entity-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.entity-chip-kind {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.entity-chip-count {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.search-results-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 24px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll) transparent;
+}
+
+.search-results-canvas > * {
+  width: 100%;
+  max-width: 960px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.search-results-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.search-hit-summary {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* 分段控件：胶囊形；选中态 --accent-soft 底 + --accent-line 内描边 + --accent 字（规范 §6.10） */
+.search-split-tabs,
+.view-mode-switcher {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-3);
+  gap: 2px;
+}
+
+.search-split-tab,
+.view-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-weight: 500;
+  transition: background 150ms var(--ease), color 150ms var(--ease);
+}
+
+.search-split-tab.is-active,
+.view-mode-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  font-weight: 600;
+}
+
+/* Agent 入口横幅：圆角 16、AI 虚线边、面板底（规范 §6.6） */
+.agent-cta-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  border: 1px dashed var(--ai-line);
+  background: var(--panel);
+}
+
+.agent-cta-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+/* 入口图标：36×36 强调色块（与格式图标块同语言） */
+.agent-sparkle {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 16px;
+  display: grid;
+  place-items: center;
+}
+

@@ -16,78 +16,127 @@ export type PresenterKind =
   | "document"
   | "note";
 
+export type PresenterIconTone = "red" | "green" | "blue" | "neutral";
+
 export interface FormatPresenterMeta {
   kind: PresenterKind;
   badge: string;
-  icon: string;
+  /** SVG 路径数据（24×24 viewBox，描边风格，颜色由容器 color 决定） */
+  iconPath: string;
+  /** 图标块色相（规范 §2.5）：红=敏感、绿=媒体、蓝=结构化、中性=默认 */
+  tone: PresenterIconTone;
   accentClass: string;
+}
+
+/**
+ * 格式图标：实心色块 + 白色（或中性）描边图形（规范 §2.5）。
+ * 颜色映射严格按规范 §2.5：PDF/密码=红，音频/表格=绿，图片/Markdown/文本=蓝；
+ * 未列出的格式（视频/JSON/网页/文档/笔记）用中性块——彩色只出现在品牌标、
+ * 格式图标、缩略图与状态点四处。
+ */
+export function PresenterIcon({
+  meta,
+  className,
+}: {
+  meta: FormatPresenterMeta;
+  className?: string;
+}) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={meta.iconPath} />
+    </svg>
+  );
 }
 
 const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   secret: {
     kind: "secret",
-    badge: "密码保险箱",
-    icon: "🔒",
+    badge: "本地加密",
+    iconPath: "M7 10.5V7.5a5 5 0 0 1 10 0v3M5.5 10.5h13v9.5h-13zM12 14v2.5",
+    tone: "red",
     accentClass: "fmt-secret",
   },
   image: {
     kind: "image",
     badge: "图片",
-    icon: "🖼",
+    iconPath:
+      "M4.5 5.5h15v13h-15zM4.5 15.5l4.2-4.2 3 3 3.8-4.8 4 6M9.2 8.3a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8",
+    tone: "blue",
     accentClass: "fmt-image",
   },
   audio: {
     kind: "audio",
     badge: "音频",
-    icon: "♪",
+    iconPath: "M4 10v4M8 7.5v9M12 4.5v15M16 7.5v9M20 10v4",
+    tone: "green",
     accentClass: "fmt-audio",
   },
   video: {
     kind: "video",
     badge: "视频",
-    icon: "▶",
+    iconPath: "M9 6.2l9.2 5.8L9 17.8z",
+    tone: "neutral",
     accentClass: "fmt-video",
   },
   pdf: {
     kind: "pdf",
     badge: "PDF",
-    icon: "📄",
+    iconPath: "M6.5 3.5h8l3.5 3.5v13.5h-11.5zM14.5 3.5V7h3.5M9.5 12.5h5M9.5 16h5",
+    tone: "red",
     accentClass: "fmt-pdf",
   },
   excel: {
     kind: "excel",
     badge: "表格",
-    icon: "▦",
+    iconPath: "M4.5 5.5h15v13h-15zM4.5 10.5h15M9.5 5.5v13M14.5 5.5v13",
+    tone: "green",
     accentClass: "fmt-excel",
   },
   json: {
     kind: "json",
     badge: "JSON",
-    icon: "{}",
+    iconPath:
+      "M9.5 4.5C8.1 4.5 8.1 6 8.1 7.4c0 1.3-.7 2.1-1.9 2.1v1c1.2 0 1.9.8 1.9 2.1 0 1.4 0 2.9 1.4 2.9M14.5 4.5c1.4 0 1.4 1.5 1.4 2.9 0 1.3.7 2.1 1.9 2.1v1c-1.2 0-1.9.8-1.9 2.1 0 1.4 0 2.9-1.4 2.9",
+    tone: "neutral",
     accentClass: "fmt-json",
   },
   markdown: {
     kind: "markdown",
     badge: "Markdown",
-    icon: "MD",
+    iconPath: "M4 16.5v-9l4 4 4-4v9M16.8 7.5v6.8M14.3 11.8l2.5 2.5 2.5-2.5",
+    tone: "blue",
     accentClass: "fmt-markdown",
   },
   webpage: {
     kind: "webpage",
     badge: "网页",
-    icon: "🌐",
+    iconPath:
+      "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17M3.5 12h17M12 3.5c-2.3 2.4-2.3 14.1 0 17M12 3.5c2.3 2.4 2.3 14.1 0 17",
+    tone: "neutral",
     accentClass: "fmt-webpage",
   },
   document: {
     kind: "document",
     badge: "文档",
-    icon: "▤",
+    iconPath: "M6.5 3.5h8l3.5 3.5v13.5h-11.5zM14.5 3.5V7h3.5M9.5 12.5h5M9.5 16h5",
+    tone: "neutral",
     accentClass: "fmt-document",
   },
   note: {
     kind: "note",
     badge: "笔记",
-    icon: "✎",
+    iconPath: "M5 19l.9-3.3L15.6 6l2.4 2.4L8.3 18.1 5 19zM13.6 8l2.4 2.4",
+    tone: "neutral",
     accentClass: "fmt-note",
   },
 };
@@ -225,6 +274,11 @@ export function HitPresenterCard({
         onClick={() => onSelect(hit)}
         aria-label={`${meta.badge}：${hit.title}`}
       >
+        {variant !== "gallery" && !thumbUrl ? (
+          <span className={`hit-format-icon tone-${meta.tone}`} aria-hidden="true">
+            <PresenterIcon meta={meta} />
+          </span>
+        ) : null}
         {thumbUrl ? (
           <div className="hit-card-thumb">
             <img src={thumbUrl} alt={hit.title} loading="lazy" />
@@ -232,7 +286,7 @@ export function HitPresenterCard({
         ) : variant === "gallery" ? (
           <div className={`hit-card-cover ${meta.accentClass}`}>
             <span className="hit-cover-icon" aria-hidden="true">
-              {meta.icon}
+              <PresenterIcon meta={meta} />
             </span>
             <span className="hit-cover-badge">{meta.badge}</span>
             {hit.assetPreview ? (
@@ -246,8 +300,7 @@ export function HitPresenterCard({
         <div className="hit-card-body">
           <div className="hit-card-header">
             <span className={`hit-format-badge ${meta.accentClass}`}>
-              <span aria-hidden="true">{meta.icon}</span>
-              <span>{meta.badge}</span>
+              {meta.badge}
             </span>
             <span className={`hit-channel-badge is-${channel.tone}`}>
               {channel.label}

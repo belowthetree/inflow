@@ -1,0 +1,344 @@
+/* 向量检索设置与应用窗口进度胶囊。来源 styles.css 原行 4922-5263 */
+
+/* ---------- 向量检索设置 ---------- */
+/* 该分区内容较长（模式卡 + 模型列表 + 状态），在 860×620 弹窗里需要更紧凑的节奏；
+   下面的间距压缩全部用 #settings-panel-embedding 作用域限定，不影响其它分区。 */
+.embedding-mode {
+  border: 0;
+  padding: 0;
+  margin: 12px 0 0;
+  min-width: 0;
+}
+
+.embedding-mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.embedding-radio {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.embedding-radio:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.embedding-radio input {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.embedding-radio span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.embedding-radio small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.embedding-models {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.embedding-model-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.embedding-model-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.embedding-model-card header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.embedding-model-card h5 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.embedding-model-card header p {
+  margin: 3px 0 0;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.embedding-model-meta,
+.embedding-vector-meta {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 12px 0 0;
+}
+
+.embedding-vector-meta {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.embedding-model-meta div,
+.embedding-vector-meta div {
+  min-width: 0;
+}
+
+.embedding-model-meta dt,
+.embedding-vector-meta dt {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.embedding-model-meta dd,
+.embedding-vector-meta dd {
+  margin: 1px 0 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.embedding-model-meta a {
+  color: var(--accent-strong);
+}
+
+.embedding-model-actions,
+.embedding-vector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.embedding-vector-actions {
+  justify-content: flex-end;
+}
+
+.embedding-progress {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+}
+
+.embedding-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+
+.embedding-progress-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.embedding-vector-warning {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius-sm);
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  font-size: 12.5px;
+}
+
+.settings-success {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+/* 密度压缩：只作用于向量检索分区，其它设置分区的间距与吸底保存条保持原样。 */
+#settings-panel-embedding {
+  padding-bottom: 14px;
+}
+
+#settings-panel-embedding .settings-section-heading {
+  margin-bottom: 10px;
+}
+
+#settings-panel-embedding .settings-section-heading p {
+  margin-top: 4px;
+}
+
+#settings-panel-embedding .settings-section {
+  margin-top: 14px;
+}
+
+#settings-panel-embedding .settings-section-title {
+  margin-bottom: 6px;
+}
+
+#settings-panel-embedding .settings-hint {
+  margin: 5px 0 9px;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* 保存条在本分区改为普通 footer：860×620 下 sticky 会压住表单后半部分。 */
+#settings-panel-embedding .settings-actions {
+  position: static;
+  margin-top: 14px;
+  padding: 12px 0 2px;
+  background: none;
+}
+
+#settings-panel-embedding .embedding-model-card {
+  padding: 11px 13px;
+}
+
+#settings-panel-embedding .embedding-model-meta {
+  margin-top: 8px;
+  gap: 4px 12px;
+}
+
+#settings-panel-embedding .embedding-model-actions {
+  margin-top: 9px;
+}
+
+@media (max-width: 720px) {
+  .embedding-mode-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .embedding-model-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .embedding-vector-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ---------- 设置右上角进度胶囊 ---------- */
+/* ---------- 应用窗口右上角进度胶囊 ---------- */
+.app-progress-anchor {
+  position: fixed;
+  top: 14px;
+  right: 18px;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.app-progress-badge {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 210px;
+  padding: 8px 10px 7px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--ink-soft);
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+}
+
+.app-progress-badge:hover {
+  border-color: var(--accent-strong);
+}
+
+.app-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.app-progress-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.app-progress-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: app-progress-pulse 1.2s ease-in-out infinite;
+}
+
+.app-progress-badge strong {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--accent-strong);
+}
+
+.app-progress-badge progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--accent);
+}
+
+.app-progress-badge small {
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+@keyframes app-progress-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@media (max-width: 720px) {
+  .app-progress-anchor {
+    top: 10px;
+    right: 12px;
+  }
+
+  .app-progress-badge {
+    width: 150px;
+  }
+
+  .app-progress-badge small {
+    display: none;
+  }
+}
+

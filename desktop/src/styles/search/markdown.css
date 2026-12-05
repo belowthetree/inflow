@@ -1,0 +1,162 @@
+/* 安全 Markdown 排版。来源 search-workspace.css 原行 2399-2558 */
+
+/* ---------- 安全 Markdown 排版 ---------- */
+
+.safe-markdown {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.65;
+  font-size: 14px;
+}
+
+.md-p {
+  margin: 0;
+}
+
+.md-h1,
+.md-h2,
+.md-h3 {
+  margin: 4px 0 2px;
+  line-height: 1.35;
+}
+
+.md-h1 {
+  font-size: 16px;
+}
+
+.md-h2 {
+  font-size: 14.5px;
+}
+
+.md-h3 {
+  font-size: 13.5px;
+}
+
+.md-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-quote {
+  margin: 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--panel-muted);
+  border-radius: 0 8px 8px 0;
+}
+
+.md-quote p {
+  margin: 0;
+}
+
+.md-code-block {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-muted);
+  overflow: hidden;
+}
+
+.md-code-lang {
+  display: block;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.md-code-block pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-soft);
+}
+
+.md-link {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.md-cite-chip {
+  border: 1px solid var(--ai-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 5px;
+  padding: 0 5px;
+  margin: 0 2px;
+  font-size: 11.5px;
+  font-weight: 650;
+  vertical-align: baseline;
+}
+
+.md-cite-chip:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.md-hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.md-table th,
+.md-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th {
+  background: var(--panel-muted);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.compact-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.danger-button {
+  border: 1px solid var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-radius: 9px;
+  padding: 6px 12px;
+  font-weight: 600;
+}
+
+.danger-button:hover:not(:disabled) {
+  background: var(--danger-ink);
+  color: var(--bg);
+}
+

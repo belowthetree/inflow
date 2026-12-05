@@ -1,0 +1,454 @@
+/* 多格式检索结果流（auto/list/grid/gallery）与命中卡片。来源 search-workspace.css 原行 1780-2135；规范 §6.7 */
+
+/* ---------- 多格式检索结果流（Auto / List / Grid / Gallery） ---------- */
+
+.local-results-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.local-results-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.local-results-heading h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.local-results-heading span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.search-degraded-banner {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-line);
+  color: var(--amber-ink);
+  font-size: 12.5px;
+}
+
+.search-empty-card {
+  background: var(--panel);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  padding: 28px 24px;
+  text-align: center;
+}
+
+.search-empty-card h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.search-empty-card p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.search-empty-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.search-feed-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skeleton-row {
+  height: 76px;
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  opacity: 0.7;
+}
+
+.skeleton-row.short {
+  width: 72%;
+}
+
+.auto-media-strip {
+  margin-bottom: 14px;
+}
+
+.auto-media-strip-header {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.auto-media-strip-row {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.auto-media-tile {
+  flex: 0 0 156px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+}
+
+.auto-media-tile img {
+  width: 100%;
+  height: 104px;
+  object-fit: cover;
+  display: block;
+}
+
+.auto-media-tile span {
+  display: block;
+  padding: 6px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-hits-layout.is-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.search-hits-layout.is-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  gap: 12px;
+}
+
+.search-hits-layout.is-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  gap: 12px;
+}
+
+/* 结果卡：圆角 16、--line 边框、shadow-1；hover 180ms 浮起 2px（规范 §6.7/§5） */
+.hit-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--shadow-1);
+  transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease),
+    transform 180ms var(--ease);
+}
+
+.hit-card:hover {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-2);
+  transform: translateY(-2px);
+}
+
+.hit-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-1);
+}
+
+.hit-card-trigger {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 14px 16px 10px;
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  width: 100%;
+}
+
+.hit-card.is-grid .hit-card-trigger,
+.hit-card.is-gallery .hit-card-trigger {
+  flex-direction: column;
+  padding: 12px 14px 10px;
+  gap: 10px;
+}
+
+/* 格式图标块：实心色块 + 白色图形（规范 §2.5/§6.7）；
+   列表 42×42 圆角 12，卡片 34×34 圆角 10 */
+.hit-format-icon {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.hit-format-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.hit-card.is-grid .hit-format-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.hit-card.is-grid .hit-format-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.hit-format-icon.tone-red {
+  background: var(--c-red);
+}
+
+.hit-format-icon.tone-green {
+  background: var(--c-green);
+}
+
+.hit-format-icon.tone-blue {
+  background: var(--c-blue);
+}
+
+.hit-format-icon.tone-neutral {
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.hit-card-thumb {
+  flex: 0 0 92px;
+  height: 70px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-soft);
+}
+
+.hit-card.is-grid .hit-card-thumb,
+.hit-card.is-gallery .hit-card-thumb {
+  width: 100%;
+  flex: 0 0 auto;
+  height: 136px;
+}
+
+.hit-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.hit-card-cover {
+  width: 100%;
+  height: 112px;
+  border-radius: 10px;
+  background: var(--panel-muted);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* 画廊封面图标：SVG 图形，按格式色调着色（缩略图允许带色彩，规范 §2.5） */
+.hit-cover-icon {
+  display: grid;
+  place-items: center;
+}
+
+.hit-cover-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+.hit-card-cover.fmt-secret .hit-cover-icon,
+.hit-card-cover.fmt-pdf .hit-cover-icon {
+  color: var(--c-red);
+}
+
+.hit-card-cover.fmt-audio .hit-cover-icon,
+.hit-card-cover.fmt-excel .hit-cover-icon {
+  color: var(--c-green);
+}
+
+.hit-card-cover.fmt-image .hit-cover-icon,
+.hit-card-cover.fmt-markdown .hit-cover-icon {
+  color: var(--c-blue);
+}
+
+.hit-card-cover.fmt-video .hit-cover-icon,
+.hit-card-cover.fmt-json .hit-cover-icon,
+.hit-card-cover.fmt-webpage .hit-cover-icon,
+.hit-card-cover.fmt-document .hit-cover-icon,
+.hit-card-cover.fmt-note .hit-cover-icon {
+  color: var(--muted);
+}
+
+.hit-cover-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.hit-cover-size {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.hit-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hit-card-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+/* 格式标签：中性胶囊；密码条目 = 红色实心标签（规范 §2.5：密码=红，
+   红底标签用 #D93025 保证白字对比度） */
+.hit-format-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.hit-format-badge svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.hit-format-badge.fmt-secret {
+  background: var(--c-red-ink);
+  color: #fff;
+}
+
+.hit-channel-badge {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: var(--panel-muted);
+  color: var(--muted);
+}
+
+.hit-channel-badge.is-hybrid {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.hit-domain {
+  color: var(--muted);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-time {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+/* 卡片标题：列表 15px/1.35 字重 600，卡片 13.5px（规范 §6.7） */
+.hit-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.hit-card.is-grid .hit-card-title {
+  font-size: 13.5px;
+}
+
+.hit-card-snippet {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 密码条目：中性掩码区（锁形强调由图标块与红色标签承担） */
+.hit-secret-mask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--panel-muted);
+  border: 1px dashed var(--line);
+}
+
+.hit-secret-dots {
+  font-family: var(--font-mono);
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.hit-secret-desc {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 12px;
+}
+
+/* 分类/标签 chip：一律中性（规范 §1：彩色只出现在四处） */
+.hit-meta-chip {
+  border: 1px solid var(--line);
+  background: var(--panel-muted);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+.hit-meta-chip.is-category {
+  background: var(--panel-3);
+  border-color: var(--line);
+  color: var(--ink-soft);
+}
+
+.hit-meta-chip:hover {
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+

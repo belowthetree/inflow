@@ -1,0 +1,70 @@
+/* 主工作台壳层、舞台底色与背景层（柔光/细网格）。来源 search-workspace.css 原行 1-68；规范 §6.1 */
+
+/* ============================================================
+   Search-First 主工作区与双轨 Agent 富呈现样式
+   主题：晨雾（浅色）/ 石墨（深色），规范 docs/ui-design-spec.md §6
+   ============================================================ */
+
+.search-app-shell {
+  height: 100%;
+  display: grid;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+  transition: grid-template-columns 180ms var(--ease);
+}
+
+.search-app-shell.has-drawer-collapsed {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+.search-app-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  /* 舞台底色：顶部径向提亮（规范 §6.1） */
+  background: radial-gradient(
+      1100px 560px at 50% -12%,
+      var(--bg-2),
+      transparent 72%
+    ),
+    var(--bg);
+}
+
+/* 背景层：三团柔光 + 40px 细网格（向边缘渐隐），不拦截指针 */
+.search-app-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(560px 380px at 12% -6%, var(--orb-1), transparent 70%),
+    radial-gradient(640px 420px at 96% 12%, var(--orb-3), transparent 72%),
+    radial-gradient(520px 520px at 50% 116%, var(--orb-2), transparent 70%),
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size:
+    auto,
+    auto,
+    auto,
+    40px 40px,
+    40px 40px;
+  -webkit-mask-image: radial-gradient(
+    120% 90% at 50% 30%,
+    #000 40%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(120% 90% at 50% 30%, #000 40%, transparent 100%);
+}
+
+/* 内容浮在背景层之上 */
+.search-app-stage > * {
+  position: relative;
+  z-index: 1;
+}
+

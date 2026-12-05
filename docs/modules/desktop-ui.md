@@ -1,8 +1,8 @@
 # 模块：桌面界面（desktop-ui）
 
 > 代码位置：`desktop/src/`
-> 相关设计：[Search-First 交互重设计](../search-first-redesign.md)、[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[界面设计规范（晨雾 / 石墨，待实施）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），点击任意结果或引用打开右侧滑出详情抽屉（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。
+> 相关设计：[Search-First 交互重设计](../search-first-redesign.md)、[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[界面设计规范（晨雾 / 石墨，2026-12-06 已实施）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），点击任意结果或引用打开右侧滑出详情抽屉（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。
 
 ## 职责与边界
 
@@ -25,7 +25,7 @@
 | `desktop/src/components/agent-presentation/{PresentationHost,WidgetSandboxFrame}.tsx` | Track A 10 类声明式视图宿主 + Track B 零信任离线沙箱 `iframe`（仅 `allow-scripts`、零联网 CSP、每实例 `nonce` `postMessage` 桥与 `allowedItemIds` 资产域隔离） |
 | `desktop/src/components/ItemDetailDrawer.tsx` | 右侧滑出条目详情抽屉：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认与 Escape 关闭 |
 | `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`iw-asset://` 受控资产 URL 构造与双轨 presentation 安全解析 |
-| `desktop/src/search-workspace.css` | Search-First 主工作区、历史抽屉、四视图结果流、双轨呈现与深浅双主题样式 |
+| `desktop/src/search-workspace.css` | Search-First 主工作区样式入口：`@import` 拆为 `styles/search/` 11 个模块（shell/drawer/home/searchbox/results/agent/presentation/feed/viewer/markdown/misc），级联顺序与原单文件一致 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（189 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts`；「允许本次写入」的勾选状态在 `useAgentStream`，发送后复位 |
 | `desktop/src/components/CaptureComposer.tsx` | 收入抽屉的普通/密码两种模式：普通模式为文本收入（标题可空、Ctrl+Enter 提交、云端开关默认关闭、保存反馈）；密码模式为「描述 + 密码」，密钥不落 localStorage、成功后立即清空且不渲染云端开关 |
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片删除按钮/内联确认/真实错误、`hasSecret` 的锁形标记（`aria-label="含密码"`，永不显示明文） |
@@ -48,7 +48,7 @@
 | `desktop/src/hooks/useLibrary.ts` | 全部/分类/叙事视图、类别过滤、列表/搜索（180ms 防抖、上限 50）/选中详情/收入状态机（文本与密码共用写后刷新路径）；引用与收入回全部视图 |
 | `desktop/src/hooks/useLibraryCollections.ts` | 分类计数与最近 200 条叙事资源；按文件页/叙事视图启停，独立错误、刷新与迟到响应失效 |
 | `desktop/src/components/library-workspace/` | `LibraryPage` 三视图组合、检索方式与标签过滤、收入抽屉；`CategorySidebar` 分类栏；`NarrativeBrowser` 叙事卡片/详情/成员读取；`SemanticHitList` 语义命中列表（相关度 + 命中片段）；`ItemDetailPanel` 详情 + 关联 + 叙事用途 + 纠错；`libraryLabels.ts` 文案过滤 |
-| `desktop/src/library-workspace.css` | 文件检索独立样式：分类三栏、全部/叙事两栏、深色主题、1100–560px 响应式与 reduced-motion |
+| `desktop/src/library-workspace.css` | 文件检索独立样式：分类三栏、全部/叙事两栏、深色主题、1100–560px 响应式与 reduced-motion；装饰性紫/绿点缀已按规范移除，仅叙事状态保留语义绿（`--library-ok`） |
 | `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
 | `desktop/src/hooks/usePipelineSettings.ts` | 设置打开时读取流水线视图与流水线模型（独立错误）、完整草稿保存、模型保存/清除、迟到读取失效与真实错误 |
 | `desktop/src/hooks/useFileDrop.ts` | 监听 Tauri 拖放事件，逐个收入并提示结果 |
@@ -64,10 +64,10 @@
 | `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 70） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
-| `desktop/src/lib/theme.ts` | 界面主题：`light`（焦糖暖纸）/ `dark`（暖夜），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
+| `desktop/src/lib/theme.ts` | 界面主题：`light`（晨雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
 | `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
 | `desktop/src/platform/tauriWindow.ts` | 运行时判定与原生拖动（浮窗固定 96×96，不再改尺寸） |
-| `desktop/src/styles.css` | 全局样式（浅色主题、导航、卡片、悬浮球） |
+| `desktop/src/styles.css` | 全局样式入口：`@import` 拆为 `styles/` 18 个模块（tokens/theme-dark/base/capture/items/detail/floating/task-center/settings-base/sidebar/agent-panel/settings-dialog/providers/theme-dark-components/pipeline/embedding/library-extras/motion），顺序即级联顺序 |
 | `desktop/src/test/setup.ts` | Vitest 初始化：jest-dom 匹配器与每例 `cleanup` |
 | `desktop/src/test/bridgeStub.ts` | 完整 `DesktopBridge` 测试桩与默认设置 |
 
@@ -75,7 +75,7 @@
 
 ### 界面结构与页签
 
-- 2026-11-30 起界面采用新视觉：扁平化卡片式，浅色为「焦糖暖纸」（`#f5f1e9` 暖纸底 + `#c07f2e` 焦糖强调），深色为「暖夜」（`#161210` 暖棕黑 + `#d69a5b` 焦糖暖光），全部颜色经 CSS 变量与 `[data-theme="dark"]` 覆盖块驱动；侧栏由墨绿渐变改为浅色扁平面板。
+- 2026-12-06 起界面视觉遵循「晨雾 / 石墨」规范（[`../ui-design-spec.md`](../ui-design-spec.md)）：浅色为冷灰白底（`#F3F5F9`）+ 墨色强调（`#0F172A`），深色为石墨底（`#0B0C0E`）+ 近白强调（`#F3F4F6`）；彩色只出现在品牌标（蓝渐变 `--logo-bg`）、格式图标（实心色块 + 白色图形）、缩略图与状态点四处，语义色为错误=红 / 警告降级=蓝 / 成功在线=绿；字体为 Segoe UI Variable Text 与 Cascadia Mono 栈；全部颜色经 CSS 变量（`styles/tokens.css` / `styles/theme-dark.css`）与 `[data-theme="dark"]` 覆盖块驱动，主题切换逻辑不变。
 - 主题切换：`lib/theme.ts` 读写 localStorage `infoworld.theme`（仅 `light`/`dark`，默认 light），`main.tsx` 与 `floating.tsx` 挂载前 `applyInitialTheme()` 防闪烁；`App` 侧栏底部有「深色模式/浅色模式」切换按钮（`aria-label` 随当前主题变化）。
 - `App` 默认页签为 `agent`；两个 `role="tab"` 按钮（`workspace-tab-agent|library`）带 `aria-selected`、`aria-controls`，仅当前页签 `tabIndex=0`，方向键/Home/End 在 `handleTabKeyDown` 中切换并移动焦点。
 - 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标只显示 `counts.running`（真正正在运行的任务数），为 0 时不显示、不再回退失败数；任务中心“进行中”页签同样显示 running 任务数，排队/待重试只进上方统计。运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
@@ -153,7 +153,7 @@
 - 条目列表 `memory-entry-list` 的每条 `memory-entry` 只渲染标题（`intent` 中文 + kind，或在没有 intent 时用 kind）与 kind / status / pinned / userConfirmed / evidenceState 徽标，**不含正文**；`memory-load-more` 只在核心返回的 `cursor !== null` 时出现，按 `{ limit, cursor }` 追加下一页。
 - 点条目 → `memoryRead(entry.ref)` → 详情 `memory-entry-content`；`nextOffset !== null` 时出现 `memory-entry-content-more`（「加载更多正文」），点击带 `offset` 再读一页并**拼接**（覆盖会丢已读内容）。反馈按钮 `memory-feedback-confirm` / `memory-feedback-reject` / `memory-feedback-pin` 都带 `expectedRevision = entry.revision`；已 pinned 时第三个按钮文案与动作改为「取消固定」/`unpin`。成功用返回的 `MemoryEntrySummary` 原地替换列表里的那一条（不重读整页），版本冲突显示「条目已被修改，请重新读取」并按当前引用自动重读该条。
 - 错误文案映射在 `lib/memoryText.ts`：`memory_not_found` →「条目不存在或已被遗忘」、`memory_suppressed` →「该主题已被遗忘」、`memory_invalid_ref` →「引用已失效」、`memory_cursor_expired` →「列表已过期，请重新加载」、`memory_confirmation_required` →「确认已过期，请重新发起」、`memory_revision_conflict` →「条目已被修改，请重新读取」；`validation_error` 按 `details.field`（`settings` / `limit` / `operation` / `action` / `confirmed_tools`）给字段级提示，未知字段与其它错误走 `describeError`。
-- 样式：`.memory-*`（开关卡片、清除确认、条目列表与徽标、详情正文 `pre`、反馈按钮）追加在 `styles.css` 末尾，沿用主题变量，深色主题自动生效。
+- 样式：`.memory-*`（开关卡片、清除确认、条目列表与徽标、详情正文 `pre`、反馈按钮）追加在 `styles/library-extras.css`（拆分前为 `styles.css` 末尾），沿用主题变量，深色主题自动生效。
 
 ### 桥接接口与实现选择
 
@@ -191,6 +191,7 @@
 - 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
 - 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
 - 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
+- 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（`PaperRing.tsx` 程序化纸色）按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化。
 
 ## 测试
 
@@ -220,6 +221,8 @@
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 43：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（描述可检索、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存） |
 | `desktop/src/bridge/TauriDesktopBridge.test.ts` | 27：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传）；记忆七命令的 command 名与参数（`update_memory_settings`/`memory_request_confirmation`/`memory_clear_behavior_history`/`memory_feedback` 的 `{ input }`、`memory_find` 缺省 `{ limit: null, cursor: null }`、`memory_read` 的 `{ reference }`（省略 offset）与 `{ reference, offset }` 翻页）、`memory_confirmation_required` 透传，以及 `agentAsk`/`agentStart` 透传 `confirmedTools`、缺省时不新增字段 |
 
+2026-12-06 UI 视觉重构验证：`npm test` **30 文件 / 376 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0（仅既有 Tauri dynamic-import 警告）；Vite dev server + Chrome 无头 CDP 截图核对浅色主页、深色主页、检索态三视图（截图在 `tmp/uicheck/`，临时产物）：玻璃搜索框与渐变环、快捷浏览三卡、三列底部栏、绿状态点脉冲、格式图标 §2.5 配色与全中性按钮均与规范一致。未运行 `scripts\check.cmd` 与 Rust 测试（本轮只改前端与文档）。
+
 2026-12-05 记忆 UI 落地验证：`npm test` **27 文件 / 367 passed / 0 failed**（新增 `MemorySettingsSection.test.tsx` 15 项；`AgentPanel.test.tsx` +2、`SettingsDialog.test.tsx` +1），`npm run typecheck` exit 0。未运行 `scripts\check.cmd`、`desktop/e2e` 与任何 Rust 测试（本任务只改前端）。
 
 2026-12-02 文件检索真实页面落地验证：`npm test` **20 文件 / 218 passed / 0 failed**，`npm run typecheck` 与 `npm run build` 通过（仅既有 Tauri dynamic-import 警告）；`scripts\check.cmd` workspace **1674 passed / 0 failed / 0 ignored**，桌面 Rust **20 passed**。最终 Vite 构建 + Chromium 的临时 `target/validate-library-ui.mjs` **14 项断言通过**，覆盖分类计数/过滤/类别内搜索、叙事成员、成员跳回、收入抽屉、深色主题与 760px 无横向溢出；应用脚本/console 错误为 0（另有既有 `/favicon.ico` 404，与本轮无关）。截图已在人工核对后按用户要求删除；这不是 Tauri WebView 验收。
@@ -230,6 +233,7 @@
 
 ## 变更记录
 
+- 2026-12-06（UI 视觉重构，只改前端）：按 [`../ui-design-spec.md`](../ui-design-spec.md) 落地「晨雾 / 石墨」视觉，交互与行为不变。主题：`:root` / `[data-theme="dark"]` 按规范 §2 全量替换并新增 `--bg-2/--panel-2/--panel-3/--glass/--line-2/--accent-soft-2/--accent-line/--ai-*/--on-accent/--grad/--glow/--ok/--live/--c-red/--c-red-ink/--c-green/--c-blue/--shadow-1/--shadow-2/--ring/--mark/--scroll/--grid/--orb-*/--logo-bg/--logo-ink/--font-sans/--rail-w/--ease`，旧琥珀变量重映射为蓝色语义；字体改 Segoe UI Variable Text / Cascadia Mono 栈。组件：玻璃搜索框 + 渐变描边环 + `--grad` 主按钮（§6.4）、玻璃吸顶头与 960px 内容宽（§6.5/§6.6）、结果画布与分段控件、Agent 推荐卡 20px 圆角 + 四角渐变描边 + 顶部柔光（§6.8）、结果卡 16px 圆角 + 悬停上移（§6.9）、历史抽屉与侧栏底部三列图标按钮（§6.2）、快捷浏览三卡（40×40 图标块 + 标题 + 副标题 + 等宽大数字；规范未给副标题文案，实现取事实性描述「文本与文件 / 按类别 / 按主题」）、分类速览 30px 胶囊无色点（§6.3）、状态点 `--live` 绿 + 2.6s 脉冲（§5）。格式图标：`formatRegistry` 的 `icon` emoji 改为 `iconPath` SVG 描边图形 + `tone` 色调（严格按 §2.5：PDF/密码红、音频/表格绿、图片/Markdown 蓝，视频/JSON/网页/文档/笔记中性），列表 42×42 / 网格 34×34 实心色块 + 白色图形，密码徽标文案「本地加密」红底（`#D93025`）白字，`PresentationHost` 芯片与 `FormatContentViewer` 横幅锁标改同一 SVG，移除 🔒 emoji；`formatRegistry.test.tsx` 断言同步「本地加密」。清理：`library-workspace.css` 装饰紫/绿点缀移除（叙事状态用语义绿 `--library-ok`）、悬浮球外围镀铬件中性化（纸圈本体艺术保留）、全库暖色残留清零（含 Mock 演示 widget 的 CSS 回退值）。结构：`styles.css` 按原行区间机械拆为 `styles/` 18 个模块、`search-workspace.css` 拆为 `styles/search/` 11 个模块，两个原文件改 `@import` 入口（级联顺序不变；深色变量块置于 tokens 之后保证同优先级覆盖）。涉及 `desktop/src/{styles.css,search-workspace.css,styles/**,library-workspace.css,components/presenters/{formatRegistry.tsx,formatRegistry.test.tsx,FormatContentViewer.tsx},components/agent-presentation/PresentationHost.tsx,components/search-home/SearchHomePage.tsx,bridge/MockDesktopBridge.ts,lib/theme.ts}`；验证：`npm test` **30 文件 / 376 passed / 0 failed**、`npm run typecheck`、`npm run build` exit 0，CDP 截图三视图核对（见上方验证记录）。
 - 2026-12-05：确认下一版界面样式为「晨雾」（浅色）/「石墨」（深色），并写入设计规范 [`../ui-design-spec.md`](../ui-design-spec.md)（配色变量、字体、圆角、阴影、动效、主页组件规范、落地步骤、验收清单）。本轮只写文档，未改 `desktop/src/`：现有「焦糖暖纸 / 暖夜」主题与全部组件行为不变。涉及 `docs/ui-design-spec.md`、`docs/README.md`、`docs/modules/desktop-ui.md`；验证：规范里的变量值与 HTML 参考稿逐项比对（仅第三级文字色为达到 4.5:1 对比度有意调整）、文字对比度计算、`git diff --check` → 通过；参考稿与截图已按要求删除。
 - 2026-12-05（Search-First 改版）：主窗口从「Agent 对话 / 文件检索」双页签重构为 Search-First 统一搜索工作台。新增左侧可折叠搜索历史抽屉 `SearchHistoryDrawer`（时间与置顶分组、过滤、置顶、单条二次确认删除、清空确认框、底部常驻任务中心/设置/深浅色切换/运行模式，`Ctrl+B` 快捷键），单一稳定树 `SearchHomePage` + `SearchHeroBar`（居中 Hero ⇄ 吸顶平滑过渡不断焦、中文输入法 `isComposing` 保护、`+` 快速收入普通/密码/文件、检索通道与分类/格式/标签筛选、空态「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用 `LibraryPage`）、`EntityQuickStrip`、`SearchResultFeed`（`auto` 智能图片聚类 / `list` / `grid` / `gallery` 四视图 + `formatRegistry` 按格式差异化卡片 + 密码遮罩最高优先级）、`AgentRecommendSection`（Perplexity 风格思考轨迹、安全 Markdown + 点击引用、追问与逐次复位写授权）、`PresentationHost`（Track A 10 类结构块）与 `WidgetSandboxFrame`（Track B `sandbox="allow-scripts"` 无 `allow-same-origin`、零联网 CSP、`nonce` `postMessage` 桥与 `allowedItemIds` 隔离）、`ItemDetailDrawer` + `FormatContentViewer`（图片 Lightbox / 音视频 / PDF 双视图 / JSON 树 / 表格 / 安全 Markdown）。同步升级 `DesktopBridge` / `TauriDesktopBridge` / `MockDesktopBridge` / `bridgeStub` 与 `commandContract.test.ts`（65 → 70）、`useAgentStream`（支持 `searchContext`、`toolSteps` 与 `presentation` 流式事件）。涉及 `desktop/src/{app,bridge,components/{history-drawer,search-home,presenters,agent-presentation,ItemDetailDrawer.tsx},hooks/{useAgentStream,useSearchHistory,useSearchWorkspace}.ts,lib/{agentText,assetUrl,presentationTypes}.ts,search-workspace.css,main.tsx,test/bridgeStub.ts}`；验证：`npm test` **30 文件 / 376 passed / 0 failed**（新增 `SearchHistoryDrawer.test.tsx`、`PresentationHost.test.tsx`、`formatRegistry.test.tsx` 与桥接/App Search-First 测试）、`npm run typecheck` 与 `npm run build` exit 0；真实 Windows Tauri WebView2 视觉/动画、既有 `desktop/e2e` 场景适配与 `iw-asset://` 真实媒体流式播放待实机验收。
 

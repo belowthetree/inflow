@@ -1,0 +1,53 @@
+/* 深色适配、响应式断点与动效减弱。来源 search-workspace.css 原行 2559-2612 */
+
+/* ---------- 深色主题（石墨）适配 ----------
+   强调色底上的文字一律走 --on-accent（主题变量自动处理深浅色），
+   这里只需要覆盖少量固定色值。 */
+
+/* JSON 语法着色深色亮色版（字符串=绿、数字=蓝，规范 §2.4） */
+[data-theme="dark"] .json-string {
+  color: #81c995;
+}
+
+[data-theme="dark"] .json-number {
+  color: #8ab4f4;
+}
+
+/* ---------- 响应式断点与动效减弱 ---------- */
+
+@media (max-width: 900px) {
+  .search-app-shell {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+  .search-sticky-header,
+  .search-results-canvas {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}
+
+@media (max-width: 680px) {
+  .search-app-shell {
+    grid-template-columns: 58px minmax(0, 1fr);
+  }
+  .search-hero-pill {
+    flex-wrap: wrap;
+    border-radius: 18px;
+  }
+  .search-pill-submit {
+    margin-left: auto;
+  }
+}
+
+/* 工作区级动效关闭；全局规则见 styles/motion.css */
+@media (prefers-reduced-motion: reduce) {
+  .search-app-shell,
+  .search-hero-pill,
+  .history-item,
+  .hit-card,
+  .pres-item-card,
+  .agent-recommend-card::before {
+    transition: none;
+    animation: none;
+  }
+}

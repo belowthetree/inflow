@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
 import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
+import { getPresenterMeta, PresenterIcon } from "./formatRegistry";
 import { SafeMarkdown } from "./SafeMarkdown";
 
 export interface FormatContentViewerProps {
@@ -161,7 +162,7 @@ export function FormatContentViewer({ item, runtime }: FormatContentViewerProps)
       <section className="format-viewer format-viewer-secret" aria-label="密码保险箱条目">
         <div className="format-secret-banner">
           <span className="format-secret-icon" aria-hidden="true">
-            🔒
+            <PresenterIcon meta={getPresenterMeta("secret")} />
           </span>
           <div>
             <strong>加密密码条目（本地隔离）</strong>

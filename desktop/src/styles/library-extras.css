@@ -1,0 +1,586 @@
+/* 详情关联/叙事/纠错、密码与云策略、文件检索、记忆分区、写授权。来源 styles.css 原行 5264-5847 */
+
+/* ---------- 详情：关联 / 叙事 / 分类标签纠错 ---------- */
+
+.detail-relations > p,
+.detail-narratives > p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.detail-relations ul,
+.detail-narratives ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.detail-relation-item,
+.detail-narrative-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+
+.detail-relation-item > button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.detail-relation-item > button:hover strong {
+  color: var(--accent-strong);
+}
+
+.detail-relation-item strong,
+.detail-narrative-item strong {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.detail-relation-item span,
+.detail-narrative-item > span {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.detail-relation-item b {
+  color: var(--accent-strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-narrative-item > span {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+
+.detail-narrative-item p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.detail-edit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.detail-edit form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.detail-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 14px;
+}
+
+.detail-edit-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.detail-edit-fields input {
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.detail-edit-fields input:focus {
+  border-color: var(--accent);
+}
+
+.detail-edit-fields input::placeholder {
+  color: var(--muted-soft);
+}
+
+.detail-edit-fields input:disabled {
+  background: var(--panel-muted);
+  color: var(--muted);
+}
+
+.detail-edit-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.detail-edit-error {
+  margin: 0;
+  color: var(--danger-ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.detail-edit-success {
+  margin: 0;
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* ---------- 密码显示与云策略（M3 T3.6） ---------- */
+
+.detail-secret-actions,
+.detail-secret-revealed {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-secret-revealed {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.detail-secret-value {
+  display: inline-block;
+  max-width: 100%;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-muted);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono",
+    monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.detail-secret-hint {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.detail-secret-copy-status {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--accent-strong);
+  line-height: 1.5;
+}
+
+.detail-secret-error {
+  margin: 8px 0 0;
+  color: var(--danger-ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.detail-cloud-current {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.detail-cloud-current strong {
+  margin-left: 4px;
+  color: var(--ink-soft);
+  font-weight: 650;
+}
+
+.detail-cloud-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+}
+
+.detail-cloud-toggle input {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.detail-cloud-note {
+  margin: 7px 0 0;
+  color: var(--amber-ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.detail-cloud-status {
+  margin: 7px 0 0;
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* ---------- 文件检索：检索方式、标签过滤与命中列表（M6 T6.2b） ---------- */
+
+.library-search-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.library-mode-group {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-muted);
+}
+
+.library-mode-button {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.library-mode-button:hover {
+  color: var(--ink);
+}
+
+.library-mode-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.library-mode-button[aria-pressed="true"] {
+  background: var(--panel);
+  color: var(--accent-strong);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+}
+
+.library-tag-filter {
+  width: 190px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-muted);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.library-tag-filter::placeholder {
+  color: var(--muted-soft);
+}
+
+.library-tag-filter:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft-2);
+}
+
+.library-degraded-note {
+  flex: 0 0 auto;
+  margin: 0 15px 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--amber-line);
+  border-radius: 8px;
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.item-card-score {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  margin-top: 1px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 1180px) {
+  .library-search-controls {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .library-tag-filter {
+    width: 150px;
+  }
+}
+
+/* 设置 · 记忆分区（T5.5b）：三个采集开关、清除历史与条目查看 / 反馈。 */
+.memory-settings {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 18px;
+}
+
+.memory-toggles {
+  display: grid;
+  gap: 10px;
+}
+
+.memory-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-muted);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.memory-toggle input {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.memory-toggle strong,
+.memory-toggle small {
+  display: block;
+}
+
+.memory-toggle strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.memory-toggle small {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.memory-settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.memory-settings-footer .settings-hint {
+  margin: 0;
+}
+
+.memory-block {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.memory-block h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.memory-block .settings-hint {
+  margin: 0 0 10px;
+}
+
+.memory-block-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.memory-clear-confirm {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--amber-line);
+  border-radius: 9px;
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  font-size: 11px;
+}
+
+.memory-clear-confirm p {
+  margin: 0 0 9px;
+  line-height: 1.6;
+}
+
+.memory-clear-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.memory-entry-list {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.memory-entry {
+  margin: 0;
+}
+
+.memory-entry-button {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+}
+
+.memory-entry-button:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-muted);
+}
+
+.memory-entry.is-selected .memory-entry-button,
+.memory-entry-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.memory-entry-button strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.memory-entry-button small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.memory-entry-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.memory-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.memory-detail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.memory-detail-heading h4 {
+  margin: 0;
+}
+
+.memory-entry-content {
+  max-height: 220px;
+  margin: 0 0 8px;
+  padding: 11px 13px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-muted);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.memory-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Agent 输入区的逐次写授权（T5.5b）。 */
+.agent-write-grant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+}
+
+.agent-write-grant-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.agent-write-grant-label input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.agent-write-grant small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+

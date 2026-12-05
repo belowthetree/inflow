@@ -1,0 +1,201 @@
+/* 主页 Hero 区：品牌标、标题、快速浏览、分类速览。来源 search-workspace.css 原行 481-627；规范 §6.3 */
+
+/* ---------- 搜索主页壳层（居中 Hero ⇄ 吸顶 Sticky 平滑过渡，永不失焦） ---------- */
+
+.search-home-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.search-home-shell.is-hero-idle {
+  overflow-y: auto;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 24px 64px;
+}
+
+.search-header-zone.is-centered {
+  width: min(880px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+}
+
+.search-header-zone.is-sticky {
+  flex: 0 0 auto;
+  padding: 14px 24px 12px;
+  background: var(--glass);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(20px) saturate(140%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.search-idle-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+/* 品牌标 60×60、圆角 18（规范 §6.3）；蓝色渐变底 + 白字 */
+.search-idle-logo {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: var(--logo-bg);
+  color: var(--logo-ink);
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  box-shadow: var(--shadow-card);
+}
+
+/* Hero 标题 46px/1.1、字重 700、字距 -0.025em，纯色不用渐变（规范 §6.3） */
+.search-idle-brand h1 {
+  margin: 4px 0 0;
+  font-size: 46px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.search-idle-brand p {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+
+/* 快捷浏览三卡：40×40 中性图标块 + 标题/副标题 + 右侧大号等宽数字（规范 §6.3）。
+   规范未指定副标题文案，实现时取事实性描述（文本与文件 / 按类别 / 按主题）。 */
+.search-quick-browse {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.quick-browse-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  box-shadow: var(--shadow-1);
+  transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease),
+    transform 180ms var(--ease);
+}
+
+.quick-browse-card:hover {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-2);
+  transform: translateY(-2px);
+}
+
+.quick-browse-icon {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+.quick-browse-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.quick-browse-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quick-browse-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-browse-text small {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-browse-count {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 680px) {
+  .search-quick-browse {
+    grid-template-columns: 1fr;
+  }
+}
+
+.search-idle-categories {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  max-width: 680px;
+}
+
+.idle-cat-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 分类速览胶囊：30px 高、文字 + 等宽数量、无色点（规范 §2.5/§6.3） */
+.idle-cat-chip {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-3);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: border-color 150ms var(--ease), color 150ms var(--ease);
+}
+
+.idle-cat-chip:hover {
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+
+.idle-cat-count {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+

@@ -2496,7 +2496,7 @@ function buildMockPresentation(
         })),
         height: 190,
         html: `<div class="card"><h4>分类分布</h4>${rowsHtml}</div>`,
-        css: `.card{font-family:var(--font-sans,sans-serif);color:var(--ink,#3d3527);padding:4px 2px;}h4{margin:0 0 10px;font-size:13px;}.bar-row{display:grid;grid-template-columns:84px 1fr 28px;gap:10px;align-items:center;margin:8px 0;font-size:12px;}.bar-track{height:10px;border-radius:999px;background:var(--panel-subtle,#efe7d8);overflow:hidden;}.bar-fill{height:100%;background:var(--accent,#c07f2e);border-radius:999px;}.bar-val{text-align:right;font-variant-numeric:tabular-nums;}`,
+        css: `.card{font-family:var(--font-sans,sans-serif);color:var(--ink,#14161a);padding:4px 2px;}h4{margin:0 0 10px;font-size:13px;}.bar-row{display:grid;grid-template-columns:84px 1fr 28px;gap:10px;align-items:center;margin:8px 0;font-size:12px;}.bar-track{height:10px;border-radius:999px;background:var(--panel-subtle,#edf0f6);overflow:hidden;}.bar-fill{height:100%;background:var(--accent,#14161a);border-radius:999px;}.bar-val{text-align:right;font-variant-numeric:tabular-nums;}`,
         js: `window.addEventListener("load",()=>{window.iwHost?.resize(document.body.scrollHeight + 24);});`,
       },
     });

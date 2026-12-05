@@ -1,0 +1,293 @@
+/* 快速收入（普通/密码/文件）与搜索框。来源 styles.css 原行 331-621 */
+
+/* ---------- 快速收入 ---------- */
+
+.capture-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.capture-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.capture-heading-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.capture-shortcut {
+  font-size: 10px;
+  color: var(--muted-soft);
+  letter-spacing: 0.02em;
+}
+
+/* 收入类型切换：普通 / 密码（两个 aria-pressed 按钮，键盘可达）。 */
+.capture-mode-group {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--panel-muted);
+}
+
+.capture-mode-button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.capture-mode-button.is-active {
+  background: var(--panel);
+  color: var(--accent-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.capture-mode-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.capture-secret-input {
+  width: 100%;
+  height: 34px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.capture-secret-input:focus {
+  border-color: var(--accent);
+}
+
+.capture-secret-input::placeholder {
+  color: var(--muted-soft);
+}
+
+.capture-secret-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.capture-textarea {
+  width: 100%;
+  min-height: 88px;
+  resize: vertical;
+  border: 1px solid transparent;
+  background: var(--panel-muted);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.capture-textarea::placeholder,
+.capture-title-input::placeholder,
+.quick-textarea::placeholder {
+  color: var(--muted-soft);
+}
+
+.capture-textarea:focus {
+  background: var(--panel);
+  border-color: var(--accent);
+}
+
+.capture-title-input {
+  width: 100%;
+  height: 34px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.capture-title-input:focus {
+  border-color: var(--accent);
+}
+
+.capture-cloud-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+}
+
+.capture-cloud-toggle input {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.capture-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.capture-meta {
+  flex: 1 1 auto;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.primary-button {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 15px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: var(--grad);
+  color: var(--on-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 2px 8px -3px var(--glow);
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.primary-button:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.primary-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.primary-button-small {
+  height: 30px;
+  padding: 0 13px;
+  font-size: 12px;
+}
+
+.text-button {
+  border: none;
+  background: none;
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.text-button:hover {
+  background: var(--accent-soft);
+}
+
+.ghost-button {
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ghost-button:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.field-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--danger-ink);
+  line-height: 1.45;
+}
+
+/* ---------- 搜索 ---------- */
+
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  margin: 14px 0 12px;
+  padding: 0 11px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft-2);
+}
+
+.search-icon {
+  color: var(--muted-soft);
+  flex: 0 0 auto;
+}
+
+.search-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 12.5px;
+  height: 100%;
+}
+
+.search-field input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.search-clear {
+  border: none;
+  background: var(--panel-muted);
+  color: var(--muted);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+}
+
+.search-clear:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+
