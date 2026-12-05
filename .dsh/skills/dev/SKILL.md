@@ -48,6 +48,7 @@ user-invocable: true
 | `docs/agent-history-design.md` | 历史会话：schema v4、会话列表/详情契约与分层实现 | 改会话持久化、历史列表、切换继续时 |
 | `docs/ui-provider-storage-redesign.md` | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 | 改桌面布局、设置页、数据目录时 |
 | `docs/ui-multi-provider-design.md` | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 | 改模型提供商卡片、密钥、模型行时 |
+| `docs/ui-design-spec.md` | **已确认设计方案（待实施）**：界面「晨雾 / 石墨」设计规范（配色变量、字体、圆角、阴影、动效、主页组件规范、落地步骤） | 改桌面界面样式、主题变量、图标配色时 |
 | `docs/ui-model-discovery.md` | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 | 改「获取模型」「测试连接」或端点选择时 |
 | `docs/pipeline-narrative-design.md` | 任务流水线实施契约：可扩展工序、Agent 分类/标签、动态关联、多对多叙事、设置与任务详情 | 改流水线工序、关联、叙事或流水线设置时 |
 | `docs/persistent-memory-design.md` | 持久记忆设计：数据组成、完成度与高频需求；目标核心 schema v5 + jobs schema v2 + `memory_settings` | 规划记忆、统计或完成度相关功能时 |
