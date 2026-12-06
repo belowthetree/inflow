@@ -8,16 +8,7 @@ use iw_core::IwError;
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
 #[tauri::command]
 pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口不存在。".to_string())?;
-
-    window.unminimize().map_err(|error| error.to_string())?;
-    window.show().map_err(|error| error.to_string())?;
-    window.set_focus().map_err(|error| error.to_string())?;
-    Ok(())
+    crate::tray::show_main_window(&app)
 }
 
 /// 打开 Windows 原生多选文件对话框。

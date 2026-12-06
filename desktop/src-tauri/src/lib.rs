@@ -1,6 +1,7 @@
 mod asset_protocol;
 mod commands;
 mod support;
+mod tray;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,9 +25,10 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `iw-core`
 /// 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
-/// 生命周期顺序固定：核心打开失败或 Worker 启动失败都会让 setup 失败
-/// （不伪装成功）；退出时先停止 Agent 运行，再停止 Worker 并释放
-/// `jobs.worker` 锁。`pick_files`/`open_main_window` 与主窗口/悬浮球窗口
+/// 生命周期顺序固定：核心打开失败、Worker 启动失败或系统托盘初始化失败都会让
+/// setup 失败（不伪装成功）；关闭主窗口默认隐藏到系统托盘而不退出，只有通过托盘
+/// 右键菜单触发退出才会进入真正的关闭流程（先停止 Agent 运行，再停止 Worker 并释
+/// 放 `jobs.worker` 锁）。`pick_files`/`open_main_window` 与主窗口/悬浮球窗口
 /// 是纯窗口能力，不涉及业务数据。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -50,7 +52,12 @@ pub fn run() {
             // `jobs.worker` lock) is surfaced instead of running without a
             // worker and pretending captures will be processed.
             embedded.start_worker()?;
-            app.manage(embedded);
+            app.manage(Arc::clone(&embedded));
+            app.manage(tray::ExitState::default());
+            if let Err(error) = tray::setup_tray(app.handle()) {
+                embedded.shutdown();
+                return Err(error.into());
+            }
             Ok(())
         })
         // The invoke name is derived from the function name, so the module
@@ -130,14 +137,30 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build InfoWorld desktop shell");
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            tray::handle_close_requested(app_handle, &label, &api);
+        }
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            let quitting = app_handle
+                .try_state::<tray::ExitState>()
+                .is_some_and(|state| state.is_quitting());
+            if tray::should_prevent_app_exit(code, quitting) {
+                api.prevent_exit();
+            }
+        }
+        tauri::RunEvent::Exit => {
             if let Some(core) = app_handle.try_state::<Arc<IwCore>>() {
                 // Agent runs first (cancel + wait + keep partial text), then the
                 // worker pool is joined and the process lock released.
                 core.inner().shutdown();
             }
         }
+        _ => {}
     });
 }
 
