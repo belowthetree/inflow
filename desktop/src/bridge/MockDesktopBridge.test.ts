@@ -1794,11 +1794,11 @@ describe("MockDesktopBridge", () => {
     });
     expect(firstClick.kind).toBe("instant_click");
 
-    // 5 分钟内同查询去重合并
+    // 5 分钟内同查询、同检索模式与相同筛选条件去重合并
     clock = new Date("2026-12-05T10:05:00.000Z");
     const merged = await bridge.recordSearchHistory({
       query: "Tauri",
-      searchMode: "fts",
+      searchMode: "hybrid",
       clickedItemId: "mock-seed-tauri",
       resultCount: 2,
     });
@@ -1841,6 +1841,104 @@ describe("MockDesktopBridge", () => {
       deletedId: firstClick.id,
     });
     expect((await bridge.listSearchHistory()).total).toBe(0);
+  });
+
+  it("同一轮先点击本地结果再提交 Agent 只保留一条并继承点击与置顶", async () => {
+    let clock = new Date("2026-12-05T10:00:00.000Z");
+    const bridge = new MockDesktopBridge({ seed: true, now: () => clock });
+    const clicked = await bridge.recordSearchHistory({
+      query: "Tauri",
+      searchMode: "hybrid",
+      clickedItemId: "mock-seed-tauri",
+      resultCount: 2,
+    });
+    await bridge.pinSearchHistory({ id: clicked.id, pinned: true });
+
+    clock = new Date("2026-12-05T10:05:00.000Z");
+    const started = await bridge.agentStart({
+      question: "  Tauri  ",
+      sessionId: "session-same-round",
+      searchContext: {
+        liveHitItemIds: ["mock-seed-tauri"],
+        searchMode: "hybrid",
+        allowWidgets: true,
+      },
+    });
+
+    const adoptedPage = await bridge.listSearchHistory();
+    expect(adoptedPage.total).toBe(1);
+    expect(adoptedPage.entries[0]).toMatchObject({
+      id: clicked.id,
+      kind: "agent",
+      sessionId: started.sessionId,
+      clickedItemId: "mock-seed-tauri",
+      pinned: true,
+      createdAt: clicked.createdAt,
+    });
+
+    clock = new Date("2026-12-05T10:06:00.000Z");
+    const clickedAgain = await bridge.recordSearchHistory({
+      query: "Tauri",
+      searchMode: "hybrid",
+      clickedItemId: "mock-seed-tauri",
+      resultCount: 3,
+    });
+    expect(clickedAgain).toMatchObject({
+      id: clicked.id,
+      kind: "agent",
+      sessionId: started.sessionId,
+      clickedItemId: "mock-seed-tauri",
+      resultCount: 3,
+    });
+    expect((await bridge.listSearchHistory()).total).toBe(1);
+  });
+
+  it("同一轮先提交 Agent 再点击本地结果仍保留会话且不同 Agent 会话不互并", async () => {
+    let clock = new Date("2026-12-05T10:00:00.000Z");
+    const bridge = new MockDesktopBridge({ seed: true, now: () => clock });
+    const firstAgent = await bridge.agentStart({
+      question: "Tauri",
+      sessionId: "session-first",
+      searchContext: {
+        liveHitItemIds: ["mock-seed-tauri"],
+        searchMode: "hybrid",
+        allowWidgets: true,
+      },
+    });
+    const agentPage = await bridge.listSearchHistory();
+    const agentEntry = agentPage.entries[0];
+
+    clock = new Date("2026-12-05T10:03:00.000Z");
+    const mergedClick = await bridge.recordSearchHistory({
+      query: "Tauri",
+      searchMode: "hybrid",
+      clickedItemId: "mock-seed-tauri",
+      resultCount: 4,
+    });
+    expect(mergedClick).toMatchObject({
+      id: agentEntry.id,
+      kind: "agent",
+      sessionId: firstAgent.sessionId,
+      clickedItemId: "mock-seed-tauri",
+      createdAt: agentEntry.createdAt,
+    });
+    expect((await bridge.listSearchHistory()).total).toBe(1);
+
+    clock = new Date("2026-12-05T10:04:00.000Z");
+    const secondAgent = await bridge.agentStart({
+      question: "Tauri",
+      sessionId: "session-second",
+      searchContext: {
+        liveHitItemIds: ["mock-seed-tauri"],
+        searchMode: "hybrid",
+        allowWidgets: true,
+      },
+    });
+    const separatePage = await bridge.listSearchHistory();
+    expect(separatePage.total).toBe(2);
+    expect(separatePage.entries.map((entry) => entry.sessionId).sort()).toEqual(
+      [firstAgent.sessionId, secondAgent.sessionId].sort(),
+    );
   });
 });
 

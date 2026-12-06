@@ -20,7 +20,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 - **持久记忆**：组成/完成度/7-30-90 天需求、条目/修订/证据、一次性令牌遗忘、pin、快照、outbox、完整性检查；**行为采集默认开启、不存 query 文本**（可在设置里关闭）、无历史回填；agent 可在用户逐次确认后写 candidate 条目（`memory_upsert` / `memory_feedback`，只允许 preference / note 与 confirm / pin）；检索可按 active demand 加权（默认关）、会话后可生成候选偏好（默认关）；桌面「记忆」分区可开关、清除行为历史、查看条目并 confirm / reject / pin。经 CLI/MCP/Agent/桌面使用。
 - **CLI**：`infoworld` 二进制，18 个顶级 / 37 个叶子命令，`--json` 稳定信封与退出码 0–5；`add*` 在任务 pending 时提示运行 `process` 或启动桌面。
 - **MCP**：`infoworld mcp serve --stdio`，17 个工具（13 个 info + 4 个只读 memory；含任务详情、流水线设置读/写、叙事与关联读取、分类/标签/叙事实体语义检索），读写/提问/LLM/记忆权限分别显式开关；stdout 只走协议，越权返回结构化拒绝。
-- **桌面**：68 个数据 command + 2 个窗口 command 与 `iw-asset://` 受控资产协议直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口采用 Search-First 搜索主页（居中搜索框、实时文本+向量多格式多视图检索、Enter 触发 Perplexity 风格 Agent 深度推荐与双轨富呈现）、左侧可折叠搜索历史抽屉（底部固定任务中心/设置/主题切换）、右侧多格式条目详情抽屉（含密码按需解密与云策略切换），空态可一键展开完整三视图本地信息库；保留悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
+- **桌面**：68 个数据 command + 2 个窗口 command 与 `iw-asset://` 受控资产协议直连 `iw-core`，ts-rs 生成类型是唯一 DTO 来源；主窗口采用 Search-First 搜索主页（居中搜索框、实时文本+向量多格式多视图检索、Enter 触发 Perplexity 风格 Agent 深度推荐与双轨富呈现）、左侧可折叠搜索历史抽屉（同轮本地点击与 Agent 提交在十分钟内跨类型合并，保留会话恢复；底部固定任务中心/设置/主题切换）、右侧多格式条目详情抽屉（含密码按需解密与云策略切换），空态可一键展开完整三视图本地信息库；保留悬浮球与原生文件拖放；浏览器预览使用明确标识的内存 Mock。
 
 ## 开发与运行
 

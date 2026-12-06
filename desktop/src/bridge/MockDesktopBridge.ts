@@ -636,20 +636,18 @@ export class MockDesktopBridge implements DesktopBridge {
     }
     const nowDate = this.now();
     const nowIso = nowDate.toISOString();
-    const searchMode = input.searchMode?.trim() || "hybrid";
+    const searchMode = input.searchMode?.trim().toLowerCase() || "hybrid";
     const filters: SearchHistoryFilters = cloneSearchFilters(input.filters);
     const resultCount = Math.max(0, input.resultCount ?? 0);
-    const tenMinutesMs = 10 * 60 * 1000;
 
-    const existing = this.searchHistory.find(
-      (entry) =>
-        entry.kind === "instant_click" &&
-        entry.query === query &&
-        nowDate.getTime() - new Date(entry.updatedAt).getTime() <= tenMinutesMs,
+    const existing = this.findRecentSearchHistory(
+      query,
+      searchMode,
+      filters,
+      nowDate,
+      ["agent", "instant_click"],
     );
     if (existing) {
-      existing.searchMode = searchMode;
-      existing.filters = filters;
       existing.clickedItemId = input.clickedItemId ?? existing.clickedItemId;
       existing.resultCount = resultCount;
       existing.updatedAt = nowIso;
@@ -737,31 +735,78 @@ export class MockDesktopBridge implements DesktopBridge {
     if (!query) {
       return;
     }
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const normalizedMode = searchMode.trim().toLowerCase();
+    const normalizedFilters = cloneSearchFilters(filters);
+    const normalizedCount = Math.max(0, resultCount);
     const existing = this.searchHistory.find(
       (entry) => entry.kind === "agent" && entry.sessionId === sessionId,
     );
     if (existing) {
-      existing.query = query;
-      existing.searchMode = searchMode;
-      existing.filters = cloneSearchFilters(filters);
-      existing.resultCount = Math.max(0, resultCount);
+      if (normalizedCount > 0) {
+        existing.resultCount = normalizedCount;
+      }
       existing.updatedAt = nowIso;
       return;
     }
+
+    const adopted = this.findRecentSearchHistory(
+      query,
+      normalizedMode,
+      normalizedFilters,
+      nowDate,
+      ["instant_click"],
+    );
+    if (adopted) {
+      adopted.kind = "agent";
+      adopted.sessionId = sessionId;
+      if (normalizedCount > 0) {
+        adopted.resultCount = normalizedCount;
+      }
+      adopted.updatedAt = nowIso;
+      return;
+    }
+
     this.searchHistory.unshift({
       id: this.nextId(),
       query,
       kind: "agent",
-      searchMode,
-      filters: cloneSearchFilters(filters),
+      searchMode: normalizedMode,
+      filters: normalizedFilters,
       sessionId,
       clickedItemId: null,
-      resultCount: Math.max(0, resultCount),
+      resultCount: normalizedCount,
       pinned: false,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+  }
+
+  private findRecentSearchHistory(
+    query: string,
+    searchMode: string,
+    filters: SearchHistoryFilters,
+    now: Date,
+    kinds: SearchHistoryEntry["kind"][],
+  ): SearchHistoryEntry | undefined {
+    const filtersJson = JSON.stringify(filters);
+    const tenMinutesMs = 10 * 60 * 1000;
+    return this.searchHistory
+      .filter(
+        (entry) =>
+          kinds.includes(entry.kind) &&
+          entry.query === query &&
+          entry.searchMode === searchMode &&
+          JSON.stringify(entry.filters) === filtersJson &&
+          now.getTime() - new Date(entry.updatedAt).getTime() <= tenMinutesMs,
+      )
+      .sort(
+        (left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          right.createdAt.localeCompare(left.createdAt) ||
+          right.id.localeCompare(left.id),
+      )[0];
   }
 
   async getMemorySettings(): Promise<MemorySettingsView> {

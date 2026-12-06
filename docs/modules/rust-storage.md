@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**schema v7 已交付（2026-12-05）**。在 v6 之上新增 Search-First 搜索历史表 `search_history`（统一记录 `agent` 与 `instant_click` 历史，支持 10 分钟去重、置顶排序与独占会话级联删除）及 `agent_messages.presentation_json` 可选列，并提供 v6 → v7 幂等迁移与历史 `agent_sessions` 回填。v6 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**schema v7 已交付（2026-12-05）；2026-12-06 起同轮搜索跨类型合并**。在 v6 之上新增 Search-First 搜索历史表 `search_history`（统一记录 `agent` 与 `instant_click` 历史，支持同轮 10 分钟跨 kind 去重、置顶排序与独占会话级联删除）及 `agent_messages.presentation_json` 可选列，并提供 v6 → v7 幂等迁移与历史 `agent_sessions` 回填。v6 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -18,7 +18,7 @@
 | 路径 | 作用 |
 | --- | --- |
 | `src/schema.rs` | 全库唯一当前 DDL（38 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=7`、v1–v6 升级与流水线/关系/叙事/实体向量/条目向量/保险箱/搜索历史表 |
-| `src/search_history.rs` | 搜索历史存储原语（schema v7）：`record_instant_click`（10 分钟去重合并）、`upsert_agent_search`、`list_page`（置顶优先/关键词过滤）、`set_pinned`、`delete_entry` 与 `clear_entries`（级联清理独占 `agent_sessions`） |
+| `src/search_history.rs` | 搜索历史存储原语（schema v7）：`record_instant_click` / `upsert_agent_search`（同轮 10 分钟跨 kind 合并）、`list_page`（置顶优先/关键词过滤）、`set_pinned`、`delete_entry` 与 `clear_entries`（级联清理独占 `agent_sessions`） |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
 | `src/search.rs` | 查询分词与安全化、trigram MATCH 与 LIKE 两条路径、片段生成、过滤器 SQL |
@@ -46,6 +46,12 @@
 - 时间戳：所有 `*_at` 列存 **UTC 微秒整数**，`db::ts_to_micros` / `ts_from_micros` 是唯一换算点。`iw_domain::validate::utc_now()` 返回微秒对齐时间，所以域对象落库再读回是精确相等的。
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
+
+### 搜索历史（schema v7）
+
+- `record_instant_click` 以 trim 后的 query、规范化 `search_mode` 与完整 `filters_json` 精确匹配最近 `updated_at` 在十分钟滑动窗口内的 `agent` 或 `instant_click` 行，原地更新点击条目、结果数和时间；命中 Agent 行时保留 kind、session、置顶与创建时间，不再产生一条同关键词的“本地检索”。
+- `upsert_agent_search` 先按 `kind='agent' + session_id` 更新本 session；没有本 session 行时，才可按相同十分钟窗口与匹配键采纳最近的 `instant_click`，将其改为 Agent 并绑定 session，同时保留 id、clicked item、pinned 与 created_at。不同 Agent session 互不采纳或改绑；窗口外、不同 query/mode/filters 新建记录。
+- 该规则只影响新写入，schema 仍为 v7；既有重复行不做启发式迁移。删除/清空采纳后的历史仍按 session 级联清理独占 Agent 会话，不触碰条目库或持久记忆。
 
 ### schema v6（`PRAGMA user_version = 6`）
 
@@ -183,6 +189,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | `src/item_vectors.rs` 单测 + `iw-storage/tests/item_vectors.rs` | 4 + 17 | `mean_normalized`（空集/宽度不一致/零向量/非有限 → `None`、范数为 1）、入参校验错误码与 `details["field"]`、往返与身份过滤、`exclude_item_id` / `limit` / `min_similarity`、软删除与 secret 条目不返回、损坏 BLOB 行跳过、按身份计数、硬删除级联、`item_text_hash` 稳定性；`usage_counts` 与逐 key `usage_count` 一致、150 个 key 分批、secret/软删除不计、按调用方拼写返回；`live_entity_count` 与「逐行 `usage_count > 0`」一致、回填对损坏 / 宽度不符行的处理、仅大小写不同的 item_id 各自成行 |
 | `iw-storage/tests/repositories.rs` | 21 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组；`migrate_private_items_to_local_only`（private+cloud_allowed 含软删行、normal 与已 local 行不变、零 revision / 时间戳变化、二次执行 0 行） |
 | `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
+| `iw-storage/tests/search_history.rs` | 7 | 同 kind 十分钟合并、置顶/过滤、删除清空与 session 级联；同轮 agent→instant / instant→agent 均只一行，kind/session/点击/置顶/创建时间保留，不同 Agent session 隔离，窗口外及不同 query/mode/filters 新建 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
 | `iw-storage/tests/vectors.rs` | 47 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段、远端重建排除 local_only 与 scoped 计数、检索只走 query 侧、重建 chunk 进度；**条目向量**：重建后等于分块均值、增量成功 / Skip / 代际已变 / 无分块、身份切换后旧身份无行、`ensure_current` 回填不调用 embedder 且二次不回填、均值抵消无行 |
 | `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
@@ -196,6 +203,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-06：同一轮搜索历史改为十分钟内按 trim query、规范化 search mode 与完整 filters 跨 `agent` / `instant_click` 合并；本地点击保留 Agent kind/session，Agent 新 session 可采纳最近 instant 并保留点击、置顶与创建时间，不互并不同 Agent session；schema v7 与既有重复行不变。涉及 `crates/iw-storage/src/search_history.rs`、`crates/iw-storage/tests/search_history.rs`、`docs/search-first-redesign.md`；验证：`cargo test -p iw-storage --test search_history --offline` → **7 passed / 0 failed**，`cargo test -p iw-storage --offline` → **217 passed / 0 failed**，`cargo clippy -p iw-storage --all-targets --offline -- -D warnings` → 通过；全仓测试另有一项既有 `HybridSearchHit` 字段断言失败，与本次改动无关。
 
 - 2026-12-05（Search-First 改版）：schema 升 v7（`SCHEMA_VERSION = 7`，38 张普通表 + 2 张 FTS 虚表），新增 `search_history` 表（`idx_search_history_order`、`idx_search_history_session`）与 `agent_messages.presentation_json TEXT` 可选列；`db.rs` 新增 v6 → v7 幂等迁移，补建表与列并把既有 `agent_sessions` 回填为 `search_history(kind='agent')`。新增 `src/search_history.rs` 实现 10 分钟去重合并、置顶优先分页与关键词过滤、单条删除及清空（仅级联删除不再被其他历史引用的 `agent_sessions`，绝不触碰条目库与记忆表）。涉及 `crates/iw-storage/src/{schema,db,search_history,lib}.rs`、`crates/iw-storage/tests/{schema,search_history}.rs`；验证（Linux 离线）：`cargo test -p iw-storage --offline` **197 passed / 0 failed**（`schema` 15、`search_history` 2）。
 

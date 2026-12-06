@@ -40,6 +40,11 @@
 
 - 新增 `search_history(id, query, kind, search_mode, filters_json, session_id, clicked_item_id, result_count, pinned, created_at, updated_at)` 表与排序/会话索引；`v6 -> v7` 迁移时自动将存量 `agent_sessions` 回填为 `kind='agent'` 记录。
 - `agent_messages` 新增可空列 `presentation_json TEXT`，持久化该轮 Agent 产出的声明式展示块与沙箱视图快照，点击搜索历史时无损回放。
+- **同轮搜索一条历史（2026-12-06 执行口径）**：相同 trim 后的 query、规范化 search mode 与完整 filters，在最近 `updated_at` 的十分钟滑动窗口内跨 `agent` / `instant_click` 合并。点击本地结果可更新 Agent 历史但不得改变其 kind/session；Agent 新会话可采纳最近的 instant 历史，绑定 session 并保留 clicked item、pinned 与 created_at；不同 Agent session 不互相合并。schema v7 不变，既有重复行不做启发式迁移。
+  - T1（第一批，存储单线程）：只改 `crates/iw-storage/src/search_history.rs` 与 `crates/iw-storage/tests/search_history.rs`；验收 `cargo test -p iw-storage --test search_history`，覆盖两种写入顺序、字段保留、不同 Agent session 隔离与窗口外新建。
+  - T2（第二批，T1 审查后）：只改 `desktop/src/bridge/MockDesktopBridge.ts`、`desktop/src/bridge/MockDesktopBridge.test.ts` 与必要的 `desktop/src/app/App.test.tsx`；验收局部 Vitest + `npm run typecheck`，覆盖同轮一条历史与 Agent 恢复。
+  - T3（收尾）：主代理审查真实 diff、重跑仓库门禁并同步模块文档；不新增 schema 或 DTO。
+  - 落地验证：`iw-storage` 搜索历史 **7 passed**、真实核心同轮 facade **1 passed**、前端 **30 文件 / 379 passed** + typecheck、桌面 Rust **31 passed**；全仓 rustfmt/clippy 与一项既有 `HybridSearchHit` 字段断言仍有阻塞，未借本次功能修改做无关清理。
 
 ### 3.2 检索命中补齐（`HybridSearchHit`）
 

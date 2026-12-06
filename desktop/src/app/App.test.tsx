@@ -97,6 +97,59 @@ describe("App Search-First 主窗口", () => {
     expect(within(drawer).getByText("本地检索")).toBeInTheDocument();
   });
 
+  it("同一轮本地点击后提交 Agent 只占一条历史并保留会话恢复", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: true });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "Tauri");
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Tauri 2 桌面壳的职责边界/,
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "关闭条目详情" }),
+    );
+    await waitFor(async () => {
+      expect((await bridge.listSearchHistory()).total).toBe(1);
+    });
+
+    await user.type(input, "{Enter}");
+    const recommend = await screen.findByTestId("agent-recommend-section");
+    expect(
+      await within(recommend).findByText(/基于当前内存条目的演示回答/),
+    ).toBeInTheDocument();
+
+    await waitFor(async () => {
+      const page = await bridge.listSearchHistory();
+      expect(page.total).toBe(1);
+      expect(page.entries[0]).toMatchObject({
+        query: "Tauri",
+        kind: "agent",
+        clickedItemId: "mock-seed-tauri",
+      });
+      expect(page.entries[0].sessionId).toBeTruthy();
+    });
+
+    const historyDrawer = screen.getByRole("complementary", {
+      name: "搜索历史侧栏",
+    });
+    const historyEntry = await within(historyDrawer).findByRole("button", {
+      name: /AI 推荐.*Tauri/,
+    });
+    expect(
+      within(historyDrawer).queryByRole("button", { name: /本地检索.*Tauri/ }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(historyDrawer).getByRole("button", { name: /新搜索/ }));
+    await user.click(historyEntry);
+    expect(await screen.findByTestId("agent-recommend-section")).toHaveTextContent(
+      /基于当前内存条目的演示回答/,
+    );
+  });
+
   it("按 Enter 发送给 Agent 展示双轨推荐、记录历史并支持点击引用与恢复会话", async () => {
     const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: false });

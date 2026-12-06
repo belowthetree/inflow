@@ -2351,10 +2351,10 @@ fn search_first_history_enriched_hits_presentation_grounding_and_widget_safety()
         .expect("pin history");
     assert!(pinned.pinned);
 
-    // 3. Desktop agent_start creates an `agent` search_history row and persists presentation.
+    // 3. Desktop agent_start adopts the same-round instant row and persists presentation.
     let started = core
         .desktop_agent_start(&AgentStartInput {
-            question: "季度预算".to_owned(),
+            question: "财务预算".to_owned(),
             session_id: None,
             mode: Some("deterministic".to_owned()),
             limit: Some(5),
@@ -2396,10 +2396,26 @@ fn search_first_history_enriched_hits_presentation_grounding_and_widget_safety()
     let history_page = core
         .desktop_list_search_history(None, Some(20), Some(0))
         .expect("list history");
-    assert_eq!(history_page.total, 2);
-    assert!(history_page.entries[0].pinned);
-    assert_eq!(history_page.entries[1].kind, SearchHistoryKind::Agent);
+    assert_eq!(history_page.total, 1, "same-round search must stay one row");
+    let merged = &history_page.entries[0];
+    assert_eq!(merged.id, clicked.id);
+    assert!(merged.pinned);
+    assert_eq!(merged.kind, SearchHistoryKind::Agent);
+    assert_eq!(
+        merged.session_id.as_deref(),
+        Some(started.session_id.as_str())
+    );
+    assert_eq!(
+        merged.clicked_item_id.as_deref(),
+        Some(note.item.id.as_str())
+    );
 
+    // Keep exercising clear's unpinned path after the adoption assertions.
+    core.desktop_pin_search_history(&PinSearchHistoryInput {
+        id: clicked.id.clone(),
+        pinned: false,
+    })
+    .expect("unpin merged history");
     let cleared = core
         .desktop_clear_search_history(&ClearSearchHistoryInput {
             include_pinned: false,

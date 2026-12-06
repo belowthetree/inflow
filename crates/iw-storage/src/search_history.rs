@@ -20,8 +20,11 @@ pub const MAX_HISTORY_QUERY_CHARS: usize = 2_000;
 pub const DEFAULT_SEARCH_HISTORY_LIMIT: u32 = 50;
 /// Maximum page size accepted by `list_page`.
 pub const MAX_SEARCH_HISTORY_LIMIT: u32 = 100;
-/// Window within which identical `instant_click` queries merge in place (10 minutes).
-const INSTANT_CLICK_DEDUP_MICROS: i64 = 10 * 60 * 1_000_000;
+/// Sliding window within which identical committed searches merge in place (10 minutes).
+///
+/// The window spans `agent` and `instant_click` rows alike: one user turn must
+/// only ever occupy one history entry.
+const HISTORY_DEDUP_WINDOW_MICROS: i64 = 10 * 60 * 1_000_000;
 
 /// Closed discriminator for search history rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -208,7 +211,14 @@ impl RawHistoryRow {
 }
 
 /// Record an `instant_click` search history entry, merging in place when an
-/// identical query+mode+filters `instant_click` row was updated within 10 minutes.
+/// identical query+mode+filters history row was updated within the 10-minute
+/// dedup window.
+///
+/// The lookup spans both `agent` and `instant_click` rows so a result click
+/// inside an active Agent turn folds into that turn's history instead of
+/// creating a duplicate: a matched `agent` row keeps its kind, session and
+/// pinned state, while the click refreshes `clicked_item_id` (a new value wins,
+/// `None` keeps the previous one), `result_count` and `updated_at`.
 pub fn record_instant_click(
     tx: &Transaction<'_>,
     input: &RecordInstantClickParams<'_>,
@@ -235,23 +245,16 @@ pub fn record_instant_click(
 
     let stamp = ts_to_micros(now);
     let result_count = i64::try_from(input.result_count).unwrap_or(i64::MAX);
-    let cutoff = stamp.saturating_sub(INSTANT_CLICK_DEDUP_MICROS);
+    let cutoff = stamp.saturating_sub(HISTORY_DEDUP_WINDOW_MICROS);
 
-    let existing_id: Option<String> = tx
-        .query_row(
-            "SELECT id FROM search_history
-             WHERE kind = 'instant_click'
-               AND query = ?1
-               AND search_mode = ?2
-               AND filters_json = ?3
-               AND updated_at >= ?4
-             ORDER BY updated_at DESC
-             LIMIT 1",
-            params![query, search_mode, filters_json, cutoff],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| storage_error("failed to look up recent search history", &error))?;
+    let existing_id = recent_history_id(
+        tx,
+        RecentKinds::AnyCommitted,
+        &query,
+        search_mode,
+        &filters_json,
+        cutoff,
+    )?;
 
     let id = if let Some(id) = existing_id {
         tx.execute(
@@ -291,8 +294,17 @@ pub fn record_instant_click(
 /// Upsert the `search_history` entry linked to an Agent `session_id`.
 ///
 /// The first turn creates the `kind = 'agent'` row (using the trimmed query);
-/// subsequent follow-up turns in the same session keep the original title/query
-/// and pinned flag while bumping `updated_at`.
+/// subsequent follow-up turns in the same session keep the original
+/// title/query, mode, filters and pinned flag while bumping `updated_at` and a
+/// non-zero `result_count`.
+///
+/// When the session has no row yet, the newest matching `instant_click` row
+/// inside the same 10-minute window (identical normalized query, mode and
+/// filters) is adopted instead of inserting a duplicate: its id, `created_at`,
+/// pinned flag and clicked item are kept, while `kind` becomes `agent`,
+/// `session_id` binds to this session and `updated_at` moves to `now`. Only one
+/// such row is adopted and another Agent session's row is never adopted or
+/// rebound.
 pub fn upsert_agent_search(
     tx: &Transaction<'_>,
     session_id: &str,
@@ -310,7 +322,9 @@ pub fn upsert_agent_search(
 
     let existing_id: Option<String> = tx
         .query_row(
-            "SELECT id FROM search_history WHERE session_id = ?1 LIMIT 1",
+            "SELECT id FROM search_history
+             WHERE kind = 'agent' AND session_id = ?1
+             LIMIT 1",
             [session_id],
             |row| row.get(0),
         )
@@ -318,34 +332,30 @@ pub fn upsert_agent_search(
         .map_err(|error| storage_error("failed to check search history session", &error))?;
 
     let id = if let Some(id) = existing_id {
-        tx.execute(
-            "UPDATE search_history
-             SET updated_at = ?1,
-                 result_count = CASE WHEN ?2 > 0 THEN ?2 ELSE result_count END
-             WHERE id = ?3",
-            params![stamp, result_count, id],
-        )
-        .map_err(|error| storage_error("failed to touch agent search history", &error))?;
+        touch_agent_history(tx, &id, result_count, stamp)?;
         id
     } else {
-        let id = Uuid::now_v7().to_string();
-        tx.execute(
-            "INSERT INTO search_history (
-                id, query, kind, search_mode, filters_json, session_id,
-                clicked_item_id, result_count, pinned, created_at, updated_at
-             ) VALUES (?1, ?2, 'agent', ?3, ?4, ?5, NULL, ?6, 0, ?7, ?7)",
-            params![
-                id,
-                query,
+        let cutoff = stamp.saturating_sub(HISTORY_DEDUP_WINDOW_MICROS);
+        let adoptable = recent_history_id(
+            tx,
+            RecentKinds::InstantClickOnly,
+            &query,
+            search_mode,
+            &filters_json,
+            cutoff,
+        )?;
+        match adoptable {
+            Some(id) => adopt_instant_history(tx, &id, session_id, result_count, stamp)?,
+            None => insert_agent_history(
+                tx,
+                &query,
                 search_mode,
-                filters_json,
+                &filters_json,
                 session_id,
                 result_count,
                 stamp,
-            ],
-        )
-        .map_err(|error| storage_error("failed to insert agent search history", &error))?;
-        id
+            )?,
+        }
     };
 
     get_entry_in_tx(tx, &id)
@@ -530,6 +540,134 @@ pub fn clear_entries(tx: &Transaction<'_>, include_pinned: bool) -> Result<u64> 
     }
 
     Ok(u64::try_from(cleared).unwrap_or(0))
+}
+
+/// Which committed history kinds a recent-row lookup may match.
+#[derive(Debug, Clone, Copy)]
+enum RecentKinds {
+    /// Newest `agent` or `instant_click` row: a result click folds into it.
+    AnyCommitted,
+    /// Newest `instant_click` row only: an Agent turn may adopt a click row,
+    /// never another session's Agent row.
+    InstantClickOnly,
+}
+
+impl RecentKinds {
+    /// Static `kind` predicate; never contains user input.
+    const fn predicate(self) -> &'static str {
+        match self {
+            Self::AnyCommitted => "kind IN ('agent', 'instant_click')",
+            Self::InstantClickOnly => "kind = 'instant_click'",
+        }
+    }
+}
+
+/// Id of the most recently updated history row matching the normalized
+/// query/mode/filters inside the sliding dedup window.
+fn recent_history_id(
+    tx: &Transaction<'_>,
+    kinds: RecentKinds,
+    query: &str,
+    search_mode: &str,
+    filters_json: &str,
+    cutoff: i64,
+) -> Result<Option<String>> {
+    tx.query_row(
+        &format!(
+            "SELECT id FROM search_history
+             WHERE {}
+               AND query = ?1
+               AND search_mode = ?2
+               AND filters_json = ?3
+               AND updated_at >= ?4
+             ORDER BY updated_at DESC, created_at DESC, id DESC
+             LIMIT 1",
+            kinds.predicate()
+        ),
+        params![query, search_mode, filters_json, cutoff],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|error| storage_error("failed to look up recent search history", &error))
+}
+
+/// Keep a session's original query/mode/filters/pinned row and refresh recency.
+fn touch_agent_history(
+    tx: &Transaction<'_>,
+    id: &str,
+    result_count: i64,
+    stamp: i64,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE search_history
+         SET updated_at = ?1,
+             result_count = CASE WHEN ?2 > 0 THEN ?2 ELSE result_count END
+         WHERE id = ?3",
+        params![stamp, result_count, id],
+    )
+    .map_err(|error| storage_error("failed to touch agent search history", &error))?;
+    Ok(())
+}
+
+/// Bind one recent `instant_click` row to a new Agent session.
+///
+/// The row keeps its id, `created_at`, pinned flag and clicked item; only
+/// `kind`, `session_id`, `updated_at` and a non-zero result count change.
+fn adopt_instant_history(
+    tx: &Transaction<'_>,
+    id: &str,
+    session_id: &str,
+    result_count: i64,
+    stamp: i64,
+) -> Result<String> {
+    let adopted = tx
+        .execute(
+            "UPDATE search_history
+             SET kind = 'agent',
+                 session_id = ?1,
+                 updated_at = ?2,
+                 result_count = CASE WHEN ?3 > 0 THEN ?3 ELSE result_count END
+             WHERE id = ?4 AND kind = 'instant_click'",
+            params![session_id, stamp, result_count, id],
+        )
+        .map_err(|error| storage_error("failed to adopt instant_click search history", &error))?;
+    if adopted != 1 {
+        return Err(
+            IwError::storage("instant_click search history changed while adopting")
+                .with_detail("history_id", id),
+        );
+    }
+    Ok(id.to_owned())
+}
+
+/// Insert the first history row owned by an Agent session.
+fn insert_agent_history(
+    tx: &Transaction<'_>,
+    query: &str,
+    search_mode: &str,
+    filters_json: &str,
+    session_id: &str,
+    result_count: i64,
+    stamp: i64,
+) -> Result<String> {
+    let id = Uuid::now_v7().to_string();
+    tx.execute(
+        "INSERT INTO search_history (
+            id, query, kind, search_mode, filters_json, session_id,
+            clicked_item_id, result_count, pinned, created_at, updated_at
+         ) VALUES (?1, ?2, 'agent', ?3, ?4, ?5, NULL, ?6, 0, ?7, ?7)",
+        params![
+            id,
+            query,
+            search_mode,
+            filters_json,
+            session_id,
+            result_count,
+            stamp,
+        ],
+    )
+    .map_err(|error| storage_error("failed to insert agent search history", &error))?;
+    Ok(id)
 }
 
 fn get_entry_in_tx(tx: &Transaction<'_>, id: &str) -> Result<SearchHistoryRecord> {
