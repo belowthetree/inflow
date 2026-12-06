@@ -61,7 +61,6 @@
 | `--scroll` | `rgba(15,23,42,.18)` | 滚动条 |
 | `--grid` | `rgba(15,23,42,.035)` | 背景细网格 |
 | `--orb-1` / `--orb-2` / `--orb-3` | `rgba(66,133,244,.07)` / `rgba(15,23,42,.035)` / `rgba(66,133,244,.05)` | 背景柔光 |
-| `--logo-bg` / `--logo-ink` | `linear-gradient(135deg,#4285F4,#1A73E8)` / `#FFFFFF` | 品牌标 |
 
 文字对比度（对 `--bg` / `--panel` / `--panel-3`）：`--text` 15.6–17.9:1，`--text-2` 6.6–7.6:1，`--text-3` 4.7–5.4:1；主按钮白字对墨色 17.9:1。
 
@@ -101,7 +100,6 @@
 | `--scroll` | `rgba(255,255,255,.20)` | 滚动条 |
 | `--grid` | `rgba(255,255,255,.035)` | 背景细网格 |
 | `--orb-1` / `--orb-2` / `--orb-3` | `rgba(255,255,255,.05)` / `rgba(255,255,255,.035)` / `rgba(255,255,255,.03)` | 背景柔光 |
-| `--logo-bg` / `--logo-ink` | `#F3F4F6` / `#0B0C0E` | 品牌标 |
 
 文字对比度（对 `--bg` / `--panel` / `--panel-3`）：`--text` 15.7–16.8:1，`--text-2` 8.1–8.7:1，`--text-3` 5.3–5.7:1；主按钮深色字对近白 17.8:1。
 
@@ -162,17 +160,17 @@
 | `--amber-bg` / `--amber-line` / `--amber-ink` | 取消琥珀：警示改蓝色图标 + 中性底，密码改红色图标 / 标签 | 同左 |
 | `--danger-bg` / `--danger-line` / `--danger-ink` | `rgba(234,67,53,.10)` / `rgba(234,67,53,.30)` / `--ink` | 同左 |
 
-新增变量：`--c-red`、`--c-red-ink`、`--c-green`、`--c-blue`、`--live`、`--glass`、`--ring`、`--mark`、`--scroll`、`--grid`、`--orb-1..3`、`--logo-bg`、`--logo-ink`、`--shadow-2`。
+新增变量：`--c-red`、`--c-red-ink`、`--c-green`、`--c-blue`、`--live`、`--glass`、`--ring`、`--mark`、`--scroll`、`--grid`、`--orb-1..3`、`--shadow-2`。（`--logo-bg` / `--logo-ink` 随品牌标改为 `VortexIcon` 后已删除，见 §2.7。）
 
-### 2.7 应用图标
+### 2.7 应用图标与品牌标
 
 - 画布 1024×1024，**全出血**（无外边距），按 16–256 px 整数档重采样；不单独绘制小图标。
-- 底：22.5% 圆角的 squircle，135° 线性渐变 `#4285F4 → #1A73E8`（与 §2.2 的 `--logo-bg` 同色）；内描边白色 10%、4 px（@1024），只用于在深色任务栏上界定边缘。
-- 图形：白色**三臂涡流**——三条粗弧从外侧顺时针收束到中心圆眼，端点圆头，大块面、少细节，保证 32 px 以下仍可辨；**不使用任何文字、字母或数字**。
-- 母版：`desktop/src-tauri/icons/icon-source.png`（1024×1024；图形取自本机 Qwen-Image 生成的涡流，经阈值清理后合成到规范底板上，外接框约占画布 72%）。
-- 重生成：`cd desktop && npm run tauri -- icon src-tauri/icons/icon-source.png`（同时产出 `.ico`/`.icns`/各尺寸 PNG 与 Store 图）。
-- 应用内品牌标（侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标、Agent 消息头像）使用**同一涡流图形**：`desktop/src/assets/brand-glyph.png` 作为 CSS mask，颜色取 `currentColor`（浅色主题为 `--logo-ink` 白、深色主题为近黑），底板继续用 `--logo-bg`；界面里不再渲染 `IW` 文字标记。
-- 约束：不用阴影、发光、多色；图形只用白色，符合 §1.2「彩色只出现在品牌标、格式图标、缩略图、状态点」。
+- 底：22.5% 圆角的 squircle，白色 `#FFFFFF`；内描边墨色 10%、4 px（@1024），只用于在浅色任务栏上界定边缘。
+- 图形：**三原色漩涡**——红 `#EA4335`、绿 `#34A853`、蓝 `#4285F4` 的药丸颗粒从外缘向中心汇聚，越靠近中心越小，中心一枚墨色圆点；相邻两色在 OKLCH 里连续过渡（橙、青、紫）。**不使用任何文字、字母或数字**。
+- 母版：`desktop/src-tauri/icons/icon-source.png`（1024×1024；按 `desktop/src/components/VortexIcon.tsx` 的默认参数渲染「白底」款式——白色 squircle 上直接画颗粒、不画内圆与描边，颗粒云约占画布 76%）。
+- 重生成：`cd desktop && npm run tauri -- icon src-tauri/icons/icon-source.png`；仓库只保留 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png` 与 `icon.png`，命令额外产出的 `.icns`、Store 图、Android / iOS 图不入库。
+- 应用内品牌标（侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标、Agent 消息头像）与悬浮球使用**同一套漩涡图形**：React 组件 `desktop/src/components/VortexIcon.tsx`（Canvas 绘制）。底色随主题：**浅色主题白底、深色主题墨底**；品牌标画静止帧，悬浮球带动画（悬停加快、按下再快、拖入文件时加速并周期性吞咽）。界面里不再渲染 `IW` 文字标记，也不再使用 `brand-glyph.png` mask 与 `--logo-bg` / `--logo-ink`。
+- 约束：不用阴影、发光；彩色只有红、绿、蓝三种（§2.1），且只出现在品牌标 / 悬浮球 / 应用图标这一处，符合 §1.2「彩色只出现在品牌标、格式图标、缩略图、状态点」。
 
 ## 3. 字体、字号、圆角、间距
 
@@ -258,7 +256,7 @@
 ### 6.2 左侧搜索历史侧栏
 
 - 底色 `--rail` + 右侧 1px `--line` + `backdrop-filter: blur(20px)`。
-- 品牌行：34×34 品牌标（`--logo-bg` / `--logo-ink`）+ 品牌名 + 副标题 + 30×30 折叠按钮。
+- 品牌行：34×34 品牌标（`VortexIcon` 漩涡图标，§2.7）+ 品牌名 + 副标题 + 30×30 折叠按钮。
 - 「新搜索」：高 40px、圆角 12px、底 `--accent-soft`、描边 `--accent-line`、文字 `--text`。
 - 筛选输入：高 34px、圆角 10px、底 `--panel-3`。
 - 历史条目：圆角 12px；悬停底 `--panel-2`；选中底 `--accent-soft`、描边 `--accent-line`、左侧 2px 强调条。
@@ -269,7 +267,7 @@
 
 - 垂直居中，宽度 `min(880px, 100%)`，块间 22px。
 - 状态胶囊：高 28px，「本地索引就绪 · N 条目 · 向量覆盖 N%」。
-- 品牌标 60×60、圆角 18px；标题 46px 纯色（不用渐变）。
+- 品牌标 60×60（`VortexIcon` 漩涡图标，§2.7）；标题 46px 纯色（不用渐变）。
 - 快捷浏览三卡：图标块 40×40 + 标题 + 副标题 + 右侧大号数字。
 - 分类速览：30px 高胶囊，文字 + 等宽数量，无色点。
 
@@ -373,6 +371,8 @@
 - [ ] 真实 Tauri WebView 渲染（字体回退、`backdrop-filter`、高 DPI）。
 
 ## 11. 变更记录
+
+- 2026-12-06：§2.7 改为「应用图标与品牌标」：应用图标与应用内品牌标、悬浮球统一为三原色漩涡（用户给定参数：200 颗 / 外侧 1× / 内侧 0.6× / 速度 3×）。应用图标母版改为白底 squircle + 漩涡；应用内改用 Canvas 组件 `VortexIcon`，浅色主题白底、深色主题墨底，替换原蓝色渐变三臂涡流与 `brand-glyph.png` mask。涉及 `desktop/src-tauri/icons/**`、`desktop/src/components/VortexIcon.tsx`、`desktop/src/floating/**`、`desktop/src/components/{history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx,ItemDetail.tsx}`、`desktop/src/styles/{floating,base,search/home,agent-panel,detail}.css`、`docs/ui-design-spec.md`；验证：见 [`modules/desktop-ui.md`](modules/desktop-ui.md) 与 [`modules/desktop-tauri.md`](modules/desktop-tauri.md) 当日变更记录。
 
 - 2026-12-06：应用内品牌标同步为涡流。侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标与 Agent 消息头像统一改用 `brand-glyph` mask（`desktop/src/assets/brand-glyph.png`，颜色 `currentColor`），不再渲染 `IW` 文字；相应清理字号/字重/字距。涉及 `desktop/src/components/{history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx,ItemDetail.tsx}`、`desktop/src/styles/{base,search/home,agent-panel,detail}.css`、`desktop/src/assets/brand-glyph.png`；验证：`npm run typecheck` 通过、`npm test` **30 文件 / 376 passed**、浅色与深色 mock 截图（1440×900）确认品牌标为涡流。
 

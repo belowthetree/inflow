@@ -184,10 +184,6 @@
   width: 54px;
   height: 54px;
   margin-bottom: 18px;
-  border: 1px solid var(--line);
-  border-radius: 17px;
-  color: var(--logo-ink);
-  background: var(--logo-bg);
 }
 
 .agent-welcome h2 {
@@ -253,6 +249,12 @@
   background: var(--accent-soft);
   font-size: 9px;
   font-weight: 700;
+}
+
+/* 助手头像：直接露出 VortexIcon 的圆形图标，不再衬边框与底色 */
+.agent-avatar--brand {
+  border: none;
+  background: none;
 }
 
 .agent-message-body {

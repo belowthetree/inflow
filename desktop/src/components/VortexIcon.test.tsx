@@ -1,0 +1,54 @@
+import { render, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { VORTEX_DEFAULTS, VortexIcon } from "./VortexIcon";
+
+describe("VortexIcon 漩涡图标", () => {
+  it("默认参数是用户给定的一组", () => {
+    expect(VORTEX_DEFAULTS).toEqual({
+      density: 200,
+      size: 1,
+      outer: 1,
+      inner: 0.6,
+      speed: 3,
+      opacity: 1,
+    });
+  });
+
+  it("渲染一块装饰用画布，默认浅色主题（白底）", () => {
+    const { container } = render(<VortexIcon />);
+    const canvas = container.querySelector("canvas");
+    expect(canvas).not.toBeNull();
+    expect(canvas).toHaveAttribute("aria-hidden", "true");
+    expect(canvas).toHaveAttribute("data-theme", "light");
+  });
+
+  it("显式传主题时用传入的值；切换主题后跟着变", () => {
+    const { container, rerender } = render(<VortexIcon theme="dark" />);
+    expect(container.querySelector("canvas")).toHaveAttribute("data-theme", "dark");
+    rerender(<VortexIcon theme="light" />);
+    expect(container.querySelector("canvas")).toHaveAttribute("data-theme", "light");
+  });
+
+  it("跟随 <html data-theme> 的变化", async () => {
+    const { container } = render(<VortexIcon />);
+    expect(container.querySelector("canvas")).toHaveAttribute("data-theme", "light");
+    document.documentElement.dataset.theme = "dark";
+    await waitFor(() =>
+      expect(container.querySelector("canvas")).toHaveAttribute("data-theme", "dark"),
+    );
+    delete document.documentElement.dataset.theme;
+    await waitFor(() =>
+      expect(container.querySelector("canvas")).toHaveAttribute("data-theme", "light"),
+    );
+  });
+
+  it("没有 2D 上下文、参数变化、静止帧与卸载都不抛错", () => {
+    const { container, rerender, unmount } = render(
+      <VortexIcon size={34} animated={false} params={{ density: 40 }} />,
+    );
+    expect(container.querySelector("canvas")).not.toBeNull();
+    rerender(<VortexIcon size={60} animated={false} params={{ density: 200, speed: 1 }} />);
+    rerender(<VortexIcon size={60} hover press drop />);
+    expect(() => unmount()).not.toThrow();
+  });
+});

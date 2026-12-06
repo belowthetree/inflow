@@ -44,16 +44,12 @@
   gap: 8px;
 }
 
-/* 品牌标 60×60、圆角 18（规范 §6.3）；蓝色渐变底 + 白色涡流 */
+/* 品牌标 60×60；图形是 VortexIcon 画的圆形漩涡（圆底 + 三原色颗粒），容器不再衬底色与阴影。 */
 .search-idle-logo {
   width: 60px;
   height: 60px;
-  border-radius: 18px;
-  background: var(--logo-bg);
-  color: var(--logo-ink);
   display: grid;
   place-items: center;
-  box-shadow: var(--shadow-card);
 }
 
 /* Hero 标题 46px/1.1、字重 700、字距 -0.025em，纯色不用渐变（规范 §6.3） */

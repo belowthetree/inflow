@@ -402,7 +402,6 @@
   .agent-welcome h2 { font-size: 19px; }
   .agent-message { gap: 8px; }
   .agent-message-body { padding: 11px 12px; }
-  .agent-avatar { width: 27px; height: 27px; }
   .agent-composer-footer > span { font-size: 9px; }
   .app-stage .dev-banner { padding: 7px 12px; }
   .dev-banner-bridge { display: none; }

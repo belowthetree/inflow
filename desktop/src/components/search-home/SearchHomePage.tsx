@@ -16,6 +16,7 @@ import type {
 import type { LibraryPageLibrary } from "../library-workspace/LibraryPage";
 import { LibraryPage } from "../library-workspace/LibraryPage";
 import { SearchResultFeed } from "../presenters/SearchResultFeed";
+import { VortexIcon } from "../VortexIcon";
 import { AgentRecommendSection } from "./AgentRecommendSection";
 import { EntityQuickStrip } from "./EntityQuickStrip";
 import { SearchHeroBar } from "./SearchHeroBar";
@@ -138,7 +139,7 @@ export function SearchHomePage({
         {isHeroCentered ? (
           <div className="search-idle-brand">
             <span className="search-idle-logo" aria-hidden="true">
-              <span className="brand-glyph" />
+              <VortexIcon size={60} animated={false} />
             </span>
             <h1>InfoWorld</h1>
             <p>

@@ -77,7 +77,7 @@ describe("FloatingBall 悬浮球", () => {
     dragListeners.length = 0;
   });
 
-  it("点击纸圈打开主窗口", async () => {
+  it("点击图标打开主窗口", async () => {
     const user = userEvent.setup();
     const onOpenMainWindow = vi.fn();
     const bridge = new MockDesktopBridge({ seed: false, onOpenMainWindow });
@@ -90,22 +90,22 @@ describe("FloatingBall 悬浮球", () => {
     expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
   });
 
-  it("渲染纸质圆圈，且不再提供快速收入入口", () => {
+  it("渲染漩涡图标，且不再提供快速收入入口", () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
 
-    const ring = container.querySelector(".floating-ring");
+    const ring = container.querySelector("canvas.floating-ring");
     expect(ring).not.toBeNull();
-    // 11 条纸带各自带拉扯参数，纸圈必然是大量路径而不是位图。
-    expect(container.querySelectorAll(".floating-ring .strip")).toHaveLength(11);
-    expect(ring?.querySelectorAll("path").length ?? 0).toBeGreaterThan(20);
+    // 图标是画布而不是 SVG：没有纸带，也没有任何路径。
+    expect(container.querySelectorAll(".strip")).toHaveLength(0);
+    expect(ring?.querySelectorAll("path").length ?? 0).toBe(0);
     expect(
       screen.queryByRole("button", { name: "快速收入文本" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("快速收入内容")).not.toBeInTheDocument();
   });
 
-  it("按下纸圈时拉扯纸带，松开后收回", async () => {
+  it("按下时加速、松开后恢复", async () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
     const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
@@ -118,6 +118,20 @@ describe("FloatingBall 悬浮球", () => {
 
     fireEvent.pointerUp(window);
     await waitFor(() => expect(ball).not.toHaveClass("is-pulled"));
+  });
+
+  it("鼠标悬停时图标加速", () => {
+    const bridge = new MockDesktopBridge({ seed: false });
+    render(<FloatingBall bridge={bridge} />);
+    const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
+
+    expect(ball).not.toHaveClass("is-hover");
+
+    fireEvent.pointerEnter(ball);
+    expect(ball).toHaveClass("is-hover");
+
+    fireEvent.pointerLeave(ball);
+    expect(ball).not.toHaveClass("is-hover");
   });
 
   it("把文件拖到悬浮球上直接收入并提示数量", async () => {

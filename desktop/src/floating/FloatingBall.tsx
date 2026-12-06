@@ -4,18 +4,18 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { captureDroppedPaths } from "../lib/fileDrop";
+import { VortexIcon } from "../components/VortexIcon";
 import { startFloatingWindowDrag } from "../platform/tauriWindow";
-import { PaperRing } from "./PaperRing";
 
 export interface FloatingBallProps {
   bridge: DesktopBridge;
 }
 
 /**
- * 悬浮球：96×96 浮窗里的一枚实心纸圈。
- * - 点击纸圈唤起主窗口；
+ * 悬浮球：96×96 浮窗里的一枚漩涡图标。
+ * - 点击图标唤起主窗口；
  * - 按住拖动调用原生窗口拖动（浏览器预览中无操作）；
- * - 文件拖到纸圈上松手即收入，不打开主窗口。
+ * - 文件拖到图标上松手即收入，不打开主窗口。
  *
  * 不再提供「+」快速收入面板：文字收入统一走主窗口。
  */
@@ -24,14 +24,16 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
   const [dropActive, setDropActive] = useState(false);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [dropError, setDropError] = useState<string | null>(null);
-  // 按下或文件悬停时把一部分纸带扯开，松开/离开再弹回去。
+  // 按下或文件悬停时图标加速旋转，松开/离开再回到常速。
   const [pulled, setPulled] = useState(false);
+  // 指针悬停时图标再快一点。
+  const [hovered, setHovered] = useState(false);
 
   const suppressClickRef = useRef(false);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const isMock = bridge.info.runtime === "mock";
 
-  // 悬浮球也接受文件投放：拖到纸圈上松手即可收入，不打开主窗口。
+  // 悬浮球也接受文件投放：拖到图标上松手即可收入，不打开主窗口。
   useEffect(() => {
     if (bridge.info.runtime !== "tauri") {
       return;
@@ -192,7 +194,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           type="button"
           className={`floating-ball${dropActive ? " is-drop-target" : ""}${
             pulled ? " is-pulled" : ""
-          }`}
+          }${hovered ? " is-hover" : ""}`}
           aria-label="打开 InfoWorld 主窗口"
           title={
             isMock
@@ -201,10 +203,20 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           }
           onClick={() => void openMainWindow()}
           onPointerDown={handlePointerDown}
-          onPointerLeave={() => setPulled(false)}
+          onPointerEnter={() => setHovered(true)}
+          onPointerLeave={() => {
+            setHovered(false);
+            setPulled(false);
+          }}
           onPointerCancel={() => setPulled(false)}
         >
-          <PaperRing />
+          <VortexIcon
+            size={88}
+            className="floating-ring"
+            hover={hovered}
+            press={pulled}
+            drop={dropActive}
+          />
           {dropActive ? (
             <span className="floating-drop-overlay" aria-hidden="true">
               松开收入

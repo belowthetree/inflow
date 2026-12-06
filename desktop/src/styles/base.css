@@ -88,25 +88,13 @@ button:disabled {
   min-width: 0;
 }
 
+/* 品牌标：容器只负责定位，图形由 VortexIcon（Canvas 圆底 + 三原色颗粒）自己画。 */
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: var(--logo-bg);
-  color: var(--logo-ink);
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-}
-
-/* 品牌标的涡流图形：与桌面图标同一形状，用 mask 取色以保证浅/深主题分别用 logo-ink。 */
-.brand-glyph {
-  display: block;
-  width: 72%;
-  height: 72%;
-  background: currentColor;
-  -webkit-mask: url("../assets/brand-glyph.png") center / contain no-repeat;
-  mask: url("../assets/brand-glyph.png") center / contain no-repeat;
 }
 
 .brand-copy {

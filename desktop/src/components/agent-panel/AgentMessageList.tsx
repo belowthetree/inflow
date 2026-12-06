@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { AgentFailure, AgentMessage } from "../../lib/agentText";
+import { VortexIcon } from "../VortexIcon";
 
 const SUGGESTIONS = ["总结我的信息库", "查找项目相关笔记", "有哪些待办事项？"];
 
@@ -46,7 +47,7 @@ export function AgentMessageList({
       {messages.length === 0 && !pending ? (
         <div className="agent-welcome">
           <span className="agent-welcome-mark" aria-hidden="true">
-            <span className="brand-glyph" />
+            <VortexIcon size={54} animated={false} />
           </span>
           <h2>从自己的信息里找到答案</h2>
           <p>
@@ -76,8 +77,15 @@ export function AgentMessageList({
             }${message.streaming ? " agent-message-streaming" : ""}`}
             aria-label={message.role === "user" ? "你的消息" : "Agent 的回答"}
           >
-            <span className="agent-avatar" aria-hidden="true">
-              {message.role === "user" ? "你" : <span className="brand-glyph" />}
+            <span
+              className={`agent-avatar${message.role === "user" ? "" : " agent-avatar--brand"}`}
+              aria-hidden="true"
+            >
+              {message.role === "user" ? (
+                "你"
+              ) : (
+                <VortexIcon size={30} animated={false} />
+              )}
             </span>
             <div className="agent-message-body">
               <div className="agent-message-meta">
