@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useVortexSettings } from "../lib/vortexSettings";
 
 /**
  * 漩涡图标：三原色药丸颗粒从外缘向中心汇聚，越靠近中心越小。
@@ -256,9 +257,12 @@ function createVortex(el: HTMLCanvasElement) {
   const advance = (dt: number, live: boolean) => {
     st.t += dt;
     const f = st.flags;
+    const targetM = speedFor(f) * st.params.speed;
     // 速度平滑过渡，不跳变
-    st.m +=
-      (speedFor(f) * st.params.speed - st.m) * (1 - Math.exp(-dt / 0.16));
+    st.m += (targetM - st.m) * (1 - Math.exp(-dt / 0.16));
+    if (targetM === 0 && st.m < 1e-4) {
+      st.m = 0;
+    }
     st.psi += W0 * st.m * dt; // 色环整体转过的角度
     if (live && f.drop) {
       st.gulpClock += dt;
@@ -316,6 +320,8 @@ function createVortex(el: HTMLCanvasElement) {
     // 药丸：圆头线段，实心无光晕；沿运动方向拉长，新出现的由小长大，越靠近中心越小
     g.lineCap = "round";
     const mEff = st.mEff;
+    const flowM = mEff > 1e-4 ? mEff : 1;
+    const spinM = st.m > 1e-4 ? st.m : 1;
     const stretch = 1 + 0.1 * Math.min(2, st.m - 1);
     for (const d of dots) {
       const v = d.r / RMAX; // 0 = 中心，1 = 外缘
@@ -327,8 +333,8 @@ function createVortex(el: HTMLCanvasElement) {
         clamp((d.age * Math.max(1, mEff / 3)) / 0.35) *
         p.size;
       if (w < 0.04) continue;
-      const vin = inflowAt(d.r, mEff);
-      const om = omegaAt(d.r) * st.m;
+      const vin = inflowAt(d.r, flowM);
+      const om = omegaAt(d.r) * spinM;
       const tau =
         (w * lerp(0.7, 1.9, Math.pow(v, 0.8)) * stretch) /
         Math.max(Math.hypot(vin, d.r * om), 1e-3);
@@ -365,8 +371,11 @@ function createVortex(el: HTMLCanvasElement) {
     g.fill();
   };
 
-  /* 静止帧：相位重新分层取（任意时刻都铺满），再按该状态的速度跑 0.1 秒；拖入状态停在一次吞咽的中段 */
+  /* 静止帧：重置种子以保证改大小/密度/主题时颗粒不随机跳动；按该状态的速度跑 0.1 秒，拖入停在吞咽中段 */
   const pose = (f: Flags) => {
+    seed = 0x51f15e;
+    st.psi = 0;
+    st.t = 0;
     for (const d of dots) {
       d.th = rnd() * TAU;
       d.age = 1;
@@ -497,12 +506,25 @@ export function VortexIcon({
   const controller = useRef<VortexController | null>(null);
   const documentTheme = useDocumentTheme();
   const reducedMotion = useReducedMotion();
+  const storedSettings = useVortexSettings();
   const resolvedTheme = theme ?? documentTheme;
   const paramsKey = JSON.stringify(params ?? {});
   const mergedParams = useMemo(
-    () => ({ ...VORTEX_DEFAULTS, ...params }),
+    () => ({
+      ...VORTEX_DEFAULTS,
+      size: storedSettings.dotSize,
+      density: storedSettings.density,
+      speed: animated ? storedSettings.floatSpeed : VORTEX_DEFAULTS.speed,
+      ...params,
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 以序列化后的键为准，避免每次渲染都换对象
-    [paramsKey],
+    [
+      animated,
+      storedSettings.density,
+      storedSettings.dotSize,
+      storedSettings.floatSpeed,
+      paramsKey,
+    ],
   );
   const live = animated && !reducedMotion;
 
@@ -541,6 +563,9 @@ export function VortexIcon({
       ref={ref}
       className={className}
       data-theme={resolvedTheme}
+      data-dot-size={mergedParams.size}
+      data-density={mergedParams.density}
+      data-speed={mergedParams.speed}
       aria-hidden="true"
     />
   );

@@ -217,7 +217,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("六个分组默认显示模型提供商面板", () => {
+  it("七个分组默认显示模型提供商面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -233,6 +233,7 @@ describe("SettingsDialog", () => {
       "向量检索模型与索引重建",
       "任务流水线工序、关联与叙事",
       "记忆采集、条目与反馈",
+      "外观与悬浮球图标光点与转速",
     ]);
 
     expect(
@@ -241,6 +242,20 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("当前可用")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
+  });
+
+  it("外观与悬浮球分区展示图标光点大小、密度与浮窗转动速度设置", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("tab", { name: /外观与悬浮球/ }));
+
+    expect(
+      screen.getByRole("heading", { name: "外观与悬浮球" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("图标光点大小")).toBeInTheDocument();
+    expect(screen.getByLabelText("图标光点密度")).toBeInTheDocument();
+    expect(screen.getByLabelText("浮窗转动速度")).toBeInTheDocument();
   });
 
   it("记忆分区读取桥接设置并在重新打开时保持分区", async () => {

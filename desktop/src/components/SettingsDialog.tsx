@@ -28,6 +28,7 @@ import type { WhisperModelController } from "../hooks/useWhisperModel";
 import { ModelProvidersPanel } from "./ModelProvidersPanel";
 import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
 import { ParsingSettingsSection } from "./settings/ParsingSettingsSection";
+import { AppearanceSettingsSection } from "./settings/AppearanceSettingsSection";
 import { EmbeddingSettingsSection } from "./settings/EmbeddingSettingsSection";
 import { MemorySettingsSection } from "./settings/MemorySettingsSection";
 import { StorageSettingsSection } from "./settings/StorageSettingsSection";
@@ -112,7 +113,8 @@ export type SettingsSection =
   | "parsing"
   | "embedding"
   | "pipeline"
-  | "memory";
+  | "memory"
+  | "appearance";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
   { id: "model", label: "模型提供商", description: "连接方式与密钥" },
@@ -121,6 +123,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "embedding", label: "向量检索", description: "模型与索引重建" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
   { id: "memory", label: "记忆", description: "采集、条目与反馈" },
+  { id: "appearance", label: "外观与悬浮球", description: "图标光点与转速" },
 ];
 
 export function SettingsDialog({
@@ -217,7 +220,9 @@ export function SettingsDialog({
           <div>
             <span className="pane-eyebrow">PREFERENCES</span>
             <h2 id="settings-title">设置</h2>
-            <p>管理模型连接、本地数据位置、内容解析、向量检索、任务流水线与记忆。</p>
+            <p>
+              管理模型连接、本地数据位置、内容解析、向量检索、任务流水线、记忆与外观悬浮球。
+            </p>
           </div>
           <button
             type="button"
@@ -351,6 +356,11 @@ export function SettingsDialog({
               <MemorySettingsSection
                 active={section === "memory"}
                 bridge={bridge}
+              />
+
+              <AppearanceSettingsSection
+                active={section === "appearance"}
+                onClose={onClose}
               />
             </div>
           </div>

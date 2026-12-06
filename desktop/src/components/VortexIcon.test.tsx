@@ -1,8 +1,17 @@
-import { render, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  resetVortexSettings,
+  updateVortexSettings,
+} from "../lib/vortexSettings";
 import { VORTEX_DEFAULTS, VortexIcon } from "./VortexIcon";
 
 describe("VortexIcon 漩涡图标", () => {
+  afterEach(() => {
+    cleanup();
+    resetVortexSettings();
+    window.localStorage.clear();
+  });
   it("默认参数是用户给定的一组", () => {
     expect(VORTEX_DEFAULTS).toEqual({
       density: 200,
@@ -48,7 +57,25 @@ describe("VortexIcon 漩涡图标", () => {
     );
     expect(container.querySelector("canvas")).not.toBeNull();
     rerender(<VortexIcon size={60} animated={false} params={{ density: 200, speed: 1 }} />);
-    rerender(<VortexIcon size={60} hover press drop />);
+    rerender(<VortexIcon size={60} hover press drop params={{ speed: 0 }} />);
     expect(() => unmount()).not.toThrow();
+  });
+
+  it("响应用户光点大小、密度与浮窗转速设置，且静态图标不受浮窗转速影响", () => {
+    const { container: floating } = render(<VortexIcon animated />);
+    const { container: brand } = render(<VortexIcon animated={false} />);
+
+    act(() => {
+      updateVortexSettings({ dotSize: 1.5, density: 260, floatSpeed: 4.5 });
+    });
+
+    const floatingCanvas = floating.querySelector("canvas");
+    const brandCanvas = brand.querySelector("canvas");
+    expect(floatingCanvas).toHaveAttribute("data-dot-size", "1.5");
+    expect(floatingCanvas).toHaveAttribute("data-density", "260");
+    expect(floatingCanvas).toHaveAttribute("data-speed", "4.5");
+    expect(brandCanvas).toHaveAttribute("data-dot-size", "1.5");
+    expect(brandCanvas).toHaveAttribute("data-density", "260");
+    expect(brandCanvas).toHaveAttribute("data-speed", "3");
   });
 });

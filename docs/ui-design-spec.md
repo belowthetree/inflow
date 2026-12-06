@@ -164,10 +164,10 @@
 
 ### 2.7 应用图标与品牌标
 
-- 画布 1024×1024，**全出血**（无外边距），按 16–256 px 整数档重采样；不单独绘制小图标。
-- 底：22.5% 圆角的 squircle，白色 `#FFFFFF`；内描边墨色 10%、4 px（@1024），只用于在浅色任务栏上界定边缘。
+- 画布 1024×1024，圆形外轮廓占画布 96%（外围透明），按 16–256 px 整数档重采样；不单独绘制小图标。
+- 底：与界面内 `VortexIcon` 浅色款一致的白色圆形 `#FFFFFF`；外缘墨色 12% 细描边，只用于在浅色任务栏/桌面上界定边缘。
 - 图形：**三原色漩涡**——红 `#EA4335`、绿 `#34A853`、蓝 `#4285F4` 的药丸颗粒从外缘向中心汇聚，越靠近中心越小，中心一枚墨色圆点；相邻两色在 OKLCH 里连续过渡（橙、青、紫）。**不使用任何文字、字母或数字**。
-- 母版：`desktop/src-tauri/icons/icon-source.png`（1024×1024；按 `desktop/src/components/VortexIcon.tsx` 的默认参数渲染「白底」款式——白色 squircle 上直接画颗粒、不画内圆与描边，颗粒云约占画布 76%）。
+- 母版：`desktop/src-tauri/icons/icon-source.png`（1024×1024；直接按 `desktop/src/components/VortexIcon.tsx` 的默认参数渲染白色圆形款，与应用内品牌标、悬浮球和托盘图标保持一致）。
 - 重生成：`cd desktop && npm run tauri -- icon src-tauri/icons/icon-source.png`；仓库只保留 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png` 与 `icon.png`，命令额外产出的 `.icns`、Store 图、Android / iOS 图不入库。
 - 应用内品牌标（侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标、Agent 消息头像）与悬浮球使用**同一套漩涡图形**：React 组件 `desktop/src/components/VortexIcon.tsx`（Canvas 绘制）。底色随主题：**浅色主题白底、深色主题墨底**；品牌标画静止帧，悬浮球带动画（悬停加快、按下再快、拖入文件时加速并周期性吞咽）。界面里不再渲染 `IW` 文字标记，也不再使用 `brand-glyph.png` mask 与 `--logo-bg` / `--logo-ink`。
 - 约束：不用阴影、发光；彩色只有红、绿、蓝三种（§2.1），且只出现在品牌标 / 悬浮球 / 应用图标这一处，符合 §1.2「彩色只出现在品牌标、格式图标、缩略图、状态点」。

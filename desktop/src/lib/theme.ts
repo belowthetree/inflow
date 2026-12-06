@@ -22,9 +22,19 @@ export function applyTheme(theme: ThemeName): void {
   document.documentElement.dataset.theme = theme;
 }
 
-/** 入口挂载前调用，避免主题闪烁。 */
+let themeSyncAttached = false;
+
+/** 入口挂载前调用，避免主题闪烁，并监听跨窗口主题变更（如主窗口切深色后同步悬浮球）。 */
 export function applyInitialTheme(): void {
   applyTheme(getStoredTheme());
+  if (!themeSyncAttached && typeof window !== "undefined") {
+    themeSyncAttached = true;
+    window.addEventListener("storage", (event) => {
+      if (event.key === null || event.key === THEME_STORAGE_KEY) {
+        applyTheme(getStoredTheme());
+      }
+    });
+  }
 }
 
 export function useTheme(): { theme: ThemeName; toggleTheme: () => void } {
