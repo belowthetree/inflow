@@ -126,7 +126,7 @@
 
 ## 7. Windows 打包与运行时资源（M8 T2）
 
-- **构建入口**：仓库根 `run.bat build`，或 `desktop/` 下 `npm run tauri build`（等价 `npm run tauri:build`）。`bundle.beforeBuildCommand` 先做前端构建，再运行 `scripts/prepare-tauri-bundle.ps1` 暂存真实原生输入；脚本从不创建空文件/占位二进制。
+- **构建入口**：仓库根 `build.bat`（默认 `full`：NSIS/MSI + 便携 zip；`installer` 只构建安装包，`portable` 只重打便携包），或 `run.bat build`（只构建 NSIS/MSI），或 `desktop/` 下 `npm run tauri build`（等价 `npm run tauri:build`）。`bundle.beforeBuildCommand` 先做前端构建，再运行 `scripts/prepare-tauri-bundle.ps1` 暂存真实原生输入；脚本从不创建空文件/占位二进制。
 - **bundle 配置**（`desktop/src-tauri/tauri.conf.json`）：
   - `externalBin = ["binaries/infoworld", "binaries/whisper-cli"]`；Tauri 要求源文件名带 `-<target-triple>` 后缀（本机 `x86_64-pc-windows-msvc`），安装后成为安装根 `infoworld.exe`（CLI/MCP）与 `whisper-cli.exe`（ASR sidecar）。
   - `resources = { "binaries/pdfium.dll": "pdfium.dll", "binaries/DirectML.dll": "DirectML.dll" }`；安装后位于资源目录（Windows 安装根）。`DirectML.dll` 必须是 1.15+（ONNX Runtime DirectML 构建的运行时），由 `prepare-tauri-bundle.ps1` 从 ort 构建缓存/参数暂存并校验版本；Windows 自带的 1.8 不满足。

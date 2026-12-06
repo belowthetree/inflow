@@ -26,7 +26,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 
 要求：**Node.js 20.19+**、**Rust stable（MSVC）** 与 Windows C++ 构建工具。仓库不修改系统 PATH，可使用 PATH 中的 `cargo`，或把独立工具链放在 `..\InfoWorld-toolchain`，或设置 `INFOWORLD_TOOLCHAIN` 指向包含 `cargo\bin\cargo.exe` 的目录；`run.bat`/`scripts/check.*` 只在本次进程内设置 `CARGO_HOME`/`RUSTUP_HOME`。
 
-仓库根目录的 `run.bat` 是唯一开发入口（不再创建 Python 虚拟环境）：
+仓库根目录的 `run.bat` 是开发入口；`build.bat` 是它的打包快捷方式（内部仍调用 `run.bat build`，不另起一套构建）：
 
 | 命令 | 作用 |
 | --- | --- |
@@ -36,6 +36,9 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 | `run.bat check` | Rust workspace 门禁（`scripts\check.cmd`：fmt/clippy/test）+ 前端 `npm test` + `npm run typecheck` |
 | `run.bat build` | 先由 `scripts/prepare-tauri-bundle.ps1` 暂存真实 `infoworld`/`pdfium.dll`，再 `npm run tauri:build` 构建 NSIS/MSI；缺真实 `whisper-cli.exe` 时明确失败（不建占位） |
 | `run.bat help` | 帮助 |
+| `build.bat` / `build.bat full` | 打包：构建 NSIS + MSI，再用 `scripts/package-portable.ps1` 生成便携 zip；完成后列出产物并打开目录（`NO_OPEN=1` 可禁止） |
+| `build.bat installer` | 只构建 NSIS + MSI 安装包 |
+| `build.bat portable` | 不重新编译，只用现有 release 产物重打便携 zip |
 
 打包注意：`bundle.externalBin` 只接受**单文件** `whisper-cli.exe`，而 whisper.cpp 官方 `whisper-bin-x64.zip` 是动态链接包（附带 `whisper.dll`/`ggml*.dll`）。请用源码静态编译并放到 `desktop\src-tauri\binaries\whisper-cli-x86_64-pc-windows-msvc.exe`：
 

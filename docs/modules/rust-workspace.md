@@ -24,6 +24,9 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 | `rustfmt.toml` | `edition = "2021"`、`max_width = 100`、字段初始化简写、`try` 简写 |
 | `clippy.toml` | 参数/函数长度阈值 |
 | `run.bat` | Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑 Rust 门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
+| `build.bat` | 打包快捷入口（仓库根）：**纯 ASCII 启动器**，只负责选 PowerShell 并转发到 `scripts/package.ps1`，避免 cmd 解析长 UTF-8 批处理时的代码页错位 |
+| `scripts/package.ps1` | 打包编排：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `package-portable.ps1`，`installer` 只构建安装包，`portable` 只重打便携包，`help` 出用法；完成后列出产物，`NO_OPEN=1` 时不打开目录 |
+| `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`infoworld.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/InfoWorld_<version>_x64_portable.zip`；文件被占用时明确失败 |
 | `scripts/start-desktop-app.ps1` | `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
 | `scripts/check.ps1` | 里程碑门禁：解析工具链后依次跑 fmt/clippy/test（仅 Rust，不调用 pytest） |
 | `scripts/check.cmd` | Windows 入口（绕过默认执行策略，不改系统设置） |
@@ -52,6 +55,12 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 - `run.bat` / `run.bat app` 先检查 Node、Rust 与桌面依赖，再调用 `scripts/start-desktop-app.ps1`。只有 `infoworld-desktop.exe` 已存在，且根 Cargo 清单/锁、`rust-toolchain.toml`、`crates/**`、`desktop/src-tauri/**`（排除解析出的 target）与已存在的根/桌面 `.cargo` 配置均不新于 exe 时，才跳过 Cargo 直接启动；`CARGO_TARGET_DIR` 相对路径以 `desktop/src-tauri` 为基准。exe 缺失、输入更新、`TAURI_CONFIG`/Rust 构建覆盖非空时返回码 10，`run.bat` 回退 `npm run tauri:dev`，不会把快速启动错误伪装成编译回退。
 - 新鲜度是保守的 **mtime best-effort** 判据，不是内容指纹；不确定时回退完整开发链路。快速模式不提供 Rust watch，显式 `run.bat dev` 始终执行 `npm run tauri:dev` 并监听 Rust 变化。
 - debug exe 仍从 `http://127.0.0.1:1420` 加载前端。端口归属以 TCP 监听表（`IPGlobalProperties.GetActiveTcpListeners()`）判定，不再用「连接被拒还是超时」推断——PowerShell 7 的 .NET Core 访问本机空闲端口会超时而不是被拒，旧实现把超时当占用，没开服务时也会报「端口已被非 InfoWorld 页面占用」。监听表为空即自启 Vite；只有确实存在监听者时才发 HTTP 请求，返回 200 且 HTML 同时含 InfoWorld title 与 `/src/main.tsx` 才算本项目页面可复用，否则明确失败并报出监听地址与 `netstat` 解析到的 PID/进程名（外部进程从不自动结束）。`run.bat dev`/`browser` 在 `npm` 之前用同一脚本的 `-PortPreflight` 复检（0 = 空闲、2 = 本项目 Vite 已在运行、3 = 其它服务占用），占用时不进入 Vite 而直接给出处置提示。没有服务时自行启动 `npm run dev`，有界等待 60 秒，退出时只清理本次创建的 app/Vite 进程树，复用的 Vite 保持运行。核心仍按既有同步 `IwCore::open → start_worker → manage` 生命周期运行，不改 command、DTO 或数据语义。
+
+### 打包入口（`build.bat`）
+
+- 根目录 `build.bat` 是**纯 ASCII 启动器**：`cd /d %~dp0` → 优先 `pwsh`、否则 `powershell` → 把参数转发给 `scripts/package.ps1`；失败时 `pause` 便于双击查看错误。它不重复任何构建逻辑，避免 cmd 解析长 UTF-8 批处理时的代码页错位（同 `run.bat` 已知问题）。
+- `scripts/package.ps1` 是编排层：`full`（默认）= `run.bat build`（唯一构建实现：前端构建 + `prepare-tauri-bundle.ps1` + cargo release + tauri bundle）+ `scripts/package-portable.ps1`；`installer` 跳过便携包；`portable` 不重新编译，只用现有 `target/release` 产物重打 zip；`help` 只打印用法。完成后按 `nsis/*.exe`、`msi/*.msi`、`portable/*.zip` 列出路径与大小，并在未设置 `NO_OPEN=1` 时打开 `bundle/` 目录。
+- `scripts/package-portable.ps1` 从 `desktop/src-tauri/target/release` 复制 `infoworld-desktop.exe`、`infoworld.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 到 `bundle/portable/InfoWorld-<version>-win64/`，写 `README.txt`，再压成 `InfoWorld_<version>_x64_portable.zip`；版本号读 `tauri.conf.json`。缺产物或文件被运行中的实例占用时明确失败，不删除源码目录内容。
 
 ### `iw-domain`
 
@@ -116,6 +125,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 ```
 
 ## 变更记录
+
+- 2026-12-06：新增根目录打包入口 `build.bat`。批处理只做 ASCII 启动器（避免 cmd 解析长 UTF-8 批处理的代码页错位），逻辑放在 `scripts/package.ps1`：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `scripts/package-portable.ps1` 组装便携 zip，`installer` 只构建安装包，`portable` 只用现有 release 产物重打 zip，`help` 出用法；完成后列出产物并在未设置 `NO_OPEN=1` 时打开 `bundle/`。便携包版本号读 `tauri.conf.json`，缺产物或文件被运行中实例占用时明确失败。涉及 `build.bat`、`scripts/package.ps1`、`scripts/package-portable.ps1`、`README.md`、`docs/modules/rust-workspace.md`、`docs/desktop-contract.md`；验证：`build.bat help`、`build.bat portable`、`build.bat full` 均 exit 0（`full` 产出 NSIS/MSI/便携 zip），两个脚本在 Windows PowerShell 5.1 与 pwsh 7.7 下解析通过。
 
 - 2026-12-06：修通 Windows 打包链路并出完整安装包。`scripts/prepare-tauri-bundle.ps1` 与 `scripts/check.ps1` 补 UTF-8 BOM（Windows PowerShell 5.1 按 ANSI 解码无 BOM 的中文脚本会直接解析失败，而 `tauri build` 的 `beforeBuildCommand` 正是用 `powershell` 调用前者）；prepare 脚本复制 whisper 时补「源=目标」守卫，已暂存过 sidecar 的机器重复打包不再报 `Cannot overwrite the item ... with itself`。whisper 按用户选择从 whisper.cpp v1.9.2 源码静态编译单文件 `whisper-cli.exe`（1.91 MB，x64，无外部 DLL；官方 `whisper-bin-x64.zip` 是动态链接包，`externalBin` 只接受单文件），README 补静态编译命令。产物：NSIS `InfoWorld_0.1.0_x64-setup.exe`（30.94 MiB）、MSI `InfoWorld_0.1.0_x64_en-US.msi`（40.21 MiB）、便携包 `InfoWorld_0.1.0_x64_portable.zip`（42.9 MB，五个文件 + README）。涉及 `scripts/prepare-tauri-bundle.ps1`、`scripts/check.ps1`、`README.md`、`docs/modules/rust-workspace.md`；验证：两台宿主解析通过；`run.bat build` 全流程 exit 0；NSIS 静默安装到默认目录（`%LOCALAPPDATA%\InfoWorld`）后应用启动并建库（隔离 `INFOWORLD_DATA_DIR`），静默卸载 exit 0 且文件/注册表/快捷方式清理，仅保留用户 `data` 目录；便携包解压后应用启动建库；安装目录内 `whisper-cli.exe --help` exit 0。已知：把 NSIS 安装到 E:（`%TEMP%` 在 C:）时静默卸载返回 2（NSIS 自解压到 `%TEMP%` 失败，测试机残留过 `~nsu*.tmp`，清理后 C: 默认安装卸载正常），建议保持默认安装位置。
 

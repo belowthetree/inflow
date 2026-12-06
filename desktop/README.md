@@ -35,7 +35,7 @@ npm run typecheck
 npm run build        # tsc --noEmit + vite build，产物 desktop/dist/
 ```
 
-仓库根 `run.bat` 是统一入口：默认 / `app` 在 debug exe 新鲜时跳过 Cargo 并自管或复用 Vite，exe 缺失、输入更新或构建覆盖不确定时回退完整开发启动；`dev` 始终走 `npm run tauri:dev` 并监听 Rust。`dev` / `browser` 会先用 TCP 监听表复检 1420，被占用时报出 PID 与处置方式。另有 `browser`、`check`、`build`，其中 `run.bat check` 会跑 Rust workspace 门禁 + 本目录的 `npm test`/`npm run typecheck`。
+仓库根 `run.bat` 是统一入口：默认 / `app` 在 debug exe 新鲜时跳过 Cargo 并自管或复用 Vite，exe 缺失、输入更新或构建覆盖不确定时回退完整开发启动；`dev` 始终走 `npm run tauri:dev` 并监听 Rust。`dev` / `browser` 会先用 TCP 监听表复检 1420，被占用时报出 PID 与处置方式。另有 `browser`、`check`、`build`，其中 `run.bat check` 会跑 Rust workspace 门禁 + 本目录的 `npm test`/`npm run typecheck`。打包用仓库根 `build.bat`：默认 `full` 构建 NSIS/MSI 并生成便携 zip，`installer` / `portable` 可分开执行。
 
 单独跑桌面 Rust：
 
