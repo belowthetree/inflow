@@ -46,7 +46,7 @@ export function AgentMessageList({
       {messages.length === 0 && !pending ? (
         <div className="agent-welcome">
           <span className="agent-welcome-mark" aria-hidden="true">
-            IW
+            <span className="brand-glyph" />
           </span>
           <h2>从自己的信息里找到答案</h2>
           <p>
@@ -77,7 +77,7 @@ export function AgentMessageList({
             aria-label={message.role === "user" ? "你的消息" : "Agent 的回答"}
           >
             <span className="agent-avatar" aria-hidden="true">
-              {message.role === "user" ? "你" : "IW"}
+              {message.role === "user" ? "你" : <span className="brand-glyph" />}
             </span>
             <div className="agent-message-body">
               <div className="agent-message-meta">

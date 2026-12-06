@@ -130,7 +130,7 @@
 - **bundle 配置**（`desktop/src-tauri/tauri.conf.json`）：
   - `externalBin = ["binaries/infoworld", "binaries/whisper-cli"]`；Tauri 要求源文件名带 `-<target-triple>` 后缀（本机 `x86_64-pc-windows-msvc`），安装后成为安装根 `infoworld.exe`（CLI/MCP）与 `whisper-cli.exe`（ASR sidecar）。
   - `resources = { "binaries/pdfium.dll": "pdfium.dll", "binaries/DirectML.dll": "DirectML.dll" }`；安装后位于资源目录（Windows 安装根）。`DirectML.dll` 必须是 1.15+（ONNX Runtime DirectML 构建的运行时），由 `prepare-tauri-bundle.ps1` 从 ort 构建缓存/参数暂存并校验版本；Windows 自带的 1.8 不满足。
-  - `targets = ["nsis", "msi"]`；`windows.webviewInstallMode = downloadBootstrapper(silent)`；`windows.nsis.installMode = currentUser`（安装无需管理员权限；干净机首次安装 WebView2 需联网）。
+  - `targets = ["nsis", "msi"]`；`windows.webviewInstallMode = downloadBootstrapper(silent)`；`windows.nsis.installMode = currentUser`（安装无需管理员权限；干净机首次安装 WebView2 需联网）；`windows.nsis.installerIcon` / `uninstallerIcon = icons/icon.ico`（安装包与卸载程序使用应用图标，而不是 NSIS 默认图标）。
   - 安装包文件名：`InfoWorld_0.1.0_x64-setup.exe`、`InfoWorld_0.1.0_x64_en-US.msi`。
 - **主程序文件名**：实际为 Cargo bin `infoworld-desktop.exe`，不是方案 §16.2 的 `InfoWorld.exe`。Windows 文件名大小写不敏感，`InfoWorld.exe` 会与 CLI sidecar `infoworld.exe` 在同一安装目录冲突（实测 WiX `light.exe` ICE30：同一目标文件由两个 component 安装）；因此没有设置 `mainBinaryName`。产品名/快捷方式/卸载项仍为 `InfoWorld`。
 - **运行时路径**（`desktop/src-tauri/src/lib.rs`）：`setup` 在打开核心前，用 `resource_dir()` 优先、exe 目录兜底，仅在文件真实存在且环境变量未设置时导出 `IW_PDFIUM_DLL` / `INFOWORLD_WHISPER_CLI`。缺少可选 `whisper-cli` 时不设置变量，ASR 按 `transcription_unavailable` 报告，不影响应用启动；生产 release 构建不读取 Python/开发目录（`iw-parsing` 的 dev 回退只在 `debug_assertions` 下存在）。

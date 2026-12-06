@@ -22,14 +22,14 @@ echo   核心形态 : 进程内 Rust 核心（iw-core），无 Python 运行时
 echo.
 
 if /i "%MODE%"=="app" goto :app
-if /i "%MODE%"=="dev" goto :app
+if /i "%MODE%"=="dev" goto :dev
 if /i "%MODE%"=="browser" goto :browser
 if /i "%MODE%"=="check" goto :check
 if /i "%MODE%"=="build" goto :build
 echo [错误] 未知模式: %MODE%
 goto :usage
 
-rem ---- 开发模式：真实 Tauri 桌面 + 进程内 Rust 核心 ----
+rem ---- 快速模式：复用新鲜 debug 核心，必要时回退完整开发启动 ----
 :app
 call :ensure_node
 if errorlevel 1 goto :fail
@@ -37,7 +37,40 @@ call :ensure_rust
 if errorlevel 1 goto :fail
 call :ensure_desktop_deps
 if errorlevel 1 goto :fail
-echo [运行] 启动 Tauri 桌面应用；首次编译可能需要几分钟 ...
+set "POWERSHELL_HOST=powershell"
+where pwsh >nul 2>nul
+if not errorlevel 1 set "POWERSHELL_HOST=pwsh"
+where %POWERSHELL_HOST% >nul 2>nul
+if errorlevel 1 (
+  echo [错误] 未找到 PowerShell，无法检查可复用的桌面核心。
+  goto :fail
+)
+echo [启动] 优先使用已编译核心；源码更新会自动重新编译。
+%POWERSHELL_HOST% -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\start-desktop-app.ps1" -RootPath "%ROOT%"
+set "RESULT=%ERRORLEVEL%"
+if "%RESULT%"=="10" goto :app_fallback
+if not "%RESULT%"=="0" (
+  echo [错误] 快速启动失败，未回退 Cargo；请根据上方信息处理。
+  goto :fail
+)
+goto :done
+
+:app_fallback
+echo [编译] debug 核心需要重新构建，可能需要几分钟 ...
+goto :run_dev
+
+rem ---- 完整开发模式：真实 Tauri 桌面 + Vite + Rust 源码监听 ----
+:dev
+call :ensure_node
+if errorlevel 1 goto :fail
+call :ensure_rust
+if errorlevel 1 goto :fail
+call :ensure_desktop_deps
+if errorlevel 1 goto :fail
+:run_dev
+call :preflight_port
+if errorlevel 1 goto :fail
+echo [运行] 完整启动 Tauri 开发环境（监听 Rust 源码变化）...
 pushd desktop
 call npm run tauri:dev
 set "RESULT=%ERRORLEVEL%"
@@ -53,6 +86,8 @@ rem ---- 浏览器 Mock 预览：Vite + 内存桥接，不落盘 ----
 call :ensure_node
 if errorlevel 1 goto :fail
 call :ensure_desktop_deps
+if errorlevel 1 goto :fail
+call :preflight_port
 if errorlevel 1 goto :fail
 echo [运行] 启动浏览器预览（内存 Mock，数据不持久化）...
 echo         地址: http://127.0.0.1:1420
@@ -114,6 +149,22 @@ if not "%RESULT%"=="0" (
 goto :done
 
 rem ---- 子过程 ----
+:preflight_port
+set "POWERSHELL_HOST=powershell"
+where pwsh >nul 2>nul
+if not errorlevel 1 set "POWERSHELL_HOST=pwsh"
+where %POWERSHELL_HOST% >nul 2>nul
+if errorlevel 1 exit /b 0
+%POWERSHELL_HOST% -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\start-desktop-app.ps1" -RootPath "%ROOT%" -PortPreflight
+if errorlevel 2 (
+  echo [错误] 端口 1420 被占用，Vite 无法启动；请按上方提示结束占用进程后重试。
+  exit /b 1
+)
+if errorlevel 1 (
+  echo [提示] 端口自检未完成（返回码 %ERRORLEVEL%），继续启动；Vite 仍可能报端口冲突。
+)
+exit /b 0
+
 :ensure_node
 where node >nul 2>nul
 if errorlevel 1 (
@@ -161,8 +212,8 @@ exit /b 0
 
 :usage
 echo 用法: run.bat [app / dev / browser / check / build / help]
-echo   app      启动 Tauri 桌面应用（默认，等同 dev）
-echo   dev      同 app
+echo   app      快速启动桌面应用（默认；核心缺失或更新时自动编译）
+echo   dev      完整 Tauri 开发启动（监听 Rust 源码变化）
 echo   browser  启动浏览器 Mock 预览（内存数据，不持久化）
 echo   check    Rust workspace 门禁 + 前端 Vitest/typecheck
 echo   build    npm run tauri:build，构建 NSIS/MSI 安装包

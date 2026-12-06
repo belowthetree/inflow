@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Stages the real native inputs required by the Tauri Windows bundle.
 
@@ -275,7 +275,11 @@ $whisperSource = First-ExistingFile $whisperCandidates
 $whisperStaged = Join-Path $bundleDir "whisper-cli-$Target.exe"
 if ($whisperSource) {
     Assert-TargetArchitecture $whisperSource "whisper-cli.exe"
-    Copy-Item -LiteralPath $whisperSource -Destination $whisperStaged -Force
+    $stagedDirectory = (Resolve-Path -LiteralPath $bundleDir).Path
+    $sourcePath = (Resolve-Path -LiteralPath $whisperSource).Path
+    if ($sourcePath -ne (Join-Path $stagedDirectory "whisper-cli-$Target.exe")) {
+        Copy-Item -LiteralPath $whisperSource -Destination $whisperStaged -Force
+    }
     Write-Host "    [就绪] $(Get-FileSummary $whisperStaged)" -ForegroundColor Green
 }
 else {

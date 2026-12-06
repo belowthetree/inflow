@@ -26,6 +26,9 @@ fn bundle_inputs_are_staged() -> bool {
 
 fn main() {
     println!("cargo:rerun-if-changed=binaries");
+    // The Windows resource (icon) is compiled by tauri-build from `icons/`;
+    // without this hint a replaced icon.ico would keep the cached resource.lib.
+    println!("cargo:rerun-if-changed=icons");
 
     // The installer payload is a release-time concern. Unit tests and the
     // development shell must stay runnable on a clean checkout, where the

@@ -126,7 +126,7 @@ export function SearchHistoryDrawer({
               title="返回搜索主页"
             >
               <span className="brand-mark" aria-hidden="true">
-                IW
+                <span className="brand-glyph" />
               </span>
               {open ? (
                 <span className="brand-copy">

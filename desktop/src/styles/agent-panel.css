@@ -188,9 +188,6 @@
   border-radius: 17px;
   color: var(--logo-ink);
   background: var(--logo-bg);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
 }
 
 .agent-welcome h2 {

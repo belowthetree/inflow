@@ -138,7 +138,7 @@ export function SearchHomePage({
         {isHeroCentered ? (
           <div className="search-idle-brand">
             <span className="search-idle-logo" aria-hidden="true">
-              IW
+              <span className="brand-glyph" />
             </span>
             <h1>InfoWorld</h1>
             <p>

@@ -164,6 +164,16 @@
 
 新增变量：`--c-red`、`--c-red-ink`、`--c-green`、`--c-blue`、`--live`、`--glass`、`--ring`、`--mark`、`--scroll`、`--grid`、`--orb-1..3`、`--logo-bg`、`--logo-ink`、`--shadow-2`。
 
+### 2.7 应用图标
+
+- 画布 1024×1024，**全出血**（无外边距），按 16–256 px 整数档重采样；不单独绘制小图标。
+- 底：22.5% 圆角的 squircle，135° 线性渐变 `#4285F4 → #1A73E8`（与 §2.2 的 `--logo-bg` 同色）；内描边白色 10%、4 px（@1024），只用于在深色任务栏上界定边缘。
+- 图形：白色**三臂涡流**——三条粗弧从外侧顺时针收束到中心圆眼，端点圆头，大块面、少细节，保证 32 px 以下仍可辨；**不使用任何文字、字母或数字**。
+- 母版：`desktop/src-tauri/icons/icon-source.png`（1024×1024；图形取自本机 Qwen-Image 生成的涡流，经阈值清理后合成到规范底板上，外接框约占画布 72%）。
+- 重生成：`cd desktop && npm run tauri -- icon src-tauri/icons/icon-source.png`（同时产出 `.ico`/`.icns`/各尺寸 PNG 与 Store 图）。
+- 应用内品牌标（侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标、Agent 消息头像）使用**同一涡流图形**：`desktop/src/assets/brand-glyph.png` 作为 CSS mask，颜色取 `currentColor`（浅色主题为 `--logo-ink` 白、深色主题为近黑），底板继续用 `--logo-bg`；界面里不再渲染 `IW` 文字标记。
+- 约束：不用阴影、发光、多色；图形只用白色，符合 §1.2「彩色只出现在品牌标、格式图标、缩略图、状态点」。
+
 ## 3. 字体、字号、圆角、间距
 
 ### 3.1 字号
@@ -363,5 +373,9 @@
 - [ ] 真实 Tauri WebView 渲染（字体回退、`backdrop-filter`、高 DPI）。
 
 ## 11. 变更记录
+
+- 2026-12-06：应用内品牌标同步为涡流。侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标与 Agent 消息头像统一改用 `brand-glyph` mask（`desktop/src/assets/brand-glyph.png`，颜色 `currentColor`），不再渲染 `IW` 文字；相应清理字号/字重/字距。涉及 `desktop/src/components/{history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx,ItemDetail.tsx}`、`desktop/src/styles/{base,search/home,agent-panel,detail}.css`、`desktop/src/assets/brand-glyph.png`；验证：`npm run typecheck` 通过、`npm test` **30 文件 / 376 passed**、浅色与深色 mock 截图（1440×900）确认品牌标为涡流。
+
+- 2026-12-06：新增 §2.7 应用图标规范，并据此重做应用图标：全出血 22.5% 圆角 squircle、135° `#4285F4 → #1A73E8` 渐变、白色三臂涡流（无文字），替换原先不在配色规范内的深绿底 `i` 图标。涡流图形用本机 Qwen-Image 生成、阈值清理后合成到规范底板，母版 `desktop/src-tauri/icons/icon-source.png`；`npm run tauri -- icon` 重生成 `icon.ico`（16/24/32/48/64/256）、`icon.icns` 与各尺寸 PNG/Store 图。涉及 `desktop/src-tauri/icons/**`、`docs/ui-design-spec.md`、`docs/modules/desktop-tauri.md`；验证：`icon.ico` 六档尺寸、32 px 下涡流仍可辨、`run.bat build` 重建 NSIS/MSI 与便携包通过。
 
 - 2026-12-05：新增本规范；确认以「晨雾」（浅色）与「石墨」（深色）作为桌面界面目标样式，参考稿与截图已删除。涉及 `docs/ui-design-spec.md`、`docs/README.md`、`docs/modules/desktop-ui.md`；验证：文档内变量值与参考稿逐项比对、文字对比度计算、`git diff --check`。

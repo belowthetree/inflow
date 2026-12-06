@@ -30,11 +30,22 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 
 | 命令 | 作用 |
 | --- | --- |
-| `run.bat` / `run.bat app` / `run.bat dev` | 启动 Tauri 桌面应用（首次编译可能需要几分钟） |
+| `run.bat` / `run.bat app` | 快速启动 Tauri 桌面：debug 核心新鲜时直接运行；核心缺失、源码更新或构建配置无法复用时自动回退完整开发构建 |
+| `run.bat dev` | 完整 Tauri 开发启动，始终经过 `npm run tauri:dev` 并监听 Rust 源码变化 |
 | `run.bat browser` | 浏览器 Mock 预览：`http://127.0.0.1:1420`，悬浮球 `/floating.html`，刷新即丢失 |
 | `run.bat check` | Rust workspace 门禁（`scripts\check.cmd`：fmt/clippy/test）+ 前端 `npm test` + `npm run typecheck` |
 | `run.bat build` | 先由 `scripts/prepare-tauri-bundle.ps1` 暂存真实 `infoworld`/`pdfium.dll`，再 `npm run tauri:build` 构建 NSIS/MSI；缺真实 `whisper-cli.exe` 时明确失败（不建占位） |
 | `run.bat help` | 帮助 |
+
+打包注意：`bundle.externalBin` 只接受**单文件** `whisper-cli.exe`，而 whisper.cpp 官方 `whisper-bin-x64.zip` 是动态链接包（附带 `whisper.dll`/`ggml*.dll`）。请用源码静态编译并放到 `desktop\src-tauri\binaries\whisper-cli-x86_64-pc-windows-msvc.exe`：
+
+```bat
+cmake -S whisper.cpp -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release ^
+  -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+cmake --build build --target whisper-cli
+```
+
+快速模式会复用 `127.0.0.1:1420` 上经页面指纹确认的 InfoWorld Vite 服务，或服务缺失时自行启动并在退出时清理；不会关闭复用的已有服务。端口判断以 TCP 监听表为准，没有服务时（即使本机对空闲端口的连接表现为超时）不会误报占用；真正被占用时会报出监听地址与 PID/进程名。`dev` / `browser` 在进入 `npm` 前会先复检 1420，被占用（包括本项目的另一份 Vite）时直接给出处置提示。`CARGO_TARGET_DIR` 相对路径以 `desktop/src-tauri` 为基准。快速模式使用 mtime 做保守新鲜度检查且不提供 Rust watch；需要持续改 Rust 或排障时使用 `run.bat dev`。
 
 等价的手动命令：
 

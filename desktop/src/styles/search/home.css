@@ -44,7 +44,7 @@
   gap: 8px;
 }
 
-/* 品牌标 60×60、圆角 18（规范 §6.3）；蓝色渐变底 + 白字 */
+/* 品牌标 60×60、圆角 18（规范 §6.3）；蓝色渐变底 + 白色涡流 */
 .search-idle-logo {
   width: 60px;
   height: 60px;
@@ -53,9 +53,6 @@
   color: var(--logo-ink);
   display: grid;
   place-items: center;
-  font-size: 22px;
-  font-weight: 750;
-  letter-spacing: 0.06em;
   box-shadow: var(--shadow-card);
 }
 
