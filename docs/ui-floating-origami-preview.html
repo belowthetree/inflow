@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>悬浮球图标 · 折纸风格预览</title>
+<title>悬浮球图标 · 光点漩涡预览</title>
 <style>
   :root {
     --bg: #F3F5F9; --panel: #FFFFFF; --line: rgba(15,23,42,.075);
     --text: #0F172A; --text-2: #475569; --text-3: #5F6B80; --accent: #4285F4;
     --ease: cubic-bezier(.2,.8,.2,1);
     --font-sans: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC","HarmonyOS Sans SC","Noto Sans SC",system-ui,sans-serif;
+    --font-mono: "Cascadia Mono","Cascadia Code","Consolas","SFMono-Regular",ui-monospace,monospace;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
@@ -18,10 +19,22 @@
 
   .top { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: flex-end; justify-content: space-between; margin-bottom: 16px; }
   h1 { margin: 0 0 4px; font-size: 22px; font-weight: 650; letter-spacing: .01em; }
-  .sub { margin: 0; color: var(--text-2); font-size: 12.5px; }
+  .sub { margin: 0; max-width: 640px; color: var(--text-2); font-size: 12.5px; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
   .ctl { display: flex; align-items: center; gap: 6px; }
   .ctl > span { color: var(--text-3); font-size: 11.5px; }
+
+  /* 调参面板 */
+  .tune { margin: 0 0 14px; padding: 12px 16px; border-radius: 16px; background: var(--panel); box-shadow: 0 1px 2px rgba(15,23,42,.05), 0 10px 26px -18px rgba(15,23,42,.20); display: grid; gap: 10px; }
+  .tune-row { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+  .rng { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+  .rng input { width: 150px; accent-color: #0F172A; }
+  .rng output { min-width: 48px; font: 12px var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
+  .btn { all: unset; cursor: pointer; padding: 4px 12px; border-radius: 8px; background: rgba(15,23,42,.055); font-size: 12px; color: var(--text); }
+  .btn:hover { background: rgba(15,23,42,.10); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #p-text { font: 12px var(--font-mono); padding: 3px 8px; border-radius: 6px; background: rgba(15,23,42,.055); color: var(--text); user-select: all; }
+  .tune .hint { color: var(--text-3); }
   .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: rgba(15,23,42,.055); }
   .seg button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: 7px; font-size: 12px; color: var(--text-2); white-space: nowrap;
     transition: background .15s var(--ease), color .15s var(--ease); }
@@ -29,72 +42,99 @@
   .seg button[aria-pressed="true"] { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(15,23,42,.14); }
   .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-  /* 桌面底：浅色 / 深色 / 壁纸 */
-  [data-desk="light"] { --desk-bg: radial-gradient(120% 90% at 50% 0%, #FFFFFF 0%, #F3F5F9 55%, #E7EBF3 100%); --desk-ink: #0F172A; --desk-muted: #5F6B80; --desk-on-ink: #FFFFFF; }
-  [data-desk="dark"] { --desk-bg: radial-gradient(120% 90% at 50% 0%, #1D1F24 0%, #0B0C0E 62%); --desk-ink: #ECEEF1; --desk-muted: #858A94; --desk-on-ink: #0B0C0E; }
-  [data-desk="wall"] { --desk-bg: linear-gradient(135deg, #1E3A5F 0%, #3E6E8E 46%, #8FA9A0 100%); --desk-ink: #F3F4F6; --desk-muted: rgba(255,255,255,.72); --desk-on-ink: #0B0C0E; }
+  /* 壁纸：浮窗悬浮在用户桌面上，底色不由主题决定，所以主题与壁纸分开切换 */
+  [data-wall="light"] { --wall: radial-gradient(120% 90% at 50% 0%, #FFFFFF 0%, #F3F5F9 55%, #E7EBF3 100%); --wall-ink: #0F172A; --wall-muted: #5F6B80; --wall-on-ink: #FFFFFF; }
+  [data-wall="dark"] { --wall: radial-gradient(120% 90% at 50% 0%, #1D1F24 0%, #0B0C0E 62%); --wall-ink: #ECEEF1; --wall-muted: #858A94; --wall-on-ink: #0B0C0E; }
+  [data-wall="color"] { --wall: linear-gradient(135deg, #1E3A5F 0%, #3E6E8E 46%, #8FA9A0 100%); --wall-ink: #F3F4F6; --wall-muted: rgba(255,255,255,.72); --wall-on-ink: #0B0C0E; }
 
-  .stage { border-radius: 22px; padding: 14px 18px 16px; background: var(--desk-bg); color: var(--desk-ink); transition: background .3s var(--ease); }
+  .stage { border-radius: 22px; padding: 14px 18px 16px; background: var(--wall); color: var(--wall-ink); transition: background .3s var(--ease); }
   .stage-bar { display: flex; align-items: center; gap: 10px; min-height: 26px; margin-bottom: 4px; }
-  .pill { display: inline-flex; align-items: center; padding: 3px 11px; border-radius: 999px; background: var(--desk-ink); color: var(--desk-on-ink); font-size: 12px; font-weight: 600; }
-  .hint { color: var(--desk-muted); font-size: 12px; }
+  .pill { display: inline-flex; align-items: center; padding: 3px 11px; border-radius: 999px; background: var(--wall-ink); color: var(--wall-on-ink); font-size: 12px; font-weight: 600; }
+  .hint { color: var(--wall-muted); font-size: 12px; }
   .hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 4px 10px; justify-items: center; }
-  .card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 6px 10px; max-width: 240px; }
+  .card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 6px 10px; max-width: 250px; }
   .slot { display: grid; place-items: center; cursor: grab; touch-action: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   .slot:active { cursor: grabbing; }
   .name { font-size: 13px; font-weight: 650; margin-top: 2px; text-align: center; }
-  .desc { font-size: 11.5px; line-height: 1.5; color: var(--desk-muted); text-align: center; }
+  .desc { font-size: 11.5px; line-height: 1.5; color: var(--wall-muted); text-align: center; }
 
   .real { margin-top: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(500px, 1fr)); gap: 14px; }
-  .panel { border-radius: 18px; padding: 12px 16px 14px; background: var(--desk-bg); color: var(--desk-ink); }
-  .panel-title { font-size: 12px; font-weight: 600; color: var(--desk-muted); margin-bottom: 6px; }
+  .panel { border-radius: 18px; padding: 12px 16px 14px; background: var(--wall); color: var(--wall-ink); }
+  .panel-title { font-size: 12px; font-weight: 600; color: var(--wall-muted); margin-bottom: 6px; }
   .grid { display: grid; grid-template-columns: 92px repeat(4, 96px); gap: 2px 10px; align-items: center; justify-content: start; }
-  .grid .h { font-size: 11.5px; color: var(--desk-muted); text-align: center; }
+  .grid .h { font-size: 11.5px; color: var(--wall-muted); text-align: center; }
   .row-name { font-size: 12px; font-weight: 600; }
   .cell { width: 96px; height: 96px; display: grid; place-items: center; cursor: grab; touch-action: none; user-select: none; }
 
-  .ori { display: block; overflow: visible; pointer-events: none; --u: 1; --cast: rgba(92,62,20,.30); --edge: rgba(110,82,44,.40);
-    filter: drop-shadow(0 calc(var(--u) * .7px) calc(var(--u) * .9px) rgba(15,23,42,.36))
-            drop-shadow(0 calc(var(--u) * 5px) calc(var(--u) * 11px) rgba(15,23,42,.24)); }
-  [data-desk="dark"] .ori { --cast: rgba(0,0,0,.42); --edge: rgba(96,70,38,.50);
-    filter: drop-shadow(0 calc(var(--u) * .8px) calc(var(--u) * 1.2px) rgba(0,0,0,.62))
-            drop-shadow(0 calc(var(--u) * 6px) calc(var(--u) * 14px) rgba(0,0,0,.46)); }
-  .cell .ori { width: 88px; height: 88px; }
+  /* 图标：投影沿用悬浮球现有的中性投影；悬停按规范 §5（150ms，上移 1px，亮度 1.06） */
+  .ori { display: block; overflow: visible; pointer-events: none; --u: 1;
+    --sh: drop-shadow(0 calc(var(--u) * 1px) calc(var(--u) * 1.5px) rgba(15,23,42,.30))
+          drop-shadow(0 calc(var(--u) * 6px) calc(var(--u) * 13px) rgba(15,23,42,.22));
+    filter: var(--sh);
+    transition: transform .15s var(--ease), filter .15s var(--ease); }
+  .ori[data-theme="dark"] { --sh: drop-shadow(0 calc(var(--u) * 1px) calc(var(--u) * 2px) rgba(0,0,0,.60))
+          drop-shadow(0 calc(var(--u) * 7px) calc(var(--u) * 15px) rgba(0,0,0,.45)); }
+  .ori.is-hover { transform: translateY(calc(var(--u) * -1px)); filter: brightness(1.06) var(--sh); }
+  .ori.is-press { transform: scale(.985); }
   .slot .ori { width: 100%; height: 100%; }
+  /* 现版纸圈是 SVG，没有 resize()，尺寸由样式给 */
+  .cell svg.ori { width: 88px; height: 88px; }
+  .film-row svg.ori { width: 150px; height: 150px; }
+  .sheet-cell svg.ori { width: 100%; height: 100%; }
+  body.no-motion .ori, body.no-motion * { transition: none !important; }
+  @media (prefers-reduced-motion: reduce) { .ori, .ori * { transition: none !important; } }
 
   .foot { margin: 14px 2px 0; color: var(--text-3); font-size: 11.5px; }
-  .foot code { font: 11px/1.4 var(--font-mono, Consolas, monospace); padding: 1px 5px; border-radius: 5px; background: rgba(15,23,42,.055); color: var(--text-2); }
+  .foot code { font: 11px/1.4 var(--font-mono); padding: 1px 5px; border-radius: 5px; background: rgba(15,23,42,.055); color: var(--text-2); }
   .err { display: none; margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: rgba(234,67,53,.10); color: #B3261E; font: 12px/1.5 var(--font-sans); white-space: pre-wrap; }
 
-  /* 分镜（?film=press|release|hover|drop）：仅用于检查动效，不在正常预览里出现 */
+  /* 检查用视图（?film=hover|press|release|drop|swallow、?sheet=idle,hover,press,drop），正常预览里不出现 */
   .film { padding: 14px; display: grid; gap: 6px; }
   .film-row { display: flex; align-items: center; gap: 4px; }
   .film-row .name { width: 110px; text-align: left; margin: 0; }
   .film-row .t { width: 150px; text-align: center; font-size: 10.5px; color: var(--text-3); }
-  .film-row .ori { width: 150px; height: 150px; --u: 1.7; }
-  /* 定格大图（?sheet=idle,hover,press,drop&size=320）：仅用于检查造型，不在正常预览里出现 */
-  .sheet { padding: 10px; display: grid; gap: 2px; justify-content: start; background: var(--desk-bg); }
+  .film-row .ori { --u: 1.7; }
+  .sheet { padding: 10px; display: grid; gap: 2px; justify-content: start; background: var(--wall); }
   .sheet-row { display: flex; gap: 6px; }
-  .sheet-cell .ori { width: 100%; height: 100%; }
 </style>
 </head>
 <body>
 <div class="page" id="page">
   <header class="top">
     <div>
-      <h1>悬浮球图标 · 折纸风格预览</h1>
-      <p class="sub">五版折纸方案 + 现版对照。浮窗固定 96×96、图标 88px；上方大图只为看清折面与动效。鼠标移到图标上可单独悬停 / 按下。</p>
+      <h1>悬浮球图标 · 光点漩涡预览</h1>
+      <p class="sub">两种样式：「漩涡」——红、绿、蓝三原色的药丸颗粒沿对数螺线向中心汇聚，越近越小，悬停加快，拖入时吞咽，松手全部吸入再补回；「放射」——中间实心圆核，光点指向中心、越往外越稀，平时不动，悬停向外伸展，拖入向里收缩。五版底色 + 现版纸圈对照。浮窗固定 96×96、图标 88px，上方大图只为看清颗粒。</p>
     </div>
     <div class="controls" id="controls"></div>
   </header>
+  <section class="tune" id="tune" aria-label="调参">
+    <div class="tune-row">
+      <label class="rng"><span>密度</span><input type="range" id="p-density" min="20" max="200" step="5"><output id="o-density"></output></label>
+      <label class="rng"><span>颗粒大小</span><input type="range" id="p-size" min="0.5" max="2" step="0.05"><output id="o-size"></output></label>
+      <label class="rng"><span>速度</span><input type="range" id="p-speed" min="0.25" max="3" step="0.05"><output id="o-speed"></output></label>
+      <label class="rng"><span>底色不透明度</span><input type="range" id="p-opacity" min="0" max="1" step="0.05"><output id="o-opacity"></output></label>
+    </div>
+    <div class="tune-row">
+      <div class="ctl"><span>背景</span><div class="seg" id="p-base" role="group" aria-label="背景"></div></div>
+      <button type="button" class="btn" id="p-reset">重置</button>
+    </div>
+    <div class="tune-row">
+      <span class="ctl"><span>参数</span><code id="p-text"></code></span>
+      <button type="button" class="btn" id="p-copy">复制参数</button>
+      <span class="hint" id="p-msg" role="status" aria-live="polite"></span>
+    </div>
+  </section>
   <p class="err" id="err"></p>
-  <section class="stage" id="stage" data-desk="light">
+  <section class="stage" id="stage" data-wall="light">
     <div class="stage-bar"><span class="pill" id="pill">待机</span><span class="hint" id="hint"></span></div>
     <div class="hero" id="hero"></div>
   </section>
   <section class="real" id="real"></section>
-  <p class="foot">动效说明：所有状态由弹簧驱动（按下快、松开带回弹），可随时打断；每个折面每帧按法线重新计算明暗，所以转动、翻折时受光会跟着变。系统开启「减少动态效果」或把「动效」关掉时，图标直接停在目标姿态。</p>
-  <p class="foot">检查用视图（加在网址后面）：<code>?only=crane&amp;size=420</code> 单看一枚放大；<code>?film=press</code>、<code>?film=release</code> 按下与松开后的分镜；<code>?sheet=idle,hover,press,drop</code> 各状态定格大图；<code>?still=1</code> 全部静止。</p>
+  <p class="foot">漩涡样式：约 90 颗药丸（实心、无光晕）在各个方向均匀分布，沿对数螺线从外缘流向中心（外缘慢、近心快），到中心后从外缘重新进入；药丸沿运动方向拉长，速度越快越长，大小随半径递减（外缘 100%，中心约 20%）。速度：待机 ×1（外缘约 11°/秒），悬停 ×2.8，按下 ×3.4，拖入 ×5；切换用约 160ms 的指数过渡，不跳变。拖入时每 0.72 秒吞咽一次——约四成颗粒被猛吸向中心、亮核鼓胀、一圈光环向内收拢；松手后全部颗粒被吸入中心，亮核鼓一下，再从外缘陆续补回。</p>
+  <p class="foot">放射样式：中间一枚实心圆核，约 90 颗光点沿半径方向指向中心，离核越远越稀（外圈略小），平时完全不动。悬停：光点向外伸展，外圈伸得更多并拉长；按下：略微向里收；拖入：向里收缩到 62%，每 0.72 秒再收紧一次，圆核略鼓；松手：全部光点收进圆核，圆核鼓一下，再由内向外依次长回。「速度」只影响这些过渡的快慢。</p>
+  <p class="foot">颜色：颗粒按所在方向在红 <code>#EA4335</code>、绿 <code>#34A853</code>、蓝 <code>#4285F4</code> 之间连续渐变（在 OKLCH 里首尾相接，过渡色是橙、青、紫），漩涡样式的色环随旋涡一起转；亮核、圆核与吞咽光环用中性墨色 / 近白。墨底用 <code>--grad</code>（晨雾 <code>#1E293B→#0F172A</code>，石墨 <code>--panel→--bg</code>）；白底 <code>#FFFFFF</code>；半透明墨底 <code>rgba(15,23,42,.5)</code>；描边环 24% 墨色 / 30% 白。系统开启「减少动态效果」或把「动效」关掉时画静止帧。</p>
+  <p class="foot">调参：上面的滑杆和「背景」改的是页面上全部图标的同一组参数；「漩涡」和「放射」各存一组，互不影响。调好后点「复制参数」，把那段 JSON 发给我即可；参数也同步在网址 <code>#</code> 后面，整条网址发给我也行。</p>
+  <p class="foot">检查用视图（加在网址后面）：<code>?only=ink&amp;size=420</code> 单看一枚放大；<code>?film=hover</code>、<code>?film=press</code>、<code>?film=release</code>、<code>?film=drop</code>、<code>?film=swallow</code> 分镜；<code>?sheet=idle,hover,press,drop</code> 各状态定格大图；<code>?still=1</code> 全部静止。</p>
 </div>
 <script>
 (() => {
@@ -105,11 +145,6 @@ const NS = 'http://www.w3.org/2000/svg';
 const DEG = Math.PI / 180, TAU = Math.PI * 2;
 const clamp = (v, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
 const lerp = (a, b, k) => a + (b - a) * k;
-const mix2 = (p, q, k) => [lerp(p[0], q[0], k), lerp(p[1], q[1], k)];
-const polar = (r, a) => [Math.cos(a) * r, Math.sin(a) * r];
-const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
-const rotN = (n, a) => { const c = Math.cos(a), s = Math.sin(a); return [n[0] * c - n[1] * s, n[0] * s + n[1] * c, n[2]]; };
-const neg = (n) => [-n[0], -n[1], -n[2]];
 
 function el(tag, attrs, parent) {
   const node = document.createElementNS(NS, tag);
@@ -118,439 +153,280 @@ function el(tag, attrs, parent) {
   return node;
 }
 const fmt = (list) => list.map((p) => p[0].toFixed(2) + ',' + p[1].toFixed(2)).join(' ');
+const P = (p) => p[0].toFixed(2) + ',' + p[1].toFixed(2);
 
-/* 2D 仿射矩阵 [a b c d e f]：x' = a·x + c·y + e，y' = b·x + d·y + f */
-const M = {
-  rot(a) { const c = Math.cos(a), s = Math.sin(a); return [c, s, -s, c, 0, 0]; },
-  scl(x, y = x) { return [x, 0, 0, y, 0, 0]; },
-  trs(x, y) { return [1, 0, 0, 1, x, y]; },
-  mul(m, n) {
-    return [
-      m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
-      m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
-      m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
-    ];
-  },
-  chain(...ms) { return ms.reduce((a, b) => M.mul(a, b)); },
-  /* 以过 o、方向角 ang 的直线为折痕，把垂直于折痕的方向缩放 k —— 纸面绕折痕翻折的 2D 投影 */
-  fold(o, ang, k) { return M.chain(M.trs(o[0], o[1]), M.rot(ang), M.scl(1, k), M.rot(-ang), M.trs(-o[0], -o[1])); },
-};
-function setM(node, m) {
-  const s = 'matrix(' + m[0].toFixed(4) + ' ' + m[1].toFixed(4) + ' ' + m[2].toFixed(4) + ' ' + m[3].toFixed(4) + ' ' + m[4].toFixed(3) + ' ' + m[5].toFixed(3) + ')';
-  if (node._m !== s) { node._m = s; node.setAttribute('transform', s); }
-}
-
-/* ───────────────────────── 弹簧 ───────────────────────── */
-/* [刚度 k, 阻尼比 ζ]：按下要快（ζ 高），松开要带一点回弹（ζ 低） */
-const SPRING = {
-  hover: { in: [110, 0.82], out: [150, 0.9] },
-  press: { in: [520, 0.95], out: [240, 0.5] },
-  drop: { in: [120, 0.72], out: [150, 0.9] },
-};
-function spring(preset, delayIn = 0, delayOut = 0) {
-  return { x: 0, v: 0, target: 0, preset, delayIn, delayOut, wait: 0 };
-}
-function setTarget(s, on) {
-  const t = on ? 1 : 0;
-  if (s.target === t) return;
-  s.target = t;
-  s.wait = on ? s.delayIn : s.delayOut;
-}
-function stepSpring(s, dt) {
-  if (s.wait > 0) { s.wait -= dt; return; }
-  const p = s.target > 0.5 ? s.preset.in : s.preset.out;
-  const k = p[0], c = 2 * p[1] * Math.sqrt(k);
-  const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
-  for (let i = 0; i < n; i++) {
-    s.v += (-k * (s.x - s.target) - c * s.v) * h;
-    s.x += s.v * h;
-  }
-}
-
-/* ───────────────────────── 纸色与光照 ───────────────────────── */
-/* tone 0 = 纸的正面，tone 1 = 背面（单色纸时是略深的米色，双色纸时是另一色） */
-const PALETTES = {
-  cream: { label: '米白', tones: [{ h: 40, s: 50, l: 90, lr: 30, up: -12, dn: 14 }, { h: 36, s: 46, l: 82, lr: 30, up: -10, dn: 12 }] },
-  blue: { label: '雾蓝', tones: [{ h: 40, s: 50, l: 92, lr: 30, up: -12, dn: 12 }, { h: 217, s: 88, l: 60, lr: 30, up: -30, dn: 4 }] },
-  ink: { label: '石墨', tones: [{ h: 40, s: 50, l: 92, lr: 30, up: -12, dn: 12 }, { h: 217, s: 20, l: 30, lr: 22, up: -6, dn: 4 }] },
-};
-let paletteId = 'cream';
-const colorCache = new Map();
-function colorOf(tone, q) {
-  const key = paletteId + tone + ':' + q;
-  let c = colorCache.get(key);
-  if (!c) {
-    const t = PALETTES[paletteId].tones[tone];
-    const d = q / 96 - 0.5;
-    const l = clamp(t.l + d * t.lr, 0, 99.6);
-    const s = clamp(t.s + (d > 0 ? d * t.up : -d * t.dn), 0, 100);
-    c = 'hsl(' + t.h + ' ' + s.toFixed(1) + '% ' + l.toFixed(1) + '%)';
-    colorCache.set(key, c);
-  }
-  return c;
-}
-/* 光从左上方、略朝向观察者：n 为世界坐标法线（z 朝向观察者） */
-const LIGHT = norm3([-0.5, -0.64, 0.58]);
-function lit(n) { return clamp(0.5 + 0.66 * (n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2] - LIGHT[2])); }
-
-function facet(parent, points) {
-  const node = el('polygon', { points: fmt(points), 'stroke-width': 0.28, 'stroke-linejoin': 'round' }, parent);
-  node._q = -1; node._tone = -1;
-  return node;
-}
-function paint(node, tone, n, bias = 0) {
-  const q = Math.round(clamp(lit(n) + bias) * 96);
-  if (node._q === q && node._tone === tone) return;
-  node._q = q; node._tone = tone;
-  const c = colorOf(tone, q);
-  node.setAttribute('fill', c);
-  node.setAttribute('stroke', c);   // 同色细描边盖住相邻折面之间的抗锯齿缝
-}
-function setP(node, list) {
-  const s = fmt(list);
-  if (node._p !== s) { node._p = s; node.setAttribute('points', s); }
-}
-
-/* ───────────────────────── 图标工厂 ───────────────────────── */
-/* 一块「纸」= 投影多边形 + 本体组（折面 + 纸边描边）+ 轮廓（进 clipPath，投影只落在别的纸面上，不会漏到桌面） */
-function part(ic, outline, opts = {}) {
-  const p = {};
-  if (opts.shadow !== 0) {
-    p.sh = el('polygon', { points: fmt(outline), 'clip-path': 'url(#' + ic.clipId + ')' }, ic.root);
-    p.sh.style.fill = 'var(--cast)';
-  }
-  p.g = el('g', {}, ic.root);
-  p.f = el('g', {}, p.g);
-  p.edge = el('polygon', { points: fmt(outline), fill: 'none', 'stroke-width': 0.36, 'stroke-linejoin': 'round' }, p.g);
-  p.edge.style.stroke = 'var(--edge)';
-  if (ic.grainId) {
-    p.tex = el('polygon', { points: fmt(outline) }, p.g);   // 纸纹：随纸面一起移动的噪点
-    p.tex.style.fill = 'url(#' + ic.grainId + ')';
-  }
-  p.cp = el('polygon', { points: fmt(outline) }, ic.clip);
-  return p;
-}
-function place(p, m, lift = 0) {
-  setM(p.g, m);
-  setM(p.cp, m);
-  if (p.sh) setM(p.sh, M.mul(M.trs(0.7 * (1 + lift), 1.3 * (1 + lift)), m));
-}
-function rootMotion(ic, h, pr) {
-  setM(ic.root, M.chain(M.trs(0, -1.4 * h), M.scl(1 + 0.02 * h - 0.03 * clamp(pr))));
-}
-function spinTo(ic, dt, target, tau = 0.4) {
-  ic.omega += (target - ic.omega) * (1 - Math.exp(-dt / tau));
-  ic.kick *= Math.exp(-dt / 0.9);
-  ic.spin += (ic.omega + ic.kick) * dt * DEG;
-}
-
-const BUILD = {};
-const KICK = { pinwheel: 260, blossom: 140, vortex: 320 };
-let seq = 0;
-
-/* 纸纹贴图：一张 192×192 的噪点 PNG（深浅两种细点），铺满 96×96 单位，所有图标共用同一张 */
-let grainURL = null;
-function grainTile() {
-  if (grainURL !== null) return grainURL;
-  try {
-    const c = document.createElement('canvas');
-    c.width = c.height = 192;
-    const g = c.getContext('2d');
-    const img = g.createImageData(192, 192);
-    let seed = 20261206;
-    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-    for (let i = 0; i < img.data.length; i += 4) {
-      const v = rnd(), a = rnd();
-      if (v < 0.55) { img.data[i] = 96; img.data[i + 1] = 66; img.data[i + 2] = 28; img.data[i + 3] = Math.round(a * a * 22); }
-      else { img.data[i] = 255; img.data[i + 1] = 252; img.data[i + 2] = 244; img.data[i + 3] = Math.round(a * a * 34); }
+/* ───────────────────────── 缓动：规范 §5 的 --ease ───────────────────────── */
+function cubicBezier(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const fx = (t) => ((ax * t + bx) * t + cx) * t;
+  const fy = (t) => ((ay * t + by) * t + cy) * t;
+  const dfx = (t) => (3 * ax * t + 2 * bx) * t + cx;
+  return (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let t = x;
+    for (let i = 0; i < 6; i++) {
+      const e = fx(t) - x;
+      if (Math.abs(e) < 1e-5) break;
+      const d = dfx(t);
+      if (Math.abs(d) < 1e-6) break;
+      t -= e / d;
     }
-    g.putImageData(img, 0, 0);
-    grainURL = c.toDataURL('image/png');
-  } catch (e) {
-    grainURL = '';
-  }
-  return grainURL;
+    return fy(t);
+  };
+}
+const EASE = cubicBezier(0.2, 0.8, 0.2, 1);
+const DUR = { in: 0.18, out: 0.22 };
+
+/* 补间（现版纸圈对照用）：可随时打断，不回弹 */
+function tween() { return { x: 0, from: 0, to: 0, t: 1, dur: 1, wait: 0 }; }
+function tweenTo(tw, target, dur, delay = 0) {
+  if (tw.to === target) return;
+  tw.from = tw.x; tw.to = target; tw.t = 0; tw.dur = dur; tw.wait = delay;
+}
+function snapTo(tw, v) { tw.x = tw.from = tw.to = v; tw.t = 1; tw.wait = 0; }
+function stepTween(tw, dt) {
+  if (tw.t >= 1) return;
+  if (tw.wait > 0) { tw.wait -= dt; return; }
+  tw.t = Math.min(1, tw.t + dt / tw.dur);
+  tw.x = tw.from + (tw.to - tw.from) * EASE(tw.t);
 }
 
-function createIcon(kind) {
-  const ic = {
-    kind, t: 0, spin: 0, spin2: 0, omega: 0, kick: 0,
-    flags: { hover: false, press: false, drop: false },
-    s: { hover: spring(SPRING.hover), press: spring(SPRING.press), drop: spring(SPRING.drop) },
-    extra: [],
-  };
-  ic.clipId = 'sil' + (++seq);
-  ic.svg = el('svg', { viewBox: '-50 -50 100 100', class: 'ori', 'aria-hidden': 'true', focusable: 'false' });
-  const defs = el('defs', {}, ic.svg);
-  const tile = q.get('grain') === '0' ? '' : grainTile();
-  if (tile) {
-    ic.grainId = 'gr' + seq;
-    const pat = el('pattern', { id: ic.grainId, patternUnits: 'userSpaceOnUse', width: 96, height: 96 }, defs);
-    el('image', { href: tile, x: -48, y: -48, width: 96, height: 96 }, pat);
+/* ───────────────────────── 光点漩涡 ───────────────────────── */
+/* 圆底半径、颗粒活动半径；向心速度（单位/秒）、外缘角速度（弧度/秒）、角速度随半径的幂。
+   角速度 ∝ r^-1.1、向心速度恒定 ⇒ 每颗颗粒的轨迹是螺距恒定的对数螺线，外缘慢、近心快。 */
+const RD = 43, RMAX = 39, RMIN = 2;
+const VIN = 4, W0 = 0.2, KW = 1.1;
+const omega = (r) => W0 * Math.pow(RMAX / Math.max(r, RMIN), KW);
+const speedFor = (f) => (f.drop ? 5 : f.press ? 3.4 : f.hover ? 2.8 : 1);
+
+/* 三原色（规范 §2.1：红 #EA4335 / 绿 #34A853 / 蓝 #4285F4）在 OKLCH 里首尾相接成色环：
+   颗粒按所在方向取色，相邻两色之间走较短的色相弧（过渡色是橙、青、紫），色环随旋涡一起转 */
+const PRIMARIES = ['#EA4335', '#34A853', '#4285F4'];
+const hex3 = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const toLin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+const toSrgb = (c) => Math.round(clamp(c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055, 0, 1) * 255);
+function rgb2oklab(rgb) {
+  const R = toLin(rgb[0]), G = toLin(rgb[1]), B = toLin(rgb[2]);
+  const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
+  const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
+  const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ];
+}
+function oklab2rgb(lab) {
+  const l = Math.pow(lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2], 3);
+  const m = Math.pow(lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2], 3);
+  const s = Math.pow(lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2], 3);
+  return [
+    toSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    toSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    toSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+  ];
+}
+const WHEEL = (() => {
+  const keys = PRIMARIES.map((h) => { const lab = rgb2oklab(hex3(h)); return { L: lab[0], C: Math.hypot(lab[1], lab[2]), h: Math.atan2(lab[2], lab[1]) }; });
+  const out = [];
+  for (let deg = 0; deg < 360; deg++) {
+    const x = deg / 120, i = Math.floor(x) % 3, t = x - Math.floor(x);
+    const A = keys[i], B = keys[(i + 1) % 3];
+    let dh = B.h - A.h;
+    if (dh > Math.PI) dh -= TAU; else if (dh < -Math.PI) dh += TAU;
+    const h = A.h + dh * t, soft = Math.sin(Math.PI * t);   // soft：两色正中间略提亮、略降饱和，过渡更柔和
+    const C = lerp(A.C, B.C, t) * (1 - 0.16 * soft), L = lerp(A.L, B.L, t) + 0.08 * soft;
+    out.push('rgb(' + oklab2rgb([L, C * Math.cos(h), C * Math.sin(h)]).join(',') + ')');
   }
-  ic.clip = el('clipPath', { id: ic.clipId }, defs);
-  ic.root = el('g', {}, ic.svg);
-  BUILD[kind](ic);
-  ic.setFlags = (f) => {
-    const was = ic.flags.press;
-    for (const k of ['hover', 'press', 'drop']) { ic.flags[k] = !!f[k]; setTarget(ic.s[k], ic.flags[k]); }
-    if (was && !ic.flags.press) ic.kick += KICK[kind] || 0;   // 松开瞬间给旋转一个冲量
-    if (ic.onFlags) ic.onFlags(ic.flags);
+  return out;
+})();
+const colorAt = (theta) => WHEEL[(((Math.floor(theta / DEG) % 360) + 360) % 360)];
+
+/* 底色：墨底 = --grad（晨雾）/ --panel→--bg（石墨）；亮核与吞咽光环用中性色（--text） */
+const linear = (g, cols) => {
+  const gr = g.createLinearGradient(0, -RD, 0, RD);
+  gr.addColorStop(0, cols[0]);
+  gr.addColorStop(1, cols[1]);
+  return gr;
+};
+const NEUTRAL = { light: { core: '#0F172A', ring: '15,23,42' }, dark: { core: '#F3F4F6', ring: '255,255,255' } };
+const VORTEX = {
+  clear: { n: 90, fill: null, rim: null, neutral: true },
+  white: { n: 90, fill: () => '#FFFFFF', rim: { light: 'rgba(15,23,42,.10)', dark: 'rgba(15,23,42,.10)' }, neutral: true },
+  ink: {
+    n: 90, fill: (T, g) => linear(g, T === 'dark' ? ['#141518', '#0B0C0E'] : ['#1E293B', '#0F172A']),
+    rim: { light: 'rgba(255,255,255,.10)', dark: 'rgba(255,255,255,.12)' },
+  },
+  glass: { n: 90, fill: () => 'rgba(15,23,42,.50)', rim: { light: 'rgba(255,255,255,.24)', dark: 'rgba(255,255,255,.16)' } },
+  outline: { n: 90, fill: null, rim: { light: 'rgba(15,23,42,.24)', dark: 'rgba(255,255,255,.30)' }, rimWidth: 1.2, neutral: true },
+};
+
+function createVortex(kind) {
+  const V = VORTEX[kind];
+  const ic = {
+    kind, theme: '', flags: { hover: false, press: false, drop: false },
+    m: 1, psi: 0, t: 0, gulp: -1, gulpClock: 0, nextGulp: 0.3, swallow: -1, dots: [],
+    sizeMul: 1, speedMul: 1, opacity: 1,   // 调参面板给的参数
   };
-  ic.step = (dt) => {
+  ic.el = document.createElement('canvas');
+  ic.el.className = 'ori';
+  ic.el.setAttribute('aria-hidden', 'true');
+  ic.ctx = ic.el.getContext('2d');
+
+  // 固定种子：每次打开都是同一批颗粒
+  let seed = (0x51f15e ^ (kind.length * 0x9e3779b1)) >>> 0;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const spawn = (d, r) => {
+    d.r = r;
+    d.th = rnd() * TAU;   // 各个方向均匀分布，不分旋臂
+    d.hidden = false; d.wait = 0; d.rush = 0;
+  };
+  const makeDot = () => {
+    const d = {
+      s: 0.8 + rnd() * 0.45,
+      b: 1.5 + rnd() * 1.0,   // 药丸粗细（单位，外缘处的大小）
+      r: 0, th: 0, hidden: false, wait: 0, rush: 0,
+    };
+    spawn(d, RMIN + (RMAX - RMIN) * rnd());
+    return d;
+  };
+  for (let i = 0; i < V.n; i++) ic.dots.push(makeDot());
+
+  /* 调参：密度 = 颗粒数；大小 = 粗细与长度的倍数；速度 = 整体速度倍数；不透明度 = 底色与描边的不透明度 */
+  ic.setParams = (p) => {
+    ic.sizeMul = p.size;
+    ic.speedMul = p.speed;
+    ic.opacity = p.opacity;
+    while (ic.dots.length < p.density) ic.dots.push(makeDot());
+    if (ic.dots.length > p.density) ic.dots.length = p.density;
+  };
+
+  /* 一次吞咽：一部分光点被猛吸向中心，亮核鼓胀，光环向内收拢 */
+  const gulp = (frac) => {
+    ic.gulp = 0;
+    for (const d of ic.dots) if (!d.hidden && d.wait <= 0 && d.r > 5 && rnd() < frac) d.rush = 0.22;
+  };
+  /* 松手：全部光点被吸入中心，随后从外缘陆续补回 */
+  const swallow = () => {
+    ic.swallow = 0;
+    for (const d of ic.dots) if (!d.hidden) { d.rush = 0.7; d.wait = 0; }
+  };
+
+  const advance = (dt, live) => {
     ic.t += dt;
-    for (const k in ic.s) stepSpring(ic.s[k], dt);
-    for (const sp of ic.extra) stepSpring(sp, dt);
-    ic.update(dt);
+    const f = ic.flags;
+    ic.m += (speedFor(f) * ic.speedMul - ic.m) * (1 - Math.exp(-dt / 0.16));   // 速度平滑过渡，不跳变
+    ic.psi += W0 * ic.m * dt;                                   // 色环整体转过的角度
+    if (live && f.drop) {
+      ic.gulpClock += dt;
+      if (ic.gulpClock >= ic.nextGulp) { ic.gulpClock = 0; ic.nextGulp = 0.72; gulp(0.4); }
+    }
+    if (ic.gulp >= 0) { ic.gulp += dt; if (ic.gulp > 0.7) ic.gulp = -1; }
+    if (ic.swallow >= 0) { ic.swallow += dt; if (ic.swallow > 1.9) ic.swallow = -1; }
+    for (const d of ic.dots) {
+      if (d.wait > 0) { d.wait -= dt; if (d.wait <= 0) spawn(d, RMAX - rnd() * 2.5); continue; }
+      if (d.hidden) continue;
+      let vin = VIN * ic.m * d.s;
+      if (d.rush > 0) { vin += (d.r + 1.2) * (ic.swallow >= 0 ? 7.5 : 3.5); d.rush -= dt; }
+      d.r -= vin * dt;
+      d.th += omega(d.r) * ic.m * d.s * dt;
+      if (d.r <= RMIN) {
+        if (ic.swallow >= 0 && ic.swallow < 1.0) { d.hidden = true; d.wait = 0.3 + rnd() * 1.2; }
+        else spawn(d, RMAX - rnd() * 2.5);
+      }
+    }
   };
-  /* 直接跑到稳态（用于静帧与「动效关闭」） */
-  ic.settle = (f, secs = 2.6) => { ic.setFlags(f); for (let i = 0; i < Math.round(secs * 60); i++) ic.step(1 / 60); };
-  ic.repaint = () => { ic.svg.querySelectorAll('polygon').forEach((n) => { n._q = -1; }); ic.update(0); };
+
+  ic.draw = () => {
+    const S = ic.el.width, g = ic.ctx;
+    if (!S) return;
+    const T = ic.theme || 'light', f = ic.flags;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = 1;
+    g.clearRect(0, 0, S, S);
+    const k = S / 100;
+    g.setTransform(k, 0, 0, k, S / 2, S / 2);
+    if (V.fill) {
+      g.globalAlpha = ic.opacity;
+      g.beginPath(); g.arc(0, 0, RD, 0, TAU); g.fillStyle = V.fill(T, g); g.fill();
+      g.globalAlpha = 1;
+    }
+    // 药丸：圆头线段，实心无光晕；沿运动方向拉长，速度越快越长；外缘长出，越靠近中心越小
+    const trail = 0.28 / (1 + 0.25 * (ic.m - 1)) * ic.sizeMul;
+    g.lineCap = 'round';
+    for (const d of ic.dots) {
+      if (d.hidden || d.wait > 0) continue;
+      const sc = clamp((RMAX - d.r) / 3) * (0.16 + 0.84 * Math.pow(d.r / RMAX, 0.9));
+      if (sc < 0.04) continue;
+      const r2 = d.r + VIN * ic.m * d.s * trail * sc, th2 = d.th - omega(d.r) * ic.m * d.s * trail * sc;
+      g.strokeStyle = colorAt(d.th - ic.psi);
+      g.lineWidth = d.b * sc * ic.sizeMul;
+      g.beginPath();
+      g.moveTo(r2 * Math.cos(th2), r2 * Math.sin(th2));
+      g.lineTo(d.r * Math.cos(d.th), d.r * Math.sin(d.th));
+      g.stroke();
+    }
+    // 吞咽时向中心收拢的光环
+    const N = V.neutral ? NEUTRAL[T] : NEUTRAL.dark;
+    const ring = (u, r0, w0) => {
+      g.strokeStyle = 'rgba(' + N.ring + ',' + (0.45 * (1 - u) * Math.min(1, u * 8)).toFixed(3) + ')';
+      g.lineWidth = w0 - 0.5 * u;
+      g.beginPath(); g.arc(0, 0, r0 * (1 - Math.pow(u, 1.7)) + 1.5, 0, TAU); g.stroke();
+    };
+    if (ic.gulp >= 0 && ic.gulp < 0.45) ring(ic.gulp / 0.45, 40, 1.1);
+    if (ic.swallow >= 0 && ic.swallow < 0.32) ring(ic.swallow / 0.32, 42, 1.6);
+    // 中心亮核：吞咽时鼓胀
+    const gp = ic.gulp >= 0 ? (ic.gulp < 0.1 ? ic.gulp / 0.1 : Math.exp(-(ic.gulp - 0.1) / 0.2)) : 0;
+    const sp = ic.swallow >= 0 ? (ic.swallow < 0.24 ? Math.pow(ic.swallow / 0.24, 2) : Math.exp(-(ic.swallow - 0.24) / 0.32)) : 0;
+    const cs = (1 + 0.05 * Math.sin(ic.t * 1.7)) * (1 + (f.hover ? 0.08 : 0) + (f.press ? 0.12 : 0) + (f.drop ? 0.3 : 0)) + 0.7 * gp + 1.4 * sp;
+    g.fillStyle = N.core;
+    g.beginPath(); g.arc(0, 0, 2.0 * cs, 0, TAU); g.fill();
+    if (V.rim) {
+      g.globalAlpha = ic.opacity;
+      g.strokeStyle = V.rim[T];
+      g.lineWidth = V.rimWidth || 0.8;
+      g.beginPath(); g.arc(0, 0, RD - (V.rimWidth || 0.8) / 2, 0, TAU); g.stroke();
+      g.globalAlpha = 1;
+    }
+  };
+
+  ic.resize = (size) => {
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    ic.el.width = ic.el.height = Math.max(1, Math.round(size * dpr));
+    ic.el.style.width = ic.el.style.height = size + 'px';
+    ic.draw();
+  };
+  ic.setTheme = (t) => { ic.theme = t; ic.el.dataset.theme = t; ic.draw(); };
+  ic.apply = (f, snap) => {
+    const was = ic.flags.drop;
+    ic.flags.hover = !!f.hover; ic.flags.press = !!f.press; ic.flags.drop = !!f.drop;
+    ic.el.classList.toggle('is-hover', ic.flags.hover);
+    ic.el.classList.toggle('is-press', ic.flags.press);
+    if (snap) { ic.pose(f); return; }
+    if (!was && ic.flags.drop) { ic.gulpClock = 0; ic.nextGulp = 0.72; gulp(0.45); }
+    if (was && !ic.flags.drop) swallow();
+  };
+  /* 静止帧：直接跑到该状态的稳态；拖入状态停在一次吞咽的中段 */
+  ic.pose = (f) => {
+    ic.m = speedFor(f) * ic.speedMul;
+    for (let i = 0; i < 90; i++) advance(1 / 60, false);
+    if (f.drop) { gulp(0.45); for (let i = 0; i < 17; i++) advance(1 / 60, false); }
+    ic.draw();
+  };
+  ic.step = (dt) => { advance(dt, true); ic.draw(); };
   return ic;
 }
 
-/* ───────────────────────── A · 折纸风车 ───────────────────────── */
-/* 中心方块（浅金字塔）+ 四片直角帆叶；帆叶绕方块边翻折：0° 平展，180° 翻到方块上 */
-BUILD.pinwheel = (ic) => {
-  const a = 18.5, R = 43;   // 方块半边长、帆尖半径（帆叶比真实折法的略长，图标更灵动）
-  const corner = (k) => polar(a * Math.SQRT2, (45 + 90 * k) * DEG);
-  const sq = part(ic, [corner(0), corner(1), corner(2), corner(3)], { shadow: 0 });
-  const quarters = [0, 1, 2, 3].map((k) => ({ node: facet(sq.f, [[0, 0], corner(k), corner(k + 1)]), dir: (90 + 90 * k) * DEG }));
-  const sails = [0, 1, 2, 3].map((k) => {
-    const p = part(ic, [[a, a], [0, a], [0, R]]);
-    const sp = spring(SPRING.press, k * 0.055, (3 - k) * 0.05);
-    ic.extra.push(sp);
-    return {
-      p, sp, ang: k * 90 * DEG,
-      f1: facet(p.f, [[a, a], [0, a], [a / 2, (a + R) / 2]]),
-      f2: facet(p.f, [[0, a], [a / 2, (a + R) / 2], [0, R]]),
-    };
-  });
-  ic.onFlags = (f) => sails.forEach((s) => setTarget(s.sp, f.press));
-  ic.update = (dt) => {
-    const { hover: h, press: pr, drop: d } = ic.s;
-    spinTo(ic, dt, lerp(lerp(12, 64, h.x), 0, clamp(pr.x)) + 95 * d.x, 0.38);
-    const st = Math.sin(15 * DEG), ct = Math.cos(15 * DEG);
-    for (const q of quarters) paint(q.node, 0, [st * Math.cos(q.dir + ic.spin), st * Math.sin(q.dir + ic.spin), ct]);
-    for (let k = 0; k < 4; k++) {
-      const s = sails[k], p = s.sp.x;
-      const open = (11 + 7 * Math.sin(1.5 * ic.t - k * Math.PI / 2) + 9 * h.x
-        + (10 + 9 * Math.sin(7 * ic.t - k * 1.57)) * d.x) * DEG;
-      // p 在 0..1 之间：平展 → 完全翻折；回弹时略过冲（p<0 向下压，p>1 往回弹）
-      const phi = p <= 0 ? open + p * 0.9 : p <= 1 ? lerp(open, Math.PI, p) : Math.PI - (p - 1) * 1.4;
-      const c = Math.cos(phi), sn = Math.sin(phi), back = phi > Math.PI / 2;
-      place(s.p, M.chain(M.rot(s.ang + ic.spin), [1, 0, 0, c, 0, a * (1 - c)]), back ? 0.1 : Math.abs(sn) * 1.6);
-      const tilt = 0.13 * c;
-      const n1 = rotN(norm3([tilt, sn, c]), s.ang + ic.spin);
-      const n2 = rotN(norm3([-tilt, sn, c]), s.ang + ic.spin);
-      if (back) { paint(s.f1, 1, neg(n1)); paint(s.f2, 1, neg(n2)); }   // 翻到方块上：露出纸的背面
-      else { paint(s.f1, 0, n1); paint(s.f2, 0, n2); }
-    }
-    rootMotion(ic, h.x, pr.x);
-  };
-};
-
-/* ───────────────────────── B · 折纸花 ───────────────────────── */
-/* 外层 8 瓣 + 内层 8 瓣（错开 22.5°），每瓣沿中线对折；瓣与瓣之间留缝，内层从缝里露出来 */
-BUILD.blossom = (ic) => {
-  const N = 8;
-  const mk = (layer, idx) => {
-    const S = layer ? { base: 4, w: 6.0, side: 11, tip: 27 } : { base: 7, w: 9.4, side: 17, tip: 36 };
-    const B = [0, 0], L = [-S.w, S.side], T = [0, S.tip], R = [S.w, S.side];
-    const p = part(ic, [B, L, T, R]);
-    const sp = spring(SPRING.press, idx * 0.028, (N - 1 - idx) * 0.028);
-    ic.extra.push(sp);
-    return {
-      p, sp, S, layer, idx, ang: (idx * 45 + layer * 22.5 - 90) * DEG,
-      fl: facet(p.f, [B, L, T]), fr: facet(p.f, [B, T, R]),
-    };
-  };
-  const petals = [];
-  for (let k = 0; k < N; k++) petals.push(mk(0, k));
-  for (let k = 0; k < N; k++) petals.push(mk(1, k));
-  const R0 = 5.5;
-  const bud = part(ic, [...Array(N)].map((_, k) => polar(R0, k * 45 * DEG)));
-  const budF = [...Array(N)].map((_, k) => facet(bud.f, [[0, 0], polar(R0, k * 45 * DEG), polar(R0, (k + 1) * 45 * DEG)]));
-  ic.onFlags = (f) => petals.forEach((o) => setTarget(o.sp, f.press));
-  ic.update = (dt) => {
-    const { hover: h, press: pr, drop: d } = ic.s;
-    spinTo(ic, dt, lerp(lerp(4, 14, h.x), 0, clamp(pr.x)) + 34 * d.x, 0.5);
-    ic.spin2 += (-6 * h.x - 30 * d.x) * dt * DEG;     // 内层反向慢转，像光圈
-    for (const o of petals) {
-      const p = o.sp.x, ph = ic.t * 0.9 - o.idx * (TAU / N);
-      const w = Math.sin(ph), w2 = Math.cos(ph);
-      let psi, phi;   // psi：花瓣向观察者抬起的角度；phi：沿中线合拢的角度
-      if (o.layer === 0) {
-        psi = lerp(lerp(lerp(12 + 5 * w, 3, h.x), -6, d.x), 48, p);
-        phi = lerp(lerp(lerp(12 + 3 * w2, 2, h.x), 0, d.x), 44, p);
-      } else {
-        psi = lerp(lerp(lerp(18 + 4 * w, 6, h.x), 0, d.x), 55, p);
-        phi = lerp(lerp(lerp(14 + 3 * w2, 3, h.x), 0, d.x), 52, p);
-      }
-      const cp = Math.cos(phi * DEG), sn = Math.sin(phi * DEG), cs = Math.cos(psi * DEG), sp = Math.sin(psi * DEG);
-      const beta = o.ang + (o.layer ? ic.spin2 : ic.spin) - 90 * DEG;
-      place(o.p, M.chain(M.rot(beta), M.trs(0, o.S.base), M.scl(cp, cs)), sp * 1.3);
-      paint(o.fl, 0, rotN([-sn, -cp * sp, cp * cs], beta));
-      if (o.fr) paint(o.fr, 0, rotN([sn, -cp * sp, cp * cs], beta));
-    }
-    const st = Math.sin(34 * DEG), ct = Math.cos(34 * DEG);
-    place(bud, M.rot(ic.spin2), 0.4);
-    budF.forEach((node, k) => {
-      const dir = (k + 0.5) * 45 * DEG + ic.spin2;
-      paint(node, 1, [st * Math.cos(dir), st * Math.sin(dir), ct]);
-    });
-    rootMotion(ic, h.x, pr.x);
-  };
-};
-
-/* ───────────────────────── C · 千纸鹤 ───────────────────────── */
-BUILD.crane = (ic) => {
-  const T0 = M.trs(0, 4);   // 整体下移，让图形在 100×100 里居中
-  const wing = (sx) => ({ rt: [1 * sx, -1], tip: [46 * sx, -9], rb: [14 * sx, 21], mid: [7.5 * sx, 10] });
-  const mkWing = (w) => {
-    const p = part(ic, [w.rt, w.tip, w.rb]);
-    return { p, up: facet(p.f, [w.rt, w.tip, w.mid]), lo: facet(p.f, [w.mid, w.tip, w.rb]) };
-  };
-  const tail = { bt: [4.5, 4.5], br: [14, 14.5], mid: [9.2, 9.5], tip: [29, -38] };
-  const body = [[0, 0], [-15, 15], [0, 31], [15, 15]];
-  const neck = { bl: [-14, 14.5], bt: [-4.5, 4.5], mid: [-9.2, 9.5], tip: [-27, -36] };
-  const head = [[-27, -36], [-40, -27], [-24, -28]];
-  const pt = part(ic, [tail.bt, tail.tip, tail.br]);
-  const tailF = [facet(pt.f, [tail.bt, tail.tip, tail.mid]), facet(pt.f, [tail.mid, tail.tip, tail.br])];
-  const wl = mkWing(wing(-1)), wr = mkWing(wing(1));
-  const pb = part(ic, body);
-  const bodyF = [facet(pb.f, [body[0], body[1], body[2]]), facet(pb.f, [body[0], body[2], body[3]])];
-  const pn = part(ic, [neck.bl, neck.tip, neck.bt]);
-  const neckF = [facet(pn.f, [neck.bl, neck.tip, neck.mid]), facet(pn.f, [neck.mid, neck.tip, neck.bt])];
-  const ph = part(ic, head);
-  const headF = facet(ph.f, head);
-  const fixed = [
-    [pt, tailF[0], 0, [0.30, -0.10, 0.95]], [null, tailF[1], 0, [0.55, 0.05, 0.83]],
-    [pb, bodyF[0], 0, [-0.50, 0.10, 0.86]], [null, bodyF[1], 0, [0.50, 0.10, 0.86]],
-    [pn, neckF[0], 0, [-0.55, -0.10, 0.83]], [null, neckF[1], 0, [0.10, -0.15, 0.98]],
-    [ph, headF, 1, [-0.25, 0.50, 0.83]],
-  ];
-  ic.update = () => {
-    const { hover: h, press: pr, drop: d } = ic.s;
-    const p = pr.x, t = ic.t;
-    const idle = 0.06 + 0.2 * Math.sin(1.7 * t);
-    const u = lerp(lerp(lerp(idle, 0.55 + 0.22 * Math.sin(5.2 * t), h.x), 0.8 + 0.18 * Math.sin(7 * t), d.x), -0.85, p);
-    const bob = 1.6 * Math.sin(1.15 * t) * (1 - 0.5 * clamp(h.x)) - 3.5 * h.x - 4 * d.x + 3.5 * p;
-    const tilt = (2.2 * Math.sin(0.8 * t + 0.7) + 3 * h.x + 3 * d.x - 5 * p) * DEG;
-    const all = M.chain(T0, M.trs(0, bob), M.rot(tilt), M.scl(1 + 0.02 * h.x - 0.045 * clamp(p)));
-    const wm = M.chain(M.trs(0, 9), M.scl(1 - 0.05 * Math.abs(u), 1 + 0.4 * u), M.trs(0, -9));
-    const g = u * 36 * DEG, sg = Math.sin(g), cg = Math.cos(g), lift = Math.abs(u) * 1.6;
-    place(wl.p, M.mul(all, wm), lift);
-    place(wr.p, M.mul(all, wm), lift);
-    paint(wl.up, 1, rotN(norm3([sg, -0.22, cg]), tilt));
-    paint(wl.lo, 1, rotN(norm3([sg - 0.30, 0.28, cg]), tilt));
-    paint(wr.up, 1, rotN(norm3([-sg, -0.22, cg]), tilt));
-    paint(wr.lo, 1, rotN(norm3([-sg + 0.30, 0.28, cg]), tilt));
-    for (const [p0, node, tone, n] of fixed) {
-      if (p0) place(p0, all, 0.3);
-      paint(node, tone, rotN(norm3(n), tilt));
-    }
-  };
-};
-
-/* ───────────────────────── D · 折纸涡流 ───────────────────────── */
-/* 三条折纸带从中心螺旋展开：每条 4 段、两头收尖，沿中线起脊（内侧朝心、外侧朝外）；中心一枚小三棱锥 */
-BUILD.vortex = (ic) => {
-  const ARM = [{ r: 2.5, a: 0, w: 0 }, { r: 12, a: 20, w: 8.2 }, { r: 22, a: 46, w: 9.6 }, { r: 31, a: 76, w: 7.6 }, { r: 39, a: 108, w: 4.2 }, { r: 44.5, a: 138, w: 0 }];
-  const SEG = ARM.length - 1, HUB = 6.5;
-  const arms = [0, 1, 2].map((k) => {
-    const p = part(ic, [[0, 0]]);   // 轮廓每帧重算
-    const sp = spring(SPRING.press, k * 0.05, (2 - k) * 0.05);
-    ic.extra.push(sp);
-    return { k, p, sp, segs: [...Array(SEG)].map(() => ({ l: facet(p.f, [[0, 0]]), r: facet(p.f, [[0, 0]]) })) };
-  });
-  const hv = [0, 1, 2].map((k) => polar(HUB, (90 + 120 * k) * DEG));
-  const hub = part(ic, hv);
-  const hubF = [0, 1, 2].map((k) => facet(hub.f, [[0, 0], hv[k], hv[(k + 1) % 3]]));
-  ic.onFlags = (f) => arms.forEach((a) => setTarget(a.sp, f.press));
-  ic.update = (dt) => {
-    const { hover: h, press: pr, drop: d } = ic.s;
-    spinTo(ic, dt, lerp(lerp(14, 72, h.x), 0, clamp(pr.x)) + 150 * d.x, 0.4);
-    for (const arm of arms) {
-      const p = arm.sp.x, w = Math.sin(1.3 * ic.t - arm.k * (TAU / 3));
-      const tau = lerp(lerp(lerp(20 + 4 * w, 8, h.x), 6, d.x), 34, p) * DEG;        // 起脊角度
-      const curl = lerp(lerp(lerp(0, -8, h.x), -14, d.x), 26, p);                     // 每一节额外转过的角度：正 = 卷紧
-      const spread = lerp(lerp(lerp(1 + 0.03 * w, 1.12, h.x), 1.2, d.x), 0.62, p);    // 带宽
-      const rad = lerp(1.04, 0.84, clamp(p));
-      const base = arm.k * (TAU / 3) + ic.spin;
-      const P = ARM.map((s, i) => polar(s.r * rad, base + (s.a + curl * i) * DEG));
-      const dirs = [...Array(SEG)].map((_, i) => {
-        const dx = P[i + 1][0] - P[i][0], dy = P[i + 1][1] - P[i][1], l = Math.hypot(dx, dy) || 1;
-        return [-dy / l, dx / l];   // 指向圆心一侧的法线
-      });
-      const mid = (i) => {
-        if (i === 0 || i >= SEG) return dirs[Math.min(i, SEG - 1)];
-        const x = dirs[i - 1][0] + dirs[i][0], y = dirs[i - 1][1] + dirs[i][1], l = Math.hypot(x, y) || 1;
-        return [x / l, y / l];
-      };
-      const side = (i, s) => { const n = mid(i), wv = ARM[i].w * spread; return [P[i][0] + s * wv * n[0], P[i][1] + s * wv * n[1]]; };
-      const L = ARM.map((_, i) => side(i, 1)), R = ARM.map((_, i) => side(i, -1));
-      const outline = [...L, ...R.slice(1, -1).reverse()];
-      setP(arm.p.edge, outline);
-      setP(arm.p.cp, outline);
-      if (arm.p.sh) setP(arm.p.sh, outline);
-      if (arm.p.tex) setP(arm.p.tex, outline);
-      const st = Math.sin(tau), ct = Math.cos(tau);
-      for (let i = 0; i < SEG; i++) {
-        const s = arm.segs[i], n = dirs[i];
-        setP(s.l, [L[i], L[i + 1], P[i + 1], P[i]]);
-        setP(s.r, [P[i], P[i + 1], R[i + 1], R[i]]);
-        paint(s.l, 0, [n[0] * st, n[1] * st, ct], -0.05);
-        paint(s.r, 0, [-n[0] * st, -n[1] * st, ct], 0.05);
-      }
-      place(arm.p, M.trs(0, 0), st * 0.8);
-    }
-    place(hub, M.rot(ic.spin), 0.3);
-    const sh = Math.sin(26 * DEG), ch = Math.cos(26 * DEG);
-    hubF.forEach((node, k) => {
-      const dir = (150 + 120 * k) * DEG + ic.spin;
-      paint(node, 1, [sh * Math.cos(dir), sh * Math.sin(dir), ch]);
-    });
-    setM(ic.root, M.chain(M.trs(0, -1.4 * h.x), M.scl(1 + 0.02 * h.x - 0.06 * clamp(pr.x))));
-  };
-};
-
-/* ───────────────────────── E · 纸飞机 ───────────────────────── */
-/* 机身折痕（N→T）两侧各一翼，前缘有折边；机腹从尾缘下方露出 */
-BUILD.plane = (ic) => {
-  const N = [45, -33], WL = [-45, -9], T = [-15, 9], WR = [21, 31], TB = [-9, 33], X = [2.1, 19.45];
-  const PL = mix2(WL, T, 0.42), PR = mix2(WR, T, 0.42);
-  const thC = Math.atan2(T[1] - N[1], T[0] - N[0]);
-  const pk = part(ic, [T, X, TB]), pr = part(ic, [N, T, WR]), pl = part(ic, [N, WL, T]);
-  const fk = facet(pk.f, [T, X, TB]);
-  const fr = { band: facet(pr.f, [N, WR, PR]), main: facet(pr.f, [N, PR, T]) };
-  const fl = { band: facet(pl.f, [N, WL, PL]), main: facet(pl.f, [N, PL, T]) };
-  ic.update = () => {
-    const { hover: h, press: p, drop: d } = ic.s;
-    const k = p.x, t = ic.t;
-    const delta = lerp(lerp(lerp(16 + 3 * Math.sin(1.1 * t), 7, h.x), 3, d.x), 27, k);        // 上反角
-    const beta = lerp(lerp(lerp(7 * Math.sin(0.9 * t + 0.4), -6 + 5 * Math.sin(3.2 * t), h.x), 4 * Math.sin(4.5 * t), d.x), 7, k);    // 侧倾
-    const rho = lerp(lerp(lerp(2.5 * Math.sin(0.9 * t + 1.2), -7, h.x), -10, d.x), 12, k) * DEG;  // 俯仰
-    const tx = lerp(lerp(lerp(0.8 * Math.sin(0.7 * t), 2.5, h.x), 3, d.x), -1.5, k);
-    const ty = lerp(lerp(lerp(1.8 * Math.sin(1.2 * t), -4, h.x), -5, d.x), 4.5, k);
-    const all = M.chain(M.trs(tx, ty), M.rot(rho), M.scl(1 + 0.02 * h.x - 0.05 * clamp(k)));
-    const dl = (delta + beta) * DEG, dr = (delta - beta) * DEG;
-    const pp = [-Math.sin(thC), Math.cos(thC)];
-    place(pk, all, 0);
-    place(pl, M.mul(all, M.fold(N, thC, Math.cos(dl))), Math.sin(dl) * 1.5);
-    place(pr, M.mul(all, M.fold(N, thC, Math.cos(dr))), Math.sin(dr) * 1.5);
-    const nrm = (dir, a) => rotN(norm3([dir * pp[0] * Math.sin(a), dir * pp[1] * Math.sin(a), Math.cos(a)]), rho);
-    paint(fl.main, 0, nrm(-1, dl)); paint(fl.band, 1, nrm(-1, dl + 0.09));
-    paint(fr.main, 0, nrm(1, dr)); paint(fr.band, 1, nrm(1, dr + 0.09));
-    paint(fk, 0, rotN(norm3([0.3, 0.62, 0.72]), rho));
-  };
-};
-
 /* ───────────────────────── 现版 · 纸圈（对照） ───────────────────────── */
-/* 纸圈不走折纸那套纸纹（它自带 SVG 滤镜纸纹），保持原样 */
-/* 移植自 desktop/src/floating/PaperRing.tsx（固定种子、纸纹、手撕边、压叠投影），只把 CSS 过渡换成弹簧 */
-BUILD.ring = (ic) => {
-  const tone = { hue: 40, sat: 52, lo: 87, hi: 97.5, crease: 'rgba(126,100,58,.26)', edge: 'rgba(146,118,72,.24)', grain: 0.14, shadow: '#4a3413' };
+/* 移植自 desktop/src/floating/PaperRing.tsx（固定种子、纸纹、手撕边、压叠投影），只把 CSS 过渡换成同样的 --ease 补间 */
+function buildRing(ic) {
+  const TONES = {
+    light: { hue: 40, sat: 52, lo: 87, hi: 97.5, crease: 'rgba(126,100,58,.26)', edge: 'rgba(146,118,72,.24)', grain: 0.14, shadow: '#4a3413', shadowOpacity: 0.28 },
+    dark: { hue: 39, sat: 32, lo: 73, hi: 88, crease: 'rgba(44,32,16,.38)', edge: 'rgba(88,70,42,.40)', grain: 0.18, shadow: '#000000', shadowOpacity: 0.44 },
+  };
+  const tone = TONES[ic.theme] || TONES.light;
   const fill = (shade, hs = 0, ss = 0) => 'hsl(' + (tone.hue + hs) + ' ' + (tone.sat + ss) + '% ' + (tone.lo + (tone.hi - tone.lo) * clamp(shade)).toFixed(1) + '%)';
   const rng = (seed) => {
     let st = seed >>> 0;
@@ -574,9 +450,8 @@ BUILD.ring = (ic) => {
     });
   }
   strips.sort((a, b) => a.order - b.order);
-  const path = (ps) => 'M' + ps.map((p) => p[0].toFixed(2) + ',' + p[1].toFixed(2)).join(' L') + ' Z';
-  const P = (p) => p[0].toFixed(2) + ',' + p[1].toFixed(2);
-  const uid = ic.clipId;
+  const path = (ps) => 'M' + ps.map(P).join(' L') + ' Z';
+  const uid = 'rg' + (++ringSeq);
   let clip = '', body = '';
   for (const s of strips) {
     clip += path([s.c, s.oL, s.oR]) + ' ';
@@ -589,7 +464,7 @@ BUILD.ring = (ic) => {
       + '</g>';
   }
   ic.root.innerHTML = '<defs>'
-    + '<filter id="shadow' + uid + '" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0.35" dy="1.25" stdDeviation="0.75" flood-color="' + tone.shadow + '" flood-opacity="0.28"/></filter>'
+    + '<filter id="shadow' + uid + '" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0.35" dy="1.25" stdDeviation="0.75" flood-color="' + tone.shadow + '" flood-opacity="' + tone.shadowOpacity + '"/></filter>'
     + '<filter id="torn' + uid + '" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.085" numOctaves="2" seed="12" result="t"/><feDisplacementMap in="SourceGraphic" in2="t" scale="1.5" xChannelSelector="R" yChannelSelector="G"/></filter>'
     + '<filter id="fiber' + uid + '" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="4" seed="7" stitchTiles="stitch" result="n"/><feColorMatrix in="n" type="saturate" values="0" result="g"/><feComponentTransfer in="g"><feFuncR type="linear" slope="0" intercept="0.36"/><feFuncG type="linear" slope="0" intercept="0.28"/><feFuncB type="linear" slope="0" intercept="0.16"/><feFuncA type="linear" slope="-0.5" intercept="0.42"/></feComponentTransfer></filter>'
     + '<filter id="mottle' + uid + '" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="3" stitchTiles="stitch" result="n"/><feColorMatrix in="n" type="saturate" values="0" result="g"/><feComponentTransfer in="g"><feFuncR type="linear" slope="0" intercept="0.42"/><feFuncG type="linear" slope="0" intercept="0.33"/><feFuncB type="linear" slope="0" intercept="0.20"/><feFuncA type="linear" slope="-0.4" intercept="0.34"/></feComponentTransfer></filter>'
@@ -603,85 +478,280 @@ BUILD.ring = (ic) => {
     + '<g clip-path="url(#clip' + uid + ')"><rect x="-48" y="-48" width="96" height="96" filter="url(#fiber' + uid + ')" opacity="' + tone.grain + '"/><rect x="-48" y="-48" width="96" height="96" filter="url(#mottle' + uid + ')" opacity="' + (tone.grain * 0.3).toFixed(2) + '"/></g>'
     + '</g>';
   const nodes = [...ic.root.querySelectorAll('.strip')];
-  const ease = { in: [300, 0.8], out: [300, 0.8] };
   strips.forEach((s) => {
-    s.sp = spring(ease, s.delay / 1000, s.delay / 1000);
-    s.sd = spring(ease, s.delay / 1000, s.delay / 1000);
+    s.sp = tween();
+    s.sd = tween();
     ic.extra.push(s.sp, s.sd);
   });
-  ic.onFlags = (f) => strips.forEach((s) => { setTarget(s.sp, f.press); setTarget(s.sd, f.drop); });
+  ic.onFlags = (f, snap) => strips.forEach((s) => {
+    if (snap) { snapTo(s.sp, f.press ? 1 : 0); snapTo(s.sd, f.drop ? 1 : 0); return; }
+    tweenTo(s.sp, f.press ? 1 : 0, f.press ? DUR.in : DUR.out, s.delay / 1000);
+    tweenTo(s.sd, f.drop ? 1 : 0, f.drop ? DUR.in : DUR.out, s.delay / 1000);
+  });
   ic.update = () => {
     strips.forEach((s, i) => {
       const k = s.pull * (0.1 * s.sp.x + 0.14 * s.sd.x), r = s.swirl * (s.sp.x + 1.5 * s.sd.x);
       const t = 'rotate(' + r.toFixed(2) + ') scale(' + (1 + k).toFixed(4) + ')';
       if (nodes[i]._m !== t) { nodes[i]._m = t; nodes[i].setAttribute('transform', t); }
     });
-    const h = ic.s.hover.x, pr = ic.s.press.x;
-    setM(ic.root, M.chain(M.trs(0, -2 * h), M.scl(1 - 0.015 * clamp(pr))));
   };
-};
+}
+let ringSeq = 0;
+function createRing() {
+  const ic = { kind: 'ring', theme: '', flags: { hover: false, press: false, drop: false }, s: { press: tween(), drop: tween() }, extra: [] };
+  ic.el = el('svg', { viewBox: '-50 -50 100 100', class: 'ori', 'aria-hidden': 'true', focusable: 'false' });
+  ic.root = el('g', {}, ic.el);
+  const rebuild = () => { ic.root.innerHTML = ''; ic.extra = []; buildRing(ic); };
+  ic.setTheme = (t) => { if (ic.theme === t) return; ic.theme = t; ic.el.dataset.theme = t; rebuild(); ic.update(); };
+  ic.apply = (f, snap) => {
+    for (const k of ['press', 'drop']) {
+      const on = !!f[k], v = on ? 1 : 0;
+      if (snap) snapTo(ic.s[k], v);
+      else if (ic.flags[k] !== on) tweenTo(ic.s[k], v, on ? DUR.in : DUR.out);
+      ic.flags[k] = on;
+    }
+    ic.el.classList.toggle('is-hover', !!f.hover);
+    ic.el.classList.toggle('is-press', !!f.press);
+    ic.onFlags(ic.flags, snap);
+    if (snap) ic.update();
+  };
+  ic.pose = (f) => ic.apply(f, true);
+  ic.resize = () => {};
+  ic.step = (dt) => {
+    for (const k in ic.s) stepTween(ic.s[k], dt);
+    for (const tw of ic.extra) stepTween(tw, dt);
+    ic.update();
+  };
+  return ic;
+}
+
+/* ───────────────────────── 样式二：实心核 + 放射光点 ───────────────────────── */
+/* 中间一枚实心圆核；光点沿半径方向、指向中心，离核越远越稀；平时不动。
+   悬停：向外伸展（外圈伸得更多、拉长）；拖入：向里收缩并周期性收紧；松手：全部收进核里，再从内向外重新长出。 */
+function createRadial(base) {
+  const V = VORTEX[base];
+  const RC = 11, R0 = RC + 2.5, R1 = RMAX, GOLDEN = 2.399963229728653;
+  const ic = {
+    kind: 'radial-' + base, base, style: 'radial', theme: '',
+    flags: { hover: false, press: false, drop: false },
+    e: tween(), c: tween(), sw: -1, gulp: -1, gulpClock: 0.25, t: 0, dots: [],
+    sizeMul: 1, speedMul: 1, opacity: 1,
+  };
+  ic.el = document.createElement('canvas');
+  ic.el.className = 'ori';
+  ic.el.setAttribute('aria-hidden', 'true');
+  ic.ctx = ic.el.getContext('2d');
+
+  let seed = 0;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const build = (n) => {
+    seed = (0x2f6e2b1 ^ (base.length * 0x9e3779b1)) >>> 0;   // 每次按同一序列重建：改密度时已有光点不乱跳
+    ic.dots = [...Array(n)].map((_, i) => {
+      const u = (i + 0.5) / n;   // 0 = 贴近圆核，1 = 最外圈
+      return {
+        u, r: R0 + (R1 - R0) * Math.pow(u, 1.5),                      // 越往外越稀
+        th: i * GOLDEN + (rnd() - 0.5) * 0.3,                         // 黄金角分布，各个方向均匀
+        b: 1.5 + rnd() * 1.0, len: 3.0 + rnd() * 2.2,
+      };
+    });
+  };
+  build(V.n);
+  ic.setParams = (p) => {
+    ic.sizeMul = p.size;
+    ic.speedMul = p.speed;
+    ic.opacity = p.opacity;
+    if (ic.dots.length !== p.density) build(p.density);
+  };
+
+  const dur = (d) => Math.max(0.05, d / ic.speedMul);
+  ic.apply = (f, snap) => {
+    const was = ic.flags.drop;
+    ic.flags.hover = !!f.hover; ic.flags.press = !!f.press; ic.flags.drop = !!f.drop;
+    ic.el.classList.toggle('is-hover', ic.flags.hover);
+    ic.el.classList.toggle('is-press', ic.flags.press);
+    if (snap) { ic.pose(f); return; }
+    if (was && !ic.flags.drop) { ic.sw = 0; ic.gulp = -1; }   // 松手：全部收进圆核
+    if (!was && ic.flags.drop) ic.gulpClock = 0.25;
+    tweenTo(ic.e, f.hover ? 1 : 0, dur(f.hover ? DUR.in : DUR.out));
+    tweenTo(ic.c, f.drop ? 0.62 : f.press ? 0.3 : 0, dur(f.drop || f.press ? DUR.in : DUR.out));
+  };
+  const advance = (dt, live) => {
+    ic.t += dt;
+    const k = ic.speedMul;
+    stepTween(ic.e, dt);
+    stepTween(ic.c, dt);
+    if (live && ic.flags.drop) {
+      ic.gulpClock += dt * k;
+      if (ic.gulpClock >= 0.72) { ic.gulpClock = 0; ic.gulp = 0; }
+    }
+    if (ic.gulp >= 0) { ic.gulp += dt * k; if (ic.gulp > 0.5) ic.gulp = -1; }
+    if (ic.sw >= 0) { ic.sw += dt * k; if (ic.sw > 1.7) ic.sw = -1; }
+  };
+
+  ic.draw = () => {
+    const S = ic.el.width, g = ic.ctx;
+    if (!S) return;
+    const T = ic.theme || 'light';
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = 1;
+    g.clearRect(0, 0, S, S);
+    const k = S / 100;
+    g.setTransform(k, 0, 0, k, S / 2, S / 2);
+    if (V.fill) {
+      g.globalAlpha = ic.opacity;
+      g.beginPath(); g.arc(0, 0, RD, 0, TAU); g.fillStyle = V.fill(T, g); g.fill();
+      g.globalAlpha = 1;
+    }
+    if (V.rim) {
+      g.globalAlpha = ic.opacity;
+      g.strokeStyle = V.rim[T];
+      g.lineWidth = V.rimWidth || 0.8;
+      g.beginPath(); g.arc(0, 0, RD - (V.rimWidth || 0.8) / 2, 0, TAU); g.stroke();
+      g.globalAlpha = 1;
+    }
+    const pulse = ic.gulp >= 0 ? (ic.gulp < 0.1 ? ic.gulp / 0.1 : Math.exp(-(ic.gulp - 0.1) / 0.18)) : 0;
+    const ext = ic.e.x, con = Math.min(1, Math.max(0, ic.c.x) + 0.26 * pulse), sw = ic.sw;
+    g.lineCap = 'round';
+    for (const d of ic.dots) {
+      // grow：松手后 0–0.22s 全部收进圆核，随后按离核远近依次长回来
+      const grow = sw < 0 ? 1 : sw < 0.3 ? 1 - EASE(Math.min(1, sw / 0.22)) : EASE(clamp((sw - 0.3 - d.u * 0.55) / 0.32));
+      if (grow < 0.02) continue;
+      const sf = lerp(1, 0.6, (d.r - R0) / (R1 - R0)) * ic.sizeMul;   // 外圈略小
+      const r = R0 + (d.r - R0) * (1 - con) * grow + ext * (1.5 + 5.5 * d.u) * grow;
+      const h = d.len * (1 + 0.7 * ext) * (1 - 0.45 * con) * grow * sf / 2;
+      const c = Math.cos(d.th), s = Math.sin(d.th);
+      g.strokeStyle = colorAt(d.th);
+      g.lineWidth = d.b * (1 - 0.1 * ext) * (1 + 0.15 * con) * (0.35 + 0.65 * grow) * sf;
+      g.beginPath();
+      g.moveTo((r - h) * c, (r - h) * s);
+      g.lineTo((r + h) * c, (r + h) * s);
+      g.stroke();
+    }
+    // 实心圆核：悬停略收、拖入略鼓、松手时鼓一下
+    const flash = sw >= 0 ? (sw < 0.24 ? Math.pow(sw / 0.24, 2) : Math.exp(-(sw - 0.24) / 0.3)) : 0;
+    g.fillStyle = (V.neutral ? NEUTRAL[T] : NEUTRAL.dark).core;
+    g.beginPath(); g.arc(0, 0, RC * (1 + 0.08 * ext + 0.2 * con + 0.3 * flash), 0, TAU); g.fill();
+  };
+
+  ic.resize = (size) => {
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    ic.el.width = ic.el.height = Math.max(1, Math.round(size * dpr));
+    ic.el.style.width = ic.el.style.height = size + 'px';
+    ic.draw();
+  };
+  ic.setTheme = (t) => { ic.theme = t; ic.el.dataset.theme = t; ic.draw(); };
+  /* 静止帧：直接停在目标姿态；拖入状态停在一次收紧脉冲的中段 */
+  ic.pose = (f) => {
+    snapTo(ic.e, f.hover ? 1 : 0);
+    snapTo(ic.c, f.drop ? 0.62 : f.press ? 0.3 : 0);
+    ic.sw = -1;
+    ic.gulp = f.drop ? 0.1 : -1;
+    ic.gulpClock = 0.25;
+    ic.draw();
+  };
+  ic.step = (dt) => { advance(dt, true); ic.draw(); };
+  return ic;
+}
+
+const createIcon = (kind, style) => (kind === 'ring' ? createRing() : style === 'radial' ? createRadial(kind) : createVortex(kind));
 
 /* ───────────────────────── 页面 ───────────────────────── */
+const STYLES = [['vortex', '漩涡'], ['radial', '放射']];
+const DESC = {
+  vortex: {
+    clear: '不加圆底，三原色药丸直接浮在壁纸上。', white: '白色圆底 + 三原色药丸，最接近参考图。', ink: '墨色圆底 + 三原色药丸。',
+    glass: '半透明墨色圆底，浅色和深色壁纸上药丸都清楚。', outline: '只有一圈细描边、不填底。',
+  },
+  radial: {
+    clear: '不加圆底，实心圆核 + 放射光点直接浮在壁纸上。', white: '白色圆底 + 实心圆核 + 放射光点。', ink: '墨色圆底 + 实心圆核 + 放射光点。',
+    glass: '半透明墨色圆底 + 实心圆核 + 放射光点。', outline: '只有一圈细描边、不填底。',
+  },
+};
 const VARIANTS = [
-  { id: 'pinwheel', name: 'A · 折纸风车', desc: '四片帆叶 + 浅金字塔方心。慢转，叶片依次起伏；悬停加速；按下四片依次翻折成方块，松开带弹性翻出并顺势转一圈。' },
-  { id: 'blossom', name: 'B · 折纸花', desc: '两层八瓣旋叠。呼吸式起伏；悬停展平绽放；按下合拢成花苞，松开弹开。' },
-  { id: 'crane', name: 'C · 千纸鹤', desc: '展翅千纸鹤。缓慢扇翅滑翔；悬停抬升；按下收翅下沉，松开展翅上扬。' },
-  { id: 'vortex', name: 'D · 折纸涡流', desc: '三臂折纸条，呼应应用图标的三臂涡流。慢旋；悬停展平；按下折拢，松开弹开并加速。' },
-  { id: 'plane', name: 'E · 纸飞机', desc: '折边纸飞机。悬浮轻摆；悬停抬头；按下俯冲收翼，松开拉起。' },
-  { id: 'ring', name: '现版 · 纸圈', desc: '对照：11 条纸带绕心互压；按下或拖入时纸带向外张开。' },
+  { id: 'clear', name: '1 · 透明底' },
+  { id: 'white', name: '2 · 白底' },
+  { id: 'ink', name: '3 · 墨底' },
+  { id: 'glass', name: '4 · 半透明墨底' },
+  { id: 'outline', name: '5 · 描边环' },
+  { id: 'ring', name: '现版 · 纸圈', desc: '对照：米色手撕边纸圈；按下或拖入时纸带向外张开。' },
+];
+const COMBOS = [
+  { theme: 'light', wall: 'light', title: '晨雾主题 · 浅色壁纸' },
+  { theme: 'dark', wall: 'dark', title: '石墨主题 · 深色壁纸' },
+  { theme: 'light', wall: 'dark', title: '晨雾主题 · 深色壁纸' },
+  { theme: 'dark', wall: 'light', title: '石墨主题 · 浅色壁纸' },
 ];
 const DEMO = [
-  { key: 'idle', ms: 2400, label: '待机', hint: '轻微呼吸 / 慢转，不抢注意力' },
-  { key: 'hover', ms: 1700, label: '悬停', hint: '展开、加速' },
-  { key: 'press', ms: 620, label: '按下', hint: '折拢' },
-  { key: 'idle', ms: 1300, label: '松开', hint: '带弹性回到待机' },
-  { key: 'drop', ms: 2200, label: '拖入文件', hint: '张开迎接，松手收入' },
+  { key: 'idle', ms: 2400, label: '待机', hint: '光点缓缓向中心汇聚', hintR: '光点静止' },
+  { key: 'hover', ms: 1800, label: '悬停', hint: '汇聚与旋转加快（×2.8）', hintR: '光点向外伸展' },
+  { key: 'press', ms: 700, label: '按下', hint: '再快一点（×3.4）', hintR: '略微向里收' },
+  { key: 'idle', ms: 1400, label: '松开', hint: '回到缓缓汇聚', hintR: '回到静止' },
+  { key: 'drop', ms: 2400, label: '拖入文件', hint: '加速并周期性吞咽（×5）', hintR: '向里收缩，周期性收紧' },
+  { key: 'idle', ms: 2400, label: '松手收入', hint: '全部光点被吸入中心，再从外缘补回', hintR: '全部光点收进圆核，再由内向外长回' },
 ];
 const FLAGS = { idle: {}, hover: { hover: true }, press: { press: true }, drop: { drop: true } };
 const CONTROLS = [
+  { key: 'style', label: '样式', options: STYLES },
   { key: 'mode', label: '状态', options: [['auto', '自动演示'], ['idle', '待机'], ['hover', '悬停'], ['press', '按下'], ['drop', '拖入']] },
-  { key: 'palette', label: '纸色', options: [['cream', '米白'], ['blue', '雾蓝'], ['ink', '石墨']] },
-  { key: 'desk', label: '桌面', options: [['light', '浅色'], ['dark', '深色'], ['wall', '壁纸']] },
-  { key: 'speed', label: '速度', options: [['1', '1×'], ['0.3', '0.3× 慢放']] },
+  { key: 'theme', label: '主题', options: [['light', '晨雾'], ['dark', '石墨']] },
+  { key: 'wall', label: '壁纸', options: [['light', '浅色'], ['dark', '深色'], ['color', '彩色']] },
   { key: 'motion', label: '动效', options: [['on', '开'], ['off', '关']] },
 ];
 const q = new URLSearchParams(location.search);
-const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const state = {
-  mode: q.get('mode') || 'auto', palette: q.get('palette') || 'cream', desk: q.get('desk') || 'light',
-  speed: Number(q.get('speed')) || 1, motion: q.get('still') || reduced ? 'off' : 'on',
+const hq = new URLSearchParams(location.hash.replace(/^#/, ''));   // 调参结果同步在网址 # 后面，方便整条发回
+const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const DEFAULTS = { density: 90, size: 1, speed: 1, base: 'all', opacity: 1 };
+const BASES = [['all', '五版并列'], ['clear', '透明'], ['white', '白'], ['ink', '墨'], ['glass', '半透明墨'], ['outline', '描边环']];
+const BASE_NAME = { clear: '透明底', white: '白底', ink: '墨底', glass: '半透明墨底', outline: '描边环' };
+const LIMITS = { density: [20, 200], size: [0.5, 2], speed: [0.25, 3], opacity: [0, 1] };
+const readParam = (key) => {
+  const raw = hq.get(key) ?? q.get(key);
+  if (raw === null || raw === '') return DEFAULTS[key];
+  if (key === 'base') return BASES.some((b) => b[0] === raw) ? raw : DEFAULTS.base;
+  const v = Number(raw);
+  return Number.isFinite(v) ? clamp(v, LIMITS[key][0], LIMITS[key][1]) : DEFAULTS[key];
 };
+const readStyle = () => { const raw = hq.get('style') ?? q.get('style'); return STYLES.some((s) => s[0] === raw) ? raw : 'vortex'; };
+const state = {
+  mode: q.get('mode') || 'auto', theme: q.get('theme') || 'light', wall: q.get('wall') || 'light',
+  motion: q.get('still') || reduced ? 'off' : 'on',
+  style: readStyle(),
+  // 两种样式各存一组参数；网址 # 里只放当前这一组
+  paramsByStyle: {
+    vortex: { density: readParam('density'), size: readParam('size'), speed: readParam('speed'), base: readParam('base'), opacity: readParam('opacity') },
+    radial: { density: 90, size: 1, speed: 1, base: 'all', opacity: 1 },
+  },
+  params: null,
+};
+state.params = state.paramsByStyle[state.style];
 const hero = [], minis = [];
 const $ = (sel) => document.querySelector(sel);
 let demoIdx = 0, demoMs = 0;
 
 function flagsFor(ic) {
-  if (ic.live === false) return ic.fixed;
   if (state.mode !== 'auto') return FLAGS[state.mode];
   if (ic.ptr.hover || ic.ptr.press) return { hover: ic.ptr.hover, press: ic.ptr.press };
   return FLAGS[DEMO[demoIdx].key];
 }
-function syncIcon(ic) {
-  const f = flagsFor(ic);
-  if (state.motion === 'on') ic.setFlags(f); else ic.settle(f);
-}
-function syncAll() {
-  hero.forEach(syncIcon);
-  minis.forEach(syncIcon);
-}
+function syncIcon(ic) { ic.apply(flagsFor(ic), state.motion !== 'on'); }
+function syncAll() { hero.forEach(syncIcon); minis.forEach(syncIcon); }
 function bindPointer(node, ic) {
-  const up = () => { if (ic.ptr.press) { ic.ptr.press = false; syncIcon(ic); } };
   node.addEventListener('pointerenter', () => { ic.ptr.hover = true; syncIcon(ic); });
-  node.addEventListener('pointerleave', () => { ic.ptr.hover = false; up(); });
+  node.addEventListener('pointerleave', () => { ic.ptr.hover = false; ic.ptr.press = false; syncIcon(ic); });
   node.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; ic.ptr.press = true; syncIcon(ic); });
-  window.addEventListener('pointerup', up);
-  window.addEventListener('pointercancel', up);
 }
+// 指针可能在图标外抬起（拖动时由系统接管），统一在 window 上收尾
+function releaseAll() {
+  for (const ic of [...hero, ...minis]) if (ic.ptr && ic.ptr.press) { ic.ptr.press = false; syncIcon(ic); }
+}
+window.addEventListener('pointerup', releaseAll);
+window.addEventListener('pointercancel', releaseAll);
 function showDemo() {
   const cur = DEMO[demoIdx];
   $('#pill').textContent = cur.label;
-  $('#hint').textContent = state.mode === 'auto' ? cur.hint : '（自动演示已暂停，图标固定在该状态）';
+  $('#hint').textContent = state.mode === 'auto' ? (state.style === 'radial' ? cur.hintR : cur.hint) : '（自动演示已暂停，图标固定在该状态）';
 }
+function applyMotion() { document.body.classList.toggle('no-motion', state.motion !== 'on'); }
 
 function buildControls() {
   const host = $('#controls');
@@ -698,9 +768,9 @@ function buildControls() {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = text;
-      b.setAttribute('aria-pressed', String(String(state[c.key]) === val));
+      b.setAttribute('aria-pressed', String(state[c.key] === val));
       b.addEventListener('click', () => {
-        state[c.key] = c.key === 'speed' ? Number(val) : val;
+        state[c.key] = val;
         [...seg.children].forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
         onControl(c.key);
       });
@@ -711,56 +781,139 @@ function buildControls() {
   }
 }
 function onControl(key) {
-  if (key === 'mode') { demoIdx = 0; demoMs = 0; showDemo(); syncAll(); }
-  else if (key === 'palette') {
-    paletteId = state.palette;
-    colorCache.clear();
-    [...hero, ...minis].forEach((ic) => ic.repaint());
-  } else if (key === 'desk') {
-    $('#stage').dataset.desk = state.desk;
-  } else if (key === 'motion') {
-    syncAll();
-  }
+  if (key === 'style') {
+    state.params = state.paramsByStyle[state.style];
+    buildTune();
+    rebuildHero();
+    rebuildReal();
+  } else if (key === 'mode') { demoIdx = 0; demoMs = 0; showDemo(); syncAll(); }
+  else if (key === 'theme') { hero.forEach((ic) => ic.setTheme(state.theme)); }
+  else if (key === 'wall') { $('#stage').dataset.wall = state.wall; }
+  else if (key === 'motion') { applyMotion(); syncAll(); }
 }
 
 function buildHero() {
   const host = $('#hero');
   const only = q.get('only');
-  const size = Number(q.get('size')) || 184;
+  const single = !only && state.params.base !== 'all';   // 背景选了具体某一版：只放大显示那一版
+  const size = Number(q.get('size')) || (single ? 260 : 184);
   for (const v of VARIANTS) {
-    if (only && v.id !== only) continue;
+    if (only ? v.id !== only : (v.id !== 'ring' && single && v.id !== state.params.base)) continue;
     const card = document.createElement('div');
     card.className = 'card';
     const slot = document.createElement('div');
     slot.className = 'slot';
     slot.style.width = slot.style.height = size + 'px';
-    const ic = createIcon(v.id);
+    const ic = createIcon(v.id, state.style);
     ic.ptr = { hover: false, press: false };
-    ic.svg.style.setProperty('--u', String(size / 88));
-    slot.appendChild(ic.svg);
+    ic.setTheme(state.theme);
+    if (ic.setParams) ic.setParams(state.params);
+    slot.appendChild(ic.el);
+    ic.resize(size);
+    ic.el.style.setProperty('--u', String(size / 88));
     const name = document.createElement('div');
     name.className = 'name';
-    name.textContent = v.name;
+    name.textContent = single && v.id !== 'ring' ? '当前参数 · ' + BASE_NAME[v.id] : v.name;
     const desc = document.createElement('div');
     desc.className = 'desc';
-    desc.textContent = v.desc;
+    desc.textContent = v.desc || DESC[state.style][v.id];
     card.append(slot, name, desc);
     host.appendChild(card);
     hero.push(ic);
     bindPointer(slot, ic);
   }
 }
+function rebuildHero() {
+  $('#hero').innerHTML = '';
+  hero.length = 0;
+  buildHero();
+  syncAll();
+}
+
+/* ───────── 调参：密度 / 颗粒大小 / 速度 / 背景 / 底色不透明度，作用于页面上全部图标 ───────── */
+const SLIDERS = [
+  ['density', (v) => v + ' 颗'],
+  ['size', (v) => v.toFixed(2) + '×'],
+  ['speed', (v) => v.toFixed(2) + '×'],
+  ['opacity', (v) => Math.round(v * 100) + '%'],
+];
+const paramText = () => JSON.stringify({ style: state.style, ...state.params });
+function updateParamText() {
+  const p = state.params;
+  $('#p-text').textContent = paramText();
+  try {
+    history.replaceState(null, '', '#style=' + state.style + '&density=' + p.density + '&size=' + p.size + '&speed=' + p.speed + '&base=' + p.base + '&opacity=' + p.opacity);
+  } catch (e) { /* 个别浏览器在 file:// 下不允许改网址，忽略 */ }
+}
+function applyParams(rebuild) {
+  if (rebuild) rebuildHero();
+  for (const ic of hero) {
+    if (!ic.setParams) continue;
+    ic.setParams(state.params);
+    if (state.motion !== 'on') ic.apply(flagsFor(ic), true);
+  }
+  for (const ic of minis) {
+    if (!ic.setParams) continue;
+    ic.setParams(state.params);
+    if (ic.still) ic.apply(ic.still, true);
+  }
+  updateParamText();
+}
+function buildTune() {
+  for (const [key, fmt] of SLIDERS) {
+    const input = $('#p-' + key), out = $('#o-' + key);
+    input.value = state.params[key];
+    out.textContent = fmt(state.params[key]);
+    input.oninput = () => {
+      state.params[key] = Number(input.value);
+      out.textContent = fmt(state.params[key]);
+      applyParams(false);
+    };
+  }
+  const seg = $('#p-base');
+  seg.innerHTML = '';
+  for (const [val, text] of BASES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.setAttribute('aria-pressed', String(state.params.base === val));
+    b.addEventListener('click', () => {
+      state.params.base = val;
+      [...seg.children].forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      applyParams(true);
+    });
+    seg.appendChild(b);
+  }
+  $('#p-reset').onclick = () => { Object.assign(state.params, DEFAULTS); buildTune(); applyParams(true); };
+  $('#p-copy').onclick = copyParams;
+  updateParamText();
+}
+async function copyParams() {
+  const msg = $('#p-msg');
+  try {
+    await navigator.clipboard.writeText(paramText());
+    msg.textContent = '已复制';
+  } catch (e) {
+    const range = document.createRange();
+    range.selectNodeContents($('#p-text'));
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    msg.textContent = '已选中，请手动复制';
+  }
+  window.setTimeout(() => { msg.textContent = ''; }, 2600);
+}
 
 function buildReal() {
   const host = $('#real');
-  const desks = q.get('view') === 'real' ? [state.desk] : ['light', 'dark'];   // ?view=real 只看 1:1
-  for (const desk of desks) {
+  const combos = q.get('view') === 'real' ? COMBOS.filter((c) => c.theme === state.theme && (c.wall === state.wall || (state.wall === 'color' && c.wall === 'dark'))) : COMBOS;
+  for (const combo of combos) {
     const panel = document.createElement('div');
     panel.className = 'panel';
-    panel.dataset.desk = desk;
+    panel.dataset.wall = combo.wall;
     const title = document.createElement('div');
     title.className = 'panel-title';
-    title.textContent = desk === 'light' ? '浅色桌面 · 1:1（88px）' : '深色桌面 · 1:1（88px）';
+    title.textContent = combo.title + ' · 1:1（88px）';
     const grid = document.createElement('div');
     grid.className = 'grid';
     for (const h of ['', '待机', '悬停', '按下', '拖入']) {
@@ -777,17 +930,19 @@ function buildReal() {
       for (const key of ['idle', 'hover', 'press', 'drop']) {
         const cell = document.createElement('div');
         cell.className = 'cell';
-        const ic = createIcon(v.id);
+        const ic = createIcon(v.id, state.style);
+        ic.setTheme(combo.theme);
+        if (ic.setParams) ic.setParams(state.params);
+        cell.appendChild(ic.el);
+        ic.resize(88);
         if (key === 'idle') {
           ic.ptr = { hover: false, press: false };
           bindPointer(cell, ic);
           minis.push(ic);
         } else {
-          ic.live = false;
-          ic.fixed = FLAGS[key];
-          ic.settle(FLAGS[key]);
+          ic.still = FLAGS[key];
+          ic.apply(FLAGS[key], true);
         }
-        cell.appendChild(ic.svg);
         grid.appendChild(cell);
       }
     }
@@ -795,14 +950,20 @@ function buildReal() {
     host.appendChild(panel);
   }
 }
+function rebuildReal() {
+  $('#real').innerHTML = '';
+  minis.length = 0;
+  buildReal();
+}
 
-/* 分镜：每个方案一行，按下/松开/悬停/拖入后的若干时刻定格 */
+/* 分镜：每个方案一行，从 f0 切到 f1 之后的若干时刻定格（swallow = 拖入状态结束后的吸入与补回） */
 function buildFilm(kind) {
-  document.body.innerHTML = '<div class="film" id="film" data-desk="light"></div>';
+  document.body.innerHTML = '<div class="film" id="film"></div>';
   const host = $('#film');
-  const times = [0, 50, 100, 160, 230, 320, 430, 560, 720];
-  const f0 = kind === 'release' ? FLAGS.press : FLAGS.idle;
-  const f1 = kind === 'release' ? FLAGS.idle : FLAGS[kind];
+  const swallow = kind === 'swallow';
+  const times = swallow ? [0, 60, 120, 200, 300, 450, 650, 900, 1400] : [0, 80, 160, 240, 320, 400, 520, 700, 1000];
+  const f0 = swallow ? FLAGS.drop : FLAGS.idle;
+  const f1 = swallow ? FLAGS.idle : FLAGS[kind];
   for (const v of VARIANTS) {
     const row = document.createElement('div');
     row.className = 'film-row';
@@ -815,23 +976,27 @@ function buildFilm(kind) {
       const cap = document.createElement('div');
       cap.className = 't';
       cap.textContent = '+' + ms + 'ms';
-      const ic = createIcon(v.id);
-      ic.settle(f0, 1.6);
-      ic.setFlags(f1);
+      const ic = createIcon(v.id, state.style);
+      ic.setTheme(state.theme);
+      if (ic.setParams) ic.setParams(state.params);
+      cell.appendChild(ic.el);
+      ic.resize(150);
+      ic.apply(f0, true);
+      if (swallow) { for (let i = 0; i < 60; i++) ic.step(1 / 60); }
+      ic.apply(f1, false);
       for (let i = 0; i < Math.round(ms / 1000 * 120); i++) ic.step(1 / 120);
-      cell.append(ic.svg, cap);
+      cell.appendChild(cap);
       row.appendChild(cell);
     }
     host.appendChild(row);
   }
 }
 
-/* 定格大图：每个状态一行，A–E 各一格（加 &ring=1 带上现版） */
+/* 定格大图：每个状态一行，各方案一格 */
 function buildSheet(spec) {
-  document.body.innerHTML = '<div class="sheet" id="sheet" data-desk="' + state.desk + '"></div>';
+  document.body.innerHTML = '<div class="sheet" id="sheet" data-wall="' + state.wall + '"></div>';
   const host = $('#sheet');
   const size = Number(q.get('size')) || 320;
-  host.style.setProperty('--s', size + 'px');
   for (const key of spec.split(',')) {
     const row = document.createElement('div');
     row.className = 'sheet-row';
@@ -840,10 +1005,13 @@ function buildSheet(spec) {
       const cell = document.createElement('div');
       cell.className = 'sheet-cell';
       cell.style.width = cell.style.height = size + 'px';
-      const ic = createIcon(v.id);
-      ic.settle(FLAGS[key] || {});
-      ic.svg.style.setProperty('--u', String(size / 88));
-      cell.appendChild(ic.svg);
+      const ic = createIcon(v.id, state.style);
+      ic.setTheme(state.theme);
+      if (ic.setParams) ic.setParams(state.params);
+      cell.appendChild(ic.el);
+      ic.resize(size);
+      ic.el.style.setProperty('--u', String(size / 88));
+      ic.apply(FLAGS[key] || {}, true);
       row.appendChild(cell);
     }
     host.appendChild(row);
@@ -863,9 +1031,8 @@ function frame(now) {
         hero.forEach(syncIcon);
       }
     }
-    const dt = real * state.speed;
-    for (const ic of hero) ic.step(dt);
-    for (const ic of minis) ic.step(dt);
+    for (const ic of hero) ic.step(real);
+    for (const ic of minis) ic.step(real);
   }
   requestAnimationFrame(frame);
 }
@@ -887,16 +1054,17 @@ try {
   if (q.get('film')) {
     buildFilm(q.get('film'));
   } else if (q.get('sheet')) {
-    paletteId = state.palette;
     buildSheet(q.get('sheet'));
   } else {
-    paletteId = state.palette;
     buildControls();
-    if (q.get('view') !== 'real') buildHero(); else { $('#stage').style.display = 'none'; }
+    buildTune();
+    applyMotion();
+    if (q.get('view') !== 'real') buildHero(); else $('#stage').style.display = 'none';
     buildReal();
-    $('#stage').dataset.desk = state.desk;
+    $('#stage').dataset.wall = state.wall;
     showDemo();
     syncAll();
+    window.__preview = { hero, minis, state };   // 自检脚本用
     requestAnimationFrame(frame);
   }
 } catch (err) {
