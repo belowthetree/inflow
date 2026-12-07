@@ -542,6 +542,7 @@ describe("LibraryPage 三视图", () => {
       description: "银行登录",
       secret: "s3cret-pass",
       title: undefined,
+      cloudPolicy: "cloud_allowed",
     });
     expect(collections.refresh).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/已收入「银行登录」/)).toBeInTheDocument();

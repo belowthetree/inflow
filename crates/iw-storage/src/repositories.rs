@@ -481,6 +481,55 @@ pub fn migrate_private_items_to_local_only(tx: &Transaction<'_>) -> Result<u64> 
     Ok(changed as u64)
 }
 
+/// Promote active password-vault description items from the legacy forced
+/// `private + local_only` default to `normal + cloud_allowed`.
+///
+/// The password secret itself remains sealed in `secrets` and never leaves the
+/// machine; only the searchable description item becomes eligible for cloud
+/// pipeline processing. Non-vault `private` items and soft-deleted rows are
+/// untouched, and `current_revision` / timestamps are preserved. Returns the
+/// active migrated item ids in deterministic order so the core migration can
+/// enqueue one fresh `process_pipeline` pass for each.
+///
+/// # Errors
+///
+/// `storage_error` when the rows cannot be read or written, and
+/// `validation_error` if a stored id is not a valid [`ItemId`].
+pub fn migrate_secret_descriptions_to_cloud(tx: &Transaction<'_>) -> Result<Vec<ItemId>> {
+    const SELECT_SQL: &str = "SELECT i.id FROM items i \
+         WHERE i.security_level = 'private' AND i.cloud_policy = 'local_only' \
+           AND i.deleted_at IS NULL \
+           AND EXISTS (SELECT 1 FROM secrets s WHERE s.item_id = i.id) \
+         ORDER BY i.created_at ASC, i.id ASC";
+    const UPDATE_SQL: &str = "UPDATE items \
+         SET security_level = 'normal', cloud_policy = 'cloud_allowed' \
+         WHERE security_level = 'private' AND cloud_policy = 'local_only' \
+           AND deleted_at IS NULL \
+           AND EXISTS (SELECT 1 FROM secrets s WHERE s.item_id = items.id)";
+
+    let migrated = {
+        let mut statement = tx
+            .prepare(SELECT_SQL)
+            .map_err(|error| storage("failed to select legacy password descriptions", error))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| storage("failed to select legacy password descriptions", error))?;
+        let mut migrated = Vec::new();
+        for row in rows {
+            let raw =
+                row.map_err(|error| storage("failed to read a legacy password item id", error))?;
+            migrated.push(ItemId::parse(&raw, "id")?);
+        }
+        migrated
+    };
+
+    if !migrated.is_empty() {
+        tx.execute(UPDATE_SQL, [])
+            .map_err(|error| storage("failed to migrate password descriptions to cloud", error))?;
+    }
+    Ok(migrated)
+}
+
 /// Read-modify-write one item behind an optimistic-concurrency check.
 ///
 /// Inside `tx` this first selects the row (soft-deleted rows count as missing

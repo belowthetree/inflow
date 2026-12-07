@@ -1915,3 +1915,66 @@ fn migrate_private_items_to_local_only_narrows_only_private_cloud_allowed_rows()
     })
     .expect("read the migrated rows");
 }
+
+#[test]
+fn migrate_secret_descriptions_to_cloud_promotes_only_active_vault_rows() {
+    let (_dir, db) = open_temp_db();
+    let now = ts(T0);
+    let active_vault =
+        item_at(item_id(ITEM_A), "npm 恢复code", now).with_security_level(SecurityLevel::Private);
+    let deleted_vault = item_at(item_id(ITEM_B), "已删密码", now)
+        .with_security_level(SecurityLevel::Private)
+        .with_deleted_at(Some(now));
+    let plain_private =
+        item_at(item_id(ITEM_C), "私密日记", now).with_security_level(SecurityLevel::Private);
+    let sealed = iw_storage::vault::SealedSecret {
+        key_id: iw_storage::vault::VAULT_KEY_ID.to_owned(),
+        nonce: vec![1u8; 12],
+        ciphertext: vec![2u8; 24],
+    };
+
+    let migrated = db
+        .write(|transaction| {
+            insert_item(transaction, &active_vault)?;
+            insert_item(transaction, &deleted_vault)?;
+            insert_item(transaction, &plain_private)?;
+            iw_storage::vault::upsert_secret(
+                transaction,
+                "123e4567-e89b-42d3-a456-426614174091",
+                &active_vault.id().to_string(),
+                &sealed,
+            )?;
+            iw_storage::vault::upsert_secret(
+                transaction,
+                "123e4567-e89b-42d3-a456-426614174092",
+                &deleted_vault.id().to_string(),
+                &sealed,
+            )?;
+            let first =
+                iw_storage::repositories::migrate_secret_descriptions_to_cloud(transaction)?;
+            let second =
+                iw_storage::repositories::migrate_secret_descriptions_to_cloud(transaction)?;
+            assert!(second.is_empty(), "a second pass is idempotent");
+            Ok(first)
+        })
+        .expect("migrate secret descriptions");
+
+    assert_eq!(migrated, vec![active_vault.id()]);
+    db.read(|connection| {
+        let vault = get_item(connection, active_vault.id(), true)?.expect("vault");
+        assert_eq!(vault.security_level(), SecurityLevel::Normal);
+        assert_eq!(vault.cloud_policy(), CloudPolicy::CloudAllowed);
+        assert_eq!(vault.current_revision(), 1);
+        assert_eq!(vault.updated_at(), now);
+
+        let deleted = get_item(connection, deleted_vault.id(), true)?.expect("deleted vault");
+        assert_eq!(deleted.security_level(), SecurityLevel::Private);
+        assert_eq!(deleted.cloud_policy(), CloudPolicy::LocalOnly);
+
+        let private = get_item(connection, plain_private.id(), true)?.expect("plain private");
+        assert_eq!(private.security_level(), SecurityLevel::Private);
+        assert_eq!(private.cloud_policy(), CloudPolicy::LocalOnly);
+        Ok(())
+    })
+    .expect("verify migrated secret descriptions");
+}

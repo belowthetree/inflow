@@ -650,11 +650,19 @@ function CloudPolicySection({
               )
             }
           />
-          <span>允许云端模型处理这条内容</span>
+          <span>
+            {item.hasSecret
+              ? "允许云端模型处理这条描述"
+              : "允许云端模型处理这条内容"}
+          </span>
         </label>
       ) : null}
       {locked ? (
         <p className="detail-cloud-note">私密条目只能在本地处理</p>
+      ) : item.hasSecret ? (
+        <p className="detail-cloud-note">
+          云策略仅作用于描述文本；密码本体始终只在本机加密解密，绝不上传。
+        </p>
       ) : null}
       {saving ? (
         <p className="detail-cloud-status" role="status">

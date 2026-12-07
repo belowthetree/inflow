@@ -919,6 +919,52 @@ describe("ItemDetail 云策略", () => {
     expect(onUpdateItem).not.toHaveBeenCalled();
   });
 
+  it("密码条目（normal）允许切换描述的云策略并说明密码本体绝不上传", async () => {
+    const user = userEvent.setup();
+    const updated = item({
+      hasSecret: true,
+      securityLevel: "normal",
+      cloudPolicy: "local_only",
+      revision: 2,
+    });
+    const onUpdateItem = vi.fn(async () => updated);
+    const onItemUpdated = vi.fn();
+    render(
+      <ItemDetail
+        item={item({
+          hasSecret: true,
+          securityLevel: "normal",
+          cloudPolicy: "cloud_allowed",
+        })}
+        state="ready"
+        error={null}
+        onRetry={() => {}}
+        editable
+        onUpdateItem={onUpdateItem}
+        onItemUpdated={onItemUpdated}
+      />,
+    );
+
+    const toggle = screen.getByRole("checkbox", {
+      name: "允许云端模型处理这条描述",
+    });
+    expect(toggle).toBeEnabled();
+    expect(toggle).toBeChecked();
+    expect(
+      screen.getByText(
+        "云策略仅作用于描述文本；密码本体始终只在本机加密解密，绝不上传。",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(onUpdateItem).toHaveBeenCalledWith({
+      itemId: "item-1",
+      expectedRevision: 1,
+      cloudPolicy: "local_only",
+    });
+    expect(onItemUpdated).toHaveBeenCalledWith(updated);
+  });
+
   it("revision_conflict 保留选择并提示重试", async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn();

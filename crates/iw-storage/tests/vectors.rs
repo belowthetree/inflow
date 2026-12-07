@@ -2680,3 +2680,56 @@ fn backfill_generation_clears_the_identity_and_skips_unusable_rows() {
     assert!(item_vector_of(&store, first.item).is_some());
     assert_eq!(item_vector_count_for(&store, "seed", "seed-v1", 4), 1);
 }
+
+#[test]
+fn embedding_text_includes_category_and_tags_for_local_and_remote_providers() {
+    let store = Store::with_chunk_generation();
+    let embedder = TestEmbedder::new(4);
+    let by_category = seed_document(
+        &store,
+        1,
+        &Doc::new(1, "普通标题", "普通正文").category("天气预报"),
+    );
+    let by_tag = seed_document(
+        &store,
+        1,
+        &Doc::new(2, "普通标题", "普通正文")
+            .tags(&["日程", "提醒"])
+            .cloud_allowed(),
+    );
+
+    vectors::rebuild(&store.db, &embedder).expect("local rebuild");
+    assert_eq!(
+        ids(
+            &vectors::search_text(&store.db, &embedder, "天气", 10, &SearchFilters::none())
+                .expect("search by category")
+        ),
+        vec![by_category.item],
+        "items.category is part of the embedded text"
+    );
+    assert_eq!(
+        ids(
+            &vectors::search_text(&store.db, &embedder, "日程", 10, &SearchFilters::none())
+                .expect("search by tag")
+        ),
+        vec![by_tag.item],
+        "items.tags are part of the embedded text"
+    );
+
+    // Remote embedder also embeds category/tags for cloud_allowed items while
+    // still keeping local_only items out.
+    let remote = TestEmbedder::named("remote", "remote-v1", 4).remote();
+    vectors::rebuild(&store.db, &remote).expect("remote rebuild");
+    assert_eq!(
+        ids(
+            &vectors::search_text(&store.db, &remote, "日程", 10, &SearchFilters::none())
+                .expect("remote search by tag")
+        ),
+        vec![by_tag.item]
+    );
+    assert!(
+        vectors::search_text(&store.db, &remote, "天气", 10, &SearchFilters::none())
+            .expect("remote excludes local_only")
+            .is_empty()
+    );
+}

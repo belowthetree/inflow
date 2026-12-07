@@ -307,9 +307,9 @@ export interface DesktopBridge {
    *
    * 描述走普通文本收入的同一条路径（文档、分块、FTS、向量、流水线），密钥只
    * 进入保险箱行；返回值只有描述条目与 embed 任务 id，明文永远不经过这里。
-   * 缺省 `securityLevel=private`、`cloudPolicy=local_only`；`private` 请求
-   * `cloud_allowed` 抛 `validation_error`，`secret` 级别抛
-   * `secret_not_supported`。
+   * 缺省 `securityLevel=normal`、`cloudPolicy=cloud_allowed`（仅作用于描述，
+   * 密码本体绝不上传；若显式传 `securityLevel=private` 则缺省 `local_only`
+   * 且拒绝 `cloud_allowed`），`secret` 级别抛 `secret_not_supported`。
    */
   captureSecret(input: CaptureSecretInput): Promise<CaptureSecretResult>;
   /**

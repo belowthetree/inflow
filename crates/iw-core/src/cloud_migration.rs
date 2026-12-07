@@ -52,6 +52,7 @@ use iw_pipeline::{PipelineRegistry, PipelineSettingValue, PipelineSettings};
 use iw_storage::db::{read_metadata, write_metadata};
 use iw_storage::repositories::{
     migrate_local_items_to_cloud, migrate_private_items_to_local_only as narrow_private_items,
+    migrate_secret_descriptions_to_cloud as promote_secret_descriptions,
 };
 
 use crate::core::IwCore;
@@ -67,6 +68,16 @@ pub(crate) const PRIVATE_LOCAL_ONLY_MIGRATION_KEY: &str = "private_local_only_v1
 
 /// Value written once the private-policy migration has completed.
 const PRIVATE_LOCAL_ONLY_MIGRATION_VALUE: &str = "done";
+
+/// `app_metadata` key holding the one-time password-description cloud migration marker.
+pub(crate) const SECRET_DESCRIPTION_CLOUD_MIGRATION_KEY: &str = "secret_description_cloud_v1";
+
+/// Value written once the password-description cloud migration has completed.
+const SECRET_DESCRIPTION_CLOUD_MIGRATION_VALUE: &str = "done";
+
+/// Prefix of the idempotency key of the pipeline job enqueued for legacy
+/// password descriptions promoted to cloud-capable processing.
+const SECRET_DESCRIPTION_JOB_KEY_PREFIX: &str = "process_pipeline:secret-desc-cloud-v1:";
 
 /// Prefix of the idempotency key of the pipeline job enqueued per migrated item.
 ///
@@ -194,6 +205,53 @@ impl IwCore {
                 transaction,
                 PRIVATE_LOCAL_ONLY_MIGRATION_KEY,
                 PRIVATE_LOCAL_ONLY_MIGRATION_VALUE,
+            )
+        })
+    }
+
+    /// Apply the one-time `secret_description_cloud_v1` migration, if needed.
+    ///
+    /// Legacy password captures were forced to `security_level = private` and
+    /// `cloud_policy = local_only`, which blocked cloud pipeline classification
+    /// of their non-sensitive descriptions. This migration promotes only active
+    /// items that own a `secrets` row to `normal + cloud_allowed`, enqueues one
+    /// `process_pipeline` pass per migrated item (when none is active), and
+    /// writes its marker in the same transaction. Plain `private` items stay
+    /// untouched, and secret material itself never leaves the local vault.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the marker or items cannot be read/written, plus
+    /// queue errors when enqueueing the follow-up pipeline pass.
+    pub(crate) fn migrate_secret_descriptions_to_cloud(&self) -> Result<()> {
+        if self
+            .db()
+            .read(|connection| read_metadata(connection, SECRET_DESCRIPTION_CLOUD_MIGRATION_KEY))?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let now = utc_now();
+        self.db().write(|transaction| {
+            for item_id in promote_secret_descriptions(transaction)? {
+                if JobQueue::has_active_item_job(transaction, item_id, JobType::ProcessPipeline)? {
+                    continue;
+                }
+                let key = format!("{SECRET_DESCRIPTION_JOB_KEY_PREFIX}{item_id}");
+                JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::ProcessPipeline,
+                    limits::PIPELINE_JOB_PRIORITY,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    Some(&key),
+                    now,
+                )?;
+            }
+            write_metadata(
+                transaction,
+                SECRET_DESCRIPTION_CLOUD_MIGRATION_KEY,
+                SECRET_DESCRIPTION_CLOUD_MIGRATION_VALUE,
             )
         })
     }

@@ -1572,8 +1572,8 @@ fn capture_secret_facade_returns_the_description_item_and_keeps_the_secret_local
         captured.item.has_secret,
         "the new item owns a sealed secret"
     );
-    assert_eq!(captured.item.security_level.as_str(), "private");
-    assert_eq!(captured.item.cloud_policy.as_str(), "local_only");
+    assert_eq!(captured.item.security_level.as_str(), "normal");
+    assert_eq!(captured.item.cloud_policy.as_str(), "cloud_allowed");
     assert_eq!(captured.item.revision, 1);
     assert!(captured.job_id.is_some(), "the description is embedded");
 

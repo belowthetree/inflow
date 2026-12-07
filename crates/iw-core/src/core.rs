@@ -289,6 +289,11 @@ impl IwCore {
         // `cloud_allowed` under the old default is narrowed back here, in its
         // own transaction and after the widening step.
         core.migrate_private_items_to_local_only()?;
+        // Existing password descriptions saved under the legacy forced
+        // `private + local_only` default are promoted so the description can
+        // participate in cloud pipeline classification while the sealed secret
+        // itself remains strictly local.
+        core.migrate_secret_descriptions_to_cloud()?;
         // The standalone-narrative behavior only affects future pipeline
         // passes, so items that settled without a narrative need one fresh
         // pass. This is a separate one-time marker from the cloud migration.
@@ -446,11 +451,13 @@ impl IwCore {
     /// Persist one password: a searchable description plus a sealed secret.
     ///
     /// The description follows the exact [`IwCore::capture_text`] path, with
-    /// `security_level = private` and `cloud_policy = local_only` when the caller
-    /// omits them. The vault seals `secret` and its `secrets` row joins the same
-    /// write transaction as the item/document/chunks/revision/jobs, so a failure
-    /// on either side rolls both back. The secret is stored verbatim (it is only
-    /// trimmed for the non-empty check) and never reaches a document, index,
+    /// `security_level = normal` and `cloud_policy = cloud_allowed` when the
+    /// caller omits them (or `local_only` when the caller explicitly requests
+    /// `security_level = private`). The vault seals `secret` and its `secrets`
+    /// row joins the same write transaction as the item/document/chunks/
+    /// revision/jobs, so a failure on either side rolls both back. The secret is
+    /// stored verbatim (it is only trimmed for the non-empty check) and never
+    /// leaves the local vault — never reaching a document, index, prompt,
     /// event, log or returned DTO; only the local [`IwCore::reveal_secret`] call
     /// returns it.
     ///
@@ -470,8 +477,12 @@ impl IwCore {
             cloud_policy,
         } = input;
         validate_secret(&secret)?;
-        let security_level = security_level.unwrap_or(SecurityLevel::Private);
-        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        let security_level = security_level.unwrap_or(SecurityLevel::Normal);
+        let cloud_policy = cloud_policy.unwrap_or(if security_level == SecurityLevel::Private {
+            CloudPolicy::LocalOnly
+        } else {
+            CloudPolicy::CloudAllowed
+        });
         let vault = Vault::new(self.paths.root());
         let captured = capture_text_and_secret(
             &self.db,

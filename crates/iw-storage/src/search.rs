@@ -343,8 +343,25 @@ pub fn search_documents(
 ) -> Result<Vec<SearchResult>> {
     let tokens = tokenize_search_query(query)?;
     reject_secret_filter(filters)?;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     if should_use_fts(&tokens) {
-        search_documents_fts(conn, &tokens, limit, filters)
+        let mut results = search_documents_fts(conn, &tokens, limit, filters)?;
+        let cap = usize_from_u32(limit);
+        if results.len() < cap {
+            let mut seen: HashSet<DocumentId> =
+                results.iter().map(SearchResult::document_id).collect();
+            for hit in search_documents_like(conn, &tokens, limit, filters)? {
+                if seen.insert(hit.document_id()) {
+                    results.push(hit);
+                    if results.len() >= cap {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(results)
     } else {
         search_documents_like(conn, &tokens, limit, filters)
     }
@@ -541,7 +558,20 @@ pub fn search_chunks(
         return Ok(Vec::new());
     }
     if should_use_fts(&tokens) {
-        search_chunks_fts(conn, &tokens, limit, generation, filters)
+        let mut hits = search_chunks_fts(conn, &tokens, limit, generation, filters)?;
+        let cap = usize_from_u32(limit);
+        if hits.len() < cap {
+            let mut seen: HashSet<ChunkId> = hits.iter().map(ChunkSearchHit::chunk_id).collect();
+            for hit in search_chunks_like(conn, &tokens, limit, generation, filters)? {
+                if seen.insert(hit.chunk_id()) {
+                    hits.push(hit);
+                    if hits.len() >= cap {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(hits)
     } else {
         search_chunks_like(conn, &tokens, limit, generation, filters)
     }
@@ -752,8 +782,9 @@ fn push_filters(clauses: &mut Vec<String>, params: &mut Vec<Value>, filters: &Se
 ///
 /// Terms without `%`, `_` or `\` stay on the bare `LIKE ?` fast path; only a
 /// term that actually contains a wildcard/escape character pays for
-/// `ESCAPE '\'`. The predicate covers both the content and the item title,
-/// matching the Python baseline.
+/// `ESCAPE '\'`. The predicate covers content, item title, category and tags so
+/// pipeline-derived or user-edited classification metadata participates in
+/// keyword recall without modifying canonical document text.
 fn push_like_clause(
     clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
@@ -762,19 +793,25 @@ fn push_like_clause(
     token: &str,
 ) {
     if term_needs_escape(token) {
-        clauses.push(format!(
-            "({content_column} LIKE ? ESCAPE '\\' OR {title_column} LIKE ? ESCAPE '\\')"
-        ));
         let pattern = like_pattern_escaped(token);
-        params.push(Value::Text(pattern.clone()));
-        params.push(Value::Text(pattern));
-    } else {
+        for _ in 0..4 {
+            params.push(Value::Text(pattern.clone()));
+        }
         clauses.push(format!(
-            "({content_column} LIKE ? OR {title_column} LIKE ?)"
+            "({content_column} LIKE ? ESCAPE '\\' OR {title_column} LIKE ? ESCAPE '\\' \
+             OR COALESCE(i.category, '') LIKE ? ESCAPE '\\' \
+             OR EXISTS (SELECT 1 FROM json_each(i.tags_json) AS jt WHERE jt.value LIKE ? ESCAPE '\\'))"
         ));
+    } else {
         let pattern = like_pattern(token);
-        params.push(Value::Text(pattern.clone()));
-        params.push(Value::Text(pattern));
+        for _ in 0..4 {
+            params.push(Value::Text(pattern.clone()));
+        }
+        clauses.push(format!(
+            "({content_column} LIKE ? OR {title_column} LIKE ? \
+             OR COALESCE(i.category, '') LIKE ? \
+             OR EXISTS (SELECT 1 FROM json_each(i.tags_json) AS jt WHERE jt.value LIKE ?))"
+        ));
     }
 }
 

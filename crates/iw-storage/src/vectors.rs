@@ -1226,7 +1226,7 @@ fn generation_dimensions(conn: &Connection, generation: i64) -> Result<u32> {
 // ----------------------------------------------------------------------
 
 const CHUNK_ROWS_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1235,7 +1235,7 @@ WHERE c.generation = ?1 AND d.revision = i.current_revision
 ORDER BY c.item_id ASC, c.document_id ASC, c.ordinal ASC";
 
 const ITEM_CHUNK_ROWS_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1246,7 +1246,7 @@ ORDER BY c.document_id ASC, c.ordinal ASC";
 
 /// Rebuild candidates when the provider is remote: `local_only` rows stay out.
 const CHUNK_ROWS_CLOUD_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1257,7 +1257,7 @@ ORDER BY c.item_id ASC, c.document_id ASC, c.ordinal ASC";
 
 /// Per-item incremental candidates for a remote provider.
 const ITEM_CHUNK_ROWS_CLOUD_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1273,6 +1273,8 @@ struct ChunkRow {
     item_id: ItemId,
     content_hash: String,
     title: String,
+    category: Option<String>,
+    tags: Vec<String>,
     heading: Option<String>,
     content: String,
 }
@@ -1284,17 +1286,27 @@ struct RawChunk {
     heading: Option<String>,
     content: String,
     title: String,
+    category: Option<String>,
+    tags_json: String,
 }
 
 impl TryFrom<RawChunk> for ChunkRow {
     type Error = IwError;
 
     fn try_from(raw: RawChunk) -> Result<Self> {
+        let tags: Vec<String> = serde_json::from_str::<Vec<String>>(&raw.tags_json)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect();
         Ok(Self {
             chunk_id: ChunkId::parse(&raw.chunk_id, "chunk_id")?,
             item_id: ItemId::parse(&raw.item_id, "item_id")?,
             content_hash: raw.content_hash,
             title: raw.title,
+            category: raw.category,
+            tags,
             heading: raw.heading,
             content: raw.content,
         })
@@ -1314,6 +1326,8 @@ fn query_chunk_rows(conn: &Connection, sql: &str, values: &[SqlValue]) -> Result
                 heading: row.get(3)?,
                 content: row.get(4)?,
                 title: row.get(5)?,
+                category: row.get(6)?,
+                tags_json: row.get(7)?,
             })
         })
         .map_err(|error| storage("failed to run the chunk query", &error))?;
@@ -1325,20 +1339,32 @@ fn query_chunk_rows(conn: &Connection, sql: &str, values: &[SqlValue]) -> Result
     Ok(chunks)
 }
 
-/// The text handed to the embedder, matching the legacy `_embedding_text`:
-/// title, heading and content, non-empty parts joined by a newline.
+/// The text handed to the embedder: title, classification metadata (category
+/// and tags when present), heading and content, non-empty parts joined by a
+/// newline.
 fn embedding_text(chunk: &ChunkRow) -> String {
-    let mut parts: Vec<&str> = Vec::with_capacity(3);
+    let mut parts: Vec<String> = Vec::with_capacity(5);
     if !chunk.title.is_empty() {
-        parts.push(&chunk.title);
+        parts.push(chunk.title.clone());
+    }
+    if let Some(category) = chunk
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(category.to_owned());
+    }
+    if !chunk.tags.is_empty() {
+        parts.push(chunk.tags.join(" "));
     }
     if let Some(heading) = chunk.heading.as_deref() {
         if !heading.is_empty() {
-            parts.push(heading);
+            parts.push(heading.to_owned());
         }
     }
     if !chunk.content.is_empty() {
-        parts.push(&chunk.content);
+        parts.push(chunk.content.clone());
     }
     parts.join("\n")
 }

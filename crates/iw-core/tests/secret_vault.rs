@@ -158,15 +158,29 @@ fn capture_secret_stores_the_description_and_reveals_the_exact_secret() {
         .expect("capture the password");
     let item = &captured.item;
 
-    // The description is the ordinary canonical text; the defaults are private
-    // and local-only.
+    // The description is ordinary searchable text that may use cloud pipeline
+    // processing by default while the secret itself stays strictly local.
     assert_eq!(item.content, DESCRIPTION);
     assert_eq!(item.title, "邮箱密码");
     assert_eq!(item.primary_type, ItemType::Note);
-    assert_eq!(item.security_level, SecurityLevel::Private);
-    assert_eq!(item.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(item.security_level, SecurityLevel::Normal);
+    assert_eq!(item.cloud_policy, CloudPolicy::CloudAllowed);
     assert_eq!(item.revision, 1);
     assert!(item.has_secret);
+
+    // Callers can still explicitly keep a password description local-only.
+    let local_only = core
+        .capture_secret(CaptureSecretInput {
+            description: "仅本地处理的密码描述".to_owned(),
+            secret: "LocalOnly-9x2k".to_owned(),
+            title: Some("本地密码".to_owned()),
+            security_level: None,
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+        })
+        .expect("capture local-only password description")
+        .item;
+    assert_eq!(local_only.security_level, SecurityLevel::Normal);
+    assert_eq!(local_only.cloud_policy, CloudPolicy::LocalOnly);
     assert!(captured.job_id.is_some(), "the embed job is enqueued");
     assert_eq!(
         core.reveal_secret(&item.id).expect("reveal the secret"),
@@ -1331,5 +1345,222 @@ fn a_soft_deleted_item_hides_its_secret() {
         ),
         1,
         "the sealed row stays for a possible restore"
+    );
+}
+
+#[test]
+fn password_description_classified_by_cloud_pipeline_becomes_searchable_without_hardcoding() {
+    let dir = TempDataDir::new();
+    let server = ScriptedServer::start().expect("start scripted provider");
+    let core = open_core(&dir);
+    configure_scripted_providers(&core, &server);
+
+    // Capture a password whose description omits the word "密码" completely.
+    // Default policy allows cloud processing of the description while keeping
+    // the secret itself strictly inside the local vault.
+    let captured = core
+        .capture_secret(CaptureSecretInput {
+            description: "npm 恢复code".to_owned(),
+            secret: "K8mP4wQ2xR7v".to_owned(),
+            title: Some("npm 恢复code".to_owned()),
+            security_level: None,
+            cloud_policy: None,
+        })
+        .expect("capture npm recovery code");
+    let secret_id = captured.item.id.clone();
+
+    // No hardcoded "密码" tag is injected at capture time.
+    assert_eq!(captured.item.security_level, SecurityLevel::Normal);
+    assert_eq!(captured.item.cloud_policy, CloudPolicy::CloudAllowed);
+    assert!(
+        !captured.item.tags.iter().any(|tag| tag == "密码"),
+        "tags must come from the pipeline, not capture-time hardcoding: {:?}",
+        captured.item.tags
+    );
+    assert_eq!(captured.item.content, "npm 恢复code");
+
+    // Process jobs: cloud LLM classifies the description with `has_secret: true`
+    // metadata (never receiving the secret), and semantic_index refreshes chunk
+    // and entity vectors with the new classification metadata.
+    core.process_jobs(usize::MAX)
+        .expect("run cloud pipeline and embeddings");
+
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.mentions("K8mP4wQ2xR7v")),
+        "the secret plaintext must never leave the local vault"
+    );
+    assert!(
+        requests.iter().any(|request| {
+            request.route() == ScriptedRoute::Classification
+                && request
+                    .json()
+                    .and_then(|body| body.get("messages").cloned())
+                    .and_then(|messages| messages.as_array().cloned())
+                    .is_some_and(|messages| {
+                        messages.iter().any(|message| {
+                            message
+                                .get("content")
+                                .and_then(|content| content.as_str())
+                                .is_some_and(|text| text.contains("\"has_secret\":true"))
+                        })
+                    })
+        }),
+        "classification prompt must include factual has_secret metadata"
+    );
+
+    let classified = core
+        .get_item(&secret_id)
+        .expect("reload item")
+        .expect("item exists");
+    assert_eq!(classified.category.as_deref(), Some("安全凭证"));
+    assert!(classified.tags.iter().any(|tag| tag == "密码"));
+
+    let filters = SearchFilters::none();
+    for query in ["密码", "npm 密码", "安全凭证"] {
+        let hybrid = core
+            .search_hybrid(query, 10, SearchMode::Hybrid, &filters)
+            .expect("hybrid search");
+        let hit_ids: Vec<&str> = hybrid["hits"]
+            .as_array()
+            .expect("hits array")
+            .iter()
+            .filter_map(|hit| hit["item_id"].as_str())
+            .collect();
+        assert!(
+            hit_ids.contains(&secret_id.as_str()),
+            "hybrid search for '{query}' must find the classified vault item; got {hit_ids:?}"
+        );
+
+        let fts_only = core
+            .search_hybrid(query, 10, SearchMode::Fts, &filters)
+            .expect("fts search");
+        let fts_ids: Vec<&str> = fts_only["hits"]
+            .as_array()
+            .expect("fts hits")
+            .iter()
+            .filter_map(|hit| hit["item_id"].as_str())
+            .collect();
+        assert!(
+            fts_ids.contains(&secret_id.as_str()),
+            "fts search for '{query}' must find the classified vault item; got {fts_ids:?}"
+        );
+
+        let doc_hits = core.search(query, 10).expect("document search");
+        assert!(
+            doc_hits.iter().any(|item| item.id == secret_id),
+            "document search for '{query}' must find the classified vault item"
+        );
+    }
+
+    // Pure vector search also finds the item after post-classification chunk
+    // vector refresh embedded the LLM-assigned category and tags.
+    let vector_only = core
+        .search_hybrid("密码", 10, SearchMode::Vector, &filters)
+        .expect("vector search");
+    let vector_ids: Vec<&str> = vector_only["hits"]
+        .as_array()
+        .expect("vector hits")
+        .iter()
+        .filter_map(|hit| hit["item_id"].as_str())
+        .collect();
+    assert!(
+        vector_ids.contains(&secret_id.as_str()),
+        "vector search for '密码' must find the classified vault item; got {vector_ids:?}"
+    );
+
+    // Unrelated service query and the secret plaintext itself do not match.
+    let unrelated = core
+        .search_hybrid("github 密码", 10, SearchMode::Fts, &filters)
+        .expect("unrelated query");
+    assert!(unrelated["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .all(|hit| hit["item_id"].as_str() != Some(secret_id.as_str())));
+
+    let leaked = core
+        .search_hybrid("K8mP4wQ2xR7v", 10, SearchMode::Hybrid, &filters)
+        .expect("plaintext query");
+    assert!(leaked["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .all(|hit| hit["item_id"].as_str() != Some(secret_id.as_str())));
+}
+
+#[test]
+fn secret_description_cloud_migration_promotes_legacy_vault_items_only() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let legacy_vault = core
+        .capture_secret(CaptureSecretInput {
+            description: "npm 恢复code".to_owned(),
+            secret: "LegacyVault-9x7q".to_owned(),
+            title: Some("npm 恢复code".to_owned()),
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+        })
+        .expect("capture legacy private vault item")
+        .item;
+    let plain_private = core
+        .capture_text(CaptureTextInput {
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            ..text_input("纯私密日记，不应迁移为云端")
+        })
+        .expect("capture plain private note")
+        .item;
+    core.process_jobs(usize::MAX).expect("drain initial jobs");
+    drop(core);
+
+    // Clear the migration marker to simulate upgrading an existing database.
+    let db = storage_db(&dir);
+    db.write(|tx| {
+        tx.execute(
+            "DELETE FROM app_metadata WHERE key = 'secret_description_cloud_v1'",
+            [],
+        )
+        .map(|_| ())
+        .map_err(|error| iw_storage::db::storage_error("clear migration marker", &error))
+    })
+    .expect("clear marker");
+    drop(db);
+
+    let reopened = open_core(&dir);
+    let migrated_vault = reopened
+        .get_item(&legacy_vault.id)
+        .expect("read vault")
+        .expect("vault exists");
+    assert_eq!(migrated_vault.security_level, SecurityLevel::Normal);
+    assert_eq!(migrated_vault.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(migrated_vault.revision, 1);
+
+    let untouched_private = reopened
+        .get_item(&plain_private.id)
+        .expect("read plain private")
+        .expect("plain private exists");
+    assert_eq!(untouched_private.security_level, SecurityLevel::Private);
+    assert_eq!(untouched_private.cloud_policy, CloudPolicy::LocalOnly);
+
+    // A follow-up pipeline job was enqueued for the promoted vault item.
+    let jobs = reopened
+        .list_jobs(Some("queued"), None, 50, 0)
+        .expect("queued jobs");
+    let queued_items: Vec<&str> = jobs["jobs"]
+        .as_array()
+        .expect("jobs")
+        .iter()
+        .filter_map(|job| job["item_id"].as_str())
+        .collect();
+    assert!(queued_items.contains(&legacy_vault.id.as_str()));
+    assert!(!queued_items.contains(&plain_private.id.as_str()));
+    assert_eq!(
+        reopened
+            .reveal_secret(&legacy_vault.id)
+            .expect("reveal still works"),
+        "LegacyVault-9x7q"
     );
 }

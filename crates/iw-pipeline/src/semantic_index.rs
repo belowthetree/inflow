@@ -22,6 +22,8 @@ use iw_domain::{ErrorCode, IwError};
 use iw_rag::EmbeddingProvider;
 use iw_storage::entity_vectors::{self, EntityEntry, EntityKind};
 use iw_storage::repositories;
+use iw_storage::schema::GenerationStatus;
+use iw_storage::vectors::{self, GuardDecision};
 
 use crate::contracts::{
     PipelineSettingValue, PipelineStage, StageContext, StageDefinition, StageFailure, StageOutcome,
@@ -155,12 +157,27 @@ impl PipelineStage for SemanticIndexStage {
             }
         };
 
-        let (item, narratives) = context
+        let job_id_str = context.job.id().to_string();
+        let attempt = context.job.attempts();
+        let (item, narratives, classification_applied) = context
             .db
             .read(|connection| {
                 let item = repositories::get_item(connection, item_id, false)?;
                 let narratives = crate::store::narratives_for_item(connection, item_id)?;
-                Ok((item, narratives))
+                let classification_applied = crate::store::find_stage_run(
+                    connection,
+                    &job_id_str,
+                    "semantic_classification",
+                    attempt,
+                )?
+                .is_some_and(|stage| {
+                    stage
+                        .result
+                        .get("outcome")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("applied")
+                });
+                Ok((item, narratives, classification_applied))
             })
             .map_err(StageFailure::retryable)?;
 
@@ -301,6 +318,13 @@ impl PipelineStage for SemanticIndexStage {
                 context.log("warning", "semantic_index_skipped", message, data);
                 return Ok(StageOutcome::skipped(reason));
             }
+        }
+
+        // When `semantic_classification` updated this item's category/tags in
+        // the current pipeline run, refresh its chunk/item vectors (best-effort)
+        // so semantic search reflects the new classification metadata.
+        if classification_applied {
+            refresh_item_chunk_vectors(context, embedder.as_ref(), item_id, input_revision);
         }
 
         let mut data = identity_data(embedder.as_ref());
@@ -480,6 +504,45 @@ fn option_integer(context: &StageContext<'_>, key: &str, default: i64) -> i64 {
 
 fn empty_data() -> iw_domain::models::JsonMap {
     iw_domain::models::JsonMap::new()
+}
+
+fn refresh_item_chunk_vectors(
+    context: &mut StageContext<'_>,
+    embedder: &dyn EmbeddingProvider,
+    item_id: iw_domain::ids::ItemId,
+    input_revision: u32,
+) {
+    let Ok(status) = vectors::status(context.db) else {
+        return;
+    };
+    let identity_matches = status.status == GenerationStatus::Ready
+        && status.generation > 0
+        && status.provider_id == embedder.provider_id()
+        && status.model == embedder.model()
+        && status.dimensions == embedder.dimensions();
+    if !identity_matches {
+        return;
+    }
+    if let Err(error) = vectors::index_item_with_guard(context.db, embedder, item_id, |tx| {
+        let current = repositories::get_item(tx, item_id, false)?;
+        if current.is_some_and(|item| item.current_revision() == input_revision) {
+            Ok(GuardDecision::Proceed)
+        } else {
+            Ok(GuardDecision::Skip)
+        }
+    }) {
+        let mut data = identity_data(embedder);
+        data.insert(
+            "error_code".to_owned(),
+            serde_json::Value::String(error.code().as_str().to_owned()),
+        );
+        context.log(
+            "warning",
+            "semantic_index_chunk_refresh_skipped",
+            "post-classification chunk vector refresh was skipped",
+            data,
+        );
+    }
 }
 
 fn identity_data(embedder: &dyn EmbeddingProvider) -> iw_domain::models::JsonMap {

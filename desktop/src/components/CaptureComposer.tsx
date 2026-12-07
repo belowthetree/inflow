@@ -58,8 +58,8 @@ export function CaptureComposer({
   /**
    * 切换收入类型：清空上一次的错误与反馈。
    *
-   * 密钥条目固定 `private + local_only`，普通模式的云端勾选不会带进密码模式；
-   * 切回普通模式时立即丢弃密码明文，避免它继续留在组件 state 里。
+   * 密码本体只在本机加密保存，描述默认允许云端流水线理解与分类（可取消勾选）；
+   * 切回普通模式时立即丢弃密码明文，并恢复普通模式默认不勾选云端。
    */
   const changeMode = (next: CaptureMode) => {
     if (next === mode || status === "saving") {
@@ -70,9 +70,10 @@ export function CaptureComposer({
     setError(null);
     setLastTitle("");
     if (next === "secret") {
-      setAllowCloud(false);
+      setAllowCloud(true);
     } else {
       setSecret("");
+      setAllowCloud(false);
     }
   };
 
@@ -97,11 +98,12 @@ export function CaptureComposer({
         description,
         secret,
         title: title.trim() || undefined,
+        cloudPolicy: allowCloud ? "cloud_allowed" : "local_only",
       });
       setDraft("");
       setTitle("");
       setSecret("");
-      setAllowCloud(false);
+      setAllowCloud(true);
       setLastTitle(result.item.title);
       setStatus("saved");
     } catch (captureError) {
@@ -235,8 +237,20 @@ export function CaptureComposer({
               resetFeedback();
             }}
           />
+          <label className="capture-cloud-toggle" htmlFor="capture-cloud">
+            <input
+              id="capture-cloud"
+              type="checkbox"
+              checked={allowCloud}
+              onChange={(event) => {
+                setAllowCloud(event.target.checked);
+                resetFeedback();
+              }}
+            />
+            <span>允许云端模型处理这条描述（密码本体绝不上传）</span>
+          </label>
           <p className="capture-secret-note">
-            密码只在本机加密保存，不会发送给云端模型；描述会像普通条目一样参与检索与流水线。
+            密码只在本机加密保存，绝不会发送给云端模型；描述默认可参与云端流水线分类与检索（可取消勾选仅本地处理）。
           </p>
         </>
       ) : (

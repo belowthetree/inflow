@@ -835,3 +835,83 @@ fn search_rejects_an_empty_query() {
         .expect_err("empty query");
     assert_eq!(error.code(), iw_domain::ErrorCode::InvalidQuery);
 }
+
+#[test]
+fn search_matches_category_and_tags_alongside_title_and_body() {
+    let (_dir, db) = temp_db();
+    let generation = seed_chunk_fixture(&db);
+
+    // 2-character CJK query matching category ("技术") via LIKE path.
+    let by_category = documents(&db, "技术", &SearchFilters::none());
+    let cat_ids: Vec<String> = by_category
+        .iter()
+        .map(|h| h.item_id().to_string())
+        .collect();
+    assert_eq!(cat_ids, vec![ITEM_NOTE]);
+
+    // 3+ character query matching tag ("rust") via FTS supplement path, even
+    // though "rust" never appears in title or canonical_text.
+    let by_tag_docs = documents(&db, "rust", &SearchFilters::none());
+    let mut tag_doc_ids: Vec<String> = by_tag_docs
+        .iter()
+        .map(|h| h.item_id().to_string())
+        .collect();
+    tag_doc_ids.sort();
+    assert_eq!(tag_doc_ids, vec![ITEM_NOTE, ITEM_MANUAL]);
+
+    let by_tag_chunks = chunk_hits(&db, "rust", generation, &SearchFilters::none());
+    let mut tag_chunk_ids: Vec<String> = by_tag_chunks
+        .iter()
+        .map(|h| h.item_id().to_string())
+        .collect();
+    tag_chunk_ids.sort();
+    assert_eq!(tag_chunk_ids, vec![ITEM_NOTE, ITEM_MANUAL]);
+
+    // Multi-token query combining a body/title token ("Backup") with a tag
+    // token ("rust") matches only the item satisfying both.
+    let combined = chunk_hits(&db, "Backup rust", generation, &SearchFilters::none());
+    assert_eq!(combined.len(), 1);
+    assert_eq!(combined[0].item_id().to_string(), ITEM_MANUAL);
+
+    // Soft-deleted and secret items still stay hidden even if tagged.
+    let base = ts_to_micros(base_time());
+    let deleted_tagged = "123e4567-e89b-42d3-a456-426614174061";
+    let deleted_doc = "123e4567-e89b-42d3-a456-426614174062";
+    let secret_tagged = "123e4567-e89b-42d3-a456-426614174063";
+    let secret_doc = "123e4567-e89b-42d3-a456-426614174064";
+    db.write(|tx| {
+        insert_item(
+            tx,
+            deleted_tagged,
+            "已删条目",
+            "note",
+            "normal",
+            Some("专属类别"),
+            &["专属标签"],
+            base + 1_000_000,
+            Some(base + 2_000_000),
+            1,
+        );
+        insert_document(tx, deleted_doc, deleted_tagged, "已删条目", 1, "正文");
+        insert_item(
+            tx,
+            secret_tagged,
+            "机密条目",
+            "note",
+            "secret",
+            Some("专属类别"),
+            &["专属标签"],
+            base + 1_000_000,
+            None,
+            1,
+        );
+        insert_document(tx, secret_doc, secret_tagged, "机密条目", 1, "正文");
+        Ok(())
+    })
+    .expect("seed hidden tagged items");
+    let next_gen = index::rebuild(&db, &WholeTextChunker)
+        .expect("rebuild")
+        .active_generation;
+    assert!(documents(&db, "专属标签", &SearchFilters::none()).is_empty());
+    assert!(chunk_hits(&db, "专属类别", next_gen, &SearchFilters::none()).is_empty());
+}

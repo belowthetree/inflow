@@ -1479,8 +1479,8 @@ describe("MockDesktopBridge", () => {
       content: "工作邮箱密码：登录邮件系统。",
       category: "笔记",
       hasSecret: true,
-      securityLevel: "private",
-      cloudPolicy: "local_only",
+      securityLevel: "normal",
+      cloudPolicy: "cloud_allowed",
       saveMode: "inline",
       revision: 1,
     });
@@ -1941,6 +1941,60 @@ describe("MockDesktopBridge", () => {
     expect(separatePage.entries.map((entry) => entry.sessionId).sort()).toEqual(
       [firstAgent.sessionId, secondAgent.sessionId].sort(),
     );
+  });
+
+  it("captureSecret 不硬编码标签，允许描述配置云策略且 private+cloud_allowed 仍被拒绝", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const captured = await bridge.captureSecret({
+      description: "npm 恢复code",
+      title: "npm 恢复code",
+      secret: "K8mP4wQ2xR7v",
+    });
+
+    expect(captured.item.tags).toEqual([]);
+    expect(captured.item.securityLevel).toBe("normal");
+    expect(captured.item.cloudPolicy).toBe("cloud_allowed");
+
+    // 显式选择仅本地处理描述。
+    const localOnly = await bridge.captureSecret({
+      description: "本地密码描述",
+      secret: "LocalOnly-9x7q",
+      cloudPolicy: "local_only",
+    });
+    expect(localOnly.item.securityLevel).toBe("normal");
+    expect(localOnly.item.cloudPolicy).toBe("local_only");
+
+    // 显式 private + cloud_allowed 仍被拒绝。
+    await expect(
+      bridge.captureSecret({
+        description: "私密描述",
+        secret: "Private-9x7q",
+        securityLevel: "private",
+        cloudPolicy: "cloud_allowed",
+      }),
+    ).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "cloud_policy", reason: "private_requires_local_only" },
+    });
+
+    // 流水线或用户补充分类/标签后，可按分类与标签命中，明文永不可检索。
+    await bridge.updateItem({
+      itemId: captured.item.id,
+      expectedRevision: captured.item.revision,
+      category: "安全凭证",
+      tags: ["密码", "恢复码"],
+    });
+    expect(
+      (await bridge.searchHybrid({ query: "密码" })).hits.map((hit) => hit.itemId),
+    ).toContain(captured.item.id);
+    expect(
+      (await bridge.searchHybrid({ query: "npm 密码" })).hits.map(
+        (hit) => hit.itemId,
+      ),
+    ).toContain(captured.item.id);
+    expect(
+      (await bridge.searchHybrid({ query: "K8mP4wQ2xR7v" })).hits,
+    ).toEqual([]);
   });
 });
 

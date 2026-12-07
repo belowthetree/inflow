@@ -29,8 +29,9 @@ pub async fn capture_text(
 ///
 /// 描述走与 `capture_text` 完全相同的路径（documents / chunks / FTS / 向量 /
 /// 流水线），密钥只落在 `secrets` 行；返回 DTO 只含描述条目与 embed 任务 id。
-/// 缺省 `security_level=private`、`cloud_policy=local_only`，`private` 请求
-/// `cloud_allowed` 由核心在写入前拒绝，错误对象原样透传。
+/// 缺省 `security_level=normal`、`cloud_policy=cloud_allowed`（仅作用于描述，
+/// 密码本体绝不上传；显式 `private` 请求 `cloud_allowed` 由核心在写入前拒绝，
+/// 错误对象原样透传）。
 #[tauri::command]
 pub async fn capture_secret(
     input: CaptureSecretInput,
@@ -799,8 +800,8 @@ mod library_tests {
         let item_id = captured.item.id.clone();
         assert!(captured.item.has_secret);
         assert_eq!(captured.item.content, description);
-        assert_eq!(captured.item.security_level.as_str(), "private");
-        assert_eq!(captured.item.cloud_policy.as_str(), "local_only");
+        assert_eq!(captured.item.security_level.as_str(), "normal");
+        assert_eq!(captured.item.cloud_policy.as_str(), "cloud_allowed");
         let wire = serde_json::to_string(&captured).expect("serialize the capture");
         assert!(
             !wire.contains(secret),

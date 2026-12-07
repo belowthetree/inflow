@@ -151,7 +151,7 @@ describe("CaptureComposer", () => {
 });
 
 describe("CaptureComposer 密码模式", () => {
-  it("提交调 captureSecret、不传 cloudPolicy，密码框为 password 且成功后清空", async () => {
+  it("提交调 captureSecret、描述默认允许云端且可取消，密码框为 password 且成功后清空", async () => {
     const user = userEvent.setup();
     localStorage.clear();
     const onCapture = vi.fn<
@@ -176,11 +176,9 @@ describe("CaptureComposer 密码模式", () => {
     // 密码框必须是掩码输入且不参与浏览器自动填充。
     expect(secret).toHaveAttribute("type", "password");
     expect(secret).toHaveAttribute("autocomplete", "new-password");
-    // 密码模式不渲染云端复选框：密钥条目缺省 private + local_only。
-    expect(
-      screen.queryByLabelText("允许云端模型处理这条内容"),
-    ).not.toBeInTheDocument();
-    expect(document.querySelector("#capture-cloud")).toBeNull();
+    // 密码模式渲染描述云端开关且默认勾选（仅描述可走云端，密码本体绝不上传）。
+    const cloud = screen.getByLabelText("允许云端模型处理这条描述（密码本体绝不上传）");
+    expect(cloud).toBeChecked();
 
     await user.type(description, "  银行登录  ");
     await user.type(screen.getByLabelText("标题（可选）"), "  银行  ");
@@ -198,21 +196,35 @@ describe("CaptureComposer 密码模式", () => {
       description: "银行登录",
       secret: "s3cret-pass",
       title: "银行",
+      cloudPolicy: "cloud_allowed",
     });
-    expect(input).not.toHaveProperty("cloudPolicy");
     expect(await screen.findByText(/已收入「银行」/)).toBeInTheDocument();
-    // 成功后立即清空描述、标题与密码。
+    // 成功后立即清空描述、标题与密码，云端开关保持密码模式默认勾选。
     expect(screen.getByLabelText("描述")).toHaveValue("");
     expect(screen.getByLabelText("标题（可选）")).toHaveValue("");
     expect(screen.getByLabelText("密码")).toHaveValue("");
+    expect(cloud).toBeChecked();
     expect(localStorage.length).toBe(0);
 
-    // 切换模式也会清空上一次的成功反馈。
+    // 取消勾选后提交 local_only。
+    await user.click(cloud);
+    expect(cloud).not.toBeChecked();
+    await user.type(screen.getByLabelText("描述"), "本地密码描述");
+    await user.type(screen.getByLabelText("密码"), "local-only-pass");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(onCaptureSecret).toHaveBeenLastCalledWith({
+      description: "本地密码描述",
+      secret: "local-only-pass",
+      title: undefined,
+      cloudPolicy: "local_only",
+    });
+
+    // 切换模式也会清空上一次的成功反馈并恢复普通模式默认不勾选云端。
     await user.click(screen.getByRole("button", { name: "普通" }));
     expect(screen.queryByText(/已收入「银行」/)).not.toBeInTheDocument();
   });
 
-  it("不渲染云端复选框；切换模式清空错误、反馈与密钥", async () => {
+  it("切换模式清空错误、反馈与密钥，并各自恢复默认云端策略", async () => {
     const user = userEvent.setup();
     const onCaptureSecret = vi.fn<
       (input: CaptureSecretInput) => Promise<CaptureSecretResult>
@@ -221,8 +233,8 @@ describe("CaptureComposer 密码模式", () => {
 
     await user.click(screen.getByRole("button", { name: "密码" }));
     expect(
-      screen.queryByLabelText("允许云端模型处理这条内容"),
-    ).not.toBeInTheDocument();
+      screen.getByLabelText("允许云端模型处理这条描述（密码本体绝不上传）"),
+    ).toBeChecked();
 
     // 空描述：本地报错，不调用桥接。
     await user.click(screen.getByRole("button", { name: "收入信息库" }));
@@ -235,7 +247,7 @@ describe("CaptureComposer 密码模式", () => {
     await user.type(screen.getByLabelText("密码"), "临时密码");
 
     await user.click(screen.getByRole("button", { name: "普通" }));
-    // 错误与反馈清空，明文不留在 state。
+    // 错误与反馈清空，明文不留在 state，普通模式默认不勾选云端。
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
     expect(screen.getByLabelText("内容")).toBeInTheDocument();

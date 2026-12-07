@@ -45,6 +45,8 @@ struct SnapshotPrompt {
     category: Option<String>,
     tags: Vec<String>,
     body_excerpt: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_secret: bool,
 }
 
 #[derive(Serialize)]
@@ -88,6 +90,7 @@ pub(super) fn snapshot_hash(
                         category: prompt.category.clone(),
                         tags: prompt.tags.clone(),
                         body_excerpt: prompt.body.clone(),
+                        has_secret: prompt.has_secret,
                     }),
             })
             .collect();

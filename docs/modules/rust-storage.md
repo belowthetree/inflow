@@ -96,14 +96,15 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
 - 聚合：`item_detail` / `item_details` 一次读齐 item + sources + assets + documents + revisions。
 - 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item（供 capture 去重，见 rust-core.md）。
-- 迁移：`migrate_local_items_to_cloud(tx)`（旧云端默认的一次性放宽）与 `migrate_private_items_to_local_only(tx)`（`private_local_only_v1`）。后者返回改写行数，单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`（含软删行，不改 revision / 时间戳，不入队任务），重复执行第二次返回 0。
+- 迁移：`migrate_local_items_to_cloud(tx)`（旧云端默认的一次性放宽）、`migrate_private_items_to_local_only(tx)`（`private_local_only_v1`：单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`，含软删行，不改 revision/时间戳，不入队任务，二次执行返回 0）与 `migrate_secret_descriptions_to_cloud(tx)`（`secret_description_cloud_v1`：把既有活跃密码条目的描述从历史强制 `private + local_only` 提升为 `normal + cloud_allowed`，仅匹配 `EXISTS (SELECT 1 FROM secrets ...)` 且 `deleted_at IS NULL` 的行，不动普通 `private` 条目、不改 revision/时间戳，返回迁移的 `Vec<ItemId>` 供上层补排流水线）。
 - 分页：`limit == 0` 返回空、`limit > 1000` 截到 `MAX_LIST_LIMIT`。
 
 ### 全文检索（`search`）
 
 - 分词：`\w+` 等价切分（`char::is_alphanumeric()` 或 `_`），最多 32 个词、单词语义 128 字符上限，大小写不敏感去重；空查询 → `invalid_query`。
 - 构造：每个词加双引号、` AND ` 连接；词内含 `"` 或 NUL → 拒绝。用户输入的 `OR`/`NEAR`/`*`/`-`/`^`/`:` 都是字面量。
-- **路径分流（S6 结论）**：所有词都 ≥ 3 个字符 → FTS5 `MATCH` + `ORDER BY bm25(...)`；否则 → 原表 `LIKE`。2 字中文查询在 trigram 上恒为 0 行，所以这条分流不是优化而是正确性。
+- **路径分流（S6 结论）**：所有词都 ≥ 3 个字符 → FTS5 `MATCH` + `ORDER BY bm25(...)`（命中不足 `limit` 时再按 `LIKE` 补齐仅在分类/标签命中的条目并按 id 去重，保留 title/body 命中的 BM25 排序与分值）；否则 → 原表 `LIKE`。2 字中文查询在 trigram 上恒为 0 行，所以这条分流不是优化而是正确性。
+- **分类与标签参与关键词召回（2026-12-08）**：`LIKE` 谓词覆盖 `content`、`title`、`COALESCE(i.category, '')` 与 `EXISTS (SELECT 1 FROM json_each(i.tags_json) ...)`，让 Agent 流水线或用户维护的分类与标签（含任意长度词项）都能自然参与关键词/混合检索，不针对任何特定条目类型做硬编码。
 - **LIKE 转义按词决定**：词里没有 `%`/`_`/`\` → 裸 `LIKE ?`（保住 trigram 的 LIKE 索引优化，S6 实测 2.85 ms → 23.8 ms 差距）；有则用 `LIKE ? ESCAPE '\'` + 转义 pattern，语义与 Python 一致。
 - 可见性（两条路径都加）：`items.deleted_at IS NULL`、`items.security_level <> 'secret'`、`documents.revision = items.current_revision`（旧修订的 chunk 不可见）、chunk 路径还要求 `chunks.generation = ?`；过滤器覆盖 item_type / category / 全部 tags（`json_each`）/ updated 时间窗 / security_level。
 - 返回：文档级 `SearchResult`（score = `-bm25`，越大越好）；chunk 级 `ChunkSearchHit`（`bm25_rank` 保留 FTS5 原值，LIKE 路径为 `0.0`，排序按 `updated_at DESC`）。片段来自 FTS5 `snippet()`（MATCH 路径）或 `make_snippet`（LIKE 路径）。
@@ -127,7 +128,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - BLOB 布局：小端 f32 密排，与 Python `struct.pack("<Nf")` 字节级一致（有断言）。相似度是**点积**（向量已归一化），`similarity <= 0` 与非有限值丢弃；维度不符、BLOB 解不开、域字段解析失败的行**逐行跳过**，单条脏数据不影响整体检索。
 - 代际：`MAX(generation)+1`；先在一个事务里标残留 `building` → `failed` 并插 `building`，嵌入在事务外进行，再用第二个事务复核 chunk 代际未变、写向量、置 `ready`、写指针、清错误、裁剪旧代际。中途 chunk 代际变了 → `vector_index_generation_changed` 并把该代际标 `failed`。
 - 错误记录在 `app_metadata`：`active_embedding_generation`、`embedding_last_error`（`"{code}: {message}"`，截 500 字符）。
-- 嵌入文本 = `items.title + "\n" + chunks.heading + "\n" + chunks.content`（空段跳过）。
+- 嵌入文本 = `items.title + "\n" + items.category + "\n" + items.tags.join(" ") + "\n" + chunks.heading + "\n" + chunks.content`（空段跳过，对所有可见条目通用，不做类型硬编码；远端路径仍只选 `cloud_policy = 'cloud_allowed'` 的条目）。
 - `ensure_current` 吞掉嵌入错误并降级返回状态（供状态页展示），`rebuild` 传播错误；`search_text` 在不可用时返回空 Vec，由上层决定是否置 `degraded`（§9.6）。
 - 增量：`pending_items` 找"有当前代际 chunk 但缺向量"的 item，`index_pending` 批量补建。
 - **条目级向量（2026-12-04，M4）**：三条写入路径都在写分块向量的同一事务里写 `item_vectors`，且**从不为此调用 embedder**——`finish_generation` 在重建收尾整代重算（`item_vectors::backfill_generation`：先清掉该身份旧行，再用**一条** `SELECT … FROM chunk_embeddings WHERE generation = ? ORDER BY item_id, chunk_id` 有序扫描，边读边按条目结算 `mean_normalized` 与 `item_text_hash`，内存只持有当前条目的分块），`index_document_with_guard` 只重写它碰的那个条目（guard `Skip` / 代际已变 / 无分块三条提前返回路径不写），`ensure_current` 对「有分块向量但没有条目向量」的既有库做一次性回填（失败被吞，语义通道保持不可用直到下次重建）。均值不可得（宽度不一致 / 非有限 / 互相抵消）时不写行，增量路径则删除该条目的旧行。回填条件是「该身份下条目向量数为 0」，已有任意行就不再整代补齐；指针回滚不会恢复上一代的条目向量（主键是 `item_id`）。单次扫描仍带一次临时排序（没有 `(generation, item_id, chunk_id)` 复合索引），100k 时是一次全代排序。
@@ -187,11 +188,11 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | `src/vault.rs` 单测 + `iw-storage/tests/vault.rs` | 3 + 10 | 往返与 nonce 唯一、AAD 绑定、篡改 / nonce 长度 / key_id 拒绝、key 文件创建 / 复用 / 缺失 / 损坏、校验错误码、CRUD 与覆盖语义、`items_with_secret` 分批、硬删除级联、真实 DPAPI 往返（Windows）、null store 拒绝（非 Windows）；单测：`Debug` 不打印密文、第二次建 key adopts 已有 key、错误不回显输入 |
 | `src/entity_vectors.rs` 单测 | 5 | 实体向量写入/近邻排序、身份变化隐藏旧行、空条目跳过与失败不写入、超长 key/text 拒绝、重复索引为 no-op、live 计数忽略已停用标签/已删除叙事 |
 | `src/item_vectors.rs` 单测 + `iw-storage/tests/item_vectors.rs` | 4 + 17 | `mean_normalized`（空集/宽度不一致/零向量/非有限 → `None`、范数为 1）、入参校验错误码与 `details["field"]`、往返与身份过滤、`exclude_item_id` / `limit` / `min_similarity`、软删除与 secret 条目不返回、损坏 BLOB 行跳过、按身份计数、硬删除级联、`item_text_hash` 稳定性；`usage_counts` 与逐 key `usage_count` 一致、150 个 key 分批、secret/软删除不计、按调用方拼写返回；`live_entity_count` 与「逐行 `usage_count > 0`」一致、回填对损坏 / 宽度不符行的处理、仅大小写不同的 item_id 各自成行 |
-| `iw-storage/tests/repositories.rs` | 21 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组；`migrate_private_items_to_local_only`（private+cloud_allowed 含软删行、normal 与已 local 行不变、零 revision / 时间戳变化、二次执行 0 行） |
-| `iw-storage/tests/search.rs` | 16 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号 |
+| `iw-storage/tests/repositories.rs` | 22 | 往返与字段、分类 CAS、format/revision/时间保留、过滤、批量、乐观并发、回滚、级联与崩溃恢复；分类计数排序、空/空白类别、软删除与删空分组；`migrate_private_items_to_local_only`；`migrate_secret_descriptions_to_cloud`（仅提升活跃密码条目描述、不触碰软删或普通 `private` 条目、幂等） |
+| `iw-storage/tests/search.rs` | 17 | 分词与拒绝、MATCH 构造与字面量、CJK 判定、两条 LIKE 形态、snippet 边界、文档级/ chunk 级命中、secret/deleted/旧 revision 过滤、bm25 符号；分类与标签在 LIKE 及 FTS 补全路径下的通用召回与可见性保护 |
 | `iw-storage/tests/search_history.rs` | 7 | 同 kind 十分钟合并、置顶/过滤、删除清空与 session 级联；同轮 agent→instant / instant→agent 均只一行，kind/session/点击/置顶/创建时间保留，不同 Agent session 隔离，窗口外及不同 query/mode/filters 新建 |
 | `iw-storage/tests/index.rs` | 17 | `ChunkDraft` 校验、首次构建、版本变化重建、重建期间旧代际可读、building/failed 不计入活动代际、残留 building 退休、裁剪只留两代、单文档索引立即可搜、代际必须 ready、重复索引无重复行、heading 单独可搜、**调用方事务内提交/回滚、故障 chunker 回滚、委托一致性** |
-| `iw-storage/tests/vectors.rs` | 47 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本三段、远端重建排除 local_only 与 scoped 计数、检索只走 query 侧、重建 chunk 进度；**条目向量**：重建后等于分块均值、增量成功 / Skip / 代际已变 / 无分块、身份切换后旧身份无行、`ensure_current` 回填不调用 embedder 且二次不回填、均值抵消无行 |
+| `iw-storage/tests/vectors.rs` | 48 | BLOB 与 Python 字节兼容、幂等写入、维度拒绝、排序/limit/负相似度丢弃、跨代际隔离、脏行跳过、filters、代际生命周期、provider/模型/维度变化重建、增量 pending、guarded 写入与取消安全、expected/pending 可见性计数、失败记录与降级恢复、嵌入文本包含标题/分类/标签/小节标题/正文、远端重建排除 local_only 与 scoped 计数、检索只走 query 侧、重建 chunk 进度；**条目向量**：重建后等于分块均值、增量成功 / Skip / 代际已变 / 无分块、身份切换后旧身份无行、`ensure_current` 回填不调用 embedder 且二次不回填、均值抵消无行 |
 | `iw-storage/tests/objects.rs` | 12 | key 形状、去重、恶意 key 拒绝、缺失对象报错、原子写无残留、临时文件清理、大文件分块 |
 | `iw-storage/tests/paths.rs` | 11 | 四级优先级、`can_update`、损坏 bootstrap 回落、相对路径/`~`/未知字段、更新后重读一致、写入不覆盖目标库、非法形状不落盘 |
 | `iw-storage/tests/platform.rs` | 12 | SDDL 内容只含 SY+用户、新建文件继承、`current_sddl`、DPAPI 往返、空实现 fail-closed |
@@ -203,6 +204,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-08：去除密码检索硬编码，改为通用分类/标签可检索与嵌入能力，并新增旧密码描述云策略迁移原语。`search.rs` 通用地将 `items.category` 与 `json_each(items.tags_json)` 纳入 LIKE 路径及 FTS 命中不足 `limit` 时的补全路径（保留原有 title/body 的 BM25 分值与排序，不修改落盘正文或 FTS 虚表）；`vectors.rs` 通用地将 `items.category` 与 `items.tags_json` 纳入 `embedding_text`（本地与远端一致，远端仍严格排除 `local_only`）；`repositories.rs` 新增 `migrate_secret_descriptions_to_cloud(tx)` 仅将既有活跃密码条目的描述从历史强制 `private + local_only` 提升为 `normal + cloud_allowed`，不触碰普通 `private` 条目与密文。涉及 `crates/iw-storage/{src/{search,vectors,repositories}.rs,tests/{search,vectors,repositories}.rs}`；验证：`rustfmt --check` 涉及文件通过、`cargo clippy -p iw-storage --all-targets --locked -- -D warnings` 通过、`cargo test -p iw-storage --locked` **219 passed / 0 failed**（不含 `concurrent.rs` 子进程重复打印 3 条；`repositories` 22、`search` 17、`vectors` 48）。
 
 - 2026-12-06：同一轮搜索历史改为十分钟内按 trim query、规范化 search mode 与完整 filters 跨 `agent` / `instant_click` 合并；本地点击保留 Agent kind/session，Agent 新 session 可采纳最近 instant 并保留点击、置顶与创建时间，不互并不同 Agent session；schema v7 与既有重复行不变。涉及 `crates/iw-storage/src/search_history.rs`、`crates/iw-storage/tests/search_history.rs`、`docs/search-first-redesign.md`；验证：`cargo test -p iw-storage --test search_history --offline` → **7 passed / 0 failed**，`cargo test -p iw-storage --offline` → **217 passed / 0 failed**，`cargo clippy -p iw-storage --all-targets --offline -- -D warnings` → 通过；全仓测试另有一项既有 `HybridSearchHit` 字段断言失败，与本次改动无关。
 

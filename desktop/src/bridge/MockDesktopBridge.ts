@@ -1441,9 +1441,11 @@ export class MockDesktopBridge implements DesktopBridge {
    * 内存密码收入：描述是普通条目正文，密钥只进 `secrets` Map。
    *
    * 描述走与 `captureText` 相同的内存路径（可被列表/搜索命中），返回的
-   * `{ item, jobId: null }` 只含描述条目；缺省 `securityLevel=private`、
-   * `cloudPolicy=local_only`，与真实核心一致。浏览器预览不运行后台 Worker，
-   * 因此 `jobId` 恒为 null，也不伪造嵌入任务。
+   * `{ item, jobId: null }` 只含描述条目；缺省 `securityLevel=normal`、
+   * `cloudPolicy=cloud_allowed`（仅作用于描述，密码本体绝不上传；显式
+   * `securityLevel=private` 时缺省 `local_only` 且拒绝 `cloud_allowed`），
+   * 与真实核心一致。浏览器预览不运行后台 Worker，因此 `jobId` 恒为 null，
+   * 也不伪造嵌入任务。
    */
   async captureSecret(
     input: CaptureSecretInput,
@@ -1463,6 +1465,17 @@ export class MockDesktopBridge implements DesktopBridge {
         "secret_not_supported",
       );
     }
+    const securityLevel = input.securityLevel ?? "normal";
+    const cloudPolicy =
+      input.cloudPolicy ??
+      (securityLevel === "private" ? "local_only" : "cloud_allowed");
+    if (securityLevel === "private" && cloudPolicy === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private content requires cloud_policy = local_only",
+        "validation_error",
+        { field: "cloud_policy", reason: "private_requires_local_only" },
+      );
+    }
 
     const timestamp = this.now().toISOString();
     const explicitTitle = input.title?.trim();
@@ -1475,9 +1488,8 @@ export class MockDesktopBridge implements DesktopBridge {
       category: MOCK_DEFAULT_CATEGORY,
       format: "text",
       source: { kind: "text", label: "手动输入" },
-      securityLevel: input.securityLevel ?? "private",
-      // 与核心的缺省一致：密码条目的描述也默认只在本机处理。
-      cloudPolicy: "local_only",
+      securityLevel,
+      cloudPolicy,
       hasSecret: true,
       saveMode: "inline",
       createdAt: timestamp,

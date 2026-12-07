@@ -1693,3 +1693,67 @@ fn body_is_bounded_to_8000_chars_and_absent_bodies_are_not_fabricated() {
         "a document from another revision must not be used"
     );
 }
+
+#[test]
+fn classification_passes_has_secret_flag_for_vault_items_without_secret_bytes() {
+    let fixture = Fixture::new();
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, true);
+    let fake = Arc::new(FakeProvider::with_replies(vec![
+        reply_text(Some(
+            r#"{"category":"安全凭证","tags":["密码","npm","恢复码"],"rationale":"vault item"}"#,
+        )),
+        reply_text(Some(
+            r#"{"category":"笔记","tags":["代码"],"rationale":"plain item"}"#,
+        )),
+    ]));
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), true);
+
+    let vault_item = base_item("npm 恢复code").with_cloud_policy(CloudPolicy::CloudAllowed);
+    fixture.insert(&vault_item);
+    fixture.add_document(&vault_item, 1, "npm 恢复code");
+    fixture
+        .db
+        .write(|tx| {
+            iw_storage::vault::upsert_secret(
+                tx,
+                "123e4567-e89b-42d3-a456-426614174099",
+                &vault_item.id().to_string(),
+                &iw_storage::vault::SealedSecret {
+                    key_id: iw_storage::vault::VAULT_KEY_ID.to_owned(),
+                    nonce: vec![0x42u8; 12],
+                    ciphertext: b"OPAQUE-CIPHERTEXT-BYTES-12345".to_vec(),
+                },
+            )
+        })
+        .expect("seed vault row");
+    let vault_job = fixture.claim_pipeline(vault_item.id());
+    assert_eq!(
+        runner.execute(&vault_job).expect("vault classification"),
+        PipelineOutcome::Completed
+    );
+
+    let plain_item = base_item("普通代码笔记").with_cloud_policy(CloudPolicy::CloudAllowed);
+    fixture.insert(&plain_item);
+    fixture.add_document(&plain_item, 1, "普通代码笔记");
+    let plain_job = fixture.claim_pipeline(plain_item.id());
+    assert_eq!(
+        runner.execute(&plain_job).expect("plain classification"),
+        PipelineOutcome::Completed
+    );
+
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 2);
+    let vault_payload = user_payload(&calls[0]);
+    assert_eq!(vault_payload["untrusted_data"]["has_secret"], true);
+    assert!(
+        !format!("{:?}", calls[0].messages).contains("OPAQUE-CIPHERTEXT"),
+        "secret ciphertext must never reach the model prompt"
+    );
+
+    let plain_payload = user_payload(&calls[1]);
+    assert!(
+        plain_payload["untrusted_data"].get("has_secret").is_none(),
+        "ordinary items omit has_secret"
+    );
+}

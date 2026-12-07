@@ -9,7 +9,7 @@ use iw_domain::enums::{CloudPolicy, SecurityLevel};
 use iw_domain::ids::ItemId;
 use iw_domain::models::JsonMap;
 use iw_domain::{IwError, Result};
-use iw_storage::repositories;
+use iw_storage::{repositories, vault};
 
 use crate::contracts::ItemRelation;
 use crate::store;
@@ -78,6 +78,7 @@ pub(super) struct PromptMember {
     pub(super) tags: Vec<String>,
     pub(super) revision: u32,
     pub(super) body: Option<String>,
+    pub(super) has_secret: bool,
     pub(super) relations: Vec<PromptRelation>,
 }
 
@@ -351,6 +352,7 @@ fn build_prompt_member(
     let body = repositories::latest_document(connection, member.item_id)?
         .filter(|document| document.revision() == member.revision)
         .and_then(|document| body_excerpt(document.canonical_text()));
+    let has_secret = vault::secret_for_item(connection, &member.item_id.to_string())?.is_some();
     let prompt_id_strings: BTreeSet<String> =
         prompt_item_ids.iter().map(ToString::to_string).collect();
     let mut relation_refs = Vec::new();
@@ -374,6 +376,7 @@ fn build_prompt_member(
         tags: member.tags.clone(),
         revision: member.revision,
         body,
+        has_secret,
         relations: relation_refs,
     })
 }

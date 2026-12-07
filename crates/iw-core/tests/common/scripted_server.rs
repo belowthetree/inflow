@@ -511,7 +511,20 @@ fn scripted_content(route: ScriptedRoute, body: Option<&Value>) -> String {
                 .as_ref()
                 .and_then(|payload| payload.get("body"))
                 .and_then(Value::as_str);
-            let (category, tags) = classify_text(title, text);
+            let has_secret = payload
+                .as_ref()
+                .and_then(|payload| payload.get("has_secret"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (mut category, mut tags) = classify_text(title, text);
+            if has_secret {
+                if category == UNCLASSIFIED {
+                    category = "安全凭证".to_owned();
+                    tags = vec!["密码".to_owned(), "安全凭证".to_owned()];
+                } else if !tags.iter().any(|tag| tag == "密码") {
+                    tags.push("密码".to_owned());
+                }
+            }
             let reply = json!({
                 "category": category,
                 "tags": tags,
