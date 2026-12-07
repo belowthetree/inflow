@@ -1,0 +1,112 @@
+/* 「图标与浮窗」设置分区：应用内图标与桌面浮窗各自的背景色。 */
+
+.icon-surface-list {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.icon-surface-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-muted);
+}
+
+.icon-surface-preview {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+
+.icon-surface-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.icon-surface-body h4 {
+  margin: 0 0 2px;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.icon-surface-body p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.icon-swatch-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.icon-swatch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.icon-swatch:hover {
+  border-color: var(--accent);
+}
+
+.icon-swatch.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* 单选框本身不可见，保留键盘、读屏与点击行为；焦点环画在色块上。 */
+.icon-swatch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+
+/* 中性灰细环：白底与墨底色块在浅色、深色界面里都能看清边界。 */
+.icon-swatch-chip {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(128, 128, 128, 0.55);
+  border-radius: 50%;
+}
+
+.icon-swatch input:focus-visible + .icon-swatch-chip {
+  outline: 2px solid var(--c-blue);
+  outline-offset: 2px;
+}
+
+.icon-swatch-label {
+  white-space: nowrap;
+}
+
+@media (max-width: 620px) {
+  .icon-surface-card {
+    align-items: flex-start;
+  }
+}

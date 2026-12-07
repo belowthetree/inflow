@@ -251,7 +251,7 @@
   font-weight: 700;
 }
 
-/* 助手头像：直接露出 VortexIcon 的圆形图标，不再衬边框与底色 */
+/* 助手头像：直接露出 BrandMark 磁贴，不再衬边框与底色 */
 .agent-avatar--brand {
   border: none;
   background: none;

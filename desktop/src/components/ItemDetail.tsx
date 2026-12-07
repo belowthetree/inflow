@@ -19,7 +19,7 @@ import { useRequestGuard } from "../hooks/useAsyncResource";
 import type { DetailState } from "../hooks/useLibrary";
 import { formatDateTime } from "../lib/format";
 import { ErrorNotice } from "./ErrorNotice";
-import { VortexIcon } from "./VortexIcon";
+import { BrandMark } from "./BrandMark";
 
 export interface ItemDetailProps {
   item: LibraryItem | null;
@@ -698,7 +698,7 @@ export function ItemDetail({
     return (
       <div className="detail-placeholder">
         <div className="detail-placeholder-mark" aria-hidden="true">
-          <VortexIcon size={58} animated={false} />
+          <BrandMark size={58} />
         </div>
         <h2>选择一条信息</h2>
         <p>从左侧列表打开条目，查看正文、来源和处理信息。</p>

@@ -88,7 +88,7 @@ button:disabled {
   min-width: 0;
 }
 
-/* 品牌标：容器只负责定位，图形由 VortexIcon（Canvas 圆底 + 三原色颗粒）自己画。 */
+/* 品牌标：容器只负责定位，图形由 BrandMark（SVG 双面片磁贴）自己画。 */
 .brand-mark {
   width: 34px;
   height: 34px;

@@ -3,7 +3,7 @@ import type { DesktopBridgeInfo, SearchHistoryEntry } from "../../bridge/types";
 import type { SearchHistoryController } from "../../hooks/useSearchHistory";
 import { formatSessionTime } from "../../lib/agentText";
 import type { ThemeName } from "../../lib/theme";
-import { VortexIcon } from "../VortexIcon";
+import { BrandMark } from "../BrandMark";
 
 export interface SearchHistoryDrawerProps {
   open: boolean;
@@ -127,7 +127,7 @@ export function SearchHistoryDrawer({
               title="返回搜索主页"
             >
               <span className="brand-mark" aria-hidden="true">
-                <VortexIcon size={34} animated={false} />
+                <BrandMark size={34} />
               </span>
               {open ? (
                 <span className="brand-copy">

@@ -7,7 +7,7 @@ import {
   captureDroppedPaths,
   formatDroppedCaptureMessage,
 } from "../lib/fileDrop";
-import { VortexIcon } from "../components/VortexIcon";
+import { BrandMark } from "../components/BrandMark";
 import { startFloatingWindowDrag } from "../platform/tauriWindow";
 
 export interface FloatingBallProps {
@@ -15,11 +15,13 @@ export interface FloatingBallProps {
 }
 
 /**
- * 悬浮球：96×96 浮窗里的一枚漩涡图标。
- * - 点击图标唤起主窗口；
+ * 桌面浮窗：96×96 浮窗里的一枚双面片磁贴。
+ * - 点击磁贴唤起主窗口；
  * - 按住拖动调用原生窗口拖动（浏览器预览中无操作）；
- * - 文件拖到图标上松手即收入，不打开主窗口。
+ * - 文件拖到磁贴上松手即收入，不打开主窗口；
+ * - 鼠标悬浮或文件拖入时两片面片张开，移开或松手后合并。
  *
+ * 磁贴背景色读「图标与浮窗」设置里桌面浮窗自己的那一份，与应用内图标互不影响。
  * 不再提供「+」快速收入面板：文字收入统一走主窗口。
  */
 export function FloatingBall({ bridge }: FloatingBallProps) {
@@ -27,9 +29,9 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
   const [dropActive, setDropActive] = useState(false);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [dropError, setDropError] = useState<string | null>(null);
-  // 按下或文件悬停时图标加速旋转，松开/离开再回到常速。
+  // 按下时磁贴收紧，松开恢复。
   const [pulled, setPulled] = useState(false);
-  // 指针悬停时图标再快一点。
+  // 指针悬停时磁贴上浮，两片面片张开。
   const [hovered, setHovered] = useState(false);
 
   const suppressClickRef = useRef(false);
@@ -214,12 +216,11 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           }}
           onPointerCancel={() => setPulled(false)}
         >
-          <VortexIcon
-            size={88}
-            className="floating-ring"
-            hover={hovered}
-            press={pulled}
-            drop={dropActive}
+          <BrandMark
+            size={76}
+            surface="floating"
+            state={dropActive || hovered ? "open" : "merged"}
+            className="floating-mark"
           />
           {dropActive ? (
             <span className="floating-drop-overlay" aria-hidden="true">

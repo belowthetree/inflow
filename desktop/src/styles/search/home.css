@@ -44,7 +44,7 @@
   gap: 8px;
 }
 
-/* 品牌标 60×60；图形是 VortexIcon 画的圆形漩涡（圆底 + 三原色颗粒），容器不再衬底色与阴影。 */
+/* 品牌标 60×60；图形是 BrandMark 画的磁贴，容器不再衬底色与阴影。 */
 .search-idle-logo {
   width: 60px;
   height: 60px;

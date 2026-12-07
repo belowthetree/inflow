@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type { CaptureFileResult, LibraryItem } from "../bridge/types";
+import { BrandMark } from "../components/BrandMark";
+import { ICON_SETTINGS_STORAGE_KEY } from "../lib/iconSettings";
 
 const { dragListeners } = vi.hoisted(() => ({
   dragListeners: [] as Array<(event: unknown) => void>,
@@ -72,12 +74,16 @@ function tauriBridge(
   } as unknown as DesktopBridge;
 }
 
-describe("FloatingBall 悬浮球", () => {
+describe("FloatingBall 桌面浮窗", () => {
   beforeEach(() => {
     dragListeners.length = 0;
   });
 
-  it("点击图标打开主窗口", async () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("点击磁贴打开主窗口", async () => {
     const user = userEvent.setup();
     const onOpenMainWindow = vi.fn();
     const bridge = new MockDesktopBridge({ seed: false, onOpenMainWindow });
@@ -90,23 +96,28 @@ describe("FloatingBall 悬浮球", () => {
     expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
   });
 
-  it("渲染漩涡图标，且不再提供快速收入入口", () => {
+  it("渲染双面片磁贴，且不再提供快速收入入口", () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
 
-    const ring = container.querySelector(".floating-ring");
-    expect(ring).not.toBeNull();
-    // 图标是画布而不是 SVG：没有纸带，也没有任何路径。
-    expect(ring?.querySelector("canvas")).not.toBeNull();
+    const mark = container.querySelector(".floating-mark");
+    expect(mark).not.toBeNull();
+    // 图形是矢量：前片 + 后片 + 磁贴底，没有画布，也没有任何纸带。
+    expect(mark?.tagName.toLowerCase()).toBe("svg");
+    expect(mark?.querySelector(".iw-plane-back")).not.toBeNull();
+    expect(mark?.querySelector(".iw-plane-front")).not.toBeNull();
+    expect(mark?.querySelector(".iw-tile")).not.toBeNull();
+    expect(mark?.querySelector("canvas")).toBeNull();
     expect(container.querySelectorAll(".strip")).toHaveLength(0);
-    expect(ring?.querySelectorAll("path").length ?? 0).toBe(0);
+    expect(mark).toHaveAttribute("data-state", "merged");
+    expect(mark).toHaveAttribute("data-surface", "floating");
     expect(
       screen.queryByRole("button", { name: "快速收入文本" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("快速收入内容")).not.toBeInTheDocument();
   });
 
-  it("按下时加速、松开后恢复", async () => {
+  it("按下时收紧、松开后恢复", async () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
     const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
@@ -121,21 +132,59 @@ describe("FloatingBall 悬浮球", () => {
     await waitFor(() => expect(ball).not.toHaveClass("is-pulled"));
   });
 
-  it("鼠标悬停时图标加速", () => {
+  it("鼠标悬浮时两片张开，移开后合并", () => {
     const bridge = new MockDesktopBridge({ seed: false });
-    render(<FloatingBall bridge={bridge} />);
+    const { container } = render(<FloatingBall bridge={bridge} />);
     const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
+    const mark = container.querySelector(".floating-mark");
 
     expect(ball).not.toHaveClass("is-hover");
+    expect(mark).not.toHaveClass("is-open");
 
     fireEvent.pointerEnter(ball);
     expect(ball).toHaveClass("is-hover");
+    expect(mark).toHaveClass("is-open");
+    expect(mark).toHaveAttribute("data-state", "open");
 
     fireEvent.pointerLeave(ball);
     expect(ball).not.toHaveClass("is-hover");
+    expect(mark).not.toHaveClass("is-open");
+    expect(mark).toHaveAttribute("data-state", "merged");
   });
 
-  it("把文件拖到悬浮球上直接收入并提示数量", async () => {
+  it("文件拖入时两片张开并提示松开收入，拖离后合并", async () => {
+    const captureFile = vi.fn<DesktopBridge["captureFile"]>();
+    const { container } = render(
+      <FloatingBall bridge={tauriBridge(captureFile)} />,
+    );
+    const mark = container.querySelector(".floating-mark");
+
+    await waitFor(() => expect(dragListeners.length).toBe(1));
+    const listener = dragListeners[0]!;
+
+    act(() => {
+      listener({
+        payload: { type: "over", paths: [], position: { x: 0, y: 0 } },
+      });
+    });
+
+    expect(mark).toHaveClass("is-open");
+    expect(
+      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+    ).toHaveClass("is-drop-target");
+    expect(screen.getByText("松开收入")).toBeInTheDocument();
+
+    act(() => {
+      listener({
+        payload: { type: "leave", paths: [], position: { x: 0, y: 0 } },
+      });
+    });
+
+    expect(mark).not.toHaveClass("is-open");
+    expect(screen.queryByText("松开收入")).not.toBeInTheDocument();
+  });
+
+  it("把文件拖到浮窗上直接收入并提示数量", async () => {
     const captureFile = vi
       .fn<DesktopBridge["captureFile"]>()
       .mockResolvedValue({ item: fileItem, jobId: "job-1" } as CaptureFileResult);
@@ -166,5 +215,28 @@ describe("FloatingBall 悬浮球", () => {
 
     expect(captureFile).toHaveBeenCalledWith("C:\\docs\\report.pdf");
     expect(await screen.findByText("已收入 1 个文件")).toBeInTheDocument();
+  });
+
+  it("磁贴背景色读桌面浮窗自己的设置，与应用内图标互不影响", () => {
+    window.localStorage.setItem(
+      ICON_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ app: "white", floating: "blue" }),
+    );
+    const bridge = new MockDesktopBridge({ seed: false });
+    const { container } = render(
+      <>
+        <FloatingBall bridge={bridge} />
+        <BrandMark />
+      </>,
+    );
+
+    expect(container.querySelector(".floating-mark")).toHaveAttribute(
+      "data-background",
+      "blue",
+    );
+    expect(container.querySelector(".iw-mark:not(.floating-mark)")).toHaveAttribute(
+      "data-background",
+      "white",
+    );
   });
 });

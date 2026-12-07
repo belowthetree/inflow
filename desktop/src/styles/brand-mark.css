@@ -1,0 +1,27 @@
+/* 品牌标（BrandMark）的状态动效：两片面片合并（静止）与张开（悬浮、拖入文件）。
+   几何与颜色定义在组件里，这里只负责状态过渡。 */
+
+.iw-mark {
+  display: block;
+}
+
+.iw-mark .iw-plane {
+  transform-box: view-box;
+  transform-origin: 512px 512px;
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 张开：后片向右上拉开并略微倾斜，前片向左下让开。 */
+.iw-mark.is-open .iw-plane-back {
+  transform: translate(80px, -80px) rotate(7deg);
+}
+
+.iw-mark.is-open .iw-plane-front {
+  transform: translate(-36px, 36px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iw-mark .iw-plane {
+    transition: none;
+  }
+}

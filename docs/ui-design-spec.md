@@ -160,22 +160,35 @@
 | `--amber-bg` / `--amber-line` / `--amber-ink` | 取消琥珀：警示改蓝色图标 + 中性底，密码改红色图标 / 标签 | 同左 |
 | `--danger-bg` / `--danger-line` / `--danger-ink` | `rgba(234,67,53,.10)` / `rgba(234,67,53,.30)` / `--ink` | 同左 |
 
-新增变量：`--c-red`、`--c-red-ink`、`--c-green`、`--c-blue`、`--live`、`--glass`、`--ring`、`--mark`、`--scroll`、`--grid`、`--orb-1..3`、`--shadow-2`。（`--logo-bg` / `--logo-ink` 随品牌标改为 `VortexIcon` 后已删除，见 §2.7。）
+新增变量：`--c-red`、`--c-red-ink`、`--c-green`、`--c-blue`、`--live`、`--glass`、`--ring`、`--mark`、`--scroll`、`--grid`、`--orb-1..3`、`--shadow-2`。（`--logo-bg` / `--logo-ink` 随品牌标改为图形组件后已删除，见 §2.7。）
 
-### 2.7 应用图标与品牌标
+### 2.7 应用图标、品牌标与桌面浮窗
 
-- 画布 1024×1024，圆形外轮廓占画布 96%（外围透明），按 16–256 px 整数档重采样；不单独绘制小图标。
-- 底：与界面内 `VortexIcon` 浅色款一致的白色圆形 `#FFFFFF`；外缘墨色 12% 细描边，只用于在浅色任务栏/桌面上界定边缘。
-- 图形：**三原色漩涡**——红 `#EA4335`、绿 `#34A853`、蓝 `#4285F4` 的药丸颗粒从外缘向中心汇聚，越靠近中心越小，中心一枚墨色圆点；相邻两色在 OKLCH 里连续过渡（橙、青、紫）。**不使用任何文字、字母或数字**。
-- 母版：`desktop/src-tauri/icons/icon-source.png`（1024×1024；直接按 `desktop/src/components/VortexIcon.tsx` 的默认参数渲染白色圆形款，与应用内品牌标、悬浮球和托盘图标保持一致）。
-- 重生成：`cd desktop && npm run tauri -- icon src-tauri/icons/icon-source.png`；仓库只保留 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png` 与 `icon.png`，命令额外产出的 `.icns`、Store 图、Android / iOS 图不入库。
-- 应用内品牌标（侧栏 `brand-mark`、Hero `search-idle-logo`、Agent 欢迎标、详情占位标、Agent 消息头像）与悬浮球使用**同一套漩涡图形**：React 组件 `desktop/src/components/VortexIcon.tsx`（Canvas 绘制）。底色随主题：**浅色主题白底、深色主题墨底**；品牌标画静止帧，悬浮球带动画（悬停加快、按下再快、拖入文件时加速并周期性吞咽）。界面里不再渲染 `IW` 文字标记，也不再使用 `brand-glyph.png` mask 与 `--logo-bg` / `--logo-ink`。
-- 底色款式与白 ↔ 黑 过渡可在「设置 → 外观与悬浮球」里调整（纯界面偏好，存在 localStorage `infoworld.vortex`，主窗口与悬浮球实时同步），默认保持现状：
-  - **底色款式**（`base`）：纯色（默认，白 / 墨平涂）、柔光（左上亮右下暗的径向渐变）、底渐隐（底向外渐隐到透明，光点保持清晰）、整体渐隐（底和光点一起向外渐隐）、磨砂（模糊背后一层再加淡色；悬浮球是透明窗口、背后没有可模糊的内容，只显示为半透明圆片）、自适应（与所在界面底色相反：浅色主题墨底、深色主题白底；悬浮球读不到壁纸亮度，等同主题反色）。
-  - **过渡方式**（`transition`）：直接切换（默认）、渐变（线性过渡，中途是灰）、翻面（沿竖轴压扁再展开）、经透明（中途底色变薄）。
-  - **渐隐起点**（`fadeStart`，0.3–0.85，默认 0.5）：只在底渐隐 / 整体渐隐下生效。
-  - 过渡时长 0.6s；`prefers-reduced-motion` 下直接到位。
-- 约束：不用阴影、发光；彩色只有红、绿、蓝三种（§2.1），且只出现在品牌标 / 悬浮球 / 应用图标这一处，符合 §1.2「彩色只出现在品牌标、格式图标、缩略图、状态点」。
+- 图形语义：**信息收纳**——两片重叠的面片，前片是左下角的方片，后片是右上的竖版长片（文件）。**不使用任何文字、字母或数字**。
+- 画布 1024×1024；底是全出血 22.5% 圆角的圆角方块（半径 232），默认墨色 `#0F172A`；不用阴影、发光、渐变。
+- 图形坐标（1024 画布）：
+  - 后片：384×544、圆角 36，位于 (408, 228)，默认白色 `#FFFFFF`；
+  - 前片：400×400、圆角 48，位于 (232, 396)，默认蓝色 `#4285F4`。
+- 背景色可在「设置 → 图标与浮窗」里设置（纯界面偏好，存在 localStorage `infoworld.icon`，主窗口与浮窗实时同步）。**应用内图标与桌面浮窗分开设置**，互不影响；默认都是墨色。每种背景色带三块颜色（磁贴底 / 前片 / 后片）：
+
+  | 背景色 | 磁贴底 | 前片 | 后片 |
+  | --- | --- | --- | --- |
+  | 墨色（默认） | `#0F172A` | `#4285F4` | `#FFFFFF` |
+  | 蓝色 | `#4285F4` | `#0F172A` | `#FFFFFF` |
+  | 绿色 | `#34A853` | `#0F172A` | `#FFFFFF` |
+  | 红色 | `#EA4335` | `#0F172A` | `#FFFFFF` |
+  | 白色 | `#FFFFFF` | `#4285F4` | `#0F172A` |
+
+  白底多一条 12% 墨色内缘细描边，只用于在浅色任务栏 / 界面上界定边缘。
+- 母版：`desktop/src-tauri/icons/icon.svg`（矢量，几何的唯一来源，固定用默认墨色）；`icon-source.png`（1024×1024）由母版按透明背景渲染。
+- 重生成：`cd desktop && npm run tauri -- icon src-tauri/icons/icon-source.png`；仓库只保留 `icon.svg`、`icon-source.png`、`icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png` 与 `icon.png`，命令额外产出的 `.icns`、Store 图、64×64、Android / iOS 图不入库。
+- 应用内品牌标（侧栏 `brand-mark` 34、Hero `search-idle-logo` 60、Agent 欢迎标 54、详情占位标 58、Agent 消息头像 30）与桌面浮窗使用**同一个 React 组件** `desktop/src/components/BrandMark.tsx`（内联 SVG，与母版同一套几何）。背景色不随主题变化，只跟随设置。
+- 桌面浮窗（`floating.html`，96×96 透明窗口）：
+  - 磁贴 76×76；点击唤起主窗口、按住原生拖动、文件拖入松手即收入；
+  - **合并**（静止）：两片按原位重叠；
+  - **张开**（鼠标悬浮或文件拖入）：后片向右上拉开并绕画布中心转 7°，前片向左下让开；移开或松手后合回，过渡 0.36s，`prefers-reduced-motion` 下直接到位；
+  - 文件拖入时外圈出现虚线靶标，纸签「松开收入」贴在磁贴下沿，不遮挡图形。
+- 约束：彩色只有红、绿、蓝三种（§2.1）加黑白灰，前片与磁贴底用色只在品牌标 / 浮窗 / 应用图标这一处，符合 §1.2「彩色只出现在品牌标、格式图标、缩略图、状态点」。
 
 ## 3. 字体、字号、圆角、间距
 
@@ -261,7 +274,7 @@
 ### 6.2 左侧搜索历史侧栏
 
 - 底色 `--rail` + 右侧 1px `--line` + `backdrop-filter: blur(20px)`。
-- 品牌行：34×34 品牌标（`VortexIcon` 漩涡图标，§2.7）+ 品牌名 + 副标题 + 30×30 折叠按钮。
+- 品牌行：34×34 品牌标（`BrandMark` 双面片磁贴，§2.7）+ 品牌名 + 副标题 + 30×30 折叠按钮。
 - 「新搜索」：高 40px、圆角 12px、底 `--accent-soft`、描边 `--accent-line`、文字 `--text`。
 - 筛选输入：高 34px、圆角 10px、底 `--panel-3`。
 - 历史条目：圆角 12px；悬停底 `--panel-2`；选中底 `--accent-soft`、描边 `--accent-line`、左侧 2px 强调条。
@@ -272,7 +285,7 @@
 
 - 垂直居中，宽度 `min(880px, 100%)`，块间 22px。
 - 状态胶囊：高 28px，「本地索引就绪 · N 条目 · 向量覆盖 N%」。
-- 品牌标 60×60（`VortexIcon` 漩涡图标，§2.7）；标题 46px 纯色（不用渐变）。
+- 品牌标 60×60（`BrandMark` 双面片磁贴，§2.7）；标题 46px 纯色（不用渐变）。
 - 快捷浏览三卡：图标块 40×40 + 标题 + 副标题 + 右侧大号数字。
 - 分类速览：30px 高胶囊，文字 + 等宽数量，无色点。
 
@@ -376,6 +389,8 @@
 - [ ] 真实 Tauri WebView 渲染（字体回退、`backdrop-filter`、高 DPI）。
 
 ## 11. 变更记录
+
+- 2026-12-07：§2.7 重写为「应用图标、品牌标与桌面浮窗」。按用户确认的扁平化双面片方案（前片方片 + 后片竖版长片）落地：矢量母版 `desktop/src-tauri/icons/icon.svg` 是几何的唯一来源，应用内品牌标与桌面浮窗改用同一套几何的 `BrandMark`（SVG）；桌面浮窗磁贴悬浮或拖入文件时两片张开、离开合并；设置新增「图标与浮窗」分区，应用内图标与桌面浮窗各自的背景色分开设置。漩涡图标 `VortexIcon`、`vortexSettings` 与「外观与悬浮球」设置分区一并移除。涉及 `desktop/src-tauri/icons/**`、`desktop/src/{components/BrandMark.tsx,lib/iconSettings.ts,components/settings/IconSettingsSection.tsx,floating/FloatingBall.tsx,styles/{floating,brand-mark,icon-settings,settings-dialog,base,agent-panel,search/home}.css,components/SettingsDialog.tsx,components/{ItemDetail.tsx,history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx},test/setup.ts}`、`docs/ui-icon-preview.html`（确认后已删除）、`docs/ui-design-spec.md`；验证：`npm test` **34 文件 / 404 passed**、`npm run typecheck` 与 `npm run build` exit 0、`icon.ico` 六档尺寸、桌面 `cargo test --locked` 36 passed；Vite 预览 + 无头 Chromium 截图核对浮窗合并 / 张开、各背景色、设置分区浅色与深色，以及主窗口改设置后浮窗实时同步；真实 Tauri 透明浮窗未验收。
 
 - 2026-12-06：§2.7 改为「应用图标与品牌标」：应用图标与应用内品牌标、悬浮球统一为三原色漩涡（用户给定参数：200 颗 / 外侧 1× / 内侧 0.6× / 速度 3×）。应用图标母版改为白底 squircle + 漩涡；应用内改用 Canvas 组件 `VortexIcon`，浅色主题白底、深色主题墨底，替换原蓝色渐变三臂涡流与 `brand-glyph.png` mask。涉及 `desktop/src-tauri/icons/**`、`desktop/src/components/VortexIcon.tsx`、`desktop/src/floating/**`、`desktop/src/components/{history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx,ItemDetail.tsx}`、`desktop/src/styles/{floating,base,search/home,agent-panel,detail}.css`、`docs/ui-design-spec.md`；验证：见 [`modules/desktop-ui.md`](modules/desktop-ui.md) 与 [`modules/desktop-tauri.md`](modules/desktop-tauri.md) 当日变更记录。
 

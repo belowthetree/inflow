@@ -14,11 +14,13 @@
 @import "./styles/items.css";
 @import "./styles/detail.css";
 @import "./styles/floating.css";
+@import "./styles/brand-mark.css";
 @import "./styles/task-center.css";
 @import "./styles/settings-base.css";
 @import "./styles/sidebar.css";
 @import "./styles/agent-panel.css";
 @import "./styles/settings-dialog.css";
+@import "./styles/icon-settings.css";
 @import "./styles/providers.css";
 @import "./styles/theme-dark-components.css";
 @import "./styles/pipeline.css";

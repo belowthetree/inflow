@@ -233,7 +233,7 @@ describe("SettingsDialog", () => {
       "向量检索模型与索引重建",
       "任务流水线工序、关联与叙事",
       "记忆采集、条目与反馈",
-      "外观与悬浮球图标光点与转速",
+      "图标与浮窗背景颜色",
     ]);
 
     expect(
@@ -244,18 +244,27 @@ describe("SettingsDialog", () => {
     expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
   });
 
-  it("外观与悬浮球分区展示图标光点大小、密度与浮窗转动速度设置", async () => {
+  it("图标与浮窗分区分别设置应用内图标与桌面浮窗的背景色", async () => {
     const user = userEvent.setup();
     renderDialog();
 
-    await user.click(screen.getByRole("tab", { name: /外观与悬浮球/ }));
+    await user.click(screen.getByRole("tab", { name: /图标与浮窗/ }));
 
     expect(
-      screen.getByRole("heading", { name: "外观与悬浮球" }),
+      screen.getByRole("heading", { name: "图标与浮窗" }),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("图标光点大小")).toBeInTheDocument();
-    expect(screen.getByLabelText("图标光点密度")).toBeInTheDocument();
-    expect(screen.getByLabelText("浮窗转动速度")).toBeInTheDocument();
+    expect(screen.getByTestId("icon-background-app-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+
+    await user.click(screen.getByTestId("icon-background-app-white"));
+
+    expect(screen.getByTestId("icon-background-app-white")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-settings-badge")).toHaveTextContent("已自定义");
+
+    // 恢复默认，避免影响其它用例。
+    await user.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(screen.getByTestId("icon-background-app-ink")).toBeChecked();
   });
 
   it("记忆分区读取桥接设置并在重新打开时保持分区", async () => {

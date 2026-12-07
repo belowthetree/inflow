@@ -2,12 +2,12 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[Search-First 交互重设计](../search-first-redesign.md)、[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[界面设计规范（晨雾 / 石墨，2026-12-06 已实施）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），点击任意结果或引用打开右侧滑出详情抽屉（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。
+> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），点击任意结果或引用打开右侧滑出详情抽屉（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。2026-12-07 应用图标、应用内品牌标与桌面浮窗换成扁平化双面片 `BrandMark`（前片方片 + 后片竖版长片），浮窗磁贴悬浮或拖入文件时两片张开、离开合并；设置新增「图标与浮窗」分区，应用内图标与桌面浮窗各自的背景色分开设置；漩涡图标与「外观与悬浮球」分区移除，`styles.css` 增至 20 个模块。
 
 ## 职责与边界
 
 - 负责主窗口界面：Search-First 统一搜索工作台（居中搜索框 → 吸顶双路实时检索 → Perplexity 风格 Agent 深度推荐与双轨视图）、左侧可折叠搜索历史抽屉与底部任务中心/设置/主题入口、右侧多格式条目详情滑出抽屉，以及空态快速展开的完整本地信息库三视图（全部/分类/叙事）。
-- 负责悬浮球窗口（`floating.html`）：一枚漩涡图标（Canvas 绘制，浅色主题白底、深色主题墨底），点击唤起主窗口、原生拖动、接收文件投放；不再提供「+」快速收入面板。
+- 负责桌面浮窗（`floating.html`，96×96 透明窗口）：一枚双面片磁贴（`BrandMark`），点击唤起主窗口、原生拖动、接收文件投放，鼠标悬浮或文件拖入时两片面片张开、离开后合并；不再提供「+」快速收入面板。
 - 负责界面状态机（空/加载/错误/重试/选中）、错误如实呈现、轮询与取消；所有数据读写只经 `DesktopBridge`。
 - 明确不负责：不访问 SQLite、不调用 Python、不直接读写本机文件（只使用拖放/文件选择器给出的绝对路径）、不发网络请求；检索、解析、分类、Agent 编排、模型调用与密钥存储都在核心。
 - Mock 与真实桥接的边界：浏览器与 Vitest 使用纯内存 `MockDesktopBridge`（`info.persistence=false`，界面必须显示开发模式横幅并禁止暗示已落盘）；Tauri WebView 使用 `TauriDesktopBridge`，连接失败即抛错，不得显示伪造的“已保存”。
@@ -17,7 +17,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `desktop/src/main.tsx` | 主窗口入口：`createDesktopBridge({ seedMockData: true, mockLatencyMs: 140 })`，StrictMode 挂载 `App` |
-| `desktop/src/floating.tsx` | 悬浮球入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
+| `desktop/src/floating.tsx` | 桌面浮窗入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
 | `desktop/src/app/App.tsx` | Search-First 主布局：左侧历史抽屉（`Ctrl+B` 折叠）、`SearchHomePage`、右侧 `ItemDetailDrawer`、任务中心/设置/文件拖放与右上角进度胶囊 |
 | `desktop/src/components/history-drawer/SearchHistoryDrawer.tsx` | 左侧搜索历史抽屉：新搜索、历史过滤、置顶/时间分组、`AI 推荐`/`本地检索` 徽标、置顶/删除/清空确认框，底部常驻任务中心、设置、主题切换与模式状态 |
 | `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、`+` 快速收入与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入 |
@@ -33,7 +33,7 @@
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
-| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线 / 记忆六分组；props 为 `parsing/models/storage/pipeline/embedding` 控制器、记忆分区用的 `bridge` 与 `whisper` 控制器，分区组件在 `components/settings/` |
+| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线 / 记忆 / 图标与浮窗七分组；props 为 `parsing/models/storage/pipeline/embedding` 控制器、记忆分区用的 `bridge` 与 `whisper` 控制器，分区组件在 `components/settings/` |
 | `desktop/src/components/settings/MemorySettingsSection.tsx` | 记忆分区：三个采集开关（只提交改动字段）、默认设置徽标与设置版本、两步清除行为历史（一次性令牌只在组件 ref）、条目列表 / 详情正文翻页 / 反馈（confirm / reject / pin→unpin） |
 | `desktop/src/lib/memoryText.ts` | 记忆界面纯函数：kind/status/evidence/intent 文案、条目标题（不含正文）与稳定错误码文案映射（含 `validation_error` 字段级提示） |
 | `desktop/src/components/settings/EmbeddingSettingsSection.tsx` | 向量检索分区：外部提供商表单、内置模型卡片（下载/取消/进度/校验/删除/使用）、推理设备（自动/仅 CPU）与运行设备/回退原因、向量状态与重建 |
@@ -43,10 +43,12 @@
 | `desktop/src/components/DevModeBanner.tsx` | `persistence=false` 时显示开发模式横幅 |
 | `desktop/src/components/ErrorNotice.tsx` | 通用错误块，可选重试 |
 | `desktop/src/components/EmptyState.tsx` | 通用空状态，可选操作按钮 |
-| `desktop/src/floating/FloatingBall.tsx` | 悬浮球：漩涡图标外观（`VortexIcon`，悬停 / 按下 / 拖入三态）、唤起主窗口、拖动、文件投放（拖入时显示纸签「松开收入」） |
-| `desktop/src/components/VortexIcon.tsx` | 漩涡图标公共组件（Canvas）：三原色药丸颗粒向中心汇聚，越近中心越小；悬停 ×2.8、按下 ×3.4、拖入 ×5 并每 0.72 秒吞咽一次，松手猛吸一下；读 `<html data-theme>`，浅色主题白底、深色主题墨底；`prefers-reduced-motion` 或 `animated={false}` 画静止帧；悬浮球与主窗口品牌标共用。默认参数 `density 200 / size 1 / outer 1 / inner 0.6 / speed 3`。底色款式（`base`：flat / soft / edge / full / frost / auto）与白 ↔ 黑 过渡（`transition`：cut / fade / flip / dip，0.6s）、渐隐起点（`fadeStart`）来自 `vortexSettings`，也可用 props 覆盖；磨砂款多一层 `backdrop-filter` 圆片 |
-| `desktop/src/lib/vortexSettings.ts` | 漩涡图标 / 悬浮球外观偏好契约（`dotSize`、`density`、`floatSpeed`、`base`、`transition`、`fadeStart`；默认 `flat` / `cut` / `0.5`）：`VORTEX_BASE_STYLES` / `VORTEX_TRANSITIONS` / `VORTEX_SETTINGS_LIMITS` 是界面与测试的唯一来源；读取不写 localStorage，`updateVortexSettings` 局部写并经 `storage` 事件 / `BroadcastChannel` 跨窗口同步，`resetVortexSettings` 清理 `infoworld.vortex`；旧版本只有三项的存储读出来会补上新字段默认值 |
-| `desktop/src/components/settings/AppearanceSettingsSection.tsx` | 外观与悬浮球分区：两张预览卡（动态悬浮球 / 静态品牌标）、光点大小 / 密度 / 浮窗转速 / 渐隐起点四项滑块，以及「图标底色」「底色过渡」两个下拉；渐隐起点只在底渐隐 / 整体渐隐下可拖，禁用时 `aria-describedby` 指向提示；写入经 `updateVortexSettings`，「恢复默认」调 `resetVortexSettings` |
+| `desktop/src/floating/FloatingBall.tsx` | 桌面浮窗：76×76 双面片磁贴（`BrandMark surface="floating"`，悬浮 / 拖入时 `open`，其余 `merged`）、唤起主窗口、拖动、文件投放（拖入时显示纸签「松开收入」，贴在磁贴下沿不遮挡图形） |
+| `desktop/src/components/BrandMark.tsx` | 品牌标公共组件（内联 SVG，与 `desktop/src-tauri/icons/icon.svg` 同一套 1024 画布几何）：圆角方块磁贴 + 前片方片（400×400，圆角 48）+ 后片竖版长片（384×544，圆角 36）；`state` 为 `merged` / `open`（后片向右上拉开并倾斜 7°，前片向左下让开）；背景色默认读 `surface`（`app` 应用内图标 / `floating` 桌面浮窗）对应的设置，也可用 `background` 直接指定；`label` 省略时按装饰性图形处理；应用内品牌标、Agent 头像与桌面浮窗共用 |
+| `desktop/src/lib/iconSettings.ts` | 图标背景色偏好契约：`app` / `floating` 两份互相独立的背景色（`ink` / `blue` / `green` / `red` / `white`，默认都是 `ink`），每种背景色带磁贴底、前片、后片三色（`getIconPalette`）；`ICON_BACKGROUNDS` / `ICON_SURFACES` 是界面与测试的唯一来源；读取不写 localStorage，`updateIconSettings` 局部写并经 `storage` 事件 / `BroadcastChannel` 跨窗口同步，`resetIconSettings` 清理 `infoworld.icon`；非法或损坏的存储回退默认值 |
+| `desktop/src/components/settings/IconSettingsSection.tsx` | 「图标与浮窗」分区：应用内图标与桌面浮窗各一张卡片，每张带实时预览与五个背景色单选（`role="radiogroup"`）；两处互不影响，改完立即同步到主窗口与桌面浮窗；「恢复默认」把两处都改回墨色 |
+| `desktop/src/styles/brand-mark.css` | 品牌标张开过渡（reduced-motion 下关闭）；几何与颜色定义在组件里 |
+| `desktop/src/styles/icon-settings.css` | 「图标与浮窗」分区的卡片、色块单选与预览样式 |
 | `desktop/src/hooks/useLibrary.ts` | 全部/分类/叙事视图、类别过滤、列表/搜索（180ms 防抖、上限 50）/选中详情/收入状态机（文本与密码共用写后刷新路径）；引用与收入回全部视图 |
 | `desktop/src/hooks/useLibraryCollections.ts` | 分类计数与最近 200 条叙事资源；按文件页/叙事视图启停，独立错误、刷新与迟到响应失效 |
 | `desktop/src/components/library-workspace/` | `LibraryPage` 三视图组合、检索方式与标签过滤、收入抽屉；`CategorySidebar` 分类栏；`NarrativeBrowser` 叙事卡片/详情/成员读取；`SemanticHitList` 语义命中列表（相关度 + 命中片段）；`ItemDetailPanel` 详情 + 关联 + 叙事用途 + 纠错；`libraryLabels.ts` 文案过滤 |
@@ -69,15 +71,15 @@
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（晨雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
 | `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
 | `desktop/src/platform/tauriWindow.ts` | 运行时判定与原生拖动（浮窗固定 96×96，不再改尺寸） |
-| `desktop/src/styles.css` | 全局样式入口：`@import` 拆为 `styles/` 18 个模块（tokens/theme-dark/base/capture/items/detail/floating/task-center/settings-base/sidebar/agent-panel/settings-dialog/providers/theme-dark-components/pipeline/embedding/library-extras/motion），顺序即级联顺序 |
-| `desktop/src/test/setup.ts` | Vitest 初始化：jest-dom 匹配器、每例 `cleanup`，以及 canvas `getContext` 打桩返回 null（jsdom 无 2D 上下文） |
+| `desktop/src/styles.css` | 全局样式入口：`@import` 拆为 `styles/` 20 个模块（tokens/theme-dark/base/capture/items/detail/floating/brand-mark/task-center/settings-base/sidebar/agent-panel/settings-dialog/icon-settings/providers/theme-dark-components/pipeline/embedding/library-extras/motion），顺序即级联顺序 |
+| `desktop/src/test/setup.ts` | Vitest 初始化：jest-dom 匹配器、每例 `cleanup` |
 | `desktop/src/test/bridgeStub.ts` | 完整 `DesktopBridge` 测试桩与默认设置 |
 
 ## 当前实现
 
 ### 界面结构与页签
 
-- 2026-12-06 起界面视觉遵循「晨雾 / 石墨」规范（[`../ui-design-spec.md`](../ui-design-spec.md)）：浅色为冷灰白底（`#F3F5F9`）+ 墨色强调（`#0F172A`），深色为石墨底（`#0B0C0E`）+ 近白强调（`#F3F4F6`）；彩色只出现在品牌标与悬浮球（三原色漩涡 `VortexIcon`，§2.7）、格式图标（实心色块 + 白色图形）、缩略图与状态点四处，语义色为错误=红 / 警告降级=蓝 / 成功在线=绿；字体为 Segoe UI Variable Text 与 Cascadia Mono 栈；全部颜色经 CSS 变量（`styles/tokens.css` / `styles/theme-dark.css`）与 `[data-theme="dark"]` 覆盖块驱动，主题切换逻辑不变。
+- 2026-12-06 起界面视觉遵循「晨雾 / 石墨」规范（[`../ui-design-spec.md`](../ui-design-spec.md)）：浅色为冷灰白底（`#F3F5F9`）+ 墨色强调（`#0F172A`），深色为石墨底（`#0B0C0E`）+ 近白强调（`#F3F4F6`）；彩色只出现在品牌标与桌面浮窗（`BrandMark` 的磁贴与前片，§2.7）、格式图标（实心色块 + 白色图形）、缩略图与状态点四处，语义色为错误=红 / 警告降级=蓝 / 成功在线=绿；字体为 Segoe UI Variable Text 与 Cascadia Mono 栈；全部颜色经 CSS 变量（`styles/tokens.css` / `styles/theme-dark.css`）与 `[data-theme="dark"]` 覆盖块驱动，主题切换逻辑不变。
 - 主题切换：`lib/theme.ts` 读写 localStorage `infoworld.theme`（仅 `light`/`dark`，默认 light），`main.tsx` 与 `floating.tsx` 挂载前 `applyInitialTheme()` 防闪烁；`App` 侧栏底部有「深色模式/浅色模式」切换按钮（`aria-label` 随当前主题变化）。
 - `App` 默认页签为 `agent`；两个 `role="tab"` 按钮（`workspace-tab-agent|library`）带 `aria-selected`、`aria-controls`，仅当前页签 `tabIndex=0`，方向键/Home/End 在 `handleTabKeyDown` 中切换并移动焦点。
 - 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标只显示 `counts.running`（真正正在运行的任务数），为 0 时不显示、不再回退失败数；任务中心“进行中”页签同样显示 running 任务数，排队/待重试只进上方统计。运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
@@ -86,6 +88,23 @@
 - 检索方式与标签过滤（2026-12-04，M6 T6.2b）：工具栏有「关键词 / 混合 / 语义」三按钮（`aria-pressed`，默认关键词 = 旧行为）与标签输入（回车 / 失焦按空白拆分提交，全部包含的 AND 过滤）；叙事视图隐藏两者。`useLibrary` 规则：空关键词始终走 `searchItems`；非空关键词 + 混合/语义走 `searchHybrid({limit:20, mode: hybrid|vector})`，命中是 chunk 级，由 `SemanticHitList` 渲染（类型、时间、标题、命中片段、分类、标签、`相关度 x.xxx`，无删除按钮），按 `itemId` 去重计数；`degraded` 时显示 `role=status` 的降级说明。`searchHybrid` 失败进入错误态并保持命中列表形态，**不回退**到关键词结果。标签 / 模式变化立即重读（不经 180ms 防抖）并清掉引用定位；进入叙事视图清空标签；引用跳转（`openItem`）与收入（`captureText`）清掉类别、关键词与标签，保证目标可见。
 - 详情面板（2026-12-04，M6 T6.2c）：`ItemDetailPanel` = `ItemDetail` + 关联条目（`relationsForItem`，显示对端标题、分数、共享分类/标签、语义相似度，可点击跳到对端）+ 所属叙事与用途（`narrativesForItem`，标题 / 用途 / 摘要）+ 分类与标签内联纠错。纠错只提交 `category` 与 `tags`（`expectedRevision` 取当前 revision），成功以核心写后读回的 `LibraryItem` 为准（`useLibrary.applyUpdatedItem` 放回详情、列表条目与命中，不重读），并提示「流水线不会再覆盖此分类」（核心的人工分类锁）；`revision_conflict` 提示后由上层重读详情，其他错误保留草稿。关联 / 叙事两路独立状态机（`useItemContext`），同一条目被重新读取时两路各重读一次。
 - 真实实现位于 `components/library-workspace/` 与 `library-workspace.css`；原型 HTML 与验收截图已按用户要求在交付后移除，仅保留实现、测试与审查记录。
+
+### 桌面浮窗
+
+- 浮窗是 96×96 的透明置顶窗口（`tauri.conf.json` 的 `floating`），里面是一枚 76×76 的品牌标磁贴（`BrandMark surface="floating"`，圆角 17px），命中区就是磁贴本身；图形、拖入靶标与纸签都不接收指针事件。
+- 交互沿用既有规则：点击唤起主窗口；按住并移动超过 5px 交给系统原生拖动并抑制随后的点击；Tauri 运行时监听拖放事件，文件拖到磁贴上松手即逐个收入，不打开主窗口。
+- 两片面片的状态：
+  - 合并（静止）：前片方片与后片竖版长片按原位重叠。
+  - 张开：鼠标悬浮磁贴或文件拖入时，后片向右上拉开并倾斜 7°、前片向左下让开；指针移开或松手后合回。过渡 0.36s，`prefers-reduced-motion` 下直接到位。
+  - 文件拖入时磁贴外圈出现虚线靶标，纸签「松开收入」贴在磁贴下沿（不遮挡张开的两片）；松手后底部显示「已收入 N 个文件」等提示（5 秒）。
+- 磁贴背景色读「图标与浮窗」设置里桌面浮窗自己的那一份（`iconSettings.floating`），与应用内图标互不影响；主窗口里改设置经 `storage` 事件 / `BroadcastChannel` 实时同步到浮窗。
+
+### 图标与浮窗设置
+
+- 「图标与浮窗」分区（`IconSettingsSection`）有两张卡片：应用内图标（侧栏、主页、Agent 头像、详情占位）与桌面浮窗。每张卡片带一个实时预览和五个背景色单选（墨色 / 蓝色 / 绿色 / 红色 / 白色）。
+- 背景色是纯界面偏好，只写本机 localStorage `infoworld.icon`，不经过核心、不随信息库同步。读取时绝不写入 localStorage；`updateIconSettings({ app })` 只改应用内图标，`updateIconSettings({ floating })` 只改桌面浮窗；「恢复默认」清掉持久化键，两处都回到墨色。
+- 每种背景色带三块颜色（`getIconPalette`）：磁贴底、前片、后片。墨底是白后片 + 蓝前片；蓝 / 绿 / 红底是白后片 + 墨色前片；白底是墨色后片 + 蓝前片，并多一条 12% 墨色内缘细描边用于在浅色界面上界定边缘。
+- 分区标题右侧的徽标在两处都是默认时显示「默认设置」，否则显示「已自定义」。
 
 ### 文件收入与拖放
 
@@ -172,7 +191,8 @@
 
 ## 不变量与安全约束
 
-- Mock 必须可识别且不持久化：`info.persistence=false` 时主窗口显示 `DevModeBanner`、悬浮球标题标注“开发模式……仅内存数据”、设置页显示 Mock 提示；Mock 不写磁盘、不发 IPC。
+- Mock 必须可识别且不持久化：`info.persistence=false` 时主窗口显示 `DevModeBanner`、桌面浮窗标题标注“开发模式……仅内存数据”、设置页显示 Mock 提示；Mock 不写磁盘、不发 IPC。
+- 图标背景色是纯界面偏好：只写 localStorage `infoworld.icon`，不经过核心、不进 DTO；读取时不写入存储（保持 E2E localStorage 基线不变）；应用内图标与桌面浮窗两份设置互相独立。
 - 密钥只写不读：`ModelProviderSettings` 没有任何密钥字段，界面只读取 `apiKeyConfigured` / `apiKeySource`；草稿 Key 仅存在于组件内的 `apiKeyDraft`，只作为 `listModels` / `testModel` / `updateModelProviderKey` 的入参发送，任何读取响应都不回传密钥。
 - 不伪造成功：核心/连接错误一律抛出并展示；收入成功文案区分“已保存”与“开发模式，仅当前会话”。
 - 本机路径：只接受拖放或文件选择器给出的绝对路径，界面不提供目录、通配符或任意路径输入；`ItemDetail` 只对 `file` 来源默认折叠本机路径，`text` 的 `inline:` 地址不渲染。
@@ -193,13 +213,13 @@
 - M7 已在隔离目录真实 GUI 验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码；真实大模型下载/推理未在 GUI 中验收，安装包（NSIS/MSI）与干净机器验收由 M8 继续。
 - 向量检索设置页已通过 Vitest（组件 17 项 + 全量 246 项）与 typecheck，但**真实 Tauri WebView 未验收**：下载进度轮询、取消、完成后自动刷新、重建期间的长等待、推理设备单选与 `runtime` 状态（尤其真实 DirectML 回退原因）、以及 ONNX Runtime 静态链接后的安装包体积/首次推理内存都未在 GUI 实机验证。Mock 明确不支持下载模型，且 `activeDevice` 固定为 `null`。
 - 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球、拖放）只有 Windows 实现验证。
-- 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。漩涡图标（`VortexIcon.tsx`）的 Canvas 绘制只在预览页与无头 Chromium 中核对过，jsdom 没有 2D 上下文、测试不覆盖像素；真实 Tauri 透明浮窗下的渲染开销、动画帧率、高 DPI、拖动手感与拖入纸签的浮层遮挡未在 GUI 验收。
+- 高 DPI/多显示器下的透明悬浮窗、强制退出兜底未验证（`desktop/README.md`）。桌面浮窗的合并 / 张开与各背景色只在 Vite 预览 + 无头 Chromium 中核对过（含主窗口改设置后浮窗实时同步）；真实 Tauri 透明浮窗下的渲染开销、动画帧率、高 DPI、拖动手感与纸签遮挡都未在 GUI 验收。
 - 与设计差异：Agent 输入区文案曾写“本轮对话不保存聊天历史”，而历史会话已由核心持久化并可列出/续聊；M7 界面已接历史会话，文案以实际组件为准。
 - Mock 无文件收入、无后台任务、无真实模型调用：相关按钮在 Mock 下隐藏或明确拒绝，不能据此判断真实链路。
 - 解析正文的自动出现依赖收入后固定的 2500ms 延时与 1.5s/4s 轮询，大文件或慢引擎下的实际时序未验证。
 - 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
 - 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
-- 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（当时的 `PaperRing.tsx` 程序化纸色）在视觉重构时按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化；纸圈已于 2026-12-06 换成漩涡图标（见变更记录）。
+- 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（当时的 `PaperRing.tsx` 程序化纸色）在视觉重构时按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化；纸圈已于 2026-12-06 换成漩涡图标，2026-12-07 起换成双面片磁贴（见变更记录）。
 
 ## 测试
 
@@ -214,7 +234,7 @@
 | `desktop/src/hooks/useLibraryCollections.test.tsx` | 8：集合启停、最近 200 条叙事、独立错误、refresh 规则、禁用 no-op 与分类/叙事迟到响应失效 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置；「允许本次写入」（不勾选不带 `confirmedTools`、勾选带四个写工具、发送后复位）与记忆写工具的活动文案不显示工具参数里的 title / content |
 | `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
-| `desktop/src/components/SettingsDialog.test.tsx` | 23：六分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存、向量分区设备偏好与运行状态、记忆分区读取（默认设置徽标、三开关初始值、保存禁用、设置版本） |
+| `desktop/src/components/SettingsDialog.test.tsx` | 24：七分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存、向量分区设备偏好与运行状态、记忆分区读取（默认设置徽标、三开关初始值、保存禁用、设置版本）、图标与浮窗分区（两处默认墨色、改应用内不影响浮窗、恢复默认） |
 | `desktop/src/components/settings/EmbeddingSettingsSection.test.tsx` | 17：三模型与使用中状态、外部/本地模式切换、两列模式容器、切换时按需滚动、完整参数保存、维度本地校验、下载/进度/取消、安装后校验/删除/启用、使用中禁删、重建 chunk 进度、错误与 Mock 禁用、推理设备单选/保存/GPU 状态/CPU 回退原因/哈希禁用 |
 | `desktop/src/components/settings/MemorySettingsSection.test.tsx` | 15：三开关初始值来自 `getMemorySettings` 且未改时保存禁用、只提交改动字段与保存后覆盖视图/版本/徽标消失、`defaults` 徽标、两步清除（先 request 后 confirm、成功计数并刷新列表、令牌不落 localStorage / console / URL / DOM）、切走分区丢弃令牌、`memory_confirmation_required` 文案、条目徽标且列表不含正文、`cursor=null` 隐藏加载更多并按游标追加、正文 `nextOffset` 翻页拼接、反馈 `expectedRevision` 与列表原地替换、已 pinned 发 `unpin`、版本冲突文案与自动重读、`memory_not_found` / `memory_suppressed` / `memory_invalid_ref` / `memory_cursor_expired` / `validation_error(field=limit)` 文案映射与 `describeError` 兜底 |
 | `desktop/src/components/settings/EmbeddingProgressBadge.test.tsx` | 3：无操作不渲染、下载百分比与跳转、重建 chunk 进度 |
@@ -222,8 +242,10 @@
 | `desktop/src/hooks/useJobs.test.tsx` | 3：轮询 settled、读取失败重试、runningCount 与 activeCount 区分 |
 | `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、模型读取失败隔离、保存后使用核心视图、模型保存成功/失败/保存中抑制、失败与重试、迟到读取失效 |
 | `desktop/src/components/ItemDetail.test.tsx` | 31：文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”）、分类/标签纠错；密码显示（`hasSecret` 门控、明文与复制、剪贴板不可用提示、`vi.useFakeTimers()` 驱动 30 秒自动隐藏、切换条目/卸载清理定时器、`secret_store_error` 三种 `reason` 文案与兜底、明文不写 `localStorage`/console/DOM 属性）；云策略（normal 切换并回填、private 禁用、`revision_conflict` 保留选择、其它失败回退） |
-| `desktop/src/floating/FloatingBall.test.tsx` | 5：点击图标唤起主窗口、漩涡图标（`canvas.floating-ring`，无 `.strip` / `path`）渲染且无旧快速收入入口、按下加速松开恢复（`is-pulled`）、鼠标悬停加速（`is-hover`）、文件拖放收入计数 |
-| `desktop/src/components/VortexIcon.test.tsx` | 5：默认参数、渲染装饰画布与默认浅色主题、显式主题与切换、跟随 `<html data-theme>`、无 2D 上下文 / 参数变化 / 静止帧 / 卸载不抛错 |
+| `desktop/src/floating/FloatingBall.test.tsx` | 7：点击磁贴唤起主窗口、双面片磁贴（SVG 前片 + 后片 + 磁贴底，无画布）渲染且无旧快速收入入口、按下 `is-pulled`、鼠标悬浮张开 / 移开合并、文件拖入张开并提示「松开收入」且拖离后合并、文件拖放收入计数、磁贴背景色读桌面浮窗自己的设置且与应用内图标互不影响 |
+| `desktop/src/components/BrandMark.test.tsx` | 5：默认装饰性图形与三块颜色（无渐变、无画布）、`background` 直接指定（含白底细描边）、应用内图标与桌面浮窗各读各的设置、张开状态类名、`label` 作为有名称的图像 |
+| `desktop/src/lib/iconSettings.test.ts` | 7：五种背景色与两处图标及默认值、调色板、读取不写存储、非法值与损坏存储回退、只改指定的一处并写入存储、恢复默认清键、本窗口更新与其它窗口 `storage` 事件后订阅者重新渲染 |
+| `desktop/src/components/settings/IconSettingsSection.test.tsx` | 5：未激活不渲染、两处各五个单选且默认墨色（徽标「默认设置」、恢复默认禁用、两个实时预览）、改应用内不影响浮窗并立即写入本机偏好、恢复默认两处回墨色、完成按钮回调关闭 |
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
 | `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
@@ -242,6 +264,7 @@
 
 ## 变更记录
 
+- 2026-12-07（双面片图标落地 + 图标与浮窗背景色设置）：按用户确认的预览方案（两片重叠的面片：前片方片 + 后片竖版长片，纯色平涂；预览页确认后已删除）落地。新增 `components/BrandMark.tsx`（内联 SVG，与图标母版 `desktop/src-tauri/icons/icon.svg` 同一套几何）替换 `VortexIcon` 的全部使用点（侧栏 34、主页 60、Agent 欢迎标 54、详情占位 58、Agent 头像 30）；桌面浮窗 `FloatingBall.tsx` 换成 76×76 磁贴，鼠标悬浮或文件拖入时两片张开、移开或松手后合并，命中区改为与磁贴一致的圆角方形，「松开收入」纸签从磁贴正中移到下沿以免遮挡图形；窗口尺寸保持 96×96。新增 `lib/iconSettings.ts` 与设置页第七分区「图标与浮窗」（`components/settings/IconSettingsSection.tsx` + `styles/icon-settings.css`）：应用内图标与桌面浮窗各自的背景色分开设置（墨 / 蓝 / 绿 / 红 / 白，默认墨色），改完立即同步到主窗口与浮窗。漩涡图标 `VortexIcon`、`lib/vortexSettings.ts`、「外观与悬浮球」分区（`AppearanceSettingsSection`、`.appearance-*` 样式）全部删除，`test/setup.ts` 的 canvas 打桩一并移除。涉及 `desktop/src/{components/BrandMark.tsx,components/BrandMark.test.tsx,lib/iconSettings.ts,lib/iconSettings.test.ts,components/settings/IconSettingsSection.tsx,components/settings/IconSettingsSection.test.tsx,floating/FloatingBall.tsx,floating/FloatingBall.test.tsx,styles/brand-mark.css,styles/icon-settings.css,styles/floating.css,styles.css,styles/{base,agent-panel,search/home,settings-dialog}.css,components/SettingsDialog.tsx,components/SettingsDialog.test.tsx,components/{ItemDetail.tsx,history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx},test/setup.ts}`、`desktop/src-tauri/icons/**`（见 [`desktop-tauri.md`](desktop-tauri.md)）、`docs/ui-icon-preview.html`（确认后已删除）；验证：`npm test` **34 文件 / 404 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0、桌面 `cargo test --locked` **36 passed**（lib 29 + `no_legacy_core` 7）；Vite 预览（真实 `FloatingBall` / 真实主窗口 + 真实样式，桩掉 Tauri webview 模块）+ 无头 Chromium 核对：浮窗静止 / 悬浮 / 拖入 / 松手、四个背景色、深色主题、设置分区浅色与深色，并验证改应用内图标不影响浮窗、改浮窗背景色实时同步到已打开的浮窗窗口（无脚本错误）；真实 Tauri 透明浮窗未验收。
 - 2026-12-07（图标底色款式、白 ↔ 黑 过渡与渐隐起点加进设置）：`vortexSettings` 新增 `base`（flat / soft / edge / full / frost / auto，默认 flat）、`transition`（cut / fade / flip / dip，默认 cut）、`fadeStart`（0.3–0.85，默认 0.5），并导出 `VORTEX_BASE_STYLES` / `VORTEX_TRANSITIONS` 供界面与测试共用；旧存储只有三项时读出来补默认值。`VortexIcon` 实现六种底色与四种过渡（过渡 0.6s，reduced-motion 下直接到位）：柔光为左上亮右下暗的径向渐变；底渐隐只让底向外渐隐到透明；整体渐隐连光点一起渐隐；磨砂多一层 `backdrop-filter` 圆片；自适应取主题反色；翻面沿竖轴压扁再展开；经透明中途底色变薄。`AppearanceSettingsSection` 加「图标底色」「底色过渡」两个下拉与「渐隐起点」滑块（只在 edge / full 下可拖，禁用时 `aria-describedby` 指向提示），`settings-dialog.css` 只在该节追加 `.appearance-option-grid` / `.appearance-option-row` 等规则。默认保持现状（纯色 + 直接切换），升级后外观不变。同日按用户反馈修悬浮球两处：投影原来超出 96px 浮窗被窗口裁掉（圆底到窗口边缘只有约 10px），改为偏移与模糊半径之和不超过它的 `0 1px 1.5px` + `0 2px 5px`；命中区原来包含图标画布的方形四角，改为按钮收成与圆底等大的圆（76px，`border-radius: 50%`）并给 `.floating-ring` 加 `pointer-events: none`，图标向四周溢出 6px 画投影不受按钮裁剪。涉及 `desktop/src/lib/{vortexSettings.ts,vortexSettings.test.ts}`、`desktop/src/components/{VortexIcon.tsx,VortexIcon.test.tsx}`、`desktop/src/components/settings/AppearanceSettingsSection.{tsx,test.tsx}`、`desktop/src/floating/FloatingBall.test.tsx`（图标根节点由 `canvas.floating-ring` 改为 `.floating-ring` 内的 canvas）、`desktop/src/styles/settings-dialog.css`、`desktop/src/styles/floating.css`、`docs/ui-design-spec.md`、`docs/modules/desktop-ui.md`；验证：`vortexSettings` 7 项、`VortexIcon` 9 项、`FloatingBall` 5 项、`AppearanceSettingsSection` 3 项 + `SettingsDialog` 24 项均通过、`npm run typecheck` exit 0；Vite 开发服务器 + 无头 Chrome 在悬浮球页把两种主题 × 六种底色各跑一遍（12 项全过：底色方向、渐隐外缘 alpha 降到 0、尺寸与像素比）；**全量 `npm test` 与 `npm run build` 按用户要求未跑**；悬浮球投影与命中区两处修正按用户要求未做核对，由用户验收；设置页下拉与禁用态的真实渲染、悬浮球跨窗口实时同步、真实 Tauri 透明浮窗未验收。
 - 2026-12-06：按用户要求删除调参预览页 `docs/ui-floating-origami-preview.html`（图标已落地，参数以 `desktop/src/components/VortexIcon.tsx` 的 `VORTEX_DEFAULTS` 为准），并清理文档里指向它的引用。涉及 `docs/ui-floating-origami-preview.html`（删除）、`docs/ui-design-spec.md`、`docs/modules/{desktop-ui,desktop-tauri}.md`；验证：`npm test` → **31 文件 / 385 passed**、`npm run typecheck` exit 0；`git diff --check` 默认会把本轮改动的 CSS 文件报成 trailing whitespace（这些文件本来就是全文件 CRLF），按 `cr-at-eol` 复核后无其他空白问题。
 - 2026-12-06（悬浮球与品牌标换成三原色漩涡）：按用户给定参数（`density 200 / size 1 / outer 1 / inner 0.6 / speed 3`）新增公共组件 `desktop/src/components/VortexIcon.tsx`（Canvas）：三原色药丸颗粒按「到中心的进度」均匀分布并向中心汇聚，越近中心越小，任意时刻都铺满图标；悬停 ×2.8、按下 ×3.4、拖入 ×5 并每 0.72 秒吞咽一次，松手猛吸一下；读 `<html data-theme>`，浅色主题白底、深色主题墨底；`prefers-reduced-motion` 或 `animated={false}` 画静止帧。悬浮球：`FloatingBall.tsx` 删掉 `PaperRing`、改用 `<VortexIcon size={88} className="floating-ring" hover press drop />`，新增 `hovered` state 与 `is-hover` class；删除 `floating/PaperRing.tsx`；`floating.css` 删掉全部 `.strip` 纸带规则。品牌标：侧栏 `.brand-mark` 34、Hero `.search-idle-logo` 60、Agent 欢迎标 54、详情占位 58、Agent 助手头像 30 改用 `<VortexIcon animated={false} />`，容器去掉底色 / 圆角 / 描边 / 阴影，助手头像加 `.agent-avatar--brand`，删除 `.brand-glyph` 规则与 `desktop/src/assets/brand-glyph.png`；`--logo-bg` / `--logo-ink` 已无使用，从 `tokens.css` 与 `theme-dark.css` 删除。测试：`FloatingBall` 5 项（`canvas.floating-ring` 渲染且无 `.strip` / `path`、按下加速松开恢复、悬停 `is-hover`、文件拖放）、`VortexIcon` 5 项；`desktop/src/test/setup.ts` 把 canvas `getContext` 打桩返回 null（jsdom 无 2D 上下文）。涉及 `desktop/src/components/{VortexIcon.tsx,VortexIcon.test.tsx,ItemDetail.tsx,history-drawer/SearchHistoryDrawer.tsx,search-home/SearchHomePage.tsx,agent-panel/AgentMessageList.tsx}`、`desktop/src/floating/{FloatingBall.tsx,FloatingBall.test.tsx}`（删 `PaperRing.tsx`）、`desktop/src/styles/{floating,base,search/home,agent-panel,detail,settings-dialog,tokens,theme-dark}.css`、`desktop/src/test/setup.ts`、`docs/ui-design-spec.md`、`docs/modules/desktop-ui.md`；验证：`npm test` → **31 文件 / 385 passed**、`npm run typecheck` exit 0、`npm run build` 通过；Vite 开发服务器 + 无头 Chrome 截真实渲染（主窗口与悬浮球，浅色 / 深色）确认白底 / 墨底与颗粒正常；真实 Tauri 透明浮窗与 WebView 下的动画帧率、高 DPI 未验收。
