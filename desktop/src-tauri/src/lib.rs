@@ -131,7 +131,16 @@ pub fn run() {
             commands::history::pin_search_history,
             commands::history::delete_search_history,
             commands::history::clear_search_history,
+            commands::folder::capture_path,
+            commands::folder::capture_folder,
+            commands::folder::get_folder_snapshot,
+            commands::folder::list_folder_entries,
+            commands::folder::rescan_folder,
+            commands::folder::relocate_folder,
+            commands::folder::promote_folder_file,
+            commands::folder::open_item_location,
             commands::window::pick_files,
+            commands::window::pick_folder,
             commands::window::open_main_window,
         ])
         .build(tauri::generate_context!())

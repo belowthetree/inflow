@@ -13,6 +13,8 @@ import type {
   AgentStreamEvent,
   BackgroundJob,
   CaptureFileResult,
+  CaptureFolderResult,
+  CapturePathResult,
   CaptureSecretInput,
   CaptureSecretResult,
   CaptureTextInput,
@@ -36,6 +38,9 @@ import type {
   EntitySearchHit,
   EntitySearchInput,
   EntitySearchResult,
+  FolderEntryDto,
+  FolderEntryPageDto,
+  FolderSnapshotView,
   HybridSearchHit,
   HybridSearchInput,
   HybridSearchResult,
@@ -44,6 +49,7 @@ import type {
   JobDetails,
   JobStatus,
   LibraryItem,
+  ListFolderEntriesInput,
   MemoryClearBehaviorHistoryInput,
   MemoryClearBehaviorHistoryResult,
   MemoryConfirmationInput,
@@ -65,6 +71,7 @@ import type {
   ModelProvidersPatch,
   ModelSettings,
   NarrativeSummary,
+  OpenItemLocationInput,
   ParsingSettings,
   ParsingStatus,
   PipelineModelInput,
@@ -74,7 +81,11 @@ import type {
   PipelineSettingsView,
   PipelineStageDefinition,
   PinSearchHistoryInput,
+  PromoteFolderFileInput,
+  PromoteFolderFileResult,
   RecordSearchHistoryInput,
+  RelocateFolderInput,
+  RescanFolderResult,
   RevealSecretResult,
   SearchHistoryEntry,
   SearchHistoryFilters,
@@ -378,6 +389,8 @@ export class MockDesktopBridge implements DesktopBridge {
     restartRequired: false,
   };
   private sequence = 0;
+  private folderSnapshots = new Map<string, FolderSnapshotView>();
+  private folderEntries = new Map<string, FolderEntryDto[]>();
   private readonly latencyMs: number;
   private readonly onOpenMainWindow?: () => void;
   private readonly now: () => Date;
@@ -2321,6 +2334,372 @@ export class MockDesktopBridge implements DesktopBridge {
     };
   }
 
+  async pickFolder(): Promise<string | null> {
+    await this.wait();
+    return null;
+  }
+
+  async capturePath(path: string): Promise<CapturePathResult> {
+    const trimmed = path.trim();
+    const looksLikeFile = /\.[a-zA-Z0-9]{1,8}$/.test(trimmed);
+    if (!looksLikeFile) {
+      const folder = await this.captureFolder(trimmed);
+      return {
+        kind: "folder",
+        item: folder.item,
+        jobId: folder.jobId,
+        deduplicated: folder.deduplicated,
+      };
+    }
+    const file = await this.captureFile(trimmed);
+    return {
+      kind: "file",
+      item: file.item,
+      jobId: file.jobId,
+      deduplicated: false,
+    };
+  }
+
+  async captureFolder(path: string): Promise<CaptureFolderResult> {
+    await this.wait();
+    const normalized = path.trim();
+    if (!normalized) {
+      throw new DesktopBridgeError("文件夹路径不能为空。", "validation_error");
+    }
+    const existing = this.items.find(
+      (item) =>
+        item.primaryType === "folder" &&
+        item.source.location?.toLowerCase() === normalized.toLowerCase(),
+    );
+    if (existing) {
+      const jobId = this.nextId();
+      return { item: cloneItem(existing), jobId, deduplicated: true };
+    }
+    const now = this.now().toISOString();
+    const name =
+      normalized.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "本地文件夹";
+    const id = this.nextId();
+    const snapshotId = this.nextId();
+    const entryReadmeId = this.nextId();
+    const entryDocsId = this.nextId();
+    const entrySpecId = this.nextId();
+    const entryCoverId = this.nextId();
+    const entries: FolderEntryDto[] = [
+      {
+        id: entryDocsId,
+        relativePath: "docs",
+        parentPath: "",
+        name: "docs",
+        entryKind: "dir",
+        formatFamily: "dir",
+        sizeBytes: 42_000,
+        childCount: 1,
+        mtime: now,
+        depth: 1,
+        importanceRank: 80,
+        sampleStatus: "not_sampled",
+        isPreviewableImage: false,
+      },
+      {
+        id: entryReadmeId,
+        relativePath: "README.md",
+        parentPath: "",
+        name: "README.md",
+        entryKind: "file",
+        extension: "md",
+        formatFamily: "doc",
+        sizeBytes: 3_200,
+        childCount: 0,
+        mtime: now,
+        depth: 1,
+        importanceRank: 1000,
+        sampleStatus: "sampled",
+        excerpt: `# ${name}\n\n演示文件夹概览与目录说明。`,
+        isPreviewableImage: false,
+      },
+      {
+        id: entryCoverId,
+        relativePath: "cover.png",
+        parentPath: "",
+        name: "cover.png",
+        entryKind: "file",
+        extension: "png",
+        formatFamily: "image",
+        sizeBytes: 128_000,
+        childCount: 0,
+        mtime: now,
+        depth: 1,
+        importanceRank: 100,
+        sampleStatus: "skipped_binary",
+        isPreviewableImage: true,
+      },
+      {
+        id: entrySpecId,
+        relativePath: "docs/design.md",
+        parentPath: "docs",
+        name: "design.md",
+        entryKind: "file",
+        extension: "md",
+        formatFamily: "doc",
+        sizeBytes: 42_000,
+        childCount: 0,
+        mtime: now,
+        depth: 2,
+        importanceRank: 600,
+        sampleStatus: "sampled",
+        excerpt: "## 架构设计\n记录模块职责与交互流程。",
+        isPreviewableImage: false,
+      },
+    ];
+    const formatBreakdown = [
+      { family: "doc", fileCount: 2, totalBytes: 45_200, ratio: 0.67 },
+      { family: "image", fileCount: 1, totalBytes: 128_000, ratio: 0.33 },
+    ];
+    const overview = `包含项目文档与参考图片的综合文件夹「${name}」（内存演示）。`;
+    const snapshot: FolderSnapshotView = {
+      itemId: id,
+      rootPath: normalized,
+      health: "ok",
+      hasSnapshot: true,
+      snapshotId,
+      revision: 1,
+      fingerprint: "a".repeat(64),
+      folderKind: "docs_collection",
+      scanStatus: "complete",
+      totalFiles: 3,
+      totalDirs: 1,
+      totalBytes: 173_200,
+      indexedFiles: 3,
+      sampledFiles: 2,
+      skippedIgnored: 0,
+      skippedUnreadable: 0,
+      maxDepthReached: 2,
+      latestMtime: now,
+      scannedAt: now,
+      techSignals: ["Markdown"],
+      ignoredDirNames: [],
+      recent7dFiles: 3,
+      recent30dFiles: 3,
+      secretFilesSkipped: 0,
+      formatBreakdown,
+      topExtensions: [
+        { extension: "md", fileCount: 2, totalBytes: 45_200 },
+        { extension: "png", fileCount: 1, totalBytes: 128_000 },
+      ],
+      topSubdirs: [
+        { path: "docs", name: "docs", fileCount: 1, totalBytes: 42_000 },
+      ],
+      largestFiles: [
+        {
+          relativePath: "cover.png",
+          name: "cover.png",
+          sizeBytes: 128_000,
+          formatFamily: "image",
+        },
+      ],
+      analysis: {
+        overview,
+        purpose: "项目说明、设计文档与参考素材归档",
+        structureNotes: [{ path: "docs/", role: "设计规范与架构文档目录" }],
+        keyFindings: ["包含根目录说明文档与设计方案", "包含 1 张代表性参考图片"],
+        recommendedFiles: [
+          { path: "README.md", reason: "项目入口与快速了解" },
+          { path: "docs/design.md", reason: "核心架构与设计文档" },
+        ],
+      },
+      ruleSummary: overview,
+      previewImages: [
+        {
+          entryId: entryCoverId,
+          relativePath: "cover.png",
+          name: "cover.png",
+          sizeBytes: 128_000,
+          extension: "png",
+        },
+      ],
+      sampledEntries: entries.filter((e) => e.sampleStatus === "sampled"),
+    };
+    this.folderSnapshots.set(id, snapshot);
+    this.folderEntries.set(id, entries);
+
+    const item: LibraryItem = {
+      id,
+      title: name,
+      primaryType: "folder",
+      content: `# ${name}\n\n${overview}\n\n## [文件] README.md\n演示文件夹概览与目录说明。`,
+      tags: ["设计"],
+      category: "文件夹",
+      format: "folder",
+      source: { kind: "folder", label: name, location: normalized },
+      securityLevel: "normal",
+      cloudPolicy: "cloud_allowed",
+      hasSecret: false,
+      saveMode: "reference",
+      folderSummary: {
+        folderKind: "docs_collection",
+        scanStatus: "complete",
+        totalFiles: 3,
+        totalDirs: 1,
+        totalBytes: 173_200,
+        sampledFiles: 2,
+        overview,
+        formatBreakdown,
+      },
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+    };
+    this.items = [item, ...this.items];
+    const jobId = this.nextId();
+    return { item: cloneItem(item), jobId, deduplicated: false };
+  }
+
+  async getFolderSnapshot(itemId: string): Promise<FolderSnapshotView> {
+    await this.wait();
+    const existing = this.folderSnapshots.get(itemId);
+    if (existing) {
+      return structuredClone(existing);
+    }
+    const item = this.items.find((entry) => entry.id === itemId);
+    if (!item || item.primaryType !== "folder") {
+      throw new DesktopBridgeError("未找到该文件夹快照。", "item_not_found");
+    }
+    return {
+      itemId,
+      rootPath: item.source.location ?? "",
+      health: "ok",
+      hasSnapshot: false,
+      totalFiles: 0,
+      totalDirs: 0,
+      totalBytes: 0,
+      indexedFiles: 0,
+      sampledFiles: 0,
+      skippedIgnored: 0,
+      skippedUnreadable: 0,
+      maxDepthReached: 0,
+      techSignals: [],
+      ignoredDirNames: [],
+      recent7dFiles: 0,
+      recent30dFiles: 0,
+      secretFilesSkipped: 0,
+      formatBreakdown: [],
+      topExtensions: [],
+      topSubdirs: [],
+      largestFiles: [],
+      previewImages: [],
+      sampledEntries: [],
+    };
+  }
+
+  async listFolderEntries(
+    input: ListFolderEntriesInput,
+  ): Promise<FolderEntryPageDto> {
+    await this.wait();
+    const snapshot = this.folderSnapshots.get(input.itemId);
+    let rows = [...(this.folderEntries.get(input.itemId) ?? [])];
+    if (input.parentPath !== undefined && input.parentPath !== null) {
+      rows = rows.filter((entry) => entry.parentPath === input.parentPath);
+    }
+    if (input.search?.trim()) {
+      const needle = input.search.trim().toLowerCase();
+      rows = rows.filter(
+        (entry) =>
+          entry.name.toLowerCase().includes(needle) ||
+          entry.relativePath.toLowerCase().includes(needle),
+      );
+    }
+    if (input.formatFamily?.trim()) {
+      const family = input.formatFamily.trim().toLowerCase();
+      rows = rows.filter((entry) => entry.formatFamily === family);
+    }
+    if (input.entryKind?.trim()) {
+      rows = rows.filter((entry) => entry.entryKind === input.entryKind);
+    }
+    const total = rows.length;
+    const offset = input.offset ?? 0;
+    const limit = input.limit ?? 200;
+    return {
+      snapshotId: snapshot?.snapshotId ?? "",
+      entries: rows.slice(offset, offset + limit).map((e) => ({ ...e })),
+      total,
+    };
+  }
+
+  async rescanFolder(itemId: string): Promise<RescanFolderResult> {
+    await this.wait();
+    const item = this.items.find((entry) => entry.id === itemId);
+    if (!item || item.primaryType !== "folder") {
+      throw new DesktopBridgeError("文件夹条目不存在。", "item_not_found");
+    }
+    const snap = this.folderSnapshots.get(itemId);
+    if (snap) {
+      snap.scannedAt = this.now().toISOString();
+      snap.health = "ok";
+    }
+    return { item: cloneItem(item), jobId: this.nextId() };
+  }
+
+  async relocateFolder(
+    input: RelocateFolderInput,
+  ): Promise<RescanFolderResult> {
+    await this.wait();
+    const item = this.items.find((entry) => entry.id === input.itemId);
+    if (!item || item.primaryType !== "folder") {
+      throw new DesktopBridgeError("文件夹条目不存在。", "item_not_found");
+    }
+    item.source = { ...item.source, location: input.path };
+    const snap = this.folderSnapshots.get(input.itemId);
+    if (snap) {
+      snap.rootPath = input.path;
+      snap.health = "ok";
+      snap.scannedAt = this.now().toISOString();
+    }
+    return { item: cloneItem(item), jobId: this.nextId() };
+  }
+
+  async promoteFolderFile(
+    input: PromoteFolderFileInput,
+  ): Promise<PromoteFolderFileResult> {
+    await this.wait();
+    const entries = this.folderEntries.get(input.itemId) ?? [];
+    const target = entries.find((e) => e.relativePath === input.relativePath);
+    if (target?.linkedItemId) {
+      const existing = this.items.find((i) => i.id === target.linkedItemId);
+      if (existing) {
+        return { item: cloneItem(existing), jobId: null, alreadyPromoted: true };
+      }
+    }
+    const now = this.now().toISOString();
+    const promotedId = this.nextId();
+    const name = input.relativePath.split("/").pop() ?? input.relativePath;
+    const item: LibraryItem = {
+      id: promotedId,
+      title: name,
+      primaryType: "document",
+      content: target?.excerpt ?? `从文件夹提升的单文件：${input.relativePath}`,
+      tags: [],
+      category: "文档",
+      format: target?.extension === "md" ? "markdown" : "text",
+      source: { kind: "file", label: name, location: input.relativePath },
+      securityLevel: "normal",
+      cloudPolicy: "cloud_allowed",
+      hasSecret: false,
+      saveMode: input.storageMode ?? "managed",
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+    };
+    this.items = [item, ...this.items];
+    if (target) {
+      target.linkedItemId = promotedId;
+    }
+    return { item: cloneItem(item), jobId: this.nextId(), alreadyPromoted: false };
+  }
+
+  async openItemLocation(_input: OpenItemLocationInput): Promise<void> {
+    await this.wait();
+  }
+
   async openMainWindow(): Promise<void> {
     this.onOpenMainWindow?.();
   }
@@ -2395,9 +2774,15 @@ function hybridHit(item: LibraryItem): HybridSearchHit {
     ...(item.source.kind === "url" && item.source.location
       ? { sourceUrl: item.source.location }
       : {}),
+    ...(item.source.kind === "folder" && item.source.location
+      ? { sourceLocation: item.source.location }
+      : {}),
     hasSecret: item.hasSecret,
     ftsRank: 1,
     ...(item.assetPreview ? { assetPreview: { ...item.assetPreview } } : {}),
+    ...(item.folderSummary
+      ? { folderSummary: structuredClone(item.folderSummary) }
+      : {}),
   };
 }
 

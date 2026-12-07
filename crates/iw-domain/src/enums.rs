@@ -97,6 +97,7 @@ info_enum! {
         Audio => "audio",
         Video => "video",
         File => "file",
+        Folder => "folder",
         Other => "other",
     }
 }
@@ -115,6 +116,7 @@ info_enum! {
         Image => "image",
         Audio => "audio",
         Video => "video",
+        Folder => "folder",
     }
 }
 
@@ -140,6 +142,7 @@ info_enum! {
     SourceKind {
         Text => "text",
         File => "file",
+        Folder => "folder",
         Url => "url",
     }
 }
@@ -172,6 +175,7 @@ info_enum! {
     /// The work a job performs.
     JobType {
         ParseDocument => "parse_document",
+        AnalyzeFolder => "analyze_folder",
         EmbedDocument => "embed_document",
         ProcessPipeline => "process_pipeline",
         MemoryBootstrap => "memory_bootstrap",
@@ -225,6 +229,12 @@ pub const JOB_TYPE_SPECS: &[JobTypeSpec] = &[
         subject: JobSubjectType::Item,
         // A parse is the user-requested work itself, so it keeps the neutral
         // priority the capture facade has always passed to `enqueue_in`.
+        priority: 0,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::AnalyzeFolder,
+        subject: JobSubjectType::Item,
         priority: 0,
         worker: true,
     },
@@ -360,7 +370,8 @@ mod tests {
     #[test]
     fn item_type_values() {
         assert_values!(
-            ItemType, "note", "document", "webpage", "image", "audio", "video", "file", "other"
+            ItemType, "note", "document", "webpage", "image", "audio", "video", "file", "folder",
+            "other"
         );
     }
 
@@ -368,7 +379,7 @@ mod tests {
     fn item_format_values() {
         assert_values!(
             ItemFormat, "pdf", "word", "excel", "ppt", "html", "markdown", "json", "text", "image",
-            "audio", "video"
+            "audio", "video", "folder"
         );
     }
 
@@ -384,7 +395,7 @@ mod tests {
 
     #[test]
     fn source_kind_values() {
-        assert_values!(SourceKind, "text", "file", "url");
+        assert_values!(SourceKind, "text", "file", "folder", "url");
     }
 
     #[test]
@@ -410,6 +421,7 @@ mod tests {
         assert_values!(
             JobType,
             "parse_document",
+            "analyze_folder",
             "embed_document",
             "process_pipeline",
             "memory_bootstrap",
@@ -474,13 +486,13 @@ mod tests {
         assert_eq!(error.code(), crate::ErrorCode::ValidationError);
         assert_eq!(
             error.message(),
-            "item_type must be one of: note, document, webpage, image, audio, video, file, other"
+            "item_type must be one of: note, document, webpage, image, audio, video, file, folder, other"
         );
         assert_eq!(error.details()["field"], "item_type");
         assert_eq!(
             error.details()["allowed"],
             serde_json::json!([
-                "note", "document", "webpage", "image", "audio", "video", "file", "other"
+                "note", "document", "webpage", "image", "audio", "video", "file", "folder", "other"
             ])
         );
     }
@@ -498,6 +510,7 @@ mod tests {
             listed,
             vec![
                 "parse_document",
+                "analyze_folder",
                 "embed_document",
                 "process_pipeline",
                 "memory_bootstrap",
@@ -557,11 +570,12 @@ mod tests {
             );
         }
         assert!(JobType::ParseDocument.is_item_job());
+        assert!(JobType::AnalyzeFolder.is_item_job());
         assert!(JobType::EmbedDocument.is_item_job());
         assert!(JobType::ProcessPipeline.is_item_job());
         assert!(JobType::MemoryCleanup.is_memory_job());
         assert!(!JobType::MemoryCleanup.is_item_job());
-        assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 3);
+        assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 4);
         assert_eq!(JobType::ALL.iter().filter(|t| t.is_memory_job()).count(), 4);
     }
 
@@ -609,7 +623,7 @@ mod tests {
             // Exhaustive on purpose: a new variant fails to compile here until
             // its canonical priority is decided.
             let expected = match spec.job_type {
-                JobType::ParseDocument => 0,
+                JobType::ParseDocument | JobType::AnalyzeFolder => 0,
                 JobType::EmbedDocument => limits::DERIVED_JOB_PRIORITY,
                 JobType::ProcessPipeline => limits::PIPELINE_JOB_PRIORITY,
                 JobType::MemoryBootstrap

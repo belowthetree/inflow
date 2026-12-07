@@ -593,6 +593,45 @@ export function createBridgeStub(
       .fn<DesktopBridge["getVectorRebuildProgress"]>()
       .mockResolvedValue({ ...TEST_EMBEDDING_REBUILD_PROGRESS }),
     pickFiles: vi.fn<DesktopBridge["pickFiles"]>().mockResolvedValue([]),
+    pickFolder: vi.fn<DesktopBridge["pickFolder"]>().mockResolvedValue(null),
+    capturePath: vi.fn<DesktopBridge["capturePath"]>(),
+    captureFolder: vi.fn<DesktopBridge["captureFolder"]>(),
+    getFolderSnapshot: vi
+      .fn<DesktopBridge["getFolderSnapshot"]>()
+      .mockImplementation(async (itemId) => ({
+        itemId,
+        rootPath: "E:\\Demo",
+        health: "ok",
+        hasSnapshot: false,
+        totalFiles: 0,
+        totalDirs: 0,
+        totalBytes: 0,
+        indexedFiles: 0,
+        sampledFiles: 0,
+        skippedIgnored: 0,
+        skippedUnreadable: 0,
+        maxDepthReached: 0,
+        techSignals: [],
+        ignoredDirNames: [],
+        recent7dFiles: 0,
+        recent30dFiles: 0,
+        secretFilesSkipped: 0,
+        formatBreakdown: [],
+        topExtensions: [],
+        topSubdirs: [],
+        largestFiles: [],
+        previewImages: [],
+        sampledEntries: [],
+      })),
+    listFolderEntries: vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValue({ snapshotId: "", entries: [], total: 0 }),
+    rescanFolder: vi.fn<DesktopBridge["rescanFolder"]>(),
+    relocateFolder: vi.fn<DesktopBridge["relocateFolder"]>(),
+    promoteFolderFile: vi.fn<DesktopBridge["promoteFolderFile"]>(),
+    openItemLocation: vi
+      .fn<DesktopBridge["openItemLocation"]>()
+      .mockResolvedValue(undefined),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
   };
   return { ...defaults, ...overrides };

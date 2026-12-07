@@ -22,6 +22,16 @@ pub async fn pick_files() -> Result<Vec<String>, IwError> {
         .map_err(|_| IwError::internal("文件选择器异常终止。"))?
 }
 
+/// 打开 Windows 原生文件夹选择对话框（`IFileOpenDialog` + `FOS_PICKFOLDERS`）。
+///
+/// 纯窗口能力：只返回用户显式选择的单个目录绝对路径，取消返回 `None`。
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, IwError> {
+    tauri::async_runtime::spawn_blocking(pick_folder_blocking)
+        .await
+        .map_err(|_| IwError::internal("文件夹选择器异常终止。"))?
+}
+
 #[cfg(windows)]
 fn pick_files_blocking() -> Result<Vec<String>, IwError> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -106,10 +116,75 @@ fn parse_selection(buffer: &[u16]) -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
+fn pick_folder_blocking() -> Result<Option<String>, IwError> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let outcome = (|| -> Result<Option<String>, IwError> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|_| IwError::internal("无法打开系统文件夹选择器。"))?;
+            let current_opts = dialog
+                .GetOptions()
+                .map_err(|_| IwError::internal("无法读取文件夹选择器选项。"))?;
+            dialog
+                .SetOptions(
+                    current_opts
+                        | FOS_PICKFOLDERS
+                        | FOS_FORCEFILESYSTEM
+                        | FOS_PATHMUSTEXIST
+                        | FOS_NOCHANGEDIR,
+                )
+                .map_err(|_| IwError::internal("无法配置文件夹选择器。"))?;
+            let title: Vec<u16> = "选择要收入 InfoWorld 的文件夹\0".encode_utf16().collect();
+            let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+            match dialog.Show(None) {
+                Ok(()) => {}
+                Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+                Err(_) => return Ok(None),
+            }
+            let result = dialog
+                .GetResult()
+                .map_err(|_| IwError::internal("无法读取所选文件夹。"))?;
+            let raw_path: PWSTR = result
+                .GetDisplayName(SIGDN_FILESYSPATH)
+                .map_err(|_| IwError::internal("无法解析所选文件夹路径。"))?;
+            let selected = raw_path
+                .to_string()
+                .map_err(|_| IwError::internal("文件夹路径包含非法字符。"))?;
+            CoTaskMemFree(Some(raw_path.0.cast()));
+            let trimmed = selected.trim().to_owned();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        })();
+        if com_hr.is_ok() {
+            CoUninitialize();
+        }
+        outcome
+    }
+}
+
 #[cfg(not(windows))]
 fn pick_files_blocking() -> Result<Vec<String>, IwError> {
     Err(IwError::unsupported_operation(
         "当前平台不支持本机文件选择器。",
+    ))
+}
+
+#[cfg(not(windows))]
+fn pick_folder_blocking() -> Result<Option<String>, IwError> {
+    Err(IwError::unsupported_operation(
+        "当前平台不支持本机文件夹选择器。",
     ))
 }
 

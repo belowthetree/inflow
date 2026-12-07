@@ -35,6 +35,8 @@ export interface SearchHomePageProps {
   fileDropMessage: string | null;
   fileDropError: string | null;
   onPickFiles: () => void;
+  onPickFolder?: () => void;
+  onJobsMutated?: () => void;
   onCaptureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   onSelectHit: (hit: HybridSearchHit) => void;
@@ -99,6 +101,8 @@ export function SearchHomePage({
   fileDropMessage,
   fileDropError,
   onPickFiles,
+  onPickFolder,
+  onJobsMutated,
   onCaptureText,
   onCaptureSecret,
   onSelectHit,
@@ -179,6 +183,7 @@ export function SearchHomePage({
           fileDropMessage={fileDropMessage}
           fileDropError={fileDropError}
           onPickFiles={onPickFiles}
+          onPickFolder={onPickFolder}
           onCaptureText={onCaptureText}
           onCaptureSecret={onCaptureSecret}
           agentPending={workspace.agent.pending}
@@ -308,6 +313,8 @@ export function SearchHomePage({
             fileDropMessage={fileDropMessage}
             fileDropError={fileDropError}
             onPickFiles={onPickFiles}
+            onPickFolder={onPickFolder}
+            onJobsMutated={onJobsMutated}
           />
         </div>
       ) : null}

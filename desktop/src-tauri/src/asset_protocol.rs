@@ -13,21 +13,43 @@ use iw_core::{ErrorCode, IwCore, IwError};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, UriSchemeContext, UriSchemeResponder};
 
-/// Parse `/<item_id>/<asset_id>` and optional `?thumb=1` from the URI path/query.
-pub(crate) fn parse_asset_uri(uri: &tauri::http::Uri) -> Option<(String, String, bool)> {
+/// Parsed `iw-asset://` preview request target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AssetUriTarget {
+    ItemAsset {
+        item_id: String,
+        asset_id: String,
+        thumb: bool,
+    },
+    FolderEntry {
+        item_id: String,
+        entry_id: String,
+        thumb: bool,
+    },
+}
+
+/// Parse `/<item_id>/<asset_id>` or `/folder-entry/<item_id>/<entry_id>` and optional `?thumb=1`.
+pub(crate) fn parse_asset_uri(uri: &tauri::http::Uri) -> Option<AssetUriTarget> {
     let path = uri.path().trim_matches('/');
-    let mut segments = path.split('/').filter(|part| !part.is_empty());
-    let item_id = segments.next()?.to_owned();
-    let asset_id = segments.next()?.to_owned();
-    if segments.next().is_some() {
-        return None;
-    }
+    let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let thumb = uri.query().is_some_and(|query| {
         query
             .split('&')
             .any(|pair| pair == "thumb=1" || pair == "thumb=true")
     });
-    Some((item_id, asset_id, thumb))
+    match segments.as_slice() {
+        [item_id, asset_id] => Some(AssetUriTarget::ItemAsset {
+            item_id: (*item_id).to_owned(),
+            asset_id: (*asset_id).to_owned(),
+            thumb,
+        }),
+        ["folder-entry", item_id, entry_id] => Some(AssetUriTarget::FolderEntry {
+            item_id: (*item_id).to_owned(),
+            entry_id: (*entry_id).to_owned(),
+            thumb,
+        }),
+        _ => None,
+    }
 }
 
 /// Handle an asynchronous `iw-asset://` request off the main UI thread.
@@ -59,12 +81,26 @@ pub(crate) fn build_asset_response(
     uri: &tauri::http::Uri,
     range_header: Option<&str>,
 ) -> Response<Vec<u8>> {
-    let Some((item_id, asset_id, thumb)) = parse_asset_uri(uri) else {
+    let Some(target) = parse_asset_uri(uri) else {
         return plain_error(StatusCode::BAD_REQUEST, "invalid asset uri");
     };
-    let asset = match core.resolve_local_asset(&item_id, &asset_id) {
-        Ok(asset) => asset,
-        Err(error) => return map_core_error(&error),
+    let (asset, thumb) = match target {
+        AssetUriTarget::ItemAsset {
+            item_id,
+            asset_id,
+            thumb,
+        } => match core.resolve_local_asset(&item_id, &asset_id) {
+            Ok(asset) => (asset, thumb),
+            Err(error) => return map_core_error(&error),
+        },
+        AssetUriTarget::FolderEntry {
+            item_id,
+            entry_id,
+            thumb,
+        } => match core.resolve_folder_entry_asset(&item_id, &entry_id) {
+            Ok(asset) => (asset, thumb),
+            Err(error) => return map_core_error(&error),
+        },
     };
 
     if thumb && asset.preview_kind == "image" {
@@ -180,13 +216,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_asset_uri_accepts_two_segments_and_thumb_flag() {
+    fn parse_asset_uri_accepts_item_asset_and_folder_entry_shapes() {
         let uri: tauri::http::Uri = "iw-asset://localhost/item-1/asset-2?thumb=1"
             .parse()
             .expect("uri");
         assert_eq!(
             parse_asset_uri(&uri),
-            Some(("item-1".to_owned(), "asset-2".to_owned(), true))
+            Some(AssetUriTarget::ItemAsset {
+                item_id: "item-1".to_owned(),
+                asset_id: "asset-2".to_owned(),
+                thumb: true,
+            })
+        );
+
+        let folder_uri: tauri::http::Uri =
+            "iw-asset://localhost/folder-entry/item-1/entry-2?thumb=1"
+                .parse()
+                .expect("folder uri");
+        assert_eq!(
+            parse_asset_uri(&folder_uri),
+            Some(AssetUriTarget::FolderEntry {
+                item_id: "item-1".to_owned(),
+                entry_id: "entry-2".to_owned(),
+                thumb: true,
+            })
         );
 
         let extra: tauri::http::Uri = "iw-asset://localhost/item-1/asset-2/extra"

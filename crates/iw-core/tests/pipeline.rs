@@ -236,7 +236,7 @@ fn pipeline_runs_without_a_model_and_records_four_stages() {
     assert_eq!(pipeline.status, "succeeded");
     assert_eq!(pipeline.outcome.as_deref(), Some("completed"));
     assert!(pipeline.error_code.is_none());
-    assert_eq!(pipeline.stages.len(), 4, "all four stages are recorded");
+    assert_eq!(pipeline.stages.len(), 5, "all five stages are recorded");
     let stage_ids: Vec<&str> = pipeline
         .stages
         .iter()
@@ -248,7 +248,8 @@ fn pipeline_runs_without_a_model_and_records_four_stages() {
             "semantic_classification",
             "relation_build",
             "narrative_update",
-            "semantic_index"
+            "semantic_index",
+            "folder_synthesis"
         ]
     );
 
@@ -422,7 +423,7 @@ fn pipeline_settings_round_trip_and_strict_validation() {
         .expect("read the pipeline settings");
     assert_eq!(initial.settings.version, 1);
     assert!(initial.settings.enabled);
-    assert_eq!(initial.settings.stages.len(), 4);
+    assert_eq!(initial.settings.stages.len(), 5);
     let definition_stage_ids: Vec<&str> = initial
         .definitions
         .iter()
@@ -434,7 +435,8 @@ fn pipeline_settings_round_trip_and_strict_validation() {
             "semantic_classification",
             "relation_build",
             "narrative_update",
-            "semantic_index"
+            "semantic_index",
+            "folder_synthesis"
         ]
     );
     assert_eq!(
@@ -443,7 +445,7 @@ fn pipeline_settings_round_trip_and_strict_validation() {
             .iter()
             .map(|definition| definition.ordinal)
             .collect::<Vec<_>>(),
-        vec![10, 20, 30, 40]
+        vec![10, 20, 30, 40, 50]
     );
     assert!(initial.definitions.iter().any(|definition| definition
         .options
@@ -592,7 +594,7 @@ fn pipeline_settings_round_trip_and_strict_validation() {
         .stages
         .iter()
         .all(|stage| !stage.enabled));
-    assert_eq!(fail_closed.definitions.len(), 4);
+    assert_eq!(fail_closed.definitions.len(), 5);
 }
 
 #[test]

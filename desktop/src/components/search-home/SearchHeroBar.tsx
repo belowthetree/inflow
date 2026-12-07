@@ -36,6 +36,7 @@ export interface SearchHeroBarProps {
   fileDropMessage: string | null;
   fileDropError: string | null;
   onPickFiles: () => void;
+  onPickFolder?: () => void;
   onCaptureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   agentPending: boolean;
@@ -49,6 +50,7 @@ const SEARCH_MODES: Array<{ id: SearchMode; label: string; hint: string }> = [
 
 const FORMAT_OPTIONS: Array<{ id: string; label: string }> = [
   { id: "", label: "全部格式" },
+  { id: "folder", label: "文件夹" },
   { id: "markdown", label: "Markdown" },
   { id: "pdf", label: "PDF" },
   { id: "word", label: "Word" },
@@ -93,6 +95,7 @@ export function SearchHeroBar({
   fileDropMessage,
   fileDropError,
   onPickFiles,
+  onPickFolder,
   onCaptureText,
   onCaptureSecret,
   agentPending,
@@ -339,8 +342,18 @@ export function SearchHeroBar({
               >
                 {picking ? "选择中…" : "选择文件…"}
               </button>
+              {onPickFolder ? (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={picking}
+                  onClick={onPickFolder}
+                >
+                  {picking ? "选择中…" : "选择文件夹…"}
+                </button>
+              ) : null}
               <p className="file-drop-hint">
-                或直接将 PDF、Word、Excel、PPT、图片或音视频拖入窗口
+                或直接将文档、图片、音视频或本地文件夹拖入窗口
               </p>
             </div>
           ) : null}

@@ -1,6 +1,6 @@
-//! The current v7 schema (plan §7, `docs/pipeline-narrative-design.md`, the
-//! semantic entity index, the item-level vectors, the password vault and the
-//! Search-First history & Agent presentation layer).
+//! The current v8 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! semantic entity index, the item-level vectors, the password vault, the
+//! Search-First history & Agent presentation layer, and folder snapshots/trees).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -21,7 +21,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 7;
+pub const SCHEMA_VERSION: i32 = 8;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -313,6 +313,105 @@ pub(crate) const SEARCH_HISTORY_DDL: &str = "
         ON search_history(pinned DESC, updated_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_search_history_session
         ON search_history(session_id);
+";
+
+/// Folder capture snapshots and indexed directory trees, introduced in schema v8.
+///
+/// Folders are stored as first-class reference items (`sources.kind = 'folder'`)
+/// without duplicating file bytes into `objects/`. Each analyzed revision writes
+/// one `folder_snapshots` row plus bounded `folder_entries` rows supporting
+/// lazy tree navigation, representative preview images and optional promotion of
+/// individual child files into standalone items (`linked_item_id`).
+pub(crate) const FOLDER_SNAPSHOTS_DDL: &str = "
+    CREATE INDEX IF NOT EXISTS idx_sources_kind_uri
+        ON sources(kind, uri_or_path);
+
+    CREATE TABLE IF NOT EXISTS folder_snapshots (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        root_path TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        folder_kind TEXT NOT NULL,
+        scan_status TEXT NOT NULL,
+        total_files INTEGER NOT NULL DEFAULT 0,
+        total_dirs INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        indexed_files INTEGER NOT NULL DEFAULT 0,
+        sampled_files INTEGER NOT NULL DEFAULT 0,
+        skipped_ignored INTEGER NOT NULL DEFAULT 0,
+        skipped_unreadable INTEGER NOT NULL DEFAULT 0,
+        max_depth_reached INTEGER NOT NULL DEFAULT 0,
+        latest_mtime INTEGER,
+        stats_json TEXT NOT NULL DEFAULT '{}',
+        analysis_json TEXT,
+        diff_json TEXT,
+        scanned_at INTEGER NOT NULL,
+        UNIQUE (item_id, revision),
+        CHECK (length(id) = 36),
+        CHECK (length(item_id) = 36),
+        CHECK (revision >= 1),
+        CHECK (length(fingerprint) = 64),
+        CHECK (folder_kind IN (
+            'code_repo', 'docs_collection', 'media_library',
+            'data_workspace', 'mixed', 'empty'
+        )),
+        CHECK (scan_status IN ('complete', 'truncated', 'partial_error')),
+        CHECK (total_files >= 0),
+        CHECK (total_dirs >= 0),
+        CHECK (total_bytes >= 0),
+        CHECK (indexed_files >= 0),
+        CHECK (sampled_files >= 0),
+        CHECK (skipped_ignored >= 0),
+        CHECK (skipped_unreadable >= 0),
+        CHECK (max_depth_reached >= 0),
+        CHECK (json_valid(stats_json)),
+        CHECK (analysis_json IS NULL OR json_valid(analysis_json)),
+        CHECK (diff_json IS NULL OR json_valid(diff_json))
+    );
+    CREATE INDEX IF NOT EXISTS idx_folder_snapshots_item
+        ON folder_snapshots(item_id, revision DESC, scanned_at DESC);
+
+    CREATE TABLE IF NOT EXISTS folder_entries (
+        id TEXT PRIMARY KEY NOT NULL,
+        snapshot_id TEXT NOT NULL REFERENCES folder_snapshots(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        parent_path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        entry_kind TEXT NOT NULL,
+        extension TEXT,
+        format_family TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        child_count INTEGER NOT NULL DEFAULT 0,
+        mtime INTEGER,
+        depth INTEGER NOT NULL DEFAULT 0,
+        importance_rank INTEGER NOT NULL DEFAULT 0,
+        sample_status TEXT NOT NULL DEFAULT 'not_sampled',
+        excerpt TEXT,
+        linked_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        UNIQUE (snapshot_id, relative_path),
+        CHECK (length(id) = 36),
+        CHECK (length(snapshot_id) = 36),
+        CHECK (length(item_id) = 36),
+        CHECK (length(relative_path) >= 1),
+        CHECK (length(name) >= 1),
+        CHECK (entry_kind IN ('dir', 'file')),
+        CHECK (size_bytes >= 0),
+        CHECK (child_count >= 0),
+        CHECK (depth >= 0),
+        CHECK (sample_status IN (
+            'not_sampled', 'sampled', 'skipped_secret',
+            'skipped_binary', 'skipped_too_large', 'parse_failed'
+        )),
+        CHECK (linked_item_id IS NULL OR length(linked_item_id) = 36)
+    );
+    CREATE INDEX IF NOT EXISTS idx_folder_entries_parent
+        ON folder_entries(snapshot_id, parent_path, entry_kind, name);
+    CREATE INDEX IF NOT EXISTS idx_folder_entries_item_path
+        ON folder_entries(item_id, relative_path);
+    CREATE INDEX IF NOT EXISTS idx_folder_entries_linked
+        ON folder_entries(linked_item_id) WHERE linked_item_id IS NOT NULL;
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -1038,7 +1137,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
         CHECK (index_generation IS NULL OR index_generation > 0),
         CHECK (embedding_generation IS NULL OR embedding_generation > 0),
         CHECK (
-            type NOT IN ('parse_document', 'embed_document', 'process_pipeline')
+            type NOT IN ('parse_document', 'analyze_folder', 'embed_document', 'process_pipeline')
             OR (subject_type = 'item' AND item_id IS NOT NULL AND subject_id = item_id)
         ),
         CHECK (
@@ -1076,6 +1175,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     ITEM_VECTORS_DDL,
     SECRETS_DDL,
     SEARCH_HISTORY_DDL,
+    FOLDER_SNAPSHOTS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1122,4 +1222,6 @@ pub const TABLES: &[&str] = &[
     "item_vectors",
     "secrets",
     "search_history",
+    "folder_snapshots",
+    "folder_entries",
 ];

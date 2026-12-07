@@ -311,7 +311,11 @@ impl Db {
             .busy_timeout(self.busy_timeout)
             .map_err(|error| self.map_error("failed to configure a read connection", &error))?;
         connection
-            .execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON")
+            .execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 PRAGMA query_only = ON;
+                 PRAGMA temp_store = MEMORY;",
+            )
             .map_err(|error| self.map_error("failed to configure a read connection", &error))?;
         Ok(connection)
     }
@@ -357,7 +361,8 @@ fn configure(connection: &Connection, busy_timeout: Duration) -> Result<()> {
         .execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA synchronous = FULL;
-             PRAGMA wal_autocheckpoint = 1000;",
+             PRAGMA wal_autocheckpoint = 1000;
+             PRAGMA temp_store = MEMORY;",
         )
         .map_err(|error| storage("failed to configure SQLite pragmas", &error))?;
     // `PRAGMA journal_mode` returns a row, so it cannot go through execute_batch.
@@ -423,9 +428,11 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // embedding table; v4 → v5 adds item-level vectors; v5 → v6 adds the
     // password-vault `secrets` table; v6 → v7 adds `search_history` (with
     // one-time backfill from existing `agent_sessions`) and the nullable
-    // `agent_messages.presentation_json` column. One immediate transaction
-    // serialises concurrent openers; IF NOT EXISTS makes an opener that read
-    // the old version before waiting harmless, and no existing row is rewritten.
+    // `agent_messages.presentation_json` column; v7 → v8 adds
+    // `folder_snapshots` and `folder_entries` for reference-mode folder items.
+    // One immediate transaction serialises concurrent openers; IF NOT EXISTS
+    // makes an opener that read the old version before waiting harmless, and no
+    // existing row is rewritten.
     if version < schema::SCHEMA_VERSION {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -448,6 +455,9 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         transaction
             .execute_batch(schema::SEARCH_HISTORY_DDL)
             .map_err(|error| storage("failed to create the search_history table", &error))?;
+        transaction
+            .execute_batch(schema::FOLDER_SNAPSHOTS_DDL)
+            .map_err(|error| storage("failed to create the folder snapshot tables", &error))?;
         ensure_agent_message_presentation_column(&transaction)?;
         if version < 7 {
             backfill_agent_sessions_into_search_history(&transaction)?;

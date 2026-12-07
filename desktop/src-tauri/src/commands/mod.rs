@@ -15,6 +15,7 @@
 
 pub mod agent;
 pub mod embedding;
+pub mod folder;
 pub mod history;
 pub mod jobs;
 pub mod library;

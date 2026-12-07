@@ -1,10 +1,19 @@
 import { useState } from "react";
 import type { LibraryItem } from "../bridge/types";
-import { formatLabel, ITEM_TYPE_LABELS } from "../bridge/types";
+import {
+  FOLDER_KIND_LABELS,
+  formatLabel,
+  ITEM_TYPE_LABELS,
+} from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
+import { formatAssetSize } from "../lib/assetUrl";
 import { formatShortDate, makeSnippet } from "../lib/format";
 import { EmptyState } from "./EmptyState";
 import { ErrorNotice } from "./ErrorNotice";
+import {
+  FolderCompositionBar,
+  formatPathTail,
+} from "./presenters/formatRegistry";
 import type { ListState } from "../hooks/useLibrary";
 
 interface ItemListProps {
@@ -126,6 +135,21 @@ export function ItemList({
             deleteError?.id === item.id ? deleteError.message : null;
           const confirmId = `item-delete-confirm-${item.id}`;
           const itemFormat = formatLabel(item.format);
+          const isFolder =
+            item.primaryType === "folder" ||
+            item.format === "folder" ||
+            item.source.kind === "folder";
+          const folderSummary = isFolder ? item.folderSummary ?? null : null;
+          const folderKindLabel = folderSummary
+            ? (FOLDER_KIND_LABELS[folderSummary.folderKind] ??
+              folderSummary.folderKind)
+            : null;
+          const folderPathTail = isFolder
+            ? formatPathTail(item.source.location)
+            : null;
+          const snippetText = isFolder
+            ? folderSummary?.overview || makeSnippet(item.content)
+            : makeSnippet(item.content);
           return (
             <li
               key={item.id}
@@ -172,9 +196,40 @@ export function ItemList({
                   </span>
                 </span>
                 <span className="item-card-title">{item.title}</span>
-                <span className="item-card-snippet">
-                  {makeSnippet(item.content)}
-                </span>
+                {isFolder ? (
+                  <span className="item-card-folder-row">
+                    {folderSummary ? (
+                      <span className="item-card-folder-scale">
+                        {folderKindLabel ? `${folderKindLabel} · ` : ""}
+                        {folderSummary.totalFiles} 文件 ·{" "}
+                        {folderSummary.totalDirs} 目录 ·{" "}
+                        {formatAssetSize(folderSummary.totalBytes)}
+                      </span>
+                    ) : (
+                      <span className="item-card-folder-analyzing">
+                        <span
+                          className="folder-status-dot is-analyzing"
+                          aria-hidden="true"
+                        />
+                        目录分析中…
+                      </span>
+                    )}
+                    {folderPathTail ? (
+                      <span
+                        className="item-card-folder-path"
+                        title={item.source.location ?? undefined}
+                      >
+                        {folderPathTail}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+                <span className="item-card-snippet">{snippetText}</span>
+                {folderSummary ? (
+                  <FolderCompositionBar
+                    breakdown={folderSummary.formatBreakdown}
+                  />
+                ) : null}
                 {item.category || itemFormat ? (
                   <span className="item-card-meta">
                     {item.category ? (

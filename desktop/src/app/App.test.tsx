@@ -455,9 +455,14 @@ describe("App Search-First 主窗口", () => {
       updatedAt: "2026-11-26T12:00:00.000000+00:00",
       revision: 1,
     };
-    const captureFile = vi
-      .fn<DesktopBridge["captureFile"]>()
-      .mockResolvedValue({ item: selectedFile, jobId: "job-1" });
+    const capturePath = vi
+      .fn<DesktopBridge["capturePath"]>()
+      .mockResolvedValue({
+        kind: "file",
+        item: selectedFile,
+        jobId: "job-1",
+        deduplicated: false,
+      });
     const listCategories = vi
       .fn<DesktopBridge["listCategories"]>()
       .mockResolvedValue([]);
@@ -469,7 +474,7 @@ describe("App Search-First 主窗口", () => {
         persistence: true,
         description: "测试文件选择器",
       },
-      captureFile,
+      capturePath,
       listCategories,
       pickFiles: vi
         .fn<DesktopBridge["pickFiles"]>()
@@ -491,7 +496,7 @@ describe("App Search-First 主窗口", () => {
 
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
-    expect(captureFile).toHaveBeenCalledWith("C:\\docs\\report.pdf");
+    expect(capturePath).toHaveBeenCalledWith("C:\\docs\\report.pdf");
     expect(
       await screen.findByRole("dialog", { name: "任务中心" }),
     ).toBeInTheDocument();

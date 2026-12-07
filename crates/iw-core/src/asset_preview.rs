@@ -10,12 +10,14 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use iw_domain::enums::StorageMode;
+use iw_domain::enums::{SourceKind, StorageMode};
 use iw_domain::ids::{AssetId, ItemId};
 use iw_domain::models::Asset;
 use iw_domain::{ErrorCode, IwError, Result};
+use iw_storage::folders::{self, FolderEntryKind, FolderSampleStatus};
 use iw_storage::objects::ObjectStore;
 use iw_storage::repositories;
+use sha2::{Digest, Sha256};
 
 use crate::core::IwCore;
 use crate::dto::AssetPreviewMeta;
@@ -188,6 +190,99 @@ impl IwCore {
             original_name: asset.original_name().to_owned(),
             sha256: asset.sha256().to_owned(),
             preview_kind: preview_kind_for_mime(asset.mime_type()).to_owned(),
+        })
+    }
+
+    /// Resolve a previewable raster image inside a captured folder strictly by
+    /// `(item_id, entry_id)` UUIDs — never caller-supplied filesystem paths.
+    ///
+    /// Rejects non-images (including SVG/HTML), secret-flagged files, symlinks,
+    /// path traversal outside the captured folder root, and soft-deleted items.
+    pub fn resolve_folder_entry_asset(
+        &self,
+        raw_item_id: &str,
+        raw_entry_id: &str,
+    ) -> Result<ResolvedLocalAsset> {
+        let item_id = ItemId::parse(raw_item_id, "item_id")?;
+        let entry_uuid = uuid::Uuid::parse_str(raw_entry_id.trim())
+            .map_err(|_| IwError::validation("entry_id", "entry_id must be a canonical UUID"))?;
+        let entry_id = entry_uuid.hyphenated().to_string();
+
+        let db = self.db_handle();
+        let (entry, root_path) = db.snapshot(|conn| {
+            let Some(_item) = repositories::get_item(conn, item_id, false)? else {
+                return Err(IwError::item_not_found(item_id));
+            };
+            let entry = folders::get_entry_by_id(conn, &entry_id)?
+                .ok_or_else(|| IwError::new(ErrorCode::ItemNotFound, "folder entry not found"))?;
+            if entry.item_id != item_id {
+                return Err(IwError::new(ErrorCode::ItemNotFound, "folder entry not found"));
+            }
+            let sources = repositories::sources_for_item(conn, item_id)?;
+            let root = sources
+                .into_iter()
+                .find(|source| source.kind() == SourceKind::Folder)
+                .map(|source| source.uri().to_owned())
+                .ok_or_else(|| {
+                    IwError::new(ErrorCode::FilesystemError, "folder source path is missing")
+                })?;
+            Ok((entry, root))
+        })?;
+
+        if entry.entry_kind != FolderEntryKind::File
+            || entry.sample_status == FolderSampleStatus::SkippedSecret
+        {
+            return Err(IwError::security_violation(
+                "folder entry is not eligible for media preview",
+            ));
+        }
+
+        let mime_type = match entry
+            .extension
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            Some("bmp") => "image/bmp",
+            _ => {
+                return Err(IwError::security_violation(
+                    "folder entry file type is not allowed for direct preview",
+                ));
+            }
+        };
+
+        let target = crate::folder::resolve_validated_child_path(
+            Path::new(&root_path),
+            &entry.relative_path,
+        )?;
+        let meta = fs::symlink_metadata(&target).map_err(|_| {
+            IwError::new(ErrorCode::FilesystemError, "referenced file is unavailable")
+        })?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(IwError::security_violation(
+                "folder entry target must be a regular file",
+            ));
+        }
+        let size_bytes = meta.len();
+        let mtime_micros = entry.mtime.map_or(0, |ts| ts.timestamp_micros());
+        let cache_key = format!(
+            "{:x}",
+            Sha256::digest(format!("folder:{entry_id}:{size_bytes}:{mtime_micros}").as_bytes())
+        );
+
+        Ok(ResolvedLocalAsset {
+            item_id: item_id.to_string(),
+            asset_id: entry_id,
+            path: target,
+            mime_type: mime_type.to_owned(),
+            size_bytes,
+            original_name: entry.name,
+            sha256: cache_key,
+            preview_kind: "image".to_owned(),
         })
     }
 

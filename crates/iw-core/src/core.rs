@@ -86,7 +86,10 @@ use iw_memory::{
     MemoryBootstrapHandler, MemoryCleanupHandler, MemoryRebuildHandler, MemoryService,
     MemoryVerifyHandler,
 };
-use iw_parsing::{build_worker_registry, classify_item, load_settings, ParseHandler, TextChunker};
+use iw_parsing::{
+    build_worker_registry, classify_item, load_settings, AnalyzeFolderHandler, ParseHandler,
+    TextChunker,
+};
 use iw_pipeline::store;
 use iw_pipeline::{PipelineHandler, PipelineRegistry};
 use iw_rag::{load_rag_settings, EmbedHandler, EmbeddingProvider, EmbeddingSettings};
@@ -137,6 +140,9 @@ const UNKNOWN_SOURCE_LABEL: &str = "未知来源";
 
 /// File source label when neither the asset nor the path yields a name.
 const FILE_SOURCE_LABEL: &str = "本地文件";
+
+/// Folder source label when the path yields no directory name.
+const FOLDER_SOURCE_LABEL: &str = "本地文件夹";
 
 /// URL source label when the URI has no host.
 const URL_SOURCE_LABEL: &str = "网页链接";
@@ -653,6 +659,19 @@ impl IwCore {
             };
             let mut item = library_item(&detail);
             item.has_secret = !vault::items_with_secret(connection, &[item_id])?.is_empty();
+            if detail.item().primary_type() == ItemType::Folder {
+                let folder_snaps =
+                    iw_storage::folders::latest_snapshots_for_items(connection, &[item_id])?;
+                let mut summaries = HashMap::new();
+                summaries.insert(
+                    detail.item().id(),
+                    detail.item().summary().map(str::to_owned),
+                );
+                let mut slice = [item];
+                crate::folder::apply_folder_summaries(&mut slice, &folder_snaps, &summaries);
+                let [enriched] = slice;
+                item = enriched;
+            }
             Ok(Some(item))
         })?;
         item.ok_or_else(|| IwError::internal("the updated item could not be read back"))
@@ -1165,14 +1184,26 @@ impl IwCore {
             // ownership lookup is one more batched query, never one per row.
             let details = repositories::item_details(connection, &ids, include_deleted)?;
             let with_secret = vault::items_with_secret(connection, &ids)?;
-            Ok(details
+            let folder_ids: Vec<ItemId> = details
+                .iter()
+                .filter(|detail| detail.item().primary_type() == ItemType::Folder)
+                .map(|detail| detail.item().id())
+                .collect();
+            let folder_snaps = iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let summaries: HashMap<ItemId, Option<String>> = details
+                .iter()
+                .map(|detail| (detail.item().id(), detail.item().summary().map(str::to_owned)))
+                .collect();
+            let mut projected: Vec<LibraryItem> = details
                 .iter()
                 .map(|detail| {
                     let mut item = library_item(detail);
                     item.has_secret = with_secret.contains(&detail.item().id());
                     item
                 })
-                .collect())
+                .collect();
+            crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
+            Ok(projected)
         })
     }
 
@@ -1260,12 +1291,22 @@ impl IwCore {
             }
 
             let details = repositories::item_details(connection, &ordered, false)?;
+            let folder_ids: Vec<ItemId> = details
+                .iter()
+                .filter(|detail| detail.item().primary_type() == ItemType::Folder)
+                .map(|detail| detail.item().id())
+                .collect();
+            let folder_snaps = iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let summaries: HashMap<ItemId, Option<String>> = details
+                .iter()
+                .map(|detail| (detail.item().id(), detail.item().summary().map(str::to_owned)))
+                .collect();
             let mut by_id: HashMap<ItemId, ItemDetail> = details
                 .into_iter()
                 .map(|detail| (detail.item().id(), detail))
                 .collect();
             let with_secret = vault::items_with_secret(connection, &ordered)?;
-            Ok(ordered
+            let mut projected: Vec<LibraryItem> = ordered
                 .iter()
                 .filter_map(|item_id| {
                     let detail = by_id.remove(item_id)?;
@@ -1273,7 +1314,9 @@ impl IwCore {
                     item.has_secret = with_secret.contains(item_id);
                     Some(item)
                 })
-                .collect())
+                .collect();
+            crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
+            Ok(projected)
         })?;
         self.record_search_event(query, filters);
         Ok(items)
@@ -1307,14 +1350,26 @@ impl IwCore {
             // ownership lookup is one more batched query, never one per row.
             let details = repositories::item_details(connection, &ids, false)?;
             let with_secret = vault::items_with_secret(connection, &ids)?;
-            Ok(details
+            let folder_ids: Vec<ItemId> = details
+                .iter()
+                .filter(|detail| detail.item().primary_type() == ItemType::Folder)
+                .map(|detail| detail.item().id())
+                .collect();
+            let folder_snaps = iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let summaries: HashMap<ItemId, Option<String>> = details
+                .iter()
+                .map(|detail| (detail.item().id(), detail.item().summary().map(str::to_owned)))
+                .collect();
+            let mut projected: Vec<LibraryItem> = details
                 .iter()
                 .map(|detail| {
                     let mut item = library_item(detail);
                     item.has_secret = with_secret.contains(&detail.item().id());
                     item
                 })
-                .collect())
+                .collect();
+            crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
+            Ok(projected)
         })
     }
 
@@ -1370,6 +1425,19 @@ impl IwCore {
             };
             let mut item = library_item(&detail);
             item.has_secret = !vault::items_with_secret(connection, &[item_id])?.is_empty();
+            if detail.item().primary_type() == ItemType::Folder {
+                let folder_snaps =
+                    iw_storage::folders::latest_snapshots_for_items(connection, &[item_id])?;
+                let mut summaries = HashMap::new();
+                summaries.insert(
+                    detail.item().id(),
+                    detail.item().summary().map(str::to_owned),
+                );
+                let mut slice = [item];
+                crate::folder::apply_folder_summaries(&mut slice, &folder_snaps, &summaries);
+                let [enriched] = slice;
+                item = enriched;
+            }
             Ok(Some(item))
         })?;
         if let Some(item) = &item {
@@ -1504,6 +1572,10 @@ impl WorkerHandlers {
                     self.objects.clone(),
                     Arc::new(registry),
                 )?;
+                Ok(Arc::new(handler))
+            }
+            JobType::AnalyzeFolder => {
+                let handler = AnalyzeFolderHandler::try_new(Arc::clone(&self.db))?;
                 Ok(Arc::new(handler))
             }
             JobType::EmbedDocument => {
@@ -2189,12 +2261,16 @@ fn clean_optional(value: Option<String>, field: &str) -> Result<Option<String>> 
     Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
+pub(crate) fn project_library_item(detail: &ItemDetail) -> LibraryItem {
+    library_item(detail)
+}
+
 /// Map one aggregate detail to the wire DTO shared with the desktop.
 ///
 /// The mapping mirrors the legacy desktop bridge: `content` is the
 /// latest-revision canonical text (or `""` when no document exists), the first
 /// source decides `kind`/`label`/`location`, and the first asset decides
-/// `saveMode` (`inline` when there is none).
+/// `saveMode` (`inline` when there is none, `reference` for folder sources).
 fn library_item(detail: &ItemDetail) -> LibraryItem {
     let item = detail.item();
     LibraryItem {
@@ -2213,6 +2289,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         has_secret: false,
         save_mode: save_mode(detail),
         asset_preview: crate::asset_preview::best_asset_preview(detail.assets()),
+        folder_summary: None,
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),
@@ -2359,6 +2436,10 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
             .map(|asset| asset.original_name().to_owned())
             .or_else(|| location.as_deref().and_then(file_name))
             .unwrap_or_else(|| FILE_SOURCE_LABEL.to_owned()),
+        SourceKind::Folder => location
+            .as_deref()
+            .and_then(file_name)
+            .unwrap_or_else(|| FOLDER_SOURCE_LABEL.to_owned()),
         SourceKind::Url => location
             .as_deref()
             .map(url_label)
@@ -2372,12 +2453,20 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
     }
 }
 
-/// How the original bytes are retained; without an asset the item is inline.
+/// How the original bytes are retained; folder sources stay `reference`, and
+/// items without an asset are `inline`.
 fn save_mode(detail: &ItemDetail) -> StorageMode {
-    detail
-        .assets()
+    if let Some(asset) = detail.assets().first() {
+        return asset.storage_mode();
+    }
+    if detail
+        .sources()
         .first()
-        .map_or(StorageMode::Inline, |asset| asset.storage_mode())
+        .is_some_and(|source| source.kind() == SourceKind::Folder)
+    {
+        return StorageMode::Reference;
+    }
+    StorageMode::Inline
 }
 
 /// The last non-empty path segment of `uri`.
@@ -2472,6 +2561,7 @@ mod tests {
             worker,
             vec![
                 JobType::ParseDocument,
+                JobType::AnalyzeFolder,
                 JobType::EmbedDocument,
                 JobType::ProcessPipeline,
                 JobType::MemoryBootstrap,
@@ -2481,7 +2571,7 @@ mod tests {
             ],
             "the registered set and order must stay stable"
         );
-        assert_eq!(worker.len(), 7);
+        assert_eq!(worker.len(), 8);
         assert_eq!(
             worker.len(),
             JobType::ALL.len(),

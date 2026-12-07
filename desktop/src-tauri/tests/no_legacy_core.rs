@@ -16,12 +16,14 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 70] = [
+const COMMANDS: [&str; 79] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
     "agent_start",
     "capture_file",
+    "capture_folder",
+    "capture_path",
     "capture_secret",
     "capture_text",
     "cancel_embedding_model_download",
@@ -36,6 +38,7 @@ const COMMANDS: [&str; 70] = [
     "embedding_model_download_progress",
     "get_agent_session",
     "get_embedding_page",
+    "get_folder_snapshot",
     "get_item",
     "get_job_details",
     "get_memory_settings",
@@ -51,6 +54,7 @@ const COMMANDS: [&str; 70] = [
     "job_counts",
     "list_agent_sessions",
     "list_categories",
+    "list_folder_entries",
     "list_jobs",
     "list_models",
     "list_narratives",
@@ -61,13 +65,18 @@ const COMMANDS: [&str; 70] = [
     "memory_read",
     "memory_request_confirmation",
     "narratives_for_item",
+    "open_item_location",
     "open_main_window",
     "parsing_status",
     "pick_files",
+    "pick_folder",
     "pin_search_history",
+    "promote_folder_file",
     "rebuild_vector_index",
     "record_search_history",
     "relations_for_item",
+    "relocate_folder",
+    "rescan_folder",
     "retry_job",
     "reveal_secret",
     "save_embedding_settings",
@@ -89,15 +98,16 @@ const COMMANDS: [&str; 70] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 68;
+const DATA_COMMANDS: usize = 76;
 
-/// The two pure window capabilities: no core state, no blocking core call.
-const WINDOW_COMMANDS: [&str; 2] = ["open_main_window", "pick_files"];
+/// The three pure window capabilities: no core state, no blocking core call.
+const WINDOW_COMMANDS: [&str; 3] = ["open_main_window", "pick_files", "pick_folder"];
 
 /// Every domain module below `src/commands/`.
-const COMMAND_MODULES: [&str; 11] = [
+const COMMAND_MODULES: [&str; 12] = [
     "agent",
     "embedding",
+    "folder",
     "history",
     "jobs",
     "library",

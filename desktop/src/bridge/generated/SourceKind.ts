@@ -3,4 +3,4 @@
 /**
  * Describes where captured information came from.
  */
-export type SourceKind = "text" | "file" | "url";
+export type SourceKind = "text" | "file" | "folder" | "url";

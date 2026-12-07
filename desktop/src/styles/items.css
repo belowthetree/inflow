@@ -118,6 +118,7 @@
 .type-audio,
 .type-video,
 .type-file,
+.type-folder,
 .type-other {
   background: var(--panel-3);
   color: var(--muted);

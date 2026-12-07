@@ -12,6 +12,8 @@ import type {
   AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
+  CaptureFolderResult,
+  CapturePathResult,
   CaptureSecretInput,
   CaptureSecretResult,
   CaptureTextInput,
@@ -32,6 +34,8 @@ import type {
   EmbeddingVectorStatus,
   EntitySearchInput,
   EntitySearchResult,
+  FolderEntryPageDto,
+  FolderSnapshotView,
   HybridSearchInput,
   HybridSearchResult,
   ItemRelationSummary,
@@ -39,6 +43,7 @@ import type {
   JobDetails,
   JobStatus,
   LibraryItem,
+  ListFolderEntriesInput,
   MemoryClearBehaviorHistoryInput,
   MemoryClearBehaviorHistoryResult,
   MemoryConfirmationInput,
@@ -57,6 +62,7 @@ import type {
   ModelProvidersPatch,
   ModelSettings,
   NarrativeSummary,
+  OpenItemLocationInput,
   ParsingSettings,
   ParsingStatus,
   PipelineModelInput,
@@ -64,7 +70,11 @@ import type {
   PipelineSettings,
   PipelineSettingsView,
   PinSearchHistoryInput,
+  PromoteFolderFileInput,
+  PromoteFolderFileResult,
   RecordSearchHistoryInput,
+  RelocateFolderInput,
+  RescanFolderResult,
   RevealSecretResult,
   SearchHistoryEntry,
   SearchHistoryPage,
@@ -519,6 +529,50 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async pickFiles(): Promise<string[]> {
     return this.call<string[]>("pick_files");
+  }
+
+  async pickFolder(): Promise<string | null> {
+    return this.call<string | null>("pick_folder");
+  }
+
+  async capturePath(path: string): Promise<CapturePathResult> {
+    return this.call<CapturePathResult>("capture_path", { path });
+  }
+
+  async captureFolder(path: string): Promise<CaptureFolderResult> {
+    return this.call<CaptureFolderResult>("capture_folder", { path });
+  }
+
+  async getFolderSnapshot(itemId: string): Promise<FolderSnapshotView> {
+    return this.call<FolderSnapshotView>("get_folder_snapshot", { itemId });
+  }
+
+  async listFolderEntries(
+    input: ListFolderEntriesInput,
+  ): Promise<FolderEntryPageDto> {
+    return this.call<FolderEntryPageDto>("list_folder_entries", { input });
+  }
+
+  async rescanFolder(itemId: string): Promise<RescanFolderResult> {
+    return this.call<RescanFolderResult>("rescan_folder", { itemId });
+  }
+
+  async relocateFolder(
+    input: RelocateFolderInput,
+  ): Promise<RescanFolderResult> {
+    return this.call<RescanFolderResult>("relocate_folder", { input });
+  }
+
+  async promoteFolderFile(
+    input: PromoteFolderFileInput,
+  ): Promise<PromoteFolderFileResult> {
+    return this.call<PromoteFolderFileResult>("promote_folder_file", {
+      input,
+    });
+  }
+
+  async openItemLocation(input: OpenItemLocationInput): Promise<void> {
+    await this.call<void>("open_item_location", { input });
   }
 
   async openMainWindow(): Promise<void> {

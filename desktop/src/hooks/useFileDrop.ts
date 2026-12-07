@@ -3,7 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
-import { MAX_DROP_FILES, captureDroppedPaths } from "../lib/fileDrop";
+import {
+  MAX_DROP_FILES,
+  captureDroppedPaths,
+  formatDroppedCaptureMessage,
+} from "../lib/fileDrop";
 
 export interface FileDropController {
   /** 拖动文件悬停在窗口上时显示投放提示层。 */
@@ -42,21 +46,16 @@ export function useFileDrop(
         return;
       }
       busyRef.current = true;
-      setMessage("正在收入文件…");
+      setMessage("正在收入文件或文件夹…");
       setError(null);
       try {
         const summary = await captureDroppedPaths(bridge, paths);
         if (disposedRef.current) {
           return;
         }
-        if (summary.captured > 0) {
-          const skippedHint =
-            summary.skipped > 0
-              ? `（已忽略超出的 ${summary.skipped} 个）`
-              : "";
-          setMessage(
-            `已收入 ${summary.captured} 个文件，后台解析中${skippedHint}`,
-          );
+        const statusMessage = formatDroppedCaptureMessage(summary);
+        if (summary.captured > 0 && statusMessage) {
+          setMessage(statusMessage);
           onCapturedRef.current(summary.items);
         } else {
           setMessage(null);
@@ -64,14 +63,14 @@ export function useFileDrop(
         if (summary.failed > 0) {
           setError(
             summary.firstError ??
-              `${summary.failed} 个文件收入失败，请稍后重试。`,
+              `${summary.failed} 项收入失败，请稍后重试。`,
           );
         } else if (summary.captured === 0 && summary.skipped > 0) {
-          setError(`一次最多收入 ${MAX_DROP_FILES} 个文件。`);
+          setError(`一次最多收入 ${MAX_DROP_FILES} 个文件或文件夹。`);
         }
       } catch (captureError: unknown) {
         if (!disposedRef.current) {
-          setError(describeError(captureError, "文件收入失败，请稍后重试。"));
+          setError(describeError(captureError, "收入失败，请稍后重试。"));
         }
       } finally {
         busyRef.current = false;

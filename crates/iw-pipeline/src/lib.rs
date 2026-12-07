@@ -6,6 +6,7 @@
 
 pub mod classification;
 pub mod contracts;
+pub mod folder_synthesis;
 pub mod handler;
 pub mod narrative;
 pub mod registry;
@@ -20,6 +21,7 @@ mod model_json;
 pub(crate) use iw_domain::Result;
 
 pub use contracts::*;
+pub use folder_synthesis::{folder_synthesis_definition, FolderSynthesisStage};
 pub use handler::PipelineHandler;
 pub use registry::PipelineRegistry;
 pub use semantic_index::{semantic_index_definition, SemanticIndexStage};

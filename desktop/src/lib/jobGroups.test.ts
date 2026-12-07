@@ -168,7 +168,9 @@ describe("groupTitle 与类型标签", () => {
 
   it("未知任务类型原样展示 type", () => {
     expect(jobTypeLabel("parse_document")).toBe("解析文档");
+    expect(jobTypeLabel("analyze_folder")).toBe("目录分析");
     expect(jobTypeLabel("agent_turn")).toBe("agent_turn");
+    expect(jobTypeChipLabel("analyze_folder")).toBe("目录分析");
     expect(jobTypeChipLabel("process_pipeline")).toBe("流水线");
     expect(jobTypeChipLabel("agent_turn")).toBe("agent_turn");
   });

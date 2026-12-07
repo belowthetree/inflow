@@ -495,7 +495,7 @@ mod tests {
         let definitions = builtin_definitions();
         let canonical = iw_pipeline::settings::default_settings(&definitions);
         let wire = settings_dto(canonical.clone());
-        assert_eq!(wire.stages.len(), 4);
+        assert_eq!(wire.stages.len(), 5);
         assert_eq!(wire.stages[0].id, "semantic_classification");
         assert_eq!(
             settings_from_dto(&wire),
@@ -507,7 +507,7 @@ mod tests {
             settings: canonical,
             definitions: definitions.clone(),
         });
-        assert_eq!(view.definitions.len(), 4);
+        assert_eq!(view.definitions.len(), 5);
         assert_eq!(view.definitions[1].ordinal, 20);
         assert_eq!(
             view.definitions[1].options[0].kind,

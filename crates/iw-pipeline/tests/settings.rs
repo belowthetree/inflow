@@ -102,7 +102,8 @@ fn defaults_enable_every_builtin_stage_with_definition_defaults() {
             "semantic_classification",
             "relation_build",
             "narrative_update",
-            "semantic_index"
+            "semantic_index",
+            "folder_synthesis"
         ]
     );
     assert!(settings.stages.iter().all(|stage| stage.enabled));
@@ -203,7 +204,9 @@ fn older_payload_without_a_new_stage_gets_its_enabled_defaults() {
     let (dir, _path, db) = fixture();
     let definitions = builtin_definitions();
     let mut older = default_settings(&definitions);
-    older.stages.retain(|stage| stage.id != "semantic_index");
+    older
+        .stages
+        .retain(|stage| stage.id != "semantic_index" && stage.id != "folder_synthesis");
     let encoded = serde_json::to_string(&older).expect("encode the older payload");
     db.write(|transaction| {
         iw_storage::db::write_metadata(transaction, PIPELINE_SETTINGS_KEY, &encoded)
@@ -513,7 +516,7 @@ fn definitions_are_ordered_by_ordinal_regardless_of_input_order() {
         .iter()
         .map(|definition| definition.ordinal)
         .collect();
-    assert_eq!(ordinals, [40, 30, 20, 10]);
+    assert_eq!(ordinals, [50, 40, 30, 20, 10]);
     let ids: Vec<&str> = settings
         .stages
         .iter()
@@ -525,7 +528,8 @@ fn definitions_are_ordered_by_ordinal_regardless_of_input_order() {
             "semantic_classification",
             "relation_build",
             "narrative_update",
-            "semantic_index"
+            "semantic_index",
+            "folder_synthesis"
         ]
     );
     let validated = validate_settings(&settings, &definitions).expect("valid");

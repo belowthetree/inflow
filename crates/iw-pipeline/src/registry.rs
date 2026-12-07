@@ -22,6 +22,7 @@ use crate::contracts::{
     PipelineOptionDefinition, PipelineOptionKind, PipelineSettingValue, PipelineStage,
     StageDefinition,
 };
+use crate::folder_synthesis::{folder_synthesis_definition, FolderSynthesisStage};
 use crate::narrative::NarrativeUpdateStage;
 use crate::relation::RelationBuildStage;
 use crate::semantic_index::SemanticIndexStage;
@@ -188,6 +189,7 @@ pub fn builtin_definitions() -> Vec<StageDefinition> {
         relation_build_definition(),
         narrative_update_definition(),
         crate::semantic_index::semantic_index_definition(),
+        folder_synthesis_definition(),
     ]
 }
 
@@ -227,6 +229,7 @@ impl PipelineRegistry {
         registry.register(RelationBuildStage::new())?;
         registry.register(NarrativeUpdateStage::new())?;
         registry.register(SemanticIndexStage::new())?;
+        registry.register(FolderSynthesisStage::new())?;
         Ok(registry)
     }
 

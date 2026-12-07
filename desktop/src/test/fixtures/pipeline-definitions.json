@@ -165,5 +165,22 @@
         "max": null
       }
     ]
+  },
+  {
+    "id": "folder_synthesis",
+    "name": "文件夹语义解读",
+    "description": "阅读文件夹结构统计与关键文件摘录，产出目录概览、子目录职责与推荐关注文件。",
+    "ordinal": 50,
+    "options": [
+      {
+        "key": "allow_cloud",
+        "label": "允许云端模型",
+        "description": "默认允许云端模型，但文件夹条目仍须允许云端处理；本机绝对路径与敏感文件永不发送。",
+        "kind": "boolean",
+        "default": true,
+        "min": null,
+        "max": null
+      }
+    ]
   }
 ]

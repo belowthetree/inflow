@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（70 = 68 数据 + 2 纯窗口）
+## 3. Tauri command 清单（79 = 76 数据 + 3 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -27,6 +27,14 @@
 | --- | --- | --- | --- |
 | 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult` |
 | 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，返回真实 parse job id） |
+| 收入 | `capture_path` | `path: string` | `CapturePathResult`（统一路径分流：文件走 `capture_file`，文件夹走 `capture_folder`） |
+| 收入 | `capture_folder` | `path: string` | `CaptureFolderResult`（原址引用模式入库文件夹、默认 `cloud_allowed`、同路径去重折叠、入队 `analyze_folder`） |
+| 文件夹 | `get_folder_snapshot` | `itemId: string` | `FolderSnapshotView`（最新快照、结构统计、AI/规则分析、最多 6 张代表性图片预览与本机路径健康态） |
+| 文件夹 | `list_folder_entries` | `input: ListFolderEntriesInput` | `FolderEntryPageDto`（懒加载目录树与关键词/格式筛选） |
+| 文件夹 | `rescan_folder` | `itemId: string` | `RescanFolderResult`（触发增量指纹重扫） |
+| 文件夹 | `relocate_folder` | `input: RelocateFolderInput` | `RescanFolderResult`（重绑移动后的目录路径并保留原 `itemId` 与关联） |
+| 文件夹 | `promote_folder_file` | `input: PromoteFolderFileInput` | `PromoteFolderFileResult`（将目录内单个子文件单独收入信息库并建立关联回链） |
+| 文件夹 | `open_item_location` | `input: OpenItemLocationInput` | `void`（按数据库已校验路径在 Windows 资源管理器中打开目录或选中子文件） |
 | 收入 | `capture_secret` | `input: CaptureSecretInput`（`description`、`secret`、`title?`、`securityLevel?`、`cloudPolicy?`） | `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行（AES-256-GCM，AAD=`itemId`）；缺省 `securityLevel=private`、`cloudPolicy=local_only`；`private` 请求 `cloud_allowed` → `validation_error(field=cloud_policy, reason=private_requires_local_only)`，`securityLevel=secret` → `secret_not_supported`；返回值只含描述条目与 embed job id，**永远不含明文** |
 | 检索 | `search_items` | `query: string`、`limit?: number`、`category?: string`、`tags?: string[]` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100）；category 在存储查询/检索阶段精确过滤，空白 category → validation_error；`tags` 缺省或空数组时四条旧路径逐字不变，非空时按「全部包含」（大小写不敏感）过滤：有 category 的页与空查询页在存储调用之后由桌面侧过滤（`total` 为过滤后条数），无 category 的关键词页改走混合检索并按 `itemId` 去重；`total` 为本页条数 |
 | 检索 | `list_categories` | — | `CategorySummary[] { name, count }`；未删除且非空类别，按 count desc/name asc，不读正文 |
@@ -91,6 +99,7 @@
 | 向量 | `rebuild_vector_index` | — | `EmbeddingVectorStatus`；全量重建，阻塞，失败透传核心错误 |
 | 向量 | `get_vector_rebuild_progress` | — | `EmbeddingRebuildProgress`（active/completedChunks/totalChunks）；重建期间轮询，不持久化 |
 | 窗口 | `pick_files` | — | `string[]`（用户显式选择） |
+| 窗口 | `pick_folder` | — | `string \| null`（Windows 原生文件夹选择器） |
 | 窗口 | `open_main_window` | — | `void` |
 
 ## 4. 生成类型

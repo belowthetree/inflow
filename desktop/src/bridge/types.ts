@@ -38,6 +38,7 @@ export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
   audio: "音频",
   video: "视频",
   file: "文件",
+  folder: "文件夹",
   other: "其他",
 };
 
@@ -75,6 +76,27 @@ export const FORMAT_LABELS: Record<string, string> = {
   image: "图片",
   audio: "音频",
   video: "视频",
+  folder: "文件夹",
+};
+
+export const FOLDER_KIND_LABELS: Record<string, string> = {
+  code_repo: "代码项目",
+  docs_collection: "文档资料集",
+  media_library: "媒体素材库",
+  data_workspace: "数据工作区",
+  mixed: "综合文件夹",
+  empty: "空文件夹",
+};
+
+export const FOLDER_FAMILY_LABELS: Record<string, string> = {
+  code: "代码",
+  doc: "文档",
+  pdf: "PDF",
+  data: "数据",
+  image: "图片",
+  media: "音视频",
+  archive: "压缩包",
+  other: "其他",
 };
 
 /**

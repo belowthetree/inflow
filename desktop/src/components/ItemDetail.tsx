@@ -51,6 +51,7 @@ const SOURCE_KIND_LABELS = {
   text: "手动输入",
   url: "网页链接",
   file: "本地文件",
+  folder: "本机文件夹",
 } as const;
 
 /** 明文在详情里最多停留 30 秒；到点、切换条目或关闭详情都立即隐藏。 */
@@ -736,6 +737,10 @@ export function ItemDetail({
   }
 
   const detailFormat = formatLabel(item.format);
+  const isFolder =
+    item.primaryType === "folder" ||
+    item.format === "folder" ||
+    item.source.kind === "folder";
 
   return (
     <article
@@ -790,7 +795,14 @@ export function ItemDetail({
         onRevisionConflict={onRetry}
       />
 
-      <div className="detail-content">{item.content || "（无正文）"}</div>
+      {isFolder ? (
+        <details className="folder-raw-index">
+          <summary>查看完整索引文本</summary>
+          <div className="detail-content">{item.content || "（尚无索引正文）"}</div>
+        </details>
+      ) : (
+        <div className="detail-content">{item.content || "（无正文）"}</div>
+      )}
 
       {item.hasSecret && onRevealSecret ? (
         <SecretSection itemId={item.id} onRevealSecret={onRevealSecret} />
@@ -815,11 +827,12 @@ export function ItemDetail({
               </dd>
             </div>
           ) : null}
-          {item.source.kind === "file" && item.source.location ? (
+          {(item.source.kind === "file" || item.source.kind === "folder") &&
+          item.source.location ? (
             <div className="source-location source-path">
               <dt>本机路径</dt>
               <dd>
-                <details>
+                <details open={item.source.kind === "folder"}>
                   <summary>显示本机路径</summary>
                   <code title={item.source.location}>
                     {item.source.location}

@@ -170,6 +170,26 @@ export function App({ bridge }: AppProps) {
     }
   };
 
+  const handlePickFolder = async () => {
+    if (picking) {
+      return;
+    }
+    setPicking(true);
+    setPickerError(null);
+    try {
+      const path = await bridge.pickFolder();
+      if (path) {
+        await fileDrop.capturePaths([path]);
+      }
+    } catch (pickerFailure) {
+      setPickerError(
+        describeError(pickerFailure, "无法打开文件夹选择器，请稍后重试。"),
+      );
+    } finally {
+      setPicking(false);
+    }
+  };
+
   const handleCaptureText = async (input: CaptureTextInput) => {
     const result = await library.captureText(input);
     collections.refresh();
@@ -277,6 +297,13 @@ export function App({ bridge }: AppProps) {
           fileDropMessage={fileDrop.message}
           fileDropError={fileDrop.error}
           onPickFiles={() => void handlePickFiles()}
+          onPickFolder={() => void handlePickFolder()}
+          onJobsMutated={() => {
+            jobs.refresh();
+            library.refresh();
+            collections.refresh();
+            workspace.refreshCurrentSearch();
+          }}
           onCaptureText={handleCaptureText}
           onCaptureSecret={handleCaptureSecret}
           onSelectHit={handleSelectHit}
@@ -295,12 +322,18 @@ export function App({ bridge }: AppProps) {
         onOpenItem={openLibraryItem}
         onItemUpdated={handleItemUpdated}
         onDeleteItem={handleDeleteFromDrawer}
+        onJobsMutated={() => {
+          jobs.refresh();
+          library.refresh();
+          collections.refresh();
+          workspace.refreshCurrentSearch();
+        }}
       />
 
       {fileDrop.active ? (
         <div className="drop-overlay" role="status" aria-live="polite">
-          <strong>松开以收入文件</strong>
-          <span>文件会保存到本地核心，并在后台解析</span>
+          <strong>松开以收入文件或文件夹</strong>
+          <span>文件将受管保存并解析；文件夹仅保存本机路径并在后台分析目录结构</span>
         </div>
       ) : null}
 

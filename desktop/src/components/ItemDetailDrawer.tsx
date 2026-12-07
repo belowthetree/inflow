@@ -17,6 +17,7 @@ export interface ItemDetailDrawerProps {
   onOpenItem: (itemId: string) => void;
   onItemUpdated: (item: LibraryItem) => void;
   onDeleteItem?: (itemId: string) => Promise<void>;
+  onJobsMutated?: () => void;
 }
 
 /**
@@ -35,6 +36,7 @@ export function ItemDetailDrawer({
   onOpenItem,
   onItemUpdated,
   onDeleteItem,
+  onJobsMutated,
 }: ItemDetailDrawerProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -145,7 +147,14 @@ export function ItemDetailDrawer({
 
         <div className="item-drawer-body">
           {item ? (
-            <FormatContentViewer item={item} runtime={bridge.info.runtime} />
+            <FormatContentViewer
+              item={item}
+              runtime={bridge.info.runtime}
+              bridge={bridge}
+              onOpenItem={onOpenItem}
+              onItemUpdated={onItemUpdated}
+              onJobsMutated={onJobsMutated}
+            />
           ) : null}
 
           <ItemDetailPanel

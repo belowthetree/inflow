@@ -24,6 +24,7 @@ mod desktop;
 pub mod dto;
 mod embedding_models;
 pub mod export;
+pub mod folder;
 mod memory;
 pub mod models;
 mod narrative_backfill;

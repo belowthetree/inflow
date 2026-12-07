@@ -21,12 +21,16 @@ body.floating-page {
   position: relative;
   width: 96px;
   height: 96px;
+  display: grid;
+  place-items: center;
 }
 
+/* 按钮就是图标的圆形命中区：边长 = 可见圆底直径（88px 图标里圆底占 86%，约 75.7px）。
+   按钮比图标小，图标向四周溢出 6px 画投影，所以命中区仍是圆、投影也不会被按钮裁掉。 */
 .floating-ball {
   position: relative;
-  width: 96px;
-  height: 96px;
+  width: 76px;
+  height: 76px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -48,18 +52,21 @@ body.floating-page {
   transform: scale(0.985);
 }
 
+/* 图标不接收指针事件：只有按钮的圆形区域可以点击、拖动。
+   投影收在浮窗内：圆底到 96px 窗口边缘只有约 10px，模糊半径与偏移之和不能超过它，否则会被窗口裁掉。 */
 .floating-ring {
   display: block;
   width: 88px;
   height: 88px;
-  filter: drop-shadow(0 1px 1.6px rgba(15, 23, 42, 0.26))
-    drop-shadow(0 6px 12px rgba(15, 23, 42, 0.2));
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.28))
+    drop-shadow(0 2px 5px rgba(15, 23, 42, 0.24));
   transition: transform 0.16s ease;
 }
 
 [data-theme="dark"] .floating-ring {
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55))
-    drop-shadow(0 7px 16px rgba(0, 0, 0, 0.42));
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6))
+    drop-shadow(0 2px 5px rgba(0, 0, 0, 0.5));
 }
 
 .floating-ball.is-drop-target .floating-ring {

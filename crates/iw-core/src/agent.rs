@@ -142,13 +142,80 @@ pub(crate) struct CoreInfoPort {
 impl CoreInfoPort {
     fn item_detail(&self, raw_id: &str) -> Result<Value> {
         let item_id = ItemId::parse(raw_id, "item_id")?;
-        let detail = self
-            .db
-            .snapshot(|connection| repositories::item_detail(connection, item_id, false))?;
+        let (detail, folder_snap, sampled) = self.db.snapshot(|connection| {
+            let detail = repositories::item_detail(connection, item_id, false)?;
+            let is_folder = detail
+                .as_ref()
+                .is_some_and(|d| d.item().primary_type() == iw_domain::enums::ItemType::Folder);
+            let (snap, sampled) = if is_folder {
+                let snap = iw_storage::folders::latest_snapshot_for_item(connection, item_id)?;
+                let sampled = if let Some(ref s) = snap {
+                    iw_storage::folders::list_sampled_entries(connection, &s.id, 10)?
+                } else {
+                    Vec::new()
+                };
+                (snap, sampled)
+            } else {
+                (None, Vec::new())
+            };
+            Ok((detail, snap, sampled))
+        })?;
         let Some(detail) = detail else {
             return Err(IwError::item_not_found(item_id));
         };
-        Ok(item_detail_json(&detail))
+        let mut payload = item_detail_json(&detail);
+        // For folder items, project a sanitized folder summary and never send the
+        // host absolute root path into Agent tool outputs.
+        if detail.item().primary_type() == iw_domain::enums::ItemType::Folder {
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(sources) = obj.get_mut("sources").and_then(Value::as_array_mut) {
+                    for source in sources {
+                        if source.get("kind").and_then(Value::as_str) == Some("folder") {
+                            if let Some(src_obj) = source.as_object_mut() {
+                                src_obj.insert(
+                                    "uri".to_owned(),
+                                    Value::String(format!("folder:{}", detail.item().title())),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(snap) = folder_snap {
+                    let stats: Value = serde_json::from_str(&snap.stats_json)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let analysis: Value = snap
+                        .analysis_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or(Value::Null);
+                    let key_files: Vec<Value> = sampled
+                        .into_iter()
+                        .map(|entry| {
+                            serde_json::json!({
+                                "relative_path": entry.relative_path,
+                                "size_bytes": entry.size_bytes,
+                                "format_family": entry.format_family,
+                            })
+                        })
+                        .collect();
+                    obj.insert(
+                        "folder_summary".to_owned(),
+                        serde_json::json!({
+                            "folder_kind": snap.folder_kind.as_str(),
+                            "scan_status": snap.scan_status.as_str(),
+                            "total_files": snap.total_files,
+                            "total_dirs": snap.total_dirs,
+                            "total_bytes": snap.total_bytes,
+                            "sampled_files": snap.sampled_files,
+                            "stats": stats,
+                            "analysis": analysis,
+                            "key_files": key_files,
+                        }),
+                    );
+                }
+            }
+        }
+        Ok(payload)
     }
 }
 

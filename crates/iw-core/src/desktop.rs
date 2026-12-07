@@ -422,14 +422,22 @@ impl IwCore {
         if ids.is_empty() {
             return;
         }
-        let Ok((items, sources_map, assets_map, secret_ids)) = self.db_handle().snapshot(|conn| {
-            let items = repositories::items_by_ids(conn, &ids, false)?;
-            let active_ids: Vec<ItemId> = items.iter().map(|item| item.id()).collect();
-            let sources_map = repositories::sources_for_items(conn, &active_ids)?;
-            let assets_map = repositories::assets_for_items(conn, &active_ids)?;
-            let secret_ids = vault::items_with_secret(conn, &active_ids)?;
-            Ok((items, sources_map, assets_map, secret_ids))
-        }) else {
+        let Ok((items, sources_map, assets_map, secret_ids, folder_snaps)) =
+            self.db_handle().snapshot(|conn| {
+                let items = repositories::items_by_ids(conn, &ids, false)?;
+                let active_ids: Vec<ItemId> = items.iter().map(|item| item.id()).collect();
+                let sources_map = repositories::sources_for_items(conn, &active_ids)?;
+                let assets_map = repositories::assets_for_items(conn, &active_ids)?;
+                let secret_ids = vault::items_with_secret(conn, &active_ids)?;
+                let folder_ids: Vec<ItemId> = items
+                    .iter()
+                    .filter(|item| item.primary_type() == iw_domain::enums::ItemType::Folder)
+                    .map(|item| item.id())
+                    .collect();
+                let folder_snaps = iw_storage::folders::latest_snapshots_for_items(conn, &folder_ids)?;
+                Ok((items, sources_map, assets_map, secret_ids, folder_snaps))
+            })
+        else {
             return;
         };
         let item_map: HashMap<String, iw_domain::models::Item> = items
@@ -445,10 +453,18 @@ impl IwCore {
                     hit.source_kind = Some(source.kind());
                     if source.kind() == iw_domain::enums::SourceKind::Url {
                         hit.source_url = Some(source.uri().to_owned());
+                    } else if source.kind() == iw_domain::enums::SourceKind::Folder {
+                        hit.source_location = Some(source.uri().to_owned());
                     }
                 }
                 if let Some(assets) = assets_map.get(&id) {
                     hit.asset_preview = best_asset_preview(assets);
+                }
+                if let Some(snap) = folder_snaps.get(&id) {
+                    hit.folder_summary = Some(crate::folder::folder_card_summary_from_snapshot(
+                        snap,
+                        item.summary(),
+                    ));
                 }
             }
         }
@@ -1132,6 +1148,8 @@ fn hybrid_hit_dto(hit: &Value) -> HybridSearchHit {
             .and_then(|v| u32::try_from(v).ok()),
         vector_similarity: numeric(hit, "vector_similarity"),
         asset_preview: None,
+        folder_summary: None,
+        source_location: None,
     }
 }
 

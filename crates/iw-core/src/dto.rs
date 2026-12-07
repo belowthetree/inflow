@@ -159,6 +159,10 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_preview: Option<AssetPreviewMeta>,
+    /// Compact folder metrics and overview attached to folder items for card rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder_summary: Option<FolderCardSummary>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
@@ -433,6 +437,12 @@ pub struct HybridSearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_preview: Option<AssetPreviewMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder_summary: Option<FolderCardSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_location: Option<String>,
 }
 
 /// One hybrid retrieval page plus the explicit degradation report.
@@ -1886,4 +1896,373 @@ pub struct ClearSearchHistoryInput {
 pub struct ClearSearchHistoryResult {
     #[ts(type = "number")]
     pub cleared_count: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Folder capture, snapshots, directory tree & child-file promotion
+// ---------------------------------------------------------------------------
+
+/// Input for capturing a local folder in reference mode.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureFolderInput {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    /// Defaults to `cloud_allowed` for normal folders and `local_only` for private folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub metadata: Option<JsonMap>,
+    #[serde(default)]
+    pub enqueue_analyze: bool,
+}
+
+/// Result of capturing a folder.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureFolderResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+    pub deduplicated: bool,
+}
+
+/// Result of unified path capture (file or folder).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturePathResult {
+    /// `"file"` or `"folder"`.
+    pub kind: String,
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+    pub deduplicated: bool,
+}
+
+/// Local filesystem availability state of a referenced folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderHealth {
+    Ok,
+    StaleHint,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderFormatBreakdownDto {
+    pub family: String,
+    #[ts(type = "number")]
+    pub file_count: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub ratio: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderExtensionStatDto {
+    pub extension: String,
+    #[ts(type = "number")]
+    pub file_count: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSubdirStatDto {
+    pub path: String,
+    pub name: String,
+    #[ts(type = "number")]
+    pub file_count: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderLargestFileDto {
+    pub relative_path: String,
+    pub name: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub format_family: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderStructureNoteDto {
+    pub path: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRecommendedFileDto {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Structured L2 semantic synthesis stored in `folder_snapshots.analysis_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderAnalysisDto {
+    pub overview: String,
+    pub purpose: String,
+    #[serde(default)]
+    pub structure_notes: Vec<FolderStructureNoteDto>,
+    #[serde(default)]
+    pub key_findings: Vec<String>,
+    #[serde(default)]
+    pub recommended_files: Vec<FolderRecommendedFileDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDiffDto {
+    #[ts(type = "number")]
+    pub added_count: u64,
+    #[ts(type = "number")]
+    pub removed_count: u64,
+    #[ts(type = "number")]
+    pub modified_count: u64,
+    pub sample_added: Vec<String>,
+    pub sample_removed: Vec<String>,
+    pub sample_modified: Vec<String>,
+}
+
+/// Representative raster image entry served via `iw-asset://localhost/folder-entry/<itemId>/<entryId>?thumb=1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderPreviewImageDto {
+    pub entry_id: String,
+    pub relative_path: String,
+    pub name: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub extension: Option<String>,
+}
+
+/// Compact folder summary projected onto `LibraryItem` for list/grid/search cards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderCardSummary {
+    pub folder_kind: String,
+    pub scan_status: String,
+    #[ts(type = "number")]
+    pub total_files: u64,
+    #[ts(type = "number")]
+    pub total_dirs: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub sampled_files: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub format_breakdown: Vec<FolderFormatBreakdownDto>,
+}
+
+/// One node in the indexed folder tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntryDto {
+    pub id: String,
+    pub relative_path: String,
+    pub parent_path: String,
+    pub name: String,
+    /// `"dir"` or `"file"`.
+    pub entry_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub extension: Option<String>,
+    pub format_family: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    #[ts(type = "number")]
+    pub child_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mtime: Option<DateTime<Utc>>,
+    pub depth: u32,
+    pub importance_rank: i32,
+    pub sample_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub excerpt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub linked_item_id: Option<String>,
+    pub is_previewable_image: bool,
+}
+
+/// Complete folder detail snapshot returned to `FolderContentViewer`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSnapshotView {
+    pub item_id: String,
+    pub root_path: String,
+    pub health: FolderHealth,
+    pub has_snapshot: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snapshot_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scan_status: Option<String>,
+    #[ts(type = "number")]
+    pub total_files: u64,
+    #[ts(type = "number")]
+    pub total_dirs: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub indexed_files: u64,
+    #[ts(type = "number")]
+    pub sampled_files: u64,
+    #[ts(type = "number")]
+    pub skipped_ignored: u64,
+    #[ts(type = "number")]
+    pub skipped_unreadable: u64,
+    pub max_depth_reached: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_mtime: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scanned_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub git_branch: Option<String>,
+    pub tech_signals: Vec<String>,
+    pub ignored_dir_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub truncated_reason: Option<String>,
+    #[ts(type = "number")]
+    pub recent_7d_files: u64,
+    #[ts(type = "number")]
+    pub recent_30d_files: u64,
+    #[ts(type = "number")]
+    pub secret_files_skipped: u64,
+    pub format_breakdown: Vec<FolderFormatBreakdownDto>,
+    pub top_extensions: Vec<FolderExtensionStatDto>,
+    pub top_subdirs: Vec<FolderSubdirStatDto>,
+    pub largest_files: Vec<FolderLargestFileDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub analysis: Option<FolderAnalysisDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rule_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub diff: Option<FolderDiffDto>,
+    pub preview_images: Vec<FolderPreviewImageDto>,
+    pub sampled_entries: Vec<FolderEntryDto>,
+}
+
+/// Query parameters for lazy directory tree navigation and search.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListFolderEntriesInput {
+    pub item_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entry_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub offset: Option<u32>,
+}
+
+/// Paginated folder entries response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntryPageDto {
+    pub snapshot_id: String,
+    pub entries: Vec<FolderEntryDto>,
+    #[ts(type = "number")]
+    pub total: u64,
+}
+
+/// Result of rescanning or relocating a folder.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RescanFolderResult {
+    pub item: LibraryItem,
+    pub job_id: String,
+}
+
+/// Input for rebinding a moved/renamed folder item to a new local path.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocateFolderInput {
+    pub item_id: String,
+    pub path: String,
+}
+
+/// Input for promoting a single child file inside a folder into a standalone library item.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteFolderFileInput {
+    pub item_id: String,
+    pub relative_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub storage_mode: Option<StorageMode>,
+}
+
+/// Result of promoting a folder child file.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteFolderFileResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+    pub already_promoted: bool,
+}
+
+/// Input for revealing an item or folder child file in the OS file manager.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenItemLocationInput {
+    pub item_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub relative_path: Option<String>,
 }

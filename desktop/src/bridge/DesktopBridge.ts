@@ -9,6 +9,8 @@ import type {
   AgentStartInput,
   BackgroundJob,
   CaptureFileResult,
+  CaptureFolderResult,
+  CapturePathResult,
   CaptureSecretInput,
   CaptureSecretResult,
   CaptureTextInput,
@@ -28,6 +30,8 @@ import type {
   EmbeddingVectorStatus,
   EntitySearchInput,
   EntitySearchResult,
+  FolderEntryPageDto,
+  FolderSnapshotView,
   HybridSearchInput,
   HybridSearchResult,
   ItemRelationSummary,
@@ -35,6 +39,7 @@ import type {
   JobDetails,
   JobStatus,
   LibraryItem,
+  ListFolderEntriesInput,
   MemoryClearBehaviorHistoryInput,
   MemoryClearBehaviorHistoryResult,
   MemoryConfirmationInput,
@@ -53,6 +58,7 @@ import type {
   ModelProvidersPatch,
   ModelSettings,
   NarrativeSummary,
+  OpenItemLocationInput,
   ParsingSettings,
   ParsingStatus,
   PipelineModelInput,
@@ -60,7 +66,11 @@ import type {
   PipelineSettings,
   PipelineSettingsView,
   PinSearchHistoryInput,
+  PromoteFolderFileInput,
+  PromoteFolderFileResult,
   RecordSearchHistoryInput,
+  RelocateFolderInput,
+  RescanFolderResult,
   RevealSecretResult,
   SearchHistoryEntry,
   SearchHistoryPage,
@@ -210,6 +220,22 @@ export interface DesktopBridge {
    * `path` 必须是绝对路径；桥接层不提供目录、通配符或远程路径能力。
    */
   captureFile(path: string): Promise<CaptureFileResult>;
+  /** 统一路径收入：自动分流常规文件与本地文件夹（供混合拖放使用）。 */
+  capturePath(path: string): Promise<CapturePathResult>;
+  /** 收入单个本地文件夹（原址引用模式 + 后台目录分析与语义解读）。 */
+  captureFolder(path: string): Promise<CaptureFolderResult>;
+  /** 读取文件夹条目的最新快照、结构统计、分析报告、代表性图片预览与路径健康态。 */
+  getFolderSnapshot(itemId: string): Promise<FolderSnapshotView>;
+  /** 懒加载文件夹目录树节点或按关键词/类型检索已索引目录项。 */
+  listFolderEntries(input: ListFolderEntriesInput): Promise<FolderEntryPageDto>;
+  /** 触发文件夹条目的增量指纹校验与重新分析。 */
+  rescanFolder(itemId: string): Promise<RescanFolderResult>;
+  /** 文件夹移动/改名后重新绑定本机路径并保留原条目与关联。 */
+  relocateFolder(input: RelocateFolderInput): Promise<RescanFolderResult>;
+  /** 将文件夹内单个子文件单独收入信息库并回链。 */
+  promoteFolderFile(input: PromoteFolderFileInput): Promise<PromoteFolderFileResult>;
+  /** 在系统文件管理器中打开条目目录或高亮定位子文件。 */
+  openItemLocation(input: OpenItemLocationInput): Promise<void>;
   /**
    * 列表/搜索的分页参数；空查询按核心列表语义返回最新条目。
    *
@@ -401,6 +427,8 @@ export interface DesktopBridge {
    * 取消选择返回空数组；浏览器 Mock 返回空数组。
    */
   pickFiles(): Promise<string[]>;
+  /** 打开本机文件夹选择对话框；取消返回 null。 */
+  pickFolder(): Promise<string | null>;
   /** 从悬浮球唤起主窗口；Mock 下由宿主注入回调。 */
   openMainWindow(): Promise<void>;
 }

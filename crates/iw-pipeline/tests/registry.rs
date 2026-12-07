@@ -299,7 +299,8 @@ fn builtin_cloud_gates_default_to_allowed() {
         [
             "semantic_classification",
             "narrative_update",
-            "semantic_index"
+            "semantic_index",
+            "folder_synthesis"
         ],
         "the model-backed stages and the remote-embedding stage own a cloud gate"
     );

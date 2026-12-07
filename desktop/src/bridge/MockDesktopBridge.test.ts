@@ -590,7 +590,7 @@ describe("MockDesktopBridge", () => {
     expect(bridge.info.persistence).toBe(false);
   });
 
-  it("默认流水线设置含四个内置工序定义，读取返回可安全修改的深拷贝", async () => {
+  it("默认流水线设置含五个内置工序定义，读取返回可安全修改的深拷贝", async () => {
     const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
     const view = await bridge.getPipelineSettings();
 
@@ -599,9 +599,10 @@ describe("MockDesktopBridge", () => {
       "relation_build",
       "narrative_update",
       "semantic_index",
+      "folder_synthesis",
     ]);
     expect(view.definitions.map((definition) => definition.ordinal)).toEqual([
-      10, 20, 30, 40,
+      10, 20, 30, 40, 50,
     ]);
     expect(view.settings.version).toBe(1);
     expect(view.settings.enabled).toBe(true);
@@ -610,10 +611,11 @@ describe("MockDesktopBridge", () => {
       "relation_build",
       "narrative_update",
       "semantic_index",
+      "folder_synthesis",
     ]);
     expect(
       view.settings.stages.map((stage) => stage.enabled),
-    ).toEqual([true, true, true, true]);
+    ).toEqual([true, true, true, true, true]);
     expect(view.settings.stages[0].options).toEqual({
       max_tags: 8,
       allow_cloud: fixtureDefault("semantic_classification", "allow_cloud"),
@@ -671,7 +673,7 @@ describe("MockDesktopBridge", () => {
     });
     view.definitions[0].options[0].label = "被外部改写";
     const reloaded = await bridge.getPipelineSettings();
-    expect(reloaded.settings.stages).toHaveLength(4);
+    expect(reloaded.settings.stages).toHaveLength(5);
     expect(reloaded.settings.stages[0].options.max_tags).toBe(8);
     expect(reloaded.definitions[0].options[0].label).toBe("标签数量上限");
   });
@@ -697,7 +699,7 @@ describe("MockDesktopBridge", () => {
     expect(saved.settings.stages[0].options).not.toBe(
       replaced.stages[0].options,
     );
-    expect(saved.definitions).toHaveLength(4);
+    expect(saved.definitions).toHaveLength(5);
 
     // 完整替换：未提交的工序不会被补回，下一次读取就是替换后的内容。
     expect((await bridge.getPipelineSettings()).settings).toEqual(replaced);
@@ -712,7 +714,7 @@ describe("MockDesktopBridge", () => {
     const other = new MockDesktopBridge({ seed: false, now: fixedNow });
     const untouched = await other.getPipelineSettings();
     expect(untouched.settings.enabled).toBe(true);
-    expect(untouched.settings.stages).toHaveLength(4);
+    expect(untouched.settings.stages).toHaveLength(5);
     expect(bridge.info.persistence).toBe(false);
   });
 

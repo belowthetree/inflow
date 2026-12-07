@@ -3114,15 +3114,16 @@ fn builtin_registry_orders_the_four_stages_and_really_executes_them() {
             "semantic_classification",
             "relation_build",
             "narrative_update",
-            "semantic_index"
+            "semantic_index",
+            "folder_synthesis"
         ]
     );
     let ordinals: Vec<u32> = definitions
         .iter()
         .map(|definition| definition.ordinal)
         .collect();
-    assert_eq!(ordinals, [10, 20, 30, 40]);
-    assert_eq!(registry.len(), 4);
+    assert_eq!(ordinals, [10, 20, 30, 40, 50]);
+    assert_eq!(registry.len(), 5);
     assert_eq!(
         registry
             .stage("narrative_update")

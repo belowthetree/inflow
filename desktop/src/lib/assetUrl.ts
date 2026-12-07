@@ -34,6 +34,29 @@ export function buildAssetPreviewUrl(
   return `${origin}/${safeItem}/${safeAsset}${suffix}`;
 }
 
+/**
+ * 构造文件夹内代表性图片的受控预览 URL（仅接受 UUID 对，不传递本机路径）。
+ */
+export function buildFolderEntryPreviewUrl(
+  runtime: BridgeRuntime,
+  itemId: string,
+  entryId: string,
+  options: AssetPreviewUrlOptions = {},
+): string {
+  if (runtime !== "tauri") {
+    return mockPreviewSvgDataUrl(options.label ?? "图片预览");
+  }
+  const safeItem = encodeURIComponent(itemId);
+  const safeEntry = encodeURIComponent(entryId);
+  const suffix = options.thumb ? "?thumb=1" : "";
+  const isWindows =
+    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+  const origin = isWindows
+    ? "http://iw-asset.localhost"
+    : "iw-asset://localhost";
+  return `${origin}/folder-entry/${safeItem}/${safeEntry}${suffix}`;
+}
+
 /** 仅用于展示资产体积的可读字符串。 */
 export function formatAssetSize(sizeBytes: number): string {
   if (!Number.isFinite(sizeBytes) || sizeBytes < 0) {

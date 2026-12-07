@@ -42,6 +42,7 @@ pub mod classification;
 pub mod contracts;
 pub mod docx;
 pub mod engines;
+pub mod folder;
 pub mod handler;
 pub mod html;
 pub mod image;
@@ -74,7 +75,15 @@ pub use builtin::{
 pub use chunking::{chunk_text, TextChunker, CHUNKER_VERSION};
 pub use classification::{
     classify_item, classify_text, Classification, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_FILE,
-    CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_NOTE, CATEGORY_OTHER, CATEGORY_WEBPAGE,
+    CATEGORY_FOLDER, CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_NOTE, CATEGORY_OTHER,
+    CATEGORY_WEBPAGE,
+};
+pub use folder::{
+    build_folder_sample_registry, format_family_for_extension, is_ignored_dir_name,
+    is_secret_file_name, scan_folder, AnalyzeFolderHandler, FolderDiffSummary,
+    FolderExtensionBucket, FolderFormatBucket, FolderLargestFileStat, FolderScanBudgets,
+    FolderScanOutcome, FolderStatsPayload, FolderSubdirStat, FOLDER_PARSER_ID,
+    FOLDER_PARSER_VERSION,
 };
 pub use contracts::{ParseInput, ParsedDocument, Parser, ParserCapabilities};
 pub use docx::{DocxParser, DOCX_PARSER_ID, DOCX_PARSER_VERSION};

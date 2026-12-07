@@ -209,6 +209,34 @@ pub const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_ARCHIVE_ENTRIES: usize = 4096;
 
 // ---------------------------------------------------------------------------
+// Folder scanning and sampling
+// ---------------------------------------------------------------------------
+
+/// Maximum directory recursion depth when scanning a captured folder.
+pub const MAX_FOLDER_DEPTH: usize = 12;
+
+/// Maximum directory and file entries persisted in `folder_entries` per snapshot.
+pub const MAX_FOLDER_INDEXED_ENTRIES: usize = 5_000;
+
+/// Maximum filesystem entries walked during one folder scan before truncating.
+pub const MAX_FOLDER_WALK_ENTRIES: usize = 50_000;
+
+/// Maximum wall-clock seconds allowed for a single folder scan.
+pub const MAX_FOLDER_SCAN_SECONDS: u64 = 60;
+
+/// Maximum representative files sampled via parsers in one folder scan.
+pub const MAX_FOLDER_SAMPLED_FILES: usize = 15;
+
+/// Maximum aggregate bytes read across all sampled files in one folder scan (10 MiB).
+pub const MAX_FOLDER_SAMPLE_TOTAL_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Maximum Unicode scalars retained per sampled file excerpt.
+pub const MAX_FOLDER_SAMPLE_CHARS_PER_FILE: usize = 3_000;
+
+/// Maximum representative preview images surfaced in the folder preview strip.
+pub const MAX_FOLDER_PREVIEW_IMAGES: usize = 6;
+
+// ---------------------------------------------------------------------------
 // Chunking
 // ---------------------------------------------------------------------------
 
@@ -304,6 +332,9 @@ const _: () = assert!(MIN_PRIORITY < MAX_PRIORITY);
 const _: () = assert!(MAX_ERROR_CODE_LENGTH < MAX_ERROR_MESSAGE_LENGTH);
 const _: () = assert!(MAX_OCR_PAGES <= MAX_PDF_PAGES);
 const _: () = assert!(MAX_COLUMNS <= 1024);
+const _: () = assert!(MAX_FOLDER_INDEXED_ENTRIES <= MAX_FOLDER_WALK_ENTRIES);
+const _: () = assert!(MAX_FOLDER_SAMPLED_FILES <= MAX_FOLDER_INDEXED_ENTRIES);
+const _: () = assert!(MAX_FOLDER_SAMPLE_CHARS_PER_FILE <= MAX_TEXT_CHARS);
 
 #[cfg(test)]
 mod tests {
@@ -375,6 +406,18 @@ mod tests {
         assert_eq!(MAX_CELL_CHARS, 2000);
         assert_eq!(MAX_ARCHIVE_UNCOMPRESSED_BYTES, 134_217_728);
         assert_eq!(MAX_ARCHIVE_ENTRIES, 4096);
+    }
+
+    #[test]
+    fn folder_limits_are_consistent() {
+        assert_eq!(MAX_FOLDER_DEPTH, 12);
+        assert_eq!(MAX_FOLDER_INDEXED_ENTRIES, 5_000);
+        assert_eq!(MAX_FOLDER_WALK_ENTRIES, 50_000);
+        assert_eq!(MAX_FOLDER_SCAN_SECONDS, 60);
+        assert_eq!(MAX_FOLDER_SAMPLED_FILES, 15);
+        assert_eq!(MAX_FOLDER_SAMPLE_TOTAL_BYTES, 10 * 1024 * 1024);
+        assert_eq!(MAX_FOLDER_SAMPLE_CHARS_PER_FILE, 3_000);
+        assert_eq!(MAX_FOLDER_PREVIEW_IMAGES, 6);
     }
 
     #[test]

@@ -3,7 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
-import { captureDroppedPaths } from "../lib/fileDrop";
+import {
+  captureDroppedPaths,
+  formatDroppedCaptureMessage,
+} from "../lib/fileDrop";
 import { VortexIcon } from "../components/VortexIcon";
 import { startFloatingWindowDrag } from "../platform/tauriWindow";
 
@@ -81,14 +84,15 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
               if (disposed) {
                 return;
               }
-              if (summary.captured > 0) {
-                showNotice(`已收入 ${summary.captured} 个文件`);
+              const notice = formatDroppedCaptureMessage(summary, true);
+              if (summary.captured > 0 && notice) {
+                showNotice(notice);
               } else {
                 setDropNotice(null);
               }
               if (summary.failed > 0) {
                 setDropError(
-                  summary.firstError ?? `${summary.failed} 个文件收入失败。`,
+                  summary.firstError ?? `${summary.failed} 项收入失败。`,
                 );
               }
             })
@@ -199,7 +203,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           title={
             isMock
               ? "开发模式：打开主窗口（仅内存数据）"
-              : "打开 InfoWorld 主窗口，按住拖动；也可把文件拖到这里收入"
+              : "打开 InfoWorld 主窗口，按住拖动；也可把文件或文件夹拖到这里收入"
           }
           onClick={() => void openMainWindow()}
           onPointerDown={handlePointerDown}

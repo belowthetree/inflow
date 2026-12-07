@@ -1,12 +1,18 @@
 import { useMemo, useState } from "react";
+import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
 import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
+import { FolderContentViewer } from "./FolderContentViewer";
 import { getPresenterMeta, PresenterIcon } from "./formatRegistry";
 import { SafeMarkdown } from "./SafeMarkdown";
 
 export interface FormatContentViewerProps {
   item: LibraryItem;
   runtime: BridgeRuntime;
+  bridge?: DesktopBridge;
+  onOpenItem?: (itemId: string) => void;
+  onItemUpdated?: (item: LibraryItem) => void;
+  onJobsMutated?: () => void;
 }
 
 function tryParseJson(content: string): { ok: true; value: unknown } | { ok: false } {
@@ -133,7 +139,14 @@ function JsonNode({
  * - 密码条目（`hasSecret=true`）绝不渲染明文，只展示保险箱提示；
  * - 本机资产仅经 `buildAssetPreviewUrl`（`iw-asset://`）读取，且绝不注入未转义 HTML。
  */
-export function FormatContentViewer({ item, runtime }: FormatContentViewerProps) {
+export function FormatContentViewer({
+  item,
+  runtime,
+  bridge,
+  onOpenItem,
+  onItemUpdated,
+  onJobsMutated,
+}: FormatContentViewerProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
   const [rawMode, setRawMode] = useState(false);
@@ -172,6 +185,25 @@ export function FormatContentViewer({ item, runtime }: FormatContentViewerProps)
           </div>
         </div>
       </section>
+    );
+  }
+
+  // 1.5. 文件夹专属查看器：本机路径健康态、代表性图片预览、规模分析报告与懒加载目录树。
+  if (
+    bridge &&
+    (item.primaryType === "folder" ||
+      format === "folder" ||
+      item.source.kind === "folder")
+  ) {
+    return (
+      <FolderContentViewer
+        bridge={bridge}
+        item={item}
+        runtime={runtime}
+        onOpenItem={onOpenItem}
+        onItemUpdated={onItemUpdated}
+        onJobsMutated={onJobsMutated}
+      />
     );
   }
 

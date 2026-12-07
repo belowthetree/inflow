@@ -17,6 +17,7 @@ import type { LibraryCollectionsController } from "../../hooks/useLibraryCollect
 import { CaptureComposer } from "../CaptureComposer";
 import { ErrorNotice } from "../ErrorNotice";
 import { ItemList } from "../ItemList";
+import { FolderContentViewer } from "../presenters/FolderContentViewer";
 import { SearchField } from "../SearchField";
 import { CategorySidebar } from "./CategorySidebar";
 import { ItemDetailPanel } from "./ItemDetailPanel";
@@ -49,6 +50,8 @@ export interface LibraryPageProps {
   fileDropMessage: string | null;
   fileDropError: string | null;
   onPickFiles: () => void;
+  onPickFolder?: () => void;
+  onJobsMutated?: () => void;
 }
 
 const CAPTURE_DRAWER_ID = "library-capture-drawer";
@@ -131,6 +134,8 @@ export function LibraryPage({
   fileDropMessage,
   fileDropError,
   onPickFiles,
+  onPickFolder,
+  onJobsMutated,
 }: LibraryPageProps) {
   const [captureOpen, setCaptureOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState(() => library.tags.join(" "));
@@ -278,8 +283,18 @@ export function LibraryPage({
               >
                 {picking ? "选择中…" : "选择文件…"}
               </button>
+              {onPickFolder ? (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={picking}
+                  onClick={() => onPickFolder()}
+                >
+                  {picking ? "选择中…" : "选择文件夹…"}
+                </button>
+              ) : null}
               <p className="file-drop-hint">
-                或将 PDF、Word、Excel、PPT 或 HTML 文件拖入窗口
+                或将文档、图片、音视频或本地文件夹拖入窗口
               </p>
             </div>
           ) : null}
@@ -483,6 +498,19 @@ export function LibraryPage({
               </section>
 
               <section className="library-detail-pane" aria-label="条目详情">
+                {library.selectedItem &&
+                (library.selectedItem.primaryType === "folder" ||
+                  library.selectedItem.format === "folder" ||
+                  library.selectedItem.source.kind === "folder") ? (
+                  <FolderContentViewer
+                    bridge={bridge}
+                    item={library.selectedItem}
+                    runtime={bridge.info.runtime}
+                    onOpenItem={library.openItem}
+                    onItemUpdated={handleItemUpdated}
+                    onJobsMutated={onJobsMutated}
+                  />
+                ) : null}
                 <ItemDetailPanel
                   bridge={bridge}
                   item={library.selectedItem}

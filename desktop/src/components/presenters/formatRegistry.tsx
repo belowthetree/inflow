@@ -1,10 +1,20 @@
-import type { BridgeRuntime, HybridSearchHit } from "../../bridge/types";
-import { formatLabel, ITEM_TYPE_LABELS } from "../../bridge/types";
+import type {
+  BridgeRuntime,
+  FolderFormatBreakdownDto,
+  HybridSearchHit,
+} from "../../bridge/types";
+import {
+  FOLDER_FAMILY_LABELS,
+  FOLDER_KIND_LABELS,
+  formatLabel,
+  ITEM_TYPE_LABELS,
+} from "../../bridge/types";
 import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
 import { formatDateTime } from "../../lib/format";
 
 export type PresenterKind =
   | "secret"
+  | "folder"
   | "image"
   | "audio"
   | "video"
@@ -65,6 +75,14 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
     iconPath: "M7 10.5V7.5a5 5 0 0 1 10 0v3M5.5 10.5h13v9.5h-13zM12 14v2.5",
     tone: "red",
     accentClass: "fmt-secret",
+  },
+  folder: {
+    kind: "folder",
+    badge: "文件夹",
+    iconPath:
+      "M3.5 6.8a2 2 0 0 1 2-2h4.1l1.9 2h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
+    tone: "blue",
+    accentClass: "fmt-folder",
   },
   image: {
     kind: "image",
@@ -156,11 +174,19 @@ export function resolvePresenterKind(input: {
   if (input.hasSecret) {
     return "secret";
   }
+  const format = input.format?.toLowerCase();
+  const primary = input.primaryType?.toLowerCase();
+  if (
+    format === "folder" ||
+    primary === "folder" ||
+    input.sourceKind?.toLowerCase() === "folder"
+  ) {
+    return "folder";
+  }
   const preview = input.previewKind?.toLowerCase();
   if (preview === "image" || preview === "audio" || preview === "video" || preview === "pdf") {
     return preview;
   }
-  const format = input.format?.toLowerCase();
   if (format === "image" || format === "audio" || format === "video" || format === "pdf") {
     return format;
   }
@@ -168,13 +194,96 @@ export function resolvePresenterKind(input: {
   if (format === "json") return "json";
   if (format === "markdown") return "markdown";
   if (format === "word" || format === "ppt") return "document";
-  const primary = input.primaryType?.toLowerCase();
   if (primary === "webpage" || input.sourceKind === "url") return "webpage";
   if (primary === "image") return "image";
   if (primary === "audio") return "audio";
   if (primary === "video") return "video";
   if (primary === "document" || primary === "file") return "document";
   return "note";
+}
+
+/** 压缩展示本机路径尾部（例如 `E:\Project\InfoWorld` → `…\Project\InfoWorld`）。 */
+export function formatPathTail(rawPath?: string | null): string | null {
+  if (!rawPath) return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  const sep = trimmed.includes("\\") ? "\\" : "/";
+  const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) {
+    return trimmed;
+  }
+  return `…${sep}${parts.slice(-2).join(sep)}`;
+}
+
+/**
+ * 目录文件类型家族 → 规范三色映射（严禁琥珀/黄/紫/青）。
+ * 蓝=代码/图片，绿=数据/音视频，红=PDF，中性=文档/压缩包/其他。
+ */
+export function folderFamilyTone(family: string): PresenterIconTone {
+  switch (family) {
+    case "code":
+    case "image":
+      return "blue";
+    case "data":
+    case "media":
+      return "green";
+    case "pdf":
+      return "red";
+    default:
+      return "neutral";
+  }
+}
+
+export function FolderCompositionBar({
+  breakdown,
+  activeFamily,
+  onSelectFamily,
+}: {
+  breakdown: FolderFormatBreakdownDto[];
+  activeFamily?: string | null;
+  onSelectFamily?: (family: string) => void;
+}) {
+  const nonEmpty = breakdown.filter((item) => item.fileCount > 0 && item.ratio > 0);
+  if (nonEmpty.length === 0) {
+    return null;
+  }
+  return (
+    <div
+      className={`folder-comp-bar${onSelectFamily ? " is-interactive" : ""}`}
+      role={onSelectFamily ? "group" : undefined}
+      aria-label="文件类型构成"
+    >
+      {nonEmpty.slice(0, 6).map((segment) => {
+        const pct = Math.max(4, Math.round(segment.ratio * 100));
+        const label = FOLDER_FAMILY_LABELS[segment.family] ?? segment.family;
+        const tone = folderFamilyTone(segment.family);
+        const selected = activeFamily === segment.family;
+        const title = `${label}：${segment.fileCount} 个文件（${Math.round(segment.ratio * 100)}%）`;
+        if (onSelectFamily) {
+          return (
+            <button
+              key={segment.family}
+              type="button"
+              className={`folder-comp-seg tone-${tone}${selected ? " is-selected" : ""}`}
+              style={{ flexGrow: Math.max(1, pct) }}
+              title={title}
+              aria-label={title}
+              aria-pressed={selected}
+              onClick={() => onSelectFamily(segment.family)}
+            />
+          );
+        }
+        return (
+          <span
+            key={segment.family}
+            className={`folder-comp-seg tone-${tone}`}
+            style={{ flexGrow: Math.max(1, pct) }}
+            title={title}
+          />
+        );
+      })}
+    </div>
+  );
 }
 
 export function getPresenterMeta(kind: PresenterKind, rawFormat?: string | null): FormatPresenterMeta {
@@ -262,6 +371,14 @@ export function HitPresenterCard({
         label: hit.assetPreview?.originalName || hit.title,
       })
     : null;
+  const folderSummary = kind === "folder" ? hit.folderSummary ?? null : null;
+  const folderKindLabel = folderSummary
+    ? (FOLDER_KIND_LABELS[folderSummary.folderKind] ?? folderSummary.folderKind)
+    : null;
+  const folderPathTail =
+    kind === "folder"
+      ? formatPathTail(hit.sourceLocation ?? hit.sourceLocator)
+      : null;
 
   return (
     <article
@@ -288,8 +405,15 @@ export function HitPresenterCard({
             <span className="hit-cover-icon" aria-hidden="true">
               <PresenterIcon meta={meta} />
             </span>
-            <span className="hit-cover-badge">{meta.badge}</span>
-            {hit.assetPreview ? (
+            <span className="hit-cover-badge">
+              {folderKindLabel ?? meta.badge}
+            </span>
+            {folderSummary ? (
+              <span className="hit-cover-size">
+                {folderSummary.totalFiles} 文件 ·{" "}
+                {formatAssetSize(folderSummary.totalBytes)}
+              </span>
+            ) : hit.assetPreview ? (
               <span className="hit-cover-size">
                 {formatAssetSize(hit.assetPreview.sizeBytes)}
               </span>
@@ -302,11 +426,29 @@ export function HitPresenterCard({
             <span className={`hit-format-badge ${meta.accentClass}`}>
               {meta.badge}
             </span>
+            {kind === "folder" ? (
+              folderKindLabel ? (
+                <span className="hit-folder-kind-badge">{folderKindLabel}</span>
+              ) : (
+                <span className="hit-folder-analyzing">
+                  <span className="folder-status-dot is-analyzing" aria-hidden="true" />
+                  分析中…
+                </span>
+              )
+            ) : null}
             <span className={`hit-channel-badge is-${channel.tone}`}>
               {channel.label}
             </span>
             {domain ? <span className="hit-domain">{domain}</span> : null}
-            {!domain && hit.assetPreview ? (
+            {!domain && folderPathTail ? (
+              <span
+                className="hit-domain hit-folder-path"
+                title={hit.sourceLocation ?? hit.sourceLocator ?? undefined}
+              >
+                {folderPathTail}
+              </span>
+            ) : null}
+            {!domain && !folderPathTail && hit.assetPreview ? (
               <span className="hit-domain">
                 {hit.assetPreview.originalName} ·{" "}
                 {formatAssetSize(hit.assetPreview.sizeBytes)}
@@ -328,9 +470,21 @@ export function HitPresenterCard({
             </div>
           ) : (
             <p className="hit-card-snippet">
-              {hit.snippet || `${typeLabel}条目，点击查看详情。`}
+              {folderSummary?.overview ||
+                hit.snippet ||
+                `${typeLabel}条目，点击查看详情。`}
             </p>
           )}
+
+          {kind === "folder" && folderSummary ? (
+            <div className="hit-folder-metrics">
+              <span className="hit-folder-scale">
+                {folderSummary.totalFiles} 文件 · {folderSummary.totalDirs} 目录 ·{" "}
+                {formatAssetSize(folderSummary.totalBytes)}
+              </span>
+              <FolderCompositionBar breakdown={folderSummary.formatBreakdown} />
+            </div>
+          ) : null}
         </div>
       </button>
 

@@ -53,6 +53,7 @@
 
 pub mod db;
 pub mod entity_vectors;
+pub mod folders;
 pub mod index;
 pub mod item_vectors;
 pub mod objects;

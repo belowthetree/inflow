@@ -14,5 +14,6 @@
 @import "./styles/search/presentation.css";
 @import "./styles/search/feed.css";
 @import "./styles/search/viewer.css";
+@import "./styles/search/folder.css";
 @import "./styles/search/markdown.css";
 @import "./styles/search/misc.css";

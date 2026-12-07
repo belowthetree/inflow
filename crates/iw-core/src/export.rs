@@ -21,28 +21,33 @@ use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
     AgentSearchContext, AgentSessionDetail, AgentSessionList, AgentSessionMessage,
     AgentSessionSummary, AgentStartInput, AgentStreamEvent, ApiKeySource, AssetPreviewMeta,
-    BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureSecretInput, CaptureSecretResult,
-    CaptureTextInput, CaptureTextResult, CategorySummary, ClearSearchHistoryInput,
-    ClearSearchHistoryResult, DeleteItemResult, DeleteSearchHistoryResult,
-    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
-    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
-    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
-    EntitySearchInput, EntitySearchResult, HybridSearchHit, HybridSearchInput, HybridSearchResult,
-    ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem,
-    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
-    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
-    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList, ModelListInput,
-    ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
-    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
-    ParsingEngineStatus, ParsingSettings, ParsingStatus, PinSearchHistoryInput,
-    PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption, PipelineModelSettings,
-    PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails, PipelineSettingValue,
-    PipelineSettings, PipelineSettingsView, PipelineStageDefinition, PipelineStageRunDetails,
-    PipelineStageSetting, RecordSearchHistoryInput, RevealSecretResult, SearchHistoryEntry,
-    SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage, SearchItemsResult, StorageSettings,
-    StorageSource, UpdateItemInput, UpdateSecretInput, WhisperDownloadCancelResult,
-    WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo,
-    WhisperModelStatus,
+    BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput, CaptureFolderResult,
+    CapturePathResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
+    CaptureTextResult, CategorySummary, ClearSearchHistoryInput, ClearSearchHistoryResult,
+    DeleteItemResult, DeleteSearchHistoryResult, EmbeddingDownloadCancelResult,
+    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
+    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
+    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
+    EntitySearchResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto, FolderEntryDto,
+    FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto, FolderHealth,
+    FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto, FolderSnapshotView,
+    FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit, HybridSearchInput,
+    HybridSearchResult, ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem,
+    ListFolderEntriesInput, MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult,
+    MemoryConfirmationInput, MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage,
+    MemoryEntrySummary, MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList,
+    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
+    ModelProviderKind, ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    OpenItemLocationInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
+    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
+    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
+    PipelineStageRunDetails, PipelineStageSetting, PromoteFolderFileInput, PromoteFolderFileResult,
+    RecordSearchHistoryInput, RelocateFolderInput, RescanFolderResult, RevealSecretResult,
+    SearchHistoryEntry, SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage,
+    SearchItemsResult, StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
+    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
+    WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -171,6 +176,30 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     DeleteSearchHistoryResult::export_all(&config)?;
     ClearSearchHistoryInput::export_all(&config)?;
     ClearSearchHistoryResult::export_all(&config)?;
+    // Folder capture, snapshots, directory tree & promotion.
+    CaptureFolderInput::export_all(&config)?;
+    CaptureFolderResult::export_all(&config)?;
+    CapturePathResult::export_all(&config)?;
+    FolderHealth::export_all(&config)?;
+    FolderFormatBreakdownDto::export_all(&config)?;
+    FolderExtensionStatDto::export_all(&config)?;
+    FolderSubdirStatDto::export_all(&config)?;
+    FolderLargestFileDto::export_all(&config)?;
+    FolderStructureNoteDto::export_all(&config)?;
+    FolderRecommendedFileDto::export_all(&config)?;
+    FolderAnalysisDto::export_all(&config)?;
+    FolderDiffDto::export_all(&config)?;
+    FolderPreviewImageDto::export_all(&config)?;
+    FolderCardSummary::export_all(&config)?;
+    FolderEntryDto::export_all(&config)?;
+    FolderSnapshotView::export_all(&config)?;
+    ListFolderEntriesInput::export_all(&config)?;
+    FolderEntryPageDto::export_all(&config)?;
+    RescanFolderResult::export_all(&config)?;
+    RelocateFolderInput::export_all(&config)?;
+    PromoteFolderFileInput::export_all(&config)?;
+    PromoteFolderFileResult::export_all(&config)?;
+    OpenItemLocationInput::export_all(&config)?;
     write_index(output)
 }
 
@@ -820,7 +849,8 @@ mod tests {
                     "semantic_classification",
                     "relation_build",
                     "narrative_update",
-                    "semantic_index"
+                    "semantic_index",
+                    "folder_synthesis"
                 ]
             );
             let allow_cloud: Vec<&serde_json::Value> = stages
@@ -835,8 +865,8 @@ mod tests {
                 .collect();
             assert_eq!(
                 allow_cloud.len(),
-                3,
-                "both agent stages and the remote-embedding stage opt in to cloud"
+                4,
+                "agent stages, remote-embedding stage and folder synthesis opt in to cloud"
             );
             for option in allow_cloud {
                 assert_eq!(option["kind"], "boolean");

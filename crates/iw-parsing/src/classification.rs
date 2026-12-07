@@ -26,17 +26,20 @@ pub const CATEGORY_IMAGE: &str = "图片";
 pub const CATEGORY_MEDIA: &str = "音视频";
 /// Category of a generic file.
 pub const CATEGORY_FILE: &str = "文件";
+/// Category of a captured local folder.
+pub const CATEGORY_FOLDER: &str = "文件夹";
 /// Fallback category.
 pub const CATEGORY_OTHER: &str = "其他";
 
 /// Every category this module can produce, in display order.
-pub const CATEGORIES: [&str; 7] = [
+pub const CATEGORIES: [&str; 8] = [
     CATEGORY_NOTE,
     CATEGORY_DOCUMENT,
     CATEGORY_WEBPAGE,
     CATEGORY_IMAGE,
     CATEGORY_MEDIA,
     CATEGORY_FILE,
+    CATEGORY_FOLDER,
     CATEGORY_OTHER,
 ];
 
@@ -249,11 +252,15 @@ fn category_for(item_type: ItemType, source_kind: Option<SourceKind>) -> &'stati
     if item_type == ItemType::Webpage || source_kind == Some(SourceKind::Url) {
         return CATEGORY_WEBPAGE;
     }
+    if item_type == ItemType::Folder || source_kind == Some(SourceKind::Folder) {
+        return CATEGORY_FOLDER;
+    }
     match item_type {
         ItemType::Document => CATEGORY_DOCUMENT,
         ItemType::Image => CATEGORY_IMAGE,
         ItemType::Audio | ItemType::Video => CATEGORY_MEDIA,
         ItemType::File => CATEGORY_FILE,
+        ItemType::Folder => CATEGORY_FOLDER,
         ItemType::Note | ItemType::Webpage | ItemType::Other => CATEGORY_OTHER,
     }
 }
@@ -267,9 +274,13 @@ fn format_for(
 ) -> Option<ItemFormat> {
     match source_kind {
         Some(SourceKind::Text) => return Some(ItemFormat::Text),
+        Some(SourceKind::Folder) => return Some(ItemFormat::Folder),
         // A URL is captured as metadata only, so its format is unknown.
         Some(SourceKind::Url) => return None,
         Some(SourceKind::File) | None => {}
+    }
+    if item_type == ItemType::Folder {
+        return Some(ItemFormat::Folder);
     }
 
     let extension = extension_of(original_name.unwrap_or_default());
