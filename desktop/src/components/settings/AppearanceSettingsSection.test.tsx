@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,7 +16,7 @@ describe("AppearanceSettingsSection 外观与悬浮球设置", () => {
     window.localStorage.clear();
   });
 
-  it("默认展示三项滑块、实时预览画布和「默认参数」徽标", () => {
+  it("默认展示四项滑块、实时预览画布和「默认参数」徽标", () => {
     render(<AppearanceSettingsSection active onClose={vi.fn()} />);
 
     expect(
@@ -36,6 +36,16 @@ describe("AppearanceSettingsSection 外观与悬浮球设置", () => {
     );
     expect(screen.getByTestId("vortex-float-speed-value")).toHaveTextContent(
       "3.00×",
+    );
+    expect(screen.getByLabelText("图标底色")).toHaveValue("flat");
+    expect(screen.getByLabelText("底色过渡")).toHaveValue("cut");
+    expect(screen.getByLabelText("渐隐起点")).toHaveValue("0.5");
+    expect(screen.getByLabelText("渐隐起点")).toBeDisabled();
+    expect(screen.getByLabelText("渐隐起点")).toHaveAccessibleDescription(
+      "只在「底渐隐」「整体渐隐」下生效",
+    );
+    expect(screen.getByTestId("vortex-fade-start-value")).toHaveTextContent(
+      "50%",
     );
     expect(screen.getByRole("button", { name: "恢复默认" })).toBeDisabled();
   });
@@ -69,6 +79,7 @@ describe("AppearanceSettingsSection 外观与悬浮球设置", () => {
       "静止 (0.00×)",
     );
     expect(getStoredVortexSettings()).toEqual({
+      ...DEFAULT_VORTEX_SETTINGS,
       dotSize: 1.45,
       density: 310,
       floatSpeed: 0,
@@ -96,5 +107,70 @@ describe("AppearanceSettingsSection 外观与悬浮球设置", () => {
     expect(
       screen.getByText("已恢复默认图标与悬浮球参数。"),
     ).toBeInTheDocument();
+  });
+
+  it("切换底色、过渡与渐隐起点即时生效并持久化", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <AppearanceSettingsSection active onClose={vi.fn()} />,
+    );
+
+    const baseSelect = screen.getByLabelText("图标底色");
+    expect(
+      within(baseSelect)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["纯色", "柔光", "底渐隐", "整体渐隐", "磨砂", "自适应"]);
+
+    const transitionSelect = screen.getByLabelText("底色过渡");
+    expect(
+      within(transitionSelect)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["直接切换", "渐变", "翻面", "经透明"]);
+
+    const fadeSlider = screen.getByLabelText("渐隐起点");
+    expect(fadeSlider).toBeDisabled();
+
+    fireEvent.change(baseSelect, { target: { value: "full" } });
+
+    const canvases = container.querySelectorAll("canvas");
+    expect(canvases[0]).toHaveAttribute("data-base", "full");
+    expect(canvases[1]).toHaveAttribute("data-base", "full");
+    expect(screen.getByLabelText("渐隐起点")).toBeEnabled();
+    expect(screen.getByLabelText("渐隐起点")).toHaveAccessibleDescription("");
+
+    fireEvent.change(transitionSelect, { target: { value: "dip" } });
+    fireEvent.change(screen.getByLabelText("渐隐起点"), {
+      target: { value: "0.65" },
+    });
+
+    expect(canvases[0]).toHaveAttribute("data-transition", "dip");
+    expect(canvases[0]).toHaveAttribute("data-fade-start", "0.65");
+    expect(screen.getByTestId("vortex-fade-start-value")).toHaveTextContent(
+      "65%",
+    );
+    expect(getStoredVortexSettings()).toEqual({
+      ...DEFAULT_VORTEX_SETTINGS,
+      base: "full",
+      transition: "dip",
+      fadeStart: 0.65,
+    });
+    expect(screen.getByTestId("appearance-settings-badge")).toHaveTextContent(
+      "已自定义",
+    );
+
+    const resetBtn = screen.getByRole("button", { name: "恢复默认" });
+    expect(resetBtn).toBeEnabled();
+    await user.click(resetBtn);
+
+    expect(getStoredVortexSettings()).toEqual(DEFAULT_VORTEX_SETTINGS);
+    expect(screen.getByLabelText("图标底色")).toHaveValue("flat");
+    expect(screen.getByLabelText("底色过渡")).toHaveValue("cut");
+    expect(screen.getByLabelText("渐隐起点")).toHaveValue("0.5");
+    expect(screen.getByLabelText("渐隐起点")).toBeDisabled();
+    expect(screen.getByTestId("vortex-fade-start-value")).toHaveTextContent(
+      "50%",
+    );
   });
 });

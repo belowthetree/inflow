@@ -94,9 +94,10 @@ describe("FloatingBall 悬浮球", () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
 
-    const ring = container.querySelector("canvas.floating-ring");
+    const ring = container.querySelector(".floating-ring");
     expect(ring).not.toBeNull();
     // 图标是画布而不是 SVG：没有纸带，也没有任何路径。
+    expect(ring?.querySelector("canvas")).not.toBeNull();
     expect(container.querySelectorAll(".strip")).toHaveLength(0);
     expect(ring?.querySelectorAll("path").length ?? 0).toBe(0);
     expect(

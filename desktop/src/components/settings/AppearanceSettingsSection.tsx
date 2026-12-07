@@ -1,6 +1,8 @@
 import { useState } from "react";
 import {
+  VORTEX_BASE_STYLES,
   VORTEX_SETTINGS_LIMITS,
+  VORTEX_TRANSITIONS,
   isDefaultVortexSettings,
   resetVortexSettings,
   updateVortexSettings,
@@ -21,6 +23,10 @@ function formatSpeed(value: number): string {
   return value === 0 ? "静止 (0.00×)" : `${value.toFixed(2)}×`;
 }
 
+function formatPercent(ratio: number): string {
+  return `${Math.round(ratio * 100)}%`;
+}
+
 export function AppearanceSettingsSection({
   active,
   onClose,
@@ -35,6 +41,7 @@ export function AppearanceSettingsSection({
   }
 
   const isDefault = isDefaultVortexSettings(settings);
+  const fadeActive = settings.base === "edge" || settings.base === "full";
 
   const handleReset = () => {
     resetVortexSettings();
@@ -104,6 +111,58 @@ export function AppearanceSettingsSection({
           </div>
         </div>
       </div>
+
+      <div className="appearance-option-grid">
+        <div className="appearance-option-row">
+          <label htmlFor="vortex-base">图标底色</label>
+          <select
+            id="vortex-base"
+            value={settings.base}
+            onChange={(event) => {
+              const next = VORTEX_BASE_STYLES.find(
+                (style) => style.value === event.target.value,
+              );
+              if (next) {
+                setStatusMessage(null);
+                updateVortexSettings({ base: next.value });
+              }
+            }}
+          >
+            {VORTEX_BASE_STYLES.map((style) => (
+              <option key={style.value} value={style.value}>
+                {style.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="appearance-option-row">
+          <label htmlFor="vortex-transition">底色过渡</label>
+          <select
+            id="vortex-transition"
+            value={settings.transition}
+            onChange={(event) => {
+              const next = VORTEX_TRANSITIONS.find(
+                (mode) => mode.value === event.target.value,
+              );
+              if (next) {
+                setStatusMessage(null);
+                updateVortexSettings({ transition: next.value });
+              }
+            }}
+          >
+            {VORTEX_TRANSITIONS.map((mode) => (
+              <option key={mode.value} value={mode.value}>
+                {mode.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <p className="settings-hint">
+        底色与过渡作用于桌面悬浮球和应用内全部品牌标。「磨砂」在悬浮球里没有可模糊的桌面背景，只显示为半透明圆片；「自适应」按应用主题取反色（浅色主题墨底、深色主题白底），悬浮球读不到壁纸亮度。
+      </p>
 
       <div className="appearance-slider-list">
         <div className="appearance-slider-row">
@@ -197,6 +256,46 @@ export function AppearanceSettingsSection({
             <span>默认 3.00×</span>
             <span>疾速 {formatMultiplier(VORTEX_SETTINGS_LIMITS.floatSpeed.max)}</span>
           </div>
+        </div>
+
+        <div className="appearance-slider-row">
+          <div className="appearance-slider-head">
+            <label htmlFor="vortex-fade-start">渐隐起点</label>
+            <output
+              htmlFor="vortex-fade-start"
+              className="appearance-slider-value"
+              data-testid="vortex-fade-start-value"
+            >
+              {formatPercent(settings.fadeStart)}
+            </output>
+          </div>
+          <input
+            id="vortex-fade-start"
+            type="range"
+            min={VORTEX_SETTINGS_LIMITS.fadeStart.min}
+            max={VORTEX_SETTINGS_LIMITS.fadeStart.max}
+            step={VORTEX_SETTINGS_LIMITS.fadeStart.step}
+            value={settings.fadeStart}
+            aria-label="渐隐起点"
+            aria-describedby={
+              fadeActive ? undefined : "vortex-fade-start-hint"
+            }
+            disabled={!fadeActive}
+            onChange={(event) => {
+              setStatusMessage(null);
+              updateVortexSettings({ fadeStart: Number(event.target.value) });
+            }}
+          />
+          <div className="appearance-slider-scale" aria-hidden="true">
+            <span>靠内 {formatPercent(VORTEX_SETTINGS_LIMITS.fadeStart.min)}</span>
+            <span>默认 {formatPercent(VORTEX_SETTINGS_LIMITS.fadeStart.defaultValue)}</span>
+            <span>靠外 {formatPercent(VORTEX_SETTINGS_LIMITS.fadeStart.max)}</span>
+          </div>
+          {fadeActive ? null : (
+            <p className="settings-hint" id="vortex-fade-start-hint">
+              只在「底渐隐」「整体渐隐」下生效
+            </p>
+          )}
         </div>
       </div>
 

@@ -6,10 +6,22 @@ import { useSyncExternalStore } from "react";
  * - `dotSize`：光点大小倍数（应用内品牌标 + 悬浮球）
  * - `density`：颗粒数（应用内品牌标 + 悬浮球）
  * - `floatSpeed`：悬浮球转动速度倍数（仅作用于动态浮窗与动态预览；0 表示静止）
+ * - `base`：底色款式（纯色 / 柔光 / 底渐隐 / 整体渐隐 / 磨砂 / 自适应）
+ * - `transition`：白 ↔ 黑 过渡方式（直接切换 / 渐变 / 翻面 / 经透明）
+ * - `fadeStart`：渐隐起点（半径比例），只在底渐隐 / 整体渐隐下生效
  *
  * 读取时绝不写入 localStorage（保持 E2E localStorage 基线不变）；
  * 修改时通过内存订阅 + `storage` 事件 / `BroadcastChannel` 实时同步到主窗口与悬浮球窗口。
  */
+
+export type VortexBaseStyle =
+  | "flat"
+  | "soft"
+  | "edge"
+  | "full"
+  | "frost"
+  | "auto";
+export type VortexTransition = "cut" | "fade" | "flip" | "dip";
 
 export interface VortexUserSettings {
   /** 光点大小倍数（对应 VortexParams.size） */
@@ -18,7 +30,20 @@ export interface VortexUserSettings {
   density: number;
   /** 浮窗转动速度倍数（对应 VortexParams.speed） */
   floatSpeed: number;
+  /** 底色款式 */
+  base: VortexBaseStyle;
+  /** 白 ↔ 黑 过渡方式 */
+  transition: VortexTransition;
+  /** 渐隐起点（半径比例），只在 edge / full 下生效 */
+  fadeStart: number;
 }
+
+/** 数值型设置项（其余是枚举）。 */
+export type VortexNumericSetting =
+  | "dotSize"
+  | "density"
+  | "floatSpeed"
+  | "fadeStart";
 
 export interface NumericRangeSpec {
   min: number;
@@ -31,18 +56,47 @@ export const VORTEX_SETTINGS_STORAGE_KEY = "infoworld.vortex";
 const VORTEX_BROADCAST_CHANNEL = "infoworld.vortex";
 
 export const VORTEX_SETTINGS_LIMITS: Record<
-  keyof VortexUserSettings,
+  VortexNumericSetting,
   NumericRangeSpec
 > = {
   dotSize: { min: 0.5, max: 2, step: 0.05, defaultValue: 1 },
   density: { min: 20, max: 400, step: 5, defaultValue: 200 },
   floatSpeed: { min: 0, max: 6, step: 0.05, defaultValue: 3 },
+  fadeStart: { min: 0.3, max: 0.85, step: 0.05, defaultValue: 0.5 },
 };
 
+/** 底色款式：顺序即设置页里的展示顺序，界面与测试共用这一份。 */
+export const VORTEX_BASE_STYLES: ReadonlyArray<{
+  value: VortexBaseStyle;
+  label: string;
+}> = [
+  { value: "flat", label: "纯色" },
+  { value: "soft", label: "柔光" },
+  { value: "edge", label: "底渐隐" },
+  { value: "full", label: "整体渐隐" },
+  { value: "frost", label: "磨砂" },
+  { value: "auto", label: "自适应" },
+];
+
+/** 白 ↔ 黑 过渡方式。 */
+export const VORTEX_TRANSITIONS: ReadonlyArray<{
+  value: VortexTransition;
+  label: string;
+}> = [
+  { value: "cut", label: "直接切换" },
+  { value: "fade", label: "渐变" },
+  { value: "flip", label: "翻面" },
+  { value: "dip", label: "经透明" },
+];
+
+/** 默认保持现状：纯色底、白直接换墨。 */
 export const DEFAULT_VORTEX_SETTINGS: VortexUserSettings = {
   dotSize: VORTEX_SETTINGS_LIMITS.dotSize.defaultValue,
   density: VORTEX_SETTINGS_LIMITS.density.defaultValue,
   floatSpeed: VORTEX_SETTINGS_LIMITS.floatSpeed.defaultValue,
+  base: "flat",
+  transition: "cut",
+  fadeStart: VORTEX_SETTINGS_LIMITS.fadeStart.defaultValue,
 };
 
 function clampStep(value: unknown, spec: NumericRangeSpec, integer = false): number {
@@ -57,6 +111,16 @@ function clampStep(value: unknown, spec: NumericRangeSpec, integer = false): num
   return Math.round(clamped * 100) / 100;
 }
 
+function pickEnum<T extends string>(
+  value: unknown,
+  allowed: ReadonlyArray<{ value: T }>,
+  fallback: T,
+): T {
+  return typeof value === "string" && allowed.some((o) => o.value === value)
+    ? (value as T)
+    : fallback;
+}
+
 export function sanitizeVortexSettings(
   input: Partial<VortexUserSettings> | null | undefined,
 ): VortexUserSettings {
@@ -67,6 +131,17 @@ export function sanitizeVortexSettings(
     dotSize: clampStep(input.dotSize, VORTEX_SETTINGS_LIMITS.dotSize),
     density: clampStep(input.density, VORTEX_SETTINGS_LIMITS.density, true),
     floatSpeed: clampStep(input.floatSpeed, VORTEX_SETTINGS_LIMITS.floatSpeed),
+    base: pickEnum(
+      input.base,
+      VORTEX_BASE_STYLES,
+      DEFAULT_VORTEX_SETTINGS.base,
+    ),
+    transition: pickEnum(
+      input.transition,
+      VORTEX_TRANSITIONS,
+      DEFAULT_VORTEX_SETTINGS.transition,
+    ),
+    fadeStart: clampStep(input.fadeStart, VORTEX_SETTINGS_LIMITS.fadeStart),
   };
 }
 
@@ -77,7 +152,10 @@ export function vortexSettingsEqual(
   return (
     a.dotSize === b.dotSize &&
     a.density === b.density &&
-    a.floatSpeed === b.floatSpeed
+    a.floatSpeed === b.floatSpeed &&
+    a.base === b.base &&
+    a.transition === b.transition &&
+    a.fadeStart === b.fadeStart
   );
 }
 

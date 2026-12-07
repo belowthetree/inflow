@@ -78,4 +78,49 @@ describe("VortexIcon 漩涡图标", () => {
     expect(brandCanvas).toHaveAttribute("data-density", "260");
     expect(brandCanvas).toHaveAttribute("data-speed", "3");
   });
+
+  it("默认底色与过渡是纯色 + 直接切换；磨砂层默认不显示", () => {
+    const { container } = render(<VortexIcon />);
+    const canvas = container.querySelector("canvas");
+    expect(canvas).toHaveAttribute("data-base", "flat");
+    expect(canvas).toHaveAttribute("data-transition", "cut");
+    expect(canvas).toHaveAttribute("data-fade-start", "0.5");
+    const frost = canvas?.previousElementSibling as HTMLElement;
+    expect(frost.style.display).toBe("none");
+  });
+
+  it("响应底色、过渡与渐隐起点设置；只有磨砂显示模糊层", () => {
+    const { container } = render(<VortexIcon />);
+    const canvas = container.querySelector("canvas");
+    const frost = canvas?.previousElementSibling as HTMLElement;
+
+    act(() => {
+      updateVortexSettings({ base: "full", transition: "dip", fadeStart: 0.6 });
+    });
+    expect(canvas).toHaveAttribute("data-base", "full");
+    expect(canvas).toHaveAttribute("data-transition", "dip");
+    expect(canvas).toHaveAttribute("data-fade-start", "0.6");
+    expect(frost.style.display).toBe("none");
+
+    act(() => {
+      updateVortexSettings({ base: "frost" });
+    });
+    expect(canvas).toHaveAttribute("data-base", "frost");
+    expect(frost.style.display).toBe("block");
+  });
+
+  it("六种底色 × 四种过渡 × 两种主题都不抛错", () => {
+    const bases = ["flat", "soft", "edge", "full", "frost", "auto"] as const;
+    const transitions = ["cut", "fade", "flip", "dip"] as const;
+    for (const base of bases) {
+      for (const transition of transitions) {
+        for (const theme of ["light", "dark"] as const) {
+          const { unmount } = render(
+            <VortexIcon theme={theme} base={base} transition={transition} animated={false} />,
+          );
+          expect(() => unmount()).not.toThrow();
+        }
+      }
+    }
+  });
 });
