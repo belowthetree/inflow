@@ -6,8 +6,9 @@
 //! the tray right-click menu marks an explicit exit and shuts the app down.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
-use tauri::menu::MenuBuilder;
+use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, CloseRequestApi, Manager, Runtime};
 
@@ -17,7 +18,30 @@ pub(crate) const FLOATING_WINDOW_LABEL: &str = "floating";
 const TRAY_ID: &str = "main-tray";
 const TRAY_TOOLTIP: &str = "InfoWorld 信息管家";
 const MENU_SHOW_MAIN_ID: &str = "tray_show_main";
+const MENU_QUICK_SEARCH_ID: &str = "tray_quick_search";
 const MENU_QUIT_ID: &str = "tray_quit";
+
+/// Holds a reference to the dynamic tray menu item so updating the global
+/// shortcut immediately refreshes its label.
+pub(crate) struct TrayQuickSearchItem<R: Runtime> {
+    item: Mutex<Option<MenuItem<R>>>,
+}
+
+impl<R: Runtime> Default for TrayQuickSearchItem<R> {
+    fn default() -> Self {
+        Self {
+            item: Mutex::new(None),
+        }
+    }
+}
+
+pub(crate) fn format_quick_search_menu_label(shortcut: &str, enabled: bool) -> String {
+    if enabled && !shortcut.trim().is_empty() {
+        format!("快速搜索（{}）", shortcut.trim())
+    } else {
+        "快速搜索".to_owned()
+    }
+}
 
 /// Tracks whether the user explicitly requested a real application exit via
 /// the tray context menu rather than closing a window to the tray.
@@ -52,16 +76,36 @@ pub(crate) enum CloseDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrayMenuAction {
     ShowMain,
+    QuickSearch,
     Quit,
 }
 
 /// Create the system tray icon with its right-click context menu.
-pub(crate) fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub(crate) fn setup_tray<R: Runtime>(
+    app: &AppHandle<R>,
+    shortcut: &str,
+    hotkey_enabled: bool,
+) -> tauri::Result<()> {
+    let quick_search_item = MenuItem::with_id(
+        app,
+        MENU_QUICK_SEARCH_ID,
+        format_quick_search_menu_label(shortcut, hotkey_enabled),
+        true,
+        None::<&str>,
+    )?;
+
     let menu = MenuBuilder::new(app)
         .text(MENU_SHOW_MAIN_ID, "打开主窗口")
+        .item(&quick_search_item)
         .separator()
         .text(MENU_QUIT_ID, "退出 InfoWorld")
         .build()?;
+
+    let holder = TrayQuickSearchItem::<R>::default();
+    if let Ok(mut guard) = holder.item.lock() {
+        *guard = Some(quick_search_item);
+    }
+    app.manage(holder);
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -76,6 +120,22 @@ pub(crate) fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     builder.build(app)?;
     Ok(())
+}
+
+/// Refresh the tray menu's "快速搜索（...）" label after the user changes the
+/// global shortcut in Settings.
+pub(crate) fn sync_quick_search_menu_label<R: Runtime>(
+    app: &AppHandle<R>,
+    shortcut: &str,
+    enabled: bool,
+) {
+    if let Some(holder) = app.try_state::<TrayQuickSearchItem<R>>() {
+        if let Ok(guard) = holder.item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_text(format_quick_search_menu_label(shortcut, enabled));
+            }
+        }
+    }
 }
 
 /// Restore, show, and focus the main window (shared by the tray icon, tray
@@ -151,6 +211,7 @@ pub(crate) fn should_prevent_app_exit(exit_code: Option<i32>, quitting: bool) ->
 pub(crate) fn parse_tray_menu_action(id: &str) -> Option<TrayMenuAction> {
     match id {
         MENU_SHOW_MAIN_ID => Some(TrayMenuAction::ShowMain),
+        MENU_QUICK_SEARCH_ID => Some(TrayMenuAction::QuickSearch),
         MENU_QUIT_ID => Some(TrayMenuAction::Quit),
         _ => None,
     }
@@ -175,6 +236,11 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, menu_id: &str) {
     match parse_tray_menu_action(menu_id) {
         Some(TrayMenuAction::ShowMain) => {
             let _ = show_main_window(app);
+        }
+        Some(TrayMenuAction::QuickSearch) => {
+            if let Some(manager) = app.try_state::<crate::quick_search::QuickSearchManager>() {
+                let _ = manager.show(app);
+            }
         }
         Some(TrayMenuAction::Quit) => {
             request_app_exit(app);
@@ -226,7 +292,15 @@ mod tests {
             CloseDecision::PreventCloseOnly
         );
         assert_eq!(
+            decide_window_close(crate::quick_search::QUICK_SEARCH_WINDOW_LABEL, false),
+            CloseDecision::HideToTray
+        );
+        assert_eq!(
             decide_window_close(MAIN_WINDOW_LABEL, true),
+            CloseDecision::AllowClose
+        );
+        assert_eq!(
+            decide_window_close(crate::quick_search::QUICK_SEARCH_WINDOW_LABEL, true),
             CloseDecision::AllowClose
         );
         assert_eq!(
@@ -258,8 +332,20 @@ mod tests {
             Some(TrayMenuAction::ShowMain)
         );
         assert_eq!(
+            parse_tray_menu_action(MENU_QUICK_SEARCH_ID),
+            Some(TrayMenuAction::QuickSearch)
+        );
+        assert_eq!(
             parse_tray_menu_action(MENU_QUIT_ID),
             Some(TrayMenuAction::Quit)
+        );
+        assert_eq!(
+            format_quick_search_menu_label("Alt+Space", true),
+            "快速搜索（Alt+Space）"
+        );
+        assert_eq!(
+            format_quick_search_menu_label("Alt+Space", false),
+            "快速搜索"
         );
         assert_eq!(parse_tray_menu_action("unknown"), None);
     }

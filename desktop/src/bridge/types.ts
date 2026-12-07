@@ -264,3 +264,36 @@ export interface DesktopBridgeInfo {
   persistence: boolean;
   description: string;
 }
+
+/** 全局快速搜索快捷键与浮窗壳设置（纯桌面壳偏好，不进入核心 SQLite）。 */
+export interface QuickSearchSettings {
+  enabled: boolean;
+  shortcut: string;
+  hideOnBlur: boolean;
+  registered: boolean;
+  conflictMessage: string | null;
+  defaultShortcut: string;
+}
+
+/** 更新全局快速搜索设置的部分补丁。 */
+export interface QuickSearchSettingsInput {
+  enabled?: boolean;
+  shortcut?: string;
+  hideOnBlur?: boolean;
+}
+
+/** 从快速搜索移交到主窗口时附带的筛选条件。 */
+export interface QuickSearchHandoffFilters {
+  category?: string;
+  tags?: string[];
+  format?: string;
+}
+
+/** 从快速搜索显式点击「在主窗口打开」时传递给主窗口的上下文。 */
+export interface QuickSearchHandoff {
+  query?: string;
+  searchMode?: "hybrid" | "fts" | "vector";
+  filters?: QuickSearchHandoffFilters;
+  sessionId?: string;
+  itemId?: string;
+}

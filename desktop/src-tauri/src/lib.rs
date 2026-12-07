@@ -1,5 +1,7 @@
 mod asset_protocol;
 mod commands;
+mod hotkey;
+mod quick_search;
 mod support;
 mod tray;
 
@@ -54,7 +56,15 @@ pub fn run() {
             embedded.start_worker()?;
             app.manage(Arc::clone(&embedded));
             app.manage(tray::ExitState::default());
-            if let Err(error) = tray::setup_tray(app.handle()) {
+            let quick_search_manager = quick_search::QuickSearchManager::start(app.handle());
+            let initial_qs = quick_search_manager.settings_view();
+            app.manage(quick_search_manager);
+            if let Err(error) =
+                tray::setup_tray(app.handle(), &initial_qs.shortcut, initial_qs.enabled)
+            {
+                if let Some(manager) = app.try_state::<quick_search::QuickSearchManager>() {
+                    manager.shutdown();
+                }
                 embedded.shutdown();
                 return Err(error.into());
             }
@@ -142,6 +152,11 @@ pub fn run() {
             commands::window::pick_files,
             commands::window::pick_folder,
             commands::window::open_main_window,
+            commands::window::hide_quick_search,
+            commands::window::resize_quick_search,
+            commands::window::handoff_quick_search_to_main,
+            commands::window::get_quick_search_settings,
+            commands::window::update_quick_search_settings,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build InfoWorld desktop shell");
@@ -154,6 +169,17 @@ pub fn run() {
         } => {
             tray::handle_close_requested(app_handle, &label, &api);
         }
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Focused(focused),
+            ..
+        } => {
+            if label == quick_search::QUICK_SEARCH_WINDOW_LABEL {
+                if let Some(manager) = app_handle.try_state::<quick_search::QuickSearchManager>() {
+                    manager.handle_focus_change(app_handle, focused);
+                }
+            }
+        }
         tauri::RunEvent::ExitRequested { code, api, .. } => {
             let quitting = app_handle
                 .try_state::<tray::ExitState>()
@@ -163,6 +189,9 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            if let Some(manager) = app_handle.try_state::<quick_search::QuickSearchManager>() {
+                manager.shutdown();
+            }
             if let Some(core) = app_handle.try_state::<Arc<IwCore>>() {
                 // Agent runs first (cancel + wait + keep partial text), then the
                 // worker pool is joined and the process lock released.

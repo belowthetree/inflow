@@ -633,6 +633,35 @@ export function createBridgeStub(
       .fn<DesktopBridge["openItemLocation"]>()
       .mockResolvedValue(undefined),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
+    hideQuickSearch: vi
+      .fn<DesktopBridge["hideQuickSearch"]>()
+      .mockResolvedValue(undefined),
+    resizeQuickSearch: vi
+      .fn<DesktopBridge["resizeQuickSearch"]>()
+      .mockResolvedValue(undefined),
+    handoffQuickSearchToMain: vi
+      .fn<DesktopBridge["handoffQuickSearchToMain"]>()
+      .mockResolvedValue(undefined),
+    getQuickSearchSettings: vi
+      .fn<DesktopBridge["getQuickSearchSettings"]>()
+      .mockResolvedValue({
+        enabled: true,
+        shortcut: "Alt+Space",
+        hideOnBlur: true,
+        registered: true,
+        conflictMessage: null,
+        defaultShortcut: "Alt+Space",
+      }),
+    updateQuickSearchSettings: vi
+      .fn<DesktopBridge["updateQuickSearchSettings"]>()
+      .mockImplementation(async (input) => ({
+        enabled: input.enabled ?? true,
+        shortcut: input.shortcut ?? "Alt+Space",
+        hideOnBlur: input.hideOnBlur ?? true,
+        registered: input.enabled ?? true,
+        conflictMessage: null,
+        defaultShortcut: "Alt+Space",
+      })),
   };
   return { ...defaults, ...overrides };
 }

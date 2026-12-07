@@ -39,6 +39,24 @@
         "skipTaskbar": true,
         "shadow": false,
         "visible": true
+      },
+      {
+        "label": "quick-search",
+        "title": "InfoWorld 快速搜索",
+        "url": "quick-search.html",
+        "width": 780,
+        "height": 104,
+        "minWidth": 420,
+        "minHeight": 96,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "visible": false
       }
     ],
     "security": {

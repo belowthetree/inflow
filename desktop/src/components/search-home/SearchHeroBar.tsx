@@ -8,10 +8,13 @@ import type {
   CategorySummary,
 } from "../../bridge/types";
 import type { SearchMode } from "../../hooks/useSearchWorkspace";
+import { BrandMark } from "../BrandMark";
 import { CaptureComposer } from "../CaptureComposer";
 
 export interface SearchHeroBarProps {
   variant: "hero" | "compact";
+  /** `home` 为主窗口完整搜索栏（含 `+` 快速收入）；`quick` 为全局快速搜索浮窗模式。 */
+  mode?: "home" | "quick";
   inputRef?: RefObject<HTMLInputElement | null>;
   query: string;
   onQueryChange: (value: string) => void;
@@ -28,17 +31,21 @@ export interface SearchHeroBarProps {
   onFormatFilterChange: (format: string | null) => void;
   onClearFilters: () => void;
   hasActiveFilters: boolean;
-  // 快速收入
-  isMock: boolean;
-  savedHint: string;
-  picking: boolean;
-  pickerError: string | null;
-  fileDropMessage: string | null;
-  fileDropError: string | null;
-  onPickFiles: () => void;
+  /** 通知外层是否有弹层展开，便于快速搜索协调 ESC 关闭顺序与动态高度。 */
+  onPopoverOpenChange?: (open: boolean) => void;
+  /** 外层递增此信号以强制关闭弹层（例如快速搜索窗口隐藏时）。 */
+  closePopoverSignal?: number;
+  // 快速收入（`mode="quick"` 时可省略）
+  isMock?: boolean;
+  savedHint?: string;
+  picking?: boolean;
+  pickerError?: string | null;
+  fileDropMessage?: string | null;
+  fileDropError?: string | null;
+  onPickFiles?: () => void;
   onPickFolder?: () => void;
-  onCaptureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
-  onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
+  onCaptureText?: (input: CaptureTextInput) => Promise<CaptureTextResult>;
+  onCaptureSecret?: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   agentPending: boolean;
 }
 
@@ -72,6 +79,7 @@ const FORMAT_OPTIONS: Array<{ id: string; label: string }> = [
  */
 export function SearchHeroBar({
   variant,
+  mode = "home",
   inputRef,
   query,
   onQueryChange,
@@ -88,22 +96,36 @@ export function SearchHeroBar({
   onFormatFilterChange,
   onClearFilters,
   hasActiveFilters,
-  isMock,
-  savedHint,
-  picking,
-  pickerError,
-  fileDropMessage,
-  fileDropError,
+  onPopoverOpenChange,
+  closePopoverSignal,
+  isMock = false,
+  savedHint = "",
+  picking = false,
+  pickerError = null,
+  fileDropMessage = null,
+  fileDropError = null,
   onPickFiles,
   onPickFolder,
   onCaptureText,
   onCaptureSecret,
   agentPending,
 }: SearchHeroBarProps) {
+  const isQuick = mode === "quick";
   const [captureOpen, setCaptureOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    onPopoverOpenChange?.(captureOpen || filterOpen);
+  }, [captureOpen, filterOpen, onPopoverOpenChange]);
+
+  useEffect(() => {
+    if (closePopoverSignal !== undefined) {
+      setCaptureOpen(false);
+      setFilterOpen(false);
+    }
+  }, [closePopoverSignal]);
 
   useEffect(() => {
     if (!captureOpen && !filterOpen) {
@@ -119,16 +141,21 @@ export function SearchHeroBar({
       }
     };
     const handleKey = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         setCaptureOpen(false);
         setFilterOpen(false);
       }
     };
     window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKey);
+    window.addEventListener("keydown", handleKey, true);
     return () => {
       window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("keydown", handleKey, true);
     };
   }, [captureOpen, filterOpen]);
 
@@ -153,6 +180,11 @@ export function SearchHeroBar({
     if (event.nativeEvent.isComposing || event.keyCode === 229) {
       return;
     }
+    if (isQuick && event.key === "Escape") {
+      // 阻止 WebView2 对 <input type="search"> 原生按 ESC 清空输入，交给浮窗统一关闭逻辑。
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Enter" && query.trim()) {
       event.preventDefault();
       setCaptureOpen(false);
@@ -173,43 +205,51 @@ export function SearchHeroBar({
   return (
     <div
       ref={containerRef}
-      className={`search-hero-wrap is-${variant}`}
+      className={`search-hero-wrap is-${variant}${isQuick ? " is-quick" : ""}`}
     >
       <form
         className="search-hero-pill"
         role="search"
-        aria-label="主搜索框"
+        aria-label={isQuick ? "快速搜索框" : "主搜索框"}
         onSubmit={handleSubmit}
       >
-        <button
-          type="button"
-          className={`search-pill-icon-btn${captureOpen ? " is-active" : ""}`}
-          aria-label="快速收入"
-          aria-expanded={captureOpen}
-          title="快速收入文本、密码或本机文件"
-          onClick={() => {
-            setCaptureOpen((open) => !open);
-            setFilterOpen(false);
-          }}
-        >
-          <span aria-hidden="true">＋</span>
-        </button>
+        {isQuick ? (
+          <span className="quick-search-brand" aria-hidden="true">
+            <BrandMark size={28} surface="app" />
+          </span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`search-pill-icon-btn${captureOpen ? " is-active" : ""}`}
+              aria-label="快速收入"
+              aria-expanded={captureOpen}
+              title="快速收入文本、密码或本机文件"
+              onClick={() => {
+                setCaptureOpen((open) => !open);
+                setFilterOpen(false);
+              }}
+            >
+              <span aria-hidden="true">＋</span>
+            </button>
 
-        <span className="search-pill-magnifier" aria-hidden="true">
-          <svg
-            viewBox="0 0 24 24"
-            width="18"
-            height="18"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <circle cx="11" cy="11" r="6.5" />
-            <path d="m16 16 4.2 4.2" />
-          </svg>
-        </span>
+            <span className="search-pill-magnifier" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="11" cy="11" r="6.5" />
+                <path d="m16 16 4.2 4.2" />
+              </svg>
+            </span>
+          </>
+        )}
 
         <label className="sr-only" htmlFor="search-hero-input">
           搜索本地信息或按 Enter 问 Agent
@@ -322,7 +362,7 @@ export function SearchHeroBar({
         </div>
       ) : null}
 
-      {captureOpen ? (
+      {!isQuick && captureOpen && onCaptureText && onCaptureSecret ? (
         <section
           className="search-popover search-capture-popover"
           aria-label="快速收入面板"
@@ -332,7 +372,7 @@ export function SearchHeroBar({
             onCaptureSecret={onCaptureSecret}
             savedHint={savedHint}
           />
-          {!isMock ? (
+          {!isMock && onPickFiles ? (
             <div className="library-file-row">
               <button
                 type="button"

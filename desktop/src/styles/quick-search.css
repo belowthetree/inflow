@@ -1,0 +1,277 @@
+/* 全局快速搜索浮窗（Spotlight 模式）与快捷搜索设置分区样式；遵循晨雾 / 石墨规范 */
+
+body.quick-search-page {
+  background: transparent;
+  overflow: hidden;
+  min-height: 0;
+  height: auto;
+}
+
+body.quick-search-page #root {
+  background: transparent;
+  height: auto;
+  min-height: 0;
+}
+
+/* 透明外留白用于容纳 --shadow-2 投影，避免被无边框透明窗口裁切 */
+.quick-search-stage {
+  width: 100%;
+  padding: 12px 20px 26px;
+  background: transparent;
+}
+
+.quick-search-frame {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* WebView2 透明窗口无法模糊背后的系统桌面，因此使用高不透明度实体表面保障 ≥15:1 对比度 */
+.quick-search-frame .search-hero-wrap.is-quick {
+  max-width: none;
+}
+
+.quick-search-frame .search-hero-wrap.is-quick .search-hero-pill {
+  min-height: 58px;
+  padding: 7px 10px 7px 12px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 18px 42px -18px rgba(15, 23, 42, 0.34),
+    0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .quick-search-frame .search-hero-wrap.is-quick .search-hero-pill {
+  background: rgba(20, 21, 24, 0.97);
+  border-color: var(--line-2);
+  box-shadow: 0 22px 50px -16px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.quick-search-brand {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  margin-right: 2px;
+}
+
+/* 快速搜索模式下让筛选弹层参与文档流，确保 ResizeObserver 准确撑开窗口高度不裁切 */
+.quick-search-frame .search-hero-wrap.is-quick .search-popover {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  margin-top: 10px;
+  background: rgba(255, 255, 255, 0.98);
+  border-color: var(--line-2);
+}
+
+[data-theme="dark"] .quick-search-frame .search-hero-wrap.is-quick .search-popover {
+  background: rgba(20, 21, 24, 0.98);
+}
+
+.quick-search-dropdown {
+  margin-top: 10px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 24px 56px -22px rgba(15, 23, 42, 0.36),
+    0 2px 8px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: var(--qs-dropdown-max-h, 540px);
+}
+
+[data-theme="dark"] .quick-search-dropdown {
+  background: rgba(20, 21, 24, 0.97);
+  box-shadow: 0 28px 64px -20px rgba(0, 0, 0, 0.9),
+    0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.quick-search-entity-bar {
+  padding: 10px 16px 0;
+}
+
+.quick-search-entity-bar .entity-quick-strip {
+  margin-top: 0;
+}
+
+.quick-search-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.quick-search-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.quick-search-handoff-btn {
+  white-space: nowrap;
+}
+
+.quick-search-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quick-search-agent-cta {
+  padding: 10px 14px;
+}
+
+.quick-search-detail-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
+}
+
+.quick-search-detail-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.quick-search-detail-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.quick-search-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.quick-search-detail-body {
+  gap: 14px;
+}
+
+.quick-search-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-muted);
+  color: var(--muted);
+  font-size: 11.5px;
+  flex: 0 0 auto;
+}
+
+.quick-search-footer kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.quick-search-mock-tag {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+/* ---------- 设置 → 快捷搜索分区 ---------- */
+
+.quick-search-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.quick-search-toggle-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  cursor: pointer;
+}
+
+.quick-search-toggle-row strong {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.quick-search-toggle-row span {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.quick-search-hotkey-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.quick-search-recorder {
+  min-width: 190px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-muted);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.quick-search-recorder.is-recording {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.quick-search-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-search-preset-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 2px;
+}

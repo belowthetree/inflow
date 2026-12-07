@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-05）**。70 个 command = 68 个数据 + 2 个纯窗口；Search-First 改版新增左侧搜索历史抽屉 5 个命令（`list_search_history` / `record_search_history` / `pin_search_history` / `delete_search_history` / `clear_search_history`）、`iw-asset://` 受控本机资产预览协议，以及 Agent 双轨富呈现（`AgentSearchContext`、`AgentStreamEvent.presentation`、`AgentAskResult.presentation`、`AgentSessionMessage.presentation`）与扩展后的 `HybridSearchHit` / `LibraryItem.assetPreview`。既有能力保持：混合检索、实体语义检索、条目纠错与人工分类锁、详情关联读、密码保险箱、记忆闭环及 ONNX DirectML 向量检索。
+> 状态：**当前契约（2026-12-07）**。84 个 command = 76 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、文件夹原址分析与记忆/密码/向量闭环基础上，新增全局快捷键快速搜索浮窗五条纯窗口命令（`hide_quick_search` / `resize_quick_search` / `handoff_quick_search_to_main` / `get_quick_search_settings` / `update_quick_search_settings`）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（79 = 76 数据 + 3 纯窗口）
+## 3. Tauri command 清单（84 = 76 数据 + 8 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -101,6 +101,11 @@
 | 窗口 | `pick_files` | — | `string[]`（用户显式选择） |
 | 窗口 | `pick_folder` | — | `string \| null`（Windows 原生文件夹选择器） |
 | 窗口 | `open_main_window` | — | `void` |
+| 窗口 | `hide_quick_search` | — | `void`（隐藏全局快速搜索浮窗并通知前端清理敏感状态） |
+| 窗口 | `resize_quick_search` | `height: number` | `void`（按屏幕工作区上限钳制并更新浮窗逻辑高度，锁定顶部锚点不偏移） |
+| 窗口 | `handoff_quick_search_to_main` | `input: QuickSearchHandoff` | `void`（隐藏浮窗、唤起主窗口并透传查询/会话/条目上下文） |
+| 窗口 | `get_quick_search_settings` | — | `QuickSearchSettings`（快捷键开关、组合键、失焦隐藏与 OS 注册/冲突状态） |
+| 窗口 | `update_quick_search_settings` | `input: QuickSearchSettingsInput` | `QuickSearchSettings`（校验、原子重绑全局热键并写入桌面壳配置 `quick-search.json`） |
 
 ## 4. 生成类型
 

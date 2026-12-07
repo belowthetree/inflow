@@ -72,6 +72,9 @@ import type {
   PinSearchHistoryInput,
   PromoteFolderFileInput,
   PromoteFolderFileResult,
+  QuickSearchHandoff,
+  QuickSearchSettings,
+  QuickSearchSettingsInput,
   RecordSearchHistoryInput,
   RelocateFolderInput,
   RescanFolderResult,
@@ -577,6 +580,30 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async openMainWindow(): Promise<void> {
     await this.call<void>("open_main_window");
+  }
+
+  async hideQuickSearch(): Promise<void> {
+    await this.call<void>("hide_quick_search");
+  }
+
+  async resizeQuickSearch(height: number): Promise<void> {
+    await this.call<void>("resize_quick_search", { height });
+  }
+
+  async handoffQuickSearchToMain(input: QuickSearchHandoff): Promise<void> {
+    await this.call<void>("handoff_quick_search_to_main", { input });
+  }
+
+  async getQuickSearchSettings(): Promise<QuickSearchSettings> {
+    return this.call<QuickSearchSettings>("get_quick_search_settings");
+  }
+
+  async updateQuickSearchSettings(
+    input: QuickSearchSettingsInput,
+  ): Promise<QuickSearchSettings> {
+    return this.call<QuickSearchSettings>("update_quick_search_settings", {
+      input,
+    });
   }
 
   private async call<T>(

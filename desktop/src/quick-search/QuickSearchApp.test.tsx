@@ -1,0 +1,203 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { HybridSearchHit, LibraryItem } from "../bridge/types";
+import { createBridgeStub } from "../test/bridgeStub";
+import { QuickSearchApp } from "./QuickSearchApp";
+
+const SAMPLE_HIT: HybridSearchHit = {
+  itemId: "item-1",
+  documentId: "doc-1",
+  chunkId: "chunk-1",
+  title: "Tauri 架构笔记",
+  snippet: "桌面壳通过进程内核心读写本地 SQLite。",
+  primaryType: "note",
+  format: "markdown",
+  sourceKind: "text",
+  sourceLocator: null,
+  category: "开发",
+  tags: ["架构", "tauri"],
+  hasSecret: false,
+  securityLevel: "normal",
+  cloudPolicy: "local_only",
+  score: 0.92,
+  ftsRank: 1,
+  vectorRank: 1,
+  vectorSimilarity: 0.91,
+  updatedAt: "2026-12-07T10:00:00Z",
+};
+
+const SECRET_HIT: HybridSearchHit = {
+  ...SAMPLE_HIT,
+  itemId: "item-secret",
+  documentId: "doc-secret",
+  chunkId: "chunk-secret",
+  title: "测试服务器密码",
+  snippet: "生产环境堡垒机登录说明",
+  securityLevel: "private",
+  hasSecret: true,
+};
+
+const SAMPLE_ITEM: LibraryItem = {
+  id: "item-1",
+  title: "Tauri 架构笔记",
+  primaryType: "note",
+  format: "markdown",
+  content: "桌面壳通过进程内核心读写本地 SQLite，不启动 Python sidecar。",
+  category: "开发",
+  tags: ["架构", "tauri"],
+  source: { kind: "text", label: "手动输入" },
+  securityLevel: "normal",
+  cloudPolicy: "local_only",
+  hasSecret: false,
+  saveMode: "inline",
+  createdAt: "2026-12-07T09:00:00Z",
+  updatedAt: "2026-12-07T10:00:00Z",
+  revision: 1,
+};
+
+const SECRET_ITEM: LibraryItem = {
+  ...SAMPLE_ITEM,
+  id: "item-secret",
+  title: "测试服务器密码",
+  content: "生产环境堡垒机登录说明",
+  securityLevel: "private",
+  hasSecret: true,
+};
+
+describe("QuickSearchApp 全局快速搜索浮窗", () => {
+  it("空态仅渲染搜索框，不渲染结果下拉区、历史侧栏或浏览三卡", async () => {
+    const bridge = createBridgeStub();
+    render(<QuickSearchApp bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.listCategories).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByRole("search", { name: "快速搜索框" })).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-search-dropdown")).not.toBeInTheDocument();
+    expect(screen.queryByText("全部条目")).not.toBeInTheDocument();
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+  });
+
+  it("输入关键词实时检索并仅在搜索框下方展示结果，回车触发 Agent 建议且不打开主窗口", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "Tauri",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [SAMPLE_HIT],
+      }),
+    });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    const input = screen.getByRole("searchbox");
+    await user.type(input, "Tauri");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("quick-search-dropdown")).toBeInTheDocument();
+      expect(screen.getByText("Tauri 架构笔记")).toBeInTheDocument();
+    });
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+
+    // 按 Enter 交给 Agent 深度推荐（与主页搜索一致）
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(bridge.agentStart).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("agent-recommend-section")).toBeInTheDocument();
+    });
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+  });
+
+  it("点击搜索结果在浮窗内展开详情（不打开主窗口），ESC 先返回结果再关闭浮窗", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "Tauri",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [SAMPLE_HIT],
+      }),
+      getItem: vi.fn().mockResolvedValue(SAMPLE_ITEM),
+    });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    await user.type(screen.getByRole("searchbox"), "Tauri");
+
+    const hitButton = await screen.findByText("Tauri 架构笔记");
+    await user.click(hitButton);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("quick-search-detail")).toBeInTheDocument();
+    });
+    expect(bridge.recordSearchHistory).toHaveBeenCalledTimes(1);
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+    expect(bridge.handoffQuickSearchToMain).not.toHaveBeenCalled();
+
+    // 第一次按 ESC：关闭浮窗内详情返回结果列表
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByTestId("quick-search-detail")).not.toBeInTheDocument();
+    });
+    expect(bridge.hideQuickSearch).not.toHaveBeenCalled();
+
+    // 第二次按 ESC：关闭整个快速搜索浮窗
+    await user.keyboard("{Escape}");
+    expect(bridge.hideQuickSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("输入法合成期间按 ESC 不关闭浮窗，Track B 沙箱透传 ESC 可正常关闭", async () => {
+    const bridge = createBridgeStub();
+    render(<QuickSearchApp bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.listCategories).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(bridge.hideQuickSearch).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent("iw:sandbox-escape"));
+    });
+    expect(bridge.hideQuickSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("查看密码后按 ESC 关闭浮窗立即清空明文，显式点击在主窗口打开才触发移交", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "密码",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [SECRET_HIT],
+      }),
+      getItem: vi.fn().mockResolvedValue(SECRET_ITEM),
+      revealSecret: vi.fn().mockResolvedValue({ secret: "top-secret-999" }),
+    });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    await user.type(screen.getByRole("searchbox"), "密码");
+    await user.click(await screen.findByText("测试服务器密码"));
+
+    const revealBtn = await screen.findByRole("button", { name: "显示密码" });
+    await user.click(revealBtn);
+    expect(await screen.findByText("top-secret-999")).toBeInTheDocument();
+
+    // 显式移交至主窗口：先清空明文再调用 handoffQuickSearchToMain
+    await user.click(screen.getByRole("button", { name: "在主窗口打开" }));
+    expect(screen.queryByText("top-secret-999")).not.toBeInTheDocument();
+    expect(bridge.handoffQuickSearchToMain).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "密码",
+        itemId: "item-secret",
+      }),
+    );
+  });
+});

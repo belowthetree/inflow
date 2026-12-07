@@ -68,6 +68,9 @@ import type {
   PinSearchHistoryInput,
   PromoteFolderFileInput,
   PromoteFolderFileResult,
+  QuickSearchHandoff,
+  QuickSearchSettings,
+  QuickSearchSettingsInput,
   RecordSearchHistoryInput,
   RelocateFolderInput,
   RescanFolderResult,
@@ -431,6 +434,18 @@ export interface DesktopBridge {
   pickFolder(): Promise<string | null>;
   /** 从悬浮球唤起主窗口；Mock 下由宿主注入回调。 */
   openMainWindow(): Promise<void>;
+  /** 隐藏全局快速搜索浮窗（按 ESC 或关闭按钮时调用）。 */
+  hideQuickSearch(): Promise<void>;
+  /** 按内容实测高度动态调整快速搜索浮窗高度，顶部锚点保持不变。 */
+  resizeQuickSearch(height: number): Promise<void>;
+  /** 显式将快速搜索中的查询、Agent 会话或条目移交至主窗口继续查看。 */
+  handoffQuickSearchToMain(input: QuickSearchHandoff): Promise<void>;
+  /** 读取全局快速搜索快捷键设置与系统热键当前注册态。 */
+  getQuickSearchSettings(): Promise<QuickSearchSettings>;
+  /** 校验、热重绑并持久化全局快速搜索设置。 */
+  updateQuickSearchSettings(
+    input: QuickSearchSettingsInput,
+  ): Promise<QuickSearchSettings>;
 }
 
 /**

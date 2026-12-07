@@ -1,0 +1,715 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
+import { describeError } from "../bridge/DesktopBridge";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
+import type {
+  CategorySummary,
+  HybridSearchHit,
+  LibraryItem,
+  QuickSearchHandoff,
+} from "../bridge/types";
+import { ItemDetailPanel } from "../components/library-workspace/ItemDetailPanel";
+import { FormatContentViewer } from "../components/presenters/FormatContentViewer";
+import { SearchResultFeed } from "../components/presenters/SearchResultFeed";
+import { AgentRecommendSection } from "../components/search-home/AgentRecommendSection";
+import { EntityQuickStrip } from "../components/search-home/EntityQuickStrip";
+import { SearchHeroBar } from "../components/search-home/SearchHeroBar";
+import type { DetailState } from "../hooks/useLibrary";
+import type {
+  ResultSplitMode,
+  ResultViewMode,
+} from "../hooks/useSearchWorkspace";
+import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
+import {
+  notifyHistoryMutatedAcrossWindows,
+  notifyLibraryMutatedAcrossWindows,
+} from "../lib/quickSearchSync";
+
+export interface QuickSearchAppProps {
+  bridge: DesktopBridge;
+}
+
+interface QuickSearchShownPayload {
+  seq: number;
+  maxHeight: number;
+}
+
+const VIEW_MODES: Array<{ id: ResultViewMode; label: string }> = [
+  { id: "auto", label: "智能" },
+  { id: "list", label: "列表" },
+  { id: "grid", label: "卡片" },
+  { id: "gallery", label: "画廊" },
+];
+
+const SPLIT_MODES: Array<{ id: ResultSplitMode; label: string }> = [
+  { id: "combined", label: "综合视图" },
+  { id: "agent", label: "仅 Agent 推荐" },
+  { id: "local", label: "全部本地结果" },
+];
+
+/** 隐藏超过该时长后再次唤出，自动清空回到干净空搜索框。 */
+const STALE_RESET_MS = 60_000;
+const DEFAULT_MAX_HEIGHT = 680;
+const MIN_WINDOW_HEIGHT = 96;
+
+/**
+ * 全局快捷键唤出的独立搜索浮窗：
+ * - 完整复用 `useSearchWorkspace`、`SearchHeroBar`、`EntityQuickStrip`、
+ *   `AgentRecommendSection` 与 `SearchResultFeed`，行为逻辑与主窗口搜索主页一致；
+ * - 不显示主窗口壳层（无侧栏、无 Hero 大标、无浏览三卡），仅在搜索框下方按需展开
+ *   搜索结果、Agent 深度建议与浮窗内条目详情预览；
+ * - 除用户显式点击「在主窗口打开」外，绝不唤起主应用窗口；
+ * - 按 `ESC`（保护输入法合成态与筛选弹层）即时关闭浮窗并清空已解密密码明文。
+ */
+export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
+  const [categories, setCategories] = useState<CategorySummary[]>([]);
+  const [maxHeight, setMaxHeight] = useState<number>(DEFAULT_MAX_HEIGHT);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [closePopoverSignal, setClosePopoverSignal] = useState(0);
+
+  // 浮窗内条目详情预览状态（严格不打开主窗口；隐藏时强制清空以销毁任何已解密明文）
+  const [detailItemId, setDetailItemId] = useState<string | null>(null);
+  const [detailItem, setDetailItem] = useState<LibraryItem | null>(null);
+  const [detailState, setDetailState] = useState<DetailState>("idle");
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRequestRef = useRef(0);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const lastHiddenAtRef = useRef<number | null>(null);
+  const lastSentHeightRef = useRef<number>(0);
+
+  const loadCategories = useCallback(async () => {
+    try {
+      const list = await bridge.listCategories();
+      setCategories(list);
+    } catch {
+      // 分类加载失败不阻断搜索框输入。
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    void loadCategories();
+  }, [loadCategories]);
+
+  const clearDetail = useCallback(() => {
+    detailRequestRef.current += 1;
+    setDetailItemId(null);
+    setDetailItem(null);
+    setDetailState("idle");
+    setDetailError(null);
+  }, []);
+
+  const openInlineItem = useCallback(
+    (itemId: string) => {
+      const reqId = ++detailRequestRef.current;
+      setDetailItemId(itemId);
+      setDetailState("loading");
+      setDetailError(null);
+      void bridge
+        .getItem(itemId)
+        .then((loaded) => {
+          if (reqId !== detailRequestRef.current) {
+            return;
+          }
+          if (!loaded) {
+            setDetailItem(null);
+            setDetailState("error");
+            setDetailError("该条目不存在或已被删除。");
+            return;
+          }
+          setDetailItem(loaded);
+          setDetailState("ready");
+        })
+        .catch((err: unknown) => {
+          if (reqId !== detailRequestRef.current) {
+            return;
+          }
+          setDetailItem(null);
+          setDetailState("error");
+          setDetailError(describeError(err, "无法读取条目详情。"));
+        });
+    },
+    [bridge],
+  );
+
+  const workspace = useSearchWorkspace(bridge, {
+    onHistoryMutated: () => {
+      notifyHistoryMutatedAcrossWindows();
+    },
+    onOpenItem: openInlineItem,
+  });
+
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+
+  const focusSearchInput = useCallback((selectAll: boolean) => {
+    window.setTimeout(() => {
+      const input = searchInputRef.current;
+      if (!input) return;
+      input.focus();
+      if (selectAll && input.value) {
+        input.select();
+      }
+    }, 0);
+  }, []);
+
+  const handleHiddenCleanup = useCallback(() => {
+    lastHiddenAtRef.current = Date.now();
+    // 硬安全不变量：隐藏瞬间清空详情视图，强制卸载密码明文与 30 秒定时器。
+    clearDetail();
+    setClosePopoverSignal((n) => n + 1);
+  }, [clearDetail]);
+
+  const closeOverlay = useCallback(() => {
+    handleHiddenCleanup();
+    void bridge.hideQuickSearch().catch(() => undefined);
+  }, [bridge, handleHiddenCleanup]);
+
+  // 初始挂载聚焦搜索框（便于浏览器预览与单测直接输入）
+  useEffect(() => {
+    focusSearchInput(false);
+  }, [focusSearchInput]);
+
+  // 监听 Tauri 后端显隐事件（`quick-search:shown` / `quick-search:hidden`）
+  useEffect(() => {
+    if (bridge.info.runtime !== "tauri") {
+      return;
+    }
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    void import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        if (disposed) return;
+        const stopShown = await listen<QuickSearchShownPayload>(
+          "quick-search:shown",
+          (event) => {
+            if (disposed) return;
+            const nextMax = event.payload?.maxHeight;
+            if (typeof nextMax === "number" && Number.isFinite(nextMax) && nextMax >= 240) {
+              setMaxHeight(Math.round(nextMax));
+            }
+            const hiddenAt = lastHiddenAtRef.current;
+            const shouldReset =
+              hiddenAt !== null && Date.now() - hiddenAt > STALE_RESET_MS;
+            if (shouldReset) {
+              workspaceRef.current.resetToHome();
+              clearDetail();
+            }
+            void loadCategories();
+            const hasExistingQuery = Boolean(workspaceRef.current.query.trim());
+            focusSearchInput(!shouldReset && hasExistingQuery);
+          },
+        );
+        if (disposed) {
+          stopShown();
+          return;
+        }
+        unlisteners.push(stopShown);
+
+        const stopHidden = await listen("quick-search:hidden", () => {
+          if (disposed) return;
+          handleHiddenCleanup();
+        });
+        if (disposed) {
+          stopHidden();
+          return;
+        }
+        unlisteners.push(stopHidden);
+      })
+      .catch(() => {
+        // 非 Tauri 环境或事件模块不可用时静默忽略。
+      });
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [
+    bridge.info.runtime,
+    clearDetail,
+    focusSearchInput,
+    handleHiddenCleanup,
+    loadCategories,
+  ]);
+
+  // 层级 ESC 处理（输入法保护 -> 筛选弹层/灯箱 -> 内联详情回退 -> 隐藏浮窗）
+  useEffect(() => {
+    const triggerEscape = () => {
+      if (popoverOpen) {
+        setClosePopoverSignal((n) => n + 1);
+        return;
+      }
+      if (detailItemId !== null) {
+        clearDetail();
+        focusSearchInput(false);
+        return;
+      }
+      closeOverlay();
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (event.defaultPrevented && popoverOpen) {
+        // 筛选弹层已在捕获阶段处理了这次 ESC。
+        return;
+      }
+      event.preventDefault();
+      triggerEscape();
+    };
+
+    const handleSandboxEscape = () => {
+      triggerEscape();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("iw:sandbox-escape", handleSandboxEscape);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("iw:sandbox-escape", handleSandboxEscape);
+    };
+  }, [clearDetail, closeOverlay, detailItemId, focusSearchInput, popoverOpen]);
+
+  // 动态测量浮窗内容高度并上报 Rust 端（锁定顶部锚点，避免透明空白区拦截桌面点击）
+  const reportWindowHeight = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measured = Math.ceil(el.getBoundingClientRect().height);
+    const clamped = Math.max(MIN_WINDOW_HEIGHT, Math.min(maxHeight, measured));
+    if (Math.abs(clamped - lastSentHeightRef.current) < 2) {
+      return;
+    }
+    lastSentHeightRef.current = clamped;
+    void bridge.resizeQuickSearch(clamped).catch(() => undefined);
+  }, [bridge, maxHeight]);
+
+  useEffect(() => {
+    let rafId = 0;
+    const schedule = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        reportWindowHeight();
+      });
+    };
+
+    schedule();
+    const target = stageRef.current;
+    if (!target || typeof ResizeObserver === "undefined") {
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    const observer = new ResizeObserver(schedule);
+    observer.observe(target);
+    return () => {
+      observer.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    reportWindowHeight,
+    workspace.stage,
+    workspace.hits.length,
+    workspace.agent.messages.length,
+    detailItemId,
+    popoverOpen,
+  ]);
+
+  const handleSelectHit = useCallback(
+    (hit: HybridSearchHit) => {
+      const activeQuery = workspace.query.trim();
+      if (activeQuery) {
+        void bridge
+          .recordSearchHistory({
+            query: activeQuery,
+            searchMode: workspace.searchMode,
+            filters: {
+              ...(workspace.categoryFilter
+                ? { category: workspace.categoryFilter }
+                : {}),
+              ...(workspace.tagFilters.length > 0
+                ? { tags: [...workspace.tagFilters] }
+                : {}),
+              ...(workspace.formatFilter
+                ? { format: workspace.formatFilter }
+                : {}),
+            },
+            clickedItemId: hit.itemId,
+            resultCount: workspace.totalHits,
+          })
+          .then(() => {
+            notifyHistoryMutatedAcrossWindows();
+          })
+          .catch(() => {
+            // 记录历史失败不阻断浮窗内预览条目。
+          });
+      }
+      openInlineItem(hit.itemId);
+    },
+    [bridge, openInlineItem, workspace],
+  );
+
+  const handleHandoffToMain = useCallback(
+    (overrideItemId?: string) => {
+      const handoff: QuickSearchHandoff = {
+        ...(workspace.query.trim() ? { query: workspace.query.trim() } : {}),
+        searchMode: workspace.searchMode,
+        ...(workspace.hasActiveFilters
+          ? {
+              filters: {
+                ...(workspace.categoryFilter
+                  ? { category: workspace.categoryFilter }
+                  : {}),
+                ...(workspace.tagFilters.length > 0
+                  ? { tags: [...workspace.tagFilters] }
+                  : {}),
+                ...(workspace.formatFilter
+                  ? { format: workspace.formatFilter }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(workspace.stage === "agent" && workspace.agent.messages.length > 0
+          ? { sessionId: workspace.agent.sessionId }
+          : {}),
+        ...(overrideItemId ?? detailItemId
+          ? { itemId: overrideItemId ?? detailItemId ?? undefined }
+          : {}),
+      };
+      handleHiddenCleanup();
+      void bridge.handoffQuickSearchToMain(handoff).catch(() => undefined);
+    },
+    [bridge, detailItemId, handleHiddenCleanup, workspace],
+  );
+
+  const handleItemUpdated = useCallback(
+    (updated: LibraryItem) => {
+      setDetailItem(updated);
+      workspace.refreshCurrentSearch();
+      void loadCategories();
+      notifyLibraryMutatedAcrossWindows();
+    },
+    [loadCategories, workspace],
+  );
+
+  const isIdle = workspace.stage === "idle";
+  const isAgentStage = workspace.stage === "agent";
+  const showDropdown = !isIdle || detailItemId !== null;
+  const showAgentSection =
+    isAgentStage &&
+    (workspace.resultSplit === "combined" || workspace.resultSplit === "agent");
+  const showLocalSection =
+    !isAgentStage ||
+    workspace.resultSplit === "combined" ||
+    workspace.resultSplit === "local";
+
+  const dropdownMaxHeight = Math.max(200, maxHeight - 118);
+
+  return (
+    <div
+      ref={stageRef}
+      className={`quick-search-stage${showDropdown ? " has-dropdown" : ""}`}
+      style={{ "--qs-dropdown-max-h": `${dropdownMaxHeight}px` } as CSSProperties}
+      data-testid="quick-search-stage"
+    >
+      <div className="quick-search-frame" role="region" aria-label="InfoWorld 快速搜索">
+        <SearchHeroBar
+          variant="compact"
+          mode="quick"
+          inputRef={searchInputRef}
+          query={workspace.query}
+          onQueryChange={(value) => {
+            if (detailItemId !== null) {
+              clearDetail();
+            }
+            workspace.setQuery(value);
+          }}
+          onSubmitAgent={() => {
+            clearDetail();
+            void workspace.submitToAgent();
+          }}
+          onClearQuery={() => {
+            clearDetail();
+            if (workspace.stage === "agent") {
+              workspace.resetToHome();
+            } else {
+              workspace.setQuery("");
+            }
+            focusSearchInput(false);
+          }}
+          searchMode={workspace.searchMode}
+          onSearchModeChange={workspace.setSearchMode}
+          categories={categories}
+          categoryFilter={workspace.categoryFilter}
+          onCategoryFilterChange={workspace.setCategoryFilter}
+          tagFilters={workspace.tagFilters}
+          onToggleTagFilter={workspace.toggleTagFilter}
+          formatFilter={workspace.formatFilter}
+          onFormatFilterChange={workspace.setFormatFilter}
+          onClearFilters={workspace.clearFilters}
+          hasActiveFilters={workspace.hasActiveFilters}
+          onPopoverOpenChange={setPopoverOpen}
+          closePopoverSignal={closePopoverSignal}
+          agentPending={workspace.agent.pending}
+        />
+
+        {showDropdown ? (
+          <section
+            className="quick-search-dropdown"
+            aria-label={
+              detailItemId !== null ? "条目快速预览" : "搜索结果与 Agent 建议"
+            }
+            data-testid="quick-search-dropdown"
+          >
+            {detailItemId !== null ? (
+              <div className="quick-search-detail-view" data-testid="quick-search-detail">
+                <header className="quick-search-detail-bar">
+                  <button
+                    type="button"
+                    className="ghost-button compact-btn"
+                    onClick={() => {
+                      clearDetail();
+                      focusSearchInput(false);
+                    }}
+                  >
+                    ← 返回结果
+                  </button>
+                  <strong className="quick-search-detail-title">
+                    {detailItem?.title ?? "条目详情"}
+                  </strong>
+                  <div className="quick-search-detail-actions">
+                    <button
+                      type="button"
+                      className="ghost-button compact-btn"
+                      onClick={() => handleHandoffToMain(detailItemId)}
+                    >
+                      在主窗口打开
+                    </button>
+                  </div>
+                </header>
+
+                <div className="quick-search-scroll-body quick-search-detail-body">
+                  {detailItem ? (
+                    <FormatContentViewer
+                      item={detailItem}
+                      runtime={bridge.info.runtime}
+                      bridge={bridge}
+                      onOpenItem={openInlineItem}
+                      onItemUpdated={handleItemUpdated}
+                      onJobsMutated={() => {
+                        workspace.refreshCurrentSearch();
+                        notifyLibraryMutatedAcrossWindows();
+                      }}
+                    />
+                  ) : null}
+                  <ItemDetailPanel
+                    bridge={bridge}
+                    item={detailItem}
+                    state={detailState}
+                    error={detailError}
+                    onRetry={() => {
+                      if (detailItemId) {
+                        openInlineItem(detailItemId);
+                      }
+                    }}
+                    onOpenItem={openInlineItem}
+                    onItemUpdated={handleItemUpdated}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                {workspace.entityHits.length > 0 ? (
+                  <div className="quick-search-entity-bar">
+                    <EntityQuickStrip
+                      entities={workspace.entityHits}
+                      activeCategory={workspace.categoryFilter}
+                      activeTags={workspace.tagFilters}
+                      onSelectCategory={(cat) =>
+                        workspace.setCategoryFilter(
+                          workspace.categoryFilter === cat ? null : cat,
+                        )
+                      }
+                      onToggleTag={workspace.toggleTagFilter}
+                      onSelectNarrative={(title) => {
+                        workspace.setQuery(title);
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                <div className="quick-search-toolbar">
+                  <div className="search-toolbar-left">
+                    {isAgentStage ? (
+                      <div
+                        className="search-split-tabs"
+                        role="tablist"
+                        aria-label="结果视图切换"
+                      >
+                        {SPLIT_MODES.map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={workspace.resultSplit === tab.id}
+                            className={`search-split-tab${
+                              workspace.resultSplit === tab.id ? " is-active" : ""
+                            }`}
+                            onClick={() => workspace.setResultSplit(tab.id)}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="search-hit-summary" aria-live="polite">
+                        {workspace.liveLoading
+                          ? "正在进行文本 + 向量本地检索…"
+                          : `本地命中 ${workspace.totalHits} 条`}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="quick-search-toolbar-right">
+                    {showLocalSection ? (
+                      <div
+                        className="view-mode-switcher"
+                        role="group"
+                        aria-label="结果展示形式"
+                      >
+                        {VIEW_MODES.map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            className={`view-mode-btn${
+                              workspace.viewMode === mode.id ? " is-active" : ""
+                            }`}
+                            aria-pressed={workspace.viewMode === mode.id}
+                            onClick={() => workspace.setViewMode(mode.id)}
+                          >
+                            {mode.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="ghost-button compact-btn quick-search-handoff-btn"
+                      title="在主应用窗口继续查看当前搜索或对话"
+                      onClick={() => handleHandoffToMain()}
+                    >
+                      在主窗口打开
+                    </button>
+                  </div>
+                </div>
+
+                <div className="quick-search-scroll-body">
+                  {!isAgentStage && workspace.query.trim() ? (
+                    <div className="agent-cta-banner quick-search-agent-cta">
+                      <div className="agent-cta-copy">
+                        <span className="agent-sparkle" aria-hidden="true">
+                          ✦
+                        </span>
+                        <span>
+                          按 <strong>Enter</strong> 交给 Agent，结合当前{" "}
+                          {workspace.totalHits} 条本地命中给出深度建议
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="primary-button compact-btn"
+                        onClick={() => void workspace.submitToAgent()}
+                      >
+                        立即问 Agent
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {showAgentSection ? (
+                    <AgentRecommendSection
+                      agent={workspace.agent}
+                      runtime={bridge.info.runtime}
+                      allowWidgets={workspace.allowWidgets}
+                      onToggleAllowWidgets={workspace.setAllowWidgets}
+                      restoringHistory={workspace.restoringHistory}
+                      restoreError={workspace.restoreError}
+                      onOpenItem={openInlineItem}
+                      onFollowUp={(question) =>
+                        void workspace.submitToAgent(question, { followUp: true })
+                      }
+                      onFillSearch={(nextQuery) => workspace.setQuery(nextQuery)}
+                      onRetryLast={() => {
+                        if (workspace.agent.failure) {
+                          void workspace.agent.ask(
+                            workspace.agent.failure.question,
+                            false,
+                          );
+                        }
+                      }}
+                    />
+                  ) : null}
+
+                  {showLocalSection ? (
+                    <section
+                      className="local-results-section"
+                      aria-label="本地数据库检索结果"
+                    >
+                      {isAgentStage ? (
+                        <header className="local-results-heading">
+                          <h3>本地数据库命中（{workspace.totalHits} 条）</h3>
+                          <span>文本 FTS + 向量语义实时结果</span>
+                        </header>
+                      ) : null}
+
+                      <SearchResultFeed
+                        hits={workspace.hits}
+                        runtime={bridge.info.runtime}
+                        viewMode={workspace.viewMode}
+                        loading={workspace.liveLoading}
+                        error={workspace.liveError}
+                        degraded={workspace.degraded}
+                        degradedReason={workspace.degradedReason}
+                        query={workspace.query.trim()}
+                        selectedItemId={detailItemId}
+                        onSelectHit={handleSelectHit}
+                        onRetry={() => workspace.refreshCurrentSearch()}
+                        onAskAgent={() => void workspace.submitToAgent()}
+                        onFilterCategory={(cat) => workspace.setCategoryFilter(cat)}
+                        onFilterTag={(tag) => workspace.toggleTagFilter(tag)}
+                        onClearFilters={workspace.clearFilters}
+                        hasActiveFilters={workspace.hasActiveFilters}
+                      />
+                    </section>
+                  ) : null}
+                </div>
+
+                <footer className="quick-search-footer">
+                  <span>
+                    <kbd>Enter</kbd> 问 Agent
+                  </span>
+                  <span>
+                    <kbd>Esc</kbd> 关闭搜索框
+                  </span>
+                  {bridge.info.runtime === "mock" ? (
+                    <span className="quick-search-mock-tag">开发预览（内存数据）</span>
+                  ) : null}
+                </footer>
+              </>
+            )}
+          </section>
+        ) : null}
+      </div>
+    </div>
+  );
+}

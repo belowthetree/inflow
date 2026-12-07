@@ -1,4 +1,5 @@
 import type { DesktopBridge } from "./DesktopBridge";
+import type { QuickSearchHandoff } from "./types";
 import { MockDesktopBridge } from "./MockDesktopBridge";
 import { TauriDesktopBridge } from "./TauriDesktopBridge";
 import { isTauriRuntime } from "../platform/tauriWindow";
@@ -8,6 +9,8 @@ export interface CreateDesktopBridgeOptions {
   seedMockData?: boolean;
   mockLatencyMs?: number;
   onOpenMainWindow?: () => void;
+  onHideQuickSearch?: () => void;
+  onHandoffQuickSearch?: (input: QuickSearchHandoff) => void;
 }
 
 /**
@@ -25,5 +28,7 @@ export function createDesktopBridge(
     seed: options.seedMockData ?? true,
     latencyMs: options.mockLatencyMs ?? 120,
     onOpenMainWindow: options.onOpenMainWindow,
+    onHideQuickSearch: options.onHideQuickSearch,
+    onHandoffQuickSearch: options.onHandoffQuickSearch,
   });
 }

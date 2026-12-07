@@ -6,6 +6,7 @@ import type {
   CaptureTextInput,
   HybridSearchHit,
   LibraryItem,
+  QuickSearchHandoff,
 } from "../bridge/types";
 import { DevModeBanner } from "../components/DevModeBanner";
 import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryDrawer";
@@ -26,6 +27,7 @@ import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings"
 import { useSearchHistory } from "../hooks/useSearchHistory";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
+import { subscribeCrossWindowSync } from "../lib/quickSearchSync";
 import { useTheme } from "../lib/theme";
 
 interface AppProps {
@@ -148,6 +150,64 @@ export function App({ bridge }: AppProps) {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [setDrawerOpen]);
+
+  // 跨窗口同步：快速搜索浮窗写入搜索历史或更新条目后，主窗口静默刷新。
+  const historyRefreshRef = useRef(history.refresh);
+  historyRefreshRef.current = history.refresh;
+  const libraryRefreshRef = useRef(library.refresh);
+  libraryRefreshRef.current = library.refresh;
+  const collectionsRefreshRef = useRef(collections.refresh);
+  collectionsRefreshRef.current = collections.refresh;
+  const workspaceApplyHandoffRef = useRef(workspace.applyHandoff);
+  workspaceApplyHandoffRef.current = workspace.applyHandoff;
+  const workspaceRefreshRef = useRef(workspace.refreshCurrentSearch);
+  workspaceRefreshRef.current = workspace.refreshCurrentSearch;
+
+  useEffect(() => {
+    return subscribeCrossWindowSync({
+      onHistoryMutated: () => {
+        void historyRefreshRef.current();
+      },
+      onLibraryMutated: () => {
+        libraryRefreshRef.current();
+        collectionsRefreshRef.current();
+        workspaceRefreshRef.current();
+      },
+    });
+  }, []);
+
+  // 接收快速搜索浮窗的显式「在主窗口打开」上下文移交。
+  useEffect(() => {
+    if (bridge.info.runtime !== "tauri") {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        if (disposed) return;
+        const stop = await listen<QuickSearchHandoff>(
+          "quick-search:handoff",
+          (event) => {
+            if (disposed || !event.payload) return;
+            void workspaceApplyHandoffRef.current(event.payload);
+            void historyRefreshRef.current();
+          },
+        );
+        if (disposed) {
+          stop();
+        } else {
+          unlisten = stop;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 运行时忽略。
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [bridge.info.runtime]);
 
   const { info } = bridge;
   const isMock = info.runtime === "mock";

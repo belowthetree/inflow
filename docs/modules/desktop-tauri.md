@@ -15,7 +15,10 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` 装配、`iw-asset` 异步协议注册、70 个 command 注册、退出时 Agent/Worker 清理 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` 装配、`iw-asset` 异步协议注册、84 个 command 注册、失焦/关闭处理与退出时热键/Agent/Worker 清理 |
+| `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
+| `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
+| `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]` 受控资产协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
 | `desktop/src-tauri/src/commands/**` | 70 个 command 按域拆分（library/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
@@ -76,8 +79,9 @@
 
 ### 窗口能力
 
-- `pick_files` 使用 Windows 原生多选文件对话框，只返回用户显式选择的路径，不读取内容。
-- `open_main_window` 把悬浮球唤起的主窗口带到前台；两者不触碰核心。
+- `pick_files` / `pick_folder` 使用 Windows 原生文件/文件夹选择器，只返回用户显式选择的路径，不读取内容。
+- `open_main_window` 把悬浮球唤起的主窗口带到前台。
+- 全局快速搜索浮窗五条纯窗口命令：`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings`（均不触碰核心 `Arc<IwCore>`）；快捷键通过 `hotkey.rs` Win32 `RegisterHotKey` 线程监听并按光标所在屏 `rcWork` 中间偏上 18% 定位 `quick-search` 预热隐藏窗口，不唤起 `main`。
 
 ### 打包与运行时资源（M8 T2）
 
@@ -127,6 +131,7 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 
 ## 变更记录
 
+- 2026-12-07（全局快捷键快速搜索浮窗）：新增预热透明窗口 `quick-search`（`quick-search.html`，`visible: false`）与最小权限 `capabilities/quick-search.json`；新增 `src/hotkey.rs`（快捷键白名单校验、`quick-search.json` 读写、Win32 `RegisterHotKey` 消息线程与双槽位原子重绑，零新增外部 crate，仅向既有 `windows = "0.62"` 增加 `Win32_UI_Input_KeyboardAndMouse`/`Win32_Graphics_Gdi`/`Win32_System_Threading` feature）与 `src/quick_search.rs`（光标所在屏工作区中间偏上 18% 锚点定位、锁定顶边动态高度钳制、180ms 失焦宽限自动隐藏、显式主窗口上下文移交）；`tray.rs` 保护 `quick-search` 关闭改隐藏并在托盘菜单增加「快速搜索」动态入口；`commands/window.rs` 新增 5 条纯窗口命令（契约 79 → 84 = 76 数据 + 8 纯窗口），同步 `lib.rs`、`tests/no_legacy_core.rs` 与 `docs/desktop-contract.md`。涉及 `desktop/src-tauri/{Cargo.toml,tauri.conf.json,capabilities/quick-search.json,src/{hotkey,quick_search,tray,lib,commands/window}.rs,tests/no_legacy_core.rs}`、`docs/{global-quick-search-design,desktop-contract,README,modules/desktop-tauri}.md`；验证：改动文件 `rustfmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows 桌面全局热键唤起、多屏 DPI 定位与透明浮窗焦点切换待实机验收。
 - 2026-12-07：应用图标改为扁平化双面片（用户确认的预览方案：前片蓝色方片 + 后片白色竖版长片，墨色圆角方块底）。新增矢量母版 `desktop/src-tauri/icons/icon.svg`（几何的唯一来源），由母版渲染 1024×1024 `icon-source.png` 后用 `npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png`；命令额外产出的 `icon.icns`、Store 图、64×64、Android / iOS 图未入库（与此前一致）。`tauri.conf.json`（浮窗仍为 96×96）、`capabilities/floating.json` 与 `build.rs` 未改。涉及 `desktop/src-tauri/icons/**`、`docs/ui-design-spec.md`、`docs/modules/{desktop-tauri,desktop-ui}.md`；验证：`cargo test --locked` **36 passed / 0 failed**（lib 29 + `no_legacy_core` 7）；`icon.ico` 含六档尺寸、32 px 缩放下两片面片可辨；exe 与安装包里的图标要等下一次 `run.bat build` 才会更新（未验证）。
 - 2026-12-06：应用图标改为三原色漩涡（白底款）：母版 `desktop/src-tauri/icons/icon-source.png` 重绘为 1024×1024 白色 squircle（22.5% 圆角、墨色 10% 内描边）+ 三原色药丸漩涡（参数 density 200 / outer 1 / inner 0.6 / speed 3，颗粒云约占画布 76%），由 `VortexIcon` 的「白底」款式渲染（当时的调参预览页已按用户要求删除）；`npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png`，命令额外产出的 `icon.icns`、Store 图、Android / iOS 图未入库（与此前一致）。`tauri.conf.json` 与 `build.rs` 未改。涉及 `desktop/src-tauri/icons/**`、`docs/ui-design-spec.md`、`docs/modules/desktop-tauri.md`；验证：图标生成 exit 0、`icon.ico` 含六档尺寸、32 px 缩放下三色漩涡可辨；exe 与安装包里的图标要等下一次 `run.bat build` 才会更新（未验证）。
 - 2026-12-06：按 `ui-design-spec.md` §2.7 重做应用图标：新增 1024 母版 `desktop/src-tauri/icons/icon-source.png`（白色三臂涡流 + 135° 规范蓝渐变，无文字），用 `npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`icon.icns`、32/64/128/128@2x/512 PNG 与 Windows Store 方形图；`tauri.conf.json` 的 `bundle.icon` 清单未变，另把 `bundle.windows.nsis.installerIcon`/`uninstallerIcon` 指向 `icons/icon.ico`，安装包与卸载程序不再显示 NSIS 默认图标。在 `build.rs` 增加 `cargo:rerun-if-changed=icons`：此前替换 `icon.ico` 不会让 Tauri 重新编译 Windows 资源，`resource.lib` 命中缓存，exe 仍嵌旧图标。涉及 `desktop/src-tauri/{icons/**,build.rs,tauri.conf.json}`、`docs/ui-design-spec.md`、`docs/desktop-contract.md`；验证：图标生成 exit 0、`icon.ico` 含六档尺寸、32 px 缩放下涡流可辨、`run.bat build` 重建 NSIS/MSI 通过，从 exe 与 setup.exe 提取的图标均为新涡流。

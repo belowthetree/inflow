@@ -1,14 +1,67 @@
-//! Window capabilities: bring the main window forward and pick local files.
+//! Window capabilities: bring the main window forward, control the global
+//! quick-search overlay, and pick local files/folders.
 //!
-//! These commands are pure window capabilities: they never touch the embedded
-//! core and never read or copy a file on the Rust side.
+//! These commands are pure window/shell capabilities: they never touch the
+//! embedded core and never read or copy a file on the Rust side.
 
 use iw_core::IwError;
+use tauri::State;
+
+use crate::quick_search::{
+    QuickSearchHandoff, QuickSearchManager, QuickSearchSettingsInput, QuickSearchSettingsView,
+};
 
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
 #[tauri::command]
 pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
     crate::tray::show_main_window(&app)
+}
+
+/// 隐藏全局快速搜索浮窗（如用户按 ESC 或点关闭），并通知前端清空敏感状态。
+#[tauri::command]
+pub fn hide_quick_search(
+    app: tauri::AppHandle,
+    manager: State<'_, QuickSearchManager>,
+) -> Result<(), String> {
+    manager.hide(&app)
+}
+
+/// 按前端内容实测高度动态调整快速搜索浮窗高度，同时锁定顶部锚点不偏移。
+#[tauri::command]
+pub fn resize_quick_search(
+    height: f64,
+    app: tauri::AppHandle,
+    manager: State<'_, QuickSearchManager>,
+) -> Result<(), String> {
+    manager.resize(&app, height)
+}
+
+/// 将快速搜索浮窗中的查询、Agent 会话或条目移交至主窗口打开（用户显式操作）。
+#[tauri::command]
+pub fn handoff_quick_search_to_main(
+    input: QuickSearchHandoff,
+    app: tauri::AppHandle,
+    manager: State<'_, QuickSearchManager>,
+) -> Result<(), String> {
+    manager.handoff_to_main(&app, input)
+}
+
+/// 读取快速搜索快捷键设置与操作系统当前热键注册状态。
+#[tauri::command]
+pub fn get_quick_search_settings(
+    manager: State<'_, QuickSearchManager>,
+) -> Result<QuickSearchSettingsView, IwError> {
+    Ok(manager.settings_view())
+}
+
+/// 校验、热重绑并持久化全局快捷键与失焦隐藏设置。
+#[tauri::command]
+pub fn update_quick_search_settings(
+    input: QuickSearchSettingsInput,
+    app: tauri::AppHandle,
+    manager: State<'_, QuickSearchManager>,
+) -> Result<QuickSearchSettingsView, IwError> {
+    manager.update_settings(&app, input)
 }
 
 /// 打开 Windows 原生多选文件对话框。

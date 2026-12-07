@@ -245,6 +245,52 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, "open_main_window", {});
   });
 
+  it("全局快速搜索五条窗口命令转发精确参数与设置", async () => {
+    const settings = {
+      enabled: true,
+      shortcut: "Alt+Space",
+      hideOnBlur: true,
+      registered: true,
+      conflictMessage: null,
+      defaultShortcut: "Alt+Space",
+    };
+    invokeMock
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(settings)
+      .mockResolvedValueOnce({ ...settings, shortcut: "Ctrl+Alt+Space" });
+
+    const bridge = new TauriDesktopBridge();
+    await bridge.hideQuickSearch();
+    await bridge.resizeQuickSearch(420);
+    await bridge.handoffQuickSearchToMain({ query: "设计", itemId: "item-1" });
+    await expect(bridge.getQuickSearchSettings()).resolves.toEqual(settings);
+    await expect(
+      bridge.updateQuickSearchSettings({ shortcut: "Ctrl+Alt+Space" }),
+    ).resolves.toEqual({ ...settings, shortcut: "Ctrl+Alt+Space" });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "hide_quick_search", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "resize_quick_search", {
+      height: 420,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      "handoff_quick_search_to_main",
+      { input: { query: "设计", itemId: "item-1" } },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      4,
+      "get_quick_search_settings",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      5,
+      "update_quick_search_settings",
+      { input: { shortcut: "Ctrl+Alt+Space" } },
+    );
+  });
+
   it("deleteItem 通过 delete_item 转发 { itemId }，并原样透传核心错误", async () => {
     invokeMock.mockResolvedValueOnce({ itemId: "item-1" });
     const bridge = new TauriDesktopBridge();

@@ -31,6 +31,7 @@ import { ParsingSettingsSection } from "./settings/ParsingSettingsSection";
 import { EmbeddingSettingsSection } from "./settings/EmbeddingSettingsSection";
 import { IconSettingsSection } from "./settings/IconSettingsSection";
 import { MemorySettingsSection } from "./settings/MemorySettingsSection";
+import { QuickSearchSettingsSection } from "./settings/QuickSearchSettingsSection";
 import { StorageSettingsSection } from "./settings/StorageSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
 
@@ -114,6 +115,7 @@ export type SettingsSection =
   | "embedding"
   | "pipeline"
   | "memory"
+  | "quick_search"
   | "icon";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
@@ -123,6 +125,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "embedding", label: "向量检索", description: "模型与索引重建" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
   { id: "memory", label: "记忆", description: "采集、条目与反馈" },
+  { id: "quick_search", label: "快捷搜索", description: "全局快捷键与浮窗" },
   { id: "icon", label: "图标与浮窗", description: "背景颜色" },
 ];
 
@@ -356,6 +359,13 @@ export function SettingsDialog({
               <MemorySettingsSection
                 active={section === "memory"}
                 bridge={bridge}
+              />
+
+              <QuickSearchSettingsSection
+                active={section === "quick_search"}
+                bridge={bridge}
+                mock={mock}
+                onClose={onClose}
               />
 
               <IconSettingsSection

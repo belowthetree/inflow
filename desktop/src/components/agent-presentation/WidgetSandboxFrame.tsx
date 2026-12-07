@@ -110,6 +110,12 @@ ${payload.html}
       else entry.reject(new Error(msg.error || "asset denied"));
     }
   });
+  window.addEventListener("keydown", function(ev){
+    if (ev.key === "Escape" && !ev.isComposing && ev.keyCode !== 229) {
+      ev.preventDefault();
+      parent.postMessage({ type: "iw:escape", nonce: NONCE }, "*");
+    }
+  });
   window.iwHost = Object.freeze({
     items: ITEMS,
     resize: function(height){
@@ -222,6 +228,11 @@ export function WidgetSandboxFrame({
           Math.min(MAX_WIDGET_HEIGHT, Math.round(data.height)),
         );
         setHeight(clamped);
+        return;
+      }
+
+      if (data.type === "iw:escape") {
+        window.dispatchEvent(new CustomEvent("iw:sandbox-escape"));
         return;
       }
 

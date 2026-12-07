@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
 import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
@@ -150,6 +150,26 @@ export function FormatContentViewer({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
   const [rawMode, setRawMode] = useState(false);
+
+  useEffect(() => {
+    if (!lightboxOpen) {
+      return;
+    }
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setLightboxOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKey, true);
+    return () => {
+      window.removeEventListener("keydown", handleKey, true);
+    };
+  }, [lightboxOpen]);
 
   const asset = item.assetPreview;
   const previewKind = asset?.previewKind;

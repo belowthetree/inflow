@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 79] = [
+const COMMANDS: [&str; 84] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -46,10 +46,13 @@ const COMMANDS: [&str; 79] = [
     "get_parsing_settings",
     "get_pipeline_model",
     "get_pipeline_settings",
+    "get_quick_search_settings",
     "get_storage_settings",
     "get_vector_rebuild_progress",
     "get_vector_status",
     "get_whisper_model_status",
+    "handoff_quick_search_to_main",
+    "hide_quick_search",
     "import_whisper_model",
     "job_counts",
     "list_agent_sessions",
@@ -77,6 +80,7 @@ const COMMANDS: [&str; 79] = [
     "relations_for_item",
     "relocate_folder",
     "rescan_folder",
+    "resize_quick_search",
     "retry_job",
     "reveal_secret",
     "save_embedding_settings",
@@ -92,6 +96,7 @@ const COMMANDS: [&str; 79] = [
     "update_parsing_settings",
     "update_pipeline_model",
     "update_pipeline_settings",
+    "update_quick_search_settings",
     "update_secret",
     "update_storage_settings",
     "verify_embedding_model",
@@ -100,8 +105,17 @@ const COMMANDS: [&str; 79] = [
 
 const DATA_COMMANDS: usize = 76;
 
-/// The three pure window capabilities: no core state, no blocking core call.
-const WINDOW_COMMANDS: [&str; 3] = ["open_main_window", "pick_files", "pick_folder"];
+/// The eight pure window/shell capabilities: no core state, no blocking core call.
+const WINDOW_COMMANDS: [&str; 8] = [
+    "get_quick_search_settings",
+    "handoff_quick_search_to_main",
+    "hide_quick_search",
+    "open_main_window",
+    "pick_files",
+    "pick_folder",
+    "resize_quick_search",
+    "update_quick_search_settings",
+];
 
 /// Every domain module below `src/commands/`.
 const COMMAND_MODULES: [&str; 12] = [

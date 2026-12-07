@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick-search-window",
+  "description": "全局快速搜索浮窗仅监听显隐与同步事件，窗口显隐与尺寸调整由 Rust 命令受控执行。",
+  "windows": ["quick-search"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

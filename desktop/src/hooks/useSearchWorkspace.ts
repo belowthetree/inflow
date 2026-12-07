@@ -5,6 +5,7 @@ import type {
   AgentSearchContext,
   EntitySearchHit,
   HybridSearchHit,
+  QuickSearchHandoff,
   SearchHistoryEntry,
 } from "../bridge/types";
 import { historyMessage } from "../lib/agentText";
@@ -107,6 +108,7 @@ export interface SearchWorkspaceController {
     options?: { followUp?: boolean },
   ) => Promise<void>;
   restoreHistoryEntry: (entry: SearchHistoryEntry) => Promise<void>;
+  applyHandoff: (handoff: QuickSearchHandoff) => Promise<void>;
   resetToHome: () => void;
   /** 仅清空筛选并回到对应阶段；不丢已生成的历史。 */
   refreshCurrentSearch: () => void;
@@ -491,6 +493,75 @@ export function useSearchWorkspace(
     [bridge, agent, executeLiveSearch],
   );
 
+  const applyHandoff = useCallback(
+    async (handoff: QuickSearchHandoff) => {
+      const reqId = ++restoreRequestRef.current;
+      setActiveHistoryId(null);
+      setRestoreError(null);
+      setBrowseTab(null);
+
+      const mode: SearchMode =
+        handoff.searchMode === "fts" || handoff.searchMode === "vector"
+          ? handoff.searchMode
+          : "hybrid";
+      const nextQuery = (handoff.query ?? "").trim();
+      const nextCategory = handoff.filters?.category ?? null;
+      const nextTags = handoff.filters?.tags ? [...handoff.filters.tags] : [];
+      const nextFormat = handoff.filters?.format ?? null;
+
+      setQueryState(nextQuery);
+      setSearchMode(mode);
+      setCategoryFilter(nextCategory);
+      setTagFilters(nextTags);
+      setFormatFilter(nextFormat);
+
+      if (nextQuery || nextCategory || nextTags.length > 0) {
+        void executeLiveSearch({
+          query: nextQuery,
+          mode,
+          category: nextCategory,
+          tags: nextTags,
+        });
+      }
+
+      if (handoff.sessionId) {
+        setStage("agent");
+        setResultSplit("combined");
+        setRestoringHistory(true);
+        agent.stop(false);
+        try {
+          const detail = await bridge.getAgentSession(handoff.sessionId);
+          if (reqId !== restoreRequestRef.current) {
+            return;
+          }
+          agent.applySession(
+            detail.sessionId,
+            detail.messages.map(historyMessage),
+          );
+          agent.clearFailure();
+        } catch (err) {
+          if (reqId === restoreRequestRef.current) {
+            setRestoreError(
+              describeError(err, "快速搜索会话已不可用，已为你恢复本地检索结果。"),
+            );
+          }
+        } finally {
+          if (reqId === restoreRequestRef.current) {
+            setRestoringHistory(false);
+          }
+        }
+      } else if (nextQuery || nextCategory || nextTags.length > 0 || nextFormat) {
+        agent.startNewSession();
+        setStage("live");
+      }
+
+      if (handoff.itemId) {
+        optionsRef.current.onOpenItem?.(handoff.itemId);
+      }
+    },
+    [bridge, agent, executeLiveSearch],
+  );
+
   const resetToHome = useCallback(() => {
     searchRequestRef.current += 1;
     restoreRequestRef.current += 1;
@@ -561,6 +632,7 @@ export function useSearchWorkspace(
     runLiveSearchNow,
     submitToAgent,
     restoreHistoryEntry,
+    applyHandoff,
     resetToHome,
     refreshCurrentSearch,
   };

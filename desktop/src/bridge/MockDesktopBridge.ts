@@ -83,6 +83,9 @@ import type {
   PinSearchHistoryInput,
   PromoteFolderFileInput,
   PromoteFolderFileResult,
+  QuickSearchHandoff,
+  QuickSearchSettings,
+  QuickSearchSettingsInput,
   RecordSearchHistoryInput,
   RelocateFolderInput,
   RescanFolderResult,
@@ -105,6 +108,10 @@ import {
 } from "./types";
 import pipelineDefinitionsFixture from "../test/fixtures/pipeline-definitions.json";
 import { validateProviderInputs } from "../lib/providerRules";
+import {
+  DEFAULT_QUICK_SEARCH_SHORTCUT,
+  parseQuickSearchShortcut,
+} from "../lib/quickSearchShortcut";
 
 export interface MockDesktopBridgeOptions {
   /** 是否注入演示条目。测试通常关闭，开发预览默认开启。 */
@@ -113,6 +120,10 @@ export interface MockDesktopBridgeOptions {
   latencyMs?: number;
   /** Mock 模式没有真实窗口管理，由页面注入“打开主窗口”的行为。 */
   onOpenMainWindow?: () => void;
+  /** Mock 模式下隐藏快速搜索浮窗的回调。 */
+  onHideQuickSearch?: () => void;
+  /** Mock 模式下从快速搜索移交主窗口的回调。 */
+  onHandoffQuickSearch?: (input: QuickSearchHandoff) => void;
   /** 用于测试或多实例场景的固定起始时间。 */
   now?: () => Date;
   /** 是否预置演示提供商。测试空状态时关闭。 */
@@ -393,11 +404,23 @@ export class MockDesktopBridge implements DesktopBridge {
   private folderEntries = new Map<string, FolderEntryDto[]>();
   private readonly latencyMs: number;
   private readonly onOpenMainWindow?: () => void;
+  private readonly onHideQuickSearch?: () => void;
+  private readonly onHandoffQuickSearch?: (input: QuickSearchHandoff) => void;
   private readonly now: () => Date;
+  private quickSearchSettings: QuickSearchSettings = {
+    enabled: true,
+    shortcut: DEFAULT_QUICK_SEARCH_SHORTCUT,
+    hideOnBlur: true,
+    registered: false,
+    conflictMessage: null,
+    defaultShortcut: DEFAULT_QUICK_SEARCH_SHORTCUT,
+  };
 
   constructor(options: MockDesktopBridgeOptions = {}) {
     this.latencyMs = Math.max(0, options.latencyMs ?? 0);
     this.onOpenMainWindow = options.onOpenMainWindow;
+    this.onHideQuickSearch = options.onHideQuickSearch;
+    this.onHandoffQuickSearch = options.onHandoffQuickSearch;
     this.now = options.now ?? (() => new Date());
 
     if (options.seed ?? true) {
@@ -2702,6 +2725,64 @@ export class MockDesktopBridge implements DesktopBridge {
 
   async openMainWindow(): Promise<void> {
     this.onOpenMainWindow?.();
+  }
+
+  async hideQuickSearch(): Promise<void> {
+    this.onHideQuickSearch?.();
+  }
+
+  async resizeQuickSearch(_height: number): Promise<void> {
+    // 浏览器 Mock 预览不调整 OS 窗口尺寸。
+  }
+
+  async handoffQuickSearchToMain(input: QuickSearchHandoff): Promise<void> {
+    if (this.onHandoffQuickSearch) {
+      this.onHandoffQuickSearch(input);
+    } else {
+      this.onOpenMainWindow?.();
+    }
+  }
+
+  async getQuickSearchSettings(): Promise<QuickSearchSettings> {
+    await this.wait();
+    return { ...this.quickSearchSettings };
+  }
+
+  async updateQuickSearchSettings(
+    input: QuickSearchSettingsInput,
+  ): Promise<QuickSearchSettings> {
+    await this.wait();
+    if (
+      input.enabled === undefined &&
+      input.shortcut === undefined &&
+      input.hideOnBlur === undefined
+    ) {
+      throw new DesktopBridgeError(
+        "至少需要修改一项快捷搜索设置。",
+        "validation_error",
+        { field: "settings" },
+      );
+    }
+    let nextShortcut = this.quickSearchSettings.shortcut;
+    if (input.shortcut !== undefined) {
+      const parsed = parseQuickSearchShortcut(input.shortcut);
+      if (!parsed.ok) {
+        throw new DesktopBridgeError(parsed.error, "validation_error", {
+          field: "shortcut",
+        });
+      }
+      nextShortcut = parsed.value.canonical;
+    }
+    this.quickSearchSettings = {
+      ...this.quickSearchSettings,
+      enabled: input.enabled ?? this.quickSearchSettings.enabled,
+      shortcut: nextShortcut,
+      hideOnBlur: input.hideOnBlur ?? this.quickSearchSettings.hideOnBlur,
+      // 浏览器 Mock 不注册系统级热键，诚实保持 registered=false。
+      registered: false,
+      conflictMessage: null,
+    };
+    return { ...this.quickSearchSettings };
   }
 
   private nextId(): string {
