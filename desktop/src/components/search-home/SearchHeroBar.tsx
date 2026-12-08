@@ -19,6 +19,11 @@ export interface SearchHeroBarProps {
   query: string;
   onQueryChange: (value: string) => void;
   onSubmitAgent: () => void;
+  /**
+   * 输入框按无修饰键 Tab 时调用：把焦点移入搜索结果区。
+   * 返回 `true` 表示焦点已移入（此时拦截浏览器默认焦点顺序）；`false` 保持原生顺序。
+   */
+  onFocusResults?: () => boolean;
   onClearQuery: () => void;
   searchMode: SearchMode;
   onSearchModeChange: (mode: SearchMode) => void;
@@ -84,6 +89,7 @@ export function SearchHeroBar({
   query,
   onQueryChange,
   onSubmitAgent,
+  onFocusResults,
   onClearQuery,
   searchMode,
   onSearchModeChange,
@@ -183,6 +189,23 @@ export function SearchHeroBar({
     if (isQuick && event.key === "Escape") {
       // 阻止 WebView2 对 <input type="search"> 原生按 ESC 清空输入，交给浮窗统一关闭逻辑。
       event.preventDefault();
+      return;
+    }
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !captureOpen &&
+      !filterOpen &&
+      onFocusResults
+    ) {
+      // 有可聚焦的搜索结果时 Tab 直接进入结果区；无结果或弹层展开时保持原生顺序。
+      // 输入法合成态已在函数开头提前返回，候选翻页用的 Tab 不会被抢。
+      if (onFocusResults()) {
+        event.preventDefault();
+      }
       return;
     }
     if (event.key === "Enter" && query.trim()) {

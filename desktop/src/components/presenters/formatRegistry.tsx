@@ -358,6 +358,13 @@ export interface HitPresenterCardProps {
   runtime: BridgeRuntime;
   variant: "list" | "grid" | "gallery";
   selected?: boolean;
+  /**
+   * 键盘游标：传入时启用 roving tabindex（`true` → `tabIndex=0`，`false` → `-1`）并标记 `aria-current`；
+   * 不传表示不在键盘导航序列里，保持原生可聚焦。
+   */
+  active?: boolean;
+  /** 主按钮获得焦点时回调（结果区据此同步键盘游标）。 */
+  onFocusTrigger?: () => void;
   onSelect: (hit: HybridSearchHit) => void;
   onFilterCategory?: (category: string) => void;
   onFilterTag?: (tag: string) => void;
@@ -370,6 +377,8 @@ export function HitPresenterCard({
   runtime,
   variant,
   selected = false,
+  active,
+  onFocusTrigger,
   onSelect,
   onFilterCategory,
   onFilterTag,
@@ -434,6 +443,10 @@ export function HitPresenterCard({
         type="button"
         className="hit-card-trigger"
         onClick={() => onSelect(hit)}
+        onFocus={onFocusTrigger}
+        tabIndex={active === undefined ? undefined : active ? 0 : -1}
+        data-hit-nav={hit.itemId}
+        aria-current={active ? "true" : undefined}
         aria-label={`${meta.badge}：${hit.title}`}
       >
         {variant !== "gallery" && !thumbUrl ? (

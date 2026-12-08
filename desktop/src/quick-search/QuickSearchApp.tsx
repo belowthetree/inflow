@@ -10,7 +10,10 @@ import type {
 } from "../bridge/types";
 import { ItemDetailPanel } from "../components/library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "../components/presenters/FormatContentViewer";
-import { SearchResultFeed } from "../components/presenters/SearchResultFeed";
+import {
+  SearchResultFeed,
+  focusResultNavigation,
+} from "../components/presenters/SearchResultFeed";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../components/ReanalyzeButton";
 import { AgentRecommendSection } from "../components/search-home/AgentRecommendSection";
 import { EntityQuickStrip } from "../components/search-home/EntityQuickStrip";
@@ -78,6 +81,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
   const lastSentHeightRef = useRef<number>(0);
 
@@ -161,6 +165,12 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
       }
     }, 0);
   }, []);
+
+  // 输入框按 Tab：把焦点移入当前游标结果（无游标取第一条）；详情视图或无结果时返回 false。
+  const focusResults = useCallback(
+    () => focusResultNavigation(resultsRef.current),
+    [],
+  );
 
   const handleHiddenCleanup = useCallback(() => {
     lastHiddenAtRef.current = Date.now();
@@ -447,6 +457,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
             clearDetail();
             void workspace.submitToAgent();
           }}
+          onFocusResults={focusResults}
           onClearQuery={() => {
             clearDetail();
             if (workspace.stage === "agent") {
@@ -707,6 +718,10 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                         degradedReason={workspace.degradedReason}
                         query={workspace.query.trim()}
                         selectedItemId={detailItemId}
+                        containerRef={resultsRef}
+                        activeHitId={workspace.activeHitId}
+                        onActiveHitChange={workspace.setActiveHitId}
+                        onFocusInput={() => focusSearchInput(false)}
                         onSelectHit={handleSelectHit}
                         onRetry={() => workspace.refreshCurrentSearch()}
                         onAskAgent={() => void workspace.submitToAgent()}

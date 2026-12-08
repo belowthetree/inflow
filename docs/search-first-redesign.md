@@ -32,6 +32,13 @@
 
 - 默认收起（左上角按钮 / `Ctrl+B` 展开，宽屏可固定），顶部含「+ 新搜索」与历史关键词过滤；主体按 `置顶 / 今天 / 昨天 / 最近 7 天 / 更早` 分组，区分 `AI 推荐` 与 `本地检索` 徽标，支持置顶、单条内联删除、一键清空；底部固定「任务中心（带 `runningCount` 徽标）」「设置」「深浅主题切换」与运行模式状态。
 
+### 2.3 结果区键盘导航（2026-12-08 补充）
+
+- 输入框按**无修饰键 Tab** 把焦点移入本地搜索结果：优先当前键盘游标，没有游标取第一条；无结果、结果区未渲染、筛选/收入弹层展开或输入法合成态时不拦截，保持浏览器原生焦点顺序。Shift+Tab 与带 Ctrl/Alt/Meta 的 Tab 也不拦截。
+- 结果区采用真实 DOM 焦点 + roving tabindex，导航序列按 DOM 顺序（智能混排的媒体带瓦片在前，结果卡在后）：`↑` / `↓` 循环切换游标，`Home` / `End` 跳首末条，`Enter` / `Space` 打开当前游标条目（走按钮原生行为，等同点击：记录 `instant_click` 历史并打开详情），`Tab` / `Shift+Tab` 保持原生顺序。
+- 游标只是焦点与高亮：不打开条目、不写搜索历史、不触发密码解密。改写查询、回到主页、恢复历史或接收浮窗移交时游标清空；结果刷新让游标节点卸载、焦点落回 `body` 时恢复到游标卡，结果被清空则回搜索框。
+- 主窗口与全局快速搜索浮窗共用同一套实现（`useSearchWorkspace.activeHitId`、`SearchHeroBar.onFocusResults`、`SearchResultFeed.focusResultNavigation`），实现状态见 [`modules/desktop-ui.md`](modules/desktop-ui.md)。
+
 ---
 
 ## 3. Schema v7 与数据契约

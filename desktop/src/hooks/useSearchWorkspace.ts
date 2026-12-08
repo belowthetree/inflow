@@ -95,6 +95,9 @@ export interface SearchWorkspaceController {
   degraded: boolean;
   degradedReason: string | null;
   entityHits: EntitySearchHit[];
+  // 键盘游标（结果区 Tab 进入、↑/↓ 切换）；内部值不在当前命中里时对外为 null
+  activeHitId: string | null;
+  setActiveHitId: (itemId: string | null) => void;
   // 历史还原状态
   activeHistoryId: string | null;
   restoringHistory: boolean;
@@ -137,6 +140,7 @@ export function useSearchWorkspace(
   const [degraded, setDegraded] = useState(false);
   const [degradedReason, setDegradedReason] = useState<string | null>(null);
   const [entityHits, setEntityHits] = useState<EntitySearchHit[]>([]);
+  const [rawActiveHitId, setRawActiveHitId] = useState<string | null>(null);
 
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const [restoringHistory, setRestoringHistory] = useState(false);
@@ -180,6 +184,16 @@ export function useSearchWorkspace(
     }
     return rawHits.filter((hit) => hitMatchesFormat(hit, formatFilter));
   }, [rawHits, formatFilter]);
+
+  // 结果重排或刷新后，失效的游标按「无游标」处理，避免高亮悬空。
+  const activeHitId = useMemo(() => {
+    if (!rawActiveHitId) {
+      return null;
+    }
+    return hits.some((hit) => hit.itemId === rawActiveHitId)
+      ? rawActiveHitId
+      : null;
+  }, [rawActiveHitId, hits]);
 
   const hasActiveFilters = Boolean(
     categoryFilter || tagFilters.length > 0 || formatFilter,
@@ -287,6 +301,8 @@ export function useSearchWorkspace(
   const setQuery = useCallback((value: string) => {
     setQueryState(value);
     setRestoreError(null);
+    // 改写查询即换了一批结果，键盘游标不再有意义。
+    setRawActiveHitId(null);
     const trimmed = value.trim();
     if (trimmed) {
       setBrowseTab(null);
@@ -434,6 +450,7 @@ export function useSearchWorkspace(
       setActiveHistoryId(entry.id);
       setRestoreError(null);
       setBrowseTab(null);
+      setRawActiveHitId(null);
 
       const mode: SearchMode =
         entry.searchMode === "fts" || entry.searchMode === "vector"
@@ -499,6 +516,7 @@ export function useSearchWorkspace(
       setActiveHistoryId(null);
       setRestoreError(null);
       setBrowseTab(null);
+      setRawActiveHitId(null);
 
       const mode: SearchMode =
         handoff.searchMode === "fts" || handoff.searchMode === "vector"
@@ -579,6 +597,7 @@ export function useSearchWorkspace(
     setActiveHistoryId(null);
     setRestoreError(null);
     setBrowseTab(null);
+    setRawActiveHitId(null);
     setResultSplit("combined");
     setStage("idle");
   }, [agent]);
@@ -625,6 +644,8 @@ export function useSearchWorkspace(
     degraded,
     degradedReason,
     entityHits,
+    activeHitId,
+    setActiveHitId: setRawActiveHitId,
     activeHistoryId,
     restoringHistory,
     restoreError,

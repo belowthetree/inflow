@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -7,6 +7,7 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
 import type {
   EmbeddingModelsStatus,
+  HybridSearchHit,
   LibraryItem,
   NarrativeSummary,
   SearchItemsResult,
@@ -43,6 +44,59 @@ function makeItem(
     updatedAt: "2026-11-26T12:00:00.000Z",
     revision: 1,
   };
+}
+
+/** 固定返回两条命中的检索桥接：用于结果区键盘导航用例。 */
+function createTwoHitBridge() {
+  const hits: HybridSearchHit[] = [
+    {
+      itemId: "hit-1",
+      documentId: "doc-1",
+      chunkId: "chunk-1",
+      title: "第一条命中",
+      primaryType: "note",
+      category: null,
+      tags: [],
+      snippet: "第一条正文摘录",
+      score: 0.9,
+      updatedAt: "2026-12-08T10:00:00.000Z",
+      sourceLocator: null,
+      cloudPolicy: "local_only",
+      securityLevel: "normal",
+      hasSecret: false,
+    },
+    {
+      itemId: "hit-2",
+      documentId: "doc-2",
+      chunkId: "chunk-2",
+      title: "第二条命中",
+      primaryType: "note",
+      category: null,
+      tags: [],
+      snippet: "第二条正文摘录",
+      score: 0.8,
+      updatedAt: "2026-12-08T09:00:00.000Z",
+      sourceLocator: null,
+      cloudPolicy: "local_only",
+      securityLevel: "normal",
+      hasSecret: false,
+    },
+  ];
+  return createBridgeStub({
+    searchHybrid: vi.fn<DesktopBridge["searchHybrid"]>().mockResolvedValue({
+      query: "命中",
+      mode: "hybrid",
+      count: 2,
+      degraded: false,
+      degradedReason: null,
+      hits,
+    }),
+    getItem: vi
+      .fn<DesktopBridge["getItem"]>()
+      .mockImplementation(async (id) =>
+        makeItem(id, id === "hit-2" ? "第二条命中" : "第一条命中"),
+      ),
+  });
 }
 
 describe("App Search-First 主窗口", () => {
@@ -861,6 +915,84 @@ describe("App Search-First 主窗口", () => {
     expect(deleteItem).toHaveBeenCalledWith("item-2");
     await waitFor(() =>
       expect(screen.queryByText("确认删除该条目？")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("搜索框按 Tab 焦点进入结果，↑/↓ 切换游标，Enter 打开详情并记录历史", async () => {
+    const user = userEvent.setup();
+    const bridge = createTwoHitBridge();
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "命中");
+    const first = await screen.findByRole("button", { name: "笔记：第一条命中" });
+    const second = screen.getByRole("button", { name: "笔记：第二条命中" });
+
+    // Tab：焦点从搜索框直接进入第一条结果
+    await user.tab();
+    expect(document.activeElement).toBe(first);
+
+    // ↓：游标移到第二条；只移动游标不写搜索历史
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(second);
+    expect(second).toHaveAttribute("aria-current", "true");
+    expect(bridge.recordSearchHistory).not.toHaveBeenCalled();
+
+    // Enter：打开详情抽屉并记录一条搜索历史（与点击一致）
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", {
+      name: /条目详情：第二条命中/,
+    });
+    expect(
+      within(dialog).getByRole("heading", { name: "第二条命中" }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(bridge.recordSearchHistory).toHaveBeenCalledTimes(1),
+    );
+    expect(bridge.recordSearchHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "命中", clickedItemId: "hit-2" }),
+    );
+  });
+
+  it("无结果或输入法合成态时 Tab 不被拦截", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub();
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "没有命中");
+    expect(
+      await screen.findByText(/本地索引暂未直接命中/),
+    ).toBeInTheDocument();
+
+    // 无结果：保持浏览器原生顺序，焦点落到「清除搜索」
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "清除搜索" }),
+    );
+
+    // 输入法合成态（候选翻页用的 Tab）：不抢焦点
+    await user.click(input);
+    fireEvent.keyDown(input, { key: "Tab", isComposing: true });
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("筛选弹层展开时 Tab 保持原生顺序，不进入结果区", async () => {
+    const user = userEvent.setup();
+    const bridge = createTwoHitBridge();
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "命中");
+    await screen.findByRole("button", { name: "笔记：第一条命中" });
+
+    await user.click(screen.getByRole("button", { name: "检索模式与筛选" }));
+    await user.click(input);
+    await user.tab();
+
+    // 焦点按原生顺序落到「清除搜索」，而不是第一条结果
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "清除搜索" }),
     );
   });
 });

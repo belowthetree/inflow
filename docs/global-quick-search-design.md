@@ -51,3 +51,12 @@
   - 密码明文永不进搜索列表/历史；浮窗内若解密密码，隐藏瞬间强制清空 `detailItem` 卸载 `SecretSection` 与定时器；
   - Track B `WidgetSandboxFrame` 仍严格 `sandbox="allow-scripts"` 与零联网 CSP，仅通过 `nonce` 校验的 `iw:escape` 透传 `Escape`；
   - 除显式点击「在主窗口打开」外，绝不唤起主窗口。
+
+---
+
+## 4. 结果区键盘导航（2026-12-08 补充）
+
+- 输入框按无修饰键 `Tab` 把焦点移入下拉结果区（当前键盘游标，无游标取第一条）；浮窗处于条目详情视图、无结果、筛选弹层展开或输入法合成态时不拦截，保持原生焦点顺序。
+- 结果区采用真实 DOM 焦点 + roving tabindex：`↑` / `↓` 循环切换游标，`Home` / `End` 跳首末条，`Enter` / `Space` 在浮窗内展开条目详情（不打开主窗口），`Tab` / `Shift+Tab` 保持原生顺序。
+- 层级 `ESC` 不变：筛选弹层 → 浮窗内详情 → 隐藏浮窗；键盘游标只移动焦点，不写搜索历史、不触发密码解密。
+- 与主窗口共用 `useSearchWorkspace.activeHitId`、`SearchHeroBar.onFocusResults` 与 `SearchResultFeed`（`focusResultNavigation`），实现状态见 [`modules/desktop-ui.md`](modules/desktop-ui.md)。

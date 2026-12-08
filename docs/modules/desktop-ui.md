@@ -18,12 +18,12 @@
 | --- | --- |
 | `desktop/src/main.tsx` | 主窗口入口：`createDesktopBridge({ seedMockData: true, mockLatencyMs: 140 })`，StrictMode 挂载 `App` |
 | `desktop/src/floating.tsx` | 桌面浮窗入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
-| `desktop/quick-search.html`、`desktop/src/quick-search.tsx`、`desktop/src/quick-search/QuickSearchApp.tsx` | 全局快捷键快速搜索独立浮窗入口与组件：复用 `useSearchWorkspace`/`SearchHeroBar(mode="quick")`/`EntityQuickStrip`/`AgentRecommendSection`/`SearchResultFeed`、浮窗内条目详情预览（隐藏瞬间清除密码明文）、`ResizeObserver` 动态高度上报、层级 ESC 与 Track B 沙箱 ESC 透传、显式「在主窗口打开」移交 |
+| `desktop/quick-search.html`、`desktop/src/quick-search.tsx`、`desktop/src/quick-search/QuickSearchApp.tsx` | 全局快捷键快速搜索独立浮窗入口与组件：复用 `useSearchWorkspace`/`SearchHeroBar(mode="quick")`/`EntityQuickStrip`/`AgentRecommendSection`/`SearchResultFeed`、浮窗内条目详情预览（隐藏瞬间清除密码明文）、`ResizeObserver` 动态高度上报、层级 ESC 与 Track B 沙箱 ESC 透传、与主页一致的结果区键盘导航、显式「在主窗口打开」移交 |
 | `desktop/src/components/settings/QuickSearchSettingsSection.tsx`、`desktop/src/lib/{quickSearchShortcut,quickSearchSync}.ts`、`desktop/src/styles/quick-search.css` | 设置第八分区「快捷搜索」（启停开关、快捷键录制器与常用预设、冲突状态展示、失焦隐藏开关）、快捷键前端同源校验与跨窗口 `BroadcastChannel` 历史/条目刷新广播 |
 | `desktop/src/app/App.tsx` | Search-First 主布局：左侧历史抽屉（`Ctrl+B` 折叠）、`SearchHomePage`、右侧 `ItemDetailDrawer`、任务中心/设置/文件拖放与右上角进度胶囊 |
 | `desktop/src/components/history-drawer/SearchHistoryDrawer.tsx` | 左侧搜索历史抽屉：新搜索、历史过滤、置顶/时间分组、`AI 推荐`/`本地检索` 徽标、置顶/删除/清空确认框，底部常驻任务中心、设置、主题切换与模式状态 |
-| `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、`+` 快速收入与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入 |
-| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览（图片 Lightbox/3D 模型主视图与四视图切换 + Lightbox + 4 格指标卡/音视频/PDF/JSON 树/表格/文件夹目录树/密码隔离）、格式分发卡片（含 `model3d` 等轴测立方体图标与快照缩略图）与 `auto/list/grid/gallery` 四视图结果流 |
+| `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、`+` 快速收入与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入；输入框按 Tab 把焦点移入搜索结果（`onFocusResults`） |
+| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览（图片 Lightbox/3D 模型主视图与四视图切换 + Lightbox + 4 格指标卡/音视频/PDF/JSON 树/表格/文件夹目录树/密码隔离）、格式分发卡片（含 `model3d` 等轴测立方体图标与快照缩略图）与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航（roving tabindex、↑/↓ 循环、Home/End、焦点恢复） |
 | `desktop/src/components/agent-presentation/{PresentationHost,WidgetSandboxFrame}.tsx` | Track A 10 类声明式视图宿主 + Track B 零信任离线沙箱 `iframe`（仅 `allow-scripts`、零联网 CSP、每实例 `nonce` `postMessage` 桥与 `allowedItemIds` 资产域隔离） |
 | `desktop/src/components/ItemDetailDrawer.tsx` | 右侧滑出条目详情抽屉：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认与 Escape 关闭 |
 | `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`iw-asset://` 受控资产 URL 构造与双轨 presentation 安全解析 |
@@ -135,6 +135,15 @@
 - 本地点击后提交 Agent：原记录改为「AI 推荐」并绑定 session，保留点击条目、置顶与创建时间；先提交 Agent 再点击本地结果：只更新原 Agent 记录，不新增「本地检索」。因此恢复历史时仍可回放 Agent 会话。不同 Agent session、不同 query/mode/filters 或窗口外搜索仍分别成行；schema v7 不变，既有重复行不做启发式迁移。
 - 合并发生在核心存储层，不是抽屉的显示分组；`MockDesktopBridge` 使用同一匹配键、窗口与 Agent 保留规则，但数据仍只在内存且 `persistence=false`。
 
+### 搜索结果键盘导航（2026-12-08）
+
+- 输入框按**无修饰键 Tab** 把焦点移入搜索结果（`SearchHeroBar.onFocusResults` → `SearchResultFeed.focusResultNavigation`）：优先当前键盘游标，没有游标取第一条。没有可聚焦的结果时（无结果、结果区未渲染、筛选/收入弹层展开、浮窗处于条目详情视图、输入法合成态）返回 `false`，保持浏览器原生焦点顺序；Shift+Tab 与带 Ctrl/Alt/Meta 的 Tab 不拦截。
+- 结果区采用真实 DOM 焦点 + roving tabindex：导航序列按 DOM 顺序（`auto` 视图的媒体带瓦片在前，结果卡在后），只有游标项 `tabIndex=0` 并带 `aria-current="true"`，其余为 `-1`；卡片主按钮获得焦点时同步游标。
+- 焦点在结果区内时：`↑` / `↓` 循环切换游标（末条按 ↓ 回首条、首条按 ↑ 去末条），`Home` / `End` 跳首末条，带 Ctrl/Meta/Alt 的方向键不拦截；`Enter` / `Space` 走按钮原生行为打开条目（主窗口开详情抽屉，浮窗开内联详情），`Tab` / `Shift+Tab` 保持原生顺序。
+- 游标状态 `activeHitId` 放在 `useSearchWorkspace`（主窗口与浮窗共享）：改写查询、回到主页、恢复历史、接收浮窗移交时清空；值不在当前 `hits` 里时对外为 `null`。`SearchResultFeed` 另对自身导航序列校验一次，失效游标回退到第一条。
+- 焦点恢复：结果刷新或视图切换让游标节点卸载、焦点落回 `body` 时重新聚焦游标卡；结果被清空则回退到搜索框。
+- 样式：`.hit-card:focus-within` 整卡焦点环（主按钮自身 outline 会被卡片 `overflow: hidden` 裁掉）与 `.auto-media-tile:focus-visible` 焦点环，只用现有主题变量，与 `.is-selected`（详情已打开）区分。
+
 ### Agent 对话与流式
 
 - `ask()` 先 `agentStart({ question, sessionId })`，再每 120ms 调 `agentEvents(runId, cursor)`；`text` 事件累加正文，`tool/start` 显示“正在检索本地信息…”等活动文案，`tool/end` 清除活动，`done` 时优先进累计文本、其次 `result.answer`，并按 `status` 兜底文案（`llm_unavailable` / `empty_reply` / `no_answer` / `cancelled`）。
@@ -209,6 +218,7 @@
 - 记忆正文与工具参数不外泄：条目列表只渲染核心给出的展示字段，正文只在点击条目后经 `memoryRead` 进入组件 state（`memory-entry-content` 的一个文本节点）；`toolActivity` 只按工具名给固定文案，不读取工具参数里的 title / content。
 - 记忆写入都带版本：反馈固定发送 `expectedRevision = entry.revision`，`memory_revision_conflict` 显示「条目已被修改，请重新读取」并按当前引用自动重读该条，不静默重放写入。
 - 旧请求必须失效：卸载、新对话、切换历史会话都先递增 `requestRef` 并取消运行，避免旧回答或旧列表写入新状态。
+- 键盘游标只移动焦点与高亮：不打开条目、不写搜索历史、不触发密码解密；输入法合成态的 Tab 永远不拦截，筛选/收入弹层展开时 Tab 保持原生顺序。
 
 ## 已知限制
 
@@ -224,12 +234,14 @@
 - 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
 - 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
 - 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（当时的 `PaperRing.tsx` 程序化纸色）在视觉重构时按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化；纸圈已于 2026-12-06 换成漩涡图标，2026-12-07 起换成双面片磁贴（见变更记录）。
+- 结果区键盘导航已通过 Vitest 与 typecheck，但**真实 Tauri WebView2 未验收**。网格 / 画廊视图下 ↑/↓ 按线性顺序移动而不按列；「语义直达」胶囊与 Agent 引用未纳入键盘游标（仍靠原生 Tab 可达）；主窗口详情抽屉打开时不移动焦点，也没有为结果区新增「Esc 回输入框」层。
 
 ## 测试
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入抽屉与文本/文件收入、关键词过滤与清除、列表错误重试、任务中心/设置、页签键盘切换、引用跳转与超出 50 条目标、删除回退/失败保留、分类/叙事集合刷新；同轮本地点击→Agent 仅一条历史、保留 clickedItemId 并可恢复会话 |
+| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入抽屉与文本/文件收入、关键词过滤与清除、列表错误重试、任务中心/设置、页签键盘切换、引用跳转与超出 50 条目标、删除回退/失败保留、分类/叙事集合刷新；同轮本地点击→Agent 仅一条历史、保留 clickedItemId 并可恢复会话；结果区键盘导航（Tab 进入、↓ 切换游标、Enter 打开并记历史、无结果 / 输入法合成态 / 筛选弹层展开时 Tab 不拦截） |
+| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | 5：roving tabindex 只让游标项可 Tab 到达、↑/↓ 循环与 Home/End、媒体带瓦片排在结果卡之前并纳入导航序列、只移动游标不打开条目、Enter 打开当前游标、带修饰键方向键不拦截、结果刷新 / 清空后的焦点恢复与回搜索框、无结果区时 `focusResultNavigation` 返回 `false` |
 | `desktop/src/components/CaptureComposer.test.tsx` | 8：普通模式 4 项（默认不勾选不传 `cloudPolicy`、勾选传 `cloud_allowed` 且成功后复位（含第二条不继承）、空文本不调桥接且保留勾选、桥接报错显示真实错误并保留草稿）+ 密码模式 4 项（提交 `captureSecret` 且描述云端开关默认勾选、取消可提交 `local_only`、密钥框 `type=password`/`autoComplete=new-password`、成功后清空描述与密钥、切换模式清空密钥与错误并各自恢复默认云策略、缺字段不调桥接、失败保留输入） |
 | `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 28：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、密码模式提交走 `library.captureSecret` 并 `collections.refresh()`、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量；检索方式切换与 `aria-pressed`、标签提交、命中列表渲染与选中、降级提示、叙事视图隐藏控件、详情面板关联与纠错回填、真实 `useLibrary` 接线 |
 | `desktop/src/components/ItemList.test.tsx` | 7：类别/格式展示、类别空态、删除确认与错误、原有无结果语义、`hasSecret` 锁形标记（`aria-label="含密码"`）与普通条目无标记、卡片文本不含明文 |
@@ -267,6 +279,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-08（搜索结果键盘导航：Tab 进入结果、↑/↓ 切换游标）：`useSearchWorkspace` 新增 `activeHitId` / `setActiveHitId`（改写查询、回到主页、恢复历史、接收浮窗移交时清空，值不在当前命中里时对外为 `null`）；`SearchHeroBar` 新增 `onFocusResults`（无修饰键 Tab、非合成态、弹层未展开时把焦点移入结果区，否则保持原生顺序）；`SearchResultFeed` 新增 `containerRef` / `activeHitId` / `onActiveHitChange` / `onFocusInput` 与导出函数 `focusResultNavigation`，导航序列按 DOM 顺序（媒体带瓦片在前、结果卡在后），roving tabindex + `aria-current`，↑/↓ 循环、Home/End 跳首末条，焦点因节点卸载落回 `body` 时恢复到游标卡或回搜索框；`HitPresenterCard` 新增 `active` / `onFocusTrigger`；`SearchHomePage` 与 `QuickSearchApp` 接线同一套行为；`styles/search/feed.css` 新增 `.hit-card:focus-within` 与 `.auto-media-tile:focus-visible` 焦点环。涉及 `desktop/src/{hooks/useSearchWorkspace.ts,components/{search-home/{SearchHeroBar,SearchHomePage}.tsx,presenters/{SearchResultFeed.tsx,SearchResultFeed.test.tsx,formatRegistry.tsx}},quick-search/QuickSearchApp.{tsx,test.tsx},app/App.test.tsx,styles/search/feed.css}`；验证：`npm run typecheck` exit 0、`npm test` **40 文件 / 444 passed / 0 failed**（新增 `SearchResultFeed.test.tsx` 5 项、`App.test.tsx` +3、`QuickSearchApp.test.tsx` +1）、`npm run build` exit 0（371ms）；真实 Tauri WebView2 键盘交互待实机验收。
 
 - 2026-12-08（普通文本/文件/URL 默认允许云端处理）：同步核心新默认策略与重生成的 TS 注释绑定（`CaptureTextInput.ts` / `CaptureFileInput.ts` / `CaptureSecretInput.ts`）。`CaptureComposer` 普通模式 `#capture-cloud` 复选框改为默认勾选（保持勾选不传 `cloudPolicy` 走核心缺省 `cloud_allowed`，取消勾选显式提交 `cloudPolicy: "local_only"`，收入成功或切换模式均复位回默认勾选）；`MockDesktopBridge.captureText` 改为与核心一致（普通条目缺省 `cloud_allowed`、支持显式 `local_only`、`private` 缺省 `local_only` 且拒绝 `private + cloud_allowed`）；同步 `CaptureComposer.test.tsx`、`MockDesktopBridge.test.ts`（+1）与 E2E 注释（`02-capture.mjs` / `06-auto-refresh-after-settle.mjs`）。涉及 `desktop/src/{bridge/{generated/{CaptureTextInput,CaptureFileInput,CaptureSecretInput},MockDesktopBridge,MockDesktopBridge.test}.ts,components/CaptureComposer.{tsx,test.tsx}}`、`desktop/e2e/scenarios/{02-capture,06-auto-refresh-after-settle}.mjs`；验证：`npm run typecheck` exit 0、`npm test` **39 文件 / 435 passed / 0 failed**、`npm run build` exit 0（394ms）；真实 Windows WebView2 收入交互待实机验收。
 

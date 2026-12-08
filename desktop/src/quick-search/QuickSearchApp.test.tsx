@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { HybridSearchHit, LibraryItem } from "../bridge/types";
 import { createBridgeStub } from "../test/bridgeStub";
 import { QuickSearchApp } from "./QuickSearchApp";
@@ -232,5 +233,74 @@ describe("QuickSearchApp 全局快速搜索浮窗", () => {
     expect(
       await screen.findByRole("button", { name: "已加入分析" }),
     ).toBeInTheDocument();
+  });
+
+  it("输入框按 Tab 焦点进入下拉结果，↓ 切换游标，Enter 在浮窗内展开详情且 ESC 层级不回归", async () => {
+    const user = userEvent.setup();
+    const secondHit: HybridSearchHit = {
+      ...SAMPLE_HIT,
+      itemId: "item-2",
+      documentId: "doc-2",
+      chunkId: "chunk-2",
+      title: "第二条笔记",
+    };
+    const secondItem: LibraryItem = {
+      ...SAMPLE_ITEM,
+      id: "item-2",
+      title: "第二条笔记",
+    };
+    const bridge = createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "Tauri",
+        mode: "hybrid",
+        count: 2,
+        degraded: false,
+        degradedReason: null,
+        hits: [SAMPLE_HIT, secondHit],
+      }),
+      getItem: vi
+        .fn<DesktopBridge["getItem"]>()
+        .mockImplementation(async (itemId) =>
+          itemId === "item-2" ? secondItem : SAMPLE_ITEM,
+        ),
+    });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    await user.type(screen.getByRole("searchbox"), "Tauri");
+
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-hit-nav]")).toHaveLength(2),
+    );
+    const navs = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-hit-nav]"),
+    );
+
+    // Tab：焦点从搜索框直接进入第一条结果
+    await user.tab();
+    expect(document.activeElement).toBe(navs[0]);
+
+    // ↓：游标移到第二条；只移动游标不写搜索历史
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(navs[1]);
+    expect(bridge.recordSearchHistory).not.toHaveBeenCalled();
+
+    // Enter：在浮窗内展开详情，不打开主窗口
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByTestId("quick-search-detail")).toBeInTheDocument();
+    });
+    expect(bridge.recordSearchHistory).toHaveBeenCalledTimes(1);
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+
+    // ESC 层级不回归：第一次回结果列表，第二次关闭浮窗
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("quick-search-detail"),
+      ).not.toBeInTheDocument();
+    });
+    expect(bridge.hideQuickSearch).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(bridge.hideQuickSearch).toHaveBeenCalledTimes(1);
   });
 });

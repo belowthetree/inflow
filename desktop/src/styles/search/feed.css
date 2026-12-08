@@ -113,6 +113,12 @@
   text-align: left;
 }
 
+/* 键盘游标落在媒体瓦片上时的可见焦点环 */
+.auto-media-tile:focus-visible {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .auto-media-reanalyze-btn {
   position: absolute;
   top: 6px;
@@ -208,6 +214,13 @@
 .hit-card.is-selected {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-1);
+}
+
+/* 键盘游标：焦点落在卡片主按钮上时整卡显示焦点环
+   （主按钮自身的 outline 会被卡片 overflow: hidden 裁掉，所以环画在卡片上） */
+.hit-card:focus-within {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-2);
 }
 
 .hit-card-trigger {

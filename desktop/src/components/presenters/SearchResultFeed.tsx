@@ -1,3 +1,5 @@
+import { useCallback, useLayoutEffect, useRef } from "react";
+import type { FocusEvent, KeyboardEvent, RefObject } from "react";
 import type { BridgeRuntime, HybridSearchHit } from "../../bridge/types";
 import type {
   ItemReanalyzeMap,
@@ -32,6 +34,33 @@ export interface SearchResultFeedProps {
   hasActiveFilters?: boolean;
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeStates?: ItemReanalyzeMap;
+  // 键盘导航（Tab 进入结果区、↑/↓ 切换游标）；全部可省略，省略时退化为原生焦点顺序。
+  /** 结果区根容器 ref：外层据此把焦点移入当前游标结果。 */
+  containerRef?: RefObject<HTMLDivElement | null>;
+  /** 键盘游标；不在导航序列里时按「无游标」处理。 */
+  activeHitId?: string | null;
+  onActiveHitChange?: (itemId: string) => void;
+  /** 结果区因刷新被清空、游标无处可落时，焦点回退到搜索框。 */
+  onFocusInput?: () => void;
+}
+
+/**
+ * 把焦点移入搜索结果区：优先当前键盘游标（roving tabindex 为 0 的导航按钮），否则第一条。
+ * 返回是否成功移入焦点；无结果区或无结果时为 `false`，调用方据此保持原生 Tab 顺序。
+ */
+export function focusResultNavigation(root: HTMLElement | null): boolean {
+  if (!root) {
+    return false;
+  }
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>("[data-hit-nav]"));
+  const target = nodes.find((node) => node.tabIndex === 0) ?? nodes[0];
+  if (!target) {
+    return false;
+  }
+  target.focus();
+  // jsdom 未实现 scrollIntoView，用可选调用兼容测试环境。
+  target.scrollIntoView?.({ block: "nearest" });
+  return true;
 }
 
 /**
@@ -40,6 +69,9 @@ export interface SearchResultFeedProps {
  * - `list`（列表）：Google 风格高信息密度单列结果；
  * - `grid`（卡片网格）：双/三列响应式格式卡片；
  * - `gallery`（画廊）：视觉缩略图/封面墙。
+ *
+ * 键盘导航：导航序列按 DOM 顺序（媒体带瓦片在前、结果卡在后），采用 roving tabindex，
+ * 焦点在结果区内时 ↑/↓ 循环切换游标、Home/End 跳首末条，Enter/Space 走按钮原生行为打开条目。
  */
 export function SearchResultFeed({
   hits,
@@ -60,8 +92,138 @@ export function SearchResultFeed({
   hasActiveFilters = false,
   onReanalyze,
   reanalyzeStates,
+  containerRef,
+  activeHitId = null,
+  onActiveHitChange,
+  onFocusInput,
 }: SearchResultFeedProps) {
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const lastFocusedHitIdRef = useRef<string | null>(null);
+
+  const setRootRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      rootRef.current = node;
+      if (containerRef) {
+        containerRef.current = node;
+      }
+    },
+    [containerRef],
+  );
+
+  const visualHits = hits.filter((hit) => {
+    const kind = resolvePresenterKind({
+      hasSecret: hit.hasSecret,
+      format: hit.format,
+      primaryType: hit.primaryType,
+      sourceKind: hit.sourceKind,
+      previewKind: hit.assetPreview?.previewKind,
+    });
+    if (kind === "image" && Boolean(hit.assetPreview?.assetId)) {
+      return true;
+    }
+    return kind === "model3d" && Boolean(hit.snapshotPreview?.snapshotId);
+  });
+  const hasModelVisuals = visualHits.some((hit) =>
+    Boolean(hit.snapshotPreview?.snapshotId),
+  );
+
+  // 智能混排模式下，2 张及以上图片或 3D 快照自动聚为视觉横向带
+  const showAutoMediaStrip = viewMode === "auto" && visualHits.length >= 2;
+  const mediaStripHits = showAutoMediaStrip ? visualHits.slice(0, 8) : [];
+  const mediaStripIds = new Set(mediaStripHits.map((hit) => hit.itemId));
+  const feedHits = showAutoMediaStrip
+    ? hits.filter((hit) => !mediaStripIds.has(hit.itemId))
+    : hits;
+  const effectiveVariant: "list" | "grid" | "gallery" =
+    viewMode === "auto" ? "list" : viewMode;
+
+  // 键盘导航序列按 DOM 顺序：媒体带瓦片（左→右）在前，结果卡在后。
+  const navIds = [...mediaStripHits, ...feedHits].map((hit) => hit.itemId);
+  const navKey = navIds.join("\u0000");
+  const activeNavId =
+    activeHitId && navIds.includes(activeHitId) ? activeHitId : (navIds[0] ?? null);
+
+  const focusNavTarget = useCallback(
+    (root: HTMLElement, itemId: string | null) => {
+      if (!itemId) {
+        return false;
+      }
+      const target = Array.from(
+        root.querySelectorAll<HTMLElement>("[data-hit-nav]"),
+      ).find((node) => node.dataset.hitNav === itemId);
+      if (!target) {
+        return false;
+      }
+      target.focus();
+      // jsdom 未实现 scrollIntoView，用可选调用兼容测试环境。
+      target.scrollIntoView?.({ block: "nearest" });
+      return true;
+    },
+    [],
+  );
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const { key } = event;
+    if (
+      key !== "ArrowDown" &&
+      key !== "ArrowUp" &&
+      key !== "Home" &&
+      key !== "End"
+    ) {
+      return;
+    }
+    if (navIds.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    const currentIndex = activeHitId ? navIds.indexOf(activeHitId) : -1;
+    let nextIndex: number;
+    if (key === "Home") {
+      nextIndex = 0;
+    } else if (key === "End") {
+      nextIndex = navIds.length - 1;
+    } else {
+      // 循环：末条按 ↓ 回首条，首条按 ↑ 去末条；无游标时 ↓ 取首条、↑ 取末条。
+      const delta = key === "ArrowDown" ? 1 : -1;
+      const base = currentIndex < 0 ? (delta > 0 ? -1 : 0) : currentIndex;
+      nextIndex = (base + delta + navIds.length) % navIds.length;
+    }
+    const nextId = navIds[nextIndex];
+    onActiveHitChange?.(nextId);
+    focusNavTarget(event.currentTarget, nextId);
+  };
+
+  const handleFocusCapture = (event: FocusEvent<HTMLDivElement>) => {
+    const target = event.target;
+    const nav =
+      target instanceof HTMLElement ? target.closest("[data-hit-nav]") : null;
+    lastFocusedHitIdRef.current =
+      nav instanceof HTMLElement ? (nav.dataset.hitNav ?? null) : null;
+  };
+
+  // 结果刷新 / 视图切换让节点卸载、焦点落回 body 时，恢复到游标卡；无结果则回搜索框。
+  useLayoutEffect(() => {
+    const lastId = lastFocusedHitIdRef.current;
+    if (lastId === null) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      // 焦点仍在结果区内，或用户已主动移到别处（搜索框、工具栏等），不抢。
+      return;
+    }
+    const root = rootRef.current;
+    const targetId = root && navIds.includes(lastId) ? lastId : activeNavId;
+    if (!root || !focusNavTarget(root, targetId)) {
+      onFocusInput?.();
+    }
+    // navKey 概括导航序列内容：序列不变时不重复执行。
+  }, [navKey, viewMode]);
+
   if (error && hits.length === 0) {
     return (
       <div className="search-feed-state">
@@ -111,36 +273,14 @@ export function SearchResultFeed({
     );
   }
 
-  const visualHits = hits.filter((hit) => {
-    const kind = resolvePresenterKind({
-      hasSecret: hit.hasSecret,
-      format: hit.format,
-      primaryType: hit.primaryType,
-      sourceKind: hit.sourceKind,
-      previewKind: hit.assetPreview?.previewKind,
-    });
-    if (kind === "image" && Boolean(hit.assetPreview?.assetId)) {
-      return true;
-    }
-    return kind === "model3d" && Boolean(hit.snapshotPreview?.snapshotId);
-  });
-  const hasModelVisuals = visualHits.some((hit) =>
-    Boolean(hit.snapshotPreview?.snapshotId),
-  );
-
-  // 智能混排模式下，2 张及以上图片或 3D 快照自动聚为视觉横向带
-  const showAutoMediaStrip = viewMode === "auto" && visualHits.length >= 2;
-  const mediaStripIds = new Set(
-    showAutoMediaStrip ? visualHits.slice(0, 8).map((hit) => hit.itemId) : [],
-  );
-  const feedHits = showAutoMediaStrip
-    ? hits.filter((hit) => !mediaStripIds.has(hit.itemId))
-    : hits;
-  const effectiveVariant: "list" | "grid" | "gallery" =
-    viewMode === "auto" ? "list" : viewMode;
-
   return (
-    <div className="search-result-feed" data-view-mode={viewMode}>
+    <div
+      ref={setRootRef}
+      className="search-result-feed"
+      data-view-mode={viewMode}
+      onKeyDown={handleKeyDown}
+      onFocusCapture={handleFocusCapture}
+    >
       {degraded ? (
         <p className="search-degraded-banner" role="status">
           向量检索通道已降级{degradedReason ? `（${degradedReason}）` : ""}，当前展示本地全文检索结果。
@@ -161,7 +301,7 @@ export function SearchResultFeed({
             </strong>
           </div>
           <div className="auto-media-strip-row">
-            {visualHits.slice(0, 8).map((hit) => {
+            {mediaStripHits.map((hit) => {
               const url = hit.snapshotPreview?.snapshotId
                 ? buildSnapshotPreviewUrl(
                     runtime,
@@ -182,6 +322,10 @@ export function SearchResultFeed({
                     type="button"
                     className="auto-media-tile"
                     onClick={() => onSelectHit(hit)}
+                    onFocus={() => onActiveHitChange?.(hit.itemId)}
+                    tabIndex={hit.itemId === activeNavId ? 0 : -1}
+                    data-hit-nav={hit.itemId}
+                    aria-current={hit.itemId === activeNavId ? "true" : undefined}
                     title={hit.title}
                   >
                     <img src={url} alt={hit.title} loading="lazy" />
@@ -217,6 +361,8 @@ export function SearchResultFeed({
               runtime={runtime}
               variant={effectiveVariant}
               selected={selectedItemId === hit.itemId}
+              active={hit.itemId === activeNavId}
+              onFocusTrigger={() => onActiveHitChange?.(hit.itemId)}
               onSelect={onSelectHit}
               onFilterCategory={onFilterCategory}
               onFilterTag={onFilterTag}

@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import type { RefObject } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type {
@@ -19,7 +20,10 @@ import type {
 } from "../../hooks/useSearchWorkspace";
 import type { LibraryPageLibrary } from "../library-workspace/LibraryPage";
 import { LibraryPage } from "../library-workspace/LibraryPage";
-import { SearchResultFeed } from "../presenters/SearchResultFeed";
+import {
+  SearchResultFeed,
+  focusResultNavigation,
+} from "../presenters/SearchResultFeed";
 import { BrandMark } from "../BrandMark";
 import { AgentRecommendSection } from "./AgentRecommendSection";
 import { EntityQuickStrip } from "./EntityQuickStrip";
@@ -121,6 +125,13 @@ export function SearchHomePage({
   const isHeroCentered = isIdle && !isBrowseOpen;
   const isAgentStage = workspace.stage === "agent";
 
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+  // 输入框按 Tab：把焦点移入当前游标结果（无游标取第一条）；没有可聚焦结果时返回 false。
+  const focusResults = useCallback(
+    () => focusResultNavigation(resultsRef.current),
+    [],
+  );
+
   const showAgentSection =
     isAgentStage &&
     (workspace.resultSplit === "combined" || workspace.resultSplit === "agent");
@@ -166,6 +177,7 @@ export function SearchHomePage({
           query={workspace.query}
           onQueryChange={workspace.setQuery}
           onSubmitAgent={() => void workspace.submitToAgent()}
+          onFocusResults={focusResults}
           onClearQuery={() => {
             if (workspace.stage === "agent") {
               workspace.resetToHome();
@@ -453,6 +465,10 @@ export function SearchHomePage({
                 degradedReason={workspace.degradedReason}
                 query={workspace.query.trim()}
                 selectedItemId={selectedItemId}
+                containerRef={resultsRef}
+                activeHitId={workspace.activeHitId}
+                onActiveHitChange={workspace.setActiveHitId}
+                onFocusInput={() => searchInputRef.current?.focus()}
                 onSelectHit={onSelectHit}
                 onRetry={() => workspace.refreshCurrentSearch()}
                 onAskAgent={() => void workspace.submitToAgent()}
