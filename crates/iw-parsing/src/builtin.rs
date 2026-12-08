@@ -36,12 +36,14 @@ use crate::asr::{
     NullTranscriber, WhisperCliTranscriber, ASR_LANGUAGE_ENV, WHISPER_CLI_ENV, WHISPER_MODEL_ENV,
 };
 use crate::docx::DocxParser;
-use crate::engines::{OcrEngine, PdfRenderer, TranscribeInput, Transcriber};
+use crate::engines::{ModelSnapshotRenderer, OcrEngine, PdfRenderer, TranscribeInput, Transcriber};
 use crate::html::HtmlParser;
 use crate::image::ImageOcrParser;
 use crate::json::JsonParser;
 use crate::markdown::MarkdownParser;
 use crate::media::MediaTranscriberParser;
+use crate::model3d::software_renderer::{NullModelRenderer, SoftwareModelRenderer};
+use crate::model3d::{render_options_for_settings, Model3dParser};
 use crate::ocr::{NullOcrEngine, TesseractOcrEngine};
 use crate::pdf::PdfParser;
 use crate::pdf_render::{PdfiumLibrary, PdfiumRenderer};
@@ -84,6 +86,11 @@ pub fn build_transcriber(settings: &ParsingSettings) -> Result<Arc<dyn Transcrib
     Ok(build_transcriber_kind(settings, None)?.into_arc())
 }
 
+/// Build the 3D model snapshot renderer selected by `settings.model_renderer()`.
+pub fn build_model_renderer(settings: &ParsingSettings) -> Result<Arc<dyn ModelSnapshotRenderer>> {
+    Ok(build_model_renderer_kind(settings)?.into_arc())
+}
+
 /// Safe availability summary of one parsing engine.
 #[derive(Debug, Clone, Serialize)]
 pub struct ParsingEngineStatusPayload {
@@ -97,7 +104,7 @@ pub struct ParsingEngineStatusPayload {
     pub detail: String,
 }
 
-/// The typed `{settings, ocr, asr}` parsing-status payload.
+/// The typed `{settings, ocr, asr, model3d}` parsing-status payload.
 ///
 /// This is the single source of truth for the status wire shape. `settings`
 /// serializes exactly like the persisted [`ParsingSettings::to_map`] object, so
@@ -108,6 +115,7 @@ pub struct ParsingStatusPayload {
     pub settings: ParsingSettings,
     pub ocr: ParsingEngineStatusPayload,
     pub asr: ParsingEngineStatusPayload,
+    pub model3d: ParsingEngineStatusPayload,
 }
 
 impl ParsingStatusPayload {
@@ -115,11 +123,13 @@ impl ParsingStatusPayload {
         settings: &ParsingSettings,
         ocr: ParsingEngineStatusPayload,
         asr: ParsingEngineStatusPayload,
+        model3d: ParsingEngineStatusPayload,
     ) -> Self {
         Self {
             settings: settings.clone(),
             ocr,
             asr,
+            model3d,
         }
     }
 }
@@ -152,6 +162,7 @@ where
 pub fn build_parsing_status(settings: &ParsingSettings) -> Result<ParsingStatusPayload> {
     let ocr = build_ocr(settings)?;
     let transcriber = build_transcriber_kind(settings, None)?;
+    let model3d = build_model_renderer_kind(settings)?;
     Ok(ParsingStatusPayload::new(
         settings,
         ParsingEngineStatusPayload {
@@ -165,6 +176,12 @@ pub fn build_parsing_status(settings: &ParsingSettings) -> Result<ParsingStatusP
             engine: transcriber.name().to_owned(),
             available: transcriber.available(),
             detail: transcriber.detail(),
+        },
+        ParsingEngineStatusPayload {
+            mode: settings.model_renderer().to_owned(),
+            engine: model3d.name().to_owned(),
+            available: model3d.available(),
+            detail: model3d.detail(settings),
         },
     ))
 }
@@ -222,6 +239,11 @@ pub fn build_default_registry_with_library_and_scratch(
 ) -> Result<ParserRegistry> {
     let ocr = build_ocr_engine(settings)?;
     let transcriber = build_transcriber_kind(settings, scratch_root)?.into_arc();
+    let model_renderer = build_model_renderer(settings)?;
+    let model_options = render_options_for_settings(
+        settings.model_snapshot_edge_px(),
+        settings.model_snapshot_views() == "sheet",
+    );
 
     let renderer: Arc<dyn PdfRenderer> = Arc::new(PdfiumRenderer::with_library(library.clone()));
     let pdf = PdfParser::with_library(Arc::clone(&ocr), renderer, library)?;
@@ -241,6 +263,10 @@ pub fn build_default_registry_with_library_and_scratch(
     registry.register(Arc::new(MediaTranscriberParser::try_new(Arc::clone(
         &transcriber,
     ))?))?;
+    registry.register(Arc::new(Model3dParser::with_options(
+        model_renderer,
+        model_options,
+    )?))?;
     Ok(registry)
 }
 
@@ -445,4 +471,53 @@ fn whisper_detail(engine: &WhisperCliTranscriber) -> String {
         (true, true) => "whisper-cli is not usable",
     }
     .to_owned()
+}
+
+enum SettingsModelRenderer {
+    Null(NullModelRenderer),
+    Software(SoftwareModelRenderer),
+}
+
+impl SettingsModelRenderer {
+    fn into_arc(self) -> Arc<dyn ModelSnapshotRenderer> {
+        match self {
+            Self::Null(engine) => Arc::new(engine),
+            Self::Software(engine) => Arc::new(engine),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Null(engine) => engine.name(),
+            Self::Software(engine) => engine.name(),
+        }
+    }
+
+    fn available(&self) -> bool {
+        match self {
+            Self::Null(engine) => engine.available(),
+            Self::Software(engine) => engine.available(),
+        }
+    }
+
+    fn detail(&self, settings: &ParsingSettings) -> String {
+        match self {
+            Self::Null(_) => "3D model snapshot rendering is disabled (metadata only)".to_owned(),
+            Self::Software(_) => format!(
+                "built-in CPU snapshot renderer ready (FBX/glTF/GLB/OBJ/STL/3MF, {}px, {})",
+                settings.model_snapshot_size(),
+                settings.model_snapshot_views(),
+            ),
+        }
+    }
+}
+
+fn build_model_renderer_kind(settings: &ParsingSettings) -> Result<SettingsModelRenderer> {
+    match settings.model_renderer() {
+        "off" => Ok(SettingsModelRenderer::Null(NullModelRenderer)),
+        "auto" | "software" => Ok(SettingsModelRenderer::Software(SoftwareModelRenderer)),
+        other => Err(IwError::internal(format!(
+            "unsupported 3D model renderer mode: {other}"
+        ))),
+    }
 }

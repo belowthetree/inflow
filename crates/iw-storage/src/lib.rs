@@ -64,6 +64,7 @@ pub mod schema;
 pub mod search;
 pub mod search_history;
 pub mod secrets;
+pub mod snapshots;
 pub mod vault;
 pub mod vectors;
 

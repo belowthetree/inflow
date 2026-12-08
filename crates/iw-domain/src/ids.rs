@@ -221,6 +221,11 @@ id_type! {
 }
 
 id_type! {
+    /// One derived visual snapshot of an item revision.
+    SnapshotId, bare
+}
+
+id_type! {
     /// One parsed document of an item revision.
     DocumentId, bare
 }
@@ -445,6 +450,7 @@ mod tests {
         assert_id::<ItemId>();
         assert_id::<SourceId>();
         assert_id::<AssetId>();
+        assert_id::<SnapshotId>();
         assert_id::<DocumentId>();
         assert_id::<RevisionId>();
         assert_id::<JobId>();

@@ -80,6 +80,7 @@ error_codes! {
     InvalidHtml => "invalid_html",
     InvalidInput => "invalid_input",
     InvalidJson => "invalid_json",
+    InvalidModel3d => "invalid_model3d",
     InvalidOfficePackage => "invalid_office_package",
     InvalidParams => "invalid_params",
     InvalidPdf => "invalid_pdf",
@@ -113,7 +114,11 @@ error_codes! {
     MemorySourceChanged => "memory_source_changed",
     MemorySuppressed => "memory_suppressed",
     MemorySuppressionKeyMissing => "memory_suppression_key_missing",
+    Model3dEmpty => "model3d_empty",
+    Model3dTooComplex => "model3d_too_complex",
     ModelHttpError => "model_http_error",
+    ModelRenderFailed => "model_render_failed",
+    ModelRendererUnavailable => "model_renderer_unavailable",
     ObjectStoreError => "object_store_error",
     OcrFailed => "ocr_failed",
     OcrNoText => "ocr_no_text",
@@ -375,7 +380,7 @@ mod tests {
         }
         assert_eq!(seen.len(), ErrorCode::ALL.len());
         // Keep in sync with crates/iw-domain/ERROR_CODES.md.
-        assert_eq!(ErrorCode::ALL.len(), 95);
+        assert_eq!(ErrorCode::ALL.len(), 100);
     }
 
     #[test]

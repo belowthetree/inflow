@@ -21,6 +21,29 @@ const ASR_MODES: { value: string; label: string }[] = [
   { value: "off", label: "关闭语音转写" },
 ];
 
+const MODEL_RENDERER_MODES: { value: string; label: string }[] = [
+  { value: "auto", label: "自动（内置纯 Rust 软渲染器）" },
+  { value: "software", label: "内置纯 Rust 软渲染器" },
+  { value: "off", label: "关闭快照（仅解析结构与文本）" },
+];
+
+const MODEL_SNAPSHOT_SIZES: { value: string; label: string }[] = [
+  { value: "512", label: "512 × 512（轻快）" },
+  { value: "640", label: "640 × 640（推荐）" },
+  { value: "1024", label: "1024 × 1024（高清）" },
+];
+
+const MODEL_SNAPSHOT_VIEWS: { value: string; label: string }[] = [
+  { value: "single", label: "单主视角（3/4 工作室视角）" },
+  { value: "sheet", label: "主视角 + 四视图拼图" },
+];
+
+const ENGINE_STATUS_LABELS: Record<"ocr" | "asr" | "model3d", string> = {
+  ocr: "OCR",
+  asr: "ASR",
+  model3d: "3D 模型",
+};
+
 interface ParsingSettingsSectionProps {
   /** 非活动分区只保留表单草稿，不渲染 DOM。 */
   active: boolean;
@@ -93,7 +116,7 @@ export function ParsingSettingsSection({
       <div className="settings-section-heading">
         <div>
           <h3>解析引擎</h3>
-          <p>配置图片、扫描 PDF 的 OCR，以及音视频的本地语音转写。</p>
+          <p>配置图片与扫描 PDF 的 OCR、音视频语音转写，以及 3D 模型解析与快照渲染。</p>
         </div>
       </div>
       {state === "loading" ? (
@@ -218,16 +241,74 @@ export function ParsingSettingsSection({
 
       <WhisperModelSection whisper={whisper} form={whisperForm} />
 
+      <section className="settings-section" aria-labelledby="model3d-title">
+        <div className="settings-section-title">
+          <h4 id="model3d-title">3D 模型 · 解析与快照</h4>
+          <span className="settings-badge">内置纯 Rust</span>
+        </div>
+        <p className="settings-hint">
+          支持 FBX、glTF / GLB、OBJ、STL、3MF 的本地结构提取与离线离屏快照渲染，无需外部程序或 GPU 驱动。
+        </p>
+        <div className="settings-grid">
+          <label className="settings-field settings-field-wide">
+            <span>3D 快照渲染器</span>
+            <select
+              aria-label="3D 快照渲染器"
+              value={draft.modelRenderer}
+              onChange={(event) => update("modelRenderer", event.target.value)}
+            >
+              {MODEL_RENDERER_MODES.map((mode) => (
+                <option key={mode.value} value={mode.value}>
+                  {mode.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="settings-field">
+            <span>快照分辨率</span>
+            <select
+              aria-label="快照分辨率"
+              value={draft.modelSnapshotSize}
+              onChange={(event) =>
+                update("modelSnapshotSize", event.target.value)
+              }
+            >
+              {MODEL_SNAPSHOT_SIZES.map((size) => (
+                <option key={size.value} value={size.value}>
+                  {size.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="settings-field">
+            <span>快照视角模式</span>
+            <select
+              aria-label="快照视角模式"
+              value={draft.modelSnapshotViews}
+              onChange={(event) =>
+                update("modelSnapshotViews", event.target.value)
+              }
+            >
+              {MODEL_SNAPSHOT_VIEWS.map((view) => (
+                <option key={view.value} value={view.value}>
+                  {view.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+
       {status ? (
         <section className="engine-status" aria-label="引擎检测结果">
-          {(["ocr", "asr"] as const).map((engine) => (
+          {(["ocr", "asr", "model3d"] as const).map((engine) => (
             <div className="engine-status-row" key={engine}>
               <span
                 className={`engine-dot${status[engine].available ? " is-available" : ""}`}
                 aria-hidden="true"
               />
               <div>
-                <strong>{engine.toUpperCase()}</strong>
+                <strong>{ENGINE_STATUS_LABELS[engine]}</strong>
                 <span>
                   {status[engine].available ? "可用" : "不可用"} ·{" "}
                   {status[engine].engine} · {status[engine].detail}

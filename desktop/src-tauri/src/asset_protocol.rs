@@ -1,5 +1,10 @@
 //! Controlled local media preview protocol (`iw-asset://localhost/<itemId>/<assetId>`).
 //!
+//! Routes:
+//! * `/<itemId>/<assetId>` — primary local asset (image/audio/video/pdf)
+//! * `/folder-entry/<itemId>/<entryId>` — representative raster image inside a folder item
+//! * `/snapshot/<itemId>/<snapshotId>` — parser-generated visual snapshot (e.g. 3D render)
+//!
 //! Every request is authenticated against `IwCore` using UUIDs only — never raw
 //! filesystem paths — enforces soft-delete visibility and MIME allowlists (no
 //! SVG/HTML script execution), supports HTTP Range requests (`206 Partial
@@ -26,9 +31,15 @@ pub(crate) enum AssetUriTarget {
         entry_id: String,
         thumb: bool,
     },
+    ItemSnapshot {
+        item_id: String,
+        snapshot_id: String,
+        thumb: bool,
+    },
 }
 
-/// Parse `/<item_id>/<asset_id>` or `/folder-entry/<item_id>/<entry_id>` and optional `?thumb=1`.
+/// Parse `/<item_id>/<asset_id>`, `/folder-entry/<item_id>/<entry_id>`, or
+/// `/snapshot/<item_id>/<snapshot_id>` with optional `?thumb=1`.
 pub(crate) fn parse_asset_uri(uri: &tauri::http::Uri) -> Option<AssetUriTarget> {
     let path = uri.path().trim_matches('/');
     let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -48,6 +59,11 @@ pub(crate) fn parse_asset_uri(uri: &tauri::http::Uri) -> Option<AssetUriTarget> 
             entry_id: (*entry_id).to_owned(),
             thumb,
         }),
+        ["snapshot", item_id, snapshot_id] => Some(AssetUriTarget::ItemSnapshot {
+            item_id: (*item_id).to_owned(),
+            snapshot_id: (*snapshot_id).to_owned(),
+            thumb,
+        }),
         _ => None,
     }
 }
@@ -59,7 +75,10 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     responder: UriSchemeResponder,
 ) {
     let Some(core) = ctx.app_handle().try_state::<Arc<IwCore>>() else {
-        responder.respond(plain_error(StatusCode::SERVICE_UNAVAILABLE, "core unavailable"));
+        responder.respond(plain_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "core unavailable",
+        ));
         return;
     };
     let core = Arc::clone(core.inner());
@@ -101,6 +120,14 @@ pub(crate) fn build_asset_response(
             Ok(asset) => (asset, thumb),
             Err(error) => return map_core_error(&error),
         },
+        AssetUriTarget::ItemSnapshot {
+            item_id,
+            snapshot_id,
+            thumb,
+        } => match core.resolve_item_snapshot(&item_id, &snapshot_id) {
+            Ok(asset) => (asset, thumb),
+            Err(error) => return map_core_error(&error),
+        },
     };
 
     if thumb && asset.preview_kind == "image" {
@@ -112,7 +139,9 @@ pub(crate) fn build_asset_response(
                 .header("X-Content-Type-Options", "nosniff")
                 .header(header::CACHE_CONTROL, "private, max-age=3600")
                 .body(bytes)
-                .unwrap_or_else(|_| plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response error")),
+                .unwrap_or_else(|_| {
+                    plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response error")
+                }),
             Err(error) => map_core_error(&error),
         };
     }
@@ -136,7 +165,9 @@ pub(crate) fn build_asset_response(
                 .header(header::CONTENT_RANGE, format!("bytes */{total}"))
                 .header("X-Content-Type-Options", "nosniff")
                 .body(Vec::new())
-                .unwrap_or_else(|_| plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response error"));
+                .unwrap_or_else(|_| {
+                    plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response error")
+                });
         };
         return match read_file_range(&asset.path, start, end) {
             Ok(bytes) => {
@@ -183,9 +214,9 @@ pub(crate) fn build_asset_response(
                     format!("bytes 0-{actual_end}/{total}"),
                 );
             }
-            builder
-                .body(bytes)
-                .unwrap_or_else(|_| plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response error"))
+            builder.body(bytes).unwrap_or_else(|_| {
+                plain_error(StatusCode::INTERNAL_SERVER_ERROR, "response error")
+            })
         }
         Err(error) => map_core_error(&error),
     }
@@ -239,6 +270,30 @@ mod tests {
                 item_id: "item-1".to_owned(),
                 entry_id: "entry-2".to_owned(),
                 thumb: true,
+            })
+        );
+
+        let snap_uri: tauri::http::Uri = "iw-asset://localhost/snapshot/item-1/snap-3?thumb=1"
+            .parse()
+            .expect("snapshot uri");
+        assert_eq!(
+            parse_asset_uri(&snap_uri),
+            Some(AssetUriTarget::ItemSnapshot {
+                item_id: "item-1".to_owned(),
+                snapshot_id: "snap-3".to_owned(),
+                thumb: true,
+            })
+        );
+
+        let snap_full_uri: tauri::http::Uri = "iw-asset://localhost/snapshot/item-1/snap-3"
+            .parse()
+            .expect("snapshot full uri");
+        assert_eq!(
+            parse_asset_uri(&snap_full_uri),
+            Some(AssetUriTarget::ItemSnapshot {
+                item_id: "item-1".to_owned(),
+                snapshot_id: "snap-3".to_owned(),
+                thumb: false,
             })
         );
 

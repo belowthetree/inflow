@@ -27,6 +27,9 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 docx-rs = { version = "0.4.22", default-features = false }
 encoding_rs = "0.8"
+fbx-rs = "0.1"
+glam = "0.34"
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 quick-xml = "0.42"
@@ -39,8 +42,10 @@ scraper = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+stl_io = "0.11"
 tempfile = "3"
 thiserror = "2"
+tobj = { version = "4.0", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ts-rs = { version = "12.0.1", features = ["chrono-impl", "serde-json-impl"] }
 uuid = { version = "1", features = ["v7", "serde"] }

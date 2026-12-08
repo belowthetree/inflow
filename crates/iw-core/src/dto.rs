@@ -129,8 +129,50 @@ pub struct AssetPreviewMeta {
     pub original_name: String,
     #[ts(type = "number")]
     pub size_bytes: u64,
-    /// `image` | `audio` | `video` | `pdf` | `file`
+    /// `image` | `audio` | `video` | `pdf` | `model3d` | `file`
     pub preview_kind: String,
+}
+
+/// Visual snapshot descriptor produced by a parser (e.g. 3D model offscreen render).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPreviewMeta {
+    pub snapshot_id: String,
+    /// `primary` | `contact_sheet`
+    pub role: String,
+    /// `model_3d`
+    pub kind: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
+/// Compact structured 3D model metadata hydrated for cards and the detail viewer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Model3dSummary {
+    pub model_format: String,
+    pub mesh_count: u32,
+    #[ts(type = "number")]
+    pub vertex_count: u64,
+    #[ts(type = "number")]
+    pub triangle_count: u64,
+    pub material_count: u32,
+    pub texture_count: u32,
+    pub embedded_texture_count: u32,
+    pub bone_count: u32,
+    pub animation_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dimensions: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub renderer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -159,6 +201,18 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_preview: Option<AssetPreviewMeta>,
+    /// Primary visual snapshot generated during parsing (e.g. rendered 3D model preview).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snapshot_preview: Option<SnapshotPreviewMeta>,
+    /// All visual snapshots attached to the item's latest parsed revision (e.g. primary + contact sheet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snapshots: Option<Vec<SnapshotPreviewMeta>>,
+    /// Compact 3D scene topology & material summary for 3D model items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_summary: Option<Model3dSummary>,
     /// Compact folder metrics and overview attached to folder items for card rendering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -437,6 +491,12 @@ pub struct HybridSearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_preview: Option<AssetPreviewMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snapshot_preview: Option<SnapshotPreviewMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_summary: Option<Model3dSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub folder_summary: Option<FolderCardSummary>,
@@ -1491,7 +1551,19 @@ pub struct StorageSettings {
     pub restart_required: bool,
 }
 
-/// The frozen nine-field OCR/ASR settings, camelCase on the desktop wire.
+fn default_model_renderer() -> String {
+    "auto".to_owned()
+}
+
+fn default_model_snapshot_size() -> String {
+    "640".to_owned()
+}
+
+fn default_model_snapshot_views() -> String {
+    "single".to_owned()
+}
+
+/// The persisted OCR, ASR and 3D model parsing settings, camelCase on the desktop wire.
 ///
 /// Engine fields stay plain strings in the DTO: `iw-parsing` validates the
 /// allowed modes (and rejects the retired Python ASR engines) with a stable
@@ -1518,6 +1590,15 @@ pub struct ParsingSettings {
     pub asr_language: String,
     #[serde(alias = "faster_whisper_model")]
     pub faster_whisper_model: String,
+    #[serde(alias = "model_renderer", default = "default_model_renderer")]
+    pub model_renderer: String,
+    #[serde(alias = "model_snapshot_size", default = "default_model_snapshot_size")]
+    pub model_snapshot_size: String,
+    #[serde(
+        alias = "model_snapshot_views",
+        default = "default_model_snapshot_views"
+    )]
+    pub model_snapshot_views: String,
 }
 
 /// Safe availability summary of one parsing engine.
@@ -1530,13 +1611,14 @@ pub struct ParsingEngineStatus {
     pub detail: String,
 }
 
-/// Persisted OCR/ASR settings plus the current engine availability.
+/// Persisted OCR/ASR/3D settings plus the current engine availability.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsingStatus {
     pub settings: ParsingSettings,
     pub ocr: ParsingEngineStatus,
     pub asr: ParsingEngineStatus,
+    pub model3d: ParsingEngineStatus,
 }
 
 // ---------------------------------------------------------------------------

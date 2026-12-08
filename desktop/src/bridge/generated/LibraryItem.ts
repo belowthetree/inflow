@@ -5,7 +5,9 @@ import type { FolderCardSummary } from "./FolderCardSummary";
 import type { ItemFormat } from "./ItemFormat";
 import type { ItemSource } from "./ItemSource";
 import type { ItemType } from "./ItemType";
+import type { Model3dSummary } from "./Model3dSummary";
 import type { SecurityLevel } from "./SecurityLevel";
+import type { SnapshotPreviewMeta } from "./SnapshotPreviewMeta";
 import type { StorageMode } from "./StorageMode";
 
 export type LibraryItem = { id: string, title: string, primaryType: ItemType, content: string, tags: Array<string>, category?: string, format?: ItemFormat, source: ItemSource, securityLevel: SecurityLevel, 
@@ -22,6 +24,18 @@ hasSecret: boolean, saveMode: StorageMode,
  * Controlled preview descriptor for the item's primary local asset, when present.
  */
 assetPreview?: AssetPreviewMeta, 
+/**
+ * Primary visual snapshot generated during parsing (e.g. rendered 3D model preview).
+ */
+snapshotPreview?: SnapshotPreviewMeta, 
+/**
+ * All visual snapshots attached to the item's latest parsed revision (e.g. primary + contact sheet).
+ */
+snapshots?: Array<SnapshotPreviewMeta>, 
+/**
+ * Compact 3D scene topology & material summary for 3D model items.
+ */
+modelSummary?: Model3dSummary, 
 /**
  * Compact folder metrics and overview attached to folder items for card rendering.
  */

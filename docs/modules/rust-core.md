@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md)；桌面契约见 [`../desktop-contract.md`](../desktop-contract.md)
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付；2026-12-05 交付 Search-First 后端能力**：新增受控本机资产解析与 480px JPEG 缩略图缓存（`asset_preview.rs`）、双轨 Agent 呈现校验/SQLite 水合与沙箱静态安全护栏（`presentation.rs`）、桌面流式上下文去重推荐与自动搜索历史写入（`agent_start_desktop_wire`）、5 个 `desktop_*_search_history` facade 与扩展后的 `desktop_search_hybrid` 命中投影；桌面 contract 为 70 command（68 数据 + 2 窗口），生成 111 个 TS 文件（110 类型 + index）。
+> 状态：**M1.5–M7 已交付；2026-12-08 接入 3D 模型视觉快照与批量水合**：`asset_preview.rs` 新增 `IwCore::resolve_item_snapshot`（含修复无扩展名 `ObjectStore` 文件的 `read_asset_thumbnail` 魔数探测）、`core.rs`/`desktop.rs`/`presentation.rs` 批量水合 `snapshot_preview` / `snapshots` / `model_summary`（零 N+1）、`.fbx/.glb/.gltf/.obj/.stl/.3mf` MIME 与 `ItemType::Model3d` 识别、12 字段 `ParsingSettings` 与 `ParsingStatus.model3d` 投影；桌面契约保持 84 command（76 数据 + 8 窗口），生成 **136 个 TS 文件**（135 类型 + `index.ts`）。
 
 ## 职责与边界
 
@@ -24,10 +24,11 @@
 | `crates/iw-core/src/text.rs` | 结构化 chunker v1 与本地文本分类的兼容 re-export |
 | `crates/iw-core/src/memory.rs` | 记忆 facade 与公共 `update_item`；条目修订同事务入队 embed + pipeline；会话引用标签聚合与候选偏好提案 |
 | `crates/iw-core/src/pipeline.rs` | 流水线设置读取/严格保存、任务详情 DTO 映射、叙事列表/按条目读取 |
-| `crates/iw-core/src/asset_preview.rs` | 受控本机资产解析（UUID / 软删 / MIME 白名单拒绝 SVG·HTML·JS）、480px JPEG 原子缩略图缓存（`<data>/cache/thumbs/`）与字节 Range 读取 |
-| `crates/iw-core/src/presentation.rs` | `CorePresentationPort`：Track A 结构块校验与 SQLite 单快照水合（自动过滤幻觉/软删条目、永不漏密）、Track B 64 KiB 上限与静态安全检查、`build_fallback_presentation` |
-| `crates/iw-core/src/dto.rs` | 桌面 DTO 唯一 Rust 定义（含搜索历史、`AssetPreviewMeta`、`AgentSearchContext` 与可选 `presentation`） |
-| `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出、barrel 与 checked-in 产物比对 |
+| `crates/iw-core/src/asset_preview.rs` | 受控本机资产与 3D 快照解析（`resolve_local_asset` / `resolve_folder_entry_asset` / `resolve_item_snapshot`，UUID / 软删 / 归属 / MIME 白名单拒绝 SVG·HTML·JS）、480px JPEG 原子缩略图缓存（`<data>/cache/thumbs/`，魔数格式探测兼容无扩展名 `ObjectStore` 文件）、字节 Range 读取与 `apply_item_snapshots` 映射 |
+| `crates/iw-core/src/presentation.rs` | `CorePresentationPort`：Track A 结构块校验与 SQLite 单快照水合（含 `snapshotPreview` / `modelSummary`、自动过滤幻觉/软删条目、永不漏密）、Track B 64 KiB 上限与静态安全检查、`build_fallback_presentation` |
+| `crates/iw-core/src/dto.rs` | 桌面 DTO 唯一 Rust 定义（含 `SnapshotPreviewMeta`、`Model3dSummary`、搜索历史、文件夹快照、`AssetPreviewMeta`、`AgentSearchContext` 与可选 `presentation`） |
+| `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出（136 文件）、barrel 与 checked-in 产物比对 |
+| `crates/iw-core/tests/model3d_snapshot.rs` | 3D 模型端到端集成测试：设置更新 → FBX 收入 → 后台解析/快照提交 → 列表/搜索/混合检索/Agent 呈现水合 → 受控快照解析/缩略图与越权/软删拒绝 |
 | `crates/iw-core/tests/core.rs` | 收入、回滚、重启、检索、映射与线程共享集成测试 |
 | `crates/iw-core/tests/files.rs` | managed/reference 文件收入、显式 parse pass、失败/回滚、重启与设置切换 |
 | `crates/iw-core/tests/agent.rs` | 真库离线 Agent、流式事件/历史/重开、审计、启动回滚与完成 best-effort |
@@ -109,7 +110,7 @@
 - `CaptureTextInput`、`ItemSource`、`LibraryItem`、`CaptureTextResult`、`SearchItemsResult` 及领域字符串枚举由 ts-rs 生成 TypeScript。`DateTime<Utc>` 输出 string，计数使用 number，不生成 JSON 无法传输的 bigint。
 - category/format/location 在 None 时省略并生成 optional 属性，兼容既有 React/Mock；`SearchItemsResult.total` 是本页条数。
 - `iw-domain` 的 `ts-rs` feature 默认关闭，只有 `iw-core` 启用；domain 仍零 I/O。
-- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **100 个 TypeScript binding 文件**（99 个类型 + `index.ts`），含密码保险箱的 `CaptureSecretInput` / `CaptureSecretResult` / `UpdateSecretInput` / `RevealSecretResult` 与记忆闭环的 10 个类型（`MemorySettingsView` / `MemorySettingsInput` / `MemoryConfirmationInput` / `MemoryConfirmationResult` / `MemoryClearBehaviorHistoryInput` / `MemoryClearBehaviorHistoryResult` / `MemoryEntrySummary` / `MemoryEntryPage` / `MemoryEntryDetail` / `MemoryFeedbackInput`），`AgentAskInput` / `AgentStartInput` 增加可选 `confirmedTools`，覆盖既有 DTO。也可附加一个显式输出目录，供受限 Windows 环境先写 `target/` 再发布；本轮用该路径重新生成后替换 generated，并由导出测试逐字节比对 100 个产物一致。
+- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **136 个 TypeScript binding 文件**（135 个类型 + `index.ts`），包含 3D 快照新增的 `SnapshotPreviewMeta`、`Model3dSummary` 及 `LibraryItem` / `HybridSearchHit` / `ParsingSettings` / `ParsingStatus` / `ItemType` / `ItemFormat` 扩展字段，覆盖全部既有 DTO。也可附加一个显式输出目录（如 `target/ts-generated`），供受限 Windows 环境先写 `target/` 再发布；导出测试逐字节比对 136 个 checked-in 产物一致。
 - 导出保留目标目录、只清理 `.ts` 文件；测试在两个临时目录真实生成，检查确定性、关键形状、无 `any`、无陈旧/多余产物，并逐字比对 checked-in 文件。
 
 ## 不变量与安全约束
@@ -161,6 +162,8 @@
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-08（3D 模型快照集成与 ts-rs 导出）：`dto.rs` 新增 `SnapshotPreviewMeta` 与 `Model3dSummary`，`LibraryItem` 新增可选 `snapshot_preview`/`snapshots`/`model_summary`，`HybridSearchHit` 新增可选 `snapshot_preview`/`model_summary`，`ParsingSettings` 扩展 3D 三项设置（带 `#[serde(default)]` 与 camelCase/snake_case 兼容），`ParsingStatus` 增加 `model3d`；`asset_preview.rs` 映射 `model/*` 与 3MF MIME 至 `"model3d"`，新增 `IwCore::resolve_item_snapshot`（UUID / 软删 / 归属 / 静态图片 MIME 白名单 / `ObjectStore::is_valid_key` 校验）并修复 `read_asset_thumbnail` 对无扩展名 `ObjectStore` 文件改用 `image::ImageReader::with_guessed_format()` 魔数探测；`core.rs` 补充 6 种 3D 扩展名 MIME 猜测与 `ItemType::Model3d` 推断，并在 `list_filtered`/`search_with_filters`/`list_in_category`/`get_item_including_deleted`/`update_secret` 单快照内批量水合 `item_snapshots`（零 N+1）；`desktop.rs` 与 `presentation.rs` 同步水合混合检索与 Track A 呈现；`export.rs` 重新生成 **136 个** TS binding 文件并逐字节校验；新增 `tests/model3d_snapshot.rs` 端到端测试并同步 `tests/wire_contract.rs`。涉及 `crates/iw-core/{src/{dto,asset_preview,core,desktop,presentation,export}.rs,tests/{model3d_snapshot,wire_contract}.rs}`、`desktop/src/bridge/generated/**`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-core --all-targets` 改动文件 0 警告（仅既有未改动的 `src/agent.rs:392` `large_enum_variant`）、`cargo test -p iw-core --no-fail-fast` **290 passed / 4 既有或沙箱受限 failed / 5 ignored**（其中 `--lib` 61 含 `export::tests` 2、`export_contract` 1、`model3d_snapshot` 1、`wire_contract` 6、`core` 17、`secret_vault` 34、`rag` 18、`agent` 16、`pipeline` 9、`memory` 11、`models` 20、`text` 13 等全部通过；4 项失败为既有 `desktop.rs:1160` 旧 `HybridSearchHit` 字段断言、既有 `quality_eval.rs:3591` & `retrieval_eval.rs:755` 4/5 工序计数断言、以及沙箱 WinRT OCR `files.rs:1059`）。
 
 - 2026-12-08：去除密码硬编码，支持「密码本体永不出本机、密码描述可选走云端流水线」。`core.rs::capture_secret` 缺省改为 `SecurityLevel::Normal` + `CloudPolicy::CloudAllowed`（显式 `local_only` 可关闭描述云端处理，显式 `private` 仍缺省 `local_only` 且禁止 `cloud_allowed`），移除入库硬编码标签；`cloud_migration.rs` 新增一次性幂等迁移 `secret_description_cloud_v1`（在 `private_local_only_v1` 之后运行），将既有活跃密码描述从历史强制 `private + local_only` 提升为 `normal + cloud_allowed` 并补排一次 `ProcessPipeline`，绝不触碰普通 `private` 条目与密文；配合 `iw-pipeline` 透传 `has_secret: true` 与 `iw-storage` 通用分类/标签检索和嵌入，实现端到端零硬编码召回。涉及 `crates/iw-core/{src/{core,cloud_migration}.rs,tests/{secret_vault,desktop,common/scripted_server}.rs}`、`desktop/src-tauri/src/commands/library.rs`；验证：`cargo test -p iw-core --test secret_vault --locked` **34 passed / 0 failed**、`--test cloud_policy` **4 passed**、`--test pipeline` **9 passed**、`--test rag` **18 passed**、`--test core` **17 passed**、`--lib` **61 passed**、`--test desktop capture_secret_facade_returns_the_description_item_and_keeps_the_secret_local` **1 passed**、`cargo test -p iw-rag --locked` **245 passed**、`desktop/src-tauri` `cargo test --locked` **43 passed**（lib 36 + `no_legacy_core` 7）。
 

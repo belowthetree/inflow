@@ -49,6 +49,7 @@ pub mod image;
 pub mod json;
 pub mod markdown;
 pub mod media;
+pub mod model3d;
 pub mod ocr;
 pub mod pdf;
 pub mod pdf_render;
@@ -68,15 +69,21 @@ pub use asr::{
 };
 pub use builtin::{
     build_default_registry, build_default_registry_with_library,
-    build_default_registry_with_library_and_scratch, build_ocr_engine, build_parsing_status,
-    build_parsing_status_value, build_transcriber, ParsingEngineStatusPayload,
-    ParsingStatusPayload,
+    build_default_registry_with_library_and_scratch, build_model_renderer, build_ocr_engine,
+    build_parsing_status, build_parsing_status_value, build_transcriber,
+    ParsingEngineStatusPayload, ParsingStatusPayload,
 };
 pub use chunking::{chunk_text, TextChunker, CHUNKER_VERSION};
 pub use classification::{
     classify_item, classify_text, Classification, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_FILE,
-    CATEGORY_FOLDER, CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_NOTE, CATEGORY_OTHER,
-    CATEGORY_WEBPAGE,
+    CATEGORY_FOLDER, CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_MODEL_3D, CATEGORY_NOTE,
+    CATEGORY_OTHER, CATEGORY_WEBPAGE,
+};
+pub use contracts::{ParseInput, ParsedDocument, ParsedSnapshot, Parser, ParserCapabilities};
+pub use docx::{DocxParser, DOCX_PARSER_ID, DOCX_PARSER_VERSION};
+pub use engines::{
+    ModelSnapshotRenderer, OcrEngine, PdfRenderer, RenderedPage, RenderedSnapshot,
+    SnapshotRenderOptions, TranscribeInput, Transcriber,
 };
 pub use folder::{
     build_folder_sample_registry, format_family_for_extension, is_ignored_dir_name,
@@ -85,15 +92,19 @@ pub use folder::{
     FolderScanOutcome, FolderStatsPayload, FolderSubdirStat, FOLDER_PARSER_ID,
     FOLDER_PARSER_VERSION,
 };
-pub use contracts::{ParseInput, ParsedDocument, Parser, ParserCapabilities};
-pub use docx::{DocxParser, DOCX_PARSER_ID, DOCX_PARSER_VERSION};
-pub use engines::{OcrEngine, PdfRenderer, RenderedPage, TranscribeInput, Transcriber};
 pub use handler::{build_worker_registry, ParseHandler};
 pub use html::{HtmlParser, HTML_PARSER_ID, HTML_PARSER_VERSION};
 pub use image::{ImageOcrParser, IMAGE_OCR_PARSER_ID, IMAGE_OCR_PARSER_VERSION};
 pub use json::{JsonParser, JSON_PARSER_ID, JSON_PARSER_VERSION};
 pub use markdown::{Heading, MarkdownParser, MARKDOWN_PARSER_ID, MARKDOWN_PARSER_VERSION};
 pub use media::{MediaTranscriberParser, MEDIA_ASR_PARSER_ID, MEDIA_ASR_PARSER_VERSION};
+pub use model3d::scene::{ModelScene, ModelSceneSummary};
+pub use model3d::software_renderer::{
+    NullModelRenderer, SoftwareModelRenderer, NULL_RENDERER_NAME, SOFTWARE_RENDERER_NAME,
+};
+pub use model3d::{
+    render_options_for_settings, Model3dParser, MODEL_3D_PARSER_ID, MODEL_3D_PARSER_VERSION,
+};
 pub use ocr::{
     engine_hint, NullOcrEngine, TesseractOcrEngine, DEFAULT_TESSERACT_LANGUAGES,
     DEFAULT_TESSERACT_TIMEOUT_SECONDS, NULL_OCR_NAME, TESSERACT_OCR_HINT, TESSERACT_OCR_NAME,

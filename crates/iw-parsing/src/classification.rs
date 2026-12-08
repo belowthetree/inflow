@@ -28,11 +28,13 @@ pub const CATEGORY_MEDIA: &str = "音视频";
 pub const CATEGORY_FILE: &str = "文件";
 /// Category of a captured local folder.
 pub const CATEGORY_FOLDER: &str = "文件夹";
+/// Category of a 3D model asset.
+pub const CATEGORY_MODEL_3D: &str = "3D 模型";
 /// Fallback category.
 pub const CATEGORY_OTHER: &str = "其他";
 
 /// Every category this module can produce, in display order.
-pub const CATEGORIES: [&str; 8] = [
+pub const CATEGORIES: [&str; 9] = [
     CATEGORY_NOTE,
     CATEGORY_DOCUMENT,
     CATEGORY_WEBPAGE,
@@ -40,6 +42,7 @@ pub const CATEGORIES: [&str; 8] = [
     CATEGORY_MEDIA,
     CATEGORY_FILE,
     CATEGORY_FOLDER,
+    CATEGORY_MODEL_3D,
     CATEGORY_OTHER,
 ];
 
@@ -53,7 +56,7 @@ pub const MAX_TAG_LENGTH: usize = 32;
 pub const MAX_TEXT_SCAN_CHARS: usize = 20_000;
 
 /// Extension → format, in lookup order (families, not exact suffixes).
-const EXTENSION_FORMATS: [(&[&str], ItemFormat); 11] = [
+const EXTENSION_FORMATS: [(&[&str], ItemFormat); 12] = [
     (&[".pdf"], ItemFormat::Pdf),
     (&[".doc", ".docx", ".odt", ".rtf"], ItemFormat::Word),
     (&[".xls", ".xlsx", ".ods", ".csv"], ItemFormat::Excel),
@@ -75,6 +78,10 @@ const EXTENSION_FORMATS: [(&[&str], ItemFormat); 11] = [
     (
         &[".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv"],
         ItemFormat::Video,
+    ),
+    (
+        &[".fbx", ".glb", ".gltf", ".obj", ".stl", ".3mf"],
+        ItemFormat::Model3d,
     ),
 ];
 
@@ -116,11 +123,12 @@ const MIME_FORMATS: [(&str, ItemFormat); 17] = [
 ];
 
 /// MIME prefix → format, checked after the exact table.
-const MIME_PREFIX_FORMATS: [(&str, ItemFormat); 4] = [
+const MIME_PREFIX_FORMATS: [(&str, ItemFormat); 5] = [
     ("text/", ItemFormat::Text),
     ("image/", ItemFormat::Image),
     ("audio/", ItemFormat::Audio),
     ("video/", ItemFormat::Video),
+    ("model/", ItemFormat::Model3d),
 ];
 
 /// Keyword group → tag, in table order. Matching is case-insensitive and
@@ -261,6 +269,7 @@ fn category_for(item_type: ItemType, source_kind: Option<SourceKind>) -> &'stati
         ItemType::Audio | ItemType::Video => CATEGORY_MEDIA,
         ItemType::File => CATEGORY_FILE,
         ItemType::Folder => CATEGORY_FOLDER,
+        ItemType::Model3d => CATEGORY_MODEL_3D,
         ItemType::Note | ItemType::Webpage | ItemType::Other => CATEGORY_OTHER,
     }
 }
@@ -313,6 +322,7 @@ fn format_for(
         ItemType::Image => Some(ItemFormat::Image),
         ItemType::Audio => Some(ItemFormat::Audio),
         ItemType::Video => Some(ItemFormat::Video),
+        ItemType::Model3d => Some(ItemFormat::Model3d),
         _ => None,
     }
 }

@@ -1,6 +1,9 @@
 import type { BridgeRuntime, HybridSearchHit } from "../../bridge/types";
 import type { ResultViewMode } from "../../hooks/useSearchWorkspace";
-import { buildAssetPreviewUrl } from "../../lib/assetUrl";
+import {
+  buildAssetPreviewUrl,
+  buildSnapshotPreviewUrl,
+} from "../../lib/assetUrl";
 import { ErrorNotice } from "../ErrorNotice";
 import { HitPresenterCard, resolvePresenterKind } from "./formatRegistry";
 
@@ -97,21 +100,27 @@ export function SearchResultFeed({
     );
   }
 
-  const imageHits = hits.filter(
-    (hit) =>
-      resolvePresenterKind({
-        hasSecret: hit.hasSecret,
-        format: hit.format,
-        primaryType: hit.primaryType,
-        sourceKind: hit.sourceKind,
-        previewKind: hit.assetPreview?.previewKind,
-      }) === "image" && Boolean(hit.assetPreview?.assetId),
+  const visualHits = hits.filter((hit) => {
+    const kind = resolvePresenterKind({
+      hasSecret: hit.hasSecret,
+      format: hit.format,
+      primaryType: hit.primaryType,
+      sourceKind: hit.sourceKind,
+      previewKind: hit.assetPreview?.previewKind,
+    });
+    if (kind === "image" && Boolean(hit.assetPreview?.assetId)) {
+      return true;
+    }
+    return kind === "model3d" && Boolean(hit.snapshotPreview?.snapshotId);
+  });
+  const hasModelVisuals = visualHits.some((hit) =>
+    Boolean(hit.snapshotPreview?.snapshotId),
   );
 
-  // 智能混排模式下，2 张及以上图片自动聚为媒体横向带
-  const showAutoMediaStrip = viewMode === "auto" && imageHits.length >= 2;
+  // 智能混排模式下，2 张及以上图片或 3D 快照自动聚为视觉横向带
+  const showAutoMediaStrip = viewMode === "auto" && visualHits.length >= 2;
   const mediaStripIds = new Set(
-    showAutoMediaStrip ? imageHits.slice(0, 8).map((hit) => hit.itemId) : [],
+    showAutoMediaStrip ? visualHits.slice(0, 8).map((hit) => hit.itemId) : [],
   );
   const feedHits = showAutoMediaStrip
     ? hits.filter((hit) => !mediaStripIds.has(hit.itemId))
@@ -136,16 +145,25 @@ export function SearchResultFeed({
       {showAutoMediaStrip ? (
         <section className="auto-media-strip" aria-label="视觉媒体聚类">
           <div className="auto-media-strip-header">
-            <strong>相关图片（{imageHits.length}）</strong>
+            <strong>
+              {hasModelVisuals ? "视觉预览" : "相关图片"}（{visualHits.length}）
+            </strong>
           </div>
           <div className="auto-media-strip-row">
-            {imageHits.slice(0, 8).map((hit) => {
-              const url = buildAssetPreviewUrl(
-                runtime,
-                hit.itemId,
-                hit.assetPreview!.assetId,
-                { thumb: true, label: hit.title },
-              );
+            {visualHits.slice(0, 8).map((hit) => {
+              const url = hit.snapshotPreview?.snapshotId
+                ? buildSnapshotPreviewUrl(
+                    runtime,
+                    hit.itemId,
+                    hit.snapshotPreview.snapshotId,
+                    { thumb: true, label: hit.title },
+                  )
+                : buildAssetPreviewUrl(
+                    runtime,
+                    hit.itemId,
+                    hit.assetPreview!.assetId,
+                    { thumb: true, label: hit.title },
+                  );
               return (
                 <button
                   key={hit.itemId}

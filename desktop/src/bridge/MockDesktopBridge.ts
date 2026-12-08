@@ -1922,9 +1922,18 @@ export class MockDesktopBridge implements DesktopBridge {
   }
 
   async parsingStatus(): Promise<ParsingStatus> {
+    const modelEnabled = this.parsingSettings.modelRenderer !== "off";
     return {
       ...DEFAULT_PARSING_STATUS,
       settings: { ...this.parsingSettings },
+      model3d: {
+        mode: this.parsingSettings.modelRenderer,
+        engine: modelEnabled ? "builtin-software" : "null",
+        available: modelEnabled,
+        detail: modelEnabled
+          ? `内置纯 Rust 软渲染器（${this.parsingSettings.modelSnapshotSize}px，2× SSAA）`
+          : "3D model snapshot rendering is disabled (metadata only)",
+      },
     };
   }
 

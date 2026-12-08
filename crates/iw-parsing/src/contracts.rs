@@ -16,6 +16,8 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     ".aac", ".avi", ".flac", ".m4a", ".m4v", ".mkv", ".mov", ".mp3", ".mp4", ".mpeg", ".mpg",
     ".oga", ".ogg", ".ogv", ".opus", ".wav", ".webm", ".wma", ".wmv",
 ];
+const MODEL_3D_EXTENSIONS: &[&str] = &[".fbx", ".glb", ".gltf", ".obj", ".stl", ".3mf"];
+const ALLOWED_SNAPSHOT_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
 
 /// Read-only bytes plus the provenance required for deterministic selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +151,116 @@ impl ParseInput {
             || self.mime_type.starts_with("video/")
             || MEDIA_EXTENSIONS.contains(&self.extension().as_str())
     }
+
+    /// Whether this input uses the separate 200 MiB 3D model budget.
+    #[must_use]
+    pub fn is_model_3d(&self) -> bool {
+        self.mime_type.starts_with("model/")
+            || self.mime_type == "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+            || MODEL_3D_EXTENSIONS.contains(&self.extension().as_str())
+    }
+}
+
+/// One derived raster image snapshot produced by a parser (e.g. rendered 3D view).
+///
+/// The parser remains pure: it returns bounded in-memory bytes and metadata, and
+/// [`crate::handler::ParseHandler`] persists the bytes to `ObjectStore` and rows
+/// to `item_snapshots` inside the parse commit transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSnapshot {
+    role: String,
+    kind: String,
+    mime_type: String,
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+    metadata: JsonMap,
+}
+
+impl ParsedSnapshot {
+    /// Construct a validated raster snapshot attachment.
+    pub fn new(
+        role: &str,
+        kind: &str,
+        mime_type: &str,
+        width: u32,
+        height: u32,
+        data: impl Into<Vec<u8>>,
+    ) -> Result<Self> {
+        let role = required(role, "snapshot.role")?;
+        let kind = required(kind, "snapshot.kind")?;
+        let mime_type = normalize_mime_type(Some(mime_type), DEFAULT_MIME_TYPE)?;
+        if !ALLOWED_SNAPSHOT_MIMES.contains(&mime_type.as_str()) {
+            return Err(IwError::new(
+                iw_domain::ErrorCode::ParserContractError,
+                "snapshot mime_type must be image/png, image/jpeg or image/webp",
+            )
+            .with_detail("mime_type", mime_type));
+        }
+        if width == 0 || height == 0 {
+            return Err(IwError::new(
+                iw_domain::ErrorCode::ParserContractError,
+                "snapshot width and height must be positive",
+            ));
+        }
+        let data = data.into();
+        if data.is_empty() {
+            return Err(IwError::new(
+                iw_domain::ErrorCode::ParserContractError,
+                "snapshot image bytes must not be empty",
+            ));
+        }
+        Ok(Self {
+            role,
+            kind,
+            mime_type,
+            width,
+            height,
+            data,
+            metadata: JsonMap::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: JsonMap) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    #[must_use]
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    #[must_use]
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> &JsonMap {
+        &self.metadata
+    }
 }
 
 /// Canonical text and diagnostics produced by exactly one selected parser.
@@ -162,6 +274,7 @@ pub struct ParsedDocument {
     source_locator: Option<String>,
     metadata: JsonMap,
     warnings: Vec<String>,
+    snapshots: Vec<ParsedSnapshot>,
 }
 
 impl ParsedDocument {
@@ -177,6 +290,7 @@ impl ParsedDocument {
             source_locator: None,
             metadata: JsonMap::new(),
             warnings: Vec::new(),
+            snapshots: Vec::new(),
         })
     }
 
@@ -215,6 +329,17 @@ impl ParsedDocument {
             .filter_map(|warning| clean_optional(Some(warning.as_ref())))
             .collect();
         self
+    }
+
+    #[must_use]
+    pub fn with_snapshots(mut self, snapshots: Vec<ParsedSnapshot>) -> Self {
+        self.snapshots = snapshots;
+        self
+    }
+
+    #[must_use]
+    pub fn snapshots(&self) -> &[ParsedSnapshot] {
+        &self.snapshots
     }
 
     #[must_use]

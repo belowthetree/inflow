@@ -3,6 +3,6 @@ import type { ParsingEngineStatus } from "./ParsingEngineStatus";
 import type { ParsingSettings } from "./ParsingSettings";
 
 /**
- * Persisted OCR/ASR settings plus the current engine availability.
+ * Persisted OCR/ASR/3D settings plus the current engine availability.
  */
-export type ParsingStatus = { settings: ParsingSettings, ocr: ParsingEngineStatus, asr: ParsingEngineStatus, };
+export type ParsingStatus = { settings: ParsingSettings, ocr: ParsingEngineStatus, asr: ParsingEngineStatus, model3d: ParsingEngineStatus, };

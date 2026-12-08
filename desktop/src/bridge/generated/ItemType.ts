@@ -3,4 +3,4 @@
 /**
  * Primary semantic type; other views may still present the same item.
  */
-export type ItemType = "note" | "document" | "webpage" | "image" | "audio" | "video" | "file" | "folder" | "other";
+export type ItemType = "note" | "document" | "webpage" | "image" | "audio" | "video" | "file" | "folder" | "model_3d" | "other";

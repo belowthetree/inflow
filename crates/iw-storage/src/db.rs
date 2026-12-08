@@ -429,7 +429,9 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // password-vault `secrets` table; v6 → v7 adds `search_history` (with
     // one-time backfill from existing `agent_sessions`) and the nullable
     // `agent_messages.presentation_json` column; v7 → v8 adds
-    // `folder_snapshots` and `folder_entries` for reference-mode folder items.
+    // `folder_snapshots` and `folder_entries` for reference-mode folder items;
+    // v8 → v9 adds `item_snapshots` for derived visual snapshots (3D models,
+    // extensible to future formats).
     // One immediate transaction serialises concurrent openers; IF NOT EXISTS
     // makes an opener that read the old version before waiting harmless, and no
     // existing row is rewritten.
@@ -458,6 +460,9 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         transaction
             .execute_batch(schema::FOLDER_SNAPSHOTS_DDL)
             .map_err(|error| storage("failed to create the folder snapshot tables", &error))?;
+        transaction
+            .execute_batch(schema::ITEM_SNAPSHOTS_DDL)
+            .map_err(|error| storage("failed to create the item_snapshots table", &error))?;
         ensure_agent_message_presentation_column(&transaction)?;
         if version < 7 {
             backfill_agent_sessions_into_search_history(&transaction)?;
@@ -538,7 +543,12 @@ fn backfill_agent_sessions_into_search_history(transaction: &Transaction<'_>) ->
              )
              ORDER BY s.created_at ASC, s.session_id ASC",
         )
-        .map_err(|error| storage("failed to query agent_sessions for history backfill", &error))?;
+        .map_err(|error| {
+            storage(
+                "failed to query agent_sessions for history backfill",
+                &error,
+            )
+        })?;
     let rows = statement
         .query_map([], |row| {
             Ok((
@@ -552,7 +562,10 @@ fn backfill_agent_sessions_into_search_history(transaction: &Transaction<'_>) ->
     let mut pending = Vec::new();
     for row in rows {
         pending.push(row.map_err(|error| {
-            storage("failed to read agent_sessions row for history backfill", &error)
+            storage(
+                "failed to read agent_sessions row for history backfill",
+                &error,
+            )
         })?);
     }
     drop(statement);
@@ -572,7 +585,12 @@ fn backfill_agent_sessions_into_search_history(transaction: &Transaction<'_>) ->
                  ) VALUES (?1, ?2, 'agent', 'hybrid', '{}', ?3, NULL, 0, 0, ?4, ?5)",
                 rusqlite::params![id, bounded, session_id, created_at, updated_at],
             )
-            .map_err(|error| storage("failed to backfill search_history from agent_sessions", &error))?;
+            .map_err(|error| {
+                storage(
+                    "failed to backfill search_history from agent_sessions",
+                    &error,
+                )
+            })?;
     }
     Ok(())
 }

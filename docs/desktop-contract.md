@@ -111,13 +111,16 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **111 个生成文件**（110 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产预览（`AssetPreviewMeta`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置、whisper 模型状态、向量检索与记忆闭环。
+- 当前 **136 个生成文件**（135 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索与记忆闭环。
 
 ## 4.1 受控本机资产预览协议（`iw-asset://`）
 
-- 桌面壳在 `desktop/src-tauri/src/asset_protocol.rs` 注册异步自定义协议 `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`（Windows WebView2 映射为 `http://iw-asset.localhost/<itemId>/<assetId>[?thumb=1]`）。
-- 只接受合法 UUID 对，经 `IwCore::resolve_local_asset` 校验条目存在且未软删除、资产属于该条目、存储键合法，并执行 MIME 白名单（放行静态图片 `png/jpeg/webp/gif/bmp/avif`、音视频 `mp3/wav/ogg/flac/m4a/mp4/webm/mov` 与 `application/pdf`；**明确拒绝** `image/svg+xml`、`text/html` 与脚本 MIME，并附 `X-Content-Type-Options: nosniff`）。
-- `?thumb=1` 对图片返回经 `IwCore::read_asset_thumbnail` 生成并原子缓存于 `<data>/cache/thumbs/<sha256>.jpg` 的 480px JPEG 缩略图；音视频与 PDF 支持 HTTP `Range` 请求返回 `206 Partial Content`。
+- 桌面壳在 `desktop/src-tauri/src/asset_protocol.rs` 注册异步自定义协议，提供三条受控只读路由（Windows WebView2 映射为 `http://iw-asset.localhost/...`）：
+  - `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`：原始条目资产（`IwCore::resolve_local_asset`）；
+  - `iw-asset://localhost/folder/<itemId>/<entryId>[?thumb=1]`：文件夹条目代表性预览（`IwCore::resolve_folder_entry_asset`）；
+  - `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]`：解析派生的 3D 模型视觉快照（`IwCore::resolve_item_snapshot`，数据来自 schema v9 `item_snapshots` 与 `ObjectStore`）。
+- 上述路由均只接受合法 UUID 对，校验条目存在且未软删除、资产/快照归属该条目、存储键合法，并执行 MIME 白名单（静态图片 `png/jpeg/webp/gif/bmp/avif`、音视频 `mp3/wav/ogg/flac/m4a/mp4/webm/mov` 与 `application/pdf`；快照路由仅放行静态栅格图片；**明确拒绝** `image/svg+xml`、`text/html` 与脚本 MIME，并附 `X-Content-Type-Options: nosniff`）。
+- `?thumb=1` 对图片与 3D 快照均返回经 `IwCore::read_asset_thumbnail` 生成并原子缓存于 `<data>/cache/thumbs/<sha256>.jpg` 的 480px JPEG 缩略图（按内容魔数探测无扩展名对象库文件）；音视频与 PDF 支持 HTTP `Range` 请求返回 `206 Partial Content`。
 - `tauri.conf.json` 的 CSP 仅对 `img-src` / `media-src` 放行 `iw-asset: http://iw-asset.localhost` 与 `blob:`，`frame-src` 仅放行 `'self' data:`；Track B 即时生成小组件运行在无 `allow-same-origin`、零联网 CSP 的 `iframe` 沙箱中，只能经宿主 `postMessage` 白名单请求 `allowedItemIds` 内的资产。
 
 ## 5. 错误映射
@@ -172,6 +175,11 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
 
 ## 变更记录
+
+- 2026-12-08（3D 模型解析与视觉快照）：不新增 Tauri command（保持 **84 = 76 数据 + 8 纯窗口**），`iw-asset://` 受控协议新增 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 路由（§4.1），`desktop/src/bridge/generated/` 升至 **136 文件 = 135 类型 + index**。
+  - 新增 DTO `SnapshotPreviewMeta`、`Model3dSummary`；`ItemType` / `ItemFormat` 新增 `model_3d`；`LibraryItem` 新增可选 `snapshotPreview`/`snapshots`/`modelSummary`；`HybridSearchHit` 新增可选 `snapshotPreview`/`modelSummary`；`ParsingSettings` 新增 `modelRenderer`/`modelSnapshotSize`/`modelSnapshotViews`；`ParsingStatus` 新增 `model3d` 引擎状态；`AssetPreviewMeta.previewKind` 新增 `"model3d"`。
+  - SQLite schema 升至 v9（新增 `item_snapshots` 表及 v8→v9 幂等迁移）；`iw-parsing` 新增全纯 Safe Rust 3D 解析与 CPU 软件光栅化视觉快照插件 `builtin.model_3d/1`（`.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`）。
+  - 涉及 `crates/iw-domain/src/{enums,error,ids,limits}.rs`、`crates/iw-storage/src/{schema,db,snapshots,lib}.rs`、`crates/iw-parsing/src/{model3d/**,contracts,engines,registry,classification,folder,settings,builtin,handler,lib}.rs`、`crates/iw-core/src/{dto,asset_preview,core,desktop,presentation,export}.rs`、`desktop/src-tauri/src/asset_protocol.rs`、`desktop/src/bridge/generated/**`、`desktop/src/{bridge/{types,MockDesktopBridge}.ts,lib/{assetUrl,presentationTypes}.ts,components/{presenters/**,agent-presentation/PresentationHost.tsx,settings/ParsingSettingsSection.tsx},styles/search/{feed,viewer}.css}`；验证：`iw-domain` 145 passed、`iw-storage` 223 passed、`iw-parsing` 纯 Rust 245 passed（含 `model3d` 12/12）、`iw-core` 290 passed（含 `model3d_snapshot` 1/1、`wire_contract` 6/6、`export::tests` 2/2、`export_contract` 1/1；另 4 项为既有/沙箱 WinRT 失败）、`desktop/src-tauri` 43 passed（0 clippy 警告）、前端 `npm run typecheck` + `npm test` **38 文件 / 423 passed**（含 `commandContract.test.ts` 2/2）+ `npm run build` 通过。
 
 - 2026-12-05（Search-First 改版）：command 增至 **70 = 68 数据 + 2 窗口**，generated 增至 **111 文件 = 110 类型 + index**，新增 `iw-asset://` 受控本机资产预览协议（§4.1）。
   - 新增搜索历史 5 个 command（`commands/history.rs`）：`list_search_history`、`record_search_history`、`pin_search_history`、`delete_search_history`、`clear_search_history`，对应 schema v7 `search_history` 表（统一记录 `agent` 与 `instant_click`；10 分钟去重合并；删除/清空级联清理独占 `agent_sessions`，不影响条目库与持久记忆）。

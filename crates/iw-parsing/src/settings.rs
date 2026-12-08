@@ -33,6 +33,12 @@ pub const PARSING_SETTINGS_VERSION: u64 = 1;
 const OCR_ENGINE_MODES: [&str; 4] = ["auto", "off", "tesseract", "windows"];
 /// Accepted ASR engine modes after the Python engines were retired.
 const ASR_ENGINE_MODES: [&str; 3] = ["auto", "off", "whisper_cpp"];
+/// Accepted 3D model snapshot renderer modes.
+const MODEL_RENDERER_MODES: [&str; 3] = ["auto", "off", "software"];
+/// Accepted 3D model snapshot square edge sizes (pixels).
+const MODEL_SNAPSHOT_SIZES: [&str; 3] = ["512", "640", "1024"];
+/// Accepted 3D model snapshot view modes (`single` hero vs `sheet` hero + 2x2 turntable).
+const MODEL_SNAPSHOT_VIEWS: [&str; 2] = ["sheet", "single"];
 /// Python ASR modes that Rust must reject instead of constructing an engine.
 const RETIRED_ASR_ENGINE_MODES: [&str; 2] = ["faster_whisper", "whisper"];
 
@@ -41,9 +47,12 @@ const DEFAULT_OCR_LANGUAGES: &str = "chi_sim+eng";
 const DEFAULT_ASR_ENGINE: &str = "auto";
 const DEFAULT_ASR_LANGUAGE: &str = "zh";
 const DEFAULT_FASTER_WHISPER_MODEL: &str = "base";
+const DEFAULT_MODEL_RENDERER: &str = "auto";
+const DEFAULT_MODEL_SNAPSHOT_SIZE: &str = "640";
+const DEFAULT_MODEL_SNAPSHOT_VIEWS: &str = "single";
 
-/// The nine stored field names, in the Python dataclass declaration order.
-const FIELD_NAMES: [&str; 9] = [
+/// The persisted field names, preserving the original nine fields plus 3D model settings.
+const FIELD_NAMES: [&str; 12] = [
     "ocr_engine",
     "tesseract_path",
     "ocr_languages",
@@ -53,14 +62,18 @@ const FIELD_NAMES: [&str; 9] = [
     "asr_model",
     "asr_language",
     "faster_whisper_model",
+    "model_renderer",
+    "model_snapshot_size",
+    "model_snapshot_views",
 ];
 
-/// User-selectable OCR/ASR engines and paths (the frozen nine-field shape).
+/// User-selectable OCR, ASR and 3D model snapshot engines and paths.
 ///
 /// Values are validated and normalised by [`Self::from_map`]: text fields are
 /// trimmed, blank language/model fields fall back to their defaults, engine
 /// modes are lower-cased, and NUL bytes, over-long values, unknown keys and
-/// non-text values are rejected with a `validation_error`.
+/// non-text values are rejected with a `validation_error`. Legacy nine-field
+/// payloads without the 3D fields load cleanly with defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsingSettings {
     ocr_engine: String,
@@ -72,6 +85,9 @@ pub struct ParsingSettings {
     asr_model: String,
     asr_language: String,
     faster_whisper_model: String,
+    model_renderer: String,
+    model_snapshot_size: String,
+    model_snapshot_views: String,
 }
 
 impl Default for ParsingSettings {
@@ -86,6 +102,9 @@ impl Default for ParsingSettings {
             asr_model: String::new(),
             asr_language: DEFAULT_ASR_LANGUAGE.to_owned(),
             faster_whisper_model: DEFAULT_FASTER_WHISPER_MODEL.to_owned(),
+            model_renderer: DEFAULT_MODEL_RENDERER.to_owned(),
+            model_snapshot_size: DEFAULT_MODEL_SNAPSHOT_SIZE.to_owned(),
+            model_snapshot_views: DEFAULT_MODEL_SNAPSHOT_VIEWS.to_owned(),
         }
     }
 }
@@ -144,6 +163,32 @@ impl ParsingSettings {
     #[must_use]
     pub fn faster_whisper_model(&self) -> &str {
         &self.faster_whisper_model
+    }
+
+    /// The selected 3D model snapshot renderer mode: `auto`, `software` or `off`.
+    #[must_use]
+    pub fn model_renderer(&self) -> &str {
+        &self.model_renderer
+    }
+
+    /// Snapshot output square edge in pixels (`"512"`, `"640"` or `"1024"`).
+    #[must_use]
+    pub fn model_snapshot_size(&self) -> &str {
+        &self.model_snapshot_size
+    }
+
+    /// Parsed snapshot edge size in pixels.
+    #[must_use]
+    pub fn model_snapshot_edge_px(&self) -> u32 {
+        self.model_snapshot_size
+            .parse::<u32>()
+            .unwrap_or(limits::DEFAULT_MODEL_SNAPSHOT_EDGE)
+    }
+
+    /// Snapshot view layout (`"single"` hero only, or `"sheet"` hero + 2x2 contact sheet).
+    #[must_use]
+    pub fn model_snapshot_views(&self) -> &str {
+        &self.model_snapshot_views
     }
 
     /// Validate and decode a settings object.
@@ -232,6 +277,28 @@ impl ParsingSettings {
                 limits::MAX_SETTING_MODEL_CHARS,
                 DEFAULT_FASTER_WHISPER_MODEL,
             )?,
+            model_renderer: normalized_choice_or_default(
+                field_value(&fields, "model_renderer", DEFAULT_MODEL_RENDERER),
+                &MODEL_RENDERER_MODES,
+                "model_renderer",
+                DEFAULT_MODEL_RENDERER,
+            )?,
+            model_snapshot_size: normalized_choice_or_default(
+                field_value(&fields, "model_snapshot_size", DEFAULT_MODEL_SNAPSHOT_SIZE),
+                &MODEL_SNAPSHOT_SIZES,
+                "model_snapshot_size",
+                DEFAULT_MODEL_SNAPSHOT_SIZE,
+            )?,
+            model_snapshot_views: normalized_choice_or_default(
+                field_value(
+                    &fields,
+                    "model_snapshot_views",
+                    DEFAULT_MODEL_SNAPSHOT_VIEWS,
+                ),
+                &MODEL_SNAPSHOT_VIEWS,
+                "model_snapshot_views",
+                DEFAULT_MODEL_SNAPSHOT_VIEWS,
+            )?,
         })
     }
 
@@ -262,7 +329,7 @@ impl ParsingSettings {
         Self::from_map(&merged)
     }
 
-    fn stored_fields(&self) -> [(&'static str, &str); 9] {
+    fn stored_fields(&self) -> [(&'static str, &str); 12] {
         [
             ("ocr_engine", &self.ocr_engine),
             ("tesseract_path", &self.tesseract_path),
@@ -273,6 +340,9 @@ impl ParsingSettings {
             ("asr_model", &self.asr_model),
             ("asr_language", &self.asr_language),
             ("faster_whisper_model", &self.faster_whisper_model),
+            ("model_renderer", &self.model_renderer),
+            ("model_snapshot_size", &self.model_snapshot_size),
+            ("model_snapshot_views", &self.model_snapshot_views),
         ]
     }
 
@@ -357,6 +427,19 @@ fn normalized_choice(value: &str, allowed: &[&str], field: &str) -> Result<Strin
         return Err(invalid_choice(allowed, field));
     }
     Ok(cleaned)
+}
+
+fn normalized_choice_or_default(
+    value: &str,
+    allowed: &[&str],
+    field: &str,
+    default: &str,
+) -> Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(default.to_owned());
+    }
+    normalized_choice(trimmed, allowed, field)
 }
 
 fn asr_engine_choice(value: &str) -> Result<String> {

@@ -1434,6 +1434,7 @@ fn worker_registry_pins_the_asr_scratch_root() {
             "builtin.pptx",
             "builtin.image_ocr",
             "builtin.media_asr",
+            "builtin.model_3d",
         ]
     );
 

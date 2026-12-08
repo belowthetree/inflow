@@ -8,10 +8,14 @@ description = "InfoWorld untrusted-document parsing, chunking, classification an
 iw-domain = { path = "../iw-domain" }
 iw-storage = { path = "../iw-storage" }
 iw-jobs = { path = "../iw-jobs" }
+base64.workspace = true
 calamine.workspace = true
 chrono.workspace = true
 docx-rs.workspace = true
 encoding_rs.workspace = true
+fbx-rs.workspace = true
+glam.workspace = true
+gltf.workspace = true
 image.workspace = true
 pdfium-render.workspace = true
 quick-xml.workspace = true
@@ -19,7 +23,10 @@ scraper.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision", "unbounded_depth"] }
 sha2.workspace = true
+stl_io.workspace = true
 tempfile.workspace = true
+tobj.workspace = true
+uuid.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]

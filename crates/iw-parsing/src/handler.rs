@@ -45,7 +45,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
 use iw_domain::enums::{JobStatus, JobType, SecurityLevel, SourceKind, StorageMode};
-use iw_domain::ids::{DocumentId, ItemId};
+use iw_domain::ids::{DocumentId, ItemId, SnapshotId};
 use iw_domain::limits;
 use iw_domain::models::{Asset, Document, Item, JsonMap, Source};
 use iw_domain::validate::utc_now;
@@ -58,6 +58,7 @@ use iw_storage::db::Db;
 use iw_storage::index;
 use iw_storage::objects::ObjectStore;
 use iw_storage::repositories;
+use iw_storage::snapshots::{self, ItemSnapshot, SnapshotKind, SnapshotRole};
 use iw_storage::vectors::WriteTransaction;
 use serde_json::Value;
 
@@ -236,6 +237,8 @@ impl ParseHandler {
         .map_err(JobFailure::fatal)?;
         Ok(if probe.is_media() {
             self.registry.max_media_input_bytes()
+        } else if probe.is_model_3d() {
+            self.registry.max_model_input_bytes()
         } else {
             self.registry.max_input_bytes()
         })
@@ -410,6 +413,40 @@ impl ParseHandler {
         let item_id = item.id();
         let content_hash = hex_digest(&Sha256::digest(parsed.text().as_bytes()));
         let created_at = utc_now();
+
+        // Store derived snapshot bytes in the content-addressed ObjectStore
+        // *before* entering the SQLite write transaction (bytes first, row
+        // second: a rolled-back or cancelled job never leaves a dangling row).
+        let mut staged_snapshots: Vec<ItemSnapshot> = Vec::with_capacity(parsed.snapshots().len());
+        for snap in parsed.snapshots() {
+            let role = SnapshotRole::parse(snap.role()).map_err(JobFailure::fatal)?;
+            let kind = SnapshotKind::parse(snap.kind()).map_err(JobFailure::fatal)?;
+            let stored = self
+                .objects
+                .put_bytes(snap.data())
+                .map_err(JobFailure::transient)?;
+            let meta_json = serde_json::to_string(snap.metadata()).map_err(|_| {
+                JobFailure::fatal(IwError::internal("snapshot metadata cannot be serialized"))
+            })?;
+            let row = ItemSnapshot::from_parts(
+                SnapshotId::new_v7(),
+                item_id,
+                expected_revision,
+                role,
+                kind,
+                stored.key(),
+                stored.sha256(),
+                snap.mime_type(),
+                snap.width(),
+                snap.height(),
+                stored.size_bytes(),
+                &meta_json,
+                created_at,
+            )
+            .map_err(JobFailure::fatal)?;
+            staged_snapshots.push(row);
+        }
+
         let outcome = self
             .db
             .write(|transaction| {
@@ -473,6 +510,9 @@ impl ParseHandler {
                     &classification.tags,
                     classification.format.map(|format| format.as_str()),
                 )?;
+                if !staged_snapshots.is_empty() {
+                    snapshots::upsert_item_snapshots(transaction, &staged_snapshots)?;
+                }
                 // The derived embedding and semantic pipeline jobs join the
                 // document/chunk commit: parse success and its outbox entries
                 // never split.

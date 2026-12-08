@@ -9,12 +9,17 @@ import {
   formatLabel,
   ITEM_TYPE_LABELS,
 } from "../../bridge/types";
-import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
+import {
+  buildAssetPreviewUrl,
+  buildSnapshotPreviewUrl,
+  formatAssetSize,
+} from "../../lib/assetUrl";
 import { formatDateTime } from "../../lib/format";
 
 export type PresenterKind =
   | "secret"
   | "folder"
+  | "model3d"
   | "image"
   | "audio"
   | "video"
@@ -83,6 +88,14 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
       "M3.5 6.8a2 2 0 0 1 2-2h4.1l1.9 2h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
     tone: "blue",
     accentClass: "fmt-folder",
+  },
+  model3d: {
+    kind: "model3d",
+    badge: "3D 模型",
+    iconPath:
+      "M12 3.2L4.5 7.5v9l7.5 4.3 7.5-4.3v-9zM12 12l7.5-4.5M12 12L4.5 7.5M12 12v8.8",
+    tone: "blue",
+    accentClass: "fmt-model3d",
   },
   image: {
     kind: "image",
@@ -184,6 +197,9 @@ export function resolvePresenterKind(input: {
     return "folder";
   }
   const preview = input.previewKind?.toLowerCase();
+  if (preview === "model3d" || format === "model_3d" || primary === "model_3d") {
+    return "model3d";
+  }
   if (preview === "image" || preview === "audio" || preview === "video" || preview === "pdf") {
     return preview;
   }
@@ -223,6 +239,7 @@ export function folderFamilyTone(family: string): PresenterIconTone {
   switch (family) {
     case "code":
     case "image":
+    case "model3d":
       return "blue";
     case "data":
     case "media":
@@ -363,14 +380,26 @@ export function HitPresenterCard({
     ITEM_TYPE_LABELS[hit.primaryType as keyof typeof ITEM_TYPE_LABELS] ??
     hit.primaryType;
 
-  const hasThumb =
+  const hasAssetThumb =
     kind === "image" && Boolean(hit.assetPreview?.assetId);
-  const thumbUrl = hasThumb
+  const hasSnapshotThumb = Boolean(hit.snapshotPreview?.snapshotId);
+  const thumbUrl = hasAssetThumb
     ? buildAssetPreviewUrl(runtime, hit.itemId, hit.assetPreview!.assetId, {
         thumb: true,
         label: hit.assetPreview?.originalName || hit.title,
       })
-    : null;
+    : hasSnapshotThumb
+      ? buildSnapshotPreviewUrl(
+          runtime,
+          hit.itemId,
+          hit.snapshotPreview!.snapshotId,
+          {
+            thumb: true,
+            label: hit.title,
+          },
+        )
+      : null;
+  const modelSummary = kind === "model3d" ? hit.modelSummary ?? null : null;
   const folderSummary = kind === "folder" ? hit.folderSummary ?? null : null;
   const folderKindLabel = folderSummary
     ? (FOLDER_KIND_LABELS[folderSummary.folderKind] ?? folderSummary.folderKind)
@@ -413,6 +442,13 @@ export function HitPresenterCard({
                 {folderSummary.totalFiles} 文件 ·{" "}
                 {formatAssetSize(folderSummary.totalBytes)}
               </span>
+            ) : modelSummary ? (
+              <span className="hit-cover-size">
+                {modelSummary.triangleCount.toLocaleString()} 面
+                {modelSummary.materialCount > 0
+                  ? ` · ${modelSummary.materialCount} 材质`
+                  : ""}
+              </span>
             ) : hit.assetPreview ? (
               <span className="hit-cover-size">
                 {formatAssetSize(hit.assetPreview.sizeBytes)}
@@ -435,6 +471,23 @@ export function HitPresenterCard({
                   分析中…
                 </span>
               )
+            ) : null}
+            {kind === "model3d" ? (
+              modelSummary ? (
+                <span className="hit-folder-kind-badge">
+                  {modelSummary.modelFormat}
+                  {modelSummary.triangleCount > 0
+                    ? ` · ${modelSummary.triangleCount.toLocaleString()} 面`
+                    : modelSummary.boneCount > 0
+                      ? ` · ${modelSummary.boneCount} 骨骼`
+                      : ""}
+                </span>
+              ) : !hasSnapshotThumb ? (
+                <span className="hit-folder-analyzing">
+                  <span className="folder-status-dot is-analyzing" aria-hidden="true" />
+                  快照生成中…
+                </span>
+              ) : null
             ) : null}
             <span className={`hit-channel-badge is-${channel.tone}`}>
               {channel.label}

@@ -62,6 +62,7 @@ const FAMILY_FILTER_OPTIONS = [
   { id: "data", label: "数据" },
   { id: "image", label: "图片" },
   { id: "media", label: "音视频" },
+  { id: "model3d", label: "3D 模型" },
   { id: "archive", label: "压缩包" },
   { id: "other", label: "其他" },
 ] as const;

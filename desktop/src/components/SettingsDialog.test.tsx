@@ -49,6 +49,12 @@ const status: ParsingStatus = {
     available: false,
     detail: "未检测到可用的语音转写引擎",
   },
+  model3d: {
+    mode: "auto",
+    engine: "builtin-software",
+    available: true,
+    detail: "内置纯 Rust 软渲染器（640px，2× SSAA）",
+  },
 };
 
 function whisperController(

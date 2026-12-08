@@ -38,19 +38,21 @@ struct Entry {
 pub struct ParserRegistry {
     max_input_bytes: usize,
     max_media_input_bytes: usize,
+    max_model_input_bytes: usize,
     max_text_chars: usize,
     parsers: Vec<Entry>,
     positions: HashMap<String, usize>,
 }
 
 impl ParserRegistry {
-    /// A registry with the domain defaults: 5 MiB documents, 200 MiB media and
-    /// 1,000,000 canonical-text characters.
+    /// A registry with the domain defaults: 5 MiB documents, 200 MiB media,
+    /// 200 MiB 3D models and 1,000,000 canonical-text characters.
     #[must_use]
     pub fn new() -> Self {
         Self {
             max_input_bytes: limits::MAX_INPUT_BYTES,
             max_media_input_bytes: limits::MAX_MEDIA_INPUT_BYTES,
+            max_model_input_bytes: limits::MAX_MODEL_INPUT_BYTES,
             max_text_chars: limits::MAX_TEXT_CHARS,
             parsers: Vec::new(),
             positions: HashMap::new(),
@@ -70,10 +72,17 @@ impl ParserRegistry {
         Ok(Self {
             max_input_bytes: positive(max_input_bytes, "max_input_bytes")?,
             max_media_input_bytes: positive(max_media_input_bytes, "max_media_input_bytes")?,
+            max_model_input_bytes: limits::MAX_MODEL_INPUT_BYTES,
             max_text_chars: positive(max_text_chars, "max_text_chars")?,
             parsers: Vec::new(),
             positions: HashMap::new(),
         })
+    }
+
+    /// Override the 3D model input byte limit.
+    pub fn with_max_model_input_bytes(mut self, max_model_input_bytes: usize) -> Result<Self> {
+        self.max_model_input_bytes = positive(max_model_input_bytes, "max_model_input_bytes")?;
+        Ok(self)
     }
 
     /// The document input byte limit.
@@ -86,6 +95,12 @@ impl ParserRegistry {
     #[must_use]
     pub fn max_media_input_bytes(&self) -> usize {
         self.max_media_input_bytes
+    }
+
+    /// The 3D model input byte limit.
+    #[must_use]
+    pub fn max_model_input_bytes(&self) -> usize {
+        self.max_model_input_bytes
     }
 
     /// The canonical-text character limit.
@@ -264,6 +279,7 @@ impl ParserRegistry {
             .with_detail("max_text_chars", self.max_text_chars)
             .with_detail("parser_id", parser_id));
         }
+        validate_snapshots(document.snapshots(), parser_id)?;
         Ok(document)
     }
 
@@ -271,6 +287,8 @@ impl ParserRegistry {
     fn check_input_size(&self, input: &ParseInput) -> Result<()> {
         let limit = if input.is_media() {
             self.max_media_input_bytes
+        } else if input.is_model_3d() {
+            self.max_model_input_bytes
         } else {
             self.max_input_bytes
         };
@@ -346,6 +364,49 @@ fn positive(value: usize, field: &str) -> Result<usize> {
         ));
     }
     Ok(value)
+}
+
+/// Enforce output-snapshot bounds at the registry boundary.
+fn validate_snapshots(
+    snapshots: &[crate::contracts::ParsedSnapshot],
+    parser_id: &str,
+) -> Result<()> {
+    if snapshots.len() > limits::MAX_SNAPSHOTS_PER_DOCUMENT {
+        return Err(IwError::new(
+            ErrorCode::ParserContractError,
+            "parser returned more snapshots than the allowed ceiling",
+        )
+        .with_detail("parser_id", parser_id)
+        .with_detail("snapshot_count", snapshots.len())
+        .with_detail("max_snapshots", limits::MAX_SNAPSHOTS_PER_DOCUMENT));
+    }
+    for snapshot in snapshots {
+        if snapshot.data().len() > limits::MAX_SNAPSHOT_BYTES {
+            return Err(IwError::new(
+                ErrorCode::ParserContractError,
+                "parser snapshot exceeds maximum allowed bytes",
+            )
+            .with_detail("parser_id", parser_id)
+            .with_detail("role", snapshot.role())
+            .with_detail("size_bytes", snapshot.data().len())
+            .with_detail("max_snapshot_bytes", limits::MAX_SNAPSHOT_BYTES));
+        }
+        if snapshot.width() < limits::MIN_SNAPSHOT_DIMENSION
+            || snapshot.height() < limits::MIN_SNAPSHOT_DIMENSION
+            || snapshot.width() > limits::MAX_SNAPSHOT_DIMENSION
+            || snapshot.height() > limits::MAX_SNAPSHOT_DIMENSION
+        {
+            return Err(IwError::new(
+                ErrorCode::ParserContractError,
+                "parser snapshot dimensions are outside allowed bounds",
+            )
+            .with_detail("parser_id", parser_id)
+            .with_detail("role", snapshot.role())
+            .with_detail("width", snapshot.width())
+            .with_detail("height", snapshot.height()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

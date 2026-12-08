@@ -8,7 +8,8 @@
 use iw_domain::enums::{ItemFormat, ItemType, SourceKind};
 use iw_parsing::classification::{
     classify_item, classify_text, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_FILE, CATEGORY_IMAGE,
-    CATEGORY_MEDIA, CATEGORY_NOTE, CATEGORY_OTHER, CATEGORY_WEBPAGE, MAX_TAGS, MAX_TAG_LENGTH,
+    CATEGORY_MEDIA, CATEGORY_MODEL_3D, CATEGORY_NOTE, CATEGORY_OTHER, CATEGORY_WEBPAGE, MAX_TAGS,
+    MAX_TAG_LENGTH,
 };
 
 fn classify(
@@ -288,11 +289,23 @@ fn media_and_web_categories_are_distinct() {
         CATEGORY_WEBPAGE,
         CATEGORY_IMAGE,
         CATEGORY_MEDIA,
+        CATEGORY_MODEL_3D,
         CATEGORY_FILE,
         CATEGORY_OTHER,
     ] {
         assert!(CATEGORIES.contains(&category));
     }
+
+    let fbx = classify(
+        Some("hero_knight.fbx"),
+        ItemType::Model3d,
+        "model/vnd.autodesk.fbx",
+        Some("hero_knight.fbx"),
+        None,
+        Some(SourceKind::File),
+    );
+    assert_eq!(fbx.category, CATEGORY_MODEL_3D);
+    assert_eq!(fbx.format, Some(ItemFormat::Model3d));
 }
 
 #[test]

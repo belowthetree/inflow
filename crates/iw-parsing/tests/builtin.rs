@@ -56,7 +56,7 @@ fn require_windows_ocr() {
 }
 
 #[test]
-fn default_registry_registers_the_ten_parsers_in_frozen_order() {
+fn default_registry_registers_the_eleven_parsers_in_frozen_order() {
     let registry = registry(&ParsingSettings::default());
     assert_eq!(
         registry.parser_ids(),
@@ -71,9 +71,10 @@ fn default_registry_registers_the_ten_parsers_in_frozen_order() {
             "builtin.pptx",
             "builtin.image_ocr",
             "builtin.media_asr",
+            "builtin.model_3d",
         ]
     );
-    assert_eq!(registry.len(), 10);
+    assert_eq!(registry.len(), 11);
     for (parser_id, priority) in [
         ("builtin.text", 10),
         ("builtin.markdown", 20),
@@ -85,6 +86,7 @@ fn default_registry_registers_the_ten_parsers_in_frozen_order() {
         ("builtin.pptx", 30),
         ("builtin.image_ocr", 20),
         ("builtin.media_asr", 15),
+        ("builtin.model_3d", 30),
     ] {
         let parser = registry
             .get(parser_id)
@@ -207,9 +209,9 @@ fn status_shape_is_stable_and_details_never_echo_configured_paths() {
     ]);
     let status = build_parsing_status_value(&configured).expect("parsing status");
     let top = status.as_object().expect("status is an object");
-    assert_eq!(top.len(), 3);
+    assert_eq!(top.len(), 4);
     assert_eq!(status["settings"], Value::Object(configured.to_map()));
-    for section in ["ocr", "asr"] {
+    for section in ["ocr", "asr", "model3d"] {
         let engine_status = status[section]
             .as_object()
             .unwrap_or_else(|| panic!("{section} status must be an object"));
@@ -256,6 +258,9 @@ fn status_shape_is_stable_and_details_never_echo_configured_paths() {
         status["asr"]["detail"],
         "whisper-cli executable and ggml model are missing"
     );
+    assert_eq!(status["model3d"]["mode"], "auto");
+    assert_eq!(status["model3d"]["engine"], "builtin-software");
+    assert_eq!(status["model3d"]["available"], json!(true));
 
     // The factories themselves also refuse to fake availability.
     let ocr = build_ocr_engine(&configured).expect("tesseract engine");
@@ -268,7 +273,11 @@ fn status_shape_is_stable_and_details_never_echo_configured_paths() {
 
 #[test]
 fn off_settings_report_honest_null_engines_in_status() {
-    let off = settings(&[("ocr_engine", json!("off")), ("asr_engine", json!("off"))]);
+    let off = settings(&[
+        ("ocr_engine", json!("off")),
+        ("asr_engine", json!("off")),
+        ("model_renderer", json!("off")),
+    ]);
     let status = build_parsing_status_value(&off).expect("parsing status");
     assert_eq!(status["ocr"]["engine"], "null");
     assert_eq!(status["ocr"]["available"], json!(false));
@@ -276,6 +285,12 @@ fn off_settings_report_honest_null_engines_in_status() {
     assert_eq!(status["asr"]["engine"], "null");
     assert_eq!(status["asr"]["available"], json!(false));
     assert_eq!(status["asr"]["detail"], "speech transcription is disabled");
+    assert_eq!(status["model3d"]["engine"], "null");
+    assert_eq!(status["model3d"]["available"], json!(false));
+    assert_eq!(
+        status["model3d"]["detail"],
+        "3D model snapshot rendering is disabled (metadata only)"
+    );
 
     let ocr = build_ocr_engine(&off).expect("null OCR engine");
     assert_eq!(ocr.name(), "null");

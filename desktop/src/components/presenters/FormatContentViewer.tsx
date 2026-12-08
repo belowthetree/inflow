@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
-import { buildAssetPreviewUrl, formatAssetSize } from "../../lib/assetUrl";
+import {
+  buildAssetPreviewUrl,
+  buildSnapshotPreviewUrl,
+  formatAssetSize,
+} from "../../lib/assetUrl";
 import { FolderContentViewer } from "./FolderContentViewer";
 import { getPresenterMeta, PresenterIcon } from "./formatRegistry";
 import { SafeMarkdown } from "./SafeMarkdown";
@@ -149,7 +153,12 @@ export function FormatContentViewer({
 }: FormatContentViewerProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
+  const [modelViewRole, setModelViewRole] = useState<"primary" | "contact_sheet">("primary");
   const [rawMode, setRawMode] = useState(false);
+
+  useEffect(() => {
+    setModelViewRole("primary");
+  }, [item.id]);
 
   useEffect(() => {
     if (!lightboxOpen) {
@@ -224,6 +233,157 @@ export function FormatContentViewer({
         onItemUpdated={onItemUpdated}
         onJobsMutated={onJobsMutated}
       />
+    );
+  }
+
+  // 1.8. 3D 模型专属查看器：离屏渲染快照画布（主视角 / 四视图切换 + Lightbox）与 4 格拓扑指标。
+  const isModel3d =
+    previewKind === "model3d" ||
+    format === "model_3d" ||
+    item.primaryType === "model_3d" ||
+    Boolean(item.modelSummary && item.snapshotPreview);
+  if (isModel3d) {
+    const snapshots = item.snapshots ?? (item.snapshotPreview ? [item.snapshotPreview] : []);
+    const primarySnap =
+      snapshots.find((snap) => snap.role === "primary") ?? item.snapshotPreview ?? snapshots[0] ?? null;
+    const sheetSnap = snapshots.find((snap) => snap.role === "contact_sheet") ?? null;
+    const activeSnap =
+      modelViewRole === "contact_sheet" && sheetSnap ? sheetSnap : primarySnap;
+    const snapshotUrl = activeSnap
+      ? buildSnapshotPreviewUrl(runtime, item.id, activeSnap.snapshotId, {
+          label: item.title,
+        })
+      : null;
+    const summary = item.modelSummary ?? null;
+    const dimsText = summary?.dimensions
+      ? `${summary.dimensions[0]} × ${summary.dimensions[1]} × ${summary.dimensions[2]} m`
+      : "—";
+
+    return (
+      <section className="format-viewer format-viewer-model3d" aria-label="3D 模型快照预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">
+            {summary?.modelFormat || "3D 模型"}
+          </span>
+          {asset ? (
+            <span className="format-viewer-meta">
+              {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
+            </span>
+          ) : null}
+          {sheetSnap ? (
+            <div className="format-mode-pills" role="group" aria-label="3D 快照视角">
+              <button
+                type="button"
+                className={`format-pill${modelViewRole === "primary" ? " is-active" : ""}`}
+                onClick={() => setModelViewRole("primary")}
+              >
+                主视角
+              </button>
+              <button
+                type="button"
+                className={`format-pill${modelViewRole === "contact_sheet" ? " is-active" : ""}`}
+                onClick={() => setModelViewRole("contact_sheet")}
+              >
+                四视图
+              </button>
+            </div>
+          ) : null}
+          {snapshotUrl ? (
+            <button
+              type="button"
+              className="ghost-button compact-btn"
+              onClick={() => setLightboxOpen(true)}
+            >
+              放大查看
+            </button>
+          ) : null}
+        </div>
+
+        {snapshotUrl && activeSnap ? (
+          <button
+            type="button"
+            className="format-image-stage format-model3d-stage"
+            onClick={() => setLightboxOpen(true)}
+            aria-label="点击放大查看 3D 模型快照"
+          >
+            <img
+              src={snapshotUrl}
+              alt={`${item.title} 3D 快照`}
+              className="format-image-preview format-model3d-preview"
+              loading="lazy"
+            />
+          </button>
+        ) : (
+          <div className="model3d-stage-empty">
+            <span className="model3d-empty-icon" aria-hidden="true">
+              <PresenterIcon meta={getPresenterMeta("model3d")} />
+            </span>
+            <p>
+              暂未生成视觉快照；若已关闭 3D 快照渲染，可在「设置 → 解析引擎」中重新开启。
+            </p>
+          </div>
+        )}
+
+        {summary ? (
+          <div className="model3d-metrics-grid" aria-label="3D 模型核心指标">
+            <div className="model3d-metric-cell">
+              <span className="model3d-metric-label">拓扑规模</span>
+              <strong>{summary.triangleCount.toLocaleString()} 面</strong>
+              <span className="model3d-metric-sub">
+                {summary.meshCount} 网格 · {summary.vertexCount.toLocaleString()} 顶点
+              </span>
+            </div>
+            <div className="model3d-metric-cell">
+              <span className="model3d-metric-label">材质贴图</span>
+              <strong>{summary.materialCount} 材质</strong>
+              <span className="model3d-metric-sub">
+                {summary.embeddedTextureCount}/{summary.textureCount} 内嵌贴图
+              </span>
+            </div>
+            <div className="model3d-metric-cell">
+              <span className="model3d-metric-label">骨骼动画</span>
+              <strong>{summary.animationCount} 动画</strong>
+              <span className="model3d-metric-sub">{summary.boneCount} 骨骼节点</span>
+            </div>
+            <div className="model3d-metric-cell">
+              <span className="model3d-metric-label">包围盒尺寸</span>
+              <strong>{dimsText}</strong>
+              <span className="model3d-metric-sub">
+                {summary.generator || summary.renderer || "Y-up 归一化"}
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        {lightboxOpen && snapshotUrl ? (
+          <div
+            className="format-lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`3D 模型快照：${item.title}`}
+            onClick={() => setLightboxOpen(false)}
+          >
+            <div
+              className="format-lightbox-content"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="format-lightbox-bar">
+                <strong>
+                  {item.title} · {modelViewRole === "contact_sheet" ? "四视图快照" : "主视角快照"}
+                </strong>
+                <button
+                  type="button"
+                  className="ghost-button compact-btn"
+                  onClick={() => setLightboxOpen(false)}
+                >
+                  关闭
+                </button>
+              </div>
+              <img src={snapshotUrl} alt={item.title} className="format-lightbox-img" />
+            </div>
+          </div>
+        ) : null}
+      </section>
     );
   }
 

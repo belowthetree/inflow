@@ -3,4 +3,4 @@
 /**
  * Intrinsic content format of an item, independent of keyword tags.
  */
-export type ItemFormat = "pdf" | "word" | "excel" | "ppt" | "html" | "markdown" | "json" | "text" | "image" | "audio" | "video" | "folder";
+export type ItemFormat = "pdf" | "word" | "excel" | "ppt" | "html" | "markdown" | "json" | "text" | "image" | "audio" | "video" | "folder" | "model_3d";

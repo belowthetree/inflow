@@ -21,7 +21,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 8;
+pub const SCHEMA_VERSION: i32 = 9;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -412,6 +412,44 @@ pub(crate) const FOLDER_SNAPSHOTS_DDL: &str = "
         ON folder_entries(item_id, relative_path);
     CREATE INDEX IF NOT EXISTS idx_folder_entries_linked
         ON folder_entries(linked_item_id) WHERE linked_item_id IS NOT NULL;
+";
+
+/// Derived visual snapshots for parsed items (3D model renders, extensible to
+/// other formats), introduced in schema v9.
+///
+/// Snapshot bytes live in the content-addressed `ObjectStore` (`object_key` +
+/// `sha256`), keeping `assets` strictly reserved for the user's original source
+/// bytes. Each `(item_id, revision, role)` pair is unique so re-parsing a
+/// revision updates its derived snapshot cleanly without accumulating stale rows.
+pub(crate) const ITEM_SNAPSHOTS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS item_snapshots (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        object_key TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        UNIQUE (item_id, revision, role),
+        CHECK (length(id) = 36),
+        CHECK (length(item_id) = 36),
+        CHECK (revision >= 1),
+        CHECK (role IN ('primary', 'contact_sheet')),
+        CHECK (kind IN ('model_3d')),
+        CHECK (length(sha256) = 64),
+        CHECK (mime_type IN ('image/png', 'image/jpeg', 'image/webp')),
+        CHECK (width > 0 AND height > 0),
+        CHECK (size_bytes > 0),
+        CHECK (json_valid(meta_json))
+    );
+    CREATE INDEX IF NOT EXISTS idx_item_snapshots_item
+        ON item_snapshots(item_id, revision DESC, role);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -1176,6 +1214,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     SECRETS_DDL,
     SEARCH_HISTORY_DDL,
     FOLDER_SNAPSHOTS_DDL,
+    ITEM_SNAPSHOTS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1224,4 +1263,5 @@ pub const TABLES: &[&str] = &[
     "search_history",
     "folder_snapshots",
     "folder_entries",
+    "item_snapshots",
 ];

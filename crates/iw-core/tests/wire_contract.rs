@@ -633,7 +633,11 @@ fn parsing_status_wire_keys_are_frozen() {
     // snake_case `Value` shape before asserting the frozen key set.
     let status = serde_json::to_value(status).expect("parsing status wire");
 
-    assert_keys("parsing_status", &status, &["asr", "ocr", "settings"]);
+    assert_keys(
+        "parsing_status",
+        &status,
+        &["asr", "model3d", "ocr", "settings"],
+    );
     assert_keys(
         "parsing_status.settings",
         &status["settings"],
@@ -643,13 +647,16 @@ fn parsing_status_wire_keys_are_frozen() {
             "asr_language",
             "asr_model",
             "faster_whisper_model",
+            "model_renderer",
+            "model_snapshot_size",
+            "model_snapshot_views",
             "ocr_engine",
             "ocr_languages",
             "tesseract_path",
             "windows_ocr_language",
         ],
     );
-    for block in ["ocr", "asr"] {
+    for block in ["ocr", "asr", "model3d"] {
         assert_keys(
             &format!("parsing_status.{block}"),
             &status[block],

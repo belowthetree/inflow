@@ -50,6 +50,9 @@ fn custom_settings() -> ParsingSettings {
             ("asr_model", json!(r" C:\模型\ggml-small.bin ")),
             ("asr_language", json!(" en ")),
             ("faster_whisper_model", json!(" small ")),
+            ("model_renderer", json!(" software ")),
+            ("model_snapshot_size", json!(" 1024 ")),
+            ("model_snapshot_views", json!(" sheet ")),
         ]))
         .expect("valid custom settings")
 }
@@ -99,7 +102,7 @@ fn settings_row_count(database: &Db) -> i64 {
 }
 
 #[test]
-fn defaults_match_the_frozen_nine_field_settings_shape() {
+fn defaults_match_the_frozen_twelve_field_settings_shape() {
     let settings = ParsingSettings::default();
     assert_eq!(settings.ocr_engine(), "auto");
     assert_eq!(settings.tesseract_path(), "");
@@ -110,13 +113,18 @@ fn defaults_match_the_frozen_nine_field_settings_shape() {
     assert_eq!(settings.asr_model(), "");
     assert_eq!(settings.asr_language(), "zh");
     assert_eq!(settings.faster_whisper_model(), "base");
+    assert_eq!(settings.model_renderer(), "auto");
+    assert_eq!(settings.model_snapshot_size(), "640");
+    assert_eq!(settings.model_snapshot_views(), "single");
+    assert_eq!(settings.model_snapshot_edge_px(), 640);
+    assert_eq!(settings.model_snapshot_views(), "single");
     assert_eq!(
         settings,
         ParsingSettings::from_map(&JsonMap::new()).expect("empty map")
     );
 
     let map = settings.to_map();
-    assert_eq!(map.len(), 9);
+    assert_eq!(map.len(), 12);
     let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(
@@ -127,6 +135,9 @@ fn defaults_match_the_frozen_nine_field_settings_shape() {
             "asr_language",
             "asr_model",
             "faster_whisper_model",
+            "model_renderer",
+            "model_snapshot_size",
+            "model_snapshot_views",
             "ocr_engine",
             "ocr_languages",
             "tesseract_path",
@@ -148,7 +159,7 @@ fn settings_round_trip_through_app_metadata_with_deterministic_compact_json() {
     let default_raw = read_raw_metadata(&database).expect("stored default settings");
     assert_eq!(
         default_raw,
-        r#"{"asr_command":"","asr_engine":"auto","asr_language":"zh","asr_model":"","faster_whisper_model":"base","ocr_engine":"auto","ocr_languages":"chi_sim+eng","tesseract_path":"","version":1,"windows_ocr_language":""}"#,
+        r#"{"asr_command":"","asr_engine":"auto","asr_language":"zh","asr_model":"","faster_whisper_model":"base","model_renderer":"auto","model_snapshot_size":"640","model_snapshot_views":"single","ocr_engine":"auto","ocr_languages":"chi_sim+eng","tesseract_path":"","version":1,"windows_ocr_language":""}"#,
         "stored JSON must be deterministic compact UTF-8 with sorted keys"
     );
     assert_eq!(settings_row_count(&database), 1);
@@ -265,6 +276,20 @@ fn load_accepts_legacy_payload_without_version_and_explicit_nulls() {
     assert_eq!(loaded.asr_command(), "");
     assert_eq!(loaded.asr_model(), "");
     assert_eq!(loaded.faster_whisper_model(), "base");
+    assert_eq!(loaded.model_renderer(), "auto");
+    assert_eq!(loaded.model_snapshot_size(), "640");
+    assert_eq!(loaded.model_snapshot_views(), "single");
+
+    // A stored v1 payload from before 3D settings were added must also keep working.
+    write_raw_metadata(
+        &database,
+        r#"{"asr_command":"","asr_engine":"auto","asr_language":"zh","asr_model":"","faster_whisper_model":"base","ocr_engine":"windows","ocr_languages":"chi_sim+eng","tesseract_path":"","version":1,"windows_ocr_language":""}"#,
+    );
+    let legacy_v1 = load_settings(&database).expect("v1 payload without 3D keys");
+    assert_eq!(legacy_v1.ocr_engine(), "windows");
+    assert_eq!(legacy_v1.model_renderer(), "auto");
+    assert_eq!(legacy_v1.model_snapshot_size(), "640");
+    assert_eq!(legacy_v1.model_snapshot_views(), "single");
 }
 
 #[test]

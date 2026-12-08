@@ -24,7 +24,9 @@ use iw_storage::{repositories, vault};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::asset_preview::best_asset_preview;
+use crate::asset_preview::{
+    best_asset_preview, model_summary_from_snapshot, snapshot_preview_from_row,
+};
 
 pub const MAX_BLOCKS_PER_PRESENTATION: usize = 12;
 pub const MAX_ITEMS_PER_BLOCK: usize = 24;
@@ -74,7 +76,10 @@ impl PresentationPort for CorePresentationPort {
 ///
 /// Unknown, malformed or soft-deleted item ids are omitted silently so a model
 /// hallucination can never fabricate a clickable card or leak deleted items.
-pub(crate) fn hydrate_verified_items(db: &Db, raw_ids: &[String]) -> Result<HashMap<String, Value>> {
+pub(crate) fn hydrate_verified_items(
+    db: &Db,
+    raw_ids: &[String],
+) -> Result<HashMap<String, Value>> {
     let mut parsed_ids = Vec::new();
     let mut seen = BTreeSet::new();
     for raw in raw_ids {
@@ -94,6 +99,8 @@ pub(crate) fn hydrate_verified_items(db: &Db, raw_ids: &[String]) -> Result<Hash
         let sources_map = repositories::sources_for_items(conn, &active_ids)?;
         let assets_map = repositories::assets_for_items(conn, &active_ids)?;
         let secret_ids = vault::items_with_secret(conn, &active_ids)?;
+        let item_snaps =
+            iw_storage::snapshots::latest_primary_snapshots_for_items(conn, &active_ids)?;
 
         let mut hydrated = HashMap::with_capacity(items.len());
         for item in items {
@@ -116,6 +123,8 @@ pub(crate) fn hydrate_verified_items(db: &Db, raw_ids: &[String]) -> Result<Hash
             let asset_preview = assets_map
                 .get(&id)
                 .and_then(|assets| best_asset_preview(assets));
+            let snapshot_preview = item_snaps.get(&id).map(snapshot_preview_from_row);
+            let model_summary = item_snaps.get(&id).and_then(model_summary_from_snapshot);
             let has_secret = secret_ids.contains(&id);
 
             hydrated.insert(
@@ -134,6 +143,8 @@ pub(crate) fn hydrate_verified_items(db: &Db, raw_ids: &[String]) -> Result<Hash
                     "securityLevel": item.security_level().as_str(),
                     "updatedAt": item.updated_at().to_rfc3339_opts(SecondsFormat::Micros, false),
                     "assetPreview": asset_preview,
+                    "snapshotPreview": snapshot_preview,
+                    "modelSummary": model_summary,
                 }),
             );
         }
@@ -301,7 +312,10 @@ pub fn check_widget_static_safety(html: &str, css: &str, js: &str) -> Result<()>
         ("<base", "widget must not declare a <base> tag"),
         ("http-equiv=\"refresh\"", "widget must not use meta refresh"),
         ("http-equiv='refresh'", "widget must not use meta refresh"),
-        ("__tauri_internals__", "widget must not reference host internals"),
+        (
+            "__tauri_internals__",
+            "widget must not reference host internals",
+        ),
         ("__tauri__", "widget must not reference host internals"),
         ("javascript:", "widget must not use javascript: URLs"),
         ("document.cookie", "widget must not access cookies"),
@@ -483,10 +497,7 @@ fn collect_item_ids_from_block(block: &Value, out: &mut Vec<String>) {
     }
     if let Some(events) = map.get("events").and_then(Value::as_array) {
         for event in events {
-            push_list(
-                event.get("itemIds").or_else(|| event.get("item_ids")),
-                out,
-            );
+            push_list(event.get("itemIds").or_else(|| event.get("item_ids")), out);
         }
     }
     if let Some(clusters) = map.get("clusters").and_then(Value::as_array) {
@@ -856,7 +867,8 @@ fn sanitize_block(raw: &Value, verified: &HashMap<String, Value>) -> Result<Opti
         }
         "widget_slot" => {
             // Track A may emit a placeholder slot; executable payloads must go through `ui_render_widget`.
-            let title = optional_clipped(map.get("title"), 160).unwrap_or_else(|| "扩展视图".to_owned());
+            let title =
+                optional_clipped(map.get("title"), 160).unwrap_or_else(|| "扩展视图".to_owned());
             let summary = optional_clipped(map.get("summary"), 400).unwrap_or_default();
             Ok(Some(json!({
                 "type": "widget_slot",
@@ -940,8 +952,8 @@ mod tests {
         )
         .expect("item");
         let id = item.id();
-        let source = Source::new(SourceId::new_v7(), id, SourceKind::Text, "inline:test")
-            .expect("source");
+        let source =
+            Source::new(SourceId::new_v7(), id, SourceKind::Text, "inline:test").expect("source");
         db.write(|tx| {
             repositories::insert_item(tx, &item)?;
             repositories::add_source(tx, &source)?;

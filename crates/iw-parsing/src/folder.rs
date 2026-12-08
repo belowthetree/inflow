@@ -221,7 +221,9 @@ pub struct FolderScanOutcome {
 #[must_use]
 pub fn is_ignored_dir_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    IGNORED_DIR_NAMES.iter().any(|candidate| *candidate == lower)
+    IGNORED_DIR_NAMES
+        .iter()
+        .any(|candidate| *candidate == lower)
 }
 
 /// Whether a file name matches the local secret-file redline.
@@ -271,10 +273,10 @@ pub fn format_family_for_extension(ext: Option<&str>) -> &'static str {
         return "other";
     };
     match ext {
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt"
-        | "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "rb" | "php" | "swift" | "scala" | "sh"
-        | "ps1" | "bat" | "cmd" | "css" | "scss" | "less" | "vue" | "svelte" | "toml"
-        | "yaml" | "yml" | "ini" | "cfg" | "xml" | "gradle" => "code",
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt" | "c"
+        | "cc" | "cpp" | "h" | "hpp" | "cs" | "rb" | "php" | "swift" | "scala" | "sh" | "ps1"
+        | "bat" | "cmd" | "css" | "scss" | "less" | "vue" | "svelte" | "toml" | "yaml" | "yml"
+        | "ini" | "cfg" | "xml" | "gradle" => "code",
         "pdf" => "pdf",
         "md" | "markdown" | "txt" | "rtf" | "doc" | "docx" | "odt" | "ppt" | "pptx" | "odp"
         | "html" | "htm" | "tex" | "rst" | "log" => "doc",
@@ -282,8 +284,10 @@ pub fn format_family_for_extension(ext: Option<&str>) -> &'static str {
         | "sqlite" | "db" | "avro" => "data",
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "tif" | "tiff"
         | "heic" | "psd" => "image",
-        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "mp4" | "mkv" | "mov" | "avi"
-        | "webm" | "wmv" => "media",
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "mp4" | "mkv" | "mov" | "avi" | "webm"
+        | "wmv" => "media",
+        "fbx" | "glb" | "gltf" | "obj" | "stl" | "3mf" | "ply" | "dae" | "usdz" | "usd"
+        | "blend" => "model3d",
         "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => "archive",
         _ => "other",
     }
@@ -397,7 +401,11 @@ pub fn scan_folder(
             children.push((name, dir_entry.path()));
         }
         // Deterministic ordering so BFS truncation and fingerprints are reproducible.
-        children.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+        children.sort_by(|a, b| {
+            a.0.to_lowercase()
+                .cmp(&b.0.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
 
         let next_depth = depth + 1;
         for (name, child_path) in children {
@@ -517,7 +525,15 @@ pub fn scan_folder(
                     let importance_rank = if is_secret {
                         -100
                     } else {
-                        score_file(&rel_path, &name, ext.as_deref(), family, next_depth, mtime, now)
+                        score_file(
+                            &rel_path,
+                            &name,
+                            ext.as_deref(),
+                            family,
+                            next_depth,
+                            mtime,
+                            now,
+                        )
                     };
                     entries.push(NewFolderEntry {
                         relative_path: rel_path,
@@ -590,13 +606,8 @@ pub fn scan_folder(
         .filter(|entry| entry.entry_kind == FolderEntryKind::File)
         .count() as u64;
 
-    let rule_summary = build_rule_summary(
-        folder_kind,
-        total_files,
-        total_dirs,
-        total_bytes,
-        &stats,
-    );
+    let rule_summary =
+        build_rule_summary(folder_kind, total_files, total_dirs, total_bytes, &stats);
 
     let canonical_markdown = assemble_canonical_markdown(
         folder_name,
@@ -706,7 +717,9 @@ fn detect_tech_signal(name: &str, depth: usize, signals: &mut BTreeSet<String>) 
 fn score_directory(name: &str, depth: usize) -> i32 {
     let lower = name.to_ascii_lowercase();
     let base = match lower.as_str() {
-        "docs" | "doc" | "资料" | "设计" | "文档" | "src" | "crates" | "app" | "packages" => 80,
+        "docs" | "doc" | "资料" | "设计" | "文档" | "src" | "crates" | "app" | "packages" => {
+            80
+        }
         _ => 20,
     };
     base - (depth as i32 * 5)
@@ -748,7 +761,9 @@ fn score_file(
             score += 800;
         }
     } else if depth == 2
-        && (lower_name.starts_with("readme") || lower_name == "cargo.toml" || lower_name == "package.json")
+        && (lower_name.starts_with("readme")
+            || lower_name == "cargo.toml"
+            || lower_name == "package.json")
     {
         score += 450;
     }
@@ -803,7 +818,10 @@ fn is_sampleable_file(name: &str, ext: Option<&str>) -> bool {
     }
     let Some(ext) = ext else {
         let lower = name.to_ascii_lowercase();
-        return matches!(lower.as_str(), "readme" | "license" | "makefile" | "dockerfile");
+        return matches!(
+            lower.as_str(),
+            "readme" | "license" | "makefile" | "dockerfile"
+        );
     };
     matches!(
         ext,
@@ -892,8 +910,10 @@ fn accumulate_directory_totals(entries: &mut [NewFolderEntry]) {
             (entry.parent_path.clone(), entry.size_bytes, files)
         };
         if let Some(&parent_idx) = index_by_path.get(&parent_path) {
-            entries[parent_idx].size_bytes = entries[parent_idx].size_bytes.saturating_add(add_bytes);
-            entries[parent_idx].child_count = entries[parent_idx].child_count.saturating_add(add_files);
+            entries[parent_idx].size_bytes =
+                entries[parent_idx].size_bytes.saturating_add(add_bytes);
+            entries[parent_idx].child_count =
+                entries[parent_idx].child_count.saturating_add(add_files);
         }
     }
 }
@@ -1229,7 +1249,12 @@ fn build_rule_summary(
     let tech_suffix = if stats.tech_signals.is_empty() {
         String::new()
     } else {
-        let joined: Vec<&str> = stats.tech_signals.iter().take(4).map(String::as_str).collect();
+        let joined: Vec<&str> = stats
+            .tech_signals
+            .iter()
+            .take(4)
+            .map(String::as_str)
+            .collect();
         format!("（{}）", joined.join(" / "))
     };
     let subdirs_suffix = if stats.top_subdirs.is_empty() {
@@ -1271,7 +1296,10 @@ fn assemble_canonical_markdown(
         format_bytes_human(total_bytes)
     ));
     if !stats.tech_signals.is_empty() {
-        out.push_str(&format!("- 技术栈与特征：{}\n", stats.tech_signals.join("、")));
+        out.push_str(&format!(
+            "- 技术栈与特征：{}\n",
+            stats.tech_signals.join("、")
+        ));
     }
     if let Some(ref branch) = stats.git_branch {
         out.push_str(&format!("- Git 分支：{branch}\n"));
@@ -1305,15 +1333,15 @@ fn assemble_canonical_markdown(
         ));
     }
     if skipped_unreadable > 0 {
-        out.push_str(&format!("- 有 {skipped_unreadable} 个子项因权限限制未读取\n"));
+        out.push_str(&format!(
+            "- 有 {skipped_unreadable} 个子项因权限限制未读取\n"
+        ));
     }
 
     // Bounded top-level / shallow directory tree.
     out.push_str("\n## 目录结构\n\n");
-    let mut tree_entries: Vec<&NewFolderEntry> = entries
-        .iter()
-        .filter(|entry| entry.depth <= 3)
-        .collect();
+    let mut tree_entries: Vec<&NewFolderEntry> =
+        entries.iter().filter(|entry| entry.depth <= 3).collect();
     tree_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     for entry in tree_entries.into_iter().take(MAX_TREE_LINES) {
         let indent = "  ".repeat(entry.depth.saturating_sub(1) as usize);
@@ -1337,7 +1365,9 @@ fn assemble_canonical_markdown(
     // naturally preserves the file path in chunk headings for search citations.
     let mut sampled: Vec<&NewFolderEntry> = entries
         .iter()
-        .filter(|entry| entry.sample_status == FolderSampleStatus::Sampled && entry.excerpt.is_some())
+        .filter(|entry| {
+            entry.sample_status == FolderSampleStatus::Sampled && entry.excerpt.is_some()
+        })
         .collect();
     sampled.sort_by(|a, b| {
         b.importance_rank
@@ -1381,12 +1411,22 @@ fn compute_diff(
     let prev_map: HashMap<&str, (u64, Option<DateTime<Utc>>)> = previous_entries
         .iter()
         .filter(|entry| entry.entry_kind == FolderEntryKind::File)
-        .map(|entry| (entry.relative_path.as_str(), (entry.size_bytes, entry.mtime)))
+        .map(|entry| {
+            (
+                entry.relative_path.as_str(),
+                (entry.size_bytes, entry.mtime),
+            )
+        })
         .collect();
     let new_map: HashMap<&str, (u64, Option<DateTime<Utc>>)> = new_entries
         .iter()
         .filter(|entry| entry.entry_kind == FolderEntryKind::File)
-        .map(|entry| (entry.relative_path.as_str(), (entry.size_bytes, entry.mtime)))
+        .map(|entry| {
+            (
+                entry.relative_path.as_str(),
+                (entry.size_bytes, entry.mtime),
+            )
+        })
         .collect();
 
     let mut added: Vec<String> = Vec::new();
@@ -1806,20 +1846,40 @@ mod tests {
         fs::create_dir_all(root.join(".git")).expect("mkdir .git");
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write head");
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\n").expect("write cargo");
-        fs::write(root.join("README.md"), "# Demo Repo\nLocal-first knowledge base.\n")
-            .expect("write readme");
-        fs::write(root.join("src/main.rs"), "fn main() { println!(\"hello\"); }\n")
-            .expect("write main");
-        fs::write(root.join(".env"), "SUPER_SECRET_API_KEY=sk-live-1234567890\n")
-            .expect("write env");
-        fs::write(root.join("private.pem"), "-----BEGIN PRIVATE KEY-----\nSECRET\n")
-            .expect("write pem");
-        fs::write(root.join("node_modules/pkg/index.js"), "module.exports = 1;\n")
-            .expect("write dep");
+        fs::write(
+            root.join("README.md"),
+            "# Demo Repo\nLocal-first knowledge base.\n",
+        )
+        .expect("write readme");
+        fs::write(
+            root.join("src/main.rs"),
+            "fn main() { println!(\"hello\"); }\n",
+        )
+        .expect("write main");
+        fs::write(
+            root.join(".env"),
+            "SUPER_SECRET_API_KEY=sk-live-1234567890\n",
+        )
+        .expect("write env");
+        fs::write(
+            root.join("private.pem"),
+            "-----BEGIN PRIVATE KEY-----\nSECRET\n",
+        )
+        .expect("write pem");
+        fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = 1;\n",
+        )
+        .expect("write dep");
 
         let registry = build_folder_sample_registry().expect("registry");
-        let outcome = scan_folder(&root, "demo-repo", FolderScanBudgets::default(), Some(&registry))
-            .expect("scan");
+        let outcome = scan_folder(
+            &root,
+            "demo-repo",
+            FolderScanBudgets::default(),
+            Some(&registry),
+        )
+        .expect("scan");
 
         assert_eq!(outcome.folder_kind, FolderKind::CodeRepo);
         assert_eq!(outcome.scan_status, FolderScanStatus::Complete);
@@ -1838,7 +1898,9 @@ mod tests {
             .contains(&root.display().to_string()));
         // README content MUST be sampled under a dedicated file section.
         assert!(outcome.canonical_markdown.contains("## [文件] README.md"));
-        assert!(outcome.canonical_markdown.contains("Local-first knowledge base"));
+        assert!(outcome
+            .canonical_markdown
+            .contains("Local-first knowledge base"));
 
         let env_entry = outcome
             .entries

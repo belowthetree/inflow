@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**schema v7 已交付（2026-12-05）；2026-12-06 起同轮搜索跨类型合并**。在 v6 之上新增 Search-First 搜索历史表 `search_history`（统一记录 `agent` 与 `instant_click` 历史，支持同轮 10 分钟跨 kind 去重、置顶排序与独占会话级联删除）及 `agent_messages.presentation_json` 可选列，并提供 v6 → v7 幂等迁移与历史 `agent_sessions` 回填。v6 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**schema v9 已交付（2026-12-08）**。在 v8（文件夹快照/目录树）之上新增 `item_snapshots` 表（持久化 3D 模型等解析派生的内容寻址视觉快照，按 `(item_id, revision, role)` 唯一约束，支持批量按最新 revision 读取与 `items` 级联删除），并提供 v8 → v9 幂等迁移。v8 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,7 +17,8 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL（38 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=7`、v1–v6 升级与流水线/关系/叙事/实体向量/条目向量/保险箱/搜索历史表 |
+| `src/schema.rs` | 全库唯一当前 DDL（41 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=9`、v1–v8 升级与流水线/关系/叙事/实体向量/条目向量/保险箱/搜索历史/文件夹快照/条目视觉快照表 |
+| `src/snapshots.rs` | 条目视觉快照存储原语（schema v9）：`SnapshotRole`（`primary` / `contact_sheet`）、`SnapshotKind`（`model_3d`）、`ItemSnapshot`、`upsert_item_snapshots`、`snapshot_by_id`、`snapshots_for_item_latest`、`snapshots_for_item_revision`、`latest_primary_snapshots_for_items` 与 `latest_snapshots_for_items`（按 500 分批零 N+1） |
 | `src/search_history.rs` | 搜索历史存储原语（schema v7）：`record_instant_click` / `upsert_agent_search`（同轮 10 分钟跨 kind 合并）、`list_page`（置顶优先/关键词过滤）、`set_pinned`、`delete_entry` 与 `clear_entries`（级联清理独占 `agent_sessions`） |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
 | `src/repositories.rs` | items / sources / assets / documents / chunks / revisions 的读写与聚合 |
@@ -46,6 +47,11 @@
 - 时间戳：所有 `*_at` 列存 **UTC 微秒整数**，`db::ts_to_micros` / `ts_from_micros` 是唯一换算点。`iw_domain::validate::utc_now()` 返回微秒对齐时间，所以域对象落库再读回是精确相等的。
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
+
+### 条目视觉快照（schema v9，2026-12-08）
+
+- schema v9 在 v8（含 `folder_snapshots` / `folder_entries`）之上新增 `item_snapshots(id, item_id REFERENCES items(id) ON DELETE CASCADE, revision, role, kind, object_key, sha256, mime_type, width, height, byte_size, renderer, metadata_json, created_at)`，带 `UNIQUE (item_id, revision, role)` 约束与 `idx_item_snapshots_item(item_id, revision DESC, role)` 索引；全库现为 **41 张普通表 + 2 张 FTS5 虚表**。
+- `db.rs` 提供 v8 → v9 幂等迁移（及 v1–v8 顺序推进至 v9），零业务数据改写；`src/snapshots.rs` 提供事务内按 `(item_id, revision)` 替换写入 `upsert_item_snapshots`、单条主键读 `snapshot_by_id`、单条目最新版本读取 `snapshots_for_item_latest` 与按 500 分批的 `latest_primary_snapshots_for_items` / `latest_snapshots_for_items`（供 `iw-core` 零 N+1 水合列表、检索命中与 Agent 呈现）。
 
 ### 搜索历史（schema v7）
 
@@ -184,7 +190,8 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `iw-storage/tests/schema.rs` | 14 | 全表与 locks/pipeline 六表/entity_embeddings/item_vectors/secrets 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v6 jobs 保留、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `iw-storage/tests/schema.rs` | 17 | 全表（41 普通表 + 2 FTS5）与 locks/pipeline 六表/entity_embeddings/item_vectors/secrets/search_history/folder_*/item_snapshots 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v9 迁移（含 v8→v9 幂等建表与 `item_snapshots` 级联删除）、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `src/snapshots.rs` 单测 | 3 | `upsert_item_snapshots` 写入/修订覆盖、单条与最新修订读、500 分批批量主快照/全快照水合、非法字段与校验拒绝 |
 | `src/vault.rs` 单测 + `iw-storage/tests/vault.rs` | 3 + 10 | 往返与 nonce 唯一、AAD 绑定、篡改 / nonce 长度 / key_id 拒绝、key 文件创建 / 复用 / 缺失 / 损坏、校验错误码、CRUD 与覆盖语义、`items_with_secret` 分批、硬删除级联、真实 DPAPI 往返（Windows）、null store 拒绝（非 Windows）；单测：`Debug` 不打印密文、第二次建 key adopts 已有 key、错误不回显输入 |
 | `src/entity_vectors.rs` 单测 | 5 | 实体向量写入/近邻排序、身份变化隐藏旧行、空条目跳过与失败不写入、超长 key/text 拒绝、重复索引为 no-op、live 计数忽略已停用标签/已删除叙事 |
 | `src/item_vectors.rs` 单测 + `iw-storage/tests/item_vectors.rs` | 4 + 17 | `mean_normalized`（空集/宽度不一致/零向量/非有限 → `None`、范数为 1）、入参校验错误码与 `details["field"]`、往返与身份过滤、`exclude_item_id` / `limit` / `min_similarity`、软删除与 secret 条目不返回、损坏 BLOB 行跳过、按身份计数、硬删除级联、`item_text_hash` 稳定性；`usage_counts` 与逐 key `usage_count` 一致、150 个 key 分批、secret/软删除不计、按调用方拼写返回；`live_entity_count` 与「逐行 `usage_count > 0`」一致、回填对损坏 / 宽度不符行的处理、仅大小写不同的 item_id 各自成行 |
@@ -204,6 +211,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-08（3D 模型视觉快照，schema v9）：`SCHEMA_VERSION` 升至 **9**（41 张普通表 + 2 张 FTS5 虚表），新增 `ITEM_SNAPSHOTS_DDL`（`item_snapshots` 表，`UNIQUE (item_id, revision, role)`、`idx_item_snapshots_item`、外键级联删除）及 `db.rs` v8 → v9 幂等迁移；新增 `src/snapshots.rs` 提供 `SnapshotRole` / `SnapshotKind` / `ItemSnapshot` 与事务内 `upsert_item_snapshots`、单条读 `snapshot_by_id`、最新修订读及按 500 分批的批量水合查询；`tests/schema.rs` 同步至 v9 并新增 `v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete`。涉及 `crates/iw-storage/src/{schema,db,snapshots,lib}.rs`、`crates/iw-storage/tests/schema.rs`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-storage --all-targets -- -D warnings` 0 警告、`cargo test -p iw-storage` **223 passed / 0 failed**（不含 `concurrent.rs` 子进程重复打印 3 条；lib 22 含 snapshots 3、schema 17）。
 
 - 2026-12-08：去除密码检索硬编码，改为通用分类/标签可检索与嵌入能力，并新增旧密码描述云策略迁移原语。`search.rs` 通用地将 `items.category` 与 `json_each(items.tags_json)` 纳入 LIKE 路径及 FTS 命中不足 `limit` 时的补全路径（保留原有 title/body 的 BM25 分值与排序，不修改落盘正文或 FTS 虚表）；`vectors.rs` 通用地将 `items.category` 与 `items.tags_json` 纳入 `embedding_text`（本地与远端一致，远端仍严格排除 `local_only`）；`repositories.rs` 新增 `migrate_secret_descriptions_to_cloud(tx)` 仅将既有活跃密码条目的描述从历史强制 `private + local_only` 提升为 `normal + cloud_allowed`，不触碰普通 `private` 条目与密文。涉及 `crates/iw-storage/{src/{search,vectors,repositories}.rs,tests/{search,vectors,repositories}.rs}`；验证：`rustfmt --check` 涉及文件通过、`cargo clippy -p iw-storage --all-targets --locked -- -D warnings` 通过、`cargo test -p iw-storage --locked` **219 passed / 0 failed**（不含 `concurrent.rs` 子进程重复打印 3 条；`repositories` 22、`search` 17、`vectors` 48）。
 

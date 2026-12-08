@@ -6,21 +6,23 @@
 //! document formats (`image/svg+xml`, `text/html`) to prevent WebView script
 //! injection.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use iw_domain::enums::{SourceKind, StorageMode};
-use iw_domain::ids::{AssetId, ItemId};
+use iw_domain::ids::{AssetId, ItemId, SnapshotId};
 use iw_domain::models::Asset;
 use iw_domain::{ErrorCode, IwError, Result};
 use iw_storage::folders::{self, FolderEntryKind, FolderSampleStatus};
 use iw_storage::objects::ObjectStore;
 use iw_storage::repositories;
+use iw_storage::snapshots::{self, ItemSnapshot, SnapshotRole};
 use sha2::{Digest, Sha256};
 
 use crate::core::IwCore;
-use crate::dto::AssetPreviewMeta;
+use crate::dto::{AssetPreviewMeta, LibraryItem, Model3dSummary, SnapshotPreviewMeta};
 
 /// Maximum pixel dimension (width or height) for cached image thumbnails.
 pub const MAX_THUMBNAIL_EDGE: u32 = 480;
@@ -54,6 +56,8 @@ pub fn preview_kind_for_mime(mime_type: &str) -> &'static str {
             "image"
         }
         "application/pdf" => "pdf",
+        "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" => "model3d",
+        _ if lower.starts_with("model/") => "model3d",
         _ if lower.starts_with("audio/") => "audio",
         _ if lower.starts_with("video/") => "video",
         _ => "file",
@@ -89,6 +93,57 @@ pub fn best_asset_preview(assets: &[Asset]) -> Option<AssetPreviewMeta> {
         .find(|asset| is_allowed_preview_mime(asset.mime_type()))
         .or_else(|| assets.first())?;
     Some(asset_preview_from_asset(chosen))
+}
+
+/// Convert one persisted `item_snapshots` row into the desktop wire preview DTO.
+#[must_use]
+pub fn snapshot_preview_from_row(snapshot: &ItemSnapshot) -> SnapshotPreviewMeta {
+    SnapshotPreviewMeta {
+        snapshot_id: snapshot.id.to_string(),
+        role: snapshot.role.as_str().to_owned(),
+        kind: snapshot.kind.as_str().to_owned(),
+        mime_type: snapshot.mime_type.clone(),
+        width: snapshot.width,
+        height: snapshot.height,
+        size_bytes: snapshot.size_bytes,
+    }
+}
+
+/// Extract structured `Model3dSummary` metadata from a snapshot row's `meta_json`.
+#[must_use]
+pub fn model_summary_from_snapshot(snapshot: &ItemSnapshot) -> Option<Model3dSummary> {
+    if snapshot.meta_json.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Model3dSummary>(&snapshot.meta_json).ok()
+}
+
+/// Batch-apply parsed visual snapshots and 3D summaries onto projected `LibraryItem`s.
+pub(crate) fn apply_item_snapshots(
+    items: &mut [LibraryItem],
+    snaps_by_item: &HashMap<ItemId, Vec<ItemSnapshot>>,
+) {
+    if snaps_by_item.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        let Ok(item_id) = ItemId::parse(&item.id, "item_id") else {
+            continue;
+        };
+        let Some(snaps) = snaps_by_item.get(&item_id) else {
+            continue;
+        };
+        if snaps.is_empty() {
+            continue;
+        }
+        let primary = snaps
+            .iter()
+            .find(|snap| snap.role == SnapshotRole::Primary)
+            .unwrap_or(&snaps[0]);
+        item.snapshot_preview = Some(snapshot_preview_from_row(primary));
+        item.snapshots = Some(snaps.iter().map(snapshot_preview_from_row).collect());
+        item.model_summary = snaps.iter().find_map(model_summary_from_snapshot);
+    }
 }
 
 impl IwCore {
@@ -138,9 +193,9 @@ impl IwCore {
 
         let path = match asset.storage_mode() {
             StorageMode::Managed => {
-                let key = asset.object_key().ok_or_else(|| {
-                    IwError::object_store("managed asset is missing object key")
-                })?;
+                let key = asset
+                    .object_key()
+                    .ok_or_else(|| IwError::object_store("managed asset is missing object key"))?;
                 if !ObjectStore::is_valid_key(key) {
                     return Err(IwError::new(
                         ErrorCode::SecurityViolation,
@@ -216,7 +271,10 @@ impl IwCore {
             let entry = folders::get_entry_by_id(conn, &entry_id)?
                 .ok_or_else(|| IwError::new(ErrorCode::ItemNotFound, "folder entry not found"))?;
             if entry.item_id != item_id {
-                return Err(IwError::new(ErrorCode::ItemNotFound, "folder entry not found"));
+                return Err(IwError::new(
+                    ErrorCode::ItemNotFound,
+                    "folder entry not found",
+                ));
             }
             let sources = repositories::sources_for_item(conn, item_id)?;
             let root = sources
@@ -286,6 +344,73 @@ impl IwCore {
         })
     }
 
+    /// Resolve a parsed visual snapshot (e.g. 3D model render) strictly by
+    /// `(item_id, snapshot_id)` UUIDs — never caller-supplied filesystem paths.
+    ///
+    /// Enforces soft-delete visibility, item ownership, raster image MIME
+    /// allowlist (no SVG/HTML), and `ObjectStore::is_valid_key`.
+    pub fn resolve_item_snapshot(
+        &self,
+        raw_item_id: &str,
+        raw_snapshot_id: &str,
+    ) -> Result<ResolvedLocalAsset> {
+        let item_id = ItemId::parse(raw_item_id, "item_id")?;
+        let snapshot_id = SnapshotId::parse(raw_snapshot_id, "snapshot_id")?;
+
+        let db = self.db_handle();
+        let snapshot = db.snapshot(|conn| {
+            if repositories::get_item(conn, item_id, false)?.is_none() {
+                return Err(IwError::item_not_found(item_id));
+            }
+            let snap = snapshots::snapshot_by_id(conn, snapshot_id)?
+                .ok_or_else(|| IwError::new(ErrorCode::ItemNotFound, "snapshot not found"))?;
+            if snap.item_id != item_id {
+                return Err(IwError::new(ErrorCode::ItemNotFound, "snapshot not found"));
+            }
+            Ok(snap)
+        })?;
+
+        if preview_kind_for_mime(&snapshot.mime_type) != "image" {
+            return Err(IwError::new(
+                ErrorCode::SecurityViolation,
+                "snapshot mime type is not an allowed raster image",
+            )
+            .with_detail("mime_type", snapshot.mime_type.as_str()));
+        }
+
+        if !ObjectStore::is_valid_key(&snapshot.object_key) {
+            return Err(IwError::new(
+                ErrorCode::SecurityViolation,
+                "invalid snapshot object store key",
+            ));
+        }
+        let objects_root = self.data_dir().join("objects");
+        let path = objects_root.join(&snapshot.object_key);
+        if !path.is_file() {
+            return Err(IwError::object_store("snapshot bytes are missing"));
+        }
+
+        let size_bytes = fs::metadata(&path)
+            .map(|meta| meta.len())
+            .unwrap_or(snapshot.size_bytes);
+        let ext = match snapshot.mime_type.as_str() {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+
+        Ok(ResolvedLocalAsset {
+            item_id: item_id.to_string(),
+            asset_id: snapshot_id.to_string(),
+            path,
+            mime_type: snapshot.mime_type,
+            size_bytes,
+            original_name: format!("{}.{ext}", snapshot.role.as_str()),
+            sha256: snapshot.sha256,
+            preview_kind: "image".to_owned(),
+        })
+    }
+
     /// Generate (or read from `<data>/cache/thumbs/<sha256>.jpg`) a bounded
     /// thumbnail for an image asset.
     pub fn read_asset_thumbnail(
@@ -314,7 +439,11 @@ impl IwCore {
             }
         }
 
-        let decoded = image::open(&asset.path)
+        let decoded = image::ImageReader::open(&asset.path)
+            .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to open image asset"))?
+            .with_guessed_format()
+            .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to identify image format"))?
+            .decode()
             .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to decode image asset"))?;
         let resized = decoded.thumbnail(MAX_THUMBNAIL_EDGE, MAX_THUMBNAIL_EDGE);
         let rgb = resized.to_rgb8();
@@ -360,9 +489,9 @@ pub fn read_file_range(path: &Path, start: u64, end_inclusive: u64) -> Result<Ve
     let mut buffer = vec![0u8; usize::try_from(clamped).unwrap_or(0)];
     let mut total_read = 0usize;
     while total_read < buffer.len() {
-        let read = file.read(&mut buffer[total_read..]).map_err(|_| {
-            IwError::new(ErrorCode::FilesystemError, "failed to read asset bytes")
-        })?;
+        let read = file
+            .read(&mut buffer[total_read..])
+            .map_err(|_| IwError::new(ErrorCode::FilesystemError, "failed to read asset bytes"))?;
         if read == 0 {
             break;
         }

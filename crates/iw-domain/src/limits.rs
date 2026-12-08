@@ -62,6 +62,59 @@ pub const MAX_INPUT_BYTES: usize = 5 * 1024 * 1024;
 /// Rust rewrite deliberately gives it a separate budget (plan §2.3 and §9.11).
 pub const MAX_MEDIA_INPUT_BYTES: usize = 200 * 1024 * 1024;
 
+// ---------------------------------------------------------------------------
+// 3D model parsing and derived snapshots
+// ---------------------------------------------------------------------------
+
+/// Maximum bytes of one 3D model parse input (200 MiB).
+pub const MAX_MODEL_INPUT_BYTES: usize = 200 * 1024 * 1024;
+
+/// Maximum heap bytes a 3D model decoder (e.g. `ufbx`) may allocate per file (256 MiB).
+pub const MAX_MODEL_DECODE_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+
+/// Maximum number of individual allocations a 3D model decoder may perform per file.
+pub const MAX_MODEL_ALLOCATIONS: usize = 2_000_000;
+
+/// Maximum vertices accepted in one parsed 3D model before rejecting as too complex.
+pub const MAX_MODEL_VERTICES: usize = 5_000_000;
+
+/// Maximum triangles rasterized in one snapshot pass; larger meshes are
+/// deterministically stride-sampled so rendering stays bounded.
+pub const MAX_MODEL_RENDER_TRIANGLES: usize = 500_000;
+
+/// Maximum embedded textures decoded per 3D model for snapshot rendering.
+pub const MAX_MODEL_TEXTURES_DECODED: usize = 32;
+
+/// Maximum width or height (pixels) kept for a decoded embedded 3D texture.
+pub const MAX_MODEL_TEXTURE_DIMENSION: u32 = 2_048;
+
+/// Default width/height (pixels) of a primary 3D model snapshot.
+pub const DEFAULT_MODEL_SNAPSHOT_EDGE: u32 = 640;
+
+/// Minimum snapshot edge dimension accepted by parser contracts (pixels).
+pub const MIN_SNAPSHOT_DIMENSION: u32 = 64;
+
+/// Maximum snapshot edge dimension accepted by parser contracts (pixels).
+pub const MAX_SNAPSHOT_DIMENSION: u32 = 2_048;
+
+/// Maximum encoded bytes for one derived snapshot image (4 MiB).
+pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum derived snapshots one parser run may attach to a `ParsedDocument`.
+pub const MAX_SNAPSHOTS_PER_DOCUMENT: usize = 4;
+
+/// Default wall-clock budget for rendering snapshots of one 3D model (seconds).
+pub const DEFAULT_MODEL_RENDER_TIMEOUT_SECONDS: u64 = 30;
+
+/// Maximum scene node entries listed in the canonical Markdown summary.
+pub const MAX_MODEL_NODES_IN_TEXT: usize = 200;
+
+/// Maximum material entries listed in the canonical Markdown summary.
+pub const MAX_MODEL_MATERIALS_IN_TEXT: usize = 100;
+
+/// Maximum animation clips listed in the canonical Markdown summary.
+pub const MAX_MODEL_ANIMATIONS_IN_TEXT: usize = 100;
+
 /// Default whisper-cli transcription wall-clock budget (1800 seconds).
 // src/infoworld/parsing/asr.py:39; plan appendix A-S4
 pub const DEFAULT_ASR_TIMEOUT_SECONDS: u64 = 1800;
@@ -335,6 +388,10 @@ const _: () = assert!(MAX_COLUMNS <= 1024);
 const _: () = assert!(MAX_FOLDER_INDEXED_ENTRIES <= MAX_FOLDER_WALK_ENTRIES);
 const _: () = assert!(MAX_FOLDER_SAMPLED_FILES <= MAX_FOLDER_INDEXED_ENTRIES);
 const _: () = assert!(MAX_FOLDER_SAMPLE_CHARS_PER_FILE <= MAX_TEXT_CHARS);
+const _: () = assert!(MIN_SNAPSHOT_DIMENSION <= DEFAULT_MODEL_SNAPSHOT_EDGE);
+const _: () = assert!(DEFAULT_MODEL_SNAPSHOT_EDGE <= MAX_SNAPSHOT_DIMENSION);
+const _: () = assert!(MAX_MODEL_RENDER_TRIANGLES <= MAX_MODEL_VERTICES);
+const _: () = assert!(MAX_SNAPSHOTS_PER_DOCUMENT >= 2);
 
 #[cfg(test)]
 mod tests {
@@ -418,6 +475,26 @@ mod tests {
         assert_eq!(MAX_FOLDER_SAMPLE_TOTAL_BYTES, 10 * 1024 * 1024);
         assert_eq!(MAX_FOLDER_SAMPLE_CHARS_PER_FILE, 3_000);
         assert_eq!(MAX_FOLDER_PREVIEW_IMAGES, 6);
+    }
+
+    #[test]
+    fn model_3d_limits_are_consistent() {
+        assert_eq!(MAX_MODEL_INPUT_BYTES, 200 * 1024 * 1024);
+        assert_eq!(MAX_MODEL_DECODE_MEMORY_BYTES, 256 * 1024 * 1024);
+        assert_eq!(MAX_MODEL_ALLOCATIONS, 2_000_000);
+        assert_eq!(MAX_MODEL_VERTICES, 5_000_000);
+        assert_eq!(MAX_MODEL_RENDER_TRIANGLES, 500_000);
+        assert_eq!(MAX_MODEL_TEXTURES_DECODED, 32);
+        assert_eq!(MAX_MODEL_TEXTURE_DIMENSION, 2_048);
+        assert_eq!(DEFAULT_MODEL_SNAPSHOT_EDGE, 640);
+        assert_eq!(MIN_SNAPSHOT_DIMENSION, 64);
+        assert_eq!(MAX_SNAPSHOT_DIMENSION, 2_048);
+        assert_eq!(MAX_SNAPSHOT_BYTES, 4 * 1024 * 1024);
+        assert_eq!(MAX_SNAPSHOTS_PER_DOCUMENT, 4);
+        assert_eq!(DEFAULT_MODEL_RENDER_TIMEOUT_SECONDS, 30);
+        assert_eq!(MAX_MODEL_NODES_IN_TEXT, 200);
+        assert_eq!(MAX_MODEL_MATERIALS_IN_TEXT, 100);
+        assert_eq!(MAX_MODEL_ANIMATIONS_IN_TEXT, 100);
     }
 
     #[test]

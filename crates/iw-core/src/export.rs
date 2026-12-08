@@ -35,19 +35,19 @@ use crate::dto::{
     HybridSearchResult, ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem,
     ListFolderEntriesInput, MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult,
     MemoryConfirmationInput, MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage,
-    MemoryEntrySummary, MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList,
-    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
-    ModelProviderKind, ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
-    OpenItemLocationInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
-    PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
-    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
-    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
-    PipelineStageRunDetails, PipelineStageSetting, PromoteFolderFileInput, PromoteFolderFileResult,
-    RecordSearchHistoryInput, RelocateFolderInput, RescanFolderResult, RevealSecretResult,
-    SearchHistoryEntry, SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage,
-    SearchItemsResult, StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
-    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
-    WhisperModelProfileInfo, WhisperModelStatus,
+    MemoryEntrySummary, MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView,
+    Model3dSummary, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
+    ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
+    ModelSettings, NarrativeSummary, OpenItemLocationInput, ParsingEngineStatus, ParsingSettings,
+    ParsingStatus, PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput,
+    PipelineModelOption, PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind,
+    PipelineRunDetails, PipelineSettingValue, PipelineSettings, PipelineSettingsView,
+    PipelineStageDefinition, PipelineStageRunDetails, PipelineStageSetting, PromoteFolderFileInput,
+    PromoteFolderFileResult, RecordSearchHistoryInput, RelocateFolderInput, RescanFolderResult,
+    RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters, SearchHistoryKind,
+    SearchHistoryPage, SearchItemsResult, SnapshotPreviewMeta, StorageSettings, StorageSource,
+    UpdateItemInput, UpdateSecretInput, WhisperDownloadCancelResult, WhisperDownloadProgress,
+    WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -164,8 +164,10 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     MemoryEntryPage::export_all(&config)?;
     MemoryEntryDetail::export_all(&config)?;
     MemoryFeedbackInput::export_all(&config)?;
-    // Search-First: asset previews, search context and search history.
+    // Search-First: asset previews, parsed snapshots, 3D summaries, search context & history.
     AssetPreviewMeta::export_all(&config)?;
+    SnapshotPreviewMeta::export_all(&config)?;
+    Model3dSummary::export_all(&config)?;
     AgentSearchContext::export_all(&config)?;
     SearchHistoryKind::export_all(&config)?;
     SearchHistoryFilters::export_all(&config)?;
@@ -735,9 +737,16 @@ mod tests {
                 "ocrEngine: string",
                 "windowsOcrLanguage: string",
                 "fasterWhisperModel: string",
+                "modelRenderer: string",
+                "modelSnapshotSize: string",
+                "modelSnapshotViews: string",
             ] {
                 assert!(parsing.contains(needle), "ParsingSettings missing {needle}");
             }
+            assert!(read(output, "ParsingStatus.ts").contains("model3d: ParsingEngineStatus"));
+            assert!(read(output, "SnapshotPreviewMeta.ts").contains("snapshotId: string"));
+            assert!(read(output, "Model3dSummary.ts").contains("triangleCount: number"));
+            assert!(read(output, "ItemType.ts").contains("\"model_3d\""));
             assert!(read(output, "StorageSettings.ts").contains("defaultDataDir: string"));
 
             // whisper model acquisition: sizes stay JS numbers, the status

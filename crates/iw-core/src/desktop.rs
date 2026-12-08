@@ -35,12 +35,13 @@ use iw_pipeline::ItemRelation;
 use iw_storage::paths::{read_bootstrap_data_dir, update_bootstrap_data_dir, DataDirSource};
 use iw_storage::search_history::{
     self, RecordInstantClickParams, SearchHistoryFilters as StorageHistoryFilters,
-    SearchHistoryKind as StorageHistoryKind, SearchHistoryRecord,
-    DEFAULT_SEARCH_HISTORY_LIMIT,
+    SearchHistoryKind as StorageHistoryKind, SearchHistoryRecord, DEFAULT_SEARCH_HISTORY_LIMIT,
 };
 use iw_storage::{repositories, vault};
 
-use crate::asset_preview::best_asset_preview;
+use crate::asset_preview::{
+    best_asset_preview, model_summary_from_snapshot, snapshot_preview_from_row,
+};
 use crate::core::IwCore;
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
@@ -369,6 +370,7 @@ impl IwCore {
             settings: parsing_settings_dto(&payload.settings),
             ocr: parsing_engine_status_dto(payload.ocr),
             asr: parsing_engine_status_dto(payload.asr),
+            model3d: parsing_engine_status_dto(payload.model3d),
         })
     }
 
@@ -422,7 +424,7 @@ impl IwCore {
         if ids.is_empty() {
             return;
         }
-        let Ok((items, sources_map, assets_map, secret_ids, folder_snaps)) =
+        let Ok((items, sources_map, assets_map, secret_ids, folder_snaps, item_snaps)) =
             self.db_handle().snapshot(|conn| {
                 let items = repositories::items_by_ids(conn, &ids, false)?;
                 let active_ids: Vec<ItemId> = items.iter().map(|item| item.id()).collect();
@@ -434,8 +436,18 @@ impl IwCore {
                     .filter(|item| item.primary_type() == iw_domain::enums::ItemType::Folder)
                     .map(|item| item.id())
                     .collect();
-                let folder_snaps = iw_storage::folders::latest_snapshots_for_items(conn, &folder_ids)?;
-                Ok((items, sources_map, assets_map, secret_ids, folder_snaps))
+                let folder_snaps =
+                    iw_storage::folders::latest_snapshots_for_items(conn, &folder_ids)?;
+                let item_snaps =
+                    iw_storage::snapshots::latest_primary_snapshots_for_items(conn, &active_ids)?;
+                Ok((
+                    items,
+                    sources_map,
+                    assets_map,
+                    secret_ids,
+                    folder_snaps,
+                    item_snaps,
+                ))
             })
         else {
             return;
@@ -459,6 +471,10 @@ impl IwCore {
                 }
                 if let Some(assets) = assets_map.get(&id) {
                     hit.asset_preview = best_asset_preview(assets);
+                }
+                if let Some(snap) = item_snaps.get(&id) {
+                    hit.snapshot_preview = Some(snapshot_preview_from_row(snap));
+                    hit.model_summary = model_summary_from_snapshot(snap);
                 }
                 if let Some(snap) = folder_snaps.get(&id) {
                     hit.folder_summary = Some(crate::folder::folder_card_summary_from_snapshot(
@@ -1148,6 +1164,8 @@ fn hybrid_hit_dto(hit: &Value) -> HybridSearchHit {
             .and_then(|v| u32::try_from(v).ok()),
         vector_similarity: numeric(hit, "vector_similarity"),
         asset_preview: None,
+        snapshot_preview: None,
+        model_summary: None,
         folder_summary: None,
         source_location: None,
     }
@@ -1507,6 +1525,9 @@ fn parsing_settings_dto(settings: &DomainParsingSettings) -> ParsingSettings {
         asr_model: settings.asr_model().to_owned(),
         asr_language: settings.asr_language().to_owned(),
         faster_whisper_model: settings.faster_whisper_model().to_owned(),
+        model_renderer: settings.model_renderer().to_owned(),
+        model_snapshot_size: settings.model_snapshot_size().to_owned(),
+        model_snapshot_views: settings.model_snapshot_views().to_owned(),
     }
 }
 
@@ -1523,6 +1544,9 @@ fn parsing_settings_patch(settings: &ParsingSettings) -> JsonMap {
         ("asr_model", &settings.asr_model),
         ("asr_language", &settings.asr_language),
         ("faster_whisper_model", &settings.faster_whisper_model),
+        ("model_renderer", &settings.model_renderer),
+        ("model_snapshot_size", &settings.model_snapshot_size),
+        ("model_snapshot_views", &settings.model_snapshot_views),
     ] {
         patch.insert(key.to_owned(), Value::String(value.clone()));
     }

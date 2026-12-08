@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §7（可扩展解析与信息收入）
 > 覆盖代码：`crates/iw-parsing/`
-> 状态：**M3 已交付；2026-11-30 起 parse 成功同事务接入语义流水线**。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**M3 已交付；2026-12-08 新增纯 Safe Rust 3D 模型解析与软件光栅化视觉快照**（`builtin.model_3d/1`，支持 `.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`，11 个内置解析插件 + 12 字段解析设置）。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -14,8 +14,8 @@
 
 | 路径 | 当前作用 |
 | --- | --- |
-| `src/contracts.rs` | `ParseInput`、`ParsedDocument`、`ParserCapabilities`、`Parser` 与规范化校验 |
-| `src/engines.rs` | `OcrEngine`、`PdfRenderer`、`RenderedPage`、`Transcriber` 注入边界 |
+| `src/contracts.rs` | `ParseInput`（含 `is_model_3d`）、`ParsedSnapshot`、`ParsedDocument`（含 `snapshots`）、`ParserCapabilities`、`Parser` 与规范化校验 |
+| `src/engines.rs` | `OcrEngine`、`PdfRenderer`、`RenderedPage`、`Transcriber`、`ModelSnapshotRenderer` / `ModelRenderOptions` 注入边界 |
 | `src/registry.rs` | 有序注册/替换、能力选择、输入输出上限、结果契约与 panic 隔离 |
 | `src/text.rs` | 严格 UTF-8 解码、`clamp_text`、纯文本 parser |
 | `src/markdown.rs` | Markdown 原文、ATX 标题、inline 标题清理与围栏诊断 |
@@ -28,9 +28,12 @@
 | `src/xlsx.rs` | XLSX 缓存值、合并区域和分页分栏上限 |
 | `src/pptx.rs` | PPTX 关系定序、标题占位符、文本/表格/备注 |
 | `src/lib.rs` | crate 公开出口；后续任务逐步加入其余格式与 handler |
-| `src/settings.rs` | 九字段设置校验/合并、`app_metadata.parsing_settings` v1 读写与损坏回退 |
-| `src/builtin.rs` | OCR/ASR 工厂、安全状态与默认 10 插件装配 |
-| `src/handler.rs` | 真实 `parse_document` handler、worker registry 与事务性派生提交 |
+| `src/model3d/` | 纯 Safe Rust 3D 解析与快照模块：`mod.rs`（`builtin.model_3d/1`）、`fbx.rs`（`fbx-rs` Binary/ASCII）、`obj.rs`（`tobj` 零触盘）、`gltf.rs`（`gltf` 仅 GLB/`data:` URI）、`stl.rs`（`stl_io`）、`threemf.rs`（ZIP 预算 + `quick-xml`）、`scene.rs`（统一场景与 1–99% 包围盒）、`text.rs`（规范 Markdown）、`software_renderer.rs`（纯 Rust 2× SSAA 三点棚拍 CPU 光栅化器 + 四视图拼图 + 骨骼线框） |
+| `src/folder.rs` | 文件夹扫描与家族分类（含 `model3d` 文件家族） |
+| `src/settings.rs` | 十二字段设置校验/合并（向后兼容 9 字段旧 JSON）、`app_metadata.parsing_settings` v1 读写与损坏回退 |
+| `src/builtin.rs` | OCR/ASR/3D 渲染器工厂、安全状态（含 `model3d`）与默认 11 插件装配 |
+| `src/handler.rs` | 真实 `parse_document` handler、worker registry、快照落盘 `ObjectStore` 与单事务性派生提交（含 `item_snapshots`） |
+| `tests/model3d.rs` | FBX（ASCII/Binary/纯骨骼）、GLB/glTF、OBJ、STL、3MF、四视图拼图、降级与 `ParseHandler` 端到端回归（12 项） |
 | `tests/handler.rs` | handler 持久化、对象校验、失败、幂等与取消/revision 竞争 |
 | `tests/{settings,builtin}.rs` | 设置持久化、引擎工厂、真实 OCR 与默认装配回归 |
 | `tests/{registry,text_formats,chunking,classification,office}.rs` | 当前基础解析、分类与 Office 回归测试 |
@@ -89,17 +92,27 @@
 - 直喂 whisper 的输入必须通过真实 RIFF/WAVE header 验证为 16 kHz、单声道、16-bit PCM；其他 WAV、MP3/MP4/MKV 等都先经 ffmpeg 转为该形状并复核。ffmpeg 默认 600 秒，缺二进制为 `transcription_unavailable/ffmpeg_missing`，转码失败/无有效输出为 `asr_failed` 对应 reason。
 - 每次转写在可注入 scratch root 下建立独立 TempDir，成功、失败与超时均清理；媒体 parser 本身不写盘。`NullTranscriber` 诚实不可用，不提供 faster-whisper/OpenAI whisper 路径。
 
+### 3D 模型解析与视觉快照（2026-12-08）
+
+- `builtin.model_3d/1`（priority 30，独立 200 MiB 输入预算）采用全纯 Safe Rust 内存解析栈，零 C/C++ FFI 与外部构建脚本：
+  - **FBX**（`fbx-rs`，`#![forbid(unsafe_code)]`，Binary & ASCII 5.8–6.x / 7.1–7.7）：强制 `Limits` 内存/对象预算，坐标系/单位归一化至 Y-up 1m，支持几何三角化、节点层次、材质、内嵌贴图解码、动画/BlendShape 统计与纯骨骼（0 面数）`BoneSegment` 线框回退；
+  - **OBJ**（`tobj::load_obj_buf`，`default-features = false`）：通过 no-op MTL 回调彻底禁止外部文件读盘，仅以 `safe_basename` 记录外部 `.mtl` 缺失警告；
+  - **glTF / GLB**（`gltf::Gltf::from_slice`）：仅读取 GLB 内嵌二进制块与 `data:` base64 URI，拒绝外部文件路径与网络访问；
+  - **STL**（`stl_io`，Binary & ASCII）与 **3MF**（复用 `archive::ensure_zip_budget` + `zip` + `quick-xml` 4096 成员 / 128 MiB 预算，支持 12 浮点变换矩阵）：均统一旋转为 Y-up 坐标系。
+- **内置 CPU 软件光栅化快照引擎**（`SoftwareModelRenderer`，引擎名 `builtin-software`）：零 GPU/驱动/CLI 依赖，100% 确定性输出。采用 `glam` 显式右手 `[0, 1]` 透视投影、1–99% 离群点稳健包围盒构图、2× SSAA 抗锯齿、三点棚拍光照 + 半球环境光 + 边缘光、双面法线、双线性贴图采样、地面接触阴影、纯骨骼线框渲染与可选 2×2 四视图拼图（`contact_sheet`）；受 `MAX_MODEL_RENDER_TRIANGLES`（500,000 面步长抽样）与 30 秒超时熔断保护。
+- 渲染失败或设置为 `off`（`NullModelRenderer`）时优雅降级：保留规范 Markdown 文本（含格式、制作工具、顶点数/面数/尺寸/节点/材质/贴图/骨骼/动画摘要，经 `redact_sensitive` 与 `clamp_text`）并记录 warning，不因快照失败阻断入库与检索。
+
 ### 设置与默认装配
 
-- `ParsingSettings` 保留 9 个旧字段和默认值，路径/语言/模型分别限 1024/100/260 字并拒绝 NUL、未知字段和非文本；OCR 仅 `auto|windows|tesseract|off`，ASR 仅 `auto|whisper_cpp|off`，旧 faster_whisper/whisper 明确 `validation_error`。merge 先校验完整结果，失败不持久化。
+- `ParsingSettings` 现为 12 个字段（在既有 9 字段之上向后兼容扩展 `model_renderer`: `auto|software|off`、`model_snapshot_size`: `512|640|768|1024`、`model_snapshot_views`: `single|quad`，旧 9 字段 v1 JSON 读回自动补默认值），路径/语言/模型分别限 1024/100/260 字并拒绝 NUL、未知字段和非文本；OCR 仅 `auto|windows|tesseract|off`，ASR 仅 `auto|whisper_cpp|off`，旧 faster_whisper/whisper 明确 `validation_error`。merge 先校验完整结果，失败不持久化。
 - 设置存 `app_metadata.parsing_settings`、紧凑排序 JSON + 数值 version=1；缺失、损坏、非对象、版本不符或非法内容回退默认，DB 错误如实返回。load 不执行程序，save 在单个 `Db::write` 内 upsert。
-- OCR auto 在 Windows 依次选可用 Windows/Tesseract并保留可操作 hint；ASR auto/whisper_cpp 只构造 whisper-cli，配置为空时按字段读对应环境变量。status 保留旧形状，但 detail 只含语言或 configured/missing，不回显命令、模型路径或秘密。
-- 默认 registry 固定 text→Markdown→JSON→HTML→PDF→DOCX→XLSX→PPTX→图片→媒体，共 10 个插件；PDF/图片共享同一 OCR Arc，PDF 文本与渲染共享同一 PdfiumLibrary，媒体使用同一 Transcriber。每次重新装配读取最新设置；支持显式 PdfiumLibrary 与可选 ASR scratch 注入。
+- OCR auto 在 Windows 依次选可用 Windows/Tesseract并保留可操作 hint；ASR auto/whisper_cpp 只构造 whisper-cli，配置为空时按字段读对应环境变量；3D 渲染器 `auto`/`software` 构造 `SoftwareModelRenderer`，`off` 构造 `NullModelRenderer`。status 新增 `model3d` 引擎条目，detail 不回显命令、模型路径或秘密。
+- 默认 registry 固定 text→Markdown→JSON→HTML→PDF→DOCX→XLSX→PPTX→图片→媒体→3D 模型，共 **11 个插件**；PDF/图片共享同一 OCR Arc，PDF 文本与渲染共享同一 PdfiumLibrary，媒体使用同一 Transcriber，3D 模型使用注入的 `ModelSnapshotRenderer`。每次重新装配读取最新设置；支持显式 PdfiumLibrary 与可选 ASR scratch 注入。
 
 ### 真实 parse handler
 
 - `ParseHandler` 只处理 `parse_document`，按 job subject 读取持久化 item/source/asset，不接收调用方路径。managed 经 ObjectStore key 有界读取并校验 SHA-256/大小；reference 仅流式读取该 item 记录的 File source 绝对路径。缺失、损坏、secret、无 asset 均稳定失败且不回显路径。
-- 当前 revision 已有 document 时幂等成功；解析在写事务外，提交时同事务重读 job 必须仍 running、item revision 必须匹配。Document/documents_fts、活动代际 chunks/FTS 与分类一次提交，冲突或取消不写派生数据，不覆盖新 revision、不改用户标题、不新增 item revision。正常解析、已有文档幂等路径都同时确保 `embed_document`（priority=-1）与 `process_pipeline`（priority=-2）Outbox；任一入队失败整体回滚，失败/取消/stale revision 不入队。
+- 当前 revision 已有 document 时幂等成功；解析与快照渲染在写事务外执行，非空快照先经 `ObjectStore::put_bytes` 原子落盘并去重，随后在单个 `Db::write` 内重读 job 必须仍 running、item revision 必须匹配，一次性原子提交 Document/`documents_fts`、活动代际 chunks/FTS、`item_snapshots` 与分类；冲突或取消不写派生数据，不覆盖新 revision、不改用户标题、不新增 item revision。正常解析、已有文档幂等路径都同时确保 `embed_document`（priority=-1）与 `process_pipeline`（priority=-2）Outbox；任一入队失败整体回滚，失败/取消/stale revision 不入队。
 - 只有 parse panic、临时 I/O、存储/internal 错误重试；格式、依赖、编码、无文本、上限和 contract 错误确定性失败。worker 装配每次重载设置，ASR scratch 通过统一 builtin 工厂固定 `<data>/tmp`，没有重复的路径/env 解析。
 
 ## 不变量与安全约束
@@ -148,6 +161,8 @@
 M3 当时基线（仅存档；Python 实现在 M8 已删除，以下 `pytest` 数字不可再复跑）：全 workspace **711 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过；Python 全量 **1162 passed**（其中解析/分类规格 70 个测试函数、pytest 展开 104 项均通过）；桌面 Rust **59 passed / 1 ignored**（旧 Python sidecar 用例保持原状）；前端 **12 文件 / 86 passed**，typecheck 通过。真实 Windows OCR、Pdfium 及二者同进程扫描 PDF、ffmpeg 转码均验证；真实 whisper-cli+模型未验证，不计入通过数。全仓测试使用 `INFOWORLD_TEST_TEMP=<repo>/target/testkit-tmp`。M8 T1 复跑 workspace **1488 项 / 0 failed / 0 ignored**，真实 Windows OCR/Pdfium/ffmpeg 仍通过。
 
 ## 变更记录
+
+- 2026-12-08（3D 模型解析与视觉快照）：新增纯 Safe Rust `src/model3d/` 模块（`fbx-rs`、`tobj`、`gltf`、`stl_io`、`zip`/`quick-xml` + `glam`/`image` CPU 软件光栅化器 `SoftwareModelRenderer`）与第 11 个内置解析器 `builtin.model_3d/1`（priority 30，支持 `.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`，独立 200 MiB 输入预算，零 C/FFI 与零外部触盘）。`contracts.rs` 新增 `ParseInput::is_model_3d`、`ParsedSnapshot` 与 `ParsedDocument::snapshots`；`engines.rs` 新增 `ModelSnapshotRenderer` trait；`classification.rs` 新增 `CATEGORY_MODEL_3D = "3D 模型"` 与 3D 格式识别；`folder.rs` 新增 `"model3d"` 文件家族；`settings.rs` 向后兼容扩展至 12 字段（`model_renderer`/`model_snapshot_size`/`model_snapshot_views`），`ParsingStatusPayload` 增加 `model3d`；`ParseHandler` 在写事务外将快照原子落盘 `ObjectStore` 并在单个 `Db::write` 内提交 `item_snapshots`；新增 `tests/model3d.rs`（12 项覆盖六种格式、纯骨骼线框、四视图拼图、降级、畸形/超限拒绝与真库提交）。涉及 `crates/iw-parsing/{Cargo.toml,src/{model3d/**,contracts,engines,registry,classification,folder,settings,builtin,handler,lib}.rs,tests/{model3d,settings,classification,handler,builtin}.rs}`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-parsing --all-targets -- -D warnings` 0 警告；纯 Rust 套件全绿：`--test model3d` 12、`--test settings` 10、`--test classification` 14、`--test handler` 15、`--test office` 29、`--test registry` 17、`--test text_formats` 39、`--test chunking` 16、`--test builtin`（跳过 pdf/winrt）5、`--lib` 88/92 通过（仅 4 项 `pdf_render::tests::*` 及外部 `pdfium.dll`/`ffmpeg.exe`/WinRT OCR 套件因沙箱环境原生 DLL `0xC0000142` 未在此环境跑通，与本次改动无关）。
 
 - 2026-12-02：架构优化 Phase 2 收尾：新增 `ParsingStatusPayload`（typed ocr/asr + settings 以 `to_map()` 序列化保持 9 字段 snake_case），`build_parsing_status` 返回 typed 并保留 `build_parsing_status_value`；`iw-core` 的 parsing/whisper 状态直接消费 typed，删除两处 `serde_json::from_value`。涉及 `crates/iw-parsing/src/{builtin,lib}.rs`、`tests/builtin.rs`（仅签名适配）；验证：`cargo test -p iw-parsing` **311 passed**、workspace **1669 passed / 0 failed**。
 - 2026-12-02：架构优化 Phase 2：`settings.rs` 的 app_metadata 读取由 COUNT+SELECT 两条查询改为一次 `read_metadata`，保存走 `write_metadata`；缺失/损坏/未知版本回默认的语义不变。涉及 `crates/iw-parsing/src/settings.rs`；验证：`cargo test -p iw-parsing` **311 passed / 0 failed**、workspace **1668 passed / 0 failed**。

@@ -1,5 +1,8 @@
 import type { BridgeRuntime } from "../../bridge/types";
-import { buildAssetPreviewUrl } from "../../lib/assetUrl";
+import {
+  buildAssetPreviewUrl,
+  buildSnapshotPreviewUrl,
+} from "../../lib/assetUrl";
 import type {
   AgentPresentation,
   PresentationBlock,
@@ -193,7 +196,14 @@ function renderBlock(
                       resolved.assetPreview.assetId,
                       { thumb: true, label: resolved.title },
                     )
-                  : null;
+                  : resolved.snapshotPreview?.snapshotId
+                    ? buildSnapshotPreviewUrl(
+                        props.runtime,
+                        resolved.itemId,
+                        resolved.snapshotPreview.snapshotId,
+                        { thumb: true, label: resolved.title },
+                      )
+                    : null;
               return (
                 <button
                   key={entry.itemId}
@@ -342,14 +352,22 @@ function renderBlock(
           <div className="pres-gallery-grid">
             {block.media.map((entry) => {
               const asset = entry.resolved.assetPreview;
-              const imgUrl = asset?.assetId
-                ? buildAssetPreviewUrl(
+              const snapshot = entry.resolved.snapshotPreview;
+              const imgUrl = snapshot?.snapshotId
+                ? buildSnapshotPreviewUrl(
                     props.runtime,
                     entry.itemId,
-                    asset.assetId,
+                    snapshot.snapshotId,
                     { thumb: true, label: entry.resolved.title },
                   )
-                : null;
+                : asset?.assetId
+                  ? buildAssetPreviewUrl(
+                      props.runtime,
+                      entry.itemId,
+                      asset.assetId,
+                      { thumb: true, label: entry.resolved.title },
+                    )
+                  : null;
               return (
                 <button
                   key={entry.itemId}

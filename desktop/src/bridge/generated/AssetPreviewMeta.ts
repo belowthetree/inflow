@@ -2,6 +2,6 @@
 
 export type AssetPreviewMeta = { assetId: string, mimeType: string, originalName: string, sizeBytes: number, 
 /**
- * `image` | `audio` | `video` | `pdf` | `file`
+ * `image` | `audio` | `video` | `pdf` | `model3d` | `file`
  */
 previewKind: string, };

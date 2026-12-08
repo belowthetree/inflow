@@ -1,4 +1,8 @@
-import type { AssetPreviewMeta } from "../bridge/types";
+import type {
+  AssetPreviewMeta,
+  Model3dSummary,
+  SnapshotPreviewMeta,
+} from "../bridge/types";
 
 /** SQLite 校验并水合后的安全条目摘要（绝不含密码明文）。 */
 export interface VerifiedItemSummary {
@@ -15,6 +19,8 @@ export interface VerifiedItemSummary {
   securityLevel?: string | null;
   updatedAt?: string | null;
   assetPreview?: AssetPreviewMeta | null;
+  snapshotPreview?: SnapshotPreviewMeta | null;
+  modelSummary?: Model3dSummary | null;
 }
 
 export interface CalloutBlock {
@@ -213,6 +219,49 @@ function parseAssetPreview(raw: unknown): AssetPreviewMeta | null {
   return { assetId, mimeType, originalName, sizeBytes, previewKind };
 }
 
+function parseSnapshotPreview(raw: unknown): SnapshotPreviewMeta | null {
+  const map = asRecord(raw);
+  if (!map) return null;
+  const snapshotId = asString(map.snapshotId);
+  const role = asString(map.role);
+  const kind = asString(map.kind);
+  const mimeType = asString(map.mimeType);
+  const width = typeof map.width === "number" ? map.width : 0;
+  const height = typeof map.height === "number" ? map.height : 0;
+  const sizeBytes = typeof map.sizeBytes === "number" ? map.sizeBytes : 0;
+  if (!snapshotId || !role || !kind || !mimeType) {
+    return null;
+  }
+  return { snapshotId, role, kind, mimeType, width, height, sizeBytes };
+}
+
+function parseModel3dSummary(raw: unknown): Model3dSummary | null {
+  const map = asRecord(raw);
+  if (!map) return null;
+  const modelFormat = asString(map.modelFormat);
+  if (!modelFormat) return null;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const rawDims = Array.isArray(map.dimensions) && map.dimensions.length === 3
+    ? (map.dimensions.every((d) => typeof d === "number" && Number.isFinite(d))
+      ? [map.dimensions[0], map.dimensions[1], map.dimensions[2]] as [number, number, number]
+      : undefined)
+    : undefined;
+  return {
+    modelFormat,
+    meshCount: num(map.meshCount),
+    vertexCount: num(map.vertexCount),
+    triangleCount: num(map.triangleCount),
+    materialCount: num(map.materialCount),
+    textureCount: num(map.textureCount),
+    embeddedTextureCount: num(map.embeddedTextureCount),
+    boneCount: num(map.boneCount),
+    animationCount: num(map.animationCount),
+    dimensions: rawDims,
+    generator: asString(map.generator),
+    renderer: asString(map.renderer),
+  };
+}
+
 function parseVerifiedItem(raw: unknown, fallbackId?: string): VerifiedItemSummary | null {
   const map = asRecord(raw);
   if (!map) return null;
@@ -235,6 +284,8 @@ function parseVerifiedItem(raw: unknown, fallbackId?: string): VerifiedItemSumma
     securityLevel: asString(map.securityLevel) ?? null,
     updatedAt: asString(map.updatedAt) ?? null,
     assetPreview: parseAssetPreview(map.assetPreview),
+    snapshotPreview: parseSnapshotPreview(map.snapshotPreview),
+    modelSummary: parseModel3dSummary(map.modelSummary),
   };
 }
 

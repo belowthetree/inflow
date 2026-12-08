@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
-> 状态：**桌面 68 个数据 command + 2 个窗口 command 与 `iw-asset://` 受控资产协议已接入进程内 `IwCore`（2026-12-05）**；Search-First 改版新增搜索历史五命令（`commands/history.rs`）、受控本机资产缩略图与 Range 流式协议（`asset_protocol.rs`），并同步更新 CSP 与 111 个 ts-rs 生成类型。
+> 状态：**桌面 76 个数据 command + 8 个纯窗口 command（共 84 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；`asset_protocol.rs` 新增 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控路由提供 3D 模型视觉快照与 480px JPEG 缩略图，不新增 Tauri command，同步 136 个 ts-rs 生成类型。
 
 ## 职责与边界
 
@@ -19,7 +19,7 @@
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
-| `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]` 受控资产协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
+| `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
 | `desktop/src-tauri/src/commands/**` | 70 个 command 按域拆分（library/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
@@ -130,6 +130,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-08（3D 模型视觉快照受控协议）：`asset_protocol.rs` 新增 `AssetUriTarget::ItemSnapshot { item_id, snapshot_id, thumb }` 路由，匹配 `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]` 并委托 `IwCore::resolve_item_snapshot` 校验 UUID、条目存在且未软删除、快照归属与静态栅格图片 MIME 白名单，`?thumb=1` 复用 `IwCore::read_asset_thumbnail` 返回 480px JPEG 缩略图缓存；命令清单保持 84 条（76 数据 + 8 纯窗口）不变，不新增 command；`asset_protocol::tests` 新增快照 URI 解析与非法路由拒绝断言。涉及 `desktop/src-tauri/src/asset_protocol.rs`、`desktop/src-tauri/Cargo.lock`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows WebView2 中 `http://iw-asset.localhost/snapshot/...` 渲染待实机验收。
 
 - 2026-12-07（全局快捷键快速搜索浮窗）：新增预热透明窗口 `quick-search`（`quick-search.html`，`visible: false`）与最小权限 `capabilities/quick-search.json`；新增 `src/hotkey.rs`（快捷键白名单校验、`quick-search.json` 读写、Win32 `RegisterHotKey` 消息线程与双槽位原子重绑，零新增外部 crate，仅向既有 `windows = "0.62"` 增加 `Win32_UI_Input_KeyboardAndMouse`/`Win32_Graphics_Gdi`/`Win32_System_Threading` feature）与 `src/quick_search.rs`（光标所在屏工作区中间偏上 18% 锚点定位、锁定顶边动态高度钳制、180ms 失焦宽限自动隐藏、显式主窗口上下文移交）；`tray.rs` 保护 `quick-search` 关闭改隐藏并在托盘菜单增加「快速搜索」动态入口；`commands/window.rs` 新增 5 条纯窗口命令（契约 79 → 84 = 76 数据 + 8 纯窗口），同步 `lib.rs`、`tests/no_legacy_core.rs` 与 `docs/desktop-contract.md`。涉及 `desktop/src-tauri/{Cargo.toml,tauri.conf.json,capabilities/quick-search.json,src/{hotkey,quick_search,tray,lib,commands/window}.rs,tests/no_legacy_core.rs}`、`docs/{global-quick-search-design,desktop-contract,README,modules/desktop-tauri}.md`；验证：改动文件 `rustfmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows 桌面全局热键唤起、多屏 DPI 定位与透明浮窗焦点切换待实机验收。
 - 2026-12-07：应用图标改为扁平化双面片（用户确认的预览方案：前片蓝色方片 + 后片白色竖版长片，墨色圆角方块底）。新增矢量母版 `desktop/src-tauri/icons/icon.svg`（几何的唯一来源），由母版渲染 1024×1024 `icon-source.png` 后用 `npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png`；命令额外产出的 `icon.icns`、Store 图、64×64、Android / iOS 图未入库（与此前一致）。`tauri.conf.json`（浮窗仍为 96×96）、`capabilities/floating.json` 与 `build.rs` 未改。涉及 `desktop/src-tauri/icons/**`、`docs/ui-design-spec.md`、`docs/modules/{desktop-tauri,desktop-ui}.md`；验证：`cargo test --locked` **36 passed / 0 failed**（lib 29 + `no_legacy_core` 7）；`icon.ico` 含六档尺寸、32 px 缩放下两片面片可辨；exe 与安装包里的图标要等下一次 `run.bat build` 才会更新（未验证）。

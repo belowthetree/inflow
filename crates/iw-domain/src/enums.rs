@@ -98,6 +98,7 @@ info_enum! {
         Video => "video",
         File => "file",
         Folder => "folder",
+        Model3d => "model_3d",
         Other => "other",
     }
 }
@@ -117,6 +118,7 @@ info_enum! {
         Audio => "audio",
         Video => "video",
         Folder => "folder",
+        Model3d => "model_3d",
     }
 }
 
@@ -371,7 +373,7 @@ mod tests {
     fn item_type_values() {
         assert_values!(
             ItemType, "note", "document", "webpage", "image", "audio", "video", "file", "folder",
-            "other"
+            "model_3d", "other"
         );
     }
 
@@ -379,7 +381,7 @@ mod tests {
     fn item_format_values() {
         assert_values!(
             ItemFormat, "pdf", "word", "excel", "ppt", "html", "markdown", "json", "text", "image",
-            "audio", "video", "folder"
+            "audio", "video", "folder", "model_3d"
         );
     }
 
@@ -486,13 +488,14 @@ mod tests {
         assert_eq!(error.code(), crate::ErrorCode::ValidationError);
         assert_eq!(
             error.message(),
-            "item_type must be one of: note, document, webpage, image, audio, video, file, folder, other"
+            "item_type must be one of: note, document, webpage, image, audio, video, file, folder, model_3d, other"
         );
         assert_eq!(error.details()["field"], "item_type");
         assert_eq!(
             error.details()["allowed"],
             serde_json::json!([
-                "note", "document", "webpage", "image", "audio", "video", "file", "folder", "other"
+                "note", "document", "webpage", "image", "audio", "video", "file", "folder",
+                "model_3d", "other"
             ])
         );
     }

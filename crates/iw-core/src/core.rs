@@ -670,6 +670,14 @@ impl IwCore {
             };
             let mut item = library_item(&detail);
             item.has_secret = !vault::items_with_secret(connection, &[item_id])?.is_empty();
+            let item_snaps =
+                iw_storage::snapshots::latest_snapshots_for_items(connection, &[item_id])?;
+            if !item_snaps.is_empty() {
+                let mut slice = [item];
+                crate::asset_preview::apply_item_snapshots(&mut slice, &item_snaps);
+                let [enriched] = slice;
+                item = enriched;
+            }
             if detail.item().primary_type() == ItemType::Folder {
                 let folder_snaps =
                     iw_storage::folders::latest_snapshots_for_items(connection, &[item_id])?;
@@ -1200,10 +1208,17 @@ impl IwCore {
                 .filter(|detail| detail.item().primary_type() == ItemType::Folder)
                 .map(|detail| detail.item().id())
                 .collect();
-            let folder_snaps = iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let folder_snaps =
+                iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let item_snaps = iw_storage::snapshots::latest_snapshots_for_items(connection, &ids)?;
             let summaries: HashMap<ItemId, Option<String>> = details
                 .iter()
-                .map(|detail| (detail.item().id(), detail.item().summary().map(str::to_owned)))
+                .map(|detail| {
+                    (
+                        detail.item().id(),
+                        detail.item().summary().map(str::to_owned),
+                    )
+                })
                 .collect();
             let mut projected: Vec<LibraryItem> = details
                 .iter()
@@ -1214,6 +1229,7 @@ impl IwCore {
                 })
                 .collect();
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
+            crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
             Ok(projected)
         })
     }
@@ -1307,10 +1323,18 @@ impl IwCore {
                 .filter(|detail| detail.item().primary_type() == ItemType::Folder)
                 .map(|detail| detail.item().id())
                 .collect();
-            let folder_snaps = iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let folder_snaps =
+                iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let item_snaps =
+                iw_storage::snapshots::latest_snapshots_for_items(connection, &ordered)?;
             let summaries: HashMap<ItemId, Option<String>> = details
                 .iter()
-                .map(|detail| (detail.item().id(), detail.item().summary().map(str::to_owned)))
+                .map(|detail| {
+                    (
+                        detail.item().id(),
+                        detail.item().summary().map(str::to_owned),
+                    )
+                })
                 .collect();
             let mut by_id: HashMap<ItemId, ItemDetail> = details
                 .into_iter()
@@ -1327,6 +1351,7 @@ impl IwCore {
                 })
                 .collect();
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
+            crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
             Ok(projected)
         })?;
         self.record_search_event(query, filters);
@@ -1366,10 +1391,17 @@ impl IwCore {
                 .filter(|detail| detail.item().primary_type() == ItemType::Folder)
                 .map(|detail| detail.item().id())
                 .collect();
-            let folder_snaps = iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let folder_snaps =
+                iw_storage::folders::latest_snapshots_for_items(connection, &folder_ids)?;
+            let item_snaps = iw_storage::snapshots::latest_snapshots_for_items(connection, &ids)?;
             let summaries: HashMap<ItemId, Option<String>> = details
                 .iter()
-                .map(|detail| (detail.item().id(), detail.item().summary().map(str::to_owned)))
+                .map(|detail| {
+                    (
+                        detail.item().id(),
+                        detail.item().summary().map(str::to_owned),
+                    )
+                })
                 .collect();
             let mut projected: Vec<LibraryItem> = details
                 .iter()
@@ -1380,6 +1412,7 @@ impl IwCore {
                 })
                 .collect();
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
+            crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
             Ok(projected)
         })
     }
@@ -1436,6 +1469,14 @@ impl IwCore {
             };
             let mut item = library_item(&detail);
             item.has_secret = !vault::items_with_secret(connection, &[item_id])?.is_empty();
+            let item_snaps =
+                iw_storage::snapshots::latest_snapshots_for_items(connection, &[item_id])?;
+            if !item_snaps.is_empty() {
+                let mut slice = [item];
+                crate::asset_preview::apply_item_snapshots(&mut slice, &item_snaps);
+                let [enriched] = slice;
+                item = enriched;
+            }
             if detail.item().primary_type() == ItemType::Folder {
                 let folder_snaps =
                     iw_storage::folders::latest_snapshots_for_items(connection, &[item_id])?;
@@ -2204,6 +2245,12 @@ fn guess_mime_type(file_name: &str) -> Option<&'static str> {
         "webm" => "video/webm",
         "avi" => "video/x-msvideo",
         "wmv" => "video/x-ms-wmv",
+        "fbx" => "model/vnd.autodesk.fbx",
+        "glb" => "model/gltf-binary",
+        "gltf" => "model/gltf+json",
+        "obj" => "model/obj",
+        "stl" => "model/stl",
+        "3mf" => "model/3mf",
         _ => return None,
     })
 }
@@ -2218,6 +2265,11 @@ fn infer_item_type(mime_type: &str) -> ItemType {
     }
     if mime_type.starts_with("video/") {
         return ItemType::Video;
+    }
+    if mime_type.starts_with("model/")
+        || mime_type == "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+    {
+        return ItemType::Model3d;
     }
     if mime_type.starts_with("text/")
         || mime_type == "application/pdf"
@@ -2300,6 +2352,9 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         has_secret: false,
         save_mode: save_mode(detail),
         asset_preview: crate::asset_preview::best_asset_preview(detail.assets()),
+        snapshot_preview: None,
+        snapshots: None,
+        model_summary: None,
         folder_summary: None,
         created_at: item.created_at(),
         updated_at: item.updated_at(),

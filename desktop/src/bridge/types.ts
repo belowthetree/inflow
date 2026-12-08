@@ -37,6 +37,7 @@ export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
   image: "图片",
   audio: "音频",
   video: "视频",
+  model_3d: "3D 模型",
   file: "文件",
   folder: "文件夹",
   other: "其他",
@@ -76,6 +77,7 @@ export const FORMAT_LABELS: Record<string, string> = {
   image: "图片",
   audio: "音频",
   video: "视频",
+  model_3d: "3D 模型",
   folder: "文件夹",
 };
 
@@ -95,6 +97,7 @@ export const FOLDER_FAMILY_LABELS: Record<string, string> = {
   data: "数据",
   image: "图片",
   media: "音视频",
+  model3d: "3D 模型",
   archive: "压缩包",
   other: "其他",
 };
@@ -134,6 +137,9 @@ export const DEFAULT_PARSING_SETTINGS: ParsingSettings = {
   asrModel: "",
   asrLanguage: "zh",
   fasterWhisperModel: "base",
+  modelRenderer: "auto",
+  modelSnapshotSize: "640",
+  modelSnapshotViews: "single",
 };
 
 /** 浏览器 Mock 的解析状态默认值；真实状态只由核心返回。 */
@@ -150,6 +156,12 @@ export const DEFAULT_PARSING_STATUS: ParsingStatus = {
     engine: "mock",
     available: false,
     detail: "浏览器预览没有语音转写引擎",
+  },
+  model3d: {
+    mode: "auto",
+    engine: "builtin-software",
+    available: true,
+    detail: "内置纯 Rust 软渲染器（640px，2× SSAA）",
   },
 };
 

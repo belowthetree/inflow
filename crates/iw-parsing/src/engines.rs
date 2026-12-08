@@ -5,8 +5,14 @@
 //! capabilities. Implementations must return stable `IwError` codes and must not
 //! include absolute paths, command secrets or untrusted stderr verbatim.
 
+use std::time::Duration;
+
+use iw_domain::models::JsonMap;
 use iw_domain::validate::normalize_mime_type;
-use iw_domain::{IwError, Result};
+use iw_domain::{limits, IwError, Result};
+
+use crate::contracts::ParseInput;
+use crate::model3d::scene::ModelScene;
 
 /// OCR over an in-memory encoded image.
 pub trait OcrEngine: Send + Sync {
@@ -90,6 +96,59 @@ pub trait Transcriber: Send + Sync {
     fn name(&self) -> &str;
     fn available(&self) -> bool;
     fn transcribe(&self, input: TranscribeInput<'_>) -> Result<String>;
+}
+
+/// Configuration for rendering visual snapshots of a parsed 3D model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRenderOptions {
+    pub width: u32,
+    pub height: u32,
+    pub supersample: u8,
+    pub generate_contact_sheet: bool,
+    pub max_triangles: usize,
+    pub timeout: Duration,
+}
+
+impl Default for SnapshotRenderOptions {
+    fn default() -> Self {
+        Self {
+            width: limits::DEFAULT_MODEL_SNAPSHOT_EDGE,
+            height: limits::DEFAULT_MODEL_SNAPSHOT_EDGE,
+            supersample: 2,
+            generate_contact_sheet: false,
+            max_triangles: limits::MAX_MODEL_RENDER_TRIANGLES,
+            timeout: Duration::from_secs(limits::DEFAULT_MODEL_RENDER_TIMEOUT_SECONDS),
+        }
+    }
+}
+
+/// One rendered image snapshot returned by a [`ModelSnapshotRenderer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedSnapshot {
+    pub role: String,
+    pub kind: String,
+    pub image_bytes: Vec<u8>,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub metadata: JsonMap,
+}
+
+/// Offscreen 3D model snapshot rendering boundary.
+///
+/// Built-in [`crate::model3d::software_renderer::SoftwareModelRenderer`] renders
+/// directly from [`ModelScene`] with zero GPU/CLI dependencies; future external
+/// engines (e.g. `f3d` / `blender`) can implement this same trait and inspect
+/// `raw_input`.
+pub trait ModelSnapshotRenderer: Send + Sync {
+    fn name(&self) -> &str;
+    fn available(&self) -> bool;
+    fn render_snapshots(
+        &self,
+        scene: &ModelScene,
+        raw_input: Option<&ParseInput>,
+        options: &SnapshotRenderOptions,
+    ) -> Result<Vec<RenderedSnapshot>>;
 }
 
 #[cfg(test)]

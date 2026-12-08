@@ -51,10 +51,11 @@ fn downgrade_to_v1(path: &std::path::Path) {
              DROP TABLE IF EXISTS search_history;
              DROP TABLE IF EXISTS folder_entries;
              DROP TABLE IF EXISTS folder_snapshots;
+             DROP TABLE IF EXISTS item_snapshots;
              DROP TABLE locks;
              PRAGMA user_version = 1;",
         )
-        .expect("drop v2/v3/v4/v5/v6/v7/v8 additions and restore version 1");
+        .expect("drop v2..v9 additions and restore version 1");
 }
 
 fn persisted_version(db: &Db) -> i32 {
@@ -69,7 +70,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -252,10 +253,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 8);
+        assert_eq!(db.schema_version(), 9);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), 9);
     assert!(
         db.read(|connection| {
             connection
@@ -302,7 +303,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 8);
+    assert_eq!(persisted_version(&db), 9);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -325,7 +326,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
                          name LIKE 'pipeline_%' OR name IN (
                              'item_relations', 'narratives', 'narrative_items',
                              'entity_embeddings', 'item_vectors', 'secrets', 'search_history',
-                             'folder_snapshots', 'folder_entries'
+                             'folder_snapshots', 'folder_entries', 'item_snapshots'
                          )
                      )",
                     [],
@@ -333,8 +334,8 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
                 )
                 .map_err(|error| iw_domain::IwError::storage(error.to_string()))
         })
-        .expect("v2/v3/v4/v5/v6/v7/v8 tables after migration");
-    assert_eq!(additions, 12);
+        .expect("v2..v9 tables after migration");
+    assert_eq!(additions, 13);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 }
@@ -361,7 +362,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 8);
+    assert_eq!(persisted_version(&db), 9);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -622,7 +623,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 8);
+    assert_eq!(persisted_version(&db), 9);
 
     let page = db
         .read(|conn| iw_storage::search_history::list_page(conn, None, 20, 0))
@@ -657,7 +658,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 8);
+    assert_eq!(persisted_version(&db), 9);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -706,4 +707,62 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
         })
         .expect("cascade counts");
     assert_eq!(counts, (0, 0));
+}
+
+#[test]
+fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS item_snapshots;
+             PRAGMA user_version = 8;",
+        )
+        .expect("simulate v8 db");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
+    assert_eq!(persisted_version(&db), 9);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let item_id = "55555555-5555-4555-8555-555555555555";
+    let sha = "a".repeat(64);
+    let key = format!("aa/aa/{sha}");
+    db.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at, format)
+             VALUES ('{item_id}', 'hero.fbx', 'model_3d', 'normal', 'local_only', 1, 1, 1, 'model_3d');
+             INSERT INTO item_snapshots (
+                 id, item_id, revision, role, kind, object_key, sha256,
+                 mime_type, width, height, size_bytes, meta_json, created_at
+             ) VALUES (
+                 '66666666-6666-4666-8666-666666666666', '{item_id}', 1, 'primary', 'model_3d',
+                 '{key}', '{sha}', 'image/png', 640, 640, 2048, '{{}}', 1
+             );"
+        ))
+        .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("seed model snapshot");
+
+    db.write(|tx| {
+        tx.execute("DELETE FROM items WHERE id = ?1", [item_id])
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("delete item");
+
+    let count: i64 = db
+        .read(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM item_snapshots", [], |row| row.get(0))
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("count snapshots");
+    assert_eq!(count, 0);
 }
