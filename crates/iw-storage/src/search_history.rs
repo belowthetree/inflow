@@ -375,7 +375,9 @@ pub fn list_page(
         )
         .with_detail("max", MAX_SEARCH_HISTORY_LIMIT));
     }
-    let filter = query_filter.map(str::trim).filter(|value| !value.is_empty());
+    let filter = query_filter
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let mut entries = Vec::new();
     let total: i64 = if let Some(filter_text) = filter {
         let escaped = escape_like(filter_text);
@@ -435,11 +437,7 @@ pub fn list_page(
 }
 
 /// Pin or unpin one search history entry.
-pub fn set_pinned(
-    tx: &Transaction<'_>,
-    id: &str,
-    pinned: bool,
-) -> Result<SearchHistoryRecord> {
+pub fn set_pinned(tx: &Transaction<'_>, id: &str, pinned: bool) -> Result<SearchHistoryRecord> {
     let id = normalize_history_id(id)?;
     let updated = tx
         .execute(
@@ -508,8 +506,7 @@ pub fn clear_entries(tx: &Transaction<'_>, include_pinned: bool) -> Result<u64> 
         .map_err(|error| storage_error("failed to read sessions to clear", &error))?;
     let mut session_ids = Vec::new();
     for row in rows {
-        session_ids
-            .push(row.map_err(|error| storage_error("failed to read session id", &error))?);
+        session_ids.push(row.map_err(|error| storage_error("failed to read session id", &error))?);
     }
     drop(statement);
 

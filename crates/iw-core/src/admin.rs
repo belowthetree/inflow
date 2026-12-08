@@ -169,6 +169,7 @@ impl IwCore {
     pub fn retry_job(&self, job_id: &str) -> Result<Value> {
         let job_id = JobId::parse(job_id, "job_id")?;
         let job = JobQueue::new(self.db_handle()).retry(job_id, true, utc_now())?;
+        self.notify_worker();
         Ok(job_json(&job))
     }
 

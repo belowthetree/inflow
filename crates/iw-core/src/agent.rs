@@ -666,7 +666,15 @@ impl AgentRuntime {
         limit: u32,
         confirmed_tools: &BTreeSet<String>,
     ) -> Result<AgentRunStartedWire> {
-        self.start_internal(question, session_id, mode, limit, confirmed_tools, false, None)
+        self.start_internal(
+            question,
+            session_id,
+            mode,
+            limit,
+            confirmed_tools,
+            false,
+            None,
+        )
     }
 
     pub(crate) fn start_desktop(
@@ -753,7 +761,9 @@ impl AgentRuntime {
                 .unwrap_or("hybrid");
             let history_filters = iw_storage::search_history::SearchHistoryFilters {
                 category: search_context.and_then(|ctx| ctx.category.clone()),
-                tags: search_context.map(|ctx| ctx.tags.clone()).unwrap_or_default(),
+                tags: search_context
+                    .map(|ctx| ctx.tags.clone())
+                    .unwrap_or_default(),
                 format: search_context.and_then(|ctx| ctx.format.clone()),
                 updated_after: None,
                 updated_before: None,

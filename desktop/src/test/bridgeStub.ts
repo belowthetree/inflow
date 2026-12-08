@@ -14,6 +14,8 @@ import {
   DEFAULT_MODEL_SETTINGS,
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
+  DEFAULT_WATCH_RUNTIME_STATUS,
+  DEFAULT_WATCH_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "../bridge/types";
 
@@ -662,6 +664,52 @@ export function createBridgeStub(
         conflictMessage: null,
         defaultShortcut: "Alt+Space",
       })),
+    getWatchSettings: vi
+      .fn<DesktopBridge["getWatchSettings"]>()
+      .mockResolvedValue({ ...DEFAULT_WATCH_SETTINGS }),
+    updateWatchSettings: vi
+      .fn<DesktopBridge["updateWatchSettings"]>()
+      .mockImplementation(async (settings) => ({
+        ...settings,
+        extraIgnorePatterns: [...settings.extraIgnorePatterns],
+      })),
+    getWatchStatus: vi
+      .fn<DesktopBridge["getWatchStatus"]>()
+      .mockResolvedValue({ ...DEFAULT_WATCH_RUNTIME_STATUS }),
+    setItemWatchMode: vi
+      .fn<DesktopBridge["setItemWatchMode"]>()
+      .mockImplementation(async (input) => ({
+        id: input.itemId,
+        title: "测试条目",
+        primaryType: "document",
+        content: "测试正文",
+        tags: [],
+        source: { kind: "file", label: "demo.md", location: "E:\\demo.md" },
+        securityLevel: "normal",
+        cloudPolicy: "local_only",
+        hasSecret: false,
+        saveMode: "reference",
+        watchStatus: {
+          watchMode: input.watchMode,
+          status: "active",
+          driveKind: "fixed",
+          effectiveEnabled: input.watchMode !== "disabled",
+        },
+        createdAt: "2026-01-02T03:04:05.000Z",
+        updatedAt: "2026-01-02T03:04:05.000Z",
+        revision: 1,
+      })),
+    reconcileWatchedNow: vi
+      .fn<DesktopBridge["reconcileWatchedNow"]>()
+      .mockResolvedValue({
+        checkedTargets: 0,
+        enqueuedFiles: 0,
+        enqueuedFolders: 0,
+        unchangedSkipped: 0,
+        missingDetected: 0,
+        cloudPlaceholdersSkipped: 0,
+        deferredByPower: 0,
+      }),
   };
   return { ...defaults, ...overrides };
 }

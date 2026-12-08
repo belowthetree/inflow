@@ -32,7 +32,7 @@ pub use queue::{
     LEASE_EXPIRED_MESSAGE, MAX_LEASE_SECONDS,
 };
 pub use worker::{
-    HandlerRegistry, JobFailure, JobHandler, JobResult, Worker, WorkerPool, WorkerPoolConfig,
-    DEFAULT_POLL_INTERVAL, MAX_POLL_INTERVAL, MAX_WORKER_COUNT, MIN_POLL_INTERVAL,
-    WORKER_LOCK_NAME,
+    HandlerRegistry, JobExecutionHook, JobFailure, JobHandler, JobResult, Worker, WorkerPool,
+    WorkerPoolConfig, WorkerWakeup, DEFAULT_IDLE_POLL_CAP, DEFAULT_POLL_INTERVAL,
+    MAX_POLL_INTERVAL, MAX_WORKER_COUNT, MIN_POLL_INTERVAL, WORKER_LOCK_NAME,
 };

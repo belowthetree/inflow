@@ -78,9 +78,13 @@ import type {
   SearchHistoryEntry,
   SearchHistoryPage,
   SearchItemsResult,
+  SetItemWatchModeInput,
   StorageSettings,
   UpdateItemInput,
   UpdateSecretInput,
+  WatchReconcileResult,
+  WatchRuntimeStatus,
+  WatchSettings,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -446,6 +450,16 @@ export interface DesktopBridge {
   updateQuickSearchSettings(
     input: QuickSearchSettingsInput,
   ): Promise<QuickSearchSettings>;
+  /** 读取外部文件/文件夹监控与节能配置。 */
+  getWatchSettings(): Promise<WatchSettings>;
+  /** 校验、持久化并热生效外部监控与节能配置。 */
+  updateWatchSettings(settings: WatchSettings): Promise<WatchSettings>;
+  /** 读取外部监控实时状态（电源档位、OS 监听句柄数、各态目标计数）。 */
+  getWatchStatus(): Promise<WatchRuntimeStatus>;
+  /** 为单个外部文件或文件夹条目设置独立监控模式（inherit/enabled/disabled）。 */
+  setItemWatchMode(input: SetItemWatchModeInput): Promise<LibraryItem>;
+  /** 立即对所有已启用监控的外部文件与文件夹执行一次对账检查。 */
+  reconcileWatchedNow(): Promise<WatchReconcileResult>;
 }
 
 /**

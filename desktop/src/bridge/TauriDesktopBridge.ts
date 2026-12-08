@@ -82,9 +82,13 @@ import type {
   SearchHistoryEntry,
   SearchHistoryPage,
   SearchItemsResult,
+  SetItemWatchModeInput,
   StorageSettings,
   UpdateItemInput,
   UpdateSecretInput,
+  WatchReconcileResult,
+  WatchRuntimeStatus,
+  WatchSettings,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -604,6 +608,26 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<QuickSearchSettings>("update_quick_search_settings", {
       input,
     });
+  }
+
+  async getWatchSettings(): Promise<WatchSettings> {
+    return this.call<WatchSettings>("get_watch_settings");
+  }
+
+  async updateWatchSettings(settings: WatchSettings): Promise<WatchSettings> {
+    return this.call<WatchSettings>("update_watch_settings", { settings });
+  }
+
+  async getWatchStatus(): Promise<WatchRuntimeStatus> {
+    return this.call<WatchRuntimeStatus>("get_watch_status");
+  }
+
+  async setItemWatchMode(input: SetItemWatchModeInput): Promise<LibraryItem> {
+    return this.call<LibraryItem>("set_item_watch_mode", { input });
+  }
+
+  async reconcileWatchedNow(): Promise<WatchReconcileResult> {
+    return this.call<WatchReconcileResult>("reconcile_watched_now");
   }
 
   private async call<T>(

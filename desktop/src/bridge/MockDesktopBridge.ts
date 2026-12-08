@@ -94,9 +94,13 @@ import type {
   SearchHistoryFilters,
   SearchHistoryPage,
   SearchItemsResult,
+  SetItemWatchModeInput,
   StorageSettings,
   UpdateItemInput,
   UpdateSecretInput,
+  WatchReconcileResult,
+  WatchRuntimeStatus,
+  WatchSettings,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -104,6 +108,7 @@ import type {
 import {
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
+  DEFAULT_WATCH_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "./types";
 import pipelineDefinitionsFixture from "../test/fixtures/pipeline-definitions.json";
@@ -326,6 +331,10 @@ export class MockDesktopBridge implements DesktopBridge {
    */
   private narratives: NarrativeSummary[] = [];
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
+  private watchSettings: WatchSettings = {
+    ...DEFAULT_WATCH_SETTINGS,
+    extraIgnorePatterns: [...DEFAULT_WATCH_SETTINGS.extraIgnorePatterns],
+  };
   private pipelineSettings: PipelineSettings = defaultPipelineSettings();
   private whisperStatus: WhisperModelStatus = { ...DEFAULT_WHISPER_MODEL_STATUS };
   private providers: ModelProviderInput[] = [];
@@ -2806,6 +2815,143 @@ export class MockDesktopBridge implements DesktopBridge {
     return { ...this.quickSearchSettings };
   }
 
+  async getWatchSettings(): Promise<WatchSettings> {
+    await this.wait();
+    return {
+      ...this.watchSettings,
+      extraIgnorePatterns: [...this.watchSettings.extraIgnorePatterns],
+    };
+  }
+
+  async updateWatchSettings(settings: WatchSettings): Promise<WatchSettings> {
+    await this.wait();
+    if (
+      settings.batteryPauseThresholdPercent < 5 ||
+      settings.batteryPauseThresholdPercent > 80
+    ) {
+      throw new DesktopBridgeError(
+        "低电量暂停阈值必须在 5%–80% 之间。",
+        "validation_error",
+        { field: "battery_pause_threshold_percent" },
+      );
+    }
+    if (settings.debounceSeconds < 1 || settings.debounceSeconds > 300) {
+      throw new DesktopBridgeError(
+        "防抖静默时间必须在 1–300 秒之间。",
+        "validation_error",
+        { field: "debounce_seconds" },
+      );
+    }
+    this.watchSettings = {
+      ...settings,
+      extraIgnorePatterns: settings.extraIgnorePatterns
+        .map((p) => p.trim())
+        .filter(Boolean),
+    };
+    return this.getWatchSettings();
+  }
+
+  async getWatchStatus(): Promise<WatchRuntimeStatus> {
+    await this.wait();
+    const activeTargets = this.items.filter(
+      (item) =>
+        (item.source.kind === "file" || item.source.kind === "folder") &&
+        this.isMockTargetEnabled(item),
+    ).length;
+    return {
+      running: false,
+      enabled: this.watchSettings.enabled,
+      powerProfile: "ac",
+      onAc: true,
+      energySaver: false,
+      osHandleCount: 0,
+      activeTargets,
+      deferredTargets: 0,
+      throttledTargets: 0,
+      missingTargets: 0,
+      cloudPlaceholderTargets: 0,
+      truncatedTargets: 0,
+    };
+  }
+
+  async setItemWatchMode(input: SetItemWatchModeInput): Promise<LibraryItem> {
+    await this.wait();
+    const mode = input.watchMode.trim().toLowerCase();
+    if (mode !== "inherit" && mode !== "enabled" && mode !== "disabled") {
+      throw new DesktopBridgeError("未知的监控模式。", "validation_error", {
+        field: "watch_mode",
+      });
+    }
+    const index = this.items.findIndex((item) => item.id === input.itemId);
+    if (index < 0) {
+      throw new DesktopBridgeError("条目不存在或已被删除。", "item_not_found");
+    }
+    const current = this.items[index];
+    if (current.source.kind !== "file" && current.source.kind !== "folder") {
+      throw new DesktopBridgeError(
+        "只有外部文件或文件夹条目支持变更监控。",
+        "validation_error",
+        { field: "item_id" },
+      );
+    }
+    const effectiveEnabled =
+      this.watchSettings.enabled &&
+      (mode === "enabled" ||
+        (mode === "inherit" && this.isMockInheritEnabled(current)));
+    const updated: LibraryItem = {
+      ...current,
+      watchStatus: {
+        watchMode: mode,
+        status: current.watchStatus?.status ?? "active",
+        driveKind: current.watchStatus?.driveKind ?? "fixed",
+        effectiveEnabled,
+        lastSyncedAt: current.watchStatus?.lastSyncedAt,
+      },
+    };
+    this.items[index] = updated;
+    return cloneItem(updated);
+  }
+
+  async reconcileWatchedNow(): Promise<WatchReconcileResult> {
+    await this.wait();
+    const checkedTargets = this.items.filter(
+      (item) =>
+        (item.source.kind === "file" || item.source.kind === "folder") &&
+        this.isMockTargetEnabled(item),
+    ).length;
+    return {
+      checkedTargets,
+      enqueuedFiles: 0,
+      enqueuedFolders: 0,
+      unchangedSkipped: checkedTargets,
+      missingDetected: 0,
+      cloudPlaceholdersSkipped: 0,
+      deferredByPower: 0,
+    };
+  }
+
+  private isMockInheritEnabled(item: LibraryItem): boolean {
+    if (item.source.kind === "folder") {
+      return this.watchSettings.watchFolders;
+    }
+    if (item.source.kind === "file") {
+      return item.saveMode === "reference"
+        ? this.watchSettings.watchReferenceFiles
+        : this.watchSettings.watchManagedFiles;
+    }
+    return false;
+  }
+
+  private isMockTargetEnabled(item: LibraryItem): boolean {
+    if (!this.watchSettings.enabled) {
+      return false;
+    }
+    const mode = item.watchStatus?.watchMode ?? "inherit";
+    if (mode === "disabled") return false;
+    if (mode === "enabled") return true;
+    return this.isMockInheritEnabled(item);
+  }
+
   private nextId(): string {
     this.sequence += 1;
     const random =
@@ -3163,6 +3309,7 @@ function cloneItem(item: LibraryItem): LibraryItem {
     ...item,
     tags: [...item.tags],
     source: { ...item.source },
+    ...(item.watchStatus ? { watchStatus: { ...item.watchStatus } } : {}),
   };
 }
 

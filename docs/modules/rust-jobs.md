@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §12（后台任务系统）
 > 覆盖代码：`crates/iw-jobs/`
-> 状态：**M2 队列已交付；parse/embed/memory/process_pipeline 均已接入 core（2026-11-30）**。core 每 pass 注册全部七类 handler；流水线工序的独立结果/日志见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**M2 队列已交付；2026-12-08 落地事件驱动唤醒与节能执行钩子**（`WorkerWakeup` + `JobExecutionHook` + 30s 自适应空闲休眠，消除 500ms 空闲轮询）。core 每 pass 注册全部七类 handler；流水线工序的独立结果/日志见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,13 +17,13 @@
 | 路径 | 作用 |
 | --- | --- |
 | `src/models.rs` | `Job`/`JobParts`/`EnqueueResult`/`JobCounts`/`JobListQuery` 与 subject、数值、时间校验 |
-| `src/repository.rs` | jobs 参数化 SQL、条件状态更新、行映射、六状态聚合 |
-| `src/queue.rs` | `JobQueue`：入队、领取、租约、重试、取消、恢复与事务边界 |
+| `src/repository.rs` | jobs 参数化 SQL、条件状态更新、行映射、六状态聚合、`next_due_retry_at` 与 `peek_next_ready_priority` |
+| `src/queue.rs` | `JobQueue`：入队、领取、租约、重试、取消、恢复、到期重试与队首优先级探测及事务边界 |
 | `src/locks.rs` | `ProcessLock`：命名锁、过期接管、fencing token、续期/释放 |
-| `src/worker.rs` | `JobHandler`/`HandlerRegistry`/`Worker`/`WorkerPool` 与配置 |
-| `tests/queue.rs` | 30 个队列集成测试 |
+| `src/worker.rs` | `JobHandler`/`HandlerRegistry`/`WorkerWakeup`/`JobExecutionHook`/`Worker`/`WorkerPool` 与配置（默认 30s 自适应空闲上限） |
+| `tests/queue.rs` | 31 个队列集成测试 |
 | `tests/locks.rs` | 14 个命名锁测试 |
-| `tests/worker.rs` | 16 个 handler/worker/pool 测试 |
+| `tests/worker.rs` | 17 个 handler/worker/pool 与事件唤醒测试 |
 | `tests/concurrent.rs` | 3 个真实多进程与 kill 恢复测试 |
 
 ## 当前实现
@@ -50,8 +50,9 @@
 - `HandlerRegistry` 每个 `JobType` 最多一个 handler，重复注册 `duplicate_tool`。`JobHandler::execute(job, queue)` 可上报进度或取消。
 - `Worker::process_next/process_job/run` 先回收过期租约；process_job 重读数据库，只有 running 才执行，其他状态原样返回。成功 `succeed(100)`，失败按 `JobFailure.retryable` 写入。
 - 缺 handler 返回非重试 `unsupported_operation`，内存 details 带 `handler=missing` 与 `job_type`，持久化 message 包含类型。handler panic 映射为可重试 `internal_error`，不泄露 panic payload，不让 job 永远 running。
-- `WorkerPool::start` 先取得 `jobs.worker` 锁，再启动固定 1–64 个 worker loop 和 heartbeat（lease/3）；每轮校验 owner+token，丢失即停。stop 设置标记、唤醒、join、release；Drop 尽力 stop。
-- `WorkerPoolConfig` 校验 worker_count、lease 和 1ms–1h poll。线程创建失败会回滚并释放锁；线程内另有 catch_unwind 边界。
+- `WorkerPool::start`（及 `start_with_hooks`）先取得 `jobs.worker` 锁，再启动固定 1–64 个 worker loop 和 heartbeat（lease/3）；每轮校验 owner+token，丢失即停。stop 设置标记、唤醒、join、release；Drop 尽力 stop。
+- **事件驱动空闲休眠与执行钩子（2026-12-08）**：`WorkerWakeup` 基于代数计数 `Mutex<u64> + Condvar` 实现零丢失唤醒（唤醒先于进入休眠也能立即醒来）；队列为空时，worker 按 `min(next_due_retry_at, idle_poll_cap)` 长休眠（默认 `DEFAULT_IDLE_POLL_CAP = 30s`），取代历史固定 500ms 轮询，空闲 SQLite 唤醒频率下降 >98%；新任务入队由调用方触发 `wakeup.notify()` 毫秒级拉起执行。`JobExecutionHook` 提供 `defer_before_claim(next_priority)`（配合 `peek_next_ready_priority` 实现前台交互让路与电池省电延后）、`before_job(job)`（返回 RAII 守卫，供上层对低优自动监控任务启用 Win32 EcoQoS）与 `after_job(job, succeeded)`（用于结算 `dirty_while_running` 标志）。
+- `WorkerPoolConfig` 校验 worker_count、lease 和 1ms–1h poll（默认 30s）。线程创建失败会回滚并释放锁；线程内另有 catch_unwind 边界。
 
 ## 不变量与安全约束
 
@@ -79,13 +80,15 @@
 | models 内联 | 7 | subject、文本/数值/时间、查询、六状态 |
 | `tests/queue.rs` | 31 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争/active item job 检测 |
 | `tests/locks.rs` | 14 | 首锁、拒绝、续期、接管、旧 owner 失效、Drop、边界、并发唯一赢家 |
-| `tests/worker.rs` | 16 | handler 映射、进度/取消/panic、run、pool 配置、第二 pool、实际两 loop |
+| `tests/worker.rs` | 17 | handler 映射、进度/取消/panic、run、pool 配置、第二 pool、实际两 loop、长空闲休眠期间 `WorkerWakeup` 即时唤醒 |
 | `tests/concurrent.rs` | 3 | 两独立子进程 20 job 各一次；handler 内 kill 后 reclaim 完成；持锁 pool kill 后 token=2 接管 |
-| 合计 | **70** | **70 passed / 0 failed / 0 ignored**（主代理复跑） |
+| 合计 | **72** | **72 passed / 0 failed / 0 ignored**（2026-12-08 复跑） |
 
 全 workspace 2026-11-30 **1605 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过（含多进程子进程重复输出 3 条既有口径）。
 
 ## 变更记录
+
+- 2026-12-08（事件驱动唤醒与节能执行钩子）：消除 `WorkerPool` 历史固定 500ms 空闲轮询。`repository.rs` / `queue.rs` 新增 `next_due_retry_at` 与 `peek_next_ready_priority`；`worker.rs` 将默认空闲上限改为 `DEFAULT_IDLE_POLL_CAP = 30s`、新增代数计数 `WorkerWakeup`（`Condvar` 即时唤醒，绝不漏唤醒）与 `JobExecutionHook`（`defer_before_claim` / `before_job` RAII 守卫 / `after_job`）及 `WorkerPool::start_with_hooks`，供 `iw-core` 接入 Win32 EcoQoS、前台让路与 `dirty_while_running` 回环；`tests/worker.rs` 新增 `event_driven_wakeup_executes_job_immediately_during_long_idle_sleep`。涉及 `crates/iw-jobs/{src/{repository,queue,worker,lib}.rs,tests/worker.rs}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-jobs --all-targets -- -D warnings` 0 警告、`cargo test -p iw-jobs` **72 passed / 0 failed**（lib 7 + concurrent 3 + locks 14 + queue 31 + worker 17）。
 
 - 2026-12-01：新增 `JobQueue::has_active_item_job(tx, item_id, job_type)`（queued/running/retry_wait），供 core 的云端默认迁移判断是否补跑 pipeline；不改变任务表结构或幂等语义。涉及 `crates/iw-jobs/src/queue.rs`、`tests/queue.rs`；验证：`iw-jobs` **31 passed**，全 workspace **1647 passed**。
 - 2026-11-30：新增 item 任务类型 `process_pipeline`，默认幂等键与 allowed 列表同步；core 注册真实 PipelineHandler，priority=-2 保证解析/嵌入优先。涉及 `crates/iw-domain/`、`crates/iw-jobs/src/queue.rs`、`crates/iw-core/`；验证：全 workspace **1605 passed**，流水线自身 **97 passed**。

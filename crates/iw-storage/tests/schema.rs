@@ -52,10 +52,11 @@ fn downgrade_to_v1(path: &std::path::Path) {
              DROP TABLE IF EXISTS folder_entries;
              DROP TABLE IF EXISTS folder_snapshots;
              DROP TABLE IF EXISTS item_snapshots;
+             DROP TABLE IF EXISTS watch_targets;
              DROP TABLE locks;
              PRAGMA user_version = 1;",
         )
-        .expect("drop v2..v9 additions and restore version 1");
+        .expect("drop v2..v10 additions and restore version 1");
 }
 
 fn persisted_version(db: &Db) -> i32 {
@@ -70,7 +71,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -253,10 +254,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 9);
+        assert_eq!(db.schema_version(), 10);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 9);
+    assert_eq!(db.schema_version(), 10);
     assert!(
         db.read(|connection| {
             connection
@@ -303,7 +304,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 9);
+    assert_eq!(persisted_version(&db), 10);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -362,7 +363,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 9);
+    assert_eq!(persisted_version(&db), 10);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -623,7 +624,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 9);
+    assert_eq!(persisted_version(&db), 10);
 
     let page = db
         .read(|conn| iw_storage::search_history::list_page(conn, None, 20, 0))
@@ -658,7 +659,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 9);
+    assert_eq!(persisted_version(&db), 10);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -726,7 +727,7 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
     }
 
     let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
-    assert_eq!(persisted_version(&db), 9);
+    assert_eq!(persisted_version(&db), 10);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -765,4 +766,85 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
         })
         .expect("count snapshots");
     assert_eq!(count, 0);
+}
+
+#[test]
+fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delete() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+    let file_item = "77777777-7777-4777-8777-777777777777";
+    let folder_item = "88888888-8888-4888-8888-888888888888";
+    let sha = "b".repeat(64);
+    let fp = "c".repeat(64);
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(&format!(
+            "DROP TABLE IF EXISTS watch_targets;
+             INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at, format)
+             VALUES ('{file_item}', 'notes.md', 'document', 'normal', 'local_only', 1, 10, 10, 'markdown'),
+                    ('{folder_item}', 'proj', 'folder', 'normal', 'cloud_allowed', 1, 20, 20, 'folder');
+             INSERT INTO sources (id, item_id, kind, uri_or_path, captured_at)
+             VALUES ('77777777-7777-4777-8777-777777777771', '{file_item}', 'file', 'E:/docs/notes.md', 10),
+                    ('88888888-8888-4888-8888-888888888881', '{folder_item}', 'folder', 'E:/proj', 20);
+             INSERT INTO assets (id, item_id, storage_mode, object_key, original_name, mime_type, size_bytes, sha256, created_at)
+             VALUES ('77777777-7777-4777-8777-777777777772', '{file_item}', 'reference', NULL, 'notes.md', 'text/markdown', 42, '{sha}', 10);
+             INSERT INTO folder_snapshots (id, item_id, revision, root_path, fingerprint, folder_kind, scan_status, scanned_at)
+             VALUES ('88888888-8888-4888-8888-888888888882', '{folder_item}', 1, 'E:/proj', '{fp}', 'code_repo', 'complete', 20);
+             PRAGMA user_version = 9;"
+        ))
+        .expect("simulate v9 db with existing file and folder items");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v9->v10 migration");
+    assert_eq!(persisted_version(&db), 10);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let targets = db
+        .read(iw_storage::watch::list_active_watch_targets)
+        .expect("list backfilled targets");
+    assert_eq!(targets.len(), 2);
+    let file_target = targets
+        .iter()
+        .find(|t| t.record.item_id.to_string() == file_item)
+        .expect("file target backfilled");
+    assert_eq!(
+        file_target.record.target_kind,
+        iw_storage::watch::WatchTargetKind::File
+    );
+    assert_eq!(file_target.record.canonical_path, "E:/docs/notes.md");
+    assert_eq!(file_target.record.last_size_bytes, Some(42));
+    assert_eq!(
+        file_target.record.last_sha256.as_deref(),
+        Some(sha.as_str())
+    );
+
+    let folder_target = targets
+        .iter()
+        .find(|t| t.record.item_id.to_string() == folder_item)
+        .expect("folder target backfilled");
+    assert_eq!(
+        folder_target.record.target_kind,
+        iw_storage::watch::WatchTargetKind::Folder
+    );
+    assert_eq!(
+        folder_target.record.last_fingerprint.as_deref(),
+        Some(fp.as_str())
+    );
+
+    db.write(|tx| {
+        tx.execute("DELETE FROM items WHERE id = ?1", [file_item])
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("delete item");
+    let remaining = db
+        .read(iw_storage::watch::list_active_watch_targets)
+        .expect("remaining");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].record.item_id.to_string(), folder_item);
 }

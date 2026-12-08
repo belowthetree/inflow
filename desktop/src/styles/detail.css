@@ -215,3 +215,80 @@
   width: 62%;
 }
 
+/* ---------- 详情：外部变动监控 ---------- */
+
+.detail-watch {
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+
+.detail-watch-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.detail-watch-header h3 {
+  margin: 0;
+}
+
+.detail-watch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-muted);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.detail-watch-pill.is-active {
+  border-color: rgba(30, 142, 62, 0.28);
+  background: rgba(30, 142, 62, 0.1);
+  color: #1e8e3e;
+}
+
+.detail-watch-pill.is-danger {
+  border-color: rgba(217, 48, 37, 0.28);
+  background: rgba(217, 48, 37, 0.1);
+  color: #d93025;
+}
+
+.detail-watch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.detail-watch-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.detail-watch-select select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-muted);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.detail-watch-meta,
+.detail-watch-meta-badge {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+

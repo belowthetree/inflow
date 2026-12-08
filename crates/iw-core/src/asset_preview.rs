@@ -85,13 +85,14 @@ pub fn asset_preview_from_asset(asset: &Asset) -> AssetPreviewMeta {
     }
 }
 
-/// Pick the best previewable asset for an item (preferring image/video/audio/pdf over generic files).
+/// Pick the best previewable asset for an item (preferring the latest image/video/audio/pdf over generic files).
 #[must_use]
 pub fn best_asset_preview(assets: &[Asset]) -> Option<AssetPreviewMeta> {
     let chosen = assets
         .iter()
+        .rev()
         .find(|asset| is_allowed_preview_mime(asset.mime_type()))
-        .or_else(|| assets.first())?;
+        .or_else(|| assets.last())?;
     Some(asset_preview_from_asset(chosen))
 }
 

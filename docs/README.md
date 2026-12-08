@@ -2,7 +2,7 @@
 
 文档分两层：**模块文档**记录当前真实状态，**设计/契约文档**解释原理与跨层契约。开工先读模块文档，需要背景再读设计文档。历史审查记录、Python 时期的归档文档、已废弃契约与迭代计划已于 2026-12-03 删除；当前状态以模块文档、代码与测试为准。
 
-> **当前状态（2026-12-08）**：核心已全量 Rust 化，桌面为 Tauri 2 + React + 进程内 `iw-core`，没有 Python sidecar、命名管道或 `runtime/core.json`。存储升至 schema v9（新增 `item_snapshots` 表），新增全纯 Safe Rust 3D 模型解析与 CPU 软件光栅化视觉快照（`builtin.model_3d/1`，支持 `.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`，产出居中棚拍 PNG 与可选四视图拼图并经 `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控预览）；文件检索已落地全部/分类/叙事三视图，支持文件夹原址拖入与两级分析，设置涵盖解析引擎（含 3D 模型快照）、向量检索、记忆、快捷搜索、图标与浮窗等分区；支持全局快捷键（默认 `Alt+Space`）独立快速搜索浮窗与扁平化双面片 `BrandMark`；桌面契约 **84 command**（76 数据 + 8 纯窗口）与 **136 个 ts-rs 生成文件**。本次验证：桌面 Rust **43 passed**（lib 36 + `no_legacy_core` 7）、前端 **423 passed**（38 文件）+ typecheck + build 通过、`iw-domain` **145 passed**、`iw-storage` **223 passed**、`iw-parsing` 纯 Rust **245 passed**（含 `model3d` 12）、`iw-core` 核心/快照/契约回归全绿。新收入默认 `local_only`，`security_level=private` 永不允许 `cloud_allowed`。M8 发布缺口（whisper-cli/模型、签名、干净 Win11）仍未关闭；真实 Windows WebView2 中 `iw-asset://localhost/snapshot/...`、透明浮窗与全局热键实机交互待人工验收。
+> **当前状态（2026-12-08）**：核心已全量 Rust 化，桌面为 Tauri 2 + React + 进程内 `IwCore`，没有 Python sidecar、命名管道或 `runtime/core.json`。存储升至 **schema v10**（v9 新增 `item_snapshots`，v10 新增 `watch_targets`），已落地**外部文件/文件夹实时监控与节能引擎**（`notify 8` 句柄合并、L1–L4 五级漏斗、动态 `powrprof.dll` 原生电源事件回调、Win32 EcoQoS、OneDrive 占位符防误水合、`WorkerWakeup` 事件唤醒消除 500ms 空闲轮询与设置第 9 分区「监控与节能」）及全纯 Safe Rust 3D 模型解析与视觉快照（`builtin.model_3d/1`）；桌面契约 **89 command**（81 数据 + 8 纯窗口）与 **144 个 ts-rs 生成文件**。本次验证：`iw-domain` **146 passed**、`iw-storage` **225 passed**、`iw-jobs` **72 passed**、`iw-parsing` 纯 Rust **237 passed**、`iw-core` 监控/导出/契约回归 **27 passed / 1 ignored**（含真实文件系统 live 监控 `tests/watch.rs` 6/6）、桌面 Rust **44 passed**（lib 36 + `no_legacy_core` 8）、前端 **427 passed**（39 文件）+ typecheck + build 通过。新收入默认 `local_only`，`security_level=private` 永不允许 `cloud_allowed`。M8 发布缺口（whisper-cli/模型、签名、干净 Win11）仍未关闭；真实 Windows WebView2 中 `iw-asset://localhost/snapshot/...`、透明浮窗、全局热键及电池/省电/休眠唤醒硬件切换待实机验收。
 
 ## 模块文档（当前实现，随代码维护）
 
@@ -29,12 +29,13 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [`external-watch-design.md`](external-watch-design.md) | **已实施并验证（2026-12-08）**：外部文件/文件夹实时监控及自动增量重分析（性能与节能优先）——`notify 8` 句柄合并、L1–L4 五级漏斗、动态 `powrprof.dll` 原生电源回调、Win32 EcoQoS、OneDrive 占位符保护、`WorkerWakeup` 零轮询唤醒、schema v10 `watch_targets` 与 5 条桌面契约 |
 | [`model3d-parsing-snapshot-design.md`](model3d-parsing-snapshot-design.md) | **已实施并验证（2026-12-08）**：纯 Safe Rust 3D 模型解析（`.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`）、内置 2× SSAA CPU 软件光栅化视觉快照与四视图拼图、schema v9 `item_snapshots`、`iw-asset://localhost/snapshot/...` 协议与桌面全场景预览 |
 | [`global-quick-search-design.md`](global-quick-search-design.md) | **已确认并实施（2026-12-07）**：全局快捷键（默认 `Alt+Space`）唤出屏幕中间偏上独立快速搜索浮窗、复用主页实时搜索与 Agent 建议、不打开主窗口、ESC 关闭与 5 条纯窗口契约 |
 | [`search-first-redesign.md`](search-first-redesign.md) | **已确认设计方案（实施中）**：搜索优先单主工作区、输入实时混合检索、回车 Agent 深度推荐（Perplexity 形态）、左侧搜索历史抽屉、多格式展示与 `iw-asset://` 预览、声明式 + 沙箱化即时编程双轨扩展 |
 | [`semantic-layer-and-validation-design.md`](semantic-layer-and-validation-design.md) | **设计提案（实施中）**：agent 语义层接入、多轮上下文、记忆闭环、敏感信息处理、语义关联与排序、桌面入口与规模化；含真实模型质量 / 真实 WebView / 大规模性能三类验证与任务卡 |
 | [`information-butler-design.md`](information-butler-design.md) | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 |
-| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 84 个 command（76 数据 + 8 纯窗口）、`iw-asset://` 受控资产与 3D 快照协议、136 个 ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 |
+| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 89 个 command（81 数据 + 8 纯窗口）、`iw-asset://` 受控资产与 3D 快照协议、144 个 ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 |
 | [`rag-agent-mcp-design.md`](rag-agent-mcp-design.md) | 迭代 3 设计：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 |
 | [`agent-streaming-design.md`](agent-streaming-design.md) | Agent 流式回答：`agent_start`/`agent_events`/`agent_cancel` 契约与 Rust/React 分层 |
 | [`agent-history-design.md`](agent-history-design.md) | 历史会话：schema v4、会话列表/详情契约与分层实现 |

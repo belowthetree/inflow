@@ -87,10 +87,10 @@ pub use engines::{
 };
 pub use folder::{
     build_folder_sample_registry, format_family_for_extension, is_ignored_dir_name,
-    is_secret_file_name, scan_folder, AnalyzeFolderHandler, FolderDiffSummary,
-    FolderExtensionBucket, FolderFormatBucket, FolderLargestFileStat, FolderScanBudgets,
-    FolderScanOutcome, FolderStatsPayload, FolderSubdirStat, FOLDER_PARSER_ID,
-    FOLDER_PARSER_VERSION,
+    is_secret_file_name, scan_folder, scan_folder_incremental, AnalyzeFolderHandler,
+    FolderDiffSummary, FolderExtensionBucket, FolderFormatBucket, FolderLargestFileStat,
+    FolderScanBudgets, FolderScanOutcome, FolderStatsPayload, FolderSubdirStat,
+    IncrementalFolderScan, FOLDER_PARSER_ID, FOLDER_PARSER_VERSION,
 };
 pub use handler::{build_worker_registry, ParseHandler};
 pub use html::{HtmlParser, HTML_PARSER_ID, HTML_PARSER_VERSION};

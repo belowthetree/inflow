@@ -31,6 +31,7 @@ fbx-rs = "0.1"
 glam = "0.34"
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+notify = { version = "8", default-features = false }
 pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 quick-xml = "0.42"
 rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-io", "macros"] }

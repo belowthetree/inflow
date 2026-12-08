@@ -33,6 +33,7 @@ import { IconSettingsSection } from "./settings/IconSettingsSection";
 import { MemorySettingsSection } from "./settings/MemorySettingsSection";
 import { QuickSearchSettingsSection } from "./settings/QuickSearchSettingsSection";
 import { StorageSettingsSection } from "./settings/StorageSettingsSection";
+import { WatchSettingsSection } from "./settings/WatchSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
 
 /** 解析引擎分区：设置、检测结果与保存入口。 */
@@ -114,6 +115,7 @@ export type SettingsSection =
   | "parsing"
   | "embedding"
   | "pipeline"
+  | "watch"
   | "memory"
   | "quick_search"
   | "icon";
@@ -124,6 +126,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "parsing", label: "解析引擎", description: "OCR 与 ASR" },
   { id: "embedding", label: "向量检索", description: "模型与索引重建" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
+  { id: "watch", label: "监控与节能", description: "外部变动与电源策略" },
   { id: "memory", label: "记忆", description: "采集、条目与反馈" },
   { id: "quick_search", label: "快捷搜索", description: "全局快捷键与浮窗" },
   { id: "icon", label: "图标与浮窗", description: "背景颜色" },
@@ -355,6 +358,13 @@ export function SettingsDialog({
                   />
                 </div>
               ) : null}
+
+              <WatchSettingsSection
+                active={section === "watch"}
+                bridge={bridge}
+                mock={mock}
+                onClose={onClose}
+              />
 
               <MemorySettingsSection
                 active={section === "memory"}

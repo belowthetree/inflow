@@ -1,6 +1,7 @@
-//! The current v8 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! The current v10 schema (plan §7, `docs/pipeline-narrative-design.md`, the
 //! semantic entity index, the item-level vectors, the password vault, the
-//! Search-First history & Agent presentation layer, and folder snapshots/trees).
+//! Search-First history & Agent presentation layer, folder snapshots/trees,
+//! derived visual snapshots and external file/folder watch state).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -21,7 +22,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 9;
+pub const SCHEMA_VERSION: i32 = 10;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -450,6 +451,52 @@ pub(crate) const ITEM_SNAPSHOTS_DDL: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_item_snapshots_item
         ON item_snapshots(item_id, revision DESC, role);
+";
+
+/// External file and folder watch tracking state, introduced in schema v10.
+///
+/// One row per monitored (or eligible) external item. Deleting the item cascades
+/// automatically; deleting or moving the external path on disk only transitions
+/// `status = 'missing'` without ever deleting the user's library item.
+pub(crate) const WATCH_TARGETS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS watch_targets (
+        item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        target_kind TEXT NOT NULL,
+        watch_mode TEXT NOT NULL DEFAULT 'inherit',
+        canonical_path TEXT NOT NULL,
+        drive_kind TEXT NOT NULL DEFAULT 'fixed',
+        status TEXT NOT NULL DEFAULT 'idle',
+        last_size_bytes INTEGER,
+        last_mtime_us INTEGER,
+        last_sha256 TEXT,
+        last_fingerprint TEXT,
+        last_event_at INTEGER,
+        last_synced_at INTEGER,
+        last_pipeline_at INTEGER,
+        consecutive_triggers INTEGER NOT NULL DEFAULT 0,
+        cooldown_until INTEGER,
+        dirty_while_running INTEGER NOT NULL DEFAULT 0,
+        deferred_reason TEXT,
+        last_error_code TEXT,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(item_id) = 36),
+        CHECK (target_kind IN ('file', 'folder')),
+        CHECK (watch_mode IN ('inherit', 'enabled', 'disabled')),
+        CHECK (length(canonical_path) >= 1),
+        CHECK (drive_kind IN ('fixed', 'removable', 'network', 'unknown')),
+        CHECK (status IN (
+            'active', 'idle', 'paused_power', 'throttled',
+            'missing', 'cloud_placeholder', 'unsupported_drive', 'error'
+        )),
+        CHECK (last_size_bytes IS NULL OR last_size_bytes >= 0),
+        CHECK (last_sha256 IS NULL OR length(last_sha256) = 64),
+        CHECK (consecutive_triggers >= 0),
+        CHECK (dirty_while_running IN (0, 1))
+    );
+    CREATE INDEX IF NOT EXISTS idx_watch_targets_status
+        ON watch_targets(status, watch_mode);
+    CREATE INDEX IF NOT EXISTS idx_watch_targets_path
+        ON watch_targets(canonical_path);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -1215,6 +1262,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     SEARCH_HISTORY_DDL,
     FOLDER_SNAPSHOTS_DDL,
     ITEM_SNAPSHOTS_DDL,
+    WATCH_TARGETS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1264,4 +1312,5 @@ pub const TABLES: &[&str] = &[
     "folder_snapshots",
     "folder_entries",
     "item_snapshots",
+    "watch_targets",
 ];

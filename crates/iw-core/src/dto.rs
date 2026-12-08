@@ -17,6 +17,8 @@ use iw_domain::models::JsonMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub use crate::watch::{PowerProfile, WatchAutoPipelineMode, WatchPowerMode, WatchSettings};
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureTextInput {
@@ -217,6 +219,10 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub folder_summary: Option<FolderCardSummary>,
+    /// External file/folder watch status attached to watched or watchable items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_status: Option<ItemWatchStatus>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
@@ -2347,4 +2353,80 @@ pub struct OpenItemLocationInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub relative_path: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// External file & folder watch DTOs
+// ---------------------------------------------------------------------------
+
+/// Per-item external change monitoring status attached to `LibraryItem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemWatchStatus {
+    /// Per-item override: `"inherit"`, `"enabled"`, or `"disabled"`.
+    pub watch_mode: String,
+    /// Runtime target status: `"active"`, `"idle"`, `"paused_power"`,
+    /// `"throttled"`, `"missing"`, `"cloud_placeholder"`, `"unsupported_drive"`, `"error"`.
+    pub status: String,
+    /// Drive class: `"local"`, `"removable"`, `"network"`, `"unknown"`.
+    pub drive_kind: String,
+    /// Effective enabled state after merging global `WatchSettings` and `watchMode`.
+    pub effective_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deferred_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_code: Option<String>,
+}
+
+/// Live telemetry snapshot of the power-aware external watch runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchRuntimeStatus {
+    pub running: bool,
+    pub enabled: bool,
+    pub power_profile: PowerProfile,
+    pub on_ac: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub battery_percent: Option<u8>,
+    pub energy_saver: bool,
+    pub os_handle_count: u32,
+    pub active_targets: u32,
+    pub deferred_targets: u32,
+    pub throttled_targets: u32,
+    pub missing_targets: u32,
+    pub cloud_placeholder_targets: u32,
+    pub truncated_targets: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_reconcile_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_sync_at: Option<DateTime<Utc>>,
+}
+
+/// Input for updating a single item's watch override (`inherit` / `enabled` / `disabled`).
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetItemWatchModeInput {
+    pub item_id: String,
+    pub watch_mode: String,
+}
+
+/// Summary counters returned by an explicit `reconcile_watched_now` scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchReconcileResult {
+    pub checked_targets: u32,
+    pub enqueued_files: u32,
+    pub enqueued_folders: u32,
+    pub unchanged_skipped: u32,
+    pub missing_detected: u32,
+    pub cloud_placeholders_skipped: u32,
+    pub deferred_by_power: u32,
 }

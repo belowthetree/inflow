@@ -7,6 +7,7 @@ import type {
   LibraryItem,
   NarrativeSummary,
   RevealSecretResult,
+  SetItemWatchModeInput,
   UpdateItemInput,
 } from "../bridge/types";
 import {
@@ -14,6 +15,8 @@ import {
   ITEM_TYPE_LABELS,
   SAVE_MODE_LABELS,
   SECURITY_LEVEL_LABELS,
+  WATCH_MODE_LABELS,
+  WATCH_STATUS_LABELS,
 } from "../bridge/types";
 import { useRequestGuard } from "../hooks/useAsyncResource";
 import type { DetailState } from "../hooks/useLibrary";
@@ -45,6 +48,8 @@ export interface ItemDetailProps {
    * state，不写 URL / `localStorage` / console，30 秒或切换条目后丢弃。
    */
   onRevealSecret?: (itemId: string) => Promise<RevealSecretResult>;
+  /** 单独调整当前外部文件/文件夹条目的变更监控模式。 */
+  onSetItemWatchMode?: (input: SetItemWatchModeInput) => Promise<LibraryItem>;
 }
 
 const SOURCE_KIND_LABELS = {
@@ -683,6 +688,132 @@ function CloudPolicySection({
   );
 }
 
+const DEFERRED_REASON_LABELS: Record<string, string> = {
+  power_saver: "已因系统省电或低电量暂停，恢复供电后自动同步",
+  battery_heavy: "电池模式下暂缓重型文件解析，插电后自动同步",
+};
+
+interface WatchStatusSectionProps {
+  item: LibraryItem;
+  onSetItemWatchMode?: (input: SetItemWatchModeInput) => Promise<LibraryItem>;
+  onItemUpdated?: (item: LibraryItem) => void;
+}
+
+/** 外部文件/文件夹监控状态与单条目监控模式覆盖。 */
+function WatchStatusSection({
+  item,
+  onSetItemWatchMode,
+  onItemUpdated,
+}: WatchStatusSectionProps) {
+  const ws = item.watchStatus;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    setError(null);
+    setSaved(false);
+  }, [item.id, ws?.watchMode]);
+
+  if (!ws) {
+    return null;
+  }
+
+  const statusText = ws.effectiveEnabled
+    ? (WATCH_STATUS_LABELS[ws.status] ?? ws.status)
+    : "未启用监控";
+
+  const handleModeChange = async (watchMode: string) => {
+    if (!onSetItemWatchMode || saving || watchMode === ws.watchMode) {
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const updated = await onSetItemWatchMode({
+        itemId: item.id,
+        watchMode,
+      });
+      onItemUpdated?.(updated);
+      setSaved(true);
+    } catch (failure) {
+      setError(describeError(failure, "更新监控模式失败，请稍后重试。"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section
+      className="detail-section detail-watch"
+      aria-labelledby="detail-watch-title"
+      data-testid="detail-watch-section"
+    >
+      <div className="detail-watch-header">
+        <h3 id="detail-watch-title">外部变动监控</h3>
+        <span
+          className={`detail-watch-pill${
+            ws.effectiveEnabled && (ws.status === "active" || ws.status === "idle")
+              ? " is-active"
+              : ws.status === "missing" || ws.status === "error"
+                ? " is-danger"
+                : ""
+          }`}
+          data-testid="detail-watch-status"
+        >
+          {statusText}
+        </span>
+      </div>
+      <div className="detail-watch-row">
+        <label className="detail-watch-select">
+          <span>条目策略</span>
+          <select
+            data-testid="detail-watch-mode-select"
+            value={ws.watchMode}
+            disabled={!onSetItemWatchMode || saving}
+            onChange={(event) => void handleModeChange(event.target.value)}
+          >
+            <option value="inherit">{WATCH_MODE_LABELS.inherit}</option>
+            <option value="enabled">{WATCH_MODE_LABELS.enabled}</option>
+            <option value="disabled">{WATCH_MODE_LABELS.disabled}</option>
+          </select>
+        </label>
+        {ws.lastSyncedAt ? (
+          <span className="detail-watch-meta">
+            最近同步 {formatDateTime(ws.lastSyncedAt)}
+          </span>
+        ) : null}
+      </div>
+      {ws.deferredReason ? (
+        <p className="detail-cloud-note">
+          {DEFERRED_REASON_LABELS[ws.deferredReason] ?? ws.deferredReason}
+        </p>
+      ) : null}
+      {ws.status === "missing" ? (
+        <p className="detail-cloud-note">
+          原路径文件/目录当前不可达；已入库内容保持完整，不会自动删除。
+        </p>
+      ) : null}
+      {ws.status === "cloud_placeholder" ? (
+        <p className="detail-cloud-note">
+          检测到云端按需占位文件，为节省电量与流量已跳过自动读取。
+        </p>
+      ) : null}
+      {saved ? (
+        <p className="detail-cloud-status" role="status">
+          已更新监控模式
+        </p>
+      ) : null}
+      {error ? (
+        <p className="detail-edit-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 export function ItemDetail({
   item,
   state,
@@ -701,6 +832,7 @@ export function ItemDetail({
   onUpdateItem,
   onItemUpdated,
   onRevealSecret,
+  onSetItemWatchMode,
 }: ItemDetailProps) {
   if (state === "idle") {
     return (
@@ -777,6 +909,14 @@ export function ItemDetail({
             {SECURITY_LEVEL_LABELS[item.securityLevel]}
           </span>
         ) : null}
+        {item.watchStatus ? (
+          <span className="detail-watch-meta-badge">
+            {item.watchStatus.effectiveEnabled
+              ? (WATCH_STATUS_LABELS[item.watchStatus.status] ??
+                item.watchStatus.status)
+              : "未监控"}
+          </span>
+        ) : null}
       </div>
 
       {item.tags.length > 0 ? (
@@ -802,6 +942,14 @@ export function ItemDetail({
         onItemUpdated={onItemUpdated}
         onRevisionConflict={onRetry}
       />
+
+      {item.watchStatus ? (
+        <WatchStatusSection
+          item={item}
+          onSetItemWatchMode={editable ? onSetItemWatchMode : undefined}
+          onItemUpdated={onItemUpdated}
+        />
+      ) : null}
 
       {isFolder ? (
         <details className="folder-raw-index">

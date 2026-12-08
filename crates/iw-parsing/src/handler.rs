@@ -60,6 +60,7 @@ use iw_storage::objects::ObjectStore;
 use iw_storage::repositories;
 use iw_storage::snapshots::{self, ItemSnapshot, SnapshotKind, SnapshotRole};
 use iw_storage::vectors::WriteTransaction;
+use iw_storage::watch as watch_store;
 use serde_json::Value;
 
 use crate::builtin::build_default_registry_with_library_and_scratch;
@@ -171,6 +172,7 @@ impl ParseHandler {
         let asset = snapshot
             .assets
             .iter()
+            .rev()
             .find(|asset| asset.storage_mode() != StorageMode::Inline)
             .ok_or_else(|| {
                 JobFailure::fatal(
@@ -471,6 +473,15 @@ impl ParseHandler {
                     return Ok(CommitOutcome::AlreadyPresent);
                 }
 
+                let previous_latest_hash = existing
+                    .iter()
+                    .filter(|document| document.revision() < expected_revision)
+                    .max_by_key(|document| document.revision())
+                    .map(|document| document.content_hash().to_owned());
+                let is_resync = previous_latest_hash.is_some();
+                let content_changed =
+                    previous_latest_hash.as_deref() != Some(content_hash.as_str());
+
                 let classification = classify_item(
                     Some(stored_item.title()),
                     stored_item.primary_type(),
@@ -503,11 +514,24 @@ impl ParseHandler {
                     &document,
                     generation,
                 )?;
+                // Preserve user/pipeline category and tags when resyncing an
+                // already-parsed item so background file syncs never overwrite
+                // manual classification.
+                let next_category = if is_resync && stored_item.category().is_some() {
+                    stored_item.category()
+                } else {
+                    Some(classification.category)
+                };
+                let next_tags: Vec<String> = if is_resync && !stored_item.tags().is_empty() {
+                    stored_item.tags().to_vec()
+                } else {
+                    classification.tags
+                };
                 repositories::update_item_classification(
                     transaction,
                     item_id,
-                    Some(classification.category),
-                    &classification.tags,
+                    next_category,
+                    &next_tags,
                     classification.format.map(|format| format.as_str()),
                 )?;
                 if !staged_snapshots.is_empty() {
@@ -515,8 +539,15 @@ impl ParseHandler {
                 }
                 // The derived embedding and semantic pipeline jobs join the
                 // document/chunk commit: parse success and its outbox entries
-                // never split.
-                enqueue_derived_in(transaction, item_id, created_at)?;
+                // never split. Watch-triggered refreshes obey content-hash and
+                // LLM cost-gating rules.
+                enqueue_derived_for_job_in(
+                    transaction,
+                    item_id,
+                    job.priority(),
+                    content_changed,
+                    created_at,
+                )?;
                 Ok(CommitOutcome::Written)
             })
             .map_err(classify_commit_failure)?;
@@ -697,6 +728,90 @@ fn filesystem_failure(message: &str, reason: &str) -> IwError {
 /// [`limits::PIPELINE_JOB_PRIORITY`] so it never overtakes parsing/embedding.
 /// Enqueue failures are returned to the caller so the parse commit rolls back as
 /// one unit.
+/// Default minimum cooldown (seconds) between watch-triggered semantic
+/// pipeline runs on the same item when `auto_pipeline_mode = "on_meaningful_change"`.
+const WATCH_PIPELINE_COOLDOWN_SECONDS: i64 = 120;
+
+/// Decide whether watch-triggered background refreshes should enqueue embedding
+/// and/or semantic pipeline jobs, enforcing the canonical-text hash gate and
+/// persisted `watch_settings.auto_pipeline_mode`.
+pub(crate) fn enqueue_derived_for_job_in(
+    transaction: &WriteTransaction<'_>,
+    item_id: iw_domain::ids::ItemId,
+    source_job_priority: i32,
+    content_changed: bool,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let is_watch_job = source_job_priority <= limits::WATCH_JOB_PRIORITY;
+    if !is_watch_job {
+        return enqueue_derived_in(transaction, item_id, now);
+    }
+    // Canonical-text hash gate: identical extracted text skips both embedding
+    // recomputation and cloud LLM calls.
+    if !content_changed {
+        return Ok(());
+    }
+
+    let embed_priority = limits::WATCH_JOB_PRIORITY - 1;
+    JobQueue::enqueue_in(
+        transaction,
+        item_id,
+        JobType::EmbedDocument,
+        embed_priority,
+        limits::DEFAULT_MAX_ATTEMPTS,
+        None,
+        now,
+    )?;
+
+    let mode = read_watch_auto_pipeline_mode(transaction);
+    let enqueue_pipeline = match mode.as_str() {
+        "local_only" => false,
+        "always" => true,
+        _ => {
+            // `on_meaningful_change`: enforce per-item LLM cooldown.
+            let last_pipeline = watch_store::get_watch_target(transaction, item_id)
+                .ok()
+                .flatten()
+                .and_then(|row| row.last_pipeline_at);
+            match last_pipeline {
+                Some(prev) => (now - prev).num_seconds() >= WATCH_PIPELINE_COOLDOWN_SECONDS,
+                None => true,
+            }
+        }
+    };
+    if enqueue_pipeline {
+        let pipeline_priority = limits::WATCH_JOB_PRIORITY - 2;
+        JobQueue::enqueue_in(
+            transaction,
+            item_id,
+            JobType::ProcessPipeline,
+            pipeline_priority,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            None,
+            now,
+        )?;
+        let _ = watch_store::touch_last_pipeline_at(transaction, item_id, now);
+    }
+    Ok(())
+}
+
+fn read_watch_auto_pipeline_mode(transaction: &WriteTransaction<'_>) -> String {
+    let raw: Option<String> = transaction
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key = 'watch_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    raw.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|val| {
+            val.get("auto_pipeline_mode")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "on_meaningful_change".to_owned())
+}
+
 fn enqueue_derived_in(
     transaction: &WriteTransaction<'_>,
     item_id: iw_domain::ids::ItemId,

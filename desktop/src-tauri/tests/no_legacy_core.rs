@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 84] = [
+const COMMANDS: [&str; 89] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -50,6 +50,8 @@ const COMMANDS: [&str; 84] = [
     "get_storage_settings",
     "get_vector_rebuild_progress",
     "get_vector_status",
+    "get_watch_settings",
+    "get_watch_status",
     "get_whisper_model_status",
     "handoff_quick_search_to_main",
     "hide_quick_search",
@@ -76,6 +78,7 @@ const COMMANDS: [&str; 84] = [
     "pin_search_history",
     "promote_folder_file",
     "rebuild_vector_index",
+    "reconcile_watched_now",
     "record_search_history",
     "relations_for_item",
     "relocate_folder",
@@ -88,6 +91,7 @@ const COMMANDS: [&str; 84] = [
     "search_hybrid",
     "search_items",
     "semantic_entity_search",
+    "set_item_watch_mode",
     "set_whisper_model_path",
     "test_model",
     "update_item",
@@ -99,11 +103,12 @@ const COMMANDS: [&str; 84] = [
     "update_quick_search_settings",
     "update_secret",
     "update_storage_settings",
+    "update_watch_settings",
     "verify_embedding_model",
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 76;
+const DATA_COMMANDS: usize = 81;
 
 /// The eight pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 8] = [
@@ -118,7 +123,7 @@ const WINDOW_COMMANDS: [&str; 8] = [
 ];
 
 /// Every domain module below `src/commands/`.
-const COMMAND_MODULES: [&str; 12] = [
+const COMMAND_MODULES: [&str; 13] = [
     "agent",
     "embedding",
     "folder",
@@ -129,6 +134,7 @@ const COMMAND_MODULES: [&str; 12] = [
     "models",
     "pipeline",
     "settings",
+    "watch",
     "whisper",
     "window",
 ];
@@ -788,6 +794,52 @@ fn memory_commands_take_typed_inputs_and_forward_to_the_core() {
     ] {
         assert!(
             block.contains("core: State<'_, Arc<IwCore>>,"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+#[test]
+fn watch_commands_take_typed_inputs_and_forward_to_the_core() {
+    let source = read_source("commands/watch.rs");
+    let watch = production(&source);
+
+    let get_settings = command_block(watch, "get_watch_settings");
+    assert!(get_settings.contains(") -> Result<WatchSettings, IwError>"));
+    assert!(get_settings.contains("core.watch_settings()"));
+
+    let update_settings = command_block(watch, "update_watch_settings");
+    assert!(update_settings.contains("settings: WatchSettings,"));
+    assert!(update_settings.contains(") -> Result<WatchSettings, IwError>"));
+    assert!(update_settings.contains("core.update_watch_settings(&settings)"));
+
+    let get_status = command_block(watch, "get_watch_status");
+    assert!(get_status.contains(") -> Result<WatchRuntimeStatus, IwError>"));
+    assert!(get_status.contains("core.watch_status()"));
+
+    let set_mode = command_block(watch, "set_item_watch_mode");
+    assert!(set_mode.contains("input: SetItemWatchModeInput,"));
+    assert!(set_mode.contains(") -> Result<LibraryItem, IwError>"));
+    assert!(set_mode.contains("core.set_item_watch_mode(&input)"));
+
+    let reconcile = command_block(watch, "reconcile_watched_now");
+    assert!(reconcile.contains(") -> Result<WatchReconcileResult, IwError>"));
+    assert!(reconcile.contains("core.reconcile_watched_now()"));
+
+    for (name, block) in [
+        ("get_watch_settings", get_settings),
+        ("update_watch_settings", update_settings),
+        ("get_watch_status", get_status),
+        ("set_item_watch_mode", set_mode),
+        ("reconcile_watched_now", reconcile),
+    ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>"),
             "{name} runs against the one embedded core"
         );
         assert_eq!(

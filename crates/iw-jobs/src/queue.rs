@@ -647,6 +647,17 @@ impl JobQueue {
         })
     }
 
+    /// Earliest `next_attempt_at` among delayed `retry_wait` jobs, if any.
+    pub fn next_due_retry_at(&self) -> Result<Option<DateTime<Utc>>> {
+        self.db.read(repository::next_due_retry_at)
+    }
+
+    /// Highest priority among currently claimable jobs at `now`, if any.
+    pub fn peek_next_ready_priority(&self, now: DateTime<Utc>) -> Result<Option<i32>> {
+        self.db
+            .read(|conn| repository::peek_next_ready_priority(conn, now))
+    }
+
     // ------------------------------------------------------------------
     // Internal helpers
     // ------------------------------------------------------------------

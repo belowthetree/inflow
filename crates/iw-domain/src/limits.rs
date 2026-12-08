@@ -327,6 +327,63 @@ pub const MIN_PRIORITY: i32 = -1000;
 pub const DERIVED_JOB_PRIORITY: i32 = -1;
 /// Semantic classification/relations/narratives run after parsing and embedding.
 pub const PIPELINE_JOB_PRIORITY: i32 = DERIVED_JOB_PRIORITY - 1;
+/// Background external watch refreshes yield to explicit user captures and derived work.
+pub const WATCH_JOB_PRIORITY: i32 = -5;
+
+// ---------------------------------------------------------------------------
+// External file & folder watch (performance & power efficiency)
+// ---------------------------------------------------------------------------
+
+/// Hard ceiling on simultaneously registered OS directory watch handles.
+pub const MAX_WATCH_OS_HANDLES: usize = 64;
+
+/// Hard ceiling on simultaneously monitored items.
+pub const MAX_WATCHED_ITEMS: usize = 500;
+
+/// Default quiet debounce window for external file changes (seconds).
+pub const DEFAULT_WATCH_DEBOUNCE_SECONDS: u32 = 5;
+
+/// Smallest configurable watch debounce window (seconds).
+pub const MIN_WATCH_DEBOUNCE_SECONDS: u32 = 1;
+
+/// Largest configurable watch debounce window (seconds).
+pub const MAX_WATCH_DEBOUNCE_SECONDS: u32 = 300;
+
+/// Default battery percentage at or below which automatic re-analysis pauses.
+pub const DEFAULT_BATTERY_PAUSE_THRESHOLD: u8 = 20;
+
+/// Smallest configurable battery pause threshold (percent).
+pub const MIN_BATTERY_PAUSE_THRESHOLD: u8 = 5;
+
+/// Largest configurable battery pause threshold (percent).
+pub const MAX_BATTERY_PAUSE_THRESHOLD: u8 = 80;
+
+/// Maximum user-configured extra ignore patterns for the external watcher.
+pub const MAX_WATCH_EXTRA_IGNORE_PATTERNS: usize = 64;
+
+/// Maximum Unicode scalars in one extra ignore pattern.
+pub const MAX_WATCH_IGNORE_PATTERN_CHARS: usize = 128;
+
+/// File size threshold above which write-quiescence probing and longer debounce apply (10 MiB).
+pub const WATCH_HEAVY_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// File size threshold deferred on battery when `defer_heavy_on_battery` is enabled (20 MiB).
+pub const WATCH_BATTERY_HEAVY_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Maximum filesystem `stat` calls per second during startup or wake-from-suspend reconciliation.
+pub const WATCH_RECONCILE_STAT_PER_SECOND: u32 = 50;
+
+/// Yield window after foreground interactive search/agent activity (milliseconds).
+pub const WATCH_INTERACTIVE_YIELD_MILLIS: u64 = 3_000;
+
+/// Sliding window for detecting hot rapidly-changing items (seconds).
+pub const WATCH_HOT_ITEM_WINDOW_SECONDS: i64 = 300;
+
+/// Triggers within `WATCH_HOT_ITEM_WINDOW_SECONDS` before exponential cooldown kicks in.
+pub const WATCH_HOT_ITEM_THRESHOLD: u32 = 3;
+
+/// Maximum exponential cooldown applied to a hot item (30 minutes, seconds).
+pub const WATCH_MAX_COOLDOWN_SECONDS: i64 = 1_800;
 
 /// Highest job priority.
 // src/infoworld/jobs/models.py:34
@@ -512,11 +569,35 @@ mod tests {
         assert_eq!(MIN_PRIORITY, -1000);
         assert_eq!(DERIVED_JOB_PRIORITY, -1);
         assert_eq!(PIPELINE_JOB_PRIORITY, -2);
+        assert_eq!(WATCH_JOB_PRIORITY, -5);
         assert_eq!(MAX_PRIORITY, 1000);
         assert_eq!(MAX_IDEMPOTENCY_KEY_LENGTH, 300);
         assert_eq!(MAX_ERROR_MESSAGE_LENGTH, 1000);
         assert_eq!(MAX_ERROR_CODE_LENGTH, 100);
         assert_eq!(MAX_SUBJECT_ID_LENGTH, 300);
+    }
+
+    #[test]
+    fn watch_limits_are_consistent() {
+        assert_eq!(MAX_WATCH_OS_HANDLES, 64);
+        assert_eq!(MAX_WATCHED_ITEMS, 500);
+        assert_eq!(DEFAULT_WATCH_DEBOUNCE_SECONDS, 5);
+        const {
+            assert!(MIN_WATCH_DEBOUNCE_SECONDS <= DEFAULT_WATCH_DEBOUNCE_SECONDS);
+            assert!(DEFAULT_WATCH_DEBOUNCE_SECONDS <= MAX_WATCH_DEBOUNCE_SECONDS);
+            assert!(MIN_BATTERY_PAUSE_THRESHOLD <= DEFAULT_BATTERY_PAUSE_THRESHOLD);
+            assert!(DEFAULT_BATTERY_PAUSE_THRESHOLD <= MAX_BATTERY_PAUSE_THRESHOLD);
+        }
+        assert_eq!(DEFAULT_BATTERY_PAUSE_THRESHOLD, 20);
+        assert_eq!(MAX_WATCH_EXTRA_IGNORE_PATTERNS, 64);
+        assert_eq!(MAX_WATCH_IGNORE_PATTERN_CHARS, 128);
+        assert_eq!(WATCH_HEAVY_FILE_BYTES, 10 * 1024 * 1024);
+        assert_eq!(WATCH_BATTERY_HEAVY_BYTES, 20 * 1024 * 1024);
+        assert_eq!(WATCH_RECONCILE_STAT_PER_SECOND, 50);
+        assert_eq!(WATCH_INTERACTIVE_YIELD_MILLIS, 3_000);
+        assert_eq!(WATCH_HOT_ITEM_WINDOW_SECONDS, 300);
+        assert_eq!(WATCH_HOT_ITEM_THRESHOLD, 3);
+        assert_eq!(WATCH_MAX_COOLDOWN_SECONDS, 1_800);
     }
 
     #[test]

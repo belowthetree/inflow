@@ -18,6 +18,7 @@ iw-rag = { path = "../iw-rag" }
 iw-storage = { path = "../iw-storage" }
 chrono.workspace = true
 image.workspace = true
+notify.workspace = true
 # The controlled whisper.cpp model download is the only network path in the
 # core besides the RAG providers; the workspace already pins reqwest/rustls for
 # `iw-rag`, so this adds no new external crate.
@@ -31,6 +32,15 @@ sha2.workspace = true
 # its proc macro from warning about the attribute on every build.
 ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 iw-testkit = { path = "../iw-testkit" }

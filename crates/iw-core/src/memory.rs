@@ -800,6 +800,7 @@ impl IwCore {
     ) -> Result<Value> {
         let updated =
             update_item_use_case(self.db(), self.chunker(), item_id, expected_revision, patch)?;
+        self.notify_worker();
         if let Some(id) = updated.get("id").and_then(Value::as_str) {
             self.record_update_event(id);
         }

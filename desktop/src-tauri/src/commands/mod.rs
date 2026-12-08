@@ -23,5 +23,6 @@ pub mod memory;
 pub mod models;
 pub mod pipeline;
 pub mod settings;
+pub mod watch;
 pub mod whisper;
 pub mod window;

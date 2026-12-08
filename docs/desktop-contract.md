@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-07）**。84 个 command = 76 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、文件夹原址分析与记忆/密码/向量闭环基础上，新增全局快捷键快速搜索浮窗五条纯窗口命令（`hide_quick_search` / `resize_quick_search` / `handoff_quick_search_to_main` / `get_quick_search_settings` / `update_quick_search_settings`）。
+> 状态：**当前契约（2026-12-08）**。89 个 command = 81 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗与记忆/密码/向量闭环基础上，新增外部文件/文件夹监控与节能五条数据命令（`get_watch_settings` / `update_watch_settings` / `get_watch_status` / `set_item_watch_mode` / `reconcile_watched_now`）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（84 = 76 数据 + 8 纯窗口）
+## 3. Tauri command 清单（89 = 81 数据 + 8 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -98,6 +98,11 @@
 | 向量 | `get_vector_status` | — | `EmbeddingVectorStatus`（generation/indexGeneration/provider/model/dimensions/status/chunkCount/expectedChunkCount/pendingChunks/usable/providerAvailable/lastError） |
 | 向量 | `rebuild_vector_index` | — | `EmbeddingVectorStatus`；全量重建，阻塞，失败透传核心错误 |
 | 向量 | `get_vector_rebuild_progress` | — | `EmbeddingRebuildProgress`（active/completedChunks/totalChunks）；重建期间轮询，不持久化 |
+| 监控 | `get_watch_settings` | — | `WatchSettings`（外部变动监控范围、电源策略、低电量阈值、防抖窗口、AI 流水线自动门控与附加忽略规则） |
+| 监控 | `update_watch_settings` | `settings: WatchSettings` | `WatchSettings`（校验并持久化到 `app_metadata["watch_settings"]`，热生效至运行中的 `WatchService`） |
+| 监控 | `get_watch_status` | — | `WatchRuntimeStatus`（实时电源档位 `ac/battery/eco_saver`、OS 监听句柄数及各态监控目标计数） |
+| 监控 | `set_item_watch_mode` | `input: SetItemWatchModeInput`（`itemId`、`watchMode`: `inherit`/`enabled`/`disabled`） | `LibraryItem`（写后读回，含最新 `watchStatus`，热刷新 OS 监听根） |
+| 监控 | `reconcile_watched_now` | — | `WatchReconcileResult`（显式对全部已启用外部文件/文件夹执行立即对账，绕过省电延后，返回检查/入队/跳过/缺失/云端占位统计） |
 | 窗口 | `pick_files` | — | `string[]`（用户显式选择） |
 | 窗口 | `pick_folder` | — | `string \| null`（Windows 原生文件夹选择器） |
 | 窗口 | `open_main_window` | — | `void` |
@@ -111,7 +116,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **136 个生成文件**（135 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索与记忆闭环。
+- 当前 **144 个生成文件**（143 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
 
 ## 4.1 受控本机资产预览协议（`iw-asset://`）
 
@@ -175,6 +180,11 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
 
 ## 变更记录
+
+- 2026-12-08（外部文件与文件夹实时监控及节能引擎）：command 增至 **89 = 81 数据 + 8 纯窗口**（新增 `commands/watch.rs` 5 条数据命令：`get_watch_settings`、`update_watch_settings`、`get_watch_status`、`set_item_watch_mode`、`reconcile_watched_now`），`desktop/src/bridge/generated/` 升至 **144 文件 = 143 类型 + index**。
+  - 新增 8 个生成类型：`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`；`LibraryItem` 新增可选批量水合投影 `watchStatus?: ItemWatchStatus`。
+  - SQLite schema 升至 **v10**（新增 `watch_targets` 表及零磁盘 I/O v9→v10 回填迁移）；`iw-jobs` 新增 `WorkerWakeup` 事件唤醒与 `JobExecutionHook`（消除 500ms 空闲轮询）；`iw-core::watch` 落地 `notify 8` 句柄合并、L1–L4 五级节能漏斗、动态加载 `powrprof.dll` 原生电源事件回调（零 `USER32`/`GDI32` 静态依赖）、Win32 EcoQoS 与前台交互让路；前端新增第 9 设置分区「监控与节能」与条目详情单条监控状态/开关。
+  - 涉及 `Cargo.toml`、`crates/iw-domain/src/limits.rs`、`crates/iw-storage/src/{schema,db,watch,lib}.rs`、`crates/iw-jobs/src/{repository,queue,worker,lib}.rs`、`crates/iw-parsing/src/{handler,folder,lib}.rs`、`crates/iw-core/{Cargo.toml,src/{watch/**,dto,core,folder,asset_preview,admin,memory,rag,desktop,export,lib}.rs,tests/watch.rs}`、`desktop/src-tauri/{src/{lib,commands/{watch,mod}}.rs,tests/no_legacy_core.rs}`、`desktop/src/{bridge/**,hooks/useWatchSettings.ts,components/{settings/WatchSettingsSection.*,SettingsDialog.*,ItemDetail.*,library-workspace/ItemDetailPanel.tsx},styles/{settings-dialog,detail}.css,test/bridgeStub.ts}`、`docs/external-watch-design.md`；验证：36 个改动 `.rs` 文件 `rustfmt --edition 2021 --check` 通过、`iw-domain` / `iw-storage` / `iw-jobs` / `iw-parsing` / `desktop/src-tauri` `cargo clippy --all-targets -- -D warnings` 0 警告、`iw-domain` **146 passed**、`iw-storage` **225 passed**、`iw-jobs` **72 passed**、`iw-parsing` 纯 Rust 套件 **237 passed**、`iw-core` 监控/导出/契约回归 **27 passed / 1 ignored**（含真实文件系统实时监控集成测试 `tests/watch.rs` 6/6）、`desktop/src-tauri` **44 passed**（lib 36 + `no_legacy_core` 8）、前端 `npm run typecheck` + `npm test` **39 文件 / 427 passed**（含 `commandContract.test.ts` 89 命令校验）+ `npm run build` 通过；真实 Windows 电池/省电模式与休眠唤醒硬件切换待实机验收。
 
 - 2026-12-08（3D 模型解析与视觉快照）：不新增 Tauri command（保持 **84 = 76 数据 + 8 纯窗口**），`iw-asset://` 受控协议新增 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 路由（§4.1），`desktop/src/bridge/generated/` 升至 **136 文件 = 135 类型 + index**。
   - 新增 DTO `SnapshotPreviewMeta`、`Model3dSummary`；`ItemType` / `ItemFormat` 新增 `model_3d`；`LibraryItem` 新增可选 `snapshotPreview`/`snapshots`/`modelSummary`；`HybridSearchHit` 新增可选 `snapshotPreview`/`modelSummary`；`ParsingSettings` 新增 `modelRenderer`/`modelSnapshotSize`/`modelSnapshotViews`；`ParsingStatus` 新增 `model3d` 引擎状态；`AssetPreviewMeta.previewKind` 新增 `"model3d"`。

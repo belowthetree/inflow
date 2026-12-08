@@ -334,7 +334,10 @@ impl AgentResultWire {
                 Value::Array(items) => items.iter().filter_map(Value::as_object).cloned().collect(),
                 _other => Vec::new(),
             }),
-            presentation: payload.get("presentation").cloned().filter(Value::is_object),
+            presentation: payload
+                .get("presentation")
+                .cloned()
+                .filter(Value::is_object),
         })
     }
 

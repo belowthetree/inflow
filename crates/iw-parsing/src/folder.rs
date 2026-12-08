@@ -217,6 +217,18 @@ pub struct FolderScanOutcome {
     pub rule_summary: String,
 }
 
+/// Result of an incremental folder scan that short-circuits before sampling
+/// file bodies whenever the directory metadata fingerprint is unchanged.
+#[derive(Debug, Clone)]
+pub enum IncrementalFolderScan {
+    /// Directory metadata fingerprint matched the previous snapshot; zero
+    /// sampled files were opened or parsed.
+    Unchanged { fingerprint: String },
+    /// Directory changed (or had no previous snapshot); full outcome produced
+    /// with unchanged sampled-file excerpts reused where possible.
+    Changed(Box<FolderScanOutcome>),
+}
+
 /// Whether a directory name is an ignored noise directory (build/dependency/VCS).
 #[must_use]
 pub fn is_ignored_dir_name(name: &str) -> bool {
@@ -324,6 +336,29 @@ pub fn scan_folder(
     budgets: FolderScanBudgets,
     sample_registry: Option<&ParserRegistry>,
 ) -> Result<FolderScanOutcome> {
+    match scan_folder_incremental(root, folder_name, budgets, sample_registry, None, &[])? {
+        IncrementalFolderScan::Changed(outcome) => Ok(*outcome),
+        IncrementalFolderScan::Unchanged { .. } => {
+            unreachable!("scan without a previous fingerprint always yields Changed")
+        }
+    }
+}
+
+/// Perform an incremental L1 scan that computes the deterministic metadata
+/// fingerprint **before** opening or parsing any sampled files.
+///
+/// * If `previous_fingerprint` matches the newly computed fingerprint, returns
+///   [`IncrementalFolderScan::Unchanged`] immediately with **zero** file-body I/O.
+/// * Otherwise reuses cached `excerpt` values from `previous_entries` for any
+///   sampled candidate whose `(relative_path, size_bytes, mtime)` is unchanged.
+pub fn scan_folder_incremental(
+    root: &Path,
+    folder_name: &str,
+    budgets: FolderScanBudgets,
+    sample_registry: Option<&ParserRegistry>,
+    previous_fingerprint: Option<&str>,
+    previous_entries: &[folders::FolderEntryRecord],
+) -> Result<IncrementalFolderScan> {
     let root_meta = fs::metadata(root).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => IwError::new(
             ErrorCode::FilesystemError,
@@ -566,17 +601,28 @@ pub fn scan_folder(
     // Aggregate recursive child file counts and total bytes into indexed directories.
     accumulate_directory_totals(&mut entries);
 
+    // Compute deterministic directory fingerprint BEFORE sampling any file
+    // bodies so unchanged rescans do zero file-content I/O.
+    let fingerprint = compute_fingerprint(&entries, total_files, total_dirs, total_bytes);
+    if previous_fingerprint == Some(fingerprint.as_str()) {
+        return Ok(IncrementalFolderScan::Unchanged { fingerprint });
+    }
+
     // Determine folder profile kind.
     let folder_kind = classify_folder_kind(total_files, &family_stats, &tech_signal_set);
 
-    // Sample top-K representative files (never reading secrets or exceeding budgets).
+    // Sample top-K representative files (reusing cached excerpts for unchanged
+    // sampled files, never reading secrets or exceeding budgets).
     let mut sampled_files: u64 = 0;
     if let Some(registry) = sample_registry {
-        sampled_files = sample_key_files(&mut entries, &entry_abs_paths, budgets, registry);
+        sampled_files = sample_key_files(
+            &mut entries,
+            &entry_abs_paths,
+            budgets,
+            registry,
+            previous_entries,
+        );
     }
-
-    // Compute deterministic directory fingerprint.
-    let fingerprint = compute_fingerprint(&entries, total_files, total_dirs, total_bytes);
 
     // Build structured stats payload.
     let stats = build_stats_payload(
@@ -621,25 +667,27 @@ pub fn scan_folder(
         &entries,
     );
 
-    Ok(FolderScanOutcome {
-        folder_name: folder_name.to_owned(),
-        fingerprint,
-        folder_kind,
-        scan_status,
-        total_files,
-        total_dirs,
-        total_bytes,
-        indexed_files,
-        sampled_files,
-        skipped_ignored,
-        skipped_unreadable,
-        max_depth_reached,
-        latest_mtime,
-        stats,
-        entries,
-        canonical_markdown,
-        rule_summary,
-    })
+    Ok(IncrementalFolderScan::Changed(Box::new(
+        FolderScanOutcome {
+            folder_name: folder_name.to_owned(),
+            fingerprint,
+            folder_kind,
+            scan_status,
+            total_files,
+            total_dirs,
+            total_bytes,
+            indexed_files,
+            sampled_files,
+            skipped_ignored,
+            skipped_unreadable,
+            max_depth_reached,
+            latest_mtime,
+            stats,
+            entries,
+            canonical_markdown,
+            rule_summary,
+        },
+    )))
 }
 
 fn system_time_to_utc(value: SystemTime) -> Option<DateTime<Utc>> {
@@ -952,7 +1000,24 @@ fn sample_key_files(
     entry_abs_paths: &[PathBuf],
     budgets: FolderScanBudgets,
     registry: &ParserRegistry,
+    previous_entries: &[folders::FolderEntryRecord],
 ) -> u64 {
+    let cached_excerpts: HashMap<(&str, u64, Option<DateTime<Utc>>), &str> = previous_entries
+        .iter()
+        .filter(|entry| {
+            entry.entry_kind == FolderEntryKind::File
+                && entry.sample_status == FolderSampleStatus::Sampled
+        })
+        .filter_map(|entry| {
+            entry.excerpt.as_deref().map(|excerpt| {
+                (
+                    (entry.relative_path.as_str(), entry.size_bytes, entry.mtime),
+                    excerpt,
+                )
+            })
+        })
+        .collect();
+
     let mut candidate_indices: Vec<usize> = entries
         .iter()
         .enumerate()
@@ -982,6 +1047,16 @@ fn sample_key_files(
         let size = entries[idx].size_bytes;
         if size > MAX_SINGLE_SAMPLE_FILE_BYTES {
             entries[idx].sample_status = FolderSampleStatus::SkippedTooLarge;
+            continue;
+        }
+        if let Some(&cached) = cached_excerpts.get(&(
+            entries[idx].relative_path.as_str(),
+            entries[idx].size_bytes,
+            entries[idx].mtime,
+        )) {
+            entries[idx].excerpt = Some(cached.to_owned());
+            entries[idx].sample_status = FolderSampleStatus::Sampled;
+            sampled_count = sampled_count.saturating_add(1);
             continue;
         }
         if bytes_read_total.saturating_add(size) > budgets.max_sample_total_bytes {
@@ -1556,11 +1631,21 @@ impl AnalyzeFolderHandler {
             ));
         };
         let root_path = folder_source.uri().to_owned();
-        let scan = scan_folder(
+        let has_current_doc = documents
+            .iter()
+            .any(|doc| doc.revision() == item.current_revision());
+        let prev_fp = if has_current_doc {
+            prev_snapshot.as_ref().map(|snap| snap.fingerprint.as_str())
+        } else {
+            None
+        };
+        let incremental = scan_folder_incremental(
             Path::new(&root_path),
             item.title(),
             self.budgets,
             Some(&self.sample_registry),
+            prev_fp,
+            &prev_entries,
         )
         .map_err(|error| match error.code() {
             ErrorCode::FilesystemError => JobFailure::fatal(error),
@@ -1568,19 +1653,66 @@ impl AnalyzeFolderHandler {
         })?;
 
         let now = utc_now();
+        let scan = match incremental {
+            IncrementalFolderScan::Unchanged { .. } => {
+                let outcome = self
+                    .db
+                    .write(|tx| {
+                        let Some(current_job) = repository::get(tx, job.id())? else {
+                            return Ok(FolderCommitOutcome::JobNotRunning);
+                        };
+                        if current_job.status() != JobStatus::Running {
+                            return Ok(FolderCommitOutcome::JobNotRunning);
+                        }
+                        let Some(stored_item) = repositories::get_item(tx, item_id, false)? else {
+                            return Ok(FolderCommitOutcome::ItemMissing);
+                        };
+                        if stored_item.current_revision() != expected_revision {
+                            return Ok(FolderCommitOutcome::RevisionChanged);
+                        }
+                        if let Some(ref prev) = prev_snapshot {
+                            folders::touch_snapshot_scanned_at(tx, &prev.id, &root_path, now)?;
+                        }
+                        Ok(FolderCommitOutcome::UnchangedSkipped)
+                    })
+                    .map_err(|error| match error.code() {
+                        ErrorCode::StorageError | ErrorCode::InternalError => {
+                            JobFailure::transient(error)
+                        }
+                        _ => JobFailure::fatal(error),
+                    })?;
+                return match outcome {
+                    FolderCommitOutcome::UnchangedSkipped | FolderCommitOutcome::JobNotRunning => {
+                        Ok(())
+                    }
+                    FolderCommitOutcome::ItemMissing => Err(JobFailure::fatal(
+                        IwError::item_not_found(item_id).with_detail("reason", "item_deleted"),
+                    )),
+                    FolderCommitOutcome::RevisionChanged => Err(JobFailure::fatal(
+                        IwError::new(
+                            ErrorCode::RevisionConflict,
+                            format!(
+                                "item revision changed before folder analysis committed (expected {expected_revision})"
+                            ),
+                        )
+                        .with_detail("item_id", item_id.to_string())
+                        .with_detail("expected_revision", expected_revision),
+                    )),
+                    FolderCommitOutcome::Written => Ok(()),
+                };
+            }
+            IncrementalFolderScan::Changed(outcome) => *outcome,
+        };
+
         let stats_json = serde_json::to_string(&scan.stats).map_err(|error| {
             JobFailure::fatal(IwError::internal(format!(
                 "failed to encode folder stats: {error}"
             )))
         })?;
 
-        // Check incremental fingerprint short-circuit before opening a write tx if unchanged.
-        let unchanged = prev_snapshot.as_ref().is_some_and(|prev| {
-            prev.fingerprint == scan.fingerprint
-                && documents
-                    .iter()
-                    .any(|doc| doc.revision() == item.current_revision())
-        });
+        let unchanged = prev_snapshot
+            .as_ref()
+            .is_some_and(|prev| prev.fingerprint == scan.fingerprint && has_current_doc);
 
         let diff_json = if let Some(ref _prev) = prev_snapshot {
             if !unchanged {
@@ -1748,23 +1880,18 @@ impl AnalyzeFolderHandler {
                 }
                 index::index_document_in_transaction(tx, &self.chunker, &document, generation)?;
 
-                // Outbox-enqueue embedding and semantic pipeline in the same transaction.
-                JobQueue::enqueue_in(
+                // Outbox-enqueue embedding and semantic pipeline in the same transaction,
+                // honoring watch-job cost gating when triggered by external monitoring.
+                let previous_doc_hash = existing_docs
+                    .iter()
+                    .max_by_key(|doc| doc.revision())
+                    .map(|doc| doc.content_hash().to_owned());
+                let content_changed = previous_doc_hash.as_deref() != Some(content_hash.as_str());
+                crate::handler::enqueue_derived_for_job_in(
                     tx,
                     item_id,
-                    JobType::EmbedDocument,
-                    limits::DERIVED_JOB_PRIORITY,
-                    limits::DEFAULT_MAX_ATTEMPTS,
-                    None,
-                    now,
-                )?;
-                JobQueue::enqueue_in(
-                    tx,
-                    item_id,
-                    JobType::ProcessPipeline,
-                    limits::PIPELINE_JOB_PRIORITY,
-                    limits::DEFAULT_MAX_ATTEMPTS,
-                    None,
+                    job.priority(),
+                    content_changed,
                     now,
                 )?;
 

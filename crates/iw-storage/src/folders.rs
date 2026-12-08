@@ -16,7 +16,9 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, Tra
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{storage_error, ts_from_micros, ts_from_micros_opt, ts_to_micros, ts_to_micros_opt};
+use crate::db::{
+    storage_error, ts_from_micros, ts_from_micros_opt, ts_to_micros, ts_to_micros_opt,
+};
 
 /// Default page size for `list_entries`.
 pub const DEFAULT_FOLDER_ENTRIES_LIMIT: u32 = 200;
@@ -185,7 +187,9 @@ impl FolderEntrySort {
             Some("importance") => Ok(Self::Importance),
             Some(other) => Err(IwError::validation(
                 "sort",
-                format!("sort must be one of: name, size_desc, mtime_desc, importance (got {other})"),
+                format!(
+                    "sort must be one of: name, size_desc, mtime_desc, importance (got {other})"
+                ),
             )),
         }
     }
@@ -314,8 +318,7 @@ const ENTRY_COLUMNS: &str = "id, snapshot_id, item_id, relative_path, parent_pat
     importance_rank, sample_status, excerpt, linked_item_id";
 
 fn to_u64(raw: i64, field: &str) -> Result<u64> {
-    u64::try_from(raw)
-        .map_err(|_| IwError::storage(format!("negative stored counter in {field}")))
+    u64::try_from(raw).map_err(|_| IwError::storage(format!("negative stored counter in {field}")))
 }
 
 fn to_u32(raw: i64, field: &str) -> Result<u32> {
@@ -544,15 +547,17 @@ pub fn upsert_snapshot_with_entries(
                    AND fe.linked_item_id IS NOT NULL
                    AND li.deleted_at IS NULL",
             )
-            .map_err(|error| storage_error("failed to query existing folder entry links", &error))?;
+            .map_err(|error| {
+                storage_error("failed to query existing folder entry links", &error)
+            })?;
         let rows = stmt
             .query_map([snapshot.item_id.to_string()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|error| storage_error("failed to read existing folder entry links", &error))?;
         for row in rows {
-            let (rel, linked) = row
-                .map_err(|error| storage_error("failed to read folder entry link row", &error))?;
+            let (rel, linked) =
+                row.map_err(|error| storage_error("failed to read folder entry link row", &error))?;
             existing_links.insert(rel, linked);
         }
     }
@@ -763,9 +768,9 @@ pub fn latest_snapshots_for_items(
             .iter()
             .map(|id| SqlValue::Text(id.to_string()))
             .collect();
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|error| storage_error("failed to prepare folder snapshots batch query", &error))?;
+        let mut stmt = conn.prepare(&sql).map_err(|error| {
+            storage_error("failed to prepare folder snapshots batch query", &error)
+        })?;
         let rows = stmt
             .query_map(params_from_iter(values), map_snapshot_row)
             .map_err(|error| storage_error("failed to query folder snapshots batch", &error))?;
@@ -814,9 +819,11 @@ pub fn list_entries(
     let where_clause = where_parts.join(" AND ");
     let count_sql = format!("SELECT COUNT(*) FROM folder_entries WHERE {where_clause}");
     let total_raw: i64 = conn
-        .query_row(&count_sql, params_from_iter(params.iter().cloned()), |row| {
-            row.get(0)
-        })
+        .query_row(
+            &count_sql,
+            params_from_iter(params.iter().cloned()),
+            |row| row.get(0),
+        )
         .map_err(|error| storage_error("failed to count folder entries", &error))?;
     let total = to_u64(total_raw, "total")?;
 

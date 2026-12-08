@@ -32,22 +32,25 @@ use crate::dto::{
     FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto, FolderHealth,
     FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto, FolderSnapshotView,
     FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit, HybridSearchInput,
-    HybridSearchResult, ItemRelationSummary, JobCounts, JobDetails, JobStatus, LibraryItem,
-    ListFolderEntriesInput, MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult,
-    MemoryConfirmationInput, MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage,
-    MemoryEntrySummary, MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView,
-    Model3dSummary, ModelList, ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput,
-    ModelProviderKeyInput, ModelProviderKind, ModelProviderSettings, ModelProvidersPatch,
-    ModelSettings, NarrativeSummary, OpenItemLocationInput, ParsingEngineStatus, ParsingSettings,
-    ParsingStatus, PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput,
-    PipelineModelOption, PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind,
-    PipelineRunDetails, PipelineSettingValue, PipelineSettings, PipelineSettingsView,
-    PipelineStageDefinition, PipelineStageRunDetails, PipelineStageSetting, PromoteFolderFileInput,
+    HybridSearchResult, ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus,
+    LibraryItem, ListFolderEntriesInput, MemoryClearBehaviorHistoryInput,
+    MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
+    MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
+    MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
+    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
+    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    OpenItemLocationInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
+    PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
+    PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
+    PipelineStageRunDetails, PipelineStageSetting, PowerProfile, PromoteFolderFileInput,
     PromoteFolderFileResult, RecordSearchHistoryInput, RelocateFolderInput, RescanFolderResult,
     RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters, SearchHistoryKind,
-    SearchHistoryPage, SearchItemsResult, SnapshotPreviewMeta, StorageSettings, StorageSource,
-    UpdateItemInput, UpdateSecretInput, WhisperDownloadCancelResult, WhisperDownloadProgress,
-    WhisperModelInfo, WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
+    SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput, SnapshotPreviewMeta,
+    StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput, WatchAutoPipelineMode,
+    WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
+    WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
+    WhisperModelProfileInfo, WhisperModelStatus,
 };
 
 pub const GENERATED_DIR: &str = concat!(
@@ -202,6 +205,15 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     PromoteFolderFileInput::export_all(&config)?;
     PromoteFolderFileResult::export_all(&config)?;
     OpenItemLocationInput::export_all(&config)?;
+    // External file & folder watch settings, status and controls.
+    PowerProfile::export_all(&config)?;
+    WatchPowerMode::export_all(&config)?;
+    WatchAutoPipelineMode::export_all(&config)?;
+    WatchSettings::export_all(&config)?;
+    ItemWatchStatus::export_all(&config)?;
+    WatchRuntimeStatus::export_all(&config)?;
+    SetItemWatchModeInput::export_all(&config)?;
+    WatchReconcileResult::export_all(&config)?;
     write_index(output)
 }
 
@@ -779,6 +791,44 @@ mod tests {
             assert!(progress.contains("downloadedBytes: number"));
             assert!(progress.contains("totalBytes: number"));
             assert!(progress.contains("profileId: string"));
+
+            // External watch & power-saving DTO shapes.
+            let watch_settings = read(output, "WatchSettings.ts");
+            for needle in [
+                "enabled: boolean",
+                "watchFolders: boolean",
+                "watchReferenceFiles: boolean",
+                "watchManagedFiles: boolean",
+                "powerMode: WatchPowerMode",
+                "batteryPauseThresholdPercent: number",
+                "deferHeavyOnBattery: boolean",
+                "debounceSeconds: number",
+                "autoPipelineMode: WatchAutoPipelineMode",
+                "watchNetworkDrives: boolean",
+                "extraIgnorePatterns: Array<string>",
+            ] {
+                assert!(
+                    watch_settings.contains(needle),
+                    "WatchSettings missing {needle}:\n{watch_settings}"
+                );
+            }
+            let watch_status = read(output, "WatchRuntimeStatus.ts");
+            for needle in [
+                "running: boolean",
+                "powerProfile: PowerProfile",
+                "osHandleCount: number",
+                "activeTargets: number",
+                "deferredTargets: number",
+            ] {
+                assert!(
+                    watch_status.contains(needle),
+                    "WatchRuntimeStatus missing {needle}:\n{watch_status}"
+                );
+            }
+            assert!(read(output, "ItemWatchStatus.ts").contains("effectiveEnabled: boolean"));
+            assert!(read(output, "SetItemWatchModeInput.ts").contains("watchMode: string"));
+            assert!(read(output, "WatchReconcileResult.ts").contains("checkedTargets: number"));
+            assert!(read(output, "LibraryItem.ts").contains("watchStatus?: ItemWatchStatus"));
 
             let mut checked_in_files = Vec::new();
             for entry in std::fs::read_dir(Path::new(GENERATED_DIR)).expect("checked-in dir") {

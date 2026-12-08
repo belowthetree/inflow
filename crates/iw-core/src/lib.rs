@@ -33,9 +33,11 @@ mod pipeline_model;
 pub mod presentation;
 mod rag;
 pub mod text;
+pub mod watch;
 mod wire;
 
 pub use crate::core::IwCore;
+pub use crate::watch::{PowerProfile, WatchAutoPipelineMode, WatchPowerMode, WatchSettings};
 pub use iw_agent::AgentMode;
 pub use iw_domain::enums::{CloudPolicy, ItemType, SecurityLevel, StorageMode};
 pub use iw_domain::retrieval::SearchFilters;

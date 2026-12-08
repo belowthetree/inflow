@@ -156,6 +156,7 @@ impl IwCore {
         mode: SearchMode,
         filters: &SearchFilters,
     ) -> Result<Value> {
+        self.note_interactive_activity();
         // The real memory port is built once per search; it is only read when a
         // non-zero demand boost is configured.
         let memory = CoreMemoryPort::new(self.memory_service().clone());

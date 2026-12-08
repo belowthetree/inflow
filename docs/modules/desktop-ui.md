@@ -35,7 +35,8 @@
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
-| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线 / 记忆 / 图标与浮窗七分组；props 为 `parsing/models/storage/pipeline/embedding` 控制器、记忆分区用的 `bridge` 与 `whisper` 控制器，分区组件在 `components/settings/` |
+| `desktop/src/components/settings/WatchSettingsSection.tsx`、`desktop/src/hooks/useWatchSettings.ts` | 设置第九分区「监控与节能」：总开关、实时电源档位与监听句柄/目标状态胶囊、监控范围复选（文件夹 / 引用文件 / 托管副本源文件）、节能模式、低电量暂停阈值、防抖窗口、重型任务电池延迟、AI 流水线自动门控、网络盘开关、附加忽略规则与「立即检查全部变动」对账按钮 |
+| `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线 / 记忆 / 图标与浮窗 / 快捷搜索 / 监控与节能九分组；分区组件在 `components/settings/` |
 | `desktop/src/components/settings/MemorySettingsSection.tsx` | 记忆分区：三个采集开关（只提交改动字段）、默认设置徽标与设置版本、两步清除行为历史（一次性令牌只在组件 ref）、条目列表 / 详情正文翻页 / 反馈（confirm / reject / pin→unpin） |
 | `desktop/src/lib/memoryText.ts` | 记忆界面纯函数：kind/status/evidence/intent 文案、条目标题（不含正文）与稳定错误码文案映射（含 `validation_error` 字段级提示） |
 | `desktop/src/components/settings/EmbeddingSettingsSection.tsx` | 向量检索分区：外部提供商表单、内置模型卡片（下载/取消/进度/校验/删除/使用）、推理设备（自动/仅 CPU）与运行设备/回退原因、向量状态与重建 |
@@ -64,10 +65,10 @@
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
 | `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（136 个文件：135 类型 + `index.ts`），禁止手改；含搜索历史、受控资产与 3D 模型快照预览（`SnapshotPreviewMeta`/`Model3dSummary`）、文件夹快照、扩展检索命中与双轨 Agent 上下文 |
-| `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、搜索历史、切片式流式运行与双轨演示 presentation、内存会话/提供商/目录 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（144 个文件：143 类型 + `index.ts`），禁止手改；含外部监控与节能 8 类型、搜索历史、受控资产与 3D 模型快照预览（`SnapshotPreviewMeta`/`Model3dSummary`）、文件夹快照、扩展检索命中与双轨 Agent 上下文 |
+| `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、搜索历史、外部监控设置/状态/单条模式切换与对账、切片式流式运行与双轨演示 presentation、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 70） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 89） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（晨雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
@@ -265,6 +266,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-08（外部监控与节能设置及条目单条开关）：接入 `iw-core` 重新生成的 **144 个** ts-rs 类型（新增 8 个外部监控 DTO 与 `LibraryItem.watchStatus`），同步 `DesktopBridge` / `TauriDesktopBridge` / `MockDesktopBridge` / `bridgeStub` / `TauriDesktopBridge.test.ts` 与 `commandContract.test.ts`（84 → **89** 命令三方一致校验）。新增 `hooks/useWatchSettings.ts` 与设置对话框第 9 分区「监控与节能」（`components/settings/WatchSettingsSection.tsx` + `WatchSettingsSection.test.tsx`，展示实时电源档位/OS 句柄数/各态监控计数胶囊、总开关、监控范围、节能模式、低电量阈值、防抖秒数、重型任务电池延迟、AI 自动流水线门控、网络盘开关、附加忽略模式与「立即检查全部变动」对账反馈）；`ItemDetail.tsx` 与 `ItemDetailPanel.tsx` 为具有外部路径的文件/文件夹条目展示紧凑监控状态胶囊（监控中/待机/已暂停/已节流/路径失效/云端占位/网络盘未监听等）与单条策略切换（跟随全局/始终监控/停用监控），切换后直接回填核心写后读回的 `LibraryItem`；样式按晨雾 / 石墨规范增补至 `styles/{settings-dialog,detail}.css`。涉及 `desktop/src/{bridge/{generated/**,types,DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test,TauriDesktopBridge.test}.ts,test/bridgeStub.ts,hooks/useWatchSettings.ts,components/{settings/WatchSettingsSection.{tsx,test.tsx},SettingsDialog.{tsx,test.tsx},ItemDetail.{tsx,test.tsx},library-workspace/ItemDetailPanel.tsx},styles/{settings-dialog,detail}.css}`；验证：`npm run typecheck` exit 0、`npm test` **39 文件 / 427 passed / 0 failed**（含 `commandContract.test.ts` 89 命令校验与 `WatchSettingsSection.test.tsx`）、`npm run build` exit 0（406ms）；真实 Windows WebView2 中设置页、条目切换与电池/省电切换表现待实机验收。
 
 - 2026-12-08（3D 模型呈现、快照预览与解析设置）：接入 `iw-core` 重新生成的 **136 个** ts-rs 类型（含 `SnapshotPreviewMeta`、`Model3dSummary` 及 `LibraryItem` / `HybridSearchHit` / `ParsingSettings` / `ParsingStatus` 扩展字段）。`lib/assetUrl.ts` 新增 `buildSnapshotPreviewUrl`（构造 `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]`，Mock 模式返回等轴测 3D 立方体离屏 SVG）；`components/presenters/formatRegistry.tsx` 新增 `model3d` 呈现器（`tone="blue"` 等轴测立方体 SVG、「3D 模型」标签）、`folderFamilyTone("model3d") = "blue"` 及卡片快照缩略图/格式面数徽标/「快照生成中…」待解析态；`FormatContentViewer.tsx` 新增 `Model3dContentViewer`（主视图 / 四视图 `contact_sheet` 切换药丸、高分辨率快照画布与 ESC 可关闭 Lightbox、4 格 3D 指标卡及快照停用空态，主窗口详情抽屉与 `QuickSearchApp` 复用）；`SearchResultFeed.tsx`、`PresentationHost.tsx`（`item_cards` / `gallery`）、`lib/presentationTypes.ts` 与 `FolderContentViewer.tsx`（`model3d` 家族筛选）同步展示 3D 快照；`ParsingSettingsSection.tsx` 新增「3D 模型 · 解析与快照」配置区与 `model3d` 引擎状态行，`MockDesktopBridge.ts` 动态反映 3D 设置状态；样式按晨雾 / 石墨三色规范增补至 `styles/search/{feed,viewer}.css`。新增 `Model3dPresenter.test.tsx`（6 项）并同步 `SettingsDialog.test.tsx`。涉及 `desktop/src/{bridge/{generated/**,types.ts,MockDesktopBridge.ts},lib/{assetUrl.ts,presentationTypes.ts},components/{presenters/{formatRegistry.tsx,FormatContentViewer.tsx,SearchResultFeed.tsx,FolderContentViewer.tsx,Model3dPresenter.test.tsx},agent-presentation/PresentationHost.tsx,settings/ParsingSettingsSection.tsx,SettingsDialog.test.tsx},styles/search/{feed,viewer}.css}`；验证：`npm run typecheck` exit 0、`npm test` **38 文件 / 423 passed / 0 failed**（含 `commandContract.test.ts` 2/2、`Model3dPresenter.test.tsx` 6/6）、`npm run build` exit 0；真实 Windows WebView2 中 `http://iw-asset.localhost/snapshot/...` 渲染与拖拽 `.fbx` 实机交互待验收。
 

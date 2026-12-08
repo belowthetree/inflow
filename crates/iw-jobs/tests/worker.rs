@@ -21,8 +21,8 @@ use iw_domain::enums::{JobStatus, JobType};
 use iw_domain::ids::JobId;
 use iw_domain::{ErrorCode, IwError};
 use iw_jobs::{
-    HandlerRegistry, Job, JobFailure, JobHandler, JobQueue, JobResult, Worker, WorkerPool,
-    WorkerPoolConfig, DEFAULT_LEASE_SECONDS, DEFAULT_POLL_INTERVAL, MAX_LEASE_SECONDS,
+    HandlerRegistry, Job, JobExecutionHook, JobFailure, JobHandler, JobQueue, JobResult, Worker,
+    WorkerPool, WorkerPoolConfig, DEFAULT_LEASE_SECONDS, DEFAULT_POLL_INTERVAL, MAX_LEASE_SECONDS,
     MAX_WORKER_COUNT,
 };
 use iw_storage::db::Db;
@@ -750,4 +750,76 @@ fn a_pool_runs_the_configured_number_of_worker_loops() {
     assert_eq!(second.attempts(), 1);
     assert_eq!(handler.calls.load(Ordering::SeqCst), 2);
     pool.stop().expect("stop the pool");
+}
+
+struct RecordingHook {
+    before: AtomicUsize,
+    after_ok: AtomicUsize,
+    dropped: Arc<AtomicUsize>,
+}
+
+struct DropCounter(Arc<AtomicUsize>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl JobExecutionHook for RecordingHook {
+    fn before_job(&self, _job: &Job) -> Option<Box<dyn Send>> {
+        self.before.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(DropCounter(Arc::clone(&self.dropped))))
+    }
+
+    fn after_job(&self, _job: &Job, succeeded: bool) {
+        if succeeded {
+            self.after_ok.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn event_driven_wakeup_executes_job_immediately_during_long_idle_sleep() {
+    let (_dir, _db, queue) = fixture();
+    let handler = Arc::new(TestHandler::new());
+    let hook = Arc::new(RecordingHook {
+        before: AtomicUsize::new(0),
+        after_ok: AtomicUsize::new(0),
+        dropped: Arc::new(AtomicUsize::new(0)),
+    });
+
+    // Long 30 s idle cap: without event-driven wakeup this test would time out
+    // waiting for a poll tick.
+    let mut pool = WorkerPool::new(
+        queue.clone(),
+        registry_with(Arc::clone(&handler)),
+        WorkerPoolConfig::new(1)
+            .with_lease_seconds(10)
+            .with_poll_interval(Duration::from_millis(200))
+            .with_idle_poll_cap(Duration::from_secs(30)),
+    )
+    .expect("pool config")
+    .with_hook(Arc::clone(&hook) as Arc<dyn JobExecutionHook>);
+
+    pool.start().expect("start pool");
+    // Let the worker enter its 30s idle sleep.
+    thread::sleep(Duration::from_millis(80));
+
+    let started = Instant::now();
+    let job = enqueue(&queue, "wakeup-fast-1", 1);
+    pool.notify_work();
+
+    let settled = wait_for_status(&queue, job.id(), &[JobStatus::Succeeded]);
+    let elapsed = started.elapsed();
+    assert_eq!(settled.status(), JobStatus::Succeeded);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "wakeup must interrupt long idle sleep quickly (took {elapsed:?})"
+    );
+    pool.stop().expect("stop pool");
+
+    assert_eq!(hook.before.load(Ordering::SeqCst), 1);
+    assert_eq!(hook.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(hook.after_ok.load(Ordering::SeqCst), 1);
 }

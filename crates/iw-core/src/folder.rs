@@ -20,24 +20,27 @@ use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::models::JobListQuery;
 use iw_jobs::queue::JobQueue;
 use iw_jobs::repository as job_repo;
-use iw_parsing::{
-    is_secret_file_name, FolderDiffSummary, FolderStatsPayload, CATEGORY_FOLDER,
-};
+use iw_parsing::{is_secret_file_name, FolderDiffSummary, FolderStatsPayload, CATEGORY_FOLDER};
 use iw_storage::folders::{
     self, FolderEntryKind, FolderEntryQuery, FolderEntryRecord, FolderEntrySort,
     FolderSampleStatus, FolderSnapshotRecord,
 };
 use iw_storage::repositories;
+use iw_storage::watch::{
+    self as watch_store, UpsertWatchTarget, WatchDriveKind, WatchMode, WatchStatus,
+    WatchTargetKind, WatchTargetRecord,
+};
 
-use crate::core::{ensure_private_stays_local, IwCore};
+use crate::core::{ensure_private_stays_local, project_item_watch_status, IwCore};
 use crate::dto::{
     CaptureFileInput, CaptureFolderInput, CaptureFolderResult, CapturePathResult,
     FolderAnalysisDto, FolderCardSummary, FolderDiffDto, FolderEntryDto, FolderEntryPageDto,
     FolderExtensionStatDto, FolderFormatBreakdownDto, FolderHealth, FolderLargestFileDto,
     FolderPreviewImageDto, FolderSnapshotView, FolderSubdirStatDto, LibraryItem,
-    ListFolderEntriesInput, OpenItemLocationInput, PromoteFolderFileInput,
-    PromoteFolderFileResult, RelocateFolderInput, RescanFolderResult,
+    ListFolderEntriesInput, OpenItemLocationInput, PromoteFolderFileInput, PromoteFolderFileResult,
+    RelocateFolderInput, RescanFolderResult,
 };
+use crate::watch::{detect_drive_kind, load_watch_settings};
 
 /// Safe on-disk location resolved strictly from persisted DB state for OS reveal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +113,10 @@ pub fn resolve_capture_folder_path(raw: &str) -> Result<(PathBuf, String, String
         _ => IwError::validation("path", "folder path cannot be inspected"),
     })?;
     if !meta.is_dir() {
-        return Err(IwError::validation("path", "path must point to a directory"));
+        return Err(IwError::validation(
+            "path",
+            "path must point to a directory",
+        ));
     }
     let canonical = fs::canonicalize(&absolute)
         .map_err(|_| IwError::validation("path", "folder path cannot be resolved"))?;
@@ -130,10 +136,7 @@ pub fn resolve_capture_folder_path(raw: &str) -> Result<(PathBuf, String, String
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| {
-            IwError::validation(
-                "path",
-                "请选择具体的项目或资料子文件夹（目录缺少名称）",
-            )
+            IwError::validation("path", "请选择具体的项目或资料子文件夹（目录缺少名称）")
         })?;
 
     Ok((canonical, recorded, folder_name))
@@ -156,9 +159,7 @@ fn is_disallowed_root_or_system_dir(path: &Path) -> bool {
             return true;
         }
         // Reject Windows system roots (on any drive letter)
-        let after_drive = normalized
-            .get(2..)
-            .unwrap_or(normalized.as_str());
+        let after_drive = normalized.get(2..).unwrap_or(normalized.as_str());
         if matches!(
             after_drive,
             "\\windows"
@@ -171,7 +172,8 @@ fn is_disallowed_root_or_system_dir(path: &Path) -> bool {
         ) {
             return true;
         }
-        if let Some(windir) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) {
+        if let Some(windir) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot"))
+        {
             let sys_norm = windir
                 .to_string_lossy()
                 .replace('/', "\\")
@@ -434,7 +436,7 @@ impl IwCore {
             .filter(|value| !value.is_empty());
         let metadata = metadata.unwrap_or_default();
 
-        let (_canonical, recorded, folder_name) = resolve_capture_folder_path(&path)?;
+        let (canonical, recorded, folder_name) = resolve_capture_folder_path(&path)?;
         let resolved_title = match title {
             Some(explicit) => normalize_title(&explicit)?,
             None => normalize_title(&folder_name)?,
@@ -454,6 +456,7 @@ impl IwCore {
                     };
                     enqueue_rescan_job_in(tx, item_id, item.current_revision(), now)
                 })?;
+                self.notify_worker();
                 Some(job_id)
             } else {
                 None
@@ -470,6 +473,25 @@ impl IwCore {
 
         let now = utc_now();
         let item_id = ItemId::new_v7();
+        let drive_kind = detect_drive_kind(&canonical);
+        let initial_watch_status = if drive_kind == WatchDriveKind::Network {
+            WatchStatus::UnsupportedDrive
+        } else {
+            WatchStatus::Active
+        };
+        let watch_target = UpsertWatchTarget {
+            item_id,
+            target_kind: WatchTargetKind::Folder,
+            canonical_path: recorded.clone(),
+            watch_mode: WatchMode::Inherit,
+            drive_kind,
+            status: initial_watch_status,
+            last_size_bytes: None,
+            last_mtime_us: None,
+            last_sha256: None,
+            last_fingerprint: None,
+            updated_at: now,
+        };
         let item = Item::from_parts(
             item_id,
             &resolved_title,
@@ -519,6 +541,7 @@ impl IwCore {
             repositories::insert_item(tx, &item)?;
             repositories::add_source(tx, &source)?;
             repositories::add_revision(tx, &revision)?;
+            watch_store::upsert_watch_target(tx, &watch_target)?;
             if enqueue_analyze {
                 let enqueued = JobQueue::enqueue_in(
                     tx,
@@ -535,10 +558,42 @@ impl IwCore {
             }
         })?;
 
+        if job_id.is_some() {
+            self.notify_worker();
+        }
+        self.refresh_watch_targets();
         self.record_capture_event(&item_id.to_string());
 
         let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), vec![revision]);
-        let item_dto = crate::core::project_library_item(&detail);
+        let mut item_dto = crate::core::project_library_item(&detail);
+        if let Ok(settings) = load_watch_settings(self.db()) {
+            let record = WatchTargetRecord {
+                item_id,
+                target_kind: WatchTargetKind::Folder,
+                canonical_path: watch_target.canonical_path,
+                watch_mode: WatchMode::Inherit,
+                drive_kind,
+                status: initial_watch_status,
+                last_size_bytes: None,
+                last_mtime_us: None,
+                last_sha256: None,
+                last_fingerprint: None,
+                last_event_at: None,
+                last_synced_at: Some(now),
+                last_pipeline_at: None,
+                consecutive_triggers: 0,
+                cooldown_until: None,
+                dirty_while_running: false,
+                deferred_reason: None,
+                last_error_code: None,
+                updated_at: now,
+            };
+            item_dto.watch_status = Some(project_item_watch_status(
+                &record,
+                StorageMode::Reference,
+                &settings,
+            ));
+        }
         Ok(CaptureFolderResult {
             item: item_dto,
             job_id,
@@ -791,7 +846,10 @@ impl IwCore {
     }
 
     /// Lazy-load directory tree nodes or search within the latest folder snapshot.
-    pub fn list_folder_entries(&self, input: &ListFolderEntriesInput) -> Result<FolderEntryPageDto> {
+    pub fn list_folder_entries(
+        &self,
+        input: &ListFolderEntriesInput,
+    ) -> Result<FolderEntryPageDto> {
         let item_id = ItemId::parse(&input.item_id, "item_id")?;
         let entry_kind = input
             .entry_kind
@@ -827,7 +885,11 @@ impl IwCore {
             )?;
             Ok(FolderEntryPageDto {
                 snapshot_id: snap.id,
-                entries: page.entries.into_iter().map(entry_dto_from_record).collect(),
+                entries: page
+                    .entries
+                    .into_iter()
+                    .map(entry_dto_from_record)
+                    .collect(),
                 total: page.total,
             })
         })
@@ -850,6 +912,7 @@ impl IwCore {
             }
             enqueue_rescan_job_in(tx, item_id, item.current_revision(), now)
         })?;
+        self.notify_worker();
         let item = self
             .get_item(&item_id.to_string())?
             .ok_or_else(|| IwError::item_not_found(item_id))?;
@@ -860,7 +923,8 @@ impl IwCore {
     /// its `item_id`, relations, narratives or manual metadata.
     pub fn relocate_folder(&self, input: &RelocateFolderInput) -> Result<RescanFolderResult> {
         let item_id = ItemId::parse(&input.item_id, "item_id")?;
-        let (_canonical, recorded, _folder_name) = resolve_capture_folder_path(&input.path)?;
+        let (canonical, recorded, _folder_name) = resolve_capture_folder_path(&input.path)?;
+        let drive_kind = detect_drive_kind(&canonical);
         let now = utc_now();
 
         let job_id = self.db_handle().write(|tx| {
@@ -882,8 +946,12 @@ impl IwCore {
                     "item is not a captured folder",
                 ));
             }
+            watch_store::update_watch_target_path(tx, item_id, &recorded, drive_kind, now)?;
             enqueue_rescan_job_in(tx, item_id, item.current_revision(), now)
         })?;
+
+        self.notify_worker();
+        self.refresh_watch_targets();
 
         let item = self
             .get_item(&item_id.to_string())?
@@ -961,9 +1029,8 @@ impl IwCore {
                 "敏感凭据文件受保护，不支持从文件夹直接收入正文库",
             ));
         }
-        let meta = fs::metadata(&target).map_err(|_| {
-            IwError::new(ErrorCode::FilesystemError, "target file is unavailable")
-        })?;
+        let meta = fs::metadata(&target)
+            .map_err(|_| IwError::new(ErrorCode::FilesystemError, "target file is unavailable"))?;
         if !meta.is_file() {
             return Err(IwError::validation(
                 "relative_path",
@@ -1059,7 +1126,7 @@ impl IwCore {
             }
         }
 
-        if let Some(asset) = assets.first() {
+        if let Some(asset) = assets.iter().rev().find(|a| a.object_key().is_some()) {
             if let Some(key) = asset.object_key() {
                 let candidate = self.data_dir().join("objects").join(key);
                 if candidate.is_file() {

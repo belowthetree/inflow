@@ -23,7 +23,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+pub use rusqlite::Connection;
+use rusqlite::{OpenFlags, Transaction, TransactionBehavior};
 
 use iw_domain::{ErrorCode, IwError, Result};
 
@@ -431,7 +432,8 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // `agent_messages.presentation_json` column; v7 → v8 adds
     // `folder_snapshots` and `folder_entries` for reference-mode folder items;
     // v8 → v9 adds `item_snapshots` for derived visual snapshots (3D models,
-    // extensible to future formats).
+    // extensible to future formats); v9 → v10 adds `watch_targets` for
+    // power-aware external file/folder monitoring with metadata-only backfill.
     // One immediate transaction serialises concurrent openers; IF NOT EXISTS
     // makes an opener that read the old version before waiting harmless, and no
     // existing row is rewritten.
@@ -463,9 +465,15 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         transaction
             .execute_batch(schema::ITEM_SNAPSHOTS_DDL)
             .map_err(|error| storage("failed to create the item_snapshots table", &error))?;
+        transaction
+            .execute_batch(schema::WATCH_TARGETS_DDL)
+            .map_err(|error| storage("failed to create the watch_targets table", &error))?;
         ensure_agent_message_presentation_column(&transaction)?;
         if version < 7 {
             backfill_agent_sessions_into_search_history(&transaction)?;
+        }
+        if version < 10 {
+            backfill_watch_targets(&transaction)?;
         }
         transaction
             .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
@@ -592,6 +600,55 @@ fn backfill_agent_sessions_into_search_history(transaction: &Transaction<'_>) ->
                 )
             })?;
     }
+    Ok(())
+}
+
+/// One-time metadata-only backfill for v9 -> v10: seed `watch_targets` for
+/// existing active external file and folder items purely from persisted SQLite
+/// rows (zero disk I/O during database open).
+fn backfill_watch_targets(transaction: &Transaction<'_>) -> Result<()> {
+    transaction
+        .execute_batch(
+            "INSERT OR IGNORE INTO watch_targets (
+                 item_id, target_kind, watch_mode, canonical_path, drive_kind, status,
+                 last_size_bytes, last_sha256, last_fingerprint, updated_at
+             )
+             SELECT
+                 i.id,
+                 CASE WHEN s.kind = 'folder' THEN 'folder' ELSE 'file' END,
+                 'inherit',
+                 s.uri_or_path,
+                 'fixed',
+                 'idle',
+                 CASE WHEN s.kind = 'file' THEN (
+                     SELECT a.size_bytes FROM assets a
+                     WHERE a.item_id = i.id AND a.storage_mode <> 'inline'
+                     ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+                 ) ELSE NULL END,
+                 CASE WHEN s.kind = 'file' THEN (
+                     SELECT a.sha256 FROM assets a
+                     WHERE a.item_id = i.id AND a.storage_mode <> 'inline'
+                     ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+                 ) ELSE NULL END,
+                 CASE WHEN s.kind = 'folder' THEN (
+                     SELECT fs.fingerprint FROM folder_snapshots fs
+                     WHERE fs.item_id = i.id
+                     ORDER BY fs.revision DESC, fs.scanned_at DESC LIMIT 1
+                 ) ELSE NULL END,
+                 i.updated_at
+             FROM items i
+             JOIN sources s ON s.id = (
+                 SELECT s2.id FROM sources s2
+                 WHERE s2.item_id = i.id
+                   AND s2.kind IN ('file', 'folder')
+                   AND length(trim(s2.uri_or_path)) > 0
+                 ORDER BY s2.captured_at DESC, s2.id DESC
+                 LIMIT 1
+             )
+             WHERE i.deleted_at IS NULL
+               AND i.security_level <> 'secret';",
+        )
+        .map_err(|error| storage("failed to backfill watch_targets", &error))?;
     Ok(())
 }
 

@@ -1392,4 +1392,71 @@ describe("TauriDesktopBridge", () => {
       input: { includePinned: false },
     });
   });
+
+  it("外部监控与节能命令按同名 command 与 camelCase 参数转发", async () => {
+    const watchSettings = {
+      enabled: true,
+      watchFolders: true,
+      watchReferenceFiles: true,
+      watchManagedFiles: false,
+      powerMode: "auto" as const,
+      batteryPauseThresholdPercent: 20,
+      deferHeavyOnBattery: true,
+      debounceSeconds: 5,
+      autoPipelineMode: "on_meaningful_change" as const,
+      watchNetworkDrives: false,
+      extraIgnorePatterns: ["*.bak"],
+    };
+    const watchStatus = {
+      running: true,
+      enabled: true,
+      powerProfile: "ac" as const,
+      onAc: true,
+      energySaver: false,
+      osHandleCount: 2,
+      activeTargets: 3,
+      deferredTargets: 0,
+      throttledTargets: 0,
+      missingTargets: 0,
+      cloudPlaceholderTargets: 0,
+      truncatedTargets: 0,
+    };
+    const updatedItem = { id: "item-1", watchStatus: { watchMode: "enabled" } };
+    const reconcile = {
+      checkedTargets: 3,
+      enqueuedFiles: 1,
+      enqueuedFolders: 0,
+      unchangedSkipped: 2,
+      missingDetected: 0,
+      cloudPlaceholdersSkipped: 0,
+      deferredByPower: 0,
+    };
+    invokeMock
+      .mockResolvedValueOnce(watchSettings)
+      .mockResolvedValueOnce(watchSettings)
+      .mockResolvedValueOnce(watchStatus)
+      .mockResolvedValueOnce(updatedItem)
+      .mockResolvedValueOnce(reconcile);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.getWatchSettings()).resolves.toEqual(watchSettings);
+    await expect(bridge.updateWatchSettings(watchSettings)).resolves.toEqual(
+      watchSettings,
+    );
+    await expect(bridge.getWatchStatus()).resolves.toEqual(watchStatus);
+    await expect(
+      bridge.setItemWatchMode({ itemId: "item-1", watchMode: "enabled" }),
+    ).resolves.toEqual(updatedItem);
+    await expect(bridge.reconcileWatchedNow()).resolves.toEqual(reconcile);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_watch_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_watch_settings", {
+      settings: watchSettings,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "get_watch_status", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "set_item_watch_mode", {
+      input: { itemId: "item-1", watchMode: "enabled" },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "reconcile_watched_now", {});
+  });
 });

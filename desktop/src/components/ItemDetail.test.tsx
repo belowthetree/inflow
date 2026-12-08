@@ -1024,3 +1024,57 @@ describe("ItemDetail 云策略", () => {
     expect(toggle).not.toBeChecked();
   });
 });
+
+describe("ItemDetail 外部变动监控", () => {
+  it("展示监控状态徽标并允许单独切换单条目监控模式", async () => {
+    const user = userEvent.setup();
+    const initial = item({
+      saveMode: "managed",
+      source: { kind: "file", label: "spec.md", location: "E:\\docs\\spec.md" },
+      watchStatus: {
+        watchMode: "inherit",
+        status: "active",
+        driveKind: "fixed",
+        effectiveEnabled: false,
+      },
+    });
+    const updated = item({
+      ...initial,
+      watchStatus: {
+        watchMode: "enabled",
+        status: "active",
+        driveKind: "fixed",
+        effectiveEnabled: true,
+      },
+    });
+    const onSetItemWatchMode = vi.fn(async () => updated);
+    const onItemUpdated = vi.fn();
+
+    render(
+      <ItemDetail
+        item={initial}
+        state="ready"
+        error={null}
+        onRetry={() => {}}
+        editable
+        onSetItemWatchMode={onSetItemWatchMode}
+        onItemUpdated={onItemUpdated}
+      />,
+    );
+
+    expect(screen.getByTestId("detail-watch-status")).toHaveTextContent(
+      "未启用监控",
+    );
+    await user.selectOptions(
+      screen.getByTestId("detail-watch-mode-select"),
+      "enabled",
+    );
+    await waitFor(() => {
+      expect(onSetItemWatchMode).toHaveBeenCalledWith({
+        itemId: "item-1",
+        watchMode: "enabled",
+      });
+    });
+    expect(onItemUpdated).toHaveBeenCalledWith(updated);
+  });
+});

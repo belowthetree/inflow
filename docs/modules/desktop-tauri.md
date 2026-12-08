@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
-> 状态：**桌面 76 个数据 command + 8 个纯窗口 command（共 84 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；`asset_protocol.rs` 新增 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控路由提供 3D 模型视觉快照与 480px JPEG 缩略图，不新增 Tauri command，同步 136 个 ts-rs 生成类型。
+> 状态：**桌面 81 个数据 command + 8 个纯窗口 command（共 89 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；新增 `commands/watch.rs` 五条外部文件/文件夹监控与节能命令（`get_watch_settings` / `update_watch_settings` / `get_watch_status` / `set_item_watch_mode` / `reconcile_watched_now`，共 13 个命令模块），同步 **144 个** ts-rs 生成类型。
 
 ## 职责与边界
 
@@ -15,12 +15,12 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` 装配、`iw-asset` 异步协议注册、84 个 command 注册、失焦/关闭处理与退出时热键/Agent/Worker 清理 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` 装配、`iw-asset` 异步协议注册、89 个 command 注册、失焦/关闭处理与退出时热键/Agent/Worker 清理 |
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
-| `desktop/src-tauri/src/commands/**` | 70 个 command 按域拆分（library/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/commands/**` | 89 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
@@ -57,7 +57,8 @@
 | 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
 | whisper 模型 | `get_whisper_model_status`、`download_whisper_model`、`cancel_whisper_model_download`、`whisper_model_download_progress`、`import_whisper_model`、`set_whisper_model_path` |
 | 向量检索 | `get_embedding_page`、`save_embedding_settings`、`download_embedding_model`、`cancel_embedding_model_download`、`embedding_model_download_progress`、`delete_embedding_model`、`verify_embedding_model`、`get_vector_status`、`rebuild_vector_index` |
-| 纯窗口 | `pick_files`、`open_main_window` |
+| 外部监控与节能 | `get_watch_settings`、`update_watch_settings`、`get_watch_status`、`set_item_watch_mode`、`reconcile_watched_now` |
+| 纯窗口 | `pick_files`、`pick_folder`、`open_main_window`、`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings` |
 
 ### 参数、返回与错误
 
@@ -119,7 +120,7 @@
 | `commands::{jobs,pipeline}::*_tests`（4） | 叙事分页与流水线模型、任务详情投影、流水线设置读写；错误码透传 |
 | `commands::window::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（7） | 命令清单冻结为 65 个（63 数据 + 2 窗口）；分类/叙事/语义层/关联/密码保险箱/记忆七命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（8） | 命令清单冻结为 89 个（81 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -130,6 +131,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-08（外部文件/文件夹监控与节能命令）：新增第 13 个命令模块 `src/commands/watch.rs`，落地 5 条数据 command（**89 = 81 数据 + 8 纯窗口**）：`get_watch_settings`、`update_watch_settings(settings: WatchSettings)`、`get_watch_status`、`set_item_watch_mode(input: SetItemWatchModeInput)`、`reconcile_watched_now`，全部经单次 `run_core_blocking` 委托 `Arc<IwCore>` 并原样透传 `IwError`；`lib.rs`、`commands/mod.rs` 同步注册与计数注释；`tests/no_legacy_core.rs` 冻结清单 84 → 89（81 数据 + 8 窗口，13 模块）并新增 `watch_commands_take_typed_inputs_and_forward_to_the_core` 契约测试。涉及 `desktop/src-tauri/{src/{lib,commands/{watch,mod}}.rs,tests/no_legacy_core.rs,Cargo.lock}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **44 passed / 0 failed**（lib 36 + `no_legacy_core` 8）；真实 Windows WebView2 中设置页热更新与电池/休眠唤醒切换待实机验收。
 
 - 2026-12-08（3D 模型视觉快照受控协议）：`asset_protocol.rs` 新增 `AssetUriTarget::ItemSnapshot { item_id, snapshot_id, thumb }` 路由，匹配 `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]` 并委托 `IwCore::resolve_item_snapshot` 校验 UUID、条目存在且未软删除、快照归属与静态栅格图片 MIME 白名单，`?thumb=1` 复用 `IwCore::read_asset_thumbnail` 返回 480px JPEG 缩略图缓存；命令清单保持 84 条（76 数据 + 8 纯窗口）不变，不新增 command；`asset_protocol::tests` 新增快照 URI 解析与非法路由拒绝断言。涉及 `desktop/src-tauri/src/asset_protocol.rs`、`desktop/src-tauri/Cargo.lock`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows WebView2 中 `http://iw-asset.localhost/snapshot/...` 渲染待实机验收。
 

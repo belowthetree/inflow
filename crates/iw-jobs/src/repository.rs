@@ -163,6 +163,46 @@ pub fn count_by_status(conn: &Connection) -> Result<JobCounts> {
     Ok(counts)
 }
 
+/// Earliest `next_attempt_at` among delayed `retry_wait` jobs, if any.
+///
+/// Used by an event-driven [`crate::worker::WorkerPool`] to compute an exact
+/// idle sleep duration instead of busy-polling SQLite every 500ms.
+pub fn next_due_retry_at(conn: &Connection) -> Result<Option<DateTime<Utc>>> {
+    let raw: Option<i64> = conn
+        .query_row(
+            "SELECT MIN(next_attempt_at) FROM jobs
+             WHERE status = 'retry_wait' AND next_attempt_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage("failed to query next retry timestamp", error))?;
+    ts_from_micros_opt(raw)
+        .map_err(|_| IwError::storage("stored jobs.next_attempt_at is not a valid timestamp"))
+}
+
+/// Highest priority among currently claimable (`queued` / due `retry_wait`) jobs.
+pub fn peek_next_ready_priority(conn: &Connection, now: DateTime<Utc>) -> Result<Option<i32>> {
+    let raw: Option<i64> = conn
+        .query_row(
+            "SELECT priority FROM jobs
+             WHERE status IN ('queued', 'retry_wait')
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+             ORDER BY priority DESC, created_at ASC, id ASC
+             LIMIT 1",
+            [ts_to_micros(now)],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(storage("failed to peek next ready job priority", other)),
+        })?;
+    raw.map(|v| {
+        i32::try_from(v).map_err(|_| IwError::storage("stored jobs.priority is out of range"))
+    })
+    .transpose()
+}
+
 /// Atomically claim the highest-priority ready job inside the caller's
 /// `BEGIN IMMEDIATE` transaction.
 ///

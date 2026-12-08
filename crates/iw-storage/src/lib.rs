@@ -67,5 +67,6 @@ pub mod secrets;
 pub mod snapshots;
 pub mod vault;
 pub mod vectors;
+pub mod watch;
 
 pub use db::Db;

@@ -129,6 +129,7 @@ impl IwCore {
     /// The same errors as [`IwCore::agent_ask`], plus `validation_error` for an
     /// unknown or oversized `confirmed_tools` list.
     pub fn desktop_agent_ask(&self, input: &AgentAskInput) -> Result<AgentAskResult> {
+        self.note_interactive_activity();
         let confirmed_tools = confirmed_write_tools(input.confirmed_tools.as_deref())?;
         let wire = self.agent_ask_wire(
             &input.question,
@@ -152,6 +153,7 @@ impl IwCore {
     /// The same errors as [`IwCore::agent_start`], plus `validation_error` for a
     /// supplied unknown `mode` or an unknown/oversized `confirmed_tools` list.
     pub fn desktop_agent_start(&self, input: &AgentStartInput) -> Result<AgentRunStarted> {
+        self.note_interactive_activity();
         let mode = match input.mode.as_deref() {
             Some(raw) => crate::AgentMode::parse(raw)?,
             None => crate::AgentMode::Auto,

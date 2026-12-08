@@ -223,7 +223,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("八个分组默认显示模型提供商面板", () => {
+  it("九个分组默认显示模型提供商面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -238,6 +238,7 @@ describe("SettingsDialog", () => {
       "解析引擎OCR 与 ASR",
       "向量检索模型与索引重建",
       "任务流水线工序、关联与叙事",
+      "监控与节能外部变动与电源策略",
       "记忆采集、条目与反馈",
       "快捷搜索全局快捷键与浮窗",
       "图标与浮窗背景颜色",

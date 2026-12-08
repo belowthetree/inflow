@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
-import type { LibraryItem, UpdateItemInput } from "../../bridge/types";
+import type {
+  LibraryItem,
+  SetItemWatchModeInput,
+  UpdateItemInput,
+} from "../../bridge/types";
 import { useItemContext } from "../../hooks/useItemContext";
 import { ItemDetail } from "../ItemDetail";
 import type { ItemDetailProps } from "../ItemDetail";
@@ -24,6 +28,7 @@ export function ItemDetailPanel({
   editable = true,
   onUpdateItem,
   onRevealSecret,
+  onSetItemWatchMode,
   ...detailProps
 }: ItemDetailPanelProps) {
   const itemId = detailProps.item?.id ?? null;
@@ -54,12 +59,18 @@ export function ItemDetailPanel({
     [bridge],
   );
 
+  const setItemWatchMode = useCallback(
+    (input: SetItemWatchModeInput) => bridge.setItemWatchMode(input),
+    [bridge],
+  );
+
   return (
     <ItemDetail
       {...detailProps}
       editable={editable}
       onUpdateItem={onUpdateItem ?? updateItem}
       onRevealSecret={onRevealSecret ?? revealSecret}
+      onSetItemWatchMode={onSetItemWatchMode ?? setItemWatchMode}
       relations={context.relations}
       relationsState={context.relationsState}
       relationsError={context.relationsError}

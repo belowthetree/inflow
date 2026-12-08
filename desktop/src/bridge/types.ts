@@ -24,8 +24,13 @@ import type {
   ModelSettings,
   ParsingSettings,
   ParsingStatus,
+  PowerProfile,
   SecurityLevel,
   StorageMode,
+  WatchAutoPipelineMode,
+  WatchPowerMode,
+  WatchRuntimeStatus,
+  WatchSettings,
   WhisperModelProfileInfo,
   WhisperModelStatus,
 } from "./generated";
@@ -124,6 +129,78 @@ export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   succeeded: "已完成",
   failed: "失败",
   cancelled: "已取消",
+};
+
+/** 外部监控电源模式展示文案。 */
+export const WATCH_POWER_MODE_LABELS: Record<WatchPowerMode, string> = {
+  auto: "智能省电（推荐）",
+  eco: "始终节能",
+  ac_only: "仅插电时同步",
+  performance: "即时性能",
+};
+
+/** 外部变动后自动触发 AI 流水线的策略文案。 */
+export const WATCH_AUTO_PIPELINE_LABELS: Record<WatchAutoPipelineMode, string> = {
+  on_meaningful_change: "正文有实质变化时（含 120s 冷却）",
+  local_only: "仅本地更新索引与快照（不自动消耗云端模型）",
+  always: "每次内容变更都重新运行 AI 流水线",
+};
+
+/** 当前实时电源档位文案。 */
+export const POWER_PROFILE_LABELS: Record<PowerProfile, string> = {
+  ac: "插电运行",
+  battery: "电池节流",
+  eco_saver: "省电暂停",
+};
+
+/** 单条目监控覆盖模式文案。 */
+export const WATCH_MODE_LABELS: Record<string, string> = {
+  inherit: "跟随全局",
+  enabled: "始终监控",
+  disabled: "停止监控",
+};
+
+/** 单条目监控运行态文案。 */
+export const WATCH_STATUS_LABELS: Record<string, string> = {
+  active: "监控中",
+  idle: "空闲",
+  paused_power: "省电暂停",
+  throttled: "高频节流",
+  missing: "路径失效",
+  cloud_placeholder: "云端占位",
+  unsupported_drive: "网络盘未监控",
+  error: "监控异常",
+};
+
+/** 外部监控与节能的默认设置；字段与 generated `WatchSettings` 一致。 */
+export const DEFAULT_WATCH_SETTINGS: WatchSettings = {
+  enabled: true,
+  watchFolders: true,
+  watchReferenceFiles: true,
+  watchManagedFiles: false,
+  powerMode: "auto",
+  batteryPauseThresholdPercent: 20,
+  deferHeavyOnBattery: true,
+  debounceSeconds: 5,
+  autoPipelineMode: "on_meaningful_change",
+  watchNetworkDrives: false,
+  extraIgnorePatterns: [],
+};
+
+/** 浏览器 Mock 与测试桩使用的监控运行态默认值。 */
+export const DEFAULT_WATCH_RUNTIME_STATUS: WatchRuntimeStatus = {
+  running: false,
+  enabled: true,
+  powerProfile: "ac",
+  onAc: true,
+  energySaver: false,
+  osHandleCount: 0,
+  activeTargets: 0,
+  deferredTargets: 0,
+  throttledTargets: 0,
+  missingTargets: 0,
+  cloudPlaceholderTargets: 0,
+  truncatedTargets: 0,
 };
 
 /** 解析设置的界面默认草稿；字段与 generated `ParsingSettings` 完全一致。 */

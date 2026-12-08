@@ -61,7 +61,9 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -80,7 +82,8 @@ use iw_domain::{ErrorCode, IwError, Result};
 use iw_jobs::models::Job;
 use iw_jobs::queue::{JobQueue, DEFAULT_LEASE_SECONDS};
 use iw_jobs::worker::{
-    HandlerRegistry, JobFailure, JobHandler, JobResult, Worker, WorkerPool, WorkerPoolConfig,
+    HandlerRegistry, JobExecutionHook, JobFailure, JobHandler, JobResult, Worker, WorkerPool,
+    WorkerPoolConfig, WorkerWakeup,
 };
 use iw_memory::{
     MemoryBootstrapHandler, MemoryCleanupHandler, MemoryRebuildHandler, MemoryService,
@@ -101,12 +104,22 @@ use iw_storage::repositories::{self, ListQuery};
 use iw_storage::search::{search_chunks, tokenize_search_query};
 use iw_storage::secrets::SecretFile;
 use iw_storage::vault::{self, Vault};
+use iw_storage::watch::{
+    self as watch_store, UpsertWatchTarget, WatchDriveKind, WatchMode, WatchStatus,
+    WatchTargetKind, WatchTargetRecord,
+};
 use serde_json::Value;
 
 use crate::dto::{
     CaptureFileInput, CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
     CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary, DeleteItemResult,
-    EmbeddingRebuildProgress, ItemSource, LibraryItem,
+    EmbeddingRebuildProgress, ItemSource, ItemWatchStatus, LibraryItem, SetItemWatchModeInput,
+    WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
+};
+use crate::watch::{
+    detect_drive_kind, load_watch_settings, load_watch_settings_in, now_epoch_millis,
+    reconcile_targets_once, save_watch_settings, stat_file_meta, FileStatOutcome, PowerMonitor,
+    SystemPowerMonitor, WatchJobHook, WatchReconcileStats, WatchService,
 };
 
 /// Largest page [`IwCore::list`] accepts (the legacy `list_details` maximum).
@@ -203,10 +216,19 @@ pub struct IwCore {
     /// Chunk-level progress of the in-flight explicit vector rebuild. The
     /// rebuild itself is one blocking call; a second command reads this state.
     vector_rebuild_progress: Arc<Mutex<EmbeddingRebuildProgress>>,
+    /// Event-driven wakeup handle shared with the running `WorkerPool` and `WatchService`.
+    worker_wakeup: WorkerWakeup,
+    /// Epoch-millisecond timestamp of the last foreground interactive search/agent call.
+    last_interactive_ms: Arc<AtomicU64>,
+    /// Execution hook bridging `WorkerPool` EcoQoS/interactive-yield with `WatchService`.
+    watch_hook: Arc<WatchJobHook>,
+    /// External file & folder watch service. Declared **before** `worker` so
+    /// the fallback drop order stops the watcher before joining worker threads.
+    watcher: Mutex<Option<WatchService>>,
     /// The optional long-running desktop worker pool. `None` for CLI/process
     /// callers that use the explicit [`IwCore::process_jobs`] pass, and after a
-    /// graceful [`IwCore::stop_worker`]. Declared **after** `agent` so the
-    /// fallback drop order also stops agent runs before joining workers.
+    /// graceful [`IwCore::stop_worker`]. Declared **after** `agent` and `watcher`
+    /// so the fallback drop order stops agent runs and watcher before joining workers.
     worker: Mutex<Option<WorkerPool>>,
 }
 
@@ -262,6 +284,9 @@ impl IwCore {
                 .models()
                 .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
         );
+        let worker_wakeup = WorkerWakeup::new();
+        let last_interactive_ms = Arc::new(AtomicU64::new(0));
+        let watch_hook = Arc::new(WatchJobHook::new(Arc::clone(&last_interactive_ms)));
         let core = Self {
             storage: resolution,
             paths,
@@ -274,6 +299,10 @@ impl IwCore {
             models: crate::models::WhisperModels::new(models_root),
             embedding_models,
             vector_rebuild_progress: Arc::new(Mutex::new(EmbeddingRebuildProgress::default())),
+            worker_wakeup,
+            last_interactive_ms,
+            watch_hook,
+            watcher: Mutex::new(None),
             worker: Mutex::new(None),
         };
         // Credential migration and the embedding generation are derived state:
@@ -299,6 +328,25 @@ impl IwCore {
         // pass. This is a separate one-time marker from the cloud migration.
         core.backfill_standalone_narratives()?;
         Ok(core)
+    }
+
+    /// Wake any idle background worker immediately after committing a new job.
+    pub(crate) fn notify_worker(&self) {
+        self.worker_wakeup.notify_work();
+    }
+
+    /// Record recent foreground interactive activity (search / agent) so
+    /// low-priority watch refreshes briefly yield worker CPU/I/O.
+    pub(crate) fn note_interactive_activity(&self) {
+        self.last_interactive_ms
+            .store(now_epoch_millis(), Ordering::Relaxed);
+    }
+
+    /// Ask the running `WatchService` to reload active targets and OS roots.
+    pub(crate) fn refresh_watch_targets(&self) {
+        if let Some(service) = self.lock_watcher().as_ref() {
+            service.refresh_targets();
+        }
     }
 
     /// The resolved data directory this core reads and writes.
@@ -442,6 +490,7 @@ impl IwCore {
     /// transaction.
     pub fn capture_text(&self, input: CaptureTextInput) -> Result<CaptureTextResult> {
         let captured = capture_text_use_case(&self.db, &self.chunker, input)?;
+        self.notify_worker();
         // One explicit top-level capture, best effort; learning is off by
         // default and a capture failure never fails the stored item.
         self.record_capture_event(&captured.item.id);
@@ -498,6 +547,7 @@ impl IwCore {
             },
             Some((&vault, secret.as_bytes())),
         )?;
+        self.notify_worker();
         // Same one explicit top-level capture event as `capture_text`; the event
         // carries only the item id, never any secret material.
         self.record_capture_event(&captured.item.id);
@@ -661,6 +711,10 @@ impl IwCore {
             Ok(())
         })?;
 
+        if description.is_some() {
+            self.notify_worker();
+        }
+
         // Read the committed state back with the same projection as every other
         // read path (including the batched `has_secret` lookup). No behaviour
         // event is recorded: an update_secret is not an open/search/capture.
@@ -691,7 +745,10 @@ impl IwCore {
                 let [enriched] = slice;
                 item = enriched;
             }
-            Ok(Some(item))
+            let mut slice = [item];
+            apply_watch_statuses(connection, &mut slice)?;
+            let [enriched] = slice;
+            Ok(Some(enriched))
         })?;
         item.ok_or_else(|| IwError::internal("the updated item could not be read back"))
     }
@@ -840,6 +897,7 @@ impl IwCore {
             )?;
             Ok(())
         })?;
+        self.notify_worker();
         self.record_capture_event(&item_id.to_string());
 
         let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), vec![revision]);
@@ -955,8 +1013,9 @@ impl IwCore {
         // to parse. A file whose content changed — or a capture under a
         // different storage mode — is still a fresh capture (the managed object
         // store already deduped identical bytes physically).
+        let canonical_recorded = recorded_path(&canonical_path);
         let existing = self.db.snapshot(|conn| {
-            repositories::find_active_item_by_file_path(conn, &recorded_path(&canonical_path))
+            repositories::find_active_item_by_file_path(conn, &canonical_recorded)
         })?;
         if let Some(existing_id) = existing {
             let detail = self
@@ -966,15 +1025,30 @@ impl IwCore {
                 let same_capture = detail
                     .assets()
                     .iter()
-                    .any(|asset| asset.sha256() == sha256 && asset.storage_mode() == storage_mode);
-                if same_capture {
-                    return Ok(CaptureFileResult {
-                        item: library_item(&detail),
-                        job_id: None,
+                    .rev()
+                    .find(|asset| asset.storage_mode() != StorageMode::Inline)
+                    .is_some_and(|asset| {
+                        asset.sha256() == sha256 && asset.storage_mode() == storage_mode
                     });
+                if same_capture {
+                    let item = self
+                        .get_item(&existing_id.to_string())?
+                        .unwrap_or_else(|| library_item(&detail));
+                    return Ok(CaptureFileResult { item, job_id: None });
                 }
             }
         }
+
+        let drive_kind = detect_drive_kind(&canonical_path);
+        let initial_mtime_us = match stat_file_meta(&canonical_path) {
+            FileStatOutcome::Ready { mtime_us, .. } => Some(mtime_us),
+            _ => None,
+        };
+        let initial_watch_status = if drive_kind == WatchDriveKind::Network {
+            WatchStatus::UnsupportedDrive
+        } else {
+            WatchStatus::Active
+        };
 
         let item = Item::from_parts(
             item_id,
@@ -995,7 +1069,7 @@ impl IwCore {
             SourceId::new_v7(),
             item_id,
             SourceKind::File,
-            &recorded_path(&canonical_path),
+            &canonical_recorded,
             now,
             source_app.as_deref(),
             metadata,
@@ -1019,12 +1093,26 @@ impl IwCore {
             ActorKind::User,
             now,
         )?;
+        let watch_target = UpsertWatchTarget {
+            item_id,
+            target_kind: WatchTargetKind::File,
+            canonical_path: canonical_recorded,
+            watch_mode: WatchMode::Inherit,
+            drive_kind,
+            status: initial_watch_status,
+            last_size_bytes: Some(size_bytes),
+            last_mtime_us: initial_mtime_us,
+            last_sha256: Some(sha256),
+            last_fingerprint: None,
+            updated_at: now,
+        };
 
         let job_id = self.db.write(|transaction| {
             repositories::insert_item(transaction, &item)?;
             repositories::add_source(transaction, &source)?;
             repositories::add_asset(transaction, &asset)?;
             repositories::add_revision(transaction, &revision)?;
+            watch_store::upsert_watch_target(transaction, &watch_target)?;
             if !enqueue_parse {
                 return Ok(None);
             }
@@ -1042,9 +1130,40 @@ impl IwCore {
             Ok(Some(enqueued.job.id().to_string()))
         })?;
 
+        if job_id.is_some() {
+            self.notify_worker();
+        }
+        self.refresh_watch_targets();
+
         let detail = ItemDetail::new(item, vec![source], vec![asset], Vec::new(), vec![revision]);
+        let mut projected = library_item(&detail);
+        if let Ok(settings) = load_watch_settings(&self.db) {
+            let record = WatchTargetRecord {
+                item_id,
+                target_kind: WatchTargetKind::File,
+                canonical_path: watch_target.canonical_path,
+                watch_mode: WatchMode::Inherit,
+                drive_kind,
+                status: initial_watch_status,
+                last_size_bytes: watch_target.last_size_bytes,
+                last_mtime_us: watch_target.last_mtime_us,
+                last_sha256: watch_target.last_sha256,
+                last_fingerprint: None,
+                last_event_at: None,
+                last_synced_at: Some(now),
+                last_pipeline_at: None,
+                consecutive_triggers: 0,
+                cooldown_until: None,
+                dirty_while_running: false,
+                deferred_reason: None,
+                last_error_code: None,
+                updated_at: now,
+            };
+            projected.watch_status =
+                Some(project_item_watch_status(&record, storage_mode, &settings));
+        }
         let captured = CaptureFileResult {
-            item: library_item(&detail),
+            item: projected,
             job_id,
         };
         self.record_capture_event(&captured.item.id);
@@ -1102,23 +1221,46 @@ impl IwCore {
                 job_type,
             })?;
         }
-        let mut pool = WorkerPool::new(
-            JobQueue::new(Arc::clone(&self.db)),
-            handlers,
-            WorkerPoolConfig::new(DESKTOP_WORKER_COUNT),
-        )?;
+        let config = WorkerPoolConfig::new(DESKTOP_WORKER_COUNT)
+            .with_idle_poll_cap(iw_jobs::DEFAULT_IDLE_POLL_CAP);
+        let mut pool = WorkerPool::new(JobQueue::new(Arc::clone(&self.db)), handlers, config)?
+            .with_wakeup(self.worker_wakeup.clone())
+            .with_hook(Arc::clone(&self.watch_hook) as Arc<dyn JobExecutionHook>);
         pool.start()?;
+
+        let power_monitor: Arc<dyn PowerMonitor> = Arc::new(SystemPowerMonitor::new());
+        let watch_service = match WatchService::start(
+            Arc::clone(&self.db),
+            self.objects.clone(),
+            self.paths.root().to_path_buf(),
+            self.worker_wakeup.clone(),
+            power_monitor,
+            Some(Arc::clone(&self.watch_hook)),
+        ) {
+            Ok(service) => service,
+            Err(error) => {
+                self.watch_hook.detach_watch_sender();
+                let _ = pool.stop();
+                return Err(error);
+            }
+        };
+        *self.lock_watcher() = Some(watch_service);
         *guard = Some(pool);
         Ok(())
     }
 
-    /// Stop and join the desktop worker pool; a no-op when it is not running.
+    /// Stop and join the desktop worker pool and its external watch service;
+    /// a no-op when not running.
     ///
     /// # Errors
     ///
     /// A panicked worker thread or a failed lock release, after the pool has
     /// already been shut down.
     pub fn stop_worker(&self) -> Result<()> {
+        self.watch_hook.detach_watch_sender();
+        if let Some(mut watcher) = self.lock_watcher().take() {
+            watcher.stop();
+        }
         let mut guard = self.lock_worker();
         match guard.take() {
             Some(mut pool) => pool.stop(),
@@ -1132,6 +1274,206 @@ impl IwCore {
         self.lock_worker()
             .as_ref()
             .is_some_and(WorkerPool::is_running)
+    }
+
+    /// Load the persisted external watch & power-saving settings.
+    pub fn watch_settings(&self) -> Result<WatchSettings> {
+        load_watch_settings(&self.db)
+    }
+
+    /// Validate, persist and hot-apply external watch & power-saving settings.
+    pub fn update_watch_settings(&self, settings: &WatchSettings) -> Result<WatchSettings> {
+        let saved = save_watch_settings(&self.db, settings)?;
+        if let Some(service) = self.lock_watcher().as_ref() {
+            service.apply_settings(saved.clone());
+        }
+        Ok(saved)
+    }
+
+    /// Live telemetry snapshot of the external watch engine and host power state.
+    pub fn watch_status(&self) -> Result<WatchRuntimeStatus> {
+        if let Some(service) = self.lock_watcher().as_ref() {
+            let snap = service.snapshot();
+            let settings = load_watch_settings(&self.db)?;
+            let fallback_profile = SystemPowerMonitor::new()
+                .current_state()
+                .effective_profile(&settings);
+            return Ok(WatchRuntimeStatus {
+                running: snap.running,
+                enabled: snap.enabled,
+                power_profile: snap.power_profile.unwrap_or(fallback_profile),
+                on_ac: snap.on_ac,
+                battery_percent: snap.battery_percent,
+                energy_saver: snap.energy_saver,
+                os_handle_count: snap.os_handle_count,
+                active_targets: snap.active_targets,
+                deferred_targets: snap.deferred_targets,
+                throttled_targets: snap.throttled_targets,
+                missing_targets: snap.missing_targets,
+                cloud_placeholder_targets: snap.cloud_placeholder_targets,
+                truncated_targets: snap.truncated_targets,
+                last_reconcile_at: snap.last_reconcile_at,
+                last_sync_at: snap.last_sync_at,
+            });
+        }
+
+        let settings = load_watch_settings(&self.db)?;
+        let power = SystemPowerMonitor::new().current_state();
+        let profile = power.effective_profile(&settings);
+        let rows = self.db.read(watch_store::list_active_watch_targets)?;
+        let mut active = 0u32;
+        let mut deferred = 0u32;
+        let mut throttled = 0u32;
+        let mut missing = 0u32;
+        let mut cloud_placeholder = 0u32;
+        for row in rows {
+            if !settings.is_target_enabled(&row) {
+                continue;
+            }
+            match row.record.status {
+                WatchStatus::Active | WatchStatus::Idle => active = active.saturating_add(1),
+                WatchStatus::PausedPower => deferred = deferred.saturating_add(1),
+                WatchStatus::Throttled => throttled = throttled.saturating_add(1),
+                WatchStatus::Missing => missing = missing.saturating_add(1),
+                WatchStatus::CloudPlaceholder => {
+                    cloud_placeholder = cloud_placeholder.saturating_add(1);
+                }
+                WatchStatus::UnsupportedDrive | WatchStatus::Error => {}
+            }
+        }
+        Ok(WatchRuntimeStatus {
+            running: false,
+            enabled: settings.enabled,
+            power_profile: profile,
+            on_ac: power.on_ac,
+            battery_percent: power.battery_percent,
+            energy_saver: power.energy_saver,
+            os_handle_count: 0,
+            active_targets: active,
+            deferred_targets: deferred,
+            throttled_targets: throttled,
+            missing_targets: missing,
+            cloud_placeholder_targets: cloud_placeholder,
+            truncated_targets: 0,
+            last_reconcile_at: None,
+            last_sync_at: None,
+        })
+    }
+
+    /// Override monitoring for a single captured file or folder item
+    /// (`"inherit"`, `"enabled"`, or `"disabled"`).
+    pub fn set_item_watch_mode(&self, input: &SetItemWatchModeInput) -> Result<LibraryItem> {
+        let item_id = ItemId::parse(&input.item_id, "item_id")?;
+        let mode = WatchMode::parse(&input.watch_mode)?;
+        let now = utc_now();
+
+        self.db.write(|tx| {
+            let Some(_item) = repositories::get_item(tx, item_id, false)? else {
+                return Err(IwError::item_not_found(item_id));
+            };
+            if watch_store::update_watch_mode(tx, item_id, mode, now)? {
+                return Ok(());
+            }
+            // Item has no `watch_targets` row yet: allow creating one if it
+            // owns an external file or folder source, otherwise reject.
+            let sources = repositories::sources_for_item(tx, item_id)?;
+            let external = sources
+                .iter()
+                .find(|s| matches!(s.kind(), SourceKind::File | SourceKind::Folder))
+                .ok_or_else(|| {
+                    IwError::validation(
+                        "item_id",
+                        "item does not reference an external file or folder",
+                    )
+                })?;
+            let target_kind = match external.kind() {
+                SourceKind::Folder => WatchTargetKind::Folder,
+                _ => WatchTargetKind::File,
+            };
+            let path = Path::new(external.uri());
+            let drive_kind = detect_drive_kind(path);
+            let assets = repositories::assets_for_item(tx, item_id)?;
+            let latest_asset = assets
+                .iter()
+                .rev()
+                .find(|a| a.storage_mode() != StorageMode::Inline);
+            let initial_mtime_us = if target_kind == WatchTargetKind::File {
+                match stat_file_meta(path) {
+                    FileStatOutcome::Ready { mtime_us, .. } => Some(mtime_us),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            watch_store::upsert_watch_target(
+                tx,
+                &UpsertWatchTarget {
+                    item_id,
+                    target_kind,
+                    canonical_path: external.uri().to_owned(),
+                    watch_mode: mode,
+                    drive_kind,
+                    status: if drive_kind == WatchDriveKind::Network {
+                        WatchStatus::UnsupportedDrive
+                    } else {
+                        WatchStatus::Active
+                    },
+                    last_size_bytes: latest_asset.map(Asset::size_bytes),
+                    last_mtime_us: initial_mtime_us,
+                    last_sha256: latest_asset.map(|a| a.sha256().to_owned()),
+                    last_fingerprint: None,
+                    updated_at: now,
+                },
+            )
+        })?;
+
+        self.refresh_watch_targets();
+        self.get_item(&item_id.to_string())?
+            .ok_or_else(|| IwError::item_not_found(item_id))
+    }
+
+    /// Run an explicit immediate reconciliation scan across all enabled external
+    /// watch targets (bypasses power throttling so user-initiated refreshes work).
+    pub fn reconcile_watched_now(&self) -> Result<WatchReconcileResult> {
+        let pending_rx = {
+            let guard = self.lock_watcher();
+            guard
+                .as_ref()
+                .map(WatchService::request_reconcile_now)
+                .transpose()?
+        };
+        let stats: WatchReconcileStats = if let Some(rx) = pending_rx {
+            rx.recv_timeout(Duration::from_secs(60))
+                .map_err(|_| IwError::internal("watch reconciliation timed out"))??
+        } else {
+            let settings = load_watch_settings(&self.db)?;
+            let profile = SystemPowerMonitor::new()
+                .current_state()
+                .effective_profile(&settings);
+            reconcile_targets_once(
+                &self.db,
+                &self.objects,
+                &self.worker_wakeup,
+                &settings,
+                profile,
+                true,
+            )?
+        };
+        Ok(WatchReconcileResult {
+            checked_targets: stats.checked_targets,
+            enqueued_files: stats.enqueued_files,
+            enqueued_folders: stats.enqueued_folders,
+            unchanged_skipped: stats.unchanged_skipped,
+            missing_detected: stats.missing_detected,
+            cloud_placeholders_skipped: stats.cloud_placeholders_skipped,
+            deferred_by_power: stats.deferred_by_power,
+        })
+    }
+
+    fn lock_watcher(&self) -> std::sync::MutexGuard<'_, Option<WatchService>> {
+        self.watcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn lock_worker(&self) -> std::sync::MutexGuard<'_, Option<WorkerPool>> {
@@ -1230,6 +1572,7 @@ impl IwCore {
                 .collect();
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
             crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
+            apply_watch_statuses(connection, &mut projected)?;
             Ok(projected)
         })
     }
@@ -1293,6 +1636,7 @@ impl IwCore {
         limit: u32,
         filters: &SearchFilters,
     ) -> Result<Vec<LibraryItem>> {
+        self.note_interactive_activity();
         // Tokenise first so an empty query is `invalid_query` even when `limit`
         // is also out of range, matching the legacy error precedence.
         let _tokens = tokenize_search_query(query)?;
@@ -1352,6 +1696,7 @@ impl IwCore {
                 .collect();
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
             crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
+            apply_watch_statuses(connection, &mut projected)?;
             Ok(projected)
         })?;
         self.record_search_event(query, filters);
@@ -1413,6 +1758,7 @@ impl IwCore {
                 .collect();
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
             crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
+            apply_watch_statuses(connection, &mut projected)?;
             Ok(projected)
         })
     }
@@ -1490,7 +1836,10 @@ impl IwCore {
                 let [enriched] = slice;
                 item = enriched;
             }
-            Ok(Some(item))
+            let mut slice = [item];
+            apply_watch_statuses(connection, &mut slice)?;
+            let [enriched] = slice;
+            Ok(Some(enriched))
         })?;
         if let Some(item) = &item {
             self.record_open_event(&item.id);
@@ -1578,6 +1927,7 @@ impl IwCore {
             if !repositories::update_item(transaction, &deleted)? {
                 return Err(IwError::item_not_found(parsed));
             }
+            watch_store::disable_watch_target(transaction, parsed, now)?;
             store::delete_pipeline_relations_for_item(transaction, parsed)?;
             for mut narrative in store::narratives_for_item(transaction, parsed)? {
                 if narrative.origin != NARRATIVE_ORIGIN_AGENT {
@@ -1594,6 +1944,10 @@ impl IwCore {
                 }
             }
             Ok(DeleteItemResult { item_id: canonical })
+        })?;
+        self.refresh_watch_targets();
+        Ok(DeleteItemResult {
+            item_id: parsed.to_string(),
         })
     }
 }
@@ -2328,6 +2682,56 @@ pub(crate) fn project_library_item(detail: &ItemDetail) -> LibraryItem {
     library_item(detail)
 }
 
+/// Project one persisted `watch_targets` row into the desktop `ItemWatchStatus` DTO.
+pub(crate) fn project_item_watch_status(
+    record: &WatchTargetRecord,
+    storage_mode: StorageMode,
+    settings: &WatchSettings,
+) -> ItemWatchStatus {
+    let effective_enabled = settings.is_record_enabled(record, storage_mode)
+        && (settings.watch_network_drives || record.drive_kind != WatchDriveKind::Network);
+    ItemWatchStatus {
+        watch_mode: record.watch_mode.as_str().to_owned(),
+        status: record.status.as_str().to_owned(),
+        drive_kind: record.drive_kind.as_str().to_owned(),
+        effective_enabled,
+        last_synced_at: record.last_synced_at,
+        deferred_reason: record.deferred_reason.clone(),
+        last_error_code: record.last_error_code.clone(),
+    }
+}
+
+/// Batch-hydrate `watch_status` onto projected `LibraryItem`s inside one read snapshot.
+pub(crate) fn apply_watch_statuses(
+    conn: &iw_storage::db::Connection,
+    items: &mut [LibraryItem],
+) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<ItemId> = items
+        .iter()
+        .filter_map(|item| ItemId::parse(&item.id, "item_id").ok())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let targets = watch_store::watch_targets_for_items(conn, &ids)?;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let settings = load_watch_settings_in(conn)?;
+    for item in items.iter_mut() {
+        let Ok(id) = ItemId::parse(&item.id, "item_id") else {
+            continue;
+        };
+        if let Some(record) = targets.get(&id) {
+            item.watch_status = Some(project_item_watch_status(record, item.save_mode, &settings));
+        }
+    }
+    Ok(())
+}
+
 /// Map one aggregate detail to the wire DTO shared with the desktop.
 ///
 /// The mapping mirrors the legacy desktop bridge: `content` is the
@@ -2356,6 +2760,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         snapshots: None,
         model_summary: None,
         folder_summary: None,
+        watch_status: None,
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),

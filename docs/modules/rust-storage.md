@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
-> 状态：**schema v9 已交付（2026-12-08）**。在 v8（文件夹快照/目录树）之上新增 `item_snapshots` 表（持久化 3D 模型等解析派生的内容寻址视觉快照，按 `(item_id, revision, role)` 唯一约束，支持批量按最新 revision 读取与 `items` 级联删除），并提供 v8 → v9 幂等迁移。v8 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**schema v10 已交付（2026-12-08）**。在 v9（`item_snapshots`）之上新增 `watch_targets` 表（持久化外部文件/文件夹监控模式、驱动器类型、健康状态、元数据/指纹缓存、热点冷却与 `dirty_while_running` 标志，随 `items` 级联删除）及零磁盘 I/O 的 v9 → v10 幂等迁移回填，并新增 `src/watch.rs` 仓储与批量水合查询；v9 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -17,7 +17,8 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL（41 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=9`、v1–v8 升级与流水线/关系/叙事/实体向量/条目向量/保险箱/搜索历史/文件夹快照/条目视觉快照表 |
+| `src/schema.rs` | 全库唯一当前 DDL（42 张普通表 + 2 张 FTS5 虚表）、`SCHEMA_VERSION=10`、v1–v9 升级与流水线/关系/叙事/实体向量/条目向量/保险箱/搜索历史/文件夹快照/条目视觉快照/外部监控目标表 |
+| `src/watch.rs` | 外部监控目标存储原语（schema v10）：`WatchTargetKind`、`WatchMode`、`WatchDriveKind`、`WatchTargetStatus`、`WatchTargetRecord`、`upsert_watch_target`（保留显式用户 `watch_mode`）、`set_watch_mode`、`update_watch_state`、`mark_dirty_while_running`、`list_watch_targets`、`watch_targets_for_items`（500 分批零 N+1）与 `delete_watch_target` |
 | `src/snapshots.rs` | 条目视觉快照存储原语（schema v9）：`SnapshotRole`（`primary` / `contact_sheet`）、`SnapshotKind`（`model_3d`）、`ItemSnapshot`、`upsert_item_snapshots`、`snapshot_by_id`、`snapshots_for_item_latest`、`snapshots_for_item_revision`、`latest_primary_snapshots_for_items` 与 `latest_snapshots_for_items`（按 500 分批零 N+1） |
 | `src/search_history.rs` | 搜索历史存储原语（schema v7）：`record_instant_click` / `upsert_agent_search`（同轮 10 分钟跨 kind 合并）、`list_page`（置顶优先/关键词过滤）、`set_pinned`、`delete_entry` 与 `clear_entries`（级联清理独占 `agent_sessions`） |
 | `src/db.rs` | `Db`：打开/配置/迁移、`write`（BEGIN IMMEDIATE）、`read`、`snapshot`、`integrity_check`、错误映射、时间戳微秒换算 |
@@ -47,6 +48,12 @@
 - 时间戳：所有 `*_at` 列存 **UTC 微秒整数**，`db::ts_to_micros` / `ts_from_micros` 是唯一换算点。`iw_domain::validate::utc_now()` 返回微秒对齐时间，所以域对象落库再读回是精确相等的。
 - 错误映射：`rusqlite::Error` → `IwError`（`storage_error`），message 里的数据库路径与数据目录被替换成 `<db>` / `<data-dir>`（§9.10）。
 - `integrity_check()` / `foreign_key_violations()` 暴露给测试与维护任务。
+
+### 外部监控目标（schema v10，2026-12-08）
+
+- schema v10 在 v9 之上新增 `watch_targets(item_id PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, target_kind, watch_mode, canonical_path, drive_kind, status, last_size_bytes, last_mtime_us, last_sha256, last_fingerprint, last_event_at, last_synced_at, last_pipeline_at, consecutive_triggers, cooldown_until, dirty_while_running, deferred_reason, last_error_code, updated_at)` 与两张索引（`idx_watch_targets_status`、`idx_watch_targets_path`）；全库现为 **42 张普通表 + 2 张 FTS5 虚表**。
+- `db.rs` 提供 v9 → v10 单事务幂等迁移（及 v1–v9 顺序推进至 v10），通过 `backfill_watch_targets` 仅从库内既有未删除 `items`/`sources`/`assets`/`folder_snapshots` 轻量化回填初始监控目标（**0 磁盘 I/O**），并 re-export `pub use rusqlite::Connection;` 供上层通过 `read_metadata`/`write_metadata` 在只读/写事务内读写配置。
+- `src/watch.rs` 提供事务内 upsert（重同步时不覆盖用户显式设置的 `watch_mode`）、状态与元数据/指纹更新、`dirty_while_running` 置位/清除、列表查询与按 500 分批的 `watch_targets_for_items`（供 `iw-core` 零 N+1 水合 `LibraryItem.watchStatus`）。
 
 ### 条目视觉快照（schema v9，2026-12-08）
 
@@ -190,7 +197,8 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `iw-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `iw-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `iw-storage/tests/schema.rs` | 17 | 全表（41 普通表 + 2 FTS5）与 locks/pipeline 六表/entity_embeddings/item_vectors/secrets/search_history/folder_*/item_snapshots 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v9 迁移（含 v8→v9 幂等建表与 `item_snapshots` 级联删除）、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `iw-storage/tests/schema.rs` | 18 | 全表（42 普通表 + 2 FTS5）与 locks/pipeline 六表/entity_embeddings/item_vectors/secrets/search_history/folder_*/item_snapshots/watch_targets 存在、旧表不存在、integrity/fk、WAL、重开幂等、更高版本被拒、trigram、整数微秒、级联、v1→v10 迁移（含 v9→v10 零磁盘 I/O 回填与 `watch_targets` 级联删除）、3 opener 并发迁移、失败回滚、无向关系/多对多成员约束 |
+| `src/watch.rs` 单测 | 2 | `watch_targets` 读写/批量水合/`dirty_while_running` 往返、重同步保留显式用户 `watch_mode` 与状态迁移 |
 | `src/snapshots.rs` 单测 | 3 | `upsert_item_snapshots` 写入/修订覆盖、单条与最新修订读、500 分批批量主快照/全快照水合、非法字段与校验拒绝 |
 | `src/vault.rs` 单测 + `iw-storage/tests/vault.rs` | 3 + 10 | 往返与 nonce 唯一、AAD 绑定、篡改 / nonce 长度 / key_id 拒绝、key 文件创建 / 复用 / 缺失 / 损坏、校验错误码、CRUD 与覆盖语义、`items_with_secret` 分批、硬删除级联、真实 DPAPI 往返（Windows）、null store 拒绝（非 Windows）；单测：`Debug` 不打印密文、第二次建 key adopts 已有 key、错误不回显输入 |
 | `src/entity_vectors.rs` 单测 | 5 | 实体向量写入/近邻排序、身份变化隐藏旧行、空条目跳过与失败不写入、超长 key/text 拒绝、重复索引为 no-op、live 计数忽略已停用标签/已删除叙事 |
@@ -211,6 +219,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`iw-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-08（外部监控目标，schema v10）：`SCHEMA_VERSION` 升至 **10**（42 张普通表 + 2 张 FTS5 虚表），新增 `WATCH_TARGETS_DDL`（`watch_targets` 表 + `idx_watch_targets_status`/`idx_watch_targets_path`、外键级联删除）及 `db.rs` v9 → v10 单事务幂等迁移（`backfill_watch_targets` 零磁盘 I/O 轻量化回填既有文件/文件夹条目，并公开 `db::Connection` re-export）；新增 `src/watch.rs` 提供完整监控目标 CRUD、显式 `watch_mode` 保留、热点冷却/`dirty_while_running` 原子更新与 500 分批 `watch_targets_for_items` 零 N+1 水合；`tests/schema.rs` 同步至 v10 并新增 `v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delete`。涉及 `crates/iw-storage/src/{schema,db,watch,lib}.rs`、`crates/iw-storage/tests/schema.rs`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-storage --all-targets -- -D warnings` 0 警告、`cargo test -p iw-storage` **225 passed / 0 failed**（不含 `concurrent.rs`/`crash_recovery` 子进程重复打印；lib 24 含 watch 2、schema 18）。
 
 - 2026-12-08（3D 模型视觉快照，schema v9）：`SCHEMA_VERSION` 升至 **9**（41 张普通表 + 2 张 FTS5 虚表），新增 `ITEM_SNAPSHOTS_DDL`（`item_snapshots` 表，`UNIQUE (item_id, revision, role)`、`idx_item_snapshots_item`、外键级联删除）及 `db.rs` v8 → v9 幂等迁移；新增 `src/snapshots.rs` 提供 `SnapshotRole` / `SnapshotKind` / `ItemSnapshot` 与事务内 `upsert_item_snapshots`、单条读 `snapshot_by_id`、最新修订读及按 500 分批的批量水合查询；`tests/schema.rs` 同步至 v9 并新增 `v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete`。涉及 `crates/iw-storage/src/{schema,db,snapshots,lib}.rs`、`crates/iw-storage/tests/schema.rs`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-storage --all-targets -- -D warnings` 0 警告、`cargo test -p iw-storage` **223 passed / 0 failed**（不含 `concurrent.rs` 子进程重复打印 3 条；lib 22 含 snapshots 3、schema 17）。
 

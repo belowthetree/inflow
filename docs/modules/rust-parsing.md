@@ -2,7 +2,7 @@
 
 > 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §7（可扩展解析与信息收入）
 > 覆盖代码：`crates/iw-parsing/`
-> 状态：**M3 已交付；2026-12-08 新增纯 Safe Rust 3D 模型解析与软件光栅化视觉快照**（`builtin.model_3d/1`，支持 `.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`，11 个内置解析插件 + 12 字段解析设置）。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
+> 状态：**M3 已交付；2026-12-08 新增纯 Safe Rust 3D 模型解析与视觉快照及外部变动增量重解析优化**（`builtin.model_3d/1`，11 个内置解析插件 + 12 字段解析设置；`ParseHandler` 支持多版本最新资产读取、用户分类/标签保留与 `content_hash` + `watch_settings.auto_pipeline_mode` 下游门控；`folder.rs` 支持前置元数据指纹短路与未变采样文件摘录复用）。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -29,7 +29,7 @@
 | `src/pptx.rs` | PPTX 关系定序、标题占位符、文本/表格/备注 |
 | `src/lib.rs` | crate 公开出口；后续任务逐步加入其余格式与 handler |
 | `src/model3d/` | 纯 Safe Rust 3D 解析与快照模块：`mod.rs`（`builtin.model_3d/1`）、`fbx.rs`（`fbx-rs` Binary/ASCII）、`obj.rs`（`tobj` 零触盘）、`gltf.rs`（`gltf` 仅 GLB/`data:` URI）、`stl.rs`（`stl_io`）、`threemf.rs`（ZIP 预算 + `quick-xml`）、`scene.rs`（统一场景与 1–99% 包围盒）、`text.rs`（规范 Markdown）、`software_renderer.rs`（纯 Rust 2× SSAA 三点棚拍 CPU 光栅化器 + 四视图拼图 + 骨骼线框） |
-| `src/folder.rs` | 文件夹扫描与家族分类（含 `model3d` 文件家族） |
+| `src/folder.rs` | 文件夹扫描与家族分类（含 `model3d` 文件家族）及增量扫描 `scan_folder_incremental`（前置纯元数据指纹短路 + 未变采样文件摘录复用） |
 | `src/settings.rs` | 十二字段设置校验/合并（向后兼容 9 字段旧 JSON）、`app_metadata.parsing_settings` v1 读写与损坏回退 |
 | `src/builtin.rs` | OCR/ASR/3D 渲染器工厂、安全状态（含 `model3d`）与默认 11 插件装配 |
 | `src/handler.rs` | 真实 `parse_document` handler、worker registry、快照落盘 `ObjectStore` 与单事务性派生提交（含 `item_snapshots`） |
@@ -111,8 +111,8 @@
 
 ### 真实 parse handler
 
-- `ParseHandler` 只处理 `parse_document`，按 job subject 读取持久化 item/source/asset，不接收调用方路径。managed 经 ObjectStore key 有界读取并校验 SHA-256/大小；reference 仅流式读取该 item 记录的 File source 绝对路径。缺失、损坏、secret、无 asset 均稳定失败且不回显路径。
-- 当前 revision 已有 document 时幂等成功；解析与快照渲染在写事务外执行，非空快照先经 `ObjectStore::put_bytes` 原子落盘并去重，随后在单个 `Db::write` 内重读 job 必须仍 running、item revision 必须匹配，一次性原子提交 Document/`documents_fts`、活动代际 chunks/FTS、`item_snapshots` 与分类；冲突或取消不写派生数据，不覆盖新 revision、不改用户标题、不新增 item revision。正常解析、已有文档幂等路径都同时确保 `embed_document`（priority=-1）与 `process_pipeline`（priority=-2）Outbox；任一入队失败整体回滚，失败/取消/stale revision 不入队。
+- `ParseHandler` 只处理 `parse_document`，按 job subject 读取持久化 item/source/asset，不接收调用方路径。选取**最新**非 inline 资产（`assets.iter().rev().find(...)`，适配外部文件变动 append-only 追加新 `Asset` + `Revision + 1`）。managed 经 ObjectStore key 有界读取并校验 SHA-256/大小；reference 仅流式读取该 item 记录的 File source 绝对路径。缺失、损坏、secret、无 asset 均稳定失败且不回显路径。
+- 当前 revision 已有 document 时幂等成功；解析与快照渲染在写事务外执行，非空快照先经 `ObjectStore::put_bytes` 原子落盘并去重，随后在单个 `Db::write` 内重读 job 必须仍 running、item revision 必须匹配，一次性原子提交 Document/`documents_fts`、活动代际 chunks/FTS、`item_snapshots` 与分类（重同步新 revision 时保留既有用户分类与标签）；冲突或取消不写派生数据，不覆盖新 revision、不改用户标题、不新增 item revision。正常解析、已有文档幂等路径通过 `enqueue_derived_for_job_in` 原子维护下游 Outbox：若新文档规范文本 `content_hash` 与上一 revision 文档完全相同则直接短路跳过 `embed_document` 与 `process_pipeline`；否则确保 `embed_document`（priority=-1），并在 `priority <= WATCH_JOB_PRIORITY` 的自动监控任务中按 `app_metadata["watch_settings"].auto_pipeline_mode`（`local_only` / `on_meaningful_change` 120s 冷却 / `always`）门控 `process_pipeline`（priority=-2）；任一入队失败整体回滚，失败/取消/stale revision 不入队。
 - 只有 parse panic、临时 I/O、存储/internal 错误重试；格式、依赖、编码、无文本、上限和 contract 错误确定性失败。worker 装配每次重载设置，ASR scratch 通过统一 builtin 工厂固定 `<data>/tmp`，没有重复的路径/env 解析。
 
 ## 不变量与安全约束
@@ -161,6 +161,8 @@
 M3 当时基线（仅存档；Python 实现在 M8 已删除，以下 `pytest` 数字不可再复跑）：全 workspace **711 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过；Python 全量 **1162 passed**（其中解析/分类规格 70 个测试函数、pytest 展开 104 项均通过）；桌面 Rust **59 passed / 1 ignored**（旧 Python sidecar 用例保持原状）；前端 **12 文件 / 86 passed**，typecheck 通过。真实 Windows OCR、Pdfium 及二者同进程扫描 PDF、ffmpeg 转码均验证；真实 whisper-cli+模型未验证，不计入通过数。全仓测试使用 `INFOWORLD_TEST_TEMP=<repo>/target/testkit-tmp`。M8 T1 复跑 workspace **1488 项 / 0 failed / 0 ignored**，真实 Windows OCR/Pdfium/ffmpeg 仍通过。
 
 ## 变更记录
+
+- 2026-12-08（外部监控增量重解析与 LLM 成本门控）：`handler.rs` 改为选取最新非 inline 资产（`.rev().find(...)`）以支持外部文件同步追加新 `Asset` + `Revision + 1`；重同步时保留既有用户分类/标签；新增 `enqueue_derived_for_job_in` 实现三级短路——规范文本 `content_hash` 与上一 revision 一致时跳过 `embed_document` 与 `process_pipeline`，自动监控低优任务（`priority <= WATCH_JOB_PRIORITY`）遵循 `watch_settings.auto_pipeline_mode`（`local_only` / `on_meaningful_change` 120s 冷却 / `always`）控制远端 LLM 流水线调用并刷新 `watch_targets.last_pipeline_at`；`folder.rs` 新增 `scan_folder_incremental` 与 `FolderScanOutcome::Unchanged`，将 `compute_fingerprint` 前置到 `sample_key_files` 之前，未变动文件夹零采样读取，变动文件夹对 `(size_bytes, mtime)` 未变的采样文件直接复用旧快照 `excerpt`。涉及 `crates/iw-parsing/src/{handler,folder,lib}.rs`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-parsing --all-targets -- -D warnings` 0 警告；纯 Rust 套件 **237 passed / 0 failed**（`--lib -- --skip pdf_render::tests` 85 + `chunking` 16 + `classification` 14 + `handler` 15 + `model3d` 12 + `office` 29 + `registry` 17 + `settings` 10 + `text_formats` 39；注：`pdf_render::tests` 4 项为沙箱环境 `pdfium.dll` 既有加载限制）。
 
 - 2026-12-08（3D 模型解析与视觉快照）：新增纯 Safe Rust `src/model3d/` 模块（`fbx-rs`、`tobj`、`gltf`、`stl_io`、`zip`/`quick-xml` + `glam`/`image` CPU 软件光栅化器 `SoftwareModelRenderer`）与第 11 个内置解析器 `builtin.model_3d/1`（priority 30，支持 `.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`，独立 200 MiB 输入预算，零 C/FFI 与零外部触盘）。`contracts.rs` 新增 `ParseInput::is_model_3d`、`ParsedSnapshot` 与 `ParsedDocument::snapshots`；`engines.rs` 新增 `ModelSnapshotRenderer` trait；`classification.rs` 新增 `CATEGORY_MODEL_3D = "3D 模型"` 与 3D 格式识别；`folder.rs` 新增 `"model3d"` 文件家族；`settings.rs` 向后兼容扩展至 12 字段（`model_renderer`/`model_snapshot_size`/`model_snapshot_views`），`ParsingStatusPayload` 增加 `model3d`；`ParseHandler` 在写事务外将快照原子落盘 `ObjectStore` 并在单个 `Db::write` 内提交 `item_snapshots`；新增 `tests/model3d.rs`（12 项覆盖六种格式、纯骨骼线框、四视图拼图、降级、畸形/超限拒绝与真库提交）。涉及 `crates/iw-parsing/{Cargo.toml,src/{model3d/**,contracts,engines,registry,classification,folder,settings,builtin,handler,lib}.rs,tests/{model3d,settings,classification,handler,builtin}.rs}`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-parsing --all-targets -- -D warnings` 0 警告；纯 Rust 套件全绿：`--test model3d` 12、`--test settings` 10、`--test classification` 14、`--test handler` 15、`--test office` 29、`--test registry` 17、`--test text_formats` 39、`--test chunking` 16、`--test builtin`（跳过 pdf/winrt）5、`--lib` 88/92 通过（仅 4 项 `pdf_render::tests::*` 及外部 `pdfium.dll`/`ffmpeg.exe`/WinRT OCR 套件因沙箱环境原生 DLL `0xC0000142` 未在此环境跑通，与本次改动无关）。
 

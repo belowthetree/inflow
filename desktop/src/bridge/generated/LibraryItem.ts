@@ -5,6 +5,7 @@ import type { FolderCardSummary } from "./FolderCardSummary";
 import type { ItemFormat } from "./ItemFormat";
 import type { ItemSource } from "./ItemSource";
 import type { ItemType } from "./ItemType";
+import type { ItemWatchStatus } from "./ItemWatchStatus";
 import type { Model3dSummary } from "./Model3dSummary";
 import type { SecurityLevel } from "./SecurityLevel";
 import type { SnapshotPreviewMeta } from "./SnapshotPreviewMeta";
@@ -39,7 +40,11 @@ modelSummary?: Model3dSummary,
 /**
  * Compact folder metrics and overview attached to folder items for card rendering.
  */
-folderSummary?: FolderCardSummary, createdAt: string, updatedAt: string, revision: number, 
+folderSummary?: FolderCardSummary, 
+/**
+ * External file/folder watch status attached to watched or watchable items.
+ */
+watchStatus?: ItemWatchStatus, createdAt: string, updatedAt: string, revision: number, 
 /**
  * Soft-deletion timestamp; only populated by `include_deleted` reads.
  */
