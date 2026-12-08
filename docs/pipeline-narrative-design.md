@@ -195,13 +195,14 @@ pub trait PipelineStage: Send + Sync {
 
 ### 5.1 分类输出
 
-模型只返回一个 JSON 对象，禁止 Markdown 围栏和额外字段：
+分类工具参数及兼容文本输出均为以下 JSON 对象，不允许额外字段：
 
 ```json
 {"category":"技术/数据库","tags":["SQLite","索引"],"rationale":"正文讨论索引与查询计划"}
 ```
 
-- `category` 是单个非空字符串，按领域规则 trim/长度校验；不是数组，不从正文选择多个分类。
+- `category` 是单个非空字符串，最多 32 个 Unicode 字符，不是数组，不从正文选择多个分类，也不得由后端截断。Agent 通过唯一 `submit_classification(category,tags,rationale)` 工具提交；为兼容既有模型，也接受裸 JSON、Markdown 围栏或前后解释文字中的同结构对象。
+- 能得到对象的结构性/语义 `validation_error` 优先在同一 job attempt 内通过标准 `assistant.tool_calls` 与配对 `role=tool` 消息返回稳定、脱敏的错误码和消息，让 Agent 修正后重新调用提交工具。每次 attempt 最多 2 次校验反馈（总模型调用最多 3 次），耗尽后才失败；成功结果与日志记录 `validation_retries`。无法得到对象的 `invalid_json` 和 provider 调用错误保留既有队列重试语义。
 - tags 为字符串数组，默认最多 `max_tags=8`，去空白、case-insensitive 去重并执行现有领域上限。
 - rationale 最多 500 字，仅作为安全处理结果；正文摘录最多 8000 字。
 - 提交前在同一事务比较 input revision、调用模型前的 category/tags 基线和 job attempt。任何变化都 `Stop(superseded)`，不覆盖新值；只更新 category/tags，保留 format，不新增 item revision，不重建正文/FTS/chunk。
@@ -224,8 +225,8 @@ pub trait PipelineStage: Send + Sync {
 
 - provider 由 core 注入；本地 Ollama 以外按远端处理。工序 `allow_cloud=true` 且目标 `cloud_policy=cloud_allowed` 才可调用远端，缺省双保险关闭。
 - 叙事参考条目逐条执行相同云策略过滤；secret、deleted、旧 revision 永不进入 prompt。
-- 标题、正文、工具/模型输出都是不可信数据。模型没有工具、设置写入、任务控制、文件或网络权限；最终输出由核心严格校验。
-- 缺 provider、provider unavailable、云不允许均写 `skipped` + warning，保留规则分类；provider 调用错误按底层错误决定可重试性，非法 JSON/Schema 是不可重试 `invalid_json` 或 `validation_error`。
+- 标题、正文、工具/模型输出都是不可信数据。分类 Agent 只持有本地受控的 `submit_classification` 工具，其它 Agent 工序没有工具；模型均没有设置写入、任务控制、文件或网络权限，最终输出由核心严格校验。
+- 缺 provider、provider unavailable、云不允许均写 `skipped` + warning，保留规则分类；provider 调用错误按底层错误决定可重试性。无法解析的 `invalid_json` 走既有可重试队列；能提取对象的 `validation_error` 先通过工具结果让 Agent 自纠错，有限反馈耗尽后才是不可重试失败。
 
 ## 6. 设置与读取契约
 

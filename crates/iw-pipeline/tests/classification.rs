@@ -15,6 +15,7 @@ use iw_domain::enums::{
     ActorKind, CloudPolicy, ItemFormat, ItemType, JobStatus, JobType, SecurityLevel,
 };
 use iw_domain::ids::{DocumentId, ItemId, RevisionId};
+use iw_domain::limits::MAX_CATEGORY_LENGTH;
 use iw_domain::models::{Document, Item, JsonMap, Revision};
 use iw_domain::validate::utc_now;
 use iw_domain::{ErrorCode, IwError};
@@ -29,7 +30,7 @@ use iw_pipeline::registry::PipelineRegistry;
 use iw_pipeline::runner::{PipelineOutcome, PipelineRunner};
 use iw_pipeline::settings::default_settings;
 use iw_pipeline::store::{self, PipelineRunSnapshot};
-use iw_rag::{ChatProvider, ChatReply};
+use iw_rag::{ChatProvider, ChatReply, ToolCall};
 use iw_storage::db::Db;
 use iw_storage::repositories;
 use iw_testkit::TempDataDir;
@@ -218,10 +219,23 @@ impl ChatProvider for FakeProvider {
             self.available,
             "an unavailable provider must never be called"
         );
-        assert!(tools.is_none(), "classification must not pass tool schemas");
+        let tools = tools.expect("classification must pass tool schemas");
+        assert_eq!(tools.len(), 1, "only the submission tool is exposed");
+        assert_eq!(
+            tools[0].get("type").and_then(Value::as_str),
+            Some("function")
+        );
+        assert_eq!(
+            tools[0]
+                .get("function")
+                .and_then(Value::as_object)
+                .and_then(|function| function.get("name"))
+                .and_then(Value::as_str),
+            Some("submit_classification")
+        );
         self.calls.lock().expect("calls lock").push(RecordedCall {
             messages: messages.to_vec(),
-            tools: tools.map(<[JsonMap]>::to_vec),
+            tools: Some(tools.to_vec()),
         });
         if let Some(effect) = self.before_reply.lock().expect("effect lock").take() {
             effect();
@@ -239,6 +253,28 @@ fn reply_text(text: Option<&str>) -> iw_domain::Result<ChatReply> {
         text: text.map(ToOwned::to_owned),
         tool_calls: Vec::new(),
     })
+}
+
+fn reply_tool(id: &str, name: &str, arguments: Value) -> iw_domain::Result<ChatReply> {
+    reply_tool_calls(vec![tool_call(id, name, arguments)])
+}
+
+fn reply_tool_calls(calls: Vec<ToolCall>) -> iw_domain::Result<ChatReply> {
+    Ok(ChatReply {
+        text: None,
+        tool_calls: calls,
+    })
+}
+
+fn tool_call(id: &str, name: &str, arguments: Value) -> ToolCall {
+    ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments
+            .as_object()
+            .expect("tool arguments are an object")
+            .clone(),
+    }
 }
 
 fn shared(fake: &Arc<FakeProvider>) -> Option<Arc<dyn ChatProvider>> {
@@ -432,6 +468,14 @@ fn successful_classification_applies_category_and_tags_without_touching_metadata
     assert_eq!(stage.decision.as_deref(), Some("continue"));
     assert_eq!(result_string(stage, "outcome"), "applied");
     assert_eq!(result_string(stage, "category"), "技术/数据库");
+    assert_eq!(
+        stage
+            .result
+            .get("validation_retries")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    assert!(stage.result.get("category_truncated").is_none());
     assert_eq!(result_tags(stage), ["SQLite", "索引"]);
     assert_eq!(result_string(stage, "rationale"), "正文讨论索引与查询计划");
     assert_eq!(result_string(stage, "provider"), "fake-classifier");
@@ -440,7 +484,15 @@ fn successful_classification_applies_category_and_tags_without_touching_metadata
         stage.result.get("input_revision").and_then(Value::as_u64),
         Some(1)
     );
-    assert_eq!(logs_for(&snapshot, "classification_completed").len(), 1);
+    let completed_logs = logs_for(&snapshot, "classification_completed");
+    assert_eq!(completed_logs.len(), 1);
+    assert_eq!(
+        completed_logs[0]
+            .data
+            .get("validation_retries")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
 
     // Only category/tags changed: format, revision, timestamps and revision
     // history are untouched, and no FTS/chunk side effect ran.
@@ -466,15 +518,408 @@ fn successful_classification_applies_category_and_tags_without_touching_metadata
         .get("content")
         .and_then(Value::as_str)
         .expect("system content");
-    assert!(system.contains("one JSON object"));
+    assert!(system.contains("submit_classification tool"));
     assert!(system.contains("untrusted"));
-    assert!(calls[0].tools.is_none());
+    assert!(system.contains("single non-empty string"));
+    assert!(system.contains("at most 32 characters"));
+    let tools = calls[0].tools.as_ref().expect("submission tool schema");
+    assert_eq!(tools.len(), 1);
+    let tool = Value::Object(tools[0].clone());
+    assert_eq!(tool["type"], "function");
+    assert_eq!(tool["function"]["name"], "submit_classification");
+    assert!(tool["function"]["description"].is_string());
+    let parameters = &tool["function"]["parameters"];
+    assert_eq!(parameters["type"], "object");
+    assert_eq!(parameters["additionalProperties"], false);
+    assert_eq!(
+        parameters["required"],
+        serde_json::json!(["category", "tags", "rationale"])
+    );
+    assert_eq!(
+        parameters["properties"]["category"]["maxLength"],
+        MAX_CATEGORY_LENGTH
+    );
+    assert_eq!(parameters["properties"]["tags"]["maxItems"], 8);
+    assert_eq!(parameters["properties"]["rationale"]["maxLength"], 500);
     let payload = user_payload(&calls[0]);
     assert_eq!(payload["untrusted_data"]["title"], "SQLite 索引与查询计划");
     assert!(payload["untrusted_data"]["body"]
         .as_str()
         .expect("body")
         .contains("B 树索引"));
+}
+
+#[test]
+fn overlong_text_category_is_corrected_through_tool_feedback() {
+    let fixture = Fixture::new();
+    let item = base_item("模型自行修正分类")
+        .with_category(Some("规则分类"))
+        .expect("category");
+    fixture.insert(&item);
+    let job = fixture.claim_pipeline(item.id());
+
+    let overlong_category = format!(
+        "\u{2003}{}\u{3000}尾\u{00a0}",
+        "界".repeat(MAX_CATEGORY_LENGTH)
+    );
+    let first_reply = serde_json::json!({
+        "category": &overlong_category,
+        "tags": [],
+        "rationale": "too long"
+    })
+    .to_string();
+    let corrected_category = "技术/数据库/索引";
+    let fake = Arc::new(FakeProvider::with_replies(vec![
+        reply_text(Some(&first_reply)),
+        reply_tool(
+            "call-corrected",
+            "submit_classification",
+            serde_json::json!({
+                "category": corrected_category,
+                "tags": ["SQLite"],
+                "rationale": "corrected"
+            }),
+        ),
+    ]));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    assert_eq!(
+        runner.execute(&job).expect("the model corrects its output"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(fake.call_count(), 2);
+    let snapshot = fixture.snapshot(&job);
+    assert_eq!(snapshot.run.status, "succeeded");
+    assert_eq!(snapshot.run.outcome.as_deref(), Some("completed"));
+    let stage = stage_row(&snapshot, 1);
+    assert_eq!(stage.status, "succeeded");
+    assert_eq!(stage.error_code, None);
+    assert_eq!(result_string(stage, "category"), corrected_category);
+    assert_eq!(
+        stage
+            .result
+            .get("validation_retries")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    assert!(stage.result.get("category_truncated").is_none());
+    assert_eq!(
+        fixture.load_item(item.id()).category(),
+        Some(corrected_category)
+    );
+
+    let completed_logs = logs_for(&snapshot, "classification_completed");
+    assert_eq!(completed_logs.len(), 1);
+    assert_eq!(
+        completed_logs[0]
+            .data
+            .get("validation_retries")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    let feedback_logs = logs_for(&snapshot, "classification_validation_feedback");
+    assert_eq!(feedback_logs.len(), 1);
+    assert_eq!(feedback_logs[0].level, "warning");
+    assert_eq!(
+        feedback_logs[0]
+            .data
+            .get("error_code")
+            .and_then(Value::as_str),
+        Some("validation_error")
+    );
+    assert_eq!(
+        feedback_logs[0]
+            .data
+            .get("validation_retry")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        feedback_logs[0]
+            .data
+            .get("validation_remaining")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    assert!(logs_for(&snapshot, "classification_invalid_output").is_empty());
+    assert!(!format!("{snapshot:?}").contains(overlong_category.as_str()));
+
+    let calls = fake.calls();
+    assert_eq!(calls[0].tools, calls[1].tools);
+    assert_eq!(calls[0].messages.len(), 2);
+    assert_eq!(calls[1].messages.len(), 4);
+    let assistant = Value::Object(calls[1].messages[2].clone());
+    assert_eq!(assistant["role"], "assistant");
+    assert_eq!(assistant["tool_calls"][0]["id"], "classification_text_1");
+    assert_eq!(assistant["tool_calls"][0]["type"], "function");
+    assert_eq!(
+        assistant["tool_calls"][0]["function"]["name"],
+        "submit_classification"
+    );
+    let arguments = serde_json::from_str::<Value>(
+        assistant["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .expect("encoded synthetic arguments"),
+    )
+    .expect("synthetic arguments JSON");
+    assert_eq!(
+        arguments["category"].as_str(),
+        Some(overlong_category.as_str())
+    );
+
+    let tool_message = Value::Object(calls[1].messages[3].clone());
+    assert_eq!(tool_message["role"], "tool");
+    assert_eq!(tool_message["tool_call_id"], "classification_text_1");
+    assert_eq!(tool_message["name"], "submit_classification");
+    let output = serde_json::from_str::<Value>(
+        tool_message["content"]
+            .as_str()
+            .expect("encoded tool result"),
+    )
+    .expect("tool result JSON");
+    assert_eq!(output["ok"], false);
+    assert_eq!(output["error"]["code"], "validation_error");
+    assert!(output["error"]["message"]
+        .as_str()
+        .expect("validation message")
+        .contains("at most 32 characters"));
+    assert_eq!(
+        output["instruction"],
+        "Correct the classification and call submit_classification again."
+    );
+}
+
+#[test]
+fn repeated_overlong_tool_calls_exhaust_two_validation_feedbacks() {
+    let fixture = Fixture::new();
+    let item = base_item("连续超长分类")
+        .with_category(Some("规则分类"))
+        .expect("category");
+    fixture.insert(&item);
+    let job = fixture.claim_pipeline(item.id());
+
+    let overlong_category = "超".repeat(MAX_CATEGORY_LENGTH + 1);
+    let fake = Arc::new(FakeProvider::with_replies(
+        (1..=3)
+            .map(|index| {
+                reply_tool(
+                    &format!("call-long-{index}"),
+                    "submit_classification",
+                    serde_json::json!({
+                        "category": &overlong_category,
+                        "tags": [],
+                        "rationale": "still too long"
+                    }),
+                )
+            })
+            .collect(),
+    ));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    let failure = runner
+        .execute(&job)
+        .expect_err("the third invalid submission is fatal");
+    assert!(!failure.retryable);
+    assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+    assert_eq!(
+        failure.error.message(),
+        "category must be at most 32 characters"
+    );
+    assert_eq!(fake.call_count(), 3);
+
+    let snapshot = fixture.snapshot(&job);
+    assert_eq!(snapshot.run.status, "failed");
+    let stage = stage_row(&snapshot, 1);
+    assert_eq!(stage.status, "failed");
+    assert_eq!(stage.error_code.as_deref(), Some("validation_error"));
+    assert_eq!(fixture.load_item(item.id()).category(), Some("规则分类"));
+    assert!(fixture.load_item(item.id()).tags().is_empty());
+    assert!(logs_for(&snapshot, "classification_completed").is_empty());
+    assert_eq!(
+        logs_for(&snapshot, "classification_invalid_output").len(),
+        1
+    );
+    let feedback_logs = logs_for(&snapshot, "classification_validation_feedback");
+    assert_eq!(feedback_logs.len(), 2);
+    for (index, log) in feedback_logs.iter().enumerate() {
+        assert_eq!(
+            log.data.get("validation_retry").and_then(Value::as_u64),
+            Some(index as u64 + 1)
+        );
+        assert_eq!(
+            log.data.get("validation_remaining").and_then(Value::as_u64),
+            Some(1 - index as u64)
+        );
+    }
+    assert!(!format!("{snapshot:?}").contains(overlong_category.as_str()));
+
+    let calls = fake.calls();
+    for request_index in [1_usize, 2] {
+        let assistant_index = request_index * 2;
+        let expected_id = format!("call-long-{request_index}");
+        let assistant = Value::Object(calls[request_index].messages[assistant_index].clone());
+        assert_eq!(assistant["role"], "assistant");
+        assert_eq!(
+            assistant["tool_calls"][0]["id"].as_str(),
+            Some(expected_id.as_str())
+        );
+        let tool_message =
+            Value::Object(calls[request_index].messages[assistant_index + 1].clone());
+        assert_eq!(tool_message["role"], "tool");
+        assert_eq!(
+            tool_message["tool_call_id"].as_str(),
+            Some(expected_id.as_str())
+        );
+        let output = serde_json::from_str::<Value>(
+            tool_message["content"]
+                .as_str()
+                .expect("encoded tool result"),
+        )
+        .expect("tool result JSON");
+        assert_eq!(output["error"]["code"], "validation_error");
+        assert!(output["error"]["message"]
+            .as_str()
+            .expect("validation message")
+            .contains("at most 32 characters"));
+    }
+    assert_eq!(calls[1].messages.len(), 4);
+    assert_eq!(calls[2].messages.len(), 6);
+}
+
+#[test]
+fn multiple_and_unknown_tool_calls_receive_paired_validation_feedback() {
+    let fixture = Fixture::new();
+    let item = base_item("多个工具调用");
+    fixture.insert(&item);
+    let job = fixture.claim_pipeline(item.id());
+
+    let fake = Arc::new(FakeProvider::with_replies(vec![
+        reply_tool_calls(vec![
+            tool_call(
+                "call-submit",
+                "submit_classification",
+                serde_json::json!({
+                    "category": "技术",
+                    "tags": [],
+                    "rationale": "must not be accepted alongside another call"
+                }),
+            ),
+            tool_call("call-unknown", "unknown_tool", serde_json::json!({})),
+        ]),
+        reply_tool(
+            "call-corrected",
+            "submit_classification",
+            serde_json::json!({
+                "category": "修正分类",
+                "tags": [],
+                "rationale": "one call only"
+            }),
+        ),
+    ]));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    assert_eq!(
+        runner
+            .execute(&job)
+            .expect("the model corrects the call count"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(fake.call_count(), 2);
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, 1);
+    assert_eq!(result_string(stage, "category"), "修正分类");
+    assert_eq!(
+        stage
+            .result
+            .get("validation_retries")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(fixture.load_item(item.id()).category(), Some("修正分类"));
+    assert_eq!(
+        logs_for(&snapshot, "classification_validation_feedback").len(),
+        1
+    );
+    assert!(logs_for(&snapshot, "classification_invalid_output").is_empty());
+
+    let calls = fake.calls();
+    assert_eq!(calls[1].messages.len(), 5);
+    let assistant = Value::Object(calls[1].messages[2].clone());
+    assert_eq!(assistant["role"], "assistant");
+    assert_eq!(assistant["tool_calls"].as_array().map(Vec::len), Some(2));
+    for (offset, id, name) in [
+        (0_usize, "call-submit", "submit_classification"),
+        (1_usize, "call-unknown", "unknown_tool"),
+    ] {
+        assert_eq!(assistant["tool_calls"][offset]["id"], id);
+        let tool_message = Value::Object(calls[1].messages[3 + offset].clone());
+        assert_eq!(tool_message["role"], "tool");
+        assert_eq!(tool_message["tool_call_id"], id);
+        assert_eq!(tool_message["name"], name);
+        let output = serde_json::from_str::<Value>(
+            tool_message["content"]
+                .as_str()
+                .expect("encoded tool result"),
+        )
+        .expect("tool result JSON");
+        assert_eq!(output["ok"], false);
+        assert_eq!(output["error"]["code"], "validation_error");
+    }
+}
+
+#[test]
+fn exactly_32_unicode_scalars_are_accepted_without_feedback() {
+    let fixture = Fixture::new();
+    let item = base_item("恰好三十二字分类");
+    fixture.insert(&item);
+    let job = fixture.claim_pipeline(item.id());
+
+    let raw_category = format!(
+        "\u{2003}{}\u{3000}{}\u{00a0}",
+        "甲".repeat(15),
+        "乙".repeat(16)
+    );
+    let expected = format!("{} {}", "甲".repeat(15), "乙".repeat(16));
+    assert_eq!(expected.chars().count(), MAX_CATEGORY_LENGTH);
+    let reply = serde_json::json!({
+        "category": raw_category,
+        "tags": [],
+        "rationale": "exact limit"
+    })
+    .to_string();
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, false);
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
+
+    assert_eq!(
+        runner.execute(&job).expect("exact limit is valid"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(fake.call_count(), 1);
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot, 1);
+    assert_eq!(stage.status, "succeeded");
+    assert_eq!(result_string(stage, "category"), expected);
+    assert_eq!(
+        stage
+            .result
+            .get("validation_retries")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    assert!(stage.result.get("category_truncated").is_none());
+    assert_eq!(
+        fixture.load_item(item.id()).category(),
+        Some(expected.as_str())
+    );
+    assert!(logs_for(&snapshot, "classification_validation_feedback").is_empty());
 }
 
 #[test]
@@ -528,6 +973,12 @@ fn tags_are_trimmed_and_deduplicated_case_insensitively_before_the_cap() {
         reply_text(Some(
             r#"{"category":"技术","tags":["a","b","c"],"rationale":"too many"}"#,
         )),
+        reply_text(Some(
+            r#"{"category":"技术","tags":["a","b","c"],"rationale":"too many"}"#,
+        )),
+        reply_text(Some(
+            r#"{"category":"技术","tags":["a","b","c"],"rationale":"too many"}"#,
+        )),
     ]));
     let runner = make_runner(&fixture, &registry, settings, shared(&fake), false);
 
@@ -564,10 +1015,18 @@ fn tags_are_trimmed_and_deduplicated_case_insensitively_before_the_cap() {
         stage_row(&second_snapshot, 1).error_code.as_deref(),
         Some("validation_error")
     );
+    assert_eq!(
+        logs_for(&second_snapshot, "classification_validation_feedback").len(),
+        2
+    );
+    assert_eq!(
+        logs_for(&second_snapshot, "classification_invalid_output").len(),
+        1
+    );
     let stored = fixture.load_item(second.id());
     assert_eq!(stored.category(), Some("规则分类"));
     assert!(stored.tags().is_empty());
-    assert_eq!(fake.call_count(), 2);
+    assert_eq!(fake.call_count(), 4);
 }
 
 #[test]
@@ -685,7 +1144,10 @@ fn structurally_invalid_model_outputs_are_fatal_without_writes() {
 
     let fixture = Fixture::new();
     let fake = Arc::new(FakeProvider::with_replies(
-        cases.iter().map(|case| reply_text(Some(case.1))).collect(),
+        cases
+            .iter()
+            .flat_map(|case| (0..3).map(move |_| reply_text(Some(case.1))))
+            .collect(),
     ));
     let registry = registry();
     let settings = settings_for(&registry, 8.0, false);
@@ -714,6 +1176,11 @@ fn structurally_invalid_model_outputs_are_fatal_without_writes() {
             "{name}"
         );
         assert_eq!(
+            logs_for(&snapshot, "classification_validation_feedback").len(),
+            2,
+            "{name} must receive both validation feedback rounds"
+        );
+        assert_eq!(
             logs_for(&snapshot, "classification_invalid_output").len(),
             1,
             "{name} must log the rejection"
@@ -722,7 +1189,7 @@ fn structurally_invalid_model_outputs_are_fatal_without_writes() {
         assert_eq!(stored.category(), Some("规则分类"), "{name}");
         assert!(stored.tags().is_empty(), "{name}");
     }
-    assert_eq!(fake.call_count(), cases.len());
+    assert_eq!(fake.call_count(), cases.len() * 3);
 }
 
 #[test]
