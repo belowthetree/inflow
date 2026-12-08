@@ -2,9 +2,15 @@ import { useEffect, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
 import { ItemDetailPanel } from "./library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "./presenters/FormatContentViewer";
+import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
 
 export interface ItemDetailDrawerProps {
   open: boolean;
@@ -18,6 +24,8 @@ export interface ItemDetailDrawerProps {
   onItemUpdated: (item: LibraryItem) => void;
   onDeleteItem?: (itemId: string) => Promise<void>;
   onJobsMutated?: () => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 /**
@@ -37,10 +45,14 @@ export function ItemDetailDrawer({
   onItemUpdated,
   onDeleteItem,
   onJobsMutated,
+  onReanalyze,
+  reanalyzeStates,
 }: ItemDetailDrawerProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
+  const currentReanalyzeEntry = item ? reanalyze.getEntry(item.id) : undefined;
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -98,6 +110,16 @@ export function ItemDetailDrawer({
             <strong>{item?.title ?? "条目详情"}</strong>
           </div>
           <div className="item-drawer-actions">
+            {item && reanalyze.trigger ? (
+              <ReanalyzeButton
+                itemTitle={item.title}
+                entry={currentReanalyzeEntry}
+                variant="pill"
+                className="ghost-button compact-btn drawer-reanalyze-btn"
+                disabled={deleting}
+                onClick={() => reanalyze.trigger?.(item.id)}
+              />
+            ) : null}
             {item && onDeleteItem ? (
               confirmDelete ? (
                 <span className="drawer-confirm-group">
@@ -144,6 +166,10 @@ export function ItemDetailDrawer({
             {deleteError}
           </p>
         ) : null}
+        <ReanalyzeFeedback
+          entry={currentReanalyzeEntry}
+          className="item-drawer-error"
+        />
 
         <div className="item-drawer-body">
           {item ? (

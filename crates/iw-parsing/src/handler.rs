@@ -44,13 +44,13 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
-use iw_domain::enums::{JobStatus, JobType, SecurityLevel, SourceKind, StorageMode};
-use iw_domain::ids::{DocumentId, ItemId, SnapshotId};
+use iw_domain::enums::{ActorKind, JobStatus, JobType, SecurityLevel, SourceKind, StorageMode};
+use iw_domain::ids::{DocumentId, ItemId, RevisionId, SnapshotId};
 use iw_domain::limits;
-use iw_domain::models::{Asset, Document, Item, JsonMap, Source};
+use iw_domain::models::{Asset, Document, Item, JsonMap, Revision, Source};
 use iw_domain::validate::utc_now;
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_jobs::models::Job;
+use iw_jobs::models::{Job, JobListQuery};
 use iw_jobs::queue::JobQueue;
 use iw_jobs::repository;
 use iw_jobs::worker::{JobFailure, JobHandler, JobResult};
@@ -73,6 +73,13 @@ use crate::settings::ParsingSettings;
 
 /// Read buffer for a reference source; bounded like the object store's.
 const READ_CHUNK: usize = 1024 * 1024;
+
+/// Idempotency-key prefix for explicit user-triggered file re-analysis jobs.
+///
+/// Unlike normal capture parses, a re-analysis parse re-reads the asset even
+/// when the current revision already owns a canonical document, atomically
+/// advancing `current_revision` only once fresh parsed output is ready.
+pub const REANALYZE_PARSE_KEY_PREFIX: &str = "parse_document:reanalyze:";
 
 /// The real `parse_document` handler.
 ///
@@ -150,24 +157,38 @@ impl ParseHandler {
                     .with_detail("reason", "secret_item"),
             ));
         }
-        // Idempotency: the current revision already owns its canonical text
-        // (for example inline `core.text`), so there is nothing to derive twice.
-        // The embedding and semantic pipeline jobs are still ensured (their
-        // idempotency keys deduplicate them), so a parsed item also gains its
-        // derived vectors and its pipeline run.
-        if snapshot
+        let force_reparse = job
+            .idempotency_key()
+            .starts_with(REANALYZE_PARSE_KEY_PREFIX);
+        let has_doc_for_current = snapshot
             .documents
             .iter()
-            .any(|document| document.revision() == item.current_revision())
-        {
+            .any(|document| document.revision() == item.current_revision());
+
+        // Idempotency: for normal parse jobs, the current revision already owns
+        // its canonical text (for example inline `core.text`), so there is
+        // nothing to derive twice. For explicit manual re-analysis jobs
+        // (`parse_document:reanalyze:*`), proceed to re-parse the asset and
+        // bump the item revision atomically on commit so existing search
+        // visibility is never lost while parsing or on parse failure.
+        if has_doc_for_current {
             if item.current_revision() != expected_revision {
                 return Err(JobFailure::fatal(revision_conflict(
                     item_id,
                     expected_revision,
                 )));
             }
-            return self.ensure_derived_jobs(job, item_id, expected_revision);
+            if !force_reparse {
+                return self.ensure_derived_jobs(job, item_id, expected_revision);
+            }
         }
+        let target_revision = if force_reparse && has_doc_for_current {
+            expected_revision
+                .checked_add(1)
+                .ok_or_else(|| JobFailure::fatal(IwError::internal("item revision overflow")))?
+        } else {
+            expected_revision
+        };
 
         let asset = snapshot
             .assets
@@ -205,7 +226,16 @@ impl ParseHandler {
             .parse(&input)
             .map_err(classify_parse_failure)?;
 
-        self.commit(job, &item, expected_revision, asset, &parsed, &locator)
+        self.commit(
+            job,
+            &item,
+            expected_revision,
+            target_revision,
+            force_reparse,
+            asset,
+            &parsed,
+            &locator,
+        )
     }
 
     fn read_snapshot(
@@ -403,11 +433,14 @@ impl ParseHandler {
     }
 
     /// Commit the derived document, FTS mirror, chunks and classification.
+    #[allow(clippy::too_many_arguments)]
     fn commit(
         &self,
         job: &Job,
         item: &Item,
         expected_revision: u32,
+        target_revision: u32,
+        force_reparse: bool,
         asset: &Asset,
         parsed: &ParsedDocument,
         locator: &str,
@@ -433,7 +466,7 @@ impl ParseHandler {
             let row = ItemSnapshot::from_parts(
                 SnapshotId::new_v7(),
                 item_id,
-                expected_revision,
+                target_revision,
                 role,
                 kind,
                 stored.key(),
@@ -465,20 +498,32 @@ impl ParseHandler {
                     return Ok(CommitOutcome::RevisionChanged);
                 }
                 let existing = repositories::documents_for_item(transaction, item_id)?;
-                if existing
+                let has_doc_for_expected = existing
                     .iter()
-                    .any(|document| document.revision() == expected_revision)
-                {
-                    enqueue_derived_in(transaction, item_id, created_at)?;
+                    .any(|document| document.revision() == expected_revision);
+                if has_doc_for_expected && target_revision == expected_revision {
+                    if force_reparse {
+                        enqueue_reanalyze_derived_in(
+                            transaction,
+                            item_id,
+                            expected_revision,
+                            created_at,
+                        )?;
+                    } else {
+                        enqueue_derived_in(transaction, item_id, created_at)?;
+                    }
                     return Ok(CommitOutcome::AlreadyPresent);
+                }
+                if !has_doc_for_expected && target_revision > expected_revision {
+                    return Ok(CommitOutcome::RevisionChanged);
                 }
 
                 let previous_latest_hash = existing
                     .iter()
-                    .filter(|document| document.revision() < expected_revision)
+                    .filter(|document| document.revision() < target_revision)
                     .max_by_key(|document| document.revision())
                     .map(|document| document.content_hash().to_owned());
-                let is_resync = previous_latest_hash.is_some();
+                let is_resync = has_doc_for_expected || previous_latest_hash.is_some();
                 let content_changed =
                     previous_latest_hash.as_deref() != Some(content_hash.as_str());
 
@@ -490,10 +535,71 @@ impl ParseHandler {
                     Some(parsed.text()),
                     Some(SourceKind::File),
                 );
+                // Preserve user/pipeline category and tags when resyncing or
+                // re-analyzing an already-parsed item so parsing never clobbers
+                // manual or semantic classification before the pipeline runs.
+                let next_category = if is_resync && stored_item.category().is_some() {
+                    stored_item.category()
+                } else {
+                    Some(classification.category)
+                };
+                let next_tags: Vec<String> = if is_resync && !stored_item.tags().is_empty() {
+                    stored_item.tags().to_vec()
+                } else {
+                    classification.tags
+                };
+
+                if target_revision > expected_revision {
+                    let updated_item = Item::from_parts(
+                        stored_item.id(),
+                        stored_item.title(),
+                        stored_item.primary_type(),
+                        stored_item.security_level(),
+                        stored_item.cloud_policy(),
+                        target_revision,
+                        stored_item.created_at(),
+                        created_at,
+                        stored_item.summary(),
+                        stored_item.deleted_at(),
+                        next_category,
+                        &next_tags,
+                        stored_item.format().map(|format| format.as_str()),
+                    )?;
+                    repositories::update_item(transaction, &updated_item)?;
+                    let mut details = JsonMap::new();
+                    details.insert(
+                        "parser_id".to_owned(),
+                        Value::String(parsed.parser_id().to_owned()),
+                    );
+                    details.insert(
+                        "parser_version".to_owned(),
+                        Value::String(parsed.parser_version().to_owned()),
+                    );
+                    details.insert(
+                        "content_hash".to_owned(),
+                        Value::String(content_hash.clone()),
+                    );
+                    let mut patch = JsonMap::new();
+                    patch.insert(
+                        "operation".to_owned(),
+                        Value::String("reanalyze_parse".to_owned()),
+                    );
+                    patch.insert("details".to_owned(), Value::Object(details));
+                    let rev = Revision::from_parts(
+                        RevisionId::new_v7(),
+                        item_id,
+                        target_revision,
+                        patch,
+                        ActorKind::User,
+                        created_at,
+                    )?;
+                    repositories::add_revision(transaction, &rev)?;
+                }
+
                 let document = Document::from_parts(
                     DocumentId::new_v7(),
                     item_id,
-                    expected_revision,
+                    target_revision,
                     parsed.text(),
                     parsed.parser_id(),
                     parsed.parser_version(),
@@ -514,19 +620,6 @@ impl ParseHandler {
                     &document,
                     generation,
                 )?;
-                // Preserve user/pipeline category and tags when resyncing an
-                // already-parsed item so background file syncs never overwrite
-                // manual classification.
-                let next_category = if is_resync && stored_item.category().is_some() {
-                    stored_item.category()
-                } else {
-                    Some(classification.category)
-                };
-                let next_tags: Vec<String> = if is_resync && !stored_item.tags().is_empty() {
-                    stored_item.tags().to_vec()
-                } else {
-                    classification.tags
-                };
                 repositories::update_item_classification(
                     transaction,
                     item_id,
@@ -810,6 +903,73 @@ fn read_watch_auto_pipeline_mode(transaction: &WriteTransaction<'_>) -> String {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "on_meaningful_change".to_owned())
+}
+
+/// Enqueue fresh `embed_document` and `process_pipeline` jobs for a manual
+/// re-analysis pass when the item revision stayed unchanged (for example an
+/// unchanged folder directory whose semantic synthesis should still re-run).
+///
+/// Active (`queued` / `running` / `retry_wait`) jobs of each type are reused
+/// rather than duplicated; otherwise a unique `*:reanalyze:*` idempotency key
+/// bypasses previously succeeded keys for the same revision.
+pub(crate) fn enqueue_reanalyze_derived_in(
+    transaction: &WriteTransaction<'_>,
+    item_id: iw_domain::ids::ItemId,
+    revision: u32,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let has_active = |job_type: JobType| -> Result<bool> {
+        let jobs = repository::list(
+            transaction,
+            &JobListQuery {
+                status: None,
+                item_id: Some(item_id),
+                job_type: Some(job_type),
+                subject_type: None,
+                limit: 20,
+                offset: 0,
+            },
+        )?;
+        Ok(jobs.into_iter().any(|job| {
+            matches!(
+                job.status(),
+                JobStatus::Queued | JobStatus::Running | JobStatus::RetryWait
+            )
+        }))
+    };
+
+    if !has_active(JobType::EmbedDocument)? {
+        let embed_key = format!(
+            "embed_document:reanalyze:{item_id}:r{revision}:{}",
+            uuid::Uuid::now_v7()
+        );
+        JobQueue::enqueue_in(
+            transaction,
+            item_id,
+            JobType::EmbedDocument,
+            limits::DERIVED_JOB_PRIORITY,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            Some(&embed_key),
+            now,
+        )?;
+    }
+
+    if !has_active(JobType::ProcessPipeline)? {
+        let pipeline_key = format!(
+            "process_pipeline:reanalyze:{item_id}:r{revision}:{}",
+            uuid::Uuid::now_v7()
+        );
+        JobQueue::enqueue_in(
+            transaction,
+            item_id,
+            JobType::ProcessPipeline,
+            limits::PIPELINE_JOB_PRIORITY,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            Some(&pipeline_key),
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 fn enqueue_derived_in(

@@ -4,9 +4,15 @@ import { describeError } from "../../bridge/DesktopBridge";
 import type { LibraryItem, NarrativeSummary } from "../../bridge/types";
 import { formatLabel, ITEM_TYPE_LABELS } from "../../bridge/types";
 import type { AsyncState } from "../../hooks/useAsyncResource";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
 import { formatDateTime, formatShortDate } from "../../lib/format";
 import { EmptyState } from "../EmptyState";
 import { ErrorNotice } from "../ErrorNotice";
+import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import {
   filterNarratives,
   narrativePurposeLabel,
@@ -23,6 +29,8 @@ interface NarrativeBrowserProps {
   onRetry: () => void;
   onClearSearch: () => void;
   onOpenItem: (itemId: string) => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 type MembersState = "idle" | "loading" | "ready" | "error";
@@ -72,7 +80,10 @@ export function NarrativeBrowser({
   onRetry,
   onClearSearch,
   onOpenItem,
+  onReanalyze,
+  reanalyzeStates,
 }: NarrativeBrowserProps) {
+  const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const visible = filterNarratives(narratives, query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected =
@@ -348,29 +359,46 @@ export function NarrativeBrowser({
               <ul className="library-member-list">
                 {members.map((member, index) => {
                   const item = member.item;
+                  const memberEntry = item
+                    ? reanalyze.getEntry(item.id)
+                    : undefined;
                   return (
-                    <li key={member.id}>
+                    <li key={member.id} className="library-member-item">
                       {item ? (
-                        <button
-                          type="button"
-                          className="library-member-card"
-                          onClick={() => onOpenItem(item.id)}
-                          aria-label={`打开成员条目：${item.title}`}
-                        >
-                          <span className="library-member-index">
-                            {String(index + 1).padStart(2, "0")}
-                          </span>
-                          <span className="library-member-copy">
-                            <strong>{item.title}</strong>
-                            <span>
-                              {[item.category, formatLabel(item.format)]
-                                .filter(Boolean)
-                                .join(" · ") ||
-                                ITEM_TYPE_LABELS[item.primaryType]}
-                            </span>
-                          </span>
-                          {ARROW_ICON}
-                        </button>
+                        <>
+                          <div className="library-member-row">
+                            <button
+                              type="button"
+                              className="library-member-card"
+                              onClick={() => onOpenItem(item.id)}
+                              aria-label={`打开成员条目：${item.title}`}
+                            >
+                              <span className="library-member-index">
+                                {String(index + 1).padStart(2, "0")}
+                              </span>
+                              <span className="library-member-copy">
+                                <strong>{item.title}</strong>
+                                <span>
+                                  {[item.category, formatLabel(item.format)]
+                                    .filter(Boolean)
+                                    .join(" · ") ||
+                                    ITEM_TYPE_LABELS[item.primaryType]}
+                                </span>
+                              </span>
+                              {ARROW_ICON}
+                            </button>
+                            {reanalyze.trigger ? (
+                              <ReanalyzeButton
+                                itemTitle={item.title}
+                                entry={memberEntry}
+                                variant="icon"
+                                className="library-member-reanalyze-btn"
+                                onClick={() => reanalyze.trigger?.(item.id)}
+                              />
+                            ) : null}
+                          </div>
+                          <ReanalyzeFeedback entry={memberEntry} showSuccess />
+                        </>
                       ) : (
                         <div className="library-member-missing">
                           <strong>条目已不可用</strong>

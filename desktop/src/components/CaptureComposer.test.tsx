@@ -67,49 +67,49 @@ function renderComposer(
 }
 
 describe("CaptureComposer", () => {
-  it("keeps cloud processing off by default and never sends a policy", async () => {
+  it("enables cloud processing by default and leaves cloudPolicy to the core default", async () => {
     const user = userEvent.setup();
     const { onCapture, text, title, cloud, submit } = renderComposer(
-      vi.fn(async () => makeResult("默认本地")),
+      vi.fn(async () => makeResult("默认云端")),
     );
 
-    expect(cloud).not.toBeChecked();
-    await user.type(text, "默认本地的正文");
-    await user.type(title, "默认本地");
+    expect(cloud).toBeChecked();
+    await user.type(text, "默认云端的正文");
+    await user.type(title, "默认云端");
     await user.click(submit);
 
     expect(onCapture).toHaveBeenCalledTimes(1);
     const input = onCapture.mock.calls[0][0];
-    expect(input.text).toBe("默认本地的正文");
-    expect(input.title).toBe("默认本地");
-    // `undefined` keeps the core default (`local_only`); the UI must not opt in.
+    expect(input.text).toBe("默认云端的正文");
+    expect(input.title).toBe("默认云端");
+    // `undefined` lets the core default (`cloud_allowed` for normal text) apply.
     expect(input.cloudPolicy).toBeUndefined();
   });
 
-  it("sends cloud_allowed only when the box is ticked, then clears it", async () => {
+  it("sends local_only when unchecked, then resets back to checked", async () => {
     const user = userEvent.setup();
     const { onCapture, text, title, cloud, submit } = renderComposer(
-      vi.fn(async () => makeResult("显式云端")),
+      vi.fn(async () => makeResult("显式本地")),
     );
 
-    await user.type(text, "显式云端的正文");
-    await user.type(title, "  显式云端  ");
+    await user.type(text, "显式本地的正文");
+    await user.type(title, "  显式本地  ");
     await user.click(cloud);
-    expect(cloud).toBeChecked();
+    expect(cloud).not.toBeChecked();
     await user.click(submit);
 
     expect(onCapture).toHaveBeenCalledTimes(1);
     const input = onCapture.mock.calls[0][0];
-    expect(input.cloudPolicy).toBe("cloud_allowed");
+    expect(input.cloudPolicy).toBe("local_only");
     // The title is trimmed and an empty one stays undefined.
-    expect(input.title).toBe("显式云端");
+    expect(input.title).toBe("显式本地");
 
-    // A successful capture resets the draft and the opt-in: the next note must
-    // not silently inherit "allow cloud".
-    expect(cloud).not.toBeChecked();
+    // A successful capture resets the draft and restores the default checked
+    // state so the next note does not silently inherit a one-off opt-out.
+    expect(cloud).toBeChecked();
     expect(text).toHaveValue("");
     expect(title).toHaveValue("");
-    expect(await screen.findByText(/已收入「显式云端」/)).toBeInTheDocument();
+    expect(await screen.findByText(/已收入「显式本地」/)).toBeInTheDocument();
 
     await user.type(text, "第二条正文");
     await user.click(submit);
@@ -122,13 +122,14 @@ describe("CaptureComposer", () => {
     const { onCapture, text, cloud, submit } = renderComposer();
 
     await user.click(cloud);
+    expect(cloud).not.toBeChecked();
     await user.type(text, "   ");
     await user.click(submit);
 
     expect(onCapture).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toHaveTextContent("请输入要保存的内容。");
     // A rejected capture keeps the choice so the user can fix the text and retry.
-    expect(cloud).toBeChecked();
+    expect(cloud).not.toBeChecked();
   });
 
   it("shows the bridge error and keeps the draft when the capture fails", async () => {
@@ -146,7 +147,7 @@ describe("CaptureComposer", () => {
     expect(onCapture).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole("alert")).toHaveTextContent("private content requires");
     expect(text).toHaveValue("会失败的正文");
-    expect(cloud).toBeChecked();
+    expect(cloud).not.toBeChecked();
   });
 });
 
@@ -219,7 +220,7 @@ describe("CaptureComposer 密码模式", () => {
       cloudPolicy: "local_only",
     });
 
-    // 切换模式也会清空上一次的成功反馈并恢复普通模式默认不勾选云端。
+    // 切换模式也会清空上一次的成功反馈并恢复普通模式默认勾选云端。
     await user.click(screen.getByRole("button", { name: "普通" }));
     expect(screen.queryByText(/已收入「银行」/)).not.toBeInTheDocument();
   });
@@ -232,9 +233,12 @@ describe("CaptureComposer 密码模式", () => {
     renderComposer(vi.fn(), onCaptureSecret);
 
     await user.click(screen.getByRole("button", { name: "密码" }));
-    expect(
-      screen.getByLabelText("允许云端模型处理这条描述（密码本体绝不上传）"),
-    ).toBeChecked();
+    const secretCloud = screen.getByLabelText(
+      "允许云端模型处理这条描述（密码本体绝不上传）",
+    );
+    expect(secretCloud).toBeChecked();
+    await user.click(secretCloud);
+    expect(secretCloud).not.toBeChecked();
 
     // 空描述：本地报错，不调用桥接。
     await user.click(screen.getByRole("button", { name: "收入信息库" }));
@@ -247,12 +251,12 @@ describe("CaptureComposer 密码模式", () => {
     await user.type(screen.getByLabelText("密码"), "临时密码");
 
     await user.click(screen.getByRole("button", { name: "普通" }));
-    // 错误与反馈清空，明文不留在 state，普通模式默认不勾选云端。
+    // 错误与反馈清空，明文不留在 state，普通模式默认勾选云端。
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
     expect(screen.getByLabelText("内容")).toBeInTheDocument();
     const cloud = screen.getByLabelText("允许云端模型处理这条内容");
-    expect(cloud).not.toBeChecked();
+    expect(cloud).toBeChecked();
     expect(document.querySelector("#capture-cloud")).toBe(cloud);
 
     await user.click(screen.getByRole("button", { name: "密码" }));

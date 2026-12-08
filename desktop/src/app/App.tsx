@@ -18,6 +18,7 @@ import { EmbeddingProgressBadge } from "../components/settings/EmbeddingProgress
 import { TaskCenter } from "../components/TaskCenter";
 import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import { useFileDrop } from "../hooks/useFileDrop";
+import { useItemReanalyze } from "../hooks/useItemReanalyze";
 import { useJobs } from "../hooks/useJobs";
 import { useLibrary } from "../hooks/useLibrary";
 import { useLibraryCollections } from "../hooks/useLibraryCollections";
@@ -116,6 +117,12 @@ export function App({ bridge }: AppProps) {
       library.reloadSelected();
       collections.refresh();
       workspace.refreshCurrentSearch();
+    },
+  });
+
+  const itemReanalyze = useItemReanalyze(bridge, {
+    onReanalyzed: () => {
+      jobs.refresh();
     },
   });
 
@@ -368,6 +375,8 @@ export function App({ bridge }: AppProps) {
           onCaptureSecret={handleCaptureSecret}
           onSelectHit={handleSelectHit}
           onOpenItem={openLibraryItem}
+          onReanalyze={itemReanalyze.reanalyze}
+          reanalyzeStates={itemReanalyze.entries}
         />
       </div>
 
@@ -382,6 +391,8 @@ export function App({ bridge }: AppProps) {
         onOpenItem={openLibraryItem}
         onItemUpdated={handleItemUpdated}
         onDeleteItem={handleDeleteFromDrawer}
+        onReanalyze={itemReanalyze.reanalyze}
+        reanalyzeStates={itemReanalyze.entries}
         onJobsMutated={() => {
           jobs.refresh();
           library.refresh();

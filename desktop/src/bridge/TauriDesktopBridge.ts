@@ -75,6 +75,7 @@ import type {
   QuickSearchHandoff,
   QuickSearchSettings,
   QuickSearchSettingsInput,
+  ReanalyzeItemResult,
   RecordSearchHistoryInput,
   RelocateFolderInput,
   RescanFolderResult,
@@ -363,6 +364,11 @@ export class TauriDesktopBridge implements DesktopBridge {
     // 只透传条目 id：未知/已删除条目的 item_not_found 与非法 id 的
     // validation_error 都由核心给出并原样保留，桥接层不伪造删除成功。
     return this.call<DeleteItemResult>("delete_item", { itemId });
+  }
+
+  async reanalyzeItem(itemId: string): Promise<ReanalyzeItemResult> {
+    // 只透传条目 id：按类型入队解析/目录重扫/流水线及活跃任务复用都在核心。
+    return this.call<ReanalyzeItemResult>("reanalyze_item", { itemId });
   }
 
   async updateItem(input: UpdateItemInput): Promise<LibraryItem> {

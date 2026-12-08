@@ -74,8 +74,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  /* 给右上角的删除按钮留出位置，类型徽标与时间保持原布局。 */
+  /* 给右上角的删除/重分析按钮留出位置，类型徽标与时间保持原布局。 */
   padding-right: 24px;
+}
+
+.item-card.has-reanalyze .item-card-top {
+  padding-right: 54px;
 }
 
 .item-card-top time {
@@ -153,6 +157,92 @@
   margin-top: 1px;
   font-size: 10px;
   color: var(--muted-soft);
+}
+
+/* 重新分析：独立图标按钮，位于删除按钮左侧（无删除按钮的列表靠右上角）。 */
+.item-reanalyze-trigger {
+  position: absolute;
+  top: 7px;
+  right: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-soft);
+  opacity: 0.72;
+  transition: color 0.14s ease, background 0.14s ease,
+    border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.item-reanalyze-trigger.is-sole-action {
+  right: 7px;
+}
+
+.item-reanalyze-trigger:hover,
+.item-reanalyze-trigger:focus-visible {
+  opacity: 1;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.item-reanalyze-trigger.is-pending,
+.item-reanalyze-trigger.is-queued {
+  opacity: 1;
+  color: var(--accent-strong);
+}
+
+.item-reanalyze-trigger.is-error {
+  opacity: 1;
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+.item-reanalyze-trigger:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+@keyframes reanalyze-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.reanalyze-icon {
+  flex: 0 0 auto;
+}
+
+.reanalyze-icon.is-spinning {
+  animation: reanalyze-spin 0.85s linear infinite;
+}
+
+.card-reanalyze-status {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--live);
+}
+
+.card-reanalyze-error {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--danger-line);
+  border-radius: 6px;
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 /* 删除：独立按钮 + 卡内内联确认，不嵌套进卡片主体按钮。 */

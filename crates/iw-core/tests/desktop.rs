@@ -113,7 +113,7 @@ fn item_detail_facade_keeps_the_python_shape_and_missing_policy() {
     assert_eq!(detail["primary_type"], "note");
     assert_eq!(detail["current_revision"], 1);
     assert_eq!(detail["security_level"], "normal");
-    assert_eq!(detail["cloud_policy"], "local_only");
+    assert_eq!(detail["cloud_policy"], "cloud_allowed");
     assert!(detail["created_at"].as_str().is_some(), "created_at");
     assert_eq!(detail["sources"].as_array().map(Vec::len), Some(1));
     assert_eq!(detail["sources"][0]["kind"], "text");
@@ -1134,7 +1134,7 @@ fn hybrid_search_facade_maps_hits_filters_and_validates_its_request() {
     let hit = &result.hits[0];
     assert_eq!(hit.item_id, item_id);
     assert_eq!(hit.primary_type, "note");
-    assert_eq!(hit.cloud_policy, "local_only");
+    assert_eq!(hit.cloud_policy, "cloud_allowed");
     assert_eq!(hit.security_level, "normal");
     assert!(!hit.snippet.is_empty());
     assert!(hit.score.is_finite());
@@ -1445,7 +1445,7 @@ fn update_item_facade_writes_present_fields_only_and_returns_the_read_back() {
         updated.tags, original_tags,
         "an omitted field is not cleared"
     );
-    assert_eq!(updated.cloud_policy.as_str(), "local_only");
+    assert_eq!(updated.cloud_policy.as_str(), "cloud_allowed");
     let wire = serde_json::to_value(&updated).expect("updated item wire");
     assert_eq!(wire["primaryType"], "note");
     assert_eq!(wire["revision"], 2);
@@ -1459,10 +1459,10 @@ fn update_item_facade_writes_present_fields_only_and_returns_the_read_back() {
             summary: None,
             category: None,
             tags: Some(vec!["预算".to_owned()]),
-            cloud_policy: Some("cloud_allowed".to_owned()),
+            cloud_policy: Some("local_only".to_owned()),
         })
         .expect("policy correction");
-    assert_eq!(policy.cloud_policy.as_str(), "cloud_allowed");
+    assert_eq!(policy.cloud_policy.as_str(), "local_only");
     assert_eq!(policy.tags, vec!["预算".to_owned()]);
     assert_eq!(policy.revision, 3);
 

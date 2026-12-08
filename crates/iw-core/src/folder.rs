@@ -9,8 +9,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use iw_domain::enums::{
-    ActorKind, CloudPolicy, ItemFormat, ItemType, JobStatus, JobType, SecurityLevel, SourceKind,
-    StorageMode,
+    ActorKind, ItemFormat, ItemType, JobStatus, JobType, SecurityLevel, SourceKind, StorageMode,
 };
 use iw_domain::ids::{ItemId, RevisionId, SourceId};
 use iw_domain::limits;
@@ -425,10 +424,8 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        let cloud_policy = cloud_policy.unwrap_or(match security_level {
-            SecurityLevel::Normal => CloudPolicy::CloudAllowed,
-            SecurityLevel::Private | SecurityLevel::Secret => CloudPolicy::LocalOnly,
-        });
+        let cloud_policy =
+            cloud_policy.unwrap_or_else(|| crate::core::default_cloud_policy(security_level));
         ensure_private_stays_local(security_level, cloud_policy)?;
 
         let source_app = source_app

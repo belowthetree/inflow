@@ -11,7 +11,8 @@ export type CaptureTextInput = { text: string, title?: string,
 itemType?: ItemType, securityLevel?: SecurityLevel, 
 /**
  * Whether the captured text may be sent to a remote model. Defaults to
- * `local_only`; `cloud_allowed` is opt-in and is refused for `private` text.
+ * `cloud_allowed` for `normal` text and `local_only` for `private` text;
+ * `cloud_allowed` is refused for `private` text.
  */
 cloudPolicy?: CloudPolicy, 
 /**

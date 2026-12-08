@@ -14,6 +14,12 @@ import {
   FolderCompositionBar,
   formatPathTail,
 } from "./presenters/formatRegistry";
+import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import type { ListState } from "../hooks/useLibrary";
 
 interface ItemListProps {
@@ -26,6 +32,9 @@ interface ItemListProps {
   onSelect: (id: string) => void;
   /** 删除条目；失败时抛出真实错误，由卡片内联展示。 */
   onDelete: (id: string) => Promise<void>;
+  /** 手动触发单个条目重新分析。 */
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
   onClearSearch: () => void;
   onRetry: () => void;
   /** 分类视图里“该类别没有条目”的诚实空态；缺省沿用信息库空态。 */
@@ -42,11 +51,14 @@ export function ItemList({
   query,
   onSelect,
   onDelete,
+  onReanalyze,
+  reanalyzeStates,
   onClearSearch,
   onRetry,
   emptyTitle,
   emptyDescription,
 }: ItemListProps) {
+  const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   // 同一时刻最多一张卡片处于确认态；pending 期间不允许再发起删除。
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -150,10 +162,11 @@ export function ItemList({
           const snippetText = isFolder
             ? folderSummary?.overview || makeSnippet(item.content)
             : makeSnippet(item.content);
+          const reanalyzeEntry = reanalyze.getEntry(item.id);
           return (
             <li
               key={item.id}
-              className={`item-card${selected ? " item-card-selected" : ""}${confirming ? " item-card-confirming" : ""}`}
+              className={`item-card${selected ? " item-card-selected" : ""}${confirming ? " item-card-confirming" : ""}${reanalyze.trigger ? " has-reanalyze" : ""}`}
             >
               <button
                 type="button"
@@ -249,6 +262,17 @@ export function ItemList({
                 ) : null}
               </button>
 
+              {reanalyze.trigger ? (
+                <ReanalyzeButton
+                  itemTitle={item.title}
+                  entry={reanalyzeEntry}
+                  variant="icon"
+                  className="item-reanalyze-trigger"
+                  disabled={deletingId === item.id}
+                  onClick={() => reanalyze.trigger?.(item.id)}
+                />
+              ) : null}
+
               <button
                 type="button"
                 className="item-delete-trigger"
@@ -273,6 +297,8 @@ export function ItemList({
                   <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8h6l.5-8M6.75 7v3.5M9.25 7v3.5" />
                 </svg>
               </button>
+
+              <ReanalyzeFeedback entry={reanalyzeEntry} showSuccess />
 
               {confirming ? (
                 <div className="item-delete-confirm" id={confirmId}>

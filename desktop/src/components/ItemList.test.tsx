@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { LibraryItem } from "../bridge/types";
+import type { ReanalyzeItemAction } from "../hooks/useItemReanalyze";
 import { ItemList } from "./ItemList";
 
 function makeItem(
@@ -36,6 +37,7 @@ interface ListOptions {
   query?: string;
   onSelect?: (id: string) => void;
   onDelete?: (id: string) => Promise<void>;
+  onReanalyze?: ReanalyzeItemAction;
   onClearSearch?: () => void;
   onRetry?: () => void;
   emptyTitle?: string;
@@ -52,6 +54,7 @@ function renderList(options: ListOptions = {}) {
     query: options.query ?? "",
     onSelect: options.onSelect ?? vi.fn(),
     onDelete: options.onDelete ?? vi.fn(async () => undefined),
+    onReanalyze: options.onReanalyze,
     onClearSearch: options.onClearSearch ?? vi.fn(),
     onRetry: options.onRetry ?? vi.fn(),
     emptyTitle: options.emptyTitle,
@@ -164,5 +167,37 @@ describe("ItemList", () => {
     const card = screen.getByRole("button", { name: "笔记：普通笔记" });
     const listItem = card.closest("li") as HTMLElement;
     expect(within(listItem).queryByLabelText("含密码")).not.toBeInTheDocument();
+  });
+
+  it("提供 onReanalyze 时渲染兄弟重分析按钮，触发回调并展示成功与失败反馈", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onReanalyze = vi
+      .fn()
+      .mockResolvedValueOnce({
+        item: makeItem("item-1", "研发周报"),
+        jobId: "job-1",
+        jobType: "process_pipeline",
+        alreadyActive: false,
+      })
+      .mockRejectedValueOnce(new Error("核心任务队列繁忙"));
+    const items = [makeItem("item-1", "研发周报"), makeItem("item-2", "设计复盘")];
+    renderList({ items, onSelect, onReanalyze });
+
+    const card = screen.getByRole("button", { name: "笔记：研发周报" });
+    const reanalyzeBtn = screen.getByRole("button", {
+      name: "重新分析：研发周报",
+    });
+    expect(reanalyzeBtn.parentElement).toBe(card.parentElement);
+    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+
+    await user.click(reanalyzeBtn);
+    expect(onReanalyze).toHaveBeenCalledWith("item-1");
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(await screen.findByText("已加入分析")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "重新分析：设计复盘" }));
+    expect(onReanalyze).toHaveBeenCalledWith("item-2");
+    expect(await screen.findByRole("alert")).toHaveTextContent("核心任务队列繁忙");
   });
 });

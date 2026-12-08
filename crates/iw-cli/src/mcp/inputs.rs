@@ -87,8 +87,9 @@ pub struct InfoUpdateInput {
     /// Replacement tag list.
     #[serde(default)]
     pub tags: Option<Vec<String>>,
-    /// Whether the item may be sent to a remote model: `local_only` (default)
-    /// or `cloud_allowed`. Remote model stages require `cloud_allowed`.
+    /// Whether the item may be sent to a remote model: `cloud_allowed` or
+    /// `local_only`. Remote model stages require `cloud_allowed`, and `private`
+    /// items always stay `local_only`.
     #[serde(default)]
     pub cloud_policy: Option<String>,
 }
@@ -108,8 +109,8 @@ pub struct InfoCaptureInput {
     /// `normal` (default) or `private`; `secret` is refused.
     #[serde(default)]
     pub security_level: Option<String>,
-    /// Whether the captured item may be sent to a remote model: `local_only`
-    /// (default) or `cloud_allowed`.
+    /// Whether the captured item may be sent to a remote model: `cloud_allowed`
+    /// (default for `normal`) or `local_only` (always required for `private`).
     #[serde(default)]
     pub cloud_policy: Option<String>,
 }

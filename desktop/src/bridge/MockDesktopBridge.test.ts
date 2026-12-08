@@ -1996,5 +1996,60 @@ describe("MockDesktopBridge", () => {
       (await bridge.searchHybrid({ query: "K8mP4wQ2xR7v" })).hits,
     ).toEqual([]);
   });
+
+  it("reanalyzeItem 按条目类型返回对应任务类型，缺失条目抛 item_not_found", async () => {
+    const bridge = new MockDesktopBridge({ seed: true, now: fixedNow });
+    const textCapture = await bridge.captureText({
+      text: "需要重新分析的笔记正文",
+      title: "待分析笔记",
+    });
+
+    const textResult = await bridge.reanalyzeItem(textCapture.item.id);
+    expect(textResult.item.id).toBe(textCapture.item.id);
+    expect(textResult.jobType).toBe("process_pipeline");
+    expect(textResult.alreadyActive).toBe(false);
+    expect(textResult.jobId).toBeTruthy();
+
+    const folderCapture = await bridge.captureFolder("E:\\Demo\\ReanalyzeDir");
+    const folderResult = await bridge.reanalyzeItem(folderCapture.item.id);
+    expect(folderResult.jobType).toBe("analyze_folder");
+    expect(folderResult.alreadyActive).toBe(false);
+
+    await expect(bridge.reanalyzeItem("missing-item")).rejects.toMatchObject({
+      code: "item_not_found",
+    });
+  });
+
+  it("captureText 默认普通条目允许云端、支持显式 local_only，private 强制本地", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    const normalDefault = await bridge.captureText({ text: "默认允许云端" });
+    expect(normalDefault.item.securityLevel).toBe("normal");
+    expect(normalDefault.item.cloudPolicy).toBe("cloud_allowed");
+
+    const explicitLocal = await bridge.captureText({
+      text: "显式本地处理",
+      cloudPolicy: "local_only",
+    });
+    expect(explicitLocal.item.cloudPolicy).toBe("local_only");
+
+    const privateDefault = await bridge.captureText({
+      text: "私密默认本地",
+      securityLevel: "private",
+    });
+    expect(privateDefault.item.securityLevel).toBe("private");
+    expect(privateDefault.item.cloudPolicy).toBe("local_only");
+
+    await expect(
+      bridge.captureText({
+        text: "私密拒绝云端",
+        securityLevel: "private",
+        cloudPolicy: "cloud_allowed",
+      }),
+    ).rejects.toMatchObject({
+      code: "validation_error",
+      details: { field: "cloud_policy", reason: "private_requires_local_only" },
+    });
+  });
 });
 

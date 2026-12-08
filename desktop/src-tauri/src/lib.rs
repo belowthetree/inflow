@@ -80,6 +80,7 @@ pub fn run() {
             commands::library::get_item,
             commands::library::list_categories,
             commands::library::delete_item,
+            commands::library::reanalyze_item,
             commands::library::search_hybrid,
             commands::library::semantic_entity_search,
             commands::library::update_item,

@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-08）**。89 个 command = 81 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗与记忆/密码/向量闭环基础上，新增外部文件/文件夹监控与节能五条数据命令（`get_watch_settings` / `update_watch_settings` / `get_watch_status` / `set_item_watch_mode` / `reconcile_watched_now`）。
+> 状态：**当前契约（2026-12-08）**。90 个 command = 82 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能及记忆/密码/向量闭环基础上，新增条目手动重新分析命令（`reanalyze_item`）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,14 +19,14 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（89 = 81 数据 + 8 纯窗口）
+## 3. Tauri command 清单（90 = 82 数据 + 8 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
 | 类别 | command | 参数 | 返回 |
 | --- | --- | --- | --- |
-| 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult` |
-| 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，返回真实 parse job id） |
+| 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult`（普通文本缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`） |
+| 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，普通文件缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`，返回真实 parse job id） |
 | 收入 | `capture_path` | `path: string` | `CapturePathResult`（统一路径分流：文件走 `capture_file`，文件夹走 `capture_folder`） |
 | 收入 | `capture_folder` | `path: string` | `CaptureFolderResult`（原址引用模式入库文件夹、默认 `cloud_allowed`、同路径去重折叠、入队 `analyze_folder`） |
 | 文件夹 | `get_folder_snapshot` | `itemId: string` | `FolderSnapshotView`（最新快照、结构统计、AI/规则分析、最多 6 张代表性图片预览与本机路径健康态） |
@@ -35,7 +35,7 @@
 | 文件夹 | `relocate_folder` | `input: RelocateFolderInput` | `RescanFolderResult`（重绑移动后的目录路径并保留原 `itemId` 与关联） |
 | 文件夹 | `promote_folder_file` | `input: PromoteFolderFileInput` | `PromoteFolderFileResult`（将目录内单个子文件单独收入信息库并建立关联回链） |
 | 文件夹 | `open_item_location` | `input: OpenItemLocationInput` | `void`（按数据库已校验路径在 Windows 资源管理器中打开目录或选中子文件） |
-| 收入 | `capture_secret` | `input: CaptureSecretInput`（`description`、`secret`、`title?`、`securityLevel?`、`cloudPolicy?`） | `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行（AES-256-GCM，AAD=`itemId`）；缺省 `securityLevel=private`、`cloudPolicy=local_only`；`private` 请求 `cloud_allowed` → `validation_error(field=cloud_policy, reason=private_requires_local_only)`，`securityLevel=secret` → `secret_not_supported`；返回值只含描述条目与 embed job id，**永远不含明文** |
+| 收入 | `capture_secret` | `input: CaptureSecretInput`（`description`、`secret`、`title?`、`securityLevel?`、`cloudPolicy?`） | `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行（AES-256-GCM，AAD=`itemId`）；缺省 `securityLevel=normal`、`cloudPolicy=cloud_allowed`（仅描述，密钥本体绝不上传；显式 `securityLevel=private` 缺省 `local_only`）；`private` 请求 `cloud_allowed` → `validation_error(field=cloud_policy, reason=private_requires_local_only)`，`securityLevel=secret` → `secret_not_supported`；返回值只含描述条目与 embed job id，**永远不含明文** |
 | 检索 | `search_items` | `query: string`、`limit?: number`、`category?: string`、`tags?: string[]` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100）；category 在存储查询/检索阶段精确过滤，空白 category → validation_error；`tags` 缺省或空数组时四条旧路径逐字不变，非空时按「全部包含」（大小写不敏感）过滤：有 category 的页与空查询页在存储调用之后由桌面侧过滤（`total` 为过滤后条数），无 category 的关键词页改走混合检索并按 `itemId` 去重；`total` 为本页条数 |
 | 检索 | `list_categories` | — | `CategorySummary[] { name, count }`；未删除且非空类别，按 count desc/name asc，不读正文 |
 | 检索 | `list_narratives` | `limit?: number`、`offset?: number` | `NarrativeSummary[]`；默认 50/0，limit 1–200，最近更新在前，不重建叙事 |
@@ -49,6 +49,7 @@
 | 任务 | `narratives_for_item` | `itemId: string` | `NarrativeSummary[]`（最近更新在前；非法 id → validation_error，未知条目空数组） |
 | 条目 | `relations_for_item` | `itemId: string` | `ItemRelationSummary[] { relationId, otherItemId, otherTitle, kind, score, sharedCategory, sharedTags, semanticSimilarity }`；按 `score DESC, otherItemId ASC`，`otherTitle` 是对端当前标题（缺失/已软删除 → null），共享字段取自 `evidence`；一次快照只读，不写库/不跑流水线/不调模型；非法 id → validation_error，未知条目空数组 |
 | 条目 | `delete_item` | `itemId: string` | `DeleteItemResult { itemId }`；软删除并清理关系/agent 叙事成员；未知/已删 → item_not_found，非法 id → validation_error |
+| 条目 | `reanalyze_item` | `itemId: string` | `ReanalyzeItemResult { item, jobId, jobType, alreadyActive }`；按条目类型触发重新分析：文件夹入队 `analyze_folder`（磁盘未变亦补跑嵌入与流水线）、文件入队 `parse_document`（重解析并在提交时原子推进修订号）、文本/URL/密码描述入队 `embed_document` + `process_pipeline`；已有活跃任务时复用并置 `alreadyActive=true`；未知/已删 → `item_not_found`，非法 id → `validation_error`，legacy `secret` 级别 → `secret_not_supported` |
 | 条目 | `update_item` | `input: UpdateItemInput`（`itemId`、`expectedRevision`、`title?`、`summary?`、`category?`、`tags?`、`cloudPolicy?`） | `LibraryItem`（写后读回）；只写出现的字段（缺省字段不清空），空 patch/非法 id → `validation_error`，过期 revision → `revision_conflict`（写前拒绝），缺失条目 → `item_not_found`；显式改过 `category`/`tags` 后，该条目的最新 revision 成为人工分类锁，流水线的 `semantic_classification` 以 `skipped` + `classification_locked` 跳过且不调用模型（锁从既有 `revisions` 推导，不升 schema） |
 | 条目 | `update_secret` | `input: UpdateSecretInput`（`itemId`、`expectedRevision`、`description?`、`secret?`） | `LibraryItem`（写后读回，含 `hasSecret`）；改描述 = 新 document revision + 重建 chunks + 入队 embed/pipeline 且 revision +1，只换密钥 = 覆盖同一 `itemId` 的 `secrets` 行且**不** bump revision；两个字段都缺省 → `validation_error(field=patch)`，过期 revision → `revision_conflict`（写前拒绝），缺失/已软删条目 → `item_not_found` |
 | 条目 | `reveal_secret` | `itemId: string` | `RevealSecretResult { secret }`；本地解密，**整条桥接链上唯一返回明文的入口**，不写库、不记行为事件、不调用模型；非法 id → `validation_error`，缺失/已软删 → `item_not_found`，无密钥 → `secret_store_error(reason=no_secret)`，解密/密钥失败 → `secret_store_error(reason=decrypt_failed/key_unavailable)` |
@@ -116,7 +117,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **144 个生成文件**（143 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错（`UpdateItemInput`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
+- 当前 **145 个生成文件**（144 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错与重分析（`UpdateItemInput`、`ReanalyzeItemResult`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
 
 ## 4.1 受控本机资产预览协议（`iw-asset://`）
 

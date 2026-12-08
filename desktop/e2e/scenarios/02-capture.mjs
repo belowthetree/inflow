@@ -20,8 +20,7 @@ export async function run(ctx) {
     await page.waitForSelector("#capture-text", { timeout: 15_000 });
     await page.fill("#capture-text", CAPTURED.text);
     await page.fill("#capture-title", CAPTURED.title);
-    // 自 T3.4 起新收入默认 local_only：分类 / 叙事工序会被 cloud_policy_denied 跳过，
-    // 所以本场景显式勾选「允许云端模型处理」才能看到模型分类与标签。
+    // 普通文本默认勾选「允许云端模型处理」，保留 check 幂等确认后提交。
     await page.check("#capture-cloud");
     await page.click(".capture-card button[type=submit]");
     await ctx.waitForText(".capture-meta", "已收入", 30_000);

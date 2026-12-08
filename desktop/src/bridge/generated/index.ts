@@ -114,6 +114,7 @@ export type { PipelineStageSetting } from "./PipelineStageSetting";
 export type { PowerProfile } from "./PowerProfile";
 export type { PromoteFolderFileInput } from "./PromoteFolderFileInput";
 export type { PromoteFolderFileResult } from "./PromoteFolderFileResult";
+export type { ReanalyzeItemResult } from "./ReanalyzeItemResult";
 export type { RecordSearchHistoryInput } from "./RecordSearchHistoryInput";
 export type { RelocateFolderInput } from "./RelocateFolderInput";
 export type { RescanFolderResult } from "./RescanFolderResult";

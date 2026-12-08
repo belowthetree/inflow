@@ -2,6 +2,10 @@ import { useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { BridgeRuntime } from "../../bridge/types";
 import type { AgentStreamController } from "../../hooks/useAgentStream";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
 import { PresentationHost } from "../agent-presentation/PresentationHost";
 import { ErrorNotice } from "../ErrorNotice";
 import { SafeMarkdown } from "../presenters/SafeMarkdown";
@@ -17,6 +21,8 @@ export interface AgentRecommendSectionProps {
   onFollowUp: (question: string) => void;
   onFillSearch: (query: string) => void;
   onRetryLast: () => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 /**
@@ -37,6 +43,8 @@ export function AgentRecommendSection({
   onFollowUp,
   onFillSearch,
   onRetryLast,
+  onReanalyze,
+  reanalyzeStates,
 }: AgentRecommendSectionProps) {
   const [followUpDraft, setFollowUpDraft] = useState("");
   const [stepsExpanded, setStepsExpanded] = useState(false);
@@ -194,6 +202,8 @@ export function AgentRecommendSection({
                   onOpenItem={onOpenItem}
                   onRunFollowup={(followupQuery) => onFollowUp(followupQuery)}
                   onFillSearch={onFillSearch}
+                  onReanalyze={onReanalyze}
+                  reanalyzeStates={reanalyzeStates}
                 />
               ) : null}
 

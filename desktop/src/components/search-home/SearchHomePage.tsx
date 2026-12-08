@@ -7,6 +7,10 @@ import type {
   CaptureTextResult,
   HybridSearchHit,
 } from "../../bridge/types";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
 import type {
   ResultSplitMode,
@@ -41,6 +45,8 @@ export interface SearchHomePageProps {
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   onSelectHit: (hit: HybridSearchHit) => void;
   onOpenItem: (itemId: string) => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 const VIEW_MODES: Array<{ id: ResultViewMode; label: string }> = [
@@ -107,6 +113,8 @@ export function SearchHomePage({
   onCaptureSecret,
   onSelectHit,
   onOpenItem,
+  onReanalyze,
+  reanalyzeStates,
 }: SearchHomePageProps) {
   const isIdle = workspace.stage === "idle";
   const isBrowseOpen = isIdle && workspace.browseTab !== null;
@@ -315,6 +323,8 @@ export function SearchHomePage({
             onPickFiles={onPickFiles}
             onPickFolder={onPickFolder}
             onJobsMutated={onJobsMutated}
+            onReanalyze={onReanalyze}
+            reanalyzeStates={reanalyzeStates}
           />
         </div>
       ) : null}
@@ -404,6 +414,8 @@ export function SearchHomePage({
               restoringHistory={workspace.restoringHistory}
               restoreError={workspace.restoreError}
               onOpenItem={onOpenItem}
+              onReanalyze={onReanalyze}
+              reanalyzeStates={reanalyzeStates}
               onFollowUp={(question) =>
                 void workspace.submitToAgent(question, { followUp: true })
               }
@@ -448,6 +460,8 @@ export function SearchHomePage({
                 onFilterTag={(tag) => workspace.toggleTagFilter(tag)}
                 onClearFilters={workspace.clearFilters}
                 hasActiveFilters={workspace.hasActiveFilters}
+                onReanalyze={onReanalyze}
+                reanalyzeStates={reanalyzeStates}
               />
             </section>
           ) : null}

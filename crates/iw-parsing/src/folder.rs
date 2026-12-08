@@ -63,6 +63,12 @@ use crate::xlsx::XlsxParser;
 pub const FOLDER_PARSER_ID: &str = "core.folder";
 /// Parser version recorded on folder archive documents.
 pub const FOLDER_PARSER_VERSION: &str = "1";
+/// Idempotency-key prefix for explicit user-triggered folder re-analysis jobs.
+///
+/// Even when the directory metadata fingerprint has not changed on disk,
+/// a manual re-analysis still enqueues fresh embedding and pipeline jobs so
+/// updated models, cloud policies or pipeline settings take effect.
+pub const REANALYZE_FOLDER_KEY_PREFIX: &str = "analyze_folder:reanalyze:";
 
 /// Maximum per-file byte budget when sampling a key file inside a folder (2 MiB).
 const MAX_SINGLE_SAMPLE_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -1652,6 +1658,9 @@ impl AnalyzeFolderHandler {
             _ => JobFailure::transient(error),
         })?;
 
+        let force_reanalyze = job
+            .idempotency_key()
+            .starts_with(REANALYZE_FOLDER_KEY_PREFIX);
         let now = utc_now();
         let scan = match incremental {
             IncrementalFolderScan::Unchanged { .. } => {
@@ -1672,6 +1681,14 @@ impl AnalyzeFolderHandler {
                         }
                         if let Some(ref prev) = prev_snapshot {
                             folders::touch_snapshot_scanned_at(tx, &prev.id, &root_path, now)?;
+                        }
+                        if force_reanalyze {
+                            crate::handler::enqueue_reanalyze_derived_in(
+                                tx,
+                                item_id,
+                                expected_revision,
+                                now,
+                            )?;
                         }
                         Ok(FolderCommitOutcome::UnchangedSkipped)
                     })
@@ -1745,6 +1762,14 @@ impl AnalyzeFolderHandler {
                 if unchanged {
                     if let Some(ref prev) = prev_snapshot {
                         folders::touch_snapshot_scanned_at(tx, &prev.id, &root_path, now)?;
+                    }
+                    if force_reanalyze {
+                        crate::handler::enqueue_reanalyze_derived_in(
+                            tx,
+                            item_id,
+                            expected_revision,
+                            now,
+                        )?;
                     }
                     return Ok(FolderCommitOutcome::UnchangedSkipped);
                 }

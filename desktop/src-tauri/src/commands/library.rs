@@ -8,8 +8,8 @@ use std::sync::Arc;
 use iw_core::dto::{
     CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
     CaptureTextResult, CategorySummary, DeleteItemResult, EntitySearchInput, EntitySearchResult,
-    HybridSearchInput, HybridSearchResult, ItemRelationSummary, LibraryItem, RevealSecretResult,
-    SearchItemsResult, UpdateItemInput, UpdateSecretInput,
+    HybridSearchInput, HybridSearchResult, ItemRelationSummary, LibraryItem, ReanalyzeItemResult,
+    RevealSecretResult, SearchItemsResult, UpdateItemInput, UpdateSecretInput,
 };
 use iw_core::{IwCore, IwError};
 use tauri::State;
@@ -103,6 +103,21 @@ pub async fn delete_item(
 ) -> Result<DeleteItemResult, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.desktop_delete_item(&item_id)).await
+}
+
+/// 手动触发单个已有条目的重新分析。
+///
+/// 按条目类型路由到对应入口任务：文件夹入队 `analyze_folder`（即使磁盘未变
+/// 也会强制补跑嵌入与语义流水线），文件入队 `parse_document`（重解析并在提交
+/// 时原子推进修订号，不丢失既有可见性），文本/URL/密码描述入队 `embed_document`
+/// 与 `process_pipeline`；已有进行中的同类任务时直接复用并标记 `alreadyActive`。
+#[tauri::command]
+pub async fn reanalyze_item(
+    item_id: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<ReanalyzeItemResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.reanalyze_item(&item_id)).await
 }
 
 /// 混合检索（关键词 + 向量）：`limit` 缺省 20、范围 1–100，`mode` 缺省 `hybrid`。
@@ -367,7 +382,7 @@ mod library_tests {
         let hit = &result.hits[0];
         assert_eq!(hit.item_id, captured.item.id);
         assert_eq!(hit.primary_type, "note");
-        assert_eq!(hit.cloud_policy, "local_only");
+        assert_eq!(hit.cloud_policy, "cloud_allowed");
         assert_eq!(hit.security_level, "normal");
         assert!(!hit.snippet.is_empty());
         assert!(hit.score.is_finite());
@@ -684,7 +699,7 @@ mod library_tests {
             updated.tags, original_tags,
             "an omitted field is not cleared"
         );
-        assert_eq!(updated.cloud_policy.as_str(), "local_only");
+        assert_eq!(updated.cloud_policy.as_str(), "cloud_allowed");
 
         let wire = serde_json::to_value(&updated).expect("serialize the updated item");
         assert_eq!(wire["primaryType"], "note");
@@ -865,5 +880,38 @@ mod library_tests {
         .expect_err("an item without a secret row is secret_store_error");
         assert_eq!(error.code().as_str(), "secret_store_error");
         assert_eq!(error.details()["reason"], "no_secret");
+    }
+
+    #[test]
+    fn reanalyze_item_runs_through_the_blocking_pool_and_preserves_codes() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(IwCore::open(Some(dir.path())).expect("open core"));
+        let captured = core
+            .capture_text(input("需要通过桌面命令重新分析的条目。"))
+            .expect("capture text");
+        let item_id = captured.item.id.clone();
+        // Settle the initial capture jobs first so reanalyze creates a fresh run.
+        while !core.process_jobs(16).expect("process jobs").is_empty() {}
+
+        let result = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            let item_id = item_id.clone();
+            move || core.reanalyze_item(&item_id)
+        }))
+        .expect("reanalyze through blocking pool");
+        assert_eq!(result.item.id, item_id);
+        assert_eq!(result.job_type, "process_pipeline");
+        assert!(!result.already_active);
+
+        let wire = serde_json::to_value(&result).expect("serialize reanalyze result");
+        assert_eq!(wire["jobType"], "process_pipeline");
+        assert_eq!(wire["alreadyActive"], false);
+
+        let err = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.reanalyze_item("bad-id")
+        }))
+        .expect_err("invalid id must be validation_error");
+        assert_eq!(err.code().as_str(), "validation_error");
     }
 }

@@ -1364,9 +1364,9 @@ fn memory_capture(core: &IwCore, note: (&str, &str)) -> String {
         title: Some(note.1.to_owned()),
         item_type: None,
         security_level: None,
-        // The product default (`local_only`) keeps the scenario off the network;
-        // the labels are written explicitly below.
-        cloud_policy: None,
+        // Keep the memory scenario explicitly off the network; the labels are
+        // written directly below.
+        cloud_policy: Some(CloudPolicy::LocalOnly),
         source_app: None,
         metadata: None,
     })

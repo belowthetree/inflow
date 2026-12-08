@@ -11,7 +11,8 @@ import type { JsonValue } from "./serde_json/JsonValue";
  * The field set is frozen by the M3 contract: `path`, `storage_mode`,
  * `title`, `mime_type`, `item_type`, `security_level`, `cloud_policy`,
  * `source_app`, `metadata` and `enqueue_parse`. Defaults are `managed`,
- * `normal`, `local_only` and `enqueue_parse = false`; the core resolves them,
+ * `normal`, `cloud_allowed` (or `local_only` for `private`) and
+ * `enqueue_parse = false`; the core resolves them,
  * so `None` always means "use the default". The desktop command keeps its
  * pre-M7 `capture_file(path)` shape: it builds this DTO with
  * `enqueue_parse = true` so the default worker parses the file.
@@ -44,8 +45,9 @@ itemType?: ItemType,
  */
 securityLevel?: SecurityLevel, 
 /**
- * Whether content may leave the machine; defaults to `local_only`, and
- * `cloud_allowed` is refused for a `private` file.
+ * Whether content may leave the machine; defaults to `cloud_allowed` for
+ * `normal` files and `local_only` for `private` files, and `cloud_allowed`
+ * is refused for a `private` file.
  */
 cloudPolicy?: CloudPolicy, 
 /**

@@ -152,6 +152,7 @@ interface PageOptions {
   isMock?: boolean;
   picking?: boolean;
   onPickFiles?: () => void;
+  onJobsMutated?: () => void;
 }
 
 function renderPage(options: PageOptions = {}) {
@@ -171,6 +172,7 @@ function renderPage(options: PageOptions = {}) {
       fileDropMessage={null}
       fileDropError={null}
       onPickFiles={onPickFiles}
+      onJobsMutated={options.onJobsMutated}
     />,
   );
   return { ...view, bridge, library, collections, onPickFiles };
@@ -873,5 +875,123 @@ describe("LibraryPage 与 useLibrary 接线", () => {
       expect.objectContaining({ id: "item-a", revision: 2, category: "新分类" }),
     );
     expect(collections.refresh).toHaveBeenCalled();
+  });
+
+  it("信息库浏览（全部条目、语义命中与叙事成员）的卡片均支持点击重新分析", async () => {
+    const user = userEvent.setup();
+    const reanalyzeItem = vi.fn().mockResolvedValue({
+      item: makeItem("item-a", "条目甲"),
+      jobId: "job-re-1",
+      jobType: "process_pipeline",
+      alreadyActive: false,
+    });
+    const onJobsMutated = vi.fn();
+
+    // 1. 全部条目列表卡
+    const bridge = createBridgeStub({
+      reanalyzeItem,
+      getItem: vi.fn().mockResolvedValue(makeItem("item-a", "条目甲")),
+    });
+    const library = makeLibrary({
+      view: "all",
+      items: [makeItem("item-a", "条目甲")],
+      total: 1,
+    });
+    const { rerender } = renderPage({
+      bridge,
+      library,
+      collections: makeCollections(),
+      onJobsMutated,
+    });
+
+    await user.click(screen.getByRole("button", { name: "重新分析：条目甲" }));
+    await waitFor(() => expect(reanalyzeItem).toHaveBeenCalledWith("item-a"));
+    expect(onJobsMutated).toHaveBeenCalledTimes(1);
+
+    // 2. 混合/语义检索命中卡
+    const hitLibrary = makeLibrary({
+      view: "all",
+      query: "架构",
+      searchMode: "hybrid",
+      hits: [
+        {
+          itemId: "item-hit",
+          documentId: "doc-1",
+          chunkId: "chunk-1",
+          title: "语义命中条目",
+          primaryType: "note",
+          category: "研发",
+          tags: ["搜索"],
+          snippet: "语义命中摘录",
+          score: 0.91,
+          updatedAt: "2026-12-08T00:00:00Z",
+          sourceLocator: null,
+          cloudPolicy: "cloud_allowed",
+          securityLevel: "normal",
+          hasSecret: false,
+        },
+      ],
+      total: 1,
+    });
+    rerender(
+      <LibraryPage
+        bridge={bridge}
+        library={hitLibrary}
+        collections={makeCollections()}
+        savedHint="已保存"
+        isMock={false}
+        picking={false}
+        pickerError={null}
+        fileDropMessage={null}
+        fileDropError={null}
+        onPickFiles={vi.fn()}
+        onJobsMutated={onJobsMutated}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "重新分析：语义命中条目" }));
+    await waitFor(() => expect(reanalyzeItem).toHaveBeenCalledWith("item-hit"));
+
+    // 3. 叙事浏览成员卡
+    const narrativeLibrary = makeLibrary({ view: "narratives" });
+    const narrativeCollections = makeCollections({
+      narratives: [
+        {
+          id: "nar-1",
+          title: "产品叙事",
+          purpose: "research",
+          purposeKey: "research",
+          summary: "摘要",
+          status: "active",
+          origin: "agent",
+          algorithmVersion: 1,
+          revision: 1,
+          itemIds: ["item-a"],
+          createdAt: "2026-12-08T00:00:00Z",
+          updatedAt: "2026-12-08T00:00:00Z",
+        },
+      ],
+    });
+    rerender(
+      <LibraryPage
+        bridge={bridge}
+        library={narrativeLibrary}
+        collections={narrativeCollections}
+        savedHint="已保存"
+        isMock={false}
+        picking={false}
+        pickerError={null}
+        fileDropMessage={null}
+        fileDropError={null}
+        onPickFiles={vi.fn()}
+        onJobsMutated={onJobsMutated}
+      />,
+    );
+
+    const memberReanalyze = await screen.findByRole("button", {
+      name: "重新分析：条目甲",
+    });
+    await user.click(memberReanalyze);
+    await waitFor(() => expect(reanalyzeItem).toHaveBeenCalledTimes(3));
   });
 });

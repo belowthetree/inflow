@@ -90,9 +90,9 @@ pub use folder::{
     is_secret_file_name, scan_folder, scan_folder_incremental, AnalyzeFolderHandler,
     FolderDiffSummary, FolderExtensionBucket, FolderFormatBucket, FolderLargestFileStat,
     FolderScanBudgets, FolderScanOutcome, FolderStatsPayload, FolderSubdirStat,
-    IncrementalFolderScan, FOLDER_PARSER_ID, FOLDER_PARSER_VERSION,
+    IncrementalFolderScan, FOLDER_PARSER_ID, FOLDER_PARSER_VERSION, REANALYZE_FOLDER_KEY_PREFIX,
 };
-pub use handler::{build_worker_registry, ParseHandler};
+pub use handler::{build_worker_registry, ParseHandler, REANALYZE_PARSE_KEY_PREFIX};
 pub use html::{HtmlParser, HTML_PARSER_ID, HTML_PARSER_VERSION};
 pub use image::{ImageOcrParser, IMAGE_OCR_PARSER_ID, IMAGE_OCR_PARSER_VERSION};
 pub use json::{JsonParser, JSON_PARSER_ID, JSON_PARSER_VERSION};

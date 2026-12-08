@@ -71,6 +71,7 @@ import type {
   QuickSearchHandoff,
   QuickSearchSettings,
   QuickSearchSettingsInput,
+  ReanalyzeItemResult,
   RecordSearchHistoryInput,
   RelocateFolderInput,
   RescanFolderResult,
@@ -297,6 +298,14 @@ export interface DesktopBridge {
    * 未知或已删除条目抛 `item_not_found`，非法 id 抛 `validation_error`。
    */
   deleteItem(itemId: string): Promise<DeleteItemResult>;
+  /**
+   * 手动触发单个已有条目的重新分析。
+   *
+   * 文件夹入队 `analyze_folder`（即使磁盘未变也补跑嵌入与流水线），文件入队
+   * `parse_document`（重解析并在提交时原子推进修订号），文本/URL/密码描述入队
+   * `embed_document` + `process_pipeline`；已有活跃任务时复用并返回 `alreadyActive=true`。
+   */
+  reanalyzeItem(itemId: string): Promise<ReanalyzeItemResult>;
   /**
    * 纠错一个条目的白名单元数据（标题 / 摘要 / 分类 / 标签 / 云端策略）并返回
    * 写后读回的 `LibraryItem`。

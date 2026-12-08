@@ -1,4 +1,9 @@
 import type { BridgeRuntime } from "../../bridge/types";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
@@ -9,6 +14,7 @@ import type {
   RelationMapBlock,
 } from "../../lib/presentationTypes";
 import { parseAgentPresentation } from "../../lib/presentationTypes";
+import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import { getPresenterMeta, PresenterIcon, resolvePresenterKind } from "../presenters/formatRegistry";
 import { WidgetSandboxFrame } from "./WidgetSandboxFrame";
 
@@ -20,6 +26,8 @@ export interface PresentationHostProps {
   onOpenItem: (itemId: string) => void;
   onRunFollowup: (query: string) => void;
   onFillSearch: (query: string) => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 function RelationMapSvg({
@@ -128,7 +136,10 @@ function RelationMapSvg({
 function renderBlock(
   block: PresentationBlock,
   index: number,
-  props: Omit<PresentationHostProps, "raw">,
+  props: Omit<PresentationHostProps, "raw" | "onReanalyze" | "reanalyzeStates"> & {
+    triggerReanalyze?: (itemId: string) => void;
+    getReanalyzeEntry: (itemId: string) => ReturnType<ReturnType<typeof useResolvedReanalyze>["getEntry"]>;
+  },
 ) {
   switch (block.type) {
     case "callout":
@@ -204,55 +215,72 @@ function renderBlock(
                         { thumb: true, label: resolved.title },
                       )
                     : null;
+              const cardReanalyzeEntry = props.getReanalyzeEntry(entry.itemId);
               return (
-                <button
+                <article
                   key={entry.itemId}
-                  type="button"
                   className={`pres-item-card ${meta.accentClass}`}
-                  onClick={() => props.onOpenItem(entry.itemId)}
                 >
-                  {thumbUrl ? (
-                    <div className="pres-card-thumb">
-                      <img src={thumbUrl} alt={resolved.title} loading="lazy" />
-                    </div>
-                  ) : null}
-                  <div className="pres-card-body">
-                    <div className="pres-card-top">
-                      <span className={`hit-format-badge ${meta.accentClass}`}>
-                        <PresenterIcon meta={meta} />
-                        {meta.badge}
-                      </span>
-                      {entry.badge ? (
-                        <span className="pres-rec-badge">{entry.badge}</span>
-                      ) : null}
-                    </div>
-                    <strong className="pres-card-title">{resolved.title}</strong>
-                    {entry.reason ? (
-                      <p className="pres-card-reason">{entry.reason}</p>
-                    ) : null}
-                    {resolved.hasSecret ? (
-                      <p className="pres-card-secret">
-                        加密密码条目 · 点击打开详情按需本地解密
-                      </p>
-                    ) : entry.highlight ? (
-                      <p className="pres-card-highlight">{entry.highlight}</p>
-                    ) : null}
-                    {(resolved.category || resolved.tags.length > 0) ? (
-                      <div className="pres-card-tags">
-                        {resolved.category ? (
-                          <span className="pres-tag is-cat">
-                            {resolved.category}
-                          </span>
-                        ) : null}
-                        {resolved.tags.slice(0, 3).map((tag) => (
-                          <span key={tag} className="pres-tag">
-                            #{tag}
-                          </span>
-                        ))}
+                  <button
+                    type="button"
+                    className="pres-item-card-open"
+                    onClick={() => props.onOpenItem(entry.itemId)}
+                  >
+                    {thumbUrl ? (
+                      <div className="pres-card-thumb">
+                        <img src={thumbUrl} alt={resolved.title} loading="lazy" />
                       </div>
                     ) : null}
-                  </div>
-                </button>
+                    <div className="pres-card-body">
+                      <div className="pres-card-top">
+                        <span className={`hit-format-badge ${meta.accentClass}`}>
+                          <PresenterIcon meta={meta} />
+                          {meta.badge}
+                        </span>
+                        {entry.badge ? (
+                          <span className="pres-rec-badge">{entry.badge}</span>
+                        ) : null}
+                      </div>
+                      <strong className="pres-card-title">{resolved.title}</strong>
+                      {entry.reason ? (
+                        <p className="pres-card-reason">{entry.reason}</p>
+                      ) : null}
+                      {resolved.hasSecret ? (
+                        <p className="pres-card-secret">
+                          加密密码条目 · 点击打开详情按需本地解密
+                        </p>
+                      ) : entry.highlight ? (
+                        <p className="pres-card-highlight">{entry.highlight}</p>
+                      ) : null}
+                      {(resolved.category || resolved.tags.length > 0) ? (
+                        <div className="pres-card-tags">
+                          {resolved.category ? (
+                            <span className="pres-tag is-cat">
+                              {resolved.category}
+                            </span>
+                          ) : null}
+                          {resolved.tags.slice(0, 3).map((tag) => (
+                            <span key={tag} className="pres-tag">
+                              #{tag}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </button>
+                  {props.triggerReanalyze ? (
+                    <div className="pres-card-actions">
+                      <ReanalyzeButton
+                        itemTitle={resolved.title}
+                        entry={cardReanalyzeEntry}
+                        variant="pill"
+                        className="hit-reanalyze-btn"
+                        onClick={() => props.triggerReanalyze?.(entry.itemId)}
+                      />
+                    </div>
+                  ) : null}
+                  <ReanalyzeFeedback entry={cardReanalyzeEntry} />
+                </article>
               );
             })}
           </div>
@@ -489,7 +517,10 @@ export function PresentationHost({
   onOpenItem,
   onRunFollowup,
   onFillSearch,
+  onReanalyze,
+  reanalyzeStates,
 }: PresentationHostProps) {
+  const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const presentation: AgentPresentation | null = parseAgentPresentation(raw);
   if (!presentation) {
     return null;
@@ -516,6 +547,8 @@ export function PresentationHost({
             onOpenItem,
             onRunFollowup,
             onFillSearch,
+            triggerReanalyze: reanalyze.trigger,
+            getReanalyzeEntry: reanalyze.getEntry,
           }),
         )}
       </div>

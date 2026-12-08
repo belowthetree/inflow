@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
-> 状态：**桌面 81 个数据 command + 8 个纯窗口 command（共 89 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；新增 `commands/watch.rs` 五条外部文件/文件夹监控与节能命令（`get_watch_settings` / `update_watch_settings` / `get_watch_status` / `set_item_watch_mode` / `reconcile_watched_now`，共 13 个命令模块），同步 **144 个** ts-rs 生成类型。
+> 状态：**桌面 82 个数据 command + 8 个纯窗口 command（共 90 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；`commands/library.rs` 新增条目手动重新分析命令 `reanalyze_item`，同步 **145 个** ts-rs 生成类型（含 `ReanalyzeItemResult`）。
 
 ## 职责与边界
 
@@ -15,12 +15,12 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` 装配、`iw-asset` 异步协议注册、89 个 command 注册、失焦/关闭处理与退出时热键/Agent/Worker 清理 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` 装配、`iw-asset` 异步协议注册、90 个 command 注册、失焦/关闭处理与退出时热键/Agent/Worker 清理 |
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
-| `desktop/src-tauri/src/commands/**` | 89 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/commands/**` | 90 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
@@ -42,12 +42,12 @@
 
 ### Command 清单
 
-65 个 command = 63 个数据 + 2 个窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+90 个 command = 82 个数据 + 8 个纯窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
-| 收入 | `capture_text`、`capture_file`、`capture_secret` |
-| 列表/搜索/分类/详情 | `search_items`、`list_categories`、`get_item`、`delete_item`、`update_item`、`update_secret`、`reveal_secret`、`relations_for_item` |
+| 收入 | `capture_text`、`capture_file`、`capture_path`、`capture_folder`、`capture_secret` |
+| 列表/搜索/分类/详情 | `search_items`、`list_categories`、`get_item`、`delete_item`、`reanalyze_item`、`update_item`、`update_secret`、`reveal_secret`、`relations_for_item` |
 | 语义层检索 | `search_hybrid`、`semantic_entity_search` |
 | 任务中心与叙事 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`get_job_details`、`narratives_for_item`、`list_narratives` |
 | 流水线设置 | `get_pipeline_settings`、`update_pipeline_settings`、`get_pipeline_model`、`update_pipeline_model` |
@@ -67,9 +67,10 @@
 - `get_item(id)`：非法 UUID → `validation_error(field=item_id)`；不存在/软删除 → `null`。
 - `search_hybrid(input)`：请求 DTO 直接由 Tauri 反序列化，命令体只把 `input` 交给 `core.desktop_search_hybrid(&input)`；`limit` 缺省 20、1–100 越界 `validation_error(field=limit)`（不 clamp），`mode` 缺省 `hybrid` 且由 `SearchMode::parse` 校验，时间戳走 `DateTime::parse_from_rfc3339`，窗口颠倒由 `SearchFilters::builder().build()` 拒绝。命令层不做二次排序或字段改写。
 - `semantic_entity_search(input)`：`kind` 与 `embedding_unavailable`/`invalid_query` 全由核心决定，`limit` 缺省 10、1–100；命令层只投影 DTO。
+- `reanalyze_item(itemId)`：经单次 `run_core_blocking` 委托 `core.reanalyze_item(&item_id)`，返回 `ReanalyzeItemResult { item, jobId, jobType, alreadyActive }`；按条目类型分别触发 `analyze_folder` / `parse_document` / `embed_document` + `process_pipeline`，已有活跃任务时复用并返回 `alreadyActive=true`；非法 id → `validation_error`，缺失/软删 → `item_not_found`，legacy `secret` 级别 → `secret_not_supported`，错误原样透传。
 - `update_item(input)`：只把 `Some` 字段转成 patch；`expectedRevision` 过期在写前返回 `revision_conflict`，空 patch 是 `validation_error`；返回读回后的 `LibraryItem`（新 revision）。显式改过 `category`/`tags` 后，核心流水线的 `semantic_classification` 会以 `skipped` + `classification_locked` 跳过，不再覆盖人工值。
 - `relations_for_item(itemId)`：`core.desktop_relations_for_item` 一次快照读关系与对端标题，返回 `ItemRelationSummary[]`（`score DESC, otherItemId ASC`；`otherTitle` 对缺失/软删除对端为 null）；非法 id → `validation_error(field=item_id)`，未知条目空数组，只读不触发流水线。
-- `capture_secret(input)`：`input: CaptureSecretInput`（描述 + 密钥 + 可选标题/安全级别/云策略）原样交给 `core.desktop_capture_secret`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行；缺省 `private + local_only`，`private + cloud_allowed` 与 `securityLevel=secret` 在写入前分别透传 `validation_error(reason=private_requires_local_only)` 与 `secret_not_supported`。返回 `CaptureSecretResult { item, jobId }`，**不含明文**。
+- `capture_secret(input)`：`input: CaptureSecretInput`（描述 + 密钥 + 可选标题/安全级别/云策略）原样交给 `core.desktop_capture_secret`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行；缺省 `normal + cloud_allowed`（仅作用于描述，密钥本体绝不上传；显式 `securityLevel=private` 缺省 `local_only`），`private + cloud_allowed` 与 `securityLevel=secret` 在写入前分别透传 `validation_error(reason=private_requires_local_only)` 与 `secret_not_supported`。返回 `CaptureSecretResult { item, jobId }`，**不含明文**。
 - `update_secret(input)`：`input: UpdateSecretInput`（`itemId`、`expectedRevision`、`description?`、`secret?`）交给 `core.desktop_update_secret`（转发 `IwCore::update_secret` 后 `get_item` 读回）；改描述 bump revision 并重新入队，只换密钥不 bump；空 patch → `validation_error(field=patch)`，过期 revision → `revision_conflict`，缺失/已软删 → `item_not_found`。
 - `reveal_secret(itemId)`：`core.desktop_reveal_secret` 本地解密并返回 `RevealSecretResult { secret }`；这是**唯一返回明文的 command**（不写库、不记行为事件、不调模型），命令层不缓存、不记录、不写日志。非法 id → `validation_error`，缺失/已软删 → `item_not_found`，无密钥 → `secret_store_error(reason=no_secret)`，解密/密钥失败 → `secret_store_error(reason=decrypt_failed/key_unavailable)`。
 - `capture_file(path)` 固定 `enqueue_parse=true`，返回真实 parse job id，由桌面默认 Worker 处理。
@@ -116,11 +117,11 @@
 | 范围 | 覆盖 |
 | --- | --- |
 | `support::support_tests`（8） | 阻塞池成功/错误透传、panic → 无路径 internal_error、查询限幅与分类路由、标签与四条路径的组合（`None`/空数组逐字不变、两标签 AND、大小写不敏感、校验错误）、关键词 + 标签走混合检索并按 itemId 去重、文件收入、Worker/Agent 关闭 |
-| `commands::library::library_tests`（7） | 分类计数与软删除、混合检索命中与 limit/mode/时间戳错误、实体检索页与 `kind`/`limit` 错误、纠错的字段写回与 `revision_conflict`、关联读（真实流水线派生关系、对端标题、反向读、错误/空结果）、密码命令（收入 → 只换密钥不 bump revision → 解密明文只在返回值 → `revision_conflict` / `secret_store_error(reason=no_secret)`）（全部经 `run_core_blocking`） |
+| `commands::library::library_tests`（8） | 分类计数与软删除、手动重新分析（入队、活跃去重与稳定错误码透传）、混合检索命中与 limit/mode/时间戳错误、实体检索页与 `kind`/`limit` 错误、纠错的字段写回与 `revision_conflict`、关联读（真实流水线派生关系、对端标题、反向读、错误/空结果）、密码命令（收入 → 只换密钥不 bump revision → 解密明文只在返回值 → `revision_conflict` / `secret_store_error(reason=no_secret)`）（全部经 `run_core_blocking`） |
 | `commands::{jobs,pipeline}::*_tests`（4） | 叙事分页与流水线模型、任务详情投影、流水线设置读写；错误码透传 |
 | `commands::window::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（8） | 命令清单冻结为 89 个（81 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（8） | 命令清单冻结为 90 个（82 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -131,6 +132,10 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-08（普通文本/文件/URL 默认允许云端处理）：桌面壳命令签名与数量保持 90（82 数据 + 8 纯窗口）不变，透传核心新默认策略（普通条目缺省 `cloud_allowed`，`private` 仍强制 `local_only` 且拒绝 `cloud_allowed`）；同步 `commands/library.rs` 两项 `library_tests` 断言（`search_hybrid` 命中与 `update_item` 读回 `cloud_policy = "cloud_allowed"`）。涉及 `desktop/src-tauri/src/commands/library.rs`、`docs/desktop-contract.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **45 passed / 0 failed / 0 ignored**（lib 37 + `no_legacy_core` 8）。
+
+- 2026-12-08（条目手动重新分析命令 `reanalyze_item`）：`commands/library.rs` 新增数据 command `reanalyze_item(itemId: String) -> Result<ReanalyzeItemResult, IwError>`（经单次 `run_core_blocking` 委托 `Arc<IwCore>::reanalyze_item` 并原样透传错误码），同步注册至 `lib.rs` 的 `generate_handler!`（**90 = 82 数据 + 8 纯窗口**）；`tests/no_legacy_core.rs` 冻结清单 89 → 90（`DATA_COMMANDS` 81 → 82），`library_tests` 新增 `reanalyze_item_runs_through_the_blocking_pool_and_preserves_codes`。涉及 `desktop/src-tauri/{src/{lib,commands/library}.rs,tests/no_legacy_core.rs}`、`docs/desktop-contract.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **45 passed / 0 failed / 0 ignored**（lib 37 + `no_legacy_core` 8）；真实 Windows WebView2 中触发重新分析交互待实机验收。
 
 - 2026-12-08（外部文件/文件夹监控与节能命令）：新增第 13 个命令模块 `src/commands/watch.rs`，落地 5 条数据 command（**89 = 81 数据 + 8 纯窗口**）：`get_watch_settings`、`update_watch_settings(settings: WatchSettings)`、`get_watch_status`、`set_item_watch_mode(input: SetItemWatchModeInput)`、`reconcile_watched_now`，全部经单次 `run_core_blocking` 委托 `Arc<IwCore>` 并原样透传 `IwError`；`lib.rs`、`commands/mod.rs` 同步注册与计数注释；`tests/no_legacy_core.rs` 冻结清单 84 → 89（81 数据 + 8 窗口，13 模块）并新增 `watch_commands_take_typed_inputs_and_forward_to_the_core` 契约测试。涉及 `desktop/src-tauri/{src/{lib,commands/{watch,mod}}.rs,tests/no_legacy_core.rs,Cargo.lock}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **44 passed / 0 failed**（lib 36 + `no_legacy_core` 8）；真实 Windows WebView2 中设置页热更新与电池/休眠唤醒切换待实机验收。
 

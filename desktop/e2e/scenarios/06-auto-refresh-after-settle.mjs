@@ -67,7 +67,7 @@ export async function run(ctx) {
     await page.waitForSelector("#capture-text", { timeout: 15_000 });
     await page.fill("#capture-text", NOTE.text);
     await page.fill("#capture-title", NOTE.title);
-    // 本场景要观察模型分类覆盖规则分类，因此显式开启云端处理（默认 local_only）。
+    // 普通文本默认允许云端处理，保留 check 幂等确认以便观察模型分类覆盖规则分类。
     await page.check("#capture-cloud");
     await page.click(".capture-card button[type=submit]");
     await ctx.waitForText(".capture-meta", "已收入", 30_000);

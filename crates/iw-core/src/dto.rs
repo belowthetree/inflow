@@ -34,7 +34,8 @@ pub struct CaptureTextInput {
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
     /// Whether the captured text may be sent to a remote model. Defaults to
-    /// `local_only`; `cloud_allowed` is opt-in and is refused for `private` text.
+    /// `cloud_allowed` for `normal` text and `local_only` for `private` text;
+    /// `cloud_allowed` is refused for `private` text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
@@ -53,7 +54,8 @@ pub struct CaptureTextInput {
 /// The field set is frozen by the M3 contract: `path`, `storage_mode`,
 /// `title`, `mime_type`, `item_type`, `security_level`, `cloud_policy`,
 /// `source_app`, `metadata` and `enqueue_parse`. Defaults are `managed`,
-/// `normal`, `local_only` and `enqueue_parse = false`; the core resolves them,
+/// `normal`, `cloud_allowed` (or `local_only` for `private`) and
+/// `enqueue_parse = false`; the core resolves them,
 /// so `None` always means "use the default". The desktop command keeps its
 /// pre-M7 `capture_file(path)` shape: it builds this DTO with
 /// `enqueue_parse = true` so the default worker parses the file.
@@ -84,8 +86,9 @@ pub struct CaptureFileInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
-    /// Whether content may leave the machine; defaults to `local_only`, and
-    /// `cloud_allowed` is refused for a `private` file.
+    /// Whether content may leave the machine; defaults to `cloud_allowed` for
+    /// `normal` files and `local_only` for `private` files, and `cloud_allowed`
+    /// is refused for a `private` file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
@@ -247,8 +250,9 @@ pub struct CaptureTextResult {
 ///
 /// Like the other secret-bearing inputs this type is deserialize-only, and its
 /// `Debug` implementation redacts the secret so a log line cannot echo it. A
-/// missing `securityLevel` defaults to `private` and a missing `cloudPolicy` to
-/// `local_only`.
+/// missing `securityLevel` defaults to `normal` and a missing `cloudPolicy` to
+/// `cloud_allowed` (or `local_only` when `securityLevel` is `private`, affecting
+/// only the description; the sealed secret itself never leaves the machine).
 #[derive(Clone, PartialEq, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureSecretInput {
@@ -358,7 +362,8 @@ pub struct CaptureFileResult {
 /// The URL capture performs no network access and stores no document; it
 /// records the item, source and first revision, then enqueues a
 /// `process_pipeline` job so the rule-based relation stage can run. Defaults
-/// are `normal` and `local_only`, so `None` always means "use the default".
+/// are `normal` and `cloud_allowed` (or `local_only` for `private`), so `None`
+/// always means "use the default".
 #[derive(Debug, Clone, Default)]
 pub struct CaptureUrlInput {
     /// HTTP(S) URL to persist. Validated and lightly normalised by the domain.
@@ -367,8 +372,9 @@ pub struct CaptureUrlInput {
     pub title: Option<String>,
     /// Data classification; `secret` is refused.
     pub security_level: Option<SecurityLevel>,
-    /// Whether the URL may leave the machine; defaults to `local_only`, and
-    /// `cloud_allowed` is refused for a `private` URL.
+    /// Whether the URL may leave the machine; defaults to `cloud_allowed` for
+    /// `normal` URLs and `local_only` for `private` URLs, and `cloud_allowed` is
+    /// refused for a `private` URL.
     pub cloud_policy: Option<CloudPolicy>,
     /// Which application produced the URL, when known.
     pub source_app: Option<String>,
@@ -411,6 +417,23 @@ pub struct CategorySummary {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteItemResult {
     pub item_id: String,
+}
+
+/// Result of triggering manual re-analysis for one existing item.
+///
+/// The core chooses the appropriate entry job for the item's kind:
+/// `analyze_folder` for folders (with forced derived pipeline even when
+/// unchanged on disk), `parse_document` for file assets (re-parsing and
+/// advancing the revision atomically on commit), or `process_pipeline`
+/// (paired with `embed_document` when a document exists) for inline text,
+/// URLs and password descriptions.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReanalyzeItemResult {
+    pub item: LibraryItem,
+    pub job_id: String,
+    pub job_type: String,
+    pub already_active: bool,
 }
 
 // ---------------------------------------------------------------------------

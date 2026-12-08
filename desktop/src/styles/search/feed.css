@@ -95,14 +95,61 @@
   padding-bottom: 4px;
 }
 
-.auto-media-tile {
+.auto-media-tile-wrap {
+  position: relative;
   flex: 0 0 156px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.auto-media-tile {
+  width: 100%;
   border: 1px solid var(--line);
   background: var(--panel);
   border-radius: var(--radius-sm);
   padding: 0;
   overflow: hidden;
   text-align: left;
+}
+
+.auto-media-reanalyze-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  opacity: 0.88;
+  box-shadow: var(--shadow-1);
+  transition: opacity 0.14s ease, border-color 0.14s ease, color 0.14s ease,
+    background 0.14s ease;
+}
+
+.auto-media-reanalyze-btn:hover,
+.auto-media-reanalyze-btn:focus-visible {
+  opacity: 1;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.auto-media-reanalyze-btn.is-error {
+  opacity: 1;
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+.auto-media-reanalyze-feedback {
+  font-size: 10.5px;
 }
 
 .auto-media-tile img {
@@ -428,9 +475,74 @@
 
 .hit-card-footer {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6px 10px;
   padding: 0 16px 12px;
+}
+
+.hit-card.is-grid .hit-card-footer,
+.hit-card.is-gallery .hit-card-footer {
+  padding: 0 14px 10px;
+}
+
+.hit-card-footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hit-reanalyze-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-muted);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.hit-reanalyze-btn:hover,
+.hit-reanalyze-btn:focus-visible {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.hit-reanalyze-btn.is-queued {
+  border-color: var(--line);
+  color: var(--live);
+}
+
+.hit-reanalyze-btn.is-error {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+.hit-reanalyze-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.hit-card-reanalyze-error {
+  margin: 0 16px 12px;
+}
+
+.hit-card.is-grid .hit-card-reanalyze-error,
+.hit-card.is-gallery .hit-card-reanalyze-error {
+  margin: 0 14px 10px;
 }
 
 /* 分类/标签 chip：一律中性（规范 §1：彩色只出现在四处） */

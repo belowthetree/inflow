@@ -39,7 +39,7 @@
 ### MCP
 
 - 17 个工具：13 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`、`info_entity_search`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
-- `info_capture`/`info_update` 接受 `cloud_policy`（默认 `local_only`，可显式 `cloud_allowed`；`private` 条目不能被放宽成 `cloud_allowed`，否则 `validation_error(field=cloud_policy, reason=private_requires_local_only)`），`info_get`/`info_capture` 的 item 字段会返回当前值；CLI `add`/`add-text`/`add-url` 提供 `--cloud-policy`。CLI/MCP 只透传，默认值由 core 决定。
+- `info_capture`/`info_update` 接受 `cloud_policy`（普通条目缺省 `cloud_allowed`，可显式传 `local_only`；`private` 条目缺省且恒为 `local_only`，不能被放宽成 `cloud_allowed`，否则 `validation_error(field=cloud_policy, reason=private_requires_local_only)`），`info_get`/`info_capture` 的 item 字段会返回当前值；CLI `add`/`add-text`/`add-url` 提供 `--cloud-policy`。CLI/MCP 只透传，默认值由 core 决定。
 - 默认只读；`info_ask` 需 `--allow-ask`，写工具（`info_capture`、`info_update`、`info_pipeline_settings_update`）需 `--allow-write`，LLM 生成需 `--allow-llm`，记忆只读工具需 `--allow-memory-read`；`--no-read` 关闭读工具。`memory:write` scope 可授予但当前版本没有写工具。
 - 新增只读工具直接映射 core facade：`info_job_details` 返回 `{job, pipeline}`（非流水线 `pipeline=null`，含全部 stage attempts 与最新日志）；`info_pipeline_settings_get` 返回 settings+definitions；`info_narratives_list`（limit 1-200/默认 20）与 `info_narratives_for_item`；`info_relations_for_item` 返回无向关联与证据。按 item 的两个工具要求 item 存在，未知返回 `item_not_found`。
 - `info_entity_search` 映射 `IwCore::semantic_entity_search`：`kind` 仅 `category`/`tag`/`narrative`（大小写不敏感，其余 `validation_error` 且 `details["field"]="kind"`），`limit` 1–20、默认 10（越界 `validation_error`，`details["field"]="limit"`），空白 `query` 由 core 返回 `invalid_query`；输出裁剪为 `{query,kind,total,hits:[{kind,key,score,title,summary,item_count}]}`（`score` 保留 3 位小数，不返回 `provider_id`/`model`/`dimensions`/`degraded*`）。
@@ -78,6 +78,8 @@
 M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **1491 passed / 0 failed / 0 ignored**；CLI 18 组顺序/并行真实进程调用通过。
 
 ## 变更记录
+
+- 2026-12-08（普通文本/文件/URL 默认允许云端处理）：同步核心默认值变更，更新 CLI `add`/`add-text`/`add-url` 的 `--cloud-policy` 帮助说明与 MCP `info_capture`/`info_update` 工具及入参描述（普通条目缺省 `cloud_allowed`，`private` 恒为 `local_only`）；`tests/cli.rs` 默认断言同步为 `cloud_allowed` 并保留显式 `local_only` 断言。涉及 `crates/iw-cli/{src/{cli/args,mcp/inputs,mcp_server}.rs,tests/cli.rs}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-cli --no-deps --all-targets -- -D warnings` 0 警告、`cargo test -p iw-cli --test cli` **25 passed / 0 failed**、`--test mcp_stdio` **12 passed / 1 既有失败**（`mcp_stdio.rs:754` 旧 4/5 工序计数断言，与本次改动无关）。
 
 - 2026-12-04（M3 T3.4）：`info_capture` / `info_update` 的工具描述改为「`cloud_policy` 默认 `local_only`（原 `cloud_allowed`），`private` 条目不能被放宽成 `cloud_allowed`（`validation_error(field=cloud_policy, reason=private_requires_local_only)`）」；CLI `--cloud-policy` 帮助文字与 `mcp/inputs.rs` 字段说明保持既有 `local_only (default)`。CLI/MCP 只透传，不新增参数、不改行为；`tests/cli.rs` 的默认断言改为 `local_only`，`mcp_stdio.rs` 仍显式使用 `cloud_allowed`/`local_only` 覆盖两条路径。涉及 `crates/iw-cli/src/{mcp_server.rs,cli/args.rs}`、`tests/cli.rs`；验证：`cargo test -p iw-cli` **67 passed / 0 failed / 0 ignored**、clippy `-D warnings` 与 fmt 干净。
 

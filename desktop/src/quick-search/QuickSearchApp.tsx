@@ -11,9 +11,11 @@ import type {
 import { ItemDetailPanel } from "../components/library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "../components/presenters/FormatContentViewer";
 import { SearchResultFeed } from "../components/presenters/SearchResultFeed";
+import { ReanalyzeButton, ReanalyzeFeedback } from "../components/ReanalyzeButton";
 import { AgentRecommendSection } from "../components/search-home/AgentRecommendSection";
 import { EntityQuickStrip } from "../components/search-home/EntityQuickStrip";
 import { SearchHeroBar } from "../components/search-home/SearchHeroBar";
+import { useItemReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
 import type {
   ResultSplitMode,
@@ -138,6 +140,12 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
       notifyHistoryMutatedAcrossWindows();
     },
     onOpenItem: openInlineItem,
+  });
+
+  const itemReanalyze = useItemReanalyze(bridge, {
+    onReanalyzed: () => {
+      notifyLibraryMutatedAcrossWindows();
+    },
   });
 
   const workspaceRef = useRef(workspace);
@@ -489,6 +497,15 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                     {detailItem?.title ?? "条目详情"}
                   </strong>
                   <div className="quick-search-detail-actions">
+                    {detailItem ? (
+                      <ReanalyzeButton
+                        itemTitle={detailItem.title}
+                        entry={itemReanalyze.getEntry(detailItem.id)}
+                        variant="pill"
+                        className="ghost-button compact-btn drawer-reanalyze-btn"
+                        onClick={() => void itemReanalyze.reanalyze(detailItem.id)}
+                      />
+                    ) : null}
                     <button
                       type="button"
                       className="ghost-button compact-btn"
@@ -498,6 +515,12 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                     </button>
                   </div>
                 </header>
+                {detailItem ? (
+                  <ReanalyzeFeedback
+                    entry={itemReanalyze.getEntry(detailItem.id)}
+                    className="item-drawer-error"
+                  />
+                ) : null}
 
                 <div className="quick-search-scroll-body quick-search-detail-body">
                   {detailItem ? (
@@ -645,6 +668,8 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       restoringHistory={workspace.restoringHistory}
                       restoreError={workspace.restoreError}
                       onOpenItem={openInlineItem}
+                      onReanalyze={itemReanalyze.reanalyze}
+                      reanalyzeStates={itemReanalyze.entries}
                       onFollowUp={(question) =>
                         void workspace.submitToAgent(question, { followUp: true })
                       }
@@ -689,6 +714,8 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                         onFilterTag={(tag) => workspace.toggleTagFilter(tag)}
                         onClearFilters={workspace.clearFilters}
                         hasActiveFilters={workspace.hasActiveFilters}
+                        onReanalyze={itemReanalyze.reanalyze}
+                        reanalyzeStates={itemReanalyze.entries}
                       />
                     </section>
                   ) : null}

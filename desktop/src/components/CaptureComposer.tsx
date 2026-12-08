@@ -40,10 +40,11 @@ export function CaptureComposer({
   // 密码只在密码模式的 state 里短暂停留：不写 localStorage，切回普通模式
   // 立即清空，提交成功后也立即清空。失败时保留，便于用户改正后重试。
   const [secret, setSecret] = useState("");
-  // Cloud processing is opt-in: the core stores a capture as `local_only` unless
-  // the caller says otherwise, so the box starts unchecked and is cleared again
-  // after a successful capture (the next note must not inherit the choice).
-  const [allowCloud, setAllowCloud] = useState(false);
+  // Normal text and password descriptions default to `cloud_allowed` (the
+  // sealed password itself never leaves the machine). The box starts checked
+  // and resets to checked after each successful capture so the next note does
+  // not inherit a one-off local-only opt-out.
+  const [allowCloud, setAllowCloud] = useState(true);
   const [status, setStatus] = useState<CaptureStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [lastTitle, setLastTitle] = useState("");
@@ -58,8 +59,8 @@ export function CaptureComposer({
   /**
    * 切换收入类型：清空上一次的错误与反馈。
    *
-   * 密码本体只在本机加密保存，描述默认允许云端流水线理解与分类（可取消勾选）；
-   * 切回普通模式时立即丢弃密码明文，并恢复普通模式默认不勾选云端。
+   * 普通文本与密码描述均默认允许云端流水线理解与分类（可取消勾选仅本地处理；
+   * 密码本体只在本机加密保存，绝不上传）；切回普通模式时立即丢弃密码明文。
    */
   const changeMode = (next: CaptureMode) => {
     if (next === mode || status === "saving") {
@@ -69,11 +70,9 @@ export function CaptureComposer({
     setStatus("idle");
     setError(null);
     setLastTitle("");
-    if (next === "secret") {
-      setAllowCloud(true);
-    } else {
+    setAllowCloud(true);
+    if (next === "text") {
       setSecret("");
-      setAllowCloud(false);
     }
   };
 
@@ -136,12 +135,13 @@ export function CaptureComposer({
       const result = await onCapture({
         text,
         title: title.trim() || undefined,
-        // `undefined` leaves the core default (`local_only`) in place.
-        cloudPolicy: allowCloud ? "cloud_allowed" : undefined,
+        // `undefined` leaves the core default (`cloud_allowed` for normal text)
+        // in place; unchecking explicitly opts out with `local_only`.
+        cloudPolicy: allowCloud ? undefined : "local_only",
       });
       setDraft("");
       setTitle("");
-      setAllowCloud(false);
+      setAllowCloud(true);
       setLastTitle(result.item.title);
       setStatus("saved");
     } catch (captureError) {

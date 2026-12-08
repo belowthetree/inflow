@@ -200,4 +200,37 @@ describe("QuickSearchApp 全局快速搜索浮窗", () => {
       }),
     );
   });
+
+  it("快速搜索结果卡片支持直接点击重新分析且不切入详情视图", async () => {
+    const user = userEvent.setup();
+    const reanalyzeItem = vi.fn().mockResolvedValue({
+      item: SECRET_ITEM,
+      jobId: "job-quick-re",
+      jobType: "process_pipeline",
+      alreadyActive: false,
+    });
+    const bridge = createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "密码",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [SECRET_HIT],
+      }),
+      reanalyzeItem,
+    });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    await user.type(screen.getByRole("searchbox"), "密码");
+
+    const reanalyzeBtn = await screen.findByRole("button", { name: "重新分析" });
+    await user.click(reanalyzeBtn);
+
+    expect(reanalyzeItem).toHaveBeenCalledWith("item-secret");
+    expect(screen.queryByTestId("quick-search-detail")).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "已加入分析" }),
+    ).toBeInTheDocument();
+  });
 });

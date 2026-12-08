@@ -629,6 +629,28 @@ export function createBridgeStub(
       .fn<DesktopBridge["listFolderEntries"]>()
       .mockResolvedValue({ snapshotId: "", entries: [], total: 0 }),
     rescanFolder: vi.fn<DesktopBridge["rescanFolder"]>(),
+    reanalyzeItem: vi
+      .fn<DesktopBridge["reanalyzeItem"]>()
+      .mockImplementation(async (itemId) => ({
+        item: {
+          id: itemId,
+          title: "测试条目",
+          primaryType: "note",
+          content: "",
+          tags: [],
+          source: { kind: "text", label: "手动输入" },
+          securityLevel: "normal",
+          cloudPolicy: "local_only",
+          hasSecret: false,
+          saveMode: "inline",
+          createdAt: "2026-12-08T00:00:00Z",
+          updatedAt: "2026-12-08T00:00:00Z",
+          revision: 1,
+        },
+        jobId: "job-reanalyze-1",
+        jobType: "process_pipeline",
+        alreadyActive: false,
+      })),
     relocateFolder: vi.fn<DesktopBridge["relocateFolder"]>(),
     promoteFolderFile: vi.fn<DesktopBridge["promoteFolderFile"]>(),
     openItemLocation: vi

@@ -3,6 +3,12 @@ import type {
   FolderFormatBreakdownDto,
   HybridSearchHit,
 } from "../../bridge/types";
+import type {
+  ItemReanalyzeEntry,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
+import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import {
   FOLDER_FAMILY_LABELS,
   FOLDER_KIND_LABELS,
@@ -355,6 +361,8 @@ export interface HitPresenterCardProps {
   onSelect: (hit: HybridSearchHit) => void;
   onFilterCategory?: (category: string) => void;
   onFilterTag?: (tag: string) => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeEntry?: ItemReanalyzeEntry;
 }
 
 export function HitPresenterCard({
@@ -365,7 +373,15 @@ export function HitPresenterCard({
   onSelect,
   onFilterCategory,
   onFilterTag,
+  onReanalyze,
+  reanalyzeEntry,
 }: HitPresenterCardProps) {
+  const resolvedReanalyze = useResolvedReanalyze(
+    onReanalyze,
+    reanalyzeEntry !== undefined ? { [hit.itemId]: reanalyzeEntry } : undefined,
+  );
+  const effectiveReanalyzeEntry =
+    reanalyzeEntry ?? resolvedReanalyze.getEntry(hit.itemId);
   const kind = resolvePresenterKind({
     hasSecret: hit.hasSecret,
     format: hit.format,
@@ -541,29 +557,44 @@ export function HitPresenterCard({
         </div>
       </button>
 
-      {(hit.category || hit.tags.length > 0) ? (
+      {(hit.category || hit.tags.length > 0 || resolvedReanalyze.trigger) ? (
         <div className="hit-card-footer">
-          {hit.category ? (
-            <button
-              type="button"
-              className="hit-meta-chip is-category"
-              onClick={() => onFilterCategory?.(hit.category!)}
-            >
-              {hit.category}
-            </button>
+          <div className="hit-card-footer-meta">
+            {hit.category ? (
+              <button
+                type="button"
+                className="hit-meta-chip is-category"
+                onClick={() => onFilterCategory?.(hit.category!)}
+              >
+                {hit.category}
+              </button>
+            ) : null}
+            {hit.tags.slice(0, 5).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                className="hit-meta-chip"
+                onClick={() => onFilterTag?.(tag)}
+              >
+                #{tag}
+              </button>
+            ))}
+          </div>
+          {resolvedReanalyze.trigger ? (
+            <ReanalyzeButton
+              itemTitle={hit.title}
+              entry={effectiveReanalyzeEntry}
+              variant="pill"
+              className="hit-reanalyze-btn"
+              onClick={() => resolvedReanalyze.trigger?.(hit.itemId)}
+            />
           ) : null}
-          {hit.tags.slice(0, 5).map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className="hit-meta-chip"
-              onClick={() => onFilterTag?.(tag)}
-            >
-              #{tag}
-            </button>
-          ))}
         </div>
       ) : null}
+      <ReanalyzeFeedback
+        entry={effectiveReanalyzeEntry}
+        className="hit-card-reanalyze-error"
+      />
     </article>
   );
 }

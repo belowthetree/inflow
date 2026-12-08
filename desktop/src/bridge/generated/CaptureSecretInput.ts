@@ -11,8 +11,9 @@ import type { SecurityLevel } from "./SecurityLevel";
  *
  * Like the other secret-bearing inputs this type is deserialize-only, and its
  * `Debug` implementation redacts the secret so a log line cannot echo it. A
- * missing `securityLevel` defaults to `private` and a missing `cloudPolicy` to
- * `local_only`.
+ * missing `securityLevel` defaults to `normal` and a missing `cloudPolicy` to
+ * `cloud_allowed` (or `local_only` when `securityLevel` is `private`, affecting
+ * only the description; the sealed secret itself never leaves the machine).
  */
 export type CaptureSecretInput = { 
 /**

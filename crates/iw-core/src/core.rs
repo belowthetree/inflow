@@ -68,7 +68,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use iw_domain::enums::{
-    ActorKind, CloudPolicy, ItemType, JobType, SecurityLevel, SourceKind, StorageMode,
+    ActorKind, CloudPolicy, ItemType, JobStatus, JobType, SecurityLevel, SourceKind, StorageMode,
     JOB_TYPE_SPECS,
 };
 use iw_domain::ids::{AssetId, DocumentId, ItemId, RevisionId, SourceId};
@@ -79,8 +79,9 @@ use iw_domain::validate::{
     derive_title, normalize_http_url, normalize_mime_type, normalize_title, utc_now,
 };
 use iw_domain::{ErrorCode, IwError, Result};
-use iw_jobs::models::Job;
+use iw_jobs::models::{Job, JobListQuery};
 use iw_jobs::queue::{JobQueue, DEFAULT_LEASE_SECONDS};
+use iw_jobs::repository as job_repo;
 use iw_jobs::worker::{
     HandlerRegistry, JobExecutionHook, JobFailure, JobHandler, JobResult, Worker, WorkerPool,
     WorkerPoolConfig, WorkerWakeup,
@@ -91,7 +92,7 @@ use iw_memory::{
 };
 use iw_parsing::{
     build_worker_registry, classify_item, load_settings, AnalyzeFolderHandler, ParseHandler,
-    TextChunker,
+    TextChunker, REANALYZE_FOLDER_KEY_PREFIX, REANALYZE_PARSE_KEY_PREFIX,
 };
 use iw_pipeline::store;
 use iw_pipeline::{PipelineHandler, PipelineRegistry};
@@ -113,8 +114,8 @@ use serde_json::Value;
 use crate::dto::{
     CaptureFileInput, CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
     CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary, DeleteItemResult,
-    EmbeddingRebuildProgress, ItemSource, ItemWatchStatus, LibraryItem, SetItemWatchModeInput,
-    WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
+    EmbeddingRebuildProgress, ItemSource, ItemWatchStatus, LibraryItem, ReanalyzeItemResult,
+    SetItemWatchModeInput, WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
 };
 use crate::watch::{
     detect_drive_kind, load_watch_settings, load_watch_settings_in, now_epoch_millis,
@@ -472,9 +473,10 @@ impl IwCore {
     /// deterministic and follows the requested `item_type` (default `note`);
     /// `source_app` and the JSON-object `metadata` are stored on the source row
     /// exactly like the legacy `capture_text`. `security_level` defaults to
-    /// `normal` and `cloud_policy` to `local_only` (remote processing is opt-in);
-    /// `secret` is refused and a `private` item that asks for `cloud_allowed` is
-    /// rejected before anything is written. The whole capture commits or rolls
+    /// `normal`; `cloud_policy` defaults to `cloud_allowed` for `normal` text
+    /// and `local_only` for `private` text. `secret` is refused and a `private`
+    /// item that asks for `cloud_allowed` is rejected before anything is
+    /// written. The whole capture commits or rolls
     /// back as one transaction. The returned `job_id` is the `embed_document` job
     /// that was enqueued in that same transaction; it starts `queued` and only
     /// runs on an explicit [`IwCore::process_jobs`] pass. The semantic pipeline
@@ -527,11 +529,7 @@ impl IwCore {
         } = input;
         validate_secret(&secret)?;
         let security_level = security_level.unwrap_or(SecurityLevel::Normal);
-        let cloud_policy = cloud_policy.unwrap_or(if security_level == SecurityLevel::Private {
-            CloudPolicy::LocalOnly
-        } else {
-            CloudPolicy::CloudAllowed
-        });
+        let cloud_policy = cloud_policy.unwrap_or_else(|| default_cloud_policy(security_level));
         let vault = Vault::new(self.paths.root());
         let captured = capture_text_and_secret(
             &self.db,
@@ -832,9 +830,11 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        // Cloud processing is opt-in; private content is refused before
-        // anything is written unless the caller keeps it local.
-        let cloud_policy = input.cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        // Normal URLs default to `cloud_allowed`; private URLs default to
+        // `local_only` and refuse `cloud_allowed` before anything is written.
+        let cloud_policy = input
+            .cloud_policy
+            .unwrap_or_else(|| default_cloud_policy(security_level));
         ensure_private_stays_local(security_level, cloud_policy)?;
         let classification = classify_item(
             Some(&title),
@@ -959,9 +959,10 @@ impl IwCore {
             )
             .with_detail("field", "security_level"));
         }
-        // Cloud processing is opt-in; private content is refused before the
-        // object store or the database sees anything.
-        let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
+        // Normal files default to `cloud_allowed`; private files default to
+        // `local_only` and refuse `cloud_allowed` before the object store or
+        // the database sees anything.
+        let cloud_policy = cloud_policy.unwrap_or_else(|| default_cloud_policy(security_level));
         ensure_private_stays_local(security_level, cloud_policy)?;
         let source_app = clean_optional(source_app, "source_app")?;
         let metadata = metadata.unwrap_or_default();
@@ -1950,6 +1951,178 @@ impl IwCore {
             item_id: parsed.to_string(),
         })
     }
+
+    /// Trigger manual re-analysis for one existing active item of any kind.
+    ///
+    /// * Folder items (`primary_type = folder` or a `folder` source) enqueue a
+    ///   fresh `analyze_folder` job (`analyze_folder:reanalyze:*`). If the
+    ///   directory changed on disk, snapshot/document/chunks refresh and chain
+    ///   into embedding + pipeline; if unchanged on disk, the handler still
+    ///   enqueues fresh `embed_document` + `process_pipeline` jobs so updated
+    ///   models, cloud policies or pipeline settings take effect.
+    /// * File items (having a `managed` or `reference` asset) enqueue a fresh
+    ///   `parse_document` job (`parse_document:reanalyze:*`). `ParseHandler`
+    ///   re-reads the asset (managed bytes or live reference path), commits a
+    ///   new document revision atomically on success (never dropping existing
+    ///   visibility while parsing or on failure), and chains into embedding +
+    ///   pipeline.
+    /// * Inline text, URL and password-description items enqueue fresh
+    ///   `embed_document` (when a document exists) and `process_pipeline` jobs.
+    ///
+    /// When an active (`queued` / `running` / `retry_wait`) primary job already
+    /// exists for the item, it is reused and returned with `already_active =
+    /// true` instead of creating a duplicate run.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a non-UUID `item_id`, `item_not_found` for a
+    /// missing or soft-deleted item, `secret_not_supported` for legacy
+    /// `security_level = secret` rows, plus storage/queue failures.
+    pub fn reanalyze_item(&self, raw_item_id: &str) -> Result<ReanalyzeItemResult> {
+        let item_id = ItemId::parse(raw_item_id, "item_id")?;
+        let now = utc_now();
+
+        let (job_id, job_type, already_active) = self.db.write(|tx| {
+            let Some(item) = repositories::get_item(tx, item_id, false)? else {
+                return Err(IwError::item_not_found(item_id));
+            };
+            if item.security_level() == SecurityLevel::Secret {
+                return Err(IwError::secret_not_supported(
+                    "secret items cannot be re-analyzed",
+                ));
+            }
+            let sources = repositories::sources_for_item(tx, item_id)?;
+            let assets = repositories::assets_for_item(tx, item_id)?;
+            let documents = repositories::documents_for_item(tx, item_id)?;
+            let revision = item.current_revision();
+
+            let active_job_of = |kind: JobType| -> Result<Option<String>> {
+                let jobs = job_repo::list(
+                    tx,
+                    &JobListQuery {
+                        status: None,
+                        item_id: Some(item_id),
+                        job_type: Some(kind),
+                        subject_type: None,
+                        limit: 20,
+                        offset: 0,
+                    },
+                )?;
+                Ok(jobs
+                    .into_iter()
+                    .find(|job| {
+                        matches!(
+                            job.status(),
+                            JobStatus::Queued | JobStatus::Running | JobStatus::RetryWait
+                        )
+                    })
+                    .map(|job| job.id().to_string()))
+            };
+
+            let is_folder = item.primary_type() == ItemType::Folder
+                || sources
+                    .iter()
+                    .any(|source| source.kind() == SourceKind::Folder);
+            if is_folder {
+                if let Some(existing_id) = active_job_of(JobType::AnalyzeFolder)? {
+                    return Ok((existing_id, JobType::AnalyzeFolder, true));
+                }
+                if let Some(existing_id) = active_job_of(JobType::ProcessPipeline)? {
+                    return Ok((existing_id, JobType::ProcessPipeline, true));
+                }
+                let key = format!(
+                    "{REANALYZE_FOLDER_KEY_PREFIX}{item_id}:r{revision}:{}",
+                    uuid::Uuid::now_v7()
+                );
+                let enqueued = JobQueue::enqueue_in(
+                    tx,
+                    item_id,
+                    JobType::AnalyzeFolder,
+                    0,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    Some(&key),
+                    now,
+                )?;
+                return Ok((enqueued.job.id().to_string(), JobType::AnalyzeFolder, false));
+            }
+
+            let has_file_asset = assets
+                .iter()
+                .any(|asset| asset.storage_mode() != StorageMode::Inline);
+            if has_file_asset {
+                if let Some(existing_id) = active_job_of(JobType::ParseDocument)? {
+                    return Ok((existing_id, JobType::ParseDocument, true));
+                }
+                if let Some(existing_id) = active_job_of(JobType::ProcessPipeline)? {
+                    return Ok((existing_id, JobType::ProcessPipeline, true));
+                }
+                let key = format!(
+                    "{REANALYZE_PARSE_KEY_PREFIX}{item_id}:r{revision}:{}",
+                    uuid::Uuid::now_v7()
+                );
+                let enqueued = JobQueue::enqueue_in(
+                    tx,
+                    item_id,
+                    JobType::ParseDocument,
+                    0,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    Some(&key),
+                    now,
+                )?;
+                return Ok((enqueued.job.id().to_string(), JobType::ParseDocument, false));
+            }
+
+            if let Some(existing_id) = active_job_of(JobType::ProcessPipeline)? {
+                return Ok((existing_id, JobType::ProcessPipeline, true));
+            }
+            if documents.iter().any(|doc| doc.revision() == revision)
+                && active_job_of(JobType::EmbedDocument)?.is_none()
+            {
+                let embed_key = format!(
+                    "embed_document:reanalyze:{item_id}:r{revision}:{}",
+                    uuid::Uuid::now_v7()
+                );
+                JobQueue::enqueue_in(
+                    tx,
+                    item_id,
+                    JobType::EmbedDocument,
+                    limits::DERIVED_JOB_PRIORITY,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    Some(&embed_key),
+                    now,
+                )?;
+            }
+            let pipeline_key = format!(
+                "process_pipeline:reanalyze:{item_id}:r{revision}:{}",
+                uuid::Uuid::now_v7()
+            );
+            let enqueued = JobQueue::enqueue_in(
+                tx,
+                item_id,
+                JobType::ProcessPipeline,
+                limits::PIPELINE_JOB_PRIORITY,
+                limits::DEFAULT_MAX_ATTEMPTS,
+                Some(&pipeline_key),
+                now,
+            )?;
+            Ok((
+                enqueued.job.id().to_string(),
+                JobType::ProcessPipeline,
+                false,
+            ))
+        })?;
+
+        self.notify_worker();
+        let item = self
+            .get_item(&item_id.to_string())?
+            .ok_or_else(|| IwError::item_not_found(item_id))?;
+        Ok(ReanalyzeItemResult {
+            item,
+            job_id,
+            job_type: job_type.as_str().to_owned(),
+            already_active,
+        })
+    }
 }
 
 /// Shared inputs of every real job handler.
@@ -2124,6 +2297,18 @@ pub(crate) fn ensure_private_stays_local(
     Ok(())
 }
 
+/// Default `cloud_policy` for a newly captured item when the caller omits it.
+///
+/// Normal content defaults to `cloud_allowed` so remote pipeline stages can
+/// process it out of the box; `private` (and legacy `secret`) content always
+/// stays `local_only`.
+pub(crate) fn default_cloud_policy(security_level: SecurityLevel) -> CloudPolicy {
+    match security_level {
+        SecurityLevel::Normal => CloudPolicy::CloudAllowed,
+        SecurityLevel::Private | SecurityLevel::Secret => CloudPolicy::LocalOnly,
+    }
+}
+
 /// Persist one inline text note; the single write transaction of
 /// [`IwCore::capture_text`].
 ///
@@ -2165,10 +2350,6 @@ fn capture_text_and_secret(
         source_app,
         metadata,
     } = input;
-    // Cloud processing is opt-in: a capture that does not ask for it stays
-    // local, and private content may never be routed to a remote model.
-    let cloud_policy = cloud_policy.unwrap_or(CloudPolicy::LocalOnly);
-
     validate_capture_text(&text)?;
     let title = match title {
         Some(title) => normalize_title(&title)?,
@@ -2185,6 +2366,9 @@ fn capture_text_and_secret(
         )
         .with_detail("field", "security_level"));
     }
+    // Normal captures default to `cloud_allowed`; private captures default to
+    // `local_only` and can never be routed to a remote model.
+    let cloud_policy = cloud_policy.unwrap_or_else(|| default_cloud_policy(security_level));
     ensure_private_stays_local(security_level, cloud_policy)?;
     // `JsonMap` is already an object map, so `None` and a provided map are the
     // only shapes; the default keeps the source metadata empty.

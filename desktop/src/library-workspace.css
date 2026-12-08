@@ -701,7 +701,21 @@
   list-style: none;
 }
 
+.library-member-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.library-member-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
 .library-member-card {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   display: flex;
   align-items: center;
@@ -714,6 +728,37 @@
   text-align: left;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.library-member-reanalyze-btn {
+  flex: 0 0 auto;
+  width: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--muted);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.library-member-reanalyze-btn:hover,
+.library-member-reanalyze-btn:focus-visible {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.library-member-reanalyze-btn.is-queued {
+  color: var(--live);
+}
+
+.library-member-reanalyze-btn.is-error {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
 }
 
 .library-member-card:hover {

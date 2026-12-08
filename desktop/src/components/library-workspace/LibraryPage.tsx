@@ -9,6 +9,11 @@ import type {
   LibraryItem,
 } from "../../bridge/types";
 import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
+import { useItemReanalyze } from "../../hooks/useItemReanalyze";
+import type {
   LibraryController,
   LibrarySearchMode,
   LibraryView,
@@ -52,6 +57,8 @@ export interface LibraryPageProps {
   onPickFiles: () => void;
   onPickFolder?: () => void;
   onJobsMutated?: () => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 const CAPTURE_DRAWER_ID = "library-capture-drawer";
@@ -136,7 +143,17 @@ export function LibraryPage({
   onPickFiles,
   onPickFolder,
   onJobsMutated,
+  onReanalyze,
+  reanalyzeStates,
 }: LibraryPageProps) {
+  const localReanalyze = useItemReanalyze(bridge, {
+    onReanalyzed: () => {
+      onJobsMutated?.();
+    },
+  });
+  const effectiveOnReanalyze = onReanalyze ?? localReanalyze.reanalyze;
+  const effectiveReanalyzeStates =
+    onReanalyze !== undefined ? reanalyzeStates : localReanalyze.entries;
   const [captureOpen, setCaptureOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState(() => library.tags.join(" "));
   const view = library.view;
@@ -416,6 +433,8 @@ export function LibraryPage({
               onRetry={collections.refreshNarratives}
               onClearSearch={() => library.setQuery("")}
               onOpenItem={library.openItem}
+              onReanalyze={effectiveOnReanalyze}
+              reanalyzeStates={effectiveReanalyzeStates}
             />
           ) : (
             <div
@@ -467,6 +486,8 @@ export function LibraryPage({
                       listState={library.listState}
                       listError={library.listError}
                       onSelect={library.selectItem}
+                      onReanalyze={effectiveOnReanalyze}
+                      reanalyzeStates={effectiveReanalyzeStates}
                       onRetry={library.refresh}
                       onClearSearch={() => library.setQuery("")}
                     />
@@ -480,6 +501,8 @@ export function LibraryPage({
                       query={library.query.trim()}
                       onSelect={library.selectItem}
                       onDelete={handleDelete}
+                      onReanalyze={effectiveOnReanalyze}
+                      reanalyzeStates={effectiveReanalyzeStates}
                       onClearSearch={() => library.setQuery("")}
                       onRetry={library.refresh}
                       emptyTitle={
@@ -519,6 +542,12 @@ export function LibraryPage({
                   onRetry={library.retryDetail}
                   onOpenItem={library.openItem}
                   onItemUpdated={handleItemUpdated}
+                  onReanalyze={effectiveOnReanalyze}
+                  reanalyzeEntry={
+                    library.selectedItem
+                      ? effectiveReanalyzeStates?.[library.selectedItem.id]
+                      : undefined
+                  }
                 />
               </section>
             </div>

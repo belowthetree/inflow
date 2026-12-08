@@ -1,10 +1,16 @@
 import type { BridgeRuntime, HybridSearchHit } from "../../bridge/types";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
 import type { ResultViewMode } from "../../hooks/useSearchWorkspace";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
 } from "../../lib/assetUrl";
 import { ErrorNotice } from "../ErrorNotice";
+import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import { HitPresenterCard, resolvePresenterKind } from "./formatRegistry";
 
 export interface SearchResultFeedProps {
@@ -24,6 +30,8 @@ export interface SearchResultFeedProps {
   onFilterTag: (tag: string) => void;
   onClearFilters?: () => void;
   hasActiveFilters?: boolean;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
 }
 
 /**
@@ -50,7 +58,10 @@ export function SearchResultFeed({
   onFilterTag,
   onClearFilters,
   hasActiveFilters = false,
+  onReanalyze,
+  reanalyzeStates,
 }: SearchResultFeedProps) {
+  const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   if (error && hits.length === 0) {
     return (
       <div className="search-feed-state">
@@ -164,17 +175,33 @@ export function SearchResultFeed({
                     hit.assetPreview!.assetId,
                     { thumb: true, label: hit.title },
                   );
+              const tileEntry = reanalyze.getEntry(hit.itemId);
               return (
-                <button
-                  key={hit.itemId}
-                  type="button"
-                  className="auto-media-tile"
-                  onClick={() => onSelectHit(hit)}
-                  title={hit.title}
-                >
-                  <img src={url} alt={hit.title} loading="lazy" />
-                  <span>{hit.title}</span>
-                </button>
+                <div key={hit.itemId} className="auto-media-tile-wrap">
+                  <button
+                    type="button"
+                    className="auto-media-tile"
+                    onClick={() => onSelectHit(hit)}
+                    title={hit.title}
+                  >
+                    <img src={url} alt={hit.title} loading="lazy" />
+                    <span>{hit.title}</span>
+                  </button>
+                  {reanalyze.trigger ? (
+                    <ReanalyzeButton
+                      itemTitle={hit.title}
+                      entry={tileEntry}
+                      variant="icon"
+                      className="auto-media-reanalyze-btn"
+                      onClick={() => reanalyze.trigger?.(hit.itemId)}
+                    />
+                  ) : null}
+                  <ReanalyzeFeedback
+                    entry={tileEntry}
+                    showSuccess
+                    className="auto-media-reanalyze-feedback"
+                  />
+                </div>
               );
             })}
           </div>
@@ -193,6 +220,8 @@ export function SearchResultFeed({
               onSelect={onSelectHit}
               onFilterCategory={onFilterCategory}
               onFilterTag={onFilterTag}
+              onReanalyze={reanalyze.trigger}
+              reanalyzeEntry={reanalyze.getEntry(hit.itemId)}
             />
           ))}
         </div>

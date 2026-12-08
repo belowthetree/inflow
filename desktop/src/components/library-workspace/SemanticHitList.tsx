@@ -1,9 +1,15 @@
 import type { HybridSearchHit } from "../../bridge/types";
 import { ITEM_TYPE_LABELS } from "../../bridge/types";
 import { formatShortDate } from "../../lib/format";
+import type {
+  ItemReanalyzeMap,
+  ReanalyzeItemAction,
+} from "../../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
 import type { ListState } from "../../hooks/useLibrary";
 import { EmptyState } from "../EmptyState";
 import { ErrorNotice } from "../ErrorNotice";
+import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 
 interface SemanticHitListProps {
   /** 混合 / 语义检索的 chunk 级命中（按相关度排序，同一个条目可能出现多段）。 */
@@ -12,6 +18,8 @@ interface SemanticHitListProps {
   listState: ListState;
   listError: string | null;
   onSelect: (itemId: string) => void;
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeStates?: ItemReanalyzeMap;
   onRetry: () => void;
   onClearSearch: () => void;
 }
@@ -42,9 +50,12 @@ export function SemanticHitList({
   listState,
   listError,
   onSelect,
+  onReanalyze,
+  reanalyzeStates,
   onRetry,
   onClearSearch,
 }: SemanticHitListProps) {
+  const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   if (listState === "error" && hits.length === 0) {
     return (
       <div className="list-state">
@@ -86,6 +97,7 @@ export function SemanticHitList({
         {hits.map((hit) => {
           const selected = hit.itemId === selectedId;
           const typeLabel = hitTypeLabel(hit);
+          const reanalyzeEntry = reanalyze.getEntry(hit.itemId);
           return (
             <li
               key={hit.chunkId}
@@ -125,6 +137,16 @@ export function SemanticHitList({
                   相关度 {hit.score.toFixed(3)}
                 </span>
               </button>
+              {reanalyze.trigger ? (
+                <ReanalyzeButton
+                  itemTitle={hit.title}
+                  entry={reanalyzeEntry}
+                  variant="icon"
+                  className="item-reanalyze-trigger is-sole-action"
+                  onClick={() => reanalyze.trigger?.(hit.itemId)}
+                />
+              ) : null}
+              <ReanalyzeFeedback entry={reanalyzeEntry} showSuccess />
             </li>
           );
         })}

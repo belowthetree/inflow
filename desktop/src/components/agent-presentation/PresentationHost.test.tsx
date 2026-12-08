@@ -204,4 +204,58 @@ describe("PresentationHost 双轨呈现与沙箱安全", () => {
     await user.click(screen.getByRole("button", { name: "启用离线沙箱渲染" }));
     expect(onEnableWidgets).toHaveBeenCalledTimes(1);
   });
+
+  it("Agent 推荐的条目卡片提供重新分析按钮，点击触发重分析而不打开详情", async () => {
+    const user = userEvent.setup();
+    const onOpenItem = vi.fn();
+    const onReanalyze = vi.fn().mockResolvedValue({
+      item: { id: "item-1" },
+      jobId: "job-1",
+      jobType: "process_pipeline",
+      alreadyActive: false,
+    });
+    const raw = {
+      schemaVersion: 1,
+      layout: "stack",
+      blocks: [
+        {
+          type: "item_cards",
+          heading: "推荐资料",
+          display: "grid",
+          items: [
+            {
+              itemId: "item-1",
+              reason: "核心设计笔记",
+              resolved: {
+                itemId: "item-1",
+                title: "桌面架构笔记",
+                primaryType: "note",
+                format: "markdown",
+                category: "架构",
+                tags: ["Tauri"],
+                hasSecret: false,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <PresentationHost
+        raw={raw}
+        runtime="mock"
+        allowWidgets={false}
+        onOpenItem={onOpenItem}
+        onRunFollowup={vi.fn()}
+        onFillSearch={vi.fn()}
+        onReanalyze={onReanalyze}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "重新分析" }));
+    expect(onReanalyze).toHaveBeenCalledWith("item-1");
+    expect(onOpenItem).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "已加入分析" })).toBeInTheDocument();
+  });
 });

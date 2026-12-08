@@ -19,10 +19,16 @@ import {
   WATCH_STATUS_LABELS,
 } from "../bridge/types";
 import { useRequestGuard } from "../hooks/useAsyncResource";
+import type {
+  ItemReanalyzeEntry,
+  ReanalyzeItemAction,
+} from "../hooks/useItemReanalyze";
+import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
 import { formatDateTime } from "../lib/format";
 import { ErrorNotice } from "./ErrorNotice";
 import { BrandMark } from "./BrandMark";
+import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
 
 export interface ItemDetailProps {
   item: LibraryItem | null;
@@ -50,6 +56,9 @@ export interface ItemDetailProps {
   onRevealSecret?: (itemId: string) => Promise<RevealSecretResult>;
   /** 单独调整当前外部文件/文件夹条目的变更监控模式。 */
   onSetItemWatchMode?: (input: SetItemWatchModeInput) => Promise<LibraryItem>;
+  /** 手动触发当前条目的重新分析。 */
+  onReanalyze?: ReanalyzeItemAction;
+  reanalyzeEntry?: ItemReanalyzeEntry;
 }
 
 const SOURCE_KIND_LABELS = {
@@ -833,7 +842,16 @@ export function ItemDetail({
   onItemUpdated,
   onRevealSecret,
   onSetItemWatchMode,
+  onReanalyze,
+  reanalyzeEntry,
 }: ItemDetailProps) {
+  const resolvedReanalyze = useResolvedReanalyze(
+    onReanalyze,
+    item && reanalyzeEntry !== undefined ? { [item.id]: reanalyzeEntry } : undefined,
+  );
+  const effectiveReanalyzeEntry = item
+    ? (reanalyzeEntry ?? resolvedReanalyze.getEntry(item.id))
+    : undefined;
   if (state === "idle") {
     return (
       <div className="detail-placeholder">
@@ -893,7 +911,17 @@ export function ItemDetail({
           {ITEM_TYPE_LABELS[item.primaryType]}
         </span>
         <span className="detail-revision">修订 {item.revision}</span>
+        {resolvedReanalyze.trigger ? (
+          <ReanalyzeButton
+            itemTitle={item.title}
+            entry={effectiveReanalyzeEntry}
+            variant="pill"
+            className="detail-reanalyze-btn"
+            onClick={() => resolvedReanalyze.trigger?.(item.id)}
+          />
+        ) : null}
       </div>
+      <ReanalyzeFeedback entry={effectiveReanalyzeEntry} />
 
       <h2 id="detail-title">{item.title}</h2>
 

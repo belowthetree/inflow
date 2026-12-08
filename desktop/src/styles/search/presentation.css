@@ -127,6 +127,26 @@
   transform: translateY(-1px);
 }
 
+.pres-item-card-open {
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pres-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
 .pres-card-thumb {
   width: 100%;
   aspect-ratio: 16 / 9;

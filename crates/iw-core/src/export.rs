@@ -44,11 +44,11 @@ use crate::dto::{
     PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
     PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
     PipelineStageRunDetails, PipelineStageSetting, PowerProfile, PromoteFolderFileInput,
-    PromoteFolderFileResult, RecordSearchHistoryInput, RelocateFolderInput, RescanFolderResult,
-    RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters, SearchHistoryKind,
-    SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput, SnapshotPreviewMeta,
-    StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput, WatchAutoPipelineMode,
-    WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
+    PromoteFolderFileResult, ReanalyzeItemResult, RecordSearchHistoryInput, RelocateFolderInput,
+    RescanFolderResult, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
+    SearchHistoryKind, SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput,
+    SnapshotPreviewMeta, StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
+    WatchAutoPipelineMode, WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
     WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
     WhisperModelProfileInfo, WhisperModelStatus,
 };
@@ -85,6 +85,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     SearchItemsResult::export_all(&config)?;
     CategorySummary::export_all(&config)?;
     DeleteItemResult::export_all(&config)?;
+    ReanalyzeItemResult::export_all(&config)?;
     HybridSearchInput::export_all(&config)?;
     HybridSearchHit::export_all(&config)?;
     HybridSearchResult::export_all(&config)?;
@@ -829,6 +830,18 @@ mod tests {
             assert!(read(output, "SetItemWatchModeInput.ts").contains("watchMode: string"));
             assert!(read(output, "WatchReconcileResult.ts").contains("checkedTargets: number"));
             assert!(read(output, "LibraryItem.ts").contains("watchStatus?: ItemWatchStatus"));
+            let reanalyze = read(output, "ReanalyzeItemResult.ts");
+            for needle in [
+                "item: LibraryItem",
+                "jobId: string",
+                "jobType: string",
+                "alreadyActive: boolean",
+            ] {
+                assert!(
+                    reanalyze.contains(needle),
+                    "ReanalyzeItemResult missing {needle}:\n{reanalyze}"
+                );
+            }
 
             let mut checked_in_files = Vec::new();
             for entry in std::fs::read_dir(Path::new(GENERATED_DIR)).expect("checked-in dir") {

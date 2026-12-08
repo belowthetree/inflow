@@ -259,7 +259,7 @@ pub(super) struct AddArgs {
     pub(super) item_type: Option<String>,
     #[arg(long)]
     pub(super) security_level: Option<String>,
-    /// local_only (default) or cloud_allowed; cloud_allowed lets remote models use it
+    /// cloud_allowed (default for normal) or local_only; private always stays local_only
     #[arg(long)]
     pub(super) cloud_policy: Option<String>,
     #[arg(long)]
@@ -276,7 +276,7 @@ pub(super) struct AddTextArgs {
     pub(super) item_type: Option<String>,
     #[arg(long)]
     pub(super) security_level: Option<String>,
-    /// local_only (default) or cloud_allowed; cloud_allowed lets remote models use it
+    /// cloud_allowed (default for normal) or local_only; private always stays local_only
     #[arg(long)]
     pub(super) cloud_policy: Option<String>,
     #[arg(long)]
@@ -290,7 +290,7 @@ pub(super) struct AddUrlArgs {
     pub(super) title: Option<String>,
     #[arg(long)]
     pub(super) security_level: Option<String>,
-    /// local_only (default) or cloud_allowed; cloud_allowed lets remote models use it
+    /// cloud_allowed (default for normal) or local_only; private always stays local_only
     #[arg(long)]
     pub(super) cloud_policy: Option<String>,
     #[arg(long)]

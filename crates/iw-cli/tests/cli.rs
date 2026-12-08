@@ -240,10 +240,13 @@ fn cloud_policy_is_settable_on_capture_and_visible_in_list_and_show() {
     assert_eq!(shown.code, 0, "{}", shown.stderr);
     assert_eq!(shown.json()["data"]["cloudPolicy"], "cloud_allowed");
 
-    // The default is now local_only; cloud processing is opt-in.
+    // Normal captures default to cloud_allowed; explicit local_only opts out.
     let default = run(&dir, &["--json", "add-text", "default policy"]);
     assert_eq!(default.code, 0, "{}", default.stderr);
-    assert_eq!(default.json()["data"]["item"]["cloudPolicy"], "local_only");
+    assert_eq!(
+        default.json()["data"]["item"]["cloudPolicy"],
+        "cloud_allowed"
+    );
     let local = run(
         &dir,
         &[

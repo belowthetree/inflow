@@ -1459,4 +1459,30 @@ describe("TauriDesktopBridge", () => {
     });
     expect(invokeMock).toHaveBeenNthCalledWith(5, "reconcile_watched_now", {});
   });
+
+  it("reanalyzeItem 通过 reanalyze_item 转发 { itemId } 并透传稳定错误码", async () => {
+    const result = {
+      item: { id: "item-1", title: "测试条目" },
+      jobId: "job-re-1",
+      jobType: "process_pipeline",
+      alreadyActive: false,
+    };
+    invokeMock.mockResolvedValueOnce(result);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.reanalyzeItem("item-1")).resolves.toEqual(result);
+    expect(invokeMock).toHaveBeenCalledWith("reanalyze_item", {
+      itemId: "item-1",
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: "item_not_found",
+      message: "item not found",
+    });
+    await expect(bridge.reanalyzeItem("missing")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "item_not_found",
+      message: "item not found",
+    });
+  });
 });

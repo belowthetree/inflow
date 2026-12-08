@@ -886,24 +886,24 @@ fn the_core_is_shareable_across_threads() {
 }
 
 #[test]
-fn capture_text_cloud_policy_defaults_to_local_only_and_honours_cloud_allowed() {
+fn capture_text_cloud_policy_defaults_to_cloud_allowed_and_honours_local_only() {
     let dir = TempDataDir::new();
     let core = open_core(&dir);
 
-    // The current default: text without a cloud policy stays local.
+    // The current default: normal text without a cloud policy defaults to cloud_allowed.
     let default = core
         .capture_text(input("默认云策略正文"))
         .expect("capture with the default policy")
         .item;
-    assert_eq!(default.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(default.cloud_policy, CloudPolicy::CloudAllowed);
     let loaded = core
         .get_item(&default.id)
         .expect("get the default item")
         .expect("the default item exists");
-    assert_eq!(loaded.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(loaded.cloud_policy, CloudPolicy::CloudAllowed);
     assert_eq!(
         core.get_item_detail(&default.id).expect("default detail")["cloud_policy"],
-        "local_only"
+        "cloud_allowed"
     );
 
     // An explicit local_only is still honoured.

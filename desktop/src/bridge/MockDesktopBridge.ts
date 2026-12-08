@@ -86,6 +86,7 @@ import type {
   QuickSearchHandoff,
   QuickSearchSettings,
   QuickSearchSettingsInput,
+  ReanalyzeItemResult,
   RecordSearchHistoryInput,
   RelocateFolderInput,
   RescanFolderResult,
@@ -1413,6 +1414,18 @@ export class MockDesktopBridge implements DesktopBridge {
       );
     }
 
+    const securityLevel = input.securityLevel ?? "normal";
+    const cloudPolicy =
+      input.cloudPolicy ??
+      (securityLevel === "private" ? "local_only" : "cloud_allowed");
+    if (securityLevel === "private" && cloudPolicy === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private content requires cloud_policy = local_only",
+        "validation_error",
+        { field: "cloud_policy", reason: "private_requires_local_only" },
+      );
+    }
+
     const timestamp = this.now().toISOString();
     const explicitTitle = input.title?.trim();
     const item: LibraryItem = {
@@ -1424,8 +1437,8 @@ export class MockDesktopBridge implements DesktopBridge {
       category: MOCK_DEFAULT_CATEGORY,
       format: "text",
       source: { kind: "text", label: "手动输入" },
-      securityLevel: input.securityLevel ?? "normal",
-      cloudPolicy: "local_only",
+      securityLevel,
+      cloudPolicy,
       hasSecret: false,
       saveMode: "inline",
       createdAt: timestamp,
@@ -1727,6 +1740,34 @@ export class MockDesktopBridge implements DesktopBridge {
       }))
       .filter((narrative) => narrative.itemIds.length > 0);
     return { itemId };
+  }
+
+  /**
+   * 内存预览重新分析：校验条目存在并按类型返回对应任务类型与模拟任务 id。
+   * 浏览器预览不运行后台 Worker，不会伪造模型分析结果。
+   */
+  async reanalyzeItem(itemId: string): Promise<ReanalyzeItemResult> {
+    await this.wait();
+    const item = this.items.find((entry) => entry.id === itemId);
+    if (!item) {
+      throw new DesktopBridgeError(
+        "条目不存在或已被删除。",
+        "item_not_found",
+      );
+    }
+    const isFolder =
+      item.primaryType === "folder" || item.source.kind === "folder";
+    const jobType = isFolder
+      ? "analyze_folder"
+      : item.saveMode === "managed" || item.saveMode === "reference"
+        ? "parse_document"
+        : "process_pipeline";
+    return {
+      item: cloneItem(item),
+      jobId: this.nextId(),
+      jobType,
+      alreadyActive: false,
+    };
   }
 
   /**
