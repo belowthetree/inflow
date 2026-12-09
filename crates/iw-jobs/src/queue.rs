@@ -635,6 +635,30 @@ impl JobQueue {
         })
     }
 
+    /// Delete one job row regardless of its current status.
+    ///
+    /// Dependent `pipeline_runs`, `pipeline_stage_runs` and `pipeline_logs` rows
+    /// are cleaned up via SQLite `ON DELETE CASCADE`. Returns `job_not_found`
+    /// when no row exists for `job_id`.
+    pub fn delete(&self, job_id: JobId) -> Result<()> {
+        self.db.write(|tx| {
+            if repository::delete_by_id(tx, job_id)? {
+                Ok(())
+            } else {
+                Err(IwError::job_not_found(job_id))
+            }
+        })
+    }
+
+    /// Delete every job row across all statuses and return the cleared row count.
+    ///
+    /// Dependent `pipeline_runs`, `pipeline_stage_runs` and `pipeline_logs` rows
+    /// are cleaned up via SQLite `ON DELETE CASCADE`; items, documents, chunks
+    /// and persistent memory remain untouched.
+    pub fn clear_all(&self) -> Result<u64> {
+        self.db.write(repository::delete_all)
+    }
+
     /// Recover jobs whose worker lease expired, returning how many were handled.
     ///
     /// Only `running` jobs whose lease is due are touched: exhausted jobs become

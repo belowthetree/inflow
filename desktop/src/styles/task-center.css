@@ -85,6 +85,11 @@
   gap: 10px;
 }
 
+.task-center-header-actions .text-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .task-center-close {
   width: 30px;
   height: 30px;
@@ -344,14 +349,68 @@
 
 .task-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 12px;
   margin-top: 10px;
 }
 
+.task-delete-confirm-text {
+  margin-right: auto;
+  color: var(--danger-ink);
+  font-size: 12px;
+}
+
 .task-actions .text-button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.task-clear-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(20, 24, 32, 0.44);
+}
+
+.task-clear-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(20, 24, 32, 0.24);
+}
+
+.task-clear-dialog h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.task-clear-dialog p {
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.task-clear-warning {
+  padding: 8px 10px;
+  border: 1px solid var(--danger-line);
+  border-radius: 8px;
+  background: var(--danger-bg);
+  color: var(--danger-ink) !important;
+  font-size: 12px !important;
+}
+
+.task-clear-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 .text-button-strong {

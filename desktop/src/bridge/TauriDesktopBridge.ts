@@ -19,10 +19,12 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  ClearJobsResult,
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
   CoreCommandErrorPayload,
   DeleteItemResult,
+  DeleteJobResult,
   DeleteSearchHistoryResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
@@ -394,6 +396,14 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async cancelJob(jobId: string): Promise<BackgroundJob> {
     return this.call<BackgroundJob>("cancel_job", { jobId });
+  }
+
+  async deleteJob(jobId: string): Promise<DeleteJobResult> {
+    return this.call<DeleteJobResult>("delete_job", { jobId });
+  }
+
+  async clearJobs(): Promise<ClearJobsResult> {
+    return this.call<ClearJobsResult>("clear_jobs");
   }
 
   async getJobDetails(jobId: string): Promise<JobDetails> {

@@ -685,6 +685,21 @@ pub struct JobCounts {
     pub cancelled: u64,
 }
 
+/// Result of deleting a single background job from the task center.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteJobResult {
+    pub job_id: String,
+}
+
+/// Result of clearing all background jobs from the task center.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearJobsResult {
+    #[ts(type = "number")]
+    pub cleared_count: u64,
+}
+
 // ---------------------------------------------------------------------------
 // Extensible item pipeline, stage results and durable logs
 // ---------------------------------------------------------------------------

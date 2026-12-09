@@ -3,29 +3,41 @@ import { formatDateTime } from "../../lib/format";
 
 interface TaskGroupCardProps {
   group: JobGroup;
-  /** 该组的批量操作正在进行，禁用取消/重试按钮。 */
+  /** 该组的批量操作正在进行，禁用取消/重试/删除按钮。 */
   pending: boolean;
+  /** 任务中心正在清空全部任务，禁用操作按钮。 */
+  busy?: boolean;
+  confirmingDelete: boolean;
   onOpenItem: (itemId: string) => void;
   onOpenDetails: (group: JobGroup, trigger: HTMLElement) => void;
   onCancelGroup: (group: JobGroup) => void;
   onRetryGroup: (group: JobGroup) => void;
+  onRequestDelete: (groupKey: string) => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: (group: JobGroup) => void;
 }
 
 /**
  * 任务中心的聚合卡片：一张卡片对应一个信息条目（或一个无条目的维护任务）。
  *
- * 只展示聚合结果与批量入口；取消/重试的具体调用由父层注入，卡片自身不读取
+ * 只展示聚合结果与批量入口；取消/重试/删除的具体调用由父层注入，卡片自身不读取
  * 任务详情，也不改变筛选状态。
  */
 export function TaskGroupCard({
   group,
   pending,
+  busy = false,
+  confirmingDelete,
   onOpenItem,
   onOpenDetails,
   onCancelGroup,
   onRetryGroup,
+  onRequestDelete,
+  onCancelDelete,
+  onConfirmDelete,
 }: TaskGroupCardProps) {
   const itemId = group.itemId;
+  const actionsDisabled = pending || busy;
   return (
     <article
       className={`task-row task-row-${group.status}`}
@@ -82,43 +94,84 @@ export function TaskGroupCard({
         </div>
       ) : null}
       <div className="task-actions">
-        {itemId ? (
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => onOpenItem(itemId)}
-          >
-            查看条目
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="text-button"
-          onClick={(event) => onOpenDetails(group, event.currentTarget)}
-        >
-          详情
-        </button>
-        {group.activeJobs.length > 0 ? (
-          <button
-            type="button"
-            className="text-button"
-            disabled={pending}
-            title={`取消该信息 ${group.activeJobs.length} 个进行中任务`}
-            onClick={() => onCancelGroup(group)}
-          >
-            取消
-          </button>
-        ) : null}
-        {group.retryJobs.length > 0 ? (
-          <button
-            type="button"
-            className="text-button text-button-strong"
-            disabled={pending}
-            onClick={() => onRetryGroup(group)}
-          >
-            重试
-          </button>
-        ) : null}
+        {confirmingDelete ? (
+          <>
+            <span className="task-delete-confirm-text">
+              {group.jobs.length > 1
+                ? `删除这 ${group.jobs.length} 个任务？`
+                : "删除此任务？"}
+            </span>
+            <button
+              type="button"
+              className="text-button is-danger text-button-strong"
+              disabled={actionsDisabled}
+              onClick={() => onConfirmDelete(group)}
+            >
+              {pending ? "删除中…" : "确认删除"}
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={actionsDisabled}
+              onClick={onCancelDelete}
+            >
+              取消
+            </button>
+          </>
+        ) : (
+          <>
+            {itemId ? (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => onOpenItem(itemId)}
+              >
+                查看条目
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="text-button"
+              onClick={(event) => onOpenDetails(group, event.currentTarget)}
+            >
+              详情
+            </button>
+            {group.activeJobs.length > 0 ? (
+              <button
+                type="button"
+                className="text-button"
+                disabled={actionsDisabled}
+                title={`取消该信息 ${group.activeJobs.length} 个进行中任务`}
+                onClick={() => onCancelGroup(group)}
+              >
+                取消
+              </button>
+            ) : null}
+            {group.retryJobs.length > 0 ? (
+              <button
+                type="button"
+                className="text-button text-button-strong"
+                disabled={actionsDisabled}
+                onClick={() => onRetryGroup(group)}
+              >
+                重试
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="text-button is-danger"
+              disabled={actionsDisabled}
+              title={
+                group.jobs.length > 1
+                  ? `删除该信息的 ${group.jobs.length} 个任务记录`
+                  : "删除该任务记录"
+              }
+              onClick={() => onRequestDelete(group.key)}
+            >
+              删除
+            </button>
+          </>
+        )}
       </div>
     </article>
   );

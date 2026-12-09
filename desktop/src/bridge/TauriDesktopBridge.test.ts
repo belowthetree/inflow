@@ -950,6 +950,36 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(7, "parsing_status", {});
   });
 
+  it("deleteJob 与 clearJobs 按同名命令转发并原样透传核心错误", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ jobId: "job-1" })
+      .mockResolvedValueOnce({ clearedCount: 3 })
+      .mockRejectedValueOnce({ code: "job_not_found", message: "任务不存在" })
+      .mockRejectedValueOnce({
+        code: "validation_error",
+        message: "无效的任务编号",
+        details: { field: "job_id" },
+      });
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.deleteJob("job-1")).resolves.toEqual({ jobId: "job-1" });
+    await expect(bridge.clearJobs()).resolves.toEqual({ clearedCount: 3 });
+    await expect(bridge.deleteJob("missing")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "job_not_found",
+    });
+    await expect(bridge.deleteJob("bad-id")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "validation_error",
+      details: { field: "job_id" },
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "delete_job", {
+      jobId: "job-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "clear_jobs", {});
+  });
+
   it("流水线设置与任务详情命令按同名 command 和 camelCase 参数转发，稳定错误码原样透传", async () => {
     const settings = {
       version: 1,

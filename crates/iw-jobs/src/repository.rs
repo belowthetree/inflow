@@ -16,8 +16,10 @@
 //! * **Validation** — rows are rebuilt through [`Job::from_parts`], so a stored
 //!   value is subject to exactly the same cross-field rules as a fresh job
 //!   instead of bypassing them.
-//! * **No hard deletes** — the queue never deletes a job row; terminal rows are
-//!   kept for inspection and for the six-state counters.
+//! * **Explicit deletes** — [`delete_by_id`] and [`delete_all`] remove job rows
+//!   directly and rely on SQLite `ON DELETE CASCADE` to clean up dependent
+//!   `pipeline_runs`/`pipeline_stage_runs`/`pipeline_logs`; status transitions
+//!   otherwise retain terminal rows for inspection and counters.
 //! * **Determinism** — list reads are `created_at DESC, id DESC`; claims are
 //!   `priority DESC, created_at ASC, id ASC` inside the caller's immediate
 //!   transaction.
@@ -438,6 +440,22 @@ pub fn reclaim_expired(
         + u64::try_from(recoverable)
             .map_err(|_| IwError::internal("lease reclaim row count overflowed"))?;
     Ok(total)
+}
+
+/// Delete one job row by id, returning whether a row was removed.
+pub fn delete_by_id(tx: &Transaction<'_>, job_id: JobId) -> Result<bool> {
+    let changed = tx
+        .execute("DELETE FROM jobs WHERE id = ?1", [job_id.to_string()])
+        .map_err(|error| storage("failed to delete a job", error))?;
+    Ok(changed == 1)
+}
+
+/// Delete all job rows and return how many rows were removed.
+pub fn delete_all(tx: &Transaction<'_>) -> Result<u64> {
+    let changed = tx
+        .execute("DELETE FROM jobs", [])
+        .map_err(|error| storage("failed to clear jobs", error))?;
+    u64::try_from(changed).map_err(|_| IwError::internal("deleted job count overflowed"))
 }
 
 /// Run one conditional transition and return the re-read row if it matched.

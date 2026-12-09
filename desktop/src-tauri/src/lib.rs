@@ -1,5 +1,6 @@
 mod asset_protocol;
 mod commands;
+mod floating;
 mod hotkey;
 mod quick_search;
 mod support;
@@ -68,6 +69,8 @@ pub fn run() {
                 embedded.shutdown();
                 return Err(error.into());
             }
+            let floating_manager = floating::FloatingWindowManager::start(app.handle());
+            app.manage(floating_manager);
             Ok(())
         })
         // The invoke name is derived from the function name, so the module
@@ -91,6 +94,8 @@ pub fn run() {
             commands::jobs::job_counts,
             commands::jobs::cancel_job,
             commands::jobs::retry_job,
+            commands::jobs::delete_job,
+            commands::jobs::clear_jobs,
             commands::pipeline::get_pipeline_settings,
             commands::pipeline::update_pipeline_settings,
             commands::pipeline::get_pipeline_model,
@@ -186,6 +191,17 @@ pub fn run() {
                 }
             }
         }
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Moved(position),
+            ..
+        } => {
+            if label == tray::FLOATING_WINDOW_LABEL {
+                if let Some(manager) = app_handle.try_state::<floating::FloatingWindowManager>() {
+                    manager.handle_moved(app_handle, position);
+                }
+            }
+        }
         tauri::RunEvent::ExitRequested { code, api, .. } => {
             let quitting = app_handle
                 .try_state::<tray::ExitState>()
@@ -195,6 +211,9 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            if let Some(manager) = app_handle.try_state::<floating::FloatingWindowManager>() {
+                manager.shutdown();
+            }
             if let Some(manager) = app_handle.try_state::<quick_search::QuickSearchManager>() {
                 manager.shutdown();
             }

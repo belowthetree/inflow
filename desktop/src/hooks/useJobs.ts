@@ -19,6 +19,8 @@ export interface JobsController {
   refresh: () => void;
   retry: (jobId: string) => Promise<void>;
   cancel: (jobId: string) => Promise<void>;
+  deleteJob: (jobId: string) => Promise<void>;
+  clearJobs: () => Promise<void>;
 }
 
 export const EMPTY_JOB_COUNTS: JobCounts = {
@@ -153,6 +155,29 @@ export function useJobs(
     [bridge, refresh],
   );
 
+  const deleteJob = useCallback(
+    async (jobId: string) => {
+      try {
+        await bridge.deleteJob(jobId);
+        refresh();
+      } catch (deleteError) {
+        setError(describeError(deleteError, "删除任务失败。"));
+        throw deleteError;
+      }
+    },
+    [bridge, refresh],
+  );
+
+  const clearJobs = useCallback(async () => {
+    try {
+      await bridge.clearJobs();
+      refresh();
+    } catch (clearError) {
+      setError(describeError(clearError, "清空任务失败。"));
+      throw clearError;
+    }
+  }, [bridge, refresh]);
+
   const activeCount =
     counts.queued + counts.running + counts.retry_wait;
 
@@ -167,6 +192,8 @@ export function useJobs(
     refresh,
     retry,
     cancel,
+    deleteJob,
+    clearJobs,
   };
 }
 

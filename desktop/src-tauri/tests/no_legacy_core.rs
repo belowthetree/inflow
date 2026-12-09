@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 90] = [
+const COMMANDS: [&str; 92] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -29,9 +29,11 @@ const COMMANDS: [&str; 90] = [
     "cancel_embedding_model_download",
     "cancel_job",
     "cancel_whisper_model_download",
+    "clear_jobs",
     "clear_search_history",
     "delete_embedding_model",
     "delete_item",
+    "delete_job",
     "delete_search_history",
     "download_embedding_model",
     "download_whisper_model",
@@ -109,7 +111,7 @@ const COMMANDS: [&str; 90] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 82;
+const DATA_COMMANDS: usize = 84;
 
 /// The eight pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 8] = [
@@ -839,6 +841,34 @@ fn watch_commands_take_typed_inputs_and_forward_to_the_core() {
         ("set_item_watch_mode", set_mode),
         ("reconcile_watched_now", reconcile),
     ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+#[test]
+fn delete_and_clear_job_commands_forward_to_the_core() {
+    let source = read_source("commands/jobs.rs");
+    let jobs = production(&source);
+
+    let delete_cmd = command_block(jobs, "delete_job");
+    assert!(delete_cmd.contains("job_id: String,"));
+    assert!(delete_cmd.contains(") -> Result<DeleteJobResult, IwError>"));
+    assert!(delete_cmd.contains("core.desktop_delete_job(&job_id)"));
+
+    let clear_cmd = command_block(jobs, "clear_jobs");
+    assert!(clear_cmd.contains("core: State<'_, Arc<IwCore>>"));
+    assert!(clear_cmd.contains(") -> Result<ClearJobsResult, IwError>"));
+    assert!(clear_cmd.contains("core.desktop_clear_jobs()"));
+
+    for (name, block) in [("delete_job", delete_cmd), ("clear_jobs", clear_cmd)] {
         assert!(
             block.contains("core: State<'_, Arc<IwCore>>"),
             "{name} runs against the one embedded core"

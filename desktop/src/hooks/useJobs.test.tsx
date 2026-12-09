@@ -71,6 +71,8 @@ function tauriBridge(listJobs: DesktopBridge["listJobs"]): DesktopBridge {
     jobCounts: vi.fn().mockResolvedValue(counts),
     retryJob: vi.fn(),
     cancelJob: vi.fn(),
+    deleteJob: vi.fn().mockResolvedValue({ jobId: "job-1" }),
+    clearJobs: vi.fn().mockResolvedValue({ clearedCount: 1 }),
     openMainWindow: vi.fn(),
   } as unknown as DesktopBridge;
 }
@@ -239,5 +241,64 @@ describe("useJobs", () => {
     render(<Harness bridge={bridge} onSettled={vi.fn()} />);
 
     expect(await screen.findByText("核心连接中断")).toBeInTheDocument();
+  });
+
+  it("deleteJob 与 clearJobs 调用桥接并刷新，失败时写入错误并向上抛出", async () => {
+    let latest: ReturnType<typeof useJobs> | null = null;
+    function ActionHarness({ bridge }: { bridge: DesktopBridge }) {
+      const controller = useJobs(bridge, { enabled: true });
+      latest = controller;
+      return <span data-testid="action-error">{controller.error ?? ""}</span>;
+    }
+
+    const listJobs = vi
+      .fn<DesktopBridge["listJobs"]>()
+      .mockResolvedValue([makeJob("succeeded")]);
+    const bridge = tauriBridge(listJobs);
+
+    render(<ActionHarness bridge={bridge} />);
+    await waitFor(() => expect(listJobs).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      await latest!.deleteJob("job-1");
+    });
+    expect(bridge.deleteJob).toHaveBeenCalledWith("job-1");
+    await waitFor(() => expect(listJobs).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      await latest!.clearJobs();
+    });
+    expect(bridge.clearJobs).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(listJobs).toHaveBeenCalledTimes(3));
+    // Flush the refresh() Promise.all microtasks before testing error state.
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    vi.mocked(bridge.deleteJob).mockRejectedValueOnce(new Error("任务正忙"));
+    let deleteErr: unknown = null;
+    await act(async () => {
+      try {
+        await latest!.deleteJob("job-1");
+      } catch (err) {
+        deleteErr = err;
+      }
+    });
+    expect(deleteErr).toBeInstanceOf(Error);
+    expect((deleteErr as Error).message).toBe("任务正忙");
+    expect(screen.getByTestId("action-error")).toHaveTextContent("任务正忙");
+
+    vi.mocked(bridge.clearJobs).mockRejectedValueOnce(new Error("数据库不可写"));
+    let clearErr: unknown = null;
+    await act(async () => {
+      try {
+        await latest!.clearJobs();
+      } catch (err) {
+        clearErr = err;
+      }
+    });
+    expect(clearErr).toBeInstanceOf(Error);
+    expect((clearErr as Error).message).toBe("数据库不可写");
+    expect(screen.getByTestId("action-error")).toHaveTextContent("数据库不可写");
   });
 });

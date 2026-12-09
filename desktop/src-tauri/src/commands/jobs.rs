@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{BackgroundJob, JobCounts, JobDetails, NarrativeSummary};
+use iw_core::dto::{
+    BackgroundJob, ClearJobsResult, DeleteJobResult, JobCounts, JobDetails, NarrativeSummary,
+};
 use iw_core::{IwCore, IwError};
 use tauri::State;
 
@@ -45,6 +47,21 @@ pub async fn retry_job(
 ) -> Result<BackgroundJob, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.desktop_retry_job(&job_id)).await
+}
+
+#[tauri::command]
+pub async fn delete_job(
+    job_id: String,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<DeleteJobResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_delete_job(&job_id)).await
+}
+
+#[tauri::command]
+pub async fn clear_jobs(core: State<'_, Arc<IwCore>>) -> Result<ClearJobsResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_clear_jobs()).await
 }
 
 /// One durable job plus its optional pipeline projection.
@@ -98,7 +115,9 @@ pub async fn list_narratives(
 mod jobs_tests {
     use std::sync::Arc;
 
-    use iw_core::dto::{CaptureTextInput, PipelineModelInput, PipelineModelOption};
+    use iw_core::dto::{
+        CaptureTextInput, ClearJobsResult, DeleteJobResult, PipelineModelInput, PipelineModelOption,
+    };
     use iw_core::IwCore;
     use iw_testkit::TempDataDir;
 
@@ -345,5 +364,65 @@ mod jobs_tests {
         }))
         .expect("the unchanged pipeline model view");
         assert_eq!(view.selected, Some(selected));
+    }
+
+    #[test]
+    fn delete_and_clear_jobs_commands_run_through_blocking_pool_and_preserve_codes() {
+        let dir = TempDataDir::new();
+        let core = Arc::new(open_core(&dir));
+
+        core.capture_text(input("待删除任务正文。"))
+            .expect("capture first item");
+        core.capture_text(input("待清空任务正文。"))
+            .expect("capture second item");
+
+        let jobs = core.desktop_list_jobs(None, 200).expect("list jobs");
+        assert!(jobs.len() >= 4);
+        let first_id = jobs[0].id.clone();
+
+        let deleted = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            let job_id = first_id.clone();
+            move || core.desktop_delete_job(&job_id)
+        }))
+        .expect("delete single job");
+        assert_eq!(
+            deleted,
+            DeleteJobResult {
+                job_id: first_id.clone()
+            }
+        );
+
+        let repeat_err = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_delete_job(&first_id)
+        }))
+        .expect_err("repeating delete returns job_not_found");
+        assert_eq!(repeat_err.code().as_str(), "job_not_found");
+
+        let malformed_err = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_delete_job("bad-job-id")
+        }))
+        .expect_err("malformed job id returns validation_error");
+        assert_eq!(malformed_err.code().as_str(), "validation_error");
+        assert_eq!(malformed_err.details()["field"], "job_id");
+
+        let remaining_count = core.desktop_list_jobs(None, 200).expect("remaining").len() as u64;
+        let cleared = tauri::async_runtime::block_on(run_core_blocking({
+            let core = Arc::clone(&core);
+            move || core.desktop_clear_jobs()
+        }))
+        .expect("clear remaining jobs");
+        assert_eq!(
+            cleared,
+            ClearJobsResult {
+                cleared_count: remaining_count
+            }
+        );
+        assert!(core
+            .desktop_list_jobs(None, 200)
+            .expect("list after clear")
+            .is_empty());
     }
 }

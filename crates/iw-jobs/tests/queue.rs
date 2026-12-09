@@ -2042,3 +2042,139 @@ fn has_active_item_job_only_sees_queued_running_and_retry_wait() {
     );
     assert!(active(JobType::ParseDocument));
 }
+
+#[test]
+fn delete_removes_single_job_across_statuses_and_rejects_missing() {
+    let (dir, db, queue) = fixture();
+    let item = seed_item(&db, 1);
+    let now = at(0);
+
+    let queued = enqueue_parse(&queue, item.id(), "del-queued", 0, 3, now);
+    let running = enqueue_parse(&queue, item.id(), "del-running", 0, 3, now);
+    let retrying = enqueue_parse(&queue, item.id(), "del-retrying", 0, 3, now);
+    let succeeded = enqueue_parse(&queue, item.id(), "del-succeeded", 0, 3, now);
+    let failed = enqueue_parse(&queue, item.id(), "del-failed", 0, 3, now);
+    let cancelled = enqueue_parse(&queue, item.id(), "del-cancelled", 0, 3, now);
+
+    // Move rows into all 6 statuses.
+    // Note: claim_next orders by priority DESC, created_at ASC, id ASC.
+    let c1 = claim(&queue, now, 60);
+    assert_eq!(c1.id(), queued.id());
+    queue.cancel(c1.id(), now).expect("cancel first");
+
+    let c2 = claim(&queue, now, 60);
+    assert_eq!(c2.id(), running.id());
+    // leave c2 running
+
+    let c3 = claim(&queue, now, 60);
+    assert_eq!(c3.id(), retrying.id());
+    queue
+        .fail(c3.id(), "transient", None, true, now, Some(120))
+        .expect("retry_wait");
+
+    let c4 = claim(&queue, now, 60);
+    assert_eq!(c4.id(), succeeded.id());
+    queue.succeed(c4.id(), 100, now).expect("succeed");
+
+    let c5 = claim(&queue, now, 60);
+    assert_eq!(c5.id(), failed.id());
+    queue
+        .fail(c5.id(), "fatal", None, false, now, None)
+        .expect("fail");
+
+    // `cancelled` remains queued; cancel one queued job directly and enqueue one fresh queued job.
+    let kept_queued = enqueue_parse(&queue, item.id(), "del-kept", 0, 3, now);
+    queue.cancel(cancelled.id(), now).expect("cancel queued");
+    // Delete the freshly queued row and also delete the cancelled/running/retry_wait/succeeded/failed rows.
+    for target in [
+        kept_queued.id(),
+        running.id(),
+        retrying.id(),
+        succeeded.id(),
+        failed.id(),
+        c1.id(),
+    ] {
+        queue.delete(target).expect("delete job");
+        assert!(queue.find(target).expect("find deleted").is_none());
+        expect_not_found(queue.delete(target));
+    }
+
+    // Only `cancelled` remains, and deleted queued/retry_wait jobs cannot be claimed.
+    assert!(queue
+        .claim_next(add(now, 500), 60, None)
+        .expect("claim")
+        .is_none());
+    let counts = queue.count_by_status().expect("counts after deletes");
+    assert_eq!(
+        counts,
+        JobCounts {
+            cancelled: 1,
+            ..JobCounts::default()
+        }
+    );
+
+    // Unknown id fails cleanly with job_not_found.
+    expect_not_found(queue.delete(JobId::new_v7()));
+
+    // Persistence across database reopen.
+    drop(queue);
+    drop(db);
+    let reopened_db = Arc::new(Db::open(dir.path().join("infoworld.db")).expect("reopen database"));
+    let reopened_queue = JobQueue::new(reopened_db);
+    assert!(reopened_queue.find(running.id()).expect("find").is_none());
+    assert!(reopened_queue
+        .find(cancelled.id())
+        .expect("find remaining")
+        .is_some());
+}
+
+#[test]
+fn clear_all_deletes_every_status_and_persists_zero_counts() {
+    let (dir, db, queue) = fixture();
+    let item = seed_item(&db, 1);
+    let now = at(0);
+
+    // Empty queue clears 0 rows.
+    assert_eq!(queue.clear_all().expect("clear empty"), 0);
+
+    let j1 = enqueue_parse(&queue, item.id(), "clr-1", 0, 3, now);
+    let j2 = enqueue_parse(&queue, item.id(), "clr-2", 0, 3, now);
+    let j3 = enqueue_parse(&queue, item.id(), "clr-3", 0, 3, now);
+    let _j4 = enqueue_parse(&queue, item.id(), "clr-4", 0, 3, now);
+
+    assert_eq!(claim(&queue, now, 60).id(), j1.id()); // running
+    assert_eq!(claim(&queue, now, 60).id(), j2.id());
+    queue.succeed(j2.id(), 100, now).expect("succeed");
+    assert_eq!(claim(&queue, now, 60).id(), j3.id());
+    queue
+        .fail(j3.id(), "fatal", None, false, now, None)
+        .expect("fail");
+
+    let cleared = queue.clear_all().expect("clear all jobs");
+    assert_eq!(cleared, 4);
+    assert_eq!(
+        queue.count_by_status().expect("counts after clear"),
+        JobCounts::default()
+    );
+    assert!(queue
+        .list(&JobListQuery::default())
+        .expect("list after clear")
+        .is_empty());
+    assert_eq!(queue.clear_all().expect("second clear"), 0);
+
+    // Item remains intact and counts stay zero across DB reopen.
+    drop(queue);
+    let reopened = Db::open(dir.path().join("infoworld.db")).expect("reopen database");
+    reopened
+        .read(|conn| {
+            let found = get_item(conn, item.id(), false)?;
+            assert!(found.is_some(), "clear_all must never delete items");
+            Ok(())
+        })
+        .expect("verify item preserved");
+    let reopened_queue = JobQueue::new(Arc::new(reopened));
+    assert_eq!(
+        reopened_queue.count_by_status().expect("counts"),
+        JobCounts::default()
+    );
+}

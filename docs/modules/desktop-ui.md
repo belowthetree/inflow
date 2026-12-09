@@ -34,7 +34,7 @@
 | `desktop/src/components/ReanalyzeButton.tsx`、`desktop/src/hooks/useItemReanalyze.ts` | 条目手动重新分析按钮（`icon` / `pill` 双形态、提交中/已加入/分析进行中/错误反馈，pill 形态不覆盖可见文本名称避免与卡片打开按钮冲突）与按 `itemId` 防重/定时清态共享状态 Hook（`useItemReanalyze` / `useResolvedReanalyze`），覆盖全部搜索卡片（`HitPresenterCard`、`SearchResultFeed` 智能混排媒体条、Agent `PresentationHost` `item_cards`、`QuickSearchApp`）、浏览卡片（`ItemList`、`SemanticHitList`、`NarrativeBrowser`）与详情模态窗/面板（`ItemDetailModal`、`ItemDetail`） |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠）、密码区（显示密码/复制/30 秒自动隐藏、`secret_store_error` 文案）与云策略显示/切换 |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
-| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
+| `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、顶部「清空」按钮与确认弹窗、单卡「删除」内联确认、三层 Escape 关闭、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
 | `desktop/src/components/settings/WatchSettingsSection.tsx`、`desktop/src/hooks/useWatchSettings.ts` | 设置第九分区「监控与节能」：总开关、实时电源档位与监听句柄/目标状态胶囊、监控范围复选（文件夹 / 引用文件 / 托管副本源文件）、节能模式、低电量暂停阈值、防抖窗口、重型任务电池延迟、AI 流水线自动门控、网络盘开关、附加忽略规则与「立即检查全部变动」对账按钮 |
 | `desktop/src/components/SettingsDialog.tsx` | 设置对话框：模型提供商 / 数据存储 / 解析引擎 / 向量检索 / 任务流水线 / 记忆 / 图标与浮窗 / 快捷搜索 / 监控与节能九分组；分区组件在 `components/settings/` |
@@ -57,7 +57,7 @@
 | `desktop/src/hooks/useLibraryCollections.ts` | 分类计数与最近 200 条叙事资源；按文件页/叙事视图启停，独立错误、刷新与迟到响应失效 |
 | `desktop/src/components/library-workspace/` | `LibraryPage` 三视图组合、检索方式与标签过滤、收入抽屉；`CategorySidebar` 分类栏；`NarrativeBrowser` 叙事卡片/详情/成员读取；`SemanticHitList` 语义命中列表（相关度 + 命中片段）；`ItemDetailPanel` 详情 + 关联 + 叙事用途 + 纠错；`libraryLabels.ts` 文案过滤 |
 | `desktop/src/library-workspace.css` | 文件检索独立样式：分类三栏、全部/叙事两栏、深色主题、1100–560px 响应式与 reduced-motion；装饰性紫/绿点缀已按规范移除，仅叙事状态保留语义绿（`--library-ok`） |
-| `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调 |
+| `desktop/src/hooks/useJobs.ts` | 任务轮询（面板 1.5s、后台 4s）、状态计数、完成回调，以及 `cancelJob` / `retryJob` / `deleteJob` / `clearJobs`（写后刷新队列与计数，失败设置错误并重抛） |
 | `desktop/src/hooks/usePipelineSettings.ts` | 设置打开时读取流水线视图与流水线模型（独立错误）、完整草稿保存、模型保存/清除、迟到读取失效与真实错误 |
 | `desktop/src/hooks/useFileDrop.ts` | 监听 Tauri 拖放事件，逐个收入并提示结果 |
 | `desktop/src/hooks/useAsyncResource.ts` | 共享异步原语：`useRequestGuard`（迟到响应作废）、`useAsyncResource`（data/state/error/load/refresh，可选轮询）、`useSaveAction`（saving + 错误文案 + 失败重抛） |
@@ -66,10 +66,10 @@
 | `desktop/src/hooks/useProviderStorageSettings.ts` | 多提供商设置、独立密钥、模型发现/连接测试、数据目录读写 |
 | `desktop/src/bridge/DesktopBridge.ts` | 桌面唯一数据接口、`DesktopBridgeError`、稳定错误码、`describeError` |
 | `desktop/src/bridge/types.ts` | `export * from "./generated"` 加纯界面常量（标签/预设）；数据字段禁止手写镜像 |
-| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（145 个文件：144 类型 + `index.ts`），禁止手改；含条目重分析（`ReanalyzeItemResult`）、外部监控与节能 8 类型、搜索历史、受控资产与 3D 模型快照预览（`SnapshotPreviewMeta`/`Model3dSummary`）、文件夹快照、扩展检索命中与双轨 Agent 上下文 |
+| `desktop/src/bridge/generated/` | `iw-core::dto` 经 ts-rs 生成的 TypeScript 类型（147 个文件：146 类型 + `index.ts`），禁止手改；含任务删除（`DeleteJobResult`/`ClearJobsResult`）、条目重分析（`ReanalyzeItemResult`）、外部监控与节能 8 类型、搜索历史、受控资产与 3D 模型快照预览（`SnapshotPreviewMeta`/`Model3dSummary`）、文件夹快照、扩展检索命中与双轨 Agent 上下文 |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、搜索历史、外部监控设置/状态/单条模式切换与对账、切片式流式运行与双轨演示 presentation、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 90） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 92） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（晨雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `infoworld.theme`，纯界面偏好不经核心 |
@@ -102,6 +102,7 @@
   - 张开：鼠标悬浮磁贴或文件拖入时，后片向右上拉开并倾斜 7°、前片向左下让开；指针移开或松手后合回。过渡 0.36s，`prefers-reduced-motion` 下直接到位。
   - 文件拖入时磁贴外圈出现虚线靶标，纸签「松开收入」贴在磁贴下沿（不遮挡张开的两片）；松手后底部显示「已收入 N 个文件」等提示（5 秒）。
 - 磁贴背景色读「图标与浮窗」设置里桌面浮窗自己的那一份（`iconSettings.floating`），与应用内图标互不影响；主窗口里改设置经 `storage` 事件 / `BroadcastChannel` 实时同步到浮窗。
+- 浮窗屏幕位置由桌面壳（`desktop/src-tauri/src/floating.rs`）自动记忆并保存在本机 `<app_config_dir>/floating-window.json`：拖动后防抖落盘、退出时刷盘，下次启动在显窗前恢复并钳制到当前可用显示器工作区内（不触碰核心数据库或 `localStorage`）。
 
 ### 图标与浮窗设置
 
@@ -174,10 +175,11 @@
 - 仅在任务“首次观察之后由非 succeeded 变为 succeeded”时触发 `onSettled`（`App` 用它刷新列表与详情），首次看到的历史任务不触发。2026-12-04 起「新观察到的任务已经是 succeeded」也会触发（每轮轮询至多一次、取列表首个），否则流水线在轮询间隔内完成时列表与分类计数不会刷新。
 - `TaskCenter` 按 `itemId` 聚合任务卡：同一条目的解析/嵌入/流水线/记忆任务合并为一张卡，类型徽标按最差状态着色、同类任务折叠 `×N`；`itemId` 为空的维护任务每个 job 单独成卡。组状态优先级 `running > queued > retry_wait > failed > cancelled > succeeded`，进度取组内平均，组内按 `updatedAt`/id 倒序、组间按最新更新时间倒序。
 - 三个筛选（进行中/失败/全部，失败含 `cancelled`）按聚合组过滤；顶部五状态计数仍从 `jobCounts` 按任务计，footer 明示“同一条目的任务已合并为一张卡片”；进行中卡片可批量取消 active job，失败/已取消卡片可批量重试 retryable job。
-- 点“详情”打开模态窗（`role="dialog"`）：左侧列出该条目全部任务（类型/状态/尝试/更新时间），右侧复用 `JobDetailsPanel` 展示选中任务详情；默认加载最新任务，按 jobId 缓存，加载/错误/重试沿用详情组件的 state；轮询刷新不清空模态窗，组从列表消失时自动关闭。
+- 顶部操作区新增「清空」按钮（`jobs.length === 0 && totalCount === 0` 或操作进行中时禁用），点击打开「清空全部任务？」确认弹窗（当 `activeCount > 0` 时提示仍有进行中任务；确认后调用 `onClear` 清空全部任务、成功关闭并刷新，失败在任务中心顶部保留真实错误；支持点击遮罩或 Escape 取消，提交期间禁用关闭与 Escape）。每张 `TaskGroupCard` 新增「删除」按钮，点击后以「取消 / 确认删除」内联确认替换 `.task-actions`（避免含活跃任务的卡片同时出现两个「取消」按钮），确认后按顺序调用 `onDelete` 删除该卡 `group.jobs` 中的全部任务，遇错立即中止并显示真实错误。
+- 点“详情”打开只读模态窗（`role="dialog"`）：左侧列出该条目全部任务（类型/状态/尝试/更新时间），右侧复用 `JobDetailsPanel` 展示选中任务详情；默认加载最新任务，按 jobId 缓存，加载/错误/重试沿用详情组件的 state；轮询刷新不清空模态窗，组从列表消失时自动关闭。
 - 进行中的任务详情自动重读（2026-12-04，M6 T6.4）：选中的任务详情已到达且状态为 `queued` / `running` / `retry_wait` 时，`useJobDetailsCache` 每 `JOB_DETAILS_POLL_MS = 1500` 静默重读一次（不切到 loading、不闪烁；瞬时失败保留上一份详情，下一轮重试；同一任务同一时刻只有一个在途请求），进入终态、关闭模态窗、切换任务或卸载即停止。`pipeline == null` 时 `JobDetailsPanel` 按任务类型与状态区分文案：流水线任务排队/待重试显示「尚未开始，工序记录会在开始后出现」、运行中显示「正在运行，工序记录会在完成后出现」，其余才是「该任务不是流水线任务」。
 - 阶段标题显示 `阶段 {ordinal} · {stageName}`，当前工序取最新 attempt 的正式中文名，任务类型复用 `jobTypeLabel`；内部 `stageId`/`job.type` 不再冒充显示名，未知历史工序回退「未命名工序」。日志事件名、错误码与 JSON 字段仍保留诊断原貌。
-- Escape 两级关闭（先模态窗、再任务中心），遮罩点击分别关闭；打开聚焦关闭按钮、关闭回焦“详情”按钮。模态窗没有焦点陷阱（已知限制）。`itemId` 为空时卡片不显示“查看条目”。
+- Escape 按优先级分层关闭：清空确认弹窗（非提交中）→ 任务详情模态窗 → 卡片内联删除确认 → 任务中心；遮罩点击分别关闭，详情打开聚焦关闭按钮、关闭回焦“详情”按钮。模态窗没有焦点陷阱（已知限制）。`itemId` 为空时卡片不显示“查看条目”。
 - 详情只调用 `getJobDetails`，不重试任务、不执行模型；切换/关闭使迟到响应失效。
 - 模态窗顶部新增“叙事”区：打开时按 `itemId` 调 `narrativesForItem`，展示该条目的叙事标题、用途、状态与成员数；空态提示需要允许云端、配置流水线模型并重跑流水线；读取失败可单独重试叙事，不重试任务。轮询刷新不清空；无 itemId 的维护任务提示“不属于信息条目”。
 
@@ -268,8 +270,8 @@
 | `desktop/src/components/settings/EmbeddingSettingsSection.test.tsx` | 17：三模型与使用中状态、外部/本地模式切换、两列模式容器、切换时按需滚动、完整参数保存、维度本地校验、下载/进度/取消、安装后校验/删除/启用、使用中禁删、重建 chunk 进度、错误与 Mock 禁用、推理设备单选/保存/GPU 状态/CPU 回退原因/哈希禁用 |
 | `desktop/src/components/settings/MemorySettingsSection.test.tsx` | 15：三开关初始值来自 `getMemorySettings` 且未改时保存禁用、只提交改动字段与保存后覆盖视图/版本/徽标消失、`defaults` 徽标、两步清除（先 request 后 confirm、成功计数并刷新列表、令牌不落 localStorage / console / URL / DOM）、切走分区丢弃令牌、`memory_confirmation_required` 文案、条目徽标且列表不含正文、`cursor=null` 隐藏加载更多并按游标追加、正文 `nextOffset` 翻页拼接、反馈 `expectedRevision` 与列表原地替换、已 pinned 发 `unpin`、版本冲突文案与自动重读、`memory_not_found` / `memory_suppressed` / `memory_invalid_ref` / `memory_cursor_expired` / `validation_error(field=limit)` 文案映射与 `describeError` 兜底 |
 | `desktop/src/components/settings/EmbeddingProgressBadge.test.tsx` | 3：无操作不渲染、下载百分比与跳转、重建 chunk 进度 |
-| `desktop/src/components/TaskCenter.test.tsx` | 30：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃；正式中文阶段名/当前工序/任务类型、文件夹语义解读与未命名工序回退 |
-| `desktop/src/hooks/useJobs.test.tsx` | 3：轮询 settled、读取失败重试、runningCount 与 activeCount 区分 |
+| `desktop/src/components/TaskCenter.test.tsx` | 33：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、单卡删除/取消/Escape 优先级/一次只确认一张卡、同条目多任务分组删除与遇错中止、顶部清空按钮禁用态与确认弹窗/活跃警告/Escape/遮罩关闭、模态窗默认最新任务/切换缓存/Escape/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃；正式中文阶段名/当前工序/任务类型、文件夹语义解读与未命名工序回退 |
+| `desktop/src/hooks/useJobs.test.tsx` | 8：轮询 settled、读取失败重试、runningCount 与 activeCount 区分、`deleteJob` 与 `clearJobs` 成功刷新队列/计数及失败保留错误并重抛 |
 | `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、模型读取失败隔离、保存后使用核心视图、模型保存成功/失败/保存中抑制、失败与重试、迟到读取失效 |
 | `desktop/src/components/ItemDetail.test.tsx` | 32：文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”）、分类/标签纠错；密码显示（`hasSecret` 门控、明文与复制、剪贴板不可用提示、`vi.useFakeTimers()` 驱动 30 秒自动隐藏、切换条目/卸载清理定时器、`secret_store_error` 三种 `reason` 文案与兜底、明文不写 `localStorage`/console/DOM 属性）；云策略（normal 切换并回填、密码条目允许切换描述云策略并说明密码绝不上传、private 禁用、`revision_conflict` 保留选择、其它失败回退） |
 | `desktop/src/floating/FloatingBall.test.tsx` | 7：点击磁贴唤起主窗口、双面片磁贴（SVG 前片 + 后片 + 磁贴底，无画布）渲染且无旧快速收入入口、按下 `is-pulled`、鼠标悬浮张开 / 移开合并、文件拖入张开并提示「松开收入」且拖离后合并、文件拖放收入计数、磁贴背景色读桌面浮窗自己的设置且与应用内图标互不影响 |
@@ -277,10 +279,9 @@
 | `desktop/src/lib/iconSettings.test.ts` | 7：五种背景色与两处图标及默认值、调色板、读取不写存储、非法值与损坏存储回退、只改指定的一处并写入存储、恢复默认清键、本窗口更新与其它窗口 `storage` 事件后订阅者重新渲染 |
 | `desktop/src/components/settings/IconSettingsSection.test.tsx` | 5：未激活不渲染、两处各五个单选且默认墨色（徽标「默认设置」、恢复默认禁用、两个实时预览）、改应用内不影响浮窗并立即写入本机偏好、恢复默认两处回墨色、完成按钮回调关闭 |
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
-| `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
-| `desktop/src/bridge/MockDesktopBridge.test.ts` | 50：内存收入/搜索、文件夹名称/路径/excerpt 查询与 limit、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（缺省 `normal + cloud_allowed` 不硬编码标签、显式 `local_only` 可选、`private + cloud_allowed` 拒绝、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存）；同轮历史两种写入顺序均只一条、保留点击/置顶/session 且不同 Agent session 不互并 |
-| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 27：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传）；记忆七命令的 command 名与参数（`update_memory_settings`/`memory_request_confirmation`/`memory_clear_behavior_history`/`memory_feedback` 的 `{ input }`、`memory_find` 缺省 `{ limit: null, cursor: null }`、`memory_read` 的 `{ reference }`（省略 offset）与 `{ reference, offset }` 翻页）、`memory_confirmation_required` 透传，以及 `agentAsk`/`agentStart` 透传 `confirmedTools`、缺省时不新增字段 |
+| `desktop/src/bridge/MockDesktopBridge.test.ts` | 50：内存收入/搜索、文件夹名称/路径/excerpt 查询与 limit、分类派生与类别过滤、叙事分页/反查/删除清理、任务单条删除（含 `job_not_found`/`validation_error`）与全部清空（不影响条目库）、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（缺省 `normal + cloud_allowed` 不硬编码标签、显式 `local_only` 可选、`private + cloud_allowed` 拒绝、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存）；同轮历史两种写入顺序均只一条、保留点击/置顶/session 且不同 Agent session 不互并 |
+| `desktop/src/bridge/TauriDesktopBridge.test.ts` | 32：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、`delete_job`/`clear_jobs` invoke 参数（`{ jobId }` / `{}`）与 `job_not_found`/`validation_error` 透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传）；记忆七命令的 command 名与参数（`update_memory_settings`/`memory_request_confirmation`/`memory_clear_behavior_history`/`memory_feedback` 的 `{ input }`、`memory_find` 缺省 `{ limit: null, cursor: null }`、`memory_read` 的 `{ reference }`（省略 offset）与 `{ reference, offset }` 翻页）、`memory_confirmation_required` 透传，以及 `agentAsk`/`agentStart` 透传 `confirmedTools`、缺省时不新增字段 |
 
 2026-12-09 思考强度与正式中文名验证：`npm test` **41 文件 / 464 passed / 0 failed**、`npm run typecheck` exit 0；新增 ModelProvidersPanel 思考强度保存/探测/回填/预设默认值与 TaskCenter 中文阶段名、当前工序、任务类型及未知工序回退覆盖。真实 Tauri WebView2 视觉与真实模型档位支持未验收。
 
@@ -295,6 +296,10 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-10（任务中心清空全部与任务卡片删除）：接入 `iw-core` 生成的 **147 个** ts-rs 类型（新增 `ClearJobsResult.ts`、`DeleteJobResult.ts`），同步 `DesktopBridge` / `TauriDesktopBridge` / `MockDesktopBridge` / `bridgeStub`、`TauriDesktopBridge.test.ts` / `MockDesktopBridge.test.ts` 与 `commandContract.test.ts`（90 → **92** 命令三方一致校验）。`useJobs` 新增 `deleteJob` 与 `clearJobs`（成功即刷新任务与计数，失败保留错误信息并重抛）；`TaskGroupCard` 新增「删除」按钮与就地「取消 / 确认删除」内联确认（替换 `.task-actions`，避免活跃卡片同时渲染两个「取消」按钮）；`TaskCenter` 顶部新增「清空」按钮（无任务或操作中禁用）与「清空全部任务？」确认弹窗（存在活跃任务时展示警告），对同一条目卡片内的 `group.jobs` 按顺序调用 `onDelete` 并在遇错时立即中止，Escape 按「清空确认弹窗 → 详情模态窗 → 卡片内联删除确认 → 任务中心」分层关闭；`App.tsx` 与 `styles/task-center.css` 同步接线和样式，`TaskDetailsModal` 保持只读。涉及 `desktop/src/{bridge/{generated/**,DesktopBridge,TauriDesktopBridge,TauriDesktopBridge.test,MockDesktopBridge,MockDesktopBridge.test,commandContract.test}.ts,test/bridgeStub.ts,hooks/useJobs.{ts,test.tsx},components/{TaskCenter.{tsx,test.tsx},task-center/TaskGroupCard.tsx},app/App.tsx,styles/task-center.css}`；验证：`npm test` **41 文件 / 469 passed / 0 failed**（含 `TaskCenter.test.tsx` 33、`useJobs.test.tsx` 8、`TauriDesktopBridge.test.ts` 32、`MockDesktopBridge.test.ts` 50、`commandContract.test.ts` 2）、`npm run typecheck` 与 `npm run build` exit 0；真实 Windows WebView2 中与运行中后台 worker 联动清空/删除待实机验收。
+
+- 2026-12-10（桌面浮窗位置记忆）：桌面壳新增浮窗位置记忆（见 [`desktop-tauri.md`](desktop-tauri.md)），本机持久化并跨重启恢复浮窗坐标，前端 `FloatingBall` 与 `localStorage` 基线无改动。验证：前端 `npm test` **41 文件 / 464 passed / 0 failed**、`npm run typecheck` exit 0，桌面 Rust 见 `desktop-tauri.md`。
 
 - 2026-12-09（叙事工具 E2E 适配）：`desktop/e2e/fake-provider.mjs` 的 narrative 路由改为真实 OpenAI `submit_narratives` tool_call（字符串 arguments、`finish_reason=tool_calls`），content 仅供 harness 统计，生产叙事路径不读取文本；工具统计和既有场景契约不变。验证：`node --check desktop/e2e/fake-provider.mjs`、前端 **41 文件 / 464 passed**、typecheck/build 与桌面 Rust **45 passed**。
 

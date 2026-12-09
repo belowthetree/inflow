@@ -16,11 +16,11 @@
 | 路径 | 作用 |
 | --- | --- |
 | `src/models.rs` | `Job`/`JobParts`/`EnqueueResult`/`JobCounts`/`JobListQuery` 与 subject、数值、时间校验 |
-| `src/repository.rs` | jobs 参数化 SQL、条件状态更新、行映射、六状态聚合、`next_due_retry_at` 与 `peek_next_ready_priority` |
-| `src/queue.rs` | `JobQueue`：入队、领取、租约、重试、取消、恢复、到期重试与队首优先级探测及事务边界 |
+| `src/repository.rs` | jobs 参数化 SQL、条件状态更新、物理单条/全部删除、行映射、六状态聚合、`next_due_retry_at` 与 `peek_next_ready_priority` |
+| `src/queue.rs` | `JobQueue`：入队、领取、租约、重试、取消、单条删除/全部清空、恢复、到期重试与队首优先级探测及事务边界 |
 | `src/locks.rs` | `ProcessLock`：命名锁、过期接管、fencing token、续期/释放 |
 | `src/worker.rs` | `JobHandler`/`HandlerRegistry`/`WorkerWakeup`/`JobExecutionHook`/`Worker`/`WorkerPool` 与配置（默认 30s 自适应空闲上限） |
-| `tests/queue.rs` | 31 个队列集成测试 |
+| `tests/queue.rs` | 33 个队列集成测试 |
 | `tests/locks.rs` | 14 个命名锁测试 |
 | `tests/worker.rs` | 17 个 handler/worker/pool 与事件唤醒测试 |
 | `tests/concurrent.rs` | 3 个真实多进程与 kill 恢复测试 |
@@ -37,6 +37,7 @@
 - `fail` 按 retryable 与 attempts 决定 retry_wait/failed，指数封顶 16、延迟封顶 max；错误码小写校验，消息 NUL→空格、trim、空→None、超长按 999 字+`…` 截断。
 - `reclaim_expired_leases` 仅处理过期 running：耗尽→failed，否则→retry_wait 且立即到期，固定 `lease_expired`。
 - `JobListQuery` 支持 status/item/job_type/subject_type 与 limit/offset；`JobCounts` 一次聚合返回六状态精确计数。
+- `JobQueue::delete(job_id)` 与 `JobQueue::clear_all()`（对应 `repository::{delete_by_id, delete_all}`）物理删除单条任务或清空全部任务，覆盖全部六种状态；单条删除不存在时返回 `job_not_found`，全部清空返回实际删除行数，依赖 SQLite `ON DELETE CASCADE` 自动清理流水线执行与日志记录；在途 handler 提交前在事务内复核任务仍存在，被删除时安全中止，不留下半成品状态。
 
 ### 命名锁
 
@@ -77,15 +78,17 @@
 | 范围 | 数量 | 覆盖 |
 | --- | ---: | --- |
 | models 内联 | 7 | subject、文本/数值/时间、查询、六状态 |
-| `tests/queue.rs` | 31 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争/active item job 检测 |
+| `tests/queue.rs` | 33 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争/active item job 检测/单条删除与全部清空 |
 | `tests/locks.rs` | 14 | 首锁、拒绝、续期、接管、旧 owner 失效、Drop、边界、并发唯一赢家 |
 | `tests/worker.rs` | 17 | handler 映射、进度/取消/panic、run、pool 配置、第二 pool、实际两 loop、长空闲休眠期间 `WorkerWakeup` 即时唤醒 |
 | `tests/concurrent.rs` | 3 | 两独立子进程 20 job 各一次；handler 内 kill 后 reclaim 完成；持锁 pool kill 后 token=2 接管 |
-| 合计 | **72** | **72 passed / 0 failed / 0 ignored**（2026-12-08 复跑） |
+| 合计 | **74** | **74 passed / 0 failed / 0 ignored**（2026-12-10 复跑） |
 
 全 workspace 2026-11-30 **1605 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过（含多进程子进程重复输出 3 条既有口径）。
 
 ## 变更记录
+
+- 2026-12-10（单条删除与全部清空任务）：`repository.rs` 新增 `delete_by_id(tx, job_id) -> Result<bool>` 与 `delete_all(tx) -> Result<u64>`，`queue.rs` 新增 `JobQueue::delete(job_id)`（未知返回 `job_not_found`）与 `JobQueue::clear_all()`，支持删除/清空全部六种状态（由外键 `ON DELETE CASCADE` 级联清理流水线表，在途 handler 提交前复核任务存在）。`tests/queue.rs` 新增 `delete_removes_single_job_across_statuses_and_rejects_missing` 与 `clear_all_deletes_every_status_and_persists_zero_counts`。涉及 `crates/iw-jobs/{src/{repository,queue}.rs,tests/queue.rs}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p iw-jobs --all-targets --locked -- -D warnings` 0 警告、`cargo test -p iw-jobs --locked` **74 passed / 0 failed / 0 ignored**（lib 7 + concurrent 3 + locks 14 + queue 33 + worker 17）。
 
 - 2026-12-08（事件驱动唤醒与节能执行钩子）：消除 `WorkerPool` 历史固定 500ms 空闲轮询。`repository.rs` / `queue.rs` 新增 `next_due_retry_at` 与 `peek_next_ready_priority`；`worker.rs` 将默认空闲上限改为 `DEFAULT_IDLE_POLL_CAP = 30s`、新增代数计数 `WorkerWakeup`（`Condvar` 即时唤醒，绝不漏唤醒）与 `JobExecutionHook`（`defer_before_claim` / `before_job` RAII 守卫 / `after_job`）及 `WorkerPool::start_with_hooks`，供 `iw-core` 接入 Win32 EcoQoS、前台让路与 `dirty_while_running` 回环；`tests/worker.rs` 新增 `event_driven_wakeup_executes_job_immediately_during_long_idle_sleep`。涉及 `crates/iw-jobs/{src/{repository,queue,worker,lib}.rs,tests/worker.rs}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-jobs --all-targets -- -D warnings` 0 警告、`cargo test -p iw-jobs` **72 passed / 0 failed**（lib 7 + concurrent 3 + locks 14 + queue 31 + worker 17）。
 

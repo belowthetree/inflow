@@ -20,10 +20,12 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  ClearJobsResult,
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
   CloudPolicy,
   DeleteItemResult,
+  DeleteJobResult,
   DeleteSearchHistoryResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
@@ -1946,6 +1948,17 @@ export class MockDesktopBridge implements DesktopBridge {
       "浏览器预览没有后台任务。",
       "not_found",
     );
+  }
+
+  async deleteJob(_jobId: string): Promise<DeleteJobResult> {
+    throw new DesktopBridgeError(
+      "浏览器预览没有后台任务。",
+      "not_found",
+    );
+  }
+
+  async clearJobs(): Promise<ClearJobsResult> {
+    return { clearedCount: 0 };
   }
 
   async getJobDetails(_jobId: string): Promise<JobDetails> {

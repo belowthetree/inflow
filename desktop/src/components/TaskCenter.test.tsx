@@ -204,6 +204,8 @@ function centerProps(
     onRefresh: vi.fn(),
     onRetry: vi.fn().mockResolvedValue(undefined),
     onCancel: vi.fn().mockResolvedValue(undefined),
+    onDelete: vi.fn().mockResolvedValue(undefined),
+    onClear: vi.fn().mockResolvedValue(undefined),
     onOpenItem: vi.fn(),
     onLoadDetails: vi
       .fn<(jobId: string) => Promise<JobDetails>>()
@@ -1205,5 +1207,153 @@ describe("TaskCenter", () => {
       ).not.toBeInTheDocument(),
     );
     expect(screen.queryByText("季度报告与预算")).not.toBeInTheDocument();
+  });
+
+  it("单个任务卡片删除需行内确认，支持取消与 Escape 退出且同一时刻只确认一张卡片", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi
+      .fn<(jobId: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const first = job({ id: "job-1", itemId: ITEM_ID, itemTitle: "文档一.pdf" });
+    const second = job({
+      id: "job-2",
+      itemId: OTHER_ITEM_ID,
+      itemTitle: "文档二.pdf",
+    });
+
+    renderCenter({
+      jobs: [first, second],
+      counts: { ...emptyCounts, running: 2 },
+      onDelete,
+    });
+
+    const cards = screen.getAllByTestId("task-row");
+    await user.click(within(cards[0]!).getByRole("button", { name: "删除" }));
+    expect(within(cards[0]!).getByText("删除此任务？")).toBeInTheDocument();
+    expect(
+      within(cards[0]!).getByRole("button", { name: "确认删除" }),
+    ).toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    // 切换到另一张卡片确认删除，第一张自动退出确认态。
+    await user.click(within(cards[1]!).getByRole("button", { name: "删除" }));
+    expect(within(cards[0]!).queryByText("删除此任务？")).not.toBeInTheDocument();
+    expect(within(cards[1]!).getByText("删除此任务？")).toBeInTheDocument();
+
+    // 按 Escape 仅取消卡片行内确认，任务中心保持打开。
+    await user.keyboard("{Escape}");
+    expect(within(cards[1]!).queryByText("删除此任务？")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
+
+    // 再次点击删除并点取消，也不触发 onDelete。
+    await user.click(within(cards[0]!).getByRole("button", { name: "删除" }));
+    await user.click(within(cards[0]!).getByRole("button", { name: "取消" }));
+    expect(within(cards[0]!).queryByText("删除此任务？")).not.toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    // 确认删除后按 id 调用 onDelete 并退出确认态。
+    await user.click(within(cards[0]!).getByRole("button", { name: "删除" }));
+    await user.click(within(cards[0]!).getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(1));
+    expect(onDelete).toHaveBeenCalledWith("job-1");
+  });
+
+  it("删除聚合多任务卡片按顺序删除组内全部任务，任一失败立即中止", async () => {
+    const user = userEvent.setup();
+    const { parse, embed, pipeline } = groupedJobs();
+    const onDelete = vi
+      .fn<(jobId: string) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("删除失败"));
+
+    renderCenter({
+      jobs: [parse, embed, pipeline],
+      counts: { ...emptyCounts, running: 1, succeeded: 2 },
+      onDelete,
+    });
+
+    const card = screen.getByTestId("task-row");
+    await user.click(within(card).getByRole("button", { name: "删除" }));
+    expect(within(card).getByText("删除这 3 个任务？")).toBeInTheDocument();
+
+    await user.click(within(card).getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(2));
+    expect(onDelete.mock.calls.map(([jobId]) => jobId)).toEqual([
+      "job-pipeline",
+      "job-embed",
+    ]);
+    await waitFor(() =>
+      expect(within(card).queryByText("删除这 3 个任务？")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("清空按钮在无任务时禁用，有任务或计数时可弹出确认窗并在确认后调用 onClear", async () => {
+    const user = userEvent.setup();
+    const onClear = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+
+    const { unmount } = render(
+      <TaskCenter {...centerProps({ jobs: [], counts: { ...zeroCounts }, onClear })} />,
+    );
+    expect(screen.getByRole("button", { name: "清空" })).toBeDisabled();
+    unmount();
+
+    const props = renderCenter({
+      jobs: [job({ status: "running" })],
+      counts: { ...zeroCounts, running: 1 },
+      onClear,
+    });
+
+    const clearBtn = screen.getByRole("button", { name: "清空" });
+    expect(clearBtn).toBeEnabled();
+    await user.click(clearBtn);
+
+    const confirmDialog = screen.getByRole("dialog", { name: "清空全部任务？" });
+    expect(confirmDialog).toBeInTheDocument();
+    expect(
+      within(confirmDialog).getByText(/当前仍有 1 个排队或进行中的任务/),
+    ).toBeInTheDocument();
+    expect(onClear).not.toHaveBeenCalled();
+
+    // Escape 只关闭清空确认框，不关闭任务中心。
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "清空全部任务？" }),
+    ).not.toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
+
+    // 点击遮罩也不关闭任务中心，只关闭确认框。
+    await user.click(clearBtn);
+    await user.click(screen.getByTestId("task-clear-backdrop"));
+    expect(
+      screen.queryByRole("dialog", { name: "清空全部任务？" }),
+    ).not.toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "任务中心" })).toBeInTheDocument();
+
+    // 点击取消关闭确认框。
+    await user.click(clearBtn);
+    await user.click(
+      within(screen.getByRole("dialog", { name: "清空全部任务？" })).getByRole(
+        "button",
+        { name: "取消" },
+      ),
+    );
+    expect(onClear).not.toHaveBeenCalled();
+
+    // 确认清空后调用 onClear 一次并关闭确认框。
+    await user.click(clearBtn);
+    await user.click(
+      within(screen.getByRole("dialog", { name: "清空全部任务？" })).getByRole(
+        "button",
+        { name: "确认清空" },
+      ),
+    );
+    await waitFor(() => expect(onClear).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "清空全部任务？" }),
+      ).not.toBeInTheDocument(),
+    );
   });
 });

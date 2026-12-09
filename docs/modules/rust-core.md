@@ -2,13 +2,13 @@
 
 > 桌面契约：[`../desktop-contract.md`](../desktop-contract.md)
 > 覆盖代码：`crates/iw-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付；2026-12-08 落地外部文件/文件夹实时监控与节能引擎（`src/watch/`）及条目手动重新分析用例（`reanalyze_item`）**：支持按条目类型（文件夹 `analyze_folder` / 文件 `parse_document` / 文本·URL·密码描述 `embed_document` + `process_pipeline`）触发重解析与下游嵌入/流水线重跑并复用已有活跃任务，桌面契约升至 **90 command（82 数据 + 8 纯窗口）**，生成 **145 个 TS 文件**（144 类型 + `index.ts`）。
+> 状态：**M1.5–M7 已交付；2026-12-10 新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）用例**：在既有外部监控、条目手动重新分析等能力基础上，支持删除单条或清空全部六种状态的后台任务并级联清理流水线记录而不触碰条目库与记忆，桌面契约升至 **92 command（84 数据 + 8 纯窗口）**，生成 **147 个 TS 文件**（146 类型 + `index.ts`）。
 
 ## 职责与边界
 
 `iw-core` 是 Rust 业务用例的唯一 facade：组合数据目录、数据库、仓储与索引，向 Tauri/CLI/MCP 提供应用能力并定义 wire DTO。UI 不获得 `Db`、Repository 或连接，不得绕过 facade 写库。
 
-- 当前公开用例：`open`、`data_dir`、`capture_text`、`capture_url`、`capture_file`、`capture_secret` / `update_secret` / `reveal_secret`、`process_jobs`、`list`、`search`、`get_item`、`update_item`，`search_hybrid`、`semantic_entity_search`、`ask`、`rag_settings`、`update_rag_settings`、`rag_status`、`vector_index_status`、`rebuild_vector_index`、`model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、whisper 模型状态/下载/取消/导入/指定路径，Agent facade（`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`agent_audit`、`list_agent_sessions`、`get_agent_session`），任务 facade（`list_jobs`、`job_counts`、`cancel_job`、`retry_job`）、索引/管理 facade 与桌面 `desktop_*` 适配层，以及 `shutdown`。
+- 当前公开用例：`open`、`data_dir`、`capture_text`、`capture_url`、`capture_file`、`capture_secret` / `update_secret` / `reveal_secret`、`process_jobs`、`list`、`search`、`get_item`、`update_item`，`search_hybrid`、`semantic_entity_search`、`ask`、`rag_settings`、`update_rag_settings`、`rag_status`、`vector_index_status`、`rebuild_vector_index`、`model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model`、whisper 模型状态/下载/取消/导入/指定路径，Agent facade（`agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`agent_audit`、`list_agent_sessions`、`get_agent_session`），任务 facade（`list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`delete_job`、`clear_jobs`）、索引/管理 facade 与桌面 `desktop_*` 适配层，以及 `shutdown`。
 - `iw-core` re-export `ErrorCode`/`IwError`/`Result` 与 `AgentMode`/`AnswerMode`/`SearchMode`/`SearchFilters`，调用方无需直接依赖 `iw-domain`/`iw-rag`/`iw-agent` 的契约类型；错误保持 `{"code","message","details"}` 与稳定领域码。
 - 暂驻本 crate 的结构分块与文本分类已在 M3 移入 `iw-parsing`；`iw-core::text` 仅保留 M1.5 测试兼容 re-export，生产路径使用 `TextChunker`/`classify_text`/`classify_item`，算法版本仍为 `1`。
 - 本文件不覆盖 `iw-storage` 的持久化原语（见 [`rust-storage.md`](rust-storage.md)）；Agent 策略/工具/运行注册表/历史仓储本体见 [`rust-agent.md`](rust-agent.md)，本文件只描述 core 的组合与 facade。
@@ -27,8 +27,8 @@
 | `crates/iw-core/src/asset_preview.rs` | 受控本机资产与 3D 快照解析（`resolve_local_asset` / `resolve_folder_entry_asset` / `resolve_item_snapshot`，UUID / 软删 / 归属 / MIME 白名单拒绝 SVG·HTML·JS）、480px JPEG 原子缩略图缓存（`<data>/cache/thumbs/`，魔数格式探测兼容无扩展名 `ObjectStore` 文件）、字节 Range 读取与 `apply_item_snapshots` 映射 |
 | `crates/iw-core/src/presentation.rs` | `CorePresentationPort`：Track A 结构块校验与 SQLite 单快照水合（含 `snapshotPreview` / `modelSummary`、自动过滤幻觉/软删条目、永不漏密）、Track B 64 KiB 上限与静态安全检查、`build_fallback_presentation` |
 | `crates/iw-core/src/watch/` | 外部文件与文件夹实时监控及节能引擎：`settings.rs`（`app_metadata["watch_settings"]` v1 读写/校验与目标启用判定）、`platform.rs`（`PowerMonitor`/`SystemPowerMonitor` 动态 `powrprof.dll` `DEVICE_NOTIFY_CALLBACK` 电源监听、Win32 `EcoQosGuard`、OneDrive 占位符属性检测、`GetDriveTypeW`、写锁探针）、`filter.rs`（自写免疫、临时/交换/Office 8hex 文件与敏感红线、文件夹相对子路径忽略目录过滤）、`router.rs`（嵌套目录去重、单文件父目录合并、64 句柄与 500 条目上限）、`debounce.rs`（自适应防抖、风暴升窗、热点指数退避）、`service.rs`（`WatchService`、`WatchJobHook`、`reconcile_targets_once`、外部文件/文件夹同步与 `dirty_while_running` 结算） |
-| `crates/iw-core/src/dto.rs` | 桌面 DTO 唯一 Rust 定义（含条目重分析 `ReanalyzeItemResult`、外部监控与节能 8 个 DTO、`LibraryItem.watchStatus`、`SnapshotPreviewMeta`、`Model3dSummary`、搜索历史、文件夹快照、`AssetPreviewMeta`、`AgentSearchContext` 与可选 `presentation`） |
-| `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出（145 文件）、barrel 与 checked-in 产物比对 |
+| `crates/iw-core/src/dto.rs` | 桌面 DTO 唯一 Rust 定义（含任务删除 `DeleteJobResult`/`ClearJobsResult`、条目重分析 `ReanalyzeItemResult`、外部监控与节能 8 个 DTO、`LibraryItem.watchStatus`、`SnapshotPreviewMeta`、`Model3dSummary`、搜索历史、文件夹快照、`AssetPreviewMeta`、`AgentSearchContext` 与可选 `presentation`） |
+| `crates/iw-core/src/export.rs`、`src/bin/export.rs` | 确定性 ts-rs 导出（147 文件）、barrel 与 checked-in 产物比对 |
 | `crates/iw-core/examples/cloud_live_setup.rs` | 实机 CLI/MCP 验收的隔离配置准备：只打开真实库的 scratch 副本，复制非秘密 provider 配置与加密 `secrets.json` 到全新合成库；捕获但不处理测试文件夹，实际云端处理交给 CLI |
 | `crates/iw-core/tests/reanalyze.rs` | 条目手动重新分析端到端集成测试（4 项）：文本/密码条目重排与活跃去重、引用文件现场修改与托管文件原子重解析不丢可见性、未变文件夹仍触发新嵌入与流水线、错误路径与人工分类锁保留 |
 | `crates/iw-core/tests/watch.rs` | 外部监控端到端集成测试（6 项）：设置持久化/校验、单条模式覆盖与 `watchStatus` 批量水合、对账重同步/无变化短路/外部删除不删条目、实时 `WatchService` 感知真实本机文件编辑 → `notify` → 防抖 → `WorkerWakeup` → `WorkerPool` → 重解析与 FTS 重索引 |
@@ -114,7 +114,7 @@
 - `CaptureTextInput`、`ItemSource`、`LibraryItem`、`CaptureTextResult`、`SearchItemsResult` 及领域字符串枚举由 ts-rs 生成 TypeScript。`DateTime<Utc>` 输出 string，计数使用 number，不生成 JSON 无法传输的 bigint。
 - category/format/location 在 None 时省略并生成 optional 属性，兼容既有 React/Mock；`SearchItemsResult.total` 是本页条数。
 - `iw-domain` 的 `ts-rs` feature 默认关闭，只有 `iw-core` 启用；domain 仍零 I/O。
-- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **145 个 TypeScript binding 文件**（144 个类型 + `index.ts`），包含条目重分析 `ReanalyzeItemResult`、外部监控新增的 8 个类型（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`）、3D 快照类型及全部既有 DTO。也可附加一个显式输出目录（如 `target/ts-generated`），供受限 Windows 环境先写 `target/` 再发布；导出测试逐字节比对 145 个 checked-in 产物一致。
+- 默认导出命令：`cargo run -p iw-core --bin export`，输出 `desktop/src/bridge/generated/`。当前 **147 个 TypeScript binding 文件**（146 个类型 + `index.ts`），包含任务删除 `DeleteJobResult`/`ClearJobsResult`、条目重分析 `ReanalyzeItemResult`、外部监控新增的 8 个类型（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`）、3D 快照类型及全部既有 DTO。也可附加一个显式输出目录（如 `target/ts-generated`），供受限 Windows 环境先写 `target/` 再发布；导出测试逐字节比对 147 个 checked-in 产物一致。
 - 导出保留目标目录、只清理 `.ts` 文件；测试在两个临时目录真实生成，检查确定性、关键形状、无 `any`、无陈旧/多余产物，并逐字比对 checked-in 文件。
 
 ## 不变量与安全约束
@@ -163,12 +163,14 @@
 | 云策略不变量 | `crates/iw-core/tests/cloud_policy.rs` | 4：普通 text/url/file 缺省 `cloud_allowed`、显式 `local_only` 读回与 `private` 缺省 `local_only`；四种收入 `private + cloud_allowed` 逐字契约错误与八表零写入 / 文件无孤儿对象；`update_item` private 拒绝（revision 不变）/ normal 允许；`private_local_only_v1` 迁移（含软删行、normal 不变、标记、幂等、revision / 时间戳不变、零任务） |
 | 手动重新分析 | `crates/iw-core/tests/reanalyze.rs` | 4：文本与密码条目入队嵌入+流水线及活跃任务去重（`already_active=true`）、引用文件原址编辑与托管文件原子重解析不丢检索可见性、未变动文件夹强制重跑嵌入+流水线、非法/缺失/软删拒绝与人工分类锁保留 |
 | 外部监控 | `crates/iw-core/src/watch/` 内联 + `tests/watch.rs` | 内联 9 + 集成 6：路由句柄合并与嵌套去重、L1 过滤与相对路径忽略目录作用域、防抖/风暴升窗/热点冷却、设置读写/校验、单条 `watchMode` 覆盖与 `watchStatus` 批量水合、对账与外部删除零破坏、真实文件系统编辑 → `WatchService` → `WorkerWakeup` → `WorkerPool` → 重解析与 FTS 闭环 |
-| 桌面 facade | `crates/iw-core/tests/desktop.rs` | 26：HybridSearchHit 严格冻结 19 个当前键并核对新增字段值；条目详情/任务/Worker 生命周期/Agent 与历史/模型与解析设置/存储定位/软删/关联/混合检索/实体检索/纠错，保险箱三条 facade（`desktop_capture_secret` 成功路径与 DTO 不含明文、`desktop_update_secret` 描述/密钥两条路径 + `revision_conflict` + `item_not_found` + `validation_error(patch)`、`desktop_reveal_secret` 成功 + `secret_store_error(reason=no_secret)`）与三个密码 DTO 的 `Debug` 脱敏，以及 T5.5a 六条记忆 facade（设置投影/合并/空补丁、两步清除与令牌一次性、`memory_find` 的 12 字段投影与分页/limit 校验、`memory_read` 的当前/保留版本与 `current`、`memory_feedback` 的确认/固定/版本冲突/未知动作、`agent_ask`/`agent_start` 的 `confirmedTools` 白名单与去重）；Search-First 用例另断言同轮 instant→Agent 在真实 SQLite 中仅一行并保留 session/点击/置顶 |
+| 桌面 facade | `crates/iw-core/tests/desktop.rs` | 27：HybridSearchHit 严格冻结 19 个当前键并核对新增字段值；新增 `desktop_delete_job`/`desktop_clear_jobs` 清理全部状态任务与级联流水线表且保留条目库/记忆、校验非法/未知 id；条目详情/任务/Worker 生命周期/Agent 与历史/模型与解析设置/存储定位/软删/关联/混合检索/实体检索/纠错，保险箱三条 facade（`desktop_capture_secret` 成功路径与 DTO 不含明文、`desktop_update_secret` 描述/密钥两条路径 + `revision_conflict` + `item_not_found` + `validation_error(patch)`、`desktop_reveal_secret` 成功 + `secret_store_error(reason=no_secret)`）与三个密码 DTO 的 `Debug` 脱敏，以及 T5.5a 六条记忆 facade（设置投影/合并/空补丁、两步清除与令牌一次性、`memory_find` 的 12 字段投影与分页/limit 校验、`memory_read` 的当前/保留版本与 `current`、`memory_feedback` 的确认/固定/版本冲突/未知动作、`agent_ask`/`agent_start` 的 `confirmedTools` 白名单与去重）；Search-First 用例另断言同轮 instant→Agent 在真实 SQLite 中仅一行并保留 session/点击/置顶 |
 | 全仓门禁 | `scripts/check.cmd` | 2026-12-05（M5 收口）rustfmt 与 clippy `-D warnings` 通过，120 条 `test result: ok` 朴素求和 workspace **1993 passed / 0 failed / 4 ignored**（ignored 为四个 opt-in 运行器）；桌面 Rust **30 passed**、前端 **27 文件 / 367 passed** + typecheck、真实 WebView E2E **8/8 场景** |
 
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-10（后台任务单条删除与全部清空用例）：`admin.rs` 新增 `IwCore::delete_job(raw_job_id) -> Result<()>` 与 `IwCore::clear_jobs() -> Result<u64>`（覆盖全部六种状态，依赖外键 `ON DELETE CASCADE` 清理流水线执行与日志，不触碰条目库与记忆）；`dto.rs` 新增 `DeleteJobResult { jobId }` 与 `ClearJobsResult { #[ts(type = "number")] clearedCount }`；`desktop.rs` 新增 `desktop_delete_job` 与 `desktop_clear_jobs`；`export.rs` 导出两个新 DTO 并增 TS 形状断言（generated 增至 **147 文件** = 146 类型 + `index.ts`）；`tests/desktop.rs` 新增单条删除/清空级联流水线且保留条目与错误校验回归。涉及 `crates/iw-core/{src/{admin,desktop,dto,export}.rs,tests/desktop.rs}`、`desktop/src/bridge/generated/{ClearJobsResult,DeleteJobResult,index}.ts`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p iw-core --all-targets --locked -- -D warnings` 0 警告、`cargo test -p iw-core --lib export --locked` **2 passed**、`--test export_contract --locked` **1 passed**、`--test desktop --locked` **27 passed**。
 
 - 2026-12-09（叙事工具 scripted 集成）：核心测试 scripted server 的叙事路由改为真实 OpenAI `submit_narratives` tool_call（`content=null`、字符串 arguments、`finish_reason=tool_calls`）；手工 Agent 语义证据 fixture 同步工具化并新增工具声明断言，质量门第三个受控工具加入白名单，其它工具仍严格为 0。验证：pipeline **170 passed**、CLI/MCP **69 passed**、workspace **127 suites / 2097 passed / 0 failed / 5 ignored**，目标 core Agent 语义证据集成通过。
 

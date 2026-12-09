@@ -2,12 +2,12 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 82 个数据 command + 8 个纯窗口 command（共 90 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；`commands/library.rs` 新增条目手动重新分析命令 `reanalyze_item`，同步 **145 个** ts-rs 生成类型（含 `ReanalyzeItemResult`）。
+> 状态：**桌面 84 个数据 command + 8 个纯窗口 command（共 92 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-10）**；`commands/jobs.rs` 新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）命令，同步 **147 个** ts-rs 生成类型（含 `DeleteJobResult`、`ClearJobsResult`）。
 
 ## 职责与边界
 
 - 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
-- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 63 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
+- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 92 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
 - 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
 - DTO 唯一来源是 `crates/iw-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
@@ -15,16 +15,17 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` 装配、`iw-asset` 异步协议注册、90 个 command 注册、失焦/关闭处理与退出时热键/Agent/Worker 清理 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`iw-asset` 异步协议注册、92 个 command 注册、窗口移动/失焦/关闭处理与退出时浮窗位置/热键/Agent/Worker 清理 |
+| `desktop/src-tauri/src/floating.rs` | 桌面浮窗位置记忆控制器：`<app_config_dir>/floating-window.json` 原子读写、启动显窗前多屏/DPI 工作区钳制恢复（不覆盖断屏前多屏坐标）、拖动 250ms 后台防抖写盘与退出同步刷盘 |
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
-| `desktop/src-tauri/src/commands/**` | 90 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/commands/**` | 92 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
-| `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
+| `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球（初始隐藏待定位后显窗）、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
 | `desktop/src-tauri/build.rs` | Tauri 构建脚本；dev/test 在打包输入未暂存时隐去安装包资源，release 严格校验 |
 | `scripts/prepare-tauri-bundle.ps1` | 打包前暂存真实 `infoworld`/`pdfium.dll`/`DirectML.dll`（1.15+，可选真实 `whisper-cli`），缺必需资源即失败 |
 | `crates/iw-core/src/dto.rs`、`desktop` feature | 全部 wire DTO 与 ts-rs 导出 |
@@ -42,14 +43,14 @@
 
 ### Command 清单
 
-90 个 command = 82 个数据 + 8 个纯窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+92 个 command = 84 个数据 + 8 个纯窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
 | 收入 | `capture_text`、`capture_file`、`capture_path`、`capture_folder`、`capture_secret` |
 | 列表/搜索/分类/详情 | `search_items`、`list_categories`、`get_item`、`delete_item`、`reanalyze_item`、`update_item`、`update_secret`、`reveal_secret`、`relations_for_item` |
 | 语义层检索 | `search_hybrid`、`semantic_entity_search` |
-| 任务中心与叙事 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`get_job_details`、`narratives_for_item`、`list_narratives` |
+| 任务中心与叙事 | `list_jobs`、`job_counts`、`cancel_job`、`retry_job`、`delete_job`、`clear_jobs`、`get_job_details`、`narratives_for_item`、`list_narratives` |
 | 流水线设置 | `get_pipeline_settings`、`update_pipeline_settings`、`get_pipeline_model`、`update_pipeline_model` |
 | Agent | `agent_ask`、`agent_start`、`agent_events`、`agent_cancel`、`list_agent_sessions`、`get_agent_session` |
 | 记忆 | `get_memory_settings`、`update_memory_settings`、`memory_request_confirmation`、`memory_clear_behavior_history`、`memory_find`、`memory_read`、`memory_feedback` |
@@ -75,6 +76,7 @@
 - `reveal_secret(itemId)`：`core.desktop_reveal_secret` 本地解密并返回 `RevealSecretResult { secret }`；这是**唯一返回明文的 command**（不写库、不记行为事件、不调模型），命令层不缓存、不记录、不写日志。非法 id → `validation_error`，缺失/已软删 → `item_not_found`，无密钥 → `secret_store_error(reason=no_secret)`，解密/密钥失败 → `secret_store_error(reason=decrypt_failed/key_unavailable)`。
 - `capture_file(path)` 固定 `enqueue_parse=true`，返回真实 parse job id，由桌面默认 Worker 处理。
 - `list_jobs` 默认 50、上限 200；`list_agent_sessions` 默认 30、上限 100。
+- `delete_job(jobId)` 与 `clear_jobs()`：各经单次 `run_core_blocking` 分别委托 `core.desktop_delete_job(&job_id)` 与 `core.desktop_clear_jobs()`，返回 `DeleteJobResult { jobId }` 与 `ClearJobsResult { clearedCount }`；支持全部六种状态并由 SQLite 外键级联清理流水线表、不触碰条目库与记忆，非法 UUID → `validation_error(field=job_id)`，未知 id → `job_not_found`，错误原样透传。
 - 记忆七命令都只做一次 `run_core_blocking`：`get_memory_settings` 返回五个可编辑字段；`update_memory_settings(input)` 转发部分补丁（全缺省 → `validation_error(field=settings)`）；`memory_request_confirmation(input)` 返回一次性 `{token, operation}`（audience 固定 `local`，未知操作 → `validation_error(field=operation)`）；`memory_clear_behavior_history(input)` 消费令牌并返回 `{clearedEvents, clearedDerivedDemands, keptEntries, occurredAt}`（令牌已用/过期 → `memory_confirmation_required`）；`memory_find(limit?, cursor?)` 缺省 20、1–100，只投影 12 个展示字段；`memory_read(reference, offset?)` 从 `offset`（缺省 0）读一页正文并返回 `{entry, content, current, nextOffset}`（`nextOffset` 为 null 表示读完）；`memory_feedback(input)` 返回更新后的摘要（过期版本 → `memory_revision_conflict`）。命令层不缓存、不记录令牌；`agent_ask` / `agent_start` 的 `confirmedTools` 都由核心校验（错误 `validation_error(field=confirmed_tools)`），确认写工具后流式运行同样可写、缺省/空数组仍只读。
 - 所有错误返回核心 `IwError {code,message,details}`；`run_core_blocking` 的 join 失败映射为不含路径的 `internal_error`，不把稳定码吞成通用错误。
 - 前端保留非空稳定码；只有空 code 回退 `core_error`、非结构化异常回退 `core_unavailable`。
@@ -84,6 +86,7 @@
 - `pick_files` / `pick_folder` 使用 Windows 原生文件/文件夹选择器，只返回用户显式选择的路径，不读取内容。
 - `open_main_window` 把悬浮球唤起的主窗口带到前台。
 - 全局快速搜索浮窗五条纯窗口命令：`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings`（均不触碰核心 `Arc<IwCore>`）；快捷键通过 `hotkey.rs` Win32 `RegisterHotKey` 线程监听并按光标所在屏 `rcWork` 中间偏上 18% 定位 `quick-search` 预热隐藏窗口，不唤起 `main`。
+- 桌面浮窗位置记忆（`floating.rs`）：`tauri.conf.json` 中 `floating` 初始 `visible: false`，`setup` 中 `FloatingWindowManager::start` 读取 `<app_config_dir>/floating-window.json`、按当前已连接显示器工作区（保留 10px 透明边距使 76×76 磁贴可贴边并优先回退主屏）及 DPI 钳制恢复外框坐标后再 `show()`（若 `main` 可见则保住主窗口焦点）；运行期监听 `WindowEvent::Moved`（忽略最小化哨兵坐标 `-30000` 及以下、隐藏/最小化状态与退出流程，且断屏启动钳制不立即覆盖磁盘上的多屏原坐标），250ms 防抖在 `iw-floating-pos` 后台线程原子落盘，并在 `RunEvent::Exit` 同步刷盘；不新增 command、权限或核心依赖。
 
 ### 打包与运行时资源（M8 T2）
 
@@ -118,10 +121,11 @@
 | --- | --- |
 | `support::support_tests`（8） | 阻塞池成功/错误透传、panic → 无路径 internal_error、查询限幅与分类路由、标签与四条路径的组合（`None`/空数组逐字不变、两标签 AND、大小写不敏感、校验错误）、关键词 + 标签走混合检索并按 itemId 去重、文件收入、Worker/Agent 关闭 |
 | `commands::library::library_tests`（8） | 分类计数与软删除、手动重新分析（入队、活跃去重与稳定错误码透传）、混合检索命中与 limit/mode/时间戳错误、实体检索页与 `kind`/`limit` 错误、纠错的字段写回与 `revision_conflict`、关联读（真实流水线派生关系、对端标题、反向读、错误/空结果）、密码命令（收入 → 只换密钥不 bump revision → 解密明文只在返回值 → `revision_conflict` / `secret_store_error(reason=no_secret)`）（全部经 `run_core_blocking`） |
-| `commands::{jobs,pipeline}::*_tests`（4） | 叙事分页与流水线模型、任务详情投影、流水线设置读写；错误码透传 |
+| `commands::{jobs,pipeline}::*_tests`（5） | 叙事分页与流水线模型、任务详情投影、任务单条删除与全部清空往返及错误透传、流水线设置读写；错误码透传 |
 | `commands::window::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
+| `floating::tests`（6） | 浮窗位置配置原子读写/损坏与哨兵拒绝、单屏与贴边坐标保留、副屏与负坐标高 DPI、断屏/缩屏工作区钳制与同距主屏优先、任务栏避让、突发拖动防抖/忽略启动重复与哨兵/退出同步刷盘 |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（8） | 命令清单冻结为 90 个（82 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（9） | 命令清单冻结为 92 个（84 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/任务删除与清空/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -132,6 +136,10 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-10（后台任务单条删除与全部清空命令）：`commands/jobs.rs` 新增数据 command `delete_job(jobId: String) -> Result<DeleteJobResult, IwError>` 与 `clear_jobs() -> Result<ClearJobsResult, IwError>`（经单次 `run_core_blocking` 委托 `Arc<IwCore>::desktop_delete_job` / `desktop_clear_jobs` 并原样透传 `validation_error`/`job_not_found`），同步注册至 `lib.rs`（**92 = 84 数据 + 8 纯窗口**）；`tests/no_legacy_core.rs` 冻结清单 90 → 92（`DATA_COMMANDS` 82 → 84）并新增 `delete_and_clear_job_commands_forward_to_the_core`；`jobs_tests` 新增 `delete_and_clear_jobs_commands_run_through_blocking_pool_and_preserve_codes`。涉及 `desktop/src-tauri/{src/{lib,commands/jobs}.rs,tests/no_legacy_core.rs}`、`docs/desktop-contract.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **53 passed / 0 failed / 0 ignored**（lib 44 + `no_legacy_core` 9）。
+
+- 2026-12-10（桌面浮窗位置记忆）：新增 `src/floating.rs`（`FloatingWindowManager` 与多屏/DPI 工作区钳制、`<app_config_dir>/floating-window.json` 原子持久化、250ms 后台线程防抖写入与退出同步刷盘），`tauri.conf.json` 将 `floating` 窗口改为初始 `visible: false` 由 `setup()` 恢复定位后再显示并保持主窗口焦点，`lib.rs` 接入 `FloatingWindowManager::start`、`WindowEvent::Moved` 与 `RunEvent::Exit` 清理；90 个冻结 command 与 `capabilities/floating.json` 不变、零新增 crate。涉及 `desktop/src-tauri/{tauri.conf.json,src/{floating.rs,lib.rs}}`、`docs/modules/{desktop-tauri,desktop-ui}.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **51 passed / 0 failed / 0 ignored**（lib 43 含 6 项 `floating::tests` + `no_legacy_core` 8）、前端 `npm test` **41 文件 / 464 passed / 0 failed**、`npm run typecheck` exit 0；真实 Windows GUI 拖动浮窗并重启/多屏切换位置恢复待实机验收。
 
 - 2026-12-08（普通文本/文件/URL 默认允许云端处理）：桌面壳命令签名与数量保持 90（82 数据 + 8 纯窗口）不变，透传核心新默认策略（普通条目缺省 `cloud_allowed`，`private` 仍强制 `local_only` 且拒绝 `cloud_allowed`）；同步 `commands/library.rs` 两项 `library_tests` 断言（`search_hybrid` 命中与 `update_item` 读回 `cloud_policy = "cloud_allowed"`）。涉及 `desktop/src-tauri/src/commands/library.rs`、`docs/desktop-contract.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **45 passed / 0 failed / 0 ignored**（lib 37 + `no_legacy_core` 8）。
 

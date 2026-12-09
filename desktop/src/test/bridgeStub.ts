@@ -464,6 +464,12 @@ export function createBridgeStub(
     }),
     retryJob: vi.fn<DesktopBridge["retryJob"]>(),
     cancelJob: vi.fn<DesktopBridge["cancelJob"]>(),
+    deleteJob: vi
+      .fn<DesktopBridge["deleteJob"]>()
+      .mockImplementation(async (jobId) => ({ jobId })),
+    clearJobs: vi
+      .fn<DesktopBridge["clearJobs"]>()
+      .mockResolvedValue({ clearedCount: 0 }),
     getJobDetails: vi
       .fn<DesktopBridge["getJobDetails"]>()
       .mockRejectedValue(

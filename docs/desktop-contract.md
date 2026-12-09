@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-08）**。90 个 command = 82 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能及记忆/密码/向量闭环基础上，新增条目手动重新分析命令（`reanalyze_item`）。
+> 状态：**当前契约（2026-12-10）**。92 个 command = 84 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析及记忆/密码/向量闭环基础上，新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）命令。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（90 = 82 数据 + 8 纯窗口）
+## 3. Tauri command 清单（92 = 84 数据 + 8 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -45,6 +45,8 @@
 | 任务 | `list_jobs` | `status?: string`、`limit?: number` | `BackgroundJob[]`（默认 50，上限 200） |
 | 任务 | `job_counts` | — | `JobCounts` |
 | 任务 | `cancel_job` / `retry_job` | `jobId: string` | `BackgroundJob` |
+| 任务 | `delete_job` | `jobId: string` | `DeleteJobResult { jobId }`；从队列删除单条任务记录并级联清理 `pipeline_runs`/`pipeline_stage_runs`/`pipeline_logs`，不影响条目库与记忆；非法 id → `validation_error(field=job_id)`，未知 id → `job_not_found` |
+| 任务 | `clear_jobs` | — | `ClearJobsResult { clearedCount }`；清空全部状态的任务记录并级联清理流水线执行/日志表，不影响条目库与记忆 |
 | 任务 | `get_job_details` | `jobId: string` | `JobDetails`；非流水线 `pipeline=null`，含阶段结果/错误/最新日志；每个 `PipelineStageRunDetails` 必填 `stageName: string`（内建 definitions 的正式中文名，未知历史 id 为「未命名工序」），`stageId` 保留；非法 id/未知 id 透传 validation_error/job_not_found |
 | 任务 | `narratives_for_item` | `itemId: string` | `NarrativeSummary[]`（最近更新在前；非法 id → validation_error，未知条目空数组） |
 | 条目 | `relations_for_item` | `itemId: string` | `ItemRelationSummary[] { relationId, otherItemId, otherTitle, kind, score, sharedCategory, sharedTags, semanticSimilarity }`；按 `score DESC, otherItemId ASC`，`otherTitle` 是对端当前标题（缺失/已软删除 → null），共享字段取自 `evidence`；一次快照只读，不写库/不跑流水线/不调模型；非法 id → validation_error，未知条目空数组 |
@@ -117,7 +119,7 @@
 
 - 生成命令（仓库根）：`cargo run -p iw-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `iw-core::dto`/`iw-domain` 再重新生成，不得手改 generated。
-- 当前 **145 个生成文件**（144 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错与重分析（`UpdateItemInput`、`ReanalyzeItemResult`）、任务与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
+- 当前 **147 个生成文件**（146 个类型 + `index.ts`）覆盖收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错与重分析（`UpdateItemInput`、`ReanalyzeItemResult`）、任务（含 `DeleteJobResult`、`ClearJobsResult`）与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
 
 ## 4.1 受控本机资产预览协议（`iw-asset://`）
 
@@ -181,6 +183,8 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-10（任务中心单条删除与全部清空）：command 增至 **92 = 84 数据 + 8 纯窗口**（新增 `commands/jobs.rs` 的 `delete_job(jobId: string) -> DeleteJobResult` 与 `clear_jobs() -> ClearJobsResult`），`desktop/src/bridge/generated/` 增至 **147 文件 = 146 类型 + index**（新增 `DeleteJobResult.ts`、`ClearJobsResult.ts`）。支持删除/清空全部六种状态（`queued`/`running`/`retry_wait`/`succeeded`/`failed`/`cancelled`）的后台任务，由 SQLite `ON DELETE CASCADE` 自动级联清理 `pipeline_runs`/`pipeline_stage_runs`/`pipeline_logs`，不触碰条目库与记忆；在途 handler 提交前复核任务是否存在并在缺失时安全中止。涉及 `crates/iw-jobs/src/{repository,queue}.rs`、`crates/iw-jobs/tests/queue.rs`、`crates/iw-core/src/{admin,desktop,dto,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/{src/{lib,commands/jobs}.rs,tests/no_legacy_core.rs}`、`desktop/src/{bridge/**,hooks/useJobs.*,components/{TaskCenter.*,task-center/TaskGroupCard.tsx},app/App.tsx,styles/task-center.css,test/bridgeStub.ts}`、`docs/{desktop-contract.md,modules/{rust-jobs,rust-core,desktop-tauri,desktop-ui}.md}`；验证：`cargo fmt --all --check` 与 `desktop/src-tauri` `cargo fmt --check` 通过，`iw-jobs`/`iw-core` 及 `desktop/src-tauri` `cargo clippy --all-targets --locked -- -D warnings` 均 0 警告，`iw-jobs` **74 passed / 0 failed**、`iw-core` `--lib export` **2 passed**、`--test export_contract` **1 passed**、`--test desktop` **27 passed**、`desktop/src-tauri` **53 passed / 0 failed**（lib 44 + `no_legacy_core` 9）、前端 `npm test` **41 文件 / 469 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0；真实 Windows WebView2 中对运行中 worker 触发删除/清空交互待实机验收。
 
 - 2026-12-09（模型思考强度与阶段正式中文名）：command 数量保持 **90 = 82 数据 + 8 纯窗口**，generated 保持 **145 文件 = 144 类型 + index**。`ModelProviderSettings.reasoningEffort: string` 必填，`ModelProviderInput.reasoningEffort?: string` 与 `ModelProbeInput.reasoningEffort?: string` 可选；保存按 provider id 继承旧客户端缺省值，连接测试使用草稿档位，OpenAI 兼容/OpenCode Go 发送 `reasoning_effort`、Ollama 发送 `think`，`auto` 不写键。`PipelineStageRunDetails.stageName: string` 必填，由 core 按内建 definitions 投影正式中文名，未知历史 id 为「未命名工序」。涉及 `crates/iw-{rag,core,pipeline}`、`desktop/src/{bridge/generated/**,components/**,hooks/**,lib/**}`；验证：`iw-rag` **252 passed**、core RAG **19 passed**、`iw-pipeline` **165 passed**、core pipeline **13 passed**、export **2 passed**、前端 **41 files / 464 tests passed** + typecheck/build；真实远端工具调用已通过 CLI/MCP 验收，WebView 未验证。
 

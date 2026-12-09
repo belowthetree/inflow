@@ -16,9 +16,11 @@ import type {
   CaptureTextInput,
   CaptureTextResult,
   CategorySummary,
+  ClearJobsResult,
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
   DeleteItemResult,
+  DeleteJobResult,
   DeleteSearchHistoryResult,
   DesktopBridgeInfo,
   EmbeddingDownloadCancelResult,
@@ -351,6 +353,10 @@ export interface DesktopBridge {
   jobCounts(): Promise<JobCounts>;
   retryJob(jobId: string): Promise<BackgroundJob>;
   cancelJob(jobId: string): Promise<BackgroundJob>;
+  /** 删除单条后台任务记录（含关联流水线阶段与日志）；不影响条目库与记忆。 */
+  deleteJob(jobId: string): Promise<DeleteJobResult>;
+  /** 清空全部后台任务记录；不影响条目库与记忆。 */
+  clearJobs(): Promise<ClearJobsResult>;
   /**
    * 一张任务卡片的详情：job 基本状态加可选流水线投影（阶段结果与日志）。
    * 非流水线任务的 `pipeline` 为 null；未知任务抛 `job_not_found`。

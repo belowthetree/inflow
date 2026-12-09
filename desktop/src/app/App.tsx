@@ -428,6 +428,8 @@ export function App({ bridge }: AppProps) {
         onRefresh={jobs.refresh}
         onRetry={jobs.retry}
         onCancel={jobs.cancel}
+        onDelete={jobs.deleteJob}
+        onClear={jobs.clearJobs}
         onOpenItem={openLibraryItem}
         onLoadDetails={(jobId) => bridge.getJobDetails(jobId)}
         onLoadNarratives={(itemId) => bridge.narrativesForItem(itemId)}

@@ -23,17 +23,17 @@ use crate::dto::{
     AgentSessionSummary, AgentStartInput, AgentStreamEvent, ApiKeySource, AssetPreviewMeta,
     BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput, CaptureFolderResult,
     CapturePathResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
-    CaptureTextResult, CategorySummary, ClearSearchHistoryInput, ClearSearchHistoryResult,
-    DeleteItemResult, DeleteSearchHistoryResult, EmbeddingDownloadCancelResult,
-    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
-    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
-    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
-    EntitySearchResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto, FolderEntryDto,
-    FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto, FolderHealth,
-    FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto, FolderSnapshotView,
-    FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit, HybridSearchInput,
-    HybridSearchResult, ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus,
-    LibraryItem, ListFolderEntriesInput, MemoryClearBehaviorHistoryInput,
+    CaptureTextResult, CategorySummary, ClearJobsResult, ClearSearchHistoryInput,
+    ClearSearchHistoryResult, DeleteItemResult, DeleteJobResult, DeleteSearchHistoryResult,
+    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
+    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
+    EntitySearchInput, EntitySearchResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto,
+    FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto,
+    FolderHealth, FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto,
+    FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit,
+    HybridSearchInput, HybridSearchResult, ItemRelationSummary, ItemWatchStatus, JobCounts,
+    JobDetails, JobStatus, LibraryItem, ListFolderEntriesInput, MemoryClearBehaviorHistoryInput,
     MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
     MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
     MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
@@ -95,6 +95,8 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     UpdateItemInput::export_all(&config)?;
     BackgroundJob::export_all(&config)?;
     JobCounts::export_all(&config)?;
+    DeleteJobResult::export_all(&config)?;
+    ClearJobsResult::export_all(&config)?;
     JobDetails::export_all(&config)?;
     PipelineOptionKind::export_all(&config)?;
     PipelineSettingValue::export_all(&config)?;

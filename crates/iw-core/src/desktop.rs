@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use iw_agent::DEFAULT_AGENT_LIMIT;
 use iw_domain::enums::JobStatus;
-use iw_domain::ids::{ItemId, MemoryEntryId};
+use iw_domain::ids::{ItemId, JobId, MemoryEntryId};
 use iw_domain::models::JsonMap;
 use iw_domain::retrieval::SearchFilters;
 use iw_domain::{ErrorCode, IwError, Result};
@@ -46,17 +46,18 @@ use crate::core::IwCore;
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentRunPage, AgentRunStarted,
     AgentSessionDetail, AgentSessionList, AgentStartInput, BackgroundJob, CaptureSecretInput,
-    CaptureSecretResult, ClearSearchHistoryInput, ClearSearchHistoryResult,
-    DeleteSearchHistoryResult, EntitySearchHit, EntitySearchInput, EntitySearchResult,
-    HybridSearchHit, HybridSearchInput, HybridSearchResult, ItemRelationSummary, JobCounts,
-    LibraryItem, MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult,
-    MemoryConfirmationInput, MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage,
-    MemoryEntrySummary, MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, ModelList,
-    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
-    ModelProvidersPatch, ModelSettings, ParsingEngineStatus, ParsingSettings, ParsingStatus,
-    PinSearchHistoryInput, RecordSearchHistoryInput, RevealSecretResult, SearchHistoryEntry,
-    SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage, StorageSettings, StorageSource,
-    UpdateItemInput, UpdateSecretInput,
+    CaptureSecretResult, ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult,
+    DeleteJobResult, DeleteSearchHistoryResult, EntitySearchHit, EntitySearchInput,
+    EntitySearchResult, HybridSearchHit, HybridSearchInput, HybridSearchResult,
+    ItemRelationSummary, JobCounts, LibraryItem, MemoryClearBehaviorHistoryInput,
+    MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
+    MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
+    MemorySettingsInput, MemorySettingsView, ModelList, ModelListInput, ModelProbe,
+    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProvidersPatch, ModelSettings,
+    ParsingEngineStatus, ParsingSettings, ParsingStatus, PinSearchHistoryInput,
+    RecordSearchHistoryInput, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
+    SearchHistoryKind, SearchHistoryPage, StorageSettings, StorageSource, UpdateItemInput,
+    UpdateSecretInput,
 };
 use crate::SearchMode;
 
@@ -115,6 +116,29 @@ impl IwCore {
     /// The same errors as [`IwCore::retry_job`].
     pub fn desktop_retry_job(&self, job_id: &str) -> Result<BackgroundJob> {
         background_job_from_payload(&self.retry_job(job_id)?)
+    }
+
+    /// Delete one durable job row regardless of status, cascading pipeline runs/logs.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id and `job_not_found` when the row is absent.
+    pub fn desktop_delete_job(&self, job_id: &str) -> Result<DeleteJobResult> {
+        let job_id = JobId::parse(job_id, "job_id")?;
+        JobQueue::new(self.db_handle()).delete(job_id)?;
+        Ok(DeleteJobResult {
+            job_id: job_id.to_string(),
+        })
+    }
+
+    /// Delete every job row across all statuses, leaving items and memory untouched.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the jobs table cannot be cleared.
+    pub fn desktop_clear_jobs(&self) -> Result<ClearJobsResult> {
+        let cleared_count = JobQueue::new(self.db_handle()).clear_all()?;
+        Ok(ClearJobsResult { cleared_count })
     }
 
     /// One non-streaming Agent question (`auto`, limit 8).

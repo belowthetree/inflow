@@ -173,6 +173,28 @@ impl IwCore {
         Ok(job_json(&job))
     }
 
+    /// Delete one durable job row by id.
+    ///
+    /// # Errors
+    ///
+    /// `validation_error` for a malformed id, `job_not_found` for an unknown
+    /// job, plus storage failures.
+    pub fn delete_job(&self, job_id: &str) -> Result<Value> {
+        let job_id = JobId::parse(job_id, "job_id")?;
+        JobQueue::new(self.db_handle()).delete(job_id)?;
+        Ok(json!({ "job_id": job_id.to_string() }))
+    }
+
+    /// Clear all durable job rows across every status.
+    ///
+    /// # Errors
+    ///
+    /// `storage_error` when the jobs table cannot be cleared.
+    pub fn clear_jobs(&self) -> Result<Value> {
+        let cleared_count = JobQueue::new(self.db_handle()).clear_all()?;
+        Ok(json!({ "cleared_count": cleared_count }))
+    }
+
     /// The active structured-index generation and its counts.
     ///
     /// # Errors

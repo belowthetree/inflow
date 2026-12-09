@@ -16,9 +16,9 @@ use chrono::{DateTime, Utc};
 
 use iw_core::dto::{
     AgentAskInput, AgentStartInput, CaptureFileInput, CaptureSecretInput, CaptureTextInput,
-    DeleteItemResult, EntitySearchInput, HybridSearchInput, JobStatus,
-    MemoryClearBehaviorHistoryInput, MemoryConfirmationInput, MemoryEntryPage, MemoryFeedbackInput,
-    MemorySettingsInput, ModelListInput, ModelProbeInput, ModelProviderInput,
+    ClearJobsResult, DeleteItemResult, DeleteJobResult, EntitySearchInput, HybridSearchInput,
+    JobStatus, MemoryClearBehaviorHistoryInput, MemoryConfirmationInput, MemoryEntryPage,
+    MemoryFeedbackInput, MemorySettingsInput, ModelListInput, ModelProbeInput, ModelProviderInput,
     ModelProviderKeyInput, ModelProviderKind, ModelProvidersPatch, RevealSecretResult,
     UpdateItemInput, UpdateSecretInput,
 };
@@ -2534,4 +2534,120 @@ fn search_first_history_enriched_hits_presentation_grounding_and_widget_safety()
         .expect("allowedItemIds");
     assert_eq!(allowed.len(), 1);
     assert_eq!(allowed[0].as_str(), Some(note.item.id.as_str()));
+}
+
+#[test]
+fn desktop_delete_and_clear_jobs_remove_jobs_cascade_pipeline_and_preserve_items() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+
+    let first = core
+        .capture_text(CaptureTextInput {
+            text: "第一条待处理信息".to_owned(),
+            title: Some("条目一".to_owned()),
+            item_type: None,
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+        })
+        .expect("capture first item");
+    let second = core
+        .capture_text(CaptureTextInput {
+            text: "第二条待处理信息".to_owned(),
+            title: Some("条目二".to_owned()),
+            item_type: None,
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+        })
+        .expect("capture second item");
+
+    // Process jobs so pipeline_runs / pipeline_stage_runs / pipeline_logs rows exist.
+    core.process_jobs(20).expect("process capture jobs");
+
+    let jobs = core.desktop_list_jobs(None, 200).expect("list jobs");
+    assert!(jobs.len() >= 4);
+    let pipeline_id = jobs
+        .iter()
+        .find(|job| job.job_type == "process_pipeline" && job.item_id == first.item.id)
+        .expect("pipeline job for first item")
+        .id
+        .clone();
+
+    let deleted = core
+        .desktop_delete_job(&pipeline_id)
+        .expect("delete single pipeline job");
+    assert_eq!(
+        deleted,
+        DeleteJobResult {
+            job_id: pipeline_id.clone()
+        }
+    );
+
+    // Job and cascaded pipeline details are gone, while other jobs and items remain intact.
+    let details_err = core
+        .desktop_job_details(&pipeline_id)
+        .expect_err("deleted job details should be gone");
+    assert_eq!(details_err.code(), ErrorCode::JobNotFound);
+
+    let repeat_err = core
+        .desktop_delete_job(&pipeline_id)
+        .expect_err("repeating delete fails with job_not_found");
+    assert_eq!(repeat_err.code(), ErrorCode::JobNotFound);
+
+    let malformed_err = core
+        .desktop_delete_job("not-a-job-id")
+        .expect_err("malformed job id rejected");
+    assert_eq!(malformed_err.code(), ErrorCode::ValidationError);
+    assert_eq!(malformed_err.details()["field"], "job_id");
+
+    // Create a queued job too so clear_jobs covers mixed terminal + active statuses.
+    let third = core
+        .capture_text(CaptureTextInput {
+            text: "第三条排队信息".to_owned(),
+            title: Some("条目三".to_owned()),
+            item_type: None,
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+        })
+        .expect("capture third item");
+
+    let remaining = core.desktop_list_jobs(None, 200).expect("remaining jobs");
+    assert!(!remaining.iter().any(|job| job.id == pipeline_id));
+    let expected_cleared = remaining.len() as u64;
+    assert!(expected_cleared >= 4);
+
+    let cleared = core.desktop_clear_jobs().expect("clear all jobs");
+    assert_eq!(
+        cleared,
+        ClearJobsResult {
+            cleared_count: expected_cleared
+        }
+    );
+    assert!(core
+        .desktop_list_jobs(None, 200)
+        .expect("empty job list")
+        .is_empty());
+    let zero_counts = core.desktop_job_counts().expect("zeroed counts");
+    assert_eq!(zero_counts.queued, 0);
+    assert_eq!(zero_counts.running, 0);
+    assert_eq!(zero_counts.retry_wait, 0);
+    assert_eq!(zero_counts.succeeded, 0);
+    assert_eq!(zero_counts.failed, 0);
+    assert_eq!(zero_counts.cancelled, 0);
+
+    // Repeating clear on empty queue returns 0.
+    assert_eq!(
+        core.desktop_clear_jobs().expect("clear empty queue"),
+        ClearJobsResult { cleared_count: 0 }
+    );
+
+    // All library items remain intact.
+    assert!(core.get_item(&first.item.id).expect("item 1").is_some());
+    assert!(core.get_item(&second.item.id).expect("item 2").is_some());
+    assert!(core.get_item(&third.item.id).expect("item 3").is_some());
 }

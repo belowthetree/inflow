@@ -727,6 +727,11 @@ describe("MockDesktopBridge", () => {
       name: "DesktopBridgeError",
       code: "not_found",
     });
+    await expect(bridge.deleteJob("mock-job")).rejects.toMatchObject({
+      name: "DesktopBridgeError",
+      code: "not_found",
+    });
+    expect(await bridge.clearJobs()).toEqual({ clearedCount: 0 });
     expect(await bridge.listJobs()).toEqual([]);
     expect(await bridge.jobCounts()).toMatchObject({
       queued: 0,
