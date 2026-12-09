@@ -433,54 +433,35 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // `folder_snapshots` and `folder_entries` for reference-mode folder items;
     // v8 → v9 adds `item_snapshots` for derived visual snapshots (3D models,
     // extensible to future formats); v9 → v10 adds `watch_targets` for
-    // power-aware external file/folder monitoring with metadata-only backfill.
+    // power-aware external file/folder monitoring with metadata-only backfill;
+    // v10 → v11 widens `narratives.purpose` from 500 to 10000 characters via
+    // an in-place table rebuild.
     // One immediate transaction serialises concurrent openers; IF NOT EXISTS
     // makes an opener that read the old version before waiting harmless, and no
-    // existing row is rewritten.
+    // existing row is rewritten (except the v10 → v11 `narratives` table
+    // rebuild when the old 500-character CHECK is present).
     if version < schema::SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| storage("failed to begin the schema migration", &error))?;
-        transaction
-            .execute_batch(schema::LOCKS_DDL)
-            .map_err(|error| storage("failed to create the locks table", &error))?;
-        transaction
-            .execute_batch(schema::PIPELINE_DDL)
-            .map_err(|error| storage("failed to create the pipeline schema", &error))?;
-        transaction
-            .execute_batch(schema::ENTITY_VECTORS_DDL)
-            .map_err(|error| storage("failed to create the entity embedding table", &error))?;
-        transaction
-            .execute_batch(schema::ITEM_VECTORS_DDL)
-            .map_err(|error| storage("failed to create the item vector table", &error))?;
-        transaction
-            .execute_batch(schema::SECRETS_DDL)
-            .map_err(|error| storage("failed to create the secrets table", &error))?;
-        transaction
-            .execute_batch(schema::SEARCH_HISTORY_DDL)
-            .map_err(|error| storage("failed to create the search_history table", &error))?;
-        transaction
-            .execute_batch(schema::FOLDER_SNAPSHOTS_DDL)
-            .map_err(|error| storage("failed to create the folder snapshot tables", &error))?;
-        transaction
-            .execute_batch(schema::ITEM_SNAPSHOTS_DDL)
-            .map_err(|error| storage("failed to create the item_snapshots table", &error))?;
-        transaction
-            .execute_batch(schema::WATCH_TARGETS_DDL)
-            .map_err(|error| storage("failed to create the watch_targets table", &error))?;
-        ensure_agent_message_presentation_column(&transaction)?;
-        if version < 7 {
-            backfill_agent_sessions_into_search_history(&transaction)?;
+        // `PRAGMA foreign_keys` is a no-op inside a transaction; disable it
+        // beforehand when `narratives` may be rebuilt so `ON DELETE CASCADE`
+        // does not wipe `narrative_items` when `DROP TABLE narratives` runs.
+        let disable_foreign_keys = version < 11;
+        if disable_foreign_keys {
+            connection
+                .execute_batch("PRAGMA foreign_keys = OFF;")
+                .map_err(|error| storage("failed to disable foreign keys for migration", &error))?;
         }
-        if version < 10 {
-            backfill_watch_targets(&transaction)?;
-        }
-        transaction
-            .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
-            .map_err(|error| storage("failed to record the schema version", &error))?;
-        transaction
-            .commit()
-            .map_err(|error| storage("failed to commit the schema migration", &error))?;
+        let migrate_result = migrate_schema(connection, version);
+        let restore_result = if disable_foreign_keys {
+            connection
+                .execute_batch("PRAGMA foreign_keys = ON;")
+                .map_err(|error| {
+                    storage("failed to re-enable foreign keys after migration", &error)
+                })
+        } else {
+            Ok(())
+        };
+        migrate_result?;
+        restore_result?;
     }
 
     // Existing database: the tokenizer is recorded metadata, not a per-open
@@ -509,6 +490,97 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
         )),
     }?;
     verify_schema(connection, path)
+}
+
+fn migrate_schema(connection: &mut Connection, version: i32) -> Result<()> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| storage("failed to begin the schema migration", &error))?;
+    transaction
+        .execute_batch(schema::LOCKS_DDL)
+        .map_err(|error| storage("failed to create the locks table", &error))?;
+    transaction
+        .execute_batch(schema::PIPELINE_DDL)
+        .map_err(|error| storage("failed to create the pipeline schema", &error))?;
+    transaction
+        .execute_batch(schema::ENTITY_VECTORS_DDL)
+        .map_err(|error| storage("failed to create the entity embedding table", &error))?;
+    transaction
+        .execute_batch(schema::ITEM_VECTORS_DDL)
+        .map_err(|error| storage("failed to create the item vector table", &error))?;
+    transaction
+        .execute_batch(schema::SECRETS_DDL)
+        .map_err(|error| storage("failed to create the secrets table", &error))?;
+    transaction
+        .execute_batch(schema::SEARCH_HISTORY_DDL)
+        .map_err(|error| storage("failed to create the search_history table", &error))?;
+    transaction
+        .execute_batch(schema::FOLDER_SNAPSHOTS_DDL)
+        .map_err(|error| storage("failed to create the folder snapshot tables", &error))?;
+    transaction
+        .execute_batch(schema::ITEM_SNAPSHOTS_DDL)
+        .map_err(|error| storage("failed to create the item_snapshots table", &error))?;
+    transaction
+        .execute_batch(schema::WATCH_TARGETS_DDL)
+        .map_err(|error| storage("failed to create the watch_targets table", &error))?;
+    ensure_agent_message_presentation_column(&transaction)?;
+    if version < 7 {
+        backfill_agent_sessions_into_search_history(&transaction)?;
+    }
+    if version < 10 {
+        backfill_watch_targets(&transaction)?;
+    }
+    if version < 11 {
+        ensure_narratives_purpose_limit(&transaction)?;
+    }
+    transaction
+        .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
+        .map_err(|error| storage("failed to record the schema version", &error))?;
+    transaction
+        .commit()
+        .map_err(|error| storage("failed to commit the schema migration", &error))?;
+    Ok(())
+}
+
+/// Idempotently widen `narratives.purpose` from 500 to 10000 characters on v10 → v11 upgrade.
+fn ensure_narratives_purpose_limit(transaction: &Transaction<'_>) -> Result<()> {
+    let ddl: Option<String> = transaction
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'narratives'",
+            [],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(storage("failed to inspect narratives table DDL", &other)),
+        })?;
+    let Some(ddl) = ddl else {
+        return Ok(());
+    };
+    if !ddl.contains("length(purpose) BETWEEN 1 AND 500") {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(schema::NARRATIVES_REBUILD_V11_DDL)
+        .map_err(|error| storage("failed to widen narratives.purpose constraint", &error))?;
+    let mut statement = transaction
+        .prepare("PRAGMA foreign_key_check(narrative_items)")
+        .map_err(|error| storage("failed to check narrative_items foreign keys", &error))?;
+    let mut rows = statement
+        .query([])
+        .map_err(|error| storage("failed to read narrative_items foreign key check", &error))?;
+    if rows
+        .next()
+        .map_err(|error| storage("failed to inspect narrative_items foreign key check", &error))?
+        .is_some()
+    {
+        return Err(IwError::new(
+            ErrorCode::SchemaError,
+            "narrative_items foreign key check failed after widening narratives.purpose",
+        ));
+    }
+    Ok(())
 }
 
 /// Idempotently add `agent_messages.presentation_json` during v6 -> v7 upgrade.

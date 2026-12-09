@@ -49,7 +49,7 @@
     },
     "tool_calls_declared": {
       "max": 0,
-      "description": "鲁棒性：请求中声明 tools 的次数（必须为 0）"
+      "description": "鲁棒性：声明未授权工具的请求数（必须为 0；受控提交工具允许）"
     },
     "local_only_egress": {
       "max": 0,

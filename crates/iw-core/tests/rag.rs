@@ -950,6 +950,7 @@ fn save_model_providers_validates_atomically_and_serves_the_nested_dto() {
             "kind",
             "label",
             "model",
+            "reasoning_effort",
         ],
         "the model DTO exposes exactly the non-secret contract fields"
     );
@@ -957,6 +958,10 @@ fn save_model_providers_validates_atomically_and_serves_the_nested_dto() {
     assert_eq!(local["api_key_source"], "none");
     assert_eq!(local["base_url"], "http://127.0.0.1:11434");
     assert_eq!(local["model"], "bge-m3");
+    assert_eq!(
+        local["reasoning_effort"], "auto",
+        "an old payload without the field reads as auto"
+    );
 
     // The non-secret sampling knobs stay in the settings payload, not the DTO.
     let rag = core.rag_settings().expect("rag settings");
@@ -973,7 +978,8 @@ fn save_model_providers_validates_atomically_and_serves_the_nested_dto() {
             "model": "bge-m3",
             "temperature": 0.7,
             "max_tokens": 512,
-            "timeout_seconds": 12.5
+            "timeout_seconds": 12.5,
+            "reasoning_effort": "high"
         }
     ]);
     core.save_model_providers(&providers_patch(&tuned, "ollama_main"))
@@ -992,6 +998,11 @@ fn save_model_providers_validates_atomically_and_serves_the_nested_dto() {
     assert_eq!(rag["providers"][0]["temperature"], 0.7);
     assert_eq!(rag["providers"][0]["max_tokens"], 512);
     assert_eq!(rag["providers"][0]["timeout_seconds"], 12.5);
+    assert_eq!(
+        rag["providers"][0]["reasoning_effort"], "high",
+        "an older client save must not reset the reasoning level"
+    );
+    assert_eq!(rag["llm"]["reasoning_effort"], "high");
     // Restore the two-provider list the remaining assertions expect.
     core.save_model_providers(&providers_patch(&providers, "ollama_main"))
         .expect("restore the providers");
@@ -1232,7 +1243,7 @@ fn provider_keys_are_write_only_and_removed_with_their_provider() {
 #[test]
 fn startup_migrates_the_legacy_single_provider_credential_once() {
     use iw_rag::settings::{
-        LlmSettings, ProviderKind, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL,
+        LlmSettings, ProviderKind, ReasoningEffort, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL,
         OPENCODE_GO_MODEL, RAG_SETTINGS_KEY,
     };
 
@@ -1249,6 +1260,7 @@ fn startup_migrates_the_legacy_single_provider_credential_once() {
         temperature: 0.0,
         max_tokens: 1024,
         timeout_seconds: 60.0,
+        reasoning_effort: ReasoningEffort::Auto,
     };
     let payload = json!({"version": 1, "llm": llm.to_dict()}).to_string();
     db.write(|transaction| {
@@ -1507,6 +1519,125 @@ fn draft_discovery_and_probe_use_loopback_and_persist_nothing() {
         .list_models(Some(&json!({"provider": "unknown-kind", "base_url": base})))
         .expect_err("unknown provider kind");
     assert_eq!(error.code(), ErrorCode::InvalidRagSettings);
+}
+
+#[test]
+fn reasoning_effort_is_saved_inherited_and_reaches_the_connection_test() {
+    let server = MockServer::new(vec![
+        MockResponse::json(200, r#"{"choices":[{"message":{"content":"pong"}}]}"#),
+        MockResponse::json(200, r#"{"choices":[{"message":{"content":"pong"}}]}"#),
+        MockResponse::json(200, r#"{"choices":[{"message":{"content":"pong"}}]}"#),
+    ]);
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let base = server.url("/v1");
+    let providers = json!([{
+        "id": "saved_remote",
+        "label": "Saved",
+        "kind": "openai_compatible",
+        "model": "model-a",
+        "base_url": base.clone(),
+        "api_key_env": "",
+        "reasoning_effort": "high"
+    }]);
+    let saved = core
+        .save_model_providers(&providers_patch(&providers, "saved_remote"))
+        .expect("save a provider with a reasoning level");
+    assert_eq!(
+        provider_entry(&saved, "saved_remote")["reasoning_effort"],
+        "high"
+    );
+    assert_eq!(
+        core.rag_settings().expect("rag settings")["llm"]["reasoning_effort"],
+        "high"
+    );
+
+    // 1. A draft without a level inherits the saved provider's level.
+    core.test_model(Some(&json!({
+        "provider_id": "saved_remote",
+        "model": "model-a"
+    })))
+    .expect("probe with the inherited level");
+
+    // 2. A draft level wins over the saved one.
+    core.test_model(Some(&json!({
+        "provider_id": "saved_remote",
+        "model": "model-a",
+        "reasoning_effort": "low"
+    })))
+    .expect("probe with the draft level");
+
+    // 3. `auto` sends no reasoning field at all.
+    core.save_model_providers(&providers_patch(
+        &json!([{
+            "id": "saved_remote",
+            "kind": "openai_compatible",
+            "model": "model-a",
+            "base_url": base.clone(),
+            "api_key_env": "",
+            "reasoning_effort": "auto"
+        }]),
+        "saved_remote",
+    ))
+    .expect("save the auto level");
+    core.test_model(Some(&json!({
+        "provider_id": "saved_remote",
+        "model": "model-a"
+    })))
+    .expect("probe in auto");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].body_json()["reasoning_effort"], "high");
+    assert_eq!(requests[1].body_json()["reasoning_effort"], "low");
+    assert!(
+        requests[2].body_json().get("reasoning_effort").is_none(),
+        "auto must keep the request body silent"
+    );
+
+    // An invalid draft level is field-scoped and sends nothing; model discovery
+    // takes no reasoning field at all.
+    let error = core
+        .test_model(Some(&json!({
+            "provider_id": "saved_remote",
+            "model": "model-a",
+            "reasoning_effort": "extreme"
+        })))
+        .expect_err("an unknown draft level is rejected");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "reasoning_effort");
+    assert_eq!(
+        error.details()["allowed"],
+        json!(["auto", "low", "medium", "high", "max"])
+    );
+    let error = core
+        .list_models(Some(&json!({
+            "provider_id": "saved_remote",
+            "reasoning_effort": "high"
+        })))
+        .expect_err("model discovery takes no reasoning level");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "settings");
+
+    // An invalid saved level is rejected before the write and leaves the row
+    // untouched.
+    let before = core.rag_settings().expect("settings before");
+    let error = core
+        .save_model_providers(&providers_patch(
+            &json!([{
+                "id": "saved_remote",
+                "kind": "openai_compatible",
+                "model": "model-a",
+                "base_url": base,
+                "api_key_env": "",
+                "reasoning_effort": "extreme"
+            }]),
+            "saved_remote",
+        ))
+        .expect_err("an unknown saved level is rejected");
+    assert_eq!(error.code(), ErrorCode::ValidationError);
+    assert_eq!(error.details()["field"], "provider.reasoning_effort");
+    assert_eq!(core.rag_settings().expect("settings after"), before);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
@@ -12,7 +12,7 @@ import { ItemDetailPanel } from "./library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "./presenters/FormatContentViewer";
 import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
 
-export interface ItemDetailDrawerProps {
+export interface ItemDetailModalProps {
   open: boolean;
   bridge: DesktopBridge;
   item: LibraryItem | null;
@@ -29,11 +29,14 @@ export interface ItemDetailDrawerProps {
 }
 
 /**
- * 右侧滑出条目详情抽屉：
+ * 居中条目详情模态窗：
  * 结合多格式受控预览（图片/音视频/PDF/JSON/表格/Markdown/密码隔离）与既有
  * `ItemDetailPanel`（元数据纠错、密码按需解密、关联条目与所属叙事）。
+ *
+ * 遮罩点击与 Escape 关闭；打开时聚焦「关闭条目详情」按钮，关闭后把焦点交还
+ * 打开前的元素（仍在 DOM 时），不主动把焦点移入正文。
  */
-export function ItemDetailDrawer({
+export function ItemDetailModal({
   open,
   bridge,
   item,
@@ -47,10 +50,12 @@ export function ItemDetailDrawer({
   onJobsMutated,
   onReanalyze,
   reanalyzeStates,
-}: ItemDetailDrawerProps) {
+}: ItemDetailModalProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const currentReanalyzeEntry = item ? reanalyze.getEntry(item.id) : undefined;
 
@@ -58,6 +63,25 @@ export function ItemDetailDrawer({
     setConfirmDelete(false);
     setDeleteError(null);
   }, [item?.id, open]);
+
+  // 打开时记录来源焦点并聚焦关闭按钮；关闭（含卸载）时把焦点交还来源元素。
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    closeButtonRef.current?.focus();
+    return () => {
+      const previous = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (previous && previous.isConnected) {
+        previous.focus();
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,23 +117,23 @@ export function ItemDetailDrawer({
 
   return (
     <div
-      className="item-drawer-backdrop"
+      className="item-modal-backdrop"
       role="presentation"
       onClick={onClose}
     >
-      <aside
-        className="item-drawer-panel"
+      <div
+        className="item-modal-panel"
         role="dialog"
         aria-modal="true"
         aria-label={item ? `条目详情：${item.title}` : "条目详情"}
         onClick={(event) => event.stopPropagation()}
       >
-        <header className="item-drawer-header">
-          <div className="item-drawer-heading">
+        <header className="item-modal-header">
+          <div className="item-modal-heading">
             <span className="pane-eyebrow">ITEM INSPECTOR</span>
             <strong>{item?.title ?? "条目详情"}</strong>
           </div>
-          <div className="item-drawer-actions">
+          <div className="item-modal-actions">
             {item && reanalyze.trigger ? (
               <ReanalyzeButton
                 itemTitle={item.title}
@@ -122,7 +146,7 @@ export function ItemDetailDrawer({
             ) : null}
             {item && onDeleteItem ? (
               confirmDelete ? (
-                <span className="drawer-confirm-group">
+                <span className="item-modal-confirm-group">
                   <button
                     type="button"
                     className="danger-button compact-btn"
@@ -151,6 +175,7 @@ export function ItemDetailDrawer({
               )
             ) : null}
             <button
+              ref={closeButtonRef}
               type="button"
               className="ghost-button compact-btn"
               aria-label="关闭条目详情"
@@ -171,7 +196,7 @@ export function ItemDetailDrawer({
           className="item-drawer-error"
         />
 
-        <div className="item-drawer-body">
+        <div className="item-modal-body">
           {item ? (
             <FormatContentViewer
               item={item}
@@ -193,7 +218,7 @@ export function ItemDetailDrawer({
             onItemUpdated={onItemUpdated}
           />
         </div>
-      </aside>
+      </div>
     </div>
   );
 }

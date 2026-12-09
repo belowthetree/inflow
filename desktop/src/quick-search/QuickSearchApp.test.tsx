@@ -235,6 +235,109 @@ describe("QuickSearchApp 全局快速搜索浮窗", () => {
     ).toBeInTheDocument();
   });
 
+  it("文件夹卡展开只记录历史、不打开浮窗内联详情，详情按钮仍打开完整详情", async () => {
+    const user = userEvent.setup();
+    const folderHit: HybridSearchHit = {
+      ...SAMPLE_HIT,
+      itemId: "folder-1",
+      documentId: "doc-folder-1",
+      chunkId: "chunk-folder-1",
+      title: "项目资料文件夹",
+      primaryType: "folder",
+      format: "folder",
+      sourceKind: "folder",
+      sourceLocation: "E:\\Demo\\Project",
+      snippet: "演示文件夹",
+    };
+    const folderItem: LibraryItem = {
+      ...SAMPLE_ITEM,
+      id: "folder-1",
+      title: "项目资料文件夹",
+      primaryType: "folder",
+      format: "folder",
+      source: {
+        kind: "folder",
+        label: "项目资料文件夹",
+        location: "E:\\Demo\\Project",
+      },
+    };
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValue({
+        snapshotId: "snapshot-1",
+        total: 1,
+        entries: [
+          {
+            id: "entry-design",
+            relativePath: "docs/DESIGN.md",
+            parentPath: "docs",
+            name: "DESIGN.md",
+            entryKind: "file",
+            extension: "md",
+            formatFamily: "doc",
+            sizeBytes: 2048,
+            childCount: 0,
+            mtime: "2026-12-07T10:00:00Z",
+            depth: 2,
+            importanceRank: 600,
+            sampleStatus: "sampled",
+            excerpt: "架构设计文档",
+            isPreviewableImage: false,
+          },
+        ],
+      });
+    const bridge = createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "Tauri",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [folderHit],
+      }),
+      getItem: vi.fn().mockResolvedValue(folderItem),
+      listFolderEntries,
+    });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    await user.type(screen.getByRole("searchbox"), "Tauri");
+
+    const folderMain = await screen.findByRole("button", {
+      name: "文件夹：项目资料文件夹，展开匹配子项",
+    });
+    await user.click(folderMain);
+
+    // 展开只记录历史：不打开浮窗内联详情，也不打开主窗口。
+    expect(bridge.recordSearchHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "Tauri",
+        clickedItemId: "folder-1",
+      }),
+    );
+    expect(bridge.getItem).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("quick-search-detail")).not.toBeInTheDocument();
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+    expect(listFolderEntries).toHaveBeenCalledWith({
+      itemId: "folder-1",
+      search: "Tauri",
+      limit: 12,
+      sort: "importance",
+    });
+    expect(await screen.findByText("DESIGN.md")).toBeInTheDocument();
+    expect(screen.getByText("架构设计文档")).toBeInTheDocument();
+
+    // 详情按钮绕过展开状态，直接走浮窗既有内联详情。
+    await user.click(
+      screen.getByRole("button", { name: "查看详情：项目资料文件夹" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("quick-search-detail")).toBeInTheDocument();
+    });
+    expect(bridge.getItem).toHaveBeenCalledWith("folder-1");
+    expect(bridge.recordSearchHistory).toHaveBeenCalledTimes(2);
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+  });
+
   it("输入框按 Tab 焦点进入下拉结果，↓ 切换游标，Enter 在浮窗内展开详情且 ESC 层级不回归", async () => {
     const user = userEvent.setup();
     const secondHit: HybridSearchHit = {

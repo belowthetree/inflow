@@ -451,6 +451,9 @@ fn typed_model_settings_keep_keys_write_only_and_discovery_typed() {
             enabled_models: vec!["qwen2.5:7b".to_owned()],
             base_url: "http://127.0.0.1:11434".to_owned(),
             api_key_env: String::new(),
+            // An older client omits the field; the save must not fail and the
+            // read DTO still reports the effective value.
+            reasoning_effort: None,
         }],
         active_provider: "local-ollama".to_owned(),
     };
@@ -461,8 +464,42 @@ fn typed_model_settings_keep_keys_write_only_and_discovery_typed() {
     assert_eq!(saved.providers.len(), 1);
     assert_eq!(saved.providers[0].kind, ModelProviderKind::Ollama);
     assert_eq!(saved.providers[0].enabled_models, vec!["qwen2.5:7b"]);
+    assert_eq!(
+        saved.providers[0].reasoning_effort, "auto",
+        "an omitted field decodes to the documented default"
+    );
     assert!(!saved.providers[0].api_key_configured);
     assert!(saved.available, "ollama is available without a key");
+
+    // The read DTO serializes the effort as a camelCase string.
+    let wire = serde_json::to_value(&saved).expect("serialize the read DTO");
+    assert_eq!(wire["providers"][0]["reasoningEffort"], "auto");
+
+    // A draft level is saved, echoed, and an older client that omits it keeps
+    // the saved value instead of resetting it.
+    let raised = core
+        .desktop_save_model_providers(&ModelProvidersPatch {
+            providers: vec![ModelProviderInput {
+                reasoning_effort: Some("high".to_owned()),
+                ..patch.providers[0].clone()
+            }],
+            active_provider: "local-ollama".to_owned(),
+        })
+        .expect("save an explicit level");
+    assert_eq!(raised.providers[0].reasoning_effort, "high");
+    let legacy = core
+        .desktop_save_model_providers(&ModelProvidersPatch {
+            providers: vec![ModelProviderInput {
+                reasoning_effort: None,
+                ..patch.providers[0].clone()
+            }],
+            active_provider: "local-ollama".to_owned(),
+        })
+        .expect("save from an older client");
+    assert_eq!(
+        legacy.providers[0].reasoning_effort, "high",
+        "omitting the field inherits the saved level"
+    );
 
     // The secret only goes in through the write-only input and never comes back.
     let secret = "sk-desktop-only-secret-marker";
@@ -529,12 +566,16 @@ fn typed_model_settings_keep_keys_write_only_and_discovery_typed() {
             model: Some("draft-model".to_owned()),
             base_url: Some(base),
             api_key_env: Some(String::new()),
+            reasoning_effort: Some("low".to_owned()),
             api_key: None,
         })
         .expect("typed model probe");
     assert_eq!(probe.provider, ModelProviderKind::OpenAiCompatible);
     assert_eq!(probe.model, "draft-model");
     assert_eq!(probe.reply, "pong");
+    // The draft level reaches the connection test's request body.
+    let requests = server.requests();
+    assert_eq!(requests[1].body_json()["reasoning_effort"], "low");
 
     // The draft key is absent and the probe really sends the selected model.
     let requests = server.requests();
@@ -1164,20 +1205,35 @@ fn hybrid_search_facade_maps_hits_filters_and_validates_its_request() {
             "chunkId",
             "cloudPolicy",
             "documentId",
+            "format",
+            "ftsRank",
+            "hasSecret",
             "itemId",
             "primaryType",
             "score",
             "securityLevel",
             "snippet",
+            "sourceKind",
             "sourceLocator",
             "tags",
             "title",
-            "updatedAt"
+            "updatedAt",
+            "vectorRank",
+            "vectorSimilarity"
         ]
     );
     assert!(wire["hits"][0]["itemId"].is_string());
     assert!(wire["hits"][0]["score"].is_number());
     assert!(wire["hits"][0]["tags"].is_array());
+    // The enriched fields are real values for a plain text note: the format and
+    // source kind come from the capture, `hasSecret` is false without a vault
+    // row, and both retrieval channels contributed ranks.
+    assert_eq!(wire["hits"][0]["format"], "text");
+    assert_eq!(wire["hits"][0]["sourceKind"], "text");
+    assert_eq!(wire["hits"][0]["hasSecret"], false);
+    assert!(wire["hits"][0]["ftsRank"].is_number());
+    assert!(wire["hits"][0]["vectorRank"].is_number());
+    assert!(wire["hits"][0]["vectorSimilarity"].is_number());
 
     // A category filter is applied by the retrieval layer, in both directions.
     set_item_category(&core, &item_id, "预算管理");
@@ -2462,7 +2518,10 @@ fn search_first_history_enriched_hits_presentation_grounding_and_widget_safety()
     let mut safe_widget = serde_json::Map::new();
     safe_widget.insert("title".to_owned(), serde_json::json!("预算概览图表"));
     safe_widget.insert("summary".to_owned(), serde_json::json!("纯离线柱状图"));
-    safe_widget.insert("html".to_owned(), serde_json::json!("<div id='chart'>OK</div>"));
+    safe_widget.insert(
+        "html".to_owned(),
+        serde_json::json!("<div id='chart'>OK</div>"),
+    );
     safe_widget.insert(
         "item_ids".to_owned(),
         serde_json::json!([note.item.id, "00000000-0000-4000-8000-000000000099"]),

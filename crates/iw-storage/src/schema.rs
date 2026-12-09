@@ -1,7 +1,8 @@
-//! The current v10 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! The current v11 schema (plan §7, `docs/pipeline-narrative-design.md`, the
 //! semantic entity index, the item-level vectors, the password vault, the
 //! Search-First history & Agent presentation layer, folder snapshots/trees,
-//! derived visual snapshots and external file/folder watch state).
+//! derived visual snapshots, external file/folder watch state, and widened
+//! narrative `purpose` cap).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -22,7 +23,11 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 10;
+pub const SCHEMA_VERSION: i32 = 11;
+
+/// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
+/// (matches `iw-pipeline`'s `max_purpose_chars` option upper bound).
+pub const MAX_NARRATIVE_PURPOSE_STORAGE_CHARS: usize = 10_000;
 
 /// Tokenizer used by both FTS5 tables.
 pub const FTS_TOKENIZER: &str = "trigram";
@@ -192,7 +197,7 @@ pub(crate) const PIPELINE_DDL: &str = "
         CHECK (length(id) = 36),
         CHECK (length(title) BETWEEN 1 AND 200),
         CHECK (length(purpose_key) BETWEEN 1 AND 100),
-        CHECK (length(purpose) BETWEEN 1 AND 500),
+        CHECK (length(purpose) BETWEEN 1 AND 10000),
         CHECK (status IN ('active', 'stale')),
         CHECK (origin IN ('agent', 'user')),
         CHECK (algorithm_version > 0),
@@ -208,6 +213,46 @@ pub(crate) const PIPELINE_DDL: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_narrative_items_item
         ON narrative_items(item_id, narrative_id);
+";
+
+/// Idempotent v10 → v11 table rebuild widening `narratives.purpose` from 500
+/// to 10000 characters without renaming the old `narratives` table (so
+/// `narrative_items` keeps its `REFERENCES narratives(id)` intact). Callers must
+/// disable `PRAGMA foreign_keys` outside the transaction before running this
+/// batch and re-enable it afterward.
+pub(crate) const NARRATIVES_REBUILD_V11_DDL: &str = "
+    CREATE TABLE narratives_v11 (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        purpose_key TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        origin TEXT NOT NULL DEFAULT 'agent',
+        algorithm_version INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(title) BETWEEN 1 AND 200),
+        CHECK (length(purpose_key) BETWEEN 1 AND 100),
+        CHECK (length(purpose) BETWEEN 1 AND 10000),
+        CHECK (status IN ('active', 'stale')),
+        CHECK (origin IN ('agent', 'user')),
+        CHECK (algorithm_version > 0),
+        CHECK (revision > 0)
+    );
+    INSERT INTO narratives_v11 (
+        id, title, purpose_key, purpose, summary, status, origin,
+        algorithm_version, revision, created_at, updated_at
+    )
+    SELECT
+        id, title, purpose_key, purpose, summary, status, origin,
+        algorithm_version, revision, created_at, updated_at
+    FROM narratives;
+    DROP TABLE narratives;
+    ALTER TABLE narratives_v11 RENAME TO narratives;
+    CREATE INDEX IF NOT EXISTS idx_narratives_updated ON narratives(updated_at DESC, id);
 ";
 
 /// Semantic vectors for pipeline-derived entities (categories, tags and

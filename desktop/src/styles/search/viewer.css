@@ -1,28 +1,33 @@
-/* 右侧条目详情抽屉与多格式查看器（JSON 树等）。来源 search-workspace.css 原行 2136-2398 */
+/* 居中条目详情模态窗与多格式查看器（JSON 树等）。来源 search-workspace.css 原行 2136-2398 */
 
-/* ---------- 右侧条目详情滑出抽屉 & 多格式查看器 ---------- */
+/* ---------- 居中条目详情模态窗 & 多格式查看器 ---------- */
 
-.item-drawer-backdrop {
+.item-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
   background: rgba(15, 23, 42, 0.38);
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(12px, 3vh, 32px);
+  overflow-y: auto;
 }
 
-.item-drawer-panel {
-  width: min(640px, 92vw);
-  height: 100%;
+.item-modal-panel {
+  width: min(1040px, 94vw);
+  max-width: 100%;
+  max-height: 90vh;
   background: var(--panel);
-  border-left: 1px solid var(--line);
-  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.22);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.26);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.item-drawer-header {
+.item-modal-header {
   flex: 0 0 auto;
   padding: 14px 18px;
   border-bottom: 1px solid var(--line);
@@ -32,28 +37,28 @@
   gap: 12px;
 }
 
-.item-drawer-heading {
+.item-modal-heading {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.item-drawer-heading strong {
+.item-modal-heading strong {
   font-size: 15px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.item-drawer-actions {
+.item-modal-actions {
   display: flex;
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
 }
 
-.drawer-confirm-group {
+.item-modal-confirm-group {
   display: inline-flex;
   gap: 6px;
 }
@@ -62,14 +67,33 @@
   margin: 8px 18px 0;
 }
 
-.item-drawer-body {
+.item-modal-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 18px 32px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+@media (max-width: 640px) {
+  .item-modal-backdrop {
+    padding: 10px;
+  }
+
+  .item-modal-panel {
+    width: 100%;
+    max-height: 92vh;
+    border-radius: 14px;
+  }
+
+  .item-modal-header,
+  .item-modal-body {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
 }
 
 /* 查看块：圆角 14、--panel-3 底（规范 §6.10 查看块） */

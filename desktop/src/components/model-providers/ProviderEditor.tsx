@@ -1,6 +1,11 @@
 import type { ConnectionProbeResult } from "../../hooks/useConnectionProbe";
 import type { ProviderDraft } from "../../lib/providerRules";
-import { kindLabel, sourceLabel } from "../../lib/providerRules";
+import {
+  DEFAULT_REASONING_EFFORT,
+  REASONING_EFFORT_OPTIONS,
+  kindLabel,
+  sourceLabel,
+} from "../../lib/providerRules";
 import { ModelCandidates } from "./ModelCandidates";
 
 /** 单个提供商的编辑器：基础字段、密钥意图、模型行、发现与连接测试。 */
@@ -105,6 +110,22 @@ export function ProviderEditor({
           />
         </label>
         <label className="settings-field">
+          <span>思考强度</span>
+          <select
+            aria-label="思考强度"
+            value={draft.reasoningEffort ?? DEFAULT_REASONING_EFFORT}
+            onChange={(event) =>
+              onUpdate({ reasoningEffort: event.target.value })
+            }
+          >
+            {REASONING_EFFORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="settings-field">
           <span>API Key</span>
           <div className="model-key-row">
             <input
@@ -129,6 +150,10 @@ export function ProviderEditor({
           </div>
         </label>
       </div>
+
+      <p className="settings-hint">
+        默认不发送思考参数，实际支持档位由模型决定。
+      </p>
 
       <p className="settings-hint model-key-status">
         {draft.apiKeyConfigured ? "已配置" : "未配置"} ·{" "}

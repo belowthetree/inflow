@@ -18,9 +18,9 @@ use iw_rag::settings::{
     provider_auth_status, provider_auth_status_from_env, provider_available,
     provider_available_from_env, rag_settings_payload_is_legacy, resolve_chat_provider_kind,
     save_rag_settings, ApiKeySource, EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings,
-    LlmProvider, LlmSettings, ProviderKind, RagSettings, MAX_ENABLED_MODELS, MAX_PROVIDERS,
-    OLLAMA_BASE_URL, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL, OPENCODE_GO_MODEL,
-    RAG_SETTINGS_KEY, RAG_SETTINGS_VERSION,
+    LlmProvider, LlmSettings, ProviderKind, RagSettings, ReasoningEffort, MAX_ENABLED_MODELS,
+    MAX_PROVIDERS, OLLAMA_BASE_URL, OPENCODE_GO_API_KEY_ENV, OPENCODE_GO_BASE_URL,
+    OPENCODE_GO_MODEL, RAG_SETTINGS_KEY, RAG_SETTINGS_VERSION,
 };
 use iw_storage::db::Db;
 use iw_storage::secrets::provider_secret_name;
@@ -113,7 +113,8 @@ fn sample_settings() -> RagSettings {
             "base_url": "https://api.example.test/v1",
             "api_key_env": "INFOWORLD_LLM_KEY",
             "temperature": 0.3,
-            "max_tokens": 256
+            "max_tokens": 256,
+            "reasoning_effort": "medium"
         }],
         "active_provider": "compat",
         "fts_candidate_limit": 40,
@@ -265,6 +266,7 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
     assert_eq!(settings.vector_min_similarity, 0.0);
     assert_eq!(settings.memory_demand_boost, 0.0);
     assert_eq!(settings.memory_demand_limit, 5);
+    assert_eq!(settings.llm().reasoning_effort, ReasoningEffort::Auto);
 
     // The complete v2 payload shape, frozen with the Python `to_dict()`.
     let expected = json!({
@@ -287,7 +289,8 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
             "api_key_env": "",
             "temperature": 0.0,
             "max_tokens": 1024,
-            "timeout_seconds": 60.0
+            "timeout_seconds": 60.0,
+            "reasoning_effort": "auto"
         },
         "fts_candidate_limit": 60,
         "vector_candidate_limit": 60,
@@ -349,9 +352,11 @@ fn v2_payload_round_trips_through_json() {
             "temperature",
             "max_tokens",
             "timeout_seconds",
+            "reasoning_effort",
         ])
     );
     assert_eq!(provider_payload["enabled_models"], json!(["gpt-4o-mini"]));
+    assert_eq!(provider_payload["reasoning_effort"], json!("medium"));
     assert_eq!(value["active_provider"], json!("compat"));
     // The derived mirror equals the active provider's effective settings.
     let active = settings.active_llm_provider().expect("active provider");
@@ -1322,6 +1327,200 @@ fn memory_demand_settings_reject_out_of_range_and_wrong_typed_values() {
     assert_eq!(field(&error), "memory_demand_limit");
     let error = merge_error(&RagSettings::default(), json!({"memory_demand_limit": 21}));
     assert_eq!(field(&error), "memory_demand_limit");
+}
+
+// ---------------------------------------------------------------------------
+// Reasoning effort (2026-12-09)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reasoning_effort_defaults_to_auto_and_round_trips() {
+    // Missing everywhere reads as the documented `auto` default.
+    let settings = decode_ok(json!({
+        "providers": [{"id": "go", "kind": "opencode_go", "model": "m"}],
+        "active_provider": "go"
+    }));
+    assert_eq!(
+        settings.providers[0].reasoning_effort,
+        ReasoningEffort::Auto
+    );
+    assert_eq!(settings.llm().reasoning_effort, ReasoningEffort::Auto);
+    assert_eq!(
+        settings.to_value()["providers"][0]["reasoning_effort"],
+        json!("auto"),
+        "the payload always writes the field, even for an old document"
+    );
+    assert_eq!(
+        settings.to_value()["llm"]["reasoning_effort"],
+        json!("auto")
+    );
+
+    // A stored payload from before this field existed decodes to `auto`.
+    let stored = json!({
+        "version": 2,
+        "providers": [{
+            "id": "go",
+            "label": "Old",
+            "kind": "opencode_go",
+            "model": "m",
+            "enabled_models": ["m"],
+            "base_url": "https://opencode.ai/inference/go/openai/v1",
+            "api_key_env": "OPENCODE_API_KEY",
+            "temperature": 0.0,
+            "max_tokens": 1024,
+            "timeout_seconds": 60.0
+        }],
+        "active_provider": "go"
+    });
+    let decoded = RagSettings::from_value(&stored).expect("an older document still decodes");
+    assert_eq!(decoded.providers[0].reasoning_effort, ReasoningEffort::Auto);
+
+    // Every stored level round-trips through the JSON document unchanged.
+    for effort in ReasoningEffort::ALL {
+        let payload = json!({
+            "providers": [{
+                "id": "go",
+                "kind": "opencode_go",
+                "model": "m",
+                "reasoning_effort": effort.as_str()
+            }],
+            "active_provider": "go"
+        });
+        let decoded = decode_ok(payload);
+        assert_eq!(decoded.providers[0].reasoning_effort, effort);
+        assert_eq!(decoded.llm().reasoning_effort, effort);
+        let round_tripped =
+            RagSettings::from_dict(&decoded.to_dict()).expect("re-decode the written payload");
+        assert_eq!(round_tripped, decoded);
+        assert_eq!(
+            decoded.to_value()["providers"][0]["reasoning_effort"],
+            json!(effort.as_str())
+        );
+    }
+    assert_eq!(
+        ReasoningEffort::ALL.map(ReasoningEffort::as_str),
+        ["auto", "low", "medium", "high", "max"],
+        "the five stable wire values"
+    );
+}
+
+#[test]
+fn reasoning_effort_normalises_case_and_whitespace_but_rejects_unknown_values() {
+    let provider = provider(json!({
+        "id": "go",
+        "kind": "opencode_go",
+        "reasoning_effort": "  HIGH "
+    }));
+    assert_eq!(provider.reasoning_effort, ReasoningEffort::High);
+    let llm = llm(json!({"provider": "ollama", "model": "m", "reasoning_effort": "Max"}));
+    assert_eq!(llm.reasoning_effort, ReasoningEffort::Max);
+
+    for invalid in [
+        json!({"id": "go", "kind": "opencode_go", "reasoning_effort": "extreme"}),
+        json!({"id": "go", "kind": "opencode_go", "reasoning_effort": ""}),
+        json!({"id": "go", "kind": "opencode_go", "reasoning_effort": 1}),
+        json!({"id": "go", "kind": "opencode_go", "reasoning_effort": null}),
+    ] {
+        let error = provider_error(invalid.clone());
+        assert_eq!(error.code(), ErrorCode::ValidationError, "{invalid}");
+        assert_eq!(field(&error), "provider.reasoning_effort", "{invalid}");
+    }
+    let error = provider_error(json!({
+        "id": "go",
+        "kind": "opencode_go",
+        "reasoning_effort": "extreme"
+    }));
+    assert_eq!(
+        error.details()["allowed"],
+        json!(["auto", "low", "medium", "high", "max"])
+    );
+    assert!(
+        !rendered(&error).contains("extreme"),
+        "the value is not echoed"
+    );
+
+    let error = llm_error(json!({
+        "provider": "ollama",
+        "model": "m",
+        "reasoning_effort": "extreme"
+    }));
+    assert_eq!(field(&error), "llm.reasoning_effort");
+
+    // An `llm` merge patch is field-scoped too, and the unknown-key policy is
+    // unchanged (a misspelling is still rejected, not ignored).
+    let error = merge_error(
+        &RagSettings::default(),
+        json!({"llm": {"provider": "ollama", "model": "m", "reasoning_effort": "extreme"}}),
+    );
+    assert_eq!(field(&error), "llm.reasoning_effort");
+    let error = decode_error(json!({
+        "providers": [{"id": "go", "kind": "opencode_go", "reasoning": "high"}],
+        "active_provider": "go"
+    }));
+    assert_eq!(field(&error), "provider");
+    assert_eq!(error.details()["unknown"], json!(["reasoning"]));
+}
+
+#[test]
+fn merge_accepts_and_preserves_the_reasoning_effort() {
+    let current = decode_ok(json!({
+        "providers": [{
+            "id": "go",
+            "kind": "opencode_go",
+            "model": "m",
+            "reasoning_effort": "high"
+        }],
+        "active_provider": "go"
+    }));
+    // A patch that does not mention the field keeps the saved level.
+    let merged = merge_ok(&current, json!({"llm": {"max_tokens": 512}}));
+    assert_eq!(merged.llm().reasoning_effort, ReasoningEffort::High);
+    assert_eq!(merged.providers[0].reasoning_effort, ReasoningEffort::High);
+    // A patch that does mention it changes it.
+    let merged = merge_ok(&current, json!({"llm": {"reasoning_effort": "low"}}));
+    assert_eq!(merged.llm().reasoning_effort, ReasoningEffort::Low);
+    // Switching the active provider kind keeps the configured level.
+    let merged = merge_ok(
+        &current,
+        json!({"llm": {"provider": "ollama", "model": "qwen2.5"}}),
+    );
+    assert_eq!(merged.llm().provider_name(), "ollama");
+    assert_eq!(merged.llm().reasoning_effort, ReasoningEffort::High);
+    // A provider switch on a fresh settings object creates `auto`.
+    let merged = merge_ok(
+        &RagSettings::default(),
+        json!({"llm": {"provider": "ollama", "model": "qwen2.5"}}),
+    );
+    assert_eq!(merged.llm().reasoning_effort, ReasoningEffort::Auto);
+}
+
+#[test]
+fn v1_settings_migrate_the_reasoning_effort() {
+    let legacy = llm(json!({
+        "provider": "ollama",
+        "model": "qwen2.5",
+        "reasoning_effort": "medium"
+    }));
+    assert_eq!(legacy.reasoning_effort, ReasoningEffort::Medium);
+    let migrated = decode_ok(json!({
+        "llm": {
+            "provider": "ollama",
+            "model": "qwen2.5",
+            "reasoning_effort": "medium"
+        },
+        "active_provider": "ollama"
+    }));
+    assert_eq!(
+        migrated.providers[0].reasoning_effort,
+        ReasoningEffort::Medium
+    );
+    assert_eq!(migrated.llm().reasoning_effort, ReasoningEffort::Medium);
+    // A version-1 payload without the field still migrates to `auto`.
+    let migrated = decode_ok(json!({"llm": {"provider": "ollama", "model": "qwen2.5"}}));
+    assert_eq!(
+        migrated.providers[0].reasoning_effort,
+        ReasoningEffort::Auto
+    );
 }
 
 // ---------------------------------------------------------------------------

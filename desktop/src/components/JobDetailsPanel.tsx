@@ -7,15 +7,41 @@ import type {
 } from "../bridge/types";
 import { JOB_STATUS_LABELS } from "../bridge/types";
 import { formatDateTime } from "../lib/format";
+import { jobTypeLabel } from "../lib/jobGroups";
 import { ErrorNotice } from "./ErrorNotice";
 
 export type JobDetailsState = "loading" | "ready" | "error";
+
+/** 核心对未知历史工序的正式回退文案；不得把内部 stage id 当显示名。 */
+const UNNAMED_STAGE = "未命名工序";
 
 interface JobDetailsPanelProps {
   details: JobDetails | null;
   state: JobDetailsState;
   error: string | null;
   onRetry: () => void;
+}
+
+/**
+ * 当前工序的显示名：只在本次运行的阶段投影里查，取最新一次尝试的 `stageName`。
+ *
+ * 运行记录可能先有 `currentStage`、后落阶段行；找不到对应阶段时按契约回退为
+ * “未命名工序”，绝不回显内部 id。
+ */
+function currentStageName(pipeline: PipelineRunDetails): string {
+  if (!pipeline.currentStage) {
+    return "—";
+  }
+  const matching = pipeline.stages.filter(
+    (stage) => stage.stageId === pipeline.currentStage,
+  );
+  if (matching.length === 0) {
+    return UNNAMED_STAGE;
+  }
+  const latest = matching.reduce((best, stage) =>
+    stage.attempt > best.attempt ? stage : best,
+  );
+  return latest.stageName || UNNAMED_STAGE;
 }
 
 function formatDuration(durationMs: number | null): string {
@@ -92,7 +118,7 @@ function StageDetails({
           {stage.status}
         </span>
         <span className="job-stage-name">
-          阶段 {stage.ordinal} · {stage.stageId}
+          阶段 {stage.ordinal} · {stage.stageName}
         </span>
         <span className="job-stage-attempt">尝试 {stage.attempt}</span>
       </summary>
@@ -181,7 +207,7 @@ function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
         </div>
         <div>
           <dt>当前工序</dt>
-          <dd>{pipeline.currentStage ?? "—"}</dd>
+          <dd>{currentStageName(pipeline)}</dd>
         </div>
         <div>
           <dt>开始时间</dt>
@@ -272,9 +298,7 @@ export function JobDetailsPanel({
       <dl className="job-details-meta">
         <div>
           <dt>任务类型</dt>
-          <dd>
-            <code>{job.type}</code>
-          </dd>
+          <dd>{jobTypeLabel(job.type)}</dd>
         </div>
         <div>
           <dt>任务 ID</dt>

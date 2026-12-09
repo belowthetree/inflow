@@ -553,6 +553,7 @@ describe("TauriDesktopBridge", () => {
       enabledModels: ["deepseek-v4.1-flash", "kimi-k3"],
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKeyEnv: "OPENCODE_API_KEY",
+      reasoningEffort: "high",
     };
     const modelSettings = {
       activeProvider: "opencode_go",
@@ -633,11 +634,16 @@ describe("TauriDesktopBridge", () => {
       model: "deepseek-v4.1-flash",
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKeyEnv: "OPENCODE_API_KEY",
+      reasoningEffort: "high",
       apiKey: "probe-only-secret",
     };
 
     await expect(bridge.testModel(input)).resolves.toEqual(result);
     expect(invokeMock).toHaveBeenCalledWith("test_model", { input });
+    // 思考强度档位属于草稿配置，必须原样转发给核心。
+    expect(invokeMock.mock.calls[0]?.[1]).toMatchObject({
+      input: { reasoningEffort: "high" },
+    });
   });
 
   it("数据目录读写命令使用约定参数", async () => {

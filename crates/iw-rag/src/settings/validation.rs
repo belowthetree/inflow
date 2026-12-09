@@ -12,7 +12,7 @@ use super::catalog::{
 };
 use super::types::{
     EmbeddingDevice, EmbeddingProviderKind, EmbeddingSettings, LlmProvider, LlmSettings,
-    ProviderKind, RagSettings,
+    ProviderKind, RagSettings, ReasoningEffort,
 };
 
 /// Lowest accepted sampling temperature.
@@ -105,7 +105,7 @@ pub(super) const EMBEDDING_FIELDS: [&str; 7] = [
 ];
 
 /// Fields of the derived `llm` object (also the merge whitelist).
-pub(super) const LLM_FIELDS: [&str; 8] = [
+pub(super) const LLM_FIELDS: [&str; 9] = [
     "provider",
     "model",
     "enabled_models",
@@ -114,10 +114,11 @@ pub(super) const LLM_FIELDS: [&str; 8] = [
     "temperature",
     "max_tokens",
     "timeout_seconds",
+    "reasoning_effort",
 ];
 
 /// Fields of one saved provider (the frozen cross-layer DTO).
-pub(super) const PROVIDER_FIELDS: [&str; 10] = [
+pub(super) const PROVIDER_FIELDS: [&str; 11] = [
     "id",
     "label",
     "kind",
@@ -128,6 +129,7 @@ pub(super) const PROVIDER_FIELDS: [&str; 10] = [
     "temperature",
     "max_tokens",
     "timeout_seconds",
+    "reasoning_effort",
 ];
 
 /// Fields accepted by [`RagSettings::from_dict`] (`version` and `llm` are
@@ -486,6 +488,7 @@ fn merge_llm_patch(current: &RagSettings, patch: &JsonMap) -> Result<(Vec<LlmPro
         temperature: merged_llm.temperature,
         max_tokens: merged_llm.max_tokens,
         timeout_seconds: merged_llm.timeout_seconds,
+        reasoning_effort: merged_llm.reasoning_effort,
     }
     .normalize()?;
     let mut providers = current.providers.clone();
@@ -783,6 +786,35 @@ pub(super) fn decode_embedding_device(map: &JsonMap) -> Result<EmbeddingDevice> 
             "embedding.device must be text",
         )),
     }
+}
+
+/// Decode an optional reasoning effort (missing reads as `auto`, the default).
+///
+/// An unknown value is the documented field-level `validation_error`; the
+/// rejected text is never echoed.
+pub(super) fn decode_reasoning_effort(
+    map: &JsonMap,
+    field: &str,
+) -> Result<Option<ReasoningEffort>> {
+    match map.get("reasoning_effort") {
+        None => Ok(None),
+        Some(Value::String(raw)) => parse_reasoning_effort(raw, field).map(Some),
+        Some(_) => Err(IwError::validation(field, format!("{field} must be text"))),
+    }
+}
+
+/// Resolve one reasoning-effort value, reporting the accepted levels.
+///
+/// Shared with `iw-core` so a draft connection test rejects an unknown level
+/// with exactly the same field-scoped error as a saved payload.
+///
+/// # Errors
+///
+/// `validation_error` with `details["allowed"]` when the value is not one of
+/// [`ReasoningEffort::WIRE_NAMES`]; the rejected text is never echoed.
+pub fn parse_reasoning_effort(value: &str, field: &str) -> Result<ReasoningEffort> {
+    ReasoningEffort::from_wire(value)
+        .ok_or_else(|| invalid_choice(field, &ReasoningEffort::WIRE_NAMES))
 }
 
 /// The "must be one of" validation error used by every kind choice.

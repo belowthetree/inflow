@@ -1,5 +1,12 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { FocusEvent, KeyboardEvent, RefObject } from "react";
+import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { BridgeRuntime, HybridSearchHit } from "../../bridge/types";
 import type {
   ItemReanalyzeMap,
@@ -13,6 +20,7 @@ import {
 } from "../../lib/assetUrl";
 import { ErrorNotice } from "../ErrorNotice";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
+import { FolderHitChildren, folderChildrenRegionId } from "./FolderHitChildren";
 import { HitPresenterCard, resolvePresenterKind } from "./formatRegistry";
 
 export interface SearchResultFeedProps {
@@ -34,6 +42,15 @@ export interface SearchResultFeedProps {
   hasActiveFilters?: boolean;
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeStates?: ItemReanalyzeMap;
+  /**
+   * 桌面桥接：提供时文件夹结果卡的主按钮改为展开/收起匹配子项（在卡片下方向下展开），
+   * 不再直接打开条目详情。省略时文件夹卡退化为普通卡。
+   */
+  bridge?: DesktopBridge;
+  /** 所有结果卡「查看详情」按钮的回调；省略时回退到 `onSelectHit`。 */
+  onOpenDetails?: (hit: HybridSearchHit) => void;
+  /** 文件夹卡展开匹配子项时回调（只应在展开时调用）；收起时不会调用。 */
+  onFolderExpanded?: (hit: HybridSearchHit) => void;
   // 键盘导航（Tab 进入结果区、↑/↓ 切换游标）；全部可省略，省略时退化为原生焦点顺序。
   /** 结果区根容器 ref：外层据此把焦点移入当前游标结果。 */
   containerRef?: RefObject<HTMLDivElement | null>;
@@ -61,6 +78,22 @@ export function focusResultNavigation(root: HTMLElement | null): boolean {
   // jsdom 未实现 scrollIntoView，用可选调用兼容测试环境。
   target.scrollIntoView?.({ block: "nearest" });
   return true;
+}
+
+/**
+ * 结果卡最终会走哪种呈现器（用于判断文件夹展开是否适用）。
+ * `hasSecret` 优先级最高，与 `HitPresenterCard` 内保持一致。
+ */
+function isFolderHit(hit: HybridSearchHit): boolean {
+  return (
+    resolvePresenterKind({
+      hasSecret: hit.hasSecret,
+      format: hit.format,
+      primaryType: hit.primaryType,
+      sourceKind: hit.sourceKind,
+      previewKind: hit.assetPreview?.previewKind,
+    }) === "folder"
+  );
 }
 
 /**
@@ -92,6 +125,9 @@ export function SearchResultFeed({
   hasActiveFilters = false,
   onReanalyze,
   reanalyzeStates,
+  bridge,
+  onOpenDetails,
+  onFolderExpanded,
   containerRef,
   activeHitId = null,
   onActiveHitChange,
@@ -100,6 +136,16 @@ export function SearchResultFeed({
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedHitIdRef = useRef<string | null>(null);
+  // 单展开：记录展开的文件夹与当时的查询词；查询词一变即视为收起，避免把旧查询的子项
+  // 渲染到新查询下（FolderHitChildren 自身也用请求序号丢弃迟到响应）。
+  const [expandedFolder, setExpandedFolder] = useState<{
+    itemId: string;
+    query: string;
+  } | null>(null);
+  const expandedFolderId =
+    expandedFolder !== null && expandedFolder.query === query
+      ? expandedFolder.itemId
+      : null;
 
   const setRootRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -162,6 +208,38 @@ export function SearchResultFeed({
     },
     [],
   );
+
+  // 文件夹主按钮：同一张卡再次点击/Enter 收起；展开时只回调 onFolderExpanded，绝不调用 onSelectHit。
+  const handleToggleFolder = useCallback(
+    (hit: HybridSearchHit) => {
+      const isOpen =
+        expandedFolder?.itemId === hit.itemId &&
+        expandedFolder?.query === query;
+      if (isOpen) {
+        setExpandedFolder(null);
+        return;
+      }
+      setExpandedFolder({ itemId: hit.itemId, query });
+      onFolderExpanded?.(hit);
+    },
+    [expandedFolder, onFolderExpanded, query],
+  );
+
+  // 文件夹从 hits 消失、查询词改变或桥接被移除时收起，避免留下指向过期数据的展开区。
+  useEffect(() => {
+    if (expandedFolder === null) {
+      return;
+    }
+    const stillPresent =
+      expandedFolder.query === query &&
+      bridge !== undefined &&
+      hits.some(
+        (hit) => hit.itemId === expandedFolder.itemId && isFolderHit(hit),
+      );
+    if (!stillPresent) {
+      setExpandedFolder(null);
+    }
+  }, [bridge, expandedFolder, hits, query]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -354,22 +432,41 @@ export function SearchResultFeed({
 
       {feedHits.length > 0 ? (
         <div className={`search-hits-layout is-${effectiveVariant}`}>
-          {feedHits.map((hit) => (
-            <HitPresenterCard
-              key={hit.itemId}
-              hit={hit}
-              runtime={runtime}
-              variant={effectiveVariant}
-              selected={selectedItemId === hit.itemId}
-              active={hit.itemId === activeNavId}
-              onFocusTrigger={() => onActiveHitChange?.(hit.itemId)}
-              onSelect={onSelectHit}
-              onFilterCategory={onFilterCategory}
-              onFilterTag={onFilterTag}
-              onReanalyze={reanalyze.trigger}
-              reanalyzeEntry={reanalyze.getEntry(hit.itemId)}
-            />
-          ))}
+          {feedHits.map((hit) => {
+            const isExpanded = hit.itemId === expandedFolderId;
+            return (
+              // 卡片与展开区包在同一个占位容器里：网格/画廊下展开区仍紧贴卡片下方，
+              // 不会被打散成独立的网格单元，也不改变导航序列（data-hit-nav 只在主按钮上）。
+              <div className="hit-card-wrap" key={hit.itemId}>
+                <HitPresenterCard
+                  hit={hit}
+                  runtime={runtime}
+                  variant={effectiveVariant}
+                  selected={selectedItemId === hit.itemId}
+                  active={hit.itemId === activeNavId}
+                  onFocusTrigger={() => onActiveHitChange?.(hit.itemId)}
+                  expanded={isExpanded}
+                  folderExpandable={bridge !== undefined}
+                  childrenRegionId={folderChildrenRegionId(hit.itemId)}
+                  onToggleExpand={bridge ? handleToggleFolder : undefined}
+                  onOpenDetails={onOpenDetails ?? onSelectHit}
+                  onSelect={onSelectHit}
+                  onFilterCategory={onFilterCategory}
+                  onFilterTag={onFilterTag}
+                  onReanalyze={reanalyze.trigger}
+                  reanalyzeEntry={reanalyze.getEntry(hit.itemId)}
+                />
+                {isExpanded && bridge ? (
+                  <FolderHitChildren
+                    bridge={bridge}
+                    hit={hit}
+                    query={query}
+                    regionId={folderChildrenRegionId(hit.itemId)}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       ) : null}
     </div>

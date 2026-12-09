@@ -15,7 +15,7 @@
 //! * `INFOWORLD_RETRIEVAL_DISTRACTORS` deterministic items from
 //!   [`iw_testkit::corpus::generate`] (default 300 here, 2 000 in the runner,
 //!   fixed seed) are captured as retrieval noise and never scored;
-//! * the four model-driven pipeline stages are disabled through the real
+//! * the five model-driven pipeline stages are disabled through the real
 //!   pipeline-settings facade, so a worker pass only parses and embeds — 2 000
 //!   distractors must never reach a chat model;
 //! * the expected categories / tags are written as entity vectors from a
@@ -754,8 +754,8 @@ fn disable_pipeline(core: &IwCore) {
     );
     assert_eq!(
         saved.settings.stages.len(),
-        4,
-        "four pipeline stages stay declared"
+        5,
+        "five pipeline stages stay declared"
     );
 }
 
@@ -964,7 +964,7 @@ fn collect_jobs(core: &IwCore) -> Vec<Value> {
     jobs
 }
 
-/// Assert the four pipeline stages produced no work.
+/// Assert the five pipeline stages produced no work.
 ///
 /// A disabled pipeline still *dequeues* its `process_pipeline` job (the worker
 /// contract): the run is recorded as `no_work` with every stage `skipped`

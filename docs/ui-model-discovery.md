@@ -44,7 +44,7 @@ OpenCode Console 的 Go 订阅与按量付费使用不同 Base URL：
 
 ## 3. 数据模型与契约
 
-设置采用多提供商结构（`providers: LlmProvider[]` + `active_provider`），每个提供商独立保存 `model` 与 `enabled_models`。字段、迁移与校验见 [`ui-multi-provider-design.md`](ui-multi-provider-design.md)。
+设置采用多提供商结构（`providers: LlmProvider[]` + `active_provider`），每个提供商独立保存 `model`、`enabled_models` 与 `reasoning_effort`。字段、迁移与校验见 [`ui-multi-provider-design.md`](ui-multi-provider-design.md)。
 
 模型行约束（单提供商内）：
 
@@ -72,10 +72,10 @@ list_models {"settings": {
 {"provider": "opencode_go", "models": ["deepseek-v4.1-flash", "kimi-k3"]}
 ```
 
-`test_model` 接受同样的草稿字段并额外要求 `model`：
+`test_model` 接受同样的草稿字段并额外要求 `model`；可选 `reasoning_effort`（`auto/low/medium/high/max`）使用当前草稿的思考强度，缺省沿用所选/活动 provider。OpenAI 兼容/OpenCode Go 非 `auto` 时发送顶层 `reasoning_effort`，Ollama 发送顶层 `think`，`auto` 不发送；`list_models` 不接收该字段。
 
 ```text
-test_model {"settings": {...}}
+test_model {"settings": {..., "model": "deepseek-v4.1-flash", "reasoning_effort": "high"}}
 ```
 
 成功返回 `{"provider", "model", "reply"}`（`reply` 可能为空字符串）；提供商失败抛出已脱敏的结构化错误，界面直接展示错误消息。两个 RPC 都不持久化设置或凭据；`api_key` 只进入请求头，错误消息中的凭据会被替换为 `[redacted]`。
@@ -88,7 +88,7 @@ test_model {"settings": {...}}
 
 ## 5. 验证与已知限制
 
-- 单元测试使用可替换的 `http.get_json` / `http.post_json`，不打开真实网络：覆盖 OpenAI 兼容与 Ollama 响应、User-Agent、OpenCode 会话头、草稿配置、环境变量回退、凭据脱敏、离线/缺少 Base URL/非法响应，以及启用列表的持久化与一致性校验。
+- 单元测试使用可替换的 `http.get_json` / `http.post_json`，不打开真实网络：覆盖 OpenAI 兼容与 Ollama 响应、User-Agent、OpenCode 会话头、草稿配置、环境变量回退、凭据脱敏、离线/缺少 Base URL/非法响应、启用列表的持久化与一致性校验，以及思考强度五档、非法值和 OpenAI/Ollama 请求方言。
 - 真实 OpenCode Go 端点已手工验证：Go 端点探测成功；同一密钥调用按量付费端点返回 HTTP 402，并由“测试连接”和设置页提示展示。真实远端模型列表仍未纳入自动化联网测试。
 - 获取结果不做缓存与服务端过滤；超大列表按 500 个模型截断。
 

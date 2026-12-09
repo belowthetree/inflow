@@ -504,6 +504,8 @@ mod tests {
                 );
             }
             let stage_run = read(output, "PipelineStageRunDetails.ts");
+            assert!(stage_run.contains("stageId: string"));
+            assert!(stage_run.contains("stageName: string"));
             assert!(stage_run.contains("durationMs: number | null"));
             assert!(stage_run.contains("result: { [key in string]: JsonValue }"));
             let settings = read(output, "PipelineSettingsView.ts");

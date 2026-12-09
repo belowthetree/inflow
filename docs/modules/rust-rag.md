@@ -60,6 +60,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - merge 只接受 embedding、llm 与 5 个检索预算键，llm 补丁改活动 provider；none 只移除活动并让剩余首项接管，未知/api_key/providers/active_provider 补丁拒绝。状态纯函数接收 stored-key 布尔与环境谓词，不读秘密、不联网。
 - 2026-12-04 起 `RagSettings` 多三个可选 number 键（版本仍为 2，缺键取默认 0.0，`to_dict` 总会写出）：`recency_half_life_days`（`0` 或 `[1, 3650]`，0.5 这类「几乎关闭」的值被拒绝）、`label_boost`（`[0, 2]`）、`vector_min_similarity`（`[0, 1]`）；`from_dict` 与 merge 都接受，越界 / 类型错 / 非有限值是 `validation_error`（`details["field"]` 为键名），未知键仍被拒绝。桌面设置页与 CLI 暂不暴露这三个键。
 - 2026-12-04 起（T5.3a）`RagSettings` 再多两个键（版本仍为 2，缺键取默认，`to_dict` 总会写出）：`memory_demand_boost`（f64，`[0, 1]`，默认 **0.0 = 关闭**；非有限值/越界为 `validation_error`，`details["field"] = memory_demand_boost`）与 `memory_demand_limit`（u32，`[1, 20]`，默认 5；越界 `details["field"] = memory_demand_limit`）。两者只由 `iw-core` 的检索后加权读取，`iw-rag` 的检索器本身不消费它们（`RerankConfig` 不变）；`from_dict`、merge 与序列化都接受，桌面/CLI 暂不暴露。
+- 每个 provider 与派生 `llm` 新增 `reasoning_effort`（`auto | low | medium | high | max`，默认 `auto`），版本仍为 2；旧 payload 缺字段按 `auto`，`to_dict` 总写出，非法值是带 `details.allowed` 的字段级 `validation_error`，`llm` merge 补丁与 v1 迁移同样保留该字段。桌面整表保存时，旧客户端省略字段会按 provider id 继承已存档位，不会静默重置为 `auto`。
 - 设置与错误不含真实密钥、模型路径或 active id 回显；主代理移除了模型不在启用列表和 active_provider 不存在时的值 details，并新增路径形态输入的回归。真实 SecretFile 独立槽与 core 密钥生命周期已在 T7 验收。
 
 ### HTTP 与远端 embedding
@@ -70,8 +71,9 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ### 聊天与模型操作
 
-- OpenAI 兼容 `/chat/completions` 与 Ollama `/api/chat` 实现 ChatProvider/chat/chat_stream；SSE data/[DONE] 与 NDJSON/done 支持文本增量、工具调用按 index 累积、参数对象/坏 JSON 拒绝，单轮≤16。回复区分 null/空串，流式取消为 llm_cancelled且已回调文本保留；非流式 trait fallback 也检查取消。
+- OpenAI 兼容 `/chat/completions` 与 Ollama `/api/chat` 实现 ChatProvider/chat/chat_stream；SSE data/[DONE] 与 NDJSON/done 支持文本增量、工具调用按 index 累积、参数对象/坏 JSON 拒绝，单轮≤16。回复区分 null/空串，流式取消为 llm_cancelled且已回调文本保留；非流式 trait fallback 也检查取消。`ChatConfig::with_reasoning_effort` 将非 `auto` 档位在 OpenAI 兼容/OpenCode Go 的非流式与流式请求中写为顶层 `reasoning_effort`，在 Ollama 中写为顶层 `think`；`auto` 完全不写这些键，实际支持档位由模型决定。连接测试也使用草稿档位。
 - OpenCode Go/opencode.ai 及子域使用每 provider 实例稳定的 `x-opencode-session: ses_<32hex>`；UA 由 transport 固定。运行时 key 优先于环境变量，仅入内存 Authorization；provider/config Debug 与错误不回显密钥/绝对路径。
+- **必交工具请求（2026-12-09 真实目录修复）**：`ChatProvider::chat_with_required_tool` 提供默认兼容实现；OpenAI 兼容/OpenCode Go 覆写后发送指定函数的 `tool_choice`，并把 completion 预算提高到至少 **4096 tokens**（更高用户配置保留），避免 1024 + 高思考强度截断工具 arguments。普通 `chat` / Agent 仍为 `tool_choice=auto` 且沿用原 token 预算，Ollama 等未覆写 provider 走默认 schema 提交。响应/传输错误增加白名单化 `details.reason`（`http_status/transport/invalid_response/malformed_tool_call/invalid_tool_arguments/tool_call_limit`）与既有数字 status；原始响应正文仍不进入日志。
 - `discover_models` 支持 `/models` 与 `/api/tags`，trim/排序/去重/最多500，空列表合法，默认 20 秒；`probe_chat` 用最小 ping/max_tokens=16、回复≤200、默认45秒且不持久化。`build_chat_provider` 按 LlmSettings 构造，离线不建 HTTP client。
 - 受控偏差：模型发现按排序输出而非保留服务端顺序；OpenAI 缺工具调用 id 明确报错，Ollama 无 id 合成 `call_<index>`。真实端点未验证。
 
@@ -97,18 +99,22 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - **运行时版本**：DirectML EP 需要 `DirectML.dll` 1.15+（本次关联 1.15.4）。Windows 11 自带的是 1.8，用它时 bge-m3 的 `SkipLayerNormalization` 会在首次推理报 `E_INVALIDARG`，provider 会回退 CPU 并在状态中给出原因。安装包已加入 DirectML 资源 staging，但 `npm run tauri build` 与安装器实机验收尚未执行；未放置新 DLL 的开发/测试运行只能得到 CPU 结果。
 - **设备切换与索引一致性**：设备不参与向量代际身份；保存设备后桌面只提示重建，不自动重建。同一模型 CPU 与 DirectML 的 int8 输出存在数值差异（本轮 bge-m3 8 条文本的最小余弦 **0.9824**），混用两代向量会轻微降低一致性；切换设备后建议重建向量索引。CLI 的 `rag configure` 走 `update_rag_settings`，会同步 ensure/重建代际。
 - **模型与内存**：目录只有 3 个模型，导入自定义 ONNX 未提供；`bge-m3` 加载需数百 MB 内存；批量固定 32，没有按 GPU 显存自动调大。DirectML 上游处于 sustained engineering，未来升级 ONNX Runtime/ort 时需复核该 EP 是否仍随构建提供。
-- **设置兼容**：`embedding.device` 是 v2 的可选字段，旧 payload 缺字段按 `auto` 读取；旧版本二进制读到新字段会按未知字段回退离线默认（只影响降级方向）。
-- 远端 provider/TLS/工具方言、非 Windows 秘密分支与真实 I/O 故障注入未验证；应用内下载/取消/续传与桌面界面尚未实机验收。casefold 的完整 Unicode full-fold 仍有边界；并发代际移动沿用 storage 返回 0 的语义。
+- **设置兼容**：`embedding.device` 与 `reasoning_effort` 都是 v2 的可选字段，旧 payload 缺字段按 `auto` 读取；旧版本二进制读到新字段会按未知字段回退离线默认（只影响降级方向）。非 `auto` 思考档位是否受理由具体模型/端点决定，本地不伪造能力探测。真实 OpenCode Go/DeepSeek 的 `high` 档位已通过 CLI/MCP 聊天、工具分析和问答；`max` 请求可到达模型，但较高档位仍可能产生超长或不合 schema 的工具参数，档位不是质量或 schema 合规保证，核心严格校验必须保留。
+- OpenCode Go 的真实 Chat Completions、工具调用和 high/max 思考档位已做本次 CLI/MCP 验收；其他远端 provider/TLS/工具方言、非 Windows 秘密分支与真实 I/O 故障注入未验证；应用内下载/取消/续传与桌面界面尚未实机验收。casefold 的完整 Unicode full-fold 仍有边界；并发代际移动沿用 storage 返回 0 的语义。
 
 ## 测试
 
-- 内联 **29**；embeddings 15、embed_handler 9、hybrid 25、settings 60、HTTP 15、remote_embeddings 23、chat 25、chat_stream 17、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **245 passed / 0 failed / 0 ignored**。
+- 内联 **29**；embeddings 15、embed_handler 9、hybrid 25、settings 64、HTTP 15、remote_embeddings 23、chat 28、chat_stream 18、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`iw-rag` 合计 **253 passed / 0 failed / 0 ignored**。新增思考强度旧 payload 默认/五档往返与非法值、merge/v1 迁移、OpenAI/Ollama 非流式与流式请求方言、连接测试档位覆盖。
 - 本轮新增（T5.3a）：`tests/settings.rs` 5 项——`memory_demand_settings_default_to_off_and_round_trip`（默认 0.0/5、`to_dict`、往返）、`a_stored_payload_without_the_memory_demand_keys_decodes_to_the_off_defaults`、`merge_accepts_and_applies_the_memory_demand_keys`、`memory_demand_settings_accept_the_boundaries`（0.0/1.0 与 1/20）、`memory_demand_settings_reject_out_of_range_and_wrong_typed_values`（越界 / 类型错 / `normalize` 拒绝 NaN±∞）；`defaults_are_offline_local_hashing_and_match_the_python_shape` 的完整 payload 断言补两个新键。
 - 本轮新增：`builtin::provider::shared_provider_separates_devices`（设备进入缓存键、未加载时 `active=None`）、`tests/settings.rs::embedding_device_defaults_to_auto_and_round_trips`（默认 auto、显式 cpu、merge 保留/切换、非法值不回声）、`tests/gpu_embedding.rs` 2 项（父进程 staging 新版 DirectML 后重执行子进程；子进程断言 `active=gpu`、`detail=None` 并打印批量耗时）。
 - 真实 GPU 验证（`INFOWORLD_GPU_TEST=1` + `INFOWORLD_GPU_MODEL_DIR`，debug 构建，RTX 5070 Ti，DirectML 1.15.4）：bge-m3 int8 8 条文本 **8.5–8.8 ms/text**；同机 CPU 基线条目约 **20.1 ms/text**（临时 spike）。System32 的 DirectML 1.8 场景实测进入 CPU 回退并记录 `active=cpu` + 原因。
 - 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-09（必交工具选择与输出预算）：新增默认兼容的 `ChatProvider::chat_with_required_tool`；OpenAI 兼容/OpenCode Go 指定函数 tool_choice，并为必交工具使用至少 4096 tokens、保留更高配置，解决真实 428 文件目录在 1024/max 下 invalid_tool_arguments 截断。普通 chat/Agent auto 和预算不变。provider 错误 details 增加固定 reason，传输为 transport/http_status，响应与工具解析分类均不含正文；folder 日志白名单透传。验证：OpenAI 定向 9 passed、pipeline **171 passed**、workspace **127 suites / 2099 passed / 0 failed / 5 ignored**；真实目录副本保存配置仍 1024/max 时自动提升成功。
+
+- 2026-12-09：模型提供商新增 `reasoning_effort`（`auto|low|medium|high|max`，默认 `auto`），覆盖 v2 持久化、派生 llm、merge/v1 迁移与旧客户端保存继承；OpenAI 兼容/OpenCode Go 发送顶层 `reasoning_effort`，Ollama 发送顶层 `think`，`auto` 不写键，连接测试同步使用草稿档位。涉及 `crates/iw-rag/src/{settings,chat}/**`、`crates/iw-rag/tests/{settings,chat,chat_stream}.rs`、`crates/iw-core/src/{dto,wire,desktop,rag,pipeline_model}.rs` 与 3 个生成类型；验证：`cargo test -p iw-rag --locked` **252 passed / 0 failed / 0 ignored**，`cargo test -p iw-core --test rag --locked` **19 passed**，core export **2 passed**、wire contract **6 passed**；真实 OpenCode Go/DeepSeek `high` 档位 CLI/MCP 叙事/文件夹工具分析与 LLM 问答通过（零重试）；`max` 普通/多条目叙事工具和文件夹五工序成功，但 MCP 笔记持续 provider error。
 
 - 2026-12-04（M5 T5.3a）：`rag_settings` 新增 `memory_demand_boost`（`[0,1]`，默认 0 = 关闭）与 `memory_demand_limit`（`[1,20]`，默认 5），版本仍为 2；非有限值/越界按字段名报 `validation_error`，`from_dict` / merge / `to_dict` 同步。加权算法位于 `iw-core`（`apply_memory_demand_boost`），本 crate 的检索器与 `RerankConfig` 未改。涉及 `crates/iw-rag/src/settings/**`、`crates/iw-rag/tests/settings.rs`；验证：`cargo test -p iw-rag` **245 passed**、`--test settings` **60 passed**、clippy `-D warnings` 与 fmt 通过。
 

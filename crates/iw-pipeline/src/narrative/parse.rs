@@ -1,10 +1,12 @@
-//! Strict validation of one model reply against the ids the model was given.
+//! Strict validation of one model submission against the ids the model was
+//! given.
 
 use std::collections::BTreeSet;
 
 use serde_json::Value;
 
 use iw_domain::ids::ItemId;
+use iw_domain::models::JsonMap;
 use iw_domain::{IwError, Result};
 
 use crate::contracts::bounded_text;
@@ -21,23 +23,18 @@ pub(super) struct Proposal {
     pub(super) item_ids: Vec<String>,
 }
 
-/// Parse and strictly validate one model reply against the ids the model was
+/// Validate the `submit_narratives` arguments against the ids the model was
 /// actually given.
 ///
-/// The reply is unwrapped from an optional Markdown fence or surrounding
-/// explanation text by [`crate::model_json::parse_object`]; an empty,
-/// unparseable or non-object reply is `invalid_json`, every structural or
-/// semantic violation is `validation_error`.
-pub(super) fn parse_reply(
-    raw: Option<&str>,
+/// Only the tool call's `arguments` object reaches this function; every
+/// structural or semantic violation is a `validation_error` with the same
+/// fields, caps and messages the text protocol used.
+pub(super) fn validate_arguments(
+    object: &JsonMap,
     prompt_item_ids: &BTreeSet<ItemId>,
     max_narratives: usize,
     max_items: usize,
 ) -> Result<Vec<Proposal>> {
-    let value = crate::model_json::parse_object(raw)?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| IwError::validation("reply", "the model reply must be a JSON object"))?;
     for key in object.keys() {
         if key != "narratives" {
             return Err(IwError::validation(

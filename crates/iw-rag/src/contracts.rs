@@ -164,6 +164,15 @@ pub trait ChatProvider: Send + Sync {
     /// objects; implementations must not echo credentials into errors.
     fn chat(&self, messages: &[JsonMap], tools: Option<&[JsonMap]>) -> Result<ChatReply>;
 
+    /// Execute one bounded request whose only valid result is `tool`.
+    ///
+    /// Providers with explicit tool-choice support should override this to name
+    /// the required function on the wire. The default preserves compatibility
+    /// for other providers and test doubles by supplying the schema normally.
+    fn chat_with_required_tool(&self, messages: &[JsonMap], tool: &JsonMap) -> Result<ChatReply> {
+        self.chat(messages, Some(std::slice::from_ref(tool)))
+    }
+
     /// Stream one chat request, delivering text increments in arrival order.
     ///
     /// The cancellation callback is checked between transport reads and parsed

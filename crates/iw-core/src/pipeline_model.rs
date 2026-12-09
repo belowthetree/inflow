@@ -243,6 +243,7 @@ mod tests {
             temperature: 0.0,
             max_tokens: 1024,
             timeout_seconds: 60.0,
+            reasoning_effort: iw_rag::settings::ReasoningEffort::Auto,
         }
     }
 

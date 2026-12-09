@@ -23,10 +23,11 @@ use crate::contracts::{
 use crate::registry::narrative_update_definition;
 use crate::store;
 
-use super::parse::{parse_reply, Proposal};
+use super::parse::{validate_arguments, Proposal};
 use super::plan::{build_plan, NarrativePlan, PlanBuild};
 use super::prompt::narrative_messages;
 use super::reconcile::{reconcile, CommitDecision, NarrativeReport, NarrativeSummary};
+use super::tool::{submission_arguments, submit_narratives_tool};
 use super::{
     DEFAULT_MAX_ITEMS, DEFAULT_MAX_NARRATIVES, MAX_ITEMS_OPTION, MAX_MODEL_CHARS,
     MAX_NARRATIVES_OPTION, MAX_PROVIDER_ID_CHARS, MIN_ITEMS_OPTION, ORIGIN_AGENT,
@@ -262,7 +263,11 @@ impl PipelineStage for NarrativeUpdateStage {
             };
             let messages =
                 narrative_messages(&plan.target, component, component_narratives, max_items);
-            let reply = match provider.chat(&messages, None) {
+            // The narrative stage exposes exactly one controlled submission
+            // tool; the model text is never parsed.
+            let tool =
+                submit_narratives_tool(component_narratives, max_items, component.standalone);
+            let reply = match provider.chat_with_required_tool(&messages, &tool) {
                 Ok(reply) => reply,
                 Err(error) => {
                     let mut data = identity_data(Some(provider.as_ref()));
@@ -283,12 +288,14 @@ impl PipelineStage for NarrativeUpdateStage {
                     )));
                 }
             };
-            let drafts = match parse_reply(
-                reply.text.as_deref(),
-                &component.prompt_item_ids,
-                component_narratives,
-                max_items,
-            ) {
+            let drafts = match submission_arguments(&reply).and_then(|arguments| {
+                validate_arguments(
+                    &arguments,
+                    &component.prompt_item_ids,
+                    component_narratives,
+                    max_items,
+                )
+            }) {
                 Ok(drafts) => drafts,
                 Err(error) => {
                     let mut data = identity_data(Some(provider.as_ref()));
@@ -303,9 +310,10 @@ impl PipelineStage for NarrativeUpdateStage {
                         "narrative update rejected the model reply",
                         data,
                     );
-                    // A malformed/non-object reply may be a provider glitch and
-                    // is retried; a structural or semantic violation is final.
-                    // Only the stable code and fixed message are recorded.
+                    // A missing submission tool call may be a provider glitch
+                    // and is retried; a structural or semantic violation is
+                    // final. Only the stable code and fixed message are
+                    // recorded.
                     return Err(match error.code() {
                         ErrorCode::InvalidJson => StageFailure::retryable(error),
                         _ => StageFailure::fatal(error),

@@ -219,14 +219,14 @@ pub trait PipelineStage: Send + Sync {
 }]}
 ```
 
-最多 `max_narratives`，成员最多 `max_items`。单成员组件固定最多 1 条且只含 target。模型只能引用上下文明确给出的 item id，不能创建信息、关系或执行工具。
+最多 `max_narratives`，成员最多 `max_items`。单成员组件固定恰好 1 条且只含 target。模型通过唯一 `submit_narratives` 工具提交上述参数，不再接受文本 JSON；普通组件允许空 `narratives`，孤立组件的叙事和成员数均 exactly-one。模型只能引用上下文明确给出的 item id，不能创建信息、关系或执行其它工具；详细动态 Schema 与错误语义见 §12。
 
 ### 5.3 云与提示注入
 
 - provider 由 core 注入；本地 Ollama 以外按远端处理。工序 `allow_cloud=true` 且目标 `cloud_policy=cloud_allowed` 才可调用远端，缺省双保险关闭。
 - 叙事参考条目逐条执行相同云策略过滤；secret、deleted、旧 revision 永不进入 prompt。
-- 标题、正文、工具/模型输出都是不可信数据。分类 Agent 只持有本地受控的 `submit_classification` 工具，其它 Agent 工序没有工具；模型均没有设置写入、任务控制、文件或网络权限，最终输出由核心严格校验。
-- 缺 provider、provider unavailable、云不允许均写 `skipped` + warning，保留规则分类；provider 调用错误按底层错误决定可重试性。无法解析的 `invalid_json` 走既有可重试队列；能提取对象的 `validation_error` 先通过工具结果让 Agent 自纠错，有限反馈耗尽后才是不可重试失败。
+- 标题、正文、工具/模型输出都是不可信数据。分类、叙事与文件夹分析分别只持有本地受控的 `submit_classification`、`submit_narratives` 与 `submit_folder_analysis` 工具；模型均没有设置写入、任务控制、文件或网络权限，最终输出由核心严格校验。
+- 缺 provider、provider unavailable、云不允许均写 `skipped` + warning，保留规则分类；provider 调用错误按底层错误决定可重试性。分类兼容路径的 `invalid_json` 走可重试队列，其结构/语义错误先通过工具结果让 Agent 自纠错；叙事与文件夹分析只接受工具参数，无工具调用为可重试 `invalid_json`，多/错名及参数结构/语义错误按各自固定校验语义处理。
 
 ## 6. 设置与读取契约
 
@@ -347,3 +347,59 @@ cd src-tauri; cargo test
 - 对照实际 diff 逐批审查，不能只看子代理自述；失败用同一子代理返工或主代理小修。
 - 全量跑 workspace、desktop Rust、Vitest、typecheck/build，记录真实数字。
 - 更新 rust-storage/jobs/parsing/core/rag（若改）/pipeline/desktop-ui/desktop-tauri 模块文档、desktop-contract、根 README 与 docs 索引；无用户要求不执行任何 Git 写操作。
+
+## 10. 2026-12-09 文件夹工具输出与正式中文名称执行口径
+
+### 10.1 固定契约
+
+- `folder_synthesis` 不再从 `ChatReply.text` 提取 JSON。工序只暴露一个本地受控提交工具 `submit_folder_analysis`，参数对象为 `overview`、`purpose`、`structureNotes`、`keyFindings`、`recommendedFiles`，结构及上限沿用现有 `FolderSynthesisDraft` 校验；模型调用传入 `Some([tool])`，系统提示要求必须调用该工具。
+- 成功路径必须恰好有一个同名工具调用，核心只读取其 `arguments`，仍执行现有路径脱敏、相对路径、条数与长度校验以及 revision/attempt 守卫。没有工具调用时，即使文本里是合法 JSON 也不兼容，按可重试 `invalid_json` 处理；多个或错误名称的工具调用按 `validation_error(field=tool_calls)` 处理。原始模型文本与参数仍不进入日志。
+- 任务详情中的每个 `PipelineStageRunDetails` 新增必填 `stageName`，由核心按内建 `StageDefinition.name` 投影；内部 `stageId` 保留用于关联日志和稳定契约。界面阶段标题、当前工序与任务类型显示正式中文名，未知历史工序显示「未命名工序」而不是把内部 id 当作名称；日志事件名、错误码和 JSON 字段仍保持诊断原貌。
+
+### 10.2 分批任务卡
+
+- **T0（主代理）**：定稿工具名/参数/错误语义及 `stageName` DTO；阅读 `docs/modules/{rust-pipeline,rust-core,desktop-ui}.md` 和本文件 §3、§5–7。验收为本节契约完整，不改业务代码。
+- **T2（文件夹工具，依赖 T1 审查完成）**：边界为 `crates/iw-pipeline/src/folder_synthesis.rs`、`crates/iw-pipeline/tests/folder_synthesis.rs`，以及确需同步工具响应的 `crates/iw-core/tests/folders.rs` / `tests/common/**`；不得改思考强度、分类工具或 React。验收：`cargo test -p iw-pipeline --locked`，覆盖工具 schema、工具参数成功、文本 JSON 拒绝、缺少/多个/错误工具调用及原有云策略和路径安全。
+  - 审查通过（2026-12-09）：主代理核对真实 diff，仅上述两份流水线文件变化；复跑 `iw-pipeline` **165 passed / 0 failed / 0 ignored**，clippy `-D warnings` 与两份文件 rustfmt `--check` 均通过。真实远端模型是否按提示发起工具调用仍需实机验证。
+- **T3（中文名称与前端，依赖 T1）**：核心投影 `stageName` 并重生对应绑定；`JobDetailsPanel` 的阶段标题/当前工序/任务类型改用中文；同批实现模型设置思考强度控件。边界仅限上述核心映射与生成文件、`desktop/src/components/{JobDetailsPanel.tsx,ModelProvidersPanel.test.tsx,TaskCenter.test.tsx,model-providers/**}`、提供商草稿规则/hook及相关测试夹具，不得覆盖工作区既有搜索/详情改动。验收：core 映射测试、`cd desktop; npm test; npm run typecheck`。
+  - 审查通过（2026-12-09）：主代理核对真实 diff，中文名由内建 definitions 投影、未知 id 回退「未命名工序」，思考强度保存/探测/Mock 均已接线；复跑 core pipeline **13 passed**、export **2 passed**、前端 **41 files / 464 tests passed**，typecheck 通过。未做真实 WebView 视觉验收。
+- **T4（主代理收工）**：逐批审查真实 diff并重跑局部/全量门禁；更新 `rust-pipeline` / `rust-core` / `desktop-ui` / `desktop-contract` 当前实现、测试与变更记录，真实远端模型和 WebView 未实测则明确登记。
+
+## 11. 2026-12-09 失败断言修复与 CLI/MCP 实机云端验证
+
+### 11.1 执行口径
+
+- 断言必须按当前真实契约修正，不得删除、放宽或用恒真断言替代：内建工序为 5；普通条目缺省 `cloud_allowed`；分类请求本身携带 `submit_classification`，统计 Agent 请求时必须按工具名/系统角色区分；`HybridSearchHit` 键集以当前 DTO 为准。`RunPayload` 的 clippy 修复使用 `Box<AgentResultWire>` 并保持运行行为不变。
+- 实机云端测试只在 `target/` 下新建隔离信息库。先从真实库的**副本**读取非秘密 provider/pipeline-model 配置，复制加密 `secrets.json` 到新库；不得打开真实库执行写迁移、不得输出密钥、不得把真实用户条目用于云端提问。
+- 配置准备可通过 `iw-core` 测试 example 完成；实际模型处理必须由真实 `infoworld` CLI `process` 执行，并通过 MCP stdio 的 `initialize` / `tools/list` / `tools/call` 验证五工序设置、任务详情、`submit_folder_analysis` 实际成功、真实 LLM 问答与 MCP 写入。报告落 `target/`，不提交密钥或完整模型原文。
+
+### 11.2 任务卡
+
+- **T5（断言与门禁，子代理）**：边界为失败涉及的核心/CLI 测试、`crates/iw-core/src/agent.rs` 的 Box 修复及 rustfmt 报告文件；不得改业务语义。验收：`cargo test -p iw-core --no-fail-fast --locked`、`cargo test -p iw-cli --no-fail-fast --locked`、`cargo fmt --all --check`、workspace clippy `-D warnings`。
+  - 主代理审查修正：补抓质量门禁把受控 `submit_classification` 也计为违规工具的问题；`tool_calls_declared` 仍保持 0 上限，但口径改为“声明未授权工具的请求数”，仅允许 `submit_classification` / `submit_folder_analysis`，并新增正反例单测。主代理复跑 core **322 passed / 0 failed / 5 ignored**、CLI/MCP **67 passed / 0 failed**。
+- **T6（主代理实机云端）**：新增最小隔离配置准备工具与 CLI/MCP stdio 验证脚本；CLI 真实处理合成文件夹和文本，MCP 读取任务/工序并发起真实 LLM 问答与写入。验收为结构化报告中的所有断言通过，五道工序和 `folder_synthesis=succeeded` 可从任务详情复核。
+  - 实机发现并已修复一个自动化未覆盖的问题：MCP async worker 直接执行 blocking LLM 调用会触发 Tokio runtime drop panic 并挂起；`info_ask` / `info_search` / `info_entity_search` 已迁到 `spawn_blocking`，新增 runtime 复用与 panic 脱敏回归。主代理复跑 CLI/MCP **69 passed / 0 failed**。
+  - 最终实机通过：源库 `max` 配置未改，隔离库 `high`；CLI 五工序、非空文件夹概览与 LLM 问答通过，MCP 重读五工序、搜索 2 条、实体 3 条、LLM 问答 answered + 2 引用，stderr clean。`acceptance-final.json` 为 `ok=true` 并明确 resumed 证据边界；`max` 叙事 JSON 重试耗尽作为已知限制保留。
+- **T7（主代理收尾）**：审查 T5 真实 diff，跑 `scripts/check.cmd`、桌面 Rust 和前端门禁，更新 rust-core/rust-cli/rust-pipeline/desktop-ui/desktop-contract 的测试与变更记录；未验证项如实保留。
+  - 通过：workspace **127 suites / 2092 passed / 0 failed / 5 ignored**、core **322 / 0 / 5**、CLI/MCP **69 / 0**、桌面 Rust **45**、前端 **464** + typecheck/build，rustfmt 与 clippy `-D warnings` 全绿。
+
+## 12. 2026-12-09 `submit_narratives` 工具输出迁移
+
+### 12.1 用户已确认的契约
+
+- `narrative_update` 只暴露唯一 `submit_narratives` 工具，调用 `provider.chat(messages, Some([tool]))`；系统提示要求恰好调用一次，不再接受 `ChatReply.text` 中的 JSON。
+- 工具参数顶层为闭合对象 `{narratives: [...]}`，每个叙事也是闭合对象，五字段 `purpose_key/title/purpose/summary/item_ids` 全 required。`purpose_key≤100`、`title≤200`（非空）、`purpose≤500`（非空）、`summary≤2000`（字段必须存在但允许空串）；`item_ids` 为唯一 UUID 数组。
+- 普通组件：`narratives.maxItems=实际 max_narratives`，不设置 `minItems`（保留空数组语义）；`item_ids.minItems=2`、`maxItems=实际 max_items`。孤立组件：`narratives.minItems=maxItems=1`，`item_ids.minItems=maxItems=1`。
+- `purpose_key` 不增加正则限制，继续由核心 trim、小写化并把 Unicode 空白规范为下划线。Schema 只是模型声明，现有 ID 集合、成员数、长度、重复 ID、revision/快照与 reconciliation 校验仍是最终权威。
+- 无工具调用（包括合法文本 JSON）为可重试 `invalid_json`；多个或错误名称调用为 `validation_error(field=tool_calls)`；只有唯一同名 `ToolCall.arguments` 进入原 Proposal 校验。模型文本和参数不进入日志。
+
+### 12.2 任务卡
+
+- **T1（实现，子代理）**：边界为 `crates/iw-pipeline/src/narrative/**`、`crates/iw-pipeline/tests/narrative.rs`，以及同步脚本化工具响应所需的 `crates/iw-core/tests/**`、`desktop/e2e/fake-provider.mjs`；不得改 reconciliation、数据库或其它业务语义。验收：`cargo test -p iw-pipeline --locked`、core 相关测试、CLI 测试、fmt/clippy；覆盖普通/孤立动态 schema、合法工具、文本拒绝、空/多/错名调用、空 narratives 与全部旧校验。
+- **T2（主代理门控）**：审查真实 diff，复跑 pipeline/core/CLI 和 workspace、桌面 Rust、前端门禁；重点核对 scripted server 的 OpenAI tool_call id/arguments 编码、质量门允许第三个受控工具但仍拒绝其它工具。
+  - 主代理抓到并补齐子代理沙箱未执行的 `core/tests/agent.rs` 手工叙事 fixture（改为真实 tool_call），恢复确认稿的完整工具 description，并更新 model_json 过期注释。复跑 pipeline **170 passed**、CLI/MCP **69 passed**、桌面 Rust **45 passed**、前端 **464 passed** + typecheck/build；workspace **127 suites / 2097 passed / 0 failed / 5 ignored**，fmt/clippy 全绿。
+- **T3（主代理实机云端）**：复用隔离 CLI/MCP 验收工具，在真实 `opencode_go/deepseek-v4.1-flash` 下验证叙事工具调用、五工序与问答；优先测试源库 `max` 档位，失败不得改写为通过。
+  - `max`：普通笔记和文件夹组件 `submit_narratives` 均成功，文件夹五工序与 CLI 问答通过；一次 `purpose>500` 被原严格校验拒绝，CLI 显式重试后恢复。后续 MCP 笔记持续 `llm_provider_error`，未标记 max 全量通过。
+  - `high`：完整 `target/cloud-live-narrative-tool-high-20261209-131555/report.json` 为 `ok=true`，CLI/MCP 零显式重试；文件夹五工序及 MCP 笔记分类/叙事 succeeded，CLI/MCP 问答 answered、分别 1/2 引用，搜索 2、实体 3，stderr clean。源库 `max` 配置未改。
+- **T4（主代理文档）**：更新 rust-pipeline/rust-rag/rust-core/rust-cli、本设计和相关契约，记录动态 schema、错误语义、真实测试数字与剩余限制。
+  - 已完成当前实现、测试表、变更记录及根状态更新；历史 max 文本 JSON 记录保留为当时事实，当前状态以工具协议为准。

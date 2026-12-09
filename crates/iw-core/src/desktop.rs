@@ -1458,16 +1458,39 @@ fn optional_count(payload: &Value, key: &str) -> Result<Option<u32>> {
 }
 
 /// The snake_case provider object accepted by `save_model_providers`.
+///
+/// `reasoning_effort` is only forwarded when the caller supplied it: an older
+/// desktop omits the field and must inherit the saved provider's level instead
+/// of resetting it to `auto`.
 fn model_provider_value(provider: &ModelProviderInput) -> Value {
-    json!({
-        "id": provider.id,
-        "label": provider.label,
-        "kind": provider.kind.as_str(),
-        "model": provider.model,
-        "enabled_models": provider.enabled_models,
-        "base_url": provider.base_url,
-        "api_key_env": provider.api_key_env,
-    })
+    let mut fields = Map::new();
+    fields.insert("id".to_owned(), Value::String(provider.id.clone()));
+    fields.insert("label".to_owned(), Value::String(provider.label.clone()));
+    fields.insert(
+        "kind".to_owned(),
+        Value::String(provider.kind.as_str().to_owned()),
+    );
+    fields.insert("model".to_owned(), Value::String(provider.model.clone()));
+    fields.insert(
+        "enabled_models".to_owned(),
+        Value::Array(
+            provider
+                .enabled_models
+                .iter()
+                .map(|model| Value::String(model.clone()))
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "base_url".to_owned(),
+        Value::String(provider.base_url.clone()),
+    );
+    fields.insert(
+        "api_key_env".to_owned(),
+        Value::String(provider.api_key_env.clone()),
+    );
+    insert_optional(&mut fields, "reasoning_effort", &provider.reasoning_effort);
+    Value::Object(fields)
 }
 
 /// The write-only key patch; `api_key` never leaves this request object.
@@ -1505,6 +1528,7 @@ fn model_probe_options(input: &ModelProbeInput) -> Value {
     insert_optional(&mut fields, "model", &input.model);
     insert_optional(&mut fields, "base_url", &input.base_url);
     insert_optional(&mut fields, "api_key_env", &input.api_key_env);
+    insert_optional(&mut fields, "reasoning_effort", &input.reasoning_effort);
     insert_optional(&mut fields, "api_key", &input.api_key);
     Value::Object(fields)
 }
@@ -1565,5 +1589,110 @@ fn storage_source(source: DataDirSource) -> StorageSource {
         DataDirSource::Environment => StorageSource::Environment,
         DataDirSource::Settings => StorageSource::Settings,
         DataDirSource::Default => StorageSource::Default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{model_probe_options, model_provider_value};
+    use crate::dto::{
+        ApiKeySource, ModelProbeInput, ModelProviderInput, ModelProviderKind, ModelProviderSettings,
+    };
+    use serde_json::json;
+
+    fn provider_input(reasoning_effort: Option<&str>) -> ModelProviderInput {
+        ModelProviderInput {
+            id: "alpha".to_owned(),
+            label: "Alpha".to_owned(),
+            kind: ModelProviderKind::OpenAiCompatible,
+            model: "model-a".to_owned(),
+            enabled_models: vec!["model-a".to_owned()],
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key_env: String::new(),
+            reasoning_effort: reasoning_effort.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_old_client_input_decodes_without_the_reasoning_effort() {
+        let decoded: ModelProviderInput = serde_json::from_value(json!({
+            "id": "alpha",
+            "label": "Alpha",
+            "kind": "openai_compatible",
+            "model": "model-a",
+            "enabledModels": ["model-a"],
+            "baseUrl": "http://127.0.0.1:9/v1",
+            "apiKeyEnv": "",
+        }))
+        .expect("an older payload without the field decodes");
+        assert_eq!(decoded.reasoning_effort, None);
+
+        // The same field is accepted when present, and the read DTO serializes
+        // the camelCase string the frontend consumes.
+        let decoded: ModelProviderInput = serde_json::from_value(json!({
+            "id": "alpha",
+            "label": "Alpha",
+            "kind": "openai_compatible",
+            "model": "model-a",
+            "baseUrl": "http://127.0.0.1:9/v1",
+            "reasoningEffort": "high",
+        }))
+        .expect("an explicit level decodes");
+        assert_eq!(decoded.reasoning_effort.as_deref(), Some("high"));
+
+        let settings = ModelProviderSettings {
+            id: "alpha".to_owned(),
+            label: "Alpha".to_owned(),
+            kind: ModelProviderKind::OpenAiCompatible,
+            model: "model-a".to_owned(),
+            enabled_models: vec!["model-a".to_owned()],
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key_env: String::new(),
+            reasoning_effort: "auto".to_owned(),
+            api_key_configured: false,
+            api_key_source: ApiKeySource::None,
+            available: true,
+        };
+        let wire = serde_json::to_value(&settings).expect("serialize the read DTO");
+        assert_eq!(wire["reasoningEffort"], json!("auto"));
+    }
+
+    #[test]
+    fn the_provider_payload_forwards_the_reasoning_effort_only_when_present() {
+        let omitted = model_provider_value(&provider_input(None));
+        assert!(
+            omitted.get("reasoning_effort").is_none(),
+            "an older client must not reset the saved level: {omitted}"
+        );
+        assert_eq!(omitted["enabled_models"], json!(["model-a"]));
+        assert_eq!(omitted["kind"], json!("openai_compatible"));
+
+        let explicit = model_provider_value(&provider_input(Some("high")));
+        assert_eq!(explicit["reasoning_effort"], json!("high"));
+    }
+
+    #[test]
+    fn the_probe_options_forward_the_draft_reasoning_effort() {
+        let input = ModelProbeInput {
+            provider_id: None,
+            provider: Some("openai_compatible".to_owned()),
+            model: Some("model-a".to_owned()),
+            base_url: Some("http://127.0.0.1:9/v1".to_owned()),
+            api_key_env: Some(String::new()),
+            reasoning_effort: Some("low".to_owned()),
+            api_key: None,
+        };
+        let options = model_probe_options(&input);
+        assert_eq!(options["reasoning_effort"], json!("low"));
+        assert_eq!(options["model"], json!("model-a"));
+
+        let automatic = model_probe_options(&ModelProbeInput {
+            reasoning_effort: None,
+            ..input
+        });
+        assert!(
+            automatic.get("reasoning_effort").is_none(),
+            "an absent draft level stays absent so the provider's own level wins"
+        );
     }
 }

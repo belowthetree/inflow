@@ -6,4 +6,9 @@
  * Like [`ModelProviderKeyInput`], this intentionally has no `Debug`/`Serialize`
  * implementation because it may carry a write-only API key.
  */
-export type ModelProbeInput = { providerId?: string, provider?: string, model?: string, baseUrl?: string, apiKeyEnv?: string, apiKey?: string, };
+export type ModelProbeInput = { providerId?: string, provider?: string, model?: string, baseUrl?: string, apiKeyEnv?: string, 
+/**
+ * Draft reasoning level for the connection test. Absent inherits the selected
+ * saved provider (or the active provider), falling back to `auto`.
+ */
+reasoningEffort?: string, apiKey?: string, };

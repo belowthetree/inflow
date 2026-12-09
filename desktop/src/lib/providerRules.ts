@@ -25,6 +25,22 @@ const KIND_LABELS: Record<ModelProviderKind, string> = {
 };
 
 /**
+ * 思考强度的缺省档位：`auto` 表示跟随模型默认，请求体不加任何思考参数。
+ *
+ * 与核心 `ReasoningEffort` 的稳定取值一致；未知历史值在草稿层回落到这里。
+ */
+export const DEFAULT_REASONING_EFFORT = "auto";
+
+/** 思考强度的下拉选项（值 + 中文文案），顺序与核心的档位顺序一致。 */
+export const REASONING_EFFORT_OPTIONS = [
+  { value: "auto", label: "跟随模型默认" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "max", label: "最高" },
+] as const;
+
+/**
  * 面板内的提供商草稿：`ModelProviderInput` 加上只在界面存在的编辑状态。
  *
  * `persisted` 决定获取模型/测试连接时是否带上 providerId（未保存的提供商
@@ -110,6 +126,7 @@ export function toDraft(provider: ModelProviderSettings): ProviderDraft {
     enabledModels,
     baseUrl: provider.baseUrl,
     apiKeyEnv: provider.apiKeyEnv,
+    reasoningEffort: provider.reasoningEffort || DEFAULT_REASONING_EFFORT,
     persisted: true,
     apiKeyConfigured: provider.apiKeyConfigured,
     apiKeySource: provider.apiKeySource,
@@ -172,6 +189,7 @@ export function presetDraft(
       enabledModels: [preset.model],
       baseUrl: preset.baseUrl,
       apiKeyEnv: preset.apiKeyEnv,
+      reasoningEffort: DEFAULT_REASONING_EFFORT,
     },
     drafts,
   );
@@ -270,6 +288,7 @@ export function customDraft(
       enabledModels: [model],
       baseUrl: form.baseUrl.trim(),
       apiKeyEnv: form.apiKeyEnv.trim(),
+      reasoningEffort: DEFAULT_REASONING_EFFORT,
     },
     drafts,
   );
@@ -350,6 +369,7 @@ export function validateDrafts(drafts: ProviderDraft[]): string | null {
  * 草稿 → 保存载荷：模型列表补上当前模型并去重，Base URL 去掉尾部斜杠。
  *
  * 默认显示名称与核心的回落规则一致（种类文案），避免保存出空标签。
+ * `reasoningEffort` 总是显式提交（缺省 `auto`），旧草稿不会因缺字段被继承覆盖。
  */
 export function toProviderInputs(drafts: ProviderDraft[]): ModelProviderInput[] {
   return drafts.map((draft) => {
@@ -363,6 +383,7 @@ export function toProviderInputs(drafts: ProviderDraft[]): ModelProviderInput[] 
       enabledModels,
       baseUrl: draft.baseUrl.trim().replace(/\/+$/, ""),
       apiKeyEnv: draft.apiKeyEnv.trim(),
+      reasoningEffort: draft.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
     };
   });
 }

@@ -2,7 +2,7 @@
 //!
 //! Real chat providers occasionally wrap the contract reply in a Markdown fence
 //! or add a sentence of explanation before/after the object. The classification
-//! and narrative stages accept that wrapping, but the reply still has to yield
+//! compatibility path accepts that wrapping, but the reply still has to yield
 //! exactly one JSON object; the caller keeps all structural and semantic
 //! validation of the extracted object.
 //!

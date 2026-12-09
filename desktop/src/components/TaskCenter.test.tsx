@@ -61,6 +61,7 @@ function stageRun(
   return {
     id: "stage-run-1",
     stageId: "semantic_classification",
+    stageName: "Agent 语义分类",
     attempt: 1,
     ordinal: 10,
     status: "succeeded",
@@ -97,6 +98,7 @@ function pipelineRun(
       stageRun({
         id: "stage-run-2",
         stageId: "relation_build",
+        stageName: "动态关联",
         ordinal: 20,
         status: "failed",
         decision: null,
@@ -108,6 +110,7 @@ function pipelineRun(
       stageRun({
         id: "stage-run-3",
         stageId: "narrative_update",
+        stageName: "叙事更新",
         ordinal: 30,
         status: "skipped",
         decision: "skip",
@@ -663,15 +666,18 @@ describe("TaskCenter", () => {
 
     const panel = await screen.findByTestId("job-details");
     expect(within(panel).getByText("pipeline_stage_failed")).toBeInTheDocument();
+    // 阶段标题使用核心投影的正式中文名，内部 id 不进入界面。
     expect(
-      within(panel).getByText("阶段 10 · semantic_classification"),
+      within(panel).getByText("阶段 10 · Agent 语义分类"),
     ).toBeInTheDocument();
+    expect(within(panel).getByText("阶段 20 · 动态关联")).toBeInTheDocument();
+    expect(within(panel).getByText("阶段 30 · 叙事更新")).toBeInTheDocument();
     expect(
-      within(panel).getByText("阶段 20 · relation_build"),
-    ).toBeInTheDocument();
-    expect(
-      within(panel).getByText("阶段 30 · narrative_update"),
-    ).toBeInTheDocument();
+      screen.queryByText(/阶段 \d+ · semantic_classification/),
+    ).not.toBeInTheDocument();
+    // 任务类型与当前工序同样使用中文名。
+    expect(within(panel).getByText("流水线处理")).toBeInTheDocument();
+    expect(within(panel).getByText("动态关联")).toBeInTheDocument();
     expect(within(panel).getByText("continue")).toBeInTheDocument();
     expect(within(panel).getByText("250 ms")).toBeInTheDocument();
     expect(within(panel).getAllByText("rev 3")).toHaveLength(4);
@@ -687,6 +693,65 @@ describe("TaskCenter", () => {
     expect(within(panel).getByText("开始执行流水线")).toBeInTheDocument();
     expect(panel).toHaveTextContent('"retryable": true');
     expect(panel).toHaveTextContent('"stages": 3');
+  });
+
+  it("当前工序找不到阶段行时回退为未命名工序，不显示内部 id", async () => {
+    const user = userEvent.setup();
+    const onLoadDetails = vi
+      .fn<(jobId: string) => Promise<JobDetails>>()
+      .mockResolvedValue(
+        jobDetails({
+          job: job({ type: "process_pipeline", status: "failed" }),
+          pipeline: pipelineRun({
+            currentStage: "legacy_stage",
+            stages: [stageRun()],
+            logs: [],
+          }),
+        }),
+      );
+    renderCenter({ onLoadDetails });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    const panel = await screen.findByTestId("job-details");
+
+    expect(within(panel).getByText("未命名工序")).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent("legacy_stage");
+  });
+
+  it("文件夹工序显示正式中文名，没有当前工序时显示破折号", async () => {
+    const user = userEvent.setup();
+    const onLoadDetails = vi
+      .fn<(jobId: string) => Promise<JobDetails>>()
+      .mockResolvedValue(
+        jobDetails({
+          job: job({ type: "process_pipeline", status: "succeeded" }),
+          pipeline: pipelineRun({
+            currentStage: null,
+            outcome: "succeeded",
+            stages: [
+              stageRun({
+                stageId: "folder_synthesis",
+                stageName: "文件夹语义解读",
+                ordinal: 50,
+              }),
+            ],
+            logs: [],
+          }),
+        }),
+      );
+    renderCenter({ onLoadDetails });
+
+    await user.click(screen.getByRole("button", { name: "详情" }));
+    const panel = await screen.findByTestId("job-details");
+
+    expect(
+      within(panel).getByText("阶段 50 · 文件夹语义解读"),
+    ).toBeInTheDocument();
+    const currentStage = within(panel).getByText("当前工序");
+    expect(currentStage.nextElementSibling).toHaveTextContent("—");
+    expect(
+      screen.queryByText(/阶段 \d+ · folder_synthesis/),
+    ).not.toBeInTheDocument();
   });
 
   it("切换任务加载对应详情，已缓存的任务不重复请求", async () => {
@@ -711,11 +776,13 @@ describe("TaskCenter", () => {
         const source = jobId === "job-pipeline" ? pipeline : parse;
         const stageId =
           jobId === "job-pipeline" ? "pipeline-stage" : "parse-stage";
+        const stageName =
+          jobId === "job-pipeline" ? "流水线工序" : "解析工序";
         return jobDetails({
           job: source,
           pipeline: pipelineRun({
             jobId,
-            stages: [stageRun({ id: `stage-${jobId}`, stageId })],
+            stages: [stageRun({ id: `stage-${jobId}`, stageId, stageName })],
             logs: [],
           }),
         });
@@ -729,16 +796,16 @@ describe("TaskCenter", () => {
     await user.click(screen.getByRole("tab", { name: "全部" }));
     await user.click(screen.getByRole("button", { name: "详情" }));
     expect(
-      await screen.findByText("阶段 10 · pipeline-stage"),
+      await screen.findByText("阶段 10 · 流水线工序"),
     ).toBeInTheDocument();
 
     const dialog = screen.getByRole("dialog", { name: /任务详情/ });
     await user.click(
       within(dialog).getByRole("button", { name: /解析文档/ }),
     );
-    expect(await screen.findByText("阶段 10 · parse-stage")).toBeInTheDocument();
+    expect(await screen.findByText("阶段 10 · 解析工序")).toBeInTheDocument();
     expect(
-      screen.queryByText("阶段 10 · pipeline-stage"),
+      screen.queryByText("阶段 10 · 流水线工序"),
     ).not.toBeInTheDocument();
     expect(onLoadDetails).toHaveBeenLastCalledWith("job-parse");
     expect(onLoadDetails).toHaveBeenCalledTimes(2);
@@ -747,9 +814,9 @@ describe("TaskCenter", () => {
       within(dialog).getByRole("button", { name: /流水线处理/ }),
     );
     expect(
-      await screen.findByText("阶段 10 · pipeline-stage"),
+      await screen.findByText("阶段 10 · 流水线工序"),
     ).toBeInTheDocument();
-    expect(screen.queryByText("阶段 10 · parse-stage")).not.toBeInTheDocument();
+    expect(screen.queryByText("阶段 10 · 解析工序")).not.toBeInTheDocument();
     // 命中缓存，不再请求。
     expect(onLoadDetails).toHaveBeenCalledTimes(2);
     expect(
@@ -924,14 +991,14 @@ describe("TaskCenter", () => {
 
     await user.click(screen.getByRole("button", { name: "详情" }));
     expect(
-      await screen.findByText("阶段 10 · semantic_classification"),
+      await screen.findByText("阶段 10 · Agent 语义分类"),
     ).toBeInTheDocument();
 
     rerender(<TaskCenter {...props} jobs={[job({ progress: 88 })]} />);
 
     expect(screen.getByRole("dialog", { name: /任务详情/ })).toBeInTheDocument();
     expect(
-      screen.getByText("阶段 10 · semantic_classification"),
+      screen.getByText("阶段 10 · Agent 语义分类"),
     ).toBeInTheDocument();
     expect(onLoadDetails).toHaveBeenCalledTimes(1);
   });

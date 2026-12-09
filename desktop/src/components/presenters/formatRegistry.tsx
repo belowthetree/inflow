@@ -365,6 +365,22 @@ export interface HitPresenterCardProps {
   active?: boolean;
   /** 主按钮获得焦点时回调（结果区据此同步键盘游标）。 */
   onFocusTrigger?: () => void;
+  /**
+   * 文件夹卡片是否已展开匹配子项：只在 `folderExpandable` 且卡片呈现为文件夹时
+   * 用于主按钮的 `aria-expanded` 与展开/收起提示。
+   */
+  expanded?: boolean;
+  /**
+   * 提供时（且卡片呈现为文件夹）主按钮改为展开/收起匹配子项，而不是打开详情；
+   * 未提供时文件夹卡片仍走 `onSelect`（例如没有桥接、无法查询子项）。
+   */
+  folderExpandable?: boolean;
+  /** 文件夹展开区的 DOM id，展开时写入主按钮 `aria-controls`。 */
+  childrenRegionId?: string;
+  /** 文件夹主按钮展开/收起回调；仅在文件夹展开可用时被调用。 */
+  onToggleExpand?: (hit: HybridSearchHit) => void;
+  /** 「查看详情」按钮回调；省略时回退到 `onSelect`。 */
+  onOpenDetails?: (hit: HybridSearchHit) => void;
   onSelect: (hit: HybridSearchHit) => void;
   onFilterCategory?: (category: string) => void;
   onFilterTag?: (tag: string) => void;
@@ -379,6 +395,11 @@ export function HitPresenterCard({
   selected = false,
   active,
   onFocusTrigger,
+  expanded = false,
+  folderExpandable = false,
+  childrenRegionId,
+  onToggleExpand,
+  onOpenDetails,
   onSelect,
   onFilterCategory,
   onFilterTag,
@@ -398,6 +419,13 @@ export function HitPresenterCard({
     sourceKind: hit.sourceKind,
     previewKind: hit.assetPreview?.previewKind,
   });
+  // 文件夹展开只在结果流提供了回调（即有桥接可查询子项）时接管主按钮；
+  // 其余情况（含没有桥接的测试/降级场景）文件夹主按钮仍走 onSelect。
+  const isFolderExpandable =
+    kind === "folder" &&
+    folderExpandable &&
+    onToggleExpand !== undefined;
+  const isExpanded = isFolderExpandable && expanded;
   const meta = getPresenterMeta(kind, hit.format);
   const channel = matchChannelLabel(hit);
   const domain = safeDomain(hit.sourceUrl ?? hit.sourceLocator);
@@ -442,12 +470,22 @@ export function HitPresenterCard({
       <button
         type="button"
         className="hit-card-trigger"
-        onClick={() => onSelect(hit)}
+        onClick={() =>
+          isFolderExpandable ? onToggleExpand?.(hit) : onSelect(hit)
+        }
         onFocus={onFocusTrigger}
         tabIndex={active === undefined ? undefined : active ? 0 : -1}
         data-hit-nav={hit.itemId}
         aria-current={active ? "true" : undefined}
-        aria-label={`${meta.badge}：${hit.title}`}
+        aria-expanded={isFolderExpandable ? isExpanded : undefined}
+        aria-controls={
+          isFolderExpandable && isExpanded ? childrenRegionId : undefined
+        }
+        aria-label={
+          isFolderExpandable
+            ? `${meta.badge}：${hit.title}，${isExpanded ? "收起匹配子项" : "展开匹配子项"}`
+            : `${meta.badge}：${hit.title}`
+        }
       >
         {variant !== "gallery" && !thumbUrl ? (
           <span className={`hit-format-icon tone-${meta.tone}`} aria-hidden="true">
@@ -570,29 +608,38 @@ export function HitPresenterCard({
         </div>
       </button>
 
-      {(hit.category || hit.tags.length > 0 || resolvedReanalyze.trigger) ? (
-        <div className="hit-card-footer">
-          <div className="hit-card-footer-meta">
-            {hit.category ? (
-              <button
-                type="button"
-                className="hit-meta-chip is-category"
-                onClick={() => onFilterCategory?.(hit.category!)}
-              >
-                {hit.category}
-              </button>
-            ) : null}
-            {hit.tags.slice(0, 5).map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className="hit-meta-chip"
-                onClick={() => onFilterTag?.(tag)}
-              >
-                #{tag}
-              </button>
-            ))}
-          </div>
+      {/* 详情按钮始终存在，与主按钮、标签、重新分析按钮是并列的交互元素（不嵌套 button）。 */}
+      <div className="hit-card-footer">
+        <div className="hit-card-footer-meta">
+          {hit.category ? (
+            <button
+              type="button"
+              className="hit-meta-chip is-category"
+              onClick={() => onFilterCategory?.(hit.category!)}
+            >
+              {hit.category}
+            </button>
+          ) : null}
+          {hit.tags.slice(0, 5).map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className="hit-meta-chip"
+              onClick={() => onFilterTag?.(tag)}
+            >
+              #{tag}
+            </button>
+          ))}
+        </div>
+        <div className="hit-card-footer-actions">
+          <button
+            type="button"
+            className="hit-detail-btn"
+            aria-label={`查看详情：${hit.title}`}
+            onClick={() => (onOpenDetails ?? onSelect)(hit)}
+          >
+            查看详情
+          </button>
           {resolvedReanalyze.trigger ? (
             <ReanalyzeButton
               itemTitle={hit.title}
@@ -603,7 +650,7 @@ export function HitPresenterCard({
             />
           ) : null}
         </div>
-      ) : null}
+      </div>
       <ReanalyzeFeedback
         entry={effectiveReanalyzeEntry}
         className="hit-card-reanalyze-error"

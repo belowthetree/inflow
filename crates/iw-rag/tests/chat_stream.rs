@@ -21,6 +21,7 @@ use iw_rag::chat::{
 };
 use iw_rag::contracts::{ChatProvider, ChatReply};
 use iw_rag::http::{HttpRequest, HttpTransport, USER_AGENT};
+use iw_rag::settings::ReasoningEffort;
 use serde_json::{json, Value};
 use support::{MockResponse, MockServer};
 
@@ -280,6 +281,72 @@ fn openai_stream_sends_the_exact_request_and_forwards_text_deltas() {
     assert!(second_body.get("tools").is_none());
     assert!(second_body.get("tool_choice").is_none());
     assert_eq!(second_body.get("stream"), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn streaming_requests_carry_the_reasoning_effort_only_when_it_is_not_auto() {
+    let fake = Arc::new(StreamTransport::new(
+        vec![
+            Script::Lines(vec![sse(json!({"content": "high"})), sse_done()]),
+            Script::Lines(vec![sse(json!({"content": "auto"})), sse_done()]),
+            Script::Lines(vec![
+                ndjson(json!({"message": {"content": "max"}, "done": false})),
+                ndjson(json!({"done": true})),
+            ]),
+            Script::Lines(vec![
+                ndjson(json!({"message": {"content": "auto"}, "done": false})),
+                ndjson(json!({"done": true})),
+            ]),
+        ],
+        false,
+    ));
+    let streamed = openai_with(
+        &fake,
+        openai_config("http://127.0.0.1:9/v1", "m").with_reasoning_effort(ReasoningEffort::High),
+    );
+    let mut deltas: Vec<String> = Vec::new();
+    stream_reply(&streamed, &mut deltas).expect("stream with an effort level");
+    assert_eq!(deltas, vec!["high"]);
+
+    let automatic = openai_with(&fake, openai_config("http://127.0.0.1:9/v1", "m"));
+    let mut deltas: Vec<String> = Vec::new();
+    stream_reply(&automatic, &mut deltas).expect("stream in auto");
+
+    let with_effort = ollama_with(
+        &fake,
+        ChatConfig::new(OLLAMA_CHAT_PROVIDER_ID, "http://127.0.0.1:9/v1", "m")
+            .with_reasoning_effort(ReasoningEffort::Max),
+    );
+    let mut deltas: Vec<String> = Vec::new();
+    stream_reply(&with_effort, &mut deltas).expect("Ollama stream with an effort level");
+
+    let auto_ollama = ollama_with(
+        &fake,
+        ChatConfig::new(OLLAMA_CHAT_PROVIDER_ID, "http://127.0.0.1:9/v1", "m"),
+    );
+    let mut deltas: Vec<String> = Vec::new();
+    stream_reply(&auto_ollama, &mut deltas).expect("Ollama stream in auto");
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests[0].body().expect("body")["reasoning_effort"],
+        json!("high")
+    );
+    assert_eq!(requests[0].body().expect("body")["stream"], json!(true));
+    assert!(
+        requests[1]
+            .body()
+            .expect("body")
+            .get("reasoning_effort")
+            .is_none(),
+        "auto must not send reasoning_effort"
+    );
+    assert_eq!(requests[2].body().expect("body")["think"], json!("max"));
+    assert!(
+        requests[3].body().expect("body").get("think").is_none(),
+        "auto must not send think"
+    );
 }
 
 #[test]

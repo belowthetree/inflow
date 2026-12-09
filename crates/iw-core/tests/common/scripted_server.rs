@@ -16,8 +16,9 @@
 //! * the canned reply is selected **from the request content**: the
 //!   classification system prompt yields `{"category","tags","rationale"}`
 //!   derived from the untrusted item title/body, the narrative system prompt
-//!   yields `{"narratives":[...]}` referencing exactly the item ids that were
-//!   sent, and anything else gets a fixed generic object;
+//!   yields one real OpenAI `submit_narratives` tool call whose JSON-string
+//!   `arguments` reference exactly the item ids that were sent, and anything
+//!   else gets a fixed generic object;
 //! * every request (path, raw body, decoded body, detected route, whether the
 //!   reply was streamed) is recorded so a test can assert counts and content —
 //!   for example that a `local_only` item never reached the model;
@@ -56,6 +57,10 @@ const UNCLASSIFIED: &str = "其他";
 const UNCLASSIFIED_TAG: &str = "待整理";
 /// Longest `purpose_key` the narrative stage accepts.
 const MAX_PURPOSE_KEY_CHARS: usize = 100;
+/// The only narrative submission tool (must match `iw-pipeline`).
+const SUBMIT_NARRATIVES_TOOL: &str = "submit_narratives";
+/// Stable id of the scripted narrative tool call (a legal OpenAI tool id).
+const NARRATIVE_TOOL_CALL_ID: &str = "call_scripted_narratives";
 
 /// Which pipeline stage (if any) a recorded request belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -177,15 +182,39 @@ impl RecordedRequest {
     }
 
     /// Whether the request body offered tool definitions to the model.
-    ///
-    /// The pipeline stages never send tools; the robustness metric asserts this
-    /// stays at zero for every request.
     #[must_use]
     pub fn declares_tools(&self) -> bool {
         self.json()
             .as_ref()
             .and_then(|body| body.get("tools"))
             .is_some_and(|tools| !tools.is_null())
+    }
+
+    /// Whether the body declares a tool outside the caller's allowlist.
+    ///
+    /// Classification and folder synthesis each expose one controlled local
+    /// submission tool. The quality gate must still reject every unexpected
+    /// tool, malformed tool declaration, or non-array `tools` value rather than
+    /// treating the presence of those two safe tools as a regression.
+    #[must_use]
+    pub fn declares_unexpected_tools(&self, allowed: &[&str]) -> bool {
+        let Some(tools) = self
+            .json()
+            .as_ref()
+            .and_then(|body| body.get("tools").cloned())
+        else {
+            return false;
+        };
+        match tools {
+            Value::Null => false,
+            Value::Array(items) => items.iter().any(|tool| {
+                tool.get("function")
+                    .and_then(|function| function.get("name"))
+                    .and_then(Value::as_str)
+                    .is_none_or(|name| !allowed.contains(&name))
+            }),
+            _ => true,
+        }
     }
 }
 
@@ -437,7 +466,7 @@ fn script_reply(raw: &RawRequest, state: &State) -> (ScriptedReply, Option<Injec
             // still sees the attempt in the request log.
             let mut reply = json_reply(
                 200,
-                &completion_body(&scripted_content(route, body.as_ref())),
+                &completion_body(&scripted_message(route, body.as_ref())),
                 route,
                 false,
             );
@@ -447,11 +476,17 @@ fn script_reply(raw: &RawRequest, state: &State) -> (ScriptedReply, Option<Injec
         Some(InjectedFailure::Close) | None => {}
     }
 
-    let content = scripted_content(route, body.as_ref());
+    let message = scripted_message(route, body.as_ref());
     if streaming {
+        // Only text routes are ever streamed (Agent turns); the tool-based
+        // stages always use the buffered call.
+        let content = message
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         (
             ScriptedReply {
-                bytes: sse_response(&sse_reply(&content)),
+                bytes: sse_response(&sse_reply(content)),
                 status: 200,
                 route,
                 streaming: true,
@@ -461,7 +496,7 @@ fn script_reply(raw: &RawRequest, state: &State) -> (ScriptedReply, Option<Injec
         )
     } else {
         (
-            json_reply(200, &completion_body(&content), route, false),
+            json_reply(200, &completion_body(&message), route, false),
             failure,
         )
     }
@@ -497,7 +532,42 @@ fn route_of(body: &Value) -> ScriptedRoute {
     }
 }
 
-/// The scripted assistant content for one route.
+/// The scripted assistant message for one route.
+///
+/// The narrative stage is tool-only, so its message carries one real OpenAI
+/// tool call (`id` + `function.name` + JSON-string `arguments`) and a null
+/// content instead of a JSON text body.
+fn scripted_message(route: ScriptedRoute, body: Option<&Value>) -> Value {
+    match route {
+        ScriptedRoute::Narrative => {
+            let items = body
+                .and_then(untrusted_payload)
+                .and_then(|payload| payload.get("items").cloned())
+                .and_then(|items| items.as_array().cloned())
+                .unwrap_or_default();
+            let arguments = narrative_reply(&items);
+            json!({
+                "role": "assistant",
+                "content": Value::Null,
+                "tool_calls": [{
+                    "id": NARRATIVE_TOOL_CALL_ID,
+                    "type": "function",
+                    "function": {
+                        "name": SUBMIT_NARRATIVES_TOOL,
+                        "arguments": arguments.to_string(),
+                    },
+                }],
+            })
+        }
+        ScriptedRoute::Classification | ScriptedRoute::Other => {
+            json!({"role": "assistant", "content": scripted_content(route, body)})
+        }
+    }
+}
+
+/// The scripted assistant text for one route.
+///
+/// Only text routes have content; the narrative route answers with a tool call.
 fn scripted_content(route: ScriptedRoute, body: Option<&Value>) -> String {
     match route {
         ScriptedRoute::Classification => {
@@ -532,14 +602,9 @@ fn scripted_content(route: ScriptedRoute, body: Option<&Value>) -> String {
             });
             reply.to_string()
         }
-        ScriptedRoute::Narrative => {
-            let items = body
-                .and_then(untrusted_payload)
-                .and_then(|payload| payload.get("items").cloned())
-                .and_then(|items| items.as_array().cloned())
-                .unwrap_or_default();
-            narrative_reply(&items).to_string()
-        }
+        // The narrative stage is tool-only; this arm only serves the streaming
+        // fallback, which no pipeline stage uses.
+        ScriptedRoute::Narrative => String::new(),
         ScriptedRoute::Other => json!({"ok": true, "scripted": "other"}).to_string(),
     }
 }
@@ -850,8 +915,13 @@ fn is_cjk(character: char) -> bool {
     )
 }
 
-/// One buffered OpenAI chat-completion body wrapping `content`.
-fn completion_body(content: &str) -> String {
+/// One buffered OpenAI chat-completion body wrapping `message`.
+fn completion_body(message: &Value) -> String {
+    let finish_reason = if message.get("tool_calls").is_some() {
+        "tool_calls"
+    } else {
+        "stop"
+    };
     json!({
         "id": "chatcmpl-scripted",
         "object": "chat.completion",
@@ -859,8 +929,8 @@ fn completion_body(content: &str) -> String {
         "model": MODEL_ID,
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": content},
-            "finish_reason": "stop",
+            "message": message,
+            "finish_reason": finish_reason,
         }],
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     })
@@ -1000,8 +1070,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        classify_text, hashing_embedding, InjectedFailure, ScriptedRoute, ScriptedServer,
-        EMBEDDING_DIMENSIONS,
+        classify_text, hashing_embedding, InjectedFailure, RecordedRequest, ScriptedRoute,
+        ScriptedServer, EMBEDDING_DIMENSIONS, SUBMIT_NARRATIVES_TOOL,
     };
 
     fn chat_request(system: &str, user: &str) -> String {
@@ -1015,6 +1085,44 @@ mod tests {
             "max_tokens": 1024,
         });
         body.to_string()
+    }
+
+    fn recorded_with_tools(tools: Value) -> RecordedRequest {
+        RecordedRequest {
+            index: 0,
+            path: "/v1/chat/completions".to_owned(),
+            body: json!({"tools": tools}).to_string(),
+            route: ScriptedRoute::Other,
+            streaming: false,
+            status: 200,
+            injected: None,
+        }
+    }
+
+    #[test]
+    fn unexpected_tool_detection_allows_only_controlled_submission_tools() {
+        let allowed = [
+            "submit_classification",
+            "submit_folder_analysis",
+            "submit_narratives",
+        ];
+        for name in allowed {
+            assert!(!recorded_with_tools(json!([{
+                "type": "function",
+                "function": {"name": name}
+            }]))
+            .declares_unexpected_tools(&allowed));
+        }
+        assert!(recorded_with_tools(json!([{
+            "type": "function",
+            "function": {"name": "shell"}
+        }]))
+        .declares_unexpected_tools(&allowed));
+        assert!(recorded_with_tools(json!({})).declares_unexpected_tools(&allowed));
+        assert!(
+            recorded_with_tools(json!([{"type": "function"}])).declares_unexpected_tools(&allowed)
+        );
+        assert!(!recorded_with_tools(Value::Null).declares_unexpected_tools(&allowed));
     }
 
     fn post(server: &ScriptedServer, body: &str) -> String {
@@ -1067,6 +1175,34 @@ mod tests {
             .unwrap_or_else(|_| panic!("the assistant content is JSON: {content}"))
     }
 
+    /// The `arguments` string of the named tool call in one completion.
+    fn completion_tool_arguments(response: &str, name: &str) -> String {
+        let body = response_body(response);
+        let calls = body["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the completion declares tool calls: {body}"));
+        assert_eq!(calls.len(), 1, "exactly one scripted tool call: {body}");
+        let call = &calls[0];
+        assert_eq!(call["type"], "function");
+        assert_eq!(call["function"]["name"], name);
+        assert!(
+            call["id"].as_str().is_some_and(|id| !id.is_empty()),
+            "the tool call has a legal id: {body}"
+        );
+        assert!(
+            body["choices"][0]["message"]["content"].is_null(),
+            "a tool-call message carries no text content: {body}"
+        );
+        let arguments = call["function"]["arguments"]
+            .as_str()
+            .unwrap_or_else(|| panic!("tool arguments are a JSON string: {body}"));
+        assert!(
+            serde_json::from_str::<Value>(arguments).is_ok(),
+            "the tool arguments are valid JSON: {arguments}"
+        );
+        arguments.to_owned()
+    }
+
     #[test]
     fn classification_is_routed_by_the_system_prompt_and_recorded() {
         let server = ScriptedServer::start().expect("start the scripted server");
@@ -1113,7 +1249,9 @@ mod tests {
         );
         let response = post(&server, &body);
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
-        let content = completion_content(&response);
+        let arguments = completion_tool_arguments(&response, SUBMIT_NARRATIVES_TOOL);
+        let content: Value =
+            serde_json::from_str(&arguments).expect("the narrative arguments are JSON");
         assert_eq!(content["narratives"][0]["purpose_key"], "travel_plan");
         assert_eq!(content["narratives"][0]["item_ids"], json!([first, second]));
         assert_eq!(server.route_count(ScriptedRoute::Narrative), 1);

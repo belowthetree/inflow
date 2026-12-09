@@ -887,12 +887,9 @@ fn encode_presentation(presentation: Option<&Value>) -> Result<Option<String>> {
             "presentation must be a JSON object",
         ));
     }
-    serde_json::to_string(value).map(Some).map_err(|_| {
-        IwError::validation(
-            "presentation",
-            "presentation must be JSON-serialisable",
-        )
-    })
+    serde_json::to_string(value)
+        .map(Some)
+        .map_err(|_| IwError::validation("presentation", "presentation must be JSON-serialisable"))
 }
 
 fn decode_presentation(raw: Option<&str>) -> Result<Option<Value>> {

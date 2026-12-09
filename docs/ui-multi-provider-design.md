@@ -208,3 +208,20 @@ testModel({ providerId?, provider?, model?, baseUrl?, apiKeyEnv?, apiKey? })
 - 每个提供商的采样参数（temperature/max_tokens/timeout_seconds）在保存时按 id 继承已有值；界面不暴露这些字段，避免保存无意重置 CLI 调优。
 - 校验是严格的：有提供商时活动提供商必须存在且属于列表；id 缺失/非法/重复直接报错，不做静默修复。
 - Ollama 的 `available` 沿用 `build_chat_provider(...).available()`（本地匿名端点可用），不因 `api_key_env` 存在但无密钥而判定不可用。
+
+## 8. 2026-12-09 思考强度设置与执行口径
+
+### 8.1 固定契约
+
+- 每个 `LlmProvider` / 派生 `LlmSettings` 新增非秘密字段 `reasoning_effort`，稳定取值为 `auto | low | medium | high | max`，缺省与旧 payload 均为 `auto`；`rag_settings` 版本保持 2，序列化总是写出该字段，非法值报字段级校验错误。
+- 桌面 DTO 使用 camelCase `reasoningEffort`：读取 DTO 总是返回字符串；保存 DTO 接收字符串并为旧客户端缺省补 `auto`。设置页每个提供商提供「跟随模型默认 / 低 / 中 / 高 / 最高」选择；`auto` 不往请求体添加思考参数，其余档位是否受理由具体模型决定，不在本地伪报支持能力。
+- OpenAI 兼容与 OpenCode Go 的非流式/流式请求发送顶层 `reasoning_effort`；Ollama 发送顶层 `think`。连接测试使用当前草稿档位；模型发现不发送聊天请求，无需该字段。
+- 既有按 provider id 继承隐藏采样参数的保存逻辑同样继承缺省的思考强度，避免旧客户端整表保存时重置新设置；流水线专用模型只覆盖模型名，继续沿用所属提供商的思考强度。
+
+### 8.2 分批任务卡
+
+- **T0（主代理）**：定稿上述字段、档位、请求方言与 DTO；阅读 `docs/modules/{rust-rag,rust-core,desktop-ui}.md` 及本文件。验收为本节契约完整，不改业务代码。
+- **T1（后端，串行）**：实现持久化、继承、ChatConfig、OpenAI/Ollama 请求、连接测试与核心 DTO/export；边界为 `crates/iw-rag/**`、思考强度涉及的 `crates/iw-core/**` 与对应 `desktop/src/bridge/generated/ModelProvider*.ts` / `ModelProbeInput.ts`，不得改流水线工序或 React 组件。验收：`cargo test -p iw-rag --locked`、思考强度相关 core 测试与生成类型一致性检查。
+  - 审查通过（2026-12-09）：主代理核对真实 diff，接受 `ModelProviderInput.reasoningEffort?: string` 以区分旧客户端缺省继承与显式 `auto`；复跑 `iw-rag` **252 passed**、core `--test rag` **19 passed**、`--lib export` **2 passed**、wire contract **6 passed**。core desktop **25 passed / 1 failed**，唯一失败是既有 `HybridSearchHit` 键集断言未包含此前新增字段，与本功能无关。
+- **T3（前端，依赖 T1）**：在 `ProviderEditor` 增加选择控件，接通草稿、保存、Mock/测试夹具；验收：`cd desktop; npm test -- --run src/components/ModelProvidersPanel.test.tsx; npm run typecheck`。不得改 Rust 设置实现或既有用户未提交改动。
+- **T4（主代理收工）**：审查真实 diff、跑全量门禁并更新 `rust-rag` / `rust-core` / `desktop-ui` / `desktop-contract` 当前实现与变更记录。

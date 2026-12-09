@@ -15,6 +15,7 @@ const opencode: ModelProviderSettings = {
   enabledModels: ["deepseek-v4.1-flash", "kimi-k3"],
   baseUrl: "https://opencode.ai/inference/go/openai/v1",
   apiKeyEnv: "OPENCODE_API_KEY",
+  reasoningEffort: "auto",
   apiKeyConfigured: true,
   apiKeySource: "store",
   available: true,
@@ -28,6 +29,7 @@ const ollama: ModelProviderSettings = {
   enabledModels: ["qwen2.5:7b"],
   baseUrl: "http://127.0.0.1:11434",
   apiKeyEnv: "",
+  reasoningEffort: "medium",
   apiKeyConfigured: false,
   apiKeySource: "none",
   available: true,
@@ -66,6 +68,7 @@ function renderPanel(
           available: false,
           providers: providers.map((provider) => ({
             ...provider,
+            reasoningEffort: provider.reasoningEffort ?? "auto",
             apiKeyConfigured: false,
             apiKeySource: "none" as const,
             available: false,
@@ -193,12 +196,72 @@ describe("ModelProvidersPanel", () => {
     expect(screen.getByLabelText("Base URL")).toHaveValue(
       "http://127.0.0.1:11434",
     );
+    expect(screen.getByLabelText("思考强度")).toHaveValue("auto");
 
     await user.click(screen.getByRole("button", { name: "保存设置" }));
     const [providers] = vi.mocked(props.onSave).mock.calls[0];
     expect(providers).toEqual([
-      expect.objectContaining({ id: "ollama", kind: "ollama" }),
+      expect.objectContaining({
+        id: "ollama",
+        kind: "ollama",
+        reasoningEffort: "auto",
+      }),
     ]);
+  });
+
+  it("思考强度缺省跟随模型默认，保存时提交所选档位", async () => {
+    const user = userEvent.setup();
+    const props = renderPanel();
+
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    const select = screen.getByLabelText("思考强度");
+    expect(select).toHaveValue("auto");
+    expect(
+      screen.getByText("默认不发送思考参数，实际支持档位由模型决定。"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "跟随模型默认" }),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(select, "high");
+    await user.click(screen.getByRole("button", { name: "保存设置" }));
+
+    expect(props.onSave).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          id: "opencode_go",
+          reasoningEffort: "high",
+        }),
+      ],
+      "opencode_go",
+    );
+  });
+
+  it("已保存的思考强度回填到编辑器", async () => {
+    const user = userEvent.setup();
+    renderPanel({ settings: twoProviders });
+
+    await user.click(
+      within(cardFor("Ollama")).getByRole("button", { name: "编辑" }),
+    );
+    expect(screen.getByLabelText("思考强度")).toHaveValue("medium");
+  });
+
+  it("测试连接使用草稿里的思考强度", async () => {
+    const user = userEvent.setup();
+    const props = renderPanel();
+
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    await user.selectOptions(screen.getByLabelText("思考强度"), "high");
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+
+    expect(props.onTestModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: "opencode_go",
+        model: "deepseek-v4.1-flash",
+        reasoningEffort: "high",
+      }),
+    );
   });
 
   it("获取模型后可勾选候选加入模型列表", async () => {

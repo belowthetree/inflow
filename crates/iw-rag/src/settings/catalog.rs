@@ -4,7 +4,7 @@ use iw_domain::limits;
 
 use crate::embeddings::LOCAL_HASHING_MODEL;
 
-use super::types::{LlmProvider, ProviderKind};
+use super::types::{LlmProvider, ProviderKind, ReasoningEffort};
 
 /// Maximum number of saved model providers.
 pub const MAX_PROVIDERS: usize = 32;
@@ -105,6 +105,7 @@ pub(super) fn provider_defaults(id: String, kind: ProviderKind) -> LlmProvider {
         temperature: DEFAULT_PROVIDER_TEMPERATURE,
         max_tokens: DEFAULT_PROVIDER_MAX_TOKENS,
         timeout_seconds: DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+        reasoning_effort: ReasoningEffort::Auto,
     }
 }
 

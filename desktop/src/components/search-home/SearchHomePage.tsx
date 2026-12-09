@@ -48,6 +48,8 @@ export interface SearchHomePageProps {
   onCaptureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   onSelectHit: (hit: HybridSearchHit) => void;
+  /** 文件夹结果卡展开匹配子项时回调（只记录点击历史，不打开详情）。 */
+  onFolderExpanded?: (hit: HybridSearchHit) => void;
   onOpenItem: (itemId: string) => void;
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeStates?: ItemReanalyzeMap;
@@ -116,6 +118,7 @@ export function SearchHomePage({
   onCaptureText,
   onCaptureSecret,
   onSelectHit,
+  onFolderExpanded,
   onOpenItem,
   onReanalyze,
   reanalyzeStates,
@@ -470,6 +473,9 @@ export function SearchHomePage({
                 onActiveHitChange={workspace.setActiveHitId}
                 onFocusInput={() => searchInputRef.current?.focus()}
                 onSelectHit={onSelectHit}
+                onOpenDetails={onSelectHit}
+                onFolderExpanded={onFolderExpanded}
+                bridge={bridge}
                 onRetry={() => workspace.refreshCurrentSearch()}
                 onAskAgent={() => void workspace.submitToAgent()}
                 onFilterCategory={(cat) => workspace.setCategoryFilter(cat)}

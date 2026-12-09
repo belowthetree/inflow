@@ -10,7 +10,7 @@ import type {
 } from "../bridge/types";
 import { DevModeBanner } from "../components/DevModeBanner";
 import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryDrawer";
-import { ItemDetailDrawer } from "../components/ItemDetailDrawer";
+import { ItemDetailModal } from "../components/ItemDetailModal";
 import { SearchHomePage } from "../components/search-home/SearchHomePage";
 import { SettingsDialog } from "../components/SettingsDialog";
 import type { SettingsSection } from "../components/SettingsDialog";
@@ -54,7 +54,7 @@ function loadInitialDrawerOpen(): boolean {
  * - 左侧可折叠/常驻搜索历史抽屉，底部固定任务中心、设置与主题切换；
  * - 主工作区以居中 Google 风格搜索框为入口，输入即触发本地文本+向量检索，
  *   按 Enter 发送给 Agent 深度推荐与双轨富图文编排；
- * - 右侧滑出条目详情抽屉承载多格式受控预览、密码按需解密与关联叙事。
+ * - 居中条目详情模态窗承载多格式受控预览、密码按需解密与关联叙事。
  */
 export function App({ bridge }: AppProps) {
   const library = useLibrary(bridge);
@@ -62,7 +62,7 @@ export function App({ bridge }: AppProps) {
   const [drawerOpen, setDrawerOpenState] = useState<boolean>(
     loadInitialDrawerOpen,
   );
-  const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
@@ -97,7 +97,7 @@ export function App({ bridge }: AppProps) {
   const openLibraryItem = useCallback(
     (itemId: string) => {
       library.openItem(itemId);
-      setDetailDrawerOpen(true);
+      setDetailModalOpen(true);
       setTaskOpen(false);
     },
     [library],
@@ -135,7 +135,7 @@ export function App({ bridge }: AppProps) {
     const first = items[0];
     if (first) {
       library.openItem(first.id);
-      setDetailDrawerOpen(true);
+      setDetailModalOpen(true);
       window.setTimeout(() => {
         library.refresh();
         library.reloadSelected();
@@ -271,7 +271,7 @@ export function App({ bridge }: AppProps) {
     return result;
   };
 
-  const handleSelectHit = (hit: HybridSearchHit) => {
+  const recordHitSelection = (hit: HybridSearchHit) => {
     const activeQuery = workspace.query.trim();
     if (activeQuery) {
       void history.recordInstantClick({
@@ -290,7 +290,16 @@ export function App({ bridge }: AppProps) {
         resultCount: workspace.totalHits,
       });
     }
+  };
+
+  const handleSelectHit = (hit: HybridSearchHit) => {
+    recordHitSelection(hit);
     openLibraryItem(hit.itemId);
+  };
+
+  // 文件夹卡片展开只记录本次点击的历史，不打开详情模态窗。
+  const handleFolderExpanded = (hit: HybridSearchHit) => {
+    recordHitSelection(hit);
   };
 
   const handleItemUpdated = (updated: LibraryItem) => {
@@ -299,7 +308,7 @@ export function App({ bridge }: AppProps) {
     workspace.refreshCurrentSearch();
   };
 
-  const handleDeleteFromDrawer = async (itemId: string) => {
+  const handleDeleteFromModal = async (itemId: string) => {
     await library.deleteItem(itemId);
     collections.refreshCategories();
     workspace.refreshCurrentSearch();
@@ -307,7 +316,7 @@ export function App({ bridge }: AppProps) {
 
   const handleNewSearch = () => {
     workspace.resetToHome();
-    setDetailDrawerOpen(false);
+    setDetailModalOpen(false);
     window.setTimeout(() => {
       searchInputRef.current?.focus();
     }, 0);
@@ -356,7 +365,7 @@ export function App({ bridge }: AppProps) {
           library={library}
           collections={collections}
           searchInputRef={searchInputRef}
-          selectedItemId={detailDrawerOpen ? library.selectedId : null}
+          selectedItemId={detailModalOpen ? library.selectedId : null}
           savedHint={savedHint}
           isMock={isMock}
           picking={picking}
@@ -374,23 +383,24 @@ export function App({ bridge }: AppProps) {
           onCaptureText={handleCaptureText}
           onCaptureSecret={handleCaptureSecret}
           onSelectHit={handleSelectHit}
+          onFolderExpanded={handleFolderExpanded}
           onOpenItem={openLibraryItem}
           onReanalyze={itemReanalyze.reanalyze}
           reanalyzeStates={itemReanalyze.entries}
         />
       </div>
 
-      <ItemDetailDrawer
-        open={detailDrawerOpen}
+      <ItemDetailModal
+        open={detailModalOpen}
         bridge={bridge}
         item={library.selectedItem}
         state={library.detailState}
         error={library.detailError}
-        onClose={() => setDetailDrawerOpen(false)}
+        onClose={() => setDetailModalOpen(false)}
         onRetry={library.retryDetail}
         onOpenItem={openLibraryItem}
         onItemUpdated={handleItemUpdated}
-        onDeleteItem={handleDeleteFromDrawer}
+        onDeleteItem={handleDeleteFromModal}
         onReanalyze={itemReanalyze.reanalyze}
         reanalyzeStates={itemReanalyze.entries}
         onJobsMutated={() => {

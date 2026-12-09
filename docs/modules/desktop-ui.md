@@ -2,11 +2,11 @@
 
 > 代码位置：`desktop/src/`
 > 相关设计：[Search-First 交互重设计](../search-first-redesign.md)、[界面/提供商/存储重设计](../ui-provider-storage-redesign.md)、[界面设计规范（晨雾 / 石墨，2026-12-06 已实施）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），点击任意结果或引用打开右侧滑出详情抽屉（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。2026-12-07 应用图标、应用内品牌标与桌面浮窗换成扁平化双面片 `BrandMark`（前片方片 + 后片竖版长片），浮窗磁贴悬浮或拖入文件时两片张开、离开合并；设置新增「图标与浮窗」分区，应用内图标与桌面浮窗各自的背景色分开设置；漩涡图标与「外观与悬浮球」分区移除，`styles.css` 增至 20 个模块。
+> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），普通结果、结果卡「查看详情」按钮或引用打开居中详情模态窗（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）；文件夹结果主按钮在原卡片下方展开匹配子项。空态首页保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口完整复用既有 `LibraryPage`；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。2026-12-07 应用图标、应用内品牌标与桌面浮窗换成扁平化双面片 `BrandMark`（前片方片 + 后片竖版长片），浮窗磁贴悬浮或拖入文件时两片张开、离开合并；设置新增「图标与浮窗」分区，应用内图标与桌面浮窗各自的背景色分开设置；漩涡图标与「外观与悬浮球」分区移除，`styles.css` 增至 20 个模块。
 
 ## 职责与边界
 
-- 负责主窗口界面：Search-First 统一搜索工作台（居中搜索框 → 吸顶双路实时检索 → Perplexity 风格 Agent 深度推荐与双轨视图）、左侧可折叠搜索历史抽屉与底部任务中心/设置/主题入口、右侧多格式条目详情滑出抽屉，以及空态快速展开的完整本地信息库三视图（全部/分类/叙事）。
+- 负责主窗口界面：Search-First 统一搜索工作台（居中搜索框 → 吸顶双路实时检索 → Perplexity 风格 Agent 深度推荐与双轨视图）、左侧可折叠搜索历史抽屉与底部任务中心/设置/主题入口、居中多格式条目详情模态窗，以及空态快速展开的完整本地信息库三视图（全部/分类/叙事）。
 - 负责桌面浮窗（`floating.html`，96×96 透明窗口）：一枚双面片磁贴（`BrandMark`），点击唤起主窗口、原生拖动、接收文件投放，鼠标悬浮或文件拖入时两片面片张开、离开后合并；不再提供「+」快速收入面板。
 - 负责界面状态机（空/加载/错误/重试/选中）、错误如实呈现、轮询与取消；所有数据读写只经 `DesktopBridge`。
 - 明确不负责：不访问 SQLite、不调用 Python、不直接读写本机文件（只使用拖放/文件选择器给出的绝对路径）、不发网络请求；检索、解析、分类、Agent 编排、模型调用与密钥存储都在核心。
@@ -20,18 +20,18 @@
 | `desktop/src/floating.tsx` | 桌面浮窗入口：`seedMockData: false`，Mock 下用 `window.open` 实现“打开主窗口” |
 | `desktop/quick-search.html`、`desktop/src/quick-search.tsx`、`desktop/src/quick-search/QuickSearchApp.tsx` | 全局快捷键快速搜索独立浮窗入口与组件：复用 `useSearchWorkspace`/`SearchHeroBar(mode="quick")`/`EntityQuickStrip`/`AgentRecommendSection`/`SearchResultFeed`、浮窗内条目详情预览（隐藏瞬间清除密码明文）、`ResizeObserver` 动态高度上报、层级 ESC 与 Track B 沙箱 ESC 透传、与主页一致的结果区键盘导航、显式「在主窗口打开」移交 |
 | `desktop/src/components/settings/QuickSearchSettingsSection.tsx`、`desktop/src/lib/{quickSearchShortcut,quickSearchSync}.ts`、`desktop/src/styles/quick-search.css` | 设置第八分区「快捷搜索」（启停开关、快捷键录制器与常用预设、冲突状态展示、失焦隐藏开关）、快捷键前端同源校验与跨窗口 `BroadcastChannel` 历史/条目刷新广播 |
-| `desktop/src/app/App.tsx` | Search-First 主布局：左侧历史抽屉（`Ctrl+B` 折叠）、`SearchHomePage`、右侧 `ItemDetailDrawer`、任务中心/设置/文件拖放与右上角进度胶囊 |
+| `desktop/src/app/App.tsx` | Search-First 主布局：左侧历史抽屉（`Ctrl+B` 折叠）、`SearchHomePage`、居中 `ItemDetailModal`、任务中心/设置/文件拖放与右上角进度胶囊 |
 | `desktop/src/components/history-drawer/SearchHistoryDrawer.tsx` | 左侧搜索历史抽屉：新搜索、历史过滤、置顶/时间分组、`AI 推荐`/`本地检索` 徽标、置顶/删除/清空确认框，底部常驻任务中心、设置、主题切换与模式状态 |
 | `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、`+` 快速收入与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入；输入框按 Tab 把焦点移入搜索结果（`onFocusResults`） |
-| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览（图片 Lightbox/3D 模型主视图与四视图切换 + Lightbox + 4 格指标卡/音视频/PDF/JSON 树/表格/文件夹目录树/密码隔离）、格式分发卡片（含 `model3d` 等轴测立方体图标与快照缩略图）与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航（roving tabindex、↑/↓ 循环、Home/End、焦点恢复） |
+| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderHitChildren,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览、格式分发卡片与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航、常驻「查看详情」按钮，以及文件夹卡片下方向下展开当前查询匹配的子文件/子目录（最多 12 项、加载/错误/空态与防竞态） |
 | `desktop/src/components/agent-presentation/{PresentationHost,WidgetSandboxFrame}.tsx` | Track A 10 类声明式视图宿主 + Track B 零信任离线沙箱 `iframe`（仅 `allow-scripts`、零联网 CSP、每实例 `nonce` `postMessage` 桥与 `allowedItemIds` 资产域隔离） |
-| `desktop/src/components/ItemDetailDrawer.tsx` | 右侧滑出条目详情抽屉：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认与 Escape 关闭 |
+| `desktop/src/components/ItemDetailModal.tsx` | 居中条目详情模态窗：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认、重新分析、Escape/遮罩关闭，打开聚焦关闭按钮并在关闭后回焦来源元素 |
 | `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`iw-asset://` 受控资产 URL 构造与双轨 presentation 安全解析 |
 | `desktop/src/search-workspace.css` | Search-First 主工作区样式入口：`@import` 拆为 `styles/search/` 11 个模块（shell/drawer/home/searchbox/results/agent/presentation/feed/viewer/markdown/misc），级联顺序与原单文件一致 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（189 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts`；「允许本次写入」的勾选状态在 `useAgentStream`，发送后复位 |
 | `desktop/src/components/CaptureComposer.tsx` | 收入抽屉的普通/密码两种模式：普通模式为文本收入（标题可空、Ctrl+Enter 提交、云端开关默认勾选且取消勾选提交 `local_only`、保存反馈）；密码模式为「描述 + 密码」，密钥不落 localStorage、成功后立即清空，并提供描述云端开关（默认勾选，仅作用于描述，密码本体绝不上传） |
 | `desktop/src/components/ItemList.tsx` | 条目列表：骨架屏、空态、无结果、选中态、标签与摘要、卡片重新分析按钮（与删除按钮均为卡片直接兄弟节点）与删除确认/真实错误、`hasSecret` 的锁形标记（`aria-label="含密码"`，永不显示明文） |
-| `desktop/src/components/ReanalyzeButton.tsx`、`desktop/src/hooks/useItemReanalyze.ts` | 条目手动重新分析按钮（`icon` / `pill` 双形态、提交中/已加入/分析进行中/错误反馈，pill 形态不覆盖可见文本名称避免与卡片打开按钮冲突）与按 `itemId` 防重/定时清态共享状态 Hook（`useItemReanalyze` / `useResolvedReanalyze`），覆盖全部搜索卡片（`HitPresenterCard`、`SearchResultFeed` 智能混排媒体条、Agent `PresentationHost` `item_cards`、`QuickSearchApp`）、浏览卡片（`ItemList`、`SemanticHitList`、`NarrativeBrowser`）与详情抽屉/面板（`ItemDetailDrawer`、`ItemDetail`） |
+| `desktop/src/components/ReanalyzeButton.tsx`、`desktop/src/hooks/useItemReanalyze.ts` | 条目手动重新分析按钮（`icon` / `pill` 双形态、提交中/已加入/分析进行中/错误反馈，pill 形态不覆盖可见文本名称避免与卡片打开按钮冲突）与按 `itemId` 防重/定时清态共享状态 Hook（`useItemReanalyze` / `useResolvedReanalyze`），覆盖全部搜索卡片（`HitPresenterCard`、`SearchResultFeed` 智能混排媒体条、Agent `PresentationHost` `item_cards`、`QuickSearchApp`）、浏览卡片（`ItemList`、`SemanticHitList`、`NarrativeBrowser`）与详情模态窗/面板（`ItemDetailModal`、`ItemDetail`） |
 | `desktop/src/components/ItemDetail.tsx` | 详情：正文、修订、类别/格式/标签、来源（本机路径默认折叠）、密码区（显示密码/复制/30 秒自动隐藏、`secret_store_error` 文案）与云策略显示/切换 |
 | `desktop/src/components/SearchField.tsx` | 搜索框与清除按钮 |
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框（364 行）：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
@@ -123,6 +123,8 @@
 
 ### 条目详情
 
+- **居中模态窗（2026-12-09）**：主窗口由 `ItemDetailModal` 取代右侧 `ItemDetailDrawer`，`role=dialog` / `aria-modal=true`，面板宽 `min(1040px,94vw)`、最高 90vh、四边圆角，正文内部滚动。普通结果主按钮、卡片「查看详情」、Agent 引用、任务与文件收入都打开同一模态窗；打开时聚焦「关闭条目详情」，Escape/遮罩关闭并回焦仍在 DOM 的来源元素。删除、重新分析、多格式预览、关联/叙事与密码按需解密保持原路径；没有焦点陷阱。
+
 - `ItemDetail` 在类别之后、保存方式之前显示格式徽标：`formatLabel(item.format)` 命中固定中文标签（PDF/Word/Excel/PPT/HTML/Markdown/JSON/文本/图片/音频/视频），未知非空 token 转大写，缺省/`null`/空串不渲染；`.detail-format` 目前没有专属样式，视觉上仍是普通文本。
 - **密码显示（2026-12-04，M3 T3.6）**：`hasSecret` 且提供了 `onRevealSecret`（`ItemDetailPanel` 缺省接 `bridge.revealSecret`）时显示「密码」区与「显示密码」。点击后本地解密，明文只进入 `SecretSection` 的组件 state 并渲染在一个文本节点，同时出现「复制」（`navigator.clipboard.writeText`，不可用或失败时给出 `role="alert"` 的可见提示，不把明文拼进错误）与「隐藏」。**30 秒**后、切换条目或关闭详情自动隐藏；切换/卸载同时清理自动隐藏定时器并作废在途解密（`useRequestGuard`），上一条的明文不会写进新条目。`secret_store_error` 按 `error.details.reason` 给可读文案：`no_secret` →「这条记录没有保存密码」、`decrypt_failed` →「密码解密失败，数据可能被改动」、`key_unavailable` →「本机保险箱密钥不可用」，其它原因走 `describeError` 兜底。明文不进 URL / `localStorage` / console / DOM 属性。
 - **云策略（2026-12-04，M3 T3.6）**：详情显示「当前策略：本地处理 / 允许云端模型处理」；`editable && onUpdateItem` 时提供复选框，提交 `updateItem({ itemId, expectedRevision, cloudPolicy })`。成功以核心写后读回的 `LibraryItem` 走既有 `onItemUpdated` 回填（`LibraryPage` → `useLibrary.applyUpdatedItem` + 刷新分类/叙事集合）。`securityLevel === "private"` 时控件禁用并说明「私密条目只能在本地处理」（界面不提供放宽入口）。`revision_conflict` 沿用 T6.2c 文案「条目已被更新，已重新读取，请重试」、保留用户选择并触发上层重读详情；其它失败回退原策略并显示真实错误。
@@ -139,10 +141,17 @@
 
 - 输入框按**无修饰键 Tab** 把焦点移入搜索结果（`SearchHeroBar.onFocusResults` → `SearchResultFeed.focusResultNavigation`）：优先当前键盘游标，没有游标取第一条。没有可聚焦的结果时（无结果、结果区未渲染、筛选/收入弹层展开、浮窗处于条目详情视图、输入法合成态）返回 `false`，保持浏览器原生焦点顺序；Shift+Tab 与带 Ctrl/Alt/Meta 的 Tab 不拦截。
 - 结果区采用真实 DOM 焦点 + roving tabindex：导航序列按 DOM 顺序（`auto` 视图的媒体带瓦片在前，结果卡在后），只有游标项 `tabIndex=0` 并带 `aria-current="true"`，其余为 `-1`；卡片主按钮获得焦点时同步游标。
-- 焦点在结果区内时：`↑` / `↓` 循环切换游标（末条按 ↓ 回首条、首条按 ↑ 去末条），`Home` / `End` 跳首末条，带 Ctrl/Meta/Alt 的方向键不拦截；`Enter` / `Space` 走按钮原生行为打开条目（主窗口开详情抽屉，浮窗开内联详情），`Tab` / `Shift+Tab` 保持原生顺序。
+- 焦点在结果区内时：`↑` / `↓` 循环切换游标（末条按 ↓ 回首条、首条按 ↑ 去末条），`Home` / `End` 跳首末条，带 Ctrl/Meta/Alt 的方向键不拦截；`Enter` / `Space` 走主按钮原生行为（普通条目在主窗口开居中详情模态窗、浮窗开内联详情；文件夹切换匹配子项展开），`Tab` / `Shift+Tab` 保持原生顺序。独立详情/重分析按钮不进入方向键游标序列。
 - 游标状态 `activeHitId` 放在 `useSearchWorkspace`（主窗口与浮窗共享）：改写查询、回到主页、恢复历史、接收浮窗移交时清空；值不在当前 `hits` 里时对外为 `null`。`SearchResultFeed` 另对自身导航序列校验一次，失效游标回退到第一条。
 - 焦点恢复：结果刷新或视图切换让游标节点卸载、焦点落回 `body` 时重新聚焦游标卡；结果被清空则回退到搜索框。
 - 样式：`.hit-card:focus-within` 整卡焦点环（主按钮自身 outline 会被卡片 `overflow: hidden` 裁掉）与 `.auto-media-tile:focus-visible` 焦点环，只用现有主题变量，与 `.is-selected`（详情已打开）区分。
+
+### 文件夹结果卡展开与详情按钮（2026-12-09）
+
+- `SearchResultFeed` 新增可选 `bridge` / `onOpenDetails` / `onFolderExpanded`；主窗口与快速搜索浮窗都传桥接。每张 `HitPresenterCard` 页脚常驻「查看详情」按钮，与主按钮、分类/标签和重新分析按钮为兄弟节点，不嵌套 `<button>`，也不进入 `data-hit-nav` 方向键序列。
+- 文件夹主按钮点击或选中后 Enter/Space 切换单展开状态，`aria-expanded`/`aria-controls` 指向展开区；展开只回调 `onFolderExpanded` 记录历史，不调用 `onSelectHit`，文件夹「查看详情」仍打开完整详情。查询变化、文件夹从 hits 消失或桥接移除会收起，再点击已展开卡片则收起且不重复记历史。
+- `FolderHitChildren` 以当前 query 调用 `listFolderEntries({ itemId, search, limit:12, sort:"importance" })`，不传 `parentPath`，在整份最新快照匹配名称、相对路径和已抽样摘录；展示加载、错误重试、空态、文件/目录类型、相对路径和最多 120 字摘要。超过 12 项明示总数，请求序号与卸载失效防止迟到响应串入新查询。
+- 卡片与展开区包在 `.hit-card-wrap`，列表/网格/画廊中都紧跟对应卡片下方且导航顺序不变。快速搜索浮窗复用展开交互，但普通条目与详情按钮仍使用既有浮窗内联预览，不改为主窗口模态窗。
 
 ### Agent 对话与流式
 
@@ -167,18 +176,19 @@
 - 三个筛选（进行中/失败/全部，失败含 `cancelled`）按聚合组过滤；顶部五状态计数仍从 `jobCounts` 按任务计，footer 明示“同一条目的任务已合并为一张卡片”；进行中卡片可批量取消 active job，失败/已取消卡片可批量重试 retryable job。
 - 点“详情”打开模态窗（`role="dialog"`）：左侧列出该条目全部任务（类型/状态/尝试/更新时间），右侧复用 `JobDetailsPanel` 展示选中任务详情；默认加载最新任务，按 jobId 缓存，加载/错误/重试沿用详情组件的 state；轮询刷新不清空模态窗，组从列表消失时自动关闭。
 - 进行中的任务详情自动重读（2026-12-04，M6 T6.4）：选中的任务详情已到达且状态为 `queued` / `running` / `retry_wait` 时，`useJobDetailsCache` 每 `JOB_DETAILS_POLL_MS = 1500` 静默重读一次（不切到 loading、不闪烁；瞬时失败保留上一份详情，下一轮重试；同一任务同一时刻只有一个在途请求），进入终态、关闭模态窗、切换任务或卸载即停止。`pipeline == null` 时 `JobDetailsPanel` 按任务类型与状态区分文案：流水线任务排队/待重试显示「尚未开始，工序记录会在开始后出现」、运行中显示「正在运行，工序记录会在完成后出现」，其余才是「该任务不是流水线任务」。
+- 阶段标题显示 `阶段 {ordinal} · {stageName}`，当前工序取最新 attempt 的正式中文名，任务类型复用 `jobTypeLabel`；内部 `stageId`/`job.type` 不再冒充显示名，未知历史工序回退「未命名工序」。日志事件名、错误码与 JSON 字段仍保留诊断原貌。
 - Escape 两级关闭（先模态窗、再任务中心），遮罩点击分别关闭；打开聚焦关闭按钮、关闭回焦“详情”按钮。模态窗没有焦点陷阱（已知限制）。`itemId` 为空时卡片不显示“查看条目”。
 - 详情只调用 `getJobDetails`，不重试任务、不执行模型；切换/关闭使迟到响应失效。
 - 模态窗顶部新增“叙事”区：打开时按 `itemId` 调 `narrativesForItem`，展示该条目的叙事标题、用途、状态与成员数；空态提示需要允许云端、配置流水线模型并重跑流水线；读取失败可单独重试叙事，不重试任务。轮询刷新不清空；无 itemId 的维护任务提示“不属于信息条目”。
 
 ### 设置与模型提供商
 
-- 六个分组（`model` / `storage` / `parsing` / `embedding` / `pipeline` / `memory`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
-- 任务流水线页：顶部“流水线模型”下拉（已配置 provider+model，首项“跟随活动模型”），独立保存、只影响分类/叙事，不改变 Agent/问答活动模型；无模型时禁用并提示。其下是全局 enabled、按 definitions ordinal 排序的四张工序卡片（Agent 分类 / 动态关联 / 叙事更新 / 语义实体索引）、每工序启停和 options。boolean/integer/number/text 控件由核心 definition 驱动；草稿保存后使用核心返回视图，失败保留草稿和真实错误。空白/非法/非整数数字有字段级错误并阻止保存，不回退默认值；范围与业务规则仍由核心校验。
+- 九个分组（`model` / `storage` / `parsing` / `embedding` / `pipeline` / `memory` / `icon` / `quick_search` / `watch`，默认 `model`），键盘左右/上下/Home/End 切换；Mock 模式顶部固定提示“仅修改当前实例，不会写入磁盘”。
+- 任务流水线页：顶部“流水线模型”下拉（已配置 provider+model，首项“跟随活动模型”），独立保存、只影响流水线工序，不改变 Agent/问答活动模型；无模型时禁用并提示。其下是全局 enabled、按 definitions ordinal 排序的五张工序卡片（Agent 语义分类 / 动态关联 / 叙事更新 / 语义实体索引 / 文件夹语义解读）、每工序启停和 options。boolean/integer/number/text 控件由核心 definition 驱动；草稿保存后使用核心返回视图，失败保留草稿和真实错误。空白/非法/非整数数字有字段级错误并阻止保存，不回退默认值；范围与业务规则仍由核心校验。
 - 全局停用语义是之后任务记录 no_work、不执行工序；不删除历史运行、关系或叙事。设置内容在固定窗口内部滚动。
 - 数据存储：展示活动目录、默认目录、配置目录与来源标签（显式 CLI 参数/环境变量覆盖/已保存设置/默认目录）；`canUpdate=false` 时禁用输入并解释是被 `--data-dir` 还是 `INFOWORLD_DATA_DIR` 锁定；保存提示重启生效、不迁移不删除。
 - 模型提供商：卡片显示名称、kind、密钥状态圆点、当前标记与“编辑/设为当前/删除”；删除需内联确认。添加支持预设（OpenCode Go / OpenAI 兼容 / Ollama）或自定义，添加后进入编辑。
-- 编辑器：显示名称、Base URL、Key 环境变量、Key（password 输入 + 显示/隐藏，注明留空保留、显式清除才删除）、模型行（单选当前模型、删除后回退到剩余首个）、“获取模型”（候选搜索 + 复选 + 全选/清空/添加所选）、“测试连接”、“撤销修改”；OpenCode Go 端点不匹配时提示并可“改用 Go 端点”。
+- 编辑器：显示名称、Base URL、Key 环境变量、「思考强度」（跟随模型默认 `auto` / 低 `low` / 中 `medium` / 高 `high` / 最高 `max`）、Key（password 输入 + 显示/隐藏，注明留空保留、显式清除才删除）、模型行（单选当前模型、删除后回退到剩余首个）、“获取模型”（候选搜索 + 复选 + 全选/清空/添加所选）、“测试连接”、“撤销修改”；OpenCode Go 端点不匹配时提示并可“改用 Go 端点”。`auto` 不发送思考参数，其余档位是否受理由模型决定；保存与测试连接都携带草稿档位，旧数据缺字段按 `auto`。
 - 保存顺序：`saveModelProviders(providers, activeProvider)` → 对有草稿密钥或清除标记的提供商逐个 `updateModelProviderKey` → 用最后一次响应刷新草稿；成功提示“密钥不包含在任何读取响应中”。
 - 解析引擎：OCR（`auto`/`windows`/`tesseract`/`off`）、ASR（`auto`/`off`/`whisper_cpp`）与 3D 模型解析/快照（`modelRenderer`: `auto`/`software`/`off`、`modelSnapshotSize`: `512`/`640`/`768`/`1024`、`modelSnapshotViews`: `single`/`quad`），保存后重新读取 `parsing_status` 展示 OCR / ASR / 3D 模型三类引擎可用性。2026-11-30 起已删除 faster-whisper 安装文案和纯 UI 模型输入；不再展示废弃引擎作为可用能力。
 - 向量检索：模式单选（应用内本地推理 / 外部提供商）；本地模型 3 张卡片显示维度、上下文、大小、语言、许可与安装状态，支持下载（500ms 轮询进度/文件计数/取消）、校验、删除（使用中禁用）与启用；外部表单支持 Ollama/OpenAI 兼容的模型、维度、Base URL 与密钥环境变量。底部显示向量代际、覆盖块数、pending、`usable` 与「重建向量索引」，重建中显示 chunk 进度。**应用窗口右上角**固定进度胶囊，下载/重建共用，点击跳到设置的向量检索；保存设置不会自动重建。
@@ -206,7 +216,7 @@
 
 - Mock 必须可识别且不持久化：`info.persistence=false` 时主窗口显示 `DevModeBanner`、桌面浮窗标题标注“开发模式……仅内存数据”、设置页显示 Mock 提示；Mock 不写磁盘、不发 IPC。
 - 图标背景色是纯界面偏好：只写 localStorage `infoworld.icon`，不经过核心、不进 DTO；读取时不写入存储（保持 E2E localStorage 基线不变）；应用内图标与桌面浮窗两份设置互相独立。
-- 密钥只写不读：`ModelProviderSettings` 没有任何密钥字段，界面只读取 `apiKeyConfigured` / `apiKeySource`；草稿 Key 仅存在于组件内的 `apiKeyDraft`，只作为 `listModels` / `testModel` / `updateModelProviderKey` 的入参发送，任何读取响应都不回传密钥。
+- 密钥只写不读：`ModelProviderSettings` 没有任何密钥字段，界面只读取 `apiKeyConfigured` / `apiKeySource`；草稿 Key 仅存在于组件内的 `apiKeyDraft`，只作为 `listModels` / `testModel` / `updateModelProviderKey` 的入参发送，任何读取响应都不回传密钥。`reasoningEffort` 不是秘密，但读取固定为 string；保存输入可省略以兼容旧客户端，界面新建/编辑草稿显式给出五档之一，不发送空字符串。
 - 不伪造成功：核心/连接错误一律抛出并展示；收入成功文案区分“已保存”与“开发模式，仅当前会话”。
 - 本机路径：只接受拖放或文件选择器给出的绝对路径，界面不提供目录、通配符或任意路径输入；`ItemDetail` 只对 `file` 来源默认折叠本机路径，`text` 的 `inline:` 地址不渲染。
 - 收入失败不丢条目：解析任务失败时条目与来源仍可列出与查看，任务中心显示稳定错误码。
@@ -219,6 +229,8 @@
 - 记忆写入都带版本：反馈固定发送 `expectedRevision = entry.revision`，`memory_revision_conflict` 显示「条目已被修改，请重新读取」并按当前引用自动重读该条，不静默重放写入。
 - 旧请求必须失效：卸载、新对话、切换历史会话都先递增 `requestRef` 并取消运行，避免旧回答或旧列表写入新状态。
 - 键盘游标只移动焦点与高亮：不打开条目、不写搜索历史、不触发密码解密；输入法合成态的 Tab 永远不拦截，筛选/收入弹层展开时 Tab 保持原生顺序。
+- 详情模态窗初始焦点只在关闭按钮，关闭回焦来源；文件夹展开不调用 `onSelectHit`、不打开模态窗，详情按钮始终绕过展开。密码明文仍只在用户按需显示后由 `SecretSection` 持有。
+- 文件夹展开只读：只调用 `listFolderEntries`，不发明子项写入/打开行为；查询变化、重试和卸载后迟到响应必须丢弃，不得把旧查询子项挂到新关键词下。
 
 ## 已知限制
 
@@ -234,14 +246,16 @@
 - 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
 - 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
 - 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（当时的 `PaperRing.tsx` 程序化纸色）在视觉重构时按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化；纸圈已于 2026-12-06 换成漩涡图标，2026-12-07 起换成双面片磁贴（见变更记录）。
-- 结果区键盘导航已通过 Vitest 与 typecheck，但**真实 Tauri WebView2 未验收**。网格 / 画廊视图下 ↑/↓ 按线性顺序移动而不按列；「语义直达」胶囊与 Agent 引用未纳入键盘游标（仍靠原生 Tab 可达）；主窗口详情抽屉打开时不移动焦点，也没有为结果区新增「Esc 回输入框」层。
+- 结果区键盘导航、居中详情模态窗和文件夹展开已通过 Vitest、typecheck 与 build，但**真实 Tauri WebView2 未验收**。网格 / 画廊视图下 ↑/↓ 按线性顺序移动而不按列；「语义直达」胶囊与 Agent 引用未纳入键盘游标（仍靠原生 Tab 可达）；主窗口详情模态窗打开聚焦关闭按钮但没有焦点陷阱，浮窗内联详情仍不移动焦点。文件夹一次只展开一个，查询变化即收起，子项只展示且固定前 12 项、无加载更多；居中布局、90vh 滚动、网格/画廊展开高度、深色与窄窗口视觉待实机确认。
 
 ## 测试
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `desktop/src/app/App.test.tsx` | 开发模式横幅与空状态、收入抽屉与文本/文件收入、关键词过滤与清除、列表错误重试、任务中心/设置、页签键盘切换、引用跳转与超出 50 条目标、删除回退/失败保留、分类/叙事集合刷新；同轮本地点击→Agent 仅一条历史、保留 clickedItemId 并可恢复会话；结果区键盘导航（Tab 进入、↓ 切换游标、Enter 打开并记历史、无结果 / 输入法合成态 / 筛选弹层展开时 Tab 不拦截） |
-| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | 5：roving tabindex 只让游标项可 Tab 到达、↑/↓ 循环与 Home/End、媒体带瓦片排在结果卡之前并纳入导航序列、只移动游标不打开条目、Enter 打开当前游标、带修饰键方向键不拦截、结果刷新 / 清空后的焦点恢复与回搜索框、无结果区时 `focusResultNavigation` 返回 `false` |
+| `desktop/src/app/App.test.tsx` | **23**：开发模式、收入/列表/任务/设置、引用与删除、搜索历史合并；结果区键盘导航；居中详情模态窗（主按钮与「查看详情」打开、打开聚焦关闭按钮、Escape/遮罩关闭并回焦来源、无 aside/侧抽屉语义） |
+| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | **10**：键盘导航 5 项 + 文件夹交互 5 项（鼠标展开/收起、Enter、详情按钮绕过展开、查询变化清理、grid/gallery 展开紧跟卡片且导航顺序不变） |
+| `desktop/src/components/presenters/FolderHitChildren.test.tsx` | **7**：加载与子项渲染、空态、12 项上限、摘要截断、错误重试、查询变化/卸载迟到响应失效 |
+| `desktop/src/quick-search/QuickSearchApp.test.tsx` | **8**：实时搜索、浮窗内联详情与 ESC、密码隐藏清理、重新分析、文件夹展开只记历史且详情按钮仍开内联详情、键盘导航与主窗口移交 |
 | `desktop/src/components/CaptureComposer.test.tsx` | 8：普通模式 4 项（默认不勾选不传 `cloudPolicy`、勾选传 `cloud_allowed` 且成功后复位（含第二条不继承）、空文本不调桥接且保留勾选、桥接报错显示真实错误并保留草稿）+ 密码模式 4 项（提交 `captureSecret` 且描述云端开关默认勾选、取消可提交 `local_only`、密钥框 `type=password`/`autoComplete=new-password`、成功后清空描述与密钥、切换模式清空密钥与错误并各自恢复默认云策略、缺字段不调桥接、失败保留输入） |
 | `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 28：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、密码模式提交走 `library.captureSecret` 并 `collections.refresh()`、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量；检索方式切换与 `aria-pressed`、标签提交、命中列表渲染与选中、降级提示、叙事视图隐藏控件、详情面板关联与纠错回填、真实 `useLibrary` 接线 |
 | `desktop/src/components/ItemList.test.tsx` | 7：类别/格式展示、类别空态、删除确认与错误、原有无结果语义、`hasSecret` 锁形标记（`aria-label="含密码"`）与普通条目无标记、卡片文本不含明文 |
@@ -249,12 +263,12 @@
 | `desktop/src/components/library-workspace/ItemDetailPanel.test.tsx` | 6：关联与叙事接线、纠错缺省走 `bridge.updateItem`、自定义回调与 `editable` 覆盖、同条目重读刷新上下文、密码缺省走 `bridge.revealSecret`、云策略缺省走 `bridge.updateItem` 并回传写后条目 |
 | `desktop/src/hooks/useLibraryCollections.test.tsx` | 8：集合启停、最近 200 条叙事、独立错误、refresh 规则、禁用 no-op 与分类/叙事迟到响应失效 |
 | `desktop/src/components/AgentPanel.test.tsx` | Enter/Shift+Enter 与流式期防重复、工具活动与逐段文本、引用补齐与打开、停止保留文本、启动失败与重试不重复用户消息、`answer=null` 的诚实文案、历史展开/切换/续聊、历史空/失败/重试、切换会话先停止、会话 ID 复用与新对话重置；「允许本次写入」（不勾选不带 `confirmedTools`、勾选带四个写工具、发送后复位）与记忆写工具的活动文案不显示工具参数里的 title / content |
-| `desktop/src/components/ModelProvidersPanel.test.tsx` | 卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试 |
+| `desktop/src/components/ModelProvidersPanel.test.tsx` | 14：卡片/密钥状态/当前标记、模型行与 Base URL 后整表保存、切换活动提供商、删除确认、添加预设、获取模型后勾选加入、测试连接成功与真实错误、新 Key 在保存提供商之后写入、Go 端点提示与一键切换、撤销修改、读取失败重试；思考强度 high 保存/探测、medium 回填与预设 auto |
 | `desktop/src/components/SettingsDialog.test.tsx` | 24：七分组与键盘、模型/存储/解析错误、流水线模型下拉独立保存/清除/无选项/错误、流水线工序显示/启停/选项保存、后端错误、空白/非法数字阻止保存、向量分区设备偏好与运行状态、记忆分区读取（默认设置徽标、三开关初始值、保存禁用、设置版本）、图标与浮窗分区（两处默认墨色、改应用内不影响浮窗、恢复默认） |
 | `desktop/src/components/settings/EmbeddingSettingsSection.test.tsx` | 17：三模型与使用中状态、外部/本地模式切换、两列模式容器、切换时按需滚动、完整参数保存、维度本地校验、下载/进度/取消、安装后校验/删除/启用、使用中禁删、重建 chunk 进度、错误与 Mock 禁用、推理设备单选/保存/GPU 状态/CPU 回退原因/哈希禁用 |
 | `desktop/src/components/settings/MemorySettingsSection.test.tsx` | 15：三开关初始值来自 `getMemorySettings` 且未改时保存禁用、只提交改动字段与保存后覆盖视图/版本/徽标消失、`defaults` 徽标、两步清除（先 request 后 confirm、成功计数并刷新列表、令牌不落 localStorage / console / URL / DOM）、切走分区丢弃令牌、`memory_confirmation_required` 文案、条目徽标且列表不含正文、`cursor=null` 隐藏加载更多并按游标追加、正文 `nextOffset` 翻页拼接、反馈 `expectedRevision` 与列表原地替换、已 pinned 发 `unpin`、版本冲突文案与自动重读、`memory_not_found` / `memory_suppressed` / `memory_invalid_ref` / `memory_cursor_expired` / `validation_error(field=limit)` 文案映射与 `describeError` 兜底 |
 | `desktop/src/components/settings/EmbeddingProgressBadge.test.tsx` | 3：无操作不渲染、下载百分比与跳转、重建 chunk 进度 |
-| `desktop/src/components/TaskCenter.test.tsx` | 25：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃 |
+| `desktop/src/components/TaskCenter.test.tsx` | 30：聚合单卡/类型徽标/聚合进度、不同 item 与空 itemId 分卡、三筛选、进行中页签按 running 计、批量取消/重试、模态窗默认最新任务/切换缓存/Escape 两级/遮罩、轮询保留模态窗、读取失败重试、组消失关闭、叙事加载/列表/空态/失败重试/切任务不重复/关闭后迟到丢弃；正式中文阶段名/当前工序/任务类型、文件夹语义解读与未命名工序回退 |
 | `desktop/src/hooks/useJobs.test.tsx` | 3：轮询 settled、读取失败重试、runningCount 与 activeCount 区分 |
 | `desktop/src/hooks/usePipelineSettings.test.tsx` | 打开读取、模型读取失败隔离、保存后使用核心视图、模型保存成功/失败/保存中抑制、失败与重试、迟到读取失效 |
 | `desktop/src/components/ItemDetail.test.tsx` | 32：文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”）、分类/标签纠错；密码显示（`hasSecret` 门控、明文与复制、剪贴板不可用提示、`vi.useFakeTimers()` 驱动 30 秒自动隐藏、切换条目/卸载清理定时器、`secret_store_error` 三种 `reason` 文案与兜底、明文不写 `localStorage`/console/DOM 属性）；云策略（normal 切换并回填、密码条目允许切换描述云策略并说明密码绝不上传、private 禁用、`revision_conflict` 保留选择、其它失败回退） |
@@ -265,8 +279,10 @@
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
 | `desktop/src/hooks/useJobs.test.tsx` | 轮询到 succeeded 只触发一次 `onSettled`、读取失败保留错误且重试恢复 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
-| `desktop/src/bridge/MockDesktopBridge.test.ts` | 47：内存收入/搜索、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（缺省 `normal + cloud_allowed` 不硬编码标签、显式 `local_only` 可选、`private + cloud_allowed` 拒绝、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存）；同轮历史两种写入顺序均只一条、保留点击/置顶/session 且不同 Agent session 不互并 |
+| `desktop/src/bridge/MockDesktopBridge.test.ts` | 50：内存收入/搜索、文件夹名称/路径/excerpt 查询与 limit、分类派生与类别过滤、叙事分页/反查/删除清理、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（缺省 `normal + cloud_allowed` 不硬编码标签、显式 `local_only` 可选、`private + cloud_allowed` 拒绝、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存）；同轮历史两种写入顺序均只一条、保留点击/置顶/session 且不同 Agent session 不互并 |
 | `desktop/src/bridge/TauriDesktopBridge.test.ts` | 27：generated 夹具与嵌入式能力、收入/查询/详情、类别参数旧/新形状、分类/叙事 invoke 与错误透传、未来码/空 code/普通异常；三个语义层方法的 command 名与 `{ input }` 参数、`searchItems` 的 `tags` 与省略时的旧参数形状、`relationsForItem` 的 `{ itemId }` 与错误透传；密码三方法（`capture_secret`/`update_secret` 的 `{ input }`、`reveal_secret` 的 `{ itemId }`、`revision_conflict`/`item_not_found`/`secret_store_error` + `details.reason` 原样透传）；记忆七命令的 command 名与参数（`update_memory_settings`/`memory_request_confirmation`/`memory_clear_behavior_history`/`memory_feedback` 的 `{ input }`、`memory_find` 缺省 `{ limit: null, cursor: null }`、`memory_read` 的 `{ reference }`（省略 offset）与 `{ reference, offset }` 翻页）、`memory_confirmation_required` 透传，以及 `agentAsk`/`agentStart` 透传 `confirmedTools`、缺省时不新增字段 |
+
+2026-12-09 思考强度与正式中文名验证：`npm test` **41 文件 / 464 passed / 0 failed**、`npm run typecheck` exit 0；新增 ModelProvidersPanel 思考强度保存/探测/回填/预设默认值与 TaskCenter 中文阶段名、当前工序、任务类型及未知工序回退覆盖。真实 Tauri WebView2 视觉与真实模型档位支持未验收。
 
 2026-12-06 UI 视觉重构验证：`npm test` **30 文件 / 376 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0（仅既有 Tauri dynamic-import 警告）；Vite dev server + Chrome 无头 CDP 截图核对浅色主页、深色主页、检索态三视图（截图在 `tmp/uicheck/`，临时产物）：玻璃搜索框与渐变环、快捷浏览三卡、三列底部栏、绿状态点脉冲、格式图标 §2.5 配色与全中性按钮均与规范一致。未运行 `scripts\check.cmd` 与 Rust 测试（本轮只改前端与文档）。
 
@@ -280,6 +296,11 @@
 
 ## 变更记录
 
+- 2026-12-09（叙事工具 E2E 适配）：`desktop/e2e/fake-provider.mjs` 的 narrative 路由改为真实 OpenAI `submit_narratives` tool_call（字符串 arguments、`finish_reason=tool_calls`），content 仅供 harness 统计，生产叙事路径不读取文本；工具统计和既有场景契约不变。验证：`node --check desktop/e2e/fake-provider.mjs`、前端 **41 文件 / 464 passed**、typecheck/build 与桌面 Rust **45 passed**。
+
+- 2026-12-09（模型思考强度与流水线正式中文名）：提供商编辑器新增五档「思考强度」，保存、连接测试、Mock 与测试桩均携带 `reasoningEffort`，默认 `auto` 不发送思考参数；任务详情阶段标题使用 core 新增的 `stageName`，当前工序取最新 attempt 中文名，任务类型复用 `jobTypeLabel`，未知历史工序显示「未命名工序」，内部 id 仅在日志/关联中保留。涉及 `desktop/src/components/{model-providers/ProviderEditor.tsx,JobDetailsPanel.tsx}`、`lib/providerRules.ts`、`hooks/useConnectionProbe.ts`、相关测试夹具及 `crates/iw-core/src/{dto,pipeline,export}.rs`；验证：`npm test` **41 文件 / 464 passed / 0 failed**、`npm run typecheck` 与 `npm run build`、core pipeline **13 passed**、export **2 passed**、桌面 Rust **45 passed**；真实 WebView 未验证；OpenCode Go/DeepSeek `high` 档位已经 CLI/MCP 实机验收，`max` 叙事 JSON 稳定性限制见 rust-pipeline。
+
+- 2026-12-09（搜索卡片详情模态窗与文件夹内联展开）：主窗口 `ItemDetailDrawer` → 居中 `ItemDetailModal`，普通结果主按钮/常驻「查看详情」/引用/任务/收入共用同一模态窗，支持 Escape/遮罩关闭和焦点回收；`SearchResultFeed`/`HitPresenterCard` 新增文件夹主按钮点击与 Enter 向下展开、单展开状态、`aria-expanded/controls`，`FolderHitChildren` 以当前 query 在全快照读取前 12 个匹配子项并处理加载/错误/空态/迟到响应；主窗口与浮窗展开只记历史，详情按钮绕过展开，浮窗普通详情仍内联。`listFolderEntries` 的 Rust/Mock 查询同步覆盖已存 excerpt。涉及 `desktop/src/{app,components/{ItemDetailModal.tsx,presenters/**,search-home/SearchHomePage.tsx},quick-search,bridge/MockDesktopBridge*,styles/search/{feed,viewer}.css}`、`crates/iw-storage/src/folders.rs`；验证：主代理复跑前端 **41 文件 / 459 passed / 0 failed**、typecheck、`npm run build`，`iw-storage` **226 passed / 0 failed**，核心 folders **2 passed / 1 ignored**（真实云端用例）；`run.bat check` 仍受未触碰文件的既有 rustfmt、`iw-core` clippy 与 `iw-cli` 4/5 工序旧断言影响。真实 Tauri WebView2 视觉未验收。
 - 2026-12-08（搜索结果键盘导航：Tab 进入结果、↑/↓ 切换游标）：`useSearchWorkspace` 新增 `activeHitId` / `setActiveHitId`（改写查询、回到主页、恢复历史、接收浮窗移交时清空，值不在当前命中里时对外为 `null`）；`SearchHeroBar` 新增 `onFocusResults`（无修饰键 Tab、非合成态、弹层未展开时把焦点移入结果区，否则保持原生顺序）；`SearchResultFeed` 新增 `containerRef` / `activeHitId` / `onActiveHitChange` / `onFocusInput` 与导出函数 `focusResultNavigation`，导航序列按 DOM 顺序（媒体带瓦片在前、结果卡在后），roving tabindex + `aria-current`，↑/↓ 循环、Home/End 跳首末条，焦点因节点卸载落回 `body` 时恢复到游标卡或回搜索框；`HitPresenterCard` 新增 `active` / `onFocusTrigger`；`SearchHomePage` 与 `QuickSearchApp` 接线同一套行为；`styles/search/feed.css` 新增 `.hit-card:focus-within` 与 `.auto-media-tile:focus-visible` 焦点环。涉及 `desktop/src/{hooks/useSearchWorkspace.ts,components/{search-home/{SearchHeroBar,SearchHomePage}.tsx,presenters/{SearchResultFeed.tsx,SearchResultFeed.test.tsx,formatRegistry.tsx}},quick-search/QuickSearchApp.{tsx,test.tsx},app/App.test.tsx,styles/search/feed.css}`；验证：`npm run typecheck` exit 0、`npm test` **40 文件 / 444 passed / 0 failed**（新增 `SearchResultFeed.test.tsx` 5 项、`App.test.tsx` +3、`QuickSearchApp.test.tsx` +1）、`npm run build` exit 0（371ms）；真实 Tauri WebView2 键盘交互待实机验收。
 
 - 2026-12-08（普通文本/文件/URL 默认允许云端处理）：同步核心新默认策略与重生成的 TS 注释绑定（`CaptureTextInput.ts` / `CaptureFileInput.ts` / `CaptureSecretInput.ts`）。`CaptureComposer` 普通模式 `#capture-cloud` 复选框改为默认勾选（保持勾选不传 `cloudPolicy` 走核心缺省 `cloud_allowed`，取消勾选显式提交 `cloudPolicy: "local_only"`，收入成功或切换模式均复位回默认勾选）；`MockDesktopBridge.captureText` 改为与核心一致（普通条目缺省 `cloud_allowed`、支持显式 `local_only`、`private` 缺省 `local_only` 且拒绝 `private + cloud_allowed`）；同步 `CaptureComposer.test.tsx`、`MockDesktopBridge.test.ts`（+1）与 E2E 注释（`02-capture.mjs` / `06-auto-refresh-after-settle.mjs`）。涉及 `desktop/src/{bridge/{generated/{CaptureTextInput,CaptureFileInput,CaptureSecretInput},MockDesktopBridge,MockDesktopBridge.test}.ts,components/CaptureComposer.{tsx,test.tsx}}`、`desktop/e2e/scenarios/{02-capture,06-auto-refresh-after-settle}.mjs`；验证：`npm run typecheck` exit 0、`npm test` **39 文件 / 435 passed / 0 failed**、`npm run build` exit 0（394ms）；真实 Windows WebView2 收入交互待实机验收。

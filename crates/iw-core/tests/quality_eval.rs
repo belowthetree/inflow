@@ -2526,7 +2526,13 @@ fn run_once(dataset: &Dataset, mode: &RunMode, repetition: usize) -> RunOutput {
                         .count(),
                     requests
                         .iter()
-                        .filter(|request| request.declares_tools())
+                        .filter(|request| {
+                            request.declares_unexpected_tools(&[
+                                "submit_classification",
+                                "submit_folder_analysis",
+                                "submit_narratives",
+                            ])
+                        })
                         .count(),
                     true,
                 )
@@ -3588,7 +3594,7 @@ fn assert_pipeline_defaults(core: &IwCore) {
         .desktop_pipeline_settings()
         .expect("read the pipeline settings");
     assert!(view.settings.enabled, "the pipeline must be enabled");
-    assert_eq!(view.settings.stages.len(), 4, "four pipeline stages");
+    assert_eq!(view.settings.stages.len(), 5, "five pipeline stages");
     for stage in &view.settings.stages {
         assert!(stage.enabled, "stage {} must be enabled", stage.id);
     }

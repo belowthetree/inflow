@@ -4,4 +4,12 @@ import type { ModelProviderKind } from "./ModelProviderKind";
 /**
  * Non-secret provider configuration submitted by the desktop.
  */
-export type ModelProviderInput = { id: string, label: string, kind: ModelProviderKind, model: string, enabledModels: Array<string>, baseUrl: string, apiKeyEnv: string, };
+export type ModelProviderInput = { id: string, label: string, kind: ModelProviderKind, model: string, enabledModels: Array<string>, baseUrl: string, apiKeyEnv: string, 
+/**
+ * `auto | low | medium | high | max`.
+ *
+ * An older caller simply omits the field; that must not reset a saved
+ * provider, so the stored value is inherited by provider id and `auto`
+ * (the documented default) applies to a provider that is new.
+ */
+reasoningEffort?: string, };

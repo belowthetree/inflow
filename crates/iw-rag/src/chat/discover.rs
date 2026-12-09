@@ -11,7 +11,7 @@ use crate::http::{
     HttpTransport, ReqwestTransport, CONNECTION_PROBE_TIMEOUT_SECONDS,
     MODEL_DISCOVERY_TIMEOUT_SECONDS,
 };
-use crate::settings::{ProviderKind, OLLAMA_BASE_URL};
+use crate::settings::{ProviderKind, ReasoningEffort, OLLAMA_BASE_URL};
 
 use super::{
     invalid_rag_settings, provider_error, truncate_chars, ChatConfig, ChatProbe, OllamaChat,
@@ -100,7 +100,9 @@ pub fn discover_models_with_transport(
 /// This is the settings-page connection test: it exercises the same non-secret
 /// path the Agent uses (authentication, entitlement, routing) without changing
 /// persisted settings or credentials. Uses the HTTP module's 45 s probe
-/// timeout. The reply may be empty, which is still a successful probe.
+/// timeout. `reasoning_effort` is the draft level and reaches the request
+/// exactly like a live chat; `auto` keeps the probe body unchanged. The reply
+/// may be empty, which is still a successful probe.
 ///
 /// # Errors
 ///
@@ -113,6 +115,7 @@ pub fn probe_chat(
     base_url: &str,
     api_key_env: &str,
     api_key: Option<&str>,
+    reasoning_effort: ReasoningEffort,
 ) -> Result<ChatProbe> {
     probe_chat_with_transport(
         provider,
@@ -120,6 +123,7 @@ pub fn probe_chat(
         base_url,
         api_key_env,
         api_key,
+        reasoning_effort,
         CONNECTION_PROBE_TIMEOUT_SECONDS,
         Arc::new(ReqwestTransport::new()?),
     )
@@ -136,6 +140,7 @@ pub fn probe_chat_with_transport(
     base_url: &str,
     api_key_env: &str,
     api_key: Option<&str>,
+    reasoning_effort: ReasoningEffort,
     timeout_seconds: f64,
     transport: Arc<dyn HttpTransport>,
 ) -> Result<ChatProbe> {
@@ -154,7 +159,8 @@ pub fn probe_chat_with_transport(
                 .with_api_key_env(api_key_env)
                 .with_temperature(DEFAULT_CHAT_TEMPERATURE)
                 .with_max_tokens(PROBE_MAX_TOKENS)
-                .with_timeout_seconds(timeout_seconds);
+                .with_timeout_seconds(timeout_seconds)
+                .with_reasoning_effort(reasoning_effort);
             let mut chat = OpenAICompatibleChat::with_transport(config, transport)?;
             if let Some(api_key) = api_key {
                 chat = chat.with_api_key(api_key);
@@ -171,7 +177,8 @@ pub fn probe_chat_with_transport(
                 .with_api_key_env(api_key_env)
                 .with_temperature(DEFAULT_CHAT_TEMPERATURE)
                 .with_max_tokens(PROBE_MAX_TOKENS)
-                .with_timeout_seconds(timeout_seconds);
+                .with_timeout_seconds(timeout_seconds)
+                .with_reasoning_effort(reasoning_effort);
             let mut chat = OllamaChat::with_transport(config, transport)?;
             if let Some(api_key) = api_key {
                 chat = chat.with_api_key(api_key);

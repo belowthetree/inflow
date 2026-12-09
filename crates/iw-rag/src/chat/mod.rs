@@ -27,6 +27,11 @@
 //! * Credentials are read only from an explicit in-memory runtime key or the
 //!   named environment variable, are placed only into the request header, and
 //!   never enter a persisted document, `Debug` rendering or an error message.
+//! * Reasoning effort reaches the dialect's own top-level field: a non-`auto`
+//!   level adds `reasoning_effort` for the OpenAI-compatible/OpenCode Go
+//!   channel and `think` for Ollama. `auto` adds neither key, so the endpoint
+//!   keeps using the model's own default. Nothing locally claims that a model
+//!   supports a level; only the provider can decide that.
 //!
 //! [`discover_models`] and [`probe_chat`] are the pure, read-only operations
 //! used by the settings page: they take a draft endpoint plus an optional
@@ -45,7 +50,7 @@ use serde_json::Value;
 use crate::contracts::{ChatProvider, ToolCall};
 use crate::http::{HttpTransport, ReqwestTransport, SAFE_ERROR_BODY_CHARS};
 use crate::settings::{
-    LlmSettings, ProviderKind, MAX_ENVIRONMENT_NAME_CHARS, MAX_PROVIDER_URL_CHARS,
+    LlmSettings, ProviderKind, ReasoningEffort, MAX_ENVIRONMENT_NAME_CHARS, MAX_PROVIDER_URL_CHARS,
 };
 
 mod discover;
@@ -120,11 +125,12 @@ pub struct ChatConfig {
     temperature: f64,
     max_tokens: u32,
     timeout_seconds: f64,
+    reasoning_effort: ReasoningEffort,
 }
 
 impl ChatConfig {
     /// Build a configuration with the Python defaults (0.0 temperature,
-    /// 1024 tokens, 60 s timeout, no environment key).
+    /// 1024 tokens, 60 s timeout, no environment key, `auto` reasoning).
     #[must_use]
     pub fn new(
         provider_id: impl Into<String>,
@@ -139,6 +145,7 @@ impl ChatConfig {
             temperature: DEFAULT_CHAT_TEMPERATURE,
             max_tokens: DEFAULT_CHAT_MAX_TOKENS,
             timeout_seconds: DEFAULT_CHAT_TIMEOUT_SECONDS,
+            reasoning_effort: ReasoningEffort::Auto,
         }
     }
 
@@ -167,6 +174,13 @@ impl ChatConfig {
     #[must_use]
     pub fn with_timeout_seconds(mut self, seconds: f64) -> Self {
         self.timeout_seconds = seconds;
+        self
+    }
+
+    /// Override the reasoning effort (`auto` keeps the request silent).
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, reasoning_effort: ReasoningEffort) -> Self {
+        self.reasoning_effort = reasoning_effort;
         self
     }
 
@@ -226,6 +240,7 @@ impl ChatConfig {
             temperature: self.temperature,
             max_tokens: self.max_tokens,
             timeout_seconds: self.timeout_seconds,
+            reasoning_effort: self.reasoning_effort,
         })
     }
 
@@ -270,6 +285,12 @@ impl ChatConfig {
     pub fn timeout_seconds(&self) -> f64 {
         self.timeout_seconds
     }
+
+    /// How much reasoning the request should ask for.
+    #[must_use]
+    pub fn reasoning_effort(&self) -> ReasoningEffort {
+        self.reasoning_effort
+    }
 }
 
 impl fmt::Debug for ChatConfig {
@@ -286,6 +307,7 @@ impl fmt::Debug for ChatConfig {
             .field("temperature", &self.temperature)
             .field("max_tokens", &self.max_tokens)
             .field("timeout_seconds", &self.timeout_seconds)
+            .field("reasoning_effort", &self.reasoning_effort.as_str())
             .finish()
     }
 }
@@ -356,7 +378,8 @@ pub fn build_chat_provider_with_transport(
             .with_api_key_env(settings.api_key_env.clone())
             .with_temperature(settings.temperature)
             .with_max_tokens(settings.max_tokens)
-            .with_timeout_seconds(settings.timeout_seconds);
+            .with_timeout_seconds(settings.timeout_seconds)
+            .with_reasoning_effort(settings.reasoning_effort);
             let mut provider = OpenAICompatibleChat::with_transport(config, transport)?;
             if let Some(api_key) = api_key {
                 provider = provider.with_api_key(api_key);
@@ -372,7 +395,8 @@ pub fn build_chat_provider_with_transport(
             .with_api_key_env(settings.api_key_env.clone())
             .with_temperature(settings.temperature)
             .with_max_tokens(settings.max_tokens)
-            .with_timeout_seconds(settings.timeout_seconds);
+            .with_timeout_seconds(settings.timeout_seconds)
+            .with_reasoning_effort(settings.reasoning_effort);
             let mut provider = OllamaChat::with_transport(config, transport)?;
             if let Some(api_key) = api_key {
                 provider = provider.with_api_key(api_key);
@@ -454,6 +478,18 @@ fn add_tool_definitions(body: &mut JsonMap, tools: Option<&[JsonMap]>, include_t
     }
 }
 
+/// Attach the provider's reasoning dial under its own top-level key.
+///
+/// The keys differ per dialect (OpenAI-compatible `reasoning_effort`, Ollama
+/// `think`), so the caller names the key. `auto` is deliberately silent: the
+/// request body must not carry the key at all, which is what lets an endpoint
+/// apply its own model default.
+fn add_reasoning_field(body: &mut JsonMap, key: &str, effort: ReasoningEffort) {
+    if let Some(value) = effort.request_value() {
+        body.insert(key.to_owned(), Value::String(value.to_owned()));
+    }
+}
+
 // ----------------------------------------------------------------------
 // Buffered reply parsing
 // ----------------------------------------------------------------------
@@ -467,9 +503,10 @@ fn parse_reply_text(raw: Option<&Value>, provider: &str) -> Result<Option<String
         Some(Value::String(text)) => Ok(Some(
             truncate_chars(text, MAX_CHAT_REPLY_CHARS).trim().to_owned(),
         )),
-        Some(_) => Err(provider_error(
+        Some(_) => Err(provider_error_with_reason(
             provider,
             format!("{} returned non-text content", chat_label(provider)),
+            "invalid_response",
         )),
     }
 }
@@ -487,20 +524,32 @@ fn parse_tool_calls(
     let Some(raw) = raw.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
-    let items = raw
-        .as_array()
-        .ok_or_else(|| provider_error(provider, "chat endpoint returned malformed tool calls"))?;
+    let items = raw.as_array().ok_or_else(|| {
+        provider_error_with_reason(
+            provider,
+            "chat endpoint returned malformed tool calls",
+            "malformed_tool_call",
+        )
+    })?;
     ensure_tool_call_budget(items.len(), provider)?;
     let mut calls = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let entry = item.as_object().ok_or_else(|| {
-            provider_error(provider, "chat endpoint returned a malformed tool call")
+            provider_error_with_reason(
+                provider,
+                "chat endpoint returned a malformed tool call",
+                "malformed_tool_call",
+            )
         })?;
         let function = entry
             .get("function")
             .and_then(Value::as_object)
             .ok_or_else(|| {
-                provider_error(provider, "chat endpoint returned a malformed tool call")
+                provider_error_with_reason(
+                    provider,
+                    "chat endpoint returned a malformed tool call",
+                    "malformed_tool_call",
+                )
             })?;
         let name = tool_call_name(function, provider)?;
         let id = tool_call_id(entry.get("id"), index, provider, require_id)?;
@@ -517,7 +566,11 @@ fn parse_tool_calls(
 fn tool_call_name(function: &JsonMap, provider: &str) -> Result<String> {
     match function.get("name") {
         Some(Value::String(name)) if !name.trim().is_empty() => Ok(name.trim().to_owned()),
-        _ => Err(provider_error(provider, "tool call has no name")),
+        _ => Err(provider_error_with_reason(
+            provider,
+            "tool call has no name",
+            "malformed_tool_call",
+        )),
     }
 }
 
@@ -529,7 +582,11 @@ fn tool_call_id(
 ) -> Result<String> {
     match raw {
         Some(Value::String(id)) if !id.trim().is_empty() => Ok(id.trim().to_owned()),
-        _ if require_id => Err(provider_error(provider, "tool call has no id")),
+        _ if require_id => Err(provider_error_with_reason(
+            provider,
+            "tool call has no id",
+            "malformed_tool_call",
+        )),
         _ => Ok(format!("call_{index}")),
     }
 }
@@ -544,7 +601,11 @@ fn parse_tool_arguments(raw: Option<&Value>, provider: &str) -> Result<JsonMap> 
         None | Some(Value::Null) => Ok(JsonMap::new()),
         Some(Value::String(text)) => parse_tool_arguments_text(text, provider),
         Some(Value::Object(map)) => Ok(map.clone()),
-        Some(_) => Err(provider_error(provider, "tool arguments must be an object")),
+        Some(_) => Err(provider_error_with_reason(
+            provider,
+            "tool arguments must be an object",
+            "invalid_tool_arguments",
+        )),
     }
 }
 
@@ -555,19 +616,25 @@ fn parse_tool_arguments_text(text: &str, provider: &str) -> Result<JsonMap> {
     }
     match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => Err(provider_error(provider, "tool arguments must be an object")),
-        Err(_) => Err(provider_error(
+        Ok(_) => Err(provider_error_with_reason(
+            provider,
+            "tool arguments must be an object",
+            "invalid_tool_arguments",
+        )),
+        Err(_) => Err(provider_error_with_reason(
             provider,
             "chat endpoint returned invalid tool arguments",
+            "invalid_tool_arguments",
         )),
     }
 }
 
 fn ensure_tool_call_budget(count: usize, provider: &str) -> Result<()> {
     if count > MAX_CHAT_TOOL_CALLS {
-        return Err(provider_error(
+        return Err(provider_error_with_reason(
             provider,
             "chat endpoint requested too many tool calls",
+            "tool_call_limit",
         ));
     }
     Ok(())
@@ -623,6 +690,15 @@ fn provider_error(provider: &str, message: impl Into<String>) -> IwError {
         .with_detail("provider", provider_detail(provider))
 }
 
+/// Attach a stable diagnostic category without retaining response text.
+fn provider_error_with_reason(
+    provider: &str,
+    message: impl Into<String>,
+    reason: &'static str,
+) -> IwError {
+    provider_error(provider, message).with_detail("reason", reason)
+}
+
 fn unavailable_error(provider: &str) -> IwError {
     IwError::new(ErrorCode::LlmUnavailable, "chat provider is not configured")
         .with_detail("provider", provider_detail(provider))
@@ -657,7 +733,11 @@ fn provider_transport_error(provider: &str, credential: Option<&str>, error: &Iw
     };
     let mut wrapped = provider_error(provider, message);
     if let Some(status) = error.details().get("status").and_then(Value::as_u64) {
-        wrapped = wrapped.with_detail("status", status);
+        wrapped = wrapped
+            .with_detail("status", status)
+            .with_detail("reason", "http_status");
+    } else {
+        wrapped = wrapped.with_detail("reason", "transport");
     }
     wrapped
 }

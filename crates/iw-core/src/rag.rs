@@ -64,9 +64,10 @@ use iw_rag::contracts::{
 };
 use iw_rag::hybrid::{HybridSearcher, RerankConfig};
 use iw_rag::settings::{
-    load_rag_settings, merge_rag_settings_value, provider_auth_status_from_env,
-    provider_available_from_env, rag_settings_payload_is_legacy, save_rag_settings,
-    EmbeddingProviderKind, EmbeddingSettings, ProviderKind, RagSettings,
+    load_rag_settings, merge_rag_settings_value, parse_reasoning_effort,
+    provider_auth_status_from_env, provider_available_from_env, rag_settings_payload_is_legacy,
+    save_rag_settings, EmbeddingProviderKind, EmbeddingSettings, LlmProvider, LlmSettings,
+    ProviderKind, RagSettings, ReasoningEffort,
 };
 use iw_storage::db::Db;
 use iw_storage::index;
@@ -655,6 +656,7 @@ impl IwCore {
                 enabled_models: provider.enabled_models.clone(),
                 base_url: provider.base_url.clone(),
                 api_key_env: provider.api_key_env.clone(),
+                reasoning_effort: provider.reasoning_effort.as_str().to_owned(),
                 api_key_configured: auth.api_key_configured,
                 api_key_source: ApiKeySource::from(auth.api_key_source),
                 available,
@@ -880,6 +882,7 @@ impl IwCore {
             &connection.base_url,
             &connection.api_key_env,
             connection.api_key.as_deref(),
+            connection.reasoning_effort,
         )?;
         Ok(ModelProbeWire {
             provider: model_provider_kind(&probe.provider)?,
@@ -909,7 +912,10 @@ impl IwCore {
             "api_key",
         ];
         if include_model {
+            // Only the connection test sends a chat request, so only it takes
+            // the draft reasoning level; model discovery stays chat-free.
             allowed.push("model");
+            allowed.push("reasoning_effort");
         }
         reject_unknown_keys(map, &allowed)?;
 
@@ -982,6 +988,18 @@ impl IwCore {
             String::new()
         };
 
+        let reasoning_effort = match map.get("reasoning_effort") {
+            None if include_model => llm.reasoning_effort,
+            None => ReasoningEffort::Auto,
+            Some(Value::String(raw)) => parse_reasoning_effort(raw, "reasoning_effort")?,
+            Some(_) => {
+                return Err(IwError::validation(
+                    "reasoning_effort",
+                    "reasoning_effort must be text",
+                ))
+            }
+        };
+
         let supplied_key = match map.get("api_key") {
             None => None,
             Some(Value::String(raw)) => {
@@ -1004,6 +1022,7 @@ impl IwCore {
             model,
             base_url,
             api_key_env,
+            reasoning_effort,
             api_key: supplied_key.or(stored_key),
         })
     }
@@ -1084,10 +1103,21 @@ pub(crate) fn pipeline_chat_provider(
         return Ok((None, false));
     };
     let remote = provider.kind != ProviderKind::Ollama;
-    let mut llm = provider.to_llm_settings();
-    llm.model = model;
+    let llm = pipeline_llm(provider, &model);
     let key = secrets.read_provider_api_key(&provider.id)?;
     Ok((build_chat_provider(&llm, key)?, remote))
+}
+
+/// The effective chat settings of a pipeline stage: the provider's own settings
+/// with only the model name replaced.
+///
+/// Every other non-secret knob — sampling, the token budget, the timeout and the
+/// reasoning effort — stays exactly what the provider was saved with, so a
+/// pipeline-only model never resets the user's dials.
+fn pipeline_llm(provider: &LlmProvider, model: &str) -> LlmSettings {
+    let mut llm = provider.to_llm_settings();
+    llm.model = model.to_owned();
+    llm
 }
 
 /// Run hybrid retrieval over one database and return the wire payload.
@@ -1358,6 +1388,7 @@ struct DraftConnection {
     model: String,
     base_url: String,
     api_key_env: String,
+    reasoning_effort: ReasoningEffort,
     api_key: Option<String>,
 }
 
@@ -1546,6 +1577,10 @@ fn providers_patch_with_inheritance(raw: &[Value], current: &RagSettings) -> Vec
                 ("temperature", json!(saved.temperature)),
                 ("max_tokens", json!(saved.max_tokens)),
                 ("timeout_seconds", json!(saved.timeout_seconds)),
+                (
+                    "reasoning_effort",
+                    Value::String(saved.reasoning_effort.as_str().to_owned()),
+                ),
             ] {
                 entry.entry(name.to_owned()).or_insert(value);
             }
@@ -1762,6 +1797,60 @@ mod tests {
         SecretFile::new(dir.join("secrets.json"))
     }
 
+    #[test]
+    fn the_provider_patch_inherits_the_reasoning_effort_by_id() {
+        let current = settings(providers(), "alpha");
+        // A save from an older client omits the field entirely: the saved level
+        // is re-inserted before the strict decoder runs.
+        let inherited = providers_patch_with_inheritance(
+            &[json!({"id": "alpha", "kind": "openai_compatible", "model": "active-model"})],
+            &current,
+        );
+        assert_eq!(inherited[0]["reasoning_effort"], json!("high"));
+        assert_eq!(
+            inherited[0]["temperature"],
+            json!(current.providers[0].temperature)
+        );
+        assert_eq!(
+            inherited[0]["max_tokens"],
+            json!(current.providers[0].max_tokens)
+        );
+        assert_eq!(
+            inherited[0]["timeout_seconds"],
+            json!(current.providers[0].timeout_seconds)
+        );
+
+        // An explicit value always wins over inheritance.
+        let explicit = providers_patch_with_inheritance(
+            &[json!({
+                "id": "alpha",
+                "kind": "openai_compatible",
+                "model": "active-model",
+                "reasoning_effort": "low"
+            })],
+            &current,
+        );
+        assert_eq!(explicit[0]["reasoning_effort"], json!("low"));
+
+        // A brand-new provider inherits nothing and decodes to the default.
+        let created = providers_patch_with_inheritance(
+            &[json!({"id": "fresh", "kind": "ollama", "model": "m"})],
+            &current,
+        );
+        assert!(created[0].get("reasoning_effort").is_none());
+        let decoded = RagSettings::from_value(&json!({
+            "providers": created,
+            "active_provider": "fresh",
+        }))
+        .expect("a new provider decodes without the field");
+        assert_eq!(decoded.providers[0].reasoning_effort, ReasoningEffort::Auto);
+
+        // Malformed entries still fall through to the strict decoder, which is
+        // what reports them with the documented field name.
+        let malformed = providers_patch_with_inheritance(&[json!("not a provider")], &current);
+        assert_eq!(malformed, vec![json!("not a provider")]);
+    }
+
     fn providers() -> Value {
         json!([
             {
@@ -1771,7 +1860,8 @@ mod tests {
                 "model": "active-model",
                 "enabled_models": ["active-model", "pipeline-model"],
                 "base_url": "http://127.0.0.1:9/v1",
-                "api_key_env": ""
+                "api_key_env": "",
+                "reasoning_effort": "high"
             },
             {
                 "id": "local",
@@ -1829,6 +1919,26 @@ mod tests {
         .expect("offline settings");
         assert!(provider.is_none());
         assert!(!remote);
+
+        // A pipeline-only model replaces only the model name: the reasoning
+        // effort (like every other saved knob) keeps the provider's value.
+        let alpha = settings
+            .provider_by_id("alpha")
+            .expect("the alpha provider");
+        let llm = pipeline_llm(alpha, "pipeline-model");
+        assert_eq!(llm.model, "pipeline-model");
+        assert_eq!(llm.reasoning_effort, ReasoningEffort::High);
+        assert_eq!(llm.temperature, alpha.temperature);
+        assert_eq!(llm.max_tokens, alpha.max_tokens);
+        assert_eq!(llm.timeout_seconds, alpha.timeout_seconds);
+        let local = settings
+            .provider_by_id("local")
+            .expect("the local provider");
+        assert_eq!(
+            pipeline_llm(local, "local-model").reasoning_effort,
+            ReasoningEffort::Auto,
+            "a provider saved before the field existed stays on auto"
+        );
     }
 
     // ------------------------------------------------------------------

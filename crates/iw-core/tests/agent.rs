@@ -212,36 +212,41 @@ fn classification_message() -> Value {
     json!({"role": "assistant", "content": content})
 }
 
-/// The scripted narrative stage reply, referencing exactly the sent item ids.
+/// The scripted narrative stage tool reply, referencing exactly the sent item ids.
 fn narrative_message(items: &[Value]) -> Value {
     let item_ids: Vec<String> = items
         .iter()
         .filter_map(|item| item.get("item_id").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
-    if item_ids.is_empty() {
-        return json!({"role": "assistant", "content": json!({"narratives": []}).to_string()});
-    }
-    let content = json!({
-        "narratives": [{
-            "purpose_key": "project_planning",
-            "title": "项目规划：范围、预算与里程碑",
-            "purpose": "规划项目范围、预算、排期与里程碑",
-            "summary": "这条信息归入项目规划。",
-            "item_ids": item_ids,
-        }],
-    })
-    .to_string();
-    json!({"role": "assistant", "content": content})
+    let arguments = if item_ids.is_empty() {
+        json!({"narratives": []})
+    } else {
+        json!({
+            "narratives": [{
+                "purpose_key": "project_planning",
+                "title": "项目规划：范围、预算与里程碑",
+                "purpose": "规划项目范围、预算、排期与里程碑",
+                "summary": "这条信息归入项目规划。",
+                "item_ids": item_ids,
+            }],
+        })
+    };
+    tool_call_reply("call-scripted-narratives", "submit_narratives", arguments)
 }
 
 /// One buffered `chat.completion` envelope around one assistant message.
 fn completion(message: Value) -> Value {
+    let finish_reason = if message.get("tool_calls").is_some() {
+        "tool_calls"
+    } else {
+        "stop"
+    };
     json!({
         "id": "chatcmpl-scripted",
         "object": "chat.completion",
         "model": SCRIPTED_CHAT_MODEL,
-        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
     })
 }
 
@@ -871,6 +876,28 @@ fn start_failure_rolls_back_and_completion_history_is_best_effort() {
     install_trigger(&db, "DROP TRIGGER reject_agent_completion");
 }
 
+/// Whether one provider request declares the named tool.
+fn declares_tool(request: &Value, name: &str) -> bool {
+    request
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|tool| tool["function"]["name"].as_str() == Some(name))
+        })
+}
+
+/// Whether one provider request is an Agent turn.
+///
+/// Agent turns declare the `info_*` tool set, so `info_search` is a stable
+/// marker. Pipeline stages also declare tools now (`submit_classification` for
+/// the classification stage, `submit_folder_analysis` for folder synthesis), so
+/// "any declared tool" is no longer a valid Agent marker.
+fn declares_agent_tools(request: &Value) -> bool {
+    declares_tool(request, "info_search")
+}
+
 #[test]
 fn semantic_tools_return_entity_and_narrative_evidence_to_the_model() {
     let dir = TempDataDir::new();
@@ -964,14 +991,28 @@ fn semantic_tools_return_entity_and_narrative_evidence_to_the_model() {
     );
     let agent_requests: Vec<&Value> = requests
         .iter()
-        .filter(|request| {
-            request
-                .get("tools")
-                .and_then(Value::as_array)
-                .is_some_and(|tools| !tools.is_empty())
-        })
+        .filter(|request| declares_agent_tools(request))
         .collect();
     assert_eq!(agent_requests.len(), 3, "{requests:?}");
+    let pipeline_requests: Vec<&Value> = requests
+        .iter()
+        .filter(|request| !declares_agent_tools(request))
+        .collect();
+    assert_eq!(pipeline_requests.len(), 2, "{requests:?}");
+    // The classification stage declares its own submission tool, which is why
+    // "any tools" can no longer identify an Agent turn.
+    assert!(
+        pipeline_requests
+            .iter()
+            .any(|request| declares_tool(request, "submit_classification")),
+        "the classification stage declares its submission tool: {pipeline_requests:?}"
+    );
+    assert!(
+        pipeline_requests
+            .iter()
+            .any(|request| declares_tool(request, "submit_narratives")),
+        "the narrative stage declares its submission tool: {pipeline_requests:?}"
+    );
 
     // The agent declares the semantic tools to the model.
     let declared: Vec<&str> = agent_requests[0]["tools"]

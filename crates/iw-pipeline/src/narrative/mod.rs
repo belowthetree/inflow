@@ -40,22 +40,30 @@
 //!
 //! ## Agent output
 //!
-//! The reply must yield one JSON object:
+//! The model must call the single controlled tool `submit_narratives` exactly
+//! once; `ChatReply.text` is never parsed (a valid JSON object in the text is
+//! still the retryable `invalid_json` protocol failure). The tool arguments are
+//! one closed object:
 //!
 //! ```json
 //! {"narratives":[{"purpose_key":"software_project","title":"...","purpose":"...",
 //!   "summary":"...","item_ids":["..."]}]}
 //! ```
 //!
-//! A Markdown-fenced object or an object surrounded by explanation text is
-//! unwrapped and accepted; unknown/missing fields, empty title/purpose, too many
-//! narratives, unknown/duplicate/out-of-range item ids, fewer members than the
-//! prompt allows (two, or exactly one for a standalone prompt) and oversized
-//! fields are rejected without any write. An empty, unparseable or non-object
-//! reply is a **retryable** `invalid_json`; every other violation is a
-//! non-retryable `validation_error`. A provider failure is a retryable
-//! `llm_provider_error` with a fixed safe message; diagnostics, prompt text and
-//! item content never reach a result or a log line.
+//! The declared schema follows the component: a normal component allows up to
+//! `max_narratives` proposals (no `minItems`, so an empty array is a legitimate
+//! "no purpose" answer) whose `item_ids` hold 2..=`max_items` unique uuids, while
+//! a standalone component allows exactly one proposal referencing exactly its
+//! target. The schema only declares the contract: unknown/missing fields, empty
+//! title/purpose, too many narratives, unknown/duplicate/out-of-range item ids,
+//! fewer members than the prompt allows (two, or exactly one for a standalone
+//! prompt) and oversized fields are still rejected by the core without any
+//! write. A reply without that tool call is a **retryable** `invalid_json`;
+//! multiple calls or a different name are a non-retryable `validation_error`
+//! with `details.field = "tool_calls"`; every other violation is a non-retryable
+//! `validation_error`. A provider failure is a retryable `llm_provider_error`
+//! with a fixed safe message; diagnostics, prompt text, the model text and the
+//! tool arguments never reach a result or a log line.
 //!
 //! ## Reconciliation
 //!
@@ -92,6 +100,7 @@ mod prompt;
 mod reconcile;
 mod snapshot;
 mod stage;
+mod tool;
 
 pub use stage::NarrativeUpdateStage;
 

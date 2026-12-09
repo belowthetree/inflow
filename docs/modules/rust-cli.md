@@ -21,6 +21,7 @@
 | `src/mcp/**` | `policy`（scope/权限/预算）、`inputs`（工具入参 DTO）、`tools`（17 个工具实现）、`wire`（JSON 形状）、`budget`（输出裁剪）、`tests` |
 | `src/mcp_server.rs` | 官方 `rmcp` stdio server、17 个工具注册与结构化拒绝 |
 | `tests/cli.rs`、`tests/mcp_stdio.rs` | 真实二进制顺序/并行调用、stdio 握手与权限测试 |
+| `scripts/{cloud-live-check,cloud-live-mcp-verify}.mjs`、`crates/iw-core/examples/cloud_live_setup.rs` | 可选真实云端 CLI/MCP 验收：从真实库副本准备全新隔离库，CLI 执行 process/retry/ask，MCP stdio 验证设置、五工序详情、写入与 LLM 问答；报告只含状态/计数，不含秘密或模型原文 |
 
 ## 当前实现
 
@@ -47,6 +48,7 @@
 - 输出/正文/搜索预算：`max_output_chars` 默认 16,000（下限 256），正文 8,000，搜索 limit 20；`memory_find` limit 100、`memory_read` limit 8,000/offset 1,000,000。
 - 越权调用返回结构化 `{ok:false,error}`（`scope_not_allowed`、`memory_scope_not_allowed` 等），不执行工具；`list_tools` 只列出已授权工具。
 - stdio 用 `rmcp` 行分隔 JSON 帧；业务日志走 stderr，`main.rs` 在锁定 stdio 前先接管 MCP 分支。
+- **阻塞边界（2026-12-09 实机修复）**：`InfoWorldServer` 持有 `Arc<IwCore>`；`info_ask`、`info_search`、`info_entity_search` 可能进入远端 blocking chat/embedding provider，整次工具调用（权限、预算与 core facade）经 `tokio::task::spawn_blocking` 执行。JoinError/panic 映射为固定、无路径的 `internal_error` 工具结果，不挂起、不回显 panic；其余工具保持同步分发。
 - 第 18 轮已在 DSH desktop（`@deepseek-ai/dsh-mcp-client`，stdio）中作为真实外部客户端接入并验证 `initialize`/`tools/list`/`tools/call` 与重连；配置型 bundle 位于 `.dsh/bundles/infoworld-mcp/`（默认读写日常库，工作区外二进制副本以规避 DSH 子进程沙箱）。
 
 ## 不变量与安全约束
@@ -64,7 +66,7 @@
 - `memory:write` 无工具；CLI 只提供记忆设置、审计与 `memory clear-behavior` 三个管理入口，遗忘/取消抑制等仍限 API 能力。
 - 真实外部 MCP 客户端未进入仓库自动化门禁；第 18 轮已用 DSH desktop 手工验证真实客户端，stdio 测试仍用协议帧模拟。
 - 叙事形成依赖真实模型；2026-12-01 已在隔离目录复用现有 provider 验证项目/旅行/同一 item 多叙事/增长/拆分。`cloud_policy` 已可通过 MCP `info_capture`/`info_update` 与 CLI `add*` 的 `--cloud-policy` 逐条关闭（默认允许，旧条目由 core 迁移）；模型偶发非 JSON 已改为可重试。
-- 真实 LLM/嵌入远端调用依赖用户配置，自动化只用本地 mock/脚本 provider。
+- 真实 LLM/嵌入远端调用依赖用户配置，默认自动化只用本地 mock/脚本 provider；`scripts/cloud-live-check.mjs` 提供显式 opt-in 的真实云端验收，必须传入隔离工作目录，正常测试套件不访问真实用户库。
 
 ## 测试
 
@@ -73,11 +75,39 @@
 | CLI 契约 | `src/contracts.rs` | JSON 信封形状、退出码分类、pending 提示 |
 | CLI 端到端 | `tests/cli.rs` | 真实二进制收入/列表/搜索/详情/任务/设置/错误码/`--json` |
 | MCP 策略 | `src/mcp.rs` | 权限矩阵、scope 解析、预算、工具集合、job 详情/设置/叙事/关联/实体检索工具 |
-| MCP stdio | `tests/mcp_stdio.rs` | 握手、`tools/list`、`tools/call`、越权拒绝、stdout 纯协议、新工具真实子进程 round-trip |
+| MCP stdio | `tests/mcp_stdio.rs`、`mcp_server.rs` 内联 | 握手、`tools/list`、`tools/call`、越权拒绝、stdout 纯协议、新工具真实子进程 round-trip；multi_thread runtime 中 `info_ask` 从 blocking pool 返回并复用 runtime，panic 任务映射为固定无路径 `internal_error` |
 
 M7 主代理实测：`cargo test -p iw-cli` **57 passed / 0 failed**；全仓 **1491 passed / 0 failed / 0 ignored**；CLI 18 组顺序/并行真实进程调用通过。
 
+2026-12-09 `E:\Asset\model` 修复验收：真实库副本保持保存配置 1024/max，CLI `process` 通过代码的必交工具最低 4096 预算使 `folder_synthesis=succeeded` 并写入 135 字概览；安全报告 `target/easset-model-diagnosis.json`，真实源库未修改。workspace **127 suites / 2099 passed / 0 failed / 5 ignored**、桌面 Rust **45 passed**、前端 **464 passed** + typecheck/build 全绿。
+
+2026-12-09 叙事工具化后：pipeline **170 passed**、CLI/MCP **69 passed**、workspace **127 suites / 2097 passed / 0 failed / 5 ignored**、桌面 Rust **45 passed**、前端 **464 passed** + typecheck/build。真实 `max` 已验证普通/多条目 `submit_narratives` 与文件夹五工序成功，但 MCP 笔记受持续 provider error 影响；隔离 `high` 完整 CLI/MCP 验收 `ok=true`、零重试，报告 `target/cloud-live-narrative-tool-high-20261209-131555/report.json`。
+
+2026-12-09 断言修复后：core **322 passed / 0 failed / 5 ignored**，CLI/MCP **69 passed / 0 failed**，`scripts/check.cmd` 的 rustfmt、workspace clippy `-D warnings` 与 `cargo test --workspace` 全部通过（**127 suites / 2092 passed / 0 failed / 5 ignored**）。MCP job details/settings 均严格断言五道工序，并显式核对 `definitions[4] = folder_synthesis`。
+
+真实云端验收使用以下入口（路径仅为占位，工作目录必须不存在）：
+
+```powershell
+cargo build -p iw-cli --locked
+cargo build -p iw-core --example cloud_live_setup --locked
+node scripts/cloud-live-check.mjs `
+  --binary target/debug/infoworld.exe `
+  --setup target/debug/examples/cloud_live_setup.exe `
+  --source-data-dir <SOURCE_DATA_DIR> `
+  --work-dir <NEW_ISOLATED_WORK_DIR>
+```
+
+脚本允许模型 `invalid_json` 走队列自身的 `retry_wait`，并在终态可重试的 `invalid_json` / `validation_error` / `llm_provider_error` 失败时最多执行两次 CLI `retry`；其它失败立即终止。源库副本在准备后删除，真实源库不被直接打开或修改。`cloud-live-mcp-verify.mjs` 可从已完成流水线的隔离库恢复 MCP 搜索/实体/LLM 问答验收，报告显式标记 resumed，避免为了无关的叙事随机失败反复调用模型。
+
+**2026-12-09 实机结果**：真实 `opencode_go / deepseek-v4.1-flash`，源库档位 `max` 保持不变，隔离库使用 `high`。CLI 处理 6 个任务、文件夹概览写回 80 字、LLM 问答 `answered` 且 1 条引用；MCP 13 个授权工具、文件夹五工序全部 succeeded（含 `submit_folder_analysis`）、MCP 笔记分类/叙事 succeeded、混合搜索 2 条、实体检索 3 条，LLM 问答 `answered` 且 2 条引用，stdio 正常退出且 stderr 为空。合并报告：`target/cloud-live-green-20261209-104959/acceptance-final.json`（`ok=true`，`verification.resumed=true`，MCP 详情已重新读取）。对照中 `max` 档位的叙事文本 JSON 多次耗尽自动与两次显式重试，属于保留的模型稳定性限制。
+
 ## 变更记录
+
+- 2026-12-09（`submit_narratives` 实机验收）：复用隔离 CLI/MCP harness，源库 `max` 不变。`high` 完整运行 `ok=true`、零显式重试，CLI 5 jobs + MCP 2 jobs、文件夹五工序、MCP 笔记叙事、搜索 2、实体 3、CLI/MCP LLM 问答（1/2 引用）通过且 stderr clean；`max` 的普通/多条目工具与文件夹五工序亦成功，但持续 provider error 的 MCP 笔记不记为全量通过。验收脚本允许对终态 `invalid_json` / `validation_error` / `llm_provider_error` 最多两次显式 CLI retry，其他错误立即失败。
+
+- 2026-12-09（真实云端 CLI/MCP 验收通过）：在隔离合成库使用真实 `opencode_go/deepseek-v4.1-flash`（源 `max` 不变、测试 `high`），CLI process/show/ask 与 MCP 五工序详情、文件夹工具、搜索、实体检索、LLM 问答和正常关闭全部通过；MCP 问答 2 条引用、stderr 无 runtime panic。新增可恢复验收脚本，最终 `acceptance-final.json` 为 `ok=true` 并明确 resumed 证据边界。`max` 叙事 JSON 稳定性限制已记录。
+
+- 2026-12-09（失败断言与 MCP 实机阻塞修复）：CLI/MCP 五工序断言同步并显式核对 `folder_synthesis`；实机 `info_ask(mode=llm)` 发现 async worker 内 blocking Reqwest runtime drop panic，`InfoWorldServer` 改持 `Arc<IwCore>`，`info_ask` / `info_search` / `info_entity_search` 整次调用迁入 `tokio::task::spawn_blocking`，panic/JoinError 固定映射无路径 `internal_error`。新增 multi_thread runtime 复用与 panic 脱敏回归。新增 `scripts/cloud-live-check.mjs` 与 `cloud_live_setup` 隔离真实云端验收入口。验证：CLI/MCP **69 passed / 0 failed**、workspace **127 suites / 2092 passed / 0 failed / 5 ignored**、桌面 Rust **45 passed**、前端 **464 passed** + typecheck/build。
 
 - 2026-12-08（普通文本/文件/URL 默认允许云端处理）：同步核心默认值变更，更新 CLI `add`/`add-text`/`add-url` 的 `--cloud-policy` 帮助说明与 MCP `info_capture`/`info_update` 工具及入参描述（普通条目缺省 `cloud_allowed`，`private` 恒为 `local_only`）；`tests/cli.rs` 默认断言同步为 `cloud_allowed` 并保留显式 `local_only` 断言。涉及 `crates/iw-cli/{src/{cli/args,mcp/inputs,mcp_server}.rs,tests/cli.rs}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-cli --no-deps --all-targets -- -D warnings` 0 警告、`cargo test -p iw-cli --test cli` **25 passed / 0 failed**、`--test mcp_stdio` **12 passed / 1 既有失败**（`mcp_stdio.rs:754` 旧 4/5 工序计数断言，与本次改动无关）。
 

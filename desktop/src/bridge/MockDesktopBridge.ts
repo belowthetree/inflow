@@ -1254,6 +1254,8 @@ export class MockDesktopBridge implements DesktopBridge {
       enabledModels: normalizeModelList(provider.enabledModels),
       baseUrl: provider.baseUrl.trim().replace(/\/+$/, ""),
       apiKeyEnv: provider.apiKeyEnv.trim(),
+      // 旧调用方可能不带该字段；Mock 与核心一样缺省为 auto，读取 DTO 永远是字符串。
+      reasoningEffort: provider.reasoningEffort ?? "auto",
     }));
     this.activeProvider = providers.length > 0 ? activeProvider : "";
     return this.modelSnapshot();
@@ -1363,6 +1365,8 @@ export class MockDesktopBridge implements DesktopBridge {
       return {
         ...provider,
         enabledModels: [...provider.enabledModels],
+        // 读取 DTO 保证 string：内存里的旧草稿缺字段时回落 auto。
+        reasoningEffort: provider.reasoningEffort ?? "auto",
         apiKeyConfigured: Boolean(key),
         apiKeySource: keySource,
         available,
@@ -2699,7 +2703,8 @@ export class MockDesktopBridge implements DesktopBridge {
       rows = rows.filter(
         (entry) =>
           entry.name.toLowerCase().includes(needle) ||
-          entry.relativePath.toLowerCase().includes(needle),
+          entry.relativePath.toLowerCase().includes(needle) ||
+          (entry.excerpt?.toLowerCase().includes(needle) ?? false),
       );
     }
     if (input.formatFamily?.trim()) {

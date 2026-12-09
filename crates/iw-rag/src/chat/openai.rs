@@ -17,13 +17,18 @@ use crate::http::{HttpRequest, HttpTransport, ReqwestTransport};
 use super::discover::{parse_openai_model_list, runtime_or_environment_key};
 use super::stream::{consume_openai_sse_line, StreamState};
 use super::{
-    add_tool_definitions, cancelled_error, encode_messages, parse_reply_text, parse_tool_calls,
-    provider_detail, provider_error, provider_transport_error, unavailable_error, ChatConfig,
-    OPENCODE_GO_CHAT_PROVIDER_ID, OPENCODE_SESSION_HEADER, OPENCODE_SESSION_PREFIX,
+    add_reasoning_field, add_tool_definitions, cancelled_error, encode_messages, parse_reply_text,
+    parse_tool_calls, provider_detail, provider_error, provider_error_with_reason,
+    provider_transport_error, unavailable_error, ChatConfig, OPENCODE_GO_CHAT_PROVIDER_ID,
+    OPENCODE_SESSION_HEADER, OPENCODE_SESSION_PREFIX,
 };
 
 /// Hex alphabet used by session ids.
 const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
+
+/// Minimum completion budget for a mandatory structured tool submission.
+/// Smaller budgets can truncate the JSON arguments, especially with reasoning.
+const MIN_REQUIRED_TOOL_MAX_TOKENS: u32 = 4096;
 
 // ----------------------------------------------------------------------
 // OpenAI-compatible provider
@@ -150,6 +155,7 @@ impl OpenAICompatibleChat {
         messages: &[JsonMap],
         tools: Option<&[JsonMap]>,
         stream: bool,
+        required_tool: Option<&str>,
     ) -> Result<HttpRequest> {
         if self.config.base_url.is_empty() {
             return Err(unavailable_error(self.provider_id()));
@@ -161,11 +167,23 @@ impl OpenAICompatibleChat {
             Value::Array(encode_messages(messages)?),
         );
         body.insert("temperature".to_owned(), json!(self.config.temperature));
-        body.insert("max_tokens".to_owned(), json!(self.config.max_tokens));
+        let max_tokens = if required_tool.is_some() {
+            self.config.max_tokens.max(MIN_REQUIRED_TOOL_MAX_TOKENS)
+        } else {
+            self.config.max_tokens
+        };
+        body.insert("max_tokens".to_owned(), json!(max_tokens));
+        add_reasoning_field(&mut body, "reasoning_effort", self.config.reasoning_effort);
         if stream {
             body.insert("stream".to_owned(), Value::Bool(true));
         }
         add_tool_definitions(&mut body, tools, true);
+        if let Some(name) = required_tool {
+            body.insert(
+                "tool_choice".to_owned(),
+                json!({"type": "function", "function": {"name": name}}),
+            );
+        }
         let request = HttpRequest::post(
             format!("{}/chat/completions", self.config.base_url),
             Value::Object(body),
@@ -179,16 +197,30 @@ impl OpenAICompatibleChat {
         Ok(self.apply_standard_headers(request))
     }
 
-    fn chat_impl(&self, messages: &[JsonMap], tools: Option<&[JsonMap]>) -> Result<ChatReply> {
+    fn chat_request(
+        &self,
+        messages: &[JsonMap],
+        tools: Option<&[JsonMap]>,
+        required_tool: Option<&str>,
+    ) -> Result<ChatReply> {
         if !self.available() {
             return Err(unavailable_error(self.provider_id()));
         }
-        let request = self.request_for(messages, tools, false)?;
+        let request = self.request_for(messages, tools, false, required_tool)?;
         let credential = self.credential();
         let response = self.transport.post_json(&request).map_err(|error| {
             provider_transport_error(self.provider_id(), credential.as_deref(), &error)
         })?;
         parse_openai_reply(&response, self.provider_id())
+    }
+
+    fn chat_impl(&self, messages: &[JsonMap], tools: Option<&[JsonMap]>) -> Result<ChatReply> {
+        self.chat_request(messages, tools, None)
+    }
+
+    fn chat_required_tool_impl(&self, messages: &[JsonMap], tool: &JsonMap) -> Result<ChatReply> {
+        let name = required_tool_name(tool, self.provider_id())?;
+        self.chat_request(messages, Some(std::slice::from_ref(tool)), Some(name))
     }
 
     fn stream_impl(
@@ -204,7 +236,7 @@ impl OpenAICompatibleChat {
         if cancel() {
             return Err(cancelled_error());
         }
-        let request = self.request_for(messages, tools, true)?;
+        let request = self.request_for(messages, tools, true, None)?;
         let credential = self.credential();
         let provider_id = self.provider_id().to_owned();
         let mut state = StreamState::default();
@@ -285,6 +317,10 @@ impl ChatProvider for OpenAICompatibleChat {
         self.chat_impl(messages, tools)
     }
 
+    fn chat_with_required_tool(&self, messages: &[JsonMap], tool: &JsonMap) -> Result<ChatReply> {
+        self.chat_required_tool_impl(messages, tool)
+    }
+
     fn chat_stream(
         &self,
         messages: &[JsonMap],
@@ -301,16 +337,39 @@ fn parse_openai_reply(response: &JsonMap, provider: &str) -> Result<ChatReply> {
         .get("choices")
         .and_then(Value::as_array)
         .filter(|choices| !choices.is_empty())
-        .ok_or_else(|| provider_error(provider, "chat endpoint returned no choices"))?;
+        .ok_or_else(|| {
+            provider_error_with_reason(
+                provider,
+                "chat endpoint returned no choices",
+                "invalid_response",
+            )
+        })?;
     let message = choices
         .first()
         .and_then(|choice| choice.get("message"))
         .and_then(Value::as_object)
-        .ok_or_else(|| provider_error(provider, "chat endpoint returned an invalid message"))?;
+        .ok_or_else(|| {
+            provider_error_with_reason(
+                provider,
+                "chat endpoint returned an invalid message",
+                "invalid_response",
+            )
+        })?;
     Ok(ChatReply {
         text: parse_reply_text(message.get("content"), provider)?,
         tool_calls: parse_tool_calls(message.get("tool_calls"), provider, true)?,
     })
+}
+
+/// Read the sole function name for an explicit OpenAI tool-choice request.
+fn required_tool_name<'a>(tool: &'a JsonMap, provider: &str) -> Result<&'a str> {
+    tool.get("function")
+        .and_then(Value::as_object)
+        .and_then(|function| function.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| provider_error(provider, "required tool has no function name"))
 }
 
 /// Stable `ses_<32 lowercase hex>` session id for one provider instance.

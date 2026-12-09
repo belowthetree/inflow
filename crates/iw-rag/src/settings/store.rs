@@ -158,6 +158,7 @@ pub(super) fn migrate_legacy_llm(llm: &LlmSettings) -> Result<Option<LlmProvider
         temperature: llm.temperature,
         max_tokens: llm.max_tokens,
         timeout_seconds: llm.timeout_seconds,
+        reasoning_effort: llm.reasoning_effort,
     };
     provider.normalize().map(Some)
 }

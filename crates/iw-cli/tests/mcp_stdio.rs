@@ -751,7 +751,7 @@ fn job_details_pipeline_settings_narratives_and_relations_round_trip() {
     assert!(pipeline.is_object(), "pipeline projection: {details}");
     assert_eq!(pipeline["jobId"], pipeline_id.as_str());
     assert_eq!(pipeline["status"], "succeeded");
-    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(4));
+    assert_eq!(pipeline["stages"].as_array().map(Vec::len), Some(5));
     assert!(
         pipeline["logs"]
             .as_array()
@@ -775,9 +775,13 @@ fn job_details_pipeline_settings_narratives_and_relations_round_trip() {
     assert_eq!(settings["settings"]["enabled"], true);
     assert_eq!(
         settings["settings"]["stages"].as_array().map(Vec::len),
-        Some(4)
+        Some(5)
     );
-    assert_eq!(settings["definitions"].as_array().map(Vec::len), Some(4));
+    assert_eq!(settings["definitions"].as_array().map(Vec::len), Some(5));
+    assert_eq!(
+        settings["definitions"][4]["id"], "folder_synthesis",
+        "the fifth built-in stage is folder synthesis"
+    );
 
     let mut updated = settings["settings"].clone();
     updated["enabled"] = json!(false);

@@ -532,6 +532,7 @@ fn model_wire_keys_are_frozen() {
                 "kind",
                 "label",
                 "model",
+                "reasoning_effort",
             ],
         );
     }
@@ -571,6 +572,7 @@ fn model_wire_keys_are_frozen() {
             "kind",
             "label",
             "model",
+            "reasoning_effort",
         ],
     );
 

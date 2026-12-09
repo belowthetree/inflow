@@ -373,6 +373,7 @@ fn run_details(snapshot: store::PipelineRunSnapshot) -> Result<PipelineRunDetail
         IwError::internal("the persisted pipeline settings snapshot is not readable")
             .with_detail("job_id", run.job_id.clone())
     })?;
+    let stage_names = stage_names();
     Ok(PipelineRunDetails {
         job_id: run.job_id,
         item_id: run.item_id,
@@ -390,15 +391,43 @@ fn run_details(snapshot: store::PipelineRunSnapshot) -> Result<PipelineRunDetail
         stages: snapshot
             .stage_runs
             .into_iter()
-            .map(stage_run_details)
+            .map(|stage_run| stage_run_details(stage_run, &stage_names))
             .collect(),
         logs: snapshot.logs.into_iter().map(log_entry_details).collect(),
     })
 }
 
-fn stage_run_details(run: PipelineStageRun) -> PipelineStageRunDetails {
+/// Display name of a stage the built-in registry no longer knows.
+///
+/// A historical id must never be rendered as if it were a display name.
+const UNNAMED_STAGE: &str = "未命名工序";
+
+/// The frozen built-in display names, keyed by stable stage id.
+fn stage_names() -> std::collections::BTreeMap<String, String> {
+    iw_pipeline::registry::builtin_definitions()
+        .into_iter()
+        .map(|definition| (definition.id, definition.name))
+        .collect()
+}
+
+/// Project the formal display name of one persisted stage id.
+fn stage_display_name(
+    stage_names: &std::collections::BTreeMap<String, String>,
+    stage_id: &str,
+) -> String {
+    stage_names
+        .get(stage_id)
+        .cloned()
+        .unwrap_or_else(|| UNNAMED_STAGE.to_owned())
+}
+
+fn stage_run_details(
+    run: PipelineStageRun,
+    stage_names: &std::collections::BTreeMap<String, String>,
+) -> PipelineStageRunDetails {
     PipelineStageRunDetails {
         id: run.id,
+        stage_name: stage_display_name(stage_names, &run.stage_id),
         stage_id: run.stage_id,
         attempt: run.attempt,
         ordinal: run.ordinal,
@@ -538,10 +567,51 @@ mod tests {
         assert_eq!(details.stages.len(), 1);
         assert_eq!(details.stages[0].duration_ms, Some(5));
         assert_eq!(details.stages[0].ordinal, 20);
+        assert_eq!(
+            details.stages[0].stage_name, "动态关联",
+            "the stage title is the built-in Chinese name, not the id"
+        );
         assert_eq!(details.logs.len(), 1);
         assert_eq!(details.logs[0].stage_id.as_deref(), Some("relation_build"));
         assert!(chrono::DateTime::parse_from_rfc3339(&details.created_at).is_ok());
         assert_eq!(details.settings, settings_dto(settings));
+    }
+
+    #[test]
+    fn stage_names_project_the_frozen_chinese_names_and_fall_back_for_unknown_ids() {
+        let names = stage_names();
+        assert_eq!(
+            [
+                "semantic_classification",
+                "relation_build",
+                "narrative_update",
+                "semantic_index",
+                "folder_synthesis",
+            ]
+            .map(|id| stage_display_name(&names, id)),
+            [
+                "Agent 语义分类".to_owned(),
+                "动态关联".to_owned(),
+                "叙事更新".to_owned(),
+                "语义实体索引".to_owned(),
+                "文件夹语义解读".to_owned(),
+            ]
+        );
+        // The registry is the single source: every built-in id matches its name.
+        for definition in builtin_definitions() {
+            assert_eq!(stage_display_name(&names, &definition.id), definition.name);
+        }
+
+        // A persisted historical id is never rendered as a display name.
+        let definitions = builtin_definitions();
+        let settings = iw_pipeline::settings::default_settings(&definitions);
+        let encoded = serde_json::to_string(&settings).expect("encode the settings snapshot");
+        let mut snapshot = run_with_settings(encoded);
+        snapshot.stage_runs[0].stage_id = "legacy_unknown_stage".to_owned();
+        let details = run_details(snapshot).expect("map the run");
+        assert_eq!(details.stages[0].stage_id, "legacy_unknown_stage");
+        assert_eq!(details.stages[0].stage_name, "未命名工序");
+        assert_ne!(details.stages[0].stage_name, details.stages[0].stage_id);
     }
 
     #[test]

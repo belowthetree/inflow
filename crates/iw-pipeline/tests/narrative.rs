@@ -4,9 +4,11 @@
 //! Every fixture lives under [`iw_testkit::TempDataDir`] and uses a real [`Db`].
 //! Jobs are created through the real queue (`enqueue` + `claim_next`), so
 //! `attempts` and `status` match production rows. The only model is a local
-//! fake [`ChatProvider`]: it performs no network I/O and records the messages it
-//! receives. A router-based fake lets multi-component tests answer from the
-//! untrusted envelope the stage actually sent.
+//! fake [`ChatProvider`]: it performs no network I/O and records the messages
+//! and tool schemas it receives. A router-based fake lets multi-component tests
+//! answer from the untrusted envelope the stage actually sent. Successful
+//! replies are real `submit_narratives` tool calls; the text protocol is only
+//! used to prove it is rejected.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -31,7 +33,7 @@ use iw_pipeline::relation::RelationBuildStage;
 use iw_pipeline::runner::{PipelineOutcome, PipelineRunner};
 use iw_pipeline::settings::default_settings;
 use iw_pipeline::store::{self, PipelineRunSnapshot};
-use iw_rag::{ChatProvider, ChatReply};
+use iw_rag::{ChatProvider, ChatReply, ToolCall};
 use iw_storage::db::Db;
 use iw_storage::repositories;
 use iw_testkit::TempDataDir;
@@ -245,7 +247,14 @@ struct FakeProvider {
 }
 
 impl FakeProvider {
-    fn replying(text: &str) -> Self {
+    /// A fake provider whose next reply is the given scripted reply.
+    fn replying(reply: &ChatReply) -> Self {
+        Self::with_replies(vec![Ok(reply.clone())])
+    }
+
+    /// A fake provider that answers with plain text only (no tool call): the
+    /// protocol failure path of the tool-only contract.
+    fn text_only(text: &str) -> Self {
         Self::with_replies(vec![reply_text(Some(text))])
     }
 
@@ -345,6 +354,26 @@ fn reply_text(text: Option<&str>) -> iw_domain::Result<ChatReply> {
         text: text.map(ToOwned::to_owned),
         tool_calls: Vec::new(),
     })
+}
+
+/// One scripted tool call; `arguments` must be a JSON object.
+fn tool_call(id: &str, name: &str, arguments: Value) -> ToolCall {
+    ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments
+            .as_object()
+            .expect("tool arguments are an object")
+            .clone(),
+    }
+}
+
+/// A reply carrying exactly the given tool calls and no text.
+fn reply_tool_calls(calls: Vec<ToolCall>) -> ChatReply {
+    ChatReply {
+        text: None,
+        tool_calls: calls,
+    }
 }
 
 fn shared(fake: &Arc<FakeProvider>) -> Option<Arc<dyn ChatProvider>> {
@@ -458,8 +487,46 @@ fn proposal(
     })
 }
 
-fn reply_with(narratives: Vec<Value>) -> String {
-    json!({ "narratives": narratives }).to_string()
+/// A plain-text reply (no tool call): the tool-only contract rejects it.
+fn text_reply(text: &str) -> ChatReply {
+    ChatReply {
+        text: Some(text.to_owned()),
+        tool_calls: Vec::new(),
+    }
+}
+
+/// A `submit_narratives` tool reply carrying arbitrary arguments.
+fn reply_arguments(arguments: Value) -> ChatReply {
+    ChatReply {
+        text: None,
+        tool_calls: vec![tool_call(
+            "call-submit-narratives",
+            "submit_narratives",
+            arguments,
+        )],
+    }
+}
+
+fn reply_with(narratives: Vec<Value>) -> ChatReply {
+    reply_arguments(json!({ "narratives": narratives }))
+}
+
+/// The tool names one recorded call declared (empty when none were passed).
+fn declared_tool_names(call: &RecordedCall) -> Vec<String> {
+    call.tools
+        .as_ref()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    tool.get("function")
+                        .and_then(|function| function.get("name"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn user_payload(call: &RecordedCall) -> Value {
@@ -629,7 +696,9 @@ fn same_repository_files_create_a_software_project_narrative() {
     }
 
     let calls = fake.calls();
-    assert!(calls[0].tools.is_none());
+    // The stage declares exactly its controlled submission tool and nothing else.
+    let declared = declared_tool_names(&calls[0]);
+    assert_eq!(declared, vec!["submit_narratives"], "{declared:?}");
     let payload = user_payload(&calls[0]);
     assert_eq!(
         payload["untrusted_data"]["target_item_id"].as_str(),
@@ -972,25 +1041,25 @@ fn split_components_are_processed_separately_and_keep_the_matching_uuid() {
         let payload = user_payload(&call);
         let ids = payload_item_ids(&payload);
         if ids.contains(&gamma_id.to_string()) && ids.contains(&delta_id.to_string()) {
-            return reply_text(Some(&reply_with(vec![proposal(
+            return Ok(reply_with(vec![proposal(
                 "archive_project",
                 "归档项目",
                 "整理归档资料",
                 "这组信息用于归档。",
                 &[gamma_id, delta_id],
-            )])));
+            )]));
         }
         assert!(
             ids.contains(&alpha_id.to_string()) && ids.contains(&beta_id.to_string()),
             "unexpected component: {ids:?}"
         );
-        reply_text(Some(&reply_with(vec![proposal(
+        Ok(reply_with(vec![proposal(
             "software_project",
             "Alpha/Beta 项目",
             "跟踪 Alpha 与 Beta 的开发",
             "组件拆分后仍保留项目用途。",
             &[alpha_id, beta_id],
-        )])))
+        )]))
     }));
     let registry = relation_narrative_registry();
     let settings = default_narrative_settings(&registry);
@@ -1115,7 +1184,8 @@ fn isolated_target_creates_a_single_standalone_narrative() {
     // The prompt must be explicit about a single narrative and may only
     // reference the one target item.
     let calls = fake.calls();
-    assert!(calls[0].tools.is_none());
+    let declared = declared_tool_names(&calls[0]);
+    assert_eq!(declared, vec!["submit_narratives"], "{declared:?}");
     let system = calls[0].messages[0]
         .get("content")
         .and_then(Value::as_str)
@@ -1140,6 +1210,22 @@ fn isolated_target_creates_a_single_standalone_narrative() {
             .is_some_and(Vec::is_empty),
         "the standalone prompt carries no relation evidence"
     );
+
+    // The declared schema mirrors the standalone contract: exactly one
+    // narrative referencing exactly the single target.
+    let tool = calls[0]
+        .tools
+        .as_ref()
+        .and_then(|tools| tools.first())
+        .expect("the submission tool schema");
+    let parameters = &tool["function"]["parameters"];
+    assert_eq!(tool["function"]["name"], "submit_narratives");
+    let narratives = &parameters["properties"]["narratives"];
+    assert_eq!(narratives["minItems"], json!(1));
+    assert_eq!(narratives["maxItems"], json!(1));
+    let item_ids = &narratives["items"]["properties"]["item_ids"];
+    assert_eq!(item_ids["minItems"], json!(1));
+    assert_eq!(item_ids["maxItems"], json!(1));
 }
 
 #[test]
@@ -1559,16 +1645,13 @@ fn standalone_reply_must_be_exactly_one_narrative_about_the_target() {
     let empty_ids_item = item_with("孤立-空成员", None, &[]);
     fixture.insert(&empty_ids_item);
     let empty_id = empty_ids_item.id();
-    let reply = json!({
-        "narratives": [{
-            "purpose_key": "p",
-            "title": "标题",
-            "purpose": "用途",
-            "summary": "摘要",
-            "item_ids": [],
-        }],
-    })
-    .to_string();
+    let reply = reply_with(vec![json!({
+        "purpose_key": "p",
+        "title": "标题",
+        "purpose": "用途",
+        "summary": "摘要",
+        "item_ids": [],
+    })]);
     let fake = Arc::new(FakeProvider::replying(&reply));
     let job = fixture.claim_with_key(empty_id, Some("standalone-empty-ids"));
     let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
@@ -1606,7 +1689,7 @@ fn standalone_reply_must_be_exactly_one_narrative_about_the_target() {
     let truncated_item = item_with("孤立-截断", None, &[]);
     fixture.insert(&truncated_item);
     let truncated_id = truncated_item.id();
-    let fake = Arc::new(FakeProvider::replying(&format!(
+    let fake = Arc::new(FakeProvider::text_only(&format!(
         "{marker} {{\"narratives\":["
     )));
     let job = fixture.claim_with_key(truncated_id, Some("standalone-truncated"));
@@ -1614,7 +1697,10 @@ fn standalone_reply_must_be_exactly_one_narrative_about_the_target() {
         .expect_err("a truncated standalone reply is retryable");
     assert!(failure.retryable);
     assert_eq!(failure.error.code(), ErrorCode::InvalidJson);
-    assert_eq!(failure.error.message(), "model output is not a JSON object");
+    assert_eq!(
+        failure.error.message(),
+        "model output is not a submit_narratives tool call"
+    );
     assert!(
         !format!("{:?}", fixture.snapshot(&job)).contains(marker),
         "the raw standalone reply must never be persisted"
@@ -1991,20 +2077,24 @@ fn cloud_proposal_never_reuses_a_narrative_holding_a_blocked_local_only_member()
 fn strictly_invalid_model_outputs_write_nothing() {
     struct Case {
         name: &'static str,
-        text: String,
+        /// The scripted model reply: a `submit_narratives` call with these
+        /// arguments, or plain text only (the protocol rejection path).
+        reply: ChatReply,
         expected: ErrorCode,
         max_narratives: f64,
         max_items: f64,
     }
 
-    fn valid_reply(ids: &[ItemId], purpose: &str) -> String {
-        reply_with(vec![proposal(
+    /// The arguments JSON of one valid submission, for the text-protocol cases.
+    fn valid_arguments(ids: &[ItemId], purpose: &str) -> String {
+        json!({"narratives": [proposal(
             purpose,
             "合法标题",
             "合法用途",
             "合法摘要",
             ids,
-        )])
+        )]})
+        .to_string()
     }
 
     let alpha = ItemId::new_v7();
@@ -2016,149 +2106,162 @@ fn strictly_invalid_model_outputs_write_nothing() {
     let cases = vec![
         Case {
             name: "truncated_json",
-            text: format!("{marker} {{\"narratives\":["),
+            reply: text_reply(&format!("{marker} {{\"narratives\":[")),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "empty_text",
-            text: String::new(),
+            reply: text_reply(""),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "blank_text",
-            text: "   \n ".to_owned(),
+            reply: text_reply("   \n "),
+            expected: ErrorCode::InvalidJson,
+            max_narratives: 4.0,
+            max_items: 12.0,
+        },
+        // The text protocol is gone: even a perfectly valid arguments object is
+        // rejected when it arrives as text instead of a tool call.
+        Case {
+            name: "valid_text_json",
+            reply: text_reply(&valid_arguments(&[alpha, beta], "p")),
+            expected: ErrorCode::InvalidJson,
+            max_narratives: 4.0,
+            max_items: 12.0,
+        },
+        Case {
+            name: "fenced_text_json",
+            reply: text_reply(&format!(
+                "```json\n{}\n```",
+                valid_arguments(&[alpha, beta], "p")
+            )),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "top_level_array",
-            text: format!("[{}]", valid_reply(&[alpha, beta], "p")),
+            reply: text_reply(&format!("[{}]", valid_arguments(&[alpha, beta], "p"))),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "top_level_string",
-            text: format!("\"{marker} with {{braces}}\""),
+            reply: text_reply(&format!("\"{marker} with {{braces}}\"")),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "top_level_number",
-            text: "42".to_owned(),
+            reply: text_reply("42"),
             expected: ErrorCode::InvalidJson,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "unknown_top_level_field",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [],
                 "extra": true,
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "missing_narratives",
-            text: "{}".to_owned(),
+            reply: reply_arguments(json!({})),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "narratives_not_array",
-            text: "{\"narratives\":{}}".to_owned(),
+            reply: reply_arguments(json!({"narratives": {}})),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "missing_title",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [{
                     "purpose_key": "p",
                     "purpose": "用途",
                     "summary": "摘要",
                     "item_ids": [alpha_text, beta_text],
                 }],
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "missing_purpose",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [{
                     "purpose_key": "p",
                     "title": "标题",
                     "summary": "摘要",
                     "item_ids": [alpha_text, beta_text],
                 }],
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "missing_summary",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [{
                     "purpose_key": "p",
                     "title": "标题",
                     "purpose": "用途",
                     "item_ids": [alpha_text, beta_text],
                 }],
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "missing_purpose_key",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [{
                     "title": "标题",
                     "purpose": "用途",
                     "summary": "摘要",
                     "item_ids": [alpha_text, beta_text],
                 }],
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "missing_item_ids",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [{
                     "purpose_key": "p",
                     "title": "标题",
                     "purpose": "用途",
                     "summary": "摘要",
                 }],
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "unknown_member_field",
-            text: json!({
+            reply: reply_arguments(json!({
                 "narratives": [{
                     "purpose_key": "p",
                     "title": "标题",
@@ -2167,29 +2270,28 @@ fn strictly_invalid_model_outputs_write_nothing() {
                     "item_ids": [alpha_text, beta_text],
                     "extra": true,
                 }],
-            })
-            .to_string(),
+            })),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "empty_title",
-            text: reply_with(vec![proposal("p", "   ", "用途", "摘要", &[alpha, beta])]),
+            reply: reply_with(vec![proposal("p", "   ", "用途", "摘要", &[alpha, beta])]),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "empty_purpose",
-            text: reply_with(vec![proposal("p", "标题", " \t ", "摘要", &[alpha, beta])]),
+            reply: reply_with(vec![proposal("p", "标题", " \t ", "摘要", &[alpha, beta])]),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "empty_purpose_key",
-            text: reply_with(vec![proposal(
+            reply: reply_with(vec![proposal(
                 "   ",
                 "标题",
                 "用途",
@@ -2202,28 +2304,28 @@ fn strictly_invalid_model_outputs_write_nothing() {
         },
         Case {
             name: "unknown_item_id",
-            text: reply_with(vec![proposal("p", "标题", "用途", "摘要", &[alpha, gamma])]),
+            reply: reply_with(vec![proposal("p", "标题", "用途", "摘要", &[alpha, gamma])]),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "duplicate_item",
-            text: reply_with(vec![proposal("p", "标题", "用途", "摘要", &[alpha, alpha])]),
+            reply: reply_with(vec![proposal("p", "标题", "用途", "摘要", &[alpha, alpha])]),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "single_member",
-            text: reply_with(vec![proposal("p", "标题", "用途", "摘要", &[alpha])]),
+            reply: reply_with(vec![proposal("p", "标题", "用途", "摘要", &[alpha])]),
             expected: ErrorCode::ValidationError,
             max_narratives: 4.0,
             max_items: 12.0,
         },
         Case {
             name: "too_many_members",
-            text: reply_with(vec![proposal(
+            reply: reply_with(vec![proposal(
                 "p",
                 "标题",
                 "用途",
@@ -2236,7 +2338,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         },
         Case {
             name: "too_many_narratives",
-            text: reply_with(vec![
+            reply: reply_with(vec![
                 proposal("a", "标题", "用途", "摘要", &[alpha, beta]),
                 proposal("b", "标题", "用途", "摘要", &[alpha, beta]),
             ]),
@@ -2246,7 +2348,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         },
         Case {
             name: "oversized_title",
-            text: reply_with(vec![proposal(
+            reply: reply_with(vec![proposal(
                 "p",
                 &"t".repeat(201),
                 "用途",
@@ -2259,7 +2361,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         },
         Case {
             name: "oversized_purpose_key",
-            text: reply_with(vec![proposal(
+            reply: reply_with(vec![proposal(
                 &"k".repeat(101),
                 "标题",
                 "用途",
@@ -2272,7 +2374,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         },
         Case {
             name: "oversized_purpose",
-            text: reply_with(vec![proposal(
+            reply: reply_with(vec![proposal(
                 "p",
                 "标题",
                 &"p".repeat(501),
@@ -2285,7 +2387,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         },
         Case {
             name: "oversized_summary",
-            text: reply_with(vec![proposal(
+            reply: reply_with(vec![proposal(
                 "p",
                 "标题",
                 "用途",
@@ -2307,7 +2409,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         fixture.insert(&current);
         fixture.insert(&reference);
         fixture.link(current.id(), reference.id());
-        let fake = Arc::new(FakeProvider::replying(&case.text));
+        let fake = Arc::new(FakeProvider::replying(&case.reply));
         let settings = settings_for(&registry, case.max_narratives, case.max_items, false, true);
         let job = fixture.claim_with_key(current.id(), Some(case.name));
         let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
@@ -2322,7 +2424,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
         if expected_retryable {
             assert_eq!(
                 failure.error.message(),
-                "model output is not a JSON object",
+                "model output is not a submit_narratives tool call",
                 "{}",
                 case.name
             );
@@ -2358,7 +2460,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
     );
     assert_eq!(expected_calls, cases.len());
 
-    // An unparseable reply must also leave existing narratives byte-for-byte alone.
+    // A text-only reply must also leave existing narratives byte-for-byte alone.
     let current = item_with("existing-current", None, &[]);
     let reference = item_with("existing-reference", None, &[]);
     fixture.insert(&current);
@@ -2371,16 +2473,19 @@ fn strictly_invalid_model_outputs_write_nothing() {
         "active",
         "agent",
     );
-    let fake = Arc::new(FakeProvider::replying(&format!(
+    let fake = Arc::new(FakeProvider::text_only(&format!(
         "{marker} {{\"narratives\":["
     )));
     let settings = default_narrative_settings(&registry);
     let job = fixture.claim_with_key(current.id(), Some("invalid-preserves-existing"));
     let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
-        .expect_err("unparseable JSON is rejected");
+        .expect_err("a text-only reply is rejected");
     assert!(failure.retryable);
     assert_eq!(failure.error.code(), ErrorCode::InvalidJson);
-    assert_eq!(failure.error.message(), "model output is not a JSON object");
+    assert_eq!(
+        failure.error.message(),
+        "model output is not a submit_narratives tool call"
+    );
     let snapshot = fixture.snapshot(&job);
     assert!(!format!("{snapshot:?}").contains(marker));
     assert_eq!(
@@ -2389,18 +2494,23 @@ fn strictly_invalid_model_outputs_write_nothing() {
     );
 }
 
-/// Wraps one valid reply the way a provider might return it.
-type ReplyWrapper = fn(&str) -> String;
-
 #[test]
-fn fenced_and_surrounded_json_objects_are_accepted() {
-    let cases: &[(&str, ReplyWrapper)] = &[
-        ("fence_json", |reply| format!("```json\n{reply}\n```")),
-        ("fence_upper", |reply| format!("```JSON\n{reply}\n```")),
-        ("fence_plain", |reply| format!("```\n{reply}\n```")),
-        ("prefixed", |reply| format!("Here is the JSON:\n{reply}")),
-        ("suffixed", |reply| format!("{reply}\nThat is all.")),
-        ("braces_in_text", |reply| format!("Answer: {reply}")),
+fn a_text_protocol_reply_is_rejected_even_when_it_is_valid_json() {
+    // Every wrapper a provider used to tolerate is now plain text: the stage
+    // only reads the `submit_narratives` tool call, so all of them are the
+    // retryable `invalid_json` protocol failure and write nothing.
+    type Wrapper = fn(&str) -> String;
+    let cases: &[(&str, Wrapper)] = &[
+        ("bare", |arguments| arguments.to_owned()),
+        ("fence_json", |arguments| {
+            format!("```json\n{arguments}\n```")
+        }),
+        ("fence_plain", |arguments| format!("```\n{arguments}\n```")),
+        ("prefixed", |arguments| {
+            format!("Here is the JSON:\n{arguments}")
+        }),
+        ("suffixed", |arguments| format!("{arguments}\nThat is all.")),
+        ("braces_in_text", |arguments| format!("Answer: {arguments}")),
     ];
 
     let fixture = Fixture::new();
@@ -2408,42 +2518,174 @@ fn fenced_and_surrounded_json_objects_are_accepted() {
     let settings = default_narrative_settings(&registry);
 
     for &(name, wrap) in cases {
-        let current = item_with(&format!("容忍-{name}-current"), None, &[]);
-        let reference = item_with(&format!("容忍-{name}-reference"), None, &[]);
+        let current = item_with(&format!("文本协议-{name}-current"), None, &[]);
+        let reference = item_with(&format!("文本协议-{name}-reference"), None, &[]);
         fixture.insert(&current);
         fixture.insert(&reference);
         fixture.link(current.id(), reference.id());
-        let purpose_key = format!("tolerant_{name}");
-        let reply = reply_with(vec![proposal(
-            &purpose_key,
+        let arguments = json!({"narratives": [proposal(
+            &format!("text_protocol_{name}"),
             "容忍标题",
             "容忍用途",
             "摘要里含 {大括号} 与 \"引号\"",
             &[current.id(), reference.id()],
-        )]);
-        let fake = Arc::new(FakeProvider::replying(&wrap(&reply)));
+        )]})
+        .to_string();
+        let fake = Arc::new(FakeProvider::text_only(&wrap(&arguments)));
         let job = fixture.claim_with_key(current.id(), Some(name));
+        let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect_err("text JSON is not accepted");
+        assert!(failure.retryable, "{name}");
+        assert_eq!(failure.error.code(), ErrorCode::InvalidJson, "{name}");
         assert_eq!(
-            execute(&fixture, &job, &registry, &settings, shared(&fake), false)
-                .expect("a wrapped object is accepted"),
-            PipelineOutcome::Completed,
+            failure.error.message(),
+            "model output is not a submit_narratives tool call",
             "{name}"
         );
         assert_eq!(fake.call_count(), 1, "{name}");
         let snapshot = fixture.snapshot(&job);
         assert_eq!(
             logs_for(&snapshot, "narrative_invalid_output").len(),
-            0,
+            1,
             "{name}"
         );
-        let narrative = fixture
-            .narratives_for(current.id())
-            .into_iter()
-            .find(|narrative| narrative.purpose_key == purpose_key)
-            .expect("the accepted reply created its narrative");
-        assert_eq!(narrative.status, "active", "{name}");
-        assert_eq!(narrative.summary, "摘要里含 {大括号} 与 \"引号\"", "{name}");
     }
+
+    assert!(
+        fixture.narratives().is_empty(),
+        "a text-protocol reply wrote a narrative row"
+    );
+}
+
+#[test]
+fn multiple_or_misnamed_tool_calls_are_fatal() {
+    let fixture = Fixture::new();
+    let registry = narrative_registry();
+    let settings = default_narrative_settings(&registry);
+
+    // The contract keeps degenerate tool traffic non-retryable: exactly one
+    // `submit_narratives` call is the only accepted submission shape.
+    let cases: Vec<(&str, ChatReply)> = vec![
+        (
+            "two_calls",
+            reply_tool_calls(vec![
+                tool_call("call-a", "submit_narratives", json!({"narratives": []})),
+                tool_call("call-b", "submit_narratives", json!({"narratives": []})),
+            ]),
+        ),
+        (
+            "wrong_name",
+            reply_tool_calls(vec![tool_call(
+                "call-a",
+                "submit_classification",
+                json!({"narratives": []}),
+            )]),
+        ),
+    ];
+
+    for (name, reply) in &cases {
+        let current = item_with(&format!("多调用-{name}-current"), None, &[]);
+        let reference = item_with(&format!("多调用-{name}-reference"), None, &[]);
+        fixture.insert(&current);
+        fixture.insert(&reference);
+        fixture.link(current.id(), reference.id());
+        let fake = Arc::new(FakeProvider::replying(reply));
+        let job = fixture.claim_with_key(current.id(), Some(name));
+        let failure = execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect_err("an invalid tool call set must fail the stage");
+        assert!(!failure.retryable, "{name} must be fatal");
+        assert_eq!(failure.error.code(), ErrorCode::ValidationError, "{name}");
+        assert_eq!(fake.call_count(), 1, "{name}");
+        let snapshot = fixture.snapshot(&job);
+        let stage = stage_row(&snapshot, "narrative_update");
+        assert_eq!(stage.status, "failed", "{name}");
+        assert_eq!(
+            stage.error_code.as_deref(),
+            Some("validation_error"),
+            "{name}"
+        );
+        assert_eq!(
+            logs_for(&snapshot, "narrative_invalid_output").len(),
+            1,
+            "{name}"
+        );
+        // The rejected calls carry no arguments and must never be persisted.
+        assert!(
+            !format!("{snapshot:?}").contains("submit_classification"),
+            "{name} leaked the rejected tool name"
+        );
+    }
+
+    assert!(
+        fixture.narratives().is_empty(),
+        "an invalid tool call set wrote a narrative row"
+    );
+}
+
+#[test]
+fn the_stage_declares_only_the_submit_narratives_tool() {
+    let fixture = Fixture::new();
+    let alpha = item_with("工具声明 Alpha", None, &[]);
+    let beta = item_with("工具声明 Beta", None, &[]);
+    fixture.insert(&alpha);
+    fixture.insert(&beta);
+    fixture.link(alpha.id(), beta.id());
+    let reply = reply_with(vec![proposal(
+        "tool_schema",
+        "工具声明",
+        "用途",
+        "摘要",
+        &[alpha.id(), beta.id()],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let registry = narrative_registry();
+    let settings = settings_for(&registry, 4.0, 12.0, false, true);
+    let job = fixture.claim(alpha.id());
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect("the tool submission completes"),
+        PipelineOutcome::Completed
+    );
+
+    let calls = fake.calls();
+    let tools = calls[0].tools.as_ref().expect("tool schemas are passed");
+    assert_eq!(tools.len(), 1, "only the submission tool is exposed");
+    let tool = Value::Object(tools[0].clone());
+    assert_eq!(tool["type"], "function");
+    assert_eq!(tool["function"]["name"], "submit_narratives");
+    let parameters = &tool["function"]["parameters"];
+    assert_eq!(parameters["type"], "object");
+    assert_eq!(parameters["additionalProperties"], false);
+    assert_eq!(parameters["required"], json!(["narratives"]));
+    let narratives = &parameters["properties"]["narratives"];
+    assert_eq!(narratives["type"], "array");
+    assert_eq!(
+        narratives["maxItems"],
+        json!(4),
+        "max_narratives is honoured"
+    );
+    assert!(
+        narratives.get("minItems").is_none(),
+        "a normal component keeps the empty-array semantics: {narratives}"
+    );
+    assert_eq!(
+        narratives["items"]["required"],
+        json!(["purpose_key", "title", "purpose", "summary", "item_ids"])
+    );
+    assert_eq!(narratives["items"]["additionalProperties"], false);
+    let item_ids = &narratives["items"]["properties"]["item_ids"];
+    assert_eq!(item_ids["minItems"], json!(2));
+    assert_eq!(item_ids["maxItems"], json!(12));
+    assert_eq!(item_ids["uniqueItems"], true);
+
+    // The system prompt names the tool and forbids a text answer.
+    let system = calls[0].messages[0]
+        .get("content")
+        .and_then(Value::as_str)
+        .expect("system content");
+    assert!(system.contains("submit_narratives"), "{system}");
+    assert!(system.contains("exactly once"), "{system}");
+    assert!(system.contains("Do not answer in plain text"), "{system}");
 }
 
 #[test]
@@ -2628,15 +2870,15 @@ fn stale_input_revision_stops_without_calling_the_model() {
         "active",
         "agent",
     );
-    let fake = Arc::new(FakeProvider::with_replies(vec![reply_text(Some(
-        &reply_with(vec![proposal(
+    let fake = Arc::new(FakeProvider::with_replies(vec![Ok(reply_with(vec![
+        proposal(
             "software_project",
             "新项目",
             "用途",
             "摘要",
             &[alpha.id(), beta.id()],
-        )]),
-    ))]));
+        ),
+    ]))]));
     let registry = narrative_registry();
     let settings = default_narrative_settings(&registry);
     let job = fixture.claim(alpha.id());
@@ -2832,7 +3074,8 @@ fn empty_proposals_clean_stale_agent_narratives_but_never_user_narratives() {
         "active",
         "user",
     );
-    let fake = Arc::new(FakeProvider::replying("{\"narratives\":[]}"));
+    // An explicit empty `narratives` array is a legitimate "no purpose" answer.
+    let fake = Arc::new(FakeProvider::with_replies(vec![Ok(reply_with(vec![]))]));
     let registry = relation_narrative_registry();
     let settings = default_narrative_settings(&registry);
     let job = fixture.claim(alpha.id());
@@ -2941,13 +3184,13 @@ fn max_items_bounds_each_prompt_and_keeps_the_target_item() {
             .iter()
             .map(|id| ItemId::parse(id, "item_id").expect("prompt id"))
             .collect();
-        reply_text(Some(&reply_with(vec![proposal(
+        Ok(reply_with(vec![proposal(
             "bounded",
             "受限组件",
             "用途",
             "摘要",
             &members,
-        )])))
+        )]))
     };
     let fake = Arc::new(FakeProvider::with_router(router));
     let registry = narrative_registry();
@@ -2964,6 +3207,21 @@ fn max_items_bounds_each_prompt_and_keeps_the_target_item() {
     assert_eq!(narratives.len(), 1);
     assert_eq!(narratives[0].item_ids.len(), 2);
     assert!(narratives[0].item_ids.contains(&alpha.id().to_string()));
+
+    // The declared schema follows the dynamic stage limits: 4 narratives and
+    // 2 members per narrative for this run.
+    let calls = fake.calls();
+    let tool = calls[0]
+        .tools
+        .as_ref()
+        .and_then(|tools| tools.first())
+        .expect("the submission tool schema");
+    let schema_narratives = &tool["function"]["parameters"]["properties"]["narratives"];
+    assert_eq!(schema_narratives["maxItems"], json!(4));
+    assert!(schema_narratives.get("minItems").is_none());
+    let item_ids = &schema_narratives["items"]["properties"]["item_ids"];
+    assert_eq!(item_ids["minItems"], json!(2));
+    assert_eq!(item_ids["maxItems"], json!(2));
 }
 
 // ---------------------------------------------------------------------------
@@ -3160,7 +3418,7 @@ fn builtin_registry_orders_the_four_stages_and_really_executes_them() {
     )]);
     let fake = Arc::new(FakeProvider::with_replies(vec![
         reply_text(Some(&classification_reply)),
-        reply_text(Some(&narrative_reply)),
+        Ok(narrative_reply),
     ]));
     let settings = default_settings(&registry.definitions());
     let job = fixture.claim(current.id());

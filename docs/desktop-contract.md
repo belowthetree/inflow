@@ -30,7 +30,7 @@
 | 收入 | `capture_path` | `path: string` | `CapturePathResult`（统一路径分流：文件走 `capture_file`，文件夹走 `capture_folder`） |
 | 收入 | `capture_folder` | `path: string` | `CaptureFolderResult`（原址引用模式入库文件夹、默认 `cloud_allowed`、同路径去重折叠、入队 `analyze_folder`） |
 | 文件夹 | `get_folder_snapshot` | `itemId: string` | `FolderSnapshotView`（最新快照、结构统计、AI/规则分析、最多 6 张代表性图片预览与本机路径健康态） |
-| 文件夹 | `list_folder_entries` | `input: ListFolderEntriesInput` | `FolderEntryPageDto`（懒加载目录树与关键词/格式筛选） |
+| 文件夹 | `list_folder_entries` | `input: ListFolderEntriesInput` | `FolderEntryPageDto`（懒加载目录树与关键词/格式筛选；关键词匹配文件名、相对路径及已抽样入库的文件摘录，不读取未抽样文件） |
 | 文件夹 | `rescan_folder` | `itemId: string` | `RescanFolderResult`（触发增量指纹重扫） |
 | 文件夹 | `relocate_folder` | `input: RelocateFolderInput` | `RescanFolderResult`（重绑移动后的目录路径并保留原 `itemId` 与关联） |
 | 文件夹 | `promote_folder_file` | `input: PromoteFolderFileInput` | `PromoteFolderFileResult`（将目录内单个子文件单独收入信息库并建立关联回链） |
@@ -45,7 +45,7 @@
 | 任务 | `list_jobs` | `status?: string`、`limit?: number` | `BackgroundJob[]`（默认 50，上限 200） |
 | 任务 | `job_counts` | — | `JobCounts` |
 | 任务 | `cancel_job` / `retry_job` | `jobId: string` | `BackgroundJob` |
-| 任务 | `get_job_details` | `jobId: string` | `JobDetails`；非流水线 `pipeline=null`，含阶段结果/错误/最新日志；非法 id/未知 id 透传 validation_error/job_not_found |
+| 任务 | `get_job_details` | `jobId: string` | `JobDetails`；非流水线 `pipeline=null`，含阶段结果/错误/最新日志；每个 `PipelineStageRunDetails` 必填 `stageName: string`（内建 definitions 的正式中文名，未知历史 id 为「未命名工序」），`stageId` 保留；非法 id/未知 id 透传 validation_error/job_not_found |
 | 任务 | `narratives_for_item` | `itemId: string` | `NarrativeSummary[]`（最近更新在前；非法 id → validation_error，未知条目空数组） |
 | 条目 | `relations_for_item` | `itemId: string` | `ItemRelationSummary[] { relationId, otherItemId, otherTitle, kind, score, sharedCategory, sharedTags, semanticSimilarity }`；按 `score DESC, otherItemId ASC`，`otherTitle` 是对端当前标题（缺失/已软删除 → null），共享字段取自 `evidence`；一次快照只读，不写库/不跑流水线/不调模型；非法 id → validation_error，未知条目空数组 |
 | 条目 | `delete_item` | `itemId: string` | `DeleteItemResult { itemId }`；软删除并清理关系/agent 叙事成员；未知/已删 → item_not_found，非法 id → validation_error |
@@ -75,11 +75,11 @@
 | 记忆 | `memory_find` | `limit?: number`、`cursor?: string` | `MemoryEntryPage { entries, count, limit, cursor }`；`limit` 缺省 20、1–100（越界 `validation_error(field=limit)`），audience `local`，`cursor` 为不透明服务端游标（失效 → `memory_cursor_expired`）；条目只含 12 个展示字段，正文 / subject / 哈希 / 路径不出核心 |
 | 记忆 | `memory_read` | `reference: string`、`offset?: number` | `MemoryEntryDetail { entry, content, current, nextOffset }`；`reference` 是条目列表里的 `ref`，`content` 是从 `offset`（缺省 0）开始的一页正文（记忆层默认 2000 字/页），`nextOffset` 非 null 时带上它再读下一页、为 null 表示正文读完；`current=false` 表示指向保留的历史版本；非法 / 过期引用 → `memory_invalid_ref`，内容变更 → `memory_source_changed`，遗忘条目 → `memory_not_found`，读取不写库 |
 | 记忆 | `memory_feedback` | `input: MemoryFeedbackInput`（`entryId`、`action`、`expectedRevision`） | `MemoryEntrySummary`（更新后的条目摘要）；`action` = `confirm`/`reject`/`pin`/`unpin`（未知 → `validation_error(field=action)`），过期版本 → `memory_revision_conflict`（写前拒绝），未知条目 → `memory_not_found`，遗忘后 → `memory_suppressed` |
-| 模型 | `get_model_settings` | — | `ModelSettings` |
-| 模型 | `save_model_providers` | `settings: ModelProvidersPatch` | `ModelSettings` |
+| 模型 | `get_model_settings` | — | `ModelSettings`；每个 provider 必填 `reasoningEffort: string`（`auto/low/medium/high/max`） |
+| 模型 | `save_model_providers` | `settings: ModelProvidersPatch`（provider 的 `reasoningEffort?: string`） | `ModelSettings`；旧客户端省略时按 provider id 继承已存档位，新 provider 默认 `auto`，显式值须属于五档 |
 | 模型 | `update_model_provider_key` | `settings: ModelProviderKeyInput` | `ModelSettings`（密钥只写） |
 | 模型 | `list_models` | `input: ModelListInput` | `ModelList`（草稿密钥只进入请求） |
-| 模型 | `test_model` | `input: ModelProbeInput` | `ModelProbe` |
+| 模型 | `test_model` | `input: ModelProbeInput`（含可选 `reasoningEffort`） | `ModelProbe`；使用草稿思考强度，缺省沿用所选/活动 provider；`list_models` 不接收该字段 |
 | 存储 | `get_storage_settings` | — | `StorageSettings` |
 | 存储 | `update_storage_settings` | `dataDir: string` | `StorageSettings`（写 `bootstrap.json`，不迁移旧库，重启生效） |
 | 解析 | `get_parsing_settings` / `update_parsing_settings` | `settings: ParsingSettings` | `ParsingSettings` |
@@ -178,9 +178,11 @@
   - MSI 为 per-machine，非管理员会话 `msiexec /qn` 返回 1925；管理员实装未验证（NSIS currentUser 是无需管理员的主推形态）。
   - WebView2 离线分发（`offlineInstaller`）、自动更新不在 M8 范围。
 
-- 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，任务详情读取不产生副作用。
+- 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-09（模型思考强度与阶段正式中文名）：command 数量保持 **90 = 82 数据 + 8 纯窗口**，generated 保持 **145 文件 = 144 类型 + index**。`ModelProviderSettings.reasoningEffort: string` 必填，`ModelProviderInput.reasoningEffort?: string` 与 `ModelProbeInput.reasoningEffort?: string` 可选；保存按 provider id 继承旧客户端缺省值，连接测试使用草稿档位，OpenAI 兼容/OpenCode Go 发送 `reasoning_effort`、Ollama 发送 `think`，`auto` 不写键。`PipelineStageRunDetails.stageName: string` 必填，由 core 按内建 definitions 投影正式中文名，未知历史 id 为「未命名工序」。涉及 `crates/iw-{rag,core,pipeline}`、`desktop/src/{bridge/generated/**,components/**,hooks/**,lib/**}`；验证：`iw-rag` **252 passed**、core RAG **19 passed**、`iw-pipeline` **165 passed**、core pipeline **13 passed**、export **2 passed**、前端 **41 files / 464 tests passed** + typecheck/build；真实远端工具调用已通过 CLI/MCP 验收，WebView 未验证。
 
 - 2026-12-08（外部文件与文件夹实时监控及节能引擎）：command 增至 **89 = 81 数据 + 8 纯窗口**（新增 `commands/watch.rs` 5 条数据命令：`get_watch_settings`、`update_watch_settings`、`get_watch_status`、`set_item_watch_mode`、`reconcile_watched_now`），`desktop/src/bridge/generated/` 升至 **144 文件 = 143 类型 + index**。
   - 新增 8 个生成类型：`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`；`LibraryItem` 新增可选批量水合投影 `watchStatus?: ItemWatchStatus`。

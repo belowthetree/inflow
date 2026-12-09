@@ -2020,6 +2020,58 @@ describe("MockDesktopBridge", () => {
     });
   });
 
+  it("listFolderEntries 在全快照搜索里匹配名称、相对路径与摘要，并遵守 limit", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const folder = await bridge.captureFolder("E:\\Demo\\ExpandableFolder");
+
+    const byName = await bridge.listFolderEntries({
+      itemId: folder.item.id,
+      search: "readme",
+      limit: 12,
+      sort: "importance",
+    });
+    expect(byName.entries.map((entry) => entry.name)).toEqual(["README.md"]);
+
+    const byPath = await bridge.listFolderEntries({
+      itemId: folder.item.id,
+      search: "docs/design",
+      limit: 12,
+      sort: "importance",
+    });
+    expect(byPath.entries.map((entry) => entry.name)).toEqual(["design.md"]);
+
+    // 摘要命中：关键词只出现在 excerpt 里，名称与相对路径都不含「架构设计」。
+    const byExcerpt = await bridge.listFolderEntries({
+      itemId: folder.item.id,
+      search: "架构设计",
+      limit: 12,
+      sort: "importance",
+    });
+    expect(byExcerpt.total).toBe(1);
+    expect(byExcerpt.entries.map((entry) => entry.name)).toEqual([
+      "design.md",
+    ]);
+
+    // 文件夹条目从不包含密码明文：Mock 快照里没有任何 secret 字段可供检索。
+    expect(
+      (
+        await bridge.listFolderEntries({
+          itemId: folder.item.id,
+          search: "本地加密密码明文",
+          limit: 12,
+        })
+      ).entries,
+    ).toEqual([]);
+
+    const limited = await bridge.listFolderEntries({
+      itemId: folder.item.id,
+      limit: 2,
+      sort: "importance",
+    });
+    expect(limited.total).toBe(4);
+    expect(limited.entries).toHaveLength(2);
+  });
+
   it("captureText 默认普通条目允许云端、支持显式 local_only，private 强制本地", async () => {
     const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
 

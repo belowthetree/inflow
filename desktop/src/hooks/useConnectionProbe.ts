@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import type { ModelProbe, ModelProbeInput } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
 import type { ProviderDraft } from "../lib/providerRules";
+import { DEFAULT_REASONING_EFFORT } from "../lib/providerRules";
 
 /** 一次连接测试的结果；失败时 message 是核心返回的真实错误。 */
 export interface ConnectionProbeResult {
@@ -48,6 +49,7 @@ export function useConnectionProbe(
         model: draft.model.trim(),
         baseUrl: draft.baseUrl.trim(),
         apiKeyEnv: draft.apiKeyEnv.trim(),
+        reasoningEffort: draft.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
         ...(draft.apiKeyDraft ? { apiKey: draft.apiKeyDraft } : {}),
       });
       setResult({

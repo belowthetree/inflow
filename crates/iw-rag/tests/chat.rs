@@ -26,7 +26,7 @@ use iw_rag::http::{
     HttpRequest, HttpTransport, CONNECTION_PROBE_TIMEOUT_SECONDS, MODEL_DISCOVERY_TIMEOUT_SECONDS,
     USER_AGENT,
 };
-use iw_rag::settings::{LlmSettings, ProviderKind};
+use iw_rag::settings::{LlmSettings, ProviderKind, ReasoningEffort};
 use iw_testkit::{EnvVarGuard, TempDataDir};
 use serde_json::{json, Value};
 use support::{MockResponse, MockServer};
@@ -250,6 +250,7 @@ fn openai_chat_sends_tools_only_when_supplied() {
         ok(choice(json!("one"))),
         ok(choice(json!("two"))),
         ok(choice(json!("three"))),
+        ok(choice(json!("four"))),
     ]));
     let provider = openai_with(&fake, openai_config("http://127.0.0.1:9/v1", "m"));
     let tool_list = tools();
@@ -263,23 +264,53 @@ fn openai_chat_sends_tools_only_when_supplied() {
     provider
         .chat(&messages(), Some(&[]))
         .expect("chat with an empty tool list");
+    let required_tool = json_map(tool_schema());
+    provider
+        .chat_with_required_tool(&messages(), &required_tool)
+        .expect("chat with a required tool");
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     let with_tools = requests[0].body().expect("body");
     assert_eq!(with_tools.get("tools"), Some(&json!([tool_schema()])));
     assert_eq!(
         with_tools.get("tool_choice").and_then(Value::as_str),
         Some("auto")
     );
-    for request in &requests[1..] {
+    for request in &requests[1..3] {
         let body = request.body().expect("body");
         assert!(body.get("tools").is_none(), "{body}");
         assert!(body.get("tool_choice").is_none(), "{body}");
     }
+    let required = requests[3].body().expect("required tool body");
+    assert_eq!(required["tools"], json!([tool_schema()]));
+    assert_eq!(required["max_tokens"], 4096);
+    assert_eq!(
+        required["tool_choice"],
+        json!({"type": "function", "function": {"name": "info_search"}})
+    );
+    let malformed = provider
+        .chat_with_required_tool(&messages(), &serde_json::Map::new())
+        .expect_err("a required tool must have a function name");
+    assert_eq!(malformed.code(), iw_domain::ErrorCode::LlmProviderError);
     assert!(
         requests.iter().all(|request| request.headers().is_empty()),
         "without a runtime key or api_key_env no Authorization header is sent"
+    );
+}
+
+#[test]
+fn openai_required_tool_keeps_a_larger_configured_budget() {
+    let fake = Arc::new(FakeTransport::new(vec![ok(choice(json!("done")))]));
+    let config = openai_config("http://127.0.0.1:9/v1", "m").with_max_tokens(5000);
+    let provider = openai_with(&fake, config);
+    provider
+        .chat_with_required_tool(&messages(), &json_map(tool_schema()))
+        .expect("required tool call");
+    let requests = fake.requests();
+    assert_eq!(
+        requests[0].body().expect("request body")["max_tokens"],
+        5000
     );
 }
 
@@ -318,6 +349,7 @@ fn openai_rejects_malformed_reply_shapes_and_non_text_content() {
             .chat(&messages(), None)
             .expect_err("a malformed reply must fail");
         assert_eq!(error.code(), ErrorCode::LlmProviderError, "{response}");
+        assert_eq!(detail(&error, "reason"), &json!("invalid_response"));
         assert_eq!(
             detail(&error, "provider"),
             &json!(OPENAI_COMPATIBLE_CHAT_PROVIDER_ID)
@@ -331,6 +363,7 @@ fn openai_rejects_malformed_reply_shapes_and_non_text_content() {
             .chat(&messages(), None)
             .expect_err("non-text content must not be stringified");
         assert_eq!(error.code(), ErrorCode::LlmProviderError);
+        assert_eq!(detail(&error, "reason"), &json!("invalid_response"));
         assert!(
             error.message().contains("non-text content"),
             "{}",
@@ -1220,6 +1253,7 @@ fn model_operations_use_the_http_module_timeouts() {
         "http://127.0.0.1:9/v1",
         "",
         None,
+        ReasoningEffort::Auto,
         CONNECTION_PROBE_TIMEOUT_SECONDS,
         injected,
     )
@@ -1256,6 +1290,7 @@ fn probe_chat_sends_one_minimal_openai_request() {
         &server.url("/v1"),
         "",
         Some("probe-key"),
+        ReasoningEffort::Auto,
     )
     .expect("OpenAI-compatible probe");
     assert_eq!(
@@ -1272,6 +1307,7 @@ fn probe_chat_sends_one_minimal_openai_request() {
         &server.url("/v1"),
         "",
         None,
+        ReasoningEffort::Auto,
     )
     .expect("an empty reply is a successful probe");
     assert_eq!(empty.reply, "");
@@ -1281,6 +1317,7 @@ fn probe_chat_sends_one_minimal_openai_request() {
         &server.url("/v1"),
         "",
         None,
+        ReasoningEffort::Auto,
     )
     .expect("a missing reply is an empty successful probe");
     assert_eq!(missing.reply, "");
@@ -1323,7 +1360,15 @@ fn probe_chat_ollama_and_validation() {
         200,
         json!({"message": {"content": "local pong"}}).to_string(),
     )]);
-    let probe = probe_chat("ollama", "qwen2.5", &server.url(""), "", None).expect("Ollama probe");
+    let probe = probe_chat(
+        "ollama",
+        "qwen2.5",
+        &server.url(""),
+        "",
+        None,
+        ReasoningEffort::Auto,
+    )
+    .expect("Ollama probe");
     assert_eq!(
         probe,
         ChatProbe {
@@ -1377,7 +1422,7 @@ fn probe_chat_ollama_and_validation() {
             ErrorCode::LlmUnavailable,
         ),
     ] {
-        let error = probe_chat(provider, model, base_url, "", None)
+        let error = probe_chat(provider, model, base_url, "", None, ReasoningEffort::Auto)
             .expect_err("an invalid probe draft must fail");
         assert_eq!(error.code(), expected, "{provider} {model} {base_url}");
     }
@@ -1396,6 +1441,7 @@ fn probe_errors_are_scrubbed_and_keep_the_provider_status() {
         "http://127.0.0.1:9/v1",
         "",
         Some(TEST_KEY),
+        ReasoningEffort::Auto,
         CONNECTION_PROBE_TIMEOUT_SECONDS,
         injected,
     )
@@ -1434,6 +1480,7 @@ fn model_operations_never_touch_the_file_system() {
         "http://127.0.0.1:9/v1",
         "",
         None,
+        ReasoningEffort::Auto,
         CONNECTION_PROBE_TIMEOUT_SECONDS,
         injected,
     )
@@ -1455,11 +1502,109 @@ fn max_probe_reply_chars_bounds_the_returned_reply() {
         "http://127.0.0.1:9/v1",
         "",
         None,
+        ReasoningEffort::Auto,
         CONNECTION_PROBE_TIMEOUT_SECONDS,
         injected,
     )
     .expect("probe");
     assert_eq!(probe.reply.len(), MAX_PROBE_REPLY_CHARS);
+}
+
+#[test]
+fn reasoning_effort_is_forwarded_only_when_it_is_not_auto() {
+    // OpenAI-compatible / OpenCode Go: the top-level `reasoning_effort` field.
+    let server = MockServer::new(vec![
+        MockResponse::json(200, choice(json!("high")).to_string()),
+        MockResponse::json(200, choice(json!("auto")).to_string()),
+    ]);
+    let config = ChatConfig::new(
+        OPENCODE_GO_CHAT_PROVIDER_ID,
+        server.url("/v1"),
+        "test-model",
+    )
+    .with_timeout_seconds(5.0)
+    .with_reasoning_effort(ReasoningEffort::High);
+    let provider = OpenAICompatibleChat::new(config).expect("loopback provider");
+    provider.chat(&messages(), None).expect("effort chat");
+    let automatic = OpenAICompatibleChat::new(
+        ChatConfig::new(
+            OPENAI_COMPATIBLE_CHAT_PROVIDER_ID,
+            server.url("/v1"),
+            "test-model",
+        )
+        .with_timeout_seconds(5.0),
+    )
+    .expect("auto provider");
+    automatic.chat(&messages(), None).expect("auto chat");
+
+    let requests = server.requests();
+    let body = requests[0].body_json();
+    assert_eq!(body["reasoning_effort"], json!("high"));
+    assert_eq!(body.as_object().expect("body object").len(), 5);
+    let auto_body = requests[1].body_json();
+    assert!(
+        auto_body.get("reasoning_effort").is_none(),
+        "auto must not send the field: {auto_body}"
+    );
+
+    // Ollama: the dialect's own top-level `think` field.
+    let server = MockServer::new(vec![
+        MockResponse::json(200, json!({"message": {"content": "high"}}).to_string()),
+        MockResponse::json(200, json!({"message": {"content": "auto"}}).to_string()),
+    ]);
+    let provider = OllamaChat::new(
+        ChatConfig::new(OLLAMA_CHAT_PROVIDER_ID, server.url(""), "qwen2.5")
+            .with_timeout_seconds(5.0)
+            .with_reasoning_effort(ReasoningEffort::Max),
+    )
+    .expect("Ollama provider");
+    provider.chat(&messages(), None).expect("effort chat");
+    let automatic = OllamaChat::new(
+        ChatConfig::new(OLLAMA_CHAT_PROVIDER_ID, server.url(""), "qwen2.5")
+            .with_timeout_seconds(5.0),
+    )
+    .expect("auto Ollama provider");
+    automatic.chat(&messages(), None).expect("auto chat");
+
+    let requests = server.requests();
+    let body = requests[0].body_json();
+    assert_eq!(body["think"], json!("max"));
+    let auto_body = requests[1].body_json();
+    assert!(
+        auto_body.get("think").is_none(),
+        "auto must not send think: {auto_body}"
+    );
+    assert!(auto_body.get("options").is_some());
+}
+
+#[test]
+fn the_connection_probe_uses_the_draft_reasoning_effort() {
+    let server = MockServer::new(vec![
+        MockResponse::json(200, choice(json!("high")).to_string()),
+        MockResponse::json(200, json!({"message": {"content": "low"}}).to_string()),
+    ]);
+    probe_chat(
+        OPENAI_COMPATIBLE_CHAT_PROVIDER_ID,
+        "m",
+        &server.url("/v1"),
+        "",
+        None,
+        ReasoningEffort::High,
+    )
+    .expect("high probe");
+    probe_chat(
+        "ollama",
+        "qwen2.5",
+        &server.url(""),
+        "",
+        None,
+        ReasoningEffort::Low,
+    )
+    .expect("low probe");
+
+    let requests = server.requests();
+    assert_eq!(requests[0].body_json()["reasoning_effort"], json!("high"));
+    assert_eq!(requests[1].body_json()["think"], json!("low"));
 }
 
 // ---------------------------------------------------------------------------

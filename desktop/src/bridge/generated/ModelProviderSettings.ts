@@ -5,4 +5,8 @@ import type { ModelProviderKind } from "./ModelProviderKind";
 /**
  * Safe per-provider read DTO; it never carries a secret.
  */
-export type ModelProviderSettings = { id: string, label: string, kind: ModelProviderKind, model: string, enabledModels: Array<string>, baseUrl: string, apiKeyEnv: string, apiKeyConfigured: boolean, apiKeySource: ApiKeySource, available: boolean, };
+export type ModelProviderSettings = { id: string, label: string, kind: ModelProviderKind, model: string, enabledModels: Array<string>, baseUrl: string, apiKeyEnv: string, 
+/**
+ * `auto | low | medium | high | max`; `auto` adds nothing to a request.
+ */
+reasoningEffort: string, apiKeyConfigured: boolean, apiKeySource: ApiKeySource, available: boolean, };

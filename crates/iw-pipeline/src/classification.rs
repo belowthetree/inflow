@@ -276,10 +276,10 @@ impl PipelineStage for SemanticClassificationStage {
             .filter(|document| document.revision() == input_revision)
             .and_then(|document| bounded_body(document.canonical_text()));
         let mut messages = classification_messages(&title, body.as_deref(), has_secret, max_tags);
-        let tools = vec![classification_tool(max_tags)];
+        let tool = classification_tool(max_tags);
         let mut validation_retries = 0_u32;
         let draft = loop {
-            let reply = match provider.chat(&messages, Some(tools.as_slice())) {
+            let reply = match provider.chat_with_required_tool(&messages, &tool) {
                 Ok(reply) => reply,
                 Err(error) => {
                     let mut data = identity_data(Some(provider.as_ref()));

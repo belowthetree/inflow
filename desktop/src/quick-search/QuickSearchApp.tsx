@@ -344,38 +344,55 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     popoverOpen,
   ]);
 
-  const handleSelectHit = useCallback(
+  // 记录本次点击的搜索历史（主窗口/浮窗共用语义）：只写历史，不打开详情。
+  const recordHitHistory = useCallback(
     (hit: HybridSearchHit) => {
       const activeQuery = workspace.query.trim();
-      if (activeQuery) {
-        void bridge
-          .recordSearchHistory({
-            query: activeQuery,
-            searchMode: workspace.searchMode,
-            filters: {
-              ...(workspace.categoryFilter
-                ? { category: workspace.categoryFilter }
-                : {}),
-              ...(workspace.tagFilters.length > 0
-                ? { tags: [...workspace.tagFilters] }
-                : {}),
-              ...(workspace.formatFilter
-                ? { format: workspace.formatFilter }
-                : {}),
-            },
-            clickedItemId: hit.itemId,
-            resultCount: workspace.totalHits,
-          })
-          .then(() => {
-            notifyHistoryMutatedAcrossWindows();
-          })
-          .catch(() => {
-            // 记录历史失败不阻断浮窗内预览条目。
-          });
+      if (!activeQuery) {
+        return;
       }
+      void bridge
+        .recordSearchHistory({
+          query: activeQuery,
+          searchMode: workspace.searchMode,
+          filters: {
+            ...(workspace.categoryFilter
+              ? { category: workspace.categoryFilter }
+              : {}),
+            ...(workspace.tagFilters.length > 0
+              ? { tags: [...workspace.tagFilters] }
+              : {}),
+            ...(workspace.formatFilter
+              ? { format: workspace.formatFilter }
+              : {}),
+          },
+          clickedItemId: hit.itemId,
+          resultCount: workspace.totalHits,
+        })
+        .then(() => {
+          notifyHistoryMutatedAcrossWindows();
+        })
+        .catch(() => {
+          // 记录历史失败不阻断浮窗内预览条目。
+        });
+    },
+    [bridge, workspace],
+  );
+
+  const handleSelectHit = useCallback(
+    (hit: HybridSearchHit) => {
+      recordHitHistory(hit);
       openInlineItem(hit.itemId);
     },
-    [bridge, openInlineItem, workspace],
+    [openInlineItem, recordHitHistory],
+  );
+
+  // 文件夹卡展开只记录历史，不打开浮窗内联预览（详情按钮仍走 handleSelectHit）。
+  const handleFolderExpanded = useCallback(
+    (hit: HybridSearchHit) => {
+      recordHitHistory(hit);
+    },
+    [recordHitHistory],
   );
 
   const handleHandoffToMain = useCallback(
@@ -723,6 +740,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                         onActiveHitChange={workspace.setActiveHitId}
                         onFocusInput={() => focusSearchInput(false)}
                         onSelectHit={handleSelectHit}
+                        onOpenDetails={handleSelectHit}
+                        onFolderExpanded={handleFolderExpanded}
+                        bridge={bridge}
                         onRetry={() => workspace.refreshCurrentSearch()}
                         onAskAgent={() => void workspace.submitToAgent()}
                         onFilterCategory={(cat) => workspace.setCategoryFilter(cat)}

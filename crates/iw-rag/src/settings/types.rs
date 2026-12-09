@@ -25,14 +25,15 @@ use super::store::{decode_active_provider, decode_providers, migrate_legacy_llm}
 use super::validation::{
     cleaned_environment_name, cleaned_text, cleaned_url, decode_embedding_device,
     decode_embedding_provider, decode_llm_provider, decode_number, decode_provider_kind,
-    decode_u32, decode_usize, model_names_from_json, normalized_model_names, number_in_range,
-    optional_text, recency_half_life_in_range, reject_unknown_fields, u32_in_range, usize_in_range,
-    validate_provider_id, EMBEDDING_FIELDS, LLM_FIELDS, MAX_CANDIDATE_LIMIT,
-    MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS, MAX_LABEL_BOOST, MAX_MAX_TOKENS,
-    MAX_MEMORY_DEMAND_BOOST, MAX_MEMORY_DEMAND_LIMIT, MAX_RECENCY_HALF_LIFE_DAYS, MAX_RRF_K,
-    MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS, MAX_VECTOR_MIN_SIMILARITY, MIN_CANDIDATE_LIMIT,
-    MIN_CONTEXT_CHUNKS_PER_ITEM, MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_MEMORY_DEMAND_LIMIT,
-    MIN_RRF_K, MIN_TEMPERATURE, MIN_TIMEOUT_SECONDS, PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
+    decode_reasoning_effort, decode_u32, decode_usize, model_names_from_json,
+    normalized_model_names, number_in_range, optional_text, recency_half_life_in_range,
+    reject_unknown_fields, u32_in_range, usize_in_range, validate_provider_id, EMBEDDING_FIELDS,
+    LLM_FIELDS, MAX_CANDIDATE_LIMIT, MAX_CONTEXT_CHUNKS_PER_ITEM, MAX_CONTEXT_MAX_CHARS,
+    MAX_LABEL_BOOST, MAX_MAX_TOKENS, MAX_MEMORY_DEMAND_BOOST, MAX_MEMORY_DEMAND_LIMIT,
+    MAX_RECENCY_HALF_LIFE_DAYS, MAX_RRF_K, MAX_TEMPERATURE, MAX_TIMEOUT_SECONDS,
+    MAX_VECTOR_MIN_SIMILARITY, MIN_CANDIDATE_LIMIT, MIN_CONTEXT_CHUNKS_PER_ITEM,
+    MIN_CONTEXT_MAX_CHARS, MIN_MAX_TOKENS, MIN_MEMORY_DEMAND_LIMIT, MIN_RRF_K, MIN_TEMPERATURE,
+    MIN_TIMEOUT_SECONDS, PROVIDER_FIELDS, RAG_SETTINGS_FIELDS,
 };
 
 /// One chat-model transport kind. `none` (offline) is not a kind: it is the
@@ -171,6 +172,82 @@ impl EmbeddingDevice {
 }
 
 impl fmt::Display for EmbeddingDevice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// How much reasoning effort the user wants the model to spend.
+///
+/// `Auto` (the default, and the value of every older payload) means "follow the
+/// model's own default": no reasoning field is added to a request. The other
+/// levels are forwarded as-is, because only the model can decide whether it
+/// understands them; nothing here claims a capability locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ReasoningEffort {
+    /// Send nothing and let the model use its own default.
+    #[default]
+    Auto,
+    /// A short, cheap reasoning budget.
+    Low,
+    /// A balanced reasoning budget.
+    Medium,
+    /// A generous reasoning budget.
+    High,
+    /// The largest reasoning budget the model offers.
+    Max,
+}
+
+impl ReasoningEffort {
+    /// Every effort level, in canonical order (the default first).
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Low, Self::Medium, Self::High, Self::Max];
+
+    /// The accepted wire values, in canonical order.
+    pub const WIRE_NAMES: [&'static str; 5] = ["auto", "low", "medium", "high", "max"];
+
+    /// The stable snake_case wire value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parse a wire value case-insensitively; `None` for anything unknown.
+    #[must_use]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// Whether the request must stay silent about the effort level.
+    #[must_use]
+    pub fn is_auto(self) -> bool {
+        self == Self::Auto
+    }
+
+    /// The value a chat request forwards, or `None` for [`Self::Auto`].
+    #[must_use]
+    pub fn request_value(self) -> Option<&'static str> {
+        if self.is_auto() {
+            None
+        } else {
+            Some(self.as_str())
+        }
+    }
+}
+
+impl fmt::Display for ReasoningEffort {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -532,6 +609,8 @@ pub struct LlmSettings {
     pub max_tokens: u32,
     /// Request timeout in seconds.
     pub timeout_seconds: f64,
+    /// How much reasoning the model should spend (`auto` sends nothing).
+    pub reasoning_effort: ReasoningEffort,
 }
 
 impl Default for LlmSettings {
@@ -545,6 +624,7 @@ impl Default for LlmSettings {
             temperature: DEFAULT_PROVIDER_TEMPERATURE,
             max_tokens: DEFAULT_PROVIDER_MAX_TOKENS,
             timeout_seconds: DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+            reasoning_effort: ReasoningEffort::Auto,
         }
     }
 }
@@ -658,6 +738,7 @@ impl LlmSettings {
             temperature,
             max_tokens,
             timeout_seconds,
+            reasoning_effort: self.reasoning_effort,
         })
     }
 
@@ -717,6 +798,8 @@ impl LlmSettings {
             MAX_TIMEOUT_SECONDS,
         )?
         .unwrap_or(DEFAULT_PROVIDER_TIMEOUT_SECONDS);
+        let reasoning_effort =
+            decode_reasoning_effort(value, "llm.reasoning_effort")?.unwrap_or_default();
         Self {
             provider,
             model,
@@ -726,6 +809,7 @@ impl LlmSettings {
             temperature,
             max_tokens,
             timeout_seconds,
+            reasoning_effort,
         }
         .normalize()
     }
@@ -756,6 +840,10 @@ impl LlmSettings {
         map.insert("temperature".to_owned(), json!(self.temperature));
         map.insert("max_tokens".to_owned(), json!(self.max_tokens));
         map.insert("timeout_seconds".to_owned(), json!(self.timeout_seconds));
+        map.insert(
+            "reasoning_effort".to_owned(),
+            Value::String(self.reasoning_effort.as_str().to_owned()),
+        );
         map
     }
 }
@@ -788,6 +876,8 @@ pub struct LlmProvider {
     pub max_tokens: u32,
     /// Request timeout in seconds.
     pub timeout_seconds: f64,
+    /// How much reasoning the model should spend (`auto` sends nothing).
+    pub reasoning_effort: ReasoningEffort,
 }
 
 impl LlmProvider {
@@ -900,6 +990,7 @@ impl LlmProvider {
                 MIN_TIMEOUT_SECONDS,
                 MAX_TIMEOUT_SECONDS,
             )?,
+            reasoning_effort: self.reasoning_effort,
         })
     }
 
@@ -997,6 +1088,10 @@ impl LlmProvider {
         )? {
             provider.timeout_seconds = timeout_seconds;
         }
+        if let Some(reasoning_effort) = decode_reasoning_effort(value, "provider.reasoning_effort")?
+        {
+            provider.reasoning_effort = reasoning_effort;
+        }
         provider.normalize()
     }
 
@@ -1028,6 +1123,10 @@ impl LlmProvider {
         map.insert("temperature".to_owned(), json!(self.temperature));
         map.insert("max_tokens".to_owned(), json!(self.max_tokens));
         map.insert("timeout_seconds".to_owned(), json!(self.timeout_seconds));
+        map.insert(
+            "reasoning_effort".to_owned(),
+            Value::String(self.reasoning_effort.as_str().to_owned()),
+        );
         map
     }
 
@@ -1043,6 +1142,7 @@ impl LlmProvider {
             temperature: self.temperature,
             max_tokens: self.max_tokens,
             timeout_seconds: self.timeout_seconds,
+            reasoning_effort: self.reasoning_effort,
         }
     }
 }

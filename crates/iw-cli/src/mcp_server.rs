@@ -8,12 +8,26 @@
 //! *successful* MCP tool result - exactly like the legacy Python server, whose
 //! clients assert `structuredContent["ok"] is False` rather than `isError`.
 //!
+//! ## Blocking boundary
+//!
+//! The core facade is synchronous (SQLite plus a blocking `Reqwest`
+//! transport). A tool that may construct or use a remote provider therefore
+//! never runs on an `rmcp` async worker thread: `info_ask`, `info_search` and
+//! `info_entity_search` hand their whole invocation (policy checks, output
+//! budget and the core call) to [`tokio::task::spawn_blocking`]. Doing the
+//! blocking call inline used to block the reactor and surface as Tokio's
+//! "Cannot drop a runtime in a context where blocking is not allowed", which
+//! made `info_ask(mode=llm)` wait forever against a real remote model. A
+//! panicked or lost blocking task becomes the same fixed, path-free
+//! `internal_error` tool envelope; it never hangs and never echoes the panic.
+//!
 //! stdout is the JSON-RPC transport. This module never prints to stdout; the
 //! stdio lifecycle writes nothing at all, so a single stray `println!` anywhere
 //! in the process would be a protocol regression (`tests/mcp_stdio.rs` asserts
 //! every stdout line parses as JSON-RPC).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use iw_core::{IwCore, IwError};
 use rmcp::handler::server::tool::ToolCallContext;
@@ -24,7 +38,9 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler, ServiceExt};
+use serde_json::Value;
 
+use crate::contracts::failure_envelope;
 use crate::mcp::{
     is_memory_tool, memory_scope_denied, EmptyInput, InfoAskInput, InfoCaptureInput,
     InfoEntitySearchInput, InfoGetInput, InfoItemInput, InfoJobDetailsInput, InfoJobStatusInput,
@@ -32,20 +48,58 @@ use crate::mcp::{
     McpPolicy, McpTools, MemoryFindInput, MemoryOverviewInput, MemoryReadInput,
 };
 
+/// Fixed, path-free message for a blocking task that panicked or was lost.
+const BLOCKING_TASK_FAILURE: &str = "the blocking tool task failed";
+
+/// Run one blocking tool payload on the runtime's blocking pool.
+///
+/// A panicked, aborted or lost blocking task is reported as one fixed
+/// `internal_error` envelope: the client never waits forever and never sees the
+/// panic text or a path. Success is returned unchanged, so a tool's wire shape
+/// and permission decisions stay exactly what the tool layer produced.
+async fn run_blocking_tool<F>(operation: &'static str, task: F) -> CallToolResult
+where
+    F: FnOnce() -> Value + Send + 'static,
+{
+    match tokio::task::spawn_blocking(task).await {
+        Ok(payload) => CallToolResult::structured(payload),
+        Err(_) => CallToolResult::structured(failure_envelope(
+            &IwError::internal(BLOCKING_TASK_FAILURE),
+            Some(operation),
+        )),
+    }
+}
+
 /// The MCP server: one open core plus one immutable capability policy.
 struct InfoWorldServer {
-    core: IwCore,
+    core: Arc<IwCore>,
     policy: McpPolicy,
 }
 
 impl InfoWorldServer {
     fn new(core: IwCore, policy: McpPolicy) -> Self {
-        Self { core, policy }
+        Self {
+            core: Arc::new(core),
+            policy,
+        }
     }
 
     /// Bind the shared tool layer to this server's core and policy.
     fn tools(&self) -> McpTools<'_> {
-        McpTools::new(&self.core, self.policy.clone())
+        McpTools::new(self.core.as_ref(), self.policy.clone())
+    }
+
+    /// Run one complete tool invocation on the runtime's blocking pool.
+    ///
+    /// `call` receives the shared core and this server's policy, so the tool
+    /// layer keeps its own permission checks and output budgets.
+    async fn blocking_tool<F>(&self, operation: &'static str, call: F) -> CallToolResult
+    where
+        F: FnOnce(&IwCore, McpPolicy) -> Value + Send + 'static,
+    {
+        let core = Arc::clone(&self.core);
+        let policy = self.policy.clone();
+        run_blocking_tool(operation, move || call(core.as_ref(), policy)).await
     }
 
     /// Whether `name` is exposed to the connected client.
@@ -70,21 +124,33 @@ impl InfoWorldServer {
 #[tool_router]
 impl InfoWorldServer {
     /// Hybrid search (full-text + vector, RRF fused) of InfoWorld items.
+    ///
+    /// May embed the query through a remote embedding provider, so the whole
+    /// invocation runs on the blocking pool.
     #[tool(
         name = "info_search",
         description = "Hybrid search (full-text + vector, RRF fused) of InfoWorld items. Returns item_id, document_id, chunk_id, snippet, score, primary_type, channel ranks, source locators, and an explicit degraded flag when the vector channel is unavailable."
     )]
-    fn info_search(&self, Parameters(input): Parameters<InfoSearchInput>) -> CallToolResult {
-        CallToolResult::structured(self.tools().info_search(input))
+    async fn info_search(&self, Parameters(input): Parameters<InfoSearchInput>) -> CallToolResult {
+        self.blocking_tool("info_search", move |core, policy| {
+            McpTools::new(core, policy).info_search(input)
+        })
+        .await
     }
 
     /// Answer a question from local evidence with numbered citations.
+    ///
+    /// `mode=llm` calls the configured remote chat model synchronously, so the
+    /// whole invocation runs on the blocking pool.
     #[tool(
         name = "info_ask",
         description = "Answer a question from local evidence with numbered citations. Requires the 'ask' capability. Returns status=answered with citations, or status=no_answer when evidence is insufficient. Uses the configured chat model only when the 'llm' capability is granted; otherwise it returns extractive local quotes."
     )]
-    fn info_ask(&self, Parameters(input): Parameters<InfoAskInput>) -> CallToolResult {
-        CallToolResult::structured(self.tools().info_ask(input))
+    async fn info_ask(&self, Parameters(input): Parameters<InfoAskInput>) -> CallToolResult {
+        self.blocking_tool("info_ask", move |core, policy| {
+            McpTools::new(core, policy).info_ask(input)
+        })
+        .await
     }
 
     /// Read parse/embedding job status for one job or all jobs of one item.
@@ -197,15 +263,21 @@ impl InfoWorldServer {
 
     /// Semantic search over the pipeline entity vectors (categories, tags,
     /// narratives).
+    ///
+    /// Embeds the query, so a remote embedding provider makes this blocking as
+    /// well; the whole invocation runs on the blocking pool.
     #[tool(
         name = "info_entity_search",
         description = "Semantic search over the entities the pipeline derived (categories, tags, narratives): embed a free-text query and rank the entity vectors. kind accepts category, tag or narrative (case-insensitive); limit defaults to 10 and accepts 1-20. Returns query, kind, total and hits with kind, key, score, title, summary and item_count. Read access is required."
     )]
-    fn info_entity_search(
+    async fn info_entity_search(
         &self,
         Parameters(input): Parameters<InfoEntitySearchInput>,
     ) -> CallToolResult {
-        CallToolResult::structured(self.tools().info_entity_search(input))
+        self.blocking_tool("info_entity_search", move |core, policy| {
+            McpTools::new(core, policy).info_entity_search(input)
+        })
+        .await
     }
 
     /// Read aggregate persistent-memory status (no content or queries).
@@ -361,6 +433,103 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 17);
         assert_eq!(names, expected);
+    }
+
+    /// Build the two-worker runtime `serve_stdio` uses, so the regression test
+    /// exercises the exact async/blocking boundary of the stdio session.
+    fn stdio_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the multi-thread MCP runtime")
+    }
+
+    /// The production regression: awaiting the `info_ask` tool from a
+    /// multi-thread runtime used to block an async worker (and later panic with
+    /// Tokio's "Cannot drop a runtime in a context where blocking is not
+    /// allowed") when `mode=llm` reached a remote provider. The tool must now
+    /// return its structured envelope from the blocking pool, and the runtime
+    /// must stay usable for the next tool call.
+    #[test]
+    fn info_ask_tool_answers_from_the_blocking_pool_inside_a_multi_thread_runtime() {
+        let policy = McpPolicy {
+            allow_ask: true,
+            ..McpPolicy::default()
+        };
+        let (_dir, server) = fixture(policy);
+        let runtime = stdio_runtime();
+
+        let answer = runtime.block_on(server.info_ask(Parameters(InfoAskInput {
+            question: "预算相关的信息有什么用途？".to_owned(),
+            limit: None,
+            mode: None,
+        })));
+        let structured = answer
+            .structured_content
+            .expect("the tool returns a structured envelope");
+        assert_eq!(answer.is_error, Some(false), "tool failures stay results");
+        assert_eq!(structured["ok"], true, "{structured}");
+        assert_eq!(structured["status"], "no_answer", "{structured}");
+        assert!(
+            structured["citations"].is_array(),
+            "the answer keeps its frozen wire shape: {structured}"
+        );
+
+        // The blocking pool and the runtime survive the awaited call.
+        let search = runtime.block_on(server.info_search(Parameters(InfoSearchInput {
+            query: "预算".to_owned(),
+            limit: None,
+            item_type: None,
+            mode: None,
+            category: None,
+            tags: None,
+        })));
+        let structured = search
+            .structured_content
+            .expect("the tool returns a structured envelope");
+        assert_eq!(structured["ok"], true, "{structured}");
+        assert_eq!(structured["count"], 0, "{structured}");
+    }
+
+    /// A panicked or lost blocking task must surface as one fixed structured
+    /// `internal_error` (never a hang, never the panic text or a path).
+    ///
+    /// This needs no core: it exercises exactly the `spawn_blocking` join and
+    /// error mapping every blocking tool uses.
+    #[test]
+    fn a_panicking_blocking_task_becomes_a_fixed_internal_error() {
+        let runtime = stdio_runtime();
+
+        let failed = runtime.block_on(run_blocking_tool("info_ask", || {
+            panic!("SENTINEL-PANIC-/tmp/private-path")
+        }));
+        let structured = failed
+            .structured_content
+            .expect("the tool returns a structured envelope");
+        assert_eq!(failed.is_error, Some(false), "tool failures stay results");
+        assert_eq!(structured["ok"], false, "{structured}");
+        assert_eq!(structured["error"]["code"], "internal_error");
+        assert_eq!(structured["error"]["message"], BLOCKING_TASK_FAILURE);
+        let rendered = structured.to_string();
+        assert!(
+            !rendered.contains("SENTINEL-PANIC"),
+            "the panic text must never reach the client: {rendered}"
+        );
+        assert!(
+            !rendered.contains("/tmp/private-path"),
+            "no path may reach the client: {rendered}"
+        );
+
+        // A successful blocking task is returned unchanged, so the failure
+        // mapping cannot swallow real payloads.
+        let ok = runtime.block_on(run_blocking_tool(
+            "info_ask",
+            || serde_json::json!({"ok": true, "status": "answered"}),
+        ));
+        let structured = ok.structured_content.expect("a structured envelope");
+        assert_eq!(structured["ok"], true, "{structured}");
+        assert_eq!(structured["status"], "answered", "{structured}");
     }
 
     #[test]

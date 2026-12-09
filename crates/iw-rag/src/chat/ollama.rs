@@ -13,8 +13,8 @@ use crate::settings::OLLAMA_BASE_URL;
 use super::discover::{parse_ollama_model_list, runtime_or_environment_key};
 use super::stream::{consume_ollama_ndjson_line, StreamState};
 use super::{
-    add_tool_definitions, cancelled_error, encode_messages, parse_reply_text, parse_tool_calls,
-    provider_error, provider_transport_error, unavailable_error, ChatConfig,
+    add_reasoning_field, add_tool_definitions, cancelled_error, encode_messages, parse_reply_text,
+    parse_tool_calls, provider_error, provider_transport_error, unavailable_error, ChatConfig,
 };
 
 // ----------------------------------------------------------------------
@@ -136,6 +136,7 @@ impl OllamaChat {
         options.insert("temperature".to_owned(), json!(self.config.temperature));
         options.insert("num_predict".to_owned(), json!(self.config.max_tokens));
         body.insert("options".to_owned(), Value::Object(options));
+        add_reasoning_field(&mut body, "think", self.config.reasoning_effort);
         add_tool_definitions(&mut body, tools, false);
         Ok(self.apply_standard_headers(HttpRequest::post(
             format!("{}/api/chat", self.config.base_url),

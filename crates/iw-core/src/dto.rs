@@ -780,6 +780,9 @@ pub struct PipelineSettingsView {
 pub struct PipelineStageRunDetails {
     pub id: String,
     pub stage_id: String,
+    /// Formal Simplified-Chinese display name projected from the built-in
+    /// `StageDefinition.name`; an unknown historical id is `未命名工序`.
+    pub stage_name: String,
     pub attempt: u32,
     pub ordinal: u32,
     pub status: String,
@@ -1406,6 +1409,9 @@ pub struct ModelProviderSettings {
     pub base_url: String,
     #[serde(alias = "api_key_env")]
     pub api_key_env: String,
+    /// `auto | low | medium | high | max`; `auto` adds nothing to a request.
+    #[serde(alias = "reasoning_effort")]
+    pub reasoning_effort: String,
     #[serde(alias = "api_key_configured")]
     pub api_key_configured: bool,
     #[serde(alias = "api_key_source")]
@@ -1437,6 +1443,14 @@ pub struct ModelProviderInput {
     pub base_url: String,
     #[serde(default)]
     pub api_key_env: String,
+    /// `auto | low | medium | high | max`.
+    ///
+    /// An older caller simply omits the field; that must not reset a saved
+    /// provider, so the stored value is inherited by provider id and `auto`
+    /// (the documented default) applies to a provider that is new.
+    #[serde(default)]
+    #[ts(optional)]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Full non-secret provider list plus the single active provider id.
@@ -1519,6 +1533,11 @@ pub struct ModelProbeInput {
     #[serde(default)]
     #[ts(optional)]
     pub api_key_env: Option<String>,
+    /// Draft reasoning level for the connection test. Absent inherits the selected
+    /// saved provider (or the active provider), falling back to `auto`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     #[ts(optional)]
     pub api_key: Option<String>,

@@ -5,9 +5,9 @@
 use std::fs;
 
 use iw_core::dto::{
-    CaptureFileInput, CaptureFolderInput, FolderHealth, ListFolderEntriesInput,
-    ModelProviderInput, ModelProvidersPatch, OpenItemLocationInput, PipelineModelInput,
-    PromoteFolderFileInput, RelocateFolderInput,
+    CaptureFileInput, CaptureFolderInput, FolderHealth, ListFolderEntriesInput, ModelProviderInput,
+    ModelProvidersPatch, OpenItemLocationInput, PipelineModelInput, PromoteFolderFileInput,
+    RelocateFolderInput,
 };
 use iw_core::{CloudPolicy, ErrorCode, ItemType, IwCore, StorageMode};
 use iw_domain::enums::{JobStatus, JobType};
@@ -48,8 +48,11 @@ fn folder_capture_analyze_search_preview_and_promote_end_to_end() {
     .expect("spec");
     fs::write(root.join(".env"), "API_SECRET=super-secret-value-999\n").expect("env");
     fs::write(root.join("assets/preview.png"), tiny_png()).expect("png");
-    fs::write(root.join("assets/vector.svg"), "<svg><script>alert(1)</script></svg>")
-        .expect("svg");
+    fs::write(
+        root.join("assets/vector.svg"),
+        "<svg><script>alert(1)</script></svg>",
+    )
+    .expect("svg");
     fs::write(root.join("node_modules/pkg/dep.js"), "export const x = 1;").expect("dep");
 
     let core = open_core(&data_dir);
@@ -96,7 +99,10 @@ fn folder_capture_analyze_search_preview_and_promote_end_to_end() {
     assert_eq!(snapshot.secret_files_skipped, 1); // .env
     assert!(snapshot.tech_signals.contains(&"Rust".to_owned()));
     assert_eq!(snapshot.preview_images.len(), 1);
-    assert_eq!(snapshot.preview_images[0].relative_path, "assets/preview.png");
+    assert_eq!(
+        snapshot.preview_images[0].relative_path,
+        "assets/preview.png"
+    );
 
     // 5. List/get_item carries compact folder_summary for cards, and secret content never enters index.
     let item = core
@@ -172,7 +178,11 @@ fn folder_capture_analyze_search_preview_and_promote_end_to_end() {
     );
 
     // 8. Modify a file and rescan -> bumps revision and records diff.
-    fs::write(root.join("docs/new_note.md"), "# 新增文档\n测试增量差异。\n").expect("new note");
+    fs::write(
+        root.join("docs/new_note.md"),
+        "# 新增文档\n测试增量差异。\n",
+    )
+    .expect("new note");
     core.rescan_folder(&folder_id).expect("rescan");
     core.process_jobs(16).expect("process changed rescan");
     let updated_snap = core.get_folder_snapshot(&folder_id).expect("updated snap");
@@ -283,7 +293,12 @@ fn real_cloud_folder_capture_and_l2_synthesis_live() {
     // 1. Copy real DB + WAL/SHM + secrets.json into an isolated clone to verify
     //    Schema v7->v8 upgrade and extract non-secret model/pipeline configuration.
     let source_clone = TempDataDir::new();
-    for file in ["infoworld.db", "infoworld.db-wal", "infoworld.db-shm", "secrets.json"] {
+    for file in [
+        "infoworld.db",
+        "infoworld.db-wal",
+        "infoworld.db-shm",
+        "secrets.json",
+    ] {
         let src = real_data_dir.join(file);
         if src.is_file() {
             fs::copy(&src, source_clone.path().join(file)).expect("copy file into isolated clone");
@@ -350,6 +365,7 @@ fn real_cloud_folder_capture_and_l2_synthesis_live() {
             enabled_models: p.enabled_models.clone(),
             base_url: p.base_url.clone(),
             api_key_env: p.api_key_env.clone(),
+            reasoning_effort: Some(p.reasoning_effort.clone()),
         })
         .collect();
     let applied_models = core

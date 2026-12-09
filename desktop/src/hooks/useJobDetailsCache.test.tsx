@@ -40,6 +40,7 @@ function stageRun(
   return {
     id: `stage-run-${index}`,
     stageId: `stage-${index}`,
+    stageName: `工序 ${index}`,
     attempt: 1,
     ordinal: index * 10,
     status: "succeeded",

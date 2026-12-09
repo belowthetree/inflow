@@ -289,7 +289,8 @@ pub struct NewFolderEntry {
 pub struct FolderEntryQuery<'a> {
     /// When `Some`, restricts to direct children of this relative parent (`""` = root).
     pub parent_path: Option<&'a str>,
-    /// Case-insensitive substring filter against `name` and `relative_path`.
+    /// Case-insensitive substring filter against `name`, `relative_path` and the
+    /// already-stored sampled `excerpt` (NULL excerpts never match).
     pub search: Option<&'a str>,
     /// Optional format family filter (e.g. `code`, `doc`, `pdf`, `image`, `data`, `media`, `other`).
     pub format_family: Option<&'a str>,
@@ -801,9 +802,14 @@ pub fn list_entries(
         let escaped = escape_like(search);
         let pattern = format!("%{escaped}%");
         where_parts.push(
-            "(lower(name) LIKE lower(?) ESCAPE '\\' OR lower(relative_path) LIKE lower(?) ESCAPE '\\')"
-                .to_owned(),
+            concat!(
+                "(lower(name) LIKE lower(?) ESCAPE '\\'",
+                " OR lower(relative_path) LIKE lower(?) ESCAPE '\\'",
+                " OR lower(COALESCE(excerpt, '')) LIKE lower(?) ESCAPE '\\')"
+            )
+            .to_owned(),
         );
+        params.push(SqlValue::Text(pattern.clone()));
         params.push(SqlValue::Text(pattern.clone()));
         params.push(SqlValue::Text(pattern));
     }
@@ -1277,5 +1283,127 @@ mod tests {
             .expect("read")
             .expect("present");
         assert_eq!(readme.linked_item_id, Some(promoted_id));
+    }
+
+    fn file_entry(relative_path: &str, parent_path: &str, excerpt: Option<&str>) -> NewFolderEntry {
+        let name = relative_path
+            .rsplit('/')
+            .next()
+            .expect("file name")
+            .to_owned();
+        let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_owned());
+        NewFolderEntry {
+            relative_path: relative_path.to_owned(),
+            parent_path: parent_path.to_owned(),
+            name,
+            entry_kind: FolderEntryKind::File,
+            extension,
+            format_family: "doc".to_owned(),
+            size_bytes: 64,
+            child_count: 0,
+            mtime: None,
+            depth: if parent_path.is_empty() { 1 } else { 2 },
+            importance_rank: 10,
+            sample_status: if excerpt.is_some() {
+                FolderSampleStatus::Sampled
+            } else {
+                FolderSampleStatus::NotSampled
+            },
+            excerpt: excerpt.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn list_entries_search_matches_stored_excerpt_without_widening_wildcards() {
+        let dir = TempDataDir::new();
+        let db = Db::open(dir.path().join("infoworld.db")).expect("open db");
+        let item_id = seed_folder_item(&db, r"E:\Project\ExcerptSearch");
+        let now = utc_now();
+        let snapshot = db
+            .write(|tx| {
+                upsert_snapshot_with_entries(
+                    tx,
+                    &NewFolderSnapshot {
+                        item_id,
+                        revision: 1,
+                        root_path: r"E:\Project\ExcerptSearch".to_owned(),
+                        fingerprint: "c".repeat(64),
+                        folder_kind: FolderKind::Mixed,
+                        scan_status: FolderScanStatus::Complete,
+                        total_files: 6,
+                        total_dirs: 0,
+                        total_bytes: 384,
+                        indexed_files: 6,
+                        sampled_files: 5,
+                        skipped_ignored: 0,
+                        skipped_unreadable: 0,
+                        max_depth_reached: 2,
+                        latest_mtime: None,
+                        stats_json: "{}".to_owned(),
+                        analysis_json: None,
+                        diff_json: None,
+                        scanned_at: now,
+                    },
+                    &[
+                        file_entry("docs/notes.txt", "docs", Some("ALPHA release notes")),
+                        file_entry("report-q4.txt", "", Some("coverage 50% done")),
+                        file_entry("budget.txt", "", Some("coverage 50 points done")),
+                        file_entry("cover.png", "", None),
+                        file_entry("guide.md", "", Some("config_key value")),
+                        file_entry("gadget.md", "", Some("configXkey value")),
+                    ],
+                )
+            })
+            .expect("insert snapshot");
+
+        let run = |term: &str, parent: Option<&str>| -> FolderEntryPage {
+            db.read(|conn| {
+                list_entries(
+                    conn,
+                    &snapshot.id,
+                    &FolderEntryQuery {
+                        parent_path: parent,
+                        search: Some(term),
+                        ..FolderEntryQuery::default()
+                    },
+                )
+            })
+            .expect("list entries")
+        };
+
+        // Excerpt-only hit: neither name nor relative_path contains "alpha", and the
+        // stored excerpt is upper-case, which also pins ASCII case-insensitive matching.
+        let excerpt_hit = run("alpha", None);
+        assert_eq!(excerpt_hit.total, 1);
+        assert_eq!(excerpt_hit.entries.len(), 1);
+        assert_eq!(excerpt_hit.entries[0].relative_path, "docs/notes.txt");
+        assert!(!excerpt_hit.entries[0]
+            .name
+            .to_ascii_lowercase()
+            .contains("alpha"));
+        assert_eq!(
+            excerpt_hit.entries[0].excerpt.as_deref(),
+            Some("ALPHA release notes")
+        );
+
+        // A NULL excerpt neither errors nor produces a phantom row for a name match.
+        let null_excerpt = run("png", None);
+        assert_eq!(null_excerpt.total, 1);
+        assert_eq!(null_excerpt.entries[0].relative_path, "cover.png");
+
+        // `%` stays literal for the excerpt column: without escaping the pattern would
+        // match every row and total would be 6.
+        let literal_percent = run("%", None);
+        assert_eq!(literal_percent.total, 1);
+        assert_eq!(literal_percent.entries[0].relative_path, "report-q4.txt");
+
+        // `_` likewise: only the literal underscore in guide.md may match.
+        let literal_underscore = run("_", None);
+        assert_eq!(literal_underscore.total, 1);
+        assert_eq!(literal_underscore.entries[0].relative_path, "guide.md");
+
+        // Existing filters keep ANDing with the widened search predicate.
+        assert_eq!(run("alpha", Some("docs")).total, 1);
+        assert_eq!(run("alpha", Some("")).total, 0);
     }
 }

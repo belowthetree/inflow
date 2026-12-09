@@ -192,6 +192,28 @@
   gap: 12px;
 }
 
+/* 卡片占位容器：卡片与其下方向下展开的文件夹匹配子项共用一个列表项/网格单元，
+   保证展开区始终紧跟对应卡片，且不改变键盘导航顺序（data-hit-nav 只在主按钮上）。 */
+.hit-card-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.search-hits-layout.is-list .hit-card-wrap {
+  gap: 10px;
+}
+
+.search-hits-layout.is-grid .hit-card-wrap,
+.search-hits-layout.is-gallery .hit-card-wrap {
+  height: 100%;
+}
+
+.search-hits-layout.is-grid .hit-card-wrap > .hit-card,
+.search-hits-layout.is-gallery .hit-card-wrap > .hit-card {
+  flex: 1 1 auto;
+}
+
 /* 结果卡：圆角 16、--line 边框、shadow-1；hover 180ms 浮起 2px（规范 §6.7/§5） */
 .hit-card {
   background: var(--panel);
@@ -508,6 +530,48 @@
   min-width: 0;
 }
 
+/* 详情按钮与重新分析按钮并列靠右；详情按钮始终存在，不是主按钮的嵌套子元素。 */
+.hit-card-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.hit-card-footer-actions .hit-reanalyze-btn {
+  margin-left: 0;
+}
+
+.hit-detail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.hit-detail-btn:hover,
+.hit-detail-btn:focus-visible {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.hit-card.is-grid .hit-detail-btn,
+.hit-card.is-gallery .hit-detail-btn {
+  padding: 0 8px;
+  font-size: 11px;
+}
+
 .hit-reanalyze-btn {
   margin-left: auto;
   display: inline-flex;
@@ -577,5 +641,124 @@
 .hit-meta-chip:hover {
   border-color: var(--accent-line);
   color: var(--accent-strong);
+}
+
+/* ---------- 文件夹结果卡下方向下展开的匹配子项 ---------- */
+
+.folder-hit-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-left: 18px;
+  padding: 8px 0 2px 12px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.folder-hit-children-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.folder-hit-children-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.folder-hit-children-count,
+.folder-hit-children-more {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.folder-hit-children-more {
+  margin: 0;
+}
+
+.folder-hit-children-state {
+  margin: 0;
+  padding: 4px 0;
+  color: var(--muted);
+}
+
+.folder-hit-children-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--danger-ink);
+}
+
+.folder-hit-children-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.folder-hit-child {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.folder-hit-child:hover {
+  background: var(--panel-muted);
+}
+
+.folder-hit-child-kind {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-muted);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.folder-hit-child-kind.is-dir {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.folder-hit-child-name {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.folder-hit-child-path {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.folder-hit-child-excerpt {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 浮窗与窄窗口下缩小缩进，避免横向溢出 */
+@media (max-width: 720px) {
+  .folder-hit-children {
+    margin-left: 8px;
+  }
 }
 

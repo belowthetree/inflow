@@ -88,6 +88,7 @@ const modelSettings: ModelSettings = {
       enabledModels: ["deepseek-v4.1-flash"],
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKeyEnv: "OPENCODE_API_KEY",
+      reasoningEffort: "auto",
       apiKeyConfigured: true,
       apiKeySource: "store",
       available: true,

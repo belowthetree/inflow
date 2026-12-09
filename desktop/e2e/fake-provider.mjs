@@ -8,8 +8,11 @@
 //     `{category, tags, rationale}` derived from keywords in the untrusted title
 //     and body (`classifyText`, shared with `run.mjs` so expectations and the
 //     real answer cannot drift apart);
-//   * the `narrative_update` system prompt yields one narrative that references
-//     exactly the item ids that appear in the request payload;
+//   * the `narrative_update` system prompt yields one `submit_narratives` tool
+//     call (a real OpenAI `tool_calls` entry whose `arguments` string is the
+//     narrative JSON) that references exactly the item ids in the request
+//     payload; the same JSON also travels as `content` only so the harness can
+//     record what it observed;
 //   * anything else (an Agent turn) gets a fixed JSON note.
 //
 // It speaks the two wire shapes the Rust clients use: a plain
@@ -157,14 +160,31 @@ function narrativeReply(messages) {
   };
 }
 
-/// The reply text for one chat request.
+/// The reply for one chat request.
+///
+/// The narrative stage is tool-only: its reply carries a real OpenAI
+/// `submit_narratives` tool call. The same JSON text is also returned as
+/// `content` so `run.mjs` can keep recording the narrative it observed without
+/// a second parser; the Rust stage ignores the content and reads the call's
+/// `arguments`, exactly like a real provider that emits both.
 function replyFor(messages) {
   const system = systemText(messages);
   if (system.includes("semantic classification stage")) {
     return { kind: "classification", text: JSON.stringify(classificationReply(messages)) };
   }
   if (system.includes("narrative stage")) {
-    return { kind: "narrative", text: JSON.stringify(narrativeReply(messages)) };
+    const text = JSON.stringify(narrativeReply(messages));
+    return {
+      kind: "narrative",
+      text,
+      toolCalls: [
+        {
+          id: "call_e2e_submit_narratives",
+          type: "function",
+          function: { name: "submit_narratives", arguments: text },
+        },
+      ],
+    };
   }
   return { kind: "other", text: JSON.stringify({ message: "e2e fake provider" }) };
 }
@@ -262,6 +282,8 @@ export function startFakeProvider({ port = 0 } = {}) {
         }
 
         if (body.stream === true) {
+          // Only text routes are streamed; the tool-based stages always use the
+          // buffered call.
           stream(response, reply.text);
           return;
         }
@@ -273,8 +295,12 @@ export function startFakeProvider({ port = 0 } = {}) {
           choices: [
             {
               index: 0,
-              message: { role: "assistant", content: reply.text },
-              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                content: reply.text,
+                ...(reply.toolCalls ? { tool_calls: reply.toolCalls } : {}),
+              },
+              finish_reason: reply.toolCalls ? "tool_calls" : "stop",
             },
           ],
           usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },

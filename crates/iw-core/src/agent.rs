@@ -395,7 +395,10 @@ enum RunPayload {
     /// store its final payload.
     Pending(AgentMode),
     /// The final typed wire produced by [`AgentResultWire::from_payload`].
-    Final(AgentResultWire),
+    ///
+    /// Boxed because the wire is much larger than [`RunPayload::Pending`]; the
+    /// table is keyed by run id and read once per polling request.
+    Final(Box<AgentResultWire>),
 }
 
 // ----------------------------------------------------------------------
@@ -897,7 +900,7 @@ impl AgentRuntime {
                 }
                 {
                     let mut payloads = payloads.lock().unwrap_or_else(|poison| poison.into_inner());
-                    payloads.insert(started_run_id, RunPayload::Final(wire));
+                    payloads.insert(started_run_id, RunPayload::Final(Box::new(wire)));
                 }
                 let _ = registry.finish(started_run_id, typed);
             });
@@ -961,7 +964,7 @@ impl AgentRuntime {
         let result = if page.done {
             let payload = self.payloads().get(&run_id).cloned();
             match payload {
-                Some(RunPayload::Final(wire)) => Some(wire),
+                Some(RunPayload::Final(wire)) => Some(*wire),
                 Some(RunPayload::Pending(mode)) => page
                     .result
                     .as_ref()
@@ -2455,7 +2458,9 @@ mod tests {
         assert_eq!(detail["primary_type"], "note");
         assert_eq!(detail["current_revision"], 1);
         assert_eq!(detail["security_level"], "normal");
-        assert_eq!(detail["cloud_policy"], "local_only");
+        // A plain capture defaults to cloud-allowed processing; only `private`
+        // items are pinned to `local_only`.
+        assert_eq!(detail["cloud_policy"], "cloud_allowed");
         let sources = detail["sources"].as_array().expect("sources");
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0]["kind"], "text");
@@ -2494,6 +2499,55 @@ mod tests {
             .job_status("not-a-uuid")
             .expect_err("bad job id");
         assert_eq!(bad_job.code(), ErrorCode::ValidationError);
+    }
+
+    #[test]
+    fn info_port_keeps_private_items_local_only() {
+        let fixture = fixture();
+        let runtime = fixture
+            .core
+            .agent_with_provider_for_tests(Arc::new(ScriptedChatProvider::new(Vec::new())));
+
+        // The privacy invariant is independent of the cloud default: an explicit
+        // `private` capture still reads back as `private` + `local_only`.
+        let private = fixture
+            .core
+            .capture_text(CaptureTextInput {
+                text: "私有端口正文，不能被云端处理。".to_owned(),
+                title: Some("私有端口标题".to_owned()),
+                security_level: Some(iw_domain::enums::SecurityLevel::Private),
+                item_type: None,
+                source_app: None,
+                metadata: None,
+                cloud_policy: None,
+            })
+            .expect("capture the private note");
+        let detail = runtime
+            .port
+            .get_item(&private.item.id)
+            .expect("private detail");
+        assert_eq!(detail["security_level"], "private");
+        assert_eq!(detail["cloud_policy"], "local_only");
+
+        // An explicit `local_only` on an ordinary item is preserved as well.
+        let local_only = fixture
+            .core
+            .capture_text(CaptureTextInput {
+                text: "普通条目的本地优先正文。".to_owned(),
+                title: Some("本地优先标题".to_owned()),
+                security_level: None,
+                item_type: None,
+                source_app: None,
+                metadata: None,
+                cloud_policy: Some(iw_domain::enums::CloudPolicy::LocalOnly),
+            })
+            .expect("capture the local-only note");
+        let detail = runtime
+            .port
+            .get_item(&local_only.item.id)
+            .expect("local-only detail");
+        assert_eq!(detail["security_level"], "normal");
+        assert_eq!(detail["cloud_policy"], "local_only");
     }
 
     // ------------------------------------------------------------------

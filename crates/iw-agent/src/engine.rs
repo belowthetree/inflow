@@ -432,9 +432,7 @@ impl AgentEngine {
                     &mut on_event,
                     &AgentEvent::tool(ToolPhase::End, name.clone(), Some(outcome.ok)),
                 );
-                if outcome.ok
-                    && (name == "ui_present" || name == "ui_render_widget")
-                {
+                if outcome.ok && (name == "ui_present" || name == "ui_render_widget") {
                     if let Some(presentation) = outcome.output.get("presentation") {
                         if presentation.is_object() {
                             emit(

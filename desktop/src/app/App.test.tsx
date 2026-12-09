@@ -125,30 +125,79 @@ describe("App Search-First 主窗口", () => {
     expect(screen.getByText("选择一条信息")).toBeInTheDocument();
   });
 
-  it("输入关键词实时检索本地条目，点击结果记录历史并打开详情抽屉", async () => {
+  it("输入关键词实时检索本地条目，点击结果记录历史并打开居中详情模态窗", async () => {
     const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: true });
-    render(<App bridge={bridge} />);
+    const { container } = render(<App bridge={bridge} />);
 
     const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
     await user.type(input, "Tauri");
 
     // 实时双路检索结果显示在搜索框下方
     const hitButton = await screen.findByRole("button", {
-      name: /Tauri 2 桌面壳的职责边界/,
+      name: /^网页：Tauri 2 桌面壳的职责边界$/,
     });
     expect(hitButton).toBeInTheDocument();
 
-    // 点击命中项打开右侧详情抽屉并记入左侧搜索历史
+    // 点击命中项打开居中详情模态窗并记入左侧搜索历史
     await user.click(hitButton);
     const detailDialog = await screen.findByRole("dialog", {
       name: /条目详情：Tauri 2 桌面壳的职责边界/,
     });
     expect(detailDialog).toHaveTextContent("Tauri 只负责窗口、托盘、悬浮球与操作系统集成");
+    expect(detailDialog).toHaveClass("item-modal-panel");
+    expect(detailDialog).toHaveAttribute("aria-modal", "true");
+    expect(detailDialog.tagName).toBe("DIV");
+    expect(container.querySelector("aside.item-drawer-panel")).toBeNull();
+    expect(container.querySelector(".item-drawer-backdrop")).toBeNull();
 
     const drawer = screen.getByRole("complementary", { name: "搜索历史侧栏" });
     expect(await within(drawer).findByText("Tauri")).toBeInTheDocument();
     expect(within(drawer).getByText("本地检索")).toBeInTheDocument();
+  });
+
+  it("详情模态窗打开聚焦关闭按钮，Escape 与遮罩点击关闭并回焦结果卡片", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: true });
+    const { container } = render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "Tauri");
+    const hitButton = await screen.findByRole("button", {
+      name: /^网页：Tauri 2 桌面壳的职责边界$/,
+    });
+    await user.click(hitButton);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /条目详情：Tauri 2 桌面壳的职责边界/,
+    });
+    expect(dialog).toHaveClass("item-modal-panel");
+    const closeButton = screen.getByRole("button", { name: "关闭条目详情" });
+    await waitFor(() => expect(closeButton).toHaveFocus());
+
+    // Escape：关闭并将焦点交还打开前的搜索结果卡片
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(hitButton).toHaveFocus());
+
+    // 卡片上的「查看详情」按钮打开同一模态窗；遮罩点击关闭后回焦该按钮
+    const detailButton = screen.getByRole("button", {
+      name: "查看详情：Tauri 2 桌面壳的职责边界",
+    });
+    await user.click(detailButton);
+    const reopened = await screen.findByRole("dialog", {
+      name: /条目详情：Tauri 2 桌面壳的职责边界/,
+    });
+    expect(reopened).toHaveClass("item-modal-panel");
+    const backdrop = container.querySelector(".item-modal-backdrop");
+    expect(backdrop).not.toBeNull();
+    await user.click(backdrop as HTMLElement);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /条目详情：/ }),
+      ).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(detailButton).toHaveFocus());
   });
 
   it("同一轮本地点击后提交 Agent 只占一条历史并保留会话恢复", async () => {
@@ -160,7 +209,7 @@ describe("App Search-First 主窗口", () => {
     await user.type(input, "Tauri");
     await user.click(
       await screen.findByRole("button", {
-        name: /Tauri 2 桌面壳的职责边界/,
+        name: /^网页：Tauri 2 桌面壳的职责边界$/,
       }),
     );
     await user.click(
@@ -223,7 +272,7 @@ describe("App Search-First 主窗口", () => {
     ).toBeInTheDocument();
     expect(within(recommend).getByTestId("agent-presentation")).toBeInTheDocument();
 
-    // 点击核验依据打开条目详情抽屉（流式收尾后挂载引用栏）
+    // 点击核验依据打开条目详情模态窗（流式收尾后挂载引用栏）
     await user.click(
       await within(recommend).findByRole("button", { name: /\[1\]\s*悬浮球设计/ }),
     );
@@ -938,7 +987,7 @@ describe("App Search-First 主窗口", () => {
     expect(second).toHaveAttribute("aria-current", "true");
     expect(bridge.recordSearchHistory).not.toHaveBeenCalled();
 
-    // Enter：打开详情抽屉并记录一条搜索历史（与点击一致）
+    // Enter：打开详情模态窗并记录一条搜索历史（与点击一致）
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", {
       name: /条目详情：第二条命中/,

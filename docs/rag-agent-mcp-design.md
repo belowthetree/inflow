@@ -208,6 +208,8 @@ class ChatProvider(Protocol):
              tools: Sequence[Mapping[str, Any]] | None = None) -> ChatReply
 ```
 
+2026-12-09 Rust 契约补充：`ChatProvider::chat_with_required_tool(messages, tool)` 用于分类/叙事/文件夹的唯一提交工具，默认回退到 `chat(..., Some([tool]))`；OpenAI 兼容实现发送指定函数的 `tool_choice`，并为此类请求提供至少 4096 completion tokens（保留更高配置），防止 arguments 截断。Agent 仍使用普通 `chat` 的 auto tool choice 和原预算。安全诊断只增加数字 HTTP status 与白名单 reason，不记录响应正文。
+
 ### 4.5 `agent/*`（子任务 B）
 
 ```python
