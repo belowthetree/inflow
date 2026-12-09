@@ -62,7 +62,7 @@
 
 - `narratives` 保存 title/purpose_key/purpose/summary/status/origin/algorithm_version/revision；`narrative_items` 是独立复合主键成员表，只存 item id。一个 item 可属多个叙事。
 - 从同 attempt 的关系 affected 集合做去重 BFS，按当前边拆组件；旧邻接仍属于清理范围。无关系的**孤立 target** 不再直接跳过：单成员组件也调用一次模型，严格返回 1 条只含该 target 的叙事（`standalone=true`），其它无关系的 affected 成员仍跳过。
-- 每个组件有界选择成员，目标优先，正文仅当前 revision 且最多 1000 字；对存在本地保险箱行的成员仅透传布尔标志 `has_secret: true`（纳入快照哈希，绝不触碰密钥本身）。模型只接受恰好一个 `submit_narratives` 工具调用，不再解析 `ChatReply.text`；普通组件 `narratives.maxItems=max_narratives` 且允许空数组、每个 `item_ids` 为 2..=max_items 唯一 UUID，孤立组件的叙事与成员数都 exactly-one。五字段 required、对象闭合，`purpose_key` 不加 pattern，required `summary` 允许空串。无工具调用为可重试 `invalid_json`，多/错名为 `validation_error(field=tool_calls)`；只有 arguments 进入原 Proposal 校验。
+- 每个组件有界选择成员，目标优先，正文仅当前 revision 且最多 1000 字；对存在本地保险箱行的成员仅透传布尔标志 `has_secret: true`（纳入快照哈希，绝不触碰密钥本身）。模型只接受恰好一个 `submit_narratives` 工具调用，不再解析 `ChatReply.text`；普通组件 `narratives.maxItems=max_narratives` 且允许空数组、每个 `item_ids` 为 2..=max_items 唯一 UUID，孤立组件的叙事与成员数都 exactly-one。五字段 required、对象闭合，`purpose_key` 不加 pattern，`purpose` 字符上限由 `narrative_update` 选项 `max_purpose_chars` 控制（默认 2000，允许 100–10000；SQLite schema v11 `narratives.purpose` CHECK 上限 10000），required `summary` 允许空串。无工具调用为可重试 `invalid_json`，多/错名为 `validation_error(field=tool_calls)`；只有 arguments 进入原 Proposal 校验。
 - 模型调用在事务外。提交时复核 job attempt、目标 revision、组件/关系/成员可见性、云策略与正文快照 SHA-256；变化为可重试 revision_conflict。
 - reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。未接管的 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。单成员 proposal 只匹配“恰好同 target 的单成员 agent 叙事”，不会覆盖多成员叙事。
 - 无模型或云拒绝只把受影响 Agent 叙事标 stale，不清空。含不可上传成员的旧叙事不参与提案匹配，防止未发送给模型的成员被误删。
@@ -110,12 +110,12 @@
 | 范围 | 数量 | 覆盖 |
 | --- | ---: | --- |
 | registry | 8 | 注册排序、重复 id/ordinal、定义/默认值校验、cloud 门默认允许 |
-| settings | 15 | 默认、round-trip、严格非法、fail-closed、未知字段、旧 payload 缺新工序时补默认值、空列表/缺中间工序仍 fail-closed |
+| settings | 16 | 默认、round-trip、严格非法、fail-closed、未知字段、旧 payload 缺新工序或新选项时补默认值、空列表/缺中间工序仍 fail-closed |
 | runner | 21 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开 |
 | classification | 26 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏；人工分类锁 2 项；保险箱 `has_secret`；`submit_classification` schema 与文本 JSON 兼容；超长 category 的工具反馈自纠错、连续错误耗尽、恰好 32 字、多/未知工具调用配对、`validation_retries`；`invalid_json` 队列重试不变 |
 | classification_lock | 7 | 锁推导本身：无 revision / `capture_text` revision / 只改标题不锁；改 category 或 tags 锁；之后的标题修订不解锁；损坏 patch fail-open；SQL 失败上抛 `storage_error` |
 | relation | 24 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开；语义通道 9 项（默认关闭逐字不变、加分融合、无向量/身份不符/无 embedder 降级、阈值与上限、secret/软删除近邻不成边、选项越界 fail-closed、读失败降级） |
-| narrative | 集成 34 + tool 内联 3 | 项目/旅行、多对多、增长/缩边/拆分、云过滤、快照冲突、孤立单条/幂等；普通/自定义/孤立动态 schema、唯一工具、文本拒绝、多/错名、空 narratives 与全部旧校验 |
+| narrative | 集成 35 + tool 内联 3 | 项目/旅行、多对多、增长/缩边/拆分、云过滤、快照冲突、孤立单条/幂等；普通/自定义/孤立动态 schema、唯一工具、文本拒绝、多/错名、空 narratives、`max_purpose_chars` 控制提示词/schema/校验/落库与全部旧校验 |
 | semantic_index | 16 | 集成 13：分类/标签/叙事写入、二次运行不再嵌入、无 embedder/secret/旧 revision/云端拒绝（含 `allow_cloud=false`）跳过、provider 失败 skip、存储失败可重试、超长实体 `invalid_entity`、远端跳过含 local_only 成员的叙事、选项开关与叙事上限、标签 key 小写；单测 3：定义冻结、标题/摘要拼接 |
 | folder_synthesis | 集成 7 + 内联 3 | 唯一工具与闭合 schema、工具参数成功落库、root path 不发送、合法文本 JSON/空文本拒绝、多个/错误名称调用、非法参数、路径脱敏与上限、云策略、HTTP status/reason 安全诊断与日志零回显 |
 | model_json | 7 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
@@ -124,6 +124,8 @@
 核心组合另有 `iw-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型四阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
 
 ## 变更记录
+
+- 2026-12-09（`max_purpose_chars` 可配置与默认上限提升至 2000）：`narrative_update` 新增整数选项 `max_purpose_chars`（标签「叙事用途字数上限」，默认 `2000`，允许 `100–10000`），同步贯穿提示词、`submit_narratives` schema `maxLength` 与严格校验；`iw-storage` 升至 **schema v11**，将 `narratives.purpose` 的 `CHECK` 上限放宽为 `10000` 并提供外键安全的 v10→v11 幂等重建迁移；旧保存设置缺省该选项时自动回填 `2000`，桌面设置页通过核心定义及重新导出的 `pipeline-definitions.json` 自动呈现。涉及 `crates/iw-storage/src/{schema,db}.rs`、`crates/iw-storage/tests/schema.rs`、`crates/iw-pipeline/src/{registry.rs,narrative/{mod,stage,prompt,tool,parse}.rs}`、`crates/iw-pipeline/tests/{settings,narrative}.rs`、`desktop/src/test/fixtures/pipeline-definitions.json`、`desktop/src/{bridge/MockDesktopBridge.test.ts,components/SettingsDialog.test.tsx}`。
 
 - 2026-12-09（`E:\Asset\model` 工具参数截断修复）：真实库副本显示本地扫描 complete（428 文件/115 目录），1024 tokens + `max` 下安全诊断为 `reason=invalid_tool_arguments`；仅把副本预算升至 4096 即成功。落地 `chat_with_required_tool`：分类/叙事/文件夹使用指定函数 tool_choice，OpenAI 必交工具至少 4096 tokens、保留更高配置，Agent auto/原预算不变；folder provider 日志只新增数字 status/白名单 reason。最终新副本保持保存配置 1024/max，由代码自动提升后 folder_synthesis succeeded、写入 135 字概览；真实源库未修改。涉及 `crates/iw-rag/src/{contracts.rs,chat/{mod,openai}.rs}`、三个流水线提交工序及测试；验证：pipeline **171 passed**、workspace **127 suites / 2099 passed / 0 failed / 5 ignored**、fmt/clippy 全绿。
 

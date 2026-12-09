@@ -537,6 +537,14 @@ describe("SettingsDialog", () => {
     await user.clear(minScore);
     await user.type(minScore, "0.6");
 
+    const maxPurposeChars = screen.getByLabelText("叙事更新 · 叙事用途字数上限");
+    expect(maxPurposeChars).toHaveValue(2000);
+    expect(maxPurposeChars).toHaveAttribute("min", "100");
+    expect(maxPurposeChars).toHaveAttribute("max", "10000");
+    expect(maxPurposeChars).toHaveAttribute("step", "1");
+    await user.clear(maxPurposeChars);
+    await user.type(maxPurposeChars, "3000");
+
     await user.click(screen.getByLabelText("叙事更新 · 启用工序"));
     expect(screen.getByText("已停用")).toBeInTheDocument();
 
@@ -569,6 +577,9 @@ describe("SettingsDialog", () => {
     expect(saved?.stages[2]).toMatchObject({
       id: "narrative_update",
       enabled: false,
+      options: {
+        max_purpose_chars: 3000,
+      },
     });
     expect(await screen.findByRole("status")).toHaveTextContent(
       "任务流水线设置已保存",

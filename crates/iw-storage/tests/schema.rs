@@ -71,7 +71,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -254,10 +254,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 10);
+        assert_eq!(db.schema_version(), 11);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 10);
+    assert_eq!(db.schema_version(), 11);
     assert!(
         db.read(|connection| {
             connection
@@ -304,7 +304,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 10);
+    assert_eq!(persisted_version(&db), 11);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -363,7 +363,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 10);
+    assert_eq!(persisted_version(&db), 11);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -624,7 +624,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 10);
+    assert_eq!(persisted_version(&db), 11);
 
     let page = db
         .read(|conn| iw_storage::search_history::list_page(conn, None, 20, 0))
@@ -659,7 +659,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 10);
+    assert_eq!(persisted_version(&db), 11);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -727,7 +727,7 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
     }
 
     let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
-    assert_eq!(persisted_version(&db), 10);
+    assert_eq!(persisted_version(&db), 11);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -800,7 +800,7 @@ fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delet
     }
 
     let db = Db::open(&path).expect("reopen triggers v9->v10 migration");
-    assert_eq!(persisted_version(&db), 10);
+    assert_eq!(persisted_version(&db), 11);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -847,4 +847,153 @@ fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delet
         .expect("remaining");
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].record.item_id.to_string(), folder_item);
+}
+
+#[test]
+fn v10_to_v11_migration_widens_narrative_purpose_limit_and_preserves_memberships() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+    let item_id = "99999999-9999-4999-8999-999999999999";
+    let narrative_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let extra_narrative_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let max_narrative_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let too_long_narrative_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE narratives;
+             CREATE TABLE narratives (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL,
+                 purpose_key TEXT NOT NULL,
+                 purpose TEXT NOT NULL,
+                 summary TEXT NOT NULL,
+                 status TEXT NOT NULL DEFAULT 'active',
+                 origin TEXT NOT NULL DEFAULT 'agent',
+                 algorithm_version INTEGER NOT NULL DEFAULT 1,
+                 revision INTEGER NOT NULL DEFAULT 1,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 CHECK (length(id) = 36),
+                 CHECK (length(title) BETWEEN 1 AND 200),
+                 CHECK (length(purpose_key) BETWEEN 1 AND 100),
+                 CHECK (length(purpose) BETWEEN 1 AND 500),
+                 CHECK (status IN ('active', 'stale')),
+                 CHECK (origin IN ('agent', 'user')),
+                 CHECK (algorithm_version > 0),
+                 CHECK (revision > 0)
+             );
+             CREATE INDEX idx_narratives_updated ON narratives(updated_at DESC, id);
+             PRAGMA foreign_keys = ON;
+             INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at)
+             VALUES ('{item_id}', 'v10 item', 'note', 'normal', 'local_only', 1, 10, 10);
+             INSERT INTO narratives (id, title, purpose_key, purpose, summary,
+                                     created_at, updated_at)
+             VALUES ('{narrative_id}', '旧叙事', 'legacy', '原有用途说明', '原有摘要', 10, 10);
+             INSERT INTO narrative_items (narrative_id, item_id, added_at)
+             VALUES ('{narrative_id}', '{item_id}', 10);
+             PRAGMA user_version = 10;"
+        ))
+        .expect("simulate v10 db with 500-char narratives constraint");
+
+        let v10_purpose = "p".repeat(600);
+        let err = conn
+            .execute(
+                "INSERT INTO narratives (id, title, purpose_key, purpose, summary, created_at, updated_at)
+                 VALUES (?1, '超长', 'long', ?2, '', 11, 11)",
+                rusqlite::params![extra_narrative_id, v10_purpose],
+            )
+            .expect_err("v10 schema must reject 600-char purpose");
+        assert!(err.to_string().contains("CHECK constraint failed"), "{err}");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v10->v11 migration");
+    assert_eq!(persisted_version(&db), 11);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let fk_enabled: i64 = db
+        .read(|conn| {
+            conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+                .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("check foreign_keys pragma");
+    assert_eq!(fk_enabled, 1, "PRAGMA foreign_keys must stay enabled");
+
+    let preserved: (String, i64) = db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT n.purpose, COUNT(ni.item_id)
+                 FROM narratives n
+                 JOIN narrative_items ni ON ni.narrative_id = n.id
+                 WHERE n.id = ?1
+                 GROUP BY n.id",
+                [narrative_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("existing narrative and membership preserved");
+    assert_eq!(preserved, ("原有用途说明".to_owned(), 1));
+
+    let purpose_2000 = "p".repeat(2000);
+    let purpose_10000 = "q".repeat(10_000);
+    let purpose_10001 = "r".repeat(10_001);
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO narratives (id, title, purpose_key, purpose, summary, created_at, updated_at)
+             VALUES (?1, '两千字', 'p2k', ?2, '摘要', 12, 12)",
+            rusqlite::params![extra_narrative_id, purpose_2000],
+        )
+        .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO narratives (id, title, purpose_key, purpose, summary, created_at, updated_at)
+             VALUES (?1, '一万字', 'p10k', ?2, '摘要', 13, 13)",
+            rusqlite::params![max_narrative_id, purpose_10000],
+        )
+        .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("v11 schema accepts 2000 and 10000 char purpose");
+
+    let err = db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO narratives (id, title, purpose_key, purpose, summary, created_at, updated_at)
+                 VALUES (?1, '超限', 'p10k1', ?2, '摘要', 14, 14)",
+                rusqlite::params![too_long_narrative_id, purpose_10001],
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+            Ok(())
+        })
+        .expect_err("v11 schema must reject 10001-char purpose");
+    assert_eq!(err.code(), iw_domain::ErrorCode::StorageError);
+
+    db.write(|tx| {
+        tx.execute("DELETE FROM narratives WHERE id = ?1", [narrative_id])
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("delete narrative");
+    let remaining_members: i64 = db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM narrative_items WHERE narrative_id = ?1",
+                [narrative_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| iw_domain::IwError::storage(error.to_string()))
+        })
+        .expect("count memberships after narrative delete");
+    assert_eq!(
+        remaining_members, 0,
+        "ON DELETE CASCADE on narrative_items must remain active after table rebuild"
+    );
 }

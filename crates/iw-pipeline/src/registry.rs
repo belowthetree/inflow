@@ -170,6 +170,15 @@ pub fn narrative_update_definition() -> StageDefinition {
                 Some(50.0),
             ),
             option(
+                "max_purpose_chars",
+                "叙事用途字数上限",
+                "单条叙事用途（purpose）允许的最大字符数，同时用于提示词、工具约束和结果校验。",
+                PipelineOptionKind::Integer,
+                PipelineSettingValue::Number(crate::narrative::DEFAULT_MAX_PURPOSE_CHARS as f64),
+                Some(crate::narrative::MIN_PURPOSE_CHARS_OPTION),
+                Some(crate::narrative::MAX_PURPOSE_CHARS_OPTION),
+            ),
+            option(
                 "allow_cloud",
                 "允许云端模型",
                 "默认允许云端模型；目标与每条参考信息仍须独立允许云端处理，secret 内容永不发送。",

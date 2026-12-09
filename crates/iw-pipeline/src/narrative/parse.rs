@@ -12,7 +12,7 @@ use iw_domain::{IwError, Result};
 use crate::contracts::bounded_text;
 
 use super::plan::minimum_members;
-use super::{MAX_PURPOSE_CHARS, MAX_PURPOSE_KEY_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
+use super::{MAX_PURPOSE_KEY_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
 
 /// One validated model proposal. Member ids are canonical strings, sorted.
 pub(super) struct Proposal {
@@ -34,6 +34,7 @@ pub(super) fn validate_arguments(
     prompt_item_ids: &BTreeSet<ItemId>,
     max_narratives: usize,
     max_items: usize,
+    max_purpose_chars: usize,
 ) -> Result<Vec<Proposal>> {
     for key in object.keys() {
         if key != "narratives" {
@@ -58,7 +59,12 @@ pub(super) fn validate_arguments(
     }
     let mut proposals = Vec::with_capacity(narratives.len());
     for entry in narratives {
-        proposals.push(parse_proposal(entry, prompt_item_ids, max_items)?);
+        proposals.push(parse_proposal(
+            entry,
+            prompt_item_ids,
+            max_items,
+            max_purpose_chars,
+        )?);
     }
     Ok(proposals)
 }
@@ -67,6 +73,7 @@ fn parse_proposal(
     entry: &Value,
     prompt_item_ids: &BTreeSet<ItemId>,
     max_items: usize,
+    max_purpose_chars: usize,
 ) -> Result<Proposal> {
     let object = entry
         .as_object()
@@ -86,7 +93,7 @@ fn parse_proposal(
     let purpose_key_text = text_field(object, "purpose_key")?;
     let purpose_key = normalize_purpose_key(purpose_key_text)?;
     let title = bounded_text(text_field(object, "title")?, "title", MAX_TITLE_CHARS)?;
-    let purpose = bounded_text(text_field(object, "purpose")?, "purpose", MAX_PURPOSE_CHARS)?;
+    let purpose = bounded_text(text_field(object, "purpose")?, "purpose", max_purpose_chars)?;
     let summary = bounded_summary(text_field(object, "summary")?)?;
 
     let ids_value = object

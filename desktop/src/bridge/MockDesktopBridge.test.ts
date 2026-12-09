@@ -634,6 +634,7 @@ describe("MockDesktopBridge", () => {
     expect(view.settings.stages[2].options).toEqual({
       max_narratives: 4,
       max_items: 12,
+      max_purpose_chars: 2000,
       allow_cloud: fixtureDefault("narrative_update", "allow_cloud"),
     });
     expect(view.settings.stages[3].options).toEqual({
@@ -653,6 +654,7 @@ describe("MockDesktopBridge", () => {
     expect(view.definitions[2].options.map((option) => option.key)).toEqual([
       "max_narratives",
       "max_items",
+      "max_purpose_chars",
       "allow_cloud",
     ]);
     expect(view.definitions[3].options.map((option) => option.key)).toEqual([

@@ -121,8 +121,12 @@ const MAX_BODY_CHARS: usize = 1000;
 const MAX_PURPOSE_KEY_CHARS: usize = 100;
 /// Maximum Unicode scalars of a narrative title.
 const MAX_TITLE_CHARS: usize = 200;
-/// Maximum Unicode scalars of a narrative purpose.
-const MAX_PURPOSE_CHARS: usize = 500;
+/// Maximum Unicode scalars of a narrative purpose when the stage setting is absent.
+pub(crate) const DEFAULT_MAX_PURPOSE_CHARS: usize = 2000;
+/// Declared lower bound of `max_purpose_chars`.
+pub(crate) const MIN_PURPOSE_CHARS_OPTION: f64 = 100.0;
+/// Declared upper bound of `max_purpose_chars`.
+pub(crate) const MAX_PURPOSE_CHARS_OPTION: f64 = 10_000.0;
 /// Maximum Unicode scalars of a narrative summary.
 const MAX_SUMMARY_CHARS: usize = 2000;
 /// Maximum Unicode scalars kept from a provider id in results/logs.

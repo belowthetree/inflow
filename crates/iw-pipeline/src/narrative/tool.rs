@@ -10,7 +10,7 @@ use iw_domain::{ErrorCode, IwError, Result};
 use iw_rag::ChatReply;
 use serde_json::Value;
 
-use super::{MAX_PURPOSE_CHARS, MAX_PURPOSE_KEY_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
+use super::{MAX_PURPOSE_KEY_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
 
 /// The only local submission tool exposed by this stage.
 pub(super) const SUBMIT_NARRATIVES_TOOL: &str = "submit_narratives";
@@ -28,6 +28,7 @@ pub(super) const INVALID_TOOL_REPLY_MESSAGE: &str =
 pub(super) fn submit_narratives_tool(
     max_narratives: usize,
     max_items: usize,
+    max_purpose_chars: usize,
     standalone: bool,
 ) -> JsonMap {
     let (min_narratives, narrative_cap) = if standalone {
@@ -42,7 +43,7 @@ pub(super) fn submit_narratives_tool(
     narrative.insert("type".to_owned(), Value::String("object".to_owned()));
     narrative.insert(
         "properties".to_owned(),
-        Value::Object(narrative_properties(min_items, item_cap)),
+        Value::Object(narrative_properties(min_items, item_cap, max_purpose_chars)),
     );
     narrative.insert(
         "required".to_owned(),
@@ -91,7 +92,7 @@ pub(super) fn submit_narratives_tool(
 /// `purpose_key` intentionally has no `pattern`: the core keeps normalising
 /// (trim, lowercase, Unicode whitespace runs to underscores) and stays the
 /// authority, so the schema must not reject values the core accepts.
-fn narrative_properties(min_items: usize, max_items: usize) -> JsonMap {
+fn narrative_properties(min_items: usize, max_items: usize, max_purpose_chars: usize) -> JsonMap {
     let mut properties = JsonMap::new();
     properties.insert(
         "purpose_key".to_owned(),
@@ -100,7 +101,7 @@ fn narrative_properties(min_items: usize, max_items: usize) -> JsonMap {
     properties.insert("title".to_owned(), bounded_string(Some(1), MAX_TITLE_CHARS));
     properties.insert(
         "purpose".to_owned(),
-        bounded_string(Some(1), MAX_PURPOSE_CHARS),
+        bounded_string(Some(1), max_purpose_chars),
     );
     // The field is required but may be an empty string.
     properties.insert(
@@ -219,7 +220,8 @@ mod tests {
 
     #[test]
     fn the_default_component_schema_is_closed_and_bounded() {
-        let tool = submit_narratives_tool(4, 12, false);
+        let tool =
+            submit_narratives_tool(4, 12, crate::narrative::DEFAULT_MAX_PURPOSE_CHARS, false);
         assert_eq!(tool["type"], "function");
         let function = tool
             .get("function")
@@ -272,7 +274,7 @@ mod tests {
         assert_eq!(properties["title"]["minLength"], json!(1));
         assert_eq!(properties["title"]["maxLength"], json!(200));
         assert_eq!(properties["purpose"]["minLength"], json!(1));
-        assert_eq!(properties["purpose"]["maxLength"], json!(500));
+        assert_eq!(properties["purpose"]["maxLength"], json!(2000));
         // `summary` is required but may be empty: there is no minLength.
         assert_eq!(properties["summary"]["type"], "string");
         assert_eq!(properties["summary"]["maxLength"], json!(2000));
@@ -289,19 +291,23 @@ mod tests {
 
     #[test]
     fn custom_limits_and_the_standalone_component_change_the_schema() {
-        let custom = submit_narratives_tool(7, 3, false);
+        let custom = submit_narratives_tool(7, 3, 3500, false);
         assert_eq!(narrative_schema(&custom)["maxItems"], json!(7));
         assert!(narrative_schema(&custom).get("minItems").is_none());
-        let item_ids = &item_schema(&custom)["properties"]["item_ids"];
+        let custom_props = &item_schema(&custom)["properties"];
+        assert_eq!(custom_props["purpose"]["maxLength"], json!(3500));
+        let item_ids = &custom_props["item_ids"];
         assert_eq!(item_ids["minItems"], json!(2));
         assert_eq!(item_ids["maxItems"], json!(3));
 
         // A standalone component asks for exactly one single-member narrative.
-        let standalone = submit_narratives_tool(1, 12, true);
+        let standalone = submit_narratives_tool(1, 12, 1500, true);
         let narratives = narrative_schema(&standalone);
         assert_eq!(narratives["minItems"], json!(1));
         assert_eq!(narratives["maxItems"], json!(1));
-        let item_ids = &item_schema(&standalone)["properties"]["item_ids"];
+        let standalone_props = &item_schema(&standalone)["properties"];
+        assert_eq!(standalone_props["purpose"]["maxLength"], json!(1500));
+        let item_ids = &standalone_props["item_ids"];
         assert_eq!(item_ids["minItems"], json!(1));
         assert_eq!(item_ids["maxItems"], json!(1));
     }

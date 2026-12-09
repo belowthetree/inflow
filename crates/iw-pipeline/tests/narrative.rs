@@ -2377,7 +2377,7 @@ fn strictly_invalid_model_outputs_write_nothing() {
             reply: reply_with(vec![proposal(
                 "p",
                 "标题",
-                &"p".repeat(501),
+                &"p".repeat(2001),
                 "摘要",
                 &[alpha, beta],
             )]),
@@ -2673,6 +2673,10 @@ fn the_stage_declares_only_the_submit_narratives_tool() {
         json!(["purpose_key", "title", "purpose", "summary", "item_ids"])
     );
     assert_eq!(narratives["items"]["additionalProperties"], false);
+    assert_eq!(
+        narratives["items"]["properties"]["purpose"]["maxLength"],
+        json!(2000)
+    );
     let item_ids = &narratives["items"]["properties"]["item_ids"];
     assert_eq!(item_ids["minItems"], json!(2));
     assert_eq!(item_ids["maxItems"], json!(12));
@@ -2686,6 +2690,7 @@ fn the_stage_declares_only_the_submit_narratives_tool() {
     assert!(system.contains("submit_narratives"), "{system}");
     assert!(system.contains("exactly once"), "{system}");
     assert!(system.contains("Do not answer in plain text"), "{system}");
+    assert!(system.contains("purpose at most 2000"), "{system}");
 }
 
 #[test]
@@ -3276,6 +3281,180 @@ fn invalid_narrative_options_fail_closed_before_the_model() {
         .expect_err("a wrong option type must fail closed");
     assert_eq!(failure.error.code(), ErrorCode::ValidationError);
     assert!(!failure.retryable);
+
+    for (index, invalid_purpose_cap) in [
+        PipelineSettingValue::Number(99.0),
+        PipelineSettingValue::Number(10_001.0),
+        PipelineSettingValue::Number(2000.5),
+        PipelineSettingValue::Text("long".to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bad_purpose = default_narrative_settings(&registry);
+        if let Some(stage) = bad_purpose
+            .stages
+            .iter_mut()
+            .find(|stage| stage.id == "narrative_update")
+        {
+            stage
+                .options
+                .insert("max_purpose_chars".to_owned(), invalid_purpose_cap);
+        }
+        let key = format!("invalid-narrative-purpose-option-{index}");
+        let job = fixture.claim_with_key(alpha.id(), Some(&key));
+        let failure = execute(
+            &fixture,
+            &job,
+            &registry,
+            &bad_purpose,
+            shared(&fake),
+            false,
+        )
+        .expect_err("an invalid max_purpose_chars option must fail closed");
+        assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+        assert!(!failure.retryable);
+    }
+    assert_eq!(fake.call_count(), 0);
+}
+
+#[test]
+fn max_purpose_chars_setting_controls_prompt_tool_schema_validation_and_persistence() {
+    let fixture = Fixture::new();
+    let alpha = item_with("Alpha", None, &[]);
+    let beta = item_with("Beta", None, &[]);
+    fixture.insert(&alpha);
+    fixture.insert(&beta);
+    fixture.link(alpha.id(), beta.id());
+    let registry = narrative_registry();
+
+    // Default settings accept and persist a 2000-character purpose (>500).
+    let purpose_2000 = "用".repeat(2000);
+    let reply_2000 = reply_with(vec![proposal(
+        "default_2k",
+        "默认两千字用途",
+        &purpose_2000,
+        "摘要",
+        &[alpha.id(), beta.id()],
+    )]);
+    let fake_2000 = Arc::new(FakeProvider::replying(&reply_2000));
+    let default_settings = default_narrative_settings(&registry);
+    let job = fixture.claim_with_key(alpha.id(), Some("purpose-default-2000"));
+    assert_eq!(
+        execute(
+            &fixture,
+            &job,
+            &registry,
+            &default_settings,
+            shared(&fake_2000),
+            false,
+        )
+        .expect("default 2000-char purpose completes"),
+        PipelineOutcome::Completed
+    );
+    let stored = fixture.narratives();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].purpose, purpose_2000);
+
+    // Lowering max_purpose_chars to 300 propagates to prompt/schema and rejects 301 chars.
+    let mut settings_300 = default_narrative_settings(&registry);
+    if let Some(stage) = settings_300
+        .stages
+        .iter_mut()
+        .find(|stage| stage.id == "narrative_update")
+    {
+        stage.options.insert(
+            "max_purpose_chars".to_owned(),
+            PipelineSettingValue::Number(300.0),
+        );
+    }
+    let reply_301 = reply_with(vec![proposal(
+        "cap_300",
+        "三百字上限",
+        &"p".repeat(301),
+        "摘要",
+        &[alpha.id(), beta.id()],
+    )]);
+    let fake_301 = Arc::new(FakeProvider::replying(&reply_301));
+    let job_301 = fixture.claim_with_key(alpha.id(), Some("purpose-custom-300-reject"));
+    let failure = execute(
+        &fixture,
+        &job_301,
+        &registry,
+        &settings_300,
+        shared(&fake_301),
+        false,
+    )
+    .expect_err("301-char purpose must be rejected when max_purpose_chars=300");
+    assert_eq!(failure.error.code(), ErrorCode::ValidationError);
+    assert!(!failure.retryable);
+    assert_eq!(
+        failure.error.message(),
+        "purpose must be at most 300 characters"
+    );
+    let calls_301 = fake_301.calls();
+    let system_301 = calls_301[0].messages[0]["content"]
+        .as_str()
+        .expect("system prompt");
+    assert!(system_301.contains("purpose at most 300"), "{system_301}");
+    let tools_301 = calls_301[0].tools.as_ref().expect("tool schema");
+    assert_eq!(
+        tools_301[0]["function"]["parameters"]["properties"]["narratives"]["items"]["properties"]
+            ["purpose"]["maxLength"],
+        json!(300)
+    );
+
+    // Raising max_purpose_chars to 3000 accepts and persists 2500 chars into SQLite.
+    let mut settings_3000 = default_narrative_settings(&registry);
+    if let Some(stage) = settings_3000
+        .stages
+        .iter_mut()
+        .find(|stage| stage.id == "narrative_update")
+    {
+        stage.options.insert(
+            "max_purpose_chars".to_owned(),
+            PipelineSettingValue::Number(3000.0),
+        );
+    }
+    let purpose_2500 = "拓".repeat(2500);
+    let reply_2500 = reply_with(vec![proposal(
+        "default_2k",
+        "三千字上限",
+        &purpose_2500,
+        "摘要",
+        &[alpha.id(), beta.id()],
+    )]);
+    let fake_2500 = Arc::new(FakeProvider::replying(&reply_2500));
+    let job_2500 = fixture.claim_with_key(alpha.id(), Some("purpose-custom-3000-accept"));
+    assert_eq!(
+        execute(
+            &fixture,
+            &job_2500,
+            &registry,
+            &settings_3000,
+            shared(&fake_2500),
+            false,
+        )
+        .expect("2500-char purpose completes when max_purpose_chars=3000"),
+        PipelineOutcome::Completed
+    );
+    let stored_after = fixture.narratives();
+    assert_eq!(stored_after.len(), 1);
+    assert_eq!(stored_after[0].purpose, purpose_2500);
+    let calls_2500 = fake_2500.calls();
+    let system_2500 = calls_2500[0].messages[0]["content"]
+        .as_str()
+        .expect("system prompt");
+    assert!(
+        system_2500.contains("purpose at most 3000"),
+        "{system_2500}"
+    );
+    let tools_2500 = calls_2500[0].tools.as_ref().expect("tool schema");
+    assert_eq!(
+        tools_2500[0]["function"]["parameters"]["properties"]["narratives"]["items"]["properties"]
+            ["purpose"]["maxLength"],
+        json!(3000)
+    );
 }
 
 #[test]

@@ -572,7 +572,12 @@ fn ensure_narratives_purpose_limit(transaction: &Transaction<'_>) -> Result<()> 
         .map_err(|error| storage("failed to read narrative_items foreign key check", &error))?;
     if rows
         .next()
-        .map_err(|error| storage("failed to inspect narrative_items foreign key check", &error))?
+        .map_err(|error| {
+            storage(
+                "failed to inspect narrative_items foreign key check",
+                &error,
+            )
+        })?
         .is_some()
     {
         return Err(IwError::new(

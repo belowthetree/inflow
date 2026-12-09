@@ -69,7 +69,7 @@ iw-domain ← iw-storage ← iw-jobs / iw-rag ← iw-pipeline ← iw-core ← de
 | ---: | --- | --- | --- |
 | 10 | `semantic_classification` | Agent 阅读当前标题/正文，产出一个分类和标签 | `enabled`、`max_tags=8`、`allow_cloud=false` |
 | 20 | `relation_build` | 以最新分类/标签重建该条目的无向关联 | `enabled`、`min_score=0.4`、`max_candidates=50` |
-| 30 | `narrative_update` | 对受影响关联组件生成/合并多个叙事 | `enabled`、`max_narratives=4`、`max_items=12`、`allow_cloud=false` |
+| 30 | `narrative_update` | 对受影响关联组件生成/合并多个叙事 | `enabled`、`max_narratives=4`、`max_items=12`、`max_purpose_chars=2000`（100–10000）、`allow_cloud=true` |
 
 新增工序的步骤只有：实现 `PipelineStage`、声明 `StageDefinition`、在默认 registry 注册、为其选项增加声明/校验。执行器、重试、日志、详情 DTO 和设置分组自动复用；不允许新增工序悄悄获得额外权限。
 
@@ -388,7 +388,7 @@ cd src-tauri; cargo test
 ### 12.1 用户已确认的契约
 
 - `narrative_update` 只暴露唯一 `submit_narratives` 工具，调用 `provider.chat(messages, Some([tool]))`；系统提示要求恰好调用一次，不再接受 `ChatReply.text` 中的 JSON。
-- 工具参数顶层为闭合对象 `{narratives: [...]}`，每个叙事也是闭合对象，五字段 `purpose_key/title/purpose/summary/item_ids` 全 required。`purpose_key≤100`、`title≤200`（非空）、`purpose≤500`（非空）、`summary≤2000`（字段必须存在但允许空串）；`item_ids` 为唯一 UUID 数组。
+- 工具参数顶层为闭合对象 `{narratives: [...]}`，每个叙事也是闭合对象，五字段 `purpose_key/title/purpose/summary/item_ids` 全 required。`purpose_key≤100`、`title≤200`（非空）、`purpose` 字符上限由工序选项 `max_purpose_chars` 控制（默认 `2000`，可配 `100–10000`，非空；SQLite schema v11 将 `narratives.purpose` `CHECK` 放宽至 `10000`）、`summary≤2000`（字段必须存在但允许空串）；`item_ids` 为唯一 UUID 数组。
 - 普通组件：`narratives.maxItems=实际 max_narratives`，不设置 `minItems`（保留空数组语义）；`item_ids.minItems=2`、`maxItems=实际 max_items`。孤立组件：`narratives.minItems=maxItems=1`，`item_ids.minItems=maxItems=1`。
 - `purpose_key` 不增加正则限制，继续由核心 trim、小写化并把 Unicode 空白规范为下划线。Schema 只是模型声明，现有 ID 集合、成员数、长度、重复 ID、revision/快照与 reconciliation 校验仍是最终权威。
 - 无工具调用（包括合法文本 JSON）为可重试 `invalid_json`；多个或错误名称调用为 `validation_error(field=tool_calls)`；只有唯一同名 `ToolCall.arguments` 进入原 Proposal 校验。模型文本和参数不进入日志。

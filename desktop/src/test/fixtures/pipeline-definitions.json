@@ -103,6 +103,15 @@
         "max": 50.0
       },
       {
+        "key": "max_purpose_chars",
+        "label": "叙事用途字数上限",
+        "description": "单条叙事用途（purpose）允许的最大字符数，同时用于提示词、工具约束和结果校验。",
+        "kind": "integer",
+        "default": 2000.0,
+        "min": 100.0,
+        "max": 10000.0
+      },
+      {
         "key": "allow_cloud",
         "label": "允许云端模型",
         "description": "默认允许云端模型；目标与每条参考信息仍须独立允许云端处理，secret 内容永不发送。",

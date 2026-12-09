@@ -132,6 +132,10 @@ fn defaults_enable_every_builtin_stage_with_definition_defaults() {
         &PipelineSettingValue::Number(12.0)
     );
     assert_eq!(
+        option(&settings, "narrative_update", "max_purpose_chars"),
+        &PipelineSettingValue::Number(2000.0)
+    );
+    assert_eq!(
         option(&settings, "narrative_update", "allow_cloud"),
         &PipelineSettingValue::Bool(true)
     );
@@ -360,6 +364,39 @@ fn invalid_settings_are_rejected() {
                 );
             }),
         ),
+        (
+            "max_purpose_chars below minimum",
+            mutate(&base, |settings| {
+                replace_option(
+                    settings,
+                    "narrative_update",
+                    "max_purpose_chars",
+                    PipelineSettingValue::Number(99.0),
+                );
+            }),
+        ),
+        (
+            "max_purpose_chars above maximum",
+            mutate(&base, |settings| {
+                replace_option(
+                    settings,
+                    "narrative_update",
+                    "max_purpose_chars",
+                    PipelineSettingValue::Number(10001.0),
+                );
+            }),
+        ),
+        (
+            "fractional max_purpose_chars",
+            mutate(&base, |settings| {
+                replace_option(
+                    settings,
+                    "narrative_update",
+                    "max_purpose_chars",
+                    PipelineSettingValue::Number(2000.5),
+                );
+            }),
+        ),
     ];
 
     for (label, settings) in cases {
@@ -505,6 +542,29 @@ fn missing_option_is_filled_from_the_definition_default() {
         option(&validated, "relation_build", "min_score"),
         &PipelineSettingValue::Number(0.4)
     );
+}
+
+#[test]
+fn stored_payload_missing_max_purpose_chars_loads_with_default_2000() {
+    let (dir, _path, db) = fixture();
+    let definitions = builtin_definitions();
+    let older = mutate(&default_settings(&definitions), |settings| {
+        stage_setting_mut(settings, "narrative_update")
+            .options
+            .remove("max_purpose_chars");
+    });
+    let encoded = serde_json::to_string(&older).expect("encode older options payload");
+    raw_write(&db, &encoded);
+
+    let loaded = load_settings(&db, &definitions).expect("load payload missing new option");
+    assert!(loaded.enabled);
+    assert!(stage_setting(&loaded, "narrative_update").enabled);
+    assert_eq!(
+        option(&loaded, "narrative_update", "max_purpose_chars"),
+        &PipelineSettingValue::Number(2000.0)
+    );
+    drop(db);
+    drop(dir);
 }
 
 #[test]

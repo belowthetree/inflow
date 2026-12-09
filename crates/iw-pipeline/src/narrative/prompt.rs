@@ -31,20 +31,21 @@ pub(super) fn narrative_messages(
     component: &PlannedComponent,
     max_narratives: usize,
     max_items: usize,
+    max_purpose_chars: usize,
 ) -> Vec<JsonMap> {
     let system = if component.standalone {
         format!(
             "{SYSTEM_PROMPT} Call submit_narratives with exactly 1 narrative, and never 2 or \
              more. That narrative must reference exactly the single item id {target} that appears \
              in the input and must not reference any other item id. purpose_key is at most 100 \
-             characters, title at most 200, purpose at most 500 and summary at most 2000."
+             characters, title at most 200, purpose at most {max_purpose_chars} and summary at most 2000."
         )
     } else {
         format!(
             "{SYSTEM_PROMPT} Call submit_narratives with at most {max_narratives} narratives. \
              Each narrative must reference between 2 and {max_items} item ids from the input; \
-             purpose_key is at most 100 characters, title at most 200, purpose at most 500 and \
-             summary at most 2000."
+             purpose_key is at most 100 characters, title at most 200, purpose at most \
+             {max_purpose_chars} and summary at most 2000."
         )
     };
     let items: Vec<Value> = component

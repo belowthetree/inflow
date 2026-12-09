@@ -29,11 +29,11 @@ use super::prompt::narrative_messages;
 use super::reconcile::{reconcile, CommitDecision, NarrativeReport, NarrativeSummary};
 use super::tool::{submission_arguments, submit_narratives_tool};
 use super::{
-    DEFAULT_MAX_ITEMS, DEFAULT_MAX_NARRATIVES, MAX_ITEMS_OPTION, MAX_MODEL_CHARS,
-    MAX_NARRATIVES_OPTION, MAX_PROVIDER_ID_CHARS, MIN_ITEMS_OPTION, ORIGIN_AGENT,
-    OUTCOME_NO_RELATIONS, OUTCOME_SKIPPED, OUTCOME_UNCHANGED, OUTCOME_UPDATED,
-    REASON_CLOUD_POLICY_DENIED, REASON_MODEL_UNAVAILABLE, REASON_SUPERSEDED, RELATION_STAGE_ID,
-    STATUS_STALE,
+    DEFAULT_MAX_ITEMS, DEFAULT_MAX_NARRATIVES, DEFAULT_MAX_PURPOSE_CHARS, MAX_ITEMS_OPTION,
+    MAX_MODEL_CHARS, MAX_NARRATIVES_OPTION, MAX_PROVIDER_ID_CHARS, MAX_PURPOSE_CHARS_OPTION,
+    MIN_ITEMS_OPTION, MIN_PURPOSE_CHARS_OPTION, ORIGIN_AGENT, OUTCOME_NO_RELATIONS,
+    OUTCOME_SKIPPED, OUTCOME_UNCHANGED, OUTCOME_UPDATED, REASON_CLOUD_POLICY_DENIED,
+    REASON_MODEL_UNAVAILABLE, REASON_SUPERSEDED, RELATION_STAGE_ID, STATUS_STALE,
 };
 
 /// `narrative_update` pipeline stage implementation.
@@ -85,6 +85,7 @@ impl PipelineStage for NarrativeUpdateStage {
         let input_revision = context.input_revision;
         let max_narratives = max_narratives(context.settings).map_err(StageFailure::fatal)?;
         let max_items = max_items(context.settings).map_err(StageFailure::fatal)?;
+        let max_purpose_chars = max_purpose_chars(context.settings).map_err(StageFailure::fatal)?;
         let allow_cloud = allow_cloud(context.settings);
         let db = context.db;
 
@@ -261,12 +262,21 @@ impl PipelineStage for NarrativeUpdateStage {
             } else {
                 max_narratives
             };
-            let messages =
-                narrative_messages(&plan.target, component, component_narratives, max_items);
+            let messages = narrative_messages(
+                &plan.target,
+                component,
+                component_narratives,
+                max_items,
+                max_purpose_chars,
+            );
             // The narrative stage exposes exactly one controlled submission
             // tool; the model text is never parsed.
-            let tool =
-                submit_narratives_tool(component_narratives, max_items, component.standalone);
+            let tool = submit_narratives_tool(
+                component_narratives,
+                max_items,
+                max_purpose_chars,
+                component.standalone,
+            );
             let reply = match provider.chat_with_required_tool(&messages, &tool) {
                 Ok(reply) => reply,
                 Err(error) => {
@@ -294,6 +304,7 @@ impl PipelineStage for NarrativeUpdateStage {
                     &component.prompt_item_ids,
                     component_narratives,
                     max_items,
+                    max_purpose_chars,
                 )
             }) {
                 Ok(drafts) => drafts,
@@ -736,6 +747,28 @@ fn max_items(settings: &crate::contracts::PipelineStageSetting) -> Result<usize>
         return Err(IwError::validation(
             "max_items",
             "max_items must be an integer between 2 and 50",
+        ));
+    }
+    Ok(*number as usize)
+}
+
+fn max_purpose_chars(settings: &crate::contracts::PipelineStageSetting) -> Result<usize> {
+    let Some(value) = settings.options.get("max_purpose_chars") else {
+        return Ok(DEFAULT_MAX_PURPOSE_CHARS);
+    };
+    let PipelineSettingValue::Number(number) = value else {
+        return Err(IwError::validation(
+            "max_purpose_chars",
+            "max_purpose_chars must be an integer between 100 and 10000",
+        ));
+    };
+    if !number.is_finite()
+        || number.fract() != 0.0
+        || !(MIN_PURPOSE_CHARS_OPTION..=MAX_PURPOSE_CHARS_OPTION).contains(number)
+    {
+        return Err(IwError::validation(
+            "max_purpose_chars",
+            "max_purpose_chars must be an integer between 100 and 10000",
         ));
     }
     Ok(*number as usize)
