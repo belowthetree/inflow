@@ -4,7 +4,7 @@ Windows 优先、本地优先的信息管家。核心已全量 Rust 化：Cargo 
 
 > **当前开发状态（2026-12-09）**：主窗口为 **Search-First 搜索工作台**（居中搜索框、实时本地 FTS + 向量混合检索与实体语义直达、Enter 触发 Perplexity 风格 Agent 深度推荐与双轨富图文呈现；左侧可折叠搜索历史抽屉；居中多格式受控详情模态窗与 `iw-asset://` 缩略图/音视频 Range/PDF/3D 模型快照预览及单条监控开关；全局快捷键 `Alt+Space` 独立快速搜索浮窗；文件夹原址拖入、两级分析与搜索卡片内联子项展开）。存储已升至 **schema v10**（v9 新增 `item_snapshots`，v10 新增 `watch_targets`），已落地**外部文件/文件夹实时监控与节能自动重分析引擎**（`notify 8` 句柄合并、L1–L4 五级漏斗、动态 `powrprof.dll` 原生电源与休眠唤醒回调、Win32 EcoQoS、OneDrive 占位符防误水合、`WorkerWakeup` 事件唤醒消除 500ms 空闲轮询与设置第 9 分区「监控与节能」）及全纯 Safe Rust **3D 模型解析与视觉快照**（`.fbx`/`.glb`/`.gltf`/`.obj`/`.stl`/`.3mf`）；桌面契约为 **90 command（82 数据 + 8 纯窗口）**与 **145 个 ts-rs 生成文件**。本次外部监控与节能改动已通过 `iw-domain` **146 passed**、`iw-storage` **225 passed**、`iw-jobs` **72 passed**、`iw-parsing` 纯 Rust **237 passed**、`iw-core` 监控/导出/契约回归 **27 passed / 1 ignored**（含真实文件系统 live 监控 `tests/watch.rs` 6/6）、桌面 Rust **44 passed**、前端 **39 文件 / 427 passed** + `typecheck` + `vite build`。2026-12-09 本轮搜索卡片模态详情与文件夹展开验证：`iw-storage` **226 passed**、核心 folders **2 passed / 1 ignored**、前端 **41 文件 / 459 passed** + typecheck + build。本轮新增模型思考强度、叙事/文件夹工具分析与正式中文工序名：`iw-rag` **253 passed**、`iw-pipeline` **171 passed**、core RAG **19 passed**、pipeline 内联 **13 passed**、前端 **41 文件 / 464 passed** + typecheck + build。失败断言与 MCP async 阻塞边界已修复，最终 workspace **127 suites / 2099 passed / 0 failed / 5 ignored**、core **322 passed / 0 failed / 5 ignored**、CLI/MCP **69 passed**、桌面 Rust **45 passed**；真实 OpenCode Go/DeepSeek 的隔离 `high` 档位 CLI/MCP 叙事/文件夹工具、五工序与 LLM 问答通过（零重试，MCP 2 条引用、stderr clean）；`max` 普通/多条目叙事工具及文件夹五工序也成功，但 MCP 笔记持续 provider error，未记为全量通过，`max` 工具参数与网关稳定性风险保留；真实 Windows WebView2 及电池/省电/休眠唤醒硬件切换待实机验收。
 
-文档入口：[`docs/README.md`](docs/README.md)（模块索引、设计/契约）。总方案见 [`docs/information-butler-design.md`](docs/information-butler-design.md)，桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
+文档入口：[`docs/README.md`](docs/README.md)（模块索引与开发指引），桌面契约见 [`docs/desktop-contract.md`](docs/desktop-contract.md)，界面设计规范见 [`docs/ui-design-spec.md`](docs/ui-design-spec.md)，桌面界面见 [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md)，CLI/MCP 见 [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md)。
 
 ## 当前可用能力
 
@@ -122,7 +122,8 @@ crates/
   iw-testkit/   # 临时数据目录与测试辅助
 desktop/        # Tauri 2 + React + TypeScript；src-tauri 是独立 Cargo workspace
   src/bridge/generated/  # iw-core 经 ts-rs 生成的 TS 类型（禁止手改）
-docs/           # 模块文档、设计/契约、审查记录
+.agents/skills/# 界面 / 功能 / 架构开发指引技能（ui-dev / feature-dev / arch-dev）
+docs/           # 模块文档、桌面契约与视觉规范
 scripts/        # Rust 门禁（check.ps1 / check.cmd）+ 打包资源准备（prepare-tauri-bundle.ps1）
 run.bat         # 开发入口（app/browser/check/build）
 ```

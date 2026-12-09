@@ -1,6 +1,5 @@
 # Rust 解析与分类（M3 `iw-parsing`）
 
-> 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §7（可扩展解析与信息收入）
 > 覆盖代码：`crates/iw-parsing/`
 > 状态：**M3 已交付；2026-12-08 落地 3D 模型解析与视觉快照、外部变动增量重解析优化与条目手动重新分析支持**（`builtin.model_3d/1`，11 个内置解析插件 + 12 字段解析设置；`ParseHandler` 支持多版本最新资产读取、用户分类/标签保留、`content_hash` + `watch_settings.auto_pipeline_mode` 自动监控门控，以及 `parse_document:reanalyze:*` 手动重解析时在提交事务内原子推进 revision 并跳过短路直接补排嵌入与流水线；`folder.rs` 支持前置元数据指纹短路、未变采样文件摘录复用，以及 `analyze_folder:reanalyze:*` 在目录未变动时仍补排嵌入与流水线）。解析器、规则分类仍保留为离线基线，Agent 分类与关联/叙事见 [`rust-pipeline.md`](rust-pipeline.md)。
 

@@ -1,7 +1,6 @@
 # 模块：CLI 与 MCP（iw-cli）
 
 > 代码位置：`crates/iw-cli/`（二进制 `infoworld`）
-> 相关设计：[`../rag-agent-mcp-design.md`](../rag-agent-mcp-design.md)（MCP 工具与能力开关）
 > 状态：**M7 已交付（2026-11-29）**；M8 删除 Python 实现后，本文件取代原 Python `cli.md` / `mcp.md` 作为当前状态。
 
 ## 职责与边界

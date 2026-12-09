@@ -1,6 +1,5 @@
 # Rust 后台任务（M2 `iw-jobs`）
 
-> 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §12（后台任务系统）
 > 覆盖代码：`crates/iw-jobs/`
 > 状态：**M2 队列已交付；2026-12-08 落地事件驱动唤醒与节能执行钩子**（`WorkerWakeup` + `JobExecutionHook` + 30s 自适应空闲休眠，消除 500ms 空闲轮询）。core 每 pass 注册全部七类 handler；流水线工序的独立结果/日志见 [`rust-pipeline.md`](rust-pipeline.md)。
 

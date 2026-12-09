@@ -1,6 +1,6 @@
 ---
 name: dev
-description: InfoWorld 功能开发流程。开发、修复或调整本仓库功能时使用：先按模块文档与设计文档索引阅读 docs/，再规划任务、委派子代理实现，主代理审查、跑测试，收工时更新对应模块文档。
+description: InfoWorld 功能开发流程。开发、修复或调整本仓库功能时使用：先按模块文档与开发指引（.agents/skills/）阅读 docs/，再规划任务、委派子代理实现，主代理审查、跑测试，收工时更新对应模块文档。
 whenToUse: 需要在本仓库新增功能、修复缺陷、修改架构，或改动 Rust 核心 crate、桌面契约、RAG/Agent、桌面 React 界面、Tauri/Rust 桥接层时。
 user-invocable: true
 ---
@@ -11,11 +11,16 @@ user-invocable: true
 
 项目速览：核心为 Cargo workspace（`crates/iw-*`，SQLite/FTS5/向量/解析/RAG/Agent/记忆 + `iw-cli`），`desktop/` 为 Tauri 2 + React + TypeScript，桌面进程内直接使用 `iw-core`；**仓库已无 Python 运行时、sidecar 或命名管道**。所有写入必须走 `iw-core` facade，CLI/MCP/桌面都复用同一核心。
 
-文档约定：**当前状态按模块一个文件**（`docs/modules/*.md`），设计/契约文档解释原理与跨层契约。历史审查记录、Python 归档模块文档、已废弃契约与迭代计划已于 2026-12-03 删除。每次收工都要改对应模块文档，不要只在对话里说明。
+文档约定：**当前状态按模块一个文件**（`docs/modules/*.md`），跨端契约与视觉规范分别保留在 `docs/desktop-contract.md` 与 `docs/ui-design-spec.md`。历史审查记录、Python 归档文档、已废弃契约与临时设计方案文档已清理。每次收工都要改对应模块文档，不要只在对话里说明。
+
+按改动类型优先加载 `.agents/skills/` 下的专项技能：
+- 界面开发：`ui-dev`（`.agents/skills/ui-dev/SKILL.md`）
+- 功能开发：`feature-dev`（`.agents/skills/feature-dev/SKILL.md`）
+- 架构开发：`arch-dev`（`.agents/skills/arch-dev/SKILL.md`）
 
 ## 1. 读文档（开工前必做）
 
-读取顺序：先 `docs/README.md`（总索引与更新规则）→ 再本模块的 `docs/modules/<模块>.md`（当前真实状态、不变量、已知限制）→ 最后按需读设计/契约文档中的相关小节。路径相对仓库根目录；文档较长时先按标题 `grep` 定位，再用 `read` 的 `offset/limit` 读相关小节，不要整篇塞进上下文。
+读取顺序：先 `docs/README.md`（总索引与更新规则）→ 再本模块的 `docs/modules/<模块>.md`（当前真实状态、不变量、已知限制）→ 最后按需读契约/规范文档中的相关小节。路径相对仓库根目录；文档较长时先按标题 `grep` 定位，再用 `read` 的 `offset/limit` 读相关小节，不要整篇塞进上下文。
 
 模块文档索引（改哪个模块就读哪份，跨模块改动读多份）：
 
@@ -34,25 +39,14 @@ user-invocable: true
 | 桌面界面 | `docs/modules/desktop-ui.md` | `desktop/src/` |
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
 
-历史 Python 模块文档、历轮审查记录（`docs/implementation-review*.md`）、旧 IPC 契约与迭代计划已删除；需要历史背景时看模块文档的「变更记录」与 Git 历史，不要引用已不存在的文件。
+历史 Python 模块文档、历轮审查记录、旧 IPC 契约及临时/迭代设计方案文档已删除；需要历史背景时看模块文档的「变更记录」与 Git 历史，不要引用已不存在的文件。
 
-设计与契约文档（只在需要背景、契约细节或历史决策时读）：
+保留的跨层契约与规范文档：
 
 | 文档 | 内容 | 什么时候读 |
 | --- | --- | --- |
-| `docs/semantic-layer-and-validation-design.md` | **设计提案（实施中）**：agent 语义层、多轮上下文、记忆闭环、敏感信息、语义关联与排序、桌面入口、规模化；含三类验证设计与任务卡 | 改 agent 工具、检索排序、记忆、敏感信息或验证基建时 |
-| `docs/information-butler-design.md` | 总体方案：产品范围、总体架构、存储模型、解析、RAG、Agent/MCP、安全、性能、测试与里程碑 | 跨模块改动、确认产品边界与数据模型时 |
-| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 51 个 command（49 数据 + 2 窗口）、ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
-| `docs/rag-agent-mcp-design.md` | 迭代 3：schema v3、模块边界、检索/向量/hybrid/chat/agent 固定接口、验收与落地记录 | 改检索、Embedding、问答、Agent 工具、MCP 时 |
-| `docs/agent-streaming-design.md` | Agent 流式回答：`agent_start`/`agent_events`/`agent_cancel` 契约与 Python/Rust/React 分层 | 改流式回复、停止生成时 |
-| `docs/agent-history-design.md` | 历史会话：schema v4、会话列表/详情契约与分层实现 | 改会话持久化、历史列表、切换继续时 |
-| `docs/ui-provider-storage-redesign.md` | 界面结构、数据目录解析与启动顺序、提供商与秘密边界、Agent 桥接契约 | 改桌面布局、设置页、数据目录时 |
-| `docs/ui-multi-provider-design.md` | 多提供商模型设置：`rag_settings` v2、独立密钥存储、RPC 契约、分层实现 | 改模型提供商卡片、密钥、模型行时 |
-| `docs/ui-design-spec.md` | **已确认设计方案（待实施）**：界面「晨雾 / 石墨」设计规范（配色变量、字体、圆角、阴影、动效、主页组件规范、落地步骤） | 改桌面界面样式、主题变量、图标配色时 |
-| `docs/ui-model-discovery.md` | 在线模型发现、启用列表、连接测试，OpenCode Go 端点与 HTTP 传输 | 改「获取模型」「测试连接」或端点选择时 |
-| `docs/pipeline-narrative-design.md` | 任务流水线实施契约：可扩展工序、Agent 分类/标签、动态关联、多对多叙事、设置与任务详情 | 改流水线工序、关联、叙事或流水线设置时 |
-| `docs/persistent-memory-design.md` | 持久记忆设计：数据组成、完成度与高频需求；目标核心 schema v5 + jobs schema v2 + `memory_settings` | 规划记忆、统计或完成度相关功能时 |
-| `docs/persistent-memory-implementation.md` | 持久记忆本轮实施契约：交付边界、文件所有权、模块接口、固定 API/DTO 与参数白名单 | 修改记忆模块、API/IPC 契约或排查集成问题时 |
+| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 90 个 command（82 数据 + 8 纯窗口）、`iw-asset://` 协议、145 个 ts-rs 生成类型、`IwError` 映射与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
+| `docs/ui-design-spec.md` | **已实施（2026-12-06）**：界面「晨雾 / 石墨」设计规范（配色变量、字体、圆角、阴影、动效、主页组件规范） | 改桌面界面样式、主题变量、图标配色时 |
 
 规则：模块文档与代码冲突时以代码和测试为准，并当场修正模块文档；本轮新增的契约、实现说明和已知限制写进模块文档，跨层契约变化同步更新 `docs/desktop-contract.md`。
 
@@ -142,11 +136,11 @@ cargo test
    ```
 
 4. 同步外围文档：
-   - 公共契约（Tauri command、DTO、schema 迁移、设置版本）变更：更新 `docs/desktop-contract.md` 与对应设计文档；
+   - 公共契约（Tauri command、DTO、schema 迁移、设置版本）变更：更新 `docs/desktop-contract.md`；
    - 能力变化：更新 `README.md` 的「当前可用能力」与相关示例命令；
-   - 大轮次或跨模块交付：把关键决策、契约变化与已知限制写进对应模块文档与设计文档，并在 `docs/README.md` 的「当前状态」更新能力与门禁数字；不再另写审查记录。
-5. 新增模块时：按既有结构新建 `docs/modules/<slug>.md`（职责与边界、关键文件、当前实现、不变量与安全约束、已知限制、测试、变更记录），更新 `docs/README.md` 的模块索引，并同步更新本技能第 1 节的模块文档索引。
-6. 模块文档只描述当前真实状态，历史过程放「变更记录」一行带过；设计/契约文档里的历史小节只追加、不重写。
+   - 大轮次或跨模块交付：把关键决策、契约变化与已知限制写进对应模块文档与 `docs/desktop-contract.md`，并在 `docs/README.md` 的「当前状态」更新能力与门禁数字；不再另写审查记录。
+5. 新增模块时：按既有结构新建 `docs/modules/<slug>.md`（职责与边界、关键文件、当前实现、不变量与安全约束、已知限制、测试、变更记录），更新 `docs/README.md` 的模块索引，并同步更新 `.agents/skills/feature-dev/SKILL.md` 与本技能第 1 节的模块文档索引。
+6. 模块文档只描述当前真实状态，历史过程放「变更记录」一行带过。
 
 ## 收尾
 

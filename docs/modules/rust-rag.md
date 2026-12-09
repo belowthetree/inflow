@@ -1,6 +1,5 @@
 # Rust RAG 与模型接入（M4 `iw-rag`）
 
-> 相关设计：[`../rag-agent-mcp-design.md`](../rag-agent-mcp-design.md)、[`../ui-multi-provider-design.md`](../ui-multi-provider-design.md)、[`../ui-model-discovery.md`](../ui-model-discovery.md)
 > 覆盖代码：`crates/iw-rag/`
 > 状态：**已交付（2026-11-29，M4 T0–T8 全部通过）**
 

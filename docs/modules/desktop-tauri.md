@@ -1,7 +1,7 @@
 # 模块：桌面桥接（desktop-tauri）
 
 > 代码位置：`desktop/src-tauri/src/`
-> 当前契约：[`../desktop-contract.md`](../desktop-contract.md)；界面与提供商设计见 [`../ui-provider-storage-redesign.md`](../ui-provider-storage-redesign.md)
+> 当前契约：[`../desktop-contract.md`](../desktop-contract.md)
 > 状态：**桌面 82 个数据 command + 8 个纯窗口 command（共 90 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-08）**；`commands/library.rs` 新增条目手动重新分析命令 `reanalyze_item`，同步 **145 个** ts-rs 生成类型（含 `ReanalyzeItemResult`）。
 
 ## 职责与边界

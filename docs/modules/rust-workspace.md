@@ -1,6 +1,5 @@
 # Rust 工作区（M0 基础设施）
 
-> 相关设计：[`../information-butler-design.md`](../information-butler-design.md)
 > 覆盖代码：`Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`run.bat`、`scripts/check.ps1`、`scripts/check.cmd`、`.gitignore`、`crates/iw-domain/`、`crates/iw-testkit/`
 > 状态：**M0–M7 已交付；M8 T1 Python 清理已交付并通过主代理复核（2026-11-29）**：Python `src/`/`tests/`/`pyproject.toml` 与 `spikes/` 已删除，`run.bat` 改为 Rust/Node 开发入口；M8 T3 最终门禁复跑全绿。存储见 [`rust-storage.md`](rust-storage.md)，facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)，CLI/MCP 见 [`rust-cli.md`](rust-cli.md)。
 

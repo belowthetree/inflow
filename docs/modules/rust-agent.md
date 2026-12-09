@@ -1,6 +1,5 @@
 # Rust Agent 编排与流式（M5 `iw-agent`）
 
-> 相关设计：[`../rag-agent-mcp-design.md`](../rag-agent-mcp-design.md)、[`../agent-streaming-design.md`](../agent-streaming-design.md)、[`../agent-history-design.md`](../agent-history-design.md)
 > 覆盖代码：`crates/iw-agent/`
 > 状态：**已交付；2026-12-05 扩展双轨富呈现支持**（`EventType::Presentation`、`PresentationPort`、`ui_present` / `ui_render_widget` 只读呈现工具及 `agent_messages.presentation_json` 持久化）。桌面/CLI/MCP 已接入（桌面经 `agent_start` + 游标 `agent_events` 轮询）。
 

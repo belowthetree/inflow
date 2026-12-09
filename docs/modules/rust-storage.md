@@ -1,6 +1,5 @@
 # 存储层（Rust `iw-storage`）
 
-> 相关设计：[`../information-butler-design.md`](../information-butler-design.md) §6（信息存储设计）
 > 覆盖代码：`crates/iw-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/iw-domain/src/models.rs`、`crates/iw-domain/src/retrieval.rs`
 > 状态：**schema v10 已交付（2026-12-08）**。在 v9（`item_snapshots`）之上新增 `watch_targets` 表（持久化外部文件/文件夹监控模式、驱动器类型、健康状态、元数据/指纹缓存、热点冷却与 `dirty_while_running` 标志，随 `items` 级联删除）及零磁盘 I/O 的 v9 → v10 幂等迁移回填，并新增 `src/watch.rs` 仓储与批量水合查询；v9 及更早的不变量不变。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 

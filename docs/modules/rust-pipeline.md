@@ -1,6 +1,5 @@
 # Rust 任务流水线、关联与叙事（`iw-pipeline`）
 
-> 对应方案：[`../pipeline-narrative-design.md`](../pipeline-narrative-design.md)
 > 覆盖代码：`crates/iw-pipeline/`；schema 位于 `iw-storage`，核心组合见 [`rust-core.md`](rust-core.md)。
 > 状态：核心与内建工序已实施并通过自动化测试；新增 `semantic_index` 实体向量工序；真实模型质量与大规模图性能未验证。
 
