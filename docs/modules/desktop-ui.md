@@ -141,17 +141,18 @@
 ### 搜索结果键盘导航（2026-12-08）
 
 - 输入框按**无修饰键 Tab** 把焦点移入搜索结果（`SearchHeroBar.onFocusResults` → `SearchResultFeed.focusResultNavigation`）：优先当前键盘游标，没有游标取第一条。没有可聚焦的结果时（无结果、结果区未渲染、筛选/收入弹层展开、浮窗处于条目详情视图、输入法合成态）返回 `false`，保持浏览器原生焦点顺序；Shift+Tab 与带 Ctrl/Alt/Meta 的 Tab 不拦截。
-- 结果区采用真实 DOM 焦点 + roving tabindex：导航序列按 DOM 顺序（`auto` 视图的媒体带瓦片在前，结果卡在后），只有游标项 `tabIndex=0` 并带 `aria-current="true"`，其余为 `-1`；卡片主按钮获得焦点时同步游标。
-- 焦点在结果区内时：`↑` / `↓` 循环切换游标（末条按 ↓ 回首条、首条按 ↑ 去末条），`Home` / `End` 跳首末条，带 Ctrl/Meta/Alt 的方向键不拦截；`Enter` / `Space` 走主按钮原生行为（普通条目在主窗口开居中详情模态窗、浮窗开内联详情；文件夹切换匹配子项展开），`Tab` / `Shift+Tab` 保持原生顺序。独立详情/重分析按钮不进入方向键游标序列。
+- 结果区采用真实 DOM 焦点 + roving tabindex：导航序列按 DOM 顺序（`auto` 视图的媒体带瓦片在前，结果卡在后），只有游标项 `tabIndex=0`、其余为 `-1`；卡片主按钮获得焦点时同步游标。roving 入口与选中态分开（2026-12-10）：没有游标时第一条只是 Tab 入口，`aria-current="true"` 与选中态高亮只跟随真实游标。
+- 焦点在结果区内时：`↑` / `↓` 切换游标且到首末条停住（不循环；2026-12-10 起末条按 ↓ 不再回首条、首条按 ↑ 不再去末条），`Home` / `End` 跳首末条，带 Ctrl/Meta/Alt 的方向键不拦截；`Enter` / `Space` 走主按钮原生行为（普通条目在主窗口开居中详情模态窗、浮窗开内联详情；文件夹切换匹配子项展开），`Tab` / `Shift+Tab` 保持原生顺序。独立详情/重分析按钮不进入方向键游标序列。
 - 游标状态 `activeHitId` 放在 `useSearchWorkspace`（主窗口与浮窗共享）：改写查询、回到主页、恢复历史、接收浮窗移交时清空；值不在当前 `hits` 里时对外为 `null`。`SearchResultFeed` 另对自身导航序列校验一次，失效游标回退到第一条。
 - 焦点恢复：结果刷新或视图切换让游标节点卸载、焦点落回 `body` 时重新聚焦游标卡；结果被清空则回退到搜索框。
-- 样式：`.hit-card:focus-within` 整卡焦点环（主按钮自身 outline 会被卡片 `overflow: hidden` 裁掉）与 `.auto-media-tile:focus-visible` 焦点环，只用现有主题变量，与 `.is-selected`（详情已打开）区分。
+- 样式：游标卡/瓦片常驻选中态 `.hit-card.is-active`、`.auto-media-tile.is-active`（规范 §1.4：浅底 `--accent-soft` + 细描边 `--accent-line` + 墨色字，焦点离开结果区仍保留），与 `.is-selected`（详情已打开）区分；焦点落在非游标卡片内时用 `.hit-card:focus-within:not(.is-active)` 整卡焦点环（主按钮自身 outline 会被卡片 `overflow: hidden` 裁掉），非游标瓦片用 `.auto-media-tile:focus-visible:not(.is-active)`。只用现有主题变量。
 
 ### 文件夹结果卡展开与详情按钮（2026-12-09）
 
 - `SearchResultFeed` 新增可选 `bridge` / `onOpenDetails` / `onFolderExpanded`；主窗口与快速搜索浮窗都传桥接。每张 `HitPresenterCard` 页脚常驻「查看详情」按钮，与主按钮、分类/标签和重新分析按钮为兄弟节点，不嵌套 `<button>`，也不进入 `data-hit-nav` 方向键序列。
 - 文件夹主按钮点击或选中后 Enter/Space 切换单展开状态，`aria-expanded`/`aria-controls` 指向展开区；展开只回调 `onFolderExpanded` 记录历史，不调用 `onSelectHit`，文件夹「查看详情」仍打开完整详情。查询变化、文件夹从 hits 消失或桥接移除会收起，再点击已展开卡片则收起且不重复记历史。
 - `FolderHitChildren` 以当前 query 调用 `listFolderEntries({ itemId, search, limit:12, sort:"importance" })`，不传 `parentPath`，在整份最新快照匹配名称、相对路径和已抽样摘录；展示加载、错误重试、空态、文件/目录类型、相对路径和最多 120 字摘要。超过 12 项明示总数，请求序号与卸载失效防止迟到响应串入新查询。
+- 展开后焦点移入子项（2026-12-10）：子项行 `tabIndex=-1`（不进 Tab 顺序）并带 `data-folder-child`，展开区带 `data-folder-children`；`FolderHitChildren` 在加载结束（成功 / 空 / 错误）时回调 `onSettled`，结果流在焦点仍停在卡片主按钮上时把焦点落到第一个子项，空态 / 错误态或加载期间焦点已移走则不抢焦点。展开区内 `↑` / `↓` 在子项间移动且不循环，末项按 ↓ 停住、首项按 ↑ 回到卡片主按钮，`Home` / `End` 跳首尾子项；子项内方向键不移动结果卡游标，子项仍只展示、无打开动作。
 - 卡片与展开区包在 `.hit-card-wrap`，列表/网格/画廊中都紧跟对应卡片下方且导航顺序不变。快速搜索浮窗复用展开交互，但普通条目与详情按钮仍使用既有浮窗内联预览，不改为主窗口模态窗。
 
 ### Agent 对话与流式
@@ -248,15 +249,15 @@
 - 密码显示与云策略开关已由真实 Tauri WebView E2E 场景 07 验收：密码模式收入（不渲染 `#capture-cloud`）、列表锁标与卡片无明文、描述关键词可检索、点击「显示密码」后 DOM 才出现明文、复制给出可见状态（「已复制到剪贴板」或剪贴板不可用时的「无法访问剪贴板」）、切换条目后明文消失、云策略「本地处理」+ 开关禁用。仍未在 GUI 实机验证：30 秒自动隐藏的到时行为（E2E 只验切换条目/卸载）、`key_unavailable`（DPAPI 不可用）与真实解密失败（只在单测桩中出现）。
 - 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
 - 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（当时的 `PaperRing.tsx` 程序化纸色）在视觉重构时按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化；纸圈已于 2026-12-06 换成漩涡图标，2026-12-07 起换成双面片磁贴（见变更记录）。
-- 结果区键盘导航、居中详情模态窗和文件夹展开已通过 Vitest、typecheck 与 build，但**真实 Tauri WebView2 未验收**。网格 / 画廊视图下 ↑/↓ 按线性顺序移动而不按列；「语义直达」胶囊与 Agent 引用未纳入键盘游标（仍靠原生 Tab 可达）；主窗口详情模态窗打开聚焦关闭按钮但没有焦点陷阱，浮窗内联详情仍不移动焦点。文件夹一次只展开一个，查询变化即收起，子项只展示且固定前 12 项、无加载更多；居中布局、90vh 滚动、网格/画廊展开高度、深色与窄窗口视觉待实机确认。
+- 结果区键盘导航、居中详情模态窗和文件夹展开已通过 Vitest、typecheck 与 build，但**真实 Tauri WebView2 未验收**。网格 / 画廊视图下 ↑/↓ 按线性顺序移动而不按列；「语义直达」胶囊与 Agent 引用未纳入键盘游标（仍靠原生 Tab 可达）；主窗口详情模态窗打开聚焦关闭按钮但没有焦点陷阱，浮窗内联详情仍不移动焦点。文件夹一次只展开一个，查询变化即收起，子项只展示且固定前 12 项、无加载更多、无打开动作（`tabIndex=-1`，靠展开后自动落焦与 ↑/↓ 到达）；居中布局、90vh 滚动、网格/画廊展开高度、深色与窄窗口视觉待实机确认。
 
 ## 测试
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
 | `desktop/src/app/App.test.tsx` | **23**：开发模式、收入/列表/任务/设置、引用与删除、搜索历史合并；结果区键盘导航；居中详情模态窗（主按钮与「查看详情」打开、打开聚焦关闭按钮、Escape/遮罩关闭并回焦来源、无 aside/侧抽屉语义） |
-| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | **10**：键盘导航 5 项 + 文件夹交互 5 项（鼠标展开/收起、Enter、详情按钮绕过展开、查询变化清理、grid/gallery 展开紧跟卡片且导航顺序不变） |
-| `desktop/src/components/presenters/FolderHitChildren.test.tsx` | **7**：加载与子项渲染、空态、12 项上限、摘要截断、错误重试、查询变化/卸载迟到响应失效 |
+| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | **14**：键盘导航 6 项（roving tabindex 与边界停住、游标选中态常驻、媒体瓦片序列、Enter 与修饰键、焦点恢复、`focusResultNavigation`）+ 文件夹交互 8 项（鼠标展开/收起、Enter 与展开后落焦、详情按钮绕过展开、查询变化清理、grid/gallery 展开紧跟卡片且导航顺序不变、展开后子项内 ↑/↓、空态不落焦、加载期间不抢焦点） |
+| `desktop/src/components/presenters/FolderHitChildren.test.tsx` | **9**：加载与子项渲染、空态、12 项上限、摘要截断、错误重试、查询变化/卸载迟到响应失效、子项可聚焦与 `onSettled` 回调（成功 / 失败） |
 | `desktop/src/quick-search/QuickSearchApp.test.tsx` | **8**：实时搜索、浮窗内联详情与 ESC、密码隐藏清理、重新分析、文件夹展开只记历史且详情按钮仍开内联详情、键盘导航与主窗口移交 |
 | `desktop/src/components/CaptureComposer.test.tsx` | 8：普通模式 4 项（默认不勾选不传 `cloudPolicy`、勾选传 `cloud_allowed` 且成功后复位（含第二条不继承）、空文本不调桥接且保留勾选、桥接报错显示真实错误并保留草稿）+ 密码模式 4 项（提交 `captureSecret` 且描述云端开关默认勾选、取消可提交 `local_only`、密钥框 `type=password`/`autoComplete=new-password`、成功后清空描述与密钥、切换模式清空密钥与错误并各自恢复默认云策略、缺字段不调桥接、失败保留输入） |
 | `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 28：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、密码模式提交走 `library.captureSecret` 并 `collections.refresh()`、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量；检索方式切换与 `aria-pressed`、标签提交、命中列表渲染与选中、降级提示、叙事视图隐藏控件、详情面板关联与纠错回填、真实 `useLibrary` 接线 |
@@ -296,6 +297,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-10（结果卡选中态、文件夹展开落焦与方向键不循环）：`HitPresenterCard` 新增 `cursor`（游标选中态：整卡 `is-active` + `aria-current`），与 roving tabindex 入口 `active` 分开——没有游标时第一条只是 Tab 入口、不再显示为选中；`SearchResultFeed` 的 ↑/↓ 改为到首末条停住（不再循环），焦点在文件夹展开区内时方向键归子项（`Home`/`End` 跳首尾子项、末项按 ↓ 停住、首项按 ↑ 回到卡片主按钮）且不移动结果卡游标，展开后等子项加载结束把焦点落到第一个子项（空态 / 错误态或加载期间焦点已移走时不抢焦点）；`FolderHitChildren` 子项行改为可聚焦（`tabIndex=-1`、`data-folder-child`）、展开区带 `data-folder-children` 并新增 `onSettled`；`styles/search/feed.css` 新增 `.hit-card.is-active` / `.auto-media-tile.is-active` 常驻选中态（浅底 + 细描边 + 墨色字）与 `.folder-hit-child:focus`，整卡焦点环收窄为 `:focus-within:not(.is-active)`。涉及 `desktop/src/components/presenters/{SearchResultFeed,FolderHitChildren,formatRegistry}.{tsx,test.tsx}`、`desktop/src/styles/search/feed.css`；验证：`npm test` **41 文件 / 475 passed / 0 failed**、`npm run typecheck` exit 0、`npm run build` exit 0；真实 Tauri WebView2 视觉与键盘交互待实机验收。
 
 - 2026-12-10（任务中心清空全部与任务卡片删除）：接入 `iw-core` 生成的 **147 个** ts-rs 类型（新增 `ClearJobsResult.ts`、`DeleteJobResult.ts`），同步 `DesktopBridge` / `TauriDesktopBridge` / `MockDesktopBridge` / `bridgeStub`、`TauriDesktopBridge.test.ts` / `MockDesktopBridge.test.ts` 与 `commandContract.test.ts`（90 → **92** 命令三方一致校验）。`useJobs` 新增 `deleteJob` 与 `clearJobs`（成功即刷新任务与计数，失败保留错误信息并重抛）；`TaskGroupCard` 新增「删除」按钮与就地「取消 / 确认删除」内联确认（替换 `.task-actions`，避免活跃卡片同时渲染两个「取消」按钮）；`TaskCenter` 顶部新增「清空」按钮（无任务或操作中禁用）与「清空全部任务？」确认弹窗（存在活跃任务时展示警告），对同一条目卡片内的 `group.jobs` 按顺序调用 `onDelete` 并在遇错时立即中止，Escape 按「清空确认弹窗 → 详情模态窗 → 卡片内联删除确认 → 任务中心」分层关闭；`App.tsx` 与 `styles/task-center.css` 同步接线和样式，`TaskDetailsModal` 保持只读。涉及 `desktop/src/{bridge/{generated/**,DesktopBridge,TauriDesktopBridge,TauriDesktopBridge.test,MockDesktopBridge,MockDesktopBridge.test,commandContract.test}.ts,test/bridgeStub.ts,hooks/useJobs.{ts,test.tsx},components/{TaskCenter.{tsx,test.tsx},task-center/TaskGroupCard.tsx},app/App.tsx,styles/task-center.css}`；验证：`npm test` **41 文件 / 469 passed / 0 failed**（含 `TaskCenter.test.tsx` 33、`useJobs.test.tsx` 8、`TauriDesktopBridge.test.ts` 32、`MockDesktopBridge.test.ts` 50、`commandContract.test.ts` 2）、`npm run typecheck` 与 `npm run build` exit 0；真实 Windows WebView2 中与运行中后台 worker 联动清空/删除待实机验收。
 

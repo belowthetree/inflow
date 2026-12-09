@@ -36,6 +36,8 @@ export interface FolderHitChildrenProps {
   query: string;
   /** 由结果流传入的展开区 id；省略时按 itemId 生成。 */
   regionId?: string;
+  /** 子项加载结束（成功 / 空 / 错误）时回调一次；结果流据此把焦点移入首个可聚焦子项。 */
+  onSettled?: (region: HTMLElement | null) => void;
 }
 
 /**
@@ -43,6 +45,7 @@ export interface FolderHitChildrenProps {
  *
  * - 用当前搜索词在**整份文件夹快照**里检索（不传 `parentPath`），最多 12 项；
  * - 只展示 `bridge.listFolderEntries` 返回的条目，不发明任何写入或打开行为；
+ * - 子项行可聚焦（`tabIndex=-1`，不进 Tab 顺序），由结果流用 ↑/↓ 在子项间移动焦点；
  * - 请求序号 + 卸载失效双保险：切换查询、重试或卸载后，迟到响应不会写进新状态。
  */
 export function FolderHitChildren({
@@ -50,12 +53,14 @@ export function FolderHitChildren({
   hit,
   query,
   regionId,
+  onSettled,
 }: FolderHitChildrenProps) {
   const [state, setState] = useState<ChildrenLoadState>("loading");
   const [page, setPage] = useState<FolderEntryPageDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const requestRef = useRef(0);
+  const regionRef = useRef<HTMLElement | null>(null);
 
   const search = query.trim();
   const itemId = hit.itemId;
@@ -95,6 +100,14 @@ export function FolderHitChildren({
     };
   }, [bridge, itemId, search, reloadTick]);
 
+  // 加载结束（成功 / 空 / 错误）后通知结果流：结果流据此决定是否把焦点移入首个可聚焦子项。
+  useEffect(() => {
+    if (state === "loading") {
+      return;
+    }
+    onSettled?.(regionRef.current);
+  }, [onSettled, state]);
+
   const retry = useCallback(() => {
     setReloadTick((tick) => tick + 1);
   }, []);
@@ -104,8 +117,10 @@ export function FolderHitChildren({
 
   return (
     <section
+      ref={regionRef}
       id={resolvedRegionId}
       className="folder-hit-children"
+      data-folder-children={itemId}
       aria-label={`文件夹「${hit.title}」匹配子项`}
     >
       <header className="folder-hit-children-head">
@@ -153,7 +168,12 @@ export function FolderHitChildren({
               const excerpt = truncateExcerpt(entry.excerpt);
               const isDir = entry.entryKind === "dir";
               return (
-                <li key={entry.id} className="folder-hit-child">
+                <li
+                  key={entry.id}
+                  className="folder-hit-child"
+                  data-folder-child=""
+                  tabIndex={-1}
+                >
                   <span
                     className={`folder-hit-child-kind ${isDir ? "is-dir" : "is-file"}`}
                   >

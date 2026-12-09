@@ -113,8 +113,14 @@
   text-align: left;
 }
 
-/* 键盘游标落在媒体瓦片上时的可见焦点环 */
-.auto-media-tile:focus-visible {
+/* 键盘游标选中态（常驻）：与结果卡同一套（浅底 + 细描边） */
+.auto-media-tile.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+/* 焦点落在非游标的媒体瓦片上时的可见焦点环 */
+.auto-media-tile:focus-visible:not(.is-active) {
   border-color: var(--accent-line);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
@@ -238,9 +244,21 @@
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-1);
 }
 
-/* 键盘游标：焦点落在卡片主按钮上时整卡显示焦点环
-   （主按钮自身的 outline 会被卡片 overflow: hidden 裁掉，所以环画在卡片上） */
-.hit-card:focus-within {
+/* 键盘游标选中态（常驻）：规范 §1.4 选中态 = 浅底 + 细描边 + 墨色字；
+   与 .is-selected（详情已打开）区分，焦点离开结果区后仍保留。 */
+.hit-card.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.hit-card.is-active .hit-card-title {
+  color: var(--accent);
+}
+
+/* 焦点在卡片内、但这张卡不是键盘游标（次级按钮获焦）时整卡显示焦点环
+   （主按钮自身的 outline 会被卡片 overflow: hidden 裁掉，所以环画在卡片上）；
+   游标卡已有常驻选中态，不再叠 2px 环。 */
+.hit-card:focus-within:not(.is-active) {
   border-color: var(--accent-line);
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-2);
 }
@@ -715,6 +733,13 @@
 
 .folder-hit-child:hover {
   background: var(--panel-muted);
+}
+
+/* 子项行可聚焦（展开后焦点移入、↑/↓ 在子项间移动）：聚焦行用与结果卡一致的选中态 */
+.folder-hit-child:focus {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-line);
+  outline: none;
 }
 
 .folder-hit-child-kind {

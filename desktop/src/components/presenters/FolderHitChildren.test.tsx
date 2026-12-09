@@ -326,4 +326,61 @@ describe("FolderHitChildren 文件夹匹配子项展开区", () => {
     expect(bridge.listFolderEntries).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("README.md")).not.toBeInTheDocument();
   });
+
+  it("子项行可聚焦（tabIndex=-1）并标记所属文件夹；加载结束时回调 onSettled", async () => {
+    const onSettled = vi.fn();
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValue(makePage(threeEntries()));
+    const bridge = createBridgeStub({ listFolderEntries });
+
+    render(
+      <FolderHitChildren
+        bridge={bridge}
+        hit={makeHit()}
+        query="设计"
+        onSettled={onSettled}
+      />,
+    );
+
+    const region = await screen.findByRole("region", {
+      name: "文件夹「项目资料」匹配子项",
+    });
+    await within(region).findByText("design.md");
+
+    const rows = Array.from(
+      region.querySelectorAll<HTMLElement>("[data-folder-child]"),
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.tabIndex)).toEqual([-1, -1, -1]);
+    expect(region).toHaveAttribute("data-folder-children", "folder-1");
+
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onSettled.mock.calls[0]?.[0]).toBe(region);
+  });
+
+  it("加载失败时同样回调 onSettled（结果流据此放弃落焦）", async () => {
+    const onSettled = vi.fn();
+    const bridge = createBridgeStub({
+      listFolderEntries: vi
+        .fn<DesktopBridge["listFolderEntries"]>()
+        .mockRejectedValue(new Error("磁盘未就绪")),
+    });
+
+    render(
+      <FolderHitChildren
+        bridge={bridge}
+        hit={makeHit()}
+        query="设计"
+        onSettled={onSettled}
+      />,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("磁盘未就绪");
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onSettled.mock.calls[0]?.[0]).toBe(
+      screen.getByRole("region", { name: "文件夹「项目资料」匹配子项" }),
+    );
+  });
 });

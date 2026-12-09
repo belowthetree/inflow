@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -116,14 +123,20 @@ const HIT_B = makeHit({ itemId: "b", title: "条目 B" });
 const HIT_C = makeHit({ itemId: "c", title: "条目 C" });
 
 describe("SearchResultFeed 键盘导航", () => {
-  it("roving tabindex 只让游标结果可 Tab 到达，↑/↓ 循环切换、Home/End 跳首末条", async () => {
+  it("roving tabindex 只让游标结果可 Tab 到达，↑/↓ 到首末条停住、Home/End 跳首末条", async () => {
     const user = userEvent.setup();
     render(<Harness hits={[HIT_A, HIT_B, HIT_C]} />);
 
     const nodes = navNodes();
     expect(nodes.map((node) => node.dataset.hitNav)).toEqual(["a", "b", "c"]);
-    // 无游标时第一条是 Tab 入口，其余不占 Tab 顺序
+    // 无游标时第一条是 Tab 入口，其余不占 Tab 顺序；此时没有卡片处于选中态
     expect(nodes.map((node) => node.tabIndex)).toEqual([0, -1, -1]);
+    expect(nodes.map((node) => node.getAttribute("aria-current"))).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(document.querySelectorAll(".hit-card.is-active")).toHaveLength(0);
 
     await user.click(screen.getByRole("button", { name: "进入结果" }));
     expect(document.activeElement).toBe(nodes[0]);
@@ -136,12 +149,23 @@ describe("SearchResultFeed 键盘导航", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(nodes[2]);
 
-    // 末条按 ↓ 回首条
+    // 末条按 ↓ 停住，不再回首条
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(nodes[2]);
+    expect(nodes[2]).toHaveAttribute("aria-current", "true");
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(nodes[1]);
+
+    await user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(nodes[0]);
 
-    // 首条按 ↑ 去末条
+    // 首条按 ↑ 停住，不再去末条
     await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(nodes[0]);
+    expect(nodes[0]).toHaveAttribute("aria-current", "true");
+
+    await user.keyboard("{End}");
     expect(document.activeElement).toBe(nodes[2]);
 
     await user.keyboard("{Home}");
@@ -150,6 +174,37 @@ describe("SearchResultFeed 键盘导航", () => {
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(nodes[2]);
     expect(nodes.map((node) => node.tabIndex)).toEqual([-1, -1, 0]);
+  });
+
+  it("游标卡的选中态常驻：选中即高亮，焦点离开结果区后仍保留", async () => {
+    const user = userEvent.setup();
+    render(<Harness hits={[HIT_A, HIT_B, HIT_C]} />);
+
+    const cards = Array.from(
+      document.querySelectorAll<HTMLElement>(".hit-card"),
+    );
+    expect(cards).toHaveLength(3);
+    expect(
+      cards.some((card) => card.classList.contains("is-active")),
+    ).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "进入结果" }));
+    expect(cards[0]).toHaveClass("is-active");
+
+    await user.keyboard("{ArrowDown}");
+    expect(cards[1]).toHaveClass("is-active");
+    expect(cards[0]).not.toHaveClass("is-active");
+
+    // 焦点移到搜索框：游标卡的选中态仍保留
+    const input = screen.getByLabelText("搜索");
+    await user.click(input);
+    expect(document.activeElement).toBe(input);
+    expect(cards[1]).toHaveClass("is-active");
+    expect(cards[0]).not.toHaveClass("is-active");
+    expect(cards[1].querySelector("[data-hit-nav]")).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
   });
 
   it("智能混排的媒体瓦片排在结果卡之前并纳入导航序列", async () => {
@@ -176,13 +231,17 @@ describe("SearchResultFeed 键盘导航", () => {
 
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(navNodes()[1]);
+    // 游标瓦片同样带常驻选中态
+    expect(navNodes()[1]).toHaveClass("is-active");
+    expect(navNodes()[0]).not.toHaveClass("is-active");
 
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(navNodes()[2]);
 
-    // 从最后一张结果卡继续按 ↓ 回到第一张媒体瓦片
+    // 从最后一张结果卡继续按 ↓ 停在原地，不再回到第一张媒体瓦片
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(navNodes()[0]);
+    expect(document.activeElement).toBe(navNodes()[2]);
+    expect(navNodes()[2].closest(".hit-card")).toHaveClass("is-active");
   });
 
   it("只移动游标不打开条目，Enter 打开当前游标，带修饰键的方向键不拦截", async () => {
@@ -419,6 +478,14 @@ describe("SearchResultFeed 文件夹展开与详情按钮", () => {
     expect(mainA).toHaveAttribute("aria-expanded", "true");
     expect(folderRegion("资料 A")).not.toBeNull();
 
+    // 展开后焦点落到第一个匹配子项
+    const firstRow =
+      folderRegion("资料 A")?.querySelector<HTMLElement>(
+        "[data-folder-child]",
+      ) ?? null;
+    expect(firstRow).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(firstRow));
+
     // 未展开的文件夹卡：详情按钮直接打开详情，不触发展开。
     await user.click(
       screen.getByRole("button", { name: "查看详情：资料 B" }),
@@ -588,5 +655,120 @@ describe("SearchResultFeed 文件夹展开与详情按钮", () => {
       />,
     );
     expect(folderRegion("资料 A")).not.toBeInTheDocument();
+  });
+
+  it("展开后焦点落到第一个子项，↑/↓ 在子项间移动且不移动结果卡游标", async () => {
+    const user = userEvent.setup();
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValue(
+        makePage([
+          makeEntry(),
+          makeEntry({
+            id: "entry-docs",
+            relativePath: "docs",
+            parentPath: "",
+            name: "docs",
+            entryKind: "dir",
+            formatFamily: "dir",
+            childCount: 2,
+            depth: 1,
+            importanceRank: 80,
+            excerpt: undefined,
+          }),
+          makeEntry({
+            id: "entry-design",
+            relativePath: "docs/design.md",
+            parentPath: "docs",
+            name: "design.md",
+            depth: 2,
+            importanceRank: 600,
+          }),
+        ]),
+      );
+    const bridge = createBridgeStub({ listFolderEntries });
+
+    render(<Harness hits={[FOLDER_A, FOLDER_B]} bridge={bridge} />);
+
+    const main = folderMainButton("folder-a");
+    await user.click(main);
+
+    const region = await screen.findByRole("region", {
+      name: "文件夹「资料 A」匹配子项",
+    });
+    await within(region).findByText("design.md");
+    const rows = Array.from(
+      region.querySelectorAll<HTMLElement>("[data-folder-child]"),
+    );
+    expect(rows).toHaveLength(3);
+    // 子项行可聚焦但不占 Tab 顺序
+    expect(rows.map((row) => row.tabIndex)).toEqual([-1, -1, -1]);
+
+    // 展开后焦点落到第一个子项
+    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[1]);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[2]);
+
+    // 末项按 ↓ 停住
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[2]);
+
+    // 子项内方向键不移动结果卡游标
+    expect(main).toHaveAttribute("aria-current", "true");
+    expect(folderMainButton("folder-b")).not.toHaveAttribute("aria-current");
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(rows[1]);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(rows[0]);
+
+    // 首项按 ↑ 回到卡片主按钮
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(main);
+  });
+
+  it("子项为空时焦点留在卡片主按钮", async () => {
+    const user = userEvent.setup();
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValue(makePage([]));
+    const bridge = createBridgeStub({ listFolderEntries });
+
+    render(<Harness hits={[FOLDER_A]} bridge={bridge} />);
+
+    const main = folderMainButton("folder-a");
+    await user.click(main);
+
+    expect(
+      await screen.findByText("没有匹配「测试」的子文件或子文件夹。"),
+    ).toBeInTheDocument();
+    expect(document.activeElement).toBe(main);
+  });
+
+  it("子项加载期间焦点已移出结果区时不抢焦点", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<FolderEntryPageDto>();
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockReturnValue(pending.promise);
+    const bridge = createBridgeStub({ listFolderEntries });
+
+    render(<Harness hits={[FOLDER_A]} bridge={bridge} />);
+
+    await user.click(folderMainButton("folder-a"));
+    expect(screen.getByText("正在检索文件夹匹配子项…")).toBeInTheDocument();
+
+    const input = screen.getByLabelText("搜索");
+    await user.click(input);
+
+    await act(async () => {
+      pending.resolve(makePage([makeEntry()]));
+    });
+
+    expect(await screen.findByText("README.md")).toBeInTheDocument();
+    expect(document.activeElement).toBe(input);
   });
 });

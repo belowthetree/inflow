@@ -49,7 +49,7 @@ description: >-
   - 桌面浮窗 `desktop/src/floating.tsx` → `FloatingBall`（96×96 透明置顶双面片磁贴，仅负责唤起主窗口与拖放收入）；
   - 全局快速搜索浮窗 `desktop/src/quick-search.tsx` → `QuickSearchApp`（复用 `useSearchWorkspace`、`SearchHeroBar`、`SearchResultFeed`）。
 - **键盘导航与无障碍**：
-  - 搜索结果键盘导航复用 `SearchResultFeed` roving tabindex（输入框无修饰 `Tab` 进入结果区，`↑`/`↓` 循环、`Home`/`End` 跳首末、`Enter` 打开）；禁止把独立「查看详情」或重分析按钮塞进方向键序列。
+  - 搜索结果键盘导航复用 `SearchResultFeed` roving tabindex（输入框无修饰 `Tab` 进入结果区，`↑`/`↓` 到首末条停住不循环、`Home`/`End` 跳首末、`Enter` 打开；游标卡常驻选中态 `is-active`）；文件夹卡展开后焦点落到第一个子项，展开区内 `↑`/`↓` 在子项间移动、首项按 `↑` 回卡片主按钮；禁止把独立「查看详情」或重分析按钮塞进方向键序列。
   - 卡片主按钮与次级操作按钮（删除、查看详情、重新分析）必须为**兄弟节点**，严禁 `<button>` 嵌套。
   - 模态窗（如 `ItemDetailModal`）打开聚焦关闭按钮，`Escape`/遮罩关闭并回焦仍在 DOM 的来源元素。
 - **异步与设置表单规范**：

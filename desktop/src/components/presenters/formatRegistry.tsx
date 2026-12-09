@@ -359,10 +359,15 @@ export interface HitPresenterCardProps {
   variant: "list" | "grid" | "gallery";
   selected?: boolean;
   /**
-   * 键盘游标：传入时启用 roving tabindex（`true` → `tabIndex=0`，`false` → `-1`）并标记 `aria-current`；
+   * roving tabindex 入口：传入时启用（`true` → `tabIndex=0`，`false` → `-1`）；
    * 不传表示不在键盘导航序列里，保持原生可聚焦。
    */
   active?: boolean;
+  /**
+   * 键盘游标是否停在这张卡上（选中态）：整卡常驻高亮并标记 `aria-current`。
+   * 与 `active` 分开——没有游标时第一条仍是 Tab 入口，但不算选中。
+   */
+  cursor?: boolean;
   /** 主按钮获得焦点时回调（结果区据此同步键盘游标）。 */
   onFocusTrigger?: () => void;
   /**
@@ -394,6 +399,7 @@ export function HitPresenterCard({
   variant,
   selected = false,
   active,
+  cursor = false,
   onFocusTrigger,
   expanded = false,
   folderExpandable = false,
@@ -464,7 +470,7 @@ export function HitPresenterCard({
 
   return (
     <article
-      className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}`}
+      className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}${cursor ? " is-active" : ""}`}
       data-presenter-kind={kind}
     >
       <button
@@ -476,7 +482,7 @@ export function HitPresenterCard({
         onFocus={onFocusTrigger}
         tabIndex={active === undefined ? undefined : active ? 0 : -1}
         data-hit-nav={hit.itemId}
-        aria-current={active ? "true" : undefined}
+        aria-current={cursor ? "true" : undefined}
         aria-expanded={isFolderExpandable ? isExpanded : undefined}
         aria-controls={
           isFolderExpandable && isExpanded ? childrenRegionId : undefined
