@@ -64,9 +64,6 @@ function Show-Summary([bool]$IncludePortable) {
             ForEach-Object { Write-Host ('  {0}  ({1:N2} MB)' -f $_.FullName, ($_.Length / 1MB)) }
     }
     Write-Host ('  目录: {0}' -f $bundleDir)
-    if ($env:NO_OPEN -ne '1' -and (Test-Path -LiteralPath $bundleDir)) {
-        Start-Process -FilePath 'explorer.exe' -ArgumentList $bundleDir
-    }
 }
 
 try {
