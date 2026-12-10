@@ -533,6 +533,7 @@ fn model_wire_keys_are_frozen() {
                 "label",
                 "model",
                 "reasoning_effort",
+                "vision_enabled",
             ],
         );
     }
@@ -573,6 +574,7 @@ fn model_wire_keys_are_frozen() {
             "label",
             "model",
             "reasoning_effort",
+            "vision_enabled",
         ],
     );
 

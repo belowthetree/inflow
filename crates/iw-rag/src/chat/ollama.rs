@@ -13,8 +13,9 @@ use crate::settings::OLLAMA_BASE_URL;
 use super::discover::{parse_ollama_model_list, runtime_or_environment_key};
 use super::stream::{consume_ollama_ndjson_line, StreamState};
 use super::{
-    add_reasoning_field, add_tool_definitions, cancelled_error, encode_messages, parse_reply_text,
-    parse_tool_calls, provider_error, provider_transport_error, unavailable_error, ChatConfig,
+    add_reasoning_field, add_tool_definitions, cancelled_error, encode_messages_ollama,
+    is_loopback_http_url, parse_reply_text, parse_tool_calls, provider_error,
+    provider_transport_error, unavailable_error, ChatConfig,
 };
 
 // ----------------------------------------------------------------------
@@ -129,7 +130,7 @@ impl OllamaChat {
         body.insert("model".to_owned(), Value::String(self.config.model.clone()));
         body.insert(
             "messages".to_owned(),
-            Value::Array(encode_messages(messages)?),
+            Value::Array(encode_messages_ollama(messages)?),
         );
         body.insert("stream".to_owned(), Value::Bool(stream));
         let mut options = JsonMap::new();
@@ -244,6 +245,14 @@ impl ChatProvider for OllamaChat {
 
     fn supports_tools(&self) -> bool {
         true
+    }
+
+    fn supports_vision(&self) -> bool {
+        self.config.vision_enabled()
+    }
+
+    fn is_remote(&self) -> bool {
+        !is_loopback_http_url(self.config.base_url())
     }
 
     fn available(&self) -> bool {

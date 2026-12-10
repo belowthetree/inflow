@@ -40,10 +40,10 @@ use serde_json::Value;
 
 use crate::audit::{AgentAuditStore, AuditEntry};
 use crate::contracts::{
-    AgentPolicy, AuditOutcome, Risk, ToolCallRecord, ToolContext, ToolOutcome, ToolSpec,
-    DEFAULT_MAX_ARGUMENT_ITEMS, DEFAULT_MAX_ARGUMENT_STRING_CHARS, DEFAULT_SUMMARY_JSON_CHARS,
-    DEFAULT_SUMMARY_STRING_CHARS, MAX_ACTOR_CHARS, MAX_SCOPE_CHARS, MAX_SESSION_ID_CHARS,
-    MAX_TOOL_NAME_CHARS, MAX_TRACE_NAME_CHARS,
+    AgentPolicy, AuditOutcome, ImageAttachment, Risk, ToolCallRecord, ToolContext, ToolOutcome,
+    ToolSpec, DEFAULT_MAX_ARGUMENT_ITEMS, DEFAULT_MAX_ARGUMENT_STRING_CHARS,
+    DEFAULT_SUMMARY_JSON_CHARS, DEFAULT_SUMMARY_STRING_CHARS, MAX_ACTOR_CHARS, MAX_SCOPE_CHARS,
+    MAX_SESSION_ID_CHARS, MAX_TOOL_NAME_CHARS, MAX_TRACE_NAME_CHARS,
 };
 
 /// Stable outcome code for an unregistered tool.
@@ -85,24 +85,49 @@ const MAX_SUMMARY_DEPTH: usize = 10;
 ///
 /// Handlers may return a [`JsonMap`] (the Python shape) or a raw
 /// [`serde_json::Value`]; both are wrapped into the `outcome.output` field.
+/// Output returned by a tool handler: JSON envelope plus optional out-of-band images.
+#[derive(Debug, Clone)]
+pub struct ToolHandlerOutput {
+    pub output: Value,
+    pub attachments: Vec<ImageAttachment>,
+}
+
+impl ToolHandlerOutput {
+    /// Wrap a plain JSON result with no out-of-band attachments.
+    #[must_use]
+    pub fn json(output: Value) -> Self {
+        Self {
+            output,
+            attachments: Vec::new(),
+        }
+    }
+}
+
+/// Output accepted from a registered handler closure.
 pub trait IntoHandlerOutput {
-    /// Convert this handler result into the JSON value of a [`ToolOutcome`].
-    fn into_output(self) -> Value;
+    /// Convert this handler result into the JSON envelope and optional attachments of a [`ToolOutcome`].
+    fn into_output(self) -> ToolHandlerOutput;
 }
 
 impl IntoHandlerOutput for Value {
-    fn into_output(self) -> Value {
-        self
+    fn into_output(self) -> ToolHandlerOutput {
+        ToolHandlerOutput::json(self)
     }
 }
 
 impl IntoHandlerOutput for JsonMap {
-    fn into_output(self) -> Value {
-        Value::Object(self)
+    fn into_output(self) -> ToolHandlerOutput {
+        ToolHandlerOutput::json(Value::Object(self))
     }
 }
 
-type Handler = Arc<dyn Fn(&JsonMap, &ToolContext) -> Result<Value> + Send + Sync>;
+impl IntoHandlerOutput for ToolHandlerOutput {
+    fn into_output(self) -> ToolHandlerOutput {
+        self
+    }
+}
+
+type Handler = Arc<dyn Fn(&JsonMap, &ToolContext) -> Result<ToolHandlerOutput> + Send + Sync>;
 
 struct RegistryEntry {
     spec: ToolSpec,
@@ -425,7 +450,10 @@ impl ToolRegistry {
         let handler = Arc::clone(&entry.handler);
         let result = catch_unwind(AssertUnwindSafe(|| handler(arguments, context)));
         match result {
-            Ok(Ok(Value::Object(mut output))) => {
+            Ok(Ok(ToolHandlerOutput {
+                output: Value::Object(mut output),
+                attachments,
+            })) => {
                 if !output.contains_key("ok") {
                     output.insert("ok".to_owned(), Value::Bool(true));
                 }
@@ -455,6 +483,7 @@ impl ToolRegistry {
                         ok: true,
                         output: Value::Object(output),
                         error: None,
+                        attachments,
                     }
                 } else {
                     let error_code = result_error_code(&output);
@@ -473,6 +502,7 @@ impl ToolRegistry {
                         ok: false,
                         output: Value::Object(output),
                         error: Some(error),
+                        attachments: Vec::new(),
                     }
                 }
             }
@@ -503,6 +533,7 @@ impl ToolRegistry {
                     ok: false,
                     output,
                     error: Some(safe_error),
+                    attachments: Vec::new(),
                 }
             }
             Err(_panic) => {
@@ -1400,6 +1431,7 @@ fn failure_outcome(
         ok: false,
         output,
         error: Some(error),
+        attachments: Vec::new(),
     }
 }
 

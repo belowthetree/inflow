@@ -998,9 +998,6 @@ pub struct AgentSearchContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub format: Option<String>,
-    /// Whether sandboxed Track B `ui_render_widget` tool is enabled for this run.
-    #[serde(default)]
-    pub allow_widgets: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -1427,6 +1424,9 @@ pub struct ModelProviderSettings {
     /// `auto | low | medium | high | max`; `auto` adds nothing to a request.
     #[serde(alias = "reasoning_effort")]
     pub reasoning_effort: String,
+    /// Whether image previews can be sent to this provider (default `true`).
+    #[serde(alias = "vision_enabled")]
+    pub vision_enabled: bool,
     #[serde(alias = "api_key_configured")]
     pub api_key_configured: bool,
     #[serde(alias = "api_key_source")]
@@ -1466,6 +1466,11 @@ pub struct ModelProviderInput {
     #[serde(default)]
     #[ts(optional)]
     pub reasoning_effort: Option<String>,
+    /// Whether image previews may be sent to this model (default `true` when new;
+    /// inherited from saved config if omitted on save).
+    #[serde(default)]
+    #[ts(optional)]
+    pub vision_enabled: Option<bool>,
 }
 
 /// Full non-secret provider list plus the single active provider id.

@@ -33,7 +33,7 @@ const QUIET_WINDOW: Duration = Duration::from_millis(300);
 /// How long the process may take to exit after stdin EOF.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-const INFO_TOOLS: [&str; 13] = [
+const INFO_TOOLS: [&str; 15] = [
     "info_search",
     "info_ask",
     "info_job_status",
@@ -47,6 +47,8 @@ const INFO_TOOLS: [&str; 13] = [
     "info_narratives_for_item",
     "info_relations_for_item",
     "info_entity_search",
+    "info_folder_entries",
+    "info_view_image",
 ];
 
 const MEMORY_TOOLS: [&str; 4] = [
@@ -74,7 +76,10 @@ impl Server {
     }
 
     fn start_with(extra_args: &[&str], environment: &[(&str, &str)]) -> Self {
-        let dir = TempDataDir::new();
+        Self::start_in(TempDataDir::new(), extra_args, environment)
+    }
+
+    fn start_in(dir: TempDataDir, extra_args: &[&str], environment: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_infoworld"));
         command
             .arg("--data-dir")
@@ -394,7 +399,7 @@ fn initialize_reports_protocol_capabilities_and_trust_boundary() {
 }
 
 #[test]
-fn default_policy_exposes_only_the_thirteen_info_tools() {
+fn default_policy_exposes_only_the_fifteen_info_tools() {
     let mut server = Server::start(&[]);
     server.initialize();
     let names = server.listed_tool_names();
@@ -435,11 +440,11 @@ fn default_policy_exposes_only_the_thirteen_info_tools() {
 }
 
 #[test]
-fn memory_read_scope_registers_all_seventeen_tools() {
+fn memory_read_scope_registers_all_nineteen_tools() {
     let mut server = Server::start(&["--allow-memory-read"]);
     server.initialize();
     let names = server.listed_tool_names();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 19);
     for name in INFO_TOOLS.iter().chain(MEMORY_TOOLS.iter()) {
         assert!(names.contains(*name), "missing {name}: {names:?}");
     }
@@ -479,7 +484,7 @@ fn environment_grants_match_the_flag_grants() {
     );
     server.initialize();
     let names = server.listed_tool_names();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 19);
     let captured = server.call_tool_ok(
         "info_capture",
         json!({"text": "captured through the environment grant"}),
@@ -534,7 +539,7 @@ fn default_denials_are_structured_and_keep_the_server_alive() {
     assert_eq!(memory["details"]["scope"], "memory:read");
 
     server.assert_alive();
-    assert_eq!(server.listed_tool_names().len(), 13);
+    assert_eq!(server.listed_tool_names().len(), 15);
     server.shutdown();
 }
 
@@ -587,7 +592,7 @@ fn invalid_arguments_and_unknown_methods_are_handled_without_a_crash() {
     assert_eq!(unknown["error"]["message"], "resources/list");
 
     server.assert_alive();
-    assert_eq!(server.listed_tool_names().len(), 13);
+    assert_eq!(server.listed_tool_names().len(), 15);
     server.shutdown();
 }
 
@@ -942,7 +947,7 @@ fn memory_tools_round_trip_over_stdio() {
 fn no_read_hides_reads_but_keeps_explicit_writes() {
     let mut server = Server::start(&["--no-read", "--allow-write"]);
     server.initialize();
-    assert_eq!(server.listed_tool_names().len(), 13);
+    assert_eq!(server.listed_tool_names().len(), 15);
 
     let captured = server.call_tool_ok("info_capture", json!({"text": "write only"}));
     assert_eq!(captured["captured"], "text");
@@ -997,4 +1002,81 @@ fn invalid_policy_flags_fail_before_the_transport_with_clean_stdout() {
     assert_eq!(error["error"]["code"], "validation_error");
     assert_eq!(error["error"]["operation"], "mcp serve");
     assert_eq!(error["error"]["details"]["field"], "max_output_chars");
+}
+
+#[test]
+fn folder_entries_and_image_preview_respect_mcp_privacy_over_stdio() {
+    let dir = TempDataDir::new();
+    let workspace = TempDataDir::new();
+    let png = include_bytes!("../../iw-parsing/tests/fixtures/images/zh_text.png");
+    let folder = workspace.path().join("StudioAssets");
+    std::fs::create_dir_all(folder.join("images")).expect("mkdir images");
+    std::fs::write(folder.join("images/diagram.png"), png).expect("write folder png");
+    let local_png = workspace.path().join("private_scan.png");
+    std::fs::write(&local_png, png).expect("write private png");
+
+    let (folder_id, local_id) = {
+        let core = iw_core::IwCore::open(Some(dir.path())).expect("open seed core");
+        let captured_folder = core
+            .capture_path(folder.to_string_lossy().as_ref(), None)
+            .expect("capture folder");
+        core.process_jobs(16).expect("scan folder");
+        let captured_local = core
+            .capture_file(iw_core::dto::CaptureFileInput {
+                cloud_policy: Some(iw_core::CloudPolicy::LocalOnly),
+                ..iw_core::dto::CaptureFileInput::new(local_png.to_string_lossy().to_string())
+            })
+            .expect("capture local png");
+        (captured_folder.item.id, captured_local.item.id)
+    };
+
+    let mut server = Server::start_in(dir, &[], &[]);
+    server.initialize();
+
+    let entries = server.call_tool_ok(
+        "info_folder_entries",
+        json!({"item_id": folder_id, "query": "diagram"}),
+    );
+    assert_eq!(entries["total"], 1);
+    let entry_id = entries["entries"][0]["entry_id"]
+        .as_str()
+        .expect("entry_id")
+        .to_owned();
+
+    let raw_view = server.call(
+        "tools/call",
+        json!({
+            "name": "info_view_image",
+            "arguments": {"item_id": folder_id, "entry_id": entry_id, "detail": "low"}
+        }),
+    );
+    assert!(
+        raw_view.get("error").is_none(),
+        "unexpected error: {raw_view}"
+    );
+    let result = &raw_view["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["ok"], true);
+    assert_eq!(result["structuredContent"]["media_type"], "image/jpeg");
+    assert!(
+        result["structuredContent"].get("base64_data").is_none(),
+        "structuredContent must remain base64-free: {result}"
+    );
+    let content = result["content"].as_array().expect("content blocks");
+    let image_block = content
+        .iter()
+        .find(|block| block["type"] == "image")
+        .expect("image content block present");
+    assert_eq!(image_block["mimeType"], "image/jpeg");
+    assert!(
+        !image_block["data"].as_str().unwrap_or_default().is_empty(),
+        "image content block must contain base64 JPEG data"
+    );
+
+    let denied_local = server.call_tool_error(
+        "info_view_image",
+        json!({"item_id": local_id, "detail": "low"}),
+    );
+    assert_eq!(denied_local["code"], "security_violation");
+    server.shutdown();
 }

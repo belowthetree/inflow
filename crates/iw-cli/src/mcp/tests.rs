@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 use super::{
     budget::{fit, json_size, truncate_field_to_fit, truncate_nested_text_to_fit},
     inputs::{
-        InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoGetInput, InfoItemInput,
-        InfoJobDetailsInput, InfoJobStatusInput, InfoNarrativesListInput,
-        InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput, MemoryFindInput,
-        MemoryOverviewInput, MemoryReadInput,
+        InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoFolderEntriesInput,
+        InfoGetInput, InfoItemInput, InfoJobDetailsInput, InfoJobStatusInput,
+        InfoNarrativesListInput, InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput,
+        InfoViewImageInput, MemoryFindInput, MemoryOverviewInput, MemoryReadInput,
     },
     policy::{
         policy_from_flags, McpFlags, McpPolicy, MemoryScope, INFO_TOOL_NAMES, MEMORY_ENTRY_KEYS,
@@ -328,14 +328,13 @@ fn info_capture_search_get_and_update_round_trip() {
     assert_eq!(found["count"], 1);
     assert_eq!(found["results"][0]["item_id"], item_id.as_str());
     assert_eq!(found["results"][0]["title"], "Read Alpha");
+    assert_eq!(found["results"][0]["kind"], "note");
     assert!(found["results"][0]["snippet"].is_string());
-    // Inline text documents carry no locator, so the hit is backfilled from
-    // the item's source exactly like the Python server.
-    assert_eq!(found["results"][0]["sources"][0]["kind"], "text");
-    assert!(found["results"][0]["source_locator"]
-        .as_str()
-        .unwrap_or_default()
-        .starts_with("inline:"));
+    assert!(found["results"][0]["match"].is_object());
+    assert!(found["results"][0].get("document_id").is_none());
+    assert!(found["results"][0].get("chunk_id").is_none());
+    assert!(found["results"][0].get("sources").is_none());
+    assert!(found["results"][0].get("source_locator").is_none());
 
     let detail = tools.info_get(InfoGetInput {
         item_id: item_id.clone(),
@@ -346,6 +345,12 @@ fn info_capture_search_get_and_update_round_trip() {
     assert_eq!(detail["item"]["format"], "text");
     assert_eq!(detail["document"]["text"], "readable alpha body");
     assert_eq!(detail["document"]["text_truncated"], false);
+    assert_eq!(
+        detail["document"]["total_chars"],
+        "readable alpha body".chars().count()
+    );
+    assert_eq!(detail["document"]["offset"], 0);
+    assert!(detail["document"].get("next_offset").is_none());
     assert_eq!(detail["revision"], 1);
     assert_eq!(detail["sources"][0]["kind"], "text");
 
@@ -369,6 +374,23 @@ fn info_capture_search_get_and_update_round_trip() {
     });
     assert_eq!(short["document"]["text"], "readable");
     assert_eq!(short["document"]["text_truncated"], true);
+    assert_eq!(short["document"]["next_offset"], 8);
+    let page2 = short_tools.info_get(InfoGetInput {
+        item_id: item_id.clone(),
+        offset: Some(8),
+        max_text_chars: Some(100),
+        ..InfoGetInput::default()
+    });
+    assert_eq!(page2["document"]["text"], " alpha b");
+    assert_eq!(page2["document"]["offset"], 8);
+    assert_eq!(page2["document"]["next_offset"], 16);
+    let bad_offset = short_tools.info_get(InfoGetInput {
+        item_id: item_id.clone(),
+        offset: Some(-1),
+        ..InfoGetInput::default()
+    });
+    assert_eq!(error_code(&bad_offset), "validation_error");
+    assert_eq!(bad_offset["error"]["details"]["field"], "offset");
     let negative = short_tools.info_get(InfoGetInput {
         item_id: item_id.clone(),
         max_text_chars: Some(-1),
@@ -876,7 +898,7 @@ const UNKNOWN_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 #[test]
 fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
-    assert_eq!(INFO_TOOL_NAMES.len(), 13);
+    assert_eq!(INFO_TOOL_NAMES.len(), 15);
     for name in [
         "info_job_details",
         "info_pipeline_settings_get",
@@ -885,6 +907,8 @@ fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
         "info_narratives_for_item",
         "info_relations_for_item",
         "info_entity_search",
+        "info_folder_entries",
+        "info_view_image",
     ] {
         assert!(INFO_TOOL_NAMES.contains(&name), "missing {name}");
     }
@@ -915,6 +939,16 @@ fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
             kind: "category".to_owned(),
             limit: None,
         }),
+        no_read.info_folder_entries(InfoFolderEntriesInput {
+            item_id: UNKNOWN_ID.to_owned(),
+            ..InfoFolderEntriesInput::default()
+        }),
+        no_read
+            .info_view_image(InfoViewImageInput {
+                item_id: UNKNOWN_ID.to_owned(),
+                ..InfoViewImageInput::default()
+            })
+            .structured,
     ] {
         assert_eq!(error_code(&payload), "read_not_allowed");
     }
@@ -1385,4 +1419,168 @@ fn entity_search_ranks_entities_and_keeps_the_trimmed_shape() {
         limit: None,
     });
     assert_eq!(error_code(&blank), "invalid_query");
+}
+
+#[test]
+fn search_enriches_folders_respects_5500_cap_and_lists_folder_entries() {
+    let fixture = fixture();
+    let workspace = TempDataDir::new();
+    let folder = workspace.path().join("DesignVault");
+    std::fs::create_dir_all(folder.join("docs")).expect("mkdir docs");
+    std::fs::create_dir_all(folder.join("assets")).expect("mkdir assets");
+    std::fs::write(
+        folder.join("docs/architecture.md"),
+        "# Visual Architecture\nSystem overview with keyword mcpvaultmarker.\n",
+    )
+    .expect("write doc");
+    let png = include_bytes!("../../../iw-parsing/tests/fixtures/images/zh_text.png");
+    std::fs::write(folder.join("assets/blueprint.png"), png).expect("write png");
+
+    let captured_folder = fixture
+        .core
+        .capture_path(folder.to_string_lossy().as_ref(), None)
+        .expect("capture folder");
+    fixture.core.process_jobs(16).expect("scan folder");
+
+    // Seed several verbose notes so info_search stays strictly under the 5500-char MCP cap.
+    let tools = McpTools::new(&fixture.core, McpPolicy::default());
+    for i in 0..10 {
+        fixture
+            .core
+            .capture_text(iw_core::dto::CaptureTextInput {
+                text: format!("mcpvaultmarker note {i} {}", "detail ".repeat(120)),
+                title: Some(format!("Vault Note {i}")),
+                item_type: None,
+                security_level: None,
+                cloud_policy: None,
+                source_app: None,
+                metadata: None,
+            })
+            .expect("capture note");
+    }
+
+    let search = tools.info_search(InfoSearchInput {
+        query: "mcpvaultmarker".to_owned(),
+        limit: Some(20),
+        ..InfoSearchInput::default()
+    });
+    assert_eq!(search["ok"], true, "search failed: {search}");
+    assert!(
+        json_size(&search) <= 5_500,
+        "mcp search must fit 5500 chars"
+    );
+
+    let folder_search = tools.info_search(InfoSearchInput {
+        query: "DesignVault".to_owned(),
+        limit: Some(5),
+        ..InfoSearchInput::default()
+    });
+    assert_eq!(folder_search["ok"], true);
+    let folder_hit = folder_search["results"]
+        .as_array()
+        .expect("results array")
+        .iter()
+        .find(|hit| hit["item_id"] == captured_folder.item.id)
+        .expect("folder hit present");
+    assert_eq!(folder_hit["kind"], "folder");
+    assert!(folder_hit["source"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("folder:"));
+    assert!(folder_hit["folder"]["total_files"].as_u64().unwrap_or(0) >= 2);
+    assert!(folder_hit["previews"].is_array());
+    assert!(folder_hit.get("document_id").is_none());
+    assert!(folder_hit.get("chunk_id").is_none());
+
+    let listed = tools.info_folder_entries(InfoFolderEntriesInput {
+        item_id: captured_folder.item.id.clone(),
+        query: Some("blueprint".to_owned()),
+        ..InfoFolderEntriesInput::default()
+    });
+    assert_eq!(listed["ok"], true, "folder entries failed: {listed}");
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["entries"][0]["name"], "blueprint.png");
+    assert_eq!(listed["entries"][0]["has_preview"], true);
+}
+
+#[test]
+fn info_view_image_serves_bounded_jpeg_and_blocks_local_only_and_secret() {
+    let fixture = fixture();
+    let workspace = TempDataDir::new();
+    let png = include_bytes!("../../../iw-parsing/tests/fixtures/images/zh_text.png");
+
+    let cloud_path = workspace.path().join("public_chart.png");
+    std::fs::write(&cloud_path, png).expect("write public png");
+    let cloud_item = fixture
+        .core
+        .capture_file(iw_core::dto::CaptureFileInput {
+            cloud_policy: Some(iw_core::CloudPolicy::CloudAllowed),
+            ..iw_core::dto::CaptureFileInput::new(cloud_path.to_string_lossy().to_string())
+        })
+        .expect("capture cloud image");
+
+    let local_path = workspace.path().join("private_receipt.png");
+    std::fs::write(&local_path, png).expect("write local png");
+    let local_item = fixture
+        .core
+        .capture_file(iw_core::dto::CaptureFileInput {
+            cloud_policy: Some(iw_core::CloudPolicy::LocalOnly),
+            ..iw_core::dto::CaptureFileInput::new(local_path.to_string_lossy().to_string())
+        })
+        .expect("capture local image");
+
+    let secret_item = fixture
+        .core
+        .capture_secret(iw_core::dto::CaptureSecretInput {
+            description: "secret photo token".to_owned(),
+            secret: "sk-mcp-secret".to_owned(),
+            title: Some("Secret Vault".to_owned()),
+            security_level: None,
+            cloud_policy: None,
+        })
+        .expect("capture secret");
+
+    let tools = McpTools::new(&fixture.core, McpPolicy::default());
+
+    let outcome = tools.info_view_image(InfoViewImageInput {
+        item_id: cloud_item.item.id.clone(),
+        entry_id: None,
+        detail: Some("low".to_owned()),
+    });
+    assert_eq!(
+        outcome.structured["ok"], true,
+        "view failed: {}",
+        outcome.structured
+    );
+    assert!(outcome.structured.get("base64_data").is_none());
+    let img = outcome.image.expect("binary image attachment");
+    assert_eq!(img.media_type, "image/jpeg");
+    assert!(img.byte_len > 0 && img.byte_len <= 80 * 1024);
+    assert!(!img.base64_data.is_empty());
+
+    // info_get masks local_only previews in MCP (allow_local_only = false).
+    let local_detail = tools.info_get(InfoGetInput {
+        item_id: local_item.item.id.clone(),
+        ..InfoGetInput::default()
+    });
+    assert_eq!(local_detail["ok"], true);
+    assert!(local_detail.get("previews").is_none());
+    assert_eq!(local_detail["preview_unavailable_reason"], "local_only");
+
+    // info_view_image refuses local_only and secret items.
+    let denied_local = tools.info_view_image(InfoViewImageInput {
+        item_id: local_item.item.id,
+        entry_id: None,
+        detail: None,
+    });
+    assert!(denied_local.image.is_none());
+    assert_eq!(error_code(&denied_local.structured), "security_violation");
+
+    let denied_secret = tools.info_view_image(InfoViewImageInput {
+        item_id: secret_item.item.id,
+        entry_id: None,
+        detail: None,
+    });
+    assert!(denied_secret.image.is_none());
+    assert_eq!(error_code(&denied_secret.structured), "security_violation");
 }

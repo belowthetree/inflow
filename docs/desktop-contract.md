@@ -60,7 +60,7 @@
 | 流水线 | `get_pipeline_model` | — | `PipelineModelSettings`（options + selected；selected 失效时为 null） |
 | 流水线 | `update_pipeline_model` | `input: PipelineModelInput` | `PipelineModelSettings`；两个空值清除，半空/未知 provider/model 透传 validation_error |
 | Agent | `agent_ask` | `input: AgentAskInput`（`question`、`sessionId?`、`confirmedTools?`） | `AgentAskResult`（同步一次性回答）；`confirmedTools` 只接受 `info_capture` / `info_update` / `memory_upsert` / `memory_feedback`（未知名字、空名或原始数组超过 4 个 → `validation_error(field=confirmed_tools)`，重复项去重并 trim），缺省或空数组 = 只读 |
-| Agent | `agent_start` | `input: AgentStartInput`（`question`、`sessionId?`、`mode?`、`limit?`、`confirmedTools?`、`searchContext?`） | `AgentRunStarted`（流式运行）；`confirmedTools` 与 `agent_ask` 同一白名单与错误规则，确认写工具后该次流式运行同样可用写工具；可选 `searchContext` 传入搜索页实时命中 ID（核心按 SQLite 校验后去重推荐）与 `allowWidgets` 开关；自动写入/更新 `search_history(kind='agent')`，并在流式事件与持久化消息中携带可选 `presentation` |
+| Agent | `agent_start` | `input: AgentStartInput`（`question`、`sessionId?`、`mode?`、`limit?`、`confirmedTools?`、`searchContext?`） | `AgentRunStarted`（流式运行）；`confirmedTools` 与 `agent_ask` 同一白名单与错误规则，确认写工具后该次流式运行同样可用写工具；可选 `searchContext` 传入搜索页实时命中 ID（核心按 SQLite 校验后去重推荐）；自动写入/更新 `search_history(kind='agent')`，并在流式事件与持久化消息中携带可选 `presentation`（语义 v2） |
 | Agent | `agent_events` | `runId: string`、`cursor: number` | `AgentRunPage`（游标拉取 `AgentStreamEvent`，含 `text` / `tool` / `presentation` 事件） |
 | Agent | `agent_cancel` | `runId: string` | `AgentCancelResult` |
 | Agent | `list_agent_sessions` | `limit?: number`、`offset?: number` | `AgentSessionList`（默认 30，上限 100） |
@@ -77,8 +77,8 @@
 | 记忆 | `memory_find` | `limit?: number`、`cursor?: string` | `MemoryEntryPage { entries, count, limit, cursor }`；`limit` 缺省 20、1–100（越界 `validation_error(field=limit)`），audience `local`，`cursor` 为不透明服务端游标（失效 → `memory_cursor_expired`）；条目只含 12 个展示字段，正文 / subject / 哈希 / 路径不出核心 |
 | 记忆 | `memory_read` | `reference: string`、`offset?: number` | `MemoryEntryDetail { entry, content, current, nextOffset }`；`reference` 是条目列表里的 `ref`，`content` 是从 `offset`（缺省 0）开始的一页正文（记忆层默认 2000 字/页），`nextOffset` 非 null 时带上它再读下一页、为 null 表示正文读完；`current=false` 表示指向保留的历史版本；非法 / 过期引用 → `memory_invalid_ref`，内容变更 → `memory_source_changed`，遗忘条目 → `memory_not_found`，读取不写库 |
 | 记忆 | `memory_feedback` | `input: MemoryFeedbackInput`（`entryId`、`action`、`expectedRevision`） | `MemoryEntrySummary`（更新后的条目摘要）；`action` = `confirm`/`reject`/`pin`/`unpin`（未知 → `validation_error(field=action)`），过期版本 → `memory_revision_conflict`（写前拒绝），未知条目 → `memory_not_found`，遗忘后 → `memory_suppressed` |
-| 模型 | `get_model_settings` | — | `ModelSettings`；每个 provider 必填 `reasoningEffort: string`（`auto/low/medium/high/max`） |
-| 模型 | `save_model_providers` | `settings: ModelProvidersPatch`（provider 的 `reasoningEffort?: string`） | `ModelSettings`；旧客户端省略时按 provider id 继承已存档位，新 provider 默认 `auto`，显式值须属于五档 |
+| 模型 | `get_model_settings` | — | `ModelSettings`；每个 provider 必填 `reasoningEffort: string`（`auto/low/medium/high/max`）与 `visionEnabled: boolean`（缺省 `true`） |
+| 模型 | `save_model_providers` | `settings: ModelProvidersPatch`（provider 含可选 `reasoningEffort`、`visionEnabled`） | `ModelSettings`；旧客户端省略字段时按 provider id 继承已存配置，新 provider 默认 `auto` / `visionEnabled = true` |
 | 模型 | `update_model_provider_key` | `settings: ModelProviderKeyInput` | `ModelSettings`（密钥只写） |
 | 模型 | `list_models` | `input: ModelListInput` | `ModelList`（草稿密钥只进入请求） |
 | 模型 | `test_model` | `input: ModelProbeInput`（含可选 `reasoningEffort`） | `ModelProbe`；使用草稿思考强度，缺省沿用所选/活动 provider；`list_models` 不接收该字段 |
@@ -129,7 +129,7 @@
   - `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]`：解析派生的 3D 模型视觉快照（`IwCore::resolve_item_snapshot`，数据来自 schema v9 `item_snapshots` 与 `ObjectStore`）。
 - 上述路由均只接受合法 UUID 对，校验条目存在且未软删除、资产/快照归属该条目、存储键合法，并执行 MIME 白名单（静态图片 `png/jpeg/webp/gif/bmp/avif`、音视频 `mp3/wav/ogg/flac/m4a/mp4/webm/mov` 与 `application/pdf`；快照路由仅放行静态栅格图片；**明确拒绝** `image/svg+xml`、`text/html` 与脚本 MIME，并附 `X-Content-Type-Options: nosniff`）。
 - `?thumb=1` 对图片与 3D 快照均返回经 `IwCore::read_asset_thumbnail` 生成并原子缓存于 `<data>/cache/thumbs/<sha256>.jpg` 的 480px JPEG 缩略图（按内容魔数探测无扩展名对象库文件）；音视频与 PDF 支持 HTTP `Range` 请求返回 `206 Partial Content`。
-- `tauri.conf.json` 的 CSP 仅对 `img-src` / `media-src` 放行 `iw-asset: http://iw-asset.localhost` 与 `blob:`，`frame-src` 仅放行 `'self' data:`；Track B 即时生成小组件运行在无 `allow-same-origin`、零联网 CSP 的 `iframe` 沙箱中，只能经宿主 `postMessage` 白名单请求 `allowedItemIds` 内的资产。
+- `tauri.conf.json` 的 CSP 仅对 `img-src` / `media-src` 放行 `iw-asset: http://iw-asset.localhost` 与 `blob:`；Agent 推荐通过 `PresentationHost`（语义 v2）原生 React 组件呈现，不再使用前端 `iframe` 沙箱小部件。
 
 ## 5. 错误映射
 

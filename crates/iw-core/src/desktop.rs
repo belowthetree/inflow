@@ -1514,6 +1514,9 @@ fn model_provider_value(provider: &ModelProviderInput) -> Value {
         Value::String(provider.api_key_env.clone()),
     );
     insert_optional(&mut fields, "reasoning_effort", &provider.reasoning_effort);
+    if let Some(vision_enabled) = provider.vision_enabled {
+        fields.insert("vision_enabled".to_owned(), Value::Bool(vision_enabled));
+    }
     Value::Object(fields)
 }
 
@@ -1634,6 +1637,7 @@ mod tests {
             base_url: "http://127.0.0.1:9/v1".to_owned(),
             api_key_env: String::new(),
             reasoning_effort: reasoning_effort.map(str::to_owned),
+            vision_enabled: None,
         }
     }
 
@@ -1673,12 +1677,14 @@ mod tests {
             base_url: "http://127.0.0.1:9/v1".to_owned(),
             api_key_env: String::new(),
             reasoning_effort: "auto".to_owned(),
+            vision_enabled: true,
             api_key_configured: false,
             api_key_source: ApiKeySource::None,
             available: true,
         };
         let wire = serde_json::to_value(&settings).expect("serialize the read DTO");
         assert_eq!(wire["reasoningEffort"], json!("auto"));
+        assert_eq!(wire["visionEnabled"], json!(true));
     }
 
     #[test]

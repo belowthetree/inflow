@@ -673,6 +673,8 @@ fn confirmed_attempts_record_the_flag() {
         session_id: "confirm-session".to_owned(),
         actor: "cli".to_owned(),
         confirmed_tools: ["update".to_owned()].into_iter().collect(),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     let policy = policy_with_scopes(&["info:write"], true);
     let outcome = registry.invoke("update", &JsonMap::new(), &confirmed_context, &policy, None);

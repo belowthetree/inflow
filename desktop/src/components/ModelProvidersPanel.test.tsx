@@ -16,6 +16,7 @@ const opencode: ModelProviderSettings = {
   baseUrl: "https://opencode.ai/inference/go/openai/v1",
   apiKeyEnv: "OPENCODE_API_KEY",
   reasoningEffort: "auto",
+  visionEnabled: true,
   apiKeyConfigured: true,
   apiKeySource: "store",
   available: true,
@@ -30,6 +31,7 @@ const ollama: ModelProviderSettings = {
   baseUrl: "http://127.0.0.1:11434",
   apiKeyEnv: "",
   reasoningEffort: "medium",
+  visionEnabled: false,
   apiKeyConfigured: false,
   apiKeySource: "none",
   available: true,
@@ -69,6 +71,7 @@ function renderPanel(
           providers: providers.map((provider) => ({
             ...provider,
             reasoningEffort: provider.reasoningEffort ?? "auto",
+            visionEnabled: provider.visionEnabled ?? true,
             apiKeyConfigured: false,
             apiKeySource: "none" as const,
             available: false,
@@ -231,10 +234,44 @@ describe("ModelProvidersPanel", () => {
         expect.objectContaining({
           id: "opencode_go",
           reasoningEffort: "high",
+          visionEnabled: true,
         }),
       ],
       "opencode_go",
     );
+  });
+
+  it("图片理解开关默认开启，关闭后可回填并在保存时提交", async () => {
+    const user = userEvent.setup();
+    const props = renderPanel({ settings: twoProviders });
+
+    await user.click(
+      within(cardFor("OpenCode Go")).getByRole("button", { name: "编辑" }),
+    );
+    const toggle = screen.getByLabelText("支持图片理解");
+    expect(toggle).toBeChecked();
+    expect(
+      screen.getByText(/若模型不支持发图将自动降级为纯文本继续回答/),
+    ).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "保存设置" }));
+
+    expect(props.onSave).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "opencode_go",
+          visionEnabled: false,
+        }),
+      ]),
+      "opencode_go",
+    );
+
+    await user.click(
+      within(cardFor("Ollama")).getByRole("button", { name: "编辑" }),
+    );
+    expect(screen.getByLabelText("支持图片理解")).not.toBeChecked();
   });
 
   it("已保存的思考强度回填到编辑器", async () => {

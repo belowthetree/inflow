@@ -600,4 +600,110 @@ describe("AgentPanel", () => {
     expect(screen.queryByText("机密笔记标题")).not.toBeInTheDocument();
     expect(screen.queryByText("机密笔记正文")).not.toBeInTheDocument();
   });
+
+  it("多轮工具调用前导叙述不会拼接进最终回答，并以规范 answer 收口", async () => {
+    const user = userEvent.setup();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-clean", sessionId: "session-clean" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValueOnce(
+        page({
+          cursor: 3,
+          events: [
+            textEvent("I'll look into this."),
+            { type: "tool", phase: "start", name: "info_search" },
+            { type: "tool", phase: "end", name: "info_search", ok: true },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 6,
+          events: [
+            textEvent("Let me dig deeper."),
+            { type: "tool", phase: "start", name: "info_folder_entries" },
+            { type: "tool", phase: "end", name: "info_folder_entries", ok: true },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          cursor: 7,
+          events: [textEvent("已在 model 文件夹中找到石塔相关资源。")],
+          done: true,
+          result: result("session-clean", {
+            answer: "已在 model 文件夹中找到石塔相关资源。",
+          }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "塔{Enter}");
+    expect(
+      await screen.findByText("已在 model 文件夹中找到石塔相关资源。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/I'll look into this/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Let me dig deeper/)).not.toBeInTheDocument();
+  });
+
+  it("no_answer 时不泄露 INSUFFICIENT_EVIDENCE 哨兵并显示中文提示", async () => {
+    const user = userEvent.setup();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-noans", sessionId: "session-noans" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          cursor: 1,
+          events: [textEvent("INSUFFICIENT_EVIDENCE")],
+          done: true,
+          result: result("session-noans", {
+            status: "no_answer",
+            answer: null,
+          }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "不存在的资料{Enter}");
+    expect(
+      await screen.findByText("当前信息库没有足够的依据回答这个问题。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/INSUFFICIENT_EVIDENCE/)).not.toBeInTheDocument();
+  });
+
+  it("max_steps 且 answer 为 null 时显示检索步数上限中文说明", async () => {
+    const user = userEvent.setup();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-max", sessionId: "session-max" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue(
+        page({
+          cursor: 2,
+          events: [
+            { type: "tool", phase: "start", name: "info_search" },
+            { type: "tool", phase: "end", name: "info_search", ok: true },
+          ],
+          done: true,
+          result: result("session-max", {
+            status: "max_steps",
+            answer: null,
+            steps: 8,
+          }),
+        }),
+      );
+    renderPanel({ agentStart, agentEvents });
+
+    await user.type(screen.getByLabelText("向 Agent 提问"), "复杂查询{Enter}");
+    expect(
+      await screen.findByText(
+        "本次检索步骤已达上限，暂未生成完整回答，请尝试细化问题或重试。",
+      ),
+    ).toBeInTheDocument();
+  });
 });

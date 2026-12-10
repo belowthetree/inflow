@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use iw_agent::{
-    build_info_tools, AgentAuditStore, AgentPolicy, AuditOutcome, InfoPort, MemoryReadPort,
-    MemoryWritePort, Risk, ToolContext, ToolRegistry,
+    build_info_tools, register_presentation_tools, AgentAuditStore, AgentPolicy, AuditOutcome,
+    ImageAttachment, InfoPort, MemoryReadPort, MemoryWritePort, PresentationPort, Risk,
+    ToolContext, ToolRegistry,
 };
 use iw_domain::enums::ItemType;
 use iw_domain::models::JsonMap;
@@ -32,22 +33,6 @@ const ITEM_ID: &str = "123e4567-e89b-42d3-a456-426614174001";
 const NEW_ITEM_ID: &str = "123e4567-e89b-42d3-a456-426614174002";
 const ITEM_TITLE: &str = "Budget Plan";
 
-const HIT_KEYS: [&str; 14] = [
-    "item_id",
-    "document_id",
-    "chunk_id",
-    "title",
-    "primary_type",
-    "category",
-    "tags",
-    "snippet",
-    "score",
-    "updated_at",
-    "source_locator",
-    "fts_rank",
-    "vector_rank",
-    "vector_similarity",
-];
 const CITATION_KEYS: [&str; 7] = [
     "index",
     "item_id",
@@ -135,6 +120,10 @@ struct FakeInfo {
     narratives_calls: Mutex<Vec<String>>,
     relations_calls: Mutex<Vec<String>>,
     entity_calls: Mutex<Vec<(String, String, u32)>>,
+    enrichment_result: Mutex<Result<Value>>,
+    folder_entries_result: Mutex<Result<Value>>,
+    image_result: Mutex<Result<ImageAttachment>>,
+    last_allow_local_only: Mutex<Option<bool>>,
 }
 
 impl FakeInfo {
@@ -223,7 +212,47 @@ impl FakeInfo {
             narratives_calls: Mutex::new(Vec::new()),
             relations_calls: Mutex::new(Vec::new()),
             entity_calls: Mutex::new(Vec::new()),
+            enrichment_result: Mutex::new(Ok(json!({ "items": {} }))),
+            folder_entries_result: Mutex::new(Ok(json!({
+                "item_id": ITEM_ID,
+                "total": 0,
+                "entries": []
+            }))),
+            image_result: Mutex::new(Ok(ImageAttachment {
+                item_id: ITEM_ID.to_owned(),
+                entry_id: None,
+                detail: "low".to_owned(),
+                media_type: "image/jpeg".to_owned(),
+                base64_data: "FAKEBASE64JPEG==".to_owned(),
+                byte_len: 12,
+                width: 320,
+                height: 240,
+                label: "chart.jpg".to_owned(),
+            })),
+            last_allow_local_only: Mutex::new(None),
         }
+    }
+
+    fn set_get_result(&self, payload: Value) {
+        *self.get_result.lock().expect("get result lock") = Ok(payload);
+    }
+
+    fn set_enrichment(&self, payload: Value) {
+        *self
+            .enrichment_result
+            .lock()
+            .expect("enrichment result lock") = Ok(payload);
+    }
+
+    fn set_folder_entries(&self, payload: Value) {
+        *self
+            .folder_entries_result
+            .lock()
+            .expect("folder entries lock") = Ok(payload);
+    }
+
+    fn last_allow_local_only(&self) -> Option<bool> {
+        *self.last_allow_local_only.lock().expect("allow local lock")
     }
 
     fn set_search(&self, payload: Value) {
@@ -498,6 +527,52 @@ impl InfoPort for FakeInfo {
             .lock()
             .expect("entity result lock")
             .clone()
+    }
+
+    fn enrich_search_hits(
+        &self,
+        _item_ids: &[String],
+        _query: &str,
+        allow_local_only: bool,
+    ) -> Result<Value> {
+        *self.last_allow_local_only.lock().expect("allow local lock") = Some(allow_local_only);
+        self.enrichment_result
+            .lock()
+            .expect("enrichment result lock")
+            .clone()
+    }
+
+    fn list_folder_entries(
+        &self,
+        _item_id: &str,
+        _query: Option<&str>,
+        _entry_type: Option<&str>,
+        _limit: u32,
+        _offset: u32,
+    ) -> Result<Value> {
+        self.folder_entries_result
+            .lock()
+            .expect("folder entries lock")
+            .clone()
+    }
+
+    fn view_image(
+        &self,
+        item_id: &str,
+        entry_id: Option<&str>,
+        detail: &str,
+        allow_local_only: bool,
+    ) -> Result<ImageAttachment> {
+        *self.last_allow_local_only.lock().expect("allow local lock") = Some(allow_local_only);
+        let mut att = self
+            .image_result
+            .lock()
+            .expect("image result lock")
+            .clone()?;
+        att.item_id = item_id.to_owned();
+        att.entry_id = entry_id.map(ToOwned::to_owned);
+        att.detail = detail.to_owned();
+        Ok(att)
     }
 }
 
@@ -790,6 +865,8 @@ fn confirmed_context(session_id: &str, tools: &[&str]) -> ToolContext {
         session_id: session_id.to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: tools.iter().map(|name| (*name).to_owned()).collect(),
+        provider_is_remote: true,
+        vision_enabled: true,
     }
 }
 
@@ -974,6 +1051,8 @@ fn read_registry_exposes_only_the_read_tools_in_stable_order() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
         ]
     );
     for name in registry.names() {
@@ -1080,6 +1159,8 @@ fn write_registry_registers_risk_gated_tools_and_schemas() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
             "info_capture",
             "info_update",
         ]
@@ -1150,13 +1231,19 @@ fn info_search_compacts_hits_without_leaking_chunk_content() {
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
-    let mut expected = HIT_KEYS.to_vec();
-    expected.sort_unstable();
-    assert_eq!(keys, expected);
+    assert_eq!(
+        keys,
+        vec!["category", "item_id", "kind", "match", "score", "snippet", "tags", "title",]
+    );
+    assert!(hit.get("document_id").is_none());
+    assert!(hit.get("chunk_id").is_none());
     assert_eq!(hit["item_id"], ITEM_ID);
+    assert_eq!(hit["kind"], "note");
+    assert_eq!(hit["match"]["fts_rank"], 1);
+    assert_eq!(hit["match"]["vector_rank"], 2);
     assert_eq!(
         hit["snippet"].as_str().expect("snippet").chars().count(),
-        400
+        360
     );
     let rendered = serde_json::to_string(&outcome.output).expect("json");
     assert!(!rendered.contains("SECRET CHUNK CONTENT"));
@@ -2689,6 +2776,8 @@ fn info_update_passes_expected_revision_and_patch() {
         session_id: "update-confirmed".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["info_update".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
 
     let outcome = registry.invoke(
@@ -2743,6 +2832,8 @@ fn info_update_rejects_unknown_patch_fields_before_the_port() {
         session_id: "update-unknown-patch".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["info_update".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
 
     let outcome = registry.invoke(
@@ -2779,6 +2870,8 @@ fn info_update_conflict_keeps_the_domain_details() {
         session_id: "update-conflict".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["info_update".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
 
     let outcome = registry.invoke(
@@ -2828,6 +2921,8 @@ fn memory_tools_need_both_the_switch_and_a_port() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
         ]
     );
 
@@ -2850,6 +2945,8 @@ fn memory_tools_need_both_the_switch_and_a_port() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
         ]
     );
 }
@@ -2871,6 +2968,8 @@ fn memory_specs_use_the_memory_scope_and_audit_whitelists() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
             "memory_find",
             "memory_read",
         ]
@@ -3180,6 +3279,8 @@ fn memory_write_specs_are_confirmed_high_risk_with_narrow_audits() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
             "memory_find",
             "memory_read",
             "memory_upsert",
@@ -3759,4 +3860,205 @@ fn tool_error_messages_are_redacted_before_the_envelope() {
     let rendered = serde_json::to_string(&outcome.output).expect("json");
     assert!(!rendered.contains("alice"));
     assert!(!rendered.contains("private.db"));
+}
+
+#[test]
+fn info_search_deduplicates_enriches_folders_and_caps_response_budget() {
+    let info = Arc::new(FakeInfo::new());
+    let long_hits: Vec<Value> = (0..18)
+        .map(|i| {
+            let mut h = hit_for(&format!("item-{i}"), &"w".repeat(600));
+            h["title"] = json!(format!("Title {i} {}", "x".repeat(250)));
+            h["primary_type"] = json!("folder");
+            h
+        })
+        .collect();
+    // Add duplicate item-0 with better vector_rank and distinct snippet.
+    let mut dup = hit_for("item-0", "secondary distinct match");
+    dup["fts_rank"] = json!(null);
+    dup["vector_rank"] = json!(1);
+    dup["vector_similarity"] = json!(0.95);
+    let mut combined = vec![dup];
+    combined.extend(long_hits);
+    info.set_search(search_result(combined));
+    info.set_enrichment(json!({
+        "items": {
+            "item-0": {
+                "kind": "folder",
+                "source": "folder:Projects",
+                "folder": {
+                    "entry_count": 12,
+                    "matched_children": [{"entry_id": "e1", "name": "design.md", "kind": "markdown"}]
+                },
+                "previews": [{"entry_id": "e2", "label": "arch.png", "media_type": "image/png", "width": 640, "height": 480}]
+            }
+        }
+    }));
+
+    let registry = read_registry(&info);
+    let outcome = registry.invoke(
+        "info_search",
+        &object(json!({"query": "project", "limit": 20, "expand_entities": false})),
+        &context("search-budget"),
+        &read_policy(),
+        None,
+    );
+    assert!(outcome.ok);
+    assert_eq!(outcome.output["truncated"], json!(true));
+    assert_eq!(outcome.output["total_available"], json!(18));
+    let count = outcome.output["count"].as_u64().expect("count") as usize;
+    assert!(
+        (1..18).contains(&count),
+        "response should trim hits under budget: {count}"
+    );
+    let first = &outcome.output["hits"][0];
+    assert_eq!(first["item_id"], json!("item-0"));
+    assert_eq!(first["kind"], json!("folder"));
+    assert_eq!(first["source"], json!("folder:Projects"));
+    assert_eq!(first["match"]["fts_rank"], json!(1));
+    assert_eq!(first["match"]["vector_rank"], json!(1));
+    assert!(first["folder"]["matched_children"].is_array());
+    assert!(first["previews"].is_array());
+}
+
+#[test]
+fn info_get_paginates_document_and_gates_local_only_previews() {
+    let info = Arc::new(FakeInfo::new());
+    let mut detail = item_detail();
+    detail["documents"][1]["canonical_text"] =
+        json!(format!("{}{}", "a".repeat(300), "b".repeat(250)));
+    detail["previews"] =
+        json!([{"label": "receipt.png", "media_type": "image/png", "width": 500, "height": 300}]);
+    detail["folder_summary"] = json!({"entry_count": 4});
+    info.set_get_result(detail);
+    let registry = read_registry(&info);
+
+    // Remote context omits `local_only` previews with explicit reason.
+    let page2 = registry.invoke(
+        "info_get",
+        &object(json!({"item_id": ITEM_ID, "offset": 300, "max_chars": 200})),
+        &context("get-page"),
+        &read_policy(),
+        None,
+    );
+    assert!(page2.ok);
+    assert_eq!(page2.output["document"]["offset"], json!(300));
+    assert_eq!(page2.output["document"]["total_chars"], json!(550));
+    assert_eq!(page2.output["document"]["text_truncated"], json!(true));
+    assert_eq!(page2.output["document"]["next_offset"], json!(500));
+    assert!(page2.output["document"]["text"]
+        .as_str()
+        .expect("slice")
+        .starts_with("bbb"));
+    assert_eq!(page2.output["folder"]["entry_count"], json!(4));
+    assert_eq!(
+        page2.output["preview_unavailable_reason"],
+        json!("local_only")
+    );
+    assert!(page2.output.get("previews").is_none());
+
+    // Local (non-remote) context sees `previews`.
+    let mut local_ctx = context("get-local");
+    local_ctx.provider_is_remote = false;
+    let local = registry.invoke(
+        "info_get",
+        &object(json!({"item_id": ITEM_ID})),
+        &local_ctx,
+        &read_policy(),
+        None,
+    );
+    assert!(local.ok);
+    assert_eq!(local.output["previews"][0]["label"], json!("receipt.png"));
+}
+
+#[test]
+fn info_folder_entries_and_view_image_keep_base64_out_of_output() {
+    let info = Arc::new(FakeInfo::new());
+    info.set_folder_entries(json!({
+        "item_id": ITEM_ID,
+        "total": 3,
+        "entries": [{
+            "entry_id": "entry-1",
+            "path": "docs/spec.md",
+            "name": "spec.md",
+            "kind": "markdown",
+            "size_bytes": 120,
+            "excerpt": "x".repeat(300),
+            "has_preview": true,
+        }]
+    }));
+    let registry = read_registry(&info);
+
+    let folder = registry.invoke(
+        "info_folder_entries",
+        &object(json!({"item_id": ITEM_ID, "limit": 1, "offset": 0})),
+        &context("folder-list"),
+        &read_policy(),
+        None,
+    );
+    assert!(folder.ok);
+    assert_eq!(folder.output["has_more"], json!(true));
+    assert_eq!(
+        folder.output["entries"][0]["excerpt"]
+            .as_str()
+            .expect("excerpt")
+            .chars()
+            .count(),
+        160
+    );
+
+    let mut local_ctx = context("view-local");
+    local_ctx.provider_is_remote = false;
+    let img = registry.invoke(
+        "info_view_image",
+        &object(json!({"item_id": ITEM_ID, "entry_id": "entry-1", "detail": "high"})),
+        &local_ctx,
+        &read_policy(),
+        None,
+    );
+    assert!(img.ok);
+    assert_eq!(info.last_allow_local_only(), Some(true));
+    assert_eq!(img.attachments.len(), 1);
+    assert_eq!(img.attachments[0].base64_data, "FAKEBASE64JPEG==");
+    let output_json = serde_json::to_string(&img.output).expect("json");
+    assert!(!output_json.contains("FAKEBASE64JPEG"));
+    assert_eq!(img.output["attached"], json!(true));
+
+    let mut disabled_ctx = context("view-disabled");
+    disabled_ctx.vision_enabled = false;
+    let denied = registry.invoke(
+        "info_view_image",
+        &object(json!({"item_id": ITEM_ID})),
+        &disabled_ctx,
+        &read_policy(),
+        None,
+    );
+    assert!(!denied.ok);
+}
+
+#[test]
+fn presentation_registry_registers_semantic_ui_present_without_widget_tool() {
+    struct StubPres;
+    impl PresentationPort for StubPres {
+        fn validate_presentation(&self, _arguments: &JsonMap) -> Result<Value> {
+            Ok(json!({ "schemaVersion": 2 }))
+        }
+    }
+    let mut reg = ToolRegistry::new();
+    register_presentation_tools(&mut reg, Arc::new(StubPres)).expect("register ui_present");
+    assert_eq!(reg.names(), vec!["ui_present"]);
+    assert!(reg.get("ui_render_widget").is_none());
+    let props = reg.get("ui_present").expect("spec").parameters["properties"]
+        .as_object()
+        .expect("props");
+    for key in [
+        "title",
+        "summary",
+        "layout_hint",
+        "items",
+        "sections",
+        "followups",
+    ] {
+        assert!(props.contains_key(key), "missing {key}");
+    }
 }

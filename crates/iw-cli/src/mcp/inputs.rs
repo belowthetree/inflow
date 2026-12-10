@@ -63,9 +63,44 @@ pub struct InfoGetInput {
     /// Include the canonical document text; defaults to true.
     #[serde(default)]
     pub include_text: Option<bool>,
+    /// Starting character offset in the canonical document text (>= 0, default 0).
+    #[serde(default)]
+    pub offset: Option<i64>,
     /// Per-call text budget; can only tighten the policy value.
     #[serde(default)]
     pub max_text_chars: Option<i64>,
+}
+
+/// Parameters of `info_folder_entries`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoFolderEntriesInput {
+    /// Folder item id returned by `info_search` or `info_get`.
+    pub item_id: String,
+    /// Optional filter over relative path, file name, or excerpt.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Optional kind/format filter: `file`, `dir`, `code`, `doc`, `image`, `model`, `media`, `other`.
+    #[serde(default)]
+    pub entry_type: Option<String>,
+    /// Maximum entries per page (1-50, default 20).
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Pagination offset (>= 0, default 0).
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+/// Parameters of `info_view_image`.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct InfoViewImageInput {
+    /// Item id returned by `info_search` or `info_get`.
+    pub item_id: String,
+    /// Optional folder entry id from `folder.matched_children` or `info_folder_entries`.
+    #[serde(default)]
+    pub entry_id: Option<String>,
+    /// Requested image resolution (`low` default <= 512px, or `high` <= 1024px).
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// Parameters of `info_update`.

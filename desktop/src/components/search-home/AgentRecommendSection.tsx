@@ -13,8 +13,7 @@ import { SafeMarkdown } from "../presenters/SafeMarkdown";
 export interface AgentRecommendSectionProps {
   agent: AgentStreamController;
   runtime: BridgeRuntime;
-  allowWidgets: boolean;
-  onToggleAllowWidgets: (next: boolean) => void;
+  surface?: "main" | "quick-search";
   restoringHistory: boolean;
   restoreError: string | null;
   onOpenItem: (itemId: string) => void;
@@ -29,14 +28,13 @@ export interface AgentRecommendSectionProps {
  * Perplexity / Google AI Overview 风格 Agent 深度推荐面板：
  * - 展示可折叠的思考轨迹（工具调用步骤）；
  * - 流式渲染 Markdown 总结 + 可点击 `[1]` 引用；
- * - 内嵌双轨 `<PresentationHost>`（Track A 声明式结构块 + Track B 离线沙箱即时视图）；
+ * - 内嵌语义化呈现宿主 `<PresentationHost>`，由应用按展示界面自适应布局；
  * - 底部提供同一会话的继续追问输入框与逐次复位写授权复选框。
  */
 export function AgentRecommendSection({
   agent,
   runtime,
-  allowWidgets,
-  onToggleAllowWidgets,
+  surface = "main",
   restoringHistory,
   restoreError,
   onOpenItem,
@@ -94,24 +92,16 @@ export function AgentRecommendSection({
                 ? latestAgentMessage?.activity || "正在结合本地检索结果思考与拓展推荐…"
                 : restoringHistory
                   ? "正在恢复历史推荐会话…"
-                  : latestAgentMessage?.steps
-                    ? `已完成推理（${latestAgentMessage.steps} 步）· 所有推荐条目均经本地库核验`
-                    : "基于本地信息库结合上下文拓展推荐"}
+                  : latestAgentMessage?.status === "max_steps"
+                    ? `检索步数已达上限（${latestAgentMessage.steps ?? toolSteps.length} 步）`
+                    : latestAgentMessage?.steps
+                      ? `已完成推理（${latestAgentMessage.steps} 步）· 所有推荐条目均经本地库核验`
+                      : "基于本地信息库结合上下文拓展推荐"}
             </p>
           </div>
         </div>
 
         <div className="agent-recommend-controls">
-          <button
-            type="button"
-            className={`widget-toggle-pill${allowWidgets ? " is-on" : ""}`}
-            aria-pressed={allowWidgets}
-            title="允许 Agent 通过离线沙箱即时生成自定义交互图表与视图"
-            onClick={() => onToggleAllowWidgets(!allowWidgets)}
-          >
-            即时沙箱视图：{allowWidgets ? "开启" : "关闭"}
-          </button>
-
           {agent.pending ? (
             <button
               type="button"
@@ -197,8 +187,7 @@ export function AgentRecommendSection({
                 <PresentationHost
                   raw={message.presentation}
                   runtime={runtime}
-                  allowWidgets={allowWidgets}
-                  onEnableWidgets={() => onToggleAllowWidgets(true)}
+                  surface={surface}
                   onOpenItem={onOpenItem}
                   onRunFollowup={(followupQuery) => onFollowUp(followupQuery)}
                   onFillSearch={onFillSearch}

@@ -424,78 +424,113 @@
   color: var(--accent-strong);
 }
 
-/* ---------- Track B 离线沙箱即时视图 ---------- */
+/* ---------- 语义化 v2 文本列表、文件夹子项与速搜紧凑适配 ---------- */
 
-.widget-sandbox-card {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  overflow: hidden;
+.pres-bullet-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
 }
 
-.widget-sandbox-header {
+.pres-text-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  background: var(--accent-soft);
-  border-bottom: 1px solid var(--line);
-  flex-wrap: wrap;
-}
-
-.widget-sandbox-title {
-  display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
-.widget-sandbox-badge {
-  font-size: 11px;
-  font-weight: 650;
-  color: var(--accent-strong);
-}
-
-.widget-sandbox-actions {
+.pres-text-row {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
   display: flex;
+  flex-direction: column;
   gap: 6px;
 }
 
-.widget-sandbox-summary {
-  margin: 0;
-  padding: 8px 14px 4px;
-  font-size: 12.5px;
-  color: var(--muted);
+.pres-text-row-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-.widget-sandbox-note {
-  margin: 0;
-  padding: 4px 14px 12px;
+.pres-text-row-title {
+  font-size: 13px;
+}
+
+.pres-text-row-reason,
+.pres-text-row-snippet {
   font-size: 12px;
   color: var(--muted);
 }
 
-.widget-sandbox-iframe {
-  width: 100%;
-  border: 0;
-  display: block;
-  background: transparent;
-}
-
-.widget-source-inspector {
-  border-top: 1px solid var(--line);
-  background: var(--panel-muted);
-  padding: 10px 14px;
-  max-height: 240px;
-  overflow: auto;
-}
-
-.widget-source-inspector pre {
-  margin: 0;
-  font-family: var(--font-mono);
+.pres-source-label,
+.pres-folder-meta {
   font-size: 11.5px;
-  white-space: pre-wrap;
-  word-break: break-word;
+  color: var(--muted);
+  margin: 0;
+}
+
+.pres-folder-children {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.pres-folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-muted);
+  color: var(--ink);
+  font-size: 11.5px;
+  max-width: 100%;
+}
+
+.pres-folder-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pres-folder-chip-kind {
+  font-size: 10.5px;
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.pres-folder-chip-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pres-root.is-quick-search {
+  padding: 10px 12px;
+  gap: 10px;
+}
+
+.pres-root.is-quick-search .pres-item-card.is-compact {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.pres-root.is-quick-search .pres-card-title {
+  font-size: 13px;
 }
 

@@ -168,13 +168,13 @@ fn capture_parse_hydrate_search_and_resolve_fbx_snapshot_end_to_end() {
         Some(12)
     );
 
-    // 4. Track A presentation grounding hydrates `snapshotPreview` & `modelSummary`.
+    // 4. Semantic presentation grounding hydrates `snapshotPreview` & `modelSummary` in `itemsById`.
     let presentation_args = json!({
         "title": "3D 模型结果",
-        "layout": "stack",
-        "blocks": [{
-            "type": "item_cards",
-            "items": [{ "itemId": captured.item.id }]
+        "layout_hint": "cards",
+        "sections": [{
+            "kind": "cards",
+            "items": [{ "item_id": captured.item.id }]
         }]
     })
     .as_object()
@@ -183,7 +183,7 @@ fn capture_parse_hydrate_search_and_resolve_fbx_snapshot_end_to_end() {
     let grounded = core
         .validate_presentation(&presentation_args)
         .expect("ground presentation");
-    let card_item = &grounded["blocks"][0]["items"][0]["resolved"];
+    let card_item = &grounded["itemsById"][&captured.item.id];
     assert_eq!(
         card_item["snapshotPreview"]["snapshotId"],
         json!(primary.snapshot_id)

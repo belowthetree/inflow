@@ -158,6 +158,14 @@ pub trait ChatProvider: Send + Sync {
     fn provider_id(&self) -> &str;
     fn model(&self) -> &str;
     fn supports_tools(&self) -> bool;
+    /// Whether image previews can be sent to this provider.
+    fn supports_vision(&self) -> bool {
+        false
+    }
+    /// Whether requests leave localhost/loopback (drives `local_only` image gating).
+    fn is_remote(&self) -> bool {
+        true
+    }
     fn available(&self) -> bool;
 
     /// Execute one bounded chat request. Messages and tool schemas are JSON

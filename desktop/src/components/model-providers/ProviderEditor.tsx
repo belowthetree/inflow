@@ -2,6 +2,7 @@ import type { ConnectionProbeResult } from "../../hooks/useConnectionProbe";
 import type { ProviderDraft } from "../../lib/providerRules";
 import {
   DEFAULT_REASONING_EFFORT,
+  DEFAULT_VISION_ENABLED,
   REASONING_EFFORT_OPTIONS,
   kindLabel,
   sourceLabel,
@@ -154,6 +155,23 @@ export function ProviderEditor({
       <p className="settings-hint">
         默认不发送思考参数，实际支持档位由模型决定。
       </p>
+
+      <label className="clear-secret-option">
+        <input
+          type="checkbox"
+          aria-label="支持图片理解"
+          checked={draft.visionEnabled ?? DEFAULT_VISION_ENABLED}
+          onChange={(event) =>
+            onUpdate({ visionEnabled: event.target.checked })
+          }
+        />
+        <span>
+          <strong>支持图片理解</strong>
+          <small>
+            默认开启；支持多模态的模型可直接阅读搜索到的图片预览，若模型不支持发图将自动降级为纯文本继续回答。
+          </small>
+        </span>
+      </label>
 
       <p className="settings-hint model-key-status">
         {draft.apiKeyConfigured ? "已配置" : "未配置"} ·{" "}

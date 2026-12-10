@@ -12,4 +12,9 @@ export type ModelProviderInput = { id: string, label: string, kind: ModelProvide
  * provider, so the stored value is inherited by provider id and `auto`
  * (the documented default) applies to a provider that is new.
  */
-reasoningEffort?: string, };
+reasoningEffort?: string, 
+/**
+ * Whether image previews may be sent to this model (default `true` when new;
+ * inherited from saved config if omitted on save).
+ */
+visionEnabled?: boolean, };

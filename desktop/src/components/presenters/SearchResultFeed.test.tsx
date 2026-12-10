@@ -771,4 +771,102 @@ describe("SearchResultFeed 文件夹展开与详情按钮", () => {
     expect(await screen.findByText("README.md")).toBeInTheDocument();
     expect(document.activeElement).toBe(input);
   });
+
+  it("单个折叠/展开的文件夹卡片按 ↑ 回到主按钮后，再按 ↓ 可重新选回子项", async () => {
+    const user = userEvent.setup();
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValue(
+        makePage([
+          makeEntry({ id: "child-1", name: "木制塔1.glb", relativePath: "Building/Tower/木制塔1.glb" }),
+          makeEntry({ id: "child-2", name: "木制塔2.glb", relativePath: "Building/Tower/木制塔2.glb" }),
+        ]),
+      );
+    const bridge = createBridgeStub({ listFolderEntries });
+
+    render(<Harness hits={[FOLDER_A]} bridge={bridge} />);
+
+    const main = folderMainButton("folder-a");
+    await user.click(main);
+
+    const region = await screen.findByRole("region", {
+      name: "文件夹「资料 A」匹配子项",
+    });
+    const rows = Array.from(
+      region.querySelectorAll<HTMLElement>("[data-folder-child]"),
+    );
+    expect(rows).toHaveLength(2);
+    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
+
+    // 首项按 ↑ 焦点回到文件夹卡主按钮
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(main);
+
+    // 之后按 ↓ 应重新选回第一个子项，并可继续上下移动
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[0]);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[1]);
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(rows[0]);
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(main);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[0]);
+  });
+
+  it("多结果下已展开文件夹按 ↓ 先入子项、收起或无子项时切到下一结果卡", async () => {
+    const user = userEvent.setup();
+    const listFolderEntries = vi
+      .fn<DesktopBridge["listFolderEntries"]>()
+      .mockResolvedValueOnce(makePage([makeEntry({ id: "child-1", name: "塔.md" })]))
+      .mockResolvedValueOnce(makePage([]));
+    const bridge = createBridgeStub({ listFolderEntries });
+
+    render(<Harness hits={[FOLDER_A, FOLDER_B]} bridge={bridge} />);
+
+    const mainA = folderMainButton("folder-a");
+    const mainB = folderMainButton("folder-b");
+
+    await user.click(mainA);
+    const region = await screen.findByRole("region", {
+      name: "文件夹「资料 A」匹配子项",
+    });
+    const rows = Array.from(
+      region.querySelectorAll<HTMLElement>("[data-folder-child]"),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(mainA);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rows[0]);
+
+    // 回到主按钮并再次点击收起，此时按 ↓ 应移动到 FOLDER_B
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(mainA);
+    await user.click(mainA);
+    expect(folderRegion("资料 A")).not.toBeInTheDocument();
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(mainB);
+
+    // 展开无子项的 FOLDER_B：焦点留主按钮且按 ↑/↓ 回到主卡片导航
+    await user.click(mainB);
+    expect(
+      await screen.findByText("没有匹配「测试」的子文件或子文件夹。"),
+    ).toBeInTheDocument();
+    expect(document.activeElement).toBe(mainB);
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(mainA);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(mainB);
+  });
 });

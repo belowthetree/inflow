@@ -1,7 +1,7 @@
 # Rust Agent 编排与流式（M5 `iw-agent`）
 
 > 覆盖代码：`crates/iw-agent/`
-> 状态：**已交付；2026-12-05 扩展双轨富呈现支持**（`EventType::Presentation`、`PresentationPort`、`ui_present` / `ui_render_widget` 只读呈现工具及 `agent_messages.presentation_json` 持久化）。桌面/CLI/MCP 已接入（桌面经 `agent_start` + 游标 `agent_events` 轮询）。
+> 状态：**已交付；2026-12-10 搜索结构瘦身、多模态图片读取与语义化呈现 v2**（`ui_present` 语义化 v2、`info_folder_entries`/`info_view_image`、外带 `ImageAttachment` 多模态窗口与自动纯文本降级，下线 `ui_render_widget`）。桌面/CLI/MCP 已接入。
 
 ## 职责与边界
 
@@ -84,6 +84,11 @@ registry/审计、引擎、info 工具、运行注册表、历史与 core 组合
 - M5 旧 Python `test_agent_*` 共 **173 个测试函数 / 参数化 249 passed**；桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck。真实 Channel/远端未验证。
 
 ## 变更记录
+
+- 2026-12-10（搜索格式优化、多模态图片理解与下线 `ui_render_widget`）：
+  1. 搜索结构收敛与文件夹/视觉增强：`tools.rs` 对 `info_search` 按 `item_id` 去重合并多路命中信号（`match{fts_rank, vector_rank, vector_similarity}`），移除 `document_id`/`chunk_id`/空值，统一 `kind` 与安全 `source` 标签，附带文件夹摘要/`matched_children`（≤3）及轻量 `previews` 句柄（远端提供商自动遮蔽 `local_only`/`private` 为 `preview_unavailable_reason`），按结果数自适应 snippet 上限（360/220/140）并将总载荷控制于 `5,500` 字符内；`info_get` 支持 `offset`/`max_chars` 分页及 `folder`/`previews`；新增只读工具 `info_folder_entries` 浏览文件夹子项。
+  2. 多模态图片理解与自动降级：新增只读工具 `info_view_image`（`detail=low/high`）返回外带 `ImageAttachment`（经 `ToolRegistry` 限流与审计剥离，绝不写入 `agent_audit`、历史库或 `AgentRunResult`）；仅在 `!provider.supports_vision()` 时隐藏 `info_view_image`；`AgentEngine` 在全部 `role=tool` 消息之后注入单条临时 `role=user` 多模态消息，单轮滑窗折叠并在结束前清除，单次运行最多 4 张图 / 1 张 `high`，且遇到模型不支持发图报错时自动降级为纯文本重试。
+  3. 呈现语义化 v2：`ui_present` 升级为 `title/summary/layout_hint/items/sections/followups`（支持 `display_hint` 与 `folder_entry_ids`/`expand_children`），由应用端决定具体展示形式；移除 `ui_render_widget` 与 `PresentationPort::validate_widget`。验证：`cargo test -p iw-agent` 全部通过。
 
 - 2026-12-05（Search-First 改版）：扩展双轨富呈现能力——`contracts.rs` 新增 `EventType::Presentation`、`AgentEvent.presentation: Option<Value>` 与 `PresentationPort` trait（`validate_presentation` / `validate_widget`）；`tools.rs` 新增 `UI_PRESENT_SCOPE = "ui:present"` 与 `register_presentation_tools(registry, port, allow_widgets)` 注册只读工具 `ui_present` 与可选 `ui_render_widget`；`engine.rs` 在两工具成功返回 `presentation` 对象时发出 `AgentEvent::presentation`；`runs.rs` 规范化保留 `presentation` 事件；`service.rs` 新增 `AgentService::attach_presentation`；`history.rs` 扩展 `AgentSessionMessage` / `AgentMessageFields` / `AgentTurn` 读写 `agent_messages.presentation_json`（仅在 `Some` 时写入 JSON 保持旧线格式兼容）。涉及 `crates/iw-agent/src/{contracts,runs,engine,tools,service,history,lib}.rs`、`crates/iw-agent/tests/runs.rs`；验证（Linux 离线）：`cargo test -p iw-agent --offline` **234 passed / 0 failed**。
 

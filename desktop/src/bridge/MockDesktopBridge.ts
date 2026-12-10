@@ -1208,7 +1208,6 @@ export class MockDesktopBridge implements DesktopBridge {
       question,
       matches,
       liveIds,
-      Boolean(searchContext?.allowWidgets),
     );
 
     return {
@@ -1256,8 +1255,9 @@ export class MockDesktopBridge implements DesktopBridge {
       enabledModels: normalizeModelList(provider.enabledModels),
       baseUrl: provider.baseUrl.trim().replace(/\/+$/, ""),
       apiKeyEnv: provider.apiKeyEnv.trim(),
-      // 旧调用方可能不带该字段；Mock 与核心一样缺省为 auto，读取 DTO 永远是字符串。
+      // 旧调用方可能不带该字段；Mock 与核心一样缺省为 auto / true。
       reasoningEffort: provider.reasoningEffort ?? "auto",
+      visionEnabled: provider.visionEnabled ?? true,
     }));
     this.activeProvider = providers.length > 0 ? activeProvider : "";
     return this.modelSnapshot();
@@ -1367,8 +1367,9 @@ export class MockDesktopBridge implements DesktopBridge {
       return {
         ...provider,
         enabledModels: [...provider.enabledModels],
-        // 读取 DTO 保证 string：内存里的旧草稿缺字段时回落 auto。
+        // 读取 DTO 保证 string / boolean：内存里的旧草稿缺字段时回落默认值。
         reasoningEffort: provider.reasoningEffort ?? "auto",
+        visionEnabled: provider.visionEnabled ?? true,
         apiKeyConfigured: Boolean(key),
         apiKeySource: keySource,
         available,
@@ -3119,66 +3120,66 @@ function buildMockPresentation(
   question: string,
   matches: LibraryItem[],
   liveIds: Set<string>,
-  allowWidgets: boolean,
 ): Record<string, unknown> | undefined {
   if (matches.length === 0) {
     return undefined;
   }
   const newCount = matches.filter((item) => !liveIds.has(item.id)).length;
-  const blocks: Array<Record<string, unknown>> = [
+  const categoryCount = new Set(matches.map((item) => item.category ?? "未分类")).size;
+  const itemsById: Record<string, Record<string, unknown>> = {};
+  for (const item of matches) {
+    itemsById[item.id] = {
+      itemId: item.id,
+      title: item.title,
+      primaryType: item.primaryType,
+      format: item.format ?? null,
+      category: item.category ?? null,
+      tags: [...item.tags],
+      sourceKind: item.source.kind,
+      sourceLocation: item.source.location ?? item.source.label ?? null,
+      sourceUrl: item.source.kind === "url" ? (item.source.location ?? null) : null,
+      hasSecret: item.hasSecret,
+      cloudPolicy: item.cloudPolicy,
+      securityLevel: item.securityLevel,
+      updatedAt: item.updatedAt,
+      assetPreview: item.assetPreview ?? null,
+    };
+  }
+
+  const sections: Array<Record<string, unknown>> = [
     {
-      type: "metric_strip",
-      metrics: [
-        { label: "推荐条目", value: `${matches.length} 条` },
-        {
-          label: "新增补充",
-          value: `${newCount} 条`,
-          hint: newCount > 0 ? "实时检索未直接命中" : "基于当前检索结果提炼",
-        },
-        {
-          label: "覆盖分类",
-          value: `${new Set(matches.map((item) => item.category ?? "未分类")).size} 类`,
-        },
+      id: "sec-mock-summary",
+      kind: "highlights",
+      title: "检索摘要",
+      bullets: [
+        `推荐条目：${matches.length} 条`,
+        `新增补充：${newCount} 条（${newCount > 0 ? "实时检索未直接命中" : "基于当前检索结果提炼"}）`,
+        `覆盖分类：${categoryCount} 类`,
       ],
     },
     {
-      type: "item_cards",
-      heading: "Agent 推荐与拓展关联",
-      display: "grid",
+      id: "sec-mock-cards",
+      kind: "cards",
+      title: "Agent 推荐与拓展关联",
+      displayHint: "auto",
       items: matches.map((item) => ({
         itemId: item.id,
         reason: liveIds.has(item.id)
-          ? "与查询高度相关，建议结合上下文核对细节。"
+          ? "key_hit：与查询高度相关，建议结合上下文核对细节。"
           : "在实时列表之外发现的关联条目。",
-        highlight: item.content.slice(0, 140),
-        badge: liveIds.has(item.id) ? "关键依据" : "Agent 新发现",
-        resolved: {
-          itemId: item.id,
-          title: item.title,
-          primaryType: item.primaryType,
-          format: item.format ?? null,
-          category: item.category ?? null,
-          tags: [...item.tags],
-          sourceKind: item.source.kind,
-          sourceUrl:
-            item.source.kind === "url" ? (item.source.location ?? null) : null,
-          hasSecret: item.hasSecret,
-          cloudPolicy: item.cloudPolicy,
-          securityLevel: item.securityLevel,
-          updatedAt: item.updatedAt,
-          assetPreview: item.assetPreview ?? null,
-        },
+        displayHint: "auto",
+        highlights: [item.content.slice(0, 140)].filter(Boolean),
       })),
     },
   ];
 
   if (matches.length >= 2) {
-    blocks.push({
-      type: "comparison_table",
-      heading: "条目维度对比",
-      columns: ["分类", "格式", "标签"],
-      rows: matches.map((item) => ({
-        label: item.title,
+    sections.push({
+      id: "sec-mock-compare",
+      kind: "compare",
+      title: "条目维度对比",
+      compareFields: ["分类", "格式", "标签"],
+      items: matches.map((item) => ({
         itemId: item.id,
         cells: [
           item.category ?? "未分类",
@@ -3189,84 +3190,32 @@ function buildMockPresentation(
     });
   }
 
-  if (
-    allowWidgets &&
-    /(图表|可视化|对比|统计|分布|时间线|widget|chart)/i.test(question)
-  ) {
-    const categoryCountsMap = new Map<string, number>();
-    for (const item of matches) {
-      const key = item.category ?? "未分类";
-      categoryCountsMap.set(key, (categoryCountsMap.get(key) ?? 0) + 1);
-    }
-    const rowsHtml = [...categoryCountsMap.entries()]
-      .map(([name, count]) => {
-        const pct = Math.round((count / matches.length) * 100);
-        const safeName = name
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;");
-        return `<div class="bar-row"><span class="bar-label">${safeName}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><span class="bar-val">${count}</span></div>`;
-      })
-      .join("");
-    const widgetId = `mock-widget-${matches.length}`;
-    blocks.push({
-      type: "widget_slot",
-      widgetId,
-      title: "命中条目分类分布（演示沙箱视图）",
-      summary: `基于 ${matches.length} 条命中结果即时生成的离线分布图。`,
-      runtime: "sandbox_html_v1",
-      payload: {
-        widgetId,
-        title: "命中条目分类分布（演示沙箱视图）",
-        summary: `基于 ${matches.length} 条命中结果即时生成的离线分布图。`,
-        allowedItemIds: matches.map((item) => item.id),
-        allowedItems: matches.map((item) => ({
-          itemId: item.id,
-          title: item.title,
-          primaryType: item.primaryType,
-          format: item.format ?? null,
-          category: item.category ?? null,
-          tags: [...item.tags],
-          hasSecret: item.hasSecret,
-          updatedAt: item.updatedAt,
-          assetPreview: item.assetPreview ?? null,
-        })),
-        height: 190,
-        html: `<div class="card"><h4>分类分布</h4>${rowsHtml}</div>`,
-        css: `.card{font-family:var(--font-sans,sans-serif);color:var(--ink,#14161a);padding:4px 2px;}h4{margin:0 0 10px;font-size:13px;}.bar-row{display:grid;grid-template-columns:84px 1fr 28px;gap:10px;align-items:center;margin:8px 0;font-size:12px;}.bar-track{height:10px;border-radius:999px;background:var(--panel-subtle,#edf0f6);overflow:hidden;}.bar-fill{height:100%;background:var(--accent,#14161a);border-radius:999px;}.bar-val{text-align:right;font-variant-numeric:tabular-nums;}`,
-        js: `window.addEventListener("load",()=>{window.iwHost?.resize(document.body.scrollHeight + 24);});`,
-      },
-    });
-  }
-
-  blocks.push({
-    type: "followup_queries",
-    heading: "继续探索",
-    queries: [
-      {
-        label: "对比核心差异",
-        query: `对比 ${question} 相关条目的核心差异`,
-        intent: "compare",
-      },
-      {
-        label: "图表可视化",
-        query: `用图表可视化 ${question} 的关键要点`,
-        intent: "expand",
-      },
-      {
-        label: "整理待办清单",
-        query: `整理 ${question} 的待办检查清单`,
-        intent: "refine",
-      },
-    ],
-  });
+  const followups = [
+    {
+      label: "对比核心差异",
+      query: `对比 ${question} 相关条目的核心差异`,
+      intent: "compare",
+    },
+    {
+      label: "梳理关键脉络",
+      query: `梳理 ${question} 的关键要点与时间线`,
+      intent: "expand",
+    },
+    {
+      label: "整理待办清单",
+      query: `整理 ${question} 的待办检查清单`,
+      intent: "refine",
+    },
+  ];
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     title: `关于「${question}」的深度推荐`,
-    subtitle: `结合本地检索命中与关联上下文，整理了 ${matches.length} 条相关条目。`,
-    layout: "stack",
-    blocks,
+    summary: `结合本地检索命中与关联上下文，整理了 ${matches.length} 条相关条目。`,
+    layoutHint: "auto",
+    sections,
+    followups,
+    itemsById,
   };
 }
 

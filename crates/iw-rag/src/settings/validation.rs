@@ -105,7 +105,7 @@ pub(super) const EMBEDDING_FIELDS: [&str; 7] = [
 ];
 
 /// Fields of the derived `llm` object (also the merge whitelist).
-pub(super) const LLM_FIELDS: [&str; 9] = [
+pub(super) const LLM_FIELDS: [&str; 10] = [
     "provider",
     "model",
     "enabled_models",
@@ -115,10 +115,11 @@ pub(super) const LLM_FIELDS: [&str; 9] = [
     "max_tokens",
     "timeout_seconds",
     "reasoning_effort",
+    "vision_enabled",
 ];
 
 /// Fields of one saved provider (the frozen cross-layer DTO).
-pub(super) const PROVIDER_FIELDS: [&str; 11] = [
+pub(super) const PROVIDER_FIELDS: [&str; 12] = [
     "id",
     "label",
     "kind",
@@ -130,6 +131,7 @@ pub(super) const PROVIDER_FIELDS: [&str; 11] = [
     "max_tokens",
     "timeout_seconds",
     "reasoning_effort",
+    "vision_enabled",
 ];
 
 /// Fields accepted by [`RagSettings::from_dict`] (`version` and `llm` are
@@ -489,6 +491,7 @@ fn merge_llm_patch(current: &RagSettings, patch: &JsonMap) -> Result<(Vec<LlmPro
         max_tokens: merged_llm.max_tokens,
         timeout_seconds: merged_llm.timeout_seconds,
         reasoning_effort: merged_llm.reasoning_effort,
+        vision_enabled: merged_llm.vision_enabled,
     }
     .normalize()?;
     let mut providers = current.providers.clone();
@@ -654,6 +657,18 @@ pub(super) fn optional_text(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(raw)) => cleaned_text(raw, field, maximum).map(Some),
         Some(_) => Err(IwError::validation(field, format!("{field} must be text"))),
+    }
+}
+
+/// Decode an optional boolean member.
+pub(super) fn decode_bool(map: &JsonMap, key: &str, field: &str) -> Result<Option<bool>> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(IwError::validation(
+            field,
+            format!("{field} must be boolean"),
+        )),
     }
 }
 

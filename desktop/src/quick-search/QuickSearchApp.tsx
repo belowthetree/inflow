@@ -691,8 +691,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                     <AgentRecommendSection
                       agent={workspace.agent}
                       runtime={bridge.info.runtime}
-                      allowWidgets={workspace.allowWidgets}
-                      onToggleAllowWidgets={workspace.setAllowWidgets}
+                      surface="quick-search"
                       restoringHistory={workspace.restoringHistory}
                       restoreError={workspace.restoreError}
                       onOpenItem={openInlineItem}

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use iw_domain::ids::AgentRunId;
 use iw_domain::models::JsonMap;
-use iw_domain::{IwError, Result};
+use iw_domain::{ErrorCode, IwError, Result};
 use iw_rag::{AnswerCitation, RagAnswer};
 use serde_json::Value;
 
@@ -229,6 +229,10 @@ pub struct ToolContext {
     pub session_id: String,
     pub actor: String,
     pub confirmed_tools: BTreeSet<String>,
+    /// Whether the active provider sends requests outside loopback (`true` blocks `local_only` assets).
+    pub provider_is_remote: bool,
+    /// Whether image preview tools may attach visual inputs for the active model.
+    pub vision_enabled: bool,
 }
 
 impl ToolContext {
@@ -241,8 +245,27 @@ impl ToolContext {
             session_id,
             actor: "agent".to_owned(),
             confirmed_tools: BTreeSet::new(),
+            provider_is_remote: true,
+            vision_enabled: true,
         })
     }
+}
+
+/// Ephemeral base64 image preview returned out-of-band from a vision read tool.
+///
+/// Kept out of `ToolOutcome.output` so audit logs, persisted run history and
+/// trace summaries never retain base64 image bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageAttachment {
+    pub item_id: String,
+    pub entry_id: Option<String>,
+    pub detail: String,
+    pub media_type: String,
+    pub base64_data: String,
+    pub byte_len: usize,
+    pub width: u32,
+    pub height: u32,
+    pub label: String,
 }
 
 /// One audit-friendly summary of an attempted tool invocation.
@@ -262,6 +285,7 @@ pub struct ToolOutcome {
     pub ok: bool,
     pub output: Value,
     pub error: Option<IwError>,
+    pub attachments: Vec<ImageAttachment>,
 }
 
 impl ToolOutcome {
@@ -271,6 +295,7 @@ impl ToolOutcome {
             ok: true,
             output,
             error: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -280,6 +305,7 @@ impl ToolOutcome {
             ok: false,
             output: Value::Null,
             error: Some(error),
+            attachments: Vec::new(),
         }
     }
 }
@@ -418,6 +444,46 @@ pub trait InfoPort: Send + Sync {
     /// (`query` / `kind` / `provider_id` / `model` / `dimensions` / `total` /
     /// `hits` / `degraded` / `degraded_reason`).
     fn semantic_entity_search(&self, query: &str, kind: &str, limit: u32) -> Result<Value>;
+
+    /// Batch-enrich search hits with compact folder summaries, matching folder
+    /// children, source labels and lightweight visual preview handles.
+    fn enrich_search_hits(
+        &self,
+        _item_ids: &[String],
+        _query: &str,
+        _allow_local_only: bool,
+    ) -> Result<Value> {
+        Ok(serde_json::json!({ "items": {} }))
+    }
+
+    /// List or search entries inside one scanned folder item.
+    fn list_folder_entries(
+        &self,
+        _item_id: &str,
+        _query: Option<&str>,
+        _entry_type: Option<&str>,
+        _limit: u32,
+        _offset: u32,
+    ) -> Result<Value> {
+        Err(IwError::new(
+            ErrorCode::ToolError,
+            "folder entry listing is not available",
+        ))
+    }
+
+    /// Read a bounded JPEG preview of an item image or scanned folder image entry.
+    fn view_image(
+        &self,
+        _item_id: &str,
+        _entry_id: Option<&str>,
+        _detail: &str,
+        _allow_local_only: bool,
+    ) -> Result<ImageAttachment> {
+        Err(IwError::new(
+            ErrorCode::ToolError,
+            "image preview viewing is not available",
+        ))
+    }
 }
 
 /// Optional read-only memory seam; M6 supplies the production implementation.
@@ -449,15 +515,12 @@ pub trait MemoryWritePort: Send + Sync {
     fn feedback(&self, entry_id: &str, action: &str, expected_revision: u32) -> Result<Value>;
 }
 
-/// Optional rich-presentation seam consumed by desktop UI tools (`ui_present`,
-/// `ui_render_widget`); implemented by `iw-core` to validate, ground item ids
-/// against SQLite and sanitize sandboxed widgets.
+/// Optional rich-presentation seam consumed by desktop `ui_present`; implemented
+/// by `iw-core` to validate semantic recommendations and ground item/folder ids
+/// against SQLite.
 pub trait PresentationPort: Send + Sync {
-    /// Validate and ground a Track A declarative presentation view.
+    /// Validate and ground a semantic presentation payload.
     fn validate_presentation(&self, arguments: &JsonMap) -> Result<Value>;
-
-    /// Validate, statically sanitize and scope a Track B sandboxed HTML widget.
-    fn validate_widget(&self, arguments: &JsonMap) -> Result<Value>;
 }
 
 /// Compact answer view used by the deterministic plan; full RAG evidence is

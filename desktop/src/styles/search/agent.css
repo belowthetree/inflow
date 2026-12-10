@@ -76,23 +76,6 @@
   gap: 8px;
 }
 
-.widget-toggle-pill {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel-muted);
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.widget-toggle-pill.is-on {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
 .agent-inline-notice {
   padding: 9px 12px;
   border-radius: var(--radius-sm);

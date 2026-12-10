@@ -159,6 +159,7 @@ pub(super) fn migrate_legacy_llm(llm: &LlmSettings) -> Result<Option<LlmProvider
         max_tokens: llm.max_tokens,
         timeout_seconds: llm.timeout_seconds,
         reasoning_effort: llm.reasoning_effort,
+        vision_enabled: llm.vision_enabled,
     };
     provider.normalize().map(Some)
 }

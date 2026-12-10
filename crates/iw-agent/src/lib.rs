@@ -36,9 +36,9 @@ pub mod tools;
 pub use audit::{AgentAuditStore, AuditEntry, AuditRecord, DEFAULT_AUDIT_LIMIT};
 pub use contracts::{
     AgentCancelResult, AgentEvent, AgentMode, AgentPolicy, AgentRunPage, AgentRunResult,
-    AgentStartResult, AuditOutcome, EventType, InfoPort, MemoryReadPort, MemoryWritePort,
-    PresentationPort, Risk, RunStatus, ToolCallRecord, ToolContext, ToolOutcome, ToolPhase,
-    ToolSpec,
+    AgentStartResult, AuditOutcome, EventType, ImageAttachment, InfoPort, MemoryReadPort,
+    MemoryWritePort, PresentationPort, Risk, RunStatus, ToolCallRecord, ToolContext, ToolOutcome,
+    ToolPhase, ToolSpec,
 };
 pub use engine::{
     AgentEngine, AgentRunOptions, DEFAULT_SYSTEM_PROMPT, INSUFFICIENT_EVIDENCE, MAX_PROMPT_CHARS,
@@ -51,9 +51,10 @@ pub use history::{
     MAX_SESSION_ID_LENGTH, MAX_SESSION_LIMIT, MAX_SESSION_TITLE_LENGTH,
 };
 pub use registry::{
-    outcome_error_code, parameters_schema, summarize_arguments, IntoHandlerOutput, ToolRegistry,
-    CODE_CONFIRMATION_REQUIRED, CODE_INTERNAL_ERROR, CODE_INVALID_ARGUMENTS,
-    CODE_SCOPE_NOT_ALLOWED, CODE_TOOL_NOT_FOUND, CODE_WRITE_NOT_ALLOWED, MAX_ARGUMENT_SCHEMA_DEPTH,
+    outcome_error_code, parameters_schema, summarize_arguments, IntoHandlerOutput,
+    ToolHandlerOutput, ToolRegistry, CODE_CONFIRMATION_REQUIRED, CODE_INTERNAL_ERROR,
+    CODE_INVALID_ARGUMENTS, CODE_SCOPE_NOT_ALLOWED, CODE_TOOL_NOT_FOUND, CODE_WRITE_NOT_ALLOWED,
+    MAX_ARGUMENT_SCHEMA_DEPTH,
 };
 pub use runs::{
     new_run_id, AgentRunRegistry, AgentRunRegistryConfig, RunClock, DEFAULT_CLOSE_TIMEOUT,

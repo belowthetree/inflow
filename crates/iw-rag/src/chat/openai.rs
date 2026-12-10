@@ -17,10 +17,10 @@ use crate::http::{HttpRequest, HttpTransport, ReqwestTransport};
 use super::discover::{parse_openai_model_list, runtime_or_environment_key};
 use super::stream::{consume_openai_sse_line, StreamState};
 use super::{
-    add_reasoning_field, add_tool_definitions, cancelled_error, encode_messages, parse_reply_text,
-    parse_tool_calls, provider_detail, provider_error, provider_error_with_reason,
-    provider_transport_error, unavailable_error, ChatConfig, OPENCODE_GO_CHAT_PROVIDER_ID,
-    OPENCODE_SESSION_HEADER, OPENCODE_SESSION_PREFIX,
+    add_reasoning_field, add_tool_definitions, cancelled_error, encode_messages_openai,
+    parse_reply_text, parse_tool_calls, provider_detail, provider_error,
+    provider_error_with_reason, provider_transport_error, unavailable_error, ChatConfig,
+    OPENCODE_GO_CHAT_PROVIDER_ID, OPENCODE_SESSION_HEADER, OPENCODE_SESSION_PREFIX,
 };
 
 /// Hex alphabet used by session ids.
@@ -164,7 +164,7 @@ impl OpenAICompatibleChat {
         body.insert("model".to_owned(), Value::String(self.config.model.clone()));
         body.insert(
             "messages".to_owned(),
-            Value::Array(encode_messages(messages)?),
+            Value::Array(encode_messages_openai(messages)?),
         );
         body.insert("temperature".to_owned(), json!(self.config.temperature));
         let max_tokens = if required_tool.is_some() {
@@ -304,6 +304,14 @@ impl ChatProvider for OpenAICompatibleChat {
     }
 
     fn supports_tools(&self) -> bool {
+        true
+    }
+
+    fn supports_vision(&self) -> bool {
+        self.config.vision_enabled()
+    }
+
+    fn is_remote(&self) -> bool {
         true
     }
 

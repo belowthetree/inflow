@@ -1,14 +1,16 @@
+use std::collections::HashMap;
+
 use super::budget::fit;
 use super::inputs::{
-    InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoGetInput, InfoItemInput,
-    InfoJobDetailsInput, InfoJobStatusInput, InfoNarrativesListInput,
-    InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput, MemoryFindInput,
-    MemoryOverviewInput, MemoryReadInput,
+    InfoAskInput, InfoCaptureInput, InfoEntitySearchInput, InfoFolderEntriesInput, InfoGetInput,
+    InfoItemInput, InfoJobDetailsInput, InfoJobStatusInput, InfoNarrativesListInput,
+    InfoPipelineSettingsUpdateInput, InfoSearchInput, InfoUpdateInput, InfoViewImageInput,
+    MemoryFindInput, MemoryOverviewInput, MemoryReadInput,
 };
 use super::policy::{
     McpPolicy, DEFAULT_ENTITY_SEARCH_LIMIT, DEFAULT_MAX_SEARCH_LIMIT, ENTITY_SEARCH_KINDS,
     MAX_CITATIONS, MAX_ENTITY_SEARCH_LIMIT, MAX_MEMORY_FIND_LIMIT, MAX_MEMORY_READ_LIMIT,
-    MAX_MEMORY_READ_OFFSET, MAX_NARRATIVES_LIMIT, MAX_NARRATIVES_OFFSET, MAX_SNIPPET_CHARS,
+    MAX_MEMORY_READ_OFFSET, MAX_NARRATIVES_LIMIT, MAX_NARRATIVES_OFFSET, MAX_SEARCH_OUTPUT_CHARS,
     MEMORY_ENTRY_KEYS, MEMORY_READ_ENTRY_KEYS,
 };
 use super::wire::{
@@ -18,8 +20,22 @@ use super::wire::{
 
 use crate::contracts::failure_envelope;
 use iw_core::dto::{CaptureTextInput, CaptureUrlInput, PipelineSettings};
-use iw_core::{AnswerMode, CloudPolicy, IwCore, IwError, SearchFilters, SearchMode, SecurityLevel};
+use iw_core::{
+    AnswerMode, CloudPolicy, IwCore, IwError, SearchFilters, SearchMode, SecurityLevel,
+    VisionPreviewResult,
+};
 use serde_json::{json, Map, Value};
+
+const MAX_FOLDER_EXCERPT_CHARS: usize = 160;
+const MAX_FOLDER_ENTRIES_LIMIT: u32 = 50;
+const DEFAULT_FOLDER_ENTRIES_LIMIT: u32 = 20;
+
+/// Result of `info_view_image`: base64-free metadata envelope plus optional JPEG bytes.
+#[derive(Debug, Clone)]
+pub struct McpImageOutcome {
+    pub structured: Value,
+    pub image: Option<VisionPreviewResult>,
+}
 
 // ----------------------------------------------------------------------
 // Tool layer
@@ -44,11 +60,11 @@ impl<'a> McpTools<'a> {
         &self.policy
     }
 
-    /// Hybrid search returning compact, citation-ready hits.
+    /// Hybrid search returning item-deduplicated, enriched, compact hits.
     #[must_use]
     pub fn info_search(&self, input: InfoSearchInput) -> Value {
         match self.try_info_search(input) {
-            Ok(payload) => self.finish(payload),
+            Ok(payload) => self.finish_with_cap(payload, MAX_SEARCH_OUTPUT_CHARS),
             Err(error) => failure_envelope(&error, Some("info_search")),
         }
     }
@@ -162,6 +178,27 @@ impl<'a> McpTools<'a> {
         }
     }
 
+    /// Browse or filter indexed children inside a folder item with pagination.
+    #[must_use]
+    pub fn info_folder_entries(&self, input: InfoFolderEntriesInput) -> Value {
+        match self.try_info_folder_entries(input) {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_folder_entries")),
+        }
+    }
+
+    /// Load a bounded JPEG preview of an image item, snapshot, or folder visual entry.
+    #[must_use]
+    pub fn info_view_image(&self, input: InfoViewImageInput) -> McpImageOutcome {
+        match self.try_info_view_image(input) {
+            Ok(outcome) => outcome,
+            Err(error) => McpImageOutcome {
+                structured: failure_envelope(&error, Some("info_view_image")),
+                image: None,
+            },
+        }
+    }
+
     /// Aggregate persistent-memory status (metadata only).
     #[must_use]
     pub fn memory_status(&self) -> Value {
@@ -220,16 +257,40 @@ impl<'a> McpTools<'a> {
             .core
             .search_hybrid(&input.query, limit, mode, &filters)?;
 
-        let mut results: Vec<Value> = Vec::new();
-        if let Some(hits) = data.get("hits").and_then(Value::as_array) {
-            for hit in hits {
-                results.push(self.compact_hit(hit));
+        let raw_hits = data
+            .get("hits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut deduped = dedup_and_merge_hits(raw_hits, limit as usize);
+        let item_ids: Vec<String> = deduped.iter().map(|hit| hit.item_id.clone()).collect();
+        if !item_ids.is_empty() {
+            // MCP is an external untrusted boundary: never expose local_only/private previews.
+            if let Ok(Value::Object(enriched_root)) =
+                self.core.enrich_search_hits(&item_ids, &input.query, false)
+            {
+                if let Some(items_map) = enriched_root.get("items").and_then(Value::as_object) {
+                    for hit in &mut deduped {
+                        if let Some(extra) = items_map.get(&hit.item_id).and_then(Value::as_object)
+                        {
+                            hit.apply_enrichment(extra);
+                        }
+                    }
+                }
             }
         }
+        let snippet_cap = snippet_cap_for_count(deduped.len());
+        let results: Vec<Value> = deduped
+            .into_iter()
+            .map(|hit| hit.into_json(snippet_cap))
+            .collect();
+
         let mut fields = Map::new();
         fields.insert(
             "query".to_owned(),
-            data.get("query").cloned().unwrap_or(Value::Null),
+            data.get("query")
+                .cloned()
+                .unwrap_or(Value::String(input.query)),
         );
         fields.insert(
             "mode".to_owned(),
@@ -237,19 +298,18 @@ impl<'a> McpTools<'a> {
         );
         fields.insert("count".to_owned(), json!(results.len()));
         fields.insert("results".to_owned(), Value::Array(results));
-        fields.insert(
-            "degraded".to_owned(),
-            data.get("degraded").cloned().unwrap_or(Value::Bool(false)),
-        );
-        fields.insert(
-            "degraded_reason".to_owned(),
-            data.get("degraded_reason").cloned().unwrap_or(Value::Null),
-        );
-        fields.insert(
-            "channels".to_owned(),
-            data.get("channels").cloned().unwrap_or_else(|| json!({})),
-        );
-        if data.get("degraded").and_then(Value::as_bool) == Some(true) {
+        let degraded = data
+            .get("degraded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        fields.insert("degraded".to_owned(), Value::Bool(degraded));
+        if let Some(reason) = non_empty_string(data.get("degraded_reason")) {
+            fields.insert("degraded_reason".to_owned(), Value::String(reason));
+        }
+        if let Some(channels) = data.get("channels").filter(|v| v.is_object()) {
+            fields.insert("channels".to_owned(), channels.clone());
+        }
+        if degraded {
             fields.insert(
                 "vector".to_owned(),
                 vector_summary(data.get("vector").unwrap_or(&Value::Null)),
@@ -369,6 +429,12 @@ impl<'a> McpTools<'a> {
             return Ok(denied("read", "info_get"));
         }
         let include_text = input.include_text.unwrap_or(true);
+        let offset = match input.offset {
+            Some(raw) => usize::try_from(raw).map_err(|_| {
+                IwError::validation("offset", "offset must be a non-negative integer")
+            })?,
+            None => 0,
+        };
         let text_limit = self.resolve_text_limit(input.max_text_chars)?;
         let Some(item) = self.core.get_item(&input.item_id)? else {
             return Err(IwError::item_not_found(&input.item_id));
@@ -379,7 +445,7 @@ impl<'a> McpTools<'a> {
                     .with_detail("field", "security_level"),
             );
         }
-        let document = document_payload(&item, include_text, text_limit);
+        let document = document_payload(&item, include_text, offset, text_limit);
         let mut fields = Map::new();
         fields.insert("item_id".to_owned(), Value::String(item.id.clone()));
         fields.insert("item".to_owned(), item_fields(&item));
@@ -387,6 +453,36 @@ impl<'a> McpTools<'a> {
         fields.insert("assets".to_owned(), json!([]));
         fields.insert("document".to_owned(), document);
         fields.insert("revision".to_owned(), json!(item.revision));
+
+        // Attach folder summary and remote-safe visual preview handles (no local_only/private previews).
+        if let Ok(Value::Object(enriched_root)) =
+            self.core
+                .enrich_search_hits(std::slice::from_ref(&item.id), "", false)
+        {
+            if let Some(extra) = enriched_root
+                .get("items")
+                .and_then(Value::as_object)
+                .and_then(|map| map.get(&item.id))
+                .and_then(Value::as_object)
+            {
+                if let Some(folder) = extra.get("folder").filter(|v| v.is_object()) {
+                    fields.insert("folder".to_owned(), compact_folder_summary(folder));
+                }
+                if let Some(previews) = extra.get("previews").and_then(Value::as_array) {
+                    let compact = compact_previews_array(previews);
+                    if !compact.is_empty() {
+                        fields.insert("previews".to_owned(), Value::Array(compact));
+                    }
+                } else if let Some(reason) =
+                    non_empty_string(extra.get("preview_unavailable_reason"))
+                {
+                    fields.insert(
+                        "preview_unavailable_reason".to_owned(),
+                        Value::String(reason),
+                    );
+                }
+            }
+        }
         Ok(success(fields))
     }
 
@@ -654,6 +750,95 @@ impl<'a> McpTools<'a> {
         );
         fields.insert("hits".to_owned(), Value::Array(hits));
         Ok(success(fields))
+    }
+
+    fn try_info_folder_entries(&self, input: InfoFolderEntriesInput) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_folder_entries"));
+        }
+        let limit = match input.limit {
+            Some(raw) => {
+                let value = u32::try_from(raw).map_err(|_| {
+                    IwError::validation("limit", "limit must be a non-negative integer")
+                })?;
+                if !(1..=MAX_FOLDER_ENTRIES_LIMIT).contains(&value) {
+                    return Err(IwError::validation(
+                        "limit",
+                        format!("limit must be between 1 and {MAX_FOLDER_ENTRIES_LIMIT}"),
+                    )
+                    .with_detail("max", MAX_FOLDER_ENTRIES_LIMIT));
+                }
+                value
+            }
+            None => DEFAULT_FOLDER_ENTRIES_LIMIT,
+        };
+        let offset = match input.offset {
+            Some(raw) => u32::try_from(raw).map_err(|_| {
+                IwError::validation("offset", "offset must be a non-negative integer")
+            })?,
+            None => 0,
+        };
+        let payload = self.core.list_folder_entries_compact(
+            &input.item_id,
+            input.query.as_deref(),
+            input.entry_type.as_deref(),
+            limit,
+            offset,
+        )?;
+        let entries: Vec<Value> = payload
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(compact_folder_entry).collect())
+            .unwrap_or_default();
+        let total = payload.get("total").and_then(Value::as_u64).unwrap_or(0);
+        let mut fields = Map::new();
+        fields.insert(
+            "item_id".to_owned(),
+            payload
+                .get("item_id")
+                .cloned()
+                .unwrap_or(Value::String(input.item_id)),
+        );
+        fields.insert("total".to_owned(), json!(total));
+        fields.insert("limit".to_owned(), json!(limit));
+        fields.insert("offset".to_owned(), json!(offset));
+        fields.insert("entries".to_owned(), Value::Array(entries));
+        Ok(success(fields))
+    }
+
+    fn try_info_view_image(&self, input: InfoViewImageInput) -> Result<McpImageOutcome, IwError> {
+        if !self.policy.allow_read {
+            return Ok(McpImageOutcome {
+                structured: denied("read", "info_view_image"),
+                image: None,
+            });
+        }
+        let detail = input.detail.as_deref().unwrap_or("low");
+        // MCP clients are treated as an external boundary: disallow local_only/private images.
+        let preview = self.core.view_item_image_preview(
+            &input.item_id,
+            input.entry_id.as_deref(),
+            detail,
+            false,
+        )?;
+        let mut fields = Map::new();
+        fields.insert("item_id".to_owned(), Value::String(preview.item_id.clone()));
+        if let Some(ref entry_id) = preview.entry_id {
+            fields.insert("entry_id".to_owned(), Value::String(entry_id.clone()));
+        }
+        fields.insert("detail".to_owned(), Value::String(preview.detail.clone()));
+        fields.insert(
+            "media_type".to_owned(),
+            Value::String(preview.media_type.clone()),
+        );
+        fields.insert("width".to_owned(), json!(preview.width));
+        fields.insert("height".to_owned(), json!(preview.height));
+        fields.insert("byte_len".to_owned(), json!(preview.byte_len));
+        fields.insert("label".to_owned(), Value::String(preview.label.clone()));
+        Ok(McpImageOutcome {
+            structured: success(fields),
+            image: Some(preview),
+        })
     }
 
     fn try_memory_status(&self) -> Result<Value, IwError> {
@@ -958,76 +1143,372 @@ impl<'a> McpTools<'a> {
     /// Apply the response budget to a successful payload; refusals and
     /// validation failures keep their fixed small envelope.
     fn finish(&self, payload: Value) -> Value {
+        self.finish_with_cap(payload, self.policy.max_output_chars)
+    }
+
+    fn finish_with_cap(&self, payload: Value, cap: usize) -> Value {
         if payload.get("ok").and_then(Value::as_bool) != Some(true) {
             return payload;
         }
-        fit(payload, self.policy.max_output_chars)
+        fit(payload, self.policy.max_output_chars.min(cap))
     }
+}
 
-    // ------------------------------------------------------------------
-    // info_search helpers
-    // ------------------------------------------------------------------
+struct DedupHit {
+    item_id: String,
+    title: String,
+    kind: String,
+    category: Option<String>,
+    tags: Vec<String>,
+    snippet: String,
+    extra_snippet: Option<String>,
+    score: Option<f64>,
+    source: Option<String>,
+    fts_rank: Option<u64>,
+    vector_rank: Option<u64>,
+    vector_similarity: Option<f64>,
+    folder: Option<Value>,
+    previews: Vec<Value>,
+    preview_unavailable_reason: Option<String>,
+}
 
-    fn compact_hit(&self, hit: &Value) -> Value {
-        let snippet_text = hit
+impl DedupHit {
+    fn from_raw(hit: &Map<String, Value>, item_id: String) -> Self {
+        let kind = hit
+            .get("kind")
+            .or_else(|| hit.get("primary_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("note")
+            .to_owned();
+        let title = hit
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let category = non_empty_string(hit.get("category"));
+        let tags = string_list(hit.get("tags"));
+        let snippet = hit
             .get("snippet")
             .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let score = rounded_score(hit.get("score"));
+        let fts_rank = hit.get("fts_rank").and_then(Value::as_u64);
+        let vector_rank = hit.get("vector_rank").and_then(Value::as_u64);
+        let vector_similarity = rounded_f64(hit.get("vector_similarity"));
+        let folder = hit.get("folder").filter(|v| v.is_object()).cloned();
+        let previews = hit
+            .get("previews")
+            .and_then(Value::as_array)
+            .map(|items| compact_previews_array(items))
             .unwrap_or_default();
-        let snippet_chars = snippet_text.chars().count();
-        let snippet = if snippet_chars > MAX_SNIPPET_CHARS {
-            let truncated: String = snippet_text.chars().take(MAX_SNIPPET_CHARS).collect();
-            format!("{truncated}…")
-        } else {
-            snippet_text.to_owned()
-        };
-        let mut entry = Map::new();
-        for key in [
-            "item_id",
-            "document_id",
-            "chunk_id",
-            "title",
-            "primary_type",
-            "category",
-            "score",
-            "source_locator",
-            "fts_rank",
-            "vector_rank",
-            "vector_similarity",
-        ] {
-            entry.insert(key.to_owned(), hit.get(key).cloned().unwrap_or(Value::Null));
+        let preview_unavailable_reason = non_empty_string(hit.get("preview_unavailable_reason"));
+        Self {
+            item_id,
+            title,
+            kind,
+            category,
+            tags,
+            snippet,
+            extra_snippet: None,
+            score,
+            source: None,
+            fts_rank,
+            vector_rank,
+            vector_similarity,
+            folder,
+            previews,
+            preview_unavailable_reason,
         }
-        entry.insert(
-            "tags".to_owned(),
-            hit.get("tags").cloned().unwrap_or(json!([])),
-        );
-        entry.insert("snippet".to_owned(), Value::String(snippet));
-        if snippet_chars > MAX_SNIPPET_CHARS {
-            entry.insert("snippet_truncated".to_owned(), Value::Bool(true));
-        }
-        let mut sources: Vec<Value> = Vec::new();
-        let lacks_locator = hit
-            .get("source_locator")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty);
-        if lacks_locator {
-            if let Some(item_id) = hit.get("item_id").and_then(Value::as_str) {
-                if let Ok(Some(item)) = self.core.get_item(item_id) {
-                    if let Some(list) = item_sources(&item).as_array() {
-                        sources.extend(list.iter().cloned());
-                    }
-                    entry.insert(
-                        "source_locator".to_owned(),
-                        item.source
-                            .location
-                            .clone()
-                            .map_or(Value::Null, Value::String),
-                    );
-                }
+    }
+
+    fn merge_raw(&mut self, other: &Map<String, Value>) {
+        if let Some(score) = rounded_score(other.get("score")) {
+            let replace = match self.score {
+                Some(prev) => score > prev,
+                None => true,
+            };
+            if replace {
+                self.score = Some(score);
             }
         }
-        entry.insert("sources".to_owned(), Value::Array(sources));
-        Value::Object(entry)
+        if let Some(rank) = other.get("fts_rank").and_then(Value::as_u64) {
+            self.fts_rank = Some(self.fts_rank.map_or(rank, |prev| prev.min(rank)));
+        }
+        if let Some(rank) = other.get("vector_rank").and_then(Value::as_u64) {
+            self.vector_rank = Some(self.vector_rank.map_or(rank, |prev| prev.min(rank)));
+        }
+        if let Some(sim) = rounded_f64(other.get("vector_similarity")) {
+            let replace = match self.vector_similarity {
+                Some(prev) => sim > prev,
+                None => true,
+            };
+            if replace {
+                self.vector_similarity = Some(sim);
+            }
+        }
+        if self.category.is_none() {
+            self.category = non_empty_string(other.get("category"));
+        }
+        if self.tags.is_empty() {
+            self.tags = string_list(other.get("tags"));
+        }
+        if let Some(next_snip) = other.get("snippet").and_then(Value::as_str).map(str::trim) {
+            if !next_snip.is_empty() && next_snip != self.snippet && self.extra_snippet.is_none() {
+                self.extra_snippet = Some(next_snip.to_owned());
+            }
+        }
     }
+
+    fn apply_enrichment(&mut self, extra: &Map<String, Value>) {
+        if let Some(kind) = non_empty_string(extra.get("kind")) {
+            self.kind = kind;
+        }
+        if let Some(source) = non_empty_string(extra.get("source")) {
+            self.source = Some(source);
+        }
+        if let Some(folder) = extra.get("folder").filter(|v| v.is_object()) {
+            self.folder = Some(compact_folder_summary(folder));
+        }
+        if let Some(previews) = extra.get("previews").and_then(Value::as_array) {
+            let compact = compact_previews_array(previews);
+            if !compact.is_empty() {
+                self.previews = compact;
+            }
+        }
+        if let Some(reason) = non_empty_string(extra.get("preview_unavailable_reason")) {
+            self.preview_unavailable_reason = Some(reason);
+        }
+    }
+
+    fn into_json(self, snippet_cap: usize) -> Value {
+        let mut map = Map::new();
+        map.insert("item_id".to_owned(), Value::String(self.item_id));
+        map.insert("title".to_owned(), Value::String(self.title));
+        map.insert("kind".to_owned(), Value::String(self.kind));
+        if let Some(category) = self.category {
+            map.insert("category".to_owned(), Value::String(category));
+        }
+        if !self.tags.is_empty() {
+            map.insert(
+                "tags".to_owned(),
+                Value::Array(self.tags.into_iter().map(Value::String).collect()),
+            );
+        }
+        let combined = match self.extra_snippet {
+            Some(extra) if !self.snippet.is_empty() => format!("{}\n...\n{}", self.snippet, extra),
+            Some(extra) => extra,
+            None => self.snippet,
+        };
+        if !combined.is_empty() {
+            let total = combined.chars().count();
+            if total > snippet_cap {
+                let clipped: String = combined.chars().take(snippet_cap).collect();
+                map.insert("snippet".to_owned(), Value::String(format!("{clipped}…")));
+                map.insert("snippet_truncated".to_owned(), Value::Bool(true));
+            } else {
+                map.insert("snippet".to_owned(), Value::String(combined));
+            }
+        }
+        if let Some(score) = self.score {
+            map.insert("score".to_owned(), Value::from(score));
+        }
+        if let Some(source) = self.source {
+            map.insert("source".to_owned(), Value::String(source));
+        }
+        let mut signals = Map::new();
+        if let Some(rank) = self.fts_rank {
+            signals.insert("fts_rank".to_owned(), Value::from(rank));
+        }
+        if let Some(rank) = self.vector_rank {
+            signals.insert("vector_rank".to_owned(), Value::from(rank));
+        }
+        if let Some(sim) = self.vector_similarity {
+            signals.insert("vector_similarity".to_owned(), Value::from(sim));
+        }
+        if !signals.is_empty() {
+            map.insert("match".to_owned(), Value::Object(signals));
+        }
+        if let Some(folder) = self.folder {
+            map.insert("folder".to_owned(), folder);
+        }
+        if !self.previews.is_empty() {
+            map.insert("previews".to_owned(), Value::Array(self.previews));
+        } else if let Some(reason) = self.preview_unavailable_reason {
+            map.insert(
+                "preview_unavailable_reason".to_owned(),
+                Value::String(reason),
+            );
+        }
+        Value::Object(map)
+    }
+}
+
+fn snippet_cap_for_count(count: usize) -> usize {
+    match count {
+        0..=3 => 360,
+        4..=7 => 220,
+        _ => 140,
+    }
+}
+
+fn dedup_and_merge_hits(hits: Vec<Value>, cap: usize) -> Vec<DedupHit> {
+    let mut ordered: Vec<DedupHit> = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    for hit in hits {
+        let Some(obj) = hit.as_object() else {
+            continue;
+        };
+        let Some(item_id) = non_empty_string(obj.get("item_id")) else {
+            continue;
+        };
+        if let Some(&idx) = index_by_id.get(&item_id) {
+            ordered[idx].merge_raw(obj);
+        } else {
+            if ordered.len() >= cap {
+                continue;
+            }
+            let idx = ordered.len();
+            index_by_id.insert(item_id.clone(), idx);
+            ordered.push(DedupHit::from_raw(obj, item_id));
+        }
+    }
+    ordered
+}
+
+fn non_empty_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn rounded_f64(value: Option<&Value>) -> Option<f64> {
+    let number = value.and_then(Value::as_f64)?;
+    if number.is_finite() {
+        Some((number * 1_000.0).round() / 1_000.0)
+    } else {
+        None
+    }
+}
+
+fn rounded_score(value: Option<&Value>) -> Option<f64> {
+    let number = value.and_then(Value::as_f64)?;
+    if number.is_finite() {
+        Some((number * 10_000.0).round() / 10_000.0)
+    } else {
+        None
+    }
+}
+
+fn compact_previews_array(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let mut preview = Map::new();
+            for key in ["entry_id", "label", "media_type"] {
+                if let Some(val) = non_empty_string(obj.get(key)) {
+                    preview.insert(key.to_owned(), Value::String(val));
+                }
+            }
+            for key in ["width", "height"] {
+                if let Some(num) = obj.get(key).and_then(Value::as_u64) {
+                    preview.insert(key.to_owned(), Value::from(num));
+                }
+            }
+            if preview.is_empty() {
+                None
+            } else {
+                Some(Value::Object(preview))
+            }
+        })
+        .take(4)
+        .collect()
+}
+
+fn compact_folder_entry(value: &Value) -> Option<Value> {
+    let obj = value.as_object()?;
+    let mut entry = Map::new();
+    for key in ["entry_id", "path", "name", "kind", "extension"] {
+        if let Some(text) = non_empty_string(obj.get(key)) {
+            entry.insert(key.to_owned(), Value::String(text));
+        }
+    }
+    if let Some(size) = obj.get("size_bytes").and_then(Value::as_u64) {
+        entry.insert("size_bytes".to_owned(), Value::from(size));
+    }
+    if let Some(excerpt) = non_empty_string(obj.get("excerpt")) {
+        let clipped: String = excerpt.chars().take(MAX_FOLDER_EXCERPT_CHARS).collect();
+        entry.insert("excerpt".to_owned(), Value::String(clipped));
+    }
+    if obj.get("has_preview").and_then(Value::as_bool) == Some(true) {
+        entry.insert("has_preview".to_owned(), Value::Bool(true));
+    }
+    if entry.is_empty() {
+        None
+    } else {
+        Some(Value::Object(entry))
+    }
+}
+
+fn compact_folder_summary(folder: &Value) -> Value {
+    let Some(obj) = folder.as_object() else {
+        return Value::Null;
+    };
+    let mut summary = Map::new();
+    if let Some(kind) = non_empty_string(obj.get("folder_kind")) {
+        summary.insert("folder_kind".to_owned(), Value::String(kind));
+    }
+    for key in ["total_files", "total_dirs", "total_bytes"] {
+        if let Some(num) = obj.get(key).and_then(Value::as_u64) {
+            summary.insert(key.to_owned(), Value::from(num));
+        }
+    }
+    let sample_paths = string_list(obj.get("sample_paths"));
+    if !sample_paths.is_empty() {
+        summary.insert(
+            "sample_paths".to_owned(),
+            Value::Array(
+                sample_paths
+                    .into_iter()
+                    .take(4)
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(children) = obj.get("matched_children").and_then(Value::as_array) {
+        let compact: Vec<Value> = children
+            .iter()
+            .filter_map(compact_folder_entry)
+            .take(3)
+            .collect();
+        if !compact.is_empty() {
+            summary.insert("matched_children".to_owned(), Value::Array(compact));
+        }
+    }
+    Value::Object(summary)
 }
 
 /// Round one entity similarity to three decimal places for the wire.

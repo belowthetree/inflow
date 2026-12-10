@@ -270,6 +270,7 @@ impl IwCore {
         // no `Arc` cycle can keep the core alive.
         let agent = crate::agent::AgentRuntime::new(
             Arc::clone(&db),
+            paths.root().to_path_buf(),
             chunker,
             Arc::clone(&secrets),
             memory.clone(),
@@ -455,6 +456,7 @@ impl IwCore {
     ) -> crate::agent::AgentRuntime {
         crate::agent::AgentRuntime::with_provider(
             self.db_handle(),
+            self.data_dir().to_path_buf(),
             self.chunker,
             Arc::clone(&self.secrets),
             self.memory.clone(),

@@ -19,7 +19,6 @@ export type ResultSplitMode = "combined" | "agent" | "local";
 export type HomeBrowseTab = null | "all" | "categories" | "narratives";
 
 const VIEW_MODE_STORAGE_KEY = "iw.search.viewMode";
-const ALLOW_WIDGETS_STORAGE_KEY = "iw.agent.allowWidgets";
 const LIVE_SEARCH_DEBOUNCE_MS = 180;
 
 function loadStoredViewMode(): ResultViewMode {
@@ -34,16 +33,13 @@ function loadStoredViewMode(): ResultViewMode {
   return "auto";
 }
 
-function loadStoredAllowWidgets(): boolean {
-  try {
-    const raw = window.localStorage.getItem(ALLOW_WIDGETS_STORAGE_KEY);
-    if (raw === "false") {
-      return false;
-    }
-  } catch {
-    // 忽略存储不可用场景。
-  }
-  return true;
+function buildLiveSearchKey(
+  query: string,
+  mode: SearchMode,
+  category: string | null,
+  tags: string[],
+): string {
+  return JSON.stringify([query.trim(), mode, category ?? "", [...tags].sort()]);
 }
 
 function hitMatchesFormat(hit: HybridSearchHit, format: string): boolean {
@@ -85,8 +81,6 @@ export interface SearchWorkspaceController {
   setViewMode: (mode: ResultViewMode) => void;
   resultSplit: ResultSplitMode;
   setResultSplit: (split: ResultSplitMode) => void;
-  allowWidgets: boolean;
-  setAllowWidgets: (value: boolean) => void;
   // 实时本地检索状态
   hits: HybridSearchHit[];
   totalHits: number;
@@ -130,9 +124,6 @@ export function useSearchWorkspace(
   const [formatFilter, setFormatFilter] = useState<string | null>(null);
   const [viewMode, setViewModeState] = useState<ResultViewMode>(loadStoredViewMode);
   const [resultSplit, setResultSplit] = useState<ResultSplitMode>("combined");
-  const [allowWidgets, setAllowWidgetsState] = useState<boolean>(
-    loadStoredAllowWidgets,
-  );
 
   const [rawHits, setRawHits] = useState<HybridSearchHit[]>([]);
   const [liveLoading, setLiveLoading] = useState(false);
@@ -148,6 +139,16 @@ export function useSearchWorkspace(
 
   const searchRequestRef = useRef(0);
   const restoreRequestRef = useRef(0);
+  const lastCompletedSearchRef = useRef<{
+    key: string;
+    hits: HybridSearchHit[];
+  } | null>(null);
+  const inFlightSearchRef = useRef<{
+    requestId: number;
+    key: string;
+    promise: Promise<HybridSearchHit[]>;
+  } | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
@@ -161,18 +162,6 @@ export function useSearchWorkspace(
     setViewModeState(mode);
     try {
       window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
-    } catch {
-      // 忽略存储写入异常。
-    }
-  }, []);
-
-  const setAllowWidgets = useCallback((value: boolean) => {
-    setAllowWidgetsState(value);
-    try {
-      window.localStorage.setItem(
-        ALLOW_WIDGETS_STORAGE_KEY,
-        value ? "true" : "false",
-      );
     } catch {
       // 忽略存储写入异常。
     }
@@ -206,9 +195,21 @@ export function useSearchWorkspace(
       category: string | null;
       tags: string[];
     }): Promise<HybridSearchHit[]> => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
       const requestId = ++searchRequestRef.current;
       const trimmed = params.query.trim();
+      const requestKey = buildLiveSearchKey(
+        trimmed,
+        params.mode,
+        params.category,
+        params.tags,
+      );
       if (!trimmed && !params.category && params.tags.length === 0) {
+        lastCompletedSearchRef.current = null;
+        inFlightSearchRef.current = null;
         setRawHits([]);
         setEntityHits([]);
         setLiveLoading(false);
@@ -218,82 +219,95 @@ export function useSearchWorkspace(
         return [];
       }
 
-      setLiveLoading(true);
-      setLiveError(null);
+      const runPromise = (async (): Promise<HybridSearchHit[]> => {
+        setLiveLoading(true);
+        setLiveError(null);
 
-      try {
-        const hybridPromise = bridge.searchHybrid({
-          query: trimmed,
-          mode: params.mode,
-          limit: 30,
-          ...(params.category ? { category: params.category } : {}),
-          ...(params.tags.length > 0 ? { tags: params.tags } : {}),
-        });
+        try {
+          const hybridPromise = bridge.searchHybrid({
+            query: trimmed,
+            mode: params.mode,
+            limit: 30,
+            ...(params.category ? { category: params.category } : {}),
+            ...(params.tags.length > 0 ? { tags: params.tags } : {}),
+          });
 
-        // 并发做分类/标签/叙事实体直达提示；嵌入不可用时静默降级为空数组。
-        const entityPromise = trimmed
-          ? Promise.allSettled([
-              bridge.semanticEntitySearch({
-                query: trimmed,
-                kind: "category",
-                limit: 3,
-              }),
-              bridge.semanticEntitySearch({
-                query: trimmed,
-                kind: "tag",
-                limit: 4,
-              }),
-              bridge.semanticEntitySearch({
-                query: trimmed,
-                kind: "narrative",
-                limit: 2,
-              }),
-            ])
-          : Promise.resolve([]);
+          // 并发做分类/标签/叙事实体直达提示；嵌入不可用时静默降级为空数组。
+          const entityPromise = trimmed
+            ? Promise.allSettled([
+                bridge.semanticEntitySearch({
+                  query: trimmed,
+                  kind: "category",
+                  limit: 3,
+                }),
+                bridge.semanticEntitySearch({
+                  query: trimmed,
+                  kind: "tag",
+                  limit: 4,
+                }),
+                bridge.semanticEntitySearch({
+                  query: trimmed,
+                  kind: "narrative",
+                  limit: 2,
+                }),
+              ])
+            : Promise.resolve([]);
 
-        const [hybridResult, entitySettled] = await Promise.all([
-          hybridPromise,
-          entityPromise,
-        ]);
+          const [hybridResult, entitySettled] = await Promise.all([
+            hybridPromise,
+            entityPromise,
+          ]);
 
-        if (requestId !== searchRequestRef.current) {
+          if (requestId !== searchRequestRef.current) {
+            return [];
+          }
+
+          // 按 itemId 去重，保留最高分 chunk，避免同一条目多段刷屏。
+          const deduped: HybridSearchHit[] = [];
+          const seenItems = new Set<string>();
+          for (const hit of hybridResult.hits) {
+            if (!seenItems.has(hit.itemId)) {
+              seenItems.add(hit.itemId);
+              deduped.push(hit);
+            }
+          }
+
+          const mergedEntities: EntitySearchHit[] = [];
+          for (const entry of entitySettled) {
+            if (entry.status === "fulfilled") {
+              mergedEntities.push(...entry.value.hits);
+            }
+          }
+
+          setRawHits(deduped);
+          setDegraded(hybridResult.degraded);
+          setDegradedReason(hybridResult.degradedReason ?? null);
+          setEntityHits(mergedEntities);
+          lastCompletedSearchRef.current = { key: requestKey, hits: deduped };
+          return deduped;
+        } catch (err) {
+          if (requestId === searchRequestRef.current) {
+            setLiveError(describeError(err, "本地检索失败，请稍后重试。"));
+            setRawHits([]);
+            setEntityHits([]);
+          }
           return [];
-        }
-
-        // 按 itemId 去重，保留最高分 chunk，避免同一条目多段刷屏。
-        const deduped: HybridSearchHit[] = [];
-        const seenItems = new Set<string>();
-        for (const hit of hybridResult.hits) {
-          if (!seenItems.has(hit.itemId)) {
-            seenItems.add(hit.itemId);
-            deduped.push(hit);
+        } finally {
+          if (requestId === searchRequestRef.current) {
+            setLiveLoading(false);
+          }
+          if (inFlightSearchRef.current?.requestId === requestId) {
+            inFlightSearchRef.current = null;
           }
         }
+      })();
 
-        const mergedEntities: EntitySearchHit[] = [];
-        for (const entry of entitySettled) {
-          if (entry.status === "fulfilled") {
-            mergedEntities.push(...entry.value.hits);
-          }
-        }
-
-        setRawHits(deduped);
-        setDegraded(hybridResult.degraded);
-        setDegradedReason(hybridResult.degradedReason ?? null);
-        setEntityHits(mergedEntities);
-        return deduped;
-      } catch (err) {
-        if (requestId === searchRequestRef.current) {
-          setLiveError(describeError(err, "本地检索失败，请稍后重试。"));
-          setRawHits([]);
-          setEntityHits([]);
-        }
-        return [];
-      } finally {
-        if (requestId === searchRequestRef.current) {
-          setLiveLoading(false);
-        }
-      }
+      inFlightSearchRef.current = {
+        requestId,
+        key: requestKey,
+        promise: runPromise,
+      };
+      return runPromise;
     },
     [bridge],
   );
@@ -317,6 +331,8 @@ export function useSearchWorkspace(
     const trimmed = query.trim();
     if (!trimmed && !categoryFilter && tagFilters.length === 0 && !formatFilter) {
       searchRequestRef.current += 1;
+      lastCompletedSearchRef.current = null;
+      inFlightSearchRef.current = null;
       setRawHits([]);
       setEntityHits([]);
       setLiveLoading(false);
@@ -331,7 +347,22 @@ export function useSearchWorkspace(
       setBrowseTab(null);
     }
 
+    const effectKey = buildLiveSearchKey(
+      trimmed,
+      searchMode,
+      categoryFilter,
+      tagFilters,
+    );
     const timer = window.setTimeout(() => {
+      if (debounceTimerRef.current === timer) {
+        debounceTimerRef.current = null;
+      }
+      if (
+        lastCompletedSearchRef.current?.key === effectKey ||
+        inFlightSearchRef.current?.key === effectKey
+      ) {
+        return;
+      }
       void executeLiveSearch({
         query: trimmed,
         mode: searchMode,
@@ -339,7 +370,11 @@ export function useSearchWorkspace(
         tags: tagFilters,
       });
     }, LIVE_SEARCH_DEBOUNCE_MS);
+    debounceTimerRef.current = timer;
     return () => {
+      if (debounceTimerRef.current === timer) {
+        debounceTimerRef.current = null;
+      }
       window.clearTimeout(timer);
     };
   }, [
@@ -395,23 +430,37 @@ export function useSearchWorkspace(
       setStage("agent");
       setResultSplit("combined");
 
-      let currentHits = hits;
-      if (overrideQuery !== undefined && overrideQuery.trim() !== query.trim()) {
+      let rawCurrentHits: HybridSearchHit[];
+      const targetKey = buildLiveSearchKey(
+        target,
+        searchMode,
+        categoryFilter,
+        tagFilters,
+      );
+      if (overrideQuery !== undefined && target !== query.trim()) {
         setQueryState(target);
-        currentHits = await executeLiveSearch({
+        rawCurrentHits = await executeLiveSearch({
           query: target,
           mode: searchMode,
           category: categoryFilter,
           tags: tagFilters,
         });
-      } else if (currentHits.length === 0 && !liveLoading) {
-        currentHits = await executeLiveSearch({
+      } else if (lastCompletedSearchRef.current?.key === targetKey) {
+        rawCurrentHits = lastCompletedSearchRef.current.hits;
+      } else if (inFlightSearchRef.current?.key === targetKey) {
+        rawCurrentHits = await inFlightSearchRef.current.promise;
+      } else {
+        rawCurrentHits = await executeLiveSearch({
           query: target,
           mode: searchMode,
           category: categoryFilter,
           tags: tagFilters,
         });
       }
+
+      const currentHits = formatFilter
+        ? rawCurrentHits.filter((hit) => hitMatchesFormat(hit, formatFilter))
+        : rawCurrentHits;
 
       if (!submitOptions.followUp) {
         setActiveHistoryId(null);
@@ -424,7 +473,6 @@ export function useSearchWorkspace(
         ...(categoryFilter ? { category: categoryFilter } : {}),
         ...(tagFilters.length > 0 ? { tags: [...tagFilters] } : {}),
         ...(formatFilter ? { format: formatFilter } : {}),
-        allowWidgets,
       };
 
       await agent.ask(target, true, searchContext);
@@ -432,13 +480,10 @@ export function useSearchWorkspace(
     },
     [
       query,
-      hits,
-      liveLoading,
       searchMode,
       categoryFilter,
       tagFilters,
       formatFilter,
-      allowWidgets,
       executeLiveSearch,
       agent,
     ],
@@ -581,8 +626,14 @@ export function useSearchWorkspace(
   );
 
   const resetToHome = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     searchRequestRef.current += 1;
     restoreRequestRef.current += 1;
+    lastCompletedSearchRef.current = null;
+    inFlightSearchRef.current = null;
     agent.startNewSession();
     setQueryState("");
     setCategoryFilter(null);
@@ -607,6 +658,7 @@ export function useSearchWorkspace(
     if (!trimmed && !categoryFilter && tagFilters.length === 0) {
       return;
     }
+    lastCompletedSearchRef.current = null;
     void executeLiveSearch({
       query: trimmed,
       mode: searchMode,
@@ -635,8 +687,6 @@ export function useSearchWorkspace(
     setViewMode,
     resultSplit,
     setResultSplit,
-    allowWidgets,
-    setAllowWidgets,
     hits,
     totalHits: hits.length,
     liveLoading,

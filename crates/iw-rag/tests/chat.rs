@@ -1675,3 +1675,86 @@ fn build_chat_provider_wires_the_active_kind() {
         .expect("an OpenAI-compatible provider needs a base URL");
     assert_eq!(error.code(), ErrorCode::ValidationError);
 }
+
+#[test]
+fn multimodal_messages_encode_per_dialect_and_track_remote_locality() {
+    let multimodal = vec![json_map(json!({
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Look at this screenshot"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ", "detail": "low"}}
+        ]
+    }))];
+
+    let openai_fake = Arc::new(FakeTransport::new(vec![ok(choice(json!("seen")))]));
+    let openai_provider = build_chat_provider_with_transport(
+        &LlmSettings {
+            provider: Some(ProviderKind::OpenAiCompatible),
+            base_url: "http://127.0.0.1:8080/v1".to_owned(),
+            model: "gpt-4o".to_owned(),
+            vision_enabled: true,
+            ..LlmSettings::default()
+        },
+        None,
+        openai_fake.clone(),
+    )
+    .expect("build openai")
+    .expect("provider");
+    assert!(openai_provider.supports_vision());
+    assert!(
+        openai_provider.is_remote(),
+        "OpenAI-compatible transport must conservatively count as remote"
+    );
+    openai_provider
+        .chat(&multimodal, None)
+        .expect("openai vision chat");
+    let openai_requests = openai_fake.requests();
+    let openai_body = openai_requests[0].body().expect("openai request body");
+    assert_eq!(
+        openai_body["messages"][0]["content"][1]["image_url"]["url"],
+        json!("data:image/jpeg;base64,/9j/4AAQ")
+    );
+
+    let ollama_fake = Arc::new(FakeTransport::new(vec![ok(
+        json!({"message": {"content": "ok"}}),
+    )]));
+    let ollama_local = build_chat_provider_with_transport(
+        &LlmSettings {
+            provider: Some(ProviderKind::Ollama),
+            base_url: "http://127.0.0.1:11434".to_owned(),
+            model: "qwen2.5vl".to_owned(),
+            vision_enabled: false,
+            ..LlmSettings::default()
+        },
+        None,
+        ollama_fake.clone(),
+    )
+    .expect("build ollama")
+    .expect("provider");
+    assert!(!ollama_local.supports_vision());
+    assert!(!ollama_local.is_remote());
+    ollama_local
+        .chat(&multimodal, None)
+        .expect("ollama vision chat");
+    let ollama_requests = ollama_fake.requests();
+    let ollama_body = ollama_requests[0].body().expect("ollama request body");
+    assert_eq!(
+        ollama_body["messages"][0]["content"],
+        json!("Look at this screenshot")
+    );
+    assert_eq!(ollama_body["messages"][0]["images"], json!(["/9j/4AAQ"]));
+
+    let ollama_remote = build_chat_provider_with_transport(
+        &LlmSettings {
+            provider: Some(ProviderKind::Ollama),
+            base_url: "https://ollama.example.test".to_owned(),
+            model: "qwen2.5vl".to_owned(),
+            ..LlmSettings::default()
+        },
+        None,
+        Arc::new(FakeTransport::new(vec![])),
+    )
+    .expect("build remote ollama")
+    .expect("provider");
+    assert!(ollama_remote.is_remote());
+}

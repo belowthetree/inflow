@@ -366,6 +366,7 @@ fn real_cloud_folder_capture_and_l2_synthesis_live() {
             base_url: p.base_url.clone(),
             api_key_env: p.api_key_env.clone(),
             reasoning_effort: Some(p.reasoning_effort.clone()),
+            vision_enabled: Some(p.vision_enabled),
         })
         .collect();
     let applied_models = core

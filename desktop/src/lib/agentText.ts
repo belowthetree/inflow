@@ -81,6 +81,8 @@ export function answerText(status: string, answer: string | null): string {
       return "模型没有返回可显示的回答，请稍后重试。";
     case "no_answer":
       return "当前信息库没有足够的依据回答这个问题。";
+    case "max_steps":
+      return "本次检索步骤已达上限，暂未生成完整回答，请尝试细化问题或重试。";
     case "cancelled":
       return "已停止生成。";
     default:
@@ -103,10 +105,12 @@ export function toolActivity(name: string): string {
       return "正在查找相关叙事脉络…";
     case "info_relations_for_item":
       return "正在追踪条目关联关系…";
+    case "info_folder_entries":
+      return "正在浏览文件夹子项…";
+    case "info_view_image":
+      return "正在查看图片预览…";
     case "ui_present":
       return "正在编排结构化推荐视图…";
-    case "ui_render_widget":
-      return "正在构建离线沙箱可视化视图…";
     case "memory_upsert":
       // 写工具的参数里可能有标题与正文：这里只按工具名给固定文案。
       return "正在写入记忆条目…";

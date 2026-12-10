@@ -106,6 +106,7 @@ pub(super) fn provider_defaults(id: String, kind: ProviderKind) -> LlmProvider {
         max_tokens: DEFAULT_PROVIDER_MAX_TOKENS,
         timeout_seconds: DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         reasoning_effort: ReasoningEffort::Auto,
+        vision_enabled: true,
     }
 }
 

@@ -63,14 +63,16 @@ use chrono::{DateTime, Utc};
 use iw_domain::enums::ItemType;
 use iw_domain::models::JsonMap;
 use iw_domain::retrieval::SearchFilters;
-use iw_domain::{IwError, Result};
+use iw_domain::{ErrorCode, IwError, Result};
 use iw_rag::{AnswerMode, SearchMode};
 use serde_json::{json, Value};
 
+use std::collections::HashMap;
+
 use crate::contracts::{
-    InfoPort, MemoryReadPort, MemoryWritePort, PresentationPort, Risk, ToolSpec,
+    InfoPort, MemoryReadPort, MemoryWritePort, PresentationPort, Risk, ToolContext, ToolSpec,
 };
-use crate::registry::ToolRegistry;
+use crate::registry::{ToolHandlerOutput, ToolRegistry};
 
 /// Scope required by the four read-only information tools.
 pub const READ_SCOPE: &str = "info:read";
@@ -80,7 +82,7 @@ pub const WRITE_SCOPE: &str = "info:write";
 pub const MEMORY_READ_SCOPE: &str = "memory:read";
 /// Scope required by the optional persistent-memory write tools.
 pub const MEMORY_WRITE_SCOPE: &str = "memory:write";
-/// Scope required by the desktop UI presentation tools (`ui_present`, `ui_render_widget`).
+/// Scope required by the desktop UI presentation tool (`ui_present`).
 pub const UI_PRESENT_SCOPE: &str = "ui:present";
 
 /// Default `info_search` hit limit (matches the Python tool).
@@ -114,14 +116,29 @@ pub const ENTITY_EXPANSION_MIN_SCORE: f64 = 0.5;
 /// Most labels used per kind, so one search never fans out without bound.
 pub const ENTITY_EXPANSION_MAX_LABELS: usize = 2;
 
-/// Longest snippet kept for one search hit.
-const MAX_SNIPPET_CHARS: usize = 400;
+/// Total serialized budget for the `info_search` tool response envelope.
+const MAX_SEARCH_RESPONSE_CHARS: usize = 5_500;
+/// Adaptive per-hit snippet caps depending on result cardinality.
+const MAX_SNIPPET_CHARS_HIGH: usize = 360;
+const MAX_SNIPPET_CHARS_MED: usize = 220;
+const MAX_SNIPPET_CHARS_LOW: usize = 140;
+/// Default and bounded character limits for paginated `info_get` text.
+const DEFAULT_GET_TEXT_CHARS: u32 = 4_000;
+const MIN_GET_TEXT_CHARS: u32 = 200;
+const MAX_GET_TEXT_CHARS: u32 = 6_000;
+const MAX_GET_OFFSET_CHARS: u32 = 1_000_000;
+/// Pagination bounds for `info_folder_entries`.
+const DEFAULT_FOLDER_ENTRIES_LIMIT: u32 = 20;
+const MAX_FOLDER_ENTRIES_LIMIT: u32 = 50;
+const MAX_FOLDER_ENTRIES_OFFSET: u32 = 100_000;
+const MAX_FOLDER_EXCERPT_CHARS: usize = 160;
+const MAX_FILTER_SHORT_CHARS: usize = 64;
+const MAX_ENTRY_ID_CHARS: usize = 200;
+
 /// Longest extractive/LLM answer kept by `info_ask`.
 const MAX_ANSWER_CHARS: usize = 4_000;
 /// Maximum number of citations kept by `info_ask`.
 const MAX_CITATIONS: usize = 12;
-/// Longest canonical document text returned by `info_get`.
-const MAX_DOCUMENT_TEXT: usize = 4_000;
 /// Longest title accepted by `info_capture`/`info_update` schemas.
 const MAX_TITLE_CHARS: u32 = 500;
 /// Longest inline text accepted by `info_capture`.
@@ -156,24 +173,6 @@ const ITEM_KEYS: [&str; 13] = [
     "created_at",
     "updated_at",
     "deleted_at",
-];
-
-/// One search hit exposed to the model (never the raw chunk content).
-const HIT_KEYS: [&str; 14] = [
-    "item_id",
-    "document_id",
-    "chunk_id",
-    "title",
-    "primary_type",
-    "category",
-    "tags",
-    "snippet",
-    "score",
-    "updated_at",
-    "source_locator",
-    "fts_rank",
-    "vector_rank",
-    "vector_similarity",
 ];
 
 /// One narrative reference inside `info_get` (no membership list).
@@ -267,8 +266,10 @@ const MEMORY_AUDIT_DETAILS: [&str; 13] = [
     "status",
 ];
 
-const SEARCH_DESCRIPTION: &str = "Search the user's local information library (notes, files, web pages) by keywords. Returns ranked hits with item ids, snippets, and citation metadata; use info_get for full text. By default the query is also expanded with entity semantic search (category and tag labels that match the question); set expand_entities=false to run one plain search.";
-const GET_DESCRIPTION: &str = "Read one item from the local information library: metadata, sources, and the latest canonical text.";
+const SEARCH_DESCRIPTION: &str = "Search the user's local information library (notes, files, web pages, folders, images) by keywords. Returns item-deduplicated hits with snippets, match signals, folder child matches, and lightweight preview handles within a compact budget; use info_get, info_folder_entries, or info_view_image for details. Set expand_entities=false to skip category/tag entity expansion.";
+const GET_DESCRIPTION: &str = "Read one item from the local information library: metadata, sources, optional folder summary, lightweight image preview handles, and paginated canonical text (via offset and max_chars).";
+const FOLDER_ENTRIES_DESCRIPTION: &str = "List or search files and subfolders inside one scanned folder item. Supports substring query filtering, entry kind filtering, and pagination.";
+const VIEW_IMAGE_DESCRIPTION: &str = "Inspect a bounded JPEG preview of an image item or a visual file inside a scanned folder (returns image context out-of-band to vision-capable models). Use detail='low' first and detail='high' only when fine visual detail is needed.";
 const ASK_DESCRIPTION: &str = "Ask a question and answer it only from retrieved local evidence. Returns status, answer, and numbered citations. The default extractive mode is fully offline.";
 const JOB_STATUS_DESCRIPTION: &str = "Check one background parsing/embedding job by job id.";
 const CAPTURE_DESCRIPTION: &str =
@@ -385,7 +386,7 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
                 "required": ["query"],
             }))?,
         )?,
-        move |arguments, _context| handle_search(search.as_ref(), arguments),
+        move |arguments, context| handle_search(search.as_ref(), arguments, context),
     )?;
 
     let get = Arc::clone(&info);
@@ -402,11 +403,23 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
                         "type": "string",
                         "description": "Item id returned by info_search or info_capture.",
                     },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_GET_OFFSET_CHARS,
+                        "description": "Zero-based character offset into the latest canonical document text (default 0).",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "minimum": MIN_GET_TEXT_CHARS,
+                        "maximum": MAX_GET_TEXT_CHARS,
+                        "description": "Maximum characters returned from canonical document text (default 4000, max 6000).",
+                    },
                 },
                 "required": ["item_id"],
             }))?,
         )?,
-        move |arguments, _context| handle_get(get.as_ref(), arguments),
+        move |arguments, context| handle_get(get.as_ref(), arguments, context),
     )?;
 
     let ask = Arc::clone(&info);
@@ -566,6 +579,79 @@ fn register_read_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) -> 
             }))?,
         )?,
         move |arguments, _context| handle_entity_search(entities.as_ref(), arguments),
+    )?;
+
+    let folder_entries = Arc::clone(&info);
+    registry.register(
+        ToolSpec::new(
+            "info_folder_entries",
+            FOLDER_ENTRIES_DESCRIPTION,
+            Risk::Read,
+            [READ_SCOPE],
+            object_schema(json!({
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "string",
+                        "description": "Folder item id returned by info_search or info_get.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "Optional substring filter matching entry name, relative path, or excerpt.",
+                    },
+                    "entry_type": {
+                        "type": "string",
+                        "maxLength": MAX_FILTER_SHORT_CHARS,
+                        "description": "Optional entry kind filter (e.g. markdown, text, code, document, image, directory, binary).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_FOLDER_ENTRIES_LIMIT,
+                        "description": "Maximum entries per page (default 20, max 50).",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_FOLDER_ENTRIES_OFFSET,
+                        "description": "Zero-based pagination offset (default 0).",
+                    },
+                },
+                "required": ["item_id"],
+            }))?,
+        )?,
+        move |arguments, _context| handle_folder_entries(folder_entries.as_ref(), arguments),
+    )?;
+
+    registry.register(
+        ToolSpec::new(
+            "info_view_image",
+            VIEW_IMAGE_DESCRIPTION,
+            Risk::Read,
+            [READ_SCOPE],
+            object_schema(json!({
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "string",
+                        "description": "Item id returned by info_search or info_get.",
+                    },
+                    "entry_id": {
+                        "type": "string",
+                        "maxLength": MAX_ENTRY_ID_CHARS,
+                        "description": "Optional folder entry id when inspecting an image or preview inside a folder.",
+                    },
+                    "detail": {
+                        "type": "string",
+                        "enum": ["low", "high"],
+                        "description": "Resolution tier: low (default, <=512px) or high (<=1024px, at most 1 per run).",
+                    },
+                },
+                "required": ["item_id"],
+            }))?,
+        )?,
+        move |arguments, context| handle_view_image(info.as_ref(), arguments, context),
     )?;
     Ok(())
 }
@@ -822,7 +908,7 @@ fn register_write_tools(registry: &mut ToolRegistry, info: Arc<dyn InfoPort>) ->
 // Read-only handlers
 // ----------------------------------------------------------------------
 
-fn handle_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
+fn handle_search(info: &dyn InfoPort, arguments: &JsonMap, context: &ToolContext) -> Result<Value> {
     let query = required_text(arguments, "query")?;
     let limit = bounded_u32(
         arguments,
@@ -836,7 +922,7 @@ fn handle_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
     let expand_entities = optional_bool(arguments, "expand_entities")?.unwrap_or(true);
 
     let payload = info.search_hybrid(&query, limit, mode, &filters)?;
-    let mut hits = compact_hits(&payload);
+    let raw_baseline = extract_raw_hits(&payload);
     let query_value = payload
         .get("query")
         .filter(|value| value.is_string())
@@ -851,42 +937,85 @@ fn handle_search(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
         .cloned()
         .unwrap_or(Value::Null);
 
-    // Entity expansion is best effort: a failed expansion reports its stable
-    // error code and the baseline ranking is returned unchanged, so the tool
-    // call never fails because the semantic layer did. `fts` is left alone
-    // because the caller explicitly asked for full-text ranking only.
     let requested = expand_entities && mode != SearchMode::Fts;
     let mut labels: Vec<Value> = Vec::new();
     let mut searches = 0usize;
     let mut expansion_error: Option<&'static str> = None;
-    if requested {
-        let expanded = expanded_hits(info, &query, limit, mode, &filters, &hits);
-        match expanded {
+    let combined_raw = if requested {
+        match expanded_hits(info, &query, limit, mode, &filters, &raw_baseline) {
             Ok((merged, found_labels, issued_searches)) => {
-                hits = merged;
                 labels = found_labels;
                 searches = issued_searches;
+                merged
             }
             Err(error) => {
                 expansion_error = Some(error.code().as_str());
+                raw_baseline
+            }
+        }
+    } else {
+        raw_baseline
+    };
+
+    let cap = usize::try_from(limit).unwrap_or(MAX_SEARCH_LIMIT as usize);
+    let mut deduped = dedup_and_merge_hits(combined_raw, cap);
+    let item_ids: Vec<String> = deduped.iter().map(|entry| entry.item_id.clone()).collect();
+    if !item_ids.is_empty() {
+        if let Ok(Value::Object(enriched_root)) =
+            info.enrich_search_hits(&item_ids, &query, !context.provider_is_remote)
+        {
+            if let Some(items_map) = enriched_root.get("items").and_then(Value::as_object) {
+                for hit in &mut deduped {
+                    if let Some(extra) = items_map.get(&hit.item_id).and_then(Value::as_object) {
+                        hit.apply_enrichment(extra);
+                    }
+                }
             }
         }
     }
-    let count = hits.len();
-    Ok(json!({
-        "ok": true,
-        "query": query_value,
-        "count": count,
-        "hits": hits,
-        "degraded": degraded,
-        "degraded_reason": degraded_reason,
-        "expansion": {
+
+    let total_available = deduped.len();
+    let snippet_cap = adaptive_snippet_cap(total_available);
+    let mut final_hits: Vec<Value> = Vec::with_capacity(total_available);
+    let mut approx_chars = 400usize;
+    for entry in deduped {
+        let rendered = entry.into_json(snippet_cap);
+        let entry_chars = serde_json::to_string(&rendered)
+            .map(|text| text.chars().count())
+            .unwrap_or(0);
+        if !final_hits.is_empty()
+            && approx_chars.saturating_add(entry_chars) > MAX_SEARCH_RESPONSE_CHARS
+        {
+            break;
+        }
+        approx_chars = approx_chars.saturating_add(entry_chars);
+        final_hits.push(rendered);
+    }
+    let truncated = final_hits.len() < total_available;
+    let count = final_hits.len();
+    let mut result = serde_json::Map::new();
+    result.insert("ok".to_owned(), Value::Bool(true));
+    result.insert("query".to_owned(), query_value);
+    result.insert("count".to_owned(), Value::from(count));
+    result.insert("total_available".to_owned(), Value::from(total_available));
+    if truncated {
+        result.insert("truncated".to_owned(), Value::Bool(true));
+    }
+    result.insert("hits".to_owned(), Value::Array(final_hits));
+    result.insert("degraded".to_owned(), Value::Bool(degraded));
+    if !degraded_reason.is_null() {
+        result.insert("degraded_reason".to_owned(), degraded_reason);
+    }
+    result.insert(
+        "expansion".to_owned(),
+        json!({
             "requested": requested,
             "labels": labels,
             "searches": searches,
             "error": expansion_error,
-        },
-    }))
+        }),
+    );
+    Ok(Value::Object(result))
 }
 
 // ----------------------------------------------------------------------
@@ -924,11 +1053,11 @@ fn expanded_hits(
             continue;
         };
         let payload = info.search_hybrid(query, limit, mode, &label_filters)?;
-        let Some(items) = payload.get("hits").and_then(Value::as_array) else {
+        if !payload.get("hits").is_some_and(Value::is_array) {
             return Err(IwError::internal("search payload has no hits array"));
-        };
+        }
         searches += 1;
-        filtered.push(compact_hits_array(items));
+        filtered.push(extract_raw_hits(&payload));
     }
     let cap = usize::try_from(limit).unwrap_or(MAX_SEARCH_LIMIT as usize);
     let merged = merge_expanded(cap, baseline, &filtered);
@@ -1039,12 +1168,12 @@ fn expansion_filters(base: &SearchFilters, kind: &str, label: &str) -> Option<Se
 /// expansion that finds nothing is the identity.
 fn merge_expanded(cap: usize, baseline: &[Value], filtered: &[Vec<Value>]) -> Vec<Value> {
     if filtered.iter().all(Vec::is_empty) {
-        return baseline.iter().take(cap).cloned().collect();
+        return baseline.to_vec();
     }
     let mut merged: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut rank = 0usize;
-    while merged.len() < cap {
+    while seen.len() < cap {
         let mut progressed = false;
         for list in filtered {
             let Some(hit) = list.get(rank) else {
@@ -1052,7 +1181,7 @@ fn merge_expanded(cap: usize, baseline: &[Value], filtered: &[Vec<Value>]) -> Ve
             };
             progressed = true;
             push_unique_hit(&mut merged, &mut seen, hit, cap);
-            if merged.len() >= cap {
+            if seen.len() >= cap {
                 break;
             }
         }
@@ -1062,30 +1191,39 @@ fn merge_expanded(cap: usize, baseline: &[Value], filtered: &[Vec<Value>]) -> Ve
         rank += 1;
     }
     for hit in baseline {
-        if merged.len() >= cap {
-            break;
-        }
         push_unique_hit(&mut merged, &mut seen, hit, cap);
     }
     merged
 }
 
-/// Append `hit` unless its `item_id` is already present or `cap` is reached.
+/// Append `hit` so `dedup_and_merge_hits` merges duplicate signals, while
+/// ensuring at most `cap` distinct `item_id`s enter the candidate set.
 fn push_unique_hit(merged: &mut Vec<Value>, seen: &mut Vec<String>, hit: &Value, cap: usize) {
-    if merged.len() >= cap {
-        return;
-    }
     if let Some(item_id) = hit.get("item_id").and_then(Value::as_str) {
         if seen.iter().any(|existing| existing.as_str() == item_id) {
+            merged.push(hit.clone());
+            return;
+        }
+        if seen.len() >= cap {
             return;
         }
         seen.push(item_id.to_owned());
+        merged.push(hit.clone());
+    } else if seen.len() < cap {
+        merged.push(hit.clone());
     }
-    merged.push(hit.clone());
 }
 
-fn handle_get(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
+fn handle_get(info: &dyn InfoPort, arguments: &JsonMap, context: &ToolContext) -> Result<Value> {
     let item_id = required_text(arguments, "item_id")?;
+    let offset = bounded_u32(arguments, "offset", 0, 0, MAX_GET_OFFSET_CHARS)?;
+    let max_chars = bounded_u32(
+        arguments,
+        "max_chars",
+        DEFAULT_GET_TEXT_CHARS,
+        MIN_GET_TEXT_CHARS,
+        MAX_GET_TEXT_CHARS,
+    )?;
     let detail = info.get_item(&item_id)?;
     // The two semantic-layer reads are part of one result: a failure from
     // either is returned unchanged instead of being shown as "no context".
@@ -1136,15 +1274,160 @@ fn handle_get(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
+
+    let is_secret = detail.get("security_level").and_then(Value::as_str) == Some("secret");
+    let is_local_only = is_secret
+        || detail.get("security_level").and_then(Value::as_str) == Some("private")
+        || detail.get("cloud_policy").and_then(Value::as_str) == Some("local_only");
+    let raw_previews = detail
+        .get("previews")
+        .and_then(Value::as_array)
+        .map(|arr| compact_previews_array(arr))
+        .unwrap_or_default();
+
+    let mut result = JsonMap::new();
+    result.insert("ok".to_owned(), Value::Bool(true));
+    result.insert("item_id".to_owned(), item_id_value);
+    result.insert("item".to_owned(), subset(&detail, &ITEM_KEYS));
+    result.insert("sources".to_owned(), Value::Array(sources));
+    result.insert(
+        "document".to_owned(),
+        latest_document(&detail, offset as usize, max_chars as usize),
+    );
+    if let Some(folder) = detail.get("folder_summary").filter(|v| v.is_object()) {
+        result.insert("folder".to_owned(), folder.clone());
+    }
+    if context.provider_is_remote && is_local_only {
+        if !raw_previews.is_empty() {
+            result.insert(
+                "preview_unavailable_reason".to_owned(),
+                Value::String(if is_secret { "secret" } else { "local_only" }.to_owned()),
+            );
+        }
+    } else if !raw_previews.is_empty() {
+        result.insert("previews".to_owned(), Value::Array(raw_previews));
+    }
+    result.insert("narratives".to_owned(), Value::Array(narratives));
+    result.insert("related".to_owned(), Value::Array(related));
+    Ok(Value::Object(result))
+}
+
+fn handle_folder_entries(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
+    let item_id = required_text(arguments, "item_id")?;
+    let query = optional_text(arguments, "query")?;
+    if let Some(q) = query.as_deref() {
+        if q.chars().count() > 200 {
+            return Err(IwError::validation(
+                "query",
+                "query must be at most 200 characters",
+            ));
+        }
+    }
+    let entry_type = optional_text(arguments, "entry_type")?;
+    if let Some(kind) = entry_type.as_deref() {
+        if kind.chars().count() > MAX_FILTER_SHORT_CHARS {
+            return Err(IwError::validation("entry_type", "entry_type is too long"));
+        }
+    }
+    let limit = bounded_u32(
+        arguments,
+        "limit",
+        DEFAULT_FOLDER_ENTRIES_LIMIT,
+        1,
+        MAX_FOLDER_ENTRIES_LIMIT,
+    )?;
+    let offset = bounded_u32(arguments, "offset", 0, 0, MAX_FOLDER_ENTRIES_OFFSET)?;
+
+    let payload = info.list_folder_entries(
+        &item_id,
+        query.as_deref(),
+        entry_type.as_deref(),
+        limit,
+        offset,
+    )?;
+    let entries = payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(compact_folder_entry)
+                .take(limit as usize)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let total = payload
+        .get("total")
+        .and_then(Value::as_u64)
+        .unwrap_or(entries.len() as u64);
+    let has_more = u64::from(offset).saturating_add(entries.len() as u64) < total;
     Ok(json!({
         "ok": true,
-        "item_id": item_id_value,
-        "item": subset(&detail, &ITEM_KEYS),
-        "sources": sources,
-        "document": latest_document(&detail),
-        "narratives": narratives,
-        "related": related,
+        "item_id": payload.get("item_id").cloned().unwrap_or(Value::String(item_id)),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": has_more,
+        "entries": entries,
     }))
+}
+
+fn handle_view_image(
+    info: &dyn InfoPort,
+    arguments: &JsonMap,
+    context: &ToolContext,
+) -> Result<ToolHandlerOutput> {
+    if !context.vision_enabled {
+        return Err(IwError::new(
+            ErrorCode::ToolError,
+            "vision is disabled for the active model",
+        ));
+    }
+    let item_id = required_text(arguments, "item_id")?;
+    let entry_id = optional_text(arguments, "entry_id")?;
+    if let Some(id) = entry_id.as_deref() {
+        if id.chars().count() > MAX_ENTRY_ID_CHARS {
+            return Err(IwError::validation("entry_id", "entry_id is too long"));
+        }
+    }
+    let detail = match optional_text(arguments, "detail")?.as_deref() {
+        None => "low",
+        Some(raw) if raw.eq_ignore_ascii_case("low") => "low",
+        Some(raw) if raw.eq_ignore_ascii_case("high") => "high",
+        Some(_) => return Err(IwError::validation("detail", "detail must be low or high")),
+    };
+    let attachment = info.view_image(
+        &item_id,
+        entry_id.as_deref(),
+        detail,
+        !context.provider_is_remote,
+    )?;
+    let mut output = JsonMap::new();
+    output.insert("ok".to_owned(), Value::Bool(true));
+    output.insert(
+        "item_id".to_owned(),
+        Value::String(attachment.item_id.clone()),
+    );
+    if let Some(eid) = attachment.entry_id.as_deref() {
+        output.insert("entry_id".to_owned(), Value::String(eid.to_owned()));
+    }
+    output.insert(
+        "detail".to_owned(),
+        Value::String(attachment.detail.clone()),
+    );
+    output.insert(
+        "media_type".to_owned(),
+        Value::String(attachment.media_type.clone()),
+    );
+    output.insert("width".to_owned(), Value::from(attachment.width));
+    output.insert("height".to_owned(), Value::from(attachment.height));
+    output.insert("byte_len".to_owned(), Value::from(attachment.byte_len));
+    output.insert("label".to_owned(), Value::String(attachment.label.clone()));
+    output.insert("attached".to_owned(), Value::Bool(true));
+    Ok(ToolHandlerOutput {
+        output: Value::Object(output),
+        attachments: vec![attachment],
+    })
 }
 
 fn handle_ask(info: &dyn InfoPort, arguments: &JsonMap) -> Result<Value> {
@@ -1738,36 +2021,330 @@ fn subset(value: &Value, keys: &[&str]) -> Value {
 
 /// The compacted hits of one search payload; a payload without a `hits` array
 /// yields no hits (the baseline search stays tolerant of the port shape).
-fn compact_hits(payload: &Value) -> Vec<Value> {
+fn extract_raw_hits(payload: &Value) -> Vec<Value> {
     payload
         .get("hits")
         .and_then(Value::as_array)
-        .map_or_else(Vec::new, |items| compact_hits_array(items))
+        .map_or_else(Vec::new, |items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .cloned()
+                .collect()
+        })
 }
 
-/// Compact every object entry of a raw `hits` array.
-fn compact_hits_array(items: &[Value]) -> Vec<Value> {
+fn adaptive_snippet_cap(hit_count: usize) -> usize {
+    match hit_count {
+        0..=3 => MAX_SNIPPET_CHARS_HIGH,
+        4..=6 => MAX_SNIPPET_CHARS_MED,
+        _ => MAX_SNIPPET_CHARS_LOW,
+    }
+}
+
+struct DedupHit {
+    item_id: String,
+    title: String,
+    kind: String,
+    category: Option<String>,
+    tags: Vec<String>,
+    snippet: String,
+    extra_snippet: Option<String>,
+    score: Option<f64>,
+    updated_at: Option<String>,
+    source: Option<String>,
+    fts_rank: Option<u64>,
+    vector_rank: Option<u64>,
+    vector_similarity: Option<f64>,
+    folder: Option<Value>,
+    previews: Vec<Value>,
+    preview_unavailable_reason: Option<String>,
+}
+
+impl DedupHit {
+    fn from_raw(hit: &JsonMap, item_id: String) -> Self {
+        let kind = hit
+            .get("kind")
+            .or_else(|| hit.get("primary_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("note")
+            .to_owned();
+        let title = hit
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let category = non_empty_string(hit.get("category"));
+        let tags = string_list(hit.get("tags"));
+        let snippet = hit
+            .get("snippet")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let score = rounded_f64(hit.get("score"));
+        let updated_at = non_empty_string(hit.get("updated_at"));
+        let source = non_empty_string(hit.get("source"))
+            .or_else(|| non_empty_string(hit.get("source_locator")));
+        let fts_rank = hit.get("fts_rank").and_then(Value::as_u64);
+        let vector_rank = hit.get("vector_rank").and_then(Value::as_u64);
+        let vector_similarity = rounded_f64(hit.get("vector_similarity"));
+        let folder = hit.get("folder").filter(|v| v.is_object()).cloned();
+        let previews = hit
+            .get("previews")
+            .and_then(Value::as_array)
+            .map(|a| compact_previews_array(a))
+            .unwrap_or_default();
+        let preview_unavailable_reason = non_empty_string(hit.get("preview_unavailable_reason"));
+        Self {
+            item_id,
+            title,
+            kind,
+            category,
+            tags,
+            snippet,
+            extra_snippet: None,
+            score,
+            updated_at,
+            source,
+            fts_rank,
+            vector_rank,
+            vector_similarity,
+            folder,
+            previews,
+            preview_unavailable_reason,
+        }
+    }
+
+    fn merge_raw(&mut self, other: &JsonMap) {
+        if let Some(new_score) = rounded_f64(other.get("score")) {
+            self.score = Some(match self.score {
+                Some(prev) => prev.max(new_score),
+                None => new_score,
+            });
+        }
+        if let Some(rank) = other.get("fts_rank").and_then(Value::as_u64) {
+            self.fts_rank = Some(self.fts_rank.map_or(rank, |prev| prev.min(rank)));
+        }
+        if let Some(rank) = other.get("vector_rank").and_then(Value::as_u64) {
+            self.vector_rank = Some(self.vector_rank.map_or(rank, |prev| prev.min(rank)));
+        }
+        if let Some(sim) = rounded_f64(other.get("vector_similarity")) {
+            self.vector_similarity = Some(match self.vector_similarity {
+                Some(prev) => prev.max(sim),
+                None => sim,
+            });
+        }
+        if self.source.is_none() {
+            self.source = non_empty_string(other.get("source"))
+                .or_else(|| non_empty_string(other.get("source_locator")));
+        }
+        if self.category.is_none() {
+            self.category = non_empty_string(other.get("category"));
+        }
+        if self.tags.is_empty() {
+            self.tags = string_list(other.get("tags"));
+        }
+        if let Some(next_snip) = other.get("snippet").and_then(Value::as_str).map(str::trim) {
+            if !next_snip.is_empty() && next_snip != self.snippet && self.extra_snippet.is_none() {
+                self.extra_snippet = Some(next_snip.to_owned());
+            }
+        }
+    }
+
+    fn apply_enrichment(&mut self, extra: &JsonMap) {
+        if let Some(kind) = non_empty_string(extra.get("kind")) {
+            self.kind = kind;
+        }
+        if let Some(source) = non_empty_string(extra.get("source")) {
+            self.source = Some(source);
+        }
+        if let Some(folder) = extra.get("folder").filter(|v| v.is_object()) {
+            self.folder = Some(folder.clone());
+        }
+        if let Some(previews) = extra.get("previews").and_then(Value::as_array) {
+            let compact = compact_previews_array(previews);
+            if !compact.is_empty() {
+                self.previews = compact;
+            }
+        }
+        if let Some(reason) = non_empty_string(extra.get("preview_unavailable_reason")) {
+            self.preview_unavailable_reason = Some(reason);
+        }
+    }
+
+    fn into_json(self, snippet_cap: usize) -> Value {
+        let mut map = JsonMap::new();
+        map.insert("item_id".to_owned(), Value::String(self.item_id));
+        map.insert("title".to_owned(), Value::String(self.title));
+        map.insert("kind".to_owned(), Value::String(self.kind));
+        if let Some(category) = self.category {
+            map.insert("category".to_owned(), Value::String(category));
+        }
+        if !self.tags.is_empty() {
+            map.insert(
+                "tags".to_owned(),
+                Value::Array(self.tags.into_iter().map(Value::String).collect()),
+            );
+        }
+        let combined_snippet = match self.extra_snippet {
+            Some(extra) if !self.snippet.is_empty() => format!("{}\n...\n{}", self.snippet, extra),
+            Some(extra) => extra,
+            None => self.snippet,
+        };
+        if !combined_snippet.is_empty() {
+            map.insert(
+                "snippet".to_owned(),
+                Value::String(clip_chars(&combined_snippet, snippet_cap)),
+            );
+        }
+        if let Some(score) = self.score {
+            map.insert("score".to_owned(), Value::from(score));
+        }
+        if let Some(updated_at) = self.updated_at {
+            map.insert("updated_at".to_owned(), Value::String(updated_at));
+        }
+        if let Some(source) = self.source {
+            map.insert("source".to_owned(), Value::String(source));
+        }
+        let mut signals = JsonMap::new();
+        if let Some(rank) = self.fts_rank {
+            signals.insert("fts_rank".to_owned(), Value::from(rank));
+        }
+        if let Some(rank) = self.vector_rank {
+            signals.insert("vector_rank".to_owned(), Value::from(rank));
+        }
+        if let Some(sim) = self.vector_similarity {
+            signals.insert("vector_similarity".to_owned(), Value::from(sim));
+        }
+        if !signals.is_empty() {
+            map.insert("match".to_owned(), Value::Object(signals));
+        }
+        if let Some(folder) = self.folder {
+            map.insert("folder".to_owned(), folder);
+        }
+        if !self.previews.is_empty() {
+            map.insert("previews".to_owned(), Value::Array(self.previews));
+        } else if let Some(reason) = self.preview_unavailable_reason {
+            map.insert(
+                "preview_unavailable_reason".to_owned(),
+                Value::String(reason),
+            );
+        }
+        Value::Object(map)
+    }
+}
+
+fn dedup_and_merge_hits(hits: Vec<Value>, cap: usize) -> Vec<DedupHit> {
+    let mut ordered: Vec<DedupHit> = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    for hit in hits {
+        let Some(obj) = hit.as_object() else {
+            continue;
+        };
+        let Some(item_id) = non_empty_string(obj.get("item_id")) else {
+            continue;
+        };
+        if let Some(&idx) = index_by_id.get(&item_id) {
+            ordered[idx].merge_raw(obj);
+        } else {
+            if ordered.len() >= cap {
+                continue;
+            }
+            let idx = ordered.len();
+            index_by_id.insert(item_id.clone(), idx);
+            ordered.push(DedupHit::from_raw(obj, item_id));
+        }
+    }
+    ordered
+}
+
+fn non_empty_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn rounded_f64(value: Option<&Value>) -> Option<f64> {
+    let number = value.and_then(Value::as_f64)?;
+    if number.is_finite() {
+        Some((number * 1_000.0).round() / 1_000.0)
+    } else {
+        None
+    }
+}
+
+fn compact_previews_array(items: &[Value]) -> Vec<Value> {
     items
         .iter()
-        .filter(|item| item.is_object())
-        .map(compact_hit)
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let mut preview = JsonMap::new();
+            for key in ["entry_id", "label", "media_type"] {
+                if let Some(val) = non_empty_string(obj.get(key)) {
+                    preview.insert(key.to_owned(), Value::String(val));
+                }
+            }
+            for key in ["width", "height"] {
+                if let Some(num) = obj.get(key).and_then(Value::as_u64) {
+                    preview.insert(key.to_owned(), Value::from(num));
+                }
+            }
+            if preview.is_empty() {
+                None
+            } else {
+                Some(Value::Object(preview))
+            }
+        })
+        .take(4)
         .collect()
 }
 
-fn compact_hit(hit: &Value) -> Value {
-    let mut compact = match subset(hit, &HIT_KEYS) {
-        Value::Object(mapping) => mapping,
-        _other => JsonMap::new(),
-    };
-    if let Some(Value::String(snippet)) = compact.get("snippet") {
-        if snippet.chars().count() > MAX_SNIPPET_CHARS {
-            compact.insert(
-                "snippet".to_owned(),
-                Value::String(clip_chars(snippet, MAX_SNIPPET_CHARS)),
-            );
+fn compact_folder_entry(value: &Value) -> Option<Value> {
+    let obj = value.as_object()?;
+    let mut entry = JsonMap::new();
+    for key in ["entry_id", "path", "name", "kind", "extension"] {
+        if let Some(text) = non_empty_string(obj.get(key)) {
+            entry.insert(key.to_owned(), Value::String(text));
         }
     }
-    Value::Object(compact)
+    if let Some(size) = obj.get("size_bytes").and_then(Value::as_u64) {
+        entry.insert("size_bytes".to_owned(), Value::from(size));
+    }
+    if let Some(excerpt) = non_empty_string(obj.get("excerpt")) {
+        entry.insert(
+            "excerpt".to_owned(),
+            Value::String(clip_chars(&excerpt, MAX_FOLDER_EXCERPT_CHARS)),
+        );
+    }
+    if let Some(has_preview) = obj.get("has_preview").and_then(Value::as_bool) {
+        if has_preview {
+            entry.insert("has_preview".to_owned(), Value::Bool(true));
+        }
+    }
+    if entry.is_empty() {
+        None
+    } else {
+        Some(Value::Object(entry))
+    }
 }
 
 /// One narrative projected for the model: bounded text and at most twelve
@@ -1818,8 +2395,19 @@ fn clip_chars(text: &str, maximum: usize) -> String {
     text.chars().take(maximum).collect()
 }
 
-/// Latest canonical document summary, mirroring the Python tool.
-fn latest_document(detail: &Value) -> Value {
+fn slice_chars(text: &str, offset: usize, max_chars: usize) -> (String, usize, usize, bool) {
+    let total_chars = text.chars().count();
+    if offset >= total_chars || max_chars == 0 {
+        return (String::new(), total_chars, 0, false);
+    }
+    let slice: String = text.chars().skip(offset).take(max_chars).collect();
+    let returned = slice.chars().count();
+    let truncated = offset.saturating_add(returned) < total_chars;
+    (slice, total_chars, returned, truncated)
+}
+
+/// Paginated latest canonical document summary.
+fn latest_document(detail: &Value, offset: usize, max_chars: usize) -> Value {
     let Some(documents) = detail.get("documents").and_then(Value::as_array) else {
         return Value::Null;
     };
@@ -1843,18 +2431,30 @@ fn latest_document(detail: &Value) -> Value {
         .get("canonical_text")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let truncated = raw_text.chars().count() > MAX_DOCUMENT_TEXT;
-    json!({
-        "document_id": chosen.get("id").cloned().unwrap_or(Value::Null),
-        "revision": chosen.get("revision").cloned().unwrap_or(Value::Null),
-        "text": if truncated {
-            Value::String(clip_chars(raw_text, MAX_DOCUMENT_TEXT))
-        } else {
-            Value::String(raw_text.to_owned())
-        },
-        "text_truncated": truncated,
-        "source_locator": chosen.get("source_locator").cloned().unwrap_or(Value::Null),
-    })
+    let (sliced, total_chars, returned_chars, truncated) = slice_chars(raw_text, offset, max_chars);
+    let mut doc = JsonMap::new();
+    doc.insert(
+        "document_id".to_owned(),
+        chosen.get("id").cloned().unwrap_or(Value::Null),
+    );
+    doc.insert(
+        "revision".to_owned(),
+        chosen.get("revision").cloned().unwrap_or(Value::Null),
+    );
+    doc.insert("text".to_owned(), Value::String(sliced));
+    doc.insert("offset".to_owned(), Value::from(offset));
+    doc.insert("total_chars".to_owned(), Value::from(total_chars));
+    doc.insert("text_truncated".to_owned(), Value::Bool(truncated));
+    if truncated {
+        doc.insert(
+            "next_offset".to_owned(),
+            Value::from(offset.saturating_add(returned_chars)),
+        );
+    }
+    if let Some(locator) = chosen.get("source_locator").filter(|v| !v.is_null()) {
+        doc.insert("source_locator".to_owned(), locator.clone());
+    }
+    Value::Object(doc)
 }
 
 /// Highest-revision document; ties keep the first occurrence (like Python).
@@ -1882,82 +2482,55 @@ fn object_schema(value: Value) -> Result<JsonMap> {
     }
 }
 
-/// Register the desktop-only UI presentation tools (`ui_present` and optionally
-/// `ui_render_widget`) onto an existing registry.
+/// Register the desktop-only semantic presentation tool (`ui_present`).
 ///
-/// Both tools are `Risk::Read` under the `ui:present` scope so CLI/MCP registries
-/// never expose them unless explicitly attached.
+/// `ui_present` is `Risk::Read` under the `ui:present` scope so CLI/MCP registries
+/// never expose it unless explicitly attached.
 pub fn register_presentation_tools(
     registry: &mut ToolRegistry,
     port: Arc<dyn PresentationPort>,
-    allow_widgets: bool,
 ) -> Result<()> {
     let present_schema = object_schema(json!({
         "type": "object",
         "properties": {
             "title": { "type": "string", "maxLength": 200 },
-            "subtitle": { "type": "string", "maxLength": 400 },
-            "layout": { "type": "string", "enum": ["stack", "grid", "split"] },
-            "blocks": {
+            "summary": { "type": "string", "maxLength": 1000 },
+            "layout_hint": {
+                "type": "string",
+                "enum": ["auto", "cards", "text", "media", "compare", "timeline"]
+            },
+            "items": {
                 "type": "array",
-                "minItems": 1,
+                "maxItems": 20,
+                "items": { "type": "object" }
+            },
+            "sections": {
+                "type": "array",
                 "maxItems": 12,
+                "items": { "type": "object" }
+            },
+            "followups": {
+                "type": "array",
+                "maxItems": 6,
                 "items": { "type": "object" }
             }
         },
-        "required": ["blocks"],
         "additionalProperties": false
     }))?;
     let present_spec = ToolSpec::new(
         "ui_present",
-        "Render a rich structured search-recommendation view (cards, comparison tables, timelines, galleries, narrative clusters, relation maps, metrics, or follow-up queries) referencing real item ids.",
+        "Present structured evidence and curated library references cleanly to the user. Supply semantic sections or item references (item_id, reason, optional display_hint='auto'|'card'|'text'|'media'|'compact', highlights, folder_entry_ids, expand_children) and let the app choose concrete visual formatting.",
         Risk::Read,
         [UI_PRESENT_SCOPE],
         present_schema,
     )?;
-    let port_a = Arc::clone(&port);
     registry.register(present_spec, move |arguments, _context| {
-        let presentation = port_a.validate_presentation(arguments)?;
+        let presentation = port.validate_presentation(arguments)?;
         Ok(json!({
             "ok": true,
             "presentation": presentation,
         }))
     })?;
-
-    if allow_widgets {
-        let widget_schema = object_schema(json!({
-            "type": "object",
-            "properties": {
-                "title": { "type": "string", "maxLength": 160 },
-                "summary": { "type": "string", "maxLength": 400 },
-                "html": { "type": "string", "maxLength": 48000 },
-                "css": { "type": "string", "maxLength": 16000 },
-                "js": { "type": "string", "maxLength": 32000 },
-                "item_ids": {
-                    "type": "array",
-                    "maxItems": 24,
-                    "items": { "type": "string" }
-                },
-                "height": { "type": "integer", "minimum": 120, "maximum": 900 }
-            },
-            "required": ["title", "summary", "html"],
-            "additionalProperties": false
-        }))?;
-        let widget_spec = ToolSpec::new(
-            "ui_render_widget",
-            "Render a self-contained offline HTML/CSS/SVG/JS interactive visualization widget inside a zero-network sandboxed iframe scoped only to verified item_ids.",
-            Risk::Read,
-            [UI_PRESENT_SCOPE],
-            widget_schema,
-        )?;
-        registry.register(widget_spec, move |arguments, _context| {
-            let presentation = port.validate_widget(arguments)?;
-            Ok(json!({
-                "ok": true,
-                "presentation": presentation,
-            }))
-        })?;
-    }
 
     Ok(())
 }

@@ -4,6 +4,50 @@ import type {
   SnapshotPreviewMeta,
 } from "../bridge/types";
 
+export type LayoutHint =
+  | "auto"
+  | "cards"
+  | "text"
+  | "media"
+  | "compare"
+  | "timeline";
+
+export type ItemDisplayHint = "auto" | "card" | "text" | "media" | "compact";
+
+export type SectionKind =
+  | "summary"
+  | "highlights"
+  | "cards"
+  | "text_list"
+  | "media"
+  | "compare"
+  | "timeline"
+  | "relations"
+  | "followups";
+
+/** SQLite 水合后的文件夹摘要统计。 */
+export interface FolderCardSummary {
+  folderKind: string;
+  totalFiles: number;
+  totalDirs: number;
+  totalBytes: number;
+  sampledCount: number;
+  summary?: string | null;
+}
+
+/** SQLite 校验并水合后的文件夹子项（仅用于真实子项展示）。 */
+export interface VerifiedFolderEntry {
+  entryId: string;
+  itemId: string;
+  path: string;
+  name: string;
+  kind: string;
+  extension?: string | null;
+  sizeBytes?: number;
+  excerpt?: string | null;
+  hasPreview: boolean;
+}
+
 /** SQLite 校验并水合后的安全条目摘要（绝不含密码明文）。 */
 export interface VerifiedItemSummary {
   itemId: string;
@@ -13,6 +57,7 @@ export interface VerifiedItemSummary {
   category?: string | null;
   tags: string[];
   sourceKind?: string | null;
+  sourceLocation?: string | null;
   sourceUrl?: string | null;
   hasSecret: boolean;
   cloudPolicy?: string | null;
@@ -21,167 +66,92 @@ export interface VerifiedItemSummary {
   assetPreview?: AssetPreviewMeta | null;
   snapshotPreview?: SnapshotPreviewMeta | null;
   modelSummary?: Model3dSummary | null;
+  folderSummary?: FolderCardSummary | null;
 }
 
-export interface CalloutBlock {
-  type: "callout";
-  tone: "info" | "insight" | "warning";
-  title?: string;
-  body: string;
-  itemIds: string[];
-}
-
-export interface ItemCardEntry {
+export interface PresentationItemRef {
   itemId: string;
   reason?: string;
-  highlight?: string;
-  badge?: string;
-  resolved: VerifiedItemSummary;
-}
-
-export interface ItemCardsBlock {
-  type: "item_cards";
-  heading?: string;
-  display: "list" | "grid" | "gallery" | "compact";
-  items: ItemCardEntry[];
-}
-
-export interface ComparisonTableRow {
-  label: string;
-  itemId?: string | null;
+  displayHint: ItemDisplayHint;
+  highlights: string[];
   cells: string[];
-}
-
-export interface ComparisonTableBlock {
-  type: "comparison_table";
-  heading?: string;
-  columns: string[];
-  rows: ComparisonTableRow[];
-}
-
-export interface TimelineEventItem {
-  dateLabel: string;
-  title: string;
-  summary: string;
-  itemIds: string[];
-}
-
-export interface TimelineBlock {
-  type: "timeline";
-  heading?: string;
-  events: TimelineEventItem[];
-}
-
-export interface GalleryMediaEntry {
-  itemId: string;
-  caption?: string;
+  folderEntryIds: string[];
+  expandChildren: boolean;
   resolved: VerifiedItemSummary;
 }
 
-export interface GalleryBlock {
-  type: "gallery";
-  heading?: string;
-  media: GalleryMediaEntry[];
-}
-
-export interface NarrativeClusterItem {
-  narrativeId?: string | null;
-  title: string;
-  purpose?: string | null;
-  summary: string;
-  itemIds: string[];
-}
-
-export interface NarrativeClusterBlock {
-  type: "narrative_cluster";
-  heading?: string;
-  clusters: NarrativeClusterItem[];
-}
-
-export interface RelationGraphNode {
-  id: string;
+export interface PresentationTimelineEvent {
+  date: string;
   label: string;
-  itemId?: string | null;
-  group?: string | null;
+  note?: string;
+  itemId?: string;
 }
 
-export interface RelationGraphEdge {
-  from: string;
-  to: string;
-  label?: string | null;
+export interface PresentationRelation {
+  fromItemId: string;
+  toItemId: string;
+  kind?: string;
+  note?: string;
 }
 
-export interface RelationMapBlock {
-  type: "relation_map";
-  heading?: string;
-  nodes: RelationGraphNode[];
-  edges: RelationGraphEdge[];
-}
-
-export interface MetricItem {
-  label: string;
-  value: string;
-  hint?: string | null;
-}
-
-export interface MetricStripBlock {
-  type: "metric_strip";
-  metrics: MetricItem[];
-}
-
-export interface FollowupQueryItem {
+export interface PresentationFollowup {
   label: string;
   query: string;
   intent: "refine" | "compare" | "expand";
 }
 
-export interface FollowupQueriesBlock {
-  type: "followup_queries";
-  heading?: string;
-  queries: FollowupQueryItem[];
+export interface PresentationSection {
+  id: string;
+  kind: SectionKind;
+  title?: string;
+  displayHint: ItemDisplayHint;
+  body?: string;
+  bullets: string[];
+  items: PresentationItemRef[];
+  compareFields: string[];
+  events: PresentationTimelineEvent[];
+  relations: PresentationRelation[];
 }
-
-/** Track B 沙箱即时视图载荷。 */
-export interface SandboxedWidgetPayload {
-  widgetId: string;
-  title: string;
-  summary: string;
-  html: string;
-  css: string;
-  js: string;
-  height: number;
-  allowedItemIds: string[];
-  allowedItems: VerifiedItemSummary[];
-}
-
-export interface WidgetSlotBlock {
-  type: "widget_slot";
-  widgetId: string;
-  title: string;
-  summary: string;
-  runtime: string;
-  payload?: SandboxedWidgetPayload | null;
-}
-
-export type PresentationBlock =
-  | CalloutBlock
-  | ItemCardsBlock
-  | ComparisonTableBlock
-  | TimelineBlock
-  | GalleryBlock
-  | NarrativeClusterBlock
-  | RelationMapBlock
-  | MetricStripBlock
-  | FollowupQueriesBlock
-  | WidgetSlotBlock;
 
 export interface AgentPresentation {
-  schemaVersion: number;
+  schemaVersion: 2;
   title?: string;
-  subtitle?: string;
-  layout: "stack" | "grid" | "split";
-  blocks: PresentationBlock[];
+  summary?: string;
+  layoutHint: LayoutHint;
+  sections: PresentationSection[];
+  followups: PresentationFollowup[];
+  itemsById: Record<string, VerifiedItemSummary>;
+  folderEntriesById: Record<string, VerifiedFolderEntry>;
 }
+
+const VALID_LAYOUT_HINTS = new Set<LayoutHint>([
+  "auto",
+  "cards",
+  "text",
+  "media",
+  "compare",
+  "timeline",
+]);
+
+const VALID_ITEM_HINTS = new Set<ItemDisplayHint>([
+  "auto",
+  "card",
+  "text",
+  "media",
+  "compact",
+]);
+
+const VALID_SECTION_KINDS = new Set<SectionKind>([
+  "summary",
+  "highlights",
+  "cards",
+  "text_list",
+  "media",
+  "compare",
+  "timeline",
+  "relations",
+  "followups",
+]);
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
@@ -202,7 +172,32 @@ function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  return value.filter(
+    (item): item is string => typeof item === "string" && item.trim().length > 0,
+  );
+}
+
+function normalizeLayoutHint(raw: unknown): LayoutHint {
+  const value = asString(raw)?.toLowerCase();
+  if (!value) return "auto";
+  if (value === "card" || value === "grid") return "cards";
+  if (value === "list") return "text";
+  if (VALID_LAYOUT_HINTS.has(value as LayoutHint)) {
+    return value as LayoutHint;
+  }
+  return "auto";
+}
+
+function normalizeItemDisplayHint(raw: unknown): ItemDisplayHint {
+  const value = asString(raw)?.toLowerCase();
+  if (!value) return "auto";
+  if (value === "cards") return "card";
+  if (value === "list") return "text";
+  if (value === "gallery") return "media";
+  if (VALID_ITEM_HINTS.has(value as ItemDisplayHint)) {
+    return value as ItemDisplayHint;
+  }
+  return "auto";
 }
 
 function parseAssetPreview(raw: unknown): AssetPreviewMeta | null {
@@ -240,12 +235,18 @@ function parseModel3dSummary(raw: unknown): Model3dSummary | null {
   if (!map) return null;
   const modelFormat = asString(map.modelFormat);
   if (!modelFormat) return null;
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  const rawDims = Array.isArray(map.dimensions) && map.dimensions.length === 3
-    ? (map.dimensions.every((d) => typeof d === "number" && Number.isFinite(d))
-      ? [map.dimensions[0], map.dimensions[1], map.dimensions[2]] as [number, number, number]
-      : undefined)
-    : undefined;
+  const num = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) ? v : 0;
+  const rawDims =
+    Array.isArray(map.dimensions) && map.dimensions.length === 3
+      ? map.dimensions.every((d) => typeof d === "number" && Number.isFinite(d))
+        ? ([map.dimensions[0], map.dimensions[1], map.dimensions[2]] as [
+            number,
+            number,
+            number,
+          ])
+        : undefined
+      : undefined;
   return {
     modelFormat,
     meshCount: num(map.meshCount),
@@ -262,7 +263,26 @@ function parseModel3dSummary(raw: unknown): Model3dSummary | null {
   };
 }
 
-function parseVerifiedItem(raw: unknown, fallbackId?: string): VerifiedItemSummary | null {
+function parseFolderSummary(raw: unknown): FolderCardSummary | null {
+  const map = asRecord(raw);
+  if (!map) return null;
+  const num = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) ? v : 0;
+  const folderKind = asString(map.folderKind) ?? "general";
+  return {
+    folderKind,
+    totalFiles: num(map.totalFiles),
+    totalDirs: num(map.totalDirs),
+    totalBytes: num(map.totalBytes),
+    sampledCount: num(map.sampledFiles ?? map.sampledCount),
+    summary: asString(map.overview ?? map.summary) ?? null,
+  };
+}
+
+function parseVerifiedItem(
+  raw: unknown,
+  fallbackId?: string,
+): VerifiedItemSummary | null {
   const map = asRecord(raw);
   if (!map) return null;
   const itemId = asString(map.itemId) ?? fallbackId;
@@ -278,6 +298,7 @@ function parseVerifiedItem(raw: unknown, fallbackId?: string): VerifiedItemSumma
     category: asString(map.category) ?? null,
     tags: asStringArray(map.tags),
     sourceKind: asString(map.sourceKind) ?? null,
+    sourceLocation: asString(map.sourceLocation) ?? null,
     sourceUrl: asString(map.sourceUrl) ?? null,
     hasSecret: Boolean(map.hasSecret),
     cloudPolicy: asString(map.cloudPolicy) ?? null,
@@ -286,339 +307,557 @@ function parseVerifiedItem(raw: unknown, fallbackId?: string): VerifiedItemSumma
     assetPreview: parseAssetPreview(map.assetPreview),
     snapshotPreview: parseSnapshotPreview(map.snapshotPreview),
     modelSummary: parseModel3dSummary(map.modelSummary),
+    folderSummary: parseFolderSummary(map.folderSummary),
   };
 }
 
-function parseWidgetPayload(raw: unknown): SandboxedWidgetPayload | null {
+function parseVerifiedFolderEntry(
+  raw: unknown,
+  fallbackEntryId?: string,
+): VerifiedFolderEntry | null {
   const map = asRecord(raw);
   if (!map) return null;
-  const html = asRawString(map.html).trim();
-  if (!html) return null;
-  const heightRaw = typeof map.height === "number" ? map.height : 360;
-  const height = Math.max(120, Math.min(900, Math.round(heightRaw)));
-  const allowedItems: VerifiedItemSummary[] = [];
-  if (Array.isArray(map.allowedItems)) {
-    for (const candidate of map.allowedItems) {
-      const parsed = parseVerifiedItem(candidate);
-      if (parsed) {
-        allowedItems.push(parsed);
-      }
-    }
+  const entryId = asString(map.entryId) ?? fallbackEntryId;
+  const itemId = asString(map.itemId);
+  const path = asString(map.path);
+  const name = asString(map.name);
+  if (!entryId || !itemId || !path || !name) {
+    return null;
   }
   return {
-    widgetId: asString(map.widgetId) ?? "widget",
-    title: asString(map.title) ?? "即时生成视图",
-    summary: asRawString(map.summary).trim(),
-    html,
-    css: asRawString(map.css),
-    js: asRawString(map.js),
-    height,
-    allowedItemIds: asStringArray(map.allowedItemIds),
-    allowedItems,
+    entryId,
+    itemId,
+    path,
+    name,
+    kind: asString(map.kind) ?? "file",
+    extension: asString(map.extension) ?? null,
+    sizeBytes:
+      typeof map.sizeBytes === "number" && Number.isFinite(map.sizeBytes)
+        ? map.sizeBytes
+        : undefined,
+    excerpt: asString(map.excerpt) ?? null,
+    hasPreview: Boolean(map.hasPreview),
   };
 }
 
-function parseBlock(raw: unknown): PresentationBlock | null {
+function parseFollowups(raw: unknown): PresentationFollowup[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: PresentationFollowup[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      const q = item.trim();
+      out.push({ label: q, query: q, intent: "expand" });
+      continue;
+    }
+    const map = asRecord(item);
+    if (!map) continue;
+    const query = asString(map.query);
+    if (!query) continue;
+    const intentRaw = asString(map.intent);
+    const intent =
+      intentRaw === "compare" || intentRaw === "refine" ? intentRaw : "expand";
+    out.push({
+      label: asString(map.label) ?? query,
+      query,
+      intent,
+    });
+  }
+  return out;
+}
+
+function parseSectionItems(
+  rawItems: unknown,
+  itemsById: Record<string, VerifiedItemSummary>,
+): PresentationItemRef[] {
+  if (!Array.isArray(rawItems)) {
+    return [];
+  }
+  const refs: PresentationItemRef[] = [];
+  for (const candidate of rawItems) {
+    if (typeof candidate === "string") {
+      const resolved = itemsById[candidate.trim()];
+      if (resolved) {
+        refs.push({
+          itemId: resolved.itemId,
+          displayHint: "auto",
+          highlights: [],
+          cells: [],
+          folderEntryIds: [],
+          expandChildren: false,
+          resolved,
+        });
+      }
+      continue;
+    }
+    const map = asRecord(candidate);
+    if (!map) continue;
+    const itemId = asString(map.itemId) ?? asString(map.item_id);
+    if (!itemId) continue;
+    const inlineResolved = parseVerifiedItem(map.resolved, itemId);
+    if (inlineResolved && !itemsById[inlineResolved.itemId]) {
+      itemsById[inlineResolved.itemId] = inlineResolved;
+    }
+    const resolved = itemsById[itemId];
+    if (!resolved) continue;
+
+    const highlights = asStringArray(map.highlights);
+    const legacyHighlight = asString(map.highlight);
+    if (legacyHighlight && !highlights.includes(legacyHighlight)) {
+      highlights.push(legacyHighlight);
+    }
+
+    const cells = Array.isArray(map.cells)
+      ? map.cells.map((c) => (c === null || c === undefined ? "" : String(c)))
+      : [];
+
+    refs.push({
+      itemId: resolved.itemId,
+      reason: asString(map.reason) ?? asString(map.badge),
+      displayHint: normalizeItemDisplayHint(map.displayHint ?? map.display_hint),
+      highlights,
+      cells,
+      folderEntryIds: asStringArray(map.folderEntryIds ?? map.folder_entry_ids),
+      expandChildren: Boolean(map.expandChildren ?? map.expand_children),
+      resolved,
+    });
+  }
+  return refs;
+}
+
+function parseV2Section(
+  raw: unknown,
+  index: number,
+  itemsById: Record<string, VerifiedItemSummary>,
+): PresentationSection | null {
   const map = asRecord(raw);
   if (!map) return null;
-  const type = asString(map.type);
-  switch (type) {
-    case "callout": {
-      const body = asString(map.body);
-      if (!body) return null;
-      const toneRaw = asString(map.tone);
-      const tone =
-        toneRaw === "insight" || toneRaw === "warning" ? toneRaw : "info";
-      return {
-        type: "callout",
-        tone,
-        title: asString(map.title),
+  const kindRaw = asString(map.kind)?.toLowerCase() ?? "cards";
+  const kind: SectionKind = VALID_SECTION_KINDS.has(kindRaw as SectionKind)
+    ? (kindRaw as SectionKind)
+    : "cards";
+
+  const items = parseSectionItems(map.items, itemsById);
+  const itemIdsFallback = asStringArray(map.itemIds ?? map.item_ids);
+  for (const id of itemIdsFallback) {
+    if (!items.some((it) => it.itemId === id) && itemsById[id]) {
+      items.push({
+        itemId: id,
+        displayHint: "auto",
+        highlights: [],
+        cells: [],
+        folderEntryIds: [],
+        expandChildren: false,
+        resolved: itemsById[id],
+      });
+    }
+  }
+
+  const events: PresentationTimelineEvent[] = [];
+  if (Array.isArray(map.events)) {
+    for (const rawEv of map.events) {
+      const evMap = asRecord(rawEv);
+      if (!evMap) continue;
+      const date = asRawString(evMap.date ?? evMap.dateLabel).trim();
+      const label = asString(evMap.label ?? evMap.title);
+      if (!label) continue;
+      const evItemId =
+        asString(evMap.itemId ?? evMap.item_id) ??
+        asStringArray(evMap.itemIds)[0];
+      events.push({
+        date,
+        label,
+        note: asString(evMap.note ?? evMap.summary),
+        ...(evItemId && itemsById[evItemId] ? { itemId: evItemId } : {}),
+      });
+    }
+  }
+
+  const relations: PresentationRelation[] = [];
+  if (Array.isArray(map.relations)) {
+    for (const rawRel of map.relations) {
+      const relMap = asRecord(rawRel);
+      if (!relMap) continue;
+      const fromItemId = asString(
+        relMap.fromItemId ?? relMap.from_item_id ?? relMap.from,
+      );
+      const toItemId = asString(
+        relMap.toItemId ?? relMap.to_item_id ?? relMap.to,
+      );
+      if (!fromItemId || !toItemId) continue;
+      if (!itemsById[fromItemId] || !itemsById[toItemId]) continue;
+      relations.push({
+        fromItemId,
+        toItemId,
+        kind: asString(relMap.kind),
+        note: asString(relMap.note),
+      });
+    }
+  }
+
+  const body = asString(map.body);
+  const bullets = asStringArray(map.bullets);
+  if (
+    !body &&
+    bullets.length === 0 &&
+    items.length === 0 &&
+    events.length === 0 &&
+    relations.length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    id: asString(map.id) ?? `sec-${index + 1}`,
+    kind,
+    title: asString(map.title),
+    displayHint: normalizeItemDisplayHint(map.displayHint ?? map.display_hint),
+    body,
+    bullets,
+    items,
+    compareFields: asStringArray(map.compareFields ?? map.compare_fields),
+    events,
+    relations,
+  };
+}
+
+/** 将持久化的历史 schemaVersion: 1 blocks 载荷兼容归一到语义 v2（丢弃 widget_slot）。 */
+function parseLegacyV1Blocks(map: Record<string, unknown>): AgentPresentation | null {
+  const blocks = Array.isArray(map.blocks) ? map.blocks : [];
+  const itemsById: Record<string, VerifiedItemSummary> = {};
+  const sections: PresentationSection[] = [];
+  const followups: PresentationFollowup[] = [];
+
+  for (let idx = 0; idx < blocks.length; idx += 1) {
+    const block = asRecord(blocks[idx]);
+    if (!block) continue;
+    const type = asString(block.type);
+    if (!type || type === "widget_slot") {
+      continue;
+    }
+    if (type === "followup_queries") {
+      followups.push(...parseFollowups(block.queries));
+      continue;
+    }
+    if (type === "callout") {
+      const body = asString(block.body);
+      if (!body) continue;
+      sections.push({
+        id: `sec-legacy-${idx + 1}`,
+        kind: "summary",
+        title: asString(block.title),
+        displayHint: "auto",
         body,
-        itemIds: asStringArray(map.itemIds),
-      };
+        bullets: [],
+        items: [],
+        compareFields: [],
+        events: [],
+        relations: [],
+      });
+      continue;
     }
-    case "item_cards": {
-      const rawItems = Array.isArray(map.items) ? map.items : [];
-      const items: ItemCardEntry[] = [];
-      for (const entry of rawItems) {
-        const entryMap = asRecord(entry);
-        if (!entryMap) continue;
-        const itemId = asString(entryMap.itemId);
-        const resolved =
-          parseVerifiedItem(entryMap.resolved, itemId) ??
-          parseVerifiedItem(entryMap, itemId);
-        if (!resolved) continue;
-        items.push({
-          itemId: resolved.itemId,
-          reason: asString(entryMap.reason),
-          highlight: asString(entryMap.highlight),
-          badge: asString(entryMap.badge),
-          resolved,
-        });
-      }
-      if (items.length === 0) return null;
-      const displayRaw = asString(map.display);
-      const display =
-        displayRaw === "grid" ||
-        displayRaw === "gallery" ||
-        displayRaw === "compact"
-          ? displayRaw
-          : "list";
-      return {
-        type: "item_cards",
-        heading: asString(map.heading) ?? asString(map.title),
-        display,
-        items,
-      };
-    }
-    case "comparison_table": {
-      const columns = asStringArray(map.columns);
-      if (columns.length === 0) return null;
-      const rawRows = Array.isArray(map.rows) ? map.rows : [];
-      const rows: ComparisonTableRow[] = [];
-      for (const row of rawRows) {
-        const rowMap = asRecord(row);
-        if (!rowMap) continue;
-        const label = asString(rowMap.label);
-        if (!label) continue;
-        const cells = Array.isArray(rowMap.cells)
-          ? rowMap.cells.map((cell) =>
-              cell === null || cell === undefined ? "" : String(cell),
-            )
-          : [];
-        rows.push({
-          label,
-          itemId: asString(rowMap.itemId) ?? null,
-          cells,
-        });
-      }
-      if (rows.length === 0) return null;
-      return {
-        type: "comparison_table",
-        heading: asString(map.heading) ?? asString(map.title),
-        columns,
-        rows,
-      };
-    }
-    case "timeline": {
-      const rawEvents = Array.isArray(map.events) ? map.events : [];
-      const events: TimelineEventItem[] = [];
-      for (const event of rawEvents) {
-        const eventMap = asRecord(event);
-        if (!eventMap) continue;
-        const title = asString(eventMap.title);
-        if (!title) continue;
-        events.push({
-          dateLabel: asRawString(eventMap.dateLabel).trim(),
-          title,
-          summary: asRawString(eventMap.summary).trim(),
-          itemIds: asStringArray(eventMap.itemIds),
-        });
-      }
-      if (events.length === 0) return null;
-      return {
-        type: "timeline",
-        heading: asString(map.heading),
-        events,
-      };
-    }
-    case "gallery": {
-      const rawMedia = Array.isArray(map.media) ? map.media : [];
-      const media: GalleryMediaEntry[] = [];
-      for (const entry of rawMedia) {
-        const entryMap = asRecord(entry);
-        if (!entryMap) continue;
-        const itemId = asString(entryMap.itemId);
-        const resolved =
-          parseVerifiedItem(entryMap.resolved, itemId) ??
-          parseVerifiedItem(entryMap, itemId);
-        if (!resolved) continue;
-        media.push({
-          itemId: resolved.itemId,
-          caption: asString(entryMap.caption),
-          resolved,
-        });
-      }
-      if (media.length === 0) return null;
-      return {
-        type: "gallery",
-        heading: asString(map.heading),
-        media,
-      };
-    }
-    case "narrative_cluster": {
-      const rawClusters = Array.isArray(map.clusters) ? map.clusters : [];
-      const clusters: NarrativeClusterItem[] = [];
-      for (const cluster of rawClusters) {
-        const cMap = asRecord(cluster);
-        if (!cMap) continue;
-        const title = asString(cMap.title);
-        if (!title) continue;
-        clusters.push({
-          narrativeId: asString(cMap.narrativeId) ?? null,
-          title,
-          purpose: asString(cMap.purpose) ?? null,
-          summary: asRawString(cMap.summary).trim(),
-          itemIds: asStringArray(cMap.itemIds),
-        });
-      }
-      if (clusters.length === 0) return null;
-      return {
-        type: "narrative_cluster",
-        heading: asString(map.heading),
-        clusters,
-      };
-    }
-    case "relation_map": {
-      const rawNodes = Array.isArray(map.nodes) ? map.nodes : [];
-      const nodes: RelationGraphNode[] = [];
-      const nodeIds = new Set<string>();
-      for (const node of rawNodes) {
-        const nMap = asRecord(node);
-        if (!nMap) continue;
-        const id = asString(nMap.id);
-        const label = asString(nMap.label);
-        if (!id || !label || nodeIds.has(id)) continue;
-        nodeIds.add(id);
-        nodes.push({
-          id,
-          label,
-          itemId: asString(nMap.itemId) ?? null,
-          group: asString(nMap.group) ?? null,
-        });
-      }
-      if (nodes.length === 0) return null;
-      const rawEdges = Array.isArray(map.edges) ? map.edges : [];
-      const edges: RelationGraphEdge[] = [];
-      for (const edge of rawEdges) {
-        const eMap = asRecord(edge);
-        if (!eMap) continue;
-        const from = asString(eMap.from);
-        const to = asString(eMap.to);
-        if (!from || !to || !nodeIds.has(from) || !nodeIds.has(to)) continue;
-        edges.push({
-          from,
-          to,
-          label: asString(eMap.label) ?? null,
-        });
-      }
-      return {
-        type: "relation_map",
-        heading: asString(map.heading),
-        nodes,
-        edges,
-      };
-    }
-    case "metric_strip": {
-      const rawMetrics = Array.isArray(map.metrics) ? map.metrics : [];
-      const metrics: MetricItem[] = [];
-      for (const metric of rawMetrics) {
-        const mMap = asRecord(metric);
+    if (type === "metric_strip") {
+      const rawMetrics = Array.isArray(block.metrics) ? block.metrics : [];
+      const bullets: string[] = [];
+      for (const m of rawMetrics) {
+        const mMap = asRecord(m);
         if (!mMap) continue;
         const label = asString(mMap.label);
         const value = asString(mMap.value);
         if (!label || !value) continue;
-        metrics.push({
-          label,
-          value,
-          hint: asString(mMap.hint) ?? null,
+        bullets.push(`${label}：${value}`);
+      }
+      if (bullets.length > 0) {
+        sections.push({
+          id: `sec-legacy-${idx + 1}`,
+          kind: "highlights",
+          displayHint: "auto",
+          bullets,
+          items: [],
+          compareFields: [],
+          events: [],
+          relations: [],
         });
       }
-      if (metrics.length === 0) return null;
-      return { type: "metric_strip", metrics };
+      continue;
     }
-    case "followup_queries": {
-      const rawQueries = Array.isArray(map.queries) ? map.queries : [];
-      const queries: FollowupQueryItem[] = [];
-      for (const entry of rawQueries) {
-        if (typeof entry === "string" && entry.trim()) {
-          const text = entry.trim();
-          queries.push({ label: text, query: text, intent: "expand" });
-          continue;
+    if (type === "item_cards" || type === "gallery") {
+      const rawItems =
+        type === "gallery"
+          ? Array.isArray(block.media)
+            ? block.media
+            : []
+          : Array.isArray(block.items)
+            ? block.items
+            : [];
+      const parsedItems = parseSectionItems(rawItems, itemsById);
+      if (parsedItems.length === 0) continue;
+      const displayRaw =
+        type === "gallery" ? "media" : asString(block.display) ?? "auto";
+      sections.push({
+        id: `sec-legacy-${idx + 1}`,
+        kind:
+          type === "gallery"
+            ? "media"
+            : displayRaw === "list"
+              ? "text_list"
+              : "cards",
+        title: asString(block.heading) ?? asString(block.title),
+        displayHint: normalizeItemDisplayHint(displayRaw),
+        bullets: [],
+        items: parsedItems,
+        compareFields: [],
+        events: [],
+        relations: [],
+      });
+      continue;
+    }
+    if (type === "comparison_table") {
+      const compareFields = asStringArray(block.columns);
+      const rawRows = Array.isArray(block.rows) ? block.rows : [];
+      const rowItems: PresentationItemRef[] = [];
+      for (const rawRow of rawRows) {
+        const rMap = asRecord(rawRow);
+        if (!rMap) continue;
+        const itemId = asString(rMap.itemId);
+        const label = asString(rMap.label);
+        if (!itemId || !label) continue;
+        if (!itemsById[itemId]) {
+          itemsById[itemId] = {
+            itemId,
+            title: label,
+            primaryType: "note",
+            tags: [],
+            hasSecret: false,
+          };
         }
-        const qMap = asRecord(entry);
-        if (!qMap) continue;
-        const query = asString(qMap.query);
-        if (!query) continue;
-        const intentRaw = asString(qMap.intent);
-        const intent =
-          intentRaw === "refine" || intentRaw === "compare"
-            ? intentRaw
-            : "expand";
-        queries.push({
-          label: asString(qMap.label) ?? query,
-          query,
-          intent,
+        const cells = Array.isArray(rMap.cells)
+          ? rMap.cells.map((c) => (c === null || c === undefined ? "" : String(c)))
+          : [];
+        rowItems.push({
+          itemId,
+          displayHint: "auto",
+          highlights: [],
+          cells,
+          folderEntryIds: [],
+          expandChildren: false,
+          resolved: itemsById[itemId],
         });
       }
-      if (queries.length === 0) return null;
-      return {
-        type: "followup_queries",
-        heading: asString(map.heading),
-        queries,
-      };
+      if (rowItems.length > 0) {
+        sections.push({
+          id: `sec-legacy-${idx + 1}`,
+          kind: "compare",
+          title: asString(block.heading),
+          displayHint: "auto",
+          bullets: [],
+          items: rowItems,
+          compareFields,
+          events: [],
+          relations: [],
+        });
+      }
+      continue;
     }
-    case "widget_slot": {
-      const payload = parseWidgetPayload(map.payload);
-      const title = asString(map.title) ?? payload?.title ?? "即时生成视图";
-      const summary = asRawString(map.summary).trim() || payload?.summary || "";
-      const widgetId = asString(map.widgetId) ?? payload?.widgetId ?? "widget";
-      return {
-        type: "widget_slot",
-        widgetId,
-        title,
-        summary,
-        runtime: asString(map.runtime) ?? "sandbox_html_v1",
-        payload,
-      };
+    if (type === "timeline") {
+      const rawEvents = Array.isArray(block.events) ? block.events : [];
+      const events: PresentationTimelineEvent[] = [];
+      for (const rawEv of rawEvents) {
+        const evMap = asRecord(rawEv);
+        if (!evMap) continue;
+        const label = asString(evMap.title ?? evMap.label);
+        if (!label) continue;
+        events.push({
+          date: asRawString(evMap.dateLabel ?? evMap.date).trim(),
+          label,
+          note: asString(evMap.summary ?? evMap.note),
+          itemId: asStringArray(evMap.itemIds)[0],
+        });
+      }
+      if (events.length > 0) {
+        sections.push({
+          id: `sec-legacy-${idx + 1}`,
+          kind: "timeline",
+          title: asString(block.heading),
+          displayHint: "auto",
+          bullets: [],
+          items: [],
+          compareFields: [],
+          events,
+          relations: [],
+        });
+      }
+      continue;
     }
-    default:
-      return null;
+    if (type === "relation_map") {
+      const rawNodes = Array.isArray(block.nodes) ? block.nodes : [];
+      const nodeToItem = new Map<string, string>();
+      for (const rawNode of rawNodes) {
+        const nMap = asRecord(rawNode);
+        if (!nMap) continue;
+        const id = asString(nMap.id);
+        const itemId = asString(nMap.itemId);
+        const label = asString(nMap.label);
+        if (id && itemId && label) {
+          nodeToItem.set(id, itemId);
+          if (!itemsById[itemId]) {
+            itemsById[itemId] = {
+              itemId,
+              title: label,
+              primaryType: "note",
+              tags: [],
+              hasSecret: false,
+            };
+          }
+        }
+      }
+      const rawEdges = Array.isArray(block.edges) ? block.edges : [];
+      const relations: PresentationRelation[] = [];
+      for (const rawEdge of rawEdges) {
+        const eMap = asRecord(rawEdge);
+        if (!eMap) continue;
+        const fromId = nodeToItem.get(asString(eMap.from) ?? "");
+        const toId = nodeToItem.get(asString(eMap.to) ?? "");
+        if (!fromId || !toId) continue;
+        relations.push({
+          fromItemId: fromId,
+          toItemId: toId,
+          kind: asString(eMap.label),
+        });
+      }
+      if (relations.length > 0) {
+        sections.push({
+          id: `sec-legacy-${idx + 1}`,
+          kind: "relations",
+          title: asString(block.heading),
+          displayHint: "auto",
+          bullets: [],
+          items: [],
+          compareFields: [],
+          events: [],
+          relations,
+        });
+      }
+    }
   }
+
+  if (sections.length === 0 && followups.length === 0) {
+    return null;
+  }
+  return {
+    schemaVersion: 2,
+    title: asString(map.title),
+    summary: asString(map.subtitle ?? map.summary),
+    layoutHint: normalizeLayoutHint(map.layout),
+    sections,
+    followups,
+    itemsById,
+    folderEntriesById: {},
+  };
 }
 
 /**
- * 安全解析来自核心流式事件或历史记录的 `presentation` JSON。
- * 任何未知字段或非法块都会被静默过滤，避免模型异常输出导致界面崩溃。
+ * 安全解析来自核心流式事件或历史记录的 `presentation` JSON（支持 v2 与遗留 v1）。
+ * 任何未知字段、孤立幻觉 id 或已下线的 `widget_slot` 都会被静默过滤。
  */
 export function parseAgentPresentation(
   raw: unknown,
 ): AgentPresentation | null {
   const map = asRecord(raw);
-  if (!map || !Array.isArray(map.blocks)) {
+  if (!map) {
     return null;
   }
-  const blocks: PresentationBlock[] = [];
-  for (const candidate of map.blocks) {
-    const parsed = parseBlock(candidate);
-    if (parsed) {
-      blocks.push(parsed);
+  if (!Array.isArray(map.sections) && Array.isArray(map.blocks)) {
+    return parseLegacyV1Blocks(map);
+  }
+
+  const itemsById: Record<string, VerifiedItemSummary> = {};
+  const rawItemsMap = asRecord(map.itemsById);
+  if (rawItemsMap) {
+    for (const [key, val] of Object.entries(rawItemsMap)) {
+      const parsed = parseVerifiedItem(val, key);
+      if (parsed) {
+        itemsById[parsed.itemId] = parsed;
+      }
     }
   }
-  if (blocks.length === 0) {
+
+  const folderEntriesById: Record<string, VerifiedFolderEntry> = {};
+  const rawEntriesMap = asRecord(map.folderEntriesById);
+  if (rawEntriesMap) {
+    for (const [key, val] of Object.entries(rawEntriesMap)) {
+      const parsed = parseVerifiedFolderEntry(val, key);
+      if (parsed) {
+        folderEntriesById[parsed.entryId] = parsed;
+      }
+    }
+  }
+
+  const rawSections = Array.isArray(map.sections) ? map.sections : [];
+  const sections: PresentationSection[] = [];
+  for (let i = 0; i < rawSections.length; i += 1) {
+    const parsed = parseV2Section(rawSections[i], i, itemsById);
+    if (parsed) {
+      sections.push(parsed);
+    }
+  }
+
+  const followups = parseFollowups(map.followups);
+  const title = asString(map.title);
+  const summary = asString(map.summary ?? map.subtitle);
+  if (sections.length === 0 && !summary && followups.length === 0) {
     return null;
   }
-  const layoutRaw = asString(map.layout);
-  const layout =
-    layoutRaw === "grid" || layoutRaw === "split" ? layoutRaw : "stack";
-  const schemaVersion =
-    typeof map.schemaVersion === "number" ? map.schemaVersion : 1;
+
   return {
-    schemaVersion,
-    title: asString(map.title),
-    subtitle: asString(map.subtitle),
-    layout,
-    blocks,
+    schemaVersion: 2,
+    title,
+    summary,
+    layoutHint: normalizeLayoutHint(map.layoutHint ?? map.layout_hint),
+    sections,
+    followups,
+    itemsById,
+    folderEntriesById,
   };
 }
 
-/** 合并两份 presentation（用于单次运行中先后调用 ui_present 与 ui_render_widget 时保留全部视图块）。 */
+/** 合并同一次运行内先后触发的多份 `presentation` 载荷。 */
 export function mergePresentationRecords(
   existing: Record<string, unknown> | undefined,
   incoming: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!existing) {
     return incoming;
+  }
+  const existingSections = Array.isArray(existing.sections)
+    ? existing.sections
+    : [];
+  const incomingSections = Array.isArray(incoming.sections)
+    ? incoming.sections
+    : [];
+  if (existingSections.length > 0 || incomingSections.length > 0) {
+    return {
+      ...existing,
+      ...incoming,
+      schemaVersion: 2,
+      title: incoming.title ?? existing.title,
+      summary: incoming.summary ?? existing.summary,
+      layoutHint: incoming.layoutHint ?? existing.layoutHint ?? "auto",
+      sections: [...existingSections, ...incomingSections],
+      followups: [
+        ...(Array.isArray(existing.followups) ? existing.followups : []),
+        ...(Array.isArray(incoming.followups) ? incoming.followups : []),
+      ],
+      itemsById: {
+        ...(asRecord(existing.itemsById) ?? {}),
+        ...(asRecord(incoming.itemsById) ?? {}),
+      },
+      folderEntriesById: {
+        ...(asRecord(existing.folderEntriesById) ?? {}),
+        ...(asRecord(incoming.folderEntriesById) ?? {}),
+      },
+    };
   }
   const existingBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
   const incomingBlocks = Array.isArray(incoming.blocks) ? incoming.blocks : [];
@@ -631,8 +870,6 @@ export function mergePresentationRecords(
   return {
     ...existing,
     ...incoming,
-    title: incoming.title ?? existing.title,
-    subtitle: incoming.subtitle ?? existing.subtitle,
     blocks: [...existingBlocks, ...incomingBlocks],
   };
 }

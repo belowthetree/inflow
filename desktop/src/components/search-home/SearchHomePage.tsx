@@ -424,8 +424,7 @@ export function SearchHomePage({
             <AgentRecommendSection
               agent={workspace.agent}
               runtime={bridge.info.runtime}
-              allowWidgets={workspace.allowWidgets}
-              onToggleAllowWidgets={workspace.setAllowWidgets}
+              surface="main"
               restoringHistory={workspace.restoringHistory}
               restoreError={workspace.restoreError}
               onOpenItem={onOpenItem}

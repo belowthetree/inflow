@@ -399,6 +399,8 @@ fn default_high_write_confirmation_accepts_context_or_policy() {
         session_id: "session-1".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["update".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     let by_context = invoke(&registry, "update", json!({}), &confirmed_context, &policy);
     assert!(by_context.ok);
@@ -443,6 +445,8 @@ fn custom_confirmation_sets_and_explicit_spec_flags_are_honoured() {
         session_id: "session-1".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["remember".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     assert!(
         invoke(
@@ -468,6 +472,8 @@ fn custom_confirmation_sets_and_explicit_spec_flags_are_honoured() {
         session_id: "session-1".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["search".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     assert!(invoke_default_with_context(&registry, &confirmed_context));
 
@@ -995,6 +1001,8 @@ fn invalid_policy_or_context_is_rejected_without_calling_the_handler() {
         session_id: "  ".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::new(),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     let outcome = registry.invoke(
         "search",
@@ -1013,6 +1021,8 @@ fn invalid_policy_or_context_is_rejected_without_calling_the_handler() {
         session_id: "session-1".to_owned(),
         actor: String::new(),
         confirmed_tools: BTreeSet::new(),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     let outcome = registry.invoke(
         "search",

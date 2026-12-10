@@ -10,48 +10,212 @@ import {
 } from "../../lib/assetUrl";
 import type {
   AgentPresentation,
-  PresentationBlock,
-  RelationMapBlock,
+  LayoutHint,
+  PresentationItemRef,
+  PresentationRelation,
+  PresentationSection,
+  VerifiedFolderEntry,
+  VerifiedItemSummary,
 } from "../../lib/presentationTypes";
 import { parseAgentPresentation } from "../../lib/presentationTypes";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
-import { getPresenterMeta, PresenterIcon, resolvePresenterKind } from "../presenters/formatRegistry";
-import { WidgetSandboxFrame } from "./WidgetSandboxFrame";
+import {
+  getPresenterMeta,
+  PresenterIcon,
+  resolvePresenterKind,
+} from "../presenters/formatRegistry";
+
+export type PresentationSurface = "main" | "quick-search";
+export type ResolvedSectionMode =
+  | "summary"
+  | "highlights"
+  | "cards"
+  | "text"
+  | "compact"
+  | "media"
+  | "compare"
+  | "timeline"
+  | "relations";
 
 export interface PresentationHostProps {
   raw: Record<string, unknown> | undefined;
   runtime: BridgeRuntime;
-  allowWidgets: boolean;
-  onEnableWidgets?: () => void;
+  surface?: PresentationSurface;
   onOpenItem: (itemId: string) => void;
   onRunFollowup: (query: string) => void;
-  onFillSearch: (query: string) => void;
+  onFillSearch?: (query: string) => void;
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeStates?: ItemReanalyzeMap;
 }
 
-function RelationMapSvg({
-  block,
+function itemHasVisualPreview(resolved: VerifiedItemSummary): boolean {
+  if (resolved.hasSecret) {
+    return false;
+  }
+  const kind = resolvePresenterKind({
+    hasSecret: resolved.hasSecret,
+    format: resolved.format,
+    primaryType: resolved.primaryType,
+    sourceKind: resolved.sourceKind,
+    previewKind: resolved.assetPreview?.previewKind,
+  });
+  return Boolean(
+    (kind === "image" && resolved.assetPreview?.assetId) ||
+      resolved.snapshotPreview?.snapshotId,
+  );
+}
+
+/**
+ * 由应用端依据展示表面、条目介质和数量决定具体视觉呈现模式，
+ * 使 Agent 只需提供语义与轻量提示，无需硬编码像素级排版。
+ */
+export function resolveSectionRenderMode(
+  section: PresentationSection,
+  surface: PresentationSurface = "main",
+  layoutHint: LayoutHint = "auto",
+): ResolvedSectionMode {
+  switch (section.kind) {
+    case "summary":
+      return "summary";
+    case "highlights":
+      return "highlights";
+    case "compare":
+      return section.compareFields.length > 0 && section.items.length > 0
+        ? "compare"
+        : surface === "quick-search"
+          ? "compact"
+          : "cards";
+    case "timeline":
+      return section.events.length > 0 ? "timeline" : "summary";
+    case "relations":
+      return section.relations.length > 0 ? "relations" : "summary";
+    default:
+      break;
+  }
+
+  if (surface === "quick-search") {
+    return section.displayHint === "text" || section.kind === "text_list"
+      ? "text"
+      : "compact";
+  }
+
+  const allHaveVisual =
+    section.items.length > 0 &&
+    section.items.every((entry) => itemHasVisualPreview(entry.resolved));
+  const anyHasVisual = section.items.some((entry) =>
+    itemHasVisualPreview(entry.resolved),
+  );
+
+  if (section.displayHint === "media" || section.kind === "media") {
+    return anyHasVisual ? "media" : "cards";
+  }
+  if (section.displayHint === "text" || section.kind === "text_list") {
+    return "text";
+  }
+  if (section.displayHint === "compact") {
+    return "compact";
+  }
+  if (section.displayHint === "card") {
+    return "cards";
+  }
+
+  if (layoutHint === "media" && anyHasVisual) {
+    return "media";
+  }
+  if (layoutHint === "text") {
+    return "text";
+  }
+  if (layoutHint === "cards") {
+    return "cards";
+  }
+
+  if (allHaveVisual) {
+    return "media";
+  }
+  if (section.items.length >= 4 && !anyHasVisual) {
+    return "text";
+  }
+  return "cards";
+}
+
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function resolveThumbUrl(
+  runtime: BridgeRuntime,
+  resolved: VerifiedItemSummary,
+): string | null {
+  const kind = resolvePresenterKind({
+    hasSecret: resolved.hasSecret,
+    format: resolved.format,
+    primaryType: resolved.primaryType,
+    sourceKind: resolved.sourceKind,
+    previewKind: resolved.assetPreview?.previewKind,
+  });
+  if (kind === "image" && resolved.assetPreview?.assetId) {
+    return buildAssetPreviewUrl(
+      runtime,
+      resolved.itemId,
+      resolved.assetPreview.assetId,
+      { thumb: true, label: resolved.title },
+    );
+  }
+  if (resolved.snapshotPreview?.snapshotId) {
+    return buildSnapshotPreviewUrl(
+      runtime,
+      resolved.itemId,
+      resolved.snapshotPreview.snapshotId,
+      { thumb: true, label: resolved.title },
+    );
+  }
+  return null;
+}
+
+function RelationGraph({
+  title,
+  relations,
+  itemsById,
   onOpenItem,
 }: {
-  block: RelationMapBlock;
+  title?: string;
+  relations: PresentationRelation[];
+  itemsById: Record<string, VerifiedItemSummary>;
   onOpenItem: (itemId: string) => void;
 }) {
+  const nodeIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rel of relations) {
+    if (!seen.has(rel.fromItemId)) {
+      seen.add(rel.fromItemId);
+      nodeIds.push(rel.fromItemId);
+    }
+    if (!seen.has(rel.toItemId)) {
+      seen.add(rel.toItemId);
+      nodeIds.push(rel.toItemId);
+    }
+  }
   const width = 620;
-  const height = Math.max(220, Math.min(340, 150 + block.nodes.length * 16));
+  const height = Math.max(220, Math.min(340, 150 + nodeIds.length * 16));
   const cx = width / 2;
   const cy = height / 2;
   const rx = Math.min(220, width * 0.36);
   const ry = Math.min(115, height * 0.36);
 
   const positions = new Map<string, { x: number; y: number }>();
-  block.nodes.forEach((node, index) => {
-    if (block.nodes.length === 1) {
-      positions.set(node.id, { x: cx, y: cy });
+  nodeIds.forEach((id, index) => {
+    if (nodeIds.length === 1) {
+      positions.set(id, { x: cx, y: cy });
       return;
     }
-    const angle = (index / block.nodes.length) * Math.PI * 2 - Math.PI / 2;
-    positions.set(node.id, {
+    const angle = (index / nodeIds.length) * Math.PI * 2 - Math.PI / 2;
+    positions.set(id, {
       x: cx + rx * Math.cos(angle),
       y: cy + ry * Math.sin(angle),
     });
@@ -59,21 +223,22 @@ function RelationMapSvg({
 
   return (
     <div className="pres-relation-map">
-      {block.heading ? <h4 className="pres-block-heading">{block.heading}</h4> : null}
+      {title ? <h4 className="pres-block-heading">{title}</h4> : null}
       <svg
         className="pres-relation-svg"
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={block.heading ?? "条目关联图谱"}
+        aria-label={title ?? "条目关联图谱"}
       >
-        {block.edges.map((edge, idx) => {
-          const from = positions.get(edge.from);
-          const to = positions.get(edge.to);
+        {relations.map((rel, idx) => {
+          const from = positions.get(rel.fromItemId);
+          const to = positions.get(rel.toItemId);
           if (!from || !to) return null;
           const midX = (from.x + to.x) / 2;
           const midY = (from.y + to.y) / 2;
+          const label = rel.kind ?? rel.note;
           return (
-            <g key={`${edge.from}-${edge.to}-${idx}`}>
+            <g key={`${rel.fromItemId}-${rel.toItemId}-${idx}`}>
               <line
                 x1={from.x}
                 y1={from.y}
@@ -81,33 +246,29 @@ function RelationMapSvg({
                 y2={to.y}
                 className="pres-edge-line"
               />
-              {edge.label ? (
+              {label ? (
                 <text
                   x={midX}
                   y={midY - 4}
                   textAnchor="middle"
                   className="pres-edge-label"
                 >
-                  {edge.label}
+                  {label}
                 </text>
               ) : null}
             </g>
           );
         })}
 
-        {block.nodes.map((node) => {
-          const pos = positions.get(node.id);
+        {nodeIds.map((id) => {
+          const pos = positions.get(id);
           if (!pos) return null;
-          const clickable = Boolean(node.itemId);
+          const label = itemsById[id]?.title ?? id;
           return (
             <g
-              key={node.id}
-              className={`pres-node${clickable ? " is-clickable" : ""}`}
-              onClick={() => {
-                if (node.itemId) {
-                  onOpenItem(node.itemId);
-                }
-              }}
+              key={id}
+              className="pres-node is-clickable"
+              onClick={() => onOpenItem(id)}
             >
               <rect
                 x={pos.x - 66}
@@ -123,7 +284,7 @@ function RelationMapSvg({
                 textAnchor="middle"
                 className="pres-node-label"
               >
-                {node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label}
+                {label.length > 14 ? `${label.slice(0, 13)}…` : label}
               </text>
             </g>
           );
@@ -133,33 +294,196 @@ function RelationMapSvg({
   );
 }
 
-function renderBlock(
-  block: PresentationBlock,
-  index: number,
-  props: Omit<PresentationHostProps, "raw" | "onReanalyze" | "reanalyzeStates"> & {
+function FolderChildrenStrip({
+  entryIds,
+  parentItemId,
+  folderEntriesById,
+  onOpenItem,
+}: {
+  entryIds: string[];
+  parentItemId: string;
+  folderEntriesById: Record<string, VerifiedFolderEntry>;
+  onOpenItem: (itemId: string) => void;
+}) {
+  const entries = entryIds
+    .map((id) => folderEntriesById[id])
+    .filter((entry): entry is VerifiedFolderEntry => Boolean(entry));
+  if (entries.length === 0) {
+    return null;
+  }
+  return (
+    <div className="pres-folder-children" aria-label="文件夹重点子项">
+      {entries.map((entry) => (
+        <button
+          key={entry.entryId}
+          type="button"
+          className="pres-folder-chip"
+          title={entry.excerpt ?? entry.path}
+          onClick={() => onOpenItem(parentItemId)}
+        >
+          <span className="pres-folder-chip-kind">{entry.kind}</span>
+          <span className="pres-folder-chip-path">{entry.path}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function renderItemCard(
+  entry: PresentationItemRef,
+  presentation: AgentPresentation,
+  compact: boolean,
+  props: {
+    runtime: BridgeRuntime;
+    onOpenItem: (itemId: string) => void;
     triggerReanalyze?: (itemId: string) => void;
-    getReanalyzeEntry: (itemId: string) => ReturnType<ReturnType<typeof useResolvedReanalyze>["getEntry"]>;
+    getReanalyzeEntry: (
+      itemId: string,
+    ) => ReturnType<ReturnType<typeof useResolvedReanalyze>["getEntry"]>;
   },
 ) {
-  switch (block.type) {
-    case "callout":
+  const resolved = entry.resolved;
+  const kind = resolvePresenterKind({
+    hasSecret: resolved.hasSecret,
+    format: resolved.format,
+    primaryType: resolved.primaryType,
+    sourceKind: resolved.sourceKind,
+    previewKind: resolved.assetPreview?.previewKind,
+  });
+  const meta = getPresenterMeta(kind, resolved.format);
+  const thumbUrl = compact ? null : resolveThumbUrl(props.runtime, resolved);
+  const cardReanalyzeEntry = props.getReanalyzeEntry(entry.itemId);
+  const primaryHighlight = entry.highlights[0];
+  const folder = resolved.folderSummary;
+
+  return (
+    <article
+      key={entry.itemId}
+      className={`pres-item-card ${meta.accentClass}${compact ? " is-compact" : ""}`}
+    >
+      <button
+        type="button"
+        className="pres-item-card-open"
+        onClick={() => props.onOpenItem(entry.itemId)}
+      >
+        {thumbUrl ? (
+          <div className="pres-card-thumb">
+            <img src={thumbUrl} alt={resolved.title} loading="lazy" />
+          </div>
+        ) : null}
+        <div className="pres-card-body">
+          <div className="pres-card-top">
+            <span className={`hit-format-badge ${meta.accentClass}`}>
+              <PresenterIcon meta={meta} />
+              {meta.badge}
+            </span>
+            {resolved.sourceLocation ? (
+              <span className="pres-source-label">
+                {resolved.sourceLocation}
+              </span>
+            ) : null}
+          </div>
+          <strong className="pres-card-title">{resolved.title}</strong>
+          {entry.reason ? (
+            <p className="pres-card-reason">{entry.reason}</p>
+          ) : null}
+          {resolved.hasSecret ? (
+            <p className="pres-card-secret">
+              加密密码条目 · 点击打开详情按需本地解密
+            </p>
+          ) : primaryHighlight ? (
+            <p className="pres-card-highlight">{primaryHighlight}</p>
+          ) : folder ? (
+            <p className="pres-folder-meta">
+              {folder.totalFiles} 个文件 · {folder.totalDirs} 个子目录
+              {folder.totalBytes > 0
+                ? ` · ${formatCompactBytes(folder.totalBytes)}`
+                : ""}
+            </p>
+          ) : null}
+          {!compact && (resolved.category || resolved.tags.length > 0) ? (
+            <div className="pres-card-tags">
+              {resolved.category ? (
+                <span className="pres-tag is-cat">{resolved.category}</span>
+              ) : null}
+              {resolved.tags.slice(0, 3).map((tag) => (
+                <span key={tag} className="pres-tag">
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </button>
+
+      {entry.folderEntryIds.length > 0 ? (
+        <FolderChildrenStrip
+          entryIds={entry.folderEntryIds}
+          parentItemId={entry.itemId}
+          folderEntriesById={presentation.folderEntriesById}
+          onOpenItem={props.onOpenItem}
+        />
+      ) : null}
+
+      {!compact && props.triggerReanalyze ? (
+        <div className="pres-card-actions">
+          <ReanalyzeButton
+            itemTitle={resolved.title}
+            entry={cardReanalyzeEntry}
+            variant="pill"
+            className="hit-reanalyze-btn"
+            onClick={() => props.triggerReanalyze?.(entry.itemId)}
+          />
+        </div>
+      ) : null}
+      <ReanalyzeFeedback entry={cardReanalyzeEntry} />
+    </article>
+  );
+}
+
+function renderSection(
+  section: PresentationSection,
+  presentation: AgentPresentation,
+  surface: PresentationSurface,
+  props: {
+    runtime: BridgeRuntime;
+    onOpenItem: (itemId: string) => void;
+    onRunFollowup: (query: string) => void;
+    triggerReanalyze?: (itemId: string) => void;
+    getReanalyzeEntry: (
+      itemId: string,
+    ) => ReturnType<ReturnType<typeof useResolvedReanalyze>["getEntry"]>;
+  },
+) {
+  const mode = resolveSectionRenderMode(
+    section,
+    surface,
+    presentation.layoutHint,
+  );
+
+  switch (mode) {
+    case "summary":
       return (
-        <section
-          key={`callout-${index}`}
-          className={`pres-block pres-callout is-${block.tone}`}
-        >
-          {block.title ? <h4>{block.title}</h4> : null}
-          <p>{block.body}</p>
-          {block.itemIds.length > 0 ? (
+        <section key={section.id} className="pres-block pres-callout is-insight">
+          {section.title ? <h4>{section.title}</h4> : null}
+          {section.body ? <p>{section.body}</p> : null}
+          {section.bullets.length > 0 ? (
+            <ul className="pres-bullet-list">
+              {section.bullets.map((bullet, idx) => (
+                <li key={idx}>{bullet}</li>
+              ))}
+            </ul>
+          ) : null}
+          {section.items.length > 0 ? (
             <div className="pres-chip-row">
-              {block.itemIds.map((id, idx) => (
+              {section.items.map((item) => (
                 <button
-                  key={id}
+                  key={item.itemId}
                   type="button"
                   className="pres-item-pill"
-                  onClick={() => props.onOpenItem(id)}
+                  onClick={() => props.onOpenItem(item.itemId)}
                 >
-                  依据 #{idx + 1}
+                  {item.resolved.title}
                 </button>
               ))}
             </div>
@@ -167,29 +491,40 @@ function renderBlock(
         </section>
       );
 
-    case "metric_strip":
+    case "highlights":
       return (
-        <section key={`metrics-${index}`} className="pres-block pres-metrics">
-          {block.metrics.map((metric, idx) => (
-            <div key={idx} className="pres-metric-card">
-              <span className="pres-metric-label">{metric.label}</span>
-              <strong className="pres-metric-value">{metric.value}</strong>
-              {metric.hint ? (
-                <span className="pres-metric-hint">{metric.hint}</span>
-              ) : null}
-            </div>
-          ))}
+        <section key={section.id} className="pres-block pres-metrics">
+          {section.bullets.map((bullet, idx) => {
+            const sepIndex = bullet.indexOf("：");
+            if (sepIndex > 0 && sepIndex < bullet.length - 1) {
+              return (
+                <div key={idx} className="pres-metric-card">
+                  <span className="pres-metric-label">
+                    {bullet.slice(0, sepIndex)}
+                  </span>
+                  <strong className="pres-metric-value">
+                    {bullet.slice(sepIndex + 1)}
+                  </strong>
+                </div>
+              );
+            }
+            return (
+              <div key={idx} className="pres-metric-card">
+                <strong className="pres-metric-value">{bullet}</strong>
+              </div>
+            );
+          })}
         </section>
       );
 
-    case "item_cards":
+    case "text":
       return (
-        <section key={`cards-${index}`} className="pres-block pres-item-cards">
-          {block.heading ? (
-            <h4 className="pres-block-heading">{block.heading}</h4>
+        <section key={section.id} className="pres-block pres-text-section">
+          {section.title ? (
+            <h4 className="pres-block-heading">{section.title}</h4>
           ) : null}
-          <div className={`pres-cards-layout is-${block.display}`}>
-            {block.items.map((entry) => {
+          <ul className="pres-text-list">
+            {section.items.map((entry) => {
               const resolved = entry.resolved;
               const kind = resolvePresenterKind({
                 hasSecret: resolved.hasSecret,
@@ -199,128 +534,114 @@ function renderBlock(
                 previewKind: resolved.assetPreview?.previewKind,
               });
               const meta = getPresenterMeta(kind, resolved.format);
-              const thumbUrl =
-                kind === "image" && resolved.assetPreview?.assetId
-                  ? buildAssetPreviewUrl(
-                      props.runtime,
-                      resolved.itemId,
-                      resolved.assetPreview.assetId,
-                      { thumb: true, label: resolved.title },
-                    )
-                  : resolved.snapshotPreview?.snapshotId
-                    ? buildSnapshotPreviewUrl(
-                        props.runtime,
-                        resolved.itemId,
-                        resolved.snapshotPreview.snapshotId,
-                        { thumb: true, label: resolved.title },
-                      )
-                    : null;
-              const cardReanalyzeEntry = props.getReanalyzeEntry(entry.itemId);
               return (
-                <article
-                  key={entry.itemId}
-                  className={`pres-item-card ${meta.accentClass}`}
-                >
+                <li key={entry.itemId} className="pres-text-row">
                   <button
                     type="button"
-                    className="pres-item-card-open"
+                    className="pres-text-row-open"
                     onClick={() => props.onOpenItem(entry.itemId)}
                   >
-                    {thumbUrl ? (
-                      <div className="pres-card-thumb">
-                        <img src={thumbUrl} alt={resolved.title} loading="lazy" />
-                      </div>
+                    <span className={`hit-format-badge ${meta.accentClass}`}>
+                      <PresenterIcon meta={meta} />
+                      {meta.badge}
+                    </span>
+                    <strong className="pres-text-row-title">
+                      {resolved.title}
+                    </strong>
+                    {entry.reason ? (
+                      <span className="pres-text-row-reason">
+                        {entry.reason}
+                      </span>
+                    ) : entry.highlights[0] ? (
+                      <span className="pres-text-row-snippet">
+                        {entry.highlights[0]}
+                      </span>
                     ) : null}
-                    <div className="pres-card-body">
-                      <div className="pres-card-top">
-                        <span className={`hit-format-badge ${meta.accentClass}`}>
-                          <PresenterIcon meta={meta} />
-                          {meta.badge}
-                        </span>
-                        {entry.badge ? (
-                          <span className="pres-rec-badge">{entry.badge}</span>
-                        ) : null}
-                      </div>
-                      <strong className="pres-card-title">{resolved.title}</strong>
-                      {entry.reason ? (
-                        <p className="pres-card-reason">{entry.reason}</p>
-                      ) : null}
-                      {resolved.hasSecret ? (
-                        <p className="pres-card-secret">
-                          加密密码条目 · 点击打开详情按需本地解密
-                        </p>
-                      ) : entry.highlight ? (
-                        <p className="pres-card-highlight">{entry.highlight}</p>
-                      ) : null}
-                      {(resolved.category || resolved.tags.length > 0) ? (
-                        <div className="pres-card-tags">
-                          {resolved.category ? (
-                            <span className="pres-tag is-cat">
-                              {resolved.category}
-                            </span>
-                          ) : null}
-                          {resolved.tags.slice(0, 3).map((tag) => (
-                            <span key={tag} className="pres-tag">
-                              #{tag}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
                   </button>
-                  {props.triggerReanalyze ? (
-                    <div className="pres-card-actions">
-                      <ReanalyzeButton
-                        itemTitle={resolved.title}
-                        entry={cardReanalyzeEntry}
-                        variant="pill"
-                        className="hit-reanalyze-btn"
-                        onClick={() => props.triggerReanalyze?.(entry.itemId)}
-                      />
-                    </div>
+                  {entry.folderEntryIds.length > 0 ? (
+                    <FolderChildrenStrip
+                      entryIds={entry.folderEntryIds}
+                      parentItemId={entry.itemId}
+                      folderEntriesById={presentation.folderEntriesById}
+                      onOpenItem={props.onOpenItem}
+                    />
                   ) : null}
-                  <ReanalyzeFeedback entry={cardReanalyzeEntry} />
-                </article>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      );
+
+    case "media":
+      return (
+        <section key={section.id} className="pres-block pres-gallery">
+          {section.title ? (
+            <h4 className="pres-block-heading">{section.title}</h4>
+          ) : null}
+          <div className="pres-gallery-grid">
+            {section.items.map((entry) => {
+              const resolved = entry.resolved;
+              const imgUrl = resolveThumbUrl(props.runtime, resolved);
+              return (
+                <button
+                  key={entry.itemId}
+                  type="button"
+                  className="pres-gallery-tile"
+                  onClick={() => props.onOpenItem(entry.itemId)}
+                >
+                  {imgUrl ? (
+                    <img src={imgUrl} alt={resolved.title} loading="lazy" />
+                  ) : (
+                    <div className="pres-gallery-placeholder">
+                      {resolved.title}
+                    </div>
+                  )}
+                  <span className="pres-gallery-caption">
+                    {entry.reason ?? resolved.title}
+                  </span>
+                </button>
               );
             })}
           </div>
         </section>
       );
 
-    case "comparison_table":
+    case "compare":
       return (
-        <section key={`table-${index}`} className="pres-block pres-comparison">
-          {block.heading ? (
-            <h4 className="pres-block-heading">{block.heading}</h4>
+        <section key={section.id} className="pres-block pres-comparison">
+          {section.title ? (
+            <h4 className="pres-block-heading">{section.title}</h4>
           ) : null}
           <div className="md-table-wrap">
             <table className="md-table">
               <thead>
                 <tr>
                   <th>对比对象</th>
-                  {block.columns.map((col, cIdx) => (
+                  {section.compareFields.map((col, cIdx) => (
                     <th key={cIdx}>{col}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {block.rows.map((row, rIdx) => (
-                  <tr key={rIdx}>
+                {section.items.map((row) => (
+                  <tr key={row.itemId}>
                     <td>
-                      {row.itemId ? (
-                        <button
-                          type="button"
-                          className="pres-table-link"
-                          onClick={() => props.onOpenItem(row.itemId!)}
-                        >
-                          {row.label}
-                        </button>
-                      ) : (
-                        <strong>{row.label}</strong>
-                      )}
+                      <button
+                        type="button"
+                        className="pres-table-link"
+                        onClick={() => props.onOpenItem(row.itemId)}
+                      >
+                        {row.resolved.title}
+                      </button>
                     </td>
-                    {block.columns.map((_, cIdx) => (
-                      <td key={cIdx}>{row.cells[cIdx] ?? "—"}</td>
+                    {section.compareFields.map((_, cIdx) => (
+                      <td key={cIdx}>
+                        {row.cells[cIdx] ??
+                          row.highlights[cIdx] ??
+                          (cIdx === 0 ? row.reason : undefined) ??
+                          "—"}
+                      </td>
                     ))}
                   </tr>
                 ))}
@@ -332,36 +653,31 @@ function renderBlock(
 
     case "timeline":
       return (
-        <section key={`timeline-${index}`} className="pres-block pres-timeline">
-          {block.heading ? (
-            <h4 className="pres-block-heading">{block.heading}</h4>
+        <section key={section.id} className="pres-block pres-timeline">
+          {section.title ? (
+            <h4 className="pres-block-heading">{section.title}</h4>
           ) : null}
           <ol className="pres-timeline-list">
-            {block.events.map((event, eIdx) => (
+            {section.events.map((event, eIdx) => (
               <li key={eIdx} className="pres-timeline-item">
                 <span className="pres-timeline-dot" aria-hidden="true" />
                 <div className="pres-timeline-content">
                   <div className="pres-timeline-top">
-                    {event.dateLabel ? (
-                      <span className="pres-timeline-date">
-                        {event.dateLabel}
-                      </span>
+                    {event.date ? (
+                      <span className="pres-timeline-date">{event.date}</span>
                     ) : null}
-                    <strong>{event.title}</strong>
+                    <strong>{event.label}</strong>
                   </div>
-                  {event.summary ? <p>{event.summary}</p> : null}
-                  {event.itemIds.length > 0 ? (
+                  {event.note ? <p>{event.note}</p> : null}
+                  {event.itemId ? (
                     <div className="pres-chip-row">
-                      {event.itemIds.map((id, idx) => (
-                        <button
-                          key={id}
-                          type="button"
-                          className="pres-item-pill"
-                          onClick={() => props.onOpenItem(id)}
-                        >
-                          查看条目 {idx + 1}
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        className="pres-item-pill"
+                        onClick={() => props.onOpenItem(event.itemId!)}
+                      >
+                        {presentation.itemsById[event.itemId]?.title ?? "查看条目"}
+                      </button>
                     </div>
                   ) : null}
                 </div>
@@ -371,152 +687,49 @@ function renderBlock(
         </section>
       );
 
-    case "gallery":
+    case "relations":
       return (
-        <section key={`gallery-${index}`} className="pres-block pres-gallery">
-          {block.heading ? (
-            <h4 className="pres-block-heading">{block.heading}</h4>
-          ) : null}
-          <div className="pres-gallery-grid">
-            {block.media.map((entry) => {
-              const asset = entry.resolved.assetPreview;
-              const snapshot = entry.resolved.snapshotPreview;
-              const imgUrl = snapshot?.snapshotId
-                ? buildSnapshotPreviewUrl(
-                    props.runtime,
-                    entry.itemId,
-                    snapshot.snapshotId,
-                    { thumb: true, label: entry.resolved.title },
-                  )
-                : asset?.assetId
-                  ? buildAssetPreviewUrl(
-                      props.runtime,
-                      entry.itemId,
-                      asset.assetId,
-                      { thumb: true, label: entry.resolved.title },
-                    )
-                  : null;
-              return (
-                <button
-                  key={entry.itemId}
-                  type="button"
-                  className="pres-gallery-tile"
-                  onClick={() => props.onOpenItem(entry.itemId)}
-                >
-                  {imgUrl ? (
-                    <img src={imgUrl} alt={entry.resolved.title} loading="lazy" />
-                  ) : (
-                    <div className="pres-gallery-placeholder">
-                      {entry.resolved.title}
-                    </div>
-                  )}
-                  <span className="pres-gallery-caption">
-                    {entry.caption ?? entry.resolved.title}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      );
-
-    case "narrative_cluster":
-      return (
-        <section key={`cluster-${index}`} className="pres-block pres-clusters">
-          {block.heading ? (
-            <h4 className="pres-block-heading">{block.heading}</h4>
-          ) : null}
-          <div className="pres-cluster-grid">
-            {block.clusters.map((cluster, cIdx) => (
-              <div key={cIdx} className="pres-cluster-card">
-                <div className="pres-cluster-top">
-                  <strong>{cluster.title}</strong>
-                  {cluster.purpose ? (
-                    <span className="pres-cluster-purpose">
-                      {cluster.purpose}
-                    </span>
-                  ) : null}
-                </div>
-                {cluster.summary ? <p>{cluster.summary}</p> : null}
-                {cluster.itemIds.length > 0 ? (
-                  <div className="pres-chip-row">
-                    {cluster.itemIds.map((id, idx) => (
-                      <button
-                        key={id}
-                        type="button"
-                        className="pres-item-pill"
-                        onClick={() => props.onOpenItem(id)}
-                      >
-                        成员条目 {idx + 1}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </section>
-      );
-
-    case "relation_map":
-      return (
-        <section key={`relmap-${index}`} className="pres-block">
-          <RelationMapSvg block={block} onOpenItem={props.onOpenItem} />
-        </section>
-      );
-
-    case "followup_queries":
-      return (
-        <section key={`followup-${index}`} className="pres-block pres-followups">
-          {block.heading ? (
-            <h4 className="pres-block-heading">{block.heading}</h4>
-          ) : null}
-          <div className="pres-followup-row">
-            {block.queries.map((item, qIdx) => (
-              <button
-                key={qIdx}
-                type="button"
-                className={`pres-followup-chip is-${item.intent}`}
-                onClick={() => props.onRunFollowup(item.query)}
-              >
-                <span aria-hidden="true">↗</span>
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      );
-
-    case "widget_slot":
-      return (
-        <div key={`widget-${block.widgetId}-${index}`} className="pres-block">
-          <WidgetSandboxFrame
-            title={block.title}
-            summary={block.summary}
-            payload={block.payload}
-            enabled={props.allowWidgets}
-            runtime={props.runtime}
-            onEnableWidgets={props.onEnableWidgets}
+        <section key={section.id} className="pres-block">
+          <RelationGraph
+            title={section.title}
+            relations={section.relations}
+            itemsById={presentation.itemsById}
             onOpenItem={props.onOpenItem}
-            onRunSearch={props.onFillSearch}
           />
-        </div>
+        </section>
+      );
+
+    case "compact":
+    case "cards":
+    default:
+      return (
+        <section key={section.id} className="pres-block pres-item-cards">
+          {section.title ? (
+            <h4 className="pres-block-heading">{section.title}</h4>
+          ) : null}
+          <div
+            className={`pres-cards-layout ${mode === "compact" ? "is-list" : "is-grid"}`}
+          >
+            {section.items.map((entry) =>
+              renderItemCard(entry, presentation, mode === "compact", props),
+            )}
+          </div>
+        </section>
       );
   }
 }
 
 /**
- * 双轨富呈现宿主：
- * 渲染 Track A 声明式结构化块与 Track B 沙箱即时视图（`widget_slot`）。
+ * 语义化 Agent 推荐与证据呈现宿主：
+ * Core 校验所有真实 `itemId` 与 `folderEntryIds`，本组件按展示表面（主界面 vs 速搜浮窗）
+ * 与介质类型自动决策卡片、媒体画廊、列表或对比表等布局。
  */
 export function PresentationHost({
   raw,
   runtime,
-  allowWidgets,
-  onEnableWidgets,
+  surface = "main",
   onOpenItem,
   onRunFollowup,
-  onFillSearch,
   onReanalyze,
   reanalyzeStates,
 }: PresentationHostProps) {
@@ -528,29 +741,46 @@ export function PresentationHost({
 
   return (
     <div
-      className={`presentation-host is-${presentation.layout}`}
+      className={`presentation-host pres-root is-${surface} is-hint-${presentation.layoutHint}`}
       data-testid="agent-presentation"
+      data-surface={surface}
     >
-      {presentation.title || presentation.subtitle ? (
+      {presentation.title || presentation.summary ? (
         <header className="presentation-header">
           {presentation.title ? <h3>{presentation.title}</h3> : null}
-          {presentation.subtitle ? <p>{presentation.subtitle}</p> : null}
+          {presentation.summary ? <p>{presentation.summary}</p> : null}
         </header>
       ) : null}
 
-      <div className={`presentation-blocks is-${presentation.layout}`}>
-        {presentation.blocks.map((block, index) =>
-          renderBlock(block, index, {
+      <div className="presentation-blocks">
+        {presentation.sections.map((section) =>
+          renderSection(section, presentation, surface, {
             runtime,
-            allowWidgets,
-            onEnableWidgets,
             onOpenItem,
             onRunFollowup,
-            onFillSearch,
             triggerReanalyze: reanalyze.trigger,
             getReanalyzeEntry: reanalyze.getEntry,
           }),
         )}
+
+        {presentation.followups.length > 0 ? (
+          <section className="pres-block pres-followups">
+            <h4 className="pres-block-heading">继续探索</h4>
+            <div className="pres-followup-row">
+              {presentation.followups.map((item, qIdx) => (
+                <button
+                  key={qIdx}
+                  type="button"
+                  className={`pres-followup-chip is-${item.intent}`}
+                  onClick={() => onRunFollowup(item.query)}
+                >
+                  <span aria-hidden="true">↗</span>
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
       </div>
     </div>
   );

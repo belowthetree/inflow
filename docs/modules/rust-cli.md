@@ -17,8 +17,8 @@
 | `src/main.rs` | 入口；先处理 MCP stdio（独占 stdout），再跑普通 CLI |
 | `src/cli/**` | `args`（clap 命令树与参数）、`dispatch`（入口/退出码/错误上报）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
 | `src/contracts.rs` | 稳定 JSON 信封（`ok/data`、`ok/error`）与退出码映射 |
-| `src/mcp/**` | `policy`（scope/权限/预算）、`inputs`（工具入参 DTO）、`tools`（17 个工具实现）、`wire`（JSON 形状）、`budget`（输出裁剪）、`tests` |
-| `src/mcp_server.rs` | 官方 `rmcp` stdio server、17 个工具注册与结构化拒绝 |
+| `src/mcp/**` | `policy`（scope/权限/预算，含 5,500 字检索上限）、`inputs`（工具入参 DTO）、`tools`（19 个工具实现与 `McpImageOutcome`）、`wire`（分页正文/JSON 形状）、`budget`（输出裁剪）、`tests` |
+| `src/mcp_server.rs` | 官方 `rmcp` stdio server、19 个工具注册（含 `info_view_image` 图片内容块）与结构化拒绝 |
 | `tests/cli.rs`、`tests/mcp_stdio.rs` | 真实二进制顺序/并行调用、stdio 握手与权限测试 |
 | `scripts/{cloud-live-check,cloud-live-mcp-verify}.mjs`、`crates/iw-core/examples/cloud_live_setup.rs` | 可选真实云端 CLI/MCP 验收：从真实库副本准备全新隔离库，CLI 执行 process/retry/ask，MCP stdio 验证设置、五工序详情、写入与 LLM 问答；报告只含状态/计数，不含秘密或模型原文 |
 
@@ -38,7 +38,8 @@
 
 ### MCP
 
-- 17 个工具：13 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`、`info_entity_search`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
+- **19 个工具**：15 个 info（`info_search`、`info_ask`、`info_job_status`、`info_get`、`info_update`、`info_capture`、`info_job_details`、`info_pipeline_settings_get`、`info_pipeline_settings_update`、`info_narratives_list`、`info_narratives_for_item`、`info_relations_for_item`、`info_entity_search`、`info_folder_entries`、`info_view_image`）+ 4 个只读 memory（`memory_status`、`memory_overview`、`memory_find`、`memory_read`）。
+- **检索优化与预览边界（2026-12-10）**：`info_search`（保持 `results` 顶层键）按 `item_id` 去重合并匹配信号 `match`，省略 `document_id`/`chunk_id`/空值，补充 `kind`/`source`/`folder`（含匹配子项）与 `previews` 句柄，按结果数自适应 snippet 上限（360/220/140）受限于 `5,500` 字紧凑上限；`info_get` 支持 `offset`/`max_text_chars` 分页并返回 `folder`/`previews`；`info_folder_entries` 浏览或过滤文件夹子项（limit 1–50、offset）；`info_view_image` 返回无 base64 的结构化元数据与 `rmcp::model::ContentBlock::image`（bounded JPEG，`detail=low/high`）。MCP 边界固定 `allow_local_only = false`，拒绝 `local_only`/`private`/`secret` 图片并屏蔽其预览句柄。
 - `info_capture`/`info_update` 接受 `cloud_policy`（普通条目缺省 `cloud_allowed`，可显式传 `local_only`；`private` 条目缺省且恒为 `local_only`，不能被放宽成 `cloud_allowed`，否则 `validation_error(field=cloud_policy, reason=private_requires_local_only)`），`info_get`/`info_capture` 的 item 字段会返回当前值；CLI `add`/`add-text`/`add-url` 提供 `--cloud-policy`。CLI/MCP 只透传，默认值由 core 决定。
 - 默认只读；`info_ask` 需 `--allow-ask`，写工具（`info_capture`、`info_update`、`info_pipeline_settings_update`）需 `--allow-write`，LLM 生成需 `--allow-llm`，记忆只读工具需 `--allow-memory-read`；`--no-read` 关闭读工具。`memory:write` scope 可授予但当前版本没有写工具。
 - 新增只读工具直接映射 core facade：`info_job_details` 返回 `{job, pipeline}`（非流水线 `pipeline=null`，含全部 stage attempts 与最新日志）；`info_pipeline_settings_get` 返回 settings+definitions；`info_narratives_list`（limit 1-200/默认 20）与 `info_narratives_for_item`；`info_relations_for_item` 返回无向关联与证据。按 item 的两个工具要求 item 存在，未知返回 `item_not_found`。

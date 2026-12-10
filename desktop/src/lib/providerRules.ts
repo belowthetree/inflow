@@ -31,6 +31,9 @@ const KIND_LABELS: Record<ModelProviderKind, string> = {
  */
 export const DEFAULT_REASONING_EFFORT = "auto";
 
+/** 是否向模型发送图片预览的缺省开关；默认开启，发图失败时运行时自动降级纯文本。 */
+export const DEFAULT_VISION_ENABLED = true;
+
 /** 思考强度的下拉选项（值 + 中文文案），顺序与核心的档位顺序一致。 */
 export const REASONING_EFFORT_OPTIONS = [
   { value: "auto", label: "跟随模型默认" },
@@ -127,6 +130,7 @@ export function toDraft(provider: ModelProviderSettings): ProviderDraft {
     baseUrl: provider.baseUrl,
     apiKeyEnv: provider.apiKeyEnv,
     reasoningEffort: provider.reasoningEffort || DEFAULT_REASONING_EFFORT,
+    visionEnabled: provider.visionEnabled ?? DEFAULT_VISION_ENABLED,
     persisted: true,
     apiKeyConfigured: provider.apiKeyConfigured,
     apiKeySource: provider.apiKeySource,
@@ -190,6 +194,7 @@ export function presetDraft(
       baseUrl: preset.baseUrl,
       apiKeyEnv: preset.apiKeyEnv,
       reasoningEffort: DEFAULT_REASONING_EFFORT,
+      visionEnabled: DEFAULT_VISION_ENABLED,
     },
     drafts,
   );
@@ -289,6 +294,7 @@ export function customDraft(
       baseUrl: form.baseUrl.trim(),
       apiKeyEnv: form.apiKeyEnv.trim(),
       reasoningEffort: DEFAULT_REASONING_EFFORT,
+      visionEnabled: DEFAULT_VISION_ENABLED,
     },
     drafts,
   );
@@ -384,6 +390,7 @@ export function toProviderInputs(drafts: ProviderDraft[]): ModelProviderInput[] 
       baseUrl: draft.baseUrl.trim().replace(/\/+$/, ""),
       apiKeyEnv: draft.apiKeyEnv.trim(),
       reasoningEffort: draft.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
+      visionEnabled: draft.visionEnabled ?? DEFAULT_VISION_ENABLED,
     };
   });
 }

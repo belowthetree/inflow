@@ -9,4 +9,8 @@ export type ModelProviderSettings = { id: string, label: string, kind: ModelProv
 /**
  * `auto | low | medium | high | max`; `auto` adds nothing to a request.
  */
-reasoningEffort: string, apiKeyConfigured: boolean, apiKeySource: ApiKeySource, available: boolean, };
+reasoningEffort: string, 
+/**
+ * Whether image previews can be sent to this provider (default `true`).
+ */
+visionEnabled: boolean, apiKeyConfigured: boolean, apiKeySource: ApiKeySource, available: boolean, };

@@ -24,9 +24,9 @@
 | `desktop/src/components/history-drawer/SearchHistoryDrawer.tsx` | 左侧搜索历史抽屉：新搜索、历史过滤、置顶/时间分组、`AI 推荐`/`本地检索` 徽标、置顶/删除/清空确认框，底部常驻任务中心、设置、主题切换与模式状态 |
 | `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、`+` 快速收入与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入；输入框按 Tab 把焦点移入搜索结果（`onFocusResults`） |
 | `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderHitChildren,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览、格式分发卡片与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航、常驻「查看详情」按钮，以及文件夹卡片下方向下展开当前查询匹配的子文件/子目录（最多 12 项、加载/错误/空态与防竞态） |
-| `desktop/src/components/agent-presentation/{PresentationHost,WidgetSandboxFrame}.tsx` | Track A 10 类声明式视图宿主 + Track B 零信任离线沙箱 `iframe`（仅 `allow-scripts`、零联网 CSP、每实例 `nonce` `postMessage` 桥与 `allowedItemIds` 资产域隔离） |
+| `desktop/src/components/agent-presentation/PresentationHost.tsx` | 语义化 Agent 推荐视图宿主（v2：`summary`/`highlights`/`cards`/`text_list`/`media`/`compare`/`timeline`/`relations`/`followups`，支持文件夹摘要与 `folderEntryIds` 重点子项、表面密度自适应 `resolveSectionRenderMode`、兼容规范化遗留 v1 并丢弃 `widget_slot`） |
 | `desktop/src/components/ItemDetailModal.tsx` | 居中条目详情模态窗：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认、重新分析、Escape/遮罩关闭，打开聚焦关闭按钮并在关闭后回焦来源元素 |
-| `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`iw-asset://` 受控资产 URL 构造与双轨 presentation 安全解析 |
+| `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`iw-asset://` 受控资产 URL 构造与语义化 v2 presentation 安全解析 |
 | `desktop/src/search-workspace.css` | Search-First 主工作区样式入口：`@import` 拆为 `styles/search/` 11 个模块（shell/drawer/home/searchbox/results/agent/presentation/feed/viewer/markdown/misc），级联顺序与原单文件一致 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（189 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts`；「允许本次写入」的勾选状态在 `useAgentStream`，发送后复位 |
 | `desktop/src/components/CaptureComposer.tsx` | 收入抽屉的普通/密码两种模式：普通模式为文本收入（标题可空、Ctrl+Enter 提交、云端开关默认勾选且取消勾选提交 `local_only`、保存反馈）；密码模式为「描述 + 密码」，密钥不落 localStorage、成功后立即清空，并提供描述云端开关（默认勾选，仅作用于描述，密码本体绝不上传） |
@@ -145,7 +145,7 @@
 - 焦点在结果区内时：`↑` / `↓` 切换游标且到首末条停住（不循环；2026-12-10 起末条按 ↓ 不再回首条、首条按 ↑ 不再去末条），`Home` / `End` 跳首末条，带 Ctrl/Meta/Alt 的方向键不拦截；`Enter` / `Space` 走主按钮原生行为（普通条目在主窗口开居中详情模态窗、浮窗开内联详情；文件夹切换匹配子项展开），`Tab` / `Shift+Tab` 保持原生顺序。独立详情/重分析按钮不进入方向键游标序列。
 - 游标状态 `activeHitId` 放在 `useSearchWorkspace`（主窗口与浮窗共享）：改写查询、回到主页、恢复历史、接收浮窗移交时清空；值不在当前 `hits` 里时对外为 `null`。`SearchResultFeed` 另对自身导航序列校验一次，失效游标回退到第一条。
 - 焦点恢复：结果刷新或视图切换让游标节点卸载、焦点落回 `body` 时重新聚焦游标卡；结果被清空则回退到搜索框。
-- 样式：游标卡/瓦片常驻选中态 `.hit-card.is-active`、`.auto-media-tile.is-active`（规范 §1.4：浅底 `--accent-soft` + 细描边 `--accent-line` + 墨色字，焦点离开结果区仍保留），与 `.is-selected`（详情已打开）区分；焦点落在非游标卡片内时用 `.hit-card:focus-within:not(.is-active)` 整卡焦点环（主按钮自身 outline 会被卡片 `overflow: hidden` 裁掉），非游标瓦片用 `.auto-media-tile:focus-visible:not(.is-active)`。只用现有主题变量。
+- 样式：游标卡/瓦片常驻选中态 `.hit-card.is-active`、`.auto-media-tile.is-active`（规范 §1.4：浅底 `--accent-soft` + 细描边 `--accent-line` + 墨色字，焦点离开结果区仍保留），与 `.is-selected`（详情已打开）区分；焦点落在非游标卡片内时用 `.hit-card:focus-within:not(.is-active)` 整卡焦点环（主按钮自身 outline 会被卡片 `overflow: hidden` 裁掉），非游标瓦片用 `.auto-media-tile:focus-visible:not(.is-active)`；同时抑制 `.hit-card-trigger` 与 `.auto-media-tile` 自身的 `:focus` / `:focus-visible` outline，避免上左右三边被 `overflow` 裁切后在卡片底部（页脚上方）残留一条横线。只用现有主题变量。
 
 ### 文件夹结果卡展开与详情按钮（2026-12-09）
 
@@ -297,6 +297,13 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-10（图片理解开关、语义化展示 v2 与下线沙箱小部件）：
+  - 提供商设置与桥接：`lib/providerRules.ts`（`DEFAULT_VISION_ENABLED = true`）、`components/model-providers/ProviderEditor.tsx` 新增默认勾选的「支持图片理解」复选框与自动纯文本降级提示；同步 `bridge/generated/{AgentSearchContext,ModelProviderInput,ModelProviderSettings}.ts`、`MockDesktopBridge.ts`、`bridgeStub.ts` 及 `ModelProvidersPanel.test.tsx` / `SettingsDialog.test.tsx` / `TauriDesktopBridge.test.ts`。
+  - 语义化 `PresentationHost` v2：重构 `lib/presentationTypes.ts`、`components/agent-presentation/{PresentationHost,PresentationHost.test}.tsx` 与 `styles/search/presentation.css`，由应用按展示表面（`main` vs `quick-search`）、介质可用性与条目数量自适应决策呈现形态（`resolveSectionRenderMode`），支持文件夹摘要与 `folderEntryIds` 重点子项展示，同时向后兼容遗留 v1 `blocks` 并静默丢弃 `widget_slot`（不渲染 `iframe`）。
+  - 下线小部件：`删除 WidgetSandboxFrame.tsx`，移除 `useSearchWorkspace.ts` / `AgentRecommendSection.tsx` / `SearchHomePage.tsx` / `QuickSearchApp.tsx` / `agent.css` 中的 `allowWidgets` 状态与顶部切换药丸；`lib/agentText.ts` 补齐 `info_folder_entries` / `info_view_image` 进度文案并移除 `ui_render_widget`。验证：`npm --prefix desktop run typecheck`、`npm --prefix desktop test` **41 文件 / 477 passed / 0 failed**、`npm --prefix desktop run build` exit 0。
+
+- 2026-12-10（移除结果卡聚焦时残留的多余横线）：`styles/search/feed.css` 为 `.hit-card-trigger` 与 `.auto-media-tile` 显式设置 `:focus, :focus-visible { outline: none; }`；修复全局 `:focus-visible` outline 在 `.hit-card` 的 `overflow: hidden` 裁切下上左右三边被裁、仅在卡片中部（主按钮与 `.hit-card-footer` 之间）残留 2px 横线的问题，选中态与焦点环继续由外层 `.hit-card.is-active` / `.hit-card:focus-within:not(.is-active)` 及 `.auto-media-tile.is-active` / `:focus-visible:not(.is-active)` 统一承担，页脚次级按钮焦点环保持不变。涉及 `desktop/src/styles/search/feed.css`、`docs/modules/desktop-ui.md`；验证：`npm --prefix desktop test -- src/components/presenters/SearchResultFeed.test.tsx` **14 passed / 0 failed**、`npm --prefix desktop run build`（含 `tsc --noEmit`）exit 0；真实 WebView2 / 浏览器视觉效果待界面刷新查看。
 
 - 2026-12-10（结果卡选中态、文件夹展开落焦与方向键不循环）：`HitPresenterCard` 新增 `cursor`（游标选中态：整卡 `is-active` + `aria-current`），与 roving tabindex 入口 `active` 分开——没有游标时第一条只是 Tab 入口、不再显示为选中；`SearchResultFeed` 的 ↑/↓ 改为到首末条停住（不再循环），焦点在文件夹展开区内时方向键归子项（`Home`/`End` 跳首尾子项、末项按 ↓ 停住、首项按 ↑ 回到卡片主按钮）且不移动结果卡游标，展开后等子项加载结束把焦点落到第一个子项（空态 / 错误态或加载期间焦点已移走时不抢焦点）；`FolderHitChildren` 子项行改为可聚焦（`tabIndex=-1`、`data-folder-child`）、展开区带 `data-folder-children` 并新增 `onSettled`；`styles/search/feed.css` 新增 `.hit-card.is-active` / `.auto-media-tile.is-active` 常驻选中态（浅底 + 细描边 + 墨色字）与 `.folder-hit-child:focus`，整卡焦点环收窄为 `:focus-within:not(.is-active)`。涉及 `desktop/src/components/presenters/{SearchResultFeed,FolderHitChildren,formatRegistry}.{tsx,test.tsx}`、`desktop/src/styles/search/feed.css`；验证：`npm test` **41 文件 / 475 passed / 0 failed**、`npm run typecheck` exit 0、`npm run build` exit 0；真实 Tauri WebView2 视觉与键盘交互待实机验收。
 

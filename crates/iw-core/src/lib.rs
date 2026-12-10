@@ -36,6 +36,7 @@ pub mod text;
 pub mod watch;
 mod wire;
 
+pub use crate::asset_preview::VisionPreviewResult;
 pub use crate::core::IwCore;
 pub use crate::watch::{PowerProfile, WatchAutoPipelineMode, WatchPowerMode, WatchSettings};
 pub use iw_agent::AgentMode;

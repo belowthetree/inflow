@@ -951,6 +951,7 @@ fn save_model_providers_validates_atomically_and_serves_the_nested_dto() {
             "label",
             "model",
             "reasoning_effort",
+            "vision_enabled",
         ],
         "the model DTO exposes exactly the non-secret contract fields"
     );
@@ -961,6 +962,10 @@ fn save_model_providers_validates_atomically_and_serves_the_nested_dto() {
     assert_eq!(
         local["reasoning_effort"], "auto",
         "an old payload without the field reads as auto"
+    );
+    assert_eq!(
+        local["vision_enabled"], true,
+        "an old payload without vision_enabled reads as true"
     );
 
     // The non-secret sampling knobs stay in the settings payload, not the DTO.
@@ -1261,6 +1266,7 @@ fn startup_migrates_the_legacy_single_provider_credential_once() {
         max_tokens: 1024,
         timeout_seconds: 60.0,
         reasoning_effort: ReasoningEffort::Auto,
+        vision_enabled: true,
     };
     let payload = json!({"version": 1, "llm": llm.to_dict()}).to_string();
     db.write(|transaction| {

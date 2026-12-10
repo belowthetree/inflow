@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use iw_agent::engine::{MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, MAX_HISTORY_TURN_CHARS};
 use iw_agent::{
     AgentAuditStore, AgentEngine, AgentEvent, AgentPolicy, AgentRunOptions, AuditOutcome,
-    EventType, Risk, RunStatus, ToolContext, ToolPhase, ToolRegistry, ToolSpec,
-    DEFAULT_SYSTEM_PROMPT, INSUFFICIENT_EVIDENCE,
+    EventType, ImageAttachment, Risk, RunStatus, ToolContext, ToolHandlerOutput, ToolPhase,
+    ToolRegistry, ToolSpec, DEFAULT_SYSTEM_PROMPT, INSUFFICIENT_EVIDENCE,
 };
 use iw_domain::models::JsonMap;
 use iw_domain::{ErrorCode, IwError, Result};
@@ -294,6 +294,8 @@ struct ScriptedStreamProvider {
     turns: Mutex<VecDeque<Turn>>,
     calls: Mutex<Vec<CallSnapshot>>,
     available: bool,
+    vision: bool,
+    remote: bool,
 }
 
 impl ScriptedStreamProvider {
@@ -302,7 +304,15 @@ impl ScriptedStreamProvider {
             turns: Mutex::new(turns.into()),
             calls: Mutex::new(Vec::new()),
             available: true,
+            vision: false,
+            remote: true,
         }
+    }
+
+    fn with_vision(mut self, vision: bool, remote: bool) -> Self {
+        self.vision = vision;
+        self.remote = remote;
+        self
     }
 
     fn calls(&self) -> Vec<CallSnapshot> {
@@ -321,6 +331,14 @@ impl ChatProvider for ScriptedStreamProvider {
 
     fn supports_tools(&self) -> bool {
         true
+    }
+
+    fn supports_vision(&self) -> bool {
+        self.vision
+    }
+
+    fn is_remote(&self) -> bool {
+        self.remote
     }
 
     fn available(&self) -> bool {
@@ -1722,6 +1740,111 @@ fn max_steps_keeps_the_last_assistant_text_unless_it_is_the_sentinel() {
 }
 
 #[test]
+fn final_step_withholds_tools_and_synthesizes_final_answer() {
+    let fixture = fixture();
+    let engine = AgentEngine::new(fixture.registry, None);
+    let provider = ScriptedStreamProvider::new(vec![
+        Turn::Reply {
+            deltas: vec!["Let me search first.".to_owned()],
+            reply: ChatReply {
+                text: Some("Let me search first.".to_owned()),
+                tool_calls: vec![call("call-1", "search", json!({"query": "one"}))],
+            },
+        },
+        calls_turn(vec![call("call-2", "search", json!({"query": "two"}))]),
+        text_turn(&["Final synthesized answer."]),
+    ]);
+    let policy = AgentPolicy {
+        max_steps: 3,
+        ..AgentPolicy::default()
+    };
+
+    let result = engine
+        .run("Question", Some(&provider), &context(), &policy)
+        .expect("run");
+
+    assert_eq!(result.status, RunStatus::Answered);
+    assert_eq!(result.answer.as_deref(), Some("Final synthesized answer."));
+    assert_eq!(result.steps, 3);
+    assert_eq!(result.tool_trace.len(), 2);
+
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].tools.is_some());
+    assert!(calls[1].tools.is_some());
+    assert!(
+        calls[2].tools.is_none(),
+        "final synthesis turn must withhold tool schemas"
+    );
+    let final_prompt = calls[2].messages.last().expect("nudge message");
+    assert_eq!(
+        final_prompt.get("role").and_then(Value::as_str),
+        Some("user")
+    );
+    assert!(final_prompt
+        .get("content")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.contains("You have reached the tool call limit")));
+
+    let persisted = serde_json::to_string(&result.messages).expect("serialize messages");
+    assert!(
+        !persisted.contains("You have reached the tool call limit"),
+        "internal synthesis nudge must never be persisted into result.messages"
+    );
+    assert_eq!(
+        message_roles(&result.messages),
+        [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "tool",
+            "assistant"
+        ]
+    );
+}
+
+#[test]
+fn final_step_retries_with_tools_when_gateway_rejects_omitted_tools() {
+    let fixture = fixture();
+    let engine = AgentEngine::new(fixture.registry, None);
+    let provider = ScriptedStreamProvider::new(vec![
+        calls_turn(vec![call("call-1", "search", json!({"query": "one"}))]),
+        Turn::Fail(
+            IwError::new(
+                ErrorCode::LlmProviderError,
+                "tools must remain present when tool messages exist",
+            )
+            .with_detail("status", 400),
+        ),
+        text_turn(&["Gateway fallback synthesis."]),
+    ]);
+    let policy = AgentPolicy {
+        max_steps: 2,
+        ..AgentPolicy::default()
+    };
+
+    let result = engine
+        .run("Question", Some(&provider), &context(), &policy)
+        .expect("run");
+
+    assert_eq!(result.status, RunStatus::Answered);
+    assert_eq!(
+        result.answer.as_deref(),
+        Some("Gateway fallback synthesis.")
+    );
+    assert_eq!(result.steps, 2);
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[1].tools.is_none());
+    assert!(
+        calls[2].tools.is_some(),
+        "strict gateway fallback must retry once with tool schemas re-attached"
+    );
+}
+
+#[test]
 fn insufficient_evidence_variants_map_to_no_answer() {
     for text in [
         INSUFFICIENT_EVIDENCE,
@@ -2017,6 +2140,8 @@ fn invalid_run_inputs_are_validation_errors_without_side_effects() {
         session_id: " ".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::new(),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     let error = engine
         .run("Question", None, &invalid_context, &policy)
@@ -2030,4 +2155,171 @@ fn invalid_run_inputs_are_validation_errors_without_side_effects() {
     assert_eq!(fixture.counters.search.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.counters.remember.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.counters.lookup.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn engine_manages_vision_sliding_window_budget_and_fallback_downgrade() {
+    fn registry_with_image() -> (ToolRegistry, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_ref = Arc::clone(&count);
+        let mut reg = ToolRegistry::new();
+        reg.register(search_spec(), |_args, _ctx| Ok(json!({"ok": true})))
+            .expect("register search");
+        reg.register(
+            spec(
+                "info_view_image",
+                Risk::Read,
+                &["info:read"],
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "item_id": {"type": "string"},
+                        "detail": {"type": "string"}
+                    },
+                    "required": ["item_id"]
+                }),
+            ),
+            move |args, _ctx| {
+                let n = count_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                let detail = args
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("low")
+                    .to_owned();
+                Ok(ToolHandlerOutput {
+                    output: json!({"ok": true, "label": format!("img-{n}.jpg"), "attached": true}),
+                    attachments: vec![ImageAttachment {
+                        item_id: ITEM_ID.to_owned(),
+                        entry_id: None,
+                        detail,
+                        media_type: "image/jpeg".to_owned(),
+                        base64_data: format!("IMG_B64_{n}"),
+                        byte_len: 10,
+                        width: 100,
+                        height: 100,
+                        label: format!("img-{n}.jpg"),
+                    }],
+                })
+            },
+        )
+        .expect("register view_image");
+        (reg, count)
+    }
+
+    // 1. When provider disables vision, `info_view_image` is hidden from tool schemas.
+    let (reg, _count) = registry_with_image();
+    let engine = AgentEngine::new(reg, None);
+    let non_vision = ScriptedStreamProvider::new(vec![text_turn(&["text only"])]);
+    let res = engine
+        .run("Hi", Some(&non_vision), &context(), &AgentPolicy::default())
+        .expect("non-vision run");
+    assert_eq!(res.status, RunStatus::Answered);
+    let non_vision_calls = non_vision.calls();
+    let advertised = tool_names(non_vision_calls[0].tools.as_deref().expect("tools"));
+    assert_eq!(advertised, vec!["search"]);
+
+    // 2. Vision loop places synthetic multimodal user message after tool results,
+    //    collapses earlier turns (1-turn sliding window), caps at 4 images, and strips base64 from result.
+    let (reg, _count) = registry_with_image();
+    let engine = AgentEngine::new(reg, None);
+    let vision = ScriptedStreamProvider::new(vec![
+        calls_turn(vec![
+            call(
+                "c1",
+                "info_view_image",
+                json!({"item_id": ITEM_ID, "detail": "low"}),
+            ),
+            call(
+                "c2",
+                "info_view_image",
+                json!({"item_id": ITEM_ID, "detail": "low"}),
+            ),
+        ]),
+        calls_turn(vec![
+            call(
+                "c3",
+                "info_view_image",
+                json!({"item_id": ITEM_ID, "detail": "high"}),
+            ),
+            call(
+                "c4",
+                "info_view_image",
+                json!({"item_id": ITEM_ID, "detail": "low"}),
+            ),
+            call(
+                "c5",
+                "info_view_image",
+                json!({"item_id": ITEM_ID, "detail": "low"}),
+            ),
+        ]),
+        text_turn(&["Visual answer [item:", ITEM_ID, "]"]),
+    ])
+    .with_vision(true, false);
+    let res = engine
+        .run(
+            "Inspect images",
+            Some(&vision),
+            &context(),
+            &AgentPolicy::default(),
+        )
+        .expect("vision run");
+    assert_eq!(res.status, RunStatus::Answered);
+    let calls = vision.calls();
+    // Call 1 (after first tool turn): system, user, assistant, tool, tool, user(images 1&2)
+    assert_eq!(
+        message_roles(&calls[1].messages),
+        vec!["system", "user", "assistant", "tool", "tool", "user"]
+    );
+    let call1_str = serde_json::to_string(&calls[1].messages).expect("json");
+    assert!(call1_str.contains("IMG_B64_1") && call1_str.contains("IMG_B64_2"));
+    // Call 2 (after second tool turn): earlier image message collapsed, only imgs 3&4 active; c5 denied by budget.
+    let call2_str = serde_json::to_string(&calls[2].messages).expect("json");
+    assert!(!call2_str.contains("IMG_B64_1") && !call2_str.contains("IMG_B64_2"));
+    assert!(call2_str.contains("IMG_B64_3") && call2_str.contains("IMG_B64_4"));
+    assert!(
+        !res.tool_trace[4].ok,
+        "5th image call must be refused by run budget"
+    );
+    let final_msgs = serde_json::to_string(&res.messages).expect("json");
+    assert!(
+        !final_msgs.contains("IMG_B64_"),
+        "persisted messages must never keep base64"
+    );
+
+    // 3. Automatic fallback retry to text-only when vision request fails (e.g. HTTP 422).
+    let (reg, _count) = registry_with_image();
+    let engine = AgentEngine::new(reg, None);
+    let fallback = ScriptedStreamProvider::new(vec![
+        calls_turn(vec![call(
+            "c1",
+            "info_view_image",
+            json!({"item_id": ITEM_ID}),
+        )]),
+        Turn::Fail(
+            IwError::new(ErrorCode::LlmProviderError, "image unsupported")
+                .with_detail("status", 422),
+        ),
+        text_turn(&["Fallback text answer"]),
+    ])
+    .with_vision(true, true);
+    let res = engine
+        .run(
+            "Describe visual item",
+            Some(&fallback),
+            &context(),
+            &AgentPolicy::default(),
+        )
+        .expect("fallback run");
+    assert_eq!(res.status, RunStatus::Answered);
+    assert_eq!(res.answer.as_deref(), Some("Fallback text answer"));
+    let fb_calls = fallback.calls();
+    assert_eq!(
+        fb_calls.len(),
+        3,
+        "failed multimodal request must retry immediately as text-only"
+    );
+    assert!(!serde_json::to_string(&fb_calls[2].messages)
+        .expect("json")
+        .contains("IMG_B64_1"));
+    assert!(!tool_names(fb_calls[2].tools.as_deref().expect("tools")).contains(&"info_view_image"));
 }

@@ -1,97 +1,139 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { PresentationHost } from "./PresentationHost";
-import { WIDGET_SANDBOX_CSP } from "./WidgetSandboxFrame";
+import {
+  parseAgentPresentation,
+  type PresentationSection,
+} from "../../lib/presentationTypes";
+import {
+  PresentationHost,
+  resolveSectionRenderMode,
+} from "./PresentationHost";
 
-describe("PresentationHost 双轨呈现与沙箱安全", () => {
-  it("渲染 Track A 结构化块（指标/条目卡/对比表/时间线/关系图/追问）并响应点击", async () => {
+describe("PresentationHost 语义化 v2 呈现与自适应布局", () => {
+  it("渲染 v2 全类型语义区块、文件夹摘要及可点击重点子项", async () => {
     const user = userEvent.setup();
     const onOpenItem = vi.fn();
     const onRunFollowup = vi.fn();
 
     const raw = {
-      schemaVersion: 1,
-      title: "季度研发综述",
-      subtitle: "已核验 2 条本地记录",
-      layout: "stack",
-      blocks: [
+      schemaVersion: 2,
+      title: "视觉架构综合研判",
+      summary: "已核验 2 条本地记录（含目录关键子文件）",
+      layoutHint: "auto",
+      itemsById: {
+        "folder-1": {
+          itemId: "folder-1",
+          title: "DesignSystem",
+          primaryType: "folder",
+          format: "folder",
+          category: "工程",
+          tags: ["架构"],
+          sourceKind: "folder",
+          sourceLocation: "folder:DesignSystem",
+          hasSecret: false,
+          folderSummary: {
+            folderKind: "workspace",
+            totalFiles: 12,
+            totalDirs: 3,
+            totalBytes: 24576,
+            sampledFiles: 6,
+            overview: "设计规范与视觉资源仓库",
+          },
+        },
+        "item-secret": {
+          itemId: "item-secret",
+          title: "生产库凭据",
+          primaryType: "note",
+          tags: [],
+          hasSecret: true,
+        },
+      },
+      folderEntriesById: {
+        "entry-arch": {
+          entryId: "entry-arch",
+          itemId: "folder-1",
+          path: "docs/architecture.md",
+          name: "architecture.md",
+          kind: "doc",
+          extension: "md",
+          sizeBytes: 2048,
+          excerpt: "语义化视图编排说明",
+          hasPreview: false,
+        },
+      },
+      sections: [
         {
-          type: "callout",
-          tone: "insight",
+          id: "sec-sum",
+          kind: "summary",
           title: "核心结论",
-          body: "Tauri 壳只处理系统边界，核心服务保持统一。",
-          itemIds: ["item-1"],
+          body: "Tauri 壳保持极简，视觉排版由应用根据展示区域自适应决策。",
         },
         {
-          type: "metric_strip",
-          metrics: [{ label: "推荐条目", value: "2 条" }],
+          id: "sec-hl",
+          kind: "highlights",
+          bullets: ["推荐条目：2 条", "重要目录：DesignSystem"],
         },
         {
-          type: "item_cards",
-          heading: "推荐资料",
-          display: "grid",
+          id: "sec-cards",
+          kind: "cards",
+          title: "推荐资料",
           items: [
             {
-              itemId: "item-1",
-              badge: "Agent 新发现",
-              reason: "涵盖桌面架构边界",
-              resolved: {
-                itemId: "item-1",
-                title: "桌面架构笔记",
-                primaryType: "note",
-                format: "markdown",
-                category: "架构",
-                tags: ["Tauri"],
-                hasSecret: false,
-              },
+              itemId: "folder-1",
+              reason: "涵盖设计系统文件夹",
+              folderEntryIds: ["entry-arch"],
+              expandChildren: true,
             },
             {
               itemId: "item-secret",
-              badge: "关键依据",
-              resolved: {
-                itemId: "item-secret",
-                title: "生产库账号说明",
-                primaryType: "note",
-                hasSecret: true,
-                tags: [],
-              },
+              reason: "关联凭据",
             },
           ],
         },
         {
-          type: "comparison_table",
-          heading: "维度对比",
-          columns: ["分类"],
-          rows: [{ label: "桌面架构笔记", itemId: "item-1", cells: ["架构"] }],
+          id: "sec-compare",
+          kind: "compare",
+          title: "维度对比",
+          compareFields: ["分类", "来源"],
+          items: [
+            {
+              itemId: "folder-1",
+              cells: ["工程", "folder:DesignSystem"],
+            },
+          ],
         },
         {
-          type: "timeline",
-          heading: "时间线",
+          id: "sec-time",
+          kind: "timeline",
+          title: "演进节点",
           events: [
             {
-              dateLabel: "2026-12",
-              title: "Search-First 上线",
-              summary: "重构主页与历史抽屉",
-              itemIds: ["item-1"],
+              date: "2026-12",
+              label: "v2 语义编排上线",
+              note: "下线外部小部件沙箱",
+              itemId: "folder-1",
             },
           ],
         },
         {
-          type: "relation_map",
-          heading: "关联图谱",
-          nodes: [
-            { id: "n1", label: "架构笔记", itemId: "item-1" },
-            { id: "n2", label: "安全基线" },
+          id: "sec-rel",
+          kind: "relations",
+          title: "条目关系",
+          relations: [
+            {
+              fromItemId: "folder-1",
+              toItemId: "item-secret",
+              kind: "引用",
+            },
           ],
-          edges: [{ from: "n1", to: "n2", label: "依赖" }],
         },
+      ],
+      followups: [
         {
-          type: "followup_queries",
-          heading: "继续探索",
-          queries: [
-            { label: "导出对比", query: "把两份架构文档做对比", intent: "compare" },
-          ],
+          label: "展开对比细节",
+          query: "详细对比 DesignSystem 文档",
+          intent: "compare",
         },
       ],
     };
@@ -100,112 +142,154 @@ describe("PresentationHost 双轨呈现与沙箱安全", () => {
       <PresentationHost
         raw={raw}
         runtime="mock"
-        allowWidgets={true}
+        surface="main"
         onOpenItem={onOpenItem}
         onRunFollowup={onRunFollowup}
-        onFillSearch={vi.fn()}
       />,
     );
 
-    expect(screen.getByText("季度研发综述")).toBeInTheDocument();
+    expect(screen.getByText("视觉架构综合研判")).toBeInTheDocument();
     expect(screen.getByText("核心结论")).toBeInTheDocument();
     expect(screen.getByText("2 条")).toBeInTheDocument();
+    expect(screen.getByText(/12 个文件 · 3 个子目录/)).toBeInTheDocument();
     expect(
       screen.getByText(/加密密码条目 · 点击打开详情按需本地解密/),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /桌面架构笔记.*架构/ }));
-    expect(onOpenItem).toHaveBeenCalledWith("item-1");
+    await user.click(screen.getByText("docs/architecture.md"));
+    expect(onOpenItem).toHaveBeenCalledWith("folder-1");
 
-    await user.click(screen.getByRole("button", { name: /导出对比/ }));
-    expect(onRunFollowup).toHaveBeenCalledWith("把两份架构文档做对比");
+    await user.click(screen.getByRole("button", { name: /展开对比细节/ }));
+    expect(onRunFollowup).toHaveBeenCalledWith("详细对比 DesignSystem 文档");
   });
 
-  it("Track B 沙箱 iframe 严格不含 allow-same-origin、携带零网络 CSP 且支持查看源码与关闭降级", async () => {
-    const user = userEvent.setup();
-    const onOpenItem = vi.fn();
-    const onFillSearch = vi.fn();
-    const onEnableWidgets = vi.fn();
+  it("resolveSectionRenderMode 根据 surface 与介质类型自适应决策呈现形态", () => {
+    const mediaSection: PresentationSection = {
+      id: "s-media",
+      kind: "cards",
+      displayHint: "auto",
+      bullets: [],
+      compareFields: [],
+      events: [],
+      relations: [],
+      items: [
+        {
+          itemId: "img-1",
+          displayHint: "auto",
+          highlights: [],
+          cells: [],
+          folderEntryIds: [],
+          expandChildren: false,
+          resolved: {
+            itemId: "img-1",
+            title: "架构截图",
+            primaryType: "image",
+            tags: [],
+            hasSecret: false,
+            assetPreview: {
+              assetId: "asset-1",
+              mimeType: "image/png",
+              originalName: "diagram.png",
+              sizeBytes: 1200,
+              previewKind: "image",
+            },
+          },
+        },
+      ],
+    };
 
-    const raw = {
+    expect(resolveSectionRenderMode(mediaSection, "main", "auto")).toBe(
+      "media",
+    );
+    expect(resolveSectionRenderMode(mediaSection, "quick-search", "auto")).toBe(
+      "compact",
+    );
+
+    const manyNotesSection: PresentationSection = {
+      id: "s-notes",
+      kind: "cards",
+      displayHint: "auto",
+      bullets: [],
+      compareFields: [],
+      events: [],
+      relations: [],
+      items: [1, 2, 3, 4].map((n) => ({
+        itemId: `note-${n}`,
+        displayHint: "auto",
+        highlights: ["关键摘录"],
+        cells: [],
+        folderEntryIds: [],
+        expandChildren: false,
+        resolved: {
+          itemId: `note-${n}`,
+          title: `笔记 ${n}`,
+          primaryType: "note",
+          tags: [],
+          hasSecret: false,
+        },
+      })),
+    };
+
+    expect(resolveSectionRenderMode(manyNotesSection, "main", "auto")).toBe(
+      "text",
+    );
+    expect(
+      resolveSectionRenderMode(manyNotesSection, "quick-search", "auto"),
+    ).toBe("compact");
+  });
+
+  it("兼容解析遗留 v1 blocks 并静默丢弃 widget_slot（不渲染 iframe）", () => {
+    const legacyV1 = {
       schemaVersion: 1,
+      title: "历史推荐会话",
       layout: "stack",
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "保留提示",
+          body: "历史推荐正文仍可显示。",
+        },
+        {
           type: "widget_slot",
-          widgetId: "w-1",
-          title: "分类柱状图",
-          summary: "离线分布视图",
+          widgetId: "w-legacy",
+          title: "旧沙箱图表",
+          summary: "应当被安全丢弃",
           runtime: "sandbox_html_v1",
           payload: {
-            widgetId: "w-1",
-            title: "分类柱状图",
-            summary: "离线分布视图",
-            html: "<div>Chart</div>",
-            css: "div{color:red}",
-            js: "window.iwHost?.resize(240);",
-            height: 220,
-            allowedItemIds: ["item-allowed"],
+            widgetId: "w-legacy",
+            title: "旧沙箱图表",
+            summary: "应当被安全丢弃",
+            html: "<script>alert(1)</script>",
+            css: "",
+            js: "",
+            height: 200,
+            allowedItemIds: [],
             allowedItems: [],
           },
         },
       ],
     };
 
-    const { rerender } = render(
+    const parsed = parseAgentPresentation(legacyV1);
+    expect(parsed?.schemaVersion).toBe(2);
+    expect(parsed?.sections).toHaveLength(1);
+
+    const { container } = render(
       <PresentationHost
-        raw={raw}
+        raw={legacyV1}
         runtime="tauri"
-        allowWidgets={true}
-        onEnableWidgets={onEnableWidgets}
-        onOpenItem={onOpenItem}
+        onOpenItem={vi.fn()}
         onRunFollowup={vi.fn()}
-        onFillSearch={onFillSearch}
       />,
     );
 
-    const iframe = screen.getByTitle("分类柱状图") as HTMLIFrameElement;
-    // 安全不变量 1：sandbox 只能是 allow-scripts，绝不含 allow-same-origin
-    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
-    // 安全不变量 2：srcDoc 内嵌零网络 CSP
-    const srcDoc = iframe.getAttribute("srcdoc") ?? "";
-    expect(srcDoc).toContain(WIDGET_SANDBOX_CSP);
-    expect(srcDoc).toContain("connect-src 'none'");
-
-    // 安全不变量 3：错误 nonce 的 postMessage 必须被忽略
-    fireEvent(
-      window,
-      new MessageEvent("message", {
-        source: iframe.contentWindow,
-        data: { type: "iw:openItem", nonce: "wrong-nonce", itemId: "item-allowed" },
-      }),
-    );
-    expect(onOpenItem).not.toHaveBeenCalled();
-
-    // 可查看只读源码
-    await user.click(screen.getByRole("button", { name: "查看源码" }));
-    expect(screen.getByText(/<div>Chart<\/div>/)).toBeInTheDocument();
-
-    // 关闭即时沙箱后优雅降级，不渲染 iframe
-    rerender(
-      <PresentationHost
-        raw={raw}
-        runtime="tauri"
-        allowWidgets={false}
-        onEnableWidgets={onEnableWidgets}
-        onOpenItem={onOpenItem}
-        onRunFollowup={vi.fn()}
-        onFillSearch={onFillSearch}
-      />,
-    );
-    expect(screen.queryByTitle("分类柱状图")).not.toBeInTheDocument();
-    expect(screen.getByText("离线分布视图")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "启用离线沙箱渲染" }));
-    expect(onEnableWidgets).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("保留提示")).toBeInTheDocument();
+    expect(screen.queryByText("旧沙箱图表")).not.toBeInTheDocument();
+    expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("Agent 推荐的条目卡片提供重新分析按钮，点击触发重分析而不打开详情", async () => {
+  it("Agent 推荐卡片提供重新分析按钮，点击触发重分析而不打开详情", async () => {
     const user = userEvent.setup();
     const onOpenItem = vi.fn();
     const onReanalyze = vi.fn().mockResolvedValue({
@@ -215,26 +299,28 @@ describe("PresentationHost 双轨呈现与沙箱安全", () => {
       alreadyActive: false,
     });
     const raw = {
-      schemaVersion: 1,
-      layout: "stack",
-      blocks: [
+      schemaVersion: 2,
+      layoutHint: "cards",
+      itemsById: {
+        "item-1": {
+          itemId: "item-1",
+          title: "桌面架构笔记",
+          primaryType: "note",
+          format: "markdown",
+          category: "架构",
+          tags: ["Tauri"],
+          hasSecret: false,
+        },
+      },
+      sections: [
         {
-          type: "item_cards",
-          heading: "推荐资料",
-          display: "grid",
+          id: "sec-1",
+          kind: "cards",
+          title: "推荐资料",
           items: [
             {
               itemId: "item-1",
               reason: "核心设计笔记",
-              resolved: {
-                itemId: "item-1",
-                title: "桌面架构笔记",
-                primaryType: "note",
-                format: "markdown",
-                category: "架构",
-                tags: ["Tauri"],
-                hasSecret: false,
-              },
             },
           ],
         },
@@ -245,10 +331,8 @@ describe("PresentationHost 双轨呈现与沙箱安全", () => {
       <PresentationHost
         raw={raw}
         runtime="mock"
-        allowWidgets={false}
         onOpenItem={onOpenItem}
         onRunFollowup={vi.fn()}
-        onFillSearch={vi.fn()}
         onReanalyze={onReanalyze}
       />,
     );
@@ -256,6 +340,8 @@ describe("PresentationHost 双轨呈现与沙箱安全", () => {
     await user.click(screen.getByRole("button", { name: "重新分析" }));
     expect(onReanalyze).toHaveBeenCalledWith("item-1");
     expect(onOpenItem).not.toHaveBeenCalled();
-    expect(await screen.findByRole("button", { name: "已加入分析" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "已加入分析" }),
+    ).toBeInTheDocument();
   });
 });

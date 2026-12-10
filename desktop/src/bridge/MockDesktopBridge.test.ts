@@ -1821,7 +1821,6 @@ describe("MockDesktopBridge", () => {
       searchContext: {
         liveHitItemIds: ["mock-seed-tauri"],
         searchMode: "hybrid",
-        allowWidgets: true,
       },
     });
     const page1 = await bridge.listSearchHistory();
@@ -1870,7 +1869,6 @@ describe("MockDesktopBridge", () => {
       searchContext: {
         liveHitItemIds: ["mock-seed-tauri"],
         searchMode: "hybrid",
-        allowWidgets: true,
       },
     });
 
@@ -1911,7 +1909,6 @@ describe("MockDesktopBridge", () => {
       searchContext: {
         liveHitItemIds: ["mock-seed-tauri"],
         searchMode: "hybrid",
-        allowWidgets: true,
       },
     });
     const agentPage = await bridge.listSearchHistory();
@@ -1940,7 +1937,6 @@ describe("MockDesktopBridge", () => {
       searchContext: {
         liveHitItemIds: ["mock-seed-tauri"],
         searchMode: "hybrid",
-        allowWidgets: true,
       },
     });
     const separatePage = await bridge.listSearchHistory();

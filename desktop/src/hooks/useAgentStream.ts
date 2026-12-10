@@ -255,10 +255,12 @@ export function useAgentStream(
               event.phase === "start" &&
               event.name
             ) {
+              streamed = "";
               const name = event.name;
               const label = toolActivity(name);
               updateStreaming((message) => ({
                 ...message,
+                content: "",
                 activity: label,
                 toolSteps: [
                   ...(message.toolSteps ?? []),
@@ -299,9 +301,11 @@ export function useAgentStream(
 
           if (page.done) {
             const result = page.result;
-            const finalText = streamed.trim()
-              ? streamed
-              : (result?.answer ?? "");
+            const canonicalAnswer = result?.answer?.trim() ? result.answer : "";
+            const finalText =
+              result?.status === "no_answer"
+                ? canonicalAnswer
+                : canonicalAnswer || (streamed.trim() ? streamed : "");
             const status =
               result?.status ?? (finalText ? "answered" : "empty_reply");
             const finalPresentation =

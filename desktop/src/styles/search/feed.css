@@ -125,6 +125,11 @@
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+.auto-media-tile:focus,
+.auto-media-tile:focus-visible {
+  outline: none;
+}
+
 .auto-media-reanalyze-btn {
   position: absolute;
   top: 6px;
@@ -272,6 +277,14 @@
   gap: 14px;
   align-items: flex-start;
   width: 100%;
+}
+
+/* 焦点态已由外层 .hit-card.is-active / .hit-card:focus-within 承担；
+   若保留主按钮自身 outline，卡片 overflow: hidden 只裁掉上左右三边，
+   会在卡片中部（主按钮与 footer 之间）残留一条横线。 */
+.hit-card-trigger:focus,
+.hit-card-trigger:focus-visible {
+  outline: none;
 }
 
 .hit-card.is-grid .hit-card-trigger,

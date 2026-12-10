@@ -554,6 +554,7 @@ describe("TauriDesktopBridge", () => {
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKeyEnv: "OPENCODE_API_KEY",
       reasoningEffort: "high",
+      visionEnabled: true,
     };
     const modelSettings = {
       activeProvider: "opencode_go",

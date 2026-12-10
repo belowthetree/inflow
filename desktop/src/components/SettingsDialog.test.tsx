@@ -89,6 +89,7 @@ const modelSettings: ModelSettings = {
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKeyEnv: "OPENCODE_API_KEY",
       reasoningEffort: "auto",
+      visionEnabled: true,
       apiKeyConfigured: true,
       apiKeySource: "store",
       available: true,

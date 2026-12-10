@@ -106,7 +106,8 @@ function isFolderHit(hit: HybridSearchHit): boolean {
  * 键盘导航：导航序列按 DOM 顺序（媒体带瓦片在前、结果卡在后），采用 roving tabindex，
  * 焦点在结果区内时 ↑/↓ 切换游标且到首末条停住（不循环）、Home/End 跳首末条，
  * Enter/Space 走按钮原生行为打开条目；游标卡常驻选中态（`is-active`）。
- * 文件夹卡展开后焦点落到第一个匹配子项，↑/↓ 在子项间移动，首项按 ↑ 回到卡片主按钮。
+ * 文件夹卡展开后焦点落到第一个匹配子项，↑/↓ 在子项间移动，首项按 ↑ 回到卡片主按钮，
+ * 在已展开的文件夹卡片上按 ↓ 重新进入第一个子项。
  */
 export function SearchResultFeed({
   hits,
@@ -347,6 +348,29 @@ export function SearchResultFeed({
       // 焦点在文件夹展开区内：方向键归子项，不移动结果卡游标。
       handleChildrenKeyDown(event, region);
       return;
+    }
+    if (key === "ArrowDown" && expandedFolderId !== null) {
+      const focusedNav =
+        target instanceof HTMLElement
+          ? target.closest<HTMLElement>("[data-hit-nav]")
+          : null;
+      const currentCardId = focusedNav?.dataset.hitNav ?? cursorId;
+      if (currentCardId === expandedFolderId) {
+        const expandedRegion = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>(
+            "[data-folder-children]",
+          ),
+        ).find((node) => node.dataset.folderChildren === expandedFolderId);
+        const firstChild =
+          expandedRegion?.querySelector<HTMLElement>("[data-folder-child]") ??
+          null;
+        if (firstChild) {
+          event.preventDefault();
+          firstChild.focus();
+          firstChild.scrollIntoView?.({ block: "nearest" });
+          return;
+        }
+      }
     }
     if (navIds.length === 0) {
       return;

@@ -43,11 +43,11 @@ pub(super) const MAX_ENTITY_SEARCH_LIMIT: u32 = 20;
 /// The entity kinds `info_entity_search` accepts (case-insensitive).
 pub(super) const ENTITY_SEARCH_KINDS: [&str; 3] = ["category", "tag", "narrative"];
 
-/// The snippet budget of one `info_search` hit.
-pub(super) const MAX_SNIPPET_CHARS: usize = 400;
-
 /// The number of citations `info_ask` keeps.
 pub(super) const MAX_CITATIONS: usize = 12;
+
+/// The compact output ceiling for `info_search` envelopes.
+pub const MAX_SEARCH_OUTPUT_CHARS: usize = 5_500;
 
 /// The `memory_find` entry fields exposed to an MCP client.
 pub(super) const MEMORY_ENTRY_KEYS: [&str; 14] = [
@@ -82,7 +82,7 @@ pub(super) const MEMORY_READ_ENTRY_KEYS: [&str; 10] = [
 ];
 
 /// Unconditionally registered info tools.
-pub const INFO_TOOL_NAMES: [&str; 13] = [
+pub const INFO_TOOL_NAMES: [&str; 15] = [
     "info_search",
     "info_ask",
     "info_job_status",
@@ -96,6 +96,8 @@ pub const INFO_TOOL_NAMES: [&str; 13] = [
     "info_narratives_for_item",
     "info_relations_for_item",
     "info_entity_search",
+    "info_folder_entries",
+    "info_view_image",
 ];
 
 /// Tools registered only for an explicit `memory:read` grant.

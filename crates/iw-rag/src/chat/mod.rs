@@ -64,6 +64,12 @@ pub use discover::{
 pub use ollama::OllamaChat;
 pub use openai::OpenAICompatibleChat;
 
+/// Maximum number of inline images permitted in one outgoing user message.
+pub const MAX_CHAT_IMAGES_PER_MESSAGE: usize = 4;
+
+/// Maximum characters of a single base64 image data URI in an outgoing message.
+pub const MAX_CHAT_IMAGE_DATA_CHARS: usize = 600_000;
+
 /// Wire name of the OpenAI-compatible chat adapter.
 pub const OPENAI_COMPATIBLE_CHAT_PROVIDER_ID: &str = "openai_compatible";
 
@@ -126,11 +132,12 @@ pub struct ChatConfig {
     max_tokens: u32,
     timeout_seconds: f64,
     reasoning_effort: ReasoningEffort,
+    vision_enabled: bool,
 }
 
 impl ChatConfig {
     /// Build a configuration with the Python defaults (0.0 temperature,
-    /// 1024 tokens, 60 s timeout, no environment key, `auto` reasoning).
+    /// 1024 tokens, 60 s timeout, no environment key, `auto` reasoning, vision enabled).
     #[must_use]
     pub fn new(
         provider_id: impl Into<String>,
@@ -146,6 +153,7 @@ impl ChatConfig {
             max_tokens: DEFAULT_CHAT_MAX_TOKENS,
             timeout_seconds: DEFAULT_CHAT_TIMEOUT_SECONDS,
             reasoning_effort: ReasoningEffort::Auto,
+            vision_enabled: true,
         }
     }
 
@@ -181,6 +189,13 @@ impl ChatConfig {
     #[must_use]
     pub fn with_reasoning_effort(mut self, reasoning_effort: ReasoningEffort) -> Self {
         self.reasoning_effort = reasoning_effort;
+        self
+    }
+
+    /// Enable or disable sending image previews to this provider.
+    #[must_use]
+    pub fn with_vision_enabled(mut self, vision_enabled: bool) -> Self {
+        self.vision_enabled = vision_enabled;
         self
     }
 
@@ -241,6 +256,7 @@ impl ChatConfig {
             max_tokens: self.max_tokens,
             timeout_seconds: self.timeout_seconds,
             reasoning_effort: self.reasoning_effort,
+            vision_enabled: self.vision_enabled,
         })
     }
 
@@ -291,6 +307,12 @@ impl ChatConfig {
     pub fn reasoning_effort(&self) -> ReasoningEffort {
         self.reasoning_effort
     }
+
+    /// Whether image inputs are permitted for this configuration.
+    #[must_use]
+    pub fn vision_enabled(&self) -> bool {
+        self.vision_enabled
+    }
 }
 
 impl fmt::Debug for ChatConfig {
@@ -308,6 +330,7 @@ impl fmt::Debug for ChatConfig {
             .field("max_tokens", &self.max_tokens)
             .field("timeout_seconds", &self.timeout_seconds)
             .field("reasoning_effort", &self.reasoning_effort.as_str())
+            .field("vision_enabled", &self.vision_enabled)
             .finish()
     }
 }
@@ -379,7 +402,8 @@ pub fn build_chat_provider_with_transport(
             .with_temperature(settings.temperature)
             .with_max_tokens(settings.max_tokens)
             .with_timeout_seconds(settings.timeout_seconds)
-            .with_reasoning_effort(settings.reasoning_effort);
+            .with_reasoning_effort(settings.reasoning_effort)
+            .with_vision_enabled(settings.vision_enabled);
             let mut provider = OpenAICompatibleChat::with_transport(config, transport)?;
             if let Some(api_key) = api_key {
                 provider = provider.with_api_key(api_key);
@@ -396,7 +420,8 @@ pub fn build_chat_provider_with_transport(
             .with_temperature(settings.temperature)
             .with_max_tokens(settings.max_tokens)
             .with_timeout_seconds(settings.timeout_seconds)
-            .with_reasoning_effort(settings.reasoning_effort);
+            .with_reasoning_effort(settings.reasoning_effort)
+            .with_vision_enabled(settings.vision_enabled);
             let mut provider = OllamaChat::with_transport(config, transport)?;
             if let Some(api_key) = api_key {
                 provider = provider.with_api_key(api_key);
@@ -411,11 +436,76 @@ pub fn build_chat_provider_with_transport(
 // ----------------------------------------------------------------------
 
 /// Encode the caller's messages as the provider's `messages` array.
-fn encode_messages(messages: &[JsonMap]) -> Result<Vec<Value>> {
-    messages.iter().map(encode_message).collect()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatDialect {
+    OpenAi,
+    Ollama,
 }
 
-fn encode_message(message: &JsonMap) -> Result<Value> {
+fn encode_messages_openai(messages: &[JsonMap]) -> Result<Vec<Value>> {
+    messages
+        .iter()
+        .map(|message| encode_message(message, ChatDialect::OpenAi))
+        .collect()
+}
+
+fn encode_messages_ollama(messages: &[JsonMap]) -> Result<Vec<Value>> {
+    messages
+        .iter()
+        .map(|message| encode_message(message, ChatDialect::Ollama))
+        .collect()
+}
+
+/// Return true only when `base_url` is an `http(s)` loopback address with no userinfo.
+fn is_loopback_http_url(base_url: &str) -> bool {
+    let trimmed = base_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let offset = if lower.starts_with("http://") {
+        "http://".len()
+    } else if lower.starts_with("https://") {
+        "https://".len()
+    } else {
+        return false;
+    };
+    let authority = trimmed[offset..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, trailing)) = rest.split_once(']') else {
+            return false;
+        };
+        if !trailing.is_empty()
+            && !trailing
+                .strip_prefix(':')
+                .is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        return ipv6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    } else {
+        match authority.split_once(':') {
+            Some((h, port)) => {
+                if !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                h
+            }
+            None => authority,
+        }
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn encode_message(message: &JsonMap, dialect: ChatDialect) -> Result<Value> {
     let role = match message.get("role") {
         Some(Value::String(role))
             if matches!(role.as_str(), "system" | "user" | "assistant" | "tool") =>
@@ -425,7 +515,7 @@ fn encode_message(message: &JsonMap) -> Result<Value> {
         _ => return Err(chat_error("chat message has an invalid role")),
     };
     let mut payload = JsonMap::new();
-    payload.insert("role".to_owned(), Value::String(role));
+    payload.insert("role".to_owned(), Value::String(role.clone()));
     if let Some(content) = message.get("content") {
         match content {
             Value::Null => {}
@@ -434,6 +524,9 @@ fn encode_message(message: &JsonMap) -> Result<Value> {
                     return Err(chat_error("chat message is too long"));
                 }
                 payload.insert("content".to_owned(), Value::String(text.clone()));
+            }
+            Value::Array(parts) => {
+                encode_multimodal_content(&mut payload, &role, parts, dialect)?;
             }
             other => {
                 let encoded = other.to_string();
@@ -456,6 +549,99 @@ fn encode_message(message: &JsonMap) -> Result<Value> {
         payload.insert("tool_calls".to_owned(), tool_calls.clone());
     }
     Ok(Value::Object(payload))
+}
+
+fn encode_multimodal_content(
+    payload: &mut JsonMap,
+    role: &str,
+    parts: &[Value],
+    dialect: ChatDialect,
+) -> Result<()> {
+    let mut text_chars = 0usize;
+    let mut texts: Vec<String> = Vec::new();
+    let mut ollama_images: Vec<Value> = Vec::new();
+    let mut openai_parts: Vec<Value> = Vec::with_capacity(parts.len());
+
+    for part in parts {
+        let obj = part
+            .as_object()
+            .ok_or_else(|| chat_error("chat message content part must be an object"))?;
+        match obj.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let text = obj
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| chat_error("text content part is missing text"))?;
+                text_chars = text_chars.saturating_add(text.chars().count());
+                if text_chars > MAX_CHAT_MESSAGE_CHARS {
+                    return Err(chat_error("chat message is too long"));
+                }
+                texts.push(text.to_owned());
+                openai_parts.push(serde_json::json!({
+                    "type": "text",
+                    "text": text,
+                }));
+            }
+            Some("image_url") => {
+                if role != "user" {
+                    return Err(chat_error("only user chat messages may include images"));
+                }
+                if ollama_images.len() >= MAX_CHAT_IMAGES_PER_MESSAGE {
+                    return Err(chat_error("chat message exceeds maximum inline images"));
+                }
+                let image_obj = obj
+                    .get("image_url")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| chat_error("image_url content part is malformed"))?;
+                let url = image_obj
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| chat_error("image_url content part is missing url"))?;
+                let raw_base64 = parse_image_data_uri(url)?;
+                let mut normalized_img = JsonMap::new();
+                normalized_img.insert("url".to_owned(), Value::String(url.to_owned()));
+                if let Some(detail) = image_obj.get("detail").and_then(Value::as_str) {
+                    normalized_img.insert("detail".to_owned(), Value::String(detail.to_owned()));
+                }
+                ollama_images.push(Value::String(raw_base64.to_owned()));
+                openai_parts.push(Value::Object(JsonMap::from_iter([
+                    ("type".to_owned(), Value::String("image_url".to_owned())),
+                    ("image_url".to_owned(), Value::Object(normalized_img)),
+                ])));
+            }
+            _ => {
+                return Err(chat_error(
+                    "chat message contains an unknown content part type",
+                ))
+            }
+        }
+    }
+
+    match dialect {
+        ChatDialect::OpenAi => {
+            payload.insert("content".to_owned(), Value::Array(openai_parts));
+        }
+        ChatDialect::Ollama => {
+            payload.insert("content".to_owned(), Value::String(texts.join("\n")));
+            if !ollama_images.is_empty() {
+                payload.insert("images".to_owned(), Value::Array(ollama_images));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_image_data_uri(url: &str) -> Result<&str> {
+    if !url.starts_with("data:image/") {
+        return Err(chat_error("image_url must use a base64 image data URI"));
+    }
+    let Some((_header, payload)) = url.split_once(";base64,") else {
+        return Err(chat_error("image_url must use base64 encoding"));
+    };
+    if payload.is_empty() || char_count_exceeds(url, MAX_CHAT_IMAGE_DATA_CHARS) {
+        return Err(chat_error("image_url payload is empty or too large"));
+    }
+    Ok(payload)
 }
 
 /// Attach tool schemas only when the provider supports tools and the caller

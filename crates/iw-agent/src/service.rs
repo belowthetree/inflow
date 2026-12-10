@@ -215,14 +215,9 @@ impl AgentService {
         &self.policy
     }
 
-    /// Attach desktop-only rich presentation tools (`ui_present`, and optionally
-    /// `ui_render_widget`) and grant the `ui:present` scope.
-    pub fn attach_presentation(
-        &mut self,
-        port: Arc<dyn PresentationPort>,
-        allow_widgets: bool,
-    ) -> Result<()> {
-        register_presentation_tools(self.engine.registry_mut(), port, allow_widgets)?;
+    /// Attach the desktop UI presentation tool (`ui_present`) and grant `ui:present`.
+    pub fn attach_presentation(&mut self, port: Arc<dyn PresentationPort>) -> Result<()> {
+        register_presentation_tools(self.engine.registry_mut(), port)?;
         self.policy
             .allowed_scopes
             .insert(UI_PRESENT_SCOPE.to_owned());

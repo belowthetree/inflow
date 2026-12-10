@@ -16,8 +16,4 @@ export type AgentSearchContext = {
 /**
  * Item ids currently shown in the live hybrid-search list (verified by core; max 20).
  */
-liveHitItemIds?: Array<string>, searchMode?: string, category?: string, tags?: Array<string>, format?: string, 
-/**
- * Whether sandboxed Track B `ui_render_widget` tool is enabled for this run.
- */
-allowWidgets: boolean, };
+liveHitItemIds?: Array<string>, searchMode?: string, category?: string, tags?: Array<string>, format?: string, };

@@ -318,8 +318,9 @@ export function createBridgeStub(
         providers: settings.providers.map((provider) => ({
           ...provider,
           enabledModels: [...provider.enabledModels],
-          // 缺省档位与核心一致：旧调用方不带字段时回落到 auto。
+          // 缺省档位与核心一致：旧调用方不带字段时回落默认。
           reasoningEffort: provider.reasoningEffort ?? "auto",
+          visionEnabled: provider.visionEnabled ?? true,
           apiKeyConfigured: false,
           apiKeySource: "none" as const,
           available: false,

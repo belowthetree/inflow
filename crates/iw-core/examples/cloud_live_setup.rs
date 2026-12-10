@@ -128,6 +128,7 @@ fn run() -> Result<(), String> {
             } else {
                 provider.reasoning_effort.clone()
             }),
+            vision_enabled: Some(provider.vision_enabled),
         })
         .collect();
 

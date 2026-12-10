@@ -657,6 +657,7 @@ impl IwCore {
                 base_url: provider.base_url.clone(),
                 api_key_env: provider.api_key_env.clone(),
                 reasoning_effort: provider.reasoning_effort.as_str().to_owned(),
+                vision_enabled: provider.vision_enabled,
                 api_key_configured: auth.api_key_configured,
                 api_key_source: ApiKeySource::from(auth.api_key_source),
                 available,
@@ -1581,6 +1582,7 @@ fn providers_patch_with_inheritance(raw: &[Value], current: &RagSettings) -> Vec
                     "reasoning_effort",
                     Value::String(saved.reasoning_effort.as_str().to_owned()),
                 ),
+                ("vision_enabled", Value::Bool(saved.vision_enabled)),
             ] {
                 entry.entry(name.to_owned()).or_insert(value);
             }

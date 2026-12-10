@@ -129,26 +129,50 @@ pub(super) fn item_subset(detail: &Value) -> Value {
     Value::Object(map)
 }
 
-pub(super) fn document_payload(item: &LibraryItem, include_text: bool, text_limit: usize) -> Value {
+pub(super) fn document_payload(
+    item: &LibraryItem,
+    include_text: bool,
+    offset: usize,
+    text_limit: usize,
+) -> Value {
     if item.content.is_empty() {
         return Value::Null;
     }
     let full_text = &item.content;
-    let text_truncated = include_text && full_text.chars().count() > text_limit;
-    let text = if include_text {
-        full_text.chars().take(text_limit).collect::<String>()
+    let total_chars = full_text.chars().count();
+    let clipped_offset = offset.min(total_chars);
+    let (text, text_truncated, next_offset) = if include_text {
+        let remaining = total_chars.saturating_sub(clipped_offset);
+        let text_truncated = remaining > text_limit;
+        let page: String = full_text
+            .chars()
+            .skip(clipped_offset)
+            .take(text_limit)
+            .collect();
+        let taken = page.chars().count();
+        let next_offset = if clipped_offset + taken < total_chars {
+            Some(clipped_offset + taken)
+        } else {
+            None
+        };
+        (page, text_truncated, next_offset)
     } else {
-        String::new()
+        (String::new(), false, None)
     };
-    json!({
-        "document_id": Value::Null,
-        "revision": item.revision,
-        "parser_id": Value::Null,
-        "content_hash": Value::Null,
-        "source_locator": item.source.location,
-        "text": text,
-        "text_truncated": text_truncated,
-    })
+    let mut doc = Map::new();
+    doc.insert("document_id".to_owned(), Value::Null);
+    doc.insert("revision".to_owned(), json!(item.revision));
+    doc.insert("parser_id".to_owned(), Value::Null);
+    doc.insert("content_hash".to_owned(), Value::Null);
+    doc.insert("source_locator".to_owned(), json!(item.source.location));
+    doc.insert("text".to_owned(), Value::String(text));
+    doc.insert("text_truncated".to_owned(), Value::Bool(text_truncated));
+    doc.insert("total_chars".to_owned(), json!(total_chars));
+    doc.insert("offset".to_owned(), json!(clipped_offset));
+    if let Some(next) = next_offset {
+        doc.insert("next_offset".to_owned(), json!(next));
+    }
+    Value::Object(doc)
 }
 
 /// Drop the free-text job error message from a memory status payload.

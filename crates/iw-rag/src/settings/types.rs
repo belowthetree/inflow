@@ -23,7 +23,7 @@ use super::catalog::{
 };
 use super::store::{decode_active_provider, decode_providers, migrate_legacy_llm};
 use super::validation::{
-    cleaned_environment_name, cleaned_text, cleaned_url, decode_embedding_device,
+    cleaned_environment_name, cleaned_text, cleaned_url, decode_bool, decode_embedding_device,
     decode_embedding_provider, decode_llm_provider, decode_number, decode_provider_kind,
     decode_reasoning_effort, decode_u32, decode_usize, model_names_from_json,
     normalized_model_names, number_in_range, optional_text, recency_half_life_in_range,
@@ -611,6 +611,8 @@ pub struct LlmSettings {
     pub timeout_seconds: f64,
     /// How much reasoning the model should spend (`auto` sends nothing).
     pub reasoning_effort: ReasoningEffort,
+    /// Whether image previews can be sent to this model.
+    pub vision_enabled: bool,
 }
 
 impl Default for LlmSettings {
@@ -625,6 +627,7 @@ impl Default for LlmSettings {
             max_tokens: DEFAULT_PROVIDER_MAX_TOKENS,
             timeout_seconds: DEFAULT_PROVIDER_TIMEOUT_SECONDS,
             reasoning_effort: ReasoningEffort::Auto,
+            vision_enabled: true,
         }
     }
 }
@@ -739,6 +742,7 @@ impl LlmSettings {
             max_tokens,
             timeout_seconds,
             reasoning_effort: self.reasoning_effort,
+            vision_enabled: self.vision_enabled,
         })
     }
 
@@ -800,6 +804,8 @@ impl LlmSettings {
         .unwrap_or(DEFAULT_PROVIDER_TIMEOUT_SECONDS);
         let reasoning_effort =
             decode_reasoning_effort(value, "llm.reasoning_effort")?.unwrap_or_default();
+        let vision_enabled =
+            decode_bool(value, "vision_enabled", "llm.vision_enabled")?.unwrap_or(true);
         Self {
             provider,
             model,
@@ -810,6 +816,7 @@ impl LlmSettings {
             max_tokens,
             timeout_seconds,
             reasoning_effort,
+            vision_enabled,
         }
         .normalize()
     }
@@ -844,6 +851,7 @@ impl LlmSettings {
             "reasoning_effort".to_owned(),
             Value::String(self.reasoning_effort.as_str().to_owned()),
         );
+        map.insert("vision_enabled".to_owned(), json!(self.vision_enabled));
         map
     }
 }
@@ -878,6 +886,8 @@ pub struct LlmProvider {
     pub timeout_seconds: f64,
     /// How much reasoning the model should spend (`auto` sends nothing).
     pub reasoning_effort: ReasoningEffort,
+    /// Whether image previews can be sent to this provider.
+    pub vision_enabled: bool,
 }
 
 impl LlmProvider {
@@ -991,6 +1001,7 @@ impl LlmProvider {
                 MAX_TIMEOUT_SECONDS,
             )?,
             reasoning_effort: self.reasoning_effort,
+            vision_enabled: self.vision_enabled,
         })
     }
 
@@ -1092,6 +1103,11 @@ impl LlmProvider {
         {
             provider.reasoning_effort = reasoning_effort;
         }
+        if let Some(vision_enabled) =
+            decode_bool(value, "vision_enabled", "provider.vision_enabled")?
+        {
+            provider.vision_enabled = vision_enabled;
+        }
         provider.normalize()
     }
 
@@ -1127,6 +1143,7 @@ impl LlmProvider {
             "reasoning_effort".to_owned(),
             Value::String(self.reasoning_effort.as_str().to_owned()),
         );
+        map.insert("vision_enabled".to_owned(), json!(self.vision_enabled));
         map
     }
 
@@ -1143,6 +1160,7 @@ impl LlmProvider {
             max_tokens: self.max_tokens,
             timeout_seconds: self.timeout_seconds,
             reasoning_effort: self.reasoning_effort,
+            vision_enabled: self.vision_enabled,
         }
     }
 }

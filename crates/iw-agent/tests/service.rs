@@ -1491,6 +1491,8 @@ fn construction_has_no_side_effects_and_exposes_the_registry() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
             "memory_find",
             "memory_read",
             "info_capture",
@@ -1515,6 +1517,8 @@ fn construction_has_no_side_effects_and_exposes_the_registry() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
         ]
     );
     assert!(!read_only.policy().allow_writes);
@@ -1547,6 +1551,8 @@ fn a_memory_write_port_registers_the_confirmed_write_tools_and_scope() {
             "info_narratives_for_item",
             "info_relations_for_item",
             "info_entity_search",
+            "info_folder_entries",
+            "info_view_image",
             "memory_find",
             "memory_read",
             "info_capture",
@@ -1583,6 +1589,8 @@ fn a_memory_write_port_registers_the_confirmed_write_tools_and_scope() {
         session_id: "memory-write-agent".to_owned(),
         actor: "agent".to_owned(),
         confirmed_tools: BTreeSet::from(["memory_upsert".to_owned()]),
+        provider_is_remote: true,
+        vision_enabled: true,
     };
     let outcome = service.registry().invoke(
         "memory_upsert",

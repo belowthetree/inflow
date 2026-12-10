@@ -290,7 +290,8 @@ fn defaults_are_offline_local_hashing_and_match_the_python_shape() {
             "temperature": 0.0,
             "max_tokens": 1024,
             "timeout_seconds": 60.0,
-            "reasoning_effort": "auto"
+            "reasoning_effort": "auto",
+            "vision_enabled": true
         },
         "fts_candidate_limit": 60,
         "vector_candidate_limit": 60,
@@ -353,6 +354,7 @@ fn v2_payload_round_trips_through_json() {
             "max_tokens",
             "timeout_seconds",
             "reasoning_effort",
+            "vision_enabled",
         ])
     );
     assert_eq!(provider_payload["enabled_models"], json!(["gpt-4o-mini"]));
@@ -1521,6 +1523,34 @@ fn v1_settings_migrate_the_reasoning_effort() {
         migrated.providers[0].reasoning_effort,
         ReasoningEffort::Auto
     );
+}
+
+#[test]
+fn vision_enabled_defaults_to_true_and_round_trips() {
+    let settings = RagSettings::default();
+    assert!(settings.llm().vision_enabled);
+    let disabled = decode_ok(json!({
+        "providers": [{
+            "id": "ollama",
+            "kind": "ollama",
+            "model": "qwen2.5vl",
+            "vision_enabled": false
+        }],
+        "active_provider": "ollama"
+    }));
+    assert!(!disabled.providers[0].vision_enabled);
+    assert!(!disabled.llm().vision_enabled);
+    assert_eq!(
+        disabled.to_value()["providers"][0]["vision_enabled"],
+        json!(false)
+    );
+    let merged = merge_ok(&disabled, json!({"llm": {"vision_enabled": true}}));
+    assert!(merged.llm().vision_enabled);
+    assert!(merged.providers[0].vision_enabled);
+    let error = decode_error(json!({
+        "providers": [{"id": "go", "kind": "opencode_go", "vision_enabled": "yes"}]
+    }));
+    assert_eq!(field(&error), "provider.vision_enabled");
 }
 
 // ---------------------------------------------------------------------------
