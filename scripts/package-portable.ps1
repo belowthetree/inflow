@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     把 release 产物打成免安装便携包（目录 + zip）。
 

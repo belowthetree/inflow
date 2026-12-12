@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     inflow Rust workspace gate: rustfmt, clippy (-D warnings) and cargo test.
 

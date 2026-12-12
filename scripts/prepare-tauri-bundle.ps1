@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Stages the real native inputs required by the Tauri Windows bundle.
 
