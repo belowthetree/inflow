@@ -1,7 +1,7 @@
 @echo off
-rem Windows entry point for the InfoWorld scale benchmark (task T0.2).
+rem Windows entry point for the inflow scale benchmark (task T0.2).
 rem
-rem Runs the opt-in `crates\iw-core\tests\scale_bench.rs` benchmark and writes
+rem Runs the opt-in `crates\inflow-core\tests\scale_bench.rs` benchmark and writes
 rem `target\scale-bench\report.json`: write throughput, chunk/vector index build
 rem time, retrieval p50/p95/p99 per filter/limit/mode cell, per-item pipeline
 rem stage latencies, database and WAL sizes and `PRAGMA integrity_check`.
@@ -41,10 +41,10 @@ if not defined INFOWORLD_SCALE_PROFILE set "INFOWORLD_SCALE_PROFILE=release"
 if not defined INFOWORLD_SCALE_RSS set "INFOWORLD_SCALE_RSS=1"
 
 if /I "%INFOWORLD_SCALE_PROFILE%"=="debug" (
-  set "CARGO_ARGS=test -p iw-core --test scale_bench -- --ignored --nocapture"
+  set "CARGO_ARGS=test -p inflow-core --test scale_bench -- --ignored --nocapture"
   echo [scale-bench] profile: debug ^(unoptimised: latencies are not representative^)
 ) else (
-  set "CARGO_ARGS=test -p iw-core --test scale_bench --release -- --ignored --nocapture"
+  set "CARGO_ARGS=test -p inflow-core --test scale_bench --release -- --ignored --nocapture"
   echo [scale-bench] profile: release
 )
 echo [scale-bench] items=%INFOWORLD_SCALE_ITEMS% queries=%INFOWORLD_SCALE_QUERIES% out=%INFOWORLD_SCALE_OUT%

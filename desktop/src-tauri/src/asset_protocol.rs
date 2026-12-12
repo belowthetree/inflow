@@ -1,4 +1,4 @@
-//! Controlled local media preview protocol (`iw-asset://localhost/<itemId>/<assetId>`).
+//! Controlled local media preview protocol (`inflow-asset://localhost/<itemId>/<assetId>`).
 //!
 //! Routes:
 //! * `/<itemId>/<assetId>` — primary local asset (image/audio/video/pdf)
@@ -13,12 +13,12 @@
 
 use std::sync::Arc;
 
-use iw_core::asset_preview::{parse_byte_range, read_file_range, MAX_RANGE_CHUNK_BYTES};
-use iw_core::{ErrorCode, IwCore, IwError};
+use inflow_core::asset_preview::{parse_byte_range, read_file_range, MAX_RANGE_CHUNK_BYTES};
+use inflow_core::{ErrorCode, IwCore, IwError};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, UriSchemeContext, UriSchemeResponder};
 
-/// Parsed `iw-asset://` preview request target.
+/// Parsed `inflow-asset://` preview request target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AssetUriTarget {
     ItemAsset {
@@ -68,7 +68,7 @@ pub(crate) fn parse_asset_uri(uri: &tauri::http::Uri) -> Option<AssetUriTarget> 
     }
 }
 
-/// Handle an asynchronous `iw-asset://` request off the main UI thread.
+/// Handle an asynchronous `inflow-asset://` request off the main UI thread.
 pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn parse_asset_uri_accepts_item_asset_and_folder_entry_shapes() {
-        let uri: tauri::http::Uri = "iw-asset://localhost/item-1/asset-2?thumb=1"
+        let uri: tauri::http::Uri = "inflow-asset://localhost/item-1/asset-2?thumb=1"
             .parse()
             .expect("uri");
         assert_eq!(
@@ -261,7 +261,7 @@ mod tests {
         );
 
         let folder_uri: tauri::http::Uri =
-            "iw-asset://localhost/folder-entry/item-1/entry-2?thumb=1"
+            "inflow-asset://localhost/folder-entry/item-1/entry-2?thumb=1"
                 .parse()
                 .expect("folder uri");
         assert_eq!(
@@ -273,7 +273,7 @@ mod tests {
             })
         );
 
-        let snap_uri: tauri::http::Uri = "iw-asset://localhost/snapshot/item-1/snap-3?thumb=1"
+        let snap_uri: tauri::http::Uri = "inflow-asset://localhost/snapshot/item-1/snap-3?thumb=1"
             .parse()
             .expect("snapshot uri");
         assert_eq!(
@@ -285,7 +285,7 @@ mod tests {
             })
         );
 
-        let snap_full_uri: tauri::http::Uri = "iw-asset://localhost/snapshot/item-1/snap-3"
+        let snap_full_uri: tauri::http::Uri = "inflow-asset://localhost/snapshot/item-1/snap-3"
             .parse()
             .expect("snapshot full uri");
         assert_eq!(
@@ -297,7 +297,7 @@ mod tests {
             })
         );
 
-        let extra: tauri::http::Uri = "iw-asset://localhost/item-1/asset-2/extra"
+        let extra: tauri::http::Uri = "inflow-asset://localhost/item-1/asset-2/extra"
             .parse()
             .expect("uri");
         assert_eq!(parse_asset_uri(&extra), None);

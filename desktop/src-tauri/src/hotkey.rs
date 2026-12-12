@@ -3,7 +3,7 @@
 //!
 //! The shortcut is a pure desktop shell preference stored under Tauri's
 //! `app_config_dir()/quick-search.json` so Rust can register it in `setup()`
-//! before any WebView loads, without adding UI shell preferences to `iw-core`.
+//! before any WebView loads, without adding UI shell preferences to `inflow-core`.
 
 use std::fs;
 use std::path::Path;

@@ -1,0 +1,16 @@
+[package]
+name = "inflow-jobs"
+version.workspace = true
+edition.workspace = true
+description = "Durable job queue, leases, worker pools and process locks"
+
+[dependencies]
+inflow-domain = { path = "../inflow-domain" }
+inflow-storage = { path = "../inflow-storage" }
+chrono.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+inflow-testkit = { path = "../inflow-testkit" }
+tempfile.workspace = true

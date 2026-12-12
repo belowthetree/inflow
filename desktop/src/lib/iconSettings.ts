@@ -65,8 +65,8 @@ export interface IconSettings {
   floating: IconBackground;
 }
 
-export const ICON_SETTINGS_STORAGE_KEY = "infoworld.icon";
-const ICON_BROADCAST_CHANNEL = "infoworld.icon";
+export const ICON_SETTINGS_STORAGE_KEY = "inflow.icon";
+const ICON_BROADCAST_CHANNEL = "inflow.icon";
 
 export const DEFAULT_ICON_SETTINGS: IconSettings = {
   app: "ink",

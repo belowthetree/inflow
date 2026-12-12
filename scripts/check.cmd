@@ -8,7 +8,7 @@ rem process only (no machine setting is changed) and forwards every argument.
 rem
 rem Usage:
 rem   scripts\check.cmd
-rem   scripts\check.cmd -Package iw-domain
+rem   scripts\check.cmd -Package inflow-domain
 rem   scripts\check.cmd -Fix -SkipTests
 setlocal
 set "SCRIPT=%~dp0check.ps1"

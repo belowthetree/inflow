@@ -12,7 +12,7 @@ interface GeneralSettingsSectionProps {
 
 /**
  * 「常规」设置分区：
- * - 控制是否随 Windows 登录自动启动 InfoWorld（默认开启）；
+ * - 控制是否随 Windows 登录自动启动信息流（默认开启）；
  * - 实时展示系统启动项注册状态与错误信息。
  */
 export function GeneralSettingsSection({
@@ -117,7 +117,7 @@ export function GeneralSettingsSection({
         <div>
           <h3>常规</h3>
           <p>
-            管理 InfoWorld 的桌面启动方式与默认驻留行为。
+            管理信息流的桌面启动方式与默认驻留行为。
           </p>
         </div>
         <span
@@ -178,7 +178,7 @@ export function GeneralSettingsSection({
       ) : null}
 
       <p className="settings-hint">
-        开启后会在当前 Windows 用户的登录启动项中注册 InfoWorld，仅影响当前电脑，不随信息库同步。
+        开启后会在当前 Windows 用户的登录启动项中注册信息流，仅影响当前电脑，不随信息库同步。
       </p>
 
       <div className="settings-actions">

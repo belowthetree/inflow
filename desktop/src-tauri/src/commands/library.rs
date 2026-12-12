@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{
+use inflow_core::dto::{
     CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
     CaptureTextResult, CategorySummary, DeleteItemResult, EntitySearchInput, EntitySearchResult,
     HybridSearchInput, HybridSearchResult, ItemRelationSummary, LibraryItem, ReanalyzeItemResult,
     RevealSecretResult, SearchItemsResult, UpdateItemInput, UpdateSecretInput,
 };
-use iw_core::{IwCore, IwError};
+use inflow_core::{IwCore, IwError};
 use tauri::State;
 
 use crate::support::{capture_file_input, run_core_blocking, search_page};
@@ -205,12 +205,12 @@ pub async fn relations_for_item(
 mod library_tests {
     use std::sync::Arc;
 
-    use iw_core::dto::{
+    use inflow_core::dto::{
         CaptureSecretInput, CaptureTextInput, EntitySearchInput, HybridSearchInput,
         UpdateItemInput, UpdateSecretInput,
     };
-    use iw_core::IwCore;
-    use iw_testkit::TempDataDir;
+    use inflow_core::IwCore;
+    use inflow_testkit::TempDataDir;
 
     use crate::support::run_core_blocking;
 

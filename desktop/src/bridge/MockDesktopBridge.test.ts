@@ -1188,7 +1188,7 @@ describe("MockDesktopBridge", () => {
       itemId: "mock-seed-welcome",
       documentId: "mock-seed-welcome",
       chunkId: "mock-seed-welcome#0",
-      title: "欢迎使用 InfoWorld 信息管家",
+      title: "欢迎使用信息流",
       primaryType: "note",
       category: "信息管理",
       tags: ["入门", "信息管家"],
@@ -1203,7 +1203,7 @@ describe("MockDesktopBridge", () => {
     // 只有真实定位串才进 sourceLocator：文本条目为 null，url 条目用其 location。
     expect(
       (await bridge.searchHybrid({ query: "tauri" })).hits[0]?.sourceLocator,
-    ).toBe("https://example.invalid/infoworld/design");
+    ).toBe("https://example.invalid/inflow/design");
 
     // 返回值是副本：改命中标签不会改到内存条目。
     welcomeHit.tags.push("外部修改");

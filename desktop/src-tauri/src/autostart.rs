@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use iw_core::IwError;
+use inflow_core::IwError;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -625,22 +625,22 @@ mod tests {
 
     #[test]
     fn format_launch_command_quotes_spaces_chinese_and_strips_verbatim_prefix() {
-        let normal = Path::new(r"C:\Program Files\InfoWorld 中文\infoworld-desktop.exe");
+        let normal = Path::new(r"C:\Program Files\信息流中文\inflow-desktop.exe");
         assert_eq!(
             format_launch_command(normal),
-            "\"C:\\Program Files\\InfoWorld 中文\\infoworld-desktop.exe\" --autostart"
+            "\"C:\\Program Files\\信息流中文\\inflow-desktop.exe\" --autostart"
         );
 
-        let verbatim = Path::new(r"\\?\C:\Users\demo\infoworld-desktop.exe");
+        let verbatim = Path::new(r"\\?\C:\Users\demo\inflow-desktop.exe");
         assert_eq!(
             format_launch_command(verbatim),
-            "\"C:\\Users\\demo\\infoworld-desktop.exe\" --autostart"
+            "\"C:\\Users\\demo\\inflow-desktop.exe\" --autostart"
         );
 
-        let unc = Path::new(r"\\?\UNC\server\share\infoworld-desktop.exe");
+        let unc = Path::new(r"\\?\UNC\server\share\inflow-desktop.exe");
         assert_eq!(
             format_launch_command(unc),
-            "\"\\\\server\\share\\infoworld-desktop.exe\" --autostart"
+            "\"\\\\server\\share\\inflow-desktop.exe\" --autostart"
         );
     }
 
@@ -663,7 +663,7 @@ mod tests {
 
         let manager = AutostartManager::new_with_backend(
             Some(path.clone()),
-            Some("\"C:\\App\\infoworld-desktop.exe\"".to_owned()),
+            Some("\"C:\\App\\inflow-desktop.exe\"".to_owned()),
             Box::new(backend),
         );
 
@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(guard.enable_calls, 1);
         assert_eq!(
             guard.last_command.as_deref(),
-            Some("\"C:\\App\\infoworld-desktop.exe\"")
+            Some("\"C:\\App\\inflow-desktop.exe\"")
         );
 
         drop(guard);
@@ -703,7 +703,7 @@ mod tests {
 
         let manager = AutostartManager::new_with_backend(
             Some(path.clone()),
-            Some("\"C:\\App\\infoworld-desktop.exe\"".to_owned()),
+            Some("\"C:\\App\\inflow-desktop.exe\"".to_owned()),
             Box::new(backend),
         );
 
@@ -738,7 +738,7 @@ mod tests {
 
         let manager = AutostartManager::new_with_backend(
             Some(path.clone()),
-            Some("\"C:\\App\\infoworld-desktop.exe\"".to_owned()),
+            Some("\"C:\\App\\inflow-desktop.exe\"".to_owned()),
             Box::new(backend),
         );
 

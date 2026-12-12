@@ -10,14 +10,14 @@ mod tray;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use iw_core::IwCore;
+use inflow_core::IwCore;
 use tauri::Manager;
 
-/// Environment variable `iw-parsing` reads for the pdfium dynamic library.
+/// Environment variable `inflow-parsing` reads for the pdfium dynamic library.
 const PDFIUM_DLL_ENV: &str = "IW_PDFIUM_DLL";
 /// Bundled pdfium dynamic library file name (plan §16.2/§16.4).
 const PDFIUM_DLL_NAME: &str = "pdfium.dll";
-/// Environment variable `iw-parsing` reads for the whisper.cpp CLI.
+/// Environment variable `inflow-parsing` reads for the whisper.cpp CLI.
 const WHISPER_CLI_ENV: &str = "INFOWORLD_WHISPER_CLI";
 /// Sidecar file name Tauri installs for the `whisper-cli` external binary.
 const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
@@ -26,7 +26,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 ///
 /// 装配一个进程内嵌入式 Rust 核心：`setup` 打开 `IwCore`、启动默认后台
 /// Worker，并以 `Arc<IwCore>` 管理。全部 63 个数据 command 按领域拆在
-/// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `iw-core`
+/// `commands` 模块（`support` 提供阻塞池与分页辅助），直接调用 `inflow-core`
 /// 用例，不再启动或连接 Python sidecar，也不读取命名管道。
 ///
 /// 生命周期顺序固定：核心打开失败、Worker 启动失败或系统托盘初始化失败都会让
@@ -37,10 +37,10 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .register_asynchronous_uri_scheme_protocol("iw-asset", asset_protocol::handle_asset_protocol)
+        .register_asynchronous_uri_scheme_protocol("inflow-asset", asset_protocol::handle_asset_protocol)
         .setup(|app| {
             // Resolve the packaged native resources before the embedded core
-            // opens. `iw-parsing` reads these variables when it builds the
+            // opens. `inflow-parsing` reads these variables when it builds the
             // parser registry, so an installed app must point at the bundled
             // files instead of the development fallbacks (plan §16.4); an
             // explicit user/developer value always wins.
@@ -179,7 +179,7 @@ pub fn run() {
             commands::window::update_quick_search_settings,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build InfoWorld desktop shell");
+        .expect("failed to build inflow desktop shell");
 
     app.run(|app_handle, event| match event {
         tauri::RunEvent::WindowEvent {
@@ -238,9 +238,9 @@ pub fn run() {
 
 /// Point the embedded core at the native files shipped by the installer.
 ///
-/// The Tauri bundle installs the `infoworld`/`whisper-cli` sidecars next to
+/// The Tauri bundle installs the `inflow`/`whisper-cli` sidecars next to
 /// the executable and maps `binaries/pdfium.dll` to the resource directory
-/// (plan §16.2/§16.4). `iw-parsing` resolves both through environment
+/// (plan §16.2/§16.4). `inflow-parsing` resolves both through environment
 /// variables, so the shell exports them only when the packaged file exists and
 /// only when the caller did not already set them. A missing optional resource
 /// (for example whisper-cli on a build without ASR) leaves the variable unset:

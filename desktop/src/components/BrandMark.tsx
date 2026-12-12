@@ -2,7 +2,7 @@ import { getIconPalette, useIconSettings } from "../lib/iconSettings";
 import type { IconBackground, IconSurface } from "../lib/iconSettings";
 
 /**
- * InfoWorld 品牌标：两片重叠的面片——前片是左下角的方片，后片是右上的竖版长片（文件）。
+ * 信息流品牌标：两片重叠的面片——前片是左下角的方片，后片是右上的竖版长片（文件）。
  *
  * 与应用图标母版 `desktop/src-tauri/icons/icon.svg` 是同一套几何（1024 画布），
  * 应用内品牌标、Agent 头像与桌面浮窗共用这一份图形。纯色平涂，没有渐变、投影和发光。

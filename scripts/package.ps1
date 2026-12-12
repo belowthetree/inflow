@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-    InfoWorld 打包入口（由根目录 build.bat 调用）。
+    信息流打包入口（由根目录 build.bat 调用）。
 
 .DESCRIPTION
     full       构建 NSIS + MSI 安装包，再生成便携 zip（默认）

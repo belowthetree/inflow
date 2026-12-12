@@ -36,12 +36,12 @@ user-invocable: true
 任务卡模板：
 
 ```text
-[T3] 实现 crates/iw-xxx/src/some_module.rs
+[T3] 实现 crates/inflow-xxx/src/some_module.rs
 目标：……（行为，不写实现细节）
-验收：cargo test -p iw-xxx --test some_module 全过；cargo clippy -p iw-xxx --all-targets -- -D warnings
-边界：只能改 crates/iw-xxx/src/some_module.rs 与 tests/some_module.rs
+验收：cargo test -p inflow-xxx --test some_module 全过；cargo clippy -p inflow-xxx --all-targets -- -D warnings
+边界：只能改 crates/inflow-xxx/src/some_module.rs 与 tests/some_module.rs
 依赖：T1（契约）已完成
-先读：docs/modules/xxx.md 的「不变量」与「当前实现」；crates/iw-xxx/src/lib.rs；参考 src/infoworld/some.py
+先读：docs/modules/xxx.md 的「不变量」与「当前实现」；crates/inflow-xxx/src/lib.rs；参考 src/infoworld/some.py
 ```
 
 ## 2. 派发

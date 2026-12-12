@@ -1,8 +1,8 @@
 {
-  "name": "infoworld-desktop",
+  "name": "inflow-desktop",
   "private": true,
   "version": "0.1.0",
-  "description": "InfoWorld 桌面端：Tauri 2 + React + TypeScript",
+  "description": "信息流桌面端：Tauri 2 + React + TypeScript",
   "type": "module",
   "engines": {
     "node": ">=20.19"

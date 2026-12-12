@@ -1,8 +1,8 @@
 //! Shared helpers of the Tauri command layer.
 //!
 //! Every data command under `crate::commands` runs exactly one
-//! `iw_core::IwCore` use case on the blocking pool through
-//! [`run_core_blocking`] and returns the `iw-core` wire DTO that `ts-rs`
+//! `inflow_core::IwCore` use case on the blocking pool through
+//! [`run_core_blocking`] and returns the `inflow-core` wire DTO that `ts-rs`
 //! generates into `desktop/src/bridge/generated`. There is no second mapping
 //! layer and no Python sidecar / named-pipe path in this crate: the legacy
 //! `core/**` reference module was deleted in M7.
@@ -16,8 +16,8 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use iw_core::dto::{CaptureFileInput, LibraryItem, SearchItemsResult};
-use iw_core::{IwCore, IwError, SearchFilters, SearchMode};
+use inflow_core::dto::{CaptureFileInput, LibraryItem, SearchItemsResult};
+use inflow_core::{IwCore, IwError, SearchFilters, SearchMode};
 
 /// Blank-query page size when the caller omits `limit` (legacy default).
 pub(crate) const DEFAULT_LIST_LIMIT: u32 = 50;
@@ -79,7 +79,7 @@ pub(crate) fn search_page(
     limit: Option<u32>,
     category: Option<&str>,
     tags: Option<&[String]>,
-) -> iw_core::Result<SearchItemsResult> {
+) -> inflow_core::Result<SearchItemsResult> {
     let query = query.trim();
     let required_tags = required_tags(tags)?;
     let items = if required_tags.is_empty() {
@@ -173,7 +173,7 @@ pub(crate) fn search_page(
 /// `None` and an empty list both mean "no filter". Blank entries are dropped and
 /// duplicates are removed case-insensitively by [`SearchFilters::builder`];
 /// over-long or over-numerous lists are the builder's `validation_error`.
-fn required_tags(tags: Option<&[String]>) -> iw_core::Result<Vec<String>> {
+fn required_tags(tags: Option<&[String]>) -> inflow_core::Result<Vec<String>> {
     match tags {
         Some(values) if !values.is_empty() => Ok(SearchFilters::builder()
             .tags(values)?
@@ -203,7 +203,7 @@ fn hybrid_page(
     query: &str,
     limit: u32,
     tags: &[String],
-) -> iw_core::Result<Vec<LibraryItem>> {
+) -> inflow_core::Result<Vec<LibraryItem>> {
     let filters = SearchFilters::builder().tags(tags)?.build()?;
     let payload = core.search_hybrid(query, limit, SearchMode::Hybrid, &filters)?;
     let mut items = Vec::new();
@@ -243,7 +243,7 @@ pub(crate) fn capture_file_input(path: String) -> CaptureFileInput {
 pub(crate) async fn run_core_blocking<T, F>(task: F) -> Result<T, IwError>
 where
     T: Send + 'static,
-    F: FnOnce() -> iw_core::Result<T> + Send + 'static,
+    F: FnOnce() -> inflow_core::Result<T> + Send + 'static,
 {
     tauri::async_runtime::spawn_blocking(task)
         .await
@@ -254,9 +254,9 @@ where
 mod support_tests {
     use std::sync::Arc;
 
-    use iw_core::dto::{CaptureTextInput, LibraryItem};
-    use iw_core::{IwCore, IwError};
-    use iw_testkit::TempDataDir;
+    use inflow_core::dto::{CaptureTextInput, LibraryItem};
+    use inflow_core::{IwCore, IwError};
+    use inflow_testkit::TempDataDir;
 
     use super::{capture_file_input, run_core_blocking, search_page};
 
@@ -293,7 +293,7 @@ mod support_tests {
     #[test]
     fn blocking_pool_maps_a_panic_to_a_path_free_internal_error() {
         let outcome =
-            tauri::async_runtime::block_on(run_core_blocking(|| -> iw_core::Result<()> {
+            tauri::async_runtime::block_on(run_core_blocking(|| -> inflow_core::Result<()> {
                 panic!("local path C:\\Users\\private\\secret.db")
             }));
         let error = outcome.expect_err("a panic is reported as an internal error");

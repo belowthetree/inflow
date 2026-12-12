@@ -224,7 +224,7 @@ export function resolvePresenterKind(input: {
   return "note";
 }
 
-/** 压缩展示本机路径尾部（例如 `E:\Project\InfoWorld` → `…\Project\InfoWorld`）。 */
+/** 压缩展示本机路径尾部（例如 `E:\Project\InfoWorld` → `…\Project\信息流`）。 */
 export function formatPathTail(rawPath?: string | null): string | null {
   if (!rawPath) return null;
   const trimmed = rawPath.trim();

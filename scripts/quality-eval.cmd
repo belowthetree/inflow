@@ -86,7 +86,7 @@ set "INFOWORLD_QUALITY_PROVIDER=scripted"
 
 :run
 pushd "%REPO_ROOT%"
-cargo test -p iw-core --test quality_eval -- --ignored --nocapture
+cargo test -p inflow-core --test quality_eval -- --ignored --nocapture
 set "STATUS=%errorlevel%"
 popd
 if not "%STATUS%"=="0" goto failed

@@ -90,7 +90,7 @@ describe("FloatingBall 桌面浮窗", () => {
 
     render(<FloatingBall bridge={bridge} />);
     await user.click(
-      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+      screen.getByRole("button", { name: "打开信息流主窗口" }),
     );
 
     expect(onOpenMainWindow).toHaveBeenCalledTimes(1);
@@ -120,7 +120,7 @@ describe("FloatingBall 桌面浮窗", () => {
   it("按下时收紧、松开后恢复", async () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
-    const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
+    const ball = screen.getByRole("button", { name: "打开信息流主窗口" });
 
     expect(container.querySelector(".floating-ball")).toBe(ball);
     expect(ball).not.toHaveClass("is-pulled");
@@ -135,7 +135,7 @@ describe("FloatingBall 桌面浮窗", () => {
   it("鼠标悬浮时两片张开，移开后合并", () => {
     const bridge = new MockDesktopBridge({ seed: false });
     const { container } = render(<FloatingBall bridge={bridge} />);
-    const ball = screen.getByRole("button", { name: "打开 InfoWorld 主窗口" });
+    const ball = screen.getByRole("button", { name: "打开信息流主窗口" });
     const mark = container.querySelector(".floating-mark");
 
     expect(ball).not.toHaveClass("is-hover");
@@ -170,7 +170,7 @@ describe("FloatingBall 桌面浮窗", () => {
 
     expect(mark).toHaveClass("is-open");
     expect(
-      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+      screen.getByRole("button", { name: "打开信息流主窗口" }),
     ).toHaveClass("is-drop-target");
     expect(screen.getByText("松开收入")).toBeInTheDocument();
 
@@ -200,7 +200,7 @@ describe("FloatingBall 桌面浮窗", () => {
     });
     expect(screen.getByText("松开收入")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "打开 InfoWorld 主窗口" }),
+      screen.getByRole("button", { name: "打开信息流主窗口" }),
     ).toHaveClass("is-drop-target");
 
     await act(async () => {

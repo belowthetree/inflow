@@ -2,19 +2,19 @@
 //! entry browsing and feedback.
 //!
 //! Every command is exactly one blocking `IwCore` facade call and returns the
-//! generated `iw-core` DTO. The two token-bearing inputs never echo their token:
+//! generated `inflow-core` DTO. The two token-bearing inputs never echo their token:
 //! the one-time token is only returned to the caller by
 //! `memory_request_confirmation`, is bound to the operation it authorises, and
 //! is never written to a log, an error detail or an audit row here.
 
 use std::sync::Arc;
 
-use iw_core::dto::{
+use inflow_core::dto::{
     MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
     MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
     MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView,
 };
-use iw_core::{IwCore, IwError};
+use inflow_core::{IwCore, IwError};
 use tauri::State;
 
 use crate::support::run_core_blocking;

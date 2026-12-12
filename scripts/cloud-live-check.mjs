@@ -5,7 +5,7 @@
  * The setup example copies non-secret provider configuration from a scratch
  * clone and creates a fresh vault containing only the synthetic fixture below.
  * This script never opens or modifies the real source vault. All model work is
- * performed by the real `infoworld process` CLI; MCP verifies settings/details,
+ * performed by the real `inflow process` CLI; MCP verifies settings/details,
  * captures one note, and performs an explicit LLM answer.
  *
  * The persisted report contains identifiers, statuses and counts only—not API
@@ -26,7 +26,7 @@ function parseArgs(argv) {
     const value = argv[index + 1];
     if (!key?.startsWith("--") || !value) {
       throw new Error(
-        "usage: node scripts/cloud-live-check.mjs --binary <infoworld> --setup <cloud_live_setup> --source-data-dir <DIR> --work-dir <NEW DIR> [--reasoning-effort <auto|low|medium|high|max>]",
+        "usage: node scripts/cloud-live-check.mjs --binary <inflow> --setup <cloud_live_setup> --source-data-dir <DIR> --work-dir <NEW DIR> [--reasoning-effort <auto|low|medium|high|max>]",
       );
     }
     result[key.slice(2)] = value;

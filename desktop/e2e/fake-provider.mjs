@@ -252,7 +252,7 @@ export function startFakeProvider({ port = 0 } = {}) {
         if (request.method === "GET" && url.pathname === "/v1/models") {
           json(response, 200, {
             object: "list",
-            data: [{ id: "e2e-fake-classifier", object: "model", owned_by: "infoworld-e2e" }],
+            data: [{ id: "e2e-fake-classifier", object: "model", owned_by: "inflow-e2e" }],
           });
           return;
         }

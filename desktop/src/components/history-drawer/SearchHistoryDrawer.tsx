@@ -131,7 +131,7 @@ export function SearchHistoryDrawer({
               </span>
               {open ? (
                 <span className="brand-copy">
-                  <span className="brand-title">InfoWorld</span>
+                  <span className="brand-title">信息流</span>
                   <span className="brand-subtitle">本地优先 · 搜索工作台</span>
                 </span>
               ) : null}

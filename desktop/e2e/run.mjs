@@ -1,7 +1,7 @@
 // WebView E2E orchestration (T0.3).
 //
 //   1. start the scripted OpenAI-compatible provider on an ephemeral port;
-//   2. run `crates/iw-core/examples/e2e_seed.rs` against a temp data directory
+//   2. run `crates/inflow-core/examples/e2e_seed.rs` against a temp data directory
 //      with that provider (fixture → captures → one worker pass);
 //   3. start the Vite dev server (the debug Tauri build loads `devUrl`) unless
 //      one already answers on 127.0.0.1:1420;
@@ -53,7 +53,7 @@ const APPLY_SCENARIOS = [
 const CDP_PORT = Number(process.env.INFOWORLD_E2E_CDP_PORT ?? "9333");
 const APP_PATH =
   process.env.INFOWORLD_E2E_APP ??
-  path.join(REPO_ROOT, "desktop", "src-tauri", "target", "debug", "infoworld-desktop.exe");
+  path.join(REPO_ROOT, "desktop", "src-tauri", "target", "debug", "inflow-desktop.exe");
 const DATA_DIR_ENV = process.env.INFOWORLD_DATA_DIR;
 const DATA_DIR = DATA_DIR_ENV ? path.resolve(DATA_DIR_ENV) : path.join(OUT_DIR, "data");
 const KEEP_DATA = process.env.INFOWORLD_E2E_KEEP_DATA === "1";
@@ -299,10 +299,10 @@ async function runSeed(providerBaseUrl) {
     "--fixture",
     FIXTURE_PATH,
   ];
-  log(`运行 seed：${SEED_BIN ? SEED_BIN : "cargo run -p iw-core --example e2e_seed"} ${args.join(" ")}`);
+  log(`运行 seed：${SEED_BIN ? SEED_BIN : "cargo run -p inflow-core --example e2e_seed"} ${args.join(" ")}`);
   const result = SEED_BIN
     ? await run(SEED_BIN, args)
-    : await run("cargo", ["run", "--quiet", "-p", "iw-core", "--example", "e2e_seed", "--", ...args]);
+    : await run("cargo", ["run", "--quiet", "-p", "inflow-core", "--example", "e2e_seed", "--", ...args]);
 
   if (result.code !== 0) {
     throw new Error(

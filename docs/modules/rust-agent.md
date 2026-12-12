@@ -1,11 +1,11 @@
-# Rust Agent 编排与流式（M5 `iw-agent`）
+# Rust Agent 编排与流式（M5 `inflow-agent`）
 
-> 覆盖代码：`crates/iw-agent/`
+> 覆盖代码：`crates/inflow-agent/`
 > 状态：**已交付；2026-12-10 搜索结构瘦身、多模态图片读取与语义化呈现 v2**（`ui_present` 语义化 v2、`info_folder_entries`/`info_view_image`、外带 `ImageAttachment` 多模态窗口与自动纯文本降级，下线 `ui_render_widget`）。桌面/CLI/MCP 已接入。
 
 ## 职责与边界
 
-`iw-agent` 负责工具注册/权限/确认/审计、确定性计划、模型有界循环、流式运行与会话历史。依赖 `iw-domain`、`iw-storage`、`iw-rag`，通过 `InfoPort`/`MemoryReadPort` 调用 core；不反向依赖 IwCore 或桌面。
+`inflow-agent` 负责工具注册/权限/确认/审计、确定性计划、模型有界循环、流式运行与会话历史。依赖 `inflow-domain`、`inflow-storage`、`inflow-rag`，通过 `InfoPort`/`MemoryReadPort` 调用 core；不反向依赖 IwCore 或桌面。
 
 ## 关键文件
 
@@ -60,7 +60,7 @@ T0 冻结风险、运行状态、模式、事件、ToolSpec、AgentPolicy、Tool
 
 ### core 组合（M5 T5）
 
-- `iw-core` 新增 path 依赖与私有 `agent` 模块：`CoreInfoPort` 实现 `InfoPort`，检索/问答复用 core RAG，`capture_text` 复用 core 收入用例，`update_item` 用存储层 revision guard；2026-12-04 起另实现 `list_categories`/`narratives_for_item`/`relations_for_item`/`semantic_entity_search` 四个只读端口（与 `IwCore` 公开方法共用同一自由函数），`AgentRuntime::new` 增参 embedding 模型根目录；记忆只读端口由 M6 的 `MemoryReadPort` 提供。
+- `inflow-core` 新增 path 依赖与私有 `agent` 模块：`CoreInfoPort` 实现 `InfoPort`，检索/问答复用 core RAG，`capture_text` 复用 core 收入用例，`update_item` 用存储层 revision guard；2026-12-04 起另实现 `list_categories`/`narratives_for_item`/`relations_for_item`/`semantic_entity_search` 四个只读端口（与 `IwCore` 公开方法共用同一自由函数），`AgentRuntime::new` 增参 embedding 模型根目录；记忆只读端口由 M6 的 `MemoryReadPort` 提供。
 - `AgentRuntime` 构造真实 `AgentService`+`AgentAuditStore`+`AgentRunRegistry`，provider 由持久化 `rag_settings` 与 `SecretFile` 独立密钥解析；默认只读，仅 `confirmed_tools` 含 `info_capture`/`info_update` 时构造写入版 service。
 - facade：`agent_ask`、`agent_start`/`agent_events`/`agent_cancel`、`agent_audit`、`list_agent_sessions`/`get_agent_session`、`shutdown`。`agent_start` 先单事务写用户消息再起 worker；worker 事件按序追加、终态历史 best-effort 后 `registry.finish`；facade result 补 `mode`/`citations`（不改 `AgentRunResult`），未知 run/会话分别 `agent_run_not_found`/`agent_session_not_found`。
 - 历史/运行不进入 item 检索；`agent_ask` 不写历史；`shutdown`/`Drop` 取消并等待在飞运行。
@@ -79,33 +79,35 @@ registry/审计、引擎、info 工具、运行注册表、历史与 core 组合
 
 ## 测试
 
-- 内联 **30**；registry 28、audit 14、engine 36、tools 55、service 25、runs 24、history 22。`iw-agent` 合计 **234 passed / 0 failed / 0 ignored**；运行/历史/引擎/工具/服务定向均通过。
-- core 组合（`iw-core` 侧）：`tests/agent.rs` **12** + `src/agent.rs` 内联 agent 用例 **12**；覆盖真库离线 Agent/流式/历史/取消/写确认/冲突/关闭门禁、语义层端口与工具结果回传模型、多轮历史与记忆摘要注入。全仓 **1789 passed / 0 failed / 4 ignored**（2026-12-04）。
+- 内联 **30**；registry 28、audit 14、engine 36、tools 55、service 25、runs 24、history 22。`inflow-agent` 合计 **234 passed / 0 failed / 0 ignored**；运行/历史/引擎/工具/服务定向均通过。
+- core 组合（`inflow-core` 侧）：`tests/agent.rs` **12** + `src/agent.rs` 内联 agent 用例 **12**；覆盖真库离线 Agent/流式/历史/取消/写确认/冲突/关闭门禁、语义层端口与工具结果回传模型、多轮历史与记忆摘要注入。全仓 **1789 passed / 0 failed / 4 ignored**（2026-12-04）。
 - M5 旧 Python `test_agent_*` 共 **173 个测试函数 / 参数化 249 passed**；桌面 Rust **59 passed / 1 ignored**，前端 **86 passed** 与 typecheck。真实 Channel/远端未验证。
 
 ## 变更记录
 
+- 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-agent` 改为 `inflow-agent`（包名、lib 名 `inflow_agent`、目录名与全部引用）。涉及 `crates/inflow-agent/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
+
 - 2026-12-10（搜索格式优化、多模态图片理解与下线 `ui_render_widget`）：
   1. 搜索结构收敛与文件夹/视觉增强：`tools.rs` 对 `info_search` 按 `item_id` 去重合并多路命中信号（`match{fts_rank, vector_rank, vector_similarity}`），移除 `document_id`/`chunk_id`/空值，统一 `kind` 与安全 `source` 标签，附带文件夹摘要/`matched_children`（≤3）及轻量 `previews` 句柄（远端提供商自动遮蔽 `local_only`/`private` 为 `preview_unavailable_reason`），按结果数自适应 snippet 上限（360/220/140）并将总载荷控制于 `5,500` 字符内；`info_get` 支持 `offset`/`max_chars` 分页及 `folder`/`previews`；新增只读工具 `info_folder_entries` 浏览文件夹子项。
   2. 多模态图片理解与自动降级：新增只读工具 `info_view_image`（`detail=low/high`）返回外带 `ImageAttachment`（经 `ToolRegistry` 限流与审计剥离，绝不写入 `agent_audit`、历史库或 `AgentRunResult`）；仅在 `!provider.supports_vision()` 时隐藏 `info_view_image`；`AgentEngine` 在全部 `role=tool` 消息之后注入单条临时 `role=user` 多模态消息，单轮滑窗折叠并在结束前清除，单次运行最多 4 张图 / 1 张 `high`，且遇到模型不支持发图报错时自动降级为纯文本重试。
-  3. 呈现语义化 v2：`ui_present` 升级为 `title/summary/layout_hint/items/sections/followups`（支持 `display_hint` 与 `folder_entry_ids`/`expand_children`），由应用端决定具体展示形式；移除 `ui_render_widget` 与 `PresentationPort::validate_widget`。验证：`cargo test -p iw-agent` 全部通过。
+  3. 呈现语义化 v2：`ui_present` 升级为 `title/summary/layout_hint/items/sections/followups`（支持 `display_hint` 与 `folder_entry_ids`/`expand_children`），由应用端决定具体展示形式；移除 `ui_render_widget` 与 `PresentationPort::validate_widget`。验证：`cargo test -p inflow-agent` 全部通过。
 
-- 2026-12-05（Search-First 改版）：扩展双轨富呈现能力——`contracts.rs` 新增 `EventType::Presentation`、`AgentEvent.presentation: Option<Value>` 与 `PresentationPort` trait（`validate_presentation` / `validate_widget`）；`tools.rs` 新增 `UI_PRESENT_SCOPE = "ui:present"` 与 `register_presentation_tools(registry, port, allow_widgets)` 注册只读工具 `ui_present` 与可选 `ui_render_widget`；`engine.rs` 在两工具成功返回 `presentation` 对象时发出 `AgentEvent::presentation`；`runs.rs` 规范化保留 `presentation` 事件；`service.rs` 新增 `AgentService::attach_presentation`；`history.rs` 扩展 `AgentSessionMessage` / `AgentMessageFields` / `AgentTurn` 读写 `agent_messages.presentation_json`（仅在 `Some` 时写入 JSON 保持旧线格式兼容）。涉及 `crates/iw-agent/src/{contracts,runs,engine,tools,service,history,lib}.rs`、`crates/iw-agent/tests/runs.rs`；验证（Linux 离线）：`cargo test -p iw-agent --offline` **234 passed / 0 failed**。
+- 2026-12-05（Search-First 改版）：扩展双轨富呈现能力——`contracts.rs` 新增 `EventType::Presentation`、`AgentEvent.presentation: Option<Value>` 与 `PresentationPort` trait（`validate_presentation` / `validate_widget`）；`tools.rs` 新增 `UI_PRESENT_SCOPE = "ui:present"` 与 `register_presentation_tools(registry, port, allow_widgets)` 注册只读工具 `ui_present` 与可选 `ui_render_widget`；`engine.rs` 在两工具成功返回 `presentation` 对象时发出 `AgentEvent::presentation`；`runs.rs` 规范化保留 `presentation` 事件；`service.rs` 新增 `AgentService::attach_presentation`；`history.rs` 扩展 `AgentSessionMessage` / `AgentMessageFields` / `AgentTurn` 读写 `agent_messages.presentation_json`（仅在 `Some` 时写入 JSON 保持旧线格式兼容）。涉及 `crates/inflow-agent/src/{contracts,runs,engine,tools,service,history,lib}.rs`、`crates/inflow-agent/tests/runs.rs`；验证（Linux 离线）：`cargo test -p inflow-agent --offline` **234 passed / 0 failed**。
 
-- 2026-12-04（M5 T5.3a）：`MemoryReadPort` 新增 `demands(windows, limit)`（audience 固定 `"local"`，空 windows 用内存层默认 7/30/90），`find` / `read` 签名与行为不变；`tests/{service,tools}.rs` 的假端口补该方法（记录窗口与 limit、返回空 demand 集）并加用例锁住「demands 不改变 find/read 行为」。涉及 `crates/iw-agent/src/contracts.rs`、`tests/{service,tools}.rs`；验证：`cargo test -p iw-agent` **234 passed**（service 25、tools 55）、`cargo clippy -p iw-agent --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 通过。
+- 2026-12-04（M5 T5.3a）：`MemoryReadPort` 新增 `demands(windows, limit)`（audience 固定 `"local"`，空 windows 用内存层默认 7/30/90），`find` / `read` 签名与行为不变；`tests/{service,tools}.rs` 的假端口补该方法（记录窗口与 limit、返回空 demand 集）并加用例锁住「demands 不改变 find/read 行为」。涉及 `crates/inflow-agent/src/contracts.rs`、`tests/{service,tools}.rs`；验证：`cargo test -p inflow-agent` **234 passed**（service 25、tools 55）、`cargo clippy -p inflow-agent --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 通过。
 
-- 2026-12-04（M5 T5.2）：agent 写记忆工具。新增 `MemoryWritePort`（`lib.rs` 导出）与 `MEMORY_WRITE_SCOPE = "memory:write"`；`build_info_tools` 增 `memory_write` 参数（有 port 即注册，注册不等于授权），注册 `memory_upsert` / `memory_feedback`（均 `Risk::HighWrite`、`require_confirmation`，审计白名单分别 `{kind, intent}` / `{entry_id, action, expected_revision}`，不含 title / content，错误 details 复用 `MEMORY_AUDIT_DETAILS`）；`AgentService::new` 增 `memory_write` 参数并授予 `memory:write` scope。涉及 `crates/iw-agent/src/{contracts,lib,tools,service}.rs`、`tests/{tools,service}.rs`（+6 tools、+1 service）；验证：`cargo test -p iw-agent` **232 passed**、clippy `-D warnings` 与 `cargo fmt --all -- --check` 通过。
+- 2026-12-04（M5 T5.2）：agent 写记忆工具。新增 `MemoryWritePort`（`lib.rs` 导出）与 `MEMORY_WRITE_SCOPE = "memory:write"`；`build_info_tools` 增 `memory_write` 参数（有 port 即注册，注册不等于授权），注册 `memory_upsert` / `memory_feedback`（均 `Risk::HighWrite`、`require_confirmation`，审计白名单分别 `{kind, intent}` / `{entry_id, action, expected_revision}`，不含 title / content，错误 details 复用 `MEMORY_AUDIT_DETAILS`）；`AgentService::new` 增 `memory_write` 参数并授予 `memory:write` scope。涉及 `crates/inflow-agent/src/{contracts,lib,tools,service}.rs`、`tests/{tools,service}.rs`（+6 tools、+1 service）；验证：`cargo test -p inflow-agent` **232 passed**、clippy `-D warnings` 与 `cargo fmt --all -- --check` 通过。
 
-- 2026-12-04（M4 T4.3c）：`info_search` 增加实体扩展——可选 `expand_entities`（默认 `true`），用 `info_entity_search` 找分类 / 标签（score ≥ 0.5、每 kind 至多 2 个），各跑一次过滤检索后按 rank 交错去重合并、基线补齐；调用方已过滤的 kind 跳过，`fts` 模式不扩展；任何失败回退基线并在 `expansion.error` 给稳定错误码。输出新增 `expansion{requested, labels, searches, error}`。涉及 `crates/iw-agent/src/tools.rs`、`tests/tools.rs`（+8 用例）；验证：`cargo test -p iw-agent` **225 passed**、`cargo clippy -p iw-agent --all-targets -- -D warnings` 与 `cargo fmt -p iw-agent -- --check` 通过。
-- 2026-12-04（M2 T2.1/T2.2）：多轮历史与记忆摘要——引擎加 `AgentRunOptions.history` 与三个预算常量、消息序列 `[system, ...history, user]`、系统提示声明历史仅为上下文；`AgentServiceOptions` 加 `history` 与 `system_prompt`（只走 LLM 路径）；`history.rs` 加 `recent_messages`。涉及 `crates/iw-agent/src/{engine,service,history}.rs`、`tests/{engine,service}.rs`；验证：`cargo test -p iw-agent` **217 passed**、`history_never_enters_retrieval_or_vector_tables` 保持通过、clippy `-D warnings` 与 fmt 通过。
-- 2026-12-04（M1 T1.1）：语义层接入 agent——`InfoPort` 新增 `list_categories`/`narratives_for_item`/`relations_for_item`/`semantic_entity_search`；新增 4 个只读工具 `info_categories`/`info_narratives_for_item`/`info_relations_for_item`/`info_entity_search`；`info_search` 加时间过滤与命中 `updated_at`，`info_get` 合并 `narratives`/`related`；默认系统提示追加语义层指引。涉及 `crates/iw-agent/src/{contracts,tools,engine}.rs`、`tests/{tools,service}.rs`；验证：`cargo test -p iw-agent` **204 passed**、`cargo clippy -p iw-agent --all-targets -- -D warnings` 与 `cargo fmt --all --check` 通过。
+- 2026-12-04（M4 T4.3c）：`info_search` 增加实体扩展——可选 `expand_entities`（默认 `true`），用 `info_entity_search` 找分类 / 标签（score ≥ 0.5、每 kind 至多 2 个），各跑一次过滤检索后按 rank 交错去重合并、基线补齐；调用方已过滤的 kind 跳过，`fts` 模式不扩展；任何失败回退基线并在 `expansion.error` 给稳定错误码。输出新增 `expansion{requested, labels, searches, error}`。涉及 `crates/inflow-agent/src/tools.rs`、`tests/tools.rs`（+8 用例）；验证：`cargo test -p inflow-agent` **225 passed**、`cargo clippy -p inflow-agent --all-targets -- -D warnings` 与 `cargo fmt -p inflow-agent -- --check` 通过。
+- 2026-12-04（M2 T2.1/T2.2）：多轮历史与记忆摘要——引擎加 `AgentRunOptions.history` 与三个预算常量、消息序列 `[system, ...history, user]`、系统提示声明历史仅为上下文；`AgentServiceOptions` 加 `history` 与 `system_prompt`（只走 LLM 路径）；`history.rs` 加 `recent_messages`。涉及 `crates/inflow-agent/src/{engine,service,history}.rs`、`tests/{engine,service}.rs`；验证：`cargo test -p inflow-agent` **217 passed**、`history_never_enters_retrieval_or_vector_tables` 保持通过、clippy `-D warnings` 与 fmt 通过。
+- 2026-12-04（M1 T1.1）：语义层接入 agent——`InfoPort` 新增 `list_categories`/`narratives_for_item`/`relations_for_item`/`semantic_entity_search`；新增 4 个只读工具 `info_categories`/`info_narratives_for_item`/`info_relations_for_item`/`info_entity_search`；`info_search` 加时间过滤与命中 `updated_at`，`info_get` 合并 `narratives`/`related`；默认系统提示追加语义层指引。涉及 `crates/inflow-agent/src/{contracts,tools,engine}.rs`、`tests/{tools,service}.rs`；验证：`cargo test -p inflow-agent` **204 passed**、`cargo clippy -p inflow-agent --all-targets -- -D warnings` 与 `cargo fmt --all --check` 通过。
 - 2026-11-29：M8 T1 更新接线状态：桌面/CLI/MCP 已在 M7 接入，桌面流式为 `agent_start` + `agent_events` 游标轮询；涉及 `docs/modules/rust-agent.md`；验证：全仓门禁见 round17。
 
 - 2026-11-29：M5 T6 完成覆盖审计与全量验收：Python Agent **249 passed**、workspace **1156 passed**、桌面 Rust **59 passed / 1 ignored**、前端 **86 passed**；方案/模块/round14 已更新。真实 Channel/远端未验证。
-- 2026-11-29：M5 T5 交付 core Agent 组合与流式 facade（`CoreInfoPort`/`AgentRuntime`/`agent_*`/历史/审计/关闭）；主代理补关闭后新运行 `service_closed` 门禁并移除 OS spawn 错误文本。验证：core **66 passed**、iw-agent **191 passed**、全仓 **1156 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过；真实 provider/桌面 Channel 未验证。
-- 2026-11-29：M5 T4 交付 AgentRunRegistry 与历史仓储；验证：runs **24**、history **22**、iw-agent **191**、全仓 **1141 passed**；core/真实桌面未验证。
-- 2026-11-29：M5 T3 交付真实 info/写/记忆工具与 AgentService auto/llm/deterministic、确定性计划、事件/取消与审计。验证：iw-agent **135 passed**、全仓 **1085 passed**；core/真实模型未验证。
-- 2026-11-29：M5 T2 交付 AgentEngine 有界循环、流式事件与取消/错误语义；验证：engine **27 passed**、iw-agent **83 passed**、全仓 **1033 passed**；真实模型与桌面未验证。
-- 2026-11-29：M5 T1 交付 ToolRegistry、权限/确认/参数子集、输出限流与 AgentAuditStore；工具结果码与 IwError 分层保持明确。验证：iw-agent **53 passed**、全仓 **1003 passed**，rustfmt/clippy 通过；引擎/core 未交付。
+- 2026-11-29：M5 T5 交付 core Agent 组合与流式 facade（`CoreInfoPort`/`AgentRuntime`/`agent_*`/历史/审计/关闭）；主代理补关闭后新运行 `service_closed` 门禁并移除 OS spawn 错误文本。验证：core **66 passed**、inflow-agent **191 passed**、全仓 **1156 passed / 0 failed / 0 ignored**，rustfmt/clippy 通过；真实 provider/桌面 Channel 未验证。
+- 2026-11-29：M5 T4 交付 AgentRunRegistry 与历史仓储；验证：runs **24**、history **22**、inflow-agent **191**、全仓 **1141 passed**；core/真实桌面未验证。
+- 2026-11-29：M5 T3 交付真实 info/写/记忆工具与 AgentService auto/llm/deterministic、确定性计划、事件/取消与审计。验证：inflow-agent **135 passed**、全仓 **1085 passed**；core/真实模型未验证。
+- 2026-11-29：M5 T2 交付 AgentEngine 有界循环、流式事件与取消/错误语义；验证：engine **27 passed**、inflow-agent **83 passed**、全仓 **1033 passed**；真实模型与桌面未验证。
+- 2026-11-29：M5 T1 交付 ToolRegistry、权限/确认/参数子集、输出限流与 AgentAuditStore；工具结果码与 IwError 分层保持明确。验证：inflow-agent **53 passed**、全仓 **1003 passed**，rustfmt/clippy 通过；引擎/core 未交付。
 
-- 2026-11-29：M5 T0 建立 crate，修正 Risk 排序派生、ToolOutcome 的 IwError 相等性和 AgentMode 默认派生；验证：`scripts\check.cmd -Package iw-agent` → **2 passed**，全仓 `scripts\check.cmd` → **952 passed**；仅契约交付。
+- 2026-11-29：M5 T0 建立 crate，修正 Risk 排序派生、ToolOutcome 的 IwError 相等性和 AgentMode 默认派生；验证：`scripts\check.cmd -Package inflow-agent` → **2 passed**，全仓 `scripts\check.cmd` → **952 passed**；仅契约交付。

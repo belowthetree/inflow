@@ -1,7 +1,7 @@
 //! Tauri build script.
 //!
 //! The release installer carries real native inputs staged by
-//! `scripts/prepare-tauri-bundle.ps1` (plan §16.2/§16.3): the `infoworld`
+//! `scripts/prepare-tauri-bundle.ps1` (plan §16.2/§16.3): the `inflow`
 //! CLI/MCP sidecar, the optional `whisper-cli` sidecar and `pdfium.dll`.
 //! Tauri validates and copies `bundle.externalBin`/`bundle.resources` on every
 //! profile, which would make `cargo test`/`cargo build` fail on a checkout that
@@ -15,7 +15,7 @@ use std::path::Path;
 fn bundle_inputs_are_staged() -> bool {
     let target = std::env::var("TARGET").unwrap_or_default();
     [
-        format!("binaries/infoworld-{target}.exe"),
+        format!("binaries/inflow-{target}.exe"),
         format!("binaries/whisper-cli-{target}.exe"),
         "binaries/pdfium.dll".to_owned(),
         "binaries/DirectML.dll".to_owned(),

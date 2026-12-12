@@ -100,7 +100,7 @@ import type {
 } from "./types";
 
 /**
- * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`iw-core`）。
+ * Tauri IPC 桥接：直接连接进程内嵌入式 Rust 核心（`inflow-core`）。
  *
  * 全部 68 个数据命令（收入、列表/搜索/分类计数/叙事分页与详情、关联条目、
  * 混合检索与实体语义检索、搜索历史抽屉、条目纠错、任务中心与任务详情、Agent 问答/流式/历史、
@@ -120,7 +120,7 @@ export class TauriDesktopBridge implements DesktopBridge {
     storage: "local-core",
     persistence: true,
     description:
-      "由进程内嵌入式 Rust 核心（iw-core）直接读写本机数据目录；全部数据命令与后台 Worker 都在本机进程内执行，不启动 Python sidecar、不读取命名管道。",
+      "由进程内嵌入式 Rust 核心（inflow-core）直接读写本机数据目录；全部数据命令与后台 Worker 都在本机进程内执行，不启动 Python sidecar、不读取命名管道。",
   };
 
   async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {

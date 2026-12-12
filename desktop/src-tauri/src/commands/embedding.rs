@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{
+use inflow_core::dto::{
     EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelsStatus, EmbeddingPage,
     EmbeddingRebuildProgress, EmbeddingSettingsInput, EmbeddingVectorStatus,
 };
-use iw_core::{IwCore, IwError};
+use inflow_core::{IwCore, IwError};
 use serde_json::Value;
 use tauri::State;
 

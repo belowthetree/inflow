@@ -5,13 +5,13 @@ import type { WhisperModelProfileInfo } from "./WhisperModelProfileInfo";
 /**
  * Read-only whisper model and ASR availability summary for the settings page.
  *
- * `available` mirrors the real `iw-parsing` ASR status: a missing model file,
+ * `available` mirrors the real `inflow-parsing` ASR status: a missing model file,
  * a missing `whisper-cli` binary or `asr_engine = off` all read as `false`.
  * `detail` is safe diagnostic text (it never contains a path or command).
  */
 export type WhisperModelStatus = { 
 /**
- * Engine reported by `iw-parsing` (for example `whisper-cli` or `null`).
+ * Engine reported by `inflow-parsing` (for example `whisper-cli` or `null`).
  */
 engine: string, 
 /**

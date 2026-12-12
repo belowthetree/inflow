@@ -490,7 +490,7 @@ export interface DesktopBridge {
  *
  * - 桥接自身产生的传输码：`invalid_input | ipc_error | core_unavailable |
  *   not_found | unauthorized | core_error`；
- * - 嵌入式核心（`iw-core` / `iw-domain`）返回的稳定领域码：例如
+ * - 嵌入式核心（`inflow-core` / `inflow-domain`）返回的稳定领域码：例如
  *   `validation_error`、`unsupported_operation`、`secret_not_supported`，
  *   以及后续核心新增的稳定码。
  *

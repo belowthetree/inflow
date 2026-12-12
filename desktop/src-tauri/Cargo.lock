@@ -2171,17 +2171,181 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
-name = "infoworld-desktop"
+name = "inflow-agent"
 version = "0.1.0"
 dependencies = [
- "iw-core",
- "iw-testkit",
+ "chrono",
+ "inflow-domain",
+ "inflow-rag",
+ "inflow-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "inflow-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "image",
+ "inflow-agent",
+ "inflow-domain",
+ "inflow-jobs",
+ "inflow-memory",
+ "inflow-parsing",
+ "inflow-pipeline",
+ "inflow-rag",
+ "inflow-storage",
+ "notify",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ts-rs",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "inflow-desktop"
+version = "0.1.0"
+dependencies = [
+ "inflow-core",
+ "inflow-testkit",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "windows",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "inflow-domain"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ts-rs",
+ "uuid",
+]
+
+[[package]]
+name = "inflow-jobs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "inflow-domain",
+ "inflow-storage",
+ "rusqlite",
+ "uuid",
+]
+
+[[package]]
+name = "inflow-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "inflow-domain",
+ "inflow-jobs",
+ "inflow-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
+name = "inflow-parsing"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "calamine",
+ "chrono",
+ "docx-rs",
+ "encoding_rs",
+ "fbx-rs",
+ "glam",
+ "gltf",
+ "image",
+ "inflow-domain",
+ "inflow-jobs",
+ "inflow-storage",
+ "pdfium-render",
+ "quick-xml 0.42.0",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "stl_io",
+ "tempfile",
+ "tobj",
+ "uuid",
+ "windows",
+ "zip 9.9.0",
+]
+
+[[package]]
+name = "inflow-pipeline"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "inflow-domain",
+ "inflow-jobs",
+ "inflow-rag",
+ "inflow-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
+name = "inflow-rag"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "chrono",
+ "fastembed",
+ "inflow-domain",
+ "inflow-jobs",
+ "inflow-storage",
+ "ort",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "inflow-storage"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "inflow-domain",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "inflow-testkit"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -2233,170 +2397,6 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
-
-[[package]]
-name = "iw-agent"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "iw-domain",
- "iw-rag",
- "iw-storage",
- "rusqlite",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "iw-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "image",
- "iw-agent",
- "iw-domain",
- "iw-jobs",
- "iw-memory",
- "iw-parsing",
- "iw-pipeline",
- "iw-rag",
- "iw-storage",
- "notify",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "ts-rs",
- "uuid",
- "windows",
-]
-
-[[package]]
-name = "iw-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "ts-rs",
- "uuid",
-]
-
-[[package]]
-name = "iw-jobs"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "iw-domain",
- "iw-storage",
- "rusqlite",
- "uuid",
-]
-
-[[package]]
-name = "iw-memory"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "iw-domain",
- "iw-jobs",
- "iw-storage",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
-]
-
-[[package]]
-name = "iw-parsing"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "calamine",
- "chrono",
- "docx-rs",
- "encoding_rs",
- "fbx-rs",
- "glam",
- "gltf",
- "image",
- "iw-domain",
- "iw-jobs",
- "iw-storage",
- "pdfium-render",
- "quick-xml 0.42.0",
- "scraper",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "stl_io",
- "tempfile",
- "tobj",
- "uuid",
- "windows",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "iw-pipeline"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "iw-domain",
- "iw-jobs",
- "iw-rag",
- "iw-storage",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
-]
-
-[[package]]
-name = "iw-rag"
-version = "0.1.0"
-dependencies = [
- "blake2",
- "chrono",
- "fastembed",
- "iw-domain",
- "iw-jobs",
- "iw-storage",
- "ort",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "iw-storage"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "iw-domain",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
- "windows",
-]
-
-[[package]]
-name = "iw-testkit"
-version = "0.1.0"
-dependencies = [
- "tempfile",
-]
 
 [[package]]
 name = "javascriptcore-rs"

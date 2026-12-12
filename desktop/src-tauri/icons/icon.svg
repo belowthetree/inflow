@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- InfoWorld 应用图标母版：两片重叠的面片——前片是左下角的蓝色方片，后片是右上的白色竖版长片（文件）。与 desktop/src/components/BrandMark.tsx 同一套几何。 -->
+  <!-- 信息流应用图标母版：两片重叠的面片——前片是左下角的蓝色方片，后片是右上的白色竖版长片（文件）。与 desktop/src/components/BrandMark.tsx 同一套几何。 -->
   <rect width="1024" height="1024" rx="232" fill="#0F172A" />
   <rect x="408" y="228" width="384" height="544" rx="36" fill="#FFFFFF" />
   <rect x="232" y="396" width="400" height="400" rx="48" fill="#4285F4" />

@@ -1,13 +1,13 @@
-# Rust 后台任务（M2 `iw-jobs`）
+# Rust 后台任务（M2 `inflow-jobs`）
 
-> 覆盖代码：`crates/iw-jobs/`
+> 覆盖代码：`crates/inflow-jobs/`
 > 状态：**M2 队列已交付；2026-12-08 落地事件驱动唤醒与节能执行钩子**（`WorkerWakeup` + `JobExecutionHook` + 30s 自适应空闲休眠，消除 500ms 空闲轮询）。core 每 pass 注册全部七类 handler；流水线工序的独立结果/日志见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
-`iw-jobs` 提供持久化后台任务底座：幂等入队、原子领取、优先级、重试退避、取消、进度、租约恢复、通用 handler、worker 线程池和跨进程单 worker 锁。
+`inflow-jobs` 提供持久化后台任务底座：幂等入队、原子领取、优先级、重试退避、取消、进度、租约恢复、通用 handler、worker 线程池和跨进程单 worker 锁。
 
-- 依赖方向：`iw-domain ← iw-storage ← iw-jobs`。真实 handler 由后续 crate 实现并由 `iw-core` 注册，`iw-jobs` 不依赖 parsing/rag/memory。
+- 依赖方向：`inflow-domain ← inflow-storage ← inflow-jobs`。真实 handler 由后续 crate 实现并由 `inflow-core` 注册，`inflow-jobs` 不依赖 parsing/rag/memory。
 - 任务表沿用 schema v1 已有的 20 列，不增加 payload/result JSON；schema v2 只新增 `locks`。
 - 任务只保存 subject、revision、幂等键、状态与截断错误，不保存正文或文件路径。没有 DAG、暂停、多 lane 或真实业务 handler。
 
@@ -88,15 +88,17 @@
 
 ## 变更记录
 
-- 2026-12-10（单条删除与全部清空任务）：`repository.rs` 新增 `delete_by_id(tx, job_id) -> Result<bool>` 与 `delete_all(tx) -> Result<u64>`，`queue.rs` 新增 `JobQueue::delete(job_id)`（未知返回 `job_not_found`）与 `JobQueue::clear_all()`，支持删除/清空全部六种状态（由外键 `ON DELETE CASCADE` 级联清理流水线表，在途 handler 提交前复核任务存在）。`tests/queue.rs` 新增 `delete_removes_single_job_across_statuses_and_rejects_missing` 与 `clear_all_deletes_every_status_and_persists_zero_counts`。涉及 `crates/iw-jobs/{src/{repository,queue}.rs,tests/queue.rs}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p iw-jobs --all-targets --locked -- -D warnings` 0 警告、`cargo test -p iw-jobs --locked` **74 passed / 0 failed / 0 ignored**（lib 7 + concurrent 3 + locks 14 + queue 33 + worker 17）。
+- 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-jobs` 改为 `inflow-jobs`（包名、lib 名 `inflow_jobs`、目录名与全部引用）。涉及 `crates/inflow-jobs/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 
-- 2026-12-08（事件驱动唤醒与节能执行钩子）：消除 `WorkerPool` 历史固定 500ms 空闲轮询。`repository.rs` / `queue.rs` 新增 `next_due_retry_at` 与 `peek_next_ready_priority`；`worker.rs` 将默认空闲上限改为 `DEFAULT_IDLE_POLL_CAP = 30s`、新增代数计数 `WorkerWakeup`（`Condvar` 即时唤醒，绝不漏唤醒）与 `JobExecutionHook`（`defer_before_claim` / `before_job` RAII 守卫 / `after_job`）及 `WorkerPool::start_with_hooks`，供 `iw-core` 接入 Win32 EcoQoS、前台让路与 `dirty_while_running` 回环；`tests/worker.rs` 新增 `event_driven_wakeup_executes_job_immediately_during_long_idle_sleep`。涉及 `crates/iw-jobs/{src/{repository,queue,worker,lib}.rs,tests/worker.rs}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-jobs --all-targets -- -D warnings` 0 警告、`cargo test -p iw-jobs` **72 passed / 0 failed**（lib 7 + concurrent 3 + locks 14 + queue 31 + worker 17）。
+- 2026-12-10（单条删除与全部清空任务）：`repository.rs` 新增 `delete_by_id(tx, job_id) -> Result<bool>` 与 `delete_all(tx) -> Result<u64>`，`queue.rs` 新增 `JobQueue::delete(job_id)`（未知返回 `job_not_found`）与 `JobQueue::clear_all()`，支持删除/清空全部六种状态（由外键 `ON DELETE CASCADE` 级联清理流水线表，在途 handler 提交前复核任务存在）。`tests/queue.rs` 新增 `delete_removes_single_job_across_statuses_and_rejects_missing` 与 `clear_all_deletes_every_status_and_persists_zero_counts`。涉及 `crates/inflow-jobs/{src/{repository,queue}.rs,tests/queue.rs}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-jobs --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-jobs --locked` **74 passed / 0 failed / 0 ignored**（lib 7 + concurrent 3 + locks 14 + queue 33 + worker 17）。
 
-- 2026-12-01：新增 `JobQueue::has_active_item_job(tx, item_id, job_type)`（queued/running/retry_wait），供 core 的云端默认迁移判断是否补跑 pipeline；不改变任务表结构或幂等语义。涉及 `crates/iw-jobs/src/queue.rs`、`tests/queue.rs`；验证：`iw-jobs` **31 passed**，全 workspace **1647 passed**。
-- 2026-11-30：新增 item 任务类型 `process_pipeline`，默认幂等键与 allowed 列表同步；core 注册真实 PipelineHandler，priority=-2 保证解析/嵌入优先。涉及 `crates/iw-domain/`、`crates/iw-jobs/src/queue.rs`、`crates/iw-core/`；验证：全 workspace **1605 passed**，流水线自身 **97 passed**。
+- 2026-12-08（事件驱动唤醒与节能执行钩子）：消除 `WorkerPool` 历史固定 500ms 空闲轮询。`repository.rs` / `queue.rs` 新增 `next_due_retry_at` 与 `peek_next_ready_priority`；`worker.rs` 将默认空闲上限改为 `DEFAULT_IDLE_POLL_CAP = 30s`、新增代数计数 `WorkerWakeup`（`Condvar` 即时唤醒，绝不漏唤醒）与 `JobExecutionHook`（`defer_before_claim` / `before_job` RAII 守卫 / `after_job`）及 `WorkerPool::start_with_hooks`，供 `inflow-core` 接入 Win32 EcoQoS、前台让路与 `dirty_while_running` 回环；`tests/worker.rs` 新增 `event_driven_wakeup_executes_job_immediately_during_long_idle_sleep`。涉及 `crates/inflow-jobs/{src/{repository,queue,worker,lib}.rs,tests/worker.rs}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p inflow-jobs --all-targets -- -D warnings` 0 警告、`cargo test -p inflow-jobs` **72 passed / 0 failed**（lib 7 + concurrent 3 + locks 14 + queue 31 + worker 17）。
+
+- 2026-12-01：新增 `JobQueue::has_active_item_job(tx, item_id, job_type)`（queued/running/retry_wait），供 core 的云端默认迁移判断是否补跑 pipeline；不改变任务表结构或幂等语义。涉及 `crates/inflow-jobs/src/queue.rs`、`tests/queue.rs`；验证：`inflow-jobs` **31 passed**，全 workspace **1647 passed**。
+- 2026-11-30：新增 item 任务类型 `process_pipeline`，默认幂等键与 allowed 列表同步；core 注册真实 PipelineHandler，priority=-2 保证解析/嵌入优先。涉及 `crates/inflow-domain/`、`crates/inflow-jobs/src/queue.rs`、`crates/inflow-core/`；验证：全 workspace **1605 passed**，流水线自身 **97 passed**。
 - 2026-11-29：记录「强杀后 5 分钟重启窗口」已知限制（进程锁按 UUID+300s 租约，不看 PID；强杀残留锁行导致重启报 `job_state_error`，到期自动回收）；仅文档更新，无代码改动；验证：本机默认数据目录实测强杀残留 → 到期后 fencing 1→2 接管、应用正常启动。
 - 2026-11-29：M6 core 每 pass 注册 bootstrap/rebuild/verify/cleanup，与 parse/embed 同 registry；维护使用 memory_global subject，不伪造 item UUID。验证：全仓 **1393 passed**、core **74 passed**。
 - 2026-11-29：M4 core 同时注册 parse/embed handler；embed 使用 `DERIVED_JOB_PRIORITY=-1` 防止同时间戳先于 parse，真实文件链路验证顺序与幂等。验证：全仓 **950 passed**，core RAG **14 passed**。
-- 2026-11-29：M4 T1 实现 `iw-rag::EmbedHandler`，含 guarded 写入、取消/revision 防护与重试分类；core 注册留 T7。验证：embed handler **9 passed**、全仓 **748 passed**。
-- 2026-11-29：M3 通过 `iw-parsing::ParseHandler`/`HandlerRegistry` 接入真实 parse_document，core 每 pass 构造 Worker；依赖方向仍为 jobs 不反依赖 parsing。验证：jobs **70 passed**、全仓 **711 passed**，取消/revision 竞争与设置重试通过。
-- 2026-11-28：M2 交付 `iw-jobs` 队列、条件状态机、事务内 enqueue、命名锁/fencing、通用 handler 与 WorkerPool；schema v2 新增 `locks`。涉及 `crates/iw-jobs/`、`crates/iw-storage/src/{schema,db}.rs`、`crates/iw-domain/src/error.rs`；验证：`scripts\check.cmd` → workspace **356 passed**，真实多进程与 kill 恢复通过。
+- 2026-11-29：M4 T1 实现 `inflow-rag::EmbedHandler`，含 guarded 写入、取消/revision 防护与重试分类；core 注册留 T7。验证：embed handler **9 passed**、全仓 **748 passed**。
+- 2026-11-29：M3 通过 `inflow-parsing::ParseHandler`/`HandlerRegistry` 接入真实 parse_document，core 每 pass 构造 Worker；依赖方向仍为 jobs 不反依赖 parsing。验证：jobs **70 passed**、全仓 **711 passed**，取消/revision 竞争与设置重试通过。
+- 2026-11-28：M2 交付 `inflow-jobs` 队列、条件状态机、事务内 enqueue、命名锁/fencing、通用 handler 与 WorkerPool；schema v2 新增 `locks`。涉及 `crates/inflow-jobs/`、`crates/inflow-storage/src/{schema,db}.rs`、`crates/inflow-domain/src/error.rs`；验证：`scripts\check.cmd` → workspace **356 passed**，真实多进程与 kill 恢复通过。

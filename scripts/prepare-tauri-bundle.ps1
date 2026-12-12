@@ -1,12 +1,12 @@
-﻿<#
+<#
 .SYNOPSIS
     Stages the real native inputs required by the Tauri Windows bundle.
 
 .DESCRIPTION
     Implements plan §16.2/§16.3 without fabricating missing resources:
 
-      * builds the `infoworld` CLI/MCP binary (crate `iw-cli`) in release mode
-        and copies it to `desktop/src-tauri/binaries/infoworld-<target>.exe`;
+      * builds the `inflow` CLI/MCP binary (crate `inflow-cli`) in release mode
+        and copies it to `desktop/src-tauri/binaries/inflow-<target>.exe`;
       * copies a real `pdfium.dll` (default: the x64 DLL from the repository
         pypdfium2 virtualenv) to `desktop/src-tauri/binaries/pdfium.dll`;
       * copies the DirectML runtime (`DirectML.dll`, version 1.15+) that the
@@ -185,25 +185,25 @@ if ($Target -ne $hostTuple) {
 
 $allowMissing = $AllowMissingWhisper -or ($env:IW_ALLOW_MISSING_WHISPER -eq "1")
 
-Write-Host "[1/5] 构建 release CLI/MCP 二进制 (iw-cli -> infoworld) ..." -ForegroundColor Cyan
+Write-Host "[1/5] 构建 release CLI/MCP 二进制 (inflow-cli -> inflow) ..." -ForegroundColor Cyan
 Push-Location $repoRoot
 try {
-    & $cargoPath build --release --package iw-cli --bin infoworld
+    & $cargoPath build --release --package inflow-cli --bin inflow
     if ($LASTEXITCODE -ne 0) {
-        throw "[错误] iw-cli release 构建失败 (exit $LASTEXITCODE)。"
+        throw "[错误] inflow-cli release 构建失败 (exit $LASTEXITCODE)。"
     }
 }
 finally {
     Pop-Location
 }
 
-$cliSource = Join-Path $repoRoot "target\release\infoworld.exe"
+$cliSource = Join-Path $repoRoot "target\release\inflow.exe"
 if (-not (Test-Path -LiteralPath $cliSource -PathType Leaf)) {
     throw "[错误] 未找到 release 产物: $cliSource"
 }
-Assert-TargetArchitecture $cliSource "infoworld.exe"
+Assert-TargetArchitecture $cliSource "inflow.exe"
 New-Item -ItemType Directory -Path $bundleDir -Force | Out-Null
-$cliStaged = Join-Path $bundleDir "infoworld-$Target.exe"
+$cliStaged = Join-Path $bundleDir "inflow-$Target.exe"
 Copy-Item -LiteralPath $cliSource -Destination $cliStaged -Force
 
 Write-Host "[2/5] 准备 pdfium.dll ..." -ForegroundColor Cyan
@@ -292,7 +292,7 @@ else {
     $overlayDir = Join-Path $tauriDir "target"
     New-Item -ItemType Directory -Path $overlayDir -Force | Out-Null
     $overlayPath = Join-Path $overlayDir "tauri-bundle-without-whisper.json"
-    $overlayJson = '{ "bundle": { "externalBin": ["binaries/infoworld"] } }'
+    $overlayJson = '{ "bundle": { "externalBin": ["binaries/inflow"] } }'
     [System.IO.File]::WriteAllText($overlayPath, $overlayJson, (New-Object System.Text.UTF8Encoding($false)))
     Write-Warning $message
     Write-Warning "已生成不含 ASR sidecar 的诊断用配置: $overlayPath（该安装包不能作为发布版）。"

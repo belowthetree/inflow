@@ -89,8 +89,8 @@ describe("BrandMark 品牌标", () => {
   });
 
   it("给出 label 时作为有名称的图像暴露", () => {
-    render(<BrandMark label="InfoWorld" />);
+    render(<BrandMark label="信息流" />);
 
-    expect(screen.getByRole("img", { name: "InfoWorld" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "信息流" })).toBeInTheDocument();
   });
 });

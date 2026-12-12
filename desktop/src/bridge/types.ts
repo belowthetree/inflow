@@ -1,7 +1,7 @@
 /**
- * InfoWorld 桌面桥接层的公共类型与界面元数据。
+ * 信息流桌面桥接层的公共类型与界面元数据。
  *
- * M7 T5 起，`iw-core::dto` 经 ts-rs 生成到 `./generated` 是桌面 DTO 的
+ * M7 T5 起，`inflow-core::dto` 经 ts-rs 生成到 `./generated` 是桌面 DTO 的
  * **唯一来源**。本文件只保留两类内容：
  *
  * 1. 对 generated 的 re-export（`export *`），页面、Hook、Mock 与真实桥接
@@ -9,8 +9,8 @@
  * 2. 纯界面/演示数据：中文标签、默认值、内置提供商预设、浏览器 Mock 的
  *    模型目录，以及桥接自述与错误负载这类不属于核心 wire DTO 的运行时类型。
  *
- * 新增或修改数据字段时，应先改 `iw-core`/`iw-domain` 并用 `cargo run -p
- * iw-core --bin export` 重新生成，而不是在这里补字段。
+ * 新增或修改数据字段时，应先改 `inflow-core`/`inflow-domain` 并用 `cargo run -p
+ * inflow-core --bin export` 重新生成，而不是在这里补字段。
  */
 
 export * from "./generated";
@@ -298,9 +298,9 @@ export const DEFAULT_MODEL_PRESET = MODEL_PROVIDER_PRESETS[0];
  * 浏览器 Mock 的固定 whisper 模型目录。
  *
  * 数据来自核心导出的 `desktop/src/test/fixtures/whisper-catalog.json`
- * （`cargo run -p iw-core --bin export -- --fixtures desktop/src/test/fixtures`），
+ * （`cargo run -p inflow-core --bin export -- --fixtures desktop/src/test/fixtures`），
  * 即内置 catalog 的公开字段（id/label/fileName/sizeBytes/sha1）；Mock 不再手写
- * 第二份文案与字节数。真实目录由 `iw-core` 编译内置并带 SHA1；Mock 只用于界面
+ * 第二份文案与字节数。真实目录由 `inflow-core` 编译内置并带 SHA1；Mock 只用于界面
  * 预览，不下载、不读写本机文件。列表顺序与核心保持一致。
  */
 export const MOCK_WHISPER_PROFILES: WhisperModelProfileInfo[] =
@@ -332,7 +332,7 @@ export type BridgeRuntime = "mock" | "tauri";
  * Rust 命令的序列化错误负载。
  *
  * Tauri 会把命令的 `Err` 值原样作为 invoke 的 rejection 值，因此这里与
- * `iw-domain` 的 `IwError { code, message, details }` 保持结构一致。
+ * `inflow-domain` 的 `IwError { code, message, details }` 保持结构一致。
  * `code` 是稳定领域码（例如 `validation_error`、`unsupported_operation`、
  * `secret_not_supported`），桥接层必须原样透传。
  */

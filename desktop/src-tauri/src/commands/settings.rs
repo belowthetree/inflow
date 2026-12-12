@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{ParsingSettings, ParsingStatus, StorageSettings};
-use iw_core::{IwCore, IwError};
+use inflow_core::dto::{ParsingSettings, ParsingStatus, StorageSettings};
+use inflow_core::{IwCore, IwError};
 use tauri::State;
 
 use crate::support::run_core_blocking;

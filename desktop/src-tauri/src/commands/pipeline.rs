@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{
+use inflow_core::dto::{
     PipelineModelInput, PipelineModelSettings, PipelineSettings, PipelineSettingsView,
 };
-use iw_core::{IwCore, IwError};
+use inflow_core::{IwCore, IwError};
 use tauri::State;
 
 use crate::support::run_core_blocking;
@@ -68,9 +68,9 @@ pub async fn update_pipeline_model(
 mod pipeline_tests {
     use std::sync::Arc;
 
-    use iw_core::dto::{PipelineOptionKind, PipelineSettingValue};
-    use iw_core::IwCore;
-    use iw_testkit::TempDataDir;
+    use inflow_core::dto::{PipelineOptionKind, PipelineSettingValue};
+    use inflow_core::IwCore;
+    use inflow_testkit::TempDataDir;
 
     use crate::support::run_core_blocking;
 

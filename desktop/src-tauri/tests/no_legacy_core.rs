@@ -380,7 +380,7 @@ fn the_handler_registers_exactly_the_frozen_commands() {
     let production_all: String = sources.iter().map(|(_, body)| body.as_str()).collect();
     assert!(
         !production_all.contains("CoreError"),
-        "core commands return the stable iw-core error, not the legacy transport error"
+        "core commands return the stable inflow-core error, not the legacy transport error"
     );
 }
 

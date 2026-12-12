@@ -1,8 +1,8 @@
-# InfoWorld 文档
+# 信息流文档
 
 文档分两层：**模块文档**记录当前真实状态，**契约与规范文档**固定跨层接口与视觉标准。开工先读模块文档与对应开发指引技能。历史审查记录、Python 归档文档、已废弃契约与迭代计划已于 2026-12-03 删除，临时/迭代设计方案文档已于 2026-12-09 清理；当前状态以模块文档、代码与测试为准。
 
-> **当前状态（2026-12-09）**：核心已全量 Rust 化，桌面为 Tauri 2 + React + 进程内 `IwCore`，没有 Python sidecar、命名管道或 `runtime/core.json`。存储升至 **schema v10**（v9 新增 `item_snapshots`，v10 新增 `watch_targets`），已落地**外部文件/文件夹实时监控与节能引擎**（`notify 8` 句柄合并、L1–L4 五级漏斗、动态 `powrprof.dll` 原生电源事件回调、Win32 EcoQoS、OneDrive 占位符防误水合、`WorkerWakeup` 事件唤醒消除 500ms 空闲轮询与设置第 9 分区「监控与节能」）及全纯 Safe Rust 3D 模型解析与视觉快照（`builtin.model_3d/1`）；桌面契约 **90 command**（82 数据 + 8 纯窗口）与 **145 个 ts-rs 生成文件**。2026-12-08 补充**搜索结果键盘导航**：输入框按 Tab 焦点进入本地搜索结果，结果区内 ↑/↓ 循环切换游标、Home/End 跳首末条、Enter 打开（主窗口与快速搜索浮窗共用实现）。本次验证：`iw-domain` **146 passed**、`iw-storage` **225 passed**、`iw-jobs` **72 passed**、`iw-parsing` 纯 Rust **237 passed**、`iw-core` 监控/导出/契约回归 **27 passed / 1 ignored**（含真实文件系统 live 监控 `tests/watch.rs` 6/6）、桌面 Rust **44 passed**（lib 36 + `no_legacy_core` 8）、前端 **444 passed**（40 文件）+ typecheck + build 通过。2026-12-09 补充**搜索卡片居中详情模态窗与文件夹向下展开**：普通卡片主按钮/详情按钮打开同一模态窗，文件夹点击或 Enter 展开当前查询匹配的子文件/子目录，目录查询覆盖已抽样摘录；本轮 `iw-storage` **226 passed**、核心 folders **2 passed / 1 ignored**、前端 **459 passed**（41 文件）+ typecheck + build 通过。本轮新增模型提供商五档思考强度（OpenAI `reasoning_effort` / Ollama `think`）、叙事与文件夹分析唯一 `submit_narratives` / `submit_folder_analysis` 工具及任务详情正式中文 `stageName`：`iw-rag` **253 passed**、`iw-pipeline` **171 passed**、core RAG **19 passed**、pipeline 内联 **13 passed**、前端 **464 passed**（41 文件）+ typecheck + build 通过。失败断言和实机发现的 MCP async 阻塞问题已修复，workspace **127 suites / 2099 passed / 0 failed / 5 ignored**、core **322 passed / 0 failed / 5 ignored**、CLI/MCP **69 passed**、桌面 Rust **45 passed**；真实 OpenCode Go/DeepSeek 隔离 `high` 档位 CLI/MCP 叙事/文件夹工具、五工序和 LLM 问答通过（零重试）；`max` 普通/多条目叙事工具及文件夹五工序也成功，但 MCP 笔记持续 provider error，未记为全量通过，源库 `max` 配置未改，`max` 工具参数与网关稳定性风险保留。新收入默认 `local_only`，`security_level=private` 永不允许 `cloud_allowed`。M8 发布缺口（whisper-cli/模型、签名、干净 Win11）仍未关闭；真实 Windows WebView2 中 `iw-asset://localhost/snapshot/...`、透明浮窗、全局热键及电池/省电/休眠唤醒硬件切换待实机验收。
+> **当前状态（2026-12-09）**：核心已全量 Rust 化，桌面为 Tauri 2 + React + 进程内 `IwCore`，没有 Python sidecar、命名管道或 `runtime/core.json`。存储升至 **schema v10**（v9 新增 `item_snapshots`，v10 新增 `watch_targets`），已落地**外部文件/文件夹实时监控与节能引擎**（`notify 8` 句柄合并、L1–L4 五级漏斗、动态 `powrprof.dll` 原生电源事件回调、Win32 EcoQoS、OneDrive 占位符防误水合、`WorkerWakeup` 事件唤醒消除 500ms 空闲轮询与设置第 9 分区「监控与节能」）及全纯 Safe Rust 3D 模型解析与视觉快照（`builtin.model_3d/1`）；桌面契约 **90 command**（82 数据 + 8 纯窗口）与 **145 个 ts-rs 生成文件**。2026-12-08 补充**搜索结果键盘导航**：输入框按 Tab 焦点进入本地搜索结果，结果区内 ↑/↓ 循环切换游标、Home/End 跳首末条、Enter 打开（主窗口与快速搜索浮窗共用实现）。本次验证：`inflow-domain` **146 passed**、`inflow-storage` **225 passed**、`inflow-jobs` **72 passed**、`inflow-parsing` 纯 Rust **237 passed**、`inflow-core` 监控/导出/契约回归 **27 passed / 1 ignored**（含真实文件系统 live 监控 `tests/watch.rs` 6/6）、桌面 Rust **44 passed**（lib 36 + `no_legacy_core` 8）、前端 **444 passed**（40 文件）+ typecheck + build 通过。2026-12-09 补充**搜索卡片居中详情模态窗与文件夹向下展开**：普通卡片主按钮/详情按钮打开同一模态窗，文件夹点击或 Enter 展开当前查询匹配的子文件/子目录，目录查询覆盖已抽样摘录；本轮 `inflow-storage` **226 passed**、核心 folders **2 passed / 1 ignored**、前端 **459 passed**（41 文件）+ typecheck + build 通过。本轮新增模型提供商五档思考强度（OpenAI `reasoning_effort` / Ollama `think`）、叙事与文件夹分析唯一 `submit_narratives` / `submit_folder_analysis` 工具及任务详情正式中文 `stageName`：`inflow-rag` **253 passed**、`inflow-pipeline` **171 passed**、core RAG **19 passed**、pipeline 内联 **13 passed**、前端 **464 passed**（41 文件）+ typecheck + build 通过。失败断言和实机发现的 MCP async 阻塞问题已修复，workspace **127 suites / 2099 passed / 0 failed / 5 ignored**、core **322 passed / 0 failed / 5 ignored**、CLI/MCP **69 passed**、桌面 Rust **45 passed**；真实 OpenCode Go/DeepSeek 隔离 `high` 档位 CLI/MCP 叙事/文件夹工具、五工序和 LLM 问答通过（零重试）；`max` 普通/多条目叙事工具及文件夹五工序也成功，但 MCP 笔记持续 provider error，未记为全量通过，源库 `max` 配置未改，`max` 工具参数与网关稳定性风险保留。新收入默认 `local_only`，`security_level=private` 永不允许 `cloud_allowed`。M8 发布缺口（whisper-cli/模型、签名、干净 Win11）仍未关闭；真实 Windows WebView2 中 `inflow-asset://localhost/snapshot/...`、透明浮窗、全局热键及电池/省电/休眠唤醒硬件切换待实机验收。2026-12-12 项目更名为「信息流 / inflow」：crate 前缀 `iw-*` → `inflow-*`（11 个 crate 的包名、lib 名与目录名）、二进制 `inflow`、npm 包 `inflow-desktop`、bundle identifier `com.inflow.desktop`、自定义协议 `inflow-asset://`、MCP server 名 `inflow`；数据目录 `.infoworld`、数据库 `infoworld.db`、`INFOWORLD_*` 环境变量、`InfoWorld-toolchain` 与开机自启注册表值保留以兼容既有数据。本轮门禁：workspace **127 suites / 2121 passed / 0 failed / 5 ignored**、桌面 Rust **60 passed**、前端 **43 文件 / 497 passed** + `typecheck`。
 
 ## 模块文档（当前实现，随代码维护）
 
@@ -10,16 +10,16 @@
 
 | 模块 | 文档 | 覆盖代码 |
 | --- | --- | --- |
-| Rust 工作区与门禁 | [`modules/rust-workspace.md`](modules/rust-workspace.md) | `Cargo.toml`、`rust-toolchain.toml`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
-| 存储与领域 | [`modules/rust-storage.md`](modules/rust-storage.md) | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
-| 用例核心 | [`modules/rust-core.md`](modules/rust-core.md) | `crates/iw-core/`、`desktop/src/bridge/generated/` |
-| 后台任务 | [`modules/rust-jobs.md`](modules/rust-jobs.md) | `crates/iw-jobs/` |
-| 任务流水线、关联与叙事 | [`modules/rust-pipeline.md`](modules/rust-pipeline.md) | `crates/iw-pipeline/` |
-| 解析与分类 | [`modules/rust-parsing.md`](modules/rust-parsing.md) | `crates/iw-parsing/` |
-| RAG 与模型接入 | [`modules/rust-rag.md`](modules/rust-rag.md) | `crates/iw-rag/` |
-| Agent 编排 | [`modules/rust-agent.md`](modules/rust-agent.md) | `crates/iw-agent/` |
-| 持久记忆 | [`modules/rust-memory.md`](modules/rust-memory.md) | `crates/iw-memory/` |
-| CLI 与 MCP | [`modules/rust-cli.md`](modules/rust-cli.md) | `crates/iw-cli/`（`infoworld` 二进制） |
+| Rust 工作区与门禁 | [`modules/rust-workspace.md`](modules/rust-workspace.md) | `Cargo.toml`、`rust-toolchain.toml`、`scripts/check.*`、`crates/inflow-domain/`、`crates/inflow-testkit/` |
+| 存储与领域 | [`modules/rust-storage.md`](modules/rust-storage.md) | `crates/inflow-storage/`、`crates/inflow-domain/src/{models,retrieval}.rs` |
+| 用例核心 | [`modules/rust-core.md`](modules/rust-core.md) | `crates/inflow-core/`、`desktop/src/bridge/generated/` |
+| 后台任务 | [`modules/rust-jobs.md`](modules/rust-jobs.md) | `crates/inflow-jobs/` |
+| 任务流水线、关联与叙事 | [`modules/rust-pipeline.md`](modules/rust-pipeline.md) | `crates/inflow-pipeline/` |
+| 解析与分类 | [`modules/rust-parsing.md`](modules/rust-parsing.md) | `crates/inflow-parsing/` |
+| RAG 与模型接入 | [`modules/rust-rag.md`](modules/rust-rag.md) | `crates/inflow-rag/` |
+| Agent 编排 | [`modules/rust-agent.md`](modules/rust-agent.md) | `crates/inflow-agent/` |
+| 持久记忆 | [`modules/rust-memory.md`](modules/rust-memory.md) | `crates/inflow-memory/` |
+| CLI 与 MCP | [`modules/rust-cli.md`](modules/rust-cli.md) | `crates/inflow-cli/`（`inflow` 二进制） |
 | 桌面界面 | [`modules/desktop-ui.md`](modules/desktop-ui.md) | `desktop/src/` |
 | 桌面桥接（Rust） | [`modules/desktop-tauri.md`](modules/desktop-tauri.md) | `desktop/src-tauri/src/` |
 
@@ -39,7 +39,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 90 个 command（82 数据 + 8 纯窗口）、`iw-asset://` 受控资产与 3D 快照协议、145 个 ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 |
+| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 90 个 command（82 数据 + 8 纯窗口）、`inflow-asset://` 受控资产与 3D 快照协议、145 个 ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 |
 | [`ui-design-spec.md`](ui-design-spec.md) | **已实施（2026-12-06）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范与验收清单 |
 
 代码变化后以模块文档为准；跨端契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 [`desktop-contract.md`](desktop-contract.md)。

@@ -287,7 +287,7 @@ const MOCK_EMBEDDING_CATALOG: EmbeddingModelInfo[] = [
  * 浏览器预览的流水线工序定义。
  *
  * 数据来自核心导出的 `desktop/src/test/fixtures/pipeline-definitions.json`
- * （`cargo run -p iw-core --bin export -- --fixtures desktop/src/test/fixtures`），
+ * （`cargo run -p inflow-core --bin export -- --fixtures desktop/src/test/fixtures`），
  * 与 `PipelineRegistry::builtin()` 的 id/ordinal/选项 key/kind/default/min/max
  * 逐字一致；Mock 不再手写第二份规则。导出给测试桩复用同一份定义。
  */
@@ -406,9 +406,9 @@ export class MockDesktopBridge implements DesktopBridge {
    */
   private memoryTokens = new Map<string, { operation: string; used: boolean }>();
   private storageSettings: StorageSettings = {
-    dataDir: "mock://memory/infoworld",
-    defaultDataDir: "mock://memory/infoworld",
-    configuredDataDir: "mock://memory/infoworld",
+    dataDir: "mock://memory/inflow",
+    defaultDataDir: "mock://memory/inflow",
+    configuredDataDir: "mock://memory/inflow",
     source: "default",
     canUpdate: true,
     restartRequired: false,
@@ -3434,7 +3434,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
   return [
     {
       id: "mock-seed-welcome",
-      title: "欢迎使用 InfoWorld 信息管家",
+      title: "欢迎使用信息流",
       primaryType: "note",
       content:
         "先保存，再理解。\n\n这里是桌面端的开发预览，所有内容都来自内存 Mock。后续接入本地核心后，文本、文件与链接会统一进入信息库，并可检索、分类和关联。\n\n可以试着在左侧收入一段文字，或搜索“悬浮球”。",
@@ -3462,7 +3462,7 @@ function buildSeedItems(now: Date): LibraryItem[] {
       source: {
         kind: "url",
         label: "docs/information-butler-design.md",
-        location: "https://example.invalid/infoworld/design",
+        location: "https://example.invalid/inflow/design",
       },
       securityLevel: "normal",
       cloudPolicy: "local_only",

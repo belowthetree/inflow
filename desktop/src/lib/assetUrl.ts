@@ -10,8 +10,8 @@ export interface AssetPreviewUrlOptions {
 /**
  * 构造受控本机资产预览 URL。
  *
- * - Tauri 桌面壳：Windows WebView2 将自定义协议映射到 `http://iw-asset.localhost/`，
- *   Linux/macOS 使用 `iw-asset://localhost/`；后端仅放行合法 UUID 对与安全 MIME 白名单。
+ * - Tauri 桌面壳：Windows WebView2 将自定义协议映射到 `http://inflow-asset.localhost/`，
+ *   Linux/macOS 使用 `inflow-asset://localhost/`；后端仅放行合法 UUID 对与安全 MIME 白名单。
  * - 浏览器 Mock：返回无外部依赖的离线 SVG data URL，不触网也不伪造文件系统访问。
  */
 export function buildAssetPreviewUrl(
@@ -29,8 +29,8 @@ export function buildAssetPreviewUrl(
   const isWindows =
     typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
   const origin = isWindows
-    ? "http://iw-asset.localhost"
-    : "iw-asset://localhost";
+    ? "http://inflow-asset.localhost"
+    : "inflow-asset://localhost";
   return `${origin}/${safeItem}/${safeAsset}${suffix}`;
 }
 
@@ -52,8 +52,8 @@ export function buildFolderEntryPreviewUrl(
   const isWindows =
     typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
   const origin = isWindows
-    ? "http://iw-asset.localhost"
-    : "iw-asset://localhost";
+    ? "http://inflow-asset.localhost"
+    : "inflow-asset://localhost";
   return `${origin}/folder-entry/${safeItem}/${safeEntry}${suffix}`;
 }
 
@@ -76,8 +76,8 @@ export function buildSnapshotPreviewUrl(
   const isWindows =
     typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
   const origin = isWindows
-    ? "http://iw-asset.localhost"
-    : "iw-asset://localhost";
+    ? "http://inflow-asset.localhost"
+    : "inflow-asset://localhost";
   return `${origin}/snapshot/${safeItem}/${safeSnapshot}${suffix}`;
 }
 

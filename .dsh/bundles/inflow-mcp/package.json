@@ -1,0 +1,22 @@
+{
+  "name": "@local/inflow-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Connect the local inflow information butler as an MCP server over stdio",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

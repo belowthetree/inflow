@@ -100,7 +100,7 @@ export function StorageSettingsSection({
       onNotice(
         mock
           ? "仅更新了此 Mock 实例的内存目录值；不会写入 bootstrap 或改变真实核心。"
-          : "数据目录已保存，重启 InfoWorld 后生效。旧数据不会自动迁移或删除。",
+          : "数据目录已保存，重启信息流后生效。旧数据不会自动迁移或删除。",
       );
     } catch {
       onNotice(null);

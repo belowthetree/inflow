@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)]
     [string]$RootPath,
 
@@ -133,7 +133,7 @@ function Get-ViteState {
         $probe = Invoke-HtmlProbe -Url $Url
         if ($probe.Responded) {
             if (-not [string]::IsNullOrEmpty($probe.Html) -and
-                $probe.Html.Contains('<title>InfoWorld 信息管家</title>') -and
+                $probe.Html.Contains('<title>信息流</title>') -and
                 $probe.Html.Contains('/src/main.tsx')) {
                 return 'Project'
             }
@@ -226,7 +226,7 @@ if ($PortPreflight) {
 
     $owner = Get-PortOwnerText -Port $vitePort
     if ($state -eq 'Project') {
-        Write-Host ('[端口] 本项目的 InfoWorld Vite 已在运行：{0}' -f $owner)
+        Write-Host ('[端口] 本项目的信息流 Vite 已在运行：{0}' -f $owner)
         Write-Host '[端口] dev / browser 需要自行启动 Vite，请先结束该服务后重试。'
         exit 2
     }
@@ -275,7 +275,7 @@ else {
     $targetDir = [System.IO.Path]::GetFullPath((Join-Path $srcTauriDir $env:CARGO_TARGET_DIR))
 }
 
-$exePath = Join-Path $targetDir 'debug\infoworld-desktop.exe'
+$exePath = Join-Path $targetDir 'debug\inflow-desktop.exe'
 if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
     exit 10
 }
@@ -341,7 +341,7 @@ try {
         Write-Host '[就绪] 本次启动的 Vite 服务已就绪。'
     }
     else {
-        Write-Host '[环境] 复用已运行的 InfoWorld Vite 服务；退出应用不会关闭它。'
+        Write-Host '[环境] 复用已运行的信息流 Vite 服务；退出应用不会关闭它。'
     }
 
     Write-Host '[快速] 使用已编译核心；源码更新会自动重新编译。'

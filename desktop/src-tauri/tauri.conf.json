@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "InfoWorld",
+  "productName": "inflow",
   "version": "0.1.0",
-  "identifier": "com.infoworld.desktop",
+  "identifier": "com.inflow.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "InfoWorld 信息管家",
+        "title": "信息流",
         "width": 1200,
         "height": 780,
         "minWidth": 880,
@@ -24,7 +24,7 @@
       },
       {
         "label": "floating",
-        "title": "InfoWorld 悬浮球",
+        "title": "信息流悬浮球",
         "url": "floating.html",
         "width": 96,
         "height": 96,
@@ -42,7 +42,7 @@
       },
       {
         "label": "quick-search",
-        "title": "InfoWorld 快速搜索",
+        "title": "信息流快速搜索",
         "url": "quick-search.html",
         "width": 780,
         "height": 104,
@@ -60,7 +60,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost iw-asset: http://iw-asset.localhost data: blob:; media-src 'self' iw-asset: http://iw-asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' data:",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost inflow-asset: http://inflow-asset.localhost data: blob:; media-src 'self' inflow-asset: http://inflow-asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' data:",
       "devCsp": null
     }
   },
@@ -73,7 +73,7 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/infoworld", "binaries/whisper-cli"],
+    "externalBin": ["binaries/inflow", "binaries/whisper-cli"],
     "resources": {
       "binaries/pdfium.dll": "pdfium.dll",
       "binaries/DirectML.dll": "DirectML.dll"

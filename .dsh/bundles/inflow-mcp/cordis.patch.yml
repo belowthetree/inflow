@@ -1,0 +1,18 @@
+- insert:
+    - id: inflow-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: inflow
+        transport: stdio
+        command: 'C:\Users\ZGG\AppData\Local\inflow-mcp\bin\inflow.exe'
+        args:
+          - '--data-dir'
+          - 'C:\Users\ZGG\.infoworld'
+          - '--json'
+          - 'mcp'
+          - 'serve'
+          - '--stdio'
+          - '--allow-write'
+        cwd: 'E:\Project\InfoWorld'
+        failOnStartupError: true
+        startupTimeoutMs: 62000

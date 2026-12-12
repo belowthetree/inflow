@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "inflow MCP",
+    "description": "Connects the local inflow information butler as an MCP server over stdio, exposing info_search, info_get, info_job_status, info_capture and the other inflow tools as mcp__inflow__* tools. Reads use the isolated data directory in the connection arguments; writes additionally need the --allow-write flag, and captures never fetch remote pages. Disable this bundle to remove the tools."
+  }
+}

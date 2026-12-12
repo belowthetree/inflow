@@ -3,7 +3,7 @@
 /**
  * The persisted OCR, ASR and 3D model parsing settings, camelCase on the desktop wire.
  *
- * Engine fields stay plain strings in the DTO: `iw-parsing` validates the
+ * Engine fields stay plain strings in the DTO: `inflow-parsing` validates the
  * allowed modes (and rejects the retired Python ASR engines) with a stable
  * `validation_error`. Keeping the fields as text means the settings page can
  * display a legacy saved value without a TypeScript enum drift.

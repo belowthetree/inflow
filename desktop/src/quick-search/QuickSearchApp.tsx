@@ -458,7 +458,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
       style={{ "--qs-dropdown-max-h": `${dropdownMaxHeight}px` } as CSSProperties}
       data-testid="quick-search-stage"
     >
-      <div className="quick-search-frame" role="region" aria-label="InfoWorld 快速搜索">
+      <div className="quick-search-frame" role="region" aria-label="信息流快速搜索">
         <SearchHeroBar
           variant="compact"
           mode="quick"

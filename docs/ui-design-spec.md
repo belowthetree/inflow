@@ -169,7 +169,7 @@
 - 图形坐标（1024 画布）：
   - 后片：384×544、圆角 36，位于 (408, 228)，默认白色 `#FFFFFF`；
   - 前片：400×400、圆角 48，位于 (232, 396)，默认蓝色 `#4285F4`。
-- 背景色可在「设置 → 图标与浮窗」里设置（纯界面偏好，存在 localStorage `infoworld.icon`，主窗口与浮窗实时同步）。**应用内图标与桌面浮窗分开设置**，互不影响；默认都是墨色。每种背景色带三块颜色（磁贴底 / 前片 / 后片）：
+- 背景色可在「设置 → 图标与浮窗」里设置（纯界面偏好，存在 localStorage `inflow.icon`，主窗口与浮窗实时同步）。**应用内图标与桌面浮窗分开设置**，互不影响；默认都是墨色。每种背景色带三块颜色（磁贴底 / 前片 / 后片）：
 
   | 背景色 | 磁贴底 | 前片 | 后片 |
   | --- | --- | --- | --- |
@@ -355,7 +355,7 @@
 | 视图块（表格） | `PresentationHost` Track A 结构块 |
 | 结果列表 / 卡片网格 | `SearchResultFeed`、`formatRegistry` |
 | 进度胶囊 | `EmbeddingProgressBadge` |
-| 主题切换 | `lib/theme.ts`（`data-theme` + localStorage `infoworld.theme`） |
+| 主题切换 | `lib/theme.ts`（`data-theme` + localStorage `inflow.theme`） |
 
 主页样式集中在 `desktop/src/search-workspace.css`，全局变量与次级页面样式在 `desktop/src/styles.css`。
 

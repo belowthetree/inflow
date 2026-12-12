@@ -1,0 +1,46 @@
+[package]
+name = "inflow-parsing"
+version.workspace = true
+edition.workspace = true
+description = "inflow untrusted-document parsing, chunking, classification and parse jobs"
+
+[dependencies]
+inflow-domain = { path = "../inflow-domain" }
+inflow-storage = { path = "../inflow-storage" }
+inflow-jobs = { path = "../inflow-jobs" }
+base64.workspace = true
+calamine.workspace = true
+chrono.workspace = true
+docx-rs.workspace = true
+encoding_rs.workspace = true
+fbx-rs.workspace = true
+glam.workspace = true
+gltf.workspace = true
+image.workspace = true
+pdfium-render.workspace = true
+quick-xml.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision", "unbounded_depth"] }
+sha2.workspace = true
+stl_io.workspace = true
+tempfile.workspace = true
+tobj.workspace = true
+uuid.workspace = true
+zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
+
+[dev-dependencies]
+inflow-testkit = { path = "../inflow-testkit" }

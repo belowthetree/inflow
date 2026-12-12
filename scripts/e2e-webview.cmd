@@ -4,7 +4,7 @@ rem 然后交给 desktop\e2e\run.mjs 编排（fake provider → seed → 应用 
 rem
 rem 可用环境变量：
 rem   INFOWORLD_E2E_CDP_PORT    CDP 端口（默认 9333，与 run.mjs 契约一致）
-rem   INFOWORLD_E2E_APP         debug 可执行文件（默认 desktop\src-tauri\target\debug\infoworld-desktop.exe）
+rem   INFOWORLD_E2E_APP         debug 可执行文件（默认 desktop\src-tauri\target\debug\inflow-desktop.exe）
 rem   INFOWORLD_E2E_SEED_BIN    已编译好的 e2e_seed 可执行文件（跳过 cargo run）
 rem   INFOWORLD_DATA_DIR        复用已有数据目录（默认 target\e2e\data）
 rem   INFOWORLD_E2E_KEEP_DATA   设为 1 时保留上次的数据目录

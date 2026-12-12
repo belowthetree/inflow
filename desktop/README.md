@@ -1,8 +1,8 @@
-# InfoWorld 桌面端
+# 信息流桌面端
 
-Windows 优先的 Tauri 2 + React + TypeScript 桌面壳。当前 Tauri 使用**进程内嵌入式 Rust 核心**：`invoke` → `Arc<IwCore>` → `iw-storage`，不启动 Python sidecar、不读取 `runtime/core.json`、不使用命名管道。
+Windows 优先的 Tauri 2 + React + TypeScript 桌面壳。当前 Tauri 使用**进程内嵌入式 Rust 核心**：`invoke` → `Arc<IwCore>` → `inflow-storage`，不启动 Python sidecar、不读取 `runtime/core.json`、不使用命名管道。
 
-> 状态（2026-11-29，M7 已交付 / M8 T1–T3 完成但 M8 不标记交付）：30 个数据 command + 2 个窗口 command 全部直连 `iw-core`，ts-rs 生成类型覆盖全部页面；真实 GUI 已验收收入、文件收入+默认 Worker、Agent 流式/历史、设置与稳定错误码。M8 已生成真实 NSIS/MSI **诊断安装包**（含 `pdfium.dll` 与 `infoworld` CLI；**缺 whisper-cli、未签名**），默认 `npm run tauri build` 在缺真实 `whisper-cli.exe` 时明确失败；T3 已通过安装路径 CLI/GUI 冒烟与非管理员卸载/重装/数据保留闭环，干净 Win11 验收仍缺，详见 [`../docs/desktop-contract.md`](../docs/desktop-contract.md) §7。
+> 状态（2026-11-29，M7 已交付 / M8 T1–T3 完成但 M8 不标记交付）：30 个数据 command + 2 个窗口 command 全部直连 `inflow-core`，ts-rs 生成类型覆盖全部页面；真实 GUI 已验收收入、文件收入+默认 Worker、Agent 流式/历史、设置与稳定错误码。M8 已生成真实 NSIS/MSI **诊断安装包**（含 `pdfium.dll` 与 `inflow` CLI；**缺 whisper-cli、未签名**），默认 `npm run tauri build` 在缺真实 `whisper-cli.exe` 时明确失败；T3 已通过安装路径 CLI/GUI 冒烟与非管理员卸载/重装/数据保留闭环，干净 Win11 验收仍缺，详见 [`../docs/desktop-contract.md`](../docs/desktop-contract.md) §7。
 
 ## 当前能力
 
@@ -55,15 +55,15 @@ npm install
 npm run tauri build
 ```
 
-- 脚本从当前源码构建 release `infoworld`（`iw-cli`）与复制真实 `pdfium.dll`，按
-  `infoworld-x86_64-pc-windows-msvc.exe` / `pdfium.dll` 命名；
+- 脚本从当前源码构建 release `inflow`（`inflow-cli`）与复制真实 `pdfium.dll`，按
+  `inflow-x86_64-pc-windows-msvc.exe` / `pdfium.dll` 命名；
 - `whisper-cli` 必须来自真实文件（`-WhisperCli` / `INFOWORLD_WHISPER_CLI` / PATH /
   已暂存），缺失时脚本**明确失败，不创建空文件占位**；
 - 缺 `whisper-cli` 的机器可用 `IW_ALLOW_MISSING_WHISPER=1` + 生成的
   `src-tauri/target/tauri-bundle-without-whisper.json` 构建**不含 ASR 的诊断包**，
   该包不能作为发布版；
 - 产物：`src-tauri/target/release/bundle/{nsis,msi}/`；未配置代码签名。
-- 主程序安装名为 `infoworld-desktop.exe`（避免与 CLI `infoworld.exe` 在
+- 主程序安装名为 `inflow-desktop.exe`（避免与 CLI `inflow.exe` 在
   Windows 大小写不敏感文件系统上冲突）。
 
 开发/测试构建（`cargo test`、`cargo build`、`tauri dev`）在打包输入未暂存时不会
@@ -71,7 +71,7 @@ npm run tauri build
 
 ## 数据目录
 
-解析顺序由 `iw-storage::paths` 决定：显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.infoworld`。启动执行 `prepare_data_dir`（创建布局并把 ACL 强化到当前用户 + SYSTEM，失败则 setup 失败）。
+解析顺序由 `inflow-storage::paths` 决定：显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.infoworld`。启动执行 `prepare_data_dir`（创建布局并把 ACL 强化到当前用户 + SYSTEM，失败则 setup 失败）。
 
 测试/演示务必使用隔离目录，不要写真实用户库：
 
@@ -90,15 +90,15 @@ $env:INFOWORLD_HOME = 'E:\Project\InfoWorld\target\desktop-demo-home'
 | `src-tauri/src/bridge.rs` | 30 个数据 command、参数限幅、`run_core_blocking`、文件选择与主窗口唤起 |
 | `src/bridge/TauriDesktopBridge.ts` | `invoke` 同名转发、原样保留稳定错误码 |
 | `src/bridge/types.ts` | `export * from "./generated"` + 纯界面常量 |
-| `src/bridge/generated/` | `iw-core::dto` 生成的 TypeScript，禁止手改 |
+| `src/bridge/generated/` | `inflow-core::dto` 生成的 TypeScript，禁止手改 |
 
 重新生成 TS（仓库根）：
 
 ```powershell
-cargo run -p iw-core --bin export
+cargo run -p inflow-core --bin export
 ```
 
-默认输出 `desktop/src/bridge/generated/`。`iw-core` 的导出测试会检查确定性与 checked-in 产物一致。
+默认输出 `desktop/src/bridge/generated/`。`inflow-core` 的导出测试会检查确定性与 checked-in 产物一致。
 
 ## 验证（M7 基线）
 

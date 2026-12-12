@@ -117,7 +117,7 @@ if defined MODELS_DIR set "INFOWORLD_RETRIEVAL_MODELS_DIR=%MODELS_DIR%"
 if defined MIN_SCORE set "INFOWORLD_RETRIEVAL_MIN_SCORE=%MIN_SCORE%"
 
 pushd "%REPO_ROOT%"
-cargo test -p iw-core --test retrieval_eval -- --ignored --nocapture
+cargo test -p inflow-core --test retrieval_eval -- --ignored --nocapture
 set "STATUS=%errorlevel%"
 popd
 if not "%STATUS%"=="0" goto failed

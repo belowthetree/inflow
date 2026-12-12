@@ -1,0 +1,24 @@
+[package]
+name = "inflow-cli"
+version.workspace = true
+edition.workspace = true
+description = "inflow command-line and MCP interfaces over the embedded core"
+
+[[bin]]
+name = "inflow"
+path = "src/main.rs"
+
+[dependencies]
+inflow-core = { path = "../inflow-core" }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+chrono.workspace = true
+rmcp.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+inflow-testkit = { path = "../inflow-testkit" }
+# Test-only: mark rows soft-deleted directly so the CLI `--include-deleted`
+# plumbing can be exercised without adding a delete verb to the product API.
+inflow-storage = { path = "../inflow-storage" }

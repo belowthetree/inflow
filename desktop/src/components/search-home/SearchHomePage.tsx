@@ -153,7 +153,7 @@ export function SearchHomePage({
       className={`search-home-shell${isHeroCentered ? " is-hero-idle" : isBrowseOpen ? " is-browse" : ` is-${workspace.stage}`}`}
       aria-label={
         isHeroCentered
-          ? "InfoWorld 搜索主页"
+          ? "信息流搜索主页"
           : isBrowseOpen
             ? "本地信息库浏览"
             : "搜索结果与 Agent 推荐"
@@ -167,7 +167,7 @@ export function SearchHomePage({
             <span className="search-idle-logo" aria-hidden="true">
               <BrandMark size={60} />
             </span>
-            <h1>InfoWorld</h1>
+            <h1>信息流</h1>
             <p>
               先保存，再理解 · 输入关键词实时文本/向量检索，按 Enter 由 Agent 深度推荐
             </p>

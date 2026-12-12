@@ -1,0 +1,140 @@
+//! Canonical snapshot of everything the model saw, hashed for the commit-phase
+//! compare-and-set.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use inflow_domain::ids::ItemId;
+use inflow_domain::models::JsonMap;
+use inflow_domain::{IwError, Result};
+
+use super::plan::{PlannedComponent, PromptMember};
+
+#[derive(Serialize)]
+struct SnapshotEnvelope {
+    target_item_id: String,
+    input_revision: u32,
+    components: Vec<SnapshotComponent>,
+    blocked_affected_item_ids: Vec<String>,
+    excluded_affected_item_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SnapshotComponent {
+    member_ids: Vec<String>,
+    prompt_item_ids: Vec<String>,
+    members: Vec<SnapshotMember>,
+    relations: Vec<SnapshotRelation>,
+}
+
+#[derive(Serialize)]
+struct SnapshotMember {
+    item_id: String,
+    revision: u32,
+    security_level: String,
+    cloud_policy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt: Option<SnapshotPrompt>,
+}
+
+#[derive(Serialize)]
+struct SnapshotPrompt {
+    title: String,
+    category: Option<String>,
+    tags: Vec<String>,
+    body_excerpt: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_secret: bool,
+}
+
+#[derive(Serialize)]
+struct SnapshotRelation {
+    id: String,
+    from_item_id: String,
+    to_item_id: String,
+    score: f64,
+    evidence: JsonMap,
+}
+
+/// Canonical SHA-256 of the exact data the model saw. Any change to component
+/// membership, relations, member revisions, visibility, cloud policy or prompt
+/// metadata makes the commit fail with `revision_conflict`.
+pub(super) fn snapshot_hash(
+    target: ItemId,
+    input_revision: u32,
+    components: &[PlannedComponent],
+    blocked_affected: &BTreeSet<ItemId>,
+    excluded_affected: &BTreeSet<ItemId>,
+) -> Result<String> {
+    let mut snapshot_components = Vec::with_capacity(components.len());
+    for component in components {
+        let prompt_lookup: BTreeMap<ItemId, &PromptMember> = component
+            .prompt_members
+            .iter()
+            .map(|member| (member.item_id, member))
+            .collect();
+        let members: Vec<SnapshotMember> = component
+            .members
+            .iter()
+            .map(|member| SnapshotMember {
+                item_id: member.item_id.to_string(),
+                revision: member.revision,
+                security_level: member.security_level.as_str().to_owned(),
+                cloud_policy: member.cloud_policy.as_str().to_owned(),
+                prompt: prompt_lookup
+                    .get(&member.item_id)
+                    .map(|prompt| SnapshotPrompt {
+                        title: prompt.title.clone(),
+                        category: prompt.category.clone(),
+                        tags: prompt.tags.clone(),
+                        body_excerpt: prompt.body.clone(),
+                        has_secret: prompt.has_secret,
+                    }),
+            })
+            .collect();
+        let mut relations: Vec<SnapshotRelation> = component
+            .relations
+            .iter()
+            .map(|relation| SnapshotRelation {
+                id: relation.id.clone(),
+                from_item_id: relation.from_item_id.clone(),
+                to_item_id: relation.to_item_id.clone(),
+                score: relation.score,
+                evidence: relation.evidence.clone(),
+            })
+            .collect();
+        relations.sort_by(|left, right| left.id.cmp(&right.id));
+        snapshot_components.push(SnapshotComponent {
+            member_ids: component
+                .members
+                .iter()
+                .map(|member| member.item_id.to_string())
+                .collect(),
+            prompt_item_ids: component
+                .prompt_item_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            members,
+            relations,
+        });
+    }
+    let snapshot = SnapshotEnvelope {
+        target_item_id: target.to_string(),
+        input_revision,
+        components: snapshot_components,
+        blocked_affected_item_ids: blocked_affected.iter().map(ToString::to_string).collect(),
+        excluded_affected_item_ids: excluded_affected.iter().map(ToString::to_string).collect(),
+    };
+    let encoded = serde_json::to_vec(&snapshot).map_err(|error| {
+        IwError::internal(format!("failed to encode the narrative snapshot: {error}"))
+    })?;
+    let digest = Sha256::digest(&encoded);
+    let mut hash = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        hash.push_str(&format!("{byte:02x}"));
+    }
+    Ok(hash)
+}

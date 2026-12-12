@@ -1,0 +1,19 @@
+[package]
+name = "inflow-agent"
+version.workspace = true
+edition.workspace = true
+description = "inflow policy-gated tool orchestration and streaming runs"
+
+[dependencies]
+inflow-domain = { path = "../inflow-domain" }
+inflow-storage = { path = "../inflow-storage" }
+inflow-rag = { path = "../inflow-rag" }
+chrono.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+inflow-testkit = { path = "../inflow-testkit" }
+tempfile.workspace = true

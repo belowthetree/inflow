@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-    InfoWorld Rust workspace gate: rustfmt, clippy (-D warnings) and cargo test.
+    inflow Rust workspace gate: rustfmt, clippy (-D warnings) and cargo test.
 
 .DESCRIPTION
     Resolves the Rust toolchain exactly like run.bat does (PATH first, then
@@ -21,7 +21,7 @@
     .\scripts\check.ps1
 
 .EXAMPLE
-    .\scripts\check.ps1 -Package iw-domain
+    .\scripts\check.ps1 -Package inflow-domain
 
 .EXAMPLE
     .\scripts\check.ps1 -Fix -SkipTests

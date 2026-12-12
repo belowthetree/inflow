@@ -99,7 +99,7 @@ function makeSnapshot(
       addedCount: 2,
       removedCount: 0,
       modifiedCount: 1,
-      sampleAdded: ["crates/iw-core/src/folder.rs"],
+      sampleAdded: ["crates/inflow-core/src/folder.rs"],
       sampleRemoved: [],
       sampleModified: ["README.md"],
     },
@@ -266,7 +266,7 @@ describe("FolderContentViewer", () => {
     // 2. 代表性图片预览带与 Lightbox
     const thumbImg = screen.getByRole("img", { name: "arch.png" });
     expect(thumbImg.getAttribute("src")).toContain(
-      `iw-asset://localhost/folder-entry/${FOLDER_ITEM_ID}/${PREVIEW_ENTRY_ID}?thumb=1`,
+      `inflow-asset://localhost/folder-entry/${FOLDER_ITEM_ID}/${PREVIEW_ENTRY_ID}?thumb=1`,
     );
     await user.click(thumbImg.closest("button")!);
     expect(

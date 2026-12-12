@@ -90,7 +90,7 @@ export function AgentMessageList({
             <div className="agent-message-body">
               <div className="agent-message-meta">
                 <strong>
-                  {message.role === "user" ? "你" : "InfoWorld Agent"}
+                  {message.role === "user" ? "你" : "信息流 Agent"}
                 </strong>
                 {message.role === "agent" && message.steps !== undefined ? (
                   <span>

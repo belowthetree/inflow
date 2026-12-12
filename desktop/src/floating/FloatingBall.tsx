@@ -201,11 +201,11 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           className={`floating-ball${dropActive ? " is-drop-target" : ""}${
             pulled ? " is-pulled" : ""
           }${hovered ? " is-hover" : ""}`}
-          aria-label="打开 InfoWorld 主窗口"
+          aria-label="打开信息流主窗口"
           title={
             isMock
               ? "开发模式：打开主窗口（仅内存数据）"
-              : "打开 InfoWorld 主窗口，按住拖动；也可把文件或文件夹拖到这里收入"
+              : "打开信息流主窗口，按住拖动；也可把文件或文件夹拖到这里收入"
           }
           onClick={() => void openMainWindow()}
           onPointerDown={handlePointerDown}

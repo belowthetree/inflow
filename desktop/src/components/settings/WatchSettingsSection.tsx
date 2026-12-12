@@ -397,7 +397,7 @@ export function WatchSettingsSection({
       ) : null}
 
       <p className="settings-hint">
-        外部文件被删除或移动时，InfoWorld 绝不会删除已入库条目或受管副本，仅标记为「路径失效」。OneDrive
+        外部文件被删除或移动时，信息流绝不会删除已入库条目或受管副本，仅标记为「路径失效」。OneDrive
         等云端占位文件不会触发自动下载。
       </p>
 

@@ -5,7 +5,7 @@
  * 修改/删除条目或发起 Agent 会话时，通过 `BroadcastChannel` 通知主窗口静默刷新。
  */
 
-const SYNC_CHANNEL_NAME = "infoworld.window.sync";
+const SYNC_CHANNEL_NAME = "inflow.window.sync";
 
 type SyncMessageKind = "history-mutated" | "library-mutated";
 

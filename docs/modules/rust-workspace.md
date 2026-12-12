@@ -1,17 +1,17 @@
 # Rust 工作区（M0 基础设施）
 
-> 覆盖代码：`Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`run.bat`、`scripts/check.ps1`、`scripts/check.cmd`、`.gitignore`、`crates/iw-domain/`、`crates/iw-testkit/`
+> 覆盖代码：`Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`run.bat`、`scripts/check.ps1`、`scripts/check.cmd`、`.gitignore`、`crates/inflow-domain/`、`crates/inflow-testkit/`
 > 状态：**M0–M7 已交付；M8 T1 Python 清理已交付并通过主代理复核（2026-11-29）**：Python `src/`/`tests/`/`pyproject.toml` 与 `spikes/` 已删除，`run.bat` 改为 Rust/Node 开发入口；M8 T3 最终门禁复跑全绿。存储见 [`rust-storage.md`](rust-storage.md)，facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)，CLI/MCP 见 [`rust-cli.md`](rust-cli.md)。
 
 ## 职责与边界
 
-Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-cli` 与 `desktop/src-tauri` 是两个链接同一核心的二进制。本文件覆盖第一批落地的基础设施；`iw-storage` 见 [`rust-storage.md`](rust-storage.md)，`iw-core` 见 [`rust-core.md`](rust-core.md)，`iw-jobs` 见 [`rust-jobs.md`](rust-jobs.md)，进行中的 `iw-parsing` 见 [`rust-parsing.md`](rust-parsing.md)。不覆盖尚未开工的 `iw-rag`/`iw-agent`/`iw-memory`/`iw-cli`（每个里程碑开工时新建或扩展对应文档）。
+Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`inflow-cli` 与 `desktop/src-tauri` 是两个链接同一核心的二进制。本文件覆盖第一批落地的基础设施；`inflow-storage` 见 [`rust-storage.md`](rust-storage.md)，`inflow-core` 见 [`rust-core.md`](rust-core.md)，`inflow-jobs` 见 [`rust-jobs.md`](rust-jobs.md)，进行中的 `inflow-parsing` 见 [`rust-parsing.md`](rust-parsing.md)。不覆盖尚未开工的 `inflow-rag`/`inflow-agent`/`inflow-memory`/`inflow-cli`（每个里程碑开工时新建或扩展对应文档）。
 
 边界：
 
-- `iw-domain` 是**零 I/O** 的纯领域层：枚举、ID、错误码、数值上限、校验函数。它不依赖 `rusqlite`/`reqwest`/`windows`/`tempfile`，因此可以在任意平台编译与测试。
-- `iw-testkit` 是测试专用 crate：临时数据目录、环境变量守卫。它**不得依赖 `iw-domain`**——M1 起 `iw-storage` 会 dev-depend 它，反向依赖会形成依赖环。
-- 业务代码不得绕过 `iw-core` facade；本文件覆盖的两个 crate 都不读写数据库与用户数据目录。
+- `inflow-domain` 是**零 I/O** 的纯领域层：枚举、ID、错误码、数值上限、校验函数。它不依赖 `rusqlite`/`reqwest`/`windows`/`tempfile`，因此可以在任意平台编译与测试。
+- `inflow-testkit` 是测试专用 crate：临时数据目录、环境变量守卫。它**不得依赖 `inflow-domain`**——M1 起 `inflow-storage` 会 dev-depend 它，反向依赖会形成依赖环。
+- 业务代码不得绕过 `inflow-core` facade；本文件覆盖的两个 crate 都不读写数据库与用户数据目录。
 - 不在本文件范围：`desktop/src-tauri` 有自己的 workspace，由 [`desktop-tauri.md`](desktop-tauri.md) 覆盖；M0.5 的 `spikes/` 已在 M8 删除，历史结论保留在方案附录 A。
 
 ## 关键文件
@@ -25,18 +25,18 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 | `run.bat` | Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑 Rust 门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
 | `build.bat` | 打包快捷入口（仓库根）：**纯 ASCII 启动器**，只负责选 PowerShell 并转发到 `scripts/package.ps1`，避免 cmd 解析长 UTF-8 批处理时的代码页错位 |
 | `scripts/package.ps1` | 打包编排：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `package-portable.ps1`，`installer` 只构建安装包，`portable` 只重打便携包，`help` 出用法；完成后列出产物，`NO_OPEN=1` 时不打开目录 |
-| `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`infoworld.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/InfoWorld_<version>_x64_portable.zip`；文件被占用时明确失败 |
+| `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`inflow.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/inflow_<version>_x64_portable.zip`；文件被占用时明确失败 |
 | `scripts/start-desktop-app.ps1` | `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
 | `scripts/check.ps1` | 里程碑门禁：解析工具链后依次跑 fmt/clippy/test（仅 Rust，不调用 pytest） |
 | `scripts/check.cmd` | Windows 入口（绕过默认执行策略，不改系统设置） |
-| `crates/iw-domain/src/error.rs` | `ErrorCode`（稳定码集合）+ `IwError`（结构体错误）+ `Result` |
-| `crates/iw-domain/src/enums.rs` | 领域枚举与 `parse` 语义 |
-| `crates/iw-domain/src/ids.rs` | ID 新类型（裸 UUID 与 `ses_`/`run-` 前缀两种形态） |
-| `crates/iw-domain/src/limits.rs` | 全部数值上限的唯一出处 |
-| `crates/iw-domain/src/validate.rs` | 纯校验/归一化函数 |
-| `crates/iw-domain/src/redact.rs` | 外部诊断的统一路径/凭据脱敏与 Unicode 截断 |
-| `crates/iw-domain/ERROR_CODES.md` | 稳定错误码冻结对照表（M8 前 Python 基线溯源；旧 Python 实现已删除，当前权威集合是 `ErrorCode::ALL`） |
-| `crates/iw-testkit/src/lib.rs` | `TempDataDir`、`with_temp_dir`、`EnvVarGuard` |
+| `crates/inflow-domain/src/error.rs` | `ErrorCode`（稳定码集合）+ `IwError`（结构体错误）+ `Result` |
+| `crates/inflow-domain/src/enums.rs` | 领域枚举与 `parse` 语义 |
+| `crates/inflow-domain/src/ids.rs` | ID 新类型（裸 UUID 与 `ses_`/`run-` 前缀两种形态） |
+| `crates/inflow-domain/src/limits.rs` | 全部数值上限的唯一出处 |
+| `crates/inflow-domain/src/validate.rs` | 纯校验/归一化函数 |
+| `crates/inflow-domain/src/redact.rs` | 外部诊断的统一路径/凭据脱敏与 Unicode 截断 |
+| `crates/inflow-domain/ERROR_CODES.md` | 稳定错误码冻结对照表（M8 前 Python 基线溯源；旧 Python 实现已删除，当前权威集合是 `ErrorCode::ALL`） |
+| `crates/inflow-testkit/src/lib.rs` | `TempDataDir`、`with_temp_dir`、`EnvVarGuard` |
 
 ## 当前实现
 
@@ -51,17 +51,17 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 ### 桌面启动入口
 
-- `run.bat` / `run.bat app` 先检查 Node、Rust 与桌面依赖，再调用 `scripts/start-desktop-app.ps1`。只有 `infoworld-desktop.exe` 已存在，且根 Cargo 清单/锁、`rust-toolchain.toml`、`crates/**`、`desktop/src-tauri/**`（排除解析出的 target）与已存在的根/桌面 `.cargo` 配置均不新于 exe 时，才跳过 Cargo 直接启动；`CARGO_TARGET_DIR` 相对路径以 `desktop/src-tauri` 为基准。exe 缺失、输入更新、`TAURI_CONFIG`/Rust 构建覆盖非空时返回码 10，`run.bat` 回退 `npm run tauri:dev`，不会把快速启动错误伪装成编译回退。
+- `run.bat` / `run.bat app` 先检查 Node、Rust 与桌面依赖，再调用 `scripts/start-desktop-app.ps1`。只有 `inflow-desktop.exe` 已存在，且根 Cargo 清单/锁、`rust-toolchain.toml`、`crates/**`、`desktop/src-tauri/**`（排除解析出的 target）与已存在的根/桌面 `.cargo` 配置均不新于 exe 时，才跳过 Cargo 直接启动；`CARGO_TARGET_DIR` 相对路径以 `desktop/src-tauri` 为基准。exe 缺失、输入更新、`TAURI_CONFIG`/Rust 构建覆盖非空时返回码 10，`run.bat` 回退 `npm run tauri:dev`，不会把快速启动错误伪装成编译回退。
 - 新鲜度是保守的 **mtime best-effort** 判据，不是内容指纹；不确定时回退完整开发链路。快速模式不提供 Rust watch，显式 `run.bat dev` 始终执行 `npm run tauri:dev` 并监听 Rust 变化。
-- debug exe 仍从 `http://127.0.0.1:1420` 加载前端。端口归属以 TCP 监听表（`IPGlobalProperties.GetActiveTcpListeners()`）判定，不再用「连接被拒还是超时」推断——PowerShell 7 的 .NET Core 访问本机空闲端口会超时而不是被拒，旧实现把超时当占用，没开服务时也会报「端口已被非 InfoWorld 页面占用」。监听表为空即自启 Vite；只有确实存在监听者时才发 HTTP 请求，返回 200 且 HTML 同时含 InfoWorld title 与 `/src/main.tsx` 才算本项目页面可复用，否则明确失败并报出监听地址与 `netstat` 解析到的 PID/进程名（外部进程从不自动结束）。`run.bat dev`/`browser` 在 `npm` 之前用同一脚本的 `-PortPreflight` 复检（0 = 空闲、2 = 本项目 Vite 已在运行、3 = 其它服务占用），占用时不进入 Vite 而直接给出处置提示。没有服务时自行启动 `npm run dev`，有界等待 60 秒，退出时只清理本次创建的 app/Vite 进程树，复用的 Vite 保持运行。核心仍按既有同步 `IwCore::open → start_worker → manage` 生命周期运行，不改 command、DTO 或数据语义。
+- debug exe 仍从 `http://127.0.0.1:1420` 加载前端。端口归属以 TCP 监听表（`IPGlobalProperties.GetActiveTcpListeners()`）判定，不再用「连接被拒还是超时」推断——PowerShell 7 的 .NET Core 访问本机空闲端口会超时而不是被拒，旧实现把超时当占用，没开服务时也会报「端口已被非信息流页面占用」。监听表为空即自启 Vite；只有确实存在监听者时才发 HTTP 请求，返回 200 且 HTML 同时含信息流 title 与 `/src/main.tsx` 才算本项目页面可复用，否则明确失败并报出监听地址与 `netstat` 解析到的 PID/进程名（外部进程从不自动结束）。`run.bat dev`/`browser` 在 `npm` 之前用同一脚本的 `-PortPreflight` 复检（0 = 空闲、2 = 本项目 Vite 已在运行、3 = 其它服务占用），占用时不进入 Vite 而直接给出处置提示。没有服务时自行启动 `npm run dev`，有界等待 60 秒，退出时只清理本次创建的 app/Vite 进程树，复用的 Vite 保持运行。核心仍按既有同步 `IwCore::open → start_worker → manage` 生命周期运行，不改 command、DTO 或数据语义。
 
 ### 打包入口（`build.bat`）
 
 - 根目录 `build.bat` 是**纯 ASCII 启动器**：`cd /d %~dp0` → 优先 `pwsh`、否则 `powershell` → 把参数转发给 `scripts/package.ps1`；失败时 `pause` 便于双击查看错误。它不重复任何构建逻辑，避免 cmd 解析长 UTF-8 批处理时的代码页错位（同 `run.bat` 已知问题）。
 - `scripts/package.ps1` 是编排层：`full`（默认）= `run.bat build`（唯一构建实现：前端构建 + `prepare-tauri-bundle.ps1` + cargo release + tauri bundle）+ `scripts/package-portable.ps1`；`installer` 跳过便携包；`portable` 不重新编译，只用现有 `target/release` 产物重打 zip；`help` 只打印用法。完成后按 `nsis/*.exe`、`msi/*.msi`、`portable/*.zip` 列出路径与大小，并在未设置 `NO_OPEN=1` 时打开 `bundle/` 目录。
-- `scripts/package-portable.ps1` 从 `desktop/src-tauri/target/release` 复制 `infoworld-desktop.exe`、`infoworld.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 到 `bundle/portable/InfoWorld-<version>-win64/`，写 `README.txt`，再压成 `InfoWorld_<version>_x64_portable.zip`；版本号读 `tauri.conf.json`。缺产物或文件被运行中的实例占用时明确失败，不删除源码目录内容。
+- `scripts/package-portable.ps1` 从 `desktop/src-tauri/target/release` 复制 `inflow-desktop.exe`、`inflow.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 到 `bundle/portable/inflow-<version>-win64/`，写 `README.txt`，再压成 `inflow_<version>_x64_portable.zip`；版本号读 `tauri.conf.json`。缺产物或文件被运行中的实例占用时明确失败，不删除源码目录内容。
 
-### `iw-domain`
+### `inflow-domain`
 
 - **错误**：`IwError` 是结构体 `{ code: ErrorCode, message: String, details: serde_json::Map<String, Value> }`（`Debug + Clone`），不是 `thiserror` 枚举。理由：稳定码集合要能被测试整体枚举，序列化形状要固定，且错误需要 `Clone` 与跨线程传递。
   - `Display` 输出 `"{code}: {message}"`，与 Python `InfoWorldError.__str__` 一致；`Serialize` 输出 `{"code","message","details"}`，与 Python `to_dict()` 一致。
@@ -69,13 +69,13 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
   - 构造器覆盖常用场景：`validation(field, message)`（details 带 `field`）、`invalid_url`、`invalid_query`、`invalid_params`、`unsupported_operation`、`security_violation`、`service_closed`、`item_not_found`、`job_not_found`、`agent_session_not_found`、`agent_run_not_found`、`secret_not_supported`、`storage`、`schema`、`object_store`、`internal`。
   - `ErrorCode` 的 `ALL` 是可枚举的稳定码全集，`as_str()` 与 serde 输出必须一致（有测试保证）；对照表在 `ERROR_CODES.md`。
 - **枚举**：`StorageMode`、`ItemType`、`ItemFormat`、`SecurityLevel`、`CloudPolicy`、`SourceKind`、`ActorKind`、`JobStatus`、`JobType`、`JobSubjectType`，取值与 Python 逐字一致。每个枚举提供 `as_str()`/`Display`/serde（snake_case）/`parse(value, field)`/`FromStr`；`parse` 先 trim 再按不区分大小写匹配，失败返回 `validation_error` 且 `details["allowed"]` 列出全部取值（与 Python `InfoEnum.parse` 对齐）。辅助集合：`JobStatus::TERMINAL`/`ACTIVE`、`JobType::is_item_job()`/`is_memory_job()`。
-- **可选 TS 导出**：`ts-rs` feature 默认关闭，只有 `iw-core` 启用；宏生成的字符串枚举在 feature 下派生 `TS`，不改变 serde 值，也不引入 I/O 或平台依赖。
+- **可选 TS 导出**：`ts-rs` feature 默认关闭，只有 `inflow-core` 启用；宏生成的字符串枚举在 feature 下派生 `TS`，不改变 serde 值，也不引入 I/O 或平台依赖。
 - **ID**：宏生成的新类型，内部 `uuid::Uuid`（v7，时间有序）。裸 UUID（小写带连字符、无前缀）：`ItemId`、`SourceId`、`AssetId`、`SnapshotId`、`DocumentId`、`RevisionId`、`JobId`、`ChunkId`、`MemoryEntryId`；带前缀：`SessionId` = `ses_` + 32 位 hex，`AgentRunId` = `run-` + 带连字符 uuid。每个类型有 `new_v7()`、`from_uuid()`、`as_uuid()`、`parse(&str, field)`、`Display`、`FromStr`、serde；前缀形态的 `parse` 严格拒绝缺前缀、大写、长度不符。
 - **上限**：`limits.rs` 是全项目数值上限的唯一出处（标题/URL/标签/分类、检索过滤、解析输入 5 MiB、媒体与 3D 模型各 200 MiB、canonical 1,000,000 字符、PDF 500 页/OCR 20 页/渲染长边 5000 像素、3D 模型解码内存 256 MiB / 5,000,000 顶点 / 500,000 渲染面 / 快照默认 640px·上限 2048px·4 MiB·单文档 4 张·30 秒渲染超时、外部监控 64 个 OS 句柄 / 500 个监控条目 / `WATCH_JOB_PRIORITY = -5` / 防抖与热点冷却/唤醒对账速率上限、whisper 1800 秒/ffmpeg 600 秒/诊断 1024 字、设置路径 1024/语言 100/模型 260 字、embedding 默认 384 与 16–8192 维/单文本 32000 字/单次 1024 条、Office 行列表数、归档展开 128 MiB、分块 10,000、任务重试与优先级、`iwmem1.` 前缀等），每条都带来源注释。
 - **校验**：`normalize_title`、`normalize_tags`、`normalize_category`、`normalize_format`、`derive_title`、`normalize_http_url`、`normalize_mime_type`、`parse_uuid`、`is_uuid`、`normalize_sha256`、`normalize_object_key`、`utc_now`、`ensure_utc`。长度统计一律按 Unicode 标量（`chars().count()`）与 Python `len(str)` 对齐，不用字节数。
 - **脱敏**：`redact_sensitive(value, max_chars)` 统一处理外部程序/平台诊断；检测到绝对路径时整体返回 `<path>`，检测到凭据或 token 形态时整体返回 `<secret>`，其余折叠空白后按 Unicode scalar 截断。刻意采用保守整体替换，避免带空格路径在逐 token 处理后泄露后半段。
 
-### `iw-testkit`
+### `inflow-testkit`
 
 - `TempDataDir`：临时数据目录，`path()`/`into_path()`，`Drop` 时清理。
 - `with_temp_dir(|dir| ...)`：闭包式辅助，避免手写生命周期。
@@ -84,8 +84,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 ## 不变量与安全约束
 
 1. 稳定错误码集合只增不改：`ErrorCode` 的 `as_str()` 一旦发布就不得变更；序列化形状固定 `{"code","message","details"}`。
-2. `iw-domain` 零 I/O、零平台依赖：不得引入数据库、HTTP、Windows API 或文件系统访问，保证任意平台可 `cargo test`。
-3. `iw-testkit` 不依赖 `iw-domain`，避免 M1 起形成依赖环。
+2. `inflow-domain` 零 I/O、零平台依赖：不得引入数据库、HTTP、Windows API 或文件系统访问，保证任意平台可 `cargo test`。
+3. `inflow-testkit` 不依赖 `inflow-domain`，避免 M1 起形成依赖环。
 4. 错误与日志不含密钥、令牌与绝对路径，`details` 里也不放绝对路径（方案 §9 第 10 条）；外部诊断必须经 `redact_sensitive`，不得在各适配器自行做逐 token 截断。
 5. 校验函数的长度上限与 Python 现状一致；上限数值只在 `limits.rs` 定义，其他模块不得写魔法数字。
 6. 时间一律 UTC：`ensure_utc` 只接受带时区的 `DateTime`，`utc_now()` 返回 `DateTime<Utc>`，落库用 UTC 微秒整数（M1 实现）。
@@ -93,9 +93,9 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 ## 已知限制
 
 - M0–M7 的 crate 均已落地并由全仓测试覆盖；M8 起不再有 Python 回归基线（旧实现与测试已删除，不能声称 `pytest` 仍可运行）。
-- `ErrorCode` 覆盖 M8 前 Python 现状全部稳定码（除被删除的 IPC/运行时层）；`ERROR_CODES.md` 是从旧基线生成的冻结对照表，生成脚本保留在 `crates/iw-domain/tools/` 作历史资料，不再可重新扫描。
+- `ErrorCode` 覆盖 M8 前 Python 现状全部稳定码（除被删除的 IPC/运行时层）；`ERROR_CODES.md` 是从旧基线生成的冻结对照表，生成脚本保留在 `crates/inflow-domain/tools/` 作历史资料，不再可重新扫描。
 - `normalize_http_url` 是**刻意**复刻 CPython `urlsplit` 的怪癖（例如接受 `http://[::1]x/`、把越界端口判成 `url is malformed` 而不是 `invalid port`）：目标是「拒绝理由与现状一致」，不是「更严格」。
-- `iw-testkit` 的临时目录会按候选链回退：`INFOWORLD_TEST_TEMP` → `CARGO_TARGET_TMPDIR` → 系统 temp → `<repo>/target/testkit-tmp`。原因是受限沙箱里测试进程连 `%TEMP%` 都写不进去（实测 EACCES）；正常环境仍落在系统 temp，但回退路径意味着极端情况下会在仓库 `target/` 里留临时目录。
+- `inflow-testkit` 的临时目录会按候选链回退：`INFOWORLD_TEST_TEMP` → `CARGO_TARGET_TMPDIR` → 系统 temp → `<repo>/target/testkit-tmp`。原因是受限沙箱里测试进程连 `%TEMP%` 都写不进去（实测 EACCES）；正常环境仍落在系统 temp，但回退路径意味着极端情况下会在仓库 `target/` 里留临时目录。
 - `scripts/check.ps1`/`check.cmd` 只覆盖 workspace 成员；`desktop/src-tauri` 需在 `desktop/src-tauri` 单独跑 `cargo test`，前端门禁在 `desktop/` 跑 `npm test` / `npm run typecheck`。
 - 尚无 CI 配置；门禁目前靠本地脚本，M8 再决定是否接 GitHub Actions。
 - 未做 `cargo doc` 与文档测试；公共 API 的 rustdoc 覆盖度中等。
@@ -107,48 +107,50 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/iw-*` 是库，`iw-c
 
 | 范围 | 位置 | 覆盖点 |
 | --- | --- | --- |
-| 错误 | `crates/iw-domain/src/error.rs` 内联 `#[test]` | 稳定码全集无重复、`as_str()` 与 serde 一致、被排除的 IPC 码不存在、序列化形状、`Display` 前缀、`details.field` |
-| 枚举 | `crates/iw-domain/src/enums.rs` | 取值与 Python 一致、`parse` 的大小写/空白容错、`allowed` 列表、终端/活跃状态集合 |
-| ID | `crates/iw-domain/src/ids.rs` | 前缀形态生成与解析、非法形态拒绝、serde 往返 |
-| 上限 | `crates/iw-domain/src/limits.rs` | 关键常量与 Python 现状数值一致 |
-| 校验 | `crates/iw-domain/src/validate.rs` | 标题/标签/分类/格式归一化、URL 各类拒绝、MIME、SHA-256、对象键 |
-| 脱敏 | `crates/iw-domain/src/redact.rs` | Windows/POSIX/UNC/file URI 整体路径脱敏、凭据/token 形态、Unicode 截断与零上限 |
-| 测试基建 | `crates/iw-testkit/src/lib.rs` | 临时目录生命周期与清理、环境变量设置与恢复 |
+| 错误 | `crates/inflow-domain/src/error.rs` 内联 `#[test]` | 稳定码全集无重复、`as_str()` 与 serde 一致、被排除的 IPC 码不存在、序列化形状、`Display` 前缀、`details.field` |
+| 枚举 | `crates/inflow-domain/src/enums.rs` | 取值与 Python 一致、`parse` 的大小写/空白容错、`allowed` 列表、终端/活跃状态集合 |
+| ID | `crates/inflow-domain/src/ids.rs` | 前缀形态生成与解析、非法形态拒绝、serde 往返 |
+| 上限 | `crates/inflow-domain/src/limits.rs` | 关键常量与 Python 现状数值一致 |
+| 校验 | `crates/inflow-domain/src/validate.rs` | 标题/标签/分类/格式归一化、URL 各类拒绝、MIME、SHA-256、对象键 |
+| 脱敏 | `crates/inflow-domain/src/redact.rs` | Windows/POSIX/UNC/file URI 整体路径脱敏、凭据/token 形态、Unicode 截断与零上限 |
+| 测试基建 | `crates/inflow-testkit/src/lib.rs` | 临时目录生命周期与清理、环境变量设置与恢复 |
 | 桌面启动入口 | `run.bat`、`scripts/start-desktop-app.ps1` 的语法/回退与真实 WebView2 冒烟 | pwsh 7.7 与 Windows PowerShell 5.1 解析（含 UTF-8 BOM 与中文提示）、构建覆盖及源码过期回退码 10、无参数 `run.bat` 在隔离数据目录约 1.96 秒加载真实 React `.search-app-shell` 与 `TauriDesktopBridge`（Windows PowerShell 5.1 直启亦通过）、复用 Vite 不被测试清理；端口状态四态实测：监听表为空 → 0、外部监听但不响应 → 3（带监听地址与 PID/进程名）、真实 Vite 页面指纹 → 2、杀掉后回到 0；`run.bat app` 自启 Vite → `[就绪]` → 直启 exe 的真实链路 |
 
 门禁命令：
 
 ```powershell
 .\scripts\check.ps1                 # fmt + clippy(-D warnings) + test
-.\scripts\check.ps1 -Package iw-domain
+.\scripts\check.ps1 -Package inflow-domain
 ```
 
 ## 变更记录
 
-- 2026-12-08（外部文件/文件夹监控基础）：根 `Cargo.toml` 集中加入 `notify = { version = "8", default-features = false }`；`iw-domain::limits` 新增 `WATCH_JOB_PRIORITY = -5` 与 14 个外部监控/节能上限常量（OS 句柄 64、监控条目 500、防抖范围、风暴阈值、重型文件阈值、电池低电阈值、热点熔断/冷却、休眠唤醒对账延时与速率、前台让路窗口、额外忽略规则数量与长度等）及一致性单测 `watch_limits_are_consistent`。涉及 `Cargo.toml`、`Cargo.lock`、`crates/iw-domain/src/limits.rs`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-domain --all-targets -- -D warnings` 0 警告、`cargo test -p iw-domain` **146 passed / 0 failed**（lib 113 + models 24 + retrieval 9）。
+- 2026-12-12（项目更名「信息流 / inflow」）：11 个 crate 的包名、lib 名与目录名由 `iw-*` 全部改为 `inflow-*`（`iw-core`→`inflow-core` … `iw-testkit`→`inflow-testkit`），根 `Cargo.toml` 注释与 `Cargo.lock` 同步，`scripts/check.ps1` 说明文字同步为 inflow；工具链目录 `..\InfoWorld-toolchain` 与 `INFOWORLD_TOOLCHAIN` 保留不改。涉及 `crates/`、`Cargo.toml`、`Cargo.lock`、`scripts/check.ps1`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 
-- 2026-12-08（3D 模型解析与快照基础）：根 `Cargo.toml` 集中加入纯 Safe Rust 3D 解析与数学依赖（`fbx-rs 0.1`、`tobj 4.0`、`gltf 1.4`、`stl_io 0.11`、`glam 0.34`，零 C/FFI 与原生构建脚本）；`iw-domain` 新增 `ItemType::Model3d`（`"model_3d"`）、`ItemFormat::Model3d`（`"model_3d"`）、`SnapshotId`（裸 UUIDv7 新类型）、5 个稳定错误码（`invalid_model_3d` / `model_3d_empty` / `model_3d_too_complex` / `model_render_failed` / `model_renderer_unavailable`，全集增至 100 项）与 16 个 3D 解析/快照上限常量及单测。涉及 `Cargo.toml`、`Cargo.lock`、`crates/iw-domain/src/{enums,error,ids,limits}.rs`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p iw-domain --all-targets -- -D warnings` 0 警告、`cargo test -p iw-domain` **145 passed / 0 failed**（lib 112 + models 24 + retrieval 9）。
+- 2026-12-08（外部文件/文件夹监控基础）：根 `Cargo.toml` 集中加入 `notify = { version = "8", default-features = false }`；`inflow-domain::limits` 新增 `WATCH_JOB_PRIORITY = -5` 与 14 个外部监控/节能上限常量（OS 句柄 64、监控条目 500、防抖范围、风暴阈值、重型文件阈值、电池低电阈值、热点熔断/冷却、休眠唤醒对账延时与速率、前台让路窗口、额外忽略规则数量与长度等）及一致性单测 `watch_limits_are_consistent`。涉及 `Cargo.toml`、`Cargo.lock`、`crates/inflow-domain/src/limits.rs`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy -p inflow-domain --all-targets -- -D warnings` 0 警告、`cargo test -p inflow-domain` **146 passed / 0 failed**（lib 113 + models 24 + retrieval 9）。
+
+- 2026-12-08（3D 模型解析与快照基础）：根 `Cargo.toml` 集中加入纯 Safe Rust 3D 解析与数学依赖（`fbx-rs 0.1`、`tobj 4.0`、`gltf 1.4`、`stl_io 0.11`、`glam 0.34`，零 C/FFI 与原生构建脚本）；`inflow-domain` 新增 `ItemType::Model3d`（`"model_3d"`）、`ItemFormat::Model3d`（`"model_3d"`）、`SnapshotId`（裸 UUIDv7 新类型）、5 个稳定错误码（`invalid_model_3d` / `model_3d_empty` / `model_3d_too_complex` / `model_render_failed` / `model_renderer_unavailable`，全集增至 100 项）与 16 个 3D 解析/快照上限常量及单测。涉及 `Cargo.toml`、`Cargo.lock`、`crates/inflow-domain/src/{enums,error,ids,limits}.rs`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy -p inflow-domain --all-targets -- -D warnings` 0 警告、`cargo test -p inflow-domain` **145 passed / 0 failed**（lib 112 + models 24 + retrieval 9）。
 
 - 2026-12-06：新增根目录打包入口 `build.bat`。批处理只做 ASCII 启动器（避免 cmd 解析长 UTF-8 批处理的代码页错位），逻辑放在 `scripts/package.ps1`：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `scripts/package-portable.ps1` 组装便携 zip，`installer` 只构建安装包，`portable` 只用现有 release 产物重打 zip，`help` 出用法；完成后列出产物并在未设置 `NO_OPEN=1` 时打开 `bundle/`。便携包版本号读 `tauri.conf.json`，缺产物或文件被运行中实例占用时明确失败。涉及 `build.bat`、`scripts/package.ps1`、`scripts/package-portable.ps1`、`README.md`、`docs/modules/rust-workspace.md`、`docs/desktop-contract.md`；验证：`build.bat help`、`build.bat portable`、`build.bat full` 均 exit 0（`full` 产出 NSIS/MSI/便携 zip），两个脚本在 Windows PowerShell 5.1 与 pwsh 7.7 下解析通过。
 
-- 2026-12-06：修通 Windows 打包链路并出完整安装包。`scripts/prepare-tauri-bundle.ps1` 与 `scripts/check.ps1` 补 UTF-8 BOM（Windows PowerShell 5.1 按 ANSI 解码无 BOM 的中文脚本会直接解析失败，而 `tauri build` 的 `beforeBuildCommand` 正是用 `powershell` 调用前者）；prepare 脚本复制 whisper 时补「源=目标」守卫，已暂存过 sidecar 的机器重复打包不再报 `Cannot overwrite the item ... with itself`。whisper 按用户选择从 whisper.cpp v1.9.2 源码静态编译单文件 `whisper-cli.exe`（1.91 MB，x64，无外部 DLL；官方 `whisper-bin-x64.zip` 是动态链接包，`externalBin` 只接受单文件），README 补静态编译命令。产物：NSIS `InfoWorld_0.1.0_x64-setup.exe`（30.94 MiB）、MSI `InfoWorld_0.1.0_x64_en-US.msi`（40.21 MiB）、便携包 `InfoWorld_0.1.0_x64_portable.zip`（42.9 MB，五个文件 + README）。涉及 `scripts/prepare-tauri-bundle.ps1`、`scripts/check.ps1`、`README.md`、`docs/modules/rust-workspace.md`；验证：两台宿主解析通过；`run.bat build` 全流程 exit 0；NSIS 静默安装到默认目录（`%LOCALAPPDATA%\InfoWorld`）后应用启动并建库（隔离 `INFOWORLD_DATA_DIR`），静默卸载 exit 0 且文件/注册表/快捷方式清理，仅保留用户 `data` 目录；便携包解压后应用启动建库；安装目录内 `whisper-cli.exe --help` exit 0。已知：把 NSIS 安装到 E:（`%TEMP%` 在 C:）时静默卸载返回 2（NSIS 自解压到 `%TEMP%` 失败，测试机残留过 `~nsu*.tmp`，清理后 C: 默认安装卸载正常），建议保持默认安装位置。
+- 2026-12-06：修通 Windows 打包链路并出完整安装包。`scripts/prepare-tauri-bundle.ps1` 与 `scripts/check.ps1` 补 UTF-8 BOM（Windows PowerShell 5.1 按 ANSI 解码无 BOM 的中文脚本会直接解析失败，而 `tauri build` 的 `beforeBuildCommand` 正是用 `powershell` 调用前者）；prepare 脚本复制 whisper 时补「源=目标」守卫，已暂存过 sidecar 的机器重复打包不再报 `Cannot overwrite the item ... with itself`。whisper 按用户选择从 whisper.cpp v1.9.2 源码静态编译单文件 `whisper-cli.exe`（1.91 MB，x64，无外部 DLL；官方 `whisper-bin-x64.zip` 是动态链接包，`externalBin` 只接受单文件），README 补静态编译命令。产物：NSIS `inflow_0.1.0_x64-setup.exe`（30.94 MiB）、MSI `inflow_0.1.0_x64_en-US.msi`（40.21 MiB）、便携包 `inflow_0.1.0_x64_portable.zip`（42.9 MB，五个文件 + README）。涉及 `scripts/prepare-tauri-bundle.ps1`、`scripts/check.ps1`、`README.md`、`docs/modules/rust-workspace.md`；验证：两台宿主解析通过；`run.bat build` 全流程 exit 0；NSIS 静默安装到默认目录（`%LOCALAPPDATA%\信息流`）后应用启动并建库（隔离 `INFOWORLD_DATA_DIR`），静默卸载 exit 0 且文件/注册表/快捷方式清理，仅保留用户 `data` 目录；便携包解压后应用启动建库；安装目录内 `whisper-cli.exe --help` exit 0。已知：把 NSIS 安装到 E:（`%TEMP%` 在 C:）时静默卸载返回 2（NSIS 自解压到 `%TEMP%` 失败，测试机残留过 `~nsu*.tmp`，清理后 C: 默认安装卸载正常），建议保持默认安装位置。
 
-- 2026-12-06：修复 `run.bat app` 在 1420 空闲时误报「端口已被非 InfoWorld 页面占用」。根因是 `Get-ViteState` 用「连接被拒还是超时」判断端口：PowerShell 7（.NET Core）访问本机空闲端口会超时而不是被拒，于是被判成占用。改为先读 `IPGlobalProperties.GetActiveTcpListeners()` 的监听表，只有确实存在监听者才发 HTTP 页面指纹（3 次、每次 1.5 秒，吸收 Vite 冷启动/重编译时的短暂不响应）；占用时输出监听地址与 `netstat` 解析到的 PID/进程名，外部进程仍不自动结束。新增 `-PortPreflight`（0 空闲 / 2 本项目 Vite / 3 其它占用），`run.bat dev` 与 `browser` 在 `npm` 之前复检；启动器改用 `-NoNewWindow` 启动 exe，让 debug 构建的 panic/日志回到 `run.bat` 窗口，非零退出码另打一行提示；`run.bat` 的回退提示合并为单行短句（规避 cmd 在代码页切换附近拆错中文 `echo` 的既有问题）。涉及 `scripts/start-desktop-app.ps1`、`run.bat`、`README.md`、`desktop/README.md`、`docs/modules/rust-workspace.md`；验证：pwsh 7.7 与 Windows PowerShell 5.1 解析通过（脚本必须保留 UTF-8 BOM，否则 5.1 按 ANSI 解码直接解析失败）；端口四态实测为空闲 0 / 外部无响应监听 3（报出 PID）/ 真实 Vite 页面 2（报出 node PID）/ 清理后回到 0；真机 `run.bat app` 快路径自启 Vite → `[就绪]` → 运行 `infoworld-desktop.exe`（窗口「InfoWorld 悬浮球」），Vite 占用时 `run.bat dev` 提前失败并报出 PID；未改 Rust/TS 源码。注意：强杀应用会留下 `jobs.worker` 进程锁租约（默认 300 秒），租约内重开会以 `job_state_error` panic 退出，这是既有设计不是本次引入。
+- 2026-12-06：修复 `run.bat app` 在 1420 空闲时误报「端口已被非信息流页面占用」。根因是 `Get-ViteState` 用「连接被拒还是超时」判断端口：PowerShell 7（.NET Core）访问本机空闲端口会超时而不是被拒，于是被判成占用。改为先读 `IPGlobalProperties.GetActiveTcpListeners()` 的监听表，只有确实存在监听者才发 HTTP 页面指纹（3 次、每次 1.5 秒，吸收 Vite 冷启动/重编译时的短暂不响应）；占用时输出监听地址与 `netstat` 解析到的 PID/进程名，外部进程仍不自动结束。新增 `-PortPreflight`（0 空闲 / 2 本项目 Vite / 3 其它占用），`run.bat dev` 与 `browser` 在 `npm` 之前复检；启动器改用 `-NoNewWindow` 启动 exe，让 debug 构建的 panic/日志回到 `run.bat` 窗口，非零退出码另打一行提示；`run.bat` 的回退提示合并为单行短句（规避 cmd 在代码页切换附近拆错中文 `echo` 的既有问题）。涉及 `scripts/start-desktop-app.ps1`、`run.bat`、`README.md`、`desktop/README.md`、`docs/modules/rust-workspace.md`；验证：pwsh 7.7 与 Windows PowerShell 5.1 解析通过（脚本必须保留 UTF-8 BOM，否则 5.1 按 ANSI 解码直接解析失败）；端口四态实测为空闲 0 / 外部无响应监听 3（报出 PID）/ 真实 Vite 页面 2（报出 node PID）/ 清理后回到 0；真机 `run.bat app` 快路径自启 Vite → `[就绪]` → 运行 `inflow-desktop.exe`（窗口「信息流悬浮球」），Vite 占用时 `run.bat dev` 提前失败并报出 PID；未改 Rust/TS 源码。注意：强杀应用会留下 `jobs.worker` 进程锁租约（默认 300 秒），租约内重开会以 `job_state_error` panic 退出，这是既有设计不是本次引入。
 
-- 2026-12-06：默认 `run.bat`/`app` 新增新鲜 debug 核心直启、Vite 页面归属检查与自有进程树清理，源码/构建配置变化时以码 10 回退完整编译，`dev` 保留 Rust 监听；涉及 `run.bat`、`scripts/start-desktop-app.ps1`、`README.md`、`desktop/README.md`；验证：pwsh 7.7 / Windows PowerShell 5.1 语法与真实直启通过，无参数 `run.bat` 隔离 WebView2 React 首屏 **1.961s**、真实 `TauriDesktopBridge`，构建覆盖/源码过期均回退 10，桌面 Rust **31 passed**，前端 **30 文件 / 376 passed** + typecheck；workspace `cargo test --workspace --no-fail-fast` → **2000 passed / 1 failed / 4 ignored**，唯一失败为既有 `desktop.rs:1160` 的 `HybridSearchHit` 旧字段断言；`run.bat check` 另被既有 rustfmt 差异与 `iw-core/src/agent.rs` `large_enum_variant` 阻塞，本轮未改 Rust 源码。
-- 2026-12-02：架构优化 Phase 2：`iw-domain` 新增 `JobTypeSpec`/`JOB_TYPE_SPECS` 单点表（job_type、subject、priority、worker），`is_item_job`/`is_memory_job`、`iw-jobs` 的 subject 与 `iw-core` worker 集合均由表派生；新增 domain/core/storage 三道防漏登记测试（每型恰好一行、worker 集合、schema CHECK 覆盖）。涉及 `crates/iw-domain/src/enums.rs`、`crates/iw-jobs/src/{models,queue}.rs`、`crates/iw-core/src/core.rs`、`crates/iw-storage/tests/schema.rs`；验证：`cargo test -p iw-domain -p iw-jobs -p iw-storage` **369 passed**、workspace **1668 passed / 0 failed**。
-- 2026-11-30：新增 `iw-pipeline` workspace 成员与 `PIPELINE_JOB_PRIORITY=-2`，JobType 新增 process_pipeline；不新增第三方依赖版本。验证：`cmd /c scripts\check.cmd` → fmt/clippy 通过，**1605 passed / 0 failed / 0 ignored**（含 3 条多进程子进程重复输出的既有统计口径）。新模块索引与开发流程已同步。
+- 2026-12-06：默认 `run.bat`/`app` 新增新鲜 debug 核心直启、Vite 页面归属检查与自有进程树清理，源码/构建配置变化时以码 10 回退完整编译，`dev` 保留 Rust 监听；涉及 `run.bat`、`scripts/start-desktop-app.ps1`、`README.md`、`desktop/README.md`；验证：pwsh 7.7 / Windows PowerShell 5.1 语法与真实直启通过，无参数 `run.bat` 隔离 WebView2 React 首屏 **1.961s**、真实 `TauriDesktopBridge`，构建覆盖/源码过期均回退 10，桌面 Rust **31 passed**，前端 **30 文件 / 376 passed** + typecheck；workspace `cargo test --workspace --no-fail-fast` → **2000 passed / 1 failed / 4 ignored**，唯一失败为既有 `desktop.rs:1160` 的 `HybridSearchHit` 旧字段断言；`run.bat check` 另被既有 rustfmt 差异与 `inflow-core/src/agent.rs` `large_enum_variant` 阻塞，本轮未改 Rust 源码。
+- 2026-12-02：架构优化 Phase 2：`inflow-domain` 新增 `JobTypeSpec`/`JOB_TYPE_SPECS` 单点表（job_type、subject、priority、worker），`is_item_job`/`is_memory_job`、`inflow-jobs` 的 subject 与 `inflow-core` worker 集合均由表派生；新增 domain/core/storage 三道防漏登记测试（每型恰好一行、worker 集合、schema CHECK 覆盖）。涉及 `crates/inflow-domain/src/enums.rs`、`crates/inflow-jobs/src/{models,queue}.rs`、`crates/inflow-core/src/core.rs`、`crates/inflow-storage/tests/schema.rs`；验证：`cargo test -p inflow-domain -p inflow-jobs -p inflow-storage` **369 passed**、workspace **1668 passed / 0 failed**。
+- 2026-11-30：新增 `inflow-pipeline` workspace 成员与 `PIPELINE_JOB_PRIORITY=-2`，JobType 新增 process_pipeline；不新增第三方依赖版本。验证：`cmd /c scripts\check.cmd` → fmt/clippy 通过，**1605 passed / 0 failed / 0 ignored**（含 3 条多进程子进程重复输出的既有统计口径）。新模块索引与开发流程已同步。
 - 2026-11-29：M8 T3 最终门禁复跑：`cmd /c scripts\check.cmd` → rustfmt 通过 / clippy `-D warnings` 0 警告 / cargo test 92 条 `test result: ok` 朴素求和 **1491 passed / 0 failed / 0 ignored**（同口径含 3 条子进程重复打印），日志 `target/m8-t3-check.log`；仅文档更新，无代码改动。
 - 2026-11-29：M8 T1 删除 `src/`、`tests/`、`pyproject.toml`、`spikes/`，`run.bat` 重写为 Rust/Node 开发入口（app/dev、browser、check、build），`scripts/check.*` 保持纯 Rust 门禁，根 `Cargo.toml` 去掉 `spikes/*` 排除，`.gitignore` 去掉 Python/spike 条目；涉及 `Cargo.toml`、`run.bat`、`scripts/`、`.gitignore`、`docs/`；验证：`cmd /c scripts\check.cmd` 与桌面/前端门禁见 round17。
-- 2026-11-29：M7 完成 CLI/MCP 与桌面 32 command，workspace 成员新增 `iw-cli`；全仓 **1491 passed**，桌面 **10 passed**，前端 **94 passed**。
-- 2026-11-29：M4 T1 审查将 embedding 默认 384、16–8192 维、单文本 32000 字与单次 1024 条上限集中到 `iw_domain::limits`；验证：全仓 **748 passed / 0 failed**。
-- 2026-11-29：M4 T0 新增 `iw-rag`、BLAKE2b 与 reqwest/Rustls ring 依赖，ring 仅关闭 C debug info 以规避 MSVC D8050；涉及 `Cargo.toml`、`Cargo.lock`、`crates/iw-rag/`；验证：全仓 `scripts\check.cmd` → **713 passed / 0 failed**，rustfmt/clippy 通过。
-- 2026-11-29：M3 T6 审查将设置路径 1024、语言 100、模型 260 字上限集中到 `iw_domain::limits`；涉及 `crates/iw-domain/src/limits.rs`；验证：全仓 `scripts\check.cmd` → **686 passed / 0 failed**，rustfmt/clippy 通过。
-- 2026-11-29：M3 T5 审查将 whisper 1800 秒、ffmpeg 600 秒、ASR 诊断 1024 字与流摘录 16 KiB 纳入 `iw_domain::limits`；涉及 `crates/iw-domain/src/limits.rs`；验证：全仓 `scripts\check.cmd` → **666 passed / 0 failed**，rustfmt/clippy 通过。
-- 2026-11-29：M3 T4 审查将 Pdfium 渲染长边 5000 像素上限集中到 `iw_domain::limits::MAX_PDF_RENDER_DIMENSION`，避免 parser 私有资源上限漂移；涉及 `crates/iw-domain/src/limits.rs`；验证：全仓 `scripts\check.cmd` → **620 passed / 0 failed**，rustfmt/clippy 通过。
-- 2026-11-28：M3 T3 审查补齐方案指定的统一诊断脱敏 helper `iw_domain::redact_sensitive`，供 OCR 与后续 ASR 外部进程错误复用；涉及 `crates/iw-domain/src/{lib,redact}.rs`；验证：全仓 `scripts\check.cmd`（`INFOWORLD_TEST_TEMP=<repo>/target/testkit-tmp`）→ **584 passed / 0 failed**，rustfmt/clippy 通过。
-- 2026-11-28：M2 工作区新增 `iw-jobs` 与 `rusqlite` 事务类型依赖，成员现为 domain/storage/core/jobs/testkit；domain additive 补 `lease_expired`。涉及 `crates/iw-jobs/Cargo.toml`、`Cargo.lock`、`crates/iw-domain/src/error.rs`、`ERROR_CODES.md`；验证：`scripts\check.cmd` → workspace **356 passed / 0 failed**。
-- 2026-11-28：M1.5 工作区新增 `iw-core` 与 `ts-rs 12.0.1`，`iw-domain` 增加默认关闭的 `ts-rs` feature 以导出字符串枚举；成员现为 domain/storage/core/testkit。涉及 `Cargo.toml`、`Cargo.lock`、`crates/iw-domain/Cargo.toml`、`crates/iw-domain/src/enums.rs`；验证：`scripts\check.cmd` → workspace **316 passed / 0 failed**。
-- 2026-11-28：同步方案审查修订：状态行与职责边界改为「M0 + M1 已交付」，`iw-storage` 的覆盖指向 [`rust-storage.md`](rust-storage.md)。
-- 2026-11-28：M1 开工时给 workspace 补了 `rusqlite`（bundled）、`base64`、`sha2`、`windows`（仅 Windows 目标）四个依赖，并加入 `[profile.dev.package.libsqlite3-sys] debug = false` 规避 MSVC 14.44 的 `cl -Z7` 编译问题；成员新增 `crates/iw-storage`（见 [`rust-storage.md`](rust-storage.md)）。`iw-domain` 追加 `models`/`retrieval` 两个模块（`normalize_sha256_field`、泛型 `ensure_utc`、微秒对齐的 `utc_now`），测试从 113 增至 **138**。涉及 `Cargo.toml`、`crates/iw-domain/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` 286 passed。
-- 2026-11-28：M0 落地 Rust workspace 骨架（根 `Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`scripts/check.ps1` + `check.cmd`、`.gitignore`）与 `crates/iw-domain`（94 个稳定错误码、10 个枚举、10 个 ID 类型、33 个上限常量、13 个校验函数）、`crates/iw-testkit`；错误改为结构体 + `ErrorCode` 枚举并排除 IPC 传输层码；ID 采用 uuid v7 与 `ses_`/`run-` 前缀；全部数值上限集中到 `limits.rs`。涉及 `Cargo.toml`、`scripts/`、`crates/iw-domain/`、`crates/iw-testkit/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy（`-D warnings`）通过 / `cargo test --workspace` **113 passed（105 iw-domain + 8 iw-testkit）、0 failed**；`pytest -q` → 1162 passed（Python 侧未改动，作为回归基线）。
+- 2026-11-29：M7 完成 CLI/MCP 与桌面 32 command，workspace 成员新增 `inflow-cli`；全仓 **1491 passed**，桌面 **10 passed**，前端 **94 passed**。
+- 2026-11-29：M4 T1 审查将 embedding 默认 384、16–8192 维、单文本 32000 字与单次 1024 条上限集中到 `inflow_domain::limits`；验证：全仓 **748 passed / 0 failed**。
+- 2026-11-29：M4 T0 新增 `inflow-rag`、BLAKE2b 与 reqwest/Rustls ring 依赖，ring 仅关闭 C debug info 以规避 MSVC D8050；涉及 `Cargo.toml`、`Cargo.lock`、`crates/inflow-rag/`；验证：全仓 `scripts\check.cmd` → **713 passed / 0 failed**，rustfmt/clippy 通过。
+- 2026-11-29：M3 T6 审查将设置路径 1024、语言 100、模型 260 字上限集中到 `inflow_domain::limits`；涉及 `crates/inflow-domain/src/limits.rs`；验证：全仓 `scripts\check.cmd` → **686 passed / 0 failed**，rustfmt/clippy 通过。
+- 2026-11-29：M3 T5 审查将 whisper 1800 秒、ffmpeg 600 秒、ASR 诊断 1024 字与流摘录 16 KiB 纳入 `inflow_domain::limits`；涉及 `crates/inflow-domain/src/limits.rs`；验证：全仓 `scripts\check.cmd` → **666 passed / 0 failed**，rustfmt/clippy 通过。
+- 2026-11-29：M3 T4 审查将 Pdfium 渲染长边 5000 像素上限集中到 `inflow_domain::limits::MAX_PDF_RENDER_DIMENSION`，避免 parser 私有资源上限漂移；涉及 `crates/inflow-domain/src/limits.rs`；验证：全仓 `scripts\check.cmd` → **620 passed / 0 failed**，rustfmt/clippy 通过。
+- 2026-11-28：M3 T3 审查补齐方案指定的统一诊断脱敏 helper `inflow_domain::redact_sensitive`，供 OCR 与后续 ASR 外部进程错误复用；涉及 `crates/inflow-domain/src/{lib,redact}.rs`；验证：全仓 `scripts\check.cmd`（`INFOWORLD_TEST_TEMP=<repo>/target/testkit-tmp`）→ **584 passed / 0 failed**，rustfmt/clippy 通过。
+- 2026-11-28：M2 工作区新增 `inflow-jobs` 与 `rusqlite` 事务类型依赖，成员现为 domain/storage/core/jobs/testkit；domain additive 补 `lease_expired`。涉及 `crates/inflow-jobs/Cargo.toml`、`Cargo.lock`、`crates/inflow-domain/src/error.rs`、`ERROR_CODES.md`；验证：`scripts\check.cmd` → workspace **356 passed / 0 failed**。
+- 2026-11-28：M1.5 工作区新增 `inflow-core` 与 `ts-rs 12.0.1`，`inflow-domain` 增加默认关闭的 `ts-rs` feature 以导出字符串枚举；成员现为 domain/storage/core/testkit。涉及 `Cargo.toml`、`Cargo.lock`、`crates/inflow-domain/Cargo.toml`、`crates/inflow-domain/src/enums.rs`；验证：`scripts\check.cmd` → workspace **316 passed / 0 failed**。
+- 2026-11-28：同步方案审查修订：状态行与职责边界改为「M0 + M1 已交付」，`inflow-storage` 的覆盖指向 [`rust-storage.md`](rust-storage.md)。
+- 2026-11-28：M1 开工时给 workspace 补了 `rusqlite`（bundled）、`base64`、`sha2`、`windows`（仅 Windows 目标）四个依赖，并加入 `[profile.dev.package.libsqlite3-sys] debug = false` 规避 MSVC 14.44 的 `cl -Z7` 编译问题；成员新增 `crates/inflow-storage`（见 [`rust-storage.md`](rust-storage.md)）。`inflow-domain` 追加 `models`/`retrieval` 两个模块（`normalize_sha256_field`、泛型 `ensure_utc`、微秒对齐的 `utc_now`），测试从 113 增至 **138**。涉及 `Cargo.toml`、`crates/inflow-domain/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy 0 警告 / `cargo test --workspace` 286 passed。
+- 2026-11-28：M0 落地 Rust workspace 骨架（根 `Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`scripts/check.ps1` + `check.cmd`、`.gitignore`）与 `crates/inflow-domain`（94 个稳定错误码、10 个枚举、10 个 ID 类型、33 个上限常量、13 个校验函数）、`crates/inflow-testkit`；错误改为结构体 + `ErrorCode` 枚举并排除 IPC 传输层码；ID 采用 uuid v7 与 `ses_`/`run-` 前缀；全部数值上限集中到 `limits.rs`。涉及 `Cargo.toml`、`scripts/`、`crates/inflow-domain/`、`crates/inflow-testkit/`；验证：`scripts\check.cmd` → rustfmt 通过 / clippy（`-D warnings`）通过 / `cargo test --workspace` **113 passed（105 inflow-domain + 8 inflow-testkit）、0 failed**；`pytest -q` → 1162 passed（Python 侧未改动，作为回归基线）。

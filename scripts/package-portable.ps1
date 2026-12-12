@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     把 release 产物打成免安装便携包（目录 + zip）。
 
@@ -7,10 +7,10 @@
     `whisper-cli.exe`、`pdfium.dll` 与 `DirectML.dll`。产物落在
     `desktop/src-tauri/target/release/bundle/portable/`：
 
-      InfoWorld-<version>-win64/            解压即用的目录
-      InfoWorld_<version>_x64_portable.zip  同内容的压缩包
+      inflow-<version>-win64/            解压即用的目录
+      inflow_<version>_x64_portable.zip  同内容的压缩包
 
-    只读取构建产物，不改源码。文件被正在运行的 InfoWorld 实例占用时明确失败，
+    只读取构建产物，不改源码。文件被正在运行的信息流实例占用时明确失败，
     不会删除或覆盖源码目录里的任何文件。
 #>
 [CmdletBinding()]
@@ -37,8 +37,8 @@ if ([string]::IsNullOrWhiteSpace($version)) {
 }
 
 $files = @(
-    'infoworld-desktop.exe',
-    'infoworld.exe',
+    'inflow-desktop.exe',
+    'inflow.exe',
     'whisper-cli.exe',
     'pdfium.dll',
     'DirectML.dll'
@@ -51,15 +51,15 @@ foreach ($name in $files) {
 }
 
 $portableDir = Join-Path $release 'bundle\portable'
-$stage = Join-Path $portableDir ("InfoWorld-{0}-win64" -f $version)
-$zip = Join-Path $portableDir ("InfoWorld_{0}_x64_portable.zip" -f $version)
+$stage = Join-Path $portableDir ("inflow-{0}-win64" -f $version)
+$zip = Join-Path $portableDir ("inflow_{0}_x64_portable.zip" -f $version)
 
 try {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 }
 catch {
-    throw "无法清理旧的便携包产物（可能有正在运行的 InfoWorld 实例占用文件）：$($_.Exception.Message)"
+    throw "无法清理旧的便携包产物（可能有正在运行的信息流实例占用文件）：$($_.Exception.Message)"
 }
 
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -68,12 +68,12 @@ foreach ($name in $files) {
 }
 
 $readme = @"
-InfoWorld $version 便携版（Windows x64）
+信息流 $version 便携版（Windows x64）
 
-运行：双击 infoworld-desktop.exe
+运行：双击 inflow-desktop.exe
 数据目录：默认 %USERPROFILE%\.infoworld（可用 INFOWORLD_DATA_DIR 覆盖）
 语音：开始使用时在「设置 → 语音」下载 whisper 模型
-说明：本目录必须整体保留，infoworld.exe / whisper-cli.exe / pdfium.dll / DirectML.dll 均为运行时依赖；未做代码签名，Windows 可能提示未知发布者。
+说明：本目录必须整体保留，inflow.exe / whisper-cli.exe / pdfium.dll / DirectML.dll 均为运行时依赖；未做代码签名，Windows 可能提示未知发布者。
 "@
 [System.IO.File]::WriteAllText((Join-Path $stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
 

@@ -141,7 +141,7 @@ function JsonNode({
  *
  * 安全不变量：
  * - 密码条目（`hasSecret=true`）绝不渲染明文，只展示保险箱提示；
- * - 本机资产仅经 `buildAssetPreviewUrl`（`iw-asset://`）读取，且绝不注入未转义 HTML。
+ * - 本机资产仅经 `buildAssetPreviewUrl`（`inflow-asset://`）读取，且绝不注入未转义 HTML。
  */
 export function FormatContentViewer({
   item,

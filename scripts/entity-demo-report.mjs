@@ -4,7 +4,7 @@
 //   node scripts/entity-demo-report.mjs target/entity-demo/result.json target/entity-demo/report.html
 //
 // The report is a demo artifact: it reads the JSON produced by
-// `crates/iw-core/tests/entity_demo.rs` and never touches the application
+// `crates/inflow-core/tests/entity_demo.rs` and never touches the application
 // database or the network.
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -202,7 +202,7 @@ const html = `<!doctype html>
 </head>
 <body>
   <main class="page">
-    <div class="eyebrow">InfoWorld · pipeline semantic index</div>
+    <div class="eyebrow">inflow · pipeline semantic index</div>
     <h1>分类 / 标签 / 叙事向量化：前后对比</h1>
     <p class="lede">同一条查询，在只有关键词/精确匹配时可能一无所获；把流水线产出的分类、标签和叙事变成实体向量后，语义近邻可以被召回。</p>
     <div class="meta">

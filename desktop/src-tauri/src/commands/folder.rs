@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{
+use inflow_core::dto::{
     CaptureFolderInput, CaptureFolderResult, CapturePathResult, FolderEntryPageDto,
     FolderSnapshotView, ListFolderEntriesInput, OpenItemLocationInput, PromoteFolderFileInput,
     PromoteFolderFileResult, RelocateFolderInput, RescanFolderResult,
 };
-use iw_core::folder::ResolvedItemLocation;
-use iw_core::{IwCore, IwError};
+use inflow_core::folder::ResolvedItemLocation;
+use inflow_core::{IwCore, IwError};
 use tauri::State;
 
 use crate::support::run_core_blocking;
@@ -110,7 +110,7 @@ pub async fn open_item_location(
 }
 
 #[cfg(windows)]
-fn reveal_in_file_manager(location: &ResolvedItemLocation) -> iw_core::Result<()> {
+fn reveal_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -139,7 +139,7 @@ fn reveal_in_file_manager(location: &ResolvedItemLocation) -> iw_core::Result<()
             };
             if (result.0 as isize) <= 32 {
                 return Err(IwError::new(
-                    iw_core::ErrorCode::FilesystemError,
+                    inflow_core::ErrorCode::FilesystemError,
                     "无法在资源管理器中打开该目录。",
                 ));
             }
@@ -155,7 +155,7 @@ fn reveal_in_file_manager(location: &ResolvedItemLocation) -> iw_core::Result<()
                         CoUninitialize();
                     }
                     return Err(IwError::new(
-                        iw_core::ErrorCode::FilesystemError,
+                        inflow_core::ErrorCode::FilesystemError,
                         "无法在资源管理器中定位该文件。",
                     ));
                 }
@@ -166,7 +166,7 @@ fn reveal_in_file_manager(location: &ResolvedItemLocation) -> iw_core::Result<()
                 }
                 open_res.map_err(|_| {
                     IwError::new(
-                        iw_core::ErrorCode::FilesystemError,
+                        inflow_core::ErrorCode::FilesystemError,
                         "无法在资源管理器中定位该文件。",
                     )
                 })
@@ -176,7 +176,7 @@ fn reveal_in_file_manager(location: &ResolvedItemLocation) -> iw_core::Result<()
 }
 
 #[cfg(not(windows))]
-fn reveal_in_file_manager(_location: &ResolvedItemLocation) -> iw_core::Result<()> {
+fn reveal_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     Err(IwError::unsupported_operation(
         "当前平台暂不支持自动打开本机文件管理器。",
     ))

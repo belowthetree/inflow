@@ -12,7 +12,7 @@ const bridge = createDesktopBridge({
   seedMockData: true,
   mockLatencyMs: 90,
   onOpenMainWindow: () => {
-    window.open(new URL("./", window.location.href).toString(), "infoworld-main");
+    window.open(new URL("./", window.location.href).toString(), "inflow-main");
   },
 });
 

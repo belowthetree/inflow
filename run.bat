@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title InfoWorld 开发入口
+title 信息流开发入口
 cd /d "%~dp0"
 
 set "ROOT=%CD%"
@@ -14,11 +14,11 @@ if /i "%MODE%"=="-h" goto :usage
 if /i "%MODE%"=="--help" goto :usage
 
 echo.
-echo   InfoWorld 信息管家
+echo   信息流
 echo   ==================
 echo   项目目录 : %ROOT%
 echo   运行模式 : %MODE%
-echo   核心形态 : 进程内 Rust 核心（iw-core），无 Python 运行时
+echo   核心形态 : 进程内 Rust 核心（inflow-core），无 Python 运行时
 echo.
 
 if /i "%MODE%"=="app" goto :app

@@ -3,7 +3,7 @@
 /**
  * One narrative that contains an item, as read by the desktop detail page.
  *
- * This is a flat projection of the `iw-pipeline` `Narrative` contract; the
+ * This is a flat projection of the `inflow-pipeline` `Narrative` contract; the
  * item bodies stay behind the normal item facade and `item_ids` is the full
  * membership, so the detail page can navigate to the related items without a
  * second aggregate read. Timestamps are RFC 3339 UTC strings (microseconds).

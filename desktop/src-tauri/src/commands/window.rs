@@ -4,7 +4,7 @@
 //! These commands are pure window/shell capabilities: they never touch the
 //! embedded core and never read or copy a file on the Rust side.
 
-use iw_core::IwError;
+use inflow_core::IwError;
 use tauri::State;
 
 use crate::autostart::{AutostartManager, AutostartSettingsInput, AutostartSettingsView};
@@ -118,7 +118,7 @@ fn pick_files_blocking() -> Result<Vec<String>, IwError> {
         所有文件\0*.*\0\0"
         .encode_utf16()
         .collect();
-    let mut title: Vec<u16> = "选择要收入 InfoWorld 的文件\0".encode_utf16().collect();
+    let mut title: Vec<u16> = "选择要收入信息流的文件\0".encode_utf16().collect();
 
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -218,7 +218,7 @@ fn pick_folder_blocking() -> Result<Option<String>, IwError> {
                         | FOS_NOCHANGEDIR,
                 )
                 .map_err(|_| IwError::internal("无法配置文件夹选择器。"))?;
-            let title: Vec<u16> = "选择要收入 InfoWorld 的文件夹\0".encode_utf16().collect();
+            let title: Vec<u16> = "选择要收入信息流的文件夹\0".encode_utf16().collect();
             let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
             match dialog.Show(None) {
                 Ok(()) => {}

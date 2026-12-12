@@ -6,7 +6,7 @@ import { useCallback, useState } from "react";
  */
 export type ThemeName = "light" | "dark";
 
-export const THEME_STORAGE_KEY = "infoworld.theme";
+export const THEME_STORAGE_KEY = "inflow.theme";
 export const DEFAULT_THEME: ThemeName = "light";
 
 export function getStoredTheme(): ThemeName {

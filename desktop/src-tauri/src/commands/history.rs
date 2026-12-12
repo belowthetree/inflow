@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use iw_core::dto::{
+use inflow_core::dto::{
     ClearSearchHistoryInput, ClearSearchHistoryResult, DeleteSearchHistoryResult,
     PinSearchHistoryInput, RecordSearchHistoryInput, SearchHistoryEntry, SearchHistoryPage,
 };
-use iw_core::{IwCore, IwError};
+use inflow_core::{IwCore, IwError};
 use tauri::State;
 
 use crate::support::run_core_blocking;

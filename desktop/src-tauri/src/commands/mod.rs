@@ -6,9 +6,9 @@
 //! `commands::<module>::<command>` path in `tauri::generate_handler!` never
 //! changes the string the frontend sends.
 //!
-//! Every data command runs exactly one `iw_core::IwCore` use case on the
+//! Every data command runs exactly one `inflow_core::IwCore` use case on the
 //! blocking pool through `crate::support::run_core_blocking` and returns the
-//! `iw-core` wire DTO that `ts-rs` generates into
+//! `inflow-core` wire DTO that `ts-rs` generates into
 //! `desktop/src/bridge/generated`. There is no second mapping layer and no
 //! Python sidecar / named-pipe path in this crate. `window` holds the two pure
 //! window capabilities, which never touch the core.

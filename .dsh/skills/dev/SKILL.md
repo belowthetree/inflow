@@ -1,15 +1,15 @@
 ---
 name: dev
-description: InfoWorld 功能开发流程。开发、修复或调整本仓库功能时使用：先按模块文档与开发指引（.agents/skills/）阅读 docs/，再规划任务、委派子代理实现，主代理审查、跑测试，收工时更新对应模块文档。
+description: 信息流功能开发流程。开发、修复或调整本仓库功能时使用：先按模块文档与开发指引（.agents/skills/）阅读 docs/，再规划任务、委派子代理实现，主代理审查、跑测试，收工时更新对应模块文档。
 whenToUse: 需要在本仓库新增功能、修复缺陷、修改架构，或改动 Rust 核心 crate、桌面契约、RAG/Agent、桌面 React 界面、Tauri/Rust 桥接层时。
 user-invocable: true
 ---
 
-# InfoWorld 开发流程（dev）
+# 信息流开发流程（dev）
 
 固定流程：**读文档 → 规划 → 委派子代理 → 主代理审查 → 跑测试 → 更新模块文档**。任何一步没做完，都不得宣称功能已完成。
 
-项目速览：核心为 Cargo workspace（`crates/iw-*`，SQLite/FTS5/向量/解析/RAG/Agent/记忆 + `iw-cli`），`desktop/` 为 Tauri 2 + React + TypeScript，桌面进程内直接使用 `iw-core`；**仓库已无 Python 运行时、sidecar 或命名管道**。所有写入必须走 `iw-core` facade，CLI/MCP/桌面都复用同一核心。
+项目速览：核心为 Cargo workspace（`crates/inflow-*`，SQLite/FTS5/向量/解析/RAG/Agent/记忆 + `inflow-cli`），`desktop/` 为 Tauri 2 + React + TypeScript，桌面进程内直接使用 `inflow-core`；**仓库已无 Python 运行时、sidecar 或命名管道**。所有写入必须走 `inflow-core` facade，CLI/MCP/桌面都复用同一核心。
 
 文档约定：**当前状态按模块一个文件**（`docs/modules/*.md`），跨端契约与视觉规范分别保留在 `docs/desktop-contract.md` 与 `docs/ui-design-spec.md`。历史审查记录、Python 归档文档、已废弃契约与临时设计方案文档已清理。每次收工都要改对应模块文档，不要只在对话里说明。
 
@@ -26,16 +26,16 @@ user-invocable: true
 
 | 模块 | 模块文档 | 覆盖代码 |
 | --- | --- | --- |
-| Rust 工作区与门禁 | `docs/modules/rust-workspace.md` | `Cargo.toml`、`run.bat`、`scripts/check.*`、`crates/iw-domain/`、`crates/iw-testkit/` |
-| 存储与领域 | `docs/modules/rust-storage.md` | `crates/iw-storage/`、`crates/iw-domain/src/{models,retrieval}.rs` |
-| 用例核心 | `docs/modules/rust-core.md` | `crates/iw-core/`、`desktop/src/bridge/generated/` |
-| 后台任务 | `docs/modules/rust-jobs.md` | `crates/iw-jobs/` |
-| 任务流水线、关联与叙事 | `docs/modules/rust-pipeline.md` | `crates/iw-pipeline/` |
-| 解析与分类 | `docs/modules/rust-parsing.md` | `crates/iw-parsing/` |
-| RAG 与模型接入 | `docs/modules/rust-rag.md` | `crates/iw-rag/` |
-| Agent 编排 | `docs/modules/rust-agent.md` | `crates/iw-agent/` |
-| 持久记忆 | `docs/modules/rust-memory.md` | `crates/iw-memory/` |
-| CLI 与 MCP | `docs/modules/rust-cli.md` | `crates/iw-cli/` |
+| Rust 工作区与门禁 | `docs/modules/rust-workspace.md` | `Cargo.toml`、`run.bat`、`scripts/check.*`、`crates/inflow-domain/`、`crates/inflow-testkit/` |
+| 存储与领域 | `docs/modules/rust-storage.md` | `crates/inflow-storage/`、`crates/inflow-domain/src/{models,retrieval}.rs` |
+| 用例核心 | `docs/modules/rust-core.md` | `crates/inflow-core/`、`desktop/src/bridge/generated/` |
+| 后台任务 | `docs/modules/rust-jobs.md` | `crates/inflow-jobs/` |
+| 任务流水线、关联与叙事 | `docs/modules/rust-pipeline.md` | `crates/inflow-pipeline/` |
+| 解析与分类 | `docs/modules/rust-parsing.md` | `crates/inflow-parsing/` |
+| RAG 与模型接入 | `docs/modules/rust-rag.md` | `crates/inflow-rag/` |
+| Agent 编排 | `docs/modules/rust-agent.md` | `crates/inflow-agent/` |
+| 持久记忆 | `docs/modules/rust-memory.md` | `crates/inflow-memory/` |
+| CLI 与 MCP | `docs/modules/rust-cli.md` | `crates/inflow-cli/` |
 | 桌面界面 | `docs/modules/desktop-ui.md` | `desktop/src/` |
 | 桌面桥接（Rust） | `docs/modules/desktop-tauri.md` | `desktop/src-tauri/src/` |
 
@@ -45,7 +45,7 @@ user-invocable: true
 
 | 文档 | 内容 | 什么时候读 |
 | --- | --- | --- |
-| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 90 个 command（82 数据 + 8 纯窗口）、`iw-asset://` 协议、145 个 ts-rs 生成类型、`IwError` 映射与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
+| `docs/desktop-contract.md` | **当前桌面契约**：Tauri 90 个 command（82 数据 + 8 纯窗口）、`inflow-asset://` 协议、145 个 ts-rs 生成类型、`IwError` 映射与安全边界 | 改 Tauri command、DTO、桌面桥接时 |
 | `docs/ui-design-spec.md` | **已实施（2026-12-06）**：界面「晨雾 / 石墨」设计规范（配色变量、字体、圆角、阴影、动效、主页组件规范） | 改桌面界面样式、主题变量、图标配色时 |
 
 规则：模块文档与代码冲突时以代码和测试为准，并当场修正模块文档；本轮新增的契约、实现说明和已知限制写进模块文档，跨层契约变化同步更新 `docs/desktop-contract.md`。
@@ -97,7 +97,7 @@ user-invocable: true
 # 环境自检（Node / Rust 工具链；不再有 Python 步骤）
 .\run.bat help
 
-# Rust workspace（crates/iw-*）：fmt + clippy(-D warnings) + test 一把跑
+# Rust workspace（crates/inflow-*）：fmt + clippy(-D warnings) + test 一把跑
 .\scripts\check.cmd
 
 # 桌面：Vitest + 类型检查（必要时再 npm run build）

@@ -16,9 +16,9 @@
 1. Node.js ≥ 20.19，`npm install`（本目录，需要网络）。
 2. WebView2 运行时（Win11 自带；`HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`）。
 3. 一次 debug 构建：`cd desktop && npm run tauri:dev`（产物
-   `desktop/src-tauri/target/debug/infoworld-desktop.exe`；debug 构建按 `devUrl` 加载
+   `desktop/src-tauri/target/debug/inflow-desktop.exe`；debug 构建按 `devUrl` 加载
    `http://127.0.0.1:1420`，所以本骨架会自己拉起 Vite dev server）。
-4. Rust 工具链（seed 用 `cargo run -p iw-core --example e2e_seed`）。
+4. Rust 工具链（seed 用 `cargo run -p inflow-core --example e2e_seed`）。
 
 ## 运行
 
@@ -41,7 +41,7 @@ scripts\e2e-webview.cmd
 | --- | --- | --- |
 | `INFOWORLD_DATA_DIR` | `target/e2e/data` | 数据目录；在 `target/e2e` 下时每次运行前重建 |
 | `INFOWORLD_E2E_CDP_PORT` | `9333` | CDP 端口，必须与 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 一致 |
-| `INFOWORLD_E2E_APP` | `desktop/src-tauri/target/debug/infoworld-desktop.exe` | debug 应用路径 |
+| `INFOWORLD_E2E_APP` | `desktop/src-tauri/target/debug/inflow-desktop.exe` | debug 应用路径 |
 | `INFOWORLD_E2E_SEED_BIN` | 无 | 已编译的 `e2e_seed`，给了就跳过 `cargo run` |
 | `INFOWORLD_E2E_KEEP_DATA` | 无 | `1` = 保留数据目录与 WebView2 profile |
 | `INFOWORLD_E2E_SKIP_VITE` | 无 | `1` = 不启动 Vite（应用已内嵌前端资源时） |
@@ -54,7 +54,7 @@ scripts\e2e-webview.cmd
   分类 JSON 与叙事 JSON；导出 `classifyText` 给 `run.mjs` 与场景 6 计算期望值，保证
   期望与模型回答不会各写一份。`GET /healthz` 暴露调用计数，便于诊断；场景 7 通过
   `ctx.providerStats()` 读它，用分类调用数证明「默认本地」的条目没有外发。
-- `crates/iw-core/examples/e2e_seed.rs` — 通过 `IwCore::open` 打开数据目录、配 provider、
+- `crates/inflow-core/examples/e2e_seed.rs` — 通过 `IwCore::open` 打开数据目录、配 provider、
   `capture_text` 写入夹具、`process_jobs(usize::MAX)`，并校验每条都跑完四道工序，
   最后打印一行 JSON 摘要（条目数 / 分类数 / 叙事数 / 每条的分类与标签）。记忆分区
   只有查看 / 反馈入口，所以它还经 `memory_upsert` 写一条候选偏好（列表显示「检索偏好」）

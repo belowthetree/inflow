@@ -4,7 +4,7 @@
  * One hybrid retrieval request (`hybrid`, `fts` or `vector`).
  *
  * `limit` defaults to 20 and must be 1–100; `mode` defaults to `hybrid` and is
- * parsed by `iw-rag` (an unknown value is a `validation_error(field=mode)`).
+ * parsed by `inflow-rag` (an unknown value is a `validation_error(field=mode)`).
  * `updated_after`/`updated_before` are RFC 3339 instants: a malformed stamp is
  * a `validation_error` whose `field` is the offending key, and an inverted
  * window is rejected by the domain filter builder. `tags` are an AND filter.

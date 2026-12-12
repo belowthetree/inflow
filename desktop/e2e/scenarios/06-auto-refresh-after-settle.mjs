@@ -23,7 +23,7 @@ export const NOTE = {
   text: "会议纪要：跨组同步的要点与后续行动项。",
 };
 
-/** 本地规则分类（`iw-parsing` 的 KEYWORD_TAGS 表）会给这条笔记的标签。 */
+/** 本地规则分类（`inflow-parsing` 的 KEYWORD_TAGS 表）会给这条笔记的标签。 */
 const RULE_TAGS = ["#会议"];
 /** 本地规则分类给笔记的分类（`CATEGORY_NOTE`）。 */
 const RULE_CATEGORY = "笔记";

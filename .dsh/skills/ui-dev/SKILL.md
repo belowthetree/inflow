@@ -1,7 +1,7 @@
 ---
 name: ui-dev
 description: >-
-  Guides desktop UI development in InfoWorld (`desktop/src/`), covering the
+  Guides desktop UI development in inflow (`desktop/src/`), covering the
   "Morning Mist / Graphite" visual spec, three-window architecture, CSS module
   cascade, keyboard navigation, accessibility, DesktopBridge/Mock boundaries,
   secret-handling hygiene, and Vitest/typecheck verification. Use when modifying
@@ -9,7 +9,7 @@ description: >-
   or frontend hooks/tests.
 ---
 
-# InfoWorld 界面开发指引（ui-dev）
+# 信息流界面开发指引（ui-dev）
 
 适用于 `desktop/src/` 下全部 React 界面、样式、交互状态机与前端测试改动。涉及新增后端命令或 DTO 时，同步遵循 `feature-dev`。
 
@@ -40,7 +40,7 @@ description: >-
   - 搜索工作台入口 [`desktop/src/search-workspace.css`](../../../desktop/src/search-workspace.css) 按级联顺序 `@import` `styles/search/` 下的 11 个模块。
   - 禁止打乱 `@import` 级联顺序或堆砌大段内联样式。
 - **纯界面偏好不出端**：
-  - 主题（`light` / `dark`，键 `infoworld.theme`，`desktop/src/lib/theme.ts`）与图标背景色（`app` / `floating` 独立，键 `infoworld.icon`，`desktop/src/lib/iconSettings.ts`）仅存 `localStorage`，经 `storage` 事件与 `BroadcastChannel` 跨窗口同步，绝不提交给 Rust 核心。
+  - 主题（`light` / `dark`，键 `inflow.theme`，`desktop/src/lib/theme.ts`）与图标背景色（`app` / `floating` 独立，键 `inflow.icon`，`desktop/src/lib/iconSettings.ts`）仅存 `localStorage`，经 `storage` 事件与 `BroadcastChannel` 跨窗口同步，绝不提交给 Rust 核心。
 
 ## 4. 三窗口结构与交互规范
 
@@ -63,7 +63,7 @@ description: >-
 2. DTO 类型只从 [`desktop/src/bridge/types.ts`](../../../desktop/src/bridge/types.ts) 导入；**严禁手改** `desktop/src/bridge/generated/`。
 3. Mock 模式（`info.persistence === false`）必须显示开发模式提示，禁止伪装已落盘；增改 `DesktopBridge` 方法时同步更新 `MockDesktopBridge.ts` 与 `desktop/src/test/bridgeStub.ts`。
 4. 密码明文（`captureSecret` / `revealSecret`）只保存在组件 state 中，30 秒倒计时、切条目或关闭/隐藏窗口时立即清除，绝不写入 `localStorage`、URL、DOM 属性、日志或错误文本。
-5. 受控本地资源一律走 `iw-asset://localhost/...`（`desktop/src/lib/assetUrl.ts`）；Agent Track B 沙箱 `iframe` 禁止 `allow-same-origin` 与联网；Markdown 渲染只用纯 React `SafeMarkdown`，禁止 `dangerouslySetInnerHTML`。
+5. 受控本地资源一律走 `inflow-asset://localhost/...`（`desktop/src/lib/assetUrl.ts`）；Agent Track B 沙箱 `iframe` 禁止 `allow-same-origin` 与联网；Markdown 渲染只用纯 React `SafeMarkdown`，禁止 `dangerouslySetInnerHTML`。
 
 ## 6. 验证与收尾
 

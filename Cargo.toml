@@ -1,4 +1,4 @@
-# InfoWorld Rust workspace (module docs: docs/README.md).
+# inflow Rust workspace (module docs: docs/README.md).
 #
 # Layout rules that every crate must respect:
 #   * members are discovered by the `crates/*` glob, so adding a crate needs no
@@ -6,7 +6,7 @@
 #   * `desktop/src-tauri` keeps its own lockfile and is excluded from the
 #     workspace; run its checks from that directory.
 # Production dependencies are declared deliberately by each crate (pdfium/windows
-# in iw-parsing, rmcp in iw-cli, ts-rs in iw-core).
+# in inflow-parsing, rmcp in inflow-cli, ts-rs in inflow-core).
 [workspace]
 resolver = "2"
 members = ["crates/*"]

@@ -2,7 +2,7 @@
 //!
 //! Closing the main window hides it to the system tray instead of exiting the
 //! application; left-clicking (or double-clicking) the tray icon or picking
-//! "打开主窗口" restores and focuses it, while choosing "退出 InfoWorld" from
+//! "打开主窗口" restores and focuses it, while choosing "退出信息流" from
 //! the tray right-click menu marks an explicit exit and shuts the app down.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,7 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 pub(crate) const FLOATING_WINDOW_LABEL: &str = "floating";
 
 const TRAY_ID: &str = "main-tray";
-const TRAY_TOOLTIP: &str = "InfoWorld 信息管家";
+const TRAY_TOOLTIP: &str = "信息流";
 const MENU_SHOW_MAIN_ID: &str = "tray_show_main";
 const MENU_QUICK_SEARCH_ID: &str = "tray_quick_search";
 const MENU_QUIT_ID: &str = "tray_quit";
@@ -98,7 +98,7 @@ pub(crate) fn setup_tray<R: Runtime>(
         .text(MENU_SHOW_MAIN_ID, "打开主窗口")
         .item(&quick_search_item)
         .separator()
-        .text(MENU_QUIT_ID, "退出 InfoWorld")
+        .text(MENU_QUIT_ID, "退出信息流")
         .build()?;
 
     let holder = TrayQuickSearchItem::<R>::default();

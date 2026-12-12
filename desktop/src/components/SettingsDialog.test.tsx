@@ -377,12 +377,12 @@ describe("SettingsDialog", () => {
     expect(storageSection.getByText("C:\\Users\\test\\.infoworld")).toBeInTheDocument();
     const input = storageSection.getByLabelText("新数据目录");
     await user.clear(input);
-    await user.type(input, "  D:\\InfoWorld  ");
+    await user.type(input, "  D:\\inflow  ");
     await user.click(storageSection.getByRole("button", { name: "保存目录" }));
 
-    expect(props.onSaveStorage).toHaveBeenCalledWith("D:\\InfoWorld");
+    expect(props.onSaveStorage).toHaveBeenCalledWith("D:\\inflow");
     expect(storageSection.getByRole("status")).toHaveTextContent(
-      "重启 InfoWorld 后生效",
+      "重启信息流后生效",
     );
     expect(storageSection.getByRole("status")).toHaveTextContent(
       "不会自动迁移或删除",
@@ -870,7 +870,7 @@ describe("SettingsDialog", () => {
 
     const dirInput = storageSection.getByLabelText("新数据目录");
     await user.clear(dirInput);
-    await user.type(dirInput, "D:\\InfoWorld");
+    await user.type(dirInput, "D:\\inflow");
     expect(storageSave).toBeEnabled();
     await user.clear(dirInput);
     await user.type(dirInput, "C:\\InfoWorldData");

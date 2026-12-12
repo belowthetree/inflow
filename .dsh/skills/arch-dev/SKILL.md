@@ -3,41 +3,41 @@ name: arch-dev
 description: >-
   Guides architecture design, crate and module boundary refactoring, dependency
   management, SQLite transaction and generation models, security/privacy
-  boundaries, and build/cross-platform constraints in InfoWorld. Use when
+  boundaries, and build/cross-platform constraints in inflow. Use when
   designing new subsystems, adding crates, changing module boundaries, altering
   concurrency/storage/security architecture, or reviewing structural changes.
 ---
 
-# InfoWorld 架构开发指引（arch-dev）
+# 信息流架构开发指引（arch-dev）
 
 适用于架构方案设计、跨 crate 重构、新增子系统或 workspace 成员、修改事务/并发/存储/安全模型与构建流水线决策。
 
 ## 1. 总体形态与 Crate 依赖 DAG
 
-InfoWorld 采用**全 Rust 进程内核心 + 多入口复用**架构：桌面（Tauri 2 + React）、CLI 与 MCP 共用同一进程内 `IwCore` 单例（`Arc<IwCore>`）。**严禁**恢复 Python 运行时、独立核心 sidecar、命名管道、或任何绕过 `IwCore` 的第二数据库写入者。
+信息流采用**全 Rust 进程内核心 + 多入口复用**架构：桌面（Tauri 2 + React）、CLI 与 MCP 共用同一进程内 `IwCore` 单例（`Arc<IwCore>`）。**严禁**恢复 Python 运行时、独立核心 sidecar、命名管道、或任何绕过 `IwCore` 的第二数据库写入者。
 
 固定单向依赖拓扑（严禁成环或反向依赖）：
 
 ```text
-iw-testkit  (测试夹具；禁止依赖 iw-domain)
-iw-domain   (零 I/O、零平台依赖；ts-rs feature 默认关闭仅 iw-core 启用)
+inflow-testkit  (测试夹具；禁止依赖 inflow-domain)
+inflow-domain   (零 I/O、零平台依赖；ts-rs feature 默认关闭仅 inflow-core 启用)
    │
    ▼
-iw-storage  (SQLite WAL/连接/迁移/表仓储/FTS/向量/对象库/平台 ACL·DPAPI)
+inflow-storage  (SQLite WAL/连接/迁移/表仓储/FTS/向量/对象库/平台 ACL·DPAPI)
    │
    ▼
-领域子系统层（互不通过 iw-core 耦合，严禁反依赖 iw-core）：
-  iw-jobs / iw-parsing / iw-rag / iw-memory / iw-pipeline / iw-agent
-  (iw-agent 通过 InfoPort / MemoryReadPort / MemoryWritePort / PresentationPort 依赖反转)
+领域子系统层（互不通过 inflow-core 耦合，严禁反依赖 inflow-core）：
+  inflow-jobs / inflow-parsing / inflow-rag / inflow-memory / inflow-pipeline / inflow-agent
+  (inflow-agent 通过 InfoPort / MemoryReadPort / MemoryWritePort / PresentationPort 依赖反转)
    │
    ▼
-iw-core     (唯一用例装配、facade、wire DTO 定义与 ts-rs 导出边界)
+inflow-core     (唯一用例装配、facade、wire DTO 定义与 ts-rs 导出边界)
    │
-   ├──▶ iw-cli              (CLI + MCP stdio 二进制)
+   ├──▶ inflow-cli              (CLI + MCP stdio 二进制)
    └──▶ desktop/src-tauri   (独立 Cargo.lock，薄命令层 + spawn_blocking + 原生壳)
            │
            ▼
-        desktop/src         (纯 React + TS，仅经 DesktopBridge 与受控 iw-asset:// 通信)
+        desktop/src         (纯 React + TS，仅经 DesktopBridge 与受控 inflow-asset:// 通信)
 ```
 
 ## 2. 六大单一事实来源（Single Source of Truth）
@@ -46,12 +46,12 @@ iw-core     (唯一用例装配、facade、wire DTO 定义与 ts-rs 导出边界
 
 | 事实域 | 唯一来源 | 派生/消费方 |
 | --- | --- | --- |
-| 数值上限 | `crates/iw-domain/src/limits.rs` | 全 Rust crate |
-| 稳定错误码 | `iw_domain::ErrorCode::ALL`（只增不改） | 存储/核心/CLI/MCP/桌面错误映射 |
-| 任务类型与优先级路由 | `iw_domain::enums::JOB_TYPE_SPECS` | `iw-jobs` / `iw-core` worker / `jobs.type CHECK` |
-| 跨端 Wire DTO | `crates/iw-core/src/dto.rs`（`ts-rs`） | `desktop/src/bridge/generated/` + `types.ts` |
+| 数值上限 | `crates/inflow-domain/src/limits.rs` | 全 Rust crate |
+| 稳定错误码 | `inflow_domain::ErrorCode::ALL`（只增不改） | 存储/核心/CLI/MCP/桌面错误映射 |
+| 任务类型与优先级路由 | `inflow_domain::enums::JOB_TYPE_SPECS` | `inflow-jobs` / `inflow-core` worker / `jobs.type CHECK` |
+| 跨端 Wire DTO | `crates/inflow-core/src/dto.rs`（`ts-rs`） | `desktop/src/bridge/generated/` + `types.ts` |
 | 桌面 Command 契约 | `desktop/src-tauri/src/lib.rs` ↔ `TauriDesktopBridge.ts` ↔ `docs/desktop-contract.md` §3 | `commandContract.test.ts` 强制校验三方一致 |
-| 流水线工序定义 | `iw_pipeline::registry::PipelineRegistry::builtin()` | `desktop/src/test/fixtures/pipeline-definitions.json` + Mock/设置 UI |
+| 流水线工序定义 | `inflow_pipeline::registry::PipelineRegistry::builtin()` | `desktop/src/test/fixtures/pipeline-definitions.json` + Mock/设置 UI |
 
 ## 3. 事务、并发与可恢复性模型
 
@@ -78,7 +78,7 @@ iw-core     (唯一用例装配、facade、wire DTO 定义与 ts-rs 导出边界
 - **LLM 不可信隔离**：
   - 提示词正文与外部元数据装入 `untrusted_data` 信封；流水线结构化输出仅接受受控提交工具（`submit_classification` / `submit_narratives` / `submit_folder_analysis`），模型无写库、任务或设置权限；
   - 错误与日志严禁回显正文、API Key、绝对路径或原始模型/provider 异常，统一经 `redact_sensitive` 脱敏。
-- **桌面沙箱边界**：`iw-asset://` 严格校验 UUID、未软删、归属与 MIME 白名单（拒绝 SVG/HTML/JS）；Agent Track B 沙箱 `iframe` 禁止 `allow-same-origin` 与联网。
+- **桌面沙箱边界**：`inflow-asset://` 严格校验 UUID、未软删、归属与 MIME 白名单（拒绝 SVG/HTML/JS）；Agent Track B 沙箱 `iframe` 禁止 `allow-same-origin` 与联网。
 
 ## 5. 工作区依赖、构建与跨平台约束
 
@@ -94,5 +94,5 @@ iw-core     (唯一用例装配、facade、wire DTO 定义与 ts-rs 导出边界
    - `cmd /c scripts\check.cmd`（全 workspace `rustfmt --check` + `clippy -D warnings` + `cargo test`）
    - `cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked`
    - `npm --prefix desktop test`、`npm --prefix desktop run typecheck`
-   - 若修改了 DTO 或内建流水线定义，额外验证 `cargo test -p iw-core --lib export --locked` 与 `commandContract.test.ts`。
+   - 若修改了 DTO 或内建流水线定义，额外验证 `cargo test -p inflow-core --lib export --locked` 与 `commandContract.test.ts`。
 3. **文档同步**：更新受影响模块的 `docs/modules/*.md`（尤其是「职责与边界」「不变量与安全约束」「变更记录」），跨端契约变更同步 [`docs/desktop-contract.md`](../../../docs/desktop-contract.md)。

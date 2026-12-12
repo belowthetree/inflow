@@ -2,33 +2,33 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 84 个数据 command + 8 个纯窗口 command（共 92 command）与 `iw-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-10）**；`commands/jobs.rs` 新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）命令，同步 **147 个** ts-rs 生成类型（含 `DeleteJobResult`、`ClearJobsResult`）。
+> 状态：**桌面 84 个数据 command + 8 个纯窗口 command（共 92 command）与 `inflow-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-10）**；`commands/jobs.rs` 新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）命令，同步 **147 个** ts-rs 生成类型（含 `DeleteJobResult`、`ClearJobsResult`）。
 
 ## 职责与边界
 
 - 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
 - `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 92 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
 - 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
-- DTO 唯一来源是 `crates/iw-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
+- DTO 唯一来源是 `crates/inflow-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
 ## 关键文件
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`iw-asset` 异步协议注册、92 个 command 注册、窗口移动/失焦/关闭处理与退出时浮窗位置/热键/Agent/Worker 清理 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`inflow-asset` 异步协议注册、92 个 command 注册、窗口移动/失焦/关闭处理与退出时浮窗位置/热键/Agent/Worker 清理 |
 | `desktop/src-tauri/src/floating.rs` | 桌面浮窗位置记忆控制器：`<app_config_dir>/floating-window.json` 原子读写、启动显窗前多屏/DPI 工作区钳制恢复（不覆盖断屏前多屏坐标）、拖动 250ms 后台防抖写盘与退出同步刷盘 |
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
-| `desktop/src-tauri/src/asset_protocol.rs` | `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
+| `desktop/src-tauri/src/asset_protocol.rs` | `inflow-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
 | `desktop/src-tauri/src/commands/**` | 92 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
-| `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `iw-core` |
+| `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `inflow-core` |
 | `desktop/src-tauri/tauri.conf.json` | 主窗口/悬浮球（初始隐藏待定位后显窗）、CSP、NSIS/MSI、externalBin/resources、WebView2 安装模式 |
 | `desktop/src-tauri/build.rs` | Tauri 构建脚本；dev/test 在打包输入未暂存时隐去安装包资源，release 严格校验 |
-| `scripts/prepare-tauri-bundle.ps1` | 打包前暂存真实 `infoworld`/`pdfium.dll`/`DirectML.dll`（1.15+，可选真实 `whisper-cli`），缺必需资源即失败 |
-| `crates/iw-core/src/dto.rs`、`desktop` feature | 全部 wire DTO 与 ts-rs 导出 |
+| `scripts/prepare-tauri-bundle.ps1` | 打包前暂存真实 `inflow`/`pdfium.dll`/`DirectML.dll`（1.15+，可选真实 `whisper-cli`），缺必需资源即失败 |
+| `crates/inflow-core/src/dto.rs`、`desktop` feature | 全部 wire DTO 与 ts-rs 导出 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 转发与 `IwError` 保留（稳定码不折回） |
 | `desktop/src/bridge/types.ts`、`generated/` | 前端只 re-export 生成类型 |
 
@@ -90,19 +90,19 @@
 
 ### 打包与运行时资源（M8 T2）
 
-- `npm run tauri build` 的 `beforeBuildCommand` 先构建前端，再执行 `scripts/prepare-tauri-bundle.ps1`；脚本从当前源码构建 release `infoworld`（`iw-cli`）并复制真实 `pdfium.dll` 与 ONNX Runtime 构建缓存里的 `DirectML.dll`（要求版本 1.15+，排除 `tmp.*` 缓存目录），`whisper-cli` 只能来自真实文件（参数/`INFOWORLD_WHISPER_CLI`/已暂存/PATH），缺失时明确失败、不建占位。
-- `tauri.conf.json`：`externalBin` 收录 `infoworld`/`whisper-cli`（源文件名带 `x86_64-pc-windows-msvc` 后缀），`resources` 把 `pdfium.dll` 与 `DirectML.dll` 映射到 exe 同目录；NSIS `currentUser` + WebView2 `downloadBootstrapper(silent)`；NSIS/MSI 双 target。
+- `npm run tauri build` 的 `beforeBuildCommand` 先构建前端，再执行 `scripts/prepare-tauri-bundle.ps1`；脚本从当前源码构建 release `inflow`（`inflow-cli`）并复制真实 `pdfium.dll` 与 ONNX Runtime 构建缓存里的 `DirectML.dll`（要求版本 1.15+，排除 `tmp.*` 缓存目录），`whisper-cli` 只能来自真实文件（参数/`INFOWORLD_WHISPER_CLI`/已暂存/PATH），缺失时明确失败、不建占位。
+- `tauri.conf.json`：`externalBin` 收录 `inflow`/`whisper-cli`（源文件名带 `x86_64-pc-windows-msvc` 后缀），`resources` 把 `pdfium.dll` 与 `DirectML.dll` 映射到 exe 同目录；NSIS `currentUser` + WebView2 `downloadBootstrapper(silent)`；NSIS/MSI 双 target。
 - `lib.rs::configure_bundled_resources` 在 `IwCore::open` 前解析 `resource_dir()`/exe 目录中真实存在的 `pdfium.dll`、`whisper-cli.exe`，仅在调用方未设置环境变量时导出 `IW_PDFIUM_DLL` / `INFOWORLD_WHISPER_CLI`。缺少可选 sidecar 不阻止启动。
 - `DirectML.dll` 例外：它是 ONNX Runtime 静态库的**加载期导入**，在 `main` 之前就要解析，不能像 pdfium 那样在 setup 里改环境变量；因此安装包必须把它放在 exe 同目录（Windows 资源目录在 Windows 上就是 exe 目录），开发/测试机未放新 DLL 时由核心回退 CPU 并在设置页显示原因。
-- 主程序安装名为 `infoworld-desktop.exe`：Windows 大小写不敏感，若改成 `InfoWorld.exe` 会与 CLI `infoworld.exe` 冲突（实测 WiX ICE30），故不设置 `mainBinaryName`；详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
+- 主程序安装名为 `inflow-desktop.exe`：Windows 大小写不敏感，若改成 `inflow.exe` 会与 CLI `inflow.exe` 冲突（实测 WiX ICE30），故不设置 `mainBinaryName`；详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
 - 真实结果与未验证项（whisper-cli 缺失、未签名、WebView2 启动异常）同样登记在 `desktop-contract.md` §7，不在本文件重复。
 
 ## 不变量与安全约束
 
 1. 任何数据 command 不得启动或连接 Python sidecar；不得形成双核心写同一个数据库。
-2. 只有 `iw-core` facade 拥有业务写入；桌面不直接读写 SQLite、不导入存储仓储、不拼 Shell。
+2. 只有 `inflow-core` facade 拥有业务写入；桌面不直接读写 SQLite、不导入存储仓储、不拼 Shell。
 3. 核心启动失败或 Worker 启动失败必须显式失败；不得用 Mock/旧核心掩盖。
-4. DTO/错误直接来自 `iw-core`；禁止新增手写映射或吞掉稳定码。
+4. DTO/错误直接来自 `inflow-core`；禁止新增手写映射或吞掉稳定码。
 5. Agent 流式通过 `agent_start` + 游标 `agent_events` 拉取，取消经 `agent_cancel` 传播；事件不落成持久 UI 状态之外的副作用。
 6. 密钥与秘密不进入日志、错误、DTO 或读取状态；模型下载只接受固定档案 id，不接受任意 URL。密码保险箱只有 `reveal_secret` 返回明文，命令层不缓存、不记录、不落盘；`UpdateSecretInput` / `RevealSecretResult` 的 `Debug` 把密钥打成 `[redacted]`。
 
@@ -126,7 +126,7 @@
 | `floating::tests`（6） | 浮窗位置配置原子读写/损坏与哨兵拒绝、单屏与贴边坐标保留、副屏与负坐标高 DPI、断屏/缩屏工作区钳制与同距主屏优先、任务栏避让、突发拖动防抖/忽略启动重复与哨兵/退出同步刷盘 |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
 | `tests/no_legacy_core.rs`（9） | 命令清单冻结为 92 个（84 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/任务删除与清空/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
-| generated 一致性 | `iw-core` 导出测试比对 checked-in TS |
+| generated 一致性 | `inflow-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
 2026-12-02 主代理复跑 desktop `cargo test --locked`（`CARGO_TARGET_DIR=target/desktop-tauri`）→ **20 passed / 0 failed / 0 ignored**（lib 16 + `no_legacy_core` 4）。覆盖真实分类/叙事 command、类别路由/错误、41 command 冻结与参数形状；`resource_tests` 改为尊重 `CARGO_TARGET_DIR` 后通过。真实 Tauri WebView 的新 command 调用未做端到端验收。
@@ -136,6 +136,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-12（项目更名「信息流 / inflow」）：`tauri.conf.json` 的 `productName` 改为 ASCII `inflow`、`identifier` 改为 `com.inflow.desktop`、主窗口标题「信息流」；npm 包 `infoworld-desktop` → `inflow-desktop`、lib `infoworld_desktop_lib` → `inflow_desktop_lib`；自定义协议 `iw-asset` → `inflow-asset`（CSP、注册与文档同步）；产物名 `InfoWorld_0.1.0_*` / `InfoWorld-<version>-win64` → `inflow*`；开机自启注册表值 `InfoWorld` 与 `INFOWORLD_DISABLE_AUTOSTART`、数据目录与 `INFOWORLD_WHISPER_CLI` 保留。涉及 `desktop/src-tauri/`、`scripts/{prepare-tauri-bundle,package-portable,start-desktop-app}.ps1`、`run.bat`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored；`desktop` 下 `npm test` → 43 文件 / 497 passed / 0 failed、`npm run typecheck` → exit 0；`desktop\src-tauri` 下 `cargo fmt --all --check` → 通过、`cargo test` → 60 passed / 0 failed（lib 51 + `no_legacy_core` 9）
 
 - 2026-12-10（后台任务单条删除与全部清空命令）：`commands/jobs.rs` 新增数据 command `delete_job(jobId: String) -> Result<DeleteJobResult, IwError>` 与 `clear_jobs() -> Result<ClearJobsResult, IwError>`（经单次 `run_core_blocking` 委托 `Arc<IwCore>::desktop_delete_job` / `desktop_clear_jobs` 并原样透传 `validation_error`/`job_not_found`），同步注册至 `lib.rs`（**92 = 84 数据 + 8 纯窗口**）；`tests/no_legacy_core.rs` 冻结清单 90 → 92（`DATA_COMMANDS` 82 → 84）并新增 `delete_and_clear_job_commands_forward_to_the_core`；`jobs_tests` 新增 `delete_and_clear_jobs_commands_run_through_blocking_pool_and_preserve_codes`。涉及 `desktop/src-tauri/{src/{lib,commands/jobs}.rs,tests/no_legacy_core.rs}`、`docs/desktop-contract.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **53 passed / 0 failed / 0 ignored**（lib 44 + `no_legacy_core` 9）。
 
@@ -147,14 +149,14 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 
 - 2026-12-08（外部文件/文件夹监控与节能命令）：新增第 13 个命令模块 `src/commands/watch.rs`，落地 5 条数据 command（**89 = 81 数据 + 8 纯窗口**）：`get_watch_settings`、`update_watch_settings(settings: WatchSettings)`、`get_watch_status`、`set_item_watch_mode(input: SetItemWatchModeInput)`、`reconcile_watched_now`，全部经单次 `run_core_blocking` 委托 `Arc<IwCore>` 并原样透传 `IwError`；`lib.rs`、`commands/mod.rs` 同步注册与计数注释；`tests/no_legacy_core.rs` 冻结清单 84 → 89（81 数据 + 8 窗口，13 模块）并新增 `watch_commands_take_typed_inputs_and_forward_to_the_core` 契约测试。涉及 `desktop/src-tauri/{src/{lib,commands/{watch,mod}}.rs,tests/no_legacy_core.rs,Cargo.lock}`；验证：`rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **44 passed / 0 failed**（lib 36 + `no_legacy_core` 8）；真实 Windows WebView2 中设置页热更新与电池/休眠唤醒切换待实机验收。
 
-- 2026-12-08（3D 模型视觉快照受控协议）：`asset_protocol.rs` 新增 `AssetUriTarget::ItemSnapshot { item_id, snapshot_id, thumb }` 路由，匹配 `iw-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]` 并委托 `IwCore::resolve_item_snapshot` 校验 UUID、条目存在且未软删除、快照归属与静态栅格图片 MIME 白名单，`?thumb=1` 复用 `IwCore::read_asset_thumbnail` 返回 480px JPEG 缩略图缓存；命令清单保持 84 条（76 数据 + 8 纯窗口）不变，不新增 command；`asset_protocol::tests` 新增快照 URI 解析与非法路由拒绝断言。涉及 `desktop/src-tauri/src/asset_protocol.rs`、`desktop/src-tauri/Cargo.lock`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows WebView2 中 `http://iw-asset.localhost/snapshot/...` 渲染待实机验收。
+- 2026-12-08（3D 模型视觉快照受控协议）：`asset_protocol.rs` 新增 `AssetUriTarget::ItemSnapshot { item_id, snapshot_id, thumb }` 路由，匹配 `inflow-asset://localhost/snapshot/<itemId>/<snapshotId>[?thumb=1]` 并委托 `IwCore::resolve_item_snapshot` 校验 UUID、条目存在且未软删除、快照归属与静态栅格图片 MIME 白名单，`?thumb=1` 复用 `IwCore::read_asset_thumbnail` 返回 480px JPEG 缩略图缓存；命令清单保持 84 条（76 数据 + 8 纯窗口）不变，不新增 command；`asset_protocol::tests` 新增快照 URI 解析与非法路由拒绝断言。涉及 `desktop/src-tauri/src/asset_protocol.rs`、`desktop/src-tauri/Cargo.lock`；验证：改动文件 `rustfmt --edition 2021 --check` 通过、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo test` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows WebView2 中 `http://inflow-asset.localhost/snapshot/...` 渲染待实机验收。
 
 - 2026-12-07（全局快捷键快速搜索浮窗）：新增预热透明窗口 `quick-search`（`quick-search.html`，`visible: false`）与最小权限 `capabilities/quick-search.json`；新增 `src/hotkey.rs`（快捷键白名单校验、`quick-search.json` 读写、Win32 `RegisterHotKey` 消息线程与双槽位原子重绑，零新增外部 crate，仅向既有 `windows = "0.62"` 增加 `Win32_UI_Input_KeyboardAndMouse`/`Win32_Graphics_Gdi`/`Win32_System_Threading` feature）与 `src/quick_search.rs`（光标所在屏工作区中间偏上 18% 锚点定位、锁定顶边动态高度钳制、180ms 失焦宽限自动隐藏、显式主窗口上下文移交）；`tray.rs` 保护 `quick-search` 关闭改隐藏并在托盘菜单增加「快速搜索」动态入口；`commands/window.rs` 新增 5 条纯窗口命令（契约 79 → 84 = 76 数据 + 8 纯窗口），同步 `lib.rs`、`tests/no_legacy_core.rs` 与 `docs/desktop-contract.md`。涉及 `desktop/src-tauri/{Cargo.toml,tauri.conf.json,capabilities/quick-search.json,src/{hotkey,quick_search,tray,lib,commands/window}.rs,tests/no_legacy_core.rs}`、`docs/{global-quick-search-design,desktop-contract,README,modules/desktop-tauri}.md`；验证：改动文件 `rustfmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **43 passed / 0 failed**（lib 36 + `no_legacy_core` 7）；真实 Windows 桌面全局热键唤起、多屏 DPI 定位与透明浮窗焦点切换待实机验收。
 - 2026-12-07：应用图标改为扁平化双面片（用户确认的预览方案：前片蓝色方片 + 后片白色竖版长片，墨色圆角方块底）。新增矢量母版 `desktop/src-tauri/icons/icon.svg`（几何的唯一来源），由母版渲染 1024×1024 `icon-source.png` 后用 `npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png`；命令额外产出的 `icon.icns`、Store 图、64×64、Android / iOS 图未入库（与此前一致）。`tauri.conf.json`（浮窗仍为 96×96）、`capabilities/floating.json` 与 `build.rs` 未改。涉及 `desktop/src-tauri/icons/**`、`docs/ui-design-spec.md`、`docs/modules/{desktop-tauri,desktop-ui}.md`；验证：`cargo test --locked` **36 passed / 0 failed**（lib 29 + `no_legacy_core` 7）；`icon.ico` 含六档尺寸、32 px 缩放下两片面片可辨；exe 与安装包里的图标要等下一次 `run.bat build` 才会更新（未验证）。
 - 2026-12-06：应用图标改为三原色漩涡（白底款）：母版 `desktop/src-tauri/icons/icon-source.png` 重绘为 1024×1024 白色 squircle（22.5% 圆角、墨色 10% 内描边）+ 三原色药丸漩涡（参数 density 200 / outer 1 / inner 0.6 / speed 3，颗粒云约占画布 76%），由 `VortexIcon` 的「白底」款式渲染（当时的调参预览页已按用户要求删除）；`npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.png`，命令额外产出的 `icon.icns`、Store 图、Android / iOS 图未入库（与此前一致）。`tauri.conf.json` 与 `build.rs` 未改。涉及 `desktop/src-tauri/icons/**`、`docs/ui-design-spec.md`、`docs/modules/desktop-tauri.md`；验证：图标生成 exit 0、`icon.ico` 含六档尺寸、32 px 缩放下三色漩涡可辨；exe 与安装包里的图标要等下一次 `run.bat build` 才会更新（未验证）。
 - 2026-12-06：按 `ui-design-spec.md` §2.7 重做应用图标：新增 1024 母版 `desktop/src-tauri/icons/icon-source.png`（白色三臂涡流 + 135° 规范蓝渐变，无文字），用 `npm run tauri -- icon` 重新生成 `icon.ico`（16/24/32/48/64/256）、`icon.icns`、32/64/128/128@2x/512 PNG 与 Windows Store 方形图；`tauri.conf.json` 的 `bundle.icon` 清单未变，另把 `bundle.windows.nsis.installerIcon`/`uninstallerIcon` 指向 `icons/icon.ico`，安装包与卸载程序不再显示 NSIS 默认图标。在 `build.rs` 增加 `cargo:rerun-if-changed=icons`：此前替换 `icon.ico` 不会让 Tauri 重新编译 Windows 资源，`resource.lib` 命中缓存，exe 仍嵌旧图标。涉及 `desktop/src-tauri/{icons/**,build.rs,tauri.conf.json}`、`docs/ui-design-spec.md`、`docs/desktop-contract.md`；验证：图标生成 exit 0、`icon.ico` 含六档尺寸、32 px 缩放下涡流可辨、`run.bat build` 重建 NSIS/MSI 通过，从 exe 与 setup.exe 提取的图标均为新涡流。
 
-- 2026-12-05（Search-First 改版）：新增 5 个搜索历史数据 command（**70 = 68 数据 + 2 窗口**，11 个命令模块）落在新文件 `commands/history.rs`（`list_search_history`、`record_search_history`、`pin_search_history`、`delete_search_history`、`clear_search_history`，全部经一次 `run_core_blocking` 委托 `Arc<IwCore>`）；新增 `asset_protocol.rs` 注册异步自定义协议 `iw-asset://localhost/<itemId>/<assetId>[?thumb=1]`（严格 UUID 校验、委托 `IwCore::resolve_local_asset` 做未软删与 MIME 安全白名单校验、图片 `?thumb=1` 缩略图缓存、音视频/PDF HTTP `Range` 206 分段、`X-Content-Type-Options: nosniff`）；更新 `tauri.conf.json` CSP 放行 `iw-asset: http://iw-asset.localhost` 媒体/图片与 `frame-src 'self' data:`；`tests/no_legacy_core.rs` 冻结清单同步至 70（68 数据 + 2 窗口，11 模块）。涉及 `desktop/src-tauri/src/{lib.rs,asset_protocol.rs,commands/{history,mod}.rs}`、`desktop/src-tauri/{tauri.conf.json,tests/no_legacy_core.rs}`；验证（Linux 离线）：`cargo check --all-targets --offline` 通过、`no_legacy_core` **7 passed**、`asset_protocol` URI 解析单测通过；Windows 实机 WebView2 `http://iw-asset.localhost/` 往返与需 `IwCore::open` ACL 环境的其余测试待 Windows 实机验证。
+- 2026-12-05（Search-First 改版）：新增 5 个搜索历史数据 command（**70 = 68 数据 + 2 窗口**，11 个命令模块）落在新文件 `commands/history.rs`（`list_search_history`、`record_search_history`、`pin_search_history`、`delete_search_history`、`clear_search_history`，全部经一次 `run_core_blocking` 委托 `Arc<IwCore>`）；新增 `asset_protocol.rs` 注册异步自定义协议 `inflow-asset://localhost/<itemId>/<assetId>[?thumb=1]`（严格 UUID 校验、委托 `IwCore::resolve_local_asset` 做未软删与 MIME 安全白名单校验、图片 `?thumb=1` 缩略图缓存、音视频/PDF HTTP `Range` 206 分段、`X-Content-Type-Options: nosniff`）；更新 `tauri.conf.json` CSP 放行 `inflow-asset: http://inflow-asset.localhost` 媒体/图片与 `frame-src 'self' data:`；`tests/no_legacy_core.rs` 冻结清单同步至 70（68 数据 + 2 窗口，11 模块）。涉及 `desktop/src-tauri/src/{lib.rs,asset_protocol.rs,commands/{history,mod}.rs}`、`desktop/src-tauri/{tauri.conf.json,tests/no_legacy_core.rs}`；验证（Linux 离线）：`cargo check --all-targets --offline` 通过、`no_legacy_core` **7 passed**、`asset_protocol` URI 解析单测通过；Windows 实机 WebView2 `http://inflow-asset.localhost/` 往返与需 `IwCore::open` ACL 环境的其余测试待 Windows 实机验证。
 
 - 2026-12-04（M5 T5.5a 审查修订）：`memory_read` 增加可选 `offset` 形参（`reference: String`、`offset: Option<u32>`，Tauri 省略时按 0 处理），`MemoryEntryDetail` 增加 `nextOffset`，长正文按记忆层默认 2000 字/页翻页；`no_legacy_core.rs` 的参数形状断言同步为 `reference` + `offset` 与 `core.desktop_memory_read(&reference, offset)`。流式写授权：`agent_start` 的 `confirmedTools` 从「只校验」变为真正生效（核心 `agent_start_wire` / `AgentRuntime::start` 增加授权形参），命令签名与参数名不变。涉及 `desktop/src-tauri/src/commands/memory.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：desktop `cargo test` **30 passed / 0 failed / 0 ignored**、`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 干净。
 
@@ -165,7 +167,7 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 - 2026-12-04（M3 T3.4）：桌面侧无生产逻辑改动（`cloud_policy` 由 core 决定，桌面只透传）；随新默认 `local_only` 核对测试夹具——`search_hybrid` 命中的 `cloudPolicy` 与 `update_item` 读回的 `cloudPolicy` 断言改为 `local_only`，`update_item` 显式改成 `cloud_allowed` 的路径保留（normal 条目）。command 数量（55 = 53 数据 + 2 窗口）与生成类型不变。涉及 `desktop/src-tauri/src/commands/library.rs`（仅测试）；验证：core 侧见 [`rust-core.md`](rust-core.md) 变更记录；桌面 Rust 测试由主代理在全量门禁复跑。
 
 - 2026-12-04（M6 T6.2a）：新增 1 个数据 command（55 = 53 数据 + 2 窗口）`relations_for_item`（`itemId: string` → `Vec<ItemRelationSummary>`，一次 `run_core_blocking`，投影/排序/对端标题都在核心 facade）；`search_items` 新增可选 `tags`（缺省/空数组四条旧路径逐字不变；非空时分类页与空查询页桌面侧过滤，关键词页走混合检索并按 `itemId` 去重）。`no_legacy_core` 冻结清单 54 → 55、`DATA_COMMANDS` 52 → 53（按字母序插入 `relations_for_item`），`search_items` 参数形状断言加入 `tags`，新增关联读的输入/返回/委托断言。涉及 `desktop/src-tauri/src/{support.rs,commands/library.rs,lib.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：desktop `cargo test` **27 passed / 0 failed**（lib 22 + no_legacy_core 5）、`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 与 `npm run typecheck` 见任务回报；UI 接线属 T6.2b/T6.2c。
-- 2026-12-04（M6 T6.1）：新增 3 个数据 command（54 = 52 数据 + 2 窗口）——`search_hybrid`、`semantic_entity_search`、`update_item`，全部在 `commands/library.rs`，与既有命令同构（每个一次 `run_core_blocking`、一个 `core: State<'_, Arc<IwCore>>`，错误对象原样透传）。`no_legacy_core` 冻结清单 51 → 54、`DATA_COMMANDS` 49 → 52，并新增一条结构断言（输入 DTO 名、返回类型、委托调用与单次阻塞调用）；`commands/mod.rs` 与 `lib.rs` 的计数注释同步为 52。涉及 `desktop/src-tauri/src/{lib.rs,commands/{library,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`crates/iw-core/src/{dto,desktop,export}.rs`、`desktop/src/bridge/generated/**`；验证：desktop `cargo test` **24 passed / 0 failed**（lib 19 + no_legacy_core 5）、`cargo fmt --check` 通过、`cargo clippy --all-targets -- -D warnings` 干净、`npm run typecheck` 通过；真实 WebView 往返与 UI 接线属 T6.2/T6.3。
+- 2026-12-04（M6 T6.1）：新增 3 个数据 command（54 = 52 数据 + 2 窗口）——`search_hybrid`、`semantic_entity_search`、`update_item`，全部在 `commands/library.rs`，与既有命令同构（每个一次 `run_core_blocking`、一个 `core: State<'_, Arc<IwCore>>`，错误对象原样透传）。`no_legacy_core` 冻结清单 51 → 54、`DATA_COMMANDS` 49 → 52，并新增一条结构断言（输入 DTO 名、返回类型、委托调用与单次阻塞调用）；`commands/mod.rs` 与 `lib.rs` 的计数注释同步为 52。涉及 `desktop/src-tauri/src/{lib.rs,commands/{library,mod}.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`crates/inflow-core/src/{dto,desktop,export}.rs`、`desktop/src/bridge/generated/**`；验证：desktop `cargo test` **24 passed / 0 failed**（lib 19 + no_legacy_core 5）、`cargo fmt --check` 通过、`cargo clippy --all-targets -- -D warnings` 干净、`npm run typecheck` 通过；真实 WebView 往返与 UI 接线属 T6.2/T6.3。
 - 2026-12-03（审查修正）：对 `desktop/src-tauri` 运行 `cargo fmt`：`commands/pipeline.rs` 新增断言的缩进修正，`tests/no_legacy_core.rs` 的 `COMMAND_MODULES` 数组改为一行一个（上一轮 b6cc37d 遗留的格式问题）。涉及 `desktop/src-tauri/src/commands/pipeline.rs`、`desktop/src-tauri/tests/no_legacy_core.rs`；验证：`cargo fmt --check` 通过、`cargo test` **20 passed**（lib 16 + no_legacy_core 4）。`scripts\check.cmd` 仍只覆盖 Cargo workspace，不含本 crate 的 rustfmt。
 
 - 2026-12-03：流水线设置/详情适配第 4 道 `semantic_index` 工序（command 名/数量不变，仍 51）；桌面测试的工序断言从 3 改 4。涉及 `desktop/src-tauri/src/commands/{jobs,pipeline}.rs`；验证：desktop `cargo test`（独立 target）**20 passed**、`scripts\check.cmd` **1710 passed**。
@@ -187,6 +189,6 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 - 2026-11-29（M8 T3）：最终审计复跑全绿（desktop Rust **11 passed**、workspace 1491 passed 同口径、前端 94 passed）；安装路径 CLI/GUI 冒烟与中文+空格路径安装通过，C 盘非管理员卸载/重装/数据保留闭环通过；工作区目录内卸载失败定位为本机沙箱/ACL 环境坑（非包缺陷）；MSI 实装需管理员未验证。仅文档更新；证据日志 `target/m8-t3-*.log`，细节见 `desktop-contract.md` §7 与 round17 §3 T3。
 - 2026-11-29（M8 T2）：补 Tauri 安装包配置（`externalBin`/`resources`/WebView2/NSIS currentUser）、`build.rs` dev/test 资源跳过、`lib.rs` 打包资源解析与 `resource_tests`、`scripts/prepare-tauri-bundle.ps1`；真实 NSIS+MSI 诊断版构建，安装后 CLI 中文 PDF 解析通过；whisper-cli/签名/安装路径 GUI 启动仍缺失。涉及 `desktop/src-tauri/{tauri.conf.json,build.rs,src/lib.rs}`、`scripts/prepare-tauri-bundle.ps1`、`.gitignore`；细节见 `desktop-contract.md` §7。
 - 2026-11-29：M7 删除旧 `core/**` sidecar 参考，30 个数据 command 全部直连 `Arc<IwCore>`，默认 Worker 启动/退出清理与 whisper 模型 command 接入；本文件按当前实现重写并指向 `docs/desktop-contract.md`。涉及 `desktop/src-tauri/src/{lib,bridge}.rs`、`desktop/src/bridge/**`；验证：desktop Rust **10 passed**、前端 **94 passed**、真实 GUI 通过（详见 round16），M8 T1 复跑见 round17。
-- 2026-11-28：M1.5 将 `capture_text`/`search_items`/`get_item` 切入进程内 `IwCore`，其余 21 个数据 command 统一 `unsupported_operation`，旧 sidecar 数据闭包不可达；新增 `iw-core` 路径依赖与 guard 测试，旧模块做机械 lint 修正。涉及 `desktop/src-tauri/Cargo.{toml,lock}`、`src/lib.rs`、`src/bridge.rs`、`src/core/{dto,error,client,manager}.rs`；验证：fmt/clippy 通过，**59 passed / 1 ignored**，真实 WebView 重启竖切通过。
+- 2026-11-28：M1.5 将 `capture_text`/`search_items`/`get_item` 切入进程内 `IwCore`，其余 21 个数据 command 统一 `unsupported_operation`，旧 sidecar 数据闭包不可达；新增 `inflow-core` 路径依赖与 guard 测试，旧模块做机械 lint 修正。涉及 `desktop/src-tauri/Cargo.{toml,lock}`、`src/lib.rs`、`src/bridge.rs`、`src/core/{dto,error,client,manager}.rs`；验证：fmt/clippy 通过，**59 passed / 1 ignored**，真实 WebView 重启竖切通过。
 - 2026-11-28：`LibraryItem` DTO 增加 `format: Option<String>` 并映射核心 `format`；修正模块头注释与 README 数据映射表的过期说明；涉及 `desktop/src-tauri/src/core/dto.rs`；验证：`cargo test --offline`（外部 target）→ 58 passed / 1 ignored。
 - 2026-11-27 初始文档：按当前源码与既有设计/审查记录整理，未改代码。

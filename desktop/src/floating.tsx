@@ -11,7 +11,7 @@ const bridge = createDesktopBridge({
   seedMockData: false,
   onOpenMainWindow: () => {
     // 仅浏览器开发预览使用；Tauri 中由 Rust 命令负责唤起主窗口。
-    window.open(new URL("./", window.location.href).toString(), "infoworld-main");
+    window.open(new URL("./", window.location.href).toString(), "inflow-main");
   },
 });
 
