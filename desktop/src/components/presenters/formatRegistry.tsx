@@ -1,3 +1,5 @@
+import type { MouseEvent } from "react";
+import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type {
   BridgeRuntime,
   FolderFormatBreakdownDto,
@@ -8,6 +10,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
+import { ItemQuickActions } from "../ItemQuickActions";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import {
   FOLDER_FAMILY_LABELS,
@@ -391,6 +394,17 @@ export interface HitPresenterCardProps {
   onFilterTag?: (tag: string) => void;
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeEntry?: ItemReanalyzeEntry;
+  /**
+   * 桌面桥接：提供时启用右键快捷操作（密码复制、本机文件/文件夹打开与定位）；
+   * 省略时卡片不拦截右键菜单。
+   */
+  bridge?: DesktopBridge;
+  /**
+   * 右键快捷操作面板是否已在这张卡上打开。由结果流统一持有，保证同一时刻只开一张。
+   */
+  quickActionsOpen?: boolean;
+  /** 打开 / 关闭这张卡的快捷操作面板；关闭时由调用方负责把焦点还给卡片。 */
+  onQuickActionsOpenChange?: (open: boolean) => void;
 }
 
 export function HitPresenterCard({
@@ -411,6 +425,9 @@ export function HitPresenterCard({
   onFilterTag,
   onReanalyze,
   reanalyzeEntry,
+  bridge,
+  quickActionsOpen = false,
+  onQuickActionsOpenChange,
 }: HitPresenterCardProps) {
   const resolvedReanalyze = useResolvedReanalyze(
     onReanalyze,
@@ -468,10 +485,32 @@ export function HitPresenterCard({
       ? formatPathTail(hit.sourceLocation ?? hit.sourceLocator)
       : null;
 
+  // 右键快捷操作：密码 → 复制；本机文件/文件夹（文件夹来源、文件来源或受管本机资产）→ 打开、定位。
+  const hasSecret = hit.hasSecret;
+  const isLocalPath =
+    kind === "folder" ||
+    hit.sourceKind === "file" ||
+    hit.sourceKind === "folder" ||
+    Boolean(hit.assetPreview?.assetId);
+  const quickActionsAvailable =
+    bridge !== undefined && (hasSecret || isLocalPath);
+  const showQuickActions = quickActionsOpen && quickActionsAvailable;
+
+  const handleContextMenu = (event: MouseEvent<HTMLElement>) => {
+    if (!quickActionsAvailable) {
+      // 没有可用快捷操作（纯文本、网页等）：保留系统右键菜单。
+      return;
+    }
+    event.preventDefault();
+    onQuickActionsOpenChange?.(true);
+  };
+
   return (
     <article
-      className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}${cursor ? " is-active" : ""}`}
+      className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}${cursor ? " is-active" : ""}${showQuickActions ? " is-quick-open" : ""}`}
       data-presenter-kind={kind}
+      data-hit-card={hit.itemId}
+      onContextMenu={handleContextMenu}
     >
       <button
         type="button"
@@ -661,6 +700,17 @@ export function HitPresenterCard({
         entry={effectiveReanalyzeEntry}
         className="hit-card-reanalyze-error"
       />
+
+      {showQuickActions && bridge ? (
+        <ItemQuickActions
+          itemId={hit.itemId}
+          title={hit.title}
+          hasSecret={hasSecret}
+          isLocalPath={isLocalPath}
+          bridge={bridge}
+          onClose={() => onQuickActionsOpenChange?.(false)}
+        />
+      ) : null}
     </article>
   );
 }

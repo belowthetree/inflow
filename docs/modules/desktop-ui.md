@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src/`
 > 相关规范：[界面设计规范（晨雾 / 石墨，2026-12-06 已实施）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），普通结果、结果卡「查看详情」按钮或引用打开居中详情模态窗（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）；文件夹结果主按钮在原卡片下方展开匹配子项。空态首页在搜索框上方保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口与按分类速览（完整复用既有 `LibraryPage`），快速收入常驻在搜索框正下方；全部读写仍经 `DesktopBridge`（70 command = 68 数据 + 2 窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。2026-12-07 应用图标、应用内品牌标与桌面浮窗换成扁平化双面片 `BrandMark`（前片方片 + 后片竖版长片），浮窗磁贴悬浮或拖入文件时两片张开、离开合并；设置新增「图标与浮窗」分区，应用内图标与桌面浮窗各自的背景色分开设置；漩涡图标与「外观与悬浮球」分区移除，`styles.css` 增至 20 个模块。
+> 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口，左侧为可折叠/常驻搜索历史抽屉（按置顶与时间分组，支持筛选、置顶、单条删除、清空与一键恢复会话/结果），抽屉底部固定「任务中心」「设置」「深浅色模式」与运行模式状态；输入关键词实时触发本地文本 + 向量混合检索及实体语义直达（支持智能混排 / 列表 / 卡片 / 画廊四种展示视图与按格式差异化呈现），按 Enter 提交给 Agent 在结果上方展开 Perplexity / AI Overview 风格深度推荐与双轨富图文视图（Track A 10 类声明式结构块 + Track B 无 `allow-same-origin` 零联网离线沙箱即时视图），普通结果、结果卡「查看详情」按钮或引用打开居中详情模态窗（含图片 Lightbox、音视频播放、PDF 双视图、JSON 树、Excel 表格、安全 Markdown 与密码保险箱 30 秒按需解密）；文件夹结果主按钮在原卡片下方展开匹配子项。空态首页在搜索框上方保留「全部条目 / 分类浏览 / 叙事浏览」快捷入口与按分类速览（完整复用既有 `LibraryPage`），快速收入常驻在搜索框正下方；全部读写仍经 `DesktopBridge`（96 command = 86 数据 + 10 纯窗口），Mock 明确标识不持久化。2026-12-06 界面视觉按「晨雾 / 石墨」规范重构：主题变量与字体全量替换、玻璃拟态搜索框与渐变描边环、快捷浏览三卡、格式图标实心色块 + 白色图形（配色按 §2.5）、状态点脉冲、动效克制且 reduced-motion 全关；交互与行为不变；`styles.css` / `search-workspace.css` 拆为 18 / 11 个模块文件，原文件改 `@import` 入口保持级联顺序。2026-12-07 应用图标、应用内品牌标与桌面浮窗换成扁平化双面片 `BrandMark`（前片方片 + 后片竖版长片），浮窗磁贴悬浮或拖入文件时两片张开、离开合并；设置新增「图标与浮窗」分区，应用内图标与桌面浮窗各自的背景色分开设置；漩涡图标与「外观与悬浮球」分区移除，`styles.css` 增至 20 个模块。2026-12-13 搜索结果卡片新增右键快捷操作（卡片左移、右侧弹面板并把焦点移入第一个按钮：密码「复制」，本机文件/文件夹「打开」「定位」），详情界面新增鼠标后退键 / 退格键返回卡片列表并把焦点交还选中的那张卡片。
 
 ## 职责与边界
 
@@ -23,9 +23,12 @@
 | `desktop/src/app/App.tsx` | Search-First 主布局：左侧历史抽屉（`Ctrl+B` 折叠）、`SearchHomePage`、居中 `ItemDetailModal`、任务中心/设置/文件拖放与右上角进度胶囊 |
 | `desktop/src/components/history-drawer/SearchHistoryDrawer.tsx` | 左侧搜索历史抽屉：新搜索、历史过滤、置顶/时间分组、`AI 推荐`/`本地检索` 徽标、置顶/删除/清空确认框，底部常驻任务中心、设置、主题切换与模式状态 |
 | `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、快速收入（空态常驻在搜索框正下方，其余状态 `+` 弹层）与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入；输入框按 Tab 把焦点移入搜索结果（`onFocusResults`） |
-| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderHitChildren,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览、格式分发卡片与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航、常驻「查看详情」按钮，以及文件夹卡片下方向下展开当前查询匹配的子文件/子目录（最多 12 项、加载/错误/空态与防竞态） |
+| `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,FolderHitChildren,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览、格式分发卡片与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航、常驻「查看详情」按钮、文件夹卡片下方向下展开当前查询匹配的子文件/子目录（最多 12 项、加载/错误/空态与防竞态），以及卡片右键快捷操作（同一时刻只开一张卡的面板，点击外部 / Esc 关闭并把焦点还给卡片主按钮） |
 | `desktop/src/components/agent-presentation/PresentationHost.tsx` | 语义化 Agent 推荐视图宿主（v2：`summary`/`highlights`/`cards`/`text_list`/`media`/`compare`/`timeline`/`relations`/`followups`，支持文件夹摘要与 `folderEntryIds` 重点子项、表面密度自适应 `resolveSectionRenderMode`、兼容规范化遗留 v1 并丢弃 `widget_slot`） |
-| `desktop/src/components/ItemDetailModal.tsx` | 居中条目详情模态窗：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认、重新分析、Escape/遮罩关闭，打开聚焦关闭按钮并在关闭后回焦来源元素 |
+| `desktop/src/components/ItemDetailModal.tsx` | 居中条目详情模态窗：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认、重新分析、Escape/遮罩关闭，打开聚焦关闭按钮并在关闭后回焦来源元素；鼠标后退键 / 退格键走 `onBack` 返回卡片列表并把焦点交还选中卡片 |
+| `desktop/src/components/ItemQuickActions.tsx` | 卡片右键快捷操作面板：密码「复制」（`revealSecret` → 剪贴板，明文只在局部变量）、本机文件 / 文件夹「打开」「定位」（`openItemWithDefaultApp` / `revealItemInFileManager`）；弹出即聚焦第一个按钮，Esc 关闭且不冒泡到窗口级 Esc，`↑` / `↓` 在按钮间移动，Mock 运行时如实提示「未真正打开」 |
+| `desktop/src/hooks/useDetailBackNavigation.ts` | 详情打开期间把鼠标后退键（`mousedown` button 3 返回并 `preventDefault`，`mouseup` 只拦浏览器自带后退）与退格键（非合成态、无修饰键、焦点不在可编辑元素）接成「返回卡片列表」；焦点还原由调用方在 `onBack` 里负责 |
+| `desktop/src/lib/secretErrors.ts` | 共享 `secretErrorText`：详情密码区与快捷操作面板共用的 `secret_store_error` 可读文案 |
 | `desktop/src/hooks/{useSearchHistory,useSearchWorkspace}.ts`、`desktop/src/lib/{assetUrl,presentationTypes}.ts` | 搜索历史与三态搜索/Agent 编排 Hook、`inflow-asset://` 受控资产 URL 构造与语义化 v2 presentation 安全解析 |
 | `desktop/src/search-workspace.css` | Search-First 主工作区样式入口：`@import` 拆为 `styles/search/` 11 个模块（shell/drawer/home/searchbox/results/agent/presentation/feed/viewer/markdown/misc），级联顺序与原单文件一致 |
 | `desktop/src/components/AgentPanel.tsx` | Agent 面板组合（189 行）；消息列表/输入区/历史面板在 `components/agent-panel/`，流式与历史状态在 `hooks/useAgentStream.ts`、`useAgentHistory.ts`，文案纯函数在 `lib/agentText.ts`；「允许本次写入」的勾选状态在 `useAgentStream`，发送后复位 |
@@ -69,7 +72,7 @@
 | `desktop/src/bridge/generated/` | `inflow-core::dto` 经 ts-rs 生成的 TypeScript 类型（147 个文件：146 类型 + `index.ts`），禁止手改；含任务删除（`DeleteJobResult`/`ClearJobsResult`）、条目重分析（`ReanalyzeItemResult`）、外部监控与节能 8 类型、搜索历史、受控资产与 3D 模型快照预览（`SnapshotPreviewMeta`/`Model3dSummary`）、文件夹快照、扩展检索命中与双轨 Agent 上下文 |
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、搜索历史、外部监控设置/状态/单条模式切换与对账、切片式流式运行与双轨演示 presentation、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
-| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 92） |
+| `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 96） |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
 | `desktop/src/lib/theme.ts` | 界面主题：`light`（晨雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `inflow.theme`，纯界面偏好不经核心 |
@@ -124,7 +127,7 @@
 
 ### 条目详情
 
-- **居中模态窗（2026-12-09）**：主窗口由 `ItemDetailModal` 取代右侧 `ItemDetailDrawer`，`role=dialog` / `aria-modal=true`，面板宽 `min(1040px,94vw)`、最高 90vh、四边圆角，正文内部滚动。普通结果主按钮、卡片「查看详情」、Agent 引用、任务与文件收入都打开同一模态窗；打开时聚焦「关闭条目详情」，Escape/遮罩关闭并回焦仍在 DOM 的来源元素。删除、重新分析、多格式预览、关联/叙事与密码按需解密保持原路径；没有焦点陷阱。
+- **居中模态窗（2026-12-09）**：主窗口由 `ItemDetailModal` 取代右侧 `ItemDetailDrawer`，`role=dialog` / `aria-modal=true`，面板宽 `min(1040px,94vw)`、最高 90vh、四边圆角，正文内部滚动。普通结果主按钮、卡片「查看详情」、Agent 引用、任务与文件收入都打开同一模态窗；打开时聚焦「关闭条目详情」，Escape/遮罩关闭并回焦仍在 DOM 的来源元素。删除、重新分析、多格式预览、关联/叙事与密码按需解密保持原路径；没有焦点陷阱。2026-12-13 起鼠标后退键与退格键走 `onBack`：关闭详情并把键盘游标与焦点都交还选中的那张结果卡（Escape / 遮罩 / 关闭按钮 / 删除后关闭仍回焦打开前的元素）。
 
 - `ItemDetail` 在类别之后、保存方式之前显示格式徽标：`formatLabel(item.format)` 命中固定中文标签（PDF/Word/Excel/PPT/HTML/Markdown/JSON/文本/图片/音频/视频），未知非空 token 转大写，缺省/`null`/空串不渲染；`.detail-format` 目前没有专属样式，视觉上仍是普通文本。
 - **密码显示（2026-12-04，M3 T3.6）**：`hasSecret` 且提供了 `onRevealSecret`（`ItemDetailPanel` 缺省接 `bridge.revealSecret`）时显示「密码」区与「显示密码」。点击后本地解密，明文只进入 `SecretSection` 的组件 state 并渲染在一个文本节点，同时出现「复制」（`navigator.clipboard.writeText`，不可用或失败时给出 `role="alert"` 的可见提示，不把明文拼进错误）与「隐藏」。**30 秒**后、切换条目或关闭详情自动隐藏；切换/卸载同时清理自动隐藏定时器并作废在途解密（`useRequestGuard`），上一条的明文不会写进新条目。`secret_store_error` 按 `error.details.reason` 给可读文案：`no_secret` →「这条记录没有保存密码」、`decrypt_failed` →「密码解密失败，数据可能被改动」、`key_unavailable` →「本机保险箱密钥不可用」，其它原因走 `describeError` 兜底。明文不进 URL / `localStorage` / console / DOM 属性。
@@ -154,6 +157,15 @@
 - `FolderHitChildren` 以当前 query 调用 `listFolderEntries({ itemId, search, limit:12, sort:"importance" })`，不传 `parentPath`，在整份最新快照匹配名称、相对路径和已抽样摘录；展示加载、错误重试、空态、文件/目录类型、相对路径和最多 120 字摘要。超过 12 项明示总数，请求序号与卸载失效防止迟到响应串入新查询。
 - 展开后焦点移入子项（2026-12-10）：子项行 `tabIndex=-1`（不进 Tab 顺序）并带 `data-folder-child`，展开区带 `data-folder-children`；`FolderHitChildren` 在加载结束（成功 / 空 / 错误）时回调 `onSettled`，结果流在焦点仍停在卡片主按钮上时把焦点落到第一个子项，空态 / 错误态或加载期间焦点已移走则不抢焦点。展开区内 `↑` / `↓` 在子项间移动且不循环，末项按 ↓ 停住、首项按 ↑ 回到卡片主按钮，`Home` / `End` 跳首尾子项；子项内方向键不移动结果卡游标，子项仍只展示、无打开动作。
 - 卡片与展开区包在 `.hit-card-wrap`，列表/网格/画廊中都紧跟对应卡片下方且导航顺序不变。快速搜索浮窗复用展开交互，但普通条目与详情按钮仍使用既有浮窗内联预览，不改为主窗口模态窗。
+
+### 卡片右键快捷操作与详情返回（2026-12-13）
+
+- **右键快捷操作**：搜索结果卡（主窗口与快速搜索浮窗共用 `SearchResultFeed`）右键弹快捷操作面板。卡片加 `.is-quick-open`：整体左移 `--hit-quick-shift`（列表 24px、网格 / 画廊 12px），并用 `margin-right = 面板宽 + 间距 − 左移量` 让出右侧空间（列表面板 84px、网格 / 画廊 76px）；面板作为 `<article>` 子元素绝对定位在卡片右侧、垂直居中，不溢出到相邻卡片或滚动容器。面板弹出即把焦点移入第一个按钮。
+- 可用操作按卡片类型：密码条目（`hasSecret`）给「复制」；本机文件 / 文件夹（文件夹呈现器、`sourceKind` 为 `file` / `folder`、或带受管资产预览 `assetPreview.assetId`）给「打开」「定位」。**没有可用操作或没有桥接时不拦截 `contextmenu`**，保留系统右键菜单。
+- 「复制」经 `bridge.revealSecret` 解密后写剪贴板：明文只在 `copySecret` 的局部变量里，不渲染、不进组件 state、不写 URL / `localStorage` / 日志 / 错误文案；剪贴板不可用时不触发解密，只给 `role="alert"` 的可见提示。「打开」用系统默认程序打开文件（文件夹在资源管理器打开），「定位」在父目录中选中条目（文件夹也选中自己）；两者走新增命令 `open_item_with_default_app` / `reveal_item_in_file_manager`（Win32 Shell API，不启动子进程），Mock 运行时如实提示「未真正打开」。
+- 面板内 Esc 只关面板并 `stopPropagation`（不触发快速搜索的窗口级 Esc 隐藏浮窗），`↑` / `↓` 在按钮间移动且不移动结果卡游标；点击面板外部、换卡或结果刷新即关闭，焦点原本在面板里时把游标与焦点都交还这张卡的主按钮。同一时刻只开一张卡的面板。
+- **详情返回**：`useDetailBackNavigation` 在详情打开期间监听 window 的 `keydown` / `mousedown` / `mouseup`；鼠标后退键（`button === 3`）在 `mousedown` 返回并 `preventDefault`，`mouseup` 只拦掉浏览器自带后退；退格键仅在非合成态（`isComposing` / `keyCode 229`）、无 Ctrl/Meta/Alt、焦点不在可编辑元素时算返回。主窗口模态窗走 `ItemDetailModal.onBack`（焦点在另一个 `role="dialog"` 里时后退键归最上层、不关详情），快速搜索内联详情走 `returnToCardList`（筛选弹层打开时不触发）。两条路径都把键盘游标设回该条目并用 `focusHitCard` 聚焦卡片主按钮；这张卡不在当前结果里时，浮窗回退到结果区游标卡再回退到搜索框。
+- 范围：目前只覆盖搜索结果卡片；信息库浏览页的 `ItemList`（`.item-card`）与 `SemanticHitList` 卡片尚未接入右键快捷操作。
 
 ### Agent 对话与流式
 
@@ -250,15 +262,18 @@
 - 记忆 UI（设置分区、两步骤清除、条目查看 / 反馈、Agent 写授权）已通过 Vitest `27 文件 / 367 passed` 与 typecheck，但**真实 Tauri WebView 未验收**：分区在固定 860×620 窗口里的滚动与深色主题、清除后列表刷新时序、长正文分页、以及「允许本次写入」真正让 Agent 落库都没有实机走过。Mock 与核心的已知差异使以下分支测不到：Mock 的 `agentStart` 只校验 `confirmedTools` 白名单、**仍不执行写工具**（所以授权在预览里是空操作）；`memoryRead` 不保留历史版本（`current` 恒 `true`、「保留的历史版本」徽标只在真实核心出现）；`memoryFind` 的游标是 Mock 私有偏移字符串而不是核心 keyset 游标；Mock 的 `memoryClearBehaviorHistory` 恒返回 0 事件 / 0 派生需求，真实删除数量未验证。Mock 的 `memory_find` `limit` 越界与核心同为 `validation_error(field=limit)`，但真实核心的错误 `message` 不同（UI 用固定字段文案，不依赖原文）。
 - 2026-12-06 视觉重构只经 Vite dev + Chrome 无头 CDP 截图（Chromium）与 Vitest/typecheck/build 核对：**真实 Tauri WebView 的视觉与动画未验收**。规范两个可选项未实施：进度胶囊移到语义直达条右侧（§6.5，现仍在窗口右上角悬浮）、结果摘要关键词 `--mark` 中性高亮（§6.7，需要改摘要 DOM 渲染）。悬浮球纸圈本体艺术（当时的 `PaperRing.tsx` 程序化纸色）在视觉重构时按原样保留（规范未涉及悬浮球），仅其外围镀铬件（投放浮层 / 状态与错误底 / 投影）中性化；纸圈已于 2026-12-06 换成漩涡图标，2026-12-07 起换成双面片磁贴（见变更记录）。
 - 结果区键盘导航、居中详情模态窗和文件夹展开已通过 Vitest、typecheck 与 build，但**真实 Tauri WebView2 未验收**。网格 / 画廊视图下 ↑/↓ 按线性顺序移动而不按列；「语义直达」胶囊与 Agent 引用未纳入键盘游标（仍靠原生 Tab 可达）；主窗口详情模态窗打开聚焦关闭按钮但没有焦点陷阱，浮窗内联详情仍不移动焦点。文件夹一次只展开一个，查询变化即收起，子项只展示且固定前 12 项、无加载更多、无打开动作（`tabIndex=-1`，靠展开后自动落焦与 ↑/↓ 到达）；居中布局、90vh 滚动、网格/画廊展开高度、深色与窄窗口视觉待实机确认。
+- 卡片右键快捷操作与详情返回已通过 Vitest（45 文件 / 525 passed）、typecheck、build 与内置浏览器（1280×720，Mock 桥接 + 复用真实组件与构建 CSS 的临时预览页）核对，但**真实 Tauri WebView2 未验收**：Win32 `ShellExecute` / `SHOpenFolderAndSelectItems` 的真实打开与定位、真实鼠标后退键（浏览器自动化只能以合成 `mousedown` button 3 模拟）、WebView2 剪贴板权限都未实机走过。网格 / 画廊视图下面板右缘比单元格右缘多约 2px（落在网格间距内，无横向溢出）。信息库浏览页卡片尚未接入右键快捷操作。
 
 ## 测试
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `desktop/src/app/App.test.tsx` | **23**：开发模式、收入/列表/任务/设置、引用与删除、搜索历史合并；结果区键盘导航；居中详情模态窗（主按钮与「查看详情」打开、打开聚焦关闭按钮、Escape/遮罩关闭并回焦来源、无 aside/侧抽屉语义） |
-| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | **14**：键盘导航 6 项（roving tabindex 与边界停住、游标选中态常驻、媒体瓦片序列、Enter 与修饰键、焦点恢复、`focusResultNavigation`）+ 文件夹交互 8 项（鼠标展开/收起、Enter 与展开后落焦、详情按钮绕过展开、查询变化清理、grid/gallery 展开紧跟卡片且导航顺序不变、展开后子项内 ↑/↓、空态不落焦、加载期间不抢焦点） |
+| `desktop/src/app/App.test.tsx` | **25**：开发模式、收入/列表/任务/设置、引用与删除、搜索历史合并；结果区键盘导航；居中详情模态窗（主按钮与「查看详情」打开、打开聚焦关闭按钮、Escape/遮罩关闭并回焦来源、无 aside/侧抽屉语义）；详情返回卡片列表 2 项（退格键与鼠标后退键关闭详情并回焦选中卡片） |
+| `desktop/src/components/presenters/SearchResultFeed.test.tsx` | **23**：键盘导航 6 项（roving tabindex 与边界停住、游标选中态常驻、媒体瓦片序列、Enter 与修饰键、焦点恢复、`focusResultNavigation`）+ 文件夹交互 8 项（鼠标展开/收起、Enter 与展开后落焦、详情按钮绕过展开、查询变化清理、grid/gallery 展开紧跟卡片且导航顺序不变、展开后子项内 ↑/↓、空态不落焦、加载期间不抢焦点）+ 右键快捷操作 9 项（密码卡只给复制、文件/文件夹卡给打开与定位、纯文本卡不拦截右键、弹出即移焦、Esc 关闭并还原焦点、点击外部关闭、换卡只开一张、命中刷新自动关闭、方向键归面板） |
+| `desktop/src/components/ItemQuickActions.test.tsx` | **8**：弹出即聚焦第一个按钮、密码复制写剪贴板且明文不进 DOM、剪贴板不可用不触发解密、打开 / 定位调用对应桥接方法与 Mock 提示、失败显示真实错误、请求序号防迟到写入、Esc 不冒泡、↑/↓ 在按钮间移动 |
+| `desktop/src/hooks/useDetailBackNavigation.test.tsx` | **6**：`isEditableTarget` / `isBackspaceBackEvent` / `isMouseBackEvent` 判定（合成态、修饰键、可编辑目标）、鼠标后退键在 `mousedown` 返回并在 `mouseup` 拦掉浏览器后退、退格键返回、未激活时不监听 |
 | `desktop/src/components/presenters/FolderHitChildren.test.tsx` | **9**：加载与子项渲染、空态、12 项上限、摘要截断、错误重试、查询变化/卸载迟到响应失效、子项可聚焦与 `onSettled` 回调（成功 / 失败） |
-| `desktop/src/quick-search/QuickSearchApp.test.tsx` | **8**：实时搜索、浮窗内联详情与 ESC、密码隐藏清理、重新分析、文件夹展开只记历史且详情按钮仍开内联详情、键盘导航与主窗口移交 |
+| `desktop/src/quick-search/QuickSearchApp.test.tsx` | **11**：实时搜索、浮窗内联详情与 ESC、密码隐藏清理、重新分析、文件夹展开只记历史且详情按钮仍开内联详情、键盘导航与主窗口移交；详情返回卡片列表 3 项（退格键与鼠标后退键回焦选中卡片、筛选弹层打开时不触发） |
 | `desktop/src/components/CaptureComposer.test.tsx` | 8：普通模式 4 项（默认不勾选不传 `cloudPolicy`、勾选传 `cloud_allowed` 且成功后复位（含第二条不继承）、空文本不调桥接且保留勾选、桥接报错显示真实错误并保留草稿）+ 密码模式 4 项（提交 `captureSecret` 且描述云端开关默认勾选、取消可提交 `local_only`、密钥框 `type=password`/`autoComplete=new-password`、成功后清空描述与密钥、切换模式清空密钥与错误并各自恢复默认云策略、缺字段不调桥接、失败保留输入） |
 | `desktop/src/components/library-workspace/LibraryPage.test.tsx` | 28：分类计数/选择/错误、类别总数防误显、三视图页签与键盘、收入抽屉、密码模式提交走 `library.captureSecret` 并 `collections.refresh()`、叙事默认/切换/成员读取/跳转/空态与错误、叙事搜索提示与数量；检索方式切换与 `aria-pressed`、标签提交、命中列表渲染与选中、降级提示、叙事视图隐藏控件、详情面板关联与纠错回填、真实 `useLibrary` 接线 |
 | `desktop/src/components/ItemList.test.tsx` | 7：类别/格式展示、类别空态、删除确认与错误、原有无结果语义、`hasSecret` 锁形标记（`aria-label="含密码"`）与普通条目无标记、卡片文本不含明文 |
@@ -297,6 +312,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-13（卡片右键快捷操作与详情返回列表）：搜索结果卡（主窗口 + 快速搜索浮窗）右键弹快捷操作面板——卡片左移、右侧弹面板并把焦点移入第一个按钮；密码条目给「复制」，本机文件 / 文件夹给「打开」「定位」（新增 Rust 命令 `open_item_with_default_app` / `reveal_item_in_file_manager`，Win32 Shell API，契约 94 → 96 = 86 数据 + 10 纯窗口）。详情界面新增鼠标后退键 / 退格键返回卡片列表，并把键盘游标与焦点交还选中的那张卡片；Escape / 遮罩 / 关闭按钮仍回焦打开前的元素。涉及 `desktop/src-tauri/src/{commands/folder.rs,lib.rs}`、`desktop/src-tauri/tests/no_legacy_core.rs`、`desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test}.ts`、`desktop/src/test/bridgeStub.ts`、`desktop/src/components/{ItemQuickActions,ItemQuickActions.test,ItemDetailModal,ItemDetail}.tsx`、`desktop/src/components/presenters/{formatRegistry,SearchResultFeed,SearchResultFeed.test}.tsx`、`desktop/src/hooks/useDetailBackNavigation.{ts,test.tsx}`、`desktop/src/lib/secretErrors.ts`、`desktop/src/app/{App,App.test}.tsx`、`desktop/src/quick-search/{QuickSearchApp,QuickSearchApp.test}.tsx`、`desktop/src/styles/search/feed.css`、`docs/desktop-contract.md`；验证：`npm --prefix desktop test` **45 文件 / 525 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0、`cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked`（lib 51 + `no_legacy_core` 9）与 `cargo fmt --check` 通过；内置浏览器核对三种卡片的面板几何（列表左移 24px / 面板 84px，网格左移 12px / 面板 76px）、焦点移入、Esc 还原、打开 / 定位 / 复制的桥接调用与「明文不进 DOM」，并在真实应用里核对退格键与鼠标后退键返回后焦点回到选中卡片；真实 Tauri WebView2 未验收。
 
 - 2026-12-13（空态首页快速收入常驻，浏览入口移到搜索框上方）：`SearchHomePage` 把空态的「全部条目 / 分类浏览 / 叙事浏览」三卡与「按分类速览」胶囊移到搜索框上方；`SearchHeroBar` 在 `variant="hero"`（空态首页）把快速收入面板（普通 / 密码 / 选择文件）从 `+` 弹层改为搜索框正下方的常驻区块（`.search-capture-resident`，宽度与搜索框一致），`+` 按钮与收入弹层只在吸顶态（检索结果 / Agent / 浏览视图）保留，回到空态时自动收起弹层；筛选弹层仍锚定在搜索框下方并叠在收入面板之上。`.search-home-shell.is-hero-idle` 的居中由 `justify-content: center` 改为 `margin: auto 0` 安全居中，空态内容变高后小窗口从顶部滚动、顶部不再被裁。涉及 `desktop/src/components/search-home/{SearchHeroBar,SearchHomePage}.tsx`、`desktop/src/styles/search/{home,searchbox}.css`；验证：`npm --prefix desktop test` **43 文件 / 497 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0；内置浏览器（1280×720，Mock 桥接）核对空态顺序、检索态恢复 `+` 弹层与筛选弹层叠放；真实 Tauri WebView2 未验收。
 

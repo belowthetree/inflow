@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
@@ -7,6 +7,7 @@ import type {
   ReanalyzeItemAction,
 } from "../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
+import { useDetailBackNavigation } from "../hooks/useDetailBackNavigation";
 import type { DetailState } from "../hooks/useLibrary";
 import { ItemDetailPanel } from "./library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "./presenters/FormatContentViewer";
@@ -19,6 +20,8 @@ export interface ItemDetailModalProps {
   state: DetailState;
   error: string | null;
   onClose: () => void;
+  /** 鼠标后退键 / 退格键触发：关闭详情并把焦点交还选中的卡片（缺省时等同 onClose）。 */
+  onBack?: () => void;
   onRetry: () => void;
   onOpenItem: (itemId: string) => void;
   onItemUpdated: (item: LibraryItem) => void;
@@ -43,6 +46,7 @@ export function ItemDetailModal({
   state,
   error,
   onClose,
+  onBack,
   onRetry,
   onOpenItem,
   onItemUpdated,
@@ -56,6 +60,7 @@ export function ItemDetailModal({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const currentReanalyzeEntry = item ? reanalyze.getEntry(item.id) : undefined;
 
@@ -96,6 +101,20 @@ export function ItemDetailModal({
     };
   }, [open, onClose]);
 
+  // 鼠标后退键 / 退格键：返回卡片列表；焦点还原（回到选中的那张卡片）由外层 onBack 负责。
+  const handleBack = useCallback(() => {
+    // 焦点在另一个对话框里（设置、任务中心，或详情内的灯箱）时，后退键归最上层，不关详情。
+    const active = document.activeElement;
+    const dialog =
+      active instanceof HTMLElement ? active.closest('[role="dialog"]') : null;
+    if (dialog instanceof HTMLElement && dialog !== panelRef.current) {
+      return;
+    }
+    (onBack ?? onClose)();
+  }, [onBack, onClose]);
+
+  useDetailBackNavigation(open, handleBack);
+
   if (!open) {
     return null;
   }
@@ -122,6 +141,7 @@ export function ItemDetailModal({
       onClick={onClose}
     >
       <div
+        ref={panelRef}
         className="item-modal-panel"
         role="dialog"
         aria-modal="true"

@@ -665,6 +665,12 @@ export function createBridgeStub(
     openItemLocation: vi
       .fn<DesktopBridge["openItemLocation"]>()
       .mockResolvedValue(undefined),
+    openItemWithDefaultApp: vi
+      .fn<DesktopBridge["openItemWithDefaultApp"]>()
+      .mockResolvedValue(undefined),
+    revealItemInFileManager: vi
+      .fn<DesktopBridge["revealItemInFileManager"]>()
+      .mockResolvedValue(undefined),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     hideQuickSearch: vi
       .fn<DesktopBridge["hideQuickSearch"]>()

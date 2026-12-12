@@ -81,6 +81,28 @@ export function focusResultNavigation(root: HTMLElement | null): boolean {
 }
 
 /**
+ * 把焦点移到指定条目的结果卡主按钮（详情返回列表时用）；当前视图里没有这张卡时返回 false。
+ */
+export function focusHitCard(
+  itemId: string,
+  root: ParentNode | null = document,
+): boolean {
+  if (!root) {
+    return false;
+  }
+  const target = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-hit-nav]"),
+  ).find((node) => node.dataset.hitNav === itemId);
+  if (!target) {
+    return false;
+  }
+  target.focus();
+  // jsdom 未实现 scrollIntoView，用可选调用兼容测试环境。
+  target.scrollIntoView?.({ block: "nearest" });
+  return true;
+}
+
+/**
  * 结果卡最终会走哪种呈现器（用于判断文件夹展开是否适用）。
  * `hasSecret` 优先级最高，与 `HitPresenterCard` 内保持一致。
  */
@@ -139,6 +161,8 @@ export function SearchResultFeed({
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedHitIdRef = useRef<string | null>(null);
+  // 右键快捷操作：同一时刻只开一张卡的面板（结果流统一持有；换卡、点击外部或结果刷新即关闭）。
+  const [quickActionsHitId, setQuickActionsHitId] = useState<string | null>(null);
   // 刚展开的文件夹：子项加载结束后把焦点移入第一个子项（只消费一次）。
   const pendingChildFocusRef = useRef<string | null>(null);
   // 单展开：记录展开的文件夹与当时的查询词；查询词一变即视为收起，避免把旧查询的子项
@@ -188,6 +212,12 @@ export function SearchResultFeed({
     : hits;
   const effectiveVariant: "list" | "grid" | "gallery" =
     viewMode === "auto" ? "list" : viewMode;
+  // 面板只对结果卡开放；命中刷新后已不在结果里的面板视为关闭。
+  const quickActionsOpenId =
+    quickActionsHitId !== null &&
+    feedHits.some((hit) => hit.itemId === quickActionsHitId)
+      ? quickActionsHitId
+      : null;
 
   // 键盘导航序列按 DOM 顺序：媒体带瓦片（左→右）在前，结果卡在后。
   const navIds = [...mediaStripHits, ...feedHits].map((hit) => hit.itemId);
@@ -215,6 +245,44 @@ export function SearchResultFeed({
     },
     [],
   );
+
+  // 关闭面板；焦点原本在面板里时把游标与焦点都交还这张卡的主按钮。
+  const closeQuickActions = useCallback(
+    (itemId: string, restoreFocus: boolean) => {
+      setQuickActionsHitId((current) => (current === itemId ? null : current));
+      const root = rootRef.current;
+      if (!restoreFocus || !root) {
+        return;
+      }
+      onActiveHitChange?.(itemId);
+      focusNavTarget(root, itemId);
+    },
+    [focusNavTarget, onActiveHitChange],
+  );
+
+  // 面板打开期间：点击面板外部即关闭（卡片自身、另一张卡或面板外任何位置）。
+  useEffect(() => {
+    if (quickActionsOpenId === null) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("[data-hit-quick-actions]") !== null
+      ) {
+        return;
+      }
+      const focusInsidePanel =
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest("[data-hit-quick-actions]") !== null;
+      closeQuickActions(quickActionsOpenId, focusInsidePanel);
+    };
+    document.addEventListener("mousedown", handlePointerDown, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+    };
+  }, [closeQuickActions, quickActionsOpenId]);
 
   // 子项加载结束后把焦点移入第一个子项：只在刚展开、且焦点仍停在卡片主按钮上时才落焦。
   const handleChildrenSettled = useCallback((region: HTMLElement | null) => {
@@ -330,6 +398,14 @@ export function SearchResultFeed({
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
+    const target = event.target;
+    // 焦点在右键快捷操作面板里：方向键归面板内部，不移动结果卡游标。
+    if (
+      target instanceof HTMLElement &&
+      target.closest("[data-hit-quick-actions]") !== null
+    ) {
+      return;
+    }
     const { key } = event;
     if (
       key !== "ArrowDown" &&
@@ -339,7 +415,6 @@ export function SearchResultFeed({
     ) {
       return;
     }
-    const target = event.target;
     const region =
       target instanceof HTMLElement
         ? target.closest("[data-folder-children]")
@@ -408,6 +483,16 @@ export function SearchResultFeed({
       target instanceof HTMLElement ? target.closest("[data-hit-nav]") : null;
     if (nav instanceof HTMLElement) {
       lastFocusedHitIdRef.current = nav.dataset.hitNav ?? null;
+      return;
+    }
+    // 焦点在右键快捷操作面板里：记下所属卡片，面板关闭时据此把焦点还给卡片主按钮。
+    const quick =
+      target instanceof HTMLElement
+        ? target.closest("[data-hit-quick-actions]")
+        : null;
+    if (quick instanceof HTMLElement) {
+      const card = quick.closest<HTMLElement>("[data-hit-card]");
+      lastFocusedHitIdRef.current = card?.dataset.hitCard ?? null;
       return;
     }
     // 焦点在文件夹展开区内：记下所属卡片，展开区被卸载时据此恢复到卡片主按钮。
@@ -594,6 +679,16 @@ export function SearchResultFeed({
                   onFilterTag={onFilterTag}
                   onReanalyze={reanalyze.trigger}
                   reanalyzeEntry={reanalyze.getEntry(hit.itemId)}
+                  bridge={bridge}
+                  quickActionsOpen={hit.itemId === quickActionsOpenId}
+                  onQuickActionsOpenChange={(open) => {
+                    if (open) {
+                      onActiveHitChange?.(hit.itemId);
+                      setQuickActionsHitId(hit.itemId);
+                    } else {
+                      closeQuickActions(hit.itemId, true);
+                    }
+                  }}
                 />
                 {isExpanded && bridge ? (
                   <FolderHitChildren

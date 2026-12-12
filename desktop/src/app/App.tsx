@@ -11,6 +11,7 @@ import type {
 import { DevModeBanner } from "../components/DevModeBanner";
 import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryDrawer";
 import { ItemDetailModal } from "../components/ItemDetailModal";
+import { focusHitCard } from "../components/presenters/SearchResultFeed";
 import { SearchHomePage } from "../components/search-home/SearchHomePage";
 import { SettingsDialog } from "../components/SettingsDialog";
 import type {
@@ -114,6 +115,25 @@ export function App({ bridge }: AppProps) {
     },
     onOpenItem: openLibraryItem,
   });
+
+  // 关闭详情（Escape / 遮罩 / 关闭按钮 / 删除后）：焦点仍由模态窗交还打开前的元素。
+  const closeDetailModal = useCallback(() => {
+    setDetailModalOpen(false);
+  }, []);
+
+  // 鼠标后退键 / 退格键：返回卡片列表，把键盘游标与焦点都交还给选中的那张结果卡。
+  const backToCardList = useCallback(() => {
+    const returnId = library.selectedId;
+    setDetailModalOpen(false);
+    if (!returnId) {
+      return;
+    }
+    workspace.setActiveHitId(returnId);
+    // 模态窗卸载时会先把焦点还给打开前的元素；下一拍再落到选中卡片上。
+    window.setTimeout(() => {
+      focusHitCard(returnId);
+    }, 0);
+  }, [library.selectedId, workspace.setActiveHitId]);
 
   const jobs = useJobs(bridge, {
     enabled: taskOpen,
@@ -402,7 +422,8 @@ export function App({ bridge }: AppProps) {
         item={library.selectedItem}
         state={library.detailState}
         error={library.detailError}
-        onClose={() => setDetailModalOpen(false)}
+        onClose={closeDetailModal}
+        onBack={backToCardList}
         onRetry={library.retryDetail}
         onOpenItem={openLibraryItem}
         onItemUpdated={handleItemUpdated}

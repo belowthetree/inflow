@@ -1,6 +1,6 @@
 # 信息流桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-12）**。94 个 command = 84 个数据 + 10 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环及后台任务单条删除/清空基础上，新增桌面壳开机自动启动读写命令（`get_autostart_settings`、`update_autostart_settings`）。
+> 状态：**当前契约（2026-12-12）**。96 个 command = 86 个数据 + 10 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环及后台任务单条删除/清空基础上，新增桌面壳开机自动启动读写命令（`get_autostart_settings`、`update_autostart_settings`）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/inflow-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/inflow-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（94 = 84 数据 + 10 纯窗口）
+## 3. Tauri command 清单（96 = 86 数据 + 10 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -35,6 +35,8 @@
 | 文件夹 | `relocate_folder` | `input: RelocateFolderInput` | `RescanFolderResult`（重绑移动后的目录路径并保留原 `itemId` 与关联） |
 | 文件夹 | `promote_folder_file` | `input: PromoteFolderFileInput` | `PromoteFolderFileResult`（将目录内单个子文件单独收入信息库并建立关联回链） |
 | 文件夹 | `open_item_location` | `input: OpenItemLocationInput` | `void`（按数据库已校验路径在 Windows 资源管理器中打开目录或选中子文件） |
+| 文件夹 | `open_item_with_default_app` | `input: OpenItemLocationInput` | `void`（用系统默认程序打开条目对应的本机文件，文件夹则在资源管理器中打开；路径同样由核心按数据库已校验记录解析） |
+| 文件夹 | `reveal_item_in_file_manager` | `input: OpenItemLocationInput` | `void`（在资源管理器中打开父目录并选中条目本身；文件夹条目也选中它自己，与 `open_item_location` 直接打开目录本身不同） |
 | 收入 | `capture_secret` | `input: CaptureSecretInput`（`description`、`secret`、`title?`、`securityLevel?`、`cloudPolicy?`） | `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行（AES-256-GCM，AAD=`itemId`）；缺省 `securityLevel=normal`、`cloudPolicy=cloud_allowed`（仅描述，密钥本体绝不上传；显式 `securityLevel=private` 缺省 `local_only`）；`private` 请求 `cloud_allowed` → `validation_error(field=cloud_policy, reason=private_requires_local_only)`，`securityLevel=secret` → `secret_not_supported`；返回值只含描述条目与 embed job id，**永远不含明文** |
 | 检索 | `search_items` | `query: string`、`limit?: number`、`category?: string`、`tags?: string[]` | `SearchItemsResult`；空查询走 list（上限 200），非空走 search（上限 100）；category 在存储查询/检索阶段精确过滤，空白 category → validation_error；`tags` 缺省或空数组时四条旧路径逐字不变，非空时按「全部包含」（大小写不敏感）过滤：有 category 的页与空查询页在存储调用之后由桌面侧过滤（`total` 为过滤后条数），无 category 的关键词页改走混合检索并按 `itemId` 去重；`total` 为本页条数 |
 | 检索 | `list_categories` | — | `CategorySummary[] { name, count }`；未删除且非空类别，按 count desc/name asc，不读正文 |

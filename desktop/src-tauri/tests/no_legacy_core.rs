@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 94] = [
+const COMMANDS: [&str; 96] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -74,6 +74,7 @@ const COMMANDS: [&str; 94] = [
     "memory_request_confirmation",
     "narratives_for_item",
     "open_item_location",
+    "open_item_with_default_app",
     "open_main_window",
     "parsing_status",
     "pick_files",
@@ -89,6 +90,7 @@ const COMMANDS: [&str; 94] = [
     "rescan_folder",
     "resize_quick_search",
     "retry_job",
+    "reveal_item_in_file_manager",
     "reveal_secret",
     "save_embedding_settings",
     "save_model_providers",
@@ -113,7 +115,7 @@ const COMMANDS: [&str; 94] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 84;
+const DATA_COMMANDS: usize = 86;
 
 /// The ten pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 10] = [

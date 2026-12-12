@@ -600,6 +600,14 @@ export class TauriDesktopBridge implements DesktopBridge {
     await this.call<void>("open_item_location", { input });
   }
 
+  async openItemWithDefaultApp(input: OpenItemLocationInput): Promise<void> {
+    await this.call<void>("open_item_with_default_app", { input });
+  }
+
+  async revealItemInFileManager(input: OpenItemLocationInput): Promise<void> {
+    await this.call<void>("reveal_item_in_file_manager", { input });
+  }
+
   async openMainWindow(): Promise<void> {
     await this.call<void>("open_main_window");
   }

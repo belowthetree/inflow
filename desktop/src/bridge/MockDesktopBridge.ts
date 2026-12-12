@@ -2821,6 +2821,16 @@ export class MockDesktopBridge implements DesktopBridge {
     await this.wait();
   }
 
+  /** 开发预览不真正启动系统程序；界面据此给出「未真正打开」的提示。 */
+  async openItemWithDefaultApp(_input: OpenItemLocationInput): Promise<void> {
+    await this.wait();
+  }
+
+  /** 开发预览不真正打开资源管理器；界面据此给出「未真正定位」的提示。 */
+  async revealItemInFileManager(_input: OpenItemLocationInput): Promise<void> {
+    await this.wait();
+  }
+
   async openMainWindow(): Promise<void> {
     this.onOpenMainWindow?.();
   }

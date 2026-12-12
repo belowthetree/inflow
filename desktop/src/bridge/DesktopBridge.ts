@@ -249,6 +249,19 @@ export interface DesktopBridge {
   /** 在系统文件管理器中打开条目目录或高亮定位子文件。 */
   openItemLocation(input: OpenItemLocationInput): Promise<void>;
   /**
+   * 用系统默认程序打开条目对应的本机文件（文件夹则在资源管理器中打开）。
+   *
+   * 路径由核心按数据库内已校验记录解析，桥接层不传任何未校验路径；
+   * 浏览器 Mock 下不真正打开任何文件。
+   */
+  openItemWithDefaultApp(input: OpenItemLocationInput): Promise<void>;
+  /**
+   * 在本机文件管理器中打开父目录并选中条目本身（文件夹条目也选中它自己）。
+   *
+   * 与 `openItemLocation` 的区别：文件夹不会在它自己的窗口里打开。
+   */
+  revealItemInFileManager(input: OpenItemLocationInput): Promise<void>;
+  /**
    * 列表/搜索的分页参数；空查询按核心列表语义返回最新条目。
    *
    * `category` 是附加过滤：省略（或 `undefined`）保持旧的全局列表/搜索行为，

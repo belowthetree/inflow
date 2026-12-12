@@ -407,3 +407,86 @@ describe("QuickSearchApp 全局快速搜索浮窗", () => {
     expect(bridge.hideQuickSearch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("QuickSearchApp 详情返回卡片列表", () => {
+  function detailBridge() {
+    return createBridgeStub({
+      searchHybrid: vi.fn().mockResolvedValue({
+        query: "Tauri",
+        mode: "hybrid",
+        count: 1,
+        degraded: false,
+        degradedReason: null,
+        hits: [SAMPLE_HIT],
+      }),
+      getItem: vi.fn().mockResolvedValue(SAMPLE_ITEM),
+    });
+  }
+
+  async function openDetail(
+    user: ReturnType<typeof userEvent.setup>,
+    bridge: DesktopBridge,
+  ) {
+    render(<QuickSearchApp bridge={bridge} />);
+    await user.type(screen.getByRole("searchbox"), "Tauri");
+    await user.click(await screen.findByText("Tauri 架构笔记"));
+    await waitFor(() =>
+      expect(screen.getByTestId("quick-search-detail")).toBeInTheDocument(),
+    );
+  }
+
+  it("内联详情里按退格键返回结果列表，焦点回到选中的卡片", async () => {
+    const user = userEvent.setup();
+    const bridge = detailBridge();
+    await openDetail(user, bridge);
+
+    fireEvent.keyDown(document.body, { key: "Backspace" });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("quick-search-detail"),
+      ).not.toBeInTheDocument(),
+    );
+    await waitFor(() => {
+      const nav = document.querySelector<HTMLElement>(
+        '[data-hit-nav="item-1"]',
+      );
+      expect(nav).not.toBeNull();
+      expect(document.activeElement).toBe(nav);
+    });
+    expect(bridge.hideQuickSearch).not.toHaveBeenCalled();
+  });
+
+  it("内联详情里按鼠标后退键同样返回结果列表", async () => {
+    const user = userEvent.setup();
+    const bridge = detailBridge();
+    await openDetail(user, bridge);
+
+    fireEvent.mouseDown(document.body, { button: 3 });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("quick-search-detail"),
+      ).not.toBeInTheDocument(),
+    );
+    await waitFor(() => {
+      const nav = document.querySelector<HTMLElement>(
+        '[data-hit-nav="item-1"]',
+      );
+      expect(nav).not.toBeNull();
+      expect(document.activeElement).toBe(nav);
+    });
+  });
+
+  it("焦点在搜索框里时退格键不返回（照常删除文字）", async () => {
+    const user = userEvent.setup();
+    const bridge = detailBridge();
+    await openDetail(user, bridge);
+
+    const searchbox = screen.getByRole("searchbox");
+    searchbox.focus();
+    fireEvent.keyDown(searchbox, { key: "Backspace" });
+
+    expect(screen.getByTestId("quick-search-detail")).toBeInTheDocument();
+  });
+});

@@ -17,7 +17,11 @@ import type {
 } from "../../bridge/types";
 import { createBridgeStub } from "../../test/bridgeStub";
 import type { ResultViewMode } from "../../hooks/useSearchWorkspace";
-import { SearchResultFeed, focusResultNavigation } from "./SearchResultFeed";
+import {
+  SearchResultFeed,
+  focusHitCard,
+  focusResultNavigation,
+} from "./SearchResultFeed";
 
 function makeHit(overrides: Partial<HybridSearchHit> = {}): HybridSearchHit {
   return {
@@ -868,5 +872,203 @@ describe("SearchResultFeed 文件夹展开与详情按钮", () => {
 
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(mainB);
+  });
+});
+
+describe("SearchResultFeed 右键快捷操作", () => {
+  const SECRET_HIT = makeHit({
+    itemId: "secret-1",
+    title: "服务器密码",
+    hasSecret: true,
+    securityLevel: "private",
+  });
+  const FILE_HIT = makeHit({
+    itemId: "file-1",
+    title: "设计稿.png",
+    primaryType: "image",
+    format: "image",
+    sourceKind: "file",
+  });
+
+  function cardOf(itemId: string): HTMLElement {
+    const card = document.querySelector<HTMLElement>(
+      `[data-hit-card="${itemId}"]`,
+    );
+    if (!card) {
+      throw new Error(`card ${itemId} is not rendered`);
+    }
+    return card;
+  }
+
+  function stubClipboard(): ReturnType<typeof vi.fn> {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    return writeText;
+  }
+
+  it("右键密码卡：拦掉系统菜单、卡片左移并把焦点移入复制按钮", async () => {
+    render(<Harness hits={[HIT_A, SECRET_HIT]} bridge={createBridgeStub()} />);
+
+    const card = cardOf("secret-1");
+    // fireEvent 返回 false 说明事件被 preventDefault：系统右键菜单被拦掉。
+    expect(fireEvent.contextMenu(card)).toBe(false);
+
+    const panel = await screen.findByRole("group", {
+      name: "服务器密码 的快捷操作",
+    });
+    expect(card).toHaveClass("is-quick-open");
+    const copy = within(panel).getByRole("button", { name: "复制" });
+    expect(
+      within(panel).queryByRole("button", { name: "打开" }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(copy);
+  });
+
+  it("右键文件卡：弹出打开与定位两个按钮", async () => {
+    render(<Harness hits={[HIT_A, FILE_HIT]} bridge={createBridgeStub()} />);
+
+    expect(fireEvent.contextMenu(cardOf("file-1"))).toBe(false);
+
+    const panel = await screen.findByRole("group", {
+      name: "设计稿.png 的快捷操作",
+    });
+    expect(
+      within(panel).getByRole("button", { name: "打开" }),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByRole("button", { name: "定位" }),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).queryByRole("button", { name: "复制" }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "打开" }),
+    );
+  });
+
+  it("没有可用快捷操作的卡片（纯文本）与没有桥接时保留系统右键菜单", () => {
+    const { rerender } = render(
+      <Harness hits={[HIT_A]} bridge={createBridgeStub()} />,
+    );
+    expect(fireEvent.contextMenu(cardOf("a"))).toBe(true);
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+
+    rerender(<Harness hits={[SECRET_HIT]} />);
+    expect(fireEvent.contextMenu(cardOf("secret-1"))).toBe(true);
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+  });
+
+  it("Esc 关闭面板并把焦点与键盘游标都还给这张卡", async () => {
+    const user = userEvent.setup();
+    render(<Harness hits={[HIT_A, SECRET_HIT]} bridge={createBridgeStub()} />);
+
+    const card = cardOf("secret-1");
+    fireEvent.contextMenu(card);
+    await screen.findByRole("group", { name: "服务器密码 的快捷操作" });
+
+    await user.keyboard("{Escape}");
+
+    expect(
+      screen.queryByRole("group", { name: "服务器密码 的快捷操作" }),
+    ).not.toBeInTheDocument();
+    expect(card).not.toHaveClass("is-quick-open");
+    expect(document.activeElement).toBe(card.querySelector("[data-hit-nav]"));
+    expect(card).toHaveClass("is-active");
+  });
+
+  it("面板内方向键只移动面板按钮，不移动结果卡游标", async () => {
+    const user = userEvent.setup();
+    render(<Harness hits={[HIT_A, FILE_HIT]} bridge={createBridgeStub()} />);
+
+    const card = cardOf("file-1");
+    fireEvent.contextMenu(card);
+    const panel = await screen.findByRole("group", {
+      name: "设计稿.png 的快捷操作",
+    });
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "打开" }),
+    );
+
+    await user.keyboard("{ArrowDown}");
+
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "定位" }),
+    );
+    expect(document.querySelectorAll(".hit-card.is-active")).toHaveLength(1);
+    expect(card).toHaveClass("is-active");
+  });
+
+  it("点击面板外部关闭面板；焦点原本在面板里时还给卡片", async () => {
+    render(<Harness hits={[HIT_A, SECRET_HIT]} bridge={createBridgeStub()} />);
+
+    const card = cardOf("secret-1");
+    fireEvent.contextMenu(card);
+    await screen.findByRole("group", { name: "服务器密码 的快捷操作" });
+
+    fireEvent.mouseDown(document.body);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("group")).not.toBeInTheDocument(),
+    );
+    expect(document.activeElement).toBe(card.querySelector("[data-hit-nav]"));
+  });
+
+  it("换一张卡右键：只保留一个面板，焦点落到新面板", async () => {
+    render(
+      <Harness
+        hits={[HIT_A, SECRET_HIT, FILE_HIT]}
+        bridge={createBridgeStub()}
+      />,
+    );
+
+    fireEvent.contextMenu(cardOf("secret-1"));
+    await screen.findByRole("group", { name: "服务器密码 的快捷操作" });
+
+    fireEvent.contextMenu(cardOf("file-1"));
+
+    const panel = await screen.findByRole("group", {
+      name: "设计稿.png 的快捷操作",
+    });
+    expect(
+      screen.queryByRole("group", { name: "服务器密码 的快捷操作" }),
+    ).not.toBeInTheDocument();
+    expect(cardOf("secret-1")).not.toHaveClass("is-quick-open");
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "打开" }),
+    );
+  });
+
+  it("复制把明文写进剪贴板，DOM 与面板里都不出现明文", async () => {
+    const writeText = stubClipboard();
+    const bridge = createBridgeStub({
+      revealSecret: vi
+        .fn<DesktopBridge["revealSecret"]>()
+        .mockResolvedValue({ secret: "top-secret-999" }),
+    });
+    render(<Harness hits={[SECRET_HIT]} bridge={bridge} />);
+
+    fireEvent.contextMenu(cardOf("secret-1"));
+    const panel = await screen.findByRole("group", {
+      name: "服务器密码 的快捷操作",
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "复制" }));
+
+    expect(await within(panel).findByRole("status")).toHaveTextContent(
+      "已复制密码到剪贴板",
+    );
+    expect(writeText).toHaveBeenCalledWith("top-secret-999");
+    expect(document.body.textContent ?? "").not.toContain("top-secret-999");
+  });
+
+  it("focusHitCard 把焦点落到指定条目卡，找不到时返回 false", () => {
+    render(<Harness hits={[HIT_A, HIT_B]} />);
+
+    expect(focusHitCard("b")).toBe(true);
+    expect(document.activeElement).toBe(navNodes()[1]);
+    expect(focusHitCard("missing")).toBe(false);
+    expect(focusHitCard("a", null)).toBe(false);
   });
 });

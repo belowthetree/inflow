@@ -800,3 +800,110 @@
   }
 }
 
+/* ---------- 卡片右键快捷操作面板 ---------- */
+
+/* 打开时卡片让出右侧空间并整体左移，面板绝对定位在腾出的位置里（不改变布局流）。
+   面板是卡片自身的子元素，所以打开期间要放开 overflow，否则会被圆角裁掉。
+   几何：卡片宽度 = 容器 - (面板宽 + 间距 - 左移量)，左移后卡片右缘 + 间距正好落在
+   容器右缘内侧，面板不会溢出到相邻卡片或滚动容器之外。 */
+.hit-card.is-quick-open {
+  --hit-quick-panel-w: 84px;
+  --hit-quick-gap: 8px;
+  --hit-quick-shift: 24px;
+  position: relative;
+  overflow: visible;
+  margin-right: calc(
+    var(--hit-quick-panel-w) + var(--hit-quick-gap) - var(--hit-quick-shift)
+  );
+  transform: translateX(calc(-1 * var(--hit-quick-shift)));
+}
+
+.hit-card.is-quick-open:hover {
+  transform: translateX(calc(-1 * var(--hit-quick-shift)));
+}
+
+/* 网格 / 画廊卡片更窄：面板收窄、左移量减小，避免挤掉卡片正文。 */
+.hit-card.is-grid.is-quick-open,
+.hit-card.is-gallery.is-quick-open {
+  --hit-quick-panel-w: 76px;
+  --hit-quick-shift: 12px;
+}
+
+@keyframes hit-quick-actions-in {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) translateX(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
+}
+
+.item-quick-actions {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  z-index: 2;
+  width: var(--hit-quick-panel-w, 84px);
+  margin-left: var(--hit-quick-gap, 8px);
+  transform: translateY(-50%);
+  animation: hit-quick-actions-in 140ms var(--ease);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-2);
+}
+
+/* 快捷操作按钮：与「查看详情」同一套中性胶囊，hover / 焦点才用强调色。 */
+.item-quick-action {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-muted);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.item-quick-action:hover,
+.item-quick-action:focus-visible {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.item-quick-action:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.item-quick-action[aria-busy="true"] {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.item-quick-action-status,
+.item-quick-action-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.item-quick-action-status {
+  color: var(--muted);
+}
+
+.item-quick-action-error {
+  color: var(--danger-ink);
+}
+

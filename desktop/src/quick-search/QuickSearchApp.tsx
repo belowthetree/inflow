@@ -12,12 +12,14 @@ import { ItemDetailPanel } from "../components/library-workspace/ItemDetailPanel
 import { FormatContentViewer } from "../components/presenters/FormatContentViewer";
 import {
   SearchResultFeed,
+  focusHitCard,
   focusResultNavigation,
 } from "../components/presenters/SearchResultFeed";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../components/ReanalyzeButton";
 import { AgentRecommendSection } from "../components/search-home/AgentRecommendSection";
 import { EntityQuickStrip } from "../components/search-home/EntityQuickStrip";
 import { SearchHeroBar } from "../components/search-home/SearchHeroBar";
+import { useDetailBackNavigation } from "../hooks/useDetailBackNavigation";
 import { useItemReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
 import type {
@@ -170,6 +172,30 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
   const focusResults = useCallback(
     () => focusResultNavigation(resultsRef.current),
     [],
+  );
+
+  // 鼠标后退键 / 退格键：关掉内联详情回到结果列表，并把焦点还给刚才选中的那张卡片。
+  const returnToCardList = useCallback(() => {
+    const returnId = detailItemId;
+    clearDetail();
+    if (returnId) {
+      workspace.setActiveHitId(returnId);
+    }
+    window.setTimeout(() => {
+      const root = resultsRef.current;
+      if (returnId && focusHitCard(returnId, root)) {
+        return;
+      }
+      // 这张卡不在当前结果里（从 Agent 推荐进入）：退回结果区游标卡，再退回搜索框。
+      if (!focusResultNavigation(root)) {
+        focusSearchInput(false);
+      }
+    }, 0);
+  }, [clearDetail, detailItemId, focusSearchInput, workspace.setActiveHitId]);
+
+  useDetailBackNavigation(
+    detailItemId !== null && !popoverOpen,
+    returnToCardList,
   );
 
   const handleHiddenCleanup = useCallback(() => {

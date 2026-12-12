@@ -109,74 +109,151 @@ pub async fn open_item_location(
     .await
 }
 
+/// 用系统默认程序打开条目对应的本机文件或目录。
+///
+/// 路径同样严格由 `IwCore::resolve_item_location` 按数据库内已持久化记录解析并校验边界：
+/// 文件交给系统默认程序（ShellExecute `open`），目录在资源管理器中打开。
+#[tauri::command]
+pub async fn open_item_with_default_app(
+    input: OpenItemLocationInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<(), IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || {
+        let resolved = core.resolve_item_location(&input)?;
+        open_with_default_app(&resolved)
+    })
+    .await
+}
+
+/// 在本机文件管理器中打开父目录并选中条目本身。
+///
+/// 与 `open_item_location` 的区别：文件夹条目不在它自己的窗口里打开，而是在其父目录中
+/// 选中，让卡片上的「打开」与「定位」对文件夹也有不同语义。
+#[tauri::command]
+pub async fn reveal_item_in_file_manager(
+    input: OpenItemLocationInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<(), IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || {
+        let resolved = core.resolve_item_location(&input)?;
+        select_in_file_manager(&resolved)
+    })
+    .await
+}
+
 #[cfg(windows)]
 fn reveal_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
+    match location {
+        ResolvedItemLocation::Directory(dir) => shell_open(dir, "无法在资源管理器中打开该目录。"),
+        ResolvedItemLocation::SelectTarget(target) => shell_select(target),
+    }
+}
+
+#[cfg(windows)]
+fn open_with_default_app(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
+    shell_open(target_path(location), "无法用系统默认程序打开该文件。")
+}
+
+#[cfg(windows)]
+fn select_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
+    shell_select(target_path(location))
+}
+
+/// 两种已解析位置各自指向的本机路径：目录根本身，或需要在父目录中选中的目标。
+#[cfg(windows)]
+fn target_path(location: &ResolvedItemLocation) -> &std::path::Path {
+    match location {
+        ResolvedItemLocation::Directory(dir) => dir,
+        ResolvedItemLocation::SelectTarget(target) => target,
+    }
+}
+
+#[cfg(windows)]
+fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
+    value.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// ShellExecute `open`：目录在资源管理器中打开，文件交给系统默认程序。
+#[cfg(windows)]
+fn shell_open(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
     use windows::core::PCWSTR;
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-    use windows::Win32::UI::Shell::{
-        ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
-    };
+    use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
-        value.encode_wide().chain(std::iter::once(0)).collect()
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let path_w = wide(path.as_os_str());
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        return Err(IwError::new(
+            inflow_core::ErrorCode::FilesystemError,
+            failure,
+        ));
     }
+    Ok(())
+}
 
-    match location {
-        ResolvedItemLocation::Directory(dir) => {
-            let verb: Vec<u16> = "open\0".encode_utf16().collect();
-            let path_w = wide(dir.as_os_str());
-            let result = unsafe {
-                ShellExecuteW(
-                    None,
-                    PCWSTR(verb.as_ptr()),
-                    PCWSTR(path_w.as_ptr()),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    SW_SHOWNORMAL,
-                )
-            };
-            if (result.0 as isize) <= 32 {
-                return Err(IwError::new(
-                    inflow_core::ErrorCode::FilesystemError,
-                    "无法在资源管理器中打开该目录。",
-                ));
+/// 打开目标所在父目录并选中目标本身（`SHOpenFolderAndSelectItems`）。
+#[cfg(windows)]
+fn shell_select(path: &std::path::Path) -> inflow_core::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    let path_w = wide(path.as_os_str());
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let pidl = ILCreateFromPathW(PCWSTR(path_w.as_ptr()));
+        if pidl.is_null() {
+            if com_hr.is_ok() {
+                CoUninitialize();
             }
-            Ok(())
+            return Err(IwError::new(
+                inflow_core::ErrorCode::FilesystemError,
+                "无法在资源管理器中定位该文件。",
+            ));
         }
-        ResolvedItemLocation::SelectTarget(target) => {
-            let path_w = wide(target.as_os_str());
-            unsafe {
-                let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                let pidl = ILCreateFromPathW(PCWSTR(path_w.as_ptr()));
-                if pidl.is_null() {
-                    if com_hr.is_ok() {
-                        CoUninitialize();
-                    }
-                    return Err(IwError::new(
-                        inflow_core::ErrorCode::FilesystemError,
-                        "无法在资源管理器中定位该文件。",
-                    ));
-                }
-                let open_res = SHOpenFolderAndSelectItems(pidl, None, 0);
-                ILFree(Some(pidl));
-                if com_hr.is_ok() {
-                    CoUninitialize();
-                }
-                open_res.map_err(|_| {
-                    IwError::new(
-                        inflow_core::ErrorCode::FilesystemError,
-                        "无法在资源管理器中定位该文件。",
-                    )
-                })
-            }
+        let open_res = SHOpenFolderAndSelectItems(pidl, None, 0);
+        ILFree(Some(pidl));
+        if com_hr.is_ok() {
+            CoUninitialize();
         }
+        open_res.map_err(|_| {
+            IwError::new(
+                inflow_core::ErrorCode::FilesystemError,
+                "无法在资源管理器中定位该文件。",
+            )
+        })
     }
 }
 
 #[cfg(not(windows))]
 fn reveal_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
+    Err(IwError::unsupported_operation(
+        "当前平台暂不支持自动打开本机文件管理器。",
+    ))
+}
+
+#[cfg(not(windows))]
+fn open_with_default_app(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
+    Err(IwError::unsupported_operation(
+        "当前平台暂不支持用系统默认程序打开文件。",
+    ))
+}
+
+#[cfg(not(windows))]
+fn select_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     Err(IwError::unsupported_operation(
         "当前平台暂不支持自动打开本机文件管理器。",
     ))

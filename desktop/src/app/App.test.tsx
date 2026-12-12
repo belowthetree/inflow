@@ -1044,3 +1044,57 @@ describe("App Search-First 主窗口", () => {
     );
   });
 });
+
+describe("App 详情返回卡片列表", () => {
+  it("详情里按退格键返回结果列表，焦点回到选中的那张卡片", async () => {
+    const user = userEvent.setup();
+    const bridge = createTwoHitBridge();
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "命中");
+    await user.click(
+      await screen.findByRole("button", { name: "笔记：第二条命中" }),
+    );
+    await screen.findByRole("dialog", { name: /条目详情：第二条命中/ });
+
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Backspace",
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /条目详情：/ }),
+      ).not.toBeInTheDocument(),
+    );
+    const returned = screen.getByRole("button", { name: "笔记：第二条命中" });
+    await waitFor(() => expect(returned).toHaveFocus());
+    expect(returned).toHaveAttribute("aria-current", "true");
+  });
+
+  it("详情里按鼠标后退键同样返回列表并回到选中卡片", async () => {
+    const user = userEvent.setup();
+    const bridge = createTwoHitBridge();
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "命中");
+    await user.click(
+      await screen.findByRole("button", { name: "笔记：第一条命中" }),
+    );
+    await screen.findByRole("dialog", { name: /条目详情：第一条命中/ });
+
+    fireEvent.mouseDown(document.body, { button: 3 });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /条目详情：/ }),
+      ).not.toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "笔记：第一条命中" }),
+      ).toHaveFocus(),
+    );
+  });
+});

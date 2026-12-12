@@ -162,6 +162,8 @@ pub fn run() {
             commands::folder::relocate_folder,
             commands::folder::promote_folder_file,
             commands::folder::open_item_location,
+            commands::folder::open_item_with_default_app,
+            commands::folder::reveal_item_in_file_manager,
             commands::watch::get_watch_settings,
             commands::watch::update_watch_settings,
             commands::watch::get_watch_status,
