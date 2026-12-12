@@ -12,7 +12,7 @@
 
 .embedding-mode-options {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 8px;
 }
@@ -95,22 +95,30 @@
 .embedding-model-meta,
 .embedding-vector-meta {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
   margin: 12px 0 0;
-}
-
-.embedding-vector-meta {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .embedding-model-meta div,
 .embedding-vector-meta div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
   min-width: 0;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.embedding-model-meta div:last-child,
+.embedding-vector-meta div:last-child {
+  border-bottom: 0;
 }
 
 .embedding-model-meta dt,
 .embedding-vector-meta dt {
+  flex: 0 0 auto;
   color: var(--muted);
   font-size: 11px;
   letter-spacing: 0.04em;
@@ -118,7 +126,8 @@
 
 .embedding-model-meta dd,
 .embedding-vector-meta dd {
-  margin: 1px 0 0;
+  margin: 0;
+  text-align: right;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -186,66 +195,52 @@
   font-size: 12.5px;
 }
 
-/* 密度压缩：只作用于向量检索分区，其它设置分区的间距与吸底保存条保持原样。 */
+/* 密度压缩：只作用于向量检索分区（含独立渲染与合并面板内嵌），其它设置分区的间距与吸底保存条保持原样。 */
 #settings-panel-embedding {
   padding-bottom: 14px;
 }
 
-#settings-panel-embedding .settings-section-heading {
+.embedding-settings-section .settings-section-heading {
   margin-bottom: 10px;
 }
 
-#settings-panel-embedding .settings-section-heading p {
+.embedding-settings-section .settings-section-heading p {
   margin-top: 4px;
 }
 
-#settings-panel-embedding .settings-section {
+.embedding-settings-section .settings-section {
   margin-top: 14px;
 }
 
-#settings-panel-embedding .settings-section-title {
+.embedding-settings-section .settings-section-title {
   margin-bottom: 6px;
 }
 
-#settings-panel-embedding .settings-hint {
+.embedding-settings-section .settings-hint {
   margin: 5px 0 9px;
   font-size: 11.5px;
   line-height: 1.55;
 }
 
 /* 保存条在本分区改为普通 footer：860×620 下 sticky 会压住表单后半部分。 */
-#settings-panel-embedding .settings-actions {
+.embedding-settings-section .settings-actions {
   position: static;
   margin-top: 14px;
   padding: 12px 0 2px;
   background: none;
 }
 
-#settings-panel-embedding .embedding-model-card {
+.embedding-settings-section .embedding-model-card {
   padding: 11px 13px;
 }
 
-#settings-panel-embedding .embedding-model-meta {
+.embedding-settings-section .embedding-model-meta {
   margin-top: 8px;
-  gap: 4px 12px;
+  gap: 0;
 }
 
-#settings-panel-embedding .embedding-model-actions {
+.embedding-settings-section .embedding-model-actions {
   margin-top: 9px;
-}
-
-@media (max-width: 720px) {
-  .embedding-mode-options {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .embedding-model-meta {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .embedding-vector-meta {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 /* ---------- 设置右上角进度胶囊 ---------- */

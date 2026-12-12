@@ -1,4 +1,5 @@
 mod asset_protocol;
+mod autostart;
 mod commands;
 mod floating;
 mod hotkey;
@@ -69,8 +70,14 @@ pub fn run() {
                 embedded.shutdown();
                 return Err(error.into());
             }
+            let launched_via_autostart = autostart::is_autostart_launch();
+            if autostart::should_show_main_window_on_startup(launched_via_autostart) {
+                let _ = tray::show_main_window(app.handle());
+            }
             let floating_manager = floating::FloatingWindowManager::start(app.handle());
             app.manage(floating_manager);
+            let autostart_manager = autostart::AutostartManager::start(app.handle());
+            app.manage(autostart_manager);
             Ok(())
         })
         // The invoke name is derived from the function name, so the module
@@ -166,6 +173,8 @@ pub fn run() {
             commands::window::hide_quick_search,
             commands::window::resize_quick_search,
             commands::window::handoff_quick_search_to_main,
+            commands::window::get_autostart_settings,
+            commands::window::update_autostart_settings,
             commands::window::get_quick_search_settings,
             commands::window::update_quick_search_settings,
         ])

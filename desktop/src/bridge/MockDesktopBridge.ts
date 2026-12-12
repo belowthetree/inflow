@@ -11,6 +11,8 @@ import type {
   AgentSessionMessage,
   AgentStartInput,
   AgentStreamEvent,
+  AutostartSettings,
+  AutostartSettingsInput,
   BackgroundJob,
   CaptureFileResult,
   CaptureFolderResult,
@@ -426,6 +428,12 @@ export class MockDesktopBridge implements DesktopBridge {
     registered: false,
     conflictMessage: null,
     defaultShortcut: DEFAULT_QUICK_SEARCH_SHORTCUT,
+  };
+  private autostartSettings: AutostartSettings = {
+    enabled: true,
+    registered: false,
+    supported: true,
+    errorMessage: null,
   };
 
   constructor(options: MockDesktopBridgeOptions = {}) {
@@ -2873,6 +2881,25 @@ export class MockDesktopBridge implements DesktopBridge {
       conflictMessage: null,
     };
     return { ...this.quickSearchSettings };
+  }
+
+  async getAutostartSettings(): Promise<AutostartSettings> {
+    await this.wait();
+    return { ...this.autostartSettings };
+  }
+
+  async updateAutostartSettings(
+    input: AutostartSettingsInput,
+  ): Promise<AutostartSettings> {
+    await this.wait();
+    this.autostartSettings = {
+      ...this.autostartSettings,
+      enabled: input.enabled,
+      // 浏览器 Mock 不修改系统注册表，诚实保持 registered=false。
+      registered: false,
+      errorMessage: null,
+    };
+    return { ...this.autostartSettings };
   }
 
   async getWatchSettings(): Promise<WatchSettings> {

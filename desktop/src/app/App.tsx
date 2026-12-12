@@ -13,7 +13,10 @@ import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryD
 import { ItemDetailModal } from "../components/ItemDetailModal";
 import { SearchHomePage } from "../components/search-home/SearchHomePage";
 import { SettingsDialog } from "../components/SettingsDialog";
-import type { SettingsSection } from "../components/SettingsDialog";
+import type {
+  DataEngineSubSection,
+  SettingsSection,
+} from "../components/SettingsDialog";
 import { EmbeddingProgressBadge } from "../components/settings/EmbeddingProgressBadge";
 import { TaskCenter } from "../components/TaskCenter";
 import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
@@ -67,6 +70,8 @@ export function App({ bridge }: AppProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection | null>(null);
+  const [settingsDataFocus, setSettingsDataFocus] =
+    useState<DataEngineSubSection | null>(null);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -348,6 +353,7 @@ export function App({ bridge }: AppProps) {
         settingsOpen={settingsOpen}
         onOpenSettings={() => {
           setSettingsSection(null);
+          setSettingsDataFocus(null);
           setSettingsOpen(true);
         }}
         theme={theme}
@@ -477,10 +483,12 @@ export function App({ bridge }: AppProps) {
         whisper={whisper}
         onPickFiles={() => bridge.pickFiles()}
         initialSection={settingsSection ?? undefined}
+        initialDataEngineFocus={settingsDataFocus ?? undefined}
         mock={isMock}
         onClose={() => {
           setSettingsOpen(false);
           setSettingsSection(null);
+          setSettingsDataFocus(null);
         }}
         onRefresh={() => {
           parsing.refresh();
@@ -495,7 +503,8 @@ export function App({ bridge }: AppProps) {
         <EmbeddingProgressBadge
           embedding={embedding}
           onOpen={() => {
-            setSettingsSection("embedding");
+            setSettingsSection("data_engine");
+            setSettingsDataFocus("embedding");
             setSettingsOpen(true);
           }}
         />

@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 92] = [
+const COMMANDS: [&str; 94] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -39,6 +39,7 @@ const COMMANDS: [&str; 92] = [
     "download_whisper_model",
     "embedding_model_download_progress",
     "get_agent_session",
+    "get_autostart_settings",
     "get_embedding_page",
     "get_folder_snapshot",
     "get_item",
@@ -97,6 +98,7 @@ const COMMANDS: [&str; 92] = [
     "set_item_watch_mode",
     "set_whisper_model_path",
     "test_model",
+    "update_autostart_settings",
     "update_item",
     "update_memory_settings",
     "update_model_provider_key",
@@ -113,8 +115,9 @@ const COMMANDS: [&str; 92] = [
 
 const DATA_COMMANDS: usize = 84;
 
-/// The eight pure window/shell capabilities: no core state, no blocking core call.
-const WINDOW_COMMANDS: [&str; 8] = [
+/// The ten pure window/shell capabilities: no core state, no blocking core call.
+const WINDOW_COMMANDS: [&str; 10] = [
+    "get_autostart_settings",
     "get_quick_search_settings",
     "handoff_quick_search_to_main",
     "hide_quick_search",
@@ -122,6 +125,7 @@ const WINDOW_COMMANDS: [&str; 8] = [
     "pick_files",
     "pick_folder",
     "resize_quick_search",
+    "update_autostart_settings",
     "update_quick_search_settings",
 ];
 

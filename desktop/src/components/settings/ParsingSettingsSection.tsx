@@ -44,9 +44,31 @@ const ENGINE_STATUS_LABELS: Record<"ocr" | "asr" | "model3d", string> = {
   model3d: "3D 模型",
 };
 
+function isParsingSettingsDirty(
+  draft: ParsingSettings,
+  baseline: ParsingSettings,
+): boolean {
+  return (
+    draft.ocrEngine !== baseline.ocrEngine ||
+    draft.tesseractPath !== baseline.tesseractPath ||
+    draft.ocrLanguages !== baseline.ocrLanguages ||
+    draft.windowsOcrLanguage !== baseline.windowsOcrLanguage ||
+    draft.asrEngine !== baseline.asrEngine ||
+    draft.asrCommand !== baseline.asrCommand ||
+    draft.asrModel !== baseline.asrModel ||
+    draft.asrLanguage !== baseline.asrLanguage ||
+    draft.fasterWhisperModel !== baseline.fasterWhisperModel ||
+    draft.modelRenderer !== baseline.modelRenderer ||
+    draft.modelSnapshotSize !== baseline.modelSnapshotSize ||
+    draft.modelSnapshotViews !== baseline.modelSnapshotViews
+  );
+}
+
 interface ParsingSettingsSectionProps {
   /** 非活动分区只保留表单草稿，不渲染 DOM。 */
   active: boolean;
+  /** 嵌入合并页签时省略独立 tabpanel 角色与取消按钮。 */
+  embedded?: boolean;
   settings: ParsingSettings;
   status: ParsingStatus | null;
   state: ParsingSettingsState;
@@ -64,6 +86,7 @@ interface ParsingSettingsSectionProps {
 
 export function ParsingSettingsSection({
   active,
+  embedded = false,
   settings,
   status,
   state,
@@ -77,15 +100,19 @@ export function ParsingSettingsSection({
   whisper,
   whisperForm,
 }: ParsingSettingsSectionProps) {
+  const [baseline, setBaseline] = useState<ParsingSettings>(settings);
   const [draft, setDraft] = useState<ParsingSettings>(settings);
 
   useEffect(() => {
+    setBaseline(settings);
     setDraft(settings);
   }, [settings]);
 
   if (!active) {
     return null;
   }
+
+  const dirty = isParsingSettingsDirty(draft, baseline);
 
   const update = <K extends keyof ParsingSettings>(
     key: K,
@@ -97,8 +124,12 @@ export function ParsingSettingsSection({
 
   const handleParsingSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!dirty || saving) {
+      return;
+    }
     try {
       await onSave(draft);
+      setBaseline(draft);
       onNotice("解析设置已保存，新收入的文件会使用新的引擎配置。");
     } catch {
       onNotice(null);
@@ -107,10 +138,10 @@ export function ParsingSettingsSection({
 
   return (
     <form
-      id="settings-panel-parsing"
-      role="tabpanel"
-      aria-labelledby="settings-tab-parsing"
-      className="settings-panel"
+      id={embedded ? undefined : "settings-panel-parsing"}
+      role={embedded ? undefined : "tabpanel"}
+      aria-labelledby={embedded ? undefined : "settings-tab-parsing"}
+      className={embedded ? "settings-embedded-section" : "settings-panel"}
       onSubmit={handleParsingSubmit}
     >
       <div className="settings-section-heading">
@@ -327,6 +358,9 @@ export function ParsingSettingsSection({
       <SettingsActions
         saving={saving}
         refreshLabel="重新检测"
+        submitLabel={embedded ? "保存解析设置" : "保存设置"}
+        showCancel={!embedded}
+        disabled={!dirty}
         onRefresh={onRefresh}
         onClose={onClose}
       />

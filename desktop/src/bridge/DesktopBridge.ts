@@ -7,6 +7,8 @@ import type {
   AgentSessionDetail,
   AgentSessionList,
   AgentStartInput,
+  AutostartSettings,
+  AutostartSettingsInput,
   BackgroundJob,
   CaptureFileResult,
   CaptureFolderResult,
@@ -465,6 +467,12 @@ export interface DesktopBridge {
   updateQuickSearchSettings(
     input: QuickSearchSettingsInput,
   ): Promise<QuickSearchSettings>;
+  /** 读取开机自动启动偏好与系统启动项当前注册状态。 */
+  getAutostartSettings(): Promise<AutostartSettings>;
+  /** 开启或关闭开机自动启动，并同步系统启动项与本机桌面壳配置。 */
+  updateAutostartSettings(
+    input: AutostartSettingsInput,
+  ): Promise<AutostartSettings>;
   /** 读取外部文件/文件夹监控与节能配置。 */
   getWatchSettings(): Promise<WatchSettings>;
   /** 校验、持久化并热生效外部监控与节能配置。 */

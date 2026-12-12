@@ -123,7 +123,37 @@ describe("ModelProvidersPanel", () => {
       screen.getByRole("button", { name: "设为当前" }),
     ).toBeDisabled();
     expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "保存设置" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "保存设置" })).toBeDisabled();
+  });
+
+  it("字段未修改时保存按钮禁用且点击无效；修改后启用，改回原值或撤销修改后重新禁用", async () => {
+    const user = userEvent.setup();
+    const props = renderPanel();
+    const saveButton = screen.getByRole("button", { name: "保存设置" });
+
+    expect(saveButton).toBeDisabled();
+    await user.click(saveButton);
+    expect(props.onSave).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    await user.click(screen.getByRole("button", { name: "显示" }));
+    expect(saveButton).toBeDisabled();
+
+    const label = screen.getByLabelText("显示名称");
+    await user.clear(label);
+    await user.type(label, "改过的名字");
+    expect(saveButton).toBeEnabled();
+
+    await user.clear(label);
+    await user.type(label, "OpenCode Go");
+    expect(saveButton).toBeDisabled();
+
+    await user.clear(label);
+    await user.type(label, "临时名字");
+    expect(saveButton).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "撤销修改" }));
+    expect(saveButton).toBeDisabled();
+    expect(props.onSave).not.toHaveBeenCalled();
   });
 
   it("编辑模型行与 Base URL 后保存全部提供商", async () => {

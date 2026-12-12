@@ -124,8 +124,8 @@
 
 .model-provider-meta {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
   color: var(--muted);
   font-size: 10.5px;
@@ -134,13 +134,13 @@
 .model-provider-meta code {
   color: var(--ink-soft);
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .model-provider-meta span {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .model-delete-confirm {
@@ -341,8 +341,8 @@
 
 .model-candidate-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 5px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   max-height: 220px;
   overflow-y: auto;
 }
@@ -444,7 +444,7 @@
 
 .model-preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -497,7 +497,7 @@
 
 .model-add-form {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px 12px;
 }
 
@@ -513,10 +513,6 @@
 
   .model-provider-actions {
     margin-left: 0;
-  }
-
-  .model-add-form {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 

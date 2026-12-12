@@ -23,6 +23,8 @@ function storageDraftValue(storage: StorageSettings | null): string {
 interface StorageSettingsSectionProps {
   /** 非活动分区只保留表单草稿，不渲染 DOM。 */
   active: boolean;
+  /** 嵌入合并页签时省略独立 tabpanel 角色与取消按钮。 */
+  embedded?: boolean;
   storage: StorageSettings | null;
   providerState: ProviderStorageState;
   providerError: string | null;
@@ -37,6 +39,7 @@ interface StorageSettingsSectionProps {
 
 export function StorageSettingsSection({
   active,
+  embedded = false,
   storage,
   providerState,
   providerError,
@@ -48,6 +51,9 @@ export function StorageSettingsSection({
   onRefresh,
   onClose,
 }: StorageSettingsSectionProps) {
+  const [baselineDir, setBaselineDir] = useState(() =>
+    storageDraftValue(storage).trim(),
+  );
   const [storageDraft, setStorageDraft] = useState(() =>
     storageDraftValue(storage),
   );
@@ -56,7 +62,9 @@ export function StorageSettingsSection({
   );
 
   useEffect(() => {
-    setStorageDraft(storageDraftValue(storage));
+    const nextValue = storageDraftValue(storage);
+    setBaselineDir(nextValue.trim());
+    setStorageDraft(nextValue);
     setStorageValidation(null);
   }, [storage]);
 
@@ -71,9 +79,15 @@ export function StorageSettingsSection({
   }
 
   const storageLocked = !storage?.canUpdate;
+  const dirty = Boolean(
+    storage && !storageLocked && storageDraft.trim() !== baselineDir,
+  );
 
   const handleStorageSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (storageLocked || !storage || !dirty || saving) {
+      return;
+    }
     const nextDataDir = storageDraft.trim();
     if (!nextDataDir) {
       setStorageValidation("请输入数据目录。");
@@ -82,6 +96,7 @@ export function StorageSettingsSection({
     setStorageValidation(null);
     try {
       await onSave(nextDataDir);
+      setBaselineDir(nextDataDir);
       onNotice(
         mock
           ? "仅更新了此 Mock 实例的内存目录值；不会写入 bootstrap 或改变真实核心。"
@@ -94,10 +109,10 @@ export function StorageSettingsSection({
 
   return (
     <form
-      id="settings-panel-storage"
-      role="tabpanel"
-      aria-labelledby="settings-tab-storage"
-      className="settings-panel"
+      id={embedded ? undefined : "settings-panel-storage"}
+      role={embedded ? undefined : "tabpanel"}
+      aria-labelledby={embedded ? undefined : "settings-tab-storage"}
+      className={embedded ? "settings-embedded-section" : "settings-panel"}
       onSubmit={handleStorageSubmit}
     >
       <div className="settings-section-heading">
@@ -193,7 +208,9 @@ export function StorageSettingsSection({
       <SettingsActions
         saving={saving}
         refreshLabel="重新读取"
-        disabled={storageLocked || !storage}
+        submitLabel={embedded ? "保存目录" : "保存设置"}
+        showCancel={!embedded}
+        disabled={storageLocked || !storage || !dirty}
         onRefresh={onRefresh}
         onClose={onClose}
       />

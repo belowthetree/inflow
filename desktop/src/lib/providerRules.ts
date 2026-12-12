@@ -14,6 +14,7 @@ import type {
   ModelProviderInput,
   ModelProviderKind,
   ModelProviderSettings,
+  ModelSettings,
 } from "../bridge/types";
 import { MODEL_PROVIDER_PRESETS } from "../bridge/types";
 
@@ -406,6 +407,42 @@ export function effectiveActiveProvider(
   return activeId && providers.some((provider) => provider.id === activeId)
     ? activeId
     : providers[0].id;
+}
+
+/** 草稿与最近一次已保存模型设置相比是否存在未保存修改（不含仅界面可见的 showKey）。 */
+export function isProviderDraftsDirty(
+  drafts: ProviderDraft[],
+  activeId: string,
+  baseline: ModelSettings,
+): boolean {
+  if (activeId !== baseline.activeProvider) {
+    return true;
+  }
+  const baseDrafts = baseline.providers.map(toDraft);
+  if (drafts.length !== baseDrafts.length) {
+    return true;
+  }
+  for (let i = 0; i < drafts.length; i += 1) {
+    const draft = drafts[i];
+    const base = baseDrafts[i];
+    if (
+      draft.id !== base.id ||
+      draft.kind !== base.kind ||
+      draft.label !== base.label ||
+      draft.model !== base.model ||
+      draft.baseUrl !== base.baseUrl ||
+      draft.apiKeyEnv !== base.apiKeyEnv ||
+      draft.reasoningEffort !== base.reasoningEffort ||
+      draft.visionEnabled !== base.visionEnabled ||
+      draft.clearKey ||
+      draft.apiKeyDraft.trim() !== "" ||
+      draft.enabledModels.length !== base.enabledModels.length ||
+      draft.enabledModels.some((m, j) => m !== base.enabledModels[j])
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

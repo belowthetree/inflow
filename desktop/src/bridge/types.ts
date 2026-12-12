@@ -386,3 +386,16 @@ export interface QuickSearchHandoff {
   sessionId?: string;
   itemId?: string;
 }
+
+/** 开机自动启动偏好与系统注册表注册状态（纯桌面壳偏好，不进入核心 SQLite）。 */
+export interface AutostartSettings {
+  enabled: boolean;
+  registered: boolean;
+  supported: boolean;
+  errorMessage: string | null;
+}
+
+/** 更新开机自动启动设置的输入。 */
+export interface AutostartSettingsInput {
+  enabled: boolean;
+}

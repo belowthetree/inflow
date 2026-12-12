@@ -27,14 +27,16 @@ import type { ProviderStorageState } from "../hooks/useProviderStorageSettings";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
 import { ModelProvidersPanel } from "./ModelProvidersPanel";
 import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
-import { ParsingSettingsSection } from "./settings/ParsingSettingsSection";
-import { EmbeddingSettingsSection } from "./settings/EmbeddingSettingsSection";
+import { DataEngineSettingsSection } from "./settings/DataEngineSettingsSection";
+import type { DataEngineSubSection } from "./settings/DataEngineSettingsSection";
+import { GeneralSettingsSection } from "./settings/GeneralSettingsSection";
 import { IconSettingsSection } from "./settings/IconSettingsSection";
 import { MemorySettingsSection } from "./settings/MemorySettingsSection";
 import { QuickSearchSettingsSection } from "./settings/QuickSearchSettingsSection";
-import { StorageSettingsSection } from "./settings/StorageSettingsSection";
 import { WatchSettingsSection } from "./settings/WatchSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
+
+export type { DataEngineSubSection } from "./settings/DataEngineSettingsSection";
 
 /** 解析引擎分区：设置、检测结果与保存入口。 */
 export interface ParsingController {
@@ -105,29 +107,29 @@ export interface SettingsDialogProps {
   onRefresh: () => void;
   /** 打开时定位到的分区；省略时回到模型提供商。 */
   initialSection?: SettingsSection;
+  /** 打开「数据与引擎」时定位到的子分区（例如由向量进度胶囊跳入）。 */
+  initialDataEngineFocus?: DataEngineSubSection;
   /** Mock 的设置同样只改内存，界面必须明确说明。 */
   mock?: boolean;
 }
 
 export type SettingsSection =
   | "model"
-  | "storage"
-  | "parsing"
-  | "embedding"
+  | "data_engine"
   | "pipeline"
   | "watch"
   | "memory"
+  | "general"
   | "quick_search"
   | "icon";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
   { id: "model", label: "模型提供商", description: "连接方式与密钥" },
-  { id: "storage", label: "数据存储", description: "目录与启动覆盖" },
-  { id: "parsing", label: "解析引擎", description: "OCR 与 ASR" },
-  { id: "embedding", label: "向量检索", description: "模型与索引重建" },
+  { id: "data_engine", label: "数据与引擎", description: "存储、解析与向量" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
   { id: "watch", label: "监控与节能", description: "外部变动与电源策略" },
   { id: "memory", label: "记忆", description: "采集、条目与反馈" },
+  { id: "general", label: "常规", description: "开机自动启动" },
   { id: "quick_search", label: "快捷搜索", description: "全局快捷键与浮窗" },
   { id: "icon", label: "图标与浮窗", description: "背景颜色" },
 ];
@@ -145,17 +147,16 @@ export function SettingsDialog({
   onClose,
   onRefresh,
   initialSection,
+  initialDataEngineFocus,
   mock = false,
 }: SettingsDialogProps) {
   const [section, setSection] = useState<SettingsSection>(
     initialSection ?? "model",
   );
-  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setSection(initialSection ?? "model");
-      setNotice(null);
     }
   }, [initialSection, open]);
 
@@ -181,7 +182,6 @@ export function SettingsDialog({
 
   const selectSection = (next: SettingsSection) => {
     setSection(next);
-    setNotice(null);
   };
 
   const handleSectionKeyDown = (
@@ -204,7 +204,9 @@ export function SettingsDialog({
     event.preventDefault();
     const next = SECTIONS[nextIndex].id;
     selectSection(next);
-    document.getElementById(`settings-tab-${next}`)?.focus();
+    const tabEl = document.getElementById(`settings-tab-${next}`);
+    tabEl?.focus();
+    tabEl?.scrollIntoView?.({ block: "nearest" });
   };
 
   return (
@@ -227,7 +229,7 @@ export function SettingsDialog({
             <span className="pane-eyebrow">PREFERENCES</span>
             <h2 id="settings-title">设置</h2>
             <p>
-              管理模型连接、本地数据位置、内容解析、向量检索、任务流水线、记忆与图标背景色。
+              管理模型连接、数据存储与引擎、任务流水线、记忆、开机启动及界面偏好。
             </p>
           </div>
           <button
@@ -297,39 +299,17 @@ export function SettingsDialog({
                 </div>
               ) : null}
 
-              <StorageSettingsSection
-                active={section === "storage"}
-                storage={storage.settings}
-                providerState={models.providerState}
-                providerError={models.providerError}
-                saving={storage.saving}
-                notice={notice}
-                onNotice={setNotice}
-                mock={mock}
-                onSave={storage.onSave}
-                onRefresh={onRefresh}
-                onClose={onClose}
-              />
-
-              <ParsingSettingsSection
-                active={section === "parsing"}
-                settings={parsing.settings}
-                status={parsing.status}
-                state={parsing.state}
-                error={parsing.error}
-                saving={parsing.saving}
-                notice={notice}
-                onNotice={setNotice}
-                onSave={parsing.onSave}
-                onRefresh={onRefresh}
-                onClose={onClose}
+              <DataEngineSettingsSection
+                active={section === "data_engine"}
+                focusSection={
+                  section === "data_engine" ? initialDataEngineFocus : undefined
+                }
+                storage={storage}
+                models={models}
+                parsing={parsing}
+                embedding={embedding}
                 whisper={whisper}
                 whisperForm={whisperForm}
-              />
-
-              <EmbeddingSettingsSection
-                active={section === "embedding"}
-                controller={embedding}
                 mock={mock}
                 onRefresh={onRefresh}
                 onClose={onClose}
@@ -369,6 +349,13 @@ export function SettingsDialog({
               <MemorySettingsSection
                 active={section === "memory"}
                 bridge={bridge}
+              />
+
+              <GeneralSettingsSection
+                active={section === "general"}
+                bridge={bridge}
+                mock={mock}
+                onClose={onClose}
               />
 
               <QuickSearchSettingsSection

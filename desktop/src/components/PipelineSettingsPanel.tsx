@@ -129,6 +129,63 @@ function buildSavableSettings(
   };
 }
 
+function isPipelineSettingsDirty(
+  draft: PipelineSettings,
+  baseline: PipelineSettings,
+  definitions: PipelineStageDefinition[],
+): boolean {
+  if (draft.enabled !== baseline.enabled) {
+    return true;
+  }
+  const baseById = new Map(
+    baseline.stages.map((stage) => [stage.id, stage] as const),
+  );
+  const draftById = new Map(
+    draft.stages.map((stage) => [stage.id, stage] as const),
+  );
+  for (const definition of definitions) {
+    const draftStage = draftById.get(definition.id);
+    const baseStage = baseById.get(definition.id);
+    if (!draftStage || !baseStage) {
+      if (draftStage !== baseStage) {
+        return true;
+      }
+      continue;
+    }
+    if (draftStage.enabled !== baseStage.enabled) {
+      return true;
+    }
+    for (const option of definition.options) {
+      const draftVal = draftStage.options[option.key];
+      const baseVal = baseStage.options[option.key];
+      if (option.kind === "boolean") {
+        if (Boolean(draftVal) !== Boolean(baseVal)) {
+          return true;
+        }
+      } else if (option.kind === "text") {
+        if (optionValueText(draftVal) !== optionValueText(baseVal)) {
+          return true;
+        }
+      } else {
+        const dRaw = draftVal === undefined ? "" : String(draftVal).trim();
+        const bRaw = baseVal === undefined ? "" : String(baseVal).trim();
+        if (dRaw === "") {
+          if (dRaw !== bRaw) {
+            return true;
+          }
+        } else {
+          const dNum = Number(dRaw);
+          const bNum = Number(bRaw);
+          if (!Number.isFinite(dNum) || dNum !== bNum) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function optionValueText(value: PipelineSettingValue | undefined): string {
   if (typeof value === "string") {
     return value;
@@ -338,6 +395,9 @@ export function PipelineSettingsPanel({
   onSavePipelineModel,
   onRefresh,
 }: PipelineSettingsPanelProps) {
+  const [baseline, setBaseline] = useState<PipelineSettings | null>(() =>
+    view ? draftFromView(view) : null,
+  );
   const [draft, setDraft] = useState<PipelineSettings | null>(() =>
     view ? draftFromView(view) : null,
   );
@@ -351,7 +411,9 @@ export function PipelineSettingsPanel({
     }
     // 读取完成或保存成功后以核心视图为准重置草稿；保存失败不会改变 view，
     // 因此用户刚编辑的草稿与本地错误都保留。
-    setDraft(draftFromView(view));
+    const nextDraft = draftFromView(view);
+    setBaseline(nextDraft);
+    setDraft(nextDraft);
     setSaveError(null);
     setFieldErrors({});
   }, [view]);
@@ -359,6 +421,10 @@ export function PipelineSettingsPanel({
   const definitions = useMemo(
     () => (view ? sortedDefinitions(view.definitions) : []),
     [view],
+  );
+
+  const dirty = Boolean(
+    draft && baseline && isPipelineSettingsDirty(draft, baseline, definitions),
   );
 
   const clearNotice = () => {
@@ -422,7 +488,7 @@ export function PipelineSettingsPanel({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!draft) {
+    if (!draft || !dirty || saving) {
       return;
     }
     setNotice(null);
@@ -444,6 +510,7 @@ export function PipelineSettingsPanel({
     setFieldErrors({});
     try {
       await onSave(nextSettings);
+      setBaseline(nextSettings);
       setNotice(
         mock
           ? "已更新当前 Mock 实例的流水线设置；不会写入磁盘，也不会改变真实核心。"
@@ -587,7 +654,7 @@ export function PipelineSettingsPanel({
               <button
                 type="submit"
                 className="primary-button primary-button-small"
-                disabled={saving}
+                disabled={saving || !dirty}
               >
                 {saving ? "保存中…" : "保存流水线设置"}
               </button>

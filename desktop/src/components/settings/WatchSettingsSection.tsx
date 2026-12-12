@@ -35,6 +35,35 @@ function parseIgnorePatterns(raw: string): string[] {
     .filter(Boolean);
 }
 
+function isWatchSettingsDirty(
+  draft: WatchSettings,
+  ignoreText: string,
+  baseline: WatchSettings | null,
+): boolean {
+  if (!baseline) {
+    return false;
+  }
+  if (
+    draft.enabled !== baseline.enabled ||
+    draft.watchFolders !== baseline.watchFolders ||
+    draft.watchReferenceFiles !== baseline.watchReferenceFiles ||
+    draft.watchManagedFiles !== baseline.watchManagedFiles ||
+    draft.powerMode !== baseline.powerMode ||
+    draft.batteryPauseThresholdPercent !== baseline.batteryPauseThresholdPercent ||
+    draft.deferHeavyOnBattery !== baseline.deferHeavyOnBattery ||
+    draft.debounceSeconds !== baseline.debounceSeconds ||
+    draft.autoPipelineMode !== baseline.autoPipelineMode ||
+    draft.watchNetworkDrives !== baseline.watchNetworkDrives
+  ) {
+    return true;
+  }
+  const patterns = parseIgnorePatterns(ignoreText);
+  return (
+    patterns.length !== baseline.extraIgnorePatterns.length ||
+    patterns.some((pattern, index) => pattern !== baseline.extraIgnorePatterns[index])
+  );
+}
+
 /**
  * 「监控与节能」设置分区：
  * - 实时展示电源档位、OS 监听句柄数与各状态监控目标计数；
@@ -66,7 +95,6 @@ export function WatchSettingsSection({
     ...DEFAULT_WATCH_SETTINGS,
   });
   const [ignoreText, setIgnoreText] = useState("");
-  const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
     if (settings) {
@@ -75,7 +103,6 @@ export function WatchSettingsSection({
         extraIgnorePatterns: [...settings.extraIgnorePatterns],
       });
       setIgnoreText(settings.extraIgnorePatterns.join(", "));
-      setDirty(false);
     }
   }, [settings]);
 
@@ -83,25 +110,26 @@ export function WatchSettingsSection({
     return null;
   }
 
+  const dirty = isWatchSettingsDirty(draft, ignoreText, settings);
+
   const updateDraft = <K extends keyof WatchSettings>(
     key: K,
     value: WatchSettings[K],
   ) => {
     clearFeedback();
     setDraft((prev) => ({ ...prev, [key]: value }));
-    setDirty(true);
   };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!dirty || saving) {
+      return;
+    }
     const next: WatchSettings = {
       ...draft,
       extraIgnorePatterns: parseIgnorePatterns(ignoreText),
     };
-    const ok = await save(next);
-    if (ok) {
-      setDirty(false);
-    }
+    await save(next);
   };
 
   const powerBadgeLabel = !status
@@ -351,7 +379,6 @@ export function WatchSettingsSection({
             onChange={(event) => {
               clearFeedback();
               setIgnoreText(event.target.value);
-              setDirty(true);
             }}
           />
         </label>

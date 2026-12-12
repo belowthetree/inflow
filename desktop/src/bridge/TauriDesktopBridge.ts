@@ -10,6 +10,8 @@ import type {
   AgentSessionDetail,
   AgentSessionList,
   AgentStartInput,
+  AutostartSettings,
+  AutostartSettingsInput,
   BackgroundJob,
   CaptureFileResult,
   CaptureFolderResult,
@@ -622,6 +624,18 @@ export class TauriDesktopBridge implements DesktopBridge {
     input: QuickSearchSettingsInput,
   ): Promise<QuickSearchSettings> {
     return this.call<QuickSearchSettings>("update_quick_search_settings", {
+      input,
+    });
+  }
+
+  async getAutostartSettings(): Promise<AutostartSettings> {
+    return this.call<AutostartSettings>("get_autostart_settings");
+  }
+
+  async updateAutostartSettings(
+    input: AutostartSettingsInput,
+  ): Promise<AutostartSettings> {
+    return this.call<AutostartSettings>("update_autostart_settings", {
       input,
     });
   }

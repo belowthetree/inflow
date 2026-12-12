@@ -2106,5 +2106,30 @@ describe("MockDesktopBridge", () => {
       details: { field: "cloud_policy", reason: "private_requires_local_only" },
     });
   });
+
+  it("开机自动启动设置默认开启并在内存中切换且保持 registered=false", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    expect(await bridge.getAutostartSettings()).toEqual({
+      enabled: true,
+      registered: false,
+      supported: true,
+      errorMessage: null,
+    });
+
+    expect(await bridge.updateAutostartSettings({ enabled: false })).toEqual({
+      enabled: false,
+      registered: false,
+      supported: true,
+      errorMessage: null,
+    });
+
+    expect(await bridge.getAutostartSettings()).toEqual({
+      enabled: false,
+      registered: false,
+      supported: true,
+      errorMessage: null,
+    });
+  });
 });
 

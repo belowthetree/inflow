@@ -319,7 +319,7 @@ export function FormatContentViewer({
               <PresenterIcon meta={getPresenterMeta("model3d")} />
             </span>
             <p>
-              暂未生成视觉快照；若已关闭 3D 快照渲染，可在「设置 → 解析引擎」中重新开启。
+              暂未生成视觉快照；若已关闭 3D 快照渲染，可在「设置 → 数据与引擎 → 解析引擎」中重新开启。
             </p>
           </div>
         )}

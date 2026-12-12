@@ -13,6 +13,7 @@ import {
   chooseModel as chooseModelRule,
   customDraft,
   effectiveActiveProvider,
+  isProviderDraftsDirty,
   presetBaseUrl,
   presetDraft,
   removeModelRow as removeModelRowRule,
@@ -49,6 +50,7 @@ export interface ProviderDraftsController {
   notice: string | null;
   failure: string | null;
   busy: boolean;
+  dirty: boolean;
   updateDraft: (id: string, patch: Partial<ProviderDraft>) => void;
   updateEditing: (patch: Partial<ProviderDraft>) => void;
   /** 展开/收起某个提供商的编辑器。 */
@@ -88,6 +90,7 @@ export function useProviderDrafts({
   resetCandidates,
   resetProbe,
 }: ProviderDraftsOptions): ProviderDraftsController {
+  const [baseline, setBaseline] = useState<ModelSettings>(settings);
   const [drafts, setDrafts] = useState<ProviderDraft[]>(() =>
     settings.providers.map(toDraft),
   );
@@ -102,6 +105,7 @@ export function useProviderDrafts({
     if (busyRef.current) {
       return;
     }
+    setBaseline(settings);
     setDrafts(settings.providers.map(toDraft));
     setActiveId(settings.activeProvider);
     setEditingId((current) =>
@@ -228,8 +232,8 @@ export function useProviderDrafts({
   };
 
   const reset = () => {
-    setDrafts(settings.providers.map(toDraft));
-    setActiveId(settings.activeProvider);
+    setDrafts(baseline.providers.map(toDraft));
+    setActiveId(baseline.activeProvider);
     setEditingId(null);
     setFailure(null);
     setNotice(null);
@@ -237,8 +241,10 @@ export function useProviderDrafts({
     resetProbe();
   };
 
+  const dirty = isProviderDraftsDirty(drafts, activeId, baseline);
+
   const save = async (): Promise<void> => {
-    if (saving || busy) {
+    if (saving || busy || !dirty) {
       return;
     }
     const validation = validateDrafts(drafts);
@@ -264,6 +270,7 @@ export function useProviderDrafts({
           );
         }
       }
+      setBaseline(saved);
       setDrafts(saved.providers.map(toDraft));
       setActiveId(saved.activeProvider);
       setEditingId(null);
@@ -286,6 +293,7 @@ export function useProviderDrafts({
     notice,
     failure,
     busy,
+    dirty,
     updateDraft,
     updateEditing,
     toggleEditing,

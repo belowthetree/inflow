@@ -1522,4 +1522,31 @@ describe("TauriDesktopBridge", () => {
       message: "item not found",
     });
   });
+
+  it("开机自动启动命令按同名 command 与 camelCase 参数转发", async () => {
+    const initial = {
+      enabled: true,
+      registered: true,
+      supported: true,
+      errorMessage: null,
+    };
+    const updated = {
+      enabled: false,
+      registered: false,
+      supported: true,
+      errorMessage: null,
+    };
+    invokeMock.mockResolvedValueOnce(initial).mockResolvedValueOnce(updated);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.getAutostartSettings()).resolves.toEqual(initial);
+    await expect(
+      bridge.updateAutostartSettings({ enabled: false }),
+    ).resolves.toEqual(updated);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_autostart_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_autostart_settings", {
+      input: { enabled: false },
+    });
+  });
 });

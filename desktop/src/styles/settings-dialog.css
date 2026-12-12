@@ -77,11 +77,18 @@
   flex-direction: column;
   gap: 4px;
   width: 180px;
+  min-height: 0;
   padding: 6px 14px 16px 20px;
   border-right: 1px solid var(--line);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .settings-tab {
+  flex: 0 0 auto;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -278,7 +285,7 @@
 
 .storage-summary {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   margin: 0 0 18px;
   overflow: hidden;
@@ -297,11 +304,10 @@
 .storage-summary dd { margin: 5px 0 0; color: var(--ink-soft); font-size: 11px; }
 .storage-summary code {
   display: block;
-  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .storage-path-field { margin-top: 14px; }
@@ -422,6 +428,7 @@
     border-right: 0;
     border-bottom: 1px solid var(--line);
     overflow-x: auto;
+    overflow-y: hidden;
   }
   .settings-tab span { display: none; }
   .settings-tab { padding: 9px 10px; white-space: nowrap; }
@@ -440,7 +447,7 @@
 
 .watch-telemetry-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-bottom: 14px;
 }
@@ -451,8 +458,10 @@
   border-radius: 10px;
   background: var(--panel);
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .watch-telemetry-cell span {
@@ -501,16 +510,50 @@
 
 .watch-fields-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 
-@media (max-width: 720px) {
-  .watch-fields-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* ---------- 设置 → 数据与引擎合并分区 ---------- */
+
+.data-engine-panel {
+  padding-bottom: 20px;
+}
+
+.data-engine-jump-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.data-engine-group {
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.data-engine-group + .data-engine-group {
+  margin-top: 16px;
+}
+
+.data-engine-panel .settings-actions {
+  position: static;
+  margin-top: 16px;
+  padding: 12px 0 0;
+  background: none;
+}
+
+.data-engine-group .settings-section-heading {
+  margin-bottom: 12px;
+}
+
+.data-engine-group .settings-embedded-section > .settings-section:first-of-type {
+  margin-top: 14px;
+  padding-top: 14px;
 }
 
 

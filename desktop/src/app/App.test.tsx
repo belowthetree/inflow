@@ -370,7 +370,7 @@ describe("App Search-First 主窗口", () => {
     render(<App bridge={bridge} />);
 
     await user.click(screen.getByRole("button", { name: "设置" }));
-    await user.click(screen.getByRole("tab", { name: /向量检索/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
     const m3 = await screen.findByRole("article", { name: "BGE-M3 多语" });
     await user.click(within(m3).getByRole("button", { name: "下载模型" }));
 
@@ -615,9 +615,8 @@ describe("App Search-First 主窗口", () => {
       "aria-selected",
       "true",
     );
-    await user.click(screen.getByRole("tab", { name: /数据存储/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
     expect(screen.getByLabelText("新数据目录")).toHaveValue("C:\\InfoWorldData");
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
     expect(screen.getByLabelText("OCR 引擎")).toHaveValue("auto");
     await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
     expect(

@@ -695,6 +695,22 @@ export function createBridgeStub(
         conflictMessage: null,
         defaultShortcut: "Alt+Space",
       })),
+    getAutostartSettings: vi
+      .fn<DesktopBridge["getAutostartSettings"]>()
+      .mockResolvedValue({
+        enabled: true,
+        registered: true,
+        supported: true,
+        errorMessage: null,
+      }),
+    updateAutostartSettings: vi
+      .fn<DesktopBridge["updateAutostartSettings"]>()
+      .mockImplementation(async (input) => ({
+        enabled: input.enabled,
+        registered: input.enabled,
+        supported: true,
+        errorMessage: null,
+      })),
     getWatchSettings: vi
       .fn<DesktopBridge["getWatchSettings"]>()
       .mockResolvedValue({ ...DEFAULT_WATCH_SETTINGS }),

@@ -190,6 +190,15 @@
   transform: translateY(1px);
 }
 
+.primary-button:disabled {
+  background: #e2e8f0;
+  border-color: var(--line-2);
+  color: #64748b;
+  box-shadow: none;
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .primary-button-small {
   height: 30px;
   padding: 0 13px;

@@ -125,3 +125,10 @@
   box-shadow: none;
 }
 
+[data-theme="dark"] .primary-button:disabled {
+  background: #272a30;
+  border-color: var(--line);
+  color: #6b7280;
+  box-shadow: none;
+}
+

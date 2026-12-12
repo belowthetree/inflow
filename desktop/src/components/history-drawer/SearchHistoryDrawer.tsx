@@ -400,7 +400,7 @@ export function SearchHistoryDrawer({
             aria-label="设置"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            title="模型提供商、数据存储、解析引擎、向量检索与记忆设置"
+            title="模型提供商、数据与引擎、任务流水线、常规与记忆设置"
             onClick={onOpenSettings}
           >
             <svg

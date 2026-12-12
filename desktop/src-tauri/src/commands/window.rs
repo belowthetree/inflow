@@ -7,6 +7,7 @@
 use iw_core::IwError;
 use tauri::State;
 
+use crate::autostart::{AutostartManager, AutostartSettingsInput, AutostartSettingsView};
 use crate::quick_search::{
     QuickSearchHandoff, QuickSearchManager, QuickSearchSettingsInput, QuickSearchSettingsView,
 };
@@ -44,6 +45,23 @@ pub fn handoff_quick_search_to_main(
     manager: State<'_, QuickSearchManager>,
 ) -> Result<(), String> {
     manager.handoff_to_main(&app, input)
+}
+
+/// 读取开机自动启动偏好与系统注册表注册状态。
+#[tauri::command]
+pub fn get_autostart_settings(
+    manager: State<'_, AutostartManager>,
+) -> Result<AutostartSettingsView, IwError> {
+    Ok(manager.settings_view())
+}
+
+/// 切换并持久化开机自动启动设置，同步更新 Windows 当前用户的 Run 启动项。
+#[tauri::command]
+pub fn update_autostart_settings(
+    input: AutostartSettingsInput,
+    manager: State<'_, AutostartManager>,
+) -> Result<AutostartSettingsView, IwError> {
+    manager.update_settings(input)
 }
 
 /// 读取快速搜索快捷键设置与操作系统当前热键注册状态。

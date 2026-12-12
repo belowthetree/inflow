@@ -96,6 +96,7 @@ export function ModelProvidersPanel({
     notice,
     failure,
     busy,
+    dirty,
     updateDraft,
     toggleEditing,
     setActive,
@@ -318,7 +319,7 @@ export function ModelProvidersPanel({
           <button
             type="submit"
             className="primary-button primary-button-small"
-            disabled={saving || busy || loading}
+            disabled={saving || busy || loading || !dirty}
           >
             {saving || busy ? "保存中…" : "保存设置"}
           </button>

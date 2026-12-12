@@ -374,4 +374,32 @@ describe("EmbeddingSettingsSection", () => {
     expect(within(m3).getByRole("button", { name: "下载模型" })).toBeDisabled();
     expect(screen.getByText(/浏览器预览只能修改当前实例/)).toBeInTheDocument();
   });
+
+  it("外部提供商字段未变化时保存按钮禁用且点击无效，改回原值后重新禁用", async () => {
+    const user = userEvent.setup();
+    const page = structuredClone(TEST_EMBEDDING_PAGE);
+    page.settings = {
+      provider: "ollama",
+      model: "bge-m3",
+      dimensions: 1024,
+      baseUrl: "http://127.0.0.1:11434",
+      apiKeyEnv: "",
+      device: "auto",
+    };
+    const value = renderSection({ page });
+
+    const saveButton = screen.getByRole("button", { name: "保存设置" });
+    expect(saveButton).toBeDisabled();
+    await user.click(saveButton);
+    expect(value.save).not.toHaveBeenCalled();
+
+    const modelInput = screen.getByLabelText("向量模型");
+    await user.clear(modelInput);
+    await user.type(modelInput, "bge-m3-pro");
+    expect(saveButton).toBeEnabled();
+
+    await user.clear(modelInput);
+    await user.type(modelInput, "bge-m3");
+    expect(saveButton).toBeDisabled();
+  });
 });

@@ -87,4 +87,39 @@ describe("WatchSettingsSection", () => {
       "已检查 4 个监控目标，触发 1 个文件 / 1 个文件夹重新分析，2 个无变化跳过。",
     );
   });
+
+  it("监控设置字段值未变化时保存按钮禁用且点击无效，恢复原值后重新禁用", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub();
+
+    render(
+      <WatchSettingsSection
+        active
+        bridge={bridge}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const saveBtn = await screen.findByTestId("watch-save-button");
+    await waitFor(() => {
+      expect(bridge.getWatchSettings).toHaveBeenCalledTimes(1);
+    });
+    expect(saveBtn).toBeDisabled();
+    await user.click(saveBtn);
+    expect(bridge.updateWatchSettings).not.toHaveBeenCalled();
+
+    const managedCheckbox = screen.getByTestId("watch-managed-files");
+    await user.click(managedCheckbox);
+    expect(saveBtn).toBeEnabled();
+
+    await user.click(managedCheckbox);
+    expect(saveBtn).toBeDisabled();
+
+    const ignoreInput = screen.getByTestId("watch-extra-ignore");
+    await user.type(ignoreInput, "*.bak");
+    expect(saveBtn).toBeEnabled();
+
+    await user.clear(ignoreInput);
+    expect(saveBtn).toBeDisabled();
+  });
 });

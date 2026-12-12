@@ -104,6 +104,8 @@ function vectorProblem(vector: EmbeddingVectorStatus): string | null {
 interface EmbeddingSettingsSectionProps {
   /** 非活动分区不渲染 DOM（草稿仍保留在组件状态）。 */
   active: boolean;
+  /** 嵌入合并页签时省略独立 tabpanel 角色与取消按钮。 */
+  embedded?: boolean;
   controller: EmbeddingSettingsController;
   mock: boolean;
   onRefresh: () => void;
@@ -112,6 +114,7 @@ interface EmbeddingSettingsSectionProps {
 
 export function EmbeddingSettingsSection({
   active,
+  embedded = false,
   controller,
   mock,
   onRefresh,
@@ -186,14 +189,20 @@ export function EmbeddingSettingsSection({
     return null;
   }
 
+  const containerProps = embedded
+    ? {
+        className: "settings-embedded-section embedding-settings-section",
+      }
+    : {
+        id: "settings-panel-embedding",
+        role: "tabpanel" as const,
+        "aria-labelledby": "settings-tab-embedding",
+        className: "settings-panel embedding-settings-section",
+      };
+
   if (controller.state === "loading" || (!page && controller.state !== "error")) {
     return (
-      <div
-        id="settings-panel-embedding"
-        role="tabpanel"
-        aria-labelledby="settings-tab-embedding"
-        className="settings-panel"
-      >
+      <div {...containerProps}>
         <p className="settings-loading" role="status">
           正在读取向量设置与模型目录…
         </p>
@@ -203,12 +212,7 @@ export function EmbeddingSettingsSection({
 
   if (!page) {
     return (
-      <div
-        id="settings-panel-embedding"
-        role="tabpanel"
-        aria-labelledby="settings-tab-embedding"
-        className="settings-panel"
-      >
+      <div {...containerProps}>
         <ErrorNotice
           message={controller.error ?? "无法读取向量设置。"}
           onRetry={onRefresh}
@@ -217,8 +221,18 @@ export function EmbeddingSettingsSection({
     );
   }
 
+  const providerDirty =
+    page.settings.provider !== provider ||
+    model.trim() !== page.settings.model.trim() ||
+    dimensions.trim() !== String(page.settings.dimensions) ||
+    baseUrl.trim() !== page.settings.baseUrl.trim() ||
+    apiKeyEnv.trim() !== page.settings.apiKeyEnv.trim();
+
   const handleProviderSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!providerDirty || controller.saving) {
+      return;
+    }
     setDraftError(null);
     const parsed = Number.parseInt(dimensions, 10);
     if (!Number.isFinite(parsed) || parsed < 16 || parsed > 8192) {
@@ -292,12 +306,7 @@ export function EmbeddingSettingsSection({
   };
 
   return (
-    <div
-      id="settings-panel-embedding"
-      role="tabpanel"
-      aria-labelledby="settings-tab-embedding"
-      className="settings-panel"
-    >
+    <div {...containerProps}>
       <div className="settings-section-heading">
         <div>
           <h3>向量检索</h3>
@@ -633,15 +642,21 @@ export function EmbeddingSettingsSection({
               重新读取
             </button>
             <div className="quick-buttons">
-              <button type="button" className="text-button" onClick={onClose}>
-                取消
-              </button>
+              {embedded ? null : (
+                <button type="button" className="text-button" onClick={onClose}>
+                  取消
+                </button>
+              )}
               <button
                 type="submit"
                 className="primary-button primary-button-small"
-                disabled={controller.saving}
+                disabled={controller.saving || !providerDirty}
               >
-                {controller.saving ? "保存中…" : "保存设置"}
+                {controller.saving
+                  ? "保存中…"
+                  : embedded
+                    ? "保存向量设置"
+                    : "保存设置"}
               </button>
             </div>
           </footer>

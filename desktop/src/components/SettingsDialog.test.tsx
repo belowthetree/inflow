@@ -225,7 +225,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("九个分组默认显示模型提供商面板", () => {
+  it("八个分组默认显示模型提供商面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -236,12 +236,11 @@ describe("SettingsDialog", () => {
         .map((tab) => tab.textContent),
     ).toEqual([
       "模型提供商连接方式与密钥",
-      "数据存储目录与启动覆盖",
-      "解析引擎OCR 与 ASR",
-      "向量检索模型与索引重建",
+      "数据与引擎存储、解析与向量",
       "任务流水线工序、关联与叙事",
       "监控与节能外部变动与电源策略",
       "记忆采集、条目与反馈",
+      "常规开机自动启动",
       "快捷搜索全局快捷键与浮窗",
       "图标与浮窗背景颜色",
     ]);
@@ -309,7 +308,7 @@ describe("SettingsDialog", () => {
     };
     renderDialog({ embedding: { page } });
 
-    await user.click(screen.getByRole("tab", { name: /向量检索/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
     expect(screen.getByRole("radio", { name: /仅 CPU/ })).toBeChecked();
     expect(
@@ -329,22 +328,63 @@ describe("SettingsDialog", () => {
     expect(props.onRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it("数据与引擎页签合并展示数据存储、解析引擎与向量检索，并提供分区快速导航", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
+
+    expect(
+      screen.getByRole("heading", { name: "数据与引擎" }),
+    ).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "数据与引擎分区导航" });
+    expect(
+      within(nav)
+        .getAllByRole("button")
+        .map((btn) => btn.textContent),
+    ).toEqual(["数据存储", "解析引擎", "向量检索"]);
+    expect(screen.getByRole("heading", { name: "数据存储" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "解析引擎" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "向量检索" })).toBeInTheDocument();
+  });
+
+  it("常规页签默认开启开机自动启动并支持切换保存", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub();
+    renderDialog({ bridge });
+    await user.click(screen.getByRole("tab", { name: /常规/ }));
+
+    const checkbox = await screen.findByTestId("autostart-enabled");
+    expect(checkbox).toBeChecked();
+    expect(screen.getByTestId("autostart-status-badge")).toHaveTextContent(
+      "已开启",
+    );
+
+    await user.click(checkbox);
+    expect(bridge.updateAutostartSettings).toHaveBeenCalledWith({
+      enabled: false,
+    });
+    expect(screen.getByTestId("autostart-status-badge")).toHaveTextContent(
+      "已关闭",
+    );
+  });
+
   it("保存数据目录并明确提示重启与不迁移", async () => {
     const user = userEvent.setup();
     const props = renderDialog();
-    await user.click(screen.getByRole("tab", { name: /数据存储/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
-    expect(screen.getByText("C:\\Users\\test\\.infoworld")).toBeInTheDocument();
-    const input = screen.getByLabelText("新数据目录");
+    const storageSection = within(screen.getByTestId("data-engine-storage"));
+    expect(storageSection.getByText("C:\\Users\\test\\.infoworld")).toBeInTheDocument();
+    const input = storageSection.getByLabelText("新数据目录");
     await user.clear(input);
     await user.type(input, "  D:\\InfoWorld  ");
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(storageSection.getByRole("button", { name: "保存目录" }));
 
     expect(props.onSaveStorage).toHaveBeenCalledWith("D:\\InfoWorld");
-    expect(screen.getByRole("status")).toHaveTextContent(
+    expect(storageSection.getByRole("status")).toHaveTextContent(
       "重启 InfoWorld 后生效",
     );
-    expect(screen.getByRole("status")).toHaveTextContent(
+    expect(storageSection.getByRole("status")).toHaveTextContent(
       "不会自动迁移或删除",
     );
   });
@@ -361,11 +401,12 @@ describe("SettingsDialog", () => {
         },
       },
     });
-    await user.click(screen.getByRole("tab", { name: /数据存储/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
-    expect(screen.getByLabelText("新数据目录")).toHaveValue("D:\\PendingTarget");
-    expect(screen.getByText("C:\\OldActive")).toBeInTheDocument();
-    expect(screen.getByText("等待重启")).toBeInTheDocument();
+    const storageSection = within(screen.getByTestId("data-engine-storage"));
+    expect(storageSection.getByLabelText("新数据目录")).toHaveValue("D:\\PendingTarget");
+    expect(storageSection.getByText("C:\\OldActive")).toBeInTheDocument();
+    expect(storageSection.getByText("等待重启")).toBeInTheDocument();
   });
 
   it("环境变量覆盖时禁用目录修改并解释原因", async () => {
@@ -381,41 +422,43 @@ describe("SettingsDialog", () => {
         },
       },
     });
-    await user.click(screen.getByRole("tab", { name: /数据存储/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
-    expect(screen.getByLabelText("新数据目录")).toBeDisabled();
-    expect(screen.getByLabelText("新数据目录")).toHaveValue("C:\\EnvActive");
-    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+    const storageSection = within(screen.getByTestId("data-engine-storage"));
+    expect(storageSection.getByLabelText("新数据目录")).toBeDisabled();
+    expect(storageSection.getByLabelText("新数据目录")).toHaveValue("C:\\EnvActive");
+    expect(storageSection.getByRole("button", { name: "保存目录" })).toBeDisabled();
     expect(
-      screen.getByText(/INFOWORLD_DATA_DIR 环境变量优先/),
+      storageSection.getByText(/INFOWORLD_DATA_DIR 环境变量优先/),
     ).toBeInTheDocument();
-    expect(screen.getByText("环境变量覆盖")).toBeInTheDocument();
+    expect(storageSection.getByText("环境变量覆盖")).toBeInTheDocument();
   });
 
   it("保留 OCR/ASR 配置、可用性检测与完整草稿保存", async () => {
     const user = userEvent.setup();
     const props = renderDialog();
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
-    expect(screen.getByLabelText("OCR 引擎")).toHaveValue("auto");
-    expect(screen.getByLabelText("ASR 引擎")).toHaveValue("auto");
-    expect(screen.getByLabelText("Windows OCR 语言标签")).toBeInTheDocument();
-    expect(screen.getByText(/中文\(简体，中国\)/)).toBeInTheDocument();
-    expect(screen.getByText(/未检测到可用的语音转写引擎/)).toBeInTheDocument();
+    const parsingSection = within(screen.getByTestId("data-engine-parsing"));
+    expect(parsingSection.getByLabelText("OCR 引擎")).toHaveValue("auto");
+    expect(parsingSection.getByLabelText("ASR 引擎")).toHaveValue("auto");
+    expect(parsingSection.getByLabelText("Windows OCR 语言标签")).toBeInTheDocument();
+    expect(parsingSection.getByText(/中文\(简体，中国\)/)).toBeInTheDocument();
+    expect(parsingSection.getByText(/未检测到可用的语音转写引擎/)).toBeInTheDocument();
     // 旧 Python faster-whisper 文案与纯 UI 模型输入已移除，只描述 whisper-cli。
-    expect(screen.queryByText(/pip install faster-whisper/)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("faster-whisper 模型")).not.toBeInTheDocument();
+    expect(parsingSection.queryByText(/pip install faster-whisper/)).not.toBeInTheDocument();
+    expect(parsingSection.queryByLabelText("faster-whisper 模型")).not.toBeInTheDocument();
 
-    await user.selectOptions(screen.getByLabelText("ASR 引擎"), "whisper_cpp");
+    await user.selectOptions(parsingSection.getByLabelText("ASR 引擎"), "whisper_cpp");
     await user.type(
-      screen.getByLabelText("whisper-cli 命令或路径"),
+      parsingSection.getByLabelText("whisper-cli 命令或路径"),
       "C:\\tools\\whisper-cli.exe",
     );
     await user.type(
-      screen.getByLabelText("语音模型文件"),
+      parsingSection.getByLabelText("语音模型文件"),
       "C:\\models\\ggml-small.bin",
     );
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(parsingSection.getByRole("button", { name: "保存解析设置" }));
 
     const saved = vi.mocked(props.onSave).mock.calls[0]?.[0] as ParsingSettings;
     expect(saved.asrEngine).toBe("whisper_cpp");
@@ -430,10 +473,11 @@ describe("SettingsDialog", () => {
     const props = renderDialog({
       parsing: { state: "error", error: "核心连接中断" },
     });
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
-    expect(screen.getByText("核心连接中断")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "重新检测" }));
+    const parsingSection = within(screen.getByTestId("data-engine-parsing"));
+    expect(parsingSection.getByText("核心连接中断")).toBeInTheDocument();
+    await user.click(parsingSection.getByRole("button", { name: "重新检测" }));
     expect(props.onRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -441,7 +485,7 @@ describe("SettingsDialog", () => {
     const user = userEvent.setup();
     const controller = whisperController();
     renderDialog({ whisper: controller });
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
     expect(
       screen.getByRole("heading", { name: "whisper 模型 · 语音转写" }),
@@ -464,7 +508,7 @@ describe("SettingsDialog", () => {
       },
     });
     renderDialog({ whisper: controller });
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
     expect(screen.getByRole("button", { name: "下载并启用模型" })).toBeDisabled();
     expect(screen.getByText(/已下载 1 KiB \/ 2 KiB/)).toBeInTheDocument();
@@ -479,7 +523,7 @@ describe("SettingsDialog", () => {
       .fn<() => Promise<string[]>>()
       .mockResolvedValue(["D:\\models\\ggml-small.bin"]);
     renderDialog({ whisper: controller, onPickFiles });
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
     await user.click(screen.getByRole("button", { name: "导入模型文件" }));
     expect(onPickFiles).toHaveBeenCalledTimes(1);
@@ -495,7 +539,7 @@ describe("SettingsDialog", () => {
     const user = userEvent.setup();
     const controller = whisperController();
     renderDialog({ whisper: controller });
-    await user.click(screen.getByRole("tab", { name: /解析引擎/ }));
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
     const input = screen.getByLabelText("本机模型文件路径");
     await user.type(input, "D:\\ai\\ggml-medium.bin");
@@ -805,5 +849,59 @@ describe("SettingsDialog", () => {
     expect(screen.getByLabelText("流水线模型")).toBeDisabled();
     expect(screen.getByText("正在保存流水线模型…")).toBeInTheDocument();
     expect(screen.getByText("核心拒绝保存流水线模型")).toBeInTheDocument();
+  });
+
+  it("各分区字段值未变化时保存按钮禁用且点击无效，恢复原值后重新禁用", async () => {
+    const user = userEvent.setup();
+    const props = renderDialog();
+
+    const modelSave = screen.getByRole("button", { name: "保存设置" });
+    expect(modelSave).toBeDisabled();
+    await user.click(modelSave);
+    expect(props.models.onSaveProviders).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
+
+    const storageSection = within(screen.getByTestId("data-engine-storage"));
+    const storageSave = storageSection.getByRole("button", { name: "保存目录" });
+    expect(storageSave).toBeDisabled();
+    await user.click(storageSave);
+    expect(props.onSaveStorage).not.toHaveBeenCalled();
+
+    const dirInput = storageSection.getByLabelText("新数据目录");
+    await user.clear(dirInput);
+    await user.type(dirInput, "D:\\InfoWorld");
+    expect(storageSave).toBeEnabled();
+    await user.clear(dirInput);
+    await user.type(dirInput, "C:\\InfoWorldData");
+    expect(storageSave).toBeDisabled();
+
+    const parsingSection = within(screen.getByTestId("data-engine-parsing"));
+    const parsingSave = parsingSection.getByRole("button", {
+      name: "保存解析设置",
+    });
+    expect(parsingSave).toBeDisabled();
+    await user.click(parsingSave);
+    expect(props.onSave).not.toHaveBeenCalled();
+
+    const asrSelect = parsingSection.getByLabelText("ASR 引擎");
+    await user.selectOptions(asrSelect, "whisper_cpp");
+    expect(parsingSave).toBeEnabled();
+    await user.selectOptions(asrSelect, "auto");
+    expect(parsingSave).toBeDisabled();
+
+    await user.click(screen.getByRole("tab", { name: /任务流水线/ }));
+    const pipelineSave = screen.getByRole("button", { name: "保存流水线设置" });
+    expect(pipelineSave).toBeDisabled();
+    await user.click(pipelineSave);
+    expect(props.onSavePipeline).not.toHaveBeenCalled();
+
+    const maxTags = screen.getByLabelText("Agent 语义分类 · 标签数量上限");
+    await user.clear(maxTags);
+    await user.type(maxTags, "6");
+    expect(pipelineSave).toBeEnabled();
+    await user.clear(maxTags);
+    await user.type(maxTags, "8");
+    expect(pipelineSave).toBeDisabled();
   });
 });

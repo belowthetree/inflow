@@ -36,7 +36,7 @@
 }
 
 .pipeline-model-field {
-  max-width: 420px;
+  width: 100%;
 }
 
 .pipeline-global {
@@ -141,7 +141,7 @@
 
 .pipeline-option-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px 14px;
   margin-top: 12px;
   padding-top: 12px;
@@ -238,10 +238,6 @@
 }
 
 @media (max-width: 760px) {
-  .pipeline-option-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .pipeline-stage-head {
     flex-direction: column;
     gap: 8px;

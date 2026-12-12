@@ -1,6 +1,6 @@
 # InfoWorld 桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-10）**。92 个 command = 84 个数据 + 8 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析及记忆/密码/向量闭环基础上，新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）命令。
+> 状态：**当前契约（2026-12-12）**。94 个 command = 84 个数据 + 10 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环及后台任务单条删除/清空基础上，新增桌面壳开机自动启动读写命令（`get_autostart_settings`、`update_autostart_settings`）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/iw-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/iw-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（92 = 84 数据 + 8 纯窗口）
+## 3. Tauri command 清单（94 = 84 数据 + 10 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -114,6 +114,8 @@
 | 窗口 | `handoff_quick_search_to_main` | `input: QuickSearchHandoff` | `void`（隐藏浮窗、唤起主窗口并透传查询/会话/条目上下文） |
 | 窗口 | `get_quick_search_settings` | — | `QuickSearchSettings`（快捷键开关、组合键、失焦隐藏与 OS 注册/冲突状态） |
 | 窗口 | `update_quick_search_settings` | `input: QuickSearchSettingsInput` | `QuickSearchSettings`（校验、原子重绑全局热键并写入桌面壳配置 `quick-search.json`） |
+| 窗口 | `get_autostart_settings` | — | `AutostartSettings`（开机自动启动偏好与系统注册表注册状态） |
+| 窗口 | `update_autostart_settings` | `input: AutostartSettingsInput`（`enabled: boolean`） | `AutostartSettings`（更新并持久化开机自动启动设置，同步 `HKCU\...\Run` 启动项） |
 
 ## 4. 生成类型
 
@@ -183,6 +185,8 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-12（开机自动启动与设置页优化）：command 增至 **94 = 84 数据 + 10 纯窗口**（新增 `commands/window.rs` 的 `get_autostart_settings` 与 `update_autostart_settings(input: AutostartSettingsInput)`，配置存 `<app_config_dir>/autostart.json` 默认开启并同步 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，开机启动命令附带 `--autostart` 参数使主窗口保持隐藏、仅驻留系统托盘与桌面悬浮球）；前端设置对话框将「数据存储 / 解析引擎 / 向量检索」合并为「数据与引擎」页签，新增「常规」页签承载开机自动启动，并修复左侧页签栏溢出时无法垂直滚动的问题。
 
 - 2026-12-10（任务中心单条删除与全部清空）：command 增至 **92 = 84 数据 + 8 纯窗口**（新增 `commands/jobs.rs` 的 `delete_job(jobId: string) -> DeleteJobResult` 与 `clear_jobs() -> ClearJobsResult`），`desktop/src/bridge/generated/` 增至 **147 文件 = 146 类型 + index**（新增 `DeleteJobResult.ts`、`ClearJobsResult.ts`）。支持删除/清空全部六种状态（`queued`/`running`/`retry_wait`/`succeeded`/`failed`/`cancelled`）的后台任务，由 SQLite `ON DELETE CASCADE` 自动级联清理 `pipeline_runs`/`pipeline_stage_runs`/`pipeline_logs`，不触碰条目库与记忆；在途 handler 提交前复核任务是否存在并在缺失时安全中止。涉及 `crates/iw-jobs/src/{repository,queue}.rs`、`crates/iw-jobs/tests/queue.rs`、`crates/iw-core/src/{admin,desktop,dto,export}.rs`、`crates/iw-core/tests/desktop.rs`、`desktop/src-tauri/{src/{lib,commands/jobs}.rs,tests/no_legacy_core.rs}`、`desktop/src/{bridge/**,hooks/useJobs.*,components/{TaskCenter.*,task-center/TaskGroupCard.tsx},app/App.tsx,styles/task-center.css,test/bridgeStub.ts}`、`docs/{desktop-contract.md,modules/{rust-jobs,rust-core,desktop-tauri,desktop-ui}.md}`；验证：`cargo fmt --all --check` 与 `desktop/src-tauri` `cargo fmt --check` 通过，`iw-jobs`/`iw-core` 及 `desktop/src-tauri` `cargo clippy --all-targets --locked -- -D warnings` 均 0 警告，`iw-jobs` **74 passed / 0 failed**、`iw-core` `--lib export` **2 passed**、`--test export_contract` **1 passed**、`--test desktop` **27 passed**、`desktop/src-tauri` **53 passed / 0 failed**（lib 44 + `no_legacy_core` 9）、前端 `npm test` **41 文件 / 469 passed / 0 failed**、`npm run typecheck` 与 `npm run build` exit 0；真实 Windows WebView2 中对运行中 worker 触发删除/清空交互待实机验收。
 
