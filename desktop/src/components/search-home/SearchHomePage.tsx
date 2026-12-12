@@ -98,6 +98,7 @@ function BrowseGlyph({ path }: { path: string }) {
  * Search-First 统一主页：
  * - 单一稳定组件树，保证 `<SearchHeroBar>` 在 `idle → live → agent → browse`
  *   之间切换时永不卸载，输入焦点与中文输入法组合态始终连续不断。
+ * - 空态首页自上而下：品牌标 → 快捷浏览三卡 → 分类速览 → 搜索框 → 常驻快速收入。
  */
 export function SearchHomePage({
   bridge,
@@ -173,44 +174,6 @@ export function SearchHomePage({
             </p>
           </div>
         ) : null}
-
-        <SearchHeroBar
-          variant={isHeroCentered ? "hero" : "compact"}
-          inputRef={searchInputRef}
-          query={workspace.query}
-          onQueryChange={workspace.setQuery}
-          onSubmitAgent={() => void workspace.submitToAgent()}
-          onFocusResults={focusResults}
-          onClearQuery={() => {
-            if (workspace.stage === "agent") {
-              workspace.resetToHome();
-            } else {
-              workspace.setQuery("");
-            }
-          }}
-          searchMode={workspace.searchMode}
-          onSearchModeChange={workspace.setSearchMode}
-          categories={collections.categories}
-          categoryFilter={workspace.categoryFilter}
-          onCategoryFilterChange={workspace.setCategoryFilter}
-          tagFilters={workspace.tagFilters}
-          onToggleTagFilter={workspace.toggleTagFilter}
-          formatFilter={workspace.formatFilter}
-          onFormatFilterChange={workspace.setFormatFilter}
-          onClearFilters={workspace.clearFilters}
-          hasActiveFilters={workspace.hasActiveFilters}
-          isMock={isMock}
-          savedHint={savedHint}
-          picking={picking}
-          pickerError={pickerError}
-          fileDropMessage={fileDropMessage}
-          fileDropError={fileDropError}
-          onPickFiles={onPickFiles}
-          onPickFolder={onPickFolder}
-          onCaptureText={onCaptureText}
-          onCaptureSecret={onCaptureSecret}
-          agentPending={workspace.agent.pending}
-        />
 
         {isHeroCentered ? (
           <>
@@ -289,6 +252,44 @@ export function SearchHomePage({
             ) : null}
           </>
         ) : null}
+
+        <SearchHeroBar
+          variant={isHeroCentered ? "hero" : "compact"}
+          inputRef={searchInputRef}
+          query={workspace.query}
+          onQueryChange={workspace.setQuery}
+          onSubmitAgent={() => void workspace.submitToAgent()}
+          onFocusResults={focusResults}
+          onClearQuery={() => {
+            if (workspace.stage === "agent") {
+              workspace.resetToHome();
+            } else {
+              workspace.setQuery("");
+            }
+          }}
+          searchMode={workspace.searchMode}
+          onSearchModeChange={workspace.setSearchMode}
+          categories={collections.categories}
+          categoryFilter={workspace.categoryFilter}
+          onCategoryFilterChange={workspace.setCategoryFilter}
+          tagFilters={workspace.tagFilters}
+          onToggleTagFilter={workspace.toggleTagFilter}
+          formatFilter={workspace.formatFilter}
+          onFormatFilterChange={workspace.setFormatFilter}
+          onClearFilters={workspace.clearFilters}
+          hasActiveFilters={workspace.hasActiveFilters}
+          isMock={isMock}
+          savedHint={savedHint}
+          picking={picking}
+          pickerError={pickerError}
+          fileDropMessage={fileDropMessage}
+          fileDropError={fileDropError}
+          onPickFiles={onPickFiles}
+          onPickFolder={onPickFolder}
+          onCaptureText={onCaptureText}
+          onCaptureSecret={onCaptureSecret}
+          agentPending={workspace.agent.pending}
+        />
 
         {isBrowseOpen ? (
           <div className="search-browse-bar">

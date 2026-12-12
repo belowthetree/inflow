@@ -13,7 +13,7 @@ import { CaptureComposer } from "../CaptureComposer";
 
 export interface SearchHeroBarProps {
   variant: "hero" | "compact";
-  /** `home` 为主窗口完整搜索栏（含 `+` 快速收入）；`quick` 为全局快速搜索浮窗模式。 */
+  /** `home` 为主窗口完整搜索栏（空态常驻快速收入，其余状态 `+` 展开）；`quick` 为全局快速搜索浮窗模式。 */
   mode?: "home" | "quick";
   inputRef?: RefObject<HTMLInputElement | null>;
   query: string;
@@ -79,7 +79,8 @@ const FORMAT_OPTIONS: Array<{ id: string; label: string }> = [
 /**
  * Search-First 核心搜索框：
  * - 空态居中展示（`variant="hero"`），输入/提交后平滑上移至顶部吸顶（`variant="compact"`）；
- * - 左侧 `+` 展开快速收入（普通文本 / 加密密码 / 选择文件）；
+ * - 空态首页把快速收入（普通文本 / 加密密码 / 选择文件）常驻在搜索框正下方，
+ *   其余状态仍由左侧 `+` 展开快速收入弹层；
  * - 右侧集成检索通道切换、分类/格式筛选，以及按 Enter 触发 Agent 深度推荐。
  */
 export function SearchHeroBar({
@@ -122,6 +123,61 @@ export function SearchHeroBar({
   const [tagDraft, setTagDraft] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  // 快速收入面板内容（主窗口才渲染；全局快速搜索浮窗不提供收入）。
+  const capturePanel =
+    !isQuick && onCaptureText && onCaptureSecret ? (
+      <>
+        <CaptureComposer
+          onCapture={onCaptureText}
+          onCaptureSecret={onCaptureSecret}
+          savedHint={savedHint}
+        />
+        {!isMock && onPickFiles ? (
+          <div className="library-file-row">
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={picking}
+              onClick={onPickFiles}
+            >
+              {picking ? "选择中…" : "选择文件…"}
+            </button>
+            {onPickFolder ? (
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={picking}
+                onClick={onPickFolder}
+              >
+                {picking ? "选择中…" : "选择文件夹…"}
+              </button>
+            ) : null}
+            <p className="file-drop-hint">
+              或直接将文档、图片、音视频或本地文件夹拖入窗口
+            </p>
+          </div>
+        ) : null}
+        {pickerError ? (
+          <p className="field-error" role="alert">
+            {pickerError}
+          </p>
+        ) : null}
+        {fileDropMessage ? (
+          <p className="file-drop-status" role="status">
+            {fileDropMessage}
+          </p>
+        ) : null}
+        {fileDropError ? (
+          <p className="field-error" role="alert">
+            {fileDropError}
+          </p>
+        ) : null}
+      </>
+    ) : null;
+  // 空态首页（`variant="hero"`）把快速收入常驻在搜索框正下方，不再需要「＋」弹层。
+  const captureResident =
+    !isQuick && variant === "hero" && capturePanel !== null;
+
   useEffect(() => {
     onPopoverOpenChange?.(captureOpen || filterOpen);
   }, [captureOpen, filterOpen, onPopoverOpenChange]);
@@ -132,6 +188,14 @@ export function SearchHeroBar({
       setFilterOpen(false);
     }
   }, [closePopoverSignal]);
+
+  // 常驻态没有收入弹层：从吸顶态回到空态首页时收起可能仍开着的弹层，
+  // 免得 ESC / Tab 仍被弹层逻辑拦截。
+  useEffect(() => {
+    if (captureResident) {
+      setCaptureOpen(false);
+    }
+  }, [captureResident]);
 
   useEffect(() => {
     if (!captureOpen && !filterOpen) {
@@ -226,320 +290,286 @@ export function SearchHeroBar({
   };
 
   return (
-    <div
-      ref={containerRef}
-      className={`search-hero-wrap is-${variant}${isQuick ? " is-quick" : ""}`}
-    >
-      <form
-        className="search-hero-pill"
-        role="search"
-        aria-label={isQuick ? "快速搜索框" : "主搜索框"}
-        onSubmit={handleSubmit}
+    <>
+      <div
+        ref={containerRef}
+        className={`search-hero-wrap is-${variant}${isQuick ? " is-quick" : ""}`}
       >
-        {isQuick ? (
-          <span className="quick-search-brand" aria-hidden="true">
-            <BrandMark size={28} surface="app" />
-          </span>
-        ) : (
-          <>
-            <button
-              type="button"
-              className={`search-pill-icon-btn${captureOpen ? " is-active" : ""}`}
-              aria-label="快速收入"
-              aria-expanded={captureOpen}
-              title="快速收入文本、密码或本机文件"
-              onClick={() => {
-                setCaptureOpen((open) => !open);
-                setFilterOpen(false);
-              }}
-            >
-              <span aria-hidden="true">＋</span>
-            </button>
-
-            <span className="search-pill-magnifier" aria-hidden="true">
-              <svg
-                viewBox="0 0 24 24"
-                width="18"
-                height="18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="11" cy="11" r="6.5" />
-                <path d="m16 16 4.2 4.2" />
-              </svg>
+        <form
+          className="search-hero-pill"
+          role="search"
+          aria-label={isQuick ? "快速搜索框" : "主搜索框"}
+          onSubmit={handleSubmit}
+        >
+          {isQuick ? (
+            <span className="quick-search-brand" aria-hidden="true">
+              <BrandMark size={28} surface="app" />
             </span>
-          </>
-        )}
+          ) : (
+            <>
+              {captureResident ? null : (
+                <button
+                  type="button"
+                  className={`search-pill-icon-btn${captureOpen ? " is-active" : ""}`}
+                  aria-label="快速收入"
+                  aria-expanded={captureOpen}
+                  title="快速收入文本、密码或本机文件"
+                  onClick={() => {
+                    setCaptureOpen((open) => !open);
+                    setFilterOpen(false);
+                  }}
+                >
+                  <span aria-hidden="true">＋</span>
+                </button>
+              )}
 
-        <label className="sr-only" htmlFor="search-hero-input">
-          搜索本地信息或按 Enter 问 Agent
-        </label>
-        <input
-          ref={inputRef}
-          id="search-hero-input"
-          type="search"
-          className="search-hero-input"
-          autoComplete="off"
-          placeholder="搜索本地笔记、文档、图片、密码描述… 按 Enter 交给 Agent 深度推荐"
-          value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
-          onKeyDown={handleKeyDown}
-        />
+              <span className="search-pill-magnifier" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="6.5" />
+                  <path d="m16 16 4.2 4.2" />
+                </svg>
+              </span>
+            </>
+          )}
 
-        {query ? (
-          <button
-            type="button"
-            className="search-pill-clear"
-            aria-label="清除搜索"
-            title="清除搜索"
-            onClick={onClearQuery}
-          >
-            ×
-          </button>
-        ) : null}
+          <label className="sr-only" htmlFor="search-hero-input">
+            搜索本地信息或按 Enter 问 Agent
+          </label>
+          <input
+            ref={inputRef}
+            id="search-hero-input"
+            type="search"
+            className="search-hero-input"
+            autoComplete="off"
+            placeholder="搜索本地笔记、文档、图片、密码描述… 按 Enter 交给 Agent 深度推荐"
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+          />
 
-        <button
-          type="button"
-          className={`search-pill-filter-btn${filterOpen || activeFilterCount > 0 ? " is-active" : ""}`}
-          aria-label="检索模式与筛选"
-          aria-expanded={filterOpen}
-          title="切换混合/文本/语义模式或按分类、格式、标签筛选"
-          onClick={() => {
-            setFilterOpen((open) => !open);
-            setCaptureOpen(false);
-          }}
-        >
-          <span>
-            {SEARCH_MODES.find((item) => item.id === searchMode)?.label ?? "混合"}
-          </span>
-          {activeFilterCount > 0 ? (
-            <span className="search-filter-count">{activeFilterCount}</span>
-          ) : null}
-        </button>
-
-        <button
-          type="submit"
-          className="search-pill-submit"
-          disabled={!query.trim() || agentPending}
-          title="按 Enter 发送给 Agent 思考并给出新推荐"
-        >
-          {agentPending ? "思考中…" : "↵ 问 Agent"}
-        </button>
-      </form>
-
-      {hasActiveFilters || searchMode !== "hybrid" ? (
-        <div className="search-active-filters" aria-label="当前筛选条件">
-          {searchMode !== "hybrid" ? (
+          {query ? (
             <button
               type="button"
-              className="active-filter-chip"
-              onClick={() => onSearchModeChange("hybrid")}
+              className="search-pill-clear"
+              aria-label="清除搜索"
+              title="清除搜索"
+              onClick={onClearQuery}
             >
-              模式：{SEARCH_MODES.find((m) => m.id === searchMode)?.label} ×
-            </button>
-          ) : null}
-          {categoryFilter ? (
-            <button
-              type="button"
-              className="active-filter-chip"
-              onClick={() => onCategoryFilterChange(null)}
-            >
-              分类：{categoryFilter} ×
-            </button>
-          ) : null}
-          {formatFilter ? (
-            <button
-              type="button"
-              className="active-filter-chip"
-              onClick={() => onFormatFilterChange(null)}
-            >
-              格式：
-              {FORMAT_OPTIONS.find((f) => f.id === formatFilter)?.label ??
-                formatFilter}{" "}
               ×
             </button>
           ) : null}
-          {tagFilters.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className="active-filter-chip"
-              onClick={() => onToggleTagFilter(tag)}
-            >
-              #{tag} ×
-            </button>
-          ))}
+
           <button
             type="button"
-            className="active-filter-reset"
+            className={`search-pill-filter-btn${filterOpen || activeFilterCount > 0 ? " is-active" : ""}`}
+            aria-label="检索模式与筛选"
+            aria-expanded={filterOpen}
+            title="切换混合/文本/语义模式或按分类、格式、标签筛选"
             onClick={() => {
-              onSearchModeChange("hybrid");
-              onClearFilters();
+              setFilterOpen((open) => !open);
+              setCaptureOpen(false);
             }}
           >
-            重置全部
+            <span>
+              {SEARCH_MODES.find((item) => item.id === searchMode)?.label ?? "混合"}
+            </span>
+            {activeFilterCount > 0 ? (
+              <span className="search-filter-count">{activeFilterCount}</span>
+            ) : null}
           </button>
-        </div>
-      ) : null}
 
-      {!isQuick && captureOpen && onCaptureText && onCaptureSecret ? (
-        <section
-          className="search-popover search-capture-popover"
-          aria-label="快速收入面板"
-        >
-          <CaptureComposer
-            onCapture={onCaptureText}
-            onCaptureSecret={onCaptureSecret}
-            savedHint={savedHint}
-          />
-          {!isMock && onPickFiles ? (
-            <div className="library-file-row">
+          <button
+            type="submit"
+            className="search-pill-submit"
+            disabled={!query.trim() || agentPending}
+            title="按 Enter 发送给 Agent 思考并给出新推荐"
+          >
+            {agentPending ? "思考中…" : "↵ 问 Agent"}
+          </button>
+        </form>
+
+        {hasActiveFilters || searchMode !== "hybrid" ? (
+          <div className="search-active-filters" aria-label="当前筛选条件">
+            {searchMode !== "hybrid" ? (
               <button
                 type="button"
-                className="ghost-button"
-                disabled={picking}
-                onClick={onPickFiles}
+                className="active-filter-chip"
+                onClick={() => onSearchModeChange("hybrid")}
               >
-                {picking ? "选择中…" : "选择文件…"}
+                模式：{SEARCH_MODES.find((m) => m.id === searchMode)?.label} ×
               </button>
-              {onPickFolder ? (
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={picking}
-                  onClick={onPickFolder}
-                >
-                  {picking ? "选择中…" : "选择文件夹…"}
-                </button>
-              ) : null}
-              <p className="file-drop-hint">
-                或直接将文档、图片、音视频或本地文件夹拖入窗口
-              </p>
-            </div>
-          ) : null}
-          {pickerError ? (
-            <p className="field-error" role="alert">
-              {pickerError}
-            </p>
-          ) : null}
-          {fileDropMessage ? (
-            <p className="file-drop-status" role="status">
-              {fileDropMessage}
-            </p>
-          ) : null}
-          {fileDropError ? (
-            <p className="field-error" role="alert">
-              {fileDropError}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
-
-      {filterOpen ? (
-        <section
-          className="search-popover search-filter-popover"
-          aria-label="检索模式与筛选面板"
-        >
-          <div className="filter-group">
-            <span className="filter-group-label">检索通道</span>
-            <div className="filter-mode-row" role="group" aria-label="检索模式">
-              {SEARCH_MODES.map((mode) => (
-                <button
-                  key={mode.id}
-                  type="button"
-                  className={`filter-pill${searchMode === mode.id ? " is-active" : ""}`}
-                  aria-pressed={searchMode === mode.id}
-                  title={mode.hint}
-                  onClick={() => onSearchModeChange(mode.id)}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
+            ) : null}
+            {categoryFilter ? (
+              <button
+                type="button"
+                className="active-filter-chip"
+                onClick={() => onCategoryFilterChange(null)}
+              >
+                分类：{categoryFilter} ×
+              </button>
+            ) : null}
+            {formatFilter ? (
+              <button
+                type="button"
+                className="active-filter-chip"
+                onClick={() => onFormatFilterChange(null)}
+              >
+                格式：
+                {FORMAT_OPTIONS.find((f) => f.id === formatFilter)?.label ??
+                  formatFilter}{" "}
+                ×
+              </button>
+            ) : null}
+            {tagFilters.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                className="active-filter-chip"
+                onClick={() => onToggleTagFilter(tag)}
+              >
+                #{tag} ×
+              </button>
+            ))}
+            <button
+              type="button"
+              className="active-filter-reset"
+              onClick={() => {
+                onSearchModeChange("hybrid");
+                onClearFilters();
+              }}
+            >
+              重置全部
+            </button>
           </div>
+        ) : null}
 
-          <div className="filter-group">
-            <span className="filter-group-label">文件 / 内容格式</span>
-            <div className="filter-chip-wrap">
-              {FORMAT_OPTIONS.map((opt) => {
-                const selected = (formatFilter ?? "") === opt.id;
-                return (
-                  <button
-                    key={opt.id || "all"}
-                    type="button"
-                    className={`filter-pill${selected ? " is-active" : ""}`}
-                    aria-pressed={selected}
-                    onClick={() =>
-                      onFormatFilterChange(opt.id ? opt.id : null)
-                    }
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+        {!captureResident && captureOpen && capturePanel ? (
+          <section
+            className="search-popover search-capture-popover"
+            aria-label="快速收入面板"
+          >
+            {capturePanel}
+          </section>
+        ) : null}
 
-          {categories.length > 0 ? (
+        {filterOpen ? (
+          <section
+            className="search-popover search-filter-popover"
+            aria-label="检索模式与筛选面板"
+          >
             <div className="filter-group">
-              <span className="filter-group-label">分类</span>
-              <div className="filter-chip-wrap">
-                <button
-                  type="button"
-                  className={`filter-pill${categoryFilter === null ? " is-active" : ""}`}
-                  onClick={() => onCategoryFilterChange(null)}
-                >
-                  全部分类
-                </button>
-                {categories.map((cat) => (
+              <span className="filter-group-label">检索通道</span>
+              <div className="filter-mode-row" role="group" aria-label="检索模式">
+                {SEARCH_MODES.map((mode) => (
                   <button
-                    key={cat.name}
+                    key={mode.id}
                     type="button"
-                    className={`filter-pill${categoryFilter === cat.name ? " is-active" : ""}`}
-                    onClick={() =>
-                      onCategoryFilterChange(
-                        categoryFilter === cat.name ? null : cat.name,
-                      )
-                    }
+                    className={`filter-pill${searchMode === mode.id ? " is-active" : ""}`}
+                    aria-pressed={searchMode === mode.id}
+                    title={mode.hint}
+                    onClick={() => onSearchModeChange(mode.id)}
                   >
-                    {cat.name} ({cat.count})
+                    {mode.label}
                   </button>
                 ))}
               </div>
             </div>
-          ) : null}
 
-          <div className="filter-group">
-            <span className="filter-group-label">标签过滤（AND）</span>
-            <div className="filter-tag-row">
-              <input
-                type="text"
-                className="filter-tag-input"
-                aria-label="添加标签过滤"
-                placeholder="输入标签后按回车添加"
-                value={tagDraft}
-                onChange={(event) => setTagDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    addTagDraft();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="ghost-button compact-btn"
-                onClick={addTagDraft}
-              >
-                添加
-              </button>
+            <div className="filter-group">
+              <span className="filter-group-label">文件 / 内容格式</span>
+              <div className="filter-chip-wrap">
+                {FORMAT_OPTIONS.map((opt) => {
+                  const selected = (formatFilter ?? "") === opt.id;
+                  return (
+                    <button
+                      key={opt.id || "all"}
+                      type="button"
+                      className={`filter-pill${selected ? " is-active" : ""}`}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        onFormatFilterChange(opt.id ? opt.id : null)
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+
+            {categories.length > 0 ? (
+              <div className="filter-group">
+                <span className="filter-group-label">分类</span>
+                <div className="filter-chip-wrap">
+                  <button
+                    type="button"
+                    className={`filter-pill${categoryFilter === null ? " is-active" : ""}`}
+                    onClick={() => onCategoryFilterChange(null)}
+                  >
+                    全部分类
+                  </button>
+                  {categories.map((cat) => (
+                    <button
+                      key={cat.name}
+                      type="button"
+                      className={`filter-pill${categoryFilter === cat.name ? " is-active" : ""}`}
+                      onClick={() =>
+                        onCategoryFilterChange(
+                          categoryFilter === cat.name ? null : cat.name,
+                        )
+                      }
+                    >
+                      {cat.name} ({cat.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="filter-group">
+              <span className="filter-group-label">标签过滤（AND）</span>
+              <div className="filter-tag-row">
+                <input
+                  type="text"
+                  className="filter-tag-input"
+                  aria-label="添加标签过滤"
+                  placeholder="输入标签后按回车添加"
+                  value={tagDraft}
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addTagDraft();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ghost-button compact-btn"
+                  onClick={addTagDraft}
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : null}
+      </div>
+
+      {captureResident ? (
+        <section className="search-capture-resident" aria-label="快速收入面板">
+          {capturePanel}
         </section>
       ) : null}
-    </div>
+    </>
   );
 }

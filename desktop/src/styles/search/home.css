@@ -13,7 +13,6 @@
 .search-home-shell.is-hero-idle {
   overflow-y: auto;
   align-items: center;
-  justify-content: center;
   padding: 28px 24px 64px;
 }
 
@@ -23,6 +22,9 @@
   flex-direction: column;
   align-items: center;
   gap: 22px;
+  /* 安全居中：空间够时垂直居中；空态内容（常驻快速收入）超高时从顶部开始滚动，
+     不会像 justify-content: center 那样把顶部裁到滚动区之外。 */
+  margin: auto 0;
 }
 
 .search-header-zone.is-sticky {
