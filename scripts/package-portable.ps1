@@ -7,7 +7,7 @@
     `whisper-cli.exe`、`pdfium.dll` 与 `DirectML.dll`。产物落在
     `desktop/src-tauri/target/release/bundle/portable/`：
 
-      inflow-<version>-win64/            解压即用的目录
+      inflow-win64/                       解压即用的目录
       inflow_<version>_x64_portable.zip  同内容的压缩包
 
     只读取构建产物，不改源码。文件被正在运行的信息流实例占用时明确失败，
@@ -51,7 +51,7 @@ foreach ($name in $files) {
 }
 
 $portableDir = Join-Path $release 'bundle\portable'
-$stage = Join-Path $portableDir ("inflow-{0}-win64" -f $version)
+$stage = Join-Path $portableDir 'inflow-win64'
 $zip = Join-Path $portableDir ("inflow_{0}_x64_portable.zip" -f $version)
 
 try {

@@ -59,7 +59,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 
 - 根目录 `build.bat` 是**纯 ASCII 启动器**：`cd /d %~dp0` → 优先 `pwsh`、否则 `powershell` → 把参数转发给 `scripts/package.ps1`；失败时 `pause` 便于双击查看错误。它不重复任何构建逻辑，避免 cmd 解析长 UTF-8 批处理时的代码页错位（同 `run.bat` 已知问题）。
 - `scripts/package.ps1` 是编排层：`full`（默认）= `run.bat build`（唯一构建实现：前端构建 + `prepare-tauri-bundle.ps1` + cargo release + tauri bundle）+ `scripts/package-portable.ps1`；`installer` 跳过便携包；`portable` 不重新编译，只用现有 `target/release` 产物重打 zip；`help` 只打印用法。完成后按 `nsis/*.exe`、`msi/*.msi`、`portable/*.zip` 列出路径与大小，并在未设置 `NO_OPEN=1` 时打开 `bundle/` 目录。
-- `scripts/package-portable.ps1` 从 `desktop/src-tauri/target/release` 复制 `inflow-desktop.exe`、`inflow.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 到 `bundle/portable/inflow-<version>-win64/`，写 `README.txt`，再压成 `inflow_<version>_x64_portable.zip`；版本号读 `tauri.conf.json`。缺产物或文件被运行中的实例占用时明确失败，不删除源码目录内容。
+- `scripts/package-portable.ps1` 从 `desktop/src-tauri/target/release` 复制 `inflow-desktop.exe`、`inflow.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 到 `bundle/portable/inflow-win64/`（固定目录名，不含版本号），写 `README.txt`，再压成 `inflow_<version>_x64_portable.zip`；版本号读 `tauri.conf.json`，只用于 zip 名与 README。缺产物或文件被运行中的实例占用时明确失败，不删除源码目录内容。
 
 ### `inflow-domain`
 
@@ -124,6 +124,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ```
 
 ## 变更记录
+
+- 2026-12-13（便携包目录名固定）：`scripts/package-portable.ps1` 的解压目录由 `inflow-<version>-win64` 改为固定 `inflow-win64`（不再带版本号）；zip 名 `inflow_<version>_x64_portable.zip` 与 README 里的版本号不变。涉及 `scripts/package-portable.ps1`、`docs/modules/rust-workspace.md`；验证：脚本在 pwsh 7.7 下解析通过并实跑，产出 `bundle/portable/inflow-win64/` 与 `inflow_0.1.2_x64_portable.zip`。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：11 个 crate 的包名、lib 名与目录名由 `iw-*` 全部改为 `inflow-*`（`iw-core`→`inflow-core` … `iw-testkit`→`inflow-testkit`），根 `Cargo.toml` 注释与 `Cargo.lock` 同步，`scripts/check.ps1` 说明文字同步为 inflow；工具链目录 `..\InfoWorld-toolchain` 与 `INFOWORLD_TOOLCHAIN` 保留不改。涉及 `crates/`、`Cargo.toml`、`Cargo.lock`、`scripts/check.ps1`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 
