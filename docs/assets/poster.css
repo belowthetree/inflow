@@ -1,0 +1,264 @@
+/* 信息流 · inflow 宣传海报样式（桌面场景）。
+   画布固定 1920×1080（16:9），由 poster-zh.html / poster-en.html 共用。
+   壁纸 + 主窗口截图 + Alt+Space 搜索浮窗截图；界面取色沿用 docs/ui-design-spec.md 的「晨雾」浅色变量。 */
+:root {
+  --ink: #0F172A;
+  --blue: #4285F4;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+    "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: #05080F;
+}
+
+body {
+  font-family: var(--font-sans);
+  color: #FFFFFF;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+
+.stage {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: #05080F;
+}
+
+.wall {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 顶部略压暗、底部压暗给文字留对比 */
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(5, 8, 15, .22) 0%,
+    rgba(5, 8, 15, 0) 20%,
+    rgba(5, 8, 15, 0) 56%,
+    rgba(5, 8, 15, .80) 100%
+  );
+}
+
+/* ---------- 应用主窗口 ---------- */
+.window {
+  position: absolute;
+  left: 88px;
+  top: 64px;
+  width: 1120px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #F3F5F9;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, .18),
+    0 50px 100px -30px rgba(0, 0, 0, .70),
+    0 20px 40px -20px rgba(0, 0, 0, .50);
+}
+
+.titlebar {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding-left: 14px;
+  border-bottom: 1px solid rgba(15, 23, 42, .08);
+  background: #E9EDF3;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.titlebar .brand {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin-right: 10px;
+  border-radius: 4px;
+}
+
+.titlebar .controls {
+  display: flex;
+  height: 100%;
+  margin-left: auto;
+}
+
+.titlebar .controls span {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+}
+
+.titlebar .controls svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+
+.window img { display: block; width: 100%; height: auto; }
+
+/* ---------- Alt+Space 搜索浮窗 ---------- */
+.hotkey {
+  position: absolute;
+  top: 150px;
+  right: 144px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 20px 0 10px;
+  border-radius: 999px;
+  background: rgba(8, 12, 22, .74);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .16),
+    0 12px 28px -12px rgba(0, 0, 0, .60);
+  font-size: 20px;
+  color: rgba(255, 255, 255, .88);
+}
+
+.hotkey kbd {
+  display: grid;
+  place-items: center;
+  min-width: 40px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: #F3F4F6;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, .35);
+  color: var(--ink);
+  font: 600 16px/1 var(--font-sans);
+}
+
+.hotkey .plus { opacity: .55; }
+.hotkey .label { margin-left: 6px; }
+
+.quick {
+  position: absolute;
+  left: 1088px;
+  top: 216px;
+  width: 688px;
+  filter: drop-shadow(0 34px 56px rgba(0, 0, 0, .50));
+}
+
+.quick img { display: block; width: 100%; height: auto; }
+
+/* ---------- 左下文字 ---------- */
+.caption {
+  position: absolute;
+  left: 88px;
+  top: 752px;
+}
+
+.title {
+  font-size: 76px;
+  line-height: 1.12;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: #FFFFFF;
+  text-shadow: 0 2px 24px rgba(0, 0, 0, .35);
+}
+
+.title .sep { margin: 0 .18em; font-weight: 400; opacity: .55; }
+.title .light { font-weight: 300; }
+
+.tagline {
+  margin-top: 16px;
+  font-size: 34px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, .80);
+}
+
+.tagline b { font-weight: 600; color: #FFFFFF; }
+
+.stack { display: flex; gap: 12px; margin-top: 26px; }
+
+.stack span {
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .10);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22);
+  font-size: 22px;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, .88);
+}
+
+/* ---------- 桌面任务栏 ---------- */
+.taskbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 48px;
+  background: rgba(16, 20, 30, .58);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
+}
+
+.taskbar .app {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+}
+
+.taskbar .app.active { background: rgba(255, 255, 255, .12); }
+
+.taskbar .app.active::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 16px;
+  height: 3px;
+  margin-left: -8px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .85);
+}
+
+.taskbar .app svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: rgba(255, 255, 255, .88);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.taskbar .app.brand svg { width: 24px; height: 24px; stroke: none; }
+
+.taskbar .clock {
+  position: absolute;
+  top: 0;
+  right: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  height: 100%;
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, .88);
+}

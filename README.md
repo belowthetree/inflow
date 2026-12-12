@@ -35,6 +35,10 @@
 
 </div>
 
+<div align="center">
+  <img src="docs/assets/poster-zh.jpg" alt="信息流 · inflow 宣传海报" />
+</div>
+
 ---
 
 ## 核心特性

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>信息流 · inflow 宣传海报</title>
+<link rel="stylesheet" href="poster.css" />
+</head>
+<body>
+<!--
+  信息流 · inflow 宣传海报源文件（简体中文）。
+  画布 1920×1080；仓库内的 poster-zh.jpg 按 1.5× 渲染（2880×1620，JPEG 质量 92）。
+  改完文字或替换截图后重新渲染：node scripts/render-poster.mjs
+  截图来自浏览器预览（内存 Mock 数据）；shot-main.png 与 shot-quick-search.png 可直接替换为真实应用截图。
+-->
+<main class="stage">
+  <img class="wall" src="poster-wallpaper.jpg" alt="" />
+  <div class="scrim"></div>
+
+  <section class="window">
+    <header class="titlebar">
+      <svg class="brand" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="232" fill="#0F172A" /><rect x="408" y="228" width="384" height="544" rx="36" fill="#FFFFFF" /><rect x="232" y="396" width="400" height="400" rx="48" fill="#4285F4" /></svg>
+      <span>信息流</span>
+      <div class="controls">
+        <span><svg viewBox="0 0 10 10"><path d="M0 5h10" /></svg></span>
+        <span><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" /></svg></span>
+        <span><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" /></svg></span>
+      </div>
+    </header>
+    <img src="shot-main.png" alt="信息流桌面主窗口" />
+  </section>
+
+  <div class="hotkey"><kbd>Alt</kbd><span class="plus">+</span><kbd>Space</kbd><span class="label">全局唤出搜索框</span></div>
+  <section class="quick">
+    <img src="shot-quick-search.png" alt="Alt+Space 搜索浮窗" />
+  </section>
+
+  <section class="caption">
+    <h1 class="title">信息流<span class="sep">·</span><span class="light">inflow</span></h1>
+    <p class="tagline"><b>Windows 优先、本地优先</b>的个人多模态信息管家与 AI 工作台</p>
+    <div class="stack"><span>Rust 2021</span><span>Tauri 2</span><span>React 19</span><span>SQLite WAL + FTS5</span></div>
+  </section>
+
+  <footer class="taskbar">
+    <span class="app"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2" /></svg></span>
+    <span class="app"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg></span>
+    <span class="app"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h5.5l2 2.5h9.5v8.5h-17z" /></svg></span>
+    <span class="app"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.6 2.4 2.6 14.6 0 17M12 3.5c-2.6 2.4-2.6 14.6 0 17" /></svg></span>
+    <span class="app"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" /><path d="M7.5 10l2.5 2.5-2.5 2.5M12.5 15.5h4" /></svg></span>
+    <span class="app active brand"><svg class="" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="232" fill="#0F172A" /><rect x="408" y="228" width="384" height="544" rx="36" fill="#FFFFFF" /><rect x="232" y="396" width="400" height="400" rx="48" fill="#4285F4" /></svg></span>
+    <span class="app"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l3.5 3.5v13.5H7z" /><path d="M14 3.5V7h3.5" /></svg></span>
+    <div class="clock"><span id="clock-time"></span><span id="clock-date"></span></div>
+  </footer>
+</main>
+<script>
+  // 任务栏时钟取渲染时刻的本机时间。
+  (function () {
+    var now = new Date();
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    document.getElementById("clock-time").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
+    document.getElementById("clock-date").textContent = (now.getMonth() + 1) + "/" + now.getDate();
+  })();
+</script>
+</body>
+</html>

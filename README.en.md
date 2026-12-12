@@ -35,6 +35,10 @@ CLI, and MCP server over local SQLite — no external runtime or sidecar daemon.
 
 </div>
 
+<div align="center">
+  <img src="docs/assets/poster-en.jpg" alt="inflow poster" />
+</div>
+
 ---
 
 ## Key Features
