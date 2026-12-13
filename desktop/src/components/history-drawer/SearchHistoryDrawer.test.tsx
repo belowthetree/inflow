@@ -147,4 +147,66 @@ describe("SearchHistoryDrawer 左侧抽屉", () => {
     await user.click(within(dialog).getByRole("button", { name: "确认清空" }));
     expect(history.clearAll).toHaveBeenCalledWith(true);
   });
+
+  it("底部保留使用说明入口，展开与折叠态均可点击打开", async () => {
+    const user = userEvent.setup();
+    const onOpenGuide = vi.fn();
+
+    const { rerender } = render(
+      <SearchHistoryDrawer
+        open={true}
+        onToggleOpen={vi.fn()}
+        history={makeHistory()}
+        activeHistoryId={null}
+        onSelectEntry={vi.fn()}
+        onNewSearch={vi.fn()}
+        taskOpen={false}
+        runningTaskCount={0}
+        onOpenTasks={vi.fn()}
+        settingsOpen={false}
+        onOpenSettings={vi.fn()}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        guideOpen={false}
+        onOpenGuide={onOpenGuide}
+        info={INFO}
+        modeLabel="本地核心"
+      />,
+    );
+
+    const guideBtn = screen.getByRole("button", { name: "使用说明" });
+    expect(guideBtn).toHaveAttribute("aria-haspopup", "dialog");
+    expect(guideBtn).toHaveAttribute("aria-expanded", "false");
+    expect(guideBtn).toHaveTextContent("使用说明");
+
+    await user.click(guideBtn);
+    expect(onOpenGuide).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SearchHistoryDrawer
+        open={false}
+        onToggleOpen={vi.fn()}
+        history={makeHistory()}
+        activeHistoryId={null}
+        onSelectEntry={vi.fn()}
+        onNewSearch={vi.fn()}
+        taskOpen={false}
+        runningTaskCount={0}
+        onOpenTasks={vi.fn()}
+        settingsOpen={false}
+        onOpenSettings={vi.fn()}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        guideOpen={true}
+        onOpenGuide={onOpenGuide}
+        info={INFO}
+        modeLabel="本地核心"
+      />,
+    );
+
+    const collapsedGuideBtn = screen.getByRole("button", { name: "使用说明" });
+    expect(collapsedGuideBtn).toHaveAttribute("aria-expanded", "true");
+    await user.click(collapsedGuideBtn);
+    expect(onOpenGuide).toHaveBeenCalledTimes(2);
+  });
 });

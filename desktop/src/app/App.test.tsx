@@ -5,6 +5,7 @@ import { App } from "./App";
 import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../bridge/MockDesktopBridge";
+import { ONBOARDING_STORAGE_KEY, markOnboardingSeen } from "../lib/onboarding";
 import type {
   EmbeddingModelsStatus,
   HybridSearchHit,
@@ -102,6 +103,7 @@ function createTwoHitBridge() {
 describe("App Search-First 主窗口", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    markOnboardingSeen();
   });
 
   it("明确显示开发模式、居中搜索框与左侧历史抽屉，并可进入检索页空状态", async () => {
@@ -1046,6 +1048,11 @@ describe("App Search-First 主窗口", () => {
 });
 
 describe("App 详情返回卡片列表", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    markOnboardingSeen();
+  });
+
   it("详情里按退格键返回结果列表，焦点回到选中的那张卡片", async () => {
     const user = userEvent.setup();
     const bridge = createTwoHitBridge();
@@ -1096,5 +1103,79 @@ describe("App 详情返回卡片列表", () => {
         screen.getByRole("button", { name: "笔记：第一条命中" }),
       ).toHaveFocus(),
     );
+  });
+});
+
+describe("App 初次打开使用说明", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("首次打开全屏三页展示使用说明且无跳转按钮，完成后写入 localStorage 并可从侧栏重开", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+    const { container, unmount } = render(<App bridge={bridge} />);
+
+    const guide = await screen.findByRole("dialog", { name: "信息流使用说明" });
+    expect(guide).toHaveClass("onboarding-screen");
+    expect(container.querySelector(".onboarding-backdrop")).toBeNull();
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBeNull();
+
+    // 第 1 页：欢迎页，只有「下一页」
+    expect(within(guide).getByText("1 / 3")).toBeInTheDocument();
+    expect(
+      within(guide)
+        .getAllByRole("button")
+        .map((btn) => btn.textContent?.trim()),
+    ).toEqual(["下一页"]);
+
+    // 第 2 页：直接拖入文件就可以使用，只有「上一页」「下一页」
+    await user.click(within(guide).getByRole("button", { name: "下一页" }));
+    expect(within(guide).getByText("2 / 3")).toBeInTheDocument();
+    expect(
+      within(guide).getByRole("heading", { name: "直接拖入文件就可以使用" }),
+    ).toBeInTheDocument();
+    expect(
+      within(guide)
+        .getAllByRole("button")
+        .map((btn) => btn.textContent?.trim()),
+    ).toEqual(["上一页", "下一页"]);
+
+    // 第 3 页：使用快捷键或在应用里搜索，只有「上一页」「开始使用」
+    await user.click(within(guide).getByRole("button", { name: "下一页" }));
+    expect(within(guide).getByText("3 / 3")).toBeInTheDocument();
+    expect(
+      within(guide).getByRole("heading", {
+        name: "使用快捷键或在应用里搜索",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(guide)
+        .getAllByRole("button")
+        .map((btn) => btn.textContent?.trim()),
+    ).toEqual(["上一页", "开始使用"]);
+
+    await user.click(within(guide).getByRole("button", { name: "开始使用" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "信息流使用说明" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("seen");
+
+    // 再次挂载主窗口不再自动打开
+    unmount();
+    render(<App bridge={bridge} />);
+    expect(
+      screen.queryByRole("dialog", { name: "信息流使用说明" }),
+    ).not.toBeInTheDocument();
+
+    // 从左侧栏底部「使用说明」随时重开全屏三页引导
+    const drawer = screen.getByRole("complementary", { name: "搜索历史侧栏" });
+    await user.click(within(drawer).getByRole("button", { name: "使用说明" }));
+    const reopened = await screen.findByRole("dialog", {
+      name: "信息流使用说明",
+    });
+    expect(within(reopened).getByText("1 / 3")).toBeInTheDocument();
   });
 });

@@ -11,6 +11,7 @@ import type {
 import { DevModeBanner } from "../components/DevModeBanner";
 import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryDrawer";
 import { ItemDetailModal } from "../components/ItemDetailModal";
+import { OnboardingGuide } from "../components/OnboardingGuide";
 import { focusHitCard } from "../components/presenters/SearchResultFeed";
 import { SearchHomePage } from "../components/search-home/SearchHomePage";
 import { SettingsDialog } from "../components/SettingsDialog";
@@ -32,6 +33,7 @@ import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings"
 import { useSearchHistory } from "../hooks/useSearchHistory";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
+import { hasSeenOnboarding, markOnboardingSeen } from "../lib/onboarding";
 import { subscribeCrossWindowSync } from "../lib/quickSearchSync";
 import { useTheme } from "../lib/theme";
 
@@ -75,6 +77,9 @@ export function App({ bridge }: AppProps) {
     useState<DataEngineSubSection | null>(null);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(
+    () => !hasSeenOnboarding(),
+  );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const setDrawerOpen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
@@ -152,6 +157,10 @@ export function App({ bridge }: AppProps) {
   });
 
   const fileDrop = useFileDrop(bridge, (items) => {
+    if (items.length > 0) {
+      markOnboardingSeen();
+      setOnboardingOpen(false);
+    }
     library.refresh();
     jobs.refresh();
     collections.refresh();
@@ -282,6 +291,11 @@ export function App({ bridge }: AppProps) {
     }
   };
 
+  const closeOnboarding = useCallback(() => {
+    markOnboardingSeen();
+    setOnboardingOpen(false);
+  }, []);
+
   const handleCaptureText = async (input: CaptureTextInput) => {
     const result = await library.captureText(input);
     collections.refresh();
@@ -355,9 +369,11 @@ export function App({ bridge }: AppProps) {
       : "核心未连接";
 
   return (
-    <div
-      className={`search-app-shell${drawerOpen ? " has-drawer-open" : " has-drawer-collapsed"}`}
-    >
+    <>
+      <div
+        className={`search-app-shell${drawerOpen ? " has-drawer-open" : " has-drawer-collapsed"}`}
+        aria-hidden={onboardingOpen || undefined}
+      >
       <SearchHistoryDrawer
         open={drawerOpen}
         onToggleOpen={() => setDrawerOpen((open) => !open)}
@@ -378,6 +394,8 @@ export function App({ bridge }: AppProps) {
         }}
         theme={theme}
         onToggleTheme={toggleTheme}
+        guideOpen={onboardingOpen}
+        onOpenGuide={() => setOnboardingOpen(true)}
         info={info}
         modeLabel={modeLabel}
       />
@@ -437,13 +455,6 @@ export function App({ bridge }: AppProps) {
           workspace.refreshCurrentSearch();
         }}
       />
-
-      {fileDrop.active ? (
-        <div className="drop-overlay" role="status" aria-live="polite">
-          <strong>松开以收入文件或文件夹</strong>
-          <span>文件将受管保存并解析；文件夹仅保存本机路径并在后台分析目录结构</span>
-        </div>
-      ) : null}
 
       <TaskCenter
         open={taskOpen}
@@ -531,5 +542,19 @@ export function App({ bridge }: AppProps) {
         />
       </div>
     </div>
+
+      <OnboardingGuide
+        open={onboardingOpen}
+        bridge={bridge}
+        onClose={closeOnboarding}
+      />
+
+      {fileDrop.active ? (
+        <div className="drop-overlay" role="status" aria-live="polite">
+          <strong>松开以收入文件或文件夹</strong>
+          <span>文件将受管保存并解析；文件夹仅保存本机路径并在后台分析目录结构</span>
+        </div>
+      ) : null}
+    </>
   );
 }

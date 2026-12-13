@@ -360,9 +360,19 @@
 
 .history-drawer-footer {
   flex: 0 0 auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
   border-top: 1px solid var(--line);
   padding-top: 10px;
   margin-top: 0;
+}
+
+.history-drawer-footer .sidebar-action {
+  padding: 8px 2px;
+}
+
+.history-drawer-footer .sidebar-action-label {
+  white-space: nowrap;
 }
 
 .history-drawer.is-collapsed .history-drawer-footer {

@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import type { KeyboardEvent, MouseEvent } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type {
   BridgeRuntime,
@@ -505,12 +505,37 @@ export function HitPresenterCard({
     onQuickActionsOpenChange?.(true);
   };
 
+  // 键盘 →：焦点落在这张卡上时打开快捷操作面板（面板弹出即把焦点移入第一个按钮）。
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "ArrowRight") {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (!quickActionsAvailable || showQuickActions) {
+      // 没有可用操作，或面板已经开着：保持原生行为。
+      return;
+    }
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      target.closest("[data-hit-quick-actions]") !== null
+    ) {
+      // 焦点已在面板里：方向键归面板内部，不重复打开。
+      return;
+    }
+    event.preventDefault();
+    onQuickActionsOpenChange?.(true);
+  };
+
   return (
     <article
       className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}${cursor ? " is-active" : ""}${showQuickActions ? " is-quick-open" : ""}`}
       data-presenter-kind={kind}
       data-hit-card={hit.itemId}
       onContextMenu={handleContextMenu}
+      onKeyDown={handleKeyDown}
     >
       <button
         type="button"

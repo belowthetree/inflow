@@ -20,6 +20,8 @@ export interface SearchHistoryDrawerProps {
   onOpenSettings: () => void;
   theme: ThemeName;
   onToggleTheme: () => void;
+  guideOpen?: boolean;
+  onOpenGuide?: () => void;
   info: DesktopBridgeInfo;
   modeLabel: string;
 }
@@ -91,6 +93,8 @@ export function SearchHistoryDrawer({
   onOpenSettings,
   theme,
   onToggleTheme,
+  guideOpen = false,
+  onOpenGuide,
   info,
   modeLabel,
 }: SearchHistoryDrawerProps) {
@@ -455,6 +459,38 @@ export function SearchHistoryDrawer({
               </span>
             ) : null}
           </button>
+
+          {onOpenGuide ? (
+            <button
+              type="button"
+              className="sidebar-action"
+              aria-label="使用说明"
+              aria-haspopup="dialog"
+              aria-expanded={guideOpen}
+              title="查看使用说明与快捷操作"
+              onClick={onOpenGuide}
+            >
+              <svg
+                className="nav-icon"
+                viewBox="0 0 24 24"
+                width="19"
+                height="19"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M9.4 9.2a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 3.7" />
+                <circle cx="12" cy="17.1" r="0.6" fill="currentColor" />
+              </svg>
+              {open ? (
+                <span className="sidebar-action-label">使用说明</span>
+              ) : null}
+            </button>
+          ) : null}
 
           {open ? (
             <div

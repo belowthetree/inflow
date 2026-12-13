@@ -1071,4 +1071,93 @@ describe("SearchResultFeed 右键快捷操作", () => {
     expect(focusHitCard("missing")).toBe(false);
     expect(focusHitCard("a", null)).toBe(false);
   });
+
+  it("键盘 → 在已聚焦的卡片上打开面板并把焦点移入第一个按钮", async () => {
+    const user = userEvent.setup();
+    render(<Harness hits={[HIT_A, SECRET_HIT]} bridge={createBridgeStub()} />);
+
+    const card = cardOf("secret-1");
+    const trigger = card.querySelector<HTMLElement>("[data-hit-nav]");
+    if (!trigger) {
+      throw new Error("缺少卡片主按钮");
+    }
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    await user.keyboard("{ArrowRight}");
+
+    const panel = await screen.findByRole("group", {
+      name: "服务器密码 的快捷操作",
+    });
+    expect(card).toHaveClass("is-quick-open");
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "复制" }),
+    );
+  });
+
+  it("键盘 → 对没有可用快捷操作的卡片不打开面板，带修饰键也不拦截", async () => {
+    const user = userEvent.setup();
+    render(<Harness hits={[HIT_A, SECRET_HIT]} bridge={createBridgeStub()} />);
+
+    cardOf("a").querySelector<HTMLElement>("[data-hit-nav]")?.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+
+    cardOf("secret-1").querySelector<HTMLElement>("[data-hit-nav]")?.focus();
+    await user.keyboard("{Control>}{ArrowRight}{/Control}");
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+
+    await user.keyboard("{ArrowRight}");
+    expect(
+      await screen.findByRole("group", { name: "服务器密码 的快捷操作" }),
+    ).toBeInTheDocument();
+  });
+
+  it("面板已打开时按 → 不重复打开，方向键仍只移动面板按钮", async () => {
+    const user = userEvent.setup();
+    render(<Harness hits={[HIT_A, FILE_HIT]} bridge={createBridgeStub()} />);
+
+    cardOf("file-1").querySelector<HTMLElement>("[data-hit-nav]")?.focus();
+    await user.keyboard("{ArrowRight}");
+    const panel = await screen.findByRole("group", {
+      name: "设计稿.png 的快捷操作",
+    });
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "打开" }),
+    );
+
+    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowDown}");
+
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "定位" }),
+    );
+  });
+
+  it("另一张卡的面板已打开时按 → 只保留新卡的面板", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        hits={[HIT_A, SECRET_HIT, FILE_HIT]}
+        bridge={createBridgeStub()}
+      />,
+    );
+
+    fireEvent.contextMenu(cardOf("secret-1"));
+    await screen.findByRole("group", { name: "服务器密码 的快捷操作" });
+
+    cardOf("file-1").querySelector<HTMLElement>("[data-hit-nav]")?.focus();
+    await user.keyboard("{ArrowRight}");
+
+    const panel = await screen.findByRole("group", {
+      name: "设计稿.png 的快捷操作",
+    });
+    expect(
+      screen.queryByRole("group", { name: "服务器密码 的快捷操作" }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "打开" }),
+    );
+  });
 });
