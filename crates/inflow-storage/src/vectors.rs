@@ -788,6 +788,7 @@ pub fn index_document_with_guard(
         return Ok(0);
     }
 
+    let source_revision = chunks.iter().map(|chunk| chunk.revision).max().unwrap_or(1);
     let embedded = embed_rows(embedder, &identity, &chunks)?;
     let written = db.write(|tx| {
         if active_generation(tx)? != generation {
@@ -804,7 +805,13 @@ pub fn index_document_with_guard(
         // document included, because the delete above was per item — so the item
         // vector is derived from the item's full chunk set. Written in the same
         // transaction as the chunk rows it describes.
-        write_item_vector(tx, &identity, &item_id.to_string(), &embedded)?;
+        write_item_vector(
+            tx,
+            &identity,
+            &item_id.to_string(),
+            source_revision,
+            &embedded,
+        )?;
         refresh_generation_count(tx, generation)?;
         Ok(written)
     })?;
@@ -1226,7 +1233,7 @@ fn generation_dimensions(conn: &Connection, generation: i64) -> Result<u32> {
 // ----------------------------------------------------------------------
 
 const CHUNK_ROWS_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json, d.revision
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1235,7 +1242,7 @@ WHERE c.generation = ?1 AND d.revision = i.current_revision
 ORDER BY c.item_id ASC, c.document_id ASC, c.ordinal ASC";
 
 const ITEM_CHUNK_ROWS_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json, d.revision
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1246,7 +1253,7 @@ ORDER BY c.document_id ASC, c.ordinal ASC";
 
 /// Rebuild candidates when the provider is remote: `local_only` rows stay out.
 const CHUNK_ROWS_CLOUD_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json, d.revision
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1257,7 +1264,7 @@ ORDER BY c.item_id ASC, c.document_id ASC, c.ordinal ASC";
 
 /// Per-item incremental candidates for a remote provider.
 const ITEM_CHUNK_ROWS_CLOUD_SQL: &str = "
-SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json
+SELECT c.id, c.item_id, c.content_hash, c.heading, c.content, i.title, i.category, i.tags_json, d.revision
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
 JOIN items i ON i.id = c.item_id
@@ -1271,6 +1278,7 @@ ORDER BY c.document_id ASC, c.ordinal ASC";
 struct ChunkRow {
     chunk_id: ChunkId,
     item_id: ItemId,
+    revision: u32,
     content_hash: String,
     title: String,
     category: Option<String>,
@@ -1288,12 +1296,15 @@ struct RawChunk {
     title: String,
     category: Option<String>,
     tags_json: String,
+    revision: i64,
 }
 
 impl TryFrom<RawChunk> for ChunkRow {
     type Error = IwError;
 
     fn try_from(raw: RawChunk) -> Result<Self> {
+        let revision = u32::try_from(raw.revision)
+            .map_err(|_| IwError::storage("stored document revision is out of range"))?;
         let tags: Vec<String> = serde_json::from_str::<Vec<String>>(&raw.tags_json)
             .unwrap_or_default()
             .into_iter()
@@ -1303,6 +1314,7 @@ impl TryFrom<RawChunk> for ChunkRow {
         Ok(Self {
             chunk_id: ChunkId::parse(&raw.chunk_id, "chunk_id")?,
             item_id: ItemId::parse(&raw.item_id, "item_id")?,
+            revision,
             content_hash: raw.content_hash,
             title: raw.title,
             category: raw.category,
@@ -1328,6 +1340,7 @@ fn query_chunk_rows(conn: &Connection, sql: &str, values: &[SqlValue]) -> Result
                 title: row.get(5)?,
                 category: row.get(6)?,
                 tags_json: row.get(7)?,
+                revision: row.get(8)?,
             })
         })
         .map_err(|error| storage("failed to run the chunk query", &error))?;
@@ -1644,6 +1657,7 @@ fn write_item_vector(
     tx: &Transaction<'_>,
     identity: &ProviderIdentity,
     item_id: &str,
+    source_revision: u32,
     rows: &[EmbeddingRow],
 ) -> Result<()> {
     let mut parts = Vec::with_capacity(rows.len());
@@ -1658,6 +1672,7 @@ fn write_item_vector(
             item_vectors::upsert_item_vector(
                 tx,
                 item_id,
+                source_revision,
                 &text_hash,
                 &identity.provider_id,
                 &identity.model,

@@ -109,11 +109,49 @@ pub struct EntityHit {
     pub score: f64,
 }
 
+/// One candidate entity row presented to an [`index_entities_with_guard`]
+/// write-time guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityWriteCandidate<'a> {
+    /// Entity kind.
+    pub kind: EntityKind,
+    /// Stable entity key.
+    pub key: &'a str,
+    /// SHA-256 hex digest of the entity text that was just embedded.
+    pub text_hash: &'a str,
+}
+
+/// Decision returned by the write-time guard passed to
+/// [`index_entities_with_guard`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntityGuardDecision {
+    /// Write every embedded entity row.
+    ProceedAll,
+    /// Write only the `(kind, key)` pairs present in this set.
+    ProceedSelected(BTreeSet<(EntityKind, String)>),
+    /// Skip the entire batch without writing any row.
+    SkipAll,
+}
+
+/// Summary of one [`index_entities_with_guard`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityIndexOutcome {
+    /// Number of entity rows upserted.
+    pub written: usize,
+    /// `true` when the guard returned [`EntityGuardDecision::SkipAll`].
+    pub skipped_all: bool,
+    /// Number of prepared/embedded rows withheld by the guard.
+    pub skipped_entries: usize,
+}
+
 /// Embed and upsert every valid entity entry.
 ///
 /// Entries are deduplicated by `(kind, key)` (first occurrence wins), blank
 /// keys/texts are skipped, and the provider is called in batches. The write is
 /// one transaction; an embedding failure leaves every previous row untouched.
+///
+/// This is [`index_entities_with_guard`] with a guard that always returns
+/// [`EntityGuardDecision::ProceedAll`].
 ///
 /// Returns the number of rows written.
 ///
@@ -122,9 +160,45 @@ pub struct EntityHit {
 /// `validation_error` for an over-long key/text, the provider's error, or
 /// `storage_error` when SQLite rejects the write.
 pub fn index_entities(db: &Db, embedder: &dyn Embedder, entries: &[EntityEntry]) -> Result<usize> {
+    index_entities_with_guard(db, embedder, entries, |_, _| {
+        Ok(EntityGuardDecision::ProceedAll)
+    })
+    .map(|outcome| outcome.written)
+}
+
+/// [`index_entities`] with a write-time guard executed inside the commit
+/// transaction before any row is written.
+///
+/// When all entries are blank or already up-to-date, `guard` is NOT invoked
+/// and `Ok(EntityIndexOutcome { written: 0, skipped_all: false, skipped_entries: 0 })`
+/// is returned. Otherwise `guard` runs once inside `db.write` with the
+/// candidate `(kind, key, text_hash)` slices so callers can check job state,
+/// item revision, or per-entity input freshness atomically before upserting.
+///
+/// # Errors
+///
+/// `validation_error` for an over-long key/text, the provider's error,
+/// `storage_error` when SQLite rejects a statement, or any error returned by
+/// `guard` (which rolls the transaction back).
+pub fn index_entities_with_guard<F>(
+    db: &Db,
+    embedder: &dyn Embedder,
+    entries: &[EntityEntry],
+    guard: F,
+) -> Result<EntityIndexOutcome>
+where
+    F: FnOnce(
+        &rusqlite::Transaction<'_>,
+        &[EntityWriteCandidate<'_>],
+    ) -> Result<EntityGuardDecision>,
+{
     let prepared = prepare_entries(entries)?;
     if prepared.is_empty() {
-        return Ok(0);
+        return Ok(EntityIndexOutcome {
+            written: 0,
+            skipped_all: false,
+            skipped_entries: 0,
+        });
     }
 
     let dimensions = embedder.dimensions();
@@ -169,7 +243,11 @@ pub fn index_entities(db: &Db, embedder: &dyn Embedder, entries: &[EntityEntry])
         Ok(changed)
     })?;
     if prepared.is_empty() {
-        return Ok(0);
+        return Ok(EntityIndexOutcome {
+            written: 0,
+            skipped_all: false,
+            skipped_entries: 0,
+        });
     }
 
     let mut rows = Vec::with_capacity(prepared.len());
@@ -203,8 +281,36 @@ pub fn index_entities(db: &Db, embedder: &dyn Embedder, entries: &[EntityEntry])
     let provider_id = embedder.provider_id().to_owned();
     let model = embedder.model().to_owned();
     let now = Utc::now().timestamp_micros();
+    let total_rows = rows.len();
     db.write(|transaction| {
+        let candidates: Vec<EntityWriteCandidate<'_>> = rows
+            .iter()
+            .map(|(kind, key, hash, _)| EntityWriteCandidate {
+                kind: *kind,
+                key: key.as_str(),
+                text_hash: hash.as_str(),
+            })
+            .collect();
+        let selected = match guard(transaction, &candidates)? {
+            EntityGuardDecision::SkipAll => {
+                return Ok(EntityIndexOutcome {
+                    written: 0,
+                    skipped_all: true,
+                    skipped_entries: total_rows,
+                });
+            }
+            EntityGuardDecision::ProceedAll => None,
+            EntityGuardDecision::ProceedSelected(selected) => Some(selected),
+        };
+
+        let mut written = 0usize;
         for (kind, key, hash, blob) in &rows {
+            if selected
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&(*kind, key.clone())))
+            {
+                continue;
+            }
             transaction
                 .execute(
                     "INSERT INTO entity_embeddings(
@@ -231,10 +337,14 @@ pub fn index_entities(db: &Db, embedder: &dyn Embedder, entries: &[EntityEntry])
                 .map_err(|error| {
                     IwError::storage(format!("failed to write an entity embedding: {error}"))
                 })?;
+            written += 1;
         }
-        Ok(())
-    })?;
-    Ok(rows.len())
+        Ok(EntityIndexOutcome {
+            written,
+            skipped_all: false,
+            skipped_entries: total_rows.saturating_sub(written),
+        })
+    })
 }
 
 /// Embed `query` and return the closest entities of one kind.
@@ -597,7 +707,9 @@ fn prepare_entries(entries: &[EntityEntry]) -> Result<Vec<EntityEntry>> {
     Ok(unique.into_values().collect())
 }
 
-fn text_hash(text: &str) -> String {
+/// SHA-256 hex digest of an entity's embedded text.
+#[must_use]
+pub fn text_hash(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     let mut hex = String::with_capacity(64);
     for byte in digest {

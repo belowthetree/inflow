@@ -3217,6 +3217,336 @@ fn max_items_bounds_each_prompt_and_keeps_the_target_item() {
     assert_eq!(item_ids["maxItems"], json!(2));
 }
 
+#[test]
+fn max_items_preserves_existing_narrative_with_pruned_member() {
+    let fixture = Fixture::new();
+    let alpha_id = ItemId::parse("10000000-0000-4000-8000-000000000001", "id").unwrap();
+    let beta_id = ItemId::parse("20000000-0000-4000-8000-000000000002", "id").unwrap();
+    let gamma_id = ItemId::parse("30000000-0000-4000-8000-000000000003", "id").unwrap();
+    let alpha = Item::new(alpha_id, "Alpha").unwrap();
+    let beta = Item::new(beta_id, "Beta").unwrap();
+    let gamma = Item::new(gamma_id, "Gamma").unwrap();
+    for item in [&alpha, &beta, &gamma] {
+        fixture.insert(item);
+    }
+    fixture
+        .db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE items SET created_at = 1000, updated_at = 2000 WHERE id = ?1",
+                rusqlite::params![beta_id.to_string()],
+            )
+            .expect("update beta updated_at");
+            tx.execute(
+                "UPDATE items SET created_at = 1000, updated_at = 1000 WHERE id = ?1",
+                rusqlite::params![gamma_id.to_string()],
+            )
+            .expect("update gamma updated_at");
+            Ok(())
+        })
+        .expect("set deterministic updated_at");
+    fixture.link(alpha_id, beta_id);
+    fixture.link(alpha_id, gamma_id);
+
+    let seeded = fixture.seed_narrative(
+        "project",
+        "三成员旧叙事",
+        &[alpha_id, beta_id, gamma_id],
+        "active",
+        "agent",
+    );
+
+    let fake = Arc::new(FakeProvider::with_router(move |messages| {
+        let call = RecordedCall {
+            messages: messages.to_vec(),
+            tools: None,
+        };
+        let ids = payload_item_ids(&user_payload(&call));
+        assert_eq!(ids, sorted_ids(&[alpha_id, beta_id]));
+        Ok(reply_with(vec![proposal(
+            "project",
+            "更新叙事",
+            "用途",
+            "摘要",
+            &[alpha_id, beta_id],
+        )]))
+    }));
+    let registry = narrative_registry();
+    let settings = settings_for(&registry, 4.0, 2.0, false, true);
+    let job = fixture.claim(alpha_id);
+
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect("pruned narrative pass completes"),
+        PipelineOutcome::Completed
+    );
+
+    let preserved = fixture
+        .narrative(&seeded.id)
+        .expect("existing 3-member narrative must not be overwritten or deleted");
+    assert_eq!(preserved.status, "stale");
+    assert_eq!(
+        preserved.item_ids,
+        sorted_ids(&[alpha_id, beta_id, gamma_id])
+    );
+
+    let created = fixture
+        .narratives()
+        .into_iter()
+        .find(|n| n.id != seeded.id)
+        .expect("new proposal creates separate narrative");
+    assert_eq!(created.status, "active");
+    assert_eq!(created.item_ids, sorted_ids(&[alpha_id, beta_id]));
+}
+
+#[test]
+fn max_items_pruned_affected_member_is_not_removed_on_empty_proposal() {
+    let fixture = Fixture::new();
+    let alpha_id = ItemId::parse("10000000-0000-4000-8000-000000000001", "id").unwrap();
+    let beta_id = ItemId::parse("20000000-0000-4000-8000-000000000002", "id").unwrap();
+    let gamma_id = ItemId::parse("30000000-0000-4000-8000-000000000003", "id").unwrap();
+    let outside_id = ItemId::parse("40000000-0000-4000-8000-000000000004", "id").unwrap();
+    let alpha = Item::new(alpha_id, "Alpha")
+        .unwrap()
+        .with_category(Some("项目"))
+        .unwrap();
+    let beta = Item::new(beta_id, "Beta")
+        .unwrap()
+        .with_category(Some("项目"))
+        .unwrap();
+    let gamma = Item::new(gamma_id, "Gamma")
+        .unwrap()
+        .with_category(Some("项目"))
+        .unwrap();
+    let outside = Item::new(outside_id, "Outside").unwrap();
+    for item in [&alpha, &beta, &gamma, &outside] {
+        fixture.insert(item);
+    }
+    fixture
+        .db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE items SET created_at = 1000, updated_at = 2000 WHERE id = ?1",
+                rusqlite::params![beta_id.to_string()],
+            )
+            .expect("update beta updated_at");
+            tx.execute(
+                "UPDATE items SET created_at = 1000, updated_at = 1000 WHERE id = ?1",
+                rusqlite::params![gamma_id.to_string()],
+            )
+            .expect("update gamma updated_at");
+            Ok(())
+        })
+        .expect("set deterministic updated_at");
+
+    // Seed an existing narrative containing `gamma` (which is in `affected`,
+    // since it shares category with `alpha`, and will be pruned by `max_items=2`)
+    // plus `outside`.
+    let seeded = fixture.seed_narrative(
+        "gamma_story",
+        "被裁剪受影响成员的叙事",
+        &[gamma_id, outside_id],
+        "active",
+        "agent",
+    );
+
+    let fake = Arc::new(FakeProvider::with_router(move |messages| {
+        let call = RecordedCall {
+            messages: messages.to_vec(),
+            tools: None,
+        };
+        let ids = payload_item_ids(&user_payload(&call));
+        assert_eq!(ids, sorted_ids(&[alpha_id, beta_id]));
+        // Empty proposal: unmatched cleanup must still preserve `gamma` because
+        // `gamma` was withheld from the model prompt.
+        Ok(reply_with(Vec::new()))
+    }));
+    let registry = relation_narrative_registry();
+    let settings = settings_for(&registry, 4.0, 2.0, false, true);
+    let job = fixture.claim(alpha_id);
+
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect("pipeline completes"),
+        PipelineOutcome::Completed
+    );
+
+    let preserved = fixture
+        .narrative(&seeded.id)
+        .expect("existing narrative preserved");
+    assert_eq!(preserved.status, "stale");
+    assert_eq!(preserved.item_ids, sorted_ids(&[gamma_id, outside_id]));
+}
+
+#[test]
+fn two_hop_withheld_member_protects_existing_narrative() {
+    // 1) Two-hop cloud_policy local_only under remote provider.
+    {
+        let fixture = Fixture::new();
+        let alpha_id = ItemId::parse("10000000-0000-4000-8000-000000000001", "id").unwrap();
+        let beta_id = ItemId::parse("20000000-0000-4000-8000-000000000002", "id").unwrap();
+        let gamma_id = ItemId::parse("30000000-0000-4000-8000-000000000003", "id").unwrap();
+        let alpha = Item::new(alpha_id, "Alpha")
+            .unwrap()
+            .with_category(Some("旅行"))
+            .unwrap()
+            .with_cloud_policy(CloudPolicy::CloudAllowed);
+        let beta = Item::new(beta_id, "Beta")
+            .unwrap()
+            .with_category(Some("旅行"))
+            .unwrap()
+            .with_cloud_policy(CloudPolicy::CloudAllowed);
+        let gamma = Item::new(gamma_id, "Gamma")
+            .unwrap()
+            .with_cloud_policy(CloudPolicy::LocalOnly);
+        for item in [&alpha, &beta, &gamma] {
+            fixture.insert(item);
+        }
+        // Only beta <-> gamma is pre-linked; alpha <-> beta is built by relation_build,
+        // so `affected` for alpha's job is `{alpha, beta}` and `gamma` is a 2-hop member.
+        fixture.link(beta_id, gamma_id);
+        let seeded = fixture.seed_narrative(
+            "travel",
+            "两跳本地参考叙事",
+            &[alpha_id, beta_id, gamma_id],
+            "active",
+            "agent",
+        );
+
+        let reply = reply_with(vec![proposal(
+            "travel",
+            "云端可见部分",
+            "用途",
+            "摘要",
+            &[alpha_id, beta_id],
+        )]);
+        let fake = Arc::new(FakeProvider::replying(&reply));
+        let registry = relation_narrative_registry();
+        let settings = settings_for(&registry, 4.0, 12.0, true, true);
+        let job = fixture.claim(alpha_id);
+
+        assert_eq!(
+            execute(&fixture, &job, &registry, &settings, shared(&fake), true)
+                .expect("remote narrative completes"),
+            PipelineOutcome::Completed
+        );
+        let preserved = fixture.narrative(&seeded.id).expect("preserved");
+        assert_eq!(preserved.status, "stale");
+        assert_eq!(
+            preserved.item_ids,
+            sorted_ids(&[alpha_id, beta_id, gamma_id])
+        );
+    }
+
+    // 2) Two-hop member pruned by max_items = 2.
+    {
+        let fixture = Fixture::new();
+        let alpha_id = ItemId::parse("10000000-0000-4000-8000-000000000001", "id").unwrap();
+        let beta_id = ItemId::parse("20000000-0000-4000-8000-000000000002", "id").unwrap();
+        let gamma_id = ItemId::parse("30000000-0000-4000-8000-000000000003", "id").unwrap();
+        let alpha = Item::new(alpha_id, "Alpha")
+            .unwrap()
+            .with_category(Some("旅行"))
+            .unwrap();
+        let beta = Item::new(beta_id, "Beta")
+            .unwrap()
+            .with_category(Some("旅行"))
+            .unwrap();
+        let gamma = Item::new(gamma_id, "Gamma").unwrap();
+        for item in [&alpha, &beta, &gamma] {
+            fixture.insert(item);
+        }
+        fixture.link(beta_id, gamma_id);
+        let seeded = fixture.seed_narrative(
+            "travel",
+            "两跳裁剪叙事",
+            &[alpha_id, beta_id, gamma_id],
+            "active",
+            "agent",
+        );
+
+        let reply = reply_with(vec![proposal(
+            "travel",
+            "前两个成员",
+            "用途",
+            "摘要",
+            &[alpha_id, beta_id],
+        )]);
+        let fake = Arc::new(FakeProvider::replying(&reply));
+        let registry = relation_narrative_registry();
+        let settings = settings_for(&registry, 4.0, 2.0, false, true);
+        let job = fixture.claim(alpha_id);
+
+        assert_eq!(
+            execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+                .expect("pruned two-hop narrative completes"),
+            PipelineOutcome::Completed
+        );
+        let preserved = fixture.narrative(&seeded.id).expect("preserved");
+        assert_eq!(preserved.status, "stale");
+        assert_eq!(
+            preserved.item_ids,
+            sorted_ids(&[alpha_id, beta_id, gamma_id])
+        );
+    }
+}
+
+#[test]
+fn max_items_selects_higher_relation_score_members_before_uuid_order() {
+    let fixture = Fixture::new();
+    let alpha_id = ItemId::parse("10000000-0000-4000-8000-000000000001", "id").unwrap();
+    let beta_id = ItemId::parse("20000000-0000-4000-8000-000000000002", "id").unwrap();
+    let gamma_id = ItemId::parse("30000000-0000-4000-8000-000000000003", "id").unwrap();
+    let alpha = Item::new(alpha_id, "Alpha").unwrap();
+    let beta = Item::new(beta_id, "Beta").unwrap();
+    let gamma = Item::new(gamma_id, "Gamma").unwrap();
+    for item in [&alpha, &beta, &gamma] {
+        fixture.insert(item);
+    }
+    let mut low = relation_between(alpha_id, beta_id);
+    low.score = 0.4;
+    let mut high = relation_between(alpha_id, gamma_id);
+    high.score = 0.9;
+    fixture
+        .db
+        .write(|tx| {
+            store::insert_relation(tx, &low)?;
+            store::insert_relation(tx, &high)?;
+            Ok(())
+        })
+        .expect("insert scored relations");
+
+    let fake = Arc::new(FakeProvider::with_router(move |messages| {
+        let call = RecordedCall {
+            messages: messages.to_vec(),
+            tools: None,
+        };
+        let ids = payload_item_ids(&user_payload(&call));
+        assert_eq!(
+            ids,
+            sorted_ids(&[alpha_id, gamma_id]),
+            "higher relation score member (gamma) must beat lower UUID member (beta)"
+        );
+        Ok(reply_with(vec![proposal(
+            "top_scored",
+            "高分优先",
+            "用途",
+            "摘要",
+            &[alpha_id, gamma_id],
+        )]))
+    }));
+    let registry = narrative_registry();
+    let settings = settings_for(&registry, 4.0, 2.0, false, true);
+    let job = fixture.claim(alpha_id);
+
+    assert_eq!(
+        execute(&fixture, &job, &registry, &settings, shared(&fake), false)
+            .expect("pipeline completes"),
+        PipelineOutcome::Completed
+    );
+    assert_eq!(fake.call_count(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // settings validation and fatal guards
 // ---------------------------------------------------------------------------

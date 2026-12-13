@@ -236,12 +236,43 @@ impl<'a> StageContext<'a> {
     }
 }
 
+/// Checkpoint policy controlling whether a prior attempt's `succeeded`/`continue`
+/// stage output may be reused when inputs, configuration and upstream state match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageCheckpointPolicy {
+    /// Always run this stage on every attempt.
+    AlwaysRun,
+    /// Allow reusing a prior `succeeded`/`continue` stage row whose computed
+    /// 64-hex fingerprint matches `(stage_id, stage_version, input_revision,
+    /// upstream_chain, config_hash, input_hash)`.
+    Reusable {
+        stage_version: u32,
+        config_hash: String,
+        input_hash: String,
+    },
+}
+
 pub trait PipelineStage: Send + Sync {
     fn definition(&self) -> &StageDefinition;
     fn execute(
         &self,
         context: &mut StageContext<'_>,
     ) -> std::result::Result<StageOutcome, StageFailure>;
+
+    /// Declare whether this stage's prior `continue` output can be checkpointed
+    /// and reused across retry attempts. Defaults to [`StageCheckpointPolicy::AlwaysRun`].
+    fn checkpoint_policy(&self, _context: &StageContext<'_>) -> StageCheckpointPolicy {
+        StageCheckpointPolicy::AlwaysRun
+    }
+
+    /// Re-verify whether a matching prior checkpoint row is still safe to reuse.
+    fn can_reuse_checkpoint(
+        &self,
+        _context: &StageContext<'_>,
+        _prior: &PipelineStageRun,
+    ) -> inflow_domain::Result<bool> {
+        Ok(true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,6 +307,8 @@ pub struct PipelineStageRun {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_fingerprint: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

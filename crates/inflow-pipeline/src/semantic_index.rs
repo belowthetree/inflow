@@ -15,12 +15,15 @@
 //! failure: the pipeline's classification/relation/narrative results must not be
 //! lost just because the vector model is not installed.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use inflow_domain::enums::{CloudPolicy, SecurityLevel};
+use inflow_domain::enums::{CloudPolicy, JobStatus, SecurityLevel};
 use inflow_domain::{ErrorCode, IwError};
 use inflow_rag::EmbeddingProvider;
-use inflow_storage::entity_vectors::{self, EntityEntry, EntityKind};
+use inflow_storage::entity_vectors::{
+    self, EntityEntry, EntityGuardDecision, EntityKind, EntityWriteCandidate,
+};
 use inflow_storage::repositories;
 use inflow_storage::schema::GenerationStatus;
 use inflow_storage::vectors::{self, GuardDecision};
@@ -157,11 +160,13 @@ impl PipelineStage for SemanticIndexStage {
             }
         };
 
-        let job_id_str = context.job.id().to_string();
+        let job_id = context.job.id();
+        let job_id_str = job_id.to_string();
         let attempt = context.job.attempts();
         let (item, narratives, classification_applied) = context
             .db
             .read(|connection| {
+                verify_current_attempt_parts(connection, job_id, attempt)?;
                 let item = repositories::get_item(connection, item_id, false)?;
                 let narratives = crate::store::narratives_for_item(connection, item_id)?;
                 let classification_applied = crate::store::find_stage_run(
@@ -179,7 +184,7 @@ impl PipelineStage for SemanticIndexStage {
                 });
                 Ok((item, narratives, classification_applied))
             })
-            .map_err(StageFailure::retryable)?;
+            .map_err(storage_or_attempt_failure)?;
 
         let Some(item) = item else {
             return Err(StageFailure::fatal(
@@ -265,22 +270,50 @@ impl PipelineStage for SemanticIndexStage {
             );
             return Ok(StageOutcome::skipped("no_entities"));
         }
-        let categories = entries
+        let initial_categories = entries
             .iter()
             .filter(|entry| entry.kind == EntityKind::Category)
             .count();
-        let tags = entries
+        let initial_tags = entries
             .iter()
             .filter(|entry| entry.kind == EntityKind::Tag)
             .count();
-        let narratives = entries
+        let initial_narratives = entries
             .iter()
             .filter(|entry| entry.kind == EntityKind::Narrative)
             .count();
 
-        match entity_vectors::index_entities(context.db, embedder.as_ref(), &entries) {
+        let is_remote = embedder.is_remote();
+        let item_id_str = item_id.to_string();
+        let guard_report = RefCell::new(EntityGuardReport::default());
+        match entity_vectors::index_entities_with_guard(
+            context.db,
+            embedder.as_ref(),
+            &entries,
+            |tx, candidates| {
+                guard_entity_writes(
+                    tx,
+                    candidates,
+                    job_id,
+                    attempt,
+                    item_id,
+                    &item_id_str,
+                    input_revision,
+                    is_remote,
+                    allow_cloud,
+                    &guard_report,
+                )
+            },
+        ) {
             Ok(_) => {}
             Err(error) => {
+                let code = error.code();
+                if matches!(
+                    code,
+                    ErrorCode::JobStateError | ErrorCode::JobNotFound | ErrorCode::ItemNotFound
+                ) {
+                    return Err(StageFailure::fatal(error));
+                }
                 // Entity vectors are derived data: a failing embedding provider
                 // must never turn an otherwise successful classification /
                 // relation / narrative run into a failed pipeline. The skip is
@@ -288,7 +321,6 @@ impl PipelineStage for SemanticIndexStage {
                 // retry. A storage failure is not a provider failure, though: it
                 // stays retryable so a transient SQLite error is not silently
                 // dropped, and an invalid entity gets its own skip reason.
-                let code = error.code();
                 let reason = match code {
                     ErrorCode::StorageError | ErrorCode::DatabaseClosed => {
                         return Err(StageFailure::retryable(error));
@@ -323,22 +355,81 @@ impl PipelineStage for SemanticIndexStage {
             }
         }
 
+        let guard_report = guard_report.into_inner();
+        match guard_report.skip_reason {
+            Some("item_missing") => {
+                return Err(StageFailure::fatal(
+                    IwError::item_not_found(item_id).with_detail("stage_id", STAGE_ID),
+                ));
+            }
+            Some("secret_not_indexed") => {
+                context.log(
+                    "info",
+                    "semantic_index_skipped",
+                    "semantic entity indexing skipped for a secret item",
+                    empty_data(),
+                );
+                return Ok(StageOutcome::skipped("secret_not_indexed"));
+            }
+            Some("revision_superseded") => {
+                context.log(
+                    "info",
+                    "semantic_index_skipped",
+                    "semantic entity indexing skipped because the item revision is no longer current",
+                    empty_data(),
+                );
+                return Ok(StageOutcome::skipped("revision_superseded"));
+            }
+            Some("cloud_policy_denied") => {
+                context.log(
+                    "warning",
+                    "semantic_index_skipped",
+                    "semantic entity indexing skipped because the cloud policy does not allow a remote embedding provider",
+                    identity_data(embedder.as_ref()),
+                );
+                return Ok(StageOutcome::skipped("cloud_policy_denied"));
+            }
+            _ => {}
+        }
+
         // When `semantic_classification` updated this item's category/tags in
         // the current pipeline run, refresh its chunk/item vectors (best-effort)
         // so semantic search reflects the new classification metadata.
         if classification_applied {
-            refresh_item_chunk_vectors(context, embedder.as_ref(), item_id, input_revision);
+            refresh_item_chunk_vectors(
+                context,
+                embedder.as_ref(),
+                job_id,
+                attempt,
+                item_id,
+                input_revision,
+            )?;
         }
 
+        let categories = initial_categories.saturating_sub(guard_report.rejected_categories);
+        let tags = initial_tags.saturating_sub(guard_report.rejected_tags);
+        let narratives = initial_narratives.saturating_sub(guard_report.rejected_narratives);
+        let total = categories + tags + narratives;
+        if total == 0 && guard_report.skip_reason == Some("all_candidates_stale") {
+            context.log(
+                "info",
+                "semantic_index_skipped",
+                "semantic entity indexing skipped because all pending entity candidates became stale before commit",
+                identity_data(embedder.as_ref()),
+            );
+            return Ok(StageOutcome::skipped("all_candidates_stale"));
+        }
+
+        let total_remote_blocked = remote_blocked.len() + guard_report.remote_blocked_count;
         let mut data = identity_data(embedder.as_ref());
         data.insert("categories".to_owned(), serde_json::Value::from(categories));
         data.insert("tags".to_owned(), serde_json::Value::from(tags));
         data.insert("narratives".to_owned(), serde_json::Value::from(narratives));
-        data.insert("total".to_owned(), serde_json::Value::from(entries.len()));
-        if !remote_blocked.is_empty() {
+        data.insert("total".to_owned(), serde_json::Value::from(total));
+        if total_remote_blocked > 0 {
             data.insert(
                 "narratives_cloud_blocked".to_owned(),
-                serde_json::Value::from(remote_blocked.len()),
+                serde_json::Value::from(total_remote_blocked),
             );
         }
         context.log(
@@ -357,6 +448,121 @@ impl PipelineStage for SemanticIndexStage {
     }
 }
 
+#[derive(Debug, Default)]
+struct EntityGuardReport {
+    skip_reason: Option<&'static str>,
+    rejected_categories: usize,
+    rejected_tags: usize,
+    rejected_narratives: usize,
+    remote_blocked_count: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guard_entity_writes(
+    tx: &rusqlite::Transaction<'_>,
+    candidates: &[EntityWriteCandidate<'_>],
+    job_id: inflow_domain::ids::JobId,
+    expected_attempts: u32,
+    item_id: inflow_domain::ids::ItemId,
+    item_id_str: &str,
+    input_revision: u32,
+    is_remote: bool,
+    allow_cloud: bool,
+    report: &RefCell<EntityGuardReport>,
+) -> inflow_domain::Result<EntityGuardDecision> {
+    verify_current_attempt_parts(tx, job_id, expected_attempts)?;
+    let mut state = report.borrow_mut();
+
+    let Some(current) = repositories::get_item(tx, item_id, false)? else {
+        state.skip_reason = Some("item_missing");
+        return Ok(EntityGuardDecision::SkipAll);
+    };
+    if current.security_level() == SecurityLevel::Secret {
+        state.skip_reason = Some("secret_not_indexed");
+        return Ok(EntityGuardDecision::SkipAll);
+    }
+    if current.current_revision() != input_revision {
+        state.skip_reason = Some("revision_superseded");
+        return Ok(EntityGuardDecision::SkipAll);
+    }
+    if is_remote && !(allow_cloud && current.cloud_policy() == CloudPolicy::CloudAllowed) {
+        state.skip_reason = Some("cloud_policy_denied");
+        return Ok(EntityGuardDecision::SkipAll);
+    }
+
+    let current_category = normalized_category_key(&current);
+    let current_tags = normalized_tag_keys(&current);
+    let mut allowed = BTreeSet::new();
+
+    for candidate in candidates {
+        match candidate.kind {
+            EntityKind::Category => {
+                if current_category == Some(candidate.key) {
+                    allowed.insert((EntityKind::Category, candidate.key.to_owned()));
+                } else {
+                    state.rejected_categories += 1;
+                }
+            }
+            EntityKind::Tag => {
+                if current_tags.contains(candidate.key) {
+                    allowed.insert((EntityKind::Tag, candidate.key.to_owned()));
+                } else {
+                    state.rejected_tags += 1;
+                }
+            }
+            EntityKind::Narrative => {
+                let mut keep = false;
+                if let Some(narrative) = crate::store::narrative(tx, candidate.key)? {
+                    if narrative.item_ids.iter().any(|id| id == item_id_str)
+                        && entity_vectors::text_hash(&narrative_text(&narrative))
+                            == candidate.text_hash
+                    {
+                        if is_remote {
+                            let blocked = narratives_blocked_for_remote_in(
+                                tx,
+                                std::slice::from_ref(&narrative),
+                            )?;
+                            if blocked.is_empty() {
+                                keep = true;
+                            } else {
+                                state.remote_blocked_count += 1;
+                            }
+                        } else {
+                            keep = true;
+                        }
+                    }
+                }
+                if keep {
+                    allowed.insert((EntityKind::Narrative, candidate.key.to_owned()));
+                } else {
+                    state.rejected_narratives += 1;
+                }
+            }
+        }
+    }
+
+    if allowed.is_empty() {
+        state.skip_reason = Some("all_candidates_stale");
+        return Ok(EntityGuardDecision::SkipAll);
+    }
+    Ok(EntityGuardDecision::ProceedSelected(allowed))
+}
+
+fn normalized_category_key(item: &inflow_domain::models::Item) -> Option<&str> {
+    item.category()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn normalized_tag_keys(item: &inflow_domain::models::Item) -> BTreeSet<String> {
+    item.tags()
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 fn build_entries(
     context: &StageContext<'_>,
     item: &inflow_domain::models::Item,
@@ -365,11 +571,7 @@ fn build_entries(
 ) -> std::result::Result<Vec<EntityEntry>, StageFailure> {
     let mut entries = Vec::new();
     if option_bool(context, "index_categories", true) {
-        if let Some(category) = item
-            .category()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
+        if let Some(category) = normalized_category_key(item) {
             entries.push(EntityEntry {
                 kind: EntityKind::Category,
                 key: category.to_owned(),
@@ -427,6 +629,16 @@ fn narratives_blocked_for_remote(
     context: &StageContext<'_>,
     narratives: &[crate::contracts::Narrative],
 ) -> std::result::Result<BTreeSet<String>, StageFailure> {
+    context
+        .db
+        .read(|connection| narratives_blocked_for_remote_in(connection, narratives))
+        .map_err(StageFailure::retryable)
+}
+
+fn narratives_blocked_for_remote_in(
+    connection: &rusqlite::Connection,
+    narratives: &[crate::contracts::Narrative],
+) -> inflow_domain::Result<BTreeSet<String>> {
     let mut member_ids: Vec<String> = narratives
         .iter()
         .flat_map(|narrative| narrative.item_ids.iter().cloned())
@@ -436,38 +648,32 @@ fn narratives_blocked_for_remote(
     if member_ids.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let blocked_members = context
-        .db
-        .read(|connection| {
-            let mut blocked = BTreeSet::new();
-            for batch in member_ids.chunks(MEMBER_ID_BATCH) {
-                let placeholders = vec!["?"; batch.len()].join(",");
-                let sql = format!(
-                    "SELECT id FROM items WHERE id IN ({placeholders})
-                     AND (cloud_policy <> 'cloud_allowed' OR deleted_at IS NOT NULL
-                          OR security_level = 'secret')"
-                );
-                let mut statement = connection.prepare(&sql).map_err(|error| {
-                    IwError::storage(format!(
-                        "failed to prepare the narrative member check: {error}"
-                    ))
-                })?;
-                let rows = statement
-                    .query_map(rusqlite::params_from_iter(batch.iter()), |row| {
-                        row.get::<_, String>(0)
-                    })
-                    .map_err(|error| {
-                        IwError::storage(format!("failed to read narrative members: {error}"))
-                    })?;
-                for row in rows {
-                    blocked.insert(row.map_err(|error| {
-                        IwError::storage(format!("failed to read a narrative member: {error}"))
-                    })?);
-                }
-            }
-            Ok(blocked)
-        })
-        .map_err(StageFailure::retryable)?;
+    let mut blocked_members = BTreeSet::new();
+    for batch in member_ids.chunks(MEMBER_ID_BATCH) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        let sql = format!(
+            "SELECT id FROM items WHERE id IN ({placeholders})
+             AND (cloud_policy <> 'cloud_allowed' OR deleted_at IS NOT NULL
+                  OR security_level = 'secret')"
+        );
+        let mut statement = connection.prepare(&sql).map_err(|error| {
+            IwError::storage(format!(
+                "failed to prepare the narrative member check: {error}"
+            ))
+        })?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(batch.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| {
+                IwError::storage(format!("failed to read narrative members: {error}"))
+            })?;
+        for row in rows {
+            blocked_members.insert(row.map_err(|error| {
+                IwError::storage(format!("failed to read a narrative member: {error}"))
+            })?);
+        }
+    }
     Ok(narratives
         .iter()
         .filter(|narrative| {
@@ -512,11 +718,13 @@ fn empty_data() -> inflow_domain::models::JsonMap {
 fn refresh_item_chunk_vectors(
     context: &mut StageContext<'_>,
     embedder: &dyn EmbeddingProvider,
+    job_id: inflow_domain::ids::JobId,
+    expected_attempts: u32,
     item_id: inflow_domain::ids::ItemId,
     input_revision: u32,
-) {
+) -> std::result::Result<(), StageFailure> {
     let Ok(status) = vectors::status(context.db) else {
-        return;
+        return Ok(());
     };
     let identity_matches = status.status == GenerationStatus::Ready
         && status.generation > 0
@@ -524,16 +732,26 @@ fn refresh_item_chunk_vectors(
         && status.model == embedder.model()
         && status.dimensions == embedder.dimensions();
     if !identity_matches {
-        return;
+        return Ok(());
     }
     if let Err(error) = vectors::index_item_with_guard(context.db, embedder, item_id, |tx| {
+        verify_current_attempt_parts(tx, job_id, expected_attempts)?;
         let current = repositories::get_item(tx, item_id, false)?;
-        if current.is_some_and(|item| item.current_revision() == input_revision) {
+        if current.is_some_and(|item| {
+            item.current_revision() == input_revision
+                && item.security_level() != SecurityLevel::Secret
+        }) {
             Ok(GuardDecision::Proceed)
         } else {
             Ok(GuardDecision::Skip)
         }
     }) {
+        if matches!(
+            error.code(),
+            ErrorCode::JobStateError | ErrorCode::JobNotFound | ErrorCode::ItemNotFound
+        ) {
+            return Err(StageFailure::fatal(error));
+        }
         let mut data = identity_data(embedder);
         data.insert(
             "error_code".to_owned(),
@@ -545,6 +763,37 @@ fn refresh_item_chunk_vectors(
             "post-classification chunk vector refresh was skipped",
             data,
         );
+    }
+    Ok(())
+}
+
+fn verify_current_attempt_parts(
+    connection: &rusqlite::Connection,
+    job_id: inflow_domain::ids::JobId,
+    expected_attempts: u32,
+) -> inflow_domain::Result<()> {
+    let Some(current) = inflow_jobs::repository::get(connection, job_id)? else {
+        return Err(IwError::job_not_found(job_id));
+    };
+    if current.status() != JobStatus::Running || current.attempts() != expected_attempts {
+        return Err(IwError::new(
+            ErrorCode::JobStateError,
+            "the pipeline job attempt is no longer current; no semantic vector was committed",
+        )
+        .with_detail("job_id", job_id.to_string())
+        .with_detail("expected_attempts", expected_attempts)
+        .with_detail("actual_attempts", current.attempts())
+        .with_detail("status", current.status().as_str()));
+    }
+    Ok(())
+}
+
+fn storage_or_attempt_failure(error: IwError) -> StageFailure {
+    match error.code() {
+        ErrorCode::JobStateError | ErrorCode::JobNotFound | ErrorCode::ItemNotFound => {
+            StageFailure::fatal(error)
+        }
+        _ => StageFailure::retryable(error),
     }
 }
 

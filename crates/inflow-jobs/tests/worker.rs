@@ -823,3 +823,110 @@ fn event_driven_wakeup_executes_job_immediately_during_long_idle_sleep() {
     assert_eq!(hook.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(hook.after_ok.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn stale_attempt_completion_or_failure_never_overwrites_a_newer_running_attempt() {
+    for failure_mode in [
+        None,
+        Some(JobFailure::fatal(IwError::new(
+            ErrorCode::JobStateError,
+            "stale",
+        ))),
+    ] {
+        let (_dir, _db, queue) = fixture();
+        let job = enqueue(&queue, "stale-worker-attempt", 3);
+        let attempt1 = claim(&queue, 10);
+        assert_eq!(attempt1.attempts(), 1);
+
+        struct TakeoverHandler {
+            failure: Option<JobFailure>,
+        }
+        impl JobHandler for TakeoverHandler {
+            fn job_type(&self) -> JobType {
+                JOB_TYPE
+            }
+            fn execute(&self, job: &Job, queue: &JobQueue) -> JobResult {
+                queue
+                    .fail_for_attempt(
+                        job.id(),
+                        job.attempts(),
+                        "lease_expired",
+                        Some("simulated takeover"),
+                        true,
+                        Utc::now(),
+                        Some(0),
+                    )
+                    .expect("fail attempt 1");
+                let attempt2 = queue
+                    .claim_next(Utc::now(), 60, None)
+                    .expect("claim attempt 2")
+                    .expect("attempt 2 ready");
+                assert_eq!(attempt2.attempts(), 2);
+                match &self.failure {
+                    Some(failure) => Err(failure.clone()),
+                    None => Ok(()),
+                }
+            }
+        }
+
+        let handler = Arc::new(TakeoverHandler {
+            failure: failure_mode,
+        });
+        let worker = Worker::new(queue.clone(), registry_with(handler));
+        let returned = worker
+            .process_job(&attempt1, Utc::now())
+            .expect("worker resolves against authoritative db");
+        assert_eq!(returned.status(), JobStatus::Running);
+        assert_eq!(returned.attempts(), 2);
+
+        let stored = queue.get(job.id()).expect("read job");
+        assert_eq!(stored.status(), JobStatus::Running);
+        assert_eq!(stored.attempts(), 2);
+    }
+}
+
+#[test]
+fn pool_heartbeat_renews_active_job_leases_past_short_lease_window() {
+    let (_dir, _db, queue) = fixture();
+    let job = enqueue(&queue, "long-running-heartbeat", 2);
+
+    struct SlowHandler {
+        calls: AtomicUsize,
+        duration: Duration,
+    }
+    impl JobHandler for SlowHandler {
+        fn job_type(&self) -> JobType {
+            JOB_TYPE
+        }
+        fn execute(&self, _job: &Job, _queue: &JobQueue) -> JobResult {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(self.duration);
+            Ok(())
+        }
+    }
+
+    let handler = Arc::new(SlowHandler {
+        calls: AtomicUsize::new(0),
+        duration: Duration::from_millis(1500),
+    });
+    let mut pool = WorkerPool::new(
+        queue.clone(),
+        registry_with(Arc::clone(&handler)),
+        WorkerPoolConfig::new(2)
+            .with_lease_seconds(1)
+            .with_poll_interval(Duration::from_millis(20)),
+    )
+    .expect("pool config");
+    pool.start().expect("start pool");
+
+    let settled = wait_for_status(&queue, job.id(), &[JobStatus::Succeeded, JobStatus::Failed]);
+    pool.stop().expect("stop pool");
+
+    assert_eq!(settled.status(), JobStatus::Succeeded);
+    assert_eq!(
+        settled.attempts(),
+        1,
+        "heartbeat must keep the lease alive so the second worker never reclaims it"
+    );
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+}

@@ -12,10 +12,13 @@
 //! * the model text is never parsed as JSON: a reply without a tool call is a
 //!   retryable `invalid_json`, even when the text would be a valid object;
 //! * exactly one tool call with that exact name is accepted; more calls or a
-//!   different name are `validation_error` with `details.field = "tool_calls"`;
-//! * only the call's `arguments` object reaches the existing validation
-//!   (structure/limit checks, relative-path sanitisation, `redact_sensitive`)
-//!   and then the revision/attempt-guarded write;
+//!   different name, as well as strict closed-schema validation errors on its
+//!   five required camelCase fields, trigger sanitized assistant/tool
+//!   correction feedback up to two retries in the same job attempt before a
+//!   fatal `validation_error`;
+//! * only the call's `arguments` object reaches strict validation
+//!   (closed schema checks, limit caps, relative-path sanitisation,
+//!   `redact_sensitive`) and then the revision/attempt-guarded write;
 //! * model text and arguments never enter a log line, a stage result or an
 //!   error message;
 //! * cloud policy, the secret-item rejection, the absent `root_path` and the
@@ -31,10 +34,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contracts::{
-    PipelineOptionKind, PipelineSettingValue, PipelineStage, StageContext, StageDefinition,
-    StageFailure, StageOutcome,
+    PipelineOptionKind, PipelineSettingValue, PipelineStage, PipelineStageRun,
+    StageCheckpointPolicy, StageContext, StageDefinition, StageFailure, StageOutcome,
 };
 use crate::registry::option;
+use crate::runner::checkpoint_hash;
 
 /// Stable stage identifier.
 pub const FOLDER_SYNTHESIS_STAGE_ID: &str = "folder_synthesis";
@@ -54,6 +58,7 @@ const MAX_PATH_CHARS: usize = 260;
 const MAX_STRUCTURE_NOTES: usize = 10;
 const MAX_KEY_FINDINGS: usize = 8;
 const MAX_RECOMMENDED_FILES: usize = 8;
+const MAX_VALIDATION_RETRIES: u32 = 2;
 
 const REASON_NOT_A_FOLDER: &str = "not_a_folder";
 const REASON_NO_SNAPSHOT: &str = "no_folder_snapshot";
@@ -144,6 +149,91 @@ impl Default for FolderSynthesisStage {
 impl PipelineStage for FolderSynthesisStage {
     fn definition(&self) -> &StageDefinition {
         &self.definition
+    }
+
+    fn checkpoint_policy(&self, context: &StageContext<'_>) -> StageCheckpointPolicy {
+        let Some(item_id) = context.job.item_id() else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        if context.job.job_type() != JobType::ProcessPipeline {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+        let Some(provider) = context.provider.as_ref().filter(|p| p.available()) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let Ok((Some(item), Some(snapshot))) = context.db.read(|conn| {
+            let item = repositories::get_item(conn, item_id, false)?;
+            let snapshot = folders::latest_snapshot_for_item(conn, item_id)?;
+            Ok((item, snapshot))
+        }) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        if item.security_level() == SecurityLevel::Secret
+            || item.primary_type() != ItemType::Folder
+            || item.current_revision() != context.input_revision
+        {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+        let allow_cloud = matches!(
+            context.settings.options.get("allow_cloud"),
+            Some(PipelineSettingValue::Bool(true))
+        );
+        if context.remote_provider
+            && !(allow_cloud && item.cloud_policy() == CloudPolicy::CloudAllowed)
+        {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+
+        let Ok(config_hash) = checkpoint_hash(&serde_json::json!({
+            "options": &context.settings.options,
+            "remote_provider": context.remote_provider,
+            "provider_id": provider.provider_id(),
+            "model": provider.model(),
+        })) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let Ok(input_hash) = checkpoint_hash(&serde_json::json!({
+            "item_id": item.id().to_string(),
+            "revision": item.current_revision(),
+            "cloud_policy": item.cloud_policy().as_str(),
+            "snapshot_id": snapshot.id,
+            "snapshot_revision": snapshot.revision,
+            "fingerprint": snapshot.fingerprint,
+            "total_files": snapshot.total_files,
+            "total_dirs": snapshot.total_dirs,
+        })) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        StageCheckpointPolicy::Reusable {
+            stage_version: 1,
+            config_hash,
+            input_hash,
+        }
+    }
+
+    fn can_reuse_checkpoint(
+        &self,
+        context: &StageContext<'_>,
+        prior: &PipelineStageRun,
+    ) -> Result<bool> {
+        if prior.result.get("input_revision").and_then(Value::as_u64)
+            != Some(u64::from(context.input_revision))
+        {
+            return Ok(false);
+        }
+        let Some(item_id) = context.job.item_id() else {
+            return Ok(false);
+        };
+        context.db.read(|conn| {
+            let Some(snapshot) = folders::latest_snapshot_for_item(conn, item_id)? else {
+                return Ok(false);
+            };
+            Ok(snapshot.revision == context.input_revision
+                && snapshot
+                    .analysis_json
+                    .as_deref()
+                    .is_some_and(|raw| !raw.trim().is_empty()))
+        })
     }
 
     fn execute(
@@ -251,45 +341,64 @@ impl PipelineStage for FolderSynthesisStage {
             .map(|doc| bounded_chars(doc.canonical_text(), MAX_ARCHIVE_CHARS))
             .unwrap_or_default();
 
-        let messages = build_messages(item.title(), &snapshot, &archive);
+        let mut messages = build_messages(item.title(), &snapshot, &archive);
         let tool = folder_analysis_tool();
-        let reply = match provider.chat_with_required_tool(&messages, &tool) {
-            Ok(reply) => reply,
-            Err(error) => {
-                let data = provider_error_data(provider.as_ref(), &error);
-                context.log(
-                    "warning",
-                    "folder_synthesis_provider_error",
-                    "the folder synthesis model call failed",
-                    data,
-                );
-                return Err(StageFailure::retryable(IwError::new(
-                    error.code(),
-                    "the folder synthesis model call failed",
-                )));
-            }
-        };
+        let mut validation_retries = 0u32;
+        let draft = loop {
+            let reply = match provider.chat_with_required_tool(&messages, &tool) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    let data = provider_error_data(provider.as_ref(), &error);
+                    context.log(
+                        "warning",
+                        "folder_synthesis_provider_error",
+                        "the folder synthesis model call failed",
+                        data,
+                    );
+                    return Err(StageFailure::retryable(IwError::new(
+                        error.code(),
+                        "the folder synthesis model call failed",
+                    )));
+                }
+            };
 
-        // The model text is never parsed: only the single submission tool call
-        // is accepted, and only its `arguments` object is validated below.
-        let arguments = match submission_arguments(&reply) {
-            Ok(arguments) => arguments,
-            Err(error) => {
-                log_invalid_output(context, provider.as_ref(), &error);
-                return Err(match error.code() {
-                    ErrorCode::InvalidJson => StageFailure::retryable(error),
-                    _ => StageFailure::fatal(error),
-                });
-            }
-        };
-        let draft = match validate_analysis(&arguments) {
-            Ok(draft) => draft,
-            Err(error) => {
-                log_invalid_output(context, provider.as_ref(), &error);
-                return Err(match error.code() {
-                    ErrorCode::InvalidJson => StageFailure::retryable(error),
-                    _ => StageFailure::fatal(error),
-                });
+            // The model text is never parsed: only the single submission tool call
+            // is accepted, and only its `arguments` object is validated strictly.
+            let validation = submission_arguments(&reply).and_then(|args| validate_analysis(&args));
+            match validation {
+                Ok(draft) => break draft,
+                Err(error) => {
+                    if error.code() == ErrorCode::ValidationError
+                        && validation_retries < MAX_VALIDATION_RETRIES
+                    {
+                        validation_retries += 1;
+                        let mut data = provider_data(provider.as_ref());
+                        data.insert("retry".to_owned(), Value::from(validation_retries));
+                        data.insert(
+                            "error_code".to_owned(),
+                            Value::String(error.code().as_str().to_owned()),
+                        );
+                        context.log(
+                            "warning",
+                            "folder_synthesis_validation_retry",
+                            "folder synthesis returned a validation error to the model",
+                            data,
+                        );
+                        crate::model_json::append_tool_feedback(
+                            &mut messages,
+                            reply.text.as_deref(),
+                            &reply.tool_calls,
+                            &error,
+                            "Correct the folder analysis to match the submit_folder_analysis schema and call submit_folder_analysis again.",
+                        );
+                        continue;
+                    }
+                    log_invalid_output(context, provider.as_ref(), &error);
+                    return Err(match error.code() {
+                        ErrorCode::InvalidJson => StageFailure::retryable(error),
+                        _ => StageFailure::fatal(error),
+                    });
+                }
             }
         };
 
@@ -353,6 +462,10 @@ impl PipelineStage for FolderSynthesisStage {
                 data.insert(
                     "recommended_file_count".to_owned(),
                     Value::from(draft.recommended_files.len()),
+                );
+                data.insert(
+                    "validation_retries".to_owned(),
+                    Value::from(validation_retries),
                 );
                 data.insert("input_revision".to_owned(), Value::from(input_revision));
                 context.log(
@@ -636,102 +749,115 @@ fn submission_arguments(reply: &ChatReply) -> Result<JsonMap> {
     Ok(call.arguments.clone())
 }
 
-/// Validate one submission object without echoing its content.
-///
-/// This is the unchanged structural/semantic contract of the former text
-/// protocol: bounded and redacted strings, relative paths only, order-preserving
-/// caps. Only the carrier changed (tool arguments instead of reply text).
+/// Validate one submission object strictly against the closed `folder_analysis_tool` schema
+/// without echoing untrusted model text.
 fn validate_analysis(obj: &JsonMap) -> Result<FolderSynthesisDraft> {
-    let overview = obj
-        .get("overview")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| redact_sensitive(s, MAX_OVERVIEW_CHARS))
-        .ok_or_else(|| IwError::validation("overview", "overview must be a non-empty string"))?;
-
-    let purpose = obj
-        .get("purpose")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| redact_sensitive(s, MAX_PURPOSE_CHARS))
-        .unwrap_or_else(|| overview.clone());
-
-    let mut structure_notes = Vec::new();
-    if let Some(arr) = obj
-        .get("structureNotes")
-        .or_else(|| obj.get("structure_notes"))
-        .and_then(Value::as_array)
-    {
-        for item in arr.iter().take(MAX_STRUCTURE_NOTES) {
-            let Some(map) = item.as_object() else {
-                continue;
-            };
-            let Some(path) = map
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(sanitize_relative_path)
-            else {
-                continue;
-            };
-            let Some(role) = map
-                .get("role")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            structure_notes.push(SynthesisStructureNote {
-                path,
-                role: redact_sensitive(role, MAX_ROLE_CHARS),
-            });
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "overview" | "purpose" | "structureNotes" | "keyFindings" | "recommendedFiles"
+        ) {
+            return Err(IwError::validation(
+                "additionalProperties",
+                "unexpected field in folder analysis submission",
+            ));
         }
     }
 
-    let mut key_findings = Vec::new();
-    if let Some(arr) = obj
-        .get("keyFindings")
-        .or_else(|| obj.get("key_findings"))
+    let overview = required_string_field(obj, "overview", MAX_OVERVIEW_CHARS)?;
+    let purpose = required_string_field(obj, "purpose", MAX_PURPOSE_CHARS)?;
+
+    let structure_arr = obj
+        .get("structureNotes")
         .and_then(Value::as_array)
-    {
-        for item in arr.iter().take(MAX_KEY_FINDINGS) {
-            if let Some(text) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                key_findings.push(redact_sensitive(text, MAX_FINDING_CHARS));
+        .ok_or_else(|| IwError::validation("structureNotes", "structureNotes must be an array"))?;
+    let mut structure_notes = Vec::new();
+    for item in structure_arr {
+        let map = item.as_object().ok_or_else(|| {
+            IwError::validation(
+                "structureNotes",
+                "each structureNotes item must be an object",
+            )
+        })?;
+        for key in map.keys() {
+            if !matches!(key.as_str(), "path" | "role") {
+                return Err(IwError::validation(
+                    "structureNotes",
+                    "unexpected field inside structureNotes item",
+                ));
+            }
+        }
+        let raw_path = required_string_raw(map, "path", "structureNotes.path")?;
+        let role = required_string_field(map, "role", MAX_ROLE_CHARS)?;
+        if let Some(path) = sanitize_relative_path(raw_path) {
+            if structure_notes.len() < MAX_STRUCTURE_NOTES {
+                structure_notes.push(SynthesisStructureNote { path, role });
             }
         }
     }
 
-    let mut recommended_files = Vec::new();
-    if let Some(arr) = obj
-        .get("recommendedFiles")
-        .or_else(|| obj.get("recommended_files"))
+    let findings_arr = obj
+        .get("keyFindings")
         .and_then(Value::as_array)
-    {
-        for item in arr.iter().take(MAX_RECOMMENDED_FILES) {
-            let Some(map) = item.as_object() else {
-                continue;
-            };
-            let Some(path) = map
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(sanitize_relative_path)
-            else {
-                continue;
-            };
-            let Some(reason) = map
-                .get("reason")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            recommended_files.push(SynthesisRecommendedFile {
-                path,
-                reason: redact_sensitive(reason, MAX_ROLE_CHARS),
-            });
+        .ok_or_else(|| IwError::validation("keyFindings", "keyFindings must be an array"))?;
+    let mut key_findings = Vec::new();
+    for item in findings_arr {
+        let raw = item.as_str().ok_or_else(|| {
+            IwError::validation("keyFindings", "each keyFindings item must be a string")
+        })?;
+        if raw.contains('\0') {
+            return Err(IwError::validation(
+                "keyFindings",
+                "keyFindings items must not contain NUL bytes",
+            ));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(IwError::validation(
+                "keyFindings",
+                "keyFindings items must be non-empty strings",
+            ));
+        }
+        let safe = redact_sensitive(trimmed, MAX_FINDING_CHARS);
+        if safe.is_empty() {
+            return Err(IwError::validation(
+                "keyFindings",
+                "keyFindings items must remain non-empty after sanitization",
+            ));
+        }
+        if key_findings.len() < MAX_KEY_FINDINGS {
+            key_findings.push(safe);
+        }
+    }
+
+    let recommended_arr = obj
+        .get("recommendedFiles")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            IwError::validation("recommendedFiles", "recommendedFiles must be an array")
+        })?;
+    let mut recommended_files = Vec::new();
+    for item in recommended_arr {
+        let map = item.as_object().ok_or_else(|| {
+            IwError::validation(
+                "recommendedFiles",
+                "each recommendedFiles item must be an object",
+            )
+        })?;
+        for key in map.keys() {
+            if !matches!(key.as_str(), "path" | "reason") {
+                return Err(IwError::validation(
+                    "recommendedFiles",
+                    "unexpected field inside recommendedFiles item",
+                ));
+            }
+        }
+        let raw_path = required_string_raw(map, "path", "recommendedFiles.path")?;
+        let reason = required_string_field(map, "reason", MAX_ROLE_CHARS)?;
+        if let Some(path) = sanitize_relative_path(raw_path) {
+            if recommended_files.len() < MAX_RECOMMENDED_FILES {
+                recommended_files.push(SynthesisRecommendedFile { path, reason });
+            }
         }
     }
 
@@ -742,6 +868,38 @@ fn validate_analysis(obj: &JsonMap) -> Result<FolderSynthesisDraft> {
         key_findings,
         recommended_files,
     })
+}
+
+fn required_string_raw<'a>(map: &'a JsonMap, key: &str, field: &str) -> Result<&'a str> {
+    let raw = map
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| IwError::validation(field, format!("{field} must be a non-empty string")))?;
+    if raw.contains('\0') {
+        return Err(IwError::validation(
+            field,
+            format!("{field} must not contain NUL bytes"),
+        ));
+    }
+    if raw.trim().is_empty() {
+        return Err(IwError::validation(
+            field,
+            format!("{field} must be a non-empty string"),
+        ));
+    }
+    Ok(raw.trim())
+}
+
+fn required_string_field(map: &JsonMap, key: &str, max_chars: usize) -> Result<String> {
+    let raw = required_string_raw(map, key, key)?;
+    let redacted = redact_sensitive(raw, max_chars);
+    if redacted.is_empty() {
+        return Err(IwError::validation(
+            key,
+            format!("{key} must remain non-empty after sanitization"),
+        ));
+    }
+    Ok(redacted)
 }
 
 #[cfg(test)]
@@ -764,7 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_analysis_accepts_camel_or_snake_case_and_strips_unsafe_paths() {
+    fn validate_analysis_accepts_strict_camel_case_and_strips_unsafe_paths() {
         let draft = validate_analysis(&arguments(serde_json::json!({
             "overview": "这是一个 Rust 与 React 桌面应用代码库。",
             "purpose": "本地知识管理桌面端开发",
@@ -774,7 +932,7 @@ mod tests {
                 { "path": "../escape", "role": "should be stripped" }
             ],
             "keyFindings": ["单 SQLite 持久化", "支持 FTS5 与向量混合检索"],
-            "recommended_files": [
+            "recommendedFiles": [
                 { "path": "README.md", "reason": "项目入口说明" }
             ]
         })))
@@ -785,6 +943,113 @@ mod tests {
         assert_eq!(draft.key_findings.len(), 2);
         assert_eq!(draft.recommended_files.len(), 1);
         assert_eq!(draft.recommended_files[0].path, "README.md");
+    }
+
+    #[test]
+    fn validate_analysis_rejects_missing_unknown_or_malformed_fields() {
+        let base = || {
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [{"path": "src/", "role": "源码"}],
+                "keyFindings": ["发现一"],
+                "recommendedFiles": [{"path": "README.md", "reason": "入口"}]
+            })
+        };
+
+        for required_key in [
+            "overview",
+            "purpose",
+            "structureNotes",
+            "keyFindings",
+            "recommendedFiles",
+        ] {
+            let mut value = base();
+            value.as_object_mut().unwrap().remove(required_key);
+            let err = validate_analysis(value.as_object().unwrap())
+                .expect_err("missing required key must fail");
+            assert_eq!(err.code(), ErrorCode::ValidationError, "{required_key}");
+        }
+
+        for extra_key in [
+            "extra",
+            "structure_notes",
+            "key_findings",
+            "recommended_files",
+        ] {
+            let mut value = base();
+            value
+                .as_object_mut()
+                .unwrap()
+                .insert(extra_key.to_owned(), serde_json::json!([]));
+            let err = validate_analysis(value.as_object().unwrap())
+                .expect_err("unknown or snake_case key must fail");
+            assert_eq!(err.code(), ErrorCode::ValidationError, "{extra_key}");
+        }
+
+        let bad_cases = [
+            serde_json::json!({
+                "overview": "概览\0污染",
+                "purpose": "用途",
+                "structureNotes": [],
+                "keyFindings": [],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "  ",
+                "structureNotes": [],
+                "keyFindings": [],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": "wrong",
+                "keyFindings": [],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [{"path": "src/", "role": "源码", "extra": 1}],
+                "keyFindings": [],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [{"path": "src/"}],
+                "keyFindings": [],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [],
+                "keyFindings": [123],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [],
+                "keyFindings": ["  "],
+                "recommendedFiles": []
+            }),
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [],
+                "keyFindings": [],
+                "recommendedFiles": [{"path": "README.md", "reason": "入口", "extra": true}]
+            }),
+        ];
+        for (idx, bad) in bad_cases.iter().enumerate() {
+            let err = validate_analysis(bad.as_object().unwrap())
+                .expect_err("malformed payload must fail");
+            assert_eq!(err.code(), ErrorCode::ValidationError, "case {idx}");
+        }
     }
 
     #[test]

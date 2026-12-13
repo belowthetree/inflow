@@ -29,7 +29,7 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 ### 本地向量与 handler
 
 - `HashingEmbedding` 默认 `local_hashing/hashing-v2-384`，16–8192 维；词元 casefold、CJK 单字 0.5/重叠二元 1.0、BLAKE2b-64 定位/符号与 1+ln(count) 权重，f64 L2 归一后 f32 输出。固定维度/有限值，单文本 32000 字、单次 1024 条；零特征输出零向量。与 Python 参考向量和 CJK/混合 token 相似度在 1e-6 内一致。
-- `EmbedHandler` 只按 job item/revision 处理当前 document/chunks。`ensure_current` 后用 `index_item_with_guard` 增量写入，guard 在活动代际复核后、delete/insert 前同事务重读 job running 与 item revision；取消 Skip 零写，stale revision 回滚并 fatal，Worker 不覆盖取消。
+- `EmbedHandler` 只按 job item/revision 处理当前 document/chunks。`ensure_current` 后用 `index_item_with_guard` 增量写入，guard 在活动代际复核后、delete/insert 前同事务重读 job `running` 状态与 `attempts == expected_attempts` 以及 item `revision`；取消或被后续 attempt 接管 Skip/中止零写，stale revision 回滚并 fatal，Worker 不覆盖后续 attempt。
 - 删除/secret/无当前文档或 chunks 为幂等成功；provider 不可用/临时模型网络/I/O/存储/internal 与代际竞争可重试，非法输入、revision/维度/永久索引错误 fatal。core 已同时注册 parse/embed；首次 ensure 可能同步重建。
 
 ### 内置 ONNX 向量模型（应用内推理）
@@ -103,13 +103,15 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 测试
 
-- 内联 **29**；embeddings 15、embed_handler 9、hybrid 25、settings 64、HTTP 15、remote_embeddings 23、chat 28、chat_stream 18、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`inflow-rag` 合计 **253 passed / 0 failed / 0 ignored**。新增思考强度旧 payload 默认/五档往返与非法值、merge/v1 迁移、OpenAI/Ollama 非流式与流式请求方言、连接测试档位覆盖。
+- 内联 **29**；embeddings 15、embed_handler 10、hybrid 25、settings 65、HTTP 15、remote_embeddings 23、chat 29、chat_stream 18、answer 25、`gpu_embedding` 2（默认按环境条件跳过）。`inflow-rag` 合计 **256 passed / 0 failed / 0 ignored**。新增思考强度旧 payload 默认/五档往返与非法值、merge/v1 迁移、OpenAI/Ollama 非流式与流式请求方言、连接测试档位覆盖，以及 `EmbedHandler` 租约被后续 attempt 接管拒绝写入测试。
 - 本轮新增（T5.3a）：`tests/settings.rs` 5 项——`memory_demand_settings_default_to_off_and_round_trip`（默认 0.0/5、`to_dict`、往返）、`a_stored_payload_without_the_memory_demand_keys_decodes_to_the_off_defaults`、`merge_accepts_and_applies_the_memory_demand_keys`、`memory_demand_settings_accept_the_boundaries`（0.0/1.0 与 1/20）、`memory_demand_settings_reject_out_of_range_and_wrong_typed_values`（越界 / 类型错 / `normalize` 拒绝 NaN±∞）；`defaults_are_offline_local_hashing_and_match_the_python_shape` 的完整 payload 断言补两个新键。
 - 本轮新增：`builtin::provider::shared_provider_separates_devices`（设备进入缓存键、未加载时 `active=None`）、`tests/settings.rs::embedding_device_defaults_to_auto_and_round_trips`（默认 auto、显式 cpu、merge 保留/切换、非法值不回声）、`tests/gpu_embedding.rs` 2 项（父进程 staging 新版 DirectML 后重执行子进程；子进程断言 `active=gpu`、`detail=None` 并打印批量耗时）。
 - 真实 GPU 验证（`INFOWORLD_GPU_TEST=1` + `INFOWORLD_GPU_MODEL_DIR`，debug 构建，RTX 5070 Ti，DirectML 1.15.4）：bge-m3 int8 8 条文本 **8.5–8.8 ms/text**；同机 CPU 基线条目约 **20.1 ms/text**（临时 spike）。System32 的 DirectML 1.8 场景实测进入 CPU 回退并记录 `active=cpu` + 原因。
 - 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-13（`EmbedHandler` 任务代数守卫）：`EmbedHandler` 的提交事务守卫补充校验 `current.attempts() == expected_attempts`，阻止租约到期被新 attempt 接管后的旧 `embed_document` 执行者写入过期分块或条目向量，并补充 `tests/embed_handler.rs` 租约接管回归用例。涉及 `crates/inflow-rag/src/embed_handler.rs`、`crates/inflow-rag/tests/embed_handler.rs`；验证：`cargo test -p inflow-rag` **256 passed / 0 failed**。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-rag` 改为 `inflow-rag`（包名、lib 名 `inflow_rag`、目录名与全部引用）。涉及 `crates/inflow-rag/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 

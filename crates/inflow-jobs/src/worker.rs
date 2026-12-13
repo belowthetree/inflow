@@ -42,6 +42,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use inflow_domain::enums::{JobStatus, JobType};
+use inflow_domain::ids::JobId;
 use inflow_domain::{ErrorCode, IwError, Result};
 
 use crate::locks::ProcessLock;
@@ -304,11 +305,14 @@ impl HandlerRegistry {
 /// of them, and tests/CLI can call [`Worker::process_next`] directly. All ledger
 /// state lives in the queue, so a worker instance itself is stateless apart from
 /// the shared handler registry.
+type ActiveJobList = Arc<Mutex<Vec<(JobId, u32)>>>;
+
 #[derive(Clone)]
 pub struct Worker {
     queue: JobQueue,
     handlers: HandlerRegistry,
     hook: Option<Arc<dyn JobExecutionHook>>,
+    active_jobs: Option<ActiveJobList>,
 }
 
 impl Worker {
@@ -318,6 +322,7 @@ impl Worker {
             queue,
             handlers,
             hook: None,
+            active_jobs: None,
         }
     }
 
@@ -325,6 +330,11 @@ impl Worker {
     #[must_use]
     pub fn with_hook(mut self, hook: Arc<dyn JobExecutionHook>) -> Self {
         self.hook = Some(hook);
+        self
+    }
+
+    fn with_active_jobs(mut self, active_jobs: ActiveJobList) -> Self {
+        self.active_jobs = Some(active_jobs);
         self
     }
 
@@ -366,7 +376,7 @@ impl Worker {
         let Some(current) = self.queue.find(job.id())? else {
             return Err(IwError::job_not_found(job.id()));
         };
-        if current.status() != JobStatus::Running {
+        if current.status() != JobStatus::Running || current.attempts() != job.attempts() {
             return Ok(current);
         }
 
@@ -374,17 +384,27 @@ impl Worker {
             return self.record_failure(&current, Self::missing_handler_failure(&current), now);
         };
 
+        let _active_guard = ActiveJobGuard::enter(
+            self.active_jobs.as_ref().map(Arc::clone),
+            (current.id(), current.attempts()),
+        );
         let _qos_guard = self
             .hook
             .as_deref()
             .and_then(|hook| hook.before_job(&current));
         let outcome = catch_unwind(AssertUnwindSafe(|| handler.execute(&current, &self.queue)));
         drop(_qos_guard);
+        drop(_active_guard);
         let final_job = match outcome {
-            Ok(Ok(())) => match self.queue.succeed(current.id(), 100, now) {
-                Ok(job) => Ok(job),
-                Err(error) => self.settled_or_error(error, current.id()),
-            },
+            Ok(Ok(())) => {
+                match self
+                    .queue
+                    .succeed_for_attempt(current.id(), current.attempts(), 100, now)
+                {
+                    Ok(job) => Ok(job),
+                    Err(error) => self.settled_or_error(error, current.id()),
+                }
+            }
             Ok(Err(failure)) => self.record_failure(&current, failure, now),
             Err(_) => {
                 // The payload is deliberately discarded: it can contain
@@ -439,8 +459,9 @@ impl Worker {
     }
 
     fn record_failure(&self, job: &Job, failure: JobFailure, now: DateTime<Utc>) -> Result<Job> {
-        match self.queue.fail(
+        match self.queue.fail_for_attempt(
             job.id(),
+            job.attempts(),
             failure.error.code().as_str(),
             Some(failure.error.message()),
             failure.retryable,
@@ -686,9 +707,11 @@ impl WorkerPool {
         let wakeup = self.wakeup.clone();
         let worker_count = usize::try_from(self.config.worker_count)
             .map_err(|_| IwError::internal("worker_count is out of range"))?;
+        let active_jobs: ActiveJobList = Arc::new(Mutex::new(Vec::new()));
         let mut workers = Vec::with_capacity(worker_count);
         for index in 0..worker_count {
-            let mut worker = Worker::new(self.queue.clone(), self.handlers.clone());
+            let mut worker = Worker::new(self.queue.clone(), self.handlers.clone())
+                .with_active_jobs(Arc::clone(&active_jobs));
             if let Some(ref hook) = self.hook {
                 worker = worker.with_hook(Arc::clone(hook));
             }
@@ -725,6 +748,8 @@ impl WorkerPool {
         }
 
         let heartbeat_lock = Arc::clone(&lock);
+        let heartbeat_queue = self.queue.clone();
+        let heartbeat_active_jobs = Arc::clone(&active_jobs);
         let heartbeat_wakeup = wakeup.clone();
         let heartbeat_interval = self.heartbeat_interval();
         let heartbeat_lease_seconds = self.config.lease_seconds;
@@ -733,6 +758,8 @@ impl WorkerPool {
             .spawn(move || {
                 heartbeat_loop(
                     heartbeat_lock,
+                    heartbeat_queue,
+                    heartbeat_active_jobs,
                     heartbeat_wakeup,
                     heartbeat_lease_seconds,
                     heartbeat_interval,
@@ -908,9 +935,12 @@ fn compute_idle_sleep(
     }
 }
 
-/// Renew the process lock every `interval`; a failed renewal stops the pool.
+/// Renew the process lock and active running job leases every `interval`;
+/// a failed lock renewal stops the pool.
 fn heartbeat_loop(
     lock: Arc<Mutex<ProcessLock>>,
+    queue: JobQueue,
+    active_jobs: ActiveJobList,
     wakeup: WorkerWakeup,
     lease_seconds: u32,
     interval: Duration,
@@ -923,10 +953,54 @@ fn heartbeat_loop(
             guard.renew(Utc::now(), lease_seconds)
         }));
         match outcome {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => {
+                let snapshot: Vec<(JobId, u32)> = active_jobs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                for (job_id, attempts) in snapshot {
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        let _ = queue.renew_lease_for_attempt(
+                            job_id,
+                            attempts,
+                            lease_seconds,
+                            Utc::now(),
+                        );
+                    }));
+                }
+            }
             Ok(Err(_)) | Err(_) => {
                 wakeup.request_stop();
                 break;
+            }
+        }
+    }
+}
+
+struct ActiveJobGuard {
+    active_jobs: Option<ActiveJobList>,
+    entry: (JobId, u32),
+}
+
+impl ActiveJobGuard {
+    fn enter(active_jobs: Option<ActiveJobList>, entry: (JobId, u32)) -> Self {
+        if let Some(ref list) = active_jobs {
+            list.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(entry);
+        }
+        Self { active_jobs, entry }
+    }
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        if let Some(ref list) = self.active_jobs {
+            let mut guard = list
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(pos) = guard.iter().position(|item| *item == self.entry) {
+                guard.swap_remove(pos);
             }
         }
     }

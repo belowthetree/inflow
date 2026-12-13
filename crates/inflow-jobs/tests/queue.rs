@@ -2178,3 +2178,78 @@ fn clear_all_deletes_every_status_and_persists_zero_counts() {
         JobCounts::default()
     );
 }
+
+#[test]
+fn attempt_guarded_transitions_reject_stale_attempts_without_mutating_newer_attempt() {
+    let (_dir, db, queue) = fixture();
+    let item = seed_item(&db, 1);
+    let job = enqueue_parse(&queue, item.id(), "attempt-guard", 0, 3, at(0));
+
+    let attempt1 = claim(&queue, at(0), 10);
+    assert_eq!(attempt1.attempts(), 1);
+    // Lease expires and attempt 2 takes over.
+    assert_eq!(queue.reclaim_expired_leases(at(10)).expect("reclaim"), 1);
+    let attempt2 = claim(&queue, at(10), 60);
+    assert_eq!(attempt2.attempts(), 2);
+    assert_eq!(attempt2.lease_expires_at(), Some(at(70)));
+
+    for err in [
+        expect_state_error(
+            queue.renew_lease_for_attempt(job.id(), 1, 120, at(11)),
+            "running",
+            "running",
+        ),
+        expect_state_error(
+            queue.update_progress_for_attempt(job.id(), 1, 90, at(11)),
+            "running",
+            "running",
+        ),
+        expect_state_error(
+            queue.succeed_for_attempt(job.id(), 1, 100, at(11)),
+            "running",
+            "succeeded",
+        ),
+        expect_state_error(
+            queue.fail_for_attempt(job.id(), 1, "fatal", Some("stale"), false, at(11), None),
+            "running",
+            "failed",
+        ),
+    ] {
+        assert_eq!(err.details()["expected_attempts"], 1);
+        assert_eq!(err.details()["actual_attempts"], 2);
+    }
+
+    // Attempt 2 remains untouched.
+    let current = queue.get(job.id()).expect("get job");
+    assert_eq!(current.status(), JobStatus::Running);
+    assert_eq!(current.attempts(), 2);
+    assert_eq!(current.progress(), 0);
+    assert_eq!(current.lease_expires_at(), Some(at(70)));
+
+    // Current attempt transitions work normally.
+    let progressed = queue
+        .update_progress_for_attempt(job.id(), 2, 50, at(12))
+        .expect("progress for attempt 2");
+    assert_eq!(progressed.progress(), 50);
+    let renewed = queue
+        .renew_lease_for_attempt(job.id(), 2, 120, at(12))
+        .expect("renew for attempt 2");
+    assert_eq!(renewed.lease_expires_at(), Some(at(132)));
+    let done = queue
+        .succeed_for_attempt(job.id(), 2, 100, at(13))
+        .expect("succeed for attempt 2");
+    assert_eq!(done.status(), JobStatus::Succeeded);
+    // Idempotent for the matching attempt, still rejects stale attempt 1.
+    assert_eq!(
+        queue
+            .succeed_for_attempt(job.id(), 2, 100, at(14))
+            .expect("idempotent succeed")
+            .status(),
+        JobStatus::Succeeded
+    );
+    expect_state_error(
+        queue.succeed_for_attempt(job.id(), 1, 100, at(14)),
+        "succeeded",
+        "succeeded",
+    );
+}

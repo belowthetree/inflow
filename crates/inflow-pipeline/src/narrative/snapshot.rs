@@ -18,6 +18,7 @@ struct SnapshotEnvelope {
     input_revision: u32,
     components: Vec<SnapshotComponent>,
     blocked_affected_item_ids: Vec<String>,
+    withheld_item_ids: Vec<String>,
     excluded_affected_item_ids: Vec<String>,
 }
 
@@ -66,6 +67,7 @@ pub(super) fn snapshot_hash(
     input_revision: u32,
     components: &[PlannedComponent],
     blocked_affected: &BTreeSet<ItemId>,
+    withheld_item_ids: &BTreeSet<ItemId>,
     excluded_affected: &BTreeSet<ItemId>,
 ) -> Result<String> {
     let mut snapshot_components = Vec::with_capacity(components.len());
@@ -126,6 +128,7 @@ pub(super) fn snapshot_hash(
         input_revision,
         components: snapshot_components,
         blocked_affected_item_ids: blocked_affected.iter().map(ToString::to_string).collect(),
+        withheld_item_ids: withheld_item_ids.iter().map(ToString::to_string).collect(),
         excluded_affected_item_ids: excluded_affected.iter().map(ToString::to_string).collect(),
     };
     let encoded = serde_json::to_vec(&snapshot).map_err(|error| {

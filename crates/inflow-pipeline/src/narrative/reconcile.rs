@@ -91,15 +91,18 @@ pub(super) fn reconcile(
     proposals: &[Vec<Proposal>],
 ) -> Result<NarrativeReport> {
     let now = utc_now();
-    let blocked_strings: BTreeSet<String> = plan
+    let mut withheld_strings: BTreeSet<String> = plan
         .blocked_affected
         .iter()
         .map(ToString::to_string)
         .collect();
+    withheld_strings.extend(plan.withheld_item_ids.iter().map(ToString::to_string));
     let clean_strings: BTreeSet<String> = plan
         .affected
         .iter()
-        .filter(|item_id| !plan.blocked_affected.contains(item_id))
+        .filter(|item_id| {
+            !plan.blocked_affected.contains(item_id) && !plan.withheld_item_ids.contains(item_id)
+        })
         .map(ToString::to_string)
         .collect();
 
@@ -112,7 +115,7 @@ pub(super) fn reconcile(
 
     for component_proposals in proposals {
         for proposal in component_proposals {
-            match select_match(&narratives, &matched, proposal, &blocked_strings) {
+            match select_match(&narratives, &matched, proposal, &withheld_strings) {
                 Some(index) => {
                     matched.insert(index);
                     let updated = updated_narrative(&narratives[index], proposal, now);
@@ -141,10 +144,11 @@ pub(super) fn reconcile(
         if narrative
             .item_ids
             .iter()
-            .any(|item_id| blocked_strings.contains(item_id))
+            .any(|item_id| withheld_strings.contains(item_id))
         {
-            // This narrative overlaps a component that could not be offered to
-            // the model (cloud filtering). Preserve every member; only mark it.
+            // This narrative overlaps a member that was withheld from the model
+            // (cloud filtering or max_items truncation). Preserve every member;
+            // only mark it stale.
             if narrative.status != STATUS_STALE {
                 store::set_narrative_status(transaction, &narrative.id, STATUS_STALE, now)?;
                 let mut staled = narrative.clone();
@@ -192,11 +196,12 @@ pub(super) fn reconcile(
 /// the largest member intersection wins, with the narrative id as a stable
 /// tie-break. An empty intersection is never a match.
 ///
-/// A narrative that contains any member in `blocked` is **never** a candidate:
-/// that member was withheld from the model (cloud policy), so replacing the
-/// full membership with the proposal would delete a reference the model never
-/// saw. Such narratives instead reach the unmatched blocked branch below, which
-/// preserves every member and only marks them `stale`.
+/// A narrative that contains any member in `withheld` is **never** a candidate:
+/// that member was withheld from the model (cloud policy or `max_items`
+/// truncation), so replacing the full membership with the proposal would
+/// delete a reference the model never saw. Such narratives instead reach the
+/// unmatched withheld branch below, which preserves every member and only marks
+/// them `stale`.
 ///
 /// A single-member (standalone) proposal is equally restricted: it may only
 /// reuse a narrative whose complete membership is that same single target, so
@@ -206,7 +211,7 @@ fn select_match(
     narratives: &[Narrative],
     matched: &BTreeSet<usize>,
     proposal: &Proposal,
-    blocked: &BTreeSet<String>,
+    withheld: &BTreeSet<String>,
 ) -> Option<usize> {
     let mut best_same: Option<(usize, usize)> = None;
     let mut best_any: Option<(usize, usize)> = None;
@@ -217,7 +222,7 @@ fn select_match(
         if narrative
             .item_ids
             .iter()
-            .any(|item_id| blocked.contains(item_id))
+            .any(|item_id| withheld.contains(item_id))
         {
             continue;
         }

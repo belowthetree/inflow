@@ -7,10 +7,10 @@
 //! with an empty id/name, a zero ordinal, duplicate option keys or an option
 //! whose default contradicts its declared kind and bounds.
 //!
-//! The three built-in definitions below are the frozen T0 contract. T2 supplies
-//! their `PipelineStage` implementations and [`PipelineRegistry::builtin`]
-//! wires exactly those three in ordinal order; [`PipelineRegistry::new`] stays
-//! empty so tests and callers can compose their own subset.
+//! The five built-in definitions below are the frozen pipeline contract.
+//! [`PipelineRegistry::builtin`] wires all five in ordinal order;
+//! [`PipelineRegistry::new`] stays empty so tests and callers can compose their
+//! own subset.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -219,9 +219,10 @@ impl PipelineRegistry {
         Self::default()
     }
 
-    /// The four built-in stages in their frozen execution order:
+    /// The five built-in stages in their frozen execution order:
     /// `semantic_classification` (10), `relation_build` (20),
-    /// `narrative_update` (30) and `semantic_index` (40).
+    /// `narrative_update` (30), `semantic_index` (40) and
+    /// `folder_synthesis` (50).
     ///
     /// Registration is fallible because [`PipelineRegistry::register`] validates
     /// every definition; the built-in definitions are frozen constants, so a

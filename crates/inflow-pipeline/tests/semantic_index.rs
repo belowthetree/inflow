@@ -5,8 +5,12 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use inflow_domain::enums::JobType;
-use inflow_domain::ids::ItemId;
+use inflow_domain::ids::{DocumentId, ItemId};
+use inflow_domain::models::{Document, JsonMap};
+use inflow_domain::validate::utc_now;
+use inflow_domain::ErrorCode;
 use inflow_jobs::models::Job;
+use inflow_jobs::queue::JobQueue;
 use inflow_pipeline::contracts::{
     PipelineSettingValue, PipelineStageSetting, StageContext, StageDecision, StageFailure,
     StageOutcome,
@@ -16,7 +20,9 @@ use inflow_pipeline::settings::default_stage_setting;
 use inflow_pipeline::{PipelineStage, SemanticIndexStage};
 use inflow_rag::EmbeddingProvider;
 use inflow_storage::db::Db;
-use inflow_storage::entity_vectors::{self, EntityKind};
+use inflow_storage::entity_vectors::{self, EntityEntry, EntityKind};
+use inflow_storage::index::{ChunkDraft, Chunker};
+use inflow_storage::repositories;
 use inflow_storage::vectors::Embedder;
 use inflow_testkit::TempDataDir;
 
@@ -27,7 +33,9 @@ const NARRATIVE_ID: &str = "22222222-2222-4222-8222-222222222222";
 const SECOND_NARRATIVE_ID: &str = "33333333-3333-4333-8333-333333333333";
 
 struct Fixture {
-    db: Db,
+    db: Arc<Db>,
+    queue: JobQueue,
+    seq: AtomicUsize,
     _dir: TempDataDir,
 }
 
@@ -35,7 +43,8 @@ impl Fixture {
     /// One item with a category, two tags and one narrative that contains it.
     fn new(security: &str, cloud_policy: &str) -> Self {
         let dir = TempDataDir::new();
-        let db = Db::open(dir.path().join("infoworld.db")).expect("open");
+        let db = Arc::new(Db::open(dir.path().join("infoworld.db")).expect("open"));
+        let queue = JobQueue::new(Arc::clone(&db));
         db.write(|transaction| {
             transaction
                 .execute_batch(&format!(
@@ -54,7 +63,12 @@ impl Fixture {
             Ok(())
         })
         .expect("seed");
-        Self { db, _dir: dir }
+        Self {
+            db,
+            queue,
+            seq: AtomicUsize::new(0),
+            _dir: dir,
+        }
     }
 
     /// Add or change rows for one test.
@@ -69,8 +83,28 @@ impl Fixture {
             .expect("seed extra rows");
     }
 
+    fn claim(&self, item_id: &str) -> Job {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst);
+        let parsed = ItemId::parse(item_id, "item_id").expect("item id");
+        let key = format!("semantic-index-test-{item_id}-{seq}");
+        self.queue
+            .enqueue(
+                parsed,
+                JobType::ProcessPipeline,
+                0,
+                3,
+                Some(&key),
+                Utc::now(),
+            )
+            .expect("enqueue");
+        self.queue
+            .claim_next(Utc::now(), 300, Some(JobType::ProcessPipeline))
+            .expect("claim next")
+            .expect("claimed running job")
+    }
+
     fn job(&self) -> Job {
-        job_for(ITEM_ID, 1)
+        self.claim(ITEM_ID)
     }
 
     fn setting(&self) -> PipelineStageSetting {
@@ -78,24 +112,12 @@ impl Fixture {
     }
 }
 
-fn job_for(item_id: &str, input_revision: u32) -> Job {
-    let parsed = ItemId::parse(item_id, "item_id").expect("item id");
-    Job::new(
-        Some(parsed),
-        JobType::ProcessPipeline,
-        item_id,
-        "semantic-index-test",
-        0,
-        3,
-        Some(input_revision),
-        Utc::now(),
-    )
-    .expect("job")
-}
+type EmbedHook = Arc<dyn Fn(usize, &[String]) + Send + Sync>;
 
 struct FakeEmbedder {
     remote: bool,
     calls: Arc<AtomicUsize>,
+    hook: Option<EmbedHook>,
 }
 
 impl FakeEmbedder {
@@ -103,6 +125,18 @@ impl FakeEmbedder {
         Self {
             remote: false,
             calls: Arc::new(AtomicUsize::new(0)),
+            hook: None,
+        }
+    }
+
+    fn local_with_hook<F>(hook: F) -> Self
+    where
+        F: Fn(usize, &[String]) + Send + Sync + 'static,
+    {
+        Self {
+            remote: false,
+            calls: Arc::new(AtomicUsize::new(0)),
+            hook: Some(Arc::new(hook)),
         }
     }
 
@@ -110,6 +144,7 @@ impl FakeEmbedder {
         Self {
             remote: true,
             calls: Arc::new(AtomicUsize::new(0)),
+            hook: None,
         }
     }
 
@@ -136,7 +171,10 @@ impl Embedder for FakeEmbedder {
     }
 
     fn embed(&self, texts: &[String]) -> inflow_domain::Result<Vec<Vec<f32>>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(hook) = &self.hook {
+            hook(call_index, texts);
+        }
         Ok(texts
             .iter()
             .map(|text| {
@@ -343,10 +381,14 @@ fn secret_items_are_never_indexed() {
 #[test]
 fn a_superseded_revision_is_skipped() {
     let fixture = Fixture::new("normal", "cloud_allowed");
+    let job = fixture.claim(ITEM_ID);
+    fixture.seed(&format!(
+        "UPDATE items SET current_revision = 2 WHERE id = '{ITEM_ID}';"
+    ));
     let outcome = run(
         &fixture,
-        &job_for(ITEM_ID, 2),
-        2,
+        &job,
+        1,
         &fixture.setting(),
         Some(Arc::new(FakeEmbedder::local())),
     )
@@ -474,7 +516,7 @@ fn tag_keys_are_lower_cased_across_items() {
     execute(&fixture, Some(embedder.clone())).expect("first item");
     run(
         &fixture,
-        &job_for(OTHER_ID, 1),
+        &fixture.claim(OTHER_ID),
         1,
         &fixture.setting(),
         Some(embedder.clone()),
@@ -482,7 +524,7 @@ fn tag_keys_are_lower_cased_across_items() {
     .expect("second item");
     run(
         &fixture,
-        &job_for(THIRD_ID, 1),
+        &fixture.claim(THIRD_ID),
         1,
         &fixture.setting(),
         Some(embedder.clone()),
@@ -508,4 +550,255 @@ fn tag_keys_are_lower_cased_across_items() {
         !keys.contains(&"Rust"),
         "the original spelling must not be a second row: {keys:?}"
     );
+}
+
+fn entity_row_count(fixture: &Fixture) -> i64 {
+    fixture
+        .db
+        .read(|connection| {
+            connection
+                .query_row("SELECT COUNT(*) FROM entity_embeddings", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|error| inflow_domain::IwError::storage(error.to_string()))
+        })
+        .expect("count entity rows")
+}
+
+#[test]
+fn cancelled_job_during_embed_writes_no_entity_vectors() {
+    let fixture = Fixture::new("normal", "cloud_allowed");
+    let job = fixture.job();
+    let db = Arc::clone(&fixture.db);
+    let job_id = job.id();
+    let embedder = Arc::new(FakeEmbedder::local_with_hook(move |_call, _texts| {
+        JobQueue::new(Arc::clone(&db))
+            .cancel(job_id, Utc::now())
+            .expect("cancel running job");
+    }));
+
+    let failure = run(&fixture, &job, 1, &fixture.setting(), Some(embedder))
+        .expect_err("cancelled job must abort entity vector writes");
+    assert!(!failure.retryable);
+    assert_eq!(failure.error.code(), ErrorCode::JobStateError);
+    assert_eq!(entity_row_count(&fixture), 0);
+}
+
+#[test]
+fn attempt_takeover_during_embed_writes_no_entity_vectors() {
+    let fixture = Fixture::new("normal", "cloud_allowed");
+    let job = fixture.job();
+    let db = Arc::clone(&fixture.db);
+    let job_id = job.id().to_string();
+    let embedder = Arc::new(FakeEmbedder::local_with_hook(move |_call, _texts| {
+        db.write(|tx| {
+            tx.execute(
+                "UPDATE jobs SET attempts = 2 WHERE id = ?1",
+                rusqlite::params![job_id.as_str()],
+            )
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+            Ok(())
+        })
+        .expect("bump attempts");
+    }));
+
+    let failure = run(&fixture, &job, 1, &fixture.setting(), Some(embedder))
+        .expect_err("stale attempt must abort entity vector writes");
+    assert!(!failure.retryable);
+    assert_eq!(failure.error.code(), ErrorCode::JobStateError);
+    assert_eq!(entity_row_count(&fixture), 0);
+}
+
+#[test]
+fn item_revision_bump_during_embed_skips_entity_vectors() {
+    let fixture = Fixture::new("normal", "cloud_allowed");
+    let job = fixture.job();
+    let db = Arc::clone(&fixture.db);
+    let embedder = Arc::new(FakeEmbedder::local_with_hook(move |_call, _texts| {
+        db.write(|tx| {
+            tx.execute(
+                "UPDATE items SET current_revision = 2 WHERE id = ?1",
+                rusqlite::params![ITEM_ID],
+            )
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+            Ok(())
+        })
+        .expect("bump item revision");
+    }));
+
+    let outcome = run(&fixture, &job, 1, &fixture.setting(), Some(embedder))
+        .expect("revision bump should skip entity writes cleanly");
+    assert_eq!(outcome.decision, StageDecision::Skip);
+    assert_eq!(outcome.result["reason"], "revision_superseded");
+    assert_eq!(entity_row_count(&fixture), 0);
+}
+
+#[test]
+fn narrative_text_change_during_embed_does_not_overwrite_newer_vector() {
+    let fixture = Fixture::new("normal", "cloud_allowed");
+    let job = fixture.job();
+    let db = Arc::clone(&fixture.db);
+    let embedder = Arc::new(FakeEmbedder::local_with_hook(move |_call, _texts| {
+        let newer_text = "项目预算\n最新预算摘要";
+        db.write(|tx| {
+            tx.execute(
+                "UPDATE narratives SET summary = '最新预算摘要', revision = 2 WHERE id = ?1",
+                rusqlite::params![NARRATIVE_ID],
+            )
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+            Ok(())
+        })
+        .expect("update narrative");
+        entity_vectors::index_entities(
+            &db,
+            &FakeEmbedder::local(),
+            &[EntityEntry {
+                kind: EntityKind::Narrative,
+                key: NARRATIVE_ID.to_owned(),
+                text: newer_text.to_owned(),
+            }],
+        )
+        .expect("write newer narrative vector");
+    }));
+
+    let outcome = run(
+        &fixture,
+        &job,
+        1,
+        &fixture.setting(),
+        Some(embedder.clone()),
+    )
+    .expect("selective commit succeeds");
+    assert_eq!(outcome.decision, StageDecision::Continue);
+    assert_eq!(outcome.result["categories"], 1);
+    assert_eq!(outcome.result["tags"], 2);
+    assert_eq!(outcome.result["narratives"], 0);
+    assert_eq!(outcome.result["total"], 3);
+    assert_eq!(count(&fixture, &embedder, EntityKind::Category), 1);
+    assert_eq!(count(&fixture, &embedder, EntityKind::Tag), 2);
+    assert_eq!(count(&fixture, &embedder, EntityKind::Narrative), 1);
+
+    let stored_hash: String = fixture
+        .db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT text_hash FROM entity_embeddings WHERE kind = 'narrative' AND entity_key = ?1",
+                rusqlite::params![NARRATIVE_ID],
+                |row| row.get(0),
+            )
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))
+        })
+        .expect("read narrative text_hash");
+    assert_eq!(
+        stored_hash,
+        entity_vectors::text_hash("项目预算\n最新预算摘要")
+    );
+}
+
+struct WholeDocChunker;
+
+impl Chunker for WholeDocChunker {
+    fn version(&self) -> &str {
+        "test-v1"
+    }
+
+    fn chunk(&self, document: &Document) -> inflow_domain::Result<Vec<ChunkDraft>> {
+        let len = document.canonical_text().chars().count() as u32;
+        Ok(vec![ChunkDraft::new(
+            document.canonical_text(),
+            None,
+            0,
+            len,
+        )?])
+    }
+}
+
+#[test]
+fn chunk_refresh_stops_on_attempt_takeover() {
+    let fixture = Fixture::new("normal", "cloud_allowed");
+    // Seed active structured chunk generation + ready vector generation before adding our doc.
+    let chunk_status =
+        inflow_storage::index::rebuild(&fixture.db, &WholeDocChunker).expect("build chunk gen");
+    inflow_storage::vectors::rebuild(&fixture.db, &FakeEmbedder::local())
+        .expect("build ready vector gen");
+
+    let item_id = ItemId::parse(ITEM_ID, "item_id").expect("item id");
+    let doc = Document::from_parts(
+        DocumentId::new_v7(),
+        item_id,
+        1,
+        "预算控制与季度复盘正文",
+        "text.test",
+        "1",
+        &"a".repeat(64),
+        utc_now(),
+        None,
+    )
+    .expect("document");
+    fixture
+        .db
+        .write(|tx| repositories::add_document(tx, &doc, "项目预算复盘"))
+        .expect("add document");
+    inflow_storage::index::index_document(
+        &fixture.db,
+        &WholeDocChunker,
+        &doc,
+        chunk_status.active_generation,
+    )
+    .expect("index chunks");
+
+    let job = fixture.job();
+    let job_id_str = job.id().to_string();
+    let now = utc_now().timestamp_micros();
+    let result_json = serde_json::to_string(&{
+        let mut map = JsonMap::new();
+        map.insert("outcome".to_owned(), serde_json::json!("applied"));
+        map
+    })
+    .expect("json");
+    fixture.seed(&format!(
+        "INSERT INTO pipeline_runs (job_id, item_id, input_revision, status, settings_json, created_at, updated_at)
+         VALUES ('{job_id_str}', '{ITEM_ID}', 1, 'running', '{{}}', {now}, {now});
+         INSERT INTO pipeline_stage_runs (id, job_id, stage_id, attempt, ordinal, status, decision, result_json, created_at)
+         VALUES ('44444444-4444-4444-8444-444444444444', '{job_id_str}', 'semantic_classification', 1, 10, 'succeeded', 'continue', '{result_json}', {now});"
+    ));
+
+    let db = Arc::clone(&fixture.db);
+    let takeover_job_id = job_id_str.clone();
+    let embedder = Arc::new(FakeEmbedder::local_with_hook(move |call_index, _texts| {
+        if call_index == 2 {
+            db.write(|tx| {
+                tx.execute(
+                    "UPDATE jobs SET attempts = 2 WHERE id = ?1",
+                    rusqlite::params![takeover_job_id.as_str()],
+                )
+                .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+                Ok(())
+            })
+            .expect("takeover job attempt during chunk embed");
+        }
+    }));
+
+    let failure = run(
+        &fixture,
+        &job,
+        1,
+        &fixture.setting(),
+        Some(embedder.clone()),
+    )
+    .expect_err("attempt takeover during chunk refresh must fail stage");
+    assert_eq!(embedder.calls(), 2);
+    assert!(!failure.retryable);
+    assert_eq!(failure.error.code(), ErrorCode::JobStateError);
+
+    let chunk_vec_count: i64 = fixture
+        .db
+        .read(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM chunk_embeddings", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))
+        })
+        .expect("count chunk_embeddings");
+    assert_eq!(chunk_vec_count, 0);
 }

@@ -502,6 +502,7 @@ mod tests {
                 started_at: Some(now),
                 finished_at: Some(now),
                 duration_ms: Some(5),
+                input_fingerprint: None,
                 created_at: now,
             }],
             logs: vec![inflow_pipeline::PipelineLogEntry {

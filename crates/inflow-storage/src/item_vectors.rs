@@ -52,6 +52,8 @@ const MAX_IDENTITY_CHARS: usize = 200;
 pub struct ItemVector {
     /// Owning item.
     pub item_id: String,
+    /// Item/document revision the vector was derived from.
+    pub source_revision: u32,
     /// SHA-256 of the text the vector was derived from.
     pub text_hash: String,
     /// Provider that produced the underlying chunk vectors.
@@ -176,18 +178,20 @@ pub fn item_text_hash(parts: &[(String, String)]) -> String {
 
 /// Upsert one item vector inside the caller's transaction.
 ///
-/// `validation_error` for a malformed id, an empty/over-long key, a hash that is
-/// not 64 chars, zero dimensions, a width mismatch or a non-finite component.
-/// The caller owns the transaction boundary, so the row can commit atomically
-/// with the item and chunk rows it describes.
+/// `validation_error` for a malformed id, zero `source_revision`, an
+/// empty/over-long key, a hash that is not 64 chars, zero dimensions, a width
+/// mismatch or a non-finite component. The caller owns the transaction boundary,
+/// so the row can commit atomically with the item and chunk rows it describes.
 ///
 /// # Errors
 ///
 /// `validation_error` as described above, or `storage_error` when SQLite
 /// rejects the write (for example because the item does not exist).
+#[allow(clippy::too_many_arguments)]
 pub fn upsert_item_vector(
     tx: &Transaction<'_>,
     item_id: &str,
+    source_revision: u32,
     text_hash: &str,
     provider_id: &str,
     model: &str,
@@ -195,6 +199,12 @@ pub fn upsert_item_vector(
     vector: &[f32],
 ) -> Result<()> {
     validate_item_id("item_id", item_id)?;
+    if source_revision == 0 {
+        return Err(IwError::validation(
+            "source_revision",
+            "source_revision must be greater than zero",
+        ));
+    }
     validate_text_hash(text_hash)?;
     validate_identity(provider_id, model)?;
     validate_vector(dimensions, vector)?;
@@ -202,14 +212,16 @@ pub fn upsert_item_vector(
     let updated_at = Utc::now().timestamp_micros();
     tx.execute(
         "INSERT INTO item_vectors(
-                 item_id, text_hash, provider_id, model, dimensions, vector, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 item_id, text_hash, provider_id, model, dimensions, vector, source_revision,
+                 updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(item_id) DO UPDATE SET
                  text_hash = excluded.text_hash,
                  provider_id = excluded.provider_id,
                  model = excluded.model,
                  dimensions = excluded.dimensions,
                  vector = excluded.vector,
+                 source_revision = excluded.source_revision,
                  updated_at = excluded.updated_at",
         params![
             item_id,
@@ -218,6 +230,7 @@ pub fn upsert_item_vector(
             model,
             i64::from(dimensions),
             blob,
+            i64::from(source_revision),
             updated_at
         ],
     )
@@ -280,8 +293,16 @@ pub fn backfill_generation(
     {
         let mut statement = tx
             .prepare(
-                "SELECT item_id, chunk_id, content_hash, vector FROM chunk_embeddings
-                 WHERE generation = ?1 ORDER BY item_id, chunk_id",
+                "SELECT e.item_id, e.chunk_id, e.content_hash, e.vector, d.revision
+                 FROM chunk_embeddings e
+                 JOIN chunks c ON c.id = e.chunk_id
+                 JOIN documents d ON d.id = c.document_id
+                 JOIN items i ON i.id = e.item_id
+                 WHERE e.generation = ?1
+                   AND d.revision = i.current_revision
+                   AND i.deleted_at IS NULL
+                   AND i.security_level <> 'secret'
+                 ORDER BY e.item_id, e.chunk_id",
             )
             .map_err(|error| storage("failed to prepare the item-vector backfill", &error))?;
         let mut rows = statement
@@ -298,6 +319,11 @@ pub fn backfill_generation(
                 else {
                     break;
                 };
+                let raw_revision = row
+                    .get::<_, i64>(4)
+                    .map_err(|error| storage("failed to read a chunk revision", &error))?;
+                let revision = u32::try_from(raw_revision)
+                    .map_err(|_| IwError::storage("stored document revision is out of range"))?;
                 (
                     row.get::<_, String>(0)
                         .map_err(|error| storage("failed to read a chunk vector item", &error))?,
@@ -307,9 +333,10 @@ pub fn backfill_generation(
                         .map_err(|error| storage("failed to read a chunk content hash", &error))?,
                     row.get::<_, Vec<u8>>(3)
                         .map_err(|error| storage("failed to read a chunk vector blob", &error))?,
+                    revision,
                 )
             };
-            let (item_id, chunk_id, content_hash, blob) = next;
+            let (item_id, chunk_id, content_hash, blob, revision) = next;
             if current.as_ref().map(|(current_id, _)| current_id.as_str()) != Some(item_id.as_str())
             {
                 if let Some((previous_id, previous)) = current.take() {
@@ -319,6 +346,7 @@ pub fn backfill_generation(
                 current = Some((
                     item_id,
                     StoredChunkVectors {
+                        source_revision: revision,
                         parts: Vec::new(),
                         vectors: Vec::new(),
                     },
@@ -333,6 +361,7 @@ pub fn backfill_generation(
                 continue;
             }
             if let Some((_, group)) = current.as_mut() {
+                group.source_revision = group.source_revision.max(revision);
                 group.parts.push((chunk_id, content_hash));
                 group.vectors.push(vector);
             }
@@ -363,6 +392,7 @@ fn settle_item(
     upsert_item_vector(
         tx,
         item_id,
+        stored.source_revision,
         &text_hash,
         provider_id,
         model,
@@ -381,7 +411,7 @@ fn settle_item(
 pub fn item_vector(connection: &Connection, item_id: &str) -> Result<Option<ItemVector>> {
     let stored: Option<StoredItemVector> = connection
         .query_row(
-            "SELECT item_id, text_hash, provider_id, model, dimensions, vector
+            "SELECT item_id, text_hash, provider_id, model, dimensions, vector, source_revision
              FROM item_vectors WHERE item_id = ?1",
             params![item_id],
             |row| {
@@ -392,6 +422,7 @@ pub fn item_vector(connection: &Connection, item_id: &str) -> Result<Option<Item
                     model: row.get(3)?,
                     dimensions: row.get(4)?,
                     vector: row.get(5)?,
+                    source_revision: row.get(6)?,
                 })
             },
         )
@@ -400,6 +431,8 @@ pub fn item_vector(connection: &Connection, item_id: &str) -> Result<Option<Item
     let Some(stored) = stored else {
         return Ok(None);
     };
+    let source_revision = u32::try_from(stored.source_revision)
+        .map_err(|_| IwError::storage("stored item vector source_revision is out of range"))?;
     let dimensions = u32::try_from(stored.dimensions)
         .map_err(|_| IwError::storage("stored item vector width is out of range"))?;
     let vector = blob_to_vector(&stored.vector).map_err(|error| {
@@ -410,6 +443,7 @@ pub fn item_vector(connection: &Connection, item_id: &str) -> Result<Option<Item
     })?;
     Ok(Some(ItemVector {
         item_id: stored.item_id,
+        source_revision,
         text_hash: stored.text_hash,
         provider_id: stored.provider_id,
         model: stored.model,
@@ -455,19 +489,136 @@ pub fn item_vector_count(db: &Db, provider_id: &str, model: &str, dimensions: u3
     })
 }
 
+/// Compute the expected `text_hash` for `item_id` from its current-revision
+/// chunks in the active ready `index_generations`.
+///
+/// Returns `Ok(None)` when there is no ready chunk generation or the item has
+/// no current-revision chunks (including deleted or secret items).
+pub fn expected_item_text_hash(connection: &Connection, item_id: &str) -> Result<Option<String>> {
+    let active_chunk_gen = crate::index::active_generation(connection)?;
+    if active_chunk_gen <= 0 {
+        return Ok(None);
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT c.id, c.content_hash
+             FROM chunks c
+             JOIN documents d ON d.id = c.document_id
+             JOIN items i ON i.id = c.item_id
+             WHERE c.item_id = ?1
+               AND c.generation = ?2
+               AND d.revision = i.current_revision
+               AND i.deleted_at IS NULL
+               AND i.security_level <> 'secret'
+             ORDER BY c.id ASC",
+        )
+        .map_err(|error| storage("failed to prepare expected item text hash read", &error))?;
+    let rows = statement
+        .query_map(params![item_id, active_chunk_gen], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| storage("failed to read expected item chunks", &error))?;
+    let mut parts = Vec::new();
+    for row in rows {
+        parts.push(row.map_err(|error| storage("failed to read expected item chunk", &error))?);
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(item_text_hash(&parts)))
+}
+
 /// Exact cosine neighbours of `query` under one identity, best first.
 ///
-/// Only rows written under the query's provider id, model and width are
-/// considered; a row whose item is soft-deleted or `secret`, whose BLOB cannot
-/// be decoded, or whose width disagrees with the query is skipped. The result is
-/// ordered by descending similarity and then ascending item id, and the score is
-/// clamped to `[-1, 1]` (vectors are compared by plain dot product).
+/// Only rows written under the query's provider id, model and width whose
+/// `source_revision` matches `items.current_revision` are considered; a row
+/// whose item is soft-deleted or `secret`, whose BLOB cannot be decoded, or
+/// whose width disagrees with the query is skipped. The result is ordered by
+/// descending similarity and then ascending item id, and the score is clamped
+/// to `[-1, 1]` (vectors are compared by plain dot product).
 ///
 /// # Errors
 ///
 /// `validation_error` for an invalid query (see [`ItemVectorQuery`]) or
 /// `storage_error` when SQLite rejects the read.
 pub fn nearest_items(db: &Db, query: &ItemVectorQuery) -> Result<Vec<ItemNeighbor>> {
+    validate_query(query)?;
+    db.read(|connection| nearest_items_in(connection, query))
+}
+
+/// [`nearest_items`] running against an existing connection or transaction.
+pub fn nearest_items_in(
+    connection: &Connection,
+    query: &ItemVectorQuery,
+) -> Result<Vec<ItemNeighbor>> {
+    validate_query(query)?;
+    let expected = query.vector.len();
+    let mut statement = connection
+        .prepare(
+            "SELECT v.item_id, v.vector
+             FROM item_vectors v
+             JOIN items i ON i.id = v.item_id
+             WHERE v.provider_id = ?1
+               AND v.model = ?2
+               AND v.dimensions = ?3
+               AND v.source_revision = i.current_revision
+               AND (?4 IS NULL OR v.item_id <> ?4)
+               AND i.deleted_at IS NULL
+               AND i.security_level <> 'secret'",
+        )
+        .map_err(|error| storage("failed to prepare an item neighbour search", &error))?;
+    let rows = statement
+        .query_map(
+            params![
+                query.provider_id,
+                query.model,
+                i64::from(query.dimensions),
+                query.exclude_item_id.as_deref(),
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )
+        .map_err(|error| storage("failed to read item vectors", &error))?;
+    let mut scored: Vec<(f64, String)> = Vec::new();
+    for row in rows {
+        let (item_id, blob) =
+            row.map_err(|error| storage("failed to read an item vector row", &error))?;
+        // A corrupt or foreign-width row is skipped, not fatal: one bad
+        // derived row must not remove every other neighbour.
+        let Ok(vector) = blob_to_vector(&blob) else {
+            continue;
+        };
+        if vector.len() != expected {
+            continue;
+        }
+        let score = dot_product(&query.vector, &vector);
+        if !score.is_finite() {
+            continue;
+        }
+        let similarity = score.clamp(-1.0, 1.0);
+        if similarity < query.min_similarity {
+            continue;
+        }
+        scored.push((similarity, item_id));
+    }
+    // Descending similarity, then ascending item id: a total order, so the
+    // same data always produces the same ranking.
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    scored.truncate(query.limit as usize);
+    Ok(scored
+        .into_iter()
+        .map(|(similarity, item_id)| ItemNeighbor {
+            item_id,
+            similarity,
+        })
+        .collect())
+}
+
+fn validate_query(query: &ItemVectorQuery) -> Result<()> {
     validate_vector(query.dimensions, &query.vector)?;
     if !(1..=MAX_ITEM_NEIGHBORS).contains(&query.limit) {
         return Err(IwError::validation(
@@ -485,72 +636,7 @@ pub fn nearest_items(db: &Db, query: &ItemVectorQuery) -> Result<Vec<ItemNeighbo
     if let Some(exclude_item_id) = &query.exclude_item_id {
         validate_item_id("item_id", exclude_item_id)?;
     }
-
-    let expected = query.vector.len();
-    db.read(|connection| {
-        let mut statement = connection
-            .prepare(
-                "SELECT v.item_id, v.vector
-                 FROM item_vectors v
-                 JOIN items i ON i.id = v.item_id
-                 WHERE v.provider_id = ?1
-                   AND v.model = ?2
-                   AND v.dimensions = ?3
-                   AND (?4 IS NULL OR v.item_id <> ?4)
-                   AND i.deleted_at IS NULL
-                   AND i.security_level <> 'secret'",
-            )
-            .map_err(|error| storage("failed to prepare an item neighbour search", &error))?;
-        let rows = statement
-            .query_map(
-                params![
-                    query.provider_id,
-                    query.model,
-                    i64::from(query.dimensions),
-                    query.exclude_item_id.as_deref(),
-                ],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
-            )
-            .map_err(|error| storage("failed to read item vectors", &error))?;
-        let mut scored: Vec<(f64, String)> = Vec::new();
-        for row in rows {
-            let (item_id, blob) =
-                row.map_err(|error| storage("failed to read an item vector row", &error))?;
-            // A corrupt or foreign-width row is skipped, not fatal: one bad
-            // derived row must not remove every other neighbour.
-            let Ok(vector) = blob_to_vector(&blob) else {
-                continue;
-            };
-            if vector.len() != expected {
-                continue;
-            }
-            let score = dot_product(&query.vector, &vector);
-            if !score.is_finite() {
-                continue;
-            }
-            let similarity = score.clamp(-1.0, 1.0);
-            if similarity < query.min_similarity {
-                continue;
-            }
-            scored.push((similarity, item_id));
-        }
-        // Descending similarity, then ascending item id: a total order, so the
-        // same data always produces the same ranking.
-        scored.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
-        scored.truncate(query.limit as usize);
-        Ok(scored
-            .into_iter()
-            .map(|(similarity, item_id)| ItemNeighbor {
-                item_id,
-                similarity,
-            })
-            .collect())
-    })
+    Ok(())
 }
 
 /// One row read back by [`item_vector`]. Split out so the `query_row` closure
@@ -562,11 +648,14 @@ struct StoredItemVector {
     model: String,
     dimensions: i64,
     vector: Vec<u8>,
+    source_revision: i64,
 }
 
 /// One item's decodable chunk vectors, accumulated while the generation is
 /// scanned and released once the item is settled.
 struct StoredChunkVectors {
+    /// Item/document revision the chunks came from.
+    source_revision: u32,
     /// `(chunk_id, content_hash)` of every decoded chunk, for the text hash.
     parts: Vec<(String, String)>,
     /// The decoded vectors, in chunk-id order.
@@ -677,9 +766,11 @@ mod tests {
         assert_eq!(error.details()["field"], field);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_upsert(
         db: &Db,
         item_id: &str,
+        source_revision: u32,
         text_hash: &str,
         provider_id: &str,
         model: &str,
@@ -690,6 +781,7 @@ mod tests {
             upsert_item_vector(
                 transaction,
                 item_id,
+                source_revision,
                 text_hash,
                 provider_id,
                 model,
@@ -733,35 +825,48 @@ mod tests {
         let long = "p".repeat(MAX_IDENTITY_CHARS + 1);
 
         assert_validation(
-            try_upsert(&db, "short", &hash, "fake", "v1", 3, &[1.0, 0.0, 0.0]),
+            try_upsert(&db, "short", 1, &hash, "fake", "v1", 3, &[1.0, 0.0, 0.0]),
             "item_id",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, "a", "fake", "v1", 3, &[1.0, 0.0, 0.0]),
+            try_upsert(&db, ITEM_ID, 0, &hash, "fake", "v1", 3, &[1.0, 0.0, 0.0]),
+            "source_revision",
+        );
+        assert_validation(
+            try_upsert(&db, ITEM_ID, 1, "a", "fake", "v1", 3, &[1.0, 0.0, 0.0]),
             "text_hash",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, &hash, "", "v1", 3, &[1.0, 0.0, 0.0]),
+            try_upsert(&db, ITEM_ID, 1, &hash, "", "v1", 3, &[1.0, 0.0, 0.0]),
             "provider_id",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, &hash, &long, "v1", 3, &[1.0, 0.0, 0.0]),
+            try_upsert(&db, ITEM_ID, 1, &hash, &long, "v1", 3, &[1.0, 0.0, 0.0]),
             "provider_id",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, &hash, "fake", " ", 3, &[1.0, 0.0, 0.0]),
+            try_upsert(&db, ITEM_ID, 1, &hash, "fake", " ", 3, &[1.0, 0.0, 0.0]),
             "model",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, &hash, "fake", "v1", 0, &[]),
+            try_upsert(&db, ITEM_ID, 1, &hash, "fake", "v1", 0, &[]),
             "dimensions",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, &hash, "fake", "v1", 3, &[1.0, 0.0]),
+            try_upsert(&db, ITEM_ID, 1, &hash, "fake", "v1", 3, &[1.0, 0.0]),
             "vector",
         );
         assert_validation(
-            try_upsert(&db, ITEM_ID, &hash, "fake", "v1", 3, &[f32::NAN, 0.0, 0.0]),
+            try_upsert(
+                &db,
+                ITEM_ID,
+                1,
+                &hash,
+                "fake",
+                "v1",
+                3,
+                &[f32::NAN, 0.0, 0.0],
+            ),
             "vector",
         );
     }

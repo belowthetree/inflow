@@ -22,10 +22,11 @@
 //!
 //! `semantic_weight` (default `0`, which keeps the channel off) blends already
 //! stored item-level vectors (`inflow_storage::item_vectors`) into the same
-//! ranking. The read happens *before* the write transaction and only reuses
-//! vectors an earlier embedding write produced: this stage never calls a model.
-//! When the channel is enabled the stage reads the current item's vector under
-//! the active embedder identity (provider id, model, width), takes its
+//! ranking. The vector and nearest-neighbour reads happen *inside* the same
+//! `Db::write` transaction and verify `source_revision == input_revision` as
+//! well as `text_hash` freshness against active chunks: this stage never calls a
+//! model. When the channel is enabled the stage reads the current item's vector
+//! under the active embedder identity (provider id, model, width), takes its
 //! `semantic_candidates` nearest items at or above `semantic_min_similarity`
 //! and scores
 //!
@@ -120,6 +121,8 @@ const SEMANTIC_REASON_DISABLED: &str = "disabled";
 const SEMANTIC_REASON_EMBEDDING_UNAVAILABLE: &str = "embedding_unavailable";
 /// Semantic reason: no stored item vector under the current identity.
 const SEMANTIC_REASON_ITEM_VECTOR_UNAVAILABLE: &str = "item_vector_unavailable";
+/// Semantic reason: the stored item vector belongs to a stale revision or text hash.
+const SEMANTIC_REASON_STALE_ITEM_VECTOR: &str = "stale_item_vector";
 /// Semantic reason: reading the vector or its neighbours failed.
 const SEMANTIC_REASON_STORAGE_ERROR: &str = "storage_error";
 
@@ -227,28 +230,15 @@ impl PipelineStage for RelationBuildStage {
             ));
         }
 
-        // The semantic channel is read before the write transaction and
-        // degrades to "not enabled" on any failure: a missing vector, another
-        // embedding identity or a storage error must keep the label channel
-        // working instead of failing the stage.
-        let semantic = read_semantic_channel(
+        let semantic_request = resolve_semantic_request(
             context,
-            item_id,
             semantic_weight,
             semantic_candidates,
             semantic_min_similarity,
         );
-        if semantic_requested && !semantic.active {
-            context.log(
-                "warning",
-                "relation_build_semantic_skipped",
-                "relation build ran without the requested semantic channel",
-                semantic_skipped_log_data(&semantic, semantic_weight, semantic_candidates),
-            );
-        }
 
         // One short transaction: delete + insert + the affected range are one
-        // unit, and the job attempt/revision are re-checked inside it.
+        // unit, and the job attempt/revision + vector freshness are re-checked inside it.
         let decision = db
             .write(|transaction| -> Result<RebuildDecision> {
                 verify_current_attempt(transaction, job)?;
@@ -273,6 +263,13 @@ impl PipelineStage for RelationBuildStage {
                         actual_revision: current.current_revision(),
                     });
                 }
+
+                let semantic = read_semantic_channel_in(
+                    transaction,
+                    item_id,
+                    input_revision,
+                    semantic_request.as_ref(),
+                );
 
                 let old_edges = store::relations_for_item(transaction, item_id)?;
                 let old_neighbours: BTreeSet<String> = old_edges
@@ -340,6 +337,18 @@ impl PipelineStage for RelationBuildStage {
 
         match decision {
             RebuildDecision::Applied(report) => {
+                if semantic_requested && !report.semantic_active {
+                    context.log(
+                        "warning",
+                        "relation_build_semantic_skipped",
+                        "relation build ran without the requested semantic channel",
+                        semantic_skipped_log_data(
+                            report.semantic_reason,
+                            semantic_weight,
+                            semantic_candidates,
+                        ),
+                    );
+                }
                 let result = applied_result(&report, input_revision);
                 context.log(
                     "info",
@@ -848,19 +857,14 @@ fn rebuild_log_data(
 /// Only the enumerated reason and the requested bounds are recorded; the
 /// underlying storage/provider error is never echoed.
 fn semantic_skipped_log_data(
-    semantic: &SemanticChannel,
+    reason: Option<&'static str>,
     weight: f64,
     candidates: usize,
 ) -> JsonMap {
     let mut data = JsonMap::new();
     data.insert(
         "reason".to_owned(),
-        Value::String(
-            semantic
-                .reason
-                .unwrap_or(SEMANTIC_REASON_DISABLED)
-                .to_owned(),
-        ),
+        Value::String(reason.unwrap_or(SEMANTIC_REASON_DISABLED).to_owned()),
     );
     data.insert("semantic_weight".to_owned(), Value::from(weight));
     data.insert("semantic_candidates".to_owned(), Value::from(candidates));
@@ -1001,77 +1005,125 @@ fn semantic_weight_option(settings: &crate::contracts::PipelineStageSetting) -> 
 // semantic channel
 // ---------------------------------------------------------------------------
 
-/// Read the stored neighbours of the current item under the active embedder
-/// identity, before the write transaction.
-///
-/// This never calls a model: it only reuses vectors an embedding write already
-/// stored. Every failure degrades to [`SemanticChannel::inactive`] with the
-/// reason recorded, so a missing vector or an unreadable table cannot fail a
-/// rebuild; the caller logs the skip.
-fn read_semantic_channel(
-    context: &StageContext<'_>,
-    item_id: ItemId,
+struct SemanticRequest {
+    provider_id: String,
+    model: String,
+    dimensions: u32,
     weight: f64,
     limit: usize,
     min_similarity: f64,
-) -> SemanticChannel {
+}
+
+fn resolve_semantic_request(
+    context: &StageContext<'_>,
+    weight: f64,
+    limit: usize,
+    min_similarity: f64,
+) -> std::result::Result<SemanticRequest, &'static str> {
     if weight <= 0.0 || limit == 0 {
-        return SemanticChannel::inactive(SEMANTIC_REASON_DISABLED);
+        return Err(SEMANTIC_REASON_DISABLED);
     }
     let Some(embedder) = context
         .embedder
         .as_ref()
         .filter(|embedder| embedder.available())
     else {
-        return SemanticChannel::inactive(SEMANTIC_REASON_EMBEDDING_UNAVAILABLE);
+        return Err(SEMANTIC_REASON_EMBEDDING_UNAVAILABLE);
     };
-    let provider_id = embedder.provider_id().to_owned();
-    let model = embedder.model().to_owned();
-    let dimensions = embedder.dimensions();
+    Ok(SemanticRequest {
+        provider_id: embedder.provider_id().to_owned(),
+        model: embedder.model().to_owned(),
+        dimensions: embedder.dimensions(),
+        weight,
+        limit,
+        min_similarity,
+    })
+}
+
+/// Read and freshness-verify stored vectors for the current item and its
+/// semantic neighbours inside the relation write transaction.
+///
+/// This never calls a model: it only reuses vectors an embedding write already
+/// stored. Every failure degrades to [`SemanticChannel::inactive`] with the
+/// reason recorded, so a missing vector, stale revision/text hash or an
+/// unreadable table cannot fail a rebuild; the caller logs the skip.
+fn read_semantic_channel_in(
+    connection: &Connection,
+    item_id: ItemId,
+    input_revision: u32,
+    request: std::result::Result<&SemanticRequest, &&'static str>,
+) -> SemanticChannel {
+    let req = match request {
+        Ok(req) => req,
+        Err(reason) => return SemanticChannel::inactive(reason),
+    };
     let current_id = item_id.to_string();
 
-    let stored = match context
-        .db
-        .read(|connection| item_vectors::item_vector(connection, &current_id))
-    {
-        Ok(stored) => stored,
-        Err(_) => return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+    let Ok(stored) = item_vectors::item_vector(connection, &current_id) else {
+        return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR);
     };
     let Some(stored) = stored else {
         return SemanticChannel::inactive(SEMANTIC_REASON_ITEM_VECTOR_UNAVAILABLE);
     };
     // A vector from another provider/model/width is not comparable: the
     // identity-filtered read would silently mix two embedding spaces.
-    if stored.provider_id != provider_id || stored.model != model || stored.dimensions != dimensions
+    if stored.provider_id != req.provider_id
+        || stored.model != req.model
+        || stored.dimensions != req.dimensions
     {
         return SemanticChannel::inactive(SEMANTIC_REASON_ITEM_VECTOR_UNAVAILABLE);
+    }
+    if stored.source_revision != input_revision {
+        return SemanticChannel::inactive(SEMANTIC_REASON_STALE_ITEM_VECTOR);
+    }
+    match item_vectors::expected_item_text_hash(connection, &current_id) {
+        Ok(Some(expected_hash)) if expected_hash != stored.text_hash => {
+            return SemanticChannel::inactive(SEMANTIC_REASON_STALE_ITEM_VECTOR);
+        }
+        Ok(_) => {}
+        Err(_) => return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
     }
 
     let query = ItemVectorQuery {
         vector: stored.vector,
-        provider_id,
-        model,
-        dimensions,
+        provider_id: req.provider_id.clone(),
+        model: req.model.clone(),
+        dimensions: req.dimensions,
         exclude_item_id: Some(current_id),
-        limit: u32::try_from(limit).unwrap_or(item_vectors::MAX_ITEM_NEIGHBORS),
-        min_similarity,
+        limit: u32::try_from(req.limit).unwrap_or(item_vectors::MAX_ITEM_NEIGHBORS),
+        min_similarity: req.min_similarity,
     };
-    match item_vectors::nearest_items(context.db, &query) {
-        Ok(neighbours) => SemanticChannel {
-            active: true,
-            reason: None,
-            weight,
-            similarities: neighbours
-                .into_iter()
-                .map(
-                    |ItemNeighbor {
-                         item_id,
-                         similarity,
-                     }| (item_id, similarity),
-                )
-                .collect(),
-        },
-        Err(_) => SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+    let neighbours = match item_vectors::nearest_items_in(connection, &query) {
+        Ok(neighbours) => neighbours,
+        Err(_) => return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+    };
+
+    let mut similarities = BTreeMap::new();
+    for ItemNeighbor {
+        item_id: neighbor_id,
+        similarity,
+    } in neighbours
+    {
+        match item_vectors::expected_item_text_hash(connection, &neighbor_id) {
+            Ok(Some(expected_hash)) => match item_vectors::item_vector(connection, &neighbor_id) {
+                Ok(Some(neighbor_vector)) if neighbor_vector.text_hash == expected_hash => {
+                    similarities.insert(neighbor_id, similarity);
+                }
+                Ok(_) => {}
+                Err(_) => return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+            },
+            Ok(None) => {
+                similarities.insert(neighbor_id, similarity);
+            }
+            Err(_) => return SemanticChannel::inactive(SEMANTIC_REASON_STORAGE_ERROR),
+        }
+    }
+
+    SemanticChannel {
+        active: true,
+        reason: None,
+        weight: req.weight,
+        similarities,
     }
 }
 

@@ -19,7 +19,8 @@ use inflow_domain::{ErrorCode, IwError};
 use inflow_jobs::{HandlerRegistry, Job, JobHandler, JobQueue, Worker};
 use inflow_pipeline::contracts::{
     PipelineLogDraft, PipelineRun, PipelineSettingValue, PipelineSettings, PipelineStage,
-    PipelineStageRun, StageContext, StageDefinition, StageFailure, StageOutcome,
+    PipelineStageRun, StageCheckpointPolicy, StageContext, StageDefinition, StageFailure,
+    StageOutcome,
 };
 use inflow_pipeline::handler::PipelineHandler;
 use inflow_pipeline::registry::PipelineRegistry;
@@ -123,6 +124,9 @@ struct FakeStage {
     behavior: Mutex<Behavior>,
     calls: Arc<AtomicUsize>,
     queue: Option<JobQueue>,
+    checkpoint_version: Option<u32>,
+    checkpoint_input: Mutex<String>,
+    dynamic_marker: Mutex<Option<String>>,
 }
 
 impl FakeStage {
@@ -138,7 +142,16 @@ impl FakeStage {
             behavior: Mutex::new(behavior),
             calls: Arc::new(AtomicUsize::new(0)),
             queue: None,
+            checkpoint_version: None,
+            checkpoint_input: Mutex::new("initial".to_owned()),
+            dynamic_marker: Mutex::new(None),
         }
+    }
+
+    fn reusable(id: &str, ordinal: u32, behavior: Behavior, version: u32) -> Self {
+        let mut stage = Self::new(id, ordinal, behavior);
+        stage.checkpoint_version = Some(version);
+        stage
     }
 
     fn with_queue(mut self, queue: JobQueue) -> Self {
@@ -154,11 +167,16 @@ impl FakeStage {
         *self.behavior.lock().expect("behavior lock") = behavior;
     }
 
+    fn set_dynamic_marker(&self, marker: &str) {
+        *self.dynamic_marker.lock().expect("marker lock") = Some(marker.to_owned());
+    }
+
     fn result(&self, context: &StageContext<'_>) -> JsonMap {
-        let handled = match context.settings.options.get("marker") {
+        let dynamic = self.dynamic_marker.lock().expect("marker lock").clone();
+        let handled = dynamic.unwrap_or_else(|| match context.settings.options.get("marker") {
             Some(PipelineSettingValue::Text(marker)) => marker.clone(),
             _ => self.definition.id.clone(),
-        };
+        });
         JsonMap::from_iter([("handled".to_owned(), serde_json::Value::String(handled))])
     }
 }
@@ -166,6 +184,19 @@ impl FakeStage {
 impl PipelineStage for FakeStage {
     fn definition(&self) -> &StageDefinition {
         &self.definition
+    }
+
+    fn checkpoint_policy(&self, context: &StageContext<'_>) -> StageCheckpointPolicy {
+        let Some(stage_version) = self.checkpoint_version else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let config_hash = serde_json::to_string(&context.settings.options).expect("config json");
+        let input_hash = self.checkpoint_input.lock().expect("input lock").clone();
+        StageCheckpointPolicy::Reusable {
+            stage_version,
+            config_hash,
+            input_hash,
+        }
     }
 
     fn execute(
@@ -351,6 +382,7 @@ fn manual_stage(
         started_at: Some(Utc::now()),
         finished_at: Some(Utc::now()),
         duration_ms: Some(1),
+        input_fingerprint: None,
         created_at: Utc::now(),
     }
 }
@@ -1141,4 +1173,240 @@ fn worker_maps_a_retryable_stage_failure_to_retry_wait() {
     assert_eq!(snapshot.run.status, "failed");
     assert_eq!(snapshot.run.outcome.as_deref(), Some("failed"));
     assert_eq!(stage_row(&snapshot, "alpha", 1).status, "failed");
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprinted stage checkpoints & retry resume
+// ---------------------------------------------------------------------------
+
+#[test]
+fn retry_attempt_reuses_succeeded_reusable_stage_and_skips_reexecution() {
+    let fixture = Fixture::new();
+    let item = fixture.item();
+    let alpha = Arc::new(FakeStage::reusable("alpha", 10, Behavior::Continue, 1));
+    let beta = Arc::new(FakeStage::new(
+        "beta",
+        20,
+        Behavior::Retryable(ErrorCode::InternalError),
+    ));
+    let registry = registry_of(&[Arc::clone(&alpha), Arc::clone(&beta)]);
+    let settings = settings_for(&registry);
+    let job_attempt_1 = fixture.claimed_pipeline(item);
+
+    let err = runner(&fixture, &registry, settings.clone())
+        .execute(&job_attempt_1)
+        .expect_err("attempt 1 fails at beta");
+    assert!(err.retryable);
+    assert_eq!(alpha.calls(), 1);
+    assert_eq!(beta.calls(), 1);
+
+    fixture
+        .queue
+        .fail(
+            job_attempt_1.id(),
+            err.error.code().as_str(),
+            Some(err.error.message()),
+            true,
+            Utc::now(),
+            Some(0),
+        )
+        .expect("move job to retry_wait");
+    let job_attempt_2 = fixture.claim();
+    assert_eq!(job_attempt_2.attempts(), 2);
+
+    beta.set_behavior(Behavior::Continue);
+    let outcome = runner(&fixture, &registry, settings)
+        .execute(&job_attempt_2)
+        .expect("attempt 2 completes");
+    assert_eq!(outcome, PipelineOutcome::Completed);
+    assert_eq!(
+        alpha.calls(),
+        1,
+        "reusable alpha must not re-run on attempt 2 when config and inputs are unchanged"
+    );
+    assert_eq!(beta.calls(), 2, "failed beta runs again on attempt 2");
+
+    let snapshot = fixture.snapshot(&job_attempt_2);
+    let alpha_1 = stage_row(&snapshot, "alpha", 1);
+    let alpha_2 = stage_row(&snapshot, "alpha", 2);
+    assert!(alpha_1.input_fingerprint.is_some());
+    assert_eq!(alpha_2.status, "succeeded");
+    assert_eq!(alpha_2.decision.as_deref(), Some("continue"));
+    assert_eq!(alpha_2.input_fingerprint, alpha_1.input_fingerprint);
+    assert_eq!(alpha_2.result, alpha_1.result);
+    assert!(snapshot.logs.iter().any(|log| {
+        log.attempt == 2 && log.event == "stage_reused" && log.stage_id.as_deref() == Some("alpha")
+    }));
+}
+
+#[test]
+fn changed_stage_config_invalidates_checkpoint_and_reexecutes() {
+    let fixture = Fixture::new();
+    let item = fixture.item();
+    let alpha = Arc::new(FakeStage::reusable("alpha", 10, Behavior::Continue, 1));
+    let beta = Arc::new(FakeStage::new(
+        "beta",
+        20,
+        Behavior::Retryable(ErrorCode::InternalError),
+    ));
+    let registry = registry_of(&[Arc::clone(&alpha), Arc::clone(&beta)]);
+    let settings_v1 = settings_for(&registry);
+    let job_attempt_1 = fixture.claimed_pipeline(item);
+
+    let err = runner(&fixture, &registry, settings_v1.clone())
+        .execute(&job_attempt_1)
+        .expect_err("attempt 1 fails at beta");
+    fixture
+        .queue
+        .fail(
+            job_attempt_1.id(),
+            err.error.code().as_str(),
+            Some(err.error.message()),
+            true,
+            Utc::now(),
+            Some(0),
+        )
+        .expect("retry_wait");
+    let job_attempt_2 = fixture.claim();
+
+    let mut settings_v2 = settings_v1;
+    settings_v2
+        .stages
+        .iter_mut()
+        .find(|s| s.id == "alpha")
+        .expect("alpha setting")
+        .options
+        .insert(
+            "marker".to_owned(),
+            PipelineSettingValue::Text("updated-marker".to_owned()),
+        );
+    beta.set_behavior(Behavior::Continue);
+
+    runner(&fixture, &registry, settings_v2)
+        .execute(&job_attempt_2)
+        .expect("attempt 2 completes");
+    assert_eq!(
+        alpha.calls(),
+        2,
+        "changed stage config must invalidate alpha checkpoint"
+    );
+    let snapshot = fixture.snapshot(&job_attempt_2);
+    let alpha_1 = stage_row(&snapshot, "alpha", 1);
+    let alpha_2 = stage_row(&snapshot, "alpha", 2);
+    assert_ne!(alpha_1.input_fingerprint, alpha_2.input_fingerprint);
+    assert_eq!(
+        alpha_2.result["handled"],
+        serde_json::json!("updated-marker")
+    );
+}
+
+#[test]
+fn changed_upstream_output_invalidates_downstream_checkpoint() {
+    let fixture = Fixture::new();
+    let item = fixture.item();
+    let alpha = Arc::new(FakeStage::new("alpha", 10, Behavior::Continue));
+    alpha.set_dynamic_marker("out-v1");
+    let beta = Arc::new(FakeStage::reusable("beta", 20, Behavior::Continue, 1));
+    let gamma = Arc::new(FakeStage::new(
+        "gamma",
+        30,
+        Behavior::Retryable(ErrorCode::InternalError),
+    ));
+    let registry = registry_of(&[Arc::clone(&alpha), Arc::clone(&beta), Arc::clone(&gamma)]);
+    let settings = settings_for(&registry);
+    let job_attempt_1 = fixture.claimed_pipeline(item);
+
+    let err = runner(&fixture, &registry, settings.clone())
+        .execute(&job_attempt_1)
+        .expect_err("attempt 1 fails at gamma");
+    assert_eq!(alpha.calls(), 1);
+    assert_eq!(beta.calls(), 1);
+    assert_eq!(gamma.calls(), 1);
+
+    fixture
+        .queue
+        .fail(
+            job_attempt_1.id(),
+            err.error.code().as_str(),
+            Some(err.error.message()),
+            true,
+            Utc::now(),
+            Some(0),
+        )
+        .expect("retry_wait");
+    let job_attempt_2 = fixture.claim();
+
+    alpha.set_dynamic_marker("out-v2");
+    gamma.set_behavior(Behavior::Continue);
+    runner(&fixture, &registry, settings)
+        .execute(&job_attempt_2)
+        .expect("attempt 2 completes");
+
+    assert_eq!(alpha.calls(), 2, "AlwaysRun alpha runs on attempt 2");
+    assert_eq!(
+        beta.calls(),
+        2,
+        "upstream alpha output changed, so reusable beta must re-execute"
+    );
+}
+
+#[test]
+fn skip_decision_or_always_run_stage_is_never_reused() {
+    let fixture = Fixture::new();
+    let item = fixture.item();
+    let always = Arc::new(FakeStage::new("always", 10, Behavior::Continue));
+    let skipped = Arc::new(FakeStage::reusable(
+        "skipped",
+        20,
+        Behavior::Skip("temporary_skip"),
+        1,
+    ));
+    let failing = Arc::new(FakeStage::new(
+        "failing",
+        30,
+        Behavior::Retryable(ErrorCode::InternalError),
+    ));
+    let registry = registry_of(&[
+        Arc::clone(&always),
+        Arc::clone(&skipped),
+        Arc::clone(&failing),
+    ]);
+    let settings = settings_for(&registry);
+    let job_attempt_1 = fixture.claimed_pipeline(item);
+
+    let err = runner(&fixture, &registry, settings.clone())
+        .execute(&job_attempt_1)
+        .expect_err("attempt 1 fails at third stage");
+    fixture
+        .queue
+        .fail(
+            job_attempt_1.id(),
+            err.error.code().as_str(),
+            Some(err.error.message()),
+            true,
+            Utc::now(),
+            Some(0),
+        )
+        .expect("retry_wait");
+    let job_attempt_2 = fixture.claim();
+
+    skipped.set_behavior(Behavior::Continue);
+    failing.set_behavior(Behavior::Continue);
+    runner(&fixture, &registry, settings)
+        .execute(&job_attempt_2)
+        .expect("attempt 2 completes");
+
+    assert_eq!(always.calls(), 2, "AlwaysRun stage is never reused");
+    assert_eq!(skipped.calls(), 2, "Skip outcome is never reused");
+
+    let snapshot = fixture.snapshot(&job_attempt_2);
+    assert!(stage_row(&snapshot, "always", 1)
+        .input_fingerprint
+        .is_none());
+    assert!(stage_row(&snapshot, "skipped", 1)
+        .input_fingerprint
+        .is_none());
+    assert!(stage_row(&snapshot, "skipped", 2)
+        .input_fingerprint
+        .is_some());
 }

@@ -436,7 +436,10 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // power-aware external file/folder monitoring with metadata-only backfill;
     // v10 → v11 widens `narratives.purpose` from 500 to 10000 characters via
     // an in-place table rebuild;
-    // v11 → v12 adds `item_links` linking text notes to deduplicated child webpages.
+    // v11 → v12 adds `item_links` linking text notes to deduplicated child webpages;
+    // v12 → v13 adds `item_vectors.source_revision` and
+    // `pipeline_stage_runs.input_fingerprint` for vector freshness and
+    // fingerprinted stage checkpoints.
     // One immediate transaction serialises concurrent openers; IF NOT EXISTS
     // makes an opener that read the old version before waiting harmless, and no
     // existing row is rewritten (except the v10 → v11 `narratives` table
@@ -537,6 +540,8 @@ fn migrate_schema(connection: &mut Connection, version: i32) -> Result<()> {
     if version < 11 {
         ensure_narratives_purpose_limit(&transaction)?;
     }
+    ensure_item_vectors_source_revision_column(&transaction)?;
+    ensure_pipeline_stage_runs_fingerprint_column(&transaction)?;
     transaction
         .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
         .map_err(|error| storage("failed to record the schema version", &error))?;
@@ -617,6 +622,73 @@ fn ensure_agent_message_presentation_column(transaction: &Transaction<'_>) -> Re
                 storage("failed to add presentation_json to agent_messages", &error)
             })?;
     }
+    Ok(())
+}
+
+fn table_has_column(transaction: &Transaction<'_>, table: &str, column: &str) -> Result<bool> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut statement = transaction
+        .prepare(&pragma)
+        .map_err(|error| storage(&format!("failed to inspect {table} columns"), &error))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| storage(&format!("failed to read {table} columns"), &error))?;
+    for row in rows {
+        if row.map_err(|error| storage(&format!("failed to read {table} column"), &error))?
+            == column
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Idempotently add `item_vectors.source_revision` during v12 → v13 upgrade and
+/// backfill from stored chunk vectors when present.
+fn ensure_item_vectors_source_revision_column(transaction: &Transaction<'_>) -> Result<()> {
+    if table_has_column(transaction, "item_vectors", "source_revision")? {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(
+            "ALTER TABLE item_vectors
+             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 1 CHECK (source_revision > 0);
+             UPDATE item_vectors
+             SET source_revision = COALESCE(
+                 (SELECT MAX(d.revision)
+                  FROM chunk_embeddings e
+                  JOIN chunks c ON c.id = e.chunk_id
+                  JOIN documents d ON d.id = c.document_id
+                  WHERE e.item_id = item_vectors.item_id
+                    AND e.generation = COALESCE(
+                        (SELECT MAX(generation) FROM embedding_generations WHERE status = 'ready'),
+                        e.generation
+                    )),
+                 1
+             )
+             WHERE EXISTS (SELECT 1 FROM chunk_embeddings e WHERE e.item_id = item_vectors.item_id);",
+        )
+        .map_err(|error| storage("failed to add source_revision to item_vectors", &error))?;
+    Ok(())
+}
+
+/// Idempotently add `pipeline_stage_runs.input_fingerprint` during v12 → v13 upgrade.
+fn ensure_pipeline_stage_runs_fingerprint_column(transaction: &Transaction<'_>) -> Result<()> {
+    if table_has_column(transaction, "pipeline_stage_runs", "input_fingerprint")? {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(
+            "ALTER TABLE pipeline_stage_runs
+             ADD COLUMN input_fingerprint TEXT
+             CHECK (input_fingerprint IS NULL OR length(input_fingerprint) = 64);",
+        )
+        .map_err(|error| {
+            storage(
+                "failed to add input_fingerprint to pipeline_stage_runs",
+                &error,
+            )
+        })?;
     Ok(())
 }
 

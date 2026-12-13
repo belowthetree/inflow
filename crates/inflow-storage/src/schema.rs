@@ -1,8 +1,9 @@
-//! The current v11 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! The current v13 schema (plan §7, `docs/pipeline-narrative-design.md`, the
 //! semantic entity index, the item-level vectors, the password vault, the
 //! Search-First history & Agent presentation layer, folder snapshots/trees,
-//! derived visual snapshots, external file/folder watch state, and widened
-//! narrative `purpose` cap).
+//! derived visual snapshots, external file/folder watch state, widened
+//! narrative `purpose` cap, child webpage `item_links`, `item_vectors.source_revision`,
+//! and `pipeline_stage_runs.input_fingerprint`).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -23,7 +24,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 12;
+pub const SCHEMA_VERSION: i32 = 13;
 
 /// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
 /// (matches `inflow-pipeline`'s `max_purpose_chars` option upper bound).
@@ -128,6 +129,7 @@ pub(crate) const PIPELINE_DDL: &str = "
         started_at INTEGER,
         finished_at INTEGER,
         duration_ms INTEGER,
+        input_fingerprint TEXT,
         created_at INTEGER NOT NULL,
         CHECK (length(id) = 36),
         CHECK (length(stage_id) BETWEEN 1 AND 100),
@@ -137,6 +139,7 @@ pub(crate) const PIPELINE_DDL: &str = "
         CHECK (decision IS NULL OR decision IN ('continue', 'skip', 'stop')),
         CHECK (json_valid(result_json)),
         CHECK (duration_ms IS NULL OR duration_ms >= 0),
+        CHECK (input_fingerprint IS NULL OR length(input_fingerprint) = 64),
         UNIQUE(job_id, stage_id, attempt)
     );
     CREATE INDEX IF NOT EXISTS idx_pipeline_stage_runs_job
@@ -298,11 +301,13 @@ pub(crate) const ITEM_VECTORS_DDL: &str = "
         model TEXT NOT NULL,
         dimensions INTEGER NOT NULL,
         vector BLOB NOT NULL,
+        source_revision INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL,
         CHECK (length(item_id) = 36),
         CHECK (length(text_hash) = 64),
         CHECK (dimensions > 0),
-        CHECK (length(vector) = dimensions * 4)
+        CHECK (length(vector) = dimensions * 4),
+        CHECK (source_revision > 0)
     );
     CREATE INDEX IF NOT EXISTS idx_item_vectors_identity
         ON item_vectors(provider_id, model, dimensions);

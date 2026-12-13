@@ -16,13 +16,13 @@
 | 路径 | 作用 |
 | --- | --- |
 | `src/models.rs` | `Job`/`JobParts`/`EnqueueResult`/`JobCounts`/`JobListQuery` 与 subject、数值、时间校验 |
-| `src/repository.rs` | jobs 参数化 SQL、条件状态更新、物理单条/全部删除、行映射、六状态聚合、`next_due_retry_at` 与 `peek_next_ready_priority` |
-| `src/queue.rs` | `JobQueue`：入队、领取、租约、重试、取消、单条删除/全部清空、恢复、到期重试与队首优先级探测及事务边界 |
+| `src/repository.rs` | jobs 参数化 SQL、条件状态与 `*_for_attempt` 代际守卫更新、物理单条/全部删除、行映射、六状态聚合、`next_due_retry_at` 与 `peek_next_ready_priority` |
+| `src/queue.rs` | `JobQueue`：入队、领取、租约（含 `renew_lease_for_attempt` / `update_progress_for_attempt` / `succeed_for_attempt` / `fail_for_attempt`）、重试、取消、单条删除/全部清空、恢复、到期重试与队首优先级探测及事务边界 |
 | `src/locks.rs` | `ProcessLock`：命名锁、过期接管、fencing token、续期/释放 |
-| `src/worker.rs` | `JobHandler`/`HandlerRegistry`/`WorkerWakeup`/`JobExecutionHook`/`Worker`/`WorkerPool` 与配置（默认 30s 自适应空闲上限） |
-| `tests/queue.rs` | 33 个队列集成测试 |
-| `tests/locks.rs` | 14 个命名锁测试 |
-| `tests/worker.rs` | 17 个 handler/worker/pool 与事件唤醒测试 |
+| `src/worker.rs` | `JobHandler`/`HandlerRegistry`/`WorkerWakeup`/`JobExecutionHook`/`Worker`/`WorkerPool` 与活跃任务心跳续租（`lease / 3`）及配置（默认 30s 自适应空闲上限） |
+| `tests/queue.rs` | 34 个队列集成测试 |
+| `tests/locks.rs` | 15 个命名锁测试 |
+| `tests/worker.rs` | 19 个 handler/worker/pool 与事件唤醒/心跳续租测试 |
 | `tests/concurrent.rs` | 3 个真实多进程与 kill 恢复测试 |
 
 ## 当前实现
@@ -33,7 +33,7 @@
 - item 任务默认键 `<type>:<item>:r<current_revision>`；memory 任务默认键 `<type>:memory_global:<subject>:<algorithm>`。item 类型现为 parse_document/embed_document/process_pipeline，重复返回 `created=false`，冲突返回 `job_state_error`，`ON CONFLICT … DO NOTHING` 兜底并发。流水线 priority=-2，低于 parse=0/embed=-1。
 - `enqueue`/`enqueue_memory` 自开 `Db::write`；关联函数 `enqueue_in`/`enqueue_memory_in` 接收 `&Transaction`，供 capture 在同一事务先写 item/source 再入队，不嵌套事务。
 - `claim_next` 在 `BEGIN IMMEDIATE` 内按 priority DESC、created_at ASC、id ASC 选择 queued/retry_wait 到期任务，再条件 UPDATE running、attempts+1、started_at/lease 并回读；同文件多连接/多进程不重复领取。
-- 状态转换全部带状态条件：renew/progress/succeed/fail/cancel/retry/reclaim 不允许覆盖其他 worker 的提交，冲突为 `job_state_error` 并回读真实状态。
+- 状态转换全部带状态与代数条件：`*_for_attempt`（`renew_lease_for_attempt` / `update_progress_for_attempt` / `succeed_for_attempt` / `fail_for_attempt`）同时约束 `status = 'running' AND attempts = expected_attempts`，阻止旧 attempt 覆盖新 attempt 的运行状态或终态，冲突报 `job_state_error` 并回读真实状态。
 - `fail` 按 retryable 与 attempts 决定 retry_wait/failed，指数封顶 16、延迟封顶 max；错误码小写校验，消息 NUL→空格、trim、空→None、超长按 999 字+`…` 截断。
 - `reclaim_expired_leases` 仅处理过期 running：耗尽→failed，否则→retry_wait 且立即到期，固定 `lease_expired`。
 - `JobListQuery` 支持 status/item/job_type/subject_type 与 limit/offset；`JobCounts` 一次聚合返回六状态精确计数。
@@ -48,9 +48,9 @@
 ### Handler、Worker 与 WorkerPool
 
 - `HandlerRegistry` 每个 `JobType` 最多一个 handler，重复注册 `duplicate_tool`。`JobHandler::execute(job, queue)` 可上报进度或取消。
-- `Worker::process_next/process_job/run` 先回收过期租约；process_job 重读数据库，只有 running 才执行，其他状态原样返回。成功 `succeed(100)`，失败按 `JobFailure.retryable` 写入。
+- `Worker::process_next/process_job/run` 先回收过期租约；`process_job` 重读数据库校验 `running && attempts == job.attempts()`，通过 `ActiveJobGuard` 注册当前 `(job_id, attempts)` 并以 `succeed_for_attempt`/`fail_for_attempt` 提交终态。
 - 缺 handler 返回非重试 `unsupported_operation`，内存 details 带 `handler=missing` 与 `job_type`，持久化 message 包含类型。handler panic 映射为可重试 `internal_error`，不泄露 panic payload，不让 job 永远 running。
-- `WorkerPool::start`（及 `start_with_hooks`）先取得 `jobs.worker` 锁，再启动固定 1–64 个 worker loop 和 heartbeat（lease/3）；每轮校验 owner+token，丢失即停。stop 设置标记、唤醒、join、release；Drop 尽力 stop。
+- `WorkerPool::start`（及 `start_with_hooks`）先取得 `jobs.worker` 锁，再启动固定 1–64 个 worker loop 和 heartbeat（`lease/3`）；每轮同时续期进程锁与所有在途任务的 lease（`renew_lease_for_attempt`，失败安全忽略以便旧 attempt 自然止步），锁丢失即停。stop 设置标记、唤醒、join、release；Drop 尽力 stop。
 - **事件驱动空闲休眠与执行钩子（2026-12-08）**：`WorkerWakeup` 基于代数计数 `Mutex<u64> + Condvar` 实现零丢失唤醒（唤醒先于进入休眠也能立即醒来）；队列为空时，worker 按 `min(next_due_retry_at, idle_poll_cap)` 长休眠（默认 `DEFAULT_IDLE_POLL_CAP = 30s`），取代历史固定 500ms 轮询，空闲 SQLite 唤醒频率下降 >98%；新任务入队由调用方触发 `wakeup.notify()` 毫秒级拉起执行。`JobExecutionHook` 提供 `defer_before_claim(next_priority)`（配合 `peek_next_ready_priority` 实现前台交互让路与电池省电延后）、`before_job(job)`（返回 RAII 守卫，供上层对低优自动监控任务启用 Win32 EcoQoS）与 `after_job(job, succeeded)`（用于结算 `dirty_while_running` 标志）。
 - `WorkerPoolConfig` 校验 worker_count、lease 和 1ms–1h poll（默认 30s）。线程创建失败会回滚并释放锁；线程内另有 catch_unwind 边界。
 
@@ -66,27 +66,29 @@
 ## 已知限制
 
 - 真实 parse/embed/memory/process_pipeline handler 已由各业务 crate 实现并由 core 同时注册；pipeline 以 `PIPELINE_JOB_PRIORITY=-2` 最后执行。缺失 handler 仍会明确失败，不能伪造任务成功。
-- 长 handler 不自动续 **job** 租约（只续进程锁），到期可能回收，属 at-least-once；pipeline 在每个阶段写事务额外复核 running+attempts，分类/关系/叙事自身也做输入守卫。
+- `WorkerPool` 已支持每 `lease / 3` 自动为活跃任务调用 `renew_lease_for_attempt` 续租，显著降低长叙事任务在 300s 默认租约下被误回收概率；单独绕过 `WorkerPool` 直接调用 `Worker::process_job` 的短调用者仍不启动后台心跳。
 - `process_next` 与 `process_job` 都会 reclaim，存在少量重复写事务，当前优先保持简单与正确性。
 - `retry(reset_attempts=false)` 在 attempts 已达 max 后再 claim 会撞 schema CHECK，与 Python 旧行为一致，未静默改成成功。
 - 非 Windows 的 kill/进程退出语义未验证；当前真实进程测试均在 Windows 执行。
 - **强杀后 5 分钟重启窗口**：`jobs.worker` 进程锁的持有者以 UUID+租约（默认 300s）标识，不检查 PID 存活；进程被强杀（kill / 断电）后锁行残留，同数据目录的下一次启动在租约到期前会报 `job_state_error: process lock is already held by another owner`（桌面表现为 setup panic）。正常退出（关窗/`Drop` release）无此问题；到期后自动回收（2026-11-29 本机实测 fencing 1→2 正常接管）。对最终用户这是「崩溃后 5 分钟内无法重启」的已知粗糙点，后续可考虑启动时等待+重试或缩短桌面场景的锁租约。
-- DAG、暂停、多 lane、自动 job 心跳和公平性/吞吐压测未实现。
+- DAG、暂停与多 lane 调度未实现，大规模吞吐压测未展开。
 
 ## 测试
 
 | 范围 | 数量 | 覆盖 |
 | --- | ---: | --- |
 | models 内联 | 7 | subject、文本/数值/时间、查询、六状态 |
-| `tests/queue.rs` | 33 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争/active item job 检测/单条删除与全部清空 |
-| `tests/locks.rs` | 14 | 首锁、拒绝、续期、接管、旧 owner 失效、Drop、边界、并发唯一赢家 |
-| `tests/worker.rs` | 17 | handler 映射、进度/取消/panic、run、pool 配置、第二 pool、实际两 loop、长空闲休眠期间 `WorkerWakeup` 即时唤醒 |
+| `tests/queue.rs` | 34 | 幂等/冲突/优先级/状态/退避/过滤/回滚/重开/双连接 claim 与终态竞争/`*_for_attempt` 代际守卫/active item job 检测/单条删除与全部清空 |
+| `tests/locks.rs` | 15 | 首锁、拒绝、续期、接管、旧 owner 失效、Drop、边界、并发唯一赢家 |
+| `tests/worker.rs` | 19 | handler 映射、进度/取消/panic、run、pool 配置、第二 pool、两 loop、`WorkerWakeup` 即时唤醒、stale attempt 提交阻断与 `WorkerPool` 心跳续租 |
 | `tests/concurrent.rs` | 3 | 两独立子进程 20 job 各一次；handler 内 kill 后 reclaim 完成；持锁 pool kill 后 token=2 接管 |
-| 合计 | **74** | **74 passed / 0 failed / 0 ignored**（2026-12-10 复跑） |
+| 合计 | **78** | **78 passed / 0 failed / 0 ignored**（2026-12-13） |
 
 全 workspace 2026-11-30 **1605 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过（含多进程子进程重复输出 3 条既有口径）。
 
 ## 变更记录
+
+- 2026-12-13（任务代际提交守卫与 WorkerPool 心跳续租）：`repository.rs` / `queue.rs` 新增 `*_for_attempt` 系列条件状态转换（校验 `status = 'running' AND attempts = expected_attempts`）；`Worker` 注册活跃 `(job_id, attempts)` 并按 attempt 提交终态，阻止过期 attempt 覆盖后续 attempt；`WorkerPool` 心跳线程在每轮 `lease / 3` 周期同步为活跃任务调用 `renew_lease_for_attempt` 续租。涉及 `crates/inflow-jobs/src/{repository,queue,worker}.rs`、`crates/inflow-jobs/tests/{queue,worker}.rs`；验证：`cargo test -p inflow-jobs` **78 passed / 0 failed**、`cargo fmt --all --check` 与 `clippy -D warnings` 通过。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-jobs` 改为 `inflow-jobs`（包名、lib 名 `inflow_jobs`、目录名与全部引用）。涉及 `crates/inflow-jobs/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 

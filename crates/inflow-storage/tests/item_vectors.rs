@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use inflow_domain::ErrorCode;
 use inflow_storage::db::Db;
 use inflow_storage::entity_vectors::{
-    entity_count, index_entities, live_entity_count, usage_count, usage_counts, EntityEntry,
-    EntityKind, MAX_USAGE_COUNT_KEYS,
+    entity_count, index_entities, index_entities_with_guard, live_entity_count, text_hash,
+    usage_count, usage_counts, EntityEntry, EntityGuardDecision, EntityKind, MAX_USAGE_COUNT_KEYS,
 };
 use inflow_storage::item_vectors::{
     backfill_generation, delete_item_vector, item_text_hash, item_vector, item_vector_count,
@@ -51,8 +51,21 @@ fn insert_item(db: &Db, item_id: &str, security_level: &str, deleted_at: Option<
 }
 
 fn store(db: &Db, item_id: &str, vector: &[f32]) {
+    store_revision(db, item_id, 1, vector);
+}
+
+fn store_revision(db: &Db, item_id: &str, source_revision: u32, vector: &[f32]) {
     db.write(|transaction| {
-        upsert_item_vector(transaction, item_id, HASH, PROVIDER, MODEL, 3, vector)
+        upsert_item_vector(
+            transaction,
+            item_id,
+            source_revision,
+            HASH,
+            PROVIDER,
+            MODEL,
+            3,
+            vector,
+        )
     })
     .expect("upsert item vector");
 }
@@ -170,6 +183,7 @@ fn vectors_round_trip_and_reads_are_identity_scoped() {
         stored,
         ItemVector {
             item_id: ITEM_A.to_owned(),
+            source_revision: 1,
             text_hash: HASH.to_owned(),
             provider_id: PROVIDER.to_owned(),
             model: MODEL.to_owned(),
@@ -429,6 +443,7 @@ fn invalid_upserts_name_the_field() {
             upsert_item_vector(
                 transaction,
                 item_id,
+                1,
                 &text_hash,
                 provider_id,
                 model,
@@ -439,7 +454,29 @@ fn invalid_upserts_name_the_field() {
         assert_validation(result, field);
     }
     let result = db.write(|transaction| {
-        upsert_item_vector(transaction, ITEM_A, HASH, &long, MODEL, 3, &[1.0, 0.0, 0.0])
+        upsert_item_vector(
+            transaction,
+            ITEM_A,
+            0,
+            HASH,
+            PROVIDER,
+            MODEL,
+            3,
+            &[1.0, 0.0, 0.0],
+        )
+    });
+    assert_validation(result, "source_revision");
+    let result = db.write(|transaction| {
+        upsert_item_vector(
+            transaction,
+            ITEM_A,
+            1,
+            HASH,
+            &long,
+            MODEL,
+            3,
+            &[1.0, 0.0, 0.0],
+        )
     });
     assert_validation(result, "provider_id");
 }
@@ -1232,4 +1269,74 @@ fn item_vectors_are_case_sensitive_per_item_id() {
     assert_eq!(ids(&hits), vec![upper, lower]);
     assert!((hits[0].similarity - 1.0).abs() < 1e-6);
     assert!(hits[1].similarity.abs() < 1e-6);
+}
+
+#[test]
+fn nearest_items_excludes_stale_revision_vectors() {
+    let (_dir, db) = open_db();
+    insert_item(&db, ITEM_A, "normal", None);
+    insert_item(&db, ITEM_B, "normal", None);
+    store_revision(&db, ITEM_A, 1, &[1.0, 0.0, 0.0]);
+    store_revision(&db, ITEM_B, 1, &[1.0, 0.0, 0.0]);
+
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE items SET current_revision = 2 WHERE id = ?1",
+            rusqlite::params![ITEM_B],
+        )
+        .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("bump ITEM_B revision");
+
+    let hits = nearest_items(&db, &query(vec![1.0, 0.0, 0.0])).expect("search");
+    assert_eq!(ids(&hits), vec![ITEM_A]);
+}
+
+#[test]
+fn index_entities_with_guard_supports_skip_all_and_selective_writes() {
+    let (_dir, db) = open_db();
+    let embedder = FixedEmbedder;
+    let entries = [
+        entity_entry(EntityKind::Category, "cat-1"),
+        entity_entry(EntityKind::Tag, "tag-1"),
+        entity_entry(EntityKind::Narrative, "nar-1"),
+    ];
+
+    let skipped = index_entities_with_guard(&db, &embedder, &entries, |_, candidates| {
+        assert_eq!(candidates.len(), 3);
+        Ok(EntityGuardDecision::SkipAll)
+    })
+    .expect("skip all");
+    assert_eq!(skipped.written, 0);
+    assert!(skipped.skipped_all);
+    assert_eq!(skipped.skipped_entries, 3);
+    assert_eq!(
+        entity_count(&db, &embedder, EntityKind::Category).expect("count"),
+        0
+    );
+
+    let selected = index_entities_with_guard(&db, &embedder, &entries, |_, candidates| {
+        assert_eq!(candidates[0].text_hash, text_hash("cat-1"));
+        let mut keep = std::collections::BTreeSet::new();
+        keep.insert((EntityKind::Category, "cat-1".to_owned()));
+        keep.insert((EntityKind::Tag, "tag-1".to_owned()));
+        Ok(EntityGuardDecision::ProceedSelected(keep))
+    })
+    .expect("proceed selected");
+    assert_eq!(selected.written, 2);
+    assert!(!selected.skipped_all);
+    assert_eq!(selected.skipped_entries, 1);
+    assert_eq!(
+        entity_count(&db, &embedder, EntityKind::Category).expect("cat"),
+        1
+    );
+    assert_eq!(
+        entity_count(&db, &embedder, EntityKind::Tag).expect("tag"),
+        1
+    );
+    assert_eq!(
+        entity_count(&db, &embedder, EntityKind::Narrative).expect("narrative skipped"),
+        0
+    );
 }

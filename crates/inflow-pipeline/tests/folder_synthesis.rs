@@ -651,7 +651,7 @@ fn multiple_or_misnamed_tool_calls_are_fatal_validation_errors() {
     let fake = Arc::new(FakeProvider::with_replies(
         cases
             .iter()
-            .map(|(_, calls)| reply_tools(calls.clone()))
+            .flat_map(|(_, calls)| std::iter::repeat_with(|| reply_tools(calls.clone())).take(3))
             .collect(),
     ));
     let runner = runner(&fixture, Arc::clone(&fake));
@@ -686,7 +686,7 @@ fn multiple_or_misnamed_tool_calls_are_fatal_validation_errors() {
             "{name} leaked the tool arguments"
         );
     }
-    assert_eq!(fake.call_count(), cases.len());
+    assert_eq!(fake.call_count(), cases.len() * 3);
 }
 
 #[test]
@@ -727,7 +727,9 @@ fn invalid_tool_arguments_are_fatal_without_writing() {
     let fake = Arc::new(FakeProvider::with_replies(
         cases
             .iter()
-            .map(|(_, arguments)| reply_tool("call-a", arguments.clone()))
+            .flat_map(|(_, arguments)| {
+                std::iter::repeat_with(|| reply_tool("call-a", arguments.clone())).take(3)
+            })
             .collect(),
     ));
     let runner = runner(&fixture, Arc::clone(&fake));
@@ -756,7 +758,97 @@ fn invalid_tool_arguments_are_fatal_without_writing() {
             "{name} leaked the tool arguments"
         );
     }
-    assert_eq!(fake.call_count(), cases.len());
+    assert_eq!(fake.call_count(), cases.len() * 3);
+}
+
+#[test]
+fn validation_retry_recovers_after_strict_schema_error() {
+    let fixture = Fixture::new();
+    let item_id = fixture.seed_folder("RetryRepo", CloudPolicy::CloudAllowed);
+    let partial = serde_json::json!({
+        "overview": "仅提交了 overview 与数组",
+        "structureNotes": [],
+        "keyFindings": [],
+        "recommendedFiles": []
+    });
+    let fake = Arc::new(FakeProvider::with_replies(vec![
+        reply_tool("call-bad", partial),
+        reply_tool("call-good", valid_arguments()),
+    ]));
+    let runner = runner(&fixture, Arc::clone(&fake));
+    let job = fixture.claim(item_id);
+
+    let outcome = runner
+        .execute(&job)
+        .expect("second reply after validation feedback completes");
+    assert_eq!(outcome, PipelineOutcome::Completed);
+    assert_eq!(fake.call_count(), 2);
+
+    let snapshot = fixture.snapshot(&job);
+    let stage = stage_row(&snapshot);
+    assert_eq!(stage.status, "succeeded");
+    assert_eq!(stage.result["validation_retries"], 1);
+    assert_eq!(
+        logs_for(&snapshot, "folder_synthesis_validation_retry").len(),
+        1
+    );
+    assert!(fixture.analysis_json(item_id).is_some());
+}
+
+#[test]
+fn strict_schema_rejects_overview_only_or_unknown_fields_after_retries() {
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "overview_only",
+            serde_json::json!({
+                "overview": format!("{RAW_MARKER} 只有概览")
+            }),
+        ),
+        (
+            "unknown_field",
+            serde_json::json!({
+                "overview": "概览",
+                "purpose": "用途",
+                "structureNotes": [],
+                "keyFindings": [],
+                "recommendedFiles": [],
+                "extraField": RAW_MARKER
+            }),
+        ),
+    ];
+
+    let fixture = Fixture::new();
+    let fake = Arc::new(FakeProvider::with_replies(
+        cases
+            .iter()
+            .flat_map(|(_, arguments)| {
+                std::iter::repeat_with(|| reply_tool("call-a", arguments.clone())).take(3)
+            })
+            .collect(),
+    ));
+    let runner = runner(&fixture, Arc::clone(&fake));
+
+    for (name, _) in &cases {
+        let item_id = fixture.seed_folder("StrictFailRepo", CloudPolicy::CloudAllowed);
+        let job = fixture.claim(item_id);
+        let failure = runner
+            .execute(&job)
+            .expect_err("strict schema must reject non-conforming payload after retries");
+        assert!(!failure.retryable, "{name} must be fatal");
+        assert_eq!(failure.error.code(), ErrorCode::ValidationError, "{name}");
+        assert!(fixture.analysis_json(item_id).is_none(), "{name}");
+        let snapshot = fixture.snapshot(&job);
+        assert_eq!(
+            logs_for(&snapshot, "folder_synthesis_validation_retry").len(),
+            2,
+            "{name}"
+        );
+        assert!(
+            !format!("{snapshot:?}").contains(RAW_MARKER),
+            "{name} leaked untrusted model text"
+        );
+    }
+    assert_eq!(fake.call_count(), cases.len() * 3);
 }
 
 // ---------------------------------------------------------------------------

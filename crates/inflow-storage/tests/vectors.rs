@@ -2645,6 +2645,7 @@ fn backfill_generation_clears_the_identity_and_skips_unusable_rows() {
             item_vectors::upsert_item_vector(
                 tx,
                 &stale.item.to_string(),
+                1,
                 &item_text_hash(&[(stale.chunk.to_string(), content_hash(3))]),
                 "seed",
                 "seed-v1",

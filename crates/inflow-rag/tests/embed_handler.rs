@@ -545,6 +545,61 @@ fn a_cancellation_during_embedding_writes_nothing_and_is_never_overwritten() {
     );
 }
 
+#[test]
+fn a_lease_takeover_during_embedding_writes_nothing_and_preserves_new_attempt() {
+    let store = Store::new();
+    build_indices(&store, &HashingEmbedding::default());
+    let (item_id, document) = seed_item(&store, "向量", Some("向量召回说明。"));
+    add_document_to_index(&store, &document.expect("document"));
+    assert_eq!(vector_count(&store), 0);
+
+    enqueue_embed(&store, item_id);
+    let claimed = claim_embed(&store.queue());
+    assert_eq!(claimed.attempts(), 1);
+    let embedder = Arc::new(BlockingEmbedder::new());
+    let gate_started = Arc::clone(&embedder.started);
+    let gate_released = Arc::clone(&embedder.released);
+    let handler = handler_with(&store, embedder);
+    let worker = worker_with(&store, handler);
+    let worker_job = claimed.clone();
+    let (result_tx, result_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let outcome = worker.process_job(&worker_job, now());
+        result_tx.send(outcome).expect("report the job outcome");
+    });
+
+    wait_until_embedding_starts(&gate_started);
+    store
+        .queue()
+        .fail_for_attempt(
+            claimed.id(),
+            1,
+            "lease_expired",
+            Some("simulated lease expiry"),
+            true,
+            now(),
+            Some(0),
+        )
+        .expect("requeue attempt 1");
+    let attempt2 = claim_embed(&store.queue());
+    assert_eq!(attempt2.attempts(), 2);
+
+    release_embedding(&gate_released);
+    let outcome = result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the worker finishes")
+        .expect("the worker reports authoritative state");
+    thread.join().expect("worker thread");
+
+    assert_eq!(outcome.status(), JobStatus::Running);
+    assert_eq!(outcome.attempts(), 2);
+    assert_eq!(
+        vector_count(&store),
+        0,
+        "stale attempt 1 must not write vectors while attempt 2 is running"
+    );
+}
+
 // ----------------------------------------------------------------------
 // Retry classification
 // ----------------------------------------------------------------------

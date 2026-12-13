@@ -28,17 +28,22 @@
 //! Before a new attempt runs it marks every leftover `running` stage row as
 //! `interrupted` and writes one `stage_interrupted` warning per row. If the run
 //! already finished `succeeded` (the projection is ahead of the job row), the
-//! runner converges without repeating any stage side effect. An unfinished run
-//! is always re-executed from the first stage for the current attempt, even when
-//! a row from the same attempt says `succeeded` or `skipped`: without a stored
-//! configuration fingerprint, reusing it could pair an old result with new
-//! settings. Stages must therefore be idempotent for the same attempt, exactly
-//! like the queue's at-least-once contract.
+//! runner converges without repeating any stage side effect. On retry
+//! attempts (`attempt > 1`), stages with [`StageCheckpointPolicy::Reusable`]
+//! reuse a prior-attempt (`attempt < current_attempt`) `succeeded`/`continue`
+//! row when the SHA-256 `input_fingerprint` matches the current stage version,
+//! revision, upstream output chain, config and inputs, and
+//! [`PipelineStage::can_reuse_checkpoint`] confirms; same-attempt rows and
+//! `AlwaysRun` stages still re-execute.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use inflow_domain::enums::{JobStatus, JobType};
@@ -52,8 +57,8 @@ use inflow_rag::ChatProvider;
 use inflow_storage::db::Db;
 
 use crate::contracts::{
-    PipelineLogDraft, PipelineRun, PipelineStageRun, PipelineStageSetting, StageContext,
-    StageDecision, StageDefinition, StageFailure, StageOutcome,
+    PipelineLogDraft, PipelineRun, PipelineStageRun, PipelineStageSetting, StageCheckpointPolicy,
+    StageContext, StageDecision, StageDefinition, StageFailure, StageOutcome,
 };
 use crate::registry::PipelineRegistry;
 use crate::store;
@@ -201,13 +206,33 @@ impl PipelineRunner {
 
         let total = definitions.len();
         let mut did_work = false;
+        let mut upstream_chain = checkpoint_hash(&serde_json::json!({
+            "job_id": job_id,
+            "input_revision": input_revision,
+        }))
+        .map_err(infrastructure_failure)?;
+
         for (index, definition) in definitions.iter().enumerate() {
             let Some(setting) = self.setting_for(&definition.id) else {
                 self.record_skipped(job, &job_id, definition, attempt, REASON_NOT_CONFIGURED)?;
+                upstream_chain = next_upstream_chain(
+                    &upstream_chain,
+                    &definition.id,
+                    REASON_NOT_CONFIGURED,
+                    &JsonMap::new(),
+                )
+                .map_err(infrastructure_failure)?;
                 continue;
             };
             if !setting.enabled {
                 self.record_skipped(job, &job_id, definition, attempt, REASON_STAGE_DISABLED)?;
+                upstream_chain = next_upstream_chain(
+                    &upstream_chain,
+                    &definition.id,
+                    REASON_STAGE_DISABLED,
+                    &JsonMap::new(),
+                )
+                .map_err(infrastructure_failure)?;
                 continue;
             }
 
@@ -218,6 +243,78 @@ impl PipelineRunner {
                     "pipeline registry lost a stage definition",
                 )));
             };
+
+            let mut probe_ctx = StageContext::new(
+                self.db.as_ref(),
+                job,
+                "",
+                input_revision,
+                setting,
+                self.provider.clone(),
+                self.remote_provider,
+            );
+            probe_ctx.embedder = self.embedder.clone();
+            let checkpoint_fingerprint = match stage.checkpoint_policy(&probe_ctx) {
+                StageCheckpointPolicy::AlwaysRun => None,
+                StageCheckpointPolicy::Reusable {
+                    stage_version,
+                    config_hash,
+                    input_hash,
+                } => Some(
+                    compute_stage_fingerprint(
+                        &definition.id,
+                        stage_version,
+                        input_revision,
+                        &upstream_chain,
+                        &config_hash,
+                        &input_hash,
+                    )
+                    .map_err(infrastructure_failure)?,
+                ),
+            };
+
+            if attempt > 1 {
+                if let Some(fingerprint) = checkpoint_fingerprint.as_deref() {
+                    let prior = self
+                        .db
+                        .read(|connection| {
+                            store::find_reusable_stage_run(
+                                connection,
+                                &job_id,
+                                &definition.id,
+                                attempt,
+                                fingerprint,
+                            )
+                        })
+                        .map_err(infrastructure_failure)?;
+                    if let Some(prior) = prior {
+                        if stage
+                            .can_reuse_checkpoint(&probe_ctx, &prior)
+                            .map_err(infrastructure_failure)?
+                        {
+                            self.persist_stage_reused(
+                                job,
+                                &job_id,
+                                definition,
+                                attempt,
+                                &prior,
+                                fingerprint,
+                            )?;
+                            did_work = true;
+                            upstream_chain = next_upstream_chain(
+                                &upstream_chain,
+                                &definition.id,
+                                StageDecision::Continue.as_str(),
+                                &prior.result,
+                            )
+                            .map_err(infrastructure_failure)?;
+                            self.report_progress(job, index + 1, total)?;
+                            continue;
+                        }
+                    }
+                }
+            }
+
             let stage_run = self.start_stage(job, &job_id, definition, attempt)?;
             let mut context = StageContext::new(
                 self.db.as_ref(),
@@ -241,8 +338,16 @@ impl PipelineRunner {
                                 &stage_run,
                                 attempt,
                                 &outcome,
+                                checkpoint_fingerprint.as_deref(),
                                 &context.logs,
                             )?;
+                            upstream_chain = next_upstream_chain(
+                                &upstream_chain,
+                                &definition.id,
+                                StageDecision::Continue.as_str(),
+                                &outcome.result,
+                            )
+                            .map_err(infrastructure_failure)?;
                         }
                         StageDecision::Skip => {
                             self.persist_stage_skipped(
@@ -253,6 +358,13 @@ impl PipelineRunner {
                                 &outcome,
                                 &context.logs,
                             )?;
+                            upstream_chain = next_upstream_chain(
+                                &upstream_chain,
+                                &definition.id,
+                                StageDecision::Skip.as_str(),
+                                &outcome.result,
+                            )
+                            .map_err(infrastructure_failure)?;
                         }
                         StageDecision::Stop => {
                             self.stop_pipeline(
@@ -433,6 +545,7 @@ impl PipelineRunner {
                         run.started_at = Some(now);
                         run.finished_at = None;
                         run.duration_ms = None;
+                        run.input_fingerprint = None;
                         store::update_stage_run(transaction, &run)?;
                         run
                     }
@@ -451,6 +564,7 @@ impl PipelineRunner {
                             started_at: Some(now),
                             finished_at: None,
                             duration_ms: None,
+                            input_fingerprint: None,
                             created_at: now,
                         };
                         store::insert_stage_run(transaction, &run)?;
@@ -467,6 +581,78 @@ impl PipelineRunner {
     // stage outcomes
     // ------------------------------------------------------------------
 
+    fn persist_stage_reused(
+        &self,
+        job: &Job,
+        job_id: &str,
+        definition: &StageDefinition,
+        attempt: u32,
+        prior: &PipelineStageRun,
+        fingerprint: &str,
+    ) -> std::result::Result<(), StageFailure> {
+        let now = utc_now();
+        let existing = self.find_stage_run(job_id, &definition.id, attempt)?;
+        self.db
+            .write(|transaction| -> IwResult<()> {
+                verify_current_attempt(transaction, job)?;
+                let has_existing = existing.is_some();
+                let mut run = match existing {
+                    Some(existing) => existing,
+                    None => PipelineStageRun {
+                        id: Uuid::now_v7().to_string(),
+                        job_id: job_id.to_owned(),
+                        stage_id: definition.id.clone(),
+                        attempt,
+                        ordinal: definition.ordinal,
+                        status: STAGE_SUCCEEDED.to_owned(),
+                        decision: Some(StageDecision::Continue.as_str().to_owned()),
+                        result: prior.result.clone(),
+                        error_code: None,
+                        error_message: None,
+                        started_at: Some(now),
+                        finished_at: Some(now),
+                        duration_ms: Some(0),
+                        input_fingerprint: Some(fingerprint.to_owned()),
+                        created_at: now,
+                    },
+                };
+                run.ordinal = definition.ordinal;
+                run.status = STAGE_SUCCEEDED.to_owned();
+                run.decision = Some(StageDecision::Continue.as_str().to_owned());
+                run.result = prior.result.clone();
+                run.error_code = None;
+                run.error_message = None;
+                run.started_at = Some(now);
+                run.finished_at = Some(now);
+                run.duration_ms = Some(0);
+                run.input_fingerprint = Some(fingerprint.to_owned());
+                if has_existing {
+                    store::update_stage_run(transaction, &run)?;
+                } else {
+                    store::insert_stage_run(transaction, &run)?;
+                }
+                store::set_current_stage(transaction, job_id, Some(&definition.id), now)?;
+                let mut data = stage_log_data(&run, STAGE_SUCCEEDED);
+                data.insert("source_attempt".to_owned(), Value::from(prior.attempt));
+                append_stage_log(
+                    transaction,
+                    job_id,
+                    Some(&run.id),
+                    attempt,
+                    log_draft(
+                        "info",
+                        "stage_reused",
+                        "reused prior stage checkpoint",
+                        data,
+                    ),
+                    now,
+                )?;
+                Ok(())
+            })
+            .map_err(infrastructure_failure)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn persist_stage_completed(
         &self,
         job: &Job,
@@ -474,6 +660,7 @@ impl PipelineRunner {
         stage_run: &PipelineStageRun,
         attempt: u32,
         outcome: &StageOutcome,
+        input_fingerprint: Option<&str>,
         logs: &[PipelineLogDraft],
     ) -> std::result::Result<(), StageFailure> {
         let now = utc_now();
@@ -483,6 +670,7 @@ impl PipelineRunner {
         run.result = outcome.result.clone();
         run.finished_at = Some(now);
         run.duration_ms = duration_ms(run.started_at, now);
+        run.input_fingerprint = input_fingerprint.map(str::to_owned);
         let data = stage_log_data(&run, STAGE_SUCCEEDED);
         self.db
             .write(|transaction| -> IwResult<()> {
@@ -518,6 +706,7 @@ impl PipelineRunner {
         run.result = outcome.result.clone();
         run.finished_at = Some(now);
         run.duration_ms = duration_ms(run.started_at, now);
+        run.input_fingerprint = None;
         let data = stage_log_data(&run, STAGE_SKIPPED);
         self.db
             .write(|transaction| -> IwResult<()> {
@@ -554,6 +743,7 @@ impl PipelineRunner {
         run.result = outcome.result.clone();
         run.finished_at = Some(now);
         run.duration_ms = duration_ms(run.started_at, now);
+        run.input_fingerprint = None;
         let data = stage_log_data(&run, STAGE_SUCCEEDED);
         self.db
             .write(|transaction| -> IwResult<()> {
@@ -636,6 +826,7 @@ impl PipelineRunner {
         run.error_message = Some(message.clone());
         run.finished_at = Some(now);
         run.duration_ms = duration_ms(run.started_at, now);
+        run.input_fingerprint = None;
         let mut data = stage_log_data(&run, STAGE_FAILED);
         data.insert(
             "retryable".to_owned(),
@@ -795,7 +986,10 @@ impl PipelineRunner {
             return Ok(());
         }
         let percent = u8::try_from((completed.saturating_mul(100) / total).min(99)).unwrap_or(99);
-        match self.queue.update_progress(job.id(), percent, utc_now()) {
+        match self
+            .queue
+            .update_progress_for_attempt(job.id(), job.attempts(), percent, utc_now())
+        {
             Ok(_) => Ok(()),
             Err(error) if error.code() == ErrorCode::JobStateError => {
                 Err(StageFailure::fatal(error))
@@ -892,6 +1086,7 @@ fn skip_stage_in(
             started_at: None,
             finished_at: None,
             duration_ms: None,
+            input_fingerprint: None,
             created_at: now,
         },
     };
@@ -903,6 +1098,7 @@ fn skip_stage_in(
     run.error_message = None;
     run.finished_at = Some(now);
     run.duration_ms = duration_ms(run.started_at, now);
+    run.input_fingerprint = None;
     if existing.is_some() {
         store::update_stage_run(transaction, &run)?;
     } else {
@@ -1030,4 +1226,66 @@ fn infrastructure_failure(error: IwError) -> StageFailure {
     } else {
         StageFailure::retryable(error)
     }
+}
+
+/// Canonical SHA-256 hex digest of any serializable value (object keys sorted recursively).
+pub(crate) fn checkpoint_hash<T: Serialize>(value: &T) -> IwResult<String> {
+    let encoded = serde_json::to_value(value).map_err(|error| {
+        IwError::internal(format!("failed to encode checkpoint input: {error}"))
+    })?;
+    let canonical = canonicalize_json(encoded);
+    let bytes = serde_json::to_vec(&canonical).map_err(|error| {
+        IwError::internal(format!(
+            "failed to serialize canonical checkpoint input: {error}"
+        ))
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn canonicalize_json(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<String, Value> = map
+                .into_iter()
+                .map(|(k, v)| (k, canonicalize_json(v)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(canonicalize_json).collect()),
+        other => other,
+    }
+}
+
+fn compute_stage_fingerprint(
+    stage_id: &str,
+    stage_version: u32,
+    input_revision: u32,
+    upstream_chain: &str,
+    config_hash: &str,
+    input_hash: &str,
+) -> IwResult<String> {
+    checkpoint_hash(&serde_json::json!({
+        "stage_id": stage_id,
+        "stage_version": stage_version,
+        "input_revision": input_revision,
+        "upstream_chain": upstream_chain,
+        "config_hash": config_hash,
+        "input_hash": input_hash,
+    }))
+}
+
+fn next_upstream_chain(
+    previous_chain: &str,
+    stage_id: &str,
+    outcome_tag: &str,
+    result: &JsonMap,
+) -> IwResult<String> {
+    checkpoint_hash(&serde_json::json!({
+        "previous_chain": previous_chain,
+        "stage_id": stage_id,
+        "outcome": outcome_tag,
+        "result": result,
+    }))
 }

@@ -262,16 +262,41 @@ pub fn mark_succeeded(
     now: DateTime<Utc>,
     progress: u8,
 ) -> Result<Option<Job>> {
-    apply_transition(
-        tx,
-        job_id,
-        "UPDATE jobs SET status = 'succeeded', progress = ?1,
-                         lease_expires_at = NULL, next_attempt_at = NULL,
-                         error_code = NULL, error_message = NULL,
-                         updated_at = ?2, finished_at = ?2
-         WHERE id = ?3 AND status = 'running'",
-        params![i64::from(progress), ts_to_micros(now), job_id.to_string()],
-    )
+    mark_succeeded_for_attempt(tx, job_id, None, now, progress)
+}
+
+/// Mark a running job as succeeded only when `attempts` matches `expected_attempts` (if given).
+pub fn mark_succeeded_for_attempt(
+    tx: &Transaction<'_>,
+    job_id: JobId,
+    expected_attempts: Option<u32>,
+    now: DateTime<Utc>,
+    progress: u8,
+) -> Result<Option<Job>> {
+    let ts = ts_to_micros(now);
+    let id = job_id.to_string();
+    match expected_attempts {
+        Some(attempts) => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET status = 'succeeded', progress = ?1,
+                             lease_expires_at = NULL, next_attempt_at = NULL,
+                             error_code = NULL, error_message = NULL,
+                             updated_at = ?2, finished_at = ?2
+             WHERE id = ?3 AND status = 'running' AND attempts = ?4",
+            params![i64::from(progress), ts, id, i64::from(attempts)],
+        ),
+        None => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET status = 'succeeded', progress = ?1,
+                             lease_expires_at = NULL, next_attempt_at = NULL,
+                             error_code = NULL, error_message = NULL,
+                             updated_at = ?2, finished_at = ?2
+             WHERE id = ?3 AND status = 'running'",
+            params![i64::from(progress), ts, id],
+        ),
+    }
 }
 
 /// Mark a running job as failed and clear its lease.
@@ -282,20 +307,40 @@ pub fn mark_failed(
     error_code: &str,
     error_message: Option<&str>,
 ) -> Result<Option<Job>> {
-    apply_transition(
-        tx,
-        job_id,
-        "UPDATE jobs SET status = 'failed', lease_expires_at = NULL,
-                         next_attempt_at = NULL, error_code = ?1, error_message = ?2,
-                         updated_at = ?3, finished_at = ?3
-         WHERE id = ?4 AND status = 'running'",
-        params![
-            error_code,
-            error_message,
-            ts_to_micros(now),
-            job_id.to_string()
-        ],
-    )
+    mark_failed_for_attempt(tx, job_id, None, now, error_code, error_message)
+}
+
+/// Mark a running job as failed only when `attempts` matches `expected_attempts` (if given).
+pub fn mark_failed_for_attempt(
+    tx: &Transaction<'_>,
+    job_id: JobId,
+    expected_attempts: Option<u32>,
+    now: DateTime<Utc>,
+    error_code: &str,
+    error_message: Option<&str>,
+) -> Result<Option<Job>> {
+    let ts = ts_to_micros(now);
+    let id = job_id.to_string();
+    match expected_attempts {
+        Some(attempts) => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET status = 'failed', lease_expires_at = NULL,
+                             next_attempt_at = NULL, error_code = ?1, error_message = ?2,
+                             updated_at = ?3, finished_at = ?3
+             WHERE id = ?4 AND status = 'running' AND attempts = ?5",
+            params![error_code, error_message, ts, id, i64::from(attempts)],
+        ),
+        None => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET status = 'failed', lease_expires_at = NULL,
+                             next_attempt_at = NULL, error_code = ?1, error_message = ?2,
+                             updated_at = ?3, finished_at = ?3
+             WHERE id = ?4 AND status = 'running'",
+            params![error_code, error_message, ts, id],
+        ),
+    }
 }
 
 /// Schedule a running job for another attempt.
@@ -307,21 +352,57 @@ pub fn mark_retry_wait(
     error_code: &str,
     error_message: Option<&str>,
 ) -> Result<Option<Job>> {
-    apply_transition(
+    mark_retry_wait_for_attempt(
         tx,
         job_id,
-        "UPDATE jobs SET status = 'retry_wait', lease_expires_at = NULL,
-                         next_attempt_at = ?1, error_code = ?2, error_message = ?3,
-                         updated_at = ?4
-         WHERE id = ?5 AND status = 'running'",
-        params![
-            ts_to_micros(next_attempt_at),
-            error_code,
-            error_message,
-            ts_to_micros(now),
-            job_id.to_string()
-        ],
+        None,
+        now,
+        next_attempt_at,
+        error_code,
+        error_message,
     )
+}
+
+/// Schedule a running job for another attempt only when `attempts` matches `expected_attempts`.
+pub fn mark_retry_wait_for_attempt(
+    tx: &Transaction<'_>,
+    job_id: JobId,
+    expected_attempts: Option<u32>,
+    now: DateTime<Utc>,
+    next_attempt_at: DateTime<Utc>,
+    error_code: &str,
+    error_message: Option<&str>,
+) -> Result<Option<Job>> {
+    let next_ts = ts_to_micros(next_attempt_at);
+    let now_ts = ts_to_micros(now);
+    let id = job_id.to_string();
+    match expected_attempts {
+        Some(attempts) => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET status = 'retry_wait', lease_expires_at = NULL,
+                             next_attempt_at = ?1, error_code = ?2, error_message = ?3,
+                             updated_at = ?4
+             WHERE id = ?5 AND status = 'running' AND attempts = ?6",
+            params![
+                next_ts,
+                error_code,
+                error_message,
+                now_ts,
+                id,
+                i64::from(attempts)
+            ],
+        ),
+        None => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET status = 'retry_wait', lease_expires_at = NULL,
+                             next_attempt_at = ?1, error_code = ?2, error_message = ?3,
+                             updated_at = ?4
+             WHERE id = ?5 AND status = 'running'",
+            params![next_ts, error_code, error_message, now_ts, id],
+        ),
+    }
 }
 
 /// Cancel a queued, waiting or running job.
@@ -373,13 +454,35 @@ pub fn update_progress(
     now: DateTime<Utc>,
     progress: u8,
 ) -> Result<Option<Job>> {
-    apply_transition(
-        tx,
-        job_id,
-        "UPDATE jobs SET progress = ?1, updated_at = ?2
-         WHERE id = ?3 AND status = 'running'",
-        params![i64::from(progress), ts_to_micros(now), job_id.to_string()],
-    )
+    update_progress_for_attempt(tx, job_id, None, now, progress)
+}
+
+/// Record progress on a running job only when `attempts` matches `expected_attempts`.
+pub fn update_progress_for_attempt(
+    tx: &Transaction<'_>,
+    job_id: JobId,
+    expected_attempts: Option<u32>,
+    now: DateTime<Utc>,
+    progress: u8,
+) -> Result<Option<Job>> {
+    let ts = ts_to_micros(now);
+    let id = job_id.to_string();
+    match expected_attempts {
+        Some(attempts) => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET progress = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'running' AND attempts = ?4",
+            params![i64::from(progress), ts, id, i64::from(attempts)],
+        ),
+        None => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET progress = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'running'",
+            params![i64::from(progress), ts, id],
+        ),
+    }
 }
 
 /// Extend the lease of a running job.
@@ -389,17 +492,36 @@ pub fn renew_lease(
     now: DateTime<Utc>,
     lease_expires_at: DateTime<Utc>,
 ) -> Result<Option<Job>> {
-    apply_transition(
-        tx,
-        job_id,
-        "UPDATE jobs SET lease_expires_at = ?1, updated_at = ?2
-         WHERE id = ?3 AND status = 'running'",
-        params![
-            ts_to_micros(lease_expires_at),
-            ts_to_micros(now),
-            job_id.to_string()
-        ],
-    )
+    renew_lease_for_attempt(tx, job_id, None, now, lease_expires_at)
+}
+
+/// Extend the lease of a running job only when `attempts` matches `expected_attempts`.
+pub fn renew_lease_for_attempt(
+    tx: &Transaction<'_>,
+    job_id: JobId,
+    expected_attempts: Option<u32>,
+    now: DateTime<Utc>,
+    lease_expires_at: DateTime<Utc>,
+) -> Result<Option<Job>> {
+    let expires_ts = ts_to_micros(lease_expires_at);
+    let now_ts = ts_to_micros(now);
+    let id = job_id.to_string();
+    match expected_attempts {
+        Some(attempts) => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET lease_expires_at = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'running' AND attempts = ?4",
+            params![expires_ts, now_ts, id, i64::from(attempts)],
+        ),
+        None => apply_transition(
+            tx,
+            job_id,
+            "UPDATE jobs SET lease_expires_at = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'running'",
+            params![expires_ts, now_ts, id],
+        ),
+    }
 }
 
 /// Recover running jobs whose lease expired at or before `now`.

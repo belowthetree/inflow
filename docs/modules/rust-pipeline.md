@@ -1,7 +1,7 @@
 # Rust 任务流水线、关联与叙事（`inflow-pipeline`）
 
 > 覆盖代码：`crates/inflow-pipeline/`；schema 位于 `inflow-storage`，核心组合见 [`rust-core.md`](rust-core.md)。
-> 状态：核心与内建工序已实施并通过自动化测试；新增 `semantic_index` 实体向量工序；真实模型质量与大规模图性能未验证。
+> 状态：核心与内建五道工序已实施并通过自动化测试；完成大组件 `withheld_item_ids` 保护、`semantic_index` 提交守卫、`relation_build` 事务内向量新鲜度校验、`PipelineRunner` 阶段指纹检查点续跑与 `folder_synthesis` 严格闭合 Schema 校验；真实模型质量与大规模图性能未验证。
 
 ## 职责与边界
 
@@ -20,12 +20,13 @@
 | `src/registry.rs` | 有序注册、定义校验、五个内建 definitions 与 `PipelineRegistry::builtin()` |
 | `src/settings.rs` | `app_metadata.pipeline_settings` v1、严格保存、损坏读取 fail-closed |
 | `src/store.rs` | runs/stage attempts/logs、关系、叙事及成员的持久化与聚合读取 |
-| `src/runner.rs` | Continue/Skip/Stop、attempt 守卫、恢复、进度、错误脱敏与终态收敛 |
+| `src/runner.rs` | Continue/Skip/Stop、attempt 守卫、指纹检查点恢复、attempt 进度校验、错误脱敏与终态收敛 |
 | `src/handler.rs` | `process_pipeline` 的 `JobHandler` 适配 |
-| `src/classification.rs` | Agent 单分类与关键词标签、严格 JSON、CAS 派生写 |
-| `src/relation.rs` | 共享分类/标签候选、评分、证据和当前条目关系重建 |
-| `src/narrative/**` | 连通组件、云策略过滤、多个可能用途与叙事 reconciliation：`stage`/`plan`/`prompt`/`parse`/`snapshot`/`reconcile` |
-| `src/semantic_index.rs` | `semantic_index`(40)：把当前条目的分类、标签和所属叙事写成实体向量；无 embedder/云拒绝/embedding 失败均为 skip |
+| `src/classification.rs` | Agent 单分类、关键词标签与可选摘要、严格 JSON、CAS 派生写 |
+| `src/relation.rs` | 共享分类/标签与事务内新鲜度校验的语义近邻候选、评分、证据与当前条目关系重建 |
+| `src/narrative/**` | 连通组件、云策略过滤、`max_items` 相关性排序与 `withheld_item_ids` 保护、叙事 reconciliation：`stage`/`plan`/`prompt`/`parse`/`snapshot`/`reconcile` |
+| `src/semantic_index.rs` | `semantic_index`(40)：按 attempt/revision/叙事哈希守卫写实体向量并在应用分类后带 attempt 守卫刷新分块向量 |
+| `src/folder_synthesis.rs` | `folder_synthesis`(50)：路径脱敏信封、`submit_folder_analysis` 严格五字段闭合校验与最多 2 次自纠错反馈 |
 | `tests/` | 真实 SQLite/队列、fake stage/provider 的单元与集成测试 |
 
 ## 当前实现
@@ -35,18 +36,18 @@
 - 内建顺序固定：`semantic_classification`(10) → `relation_build`(20) → `narrative_update`(30) → `semantic_index`(40) → `folder_synthesis`(50)。注册拒绝重复 id/ordinal、空名称和非法选项定义。
 - 设置含全局 enabled 与每个 stage 的 enabled/options；显式保存严格校验版本、stage 完整性和选项类型/范围，缺失新选项按声明默认值补齐。**读取**时只有"payload 早于新增 stage"才补启用默认值：已出现的 stage 必须恰好是按 ordinal 排列的前缀（例如升级前的三工序设置），空列表或缺中间工序仍是损坏数据，整体 fail-closed；未知/重复 stage 同样失败关闭。
 - `StageDecision`：`Continue` 继续；`Skip` 跳过当前继续；`Stop` 成功停止后续。禁用、上游停止/失败也留下可读阶段结果。
-- 每个 attempt 的工序行与日志保留。新 attempt 将遗留 running 标 interrupted；只有整个 run 已 succeeded 才直接收敛，未完成 run 重入按幂等工序重跑，不用无指纹旧结果。
-- 每次写事务复核 jobs 仍 running 且 attempts 等于当前 attempt。失去任务或取消后旧执行者不能提交。失败同时脱敏后写 run/stage/job；详情读取 stages 按 attempt+ordinal，最新 1000 条日志按 id 升序。
+- 每个 attempt 的工序行与日志保留。新 attempt 将遗留 running 标 interrupted；只有整个 run 已 succeeded 才直接收敛。`PipelineStage` 支持 `StageCheckpointPolicy::AlwaysRun` / `Reusable`：对 `Reusable` 工序（`semantic_classification` / `narrative_update` / `folder_synthesis`），成功 `continue` 会把 `SHA-256(stage_id, stage_version, input_revision, upstream_chain, config_hash, input_hash)` 写入 `pipeline_stage_runs.input_fingerprint`；重试（`attempt > 1`）时若 `attempt < current_attempt` 存在同指纹成功记录且 `can_reuse_checkpoint` 确认有效，直接复刻结果并记 `stage_reused` 跳过模型调用，否则与同 attempt 未完成行一样重新执行。
+- 每次写事务与进度上报（`update_progress_for_attempt`）复核 jobs 仍 running 且 attempts 等于当前 attempt。失去任务或取消后旧执行者不能提交。失败同时脱敏后写 run/stage/job；详情读取 stages 按 attempt+ordinal，最新 1000 条日志按 id 升序。
 - `PipelineRunSnapshot` 为 core 的 `JobDetails` 提供 run、全部阶段与日志。非流水线任务返回 `pipeline=null`。
 
 ### Agent 分类与标签
 
 - 读取当前 item 和当前 revision 正文（最多 8000 Unicode 字），同时查询 `vault::secret_for_item` 是否存在本地保险箱行（仅传布尔标志 `has_secret: true`，绝不读取或发送密文/明文），以不可信 JSON envelope 进行有界、无流式的 `ChatProvider::chat` 调用；除本地受控的 `submit_classification` 提交工具外不开放其它工具。当 `has_secret=true` 时，系统提示告知模型该条目描述本机加密保存的密码/凭据，由模型自然结合主题与凭据语义生成分类与标签（不硬编码具体标签或类别）。
-- 分类提交使用唯一 `submit_classification(category,tags,rationale)` 工具；为兼容既有模型，也接受裸 JSON、Markdown 围栏或前后解释文字中的同结构对象。category 是单个非空字符串并严格最多 `MAX_CATEGORY_LENGTH`（32）个 Unicode 字符，tags 有界并大小写去重，rationale 脱敏且最多 500 字；不截断超长 category，非法 JSON/Schema 不写库。
+- 分类提交使用唯一 `submit_classification(category,tags,rationale,summary?)` 工具；为兼容既有模型，也接受裸 JSON、Markdown 围栏或前后解释文字中的同结构对象。`category` 是单个非空字符串并严格最多 `MAX_CATEGORY_LENGTH`（32）个 Unicode 字符，`tags` 有界并大小写去重，`rationale` 脱敏且最多 500 字，可选 `summary` 最多 500 字（仅写入非文件夹条目，文件夹条目保留 L1 摘要）；不截断超长 category，非法 JSON/Schema 不写库。
 - 能得到对象的结构性/语义 `validation_error` 在同一 job attempt 内通过标准 `assistant.tool_calls` + 配对 `role=tool` 消息把固定、脱敏的错误码和消息反馈给 Agent，要求其修正后重新调用提交工具；每次 attempt 最多 2 次校验反馈（总模型调用最多 3 次），耗尽后才 fatal。成功结果与完成日志记录 `validation_retries`，中间反馈记录安全元数据，不记录原始分类或正文。无法得到对象的 `invalid_json` 与 provider 错误仍走既有可重试队列语义。
-- 缺模型/不可用记录 `model_unavailable`；远端必须同时满足 stage `allow_cloud` 与 item `cloud_allowed`，否则 `cloud_policy_denied`。分类、叙事与文件夹解读工序的 `allow_cloud` 默认 true，但**条目级默认自 2026-12-04（T3.4）起为 `local_only`**（新条目默认不外发，`cloud_allowed` 需显式开启；`security_level=private` 的条目永不允许 `cloud_allowed`），显式 `local_only`/关闭工序仍生效。两条路径都保留规则分类。
+- 缺模型/不可用记录 `model_unavailable`；远端必须同时满足 stage `allow_cloud` 与 item `cloud_allowed`，否则 `cloud_policy_denied`。普通新条目在核心（`default_cloud_policy`）默认设 `cloud_allowed`，`security_level=private` 默认且强制为 `local_only`；分类、叙事、实体索引与文件夹解读工序的 `allow_cloud` 默认 true，显式 `local_only` 或关闭工序 `allow_cloud` 时阻断远端发送并保留规则分类。
 - **人工分类锁（2026-12-04，T6.2a）**：读取 item 之后、调用模型之前，`store::classification_locked(conn, item_id)` 扫描该条目的**全部 revision**——任一条的 `patch_json.operation == "update_item"` 且 `fields` 含 `category` 或 `tags` 即视为用户显式改过分类（粘性锁：之后只改标题不会把分类交还给模型；目前没有解锁动作）。命中则直接 `Skip(classification_locked)`（不调用模型、不进入 provider/云策略判断），并记一条 `info` 日志 `classification_locked`（data 只含 `item_id` 与 `input_revision`，不含正文）；`relation_build`/`narrative_update` 照常执行。旧 revision 的 superseded 判定排在锁之前。数据层 fail-open（无 revision、`patch_json` 不是对象 → false，宁可让模型重算也不永久锁死），SQL 失败则上抛 `storage_error` 让工序重试（不因瞬时错误覆盖人工编辑）；不升 schema、不改 `revisions` 写入。
-- 提交事务复核 job attempt，并通过 `update_item_classification_with_guard` 同时比较 input revision 与模型前 category/tags；过期为 Stop(superseded)。只改 category/tags，保留 format、revision、updated_at 和正文索引。
+- 提交事务复核 job attempt，并通过 `update_item_classification_and_summary_with_guard` 同时比较 input revision 与模型前 category/tags/summary；过期为 Stop(superseded)。保留 format、revision、updated_at 和正文索引。
 
 ### 动态关联
 
@@ -54,16 +55,16 @@
 - `score=min(1, 0.4*same_category + 0.3*shared_tag_count)`；按 `min_score` 过滤，score DESC/id ASC 后最多 `max_candidates` 条。
 - 同一事务读取旧邻接、删除当前条目的 pipeline 边并重建。端点按 UUID 字符串排序，禁止自环和反向重复；证据含 shared_category/shared_tags/score_parts。
 - 结果固定含 `affected_item_ids=旧邻接∪新邻接∪当前条目`、关系计数和安全关系摘要，叙事据此处理已拆分组件。
-- **语义通道（2026-12-04，M4 T4.2）**：选项 `semantic_candidates`（默认 20，0–100）、`semantic_min_similarity`（默认 0.7，0–1）、`semantic_weight`（**默认 0 = 关闭**，0–1）。启用条件：`semantic_weight > 0` 且 `semantic_candidates > 0` → `StageContext.embedder` 可用 → 当前条目在 embedder 身份下有已存条目向量（`inflow_storage::item_vectors`）；任一不满足或读取出错都降级为未启用（reason 为 `disabled` / `embedding_unavailable` / `item_vector_unavailable` / `storage_error`），**不失败、不调用任何模型**（只读已存向量，读在写事务之前）。打分 `score = min(1, label + (1 − label) × semantic_weight × similarity)`——只加分不减分；纯语义近邻（无共享分类/标签）也作为候选。启用时证据追加 `score_parts.label`、`score_parts.semantic` 与 `semantic_similarity`；未启用时候选、分数、证据与旧行为逐字相同。stage result 固定带 `semantic{active,reason,candidates,edges}`；请求了但未启用时记一条 `relation_build_semantic_skipped` warning（只含枚举 reason，不回显底层错误）。
+- **语义通道（2026-12-04，M4 T4.2；2026-12-13 事务内新鲜度校验）**：选项 `semantic_candidates`（默认 20，0–100）、`semantic_min_similarity`（默认 0.7，0–1）、`semantic_weight`（**默认 0 = 关闭**，0–1）。启用条件：`semantic_weight > 0` 且 `semantic_candidates > 0` → `StageContext.embedder` 可用 → 在同一 `Db::write` 事务内校验当前条目在 embedder 身份下的已存向量（`item_vectors`）且同时满足 `source_revision == input_revision` 及（当活动分块代际存在当前修订分块时）`text_hash == expected_item_text_hash`，再通过 `nearest_items_in` 取当前修订一致的近邻并按近邻 `expected_item_text_hash` 过滤；任一不满足、过期或读取出错都降级为未启用（reason 为 `disabled` / `embedding_unavailable` / `item_vector_unavailable` / `stale_item_vector` / `storage_error`），**不失败、不调用任何模型**。打分 `score = min(1, label + (1 − label) × semantic_weight × similarity)`——只加分不减分；纯语义近邻（无共享分类/标签）也作为候选。启用时证据追加 `score_parts.label`、`score_parts.semantic` 与 `semantic_similarity`；未启用时候选、分数、证据与旧行为逐字相同。stage result 固定带 `semantic{active,reason,candidates,edges}`；请求了但未启用时记一条 `relation_build_semantic_skipped` warning（只含枚举 reason，不回显底层错误）。
 - `relations_for_item` / `relations_for_items` 支持稳定去重读取和图遍历。
 
 ### 多对多叙事
 
 - `narratives` 保存 title/purpose_key/purpose/summary/status/origin/algorithm_version/revision；`narrative_items` 是独立复合主键成员表，只存 item id。一个 item 可属多个叙事。
 - 从同 attempt 的关系 affected 集合做去重 BFS，按当前边拆组件；旧邻接仍属于清理范围。无关系的**孤立 target** 不再直接跳过：单成员组件也调用一次模型，严格返回 1 条只含该 target 的叙事（`standalone=true`），其它无关系的 affected 成员仍跳过。
-- 每个组件有界选择成员，目标优先，正文仅当前 revision 且最多 1000 字；对存在本地保险箱行的成员仅透传布尔标志 `has_secret: true`（纳入快照哈希，绝不触碰密钥本身）。模型只接受恰好一个 `submit_narratives` 工具调用，不再解析 `ChatReply.text`；普通组件 `narratives.maxItems=max_narratives` 且允许空数组、每个 `item_ids` 为 2..=max_items 唯一 UUID，孤立组件的叙事与成员数都 exactly-one。五字段 required、对象闭合，`purpose_key` 不加 pattern，`purpose` 字符上限由 `narrative_update` 选项 `max_purpose_chars` 控制（默认 2000，允许 100–10000；SQLite schema v11 `narratives.purpose` CHECK 上限 10000），required `summary` 允许空串。无工具调用为可重试 `invalid_json`，多/错名为 `validation_error(field=tool_calls)`；只有 arguments 进入原 Proposal 校验。
+- 每个组件选择成员时优先保留当前目标条目，再按 `(relation_score DESC, item.updated_at DESC, item_id ASC)` 挑选前 `max_items` 成员，同时记下全部未能进入提示词的成员（包括云策略过滤成员与 `max_items` 裁剪掉的多成员组件成员）到快照的 `withheld_item_ids`；正文仅当前 revision 且最多 1000 字，对存在本地保险箱行的成员仅透传布尔标志 `has_secret: true`（纳入快照哈希，绝不触碰密钥本身）。模型只接受恰好一个 `submit_narratives` 工具调用，不再解析 `ChatReply.text`；普通组件 `narratives.maxItems=max_narratives` 且允许空数组、每个 `item_ids` 为 2..=max_items 唯一 UUID，孤立组件的叙事与成员数都 exactly-one。五字段 required、对象闭合，`purpose_key` 不加 pattern，`purpose` 字符上限由 `narrative_update` 选项 `max_purpose_chars` 控制（默认 2000，允许 100–10000；SQLite schema v11 `narratives.purpose` CHECK 上限 10000），required `summary` 允许空串。无工具调用为可重试 `invalid_json`，多/错名为 `validation_error(field=tool_calls)`；只有 arguments 进入原 Proposal 校验。
 - 模型调用在事务外。提交时复核 job attempt、目标 revision、组件/关系/成员可见性、云策略与正文快照 SHA-256；变化为可重试 revision_conflict。
-- reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。未接管的 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。单成员 proposal 只匹配“恰好同 target 的单成员 agent 叙事”，不会覆盖多成员叙事。
+- reconciliation 优先相同 purpose_key 的最大成员交集，保留匹配叙事 UUID 并更新成员；未匹配提案创建 UUIDv7。含任何 `withheld_item_ids` 成员的现有叙事禁止被匹配覆写或未匹配删减，改为保留完整成员并标 `stale`，防止未展示给模型的成员被误删；其余未接管 Agent 叙事只移除 affected 成员，范围外成员保留并标 stale，空叙事删除；user 叙事不动。单成员 proposal 只匹配“恰好同 target 的单成员 agent 叙事”，不会覆盖多成员叙事。
 - 无模型或云拒绝只把受影响 Agent 叙事标 stale，不清空。含不可上传成员的旧叙事不参与提案匹配，防止未发送给模型的成员被误删。
 - core 提供 `list_narratives(limit,offset)` 与 `narratives_for_item(item_id)`；2026-12-02 桌面文件检索已新增独立叙事浏览（最近 200 条摘要 + 成员原文），生成算法与 reconciliation 不变。
 
@@ -73,14 +74,15 @@
 - 向量写入 `inflow_storage::entity_vectors`，键为 `(category|tag|narrative, 分类原文/小写标签/叙事 UUID)`；标签 key 统一 `to_lowercase`，与标签在归一化、关联评分和使用计数里的大小写不敏感比较一致，"Rust"/"rust" 不会成为两行。provider/model/维度是身份，文本哈希未变时跳过，切换 embedding 配置会覆盖。读取按当前身份过滤。
 - embedder 由 core 按 RAG settings 注入 `StageContext.embedder`；`None`/`available=false` 记 `embedding_unavailable`，远端 embedder 且条目不是 `cloud_allowed` 或 `allow_cloud=false` 记 `cloud_policy_denied`，secret/旧 revision 也跳过。
 - 远端 embedder 额外按成员复核叙事：叙事标题/摘要由全体成员正文生成，所以仍含 `local_only`、secret 或已删除成员的叙事不进向量（与叙事工序"目标与每条参考信息独立满足云策略"一致），结果与日志记 `narratives_cloud_blocked`；本地 embedder 不做这一步。
-- **分类后刷新分块向量（2026-12-08）**：当同一 `process_pipeline` attempt 中 `semantic_classification` 实际修改了分类或标签（`outcome == "applied"`），且当前活动的分块嵌入代际处于 `ready` 并与注入的 `embedder` 身份一致时，`semantic_index` 在写入实体向量后以 `vectors::index_item_with_guard`（修订号守卫、best-effort，失败仅记 warning 不影响工序成功）刷新该条目的分块与条目向量，使纯向量检索立即感知流水线产出的分类与标签。
+- **提交前守卫（2026-12-13）**：初始只读阶段即校验 `running + expected attempts`；写实体向量改走 `entity_vectors::index_entities_with_guard`，在嵌入调用之后、落盘事务之内逐条复核 `running + attempts`、条目当前修订与云策略、分类/标签匹配，以及每条叙事的最新正文哈希与远端成员可见性（丢任务报 fatal `job_state_error`，过期修订跳过，叙事文本更新时不以旧向量覆盖新向量而仅提交仍有效的标签/分类向量）。
+- **分类后刷新分块向量（2026-12-08；2026-12-13 补全代际守卫）**：当同一 `process_pipeline` attempt 中 `semantic_classification` 实际修改了分类或标签（`outcome == "applied"`），且当前活动的分块嵌入代际处于 `ready` 并与注入的 `embedder` 身份一致时，`semantic_index` 在写入实体向量后以 `vectors::index_item_with_guard`（同时复核 `running + attempts` 与修订号，失守报 fatal `job_state_error`，其他嵌入错误记 warning 不中断流水线）刷新该条目的分块与条目向量，使纯向量检索立即感知流水线产出的分类与标签。
 - 桌面流水线设置页按 definitions 自动渲染全部五道工序（无需硬编码）；MCP `info_pipeline_settings_get/update` 同样返回/接受五道工序。
 
-### 文件夹语义解读（`folder_synthesis`，2026-12-09 工具化）
+### 文件夹语义解读（`folder_synthesis`，2026-12-09 工具化；2026-12-13 严格 Schema 与自纠错）
 
 - `folder_synthesis`(50) 只处理 folder 条目，沿用 secret/旧 revision/云策略与 revision+attempt 守卫；发送的信封不含 `snapshot.root_path`、用户名或敏感正文。
 - 模型结果只接受恰好一个 `submit_folder_analysis` 工具调用，不再从 `ChatReply.text` 提取 JSON。OpenAI/OpenCode 通过 `chat_with_required_tool` 指定该函数并保证至少 4096 completion tokens，避免 auto 不调用工具或小预算截断 arguments。工具的 `overview`、`purpose`、`structureNotes`、`keyFindings`、`recommendedFiles` 五字段全部 required，参数与嵌套对象均 `additionalProperties=false`，长度/条数上限与 draft 校验一致。
-- 没有工具调用时，即使文本是合法 JSON 也返回可重试 `invalid_json`（固定消息、不回显文本）；多个或错误名称调用为 `validation_error(field=tool_calls)`。只有 `ToolCall.arguments` 进入既有相对路径、脱敏、结构与长度校验，然后写入 `folder_snapshots.analysis_json` 并更新条目摘要；模型文本与参数不进入日志、结果或错误。provider 失败日志只增加数字 `http_status` 或白名单 `reason`（如 `invalid_tool_arguments`），不记录响应正文/异常原文；分类、叙事和文件夹提交都使用必交工具通道。
+- 运行时 `validate_analysis` 严格落地声明的闭合驼峰 Schema：顶层必须恰含 declared 五字段且类型正确，缺失必填字段、未知字段、snake_case 字段、`purpose` 为空（已移除 `overview` 回填兜底）、数组元素类型错/额外字段或含 NUL 字节均判为 `validation_error`；相对路径清洗（丢弃绝对路径与 `..` 逃逸）、`redact_sensitive` 与长度/条数上限继续生效。结构性/Schema `validation_error` 会在同一 attempt 内经 `assistant.tool_calls` + `role=tool` 反馈给模型自纠错最多 2 次（成功结果记录 `validation_retries`）；耗尽后转 fatal `validation_error`。没有工具调用时，即使文本是合法 JSON 也返回可重试 `invalid_json`（固定消息、不回显文本）。模型文本与参数不进入日志、结果或错误。
 
 ## 不变量与安全约束
 
@@ -94,13 +96,13 @@
 
 ## 已知限制
 
-- 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分）；分类准确率/延迟/提示注入抵抗仍未系统评测。分类仍保留文本 JSON 兼容与自纠错；叙事和文件夹分析分别只接受 `submit_narratives` / `submit_folder_analysis` 工具参数，文本 JSON 不再兼容。真实 `max` 档位下普通笔记和文件夹组件的 `submit_narratives` 均已成功，文件夹五工序全部 succeeded；一次超长 `purpose` 严格校验失败经 CLI 显式重试恢复，后续 MCP 笔记则持续遇到 `llm_provider_error`，属于保留的模型/网关稳定性限制。分类兼容路径仍接受 Markdown 围栏/前后解释文字，不可解析时 `invalid_json` 可重试；结构/语义错误通过工具结果反馈，最多 2 次。
-- 远端模型要求 item `cloud_policy=cloud_allowed`；自 2026-12-04（T3.4）起新条目默认 `local_only`（旧库由 core 一次性迁移，`private` 行一律收窄为 `local_only`），core/CLI/MCP 均可设置（`capture_text.cloud_policy`、`update_item` patch、`--cloud-policy`），桌面 UI 尚无条目级入口。流水线可另选专用 provider+model（设置页「任务流水线 → 流水线模型」），失效选择回退活动模型。
+- 真实远端模型的叙事生成已在隔离目录做过场景级验证（项目/旅行/同一 item 多叙事/增长/拆分）；分类准确率/延迟/提示注入抵抗仍未系统评测。分类仍保留文本 JSON 兼容与自纠错，文件夹分析支持结构/闭合 Schema 错误最多 2 次自纠错反馈；叙事与文件夹分析均只接受对应提交工具参数，不再兼容文本 JSON。真实 `max` 档位下普通笔记和文件夹组件的 `submit_narratives` 均已成功，文件夹五工序全部 succeeded；一次超长 `purpose` 严格校验失败经 CLI 显式重试恢复，后续 MCP 笔记则持续遇到 `llm_provider_error`，属于保留的模型/网关稳定性限制。
+- 远端模型要求 item `cloud_policy=cloud_allowed`；当前普通新条目默认 `cloud_allowed`，`security_level=private` 始终为 `local_only`（旧私密库由 core 一次性收窄迁移；历史密码条目描述由 core `secret_description_cloud_v1` 提升为 `normal + cloud_allowed`），core/CLI/MCP 均可设置（`capture_text.cloud_policy`、`update_item` patch、`--cloud-policy`），桌面 UI 尚无条目级入口。流水线可另选专用 provider+model（设置页「任务流水线 → 流水线模型」），失效选择回退活动模型。
 - 关系的 SQL 预筛使用 SQLite `lower()`，只保证 ASCII 大小写；Rust 的 Unicode 复核不能找回预筛漏掉的非 ASCII 大小写变体。后续可增加规范化标签索引。
 - 热门分类/标签的候选匹配集可能较大；当前会读取匹配集再排序 top-N，未做流式堆或独立候选上限。超大组件、超多叙事的性能未压测。
 - `narratives_for_item` 返回该条目的全部叙事，没有单独分页；`list_narratives` 为 1–200 分页。
-- 不支持任意第三方可执行工序、DAG、人工分类锁/建议复核或叙事编辑 UI。新增受信工序需实现 trait、注册并声明选项。
-- 设置变化影响之后执行的任务；成功历史任务不会被自动回填。未完成 run 的同 attempt 重入会重跑幂等工序。`semantic_index` 也是 best-effort：provider 失败只跳过，不会为旧条目补写向量；需要重建实体向量时重跑该条目的 pipeline。
+- 不支持任意第三方可执行工序、DAG、手动分类锁解锁 UI/操作、建议复核或叙事编辑 UI。新增受信工序需实现 trait、注册并声明选项。
+- 设置变化影响之后执行的任务；成功历史任务不会被自动回填。同 attempt 未完成重入按幂等工序重跑；跨 attempt 重试仅在 `StageCheckpointPolicy::Reusable` 且 `input_fingerprint` 匹配时复用前次 `succeeded/continue` 结果。`semantic_index` 对 provider 失败仍只 skip，不会为旧条目补写向量；需要重建实体向量时重跑该条目的 pipeline。
 - 实体向量表按 `(kind,key)` 覆盖，分类/标签改名后旧 key 不会自动删除（可能被其他条目继续使用）；叙事删除后旧向量行保留。`semantic_entity_search` 会按使用计数/叙事存在性把它们挡在命中之外，但表里不会清理，批量清理/重建实体向量的维护任务尚未提供。
 - 标签 key 统一小写，命中里的标签显示为小写形式（原文拼写只在条目标签里保留）。
 
@@ -108,21 +110,23 @@
 
 | 范围 | 数量 | 覆盖 |
 | --- | ---: | --- |
+| `lib` 内联单测 | 17 | `model_json`(7)、`narrative::tool`(3)、`semantic_index`(3)、`folder_synthesis`(4：唯一工具/闭合 schema/严格 camelCase 与字段缺漏/未知键/坏类型拒绝) |
 | registry | 8 | 注册排序、重复 id/ordinal、定义/默认值校验、cloud 门默认允许 |
 | settings | 16 | 默认、round-trip、严格非法、fail-closed、未知字段、旧 payload 缺新工序或新选项时补默认值、空列表/缺中间工序仍 fail-closed |
-| runner | 21 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开 |
-| classification | 26 | 分类/tags、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏；人工分类锁 2 项；保险箱 `has_secret`；`submit_classification` schema 与文本 JSON 兼容；超长 category 的工具反馈自纠错、连续错误耗尽、恰好 32 字、多/未知工具调用配对、`validation_retries`；`invalid_json` 队列重试不变 |
+| runner | 25 | 工序协议、禁用、错误、attempt 接管、取消、恢复、脱敏、u64、重开；跨 attempt 指纹检查点复用与配置/上游变更/Skip 失效 4 项 |
+| classification | 27 | 分类/tags/可选 summary（非文件夹写入、文件夹保留 L1 摘要）、非法输出、模型/云降级、CAS、旧 attempt、内容脱敏；人工分类锁 2 项；保险箱 `has_secret`；`submit_classification` schema 与文本 JSON 兼容；超长 category 工具反馈自纠错、连续错误耗尽、恰好 32 字、多/未知工具调用配对、`validation_retries`；`invalid_json` 队列重试不变 |
 | classification_lock | 7 | 锁推导本身：无 revision / `capture_text` revision / 只改标题不锁；改 category 或 tags 锁；之后的标题修订不解锁；损坏 patch fail-open；SQL 失败上抛 `storage_error` |
-| relation | 24 | 评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开；语义通道 9 项（默认关闭逐字不变、加分融合、无向量/身份不符/无 embedder 降级、阈值与上限、secret/软删除近邻不成边、选项越界 fail-closed、读失败降级） |
-| narrative | 集成 35 + tool 内联 3 | 项目/旅行、多对多、增长/缩边/拆分、云过滤、快照冲突、孤立单条/幂等；普通/自定义/孤立动态 schema、唯一工具、文本拒绝、多/错名、空 narratives、`max_purpose_chars` 控制提示词/schema/校验/落库与全部旧校验 |
-| semantic_index | 16 | 集成 13：分类/标签/叙事写入、二次运行不再嵌入、无 embedder/secret/旧 revision/云端拒绝（含 `allow_cloud=false`）跳过、provider 失败 skip、存储失败可重试、超长实体 `invalid_entity`、远端跳过含 local_only 成员的叙事、选项开关与叙事上限、标签 key 小写；单测 3：定义冻结、标题/摘要拼接 |
-| folder_synthesis | 集成 7 + 内联 3 | 唯一工具与闭合 schema、工具参数成功落库、root path 不发送、合法文本 JSON/空文本拒绝、多个/错误名称调用、非法参数、路径脱敏与上限、云策略、HTTP status/reason 安全诊断与日志零回显 |
-| model_json | 7 | 围栏/前后解释/平衡对象、非对象/空输出、固定错误 |
-| 合计 | **171** | **171 passed / 0 failed / 0 ignored**（2026-12-09 主代理复跑），rustfmt 与 clippy `-D warnings` 通过 |
+| relation | 27 | `relation`(15) + `relation_semantic`(12)：评分/证据、阈值/上限、动态替换、无关边、回滚、BFS、重开；语义通道（默认关闭逐字不变、加分融合、无向量/身份不符/无 embedder 降级、`source_revision` 过期与分块 `text_hash` 失配降级 `stale_item_vector`、过期近邻剔除、阈值与上限、secret/软删除近邻不成边、选项越界 fail-closed、读失败降级） |
+| narrative | 39 | 项目/旅行、多对多、增长/缩边/拆分、云过滤、快照冲突、孤立单条/幂等、`max_purpose_chars` 控制与校验；`withheld_item_ids` 保留 `max_items` 裁剪/两跳隐藏成员与优先级排序 4 项 |
+| semantic_index | 18 | 分类/标签/叙事写入、二次运行不再嵌入、无 embedder/secret/旧 revision/云端拒绝、provider/实体/存储分支、远端成员屏蔽、开关与上限、小写标签 key；嵌入期取消/attempt 接管/修订变迁/叙事内容变更不覆盖新向量/分块刷新 attempt 接管 5 项 |
+| folder_synthesis | 9 | 工具参数落库与无 root_path、文本 JSON/空文本拒收、多/错工具调用与非法参数耗尽自纠错（各 3 次调用）、路径脱敏与上限、云策略、HTTP status/reason 日志脱敏、验证反馈自纠错恢复与仅 overview/未知字段拒绝 2 项 |
+| 合计 | **193** | **193 passed / 0 failed / 0 ignored**（2026-12-13），`cargo fmt --all --check` 与 `clippy -D warnings` 通过 |
 
-核心组合另有 `inflow-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型四阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
+核心组合另有 `inflow-core/tests/pipeline.rs` 9 项，覆盖收入/修订/解析入队、无模型五阶段、任务详情/错误/重开、设置、叙事按条目/分页读取与默认 WorkerPool。
 
 ## 变更记录
+
+- 2026-12-13（流水线一致性、向量新鲜度、断点检查点与文档同步）：完成六项长期加固——(1) `narrative` 追踪完整 `withheld_item_ids`（云过滤 + `max_items` 裁剪），按 `(relation_score DESC, updated_at DESC, item_id ASC)` 挑选成员并保护多成员组件中含被隐藏成员的已有叙事；(2) `semantic_index` 接入初始 attempt 检查、`entity_vectors::index_entities_with_guard`（复核 running+attempts/revision/云策略/分类标签与叙事正文哈希）及分块刷新 attempt 守卫；(3) `relation_build` 将条目向量/近邻读取迁入写事务内，校验 `source_revision` 与分块 `text_hash` 并在失配时降级 `stale_item_vector`、过滤过期近邻；(4) `PipelineRunner` 支持 `StageCheckpointPolicy` 与 `pipeline_stage_runs.input_fingerprint` 跨 attempt 复用及 `update_progress_for_attempt`；(5) `folder_synthesis` 严格闭合五字段 camelCase 校验并支持最多 2 次自纠错反馈；(6) 修正文档中普通条目默认 `cloud_allowed`、人工分类锁与可选摘要描述。涉及 `crates/inflow-pipeline/src/**`、`crates/inflow-pipeline/tests/**`、`docs/modules/rust-pipeline.md`、`docs/README.md`；验证：`cargo test -p inflow-pipeline` **193 passed / 0 failed**，`cargo fmt --all --check` 与 `clippy -D warnings` 通过。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-pipeline` 改为 `inflow-pipeline`（包名、lib 名 `inflow_pipeline`、目录名与全部引用）。涉及 `crates/inflow-pipeline/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 

@@ -434,6 +434,27 @@ impl JobQueue {
         lease_seconds: u32,
         now: DateTime<Utc>,
     ) -> Result<Job> {
+        self.renew_lease_inner(job_id, None, lease_seconds, now)
+    }
+
+    /// Extend the lease of a running job only when `attempts == expected_attempts`.
+    pub fn renew_lease_for_attempt(
+        &self,
+        job_id: JobId,
+        expected_attempts: u32,
+        lease_seconds: u32,
+        now: DateTime<Utc>,
+    ) -> Result<Job> {
+        self.renew_lease_inner(job_id, Some(expected_attempts), lease_seconds, now)
+    }
+
+    fn renew_lease_inner(
+        &self,
+        job_id: JobId,
+        expected_attempts: Option<u32>,
+        lease_seconds: u32,
+        now: DateTime<Utc>,
+    ) -> Result<Job> {
         let lease_seconds = checked_lease_seconds(lease_seconds)?;
         let now = micros(now);
         let lease_expires_at = add_seconds(now, i64::from(lease_seconds), "lease_seconds")?;
@@ -447,13 +468,50 @@ impl JobQueue {
                     Some(JobStatus::Running),
                 ));
             }
-            repository::renew_lease(tx, job_id, now, lease_expires_at)?
-                .ok_or_else(|| state_conflict(tx, job_id, "job is no longer running", None))
+            if let Some(expected) = expected_attempts {
+                if job.attempts() != expected {
+                    return Err(attempt_mismatch_error(
+                        "only the current attempt can renew its lease",
+                        &job,
+                        expected,
+                        Some(JobStatus::Running),
+                    ));
+                }
+            }
+            repository::renew_lease_for_attempt(
+                tx,
+                job_id,
+                expected_attempts,
+                now,
+                lease_expires_at,
+            )?
+            .ok_or_else(|| state_conflict(tx, job_id, "job is no longer running", None))
         })
     }
 
     /// Record progress (0–100) on a running job.
     pub fn update_progress(&self, job_id: JobId, progress: u8, now: DateTime<Utc>) -> Result<Job> {
+        self.update_progress_inner(job_id, None, progress, now)
+    }
+
+    /// Record progress (0–100) on a running job only when `attempts == expected_attempts`.
+    pub fn update_progress_for_attempt(
+        &self,
+        job_id: JobId,
+        expected_attempts: u32,
+        progress: u8,
+        now: DateTime<Utc>,
+    ) -> Result<Job> {
+        self.update_progress_inner(job_id, Some(expected_attempts), progress, now)
+    }
+
+    fn update_progress_inner(
+        &self,
+        job_id: JobId,
+        expected_attempts: Option<u32>,
+        progress: u8,
+        now: DateTime<Utc>,
+    ) -> Result<Job> {
         let progress = checked_progress(progress)?;
         let now = micros(now);
         self.db.write(|tx| {
@@ -466,17 +524,60 @@ impl JobQueue {
                     Some(JobStatus::Running),
                 ));
             }
-            repository::update_progress(tx, job_id, now, progress)?
+            if let Some(expected) = expected_attempts {
+                if job.attempts() != expected {
+                    return Err(attempt_mismatch_error(
+                        "only the current attempt can report progress",
+                        &job,
+                        expected,
+                        Some(JobStatus::Running),
+                    ));
+                }
+            }
+            repository::update_progress_for_attempt(tx, job_id, expected_attempts, now, progress)?
                 .ok_or_else(|| state_conflict(tx, job_id, "job is no longer running", None))
         })
     }
 
     /// Mark a running job as succeeded. Succeeded jobs are idempotent.
     pub fn succeed(&self, job_id: JobId, progress: u8, now: DateTime<Utc>) -> Result<Job> {
+        self.succeed_inner(job_id, None, progress, now)
+    }
+
+    /// Mark a running job as succeeded only when `attempts == expected_attempts`.
+    ///
+    /// A job that already succeeded on `expected_attempts` returns `Ok(job)`.
+    pub fn succeed_for_attempt(
+        &self,
+        job_id: JobId,
+        expected_attempts: u32,
+        progress: u8,
+        now: DateTime<Utc>,
+    ) -> Result<Job> {
+        self.succeed_inner(job_id, Some(expected_attempts), progress, now)
+    }
+
+    fn succeed_inner(
+        &self,
+        job_id: JobId,
+        expected_attempts: Option<u32>,
+        progress: u8,
+        now: DateTime<Utc>,
+    ) -> Result<Job> {
         let progress = checked_progress(progress)?;
         let now = micros(now);
         self.db.write(|tx| {
             let job = require_job(tx, job_id)?;
+            if let Some(expected) = expected_attempts {
+                if job.attempts() != expected {
+                    return Err(attempt_mismatch_error(
+                        "only the current attempt can succeed",
+                        &job,
+                        expected,
+                        Some(JobStatus::Succeeded),
+                    ));
+                }
+            }
             if job.status() == JobStatus::Succeeded {
                 return Ok(job);
             }
@@ -488,7 +589,7 @@ impl JobQueue {
                     Some(JobStatus::Succeeded),
                 ));
             }
-            repository::mark_succeeded(tx, job_id, now, progress)?
+            repository::mark_succeeded_for_attempt(tx, job_id, expected_attempts, now, progress)?
                 .ok_or_else(|| state_conflict(tx, job_id, "job is no longer running", None))
         })
     }
@@ -512,6 +613,51 @@ impl JobQueue {
         now: DateTime<Utc>,
         retry_delay_seconds: Option<i64>,
     ) -> Result<Job> {
+        self.fail_inner(
+            job_id,
+            None,
+            error_code,
+            message,
+            retryable,
+            now,
+            retry_delay_seconds,
+        )
+    }
+
+    /// Record a running job's failure only when `attempts == expected_attempts`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fail_for_attempt(
+        &self,
+        job_id: JobId,
+        expected_attempts: u32,
+        error_code: &str,
+        message: Option<&str>,
+        retryable: bool,
+        now: DateTime<Utc>,
+        retry_delay_seconds: Option<i64>,
+    ) -> Result<Job> {
+        self.fail_inner(
+            job_id,
+            Some(expected_attempts),
+            error_code,
+            message,
+            retryable,
+            now,
+            retry_delay_seconds,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fail_inner(
+        &self,
+        job_id: JobId,
+        expected_attempts: Option<u32>,
+        error_code: &str,
+        message: Option<&str>,
+        retryable: bool,
+        now: DateTime<Utc>,
+        retry_delay_seconds: Option<i64>,
+    ) -> Result<Job> {
         let error_code = checked_error_code(error_code)?;
         let message = normalize_error_message(message);
         let explicit_delay = match retry_delay_seconds {
@@ -521,12 +667,12 @@ impl JobQueue {
         let now = micros(now);
         self.db.write(|tx| {
             let job = require_job(tx, job_id)?;
+            let target = if retryable {
+                JobStatus::RetryWait
+            } else {
+                JobStatus::Failed
+            };
             if job.status() != JobStatus::Running {
-                let target = if retryable {
-                    JobStatus::RetryWait
-                } else {
-                    JobStatus::Failed
-                };
                 return Err(job_state_error(
                     "only a running job can fail",
                     job_id,
@@ -534,15 +680,26 @@ impl JobQueue {
                     Some(target),
                 ));
             }
+            if let Some(expected) = expected_attempts {
+                if job.attempts() != expected {
+                    return Err(attempt_mismatch_error(
+                        "only the current attempt can fail",
+                        &job,
+                        expected,
+                        Some(target),
+                    ));
+                }
+            }
             let delay = match explicit_delay {
                 Some(delay) => delay,
                 None => self.retry_delay(job.attempts()),
             };
             if retryable && job.attempts() < job.max_attempts() {
                 let next_attempt_at = add_seconds(now, delay, "retry_delay_seconds")?;
-                return repository::mark_retry_wait(
+                return repository::mark_retry_wait_for_attempt(
                     tx,
                     job_id,
+                    expected_attempts,
                     now,
                     next_attempt_at,
                     &error_code,
@@ -557,16 +714,22 @@ impl JobQueue {
                     )
                 });
             }
-            repository::mark_failed(tx, job_id, now, &error_code, message.as_deref())?.ok_or_else(
-                || {
-                    state_conflict(
-                        tx,
-                        job_id,
-                        "job is no longer running",
-                        Some(JobStatus::Failed),
-                    )
-                },
-            )
+            repository::mark_failed_for_attempt(
+                tx,
+                job_id,
+                expected_attempts,
+                now,
+                &error_code,
+                message.as_deref(),
+            )?
+            .ok_or_else(|| {
+                state_conflict(
+                    tx,
+                    job_id,
+                    "job is no longer running",
+                    Some(JobStatus::Failed),
+                )
+            })
         })
     }
 
@@ -943,6 +1106,17 @@ fn job_state_error(
         error = error.with_detail("target_status", status.as_str());
     }
     error
+}
+
+fn attempt_mismatch_error(
+    message: &str,
+    job: &Job,
+    expected_attempts: u32,
+    target_status: Option<JobStatus>,
+) -> IwError {
+    job_state_error(message, job.id(), Some(job.status()), target_status)
+        .with_detail("expected_attempts", expected_attempts)
+        .with_detail("actual_attempts", job.attempts())
 }
 
 fn require_job(conn: &Connection, job_id: JobId) -> Result<Job> {

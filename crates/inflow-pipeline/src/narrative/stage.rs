@@ -17,10 +17,11 @@ use inflow_rag::ChatProvider;
 use inflow_storage::repositories;
 
 use crate::contracts::{
-    PipelineSettingValue, PipelineStage, StageContext, StageDecision, StageDefinition,
-    StageFailure, StageOutcome,
+    PipelineSettingValue, PipelineStage, PipelineStageRun, StageCheckpointPolicy, StageContext,
+    StageDecision, StageDefinition, StageFailure, StageOutcome,
 };
 use crate::registry::narrative_update_definition;
+use crate::runner::checkpoint_hash;
 use crate::store;
 
 use super::parse::{validate_arguments, Proposal};
@@ -60,6 +61,82 @@ impl Default for NarrativeUpdateStage {
 impl PipelineStage for NarrativeUpdateStage {
     fn definition(&self) -> &StageDefinition {
         &self.definition
+    }
+
+    fn checkpoint_policy(&self, context: &StageContext<'_>) -> StageCheckpointPolicy {
+        let Some(item_id) = context.job.item_id() else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        if context.job.job_type() != JobType::ProcessPipeline {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+        let Some(provider) = context.provider.as_ref().filter(|p| p.available()) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let Ok(max_items_limit) = max_items(context.settings) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        if max_narratives(context.settings).is_err() || max_purpose_chars(context.settings).is_err()
+        {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+        let allow_cloud = allow_cloud(context.settings);
+
+        let Ok(plan_build) = context.db.read(|connection| {
+            let Some(item) = repositories::get_item(connection, item_id, true)? else {
+                return Ok(None);
+            };
+            if item.deleted_at().is_some()
+                || item.security_level() == SecurityLevel::Secret
+                || item.current_revision() != context.input_revision
+            {
+                return Ok(None);
+            }
+            if context.remote_provider
+                && !(allow_cloud && item.cloud_policy() == CloudPolicy::CloudAllowed)
+            {
+                return Ok(None);
+            }
+            let affected = affected_scope(connection, context.job, item_id)?;
+            let built = build_plan(
+                connection,
+                item_id,
+                context.input_revision,
+                &affected,
+                context.remote_provider,
+                max_items_limit,
+            )?;
+            Ok(Some(built))
+        }) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+
+        let Some(PlanBuild::Ready(plan)) = plan_build else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let Ok(config_hash) = checkpoint_hash(&serde_json::json!({
+            "options": &context.settings.options,
+            "remote_provider": context.remote_provider,
+            "provider_id": provider.provider_id(),
+            "model": provider.model(),
+        })) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        StageCheckpointPolicy::Reusable {
+            stage_version: 1,
+            config_hash,
+            input_hash: plan.snapshot_hash,
+        }
+    }
+
+    fn can_reuse_checkpoint(
+        &self,
+        _context: &StageContext<'_>,
+        prior: &PipelineStageRun,
+    ) -> Result<bool> {
+        let outcome = prior.result.get("outcome").and_then(Value::as_str);
+        let staled = prior.result.get("staled_count").and_then(Value::as_u64);
+        Ok(matches!(outcome, Some(OUTCOME_UPDATED | OUTCOME_UNCHANGED)) && staled == Some(0))
     }
 
     fn execute(

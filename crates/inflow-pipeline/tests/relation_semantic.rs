@@ -16,8 +16,9 @@ use chrono::Utc;
 use serde_json::Value;
 
 use inflow_domain::enums::{JobType, SecurityLevel};
-use inflow_domain::ids::ItemId;
-use inflow_domain::models::Item;
+use inflow_domain::ids::{DocumentId, ItemId};
+use inflow_domain::models::{Document, Item};
+use inflow_domain::validate::utc_now;
 use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
@@ -31,6 +32,7 @@ use inflow_pipeline::runner::{PipelineOutcome, PipelineRunner};
 use inflow_pipeline::settings::default_settings;
 use inflow_pipeline::store::{self, PipelineRunSnapshot};
 use inflow_storage::db::Db;
+use inflow_storage::index::{ChunkDraft, Chunker};
 use inflow_storage::item_vectors::upsert_item_vector;
 use inflow_storage::repositories;
 use inflow_storage::vectors::Embedder;
@@ -156,9 +158,12 @@ impl Fixture {
         let id = item_id.to_string();
         self.db
             .write(|transaction| {
+                let source_revision = repositories::get_item(transaction, item_id, true)?
+                    .map_or(1, |item| item.current_revision());
                 upsert_item_vector(
                     transaction,
                     &id,
+                    source_revision,
                     TEXT_HASH,
                     provider_id,
                     model,
@@ -167,6 +172,30 @@ impl Fixture {
                 )
             })
             .expect("store an item vector");
+    }
+
+    fn store_vector_with_revision_and_hash(
+        &self,
+        item_id: ItemId,
+        source_revision: u32,
+        text_hash: &str,
+        vector: &[f32],
+    ) {
+        let id = item_id.to_string();
+        self.db
+            .write(|transaction| {
+                upsert_item_vector(
+                    transaction,
+                    &id,
+                    source_revision,
+                    text_hash,
+                    PROVIDER_ID,
+                    MODEL,
+                    DIMENSIONS,
+                    vector,
+                )
+            })
+            .expect("store an item vector with custom revision and hash");
     }
 
     fn snapshot(&self, job: &Job) -> PipelineRunSnapshot {
@@ -942,4 +971,161 @@ fn unreadable_item_vectors_degrade_to_a_label_rebuild() {
     // The redacted log must not carry the SQLite error text.
     assert!(!log.data.contains_key("detail"));
     assert_eq!(fixture.relation_count(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// 8. stale revision and stale chunk hash vectors degrade or are excluded
+// ---------------------------------------------------------------------------
+
+struct WholeDocChunker;
+
+impl Chunker for WholeDocChunker {
+    fn version(&self) -> &str {
+        "relation-test-v1"
+    }
+
+    fn chunk(&self, document: &Document) -> Result<Vec<ChunkDraft>> {
+        let len = document.canonical_text().chars().count() as u32;
+        Ok(vec![ChunkDraft::new(
+            document.canonical_text(),
+            None,
+            0,
+            len,
+        )?])
+    }
+}
+
+#[test]
+fn stale_source_revision_vector_degrades_to_tag_relations_with_stale_item_vector_reason() {
+    let fixture = Fixture::new();
+    let current = item_with("current", Some("技术"), &["rust"]);
+    let neighbour = item_with("neighbour", Some("技术"), &[]);
+    fixture.insert(&current);
+    fixture.insert(&neighbour);
+    fixture.store_vector(neighbour.id(), &[1.0, 0.0, 0.0]);
+    fixture.store_vector_with_revision_and_hash(current.id(), 1, TEXT_HASH, &[1.0, 0.0, 0.0]);
+
+    // Item advances to revision 2 while item_vectors still holds revision 1's vector.
+    fixture
+        .db
+        .write(|transaction| {
+            transaction
+                .execute(
+                    "UPDATE items SET current_revision = 2 WHERE id = ?1",
+                    rusqlite::params![current.id().to_string()],
+                )
+                .map_err(|error| IwError::storage(format!("bump revision: {error}")))?;
+            Ok(())
+        })
+        .expect("bump current revision");
+
+    let job = fixture.claim(current.id());
+    assert_eq!(
+        run(
+            &fixture,
+            &job,
+            semantic_settings(0.5, 0.7, 20.0),
+            Some(fake_embedder()),
+        ),
+        PipelineOutcome::Completed
+    );
+    assert_degraded("stale_item_vector", &fixture, &job);
+}
+
+#[test]
+fn stale_text_hash_against_current_chunks_degrades_to_stale_item_vector() {
+    let fixture = Fixture::new();
+    let current = item_with("current", Some("技术"), &["rust"]);
+    let neighbour = item_with("neighbour", Some("技术"), &[]);
+    fixture.insert(&current);
+    fixture.insert(&neighbour);
+
+    let doc = Document::from_parts(
+        DocumentId::new_v7(),
+        current.id(),
+        1,
+        "当前修订分块正文内容",
+        "text.test",
+        "1",
+        &"a".repeat(64),
+        utc_now(),
+        None,
+    )
+    .expect("document");
+    fixture
+        .db
+        .write(|transaction| repositories::add_document(transaction, &doc, "current"))
+        .expect("add document");
+    inflow_storage::index::rebuild(&fixture.db, &WholeDocChunker).expect("build active chunks");
+
+    fixture.store_vector(neighbour.id(), &[1.0, 0.0, 0.0]);
+    // Matching source_revision=1, but stale text_hash relative to current active chunks.
+    fixture.store_vector_with_revision_and_hash(current.id(), 1, &"f".repeat(64), &[1.0, 0.0, 0.0]);
+
+    let job = fixture.claim(current.id());
+    assert_eq!(
+        run(
+            &fixture,
+            &job,
+            semantic_settings(0.5, 0.7, 20.0),
+            Some(fake_embedder()),
+        ),
+        PipelineOutcome::Completed
+    );
+    assert_degraded("stale_item_vector", &fixture, &job);
+}
+
+#[test]
+fn stale_neighbor_vector_is_excluded_from_semantic_relations() {
+    let fixture = Fixture::new();
+    let current = item_with("current", None, &[]);
+    let fresh_neighbor = item_with("fresh", None, &[]);
+    let stale_neighbor = item_with("stale", None, &[]);
+    for item in [&current, &fresh_neighbor, &stale_neighbor] {
+        fixture.insert(item);
+    }
+
+    let doc = Document::from_parts(
+        DocumentId::new_v7(),
+        stale_neighbor.id(),
+        1,
+        "更新后的邻居正文内容",
+        "text.test",
+        "1",
+        &"b".repeat(64),
+        utc_now(),
+        None,
+    )
+    .expect("document");
+    fixture
+        .db
+        .write(|transaction| repositories::add_document(transaction, &doc, "stale"))
+        .expect("add neighbor document");
+    inflow_storage::index::rebuild(&fixture.db, &WholeDocChunker).expect("build active chunks");
+
+    fixture.store_vector(current.id(), &[1.0, 0.0, 0.0]);
+    fixture.store_vector(fresh_neighbor.id(), &[0.8, 0.6, 0.0]);
+    // Stale neighbor has the highest vector similarity, but mismatched chunk text_hash.
+    fixture.store_vector_with_revision_and_hash(
+        stale_neighbor.id(),
+        1,
+        &"f".repeat(64),
+        &[1.0, 0.0, 0.0],
+    );
+
+    let job = fixture.claim(current.id());
+    assert_eq!(
+        run(
+            &fixture,
+            &job,
+            semantic_settings(0.5, 0.7, 20.0),
+            Some(fake_embedder()),
+        ),
+        PipelineOutcome::Completed
+    );
+
+    let snapshot = fixture.snapshot(&job);
+    let stage = relation_stage(&snapshot);
+    assert_semantic(stage, true, None, 1, 1);
+    assert_eq!(other_ids(stage), vec![fresh_neighbor.id().to_string()]);
 }

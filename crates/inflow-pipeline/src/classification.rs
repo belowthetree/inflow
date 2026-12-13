@@ -1,13 +1,15 @@
 //! Agent semantic classification stage (T2).
 //!
-//! One classification submission produces exactly one `category`, a bounded tag
-//! list and a short `rationale`. The stage is a **guarded derived write**: it reads the
-//! item and the document of the current input revision, calls the provider
-//! outside any transaction, and then compares-and-sets only `category`/`tags`
-//! while the job is still the same running attempt and both the item revision
-//! and the pre-model classification baseline are unchanged. A newer revision or
-//! a newer classification therefore wins with `Stop(superseded)` instead of
-//! being overwritten.
+//! One classification submission produces one `category`, a bounded tag list,
+//! a short `rationale`, and an optional concise `summary`. The stage is a
+//! **guarded derived write**: it reads the item and the document of the
+//! current input revision, honours the manual classification lock when the
+//! user has edited `category`/`tags`, calls the provider outside any
+//! transaction, and then compares-and-sets `category`/`tags` (plus optional
+//! `summary` for non-folder items) while the job is still the same running
+//! attempt and both the item revision and the pre-model classification baseline
+//! are unchanged. A newer revision or concurrent edit therefore wins with
+//! `Stop(superseded)` instead of being overwritten.
 //!
 //! Safety rules:
 //!
@@ -20,9 +22,10 @@
 //! * title and body travel as an explicitly untrusted JSON envelope, the body is
 //!   bounded to 8000 Unicode scalars and no content, prompt or raw provider
 //!   diagnostic is persisted in the stage result or logs;
-//! * the model submits one `submit_classification` tool call with exactly
-//!   `category`/`tags`/`rationale`; for compatibility, a Markdown-fenced JSON
-//!   object or an object surrounded by explanation text is also accepted;
+//! * the model submits one `submit_classification` tool call with required
+//!   `category`/`tags`/`rationale` and optional `summary`; for compatibility, a
+//!   Markdown-fenced JSON object or an object surrounded by explanation text is
+//!   also accepted;
 //! * an unparseable/non-object text reply is a **retryable** `invalid_json`.
 //!   Structural or semantic `validation_error` output is returned to the model
 //!   through a standard assistant/tool exchange, with at most two corrections
@@ -44,9 +47,11 @@ use inflow_storage::{repositories, vault};
 use serde_json::Value;
 
 use crate::contracts::{
-    PipelineSettingValue, PipelineStage, StageContext, StageDefinition, StageFailure, StageOutcome,
+    PipelineSettingValue, PipelineStage, StageCheckpointPolicy, StageContext, StageDefinition,
+    StageFailure, StageOutcome,
 };
 use crate::registry::semantic_classification_definition;
+use crate::runner::checkpoint_hash;
 use crate::store;
 
 /// Number of tags kept when the stage setting is absent (the declared default).
@@ -118,6 +123,90 @@ impl Default for SemanticClassificationStage {
 impl PipelineStage for SemanticClassificationStage {
     fn definition(&self) -> &StageDefinition {
         &self.definition
+    }
+
+    fn checkpoint_policy(&self, context: &StageContext<'_>) -> StageCheckpointPolicy {
+        let Some(item_id) = context.job.item_id() else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        if context.job.job_type() != JobType::ProcessPipeline {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+        let Some(provider) = context.provider.as_ref().filter(|p| p.available()) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let Ok((Some(item), document, locked, has_secret)) = context.db.read(|connection| {
+            let item = repositories::get_item(connection, item_id, false)?;
+            let document = repositories::latest_document(connection, item_id)?;
+            let locked = store::classification_locked(connection, item_id)?;
+            let has_secret = vault::secret_for_item(connection, &item_id.to_string())?.is_some();
+            Ok((item, document, locked, has_secret))
+        }) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        if item.security_level() == SecurityLevel::Secret
+            || item.current_revision() != context.input_revision
+            || locked
+        {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+        let allow_cloud = matches!(
+            context.settings.options.get("allow_cloud"),
+            Some(PipelineSettingValue::Bool(true))
+        );
+        if context.remote_provider
+            && !(allow_cloud && item.cloud_policy() == CloudPolicy::CloudAllowed)
+        {
+            return StageCheckpointPolicy::AlwaysRun;
+        }
+
+        let Ok(config_hash) = checkpoint_hash(&serde_json::json!({
+            "options": &context.settings.options,
+            "remote_provider": context.remote_provider,
+            "provider_id": provider.provider_id(),
+            "model": provider.model(),
+        })) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        let Ok(input_hash) = checkpoint_hash(&serde_json::json!({
+            "item_id": item.id().to_string(),
+            "revision": item.current_revision(),
+            "title": item.title(),
+            "primary_type": item.primary_type().as_str(),
+            "cloud_policy": item.cloud_policy().as_str(),
+            "security_level": item.security_level().as_str(),
+            "has_secret": has_secret,
+            "document": document.as_ref().map(|doc| serde_json::json!({
+                "id": doc.id().to_string(),
+                "revision": doc.revision(),
+                "content_hash": doc.content_hash(),
+                "canonical_text": doc.canonical_text(),
+            })),
+        })) else {
+            return StageCheckpointPolicy::AlwaysRun;
+        };
+        StageCheckpointPolicy::Reusable {
+            stage_version: 1,
+            config_hash,
+            input_hash,
+        }
+    }
+
+    fn can_reuse_checkpoint(
+        &self,
+        context: &StageContext<'_>,
+        prior: &crate::contracts::PipelineStageRun,
+    ) -> Result<bool> {
+        let outcome = prior.result.get("outcome").and_then(Value::as_str);
+        if !matches!(outcome, Some(OUTCOME_APPLIED | OUTCOME_UNCHANGED)) {
+            return Ok(false);
+        }
+        let Some(item_id) = context.job.item_id() else {
+            return Ok(false);
+        };
+        context
+            .db
+            .read(|connection| Ok(!store::classification_locked(connection, item_id)?))
     }
 
     fn execute(
@@ -597,63 +686,13 @@ fn append_validation_feedback(
             arguments: object.clone(),
         }],
     };
-    messages.push(assistant_tool_calls_message(text, &calls));
-    let output = validation_tool_result(error);
-    for call in &calls {
-        messages.push(tool_result_message(call, &output));
-    }
-}
-
-fn assistant_tool_calls_message(text: Option<&str>, calls: &[ToolCall]) -> JsonMap {
-    let mut message = JsonMap::new();
-    message.insert("role".to_owned(), Value::String("assistant".to_owned()));
-    message.insert(
-        "content".to_owned(),
-        Value::String(text.unwrap_or_default().to_owned()),
+    crate::model_json::append_tool_feedback(
+        messages,
+        text,
+        &calls,
+        error,
+        "Correct the classification and call submit_classification again.",
     );
-    message.insert(
-        "tool_calls".to_owned(),
-        Value::Array(calls.iter().map(tool_call_message).collect()),
-    );
-    message
-}
-
-fn tool_call_message(call: &ToolCall) -> Value {
-    let mut function = JsonMap::new();
-    function.insert("name".to_owned(), Value::String(call.name.clone()));
-    function.insert(
-        "arguments".to_owned(),
-        Value::String(encoded_value(&Value::Object(call.arguments.clone()))),
-    );
-    let mut payload = JsonMap::new();
-    payload.insert("id".to_owned(), Value::String(call.id.clone()));
-    payload.insert("type".to_owned(), Value::String("function".to_owned()));
-    payload.insert("function".to_owned(), Value::Object(function));
-    Value::Object(payload)
-}
-
-fn validation_tool_result(error: &IwError) -> Value {
-    serde_json::json!({
-        "ok": false,
-        "error": {
-            "code": error.code().as_str(),
-            "message": error.message(),
-        },
-        "instruction": "Correct the classification and call submit_classification again."
-    })
-}
-
-fn tool_result_message(call: &ToolCall, output: &Value) -> JsonMap {
-    let mut message = JsonMap::new();
-    message.insert("role".to_owned(), Value::String("tool".to_owned()));
-    message.insert("tool_call_id".to_owned(), Value::String(call.id.clone()));
-    message.insert("name".to_owned(), Value::String(call.name.clone()));
-    message.insert("content".to_owned(), Value::String(encoded_value(output)));
-    message
-}
-
-fn encoded_value(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_error| "{}".to_owned())
 }
 
 /// Read and bound the declared `max_tags` option.

@@ -149,13 +149,14 @@ impl EmbedHandler {
         }
 
         let job_id = job.id();
+        let expected_attempts = job.attempts();
         let guard = move |transaction: &WriteTransaction<'_>| {
             // Runs inside the storage write transaction, after the active
             // generation re-check and before any vector delete/insert.
             let Some(current) = repository::get(transaction, job_id)? else {
                 return Ok(GuardDecision::Skip);
             };
-            if current.status() != JobStatus::Running {
+            if current.status() != JobStatus::Running || current.attempts() != expected_attempts {
                 return Ok(GuardDecision::Skip);
             }
             let Some(current_item) = repositories::get_item(transaction, item_id, false)? else {

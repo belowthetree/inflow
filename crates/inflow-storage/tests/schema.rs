@@ -72,7 +72,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 13);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -256,10 +256,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 12);
+        assert_eq!(db.schema_version(), 13);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 12);
+    assert_eq!(db.schema_version(), 13);
     assert!(
         db.read(|connection| {
             connection
@@ -306,7 +306,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -365,7 +365,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -626,7 +626,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
 
     let page = db
         .read(|conn| inflow_storage::search_history::list_page(conn, None, 20, 0))
@@ -661,7 +661,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -729,7 +729,7 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
     }
 
     let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -802,7 +802,7 @@ fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delet
     }
 
     let db = Db::open(&path).expect("reopen triggers v9->v10 migration");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -916,7 +916,7 @@ fn v10_to_v11_migration_widens_narrative_purpose_limit_and_preserves_memberships
     }
 
     let db = Db::open(&path).expect("reopen triggers v10->v11 migration");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1017,7 +1017,7 @@ fn v11_to_v12_migration_creates_item_links_and_cascades_on_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v11->v12 migration");
-    assert_eq!(persisted_version(&db), 12);
+    assert_eq!(persisted_version(&db), 13);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1082,4 +1082,135 @@ fn v11_to_v12_migration_creates_item_links_and_cascades_on_delete() {
         })
         .expect("count links after parent delete");
     assert_eq!(count_after_parent_delete, 0);
+}
+
+#[test]
+fn v12_to_v13_migration_adds_item_vector_source_revision_and_stage_fingerprint() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+
+    let item_id = "11111111-1111-4111-8111-111111111111";
+    let doc_id = "22222222-2222-4222-8222-222222222222";
+    let chunk_id = "33333333-3333-4333-8333-333333333333";
+    let job_id = "44444444-4444-4444-8444-444444444444";
+    let stage_run_id = "55555555-5555-4555-8555-555555555555";
+    let hash = "a".repeat(64);
+    let blob = inflow_storage::vectors::vector_to_blob(&[1.0, 0.0, 0.0]);
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS item_vectors;
+             CREATE TABLE item_vectors (
+                 item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                 text_hash TEXT NOT NULL,
+                 provider_id TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 dimensions INTEGER NOT NULL,
+                 vector BLOB NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 CHECK (length(item_id) = 36),
+                 CHECK (length(text_hash) = 64),
+                 CHECK (dimensions > 0),
+                 CHECK (length(vector) = dimensions * 4)
+             );
+             CREATE INDEX idx_item_vectors_identity
+                 ON item_vectors(provider_id, model, dimensions);
+             DROP TABLE IF EXISTS pipeline_stage_runs;
+             CREATE TABLE pipeline_stage_runs (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 job_id TEXT NOT NULL REFERENCES pipeline_runs(job_id) ON DELETE CASCADE,
+                 stage_id TEXT NOT NULL,
+                 attempt INTEGER NOT NULL,
+                 ordinal INTEGER NOT NULL,
+                 status TEXT NOT NULL,
+                 decision TEXT,
+                 result_json TEXT NOT NULL DEFAULT '{{}}',
+                 error_code TEXT,
+                 error_message TEXT,
+                 started_at INTEGER,
+                 finished_at INTEGER,
+                 duration_ms INTEGER,
+                 created_at INTEGER NOT NULL,
+                 CHECK (length(id) = 36),
+                 CHECK (length(stage_id) BETWEEN 1 AND 100),
+                 CHECK (attempt > 0),
+                 CHECK (ordinal >= 0),
+                 CHECK (status IN ('running', 'succeeded', 'skipped', 'failed', 'interrupted')),
+                 CHECK (decision IS NULL OR decision IN ('continue', 'skip', 'stop')),
+                 CHECK (json_valid(result_json)),
+                 CHECK (duration_ms IS NULL OR duration_ms >= 0),
+                 UNIQUE(job_id, stage_id, attempt)
+             );
+             CREATE INDEX idx_pipeline_stage_runs_job
+                 ON pipeline_stage_runs(job_id, attempt, ordinal, id);
+             PRAGMA foreign_keys = ON;
+             INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at)
+             VALUES ('{item_id}', 'v12 item', 'note', 'normal', 'cloud_allowed', 3, 1, 1);
+             INSERT INTO index_generations (generation, chunker_version, status, document_count, chunk_count, created_at)
+             VALUES (1, 'v1', 'ready', 1, 1, 1);
+             INSERT INTO embedding_generations (generation, index_generation, provider_id, model, dimensions, status, chunk_count, created_at)
+             VALUES (1, 1, 'fake', 'fake-v1', 3, 'ready', 1, 1);
+             INSERT INTO documents (id, item_id, revision, canonical_text, parser_id, parser_version, content_hash, created_at)
+             VALUES ('{doc_id}', '{item_id}', 3, 'body', 'text', '1', '{hash}', 1);
+             INSERT INTO chunks (id, document_id, item_id, revision, generation, ordinal, content, content_hash, char_start, char_end, chunker_version, created_at)
+             VALUES ('{chunk_id}', '{doc_id}', '{item_id}', 3, 1, 0, 'body', '{hash}', 0, 4, 'v1', 1);
+             INSERT INTO jobs (id, item_id, type, status, priority, idempotency_key, attempts, max_attempts, subject_type, subject_id, item_revision, progress, created_at, updated_at)
+             VALUES ('{job_id}', '{item_id}', 'process_pipeline', 'running', 0, 'k1', 1, 3, 'item', '{item_id}', 3, 0, 1, 1);
+             INSERT INTO pipeline_runs (job_id, item_id, input_revision, status, settings_json, created_at, updated_at)
+             VALUES ('{job_id}', '{item_id}', 3, 'running', '{{}}', 1, 1);
+             INSERT INTO pipeline_stage_runs (id, job_id, stage_id, attempt, ordinal, status, created_at)
+             VALUES ('{stage_run_id}', '{job_id}', 'semantic_classification', 1, 10, 'succeeded', 1);"
+        ))
+        .expect("simulate v12 tables");
+        conn.execute(
+            "INSERT INTO item_vectors (item_id, text_hash, provider_id, model, dimensions, vector, updated_at)
+             VALUES (?1, ?2, 'fake', 'fake-v1', 3, ?3, 1)",
+            rusqlite::params![item_id, hash, blob],
+        )
+        .expect("seed v12 item_vector");
+        conn.execute(
+            "INSERT INTO chunk_embeddings (chunk_id, generation, item_id, dimensions, vector, content_hash, created_at)
+             VALUES (?1, 1, ?2, 3, ?3, ?4, 1)",
+            rusqlite::params![chunk_id, item_id, blob, hash],
+        )
+        .expect("seed v12 chunk_embedding");
+        conn.execute_batch("PRAGMA user_version = 12;")
+            .expect("set v12");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v12->v13 migration");
+    assert_eq!(persisted_version(&db), 13);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let vec = db
+        .read(|conn| inflow_storage::item_vectors::item_vector(conn, item_id))
+        .expect("read migrated item vector")
+        .expect("migrated vector present");
+    assert_eq!(
+        vec.source_revision, 3,
+        "source_revision backfilled from chunk embeddings document revision"
+    );
+
+    let fp: Option<String> = db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT input_fingerprint FROM pipeline_stage_runs WHERE id = ?1",
+                [stage_run_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))
+        })
+        .expect("read input_fingerprint");
+    assert_eq!(fp, None);
+
+    // Reopening again stays idempotent.
+    drop(db);
+    let reopened = Db::open(&path).expect("reopen v13");
+    assert_eq!(persisted_version(&reopened), 13);
 }

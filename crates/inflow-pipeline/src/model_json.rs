@@ -10,7 +10,9 @@
 //! message. The model's text is never echoed into a message, a detail or a log
 //! line.
 
-use inflow_domain::ErrorCode;
+use inflow_domain::models::JsonMap;
+use inflow_domain::{ErrorCode, IwError};
+use inflow_rag::ToolCall;
 use serde_json::Value;
 
 /// Fixed, model-text-free message for every unparseable reply.
@@ -107,6 +109,70 @@ fn first_outer_object(text: &str) -> Option<&str> {
 
 fn invalid_json() -> inflow_domain::IwError {
     inflow_domain::IwError::new(ErrorCode::InvalidJson, INVALID_MESSAGE)
+}
+
+/// Append an assistant tool-call message followed by tool error feedback messages
+/// so the chat provider can self-correct structural or schema validation errors.
+pub(crate) fn append_tool_feedback(
+    messages: &mut Vec<JsonMap>,
+    text: Option<&str>,
+    calls: &[ToolCall],
+    error: &IwError,
+    instruction: &str,
+) {
+    messages.push(assistant_tool_calls_message(text, calls));
+    let output = serde_json::json!({
+        "ok": false,
+        "error": {
+            "code": error.code().as_str(),
+            "message": error.message(),
+        },
+        "instruction": instruction,
+    });
+    for call in calls {
+        messages.push(tool_result_message(call, &output));
+    }
+}
+
+fn assistant_tool_calls_message(text: Option<&str>, calls: &[ToolCall]) -> JsonMap {
+    let mut message = JsonMap::new();
+    message.insert("role".to_owned(), Value::String("assistant".to_owned()));
+    message.insert(
+        "content".to_owned(),
+        Value::String(text.unwrap_or_default().to_owned()),
+    );
+    message.insert(
+        "tool_calls".to_owned(),
+        Value::Array(calls.iter().map(tool_call_message).collect()),
+    );
+    message
+}
+
+fn tool_call_message(call: &ToolCall) -> Value {
+    let mut function = JsonMap::new();
+    function.insert("name".to_owned(), Value::String(call.name.clone()));
+    function.insert(
+        "arguments".to_owned(),
+        Value::String(encoded_value(&Value::Object(call.arguments.clone()))),
+    );
+    let mut payload = JsonMap::new();
+    payload.insert("id".to_owned(), Value::String(call.id.clone()));
+    payload.insert("type".to_owned(), Value::String("function".to_owned()));
+    payload.insert("function".to_owned(), Value::Object(function));
+    Value::Object(payload)
+}
+
+fn tool_result_message(call: &ToolCall, output: &Value) -> JsonMap {
+    let mut message = JsonMap::new();
+    message.insert("role".to_owned(), Value::String("tool".to_owned()));
+    message.insert("tool_call_id".to_owned(), Value::String(call.id.clone()));
+    message.insert("name".to_owned(), Value::String(call.name.clone()));
+    message.insert("content".to_owned(), Value::String(encoded_value(output)));
+    message
+}
+
+fn encoded_value(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_error| "{}".to_owned())
 }
 
 #[cfg(test)]

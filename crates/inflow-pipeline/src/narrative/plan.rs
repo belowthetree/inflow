@@ -33,6 +33,10 @@ pub(super) struct NarrativePlan {
     pub(super) affected: Vec<ItemId>,
     pub(super) components: Vec<PlannedComponent>,
     pub(super) blocked_affected: BTreeSet<ItemId>,
+    /// Every item id belonging to a multi-member component that was not
+    /// included in the model prompt (due to cloud policy filtering, too few
+    /// eligible items, or `max_items` truncation).
+    pub(super) withheld_item_ids: BTreeSet<ItemId>,
     pub(super) relation_count: usize,
     /// Whether at least one target-only component asked the model for one
     /// standalone narrative.
@@ -63,6 +67,7 @@ pub(super) struct PlannedComponent {
 pub(super) struct PlannedMember {
     pub(super) item_id: ItemId,
     pub(super) revision: u32,
+    pub(super) updated_at: chrono::DateTime<chrono::Utc>,
     pub(super) security_level: SecurityLevel,
     pub(super) cloud_policy: CloudPolicy,
     title: String,
@@ -160,6 +165,7 @@ pub(super) fn build_plan(
             members.push(PlannedMember {
                 item_id: current.id(),
                 revision: current.current_revision(),
+                updated_at: current.updated_at(),
                 security_level: current.security_level(),
                 cloud_policy: current.cloud_policy(),
                 title: current.title().to_owned(),
@@ -180,6 +186,7 @@ pub(super) fn build_plan(
 
     let mut components: Vec<PlannedComponent> = Vec::with_capacity(raw_components.len());
     let mut blocked_affected: BTreeSet<ItemId> = BTreeSet::new();
+    let mut withheld_item_ids: BTreeSet<ItemId> = BTreeSet::new();
     let mut relation_count = 0usize;
     for members in raw_components {
         let member_ids: BTreeSet<ItemId> = members.iter().map(|member| member.item_id).collect();
@@ -256,6 +263,7 @@ pub(super) fn build_plan(
         if eligible.len() < 2 {
             if members.len() >= 2 {
                 for member in &members {
+                    withheld_item_ids.insert(member.item_id);
                     if affected_set.contains(&member.item_id) {
                         blocked_affected.insert(member.item_id);
                     }
@@ -285,20 +293,42 @@ pub(super) fn build_plan(
             };
             selected.push(*target_member);
         }
-        for member in &eligible {
-            if selected.len() >= max_items {
-                break;
-            }
-            if member.item_id == target {
-                continue;
-            }
-            selected.push(*member);
-        }
+        let mut ranked: Vec<(f64, &PlannedMember)> = eligible
+            .iter()
+            .copied()
+            .filter(|member| !contains_target || member.item_id != target)
+            .map(|member| {
+                let relevance =
+                    member_relevance(member.item_id, target, contains_target, &relations);
+                (relevance, member)
+            })
+            .collect();
+        ranked.sort_by(|left, right| {
+            right
+                .0
+                .total_cmp(&left.0)
+                .then_with(|| right.1.updated_at.cmp(&left.1.updated_at))
+                .then_with(|| left.1.item_id.cmp(&right.1.item_id))
+        });
+        let remaining_cap = max_items.saturating_sub(selected.len());
+        let mut tail: Vec<&PlannedMember> = ranked
+            .into_iter()
+            .take(remaining_cap)
+            .map(|(_, member)| member)
+            .collect();
+        // Keep prompt ordering deterministic by item_id after selecting top-K.
+        tail.sort_by_key(|member| member.item_id);
+        selected.extend(tail);
         if selected.len() < 2 {
             return Ok(PlanBuild::CloudDenied);
         }
         let prompt_item_ids: BTreeSet<ItemId> =
             selected.iter().map(|member| member.item_id).collect();
+        for member in &members {
+            if !prompt_item_ids.contains(&member.item_id) {
+                withheld_item_ids.insert(member.item_id);
+            }
+        }
         let mut prompt_members = Vec::with_capacity(selected.len());
         for member in selected {
             prompt_members.push(build_prompt_member(
@@ -325,6 +355,7 @@ pub(super) fn build_plan(
         input_revision,
         &components,
         &blocked_affected,
+        &withheld_item_ids,
         &excluded_affected,
     )?;
     let standalone = components
@@ -335,6 +366,7 @@ pub(super) fn build_plan(
         affected: affected.to_vec(),
         components,
         blocked_affected,
+        withheld_item_ids,
         relation_count,
         standalone,
         snapshot_hash,
@@ -420,6 +452,34 @@ fn relation_endpoints(relation: &ItemRelation) -> Option<(ItemId, ItemId)> {
     let from = ItemId::parse(&relation.from_item_id, "item_id").ok()?;
     let to = ItemId::parse(&relation.to_item_id, "item_id").ok()?;
     Some((from, to))
+}
+
+fn member_relevance(
+    member_id: ItemId,
+    target: ItemId,
+    contains_target: bool,
+    relations: &[ItemRelation],
+) -> f64 {
+    let member_str = member_id.to_string();
+    let target_str = target.to_string();
+    let mut best = 0.0_f64;
+    for relation in relations {
+        let touches_member =
+            relation.from_item_id == member_str || relation.to_item_id == member_str;
+        if !touches_member {
+            continue;
+        }
+        if contains_target {
+            let touches_target =
+                relation.from_item_id == target_str || relation.to_item_id == target_str;
+            if touches_target {
+                best = best.max(relation.score);
+            }
+        } else {
+            best = best.max(relation.score);
+        }
+    }
+    best
 }
 
 /// Minimum number of referenced item ids for one prompt: one for a standalone

@@ -39,7 +39,8 @@ const RUN_COLUMNS: &str = "job_id, item_id, input_revision, status, current_stag
      settings_json, error_code, error_message, created_at, updated_at, started_at, finished_at";
 
 const STAGE_COLUMNS: &str = "id, job_id, stage_id, attempt, ordinal, status, decision, \
-     result_json, error_code, error_message, started_at, finished_at, duration_ms, created_at";
+     result_json, error_code, error_message, started_at, finished_at, duration_ms, \
+     input_fingerprint, created_at";
 
 const RELATION_COLUMNS: &str = "id, from_item_id, to_item_id, kind, origin, score, \
      evidence_json, source_revision, created_at, updated_at";
@@ -207,8 +208,9 @@ pub fn insert_stage_run(tx: &Transaction<'_>, run: &PipelineStageRun) -> Result<
     tx.execute(
         "INSERT INTO pipeline_stage_runs (id, job_id, stage_id, attempt, ordinal, status,
                                           decision, result_json, error_code, error_message,
-                                          started_at, finished_at, duration_ms, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                          started_at, finished_at, duration_ms,
+                                          input_fingerprint, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             run.id.as_str(),
             run.job_id.as_str(),
@@ -226,6 +228,7 @@ pub fn insert_stage_run(tx: &Transaction<'_>, run: &PipelineStageRun) -> Result<
                 .map(i64::try_from)
                 .transpose()
                 .map_err(|_| IwError::storage("stage duration is out of range"))?,
+            run.input_fingerprint.as_deref(),
             ts_to_micros(run.created_at),
         ],
     )
@@ -239,7 +242,8 @@ pub fn update_stage_run(tx: &Transaction<'_>, run: &PipelineStageRun) -> Result<
         .execute(
             "UPDATE pipeline_stage_runs
              SET status = ?2, decision = ?3, result_json = ?4, error_code = ?5,
-                 error_message = ?6, started_at = ?7, finished_at = ?8, duration_ms = ?9
+                 error_message = ?6, started_at = ?7, finished_at = ?8, duration_ms = ?9,
+                 input_fingerprint = ?10
              WHERE id = ?1",
             params![
                 run.id.as_str(),
@@ -254,6 +258,7 @@ pub fn update_stage_run(tx: &Transaction<'_>, run: &PipelineStageRun) -> Result<
                     .map(i64::try_from)
                     .transpose()
                     .map_err(|_| IwError::storage("stage duration is out of range"))?,
+                run.input_fingerprint.as_deref(),
             ],
         )
         .map_err(|error| storage("failed to update a pipeline stage run", error))?;
@@ -280,6 +285,41 @@ pub fn find_stage_run(
         conn,
         &sql,
         params![job_id, stage_id, i64::from(attempt)],
+        row_to_stage_run,
+    )
+}
+
+/// Load the newest prior-attempt `succeeded`/`continue` row matching `input_fingerprint`.
+///
+/// Restricting the lookup to `attempt < before_attempt` preserves same-attempt
+/// re-execution semantics while allowing retries to skip unchanged upstream work.
+pub fn find_reusable_stage_run(
+    conn: &Connection,
+    job_id: &str,
+    stage_id: &str,
+    before_attempt: u32,
+    input_fingerprint: &str,
+) -> Result<Option<PipelineStageRun>> {
+    let sql = format!(
+        "SELECT {STAGE_COLUMNS} FROM pipeline_stage_runs
+         WHERE job_id = ?1
+           AND stage_id = ?2
+           AND attempt < ?3
+           AND status = 'succeeded'
+           AND decision = 'continue'
+           AND input_fingerprint = ?4
+         ORDER BY attempt DESC
+         LIMIT 1"
+    );
+    query_optional(
+        conn,
+        &sql,
+        params![
+            job_id,
+            stage_id,
+            i64::from(before_attempt),
+            input_fingerprint
+        ],
         row_to_stage_run,
     )
 }
@@ -908,6 +948,7 @@ fn row_to_stage_run(row: &Row<'_>) -> Result<PipelineStageRun> {
         started_at: opt_timestamp(row, "started_at")?,
         finished_at: opt_timestamp(row, "finished_at")?,
         duration_ms: opt_u64(row, "duration_ms")?,
+        input_fingerprint: opt_text(row, "input_fingerprint")?,
         created_at: timestamp(row, "created_at")?,
     })
 }
