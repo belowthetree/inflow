@@ -247,7 +247,7 @@
 /* ---------- 应用窗口右上角进度胶囊 ---------- */
 .app-progress-anchor {
   position: fixed;
-  top: 14px;
+  top: 56px;
   right: 18px;
   z-index: 60;
   pointer-events: none;
@@ -324,7 +324,7 @@
 
 @media (max-width: 720px) {
   .app-progress-anchor {
-    top: 10px;
+    top: 52px;
     right: 12px;
   }
 

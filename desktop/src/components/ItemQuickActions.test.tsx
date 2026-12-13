@@ -27,6 +27,7 @@ function renderPanel(
     bridge?: DesktopBridge;
     hasSecret?: boolean;
     isLocalPath?: boolean;
+    sourceUrl?: string | null;
     onClose?: () => void;
   } = {},
 ) {
@@ -38,6 +39,7 @@ function renderPanel(
       title="测试条目"
       hasSecret={overrides.hasSecret ?? false}
       isLocalPath={overrides.isLocalPath ?? false}
+      sourceUrl={overrides.sourceUrl}
       bridge={bridge}
       onClose={onClose}
     />,
@@ -169,5 +171,33 @@ describe("ItemQuickActions 卡片右键快捷操作", () => {
 
     fireEvent.keyDown(screen.getByRole("group"), { key: "ArrowUp" });
     expect(document.activeElement).toBe(reveal);
+  });
+
+  it("网页卡提供打开网页与复制链接，不显示本机打开/定位", async () => {
+    const writeText = stubClipboard();
+    const { bridge } = renderPanel({
+      sourceUrl: "https://example.com/article",
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "打开" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "定位" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "打开网页" }));
+    await waitFor(() =>
+      expect(bridge.openItemUrl).toHaveBeenCalledWith({ itemId: "item-1" }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent("未真正打开网页");
+
+    fireEvent.click(screen.getByRole("button", { name: "复制链接" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://example.com/article"),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "已复制网页链接",
+    );
   });
 });

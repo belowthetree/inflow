@@ -2,7 +2,7 @@
 
 > 桌面契约：[`../desktop-contract.md`](../desktop-contract.md)
 > 覆盖代码：`crates/inflow-core/`、`desktop/src/bridge/generated/`
-> 状态：**M1.5–M7 已交付；2026-12-10 新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）用例**：在既有外部监控、条目手动重新分析等能力基础上，支持删除单条或清空全部六种状态的后台任务并级联清理流水线记录而不触碰条目库与记忆，桌面契约升至 **92 command（84 数据 + 8 纯窗口）**，生成 **147 个 TS 文件**（146 类型 + `index.ts`）。
+> 状态：**M1.5–M7 已交付；2026-12-13 新增全流程网页抓取（`fetch_webpage`）与网页链接解析用例**：桌面 `desktop_capture_url` 自动入队 `fetch_webpage`，在 SSRF 校验下抓取网页正文 Markdown 与最多 12 张受管图片（含 `snapshot.html`），并接续 `embed_document` + `process_pipeline`（含非文件夹 `summary` 生成、分类/标签/叙事/向量化）；新增 `IwCore::resolve_item_url`，契约升至 **98 command（88 数据 + 10 纯窗口）**，生成 **150 个 TS 文件**（149 类型 + `index.ts`）。
 
 ## 职责与边界
 
@@ -17,7 +17,8 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `crates/inflow-core/src/core.rs` | `IwCore`：启动、文本/文件收入、双 handler worker 与聚合读取 |
+| `crates/inflow-core/src/core.rs` | `IwCore`：启动、文本/链接/文件收入、工单调度（`fetch_webpage` / `parse_document` / `analyze_folder` 等）与聚合读取 |
+| `crates/inflow-core/src/webpage.rs` | 受 SSRF 防护的 HTTP(S) 网页与图片抓取引擎（`WebpageTransport` / `ReqwestWebpageTransport`、`FetchWebpageHandler`、`IwCore::resolve_item_url`），保存 Markdown 正文、最多 12 张受管图片与 `snapshot.html`，更新标题/元摘要/分类并入队 `embed_document` + `process_pipeline` |
 | `crates/inflow-core/src/rag.rs` | RAG facade、共享检索/问答用例、模型设置/秘密边界、草稿发现/探测与 JSON payload 映射 |
 | `crates/inflow-core/src/embedding_models.rs` | 内置 ONNX 模型目录管理：下载/续传/SHA-256/清单/删除/校验，单活动下载与进度 |
 | `crates/inflow-core/src/agent.rs` | Agent 组合：`CoreInfoPort`、`AgentRuntime`、流式运行/取消/历史/审计 facade、wire 转换与会话后候选偏好接线；`RunPayload::Final` 使用 `Box<AgentResultWire>` 控制枚举大小 |
@@ -169,6 +170,14 @@
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-13（DeepSeek Web Tools 默认启用、自动激活与回退诊断）：将 `web_tools_settings.enabled` 默认值改为 `true`（未配置密钥时仍走内置 HTTP 抓取，写入新 API 密钥时若未显式禁用则自动开启 `enabled`）；在 `FetchWebpageHandler` 回退内置抓取报错 `ModelHttpError` 时补充结构化明细 `fetch_mode = "builtin"` 与 `deepseek_skip_reason`（区分 `disabled_with_key` / `local_only` / `private` / `api_key_not_configured` / `disabled_without_key`），并在已存密钥但未启用或仅本地处理时附加清晰中文原因提示。
+
+- 2026-12-13（DeepSeek Web Tools 联网抓取设置与 UTF-8 链接标题解码）：`inflow-storage::secrets` 新增独立加密槽位 `WEB_TOOLS_DEEPSEEK_SECRET_NAME`（`"web_tools_api_key:deepseek"`，DPAPI 保护、不与模型提供商 `"deepseek"` 混用），重构共享存取辅助方法。`inflow-core::dto` 新增 `WebToolsSettings`、只写且 `Debug` 脱敏的 `UpdateWebToolsSettingsInput` / `TestWebToolsInput` 及 `TestWebToolsResult` 并导出至 `desktop/src/bridge/generated/`（共 **155 文件**）。`inflow-core::webpage` 新增 `app_metadata["web_tools_settings"]` 持久化、离线安全的词法 SSRF 校验（`validate_fetch_target_lexical`）、`WebpageTransport::fetch_deepseek`（`POST <base_url>/v1/tools/fetch`，停用 Bearer 重定向并映射 400/401/402/403/404/422/429/5xx 状态）及 Markdown 图片抽取（`extract_markdown_image_candidates`）；`FetchWebpageHandler` 注入 `Arc<SecretFile>`，仅当条目为 `normal + cloud_allowed` 且联网工具启用并已配密钥时优先调用 DeepSeek Fetch（保留内置 GET 图片存档、`snapshot.md`、FTS 与流水线），未启用/未配置密钥或 `private`/`local_only` 条目一概走内置本地 HTTP 抓取。`core.rs::url_title` 新增 UTF-8 百分号编码解码，`desktop.rs` 新增 `desktop_web_tools_settings` / `desktop_update_web_tools_settings` / `desktop_test_web_tools`；`crates/inflow-core/tests/webpage.rs` 与 `crates/inflow-storage/tests/secrets.rs` 补齐设置、401 脱敏、403 旁路抓取、回退与 `local_only` 隐私边界集成测试。
+
+- 2026-12-13（文本自动链接识别与子网页 `item_links` 水合）：`inflow-parsing::webpage` 新增 `extract_text_links`（支持普通 URL、`<url>`、Markdown `[label](url)` 平衡括号与中文标点边界，区分单纯链接与混合正文，去重并限制 `MAX_TEXT_EXTRACTED_LINKS = 12`）；`inflow-storage` 升级至 schema **v12**（`ITEM_LINKS_DDL` `item_links` 级联外键表、`find_active_webpage_by_url`、`replace_item_links`、`item_links_for_parents`、`items_with_documents`）。`inflow-core` 新增 `desktop_capture_text`（纯单链接转 `webpage` + `fetch_webpage`；含正文或多链接按去重子网页关联并复用同安全级别已抓取网页），并在 `list` / `search` / `list_in_category` / `get_item` / `update_secret` / `reanalyze_item`、`desktop_search_hybrid` 与 Agent `presentation.rs` 批量水合 `linkedWebpages`（同时将 `presentation.rs` 资产预览统一至 `best_asset_preview_for_item`），`secret` 条目始终清空且永不提取/回传子链接；CLI/MCP `IwCore::capture_text` 保持纯离线不变。`dto.rs`/`export.rs` 新增 `LinkedWebpageSummary`（generated 升至 **151 文件**）；`crates/inflow-core/tests/webpage.rs` 新增端到端测试。
+
+- 2026-12-13（全流程网页抓取与流水线总结接入）：`inflow-domain` 新增 `JobType::FetchWebpage`（优先级 `0`、`worker = true`），`inflow-storage` schema `jobs.type` 约束与 `update_item_classification_and_summary_with_guard` / `delete_assets_for_item` 仓储同步扩展；`inflow-parsing::webpage` 提供 HTML → Markdown 正文、`meta` 描述、标题与候选图片 URL 抽取；`inflow-pipeline::SemanticClassificationStage` 扩展可选 `summary` 提炼（经敏感脱敏后限长 500 字写入非文件夹条目）。`inflow-core::webpage` 新增 `FetchWebpageHandler`（阻止内网/环回/链路本地/CGNAT/多跳非公开重定向 SSRF，5 MiB HTML、单图 5 MiB / 总量 20 MiB / 至多 12 张 >= 32×32 光栅图，首图作为 `assetPreview` 封面）与 `IwCore::desktop_capture_url` / `IwCore::resolve_item_url`，并在 `reanalyze_item` 中将 `webpage`/`url` 优先路由至 `fetch_webpage`；`dto.rs` 新增 `OpenItemUrlInput`，补导 `CaptureUrlInput` / `CaptureUrlResult` / `OpenItemUrlInput`，`LibraryItem` 新增可选 `summary` / `mediaAssets`，`HybridSearchHit` 新增可选 `summary`（generated 共 **150 文件**）；新增 `crates/inflow-core/tests/webpage.rs`。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：lib 名与全部引用由 `iw_core` 改为 `inflow_core`，`InfoWorldServer` → `InflowServer`，测试用 `CARGO_BIN_EXE_infoworld` → `CARGO_BIN_EXE_inflow`；类型名 `IwCore`/`IwError`/`IwResult` 与 ts-rs 生成类型路径不变。涉及 `crates/inflow-core/`、`desktop/src/bridge/generated/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 

@@ -590,6 +590,7 @@ impl<'a> McpTools<'a> {
                 cloud_policy,
                 source_app: None,
                 metadata: None,
+                enqueue_fetch: false,
             })?;
             (captured.item, "url")
         } else {

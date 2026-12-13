@@ -40,7 +40,7 @@ use inflow_storage::search_history::{
 use inflow_storage::{repositories, vault};
 
 use crate::asset_preview::{
-    best_asset_preview, model_summary_from_snapshot, snapshot_preview_from_row,
+    best_asset_preview_for_item, model_summary_from_snapshot, snapshot_preview_from_row,
 };
 use crate::core::IwCore;
 use crate::dto::{
@@ -56,8 +56,9 @@ use crate::dto::{
     ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProvidersPatch, ModelSettings,
     ParsingEngineStatus, ParsingSettings, ParsingStatus, PinSearchHistoryInput,
     RecordSearchHistoryInput, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
-    SearchHistoryKind, SearchHistoryPage, StorageSettings, StorageSource, UpdateItemInput,
-    UpdateSecretInput,
+    SearchHistoryKind, SearchHistoryPage, StorageSettings, StorageSource, TestWebToolsInput,
+    TestWebToolsResult, UpdateItemInput, UpdateSecretInput, UpdateWebToolsSettingsInput,
+    WebToolsSettings,
 };
 use crate::SearchMode;
 
@@ -400,6 +401,34 @@ impl IwCore {
         })
     }
 
+    /// Persisted DeepSeek Web Tools (`fetch`) settings without echoing the API key.
+    pub fn desktop_web_tools_settings(&self) -> Result<WebToolsSettings> {
+        crate::webpage::load_web_tools_settings(self.db(), self.secrets())
+    }
+
+    /// Update DeepSeek Web Tools (`fetch`) settings and/or its encrypted API key.
+    pub fn desktop_update_web_tools_settings(
+        &self,
+        input: &UpdateWebToolsSettingsInput,
+    ) -> Result<WebToolsSettings> {
+        crate::webpage::update_web_tools_settings(
+            self.db(),
+            self.secrets(),
+            input,
+            self.webpage_transport().allows_private_ips(),
+        )
+    }
+
+    /// Test DeepSeek `POST /v1/tools/fetch` connectivity with draft or stored credentials.
+    pub fn desktop_test_web_tools(&self, input: &TestWebToolsInput) -> Result<TestWebToolsResult> {
+        crate::webpage::test_web_tools_connection(
+            self.db(),
+            self.secrets(),
+            self.webpage_transport(),
+            input,
+        )
+    }
+
     /// One hybrid (full-text + vector) retrieval page in the desktop shapes.
     ///
     /// `limit` defaults to 20 and is validated here (1–100,
@@ -450,33 +479,49 @@ impl IwCore {
         if ids.is_empty() {
             return;
         }
-        let Ok((items, sources_map, assets_map, secret_ids, folder_snaps, item_snaps)) =
-            self.db_handle().snapshot(|conn| {
-                let items = repositories::items_by_ids(conn, &ids, false)?;
-                let active_ids: Vec<ItemId> = items.iter().map(|item| item.id()).collect();
-                let sources_map = repositories::sources_for_items(conn, &active_ids)?;
-                let assets_map = repositories::assets_for_items(conn, &active_ids)?;
-                let secret_ids = vault::items_with_secret(conn, &active_ids)?;
-                let folder_ids: Vec<ItemId> = items
-                    .iter()
-                    .filter(|item| item.primary_type() == inflow_domain::enums::ItemType::Folder)
-                    .map(|item| item.id())
-                    .collect();
-                let folder_snaps =
-                    inflow_storage::folders::latest_snapshots_for_items(conn, &folder_ids)?;
-                let item_snaps = inflow_storage::snapshots::latest_primary_snapshots_for_items(
-                    conn,
-                    &active_ids,
-                )?;
-                Ok((
-                    items,
-                    sources_map,
-                    assets_map,
-                    secret_ids,
-                    folder_snaps,
-                    item_snaps,
-                ))
-            })
+        let Ok((
+            items,
+            sources_map,
+            assets_map,
+            secret_ids,
+            folder_snaps,
+            item_snaps,
+            mut linked_webpages_map,
+        )) = self.db_handle().snapshot(|conn| {
+            let items = repositories::items_by_ids(conn, &ids, false)?;
+            let active_ids: Vec<ItemId> = items.iter().map(|item| item.id()).collect();
+            let sources_map = repositories::sources_for_items(conn, &active_ids)?;
+            let assets_map = repositories::assets_for_items(conn, &active_ids)?;
+            let secret_ids = vault::items_with_secret(conn, &active_ids)?;
+            let folder_ids: Vec<ItemId> = items
+                .iter()
+                .filter(|item| item.primary_type() == inflow_domain::enums::ItemType::Folder)
+                .map(|item| item.id())
+                .collect();
+            let folder_snaps =
+                inflow_storage::folders::latest_snapshots_for_items(conn, &folder_ids)?;
+            let item_snaps =
+                inflow_storage::snapshots::latest_primary_snapshots_for_items(conn, &active_ids)?;
+            let non_secret_ids: Vec<ItemId> = items
+                .iter()
+                .filter(|item| {
+                    item.security_level() != inflow_domain::enums::SecurityLevel::Secret
+                        && !secret_ids.contains(&item.id())
+                })
+                .map(|item| item.id())
+                .collect();
+            let linked_webpages_map =
+                crate::webpage::hydrate_linked_webpages_map(conn, &non_secret_ids)?;
+            Ok((
+                items,
+                sources_map,
+                assets_map,
+                secret_ids,
+                folder_snaps,
+                item_snaps,
+                linked_webpages_map,
+            ))
+        })
         else {
             return;
         };
@@ -488,6 +533,7 @@ impl IwCore {
             if let Some(item) = item_map.get(&hit.item_id) {
                 let id = item.id();
                 hit.format = item.format();
+                hit.summary = item.summary().map(str::to_owned);
                 hit.has_secret = secret_ids.contains(&id);
                 if let Some(source) = sources_map.get(&id).and_then(|list| list.first()) {
                     hit.source_kind = Some(source.kind());
@@ -498,7 +544,7 @@ impl IwCore {
                     }
                 }
                 if let Some(assets) = assets_map.get(&id) {
-                    hit.asset_preview = best_asset_preview(assets);
+                    hit.asset_preview = best_asset_preview_for_item(item.primary_type(), assets);
                 }
                 if let Some(snap) = item_snaps.get(&id) {
                     hit.snapshot_preview = Some(snapshot_preview_from_row(snap));
@@ -509,6 +555,13 @@ impl IwCore {
                         snap,
                         item.summary(),
                     ));
+                }
+                if !hit.has_secret
+                    && item.security_level() != inflow_domain::enums::SecurityLevel::Secret
+                {
+                    hit.linked_webpages = linked_webpages_map
+                        .remove(&id)
+                        .filter(|list| !list.is_empty());
                 }
             }
         }
@@ -1173,6 +1226,7 @@ fn hybrid_hit_dto(hit: &Value) -> HybridSearchHit {
         category: optional_text(hit, "category"),
         tags: string_list(hit, "tags"),
         snippet: optional_text(hit, "snippet").unwrap_or_default(),
+        summary: None,
         score: numeric(hit, "score").unwrap_or(0.0),
         updated_at: optional_text(hit, "updated_at").unwrap_or_default(),
         source_locator: optional_text(hit, "source_locator"),
@@ -1196,6 +1250,7 @@ fn hybrid_hit_dto(hit: &Value) -> HybridSearchHit {
         model_summary: None,
         folder_summary: None,
         source_location: None,
+        linked_webpages: None,
     }
 }
 

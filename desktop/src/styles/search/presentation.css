@@ -144,6 +144,8 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
   padding-top: 2px;
 }
 
@@ -533,4 +535,10 @@
 .pres-root.is-quick-search .pres-card-title {
   font-size: 13px;
 }
+
+.pres-item-card .linked-webpages {
+  margin: 2px 0 0;
+  padding: 7px 8px;
+}
+
 

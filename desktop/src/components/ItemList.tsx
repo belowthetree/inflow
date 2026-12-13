@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { LibraryItem } from "../bridge/types";
+import type { BridgeRuntime, LibraryItem } from "../bridge/types";
 import {
   FOLDER_KIND_LABELS,
   formatLabel,
@@ -8,8 +8,10 @@ import {
 import { describeError } from "../bridge/DesktopBridge";
 import { formatAssetSize } from "../lib/assetUrl";
 import { formatShortDate, makeSnippet } from "../lib/format";
+import { safeHostname, safeHttpUrl } from "../lib/textLinks";
 import { EmptyState } from "./EmptyState";
 import { ErrorNotice } from "./ErrorNotice";
+import { LinkedWebpagesList } from "./presenters/LinkedWebpagesList";
 import {
   FolderCompositionBar,
   formatPathTail,
@@ -29,7 +31,12 @@ interface ItemListProps {
   loadedOnce: boolean;
   listError: string | null;
   query: string;
+  runtime?: BridgeRuntime;
   onSelect: (id: string) => void;
+  /** 打开子网页等关联条目（省略时回退为 `onSelect`）。 */
+  onOpenItem?: (id: string) => void;
+  /** 直接在浏览器中打开网页条目或子项链接。 */
+  onOpenUrl?: (itemId: string, url: string) => void;
   /** 删除条目；失败时抛出真实错误，由卡片内联展示。 */
   onDelete: (id: string) => Promise<void>;
   /** 手动触发单个条目重新分析。 */
@@ -49,7 +56,10 @@ export function ItemList({
   loadedOnce,
   listError,
   query,
+  runtime = "mock",
   onSelect,
+  onOpenItem,
+  onOpenUrl,
   onDelete,
   onReanalyze,
   reanalyzeStates,
@@ -161,7 +171,17 @@ export function ItemList({
             : null;
           const snippetText = isFolder
             ? folderSummary?.overview || makeSnippet(item.content)
-            : makeSnippet(item.content);
+            : item.primaryType === "webpage" && !item.hasSecret
+              ? item.summary?.trim() ||
+                makeSnippet(item.content) ||
+                item.source.location ||
+                ""
+              : makeSnippet(item.content);
+          const webpageUrl =
+            item.primaryType === "webpage" && !item.hasSecret
+              ? safeHttpUrl(item.source.location)
+              : null;
+          const webpageHost = webpageUrl ? safeHostname(webpageUrl) : null;
           const reanalyzeEntry = reanalyze.getEntry(item.id);
           return (
             <li
@@ -209,6 +229,11 @@ export function ItemList({
                   </span>
                 </span>
                 <span className="item-card-title">{item.title}</span>
+                {webpageHost ? (
+                  <span className="item-card-domain" title={webpageUrl ?? undefined}>
+                    {webpageHost}
+                  </span>
+                ) : null}
                 {isFolder ? (
                   <span className="item-card-folder-row">
                     {folderSummary ? (
@@ -261,6 +286,43 @@ export function ItemList({
                   </span>
                 ) : null}
               </button>
+
+              {!item.hasSecret &&
+              item.linkedWebpages &&
+              item.linkedWebpages.length > 0 ? (
+                <LinkedWebpagesList
+                  links={item.linkedWebpages}
+                  runtime={runtime}
+                  variant="card"
+                  onOpenItem={onOpenItem ?? onSelect}
+                  onOpenUrl={onOpenUrl}
+                />
+              ) : null}
+
+              {webpageUrl ? (
+                <div className="item-card-actions">
+                  {onOpenUrl ? (
+                    <button
+                      type="button"
+                      className="item-card-jump"
+                      aria-label={`打开网页：${item.title}`}
+                      onClick={() => onOpenUrl(item.id, webpageUrl)}
+                    >
+                      打开网页 ↗
+                    </button>
+                  ) : (
+                    <a
+                      href={webpageUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="item-card-jump"
+                      aria-label={`打开网页：${item.title}`}
+                    >
+                      打开网页 ↗
+                    </a>
+                  )}
+                </div>
+              ) : null}
 
               {reanalyze.trigger ? (
                 <ReanalyzeButton

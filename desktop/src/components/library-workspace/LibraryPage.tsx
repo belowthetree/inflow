@@ -201,12 +201,28 @@ export function LibraryPage({
     document.getElementById(`library-view-tab-${next.id}`)?.focus();
   };
 
+  const scheduleWebpageRefresh = () => {
+    window.setTimeout(() => {
+      library.refresh();
+      library.reloadSelected();
+      collections.refresh();
+      onJobsMutated?.();
+    }, 2500);
+  };
+
   const handleCapture = async (
     input: CaptureTextInput,
   ): Promise<CaptureTextResult> => {
     const result = await library.captureText(input);
+    const hasChildWebpages = (result.item.linkedWebpages?.length ?? 0) > 0;
+    if (result.item.primaryType === "webpage" || hasChildWebpages) {
+      onJobsMutated?.();
+    }
     // 新条目会改变分类计数；集合读取失败不影响本次收入结果。
     collections.refresh();
+    if (result.jobId || result.item.primaryType === "webpage" || hasChildWebpages) {
+      scheduleWebpageRefresh();
+    }
     return result;
   };
 
@@ -499,7 +515,10 @@ export function LibraryPage({
                       loadedOnce={library.loadedOnce}
                       listError={library.listError}
                       query={library.query.trim()}
+                      runtime={bridge.info.runtime}
                       onSelect={library.selectItem}
+                      onOpenItem={library.openItem}
+                      onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
                       onDelete={handleDelete}
                       onReanalyze={effectiveOnReanalyze}
                       reanalyzeStates={effectiveReanalyzeStates}
@@ -536,11 +555,13 @@ export function LibraryPage({
                 ) : null}
                 <ItemDetailPanel
                   bridge={bridge}
+                  runtime={bridge.info.runtime}
                   item={library.selectedItem}
                   state={library.detailState}
                   error={library.detailError}
                   onRetry={library.retryDetail}
                   onOpenItem={library.openItem}
+                  onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
                   onItemUpdated={handleItemUpdated}
                   onReanalyze={effectiveOnReanalyze}
                   reanalyzeEntry={

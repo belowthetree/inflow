@@ -17,6 +17,8 @@ import type {
   CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
+  CaptureUrlInput,
+  CaptureUrlResult,
   CategorySummary,
   ClearJobsResult,
   ClearSearchHistoryInput,
@@ -63,6 +65,7 @@ import type {
   ModelSettings,
   NarrativeSummary,
   OpenItemLocationInput,
+  OpenItemUrlInput,
   ParsingSettings,
   ParsingStatus,
   PipelineModelInput,
@@ -85,11 +88,15 @@ import type {
   SearchItemsResult,
   SetItemWatchModeInput,
   StorageSettings,
+  TestWebToolsInput,
+  TestWebToolsResult,
   UpdateItemInput,
   UpdateSecretInput,
+  UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
   WatchSettings,
+  WebToolsSettings,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -228,6 +235,11 @@ export interface DesktopBridge {
   updateStorageSettings(dataDir: string): Promise<StorageSettings>;
   captureText(input: CaptureTextInput): Promise<CaptureTextResult>;
   /**
+   * 收入网页链接，并在 `enqueueFetch = true`（桌面默认）时入队后台网页抓取、
+   * 正文/图片提取与总结管线。
+   */
+  captureUrl(input: CaptureUrlInput): Promise<CaptureUrlResult>;
+  /**
    * 收入用户通过原生拖放/选择器显式选中的单个本机文件。
    * `path` 必须是绝对路径；桥接层不提供目录、通配符或远程路径能力。
    */
@@ -261,6 +273,11 @@ export interface DesktopBridge {
    * 与 `openItemLocation` 的区别：文件夹不会在它自己的窗口里打开。
    */
   revealItemInFileManager(input: OpenItemLocationInput): Promise<void>;
+  /**
+   * 在系统默认浏览器中打开已收入网页条目的原始 HTTP(S) 链接。
+   * 链接由核心校验并解析；Mock 下验证链接存在但不会拉起系统浏览器。
+   */
+  openItemUrl(input: OpenItemUrlInput): Promise<void>;
   /**
    * 列表/搜索的分页参数；空查询按核心列表语义返回最新条目。
    *
@@ -496,6 +513,14 @@ export interface DesktopBridge {
   setItemWatchMode(input: SetItemWatchModeInput): Promise<LibraryItem>;
   /** 立即对所有已启用监控的外部文件与文件夹执行一次对账检查。 */
   reconcileWatchedNow(): Promise<WatchReconcileResult>;
+  /** 读取 DeepSeek 联网工具（fetch）设置；密钥本身从不出核心。 */
+  getWebToolsSettings(): Promise<WebToolsSettings>;
+  /** 更新 DeepSeek 联网工具（fetch）开关、API 地址与加密密钥。 */
+  updateWebToolsSettings(
+    input: UpdateWebToolsSettingsInput,
+  ): Promise<WebToolsSettings>;
+  /** 使用草稿或已保存密钥测试 DeepSeek `POST /v1/tools/fetch` 连通性。 */
+  testWebTools(input?: TestWebToolsInput): Promise<TestWebToolsResult>;
 }
 
 /**

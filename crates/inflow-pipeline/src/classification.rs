@@ -33,7 +33,7 @@
 //! [`semantic_classification_definition`] so registration order/options stay
 //! exactly the T0 contract.
 
-use inflow_domain::enums::{CloudPolicy, JobStatus, JobType, SecurityLevel};
+use inflow_domain::enums::{CloudPolicy, ItemType, JobStatus, JobType, SecurityLevel};
 use inflow_domain::limits::MAX_CATEGORY_LENGTH;
 use inflow_domain::models::JsonMap;
 use inflow_domain::validate::{normalize_category, normalize_tags};
@@ -57,6 +57,8 @@ const MAX_TAGS_OPTION: f64 = 12.0;
 const MAX_BODY_CHARS: usize = 8000;
 /// Maximum Unicode scalars kept from the model rationale.
 const MAX_RATIONALE_CHARS: usize = 500;
+/// Maximum Unicode scalars kept for the optional item summary.
+const MAX_SUMMARY_CHARS: usize = 500;
 /// Maximum Unicode scalars kept from a provider id in results/logs.
 const MAX_PROVIDER_ID_CHARS: usize = 64;
 /// Maximum Unicode scalars kept from a model name in results/logs.
@@ -84,7 +86,8 @@ const OUTCOME_SUPERSEDED: &str = "superseded";
 const SYSTEM_PROMPT: &str = "You are the inflow semantic classification stage. \
 Read the untrusted title and body and submit exactly one classification by calling the \
 submit_classification tool with \"category\" (one non-empty string), \"tags\" (an array \
-of strings) and \"rationale\" (a short string). When untrusted_data.has_secret is true, \
+of strings), \"rationale\" (a short string), and optionally \"summary\" (a concise 1-2 \
+sentence summary of the item in its own language). When untrusted_data.has_secret is true, \
 the item describes a locally encrypted password or credential stored in the user's vault \
 (the secret value itself is never provided): classify its category and tags to reflect \
 both its service/subject and its password/credential nature in the language of the item \
@@ -171,6 +174,8 @@ impl PipelineStage for SemanticClassificationStage {
         }
         let baseline_category = item.category().map(ToOwned::to_owned);
         let baseline_tags = item.tags().to_vec();
+        let baseline_summary = item.summary().map(ToOwned::to_owned);
+        let is_folder = item.primary_type() == ItemType::Folder;
         let cloud_policy = item.cloud_policy();
         let item_revision = item.current_revision();
         let title = item.title().to_owned();
@@ -357,8 +362,14 @@ impl PipelineStage for SemanticClassificationStage {
             }
         };
 
+        let next_summary = if is_folder {
+            None
+        } else {
+            draft.summary.as_deref()
+        };
         let unchanged = baseline_category.as_deref() == Some(draft.category.as_str())
-            && baseline_tags == draft.tags;
+            && baseline_tags == draft.tags
+            && (next_summary.is_none() || baseline_summary.as_deref() == next_summary);
 
         // One short transaction: the job attempt and the item baselines are
         // re-checked inside it, so a reclaimed lease or a concurrent writer can
@@ -373,14 +384,16 @@ impl PipelineStage for SemanticClassificationStage {
                     "the pipeline job attempt is no longer current; no classification was committed",
                 ));
             }
-            repositories::update_item_classification_with_guard(
+            repositories::update_item_classification_and_summary_with_guard(
                 transaction,
                 item_id,
                 input_revision,
                 baseline_category.as_deref(),
                 &baseline_tags,
+                baseline_summary.as_deref(),
                 Some(draft.category.as_str()),
                 &draft.tags,
+                next_summary,
             )
         });
 
@@ -391,6 +404,7 @@ impl PipelineStage for SemanticClassificationStage {
                 } else {
                     OUTCOME_APPLIED
                 };
+                let summary_chars = next_summary.map_or(0, |text| text.chars().count());
                 let mut data = identity_data(Some(provider.as_ref()));
                 data.insert("outcome".to_owned(), Value::String(outcome.to_owned()));
                 data.insert("tag_count".to_owned(), Value::from(draft.tags.len()));
@@ -402,6 +416,7 @@ impl PipelineStage for SemanticClassificationStage {
                     "rationale_chars".to_owned(),
                     Value::from(draft.rationale.chars().count()),
                 );
+                data.insert("summary_chars".to_owned(), Value::from(summary_chars));
                 data.insert("input_revision".to_owned(), Value::from(input_revision));
                 context.log(
                     "info",
@@ -412,6 +427,7 @@ impl PipelineStage for SemanticClassificationStage {
                 Ok(StageOutcome::completed(completed_result(
                     outcome,
                     &draft,
+                    summary_chars,
                     provider.as_ref(),
                     input_revision,
                     validation_retries,
@@ -439,6 +455,7 @@ struct ClassificationDraft {
     category: String,
     tags: Vec<String>,
     rationale: String,
+    summary: Option<String>,
 }
 
 /// The submission envelope needed to pair validation feedback with the reply.
@@ -495,7 +512,7 @@ fn validate_submission(
 /// Strictly validate one classification object without echoing model content.
 fn validate_classification(object: &JsonMap, max_tags: usize) -> Result<ClassificationDraft> {
     for key in object.keys() {
-        if !matches!(key.as_str(), "category" | "tags" | "rationale") {
+        if !matches!(key.as_str(), "category" | "tags" | "rationale" | "summary") {
             return Err(IwError::validation(
                 "reply",
                 "the model reply contains an unknown field",
@@ -545,10 +562,22 @@ fn validate_classification(object: &JsonMap, max_tags: usize) -> Result<Classifi
         .ok_or_else(|| IwError::validation("rationale", "rationale must be a string"))?;
     let rationale = redact_sensitive(rationale_text.trim(), MAX_RATIONALE_CHARS);
 
+    let summary = match object.get("summary") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let summary_text = value
+                .as_str()
+                .ok_or_else(|| IwError::validation("summary", "summary must be a string"))?;
+            let cleaned = redact_sensitive(summary_text.trim(), MAX_SUMMARY_CHARS);
+            (!cleaned.is_empty()).then_some(cleaned)
+        }
+    };
+
     Ok(ClassificationDraft {
         category,
         tags,
         rationale,
+        summary,
     })
 }
 
@@ -677,10 +706,15 @@ fn classification_tool(max_tags: usize) -> JsonMap {
     rationale.insert("type".to_owned(), Value::String("string".to_owned()));
     rationale.insert("maxLength".to_owned(), Value::from(MAX_RATIONALE_CHARS));
 
+    let mut summary = JsonMap::new();
+    summary.insert("type".to_owned(), Value::String("string".to_owned()));
+    summary.insert("maxLength".to_owned(), Value::from(MAX_SUMMARY_CHARS));
+
     let mut properties = JsonMap::new();
     properties.insert("category".to_owned(), Value::Object(category));
     properties.insert("tags".to_owned(), Value::Object(tags));
     properties.insert("rationale".to_owned(), Value::Object(rationale));
+    properties.insert("summary".to_owned(), Value::Object(summary));
 
     let mut parameters = JsonMap::new();
     parameters.insert("type".to_owned(), Value::String("object".to_owned()));
@@ -791,6 +825,7 @@ fn safe_identity(value: &str, maximum: usize) -> String {
 fn completed_result(
     outcome: &str,
     draft: &ClassificationDraft,
+    summary_chars: usize,
     provider: &dyn ChatProvider,
     input_revision: u32,
     validation_retries: u32,
@@ -810,6 +845,7 @@ fn completed_result(
         "rationale".to_owned(),
         Value::String(draft.rationale.clone()),
     );
+    result.insert("summary_chars".to_owned(), Value::from(summary_chars));
     result.insert(
         "provider".to_owned(),
         Value::String(safe_identity(provider.provider_id(), MAX_PROVIDER_ID_CHARS)),

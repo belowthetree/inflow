@@ -1,5 +1,6 @@
 import { DesktopBridgeError } from "./DesktopBridge";
 import type { DesktopBridge } from "./DesktopBridge";
+import { extractTextLinks, safeHostname } from "../lib/textLinks";
 import type {
   AgentAskInput,
   AgentAskResult,
@@ -21,6 +22,8 @@ import type {
   CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
+  CaptureUrlInput,
+  CaptureUrlResult,
   CategorySummary,
   ClearJobsResult,
   ClearSearchHistoryInput,
@@ -76,6 +79,7 @@ import type {
   ModelSettings,
   NarrativeSummary,
   OpenItemLocationInput,
+  OpenItemUrlInput,
   ParsingSettings,
   ParsingStatus,
   PipelineModelInput,
@@ -101,11 +105,15 @@ import type {
   SearchItemsResult,
   SetItemWatchModeInput,
   StorageSettings,
+  TestWebToolsInput,
+  TestWebToolsResult,
   UpdateItemInput,
   UpdateSecretInput,
+  UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
   WatchSettings,
+  WebToolsSettings,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -114,6 +122,7 @@ import {
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
   DEFAULT_WATCH_SETTINGS,
+  DEFAULT_WEB_TOOLS_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "./types";
 import pipelineDefinitionsFixture from "../test/fixtures/pipeline-definitions.json";
@@ -336,6 +345,8 @@ export class MockDesktopBridge implements DesktopBridge {
    */
   private narratives: NarrativeSummary[] = [];
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
+  private webToolsSettings: WebToolsSettings = { ...DEFAULT_WEB_TOOLS_SETTINGS };
+  private webToolsApiKey: string | null = null;
   private watchSettings: WatchSettings = {
     ...DEFAULT_WATCH_SETTINGS,
     extraIgnorePatterns: [...DEFAULT_WATCH_SETTINGS.extraIgnorePatterns],
@@ -1441,8 +1452,82 @@ export class MockDesktopBridge implements DesktopBridge {
       );
     }
 
+    const extracted = extractTextLinks(input.text);
+    if (extracted.onlySingleLink && extracted.urls.length === 1) {
+      const captured = await this.captureUrl({
+        url: extracted.urls[0],
+        title: input.title,
+        securityLevel,
+        cloudPolicy,
+        enqueueFetch: true,
+      });
+      return { item: captured.item, jobId: captured.jobId };
+    }
+
     const timestamp = this.now().toISOString();
     const explicitTitle = input.title?.trim();
+    const newChildren: LibraryItem[] = [];
+    const linkedWebpages: NonNullable<LibraryItem["linkedWebpages"]> = [];
+
+    for (const url of extracted.urls) {
+      let child = this.items.find(
+        (existing) =>
+          existing.primaryType === "webpage" &&
+          !existing.hasSecret &&
+          existing.securityLevel === securityLevel &&
+          existing.source.kind === "url" &&
+          existing.source.location === url,
+      );
+      if (!child) {
+        let host = safeHostname(url);
+        let derivedTitle = host;
+        try {
+          const parsed = new URL(url);
+          host = parsed.hostname;
+          derivedTitle =
+            parsed.pathname && parsed.pathname !== "/"
+              ? `${parsed.hostname}${parsed.pathname}`
+              : parsed.hostname;
+        } catch {
+          // 保留 safeHostname 兜底
+        }
+        child = {
+          id: this.nextId(),
+          title: derivedTitle,
+          primaryType: "webpage",
+          content: `已保存网页链接：${url}`,
+          summary: `${host} 网页摘要（预览模式）`,
+          tags: [],
+          category: "参考",
+          format: "html",
+          source: {
+            kind: "url",
+            label: host,
+            location: url,
+          },
+          securityLevel,
+          cloudPolicy,
+          hasSecret: false,
+          saveMode: "inline",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          revision: 1,
+        };
+        newChildren.push(child);
+      }
+
+      linkedWebpages.push({
+        itemId: child.id,
+        url,
+        title: child.title,
+        ...(child.summary ? { summary: child.summary } : {}),
+        fetched: child.content.trim().length > 0,
+        ...(child.assetPreview
+          ? { assetPreview: { ...child.assetPreview } }
+          : {}),
+      });
+    }
+
     const item: LibraryItem = {
       id: this.nextId(),
       title: explicitTitle || deriveTitle(text),
@@ -1456,12 +1541,86 @@ export class MockDesktopBridge implements DesktopBridge {
       cloudPolicy,
       hasSecret: false,
       saveMode: "inline",
+      ...(linkedWebpages.length > 0 ? { linkedWebpages } : {}),
       createdAt: timestamp,
       updatedAt: timestamp,
       revision: 1,
     };
 
-    // 新条目置顶，避免列表被示例数据淹没。
+    // 新条目与新抓取的子网页一起置顶，避免列表被示例数据淹没。
+    this.items = [item, ...newChildren, ...this.items];
+    return { item: cloneItem(item), jobId: null };
+  }
+
+  /** 浏览器预览收入网页链接：校验 HTTP(S) URL 与策略并在内存生成网页条目。 */
+  async captureUrl(input: CaptureUrlInput): Promise<CaptureUrlResult> {
+    await this.wait();
+
+    const rawUrl = input.url.trim();
+    if (!rawUrl) {
+      throw new DesktopBridgeError("网页链接不能为空。", "invalid_url");
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new DesktopBridgeError(
+        "请输入有效的 HTTP(S) 网页链接。",
+        "invalid_url",
+      );
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new DesktopBridgeError(
+        "仅支持收入 http:// 或 https:// 网页链接。",
+        "invalid_url",
+      );
+    }
+    if (input.securityLevel === "secret") {
+      throw new DesktopBridgeError(
+        "秘密级别需要独立保险库，网页链接不支持 secret。",
+        "secret_not_supported",
+      );
+    }
+    const securityLevel = input.securityLevel ?? "normal";
+    const cloudPolicy =
+      input.cloudPolicy ??
+      (securityLevel === "private" ? "local_only" : "cloud_allowed");
+    if (securityLevel === "private" && cloudPolicy === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private content requires cloud_policy = local_only",
+        "validation_error",
+        { field: "cloud_policy", reason: "private_requires_local_only" },
+      );
+    }
+
+    const timestamp = this.now().toISOString();
+    const normalizedUrl = parsed.toString();
+    const defaultTitle =
+      parsed.pathname && parsed.pathname !== "/"
+        ? `${parsed.hostname}${parsed.pathname}`
+        : parsed.hostname;
+    const item: LibraryItem = {
+      id: this.nextId(),
+      title: input.title?.trim() || defaultTitle,
+      primaryType: "webpage",
+      content: "",
+      tags: [],
+      category: "参考",
+      format: "html",
+      source: {
+        kind: "url",
+        label: parsed.hostname,
+        location: normalizedUrl,
+      },
+      securityLevel,
+      cloudPolicy,
+      hasSecret: false,
+      saveMode: "inline",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      revision: 1,
+    };
+
     this.items = [item, ...this.items];
     return { item: cloneItem(item), jobId: null };
   }
@@ -1772,11 +1931,15 @@ export class MockDesktopBridge implements DesktopBridge {
     }
     const isFolder =
       item.primaryType === "folder" || item.source.kind === "folder";
+    const isWebpage =
+      item.primaryType === "webpage" || item.source.kind === "url";
     const jobType = isFolder
       ? "analyze_folder"
-      : item.saveMode === "managed" || item.saveMode === "reference"
-        ? "parse_document"
-        : "process_pipeline";
+      : isWebpage
+        ? "fetch_webpage"
+        : item.saveMode === "managed" || item.saveMode === "reference"
+          ? "parse_document"
+          : "process_pipeline";
     return {
       item: cloneItem(item),
       jobId: this.nextId(),
@@ -2831,6 +2994,34 @@ export class MockDesktopBridge implements DesktopBridge {
     await this.wait();
   }
 
+  /** 开发预览仅校验网页条目及 URL 合法性，不真正拉起系统浏览器。 */
+  async openItemUrl(input: OpenItemUrlInput): Promise<void> {
+    await this.wait();
+    const item = this.items.find((entry) => entry.id === input.itemId);
+    if (!item) {
+      throw new DesktopBridgeError(
+        "条目不存在或已被删除。",
+        "item_not_found",
+      );
+    }
+    const rawUrl = item.source.kind === "url" ? item.source.location : undefined;
+    let valid = false;
+    if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        valid = parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        valid = false;
+      }
+    }
+    if (!valid) {
+      throw new DesktopBridgeError(
+        "该条目没有可打开的 HTTP(S) 网页链接。",
+        "invalid_url",
+      );
+    }
+  }
+
   async openMainWindow(): Promise<void> {
     this.onOpenMainWindow?.();
   }
@@ -3027,6 +3218,105 @@ export class MockDesktopBridge implements DesktopBridge {
     };
   }
 
+  async getWebToolsSettings(): Promise<WebToolsSettings> {
+    await this.wait();
+    return {
+      ...this.webToolsSettings,
+      apiKeyConfigured: Boolean(this.webToolsApiKey),
+    };
+  }
+
+  async updateWebToolsSettings(
+    input: UpdateWebToolsSettingsInput,
+  ): Promise<WebToolsSettings> {
+    await this.wait();
+    const clear = Boolean(input.clearApiKey);
+    if (clear && input.apiKey !== undefined) {
+      throw new DesktopBridgeError(
+        "不能同时传递新密钥和清除密钥。",
+        "validation_error",
+        { field: "api_key" },
+      );
+    }
+    if (input.apiKey !== undefined && !input.apiKey.trim()) {
+      throw new DesktopBridgeError(
+        "API 密钥不能为空白字符。",
+        "validation_error",
+        { field: "api_key" },
+      );
+    }
+    let nextBaseUrl = this.webToolsSettings.deepseekBaseUrl;
+    if (input.deepseekBaseUrl !== undefined) {
+      const trimmed = input.deepseekBaseUrl.trim();
+      if (!trimmed) {
+        nextBaseUrl = DEFAULT_WEB_TOOLS_SETTINGS.deepseekBaseUrl;
+      } else {
+        if (!trimmed.startsWith("https://")) {
+          throw new DesktopBridgeError(
+            "DeepSeek 接口地址必须使用 https://。",
+            "validation_error",
+            { field: "deepseek_base_url" },
+          );
+        }
+        nextBaseUrl = trimmed.replace(/\/+$/, "");
+      }
+    }
+    if (clear) {
+      this.webToolsApiKey = null;
+    } else if (input.apiKey !== undefined) {
+      this.webToolsApiKey = input.apiKey;
+    }
+    const nextEnabled =
+      input.enabled !== undefined
+        ? input.enabled
+        : input.apiKey !== undefined
+          ? true
+          : this.webToolsSettings.enabled;
+    this.webToolsSettings = {
+      enabled: nextEnabled,
+      deepseekBaseUrl: nextBaseUrl,
+      apiKeyConfigured: Boolean(this.webToolsApiKey),
+    };
+    return { ...this.webToolsSettings };
+  }
+
+  async testWebTools(input: TestWebToolsInput = {}): Promise<TestWebToolsResult> {
+    await this.wait();
+    const effectiveKey =
+      input.apiKey !== undefined ? input.apiKey.trim() : (this.webToolsApiKey ?? "");
+    if (!effectiveKey) {
+      throw new DesktopBridgeError(
+        "请先输入或保存 DeepSeek Web Tools API 密钥。",
+        "validation_error",
+        { field: "api_key" },
+      );
+    }
+    const base =
+      input.deepseekBaseUrl?.trim().replace(/\/+$/, "") ||
+      this.webToolsSettings.deepseekBaseUrl;
+    if (!base.startsWith("https://")) {
+      throw new DesktopBridgeError(
+        "DeepSeek 接口地址必须使用 https://。",
+        "validation_error",
+        { field: "deepseek_base_url" },
+      );
+    }
+    const endpoint = base.endsWith("/v1/tools/fetch")
+      ? base
+      : base.endsWith("/v1")
+        ? `${base}/tools/fetch`
+        : `${base}/v1/tools/fetch`;
+    const testedUrl = input.testUrl?.trim() || "https://example.com";
+    return {
+      ok: true,
+      endpoint,
+      testedUrl,
+      fetchedTitle: "Mock DeepSeek Fetch Preview",
+      contentChars: 1280,
+      latencyMs: 18,
+    };
+  }
+
   private isMockInheritEnabled(item: LibraryItem): boolean {
     if (item.source.kind === "folder") {
       return this.watchSettings.watchFolders;
@@ -3109,6 +3399,7 @@ function hybridHit(item: LibraryItem): HybridSearchHit {
     category: item.category ?? null,
     tags: [...item.tags],
     snippet: item.content.slice(0, MOCK_SNIPPET_LENGTH),
+    ...(item.summary ? { summary: item.summary } : {}),
     score: MOCK_HIT_SCORE,
     updatedAt: item.updatedAt,
     sourceLocator: item.source.location ?? null,
@@ -3127,6 +3418,12 @@ function hybridHit(item: LibraryItem): HybridSearchHit {
     ...(item.assetPreview ? { assetPreview: { ...item.assetPreview } } : {}),
     ...(item.folderSummary
       ? { folderSummary: structuredClone(item.folderSummary) }
+      : {}),
+    ...(!item.hasSecret &&
+    item.securityLevel !== "secret" &&
+    item.linkedWebpages &&
+    item.linkedWebpages.length > 0
+      ? { linkedWebpages: structuredClone(item.linkedWebpages) }
       : {}),
   };
 }
@@ -3180,6 +3477,13 @@ function buildMockPresentation(
       securityLevel: item.securityLevel,
       updatedAt: item.updatedAt,
       assetPreview: item.assetPreview ?? null,
+      linkedWebpages:
+        !item.hasSecret &&
+        item.securityLevel !== "secret" &&
+        item.linkedWebpages &&
+        item.linkedWebpages.length > 0
+          ? structuredClone(item.linkedWebpages)
+          : null,
     };
   }
 
@@ -3355,6 +3659,9 @@ function cloneItem(item: LibraryItem): LibraryItem {
     tags: [...item.tags],
     source: { ...item.source },
     ...(item.watchStatus ? { watchStatus: { ...item.watchStatus } } : {}),
+    ...(item.linkedWebpages
+      ? { linkedWebpages: structuredClone(item.linkedWebpages) }
+      : {}),
   };
 }
 

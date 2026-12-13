@@ -84,6 +84,7 @@ pub fn run() {
         // path never changes the string the frontend sends.
         .invoke_handler(tauri::generate_handler![
             commands::library::capture_text,
+            commands::library::capture_url,
             commands::library::capture_file,
             commands::library::capture_secret,
             commands::library::search_items,
@@ -126,6 +127,9 @@ pub fn run() {
             commands::settings::get_parsing_settings,
             commands::settings::update_parsing_settings,
             commands::settings::parsing_status,
+            commands::settings::get_web_tools_settings,
+            commands::settings::update_web_tools_settings,
+            commands::settings::test_web_tools,
             commands::whisper::get_whisper_model_status,
             commands::whisper::download_whisper_model,
             commands::whisper::cancel_whisper_model_download,
@@ -162,6 +166,7 @@ pub fn run() {
             commands::folder::relocate_folder,
             commands::folder::promote_folder_file,
             commands::folder::open_item_location,
+            commands::folder::open_item_url,
             commands::folder::open_item_with_default_app,
             commands::folder::reveal_item_in_file_manager,
             commands::watch::get_watch_settings,

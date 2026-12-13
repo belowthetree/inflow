@@ -2224,3 +2224,106 @@ fn classification_passes_has_secret_flag_for_vault_items_without_secret_bytes() 
         "ordinary items omit has_secret"
     );
 }
+
+#[test]
+fn classification_writes_optional_summary_for_non_folder_and_preserves_folder_summary() {
+    let fixture = Fixture::new();
+    let registry = registry();
+    let settings = settings_for(&registry, 8.0, true);
+    let fake = Arc::new(FakeProvider::with_replies(vec![
+        reply_tool(
+            "call-web",
+            "submit_classification",
+            serde_json::json!({
+                "category": "技术文章",
+                "tags": ["Rust", "网页抓取"],
+                "rationale": "正文介绍 Rust 网页抓取方案",
+                "summary": "本文总结了基于 Rust 的离线网页解析与图片归档流程。"
+            }),
+        ),
+        reply_tool(
+            "call-folder",
+            "submit_classification",
+            serde_json::json!({
+                "category": "工程目录",
+                "tags": ["项目", "源码"],
+                "rationale": "项目源码目录",
+                "summary": "SHOULD NOT OVERWRITE FOLDER SUMMARY"
+            }),
+        ),
+    ]));
+    let runner = make_runner(&fixture, &registry, settings, shared(&fake), true);
+
+    let now = utc_now();
+    let webpage = Item::from_parts(
+        ItemId::new_v7(),
+        "Rust 网页抓取实践",
+        ItemType::Webpage,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        Some("原始 meta 描述"),
+        None,
+        Some("网页"),
+        &[],
+        Some("html"),
+    )
+    .expect("webpage item");
+    fixture.insert(&webpage);
+    fixture.add_document(&webpage, 1, "Rust 网页抓取实践正文与图片解析细节");
+    let web_job = fixture.claim_pipeline(webpage.id());
+    assert_eq!(
+        runner.execute(&web_job).expect("webpage classification"),
+        PipelineOutcome::Completed
+    );
+
+    let stored_web = fixture
+        .db
+        .read(|conn| repositories::get_item(conn, webpage.id(), false))
+        .expect("read webpage")
+        .expect("webpage exists");
+    assert_eq!(stored_web.category(), Some("技术文章"));
+    assert_eq!(stored_web.tags(), &["Rust", "网页抓取"]);
+    assert_eq!(
+        stored_web.summary(),
+        Some("本文总结了基于 Rust 的离线网页解析与图片归档流程。")
+    );
+
+    let folder = Item::from_parts(
+        ItemId::new_v7(),
+        "InfoWorld",
+        ItemType::Folder,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        Some("原有目录综述"),
+        None,
+        Some("文件夹"),
+        &[],
+        Some("folder"),
+    )
+    .expect("folder item");
+    fixture.insert(&folder);
+    fixture.add_document(&folder, 1, "目录索引正文");
+    let folder_job = fixture.claim_pipeline(folder.id());
+    assert_eq!(
+        runner.execute(&folder_job).expect("folder classification"),
+        PipelineOutcome::Completed
+    );
+
+    let stored_folder = fixture
+        .db
+        .read(|conn| repositories::get_item(conn, folder.id(), false))
+        .expect("read folder")
+        .expect("folder exists");
+    assert_eq!(stored_folder.category(), Some("工程目录"));
+    assert_eq!(
+        stored_folder.summary(),
+        Some("原有目录综述"),
+        "folder summary remains owned by folder_synthesis"
+    );
+}

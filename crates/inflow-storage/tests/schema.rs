@@ -53,6 +53,7 @@ fn downgrade_to_v1(path: &std::path::Path) {
              DROP TABLE IF EXISTS folder_snapshots;
              DROP TABLE IF EXISTS item_snapshots;
              DROP TABLE IF EXISTS watch_targets;
+             DROP TABLE IF EXISTS item_links;
              DROP TABLE locks;
              PRAGMA user_version = 1;",
         )
@@ -71,7 +72,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -255,10 +256,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 11);
+        assert_eq!(db.schema_version(), 12);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 11);
+    assert_eq!(db.schema_version(), 12);
     assert!(
         db.read(|connection| {
             connection
@@ -305,7 +306,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -364,7 +365,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -625,7 +626,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
 
     let page = db
         .read(|conn| inflow_storage::search_history::list_page(conn, None, 20, 0))
@@ -660,7 +661,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -728,7 +729,7 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
     }
 
     let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -801,7 +802,7 @@ fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delet
     }
 
     let db = Db::open(&path).expect("reopen triggers v9->v10 migration");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -915,7 +916,7 @@ fn v10_to_v11_migration_widens_narrative_purpose_limit_and_preserves_memberships
     }
 
     let db = Db::open(&path).expect("reopen triggers v10->v11 migration");
-    assert_eq!(persisted_version(&db), 11);
+    assert_eq!(persisted_version(&db), 12);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -997,4 +998,88 @@ fn v10_to_v11_migration_widens_narrative_purpose_limit_and_preserves_memberships
         remaining_members, 0,
         "ON DELETE CASCADE on narrative_items must remain active after table rebuild"
     );
+}
+
+#[test]
+fn v11_to_v12_migration_creates_item_links_and_cascades_on_delete() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS item_links;
+             PRAGMA user_version = 11;",
+        )
+        .expect("simulate v11 db");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v11->v12 migration");
+    assert_eq!(persisted_version(&db), 12);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let parent_id = "11111111-1111-4111-8111-111111111111";
+    let child_id = "22222222-2222-4222-8222-222222222222";
+    let link_id = "33333333-3333-4333-8333-333333333333";
+    db.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at, format)
+             VALUES ('{parent_id}', 'note', 'note', 'normal', 'cloud_allowed', 1, 1, 1, 'text'),
+                    ('{child_id}', 'example.com', 'webpage', 'normal', 'cloud_allowed', 1, 1, 1, 'webpage');
+             INSERT INTO item_links (id, parent_item_id, child_item_id, url, ordinal, created_at)
+             VALUES ('{link_id}', '{parent_id}', '{child_id}', 'https://example.com', 0, 1);"
+        ))
+        .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("seed parent/child items and link");
+
+    // Deleting child cascades out the link row.
+    db.write(|tx| {
+        tx.execute("DELETE FROM items WHERE id = ?1", [child_id])
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("delete child item");
+
+    let count_after_child_delete: i64 = db
+        .read(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM item_links", [], |row| row.get(0))
+                .map_err(|error| inflow_domain::IwError::storage(error.to_string()))
+        })
+        .expect("count links after child delete");
+    assert_eq!(count_after_child_delete, 0);
+
+    // Re-insert child + link, then deleting parent also cascades out the link row.
+    db.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO items (id, title, primary_type, security_level, cloud_policy,
+                                current_revision, created_at, updated_at, format)
+             VALUES ('{child_id}', 'example.com', 'webpage', 'normal', 'cloud_allowed', 1, 1, 1, 'webpage');
+             INSERT INTO item_links (id, parent_item_id, child_item_id, url, ordinal, created_at)
+             VALUES ('{link_id}', '{parent_id}', '{child_id}', 'https://example.com', 0, 1);"
+        ))
+        .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("re-seed child and link");
+
+    db.write(|tx| {
+        tx.execute("DELETE FROM items WHERE id = ?1", [parent_id])
+            .map_err(|error| inflow_domain::IwError::storage(error.to_string()))?;
+        Ok(())
+    })
+    .expect("delete parent item");
+
+    let count_after_parent_delete: i64 = db
+        .read(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM item_links", [], |row| row.get(0))
+                .map_err(|error| inflow_domain::IwError::storage(error.to_string()))
+        })
+        .expect("count links after parent delete");
+    assert_eq!(count_after_parent_delete, 0);
 }

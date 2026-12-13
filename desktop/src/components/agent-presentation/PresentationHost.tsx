@@ -19,6 +19,7 @@ import type {
 } from "../../lib/presentationTypes";
 import { parseAgentPresentation } from "../../lib/presentationTypes";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
+import { LinkedWebpagesList } from "../presenters/LinkedWebpagesList";
 import {
   getPresenterMeta,
   PresenterIcon,
@@ -42,6 +43,7 @@ export interface PresentationHostProps {
   runtime: BridgeRuntime;
   surface?: PresentationSurface;
   onOpenItem: (itemId: string) => void;
+  onOpenUrl?: (itemId: string) => void;
   onRunFollowup: (query: string) => void;
   onFillSearch?: (query: string) => void;
   onReanalyze?: ReanalyzeItemAction;
@@ -148,6 +150,32 @@ function formatCompactBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
+function safeHttpUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function safeHost(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.hostname;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function resolveThumbUrl(
   runtime: BridgeRuntime,
   resolved: VerifiedItemSummary,
@@ -159,7 +187,11 @@ function resolveThumbUrl(
     sourceKind: resolved.sourceKind,
     previewKind: resolved.assetPreview?.previewKind,
   });
-  if (kind === "image" && resolved.assetPreview?.assetId) {
+  if (
+    (kind === "image" ||
+      (kind === "webpage" && resolved.assetPreview?.previewKind === "image")) &&
+    resolved.assetPreview?.assetId
+  ) {
     return buildAssetPreviewUrl(
       runtime,
       resolved.itemId,
@@ -336,6 +368,7 @@ function renderItemCard(
   props: {
     runtime: BridgeRuntime;
     onOpenItem: (itemId: string) => void;
+    onOpenUrl?: (itemId: string) => void;
     triggerReanalyze?: (itemId: string) => void;
     getReanalyzeEntry: (
       itemId: string,
@@ -355,6 +388,8 @@ function renderItemCard(
   const cardReanalyzeEntry = props.getReanalyzeEntry(entry.itemId);
   const primaryHighlight = entry.highlights[0];
   const folder = resolved.folderSummary;
+  const safeUrl = kind === "webpage" ? safeHttpUrl(resolved.sourceUrl) : null;
+  const hostLabel = resolved.sourceLocation ?? safeHost(safeUrl);
 
   return (
     <article
@@ -377,9 +412,9 @@ function renderItemCard(
               <PresenterIcon meta={meta} />
               {meta.badge}
             </span>
-            {resolved.sourceLocation ? (
-              <span className="pres-source-label">
-                {resolved.sourceLocation}
+            {hostLabel ? (
+              <span className="pres-source-label" title={safeUrl ?? undefined}>
+                {hostLabel}
               </span>
             ) : null}
           </div>
@@ -416,6 +451,22 @@ function renderItemCard(
         </div>
       </button>
 
+      {!resolved.hasSecret &&
+      resolved.linkedWebpages &&
+      resolved.linkedWebpages.length > 0 ? (
+        <LinkedWebpagesList
+          links={resolved.linkedWebpages}
+          runtime={props.runtime}
+          variant="compact"
+          onOpenItem={props.onOpenItem}
+          onOpenUrl={
+            props.onOpenUrl
+              ? (itemId) => props.onOpenUrl?.(itemId)
+              : undefined
+          }
+        />
+      ) : null}
+
       {entry.folderEntryIds.length > 0 ? (
         <FolderChildrenStrip
           entryIds={entry.folderEntryIds}
@@ -425,15 +476,39 @@ function renderItemCard(
         />
       ) : null}
 
-      {!compact && props.triggerReanalyze ? (
+      {safeUrl || (!compact && props.triggerReanalyze) ? (
         <div className="pres-card-actions">
-          <ReanalyzeButton
-            itemTitle={resolved.title}
-            entry={cardReanalyzeEntry}
-            variant="pill"
-            className="hit-reanalyze-btn"
-            onClick={() => props.triggerReanalyze?.(entry.itemId)}
-          />
+          {safeUrl ? (
+            props.onOpenUrl ? (
+              <button
+                type="button"
+                className="hit-jump-btn pres-jump-btn"
+                aria-label={`打开原网页：${resolved.title}`}
+                onClick={() => props.onOpenUrl?.(entry.itemId)}
+              >
+                打开网页 ↗
+              </button>
+            ) : (
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hit-jump-btn pres-jump-btn"
+                aria-label={`打开原网页：${resolved.title}`}
+              >
+                打开网页 ↗
+              </a>
+            )
+          ) : null}
+          {!compact && props.triggerReanalyze ? (
+            <ReanalyzeButton
+              itemTitle={resolved.title}
+              entry={cardReanalyzeEntry}
+              variant="pill"
+              className="hit-reanalyze-btn"
+              onClick={() => props.triggerReanalyze?.(entry.itemId)}
+            />
+          ) : null}
         </div>
       ) : null}
       <ReanalyzeFeedback entry={cardReanalyzeEntry} />
@@ -448,6 +523,7 @@ function renderSection(
   props: {
     runtime: BridgeRuntime;
     onOpenItem: (itemId: string) => void;
+    onOpenUrl?: (itemId: string) => void;
     onRunFollowup: (query: string) => void;
     triggerReanalyze?: (itemId: string) => void;
     getReanalyzeEntry: (
@@ -558,7 +634,23 @@ function renderSection(
                       </span>
                     ) : null}
                   </button>
-                  {entry.folderEntryIds.length > 0 ? (
+                  {!resolved.hasSecret &&
+      resolved.linkedWebpages &&
+      resolved.linkedWebpages.length > 0 ? (
+        <LinkedWebpagesList
+          links={resolved.linkedWebpages}
+          runtime={props.runtime}
+          variant="compact"
+          onOpenItem={props.onOpenItem}
+          onOpenUrl={
+            props.onOpenUrl
+              ? (itemId) => props.onOpenUrl?.(itemId)
+              : undefined
+          }
+        />
+      ) : null}
+
+      {entry.folderEntryIds.length > 0 ? (
                     <FolderChildrenStrip
                       entryIds={entry.folderEntryIds}
                       parentItemId={entry.itemId}
@@ -729,6 +821,7 @@ export function PresentationHost({
   runtime,
   surface = "main",
   onOpenItem,
+  onOpenUrl,
   onRunFollowup,
   onReanalyze,
   reanalyzeStates,
@@ -757,6 +850,7 @@ export function PresentationHost({
           renderSection(section, presentation, surface, {
             runtime,
             onOpenItem,
+            onOpenUrl,
             onRunFollowup,
             triggerReanalyze: reanalyze.trigger,
             getReanalyzeEntry: reanalyze.getEntry,

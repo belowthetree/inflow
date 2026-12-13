@@ -230,11 +230,13 @@ export function ItemDetailModal({
 
           <ItemDetailPanel
             bridge={bridge}
+            runtime={bridge.info.runtime}
             item={item}
             state={state}
             error={error}
             onRetry={onRetry}
             onOpenItem={onOpenItem}
+            onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
             onItemUpdated={onItemUpdated}
           />
         </div>

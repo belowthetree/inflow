@@ -344,4 +344,144 @@ describe("PresentationHost 语义化 v2 呈现与自适应布局", () => {
       await screen.findByRole("button", { name: "已加入分析" }),
     ).toBeInTheDocument();
   });
+
+  it("网页 Agent 推荐卡片展示封面图与域名，点击打开网页触发 onOpenUrl", async () => {
+    const user = userEvent.setup();
+    const onOpenItem = vi.fn();
+    const onOpenUrl = vi.fn();
+    const raw = {
+      schemaVersion: 2,
+      layoutHint: "cards",
+      itemsById: {
+        "web-1": {
+          itemId: "web-1",
+          title: "Cloudflare SSRF 防护指南",
+          primaryType: "webpage",
+          format: "html",
+          category: "安全",
+          tags: ["SSRF"],
+          sourceKind: "url",
+          sourceUrl: "https://security.example.com/ssrf",
+          hasSecret: false,
+          assetPreview: {
+            assetId: "asset-cover-1",
+            mimeType: "image/png",
+            originalName: "cover.png",
+            sizeBytes: 20480,
+            previewKind: "image",
+          },
+        },
+      },
+      sections: [
+        {
+          id: "sec-1",
+          kind: "cards",
+          title: "相关网页",
+          items: [
+            {
+              itemId: "web-1",
+              reason: "系统介绍了服务端请求伪造防御清单",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <PresentationHost
+        raw={raw}
+        runtime="tauri"
+        onOpenItem={onOpenItem}
+        onOpenUrl={onOpenUrl}
+        onRunFollowup={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("security.example.com")).toBeInTheDocument();
+    expect(screen.getByAltText("Cloudflare SSRF 防护指南")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "打开原网页：Cloudflare SSRF 防护指南" }),
+    );
+    expect(onOpenUrl).toHaveBeenCalledWith("web-1");
+    expect(onOpenItem).not.toHaveBeenCalled();
+  });
+
+  it("Agent 推荐卡展示父笔记关联的子网页列表且支持子项打开与直接跳转（密码条目标记遮罩且不显示子项）", async () => {
+    const user = userEvent.setup();
+    const onOpenItem = vi.fn();
+    const onOpenUrl = vi.fn();
+    const raw = {
+      schemaVersion: 2,
+      layoutHint: "cards",
+      itemsById: {
+        "note-1": {
+          itemId: "note-1",
+          title: "技术选型对比",
+          primaryType: "note",
+          format: "text",
+          hasSecret: false,
+          linkedWebpages: [
+            {
+              itemId: "child-web-1",
+              url: "https://docs.example.com/guide",
+              title: "官方文档指南",
+              fetched: true,
+            },
+          ],
+        },
+        "secret-1": {
+          itemId: "secret-1",
+          title: "机密备注",
+          primaryType: "note",
+          hasSecret: true,
+          linkedWebpages: [
+            {
+              itemId: "hidden-web",
+              url: "https://hidden.example.com/",
+              title: "秘密条目子网页不应出现",
+              fetched: true,
+            },
+          ],
+        },
+      },
+      sections: [
+        {
+          id: "sec-links",
+          kind: "cards",
+          title: "整理结果",
+          items: [
+            { itemId: "note-1", reason: "包含参考文档链接" },
+            { itemId: "secret-1", reason: "机密条目" },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <PresentationHost
+        raw={raw}
+        runtime="tauri"
+        surface="quick-search"
+        onOpenItem={onOpenItem}
+        onOpenUrl={onOpenUrl}
+        onRunFollowup={vi.fn()}
+      />,
+    );
+
+    const openChildBtn = screen.getByRole("button", {
+      name: "查看网页详情：官方文档指南",
+    });
+    expect(openChildBtn.closest("button.pres-item-card-open")).toBeNull();
+    expect(screen.queryByText("秘密条目子网页不应出现")).toBeNull();
+
+    await user.click(openChildBtn);
+    expect(onOpenItem).toHaveBeenCalledWith("child-web-1");
+    expect(onOpenUrl).not.toHaveBeenCalled();
+
+    await user.click(
+      screen.getByRole("button", { name: "打开网页：官方文档指南" }),
+    );
+    expect(onOpenUrl).toHaveBeenCalledWith("child-web-1");
+  });
 });

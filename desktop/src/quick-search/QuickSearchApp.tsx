@@ -592,6 +592,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                   ) : null}
                   <ItemDetailPanel
                     bridge={bridge}
+                    runtime={bridge.info.runtime}
                     item={detailItem}
                     state={detailState}
                     error={detailError}
@@ -601,6 +602,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       }
                     }}
                     onOpenItem={openInlineItem}
+                    onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
                     onItemUpdated={handleItemUpdated}
                   />
                 </div>
@@ -721,6 +723,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       restoringHistory={workspace.restoringHistory}
                       restoreError={workspace.restoreError}
                       onOpenItem={openInlineItem}
+                      onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
                       onReanalyze={itemReanalyze.reanalyze}
                       reanalyzeStates={itemReanalyze.entries}
                       onFollowUp={(question) =>
@@ -766,6 +769,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                         onFocusInput={() => focusSearchInput(false)}
                         onSelectHit={handleSelectHit}
                         onOpenDetails={handleSelectHit}
+                        onOpenLinkedItem={openInlineItem}
                         onFolderExpanded={handleFolderExpanded}
                         bridge={bridge}
                         onRetry={() => workspace.refreshCurrentSearch()}

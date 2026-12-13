@@ -12,12 +12,14 @@ export interface ItemQuickActionsProps {
   hasSecret: boolean;
   /** 本机文件 / 文件夹条目：提供「打开」「定位」。 */
   isLocalPath: boolean;
+  /** 已校验的 HTTP(S) 网页条目链接：提供「打开网页」「复制链接」。 */
+  sourceUrl?: string | null;
   bridge: DesktopBridge;
   /** 关闭面板（Esc）；焦点还原由调用方负责。 */
   onClose: () => void;
 }
 
-type ActionId = "copy" | "open" | "reveal";
+type ActionId = "copy" | "open" | "reveal" | "openUrl" | "copyUrl";
 
 const CLIPBOARD_UNAVAILABLE_TEXT = "无法访问剪贴板，请打开详情后手动复制。";
 
@@ -38,6 +40,7 @@ export function ItemQuickActions({
   title,
   hasSecret,
   isLocalPath,
+  sourceUrl = null,
   bridge,
   onClose,
 }: ItemQuickActionsProps) {
@@ -138,6 +141,44 @@ export function ItemQuickActions({
     );
   };
 
+  const openWebpage = () => {
+    void run(
+      "openUrl",
+      async () => {
+        await bridge.openItemUrl({ itemId });
+        return isMock
+          ? "开发预览模式：未真正打开网页"
+          : "已在默认浏览器中打开";
+      },
+      (failure) => describeError(failure, "无法在默认浏览器中打开该网页。"),
+    );
+  };
+
+  const copyWebpageUrl = () => {
+    if (!sourceUrl) return;
+    const clipboard = navigator.clipboard;
+    if (!clipboard || typeof clipboard.writeText !== "function") {
+      setStatus(null);
+      setError("无法访问剪贴板，请打开详情后手动复制。");
+      return;
+    }
+    void run(
+      "copyUrl",
+      async () => {
+        try {
+          await clipboard.writeText(sourceUrl);
+        } catch {
+          throw new ClipboardUnavailableError();
+        }
+        return "已复制网页链接";
+      },
+      (failure) =>
+        failure instanceof ClipboardUnavailableError
+          ? "无法访问剪贴板，请打开详情后手动复制。"
+          : describeError(failure, "复制网页链接失败。"),
+    );
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       // 面板内的 Esc 只关面板：不冒泡到窗口级 Esc（快速搜索浮窗会直接隐藏）。
@@ -201,6 +242,26 @@ export function ItemQuickActions({
             onClick={revealItem}
           >
             {pending === "reveal" ? "定位中…" : "定位"}
+          </button>
+        </>
+      ) : null}
+      {!hasSecret && sourceUrl ? (
+        <>
+          <button
+            type="button"
+            className="item-quick-action"
+            aria-busy={pending === "openUrl"}
+            onClick={openWebpage}
+          >
+            {pending === "openUrl" ? "打开中…" : "打开网页"}
+          </button>
+          <button
+            type="button"
+            className="item-quick-action"
+            aria-busy={pending === "copyUrl"}
+            onClick={copyWebpageUrl}
+          >
+            {pending === "copyUrl" ? "复制中…" : "复制链接"}
           </button>
         </>
       ) : null}

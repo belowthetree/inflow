@@ -90,6 +90,17 @@
   color: var(--muted);
 }
 
+.capture-url-detect-hint {
+  margin: 0;
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .capture-textarea {
   width: 100%;
   min-height: 88px;

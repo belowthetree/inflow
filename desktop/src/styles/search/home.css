@@ -29,13 +29,19 @@
 
 .search-header-zone.is-sticky {
   flex: 0 0 auto;
-  padding: 14px 24px 12px;
+  padding: 14px 128px 12px;
   background: var(--glass);
   border-bottom: 1px solid var(--line);
   backdrop-filter: blur(20px) saturate(140%);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+@media (max-width: 900px) {
+  .search-header-zone.is-sticky {
+    padding: 12px 58px 10px 16px;
+  }
 }
 
 .search-idle-brand {

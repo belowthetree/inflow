@@ -225,7 +225,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("八个分组默认显示模型提供商面板", () => {
+  it("八个分组默认显示模型与联网合并面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -235,7 +235,7 @@ describe("SettingsDialog", () => {
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
     ).toEqual([
-      "模型提供商连接方式与密钥",
+      "模型与联网提供商、密钥与抓取",
       "数据与引擎存储、解析与向量",
       "任务流水线工序、关联与叙事",
       "监控与节能外部变动与电源策略",
@@ -251,6 +251,34 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("当前可用")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
+  });
+
+  it("模型与联网分组同屏展示模型提供商与联网工具，并支持子区导航", async () => {
+    renderDialog();
+
+    const nav = screen.getByRole("navigation", { name: "模型与联网分区导航" });
+    expect(
+      within(nav).getByRole("button", { name: "模型提供商" }),
+    ).toBeInTheDocument();
+    expect(
+      within(nav).getByRole("button", { name: "联网工具" }),
+    ).toBeInTheDocument();
+
+    const providersGroup = screen.getByTestId("model-section-providers");
+    expect(
+      within(providersGroup).getByRole("heading", { name: "模型提供商" }),
+    ).toBeInTheDocument();
+
+    const webToolsGroup = screen.getByTestId("model-section-web-tools");
+    expect(
+      await within(webToolsGroup).findByRole("heading", { name: "联网工具" }),
+    ).toBeInTheDocument();
+    expect(
+      within(webToolsGroup).getByTestId("web-tools-enabled"),
+    ).toBeInTheDocument();
+    expect(
+      within(webToolsGroup).queryByRole("button", { name: "完成" }),
+    ).not.toBeInTheDocument();
   });
 
   it("图标与浮窗分区分别设置应用内图标与桌面浮窗的背景色", async () => {

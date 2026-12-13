@@ -613,7 +613,7 @@ describe("App Search-First 主窗口", () => {
     await user.click(screen.getByRole("button", { name: "关闭任务中心" }));
     await user.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("dialog", { name: "设置" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /模型提供商/ })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: /模型与联网/ })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -1177,5 +1177,48 @@ describe("App 初次打开使用说明", () => {
       name: "信息流使用说明",
     });
     expect(within(reopened).getByText("1 / 3")).toBeInTheDocument();
+  });
+});
+
+describe("App 主题切换与侧栏操作布局", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.removeAttribute("data-theme");
+    markOnboardingSeen();
+  });
+
+  it("深浅色切换按钮位于主舞台右上角、不在左侧栏内，点击切换全局主题", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+    render(<App bridge={bridge} />);
+
+    const drawer = await screen.findByRole("complementary", {
+      name: "搜索历史侧栏",
+    });
+    expect(
+      within(drawer).queryByRole("button", { name: /切换到(深色|浅色)模式/ }),
+    ).not.toBeInTheDocument();
+
+    expect(
+      within(drawer).getByRole("button", { name: "任务中心" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByRole("button", { name: "设置" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByRole("button", { name: "使用说明" }),
+    ).toBeInTheDocument();
+
+    const toggle = screen.getByRole("button", { name: "切换到深色模式" });
+    expect(toggle).toHaveClass("stage-theme-toggle");
+
+    await user.click(toggle);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(
+      screen.getByRole("button", { name: "切换到浅色模式" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "切换到浅色模式" }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 });

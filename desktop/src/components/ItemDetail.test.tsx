@@ -1077,4 +1077,76 @@ describe("ItemDetail 外部变动监控", () => {
     });
     expect(onItemUpdated).toHaveBeenCalledWith(updated);
   });
+
+  it("非密码条目的 linkedWebpages 在详情中展示为子项并支持打开子详情、跳转和复制，密码条目隐藏", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const onOpenItem = vi.fn();
+    const onOpenUrl = vi.fn();
+    const parentWithLinks = item({
+      linkedWebpages: [
+        {
+          itemId: "child-web-99",
+          url: "https://handbook.example.org/arch",
+          title: "架构手册页",
+          summary: "网页核心摘要",
+          fetched: true,
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <ItemDetail
+        item={parentWithLinks}
+        state="ready"
+        error={null}
+        runtime="tauri"
+        onRetry={() => {}}
+        onOpenItem={onOpenItem}
+        onOpenUrl={onOpenUrl}
+      />,
+    );
+
+    const region = screen.getByRole("region", { name: "包含的网页链接" });
+    expect(region).toBeInTheDocument();
+    expect(screen.getByText("网页核心摘要")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "查看网页详情：架构手册页" }),
+    );
+    expect(onOpenItem).toHaveBeenCalledWith("child-web-99");
+
+    await user.click(
+      screen.getByRole("button", { name: "打开网页：架构手册页" }),
+    );
+    expect(onOpenUrl).toHaveBeenCalledWith(
+      "child-web-99",
+      "https://handbook.example.org/arch",
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "复制链接：架构手册页" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      "https://handbook.example.org/arch",
+    );
+
+    // 密码条目必须完全隐去关联网页链接
+    rerender(
+      <ItemDetail
+        item={{ ...parentWithLinks, hasSecret: true }}
+        state="ready"
+        error={null}
+        runtime="tauri"
+        onRetry={() => {}}
+        onOpenItem={onOpenItem}
+        onOpenUrl={onOpenUrl}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "包含的网页链接" })).toBeNull();
+  });
 });

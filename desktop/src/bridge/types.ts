@@ -31,6 +31,7 @@ import type {
   WatchPowerMode,
   WatchRuntimeStatus,
   WatchSettings,
+  WebToolsSettings,
   WhisperModelProfileInfo,
   WhisperModelStatus,
 } from "./generated";
@@ -399,3 +400,10 @@ export interface AutostartSettings {
 export interface AutostartSettingsInput {
   enabled: boolean;
 }
+
+/** DeepSeek 联网工具的界面默认值；字段与 generated `WebToolsSettings` 一致。 */
+export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
+  enabled: true,
+  deepseekBaseUrl: "https://api.deepseek.com",
+  apiKeyConfigured: false,
+};

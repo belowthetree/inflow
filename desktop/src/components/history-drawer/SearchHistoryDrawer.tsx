@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import type { DesktopBridgeInfo, SearchHistoryEntry } from "../../bridge/types";
 import type { SearchHistoryController } from "../../hooks/useSearchHistory";
 import { formatSessionTime } from "../../lib/agentText";
-import type { ThemeName } from "../../lib/theme";
 import { BrandMark } from "../BrandMark";
 
 export interface SearchHistoryDrawerProps {
@@ -18,8 +17,6 @@ export interface SearchHistoryDrawerProps {
   onOpenTasks: () => void;
   settingsOpen: boolean;
   onOpenSettings: () => void;
-  theme: ThemeName;
-  onToggleTheme: () => void;
   guideOpen?: boolean;
   onOpenGuide?: () => void;
   info: DesktopBridgeInfo;
@@ -77,7 +74,8 @@ function groupHistoryEntries(entries: SearchHistoryEntry[]): HistoryGroup[] {
 
 /**
  * 左侧抽屉侧栏：展示统一搜索历史（Agent 推荐 + 即时检索点击），
- * 底部常驻任务中心、设置按钮、主题切换与运行模式状态。
+ * 底部常驻竖向排列的任务中心、设置、使用说明横条按钮与运行模式状态
+ * （深浅色切换按钮位于主工作区右上角）。
  */
 export function SearchHistoryDrawer({
   open,
@@ -91,8 +89,6 @@ export function SearchHistoryDrawer({
   onOpenTasks,
   settingsOpen,
   onOpenSettings,
-  theme,
-  onToggleTheme,
   guideOpen = false,
   onOpenGuide,
   info,
@@ -373,11 +369,11 @@ export function SearchHistoryDrawer({
             <svg
               className="nav-icon"
               viewBox="0 0 24 24"
-              width="19"
-              height="19"
+              width="18"
+              height="18"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.6"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
@@ -404,60 +400,25 @@ export function SearchHistoryDrawer({
             aria-label="设置"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            title="模型提供商、数据与引擎、任务流水线、常规与记忆设置"
+            title="模型与联网、数据与引擎、任务流水线、常规与记忆设置"
             onClick={onOpenSettings}
           >
             <svg
               className="nav-icon"
               viewBox="0 0 24 24"
-              width="19"
-              height="19"
+              width="18"
+              height="18"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.6"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <circle cx="12" cy="12" r="3.25" />
-              <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+              <circle cx="12" cy="12" r="3" />
             </svg>
             {open ? <span className="sidebar-action-label">设置</span> : null}
-          </button>
-
-          <button
-            type="button"
-            className="sidebar-action"
-            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            onClick={onToggleTheme}
-          >
-            <svg
-              className="nav-icon"
-              viewBox="0 0 24 24"
-              width="19"
-              height="19"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              {theme === "dark" ? (
-                <>
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
-                </>
-              ) : (
-                <path d="M20 13.5A8.1 8.1 0 0 1 10.5 4 8.1 8.1 0 1 0 20 13.5Z" />
-              )}
-            </svg>
-            {open ? (
-              <span className="sidebar-action-label">
-                {theme === "dark" ? "浅色模式" : "深色模式"}
-              </span>
-            ) : null}
           </button>
 
           {onOpenGuide ? (
@@ -473,11 +434,11 @@ export function SearchHistoryDrawer({
               <svg
                 className="nav-icon"
                 viewBox="0 0 24 24"
-                width="19"
-                height="19"
+                width="18"
+                height="18"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.6"
+                strokeWidth="1.75"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"

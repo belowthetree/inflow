@@ -70,6 +70,19 @@ function safeHostname(url?: string): string | null {
   return null;
 }
 
+function safeHttpUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function JsonNode({
   name,
   value,
@@ -152,16 +165,39 @@ export function FormatContentViewer({
   onJobsMutated,
 }: FormatContentViewerProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [webpageLightboxIndex, setWebpageLightboxIndex] = useState<number | null>(
+    null,
+  );
+  const [copyHint, setCopyHint] = useState<string | null>(null);
   const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
   const [modelViewRole, setModelViewRole] = useState<"primary" | "contact_sheet">("primary");
   const [rawMode, setRawMode] = useState(false);
 
+  const isWebpageItem =
+    !item.hasSecret &&
+    (item.primaryType === "webpage" || item.source.kind === "url");
+  const webpageGallery = useMemo(() => {
+    if (!isWebpageItem) {
+      return [];
+    }
+    if (item.mediaAssets && item.mediaAssets.length > 0) {
+      return item.mediaAssets.filter((entry) => entry.previewKind === "image");
+    }
+    if (item.assetPreview && item.assetPreview.previewKind === "image") {
+      return [item.assetPreview];
+    }
+    return [];
+  }, [isWebpageItem, item.assetPreview, item.mediaAssets]);
+
   useEffect(() => {
     setModelViewRole("primary");
+    setLightboxOpen(false);
+    setWebpageLightboxIndex(null);
+    setCopyHint(null);
   }, [item.id]);
 
   useEffect(() => {
-    if (!lightboxOpen) {
+    if (!lightboxOpen && webpageLightboxIndex === null) {
       return;
     }
     const handleKey = (event: KeyboardEvent) => {
@@ -172,13 +208,32 @@ export function FormatContentViewer({
         event.preventDefault();
         event.stopPropagation();
         setLightboxOpen(false);
+        setWebpageLightboxIndex(null);
+        return;
+      }
+      if (webpageLightboxIndex !== null && webpageGallery.length > 1) {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          event.stopPropagation();
+          setWebpageLightboxIndex((current) =>
+            current === null
+              ? 0
+              : (current - 1 + webpageGallery.length) % webpageGallery.length,
+          );
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          event.stopPropagation();
+          setWebpageLightboxIndex((current) =>
+            current === null ? 0 : (current + 1) % webpageGallery.length,
+          );
+        }
       }
     };
     window.addEventListener("keydown", handleKey, true);
     return () => {
       window.removeEventListener("keydown", handleKey, true);
     };
-  }, [lightboxOpen]);
+  }, [lightboxOpen, webpageGallery.length, webpageLightboxIndex]);
 
   const asset = item.assetPreview;
   const previewKind = asset?.previewKind;
@@ -380,6 +435,196 @@ export function FormatContentViewer({
                 </button>
               </div>
               <img src={snapshotUrl} alt={item.title} className="format-lightbox-img" />
+            </div>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  // 1.7. 网页快照预览：必须在单一图片资产分支之前，以免有封面图的网页退化为纯图片查看器。
+  if (isWebpageItem) {
+    const safeUrl = safeHttpUrl(item.source.location);
+    const domain = safeHostname(safeUrl ?? item.source.location);
+    const summaryText = item.summary?.trim() ?? "";
+    const activeLightboxAsset =
+      webpageLightboxIndex !== null
+        ? (webpageGallery[webpageLightboxIndex] ?? null)
+        : null;
+
+    const handleCopyUrl = async () => {
+      if (!safeUrl) return;
+      const clipboard = navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        setCopyHint("无法访问剪贴板");
+        return;
+      }
+      try {
+        await clipboard.writeText(safeUrl);
+        setCopyHint("已复制链接");
+      } catch {
+        setCopyHint("复制失败");
+      }
+    };
+
+    return (
+      <section className="format-viewer format-viewer-webpage" aria-label="网页快照预览">
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">网页快照</span>
+          {domain ? (
+            <span className="format-domain-chip" title={safeUrl ?? undefined}>
+              {domain}
+            </span>
+          ) : null}
+          <div className="format-webpage-actions">
+            {safeUrl ? (
+              bridge ? (
+                <button
+                  type="button"
+                  className="primary-button primary-button-small"
+                  onClick={() => void bridge.openItemUrl({ itemId: item.id })}
+                >
+                  打开原网页 ↗
+                </button>
+              ) : (
+                <a
+                  href={safeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="primary-button primary-button-small"
+                >
+                  打开原网页 ↗
+                </a>
+              )
+            ) : null}
+            {safeUrl ? (
+              <button
+                type="button"
+                className="ghost-button compact-btn"
+                onClick={() => void handleCopyUrl()}
+              >
+                复制链接
+              </button>
+            ) : null}
+            {copyHint ? (
+              <span className="format-copy-hint" role="status">
+                {copyHint}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {summaryText ? (
+          <div className="format-webpage-summary" aria-label="网页摘要">
+            <span className="format-webpage-summary-label">摘要</span>
+            <p>{summaryText}</p>
+          </div>
+        ) : null}
+
+        {webpageGallery.length > 0 ? (
+          <div className="format-webpage-gallery" aria-label="抓取的网页图片">
+            {webpageGallery.map((img, index) => {
+              const thumbSrc = buildAssetPreviewUrl(
+                runtime,
+                item.id,
+                img.assetId,
+                { thumb: true, label: img.originalName || item.title },
+              );
+              return (
+                <button
+                  key={img.assetId}
+                  type="button"
+                  className="format-webpage-thumb"
+                  aria-label={`查看图片 ${index + 1}：${img.originalName || item.title}`}
+                  onClick={() => setWebpageLightboxIndex(index)}
+                >
+                  <img
+                    src={thumbSrc}
+                    alt={img.originalName || item.title}
+                    loading="lazy"
+                  />
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {item.content.trim() ? (
+          <SafeMarkdown text={item.content} />
+        ) : (
+          <p className="format-mock-media-note">
+            网页正文正在后台抓取或暂无可提取正文，点击右上角「重新分析」可重新抓取。
+          </p>
+        )}
+
+        {activeLightboxAsset && webpageLightboxIndex !== null ? (
+          <div
+            className="format-lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`网页图片预览：${activeLightboxAsset.originalName || item.title}`}
+            onClick={() => setWebpageLightboxIndex(null)}
+          >
+            <div
+              className="format-lightbox-content"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="format-lightbox-bar">
+                <strong>
+                  {activeLightboxAsset.originalName || item.title}
+                  {webpageGallery.length > 1
+                    ? `（${webpageLightboxIndex + 1} / ${webpageGallery.length}）`
+                    : ""}
+                </strong>
+                <div className="format-lightbox-controls">
+                  {webpageGallery.length > 1 ? (
+                    <>
+                      <button
+                        type="button"
+                        className="ghost-button compact-btn"
+                        aria-label="上一张图片"
+                        onClick={() =>
+                          setWebpageLightboxIndex(
+                            (webpageLightboxIndex - 1 + webpageGallery.length) %
+                              webpageGallery.length,
+                          )
+                        }
+                      >
+                        上一张
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-button compact-btn"
+                        aria-label="下一张图片"
+                        onClick={() =>
+                          setWebpageLightboxIndex(
+                            (webpageLightboxIndex + 1) % webpageGallery.length,
+                          )
+                        }
+                      >
+                        下一张
+                      </button>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ghost-button compact-btn"
+                    onClick={() => setWebpageLightboxIndex(null)}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+              <img
+                src={buildAssetPreviewUrl(
+                  runtime,
+                  item.id,
+                  activeLightboxAsset.assetId,
+                  { label: activeLightboxAsset.originalName || item.title },
+                )}
+                alt={activeLightboxAsset.originalName || item.title}
+                className="format-lightbox-img"
+              />
             </div>
           </div>
         ) : null}
@@ -610,21 +855,7 @@ export function FormatContentViewer({
     );
   }
 
-  // 8. 网页书签卡
-  if (item.primaryType === "webpage" || item.source.kind === "url") {
-    const domain = safeHostname(item.source.location);
-    return (
-      <section className="format-viewer format-viewer-webpage" aria-label="网页摘录预览">
-        <div className="format-viewer-header">
-          <span className="format-viewer-badge">网页快照</span>
-          {domain ? <span className="format-domain-chip">{domain}</span> : null}
-        </div>
-        {item.content.trim() ? <SafeMarkdown text={item.content} /> : null}
-      </section>
-    );
-  }
-
-  // 9. Markdown 排版视图
+  // 8. Markdown 排版视图
   if (format === "markdown" && item.content.trim()) {
     return (
       <section className="format-viewer format-viewer-markdown" aria-label="Markdown 排版预览">

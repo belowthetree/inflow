@@ -24,6 +24,7 @@ import {
   formatAssetSize,
 } from "../../lib/assetUrl";
 import { formatDateTime } from "../../lib/format";
+import { LinkedWebpagesList } from "./LinkedWebpagesList";
 
 export type PresenterKind =
   | "secret"
@@ -205,6 +206,9 @@ export function resolvePresenterKind(input: {
   ) {
     return "folder";
   }
+  if (primary === "webpage" || input.sourceKind?.toLowerCase() === "url") {
+    return "webpage";
+  }
   const preview = input.previewKind?.toLowerCase();
   if (preview === "model3d" || format === "model_3d" || primary === "model_3d") {
     return "model3d";
@@ -219,7 +223,6 @@ export function resolvePresenterKind(input: {
   if (format === "json") return "json";
   if (format === "markdown") return "markdown";
   if (format === "word" || format === "ppt") return "document";
-  if (primary === "webpage" || input.sourceKind === "url") return "webpage";
   if (primary === "image") return "image";
   if (primary === "audio") return "audio";
   if (primary === "video") return "video";
@@ -343,6 +346,19 @@ export function matchChannelLabel(hit: HybridSearchHit): {
   return { label: "文本命中", tone: "fts" };
 }
 
+function safeHttpUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function safeDomain(url?: string | null): string | null {
   if (!url) return null;
   try {
@@ -389,6 +405,8 @@ export interface HitPresenterCardProps {
   onToggleExpand?: (hit: HybridSearchHit) => void;
   /** 「查看详情」按钮回调；省略时回退到 `onSelect`。 */
   onOpenDetails?: (hit: HybridSearchHit) => void;
+  /** 点击父卡内子网页项的回调（传入子网页条目 ID）；省略时回退为 `bridge.openItemUrl`。 */
+  onOpenLinkedItem?: (itemId: string) => void;
   onSelect: (hit: HybridSearchHit) => void;
   onFilterCategory?: (category: string) => void;
   onFilterTag?: (tag: string) => void;
@@ -420,6 +438,7 @@ export function HitPresenterCard({
   childrenRegionId,
   onToggleExpand,
   onOpenDetails,
+  onOpenLinkedItem,
   onSelect,
   onFilterCategory,
   onFilterTag,
@@ -457,7 +476,9 @@ export function HitPresenterCard({
     hit.primaryType;
 
   const hasAssetThumb =
-    kind === "image" && Boolean(hit.assetPreview?.assetId);
+    (kind === "image" ||
+      (kind === "webpage" && hit.assetPreview?.previewKind === "image")) &&
+    Boolean(hit.assetPreview?.assetId);
   const hasSnapshotThumb = Boolean(hit.snapshotPreview?.snapshotId);
   const thumbUrl = hasAssetThumb
     ? buildAssetPreviewUrl(runtime, hit.itemId, hit.assetPreview!.assetId, {
@@ -484,16 +505,22 @@ export function HitPresenterCard({
     kind === "folder"
       ? formatPathTail(hit.sourceLocation ?? hit.sourceLocator)
       : null;
+  const safeSourceUrl =
+    kind === "webpage" ? safeHttpUrl(hit.sourceUrl ?? hit.sourceLocator) : null;
+  const isWebpageUrl = kind === "webpage" && Boolean(safeSourceUrl);
 
-  // 右键快捷操作：密码 → 复制；本机文件/文件夹（文件夹来源、文件来源或受管本机资产）→ 打开、定位。
+  // 右键快捷操作：密码 → 复制；本机文件/文件夹（文件夹来源、文件来源或非网页受管资产）→ 打开、定位；
+  // 网页条目 → 打开网页、复制链接。
   const hasSecret = hit.hasSecret;
   const isLocalPath =
-    kind === "folder" ||
-    hit.sourceKind === "file" ||
-    hit.sourceKind === "folder" ||
-    Boolean(hit.assetPreview?.assetId);
+    kind !== "webpage" &&
+    hit.sourceKind !== "url" &&
+    (kind === "folder" ||
+      hit.sourceKind === "file" ||
+      hit.sourceKind === "folder" ||
+      Boolean(hit.assetPreview?.assetId));
   const quickActionsAvailable =
-    bridge !== undefined && (hasSecret || isLocalPath);
+    bridge !== undefined && (hasSecret || isLocalPath || isWebpageUrl);
   const showQuickActions = quickActionsOpen && quickActionsAvailable;
 
   const handleContextMenu = (event: MouseEvent<HTMLElement>) => {
@@ -531,7 +558,7 @@ export function HitPresenterCard({
 
   return (
     <article
-      className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}${cursor ? " is-active" : ""}${showQuickActions ? " is-quick-open" : ""}`}
+      className={`hit-card is-${variant} ${meta.accentClass}${selected ? " is-selected" : ""}${cursor ? " is-active" : ""}${showQuickActions ? " is-quick-open" : ""}${showQuickActions && isWebpageUrl ? " is-quick-wide" : ""}`}
       data-presenter-kind={kind}
       data-hit-card={hit.itemId}
       onContextMenu={handleContextMenu}
@@ -659,11 +686,20 @@ export function HitPresenterCard({
               </span>
             </div>
           ) : (
-            <p className="hit-card-snippet">
-              {folderSummary?.overview ||
-                hit.snippet ||
-                `${typeLabel}条目，点击查看详情。`}
-            </p>
+            <>
+              <p className="hit-card-snippet">
+                {folderSummary?.overview ||
+                  hit.snippet ||
+                  (kind === "webpage" ? hit.summary?.trim() : null) ||
+                  `${typeLabel}条目，点击查看详情。`}
+              </p>
+              {kind === "webpage" &&
+              hit.summary?.trim() &&
+              hit.snippet.trim() &&
+              hit.summary.trim() !== hit.snippet.trim() ? (
+                <p className="hit-card-summary">{hit.summary.trim()}</p>
+              ) : null}
+            </>
           )}
 
           {kind === "folder" && folderSummary ? (
@@ -677,6 +713,20 @@ export function HitPresenterCard({
           ) : null}
         </div>
       </button>
+
+      {!hasSecret && hit.linkedWebpages && hit.linkedWebpages.length > 0 ? (
+        <LinkedWebpagesList
+          links={hit.linkedWebpages}
+          runtime={runtime}
+          variant="card"
+          onOpenItem={onOpenLinkedItem}
+          onOpenUrl={
+            bridge
+              ? (itemId) => void bridge.openItemUrl({ itemId })
+              : undefined
+          }
+        />
+      ) : null}
 
       {/* 详情按钮始终存在，与主按钮、标签、重新分析按钮是并列的交互元素（不嵌套 button）。 */}
       <div className="hit-card-footer">
@@ -702,6 +752,28 @@ export function HitPresenterCard({
           ))}
         </div>
         <div className="hit-card-footer-actions">
+          {isWebpageUrl && safeSourceUrl ? (
+            bridge ? (
+              <button
+                type="button"
+                className="hit-jump-btn"
+                aria-label={`打开原网页：${hit.title}`}
+                onClick={() => void bridge.openItemUrl({ itemId: hit.itemId })}
+              >
+                打开网页 ↗
+              </button>
+            ) : (
+              <a
+                href={safeSourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hit-jump-btn"
+                aria-label={`打开原网页：${hit.title}`}
+              >
+                打开网页 ↗
+              </a>
+            )
+          ) : null}
           <button
             type="button"
             className="hit-detail-btn"
@@ -732,6 +804,7 @@ export function HitPresenterCard({
           title={hit.title}
           hasSecret={hasSecret}
           isLocalPath={isLocalPath}
+          sourceUrl={isWebpageUrl ? safeSourceUrl : undefined}
           bridge={bridge}
           onClose={() => onQuickActionsOpenChange?.(false)}
         />

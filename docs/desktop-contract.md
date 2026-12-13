@@ -1,6 +1,6 @@
 # 信息流桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-12）**。96 个 command = 86 个数据 + 10 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环及后台任务单条删除/清空基础上，新增桌面壳开机自动启动读写命令（`get_autostart_settings`、`update_autostart_settings`）。
+> 状态：**当前契约（2026-12-13）**。101 个 command = 91 个数据 + 10 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动读写与全流程网页链接抓取/跳转基础上，新增 DeepSeek Web Tools（`POST /v1/tools/fetch`）联网抓取配置与测试命令（`get_web_tools_settings`、`update_web_tools_settings`、`test_web_tools`）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/inflow-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/inflow-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,13 +19,14 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（96 = 86 数据 + 10 纯窗口）
+## 3. Tauri command 清单（101 = 91 数据 + 10 纯窗口）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
 | 类别 | command | 参数 | 返回 |
 | --- | --- | --- | --- |
-| 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult`（普通文本缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`） |
+| 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult`（走 `desktop_capture_text` 自动检测链接：纯单个 HTTP(S) 链接自动升级为 `webpage` 并入队 `fetch_webpage`；含其他正文或 2+ 个链接时保留 `note`，在 `item_links` 持久化去重后的子网页（最多 12 个）、自动抓取正文/图片并水合 `linkedWebpages`；密码/秘密条目绝不自动抓链；普通文本缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`） |
+| 收入 | `capture_url` | `input: CaptureUrlInput` | `CaptureUrlResult { item, jobId }`（桌面端默认 `enqueueFetch=true` 入队 `fetch_webpage` 抓取 HTML 正文与图片、更新标题/元摘要/标签/分类，并自动接续 `embed_document` + `process_pipeline`；`private` 缺省 `local_only` 且拒绝 `cloud_allowed`） |
 | 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，普通文件缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`，返回真实 parse job id） |
 | 收入 | `capture_path` | `path: string` | `CapturePathResult`（统一路径分流：文件走 `capture_file`，文件夹走 `capture_folder`） |
 | 收入 | `capture_folder` | `path: string` | `CaptureFolderResult`（原址引用模式入库文件夹、默认 `cloud_allowed`、同路径去重折叠、入队 `analyze_folder`） |
@@ -35,6 +36,7 @@
 | 文件夹 | `relocate_folder` | `input: RelocateFolderInput` | `RescanFolderResult`（重绑移动后的目录路径并保留原 `itemId` 与关联） |
 | 文件夹 | `promote_folder_file` | `input: PromoteFolderFileInput` | `PromoteFolderFileResult`（将目录内单个子文件单独收入信息库并建立关联回链） |
 | 文件夹 | `open_item_location` | `input: OpenItemLocationInput` | `void`（按数据库已校验路径在 Windows 资源管理器中打开目录或选中子文件） |
+| 网页 | `open_item_url` | `input: OpenItemUrlInput` | `void`（由核心按数据库已校验 HTTP(S) `SourceKind::Url` 解析目标并交由系统默认浏览器打开，严禁传入未校验路径或非 HTTP(S) URI） |
 | 文件夹 | `open_item_with_default_app` | `input: OpenItemLocationInput` | `void`（用系统默认程序打开条目对应的本机文件，文件夹则在资源管理器中打开；路径同样由核心按数据库已校验记录解析） |
 | 文件夹 | `reveal_item_in_file_manager` | `input: OpenItemLocationInput` | `void`（在资源管理器中打开父目录并选中条目本身；文件夹条目也选中它自己，与 `open_item_location` 直接打开目录本身不同） |
 | 收入 | `capture_secret` | `input: CaptureSecretInput`（`description`、`secret`、`title?`、`securityLevel?`、`cloudPolicy?`） | `CaptureSecretResult { item, jobId }`；描述走与 `capture_text` 相同的文档/分块/FTS/向量/流水线路径，密钥只进 `secrets` 行（AES-256-GCM，AAD=`itemId`）；缺省 `securityLevel=normal`、`cloudPolicy=cloud_allowed`（仅描述，密钥本体绝不上传；显式 `securityLevel=private` 缺省 `local_only`）；`private` 请求 `cloud_allowed` → `validation_error(field=cloud_policy, reason=private_requires_local_only)`，`securityLevel=secret` → `secret_not_supported`；返回值只含描述条目与 embed job id，**永远不含明文** |
@@ -88,6 +90,9 @@
 | 存储 | `update_storage_settings` | `dataDir: string` | `StorageSettings`（写 `bootstrap.json`，不迁移旧库，重启生效） |
 | 解析 | `get_parsing_settings` / `update_parsing_settings` | `settings: ParsingSettings` | `ParsingSettings` |
 | 解析 | `parsing_status` | — | `ParsingStatus` |
+| 联网 | `get_web_tools_settings` | — | `WebToolsSettings { enabled, deepseekBaseUrl, apiKeyConfigured }`；密钥只写不出核心 |
+| 联网 | `update_web_tools_settings` | `input: UpdateWebToolsSettingsInput` | `WebToolsSettings`；更新 DeepSeek fetch 开关/接口地址与 DPAPI 加密密钥（支持 `clearApiKey`） |
+| 联网 | `test_web_tools` | `input: TestWebToolsInput` | `TestWebToolsResult { ok, endpoint, testedUrl, fetchedTitle?, contentChars, latencyMs }`；向 DeepSeek `POST /v1/tools/fetch` 探活 |
 | whisper | `get_whisper_model_status` | — | `WhisperModelStatus`（不含模型路径/密钥） |
 | whisper | `download_whisper_model` | `profileId: string` | `WhisperModelStatus`（固定 URL + SHA1 + 临时文件 + 原子改名，可取消/续传） |
 | whisper | `cancel_whisper_model_download` | — | `WhisperDownloadCancelResult` |
@@ -187,6 +192,12 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-13（DeepSeek Web Tools 联网抓取设置与回退路由）：command 增至 **101 = 91 数据 + 10 纯窗口**（新增 `commands/settings.rs` 的 `get_web_tools_settings`、`update_web_tools_settings`、`test_web_tools`），DTO 导出升至 **155 文件**（新增 `WebToolsSettings.ts`、`UpdateWebToolsSettingsInput.ts`、`TestWebToolsInput.ts`、`TestWebToolsResult.ts`）。密钥独立存放在 DPAPI 保护的 `secrets.json` 槽位 `web_tools_api_key:deepseek`（只写不回显），`fetch_webpage` 对 `normal + cloud_allowed` 条目在启用且已配密钥时优先走 DeepSeek `POST /v1/tools/fetch` 并抽取 Markdown/图片与 `snapshot.md`，否则自动回退内置 HTTP 抓取器；`private` / `local_only` 条目永不外发云端。同步为 `url_title` 补充 UTF-8 百分号编码解码，并在设置对话框新增「联网工具」分组。
+
+- 2026-12-13（文本自动链接检测与子项网页卡片）：command 数量保持 **98 = 88 数据 + 10 纯窗口**，`capture_text` 切至 `IwCore::desktop_capture_text` 自动检测 HTTP(S) 链接（CLI/MCP `IwCore::capture_text` 仍保持离线不变）：仅含单个纯 URL 时自动升级为 `webpage` 条目并入队 `fetch_webpage` 抓取正文与图片、在卡片直接提供链接信息与跳转；若文本包含其他正文或 2+ 个链接（含 Markdown 链接），则在 SQLite schema v12 `item_links` 表持久化最多 12 个去重子网页 `webpage` 并自动入队抓取/向量/流水线，且于列表、详情、`HybridSearchHit` 与 Agent 呈现水合可选字段 `linkedWebpages?: Array<LinkedWebpageSummary>`；`secret` 秘密条目严格隔离，不提取、不抓取、不暴露 `linkedWebpages`。DTO 导出升至 **151 文件**（新增 `LinkedWebpageSummary.ts`，`LibraryItem` 与 `HybridSearchHit` 新增可选 `linkedWebpages`）。
+
+- 2026-12-13（全流程网页链接抓取与卡片跳转）：command 增至 **98 = 88 数据 + 10 纯窗口**，新增 `capture_url`（调用 `IwCore::desktop_capture_url` 设 `enqueue_fetch=true`，入队受 SSRF 防护的 `fetch_webpage` 抓取任务，提取正文 Markdown、最多 12 张受管图片与原文快照 `snapshot.html`，随后驱动 `embed_document` + `process_pipeline` 总结/分类/标签/叙事）与 `open_item_url`（由核心 `resolve_item_url` 解析已校验 HTTP(S) URL 后在 Windows 上通过 `ShellExecuteW` 打开系统默认浏览器）；DTO 导出升至 **150 文件**（新增 `CaptureUrlInput` / `CaptureUrlResult` / `OpenItemUrlInput`，`LibraryItem` 新增可选 `summary` 与 `mediaAssets`，`HybridSearchHit` 新增可选 `summary`）。前端新增「链接」收入模式与单行粘贴 URL 自动识别、搜索结果卡/Agent 卡片/右键快捷操作/详情查看器「打开网页 ↗」与网页图片画廊 Lightbox。
 
 - 2026-12-12（开机自动启动与设置页优化）：command 增至 **94 = 84 数据 + 10 纯窗口**（新增 `commands/window.rs` 的 `get_autostart_settings` 与 `update_autostart_settings(input: AutostartSettingsInput)`，配置存 `<app_config_dir>/autostart.json` 默认开启并同步 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，开机启动命令附带 `--autostart` 参数使主窗口保持隐藏、仅驻留系统托盘与桌面悬浮球）；前端设置对话框将「数据存储 / 解析引擎 / 向量检索」合并为「数据与引擎」页签，新增「常规」页签承载开机自动启动，并修复左侧页签栏溢出时无法垂直滚动的问题。
 

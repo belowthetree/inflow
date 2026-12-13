@@ -6,6 +6,8 @@ import type {
   CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
+  CaptureUrlInput,
+  CaptureUrlResult,
   CloudPolicy,
   HybridSearchHit,
   ItemType,
@@ -78,6 +80,7 @@ export interface LibraryController {
    */
   openItem: (id: string) => void;
   captureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
+  captureUrl: (input: CaptureUrlInput) => Promise<CaptureUrlResult>;
   /**
    * 收入一个密码条目（描述 + 保险箱封存密钥）。
    *
@@ -502,6 +505,15 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     [bridge, commitCapturedItem],
   );
 
+  const captureUrl = useCallback(
+    async (input: CaptureUrlInput): Promise<CaptureUrlResult> => {
+      const result = await bridge.captureUrl(input);
+      commitCapturedItem(result.item);
+      return result;
+    },
+    [bridge, commitCapturedItem],
+  );
+
   const captureSecret = useCallback(
     async (input: CaptureSecretInput): Promise<CaptureSecretResult> => {
       const result = await bridge.captureSecret(input);
@@ -593,6 +605,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
     selectItem,
     openItem,
     captureText,
+    captureUrl,
     captureSecret,
     applyUpdatedItem,
     deleteItem,

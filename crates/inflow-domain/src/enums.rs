@@ -178,6 +178,7 @@ info_enum! {
     JobType {
         ParseDocument => "parse_document",
         AnalyzeFolder => "analyze_folder",
+        FetchWebpage => "fetch_webpage",
         EmbedDocument => "embed_document",
         ProcessPipeline => "process_pipeline",
         MemoryBootstrap => "memory_bootstrap",
@@ -236,6 +237,12 @@ pub const JOB_TYPE_SPECS: &[JobTypeSpec] = &[
     },
     JobTypeSpec {
         job_type: JobType::AnalyzeFolder,
+        subject: JobSubjectType::Item,
+        priority: 0,
+        worker: true,
+    },
+    JobTypeSpec {
+        job_type: JobType::FetchWebpage,
         subject: JobSubjectType::Item,
         priority: 0,
         worker: true,
@@ -424,6 +431,7 @@ mod tests {
             JobType,
             "parse_document",
             "analyze_folder",
+            "fetch_webpage",
             "embed_document",
             "process_pipeline",
             "memory_bootstrap",
@@ -514,6 +522,7 @@ mod tests {
             vec![
                 "parse_document",
                 "analyze_folder",
+                "fetch_webpage",
                 "embed_document",
                 "process_pipeline",
                 "memory_bootstrap",
@@ -574,11 +583,12 @@ mod tests {
         }
         assert!(JobType::ParseDocument.is_item_job());
         assert!(JobType::AnalyzeFolder.is_item_job());
+        assert!(JobType::FetchWebpage.is_item_job());
         assert!(JobType::EmbedDocument.is_item_job());
         assert!(JobType::ProcessPipeline.is_item_job());
         assert!(JobType::MemoryCleanup.is_memory_job());
         assert!(!JobType::MemoryCleanup.is_item_job());
-        assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 4);
+        assert_eq!(JobType::ALL.iter().filter(|t| t.is_item_job()).count(), 5);
         assert_eq!(JobType::ALL.iter().filter(|t| t.is_memory_job()).count(), 4);
     }
 
@@ -626,7 +636,7 @@ mod tests {
             // Exhaustive on purpose: a new variant fails to compile here until
             // its canonical priority is decided.
             let expected = match spec.job_type {
-                JobType::ParseDocument | JobType::AnalyzeFolder => 0,
+                JobType::ParseDocument | JobType::AnalyzeFolder | JobType::FetchWebpage => 0,
                 JobType::EmbedDocument => limits::DERIVED_JOB_PRIORITY,
                 JobType::ProcessPipeline => limits::PIPELINE_JOB_PRIORITY,
                 JobType::MemoryBootstrap

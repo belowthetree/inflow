@@ -2,6 +2,7 @@
 import type { AssetPreviewMeta } from "./AssetPreviewMeta";
 import type { FolderCardSummary } from "./FolderCardSummary";
 import type { ItemFormat } from "./ItemFormat";
+import type { LinkedWebpageSummary } from "./LinkedWebpageSummary";
 import type { Model3dSummary } from "./Model3dSummary";
 import type { SnapshotPreviewMeta } from "./SnapshotPreviewMeta";
 import type { SourceKind } from "./SourceKind";
@@ -12,4 +13,4 @@ import type { SourceKind } from "./SourceKind";
  * The hit is chunk-level: `item_id`/`document_id`/`chunk_id` identify it, and
  * `snippet` is the highlighted excerpt. Timestamps are RFC 3339 UTC strings.
  */
-export type HybridSearchHit = { itemId: string, documentId: string, chunkId: string, title: string, primaryType: string, category: string | null, tags: Array<string>, snippet: string, score: number, updatedAt: string, sourceLocator: string | null, cloudPolicy: string, securityLevel: string, format?: ItemFormat, sourceKind?: SourceKind, sourceUrl?: string, hasSecret: boolean, ftsRank?: number, vectorRank?: number, vectorSimilarity?: number, assetPreview?: AssetPreviewMeta, snapshotPreview?: SnapshotPreviewMeta, modelSummary?: Model3dSummary, folderSummary?: FolderCardSummary, sourceLocation?: string, };
+export type HybridSearchHit = { itemId: string, documentId: string, chunkId: string, title: string, primaryType: string, category: string | null, tags: Array<string>, snippet: string, summary?: string, score: number, updatedAt: string, sourceLocator: string | null, cloudPolicy: string, securityLevel: string, format?: ItemFormat, sourceKind?: SourceKind, sourceUrl?: string, hasSecret: boolean, ftsRank?: number, vectorRank?: number, vectorSimilarity?: number, assetPreview?: AssetPreviewMeta, snapshotPreview?: SnapshotPreviewMeta, modelSummary?: Model3dSummary, folderSummary?: FolderCardSummary, sourceLocation?: string, linkedWebpages?: Array<LinkedWebpageSummary>, };

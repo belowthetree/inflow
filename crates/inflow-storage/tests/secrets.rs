@@ -450,6 +450,73 @@ mod windows {
         );
         broad_groups(&sddl);
     }
+
+    #[test]
+    fn deepseek_web_tools_api_key_round_trip_stays_isolated_from_providers() {
+        let temp = TempDataDir::new();
+        let secrets = secret_file(&temp);
+
+        assert!(!secrets
+            .deepseek_web_tools_api_key_configured()
+            .expect("initial configured check"));
+        assert_eq!(
+            secrets
+                .read_deepseek_web_tools_api_key()
+                .expect("initial read"),
+            None
+        );
+
+        // Idempotent clear before file exists must not create secrets.json.
+        secrets
+            .clear_deepseek_web_tools_api_key()
+            .expect("idempotent clear");
+        assert!(!file_path(&temp).exists());
+
+        secrets
+            .write_provider_api_key("deepseek", "sk-llm-provider-key")
+            .expect("write llm key");
+        secrets
+            .write_deepseek_web_tools_api_key("sk-web-tools-key")
+            .expect("write web tools key");
+
+        assert!(secrets
+            .deepseek_web_tools_api_key_configured()
+            .expect("configured"));
+        assert_eq!(
+            secrets
+                .read_deepseek_web_tools_api_key()
+                .expect("read web tools key"),
+            Some("sk-web-tools-key".to_owned())
+        );
+        assert_eq!(
+            secrets
+                .read_provider_api_key("deepseek")
+                .expect("provider key untouched"),
+            Some("sk-llm-provider-key".to_owned())
+        );
+
+        let raw = read_file(&file_path(&temp));
+        assert!(!raw.contains("sk-web-tools-key"));
+
+        secrets
+            .clear_deepseek_web_tools_api_key()
+            .expect("clear web tools key");
+        assert!(!secrets
+            .deepseek_web_tools_api_key_configured()
+            .expect("cleared"));
+        assert_eq!(
+            secrets
+                .read_deepseek_web_tools_api_key()
+                .expect("read after clear"),
+            None
+        );
+        assert_eq!(
+            secrets
+                .read_provider_api_key("deepseek")
+                .expect("provider key still untouched"),
+            Some("sk-llm-provider-key".to_owned())
+        );
+    }
 }
 
 #[cfg(not(windows))]

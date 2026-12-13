@@ -20,6 +20,8 @@ import type {
   CaptureSecretResult,
   CaptureTextInput,
   CaptureTextResult,
+  CaptureUrlInput,
+  CaptureUrlResult,
   CategorySummary,
   ClearJobsResult,
   ClearSearchHistoryInput,
@@ -67,6 +69,7 @@ import type {
   ModelSettings,
   NarrativeSummary,
   OpenItemLocationInput,
+  OpenItemUrlInput,
   ParsingSettings,
   ParsingStatus,
   PipelineModelInput,
@@ -89,11 +92,15 @@ import type {
   SearchItemsResult,
   SetItemWatchModeInput,
   StorageSettings,
+  TestWebToolsInput,
+  TestWebToolsResult,
   UpdateItemInput,
   UpdateSecretInput,
+  UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
   WatchSettings,
+  WebToolsSettings,
   WhisperDownloadCancelResult,
   WhisperDownloadProgress,
   WhisperModelStatus,
@@ -284,6 +291,10 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async captureText(input: CaptureTextInput): Promise<CaptureTextResult> {
     return this.call<CaptureTextResult>("capture_text", { input });
+  }
+
+  async captureUrl(input: CaptureUrlInput): Promise<CaptureUrlResult> {
+    return this.call<CaptureUrlResult>("capture_url", { input });
   }
 
   async captureFile(path: string): Promise<CaptureFileResult> {
@@ -608,6 +619,10 @@ export class TauriDesktopBridge implements DesktopBridge {
     await this.call<void>("reveal_item_in_file_manager", { input });
   }
 
+  async openItemUrl(input: OpenItemUrlInput): Promise<void> {
+    await this.call<void>("open_item_url", { input });
+  }
+
   async openMainWindow(): Promise<void> {
     await this.call<void>("open_main_window");
   }
@@ -666,6 +681,22 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async reconcileWatchedNow(): Promise<WatchReconcileResult> {
     return this.call<WatchReconcileResult>("reconcile_watched_now");
+  }
+
+  async getWebToolsSettings(): Promise<WebToolsSettings> {
+    return this.call<WebToolsSettings>("get_web_tools_settings");
+  }
+
+  async updateWebToolsSettings(
+    input: UpdateWebToolsSettingsInput,
+  ): Promise<WebToolsSettings> {
+    return this.call<WebToolsSettings>("update_web_tools_settings", { input });
+  }
+
+  async testWebTools(input?: TestWebToolsInput): Promise<TestWebToolsResult> {
+    return this.call<TestWebToolsResult>("test_web_tools", {
+      input: input ?? {},
+    });
   }
 
   private async call<T>(

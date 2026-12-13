@@ -296,10 +296,27 @@ export function App({ bridge }: AppProps) {
     setOnboardingOpen(false);
   }, []);
 
+  const scheduleWebpageRefresh = useCallback(() => {
+    window.setTimeout(() => {
+      jobs.refresh();
+      library.refresh();
+      library.reloadSelected();
+      collections.refresh();
+      workspace.refreshCurrentSearch();
+    }, 2500);
+  }, [collections, jobs, library, workspace]);
+
   const handleCaptureText = async (input: CaptureTextInput) => {
     const result = await library.captureText(input);
+    const hasChildWebpages = (result.item.linkedWebpages?.length ?? 0) > 0;
+    if (result.item.primaryType === "webpage" || hasChildWebpages) {
+      jobs.refresh();
+    }
     collections.refresh();
     workspace.refreshCurrentSearch();
+    if (result.jobId || result.item.primaryType === "webpage" || hasChildWebpages) {
+      scheduleWebpageRefresh();
+    }
     return result;
   };
 
@@ -392,8 +409,6 @@ export function App({ bridge }: AppProps) {
           setSettingsDataFocus(null);
           setSettingsOpen(true);
         }}
-        theme={theme}
-        onToggleTheme={toggleTheme}
         guideOpen={onboardingOpen}
         onOpenGuide={() => setOnboardingOpen(true)}
         info={info}
@@ -403,35 +418,70 @@ export function App({ bridge }: AppProps) {
       <div className="search-app-stage">
         <DevModeBanner info={info} />
 
-        <SearchHomePage
-          bridge={bridge}
-          workspace={workspace}
-          library={library}
-          collections={collections}
-          searchInputRef={searchInputRef}
-          selectedItemId={detailModalOpen ? library.selectedId : null}
-          savedHint={savedHint}
-          isMock={isMock}
-          picking={picking}
-          pickerError={pickerError}
-          fileDropMessage={fileDrop.message}
-          fileDropError={fileDrop.error}
-          onPickFiles={() => void handlePickFiles()}
-          onPickFolder={() => void handlePickFolder()}
-          onJobsMutated={() => {
-            jobs.refresh();
-            library.refresh();
-            collections.refresh();
-            workspace.refreshCurrentSearch();
-          }}
-          onCaptureText={handleCaptureText}
-          onCaptureSecret={handleCaptureSecret}
-          onSelectHit={handleSelectHit}
-          onFolderExpanded={handleFolderExpanded}
-          onOpenItem={openLibraryItem}
-          onReanalyze={itemReanalyze.reanalyze}
-          reanalyzeStates={itemReanalyze.entries}
-        />
+        <div className="search-stage-body">
+          <button
+            type="button"
+            className="stage-theme-toggle"
+            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            onClick={toggleTheme}
+          >
+            <svg
+              className="nav-icon"
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {theme === "dark" ? (
+                <>
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2.75v2M12 19.25v2M2.75 12h2M19.25 12h2M5.46 5.46l1.42 1.42M17.12 17.12l1.42 1.42M18.54 5.46l-1.42 1.42M6.88 17.12l-1.42 1.42" />
+                </>
+              ) : (
+                <path d="M20 13.5A8.1 8.1 0 0 1 10.5 4 8.1 8.1 0 1 0 20 13.5Z" />
+              )}
+            </svg>
+            <span className="stage-theme-toggle-label">
+              {theme === "dark" ? "浅色模式" : "深色模式"}
+            </span>
+          </button>
+
+          <SearchHomePage
+            bridge={bridge}
+            workspace={workspace}
+            library={library}
+            collections={collections}
+            searchInputRef={searchInputRef}
+            selectedItemId={detailModalOpen ? library.selectedId : null}
+            savedHint={savedHint}
+            isMock={isMock}
+            picking={picking}
+            pickerError={pickerError}
+            fileDropMessage={fileDrop.message}
+            fileDropError={fileDrop.error}
+            onPickFiles={() => void handlePickFiles()}
+            onPickFolder={() => void handlePickFolder()}
+            onJobsMutated={() => {
+              jobs.refresh();
+              library.refresh();
+              collections.refresh();
+              workspace.refreshCurrentSearch();
+            }}
+            onCaptureText={handleCaptureText}
+            onCaptureSecret={handleCaptureSecret}
+            onSelectHit={handleSelectHit}
+            onFolderExpanded={handleFolderExpanded}
+            onOpenItem={openLibraryItem}
+            onReanalyze={itemReanalyze.reanalyze}
+            reanalyzeStates={itemReanalyze.entries}
+          />
+        </div>
       </div>
 
       <ItemDetailModal

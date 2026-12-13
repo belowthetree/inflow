@@ -435,7 +435,8 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // extensible to future formats); v9 → v10 adds `watch_targets` for
     // power-aware external file/folder monitoring with metadata-only backfill;
     // v10 → v11 widens `narratives.purpose` from 500 to 10000 characters via
-    // an in-place table rebuild.
+    // an in-place table rebuild;
+    // v11 → v12 adds `item_links` linking text notes to deduplicated child webpages.
     // One immediate transaction serialises concurrent openers; IF NOT EXISTS
     // makes an opener that read the old version before waiting harmless, and no
     // existing row is rewritten (except the v10 → v11 `narratives` table
@@ -523,6 +524,9 @@ fn migrate_schema(connection: &mut Connection, version: i32) -> Result<()> {
     transaction
         .execute_batch(schema::WATCH_TARGETS_DDL)
         .map_err(|error| storage("failed to create the watch_targets table", &error))?;
+    transaction
+        .execute_batch(schema::ITEM_LINKS_DDL)
+        .map_err(|error| storage("failed to create the item_links table", &error))?;
     ensure_agent_message_presentation_column(&transaction)?;
     if version < 7 {
         backfill_agent_sessions_into_search_history(&transaction)?;

@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use inflow_core::dto::{
     CaptureFileResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
-    CaptureTextResult, CategorySummary, DeleteItemResult, EntitySearchInput, EntitySearchResult,
-    HybridSearchInput, HybridSearchResult, ItemRelationSummary, LibraryItem, ReanalyzeItemResult,
-    RevealSecretResult, SearchItemsResult, UpdateItemInput, UpdateSecretInput,
+    CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary, DeleteItemResult,
+    EntitySearchInput, EntitySearchResult, HybridSearchInput, HybridSearchResult,
+    ItemRelationSummary, LibraryItem, ReanalyzeItemResult, RevealSecretResult, SearchItemsResult,
+    UpdateItemInput, UpdateSecretInput,
 };
 use inflow_core::{IwCore, IwError};
 use tauri::State;
@@ -22,7 +23,7 @@ pub async fn capture_text(
     core: State<'_, Arc<IwCore>>,
 ) -> Result<CaptureTextResult, IwError> {
     let core = Arc::clone(core.inner());
-    run_core_blocking(move || core.capture_text(input)).await
+    run_core_blocking(move || core.desktop_capture_text(input)).await
 }
 
 /// 收入一个密码：可检索的描述 + 保险箱封存的密钥。
@@ -48,6 +49,16 @@ pub async fn capture_file(
 ) -> Result<CaptureFileResult, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.capture_file(capture_file_input(path))).await
+}
+
+/// 收入网页链接并入队后台网页抓取与正文/图片归档。
+#[tauri::command]
+pub async fn capture_url(
+    input: CaptureUrlInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<CaptureUrlResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.desktop_capture_url(input)).await
 }
 
 /// 列表/搜索：空查询走列表（上限 200），非空走检索（上限 100）。

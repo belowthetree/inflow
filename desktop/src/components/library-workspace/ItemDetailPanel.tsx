@@ -64,9 +64,18 @@ export function ItemDetailPanel({
     [bridge],
   );
 
+  const openUrl = useCallback(
+    (targetItemId: string) => {
+      void bridge.openItemUrl({ itemId: targetItemId });
+    },
+    [bridge],
+  );
+
   return (
     <ItemDetail
       {...detailProps}
+      runtime={detailProps.runtime ?? bridge.info.runtime}
+      onOpenUrl={detailProps.onOpenUrl ?? openUrl}
       editable={editable}
       onUpdateItem={onUpdateItem ?? updateItem}
       onRevealSecret={onRevealSecret ?? revealSecret}

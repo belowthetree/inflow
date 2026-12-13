@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
+import { extractTextLinks } from "../lib/textLinks";
 import type {
   CaptureSecretInput,
   CaptureSecretResult,
@@ -21,7 +22,7 @@ interface CaptureComposerProps {
 }
 
 type CaptureStatus = "idle" | "saving" | "saved" | "error";
-/** 收入类型：普通文本或「描述 + 密码」。 */
+/** 收入类型：普通文本/链接，或「描述 + 密码」。 */
 type CaptureMode = "text" | "secret";
 
 const CAPTURE_MODES: { id: CaptureMode; label: string }[] = [
@@ -48,6 +49,16 @@ export function CaptureComposer({
   const [status, setStatus] = useState<CaptureStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [lastTitle, setLastTitle] = useState("");
+  const [lastOutcome, setLastOutcome] = useState<
+    "note" | "webpage" | "linked_note"
+  >("note");
+  const [lastLinkCount, setLastLinkCount] = useState(0);
+
+  const textLinks =
+    mode === "text" ? extractTextLinks(draft) : { urls: [], onlySingleLink: false };
+  const detectedStandaloneUrl = textLinks.onlySingleLink;
+  const detectedChildLinksCount =
+    !textLinks.onlySingleLink ? textLinks.urls.length : 0;
 
   const resetFeedback = () => {
     if (status === "saved" || status === "error") {
@@ -70,8 +81,10 @@ export function CaptureComposer({
     setStatus("idle");
     setError(null);
     setLastTitle("");
+    setLastOutcome("note");
+    setLastLinkCount(0);
     setAllowCloud(true);
-    if (next === "text") {
+    if (next !== "secret") {
       setSecret("");
     }
   };
@@ -104,6 +117,8 @@ export function CaptureComposer({
       setSecret("");
       setAllowCloud(true);
       setLastTitle(result.item.title);
+      setLastOutcome("note");
+      setLastLinkCount(0);
       setStatus("saved");
     } catch (captureError) {
       setStatus("error");
@@ -139,10 +154,21 @@ export function CaptureComposer({
         // in place; unchecking explicitly opts out with `local_only`.
         cloudPolicy: allowCloud ? undefined : "local_only",
       });
+      const linkedCount = result.item.linkedWebpages?.length ?? 0;
       setDraft("");
       setTitle("");
       setAllowCloud(true);
       setLastTitle(result.item.title);
+      if (result.item.primaryType === "webpage") {
+        setLastOutcome("webpage");
+        setLastLinkCount(0);
+      } else if (linkedCount > 0) {
+        setLastOutcome("linked_note");
+        setLastLinkCount(linkedCount);
+      } else {
+        setLastOutcome("note");
+        setLastLinkCount(0);
+      }
       setStatus("saved");
     } catch (captureError) {
       setStatus("error");
@@ -193,7 +219,7 @@ export function CaptureComposer({
         placeholder={
           isSecret
             ? "输入这条密码用于检索的描述…"
-            : "粘贴或输入要保存的内容…"
+            : "粘贴或输入要保存的内容，或直接粘贴网页链接…"
         }
         rows={4}
         value={draft}
@@ -203,6 +229,15 @@ export function CaptureComposer({
         }}
         onKeyDown={handleKeyDown}
       />
+      {detectedStandaloneUrl ? (
+        <p className="capture-url-detect-hint">
+          检测到纯网页链接，提交后将自动识别为网页链接卡片并抓取内容。
+        </p>
+      ) : detectedChildLinksCount > 0 ? (
+        <p className="capture-url-detect-hint">
+          {`检测到 ${detectedChildLinksCount} 个网页链接，提交后将作为子项自动抓取并展示跳转入口。`}
+        </p>
+      ) : null}
 
       <label className="sr-only" htmlFor="capture-title">
         标题（可选）
@@ -211,7 +246,11 @@ export function CaptureComposer({
         id="capture-title"
         className="capture-title-input"
         type="text"
-        placeholder="标题（可选，默认取首行）"
+        placeholder={
+          detectedStandaloneUrl
+            ? "标题（可选，抓取后自动提取网页标题）"
+            : "标题（可选，默认取首行）"
+        }
         value={title}
         onChange={(event) => {
           setTitle(event.target.value);
@@ -264,7 +303,11 @@ export function CaptureComposer({
               resetFeedback();
             }}
           />
-          <span>允许云端模型处理这条内容</span>
+          <span>
+            {detectedStandaloneUrl
+              ? "允许云端模型总结与分类这篇网页"
+              : "允许云端模型处理这条内容"}
+          </span>
         </label>
       )}
 
@@ -272,7 +315,11 @@ export function CaptureComposer({
         <span className="capture-meta" role="status" aria-live="polite">
           {status === "saving" ? "正在收入…" : null}
           {status === "saved"
-            ? `已收入「${lastTitle}」· ${savedHint}`
+            ? lastOutcome === "webpage"
+              ? `已添加网页「${lastTitle}」· ${savedHint === "已保存" ? "后台正在抓取正文与图片" : savedHint}`
+              : lastOutcome === "linked_note"
+                ? `已收入「${lastTitle}」· 包含 ${lastLinkCount} 个链接子项，正在后台抓取`
+                : `已收入「${lastTitle}」· ${savedHint}`
             : null}
         </span>
         <button

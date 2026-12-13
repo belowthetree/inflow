@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 96] = [
+const COMMANDS: [&str; 101] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -26,6 +26,7 @@ const COMMANDS: [&str; 96] = [
     "capture_path",
     "capture_secret",
     "capture_text",
+    "capture_url",
     "cancel_embedding_model_download",
     "cancel_job",
     "cancel_whisper_model_download",
@@ -55,6 +56,7 @@ const COMMANDS: [&str; 96] = [
     "get_vector_status",
     "get_watch_settings",
     "get_watch_status",
+    "get_web_tools_settings",
     "get_whisper_model_status",
     "handoff_quick_search_to_main",
     "hide_quick_search",
@@ -74,6 +76,7 @@ const COMMANDS: [&str; 96] = [
     "memory_request_confirmation",
     "narratives_for_item",
     "open_item_location",
+    "open_item_url",
     "open_item_with_default_app",
     "open_main_window",
     "parsing_status",
@@ -100,6 +103,7 @@ const COMMANDS: [&str; 96] = [
     "set_item_watch_mode",
     "set_whisper_model_path",
     "test_model",
+    "test_web_tools",
     "update_autostart_settings",
     "update_item",
     "update_memory_settings",
@@ -111,11 +115,12 @@ const COMMANDS: [&str; 96] = [
     "update_secret",
     "update_storage_settings",
     "update_watch_settings",
+    "update_web_tools_settings",
     "verify_embedding_model",
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 86;
+const DATA_COMMANDS: usize = 91;
 
 /// The ten pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 10] = [
@@ -875,6 +880,42 @@ fn delete_and_clear_job_commands_forward_to_the_core() {
     assert!(clear_cmd.contains("core.desktop_clear_jobs()"));
 
     for (name, block) in [("delete_job", delete_cmd), ("clear_jobs", clear_cmd)] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+#[test]
+fn web_tools_commands_forward_typed_inputs_to_the_core() {
+    let source = read_source("commands/settings.rs");
+    let settings = production(&source);
+
+    let get_wt = command_block(settings, "get_web_tools_settings");
+    assert!(get_wt.contains(") -> Result<WebToolsSettings, IwError>"));
+    assert!(get_wt.contains("core.desktop_web_tools_settings()"));
+
+    let update_wt = command_block(settings, "update_web_tools_settings");
+    assert!(update_wt.contains("input: UpdateWebToolsSettingsInput,"));
+    assert!(update_wt.contains(") -> Result<WebToolsSettings, IwError>"));
+    assert!(update_wt.contains("core.desktop_update_web_tools_settings(&input)"));
+
+    let test_wt = command_block(settings, "test_web_tools");
+    assert!(test_wt.contains("input: TestWebToolsInput,"));
+    assert!(test_wt.contains(") -> Result<TestWebToolsResult, IwError>"));
+    assert!(test_wt.contains("core.desktop_test_web_tools(&input)"));
+
+    for (name, block) in [
+        ("get_web_tools_settings", get_wt),
+        ("update_web_tools_settings", update_wt),
+        ("test_web_tools", test_wt),
+    ] {
         assert!(
             block.contains("core: State<'_, Arc<IwCore>>"),
             "{name} runs against the one embedded core"

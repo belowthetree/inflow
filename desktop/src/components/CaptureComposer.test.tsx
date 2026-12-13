@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -40,6 +40,24 @@ function makeSecretResult(title: string): CaptureSecretResult {
       hasSecret: true,
     },
     jobId: null,
+  };
+}
+
+function makeWebpageResult(title: string): CaptureTextResult {
+  return {
+    item: {
+      ...makeResult(title).item,
+      id: "url-item",
+      primaryType: "webpage",
+      content: "",
+      format: "html",
+      source: {
+        kind: "url",
+        label: "example.com",
+        location: "https://example.com/article",
+      },
+    },
+    jobId: "job-fetch-1",
   };
 }
 
@@ -297,5 +315,92 @@ describe("CaptureComposer 密码模式", () => {
     // 失败不伪造成功，保留草稿便于改正后重试。
     expect(screen.getByLabelText("密码")).toHaveValue("s3cret-pass");
     expect(screen.getByLabelText("描述")).toHaveValue("银行登录");
+  });
+
+  it("快速收入仅保留普通与密码两个切换按钮，不渲染链接模式入口", () => {
+    renderComposer();
+
+    expect(screen.getByTestId("capture-mode-text")).toBeInTheDocument();
+    expect(screen.getByTestId("capture-mode-secret")).toBeInTheDocument();
+    expect(screen.queryByTestId("capture-mode-url")).toBeNull();
+    expect(screen.queryByRole("button", { name: "链接" })).toBeNull();
+  });
+
+  it("普通模式粘贴单个纯 HTTP(S) 链接时提示自动识别并经 onCapture 转网页抓取", async () => {
+    const user = userEvent.setup();
+    const onCapture = vi.fn<
+      (input: CaptureTextInput) => Promise<CaptureTextResult>
+    >(async () => makeWebpageResult("example.com/guide"));
+    const { text, submit } = renderComposer(onCapture, vi.fn());
+
+    await user.type(text, "https://example.com/guide");
+    expect(
+      screen.getByText(
+        "检测到纯网页链接，提交后将自动识别为网页链接卡片并抓取内容。",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("允许云端模型总结与分类这篇网页"),
+    ).toBeInTheDocument();
+
+    await user.click(submit);
+
+    expect(onCapture).toHaveBeenCalledWith({
+      text: "https://example.com/guide",
+      title: undefined,
+      cloudPolicy: undefined,
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "已添加网页「example.com/guide」· 后台正在抓取正文与图片",
+    );
+  });
+
+  it("正文包含链接时提示将作为子项抓取并按普通笔记提交", async () => {
+    const user = userEvent.setup();
+    const onCapture = vi.fn<
+      (input: CaptureTextInput) => Promise<CaptureTextResult>
+    >(async () => {
+      const base = makeResult("阅读清单");
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          linkedWebpages: [
+            {
+              itemId: "child-1",
+              url: "https://example.com/guide",
+              title: "example.com/guide",
+              fetched: false,
+            },
+            {
+              itemId: "child-2",
+              url: "https://example.org/spec",
+              title: "example.org/spec",
+              fetched: false,
+            },
+          ],
+        },
+      };
+    });
+    const { text, submit } = renderComposer(onCapture, vi.fn());
+
+    fireEvent.change(text, {
+      target: {
+        value:
+          "参考资料：\nhttps://example.com/guide 和 [规范](https://example.org/spec)",
+      },
+    });
+    expect(
+      screen.getByText(
+        "检测到 2 个网页链接，提交后将作为子项自动抓取并展示跳转入口。",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(submit);
+
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "已收入「阅读清单」· 包含 2 个链接子项，正在后台抓取",
+    );
   });
 });

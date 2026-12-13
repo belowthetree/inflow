@@ -88,8 +88,6 @@ describe("SearchHistoryDrawer 左侧抽屉", () => {
         onOpenTasks={vi.fn()}
         settingsOpen={false}
         onOpenSettings={vi.fn()}
-        theme="light"
-        onToggleTheme={vi.fn()}
         info={INFO}
         modeLabel="本地核心"
       />,
@@ -100,9 +98,12 @@ describe("SearchHistoryDrawer 左侧抽屉", () => {
     expect(screen.getByText("✦ AI 推荐")).toBeInTheDocument();
     expect(screen.getByText("本地检索")).toBeInTheDocument();
 
-    // 底部任务中心与设置按钮
+    // 底部竖排横条按钮（任务中心、设置；主题切换已移至主界面右上角）
     expect(screen.getByRole("button", { name: "任务中心" })).toHaveTextContent("2");
     expect(screen.getByRole("button", { name: "设置" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /切换到(深色|浅色)模式/ }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /本地检索.*密码记录/ }));
     expect(onSelectEntry).toHaveBeenCalledWith(instantEntry);
@@ -126,8 +127,6 @@ describe("SearchHistoryDrawer 左侧抽屉", () => {
         onOpenTasks={vi.fn()}
         settingsOpen={false}
         onOpenSettings={vi.fn()}
-        theme="light"
-        onToggleTheme={vi.fn()}
         info={INFO}
         modeLabel="本地核心"
       />,
@@ -165,8 +164,6 @@ describe("SearchHistoryDrawer 左侧抽屉", () => {
         onOpenTasks={vi.fn()}
         settingsOpen={false}
         onOpenSettings={vi.fn()}
-        theme="light"
-        onToggleTheme={vi.fn()}
         guideOpen={false}
         onOpenGuide={onOpenGuide}
         info={INFO}
@@ -195,8 +192,6 @@ describe("SearchHistoryDrawer 左侧抽屉", () => {
         onOpenTasks={vi.fn()}
         settingsOpen={false}
         onOpenSettings={vi.fn()}
-        theme="light"
-        onToggleTheme={vi.fn()}
         guideOpen={true}
         onOpenGuide={onOpenGuide}
         info={INFO}

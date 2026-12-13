@@ -34,6 +34,7 @@ pub mod presentation;
 mod rag;
 pub mod text;
 pub mod watch;
+pub mod webpage;
 mod wire;
 
 pub use crate::asset_preview::VisionPreviewResult;

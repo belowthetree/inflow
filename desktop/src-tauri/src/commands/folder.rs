@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use inflow_core::dto::{
     CaptureFolderInput, CaptureFolderResult, CapturePathResult, FolderEntryPageDto,
-    FolderSnapshotView, ListFolderEntriesInput, OpenItemLocationInput, PromoteFolderFileInput,
-    PromoteFolderFileResult, RelocateFolderInput, RescanFolderResult,
+    FolderSnapshotView, ListFolderEntriesInput, OpenItemLocationInput, OpenItemUrlInput,
+    PromoteFolderFileInput, PromoteFolderFileResult, RelocateFolderInput, RescanFolderResult,
 };
 use inflow_core::folder::ResolvedItemLocation;
 use inflow_core::{IwCore, IwError};
@@ -143,6 +143,20 @@ pub async fn reveal_item_in_file_manager(
     .await
 }
 
+/// 在系统默认浏览器中打开已收入网页条目的 HTTP(S) 原始链接。
+#[tauri::command]
+pub async fn open_item_url(
+    input: OpenItemUrlInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<(), IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || {
+        let url = core.resolve_item_url(&input.item_id)?;
+        open_external_url(&url)
+    })
+    .await
+}
+
 #[cfg(windows)]
 fn reveal_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     match location {
@@ -176,20 +190,44 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// ShellExecute `open`：目录在资源管理器中打开，文件交给系统默认程序。
+/// 验证目标确为 `http://` / `https://` 后交由系统默认浏览器打开。
+fn validate_external_http_url(url: &str) -> inflow_core::Result<()> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(IwError::security_violation(
+            "仅支持通过系统浏览器打开 HTTP(S) 网页链接。",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_external_url(url: &str) -> inflow_core::Result<()> {
+    validate_external_http_url(url)?;
+    shell_open_os_str(
+        std::ffi::OsStr::new(url),
+        "无法在系统默认浏览器中打开该网页。",
+    )
+}
+
+/// ShellExecute `open`：目录在资源管理器中打开，文件或网页交给系统默认程序。
 #[cfg(windows)]
 fn shell_open(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
+    shell_open_os_str(path.as_os_str(), failure)
+}
+
+#[cfg(windows)]
+fn shell_open_os_str(target: &std::ffi::OsStr, failure: &str) -> inflow_core::Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let verb: Vec<u16> = "open\0".encode_utf16().collect();
-    let path_w = wide(path.as_os_str());
+    let target_w = wide(target);
     let result = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
+            PCWSTR(target_w.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -256,5 +294,13 @@ fn open_with_default_app(_location: &ResolvedItemLocation) -> inflow_core::Resul
 fn select_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     Err(IwError::unsupported_operation(
         "当前平台暂不支持自动打开本机文件管理器。",
+    ))
+}
+
+#[cfg(not(windows))]
+fn open_external_url(url: &str) -> inflow_core::Result<()> {
+    validate_external_http_url(url)?;
+    Err(IwError::unsupported_operation(
+        "当前平台暂不支持自动在系统默认浏览器中打开网页。",
     ))
 }

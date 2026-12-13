@@ -429,6 +429,7 @@ export function SearchHomePage({
               restoringHistory={workspace.restoringHistory}
               restoreError={workspace.restoreError}
               onOpenItem={onOpenItem}
+              onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
               onReanalyze={onReanalyze}
               reanalyzeStates={reanalyzeStates}
               onFollowUp={(question) =>
@@ -474,6 +475,7 @@ export function SearchHomePage({
                 onFocusInput={() => searchInputRef.current?.focus()}
                 onSelectHit={onSelectHit}
                 onOpenDetails={onSelectHit}
+                onOpenLinkedItem={onOpenItem}
                 onFolderExpanded={onFolderExpanded}
                 bridge={bridge}
                 onRetry={() => workspace.refreshCurrentSearch()}

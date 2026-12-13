@@ -1,5 +1,6 @@
 import type {
   AssetPreviewMeta,
+  LinkedWebpageSummary,
   Model3dSummary,
   SnapshotPreviewMeta,
 } from "../bridge/types";
@@ -67,6 +68,7 @@ export interface VerifiedItemSummary {
   snapshotPreview?: SnapshotPreviewMeta | null;
   modelSummary?: Model3dSummary | null;
   folderSummary?: FolderCardSummary | null;
+  linkedWebpages?: LinkedWebpageSummary[] | null;
 }
 
 export interface PresentationItemRef {
@@ -279,6 +281,32 @@ function parseFolderSummary(raw: unknown): FolderCardSummary | null {
   };
 }
 
+function parseLinkedWebpages(raw: unknown): LinkedWebpageSummary[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const items: LinkedWebpageSummary[] = [];
+  for (const entry of raw) {
+    const map = asRecord(entry);
+    if (!map) continue;
+    const itemId = asString(map.itemId);
+    const url = asString(map.url);
+    const title = asString(map.title);
+    if (!itemId || !url || !title) continue;
+    const summary = asString(map.summary);
+    const assetPreview = parseAssetPreview(map.assetPreview);
+    items.push({
+      itemId,
+      url,
+      title,
+      ...(summary ? { summary } : {}),
+      fetched: Boolean(map.fetched),
+      ...(assetPreview ? { assetPreview } : {}),
+    });
+  }
+  return items.length > 0 ? items : null;
+}
+
 function parseVerifiedItem(
   raw: unknown,
   fallbackId?: string,
@@ -290,6 +318,7 @@ function parseVerifiedItem(
   if (!itemId || !title) {
     return null;
   }
+  const hasSecret = Boolean(map.hasSecret);
   return {
     itemId,
     title,
@@ -300,7 +329,7 @@ function parseVerifiedItem(
     sourceKind: asString(map.sourceKind) ?? null,
     sourceLocation: asString(map.sourceLocation) ?? null,
     sourceUrl: asString(map.sourceUrl) ?? null,
-    hasSecret: Boolean(map.hasSecret),
+    hasSecret,
     cloudPolicy: asString(map.cloudPolicy) ?? null,
     securityLevel: asString(map.securityLevel) ?? null,
     updatedAt: asString(map.updatedAt) ?? null,
@@ -308,6 +337,7 @@ function parseVerifiedItem(
     snapshotPreview: parseSnapshotPreview(map.snapshotPreview),
     modelSummary: parseModel3dSummary(map.modelSummary),
     folderSummary: parseFolderSummary(map.folderSummary),
+    linkedWebpages: hasSecret ? null : parseLinkedWebpages(map.linkedWebpages),
   };
 }
 

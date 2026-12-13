@@ -59,6 +59,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, Row, Transaction};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use inflow_domain::enums::{
     ActorKind, CloudPolicy, ItemType, SecurityLevel, SourceKind, StorageMode,
@@ -338,6 +339,68 @@ pub fn update_item_classification_with_guard(
             ],
         )
         .map_err(|error| storage("failed to apply guarded item classification", error))?;
+    Ok(changed == 1)
+}
+
+/// Compare-and-set Agent-managed `category`, `tags`, and optionally `summary`.
+///
+/// When `summary` is `None`, this delegates directly to
+/// [`update_item_classification_with_guard`] so callers that only submit
+/// classification leave any existing summary untouched. When `summary` is
+/// `Some`, the guard additionally checks that `summary IS expected_summary` so
+/// concurrent edits or manual user summaries are never overwritten.
+#[allow(clippy::too_many_arguments)]
+pub fn update_item_classification_and_summary_with_guard(
+    tx: &Transaction<'_>,
+    item_id: ItemId,
+    expected_revision: u32,
+    expected_category: Option<&str>,
+    expected_tags: &[String],
+    expected_summary: Option<&str>,
+    category: Option<&str>,
+    tags: &[String],
+    summary: Option<&str>,
+) -> Result<bool> {
+    let Some(next_summary) = summary.map(str::trim).filter(|text| !text.is_empty()) else {
+        return update_item_classification_with_guard(
+            tx,
+            item_id,
+            expected_revision,
+            expected_category,
+            expected_tags,
+            category,
+            tags,
+        );
+    };
+    let expected_category = normalize_category(expected_category)?;
+    let expected_tags = encode_tags(&normalize_tags(Some(expected_tags))?)?;
+    let expected_summary = expected_summary
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let category = normalize_category(category)?;
+    let tags = encode_tags(&normalize_tags(Some(tags))?)?;
+    let changed = tx
+        .execute(
+            "UPDATE items SET category = ?1, tags_json = ?2, summary = ?3
+             WHERE id = ?4 AND current_revision = ?5 AND deleted_at IS NULL
+               AND category IS ?6 AND tags_json = ?7 AND summary IS ?8",
+            params![
+                category,
+                tags,
+                next_summary,
+                item_id.to_string(),
+                i64::from(expected_revision),
+                expected_category,
+                expected_tags,
+                expected_summary,
+            ],
+        )
+        .map_err(|error| {
+            storage(
+                "failed to apply guarded item classification and summary",
+                error,
+            )
+        })?;
     Ok(changed == 1)
 }
 
@@ -774,6 +837,21 @@ pub fn asset_by_id(conn: &Connection, asset_id: AssetId) -> Result<Option<Asset>
     query_optional(conn, &sql, [asset_id.to_string()], row_to_asset)
 }
 
+/// Remove all persisted asset rows of one item inside a write transaction.
+///
+/// Used when refreshing webpage captures so repeated fetches replace prior
+/// snapshot/image asset rows instead of accumulating duplicates. Managed bytes
+/// in `ObjectStore` remain content-addressed and untouched.
+pub fn delete_assets_for_item(tx: &Transaction<'_>, item_id: ItemId) -> Result<usize> {
+    let deleted = tx
+        .execute(
+            "DELETE FROM assets WHERE item_id = ?1",
+            [item_id.to_string()],
+        )
+        .map_err(|error| storage("failed to delete item assets", error))?;
+    Ok(deleted)
+}
+
 // ---------------------------------------------------------------------------
 // documents
 // ---------------------------------------------------------------------------
@@ -1188,6 +1266,16 @@ fn row_to_chunk(row: &Row<'_>) -> Result<DocumentChunk> {
     )
 }
 
+fn row_to_item_link(row: &Row<'_>) -> Result<StoredItemLink> {
+    Ok(StoredItemLink {
+        parent_item_id: ItemId::parse(&text(row, "parent_item_id")?, "item_links.parent_item_id")?,
+        child_item_id: ItemId::parse(&text(row, "child_item_id")?, "item_links.child_item_id")?,
+        url: text(row, "url")?,
+        ordinal: unsigned(row, "ordinal")?,
+        created_at: timestamp(row, "created_at")?,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // byte-level helpers
 // ---------------------------------------------------------------------------
@@ -1288,6 +1376,140 @@ fn query_optional<T>(
         Some(row) => Ok(Some(mapper(row)?)),
         None => Ok(None),
     }
+}
+
+/// One parent-note to child-webpage link row persisted in `item_links`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredItemLink {
+    pub parent_item_id: ItemId,
+    pub child_item_id: ItemId,
+    pub url: String,
+    pub ordinal: u32,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The newest active webpage item matching `url` and `security_level`.
+///
+/// Secret-level items are strictly isolated from non-secret notes so automatic
+/// text link extraction never leaks or cross-links vault material.
+pub fn find_active_webpage_by_url(
+    conn: &Connection,
+    url: &str,
+    security_level: SecurityLevel,
+) -> Result<Option<Item>> {
+    let sql = format!(
+        "SELECT {ITEM_COLUMNS} FROM items \
+         WHERE deleted_at IS NULL \
+           AND primary_type = 'webpage' \
+           AND security_level = ?1 \
+           AND EXISTS ( \
+               SELECT 1 FROM sources s \
+               WHERE s.item_id = items.id AND s.kind = 'url' AND s.uri_or_path = ?2 \
+           ) \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT 1"
+    );
+    query_optional(
+        conn,
+        &sql,
+        params![security_level.as_str(), url],
+        row_to_item,
+    )
+}
+
+/// Replace all child webpage links for `parent_item_id` atomically inside `tx`.
+pub fn replace_item_links(
+    tx: &Transaction<'_>,
+    parent_item_id: ItemId,
+    links: &[(ItemId, &str)],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM item_links WHERE parent_item_id = ?1",
+        params![parent_item_id.to_string()],
+    )
+    .map_err(|error| storage("failed to clear existing item_links", error))?;
+
+    if links.is_empty() {
+        return Ok(());
+    }
+
+    let created_at = ts_to_micros(now);
+    let mut statement = tx
+        .prepare(
+            "INSERT INTO item_links (id, parent_item_id, child_item_id, url, ordinal, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .map_err(|error| storage("failed to prepare item_links insert", error))?;
+    let parent_text = parent_item_id.to_string();
+    for (ordinal, (child_item_id, url)) in links.iter().enumerate() {
+        let ordinal_i64 = i64::try_from(ordinal)
+            .map_err(|_| IwError::validation("ordinal", "link ordinal exceeds range"))?;
+        statement
+            .execute(params![
+                Uuid::now_v7().to_string(),
+                parent_text,
+                child_item_id.to_string(),
+                *url,
+                ordinal_i64,
+                created_at,
+            ])
+            .map_err(|error| storage("failed to insert item_links row", error))?;
+    }
+    Ok(())
+}
+
+/// Batch load persisted child webpage links grouped by `parent_item_id`.
+///
+/// Links for each parent keep ascending `ordinal` order (first-seen URL order).
+pub fn item_links_for_parents(
+    conn: &Connection,
+    parent_ids: &[ItemId],
+) -> Result<HashMap<ItemId, Vec<StoredItemLink>>> {
+    let rows = load_for_ids(parent_ids, |batch| {
+        let sql = format!(
+            "SELECT parent_item_id, child_item_id, url, ordinal, created_at \
+             FROM item_links \
+             WHERE parent_item_id IN ({}) \
+             ORDER BY parent_item_id, ordinal ASC",
+            placeholders(batch.len())
+        );
+        collect_rows(conn, &sql, id_params(batch), row_to_item_link)
+    })?;
+    let mut grouped: HashMap<ItemId, Vec<StoredItemLink>> = HashMap::new();
+    for row in rows {
+        grouped.entry(row.parent_item_id).or_default().push(row);
+    }
+    Ok(grouped)
+}
+
+/// Batch load items alongside their newest document (if parsed/fetched), keyed by item id.
+pub fn items_with_documents(
+    conn: &Connection,
+    ids: &[ItemId],
+    include_deleted: bool,
+) -> Result<(Vec<Item>, HashMap<ItemId, Document>)> {
+    let items = items_by_ids(conn, ids, include_deleted)?;
+    if items.is_empty() {
+        return Ok((items, HashMap::new()));
+    }
+    let found: Vec<ItemId> = items.iter().map(Item::id).collect();
+    let docs = load_for_ids(&found, |batch| {
+        let sql = format!(
+            "SELECT {DOCUMENT_COLUMNS} FROM documents \
+             WHERE item_id IN ({}) \
+               AND revision = ( \
+                   SELECT MAX(d2.revision) FROM documents d2 WHERE d2.item_id = documents.item_id \
+               )",
+            placeholders(batch.len())
+        );
+        collect_rows(conn, &sql, id_params(batch), row_to_document)
+    })?;
+    let mut latest = HashMap::with_capacity(docs.len());
+    for doc in docs {
+        latest.insert(doc.item_id(), doc);
+    }
+    Ok((items, latest))
 }
 
 /// Run a query and map every row.

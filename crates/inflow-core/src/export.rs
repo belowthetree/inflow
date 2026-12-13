@@ -23,23 +23,23 @@ use crate::dto::{
     AgentSessionSummary, AgentStartInput, AgentStreamEvent, ApiKeySource, AssetPreviewMeta,
     BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput, CaptureFolderResult,
     CapturePathResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
-    CaptureTextResult, CategorySummary, ClearJobsResult, ClearSearchHistoryInput,
-    ClearSearchHistoryResult, DeleteItemResult, DeleteJobResult, DeleteSearchHistoryResult,
-    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
-    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
-    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
-    EntitySearchInput, EntitySearchResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto,
-    FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto,
-    FolderHealth, FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto,
-    FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit,
-    HybridSearchInput, HybridSearchResult, ItemRelationSummary, ItemWatchStatus, JobCounts,
-    JobDetails, JobStatus, LibraryItem, ListFolderEntriesInput, MemoryClearBehaviorHistoryInput,
-    MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
-    MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
-    MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
-    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
-    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
-    OpenItemLocationInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
+    CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary, ClearJobsResult,
+    ClearSearchHistoryInput, ClearSearchHistoryResult, DeleteItemResult, DeleteJobResult,
+    DeleteSearchHistoryResult, EmbeddingDownloadCancelResult, EmbeddingDownloadProgress,
+    EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress,
+    EmbeddingRuntimeStatus, EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus,
+    EntitySearchHit, EntitySearchInput, EntitySearchResult, FolderAnalysisDto, FolderCardSummary,
+    FolderDiffDto, FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto,
+    FolderFormatBreakdownDto, FolderHealth, FolderLargestFileDto, FolderPreviewImageDto,
+    FolderRecommendedFileDto, FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto,
+    HybridSearchHit, HybridSearchInput, HybridSearchResult, ItemRelationSummary, ItemWatchStatus,
+    JobCounts, JobDetails, JobStatus, LibraryItem, LinkedWebpageSummary, ListFolderEntriesInput,
+    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
+    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
+    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList,
+    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
+    ModelProviderKind, ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    OpenItemLocationInput, OpenItemUrlInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
     PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
     PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
     PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
@@ -47,8 +47,9 @@ use crate::dto::{
     PromoteFolderFileResult, ReanalyzeItemResult, RecordSearchHistoryInput, RelocateFolderInput,
     RescanFolderResult, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
     SearchHistoryKind, SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput,
-    SnapshotPreviewMeta, StorageSettings, StorageSource, UpdateItemInput, UpdateSecretInput,
-    WatchAutoPipelineMode, WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings,
+    SnapshotPreviewMeta, StorageSettings, StorageSource, TestWebToolsInput, TestWebToolsResult,
+    UpdateItemInput, UpdateSecretInput, UpdateWebToolsSettingsInput, WatchAutoPipelineMode,
+    WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings, WebToolsSettings,
     WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
     WhisperModelProfileInfo, WhisperModelStatus,
 };
@@ -75,6 +76,8 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     let config = Config::new().with_out_dir(output);
     CaptureTextInput::export_all(&config)?;
     CaptureTextResult::export_all(&config)?;
+    CaptureUrlInput::export_all(&config)?;
+    CaptureUrlResult::export_all(&config)?;
     CaptureFileInput::export_all(&config)?;
     CaptureFileResult::export_all(&config)?;
     CaptureSecretInput::export_all(&config)?;
@@ -82,6 +85,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     UpdateSecretInput::export_all(&config)?;
     RevealSecretResult::export_all(&config)?;
     LibraryItem::export_all(&config)?;
+    LinkedWebpageSummary::export_all(&config)?;
     SearchItemsResult::export_all(&config)?;
     CategorySummary::export_all(&config)?;
     DeleteItemResult::export_all(&config)?;
@@ -208,6 +212,7 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     PromoteFolderFileInput::export_all(&config)?;
     PromoteFolderFileResult::export_all(&config)?;
     OpenItemLocationInput::export_all(&config)?;
+    OpenItemUrlInput::export_all(&config)?;
     // External file & folder watch settings, status and controls.
     PowerProfile::export_all(&config)?;
     WatchPowerMode::export_all(&config)?;
@@ -217,6 +222,11 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     WatchRuntimeStatus::export_all(&config)?;
     SetItemWatchModeInput::export_all(&config)?;
     WatchReconcileResult::export_all(&config)?;
+    // Web Tools (DeepSeek fetch) settings and connectivity probe.
+    WebToolsSettings::export_all(&config)?;
+    UpdateWebToolsSettingsInput::export_all(&config)?;
+    TestWebToolsInput::export_all(&config)?;
+    TestWebToolsResult::export_all(&config)?;
     write_index(output)
 }
 
@@ -406,9 +416,11 @@ mod tests {
             let item = read(output, "LibraryItem.ts");
             for needle in [
                 "primaryType: ItemType",
+                "summary?: string",
                 "securityLevel: SecurityLevel",
                 "hasSecret: boolean",
                 "saveMode: StorageMode",
+                "mediaAssets?: Array<AssetPreviewMeta>",
                 "category?: string",
                 "format?: ItemFormat",
                 "createdAt: string",
@@ -460,6 +472,13 @@ mod tests {
             assert!(read(output, "CaptureFileInput.ts").contains("path: string"));
             assert!(read(output, "CaptureFileInput.ts").contains("enqueueParse: boolean"));
             assert!(read(output, "CaptureFileResult.ts").contains("jobId: string | null"));
+            let url_input = read(output, "CaptureUrlInput.ts");
+            assert!(url_input.contains("url: string"));
+            assert!(url_input.contains("enqueueFetch: boolean"));
+            let url_result = read(output, "CaptureUrlResult.ts");
+            assert!(url_result.contains("item: LibraryItem"));
+            assert!(url_result.contains("jobId: string | null"));
+            assert!(read(output, "OpenItemUrlInput.ts").contains("itemId: string"));
             assert!(read(output, "SearchItemsResult.ts").contains("total: number"));
             // The category summary keeps the frozen `{name, count}` shape and a
             // JavaScript `number` counter.
@@ -547,6 +566,7 @@ mod tests {
                 "chunkId: string",
                 "primaryType: string",
                 "category: string | null",
+                "summary?: string",
                 "score: number",
                 "updatedAt: string",
                 "sourceLocator: string | null",
@@ -834,6 +854,24 @@ mod tests {
             assert!(read(output, "SetItemWatchModeInput.ts").contains("watchMode: string"));
             assert!(read(output, "WatchReconcileResult.ts").contains("checkedTargets: number"));
             assert!(read(output, "LibraryItem.ts").contains("watchStatus?: ItemWatchStatus"));
+            assert!(read(output, "LibraryItem.ts")
+                .contains("linkedWebpages?: Array<LinkedWebpageSummary>"));
+            assert!(read(output, "HybridSearchHit.ts")
+                .contains("linkedWebpages?: Array<LinkedWebpageSummary>"));
+            let linked_webpage = read(output, "LinkedWebpageSummary.ts");
+            for needle in [
+                "itemId: string",
+                "url: string",
+                "title: string",
+                "summary?: string",
+                "fetched: boolean",
+                "assetPreview?: AssetPreviewMeta",
+            ] {
+                assert!(
+                    linked_webpage.contains(needle),
+                    "LinkedWebpageSummary missing {needle}:\n{linked_webpage}"
+                );
+            }
             let reanalyze = read(output, "ReanalyzeItemResult.ts");
             for needle in [
                 "item: LibraryItem",
@@ -844,6 +882,54 @@ mod tests {
                 assert!(
                     reanalyze.contains(needle),
                     "ReanalyzeItemResult missing {needle}:\n{reanalyze}"
+                );
+            }
+            let web_tools_settings = read(output, "WebToolsSettings.ts");
+            for needle in [
+                "enabled: boolean",
+                "deepseekBaseUrl: string",
+                "apiKeyConfigured: boolean",
+            ] {
+                assert!(
+                    web_tools_settings.contains(needle),
+                    "WebToolsSettings missing {needle}:\n{web_tools_settings}"
+                );
+            }
+            let web_tools_update = read(output, "UpdateWebToolsSettingsInput.ts");
+            for needle in [
+                "enabled?: boolean",
+                "deepseekBaseUrl?: string",
+                "apiKey?: string",
+                "clearApiKey?: boolean",
+            ] {
+                assert!(
+                    web_tools_update.contains(needle),
+                    "UpdateWebToolsSettingsInput missing {needle}:\n{web_tools_update}"
+                );
+            }
+            let web_tools_test_in = read(output, "TestWebToolsInput.ts");
+            for needle in [
+                "deepseekBaseUrl?: string",
+                "apiKey?: string",
+                "testUrl?: string",
+            ] {
+                assert!(
+                    web_tools_test_in.contains(needle),
+                    "TestWebToolsInput missing {needle}:\n{web_tools_test_in}"
+                );
+            }
+            let web_tools_test_out = read(output, "TestWebToolsResult.ts");
+            for needle in [
+                "ok: boolean",
+                "endpoint: string",
+                "testedUrl: string",
+                "fetchedTitle?: string",
+                "contentChars: number",
+                "latencyMs: number",
+            ] {
+                assert!(
+                    web_tools_test_out.contains(needle),
+                    "TestWebToolsResult missing {needle}:\n{web_tools_test_out}"
                 );
             }
 

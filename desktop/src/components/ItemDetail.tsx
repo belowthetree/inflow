@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { describeError, DesktopBridgeError } from "../bridge/DesktopBridge";
 import type {
+  BridgeRuntime,
   CloudPolicy,
   ItemRelationSummary,
   LibraryItem,
@@ -27,8 +28,10 @@ import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
 import { formatDateTime } from "../lib/format";
 import { secretErrorText } from "../lib/secretErrors";
+import { safeHttpUrl } from "../lib/textLinks";
 import { ErrorNotice } from "./ErrorNotice";
 import { BrandMark } from "./BrandMark";
+import { LinkedWebpagesList } from "./presenters/LinkedWebpagesList";
 import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
 
 export interface ItemDetailProps {
@@ -41,6 +44,8 @@ export interface ItemDetailProps {
   relationsError?: string | null;
   onRetryRelations?: () => void;
   onOpenItem?: (itemId: string) => void;
+  runtime?: BridgeRuntime;
+  onOpenUrl?: (itemId: string, url: string) => void;
   narratives?: NarrativeSummary[];
   narrativesState?: "idle" | "loading" | "ready" | "error";
   narrativesError?: string | null;
@@ -120,6 +125,8 @@ interface RelationsSectionProps {
   error: string | null;
   onRetry?: () => void;
   onOpenItem?: (itemId: string) => void;
+  runtime?: BridgeRuntime;
+  onOpenUrl?: (itemId: string, url: string) => void;
 }
 
 /** 关联信息区：只展示核心已算好的关联摘要，不触发重新计算。 */
@@ -808,6 +815,8 @@ export function ItemDetail({
   relationsError = null,
   onRetryRelations,
   onOpenItem,
+  runtime = "mock",
+  onOpenUrl,
   narratives,
   narrativesState = "idle",
   narrativesError = null,
@@ -954,6 +963,13 @@ export function ItemDetail({
         />
       ) : null}
 
+      {!isFolder && item.summary?.trim() ? (
+        <section className="detail-summary-card" aria-label="内容摘要">
+          <span className="detail-summary-label">摘要</span>
+          <p>{item.summary.trim()}</p>
+        </section>
+      ) : null}
+
       {isFolder ? (
         <details className="folder-raw-index">
           <summary>查看完整索引文本</summary>
@@ -965,6 +981,24 @@ export function ItemDetail({
 
       {item.hasSecret && onRevealSecret ? (
         <SecretSection itemId={item.id} onRevealSecret={onRevealSecret} />
+      ) : null}
+
+      {!item.hasSecret &&
+      item.linkedWebpages &&
+      item.linkedWebpages.length > 0 ? (
+        <section
+          className="detail-section detail-linked-webpages"
+          aria-labelledby="detail-linked-webpages"
+        >
+          <h3 id="detail-linked-webpages">包含的网页链接</h3>
+          <LinkedWebpagesList
+            links={item.linkedWebpages}
+            runtime={runtime}
+            variant="detail"
+            onOpenItem={onOpenItem}
+            onOpenUrl={onOpenUrl}
+          />
+        </section>
       ) : null}
 
       <section className="detail-section" aria-labelledby="detail-source">
@@ -981,8 +1015,36 @@ export function ItemDetail({
           {item.source.kind === "url" && item.source.location ? (
             <div className="source-location">
               <dt>地址</dt>
-              <dd>
+              <dd className="detail-source-url-row">
                 <code title={item.source.location}>{item.source.location}</code>
+                {(() => {
+                  const safeSourceUrl = !item.hasSecret
+                    ? safeHttpUrl(item.source.location)
+                    : null;
+                  if (!safeSourceUrl) {
+                    return null;
+                  }
+                  return onOpenUrl ? (
+                    <button
+                      type="button"
+                      className="detail-source-jump"
+                      aria-label={`在浏览器打开：${item.title}`}
+                      onClick={() => onOpenUrl(item.id, safeSourceUrl)}
+                    >
+                      在浏览器打开 ↗
+                    </button>
+                  ) : (
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="detail-source-jump"
+                      aria-label={`在浏览器打开：${item.title}`}
+                    >
+                      在浏览器打开 ↗
+                    </a>
+                  );
+                })()}
               </dd>
             </div>
           ) : null}

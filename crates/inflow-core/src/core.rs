@@ -223,6 +223,8 @@ pub struct IwCore {
     last_interactive_ms: Arc<AtomicU64>,
     /// Execution hook bridging `WorkerPool` EcoQoS/interactive-yield with `WatchService`.
     watch_hook: Arc<WatchJobHook>,
+    /// Replaceable HTTP(S) transport for `fetch_webpage` background jobs.
+    webpage_transport: Arc<dyn crate::webpage::WebpageTransport>,
     /// External file & folder watch service. Declared **before** `worker` so
     /// the fallback drop order stops the watcher before joining worker threads.
     watcher: Mutex<Option<WatchService>>,
@@ -304,6 +306,7 @@ impl IwCore {
             worker_wakeup,
             last_interactive_ms,
             watch_hook,
+            webpage_transport: Arc::new(crate::webpage::ReqwestWebpageTransport::new()),
             watcher: Mutex::new(None),
             worker: Mutex::new(None),
         };
@@ -419,6 +422,11 @@ impl IwCore {
         &self.secrets
     }
 
+    /// HTTP(S) webpage + DeepSeek Web Tools transport (test-replaceable via `CoreBuilder`).
+    pub(crate) fn webpage_transport(&self) -> &dyn crate::webpage::WebpageTransport {
+        self.webpage_transport.as_ref()
+    }
+
     /// The single persistent-memory facade (used by the memory facades and the
     /// Agent read port only; never exposed to UI callers).
     pub(crate) fn memory_service(&self) -> &MemoryService {
@@ -439,6 +447,16 @@ impl IwCore {
     #[cfg(test)]
     pub(crate) fn replace_models_for_tests(&mut self, models: crate::models::WhisperModels) {
         self.models = models;
+    }
+
+    /// Override the webpage HTTP transport (used by loopback integration tests).
+    #[must_use]
+    pub fn with_webpage_transport(
+        mut self,
+        transport: Arc<dyn crate::webpage::WebpageTransport>,
+    ) -> Self {
+        self.webpage_transport = transport;
+        self
     }
 
     /// The agent composition runtime (tool ports, audit store, run registry).
@@ -498,6 +516,65 @@ impl IwCore {
         // One explicit top-level capture, best effort; learning is off by
         // default and a capture failure never fails the stored item.
         self.record_capture_event(&captured.item.id);
+        Ok(captured)
+    }
+
+    /// Desktop text capture with automatic URL/child-link detection.
+    ///
+    /// - A single standalone HTTP(S) URL (`"https://..."` or `"<https://...>"`)
+    ///   with only surrounding whitespace automatically promotes to a `webpage`
+    ///   item and enqueues `fetch_webpage`.
+    /// - Prose or Markdown containing one or more links (or 2+ distinct URLs)
+    ///   stays a parent `note`, persists deduplicated child `webpage` rows in
+    ///   `item_links`, enqueues `fetch_webpage` for newly created children, and
+    ///   hydrates `item.linked_webpages`.
+    /// - CLI/MCP [`IwCore::capture_text`] stays completely offline and unchanged.
+    pub fn desktop_capture_text(&self, input: CaptureTextInput) -> Result<CaptureTextResult> {
+        validate_capture_text(&input.text)?;
+        let extracted = inflow_parsing::webpage::extract_text_links(&input.text);
+        if extracted.only_single_link
+            && extracted.urls.len() == 1
+            && matches!(
+                input.item_type,
+                None | Some(ItemType::Note | ItemType::Webpage)
+            )
+        {
+            let url = extracted.urls.into_iter().next().unwrap_or_default();
+            let captured = self.desktop_capture_url(CaptureUrlInput {
+                url,
+                title: input.title,
+                security_level: input.security_level,
+                cloud_policy: input.cloud_policy,
+                source_app: input.source_app,
+                metadata: input.metadata,
+                enqueue_fetch: true,
+            })?;
+            return Ok(CaptureTextResult {
+                item: captured.item,
+                job_id: captured.job_id,
+            });
+        }
+
+        let mut captured = self.capture_text(input)?;
+        if !extracted.urls.is_empty() && !captured.item.has_secret {
+            if let Ok(parent_id) = ItemId::parse(&captured.item.id, "item_id") {
+                let text_body = captured.item.content.clone();
+                let (linked, enqueued_fetch) = crate::webpage::sync_text_links_for_item(
+                    &self.db,
+                    parent_id,
+                    &text_body,
+                    captured.item.security_level,
+                    captured.item.cloud_policy,
+                    captured.item.has_secret,
+                )?;
+                if enqueued_fetch {
+                    self.notify_worker();
+                }
+                if !linked.is_empty() {
+                    captured.item.linked_webpages = Some(linked);
+                }
+            }
+        }
         Ok(captured)
     }
 
@@ -747,6 +824,7 @@ impl IwCore {
             }
             let mut slice = [item];
             apply_watch_statuses(connection, &mut slice)?;
+            crate::webpage::apply_linked_webpages(connection, &mut slice)?;
             let [enriched] = slice;
             Ok(Some(enriched))
         })?;
@@ -881,23 +959,35 @@ impl IwCore {
             now,
         )?;
 
-        self.db.write(|transaction| {
+        let fetch_job_id = self.db.write(|transaction| {
             repositories::insert_item(transaction, &item)?;
             repositories::add_source(transaction, &source)?;
             repositories::add_revision(transaction, &revision)?;
-            // A URL has no document yet, but its title and local classification
-            // are enough for the rule-based relation stage; the semantic stage
-            // skips itself when no model is configured.
-            JobQueue::enqueue_in(
-                transaction,
-                item_id,
-                JobType::ProcessPipeline,
-                limits::PIPELINE_JOB_PRIORITY,
-                limits::DEFAULT_MAX_ATTEMPTS,
-                None,
-                now,
-            )?;
-            Ok(())
+            if input.enqueue_fetch {
+                let enqueued = JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::FetchWebpage,
+                    0,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    None,
+                    now,
+                )?;
+                Ok(Some(enqueued.job.id().to_string()))
+            } else {
+                // Offline bookmark capture: no document yet, but title and local
+                // classification can participate in rule-based relations.
+                JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::ProcessPipeline,
+                    limits::PIPELINE_JOB_PRIORITY,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    None,
+                    now,
+                )?;
+                Ok(None)
+            }
         })?;
         self.notify_worker();
         self.record_capture_event(&item_id.to_string());
@@ -905,7 +995,14 @@ impl IwCore {
         let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), vec![revision]);
         Ok(CaptureUrlResult {
             item: library_item(&detail),
+            job_id: fetch_job_id,
         })
+    }
+
+    /// Desktop URL capture: records the webpage item and enqueues `fetch_webpage`.
+    pub fn desktop_capture_url(&self, mut input: CaptureUrlInput) -> Result<CaptureUrlResult> {
+        input.enqueue_fetch = true;
+        self.capture_url(input)
     }
 
     /// Capture one local file as a managed object or a path reference.
@@ -1492,6 +1589,7 @@ impl IwCore {
             root: self.paths.root().to_path_buf(),
             tmp: self.paths.tmp().to_path_buf(),
             secrets: Arc::clone(&self.secrets),
+            webpage_transport: Arc::clone(&self.webpage_transport),
         }
     }
 
@@ -1577,6 +1675,7 @@ impl IwCore {
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
             crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
             apply_watch_statuses(connection, &mut projected)?;
+            crate::webpage::apply_linked_webpages(connection, &mut projected)?;
             Ok(projected)
         })
     }
@@ -1701,6 +1800,7 @@ impl IwCore {
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
             crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
             apply_watch_statuses(connection, &mut projected)?;
+            crate::webpage::apply_linked_webpages(connection, &mut projected)?;
             Ok(projected)
         })?;
         self.record_search_event(query, filters);
@@ -1764,6 +1864,7 @@ impl IwCore {
             crate::folder::apply_folder_summaries(&mut projected, &folder_snaps, &summaries);
             crate::asset_preview::apply_item_snapshots(&mut projected, &item_snaps);
             apply_watch_statuses(connection, &mut projected)?;
+            crate::webpage::apply_linked_webpages(connection, &mut projected)?;
             Ok(projected)
         })
     }
@@ -1843,6 +1944,7 @@ impl IwCore {
             }
             let mut slice = [item];
             apply_watch_statuses(connection, &mut slice)?;
+            crate::webpage::apply_linked_webpages(connection, &mut slice)?;
             let [enriched] = slice;
             Ok(Some(enriched))
         })?;
@@ -2050,6 +2152,34 @@ impl IwCore {
                 return Ok((enqueued.job.id().to_string(), JobType::AnalyzeFolder, false));
             }
 
+            let is_webpage = item.primary_type() == ItemType::Webpage
+                || sources
+                    .iter()
+                    .any(|source| source.kind() == SourceKind::Url);
+            if is_webpage {
+                if let Some(existing_id) = active_job_of(JobType::FetchWebpage)? {
+                    return Ok((existing_id, JobType::FetchWebpage, true));
+                }
+                if let Some(existing_id) = active_job_of(JobType::ProcessPipeline)? {
+                    return Ok((existing_id, JobType::ProcessPipeline, true));
+                }
+                let key = format!(
+                    "{}{item_id}:r{revision}:{}",
+                    crate::webpage::REANALYZE_WEBPAGE_KEY_PREFIX,
+                    uuid::Uuid::now_v7()
+                );
+                let enqueued = JobQueue::enqueue_in(
+                    tx,
+                    item_id,
+                    JobType::FetchWebpage,
+                    0,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    Some(&key),
+                    now,
+                )?;
+                return Ok((enqueued.job.id().to_string(), JobType::FetchWebpage, false));
+            }
+
             let has_file_asset = assets
                 .iter()
                 .any(|asset| asset.storage_mode() != StorageMode::Inline);
@@ -2116,6 +2246,52 @@ impl IwCore {
             ))
         })?;
 
+        if job_type == JobType::ProcessPipeline {
+            if let Some((sec, policy, has_secret, text)) = self.db.snapshot(|conn| {
+                let Some(detail) = repositories::item_detail(conn, item_id, false)? else {
+                    return Ok(None);
+                };
+                let item = detail.item();
+                let is_inline_note = item.primary_type() != ItemType::Folder
+                    && item.primary_type() != ItemType::Webpage
+                    && detail
+                        .sources()
+                        .iter()
+                        .all(|s| !matches!(s.kind(), SourceKind::Folder | SourceKind::Url))
+                    && detail
+                        .assets()
+                        .iter()
+                        .all(|a| a.storage_mode() == StorageMode::Inline);
+                if !is_inline_note {
+                    return Ok(None);
+                }
+                let has_secret = !vault::items_with_secret(conn, &[item_id])?.is_empty();
+                let Some(text) = detail
+                    .latest_document()
+                    .map(|doc| doc.canonical_text().to_owned())
+                else {
+                    return Ok(None);
+                };
+                Ok(Some((
+                    item.security_level(),
+                    item.cloud_policy(),
+                    has_secret,
+                    text,
+                )))
+            })? {
+                if !has_secret
+                    && sec != SecurityLevel::Secret
+                    && !inflow_parsing::webpage::extract_text_links(&text)
+                        .urls
+                        .is_empty()
+                {
+                    let _ = crate::webpage::sync_text_links_for_item(
+                        &self.db, item_id, &text, sec, policy, has_secret,
+                    )?;
+                }
+            }
+        }
+
         self.notify_worker();
         let item = self
             .get_item(&item_id.to_string())?
@@ -2141,6 +2317,7 @@ struct WorkerHandlers {
     root: PathBuf,
     tmp: PathBuf,
     secrets: Arc<SecretFile>,
+    webpage_transport: Arc<dyn crate::webpage::WebpageTransport>,
 }
 
 impl WorkerHandlers {
@@ -2159,6 +2336,15 @@ impl WorkerHandlers {
             }
             JobType::AnalyzeFolder => {
                 let handler = AnalyzeFolderHandler::try_new(Arc::clone(&self.db))?;
+                Ok(Arc::new(handler))
+            }
+            JobType::FetchWebpage => {
+                let handler = crate::webpage::FetchWebpageHandler::try_new(
+                    Arc::clone(&self.db),
+                    self.objects.clone(),
+                    Arc::clone(&self.secrets),
+                    Arc::clone(&self.webpage_transport),
+                )?;
                 Ok(Arc::new(handler))
             }
             JobType::EmbedDocument => {
@@ -2577,7 +2763,7 @@ fn capture_patch(document_id: DocumentId, content_hash: &str, title: &str) -> Js
 /// and never contains a port or credentials. A long candidate is truncated to
 /// [`limits::MAX_TITLE_LENGTH`] characters with a trailing ellipsis before the
 /// domain title normalisation runs.
-fn url_title(url: &str) -> String {
+pub(crate) fn url_title(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
@@ -2595,10 +2781,11 @@ fn url_title(url: &str) -> String {
         authority.split(':').next().unwrap_or(authority)
     };
     let host = host.to_lowercase();
-    let mut candidate = if path.is_empty() {
+    let decoded_path = percent_decode_path(path);
+    let mut candidate = if decoded_path.is_empty() {
         host
     } else {
-        format!("{host}{path}")
+        format!("{host}{decoded_path}")
     };
     if candidate.is_empty() {
         candidate = url.to_owned();
@@ -2615,8 +2802,55 @@ fn url_title(url: &str) -> String {
     normalize_title(&candidate).unwrap_or(candidate)
 }
 
+fn decode_hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    let hex_val = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    Some((hex_val(hi)? << 4) | hex_val(lo)?)
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut pending = Vec::new();
+    let mut pending_raw = String::new();
+    let mut i = 0usize;
+
+    let flush_pending = |out: &mut String, pending: &mut Vec<u8>, pending_raw: &mut String| {
+        if pending.is_empty() {
+            return;
+        }
+        match std::str::from_utf8(pending) {
+            Ok(decoded) if !decoded.chars().any(char::is_control) => out.push_str(decoded),
+            _ => out.push_str(pending_raw),
+        }
+        pending.clear();
+        pending_raw.clear();
+    };
+
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(byte) = decode_hex_byte(bytes[i + 1], bytes[i + 2]) {
+                pending.push(byte);
+                pending_raw.push_str(&raw[i..i + 3]);
+                i += 3;
+                continue;
+            }
+        }
+        flush_pending(&mut out, &mut pending, &mut pending_raw);
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    flush_pending(&mut out, &mut pending, &mut pending_raw);
+    out
+}
+
 /// The revision patch of the first revision of a captured URL.
-fn capture_url_patch(url: &str, title: &str) -> JsonMap {
+pub(crate) fn capture_url_patch(url: &str, title: &str) -> JsonMap {
     let mut details = JsonMap::new();
     details.insert("url".to_owned(), Value::String(url.to_owned()));
     details.insert("title".to_owned(), Value::String(title.to_owned()));
@@ -2936,6 +3170,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         content: detail
             .latest_document()
             .map_or_else(String::new, |document| document.canonical_text().to_owned()),
+        summary: item.summary().map(str::to_owned),
         tags: item.tags().to_vec(),
         category: item.category().map(str::to_owned),
         format: item.format(),
@@ -2944,12 +3179,21 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         cloud_policy: item.cloud_policy(),
         has_secret: false,
         save_mode: save_mode(detail),
-        asset_preview: crate::asset_preview::best_asset_preview(detail.assets()),
+        asset_preview: crate::asset_preview::best_asset_preview_for_item(
+            item.primary_type(),
+            detail.assets(),
+        ),
+        media_assets: if item.primary_type() == ItemType::Webpage {
+            crate::asset_preview::media_assets_for_item(detail.assets())
+        } else {
+            None
+        },
         snapshot_preview: None,
         snapshots: None,
         model_summary: None,
         folder_summary: None,
         watch_status: None,
+        linked_webpages: None,
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),
@@ -3222,6 +3466,7 @@ mod tests {
             vec![
                 JobType::ParseDocument,
                 JobType::AnalyzeFolder,
+                JobType::FetchWebpage,
                 JobType::EmbedDocument,
                 JobType::ProcessPipeline,
                 JobType::MemoryBootstrap,
@@ -3231,11 +3476,27 @@ mod tests {
             ],
             "the registered set and order must stay stable"
         );
-        assert_eq!(worker.len(), 8);
+        assert_eq!(worker.len(), 9);
         assert_eq!(
             worker.len(),
             JobType::ALL.len(),
             "every known job type must be worker-executable while the table says so"
+        );
+    }
+
+    #[test]
+    fn url_title_decodes_utf8_percent_encoding_without_altering_ascii_urls() {
+        assert_eq!(
+            url_title("https://baike.baidu.com/item/%E8%8B%B1%E5%9B%BD/15529659"),
+            "baike.baidu.com/item/英国/15529659"
+        );
+        assert_eq!(
+            url_title("https://example.com/articles/intro/"),
+            "example.com/articles/intro"
+        );
+        assert_eq!(
+            url_title("https://example.com/bad%FF%00path"),
+            "example.com/bad%FF%00path"
         );
     }
 }

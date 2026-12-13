@@ -182,6 +182,22 @@ pub struct Model3dSummary {
     pub renderer: Option<String>,
 }
 
+/// Compact child webpage summary attached to parent notes containing HTTP(S) links.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedWebpageSummary {
+    pub item_id: String,
+    pub url: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    pub fetched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asset_preview: Option<AssetPreviewMeta>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryItem {
@@ -189,6 +205,10 @@ pub struct LibraryItem {
     pub title: String,
     pub primary_type: ItemType,
     pub content: String,
+    /// Optional concise summary (populated by folder synthesis, webpage meta/LLM, or semantic classification).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -208,6 +228,10 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_preview: Option<AssetPreviewMeta>,
+    /// All previewable image assets attached to the item (used e.g. for webpage image galleries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub media_assets: Option<Vec<AssetPreviewMeta>>,
     /// Primary visual snapshot generated during parsing (e.g. rendered 3D model preview).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -228,6 +252,10 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub watch_status: Option<ItemWatchStatus>,
+    /// Deduplicated child webpages extracted from inline prose or Markdown links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub linked_webpages: Option<Vec<LinkedWebpageSummary>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
@@ -361,33 +389,56 @@ pub struct CaptureFileResult {
 
 /// Everything the caller may say about a URL capture.
 ///
-/// The URL capture performs no network access and stores no document; it
-/// records the item, source and first revision, then enqueues a
-/// `process_pipeline` job so the rule-based relation stage can run. Defaults
-/// are `normal` and `cloud_allowed` (or `local_only` for `private`), so `None`
-/// always means "use the default".
-#[derive(Debug, Clone, Default)]
+/// By default (`enqueue_fetch = false`, matching legacy CLI/MCP behavior),
+/// URL capture performs no network access and enqueues `process_pipeline`.
+/// When `enqueue_fetch = true` (desktop capture), it enqueues `fetch_webpage`
+/// to fetch HTML text and images safely in the background.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptureUrlInput {
     /// HTTP(S) URL to persist. Validated and lightly normalised by the domain.
     pub url: String,
-    /// Display title; defaults to `host/path` derived from the URL.
+    /// Display title; defaults to `host/path` derived from the URL (and is
+    /// upgraded to `<title>` after a background fetch when unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub title: Option<String>,
     /// Data classification; `secret` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub security_level: Option<SecurityLevel>,
     /// Whether the URL may leave the machine; defaults to `cloud_allowed` for
     /// `normal` URLs and `local_only` for `private` URLs, and `cloud_allowed` is
     /// refused for a `private` URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub cloud_policy: Option<CloudPolicy>,
     /// Which application produced the URL, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub source_app: Option<String>,
     /// Free-form JSON metadata stored on the source row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub metadata: Option<JsonMap>,
+    /// Queue a background `fetch_webpage` job in the capture transaction.
+    #[serde(default)]
+    pub enqueue_fetch: bool,
 }
 
-/// Result shape of a URL capture: the `{ item }` part of the Python payload.
-#[derive(Debug, Clone)]
+/// Result shape of a URL capture: `{ item, jobId }`.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptureUrlResult {
     pub item: LibraryItem,
+    pub job_id: Option<String>,
+}
+
+/// Request to open an item's source URL in the OS default browser.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenItemUrlInput {
+    pub item_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -494,6 +545,9 @@ pub struct HybridSearchHit {
     pub category: Option<String>,
     pub tags: Vec<String>,
     pub snippet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
     pub score: f64,
     pub updated_at: String,
     pub source_locator: Option<String>,
@@ -534,6 +588,9 @@ pub struct HybridSearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub linked_webpages: Option<Vec<LinkedWebpageSummary>>,
 }
 
 /// One hybrid retrieval page plus the explicit degradation report.
@@ -2493,4 +2550,94 @@ pub struct WatchReconcileResult {
     pub missing_detected: u32,
     pub cloud_placeholders_skipped: u32,
     pub deferred_by_power: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Web Tools (DeepSeek fetch) settings DTOs
+// ---------------------------------------------------------------------------
+
+/// Safe DeepSeek Web Tools (`fetch`) settings view returned to the desktop UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WebToolsSettings {
+    /// Whether DeepSeek `fetch` is enabled when an API key is configured.
+    pub enabled: bool,
+    /// DeepSeek API origin (defaults to `"https://api.deepseek.com"`).
+    pub deepseek_base_url: String,
+    /// Whether the DPAPI-protected DeepSeek Web Tools API key is stored.
+    pub api_key_configured: bool,
+}
+
+/// Write-only settings update for DeepSeek Web Tools (`fetch`).
+///
+/// Intentionally does not implement `Serialize`, and redacts `api_key` in
+/// `Debug`, so the API key is never echoed or logged.
+#[derive(Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWebToolsSettingsInput {
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub deepseek_base_url: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_api_key: Option<bool>,
+}
+
+impl std::fmt::Debug for UpdateWebToolsSettingsInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateWebToolsSettingsInput")
+            .field("enabled", &self.enabled)
+            .field("deepseek_base_url", &self.deepseek_base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("clear_api_key", &self.clear_api_key)
+            .finish()
+    }
+}
+
+/// Connection-test request for DeepSeek Web Tools (`POST /v1/tools/fetch`).
+///
+/// Intentionally does not implement `Serialize`, and redacts `api_key` in
+/// `Debug`, so a draft API key can be tested without persisting or leaking it.
+#[derive(Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TestWebToolsInput {
+    #[serde(default)]
+    #[ts(optional)]
+    pub deepseek_base_url: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub test_url: Option<String>,
+}
+
+impl std::fmt::Debug for TestWebToolsInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestWebToolsInput")
+            .field("deepseek_base_url", &self.deepseek_base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("test_url", &self.test_url)
+            .finish()
+    }
+}
+
+/// Connectivity test outcome for DeepSeek Web Tools (`fetch`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TestWebToolsResult {
+    pub ok: bool,
+    pub endpoint: String,
+    pub tested_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fetched_title: Option<String>,
+    pub content_chars: u32,
+    pub latency_ms: u32,
 }

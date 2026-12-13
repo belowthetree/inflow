@@ -47,6 +47,9 @@ pub const PROVIDER_SECRET_PREFIX: &str = "llm_api_key:";
 /// Name of the legacy single-provider slot (kept, never migrated away).
 pub const API_KEY_SECRET_NAME: &str = "llm_api_key";
 
+/// Secret slot for the optional DeepSeek Web Tools (`fetch`) API key.
+pub const WEB_TOOLS_DEEPSEEK_SECRET_NAME: &str = "web_tools_api_key:deepseek";
+
 /// Only version accepted by [`SecretFile`].
 const SECRETS_VERSION: u32 = 1;
 
@@ -133,24 +136,13 @@ impl SecretFile {
     /// an empty string and never the raw bytes.
     pub fn read_provider_api_key(&self, provider_id: &str) -> Result<Option<String>> {
         let name = provider_secret_name(provider_id)?;
-        let _guard = self.lock();
-        let payload = self.read_payload()?;
-        match payload.entries.get(&name) {
-            None => Ok(None),
-            Some(entry) => self.decode_entry(entry).map(Some),
-        }
+        self.read_named_entry(&name)
     }
 
     /// Save or replace one provider's key without echoing it.
     pub fn write_provider_api_key(&self, provider_id: &str, value: &str) -> Result<()> {
         let name = provider_secret_name(provider_id)?;
-        validate_api_key(value)?;
-        let entry = self.encode_entry(value)?;
-
-        let _guard = self.lock();
-        let mut payload = self.read_payload()?;
-        payload.entries.insert(name, entry);
-        self.write_payload(&payload)
+        self.write_named_entry(name, value)
     }
 
     /// Delete one provider's key; the legacy slot is left untouched.
@@ -159,19 +151,33 @@ impl SecretFile {
     /// file (and therefore does not create one).
     pub fn clear_provider_api_key(&self, provider_id: &str) -> Result<()> {
         let name = provider_secret_name(provider_id)?;
-        let _guard = self.lock();
-        let mut payload = self.read_payload()?;
-        if payload.entries.remove(&name).is_none() {
-            return Ok(());
-        }
-        self.write_payload(&payload)
+        self.clear_named_entry(&name)
     }
 
     /// Whether a provider has a stored key, without decrypting or returning it.
     pub fn api_key_configured(&self, provider_id: &str) -> Result<bool> {
         let name = provider_secret_name(provider_id)?;
-        let _guard = self.lock();
-        Ok(self.read_payload()?.entries.contains_key(&name))
+        self.named_entry_configured(&name)
+    }
+
+    /// Return the configured DeepSeek Web Tools API key for in-process `fetch` calls only.
+    pub fn read_deepseek_web_tools_api_key(&self) -> Result<Option<String>> {
+        self.read_named_entry(WEB_TOOLS_DEEPSEEK_SECRET_NAME)
+    }
+
+    /// Save or replace the DeepSeek Web Tools API key without echoing it.
+    pub fn write_deepseek_web_tools_api_key(&self, value: &str) -> Result<()> {
+        self.write_named_entry(WEB_TOOLS_DEEPSEEK_SECRET_NAME.to_owned(), value)
+    }
+
+    /// Delete the DeepSeek Web Tools API key (idempotent when already absent).
+    pub fn clear_deepseek_web_tools_api_key(&self) -> Result<()> {
+        self.clear_named_entry(WEB_TOOLS_DEEPSEEK_SECRET_NAME)
+    }
+
+    /// Whether the DeepSeek Web Tools API key is present without decrypting it.
+    pub fn deepseek_web_tools_api_key_configured(&self) -> Result<bool> {
+        self.named_entry_configured(WEB_TOOLS_DEEPSEEK_SECRET_NAME)
     }
 
     /// Copy the legacy `llm_api_key` entry into a provider slot when it is absent.
@@ -198,6 +204,39 @@ impl SecretFile {
     // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
+
+    fn read_named_entry(&self, name: &str) -> Result<Option<String>> {
+        let _guard = self.lock();
+        let payload = self.read_payload()?;
+        match payload.entries.get(name) {
+            None => Ok(None),
+            Some(entry) => self.decode_entry(entry).map(Some),
+        }
+    }
+
+    fn write_named_entry(&self, name: String, value: &str) -> Result<()> {
+        validate_api_key(value)?;
+        let entry = self.encode_entry(value)?;
+
+        let _guard = self.lock();
+        let mut payload = self.read_payload()?;
+        payload.entries.insert(name, entry);
+        self.write_payload(&payload)
+    }
+
+    fn clear_named_entry(&self, name: &str) -> Result<()> {
+        let _guard = self.lock();
+        let mut payload = self.read_payload()?;
+        if payload.entries.remove(name).is_none() {
+            return Ok(());
+        }
+        self.write_payload(&payload)
+    }
+
+    fn named_entry_configured(&self, name: &str) -> Result<bool> {
+        let _guard = self.lock();
+        Ok(self.read_payload()?.entries.contains_key(name))
+    }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
         // A panicking test/thread must not poison the credential file for the

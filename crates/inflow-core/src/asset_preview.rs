@@ -120,6 +120,44 @@ pub fn best_asset_preview(assets: &[Asset]) -> Option<AssetPreviewMeta> {
     Some(asset_preview_from_asset(chosen))
 }
 
+/// Pick the best previewable asset for `primary_type`.
+///
+/// Captured webpages store their images first and `snapshot.html` last, so
+/// picking the first allowed image asset yields the cover thumbnail (and `None`
+/// when a webpage has no archived images, avoiding exposing `snapshot.html`).
+#[must_use]
+pub fn best_asset_preview_for_item(
+    primary_type: ItemType,
+    assets: &[Asset],
+) -> Option<AssetPreviewMeta> {
+    if primary_type == ItemType::Webpage {
+        let chosen = assets.iter().find(|asset| {
+            preview_kind_for_mime(asset.mime_type()) == "image"
+                && is_allowed_preview_mime(asset.mime_type())
+        })?;
+        return Some(asset_preview_from_asset(chosen));
+    }
+    best_asset_preview(assets)
+}
+
+/// Collect all previewable image assets attached to an item in capture order.
+#[must_use]
+pub fn media_assets_for_item(assets: &[Asset]) -> Option<Vec<AssetPreviewMeta>> {
+    let images: Vec<AssetPreviewMeta> = assets
+        .iter()
+        .filter(|asset| {
+            preview_kind_for_mime(asset.mime_type()) == "image"
+                && is_allowed_preview_mime(asset.mime_type())
+        })
+        .map(asset_preview_from_asset)
+        .collect();
+    if images.is_empty() {
+        None
+    } else {
+        Some(images)
+    }
+}
+
 /// Convert one persisted `item_snapshots` row into the desktop wire preview DTO.
 #[must_use]
 pub fn snapshot_preview_from_row(snapshot: &ItemSnapshot) -> SnapshotPreviewMeta {

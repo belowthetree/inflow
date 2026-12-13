@@ -61,6 +61,7 @@ const CHIP_STATUS_RANK: Record<ChipStatus, number> = {
 
 /** 类型徽标固定顺序；其余类型按字母排序。 */
 const JOB_TYPE_ORDER = [
+  "fetch_webpage",
   "parse_document",
   "analyze_folder",
   "embed_document",
@@ -69,6 +70,7 @@ const JOB_TYPE_ORDER = [
 
 /** 类型徽标短标签；未知类型原样显示 `type`。 */
 const JOB_TYPE_CHIP_LABELS: Record<string, string> = {
+  fetch_webpage: "抓取",
   parse_document: "解析",
   analyze_folder: "目录分析",
   embed_document: "嵌入",
@@ -82,6 +84,7 @@ const JOB_TYPE_CHIP_LABELS: Record<string, string> = {
 
 /** 无 itemTitle 时用类型中文名做组标题。 */
 const JOB_TYPE_LABELS: Record<string, string> = {
+  fetch_webpage: "抓取网页",
   parse_document: "解析文档",
   analyze_folder: "目录分析",
   embed_document: "嵌入文档",

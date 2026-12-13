@@ -49,6 +49,8 @@ export interface SearchResultFeedProps {
   bridge?: DesktopBridge;
   /** 所有结果卡「查看详情」按钮的回调；省略时回退到 `onSelectHit`。 */
   onOpenDetails?: (hit: HybridSearchHit) => void;
+  /** 点击父卡内自动提取的子网页链接条目时回调。 */
+  onOpenLinkedItem?: (itemId: string) => void;
   /** 文件夹卡展开匹配子项时回调（只应在展开时调用）；收起时不会调用。 */
   onFolderExpanded?: (hit: HybridSearchHit) => void;
   // 键盘导航（Tab 进入结果区、↑/↓ 切换游标）；全部可省略，省略时退化为原生焦点顺序。
@@ -152,6 +154,7 @@ export function SearchResultFeed({
   reanalyzeStates,
   bridge,
   onOpenDetails,
+  onOpenLinkedItem,
   onFolderExpanded,
   containerRef,
   activeHitId = null,
@@ -674,6 +677,7 @@ export function SearchResultFeed({
                   childrenRegionId={folderChildrenRegionId(hit.itemId)}
                   onToggleExpand={bridge ? handleToggleFolder : undefined}
                   onOpenDetails={onOpenDetails ?? onSelectHit}
+                  onOpenLinkedItem={onOpenLinkedItem}
                   onSelect={onSelectHit}
                   onFilterCategory={onFilterCategory}
                   onFilterTag={onFilterTag}

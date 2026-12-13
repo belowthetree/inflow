@@ -79,6 +79,7 @@ pub(super) fn handle_add_url(
         cloud_policy: parse_cloud_policy(args.cloud_policy.as_deref())?,
         source_app: args.source_app.clone(),
         metadata: None,
+        enqueue_fetch: false,
     })?;
     emit_capture(out, json, &captured.item, None);
     Ok(())

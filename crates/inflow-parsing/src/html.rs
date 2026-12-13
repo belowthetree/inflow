@@ -259,7 +259,7 @@ fn normalize_spaces(value: &str) -> String {
 ///
 /// Order: UTF-8 BOM, declared `<meta charset>`, UTF-8, GB18030, then a lossy
 /// UTF-8 decode with the `replacement used` flag set.
-fn decode_html(data: &[u8]) -> (String, String, bool) {
+pub(crate) fn decode_html(data: &[u8]) -> (String, String, bool) {
     if let Some(payload) = data.strip_prefix(UTF8_BOM) {
         let (text, had_errors) = UTF_8.decode_without_bom_handling(payload);
         return (text.into_owned(), "utf-8".to_owned(), had_errors);

@@ -17,6 +17,7 @@ export interface AgentRecommendSectionProps {
   restoringHistory: boolean;
   restoreError: string | null;
   onOpenItem: (itemId: string) => void;
+  onOpenUrl?: (itemId: string) => void;
   onFollowUp: (question: string) => void;
   onFillSearch: (query: string) => void;
   onRetryLast: () => void;
@@ -38,6 +39,7 @@ export function AgentRecommendSection({
   restoringHistory,
   restoreError,
   onOpenItem,
+  onOpenUrl,
   onFollowUp,
   onFillSearch,
   onRetryLast,
@@ -189,6 +191,7 @@ export function AgentRecommendSection({
                   runtime={runtime}
                   surface={surface}
                   onOpenItem={onOpenItem}
+                  onOpenUrl={onOpenUrl}
                   onRunFollowup={(followupQuery) => onFollowUp(followupQuery)}
                   onFillSearch={onFillSearch}
                   onReanalyze={onReanalyze}

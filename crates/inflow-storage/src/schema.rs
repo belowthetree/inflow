@@ -23,7 +23,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 11;
+pub const SCHEMA_VERSION: i32 = 12;
 
 /// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
 /// (matches `inflow-pipeline`'s `max_purpose_chars` option upper bound).
@@ -542,6 +542,30 @@ pub(crate) const WATCH_TARGETS_DDL: &str = "
         ON watch_targets(status, watch_mode);
     CREATE INDEX IF NOT EXISTS idx_watch_targets_path
         ON watch_targets(canonical_path);
+";
+
+/// Schema v12 table linking parent text notes to deduplicated child webpage items.
+pub(crate) const ITEM_LINKS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS item_links (
+        id TEXT PRIMARY KEY NOT NULL,
+        parent_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        child_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        url TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(parent_item_id) = 36),
+        CHECK (length(child_item_id) = 36),
+        CHECK (parent_item_id <> child_item_id),
+        CHECK (length(url) BETWEEN 1 AND 2048),
+        CHECK (ordinal >= 0)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_item_links_parent_url
+        ON item_links(parent_item_id, url);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_item_links_parent_ordinal
+        ON item_links(parent_item_id, ordinal);
+    CREATE INDEX IF NOT EXISTS idx_item_links_child
+        ON item_links(child_item_id);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -1267,7 +1291,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
         CHECK (index_generation IS NULL OR index_generation > 0),
         CHECK (embedding_generation IS NULL OR embedding_generation > 0),
         CHECK (
-            type NOT IN ('parse_document', 'analyze_folder', 'embed_document', 'process_pipeline')
+            type NOT IN ('parse_document', 'analyze_folder', 'fetch_webpage', 'embed_document', 'process_pipeline')
             OR (subject_type = 'item' AND item_id IS NOT NULL AND subject_id = item_id)
         ),
         CHECK (
@@ -1308,6 +1332,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     FOLDER_SNAPSHOTS_DDL,
     ITEM_SNAPSHOTS_DDL,
     WATCH_TARGETS_DDL,
+    ITEM_LINKS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1358,4 +1383,5 @@ pub const TABLES: &[&str] = &[
     "folder_entries",
     "item_snapshots",
     "watch_targets",
+    "item_links",
 ];

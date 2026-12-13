@@ -23,7 +23,8 @@ use inflow_storage::{repositories, vault};
 use serde_json::{json, Value};
 
 use crate::asset_preview::{
-    best_asset_preview, model_summary_from_snapshot, safe_source_label, snapshot_preview_from_row,
+    best_asset_preview_for_item, model_summary_from_snapshot, safe_source_label,
+    snapshot_preview_from_row,
 };
 use crate::folder::folder_card_summary_from_snapshot;
 
@@ -98,6 +99,14 @@ pub(crate) fn hydrate_verified_items(
         let sources_map = repositories::sources_for_items(conn, &active_ids)?;
         let assets_map = repositories::assets_for_items(conn, &active_ids)?;
         let secret_ids = vault::items_with_secret(conn, &active_ids)?;
+        let non_secret_ids: Vec<ItemId> = items
+            .iter()
+            .filter(|item| {
+                item.security_level() != SecurityLevel::Secret && !secret_ids.contains(&item.id())
+            })
+            .map(inflow_domain::models::Item::id)
+            .collect();
+        let mut linked_map = crate::webpage::hydrate_linked_webpages_map(conn, &non_secret_ids)?;
         let item_snaps =
             inflow_storage::snapshots::latest_primary_snapshots_for_items(conn, &active_ids)?;
 
@@ -118,10 +127,15 @@ pub(crate) fn hydrate_verified_items(
             });
             let source_location = safe_source_label(&item, sources);
             let assets = assets_map.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-            let asset_preview = best_asset_preview(assets);
+            let asset_preview = best_asset_preview_for_item(item.primary_type(), assets);
             let snapshot_preview = item_snaps.get(&id).map(snapshot_preview_from_row);
             let model_summary = item_snaps.get(&id).and_then(model_summary_from_snapshot);
             let has_secret = secret_ids.contains(&id);
+            let linked_webpages = if !has_secret && item.security_level() != SecurityLevel::Secret {
+                linked_map.remove(&id).filter(|list| !list.is_empty())
+            } else {
+                None
+            };
             let folder_summary = if item.primary_type() == ItemType::Folder
                 && !has_secret
                 && item.security_level() != SecurityLevel::Secret
@@ -152,6 +166,7 @@ pub(crate) fn hydrate_verified_items(
                     "snapshotPreview": snapshot_preview,
                     "modelSummary": model_summary,
                     "folderSummary": folder_summary,
+                    "linkedWebpages": linked_webpages,
                 }),
             );
         }

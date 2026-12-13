@@ -16,6 +16,7 @@ import {
   DEFAULT_PARSING_STATUS,
   DEFAULT_WATCH_RUNTIME_STATUS,
   DEFAULT_WATCH_SETTINGS,
+  DEFAULT_WEB_TOOLS_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
 } from "../bridge/types";
 
@@ -349,6 +350,34 @@ export function createBridgeStub(
         restartRequired: true,
       })),
     captureText: vi.fn<DesktopBridge["captureText"]>(),
+    captureUrl: vi
+      .fn<DesktopBridge["captureUrl"]>()
+      .mockImplementation(async (input) => ({
+        item: {
+          id: "url-item",
+          title: input.title ?? input.url,
+          primaryType: "webpage",
+          content: "",
+          tags: [],
+          source: {
+            kind: "url",
+            label: "example.com",
+            location: input.url,
+          },
+          securityLevel: input.securityLevel ?? "normal",
+          cloudPolicy:
+            input.cloudPolicy ??
+            (input.securityLevel === "private"
+              ? "local_only"
+              : "cloud_allowed"),
+          hasSecret: false,
+          saveMode: "inline",
+          createdAt: "2026-01-02T03:04:05.000Z",
+          updatedAt: "2026-01-02T03:04:05.000Z",
+          revision: 1,
+        },
+        jobId: input.enqueueFetch ? "job-fetch-1" : null,
+      })),
     captureFile: vi.fn<DesktopBridge["captureFile"]>(),
     captureSecret: vi
       .fn<DesktopBridge["captureSecret"]>()
@@ -671,6 +700,9 @@ export function createBridgeStub(
     revealItemInFileManager: vi
       .fn<DesktopBridge["revealItemInFileManager"]>()
       .mockResolvedValue(undefined),
+    openItemUrl: vi
+      .fn<DesktopBridge["openItemUrl"]>()
+      .mockResolvedValue(undefined),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
     hideQuickSearch: vi
       .fn<DesktopBridge["hideQuickSearch"]>()
@@ -763,6 +795,28 @@ export function createBridgeStub(
         cloudPlaceholdersSkipped: 0,
         deferredByPower: 0,
       }),
+    getWebToolsSettings: vi
+      .fn<DesktopBridge["getWebToolsSettings"]>()
+      .mockResolvedValue({ ...DEFAULT_WEB_TOOLS_SETTINGS }),
+    updateWebToolsSettings: vi
+      .fn<DesktopBridge["updateWebToolsSettings"]>()
+      .mockImplementation(async (input) => ({
+        enabled:
+          input.enabled ??
+          (input.apiKey ? true : DEFAULT_WEB_TOOLS_SETTINGS.enabled),
+        deepseekBaseUrl:
+          input.deepseekBaseUrl?.trim() ||
+          DEFAULT_WEB_TOOLS_SETTINGS.deepseekBaseUrl,
+        apiKeyConfigured: Boolean(input.apiKey) && !input.clearApiKey,
+      })),
+    testWebTools: vi.fn<DesktopBridge["testWebTools"]>().mockResolvedValue({
+      ok: true,
+      endpoint: "https://api.deepseek.com/v1/tools/fetch",
+      testedUrl: "https://example.com",
+      fetchedTitle: "Example Domain",
+      contentChars: 512,
+      latencyMs: 24,
+    }),
   };
   return { ...defaults, ...overrides };
 }

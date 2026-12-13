@@ -6,12 +6,17 @@ import type { ItemFormat } from "./ItemFormat";
 import type { ItemSource } from "./ItemSource";
 import type { ItemType } from "./ItemType";
 import type { ItemWatchStatus } from "./ItemWatchStatus";
+import type { LinkedWebpageSummary } from "./LinkedWebpageSummary";
 import type { Model3dSummary } from "./Model3dSummary";
 import type { SecurityLevel } from "./SecurityLevel";
 import type { SnapshotPreviewMeta } from "./SnapshotPreviewMeta";
 import type { StorageMode } from "./StorageMode";
 
-export type LibraryItem = { id: string, title: string, primaryType: ItemType, content: string, tags: Array<string>, category?: string, format?: ItemFormat, source: ItemSource, securityLevel: SecurityLevel, 
+export type LibraryItem = { id: string, title: string, primaryType: ItemType, content: string, 
+/**
+ * Optional concise summary (populated by folder synthesis, webpage meta/LLM, or semantic classification).
+ */
+summary?: string, tags: Array<string>, category?: string, format?: ItemFormat, source: ItemSource, securityLevel: SecurityLevel, 
 /**
  * Whether the item may be sent to a remote model.
  */
@@ -25,6 +30,10 @@ hasSecret: boolean, saveMode: StorageMode,
  * Controlled preview descriptor for the item's primary local asset, when present.
  */
 assetPreview?: AssetPreviewMeta, 
+/**
+ * All previewable image assets attached to the item (used e.g. for webpage image galleries).
+ */
+mediaAssets?: Array<AssetPreviewMeta>, 
 /**
  * Primary visual snapshot generated during parsing (e.g. rendered 3D model preview).
  */
@@ -44,7 +53,11 @@ folderSummary?: FolderCardSummary,
 /**
  * External file/folder watch status attached to watched or watchable items.
  */
-watchStatus?: ItemWatchStatus, createdAt: string, updatedAt: string, revision: number, 
+watchStatus?: ItemWatchStatus, 
+/**
+ * Deduplicated child webpages extracted from inline prose or Markdown links.
+ */
+linkedWebpages?: Array<LinkedWebpageSummary>, createdAt: string, updatedAt: string, revision: number, 
 /**
  * Soft-deletion timestamp; only populated by `include_deleted` reads.
  */

@@ -556,4 +556,73 @@
   padding-top: 14px;
 }
 
+/* ---------- 设置 → 联网工具分区 ---------- */
+
+.web-tools-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.web-tools-divider {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.web-tools-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.web-tools-key-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.web-tools-key-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.web-tools-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.web-tools-test-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.web-tools-test-result {
+  padding: 10px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.web-tools-paused-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--amber-line);
+  border-radius: 10px;
+  background: var(--amber-bg);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 

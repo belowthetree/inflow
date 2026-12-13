@@ -57,6 +57,7 @@ pub mod pptx;
 pub mod registry;
 pub mod settings;
 pub mod text;
+pub mod webpage;
 pub mod windows_ocr;
 pub mod xlsx;
 

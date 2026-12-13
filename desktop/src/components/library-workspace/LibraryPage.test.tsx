@@ -100,6 +100,10 @@ function makeLibrary(
       item: makeItem("captured-item", input.title ?? "新条目"),
       jobId: null,
     })),
+    captureUrl: vi.fn(async (input: { url: string; title?: string }) => ({
+      item: makeItem("captured-url", input.title ?? input.url),
+      jobId: null,
+    })),
     captureSecret: vi
       .fn<LibraryPageLibrary["captureSecret"]>()
       .mockImplementation(async (input) => ({

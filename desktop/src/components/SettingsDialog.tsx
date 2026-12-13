@@ -25,13 +25,13 @@ import type {
 } from "../hooks/usePipelineSettings";
 import type { ProviderStorageState } from "../hooks/useProviderStorageSettings";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
-import { ModelProvidersPanel } from "./ModelProvidersPanel";
 import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
 import { DataEngineSettingsSection } from "./settings/DataEngineSettingsSection";
 import type { DataEngineSubSection } from "./settings/DataEngineSettingsSection";
 import { GeneralSettingsSection } from "./settings/GeneralSettingsSection";
 import { IconSettingsSection } from "./settings/IconSettingsSection";
 import { MemorySettingsSection } from "./settings/MemorySettingsSection";
+import { ModelWebToolsSettingsSection } from "./settings/ModelWebToolsSettingsSection";
 import { QuickSearchSettingsSection } from "./settings/QuickSearchSettingsSection";
 import { WatchSettingsSection } from "./settings/WatchSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
@@ -124,7 +124,7 @@ export type SettingsSection =
   | "icon";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
-  { id: "model", label: "模型提供商", description: "连接方式与密钥" },
+  { id: "model", label: "模型与联网", description: "提供商、密钥与抓取" },
   { id: "data_engine", label: "数据与引擎", description: "存储、解析与向量" },
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
   { id: "watch", label: "监控与节能", description: "外部变动与电源策略" },
@@ -277,27 +277,14 @@ export function SettingsDialog({
             ) : null}
 
             <div className="settings-content">
-              {section === "model" ? (
-                <div
-                  id="settings-panel-model"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-model"
-                  className="settings-panel"
-                >
-                  <ModelProvidersPanel
-                    settings={models.settings}
-                    loading={models.providerState === "loading"}
-                    error={models.providerError}
-                    saving={models.savingModel}
-                    onSave={models.onSaveProviders}
-                    onSaveKey={models.onSaveProviderKey}
-                    onListModels={models.onListModels}
-                    onTestModel={models.onTestModel}
-                    onRefresh={onRefresh}
-                    onClose={onClose}
-                  />
-                </div>
-              ) : null}
+              <ModelWebToolsSettingsSection
+                active={section === "model"}
+                models={models}
+                bridge={bridge}
+                mock={mock}
+                onRefresh={onRefresh}
+                onClose={onClose}
+              />
 
               <DataEngineSettingsSection
                 active={section === "data_engine"}
