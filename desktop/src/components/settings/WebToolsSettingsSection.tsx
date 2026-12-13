@@ -355,9 +355,11 @@ export function WebToolsSettingsSection({
             <div className="web-tools-test-row">
               <input
                 id="web-tools-test-url"
-                type="url"
+                type="text"
+                inputMode="url"
+                spellCheck={false}
                 data-testid="web-tools-test-url"
-                placeholder="https://example.com"
+                placeholder="example.com 或 https://example.com"
                 value={testUrlDraft}
                 disabled={busy}
                 onChange={(event) => setTestUrlDraft(event.target.value)}

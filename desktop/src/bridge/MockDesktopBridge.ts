@@ -1,6 +1,10 @@
 import { DesktopBridgeError } from "./DesktopBridge";
 import type { DesktopBridge } from "./DesktopBridge";
-import { extractTextLinks, safeHostname } from "../lib/textLinks";
+import {
+  extractTextLinks,
+  normalizeLooseHttpUrl,
+  safeHostname,
+} from "../lib/textLinks";
 import type {
   AgentAskInput,
   AgentAskResult,
@@ -1552,7 +1556,7 @@ export class MockDesktopBridge implements DesktopBridge {
     return { item: cloneItem(item), jobId: null };
   }
 
-  /** 浏览器预览收入网页链接：校验 HTTP(S) URL 与策略并在内存生成网页条目。 */
+  /** 浏览器预览收入网页链接：兼容无协议前缀链接并校验 HTTP(S) URL 与策略，在内存生成网页条目。 */
   async captureUrl(input: CaptureUrlInput): Promise<CaptureUrlResult> {
     await this.wait();
 
@@ -1560,9 +1564,16 @@ export class MockDesktopBridge implements DesktopBridge {
     if (!rawUrl) {
       throw new DesktopBridgeError("网页链接不能为空。", "invalid_url");
     }
+    const normalizedLoose = normalizeLooseHttpUrl(rawUrl);
+    if (!normalizedLoose) {
+      throw new DesktopBridgeError(
+        "请输入有效的 HTTP(S) 网页链接。",
+        "invalid_url",
+      );
+    }
     let parsed: URL;
     try {
-      parsed = new URL(rawUrl);
+      parsed = new URL(normalizedLoose);
     } catch {
       throw new DesktopBridgeError(
         "请输入有效的 HTTP(S) 网页链接。",
@@ -1922,17 +1933,71 @@ export class MockDesktopBridge implements DesktopBridge {
    */
   async reanalyzeItem(itemId: string): Promise<ReanalyzeItemResult> {
     await this.wait();
-    const item = this.items.find((entry) => entry.id === itemId);
-    if (!item) {
+    const index = this.items.findIndex((entry) => entry.id === itemId);
+    if (index < 0) {
       throw new DesktopBridgeError(
         "条目不存在或已被删除。",
         "item_not_found",
       );
     }
+    const item = this.items[index];
     const isFolder =
       item.primaryType === "folder" || item.source.kind === "folder";
     const isWebpage =
       item.primaryType === "webpage" || item.source.kind === "url";
+    if (
+      !isFolder &&
+      !isWebpage &&
+      !item.hasSecret &&
+      item.primaryType === "note" &&
+      item.saveMode === "inline"
+    ) {
+      const extracted = extractTextLinks(item.content);
+      if (extracted.onlySingleLink && extracted.urls.length === 1) {
+        const url = extracted.urls[0];
+        let host = safeHostname(url);
+        let defaultTitle = host;
+        try {
+          const parsed = new URL(url);
+          host = parsed.hostname;
+          defaultTitle =
+            parsed.pathname && parsed.pathname !== "/"
+              ? `${parsed.hostname}${parsed.pathname}`
+              : parsed.hostname;
+        } catch {
+          // 保留 safeHostname 兜底
+        }
+        const trimmedContent = item.content.trim();
+        const keepCustomTitle =
+          item.title !== trimmedContent &&
+          item.title !== url &&
+          item.title !== defaultTitle &&
+          item.title !== "未命名笔记";
+        const { linkedWebpages: _cleared, ...base } = item;
+        const promoted: LibraryItem = {
+          ...base,
+          primaryType: "webpage",
+          format: "html",
+          title: keepCustomTitle ? item.title : defaultTitle,
+          summary: `${host} 网页摘要（预览模式）`,
+          category: "参考",
+          tags: [],
+          source: {
+            kind: "url",
+            label: host,
+            location: url,
+          },
+          updatedAt: this.now().toISOString(),
+        };
+        this.items[index] = promoted;
+        return {
+          item: cloneItem(promoted),
+          jobId: this.nextId(),
+          jobType: "fetch_webpage",
+          alreadyActive: false,
+        };
+      }
+    }
     const jobType = isFolder
       ? "analyze_folder"
       : isWebpage
@@ -3306,7 +3371,17 @@ export class MockDesktopBridge implements DesktopBridge {
       : base.endsWith("/v1")
         ? `${base}/tools/fetch`
         : `${base}/v1/tools/fetch`;
-    const testedUrl = input.testUrl?.trim() || "https://example.com";
+    const rawTestUrl = input.testUrl?.trim();
+    const testedUrl = rawTestUrl
+      ? normalizeLooseHttpUrl(rawTestUrl)
+      : "https://example.com";
+    if (!testedUrl) {
+      throw new DesktopBridgeError(
+        "请输入有效的 HTTP(S) 网页链接。",
+        "invalid_url",
+        { field: "url" },
+      );
+    }
     return {
       ok: true,
       endpoint,

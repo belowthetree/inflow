@@ -151,7 +151,8 @@ export function App({ bridge }: AppProps) {
   });
 
   const itemReanalyze = useItemReanalyze(bridge, {
-    onReanalyzed: () => {
+    onReanalyzed: (result) => {
+      library.applyUpdatedItem(result.item);
       jobs.refresh();
     },
   });

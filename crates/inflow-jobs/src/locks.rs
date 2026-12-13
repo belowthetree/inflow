@@ -86,8 +86,27 @@ impl ProcessLock {
         now: DateTime<Utc>,
         lease_seconds: u32,
     ) -> Result<Self> {
+        Self::acquire_reclaiming_owner(db, name, owner_id, None, now, lease_seconds)
+    }
+
+    /// Claim (or renew) the named lock, additionally taking over an unexpired row
+    /// when `reclaim_dead_owner_id` matches the stored owner UUID (verified dead
+    /// via an OS-level exclusive lock).
+    ///
+    /// Fences the previous owner by incrementing `fencing_token`. Any other live
+    /// owner whose `owner_id` differs from `reclaim_dead_owner_id` still blocks
+    /// with `job_state_error`.
+    pub fn acquire_reclaiming_owner(
+        db: Arc<Db>,
+        name: &str,
+        owner_id: &str,
+        reclaim_dead_owner_id: Option<&str>,
+        now: DateTime<Utc>,
+        lease_seconds: u32,
+    ) -> Result<Self> {
         let name = checked_name(name)?;
         let owner_id = checked_owner(owner_id)?;
+        let reclaim_dead_owner = reclaim_dead_owner_id.map(checked_owner).transpose()?;
         let lease_seconds = checked_lease(lease_seconds)?;
         let now = micros(now);
         let candidate_expiry = add_seconds(now, i64::from(lease_seconds))?;
@@ -114,22 +133,25 @@ impl ProcessLock {
                     }
                     return Ok((existing.fencing_token, existing.acquired_at, expires_at));
                 }
-                if existing.expires_at <= now {
-                    // Expired row owned by someone else: take over with fencing.
+                let matches_dead_owner =
+                    reclaim_dead_owner.as_deref() == Some(existing.owner_id.as_str());
+                if existing.expires_at <= now || matches_dead_owner {
+                    // Expired row or OS-verified dead previous owner: take over with fencing.
                     let changed = tx
                         .execute(
                             "UPDATE locks
                              SET owner_id = ?1, fencing_token = fencing_token + 1,
                                  acquired_at = ?2, expires_at = ?3
-                             WHERE name = ?4 AND expires_at <= ?2",
+                             WHERE name = ?4 AND (expires_at <= ?2 OR (?5 IS NOT NULL AND owner_id = ?5))",
                             params![
                                 owner_id,
                                 ts_to_micros(now),
                                 ts_to_micros(candidate_expiry),
-                                name
+                                name,
+                                reclaim_dead_owner.as_deref(),
                             ],
                         )
-                        .map_err(|error| storage("failed to take over an expired lock", error))?;
+                        .map_err(|error| storage("failed to take over a stale or expired lock", error))?;
                     if changed == 0 {
                         return Err(held_by_other(&name));
                     }

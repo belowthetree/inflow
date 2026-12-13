@@ -76,7 +76,7 @@ use inflow_domain::limits;
 use inflow_domain::models::{Asset, Document, Item, ItemDetail, JsonMap, Revision, Source};
 use inflow_domain::retrieval::SearchFilters;
 use inflow_domain::validate::{
-    derive_title, normalize_http_url, normalize_mime_type, normalize_title, utc_now,
+    derive_title, normalize_http_url, normalize_mime_type, normalize_title, parse_uuid, utc_now,
 };
 use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_jobs::models::{Job, JobListQuery};
@@ -84,7 +84,7 @@ use inflow_jobs::queue::{JobQueue, DEFAULT_LEASE_SECONDS};
 use inflow_jobs::repository as job_repo;
 use inflow_jobs::worker::{
     HandlerRegistry, JobExecutionHook, JobFailure, JobHandler, JobResult, Worker, WorkerPool,
-    WorkerPoolConfig, WorkerWakeup,
+    WorkerPoolConfig, WorkerWakeup, WORKER_LOCK_NAME,
 };
 use inflow_memory::{
     MemoryBootstrapHandler, MemoryCleanupHandler, MemoryRebuildHandler, MemoryService,
@@ -195,6 +195,96 @@ fn worker_job_types() -> Vec<JobType> {
         .collect()
 }
 
+struct RunningWorker {
+    // Declare `pool` before `file_lock` so Drop stops worker threads and deletes
+    // the SQLite `locks` row before releasing the OS-level exclusive file handle.
+    pool: WorkerPool,
+    file_lock: Option<WorkerFileLock>,
+}
+
+struct WorkerFileLock {
+    #[cfg(windows)]
+    file: std::fs::File,
+    prev_owner_id: Option<String>,
+}
+
+impl WorkerFileLock {
+    #[cfg(windows)]
+    fn acquire(tmp_dir: &Path) -> Result<Option<Self>> {
+        use std::fs::{self, OpenOptions};
+        use std::io::{Seek, SeekFrom};
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let _ = fs::create_dir_all(tmp_dir);
+        let lock_path = tmp_dir.join("jobs.worker.lock");
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&lock_path)
+        {
+            Ok(file) => file,
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+                return Err(IwError::new(
+                    ErrorCode::JobStateError,
+                    "process lock is already held by another owner",
+                )
+                .with_detail("name", WORKER_LOCK_NAME)
+                .with_detail("reason", "already_running"));
+            }
+            Err(_) => return Ok(None),
+        };
+
+        let mut raw = String::new();
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = (&file).take(128).read_to_string(&mut raw);
+        let prev_owner_id = raw
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(|value| parse_uuid(value, "owner_id").ok())
+            .map(|uuid| uuid.to_string());
+
+        Ok(Some(Self {
+            file,
+            prev_owner_id,
+        }))
+    }
+
+    #[cfg(not(windows))]
+    fn acquire(_tmp_dir: &Path) -> Result<Option<Self>> {
+        Ok(None)
+    }
+
+    #[cfg(windows)]
+    fn record_owner(&mut self, owner_id: &str) {
+        use std::io::{Seek, SeekFrom, Write};
+
+        if self.file.seek(SeekFrom::Start(0)).is_ok() && self.file.set_len(0).is_ok() {
+            let _ = self.file.write_all(owner_id.as_bytes());
+            let _ = self.file.flush();
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn record_owner(&mut self, _owner_id: &str) {}
+
+    #[cfg(windows)]
+    fn clear(&mut self) {
+        use std::io::{Seek, SeekFrom, Write};
+
+        if self.file.seek(SeekFrom::Start(0)).is_ok() && self.file.set_len(0).is_ok() {
+            let _ = self.file.flush();
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn clear(&mut self) {}
+}
+
 /// The use-case facade over `inflow-storage`.
 ///
 /// The fields stay private: the only way to change data is through the use-case
@@ -232,7 +322,7 @@ pub struct IwCore {
     /// callers that use the explicit [`IwCore::process_jobs`] pass, and after a
     /// graceful [`IwCore::stop_worker`]. Declared **after** `agent` and `watcher`
     /// so the fallback drop order stops agent runs and watcher before joining workers.
-    worker: Mutex<Option<WorkerPool>>,
+    worker: Mutex<Option<RunningWorker>>,
 }
 
 impl IwCore {
@@ -521,13 +611,15 @@ impl IwCore {
 
     /// Desktop text capture with automatic URL/child-link detection.
     ///
-    /// - A single standalone HTTP(S) URL (`"https://..."` or `"<https://...>"`)
-    ///   with only surrounding whitespace automatically promotes to a `webpage`
-    ///   item and enqueues `fetch_webpage`.
-    /// - Prose or Markdown containing one or more links (or 2+ distinct URLs)
-    ///   stays a parent `note`, persists deduplicated child `webpage` rows in
-    ///   `item_links`, enqueues `fetch_webpage` for newly created children, and
-    ///   hydrates `item.linked_webpages`.
+    /// - A single standalone HTTP(S) URL (explicit `https://...` / `<https://...>`
+    ///   or a schemeless domain such as `example.com/path`) with only surrounding
+    ///   whitespace automatically promotes to a `webpage` item and enqueues
+    ///   `fetch_webpage`.
+    /// - Prose, Markdown, or messages containing two or more links stay a parent
+    ///   `note`, persist deduplicated child `webpage` rows in `item_links` for up
+    ///   to the first [`inflow_parsing::webpage::MAX_TEXT_EXTRACTED_LINKS`] (3)
+    ///   unique links, enqueue `fetch_webpage` for newly created children, and
+    ///   hydrate `item.linked_webpages`.
     /// - CLI/MCP [`IwCore::capture_text`] stays completely offline and unchanged.
     pub fn desktop_capture_text(&self, input: CaptureTextInput) -> Result<CaptureTextResult> {
         validate_capture_text(&input.text)?;
@@ -999,8 +1091,10 @@ impl IwCore {
         })
     }
 
-    /// Desktop URL capture: records the webpage item and enqueues `fetch_webpage`.
+    /// Desktop URL capture: normalizes schemeless domains to `https://`,
+    /// records the webpage item and enqueues `fetch_webpage`.
     pub fn desktop_capture_url(&self, mut input: CaptureUrlInput) -> Result<CaptureUrlResult> {
+        input.url = inflow_parsing::webpage::normalize_loose_http_url(&input.url)?;
         input.enqueue_fetch = true;
         self.capture_url(input)
     }
@@ -1313,6 +1407,10 @@ impl IwCore {
                 "the background worker is already running",
             ));
         }
+        let mut file_lock = WorkerFileLock::acquire(self.paths.tmp())?;
+        let dead_owner_id = file_lock
+            .as_ref()
+            .and_then(|lock| lock.prev_owner_id.clone());
         let source = self.worker_handlers();
         let mut handlers = HandlerRegistry::new();
         for job_type in worker_job_types() {
@@ -1326,7 +1424,10 @@ impl IwCore {
         let mut pool = WorkerPool::new(JobQueue::new(Arc::clone(&self.db)), handlers, config)?
             .with_wakeup(self.worker_wakeup.clone())
             .with_hook(Arc::clone(&self.watch_hook) as Arc<dyn JobExecutionHook>);
-        pool.start()?;
+        pool.start_reclaiming_owner(dead_owner_id.as_deref())?;
+        if let Some(ref mut lock) = file_lock {
+            lock.record_owner(pool.owner_id());
+        }
 
         let power_monitor: Arc<dyn PowerMonitor> = Arc::new(SystemPowerMonitor::new());
         let watch_service = match WatchService::start(
@@ -1341,11 +1442,15 @@ impl IwCore {
             Err(error) => {
                 self.watch_hook.detach_watch_sender();
                 let _ = pool.stop();
+                if let Some(ref mut lock) = file_lock {
+                    lock.clear();
+                }
+                drop(file_lock);
                 return Err(error);
             }
         };
         *self.lock_watcher() = Some(watch_service);
-        *guard = Some(pool);
+        *guard = Some(RunningWorker { pool, file_lock });
         Ok(())
     }
 
@@ -1363,7 +1468,13 @@ impl IwCore {
         }
         let mut guard = self.lock_worker();
         match guard.take() {
-            Some(mut pool) => pool.stop(),
+            Some(mut running) => {
+                let result = running.pool.stop();
+                if let Some(ref mut lock) = running.file_lock {
+                    lock.clear();
+                }
+                result
+            }
             None => Ok(()),
         }
     }
@@ -1373,7 +1484,7 @@ impl IwCore {
     pub fn is_worker_running(&self) -> bool {
         self.lock_worker()
             .as_ref()
-            .is_some_and(WorkerPool::is_running)
+            .is_some_and(|running| running.pool.is_running())
     }
 
     /// Load the persisted external watch & power-saving settings.
@@ -1576,7 +1687,7 @@ impl IwCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn lock_worker(&self) -> std::sync::MutexGuard<'_, Option<WorkerPool>> {
+    fn lock_worker(&self) -> std::sync::MutexGuard<'_, Option<RunningWorker>> {
         self.worker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2074,6 +2185,10 @@ impl IwCore {
     ///   pipeline.
     /// * Inline text, URL and password-description items enqueue fresh
     ///   `embed_document` (when a document exists) and `process_pipeline` jobs.
+    ///   When an inline non-secret `note` contains only one standalone HTTP(S)
+    ///   link, it is promoted in-place to `webpage` (without creating a
+    ///   duplicate child item or leaving the original note behind) and
+    ///   enqueues `fetch_webpage` instead.
     ///
     /// When an active (`queued` / `running` / `retry_wait`) primary job already
     /// exists for the item, it is reused and returned with `already_active =
@@ -2204,6 +2319,74 @@ impl IwCore {
                     now,
                 )?;
                 return Ok((enqueued.job.id().to_string(), JobType::ParseDocument, false));
+            }
+
+            let is_inline_note = item.primary_type() == ItemType::Note
+                && sources
+                    .iter()
+                    .all(|source| !matches!(source.kind(), SourceKind::Folder | SourceKind::Url))
+                && assets
+                    .iter()
+                    .all(|asset| asset.storage_mode() == StorageMode::Inline)
+                && vault::items_with_secret(tx, &[item_id])?.is_empty();
+            if is_inline_note {
+                if let Some(latest_doc) = documents.iter().max_by_key(|doc| doc.revision()) {
+                    let raw_text = latest_doc.canonical_text();
+                    let extracted = inflow_parsing::webpage::extract_text_links(raw_text);
+                    if extracted.only_single_link && extracted.urls.len() == 1 {
+                        let url = &extracted.urls[0];
+                        let default_title = url_title(url);
+                        let derived = derive_title(raw_text, UNTITLED_NOTE);
+                        let trimmed_raw = raw_text.trim();
+                        let keep_user_title = item.title() != derived
+                            && item.title() != trimmed_raw
+                            && item.title() != url
+                            && item.title() != default_title;
+                        let next_title = if keep_user_title {
+                            item.title().to_owned()
+                        } else {
+                            default_title
+                        };
+                        let source_app = sources
+                            .first()
+                            .and_then(|source| source.source_app())
+                            .map(str::to_owned);
+                        let url_source = Source::from_parts(
+                            SourceId::new_v7(),
+                            item_id,
+                            SourceKind::Url,
+                            url,
+                            now,
+                            source_app.as_deref(),
+                            JsonMap::new(),
+                        )?;
+                        repositories::promote_item_to_webpage(
+                            tx,
+                            item_id,
+                            &next_title,
+                            &url_source,
+                            now,
+                        )?;
+                        if let Some(existing_id) = active_job_of(JobType::FetchWebpage)? {
+                            return Ok((existing_id, JobType::FetchWebpage, true));
+                        }
+                        let key = format!(
+                            "{}{item_id}:r{revision}:{}",
+                            crate::webpage::REANALYZE_WEBPAGE_KEY_PREFIX,
+                            uuid::Uuid::now_v7()
+                        );
+                        let enqueued = JobQueue::enqueue_in(
+                            tx,
+                            item_id,
+                            JobType::FetchWebpage,
+                            0,
+                            limits::DEFAULT_MAX_ATTEMPTS,
+                            Some(&key),
+                            now,
+                        )?;
+                        return Ok((enqueued.job.id().to_string(), JobType::FetchWebpage, false));
+                    }
+                }
             }
 
             if let Some(existing_id) = active_job_of(JobType::ProcessPipeline)? {

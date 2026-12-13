@@ -350,7 +350,10 @@ try {
     $appProcess = Start-Process -FilePath $exePath -WorkingDirectory $srcTauriDir -NoNewWindow -PassThru
     $appProcess.WaitForExit()
     $exitCode = $appProcess.ExitCode
-    if ($exitCode -ne 0) {
+    if ($exitCode -eq 2) {
+        Write-Host '[提示] 信息流已在后台运行（请检查右下角系统托盘），本次启动已取消。'
+    }
+    elseif ($exitCode -ne 0) {
         Write-Host ('[错误] 桌面应用异常退出，退出码 {0}；请检查上方应用输出。' -f $exitCode)
     }
 }

@@ -986,3 +986,339 @@ fn deepseek_web_tools_settings_fetch_fallback_and_privacy_boundary() {
         .expect("fallback item exists");
     assert_eq!(fallback_item.title, "Builtin Fallback Title");
 }
+
+#[test]
+fn desktop_capture_text_handles_schemeless_urls_multi_link_and_three_link_cap() {
+    let hit_counts: Vec<Arc<AtomicUsize>> = (0..5).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+    let srv_counts: Vec<Arc<AtomicUsize>> = hit_counts.iter().map(Arc::clone).collect();
+
+    let server = TestHttpServer::start_full(move |method, path, _auth, body| {
+        if method == "POST" && path == "/mockds/v1/tools/fetch" {
+            let payload: serde_json::Value =
+                serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+            let requested = payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = serde_json::json!({
+                "title": "DeepSeek 测试无前缀标题",
+                "content": format!("Fetched {requested}")
+            });
+            return (
+                200,
+                vec![("Content-Type", "application/json".to_owned())],
+                serde_json::to_vec(&resp).expect("serialize mockds"),
+            );
+        }
+
+        if let Some(rest) = path.strip_prefix("/cap/") {
+            if let Some(idx) = rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
+                if let Some(counter) = srv_counts.get(idx) {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let html = format!(
+                        "<!doctype html><html><head><title>子页{idx}</title></head><body><article><p>第 {idx} 个链接的正文内容，用于验证前三链接抓取限制与后台入库流程。</p></article></body></html>"
+                    );
+                    return (
+                        200,
+                        vec![("Content-Type", "text/html; charset=utf-8".to_owned())],
+                        html.into_bytes(),
+                    );
+                }
+            }
+        }
+        (404, vec![], b"missing".to_vec())
+    });
+
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path()))
+        .expect("open core")
+        .with_webpage_transport(Arc::new(ReqwestWebpageTransport::allowing_private_ips()));
+
+    let text_input = |text: String| CaptureTextInput {
+        text,
+        title: None,
+        item_type: None,
+        security_level: None,
+        cloud_policy: None,
+        source_app: None,
+        metadata: None,
+    };
+
+    // 1. Single schemeless URL promotes to webpage with https:// normalized and enqueues fetch_webpage.
+    let single_bare = core
+        .desktop_capture_text(text_input(
+            "  baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1  ".to_owned(),
+        ))
+        .expect("capture single schemeless link");
+    assert_eq!(single_bare.item.primary_type, ItemType::Webpage);
+    assert_eq!(
+        single_bare.item.source.location.as_deref(),
+        Some("https://baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1")
+    );
+    assert!(single_bare.item.linked_webpages.is_none());
+    let single_job_id = single_bare.job_id.expect("fetch_webpage job id");
+    assert_eq!(
+        core.get_job(&single_job_id).expect("job")["type"],
+        "fetch_webpage"
+    );
+
+    // 2. Multiple pure links (even without prose or when the same link appears twice) stay a text Note.
+    let multi_bare = core
+        .desktop_capture_text(text_input("example.com/a\nexample.org/b".to_owned()))
+        .expect("capture multi pure links as text note");
+    assert_eq!(multi_bare.item.primary_type, ItemType::Note);
+    assert_eq!(multi_bare.item.content, "example.com/a\nexample.org/b");
+    let multi_links = multi_bare
+        .item
+        .linked_webpages
+        .as_ref()
+        .expect("linked_webpages for multi-link note");
+    assert_eq!(
+        multi_links
+            .iter()
+            .map(|l| l.url.as_str())
+            .collect::<Vec<_>>(),
+        vec!["https://example.com/a", "https://example.org/b"]
+    );
+
+    let dup_note = core
+        .desktop_capture_text(text_input(
+            "dup.example.com https://dup.example.com".to_owned(),
+        ))
+        .expect("capture duplicated link as text note");
+    assert_eq!(dup_note.item.primary_type, ItemType::Note);
+    assert_eq!(
+        dup_note
+            .item
+            .linked_webpages
+            .as_ref()
+            .expect("dedup child link")
+            .iter()
+            .map(|l| l.url.as_str())
+            .collect::<Vec<_>>(),
+        vec!["https://dup.example.com"]
+    );
+
+    // Clear queue items above before testing exact fetch hit counts on the 5-link cap note.
+    // Re-open a fresh DB or just test in a second TempDataDir so unmockable external URLs aren't fetched.
+    drop(core);
+
+    let cap_dir = TempDataDir::new();
+    let cap_core = IwCore::open(Some(cap_dir.path()))
+        .expect("open cap core")
+        .with_webpage_transport(Arc::new(ReqwestWebpageTransport::allowing_private_ips()));
+
+    // 3. Note with 5 distinct URLs (plus a duplicate of #1) captures and fetches ONLY the first 3.
+    let u1 = server.url("/cap/1");
+    let u2 = server.url("/cap/2");
+    let u3 = server.url("/cap/3");
+    let u4 = server.url("/cap/4");
+    let u5 = server.url("/cap/5");
+    let five_links_note = cap_core
+        .desktop_capture_text(text_input(format!(
+            "收集参考：{u1}\n{u2}\n{u3}\n{u4}\n{u5}\n重复 {u1}"
+        )))
+        .expect("capture five links note");
+    assert_eq!(five_links_note.item.primary_type, ItemType::Note);
+    let capped_links = five_links_note
+        .item
+        .linked_webpages
+        .as_ref()
+        .expect("capped linked_webpages");
+    assert_eq!(
+        capped_links
+            .iter()
+            .map(|l| l.url.as_str())
+            .collect::<Vec<_>>(),
+        vec![u1.as_str(), u2.as_str(), u3.as_str()]
+    );
+
+    cap_core
+        .process_jobs(32)
+        .expect("process capped child fetches");
+    assert_eq!(hit_counts[0].load(Ordering::SeqCst), 1);
+    assert_eq!(hit_counts[1].load(Ordering::SeqCst), 1);
+    assert_eq!(hit_counts[2].load(Ordering::SeqCst), 1);
+    assert_eq!(
+        hit_counts[3].load(Ordering::SeqCst),
+        0,
+        "4th link must not be fetched"
+    );
+    assert_eq!(
+        hit_counts[4].load(Ordering::SeqCst),
+        0,
+        "5th link must not be fetched"
+    );
+
+    // 4. desktop_capture_url normalizes schemeless URLs while rejecting invalid/filename inputs.
+    let direct_bare = cap_core
+        .desktop_capture_url(CaptureUrlInput {
+            url: "example.com/desktop-capture".to_owned(),
+            ..CaptureUrlInput::default()
+        })
+        .expect("desktop_capture_url accepts schemeless domain");
+    assert_eq!(
+        direct_bare.item.source.location.as_deref(),
+        Some("https://example.com/desktop-capture")
+    );
+    for invalid in ["main.rs", "ftp://example.com", "alice@example.com"] {
+        let err = cap_core
+            .desktop_capture_url(CaptureUrlInput {
+                url: invalid.to_owned(),
+                ..CaptureUrlInput::default()
+            })
+            .expect_err("invalid url rejected");
+        assert_eq!(err.code(), ErrorCode::InvalidUrl, "{invalid}");
+    }
+
+    // 5. desktop_test_web_tools accepts schemeless URL and normalizes it to https://.
+    let ds_result = cap_core
+        .desktop_test_web_tools(&TestWebToolsInput {
+            deepseek_base_url: Some(server.url("/mockds")),
+            api_key: Some("sk-ds-test-key".to_owned()),
+            test_url: Some("baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1".to_owned()),
+        })
+        .expect("test_web_tools with schemeless URL succeeds");
+    assert!(ds_result.ok);
+    assert_eq!(
+        ds_result.tested_url,
+        "https://baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1"
+    );
+}
+
+#[test]
+fn reanalyze_single_link_note_promotes_in_place_without_creating_duplicate_item() {
+    let cover_png = encode_png(72, 48);
+    let cover_srv = cover_png.clone();
+    let fetch_hits = Arc::new(AtomicUsize::new(0));
+    let fetch_hits_srv = Arc::clone(&fetch_hits);
+
+    let server = TestHttpServer::start(move |path| match path {
+        "/article" => {
+            fetch_hits_srv.fetch_add(1, Ordering::SeqCst);
+            (
+                200,
+                vec![("Content-Type", "text/html; charset=utf-8".to_owned())],
+                r#"<!doctype html><html><head>
+                    <title>原地升级后的真实网页标题</title>
+                    <meta name="description" content="原地升级后的网页摘要信息。">
+                    <meta property="og:image" content="/cover.png">
+                  </head><body><article><h1>正文标题</h1><p>这是一篇原本按纯文本笔记收入、在重新分析时原地升级为网页的完整正文，包含足够内容用于校验文档、封面与检索。</p></article></body></html>"#
+                    .as_bytes()
+                    .to_vec(),
+            )
+        }
+        "/cover.png" => (
+            200,
+            vec![("Content-Type", "image/png".to_owned())],
+            cover_srv.clone(),
+        ),
+        _ => (404, vec![], b"missing".to_vec()),
+    });
+
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path()))
+        .expect("open core")
+        .with_webpage_transport(Arc::new(ReqwestWebpageTransport::allowing_private_ips()));
+
+    let url = server.url("/article");
+
+    // 1. Seed a standalone-link note via offline `capture_text` (simulating a
+    // legacy Note captured before auto-promotion or schemeless link detection).
+    let captured_note = core
+        .capture_text(CaptureTextInput {
+            text: url.clone(),
+            title: None,
+            item_type: None,
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+        })
+        .expect("seed offline standalone-link note");
+    assert_eq!(captured_note.item.primary_type, ItemType::Note);
+    assert_eq!(core.list(50, 0).expect("list after capture").len(), 1);
+    core.process_jobs(16).expect("settle initial note jobs");
+
+    // 2. Reanalyze the note: it must promote IN PLACE to Webpage + fetch_webpage
+    // without spawning a second duplicate Webpage item.
+    let reanalyzed = core
+        .reanalyze_item(&captured_note.item.id)
+        .expect("reanalyze standalone-link note");
+    assert_eq!(reanalyzed.item.id, captured_note.item.id);
+    assert_eq!(reanalyzed.item.primary_type, ItemType::Webpage);
+    assert_eq!(reanalyzed.item.source.kind, SourceKind::Url);
+    assert_eq!(
+        reanalyzed.item.source.location.as_deref(),
+        Some(url.as_str())
+    );
+    assert!(reanalyzed.item.linked_webpages.is_none());
+    assert_eq!(reanalyzed.job_type, "fetch_webpage");
+    assert!(!reanalyzed.already_active);
+
+    let items_before_fetch = core.list(50, 0).expect("list right after reanalyze");
+    assert_eq!(
+        items_before_fetch.len(),
+        1,
+        "must not leave original note + extra webpage"
+    );
+
+    // Repeating reanalyze while queued deduplicates the active fetch_webpage job.
+    let second_click = core
+        .reanalyze_item(&captured_note.item.id)
+        .expect("second reanalyze deduplicates active fetch");
+    assert!(second_click.already_active);
+    assert_eq!(second_click.job_id, reanalyzed.job_id);
+    assert_eq!(second_click.job_type, "fetch_webpage");
+
+    core.process_jobs(32)
+        .expect("process promoted fetch_webpage");
+    assert_eq!(fetch_hits.load(Ordering::SeqCst), 1);
+
+    let items_after_fetch = core.list(50, 0).expect("list after fetch");
+    assert_eq!(items_after_fetch.len(), 1, "still only one item exists");
+    let settled = core
+        .get_item(&captured_note.item.id)
+        .expect("get promoted item")
+        .expect("promoted item exists");
+    assert_eq!(settled.id, captured_note.item.id);
+    assert_eq!(settled.primary_type, ItemType::Webpage);
+    assert_eq!(settled.revision, 2);
+    assert_eq!(settled.title, "原地升级后的真实网页标题");
+    assert!(settled
+        .content
+        .contains("在重新分析时原地升级为网页的完整正文"));
+    assert!(settled.asset_preview.is_some());
+    assert!(settled.linked_webpages.is_none());
+
+    // 3. Secret items containing only a URL must NEVER be promoted or fetched.
+    let secret_note = core
+        .capture_secret(CaptureSecretInput {
+            description: format!("{}secret-only", server.url("/")),
+            secret: "vault-secret-123".to_owned(),
+            title: None,
+            security_level: None,
+            cloud_policy: None,
+        })
+        .expect("capture secret with url");
+    // Also test strict standalone URL in secret description:
+    let standalone_secret = core
+        .capture_secret(CaptureSecretInput {
+            description: server.url("/secret-should-not-fetch"),
+            secret: "vault-secret-456".to_owned(),
+            title: None,
+            security_level: None,
+            cloud_policy: None,
+        })
+        .expect("capture standalone-url secret");
+    core.process_jobs(16).expect("settle secret pipeline");
+
+    let reanalyzed_secret = core
+        .reanalyze_item(&standalone_secret.item.id)
+        .expect("reanalyze standalone-url secret");
+    assert_eq!(reanalyzed_secret.item.primary_type, ItemType::Note);
+    assert_eq!(reanalyzed_secret.job_type, "process_pipeline");
+    assert!(reanalyzed_secret.item.has_secret);
+    assert!(reanalyzed_secret.item.linked_webpages.is_none());
+    core.process_jobs(16)
+        .expect("run secret reanalyze pipeline");
+    assert_eq!(fetch_hits.load(Ordering::SeqCst), 1);
+    drop(secret_note);
+}

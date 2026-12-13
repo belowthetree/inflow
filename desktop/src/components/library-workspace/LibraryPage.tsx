@@ -147,7 +147,8 @@ export function LibraryPage({
   reanalyzeStates,
 }: LibraryPageProps) {
   const localReanalyze = useItemReanalyze(bridge, {
-    onReanalyzed: () => {
+    onReanalyzed: (result) => {
+      library.applyUpdatedItem(result.item);
       onJobsMutated?.();
     },
   });

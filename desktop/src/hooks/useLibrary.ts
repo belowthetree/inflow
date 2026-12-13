@@ -536,20 +536,37 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
       current && current.id === updated.id ? updated : current,
     );
     setItems((current) =>
-      current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      current.map((item) => (item.id === updated.id ? updated : item)),
     );
     setHits((current) =>
       current
-        ? current.map((hit) =>
-            hit.itemId === updated.id
-              ? {
-                  ...hit,
-                  title: updated.title,
-                  category: updated.category ?? null,
-                  tags: [...updated.tags],
-                }
-              : hit,
-          )
+        ? current.map((hit) => {
+            if (hit.itemId !== updated.id) {
+              return hit;
+            }
+            const nextSourceUrl =
+              updated.source.kind === "url"
+                ? (updated.source.location ?? undefined)
+                : undefined;
+            const next = {
+              ...hit,
+              title: updated.title,
+              primaryType: updated.primaryType,
+              category: updated.category ?? null,
+              tags: [...updated.tags],
+              summary: updated.summary,
+              format: updated.format,
+              sourceKind: updated.source.kind,
+              sourceUrl: nextSourceUrl,
+              sourceLocation: updated.source.location,
+            };
+            if (updated.linkedWebpages && updated.linkedWebpages.length > 0) {
+              next.linkedWebpages = updated.linkedWebpages;
+            } else {
+              delete next.linkedWebpages;
+            }
+            return next;
+          })
         : current,
     );
   }, []);

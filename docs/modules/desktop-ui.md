@@ -25,7 +25,7 @@
 | `desktop/src/components/OnboardingGuide.tsx`、`desktop/src/lib/onboarding.ts`、`desktop/src/styles/onboarding.css` | 全屏三页初次使用说明与纯本地已读状态：第 1 页欢迎页 → 第 2 页直接拖入文件与添加内容（含文件夹/文章/密码）→ 第 3 页使用快捷键或在应用里搜索（动态展示全局快捷键、停用状态与冲突提示），无任何跳转/跳过按钮，仅提供底部「上一页 / 下一页」（末页「开始使用」）与键盘左右/`PageUp`/`PageDown`/`Escape`；`hasSeenOnboarding` 只读不写 `localStorage`，完成、退出或首次拖放时写入 `inflow.onboarding.v1` |
 | `desktop/src/components/search-home/{SearchHomePage,SearchHeroBar,EntityQuickStrip,AgentRecommendSection}.tsx` | Search-First 主页三态（空态居中 / 实时检索 / Agent 混合画布）、快速收入（空态常驻在搜索框正下方，其余状态 `+` 弹层）与多维筛选浮层、实体直达条、Perplexity 风格深度推荐与追问输入；输入框按 Tab 把焦点移入搜索结果（`onFocusResults`） |
 | `desktop/src/components/presenters/{SafeMarkdown,FormatContentViewer,formatRegistry,SearchResultFeed,LinkedWebpagesList,FolderHitChildren,FolderContentViewer}.tsx` | 纯 React 安全 Markdown、多格式受控详情预览、格式分发卡片与 `auto/list/grid/gallery` 四视图结果流；结果流键盘导航、常驻「查看详情」按钮、`LinkedWebpagesList` 展示父笔记内自动提取的子网页项（并列开放详情、浏览器跳转 `打开 ↗` 与详情复制，无嵌套 `<button>`）、文件夹卡片下方向下展开当前查询匹配的子文件/子目录（最多 12 项、加载/错误/空态与防竞态），以及卡片快捷操作面板（鼠标右键或键盘 → 打开，同一时刻只开一张卡的面板，弹出即把焦点移入第一个按钮，点击外部 / Esc 关闭并把焦点还给卡片主按钮；无可用操作、面板已开或带修饰键时 → 不拦截） |
-| `desktop/src/lib/textLinks.ts` | 与 Rust `extract_text_links` 对齐的前端 HTTP(S) 链接提取、`onlySingleLink` 判定、`safeHttpUrl` 及 `safeHostname` 安全解析工具 |
+| `desktop/src/lib/textLinks.ts` | 与 Rust `extract_text_links` 对齐的前端 HTTP(S) 链接提取（兼容无协议前缀裸域名）、`onlySingleLink` 判定（多于 1 条按文本）、前三链接上限（`MAX_TEXT_EXTRACTED_LINKS = 3`）、`normalizeLooseHttpUrl`、`safeHttpUrl` 及 `safeHostname` |
 | `desktop/src/components/agent-presentation/PresentationHost.tsx` | 语义化 Agent 推荐视图宿主（v2：`summary`/`highlights`/`cards`/`text_list`/`media`/`compare`/`timeline`/`relations`/`followups`，支持文件夹摘要与 `folderEntryIds` 重点子项、表面密度自适应 `resolveSectionRenderMode`、兼容规范化遗留 v1 并丢弃 `widget_slot`） |
 | `desktop/src/components/ItemDetailModal.tsx` | 居中条目详情模态窗：组合 `FormatContentViewer` 与 `ItemDetailPanel`，支持删除确认、重新分析、Escape/遮罩关闭，打开聚焦关闭按钮并在关闭后回焦来源元素；鼠标后退键 / 退格键走 `onBack` 返回卡片列表并把焦点交还选中卡片 |
 | `desktop/src/components/ItemQuickActions.tsx` | 卡片右键快捷操作面板：密码「复制」（`revealSecret` → 剪贴板，明文只在局部变量）、本机文件 / 文件夹「打开」「定位」（`openItemWithDefaultApp` / `revealItemInFileManager`）、网页「打开网页」「复制链接」（`openItemUrl` / 剪贴板）；弹出即聚焦第一个按钮，Esc 关闭且不冒泡到窗口级 Esc，`↑` / `↓` 在按钮间移动，Mock 运行时如实提示「未真正打开」 |
@@ -317,6 +317,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-13（兼容无协议前缀链接、多链接按文本保存与前三链接抓取上限）：`lib/textLinks.ts` 与 Rust `extract_text_links` 保持 1:1 同步，兼容无 `http(s)://` 前缀的裸域名（如 `baike.baidu.com/item/...`，按两级 TLD 白名单与严格左右边界排除 `main.rs`/`v1.2.3`/`alice@example.com` 等误报），`MAX_TEXT_EXTRACTED_LINKS` 收紧为 `3` 并新增 `totalUniqueCount` 与 `normalizeLooseHttpUrl`（`safeHttpUrl` 仍严格仅认显式 `http://`/`https://`）。多于 1 条链接的消息（含纯链接列表或同链接出现两次）一律视为文本条目。`CaptureComposer` 在超过 3 个链接时展示「检测到 N 个网页链接，提交后将作为文本保存，仅自动抓取前 3 个链接作为子项」；`WebToolsSettingsSection` 测试 URL 输入框改为 `type="text" inputMode="url"`，与 `MockDesktopBridge` 统一兼容无前缀输入。
 
 - 2026-12-13（DeepSeek 联网工具默认启用、一键恢复开关与未保存测试提示）：`DEFAULT_WEB_TOOLS_SETTINGS.enabled` 改为 `true`，输入新密钥并保存自动激活（`MockDesktopBridge` / `bridgeStub` 同步）；`WebToolsSettingsSection` 在已保存密钥但开关关闭时显示「已暂停（当前用内置抓取）」徽章与「立即启用 DeepSeek 抓取」横幅按钮，测试抓取时若存在未保存草稿附加保存提醒，并将保存按钮明确命名为「保存联网设置」。
 

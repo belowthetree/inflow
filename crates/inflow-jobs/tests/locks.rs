@@ -418,3 +418,50 @@ fn only_one_of_many_concurrent_owners_can_acquire() {
     assert_eq!(rejections, 7);
     assert_eq!(winners[0].fencing_token(), 1);
 }
+
+#[test]
+fn acquire_reclaiming_owner_reclaims_matching_dead_owner_and_protects_others() {
+    let (_dir, db) = fixture();
+    let mut stale = must_acquire(&db, "jobs.worker", OWNER_A, at(0), 300);
+    assert_eq!(stale.fencing_token(), 1);
+
+    // Mismatched dead_owner_id must still refuse takeover while unexpired.
+    let mismatch_err = ProcessLock::acquire_reclaiming_owner(
+        Arc::clone(&db),
+        "jobs.worker",
+        OWNER_B,
+        Some(OWNER_C),
+        at(10),
+        300,
+    )
+    .expect_err("non-matching active owner must not be stolen");
+    assert_eq!(mismatch_err.code(), ErrorCode::JobStateError);
+    assert_eq!(
+        stored_lock(&db, "jobs.worker").expect("row").owner_id,
+        OWNER_A
+    );
+
+    // Matching dead_owner_id reclaims immediately before expiry and bumps fencing_token.
+    let reclaimed = ProcessLock::acquire_reclaiming_owner(
+        Arc::clone(&db),
+        "jobs.worker",
+        OWNER_B,
+        Some(&OWNER_A.to_uppercase()),
+        at(10),
+        300,
+    )
+    .expect("matching dead owner must be reclaimed immediately");
+    assert_eq!(reclaimed.owner_id(), OWNER_B);
+    assert_eq!(reclaimed.fencing_token(), 2);
+
+    // Stale owner is fenced out for renew/release.
+    expect_error(stale.renew(at(20), 60), ErrorCode::JobStateError);
+    assert!(!stale.release().expect("stale release does not error"));
+    assert!(reclaimed.verify(at(20)).expect("verify current lock"));
+    let stored = stored_lock(&db, "jobs.worker").expect("reclaimed lock stays intact");
+    assert_eq!(stored.owner_id, OWNER_B);
+    assert_eq!(stored.fencing_token, 2);
+
+    reclaimed.release().expect("release reclaimed lock");
+    assert_eq!(stored_lock(&db, "jobs.worker"), None);
+}

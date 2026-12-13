@@ -10,7 +10,7 @@ mod tray;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use inflow_core::IwCore;
+use inflow_core::{ErrorCode, IwCore};
 use tauri::Manager;
 
 /// Environment variable `inflow-parsing` reads for the pdfium dynamic library.
@@ -36,7 +36,7 @@ const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
 /// 是纯窗口能力，不涉及业务数据。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let app = match tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("inflow-asset", asset_protocol::handle_asset_protocol)
         .setup(|app| {
             // Resolve the packaged native resources before the embedded core
@@ -53,9 +53,18 @@ pub fn run() {
             // setup on purpose: there is no Python sidecar fallback.
             let embedded = Arc::new(IwCore::open(None)?);
             // A failed worker start (for example another instance holds the
-            // `jobs.worker` lock) is surfaced instead of running without a
-            // worker and pretending captures will be processed.
-            embedded.start_worker()?;
+            // `jobs.worker` lock) is surfaced cleanly instead of running without
+            // a worker or unwinding a panic out of Tauri setup.
+            if let Err(error) = embedded.start_worker() {
+                if error.code() == ErrorCode::JobStateError {
+                    eprintln!(
+                        "提示：已有另一个信息流实例正在运行（可能最小化在右下角系统托盘）。\n请从系统托盘打开主窗口，或右键托盘图标选择「退出信息流」后再重新启动。"
+                    );
+                    embedded.shutdown();
+                    std::process::exit(2);
+                }
+                return Err(error.into());
+            }
             app.manage(Arc::clone(&embedded));
             app.manage(tray::ExitState::default());
             let quick_search_manager = quick_search::QuickSearchManager::start(app.handle());
@@ -186,7 +195,13 @@ pub fn run() {
             commands::window::update_quick_search_settings,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build inflow desktop shell");
+    {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("启动信息流桌面端失败：{error}");
+            std::process::exit(1);
+        }
+    };
 
     app.run(|app_handle, event| match event {
         tauri::RunEvent::WindowEvent {

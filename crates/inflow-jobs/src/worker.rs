@@ -659,6 +659,13 @@ impl WorkerPool {
     /// the lock or a thread cannot be created. A partially started pool is
     /// stopped and its lock released before the error is returned.
     pub fn start(&mut self) -> Result<()> {
+        self.start_reclaiming_owner(None)
+    }
+
+    /// Acquire the worker lock — additionally taking over an unexpired row when
+    /// `dead_owner_id` matches the stored owner UUID (verified dead via OS
+    /// file lock) — and start the worker loops plus the heartbeat.
+    pub fn start_reclaiming_owner(&mut self, dead_owner_id: Option<&str>) -> Result<()> {
         let mut runtime = self.lock_runtime();
         if runtime.is_some() {
             return Err(IwError::new(
@@ -667,10 +674,11 @@ impl WorkerPool {
             ));
         }
 
-        let lock = Arc::new(Mutex::new(ProcessLock::acquire(
+        let lock = Arc::new(Mutex::new(ProcessLock::acquire_reclaiming_owner(
             self.queue.database(),
             WORKER_LOCK_NAME,
             &self.owner_id,
+            dead_owner_id,
             Utc::now(),
             self.config.lease_seconds,
         )?));

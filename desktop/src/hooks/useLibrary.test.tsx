@@ -875,6 +875,73 @@ describe("useLibrary 纠错回填与可见性", () => {
     });
   });
 
+  it("applyUpdatedItem 原地升级为 webpage 时整体替换字段并清除残留 linkedWebpages", async () => {
+    const legacyNote: LibraryItem = {
+      ...makeItem("item-link", "example.com/guide", "参考"),
+      primaryType: "note",
+      format: "text",
+      linkedWebpages: [
+        {
+          itemId: "child-1",
+          url: "https://example.com/guide",
+          title: "example.com/guide",
+          fetched: false,
+        },
+      ],
+    };
+    const hit = {
+      ...makeHit("item-link", "example.com/guide"),
+      primaryType: "note",
+      linkedWebpages: legacyNote.linkedWebpages,
+    };
+    const searchItems = vi
+      .fn<DesktopBridge["searchItems"]>()
+      .mockResolvedValue(page([legacyNote]));
+    const searchHybrid = vi
+      .fn<DesktopBridge["searchHybrid"]>()
+      .mockResolvedValue(hybridResult([hit]));
+    const getItem = vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(legacyNote);
+    const bridge = createBridgeStub({ searchItems, searchHybrid, getItem });
+
+    const { result } = renderHook(() => useLibrary(bridge));
+    await waitFor(() => expect(result.current.selectedItem?.id).toBe("item-link"));
+    act(() => {
+      result.current.setSearchMode("hybrid");
+    });
+    act(() => {
+      result.current.setQuery("guide");
+    });
+    await waitFor(() => expect(result.current.hits).toHaveLength(1));
+
+    const promoted: LibraryItem = {
+      ...makeItem("item-link", "example.com/guide"),
+      primaryType: "webpage",
+      format: "html",
+      category: undefined,
+      tags: [],
+      source: {
+        kind: "url",
+        label: "example.com",
+        location: "https://example.com/guide",
+      },
+    };
+    act(() => {
+      result.current.applyUpdatedItem(promoted);
+    });
+
+    expect(result.current.selectedItem?.primaryType).toBe("webpage");
+    expect(result.current.selectedItem?.linkedWebpages).toBeUndefined();
+    expect(result.current.items[0].primaryType).toBe("webpage");
+    expect(result.current.items[0].linkedWebpages).toBeUndefined();
+    expect(result.current.hits?.[0]).toMatchObject({
+      itemId: "item-link",
+      primaryType: "webpage",
+      sourceKind: "url",
+      sourceUrl: "https://example.com/guide",
+    });
+    expect(result.current.hits?.[0].linkedWebpages).toBeUndefined();
+  });
+
   it("openItem 与 captureText 清掉标签过滤，目标不会被过滤隐藏", async () => {
     const searchItems = vi
       .fn<DesktopBridge["searchItems"]>()

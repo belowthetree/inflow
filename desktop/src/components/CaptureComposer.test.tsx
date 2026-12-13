@@ -403,4 +403,78 @@ describe("CaptureComposer 密码模式", () => {
       "已收入「阅读清单」· 包含 2 个链接子项，正在后台抓取",
     );
   });
+
+  it("普通模式粘贴无前缀单链接时同样自动识别为网页链接", async () => {
+    const user = userEvent.setup();
+    const onCapture = vi.fn<
+      (input: CaptureTextInput) => Promise<CaptureTextResult>
+    >(async () => makeWebpageResult("baike.baidu.com/item/测试/1"));
+    const { text, submit } = renderComposer(onCapture, vi.fn());
+
+    await user.type(text, "baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1");
+    expect(
+      screen.getByText(
+        "检测到纯网页链接，提交后将自动识别为网页链接卡片并抓取内容。",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(submit);
+
+    expect(onCapture).toHaveBeenCalledWith({
+      text: "baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1",
+      title: undefined,
+      cloudPolicy: undefined,
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "已添加网页「baike.baidu.com/item/测试/1」· 后台正在抓取正文与图片",
+    );
+  });
+
+  it("多于一条纯链接不当作单链接卡片，超过 3 条时提示仅抓取前 3 个子项", async () => {
+    const user = userEvent.setup();
+    const onCapture = vi.fn<
+      (input: CaptureTextInput) => Promise<CaptureTextResult>
+    >(async () => {
+      const base = makeResult("多链接文本");
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          linkedWebpages: [1, 2, 3].map((idx) => ({
+            itemId: `child-${idx}`,
+            url: `https://site${idx}.example.com`,
+            title: `site${idx}.example.com`,
+            fetched: false,
+          })),
+        },
+      };
+    });
+    const { text, submit } = renderComposer(onCapture, vi.fn());
+
+    fireEvent.change(text, {
+      target: { value: "example.com/a\nexample.org/b" },
+    });
+    expect(
+      screen.getByText(
+        "检测到 2 个网页链接，提交后将作为子项自动抓取并展示跳转入口。",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.change(text, {
+      target: {
+        value:
+          "site1.example.com\nsite2.example.com\nsite3.example.com\nsite4.example.com\nsite5.example.com",
+      },
+    });
+    expect(
+      screen.getByText(
+        "检测到 5 个网页链接，提交后将作为文本保存，仅自动抓取前 3 个链接作为子项。",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(submit);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "已收入「多链接文本」· 包含 3 个链接子项，正在后台抓取",
+    );
+  });
 });

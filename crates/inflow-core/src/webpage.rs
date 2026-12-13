@@ -2058,7 +2058,7 @@ pub(crate) fn test_web_tools_connection(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(DEFAULT_DEEPSEEK_TEST_URL);
-    let tested_url = normalize_http_url(raw_target)?;
+    let tested_url = inflow_parsing::webpage::normalize_loose_http_url(raw_target)?;
     validate_fetch_target(&tested_url, allow_private)?;
 
     let started = Instant::now();

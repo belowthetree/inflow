@@ -68,7 +68,9 @@ use inflow_domain::ids::{AssetId, ChunkId, DocumentId, ItemId, RevisionId, Sourc
 use inflow_domain::models::{
     Asset, Document, DocumentChunk, Item, ItemDetail, JsonMap, Revision, Source,
 };
-use inflow_domain::validate::{normalize_category, normalize_format, normalize_tags};
+use inflow_domain::validate::{
+    normalize_category, normalize_format, normalize_tags, normalize_title,
+};
 use inflow_domain::{ErrorCode, IwError, Result};
 
 use crate::db::{ts_from_micros, ts_from_micros_opt, ts_to_micros, ts_to_micros_opt};
@@ -1415,6 +1417,49 @@ pub fn find_active_webpage_by_url(
         params![security_level.as_str(), url],
         row_to_item,
     )
+}
+
+/// Promote an inline note item to a `webpage` item in place when manual
+/// re-analysis detects that its sole content is a single HTTP(S) URL.
+///
+/// Clears derived metadata (`summary`, `category`, `tags_json`), clears any
+/// child rows in `item_links`, and replaces prior `sources` with the
+/// normalized `SourceKind::Url` record while leaving `current_revision` and
+/// `created_at` untouched until the ensuing `fetch_webpage` commits a new revision.
+pub fn promote_item_to_webpage(
+    tx: &Transaction<'_>,
+    item_id: ItemId,
+    title: &str,
+    url_source: &Source,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let cleaned_title = normalize_title(title)?;
+    let changed = tx
+        .execute(
+            "UPDATE items
+             SET primary_type = 'webpage',
+                 format = 'html',
+                 title = ?1,
+                 summary = NULL,
+                 category = NULL,
+                 tags_json = '[]',
+                 updated_at = MAX(created_at, ?2)
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![cleaned_title, ts_to_micros(now), item_id.to_string()],
+        )
+        .map_err(|error| storage("failed to promote item to webpage", error))?;
+    if changed == 0 {
+        return Ok(false);
+    }
+
+    tx.execute(
+        "DELETE FROM sources WHERE item_id = ?1",
+        params![item_id.to_string()],
+    )
+    .map_err(|error| storage("failed to clear existing sources on promote", error))?;
+    add_source(tx, url_source)?;
+    replace_item_links(tx, item_id, &[], now)?;
+    Ok(true)
 }
 
 /// Replace all child webpage links for `parent_item_id` atomically inside `tx`.

@@ -2021,6 +2021,46 @@ describe("MockDesktopBridge", () => {
     await expect(bridge.reanalyzeItem("missing-item")).rejects.toMatchObject({
       code: "item_not_found",
     });
+
+    // 若库中原有纯单链接普通笔记，重新分析时就地升级为 webpage 且不生成第二条重复条目。
+    const mockBridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+    const linkOnly = await mockBridge.captureText({
+      text: "example.com/in-place",
+    });
+    const beforeList = await mockBridge.searchItems({ limit: 20 });
+    expect(beforeList.total).toBe(1);
+
+    // 人为回退成带 linkedWebpages 的旧笔记以覆盖原地升级场景。
+    const internalItems = (
+      mockBridge as unknown as { items: Array<Record<string, unknown>> }
+    ).items;
+    internalItems[0] = {
+      ...beforeList.items[0],
+      primaryType: "note",
+      format: "text",
+      content: "example.com/in-place",
+      source: { kind: "text", label: "手动输入" },
+      linkedWebpages: [
+        {
+          itemId: "child-dup",
+          url: "https://example.com/in-place",
+          title: "example.com/in-place",
+          fetched: false,
+        },
+      ],
+    };
+
+    const promoted = await mockBridge.reanalyzeItem(linkOnly.item.id);
+    expect(promoted.jobType).toBe("fetch_webpage");
+    expect(promoted.item.id).toBe(linkOnly.item.id);
+    expect(promoted.item.primaryType).toBe("webpage");
+    expect(promoted.item.source.kind).toBe("url");
+    expect(promoted.item.source.location).toBe("https://example.com/in-place");
+    expect(promoted.item.linkedWebpages).toBeUndefined();
+
+    const afterList = await mockBridge.searchItems({ limit: 20 });
+    expect(afterList.total).toBe(1);
+    expect(afterList.items[0].primaryType).toBe("webpage");
   });
 
   it("listFolderEntries 在全快照搜索里匹配名称、相对路径与摘要，并遵守 limit", async () => {

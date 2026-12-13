@@ -2770,3 +2770,83 @@ fn folder_enrichment_vision_preview_privacy_and_presentation_v2_grounding() {
         .get("00000000-0000-4000-8000-000000000099")
         .is_none());
 }
+
+#[cfg(windows)]
+#[test]
+fn start_worker_reclaims_stale_lock_from_dead_owner_and_blocks_live_second_core() {
+    use std::fs;
+    use std::sync::Arc;
+
+    const STALE_OWNER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const FOREIGN_OWNER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const DIFFERENT_UUID: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    let dir = TempDataDir::new();
+    // Pre-open once so schema + directories exist, then drop cleanly.
+    drop(open_core(&dir));
+
+    // 1. Simulate a killed process: unexpired SQLite lock left in `locks` plus
+    // matching stale owner UUID in `tmp/jobs.worker.lock`, with OS handle closed.
+    let db = Arc::new(storage_db(&dir));
+    let stale_lock = inflow_jobs::ProcessLock::acquire(
+        Arc::clone(&db),
+        inflow_jobs::worker::WORKER_LOCK_NAME,
+        STALE_OWNER,
+        Utc::now(),
+        300,
+    )
+    .expect("seed stale worker lock");
+    std::mem::forget(stale_lock);
+
+    let lock_file = dir.path().join("tmp").join("jobs.worker.lock");
+    fs::write(&lock_file, STALE_OWNER).expect("write stale lock file");
+
+    let core = open_core(&dir);
+    core.start_worker()
+        .expect("dead owner lock must be reclaimed immediately");
+    assert!(core.is_worker_running());
+
+    let (reclaimed_owner, fencing_token): (String, i64) = db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT owner_id, fencing_token FROM locks WHERE name = 'jobs.worker'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| IwError::storage(format!("read locks: {error}")))
+        })
+        .expect("query reclaimed lock");
+    assert_ne!(reclaimed_owner, STALE_OWNER);
+    assert_eq!(fencing_token, 2);
+
+    // 2. While the OS lock is live, a second IwCore in this process is rejected.
+    let second = open_core(&dir);
+    let live_err = second
+        .start_worker()
+        .expect_err("live worker must block second core");
+    assert_eq!(live_err.code(), ErrorCode::JobStateError);
+
+    core.stop_worker().expect("stop reclaimed worker");
+    assert_eq!(
+        fs::read_to_string(&lock_file).expect("read cleared lock file"),
+        ""
+    );
+
+    // 3. An external SQLite owner not matching `tmp/jobs.worker.lock` cannot be stolen.
+    let foreign_lock = inflow_jobs::ProcessLock::acquire(
+        Arc::clone(&db),
+        inflow_jobs::worker::WORKER_LOCK_NAME,
+        FOREIGN_OWNER,
+        Utc::now(),
+        300,
+    )
+    .expect("seed foreign worker lock");
+    std::mem::forget(foreign_lock);
+
+    fs::write(&lock_file, DIFFERENT_UUID).expect("write mismatched lock file");
+    let third = open_core(&dir);
+    let foreign_err = third
+        .start_worker()
+        .expect_err("unverified foreign owner must still fail with job_state_error");
+    assert_eq!(foreign_err.code(), ErrorCode::JobStateError);
+}

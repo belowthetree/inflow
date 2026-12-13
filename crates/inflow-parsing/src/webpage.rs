@@ -22,8 +22,8 @@ pub const WEBPAGE_PARSER_ID: &str = "builtin.webpage";
 pub const WEBPAGE_PARSER_VERSION: &str = "1";
 /// Maximum number of candidate image URLs returned for one webpage.
 pub const MAX_WEBPAGE_IMAGE_CANDIDATES: usize = 24;
-/// Maximum number of deduplicated HTTP(S) links extracted from a plain/markdown note.
-pub const MAX_TEXT_EXTRACTED_LINKS: usize = 12;
+/// Maximum number of deduplicated HTTP(S) links extracted for background fetch from a note.
+pub const MAX_TEXT_EXTRACTED_LINKS: usize = 3;
 
 const MIN_ARTICLE_CHARS: usize = 120;
 const MIN_BODY_STRIPPED_CHARS: usize = 60;
@@ -78,16 +78,223 @@ pub struct ExtractedTextLinks {
     /// Normalized `http://` / `https://` URLs in first-seen order (at most [`MAX_TEXT_EXTRACTED_LINKS`]).
     pub urls: Vec<String>,
     /// True only when non-whitespace text consists strictly of one valid link
-    /// (optionally wrapped in `<...>`).
+    /// (optionally wrapped in `<...>`). Any text with 2+ link occurrences
+    /// returns `false` so multi-link messages remain plain/linked notes.
     pub only_single_link: bool,
+    /// Total number of distinct normalized HTTP(S) links detected before capping `urls`.
+    pub total_unique_count: usize,
+}
+
+fn is_tier1_bare_tld(tld: &str) -> bool {
+    if matches!(
+        tld,
+        "com"
+            | "org"
+            | "net"
+            | "edu"
+            | "gov"
+            | "mil"
+            | "int"
+            | "io"
+            | "ai"
+            | "co"
+            | "dev"
+            | "xyz"
+            | "gg"
+            | "tv"
+            | "wiki"
+            | "icu"
+            | "biz"
+            | "site"
+            | "online"
+            | "tech"
+            | "cloud"
+            | "blog"
+            | "news"
+            | "vip"
+            | "pub"
+            | "wang"
+            | "xin"
+            | "ltd"
+            | "cn"
+            | "hk"
+            | "tw"
+            | "mo"
+            | "jp"
+            | "kr"
+            | "sg"
+            | "th"
+            | "vn"
+            | "ph"
+            | "au"
+            | "nz"
+            | "uk"
+            | "de"
+            | "fr"
+            | "es"
+            | "pt"
+            | "nl"
+            | "ch"
+            | "se"
+            | "dk"
+            | "fi"
+            | "ie"
+            | "cz"
+            | "sk"
+            | "hu"
+            | "ro"
+            | "bg"
+            | "gr"
+            | "tr"
+            | "ua"
+            | "ru"
+            | "kz"
+            | "il"
+            | "ae"
+            | "sa"
+            | "za"
+            | "eg"
+            | "us"
+            | "ca"
+            | "mx"
+            | "br"
+            | "ar"
+            | "cl"
+            | "pe"
+            | "eu"
+            | "ly"
+            | "fm"
+            | "im"
+            | "la"
+            | "ws"
+            | "cx"
+            | "vc"
+            | "nu"
+            | "ac"
+            | "sc"
+            | "ee"
+            | "lv"
+            | "lt"
+            | "si"
+            | "hr"
+            | "cy"
+            | "mt"
+            | "li"
+            | "lu"
+            | "su"
+    ) {
+        return true;
+    }
+    tld.starts_with("xn--")
+        && tld.len() >= 6
+        && tld.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !tld.ends_with('-')
+}
+
+fn is_tier2_bare_tld(tld: &str) -> bool {
+    matches!(
+        tld,
+        "rs" | "sh"
+            | "so"
+            | "md"
+            | "py"
+            | "pl"
+            | "cc"
+            | "app"
+            | "zip"
+            | "mov"
+            | "be"
+            | "me"
+            | "to"
+            | "id"
+            | "in"
+            | "is"
+            | "it"
+            | "at"
+            | "by"
+            | "no"
+            | "my"
+            | "am"
+            | "as"
+            | "do"
+            | "or"
+            | "gl"
+            | "name"
+            | "info"
+            | "top"
+            | "page"
+            | "link"
+            | "live"
+            | "store"
+            | "shop"
+            | "work"
+            | "space"
+            | "pro"
+            | "club"
+            | "fun"
+            | "run"
+            | "one"
+            | "plus"
+            | "life"
+            | "art"
+            | "world"
+            | "today"
+            | "zone"
+            | "studio"
+            | "design"
+            | "media"
+            | "press"
+            | "tools"
+            | "chat"
+            | "social"
+            | "email"
+            | "video"
+            | "music"
+            | "games"
+            | "guide"
+            | "help"
+            | "support"
+            | "tips"
+            | "show"
+            | "watch"
+            | "stream"
+            | "home"
+            | "house"
+            | "city"
+            | "team"
+            | "group"
+            | "company"
+            | "digital"
+            | "network"
+            | "systems"
+            | "solutions"
+            | "services"
+            | "agency"
+            | "center"
+            | "academy"
+            | "school"
+            | "bio"
+            | "eco"
+            | "mobi"
+            | "asia"
+            | "tel"
+            | "jobs"
+            | "travel"
+            | "coop"
+            | "aero"
+            | "museum"
+            | "ren"
+    )
 }
 
 /// Extract normalized HTTP(S) links from freeform or Markdown text.
 ///
-/// Handles plain URLs, `<https://...>` autolinks, `[label](https://...)`
-/// Markdown links (while preserving balanced parentheses inside Wikipedia-style
-/// URLs), CJK punctuation boundaries, case-insensitive `http://` / `https://`
-/// schemes, deduplication, and [`MAX_TEXT_EXTRACTED_LINKS`] capping.
+/// Handles both explicit `http://` / `https://` links and schemeless bare
+/// domains such as `example.com/path` (defaulting them to `https://`),
+/// `<url>` autolinks, `[label](url)` Markdown links (preserving balanced
+/// parentheses inside Wikipedia-style URLs), CJK punctuation boundaries,
+/// deduplication, and [`MAX_TEXT_EXTRACTED_LINKS`] capping (recording the full
+/// deduplicated count in `total_unique_count`).
 #[must_use]
 pub fn extract_text_links(text: &str) -> ExtractedTextLinks {
     let mut urls = Vec::new();
@@ -97,37 +304,59 @@ pub fn extract_text_links(text: &str) -> ExtractedTextLinks {
 
     let mut cursor = 0;
     while cursor < text.len() {
-        let Some((scheme_len, start)) = find_next_http_scheme(text, cursor) else {
+        if let Some(scheme_len) = explicit_scheme_at(text, cursor) {
+            if is_invalid_explicit_scheme_prev(text, cursor) {
+                cursor += scheme_len;
+                continue;
+            }
+            let raw_end = scan_url_end(text, cursor + scheme_len);
+            let trimmed_end = trim_trailing_url_punctuation(&text[cursor..raw_end]) + cursor;
+            let raw_candidate = &text[cursor..trimmed_end];
+            let start = cursor;
+            cursor = raw_end.max(cursor + scheme_len);
+
+            let scheme_normalized = normalize_scheme_prefix(raw_candidate);
+            let Ok(clean_url) = normalize_http_url(&scheme_normalized) else {
+                continue;
+            };
+
+            valid_match_count += 1;
+            if first_span.is_none() {
+                first_span = Some((start, trimmed_end));
+            }
+            if seen.insert(clean_url.clone()) && urls.len() < MAX_TEXT_EXTRACTED_LINKS {
+                urls.push(clean_url);
+            }
+            continue;
+        }
+
+        let Some(ch) = text[cursor..].chars().next() else {
             break;
         };
-
-        // Ensure the prefix isn't attached inside another ASCII word or scheme
-        // (e.g. `foohttp://bar` or `ftp:http://bar`), while still matching after
-        // whitespace, Markdown punctuation (`(`, `<`, `[`, `"`) or CJK prose.
-        if let Some(prev) = text[..start].chars().next_back() {
-            if prev.is_ascii_alphanumeric() || matches!(prev, '_' | ':') {
-                cursor = start + scheme_len;
+        if ch.is_ascii_alphanumeric() && !is_invalid_bare_domain_prev(text, cursor) {
+            if let Some(candidate) = scan_bare_domain_candidate(text, cursor) {
+                let raw_end = candidate.raw_end;
+                let trimmed_end = trim_trailing_url_punctuation(&text[cursor..raw_end]) + cursor;
+                let raw_candidate = &text[cursor..trimmed_end];
+                if let Some(clean_url) = validate_bare_domain_candidate(
+                    raw_candidate,
+                    candidate.has_explicit_port,
+                    candidate.has_explicit_suffix,
+                ) {
+                    valid_match_count += 1;
+                    if first_span.is_none() {
+                        first_span = Some((cursor, trimmed_end));
+                    }
+                    if seen.insert(clean_url.clone()) && urls.len() < MAX_TEXT_EXTRACTED_LINKS {
+                        urls.push(clean_url);
+                    }
+                }
+                cursor = raw_end.max(cursor + ch.len_utf8());
                 continue;
             }
         }
 
-        let raw_end = scan_url_end(text, start + scheme_len);
-        let trimmed_end = trim_trailing_url_punctuation(&text[start..raw_end]) + start;
-        cursor = raw_end.max(start + scheme_len);
-
-        let raw_candidate = &text[start..trimmed_end];
-        let scheme_normalized = normalize_scheme_prefix(raw_candidate);
-        let Ok(clean_url) = normalize_http_url(&scheme_normalized) else {
-            continue;
-        };
-
-        valid_match_count += 1;
-        if first_span.is_none() {
-            first_span = Some((start, trimmed_end));
-        }
-        if seen.insert(clean_url.clone()) && urls.len() < MAX_TEXT_EXTRACTED_LINKS {
-            urls.push(clean_url);
-        }
+        cursor += ch.len_utf8();
     }
 
     let only_single_link = match (valid_match_count, first_span) {
@@ -138,25 +367,213 @@ pub fn extract_text_links(text: &str) -> ExtractedTextLinks {
     ExtractedTextLinks {
         urls,
         only_single_link,
+        total_unique_count: seen.len(),
     }
 }
 
-fn find_next_http_scheme(text: &str, from: usize) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut i = from;
-    while i < bytes.len() {
-        if (bytes[i] == b'h' || bytes[i] == b'H') && text.is_char_boundary(i) {
-            let rest = &bytes[i..];
-            if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
-                return Some((8, i));
-            }
-            if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
-                return Some((7, i));
-            }
-        }
-        i += 1;
+/// Validate and normalize an HTTP(S) URL for desktop entry points, allowing
+/// schemeless domains such as `example.com/path` by defaulting to `https://`.
+///
+/// Direct `http://` / `https://` inputs are forwarded directly to
+/// [`normalize_http_url`] after lowercasing the scheme prefix. Schemeless
+/// inputs must pass strict single-link extraction without `<...>` wrappers or
+/// surrounding non-URL prose; otherwise [`ErrorCode::InvalidUrl`] is returned.
+pub fn normalize_loose_http_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(IwError::invalid_url("url", "url must not be empty"));
     }
-    None
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || (ch as u32) < 0x20)
+    {
+        return Err(IwError::invalid_url(
+            "url",
+            "url must not contain whitespace or control characters",
+        ));
+    }
+    if explicit_scheme_at(trimmed, 0).is_some() {
+        let normalized = normalize_scheme_prefix(trimmed);
+        return normalize_http_url(&normalized);
+    }
+    if trimmed.starts_with('<') || trimmed.ends_with('>') {
+        return Err(IwError::invalid_url("url", "url must use http or https"));
+    }
+    let extracted = extract_text_links(trimmed);
+    if extracted.only_single_link && extracted.urls.len() == 1 {
+        return Ok(extracted.urls.into_iter().next().unwrap_or_default());
+    }
+    Err(IwError::invalid_url("url", "url must use http or https"))
+}
+
+fn explicit_scheme_at(text: &str, pos: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let rest = bytes.get(pos..)?;
+    if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+        Some(8)
+    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+        Some(7)
+    } else {
+        None
+    }
+}
+
+fn is_invalid_explicit_scheme_prev(text: &str, start: usize) -> bool {
+    let Some(prev) = text[..start].chars().next_back() else {
+        return false;
+    };
+    if prev.is_ascii_alphanumeric() || prev == '_' {
+        return true;
+    }
+    if prev == ':' {
+        let before_colon = text[..start - prev.len_utf8()].chars().next_back();
+        return before_colon.is_some_and(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.' | '_' | ':')
+        });
+    }
+    false
+}
+
+fn is_invalid_bare_domain_prev(text: &str, start: usize) -> bool {
+    let Some(prev) = text[..start].chars().next_back() else {
+        return false;
+    };
+    if prev.is_ascii_alphanumeric()
+        || matches!(
+            prev,
+            '_' | '-' | '.' | '/' | '\\' | '@' | '#' | '$' | '%' | '&' | '=' | '+' | '~'
+        )
+    {
+        return true;
+    }
+    if prev == ':' {
+        let before_colon = text[..start - prev.len_utf8()].chars().next_back();
+        return before_colon.is_some_and(|ch| ch.is_ascii() && !ch.is_ascii_whitespace());
+    }
+    false
+}
+
+struct BareDomainCandidate {
+    raw_end: usize,
+    has_explicit_port: bool,
+    has_explicit_suffix: bool,
+}
+
+fn scan_bare_domain_candidate(text: &str, start: usize) -> Option<BareDomainCandidate> {
+    let bytes = text.as_bytes();
+    let mut authority_host_end = start;
+    let mut saw_dot = false;
+    while authority_host_end < bytes.len() {
+        let b = bytes[authority_host_end];
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-') {
+            if b == b'.' {
+                saw_dot = true;
+            }
+            authority_host_end += 1;
+        } else {
+            break;
+        }
+    }
+    if !saw_dot {
+        return None;
+    }
+
+    let mut has_explicit_port = false;
+    let mut authority_end = authority_host_end;
+    if bytes.get(authority_host_end) == Some(&b':')
+        && bytes
+            .get(authority_host_end + 1)
+            .is_some_and(u8::is_ascii_digit)
+    {
+        let mut port_end = authority_host_end + 1;
+        while port_end < bytes.len() && bytes[port_end].is_ascii_digit() {
+            port_end += 1;
+        }
+        has_explicit_port = true;
+        authority_end = port_end;
+    }
+
+    if matches!(bytes.get(authority_end).copied(), Some(b'/' | b'?' | b'#')) {
+        let raw_end = scan_url_end(text, authority_end);
+        return Some(BareDomainCandidate {
+            raw_end,
+            has_explicit_port,
+            has_explicit_suffix: true,
+        });
+    }
+
+    if !is_valid_bare_domain_right_boundary(text, authority_end) {
+        return None;
+    }
+
+    Some(BareDomainCandidate {
+        raw_end: authority_end,
+        has_explicit_port,
+        has_explicit_suffix: false,
+    })
+}
+
+fn is_valid_bare_domain_right_boundary(text: &str, pos: usize) -> bool {
+    let Some(ch) = text[pos..].chars().next() else {
+        return true;
+    };
+    if !ch.is_ascii() || ch.is_whitespace() || is_url_stop_char(ch) {
+        return true;
+    }
+    if matches!(ch, ',' | ';' | '!' | '?' | ')' | ']') {
+        return true;
+    }
+    if matches!(ch, ':' | '.') {
+        return match text[pos + ch.len_utf8()..].chars().next() {
+            None => true,
+            Some(next) => !next.is_ascii() || next.is_whitespace(),
+        };
+    }
+    false
+}
+
+fn validate_bare_domain_candidate(
+    raw: &str,
+    has_explicit_port: bool,
+    has_explicit_suffix: bool,
+) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let authority = raw.split(['/', '?', '#']).next().unwrap_or(raw);
+    let host = authority.split(':').next().unwrap_or(authority);
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+
+    let segments: Vec<&str> = host.split('.').collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    for segment in &segments {
+        if segment.is_empty()
+            || segment.len() > 63
+            || segment.starts_with('-')
+            || segment.ends_with('-')
+            || !segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+    }
+
+    let tld = segments.last()?.to_ascii_lowercase();
+    let host_lower = host.to_ascii_lowercase();
+    let allowed = is_tier1_bare_tld(&tld)
+        || (is_tier2_bare_tld(&tld)
+            && (host_lower.starts_with("www.") || has_explicit_port || has_explicit_suffix));
+    if !allowed {
+        return None;
+    }
+
+    let candidate = format!("https://{raw}");
+    normalize_http_url(&candidate).ok()
 }
 
 fn scan_url_end(text: &str, after_scheme: usize) -> usize {
@@ -1355,13 +1772,57 @@ mod tests {
             vec!["https://Example.com/docs/Rust_(v2)?a=1#frag"]
         );
         assert!(single.only_single_link);
+        assert_eq!(single.total_unique_count, 1);
 
         let wrapped = extract_text_links(" <http://[::1]:8080/health> ");
         assert_eq!(wrapped.urls, vec!["http://[::1]:8080/health"]);
         assert!(wrapped.only_single_link);
+        assert_eq!(wrapped.total_unique_count, 1);
+
+        let bare_single =
+            extract_text_links("  baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1?from=1  ");
+        assert_eq!(
+            bare_single.urls,
+            vec!["https://baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1?from=1"]
+        );
+        assert!(bare_single.only_single_link);
+        assert_eq!(bare_single.total_unique_count, 1);
+
+        let bare_wrapped = extract_text_links(" <docs.rs/tokio> ");
+        assert_eq!(bare_wrapped.urls, vec!["https://docs.rs/tokio"]);
+        assert!(bare_wrapped.only_single_link);
+        assert_eq!(bare_wrapped.total_unique_count, 1);
+
+        // Multiple links (even pure bare URLs or the same link twice) must not be treated as a single standalone link.
+        let multi_pure = extract_text_links("example.com/a\nexample.org/b");
+        assert_eq!(
+            multi_pure.urls,
+            vec!["https://example.com/a", "https://example.org/b"]
+        );
+        assert!(!multi_pure.only_single_link);
+        assert_eq!(multi_pure.total_unique_count, 2);
+
+        let dup_mixed = extract_text_links("example.com https://example.com");
+        assert_eq!(dup_mixed.urls, vec!["https://example.com"]);
+        assert!(!dup_mixed.only_single_link);
+        assert_eq!(dup_mixed.total_unique_count, 1);
+
+        let cjk_adjacent = extract_text_links(
+            "访问baidu.com了解详情，官网:www.gov.cn，另有链接:https://example.org/guide_(v2)。",
+        );
+        assert_eq!(
+            cjk_adjacent.urls,
+            vec![
+                "https://baidu.com",
+                "https://www.gov.cn",
+                "https://example.org/guide_(v2)",
+            ]
+        );
+        assert!(!cjk_adjacent.only_single_link);
+        assert_eq!(cjk_adjacent.total_unique_count, 3);
 
         let markdown = extract_text_links(
-            "参考 [架构文档](https://example.com/spec_(draft))，还有https://example.com/post。",
+            "参考 [架构文档](https://example.com/spec_(draft))，还有example.com/post。",
         );
         assert_eq!(
             markdown.urls,
@@ -1385,6 +1846,13 @@ mod tests {
         );
         assert!(!duplicate_and_multi.only_single_link);
 
+        let false_positives = extract_text_links(
+            "忽略 alice@example.com main.rs README.md config.json user.name logger.info foo.io() foo.com:abc v1.2.3 192.168.1.1 ftp:example.com mailto:bob@example.com badHost-.com https://example.com:99999",
+        );
+        assert!(false_positives.urls.is_empty(), "{false_positives:?}");
+        assert!(!false_positives.only_single_link);
+        assert_eq!(false_positives.total_unique_count, 0);
+
         let query_nested =
             extract_text_links("https://jump.example.com/?next=https://inner.example.com/x");
         assert_eq!(
@@ -1393,12 +1861,55 @@ mod tests {
         );
         assert!(query_nested.only_single_link);
 
-        let many_input = (1..=15)
-            .map(|n| format!("https://example.com/p/{n}"))
+        // Deduplicated URLs are capped at 3 (keeping first three unique links),
+        // while `total_unique_count` reports all 5 unique links.
+        let many_input = (1..=5)
+            .map(|n| format!("site{n}.example.com/p/{n}"))
+            .chain(std::iter::once("site1.example.com/p/1".to_owned()))
             .collect::<Vec<_>>()
             .join(" ");
         let capped = extract_text_links(&many_input);
         assert_eq!(capped.urls.len(), MAX_TEXT_EXTRACTED_LINKS);
+        assert_eq!(capped.urls.len(), 3);
+        assert_eq!(
+            capped.urls,
+            vec![
+                "https://site1.example.com/p/1",
+                "https://site2.example.com/p/2",
+                "https://site3.example.com/p/3",
+            ]
+        );
+        assert_eq!(capped.total_unique_count, 5);
         assert!(!capped.only_single_link);
+    }
+
+    #[test]
+    fn normalize_loose_http_url_accepts_schemeless_and_rejects_invalid() {
+        assert_eq!(
+            normalize_loose_http_url("  baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1  ").unwrap(),
+            "https://baike.baidu.com/item/%E6%B5%8B%E8%AF%95/1"
+        );
+        assert_eq!(
+            normalize_loose_http_url("example.com").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_loose_http_url("HTTP://Localhost:8080/health").unwrap(),
+            "http://Localhost:8080/health"
+        );
+        for bad in [
+            "",
+            "   ",
+            "<example.com>",
+            "example.com a",
+            "ftp://example.com",
+            "javascript:alert(1)",
+            "main.rs",
+            "alice@example.com",
+            "example.com:99999",
+        ] {
+            let err = normalize_loose_http_url(bad).expect_err(bad);
+            assert_eq!(err.code(), ErrorCode::InvalidUrl, "{bad}");
+        }
     }
 }

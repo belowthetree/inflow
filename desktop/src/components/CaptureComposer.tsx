@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
-import { extractTextLinks } from "../lib/textLinks";
+import { extractTextLinks, MAX_TEXT_EXTRACTED_LINKS } from "../lib/textLinks";
 import type {
   CaptureSecretInput,
   CaptureSecretResult,
@@ -55,10 +55,14 @@ export function CaptureComposer({
   const [lastLinkCount, setLastLinkCount] = useState(0);
 
   const textLinks =
-    mode === "text" ? extractTextLinks(draft) : { urls: [], onlySingleLink: false };
+    mode === "text"
+      ? extractTextLinks(draft)
+      : { urls: [], onlySingleLink: false, totalUniqueCount: 0 };
   const detectedStandaloneUrl = textLinks.onlySingleLink;
   const detectedChildLinksCount =
     !textLinks.onlySingleLink ? textLinks.urls.length : 0;
+  const detectedTotalLinksCount =
+    !textLinks.onlySingleLink ? textLinks.totalUniqueCount : 0;
 
   const resetFeedback = () => {
     if (status === "saved" || status === "error") {
@@ -232,6 +236,10 @@ export function CaptureComposer({
       {detectedStandaloneUrl ? (
         <p className="capture-url-detect-hint">
           检测到纯网页链接，提交后将自动识别为网页链接卡片并抓取内容。
+        </p>
+      ) : detectedTotalLinksCount > MAX_TEXT_EXTRACTED_LINKS ? (
+        <p className="capture-url-detect-hint">
+          {`检测到 ${detectedTotalLinksCount} 个网页链接，提交后将作为文本保存，仅自动抓取前 ${MAX_TEXT_EXTRACTED_LINKS} 个链接作为子项。`}
         </p>
       ) : detectedChildLinksCount > 0 ? (
         <p className="capture-url-detect-hint">
