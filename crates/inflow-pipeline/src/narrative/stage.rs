@@ -123,7 +123,7 @@ impl PipelineStage for NarrativeUpdateStage {
             return StageCheckpointPolicy::AlwaysRun;
         };
         StageCheckpointPolicy::Reusable {
-            stage_version: 1,
+            stage_version: 2,
             config_hash,
             input_hash: plan.snapshot_hash,
         }

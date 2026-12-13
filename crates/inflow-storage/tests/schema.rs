@@ -72,7 +72,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 13);
+    assert_eq!(db.schema_version(), 14);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -256,10 +256,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 13);
+        assert_eq!(db.schema_version(), 14);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 13);
+    assert_eq!(db.schema_version(), 14);
     assert!(
         db.read(|connection| {
             connection
@@ -306,7 +306,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -365,7 +365,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -626,7 +626,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
 
     let page = db
         .read(|conn| inflow_storage::search_history::list_page(conn, None, 20, 0))
@@ -661,7 +661,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -729,7 +729,7 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
     }
 
     let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -802,7 +802,7 @@ fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delet
     }
 
     let db = Db::open(&path).expect("reopen triggers v9->v10 migration");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -916,7 +916,7 @@ fn v10_to_v11_migration_widens_narrative_purpose_limit_and_preserves_memberships
     }
 
     let db = Db::open(&path).expect("reopen triggers v10->v11 migration");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1017,7 +1017,7 @@ fn v11_to_v12_migration_creates_item_links_and_cascades_on_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v11->v12 migration");
-    assert_eq!(persisted_version(&db), 13);
+    assert_eq!(persisted_version(&db), 14);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1183,8 +1183,8 @@ fn v12_to_v13_migration_adds_item_vector_source_revision_and_stage_fingerprint()
             .expect("set v12");
     }
 
-    let db = Db::open(&path).expect("reopen triggers v12->v13 migration");
-    assert_eq!(persisted_version(&db), 13);
+    let db = Db::open(&path).expect("reopen triggers v12->v13+ migration");
+    assert_eq!(persisted_version(&db), 14);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1196,6 +1196,28 @@ fn v12_to_v13_migration_adds_item_vector_source_revision_and_stage_fingerprint()
         vec.source_revision, 3,
         "source_revision backfilled from chunk embeddings document revision"
     );
+    assert_eq!(
+        vec.text_hash,
+        inflow_storage::item_vectors::item_text_hash(&[(chunk_id.to_owned(), hash.clone())])
+    );
+    let hits = db
+        .read(|conn| {
+            inflow_storage::item_vectors::nearest_items_in(
+                conn,
+                &inflow_storage::item_vectors::ItemVectorQuery {
+                    vector: vec![1.0, 0.0, 0.0],
+                    provider_id: "fake".to_owned(),
+                    model: "fake-v1".to_owned(),
+                    dimensions: 3,
+                    exclude_item_id: None,
+                    limit: 10,
+                    min_similarity: 0.9,
+                },
+            )
+        })
+        .expect("nearest_items_in after migration");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].item_id, item_id);
 
     let fp: Option<String> = db
         .read(|conn| {
@@ -1211,6 +1233,290 @@ fn v12_to_v13_migration_adds_item_vector_source_revision_and_stage_fingerprint()
 
     // Reopening again stays idempotent.
     drop(db);
-    let reopened = Db::open(&path).expect("reopen v13");
-    assert_eq!(persisted_version(&reopened), 13);
+    let reopened = Db::open(&path).expect("reopen v14");
+    assert_eq!(persisted_version(&reopened), 14);
+}
+
+#[test]
+fn v12_to_v14_migration_rederives_mixed_revisions_and_invalidates_stale_or_partial_vectors() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+
+    let item_a = "11111111-1111-4111-8111-111111111111";
+    let item_b = "22222222-2222-4222-8222-222222222222";
+    let item_c = "33333333-3333-4333-8333-333333333333";
+    let item_d = "44444444-4444-4444-8444-444444444444";
+    let item_e = "55555555-5555-4555-8555-555555555555";
+
+    let doc_a1 = "a1000000-0000-4000-8000-000000000001";
+    let doc_a3 = "a3000000-0000-4000-8000-000000000003";
+    let doc_b1 = "b1000000-0000-4000-8000-000000000001";
+    let doc_b3 = "b3000000-0000-4000-8000-000000000003";
+    let doc_c3 = "c3000000-0000-4000-8000-000000000003";
+    let doc_d1 = "d1000000-0000-4000-8000-000000000001";
+    let doc_e1 = "e1000000-0000-4000-8000-000000000001";
+
+    let chunk_a1 = "ca100000-0000-4000-8000-000000000001";
+    let chunk_a3 = "ca300000-0000-4000-8000-000000000003";
+    let chunk_b1 = "cb100000-0000-4000-8000-000000000001";
+    let chunk_b3 = "cb300000-0000-4000-8000-000000000003";
+    let chunk_c3_0 = "cc300000-0000-4000-8000-000000000001";
+    let chunk_c3_1 = "cc300000-0000-4000-8000-000000000002";
+    let chunk_d1 = "cd100000-0000-4000-8000-000000000001";
+    let chunk_e1 = "ce100000-0000-4000-8000-000000000001";
+
+    let hash_1 = "1".repeat(64);
+    let hash_2 = "2".repeat(64);
+    let hash_3 = "3".repeat(64);
+    let hash_e = "e".repeat(64);
+    let hash_f = "f".repeat(64);
+
+    let vec_x = inflow_storage::vectors::vector_to_blob(&[1.0, 0.0, 0.0]);
+    let vec_y = inflow_storage::vectors::vector_to_blob(&[0.0, 1.0, 0.0]);
+
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS item_vectors;
+             CREATE TABLE item_vectors (
+                 item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                 text_hash TEXT NOT NULL,
+                 provider_id TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 dimensions INTEGER NOT NULL,
+                 vector BLOB NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 CHECK (length(item_id) = 36),
+                 CHECK (length(text_hash) = 64),
+                 CHECK (dimensions > 0),
+                 CHECK (length(vector) = dimensions * 4)
+             );
+             CREATE INDEX idx_item_vectors_identity
+                 ON item_vectors(provider_id, model, dimensions);
+             PRAGMA foreign_keys = ON;
+             INSERT INTO index_generations (generation, chunker_version, status, document_count, chunk_count, created_at)
+             VALUES (1, 'v1', 'ready', 7, 8, 1);
+             INSERT INTO embedding_generations (generation, index_generation, provider_id, model, dimensions, status, chunk_count, created_at)
+             VALUES (1, 1, 'fake', 'fake-v1', 3, 'ready', 4, 1);
+             INSERT INTO items (id, title, primary_type, security_level, cloud_policy, current_revision, created_at, updated_at)
+             VALUES ('{item_a}', 'item A', 'note', 'normal', 'cloud_allowed', 3, 1, 1),
+                    ('{item_b}', 'item B', 'note', 'normal', 'cloud_allowed', 3, 1, 1),
+                    ('{item_c}', 'item C', 'note', 'normal', 'cloud_allowed', 3, 1, 1),
+                    ('{item_d}', 'item D', 'note', 'normal', 'cloud_allowed', 1, 1, 1),
+                    ('{item_e}', 'item E', 'note', 'normal', 'cloud_allowed', 1, 1, 1);
+             INSERT INTO documents (id, item_id, revision, canonical_text, parser_id, parser_version, content_hash, created_at)
+             VALUES ('{doc_a1}', '{item_a}', 1, 'a1', 'text', '1', '{hash_1}', 1),
+                    ('{doc_a3}', '{item_a}', 3, 'a3', 'text', '1', '{hash_3}', 2),
+                    ('{doc_b1}', '{item_b}', 1, 'b1', 'text', '1', '{hash_1}', 1),
+                    ('{doc_b3}', '{item_b}', 3, 'b3', 'text', '1', '{hash_2}', 2),
+                    ('{doc_c3}', '{item_c}', 3, 'c3', 'text', '1', '{hash_2}', 2),
+                    ('{doc_d1}', '{item_d}', 1, 'd1', 'text', '1', '{hash_1}', 1),
+                    ('{doc_e1}', '{item_e}', 1, 'e1', 'text', '1', '{hash_e}', 1);
+             INSERT INTO chunks (id, document_id, item_id, revision, generation, ordinal, content, content_hash, char_start, char_end, chunker_version, created_at)
+             VALUES ('{chunk_a1}', '{doc_a1}', '{item_a}', 1, 1, 0, 'a1', '{hash_1}', 0, 2, 'v1', 1),
+                    ('{chunk_a3}', '{doc_a3}', '{item_a}', 3, 1, 0, 'a3', '{hash_3}', 0, 2, 'v1', 2),
+                    ('{chunk_b1}', '{doc_b1}', '{item_b}', 1, 1, 0, 'b1', '{hash_1}', 0, 2, 'v1', 1),
+                    ('{chunk_b3}', '{doc_b3}', '{item_b}', 3, 1, 0, 'b3', '{hash_2}', 0, 2, 'v1', 2),
+                    ('{chunk_c3_0}', '{doc_c3}', '{item_c}', 3, 1, 0, 'c3_0', '{hash_2}', 0, 4, 'v1', 2),
+                    ('{chunk_c3_1}', '{doc_c3}', '{item_c}', 3, 1, 1, 'c3_1', '{hash_3}', 4, 8, 'v1', 2),
+                    ('{chunk_d1}', '{doc_d1}', '{item_d}', 1, 1, 0, 'd1', '{hash_1}', 0, 2, 'v1', 1),
+                    ('{chunk_e1}', '{doc_e1}', '{item_e}', 1, 1, 0, 'e1', '{hash_e}', 0, 2, 'v1', 1);"
+        ))
+        .expect("seed v12 mixed revision and partial embedding fixtures");
+
+        for (chunk_id, item_id, blob, hash) in [
+            (chunk_a1, item_a, &vec_x, &hash_1),
+            (chunk_a3, item_a, &vec_y, &hash_3),
+            (chunk_b1, item_b, &vec_x, &hash_1),
+            (chunk_c3_0, item_c, &vec_x, &hash_2),
+            (chunk_e1, item_e, &vec_x, &hash_f),
+        ] {
+            conn.execute(
+                "INSERT INTO chunk_embeddings (chunk_id, generation, item_id, dimensions, vector, content_hash, created_at)
+                 VALUES (?1, 1, ?2, 3, ?3, ?4, 1)",
+                rusqlite::params![chunk_id, item_id, blob, hash],
+            )
+            .expect("seed chunk_embedding");
+        }
+        for item_id in [item_a, item_b, item_c, item_d, item_e] {
+            conn.execute(
+                "INSERT INTO item_vectors (item_id, text_hash, provider_id, model, dimensions, vector, updated_at)
+                 VALUES (?1, ?2, 'fake', 'fake-v1', 3, ?3, 1)",
+                rusqlite::params![item_id, hash_1, vec_x],
+            )
+            .expect("seed stale v12 item_vector");
+        }
+        conn.execute_batch("PRAGMA user_version = 12;")
+            .expect("set v12");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v12->v14 migration");
+    assert_eq!(persisted_version(&db), 14);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let vec_a = db
+        .read(|conn| inflow_storage::item_vectors::item_vector(conn, item_a))
+        .expect("read item A")
+        .expect("item A vector re-derived");
+    assert_eq!(vec_a.source_revision, 3);
+    assert_eq!(vec_a.vector, vec![0.0, 1.0, 0.0]);
+    assert_eq!(
+        vec_a.text_hash,
+        inflow_storage::item_vectors::item_text_hash(&[(chunk_a3.to_owned(), hash_3.clone())])
+    );
+
+    for invalid_item in [item_b, item_c, item_d, item_e] {
+        let row = db
+            .read(|conn| inflow_storage::item_vectors::item_vector(conn, invalid_item))
+            .expect("read invalidated item vector");
+        assert_eq!(
+            row, None,
+            "stale or incomplete item {invalid_item} must be invalidated during migration"
+        );
+    }
+
+    let stale_hits = inflow_storage::item_vectors::nearest_items(
+        &db,
+        &inflow_storage::item_vectors::ItemVectorQuery {
+            vector: vec![1.0, 0.0, 0.0],
+            provider_id: "fake".to_owned(),
+            model: "fake-v1".to_owned(),
+            dimensions: 3,
+            exclude_item_id: None,
+            limit: 10,
+            min_similarity: 0.9,
+        },
+    )
+    .expect("search stale direction");
+    assert!(
+        stale_hits.is_empty(),
+        "stale [1,0,0] vectors must not surface after migration"
+    );
+
+    let current_hits = inflow_storage::item_vectors::nearest_items(
+        &db,
+        &inflow_storage::item_vectors::ItemVectorQuery {
+            vector: vec![0.0, 1.0, 0.0],
+            provider_id: "fake".to_owned(),
+            model: "fake-v1".to_owned(),
+            dimensions: 3,
+            exclude_item_id: None,
+            limit: 10,
+            min_similarity: 0.9,
+        },
+    )
+    .expect("search current direction");
+    assert_eq!(current_hits.len(), 1);
+    assert_eq!(current_hits[0].item_id, item_a);
+
+    let pending: Vec<String> = inflow_storage::vectors::pending_items(&db, 20)
+        .expect("pending items")
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    assert_eq!(pending, vec![item_b, item_c, item_d]);
+}
+
+#[test]
+fn v13_to_v14_migration_repairs_stale_rows_respects_active_pointer_and_rejects_unready_generations()
+{
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+
+    let item_1 = "11111111-1111-4111-8111-111111111111";
+    let item_2 = "22222222-2222-4222-8222-222222222222";
+    let doc_1 = "d1000000-0000-4000-8000-000000000001";
+    let doc_2 = "d2000000-0000-4000-8000-000000000002";
+    let chunk_1 = "c1000000-0000-4000-8000-000000000001";
+    let chunk_2a = "c2000000-0000-4000-8000-000000000001";
+    let chunk_2b = "c2000000-0000-4000-8000-000000000002";
+    let hash = "a".repeat(64);
+    let vec_x = inflow_storage::vectors::vector_to_blob(&[1.0, 0.0, 0.0]);
+    let vec_y = inflow_storage::vectors::vector_to_blob(&[0.0, 1.0, 0.0]);
+
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(&format!(
+            "INSERT INTO index_generations (generation, chunker_version, status, document_count, chunk_count, created_at)
+             VALUES (1, 'v1', 'ready', 2, 3, 1);
+             INSERT INTO embedding_generations (generation, index_generation, provider_id, model, dimensions, status, chunk_count, created_at)
+             VALUES (1, 1, 'fake', 'fake-v1', 3, 'ready', 2, 1),
+                    (2, 1, 'fake', 'fake-v2', 3, 'ready', 1, 2);
+             INSERT INTO app_metadata (key, value)
+             VALUES ('active_embedding_generation', '1');
+             INSERT INTO items (id, title, primary_type, security_level, cloud_policy, current_revision, created_at, updated_at)
+             VALUES ('{item_1}', 'item 1', 'note', 'normal', 'cloud_allowed', 1, 1, 1),
+                    ('{item_2}', 'item 2', 'note', 'normal', 'cloud_allowed', 3, 1, 1);
+             INSERT INTO documents (id, item_id, revision, canonical_text, parser_id, parser_version, content_hash, created_at)
+             VALUES ('{doc_1}', '{item_1}', 1, 'doc1', 'text', '1', '{hash}', 1),
+                    ('{doc_2}', '{item_2}', 3, 'doc2', 'text', '1', '{hash}', 2);
+             INSERT INTO chunks (id, document_id, item_id, revision, generation, ordinal, content, content_hash, char_start, char_end, chunker_version, created_at)
+             VALUES ('{chunk_1}', '{doc_1}', '{item_1}', 1, 1, 0, 'doc1', '{hash}', 0, 4, 'v1', 1),
+                    ('{chunk_2a}', '{doc_2}', '{item_2}', 3, 1, 0, 'doc2a', '{hash}', 0, 5, 'v1', 2),
+                    ('{chunk_2b}', '{doc_2}', '{item_2}', 3, 1, 1, 'doc2b', '{hash}', 5, 10, 'v1', 2);"
+        ))
+        .expect("seed v13 db");
+        conn.execute(
+            "INSERT INTO chunk_embeddings (chunk_id, generation, item_id, dimensions, vector, content_hash, created_at)
+             VALUES (?1, 1, ?2, 3, ?3, ?4, 1),
+                    (?1, 2, ?2, 3, ?5, ?4, 2),
+                    (?6, 1, ?7, 3, ?3, ?4, 1)",
+            rusqlite::params![chunk_1, item_1, vec_x, hash, vec_y, chunk_2a, item_2],
+        )
+        .expect("seed embeddings");
+        // Seed a falsely stamped v13 row for item_2 (partial chunks) and an outdated model row for item_1.
+        conn.execute(
+            "INSERT INTO item_vectors (item_id, text_hash, provider_id, model, dimensions, vector, source_revision, updated_at)
+             VALUES (?1, ?2, 'fake', 'fake-v2', 3, ?3, 1, 1),
+                    (?4, ?2, 'fake', 'fake-v1', 3, ?5, 3, 1)",
+            rusqlite::params![item_1, hash, vec_y, item_2, vec_x],
+        )
+        .expect("seed stale v13 item_vectors");
+        conn.execute_batch("PRAGMA user_version = 13;")
+            .expect("simulate v13 db");
+    }
+
+    let db = Db::open(&path).expect("reopen triggers v13->v14 migration");
+    assert_eq!(persisted_version(&db), 14);
+    let vec_1 = db
+        .read(|conn| inflow_storage::item_vectors::item_vector(conn, item_1))
+        .expect("read item 1")
+        .expect("item 1 present");
+    assert_eq!(vec_1.model, "fake-v1");
+    assert_eq!(vec_1.vector, vec![1.0, 0.0, 0.0]);
+    assert_eq!(vec_1.source_revision, 1);
+
+    assert_eq!(
+        db.read(|conn| inflow_storage::item_vectors::item_vector(conn, item_2))
+            .expect("read item 2"),
+        None,
+        "falsely stamped partial v13 vector must be cleared"
+    );
+    drop(db);
+
+    // When no ready embedding generation exists (only failed), migration clears all item_vectors.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open for unready test");
+        conn.execute_batch(
+            "DELETE FROM app_metadata WHERE key = 'active_embedding_generation';
+             UPDATE embedding_generations SET status = 'failed';
+             PRAGMA user_version = 13;",
+        )
+        .expect("simulate v13 with only failed embedding generations");
+    }
+    let db = Db::open(&path).expect("reopen with failed embedding generations");
+    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(
+        db.read(|conn| inflow_storage::item_vectors::item_vector(conn, item_1))
+            .expect("read item 1 when unready"),
+        None
+    );
 }

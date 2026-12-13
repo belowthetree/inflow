@@ -273,6 +273,12 @@ pub trait PipelineStage: Send + Sync {
     ) -> inflow_domain::Result<bool> {
         Ok(true)
     }
+
+    /// Project a stage result into a retry-stable value for downstream
+    /// `upstream_chain` checkpoint hashing without changing persisted `result_json`.
+    fn upstream_checkpoint_output(&self, result: &JsonMap) -> serde_json::Value {
+        serde_json::Value::Object(result.clone())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

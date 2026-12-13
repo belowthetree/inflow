@@ -219,7 +219,7 @@ impl PipelineRunner {
                     &upstream_chain,
                     &definition.id,
                     REASON_NOT_CONFIGURED,
-                    &JsonMap::new(),
+                    &Value::Object(JsonMap::new()),
                 )
                 .map_err(infrastructure_failure)?;
                 continue;
@@ -230,7 +230,7 @@ impl PipelineRunner {
                     &upstream_chain,
                     &definition.id,
                     REASON_STAGE_DISABLED,
-                    &JsonMap::new(),
+                    &Value::Object(JsonMap::new()),
                 )
                 .map_err(infrastructure_failure)?;
                 continue;
@@ -301,11 +301,12 @@ impl PipelineRunner {
                                 fingerprint,
                             )?;
                             did_work = true;
+                            let projected = stage.upstream_checkpoint_output(&prior.result);
                             upstream_chain = next_upstream_chain(
                                 &upstream_chain,
                                 &definition.id,
                                 StageDecision::Continue.as_str(),
-                                &prior.result,
+                                &projected,
                             )
                             .map_err(infrastructure_failure)?;
                             self.report_progress(job, index + 1, total)?;
@@ -341,11 +342,12 @@ impl PipelineRunner {
                                 checkpoint_fingerprint.as_deref(),
                                 &context.logs,
                             )?;
+                            let projected = stage.upstream_checkpoint_output(&outcome.result);
                             upstream_chain = next_upstream_chain(
                                 &upstream_chain,
                                 &definition.id,
                                 StageDecision::Continue.as_str(),
-                                &outcome.result,
+                                &projected,
                             )
                             .map_err(infrastructure_failure)?;
                         }
@@ -358,11 +360,12 @@ impl PipelineRunner {
                                 &outcome,
                                 &context.logs,
                             )?;
+                            let projected = stage.upstream_checkpoint_output(&outcome.result);
                             upstream_chain = next_upstream_chain(
                                 &upstream_chain,
                                 &definition.id,
                                 StageDecision::Skip.as_str(),
-                                &outcome.result,
+                                &projected,
                             )
                             .map_err(infrastructure_failure)?;
                         }
@@ -1280,7 +1283,7 @@ fn next_upstream_chain(
     previous_chain: &str,
     stage_id: &str,
     outcome_tag: &str,
-    result: &JsonMap,
+    result: &Value,
 ) -> IwResult<String> {
     checkpoint_hash(&serde_json::json!({
         "previous_chain": previous_chain,

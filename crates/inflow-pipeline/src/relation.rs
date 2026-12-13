@@ -159,6 +159,76 @@ impl PipelineStage for RelationBuildStage {
         &self.definition
     }
 
+    fn upstream_checkpoint_output(&self, result: &JsonMap) -> Value {
+        let mut projected = JsonMap::new();
+        for key in [
+            "outcome",
+            "input_revision",
+            "actual_revision",
+            "reason",
+            "affected_item_ids",
+            "relation_count",
+            "semantic",
+        ] {
+            if let Some(value) = result.get(key) {
+                projected.insert(key.to_owned(), value.clone());
+            }
+        }
+        if let Some(Value::Array(relations)) = result.get("relations") {
+            let mut stable_relations: Vec<JsonMap> = relations
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|entry| {
+                    let mut rel = JsonMap::new();
+                    if let Some(other) = entry.get("other_item_id") {
+                        rel.insert("other_item_id".to_owned(), other.clone());
+                    }
+                    rel.insert(
+                        "kind".to_owned(),
+                        entry
+                            .get("kind")
+                            .cloned()
+                            .unwrap_or_else(|| Value::String(KIND_RELATED_TO.to_owned())),
+                    );
+                    if let Some(score) = entry.get("score") {
+                        let normalized = score.as_f64().map_or_else(
+                            || score.clone(),
+                            |value| Value::from(if value == 0.0 { 0.0 } else { value }),
+                        );
+                        rel.insert("score".to_owned(), normalized);
+                    }
+                    if let Some(evidence) = entry.get("evidence") {
+                        rel.insert("evidence".to_owned(), evidence.clone());
+                    }
+                    rel
+                })
+                .collect();
+            stable_relations.sort_by(|left, right| {
+                let left_other = left
+                    .get("other_item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let right_other = right
+                    .get("other_item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let left_kind = left.get("kind").and_then(Value::as_str).unwrap_or("");
+                let right_kind = right.get("kind").and_then(Value::as_str).unwrap_or("");
+                let left_score = left.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                let right_score = right.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                left_other
+                    .cmp(right_other)
+                    .then_with(|| left_kind.cmp(right_kind))
+                    .then_with(|| left_score.total_cmp(&right_score))
+            });
+            projected.insert(
+                "relations".to_owned(),
+                Value::Array(stable_relations.into_iter().map(Value::Object).collect()),
+            );
+        }
+        Value::Object(projected)
+    }
+
     fn execute(
         &self,
         context: &mut StageContext<'_>,

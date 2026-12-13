@@ -439,7 +439,10 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // v11 → v12 adds `item_links` linking text notes to deduplicated child webpages;
     // v12 → v13 adds `item_vectors.source_revision` and
     // `pipeline_stage_runs.input_fingerprint` for vector freshness and
-    // fingerprinted stage checkpoints.
+    // fingerprinted stage checkpoints;
+    // v13 → v14 clears unproven/stale `item_vectors` rows and strictly
+    // re-derives them from complete, content-hash-verified current-revision
+    // chunks of the active ready generation (also invoked for v12 → v14).
     // One immediate transaction serialises concurrent openers; IF NOT EXISTS
     // makes an opener that read the old version before waiting harmless, and no
     // existing row is rewritten (except the v10 → v11 `narratives` table
@@ -542,6 +545,9 @@ fn migrate_schema(connection: &mut Connection, version: i32) -> Result<()> {
     }
     ensure_item_vectors_source_revision_column(&transaction)?;
     ensure_pipeline_stage_runs_fingerprint_column(&transaction)?;
+    if version < 14 {
+        crate::item_vectors::rebuild_verified_for_migration(&transaction)?;
+    }
     transaction
         .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
         .map_err(|error| storage("failed to record the schema version", &error))?;
@@ -643,8 +649,10 @@ fn table_has_column(transaction: &Transaction<'_>, table: &str, column: &str) ->
     Ok(false)
 }
 
-/// Idempotently add `item_vectors.source_revision` during v12 → v13 upgrade and
-/// backfill from stored chunk vectors when present.
+/// Idempotently add `item_vectors.source_revision` during v12 → v13+ upgrade.
+///
+/// Row population and stale-row invalidation are handled by
+/// [`crate::item_vectors::rebuild_verified_for_migration`] in `version < 14`.
 fn ensure_item_vectors_source_revision_column(transaction: &Transaction<'_>) -> Result<()> {
     if table_has_column(transaction, "item_vectors", "source_revision")? {
         return Ok(());
@@ -652,21 +660,7 @@ fn ensure_item_vectors_source_revision_column(transaction: &Transaction<'_>) -> 
     transaction
         .execute_batch(
             "ALTER TABLE item_vectors
-             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 1 CHECK (source_revision > 0);
-             UPDATE item_vectors
-             SET source_revision = COALESCE(
-                 (SELECT MAX(d.revision)
-                  FROM chunk_embeddings e
-                  JOIN chunks c ON c.id = e.chunk_id
-                  JOIN documents d ON d.id = c.document_id
-                  WHERE e.item_id = item_vectors.item_id
-                    AND e.generation = COALESCE(
-                        (SELECT MAX(generation) FROM embedding_generations WHERE status = 'ready'),
-                        e.generation
-                    )),
-                 1
-             )
-             WHERE EXISTS (SELECT 1 FROM chunk_embeddings e WHERE e.item_id = item_vectors.item_id);",
+             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 1 CHECK (source_revision > 0);",
         )
         .map_err(|error| storage("failed to add source_revision to item_vectors", &error))?;
     Ok(())

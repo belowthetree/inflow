@@ -1,7 +1,7 @@
 # 存储层（Rust `inflow-storage`）
 
 > 覆盖代码：`crates/inflow-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/inflow-domain/src/models.rs`、`crates/inflow-domain/src/retrieval.rs`
-> 状态：**schema v13 已交付（2026-12-13）**。在既有 schema 之上（v11 放宽 `narratives.purpose` 上限，v12 等前序扩展）于 v13 新增 `item_vectors.source_revision` 与 `pipeline_stage_runs.input_fingerprint` 列及幂等迁移回填，同时补齐 `entity_vectors::index_entities_with_guard` 与 `item_vectors::{nearest_items_in, expected_item_text_hash}`。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> **状态：schema v14 已交付（2026-12-14）**。在既有 schema 之上（v13 新增 `item_vectors.source_revision` 与 `pipeline_stage_runs.input_fingerprint`），v14 在迁移路径移除按 `MAX(d.revision)` 的不安全回填，改为清空无凭据/过期行并从当前活跃就绪分块/嵌入代际的完整可见分块严格校验与重派生 `item_vectors`（同时修复已升至 v13 的旧库）。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
 
 ## 职责与边界
 
@@ -16,7 +16,7 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL、`SCHEMA_VERSION=13`、历史迁移与 `item_vectors.source_revision` / `pipeline_stage_runs.input_fingerprint` 等约束 |
+| `src/schema.rs` | 全库唯一当前 DDL、`SCHEMA_VERSION=14`、历史迁移与 `item_vectors.source_revision` / `pipeline_stage_runs.input_fingerprint` 等约束 |
 | `src/watch.rs` | 外部监控目标存储原语（schema v10）：`WatchTargetKind`、`WatchMode`、`WatchDriveKind`、`WatchTargetStatus`、`WatchTargetRecord`、`upsert_watch_target`（保留显式用户 `watch_mode`）、`set_watch_mode`、`update_watch_state`、`mark_dirty_while_running`、`list_watch_targets`、`watch_targets_for_items`（500 分批零 N+1）与 `delete_watch_target` |
 | `src/snapshots.rs` | 条目视觉快照存储原语（schema v9）：`SnapshotRole`（`primary` / `contact_sheet`）、`SnapshotKind`（`model_3d`）、`ItemSnapshot`、`upsert_item_snapshots`、`snapshot_by_id`、`snapshots_for_item_latest`、`snapshots_for_item_revision`、`latest_primary_snapshots_for_items` 与 `latest_snapshots_for_items`（按 500 分批零 N+1） |
 | `src/folders.rs` | 文件夹快照与索引目录树（schema v8）：`upsert_snapshot_with_entries`、`list_entries`（名称/路径/已存摘录搜索）、采样/预览条目列表与 promoted 子文件链接 |
@@ -27,7 +27,7 @@
 | `src/index.rs` | 索引代际状态机、`Chunker` trait、重建/单文档索引/旧代际裁剪 |
 | `src/vectors.rs` | `Embedder` trait、f32 BLOB、点积检索、嵌入代际与增量补建 |
 | `src/entity_vectors.rs` | 分类/标签/叙事实体向量：按 provider/model/维度身份写入、跳过未变化文本、事务内守卫 `index_entities_with_guard`、余弦近邻查询、使用计数（单 key `usage_count` 与批量 `usage_counts`）与"仍在使用"（live）计数 |
-| `src/item_vectors.rs` | 条目级向量（schema v5；v13 增 `source_revision`）：分块向量均值、事务内 upsert（带 `source_revision`）/ 单行读 / 删除 / 按身份计数、事务内与连接精确余弦近邻 `nearest_items_in`/`nearest_items`（校验 `source_revision = current_revision`、跳过软删除与 secret 与损坏行）、`item_text_hash`、`expected_item_text_hash` 与整代回填 `backfill_generation` |
+| `src/item_vectors.rs` | 条目级向量（schema v5；v13 增 `source_revision`；v14 迁移严格重派生）：分块向量均值、事务内 upsert（带 `source_revision`）/ 单行读 / 删除 / 按身份计数、事务内与连接精确余弦近邻 `nearest_items_in`/`nearest_items`（校验 `source_revision = current_revision`、跳过软删除与 secret 与损坏行）、`item_text_hash`、`expected_item_text_hash`、整代回填 `backfill_generation` 与迁移期 `rebuild_verified_for_migration` |
 | `src/vault.rs` | 密码保险箱（schema v6）：DPAPI 保护的 master key（`<data>/vault.key`）、AES-256-GCM 封存 / 解封（AAD = `item_id`）、`secrets` 表 CRUD 与 `items_with_secret` |
 | `src/objects.rs` | SHA-256 内容寻址对象库（原子写、物理去重、临时文件清理） |
 | `src/paths.rs` | 数据目录优先级、`bootstrap.json`、`DataPaths`、`prepare_data_dir`（建目录 + ACL 门禁） |
@@ -204,7 +204,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 | --- | --- | --- |
 | `inflow-domain/tests/models.rs` | 24 | 标题归一化、时间戳顺序、修订号下限、tags 去重与上限、format/category 空白、source uri、asset 存储模式与 object_key 约束、document sha256、chunk span、detail 聚合、search score 有限性 |
 | `inflow-domain/tests/retrieval.rs` | 9 | 空过滤器、secret 不可选、时间窗校验、tags 上限与去重、category 上限、两种命中的字段访问 |
-| `inflow-storage/tests/schema.rs` | 21 | 全表与全部迁移（含 v12→v13 幂等补列与回填、`item_vectors.source_revision`、`pipeline_stage_runs.input_fingerprint` CHECK 约束）及并发 opener |
+| `inflow-storage/tests/schema.rs` | 23 | 全表与全部迁移（含 v12/v13→v14 幂等补列、`item_vectors` 混合修订与部分嵌入严格重派生/失效、活跃代际指针遵循及仅未就绪代际清理）及并发 opener |
 | `src/watch.rs` 单测 | 2 | `watch_targets` 读写/批量水合/`dirty_while_running` 往返、重同步保留显式用户 `watch_mode` 与状态迁移 |
 | `src/snapshots.rs` 单测 | 3 | `upsert_item_snapshots` 写入/修订覆盖、单条与最新修订读、500 分批批量主快照/全快照水合、非法字段与校验拒绝 |
 | `src/folders.rs` 单测 | 2 | 快照/条目懒展开、目录优先、预览图、修订继承 `linked_item_id`；`list_entries` 的 excerpt 检索（excerpt-only 命中与 total、NULL 摘录、`%`/`_` 字面量、parent 仍 AND） |
@@ -227,6 +227,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`inflow-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-14（schema v14 与 `item_vectors` 迁移严格重派生）：`SCHEMA_VERSION` 升至 **14**；`db.rs` 移除 `v12→v13` 迁移中仅凭 `MAX(d.revision)` 回填 `item_vectors.source_revision` 且未校验可见修订、`text_hash` 与嵌入完整性的 SQL，改为在 `version < 14` 时调用 `item_vectors::rebuild_verified_for_migration` 先清空既有 `item_vectors` 行（避免 `DEFAULT 1` 与历史混合修订或未就绪代际漏过校验），再按活跃 `ready` 分块与嵌入代际（遵循 `active_embedding_generation` 指针）仅针对当前修订全部可见分块均存在且 `content_hash` 一致、向量宽度匹配的条目重派生 `item_vectors`，其余失效待补建。涉及 `crates/inflow-storage/src/{schema,db,item_vectors}.rs`、`crates/inflow-storage/tests/schema.rs`；验证：`cargo test -p inflow-storage` **234 passed / 0 failed**（不含 `concurrent.rs`/`crash_recovery` 子进程重复输出；含 schema 23、item_vectors 19、vectors 48）。
 
 - 2026-12-13（schema v13 与向量事务守卫）：`SCHEMA_VERSION` 升至 **13**，在 `item_vectors` 新增 `source_revision`（v12→v13 从当前可见分块修订回填）、在 `pipeline_stage_runs` 新增 `input_fingerprint`（CHECK 64 hex）；`entity_vectors` 新增 `index_entities_with_guard`（`EntityWriteCandidate`/`EntityGuardDecision`/`EntityIndexOutcome`）并公开 `text_hash`；`item_vectors` 拆分 `nearest_items_in` 并校验 `v.source_revision = i.current_revision`，新增 `expected_item_text_hash`；`vectors.rs` 写入同步传入 `d.revision`。涉及 `crates/inflow-storage/src/{schema,db,entity_vectors,item_vectors,vectors}.rs`、`crates/inflow-storage/tests/{schema,item_vectors,vectors}.rs`；验证：`cargo test -p inflow-storage` **232 passed / 0 failed**（不含 `concurrent.rs` 子进程重复行；含 lib 25、schema 21、item_vectors 19、vectors 48）。
 

@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -25,7 +26,7 @@ use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
 use inflow_pipeline::contracts::{
     ItemRelation, Narrative, PipelineSettingValue, PipelineSettings, PipelineStage,
-    PipelineStageRun, StageContext, StageFailure,
+    PipelineStageRun, StageContext, StageDefinition, StageFailure, StageOutcome,
 };
 use inflow_pipeline::narrative::NarrativeUpdateStage;
 use inflow_pipeline::registry::PipelineRegistry;
@@ -563,6 +564,18 @@ fn stage_row<'a>(snapshot: &'a PipelineRunSnapshot, stage_id: &str) -> &'a Pipel
         .iter()
         .find(|run| run.stage_id == stage_id)
         .unwrap_or_else(|| panic!("{stage_id} stage run"))
+}
+
+fn stage_attempt_row<'a>(
+    snapshot: &'a PipelineRunSnapshot,
+    stage_id: &str,
+    attempt: u32,
+) -> &'a PipelineStageRun {
+    snapshot
+        .stage_runs
+        .iter()
+        .find(|run| run.stage_id == stage_id && run.attempt == attempt)
+        .unwrap_or_else(|| panic!("{stage_id} stage run for attempt {attempt}"))
 }
 
 fn result_string<'a>(stage: &'a PipelineStageRun, key: &str) -> &'a str {
@@ -4015,4 +4028,264 @@ fn narratives_are_readable_after_reopen_with_stable_membership_order() {
     }
 
     drop(_dir);
+}
+
+// ---------------------------------------------------------------------------
+// cross-attempt checkpoint reuse with relation_build
+// ---------------------------------------------------------------------------
+
+struct FailOnceDownstreamStage {
+    definition: StageDefinition,
+    should_fail: Arc<AtomicBool>,
+    calls: AtomicUsize,
+}
+
+impl FailOnceDownstreamStage {
+    fn new(should_fail: Arc<AtomicBool>) -> Self {
+        Self {
+            definition: StageDefinition {
+                id: "downstream_probe".to_owned(),
+                name: "Downstream Probe".to_owned(),
+                description: "Test stage controlling retry failure".to_owned(),
+                ordinal: 40,
+                options: Vec::new(),
+            },
+            should_fail,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl PipelineStage for FailOnceDownstreamStage {
+    fn definition(&self) -> &StageDefinition {
+        &self.definition
+    }
+
+    fn execute(
+        &self,
+        _context: &mut StageContext<'_>,
+    ) -> std::result::Result<StageOutcome, StageFailure> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.should_fail.load(Ordering::SeqCst) {
+            Err(StageFailure::retryable(IwError::internal(
+                "simulated downstream transient failure",
+            )))
+        } else {
+            Ok(StageOutcome::completed(JsonMap::new()))
+        }
+    }
+}
+
+#[test]
+fn relation_build_to_narrative_update_reuses_checkpoint_across_retry_with_edges() {
+    let fixture = Fixture::new();
+    let alpha = item_with("Alpha", Some("技术/软件"), &["rust"]);
+    let beta = item_with("Beta", Some("技术/软件"), &["rust"]);
+    fixture.insert(&alpha);
+    fixture.insert(&beta);
+    fixture.add_document(&alpha, 1, "Alpha rust pipeline design");
+    fixture.add_document(&beta, 1, "Beta rust storage design");
+
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let downstream = Arc::new(FailOnceDownstreamStage::new(Arc::clone(&should_fail)));
+    let mut registry = relation_narrative_registry();
+    registry
+        .register_shared(Arc::clone(&downstream) as Arc<dyn PipelineStage>)
+        .expect("register downstream probe");
+    let settings = settings_for(&registry, 4.0, 12.0, false, true);
+
+    let reply = reply_with(vec![proposal(
+        "software_project",
+        "信息流项目",
+        "追踪设计",
+        "共同讨论 Rust 架构。",
+        &[alpha.id(), beta.id()],
+    )]);
+    let fake = Arc::new(FakeProvider::replying(&reply));
+    let job1 = fixture.claim(alpha.id());
+
+    let err = execute(&fixture, &job1, &registry, &settings, shared(&fake), false)
+        .expect_err("attempt 1 fails at downstream probe");
+    assert!(err.retryable);
+    assert_eq!(fake.call_count(), 1);
+    assert_eq!(downstream.calls(), 1);
+
+    let snapshot1 = fixture.snapshot(&job1);
+    let rel_1 = stage_attempt_row(&snapshot1, "relation_build", 1);
+    assert_eq!(rel_1.result["relation_count"], json!(1));
+    assert_eq!(rel_1.result["removed_count"], json!(0));
+    let rel_id_1 = rel_1.result["relations"][0]["relation_id"]
+        .as_str()
+        .expect("attempt 1 relation_id")
+        .to_owned();
+    let nar_1 = stage_attempt_row(&snapshot1, "narrative_update", 1);
+    assert_eq!(nar_1.status, "succeeded");
+    assert!(nar_1.input_fingerprint.is_some());
+
+    fixture
+        .queue
+        .fail(
+            job1.id(),
+            err.error.code().as_str(),
+            Some(err.error.message()),
+            true,
+            Utc::now(),
+            Some(0),
+        )
+        .expect("move job to retry_wait");
+    let job2 = fixture
+        .queue
+        .claim_next(Utc::now(), 300, Some(JobType::ProcessPipeline))
+        .expect("claim attempt 2")
+        .expect("ready attempt 2");
+    assert_eq!(job2.attempts(), 2);
+
+    should_fail.store(false, Ordering::SeqCst);
+    let outcome = execute(&fixture, &job2, &registry, &settings, shared(&fake), false)
+        .expect("attempt 2 completes");
+    assert_eq!(outcome, PipelineOutcome::Completed);
+    assert_eq!(
+        fake.call_count(),
+        1,
+        "narrative_update must reuse attempt 1 checkpoint despite new relation_id and removed_count"
+    );
+    assert_eq!(downstream.calls(), 2);
+
+    let snapshot2 = fixture.snapshot(&job2);
+    let rel_2 = stage_attempt_row(&snapshot2, "relation_build", 2);
+    assert_eq!(rel_2.result["relation_count"], json!(1));
+    assert_eq!(rel_2.result["removed_count"], json!(1));
+    let rel_id_2 = rel_2.result["relations"][0]["relation_id"]
+        .as_str()
+        .expect("attempt 2 relation_id")
+        .to_owned();
+    assert_ne!(
+        rel_id_2, rel_id_1,
+        "relation_build generates a new UUID on attempt 2"
+    );
+
+    let nar_1 = stage_attempt_row(&snapshot2, "narrative_update", 1);
+    let nar_2 = stage_attempt_row(&snapshot2, "narrative_update", 2);
+    assert_eq!(nar_2.status, "succeeded");
+    assert_eq!(nar_2.decision.as_deref(), Some("continue"));
+    assert_eq!(nar_2.input_fingerprint, nar_1.input_fingerprint);
+    assert_eq!(nar_2.result, nar_1.result);
+    assert!(snapshot2.logs.iter().any(|log| {
+        log.attempt == 2
+            && log.event == "stage_reused"
+            && log.stage_id.as_deref() == Some("narrative_update")
+    }));
+
+    let narratives = fixture.narratives();
+    assert_eq!(narratives.len(), 1);
+    assert_eq!(narratives[0].item_ids, sorted_ids(&[alpha.id(), beta.id()]));
+}
+
+#[test]
+fn relation_build_change_between_attempts_invalidates_narrative_checkpoint() {
+    let fixture = Fixture::new();
+    let alpha = item_with("Alpha", Some("技术/软件"), &["rust"]);
+    let beta = item_with("Beta", Some("技术/软件"), &["rust"]);
+    let gamma = item_with("Gamma", None, &[]);
+    fixture.insert(&alpha);
+    fixture.insert(&beta);
+    fixture.insert(&gamma);
+    fixture.add_document(&alpha, 1, "Alpha rust pipeline design");
+    fixture.add_document(&beta, 1, "Beta rust storage design");
+    fixture.add_document(&gamma, 1, "Gamma rust search design");
+
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let downstream = Arc::new(FailOnceDownstreamStage::new(Arc::clone(&should_fail)));
+    let mut registry = relation_narrative_registry();
+    registry
+        .register_shared(Arc::clone(&downstream) as Arc<dyn PipelineStage>)
+        .expect("register downstream probe");
+    let settings = settings_for(&registry, 4.0, 12.0, false, true);
+
+    let reply1 = reply_with(vec![proposal(
+        "software_project",
+        "信息流项目",
+        "追踪设计",
+        "Alpha 与 Beta。",
+        &[alpha.id(), beta.id()],
+    )]);
+    let reply2 = reply_with(vec![proposal(
+        "software_project",
+        "信息流项目",
+        "追踪设计",
+        "Alpha、Beta 与 Gamma。",
+        &[alpha.id(), beta.id(), gamma.id()],
+    )]);
+    let fake = Arc::new(FakeProvider::with_replies(vec![Ok(reply1), Ok(reply2)]));
+    let job1 = fixture.claim(alpha.id());
+
+    let err = execute(&fixture, &job1, &registry, &settings, shared(&fake), false)
+        .expect_err("attempt 1 fails at downstream probe");
+    assert_eq!(fake.call_count(), 1);
+    let snapshot1 = fixture.snapshot(&job1);
+    assert_eq!(
+        stage_attempt_row(&snapshot1, "relation_build", 1).result["relation_count"],
+        json!(1)
+    );
+
+    fixture
+        .queue
+        .fail(
+            job1.id(),
+            err.error.code().as_str(),
+            Some(err.error.message()),
+            true,
+            Utc::now(),
+            Some(0),
+        )
+        .expect("move job to retry_wait");
+    let job2 = fixture
+        .queue
+        .claim_next(Utc::now(), 300, Some(JobType::ProcessPipeline))
+        .expect("claim attempt 2")
+        .expect("ready attempt 2");
+    assert_eq!(job2.attempts(), 2);
+
+    // Update gamma so attempt 2's relation_build produces an additional edge.
+    let updated_gamma = gamma
+        .with_category(Some("技术/软件"))
+        .expect("category")
+        .with_tags(&["rust".to_owned()])
+        .expect("tags");
+    fixture.update(&updated_gamma);
+    should_fail.store(false, Ordering::SeqCst);
+
+    let outcome = execute(&fixture, &job2, &registry, &settings, shared(&fake), false)
+        .expect("attempt 2 completes");
+    assert_eq!(outcome, PipelineOutcome::Completed);
+    assert_eq!(
+        fake.call_count(),
+        2,
+        "changed relation_build output must invalidate narrative_update checkpoint"
+    );
+
+    let snapshot2 = fixture.snapshot(&job2);
+    assert_eq!(
+        stage_attempt_row(&snapshot2, "relation_build", 2).result["relation_count"],
+        json!(2)
+    );
+    let nar_1 = stage_attempt_row(&snapshot2, "narrative_update", 1);
+    let nar_2 = stage_attempt_row(&snapshot2, "narrative_update", 2);
+    assert_ne!(nar_2.input_fingerprint, nar_1.input_fingerprint);
+    assert!(!snapshot2.logs.iter().any(|log| {
+        log.attempt == 2
+            && log.event == "stage_reused"
+            && log.stage_id.as_deref() == Some("narrative_update")
+    }));
+
+    let narratives = fixture.narratives();
+    assert_eq!(narratives.len(), 1);
+    assert_eq!(
+        narratives[0].item_ids,
+        sorted_ids(&[alpha.id(), beta.id(), updated_gamma.id()])
+    );
 }

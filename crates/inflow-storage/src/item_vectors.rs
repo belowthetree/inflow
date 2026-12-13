@@ -373,6 +373,234 @@ pub fn backfill_generation(
     Ok(written)
 }
 
+/// Strictly rebuild `item_vectors` during schema migration (`v12/v13 -> v14`).
+///
+/// Clears all existing `item_vectors` rows first so unproven `DEFAULT 1` rows,
+/// mismatched identities, or mixed/stale revision vectors cannot survive, then
+/// derives fresh rows only for visible items whose **every** current-revision
+/// chunk in the active ready chunk generation has a matching, decodable,
+/// content-hash-verified embedding in the active ready embedding generation.
+pub(crate) fn rebuild_verified_for_migration(tx: &Transaction<'_>) -> Result<usize> {
+    tx.execute("DELETE FROM item_vectors", [])
+        .map_err(|error| storage("failed to clear item vectors during migration", &error))?;
+
+    let active_chunk_gen = crate::index::active_generation(tx)?;
+    if active_chunk_gen <= 0 {
+        return Ok(0);
+    }
+
+    let pointer_raw: Option<String> = tx
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key = ?1",
+            params![crate::vectors::EMBEDDING_ACTIVE_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| storage("failed to read active embedding generation pointer", &error))?;
+    let pointer_gen = pointer_raw
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let pointed_row: Option<(i64, i64, String, String, i64)> = if pointer_gen > 0 {
+        tx.query_row(
+            "SELECT generation, index_generation, provider_id, model, dimensions
+             FROM embedding_generations
+             WHERE generation = ?1 AND status = 'ready'",
+            params![pointer_gen],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| storage("failed to read pointed embedding generation", &error))?
+    } else {
+        None
+    };
+
+    let active_emb = match pointed_row {
+        Some(row) => Some(row),
+        None => tx
+            .query_row(
+                "SELECT generation, index_generation, provider_id, model, dimensions
+                 FROM embedding_generations
+                 WHERE status = 'ready'
+                 ORDER BY generation DESC
+                 LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| storage("failed to read newest ready embedding generation", &error))?,
+    };
+
+    let Some((emb_gen, emb_index_gen, provider_id, model, raw_dimensions)) = active_emb else {
+        return Ok(0);
+    };
+    if emb_gen <= 0 || emb_index_gen != active_chunk_gen {
+        return Ok(0);
+    }
+    let Ok(dimensions) = u32::try_from(raw_dimensions) else {
+        return Ok(0);
+    };
+    if dimensions == 0 || validate_identity(&provider_id, &model).is_err() {
+        return Ok(0);
+    }
+
+    let expected = dimensions as usize;
+    let mut written = 0usize;
+    let mut current: Option<(String, PendingVerifiedItem)> = None;
+    {
+        let mut statement = tx
+            .prepare(
+                "SELECT c.item_id, i.current_revision, c.id, c.content_hash,
+                        e.content_hash, e.vector
+                 FROM chunks c
+                 JOIN documents d ON d.id = c.document_id
+                 JOIN items i ON i.id = c.item_id
+                 LEFT JOIN chunk_embeddings e
+                   ON e.chunk_id = c.id AND e.generation = ?1
+                 WHERE c.generation = ?2
+                   AND d.revision = i.current_revision
+                   AND i.deleted_at IS NULL
+                   AND i.security_level <> 'secret'
+                 ORDER BY c.item_id ASC, c.id ASC",
+            )
+            .map_err(|error| storage("failed to prepare verified item-vector migration", &error))?;
+        let mut rows = statement
+            .query(params![emb_gen, active_chunk_gen])
+            .map_err(|error| storage("failed to query chunks for item-vector migration", &error))?;
+        loop {
+            let next = {
+                let Some(row) = rows
+                    .next()
+                    .map_err(|error| storage("failed to read a migration chunk row", &error))?
+                else {
+                    break;
+                };
+                let raw_revision = row
+                    .get::<_, i64>(1)
+                    .map_err(|error| storage("failed to read a migration item revision", &error))?;
+                let revision = u32::try_from(raw_revision)
+                    .map_err(|_| IwError::storage("stored item revision is out of range"))?;
+                (
+                    row.get::<_, String>(0)
+                        .map_err(|error| storage("failed to read a migration item id", &error))?,
+                    revision,
+                    row.get::<_, String>(2)
+                        .map_err(|error| storage("failed to read a migration chunk id", &error))?,
+                    row.get::<_, String>(3).map_err(|error| {
+                        storage("failed to read a migration chunk content_hash", &error)
+                    })?,
+                    row.get::<_, Option<String>>(4).map_err(|error| {
+                        storage("failed to read a migration embedding content_hash", &error)
+                    })?,
+                    row.get::<_, Option<Vec<u8>>>(5).map_err(|error| {
+                        storage("failed to read a migration embedding vector blob", &error)
+                    })?,
+                )
+            };
+            let (item_id, revision, chunk_id, chunk_hash, embed_hash, blob) = next;
+            if current.as_ref().map(|(current_id, _)| current_id.as_str()) != Some(item_id.as_str())
+            {
+                if let Some((previous_id, previous)) = current.take() {
+                    written += settle_verified_item(
+                        tx,
+                        &previous_id,
+                        &previous,
+                        &provider_id,
+                        &model,
+                        dimensions,
+                    )?;
+                }
+                current = Some((
+                    item_id,
+                    PendingVerifiedItem {
+                        source_revision: revision,
+                        complete: true,
+                        parts: Vec::new(),
+                        vectors: Vec::new(),
+                    },
+                ));
+            }
+
+            let Some((_, group)) = current.as_mut() else {
+                continue;
+            };
+            if !group.complete {
+                continue;
+            }
+            if revision != group.source_revision {
+                group.complete = false;
+                continue;
+            }
+            let (Some(embed_hash), Some(blob)) = (embed_hash, blob) else {
+                group.complete = false;
+                continue;
+            };
+            if embed_hash != chunk_hash {
+                group.complete = false;
+                continue;
+            }
+            let Ok(vector) = blob_to_vector(&blob) else {
+                group.complete = false;
+                continue;
+            };
+            if vector.len() != expected {
+                group.complete = false;
+                continue;
+            }
+            group.parts.push((chunk_id, chunk_hash));
+            group.vectors.push(vector);
+        }
+    }
+    if let Some((item_id, stored)) = current.take() {
+        written += settle_verified_item(tx, &item_id, &stored, &provider_id, &model, dimensions)?;
+    }
+    Ok(written)
+}
+
+fn settle_verified_item(
+    tx: &Transaction<'_>,
+    item_id: &str,
+    stored: &PendingVerifiedItem,
+    provider_id: &str,
+    model: &str,
+    dimensions: u32,
+) -> Result<usize> {
+    if !stored.complete || stored.vectors.is_empty() {
+        return Ok(0);
+    }
+    let Some(vector) = mean_normalized(&stored.vectors) else {
+        return Ok(0);
+    };
+    let text_hash = item_text_hash(&stored.parts);
+    upsert_item_vector(
+        tx,
+        item_id,
+        stored.source_revision,
+        &text_hash,
+        provider_id,
+        model,
+        dimensions,
+        &vector,
+    )?;
+    Ok(1)
+}
+
 /// Turn one item's streamed chunk vectors into its item vector: `1` when a row
 /// was written, `0` when the mean is undefined and the item gets no row.
 fn settle_item(
@@ -659,6 +887,19 @@ struct StoredChunkVectors {
     /// `(chunk_id, content_hash)` of every decoded chunk, for the text hash.
     parts: Vec<(String, String)>,
     /// The decoded vectors, in chunk-id order.
+    vectors: Vec<Vec<f32>>,
+}
+
+/// One item's chunk vectors accumulated during strict migration verification.
+struct PendingVerifiedItem {
+    /// Current revision of the item.
+    source_revision: u32,
+    /// Remains `true` only if every current-revision chunk of the item has a
+    /// matching, decodable, content-hash-verified embedding.
+    complete: bool,
+    /// `(chunk_id, content_hash)` of every verified chunk.
+    parts: Vec<(String, String)>,
+    /// Decoded vectors in chunk-id order.
     vectors: Vec<Vec<f32>>,
 }
 

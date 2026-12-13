@@ -1,9 +1,9 @@
-//! The current v13 schema (plan §7, `docs/pipeline-narrative-design.md`, the
+//! The current v14 schema (plan §7, `docs/pipeline-narrative-design.md`, the
 //! semantic entity index, the item-level vectors, the password vault, the
 //! Search-First history & Agent presentation layer, folder snapshots/trees,
 //! derived visual snapshots, external file/folder watch state, widened
-//! narrative `purpose` cap, child webpage `item_links`, `item_vectors.source_revision`,
-//! and `pipeline_stage_runs.input_fingerprint`).
+//! narrative `purpose` cap, child webpage `item_links`, `item_vectors.source_revision`
+//! with verified migration re-derivation, and `pipeline_stage_runs.input_fingerprint`).
 //!
 //! One current DDL plus explicit `PRAGMA user_version` migration branches in
 //! [`crate::db`]. The rewrite has no compatibility burden (plan §2.1/D3), so
@@ -24,7 +24,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 13;
+pub const SCHEMA_VERSION: i32 = 14;
 
 /// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
 /// (matches `inflow-pipeline`'s `max_purpose_chars` option upper bound).

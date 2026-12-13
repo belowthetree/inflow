@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use inflow_domain::ids::ItemId;
 use inflow_domain::models::JsonMap;
-use inflow_domain::{IwError, Result};
+use inflow_domain::Result;
 
 use super::plan::{PlannedComponent, PromptMember};
 
@@ -52,9 +51,10 @@ struct SnapshotPrompt {
 
 #[derive(Serialize)]
 struct SnapshotRelation {
-    id: String,
     from_item_id: String,
     to_item_id: String,
+    kind: String,
+    origin: String,
     score: f64,
     evidence: JsonMap,
 }
@@ -100,14 +100,26 @@ pub(super) fn snapshot_hash(
             .relations
             .iter()
             .map(|relation| SnapshotRelation {
-                id: relation.id.clone(),
                 from_item_id: relation.from_item_id.clone(),
                 to_item_id: relation.to_item_id.clone(),
-                score: relation.score,
+                kind: relation.kind.clone(),
+                origin: relation.origin.clone(),
+                score: if relation.score == 0.0 {
+                    0.0
+                } else {
+                    relation.score
+                },
                 evidence: relation.evidence.clone(),
             })
             .collect();
-        relations.sort_by(|left, right| left.id.cmp(&right.id));
+        relations.sort_by(|left, right| {
+            left.from_item_id
+                .cmp(&right.from_item_id)
+                .then_with(|| left.to_item_id.cmp(&right.to_item_id))
+                .then_with(|| left.kind.cmp(&right.kind))
+                .then_with(|| left.origin.cmp(&right.origin))
+                .then_with(|| left.score.total_cmp(&right.score))
+        });
         snapshot_components.push(SnapshotComponent {
             member_ids: component
                 .members
@@ -131,13 +143,5 @@ pub(super) fn snapshot_hash(
         withheld_item_ids: withheld_item_ids.iter().map(ToString::to_string).collect(),
         excluded_affected_item_ids: excluded_affected.iter().map(ToString::to_string).collect(),
     };
-    let encoded = serde_json::to_vec(&snapshot).map_err(|error| {
-        IwError::internal(format!("failed to encode the narrative snapshot: {error}"))
-    })?;
-    let digest = Sha256::digest(&encoded);
-    let mut hash = String::with_capacity(digest.len() * 2);
-    for byte in digest.iter() {
-        hash.push_str(&format!("{byte:02x}"));
-    }
-    Ok(hash)
+    crate::runner::checkpoint_hash(&snapshot)
 }
