@@ -20,7 +20,9 @@ import type {
   SettingsSection,
 } from "../components/SettingsDialog";
 import { EmbeddingProgressBadge } from "../components/settings/EmbeddingProgressBadge";
+import { UpdateProgressBadge } from "../components/settings/UpdateProgressBadge";
 import { TaskCenter } from "../components/TaskCenter";
+import { useAppUpdater } from "../hooks/useAppUpdater";
 import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useItemReanalyze } from "../hooks/useItemReanalyze";
@@ -105,6 +107,7 @@ export function App({ bridge }: AppProps) {
   const providerStorage = useProviderStorageSettings(bridge, setupActive);
   const collections = useLibraryCollections(bridge, true, library.view);
   const history = useSearchHistory(bridge);
+  const updater = useAppUpdater(bridge, bridge.info.runtime === "mock");
 
   const openLibraryItem = useCallback(
     (itemId: string) => {
@@ -413,6 +416,19 @@ export function App({ bridge }: AppProps) {
         }}
         guideOpen={onboardingOpen}
         onOpenGuide={() => setOnboardingOpen(true)}
+        updateAvailableVersion={
+          updater.hasVisibleUpdate
+            ? (updater.status?.release?.version ?? null)
+            : null
+        }
+        updateIsPrerelease={
+          updater.status?.release?.channel === "prerelease"
+        }
+        onOpenUpdate={() => {
+          setSettingsSection("general");
+          setSettingsDataFocus(null);
+          setSettingsOpen(true);
+        }}
         info={info}
         modeLabel={modeLabel}
       />
@@ -565,6 +581,8 @@ export function App({ bridge }: AppProps) {
         embedding={embedding}
         bridge={bridge}
         whisper={whisper}
+        updater={updater}
+        agentBusy={workspace.agent.pending}
         onPickFiles={() => bridge.pickFiles()}
         initialSection={settingsSection ?? undefined}
         initialDataEngineFocus={settingsDataFocus ?? undefined}
@@ -580,6 +598,7 @@ export function App({ bridge }: AppProps) {
           pipeline.refresh();
           providerStorage.refresh();
           whisper.refresh();
+          void updater.refresh();
         }}
       />
 
@@ -589,6 +608,14 @@ export function App({ bridge }: AppProps) {
           onOpen={() => {
             setSettingsSection("data_engine");
             setSettingsDataFocus("embedding");
+            setSettingsOpen(true);
+          }}
+        />
+        <UpdateProgressBadge
+          updater={updater}
+          onOpen={() => {
+            setSettingsSection("general");
+            setSettingsDataFocus(null);
             setSettingsOpen(true);
           }}
         />

@@ -76,6 +76,7 @@ $readme = @"
 说明：本目录必须整体保留，inflow.exe / whisper-cli.exe / pdfium.dll / DirectML.dll 均为运行时依赖；未做代码签名，Windows 可能提示未知发布者。
 "@
 [System.IO.File]::WriteAllText((Join-Path $stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::WriteAllText((Join-Path $stage '.portable'), "inflow-portable`n", (New-Object System.Text.UTF8Encoding($false)))
 
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
 

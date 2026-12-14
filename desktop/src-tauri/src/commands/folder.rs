@@ -201,12 +201,18 @@ fn validate_external_http_url(url: &str) -> inflow_core::Result<()> {
 }
 
 #[cfg(windows)]
-fn open_external_url(url: &str) -> inflow_core::Result<()> {
+pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
     validate_external_http_url(url)?;
     shell_open_os_str(
         std::ffi::OsStr::new(url),
         "无法在系统默认浏览器中打开该网页。",
     )
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
+    validate_external_http_url(url)?;
+    Err(IwError::unsupported_operation("当前平台暂不支持自动打开外部链接。"))
 }
 
 /// ShellExecute `open`：目录在资源管理器中打开，文件或网页交给系统默认程序。

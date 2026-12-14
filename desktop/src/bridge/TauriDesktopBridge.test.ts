@@ -1549,4 +1549,68 @@ describe("TauriDesktopBridge", () => {
       input: { enabled: false },
     });
   });
+
+  it("把应用更新检查、配置、下载与安装命令精准转发至 Tauri IPC", async () => {
+    const settings = {
+      channel: "stable",
+      autoCheck: true,
+      checkIntervalHours: 24,
+      skippedVersion: null,
+      lastCheckedAt: null,
+      mirrorPrefix: null,
+    };
+    const status = {
+      currentVersion: "0.1.5",
+      installKind: "nsis",
+      channel: "stable",
+      state: "up_to_date",
+      downloadedBytes: 0,
+      totalBytes: 0,
+      release: null,
+      lastCheckedAt: "2026-12-14T08:00:00Z",
+      errorMessage: null,
+    };
+    invokeMock
+      .mockResolvedValueOnce(settings)
+      .mockResolvedValueOnce({ ...settings, channel: "prerelease" })
+      .mockResolvedValueOnce(status)
+      .mockResolvedValueOnce(status)
+      .mockResolvedValueOnce(status)
+      .mockResolvedValueOnce(status)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.getUpdateSettings()).resolves.toEqual(settings);
+    await expect(
+      bridge.updateUpdateSettings({ channel: "prerelease" }),
+    ).resolves.toEqual({ ...settings, channel: "prerelease" });
+    await expect(bridge.getUpdateStatus()).resolves.toEqual(status);
+    await expect(bridge.checkForUpdates(false)).resolves.toEqual(status);
+    await expect(bridge.downloadUpdate()).resolves.toEqual(status);
+    await expect(bridge.cancelUpdateDownload()).resolves.toEqual(status);
+    await expect(bridge.installUpdateAndRestart()).resolves.toBeUndefined();
+    await expect(
+      bridge.openUpdateReleasePage("https://github.com/belowthetree/inflow/releases"),
+    ).resolves.toBeUndefined();
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_update_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_update_settings", {
+      input: { channel: "prerelease" },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "get_update_status", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "check_for_updates", {
+      force: false,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "download_update", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "cancel_update_download", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      7,
+      "install_update_and_restart",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(8, "open_update_release_page", {
+      url: "https://github.com/belowthetree/inflow/releases",
+    });
+  });
 });

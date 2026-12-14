@@ -18,6 +18,7 @@ import type {
   StorageSettings,
 } from "../bridge/types";
 import type { ParsingSettingsState } from "../hooks/useParsingSettings";
+import type { AppUpdaterController } from "../hooks/useAppUpdater";
 import type { EmbeddingSettingsController } from "../hooks/useEmbeddingSettings";
 import type {
   PipelineModelState,
@@ -101,6 +102,10 @@ export interface SettingsDialogProps {
   bridge: DesktopBridge;
   /** whisper 模型获取控制器：状态、下载/取消、导入与路径校验。 */
   whisper: WhisperModelController;
+  /** 可选应用自动更新控制器（接入常规设置卡片）。 */
+  updater?: AppUpdaterController;
+  /** 是否有正在进行的 Agent 流式回复，用于在更新重启前提醒用户。 */
+  agentBusy?: boolean;
   /** 打开本机文件选择器（导入模型时由窗口能力提供）。 */
   onPickFiles: () => Promise<string[]>;
   onClose: () => void;
@@ -129,7 +134,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
   { id: "watch", label: "监控与节能", description: "外部变动与电源策略" },
   { id: "memory", label: "记忆", description: "采集、条目与反馈" },
-  { id: "general", label: "常规", description: "开机自动启动" },
+  { id: "general", label: "常规", description: "开机自启与版本更新" },
   { id: "quick_search", label: "快捷搜索", description: "全局快捷键与浮窗" },
   { id: "icon", label: "图标与浮窗", description: "背景颜色" },
 ];
@@ -143,6 +148,8 @@ export function SettingsDialog({
   embedding,
   bridge,
   whisper,
+  updater,
+  agentBusy = false,
   onPickFiles,
   onClose,
   onRefresh,
@@ -341,6 +348,8 @@ export function SettingsDialog({
               <GeneralSettingsSection
                 active={section === "general"}
                 bridge={bridge}
+                updater={updater}
+                agentBusy={agentBusy}
                 mock={mock}
                 onClose={onClose}
               />

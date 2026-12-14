@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 101] = [
+const COMMANDS: [&str; 109] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -29,7 +29,9 @@ const COMMANDS: [&str; 101] = [
     "capture_url",
     "cancel_embedding_model_download",
     "cancel_job",
+    "cancel_update_download",
     "cancel_whisper_model_download",
+    "check_for_updates",
     "clear_jobs",
     "clear_search_history",
     "delete_embedding_model",
@@ -37,6 +39,7 @@ const COMMANDS: [&str; 101] = [
     "delete_job",
     "delete_search_history",
     "download_embedding_model",
+    "download_update",
     "download_whisper_model",
     "embedding_model_download_progress",
     "get_agent_session",
@@ -52,6 +55,8 @@ const COMMANDS: [&str; 101] = [
     "get_pipeline_settings",
     "get_quick_search_settings",
     "get_storage_settings",
+    "get_update_settings",
+    "get_update_status",
     "get_vector_rebuild_progress",
     "get_vector_status",
     "get_watch_settings",
@@ -61,6 +66,7 @@ const COMMANDS: [&str; 101] = [
     "handoff_quick_search_to_main",
     "hide_quick_search",
     "import_whisper_model",
+    "install_update_and_restart",
     "job_counts",
     "list_agent_sessions",
     "list_categories",
@@ -79,6 +85,7 @@ const COMMANDS: [&str; 101] = [
     "open_item_url",
     "open_item_with_default_app",
     "open_main_window",
+    "open_update_release_page",
     "parsing_status",
     "pick_files",
     "pick_folder",
@@ -114,6 +121,7 @@ const COMMANDS: [&str; 101] = [
     "update_quick_search_settings",
     "update_secret",
     "update_storage_settings",
+    "update_update_settings",
     "update_watch_settings",
     "update_web_tools_settings",
     "verify_embedding_model",
@@ -122,22 +130,30 @@ const COMMANDS: [&str; 101] = [
 
 const DATA_COMMANDS: usize = 91;
 
-/// The ten pure window/shell capabilities: no core state, no blocking core call.
-const WINDOW_COMMANDS: [&str; 10] = [
+/// The eighteen pure window/shell capabilities: no core state, no blocking core call.
+const WINDOW_COMMANDS: [&str; 18] = [
+    "cancel_update_download",
+    "check_for_updates",
+    "download_update",
     "get_autostart_settings",
     "get_quick_search_settings",
+    "get_update_settings",
+    "get_update_status",
     "handoff_quick_search_to_main",
     "hide_quick_search",
+    "install_update_and_restart",
     "open_main_window",
+    "open_update_release_page",
     "pick_files",
     "pick_folder",
     "resize_quick_search",
     "update_autostart_settings",
     "update_quick_search_settings",
+    "update_update_settings",
 ];
 
 /// Every domain module below `src/commands/`.
-const COMMAND_MODULES: [&str; 13] = [
+const COMMAND_MODULES: [&str; 14] = [
     "agent",
     "embedding",
     "folder",
@@ -148,6 +164,7 @@ const COMMAND_MODULES: [&str; 13] = [
     "models",
     "pipeline",
     "settings",
+    "updater",
     "watch",
     "whisper",
     "window",

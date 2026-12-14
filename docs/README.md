@@ -39,7 +39,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 90 个 command（82 数据 + 8 纯窗口）、`inflow-asset://` 受控资产与 3D 快照协议、145 个 ts-rs 生成类型、`IwError` 映射、启动/退出与安全边界 |
+| [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 109 个 command（91 数据 + 18 纯窗口/桌面壳）、`inflow-asset://` 受控资产与 3D 快照协议、生成类型、`IwError` 映射、启动/退出与安全边界 |
+| [`updater-design.md`](updater-design.md) | **已实施（2026-12-14）**：基于 GitHub 的应用内自动更新设计（`crates/inflow-updater` 引擎、Ed25519 离线签名 + SHA-256、正式/预发布双渠道、NSIS/MSI/便携包支持与 `CHANGELOG.md` 提取） |
 | [`ui-design-spec.md`](ui-design-spec.md) | **已实施（2026-12-06）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范与验收清单 |
 
 代码变化后以模块文档为准；跨端契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 [`desktop-contract.md`](desktop-contract.md)。

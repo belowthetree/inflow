@@ -125,4 +125,56 @@ describe("GeneralSettingsSection 常规设置分区", () => {
     expect(screen.getByTestId("autostart-enabled")).toBeDisabled();
     expect(screen.getByRole("button", { name: "恢复默认" })).toBeDisabled();
   });
+
+  it("传入 updater 控制器时同步在常规设置中挂载版本与更新卡片", async () => {
+    const bridge = createBridgeStub();
+    const updater = {
+      settings: {
+        channel: "stable" as const,
+        autoCheck: true,
+        checkIntervalHours: 24,
+        skippedVersion: null,
+        lastCheckedAt: null,
+        mirrorPrefix: null,
+      },
+      status: {
+        currentVersion: "0.1.5",
+        installKind: "portable" as const,
+        channel: "stable" as const,
+        state: "up_to_date" as const,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        release: null,
+        lastCheckedAt: "2026-12-14T08:00:00Z",
+        errorMessage: null,
+      },
+      loading: false,
+      checking: false,
+      saving: false,
+      installing: false,
+      error: null,
+      hasVisibleUpdate: false,
+      refresh: vi.fn().mockResolvedValue(undefined),
+      checkNow: vi.fn().mockResolvedValue(undefined),
+      updateSettings: vi.fn().mockResolvedValue(undefined),
+      setChannel: vi.fn().mockResolvedValue(undefined),
+      startDownload: vi.fn().mockResolvedValue(undefined),
+      cancelDownload: vi.fn().mockResolvedValue(undefined),
+      skipCurrentRelease: vi.fn().mockResolvedValue(undefined),
+      installAndRestart: vi.fn().mockResolvedValue(undefined),
+      openReleasePage: vi.fn().mockResolvedValue(undefined),
+    };
+
+    render(
+      <GeneralSettingsSection
+        active
+        bridge={bridge}
+        updater={updater}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("updater-settings-card")).toBeInTheDocument();
+    expect(screen.getByTestId("updater-install-kind")).toHaveTextContent("便携版");
+  });
 });

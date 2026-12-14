@@ -19,6 +19,9 @@ export interface SearchHistoryDrawerProps {
   onOpenSettings: () => void;
   guideOpen?: boolean;
   onOpenGuide?: () => void;
+  updateAvailableVersion?: string | null;
+  updateIsPrerelease?: boolean;
+  onOpenUpdate?: () => void;
   info: DesktopBridgeInfo;
   modeLabel: string;
 }
@@ -91,6 +94,9 @@ export function SearchHistoryDrawer({
   onOpenSettings,
   guideOpen = false,
   onOpenGuide,
+  updateAvailableVersion = null,
+  updateIsPrerelease = false,
+  onOpenUpdate,
   info,
   modeLabel,
 }: SearchHistoryDrawerProps) {
@@ -161,6 +167,21 @@ export function SearchHistoryDrawer({
               </svg>
             </button>
           </div>
+
+          {open && updateAvailableVersion && onOpenUpdate ? (
+            <button
+              type="button"
+              className="sidebar-update-pill"
+              data-testid="sidebar-update-pill"
+              onClick={onOpenUpdate}
+            >
+              <span>
+                发现新版本 v{updateAvailableVersion}
+                {updateIsPrerelease ? "（预发布）" : ""}
+              </span>
+              <span>查看</span>
+            </button>
+          ) : null}
 
           {open ? (
             <div className="history-controls">
@@ -396,11 +417,15 @@ export function SearchHistoryDrawer({
 
           <button
             type="button"
-            className="sidebar-action"
+            className={`sidebar-action${!open && updateAvailableVersion ? " sidebar-action-has-dot" : ""}`}
             aria-label="设置"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            title="模型与联网、数据与引擎、任务流水线、常规与记忆设置"
+            title={
+              updateAvailableVersion
+                ? `发现新版本 v${updateAvailableVersion}，点击查看更新与设置`
+                : "模型与联网、数据与引擎、任务流水线、常规与记忆设置"
+            }
             onClick={onOpenSettings}
           >
             <svg
@@ -419,6 +444,13 @@ export function SearchHistoryDrawer({
               <circle cx="12" cy="12" r="3" />
             </svg>
             {open ? <span className="sidebar-action-label">设置</span> : null}
+            {!open && updateAvailableVersion ? (
+              <span
+                className="sidebar-update-dot"
+                aria-hidden="true"
+                data-testid="sidebar-update-dot"
+              />
+            ) : null}
           </button>
 
           {onOpenGuide ? (
@@ -450,6 +482,21 @@ export function SearchHistoryDrawer({
               {open ? (
                 <span className="sidebar-action-label">使用说明</span>
               ) : null}
+            </button>
+          ) : null}
+
+          {open && updateAvailableVersion && onOpenUpdate ? (
+            <button
+              type="button"
+              className="sidebar-update-pill"
+              data-testid="sidebar-update-pill"
+              onClick={onOpenUpdate}
+            >
+              <span>
+                发现新版本 v{updateAvailableVersion}
+                {updateIsPrerelease ? "（预发布）" : ""}
+              </span>
+              <span>查看</span>
             </button>
           ) : null}
 

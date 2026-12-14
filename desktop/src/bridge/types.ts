@@ -407,3 +407,75 @@ export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
   deepseekBaseUrl: "https://api.deepseek.com",
   apiKeyConfigured: false,
 };
+
+/** 更新渠道（正式版 / 预发布版）。 */
+export type UpdateChannel = "stable" | "prerelease";
+
+/** Windows 发行安装形态（对应后端 `InstallKind`）。 */
+export type InstallKind = "nsis" | "msi" | "portable" | "dev";
+
+/** 应用内自动更新状态机阶段。 */
+export type UpdateState =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "ready_to_install"
+  | "installing"
+  | "error";
+
+/** 持久化更新偏好（仅本机生效，存 `<app_config_dir>/updater.json`）。 */
+export interface UpdateSettings {
+  channel: UpdateChannel;
+  autoCheck: boolean;
+  checkIntervalHours: number;
+  skippedVersion: string | null;
+  lastCheckedAt: string | null;
+  mirrorPrefix: string | null;
+}
+
+/** 更新偏好的部分补丁输入。 */
+export interface UpdateSettingsInput {
+  channel?: UpdateChannel;
+  autoCheck?: boolean;
+  skippedVersion?: string | null;
+  mirrorPrefix?: string | null;
+}
+
+/** 从已验签 `update-manifest.json` 投影出的可升级版本信息。 */
+export interface UpdateReleaseInfo {
+  version: string;
+  tag: string;
+  channel: UpdateChannel;
+  publishedAt: string;
+  releaseUrl: string;
+  notes: string;
+  fileName: string | null;
+  sizeBytes: number;
+  canInstallInApp: boolean;
+  unsupportedReason: string | null;
+}
+
+/** 自动更新运行态快照（含下载字节进度）。 */
+export interface UpdateStatus {
+  currentVersion: string;
+  installKind: InstallKind;
+  channel: UpdateChannel;
+  state: UpdateState;
+  downloadedBytes: number;
+  totalBytes: number;
+  release: UpdateReleaseInfo | null;
+  lastCheckedAt: string | null;
+  errorMessage: string | null;
+}
+
+export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
+  channel: "stable",
+  autoCheck: true,
+  checkIntervalHours: 24,
+  skippedVersion: null,
+  lastCheckedAt: null,
+  mirrorPrefix: null,
+};

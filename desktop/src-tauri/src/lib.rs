@@ -6,6 +6,7 @@ mod hotkey;
 mod quick_search;
 mod support;
 mod tray;
+mod updater;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,6 +88,8 @@ pub fn run() {
             app.manage(floating_manager);
             let autostart_manager = autostart::AutostartManager::start(app.handle());
             app.manage(autostart_manager);
+            let updater_manager = updater::UpdateManager::start(app.handle());
+            app.manage(updater_manager);
             Ok(())
         })
         // The invoke name is derived from the function name, so the module
@@ -193,6 +196,14 @@ pub fn run() {
             commands::window::update_autostart_settings,
             commands::window::get_quick_search_settings,
             commands::window::update_quick_search_settings,
+            commands::updater::get_update_settings,
+            commands::updater::update_update_settings,
+            commands::updater::get_update_status,
+            commands::updater::check_for_updates,
+            commands::updater::download_update,
+            commands::updater::cancel_update_download,
+            commands::updater::install_update_and_restart,
+            commands::updater::open_update_release_page,
         ])
         .build(tauri::generate_context!())
     {

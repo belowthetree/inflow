@@ -96,6 +96,9 @@ import type {
   TestWebToolsResult,
   UpdateItemInput,
   UpdateSecretInput,
+  UpdateSettings,
+  UpdateSettingsInput,
+  UpdateStatus,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
@@ -697,6 +700,42 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<TestWebToolsResult>("test_web_tools", {
       input: input ?? {},
     });
+  }
+
+  async getUpdateSettings(): Promise<UpdateSettings> {
+    return this.call<UpdateSettings>("get_update_settings");
+  }
+
+  async updateUpdateSettings(
+    input: UpdateSettingsInput,
+  ): Promise<UpdateSettings> {
+    return this.call<UpdateSettings>("update_update_settings", { input });
+  }
+
+  async getUpdateStatus(): Promise<UpdateStatus> {
+    return this.call<UpdateStatus>("get_update_status");
+  }
+
+  async checkForUpdates(force?: boolean): Promise<UpdateStatus> {
+    return this.call<UpdateStatus>("check_for_updates", {
+      force: force ?? true,
+    });
+  }
+
+  async downloadUpdate(): Promise<UpdateStatus> {
+    return this.call<UpdateStatus>("download_update");
+  }
+
+  async cancelUpdateDownload(): Promise<UpdateStatus> {
+    return this.call<UpdateStatus>("cancel_update_download");
+  }
+
+  async installUpdateAndRestart(): Promise<void> {
+    await this.call<void>("install_update_and_restart");
+  }
+
+  async openUpdateReleasePage(url: string): Promise<void> {
+    await this.call<void>("open_update_release_page", { url });
   }
 
   private async call<T>(

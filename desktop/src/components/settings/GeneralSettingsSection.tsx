@@ -2,10 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../../bridge/DesktopBridge";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { AutostartSettings } from "../../bridge/types";
+import type { AppUpdaterController } from "../../hooks/useAppUpdater";
+import { UpdateSettingsCard } from "./UpdateSettingsCard";
 
 interface GeneralSettingsSectionProps {
   active: boolean;
   bridge: DesktopBridge;
+  updater?: AppUpdaterController;
+  agentBusy?: boolean;
   mock?: boolean;
   onClose: () => void;
 }
@@ -13,11 +17,14 @@ interface GeneralSettingsSectionProps {
 /**
  * 「常规」设置分区：
  * - 控制是否随 Windows 登录自动启动信息流（默认开启）；
- * - 实时展示系统启动项注册状态与错误信息。
+ * - 实时展示系统启动项注册状态与错误信息；
+ * - 接入基于 GitHub Release 的应用内检查、下载与更新重启。
  */
 export function GeneralSettingsSection({
   active,
   bridge,
+  updater,
+  agentBusy = false,
   mock = false,
   onClose,
 }: GeneralSettingsSectionProps) {
@@ -180,6 +187,10 @@ export function GeneralSettingsSection({
       <p className="settings-hint">
         开启后会在当前 Windows 用户的登录启动项中注册信息流，仅影响当前电脑，不随信息库同步。
       </p>
+
+      {updater ? (
+        <UpdateSettingsCard updater={updater} agentBusy={agentBusy} mock={mock} />
+      ) : null}
 
       <div className="settings-actions">
         <button

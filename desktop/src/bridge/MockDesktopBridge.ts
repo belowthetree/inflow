@@ -113,6 +113,9 @@ import type {
   TestWebToolsResult,
   UpdateItemInput,
   UpdateSecretInput,
+  UpdateSettings,
+  UpdateSettingsInput,
+  UpdateStatus,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
@@ -448,6 +451,25 @@ export class MockDesktopBridge implements DesktopBridge {
     enabled: true,
     registered: false,
     supported: true,
+    errorMessage: null,
+  };
+  private updateSettings: UpdateSettings = {
+    channel: "stable",
+    autoCheck: true,
+    checkIntervalHours: 24,
+    skippedVersion: null,
+    lastCheckedAt: null,
+    mirrorPrefix: null,
+  };
+  private updateStatus: UpdateStatus = {
+    currentVersion: "0.1.5",
+    installKind: "dev",
+    channel: "stable",
+    state: "idle",
+    downloadedBytes: 0,
+    totalBytes: 0,
+    release: null,
+    lastCheckedAt: null,
     errorMessage: null,
   };
 
@@ -3166,6 +3188,122 @@ export class MockDesktopBridge implements DesktopBridge {
       errorMessage: null,
     };
     return { ...this.autostartSettings };
+  }
+
+  async getUpdateSettings(): Promise<UpdateSettings> {
+    await this.wait();
+    return { ...this.updateSettings };
+  }
+
+  async updateUpdateSettings(
+    input: UpdateSettingsInput,
+  ): Promise<UpdateSettings> {
+    await this.wait();
+    let nextMirror = this.updateSettings.mirrorPrefix;
+    if (input.mirrorPrefix !== undefined) {
+      const trimmed = input.mirrorPrefix?.trim() ?? "";
+      if (!trimmed) {
+        nextMirror = null;
+      } else {
+        if (
+          !trimmed.startsWith("https://") ||
+          /\s/.test(trimmed) ||
+          trimmed.includes("?") ||
+          trimmed.includes("#")
+        ) {
+          throw new DesktopBridgeError(
+            "镜像前缀必须使用 https:// 且不能包含空白、查询参数或锚点。",
+            "validation_error",
+            { field: "mirrorPrefix" },
+          );
+        }
+        nextMirror = trimmed.replace(/\/+$/, "");
+      }
+    }
+    const nextChannel = input.channel ?? this.updateSettings.channel;
+    const channelChanged = nextChannel !== this.updateSettings.channel;
+    this.updateSettings = {
+      ...this.updateSettings,
+      channel: nextChannel,
+      autoCheck: input.autoCheck ?? this.updateSettings.autoCheck,
+      skippedVersion:
+        input.skippedVersion !== undefined
+          ? input.skippedVersion?.trim() || null
+          : this.updateSettings.skippedVersion,
+      mirrorPrefix: nextMirror,
+    };
+    this.updateStatus = {
+      ...this.updateStatus,
+      channel: this.updateSettings.channel,
+      ...(channelChanged
+        ? {
+            state: "idle" as const,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            release: null,
+            errorMessage: null,
+          }
+        : {}),
+    };
+    return { ...this.updateSettings };
+  }
+
+  async getUpdateStatus(): Promise<UpdateStatus> {
+    await this.wait();
+    return {
+      ...this.updateStatus,
+      release: this.updateStatus.release
+        ? { ...this.updateStatus.release }
+        : null,
+    };
+  }
+
+  async checkForUpdates(_force = true): Promise<UpdateStatus> {
+    await this.wait();
+    const nowIso = this.now().toISOString();
+    this.updateSettings = {
+      ...this.updateSettings,
+      lastCheckedAt: nowIso,
+    };
+    this.updateStatus = {
+      ...this.updateStatus,
+      channel: this.updateSettings.channel,
+      state: "up_to_date",
+      lastCheckedAt: nowIso,
+      errorMessage: null,
+    };
+    return this.getUpdateStatus();
+  }
+
+  async downloadUpdate(): Promise<UpdateStatus> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "开发预览模式不支持下载并应用 GitHub 更新包。",
+      "unsupported_operation",
+    );
+  }
+
+  async cancelUpdateDownload(): Promise<UpdateStatus> {
+    await this.wait();
+    return this.getUpdateStatus();
+  }
+
+  async installUpdateAndRestart(): Promise<void> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "开发预览模式不支持应用内重启更新。",
+      "unsupported_operation",
+    );
+  }
+
+  async openUpdateReleasePage(url: string): Promise<void> {
+    await this.wait();
+    if (!url.startsWith("https://github.com/belowthetree/inflow/")) {
+      throw new DesktopBridgeError(
+        "仅支持在浏览器中打开当前仓库的 GitHub Release 页面。",
+        "security_violation",
+      );
+    }
   }
 
   async getWatchSettings(): Promise<WatchSettings> {

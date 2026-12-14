@@ -92,6 +92,9 @@ import type {
   TestWebToolsResult,
   UpdateItemInput,
   UpdateSecretInput,
+  UpdateSettings,
+  UpdateSettingsInput,
+  UpdateStatus,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
@@ -521,6 +524,22 @@ export interface DesktopBridge {
   ): Promise<WebToolsSettings>;
   /** 使用草稿或已保存密钥测试 DeepSeek `POST /v1/tools/fetch` 连通性。 */
   testWebTools(input?: TestWebToolsInput): Promise<TestWebToolsResult>;
+  /** 读取本机应用更新偏好（渠道、自动检查、已忽略版本、镜像前缀）。 */
+  getUpdateSettings(): Promise<UpdateSettings>;
+  /** 校验并保存本机应用更新偏好。 */
+  updateUpdateSettings(input: UpdateSettingsInput): Promise<UpdateSettings>;
+  /** 读取当前更新状态机快照与下载字节进度。 */
+  getUpdateStatus(): Promise<UpdateStatus>;
+  /** 检查 GitHub 上是否有新的已验签版本。 */
+  checkForUpdates(force?: boolean): Promise<UpdateStatus>;
+  /** 开始下载当前可用版本并校验 SHA-256（便携版同时完成解压 staging）。 */
+  downloadUpdate(): Promise<UpdateStatus>;
+  /** 取消正在进行的更新包下载。 */
+  cancelUpdateDownload(): Promise<UpdateStatus>;
+  /** 拉起分离式安装引导器并优雅退出当前实例完成替换与重启。 */
+  installUpdateAndRestart(): Promise<void>;
+  /** 在系统默认浏览器中打开受信任的 GitHub Release 页面。 */
+  openUpdateReleasePage(url: string): Promise<void>;
 }
 
 /**

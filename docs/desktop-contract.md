@@ -1,6 +1,6 @@
 # 信息流桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-13）**。101 个 command = 91 个数据 + 10 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动读写与全流程网页链接抓取/跳转基础上，新增 DeepSeek Web Tools（`POST /v1/tools/fetch`）联网抓取配置与测试命令（`get_web_tools_settings`、`update_web_tools_settings`、`test_web_tools`）。
+> 状态：**当前契约（2026-12-14）**。109 个 command = 91 个数据 + 18 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取及全流程网页链接抓取/跳转基础上，新增 8 个基于 GitHub Release（Ed25519 离线签名 + SHA-256 校验、正式/预发布双渠道、`CHANGELOG.md` 提取与 NSIS/MSI/便携版替换）的应用内更新壳命令。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/inflow-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/inflow-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（101 = 91 数据 + 10 纯窗口）
+## 3. Tauri command 清单（109 = 91 数据 + 18 纯窗口/桌面壳）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -123,6 +123,14 @@
 | 窗口 | `update_quick_search_settings` | `input: QuickSearchSettingsInput` | `QuickSearchSettings`（校验、原子重绑全局热键并写入桌面壳配置 `quick-search.json`） |
 | 窗口 | `get_autostart_settings` | — | `AutostartSettings`（开机自动启动偏好与系统注册表注册状态） |
 | 窗口 | `update_autostart_settings` | `input: AutostartSettingsInput`（`enabled: boolean`） | `AutostartSettings`（更新并持久化开机自动启动设置，同步 `HKCU\...\Run` 启动项） |
+| 更新 | `get_update_settings` | — | `UpdateSettings`（更新渠道 `stable`/`prerelease`、自动检查开关、检查周期、已忽略版本、上次检查时间与可选镜像前缀） |
+| 更新 | `update_update_settings` | `input: UpdateSettingsInput` | `UpdateSettings`（校验镜像需为 `https://` 且原子落盘至 `<app_config_dir>/updater.json`） |
+| 更新 | `get_update_status` | — | `UpdateStatus`（当前版本、安装形态 `nsis`/`msi`/`portable`/`dev`、状态机阶段、下载进度字节与可用版本元数据） |
+| 更新 | `check_for_updates` | `force?: boolean` | `UpdateStatus`（通过 `inflow-updater` 检查 GitHub 双渠道签名清单，验签与 SemVer 2.0 防降级后返回状态；`force=false` 遵循 24 小时冷却） |
+| 更新 | `download_update` | — | `UpdateStatus`（后台启动 HTTP `Range` 断点续传下载并强校验 `size` + `sha256`；便携版同时解压到 staging 并校验五件运行时齐全） |
+| 更新 | `cancel_update_download` | — | `UpdateStatus`（取消当前在途下载并安全回退至 `available`/`idle`） |
+| 更新 | `install_update_and_restart` | — | `void`（通过 `inflow_updater::launcher` 拉起脱离式 PowerShell 更新脚本，随后触发 `ExitState::mark_quitting()` + `app.exit(0)` 释放 `jobs.worker` 锁并安装替换与重启） |
+| 更新 | `open_update_release_page` | `url: string` | `void`（校验为 `https://github.com/belowthetree/inflow/...` 后用系统默认浏览器打开） |
 
 ## 4. 生成类型
 
@@ -192,6 +200,8 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-14（基于 GitHub 的应用内自动更新体系）：command 增至 **109 = 91 数据 + 18 纯窗口/桌面壳**（新增 `commands/updater.rs` 的 8 个纯壳层更新命令，不持有 `Arc<IwCore>`、不触发 `run_core_blocking`）；新增工作区 crate [`crates/inflow-updater`](../crates/inflow-updater/Cargo.toml) 承载 SemVer 2.0 比较、GitHub 双渠道清单（`releases/latest/download/update-manifest.json` 与孤儿分支 `update-channels/prerelease.json` + API `ETag` 降级）、内置 `ring` Ed25519 公钥验签与离线签名 CLI（`inflow-updater-sign`）、`Range` 断点续传与 SHA-256 校验、防 Zip-Slip 便携包 staging，以及脱离式退出重启安装引导（覆盖 NSIS `/S`、MSI `/qb` 与便携包 `.update-backup` 回滚替换）；设计文档见 [`updater-design.md`](updater-design.md)。
 
 - 2026-12-13（DeepSeek Web Tools 联网抓取设置与回退路由）：command 增至 **101 = 91 数据 + 10 纯窗口**（新增 `commands/settings.rs` 的 `get_web_tools_settings`、`update_web_tools_settings`、`test_web_tools`），DTO 导出升至 **155 文件**（新增 `WebToolsSettings.ts`、`UpdateWebToolsSettingsInput.ts`、`TestWebToolsInput.ts`、`TestWebToolsResult.ts`）。密钥独立存放在 DPAPI 保护的 `secrets.json` 槽位 `web_tools_api_key:deepseek`（只写不回显），`fetch_webpage` 对 `normal + cloud_allowed` 条目在启用且已配密钥时优先走 DeepSeek `POST /v1/tools/fetch` 并抽取 Markdown/图片与 `snapshot.md`，否则自动回退内置 HTTP 抓取器；`private` / `local_only` 条目永不外发云端。同步为 `url_title` 补充 UTF-8 百分号编码解码，并在设置对话框新增「联网工具」分组。
 

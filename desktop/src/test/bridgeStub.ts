@@ -14,6 +14,7 @@ import {
   DEFAULT_MODEL_SETTINGS,
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
+  DEFAULT_UPDATE_SETTINGS,
   DEFAULT_WATCH_RUNTIME_STATUS,
   DEFAULT_WATCH_SETTINGS,
   DEFAULT_WEB_TOOLS_SETTINGS,
@@ -817,6 +818,82 @@ export function createBridgeStub(
       contentChars: 512,
       latencyMs: 24,
     }),
+    getUpdateSettings: vi
+      .fn<DesktopBridge["getUpdateSettings"]>()
+      .mockResolvedValue({ ...DEFAULT_UPDATE_SETTINGS }),
+    updateUpdateSettings: vi
+      .fn<DesktopBridge["updateUpdateSettings"]>()
+      .mockImplementation(async (input) => ({
+        ...DEFAULT_UPDATE_SETTINGS,
+        channel: input.channel ?? DEFAULT_UPDATE_SETTINGS.channel,
+        autoCheck: input.autoCheck ?? DEFAULT_UPDATE_SETTINGS.autoCheck,
+        skippedVersion:
+          input.skippedVersion !== undefined
+            ? input.skippedVersion
+            : DEFAULT_UPDATE_SETTINGS.skippedVersion,
+        mirrorPrefix:
+          input.mirrorPrefix !== undefined
+            ? input.mirrorPrefix
+            : DEFAULT_UPDATE_SETTINGS.mirrorPrefix,
+      })),
+    getUpdateStatus: vi
+      .fn<DesktopBridge["getUpdateStatus"]>()
+      .mockResolvedValue({
+        currentVersion: "0.1.5",
+        installKind: "dev",
+        channel: "stable",
+        state: "idle",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        release: null,
+        lastCheckedAt: null,
+        errorMessage: null,
+      }),
+    checkForUpdates: vi
+      .fn<DesktopBridge["checkForUpdates"]>()
+      .mockResolvedValue({
+        currentVersion: "0.1.5",
+        installKind: "dev",
+        channel: "stable",
+        state: "up_to_date",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        release: null,
+        lastCheckedAt: "2026-12-14T08:00:00Z",
+        errorMessage: null,
+      }),
+    downloadUpdate: vi
+      .fn<DesktopBridge["downloadUpdate"]>()
+      .mockResolvedValue({
+        currentVersion: "0.1.5",
+        installKind: "dev",
+        channel: "stable",
+        state: "downloading",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        release: null,
+        lastCheckedAt: "2026-12-14T08:00:00Z",
+        errorMessage: null,
+      }),
+    cancelUpdateDownload: vi
+      .fn<DesktopBridge["cancelUpdateDownload"]>()
+      .mockResolvedValue({
+        currentVersion: "0.1.5",
+        installKind: "dev",
+        channel: "stable",
+        state: "available",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        release: null,
+        lastCheckedAt: "2026-12-14T08:00:00Z",
+        errorMessage: null,
+      }),
+    installUpdateAndRestart: vi
+      .fn<DesktopBridge["installUpdateAndRestart"]>()
+      .mockResolvedValue(undefined),
+    openUpdateReleasePage: vi
+      .fn<DesktopBridge["openUpdateReleasePage"]>()
+      .mockResolvedValue(undefined),
   };
   return { ...defaults, ...overrides };
 }

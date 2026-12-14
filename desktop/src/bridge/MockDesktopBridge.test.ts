@@ -2171,5 +2171,38 @@ describe("MockDesktopBridge", () => {
       errorMessage: null,
     });
   });
+
+  it("更新设置支持渠道切换与镜像 HTTPS 校验，开发预览模式拒绝应用内下载安装", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    const initial = await bridge.getUpdateSettings();
+    expect(initial.channel).toBe("stable");
+    expect(initial.autoCheck).toBe(true);
+
+    const updated = await bridge.updateUpdateSettings({
+      channel: "prerelease",
+      mirrorPrefix: "https://ghproxy.example/",
+    });
+    expect(updated.channel).toBe("prerelease");
+    expect(updated.mirrorPrefix).toBe("https://ghproxy.example");
+
+    await expect(
+      bridge.updateUpdateSettings({ mirrorPrefix: "http://insecure.example" }),
+    ).rejects.toMatchObject({ code: "validation_error" });
+
+    const checked = await bridge.checkForUpdates(true);
+    expect(checked.state).toBe("up_to_date");
+    expect(checked.channel).toBe("prerelease");
+
+    await expect(bridge.downloadUpdate()).rejects.toMatchObject({
+      code: "unsupported_operation",
+    });
+    await expect(bridge.installUpdateAndRestart()).rejects.toMatchObject({
+      code: "unsupported_operation",
+    });
+    await expect(
+      bridge.openUpdateReleasePage("https://evil.example/release"),
+    ).rejects.toMatchObject({ code: "security_violation" });
+  });
 });
 

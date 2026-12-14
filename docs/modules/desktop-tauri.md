@@ -2,12 +2,12 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 84 个数据 command + 8 个纯窗口 command（共 92 command）与 `inflow-asset://` 受控资产/快照协议已接入进程内 `IwCore`（2026-12-10）**；`commands/jobs.rs` 新增后台任务单条删除（`delete_job`）与全部清空（`clear_jobs`）命令，同步 **147 个** ts-rs 生成类型（含 `DeleteJobResult`、`ClearJobsResult`）。
+> 状态：**桌面 91 个数据 command + 18 个纯窗口/桌面壳 command（共 109 command）与 `inflow-asset://` 受控资产/快照协议已接入（2026-12-14）**；`commands/updater.rs` 新增 8 个应用内自动更新命令，委托工作区 crate `inflow-updater` 处理 GitHub 双渠道清单检查、Ed25519 验签、断点续传下载与退出重启安装。
 
 ## 职责与边界
 
 - 桥接只做三件事：Tauri command → `Arc<IwCore>` → 进程内 Rust 用例核心；`spawn_blocking` 隔离阻塞 I/O；窗口能力（文件选择、唤起主窗口）保持原生交互。
-- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 92 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
+- `lib.rs` 负责启动装配、默认 Worker 生命周期与窗口事件；`commands/**` 按域存放 109 个 command，只做参数限幅、调用与错误透传，不实现检索、分类、索引、Agent 或记忆业务规则。
 - 不启动/连接 Python sidecar，不读取命名管道或 `runtime/core.json`；不存在第二数据库写入者。旧 `core/{api,client,connection,dto,error,manager,mod}.rs` 已删除。
 - DTO 唯一来源是 `crates/inflow-core/src/dto.rs`，经 ts-rs 生成到 `desktop/src/bridge/generated/`；桥接不新增手写 camelCase 映射。
 
@@ -21,7 +21,9 @@
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏、`BlurHideGuard`（`suspend_blur_hide` 原子计数，保护原生文件/文件夹选择对话框激活期间不因 `hide_on_blur` 自动收起）与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `inflow-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
-| `desktop/src-tauri/src/commands/**` | 92 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/commands/**` | 109 个 command 按域拆分（14 个模块：agent/embedding/folder/history/jobs/library/memory/models/pipeline/settings/updater/watch/whisper/window），`lib.rs` 用模块路径注册 |
+| `desktop/src-tauri/src/updater.rs` | `UpdateManager`：读写 `<app_config_dir>/updater.json`、识别 `nsis`/`msi`/`portable`/开发安装形态、启动清理旧缓存、协调 `inflow-updater` 检查/断点续传下载与退出安装交接 |
+| `crates/inflow-updater/` | 工作区纯 Rust 更新引擎与签名 CLI `inflow-updater-sign`：SemVer 2.0、双渠道清单与 HTTPS/镜像白名单、`ring` Ed25519 签名校验、防 Zip-Slip 便携解压及脱离式安装/回滚引导脚本（保留 `Command::new` 在核心壳层之外以满足 `no_legacy_core.rs`） |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `inflow-core` |
@@ -43,7 +45,7 @@
 
 ### Command 清单
 
-92 个 command = 84 个数据 + 8 个纯窗口能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+109 个 command = 91 个数据 + 18 个纯窗口/桌面壳能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
@@ -59,7 +61,8 @@
 | whisper 模型 | `get_whisper_model_status`、`download_whisper_model`、`cancel_whisper_model_download`、`whisper_model_download_progress`、`import_whisper_model`、`set_whisper_model_path` |
 | 向量检索 | `get_embedding_page`、`save_embedding_settings`、`download_embedding_model`、`cancel_embedding_model_download`、`embedding_model_download_progress`、`delete_embedding_model`、`verify_embedding_model`、`get_vector_status`、`rebuild_vector_index` |
 | 外部监控与节能 | `get_watch_settings`、`update_watch_settings`、`get_watch_status`、`set_item_watch_mode`、`reconcile_watched_now` |
-| 纯窗口 | `pick_files`、`pick_folder`、`open_main_window`、`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings` |
+| 纯窗口 | `pick_files`、`pick_folder`、`open_main_window`、`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings`、`get_autostart_settings`、`update_autostart_settings` |
+| 自动更新 | `get_update_settings`、`update_update_settings`、`get_update_status`、`check_for_updates`、`download_update`、`cancel_update_download`、`install_update_and_restart`、`open_update_release_page` |
 
 ### 参数、返回与错误
 
@@ -137,6 +140,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-14（基于 GitHub 仓库的应用内自动更新后端接入）：新增工作区 crate `crates/inflow-updater`（SemVer 2.0、`CHANGELOG.md` 提取、GitHub 双渠道与 API ETag 降级、`ring` Ed25519 验签/离线签名工具 `inflow-updater-sign`、`Range` 断点续传下载 + SHA-256 校验、防 Zip-Slip 便携 ZIP 解压与脱离式更新脚本启动器）与桌面壳模块 `src/updater.rs` + `src/commands/updater.rs`（8 个纯壳层 command：契约 101 → **109 = 91 数据 + 18 纯窗口/壳**，14 个命令模块）；同步 `scripts/package-portable.ps1` 写入 `.portable` 标记与 `.github/workflows/release.yml`（预发布仅打 NSIS + 便携包、`CHANGELOG` 提取与清单签名、`update-channels` 分支更新）。涉及 `crates/inflow-updater/**`、`desktop/src-tauri/{Cargo.toml,Cargo.lock,src/{lib.rs,updater.rs,commands/{mod.rs,updater.rs,folder.rs}},tests/no_legacy_core.rs}`、`scripts/package-portable.ps1`、`.github/workflows/release.yml`、`docs/{updater-design,desktop-contract,modules/desktop-tauri}.md`；验证：`cargo test --package inflow-updater --offline` **14 passed / 0 failed**、`cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline`（含 `no_legacy_core` **10 passed** + lib **54 passed**）全部通过。
 
 - 2026-12-14（快捷搜索浮窗文件选择失焦保护）：为配合全局快速搜索浮窗直接发起文件/文件夹选择收入，`quick_search.rs` 新增 `blur_hide_suspend_count: AtomicUsize`、RAII `BlurHideGuard`、`suspend_blur_hide()`、`is_blur_hide_suspended()` 与 `should_hide_on_blur()`（释放守卫时重刷 `last_shown_at` 吸收焦点回切抖动），`commands/window.rs` 的 `pick_files` / `pick_folder` 在选择器阻塞期间持有该守卫，且不引入核心状态或修改 101 个（91 数据 + 10 窗口）命令契约；`quick_search::tests` 新增 `blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop`。涉及 `desktop/src-tauri/src/{quick_search.rs,commands/window.rs}`、`docs/modules/desktop-tauri.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` → **62 passed / 0 failed / 0 ignored**（lib 52 + `no_legacy_core` 10）；真实 Windows WebView2 中快捷浮窗唤起系统文件对话框的焦点切换待实机验收。
 
