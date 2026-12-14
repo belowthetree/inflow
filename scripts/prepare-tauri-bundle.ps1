@@ -43,7 +43,8 @@
 .PARAMETER DirectMlDll
     Explicit real `DirectML.dll` path (version 1.15 or newer). Defaults to
     `IW_DIRECTML_DLL`, the already staged file, then the ONNX Runtime build
-    cache written by the `ort` build script (`%LOCALAPPDATA%\ort.pyke.io`).
+    cache written by the `ort` build script (`ORT_CACHE_DIR` or
+    `%LOCALAPPDATA%\ort.pyke.io`).
     The Windows inbox copy (1.8 in current Windows 11 builds) is too old for
     the DirectML execution provider and is never picked implicitly.
 
@@ -165,6 +166,31 @@ function First-ExistingFile([string[]]$Candidates) {
     return $null
 }
 
+function Find-DirectMlDll {
+    $candidates = @()
+    if ($DirectMlDll) { $candidates += $DirectMlDll }
+    if ($env:IW_DIRECTML_DLL) { $candidates += $env:IW_DIRECTML_DLL }
+    $candidates += (Join-Path $bundleDir "DirectML.dll")
+
+    $cacheRoots = @()
+    if ($env:ORT_CACHE_DIR) { $cacheRoots += $env:ORT_CACHE_DIR }
+    if ($env:LOCALAPPDATA) { $cacheRoots += (Join-Path $env:LOCALAPPDATA "ort.pyke.io") }
+
+    foreach ($cacheRoot in ($cacheRoots | Select-Object -Unique)) {
+        $ortCache = Join-Path $cacheRoot "dfbin\$Target"
+        if (Test-Path -LiteralPath $ortCache -PathType Container) {
+            Get-ChildItem -LiteralPath $ortCache -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notlike "tmp.*" } |
+                Sort-Object LastWriteTime -Descending |
+                ForEach-Object { $candidates += (Join-Path $_.FullName "DirectML.dll") }
+        }
+    }
+
+    $candidates += (Join-Path $repoRoot "target\release\DirectML.dll")
+    $candidates += (Join-Path $tauriDir "target\release\DirectML.dll")
+    return First-ExistingFile $candidates
+}
+
 $cargoPath = Resolve-Cargo
 if (-not $cargoPath) {
     throw "[错误] 未找到 Rust/Cargo；先按 README 配置工具链或设置 INFOWORLD_TOOLCHAIN。"
@@ -184,6 +210,24 @@ if ($Target -ne $hostTuple) {
 }
 
 $allowMissing = $AllowMissingWhisper -or ($env:IW_ALLOW_MISSING_WHISPER -eq "1")
+$allowMissingDirectMl = $AllowMissingDirectMl -or ($env:IW_ALLOW_MISSING_DIRECTML -eq "1")
+
+if (-not $allowMissingDirectMl -and -not (Find-DirectMlDll)) {
+    $ortSysBuildPattern = Join-Path $repoRoot "target\release\build\ort-sys-*"
+    if (Test-Path -Path $ortSysBuildPattern -PathType Container) {
+        Write-Host "[预检] 检测到 Cargo 缓存了 ort-sys 构建产物但 DirectML.dll 缺失，正在清理 ort-sys 缓存以触发重新下载 ..." -ForegroundColor Yellow
+        Push-Location $repoRoot
+        try {
+            & $cargoPath clean --release --package ort-sys
+            if ($LASTEXITCODE -ne 0) {
+                throw "[错误] 清理 ort-sys release 缓存失败 (exit $LASTEXITCODE)。"
+            }
+        }
+        finally {
+            Pop-Location
+        }
+    }
+}
 
 Write-Host "[1/5] 构建 release CLI/MCP 二进制 (inflow-cli -> inflow) ..." -ForegroundColor Cyan
 Push-Location $repoRoot
@@ -225,19 +269,25 @@ if ($sourcePath -ne (Join-Path $stagedDirectory "pdfium.dll")) {
 }
 
 Write-Host "[3/5] 准备 DirectML.dll ..." -ForegroundColor Cyan
-$allowMissingDirectMl = $AllowMissingDirectMl -or ($env:IW_ALLOW_MISSING_DIRECTML -eq "1")
-$directMlCandidates = @()
-if ($DirectMlDll) { $directMlCandidates += $DirectMlDll }
-if ($env:IW_DIRECTML_DLL) { $directMlCandidates += $env:IW_DIRECTML_DLL }
-$directMlCandidates += (Join-Path $bundleDir "DirectML.dll")
-$ortCache = Join-Path $env:LOCALAPPDATA "ort.pyke.io\dfbin\$Target"
-if (Test-Path -LiteralPath $ortCache -PathType Container) {
-    Get-ChildItem -LiteralPath $ortCache -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notlike "tmp.*" } |
-        Sort-Object LastWriteTime -Descending |
-        ForEach-Object { $directMlCandidates += (Join-Path $_.FullName "DirectML.dll") }
+$directMlSource = Find-DirectMlDll
+if (-not $directMlSource -and -not $allowMissingDirectMl) {
+    Write-Host "    [恢复] 仍未找到 DirectML.dll，尝试清理 ort-sys 并运行 cargo check 以恢复 ONNX Runtime 缓存 ..." -ForegroundColor Yellow
+    Push-Location $repoRoot
+    try {
+        & $cargoPath clean --release --package ort-sys
+        if ($LASTEXITCODE -ne 0) {
+            throw "[错误] 清理 ort-sys release 缓存失败 (exit $LASTEXITCODE)。"
+        }
+        & $cargoPath check --release --package inflow-rag
+        if ($LASTEXITCODE -ne 0) {
+            throw "[错误] inflow-rag release check 失败 (exit $LASTEXITCODE)。"
+        }
+    }
+    finally {
+        Pop-Location
+    }
+    $directMlSource = Find-DirectMlDll
 }
-$directMlSource = First-ExistingFile $directMlCandidates
 $directMlStaged = Join-Path $bundleDir "DirectML.dll"
 if ($directMlSource) {
     Assert-TargetArchitecture $directMlSource "DirectML.dll"
@@ -247,14 +297,14 @@ if ($directMlSource) {
     }
     $stagedDirectory = (Resolve-Path -LiteralPath $bundleDir).Path
     $sourcePath = (Resolve-Path -LiteralPath $directMlSource).Path
-    if ($sourcePath -ne $directMlStaged) {
+    if ($sourcePath -ne (Join-Path $stagedDirectory "DirectML.dll")) {
         Copy-Item -LiteralPath $directMlSource -Destination $directMlStaged -Force
     }
     Write-Host "    [就绪] $(Get-FileSummary $directMlStaged)  version=$directMlVersion" -ForegroundColor Green
 }
 else {
     $message = "DirectML.dll 缺失：GPU 向量推理需要 ONNX Runtime 构建缓存里的 DirectML 1.15+，" +
-        "请先在有 ort DirectML 依赖的机器上完成一次 Windows 构建（缓存位于 %LOCALAPPDATA%\ort.pyke.io），" +
+        "请先在有 ort DirectML 依赖的机器上完成一次 Windows 构建（缓存位于 ORT_CACHE_DIR 或 %LOCALAPPDATA%\ort.pyke.io），" +
         "或用 -DirectMlDll / IW_DIRECTML_DLL 指向真实文件。"
     if (-not $allowMissingDirectMl) {
         throw "[错误] $message"
