@@ -1354,4 +1354,126 @@ describe("App 统一输入台（搜索 + 收入 + 密码识别）", () => {
     ).not.toBeInTheDocument();
     expect(captureText).not.toHaveBeenCalled();
   });
+
+  it("确认密码后退格删除描述直至为空不会停止录入或清空密码，重写描述后可正常提交", async () => {
+    const user = userEvent.setup();
+    const captureSecret = vi
+      .fn<DesktopBridge["captureSecret"]>()
+      .mockResolvedValue({
+        item: {
+          ...makeItem("sec-backspace", "新办公网", "新办公网"),
+          securityLevel: "private",
+          hasSecret: true,
+        },
+        jobId: null,
+      });
+    const bridge = createBridgeStub({ captureSecret });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    fireEvent.change(input, { target: { value: "办公网密码：Kx9#mP2q" } });
+    await user.click(screen.getByRole("button", { name: "确认为密码" }));
+    expect(input).toHaveValue("办公网");
+    expect(screen.getByLabelText("密码")).toHaveValue("Kx9#mP2q");
+
+    // 逐字退格删光自动提取的描述，仍保持在密码录入态且已填入密码完好保留。
+    await user.type(input, "{Backspace}{Backspace}{Backspace}");
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("Kx9#mP2q");
+    expect(
+      screen.getByRole("button", { name: "收入信息库" }),
+    ).toBeInTheDocument();
+
+    // 重新录入新描述并提交
+    await user.type(input, "新办公网");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(captureSecret).toHaveBeenCalledWith({
+      description: "新办公网",
+      secret: "Kx9#mP2q",
+      title: undefined,
+      cloudPolicy: "cloud_allowed",
+    });
+
+    const toast = await screen.findByTestId("capture-toast");
+    expect(toast).toHaveTextContent("已收入「新办公网」");
+    expect(toast).not.toHaveTextContent("Kx9#mP2q");
+  });
+
+  it("纯高置信密钥确认或手动添加密码档下，单字退格清空描述同样保持录入态且清除按钮始终可用", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    fireEvent.change(input, { target: { value: "sk-proj-AbCdEf1234567890" } });
+    await user.click(screen.getByRole("button", { name: "确认为密码" }));
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue(
+      "sk-proj-AbCdEf1234567890",
+    );
+
+    // 输入 1 个字写错了再按退格删回空，不应退出密码录入态
+    await user.type(input, "错{Backspace}");
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue(
+      "sk-proj-AbCdEf1234567890",
+    );
+
+    // 清空密码后即使描述和密码都为空，仍显示清除按钮并可显式退出
+    await user.clear(screen.getByLabelText("密码"));
+    expect(screen.getByLabelText("密码")).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
+
+    // 手动「添加密码」档位退格清空描述同样不丢密码、不退出
+    await user.click(screen.getByRole("radio", { name: "添加密码" }));
+    await user.type(screen.getByLabelText("密码"), "ManualSecret#1");
+    await user.type(input, "临{Backspace}");
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("ManualSecret#1");
+  });
+
+  it("主窗口添加信息成功弹出 Tips 并支持点击「查看」与「关闭提示」，失败时弹出错误 Tips", async () => {
+    const user = userEvent.setup();
+    const savedItem = makeItem("toast-item-1", "发布检查清单", "完成回归检查");
+    const captureText = vi
+      .fn<DesktopBridge["captureText"]>()
+      .mockResolvedValueOnce({ item: savedItem, jobId: "job-toast-1" })
+      .mockRejectedValueOnce(
+        new DesktopBridgeError("写入本地数据库失败。", "storage_error"),
+      );
+    const getItem = vi.fn<DesktopBridge["getItem"]>().mockResolvedValue(savedItem);
+    const bridge = createBridgeStub({ captureText, getItem });
+
+    render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("radio", { name: "添加信息" }));
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "发布检查清单");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+
+    const successToast = await screen.findByTestId("capture-toast");
+    expect(successToast).toHaveAttribute("data-tone", "success");
+    expect(successToast).toHaveAttribute("role", "status");
+    expect(successToast).toHaveTextContent("已收入「发布检查清单」");
+
+    // 点击 Tips 上的「查看」打开详情模态窗并自动收起 Tips
+    await user.click(within(successToast).getByRole("button", { name: "查看" }));
+    expect(await screen.findByTestId("item-detail")).toHaveTextContent(
+      "完成回归检查",
+    );
+    expect(screen.queryByTestId("capture-toast")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "关闭条目详情" }));
+
+    // 再次提交失败时弹出错误 Tips，并可手动关闭
+    await user.type(input, "再次提交触发失败");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    const errorToast = await screen.findByTestId("capture-toast");
+    expect(errorToast).toHaveAttribute("data-tone", "error");
+    expect(errorToast).toHaveAttribute("role", "alert");
+    expect(errorToast).toHaveTextContent("写入本地数据库失败。");
+
+    await user.click(within(errorToast).getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByTestId("capture-toast")).not.toBeInTheDocument();
+  });
 });

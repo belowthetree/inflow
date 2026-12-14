@@ -19,6 +19,7 @@ import type {
   ResultViewMode,
   SearchWorkspaceController,
 } from "../../hooks/useSearchWorkspace";
+import type { CaptureNotice } from "../../lib/captureFeedback";
 import type { LibraryPageLibrary } from "../library-workspace/LibraryPage";
 import { LibraryPage } from "../library-workspace/LibraryPage";
 import {
@@ -46,6 +47,7 @@ export interface SearchHomePageProps {
   onPickFiles: () => void;
   onPickFolder?: () => void;
   onJobsMutated?: () => void;
+  onCaptureNotify?: (notice: CaptureNotice) => void;
   onCaptureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   onSelectHit: (hit: HybridSearchHit) => void;
@@ -117,6 +119,7 @@ export function SearchHomePage({
   onPickFiles,
   onPickFolder,
   onJobsMutated,
+  onCaptureNotify,
   onCaptureText,
   onCaptureSecret,
   onSelectHit,
@@ -136,6 +139,7 @@ export function SearchHomePage({
     onCaptureText,
     onCaptureSecret,
     savedHint,
+    onCaptureNotify,
   });
 
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -207,6 +211,7 @@ export function SearchHomePage({
           fileDropError={isBrowseOpen ? null : fileDropError}
           onPickFiles={onPickFiles}
           onPickFolder={onPickFolder}
+          suppressCaptureStatus={Boolean(onCaptureNotify)}
           agentPending={workspace.agent.pending}
         />
 
@@ -340,6 +345,7 @@ export function SearchHomePage({
             onPickFiles={onPickFiles}
             onPickFolder={onPickFolder}
             onJobsMutated={onJobsMutated}
+            onCaptureNotify={onCaptureNotify}
             onReanalyze={onReanalyze}
             reanalyzeStates={reanalyzeStates}
           />

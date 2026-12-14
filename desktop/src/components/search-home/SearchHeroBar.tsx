@@ -49,6 +49,8 @@ export interface SearchHeroBarProps {
   fileDropError?: string | null;
   onPickFiles?: () => void;
   onPickFolder?: () => void;
+  /** 外层已通过 CaptureToast 展示添加结果时抑制重复的内联结果段落（仍保留本地表单校验错误）。 */
+  suppressCaptureStatus?: boolean;
   agentPending: boolean;
 }
 
@@ -111,6 +113,7 @@ export function SearchHeroBar({
   fileDropError = null,
   onPickFiles,
   onPickFolder,
+  suppressCaptureStatus = false,
   agentPending,
 }: SearchHeroBarProps) {
   const isQuick = mode === "quick";
@@ -500,7 +503,12 @@ export function SearchHeroBar({
         ? "搜索本地笔记、文档、图片、密码描述… 按 Enter 问 Agent"
         : "搜索本地信息、粘贴网页链接或直接记录内容…";
 
-  const showClear = Boolean(omni.draft || omni.secret || omni.title);
+  const showClear = Boolean(
+    omni.draft ||
+      omni.secret ||
+      omni.title ||
+      (intent.kind === "secret" && intent.fromAutoConfirm),
+  );
   const childLinksCount = !omni.textLinks.onlySingleLink
     ? omni.textLinks.urls.length
     : 0;
@@ -800,27 +808,28 @@ export function SearchHeroBar({
         ) : null}
       </form>
 
-      {omni.captureFeedback ? (
+      {!suppressCaptureStatus && omni.captureFeedback ? (
         <p className="omni-feedback is-status" role="status">
           {omni.captureFeedback}
         </p>
       ) : null}
-      {omni.captureError ? (
+      {omni.captureError &&
+      (!suppressCaptureStatus || omni.captureErrorSource !== "submit") ? (
         <p className="omni-feedback is-error" role="alert">
           {omni.captureError}
         </p>
       ) : null}
-      {pickerError ? (
+      {!suppressCaptureStatus && pickerError ? (
         <p className="omni-feedback is-error" role="alert">
           {pickerError}
         </p>
       ) : null}
-      {fileDropMessage ? (
+      {!suppressCaptureStatus && fileDropMessage ? (
         <p className="omni-feedback is-status" role="status">
           {fileDropMessage}
         </p>
       ) : null}
-      {fileDropError ? (
+      {!suppressCaptureStatus && fileDropError ? (
         <p className="omni-feedback is-error" role="alert">
           {fileDropError}
         </p>

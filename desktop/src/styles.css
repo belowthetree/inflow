@@ -22,6 +22,7 @@
 @import "./styles/settings-dialog.css";
 @import "./styles/icon-settings.css";
 @import "./styles/quick-search.css";
+@import "./styles/capture-toast.css";
 @import "./styles/providers.css";
 @import "./styles/theme-dark-components.css";
 @import "./styles/pipeline.css";

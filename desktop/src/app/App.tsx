@@ -8,6 +8,7 @@ import type {
   LibraryItem,
   QuickSearchHandoff,
 } from "../bridge/types";
+import { CaptureToast } from "../components/CaptureToast";
 import { DevModeBanner } from "../components/DevModeBanner";
 import { SearchHistoryDrawer } from "../components/history-drawer/SearchHistoryDrawer";
 import { ItemDetailModal } from "../components/ItemDetailModal";
@@ -23,6 +24,7 @@ import { EmbeddingProgressBadge } from "../components/settings/EmbeddingProgress
 import { UpdateProgressBadge } from "../components/settings/UpdateProgressBadge";
 import { TaskCenter } from "../components/TaskCenter";
 import { useAppUpdater } from "../hooks/useAppUpdater";
+import { useCaptureToast } from "../hooks/useCaptureToast";
 import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useItemReanalyze } from "../hooks/useItemReanalyze";
@@ -35,6 +37,7 @@ import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings"
 import { useSearchHistory } from "../hooks/useSearchHistory";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
+import { buildCaptureErrorNotice } from "../lib/captureFeedback";
 import { hasSeenOnboarding, markOnboardingSeen } from "../lib/onboarding";
 import { subscribeCrossWindowSync } from "../lib/quickSearchSync";
 import { useTheme } from "../lib/theme";
@@ -108,6 +111,7 @@ export function App({ bridge }: AppProps) {
   const collections = useLibraryCollections(bridge, true, library.view);
   const history = useSearchHistory(bridge);
   const updater = useAppUpdater(bridge, bridge.info.runtime === "mock");
+  const captureToast = useCaptureToast();
 
   const openLibraryItem = useCallback(
     (itemId: string) => {
@@ -161,27 +165,36 @@ export function App({ bridge }: AppProps) {
     },
   });
 
-  const fileDrop = useFileDrop(bridge, (items) => {
-    if (items.length > 0) {
-      markOnboardingSeen();
-      setOnboardingOpen(false);
-    }
-    library.refresh();
-    jobs.refresh();
-    collections.refresh();
-    workspace.refreshCurrentSearch();
-    setTaskOpen(true);
-    const first = items[0];
-    if (first) {
-      library.openItem(first.id);
-      setDetailModalOpen(true);
-      window.setTimeout(() => {
-        library.refresh();
-        library.reloadSelected();
-        workspace.refreshCurrentSearch();
-      }, 2500);
-    }
-  });
+  const fileDrop = useFileDrop(
+    bridge,
+    (items) => {
+      if (items.length > 0) {
+        markOnboardingSeen();
+        setOnboardingOpen(false);
+      }
+      library.refresh();
+      jobs.refresh();
+      collections.refresh();
+      workspace.refreshCurrentSearch();
+      setTaskOpen(true);
+      const first = items[0];
+      if (first) {
+        library.openItem(first.id);
+        setDetailModalOpen(true);
+        window.setTimeout(() => {
+          library.refresh();
+          library.reloadSelected();
+          workspace.refreshCurrentSearch();
+        }, 2500);
+      }
+    },
+    {
+      onNotify: (notice) =>
+        captureToast.showToast(
+          notice.tone === "success" ? { ...notice, itemId: undefined } : notice,
+        ),
+    },
+  );
 
   // 全局快捷键：Ctrl/Cmd + B 切换搜索历史侧栏
   useEffect(() => {
@@ -268,9 +281,12 @@ export function App({ bridge }: AppProps) {
       const paths = await bridge.pickFiles();
       await fileDrop.capturePaths(paths);
     } catch (pickerFailure) {
-      setPickerError(
-        describeError(pickerFailure, "无法打开文件选择器，请稍后重试。"),
+      const message = describeError(
+        pickerFailure,
+        "无法打开文件选择器，请稍后重试。",
       );
+      setPickerError(message);
+      captureToast.showToast(buildCaptureErrorNotice(message));
     } finally {
       setPicking(false);
     }
@@ -288,9 +304,12 @@ export function App({ bridge }: AppProps) {
         await fileDrop.capturePaths([path]);
       }
     } catch (pickerFailure) {
-      setPickerError(
-        describeError(pickerFailure, "无法打开文件夹选择器，请稍后重试。"),
+      const message = describeError(
+        pickerFailure,
+        "无法打开文件夹选择器，请稍后重试。",
       );
+      setPickerError(message);
+      captureToast.showToast(buildCaptureErrorNotice(message));
     } finally {
       setPicking(false);
     }
@@ -491,6 +510,7 @@ export function App({ bridge }: AppProps) {
               collections.refresh();
               workspace.refreshCurrentSearch();
             }}
+            onCaptureNotify={captureToast.showToast}
             onCaptureText={handleCaptureText}
             onCaptureSecret={handleCaptureSecret}
             onSelectHit={handleSelectHit}
@@ -644,6 +664,13 @@ export function App({ bridge }: AppProps) {
           whisper.refresh();
         }}
         onClose={closeOnboarding}
+      />
+
+      <CaptureToast
+        toast={captureToast.toast}
+        variant="floating"
+        onDismiss={captureToast.dismissToast}
+        onOpenItem={openLibraryItem}
       />
 
       {fileDrop.active ? (

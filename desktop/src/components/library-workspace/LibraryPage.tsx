@@ -19,6 +19,7 @@ import type {
   LibraryView,
 } from "../../hooks/useLibrary";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
+import type { CaptureNotice } from "../../lib/captureFeedback";
 import { CaptureComposer } from "../CaptureComposer";
 import { ErrorNotice } from "../ErrorNotice";
 import { ItemList } from "../ItemList";
@@ -57,6 +58,7 @@ export interface LibraryPageProps {
   onPickFiles: () => void;
   onPickFolder?: () => void;
   onJobsMutated?: () => void;
+  onCaptureNotify?: (notice: CaptureNotice) => void;
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeStates?: ItemReanalyzeMap;
 }
@@ -143,6 +145,7 @@ export function LibraryPage({
   onPickFiles,
   onPickFolder,
   onJobsMutated,
+  onCaptureNotify,
   onReanalyze,
   reanalyzeStates,
 }: LibraryPageProps) {
@@ -305,6 +308,8 @@ export function LibraryPage({
             onCapture={handleCapture}
             onCaptureSecret={handleCaptureSecret}
             savedHint={savedHint}
+            onCaptureNotify={onCaptureNotify}
+            suppressInlineResult={Boolean(onCaptureNotify)}
           />
 
           {!isMock ? (
@@ -333,17 +338,17 @@ export function LibraryPage({
             </div>
           ) : null}
 
-          {pickerError ? (
+          {!onCaptureNotify && pickerError ? (
             <p className="field-error file-drop-error" role="alert">
               {pickerError}
             </p>
           ) : null}
-          {fileDropMessage ? (
+          {!onCaptureNotify && fileDropMessage ? (
             <p className="file-drop-status" role="status">
               {fileDropMessage}
             </p>
           ) : null}
-          {fileDropError ? (
+          {!onCaptureNotify && fileDropError ? (
             <p className="field-error file-drop-error" role="alert">
               {fileDropError}
             </p>

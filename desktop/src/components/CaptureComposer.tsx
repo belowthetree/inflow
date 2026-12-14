@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
+import {
+  buildCaptureErrorNotice,
+  buildSecretCaptureNotice,
+  buildTextCaptureNotice,
+  type CaptureNotice,
+} from "../lib/captureFeedback";
 import { extractTextLinks, MAX_TEXT_EXTRACTED_LINKS } from "../lib/textLinks";
 import type {
   CaptureSecretInput,
@@ -19,9 +25,14 @@ interface CaptureComposerProps {
    */
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   savedHint: string;
+  /** 收入提交成功或请求失败时通知外层弹窗提示。 */
+  onCaptureNotify?: (notice: CaptureNotice) => void;
+  /** 外层已接管完成与请求失败提示时隐藏重复的表单内结果区（仅保留本地空字段校验错误）。 */
+  suppressInlineResult?: boolean;
 }
 
 type CaptureStatus = "idle" | "saving" | "saved" | "error";
+type CaptureErrorSource = "validation" | "submit" | null;
 /** 收入类型：普通文本/链接，或「描述 + 密码」。 */
 type CaptureMode = "text" | "secret";
 
@@ -34,6 +45,8 @@ export function CaptureComposer({
   onCapture,
   onCaptureSecret,
   savedHint,
+  onCaptureNotify,
+  suppressInlineResult = false,
 }: CaptureComposerProps) {
   const [mode, setMode] = useState<CaptureMode>("text");
   const [draft, setDraft] = useState("");
@@ -48,6 +61,7 @@ export function CaptureComposer({
   const [allowCloud, setAllowCloud] = useState(true);
   const [status, setStatus] = useState<CaptureStatus>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<CaptureErrorSource>(null);
   const [lastTitle, setLastTitle] = useState("");
   const [lastOutcome, setLastOutcome] = useState<
     "note" | "webpage" | "linked_note"
@@ -68,6 +82,7 @@ export function CaptureComposer({
     if (status === "saved" || status === "error") {
       setStatus("idle");
       setError(null);
+      setErrorSource(null);
     }
   };
 
@@ -84,6 +99,7 @@ export function CaptureComposer({
     setMode(next);
     setStatus("idle");
     setError(null);
+    setErrorSource(null);
     setLastTitle("");
     setLastOutcome("note");
     setLastLinkCount(0);
@@ -97,18 +113,21 @@ export function CaptureComposer({
     const description = draft.trim();
     if (!description) {
       setStatus("error");
+      setErrorSource("validation");
       setError("请输入用于检索的描述。");
       return;
     }
     // 密码原样提交（首尾空白也可能是密码的一部分，核心不做 trim）。
     if (!secret.trim()) {
       setStatus("error");
+      setErrorSource("validation");
       setError("请输入密码。");
       return;
     }
 
     setStatus("saving");
     setError(null);
+    setErrorSource(null);
     try {
       const result = await onCaptureSecret({
         description,
@@ -123,10 +142,15 @@ export function CaptureComposer({
       setLastTitle(result.item.title);
       setLastOutcome("note");
       setLastLinkCount(0);
+      setErrorSource(null);
       setStatus("saved");
+      onCaptureNotify?.(buildSecretCaptureNotice(result, savedHint));
     } catch (captureError) {
+      const message = describeError(captureError, "密码收入失败，请稍后重试。");
       setStatus("error");
-      setError(describeError(captureError, "密码收入失败，请稍后重试。"));
+      setErrorSource("submit");
+      setError(message);
+      onCaptureNotify?.(buildCaptureErrorNotice(message));
     }
   };
 
@@ -144,12 +168,14 @@ export function CaptureComposer({
     const text = draft.trim();
     if (!text) {
       setStatus("error");
+      setErrorSource("validation");
       setError("请输入要保存的内容。");
       return;
     }
 
     setStatus("saving");
     setError(null);
+    setErrorSource(null);
     try {
       const result = await onCapture({
         text,
@@ -173,10 +199,15 @@ export function CaptureComposer({
         setLastOutcome("note");
         setLastLinkCount(0);
       }
+      setErrorSource(null);
       setStatus("saved");
+      onCaptureNotify?.(buildTextCaptureNotice(result, savedHint));
     } catch (captureError) {
+      const message = describeError(captureError, "收入失败，请稍后重试。");
       setStatus("error");
-      setError(describeError(captureError, "收入失败，请稍后重试。"));
+      setErrorSource("submit");
+      setError(message);
+      onCaptureNotify?.(buildCaptureErrorNotice(message));
     }
   };
 
@@ -320,16 +351,19 @@ export function CaptureComposer({
       )}
 
       <div className="capture-actions">
-        <span className="capture-meta" role="status" aria-live="polite">
-          {status === "saving" ? "正在收入…" : null}
-          {status === "saved"
-            ? lastOutcome === "webpage"
-              ? `已添加网页「${lastTitle}」· ${savedHint === "已保存" ? "后台正在抓取正文与图片" : savedHint}`
-              : lastOutcome === "linked_note"
-                ? `已收入「${lastTitle}」· 包含 ${lastLinkCount} 个链接子项，正在后台抓取`
-                : `已收入「${lastTitle}」· ${savedHint}`
-            : null}
-        </span>
+        {status === "saving" || (!suppressInlineResult && status === "saved") ? (
+          <span className="capture-meta" role="status" aria-live="polite">
+            {status === "saving"
+              ? "正在收入…"
+              : lastOutcome === "webpage"
+                ? `已添加网页「${lastTitle}」· ${savedHint === "已保存" ? "后台正在抓取正文与图片" : savedHint}`
+                : lastOutcome === "linked_note"
+                  ? `已收入「${lastTitle}」· 包含 ${lastLinkCount} 个链接子项，正在后台抓取`
+                  : `已收入「${lastTitle}」· ${savedHint}`}
+          </span>
+        ) : (
+          <span className="capture-meta" aria-hidden="true" />
+        )}
         <button
           type="submit"
           className="primary-button"
@@ -339,7 +373,7 @@ export function CaptureComposer({
         </button>
       </div>
 
-      {error ? (
+      {error && (!suppressInlineResult || errorSource === "validation") ? (
         <p className="field-error" role="alert">
           {error}
         </p>

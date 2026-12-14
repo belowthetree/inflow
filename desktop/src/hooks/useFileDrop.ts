@@ -4,10 +4,19 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
 import {
+  buildCaptureErrorNotice,
+  buildFileDropNotice,
+  type CaptureNotice,
+} from "../lib/captureFeedback";
+import {
   MAX_DROP_FILES,
   captureDroppedPaths,
   formatDroppedCaptureMessage,
 } from "../lib/fileDrop";
+
+export interface UseFileDropOptions {
+  onNotify?: (notice: CaptureNotice) => void;
+}
 
 export interface FileDropController {
   /** 拖动文件悬停在窗口上时显示投放提示层。 */
@@ -28,17 +37,23 @@ export interface FileDropController {
 export function useFileDrop(
   bridge: DesktopBridge,
   onCaptured: (items: LibraryItem[]) => void,
+  options?: UseFileDropOptions,
 ): FileDropController {
   const [active, setActive] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const onCapturedRef = useRef(onCaptured);
+  const onNotifyRef = useRef(options?.onNotify);
   const busyRef = useRef(false);
   const disposedRef = useRef(false);
 
   useEffect(() => {
     onCapturedRef.current = onCaptured;
   }, [onCaptured]);
+
+  useEffect(() => {
+    onNotifyRef.current = options?.onNotify;
+  }, [options?.onNotify]);
 
   const capturePaths = useCallback(
     async (paths: string[]) => {
@@ -48,6 +63,11 @@ export function useFileDrop(
       busyRef.current = true;
       setMessage("正在收入文件或文件夹…");
       setError(null);
+      onNotifyRef.current?.({
+        tone: "info",
+        title: "正在添加",
+        message: "正在收入文件或文件夹…",
+      });
       try {
         const summary = await captureDroppedPaths(bridge, paths);
         if (disposedRef.current) {
@@ -68,9 +88,15 @@ export function useFileDrop(
         } else if (summary.captured === 0 && summary.skipped > 0) {
           setError(`一次最多收入 ${MAX_DROP_FILES} 个文件或文件夹。`);
         }
+        const notice = buildFileDropNotice(summary);
+        if (notice) {
+          onNotifyRef.current?.(notice);
+        }
       } catch (captureError: unknown) {
         if (!disposedRef.current) {
-          setError(describeError(captureError, "收入失败，请稍后重试。"));
+          const message = describeError(captureError, "收入失败，请稍后重试。");
+          setError(message);
+          onNotifyRef.current?.(buildCaptureErrorNotice(message));
         }
       } finally {
         busyRef.current = false;

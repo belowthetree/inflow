@@ -10,6 +10,7 @@ import type {
   LibraryItem,
   QuickSearchHandoff,
 } from "../bridge/types";
+import { CaptureToast } from "../components/CaptureToast";
 import { ItemDetailPanel } from "../components/library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "../components/presenters/FormatContentViewer";
 import {
@@ -21,6 +22,7 @@ import { ReanalyzeButton, ReanalyzeFeedback } from "../components/ReanalyzeButto
 import { AgentRecommendSection } from "../components/search-home/AgentRecommendSection";
 import { EntityQuickStrip } from "../components/search-home/EntityQuickStrip";
 import { SearchHeroBar } from "../components/search-home/SearchHeroBar";
+import { useCaptureToast } from "../hooks/useCaptureToast";
 import { useDetailBackNavigation } from "../hooks/useDetailBackNavigation";
 import { useFileDrop } from "../hooks/useFileDrop";
 import { useItemReanalyze } from "../hooks/useItemReanalyze";
@@ -31,6 +33,7 @@ import type {
   ResultViewMode,
 } from "../hooks/useSearchWorkspace";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
+import { buildCaptureErrorNotice } from "../lib/captureFeedback";
 import {
   notifyHistoryMutatedAcrossWindows,
   notifyLibraryMutatedAcrossWindows,
@@ -91,6 +94,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
   const lastSentHeightRef = useRef<number>(0);
+  const captureToast = useCaptureToast();
 
   const loadCategories = useCallback(async () => {
     try {
@@ -200,14 +204,18 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     [bridge, loadCategories],
   );
 
-  const fileDrop = useFileDrop(bridge, (items) => {
-    if (items.length > 0) {
-      void loadCategories();
-      workspaceRef.current.refreshCurrentSearch();
-      notifyLibraryMutatedAcrossWindows();
-      scheduleOverlayRefresh();
-    }
-  });
+  const fileDrop = useFileDrop(
+    bridge,
+    (items) => {
+      if (items.length > 0) {
+        void loadCategories();
+        workspaceRef.current.refreshCurrentSearch();
+        notifyLibraryMutatedAcrossWindows();
+        scheduleOverlayRefresh();
+      }
+    },
+    { onNotify: captureToast.showToast },
+  );
 
   const handlePickFiles = useCallback(async () => {
     if (picking) {
@@ -219,13 +227,16 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
       const paths = await bridge.pickFiles();
       await fileDrop.capturePaths(paths);
     } catch (pickerFailure) {
-      setPickerError(
-        describeError(pickerFailure, "无法打开文件选择器，请稍后重试。"),
+      const message = describeError(
+        pickerFailure,
+        "无法打开文件选择器，请稍后重试。",
       );
+      setPickerError(message);
+      captureToast.showToast(buildCaptureErrorNotice(message));
     } finally {
       setPicking(false);
     }
-  }, [bridge, fileDrop, picking]);
+  }, [bridge, captureToast, fileDrop, picking]);
 
   const handlePickFolder = useCallback(async () => {
     if (picking) {
@@ -239,13 +250,16 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
         await fileDrop.capturePaths([path]);
       }
     } catch (pickerFailure) {
-      setPickerError(
-        describeError(pickerFailure, "无法打开文件夹选择器，请稍后重试。"),
+      const message = describeError(
+        pickerFailure,
+        "无法打开文件夹选择器，请稍后重试。",
       );
+      setPickerError(message);
+      captureToast.showToast(buildCaptureErrorNotice(message));
     } finally {
       setPicking(false);
     }
-  }, [bridge, fileDrop, picking]);
+  }, [bridge, captureToast, fileDrop, picking]);
 
   const savedHint =
     bridge.info.runtime === "mock" ? "开发模式，仅当前会话" : "已保存";
@@ -256,6 +270,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     onCaptureText: handleCaptureText,
     onCaptureSecret: handleCaptureSecret,
     savedHint,
+    onCaptureNotify: captureToast.showToast,
     onDraftUserEdited: () => {
       if (detailItemId !== null) {
         clearDetail();
@@ -312,8 +327,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     // 硬安全不变量：隐藏瞬间清空详情解密明文与未提交密码输入/确认态。
     clearDetail();
     omniRef.current.purgeSensitiveState();
+    captureToast.dismissToast();
     setClosePopoverSignal((n) => n + 1);
-  }, [clearDetail]);
+  }, [captureToast.dismissToast, clearDetail]);
 
   const closeOverlay = useCallback(() => {
     handleHiddenCleanup();
@@ -483,6 +499,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     omni.titleOpen,
     omni.captureFeedback,
     omni.captureError,
+    captureToast.toast?.id,
     fileDrop.active,
     fileDrop.message,
     fileDrop.error,
@@ -634,7 +651,15 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
           fileDropError={fileDrop.error}
           onPickFiles={() => void handlePickFiles()}
           onPickFolder={() => void handlePickFolder()}
+          suppressCaptureStatus
           agentPending={workspace.agent.pending}
+        />
+
+        <CaptureToast
+          toast={captureToast.toast}
+          variant="inline"
+          onDismiss={captureToast.dismissToast}
+          onOpenItem={openInlineItem}
         />
 
         {fileDrop.active ? (

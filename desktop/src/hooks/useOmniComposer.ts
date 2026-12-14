@@ -8,6 +8,12 @@ import type {
   CaptureTextResult,
   LibraryItem,
 } from "../bridge/types";
+import {
+  buildCaptureErrorNotice,
+  buildSecretCaptureNotice,
+  buildTextCaptureNotice,
+  type CaptureNotice,
+} from "../lib/captureFeedback";
 import { resolveOmniIntent } from "../lib/omniIntent";
 import type { OmniResolvedIntent } from "../lib/omniIntent";
 import { useOmniMode } from "../lib/omniModeSettings";
@@ -25,11 +31,14 @@ export interface UseOmniComposerOptions {
   onCaptureText: (input: CaptureTextInput) => Promise<CaptureTextResult>;
   onCaptureSecret: (input: CaptureSecretInput) => Promise<CaptureSecretResult>;
   savedHint: string;
+  /** 每次提交文本/网页/密码得到明确结果（成功或请求失败）时通知外层弹出 Tips。 */
+  onCaptureNotify?: (notice: CaptureNotice) => void;
   /** 用户主动编辑/清除草稿时触发（例如快速搜索浮窗关闭当前条目详情预览）。 */
   onDraftUserEdited?: () => void;
 }
 
 export type OmniCaptureStatus = "idle" | "saving" | "saved" | "error";
+export type OmniCaptureErrorSource = "validation" | "submit" | null;
 
 export interface OmniComposerController {
   manualMode: OmniManualMode;
@@ -42,6 +51,7 @@ export interface OmniComposerController {
   allowCloud: boolean;
   captureStatus: OmniCaptureStatus;
   captureError: string | null;
+  captureErrorSource: OmniCaptureErrorSource;
   captureFeedback: string | null;
   textLinks: ExtractedTextLinks;
   duplicateWebpage: LibraryItem | null;
@@ -60,22 +70,6 @@ export interface OmniComposerController {
   purgeSensitiveState: () => void;
 }
 
-function formatCaptureFeedback(
-  result: CaptureTextResult,
-  savedHint: string,
-): string {
-  const linkedCount = result.item.linkedWebpages?.length ?? 0;
-  if (result.item.primaryType === "webpage") {
-    return `已添加网页「${result.item.title}」· ${
-      savedHint === "已保存" ? "后台正在抓取正文与图片" : savedHint
-    }`;
-  }
-  if (linkedCount > 0) {
-    return `已收入「${result.item.title}」· 包含 ${linkedCount} 个链接子项，正在后台抓取`;
-  }
-  return `已收入「${result.item.title}」· ${savedHint}`;
-}
-
 /**
  * 统一搜索与收入输入台状态协调器（主窗口与全局快速搜索浮窗共用）：
  *
@@ -89,6 +83,7 @@ export function useOmniComposer({
   onCaptureText,
   onCaptureSecret,
   savedHint,
+  onCaptureNotify,
   onDraftUserEdited,
 }: UseOmniComposerOptions): OmniComposerController {
   const [manualMode, setManualModePref] = useOmniMode();
@@ -108,6 +103,8 @@ export function useOmniComposer({
   const [captureStatus, setCaptureStatus] =
     useState<OmniCaptureStatus>("idle");
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [captureErrorSource, setCaptureErrorSource] =
+    useState<OmniCaptureErrorSource>(null);
   const [captureFeedback, setCaptureFeedback] = useState<string | null>(null);
   const [duplicateWebpage, setDuplicateWebpage] = useState<LibraryItem | null>(
     null,
@@ -116,6 +113,8 @@ export function useOmniComposer({
   const lastSyncedQueryRef = useRef(workspace.query);
   const lastResetCountRef = useRef(workspace.resetCount);
   const dedupRequestRef = useRef(0);
+  const onCaptureNotifyRef = useRef(onCaptureNotify);
+  onCaptureNotifyRef.current = onCaptureNotify;
   const onDraftUserEditedRef = useRef(onDraftUserEdited);
   onDraftUserEditedRef.current = onDraftUserEdited;
 
@@ -157,6 +156,7 @@ export function useOmniComposer({
     setExternalSearchOverride(Boolean(workspace.query.trim()));
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     setCaptureFeedback(null);
     setDuplicateWebpage(null);
   }, [workspace.query]);
@@ -179,6 +179,7 @@ export function useOmniComposer({
     setExternalSearchOverride(false);
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     setCaptureFeedback(null);
     setDuplicateWebpage(null);
   }, [workspace.resetCount, workspace.query]);
@@ -230,6 +231,7 @@ export function useOmniComposer({
     if (captureStatus === "saved" || captureStatus === "error") {
       setCaptureStatus("idle");
       setCaptureError(null);
+      setCaptureErrorSource(null);
       setCaptureFeedback(null);
     }
   }, [captureStatus]);
@@ -253,20 +255,22 @@ export function useOmniComposer({
       if (captureStatus === "saved" || captureStatus === "error") {
         setCaptureStatus("idle");
         setCaptureError(null);
+        setCaptureErrorSource(null);
         setCaptureFeedback(null);
       }
 
       const empty = !next.trim();
-      const nextConfirmed = empty ? false : confirmedSecret;
+      // 已进入自动确认密码录入态时，清空/退格描述不得退出密码录入或清空密码；
+      // 退出该态仅由显式动作触发（清除按钮、改为搜索、切换档位、密码框 Esc、提交或浮窗隐藏）。
+      const nextConfirmed = confirmedSecret;
       const nextIgnored = empty ? null : ignoredSecretToken;
       const nextForceSearch = empty ? false : forceSearch;
 
       if (empty) {
-        setConfirmedSecret(false);
         setIgnoredSecretToken(null);
         setForceSearch(false);
         setDuplicateWebpage(null);
-        if (manualMode !== "capture_secret") {
+        if (manualMode !== "capture_secret" && !confirmedSecret) {
           setSecret("");
         }
       }
@@ -334,6 +338,7 @@ export function useOmniComposer({
       setExternalSearchOverride(false);
       setCaptureStatus("idle");
       setCaptureError(null);
+      setCaptureErrorSource(null);
       setCaptureFeedback(null);
 
       if (nextMode !== "capture_secret") {
@@ -366,6 +371,7 @@ export function useOmniComposer({
     setSecret(candidateSecret);
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     setCaptureFeedback(null);
     if (workspace.stage === "live" && workspace.query !== "") {
       syncWorkspaceQuery("");
@@ -389,6 +395,7 @@ export function useOmniComposer({
     setSecret("");
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
 
     const nextIntent = resolveOmniIntent("auto", draft, {
       ignoredSecretToken: rejectedToken,
@@ -406,6 +413,7 @@ export function useOmniComposer({
     }
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     if (confirmedSecret) {
       const nextIntent = resolveOmniIntent(manualMode, draft, {
         confirmedSecret: false,
@@ -432,6 +440,7 @@ export function useOmniComposer({
     setExternalSearchOverride(true);
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     setCaptureFeedback(null);
     syncWorkspaceQuery(draft);
   }, [draft, syncWorkspaceQuery]);
@@ -447,16 +456,19 @@ export function useOmniComposer({
       const description = draft.trim();
       if (!description) {
         setCaptureStatus("error");
+        setCaptureErrorSource("validation");
         setCaptureError("请输入用于检索的描述。");
         return false;
       }
       if (!secret.trim()) {
         setCaptureStatus("error");
+        setCaptureErrorSource("validation");
         setCaptureError("请输入密码。");
         return false;
       }
       setCaptureStatus("saving");
       setCaptureError(null);
+      setCaptureErrorSource(null);
       setCaptureFeedback(null);
       try {
         const result = await onCaptureSecret({
@@ -465,6 +477,7 @@ export function useOmniComposer({
           title: title.trim() || undefined,
           cloudPolicy: allowCloud ? "cloud_allowed" : "local_only",
         });
+        const notice = buildSecretCaptureNotice(result, savedHint);
         setDraft("");
         setTitleState("");
         setTitleOpen(false);
@@ -475,15 +488,20 @@ export function useOmniComposer({
         setForceSearch(false);
         setExternalSearchOverride(false);
         setDuplicateWebpage(null);
+        setCaptureErrorSource(null);
         setCaptureStatus("saved");
-        setCaptureFeedback(`已收入「${result.item.title}」· ${savedHint}`);
+        setCaptureFeedback(notice.message);
+        onCaptureNotifyRef.current?.(notice);
         if (workspace.stage === "live" && workspace.query !== "") {
           syncWorkspaceQuery("");
         }
         return true;
       } catch (err) {
+        const message = describeError(err, "密码收入失败，请稍后重试。");
         setCaptureStatus("error");
-        setCaptureError(describeError(err, "密码收入失败，请稍后重试。"));
+        setCaptureErrorSource("submit");
+        setCaptureError(message);
+        onCaptureNotifyRef.current?.(buildCaptureErrorNotice(message));
         return false;
       }
     }
@@ -491,11 +509,13 @@ export function useOmniComposer({
     const text = draft.trim();
     if (!text) {
       setCaptureStatus("error");
+      setCaptureErrorSource("validation");
       setCaptureError("请输入要保存的内容。");
       return false;
     }
     setCaptureStatus("saving");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     setCaptureFeedback(null);
     try {
       const result = await onCaptureText({
@@ -503,6 +523,7 @@ export function useOmniComposer({
         title: title.trim() || undefined,
         cloudPolicy: allowCloud ? undefined : "local_only",
       });
+      const notice = buildTextCaptureNotice(result, savedHint);
       setDraft("");
       setTitleState("");
       setTitleOpen(false);
@@ -513,15 +534,20 @@ export function useOmniComposer({
       setForceSearch(false);
       setExternalSearchOverride(false);
       setDuplicateWebpage(null);
+      setCaptureErrorSource(null);
       setCaptureStatus("saved");
-      setCaptureFeedback(formatCaptureFeedback(result, savedHint));
+      setCaptureFeedback(notice.message);
+      onCaptureNotifyRef.current?.(notice);
       if (workspace.stage === "live" && workspace.query !== "") {
         syncWorkspaceQuery("");
       }
       return true;
     } catch (err) {
+      const message = describeError(err, "收入失败，请稍后重试。");
       setCaptureStatus("error");
-      setCaptureError(describeError(err, "收入失败，请稍后重试。"));
+      setCaptureErrorSource("submit");
+      setCaptureError(message);
+      onCaptureNotifyRef.current?.(buildCaptureErrorNotice(message));
       return false;
     }
   }, [
@@ -551,6 +577,7 @@ export function useOmniComposer({
     setExternalSearchOverride(false);
     setCaptureStatus("idle");
     setCaptureError(null);
+    setCaptureErrorSource(null);
     setCaptureFeedback(null);
     setDuplicateWebpage(null);
     if (workspace.stage === "agent") {
@@ -564,6 +591,7 @@ export function useOmniComposer({
     setSecret("");
     setConfirmedSecret(false);
     setCaptureError(null);
+    setCaptureErrorSource(null);
     if (
       effectiveIntent.kind === "secret_confirm" ||
       effectiveIntent.kind === "secret" ||
@@ -587,6 +615,7 @@ export function useOmniComposer({
     allowCloud,
     captureStatus,
     captureError,
+    captureErrorSource,
     captureFeedback,
     textLinks,
     duplicateWebpage,

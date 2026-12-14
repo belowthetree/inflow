@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopBridgeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { HybridSearchHit, LibraryItem } from "../bridge/types";
 import { createBridgeStub } from "../test/bridgeStub";
@@ -632,5 +633,80 @@ describe("QuickSearchApp 统一收入与密码自动识别", () => {
       screen.queryByRole("button", { name: "＋ 收入这条内容" }),
     ).not.toBeInTheDocument();
     expect(captureText).not.toHaveBeenCalled();
+  });
+
+  it("浮窗确认密码后退格删除描述直至为空仍保留密码并可重写描述提交", async () => {
+    const user = userEvent.setup();
+    const captureSecret = vi
+      .fn<DesktopBridge["captureSecret"]>()
+      .mockResolvedValue({
+        item: { ...SECRET_ITEM, title: "预发布库" },
+        jobId: null,
+      });
+    const bridge = createBridgeStub({ captureSecret });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "测试库密码：Zz8@qW12" } });
+    await user.click(screen.getByRole("button", { name: "确认为密码" }));
+    expect(input).toHaveValue("测试库");
+    expect(screen.getByLabelText("密码")).toHaveValue("Zz8@qW12");
+
+    // 退格删空描述，仍在密码录入态且密码未清空
+    await user.type(input, "{Backspace}{Backspace}{Backspace}");
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("Zz8@qW12");
+
+    await user.type(input, "预发布库");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(captureSecret).toHaveBeenCalledWith({
+      description: "预发布库",
+      secret: "Zz8@qW12",
+      title: undefined,
+      cloudPolicy: "cloud_allowed",
+    });
+
+    const toast = await screen.findByTestId("capture-toast");
+    expect(toast).toHaveTextContent("已收入「预发布库」");
+    expect(toast).not.toHaveTextContent("Zz8@qW12");
+  });
+
+  it("浮窗添加信息成功/失败均弹出流内 Tips，支持关闭且隐藏浮窗时立即清空 Tips", async () => {
+    const user = userEvent.setup();
+    const captureText = vi
+      .fn<DesktopBridge["captureText"]>()
+      .mockResolvedValueOnce({ item: SAMPLE_ITEM, jobId: "job-1" })
+      .mockRejectedValueOnce(
+        new DesktopBridgeError("网络连接超时，请重试。", "network_error"),
+      );
+    const bridge = createBridgeStub({ captureText });
+
+    const { container } = render(<QuickSearchApp bridge={bridge} />);
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "浮窗快捷记录" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+
+    const successToast = await screen.findByTestId("capture-toast");
+    expect(
+      container.querySelector(".capture-toast-host.is-inline"),
+    ).toContainElement(successToast);
+    expect(successToast).toHaveAttribute("data-tone", "success");
+    expect(successToast).toHaveTextContent("已收入「Tauri 架构笔记」");
+
+    await user.click(within(successToast).getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByTestId("capture-toast")).not.toBeInTheDocument();
+
+    // 再次提交失败，弹出流内错误 Tips
+    fireEvent.change(input, { target: { value: "再次触发报错" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    const errorToast = await screen.findByTestId("capture-toast");
+    expect(errorToast).toHaveAttribute("data-tone", "error");
+    expect(errorToast).toHaveAttribute("role", "alert");
+    expect(errorToast).toHaveTextContent("网络连接超时，请重试。");
+
+    // 按 Escape 隐藏浮窗，Tips 立即清除
+    await user.keyboard("{Escape}");
+    expect(bridge.hideQuickSearch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("capture-toast")).not.toBeInTheDocument();
   });
 });
