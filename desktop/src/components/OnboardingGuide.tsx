@@ -2,10 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { QuickSearchSettings } from "../bridge/types";
+import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
+import type { EmbeddingSettingsController } from "../hooks/useEmbeddingSettings";
+import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
+import { useWhisperModel } from "../hooks/useWhisperModel";
+import type { WhisperModelController } from "../hooks/useWhisperModel";
 import { DEFAULT_QUICK_SEARCH_SHORTCUT } from "../lib/quickSearchShortcut";
 import { BrandMark } from "./BrandMark";
+import type { ModelsController } from "./SettingsDialog";
+import { OnboardingApiStep } from "./onboarding/OnboardingApiStep";
+import { OnboardingDepsStep } from "./onboarding/OnboardingDepsStep";
 
-export type OnboardingPageId = "welcome" | "capture" | "search";
+export type OnboardingPageId =
+  | "welcome"
+  | "api"
+  | "deps"
+  | "capture"
+  | "search";
 
 type TopicTone = "blue" | "red" | "green" | "neutral";
 
@@ -34,9 +47,27 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
     iconPath: "",
   },
   {
+    id: "api",
+    label: "API 设置",
+    eyebrow: "01 · API 设置",
+    title: "连接 AI 模型与联网抓取（可选）",
+    lead: "配置对话与整理使用的模型 API（支持 OpenCode Go、OpenAI 兼容服务或本机 Ollama），也可按需开启 DeepSeek 联网抓取；点击「下一页」可随时跳过稍后配置。",
+    tone: "blue",
+    iconPath: "M4 7h10M18 7h2M14 4.5v5M4 17h4M12 17h8M8 14.5v5",
+  },
+  {
+    id: "deps",
+    label: "依赖下载",
+    eyebrow: "02 · 依赖下载",
+    title: "按需下载本地离线模型（可选）",
+    lead: "一键下载应用内 ONNX 语义向量模型与 whisper.cpp 语音转写模型，获得完全离线的语义检索与音视频转文字体验；即使稍后下载也能正常使用核心能力。",
+    tone: "green",
+    iconPath: "M12 3.5v11M7.5 10.5 12 15l4.5-4.5M4.5 18.5h15",
+  },
+  {
     id: "capture",
     label: "添加内容",
-    eyebrow: "01 · 添加内容",
+    eyebrow: "03 · 添加内容",
     title: "直接拖入文件就可以使用",
     lead: "把文件或文件夹直接拖进窗口或桌面浮窗，系统会自动解析并建立本地索引；文章与密码也可以在主页直接记录。",
     tone: "green",
@@ -46,7 +77,7 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
   {
     id: "search",
     label: "搜索与快捷键",
-    eyebrow: "02 · 快速搜索",
+    eyebrow: "04 · 快速搜索",
     title: "使用快捷键或在应用里搜索",
     lead: "随时随地用全局快捷键唤出悬浮搜索框，或在主窗口输入关键词即时检索与提问。",
     tone: "neutral",
@@ -87,6 +118,24 @@ export interface OnboardingGuideProps {
   open: boolean;
   bridge: DesktopBridge;
   onClose: () => void;
+  models?: ModelsController;
+  embedding?: EmbeddingSettingsController;
+  whisper?: WhisperModelController;
+  mock?: boolean;
+  onRefreshSetup?: () => void;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
 }
 
 function TopicGlyph({ path }: { path: string }) {
@@ -126,6 +175,46 @@ function getPageDetails(
   steps: OnboardingStep[];
   tip: string;
 } {
+  if (pageId === "api") {
+    return {
+      steps: [
+        {
+          title: "选择对话与整理模型",
+          body: "支持 OpenCode Go、任意 OpenAI 兼容服务，以及本机免密钥的 Ollama；保存后会同步作为默认对话与自动流水线模型。",
+        },
+        {
+          title: "填写密钥并测试连接",
+          body: "支持一键拉取可用模型列表与连通性测试；API Key 仅在本机凭据库中通过系统 DPAPI 加密存储，绝不会明文回显。",
+        },
+        {
+          title: "按需启用 DeepSeek 联网抓取",
+          body: "可展开下方折叠项配置 DeepSeek fetch API，用于补充存在反爬限制网页的全文抓取；未配置时自动使用内置抓取器。",
+        },
+      ],
+      tip: "所有配置均可随时点「下一页」跳过；暂无云端 API 也可直接使用本地收入与全文/离线检索。",
+    };
+  }
+
+  if (pageId === "deps") {
+    return {
+      steps: [
+        {
+          title: "本地向量检索模型（ONNX）",
+          body: "下载 BGE / MiniLM 等内置模型后，可在完全离线环境下获得高精度语义搜索与关联推荐，正文中无需外发云端。",
+        },
+        {
+          title: "本地语音转写模型（whisper.cpp）",
+          body: "用于音频与视频文件的本地语音识别与时间轴提取，可按本机存储与精度需求选择合适规格。",
+        },
+        {
+          title: "下载过程支持随时切换页面",
+          body: "向量模型触发下载后，即使进入后续引导页或关闭向导，仍可在主窗口右上角随时查看实时下载进度。",
+        },
+      ],
+      tip: "未下载前应用仍可使用内置哈希检索与文本解析；之后随时可在「设置 → 数据与引擎」管理或重建索引。",
+    };
+  }
+
   if (pageId === "capture") {
     return {
       steps: [
@@ -272,19 +361,52 @@ function FeatureVisual({
 }
 
 /**
- * 全屏三页使用说明：
- * - 第 1 页欢迎页 → 第 2 页直接拖入文件与添加内容 → 第 3 页使用快捷键或在应用里搜索；
- * - 无任何跳转或跳过按钮，仅提供底部「上一页 / 下一页」（末页为「开始使用」），
- *   同时支持键盘左右方向键 / PageUp / PageDown 翻页与 Escape 退出。
+ * 全屏五页初次打开与重开使用向导：
+ * - 第 1 页欢迎页 → 第 2 页 API 设置（可选） → 第 3 页依赖下载（可选） → 第 4 页添加内容 → 第 5 页搜索与快捷键；
+ * - 无任何跳过或跳转按钮，仅提供底部「上一页 / 下一页」（末页为「开始使用」），
+ *   同时支持键盘左右方向键 / PageUp / PageDown 翻页（在输入框/下拉框内聚焦时不触发）与 Escape 退出。
  */
 export function OnboardingGuide({
   open,
   bridge,
   onClose,
+  models,
+  embedding,
+  whisper,
+  mock,
+  onRefreshSetup,
 }: OnboardingGuideProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [quickSearchSettings, setQuickSearchSettings] =
     useState<QuickSearchSettings | null>(null);
+
+  const fallbackProvider = useProviderStorageSettings(bridge, open && !models);
+  const fallbackEmbedding = useEmbeddingSettings(bridge, open && !embedding);
+  const fallbackWhisper = useWhisperModel(bridge, open && !whisper);
+
+  const effectiveModels: ModelsController = models ?? {
+    settings: fallbackProvider.modelSettings,
+    providerState: fallbackProvider.state,
+    providerError: fallbackProvider.error,
+    savingModel: fallbackProvider.savingModel,
+    onSaveProviders: fallbackProvider.saveProviders,
+    onSaveProviderKey: fallbackProvider.saveProviderKey,
+    onListModels: fallbackProvider.listModels,
+    onTestModel: fallbackProvider.testModel,
+  };
+  const effectiveEmbedding = embedding ?? fallbackEmbedding;
+  const effectiveWhisper = whisper ?? fallbackWhisper;
+  const effectiveMock = mock ?? bridge.info.runtime === "mock";
+
+  const handleRefreshSetup = () => {
+    if (onRefreshSetup) {
+      onRefreshSetup();
+      return;
+    }
+    fallbackProvider.refresh();
+    fallbackEmbedding.refresh();
+    fallbackWhisper.refresh();
+  };
 
   const screenRef = useRef<HTMLElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -356,6 +478,9 @@ export function OnboardingGuide({
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      if (isEditableElement(event.target)) {
         return;
       }
       if (event.key === "ArrowRight" || event.key === "PageDown") {
@@ -448,13 +573,17 @@ export function OnboardingGuide({
             </div>
 
             <p className="onboarding-welcome-note">
-              全部数据与密码均保存在本机，两步快速了解如何使用。
+              全部数据与密码均保存在本机；后续 API 与模型配置均可随时跳过并在「设置」里修改。
             </p>
           </div>
         ) : (
           <div
             id={`onboarding-slide-${currentPage.id}`}
-            className="onboarding-feature-slide"
+            className={`onboarding-feature-slide${
+              currentPage.id === "api" || currentPage.id === "deps"
+                ? " is-interactive"
+                : ""
+            }`}
           >
             <div className="onboarding-feature-copy">
               <div className="onboarding-feature-head">
@@ -511,11 +640,27 @@ export function OnboardingGuide({
             </div>
 
             <div className="onboarding-visual-stage">
-              <FeatureVisual
-                pageId={currentPage.id}
-                activeShortcut={activeShortcut}
-                quickSearchSettings={quickSearchSettings}
-              />
+              {currentPage.id === "api" ? (
+                <OnboardingApiStep
+                  bridge={bridge}
+                  models={effectiveModels}
+                  mock={effectiveMock}
+                  onRefresh={handleRefreshSetup}
+                />
+              ) : currentPage.id === "deps" ? (
+                <OnboardingDepsStep
+                  embedding={effectiveEmbedding}
+                  whisper={effectiveWhisper}
+                  mock={effectiveMock}
+                  onRefresh={handleRefreshSetup}
+                />
+              ) : (
+                <FeatureVisual
+                  pageId={currentPage.id}
+                  activeShortcut={activeShortcut}
+                  quickSearchSettings={quickSearchSettings}
+                />
+              )}
             </div>
           </div>
         )}

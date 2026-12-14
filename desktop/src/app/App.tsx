@@ -97,11 +97,12 @@ export function App({ bridge }: AppProps) {
     });
   }, []);
 
-  const parsing = useParsingSettings(bridge, settingsOpen);
-  const embedding = useEmbeddingSettings(bridge, settingsOpen);
+  const setupActive = settingsOpen || onboardingOpen;
+  const parsing = useParsingSettings(bridge, setupActive);
+  const embedding = useEmbeddingSettings(bridge, setupActive);
   const pipeline = usePipelineSettings(bridge, settingsOpen);
-  const whisper = useWhisperModel(bridge, settingsOpen, parsing.refresh);
-  const providerStorage = useProviderStorageSettings(bridge, settingsOpen);
+  const whisper = useWhisperModel(bridge, setupActive, parsing.refresh);
+  const providerStorage = useProviderStorageSettings(bridge, setupActive);
   const collections = useLibraryCollections(bridge, true, library.view);
   const history = useSearchHistory(bridge);
 
@@ -597,6 +598,24 @@ export function App({ bridge }: AppProps) {
       <OnboardingGuide
         open={onboardingOpen}
         bridge={bridge}
+        models={{
+          settings: providerStorage.modelSettings,
+          providerState: providerStorage.state,
+          providerError: providerStorage.error,
+          savingModel: providerStorage.savingModel,
+          onSaveProviders: providerStorage.saveProviders,
+          onSaveProviderKey: providerStorage.saveProviderKey,
+          onListModels: providerStorage.listModels,
+          onTestModel: providerStorage.testModel,
+        }}
+        embedding={embedding}
+        whisper={whisper}
+        mock={isMock}
+        onRefreshSetup={() => {
+          providerStorage.refresh();
+          embedding.refresh();
+          whisper.refresh();
+        }}
         onClose={closeOnboarding}
       />
 

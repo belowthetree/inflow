@@ -1111,7 +1111,7 @@ describe("App 初次打开使用说明", () => {
     window.localStorage.clear();
   });
 
-  it("首次打开全屏三页展示使用说明且无跳转按钮，完成后写入 localStorage 并可从侧栏重开", async () => {
+  it("首次打开全屏五页展示使用说明且无跳转按钮，完成后写入 localStorage 并可从侧栏重开", async () => {
     const user = userEvent.setup();
     const bridge = new MockDesktopBridge({ seed: false });
     const { container, unmount } = render(<App bridge={bridge} />);
@@ -1122,16 +1122,34 @@ describe("App 初次打开使用说明", () => {
     expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBeNull();
 
     // 第 1 页：欢迎页，只有「下一页」
-    expect(within(guide).getByText("1 / 3")).toBeInTheDocument();
+    expect(within(guide).getByText("1 / 5")).toBeInTheDocument();
     expect(
       within(guide)
         .getAllByRole("button")
         .map((btn) => btn.textContent?.trim()),
     ).toEqual(["下一页"]);
 
-    // 第 2 页：直接拖入文件就可以使用，只有「上一页」「下一页」
+    // 第 2 页：API 设置（可选），支持直接点击「下一页」跳过
     await user.click(within(guide).getByRole("button", { name: "下一页" }));
-    expect(within(guide).getByText("2 / 3")).toBeInTheDocument();
+    expect(within(guide).getByText("2 / 5")).toBeInTheDocument();
+    expect(
+      within(guide).getByRole("heading", {
+        name: "连接 AI 模型与联网抓取（可选）",
+      }),
+    ).toBeInTheDocument();
+
+    // 第 3 页：依赖下载（可选），支持直接点击「下一页」跳过
+    await user.click(within(guide).getByRole("button", { name: "下一页" }));
+    expect(within(guide).getByText("3 / 5")).toBeInTheDocument();
+    expect(
+      within(guide).getByRole("heading", {
+        name: "按需下载本地离线模型（可选）",
+      }),
+    ).toBeInTheDocument();
+
+    // 第 4 页：直接拖入文件就可以使用，只有「上一页」「下一页」
+    await user.click(within(guide).getByRole("button", { name: "下一页" }));
+    expect(within(guide).getByText("4 / 5")).toBeInTheDocument();
     expect(
       within(guide).getByRole("heading", { name: "直接拖入文件就可以使用" }),
     ).toBeInTheDocument();
@@ -1141,9 +1159,9 @@ describe("App 初次打开使用说明", () => {
         .map((btn) => btn.textContent?.trim()),
     ).toEqual(["上一页", "下一页"]);
 
-    // 第 3 页：使用快捷键或在应用里搜索，只有「上一页」「开始使用」
+    // 第 5 页：使用快捷键或在应用里搜索，只有「上一页」「开始使用」
     await user.click(within(guide).getByRole("button", { name: "下一页" }));
-    expect(within(guide).getByText("3 / 3")).toBeInTheDocument();
+    expect(within(guide).getByText("5 / 5")).toBeInTheDocument();
     expect(
       within(guide).getByRole("heading", {
         name: "使用快捷键或在应用里搜索",
@@ -1170,13 +1188,13 @@ describe("App 初次打开使用说明", () => {
       screen.queryByRole("dialog", { name: "信息流使用说明" }),
     ).not.toBeInTheDocument();
 
-    // 从左侧栏底部「使用说明」随时重开全屏三页引导
+    // 从左侧栏底部「使用说明」随时重开全屏五页引导
     const drawer = screen.getByRole("complementary", { name: "搜索历史侧栏" });
     await user.click(within(drawer).getByRole("button", { name: "使用说明" }));
     const reopened = await screen.findByRole("dialog", {
       name: "信息流使用说明",
     });
-    expect(within(reopened).getByText("1 / 3")).toBeInTheDocument();
+    expect(within(reopened).getByText("1 / 5")).toBeInTheDocument();
   });
 });
 

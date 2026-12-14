@@ -115,9 +115,14 @@ export function useEmbeddingSettings(
           if (!mountedRef.current || !downloadPollingRef.current) {
             return;
           }
-          setProgress(next);
-          // 阻塞命令可能还没在核心侧开始，第一拍 active=false；继续轮询，
-          // 由 download 的 finally 统一停止，避免进度条永远停在“准备中”。
+          setProgress((current) => {
+            if (next.active) {
+              return next;
+            }
+            return current?.modelId ? current : next;
+          });
+          // 阻塞命令可能还没在核心侧开始，第一拍 active=false；保留初始 modelId，
+          // 由 download 的 finally 统一清空，避免进度条和取消按钮在起跳瞬间闪失。
           pollTimerRef.current = window.setTimeout(tick, PROGRESS_POLL_MS);
         })
         .catch(() => {
