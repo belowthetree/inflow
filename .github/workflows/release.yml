@@ -16,7 +16,7 @@
 #   * pdfium.dll   PyPI pypdfium2 5.15.2 win_amd64 轮子（与仓库 .venv 同一 DLL，
 #                  校验值见 docs/desktop-contract.md）
 #   * whisper-cli  whisper.cpp v1.9.6 源码静态编译（单文件，无 ggml DLL 依赖）
-#   * DirectML.dll ort 构建脚本按 ORT_CACHE_DIR（本工作流设为 ${{ runner.temp }}\ort-cache，
+#   * DirectML.dll ort 构建脚本按 ORT_CACHE_DIR（本工作流设为 %RUNNER_TEMP%\ort-cache，
 #                  默认 %LOCALAPPDATA%\ort.pyke.io）下载，由 prepare-tauri-bundle.ps1 内部的
 #                  cargo 构建触发；若 Cargo 缓存命中未触发 build.rs，脚本会自动清理 ort-sys 并补拉取
 name: release
@@ -90,8 +90,6 @@ jobs:
     if: needs.check.outputs.changed == 'true'
     runs-on: windows-latest
     timeout-minutes: 120
-    env:
-      ORT_CACHE_DIR: ${{ runner.temp }}\ort-cache
     permissions:
       contents: write # 发布 Release 需要
     steps:
@@ -119,10 +117,16 @@ jobs:
             .
             desktop/src-tauri
 
+      - name: 配置 ONNX Runtime 缓存目录
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'ort-cache'
+          Add-Content -Path $env:GITHUB_ENV -Value "ORT_CACHE_DIR=$dir"
+
       - name: 缓存 ONNX Runtime / DirectML
         uses: actions/cache@v5
         with:
-          path: ${{ runner.temp }}\ort-cache
+          path: ${{ env.ORT_CACHE_DIR }}
           key: ${{ runner.os }}-ort-${{ hashFiles('Cargo.lock', 'desktop/src-tauri/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-ort-
