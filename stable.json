@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.6",
+  "tag": "v0.1.6",
+  "channel": "stable",
+  "publishedAt": "2026-12-14T16:28:31Z",
+  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.6",
+  "notes": "### 新增\n- 基于 GitHub Release 的应用内自动更新系统（Ed25519 离线签名 + SHA-256 校验，支持 NSIS / MSI / 便携版自动替换及正式/预发布双渠道切换）。",
+  "platforms": {
+    "windows-x86_64": {
+      "nsis": {
+        "fileName": "inflow_0.1.6_x64-setup.exe",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64-setup.exe",
+        "size": 34771998,
+        "sha256": "944a78fc9bfe6239dda6b33ac4957e7642af9e4c126bf56e53f38d139edfd88f"
+      },
+      "msi": {
+        "fileName": "inflow_0.1.6_x64_en-US.msi",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64_en-US.msi",
+        "size": 45486080,
+        "sha256": "fb7746772bac5381481c4278d46c44d07733cba7b57e4af9c08a07532d66f1ac"
+      },
+      "portable": {
+        "fileName": "inflow_0.1.6_x64_portable.zip",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64_portable.zip",
+        "size": 46259814,
+        "sha256": "52a0fa6b74843b2f95db148d793b188ce9d640a11aa8ef2a20189836f8d825dd"
+      }
+    }
+  }
+}
