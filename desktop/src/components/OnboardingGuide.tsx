@@ -25,6 +25,8 @@ type TopicTone = "blue" | "red" | "green" | "neutral";
 interface OnboardingStep {
   title: string;
   body: string;
+  /** 标题右侧的小标签（可选）。 */
+  badge?: string;
 }
 
 interface OnboardingPageMeta {
@@ -33,6 +35,8 @@ interface OnboardingPageMeta {
   eyebrow?: string;
   title: string;
   lead: string;
+  /** 页脚一句补充说明（可选页提示可跳过）。 */
+  note?: string;
   tone: TopicTone;
   iconPath: string;
 }
@@ -51,7 +55,8 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
     label: "API 设置",
     eyebrow: "01 · API 设置",
     title: "连接 AI 模型与联网抓取（可选）",
-    lead: "配置对话与整理使用的模型 API（支持 OpenCode Go、OpenAI 兼容服务或本机 Ollama），也可按需开启 DeepSeek 联网抓取；点击「下一页」可随时跳过稍后配置。",
+    lead: "填好模型服务即可启用智能回答与文档整理；不填也能先用本地检索。",
+    note: "可点「下一页」跳过，稍后在「设置 → 模型与联网」中配置。",
     tone: "blue",
     iconPath: "M4 7h10M18 7h2M14 4.5v5M4 17h4M12 17h8M8 14.5v5",
   },
@@ -60,7 +65,8 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
     label: "依赖下载",
     eyebrow: "02 · 依赖下载",
     title: "按需下载本地离线模型（可选）",
-    lead: "一键下载应用内 ONNX 语义向量模型与 whisper.cpp 语音转写模型，获得完全离线的语义检索与音视频转文字体验；即使稍后下载也能正常使用核心能力。",
+    lead: "下载语义向量与语音转写模型，离线也能语义搜索与音视频转文字。",
+    note: "可点「下一页」跳过，稍后在「设置 → 数据与引擎」中下载。",
     tone: "green",
     iconPath: "M12 3.5v11M7.5 10.5 12 15l4.5-4.5M4.5 18.5h15",
   },
@@ -69,7 +75,7 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
     label: "添加内容",
     eyebrow: "03 · 添加内容",
     title: "直接拖入文件就可以使用",
-    lead: "把文件或文件夹直接拖进窗口或桌面浮窗，系统会自动解析并建立本地索引；文章与密码也可以在主页直接记录。",
+    lead: "把文件或文件夹拖进窗口，系统会自动解析并建立本地索引。",
     tone: "green",
     iconPath:
       "M6.5 3.5h8l3.5 3.5v13.5h-11.5zM14.5 3.5V7h3.5M9.5 12.5h5M9.5 16h5",
@@ -79,9 +85,11 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
     label: "搜索与快捷键",
     eyebrow: "04 · 快速搜索",
     title: "使用快捷键或在应用里搜索",
-    lead: "随时随地用全局快捷键唤出悬浮搜索框，或在主窗口输入关键词即时检索与提问。",
+    lead: "用全局快捷键唤出悬浮搜索框，或在主窗口直接输入关键词。",
+    note: "快捷键可在「设置 → 快捷搜索」中修改。",
     tone: "neutral",
-    iconPath: "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4.2 4.2",
+    iconPath:
+      "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4.2 4.2",
   },
 ];
 
@@ -110,7 +118,8 @@ const WELCOME_HIGHLIGHTS: ReadonlyArray<{
   {
     label: "全局快捷搜索",
     tone: "neutral",
-    iconPath: "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4.2 4.2",
+    iconPath:
+      "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4.2 4.2",
   },
 ];
 
@@ -168,90 +177,43 @@ function renderShortcutCombo(shortcut: string): ReactNode {
   ));
 }
 
-function getPageDetails(
-  pageId: Exclude<OnboardingPageId, "welcome">,
+/** 说明页（添加内容 / 搜索与快捷键）的一行式要点；配置页不展示要点，界面即内容。 */
+function getPageSteps(
+  pageId: "capture" | "search",
   activeShortcut: string,
-): {
-  steps: OnboardingStep[];
-  tip: string;
-} {
-  if (pageId === "api") {
-    return {
-      steps: [
-        {
-          title: "选择对话与整理模型",
-          body: "支持 OpenCode Go、任意 OpenAI 兼容服务，以及本机免密钥的 Ollama；保存后会同步作为默认对话与自动流水线模型。",
-        },
-        {
-          title: "填写密钥并测试连接",
-          body: "支持一键拉取可用模型列表与连通性测试；API Key 仅在本机凭据库中通过系统 DPAPI 加密存储，绝不会明文回显。",
-        },
-        {
-          title: "按需启用 DeepSeek 联网抓取",
-          body: "可展开下方折叠项配置 DeepSeek fetch API，用于补充存在反爬限制网页的全文抓取；未配置时自动使用内置抓取器。",
-        },
-      ],
-      tip: "所有配置均可随时点「下一页」跳过；暂无云端 API 也可直接使用本地收入与全文/离线检索。",
-    };
-  }
-
-  if (pageId === "deps") {
-    return {
-      steps: [
-        {
-          title: "本地向量检索模型（ONNX）",
-          body: "下载 BGE / MiniLM 等内置模型后，可在完全离线环境下获得高精度语义搜索与关联推荐，正文中无需外发云端。",
-        },
-        {
-          title: "本地语音转写模型（whisper.cpp）",
-          body: "用于音频与视频文件的本地语音识别与时间轴提取，可按本机存储与精度需求选择合适规格。",
-        },
-        {
-          title: "下载过程支持随时切换页面",
-          body: "向量模型触发下载后，即使进入后续引导页或关闭向导，仍可在主窗口右上角随时查看实时下载进度。",
-        },
-      ],
-      tip: "未下载前应用仍可使用内置哈希检索与文本解析；之后随时可在「设置 → 数据与引擎」管理或重建索引。",
-    };
-  }
-
+): OnboardingStep[] {
   if (pageId === "capture") {
-    return {
-      steps: [
-        {
-          title: "拖入文件与文件夹",
-          body: "将 PDF、Word / Excel / PPT、图片、音视频、3D 模型或整个本地文件夹，直接拖入主窗口、快捷搜索浮窗或桌面浮窗磁贴即可收入（文件夹仅关联路径，不复制原文件；展开输入台也可点击「选择文件… / 选择文件夹…」）。",
-        },
-        {
-          title: "随时记录文章与笔记",
-          body: "在顶部统一输入胶囊保持「自动识别」或切换左侧圆球到「添加信息」，输入多行正文或粘贴网页链接，按 Ctrl + Enter 立即保存（纯链接按 Enter 自动抓取网页）。",
-        },
-        {
-          title: "本机加密保存密码",
-          body: "在输入胶囊粘贴含密码文本会自动抽出并弹出确认框，也可拨动左侧圆球到「添加密码」手动填写描述与密码；密码由本机 Windows DPAPI 加密封存，明文永不离开本机。",
-        },
-      ],
-      tip: "文件收入后会在后台自动完成文本提取、OCR 识图、语音转写与目录监控，无需手动整理。",
-    };
+    return [
+      {
+        title: "拖入文件与文件夹",
+        body: "PDF、Office、图片、音视频、3D 模型或整个文件夹，拖入主窗口或桌面浮窗即可收入。",
+      },
+      {
+        title: "随时记录文章与笔记",
+        body: "在顶部输入胶囊粘贴正文或链接，按 Ctrl + Enter 保存。",
+      },
+      {
+        title: "本机加密保存密码",
+        body: "粘贴含密码的文本会自动识别，密码由本机 DPAPI 加密封存。",
+        badge: "本地加密",
+      },
+    ];
   }
 
-  return {
-      steps: [
-      {
-        title: "全局快捷键随时唤出",
-        body: `在任意应用界面（即使主窗口已最小化至系统托盘），按下 ${activeShortcut} 即可在屏幕上方唤出统一快捷输入台：既可搜索与问 Agent，也能直接输入笔记、链接、密码或拖入文件，按 Esc 随时收起。`,
-      },
-      {
-        title: "在应用里搜索与问 Agent",
-        body: "在主窗口居中输入胶囊输入关键词，即时触发本地全文 + 向量混合检索；按 Enter 让 Agent 结合本地命中生成带引用的深度回答；左侧 4 档药丸开关会记住你的上一次选择。",
-      },
-      {
-        title: "结果快捷操作",
-        body: "按 Tab 切入结果区、↑ / ↓ 切换；右键密码卡片直接「复制」（详情查看 30 秒自动隐藏），右键文件 / 文件夹卡片可「打开」或「定位」，点击文件夹卡片展开匹配子项。",
-      },
-    ],
-    tip: "快捷键可在「设置 → 快捷搜索」中修改；随时可在左侧栏底部「使用说明」再次查看本指南。",
-  };
+  return [
+    {
+      title: "全局快捷键随时唤出",
+      body: `在任意界面按下 ${activeShortcut}，唤出快捷输入台，按 Esc 收起。`,
+    },
+    {
+      title: "在应用里搜索与问 Agent",
+      body: "输入关键词即时检索本地内容，按 Enter 让 Agent 生成带引用的回答。",
+    },
+    {
+      title: "结果快捷操作",
+      body: "Tab 进入结果，↑ / ↓ 切换，右键卡片可复制、打开或定位。",
+    },
+  ];
 }
 
 function FeatureVisual({
@@ -259,7 +221,7 @@ function FeatureVisual({
   activeShortcut,
   quickSearchSettings,
 }: {
-  pageId: Exclude<OnboardingPageId, "welcome">;
+  pageId: Exclude<OnboardingPageId, "welcome" | "api" | "deps">;
   activeShortcut: string;
   quickSearchSettings: QuickSearchSettings | null;
 }) {
@@ -307,20 +269,6 @@ function FeatureVisual({
             直接拖入主窗口或桌面浮窗 · 单次最多 20 项
           </p>
         </div>
-
-        <div className="onboarding-mock-inline-modes">
-          <div className="onboarding-mock-mode-row">
-            <span className="onboarding-mock-pill is-active">自动 / 添加信息</span>
-            <span className="onboarding-mock-mode-desc">
-              多行自动展开 · Ctrl + Enter 保存 · 纯链接自动抓取
-            </span>
-          </div>
-          <div className="onboarding-mock-mode-row">
-            <span className="onboarding-mock-pill">添加密码</span>
-            <span className="onboarding-secret-pill">本地加密</span>
-            <span className="onboarding-mock-mode-desc">自动识别弹出确认，明文绝不上传</span>
-          </div>
-        </div>
       </div>
     );
   }
@@ -361,8 +309,9 @@ function FeatureVisual({
 }
 
 /**
- * 全屏五页初次打开与重开使用向导：
+ * 全屏五页初次打开与重开使用向导（居中单栏布局）：
  * - 第 1 页欢迎页 → 第 2 页 API 设置（可选） → 第 3 页依赖下载（可选） → 第 4 页添加内容 → 第 5 页搜索与快捷键；
+ * - 配置页（API / 依赖）把设置卡片放在屏幕正中，仅保留标题、一句说明与页脚提示；
  * - 无任何跳过或跳转按钮，仅提供底部「上一页 / 下一页」（末页为「开始使用」），
  *   同时支持键盘左右方向键 / PageUp / PageDown 翻页（在输入框/下拉框内聚焦时不触发）与 Escape 退出。
  */
@@ -409,6 +358,7 @@ export function OnboardingGuide({
   };
 
   const screenRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   // 每次打开回到第 1 页，记录来源焦点并把焦点移入全屏视图；关闭后回焦来源元素。
@@ -432,7 +382,14 @@ export function OnboardingGuide({
     };
   }, [open]);
 
-  // 读取当前全局快捷搜索配置，用于第 3 页动态展示快捷键、停用状态与冲突提示。
+  // 翻页后回到舞台顶部，避免上一页的滚动位置带到下一页。
+  useEffect(() => {
+    if (stageRef.current) {
+      stageRef.current.scrollTop = 0;
+    }
+  }, [activeIndex]);
+
+  // 读取当前全局快捷搜索配置，用于第 5 页动态展示快捷键、停用状态与冲突提示。
   useEffect(() => {
     if (!open) {
       return;
@@ -509,10 +466,10 @@ export function OnboardingGuide({
   const activeShortcut =
     quickSearchSettings?.shortcut || DEFAULT_QUICK_SEARCH_SHORTCUT;
 
-  const pageDetails =
-    currentPage.id === "welcome"
-      ? null
-      : getPageDetails(currentPage.id, activeShortcut);
+  const pageSteps =
+    currentPage.id === "capture" || currentPage.id === "search"
+      ? getPageSteps(currentPage.id, activeShortcut)
+      : null;
 
   return (
     <section
@@ -532,12 +489,14 @@ export function OnboardingGuide({
 
         <div className="onboarding-topbar-progress">
           <div className="onboarding-progress-track" aria-hidden="true">
-            <span
-              className="onboarding-progress-fill"
-              style={{
-                width: `${((activeIndex + 1) / ONBOARDING_PAGES.length) * 100}%`,
-              }}
-            />
+            {ONBOARDING_PAGES.map((page, index) => (
+              <span
+                key={page.id}
+                className={`onboarding-progress-seg${
+                  index <= activeIndex ? " is-done" : ""
+                }`}
+              />
+            ))}
           </div>
           <span className="onboarding-progress-count">
             {activeIndex + 1} / {ONBOARDING_PAGES.length}
@@ -545,12 +504,9 @@ export function OnboardingGuide({
         </div>
       </header>
 
-      <main className="onboarding-stage">
+      <main ref={stageRef} className="onboarding-stage">
         {currentPage.id === "welcome" ? (
-          <div
-            id={`onboarding-slide-${currentPage.id}`}
-            className="onboarding-welcome-slide"
-          >
+          <div key="welcome" className="onboarding-welcome-slide">
             <div className="onboarding-welcome-logo" aria-hidden="true">
               <BrandMark size={72} surface="app" />
             </div>
@@ -573,49 +529,66 @@ export function OnboardingGuide({
             </div>
 
             <p className="onboarding-welcome-note">
-              全部数据与密码均保存在本机；后续 API 与模型配置均可随时跳过并在「设置」里修改。
+              全部数据与密码均保存在本机；API 与模型配置可随时跳过。
             </p>
           </div>
         ) : (
           <div
-            id={`onboarding-slide-${currentPage.id}`}
-            className={`onboarding-feature-slide${
-              currentPage.id === "api" || currentPage.id === "deps"
-                ? " is-interactive"
-                : ""
-            }`}
+            key={currentPage.id}
+            className={`onboarding-page is-${currentPage.id}`}
           >
-            <div className="onboarding-feature-copy">
-              <div className="onboarding-feature-head">
+            <header className="onboarding-page-head">
+              <div className="onboarding-page-kicker">
                 <span
                   className={`onboarding-topic-icon tone-${currentPage.tone}`}
                   aria-hidden="true"
                 >
                   <TopicGlyph path={currentPage.iconPath} />
                 </span>
-                <div className="onboarding-feature-titles">
-                  {currentPage.eyebrow ? (
-                    <span className="onboarding-feature-eyebrow">
-                      {currentPage.eyebrow}
-                    </span>
-                  ) : null}
-                  <h1>{currentPage.title}</h1>
-                </div>
+                {currentPage.eyebrow ? (
+                  <span className="onboarding-feature-eyebrow">
+                    {currentPage.eyebrow}
+                  </span>
+                ) : null}
               </div>
-
+              <h1>{currentPage.title}</h1>
               <p className="onboarding-feature-lead">{currentPage.lead}</p>
+            </header>
 
-              {currentPage.id === "search" &&
-              quickSearchSettings?.conflictMessage ? (
-                <p className="onboarding-warning" role="alert">
-                  {quickSearchSettings.conflictMessage}
-                </p>
-              ) : null}
+            {currentPage.id === "search" &&
+            quickSearchSettings?.conflictMessage ? (
+              <p className="onboarding-warning" role="alert">
+                {quickSearchSettings.conflictMessage}
+              </p>
+            ) : null}
 
-              {pageDetails ? (
-                <>
+            {currentPage.id === "api" ? (
+              <OnboardingApiStep
+                bridge={bridge}
+                models={effectiveModels}
+                mock={effectiveMock}
+                onRefresh={handleRefreshSetup}
+              />
+            ) : currentPage.id === "deps" ? (
+              <OnboardingDepsStep
+                embedding={effectiveEmbedding}
+                whisper={effectiveWhisper}
+                mock={effectiveMock}
+                onRefresh={handleRefreshSetup}
+              />
+            ) : (
+              <>
+                <div className="onboarding-visual-stage">
+                  <FeatureVisual
+                    pageId={currentPage.id}
+                    activeShortcut={activeShortcut}
+                    quickSearchSettings={quickSearchSettings}
+                  />
+                </div>
+
+                {pageSteps ? (
                   <ol className="onboarding-steps">
-                    {pageDetails.steps.map((step, index) => (
+                    {pageSteps.map((step, index) => (
                       <li key={step.title} className="onboarding-step">
                         <span
                           className="onboarding-step-num"
@@ -624,44 +597,26 @@ export function OnboardingGuide({
                           {index + 1}
                         </span>
                         <div className="onboarding-step-copy">
-                          <strong>{step.title}</strong>
+                          <div className="onboarding-step-title">
+                            <strong>{step.title}</strong>
+                            {step.badge ? (
+                              <span className="onboarding-secret-pill">
+                                {step.badge}
+                              </span>
+                            ) : null}
+                          </div>
                           <p>{step.body}</p>
                         </div>
                       </li>
                     ))}
                   </ol>
+                ) : null}
+              </>
+            )}
 
-                  <div className="onboarding-tip">
-                    <strong>提示</strong>
-                    <p>{pageDetails.tip}</p>
-                  </div>
-                </>
-              ) : null}
-            </div>
-
-            <div className="onboarding-visual-stage">
-              {currentPage.id === "api" ? (
-                <OnboardingApiStep
-                  bridge={bridge}
-                  models={effectiveModels}
-                  mock={effectiveMock}
-                  onRefresh={handleRefreshSetup}
-                />
-              ) : currentPage.id === "deps" ? (
-                <OnboardingDepsStep
-                  embedding={effectiveEmbedding}
-                  whisper={effectiveWhisper}
-                  mock={effectiveMock}
-                  onRefresh={handleRefreshSetup}
-                />
-              ) : (
-                <FeatureVisual
-                  pageId={currentPage.id}
-                  activeShortcut={activeShortcut}
-                  quickSearchSettings={quickSearchSettings}
-                />
-              )}
-            </div>
+            {currentPage.note ? (
+              <p className="onboarding-page-note">{currentPage.note}</p>
+            ) : null}
           </div>
         )}
       </main>

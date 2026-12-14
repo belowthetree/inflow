@@ -1,4 +1,4 @@
-/* 全屏三页使用说明：遵循「晨雾 / 石墨」设计规范（无弹窗遮罩） */
+/* 全屏五页使用说明：居中单栏布局，遵循「晨雾 / 石墨」设计规范（无弹窗遮罩） */
 
 .onboarding-screen {
   position: fixed;
@@ -7,19 +7,14 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: radial-gradient(
-      1100px 560px at 50% -12%,
-      var(--bg-2),
-      transparent 72%
-    ),
-    var(--bg);
+  background: var(--bg);
 }
 
 .onboarding-screen:focus {
   outline: none;
 }
 
-/* 与主舞台一致的柔光 + 40px 细网格背景层 */
+/* 仅保留顶部柔光，不铺网格，界面更干净 */
 .onboarding-screen::before {
   content: "";
   position: absolute;
@@ -27,23 +22,9 @@
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(560px 380px at 12% -6%, var(--orb-1), transparent 70%),
-    radial-gradient(640px 420px at 96% 12%, var(--orb-3), transparent 72%),
-    radial-gradient(520px 520px at 50% 116%, var(--orb-2), transparent 70%),
-    linear-gradient(var(--grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size:
-    auto,
-    auto,
-    auto,
-    40px 40px,
-    40px 40px;
-  -webkit-mask-image: radial-gradient(
-    120% 90% at 50% 30%,
-    #000 40%,
-    transparent 100%
-  );
-  mask-image: radial-gradient(120% 90% at 50% 30%, #000 40%, transparent 100%);
+    radial-gradient(760px 420px at 50% -10%, var(--bg-2), transparent 72%),
+    radial-gradient(560px 380px at 10% 0%, var(--orb-1), transparent 70%),
+    radial-gradient(620px 420px at 94% 6%, var(--orb-3), transparent 72%);
 }
 
 .onboarding-screen > * {
@@ -51,13 +32,13 @@
   z-index: 1;
 }
 
-/* ---------- 顶部品牌与页码进度条 ---------- */
+/* ---------- 顶部品牌与分段进度 ---------- */
 
 .onboarding-topbar {
   flex: 0 0 auto;
   width: min(1120px, 100%);
   margin: 0 auto;
-  padding: 20px 32px;
+  padding: 14px 32px 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -88,23 +69,25 @@
 .onboarding-topbar-progress {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .onboarding-progress-track {
-  width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.onboarding-progress-seg {
+  width: 26px;
   height: 4px;
   border-radius: 999px;
   background: var(--line-2);
-  overflow: hidden;
+  transition: background 200ms var(--ease);
 }
 
-.onboarding-progress-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
+.onboarding-progress-seg.is-done {
   background: var(--accent);
-  transition: width 200ms var(--ease);
 }
 
 .onboarding-progress-count {
@@ -116,7 +99,7 @@
   white-space: nowrap;
 }
 
-/* ---------- 中央全屏内容舞台 ---------- */
+/* ---------- 中央内容舞台：所有页面都是居中单栏 ---------- */
 
 .onboarding-stage {
   flex: 1 1 auto;
@@ -124,20 +107,20 @@
   overflow-y: auto;
   display: flex;
   justify-content: center;
-  padding: 16px 32px 24px;
+  padding: 12px 32px 16px;
   scrollbar-width: thin;
   scrollbar-color: var(--scroll) transparent;
 }
 
-/* 第 1 页：全屏居中欢迎封面（无任何跳转按钮） */
+/* 第 1 页：欢迎封面 */
 .onboarding-welcome-slide {
-  width: min(720px, 100%);
+  width: min(640px, 100%);
   margin: auto 0;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .onboarding-welcome-logo {
@@ -152,7 +135,7 @@
 
 .onboarding-welcome-slide h1 {
   margin: 0;
-  font-size: 44px;
+  font-size: 40px;
   line-height: 1.15;
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -161,7 +144,7 @@
 
 .onboarding-welcome-lead {
   margin: 0;
-  font-size: 16px;
+  font-size: 15.5px;
   line-height: 1.6;
   color: var(--ink-soft);
 }
@@ -171,14 +154,14 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .onboarding-welcome-tag {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 9px 14px 9px 10px;
+  padding: 8px 14px 8px 9px;
   border-radius: 14px;
   border: 1px solid var(--line);
   background: var(--panel);
@@ -204,47 +187,56 @@
 }
 
 .onboarding-welcome-note {
-  margin: 8px 0 0;
+  margin: 10px 0 0;
   font-size: 12.5px;
   color: var(--muted);
 }
 
-/* 第 2–3 页：左右双栏功能演示页 */
-.onboarding-feature-slide {
-  width: min(1040px, 100%);
+/* 第 2–5 页：居中单栏（标题区 + 内容区 + 一句页脚提示） */
+.onboarding-page {
+  width: min(680px, 100%);
   margin: auto 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  gap: 48px;
-  align-items: center;
-}
-
-.onboarding-feature-copy {
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.onboarding-feature-head {
-  display: flex;
   align-items: center;
   gap: 14px;
 }
 
+.onboarding-page.is-api {
+  width: min(640px, 100%);
+}
+
+.onboarding-page.is-deps {
+  width: min(720px, 100%);
+}
+
+.onboarding-page-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.onboarding-page-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .onboarding-topic-icon {
   flex: 0 0 auto;
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
   color: #ffffff;
 }
 
 .onboarding-topic-icon svg {
-  width: 24px;
-  height: 24px;
+  width: 17px;
+  height: 17px;
 }
 
 .onboarding-chip-icon.tone-blue,
@@ -272,13 +264,6 @@
   color: var(--ink-soft);
 }
 
-.onboarding-feature-titles {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .onboarding-feature-eyebrow {
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -287,10 +272,10 @@
   letter-spacing: 0.04em;
 }
 
-.onboarding-feature-titles h1 {
+.onboarding-page-head h1 {
   margin: 0;
-  font-size: 30px;
-  line-height: 1.2;
+  font-size: 24px;
+  line-height: 1.25;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -298,9 +283,18 @@
 
 .onboarding-feature-lead {
   margin: 0;
-  font-size: 14.5px;
-  line-height: 1.65;
+  max-width: 520px;
+  font-size: 13.5px;
+  line-height: 1.55;
   color: var(--ink-soft);
+}
+
+.onboarding-page-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
 }
 
 /* 与检索卡片一致的红色白字「本地加密」标签（#D93025，对比度 4.77:1） */
@@ -317,6 +311,8 @@
 }
 
 .onboarding-warning {
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: 10px 13px;
   border-radius: 12px;
@@ -325,38 +321,39 @@
   color: var(--amber-ink);
   font-size: 12.5px;
   line-height: 1.55;
+  text-align: left;
 }
 
+/* 说明页要点：一行标题 + 一句说明 */
 .onboarding-steps {
   list-style: none;
+  width: 100%;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  gap: 8px;
 }
 
 .onboarding-step {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 13px 15px;
+  padding: 11px 14px;
   border-radius: 14px;
   border: 1px solid var(--line);
   background: var(--panel);
-  box-shadow: var(--shadow-1);
 }
 
 .onboarding-step-num {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
   color: var(--accent-strong);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   display: grid;
@@ -368,49 +365,33 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+}
+
+.onboarding-step-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .onboarding-step-copy strong {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
 }
 
 .onboarding-step-copy p {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--ink-soft);
 }
 
-.onboarding-tip {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 11px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--panel-3);
-}
-
-.onboarding-tip strong {
-  flex: 0 0 auto;
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--ink);
-}
-
-.onboarding-tip p {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--muted);
-}
-
-/* ---------- 右侧示意图卡片（纯 HTML/CSS，随晨雾/石墨自适应） ---------- */
+/* ---------- 示意图卡片（纯 HTML/CSS，随晨雾/石墨自适应） ---------- */
 
 .onboarding-visual-stage {
+  width: 100%;
   min-width: 0;
 }
 
@@ -419,7 +400,7 @@
   border: 1px solid var(--line);
   border-radius: 20px;
   box-shadow: var(--shadow-2);
-  padding: 24px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -438,14 +419,14 @@
 }
 
 .onboarding-mock-dropzone {
-  padding: 20px 16px;
+  padding: 18px 16px;
   border-radius: 16px;
   border: 1.5px dashed var(--line-2);
   background: var(--panel-2);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   text-align: center;
 }
 
@@ -504,44 +485,6 @@
 
 .onboarding-mock-drop-caption {
   margin: 0;
-  font-size: 12px;
-  color: var(--ink-soft);
-}
-
-.onboarding-mock-inline-modes {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  background: var(--panel-3);
-}
-
-.onboarding-mock-mode-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.onboarding-mock-pill {
-  padding: 2px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--ink-soft);
-}
-
-.onboarding-mock-pill.is-active {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
-.onboarding-mock-mode-desc {
   font-size: 12px;
   color: var(--ink-soft);
 }
@@ -653,7 +596,7 @@
 .onboarding-bottombar-inner {
   width: min(1120px, 100%);
   margin: 0 auto;
-  padding: 16px 32px;
+  padding: 12px 32px;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
@@ -666,6 +609,20 @@
 
 .onboarding-bottom-slot.is-right {
   justify-self: end;
+}
+
+.onboarding-bottombar .primary-button {
+  height: 38px;
+  padding: 0 20px;
+  border-radius: 11px;
+  font-size: 13px;
+}
+
+.onboarding-bottombar .ghost-button {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 11px;
+  font-size: 13px;
 }
 
 .onboarding-dots {
@@ -688,30 +645,24 @@
   background: var(--accent);
 }
 
-/* ---------- 交互式配置页（API 设置 / 依赖下载） ---------- */
-
-.onboarding-feature-slide.is-interactive {
-  width: min(1100px, 100%);
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 36px;
-  align-items: start;
-}
+/* ---------- 交互式配置页（API 设置 / 依赖下载）：卡片居中，选项居中 ---------- */
 
 .onboarding-setup-stack {
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .onboarding-setup-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: 20px;
   box-shadow: var(--shadow-2);
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .onboarding-setup-card.is-collapsible {
@@ -721,7 +672,7 @@
 
 .onboarding-setup-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -739,7 +690,7 @@
   color: var(--ink);
 }
 
-.onboarding-setup-head span {
+.onboarding-setup-head :where(div > span) {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.45;
@@ -766,40 +717,54 @@
   color: var(--ink);
 }
 
+/* 服务类型：居中的分段选择器 */
 .onboarding-preset-group {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  align-self: center;
+  max-width: 100%;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
 }
 
 .onboarding-preset-btn {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 9px 11px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
+  align-items: center;
+  gap: 1px;
+  min-width: 136px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink-soft);
-  text-align: left;
+  text-align: center;
   cursor: pointer;
-  transition: border-color 150ms var(--ease), background 150ms var(--ease);
+  transition: background 150ms var(--ease), border-color 150ms var(--ease);
 }
 
 .onboarding-preset-btn:hover:not(:disabled) {
-  border-color: var(--line-2);
   color: var(--ink);
 }
 
 .onboarding-preset-btn.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--line-2);
+  background: var(--panel);
   color: var(--ink);
+  box-shadow: var(--shadow-1);
+}
+
+.onboarding-preset-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .onboarding-preset-btn strong {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 650;
 }
 
@@ -830,14 +795,15 @@
 .onboarding-whisper-row select {
   width: 100%;
   min-width: 0;
-  height: 36px;
-  padding: 0 11px;
-  border-radius: 10px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
   border: 1px solid var(--line-2);
   background: var(--panel-2);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 13.5px;
   font-family: inherit;
+  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
 }
 
 .onboarding-field input:focus,
@@ -845,6 +811,12 @@
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.onboarding-field input:disabled,
+.onboarding-whisper-row select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .onboarding-model-row {
@@ -855,6 +827,14 @@
 
 .onboarding-model-row input {
   flex: 1 1 auto;
+}
+
+.onboarding-screen .compact-btn {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
 }
 
 .onboarding-candidate-chips {
@@ -889,7 +869,7 @@
 
 .onboarding-collapsible-trigger {
   width: 100%;
-  padding: 14px 20px;
+  padding: 12px 18px;
   border: 0;
   background: transparent;
   display: flex;
@@ -1081,22 +1061,10 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--muted);
+  text-align: center;
 }
 
 /* ---------- 响应式适配 ---------- */
-
-@media (max-width: 900px) {
-  .onboarding-feature-slide,
-  .onboarding-feature-slide.is-interactive {
-    max-width: 640px;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
-  }
-
-  .onboarding-preset-group {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 
 @media (max-width: 640px) {
   .onboarding-topbar,
@@ -1116,8 +1084,18 @@
     font-size: 32px;
   }
 
-  .onboarding-feature-titles h1 {
-    font-size: 26px;
+  .onboarding-page-head h1 {
+    font-size: 22px;
+  }
+
+  .onboarding-preset-group {
+    width: 100%;
+    grid-auto-flow: row;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .onboarding-preset-btn {
+    min-width: 0;
   }
 
   .onboarding-dep-item,
@@ -1128,9 +1106,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .onboarding-progress-fill,
+  .onboarding-progress-seg,
   .onboarding-dot,
-  .onboarding-preset-btn {
+  .onboarding-preset-btn,
+  .onboarding-field input,
+  .onboarding-whisper-row select {
     transition: none;
   }
 }

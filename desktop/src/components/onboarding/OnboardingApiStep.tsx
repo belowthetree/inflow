@@ -438,10 +438,7 @@ export function OnboardingApiStep({
     <div className="onboarding-setup-stack">
       <div className="onboarding-setup-card">
         <div className="onboarding-setup-head">
-          <div>
-            <strong>对话与整理模型 API</strong>
-            <span>用于智能搜索回答、文档总结与自动化流水线</span>
-          </div>
+          <strong>对话与整理模型</strong>
           <span
             className={`onboarding-status-badge${models.settings.available ? " is-ready" : ""}`}
           >
