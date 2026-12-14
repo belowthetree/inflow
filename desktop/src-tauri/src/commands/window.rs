@@ -87,7 +87,8 @@ pub fn update_quick_search_settings(
 /// 对话框只返回用户显式选择的绝对路径；随后由前端逐个调用 `capture_file`，
 /// 不在 Rust 侧读取或复制文件。取消选择返回空数组。
 #[tauri::command]
-pub async fn pick_files() -> Result<Vec<String>, IwError> {
+pub async fn pick_files(manager: State<'_, QuickSearchManager>) -> Result<Vec<String>, IwError> {
+    let _blur_guard = manager.suspend_blur_hide();
     tauri::async_runtime::spawn_blocking(pick_files_blocking)
         .await
         .map_err(|_| IwError::internal("文件选择器异常终止。"))?
@@ -97,7 +98,10 @@ pub async fn pick_files() -> Result<Vec<String>, IwError> {
 ///
 /// 纯窗口能力：只返回用户显式选择的单个目录绝对路径，取消返回 `None`。
 #[tauri::command]
-pub async fn pick_folder() -> Result<Option<String>, IwError> {
+pub async fn pick_folder(
+    manager: State<'_, QuickSearchManager>,
+) -> Result<Option<String>, IwError> {
+    let _blur_guard = manager.suspend_blur_hide();
     tauri::async_runtime::spawn_blocking(pick_folder_blocking)
         .await
         .map_err(|_| IwError::internal("文件夹选择器异常终止。"))?

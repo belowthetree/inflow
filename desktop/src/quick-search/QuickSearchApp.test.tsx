@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { HybridSearchHit, LibraryItem } from "../bridge/types";
 import { createBridgeStub } from "../test/bridgeStub";
@@ -67,6 +67,14 @@ const SECRET_ITEM: LibraryItem = {
 };
 
 describe("QuickSearchApp 全局快速搜索浮窗", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
   it("空态仅渲染搜索框，不渲染结果下拉区、历史侧栏或浏览三卡", async () => {
     const bridge = createBridgeStub();
     render(<QuickSearchApp bridge={bridge} />);
@@ -488,5 +496,141 @@ describe("QuickSearchApp 详情返回卡片列表", () => {
     fireEvent.keyDown(searchbox, { key: "Backspace" });
 
     expect(screen.getByTestId("quick-search-detail")).toBeInTheDocument();
+  });
+});
+
+describe("QuickSearchApp 统一收入与密码自动识别", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("浮窗内输入密码串弹出确认框不触发搜索，确认加密收入且不打开主窗口", async () => {
+    const user = userEvent.setup();
+    const searchHybrid = vi.fn<DesktopBridge["searchHybrid"]>();
+    const captureSecret = vi
+      .fn<DesktopBridge["captureSecret"]>()
+      .mockResolvedValue({
+        item: SECRET_ITEM,
+        jobId: null,
+      });
+    const bridge = createBridgeStub({ searchHybrid, captureSecret });
+
+    render(<QuickSearchApp bridge={bridge} />);
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "生产库密码：Kx9#mP2q" } });
+
+    const confirmRegion = screen.getByRole("region", { name: "密码识别确认" });
+    expect(confirmRegion).toHaveTextContent("生产库");
+    await new Promise((r) => setTimeout(r, 220));
+    expect(searchHybrid).not.toHaveBeenCalled();
+
+    // 第一次按 ESC 拒绝确认框，不会关闭整个浮窗
+    await user.keyboard("{Escape}");
+    expect(bridge.hideQuickSearch).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("region", { name: "密码识别确认" }),
+    ).not.toBeInTheDocument();
+
+    // 再次输入密码串并确认保存
+    fireEvent.change(input, { target: { value: "测试库密码：Zz8@qW12" } });
+    await user.click(screen.getByRole("button", { name: "确认为密码" }));
+    expect(input).toHaveValue("测试库");
+    expect(screen.getByLabelText("密码")).toHaveValue("Zz8@qW12");
+
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(captureSecret).toHaveBeenCalledWith({
+      description: "测试库",
+      secret: "Zz8@qW12",
+      title: undefined,
+      cloudPolicy: "cloud_allowed",
+    });
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+    expect(await screen.findByRole("status")).toHaveTextContent("已收入「测试服务器密码」");
+  });
+
+  it("浮窗内隐藏瞬间清空未提交密码，并支持 Ctrl+Enter 与纯链接收入且不唤起主窗口", async () => {
+    const user = userEvent.setup();
+    const captureText = vi
+      .fn<DesktopBridge["captureText"]>()
+      .mockResolvedValue({
+        item: SAMPLE_ITEM,
+        jobId: "job-1",
+      });
+    const bridge = createBridgeStub({ captureText });
+
+    render(<QuickSearchApp bridge={bridge} />);
+
+    // 切换到添加密码填写未提交明文后按 ESC 隐藏浮窗，明文立即清除
+    await user.click(screen.getByRole("radio", { name: "添加密码" }));
+    await user.type(screen.getByLabelText("密码"), "unsaved-secret");
+    await user.keyboard("{Escape}");
+    expect(bridge.hideQuickSearch).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("密码")).toHaveValue("");
+
+    // 切回自动识别，支持 Ctrl+Enter 直接收入笔记且不打开主窗口
+    await user.click(screen.getByRole("radio", { name: "自动识别" }));
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "浮窗随手记" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(captureText).toHaveBeenCalledTimes(1));
+    expect(captureText).toHaveBeenCalledWith({
+      text: "浮窗随手记",
+      title: undefined,
+      cloudPolicy: undefined,
+    });
+    expect(bridge.openMainWindow).not.toHaveBeenCalled();
+  });
+
+  it("浮窗内 Agent 无命中结果页输入密码弹出确认框时，旧结果区「＋ 收入这条内容」按钮立即隐藏且不调用 captureText", async () => {
+    const user = userEvent.setup();
+    const captureText = vi.fn<DesktopBridge["captureText"]>();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({
+        runId: "run-qs-empty",
+        sessionId: "session-qs-empty",
+      });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue({
+        runId: "run-qs-empty",
+        cursor: 1,
+        events: [{ type: "text", text: "浮窗内暂未命中本地记录。" }],
+        done: true,
+        result: {
+          sessionId: "session-qs-empty",
+          mode: "llm",
+          status: "answered",
+          answer: "浮窗内暂未命中本地记录。",
+          steps: 1,
+          citations: [],
+        },
+      });
+    const bridge = createBridgeStub({
+      captureText,
+      agentStart,
+      agentEvents,
+    });
+    render(<QuickSearchApp bridge={bridge} />);
+
+    const input = screen.getByRole("searchbox");
+    await user.type(input, "零命中查询{Enter}");
+    expect(
+      await screen.findByRole("button", { name: "＋ 收入这条内容" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "生产库密码：Kx9#mP2q" } });
+    expect(
+      screen.getByRole("region", { name: "密码识别确认" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "＋ 收入这条内容" }),
+    ).not.toBeInTheDocument();
+    expect(captureText).not.toHaveBeenCalled();
   });
 });

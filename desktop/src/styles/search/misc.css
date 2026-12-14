@@ -31,10 +31,12 @@
     grid-template-columns: 58px minmax(0, 1fr);
   }
   .search-hero-pill {
-    flex-wrap: wrap;
     border-radius: 18px;
   }
-  .search-pill-submit {
+  .omni-top-row {
+    flex-wrap: wrap;
+  }
+  .omni-inline-actions {
     margin-left: auto;
   }
 }
@@ -43,6 +45,9 @@
 @media (prefers-reduced-motion: reduce) {
   .search-app-shell,
   .search-hero-pill,
+  .omni-mode-thumb,
+  .omni-mode-btn,
+  .omni-secret-confirm,
   .history-item,
   .hit-card,
   .pres-item-card,

@@ -131,15 +131,15 @@ function getPageDetails(
       steps: [
         {
           title: "拖入文件与文件夹",
-          body: "将 PDF、Word / Excel / PPT、图片、音视频、3D 模型或整个本地文件夹，直接拖入主窗口或桌面浮窗磁贴即可收入（文件夹仅关联路径，不复制原文件；也可在主页点击「选择文件… / 选择文件夹…」）。",
+          body: "将 PDF、Word / Excel / PPT、图片、音视频、3D 模型或整个本地文件夹，直接拖入主窗口、快捷搜索浮窗或桌面浮窗磁贴即可收入（文件夹仅关联路径，不复制原文件；展开输入台也可点击「选择文件… / 选择文件夹…」）。",
         },
         {
           title: "随时记录文章与笔记",
-          body: "在主页搜索框正下方的「快速收入」保持「普通」模式，输入或粘贴文章正文，按 Ctrl + Enter 立即保存。",
+          body: "在顶部统一输入胶囊保持「自动识别」或切换左侧圆球到「添加信息」，输入多行正文或粘贴网页链接，按 Ctrl + Enter 立即保存（纯链接按 Enter 自动抓取网页）。",
         },
         {
           title: "本机加密保存密码",
-          body: "在「快速收入」切换为「密码」模式，填写检索描述与密码；密码由本机 Windows DPAPI 加密封存，明文永不离开本机。",
+          body: "在输入胶囊粘贴含密码文本会自动抽出并弹出确认框，也可拨动左侧圆球到「添加密码」手动填写描述与密码；密码由本机 Windows DPAPI 加密封存，明文永不离开本机。",
         },
       ],
       tip: "文件收入后会在后台自动完成文本提取、OCR 识图、语音转写与目录监控，无需手动整理。",
@@ -147,14 +147,14 @@ function getPageDetails(
   }
 
   return {
-    steps: [
+      steps: [
       {
         title: "全局快捷键随时唤出",
-        body: `在任意应用界面（即使主窗口已最小化至系统托盘），按下 ${activeShortcut} 即可在屏幕上方唤出快捷搜索框，按 Esc 随时收起。`,
+        body: `在任意应用界面（即使主窗口已最小化至系统托盘），按下 ${activeShortcut} 即可在屏幕上方唤出统一快捷输入台：既可搜索与问 Agent，也能直接输入笔记、链接、密码或拖入文件，按 Esc 随时收起。`,
       },
       {
         title: "在应用里搜索与问 Agent",
-        body: "在主窗口居中搜索框输入关键词，即时触发本地全文 + 向量混合检索；按 Enter 让 Agent 结合本地命中生成带引用的深度回答。",
+        body: "在主窗口居中输入胶囊输入关键词，即时触发本地全文 + 向量混合检索；按 Enter 让 Agent 结合本地命中生成带引用的深度回答；左侧 4 档药丸开关会记住你的上一次选择。",
       },
       {
         title: "结果快捷操作",
@@ -221,15 +221,15 @@ function FeatureVisual({
 
         <div className="onboarding-mock-inline-modes">
           <div className="onboarding-mock-mode-row">
-            <span className="onboarding-mock-pill is-active">普通模式</span>
+            <span className="onboarding-mock-pill is-active">自动 / 添加信息</span>
             <span className="onboarding-mock-mode-desc">
-              文章 / 笔记（Ctrl + Enter 保存）
+              多行自动展开 · Ctrl + Enter 保存 · 纯链接自动抓取
             </span>
           </div>
           <div className="onboarding-mock-mode-row">
-            <span className="onboarding-mock-pill">密码模式</span>
+            <span className="onboarding-mock-pill">添加密码</span>
             <span className="onboarding-secret-pill">本地加密</span>
-            <span className="onboarding-mock-mode-desc">仅存本机，绝不上传</span>
+            <span className="onboarding-mock-mode-desc">自动识别弹出确认，明文绝不上传</span>
           </div>
         </div>
       </div>

@@ -1222,3 +1222,118 @@ describe("App 主题切换与侧栏操作布局", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 });
+
+describe("App 统一输入台（搜索 + 收入 + 密码识别）", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    markOnboardingSeen();
+  });
+
+  it("空态主页统一输入台支持左侧四档开关记忆与多行 Ctrl+Enter 直接收入", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false });
+    const { unmount } = render(<App bridge={bridge} />);
+
+    // 首次默认自动识别，切换后记住上一次档位
+    expect(
+      screen.getByRole("radio", { name: "自动识别" }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    await user.click(screen.getByRole("radio", { name: "添加信息" }));
+    expect(window.localStorage.getItem("inflow.omni.mode")).toBe("capture_text");
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    fireEvent.change(input, { target: { value: "工作周报\n本周完成统一输入台。" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+
+    expect(await screen.findByText(/已收入「工作周报」/)).toBeInTheDocument();
+
+    unmount();
+    render(<App bridge={bridge} />);
+    expect(
+      screen.getByRole("radio", { name: "添加信息" }),
+    ).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("自动识别类密码弹出确认框，确认后走 captureSecret 且拒绝后继续走搜索", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: true });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    fireEvent.change(input, { target: { value: "办公网密码：Kx9#mP2q" } });
+
+    const confirmRegion = screen.getByRole("region", { name: "密码识别确认" });
+    expect(confirmRegion).toHaveTextContent("办公网");
+
+    await user.click(screen.getByRole("button", { name: "确认为密码" }));
+    expect(input).toHaveValue("办公网");
+    expect(screen.getByLabelText("密码")).toHaveValue("Kx9#mP2q");
+    await user.click(screen.getByRole("button", { name: "收入信息库" }));
+    expect(await screen.findByText(/已收入「办公网」/)).toBeInTheDocument();
+
+    // 拒绝密码后回退正常搜索并命中 Mock 种子数据
+    fireEvent.change(input, { target: { value: "Tauri pwd: Abc1#999" } });
+    expect(screen.getByRole("region", { name: "密码识别确认" })).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "不是密码，继续其他判断" }),
+    );
+    expect(
+      screen.queryByRole("region", { name: "密码识别确认" }),
+    ).not.toBeInTheDocument();
+
+    // 改回搜索 Tauri 验证常规搜索不受影响
+    await user.clear(input);
+    await user.type(input, "Tauri");
+    expect(
+      await screen.findByRole("button", {
+        name: /^网页：Tauri 2 桌面壳的职责边界$/,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("Agent 无命中结果页输入密码触发确认框时，旧结果区「＋ 收入这条内容」按钮立即隐藏且不调用 captureText", async () => {
+    const user = userEvent.setup();
+    const captureText = vi.fn<DesktopBridge["captureText"]>();
+    const agentStart = vi
+      .fn<DesktopBridge["agentStart"]>()
+      .mockResolvedValue({ runId: "run-empty", sessionId: "session-empty" });
+    const agentEvents = vi
+      .fn<DesktopBridge["agentEvents"]>()
+      .mockResolvedValue({
+        runId: "run-empty",
+        cursor: 1,
+        events: [{ type: "text", text: "暂未找到相关记录。" }],
+        done: true,
+        result: {
+          sessionId: "session-empty",
+          mode: "llm",
+          status: "answered",
+          answer: "暂未找到相关记录。",
+          steps: 1,
+          citations: [],
+        },
+      });
+    const bridge = createBridgeStub({
+      captureText,
+      agentStart,
+      agentEvents,
+    });
+    render(<App bridge={bridge} />);
+
+    const input = screen.getByLabelText("搜索本地信息或按 Enter 问 Agent");
+    await user.type(input, "零命中查询{Enter}");
+    expect(
+      await screen.findByRole("button", { name: "＋ 收入这条内容" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "生产库密码：Kx9#mP2q" } });
+    expect(
+      screen.getByRole("region", { name: "密码识别确认" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "＋ 收入这条内容" }),
+    ).not.toBeInTheDocument();
+    expect(captureText).not.toHaveBeenCalled();
+  });
+});

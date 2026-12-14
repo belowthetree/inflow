@@ -36,6 +36,8 @@ export interface SearchResultFeedProps {
   onSelectHit: (hit: HybridSearchHit) => void;
   onRetry: () => void;
   onAskAgent: () => void;
+  /** 本地检索无结果时提供一键把当前查询收入信息库的兜底入口。 */
+  onQuickCaptureQuery?: () => void;
   onFilterCategory: (category: string) => void;
   onFilterTag: (tag: string) => void;
   onClearFilters?: () => void;
@@ -146,6 +148,7 @@ export function SearchResultFeed({
   onSelectHit,
   onRetry,
   onAskAgent,
+  onQuickCaptureQuery,
   onFilterCategory,
   onFilterTag,
   onClearFilters,
@@ -561,6 +564,15 @@ export function SearchResultFeed({
               onClick={onAskAgent}
             >
               ✦ 交给 Agent 深度推荐
+            </button>
+          ) : null}
+          {query.trim() && onQuickCaptureQuery ? (
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={onQuickCaptureQuery}
+            >
+              ＋ 收入这条内容
             </button>
           ) : null}
           {hasActiveFilters && onClearFilters ? (

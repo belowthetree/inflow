@@ -109,6 +109,8 @@ export interface SearchWorkspaceController {
   resetToHome: () => void;
   /** 仅清空筛选并回到对应阶段；不丢已生成的历史。 */
   refreshCurrentSearch: () => void;
+  /** 每次 `resetToHome()` 递增，用于通知统一输入台同步清理本地草稿。 */
+  resetCount: number;
 }
 
 export function useSearchWorkspace(
@@ -136,6 +138,7 @@ export function useSearchWorkspace(
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const [restoringHistory, setRestoringHistory] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [resetCount, setResetCount] = useState(0);
 
   const searchRequestRef = useRef(0);
   const restoreRequestRef = useRef(0);
@@ -651,6 +654,7 @@ export function useSearchWorkspace(
     setRawActiveHitId(null);
     setResultSplit("combined");
     setStage("idle");
+    setResetCount((count) => count + 1);
   }, [agent]);
 
   const refreshCurrentSearch = useCallback(() => {
@@ -706,5 +710,6 @@ export function useSearchWorkspace(
     applyHandoff,
     resetToHome,
     refreshCurrentSearch,
+    resetCount,
   };
 }

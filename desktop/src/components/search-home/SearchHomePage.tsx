@@ -13,6 +13,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
+import { useOmniComposer } from "../../hooks/useOmniComposer";
 import type {
   ResultSplitMode,
   ResultViewMode,
@@ -34,7 +35,7 @@ export interface SearchHomePageProps {
   workspace: SearchWorkspaceController;
   library: LibraryPageLibrary;
   collections: LibraryCollectionsController;
-  searchInputRef: RefObject<HTMLInputElement | null>;
+  searchInputRef: RefObject<HTMLTextAreaElement | null>;
   selectedItemId: string | null;
   savedHint: string;
   isMock: boolean;
@@ -98,7 +99,7 @@ function BrowseGlyph({ path }: { path: string }) {
  * Search-First 统一主页：
  * - 单一稳定组件树，保证 `<SearchHeroBar>` 在 `idle → live → agent → browse`
  *   之间切换时永不卸载，输入焦点与中文输入法组合态始终连续不断。
- * - 空态首页自上而下：品牌标 → 快捷浏览三卡 → 分类速览 → 搜索框 → 常驻快速收入。
+ * - 空态首页自上而下：品牌标与标题 → 统一胶囊输入台（绝对焦点） → 快捷提示 → 快捷浏览三卡 → 分类速览。
  */
 export function SearchHomePage({
   bridge,
@@ -128,6 +129,14 @@ export function SearchHomePage({
   const isBrowseOpen = isIdle && workspace.browseTab !== null;
   const isHeroCentered = isIdle && !isBrowseOpen;
   const isAgentStage = workspace.stage === "agent";
+
+  const omni = useOmniComposer({
+    bridge,
+    workspace,
+    onCaptureText,
+    onCaptureSecret,
+    savedHint,
+  });
 
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // 输入框按 Tab：把焦点移入当前游标结果（无游标取第一条）；没有可聚焦结果时返回 false。
@@ -169,14 +178,44 @@ export function SearchHomePage({
               <BrandMark size={60} />
             </span>
             <h1>信息流</h1>
-            <p>
-              先保存，再理解 · 输入关键词实时文本/向量检索，按 Enter 由 Agent 深度推荐
-            </p>
+            <p>先保存，再理解 · 搜本地、问 Agent、随时收入</p>
           </div>
         ) : null}
 
+        <SearchHeroBar
+          variant={isHeroCentered ? "hero" : "compact"}
+          inputRef={searchInputRef}
+          omni={omni}
+          onSubmitAgent={() => void workspace.submitToAgent()}
+          onFocusResults={focusResults}
+          onOpenItem={onOpenItem}
+          searchMode={workspace.searchMode}
+          onSearchModeChange={workspace.setSearchMode}
+          categories={collections.categories}
+          categoryFilter={workspace.categoryFilter}
+          onCategoryFilterChange={workspace.setCategoryFilter}
+          tagFilters={workspace.tagFilters}
+          onToggleTagFilter={workspace.toggleTagFilter}
+          formatFilter={workspace.formatFilter}
+          onFormatFilterChange={workspace.setFormatFilter}
+          onClearFilters={workspace.clearFilters}
+          hasActiveFilters={workspace.hasActiveFilters}
+          isMock={isMock}
+          picking={picking}
+          pickerError={isBrowseOpen ? null : pickerError}
+          fileDropMessage={isBrowseOpen ? null : fileDropMessage}
+          fileDropError={isBrowseOpen ? null : fileDropError}
+          onPickFiles={onPickFiles}
+          onPickFolder={onPickFolder}
+          agentPending={workspace.agent.pending}
+        />
+
         {isHeroCentered ? (
           <>
+            <p className="search-idle-hint">
+              支持直接拖入文件或文件夹 · 拨动左侧药丸切换模式 · Ctrl + Enter 直接收入信息库
+            </p>
+
             <div className="search-quick-browse" aria-label="快速浏览本地信息库">
               <button
                 type="button"
@@ -252,44 +291,6 @@ export function SearchHomePage({
             ) : null}
           </>
         ) : null}
-
-        <SearchHeroBar
-          variant={isHeroCentered ? "hero" : "compact"}
-          inputRef={searchInputRef}
-          query={workspace.query}
-          onQueryChange={workspace.setQuery}
-          onSubmitAgent={() => void workspace.submitToAgent()}
-          onFocusResults={focusResults}
-          onClearQuery={() => {
-            if (workspace.stage === "agent") {
-              workspace.resetToHome();
-            } else {
-              workspace.setQuery("");
-            }
-          }}
-          searchMode={workspace.searchMode}
-          onSearchModeChange={workspace.setSearchMode}
-          categories={collections.categories}
-          categoryFilter={workspace.categoryFilter}
-          onCategoryFilterChange={workspace.setCategoryFilter}
-          tagFilters={workspace.tagFilters}
-          onToggleTagFilter={workspace.toggleTagFilter}
-          formatFilter={workspace.formatFilter}
-          onFormatFilterChange={workspace.setFormatFilter}
-          onClearFilters={workspace.clearFilters}
-          hasActiveFilters={workspace.hasActiveFilters}
-          isMock={isMock}
-          savedHint={savedHint}
-          picking={picking}
-          pickerError={pickerError}
-          fileDropMessage={fileDropMessage}
-          fileDropError={fileDropError}
-          onPickFiles={onPickFiles}
-          onPickFolder={onPickFolder}
-          onCaptureText={onCaptureText}
-          onCaptureSecret={onCaptureSecret}
-          agentPending={workspace.agent.pending}
-        />
 
         {isBrowseOpen ? (
           <div className="search-browse-bar">
@@ -378,6 +379,18 @@ export function SearchHomePage({
             </div>
 
             <div className="search-toolbar-right">
+              {!isAgentStage &&
+              omni.effectiveIntent.kind === "search" &&
+              omni.draft.trim() ? (
+                <button
+                  type="button"
+                  className="ghost-button compact-btn"
+                  disabled={omni.captureStatus === "saving"}
+                  onClick={() => void omni.submitCapture()}
+                >
+                  ＋ 收入当前内容
+                </button>
+              ) : null}
               {showLocalSection ? (
                 <div
                   className="view-mode-switcher"
@@ -480,6 +493,13 @@ export function SearchHomePage({
                 bridge={bridge}
                 onRetry={() => workspace.refreshCurrentSearch()}
                 onAskAgent={() => void workspace.submitToAgent()}
+                onQuickCaptureQuery={
+                  omni.effectiveIntent.kind === "search" &&
+                  omni.draft.trim() &&
+                  omni.draft.trim() === workspace.query.trim()
+                    ? () => void omni.submitCapture()
+                    : undefined
+                }
                 onFilterCategory={(cat) => workspace.setCategoryFilter(cat)}
                 onFilterTag={(tag) => workspace.toggleTagFilter(tag)}
                 onClearFilters={workspace.clearFilters}

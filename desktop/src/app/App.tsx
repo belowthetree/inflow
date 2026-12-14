@@ -80,7 +80,7 @@ export function App({ bridge }: AppProps) {
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(
     () => !hasSeenOnboarding(),
   );
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const setDrawerOpen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
     setDrawerOpenState((prev) => {

@@ -18,7 +18,7 @@
 | `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`inflow-asset` 异步协议注册、92 个 command 注册、窗口移动/失焦/关闭处理与退出时浮窗位置/热键/Agent/Worker 清理 |
 | `desktop/src-tauri/src/floating.rs` | 桌面浮窗位置记忆控制器：`<app_config_dir>/floating-window.json` 原子读写、启动显窗前多屏/DPI 工作区钳制恢复（不覆盖断屏前多屏坐标）、拖动 250ms 后台防抖写盘与退出同步刷盘 |
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
-| `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏与主窗口上下文移交 |
+| `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏、`BlurHideGuard`（`suspend_blur_hide` 原子计数，保护原生文件/文件夹选择对话框激活期间不因 `hide_on_blur` 自动收起）与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `inflow-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
 | `desktop/src-tauri/src/commands/**` | 92 个 command 按域拆分（13 个模块：library/folder/history/jobs/pipeline/agent/memory/models/settings/whisper/embedding/watch/window），`lib.rs` 用模块路径注册 |
@@ -83,7 +83,7 @@
 
 ### 窗口能力
 
-- `pick_files` / `pick_folder` 使用 Windows 原生文件/文件夹选择器，只返回用户显式选择的路径，不读取内容。
+- `pick_files` / `pick_folder` 使用 Windows 原生文件/文件夹选择器，只返回用户显式选择的路径，不读取内容；两个纯窗口命令均持有 `State<'_, QuickSearchManager>` 返回的 RAII `BlurHideGuard`，在系统对话框激活期间挂起 `hide_on_blur`（并在最后一枚守卫释放时刷新 `last_shown_at` 防抖窗口），使快速搜索浮窗打开文件/文件夹选择器时不会因系统焦点切出而收起。
 - `open_main_window` 把悬浮球唤起的主窗口带到前台。
 - 全局快速搜索浮窗五条纯窗口命令：`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings`（均不触碰核心 `Arc<IwCore>`）；快捷键通过 `hotkey.rs` Win32 `RegisterHotKey` 线程监听并按光标所在屏 `rcWork` 中间偏上 18% 定位 `quick-search` 预热隐藏窗口，不唤起 `main`。
 - 桌面浮窗位置记忆（`floating.rs`）：`tauri.conf.json` 中 `floating` 初始 `visible: false`，`setup` 中 `FloatingWindowManager::start` 读取 `<app_config_dir>/floating-window.json`、按当前已连接显示器工作区（保留 10px 透明边距使 76×76 磁贴可贴边并优先回退主屏）及 DPI 钳制恢复外框坐标后再 `show()`（若 `main` 可见则保住主窗口焦点）；运行期监听 `WindowEvent::Moved`（忽略最小化哨兵坐标 `-30000` 及以下、隐藏/最小化状态与退出流程，且断屏启动钳制不立即覆盖磁盘上的多屏原坐标），250ms 防抖在 `iw-floating-pos` 后台线程原子落盘，并在 `RunEvent::Exit` 同步刷盘；不新增 command、权限或核心依赖。
@@ -124,8 +124,9 @@
 | `commands::{jobs,pipeline}::*_tests`（5） | 叙事分页与流水线模型、任务详情投影、任务单条删除与全部清空往返及错误透传、流水线设置读写；错误码透传 |
 | `commands::window::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `floating::tests`（6） | 浮窗位置配置原子读写/损坏与哨兵拒绝、单屏与贴边坐标保留、副屏与负坐标高 DPI、断屏/缩屏工作区钳制与同距主屏优先、任务栏避让、突发拖动防抖/忽略启动重复与哨兵/退出同步刷盘 |
+| `quick_search::tests`（5） | 光标所在屏居中偏上 18% 锚点与紧屏钳制、负坐标高 DPI 副屏兼容、`clamp_height` 非有限/越界边界、`blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop`（嵌套/多层 `BlurHideGuard` 期间及释放瞬间的失焦隐藏挂起与防抖重置） |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（9） | 命令清单冻结为 92 个（84 数据 + 8 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/任务删除与清空/密码保险箱/记忆/外部监控等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
+| `tests/no_legacy_core.rs`（10） | 命令清单 101 个（91 数据 + 10 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/任务删除与清空/密码保险箱/记忆/外部监控/网页工具等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `inflow-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -136,6 +137,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-14（快捷搜索浮窗文件选择失焦保护）：为配合全局快速搜索浮窗直接发起文件/文件夹选择收入，`quick_search.rs` 新增 `blur_hide_suspend_count: AtomicUsize`、RAII `BlurHideGuard`、`suspend_blur_hide()`、`is_blur_hide_suspended()` 与 `should_hide_on_blur()`（释放守卫时重刷 `last_shown_at` 吸收焦点回切抖动），`commands/window.rs` 的 `pick_files` / `pick_folder` 在选择器阻塞期间持有该守卫，且不引入核心状态或修改 101 个（91 数据 + 10 窗口）命令契约；`quick_search::tests` 新增 `blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop`。涉及 `desktop/src-tauri/src/{quick_search.rs,commands/window.rs}`、`docs/modules/desktop-tauri.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` → **62 passed / 0 failed / 0 ignored**（lib 52 + `no_legacy_core` 10）；真实 Windows WebView2 中快捷浮窗唤起系统文件对话框的焦点切换待实机验收。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：`tauri.conf.json` 的 `productName` 改为 ASCII `inflow`、`identifier` 改为 `com.inflow.desktop`、主窗口标题「信息流」；npm 包 `infoworld-desktop` → `inflow-desktop`、lib `infoworld_desktop_lib` → `inflow_desktop_lib`；自定义协议 `iw-asset` → `inflow-asset`（CSP、注册与文档同步）；产物名 `InfoWorld_0.1.0_*` / `InfoWorld-<version>-win64` → `inflow*`；开机自启注册表值 `InfoWorld` 与 `INFOWORLD_DISABLE_AUTOSTART`、数据目录与 `INFOWORLD_WHISPER_CLI` 保留。涉及 `desktop/src-tauri/`、`scripts/{prepare-tauri-bundle,package-portable,start-desktop-app}.ps1`、`run.bat`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored；`desktop` 下 `npm test` → 43 文件 / 497 passed / 0 failed、`npm run typecheck` → exit 0；`desktop\src-tauri` 下 `cargo fmt --all --check` → 通过、`cargo test` → 60 passed / 0 failed（lib 51 + `no_legacy_core` 9）
 

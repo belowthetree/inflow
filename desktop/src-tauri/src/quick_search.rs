@@ -10,7 +10,7 @@
 //! - Manages the global hotkey lifecycle and configuration persistence.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -175,6 +175,25 @@ pub struct QuickSearchManager {
     state: Mutex<ManagerState>,
     hotkey: Mutex<Option<HotkeyService>>,
     show_seq: AtomicU64,
+    blur_hide_suspend_count: AtomicUsize,
+}
+
+/// RAII 守卫：在原生文件/文件夹选择对话框激活期间暂停快速搜索浮窗失焦自动隐藏。
+pub(crate) struct BlurHideGuard<'a> {
+    manager: &'a QuickSearchManager,
+}
+
+impl Drop for BlurHideGuard<'_> {
+    fn drop(&mut self) {
+        let previous = self
+            .manager
+            .blur_hide_suspend_count
+            .fetch_sub(1, Ordering::AcqRel);
+        if previous == 1 {
+            let mut guard = self.manager.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.last_shown_at = Some(Instant::now());
+        }
+    }
 }
 
 impl QuickSearchManager {
@@ -224,7 +243,31 @@ impl QuickSearchManager {
             }),
             hotkey: Mutex::new(service),
             show_seq: AtomicU64::new(0),
+            blur_hide_suspend_count: AtomicUsize::new(0),
         }
+    }
+
+    /// 暂停 `hide_on_blur` 自动隐藏（用于打开系统文件/文件夹选择器等子对话框期间）。
+    pub(crate) fn suspend_blur_hide(&self) -> BlurHideGuard<'_> {
+        self.blur_hide_suspend_count.fetch_add(1, Ordering::AcqRel);
+        BlurHideGuard { manager: self }
+    }
+
+    pub(crate) fn is_blur_hide_suspended(&self) -> bool {
+        self.blur_hide_suspend_count.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn should_hide_on_blur(&self, focused: bool) -> bool {
+        if focused || self.is_blur_hide_suspended() {
+            return false;
+        }
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.config.hide_on_blur {
+            return false;
+        }
+        guard
+            .last_shown_at
+            .map_or(true, |shown| shown.elapsed() >= BLUR_GRACE_PERIOD)
     }
 
     pub fn settings_view(&self) -> QuickSearchSettingsView {
@@ -427,20 +470,7 @@ impl QuickSearchManager {
     /// Auto-hide on OS focus loss (after a short grace window to absorb
     /// Windows foreground-activation focus jitter).
     pub fn handle_focus_change<R: Runtime>(&self, app: &AppHandle<R>, focused: bool) {
-        if focused {
-            return;
-        }
-        let should_hide = {
-            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !guard.config.hide_on_blur {
-                false
-            } else {
-                guard
-                    .last_shown_at
-                    .map_or(true, |shown| shown.elapsed() >= BLUR_GRACE_PERIOD)
-            }
-        };
-        if !should_hide {
+        if !self.should_hide_on_blur(focused) {
             return;
         }
         let visible = app
@@ -659,5 +689,39 @@ mod tests {
         assert_eq!(clamp_height(10.0, 600.0), QUICK_SEARCH_MIN_HEIGHT_LOGICAL);
         assert_eq!(clamp_height(900.0, 600.0), 600.0);
         assert_eq!(clamp_height(320.0, 600.0), 320.0);
+    }
+
+    #[test]
+    fn blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop() {
+        let manager = QuickSearchManager {
+            config_path: None,
+            state: Mutex::new(ManagerState {
+                config: QuickSearchConfig::default(),
+                registered: false,
+                conflict_message: None,
+                anchor: None,
+                last_shown_at: Some(Instant::now() - Duration::from_secs(5)),
+            }),
+            hotkey: Mutex::new(None),
+            show_seq: AtomicU64::new(0),
+            blur_hide_suspend_count: AtomicUsize::new(0),
+        };
+
+        assert!(!manager.should_hide_on_blur(true));
+        assert!(manager.should_hide_on_blur(false));
+
+        let outer = manager.suspend_blur_hide();
+        assert!(manager.is_blur_hide_suspended());
+        assert!(!manager.should_hide_on_blur(false));
+
+        let inner = manager.suspend_blur_hide();
+        drop(outer);
+        assert!(manager.is_blur_hide_suspended());
+        assert!(!manager.should_hide_on_blur(false));
+
+        drop(inner);
+        assert!(!manager.is_blur_hide_suspended());
+        // 守卫释放后立即刷新防抖时间戳，吸收窗口切换焦点抖动。
+        assert!(!manager.should_hide_on_blur(false));
     }
 }

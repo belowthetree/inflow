@@ -76,6 +76,13 @@
   color: var(--ink-soft);
 }
 
+.search-idle-hint {
+  margin: -8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
 /* 快捷浏览三卡：40×40 中性图标块 + 标题/副标题 + 右侧大号等宽数字（规范 §6.3）。
    规范未指定副标题文案，实现时取事实性描述（文本与文件 / 按类别 / 按主题）。 */
 .search-quick-browse {

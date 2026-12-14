@@ -3,6 +3,8 @@ import type { CSSProperties } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type {
+  CaptureSecretInput,
+  CaptureTextInput,
   CategorySummary,
   HybridSearchHit,
   LibraryItem,
@@ -20,8 +22,10 @@ import { AgentRecommendSection } from "../components/search-home/AgentRecommendS
 import { EntityQuickStrip } from "../components/search-home/EntityQuickStrip";
 import { SearchHeroBar } from "../components/search-home/SearchHeroBar";
 import { useDetailBackNavigation } from "../hooks/useDetailBackNavigation";
+import { useFileDrop } from "../hooks/useFileDrop";
 import { useItemReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
+import { useOmniComposer } from "../hooks/useOmniComposer";
 import type {
   ResultSplitMode,
   ResultViewMode,
@@ -54,25 +58,26 @@ const SPLIT_MODES: Array<{ id: ResultSplitMode; label: string }> = [
   { id: "local", label: "全部本地结果" },
 ];
 
-/** 隐藏超过该时长后再次唤出，自动清空回到干净空搜索框。 */
+/** 隐藏超过该时长后再次唤出，自动清空回到干净待输入状态（仍保留记忆的开关档位）。 */
 const STALE_RESET_MS = 60_000;
 const DEFAULT_MAX_HEIGHT = 680;
 const MIN_WINDOW_HEIGHT = 96;
 
 /**
- * 全局快捷键唤出的独立搜索浮窗：
- * - 完整复用 `useSearchWorkspace`、`SearchHeroBar`、`EntityQuickStrip`、
- *   `AgentRecommendSection` 与 `SearchResultFeed`，行为逻辑与主窗口搜索主页一致；
- * - 不显示主窗口壳层（无侧栏、无 Hero 大标、无浏览三卡），仅在搜索框下方按需展开
- *   搜索结果、Agent 深度建议与浮窗内条目详情预览；
- * - 除用户显式点击「在主窗口打开」外，绝不唤起主应用窗口；
- * - 按 `ESC`（保护输入法合成态与筛选弹层）即时关闭浮窗并清空已解密密码明文。
+ * 全局快捷键唤出的独立搜索与快捷收入浮窗：
+ * - 完整复用 `useSearchWorkspace`、`useOmniComposer`、`SearchHeroBar`、
+ *   `EntityQuickStrip`、`AgentRecommendSection` 与 `SearchResultFeed`；
+ * - 支持统一搜索、问 Agent、文本/网页/密码自动识别与加密收入、以及文件/文件夹拖放；
+ * - 除用户显式点击「在主窗口打开」外，绝不唤起主应用窗口，写操作静默广播通知主窗口刷新；
+ * - 按 `ESC`（保护输入法合成态、密码确认框与筛选弹层）或失焦关闭时立即清空密码明文。
  */
 export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
   const [categories, setCategories] = useState<CategorySummary[]>([]);
   const [maxHeight, setMaxHeight] = useState<number>(DEFAULT_MAX_HEIGHT);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [closePopoverSignal, setClosePopoverSignal] = useState(0);
+  const [picking, setPicking] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
 
   // 浮窗内条目详情预览状态（严格不打开主窗口；隐藏时强制清空以销毁任何已解密明文）
   const [detailItemId, setDetailItemId] = useState<string | null>(null);
@@ -82,7 +87,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
   const detailRequestRef = useRef(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLTextAreaElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
   const lastSentHeightRef = useRef<number>(0);
@@ -92,7 +97,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
       const list = await bridge.listCategories();
       setCategories(list);
     } catch {
-      // 分类加载失败不阻断搜索框输入。
+      // 分类加载失败不阻断输入台。
     }
   }, [bridge]);
 
@@ -157,6 +162,110 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
 
+  const scheduleOverlayRefresh = useCallback(() => {
+    window.setTimeout(() => {
+      void loadCategories();
+      workspaceRef.current.refreshCurrentSearch();
+      notifyLibraryMutatedAcrossWindows();
+    }, 2500);
+  }, [loadCategories]);
+
+  const handleCaptureText = useCallback(
+    async (input: CaptureTextInput) => {
+      const result = await bridge.captureText(input);
+      void loadCategories();
+      workspaceRef.current.refreshCurrentSearch();
+      notifyLibraryMutatedAcrossWindows();
+      const hasChildWebpages = (result.item.linkedWebpages?.length ?? 0) > 0;
+      if (
+        result.jobId ||
+        result.item.primaryType === "webpage" ||
+        hasChildWebpages
+      ) {
+        scheduleOverlayRefresh();
+      }
+      return result;
+    },
+    [bridge, loadCategories, scheduleOverlayRefresh],
+  );
+
+  const handleCaptureSecret = useCallback(
+    async (input: CaptureSecretInput) => {
+      const result = await bridge.captureSecret(input);
+      void loadCategories();
+      workspaceRef.current.refreshCurrentSearch();
+      notifyLibraryMutatedAcrossWindows();
+      return result;
+    },
+    [bridge, loadCategories],
+  );
+
+  const fileDrop = useFileDrop(bridge, (items) => {
+    if (items.length > 0) {
+      void loadCategories();
+      workspaceRef.current.refreshCurrentSearch();
+      notifyLibraryMutatedAcrossWindows();
+      scheduleOverlayRefresh();
+    }
+  });
+
+  const handlePickFiles = useCallback(async () => {
+    if (picking) {
+      return;
+    }
+    setPicking(true);
+    setPickerError(null);
+    try {
+      const paths = await bridge.pickFiles();
+      await fileDrop.capturePaths(paths);
+    } catch (pickerFailure) {
+      setPickerError(
+        describeError(pickerFailure, "无法打开文件选择器，请稍后重试。"),
+      );
+    } finally {
+      setPicking(false);
+    }
+  }, [bridge, fileDrop, picking]);
+
+  const handlePickFolder = useCallback(async () => {
+    if (picking) {
+      return;
+    }
+    setPicking(true);
+    setPickerError(null);
+    try {
+      const path = await bridge.pickFolder();
+      if (path) {
+        await fileDrop.capturePaths([path]);
+      }
+    } catch (pickerFailure) {
+      setPickerError(
+        describeError(pickerFailure, "无法打开文件夹选择器，请稍后重试。"),
+      );
+    } finally {
+      setPicking(false);
+    }
+  }, [bridge, fileDrop, picking]);
+
+  const savedHint =
+    bridge.info.runtime === "mock" ? "开发模式，仅当前会话" : "已保存";
+
+  const omni = useOmniComposer({
+    bridge,
+    workspace,
+    onCaptureText: handleCaptureText,
+    onCaptureSecret: handleCaptureSecret,
+    savedHint,
+    onDraftUserEdited: () => {
+      if (detailItemId !== null) {
+        clearDetail();
+      }
+    },
+  });
+
+  const omniRef = useRef(omni);
+  omniRef.current = omni;
+
   const focusSearchInput = useCallback((selectAll: boolean) => {
     window.setTimeout(() => {
       const input = searchInputRef.current;
@@ -200,8 +309,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
 
   const handleHiddenCleanup = useCallback(() => {
     lastHiddenAtRef.current = Date.now();
-    // 硬安全不变量：隐藏瞬间清空详情视图，强制卸载密码明文与 30 秒定时器。
+    // 硬安全不变量：隐藏瞬间清空详情解密明文与未提交密码输入/确认态。
     clearDetail();
+    omniRef.current.purgeSensitiveState();
     setClosePopoverSignal((n) => n + 1);
   }, [clearDetail]);
 
@@ -210,7 +320,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     void bridge.hideQuickSearch().catch(() => undefined);
   }, [bridge, handleHiddenCleanup]);
 
-  // 初始挂载聚焦搜索框（便于浏览器预览与单测直接输入）
+  // 初始挂载聚焦输入框（便于浏览器预览与单测直接输入）
   useEffect(() => {
     focusSearchInput(false);
   }, [focusSearchInput]);
@@ -242,7 +352,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
               clearDetail();
             }
             void loadCategories();
-            const hasExistingQuery = Boolean(workspaceRef.current.query.trim());
+            const hasExistingQuery = Boolean(omniRef.current.draft.trim());
             focusSearchInput(!shouldReset && hasExistingQuery);
           },
         );
@@ -280,7 +390,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     loadCategories,
   ]);
 
-  // 层级 ESC 处理（输入法保护 -> 筛选弹层/灯箱 -> 内联详情回退 -> 隐藏浮窗）
+  // 层级 ESC 处理（输入法保护 -> 筛选弹层/密码确认框/灯箱 -> 内联详情回退 -> 隐藏浮窗）
   useEffect(() => {
     const triggerEscape = () => {
       if (popoverOpen) {
@@ -303,7 +413,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
         return;
       }
       if (event.defaultPrevented && popoverOpen) {
-        // 筛选弹层已在捕获阶段处理了这次 ESC。
+        // 筛选弹层或密码确认框已在捕获阶段处理了这次 ESC。
         return;
       }
       event.preventDefault();
@@ -368,6 +478,14 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     workspace.agent.messages.length,
     detailItemId,
     popoverOpen,
+    omni.effectiveIntent.kind,
+    omni.draft,
+    omni.titleOpen,
+    omni.captureFeedback,
+    omni.captureError,
+    fileDrop.active,
+    fileDrop.message,
+    fileDrop.error,
   ]);
 
   // 记录本次点击的搜索历史（主窗口/浮窗共用语义）：只写历史，不打开详情。
@@ -489,27 +607,13 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
           variant="compact"
           mode="quick"
           inputRef={searchInputRef}
-          query={workspace.query}
-          onQueryChange={(value) => {
-            if (detailItemId !== null) {
-              clearDetail();
-            }
-            workspace.setQuery(value);
-          }}
+          omni={omni}
           onSubmitAgent={() => {
             clearDetail();
             void workspace.submitToAgent();
           }}
           onFocusResults={focusResults}
-          onClearQuery={() => {
-            clearDetail();
-            if (workspace.stage === "agent") {
-              workspace.resetToHome();
-            } else {
-              workspace.setQuery("");
-            }
-            focusSearchInput(false);
-          }}
+          onOpenItem={openInlineItem}
           searchMode={workspace.searchMode}
           onSearchModeChange={workspace.setSearchMode}
           categories={categories}
@@ -523,8 +627,22 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
           hasActiveFilters={workspace.hasActiveFilters}
           onPopoverOpenChange={setPopoverOpen}
           closePopoverSignal={closePopoverSignal}
+          isMock={bridge.info.runtime === "mock"}
+          picking={picking}
+          pickerError={pickerError}
+          fileDropMessage={fileDrop.message}
+          fileDropError={fileDrop.error}
+          onPickFiles={() => void handlePickFiles()}
+          onPickFolder={() => void handlePickFolder()}
           agentPending={workspace.agent.pending}
         />
+
+        {fileDrop.active ? (
+          <div className="quick-search-drop-banner" role="status" aria-live="polite">
+            <strong>松开以收入文件或文件夹</strong>
+            <span>将直接保存至本地信息库，不切换窗口</span>
+          </div>
+        ) : null}
 
         {showDropdown ? (
           <section
@@ -774,6 +892,13 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                         bridge={bridge}
                         onRetry={() => workspace.refreshCurrentSearch()}
                         onAskAgent={() => void workspace.submitToAgent()}
+                        onQuickCaptureQuery={
+                          omni.effectiveIntent.kind === "search" &&
+                          omni.draft.trim() &&
+                          omni.draft.trim() === workspace.query.trim()
+                            ? () => void omni.submitCapture()
+                            : undefined
+                        }
                         onFilterCategory={(cat) => workspace.setCategoryFilter(cat)}
                         onFilterTag={(tag) => workspace.toggleTagFilter(tag)}
                         onClearFilters={workspace.clearFilters}
@@ -788,6 +913,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                 <footer className="quick-search-footer">
                   <span>
                     <kbd>Enter</kbd> 问 Agent
+                  </span>
+                  <span>
+                    <kbd>Ctrl+Enter</kbd> 收入信息库
                   </span>
                   <span>
                     <kbd>Esc</kbd> 关闭搜索框
