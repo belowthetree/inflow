@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 91 个数据 command + 18 个纯窗口/桌面壳 command（共 109 command）与 `inflow-asset://` 受控资产/快照协议已接入（2026-12-15，Windows + macOS Apple Silicon Phase 1–3 已构建验证）**；`commands/updater.rs` 新增 8 个应用内自动更新命令，委托工作区 crate `inflow-updater` 处理 GitHub 双渠道清单检查、Ed25519 验签、断点续传下载与退出重启安装。
+> 状态：**桌面 91 个数据 command + 18 个纯窗口/桌面壳 command（共 109 command）与 `inflow-asset://` 受控资产/快照协议已接入（2026-12-15，Windows + macOS Apple Silicon Phase 1–4 均已交付验证）**；`commands/updater.rs` 新增 8 个应用内自动更新命令，委托工作区 crate `inflow-updater` 处理双平台（Windows x64 / macOS arm64）GitHub 双渠道清单检查、Ed25519 验签、断点续传下载与退出重启安装。
 
 ## 职责与边界
 
@@ -23,8 +23,8 @@
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、macOS 左键展开菜单与激活主窗、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `inflow-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
 | `desktop/src-tauri/src/commands/**` | 109 个 command 按域拆分（14 个模块：agent/embedding/folder/history/jobs/library/memory/models/pipeline/settings/updater/watch/whisper/window），`lib.rs` 用模块路径注册 |
-| `desktop/src-tauri/src/updater.rs` | `UpdateManager`：读写 `<app_config_dir>/updater.json`、识别 `nsis`/`msi`/`portable`/开发安装形态、启动清理旧缓存、协调 `inflow-updater` 检查/断点续传下载与退出安装交接 |
-| `crates/inflow-updater/` | 工作区纯 Rust 更新引擎与签名 CLI `inflow-updater-sign`：SemVer 2.0、双渠道清单与 HTTPS/镜像白名单、`ring` Ed25519 签名校验、防 Zip-Slip 便携解压及脱离式安装/回滚引导脚本（保留 `Command::new` 在核心壳层之外以满足 `no_legacy_core.rs`） |
+| `desktop/src-tauri/src/updater.rs` | `UpdateManager`：读写 `<app_config_dir>/updater.json`、通过 `current_platform_key()` 匹配平台资产、识别 `nsis`/`msi`/`portable`/`macos_app`/开发安装形态（并拒绝 macOS `/Volumes/` DMG 与 `/AppTranslocation/` 只读路径升级）、启动清理旧缓存、协调 `inflow-updater` 检查/断点续传下载与退出安装交接（Windows `.ps1` / macOS `apply-update.sh`） |
+| `crates/inflow-updater/` | 工作区纯 Rust 多平台更新引擎与签名 CLI `inflow-updater-sign`：SemVer 2.0、双渠道清单与 HTTPS/镜像白名单、`ring` Ed25519 签名校验、防 Zip-Slip 便携解压、`macos_bundle.rs` 安全 `.app.tar.gz` 校验解包及脱离式安装/回滚引导脚本（保留 `Command::new` 在核心壳层之外以满足 `no_legacy_core.rs`） |
 | `desktop/src-tauri/src/support.rs` | 参数限幅、`search_page`、`capture_file_input`、`run_core_blocking` 与共享单测 |
 | `desktop/src-tauri/src/main.rs` | 桌面二进制入口 |
 | `desktop/src-tauri/Cargo.toml`、`Cargo.lock` | 唯一核心路径依赖 `inflow-core`；macOS 目标启用 `tauri` `tray-icon` + `image-png`（模板图标解码） |
@@ -117,7 +117,7 @@
 - **发布未完成**：已用真实二进制生成 NSIS/MSI 诊断安装包（不含 `whisper-cli`，未签名）；默认 `npm run tauri build` 在缺少真实 `whisper-cli.exe` 时按预期失败。干净 Win11 安装/GUI 启动仍阻塞：本机安装路径启动时 WebView2 环境创建失败（`0x800700AA`），同字节 exe 在构建目录可启动。详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
 - 安装后 CLI 已实测：包内 `pdfium.dll` 解析 25 页中文 PDF 成功；桌面 GUI 在安装路径的启动证据仍缺。
 - M7 真实 GUI 已验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码（开发目录启动）；真实大模型下载/推理未在 GUI 中验收。
-- 非 Windows 平台中，macOS Apple Silicon（`aarch64-apple-darwin`）现已完成 **Phase 1–3**：原生 `NSWorkspace` 打开/选中、主线程 `NSOpenPanel`、Carbon `RegisterEventHotKey`、LaunchAgent 自启、`quick-search`/`floating` 全屏 Spaces 与 Cocoa 坐标映射、原生 `NSMenu`、`RunEvent::Reopen` 与菜单栏左键展开均已在真机完成编译与单测；`icons/` 与平台拆分的 `tauri.{macos,windows}.conf.json`、`scripts/prepare-tauri-bundle.mjs`、Metal `whisper-cli`、前端 UI 适配、`.app`/`.dmg` 打包及 `inflow-updater` macOS 更新链路属于后续 **Phase 3–4**。
+- 非 Windows 平台中，macOS Apple Silicon（`aarch64-apple-darwin`）已完成全部 **Phase 1–4** 适配：原生 `NSWorkspace` / `NSOpenPanel` / Carbon 热键 / LaunchAgent / Cocoa 浮窗坐标与 Spaces 置顶 / 原生 `NSMenu` / `.app` 与 `.dmg` 打包 / 前端快捷键与 WKWebView PDF Blob 预览 / `macos-aarch64` `.app.tar.gz` 应用内自动更新与四作业发布流水线均已接入并通过双端门禁与真机实测（仅 Apple 公证签名与图形桌面首次 Gatekeeper 手工交互需有签名证书后验收）。
 - 模型与 `pdfium.dll`/`DirectML.dll` 不随源码仓库分发；开发期 PDF 测试依赖 `IW_PDFIUM_DLL` 或本机开发环境提供的 DLL；安装包由 `prepare-tauri-bundle.ps1` 暂存真实 DLL。DirectML 资源进入 `bundle.resources` 后尚未实际构建安装包验证；未放置 1.15+ DLL 的运行只能使用 CPU 向量推理。
 - `agent_events` 用游标轮询而非 Tauri Channel；事件顺序与完成的跨进程语义由 core 保证，真实高并发 UI 压力未测。
 
@@ -134,6 +134,7 @@
 | `hotkey::tests`（5 / macOS 6） | 快捷键解析/别名/非法组合拒绝、配置文件往返与损坏回退、macOS 虚拟键码与 Carbon 修饰符标志位映射、（macOS）系统保留快捷键（`Cmd+Q/W/H/M/Tab/Space`、`Cmd+Option+Escape`）拦截与 `Option+Space` 放行 |
 | `quick_search::tests`（6） | 光标所在屏居中偏上 18% 锚点与紧屏钳制、负坐标高 DPI 副屏兼容、`clamp_height` 非有限/越界边界、`blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop`、macOS Cocoa `visibleFrame` 主屏/负顶距扩展屏物理坐标换算 |
 | `tray::tests`（Windows 6 / macOS 7） | 托盘快捷搜索菜单文案与平台快捷键格式化（`Option`/`Cmd` vs `Alt`/`Ctrl`）、关闭窗口保护与状态切换、macOS 模板图标 PNG 解码校验 |
+| `updater::tests`（3） | Windows/macOS 全安装形态检测（含 `.app/Contents/MacOS/` 识别与独立可执行退化 `Dev`）、`macos-aarch64` 资产挑选及 `/Volumes/` DMG 挂载与 `/AppTranslocation/` 拦截、配置读写与旧缓存清理 |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
 | `tests/no_legacy_core.rs`（10） | 命令清单 101 个（91 数据 + 10 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/任务删除与清空/密码保险箱/记忆/外部监控/网页工具等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `inflow-core` 导出测试比对 checked-in TS |
@@ -147,6 +148,7 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 
 ## 变更记录
 
+- 2026-12-15（macOS Phase 4：多平台自动更新与扇出/扇入发布流水线）：`crates/inflow-updater` 扩展 `PLATFORM_MACOS_ARM64`、`current_platform_key()`、`InstallKind::MacosApp`（`snake_case` → `"macos_app"`）、向后兼容 `PlatformAssets.{app_tar_gz,dmg}`、新增 `macos_bundle.rs` 安全解包与权限/符号链接校验、`launcher.rs` 新增 POSIX `/bin/sh`（`/usr/bin/nohup` + `ditto` + `xattr -dr com.apple.quarantine` + 原子替换回滚 + `/usr/bin/open -n`）并扩展 `inflow-updater-sign` 多平台参数；`desktop/src-tauri/src/updater.rs` 接入 `current_platform_key()`、`.app` 识别与 `/Volumes/`/`/AppTranslocation/` 只读限制、`apply-update.sh` 交接，维持 `desktop/src-tauri/src/**` 零 `Command::new` 不变量；重构 `.github/workflows/release.yml` 为 `check` → 并行 `build-windows-x64` / `build-macos-arm64`（`macos-15` 固定 `pypdfium2` + 静态 Metal `whisper-cli` + `--bundles app` + Mach-O `otool -L`/`lipo` 校验 + ad-hoc `codesign` + `.app.tar.gz`/签名 `.dmg`）→ `publish` 四作业。验证：`desktop/src-tauri` Windows 与 macOS 均通过 `clippy -D warnings` 与 **4 suites（60 lib + 10 `no_legacy_core` = 70 passed / 0 failed）**，`inflow-updater` Windows **16 passed** / macOS **17 passed**（含实机 tar/symlink 与 `sh -n`/swap 回滚测试），macOS `inflow-updater-sign` 多平台 `build-manifest` + `verify` 端到端冒烟与 `.github/workflows/release.yml` YAML 解析均通过。
 - 2026-12-15（macOS Phase 3 收口：图标与托盘、打包配置拆分、UI/WKWebView 适配）：新增 `icon.icns` 与 44×44 RGBA 托盘模板图标 `tray-macos-template.png`，`tray.rs` 在 macOS 使用 `icon_as_template(true)` 并格式化 `Option`/`Cmd` 文案；拆分 `tauri.windows.conf.json` / `tauri.macos.conf.json` 与 `Info.plist`，新增跨平台 `scripts/prepare-tauri-bundle.mjs` 并放宽 CSP 对 `inflow-asset:`/`blob:` 的 `object-src`/`connect-src`/`frame-src` 策略；在 `crates/inflow-rag/build.rs` 显式链接 `libclang_rt.osx.a` 修复 macOS release/LTO 下 `___isPlatformVersionAtLeast` 链接符号缺失；实机完成 macOS `CI=true npm run tauri:build`（生成 `inflow.app` 与 `inflow_0.1.7_aarch64.dmg`）与双平台（Windows 69 + macOS 69 `src-tauri` 测试）全量回归验证。
 - 2026-12-15（macOS Phase 2：桌面壳原生能力完整接入）：为 `desktop/src-tauri/Cargo.toml` 启用 macOS `tauri` 的 `macos-private-api` feature 与 `objc2`/`objc2-foundation`/`objc2-app-kit` 依赖，全部实现零 `std::process::Command`/`Command::new` 通过 `no_legacy_core.rs` 静态守卫：`commands/folder.rs` 接入 `NSWorkspace` 打开外部 HTTP(S) 链接、默认应用打开与 Finder 高亮选中（`activateFileViewerSelectingURLs`）；`commands/window.rs` 的 `pick_files`/`pick_folder` 注入 `AppHandle` 并经主线程 `NSOpenPanel` 异步回传选择路径；`hotkey.rs` 接入 macOS 系统保留快捷键拦截、Carbon `kVK_*` 映射与 `RegisterEventHotKey`/`InstallEventHandler`（统一 `HotkeyService::spawn(initial, run_main, on_trigger)` 并增加 `MainThreadMarker` 防死锁同步调度）；`autostart.rs` 新增 Per-User LaunchAgent `.plist` 后端（校验 POSIX `/` 前缀并拒绝 `/Volumes/` 与 `/AppTranslocation/`、XML 转义与原子写入）；`quick_search.rs`/`floating.rs` 新增 Cocoa 坐标系转换（`cocoa_visible_frame_to_work_area`）、光标所在 `NSScreen` 匹配、跨 DPI 逻辑坐标定位（`set_window_anchor_position`）、`CanJoinAllSpaces | FullScreenAuxiliary` 与 `setHidesOnDeactivate(false)` 及前台激活；`tray.rs` 在 macOS 开启 `.show_menu_on_left_click(true)` 与应用激活；`lib.rs` 新增标准 macOS 菜单栏 `setup_macos_app_menu`（含「信息流」`Cmd+Q` → `request_app_exit`、「编辑」剪贴板菜单、「窗口」）及 `RunEvent::Reopen` Dock 点击恢复主窗口。涉及 `desktop/src-tauri/{Cargo.toml,Cargo.lock,src/{autostart,floating,hotkey,lib,quick_search,tray,commands/{folder,window}}.rs}`；验证：`desktop/src-tauri` Windows（`clippy -D warnings` 0 警告，**4 suites / 69 passed / 0 failed**）与 macOS（`clippy -D warnings` 0 警告，**4 suites / 68 passed / 0 failed**，含 `no_legacy_core` **10/10**）。
 

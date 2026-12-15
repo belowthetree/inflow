@@ -1,23 +1,23 @@
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::{Result, UpdaterError};
 use crate::manifest::InstallKind;
 
-/// Information needed by the detached PowerShell helper to finish applying a staged update
-/// once the main `inflow-desktop.exe` process has exited cleanly.
+/// Information needed by the detached platform helper to finish applying a staged update
+/// once the main desktop process has exited cleanly.
 #[derive(Debug, Clone)]
 pub struct ApplyRequest {
     pub target_pid: u32,
     pub install_kind: InstallKind,
-    /// Installer `.exe` / `.msi` path, or extracted portable staging directory.
+    /// Windows `.exe`/`.msi`/portable staging directory, or macOS staged `inflow.app` directory.
     pub payload_path: PathBuf,
-    /// Installation directory (`inflow-desktop.exe`'s parent).
+    /// Windows installation directory (`inflow-desktop.exe`'s parent), or macOS target `.app` bundle path.
     pub app_dir: PathBuf,
-    /// Full path to `inflow-desktop.exe` to re-launch after installation.
+    /// Full path to executable to re-launch after installation (or `.app` bundle on macOS).
     pub exe_path: PathBuf,
-    /// Path where the temporary PowerShell script is written.
+    /// Path where the temporary updater helper script is written.
     pub script_path: PathBuf,
     /// Diagnostic log file written by the updater helper script.
     pub log_path: PathBuf,
@@ -153,58 +153,258 @@ catch {
 "#
 }
 
-/// Write the update helper script (UTF-8 with BOM for Windows PowerShell 5.1) and spawn it detached.
+/// POSIX `/bin/sh` script template run detached after macOS `inflow-desktop` initiates shutdown.
+pub fn build_macos_apply_script_content() -> &'static str {
+    r#"#!/bin/sh
+set -u
+
+TARGET_PID="${1:-0}"
+INSTALL_KIND="${2:-}"
+PAYLOAD_APP="${3:-}"
+TARGET_APP="${4:-}"
+RELAUNCH_TARGET="${5:-}"
+LOG_PATH="${6:-}"
+SKIP_LAUNCH="${7:-}"
+
+log_msg() {
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")"
+  if [ -n "$LOG_PATH" ]; then
+    log_dir="$(dirname "$LOG_PATH" 2>/dev/null || true)"
+    if [ -n "$log_dir" ] && [ ! -d "$log_dir" ]; then
+      mkdir -p "$log_dir" 2>/dev/null || true
+    fi
+    printf '[%s] %s\n' "$ts" "$1" >> "$LOG_PATH" 2>/dev/null || true
+  fi
+}
+
+log_msg "macOS updater helper started: kind=$INSTALL_KIND pid=$TARGET_PID payload=$PAYLOAD_APP target=$TARGET_APP"
+
+if [ "$INSTALL_KIND" != "macos_app" ]; then
+  log_msg "Unsupported install kind: $INSTALL_KIND"
+  exit 1
+fi
+
+if [ -z "$PAYLOAD_APP" ] || [ ! -d "$PAYLOAD_APP" ] || [ ! -f "$PAYLOAD_APP/Contents/Info.plist" ]; then
+  log_msg "Missing or invalid staged payload bundle: $PAYLOAD_APP"
+  exit 1
+fi
+
+if [ -z "$TARGET_APP" ]; then
+  log_msg "Target app bundle path is empty"
+  exit 1
+fi
+
+case "$TARGET_PID" in
+  ''|*[!0-9]*)
+    TARGET_PID=0
+    ;;
+esac
+
+if [ "$TARGET_PID" -gt 0 ]; then
+  i=0
+  while [ "$i" -lt 150 ]; do
+    if ! kill -0 "$TARGET_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  if kill -0 "$TARGET_PID" 2>/dev/null; then
+    log_msg "Timed out waiting for pid $TARGET_PID to exit"
+    exit 1
+  fi
+fi
+
+TARGET_PARENT="$(dirname "$TARGET_APP")"
+if [ ! -d "$TARGET_PARENT" ]; then
+  log_msg "Target parent directory does not exist: $TARGET_PARENT"
+  exit 1
+fi
+
+STAGE_TMP="$TARGET_PARENT/.inflow-update-stage.$$"
+BACKUP_APP="$TARGET_PARENT/.inflow-update-backup.$$"
+rm -rf "$STAGE_TMP" "$BACKUP_APP" 2>/dev/null || true
+
+if ! /usr/bin/ditto "$PAYLOAD_APP" "$STAGE_TMP"; then
+  log_msg "ditto failed copying staged bundle to $STAGE_TMP"
+  rm -rf "$STAGE_TMP" 2>/dev/null || true
+  exit 1
+fi
+
+/usr/bin/xattr -dr com.apple.quarantine "$STAGE_TMP" 2>/dev/null || true
+
+HAD_BACKUP=0
+if [ -e "$TARGET_APP" ]; then
+  if ! mv "$TARGET_APP" "$BACKUP_APP"; then
+    log_msg "Failed to move existing bundle to backup: $BACKUP_APP"
+    rm -rf "$STAGE_TMP" 2>/dev/null || true
+    exit 1
+  fi
+  HAD_BACKUP=1
+fi
+
+SWAP_OK=1
+if [ "${INFLOW_UPDATER_TEST_FAIL_SWAP:-0}" = "1" ]; then
+  SWAP_OK=0
+elif ! mv "$STAGE_TMP" "$TARGET_APP"; then
+  SWAP_OK=0
+fi
+
+if [ "$SWAP_OK" -ne 1 ]; then
+  log_msg "Failed swapping staged bundle into $TARGET_APP; rolling back"
+  if [ "$HAD_BACKUP" -eq 1 ] && [ -e "$BACKUP_APP" ]; then
+    mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
+  fi
+  rm -rf "$STAGE_TMP" 2>/dev/null || true
+  exit 1
+fi
+
+rm -rf "$BACKUP_APP" 2>/dev/null || true
+PAYLOAD_PARENT="$(dirname "$PAYLOAD_APP")"
+rm -rf "$PAYLOAD_APP" 2>/dev/null || true
+rmdir "$PAYLOAD_PARENT" 2>/dev/null || true
+
+log_msg "macOS update applied cleanly to $TARGET_APP"
+
+if [ "$SKIP_LAUNCH" != "--skip-launch" ]; then
+  LAUNCH_TARGET="$TARGET_APP"
+  if [ ! -d "$LAUNCH_TARGET" ] && [ -n "$RELAUNCH_TARGET" ]; then
+    LAUNCH_TARGET="$RELAUNCH_TARGET"
+  fi
+  if [ -e "$LAUNCH_TARGET" ]; then
+    /usr/bin/open -n "$LAUNCH_TARGET"
+    log_msg "Relaunched $LAUNCH_TARGET"
+  fi
+fi
+
+exit 0
+"#
+}
+
+/// Write the platform-appropriate update helper script and spawn it detached.
 pub fn spawn_apply_update(req: &ApplyRequest) -> Result<()> {
-    if req.install_kind == InstallKind::Dev {
-        return Err(UpdaterError::UnsupportedInstallKind(
+    match req.install_kind {
+        InstallKind::Dev => Err(UpdaterError::UnsupportedInstallKind(
             "开发调试模式不支持自动替换，请手动更新源码。".to_owned(),
-        ));
+        )),
+        InstallKind::MacosApp => spawn_macos_apply_update(req),
+        InstallKind::Nsis | InstallKind::Msi | InstallKind::Portable => {
+            spawn_windows_apply_update(req)
+        }
     }
-    if let Some(parent) = req.script_path.parent() {
-        fs::create_dir_all(parent)?;
+}
+
+fn spawn_macos_apply_update(req: &ApplyRequest) -> Result<()> {
+    #[cfg(not(unix))]
+    {
+        let _ = req;
+        Err(UpdaterError::UnsupportedInstallKind(
+            "当前操作系统不支持执行 macOS 更新脚本。".to_owned(),
+        ))
     }
 
-    let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
-    script_bytes.extend_from_slice(build_apply_script_content().as_bytes());
-    fs::write(&req.script_path, &script_bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
 
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-WindowStyle",
-        "Hidden",
-        "-File",
-    ])
-    .arg(&req.script_path)
-    .args(["-TargetPid", &req.target_pid.to_string()])
-    .args(["-InstallKind", req.install_kind.as_str()])
-    .arg("-PayloadPath")
-    .arg(&req.payload_path)
-    .arg("-AppDir")
-    .arg(&req.app_dir)
-    .arg("-ExePath")
-    .arg(&req.exe_path)
-    .arg("-LogPath")
-    .arg(&req.log_path);
+        if let Some(parent) = req.script_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(
+            &req.script_path,
+            build_macos_apply_script_content().as_bytes(),
+        )?;
+        let mut perms = fs::metadata(&req.script_path)?.permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&req.script_path, perms)?;
+
+        let nohup = if cfg!(target_os = "macos") {
+            "/usr/bin/nohup"
+        } else {
+            "nohup"
+        };
+        let mut cmd = Command::new(nohup);
+        cmd.arg("/bin/sh")
+            .arg(&req.script_path)
+            .arg(req.target_pid.to_string())
+            .arg(req.install_kind.as_str())
+            .arg(&req.payload_path)
+            .arg(&req.app_dir)
+            .arg(&req.exe_path)
+            .arg(&req.log_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        cmd.spawn().map_err(|e| {
+            UpdaterError::Io(std::io::Error::new(
+                e.kind(),
+                format!("无法启动 macOS 更新安装程序：{e}"),
+            ))
+        })?;
+
+        Ok(())
+    }
+}
+
+fn spawn_windows_apply_update(req: &ApplyRequest) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        let _ = req;
+        Err(UpdaterError::UnsupportedInstallKind(
+            "当前操作系统不支持执行 Windows PowerShell 更新脚本。".to_owned(),
+        ))
+    }
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+
+        if let Some(parent) = req.script_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+        script_bytes.extend_from_slice(build_apply_script_content().as_bytes());
+        fs::write(&req.script_path, &script_bytes)?;
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&req.script_path)
+        .args(["-TargetPid", &req.target_pid.to_string()])
+        .args(["-InstallKind", req.install_kind.as_str()])
+        .arg("-PayloadPath")
+        .arg(&req.payload_path)
+        .arg("-AppDir")
+        .arg(&req.app_dir)
+        .arg("-ExePath")
+        .arg(&req.exe_path)
+        .arg("-LogPath")
+        .arg(&req.log_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+
+        cmd.spawn().map_err(|e| {
+            UpdaterError::Io(std::io::Error::new(
+                e.kind(),
+                format!("无法启动更新安装程序：{e}"),
+            ))
+        })?;
+
+        Ok(())
     }
-
-    cmd.spawn().map_err(|e| {
-        UpdaterError::Io(std::io::Error::new(
-            e.kind(),
-            format!("无法启动更新安装程序：{e}"),
-        ))
-    })?;
-
-    Ok(())
 }
 
 #[cfg(all(test, windows))]
@@ -343,5 +543,113 @@ mod tests {
         );
         assert!(!app_dir.join(".update-backup").exists());
         assert!(!staging.exists());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use super::build_macos_apply_script_content;
+    use crate::macos_bundle::REQUIRED_APP_BUNDLE_FILES;
+    use crate::test_tempdir;
+
+    #[test]
+    fn macos_script_passes_sh_syntax_check() {
+        let tmp = test_tempdir();
+        let script = tmp.path().join("apply.sh");
+        fs::write(&script, build_macos_apply_script_content().as_bytes()).unwrap();
+        let output = Command::new("/bin/sh")
+            .args(["-n"])
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "sh -n parse error: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn macos_apply_script_replaces_bundle_and_rolls_back_on_swap_failure() {
+        let tmp = test_tempdir();
+        let script = tmp.path().join("apply.sh");
+        fs::write(&script, build_macos_apply_script_content().as_bytes()).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let install_parent = tmp.path().join("apps");
+        let target_app = install_parent.join("inflow.app");
+        let staging_dir = tmp.path().join("updates/staging");
+        let staged_app = staging_dir.join("inflow.app");
+        let log_path = tmp.path().join("updates/updater.log");
+        fs::create_dir_all(&install_parent).unwrap();
+
+        for rel in REQUIRED_APP_BUNDLE_FILES {
+            let old_p = target_app.join(rel);
+            fs::create_dir_all(old_p.parent().unwrap()).unwrap();
+            fs::write(&old_p, format!("old-{rel}")).unwrap();
+
+            let new_p = staged_app.join(rel);
+            fs::create_dir_all(new_p.parent().unwrap()).unwrap();
+            fs::write(&new_p, format!("new-{rel}")).unwrap();
+        }
+        fs::write(target_app.join("Contents/old-only.txt"), "legacy").unwrap();
+
+        // 1. Simulated swap failure must roll back cleanly to old bundle.
+        let status = Command::new("/bin/sh")
+            .env("INFLOW_UPDATER_TEST_FAIL_SWAP", "1")
+            .arg(&script)
+            .args(["0", "macos_app"])
+            .arg(&staged_app)
+            .arg(&target_app)
+            .arg(&target_app)
+            .arg(&log_path)
+            .arg("--skip-launch")
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert_eq!(
+            fs::read_to_string(target_app.join("Contents/Info.plist")).unwrap(),
+            "old-Contents/Info.plist"
+        );
+        assert!(target_app.join("Contents/old-only.txt").is_file());
+        assert!(staged_app.is_dir());
+
+        // 2. Clean swap succeeds, removes obsolete files and staging dir, and leaves no backup behind.
+        let status = Command::new("/bin/sh")
+            .arg(&script)
+            .args(["0", "macos_app"])
+            .arg(&staged_app)
+            .arg(&target_app)
+            .arg(&target_app)
+            .arg(&log_path)
+            .arg("--skip-launch")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for rel in REQUIRED_APP_BUNDLE_FILES {
+            assert_eq!(
+                fs::read_to_string(target_app.join(rel)).unwrap(),
+                format!("new-{rel}")
+            );
+        }
+        assert!(!target_app.join("Contents/old-only.txt").exists());
+        assert!(!staged_app.exists());
+        assert!(!staging_dir.exists());
+        let leftover_backups: Vec<_> = fs::read_dir(&install_parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".inflow-update-")
+            })
+            .collect();
+        assert!(leftover_backups.is_empty());
     }
 }

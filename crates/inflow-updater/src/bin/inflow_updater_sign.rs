@@ -11,7 +11,7 @@ use inflow_updater::manifest::{
     AssetEntry, PlatformAssets, UpdateChannel, UpdateManifest, MANIFEST_SCHEMA_VERSION,
 };
 use inflow_updater::semver::SemVer;
-use inflow_updater::PLATFORM_WINDOWS_X64;
+use inflow_updater::{PLATFORM_MACOS_ARM64, PLATFORM_WINDOWS_X64};
 use sha2::{Digest, Sha256};
 
 fn main() {
@@ -127,10 +127,11 @@ fn cmd_build_manifest(args: &[String]) {
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|md| extract_changelog_section(&md, &version));
     let notes = changelog_notes.unwrap_or_else(|| {
-        format!("信息流 · inflow {tag}（Windows x64）\n\n包含当前渠道构建的安装包与更新清单。")
+        format!("信息流 · inflow {tag}\n\n包含当前渠道构建的安装包与更新清单。")
     });
 
-    let nsis = flag_value(args, "--nsis")
+    let nsis = flag_value(args, "--windows-nsis")
+        .or_else(|| flag_value(args, "--nsis"))
         .filter(|s| !s.trim().is_empty())
         .map(|p| hash_asset(Path::new(&p), &repo, &tag))
         .transpose()
@@ -138,7 +139,8 @@ fn cmd_build_manifest(args: &[String]) {
             eprintln!("NSIS asset error: {e}");
             process::exit(1);
         });
-    let msi = flag_value(args, "--msi")
+    let msi = flag_value(args, "--windows-msi")
+        .or_else(|| flag_value(args, "--msi"))
         .filter(|s| !s.trim().is_empty())
         .map(|p| hash_asset(Path::new(&p), &repo, &tag))
         .transpose()
@@ -146,7 +148,8 @@ fn cmd_build_manifest(args: &[String]) {
             eprintln!("MSI asset error: {e}");
             process::exit(1);
         });
-    let portable = flag_value(args, "--portable")
+    let portable = flag_value(args, "--windows-portable")
+        .or_else(|| flag_value(args, "--portable"))
         .filter(|s| !s.trim().is_empty())
         .map(|p| hash_asset(Path::new(&p), &repo, &tag))
         .transpose()
@@ -154,16 +157,49 @@ fn cmd_build_manifest(args: &[String]) {
             eprintln!("Portable asset error: {e}");
             process::exit(1);
         });
+    let app_tar_gz = flag_value(args, "--macos-arm64-app")
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| hash_asset(Path::new(&p), &repo, &tag))
+        .transpose()
+        .unwrap_or_else(|e| {
+            eprintln!("macOS app bundle archive error: {e}");
+            process::exit(1);
+        });
+    let dmg = flag_value(args, "--macos-arm64-dmg")
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| hash_asset(Path::new(&p), &repo, &tag))
+        .transpose()
+        .unwrap_or_else(|e| {
+            eprintln!("macOS DMG asset error: {e}");
+            process::exit(1);
+        });
 
     let mut platforms = BTreeMap::new();
-    platforms.insert(
-        PLATFORM_WINDOWS_X64.to_owned(),
-        PlatformAssets {
-            nsis,
-            msi,
-            portable,
-        },
-    );
+    let windows_assets = PlatformAssets {
+        nsis,
+        msi,
+        portable,
+        ..Default::default()
+    };
+    if !windows_assets.is_empty() {
+        platforms.insert(PLATFORM_WINDOWS_X64.to_owned(), windows_assets);
+    }
+
+    let macos_assets = PlatformAssets {
+        app_tar_gz,
+        dmg,
+        ..Default::default()
+    };
+    if !macos_assets.is_empty() {
+        platforms.insert(PLATFORM_MACOS_ARM64.to_owned(), macos_assets);
+    }
+
+    if platforms.is_empty() {
+        eprintln!(
+            "At least one asset must be provided (--windows-nsis/--nsis, --windows-msi/--msi, --windows-portable/--portable, --macos-arm64-app, --macos-arm64-dmg)"
+        );
+        process::exit(2);
+    }
 
     let manifest = UpdateManifest {
         schema_version: MANIFEST_SCHEMA_VERSION,

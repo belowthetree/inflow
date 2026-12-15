@@ -25,13 +25,14 @@ impl UpdateChannel {
     }
 }
 
-/// Detected Windows installation packaging flavor.
+/// Detected installation packaging flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum InstallKind {
     Nsis,
     Msi,
     Portable,
+    MacosApp,
     Dev,
 }
 
@@ -41,6 +42,7 @@ impl InstallKind {
             Self::Nsis => "nsis",
             Self::Msi => "msi",
             Self::Portable => "portable",
+            Self::MacosApp => "macos_app",
             Self::Dev => "dev",
         }
     }
@@ -56,13 +58,30 @@ pub struct AssetEntry {
     pub sha256: String,
 }
 
-/// Platform-specific assets for Windows x64 (`nsis`, `msi`, `portable`).
+/// Platform-specific downloadable assets (`nsis`/`msi`/`portable` on Windows, `appTarGz`/`dmg` on macOS).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformAssets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsis: Option<AssetEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msi: Option<AssetEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable: Option<AssetEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_tar_gz: Option<AssetEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dmg: Option<AssetEntry>,
+}
+
+impl PlatformAssets {
+    pub fn is_empty(&self) -> bool {
+        self.nsis.is_none()
+            && self.msi.is_none()
+            && self.portable.is_none()
+            && self.app_tar_gz.is_none()
+            && self.dmg.is_none()
+    }
 }
 
 /// Signed `update-manifest.json` structure produced by CI and verified by clients.
@@ -111,9 +130,15 @@ impl UpdateManifest {
             if platform_key.trim().is_empty() {
                 return Err(UpdaterError::InvalidManifest("存在空平台键名".to_owned()));
             }
-            for asset in [&assets.nsis, &assets.msi, &assets.portable]
-                .into_iter()
-                .flatten()
+            for asset in [
+                &assets.nsis,
+                &assets.msi,
+                &assets.portable,
+                &assets.app_tar_gz,
+                &assets.dmg,
+            ]
+            .into_iter()
+            .flatten()
             {
                 validate_asset(asset, &expected_download_prefix)?;
             }
@@ -129,6 +154,7 @@ impl UpdateManifest {
             InstallKind::Nsis => plat.nsis.as_ref(),
             InstallKind::Msi => plat.msi.as_ref(),
             InstallKind::Portable => plat.portable.as_ref(),
+            InstallKind::MacosApp => plat.app_tar_gz.as_ref(),
             InstallKind::Dev => None,
         }
     }
@@ -285,6 +311,25 @@ mod tests {
                     size: 2048,
                     sha256: "b".repeat(64),
                 }),
+                ..Default::default()
+            },
+        );
+        platforms.insert(
+            "macos-aarch64".to_owned(),
+            PlatformAssets {
+                app_tar_gz: Some(AssetEntry {
+                    file_name: "inflow_0.1.6_aarch64.app.tar.gz".to_owned(),
+                    url: "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_aarch64.app.tar.gz".to_owned(),
+                    size: 3072,
+                    sha256: "c".repeat(64),
+                }),
+                dmg: Some(AssetEntry {
+                    file_name: "inflow_0.1.6_aarch64.dmg".to_owned(),
+                    url: "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_aarch64.dmg".to_owned(),
+                    size: 4096,
+                    sha256: "d".repeat(64),
+                }),
+                ..Default::default()
             },
         );
         UpdateManifest {
@@ -312,6 +357,59 @@ mod tests {
             .is_none());
         assert!(m
             .asset_for_install_kind("windows-x86_64", InstallKind::Dev)
+            .is_none());
+        assert_eq!(
+            m.asset_for_install_kind("macos-aarch64", InstallKind::MacosApp)
+                .map(|a| a.file_name.as_str()),
+            Some("inflow_0.1.6_aarch64.app.tar.gz")
+        );
+        assert!(m
+            .asset_for_install_kind("macos-aarch64", InstallKind::Nsis)
+            .is_none());
+        assert_eq!(
+            serde_json::to_string(&InstallKind::MacosApp).unwrap(),
+            "\"macos_app\""
+        );
+        assert_eq!(
+            serde_json::to_string(&InstallKind::Portable).unwrap(),
+            "\"portable\""
+        );
+
+        let serialized = serde_json::to_value(&m).unwrap();
+        assert!(serialized["platforms"]["windows-x86_64"]
+            .get("appTarGz")
+            .is_none());
+        assert!(serialized["platforms"]["macos-aarch64"]
+            .get("nsis")
+            .is_none());
+
+        // Backward compatibility: older manifests only declare windows-x86_64 { nsis, msi, portable }.
+        let legacy_json = r#"{
+            "schemaVersion": 1,
+            "version": "0.1.6",
+            "tag": "v0.1.6",
+            "channel": "stable",
+            "publishedAt": "2026-12-15T00:00:00Z",
+            "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.6",
+            "notes": "legacy",
+            "platforms": {
+                "windows-x86_64": {
+                    "nsis": {
+                        "fileName": "inflow_0.1.6_x64-setup.exe",
+                        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64-setup.exe",
+                        "size": 1024,
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                }
+            }
+        }"#;
+        let legacy: UpdateManifest = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.validate("belowthetree/inflow").is_ok());
+        assert!(legacy
+            .asset_for_install_kind("windows-x86_64", InstallKind::Nsis)
+            .is_some());
+        assert!(legacy
+            .asset_for_install_kind("macos-aarch64", InstallKind::MacosApp)
             .is_none());
     }
 

@@ -14,12 +14,13 @@ use inflow_updater::client::{
 use inflow_updater::crypto::BUILTIN_PUBLIC_KEYS;
 use inflow_updater::error::UpdaterError;
 use inflow_updater::launcher::{spawn_apply_update, ApplyRequest};
+use inflow_updater::macos_bundle::stage_macos_app_archive;
 use inflow_updater::manifest::{
     validate_mirror_prefix, AssetEntry, InstallKind, UpdateChannel, UpdateManifest,
 };
 use inflow_updater::portable::stage_portable_zip;
 use inflow_updater::semver::SemVer;
-use inflow_updater::{DEFAULT_REPO, PLATFORM_WINDOWS_X64};
+use inflow_updater::{current_platform_key, DEFAULT_REPO};
 use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -192,6 +193,7 @@ pub(crate) struct UpdateManager {
     updates_dir: PathBuf,
     current_version: String,
     install_kind: InstallKind,
+    exe_path: Option<PathBuf>,
     endpoints: UpdaterEndpoints,
     state: Arc<Mutex<RuntimeState>>,
     cancel_flag: Arc<AtomicBool>,
@@ -229,6 +231,7 @@ impl UpdateManager {
             updates_dir,
             current_version,
             install_kind,
+            exe_path,
             endpoints: UpdaterEndpoints::for_repo(DEFAULT_REPO),
             state: Arc::new(Mutex::new(RuntimeState {
                 config,
@@ -318,7 +321,11 @@ impl UpdateManager {
             guard.config.mirror_prefix = mirror;
         }
 
-        if channel_changed && !matches!(guard.state, UpdateState::Downloading | UpdateState::Installing)
+        if channel_changed
+            && !matches!(
+                guard.state,
+                UpdateState::Downloading | UpdateState::Installing
+            )
         {
             guard.state = UpdateState::Idle;
             guard.manifest = None;
@@ -391,18 +398,18 @@ impl UpdateManager {
                 guard.config.last_checked_at = Some(now_iso);
                 let _ = save_config(&self.config_path, &guard.config);
 
-                let (release_info, asset_opt) =
-                    build_release_info(&manifest, self.install_kind);
+                let (release_info, asset_opt) = build_release_info(
+                    &manifest,
+                    current_platform_key(),
+                    self.install_kind,
+                    self.exe_path.as_deref(),
+                );
                 guard.manifest = Some(manifest);
                 guard.selected_asset = asset_opt;
                 guard.release = Some(release_info);
                 guard.staged_payload = None;
                 guard.downloaded_bytes = 0;
-                guard.total_bytes = guard
-                    .selected_asset
-                    .as_ref()
-                    .map(|a| a.size)
-                    .unwrap_or(0);
+                guard.total_bytes = guard.selected_asset.as_ref().map(|a| a.size).unwrap_or(0);
                 guard.state = UpdateState::Available;
                 guard.error_message = None;
             }
@@ -451,7 +458,10 @@ impl UpdateManager {
     pub(crate) fn start_download(&self) -> Result<UpdateStatusView, IwError> {
         let (asset, version, mirror_prefix, download_gen) = {
             let mut guard = self.state.lock().expect("updater mutex poisoned");
-            if matches!(guard.state, UpdateState::Downloading | UpdateState::Verifying) {
+            if matches!(
+                guard.state,
+                UpdateState::Downloading | UpdateState::Verifying
+            ) {
                 return Ok(Self::project_status(
                     &self.current_version,
                     self.install_kind,
@@ -477,7 +487,9 @@ impl UpdateManager {
                 ));
             }
             let Some(asset) = guard.selected_asset.clone() else {
-                return Err(IwError::unsupported_operation("当前安装形态缺少匹配安装包。"));
+                return Err(IwError::unsupported_operation(
+                    "当前安装形态缺少匹配安装包。",
+                ));
             };
             let version = release.version.clone();
             let mirror = guard.config.mirror_prefix.clone();
@@ -533,13 +545,19 @@ impl UpdateManager {
                             guard.state = UpdateState::Verifying;
                         }
 
-                        let ready_payload = if install_kind == InstallKind::Portable {
-                            match stage_portable_zip(&dest_path, &staging_dir) {
-                                Ok(()) => Ok(staging_dir),
-                                Err(e) => Err(e),
+                        let ready_payload = match install_kind {
+                            InstallKind::Portable => {
+                                match stage_portable_zip(&dest_path, &staging_dir) {
+                                    Ok(()) => Ok(staging_dir),
+                                    Err(e) => Err(e),
+                                }
                             }
-                        } else {
-                            Ok(dest_path)
+                            InstallKind::MacosApp => {
+                                stage_macos_app_archive(&dest_path, &staging_dir)
+                            }
+                            InstallKind::Nsis | InstallKind::Msi | InstallKind::Dev => {
+                                Ok(dest_path)
+                            }
                         };
 
                         if let Ok(mut guard) = state_arc.lock() {
@@ -614,6 +632,24 @@ impl UpdateManager {
             ));
         }
 
+        let exe_path = std::env::current_exe()
+            .map_err(|e| IwError::internal(format!("无法获取当前程序路径：{e}")))?;
+
+        let (app_dir, relaunch_exe, script_name) = if self.install_kind == InstallKind::MacosApp {
+            if let Some(reason) = macos_app_update_block_reason(&exe_path) {
+                return Err(IwError::unsupported_operation(reason));
+            }
+            let bundle = detect_macos_app_bundle(&exe_path)
+                .ok_or_else(|| IwError::internal("无法定位当前运行的 .app 应用包目录。"))?;
+            (bundle.clone(), bundle, "apply-update.sh")
+        } else {
+            let dir = exe_path
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| IwError::internal("无法解析应用安装目录。"))?;
+            (dir, exe_path, "apply-update.ps1")
+        };
+
         let payload_path = {
             let mut guard = self.state.lock().expect("updater mutex poisoned");
             if guard.state != UpdateState::ReadyToInstall {
@@ -628,20 +664,13 @@ impl UpdateManager {
             payload
         };
 
-        let exe_path = std::env::current_exe()
-            .map_err(|e| IwError::internal(format!("无法获取当前程序路径：{e}")))?;
-        let app_dir = exe_path
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| IwError::internal("无法解析应用安装目录。"))?;
-
         let req = ApplyRequest {
             target_pid: std::process::id(),
             install_kind: self.install_kind,
             payload_path,
             app_dir,
-            exe_path,
-            script_path: self.updates_dir.join("apply-update.ps1"),
+            exe_path: relaunch_exe,
+            script_path: self.updates_dir.join(script_name),
             log_path: self.updates_dir.join("apply-update.log"),
         };
 
@@ -674,10 +703,12 @@ impl UpdateManager {
 
 fn build_release_info(
     manifest: &UpdateManifest,
+    platform: &str,
     install_kind: InstallKind,
+    exe_path: Option<&Path>,
 ) -> (UpdateReleaseInfo, Option<AssetEntry>) {
     let asset = manifest
-        .asset_for_install_kind(PLATFORM_WINDOWS_X64, install_kind)
+        .asset_for_install_kind(platform, install_kind)
         .cloned();
 
     let (can_install_in_app, unsupported_reason) = match install_kind {
@@ -693,6 +724,13 @@ fn build_release_info(
             false,
             Some("该版本尚未包含适配当前安装形态的安装包，请前往 GitHub 手动下载。".to_owned()),
         ),
+        InstallKind::MacosApp => {
+            if let Some(reason) = exe_path.and_then(macos_app_update_block_reason) {
+                (false, Some(reason))
+            } else {
+                (true, None)
+            }
+        }
         _ => (true, None),
     };
 
@@ -712,14 +750,64 @@ fn build_release_info(
     (release_info, asset)
 }
 
-/// Detect how `inflow-desktop.exe` is installed on Windows.
+/// Resolve `<bundle>.app` from `<bundle>.app/Contents/MacOS/<exe>`.
+pub(crate) fn detect_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    let bundle_name = bundle_dir.file_name()?.to_str()?;
+    if bundle_name.len() > 4 && bundle_name.ends_with(".app") {
+        Some(bundle_dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Return a localized refusal reason if running inside a read-only DMG mount or App Translocation sandbox.
+pub(crate) fn macos_app_update_block_reason(exe: &Path) -> Option<String> {
+    let normalized = exe.to_string_lossy().replace('\\', "/");
+    if normalized.starts_with("/Volumes/") {
+        return Some(
+            "当前应用正在从磁盘映像（DMG）运行，请先将 inflow.app 拖入「应用程序」文件夹后再应用更新，或前往 GitHub 手动下载。".to_owned(),
+        );
+    }
+    if normalized.contains("/AppTranslocation/") {
+        return Some(
+            "当前应用处于 macOS 安全隔离随机路径（App Translocation），请将 inflow.app 移动至「应用程序」文件夹后重新打开，或前往 GitHub 手动下载。".to_owned(),
+        );
+    }
+    None
+}
+
+/// Detect how the desktop binary is installed on the current OS.
 pub(crate) fn detect_install_kind(exe_path: Option<&Path>, is_debug: bool) -> InstallKind {
+    detect_install_kind_for_target(exe_path, is_debug, cfg!(target_os = "macos"))
+}
+
+fn detect_install_kind_for_target(
+    exe_path: Option<&Path>,
+    is_debug: bool,
+    is_macos: bool,
+) -> InstallKind {
     if is_debug {
         return InstallKind::Dev;
     }
     let Some(exe) = exe_path else {
         return InstallKind::Dev;
     };
+    if is_macos {
+        return if detect_macos_app_bundle(exe).is_some() {
+            InstallKind::MacosApp
+        } else {
+            InstallKind::Dev
+        };
+    }
     let Some(dir) = exe.parent() else {
         return InstallKind::Dev;
     };
@@ -756,8 +844,8 @@ pub(crate) fn save_config(path: &Path, config: &UpdaterConfig) -> Result<(), Str
             fs::create_dir_all(parent).map_err(|e| format!("无法创建更新配置目录：{e}"))?;
         }
     }
-    let serialized = serde_json::to_string_pretty(config)
-        .map_err(|e| format!("无法序列化更新配置：{e}"))?;
+    let serialized =
+        serde_json::to_string_pretty(config).map_err(|e| format!("无法序列化更新配置：{e}"))?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -798,14 +886,15 @@ pub(crate) fn cleanup_old_update_caches(updates_dir: &Path, current_version: &st
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use inflow_updater::client::{is_within_interval_hours, now_utc_rfc3339};
-    use inflow_updater::manifest::{InstallKind, UpdateChannel};
+    use inflow_updater::manifest::{InstallKind, UpdateChannel, UpdateManifest};
 
     use super::{
-        cleanup_old_update_caches, detect_install_kind, load_config, save_config, UpdaterConfig,
-        NSIS_UNINSTALLER_FILE, PORTABLE_LEGACY_README, PORTABLE_MARKER_FILE,
+        build_release_info, cleanup_old_update_caches, detect_install_kind,
+        detect_install_kind_for_target, detect_macos_app_bundle, load_config, save_config,
+        UpdaterConfig, NSIS_UNINSTALLER_FILE, PORTABLE_LEGACY_README, PORTABLE_MARKER_FILE,
     };
 
     fn test_scratch(name: &str) -> PathBuf {
@@ -819,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_all_four_install_kinds() {
+    fn detects_all_install_kinds_across_windows_and_macos() {
         let root = test_scratch("install-kinds");
 
         // Dev build always returns Dev regardless of markers.
@@ -828,6 +917,14 @@ mod tests {
         let dev_exe = dev_dir.join("inflow-desktop.exe");
         fs::write(&dev_exe, b"exe").unwrap();
         assert_eq!(detect_install_kind(Some(&dev_exe), true), InstallKind::Dev);
+        assert_eq!(
+            detect_install_kind_for_target(Some(&dev_exe), true, false),
+            InstallKind::Dev
+        );
+        assert_eq!(
+            detect_install_kind_for_target(Some(&dev_exe), true, true),
+            InstallKind::Dev
+        );
 
         // `.portable` marker beats `uninstall.exe`.
         let port_dir = root.join("portable");
@@ -836,7 +933,7 @@ mod tests {
         fs::write(&port_exe, b"exe").unwrap();
         fs::write(port_dir.join(PORTABLE_MARKER_FILE), b"1").unwrap();
         assert_eq!(
-            detect_install_kind(Some(&port_exe), false),
+            detect_install_kind_for_target(Some(&port_exe), false, false),
             InstallKind::Portable
         );
 
@@ -847,7 +944,7 @@ mod tests {
         fs::write(&nsis_exe, b"exe").unwrap();
         fs::write(nsis_dir.join(NSIS_UNINSTALLER_FILE), b"uninst").unwrap();
         assert_eq!(
-            detect_install_kind(Some(&nsis_exe), false),
+            detect_install_kind_for_target(Some(&nsis_exe), false, false),
             InstallKind::Nsis
         );
 
@@ -858,7 +955,7 @@ mod tests {
         fs::write(&legacy_exe, b"exe").unwrap();
         fs::write(legacy_dir.join(PORTABLE_LEGACY_README), b"readme").unwrap();
         assert_eq!(
-            detect_install_kind(Some(&legacy_exe), false),
+            detect_install_kind_for_target(Some(&legacy_exe), false, false),
             InstallKind::Portable
         );
 
@@ -867,9 +964,101 @@ mod tests {
         fs::create_dir_all(&msi_dir).unwrap();
         let msi_exe = msi_dir.join("inflow-desktop.exe");
         fs::write(&msi_exe, b"exe").unwrap();
-        assert_eq!(detect_install_kind(Some(&msi_exe), false), InstallKind::Msi);
+        assert_eq!(
+            detect_install_kind_for_target(Some(&msi_exe), false, false),
+            InstallKind::Msi
+        );
+
+        // macOS `.app/Contents/MacOS/inflow-desktop` resolves to `MacosApp`, bare binary -> `Dev`.
+        let mac_app_exe = Path::new("/Applications/inflow.app/Contents/MacOS/inflow-desktop");
+        assert_eq!(
+            detect_macos_app_bundle(mac_app_exe),
+            Some(PathBuf::from("/Applications/inflow.app"))
+        );
+        assert_eq!(
+            detect_install_kind_for_target(Some(mac_app_exe), false, true),
+            InstallKind::MacosApp
+        );
+        let mac_bare = Path::new("/usr/local/bin/inflow-desktop");
+        assert_eq!(detect_macos_app_bundle(mac_bare), None);
+        assert_eq!(
+            detect_install_kind_for_target(Some(mac_bare), false, true),
+            InstallKind::Dev
+        );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builds_macos_release_info_and_blocks_dmg_or_translocation() {
+        use inflow_updater::manifest::{AssetEntry, PlatformAssets, MANIFEST_SCHEMA_VERSION};
+        use inflow_updater::PLATFORM_MACOS_ARM64;
+        use std::collections::BTreeMap;
+
+        let mut platforms = BTreeMap::new();
+        platforms.insert(
+            PLATFORM_MACOS_ARM64.to_owned(),
+            PlatformAssets {
+                app_tar_gz: Some(AssetEntry {
+                    file_name: "inflow_0.2.0_aarch64.app.tar.gz".to_owned(),
+                    url: "https://github.com/belowthetree/inflow/releases/download/v0.2.0/inflow_0.2.0_aarch64.app.tar.gz".to_owned(),
+                    size: 1024,
+                    sha256: "a".repeat(64),
+                }),
+                ..Default::default()
+            },
+        );
+        let manifest = UpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            version: "0.2.0".to_owned(),
+            tag: "v0.2.0".to_owned(),
+            channel: UpdateChannel::Stable,
+            published_at: "2026-12-15T00:00:00Z".to_owned(),
+            release_url: "https://github.com/belowthetree/inflow/releases/tag/v0.2.0".to_owned(),
+            notes: "macOS update".to_owned(),
+            platforms,
+        };
+
+        let normal_exe = Path::new("/Applications/inflow.app/Contents/MacOS/inflow-desktop");
+        let (ok_info, ok_asset) = build_release_info(
+            &manifest,
+            PLATFORM_MACOS_ARM64,
+            InstallKind::MacosApp,
+            Some(normal_exe),
+        );
+        assert!(ok_asset.is_some());
+        assert!(ok_info.can_install_in_app);
+        assert!(ok_info.unsupported_reason.is_none());
+
+        let dmg_exe = Path::new("/Volumes/inflow/inflow.app/Contents/MacOS/inflow-desktop");
+        let (dmg_info, _) = build_release_info(
+            &manifest,
+            PLATFORM_MACOS_ARM64,
+            InstallKind::MacosApp,
+            Some(dmg_exe),
+        );
+        assert!(!dmg_info.can_install_in_app);
+        assert!(dmg_info
+            .unsupported_reason
+            .as_deref()
+            .unwrap()
+            .contains("DMG"));
+
+        let translocated_exe = Path::new(
+            "/private/var/folders/xx/yy/T/AppTranslocation/1234/d/inflow.app/Contents/MacOS/inflow-desktop",
+        );
+        let (trans_info, _) = build_release_info(
+            &manifest,
+            PLATFORM_MACOS_ARM64,
+            InstallKind::MacosApp,
+            Some(translocated_exe),
+        );
+        assert!(!trans_info.can_install_in_app);
+        assert!(trans_info
+            .unsupported_reason
+            .as_deref()
+            .unwrap()
+            .contains("App Translocation"));
     }
 
     #[test]

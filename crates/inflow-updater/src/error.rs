@@ -33,6 +33,9 @@ pub enum UpdaterError {
     #[error("便携包校验或解压失败：{0}")]
     PortableArchiveInvalid(String),
 
+    #[error("macOS 应用包校验或解压失败：{0}")]
+    MacosBundleInvalid(String),
+
     #[error("当前安装形态不支持应用内更新：{0}")]
     UnsupportedInstallKind(String),
 

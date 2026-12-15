@@ -2,7 +2,7 @@
 name = "inflow-updater"
 version.workspace = true
 edition.workspace = true
-description = "GitHub release updater engine, Ed25519 manifest signing, and Windows apply helpers"
+description = "GitHub release updater engine, Ed25519 manifest signing, and multi-platform apply helpers"
 
 [dependencies]
 base64.workspace = true

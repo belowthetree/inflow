@@ -727,6 +727,7 @@ mod tests {
                 }),
                 msi: None,
                 portable: None,
+                ..Default::default()
             },
         );
         UpdateManifest {

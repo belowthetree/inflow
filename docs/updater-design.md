@@ -1,6 +1,6 @@
 # 信息流 · inflow 应用自动更新设计方案
 
-> 状态：已定稿并进入实施（2026-12-14）
+> 状态：已落地双平台自动更新（Windows x64 + macOS Apple Silicon arm64，2026-12-15）
 > 仓库源：`belowthetree/inflow`（纯 GitHub 分发，零自建服务端）
 
 ---
@@ -9,7 +9,7 @@
 
 1. **技术路线（路线 A — 自研轻量 Rust 更新引擎）**：
    - 不引入 `tauri-plugin-updater` 及其外围插件/权限树，直接基于工作区已有依赖（`reqwest`、`rustls`、`ring`、`sha2`、`zip`、`base64`、`serde`、`chrono`）实现轻量工作区 crate `crates/inflow-updater`。
-   - 原生覆盖 Windows x64 全部三种发行形态：**NSIS 安装版**、**MSI 安装版**、**免安装便携版（ZIP）**，并在开发态（`Dev`）降级为仅检查与外链。
+   - 原生覆盖 Windows x64 全部三种发行形态（**NSIS 安装版**、**MSI 安装版**、**免安装便携版 ZIP**）以及 macOS Apple Silicon `arm64`（**`inflow.app` `.app.tar.gz` 应用内替换升级** + `.dmg` 首次分发磁盘映像），并在开发态（`Dev`）或 macOS 只读 DMG 挂载/安全隔离路径降级为仅检查与外链。
    - 与桌面端已有单实例锁（`jobs.worker`）及「关闭主窗口默认隐藏托盘」生命周期协同，重启安装前主动释放核心锁与子进程。
 2. **一步到位安全链（Ed25519 + SHA-256）**：
    - 离线生成 Ed25519 密钥对，私钥仅存于 GitHub Actions Secret `INFLOW_UPDATER_SIGNING_KEY`；公钥数组（`BUILTIN_PUBLIC_KEYS`）编入客户端，预留多公钥同时生效能力以便未来密钥轮换。
@@ -76,10 +76,26 @@
         "size": 123456789,
         "sha256": "<64 lowercase hex>"
       }
+    },
+    "macos-aarch64": {
+      "appTarGz": {
+        "fileName": "inflow_0.1.7_aarch64.app.tar.gz",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_aarch64.app.tar.gz",
+        "size": 123456789,
+        "sha256": "<64 lowercase hex>"
+      },
+      "dmg": {
+        "fileName": "inflow_0.1.7_aarch64.dmg",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_aarch64.dmg",
+        "size": 123456789,
+        "sha256": "<64 lowercase hex>"
+      }
     }
   }
 }
 ```
+
+- 字段兼容：`PlatformAssets` 的五个平台包字段均使用 `#[serde(default, skip_serializing_if = "Option::is_none")]`，`InstallKind` 使用 `#[serde(rename_all = "snake_case")]`（Windows 枚举值 `nsis` / `msi` / `portable` / `dev` 保持不变，新增 `macos_app` 对应 `macos-aarch64.appTarGz`），确保已发布旧版客户端平滑反序列化多平台清单。
 
 ### 3.2 校验不变量
 
@@ -101,10 +117,11 @@
   - `changelog.rs`：`CHANGELOG.md` 指定版本章节抽取。
   - `client.rs`：显式安装 `rustls::crypto::ring::default_provider()`、双渠道检查（含 `ETag` 兜底）与 `Range` 断点续传下载器。
   - `portable.rs`：ZIP 防 Zip-Slip 解压到 staging 目录并核验 `inflow-desktop.exe`、`inflow.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 五文件齐全。
-  - `launcher.rs`：写出脱离子进程的更新引导脚本（PowerShell），以 `CREATE_NO_WINDOW | DETACHED_PROCESS` 启动。
-  - `src/bin/inflow_updater_sign.rs`：离线密钥生成（`keygen`）、清单构造签名（`build-manifest`）、验签（`verify`）与版本比较（`compare-semver`）。
+  - `macos_bundle.rs`：通过 `/usr/bin/tar -tzf` 与 `-xzf` 安全解包 `.app.tar.gz` 到 `staging/inflow.app`，逐条拦截绝对路径、`..` 穿越与 `inflow.app` 之外条目，递归检查无逃逸符号链接，并校验 `Contents/Info.plist`、`Contents/MacOS/{inflow-desktop,inflow}`（及可执行权限位）、`Contents/Resources/libpdfium.dylib`（与可选 `whisper-cli`）完备性。
+  - `launcher.rs`：按 `InstallKind` 写出脱离式更新引导脚本——Windows 为 UTF-8 with BOM PowerShell（`CREATE_NO_WINDOW | DETACHED_PROCESS`），macOS 为 POSIX `/bin/sh`（通过 `/usr/bin/nohup` 脱离标准 I/O 启动）。
+  - `src/bin/inflow_updater_sign.rs`：离线密钥生成（`keygen`）、多平台清单构造签名（`build-manifest`，支持 `--windows-nsis`/`--nsis`、`--windows-msi`/`--msi`、`--windows-portable`/`--portable`、`--macos-arm64-app`、`--macos-arm64-dmg`）、验签（`verify`）与版本比较（`compare-semver`）；配合四作业扇出/扇入发布流水线（`check` → 并行 `build-windows-x64` + `build-macos-arm64` → `publish` 合并签发单份 `update-manifest.json` 与 `.sig`）。
 - **桌面壳适配层**：
-  - `desktop/src-tauri/src/updater.rs`：读写 `<app_config_dir>/updater.json`、识别本机安装形态（`Dev` / `Portable`（优先检测 `.portable` 标记，兼容无标记历史便携包 `README.txt`）/ `Nsis`（检测 `uninstall.exe`）/ `Msi`）、维护更新状态机与下载缓存目录（`<app_local_data_dir>/updates`，启动时异步清理旧版本缓存）。
+  - `desktop/src-tauri/src/updater.rs`：读写 `<app_config_dir>/updater.json`、通过 `current_platform_key()` 匹配当前平台资产、识别本机安装形态（Windows：`Dev` / `Portable`（`.portable` 或历史 `README.txt`） / `Nsis`（`uninstall.exe`） / `Msi`；macOS：`<bundle>.app/Contents/MacOS/<exe>` 识别为 `MacosApp`（`macos_app`），散落命令行二进制视为 `Dev`，并对 `/Volumes/` DMG 挂载运行及 `/AppTranslocation/` 安全隔离路径拦截应用内自升级改为引导手动搬入「应用程序」或 GitHub 下载）、维护更新状态机与下载缓存目录（`<app_local_data_dir>/updates`，启动时异步清理旧版本缓存）。
   - `desktop/src-tauri/src/commands/updater.rs`：暴露 8 个纯壳层 IPC 命令：
     - `get_update_settings` / `update_update_settings`
     - `get_update_status`
@@ -116,18 +133,19 @@
 ### 4.2 优雅退出与安装接管
 
 1. 前端在发现有正在运行的 Agent 会话时先弹确认提示，用户确认「立即重启并更新」后调用 `install_update_and_restart`。
-2. `UpdateManager` 调用 `inflow_updater::launcher::spawn_apply_update` 启动隐藏的 PowerShell 引导脚本（轮询等待当前 `inflow-desktop.exe` PID 退出，最长 30 秒），随后设置 `ExitState::mark_quitting()` 并调用 `app.exit(0)`，走标准 `RunEvent::Exit` 链取消 Agent、停止 Worker 并释放 `jobs.worker` 锁。
+2. `UpdateManager` 调用 `inflow_updater::launcher::spawn_apply_update` 启动隐藏的跨平台引导脚本（Windows PowerShell / macOS `/bin/sh`，轮询等待当前主进程 PID 退出，最长 30 秒），随后设置 `ExitState::mark_quitting()` 并调用 `app.exit(0)`，走标准 `RunEvent::Exit` 链取消 Agent、停止 Worker 并释放 `jobs.worker` 锁。
 3. 引导脚本确认进程完全退出后执行：
-   - **NSIS**：静默运行 `inflow_<ver>_x64-setup.exe /S`（当前配置为 `currentUser`，无 UAC 弹窗）并拉起新版主程序。
-   - **MSI**：运行 `msiexec.exe /i "<msi>" /qb` 升级并拉起新版主程序。
-   - **Portable**：将已验证的 5 个受管文件及 `README.txt`、`.portable` 从 staging 目录原子替换到安装目录（先备份至 `.update-backup`，失败自动回滚；不触碰数据目录及用户自定义文件），清理备份后拉起新版。
+   - **Windows NSIS**：静默运行 `inflow_<ver>_x64-setup.exe /S`（当前配置为 `currentUser`，无 UAC 弹窗）并拉起新版主程序。
+   - **Windows MSI**：运行 `msiexec.exe /i "<msi>" /qb` 升级并拉起新版主程序。
+   - **Windows Portable**：将已验证的 5 个受管文件及 `README.txt`、`.portable` 从 staging 目录原子替换到安装目录（先备份至 `.update-backup`，失败自动回滚；不触碰数据目录及用户自定义文件），清理备份后拉起新版。
+   - **macOS App Bundle（`macos_app`）**：先在同卷父目录下通过 `/usr/bin/ditto` 复制暂存的 `inflow.app` 并执行 `xattr -dr com.apple.quarantine`，随后原子 `mv` 将旧 bundle 移至 `.inflow-update-backup.$$` 再换入新包（换入失败自动回滚旧包）；清理备份与 staging 目录后通过 `/usr/bin/open -n` 拉起新版 `.app`。
 
 ---
 
 ## 5. 前端交互与设置集成
 
 1. **「设置 → 常规」新增「版本与更新」卡片**：
-   - 展示当前版本、安装形态标签（安装版 / 便携版 / 开发模式）与更新状态徽章。
+   - 展示当前版本、安装形态标签（安装版 / 便携版 / 应用包 / 开发模式）与更新状态徽章。
    - 提供「启动时自动检查更新」开关、「更新渠道」切换（`正式版` / `预发布版`，切换后即时检查），以及可折叠的「下载加速镜像」输入。
    - 发现可用更新后内联渲染 `CHANGELOG.md` 说明（预发布版带徽标），提供「立即检查更新」「下载更新」「取消下载」「立即重启并更新」「忽略此版本」「在 GitHub 查看」。
 2. **主窗口轻量提示（克制不打扰）**：
