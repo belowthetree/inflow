@@ -71,7 +71,7 @@ const SPLIT_MODES: Array<{ id: ResultSplitMode; label: string }> = [
   { id: "local", label: "全部本地结果" },
 ];
 
-/** 快速浏览三卡的线性图标（24×24 viewBox，描边风格，中性色块内使用）。 */
+/** 快速浏览三卡的线性图标（24×24 viewBox，细描边风格，无框放置）。 */
 const BROWSE_GLYPHS = {
   all: "M12 4l8 4.5-8 4.5-8-4.5zM4 13l8 4.5 8-4.5",
   categories:
@@ -86,7 +86,7 @@ function BrowseGlyph({ path }: { path: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.8}
+      strokeWidth={1.65}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

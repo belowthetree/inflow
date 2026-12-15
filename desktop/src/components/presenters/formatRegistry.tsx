@@ -54,10 +54,9 @@ export interface FormatPresenterMeta {
 }
 
 /**
- * 格式图标：实心色块 + 白色（或中性）描边图形（规范 §2.5）。
- * 颜色映射严格按规范 §2.5：PDF/密码=红，音频/表格=绿，图片/Markdown/文本=蓝；
- * 未列出的格式（视频/JSON/网页/文档/笔记）用中性块——彩色只出现在品牌标、
- * 格式图标、缩略图与状态点四处。
+ * 格式图标：中性平底块 + 克制低饱和彩色线性图形（规范 §2.5）。
+ * 色相映射：PDF/密码=红，音频/表格=绿，图片/Markdown/文件夹/3D=蓝；
+ * 未列出的格式（视频/JSON/网页/文档/笔记）用中性灰——彩色仅以细线点缀形式呈现。
  */
 export function PresenterIcon({
   meta,
@@ -72,7 +71,7 @@ export function PresenterIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.8}
+      strokeWidth={1.65}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

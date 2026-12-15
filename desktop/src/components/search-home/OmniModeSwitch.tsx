@@ -9,7 +9,7 @@ import type { OmniManualMode } from "../../lib/omniModeSettings";
 
 export interface OmniModeSwitchProps {
   mode: OmniManualMode;
-  /** 为 true 时（手动密码档或自动确认进入密码态）圆球使用加密红 `--c-red-ink`。 */
+  /** 为 true 时（手动密码档或自动确认进入密码态）滑块圆球使用低饱和加密红底 `--c-red-soft`。 */
   secretAccent?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -25,7 +25,7 @@ function ModeIcon({ mode }: { mode: OmniManualMode }) {
         height="14"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="1.7"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
@@ -43,7 +43,7 @@ function ModeIcon({ mode }: { mode: OmniManualMode }) {
         height="14"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="1.7"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
@@ -62,7 +62,7 @@ function ModeIcon({ mode }: { mode: OmniManualMode }) {
         height="14"
         fill="none"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.7"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
@@ -79,7 +79,7 @@ function ModeIcon({ mode }: { mode: OmniManualMode }) {
       height="13.5"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.9"
+      strokeWidth="1.7"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

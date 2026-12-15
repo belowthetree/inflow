@@ -26,40 +26,7 @@
   min-height: 0;
   overflow: hidden;
   position: relative;
-  /* 舞台底色：顶部径向提亮（规范 §6.1） */
-  background: radial-gradient(
-      1100px 560px at 50% -12%,
-      var(--bg-2),
-      transparent 72%
-    ),
-    var(--bg);
-}
-
-/* 背景层：三团柔光 + 40px 细网格（向边缘渐隐），不拦截指针 */
-.search-app-stage::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(560px 380px at 12% -6%, var(--orb-1), transparent 70%),
-    radial-gradient(640px 420px at 96% 12%, var(--orb-3), transparent 72%),
-    radial-gradient(520px 520px at 50% 116%, var(--orb-2), transparent 70%),
-    linear-gradient(var(--grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size:
-    auto,
-    auto,
-    auto,
-    40px 40px,
-    40px 40px;
-  -webkit-mask-image: radial-gradient(
-    120% 90% at 50% 30%,
-    #000 40%,
-    transparent 100%
-  );
-  mask-image: radial-gradient(120% 90% at 50% 30%, #000 40%, transparent 100%);
+  background: var(--bg);
 }
 
 /* 内容浮在背景层之上 */
@@ -77,32 +44,31 @@
   overflow: hidden;
 }
 
-/* 右上角深浅色模式切换按钮（不遮挡粘性搜索栏，窄屏收成图标按钮） */
+/* 右上角深浅色模式切换按钮（扁平无框，窄屏收成图标按钮） */
 .stage-theme-toggle {
   position: absolute;
   top: 14px;
   right: 18px;
   z-index: 25;
-  height: 34px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--glass);
-  backdrop-filter: blur(16px) saturate(140%);
-  color: var(--ink-soft);
+  border: 1px solid transparent;
+  background: transparent;
+  backdrop-filter: none;
+  color: var(--muted);
   font-size: 12.5px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  box-shadow: var(--shadow-1);
-  transition: background 150ms var(--ease), border-color 150ms var(--ease),
-    color 150ms var(--ease);
+  box-shadow: none;
+  transition: background 150ms var(--ease), color 150ms var(--ease);
 }
 
 .stage-theme-toggle:hover {
-  background: var(--panel);
-  border-color: var(--accent-line);
+  background: var(--panel-2);
+  border-color: transparent;
   color: var(--ink);
 }
 
@@ -115,7 +81,7 @@
   .stage-theme-toggle {
     top: 12px;
     right: 14px;
-    width: 34px;
+    width: 32px;
     padding: 0;
     justify-content: center;
   }

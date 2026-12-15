@@ -8,9 +8,8 @@
   min-height: 0;
   background: var(--rail);
   border-right: 1px solid var(--line);
-  backdrop-filter: blur(20px);
-  padding: 14px 12px 12px;
-  gap: 12px;
+  padding: 16px 14px 14px;
+  gap: 14px;
   overflow: hidden;
 }
 
@@ -55,17 +54,17 @@
   width: 30px;
   height: 30px;
   border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--panel-3);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink-soft);
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  transition: background 150ms var(--ease), border-color 150ms var(--ease);
+  transition: background 150ms var(--ease), color 150ms var(--ease);
 }
 
 .drawer-icon-btn:hover {
-  border-color: var(--accent-line);
+  border-color: transparent;
   color: var(--ink);
   background: var(--panel-2);
 }
@@ -78,30 +77,29 @@
 
 .new-search-button {
   width: 100%;
-  height: 40px;
-  border-radius: 12px;
-  border: 1px solid var(--accent-line);
-  background: var(--accent-soft);
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--panel-2);
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 550;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background 150ms var(--ease), transform 150ms var(--ease);
+  transition: background 150ms var(--ease);
 }
 
 .new-search-button:hover {
-  background: var(--accent-soft-2);
-  transform: translateY(-1px);
+  background: var(--panel-3);
 }
 
 .rail-icon-action {
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  border: 1px solid var(--accent-line);
-  background: var(--accent-soft);
+  border: 1px solid transparent;
+  background: var(--panel-2);
   color: var(--ink);
   font-size: 18px;
   font-weight: 600;
@@ -111,7 +109,7 @@
 }
 
 .rail-icon-action:hover {
-  background: var(--accent-soft-2);
+  background: var(--panel-3);
 }
 
 .history-filter-wrap {
@@ -125,14 +123,14 @@
   min-width: 0;
   height: 34px;
   padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--panel-3);
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--panel-2);
   font-size: 12.5px;
 }
 
 .history-filter-input:focus {
-  border-color: var(--accent-line);
+  border-color: var(--line-2);
   background: var(--panel);
   outline: none;
 }
@@ -159,7 +157,7 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   padding-right: 2px;
 }
 
@@ -175,10 +173,10 @@
 
 .history-empty-state {
   margin: 12px 2px;
-  padding: 14px 12px;
+  padding: 14px 6px;
   border-radius: var(--radius-md);
-  border: 1px dashed var(--line-strong);
-  background: var(--panel-muted);
+  border: 0;
+  background: transparent;
 }
 
 .history-empty-state strong {
@@ -226,39 +224,31 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .history-item {
   position: relative;
   display: flex;
   align-items: stretch;
-  border-radius: 12px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
-  transition: background 150ms var(--ease), border-color 150ms var(--ease);
+  transition: background 150ms var(--ease);
 }
 
 .history-item:hover {
   background: var(--panel-2);
-  border-color: var(--line);
+  border-color: transparent;
 }
 
 .history-item.is-active {
   background: var(--accent-soft);
-  border-color: var(--accent-line);
+  border-color: transparent;
 }
 
-/* 当前历史项左侧 2px 强调条（规范 §6.2） */
-.history-item.is-active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
+.history-item.is-active .history-item-query {
+  font-weight: 600;
 }
 
 .history-item-main {
@@ -267,10 +257,10 @@
   border: 0;
   background: transparent;
   text-align: left;
-  padding: 8px 8px 8px 10px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .history-item-top {
@@ -282,20 +272,21 @@
 
 .history-kind-badge {
   flex: 0 0 auto;
-  height: 18px;
+  height: auto;
   display: inline-flex;
   align-items: center;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--bg-soft);
-  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
 }
 
 .history-kind-badge.is-agent {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+  background: transparent;
+  color: var(--ink-soft);
+  font-weight: 550;
 }
 
 .history-item-time {
@@ -325,11 +316,15 @@
   align-items: center;
   gap: 2px;
   padding-right: 6px;
-  opacity: 0.72;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
 }
 
 .history-item:hover .history-item-actions,
-.history-item:focus-within .history-item-actions {
+.history-item:focus-within .history-item-actions,
+.history-item.is-active .history-item-actions,
+.history-item-actions:has(.is-pinned),
+.history-item-actions:has(.is-danger) {
   opacity: 1;
 }
 
@@ -362,7 +357,7 @@
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   border-top: 1px solid var(--line);
   padding-top: 10px;
   margin-top: 0;
@@ -375,25 +370,24 @@
   justify-content: flex-start;
   gap: 10px;
   width: 100%;
-  min-height: 38px;
-  height: 38px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel-2);
-  color: var(--ink);
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-soft);
   font-size: 13px;
   font-weight: 500;
   text-align: left;
-  transition: background 140ms var(--ease), border-color 140ms var(--ease),
-    color 140ms var(--ease);
+  transition: background 140ms var(--ease), color 140ms var(--ease);
 }
 
 .history-drawer-footer .sidebar-action:hover,
 .history-drawer-footer .sidebar-action[aria-expanded="true"] {
-  background: var(--accent-soft-2);
-  border-color: var(--accent-line);
-  color: var(--accent-strong);
+  background: var(--panel-2);
+  border-color: transparent;
+  color: var(--ink);
 }
 
 .history-drawer-footer .sidebar-action .nav-icon {
@@ -431,8 +425,9 @@
 }
 
 .history-drawer-footer .runtime-status {
-  margin-top: 4px;
-  padding: 10px 4px 0;
+  margin-top: 6px;
+  padding: 6px 10px 0;
+  border-top: 0;
 }
 
 .history-drawer.is-collapsed .history-drawer-footer {
@@ -465,10 +460,10 @@
 .history-clear-dialog {
   width: min(420px, calc(100vw - 32px));
   background: var(--panel);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
   padding: 20px 22px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-2);
 }
 
 .history-clear-dialog h3 {

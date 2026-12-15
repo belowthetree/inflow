@@ -6,10 +6,10 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 14px 16px;
-  border-radius: 14px;
-  background: var(--panel-3);
-  border: 1px solid var(--line);
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  border: 0;
 }
 
 .presentation-header h3 {
@@ -45,7 +45,7 @@
 .pres-callout {
   padding: 12px 14px;
   border-radius: var(--radius-sm);
-  border-left: 3px solid var(--accent);
+  border-left: 2px solid var(--accent);
   background: var(--panel);
 }
 
@@ -73,7 +73,7 @@
 
 .pres-metric-card {
   background: var(--panel);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-sm);
   padding: 10px 12px;
   display: flex;
@@ -123,8 +123,7 @@
 }
 
 .pres-item-card:hover {
-  border-color: var(--accent);
-  transform: translateY(-1px);
+  border-color: var(--line-2);
 }
 
 .pres-item-card-open {
@@ -246,7 +245,7 @@
   list-style: none;
   margin: 0;
   padding: 0 0 0 14px;
-  border-left: 2px solid var(--line-strong);
+  border-left: 1px solid var(--line-2);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -338,7 +337,7 @@
 
 .pres-cluster-card {
   background: var(--panel);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-sm);
   padding: 12px;
   display: flex;
@@ -409,7 +408,7 @@
 }
 
 .pres-followup-chip {
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   background: var(--panel);
   color: var(--ink);
   border-radius: 999px;
@@ -446,7 +445,7 @@
 }
 
 .pres-text-row {
-  border: 1px solid var(--line);
+  border: 0;
   background: var(--panel);
   border-radius: var(--radius-sm);
   padding: 8px 10px;

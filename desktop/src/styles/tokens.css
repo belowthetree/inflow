@@ -9,69 +9,74 @@
 
 :root {
   color-scheme: light;
-  /* ---------- 晨雾 · 舞台与面板（§2.2） ---------- */
-  --bg: #f3f5f9;
-  --bg-2: #ffffff;
-  --bg-soft: #edf0f6;
-  --rail: rgba(255, 255, 255, 0.82);
+  /* ---------- 晨雾 · 舞台与面板（§2.2 扁平极简） ---------- */
+  --bg: #f7f8fa;
+  --bg-2: #f7f8fa;
+  --bg-soft: #eef0f4;
+  --rail: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f5f7fb;
-  --panel-3: #edf0f6;
-  --panel-muted: #f5f7fb;
-  --glass: rgba(255, 255, 255, 0.76);
+  --panel-2: #f2f4f7;
+  --panel-3: #e9ecf1;
+  --panel-muted: #f2f4f7;
+  --glass: rgba(255, 255, 255, 0.94);
   /* ---------- 描边 ---------- */
-  --line: rgba(15, 23, 42, 0.075);
-  --line-2: rgba(15, 23, 42, 0.14);
-  --line-strong: rgba(15, 23, 42, 0.14);
+  --line: rgba(15, 23, 42, 0.06);
+  --line-2: rgba(15, 23, 42, 0.11);
+  --line-strong: rgba(15, 23, 42, 0.11);
   /* ---------- 文字 ---------- */
   --ink: #0f172a;
   --ink-soft: #475569;
-  --muted: #5f6b80;
-  --muted-soft: #5f6b80;
+  --muted: #5c6676;
+  --muted-soft: #5c6676;
   /* ---------- 强调（墨色，不用彩色） ---------- */
   --accent: #0f172a;
   --accent-strong: #0f172a;
-  --accent-soft: rgba(15, 23, 42, 0.055);
-  --accent-soft-2: rgba(15, 23, 42, 0.08);
-  --accent-line: rgba(15, 23, 42, 0.2);
+  --accent-soft: rgba(15, 23, 42, 0.045);
+  --accent-soft-2: rgba(15, 23, 42, 0.07);
+  --accent-line: rgba(15, 23, 42, 0.16);
   /* ---------- AI 元素（与强调同色） ---------- */
   --ai: #0f172a;
-  --ai-soft: rgba(15, 23, 42, 0.055);
-  --ai-line: rgba(15, 23, 42, 0.18);
+  --ai-soft: rgba(15, 23, 42, 0.045);
+  --ai-line: rgba(15, 23, 42, 0.13);
   --on-accent: #ffffff;
-  --grad: linear-gradient(180deg, #1e293b, #0f172a);
-  --glow: rgba(15, 23, 42, 0.24);
+  --grad: #0f172a;
+  --glow: transparent;
   /* ---------- 完成态与状态点 ---------- */
   --ok: #334155;
-  --ok-soft: rgba(15, 23, 42, 0.08);
-  --live: #34a853;
-  /* ---------- 三种彩色（§2.1，两套主题共用） ---------- */
-  --c-red: #ea4335;
-  --c-red-ink: #d93025;
-  --c-green: #34a853;
-  --c-blue: #4285f4;
+  --ok-soft: rgba(15, 23, 42, 0.06);
+  --live: var(--c-green);
+  /* ---------- 三种克制低饱和彩色（§2.1，两套主题独立调校） ---------- */
+  --c-red: #b25b55;
+  --c-red-ink: #8f403b;
+  --c-red-soft: rgba(178, 91, 85, 0.12);
+  --c-green: #4b8760;
+  --c-green-ink: #356947;
+  --c-green-soft: rgba(75, 135, 96, 0.09);
+  --c-green-line: rgba(75, 135, 96, 0.24);
+  --c-blue: #5078a8;
+  --c-blue-ink: #3a5c87;
+  --c-blue-soft: rgba(80, 120, 168, 0.09);
   /* ---------- 语义色：错误=红、警告/降级=蓝、成功=绿 ---------- */
-  --danger-bg: rgba(234, 67, 53, 0.1);
-  --danger-line: rgba(234, 67, 53, 0.3);
+  --danger-bg: rgba(178, 91, 85, 0.08);
+  --danger-line: rgba(178, 91, 85, 0.24);
   --danger-ink: #0f172a;
-  --amber-bg: rgba(66, 133, 244, 0.1);
-  --amber-line: rgba(66, 133, 244, 0.3);
-  --amber-ink: #1967d2;
-  /* ---------- 阴影与描边光 ---------- */
-  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05),
-    0 10px 26px -18px rgba(15, 23, 42, 0.2);
-  --shadow-2: 0 26px 60px -30px rgba(15, 23, 42, 0.32),
-    0 2px 6px rgba(15, 23, 42, 0.05);
-  --shadow-sm: var(--shadow-1);
-  --shadow-card: var(--shadow-1);
-  --ring: linear-gradient(180deg, rgba(15, 23, 42, 0.2), rgba(15, 23, 42, 0.07));
-  --mark: rgba(15, 23, 42, 0.09);
-  --scroll: rgba(15, 23, 42, 0.18);
-  /* ---------- 背景层：柔光、细网格 ---------- */
-  --grid: rgba(15, 23, 42, 0.035);
-  --orb-1: rgba(66, 133, 244, 0.07);
-  --orb-2: rgba(15, 23, 42, 0.035);
-  --orb-3: rgba(66, 133, 244, 0.05);
+  --amber-bg: rgba(80, 120, 168, 0.08);
+  --amber-line: rgba(80, 120, 168, 0.22);
+  --amber-ink: #3a5c87;
+  /* ---------- 阴影与描边光（行内扁平，仅浮层用 --shadow-2） ---------- */
+  --shadow-1: none;
+  --shadow-2: 0 6px 20px -12px rgba(15, 23, 42, 0.16),
+    0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-sm: none;
+  --shadow-card: none;
+  --ring: none;
+  --mark: rgba(15, 23, 42, 0.08);
+  --scroll: rgba(15, 23, 42, 0.14);
+  /* ---------- 背景层：净面（取消网格与柔光） ---------- */
+  --grid: transparent;
+  --orb-1: transparent;
+  --orb-2: transparent;
+  --orb-3: transparent;
   /* ---------- 圆角 / 字体 / 布局 ---------- */
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -82,6 +87,6 @@
   --font-ui: var(--font-sans);
   --font-mono: "SFMono-Regular", "Cascadia Mono", "Cascadia Code", "Consolas",
     ui-monospace, monospace;
-  --rail-w: 280px;
+  --rail-w: 268px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }

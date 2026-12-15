@@ -15,7 +15,7 @@
 }
 
 [data-theme="dark"] .item-card:hover {
-  background: var(--panel);
+  background: var(--panel-2);
 }
 
 /* 删除按钮与卡内确认沿用石墨危险色变量，避免浅色描边过亮。 */
@@ -31,11 +31,7 @@
 
 /* 类型徽标基础样式已随主题变量中性化，无需深色覆盖。 */
 
-/* 语义状态色：成功=绿（深色用亮绿保证对比度） */
-[data-theme="dark"] .task-status-succeeded {
-  background: rgba(52, 168, 83, 0.16);
-  color: #81c995;
-}
+/* 语义状态色：成功色已随 --c-green-* 变量自适应 */
 
 [data-theme="dark"] .task-status-failed {
   background: var(--danger-bg);
@@ -48,11 +44,6 @@
 }
 
 /* 聚合卡片类型徽标 */
-[data-theme="dark"] .task-type-chip-succeeded {
-  background: rgba(52, 168, 83, 0.16);
-  color: #81c995;
-}
-
 [data-theme="dark"] .task-type-chip-failed {
   background: var(--danger-bg);
   color: var(--danger-ink);
@@ -69,7 +60,7 @@
 }
 
 [data-theme="dark"] .task-details-dialog {
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-2);
 }
 
 [data-theme="dark"] .task-error {
@@ -114,21 +105,14 @@
 }
 
 [data-theme="dark"] .task-center {
-  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-2);
 }
 
 [data-theme="dark"] .settings-dialog {
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-2);
 }
 
 [data-theme="dark"] .agent-message-body {
-  box-shadow: none;
-}
-
-[data-theme="dark"] .primary-button:disabled {
-  background: #272a30;
-  border-color: var(--line);
-  color: #6b7280;
   box-shadow: none;
 }
 

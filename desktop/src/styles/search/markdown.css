@@ -44,7 +44,7 @@
 .md-quote {
   margin: 0;
   padding: 6px 12px;
-  border-left: 3px solid var(--accent);
+  border-left: 2px solid var(--line-2);
   background: var(--panel-muted);
   border-radius: 0 8px 8px 0;
 }

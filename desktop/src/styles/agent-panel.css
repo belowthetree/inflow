@@ -264,7 +264,7 @@
   border: 1px solid var(--line);
   border-radius: 4px 15px 15px 15px;
   background: var(--panel);
-  box-shadow: 0 3px 14px rgba(31, 38, 34, 0.035);
+  box-shadow: none;
 }
 
 .agent-message-user {

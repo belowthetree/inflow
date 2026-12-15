@@ -45,7 +45,7 @@
   z-index: 40;
   display: flex;
   justify-content: flex-end;
-  background: rgba(20, 24, 32, 0.42);
+  background: rgba(15, 23, 42, 0.32);
 }
 
 .task-center {
@@ -56,8 +56,8 @@
   padding: 22px 22px 16px;
   overflow: hidden;
   background: var(--panel);
-  border-left: 1px solid var(--line);
-  box-shadow: -18px 0 48px rgba(20, 24, 32, 0.18);
+  border-left: 1px solid var(--line-2);
+  box-shadow: var(--shadow-2);
   isolation: isolate;
 }
 
@@ -113,7 +113,7 @@
   gap: 6px 14px;
   margin: 16px 0 12px;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 10px;
   background: var(--panel-muted);
   color: var(--muted);
@@ -217,8 +217,8 @@
 }
 
 .task-status-succeeded {
-  background: rgba(52, 168, 83, 0.12);
-  color: #188038;
+  background: var(--c-green-soft);
+  color: var(--c-green-ink);
 }
 
 .task-status-failed {
@@ -257,7 +257,7 @@
   align-items: center;
   gap: 5px;
   padding: 1px 8px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 999px;
   background: var(--panel-muted);
   color: var(--muted);
@@ -267,14 +267,13 @@
 }
 
 .task-type-chip-active {
-  border-color: var(--accent-line);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
 .task-type-chip-succeeded {
-  background: rgba(52, 168, 83, 0.1);
-  color: #188038;
+  background: var(--c-green-soft);
+  color: var(--c-green-ink);
 }
 
 .task-type-chip-failed {
@@ -379,10 +378,10 @@
 .task-clear-dialog {
   width: min(420px, calc(100vw - 32px));
   padding: 20px 22px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-2);
   border-radius: var(--radius-lg);
   background: var(--panel);
-  box-shadow: 0 24px 64px rgba(20, 24, 32, 0.24);
+  box-shadow: var(--shadow-2);
 }
 
 .task-clear-dialog h3 {
@@ -460,10 +459,10 @@
   max-height: 84vh;
   padding: 20px;
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-2);
   border-radius: var(--radius-lg);
   background: var(--panel);
-  box-shadow: 0 24px 64px rgba(20, 24, 32, 0.24);
+  box-shadow: var(--shadow-2);
 }
 
 .task-details-header {

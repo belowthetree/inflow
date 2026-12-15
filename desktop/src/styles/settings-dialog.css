@@ -23,19 +23,18 @@
 
 .capture-card {
   border-color: var(--line);
-  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.05);
+  box-shadow: none;
 }
 
 .item-card-selected,
 .item-card-selected:hover {
-  border-color: var(--accent);
+  border-color: transparent;
 }
 
 /* 设置对话框保留原字段，但按三组独立提交。 */
 .settings-backdrop {
   padding: 22px;
-  background: rgba(15, 23, 42, 0.52);
-  backdrop-filter: blur(5px);
+  background: rgba(15, 23, 42, 0.34);
 }
 
 .settings-dialog {
@@ -47,8 +46,8 @@
   max-height: calc(100dvh - 48px);
   padding: 0;
   overflow: hidden;
-  border-color: var(--line);
-  border-radius: 19px;
+  border-color: var(--line-2);
+  border-radius: 14px;
   box-shadow: var(--shadow-2);
 }
 
@@ -167,7 +166,7 @@
 .availability-badge {
   flex: 0 0 auto;
   padding: 4px 9px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 999px;
   color: var(--muted);
   background: var(--panel-muted);
@@ -176,13 +175,11 @@
 }
 
 .availability-badge.is-available {
-  border-color: var(--accent);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
 
 .availability-badge.is-restart {
-  border-color: var(--amber-line);
   color: var(--amber-ink);
   background: var(--amber-bg);
 }
@@ -223,7 +220,7 @@
   gap: 13px;
   margin-top: 19px;
   padding: 15px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 12px;
   background: var(--panel-muted);
 }
@@ -454,9 +451,9 @@
 
 .watch-telemetry-cell {
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 10px;
-  background: var(--panel);
+  background: var(--panel-2);
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -530,9 +527,9 @@
 }
 
 .data-engine-group {
-  padding: 16px 18px;
+  padding: 18px 20px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--panel);
 }
 

@@ -34,10 +34,10 @@
   max-height: min(90vh, 820px);
   padding: 24px;
   overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
   background: var(--panel);
-  box-shadow: 0 24px 64px rgba(20, 24, 32, 0.24);
+  box-shadow: var(--shadow-2);
 }
 
 .settings-header {
@@ -136,7 +136,7 @@
 .settings-field select {
   min-width: 0;
   padding: 8px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-2);
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
@@ -158,7 +158,7 @@
   gap: 8px;
   margin-top: 18px;
   padding: 12px 14px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 10px;
   background: var(--panel-muted);
 }

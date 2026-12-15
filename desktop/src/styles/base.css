@@ -76,9 +76,8 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  background: var(--glass);
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(12px);
 }
 
 .brand {

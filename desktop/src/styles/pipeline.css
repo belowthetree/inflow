@@ -88,7 +88,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--panel);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 .pipeline-stage-head {
@@ -402,8 +402,8 @@
 }
 
 .job-stage-status-succeeded {
-  background: rgba(52, 168, 83, 0.12);
-  color: #188038;
+  background: var(--c-green-soft);
+  color: var(--c-green-ink);
 }
 
 .job-stage-status-failed {
@@ -515,9 +515,4 @@
   .job-details-meta {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-[data-theme="dark"] .job-stage-status-succeeded {
-  background: rgba(52, 168, 83, 0.16);
-  color: #81c995;
 }

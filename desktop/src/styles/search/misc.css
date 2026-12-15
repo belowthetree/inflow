@@ -1,18 +1,5 @@
 /* 深色适配、响应式断点与动效减弱。来源 search-workspace.css 原行 2559-2612 */
 
-/* ---------- 深色主题（石墨）适配 ----------
-   强调色底上的文字一律走 --on-accent（主题变量自动处理深浅色），
-   这里只需要覆盖少量固定色值。 */
-
-/* JSON 语法着色深色亮色版（字符串=绿、数字=蓝，规范 §2.4） */
-[data-theme="dark"] .json-string {
-  color: #81c995;
-}
-
-[data-theme="dark"] .json-number {
-  color: #8ab4f4;
-}
-
 /* ---------- 响应式断点与动效减弱 ---------- */
 
 @media (max-width: 900px) {
@@ -39,6 +26,9 @@
   .omni-inline-actions {
     margin-left: auto;
   }
+  .hit-card.is-list:has(.hit-format-icon) .hit-card-footer {
+    padding-left: 16px;
+  }
 }
 
 /* 工作区级动效关闭；全局规则见 styles/motion.css */
@@ -50,8 +40,7 @@
   .omni-secret-confirm,
   .history-item,
   .hit-card,
-  .pres-item-card,
-  .agent-recommend-card::before {
+  .pres-item-card {
     transition: none;
     animation: none;
   }

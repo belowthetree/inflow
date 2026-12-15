@@ -5,9 +5,9 @@
 .capture-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: 14px;
   padding: 14px;
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -56,7 +56,7 @@
 .capture-mode-button.is-active {
   background: var(--panel);
   color: var(--accent-strong);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 .capture-mode-button:disabled {
@@ -182,29 +182,31 @@
   height: 34px;
   padding: 0 15px;
   border: 1px solid transparent;
-  border-radius: 9px;
-  background: var(--grad);
+  border-radius: 8px;
+  background: var(--accent);
   color: var(--on-accent);
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  box-shadow: 0 2px 8px -3px var(--glow);
-  transition: filter 0.15s ease, transform 0.15s ease;
+  box-shadow: none;
+  transition: opacity 0.15s ease;
 }
 
 .primary-button:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
+  opacity: 0.9;
+  filter: none;
+  transform: none;
 }
 
 .primary-button:active:not(:disabled) {
-  transform: translateY(1px);
+  opacity: 0.84;
+  transform: none;
 }
 
 .primary-button:disabled {
-  background: #e2e8f0;
-  border-color: var(--line-2);
-  color: #64748b;
+  background: var(--panel-3);
+  border-color: transparent;
+  color: var(--muted);
   box-shadow: none;
   opacity: 1;
   cursor: not-allowed;
@@ -233,17 +235,18 @@
 .ghost-button {
   height: 32px;
   padding: 0 13px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-2);
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink-soft);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 550;
 }
 
 .ghost-button:hover {
-  border-color: var(--accent);
-  color: var(--accent-strong);
+  border-color: var(--accent-line);
+  background: var(--panel-2);
+  color: var(--ink);
 }
 
 .field-error {
@@ -262,15 +265,17 @@
   height: 40px;
   margin: 14px 0 12px;
   padding: 0 11px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--panel-2);
+  border: 1px solid transparent;
   border-radius: 10px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .search-field:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft-2);
+  background: var(--panel);
+  border-color: var(--line-2);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .search-icon {

@@ -2,39 +2,17 @@
 
 /* ---------- Agent 深度推荐面板（Perplexity / AI Overview） ---------- */
 
-/* Agent 推荐卡：圆角 20、--line 边框、阴影 2、顶部柔光；
-   左上/右下 1px AI 渐变描边（规范 §4/§6.6） */
+/* Agent 推荐卡：扁平净面、圆角 14、--line 边框、无投影无斜角描边 */
 .agent-recommend-card {
   position: relative;
-  background: linear-gradient(180deg, var(--accent-soft-2), transparent 120px),
-    var(--panel);
+  background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 14px 18px;
-  box-shadow: var(--shadow-2);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.agent-recommend-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(
-    135deg,
-    var(--ai-line) 0%,
-    transparent 30%,
-    transparent 70%,
-    var(--ai-line) 100%
-  );
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
+  gap: 16px;
 }
 
 .agent-recommend-header {
@@ -58,10 +36,9 @@
   font-weight: 650;
 }
 
-/* 卡头强调块 38×38（规范 §6.8）；CTA 横幅里的同名块为 36×36（results.css） */
 .agent-recommend-title .agent-sparkle {
-  width: 38px;
-  height: 38px;
+  width: 24px;
+  height: 24px;
 }
 
 .agent-recommend-sub {
@@ -86,10 +63,10 @@
 }
 
 .agent-steps-panel {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--panel-muted);
-  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel-2);
+  padding: 10px 12px;
 }
 
 .agent-steps-toggle {
@@ -151,8 +128,8 @@
 .agent-followup-bubble {
   padding: 9px 13px;
   border-radius: 10px;
-  background: var(--panel-muted);
-  border: 1px solid var(--line);
+  background: var(--panel-2);
+  border: 0;
   font-size: 13.5px;
   display: flex;
   align-items: center;
@@ -178,7 +155,7 @@
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   background: var(--panel-muted);
-  border: 1px dashed var(--line-strong);
+  border: 1px solid var(--line);
 }
 
 .agent-streaming-placeholder {
@@ -209,8 +186,8 @@
 }
 
 .citation-pill {
-  border: 1px solid var(--line);
-  background: var(--panel-muted);
+  border: 1px solid transparent;
+  background: var(--panel-2);
   border-radius: 999px;
   padding: 4px 10px;
   font-size: 12px;
@@ -221,7 +198,7 @@
 }
 
 .citation-pill:hover {
-  border-color: var(--accent);
+  border-color: transparent;
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -249,13 +226,13 @@
   height: 38px;
   padding: 0 12px;
   border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: var(--panel-muted);
+  border: 1px solid transparent;
+  background: var(--panel-2);
   font-size: 13.5px;
 }
 
 .agent-followup-input:focus {
-  border-color: var(--accent);
+  border-color: var(--line-2);
   background: var(--panel);
   outline: none;
 }

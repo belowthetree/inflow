@@ -14,19 +14,6 @@
   outline: none;
 }
 
-/* 仅保留顶部柔光，不铺网格，界面更干净 */
-.onboarding-screen::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(760px 420px at 50% -10%, var(--bg-2), transparent 72%),
-    radial-gradient(560px 380px at 10% 0%, var(--orb-1), transparent 70%),
-    radial-gradient(620px 420px at 94% 6%, var(--orb-3), transparent 72%);
-}
-
 .onboarding-screen > * {
   position: relative;
   z-index: 1;
@@ -161,29 +148,30 @@
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 8px 14px 8px 9px;
-  border-radius: 14px;
+  padding: 8px 14px 8px 10px;
+  border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
   cursor: default;
 }
 
 .onboarding-chip-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  color: #ffffff;
+  background: var(--panel-2);
+  color: var(--muted);
 }
 
 .onboarding-chip-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .onboarding-welcome-note {
@@ -226,41 +214,40 @@
 
 .onboarding-topic-icon {
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   display: grid;
   place-items: center;
-  color: #ffffff;
+  background: var(--panel-2);
+  color: var(--muted);
 }
 
 .onboarding-topic-icon svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
 }
 
 .onboarding-chip-icon.tone-blue,
 .onboarding-topic-icon.tone-blue,
 .onboarding-mock-mini-icon.tone-blue {
-  background: var(--c-blue);
+  color: var(--c-blue);
 }
 
 .onboarding-chip-icon.tone-red,
 .onboarding-topic-icon.tone-red,
 .onboarding-mock-mini-icon.tone-red {
-  background: var(--c-red);
+  color: var(--c-red);
 }
 
 .onboarding-chip-icon.tone-green,
 .onboarding-topic-icon.tone-green,
 .onboarding-mock-mini-icon.tone-green {
-  background: var(--c-green);
+  color: var(--c-green);
 }
 
 .onboarding-chip-icon.tone-neutral,
 .onboarding-topic-icon.tone-neutral {
-  background: var(--panel-3);
-  border: 1px solid var(--line-2);
   color: var(--ink-soft);
 }
 
@@ -297,17 +284,17 @@
   text-align: center;
 }
 
-/* 与检索卡片一致的红色白字「本地加密」标签（#D93025，对比度 4.77:1） */
+/* 与检索卡片一致的低饱和「本地加密」标签 */
 .onboarding-secret-pill {
   display: inline-flex;
   align-items: center;
   height: 20px;
   padding: 0 8px;
   border-radius: 999px;
-  background: var(--c-red-ink);
-  color: #ffffff;
+  background: var(--danger-bg);
+  color: var(--c-red-ink);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 550;
 }
 
 .onboarding-warning {
@@ -350,7 +337,7 @@
   height: 22px;
   border-radius: 999px;
   background: var(--accent-soft);
-  border: 1px solid var(--accent-line);
+  border: 0;
   color: var(--accent-strong);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -398,8 +385,8 @@
 .onboarding-visual-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 20px;
-  box-shadow: var(--shadow-2);
+  border-radius: 14px;
+  box-shadow: none;
   padding: 20px;
   display: flex;
   flex-direction: column;
@@ -420,8 +407,8 @@
 
 .onboarding-mock-dropzone {
   padding: 18px 16px;
-  border-radius: 16px;
-  border: 1.5px dashed var(--line-2);
+  border-radius: 12px;
+  border: 1px solid var(--line);
   background: var(--panel-2);
   display: flex;
   flex-direction: column;
@@ -452,17 +439,18 @@
 
 .onboarding-mock-mini-icon {
   flex: 0 0 auto;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  color: #ffffff;
+  background: var(--panel);
+  color: var(--muted);
 }
 
 .onboarding-mock-mini-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .onboarding-mock-floating-target {
@@ -480,7 +468,7 @@
   color: var(--ink);
   font-size: 11px;
   font-weight: 600;
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
 }
 
 .onboarding-mock-drop-caption {
@@ -506,7 +494,7 @@
   padding: 5px 11px;
   font-size: 13px;
   border-radius: 8px;
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
 }
 
 .onboarding-kbd-group {
@@ -538,7 +526,7 @@
   border-radius: 999px;
   border: 1px solid var(--line-2);
   background: var(--panel-2);
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
 }
 
 .onboarding-mock-spotlight-text {
@@ -589,8 +577,7 @@
 .onboarding-bottombar {
   flex: 0 0 auto;
   border-top: 1px solid var(--line);
-  background: var(--glass);
-  backdrop-filter: blur(16px);
+  background: var(--bg);
 }
 
 .onboarding-bottombar-inner {
@@ -657,8 +644,8 @@
 .onboarding-setup-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 20px;
-  box-shadow: var(--shadow-2);
+  border-radius: 14px;
+  box-shadow: none;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
@@ -712,9 +699,9 @@
 }
 
 .onboarding-status-badge.is-ready {
-  border-color: rgba(52, 168, 83, 0.36);
-  background: rgba(52, 168, 83, 0.12);
-  color: var(--ink);
+  border-color: transparent;
+  background: var(--c-green-soft);
+  color: var(--c-green-ink);
 }
 
 /* 服务类型：居中的分段选择器 */
@@ -755,7 +742,7 @@
   border-color: var(--line-2);
   background: var(--panel);
   color: var(--ink);
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
 }
 
 .onboarding-preset-btn:disabled {
@@ -1045,8 +1032,8 @@
 }
 
 .onboarding-feedback.is-status {
-  border: 1px solid rgba(52, 168, 83, 0.36);
-  background: rgba(52, 168, 83, 0.1);
+  border: 1px solid var(--c-green-line);
+  background: var(--c-green-soft);
   color: var(--ink);
 }
 
