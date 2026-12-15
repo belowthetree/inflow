@@ -512,7 +512,50 @@ mod windows {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use inflow_storage::platform::default_dir_acl;
+
+    #[test]
+    fn prepare_creates_layout_and_hardens_posix_permissions_to_0700() {
+        let temp = TempDataDir::new();
+        let env = PathEnv::acquire();
+        let home = temp.join("portable-home");
+        env.set_home(&home);
+
+        let data_dir = temp.join("private-data");
+        let resolution = resolve_data_dir(Some(&data_dir)).expect("resolve");
+        let paths = prepare_data_dir(&resolution).expect("prepare");
+
+        let acl = default_dir_acl();
+        for directory in [paths.root(), paths.objects(), paths.tmp(), paths.models()] {
+            assert!(directory.is_dir(), "{directory:?} must exist");
+            assert_eq!(
+                acl.current_sddl(directory).expect("query mode").as_deref(),
+                Some("0700")
+            );
+        }
+        assert!(!paths.database().exists());
+        assert!(!paths.secrets().exists());
+    }
+
+    #[test]
+    fn prepare_reports_a_file_where_the_root_should_be() {
+        let temp = TempDataDir::new();
+        let env = PathEnv::acquire();
+        let home = temp.join("portable-home");
+        env.set_home(&home);
+
+        let blocked = temp.join("blocked-root");
+        std::fs::write(&blocked, b"not a directory").expect("write the blocker");
+        let resolution = resolve_data_dir(Some(&blocked)).expect("resolve");
+        let error = prepare_data_dir(&resolution).expect_err("must fail");
+        assert_eq!(error.code().as_str(), "data_directory_error");
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod other_platforms {
     use super::*;
 

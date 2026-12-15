@@ -31,14 +31,13 @@ pub fn stage_portable_zip(zip_path: &Path, staging_dir: &Path) -> Result<()> {
     fs::create_dir_all(staging_dir)?;
 
     let file = fs::File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file).map_err(|e| {
-        UpdaterError::PortableArchiveInvalid(format!("无法读取便携包 ZIP：{e}"))
-    })?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| UpdaterError::PortableArchiveInvalid(format!("无法读取便携包 ZIP：{e}")))?;
 
     for idx in 0..archive.len() {
-        let mut entry = archive.by_index(idx).map_err(|e| {
-            UpdaterError::PortableArchiveInvalid(format!("读取压缩条目失败：{e}"))
-        })?;
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| UpdaterError::PortableArchiveInvalid(format!("读取压缩条目失败：{e}")))?;
         let Some(enclosed) = entry.enclosed_name() else {
             let raw_name = String::from_utf8_lossy(entry.name_raw());
             return Err(UpdaterError::PortableArchiveInvalid(format!(
@@ -63,9 +62,7 @@ pub fn stage_portable_zip(zip_path: &Path, staging_dir: &Path) -> Result<()> {
     for required in REQUIRED_PORTABLE_FILES {
         let path = staging_dir.join(required);
         let meta = fs::metadata(&path).map_err(|_| {
-            UpdaterError::PortableArchiveInvalid(format!(
-                "便携包缺少必需运行时文件：{required}"
-            ))
+            UpdaterError::PortableArchiveInvalid(format!("便携包缺少必需运行时文件：{required}"))
         })?;
         if !meta.is_file() || meta.len() == 0 {
             return Err(UpdaterError::PortableArchiveInvalid(format!(

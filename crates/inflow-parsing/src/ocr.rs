@@ -71,6 +71,8 @@ pub struct TesseractOcrEngine {
     languages: String,
     timeout: Duration,
     temp_dir: Option<PathBuf>,
+    #[cfg(test)]
+    fallback_dirs: Option<Vec<PathBuf>>,
 }
 
 impl TesseractOcrEngine {
@@ -115,6 +117,8 @@ impl TesseractOcrEngine {
             },
             timeout: Duration::from_secs(DEFAULT_TESSERACT_TIMEOUT_SECONDS),
             temp_dir: None,
+            #[cfg(test)]
+            fallback_dirs: None,
         })
     }
 
@@ -155,6 +159,12 @@ impl TesseractOcrEngine {
         self
     }
 
+    #[cfg(test)]
+    fn with_fallback_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.fallback_dirs = Some(dirs);
+        self
+    }
+
     /// The configured command prefix, if any.
     #[must_use]
     pub fn command_prefix(&self) -> Option<&[String]> {
@@ -179,16 +189,21 @@ impl TesseractOcrEngine {
         TESSERACT_OCR_HINT
     }
 
-    fn command_line(&self) -> Option<Vec<String>> {
-        let mut command = match &self.command {
-            Some(parts) if !parts.is_empty() => parts.clone(),
-            _ => vec![TESSERACT_OCR_NAME.to_owned()],
-        };
-        if resolve_executable(command.first()?).is_some() {
-            Some(std::mem::take(&mut command))
-        } else {
-            None
+    fn resolve_program(&self, name: &str) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(dirs) = &self.fallback_dirs {
+            return crate::resolve_executable_with_fallbacks(name, dirs);
         }
+        crate::resolve_executable(name)
+    }
+
+    fn command_line(&self) -> Option<(PathBuf, Vec<String>)> {
+        let (program, args) = match &self.command {
+            Some(parts) if !parts.is_empty() => (parts[0].as_str(), parts[1..].to_vec()),
+            _ => (TESSERACT_OCR_NAME, Vec::new()),
+        };
+        let resolved = self.resolve_program(program)?;
+        Some((resolved, args))
     }
 }
 
@@ -202,7 +217,7 @@ impl OcrEngine for TesseractOcrEngine {
     }
 
     fn recognize(&self, image_bytes: &[u8], mime_type: &str) -> Result<String> {
-        let Some(command) = self.command_line() else {
+        let Some((program, args)) = self.command_line() else {
             return Err(IwError::new(
                 ErrorCode::OcrUnavailable,
                 "OCR requires Tesseract; install it or set INFOWORLD_TESSERACT",
@@ -242,8 +257,8 @@ impl OcrEngine for TesseractOcrEngine {
             })?;
         let image_path = temporary.path().to_path_buf();
 
-        let mut process = Command::new(&command[0]);
-        process.args(&command[1..]);
+        let mut process = Command::new(&program);
+        process.args(&args);
         process
             .arg(&image_path)
             .arg("stdout")
@@ -357,28 +372,6 @@ fn join_reader(handle: JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>> 
 }
 
 /// Resolve a configured executable without invoking a shell.
-fn resolve_executable(name: &str) -> Option<PathBuf> {
-    let path = Path::new(name);
-    if path.is_absolute() || name.contains('/') || name.contains('\\') {
-        return path.is_file().then(|| path.to_path_buf());
-    }
-    let paths = std::env::var_os("PATH")?;
-    for directory in std::env::split_paths(&paths) {
-        let candidate = directory.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let executable = directory.join(format!("{name}.exe"));
-            if executable.is_file() {
-                return Some(executable);
-            }
-        }
-    }
-    None
-}
-
 /// Split an environment command prefix without invoking a shell.
 ///
 /// A value that names an existing file is a single executable path; otherwise
@@ -497,5 +490,67 @@ mod tests {
         let error = engine.recognize(b"image", "image/png").expect_err("null");
         assert_eq!(error.code(), ErrorCode::OcrUnavailable);
         assert_eq!(error.details()["engine"], NULL_OCR_NAME);
+    }
+
+    #[test]
+    fn tesseract_spawns_resolved_executable_from_fallback_dir_outside_path() {
+        let root = inflow_testkit::TempDataDir::new();
+        let fallback_dir = root.join("fallback-bin");
+        let temp_dir = root.join("ocr-tmp");
+        std::fs::create_dir_all(&fallback_dir).expect("create fallback dir");
+        std::fs::create_dir_all(&temp_dir).expect("create ocr temp dir");
+
+        let path_contains_fallback = std::env::var_os("PATH")
+            .map(|paths| std::env::split_paths(&paths).any(|dir| dir == fallback_dir))
+            .unwrap_or(false);
+        assert!(
+            !path_contains_fallback,
+            "fallback dir must not already appear in PATH"
+        );
+
+        #[cfg(windows)]
+        let (program_name, script_body) = (
+            "inflow-fallback-tesseract.cmd",
+            "@echo off\r\necho fallback ocr text\r\n",
+        );
+        #[cfg(not(windows))]
+        let (program_name, script_body) = (
+            "inflow-fallback-tesseract",
+            "#!/bin/sh\nprintf 'fallback ocr text\\n'\n",
+        );
+
+        let script_path = fallback_dir.join(program_name);
+        std::fs::write(&script_path, script_body).expect("write fallback executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fallback executable");
+        }
+
+        let base = TesseractOcrEngine::try_new(Some(vec![program_name.to_owned()]), "eng")
+            .expect("valid engine")
+            .with_temp_dir(&temp_dir);
+        assert!(
+            !base.clone().with_fallback_dirs(Vec::new()).available(),
+            "bare command name must not resolve from PATH"
+        );
+
+        let engine = base.with_fallback_dirs(vec![fallback_dir]);
+        assert!(engine.available());
+        assert_eq!(engine.command_line(), Some((script_path, Vec::new())));
+        assert_eq!(
+            engine
+                .recognize(b"\x89PNG\r\n\x1a\nfake", "image/png")
+                .expect("spawn from fallback dir"),
+            "fallback ocr text"
+        );
+        assert!(
+            std::fs::read_dir(&temp_dir)
+                .expect("read ocr temp dir")
+                .next()
+                .is_none(),
+            "temporary OCR image must be cleaned up"
+        );
     }
 }

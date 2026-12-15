@@ -23,6 +23,8 @@ pub enum SecretStoreKind {
     /// Windows DPAPI in `CurrentUser` scope: only this user on this machine can
     /// decrypt a payload. The wire string is stored in `secrets.json`.
     DpapiCurrentUser,
+    /// macOS login Keychain KEK + `ring` AES-256-GCM envelope encryption.
+    MacosKeychainAead,
     /// No platform secret store exists; every protect/unprotect call fails.
     Unavailable,
 }
@@ -32,6 +34,7 @@ impl SecretStoreKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::DpapiCurrentUser => "dpapi_current_user",
+            Self::MacosKeychainAead => "macos_keychain_aead",
             Self::Unavailable => "unavailable",
         }
     }
@@ -92,6 +95,12 @@ pub trait DirAcl: Send + Sync {
 
 pub mod null;
 
+#[cfg(unix)]
+pub mod unix;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 #[cfg(windows)]
 pub mod win;
 
@@ -110,7 +119,12 @@ pub fn default_secret_store() -> Box<dyn SecretStore> {
 /// Windows returns the DPAPI `CurrentUser` store; every other target returns
 /// [`null::UnavailableSecretStore`], which rejects both directions with
 /// `secret_not_supported`.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn default_secret_store() -> Box<dyn SecretStore> {
+    Box::new(macos::MacosKeychainSecretStore)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn default_secret_store() -> Box<dyn SecretStore> {
     Box::new(null::UnavailableSecretStore)
 }
@@ -130,7 +144,12 @@ pub fn default_dir_acl() -> Box<dyn DirAcl> {
 /// Windows returns the SDDL implementation; every other target returns
 /// [`null::UnsupportedDirAcl`], which reports [`AclOutcome::Unsupported`] so a
 /// caller that needs a private directory refuses to continue.
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn default_dir_acl() -> Box<dyn DirAcl> {
+    Box::new(unix::UnixDirAcl)
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn default_dir_acl() -> Box<dyn DirAcl> {
     Box::new(null::UnsupportedDirAcl)
 }
@@ -145,10 +164,18 @@ mod tests {
             SecretStoreKind::DpapiCurrentUser.as_str(),
             "dpapi_current_user"
         );
+        assert_eq!(
+            SecretStoreKind::MacosKeychainAead.as_str(),
+            "macos_keychain_aead"
+        );
         assert_eq!(SecretStoreKind::Unavailable.as_str(), "unavailable");
         assert_eq!(
             SecretStoreKind::DpapiCurrentUser.to_string(),
             "dpapi_current_user"
+        );
+        assert_eq!(
+            SecretStoreKind::MacosKeychainAead.to_string(),
+            "macos_keychain_aead"
         );
     }
 
@@ -157,7 +184,9 @@ mod tests {
         let store = default_secret_store();
         #[cfg(windows)]
         assert_eq!(store.kind(), SecretStoreKind::DpapiCurrentUser);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        assert_eq!(store.kind(), SecretStoreKind::MacosKeychainAead);
+        #[cfg(not(any(windows, target_os = "macos")))]
         assert_eq!(store.kind(), SecretStoreKind::Unavailable);
     }
 

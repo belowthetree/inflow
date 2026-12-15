@@ -336,11 +336,14 @@ impl Vault {
         let outcome = (|| -> Result<bool> {
             let mut bytes = serde_json::to_vec(payload).map_err(|_| key_write_error())?;
             bytes.push(b'\n');
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-                .map_err(|_| key_write_error())?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temporary).map_err(|_| key_write_error())?;
             file.write_all(&bytes).map_err(|_| key_write_error())?;
             file.sync_all().map_err(|_| key_write_error())?;
             drop(file);

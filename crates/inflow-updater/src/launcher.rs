@@ -207,7 +207,7 @@ pub fn spawn_apply_update(req: &ApplyRequest) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use std::fs;
     use std::process::Command;
@@ -276,14 +276,15 @@ mod tests {
             let _lock = opts.open(app_dir.join("DirectML.dll")).unwrap();
 
             let status = Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                ])
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&script)
-                .args(["-TargetPid", "0", "-InstallKind", "portable", "-PayloadPath"])
+                .args([
+                    "-TargetPid",
+                    "0",
+                    "-InstallKind",
+                    "portable",
+                    "-PayloadPath",
+                ])
                 .arg(&staging)
                 .arg("-AppDir")
                 .arg(&app_dir)
@@ -310,7 +311,13 @@ mod tests {
         let status = Command::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
-            .args(["-TargetPid", "0", "-InstallKind", "portable", "-PayloadPath"])
+            .args([
+                "-TargetPid",
+                "0",
+                "-InstallKind",
+                "portable",
+                "-PayloadPath",
+            ])
             .arg(&staging)
             .arg("-AppDir")
             .arg(&app_dir)

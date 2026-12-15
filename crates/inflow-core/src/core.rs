@@ -203,16 +203,40 @@ struct RunningWorker {
 }
 
 struct WorkerFileLock {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     file: std::fs::File,
     prev_owner_id: Option<String>,
+}
+
+#[cfg(any(windows, unix))]
+fn lock_already_running_error() -> IwError {
+    IwError::new(
+        ErrorCode::JobStateError,
+        "process lock is already held by another owner",
+    )
+    .with_detail("name", WORKER_LOCK_NAME)
+    .with_detail("reason", "already_running")
+}
+
+#[cfg(any(windows, unix))]
+fn read_prev_owner_id(file: &mut std::fs::File) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+
+    let mut raw = String::new();
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = (&*file).take(128).read_to_string(&mut raw);
+    raw.lines()
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| parse_uuid(value, "owner_id").ok())
+        .map(|uuid| uuid.to_string())
 }
 
 impl WorkerFileLock {
     #[cfg(windows)]
     fn acquire(tmp_dir: &Path) -> Result<Option<Self>> {
         use std::fs::{self, OpenOptions};
-        use std::io::{Seek, SeekFrom};
         use std::os::windows::fs::OpenOptionsExt;
 
         let _ = fs::create_dir_all(tmp_dir);
@@ -227,39 +251,61 @@ impl WorkerFileLock {
         {
             Ok(file) => file,
             Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
-                return Err(IwError::new(
-                    ErrorCode::JobStateError,
-                    "process lock is already held by another owner",
-                )
-                .with_detail("name", WORKER_LOCK_NAME)
-                .with_detail("reason", "already_running"));
+                return Err(lock_already_running_error());
             }
             Err(_) => return Ok(None),
         };
 
-        let mut raw = String::new();
-        let _ = file.seek(SeekFrom::Start(0));
-        let _ = (&file).take(128).read_to_string(&mut raw);
-        let prev_owner_id = raw
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .and_then(|value| parse_uuid(value, "owner_id").ok())
-            .map(|uuid| uuid.to_string());
-
+        let prev_owner_id = read_prev_owner_id(&mut file);
         Ok(Some(Self {
             file,
             prev_owner_id,
         }))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    fn acquire(tmp_dir: &Path) -> Result<Option<Self>> {
+        use std::fs::{self, OpenOptions};
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        let _ = fs::create_dir_all(tmp_dir);
+        let lock_path = tmp_dir.join("jobs.worker.lock");
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+        {
+            Ok(file) => file,
+            Err(_) => return Ok(None),
+        };
+
+        // SAFETY: `file.as_raw_fd()` is a live open descriptor owned by `file`.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            if matches!(errno, Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN) {
+                return Err(lock_already_running_error());
+            }
+            return Ok(None);
+        }
+
+        let prev_owner_id = read_prev_owner_id(&mut file);
+        Ok(Some(Self {
+            file,
+            prev_owner_id,
+        }))
+    }
+
+    #[cfg(not(any(windows, unix)))]
     fn acquire(_tmp_dir: &Path) -> Result<Option<Self>> {
         Ok(None)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn record_owner(&mut self, owner_id: &str) {
         use std::io::{Seek, SeekFrom, Write};
 
@@ -269,10 +315,10 @@ impl WorkerFileLock {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     fn record_owner(&mut self, _owner_id: &str) {}
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn clear(&mut self) {
         use std::io::{Seek, SeekFrom, Write};
 
@@ -281,7 +327,7 @@ impl WorkerFileLock {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     fn clear(&mut self) {}
 }
 
@@ -3681,5 +3727,41 @@ mod tests {
             url_title("https://example.com/bad%FF%00path"),
             "example.com/bad%FF%00path"
         );
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn worker_file_lock_enforces_single_owner_and_persists_prev_owner() {
+        let temp = inflow_testkit::TempDataDir::new();
+        let tmp_dir = temp.join("tmp");
+        let owner_id = "11111111-1111-4111-8111-111111111111";
+
+        let mut first = WorkerFileLock::acquire(&tmp_dir)
+            .expect("first lock attempt succeeds")
+            .expect("worker file lock must be acquired");
+        assert_eq!(first.prev_owner_id, None);
+        first.record_owner(owner_id);
+
+        let err = match WorkerFileLock::acquire(&tmp_dir) {
+            Ok(_) => panic!("concurrent lock must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code(), ErrorCode::JobStateError);
+        assert_eq!(err.details()["name"], WORKER_LOCK_NAME);
+        assert_eq!(err.details()["reason"], "already_running");
+
+        // Simulating crash without clear(): next acquire recovers previous owner ID.
+        drop(first);
+        let mut second = WorkerFileLock::acquire(&tmp_dir)
+            .expect("re-acquire after drop")
+            .expect("worker file lock available after release");
+        assert_eq!(second.prev_owner_id.as_deref(), Some(owner_id));
+
+        second.clear();
+        drop(second);
+        let third = WorkerFileLock::acquire(&tmp_dir)
+            .expect("re-acquire after clear")
+            .expect("worker file lock available after clear");
+        assert_eq!(third.prev_owner_id, None);
     }
 }

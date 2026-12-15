@@ -51,11 +51,27 @@ pub const DEFAULT_RENDER_DPI: f32 = 150.0;
 pub const PDFIUM_DLL_ENV: &str = "IW_PDFIUM_DLL";
 
 /// File name of the dynamic pdfium library.
+#[cfg(windows)]
 pub const PDFIUM_DLL_FILE_NAME: &str = "pdfium.dll";
+/// File name of the dynamic pdfium library.
+#[cfg(target_os = "macos")]
+pub const PDFIUM_DLL_FILE_NAME: &str = "libpdfium.dylib";
+/// File name of the dynamic pdfium library.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const PDFIUM_DLL_FILE_NAME: &str = "libpdfium.so";
 
 /// Actionable hint for dependency errors; contains no paths or secrets.
+#[cfg(windows)]
 pub const PDFIUM_HINT: &str =
     "install pdfium.dll next to the application or set IW_PDFIUM_DLL to its full path";
+/// Actionable hint for dependency errors; contains no paths or secrets.
+#[cfg(target_os = "macos")]
+pub const PDFIUM_HINT: &str =
+    "install libpdfium.dylib next to the application or set IW_PDFIUM_DLL to its full path";
+/// Actionable hint for dependency errors; contains no paths or secrets.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const PDFIUM_HINT: &str =
+    "install libpdfium.so next to the application or set IW_PDFIUM_DLL to its full path";
 
 /// Where the resolved pdfium library came from, as a non-secret category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +125,15 @@ enum Resolution {
 const REASON_EMPTY_PATH: &str = "the configured pdfium library path is empty";
 const REASON_ENV_FILE_MISSING: &str = "IW_PDFIUM_DLL is set but that file does not exist";
 const REASON_FILE_MISSING: &str = "the configured pdfium library file does not exist";
+#[cfg(windows)]
 const REASON_NOT_FOUND: &str =
     "pdfium.dll was not found next to the application or in the development locations";
+#[cfg(target_os = "macos")]
+const REASON_NOT_FOUND: &str =
+    "libpdfium.dylib was not found next to the application or in the development locations";
+#[cfg(not(any(windows, target_os = "macos")))]
+const REASON_NOT_FOUND: &str =
+    "libpdfium.so was not found next to the application or in the development locations";
 const REASON_UNREADABLE: &str = "the pdfium library file could not be read";
 const REASON_DIFFERENT_FILE: &str = "pdfium was already initialized from a different library file";
 const REASON_ALREADY_INITIALIZED: &str = "pdfium was already initialized by another component";
@@ -294,12 +317,32 @@ fn discover_resolution() -> Resolution {
                 source: PdfiumLibrarySource::ApplicationDirectory,
             };
         }
+        #[cfg(target_os = "macos")]
+        {
+            let bundle_resources = directory
+                .join("..")
+                .join("Resources")
+                .join(PDFIUM_DLL_FILE_NAME);
+            if bundle_resources.is_file() {
+                return Resolution::Found {
+                    path: bundle_resources,
+                    source: PdfiumLibrarySource::ApplicationDirectory,
+                };
+            }
+        }
     }
 
     #[cfg(debug_assertions)]
     {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         for (relative, source) in [
+            (
+                Path::new("desktop")
+                    .join("src-tauri")
+                    .join("binaries")
+                    .join(PDFIUM_DLL_FILE_NAME),
+                PdfiumLibrarySource::ApplicationDirectory,
+            ),
             (
                 Path::new("spikes")
                     .join("s1-pdfium")
@@ -322,6 +365,29 @@ fn discover_resolution() -> Resolution {
                     path: candidate,
                     source,
                 };
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            let venv_lib = root.join(".venv").join("lib");
+            if let Ok(entries) = std::fs::read_dir(&venv_lib) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if name.to_string_lossy().starts_with("python") {
+                        let candidate = entry
+                            .path()
+                            .join("site-packages")
+                            .join("pypdfium2_raw")
+                            .join(PDFIUM_DLL_FILE_NAME);
+                        if candidate.is_file() {
+                            return Resolution::Found {
+                                path: candidate,
+                                source: PdfiumLibrarySource::PythonVenv,
+                            };
+                        }
+                    }
+                }
             }
         }
     }

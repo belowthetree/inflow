@@ -20,6 +20,7 @@ use inflow_domain::models::JsonMap;
 use inflow_domain::{ErrorCode, IwError};
 use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
+#[cfg(windows)]
 use inflow_parsing::{save_settings, ParsingSettings};
 use inflow_storage::db::Db;
 use inflow_storage::objects::ObjectStore;

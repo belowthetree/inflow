@@ -114,7 +114,7 @@
 - **发布未完成**：已用真实二进制生成 NSIS/MSI 诊断安装包（不含 `whisper-cli`，未签名）；默认 `npm run tauri build` 在缺少真实 `whisper-cli.exe` 时按预期失败。干净 Win11 安装/GUI 启动仍阻塞：本机安装路径启动时 WebView2 环境创建失败（`0x800700AA`），同字节 exe 在构建目录可启动。详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
 - 安装后 CLI 已实测：包内 `pdfium.dll` 解析 25 页中文 PDF 成功；桌面 GUI 在安装路径的启动证据仍缺。
 - M7 真实 GUI 已验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码（开发目录启动）；真实大模型下载/推理未在 GUI 中验收。
-- 非 Windows 平台只保证核心可编译；桌面窗口能力（文件选择器、悬浮球）仅有 Windows 实现验证。
+- 非 Windows 平台中，macOS Apple Silicon（`aarch64-apple-darwin`）现已完成 Phase 1（工作区核心可编译与 CLI/MCP 跑通、`desktop/src-tauri` 全测含 `no_legacy_core` 通过）；Finder/NSOpenPanel/Carbon 全局热键/LaunchAgent 自启/原生菜单与 `.app`/`.dmg` 打包仍属于后续 Phase 2–4。
 - 模型与 `pdfium.dll`/`DirectML.dll` 不随源码仓库分发；开发期 PDF 测试依赖 `IW_PDFIUM_DLL` 或本机开发环境提供的 DLL；安装包由 `prepare-tauri-bundle.ps1` 暂存真实 DLL。DirectML 资源进入 `bundle.resources` 后尚未实际构建安装包验证；未放置 1.15+ DLL 的运行只能使用 CPU 向量推理。
 - `agent_events` 用游标轮询而非 Tauri Channel；事件顺序与完成的跨进程语义由 core 保证，真实高并发 UI 压力未测。
 
@@ -140,6 +140,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-15（macOS Phase 1：桌面壳构建与重复定义清理）：移除 `src/commands/folder.rs` 在 `#[cfg(not(windows))]` 下的重复 `open_external_url` 定义；更新 `build.rs::bundle_inputs_are_staged()` 与 `src/lib.rs` 打包资源名按 `target_os` 分流（`pdfium.dll`/`libpdfium.dylib`/`libpdfium.so` 与 `whisper-cli.exe`/`whisper-cli`）；为 `src/autostart.rs::AUTOSTART_VALUE_NAME` 补充 `#[cfg(windows)]` 消除非 Windows 死代码告警；在 macOS 测试机（`zgg@192.168.1.3`）暂存 PyPI `pypdfium2 5.15.2` `macosx_13_0_arm64` 的 `libpdfium.dylib` 至 gitignored `binaries/`。涉及 `desktop/src-tauri/{Cargo.lock,build.rs,src/{lib,autostart,commands/folder}.rs}`；验证：`desktop\src-tauri cargo test` 在 Windows（**54 lib + 10 `no_legacy_core` = 64 passed / 0 failed**）与 macOS（**51 lib + 10 `no_legacy_core` = 61 passed / 0 failed**，经 `./scripts/check.sh` 临时隔离钥匙串）全部通过。
 
 - 2026-12-14（基于 GitHub 仓库的应用内自动更新后端接入）：新增工作区 crate `crates/inflow-updater`（SemVer 2.0、`CHANGELOG.md` 提取、GitHub 双渠道与 API ETag 降级、`ring` Ed25519 验签/离线签名工具 `inflow-updater-sign`、`Range` 断点续传下载 + SHA-256 校验、防 Zip-Slip 便携 ZIP 解压与脱离式更新脚本启动器）与桌面壳模块 `src/updater.rs` + `src/commands/updater.rs`（8 个纯壳层 command：契约 101 → **109 = 91 数据 + 18 纯窗口/壳**，14 个命令模块）；同步 `scripts/package-portable.ps1` 写入 `.portable` 标记与 `.github/workflows/release.yml`（预发布仅打 NSIS + 便携包、`CHANGELOG` 提取与清单签名、`update-channels` 分支更新）。涉及 `crates/inflow-updater/**`、`desktop/src-tauri/{Cargo.toml,Cargo.lock,src/{lib.rs,updater.rs,commands/{mod.rs,updater.rs,folder.rs}},tests/no_legacy_core.rs}`、`scripts/package-portable.ps1`、`.github/workflows/release.yml`、`docs/{updater-design,desktop-contract,modules/desktop-tauri}.md`；验证：`cargo test --package inflow-updater --offline` **14 passed / 0 failed**、`cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline`（含 `no_legacy_core` **10 passed** + lib **54 passed**）全部通过。
 

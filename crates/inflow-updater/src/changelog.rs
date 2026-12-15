@@ -90,7 +90,13 @@ mod tests {
     #[test]
     fn matches_v_prefixed_and_unbracketed_headings() {
         let md = "## v0.2.0 - 2026-12-20\n- Item 1\n## 0.1.9\n- Item 0\n";
-        assert_eq!(extract_changelog_section(md, "0.2.0").as_deref(), Some("- Item 1"));
-        assert_eq!(extract_changelog_section(md, "0.1.9").as_deref(), Some("- Item 0"));
+        assert_eq!(
+            extract_changelog_section(md, "0.2.0").as_deref(),
+            Some("- Item 1")
+        );
+        assert_eq!(
+            extract_changelog_section(md, "0.1.9").as_deref(),
+            Some("- Item 0")
+        );
     }
 }

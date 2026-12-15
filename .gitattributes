@@ -1,3 +1,4 @@
 # Keep Windows batch launchers usable when checked out with any autocrlf setting.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+*.sh text eol=lf

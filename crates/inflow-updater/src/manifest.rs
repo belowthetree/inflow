@@ -239,9 +239,8 @@ pub fn validate_final_url(url: &str, mirror_prefix: Option<&str>) -> Result<()> 
 
     if let Some(raw_prefix) = mirror_prefix {
         let clean = validate_mirror_prefix(raw_prefix)?;
-        let mirror_parsed = reqwest::Url::parse(&clean).map_err(|_| {
-            UpdaterError::UntrustedUrl("镜像前缀解析失败".to_owned())
-        })?;
+        let mirror_parsed = reqwest::Url::parse(&clean)
+            .map_err(|_| UpdaterError::UntrustedUrl("镜像前缀解析失败".to_owned()))?;
         if mirror_parsed.host_str() == Some(host) || TRUSTED_GITHUB_HOSTS.contains(&host) {
             return Ok(());
         }

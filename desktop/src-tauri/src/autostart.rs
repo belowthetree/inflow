@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 pub(crate) const CONFIG_VERSION: u32 = 1;
 pub(crate) const CONFIG_FILE_NAME: &str = "autostart.json";
+#[cfg(windows)]
 pub(crate) const AUTOSTART_VALUE_NAME: &str = "InfoWorld";
 pub(crate) const AUTOSTART_ARG: &str = "--autostart";
 #[cfg(windows)]

@@ -43,10 +43,18 @@ fn secret_store_kinds_have_stable_wire_strings() {
         SecretStoreKind::DpapiCurrentUser.as_str(),
         "dpapi_current_user"
     );
+    assert_eq!(
+        SecretStoreKind::MacosKeychainAead.as_str(),
+        "macos_keychain_aead"
+    );
     assert_eq!(SecretStoreKind::Unavailable.as_str(), "unavailable");
     assert_ne!(
         SecretStoreKind::DpapiCurrentUser.as_str(),
         SecretStoreKind::Unavailable.as_str()
+    );
+    assert_ne!(
+        SecretStoreKind::MacosKeychainAead.as_str(),
+        SecretStoreKind::DpapiCurrentUser.as_str()
     );
 }
 
@@ -245,8 +253,105 @@ mod windows {
     }
 }
 
-#[cfg(not(windows))]
-mod other_platforms {
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use inflow_testkit::TempDataDir;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn default_dir_acl_hardens_dirs_and_files_and_rejects_symlinks() {
+        let temp = TempDataDir::new();
+        let dir = temp.join("private-dir");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+            .expect("widen dir permissions");
+
+        let file = dir.join("secret.bin");
+        std::fs::write(&file, b"secret").expect("write file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))
+            .expect("widen file permissions");
+
+        let acl = default_dir_acl();
+        assert_eq!(
+            acl.harden_dir(&dir).expect("harden dir"),
+            AclOutcome::Hardened
+        );
+        assert_eq!(
+            acl.restrict_file(&file).expect("restrict file"),
+            AclOutcome::Hardened
+        );
+        assert_eq!(
+            acl.current_sddl(&dir).expect("dir mode").as_deref(),
+            Some("0700")
+        );
+        assert_eq!(
+            acl.current_sddl(&file).expect("file mode").as_deref(),
+            Some("0600")
+        );
+        assert_eq!(
+            acl.current_sddl(&temp.join("missing"))
+                .expect("missing mode"),
+            None
+        );
+
+        let dir_link = temp.join("dir-link");
+        symlink(&dir, &dir_link).expect("symlink dir");
+        let err = acl
+            .harden_dir(&dir_link)
+            .expect_err("symlinks must be rejected");
+        assert_eq!(err.code().as_str(), "runtime_acl_error");
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    #[test]
+    fn keychain_aead_round_trips_bytes_without_embedding_the_plaintext() {
+        let store = default_secret_store();
+        assert_eq!(store.kind(), SecretStoreKind::MacosKeychainAead);
+
+        let plaintext = b"sk-live-macos-round-trip-secret-0123456789";
+        let ciphertext = store.protect(plaintext).expect("protect");
+        assert_ne!(ciphertext.as_slice(), plaintext.as_slice());
+        assert!(
+            !contains(&ciphertext, plaintext),
+            "ciphertext must not embed the plaintext"
+        );
+
+        let decrypted = store.unprotect(&ciphertext).expect("unprotect");
+        assert_eq!(decrypted, plaintext);
+    }
+
+    #[test]
+    fn keychain_aead_rejects_foreign_empty_and_tampered_ciphertext() {
+        let store = default_secret_store();
+        for garbage in [b"not-a-keychain-blob".as_slice(), b"".as_slice()] {
+            let error = store.unprotect(garbage).expect_err("must not decrypt");
+            assert_eq!(error.code().as_str(), "secret_store_error");
+            assert!(!error.message().contains("not-a-keychain-blob"));
+        }
+
+        let mut ciphertext = store.protect(b"sk-tamper-check").expect("protect");
+        let last = ciphertext.len() - 1;
+        ciphertext[last] ^= 0xff;
+        let error = store
+            .unprotect(&ciphertext)
+            .expect_err("tampered payload must fail authentication");
+        assert_eq!(error.code().as_str(), "secret_store_error");
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod no_secret_store_platforms {
     use super::*;
 
     #[test]
@@ -258,6 +363,11 @@ mod other_platforms {
         let unprotect = store.unprotect(b"opaque").expect_err("must refuse");
         assert_eq!(unprotect.code().as_str(), "secret_not_supported");
     }
+}
+
+#[cfg(not(any(windows, unix)))]
+mod other_platforms {
+    use super::*;
 
     #[test]
     fn the_default_dir_acl_reports_unsupported() {

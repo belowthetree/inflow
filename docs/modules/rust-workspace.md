@@ -27,8 +27,10 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 | `scripts/package.ps1` | 打包编排：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `package-portable.ps1`，`installer` 只构建安装包，`portable` 只重打便携包，`help` 出用法；完成后列出产物，`NO_OPEN=1` 时不打开目录 |
 | `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`inflow.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/inflow_<version>_x64_portable.zip`；文件被占用时明确失败 |
 | `scripts/start-desktop-app.ps1` | `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
-| `scripts/check.ps1` | 里程碑门禁：解析工具链后依次跑 fmt/clippy/test（仅 Rust，不调用 pytest） |
+| `scripts/check.ps1` | Windows 门禁核心脚本：解析工具链后依次跑 fmt/clippy/test（仅 Rust，不调用 pytest） |
 | `scripts/check.cmd` | Windows 入口（绕过默认执行策略，不改系统设置） |
+| `scripts/check.sh` | macOS / Unix 门禁脚本（LF）：`rustfmt` + `clippy -D warnings` + `cargo test --workspace` + `desktop/src-tauri cargo test`，Darwin 测试前自动创建并在退出清理 `INFOWORLD_KEYCHAIN_PATH` 临时隔离钥匙串 |
+| `.github/workflows/ci.yml` | 双平台持续集成门禁（`windows-latest` + `macos-15`）：固定校验 PyPI `pypdfium2 5.15.2` 二进制 SHA-256、前端 typecheck/test/build、工作区门禁与 `desktop/src-tauri cargo test` |
 | `crates/inflow-domain/src/error.rs` | `ErrorCode`（稳定码集合）+ `IwError`（结构体错误）+ `Result` |
 | `crates/inflow-domain/src/enums.rs` | 领域枚举与 `parse` 语义 |
 | `crates/inflow-domain/src/ids.rs` | ID 新类型（裸 UUID 与 `ses_`/`run-` 前缀两种形态） |
@@ -96,8 +98,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 - `ErrorCode` 覆盖 M8 前 Python 现状全部稳定码（除被删除的 IPC/运行时层）；`ERROR_CODES.md` 是从旧基线生成的冻结对照表，生成脚本保留在 `crates/inflow-domain/tools/` 作历史资料，不再可重新扫描。
 - `normalize_http_url` 是**刻意**复刻 CPython `urlsplit` 的怪癖（例如接受 `http://[::1]x/`、把越界端口判成 `url is malformed` 而不是 `invalid port`）：目标是「拒绝理由与现状一致」，不是「更严格」。
 - `inflow-testkit` 的临时目录会按候选链回退：`INFOWORLD_TEST_TEMP` → `CARGO_TARGET_TMPDIR` → 系统 temp → `<repo>/target/testkit-tmp`。原因是受限沙箱里测试进程连 `%TEMP%` 都写不进去（实测 EACCES）；正常环境仍落在系统 temp，但回退路径意味着极端情况下会在仓库 `target/` 里留临时目录。
-- `scripts/check.ps1`/`check.cmd` 只覆盖 workspace 成员；`desktop/src-tauri` 需在 `desktop/src-tauri` 单独跑 `cargo test`，前端门禁在 `desktop/` 跑 `npm test` / `npm run typecheck`。
-- 尚无 CI 配置；门禁目前靠本地脚本，M8 再决定是否接 GitHub Actions。
+- `scripts/check.ps1`/`check.cmd` 覆盖 Windows workspace 成员；Unix/macOS 入口 `scripts/check.sh` 同时串跑工作区门禁、`desktop/src-tauri cargo test` 与隔离钥匙串管理；前端门禁在 `desktop/` 跑 `npm test` / `npm run typecheck`。
+- `.github/workflows/ci.yml` 已接入 `windows-latest` + `macos-15` 双平台 PR/push 门禁；Windows 本地另有 `scripts/check.cmd` 与 `desktop/src-tauri` `cargo test` 复核。
 - 未做 `cargo doc` 与文档测试；公共 API 的 rustdoc 覆盖度中等。
 - `.ps1` 直接双击/`&` 调用会被执行策略拦，必须走 `check.cmd`（或显式 `-ExecutionPolicy Bypass`）。含中文的 `.ps1` 必须存成 **UTF-8 with BOM**：Windows PowerShell 5.1 对无 BOM 文件按 ANSI（936）解码，中文会破坏引号配对并直接解析失败；`scripts/check.ps1`、`scripts/prepare-tauri-bundle.ps1`、`scripts/start-desktop-app.ps1` 已统一带 BOM。
 - `app` 的新鲜度检查依赖文件 mtime，不能抵抗保留时间戳的外部改写；需要绝对可复现构建证据时仍用 `dev`/`build`。快速模式只省去看得见的 Cargo 暖检查，首次/更新后的编译、依赖安装以及大库启动时同步全文/向量代际重建仍可能耗时；本轮未做核心后台化。自建 Vite 的正常退出清理由 `finally` + 进程树终止实现；强制杀掉启动器进程时的进程树回收不作保证。
@@ -124,6 +126,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ```
 
 ## 变更记录
+
+- 2026-12-15（macOS Phase 1：工作区依赖、`check.sh` 与双平台 CI）：根 `Cargo.toml` 为 `notify` 启用 `features = ["macos_fsevent"]` 并新增 `libc = "0.2"`、`core-foundation = "0.10"`、`security-framework-sys = "2.17"`；`crates/inflow-updater/src/launcher.rs` 为 PowerShell 解析与替换测试收窄为 `#[cfg(all(test, windows))]`（并统一 `cargo fmt --all` 对齐 `inflow-updater` 既有格式）；新增 LF 编码 `scripts/check.sh`（以 `100755` 跟踪、`.gitattributes` 锁定 `*.sh text eol=lf`，macOS 测试期间通过 `INFOWORLD_KEYCHAIN_PATH` 自动建拆临时文件钥匙串）与 `.github/workflows/ci.yml`（`windows-latest` + `macos-15`，macOS 侧通过 `bash ./scripts/check.sh` 执行门禁，分别校验 PyPI `pypdfium2 5.15.2` `win_amd64` / `macosx_13_0_arm64` wheel 与二进制哈希），同时修正 `crates/inflow-rag/tests/settings.rs` 凭据测试使之在 `windows` 与 `macos` 同时运行并更新 `docs/macos-adaptation-plan.md` 中 `macosx_13_0_arm64` 文件名。涉及 `Cargo.toml`、`Cargo.lock`、`.gitattributes`、`scripts/check.sh`、`.github/workflows/ci.yml`、`crates/inflow-updater/**`、`crates/inflow-rag/tests/settings.rs`、`docs/macos-adaptation-plan.md`；验证：Windows `cmd /c scripts\check.cmd`（`rustfmt` + `clippy` + **131 suites / 2190 passed / 0 failed / 5 ignored**）与 `desktop\src-tauri cargo test`（**4 suites / 64 passed / 0 failed**），macOS `./scripts/check.sh`（`rustfmt` + `clippy` + workspace **131 suites / 2144 passed / 0 failed / 5 ignored** + `desktop/src-tauri` **4 suites / 61 passed / 0 failed**）。
 
 - 2026-12-13（便携包目录名固定）：`scripts/package-portable.ps1` 的解压目录由 `inflow-<version>-win64` 改为固定 `inflow-win64`（不再带版本号）；zip 名 `inflow_<version>_x64_portable.zip` 与 README 里的版本号不变。涉及 `scripts/package-portable.ps1`、`docs/modules/rust-workspace.md`；验证：脚本在 pwsh 7.7 下解析通过并实跑，产出 `bundle/portable/inflow-win64/` 与 `inflow_0.1.2_x64_portable.zip`。
 

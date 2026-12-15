@@ -9,9 +9,7 @@ use crate::error::{Result, UpdaterError};
 ///
 /// Keeping a slice enables zero-downtime key rotation by shipping `[new, old]`
 /// during a transition release.
-pub const BUILTIN_PUBLIC_KEYS: &[&str] = &[
-    "aWvxyksOgXHOZs96BX61tIMC2y/esswJRxWANpZQOZA=",
-];
+pub const BUILTIN_PUBLIC_KEYS: &[&str] = &["aWvxyksOgXHOZs96BX61tIMC2y/esswJRxWANpZQOZA="];
 
 /// Generate a fresh Ed25519 keypair as `(pkcs8_private_b64, raw_public_b64)`.
 pub fn generate_keypair() -> Result<(String, String)> {

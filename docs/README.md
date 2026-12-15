@@ -41,6 +41,7 @@
 | --- | --- |
 | [`desktop-contract.md`](desktop-contract.md) | **当前桌面契约**：Tauri 109 个 command（91 数据 + 18 纯窗口/桌面壳）、`inflow-asset://` 受控资产与 3D 快照协议、生成类型、`IwError` 映射、启动/退出与安全边界 |
 | [`updater-design.md`](updater-design.md) | **已实施（2026-12-14）**：基于 GitHub 的应用内自动更新设计（`crates/inflow-updater` 引擎、Ed25519 离线签名 + SHA-256、正式/预发布双渠道、NSIS/MSI/便携包支持与 `CHANGELOG.md` 提取） |
+| [`macos-adaptation-plan.md`](macos-adaptation-plan.md) | **设计归档（2026-12-15，待实施）**：macOS Apple Silicon（`aarch64-apple-darwin`）全栈适配方案（存储 ACL / Keychain 信封加密、FSEvents 与 IOKit 节能、Apple Vision OCR / Metal whisper-cli / PDFium、Tauri 原生壳与前端交互、自研更新器与无证书 ad-hoc 分发流水线） |
 | [`ui-design-spec.md`](ui-design-spec.md) | **已实施（2026-12-06）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范与验收清单 |
 
 代码变化后以模块文档为准；跨端契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 [`desktop-contract.md`](desktop-contract.md)。

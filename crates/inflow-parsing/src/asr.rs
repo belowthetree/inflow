@@ -413,7 +413,7 @@ impl WhisperCliTranscriber {
                 let configured = std::env::var_os(FFMPEG_ENV).map(PathBuf::from);
                 match configured.filter(|path| !path.as_os_str().is_empty()) {
                     Some(path) => Some(path).filter(|path| path.is_file()),
-                    None => resolve_executable("ffmpeg"),
+                    None => crate::resolve_executable("ffmpeg"),
                 }
             }
             Ffmpeg::Explicit(path) => path.is_file().then(|| path.clone()),
@@ -430,7 +430,7 @@ impl WhisperCliTranscriber {
     fn resolved_binary(&self) -> Option<PathBuf> {
         match &self.binary {
             Some(path) => path.is_file().then(|| path.clone()),
-            None => resolve_executable(WHISPER_CLI_NAME),
+            None => crate::resolve_executable(WHISPER_CLI_NAME),
         }
     }
 
@@ -804,28 +804,6 @@ fn read_prefix(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 /// Resolve a configured executable without invoking a shell.
-fn resolve_executable(name: &str) -> Option<PathBuf> {
-    let path = Path::new(name);
-    if path.is_absolute() || name.contains('/') || name.contains('\\') {
-        return path.is_file().then(|| path.to_path_buf());
-    }
-    let paths = std::env::var_os("PATH")?;
-    for directory in std::env::split_paths(&paths) {
-        let candidate = directory.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let executable = directory.join(format!("{name}.exe"));
-            if executable.is_file() {
-                return Some(executable);
-            }
-        }
-    }
-    None
-}
-
 fn normalize_path(path: Option<&Path>, field: &str) -> Result<Option<PathBuf>> {
     let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) else {
         return Ok(None);

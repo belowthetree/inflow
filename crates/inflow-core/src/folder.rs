@@ -145,14 +145,14 @@ fn is_disallowed_root_or_system_dir(path: &Path) -> bool {
     if path.parent().is_none() {
         return true;
     }
-    let normalized = path
-        .to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase();
 
     #[cfg(windows)]
     {
+        let normalized = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
         // Reject drive roots like "c:" or "\\server\share"
         if normalized.len() <= 2 && normalized.ends_with(':') {
             return true;

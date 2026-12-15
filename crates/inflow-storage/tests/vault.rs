@@ -477,22 +477,32 @@ fn vault_is_send_and_sync() {
     assert_send_sync::<Vault>();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_real_platform_store_round_trips_a_secret() {
     let temp = TempDataDir::new();
     let vault = Vault::new(temp.path());
-    let plaintext = b"real-dpapi-vault-secret-\xe4\xb8\xad\xe6\x96\x87";
+    let plaintext = b"real-platform-vault-secret-\xe4\xb8\xad\xe6\x96\x87";
 
-    let sealed = vault.seal(ITEM_A, plaintext).expect("seal with DPAPI");
+    let sealed = vault
+        .seal(ITEM_A, plaintext)
+        .expect("seal with platform store");
     assert!(vault.key_path().is_file());
-    assert!(!format!("{sealed:?}").contains("real-dpapi"));
+    assert!(!format!("{sealed:?}").contains("real-platform"));
     assert_eq!(vault.open(ITEM_A, &sealed).expect("open"), plaintext);
     // A second open works from disk state alone.
     assert_eq!(vault.open(ITEM_A, &sealed).expect("open again"), plaintext);
+
+    #[cfg(unix)]
+    {
+        let mode = inflow_storage::platform::default_dir_acl()
+            .current_sddl(vault.key_path())
+            .expect("query vault key mode");
+        assert_eq!(mode.as_deref(), Some("0600"));
+    }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn the_null_platform_store_fails_closed() {
     let temp = TempDataDir::new();

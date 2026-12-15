@@ -1,0 +1,157 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop/src-tauri
+
+      - name: Configure ONNX Runtime cache directory
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'ort-cache'
+          Add-Content -Path $env:GITHUB_ENV -Value "ORT_CACHE_DIR=$dir"
+
+      - name: Cache ONNX Runtime
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.ORT_CACHE_DIR }}
+          key: ${{ runner.os }}-ort-${{ hashFiles('Cargo.lock', 'desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ort-
+
+      - name: Stage pinned pdfium.dll
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://files.pythonhosted.org/packages/fe/7f/8aa446529fa14523e5c18f89e823afc95526689f76a75efe68a82a10d850/pypdfium2-5.15.2-py3-none-win_amd64.whl'
+          $archiveSha = '74d1bace34fb01c660d0b64344d5a4b7d276942b7c6623c88ab59ea21c5acfbd'
+          $dllSha = '42d87f68957d745ce9377dfb1d8d63691e19082a7ec29ff421d22779d3142b29'
+          $dir = Join-Path $env:RUNNER_TEMP 'pdfium'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $archive = Join-Path $dir 'pypdfium2-5.15.2-py3-none-win_amd64.zip'
+          & curl.exe --location --silent --show-error --fail --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download pypdfium2 wheel (exit $LASTEXITCODE)." }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $archiveSha) { throw "Wheel SHA-256 mismatch: expected $archiveSha, got $actual." }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $dir 'extracted') -Force
+          $dll = Join-Path $dir 'extracted\pypdfium2_raw\pdfium.dll'
+          if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Missing pypdfium2_raw\pdfium.dll in wheel." }
+          $dllActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $dll).Hash.ToLowerInvariant()
+          if ($dllActual -ne $dllSha) { throw "pdfium.dll SHA-256 mismatch: expected $dllSha, got $dllActual." }
+          $stagedDir = Join-Path $env:GITHUB_WORKSPACE 'desktop\src-tauri\binaries'
+          New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+          $staged = Join-Path $stagedDir 'pdfium.dll'
+          Copy-Item -LiteralPath $dll -Destination $staged -Force
+          Add-Content -Path $env:GITHUB_ENV -Value "IW_PDFIUM_DLL=$staged"
+
+      - name: Install and verify desktop frontend
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Rustfmt check
+        run: cargo fmt --all --check
+
+      - name: Clippy check
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace tests
+        run: cargo test --workspace
+
+      - name: Desktop Tauri tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+  macos:
+    name: macOS Apple Silicon (arm64)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop/src-tauri
+
+      - name: Stage pinned libpdfium.dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL='https://files.pythonhosted.org/packages/e7/bb/bf88a781a53c905022b25b2d1fb742c908f86b8076403471f626cc41a508/pypdfium2-5.15.2-py3-none-macosx_13_0_arm64.whl'
+          WHEEL_SHA='e71fe832e94421ac3c28d6a6ed4a9e61f22417089652d339f391c4ffc2a44c35'
+          DYLIB_SHA='5574cd4164a1317bc6b2f3168a4f433ca84561aa1b33f570422ce20f199d3765'
+          WHL="${RUNNER_TEMP}/pypdfium2-5.15.2-py3-none-macosx_13_0_arm64.whl"
+          curl -fsSL "$URL" -o "$WHL"
+          actual_whl="$(shasum -a 256 "$WHL" | awk '{print $1}')"
+          [ "$actual_whl" = "$WHEEL_SHA" ] || { echo "Wheel SHA mismatch: $actual_whl" >&2; exit 1; }
+          mkdir -p "${GITHUB_WORKSPACE}/desktop/src-tauri/binaries"
+          DYLIB="${GITHUB_WORKSPACE}/desktop/src-tauri/binaries/libpdfium.dylib"
+          unzip -p "$WHL" 'pypdfium2_raw/libpdfium.dylib' > "$DYLIB"
+          chmod 755 "$DYLIB"
+          actual_dylib="$(shasum -a 256 "$DYLIB" | awk '{print $1}')"
+          [ "$actual_dylib" = "$DYLIB_SHA" ] || { echo "Dylib SHA mismatch: $actual_dylib" >&2; exit 1; }
+          echo "IW_PDFIUM_DLL=${DYLIB}" >> "$GITHUB_ENV"
+
+      - name: Install and verify desktop frontend
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Run Rust workspace and Tauri checks
+        shell: bash
+        run: bash ./scripts/check.sh

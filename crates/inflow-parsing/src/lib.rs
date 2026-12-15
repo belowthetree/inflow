@@ -129,3 +129,99 @@ pub use windows_ocr::{
     available_language_tags, clean_ocr_text, WindowsOcrEngine, WINDOWS_OCR_NAME,
 };
 pub use xlsx::{XlsxParser, XLSX_PARSER_ID, XLSX_PARSER_VERSION};
+
+use std::path::{Path, PathBuf};
+
+/// Find `name` across an ordered list of candidate binary directories.
+pub(crate) fn find_executable_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for directory in dirs {
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            let executable = directory.join(format!("{name}.exe"));
+            if executable.is_file() {
+                return Some(executable);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve an external tool binary by explicit path, `PATH`, and caller-supplied
+/// fallback directories.
+pub(crate) fn resolve_executable_with_fallbacks(
+    name: &str,
+    fallback_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() || name.contains('/') || name.contains('\\') {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+
+    let env_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    if let Some(found) = find_executable_in_dirs(name, &env_dirs) {
+        return Some(found);
+    }
+
+    find_executable_in_dirs(name, fallback_dirs)
+}
+
+/// Resolve an external tool binary by explicit path, `PATH`, and (on macOS)
+/// standard app-bundle / Homebrew fallback locations.
+pub(crate) fn resolve_executable(name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut fallback_dirs = Vec::with_capacity(3);
+        if let Some(exe_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        {
+            fallback_dirs.push(exe_dir);
+        }
+        fallback_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        fallback_dirs.push(PathBuf::from("/usr/local/bin"));
+        resolve_executable_with_fallbacks(name, &fallback_dirs)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        resolve_executable_with_fallbacks(name, &[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_executable_in_dirs;
+    use inflow_testkit::TempDataDir;
+
+    #[test]
+    fn find_executable_in_dirs_respects_order_and_returns_none_when_missing() {
+        let root = TempDataDir::new();
+        let first = root.join("first");
+        let second = root.join("second");
+        std::fs::create_dir_all(&first).expect("create first dir");
+        std::fs::create_dir_all(&second).expect("create second dir");
+
+        let bin_second = second.join("sample-tool");
+        std::fs::write(&bin_second, b"second").expect("write second tool");
+        let dirs = vec![first.clone(), second];
+        assert_eq!(
+            find_executable_in_dirs("sample-tool", &dirs),
+            Some(bin_second)
+        );
+
+        let bin_first = first.join("sample-tool");
+        std::fs::write(&bin_first, b"first").expect("write first tool");
+        assert_eq!(
+            find_executable_in_dirs("sample-tool", &dirs),
+            Some(bin_first)
+        );
+
+        assert_eq!(find_executable_in_dirs("missing-tool", &dirs), None);
+    }
+}

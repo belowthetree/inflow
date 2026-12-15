@@ -66,6 +66,7 @@ struct EngineInfo {
 }
 
 /// One request for the process-wide Windows OCR runtime thread.
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Command {
     /// The installed recognizer language tags.
     LanguageTags(Sender<std::result::Result<Vec<String>, CreateError>>),

@@ -127,9 +127,7 @@ fn cmd_build_manifest(args: &[String]) {
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|md| extract_changelog_section(&md, &version));
     let notes = changelog_notes.unwrap_or_else(|| {
-        format!(
-            "信息流 · inflow {tag}（Windows x64）\n\n包含当前渠道构建的安装包与更新清单。"
-        )
+        format!("信息流 · inflow {tag}（Windows x64）\n\n包含当前渠道构建的安装包与更新清单。")
     });
 
     let nsis = flag_value(args, "--nsis")

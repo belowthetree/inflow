@@ -178,11 +178,7 @@ fn parse_prerelease(pre_str: &str, full: &str) -> Result<Vec<PreIdentifier>> {
     }
     let mut identifiers = Vec::new();
     for seg in pre_str.split('.') {
-        if seg.is_empty()
-            || !seg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(UpdaterError::InvalidVersion(full.to_owned()));
         }
         if seg.bytes().all(|b| b.is_ascii_digit()) {
@@ -205,11 +201,7 @@ fn validate_build_metadata(build: &str, full: &str) -> Result<()> {
         return Err(UpdaterError::InvalidVersion(full.to_owned()));
     }
     for seg in build.split('.') {
-        if seg.is_empty()
-            || !seg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(UpdaterError::InvalidVersion(full.to_owned()));
         }
     }

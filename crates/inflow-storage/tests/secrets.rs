@@ -519,7 +519,63 @@ mod windows {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use inflow_storage::platform::default_dir_acl;
+
+    #[test]
+    fn write_read_delete_round_trip_and_restrict_mode_0600() {
+        let temp = TempDataDir::new();
+        let path = file_path(&temp);
+        let secrets = SecretFile::new(&path);
+
+        let key = "sk-live-macos-round-trip-0123456789";
+        secrets
+            .write_provider_api_key("go", key)
+            .expect("write the key");
+        assert_eq!(
+            secrets.read_provider_api_key("go").expect("read"),
+            Some(key.to_owned())
+        );
+        assert!(secrets.api_key_configured("go").expect("configured"));
+
+        let raw = std::fs::read_to_string(&path).expect("read secrets.json");
+        assert!(!raw.contains(key), "plaintext leaked into secrets.json");
+        assert!(
+            raw.contains("\"kind\":\"macos_keychain_aead\""),
+            "unexpected payload: {raw}"
+        );
+        assert_eq!(
+            default_dir_acl()
+                .current_sddl(&path)
+                .expect("query mode")
+                .as_deref(),
+            Some("0600")
+        );
+
+        secrets
+            .clear_provider_api_key("go")
+            .expect("delete the key");
+        assert_eq!(secrets.read_provider_api_key("go").expect("deleted"), None);
+    }
+
+    #[test]
+    fn rejects_foreign_dpapi_protection_scheme() {
+        let temp = TempDataDir::new();
+        let path = file_path(&temp);
+        let foreign = r#"{"version":1,"entries":{"llm_api_key:go":{"kind":"dpapi_current_user","data":"Z2FyYmFnZQ=="}}}"#;
+        std::fs::write(&path, foreign).expect("write foreign secrets.json");
+
+        let secrets = SecretFile::new(&path);
+        let error = secrets
+            .read_provider_api_key("go")
+            .expect_err("foreign dpapi entry must fail closed on macOS");
+        assert_eq!(error.code().as_str(), "secret_not_supported");
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod other_platforms {
     use super::*;
 

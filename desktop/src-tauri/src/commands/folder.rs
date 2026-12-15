@@ -302,11 +302,3 @@ fn select_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Resu
         "当前平台暂不支持自动打开本机文件管理器。",
     ))
 }
-
-#[cfg(not(windows))]
-fn open_external_url(url: &str) -> inflow_core::Result<()> {
-    validate_external_http_url(url)?;
-    Err(IwError::unsupported_operation(
-        "当前平台暂不支持自动在系统默认浏览器中打开网页。",
-    ))
-}

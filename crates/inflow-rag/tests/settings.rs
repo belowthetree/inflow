@@ -24,7 +24,7 @@ use inflow_rag::settings::{
 };
 use inflow_storage::db::Db;
 use inflow_storage::secrets::provider_secret_name;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use inflow_storage::secrets::SecretFile;
 use inflow_testkit::{EnvVarGuard, TempDataDir};
 use serde_json::{json, Value};
@@ -146,6 +146,7 @@ impl Store {
     }
 
     /// The temporary data directory (for credential-store tests).
+    #[cfg(any(windows, target_os = "macos"))]
     fn directory(&self) -> &std::path::Path {
         self._dir.path()
     }
@@ -2296,7 +2297,7 @@ fn resolve_chat_provider_kind_rejects_unknown_providers_as_invalid_rag_settings(
     assert_eq!(error.code(), ErrorCode::InvalidRagSettings);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn independent_secret_slots_stay_out_of_settings_dto_and_database() {
     let store = Store::new();

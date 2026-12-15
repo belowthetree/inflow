@@ -65,9 +65,7 @@ impl UpdaterEndpoints {
             prerelease_sig_url: format!(
                 "https://raw.githubusercontent.com/{repo}/update-channels/prerelease.json.sig"
             ),
-            releases_api_url: format!(
-                "https://api.github.com/repos/{repo}/releases?per_page=10"
-            ),
+            releases_api_url: format!("https://api.github.com/repos/{repo}/releases?per_page=10"),
         }
     }
 }
@@ -511,7 +509,10 @@ where
 
     let append = stream.status == 206 && offset > 0;
     let mut file = if append {
-        OpenOptions::new().create(true).append(true).open(&part_path)?
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part_path)?
     } else {
         offset = 0;
         OpenOptions::new()
@@ -745,10 +746,12 @@ mod tests {
         let (priv_k, pub_k) = generate_keypair().unwrap();
         let endpoints = UpdaterEndpoints::for_repo("belowthetree/inflow");
 
-        let stable_json = serde_json::to_vec(&make_manifest("0.1.6", UpdateChannel::Stable)).unwrap();
+        let stable_json =
+            serde_json::to_vec(&make_manifest("0.1.6", UpdateChannel::Stable)).unwrap();
         let stable_sig = sign_bytes(&priv_k, &stable_json).unwrap();
 
-        let pre_json = serde_json::to_vec(&make_manifest("0.2.0-beta.2", UpdateChannel::Prerelease)).unwrap();
+        let pre_json =
+            serde_json::to_vec(&make_manifest("0.2.0-beta.2", UpdateChannel::Prerelease)).unwrap();
         let pre_sig = sign_bytes(&priv_k, &pre_json).unwrap();
 
         let mut transport = FakeTransport::default();

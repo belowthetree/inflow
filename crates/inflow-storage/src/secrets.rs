@@ -249,7 +249,7 @@ impl SecretFile {
     /// Protect one value into the on-disk entry representation.
     fn encode_entry(&self, value: &str) -> Result<SecretEntry> {
         let kind = self.store.kind();
-        if kind != SecretStoreKind::DpapiCurrentUser {
+        if kind == SecretStoreKind::Unavailable {
             return Err(IwError::new(
                 ErrorCode::SecretNotSupported,
                 "the platform has no secret store; credentials cannot be protected",
@@ -262,10 +262,11 @@ impl SecretFile {
         })
     }
 
-    /// Decrypt and validate one entry; refuses anything not protected by a
-    /// supported platform store.
+    /// Decrypt and validate one entry; refuses anything not protected by the
+    /// active platform store.
     fn decode_entry(&self, entry: &SecretEntry) -> Result<String> {
-        if entry.kind != SecretStoreKind::DpapiCurrentUser.as_str() {
+        let expected_kind = self.store.kind();
+        if expected_kind == SecretStoreKind::Unavailable || entry.kind != expected_kind.as_str() {
             return Err(IwError::new(
                 ErrorCode::SecretNotSupported,
                 "the model credential uses an unsupported protection scheme",
@@ -315,11 +316,14 @@ impl SecretFile {
         let outcome = (|| -> Result<()> {
             let mut bytes = serde_json::to_vec(payload).map_err(|_| write_error())?;
             bytes.push(b'\n');
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-                .map_err(|_| write_error())?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temporary).map_err(|_| write_error())?;
             file.write_all(&bytes).map_err(|_| write_error())?;
             file.sync_all().map_err(|_| write_error())?;
             drop(file);

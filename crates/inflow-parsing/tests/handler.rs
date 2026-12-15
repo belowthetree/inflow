@@ -26,9 +26,11 @@ use inflow_jobs::models::{Job, JobListQuery};
 use inflow_jobs::queue::JobQueue;
 use inflow_jobs::worker::{HandlerRegistry, JobHandler};
 use inflow_jobs::Worker;
+#[cfg(windows)]
+use inflow_parsing::build_worker_registry;
 use inflow_parsing::{
-    build_default_registry, build_worker_registry, ParseHandler, ParseInput, ParsedDocument,
-    Parser, ParserCapabilities, ParserRegistry, ParsingSettings, TextChunker,
+    build_default_registry, ParseHandler, ParseInput, ParsedDocument, Parser, ParserCapabilities,
+    ParserRegistry, ParsingSettings, TextChunker,
 };
 use inflow_storage::db::Db;
 use inflow_storage::index;

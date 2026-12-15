@@ -10,9 +10,11 @@ use std::path::Path;
 use inflow_domain::ErrorCode;
 use inflow_parsing::{
     build_default_registry, build_default_registry_with_library, build_ocr_engine,
-    build_parsing_status_value, build_transcriber, OcrEngine, ParseInput, ParserRegistry,
-    ParsingSettings, PdfiumLibrary, WindowsOcrEngine,
+    build_parsing_status_value, build_transcriber, ParseInput, ParserRegistry, ParsingSettings,
+    PdfiumLibrary,
 };
+#[cfg(windows)]
+use inflow_parsing::{OcrEngine, WindowsOcrEngine};
 use inflow_testkit::TempDataDir;
 use serde_json::{json, Map, Value};
 

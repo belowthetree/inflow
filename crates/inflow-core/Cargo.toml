@@ -43,5 +43,8 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 inflow-testkit = { path = "../inflow-testkit" }

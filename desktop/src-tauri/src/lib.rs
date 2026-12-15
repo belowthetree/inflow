@@ -17,11 +17,19 @@ use tauri::Manager;
 /// Environment variable `inflow-parsing` reads for the pdfium dynamic library.
 const PDFIUM_DLL_ENV: &str = "IW_PDFIUM_DLL";
 /// Bundled pdfium dynamic library file name (plan §16.2/§16.4).
+#[cfg(windows)]
 const PDFIUM_DLL_NAME: &str = "pdfium.dll";
+#[cfg(target_os = "macos")]
+const PDFIUM_DLL_NAME: &str = "libpdfium.dylib";
+#[cfg(not(any(windows, target_os = "macos")))]
+const PDFIUM_DLL_NAME: &str = "libpdfium.so";
 /// Environment variable `inflow-parsing` reads for the whisper.cpp CLI.
 const WHISPER_CLI_ENV: &str = "INFOWORLD_WHISPER_CLI";
 /// Sidecar file name Tauri installs for the `whisper-cli` external binary.
+#[cfg(windows)]
 const WHISPER_CLI_NAME: &str = "whisper-cli.exe";
+#[cfg(not(windows))]
+const WHISPER_CLI_NAME: &str = "whisper-cli";
 
 /// 启动桌面壳。
 ///

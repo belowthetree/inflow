@@ -308,56 +308,82 @@ mod tests {
         }
     }
 
+    fn fixture_path(drive: &str, parts: &[&str]) -> PathBuf {
+        let mut path = if cfg!(windows) {
+            PathBuf::from(format!("{drive}:\\"))
+        } else {
+            PathBuf::from(format!("/{drive}"))
+        };
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    fn fixture_str(drive: &str, parts: &[&str]) -> String {
+        fixture_path(drive, parts).to_string_lossy().into_owned()
+    }
+
     #[test]
     fn coalesces_nested_folders_and_same_directory_files_into_minimal_os_handles() {
         let mut targets = vec![
             mk_target(
                 WatchTargetKind::Folder,
-                r"E:\work\proj",
+                &fixture_str("E", &["work", "proj"]),
                 StorageMode::Reference,
             ),
             mk_target(
                 WatchTargetKind::Folder,
-                r"E:\work\proj\sub\nested",
+                &fixture_str("E", &["work", "proj", "sub", "nested"]),
                 StorageMode::Reference,
             ),
             mk_target(
                 WatchTargetKind::File,
-                r"E:\work\proj\sub\nested\hero.fbx",
+                &fixture_str("E", &["work", "proj", "sub", "nested", "hero.fbx"]),
                 StorageMode::Reference,
             ),
         ];
         // Add 100 standalone files in one external directory.
         for i in 0..100 {
+            let name = format!("doc_{i}.md");
             targets.push(mk_target(
                 WatchTargetKind::File,
-                &format!(r"E:\standalone\doc_{i}.md"),
+                &fixture_str("E", &["standalone", &name]),
                 StorageMode::Reference,
             ));
         }
         let router = WatchRouter::build(&targets, &WatchSettings::default());
         assert_eq!(router.active_item_count(), 103);
         assert_eq!(router.truncated_targets(), 0);
-        // Only 2 OS handles total: `E:\work\proj` (recursive) + `E:\standalone` (non-recursive).
+        // Only 2 OS handles total: `work/proj` (recursive) + `standalone` (non-recursive).
         assert_eq!(router.os_roots().len(), 2);
 
         // An event on `hero.fbx` dispatches to the file item AND both enclosing folders.
-        let hits = router.dispatch(Path::new(r"E:\work\proj\sub\nested\hero.fbx"));
+        let hits = router.dispatch(&fixture_path(
+            "E",
+            &["work", "proj", "sub", "nested", "hero.fbx"],
+        ));
         assert_eq!(hits.len(), 3);
         // An event on `doc_7.md` dispatches strictly to `doc_7.md`.
-        let file_hits = router.dispatch(Path::new(r"E:\standalone\doc_7.md"));
+        let file_hits = router.dispatch(&fixture_path("E", &["standalone", "doc_7.md"]));
         assert_eq!(file_hits.len(), 1);
         assert_eq!(file_hits[0], targets[3 + 7].record.item_id);
         // Ignored build/VCS subtrees inside a watched folder are filtered out,
         // while `.git/HEAD` still passes through.
         assert!(router
-            .dispatch(Path::new(r"E:\work\proj\node_modules\pkg\index.js"))
+            .dispatch(&fixture_path(
+                "E",
+                &["work", "proj", "node_modules", "pkg", "index.js"]
+            ))
             .is_empty());
         assert!(router
-            .dispatch(Path::new(r"E:\work\proj\.git\objects\ab\1234"))
+            .dispatch(&fixture_path(
+                "E",
+                &["work", "proj", ".git", "objects", "ab", "1234"]
+            ))
             .is_empty());
         assert_eq!(
-            router.dispatch(Path::new(r"E:\work\proj\.git\HEAD")),
+            router.dispatch(&fixture_path("E", &["work", "proj", ".git", "HEAD"])),
             vec![targets[0].record.item_id]
         );
     }

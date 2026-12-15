@@ -14,14 +14,26 @@ use std::path::Path;
 /// All bundle inputs Tauri expects for the current target, per §16.
 fn bundle_inputs_are_staged() -> bool {
     let target = std::env::var("TARGET").unwrap_or_default();
-    [
-        format!("binaries/inflow-{target}.exe"),
-        format!("binaries/whisper-cli-{target}.exe"),
-        "binaries/pdfium.dll".to_owned(),
-        "binaries/DirectML.dll".to_owned(),
-    ]
-    .iter()
-    .all(|candidate| Path::new(candidate).is_file())
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let required: Vec<String> = match target_os.as_str() {
+        "windows" => vec![
+            format!("binaries/inflow-{target}.exe"),
+            format!("binaries/whisper-cli-{target}.exe"),
+            "binaries/pdfium.dll".to_owned(),
+            "binaries/DirectML.dll".to_owned(),
+        ],
+        "macos" => vec![
+            format!("binaries/inflow-{target}"),
+            format!("binaries/whisper-cli-{target}"),
+            "binaries/libpdfium.dylib".to_owned(),
+        ],
+        _ => vec![
+            format!("binaries/inflow-{target}"),
+            format!("binaries/whisper-cli-{target}"),
+            "binaries/libpdfium.so".to_owned(),
+        ],
+    };
+    required.iter().all(|candidate| Path::new(candidate).is_file())
 }
 
 fn main() {

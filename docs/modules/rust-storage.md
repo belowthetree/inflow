@@ -31,7 +31,7 @@
 | `src/vault.rs` | 密码保险箱（schema v6）：DPAPI 保护的 master key（`<data>/vault.key`）、AES-256-GCM 封存 / 解封（AAD = `item_id`）、`secrets` 表 CRUD 与 `items_with_secret` |
 | `src/objects.rs` | SHA-256 内容寻址对象库（原子写、物理去重、临时文件清理） |
 | `src/paths.rs` | 数据目录优先级、`bootstrap.json`、`DataPaths`、`prepare_data_dir`（建目录 + ACL 门禁） |
-| `src/platform/mod.rs`、`win.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows 真实实现（DPAPI + SDDL）与 fail-closed 空实现 |
+| `src/platform/mod.rs`、`win.rs`、`unix.rs`、`macos.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows（DPAPI + SDDL）、POSIX（`0700`/`0600` + `geteuid` 回读校验）、macOS（登录钥匙串 KEK + `ring` AES-256-GCM 与 `INFOWORLD_KEYCHAIN_PATH` 隔离钥匙串）及 fail-closed 空实现 |
 | `src/secrets.rs` | `secrets.json`（v1）：按 provider 读写、legacy 迁移、文件 ACL 收紧 |
 | `../inflow-domain/src/models.rs` | `Item`/`Source`/`Asset`/`Document`/`Revision`/`DocumentChunk`/`ItemDetail`/`SearchResult` |
 | `../inflow-domain/src/retrieval.rs` | `SearchFilters`、`ChunkSearchHit`、`VectorHit` |
@@ -227,6 +227,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`inflow-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-15（macOS Phase 1：POSIX ACL 与 Keychain 信封密钥库）：新增 `src/platform/unix.rs`（`UnixDirAcl`：`0o700` 目录 / `0o600` 文件、`symlink_metadata` 禁软链与类型/属主 `geteuid` 回读校验、八进制 `current_sddl`）与 `src/platform/macos.rs`（`MacosKeychainSecretStore`：`SecretStoreKind::MacosKeychainAead` `"macos_keychain_aead"`、登录钥匙串单一 256-bit KEK `com.inflow.desktop.secret-store`/`kek-v1` + `OnceLock` 进程缓存 + `ring` `AES_256_GCM` `0x01 || nonce(12B) || ciphertext || tag`，以及支持 `INFOWORLD_KEYCHAIN_PATH` 定向隔离文件钥匙串，避免 `login.keychain-db` 下不同 ad-hoc 测试二进制触发 `-25308`）；更新 `src/platform/mod.rs` 按目标平台装配 `default_secret_store()` / `default_dir_acl()`；更新 `src/secrets.rs` 与 `src/vault.rs`（`SecretStoreKind` 放宽至非 `Unavailable` 并在 `#[cfg(unix)]` 下对临时文件原子设置 `OpenOptionsExt::mode(0o600)`）；同步 `crates/inflow-storage/Cargo.toml` 与 `tests/{platform,paths,secrets,vault}.rs`。涉及 `crates/inflow-storage/{Cargo.toml,src/{platform/{mod,unix,macos}.rs,secrets.rs,vault.rs},tests/{platform,paths,secrets,vault}.rs}}`；验证：Windows `cmd /c scripts\check.cmd` 通过（workspace **131 suites / 2189 passed / 0 failed / 5 ignored**），macOS（Apple Silicon M4 / macOS 15.7.4）`./scripts/check.sh` 经 `INFOWORLD_KEYCHAIN_PATH` 隔离钥匙串通过（workspace **131 suites / 2144 passed / 0 failed / 5 ignored**，含 `inflow-storage` 全部单元测试与集成测试；`desktop/src-tauri cargo test` **4 suites / 61 passed / 0 failed**）。
 
 - 2026-12-14（schema v14 与 `item_vectors` 迁移严格重派生）：`SCHEMA_VERSION` 升至 **14**；`db.rs` 移除 `v12→v13` 迁移中仅凭 `MAX(d.revision)` 回填 `item_vectors.source_revision` 且未校验可见修订、`text_hash` 与嵌入完整性的 SQL，改为在 `version < 14` 时调用 `item_vectors::rebuild_verified_for_migration` 先清空既有 `item_vectors` 行（避免 `DEFAULT 1` 与历史混合修订或未就绪代际漏过校验），再按活跃 `ready` 分块与嵌入代际（遵循 `active_embedding_generation` 指针）仅针对当前修订全部可见分块均存在且 `content_hash` 一致、向量宽度匹配的条目重派生 `item_vectors`，其余失效待补建。涉及 `crates/inflow-storage/src/{schema,db,item_vectors}.rs`、`crates/inflow-storage/tests/schema.rs`；验证：`cargo test -p inflow-storage` **234 passed / 0 failed**（不含 `concurrent.rs`/`crash_recovery` 子进程重复输出；含 schema 23、item_vectors 19、vectors 48）。
 

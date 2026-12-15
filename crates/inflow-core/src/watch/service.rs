@@ -496,11 +496,11 @@ impl SchedulerLoop {
                     .into_iter()
                     .filter(|p| {
                         let key = normalize_path_key(p);
-                        !key.is_empty()
-                            && !(key == data_key
-                                || key
-                                    .strip_prefix(&data_key)
-                                    .is_some_and(|rest| rest.starts_with('/')))
+                        !(key.is_empty()
+                            || key == data_key
+                            || key
+                                .strip_prefix(&data_key)
+                                .is_some_and(|rest| rest.starts_with('/')))
                     })
                     .collect();
                 if !paths.is_empty() {

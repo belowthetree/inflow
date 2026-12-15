@@ -186,13 +186,26 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn fixture_path(drive: &str, parts: &[&str]) -> PathBuf {
+        let mut path = if cfg!(windows) {
+            PathBuf::from(format!("{drive}:\\"))
+        } else {
+            PathBuf::from(format!("/{drive}"))
+        };
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
 
     #[test]
     fn filters_data_dir_temp_files_build_dirs_and_secrets_with_git_head_exception() {
-        let data_key = normalize_path_key(Path::new(r"C:\Users\demo\.infoworld"));
+        let data_key = normalize_path_key(&fixture_path("C", &["Users", "demo", ".infoworld"]));
 
         assert!(should_ignore_event_path(
-            Path::new(r"C:\Users\demo\.infoworld\infoworld.db-wal"),
+            &fixture_path("C", &["Users", "demo", ".infoworld", "infoworld.db-wal"]),
             &data_key,
             &[]
         ));
@@ -204,32 +217,32 @@ mod tests {
         assert!(!is_ignored_folder_relative_path(".git/HEAD"));
         // Ancestor directory names (e.g. `target`) never block standalone files at L1.
         assert!(!should_ignore_event_path(
-            Path::new(r"E:\target\debug\live_watch.txt"),
+            &fixture_path("E", &["target", "debug", "live_watch.txt"]),
             &data_key,
             &[]
         ));
         assert!(should_ignore_event_path(
-            Path::new(r"E:\docs\~$budget.xlsx"),
+            &fixture_path("E", &["docs", "~$budget.xlsx"]),
             &data_key,
             &[]
         ));
         assert!(should_ignore_event_path(
-            Path::new(r"E:\docs\A1B2C3D4"),
+            &fixture_path("E", &["docs", "A1B2C3D4"]),
             &data_key,
             &[]
         ));
         assert!(should_ignore_event_path(
-            Path::new(r"E:\proj\.env.local"),
+            &fixture_path("E", &["proj", ".env.local"]),
             &data_key,
             &[]
         ));
         assert!(!should_ignore_event_path(
-            Path::new(r"E:\docs\report.fbx"),
+            &fixture_path("E", &["docs", "report.fbx"]),
             &data_key,
             &[]
         ));
         assert!(should_ignore_event_path(
-            Path::new(r"E:\docs\draft.bak"),
+            &fixture_path("E", &["docs", "draft.bak"]),
             &data_key,
             &["*.bak".to_owned()]
         ));
