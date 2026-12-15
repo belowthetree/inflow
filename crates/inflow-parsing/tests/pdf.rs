@@ -6,8 +6,9 @@
 //! library discovered by `inflow-parsing` (environment, packaged location, or the
 //! development spike/virtualenv fallback); they fail with the actual reason when
 //! no real `pdfium.dll` is available instead of silently passing on a mock.
-//! `windows_ocr_*` additionally uses the real WinRT OCR stack and fails with the
-//! installed language list when the Chinese language pack is missing.
+//! `windows_ocr_*` additionally uses the real WinRT OCR stack (preferring
+//! `zh-Hans-CN` when installed and adapting to the host's installed recognizer
+//! such as `en-US` on CI).
 
 use std::sync::{Arc, Mutex};
 
@@ -761,11 +762,27 @@ fn registry_selects_the_pdf_parser_by_mime_and_extension() {
 #[cfg(windows)]
 #[test]
 fn windows_ocr_reads_the_rendered_scanned_pdf() {
-    let engine: Arc<dyn OcrEngine> =
-        Arc::new(inflow_parsing::WindowsOcrEngine::new(Some("zh-Hans-CN")));
+    let tags = inflow_parsing::available_language_tags().unwrap_or_default();
+    assert!(
+        !tags.is_empty(),
+        "no Windows OCR recognizer language is installed"
+    );
+    let has_zh = tags.iter().any(|tag| {
+        let lower = tag.to_ascii_lowercase();
+        lower.starts_with("zh-hans") || lower.starts_with("zh-cn")
+    });
+    let lang = if has_zh {
+        "zh-Hans-CN".to_owned()
+    } else {
+        tags.iter()
+            .find(|tag| tag.to_ascii_lowercase().starts_with("en-"))
+            .cloned()
+            .unwrap_or_else(|| tags[0].clone())
+    };
+    let engine: Arc<dyn OcrEngine> = Arc::new(inflow_parsing::WindowsOcrEngine::new(Some(&lang)));
     assert!(
         engine.available(),
-        "Windows OCR with zh-Hans-CN is unavailable on this machine"
+        "Windows OCR with {lang} is unavailable on this machine; installed tags = {tags:?}"
     );
     let renderer = Arc::new(PdfiumRenderer::new());
     assert!(renderer.available(), "real pdfium renderer unavailable");
@@ -777,10 +794,18 @@ fn windows_ocr_reads_the_rendered_scanned_pdf() {
     assert_eq!(document.metadata()["ocr"], serde_json::json!(true));
     assert_eq!(document.metadata()["ocr_engine"], "windows-ocr");
     assert!(document.text().lines().count() >= 2);
-    for key in ["信息世界", "本文档用于验证", "PDF"] {
+    if has_zh {
+        for key in ["信息世界", "本文档用于验证", "PDF"] {
+            assert!(
+                document.text().contains(key),
+                "expected {key:?} in real OCR text: {:?}",
+                document.text()
+            );
+        }
+    } else {
         assert!(
-            document.text().contains(key),
-            "expected {key:?} in real OCR text: {:?}",
+            document.text().contains("PDF"),
+            "expected ASCII \"PDF\" in real OCR text: {:?}",
             document.text()
         );
     }

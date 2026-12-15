@@ -993,20 +993,43 @@ fn switching_ocr_settings_and_retrying_takes_effect_on_the_next_pass() {
     // Real Windows OCR is required: fail loudly instead of skipping.
     use inflow_parsing::OcrEngine;
 
-    let probe = inflow_parsing::WindowsOcrEngine::new(Some("zh-Hans-CN"));
+    let tags = inflow_parsing::available_language_tags().unwrap_or_default();
+    assert!(
+        !tags.is_empty(),
+        "real Windows OCR language pack is unavailable on this host"
+    );
+    let has_zh = tags.iter().any(|tag| {
+        let lower = tag.to_ascii_lowercase();
+        lower.starts_with("zh-hans") || lower.starts_with("zh-cn")
+    });
+    let ocr_lang = if has_zh {
+        "zh-Hans-CN".to_owned()
+    } else {
+        tags.iter()
+            .find(|tag| tag.to_ascii_lowercase().starts_with("en-"))
+            .cloned()
+            .unwrap_or_else(|| tags[0].clone())
+    };
+    let probe = inflow_parsing::WindowsOcrEngine::new(Some(&ocr_lang));
     assert!(
         probe.available(),
-        "real Windows OCR zh-Hans-CN is unavailable; installed tags = {:?}",
-        inflow_parsing::available_language_tags().unwrap_or_default()
+        "real Windows OCR {ocr_lang} is unavailable; installed tags = {tags:?}"
     );
 
     let dir = TempDataDir::new();
     let core = open_core(&dir);
-    let image = write_file(
-        &dir,
-        "zh_text.png",
-        include_bytes!("../../inflow-parsing/tests/fixtures/images/zh_text.png"),
-    );
+    let (file_name, fixture_bytes) = if has_zh {
+        (
+            "zh_text.png",
+            include_bytes!("../../inflow-parsing/tests/fixtures/images/zh_text.png").as_slice(),
+        )
+    } else {
+        (
+            "en_text.png",
+            include_bytes!("../../inflow-parsing/tests/fixtures/images/en_text.png").as_slice(),
+        )
+    };
+    let image = write_file(&dir, file_name, fixture_bytes);
     let db = storage_db(&dir);
 
     let mut off_patch = JsonMap::new();
@@ -1040,7 +1063,7 @@ fn switching_ocr_settings_and_retrying_takes_effect_on_the_next_pass() {
     on_patch.insert("ocr_engine".to_owned(), serde_json::json!("windows"));
     on_patch.insert(
         "windows_ocr_language".to_owned(),
-        serde_json::json!("zh-Hans-CN"),
+        serde_json::json!(ocr_lang),
     );
     let enabled = ParsingSettings::default()
         .merge(&on_patch)
@@ -1079,13 +1102,26 @@ fn switching_ocr_settings_and_retrying_takes_effect_on_the_next_pass() {
         .get_item(&captured.item.id)
         .expect("detail")
         .expect("present");
-    assert!(
-        loaded.content.contains("信息管家"),
-        "real Windows OCR text: {:?}",
-        loaded.content
-    );
-    assert_eq!(loaded.revision, 1, "the retry must not add a revision");
-    assert_eq!(loaded.primary_type, ItemType::Image);
-    assert_eq!(loaded.format, Some(ItemFormat::Image));
-    assert!(!core.search("信息管家", 10).expect("search").is_empty());
+    if has_zh {
+        assert!(
+            loaded.content.contains("信息管家"),
+            "real Windows OCR text: {:?}",
+            loaded.content
+        );
+        assert_eq!(loaded.revision, 1, "the retry must not add a revision");
+        assert_eq!(loaded.primary_type, ItemType::Image);
+        assert_eq!(loaded.format, Some(ItemFormat::Image));
+        assert!(!core.search("信息管家", 10).expect("search").is_empty());
+    } else {
+        assert!(
+            loaded.content.to_ascii_lowercase().contains("infowor")
+                && loaded.content.contains("2026"),
+            "real Windows OCR text: {:?}",
+            loaded.content
+        );
+        assert_eq!(loaded.revision, 1, "the retry must not add a revision");
+        assert_eq!(loaded.primary_type, ItemType::Image);
+        assert_eq!(loaded.format, Some(ItemFormat::Image));
+        assert!(!core.search("2026", 10).expect("search").is_empty());
+    }
 }

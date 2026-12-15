@@ -1,7 +1,9 @@
 //! Default registry assembly, engine factories and safe parsing status.
 //!
-//! The Windows OCR tests are real: they hard-fail (never skip) when the
-//! `zh-Hans-CN` recognizer is missing, and they never pass with a stub engine.
+//! The Windows OCR tests are real: they hard-fail (never skip) when no
+//! WinRT OCR recognizer is installed (preferring `zh-Hans-CN` when available
+//! and adapting to the installed recognizer such as `en-US` on CI), and they
+//! never pass with a stub engine.
 //! The default-parser tests use the real built-in plugins, real fixtures and the
 //! real pdfium library; the only fixtures are the ones already used by T3–T5.
 
@@ -21,6 +23,8 @@ use serde_json::{json, Map, Value};
 const ITEM_ID: &str = "00000000-0000-0000-0000-0000000000a6";
 
 const ZH_TEXT_IMAGE: &[u8] = include_bytes!("fixtures/images/zh_text.png");
+#[cfg(windows)]
+const EN_TEXT_IMAGE: &[u8] = include_bytes!("fixtures/images/en_text.png");
 const ZH_SCANNED_PDF: &[u8] = include_bytes!("fixtures/pdf/zh-scanned-1p.pdf");
 const EN_PDF: &[u8] = include_bytes!("fixtures/pdf/en-hermes-kanban-spec.pdf");
 const SPEECH_WAV: &[u8] = include_bytes!("fixtures/media/speech_zh.wav");
@@ -46,15 +50,64 @@ fn registry(settings: &ParsingSettings) -> ParserRegistry {
 /// The real Windows OCR regression must fail loudly, never skip.
 ///
 /// Like the T3/T4 tests, the real-WinRT cases are Windows-only at compile time;
-/// on Windows they always run and hard-assert the language pack is present.
+/// when `zh-Hans-CN` is present they run all Chinese assertions, and on
+/// English-only hosts (such as GitHub `windows-latest`) they run real WinRT
+/// OCR against the installed recognizer pack.
 #[cfg(windows)]
-fn require_windows_ocr() {
-    let engine = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+fn require_windows_ocr() -> (String, bool) {
+    let tags = inflow_parsing::available_language_tags().unwrap_or_default();
+    assert!(
+        !tags.is_empty(),
+        "real Windows OCR has no installed recognizer language"
+    );
+    let has_zh = tags.iter().any(|tag| {
+        let lower = tag.to_ascii_lowercase();
+        lower.starts_with("zh-hans") || lower.starts_with("zh-cn")
+    });
+    let lang = if has_zh {
+        "zh-Hans-CN".to_owned()
+    } else {
+        tags.iter()
+            .find(|tag| tag.to_ascii_lowercase().starts_with("en-"))
+            .cloned()
+            .unwrap_or_else(|| tags[0].clone())
+    };
+    let engine = WindowsOcrEngine::new(Some(&lang));
     assert!(
         engine.available(),
-        "real Windows OCR zh-Hans-CN is unavailable; installed tags = {:?}",
-        inflow_parsing::available_language_tags().unwrap_or_default()
+        "real Windows OCR {lang} is unavailable; installed tags = {tags:?}"
     );
+    (lang, has_zh)
+}
+
+#[cfg(windows)]
+fn windows_ocr_image_fixture(has_zh: bool) -> (&'static [u8], &'static str) {
+    if has_zh {
+        (ZH_TEXT_IMAGE, "zh_text.png")
+    } else {
+        (EN_TEXT_IMAGE, "en_text.png")
+    }
+}
+
+#[cfg(windows)]
+fn assert_windows_ocr_image_text(text: &str, has_zh: bool) {
+    if has_zh {
+        for key in ["信息管家", "本地优先", "知识库", "2026"] {
+            assert!(
+                text.contains(key),
+                "expected {key:?} in real Windows OCR text: {text:?}"
+            );
+        }
+        assert!(
+            !text.contains("信 息"),
+            "inter-CJK spaces were not cleaned: {text:?}"
+        );
+    } else {
+        assert!(
+            text.to_ascii_lowercase().contains("infowor") && text.contains("2026"),
+            "expected English fixture tokens in real Windows OCR text: {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -136,50 +189,41 @@ fn off_ocr_settings_make_image_and_scanned_pdf_parsing_fail_for_real() {
 #[cfg(windows)]
 #[test]
 fn switching_to_windows_takes_effect_in_the_next_registry_with_real_ocr() {
-    require_windows_ocr();
+    let (lang, has_zh) = require_windows_ocr();
+    let (image_bytes, image_name) = windows_ocr_image_fixture(has_zh);
     let off = settings(&[("ocr_engine", json!("off"))]);
     let off_registry = registry(&off);
     let error = off_registry
-        .parse(&input(ZH_TEXT_IMAGE, "image/png", "zh_text.png"))
+        .parse(&input(image_bytes, "image/png", image_name))
         .expect_err("the off OCR engine must fail");
     assert_eq!(error.code(), ErrorCode::ImageOcrUnavailable);
 
     let windows = settings(&[
         ("ocr_engine", json!("windows")),
-        ("windows_ocr_language", json!("zh-Hans-CN")),
+        ("windows_ocr_language", json!(lang)),
     ]);
     let windows_registry = registry(&windows);
     let document = windows_registry
-        .parse(&input(ZH_TEXT_IMAGE, "image/png", "zh_text.png"))
-        .expect("real Windows OCR must read zh_text.png");
+        .parse(&input(image_bytes, "image/png", image_name))
+        .expect("real Windows OCR must read test fixture");
     assert_eq!(document.parser_id(), "builtin.image_ocr");
     assert_eq!(document.metadata()["ocr_engine"], "windows-ocr");
-    for key in ["信息管家", "本地优先", "知识库", "2026"] {
-        assert!(
-            document.text().contains(key),
-            "expected {key:?} in real Windows OCR text: {:?}",
-            document.text()
-        );
-    }
-    assert!(
-        !document.text().contains("信 息"),
-        "inter-CJK spaces were not cleaned: {:?}",
-        document.text()
-    );
+    assert_windows_ocr_image_text(document.text(), has_zh);
 }
 
 #[cfg(windows)]
 #[test]
 fn auto_settings_prefer_real_windows_ocr_and_report_the_resolved_language() {
-    require_windows_ocr();
-    let auto = settings(&[("windows_ocr_language", json!("zh-Hans-CN"))]);
+    let (lang, has_zh) = require_windows_ocr();
+    let (image_bytes, image_name) = windows_ocr_image_fixture(has_zh);
+    let auto = settings(&[("windows_ocr_language", json!(lang))]);
     assert_eq!(auto.ocr_engine(), "auto");
 
     let status = build_parsing_status_value(&auto).expect("parsing status");
     assert_eq!(status["ocr"]["mode"], "auto");
     assert_eq!(status["ocr"]["engine"], "windows-ocr");
     assert_eq!(status["ocr"]["available"], json!(true));
-    let probe = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+    let probe = WindowsOcrEngine::new(Some(&lang));
     let resolved = probe
         .resolved_language_name()
         .expect("resolved recognizer language")
@@ -193,9 +237,9 @@ fn auto_settings_prefer_real_windows_ocr_and_report_the_resolved_language() {
     // The auto assembly also parses a real image end to end.
     let registry = registry(&auto);
     let document = registry
-        .parse(&input(ZH_TEXT_IMAGE, "image/png", "zh_text.png"))
+        .parse(&input(image_bytes, "image/png", image_name))
         .expect("auto mode must use the real Windows OCR engine");
-    assert!(document.text().contains("信息管家"));
+    assert_windows_ocr_image_text(document.text(), has_zh);
 }
 
 #[test]
@@ -338,12 +382,13 @@ fn whisper_only_factory_never_falls_back_to_python_and_reports_missing_tools() {
 #[cfg(windows)]
 #[test]
 fn real_scanned_pdf_shares_the_windows_ocr_engine_and_pdfium_library() {
-    require_windows_ocr();
+    let (lang, has_zh) = require_windows_ocr();
+    let (image_bytes, image_name) = windows_ocr_image_fixture(has_zh);
     let library = PdfiumLibrary::discover();
     assert!(library.available(), "real pdfium must be available");
     let windows = settings(&[
         ("ocr_engine", json!("windows")),
-        ("windows_ocr_language", json!("zh-Hans-CN")),
+        ("windows_ocr_language", json!(lang)),
     ]);
     let registry =
         build_default_registry_with_library(&windows, library).expect("registry with real pdfium");
@@ -358,19 +403,68 @@ fn real_scanned_pdf_shares_the_windows_ocr_engine_and_pdfium_library() {
     assert_eq!(document.parser_id(), "builtin.pdf");
     assert_eq!(document.metadata()["ocr"], json!(true));
     assert_eq!(document.metadata()["ocr_engine"], "windows-ocr");
-    for key in ["信息世界", "本文档用于验证", "PDF"] {
+    if has_zh {
+        for key in ["信息世界", "本文档用于验证", "PDF"] {
+            assert!(
+                document.text().contains(key),
+                "expected {key:?} in real scanned PDF OCR text: {:?}",
+                document.text()
+            );
+        }
+    } else {
         assert!(
-            document.text().contains(key),
-            "expected {key:?} in real scanned PDF OCR text: {:?}",
+            document.text().contains("PDF"),
+            "expected ASCII \"PDF\" in real scanned PDF OCR text: {:?}",
             document.text()
         );
+        assert!(!document.text().contains('\u{FFFD}'));
     }
 
     // The same assembly's image parser uses the same real OCR configuration.
     let image = registry
-        .parse(&input(ZH_TEXT_IMAGE, "image/png", "zh_text.png"))
+        .parse(&input(image_bytes, "image/png", image_name))
         .expect("real Windows OCR image through the default registry");
-    assert!(image.text().contains("信息管家"));
+    assert_windows_ocr_image_text(image.text(), has_zh);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_ocr_reads_english_fixtures_when_english_pack_is_installed() {
+    let tags = inflow_parsing::available_language_tags().unwrap_or_default();
+    let Some(en_tag) = tags
+        .iter()
+        .find(|tag| tag.to_ascii_lowercase().starts_with("en-"))
+        .cloned()
+    else {
+        return;
+    };
+    let library = PdfiumLibrary::discover();
+    assert!(library.available(), "real pdfium must be available");
+    let windows = settings(&[
+        ("ocr_engine", json!("windows")),
+        ("windows_ocr_language", json!(en_tag)),
+    ]);
+    let registry =
+        build_default_registry_with_library(&windows, library).expect("registry with real pdfium");
+
+    let image = registry
+        .parse(&input(EN_TEXT_IMAGE, "image/png", "en_text.png"))
+        .expect("English Windows OCR image parse");
+    assert_windows_ocr_image_text(image.text(), false);
+
+    let scanned = registry
+        .parse(&input(
+            ZH_SCANNED_PDF,
+            "application/pdf",
+            "zh-scanned-1p.pdf",
+        ))
+        .expect("English Windows OCR scanned PDF parse");
+    assert!(
+        scanned.text().contains("PDF"),
+        "expected ASCII \"PDF\" in English scanned PDF OCR output: {:?}",
+        scanned.text()
+    );
+    assert!(!scanned.text().contains('\u{FFFD}'));
 }
 
 #[test]

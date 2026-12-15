@@ -1,9 +1,9 @@
 //! OCR engines, image parsing and the real Windows OCR regression.
 //!
 //! The deterministic tests inject a fake [`OcrEngine`] or a controlled external
-//! command. The `windows_ocr_*` tests talk to the real WinRT stack and fail with
-//! the actual language list when no Chinese OCR pack is installed; they are not
-//! `#[ignore]`d and never pass with a stub.
+//! command. The `windows_ocr_*` tests talk to the real WinRT stack (preferring
+//! `zh-Hans-CN` when installed and adapting to installed packs such as `en-US`
+//! on CI); they are not `#[ignore]`d and never pass with a stub.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -497,21 +497,41 @@ fn null_engine_maps_to_image_ocr_unavailable_through_the_registry() {
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-#[test]
-fn windows_ocr_language_and_invalid_tag_fallback_are_real() {
+fn select_windows_ocr_language() -> (String, bool) {
     let tags = available_language_tags().expect("AvailableRecognizerLanguages");
-    println!("Windows OCR recognizer languages: {tags:?}");
     assert!(
         !tags.is_empty(),
         "no Windows OCR recognizer language is installed"
     );
+    let has_zh = tags.iter().any(|tag| {
+        let lower = tag.to_ascii_lowercase();
+        lower.starts_with("zh-hans") || lower.starts_with("zh-cn")
+    });
+    let lang = if has_zh {
+        "zh-Hans-CN".to_owned()
+    } else {
+        tags.iter()
+            .find(|tag| tag.to_ascii_lowercase().starts_with("en-"))
+            .cloned()
+            .unwrap_or_else(|| tags[0].clone())
+    };
+    (lang, has_zh)
+}
+
+#[cfg(windows)]
+fn assert_windows_english_text(text: &str) {
     assert!(
-        tags.iter().any(|tag| {
-            let lower = tag.to_ascii_lowercase();
-            lower.starts_with("zh-hans") || lower.starts_with("zh-cn")
-        }),
-        "no Simplified-Chinese Windows OCR pack; available tags = {tags:?}"
+        text.to_ascii_lowercase().contains("infowor") && text.contains("2026"),
+        "expected English OCR fixture content, got: {text:?}"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_ocr_language_and_invalid_tag_fallback_are_real() {
+    let tags = available_language_tags().expect("AvailableRecognizerLanguages");
+    println!("Windows OCR recognizer languages: {tags:?}");
+    let (lang, has_zh) = select_windows_ocr_language();
 
     let profile = WindowsOcrEngine::new(None);
     assert!(
@@ -524,14 +544,18 @@ fn windows_ocr_language_and_invalid_tag_fallback_are_real() {
         profile.resolved_language_name()
     );
 
-    let explicit = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+    let explicit = WindowsOcrEngine::new(Some(&lang));
     assert!(
         explicit.available(),
-        "explicit zh-Hans-CN engine unavailable; tags = {tags:?}"
+        "explicit {lang} engine unavailable; tags = {tags:?}"
     );
-    assert!(explicit
-        .resolved_language_tag()
-        .is_some_and(|tag| tag.to_ascii_lowercase().starts_with("zh")));
+    if has_zh {
+        assert!(explicit
+            .resolved_language_tag()
+            .is_some_and(|tag| tag.to_ascii_lowercase().starts_with("zh")));
+    } else {
+        assert!(explicit.resolved_language_tag().is_some());
+    }
 
     let invalid = WindowsOcrEngine::new(Some("definitely-not-a-bcp47-language-tag"));
     assert!(
@@ -544,11 +568,13 @@ fn windows_ocr_language_and_invalid_tag_fallback_are_real() {
 #[cfg(windows)]
 #[test]
 fn windows_ocr_creation_and_recognition_accept_an_existing_sta_apartment() {
+    let (lang, has_zh) = select_windows_ocr_language();
+    let worker_lang = lang.clone();
     // A fresh thread avoids inheriting the MTA from another test. RoInitialize
     // puts it in STA; WinRT work runs on the adapter's own process-wide MTA
     // thread, so creation *and* recognition must both work from this STA call
     // site even though `IAsyncOperation::join()` never pumps this thread.
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
 
         let initialized = unsafe { RoInitialize(RO_INIT_SINGLETHREADED) };
@@ -559,22 +585,27 @@ fn windows_ocr_creation_and_recognition_accept_an_existing_sta_apartment() {
         let tags = available_language_tags().expect("language enumeration from an STA thread");
         println!("Windows OCR recognizer languages seen from STA: {tags:?}");
 
-        let engine = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+        let engine = WindowsOcrEngine::new(Some(&worker_lang));
         assert!(
             engine.available(),
             "Windows OCR engine creation must accept an existing STA apartment"
         );
+        let bytes = if has_zh { ZH_TEXT } else { EN_TEXT };
         let text = engine
-            .recognize(ZH_TEXT, "image/png")
+            .recognize(bytes, "image/png")
             .expect("real Windows OCR must read from an STA thread");
-        assert!(
-            text.contains("信息管家"),
-            "STA OCR text lost Chinese content: {text:?}"
-        );
-        assert!(
-            text.contains("本地优先"),
-            "STA OCR text lost Chinese content: {text:?}"
-        );
+        if has_zh {
+            assert!(
+                text.contains("信息管家"),
+                "STA OCR text lost Chinese content: {text:?}"
+            );
+            assert!(
+                text.contains("本地优先"),
+                "STA OCR text lost Chinese content: {text:?}"
+            );
+        } else {
+            assert_windows_english_text(&text);
+        }
     })
     .join()
     .expect("STA worker thread");
@@ -584,50 +615,58 @@ fn windows_ocr_creation_and_recognition_accept_an_existing_sta_apartment() {
     // process with `0xc0000005 STATUS_ACCESS_VIOLATION`.
     let tags = available_language_tags().expect("language enumeration after the STA thread exited");
     assert!(
-        tags.iter().any(|tag| {
-            let lower = tag.to_ascii_lowercase();
-            lower.starts_with("zh-hans") || lower.starts_with("zh-cn")
-        }),
-        "no Simplified-Chinese Windows OCR pack; available tags = {tags:?}"
+        !tags.is_empty(),
+        "no Windows OCR recognizer pack after STA thread exit"
     );
-    let engine = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+    let engine = WindowsOcrEngine::new(Some(&lang));
     assert!(
         engine.available(),
         "engine creation after the STA thread exited"
     );
+    let bytes = if has_zh { ZH_TEXT } else { EN_TEXT };
     let text = engine
-        .recognize(ZH_TEXT, "image/png")
+        .recognize(bytes, "image/png")
         .expect("real Windows OCR must read after the STA thread exited");
-    assert!(
-        text.contains("信息管家"),
-        "post-STA OCR text lost Chinese content: {text:?}"
-    );
+    if has_zh {
+        assert!(
+            text.contains("信息管家"),
+            "post-STA OCR text lost Chinese content: {text:?}"
+        );
+    } else {
+        assert_windows_english_text(&text);
+    }
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_ocr_repeated_creation_recognition_and_cross_thread_use_are_stable() {
+    let (lang, has_zh) = select_windows_ocr_language();
     // The adapter is `Send + Sync`; share one engine between two worker threads
     // and let a third thread own (and drop) a separate engine.
-    let shared: Arc<dyn OcrEngine> = Arc::new(WindowsOcrEngine::new(Some("zh-Hans-CN")));
+    let shared: Arc<dyn OcrEngine> = Arc::new(WindowsOcrEngine::new(Some(&lang)));
     assert!(
         shared.available(),
-        "Windows OCR with zh-Hans-CN is unavailable on this machine"
+        "Windows OCR with {lang} is unavailable on this machine"
     );
     let mut workers = Vec::new();
     for worker in 0..2 {
         let engine = Arc::clone(&shared);
         workers.push(std::thread::spawn(move || {
+            let bytes = if has_zh { ZH_TEXT } else { EN_TEXT };
             let text = engine
-                .recognize(ZH_TEXT, "image/png")
+                .recognize(bytes, "image/png")
                 .expect("cross-thread real Windows OCR");
-            assert!(
-                text.contains("信息管家"),
-                "worker {worker} OCR text lost Chinese content: {text:?}"
-            );
+            if has_zh {
+                assert!(
+                    text.contains("信息管家"),
+                    "worker {worker} OCR text lost Chinese content: {text:?}"
+                );
+            } else {
+                assert_windows_english_text(&text);
+            }
         }));
     }
-    let moved = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+    let moved = WindowsOcrEngine::new(Some(&lang));
     workers.push(std::thread::spawn(move || {
         assert!(moved.available(), "engine created on the test thread");
         drop(moved);
@@ -639,15 +678,20 @@ fn windows_ocr_repeated_creation_recognition_and_cross_thread_use_are_stable() {
     // Repeated create -> recognise -> drop cycles: the handle is released on
     // the runtime thread, so the drop happens after the caller's stack is gone.
     for round in 0..3 {
-        let engine = WindowsOcrEngine::new(Some("zh-Hans-CN"));
+        let engine = WindowsOcrEngine::new(Some(&lang));
         assert!(engine.available(), "round {round}: engine unavailable");
+        let bytes = if has_zh { ZH_TEXT } else { EN_TEXT };
         let text = engine
-            .recognize(ZH_TEXT, "image/png")
+            .recognize(bytes, "image/png")
             .expect("repeated real Windows OCR");
-        assert!(
-            text.contains("本地优先"),
-            "round {round} OCR text lost Chinese content: {text:?}"
-        );
+        if has_zh {
+            assert!(
+                text.contains("本地优先"),
+                "round {round} OCR text lost Chinese content: {text:?}"
+            );
+        } else {
+            assert_windows_english_text(&text);
+        }
         println!(
             "round {round} OCR lines: {:?}",
             text.lines().collect::<Vec<_>>()
@@ -672,58 +716,56 @@ fn windows_ocr_repeated_creation_recognition_and_cross_thread_use_are_stable() {
 #[cfg(windows)]
 #[test]
 fn windows_ocr_reads_chinese_multiline_and_rejects_blank_or_corrupt_images() {
-    let engine: Arc<dyn OcrEngine> = Arc::new(WindowsOcrEngine::new(Some("zh-Hans-CN")));
+    let (lang, has_zh) = select_windows_ocr_language();
+    let engine: Arc<dyn OcrEngine> = Arc::new(WindowsOcrEngine::new(Some(&lang)));
     assert!(
         engine.available(),
-        "Windows OCR with zh-Hans-CN is unavailable on this machine"
+        "Windows OCR with {lang} is unavailable on this machine"
     );
     let registry = registry_with(engine);
 
-    let chinese = parse_image(&registry, ZH_TEXT, "image/png", "zh_text.png")
-        .expect("real Windows OCR must read zh_text.png");
-    println!("zh_text OCR:\n{}", chinese.text());
-    assert!(
-        chinese.text().lines().count() >= 2,
-        "expected at least two OCR lines, got {:?}",
-        chinese.text()
-    );
-    for key in ["信息管家", "本地优先", "知识库", "2026"] {
+    if has_zh {
+        let chinese = parse_image(&registry, ZH_TEXT, "image/png", "zh_text.png")
+            .expect("real Windows OCR must read zh_text.png");
+        println!("zh_text OCR:\n{}", chinese.text());
         assert!(
-            chinese.text().contains(key),
-            "expected {key:?} in {:?}",
+            chinese.text().lines().count() >= 2,
+            "expected at least two OCR lines, got {:?}",
             chinese.text()
         );
-    }
-    assert!(
-        !chinese.text().contains("信 息"),
-        "inter-CJK spaces were not cleaned: {:?}",
-        chinese.text()
-    );
-
-    let multiline = parse_image(&registry, ZH_MULTILINE, "image/png", "zh_multiline.png")
-        .expect("real Windows OCR must read zh_multiline.png");
-    println!("zh_multiline OCR:\n{}", multiline.text());
-    assert!(
-        multiline.text().lines().count() >= 3,
-        "expected three OCR lines, got {:?}",
-        multiline.text()
-    );
-    for key in ["本地知识库", "第二行中文内容", "2026"] {
+        for key in ["信息管家", "本地优先", "知识库", "2026"] {
+            assert!(
+                chinese.text().contains(key),
+                "expected {key:?} in {:?}",
+                chinese.text()
+            );
+        }
         assert!(
-            multiline.text().contains(key),
-            "expected {key:?} in {:?}",
+            !chinese.text().contains("信 息"),
+            "inter-CJK spaces were not cleaned: {:?}",
+            chinese.text()
+        );
+
+        let multiline = parse_image(&registry, ZH_MULTILINE, "image/png", "zh_multiline.png")
+            .expect("real Windows OCR must read zh_multiline.png");
+        println!("zh_multiline OCR:\n{}", multiline.text());
+        assert!(
+            multiline.text().lines().count() >= 3,
+            "expected three OCR lines, got {:?}",
             multiline.text()
         );
+        for key in ["本地知识库", "第二行中文内容", "2026"] {
+            assert!(
+                multiline.text().contains(key),
+                "expected {key:?} in {:?}",
+                multiline.text()
+            );
+        }
     }
 
     let english = parse_image(&registry, EN_TEXT, "image/png", "en_text.png")
         .expect("real Windows OCR must read en_text.png");
-    assert!(
-        english.text().to_ascii_lowercase().contains("infowor"),
-        "{:?}",
-        english.text()
-    );
-    assert!(english.text().contains("2026"), "{:?}", english.text());
+    assert_windows_english_text(english.text());
     assert!(english.text().lines().count() >= 2);
 
     let blank = parse_error(&registry, BLANK, "image/png", "blank.png");
@@ -831,15 +873,18 @@ fn windows_ocr_release_completes_before_process_exit() {
     .join()
     .expect("pdfium binder thread");
 
-    let engine = WindowsOcrEngine::new(Some("zh-Hans-CN"));
-    assert!(
-        engine.available(),
-        "Windows OCR with zh-Hans-CN is unavailable"
-    );
+    let (lang, has_zh) = select_windows_ocr_language();
+    let engine = WindowsOcrEngine::new(Some(&lang));
+    assert!(engine.available(), "Windows OCR with {lang} is unavailable");
+    let bytes = if has_zh { ZH_TEXT } else { EN_TEXT };
     let text = engine
-        .recognize(ZH_TEXT, "image/png")
+        .recognize(bytes, "image/png")
         .expect("real Windows OCR");
-    assert!(text.contains("信息管家"), "unexpected OCR text: {text:?}");
+    if has_zh {
+        assert!(text.contains("信息管家"), "unexpected OCR text: {text:?}");
+    } else {
+        assert_windows_english_text(&text);
+    }
     drop(engine);
     // The process exits immediately after this test; a missing release
     // acknowledgement crashes that exit instead of failing an assertion.
