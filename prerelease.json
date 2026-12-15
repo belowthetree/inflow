@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.6",
-  "tag": "v0.1.6",
+  "version": "0.1.7",
+  "tag": "v0.1.7",
   "channel": "stable",
-  "publishedAt": "2026-12-14T16:28:31Z",
-  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.6",
-  "notes": "### 新增\n- 基于 GitHub Release 的应用内自动更新系统（Ed25519 离线签名 + SHA-256 校验，支持 NSIS / MSI / 便携版自动替换及正式/预发布双渠道切换）。",
+  "publishedAt": "2026-12-15T03:11:58Z",
+  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.7",
+  "notes": "### 新增\n- 主应用与全局快速搜索浮窗添加信息（文本、网页、密码、文件/文件夹）后弹出结果 Tips 提醒，支持自动消失、手动关闭与一键查看条目。\n\n### 修复\n- 修复统一搜索输入台录入密码描述时按退格键删空内容会退出密码录入态并清空已填密码的问题。",
   "platforms": {
     "windows-x86_64": {
       "nsis": {
-        "fileName": "inflow_0.1.6_x64-setup.exe",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64-setup.exe",
-        "size": 34771998,
-        "sha256": "944a78fc9bfe6239dda6b33ac4957e7642af9e4c126bf56e53f38d139edfd88f"
+        "fileName": "inflow_0.1.7_x64-setup.exe",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_x64-setup.exe",
+        "size": 34761702,
+        "sha256": "03c01b4d040013146539d1da0beb611f6d712c2e57086809f126485d85900b28"
       },
       "msi": {
-        "fileName": "inflow_0.1.6_x64_en-US.msi",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64_en-US.msi",
-        "size": 45486080,
-        "sha256": "fb7746772bac5381481c4278d46c44d07733cba7b57e4af9c08a07532d66f1ac"
+        "fileName": "inflow_0.1.7_x64_en-US.msi",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_x64_en-US.msi",
+        "size": 45481984,
+        "sha256": "d89131cfbd03f39a2deb79ea98adf3ef83722f957ff5d13fb535a0fb0818f8cf"
       },
       "portable": {
-        "fileName": "inflow_0.1.6_x64_portable.zip",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.6/inflow_0.1.6_x64_portable.zip",
-        "size": 46259814,
-        "sha256": "52a0fa6b74843b2f95db148d793b188ce9d640a11aa8ef2a20189836f8d825dd"
+        "fileName": "inflow_0.1.7_x64_portable.zip",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_x64_portable.zip",
+        "size": 46245829,
+        "sha256": "79695708f87c8b5b7b4a8d67bede9c77d4b039c0cc85474336848664114de50f"
       }
     }
   }
