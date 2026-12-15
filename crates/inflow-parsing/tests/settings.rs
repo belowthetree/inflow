@@ -386,7 +386,7 @@ fn engine_modes_are_restricted_and_retired_python_engines_are_explicit_errors() 
             .ocr_engine(),
         "tesseract"
     );
-    for mode in ["windows", "tesseract", "off", "auto"] {
+    for mode in ["windows", "apple_vision", "tesseract", "off", "auto"] {
         assert_eq!(
             ParsingSettings::from_map(&patch(&[("ocr_engine", json!(mode))]))
                 .expect("allowed OCR mode")
@@ -409,7 +409,7 @@ fn engine_modes_are_restricted_and_retired_python_engines_are_explicit_errors() 
         assert_eq!(error.details()["field"], "ocr_engine");
         assert_eq!(
             error.details()["allowed"],
-            json!(["auto", "off", "tesseract", "windows"])
+            json!(["apple_vision", "auto", "off", "tesseract", "windows"])
         );
     }
     for mode in ["faster_whisper", "whisper", "Faster_Whisper", "magic"] {

@@ -177,7 +177,7 @@ pub fn stat_file_meta(path: &Path) -> FileStatOutcome {
             };
         }
     };
-    if is_cloud_placeholder_meta(&meta) {
+    if is_cloud_placeholder_meta(path, &meta) {
         return FileStatOutcome::CloudPlaceholder;
     }
     if meta.file_type().is_symlink() || !meta.is_file() {
@@ -204,12 +204,12 @@ pub fn system_time_to_micros(value: SystemTime) -> Option<i64> {
 #[must_use]
 pub fn is_cloud_placeholder(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|meta| is_cloud_placeholder_meta(&meta))
+        .map(|meta| is_cloud_placeholder_meta(path, &meta))
         .unwrap_or(false)
 }
 
 #[cfg(windows)]
-fn is_cloud_placeholder_meta(meta: &fs::Metadata) -> bool {
+fn is_cloud_placeholder_meta(_path: &Path, meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
     const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
@@ -222,8 +222,20 @@ fn is_cloud_placeholder_meta(meta: &fs::Metadata) -> bool {
         != 0
 }
 
-#[cfg(not(windows))]
-fn is_cloud_placeholder_meta(_meta: &fs::Metadata) -> bool {
+#[cfg(target_os = "macos")]
+fn is_cloud_placeholder_meta(path: &Path, meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    if (meta.st_flags() & SF_DATALESS) != 0 {
+        return true;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".icloud"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn is_cloud_placeholder_meta(_path: &Path, _meta: &fs::Metadata) -> bool {
     false
 }
 
@@ -271,7 +283,73 @@ fn detect_drive_kind_os(path: &Path) -> WatchDriveKind {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn detect_drive_kind_os(path: &Path) -> WatchDriveKind {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{
+        NSNumber, NSString, NSURLResourceKey, NSURLVolumeIsEjectableKey, NSURLVolumeIsRemovableKey,
+        NSURL,
+    };
+
+    let mut probe = path;
+    while !probe.exists() {
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        probe = parent;
+    }
+
+    if let Ok(c_path) = CString::new(probe.as_os_str().as_bytes()) {
+        // SAFETY: zeroed `statfs` is filled by `libc::statfs` for valid C path.
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } == 0 {
+            if (stat.f_flags & (libc::MNT_LOCAL as u32)) == 0 {
+                return WatchDriveKind::Network;
+            }
+            // SAFETY: `f_fstypename` is a NUL-terminated fixed C char buffer in BSD `statfs`.
+            let fstype = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) }
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if matches!(
+                fstype.as_str(),
+                "smbfs" | "nfs" | "afpfs" | "webdav" | "cifs" | "osxfuse" | "macfuse"
+            ) {
+                return WatchDriveKind::Network;
+            }
+        }
+    }
+
+    autoreleasepool(|_| {
+        fn url_bool_resource(url: &NSURL, key: &NSURLResourceKey) -> bool {
+            let mut value: Option<objc2::rc::Retained<AnyObject>> = None;
+            // SAFETY: `NSURLVolumeIs*Key` expects an out-pointer to `id` (`NSNumber`).
+            let ok = unsafe { url.getResourceValue_forKey_error(&mut value, key) }.is_ok();
+            if !ok {
+                return false;
+            }
+            value
+                .and_then(|obj| obj.downcast::<NSNumber>().ok())
+                .is_some_and(|num| num.boolValue())
+        }
+
+        let ns_path = NSString::from_str(&probe.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&ns_path);
+        // SAFETY: Apple framework static keys are immutable Foundation constants.
+        let is_removable = url_bool_resource(&url, unsafe { NSURLVolumeIsRemovableKey });
+        let is_ejectable = url_bool_resource(&url, unsafe { NSURLVolumeIsEjectableKey });
+        if is_removable || is_ejectable {
+            WatchDriveKind::Removable
+        } else {
+            WatchDriveKind::Fixed
+        }
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn detect_drive_kind_os(_path: &Path) -> WatchDriveKind {
     WatchDriveKind::Fixed
 }
@@ -281,7 +359,35 @@ fn detect_drive_kind_os(_path: &Path) -> WatchDriveKind {
 #[must_use]
 pub fn is_file_write_locked(path: &Path) -> bool {
     match fs::File::open(path) {
-        Ok(_) => false,
+        Ok(file) => {
+            #[cfg(windows)]
+            {
+                let _ = file;
+                false
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::io::AsRawFd;
+                let fd = file.as_raw_fd();
+                // SAFETY: `fd` belongs to the live `File` handle for this call.
+                let rc = unsafe { libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB) };
+                if rc == 0 {
+                    unsafe {
+                        let _ = libc::flock(fd, libc::LOCK_UN);
+                    }
+                    return false;
+                }
+                matches!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN
+                )
+            }
+            #[cfg(not(any(windows, unix)))]
+            {
+                let _ = file;
+                false
+            }
+        }
         Err(error) => {
             #[cfg(windows)]
             {
@@ -298,13 +404,19 @@ pub fn is_file_write_locked(path: &Path) -> bool {
 }
 
 /// RAII guard that enables Windows EcoQoS (`THREAD_POWER_THROTTLING_EXECUTION_SPEED`)
-/// and `THREAD_PRIORITY_BELOW_NORMAL` on the current thread, restoring normal
+/// / macOS `QOS_CLASS_BACKGROUND` on the current thread, restoring normal
 /// QoS and priority on `Drop`.
 pub struct EcoQosGuard {
     #[cfg(windows)]
     previous_priority: i32,
     #[cfg(windows)]
     throttling_applied: bool,
+    #[cfg(target_os = "macos")]
+    previous_qos: libc::qos_class_t,
+    #[cfg(target_os = "macos")]
+    previous_relprio: libc::c_int,
+    #[cfg(target_os = "macos")]
+    applied: bool,
 }
 
 impl EcoQosGuard {
@@ -343,7 +455,29 @@ impl EcoQosGuard {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let mut previous_qos = libc::qos_class_t::QOS_CLASS_DEFAULT;
+            let mut previous_relprio: libc::c_int = 0;
+            // SAFETY: `pthread_self()` is always a valid handle for the calling thread.
+            let got = unsafe {
+                libc::pthread_get_qos_class_np(
+                    libc::pthread_self(),
+                    &mut previous_qos,
+                    &mut previous_relprio,
+                )
+            };
+            let applied = got == 0
+                && unsafe {
+                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0)
+                } == 0;
+            Self {
+                previous_qos,
+                previous_relprio,
+                applied,
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Self {}
         }
@@ -379,6 +513,18 @@ impl Drop for EcoQosGuard {
                 let _ = SetThreadPriority(thread, THREAD_PRIORITY(self.previous_priority));
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            if self.applied {
+                // SAFETY: restores the calling thread's saved QoS class and relative priority.
+                unsafe {
+                    let _ = libc::pthread_set_qos_class_self_np(
+                        self.previous_qos,
+                        self.previous_relprio,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -408,7 +554,12 @@ fn query_system_power_state() -> PowerState {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn query_system_power_state() -> PowerState {
+    macos_power::query_system_power_state()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn query_system_power_state() -> PowerState {
     PowerState::default()
 }
@@ -625,11 +776,419 @@ fn spawn_power_broadcast_listener(sender: mpsc::Sender<PowerEvent>) -> Option<Po
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn spawn_power_broadcast_listener(sender: mpsc::Sender<PowerEvent>) -> Option<PowerListenerHandle> {
+    macos_power::spawn_power_broadcast_listener(sender)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn spawn_power_broadcast_listener(
     _sender: mpsc::Sender<PowerEvent>,
 ) -> Option<PowerListenerHandle> {
     None
+}
+
+#[cfg(target_os = "macos")]
+mod macos_power {
+    use core::ffi::{c_char, c_void};
+    use std::ffi::CStr;
+    use std::ptr::{self, NonNull};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    use block2::RcBlock;
+    use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
+    use core_foundation_sys::base::{kCFAllocatorDefault, CFRelease, CFRetain, CFTypeRef};
+    use core_foundation_sys::dictionary::{CFDictionaryGetValue, CFDictionaryRef};
+    use core_foundation_sys::number::{kCFNumberSInt64Type, CFNumberGetValue, CFNumberRef};
+    use core_foundation_sys::runloop::{
+        kCFRunLoopBeforeWaiting, kCFRunLoopDefaultMode, kCFRunLoopEntry, CFRunLoopActivity,
+        CFRunLoopAddObserver, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopObserverContext,
+        CFRunLoopObserverCreate, CFRunLoopObserverRef, CFRunLoopRef, CFRunLoopRemoveObserver,
+        CFRunLoopRemoveSource, CFRunLoopRun, CFRunLoopSourceRef, CFRunLoopStop, CFRunLoopWakeUp,
+    };
+    use core_foundation_sys::string::{
+        kCFStringEncodingUTF8, CFStringCreateWithCString, CFStringGetCString, CFStringRef,
+    };
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{
+        NSNotification, NSNotificationCenter, NSProcessInfo,
+        NSProcessInfoPowerStateDidChangeNotification,
+    };
+
+    use super::{PowerEvent, PowerListenerHandle, PowerState};
+
+    type IoObjectT = u32;
+    type IoConnectT = u32;
+    type IoServiceT = u32;
+    type IoReturn = i32;
+    type IoNotificationPortRef = *mut c_void;
+
+    type IoPowerSourceCallbackType = extern "C" fn(context: *mut c_void);
+    type IoServiceInterestCallback = extern "C" fn(
+        refcon: *mut c_void,
+        service: IoServiceT,
+        message_type: u32,
+        message_argument: *mut c_void,
+    );
+
+    const K_IO_MESSAGE_CAN_SYSTEM_SLEEP: u32 = 0xe000_0270;
+    const K_IO_MESSAGE_SYSTEM_WILL_SLEEP: u32 = 0xe000_0280;
+    const K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON: u32 = 0xe000_0300;
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> CFTypeRef;
+        fn IOPSCopyPowerSourcesList(blob: CFTypeRef) -> CFArrayRef;
+        fn IOPSGetPowerSourceDescription(blob: CFTypeRef, ps: CFTypeRef) -> CFDictionaryRef;
+        fn IOPSGetProvidingPowerSourceType(snapshot: CFTypeRef) -> CFStringRef;
+        fn IOPSNotificationCreateRunLoopSource(
+            callback: IoPowerSourceCallbackType,
+            context: *mut c_void,
+        ) -> CFRunLoopSourceRef;
+        fn IORegisterForSystemPower(
+            refcon: *mut c_void,
+            the_port_ref: *mut IoNotificationPortRef,
+            callback: IoServiceInterestCallback,
+            notifier: *mut IoObjectT,
+        ) -> IoConnectT;
+        fn IODeregisterForSystemPower(notifier: *mut IoObjectT) -> IoReturn;
+        fn IOAllowPowerChange(kernel_port: IoConnectT, notification_id: isize) -> IoReturn;
+        fn IOServiceClose(connect: IoConnectT) -> IoReturn;
+        fn IONotificationPortGetRunLoopSource(notify: IoNotificationPortRef) -> CFRunLoopSourceRef;
+        fn IONotificationPortDestroy(notify: IoNotificationPortRef);
+    }
+
+    pub(super) fn query_system_power_state() -> PowerState {
+        let energy_saver =
+            autoreleasepool(|_| NSProcessInfo::processInfo().isLowPowerModeEnabled());
+
+        // SAFETY: `IOPSCopyPowerSourcesInfo` returns an owned CFTypeRef (or NULL).
+        let info = unsafe { IOPSCopyPowerSourcesInfo() };
+        if info.is_null() {
+            return PowerState {
+                on_ac: true,
+                battery_percent: None,
+                energy_saver,
+            };
+        }
+
+        // SAFETY: `IOPSGetProvidingPowerSourceType` returns a borrowed CFStringRef tied to `info`.
+        let source_type = unsafe { IOPSGetProvidingPowerSourceType(info) };
+        let on_ac = cf_string_to_string(source_type)
+            .is_none_or(|kind| !kind.eq_ignore_ascii_case("Battery Power"));
+
+        let mut battery_percent: Option<u8> = None;
+        // SAFETY: `IOPSCopyPowerSourcesList` returns an owned CFArrayRef (or NULL).
+        let list = unsafe { IOPSCopyPowerSourcesList(info) };
+        if !list.is_null() {
+            // SAFETY: `list` is a valid CFArrayRef.
+            let count = unsafe { CFArrayGetCount(list) };
+            for index in 0..count {
+                // SAFETY: index is within `[0, count)`.
+                let ps = unsafe { CFArrayGetValueAtIndex(list, index) };
+                if ps.is_null() {
+                    continue;
+                }
+                // SAFETY: `IOPSGetPowerSourceDescription` returns a borrowed CFDictionaryRef.
+                let desc = unsafe { IOPSGetPowerSourceDescription(info, ps) };
+                if desc.is_null() {
+                    continue;
+                }
+                let current = cf_dict_get_i64(desc, c"Current Capacity");
+                let max = cf_dict_get_i64(desc, c"Max Capacity");
+                if let (Some(curr), Some(max_cap)) = (current, max) {
+                    if max_cap > 0 {
+                        let pct = ((curr.max(0) * 100) / max_cap).clamp(0, 100);
+                        battery_percent = Some(pct as u8);
+                        break;
+                    }
+                }
+            }
+            // SAFETY: `list` was created via Copy rule.
+            unsafe { CFRelease(list.cast()) };
+        }
+
+        // SAFETY: `info` was created via Copy rule.
+        unsafe { CFRelease(info) };
+
+        PowerState {
+            on_ac,
+            battery_percent,
+            energy_saver,
+        }
+    }
+
+    fn cf_string_to_string(value: CFStringRef) -> Option<String> {
+        if value.is_null() {
+            return None;
+        }
+        let mut buf = [0 as c_char; 128];
+        // SAFETY: `value` is a valid CFStringRef and `buf` holds `buf.len()` bytes.
+        let ok = unsafe {
+            CFStringGetCString(
+                value,
+                buf.as_mut_ptr(),
+                buf.len() as isize,
+                kCFStringEncodingUTF8,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: `CFStringGetCString` guarantees NUL termination on success.
+        Some(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
+    fn cf_dict_get_i64(dict: CFDictionaryRef, key: &CStr) -> Option<i64> {
+        // SAFETY: creates a temporary CFString key and releases it before returning.
+        let key_ref = unsafe {
+            CFStringCreateWithCString(kCFAllocatorDefault, key.as_ptr(), kCFStringEncodingUTF8)
+        };
+        if key_ref.is_null() {
+            return None;
+        }
+        // SAFETY: `dict` and `key_ref` are valid CF references.
+        let raw = unsafe { CFDictionaryGetValue(dict, key_ref.cast()) };
+        // SAFETY: `key_ref` was created with Create rule.
+        unsafe { CFRelease(key_ref.cast()) };
+        if raw.is_null() {
+            return None;
+        }
+        let mut out: i64 = 0;
+        // SAFETY: power capacity entries in IOPS dictionaries are CFNumber integers.
+        let ok = unsafe {
+            CFNumberGetValue(
+                raw as CFNumberRef,
+                kCFNumberSInt64Type,
+                (&raw mut out).cast(),
+            )
+        };
+        ok.then_some(out)
+    }
+
+    struct MacosPowerContext {
+        sender: mpsc::Sender<PowerEvent>,
+        root_port: IoConnectT,
+    }
+
+    extern "C" fn iops_callback(context: *mut c_void) {
+        if context.is_null() {
+            return;
+        }
+        // SAFETY: `context` points to the live `MacosPowerContext` owned by the runloop thread.
+        let ctx = unsafe { &*(context as *const MacosPowerContext) };
+        let _ = ctx
+            .sender
+            .send(PowerEvent::StatusChanged(query_system_power_state()));
+    }
+
+    extern "C" fn system_power_callback(
+        refcon: *mut c_void,
+        _service: IoServiceT,
+        message_type: u32,
+        message_argument: *mut c_void,
+    ) {
+        if refcon.is_null() {
+            return;
+        }
+        // SAFETY: `refcon` points to the live `MacosPowerContext` owned by the runloop thread.
+        let ctx = unsafe { &*(refcon as *const MacosPowerContext) };
+        match message_type {
+            K_IO_MESSAGE_CAN_SYSTEM_SLEEP => {
+                if ctx.root_port != 0 {
+                    // SAFETY: acknowledge sleep permission immediately so system sleep never hangs.
+                    unsafe {
+                        let _ = IOAllowPowerChange(ctx.root_port, message_argument as isize);
+                    }
+                }
+            }
+            K_IO_MESSAGE_SYSTEM_WILL_SLEEP => {
+                let _ = ctx.sender.send(PowerEvent::Suspend);
+                if ctx.root_port != 0 {
+                    // SAFETY: acknowledge sleep transition promptly after emitting `Suspend`.
+                    unsafe {
+                        let _ = IOAllowPowerChange(ctx.root_port, message_argument as isize);
+                    }
+                }
+            }
+            K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON => {
+                let _ = ctx.sender.send(PowerEvent::Resume);
+            }
+            _ => {}
+        }
+    }
+
+    extern "C" fn stop_observer_callback(
+        _observer: CFRunLoopObserverRef,
+        _activity: CFRunLoopActivity,
+        info: *mut c_void,
+    ) {
+        if info.is_null() {
+            return;
+        }
+        // SAFETY: `info` points to `Arc<AtomicBool>` kept alive until observer removal.
+        let stopped = unsafe { &*(info as *const AtomicBool) };
+        if stopped.load(Ordering::Acquire) {
+            // SAFETY: runs on the power thread's own `CFRunLoop`.
+            unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+        }
+    }
+
+    pub(super) fn spawn_power_broadcast_listener(
+        sender: mpsc::Sender<PowerEvent>,
+    ) -> Option<PowerListenerHandle> {
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<usize>(1);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_for_thread = Arc::clone(&stopped);
+
+        let join = thread::Builder::new()
+            .name("iw-macos-power".to_owned())
+            .spawn(move || {
+                // SAFETY: `CFRunLoopGetCurrent()` returns the thread's runloop; we retain it for
+                // the caller's stop handle and release both references cleanly.
+                let rl = unsafe { CFRunLoopGetCurrent() };
+                unsafe { CFRetain(rl.cast()) };
+
+                let ctx_ptr = Box::into_raw(Box::new(MacosPowerContext {
+                    sender: sender.clone(),
+                    root_port: 0,
+                }));
+
+                let obs_flag_ptr = Arc::into_raw(Arc::clone(&stopped_for_thread));
+                let mut obs_ctx = CFRunLoopObserverContext {
+                    version: 0,
+                    info: obs_flag_ptr as *mut c_void,
+                    retain: None,
+                    release: None,
+                    copyDescription: None,
+                };
+                // SAFETY: `obs_ctx` stays alive until `CFRunLoopRemoveObserver` below.
+                let observer_ref = unsafe {
+                    CFRunLoopObserverCreate(
+                        kCFAllocatorDefault,
+                        kCFRunLoopEntry | kCFRunLoopBeforeWaiting,
+                        1,
+                        0,
+                        stop_observer_callback,
+                        &mut obs_ctx,
+                    )
+                };
+                if !observer_ref.is_null() {
+                    unsafe {
+                        CFRunLoopAddObserver(rl, observer_ref, kCFRunLoopDefaultMode);
+                    }
+                }
+
+                // SAFETY: `ctx_ptr` remains valid until after `CFRunLoopRun` exits and all
+                // sources are removed.
+                let iops_src =
+                    unsafe { IOPSNotificationCreateRunLoopSource(iops_callback, ctx_ptr.cast()) };
+                if !iops_src.is_null() {
+                    unsafe {
+                        CFRunLoopAddSource(rl, iops_src, kCFRunLoopDefaultMode);
+                    }
+                }
+
+                let mut notify_port: IoNotificationPortRef = ptr::null_mut();
+                let mut notifier: IoObjectT = 0;
+                // SAFETY: `notify_port` and `notifier` are valid stack out-pointers.
+                let root_port = unsafe {
+                    IORegisterForSystemPower(
+                        ctx_ptr.cast(),
+                        &mut notify_port,
+                        system_power_callback,
+                        &mut notifier,
+                    )
+                };
+                let mut sys_src: CFRunLoopSourceRef = ptr::null_mut();
+                if root_port != 0 {
+                    // SAFETY: single-thread setup before entering `CFRunLoopRun`.
+                    unsafe {
+                        (*ctx_ptr).root_port = root_port;
+                        if !notify_port.is_null() {
+                            sys_src = IONotificationPortGetRunLoopSource(notify_port);
+                            if !sys_src.is_null() {
+                                CFRunLoopAddSource(rl, sys_src, kCFRunLoopDefaultMode);
+                            }
+                        }
+                    }
+                }
+
+                let low_power_block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                    let _ = sender.send(PowerEvent::StatusChanged(query_system_power_state()));
+                });
+                // SAFETY: standard Foundation notification observer removed before thread exit.
+                let ns_observer = unsafe {
+                    NSNotificationCenter::defaultCenter()
+                        .addObserverForName_object_queue_usingBlock(
+                            Some(NSProcessInfoPowerStateDidChangeNotification),
+                            None,
+                            None,
+                            &low_power_block,
+                        )
+                };
+
+                let _ = ready_tx.send(rl as usize);
+                if !stopped_for_thread.load(Ordering::Acquire) {
+                    // SAFETY: runs this thread's `CFRunLoop` until stopped by `PowerListenerHandle`.
+                    unsafe { CFRunLoopRun() };
+                }
+
+                // SAFETY: remove observer, runloop sources and IOKit registration before freeing
+                // `ctx_ptr` and `obs_flag_ptr`.
+                unsafe {
+                    let observer_obj: &objc2::runtime::AnyObject = (*ns_observer).as_ref();
+                    NSNotificationCenter::defaultCenter().removeObserver(observer_obj);
+                    if !iops_src.is_null() {
+                        CFRunLoopRemoveSource(rl, iops_src, kCFRunLoopDefaultMode);
+                        CFRelease(iops_src.cast());
+                    }
+                    if !sys_src.is_null() {
+                        CFRunLoopRemoveSource(rl, sys_src, kCFRunLoopDefaultMode);
+                    }
+                    if root_port != 0 {
+                        let _ = IODeregisterForSystemPower(&mut notifier);
+                        let _ = IOServiceClose(root_port);
+                    }
+                    if !notify_port.is_null() {
+                        IONotificationPortDestroy(notify_port);
+                    }
+                    if !observer_ref.is_null() {
+                        CFRunLoopRemoveObserver(rl, observer_ref, kCFRunLoopDefaultMode);
+                        CFRelease(observer_ref.cast());
+                    }
+                    drop(Arc::from_raw(obs_flag_ptr));
+                    drop(Box::from_raw(ctx_ptr));
+                }
+            })
+            .ok()?;
+
+        let Ok(rl_addr) = ready_rx.recv() else {
+            stopped.store(true, Ordering::Release);
+            let _ = join.join();
+            return None;
+        };
+
+        Some(PowerListenerHandle::new(move || {
+            stopped.store(true, Ordering::Release);
+            let rl = rl_addr as CFRunLoopRef;
+            if !rl.is_null() {
+                // SAFETY: `rl` was retained for this handle before being sent over `ready_rx`.
+                unsafe {
+                    CFRunLoopStop(rl);
+                    CFRunLoopWakeUp(rl);
+                    CFRelease(rl.cast());
+                }
+            }
+            let _ = join.join();
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -703,5 +1262,90 @@ mod tests {
             detect_drive_kind(Path::new(r"\\fileserver\shared\doc.md")),
             WatchDriveKind::Network
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn icloud_suffix_is_detected_as_cloud_placeholder_without_opening() {
+        let dir = inflow_testkit::TempDataDir::new();
+        let placeholder = dir.join(".report.pdf.icloud");
+        fs::write(&placeholder, b"placeholder").expect("write icloud placeholder");
+        assert!(is_cloud_placeholder(&placeholder));
+        assert_eq!(
+            stat_file_meta(&placeholder),
+            FileStatOutcome::CloudPlaceholder
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_flock_write_lock_is_detected() {
+        use std::os::unix::io::AsRawFd;
+
+        let dir = inflow_testkit::TempDataDir::new();
+        let file_path = dir.join("locked.bin");
+        let writer = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .read(true)
+            .open(&file_path)
+            .expect("open lock target");
+        let rc = unsafe { libc::flock(writer.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0, "acquire exclusive flock");
+        assert!(is_file_write_locked(&file_path));
+
+        let unlock_rc = unsafe { libc::flock(writer.as_raw_fd(), libc::LOCK_UN) };
+        assert_eq!(unlock_rc, 0, "release flock");
+        drop(writer);
+        assert!(!is_file_write_locked(&file_path));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_eco_qos_guard_switches_to_background_and_restores() {
+        let mut before = libc::qos_class_t::QOS_CLASS_DEFAULT;
+        let mut rel = 0;
+        let rc =
+            unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut before, &mut rel) };
+        assert_eq!(rc, 0);
+
+        {
+            let _guard = EcoQosGuard::enter();
+            let mut during = libc::qos_class_t::QOS_CLASS_DEFAULT;
+            let mut during_rel = 0;
+            let rc_during = unsafe {
+                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut during, &mut during_rel)
+            };
+            assert_eq!(rc_during, 0);
+            assert_eq!(
+                during as u32,
+                libc::qos_class_t::QOS_CLASS_BACKGROUND as u32
+            );
+        }
+
+        let mut after = libc::qos_class_t::QOS_CLASS_DEFAULT;
+        let mut after_rel = 0;
+        let rc_after = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut after, &mut after_rel)
+        };
+        assert_eq!(rc_after, 0);
+        assert_eq!(after as u32, before as u32);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_power_monitor_and_drive_kind_work_on_host() {
+        let dir = inflow_testkit::TempDataDir::new();
+        assert_ne!(detect_drive_kind(dir.path()), WatchDriveKind::Network);
+
+        let monitor = SystemPowerMonitor::new();
+        let state = monitor.current_state();
+        if let Some(pct) = state.battery_percent {
+            assert!(pct <= 100);
+        }
+        let (tx, _rx) = mpsc::channel();
+        let handle = monitor.subscribe(tx).expect("macOS power listener starts");
+        drop(handle);
     }
 }

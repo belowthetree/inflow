@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use inflow_domain::limits;
 use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_parsing::{
-    available_language_tags, ImageOcrParser, OcrEngine, ParseInput, ParsedDocument, ParserRegistry,
-    TesseractOcrEngine, WindowsOcrEngine, DEFAULT_TESSERACT_LANGUAGES,
-    DEFAULT_TESSERACT_TIMEOUT_SECONDS, IMAGE_OCR_PARSER_ID, IMAGE_OCR_PARSER_VERSION,
+    available_language_tags, AppleVisionOcrEngine, ImageOcrParser, OcrEngine, ParseInput,
+    ParsedDocument, ParserRegistry, TesseractOcrEngine, WindowsOcrEngine,
+    DEFAULT_TESSERACT_LANGUAGES, DEFAULT_TESSERACT_TIMEOUT_SECONDS, IMAGE_OCR_PARSER_ID,
+    IMAGE_OCR_PARSER_VERSION,
 };
 
 const ITEM_ID: &str = "00000000-0000-0000-0000-000000000001";
@@ -742,6 +743,68 @@ fn windows_ocr_is_unavailable_off_windows() {
     assert_eq!(error.code(), ErrorCode::OcrUnavailable);
     let error = available_language_tags().expect_err("Windows OCR must be unavailable");
     assert_eq!(error.code(), ErrorCode::OcrUnavailable);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apple_vision_ocr_reads_chinese_english_and_rejects_blank_or_corrupt_images() {
+    let engine: Arc<dyn OcrEngine> = Arc::new(AppleVisionOcrEngine::new(None));
+    assert!(
+        engine.available(),
+        "Apple Vision OCR must be available on macOS"
+    );
+    let registry = registry_with(engine);
+
+    let chinese = parse_image(&registry, ZH_TEXT, "image/png", "zh_text.png")
+        .expect("Apple Vision OCR must read zh_text.png");
+    for key in ["信息管家", "本地优先", "知识库", "2026"] {
+        assert!(
+            chinese.text().contains(key),
+            "expected {key:?} in {:?}",
+            chinese.text()
+        );
+    }
+    assert!(
+        !chinese.text().contains("信 息"),
+        "inter-CJK spaces were not cleaned: {:?}",
+        chinese.text()
+    );
+
+    let multiline = parse_image(&registry, ZH_MULTILINE, "image/png", "zh_multiline.png")
+        .expect("Apple Vision OCR must read zh_multiline.png");
+    for key in ["本地知识库", "第二行中文内容", "2026"] {
+        assert!(
+            multiline.text().contains(key),
+            "expected {key:?} in {:?}",
+            multiline.text()
+        );
+    }
+
+    let english = parse_image(&registry, EN_TEXT, "image/png", "en_text.png")
+        .expect("Apple Vision OCR must read en_text.png");
+    assert!(
+        english.text().to_ascii_lowercase().contains("infowor"),
+        "{:?}",
+        english.text()
+    );
+    assert!(english.text().contains("2026"), "{:?}", english.text());
+
+    let blank = parse_error(&registry, BLANK, "image/png", "blank.png");
+    assert_eq!(blank.code(), ErrorCode::OcrNoText);
+    let corrupt = parse_error(&registry, CORRUPT, "image/png", "corrupt.png");
+    assert_eq!(corrupt.code(), ErrorCode::OcrFailed);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn apple_vision_ocr_is_unavailable_off_macos() {
+    let engine = AppleVisionOcrEngine::new(None);
+    assert!(!engine.available());
+    let error = engine
+        .recognize(b"image", "image/png")
+        .expect_err("Apple Vision OCR must be unavailable off macOS");
+    assert_eq!(error.code(), ErrorCode::OcrUnavailable);
+    assert_eq!(error.details()["engine"], "apple-vision");
 }
 
 // ---------------------------------------------------------------------------

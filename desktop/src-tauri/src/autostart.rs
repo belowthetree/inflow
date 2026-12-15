@@ -1,8 +1,8 @@
-//! Windows login auto-start management via `HKCU\...\Run`.
+//! OS login auto-start management via Windows `HKCU\...\Run` or macOS LaunchAgents.
 //!
 //! Stores the user preference in `<app_config_dir>/autostart.json` (defaulting
-//! to `enabled = true`) and reconciles the per-user Windows Registry Run entry
-//! during desktop startup and whenever the user toggles it in Settings.
+//! to `enabled = true`) and reconciles the OS startup entry during desktop startup
+//! and whenever the user toggles it in Settings.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ pub(crate) const CONFIG_VERSION: u32 = 1;
 pub(crate) const CONFIG_FILE_NAME: &str = "autostart.json";
 #[cfg(windows)]
 pub(crate) const AUTOSTART_VALUE_NAME: &str = "InfoWorld";
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LAUNCH_AGENT_LABEL: &str = "com.inflow.desktop";
 pub(crate) const AUTOSTART_ARG: &str = "--autostart";
 #[cfg(windows)]
 const RUN_KEY_SUBPATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -67,6 +69,7 @@ pub struct AutostartSettingsInput {
 
 /// Formats the executable path as a quoted Windows startup launch string
 /// carrying `--autostart` so login launches stay silent in tray + floating ball.
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn format_launch_command(exe_path: &Path) -> String {
     let raw = exe_path.to_string_lossy();
     let clean = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
@@ -77,6 +80,64 @@ pub(crate) fn format_launch_command(exe_path: &Path) -> String {
         raw.into_owned()
     };
     format!("\"{clean}\" {AUTOSTART_ARG}")
+}
+
+/// Validates that a macOS executable path is installed outside DMG mounts and
+/// Gatekeeper AppTranslocation sandboxes before writing a LaunchAgent entry.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn validate_macos_autostart_exe(exe_path: &Path) -> Result<String, String> {
+    let raw = exe_path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('/') {
+        return Err("无法定位应用可执行文件路径，暂无法开启开机启动。".to_owned());
+    }
+    if trimmed.starts_with("/Volumes/") || trimmed.contains("/AppTranslocation/") {
+        return Err("请先将应用拖入“应用程序”文件夹后再开启开机启动。".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Renders the per-user LaunchAgent `.plist` payload launching `<exe> --autostart`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn render_launch_agent_plist(exe_path: &str) -> String {
+    let escaped_label = escape_xml_text(LAUNCH_AGENT_LABEL);
+    let escaped_exe = escape_xml_text(exe_path);
+    let escaped_arg = escape_xml_text(AUTOSTART_ARG);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key>\n\
+  <string>{escaped_label}</string>\n\
+  <key>ProgramArguments</key>\n\
+  <array>\n\
+    <string>{escaped_exe}</string>\n\
+    <string>{escaped_arg}</string>\n\
+  </array>\n\
+  <key>RunAtLoad</key>\n\
+  <true/>\n\
+  <key>ProcessType</key>\n\
+  <string>Interactive</string>\n\
+</dict>\n\
+</plist>\n"
+    )
 }
 
 /// Checks whether a CLI argument list contains the silent auto-start flag.
@@ -318,7 +379,90 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        render_launch_agent_plist, validate_macos_autostart_exe, AutostartBackend,
+        LAUNCH_AGENT_LABEL,
+    };
+
+    pub(super) struct MacosLaunchAgentBackend {
+        plist_path: Option<PathBuf>,
+    }
+
+    impl MacosLaunchAgentBackend {
+        pub(super) fn new() -> Self {
+            let plist_path = std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| {
+                    PathBuf::from(home)
+                        .join("Library")
+                        .join("LaunchAgents")
+                        .join(format!("{LAUNCH_AGENT_LABEL}.plist"))
+                });
+            Self { plist_path }
+        }
+
+        #[cfg(test)]
+        pub(super) fn with_plist_path(plist_path: PathBuf) -> Self {
+            Self {
+                plist_path: Some(plist_path),
+            }
+        }
+    }
+
+    impl AutostartBackend for MacosLaunchAgentBackend {
+        fn is_supported(&self) -> bool {
+            self.plist_path.is_some()
+        }
+
+        fn is_registered(&self) -> Result<bool, String> {
+            Ok(self.plist_path.as_deref().is_some_and(Path::is_file))
+        }
+
+        fn enable(&self, command: &str) -> Result<(), String> {
+            let path = self
+                .plist_path
+                .as_deref()
+                .ok_or_else(|| "无法定位当前用户的 LaunchAgents 目录。".to_owned())?;
+            let validated = validate_macos_autostart_exe(Path::new(command))?;
+            let content = render_launch_agent_plist(&validated);
+
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("无法创建 LaunchAgents 目录：{error}"))?;
+            }
+            let tmp_path = path.with_extension("plist.tmp");
+            fs::write(&tmp_path, content.as_bytes())
+                .map_err(|error| format!("无法写入开机启动配置文件：{error}"))?;
+            if let Err(error) = fs::rename(&tmp_path, path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("无法更新开机启动配置文件：{error}"));
+            }
+            Ok(())
+        }
+
+        fn disable(&self) -> Result<(), String> {
+            let Some(path) = self.plist_path.as_deref() else {
+                return Ok(());
+            };
+            match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("无法移除开机启动配置文件：{error}")),
+            }
+        }
+    }
+
+    pub(super) fn default_backend() -> Box<dyn AutostartBackend> {
+        Box::new(MacosLaunchAgentBackend::new())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::AutostartBackend;
 
@@ -370,9 +514,16 @@ impl AutostartManager {
             .app_config_dir()
             .ok()
             .map(|dir| dir.join(CONFIG_FILE_NAME));
-        let launch_command = std::env::current_exe()
-            .ok()
-            .map(|exe| format_launch_command(&exe));
+        let launch_command = std::env::current_exe().ok().map(|exe| {
+            #[cfg(target_os = "macos")]
+            {
+                exe.to_string_lossy().into_owned()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                format_launch_command(&exe)
+            }
+        });
         let skip_sync = std::env::var(DISABLE_AUTOSTART_ENV)
             .ok()
             .is_some_and(|val| val == "1" || val.eq_ignore_ascii_case("true"));
@@ -781,5 +932,68 @@ mod tests {
             .update_settings(AutostartSettingsInput { enabled: true })
             .expect_err("unsupported platform rejects update");
         assert_eq!(error.code().as_str(), "unsupported_operation");
+    }
+
+    #[test]
+    fn macos_autostart_exe_validation_rejects_dmg_and_translocation() {
+        assert_eq!(
+            validate_macos_autostart_exe(Path::new(
+                "/Applications/inflow.app/Contents/MacOS/inflow"
+            )),
+            Ok("/Applications/inflow.app/Contents/MacOS/inflow".to_owned())
+        );
+        assert!(validate_macos_autostart_exe(Path::new(
+            "/Volumes/InfoWorld/inflow.app/Contents/MacOS/inflow"
+        ))
+        .is_err());
+        assert!(validate_macos_autostart_exe(Path::new(
+            "/private/var/folders/xx/AppTranslocation/ABC/d/inflow.app/Contents/MacOS/inflow"
+        ))
+        .is_err());
+        assert!(validate_macos_autostart_exe(Path::new("relative/inflow")).is_err());
+    }
+
+    #[test]
+    fn macos_launch_agent_plist_renders_and_escapes_xml() {
+        let plist =
+            render_launch_agent_plist("/Applications/Info & <Flow>.app/Contents/MacOS/inflow");
+        assert!(plist.contains("<string>com.inflow.desktop</string>"));
+        assert!(plist.contains(
+            "<string>/Applications/Info &amp; &lt;Flow&gt;.app/Contents/MacOS/inflow</string>"
+        ));
+        assert!(plist.contains("<string>--autostart</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+        assert!(plist.contains("<true/>"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_launch_agent_backend_writes_and_removes_plist() {
+        let dir = std::env::temp_dir().join(format!("iw-launch-agent-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let plist_path = dir.join(format!("{LAUNCH_AGENT_LABEL}.plist"));
+        let backend = platform::MacosLaunchAgentBackend::with_plist_path(plist_path.clone());
+
+        assert!(backend.is_supported());
+        assert_eq!(backend.is_registered(), Ok(false));
+
+        assert!(backend
+            .enable("/Volumes/InfoWorld/inflow.app/Contents/MacOS/inflow")
+            .is_err());
+        assert_eq!(backend.is_registered(), Ok(false));
+
+        backend
+            .enable("/Applications/inflow.app/Contents/MacOS/inflow")
+            .expect("write plist");
+        assert_eq!(backend.is_registered(), Ok(true));
+        let raw = fs::read_to_string(&plist_path).expect("read plist");
+        assert!(raw.contains("/Applications/inflow.app/Contents/MacOS/inflow"));
+        assert!(raw.contains("--autostart"));
+
+        backend.disable().expect("remove plist");
+        assert_eq!(backend.is_registered(), Ok(false));
+        backend.disable().expect("idempotent disable");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

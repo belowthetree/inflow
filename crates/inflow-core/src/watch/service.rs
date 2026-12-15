@@ -245,12 +245,12 @@ impl WatchService {
                 })
         });
 
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
         let sched_tx = tx.clone();
         let sched_snapshot = Arc::clone(&snapshot);
         let handle = thread::Builder::new()
             .name("iw-watch-scheduler".to_owned())
             .spawn(move || {
-                let _eco = EcoQosGuard::enter();
                 let mut runner = SchedulerLoop::new(
                     db,
                     objects,
@@ -261,11 +261,13 @@ impl WatchService {
                     sched_tx,
                     sched_snapshot,
                 );
-                runner.run(rx);
+                runner.run(rx, ready_tx);
             })
             .map_err(|error| {
                 IwError::internal(format!("failed to spawn watch scheduler thread: {error}"))
             })?;
+
+        let _ = ready_rx.recv_timeout(Duration::from_secs(5));
 
         Ok(Self {
             tx,
@@ -397,14 +399,18 @@ impl SchedulerLoop {
         self.power_state.effective_profile(&self.settings)
     }
 
-    fn run(&mut self, rx: mpsc::Receiver<WatchCommand>) {
+    fn run(&mut self, rx: mpsc::Receiver<WatchCommand>, ready_tx: mpsc::SyncSender<()>) {
         self.init_os_watcher();
         self.reload_targets_and_roots();
+        self.publish_snapshot();
+        let _ = ready_tx.send(());
+
+        let _eco = EcoQosGuard::enter();
         // Run one lightweight rate-limited startup reconciliation if not in EcoSaver.
         if self.settings.enabled && self.effective_profile() != PowerProfile::EcoSaver {
             let _ = self.reconcile_all(false, true);
+            self.publish_snapshot();
         }
-        self.publish_snapshot();
 
         loop {
             let next_deadline = self.next_wakeup_deadline();

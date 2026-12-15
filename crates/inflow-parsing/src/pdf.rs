@@ -286,45 +286,46 @@ impl Parser for PdfParser {
 
 /// Load the document once and extract the bounded text layer plus its title.
 fn extract_text_layer(library: &PdfiumLibrary, data: &[u8]) -> Result<TextLayer> {
-    let pdfium: &'static Pdfium = library.pdfium()?;
-    // An empty password matches the legacy `reader.decrypt("")` probe: owner-only
-    // encrypted documents stay readable, user-password documents fail as
-    // `pdf_encrypted`.
-    let document = pdfium
-        .load_pdf_from_byte_slice(data, Some(""))
-        .map_err(map_document_error)?;
-    let page_count = usize::try_from(document.pages().len().max(0)).unwrap_or(0);
-    let extracted_pages = page_count.min(limits::MAX_PDF_PAGES);
+    library.with_pdfium(|pdfium: &Pdfium| -> Result<TextLayer> {
+        // An empty password matches the legacy `reader.decrypt("")` probe: owner-only
+        // encrypted documents stay readable, user-password documents fail as
+        // `pdf_encrypted`.
+        let document = pdfium
+            .load_pdf_from_byte_slice(data, Some(""))
+            .map_err(map_document_error)?;
+        let page_count = usize::try_from(document.pages().len().max(0)).unwrap_or(0);
+        let extracted_pages = page_count.min(limits::MAX_PDF_PAGES);
 
-    let mut pages = Vec::new();
-    let mut empty_pages = 0usize;
-    for index in 0..extracted_pages {
-        // A page-level failure or an empty page counts as one empty page and
-        // must not drop the remaining pages.
-        let text = document
-            .pages()
-            .get(index as i32)
-            .and_then(|page| page.text().map(|text| text.all()))
-            .map(|text| clean_page_text(&text))
-            .unwrap_or_default();
-        if text.is_empty() {
-            empty_pages += 1;
-        } else {
-            pages.push(text);
+        let mut pages = Vec::new();
+        let mut empty_pages = 0usize;
+        for index in 0..extracted_pages {
+            // A page-level failure or an empty page counts as one empty page and
+            // must not drop the remaining pages.
+            let text = document
+                .pages()
+                .get(index as i32)
+                .and_then(|page| page.text().map(|text| text.all()))
+                .map(|text| clean_page_text(&text))
+                .unwrap_or_default();
+            if text.is_empty() {
+                empty_pages += 1;
+            } else {
+                pages.push(text);
+            }
         }
-    }
 
-    let title = document
-        .metadata()
-        .get(PdfDocumentMetadataTagType::Title)
-        .and_then(|tag| clean_pdf_title(tag.value()));
+        let title = document
+            .metadata()
+            .get(PdfDocumentMetadataTagType::Title)
+            .and_then(|tag| clean_pdf_title(tag.value()));
 
-    Ok(TextLayer {
-        page_count,
-        pages,
-        empty_pages,
-        title,
-    })
+        Ok(TextLayer {
+            page_count,
+            pages,
+            empty_pages,
+            title,
+        })
+    })?
 }
 
 /// Normalise pdfium's CRLF page text to LF and strip page-edge whitespace.

@@ -30,7 +30,9 @@
 | `src/model3d/` | 纯 Safe Rust 3D 解析与快照模块：`mod.rs`（`builtin.model_3d/1`）、`fbx.rs`（`fbx-rs` Binary/ASCII）、`obj.rs`（`tobj` 零触盘）、`gltf.rs`（`gltf` 仅 GLB/`data:` URI）、`stl.rs`（`stl_io`）、`threemf.rs`（ZIP 预算 + `quick-xml`）、`scene.rs`（统一场景与 1–99% 包围盒）、`text.rs`（规范 Markdown）、`software_renderer.rs`（纯 Rust 2× SSAA 三点棚拍 CPU 光栅化器 + 四视图拼图 + 骨骼线框） |
 | `src/folder.rs` | 文件夹扫描与家族分类（含 `model3d` 文件家族）及增量扫描 `scan_folder_incremental`（前置纯元数据指纹短路 + 未变采样文件摘录复用） |
 | `src/settings.rs` | 十二字段设置校验/合并（向后兼容 9 字段旧 JSON）、`app_metadata.parsing_settings` v1 读写与损坏回退 |
-| `src/builtin.rs` | OCR/ASR/3D 渲染器工厂、安全状态（含 `model3d`）与默认 11 插件装配 |
+| `src/builtin.rs` | OCR/ASR/3D 渲染器工厂、安全状态（含 `model3d`、macOS `apple_vision` OCR 选择）与默认 11 插件装配 |
+| `src/macos_ocr.rs` | Apple Vision 原生 OCR 适配器（`AppleVisionOcrEngine`，`objc2-vision` `VNRecognizeTextRequest` + `@autoreleasepool`）；非 macOS 占位返回 `ocr_unavailable` |
+| `src/pdf_render.rs` | 进程级单次 `Pdfium` 动态库发现/绑定与全进程 `PDFIUM_LOCK` 串行执行（`with_pdfium`）、BGR 渲染与像素预算 |
 | `src/handler.rs` | 真实 `parse_document` handler、worker registry、快照落盘 `ObjectStore` 与单事务性派生提交（含 `item_snapshots`） |
 | `tests/model3d.rs` | FBX（ASCII/Binary/纯骨骼）、GLB/glTF、OBJ、STL、3MF、四视图拼图、降级与 `ParseHandler` 端到端回归（12 项） |
 | `tests/handler.rs` | handler 持久化、对象校验、失败、幂等与取消/revision 竞争 |
@@ -74,14 +76,14 @@
 
 - `builtin.image_ocr/1` 通过注入的 `OcrEngine` 处理 `image/*` 与 8 种图片扩展名；无引擎映射为 `image_ocr_unavailable` 并附安装提示，空结果为 `ocr_no_text`，成功结果记录引擎、MIME、大小和 OCR 警告，canonical text 显式截断。
 - Windows OCR 使用进程级懒启动的长驻 MTA runtime 线程 `iw-windows-ocr`：语言枚举、引擎创建、识别与释放均经 channel 在该线程串行执行；`WindowsOcrEngine` 只持 `Send + Sync` 的 u64 句柄，Drop 投递释放。这样避免短命 STA/MTA 公寓首次激活后导致后续 `0xc0000005`，也避免 STA 上直接阻塞等待 WinRT 异步操作。
-- WinRT 从内存流解码并用 `OcrResult.Lines()` 保行、清理 CJK 间空格；不使用 StorageFile。Tesseract 使用参数数组、120 秒超时、受控临时图片和 stdout/stderr 并行排空；缺二进制为 `ocr_unavailable`，非零退出为 `ocr_failed`，空输出为 `ocr_no_text`。
+- WinRT 从内存流解码并用 `OcrResult.Lines()` 保行、清理 CJK 间空格；不使用 StorageFile。macOS 使用 `AppleVisionOcrEngine`（`VNRecognizeTextRequest` + `Accurate` + 语言纠错与中英自动检测，在 `@autoreleasepool` 内执行，无需额外安装语言包）。Tesseract 使用参数数组、120 秒超时、受控临时图片和 stdout/stderr 并行排空；缺二进制为 `ocr_unavailable`，非零退出为 `ocr_failed`，空输出为 `ocr_no_text`。
 - 外部 stderr 与 WinRT reason 统一经 `inflow_domain::redact_sensitive`：绝对路径整体替换为 `<path>`，凭据/token 形态替换为 `<secret>`，其余按 Unicode scalar 截断，避免带空格路径部分泄露。
 
 ### PDF 与扫描回退
 
 - `builtin.pdf/2` 用 Pdfium 读取文本层与标题，CRLF 归一为 LF，最多抽取 500 页并保留文档顺序；单页失败/空页不丢其他页，文本层存在时绝不调用 OCR/renderer。加密且空密码不可读为 `pdf_encrypted`，坏文件为 `invalid_pdf`。
 - 整篇无文本时依次检查 OCR 与 renderer，渲染前 20 页、按页码排序后 OCR；`pdf_no_text` 的 reason 固定为 `no_ocr_engine`/`no_pdf_renderer`/`no_rendered_pages`/`ocr_no_text`。单页 `ocr_no_text` 可跳过，其他 OCR/渲染错误如实传播。
-- `PdfiumLibrary` 通过进程级 OnceLock 单次 bind，并校验后续句柄指向同一 canonical DLL；文本与渲染共享实例。发现顺序为 `IW_PDFIUM_DLL` → exe 同目录 → debug 下 `.venv`（旧 `spikes/s1-pdfium/lib` 分支在 M8 删除后已无文件，仅保留兼容代码）。release 不依赖开发环境；错误只含来源类别，不含 DLL 路径。
+- `PdfiumLibrary` 通过进程级 OnceLock 单次 bind，并校验后续句柄指向同一 canonical DLL；文本与渲染通过 `with_pdfium` 在进程级互斥锁 `PDFIUM_LOCK` 保护下共享并串行访问 C++ `pdfium`（规避多核并发触发 `FPDF_GetLastError()` 全局错误串台）。发现顺序为 `IW_PDFIUM_DLL` → exe 同目录（macOS 含 `Contents/Resources/`）→ debug 下 `desktop/src-tauri/binaries` 与 `.venv`（旧 `spikes/s1-pdfium/lib` 分支在 M8 删除后已无文件，仅保留兼容代码）。release 不依赖开发环境；错误只含来源类别，不含 DLL 路径。
 - Pdfium 以 150dpi、单页 BGR 位图渲染后转灰度 PNG（规避本机 Gray 全白问题），长边最大 5000 像素，原始位图一次只保留一张。Windows OCR Drop 会等待 runtime 释放回执（最长 5 秒），避免进程退出与原生识别器销毁竞争；真实 Pdfium→WinRT 扫描 PDF 端到端有持续回归。
 
 ### 媒体 ASR 与转码
@@ -103,9 +105,9 @@
 
 ### 设置与默认装配
 
-- `ParsingSettings` 现为 12 个字段（在既有 9 字段之上向后兼容扩展 `model_renderer`: `auto|software|off`、`model_snapshot_size`: `512|640|768|1024`、`model_snapshot_views`: `single|quad`，旧 9 字段 v1 JSON 读回自动补默认值），路径/语言/模型分别限 1024/100/260 字并拒绝 NUL、未知字段和非文本；OCR 仅 `auto|windows|tesseract|off`，ASR 仅 `auto|whisper_cpp|off`，旧 faster_whisper/whisper 明确 `validation_error`。merge 先校验完整结果，失败不持久化。
+- `ParsingSettings` 现为 12 个字段（在既有 9 字段之上向后兼容扩展 `model_renderer`: `auto|software|off`、`model_snapshot_size`: `512|640|768|1024`、`model_snapshot_views`: `single|quad`，旧 9 字段 v1 JSON 读回自动补默认值），路径/语言/模型分别限 1024/100/260 字并拒绝 NUL、未知字段和非文本；OCR 支持 `auto|windows|apple_vision|tesseract|off`，ASR 仅 `auto|whisper_cpp|off`，旧 faster_whisper/whisper 明确 `validation_error`。merge 先校验完整结果，失败不持久化。
 - 设置存 `app_metadata.parsing_settings`、紧凑排序 JSON + 数值 version=1；缺失、损坏、非对象、版本不符或非法内容回退默认，DB 错误如实返回。load 不执行程序，save 在单个 `Db::write` 内 upsert。
-- OCR auto 在 Windows 依次选可用 Windows/Tesseract并保留可操作 hint；ASR auto/whisper_cpp 只构造 whisper-cli，配置为空时按字段读对应环境变量；3D 渲染器 `auto`/`software` 构造 `SoftwareModelRenderer`，`off` 构造 `NullModelRenderer`。status 新增 `model3d` 引擎条目，detail 不回显命令、模型路径或秘密。
+- OCR `auto` 在 Windows 依次选可用 Windows/Tesseract、在 macOS 依次选可用 Apple Vision/Tesseract 并保留可操作 hint；ASR auto/whisper_cpp 只构造 whisper-cli，配置为空时按字段读对应环境变量；3D 渲染器 `auto`/`software` 构造 `SoftwareModelRenderer`，`off` 构造 `NullModelRenderer`。status 新增 `model3d` 引擎条目，detail 不回显命令、模型路径或秘密。
 - 默认 registry 固定 text→Markdown→JSON→HTML→PDF→DOCX→XLSX→PPTX→图片→媒体→3D 模型，共 **11 个插件**；PDF/图片共享同一 OCR Arc，PDF 文本与渲染共享同一 PdfiumLibrary，媒体使用同一 Transcriber，3D 模型使用注入的 `ModelSnapshotRenderer`。每次重新装配读取最新设置；支持显式 PdfiumLibrary 与可选 ASR scratch 注入。
 
 ### 真实 parse handler
@@ -161,7 +163,9 @@ M3 当时基线（仅存档；Python 实现在 M8 已删除，以下 `pytest` �
 
 ## 变更记录
 
-- 2026-12-15（macOS Phase 1：`libpdfium.dylib` 与可执行工具发现）：`src/pdf_render.rs` 将 `PDFIUM_DLL_FILE_NAME`、`PDFIUM_HINT`、`REASON_NOT_FOUND` 改为按目标平台分流（Windows `pdfium.dll` / macOS `libpdfium.dylib` / 其它 `libpdfium.so`），并在 `discover_resolution()` 补充 macOS `.app/Contents/Resources/libpdfium.dylib`、debug 期 `desktop/src-tauri/binaries/<name>` 与 Unix `.venv/lib/python*/site-packages/pypdfium2_raw/<name>` 探测；将 `src/ocr.rs` 与 `src/asr.rs` 重复的 `resolve_executable` 抽取至 `src/lib.rs` 共用实现并补充 macOS 回退目录（`current_exe().parent()`、`/opt/homebrew/bin`、`/usr/local/bin`）及单测（使用 `inflow_testkit::TempDataDir`），且 `TesseractOcrEngine::command_line()` 现将 `resolve_executable()` 返回的完整 `PathBuf` 传入 `Command::new`（不再丢弃兜底目录路径），同时在 `src/ocr.rs` 补充 `tesseract_spawns_resolved_executable_from_fallback_dir_outside_path` 回归测试；另为 `src/windows_ocr.rs::Command` 增补 `#[cfg_attr(not(windows), allow(dead_code))]`、为 `tests/{builtin,handler}.rs` 仅 Windows 用例使用的导入补充 `#[cfg(windows)]`。涉及 `crates/inflow-parsing/src/{lib,ocr,asr,pdf_render,windows_ocr}.rs`、`crates/inflow-parsing/tests/{builtin,handler}.rs`；验证：macOS 实机从 PyPI `pypdfium2 5.15.2` `macosx_13_0_arm64` 暂存 `libpdfium.dylib`（SHA-256 `5574cd4164a1317bc6b2f3168a4f433ca84561aa1b33f570422ce20f199d3765`），Windows `cmd /c scripts\check.cmd`（**2190 passed / 5 ignored**）与 macOS `./scripts/check.sh`（**2144 passed / 5 ignored**）均 `clippy -D warnings` 0 警告且全通过。
+- 2026-12-15（macOS Phase 2：Apple Vision OCR、macOS 包目录护栏与 PDFium 进程级串行化）：新增 `src/macos_ocr.rs`（`AppleVisionOcrEngine`、`apple-vision` / `apple_vision`，在 macOS 通过 `objc2-vision` 调用 `VNRecognizeTextRequest` + `Accurate` + 语言纠错离线识别中英文及混排扫描件，非 macOS 返回稳定 `ocr_unavailable`）；扩展 `settings.rs::OCR_ENGINE_MODES` 与 `builtin.rs` 使 `auto` 在 macOS 优先选用 Apple Vision；在 `folder.rs` / `lib.rs` 加入 macOS 系统噪点目录过滤与 `is_opaque_package_bundle_dir_name`（跳过递归进入 `.app`/`.framework`/`.photoslibrary`/`.fcpbundle` 包内容）；并在 `pdf_render.rs` / `pdf.rs` 引入全进程 `PDFIUM_LOCK` 串行护栏（`PdfiumLibrary::with_pdfium`），修复多核并行解析下 C++ PDFium 全局 `FPDF_GetLastError()` 竞态并在 `tests/pdf.rs` 新增 8 线程并发加密/损坏 PDF 回归测试。涉及 `crates/inflow-parsing/{Cargo.toml,src/{macos_ocr,builtin,folder,lib,ocr,pdf,pdf_render,settings}.rs,tests/{builtin,ocr,pdf,settings}.rs}`；验证：macOS 实机真夹具（`zh_text.png`、`zh_multiline.png`、`en_text.png`、`blank.png`、`corrupt.png`、`zh-scanned-1p.pdf`）Apple Vision OCR 与双端 `tests/pdf.rs` 并发回归全部通过，Windows `cmd /c scripts\check.cmd`（**131 suites / 2195 passed / 5 ignored**）与 macOS `bash ./scripts/check.sh`（**131 suites / 2156 passed / 5 ignored**）全绿。
+
+- 2026-12-15（macOS Phase 1：libpdfium.dylib 与可执行工具发现）：`src/pdf_render.rs` 将 `PDFIUM_DLL_FILE_NAME`、`PDFIUM_HINT`、`REASON_NOT_FOUND` 改为按目标平台分流（Windows `pdfium.dll` / macOS `libpdfium.dylib` / 其它 `libpdfium.so`），并在 `discover_resolution()` 补充 macOS `.app/Contents/Resources/libpdfium.dylib`、debug 期 `desktop/src-tauri/binaries/<name>` 与 Unix `.venv/lib/python*/site-packages/pypdfium2_raw/<name>` 探测；将 `src/ocr.rs` 与 `src/asr.rs` 重复的 `resolve_executable` 抽取至 `src/lib.rs` 共用实现并补充 macOS 回退目录（`current_exe().parent()`、`/opt/homebrew/bin`、`/usr/local/bin`）及单测（使用 `inflow_testkit::TempDataDir`），且 `TesseractOcrEngine::command_line()` 现将 `resolve_executable()` 返回的完整 `PathBuf` 传入 `Command::new`（不再丢弃兜底目录路径），同时在 `src/ocr.rs` 补充 `tesseract_spawns_resolved_executable_from_fallback_dir_outside_path` 回归测试；另为 `src/windows_ocr.rs::Command` 增补 `#[cfg_attr(not(windows), allow(dead_code))]`、为 `tests/{builtin,handler}.rs` 仅 Windows 用例使用的导入补充 `#[cfg(windows)]`。涉及 `crates/inflow-parsing/src/{lib,ocr,asr,pdf_render,windows_ocr}.rs`、`crates/inflow-parsing/tests/{builtin,handler}.rs`；验证：macOS 实机从 PyPI `pypdfium2 5.15.2` `macosx_13_0_arm64` 暂存 `libpdfium.dylib`（SHA-256 `5574cd4164a1317bc6b2f3168a4f433ca84561aa1b33f570422ce20f199d3765`），Windows `cmd /c scripts\check.cmd`（**2190 passed / 5 ignored**）与 macOS `./scripts/check.sh`（**2144 passed / 5 ignored**）均 `clippy -D warnings` 0 警告且全通过。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-parsing` 改为 `inflow-parsing`（包名、lib 名 `inflow_parsing`、目录名与全部引用）；`crates/inflow-parsing/tests/fixtures/**` 下 11 个非 UTF-8 夹具按字节保留未改，其中二进制夹具 `zh-text-25p.pdf` 的 `/Title` 仍是旧名（仓库无夹具生成器），故 `tests/pdf.rs` 的标题断言按夹具实际内容断言。涉及 `crates/inflow-parsing/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 

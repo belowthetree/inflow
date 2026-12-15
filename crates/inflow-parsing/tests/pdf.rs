@@ -497,6 +497,48 @@ fn malformed_pdf_reports_invalid_pdf() {
     assert!(!format!("{error} {error:?}").contains("malformed"));
 }
 
+#[test]
+fn concurrent_encrypted_and_malformed_pdfs_preserve_distinct_errors() {
+    use std::sync::Barrier;
+
+    const THREADS: usize = 8;
+    const ITERS: usize = 10;
+
+    let parser = Arc::new(build(
+        fake_ocr(true, Ok("must not run".to_owned())),
+        fake_renderer(RenderMode::Echo),
+    ));
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let mut handles = Vec::with_capacity(THREADS);
+
+    for idx in 0..THREADS {
+        let parser = Arc::clone(&parser);
+        let barrier = Arc::clone(&barrier);
+        let expect_encrypted = idx % 2 == 0;
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            for _ in 0..ITERS {
+                let fixture = if expect_encrypted {
+                    ENCRYPTED
+                } else {
+                    MALFORMED
+                };
+                let expected = if expect_encrypted {
+                    ErrorCode::PdfEncrypted
+                } else {
+                    ErrorCode::InvalidPdf
+                };
+                let error = expect_error(&parser, fixture);
+                assert_eq!(error.code(), expected);
+            }
+        }));
+    }
+
+    for handle in handles {
+        handle.join().expect("concurrent PDF worker thread");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Scanned PDF OCR fallback
 // ---------------------------------------------------------------------------

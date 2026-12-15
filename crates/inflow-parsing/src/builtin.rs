@@ -40,6 +40,7 @@ use crate::engines::{ModelSnapshotRenderer, OcrEngine, PdfRenderer, TranscribeIn
 use crate::html::HtmlParser;
 use crate::image::ImageOcrParser;
 use crate::json::JsonParser;
+use crate::macos_ocr::AppleVisionOcrEngine;
 use crate::markdown::MarkdownParser;
 use crate::media::MediaTranscriberParser;
 use crate::model3d::software_renderer::{NullModelRenderer, SoftwareModelRenderer};
@@ -277,6 +278,7 @@ pub fn build_default_registry_with_library_and_scratch(
 enum SettingsOcrEngine {
     Null(NullOcrEngine),
     Windows(WindowsOcrEngine),
+    AppleVision(AppleVisionOcrEngine),
     Tesseract(TesseractOcrEngine),
 }
 
@@ -292,6 +294,13 @@ impl SettingsOcrEngine {
                 || engine.install_hint().to_owned(),
                 |language| format!("Windows OCR recognizer language: {language}"),
             ),
+            Self::AppleVision(engine) => {
+                if engine.available() {
+                    "Apple Vision OCR is available (built-in macOS Vision framework)".to_owned()
+                } else {
+                    engine.install_hint().to_owned()
+                }
+            }
             Self::Tesseract(engine) => {
                 if engine.available() {
                     "tesseract executable is available".to_owned()
@@ -309,6 +318,7 @@ impl OcrEngine for SettingsOcrEngine {
         match self {
             Self::Null(engine) => engine.name(),
             Self::Windows(engine) => engine.name(),
+            Self::AppleVision(engine) => engine.name(),
             Self::Tesseract(engine) => engine.name(),
         }
     }
@@ -317,6 +327,7 @@ impl OcrEngine for SettingsOcrEngine {
         match self {
             Self::Null(engine) => engine.available(),
             Self::Windows(engine) => engine.available(),
+            Self::AppleVision(engine) => engine.available(),
             Self::Tesseract(engine) => engine.available(),
         }
     }
@@ -325,6 +336,7 @@ impl OcrEngine for SettingsOcrEngine {
         match self {
             Self::Null(engine) => engine.recognize(image_bytes, mime_type),
             Self::Windows(engine) => engine.recognize(image_bytes, mime_type),
+            Self::AppleVision(engine) => engine.recognize(image_bytes, mime_type),
             Self::Tesseract(engine) => engine.recognize(image_bytes, mime_type),
         }
     }
@@ -376,6 +388,9 @@ fn build_ocr(settings: &ParsingSettings) -> Result<SettingsOcrEngine> {
     match settings.ocr_engine() {
         "off" => Ok(SettingsOcrEngine::Null(NullOcrEngine)),
         "windows" => Ok(SettingsOcrEngine::Windows(windows_engine(settings))),
+        "apple_vision" => Ok(SettingsOcrEngine::AppleVision(AppleVisionOcrEngine::new(
+            None,
+        ))),
         "tesseract" => Ok(SettingsOcrEngine::Tesseract(tesseract_engine(settings)?)),
         "auto" => auto_ocr_engine(settings),
         other => Err(IwError::internal(format!(
@@ -396,6 +411,13 @@ fn auto_ocr_engine(settings: &ParsingSettings) -> Result<SettingsOcrEngine> {
         }
         // Windows' install hint is more actionable on the primary platform.
         return Ok(SettingsOcrEngine::Windows(windows));
+    }
+    if cfg!(target_os = "macos") {
+        let apple_vision = AppleVisionOcrEngine::new(None);
+        if apple_vision.available() {
+            return Ok(SettingsOcrEngine::AppleVision(apple_vision));
+        }
+        return Ok(SettingsOcrEngine::Tesseract(tesseract_engine(settings)?));
     }
     Ok(SettingsOcrEngine::Tesseract(tesseract_engine(settings)?))
 }

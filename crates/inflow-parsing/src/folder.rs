@@ -100,6 +100,12 @@ const IGNORED_DIR_NAMES: &[&str] = &[
     "vendor",
     "$recycle.bin",
     "system volume information",
+    ".spotlight-v100",
+    ".trashes",
+    ".fseventsd",
+    ".temporaryitems",
+    ".documentrevisions-v100",
+    "__macosx",
 ];
 
 /// Configurable scan budgets (defaults match `inflow_domain::limits`).
@@ -242,6 +248,16 @@ pub fn is_ignored_dir_name(name: &str) -> bool {
     IGNORED_DIR_NAMES
         .iter()
         .any(|candidate| *candidate == lower)
+}
+
+/// Whether a directory name represents an opaque macOS package bundle that
+/// should be recorded as one directory entry without traversing inside it.
+#[must_use]
+pub fn is_opaque_package_bundle_dir_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    [".app", ".framework", ".photoslibrary", ".fcpbundle"]
+        .into_iter()
+        .any(|suffix| lower.len() > suffix.len() && lower.ends_with(suffix))
 }
 
 /// Whether a file name matches the local secret-file redline.
@@ -516,10 +532,12 @@ pub fn scan_folder_incremental(
                     truncated_reason.get_or_insert_with(|| "max_entries".to_owned());
                 }
 
-                if next_depth < budgets.max_depth {
-                    queue.push_back((child_path, rel_path, next_depth));
-                } else {
-                    truncated_reason.get_or_insert_with(|| "max_depth".to_owned());
+                if !is_opaque_package_bundle_dir_name(&name) {
+                    if next_depth < budgets.max_depth {
+                        queue.push_back((child_path, rel_path, next_depth));
+                    } else {
+                        truncated_reason.get_or_insert_with(|| "max_depth".to_owned());
+                    }
                 }
             } else if ftype.is_file() {
                 let size_bytes = meta.len();
@@ -2084,5 +2102,25 @@ mod tests {
         // BFS guarantees both top-level directories alpha & beta appear before deep children.
         assert!(outcome.entries.iter().any(|e| e.relative_path == "alpha"));
         assert!(outcome.entries.iter().any(|e| e.relative_path == "beta"));
+    }
+
+    #[test]
+    fn opaque_macos_package_bundles_are_recorded_as_single_entry_without_descending() {
+        let dir = TempDataDir::new();
+        let root = dir.path().join("apps");
+        fs::create_dir_all(root.join("Sample.app/Contents/MacOS")).expect("mkdir bundle");
+        fs::write(root.join("Sample.app/Contents/MacOS/Sample"), b"bin").expect("write bin");
+        fs::create_dir_all(root.join("src")).expect("mkdir src");
+        fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main");
+
+        let outcome = scan_folder(&root, "apps", FolderScanBudgets::default(), None).expect("scan");
+        assert!(outcome
+            .entries
+            .iter()
+            .any(|entry| entry.relative_path == "Sample.app"));
+        assert!(!outcome
+            .entries
+            .iter()
+            .any(|entry| entry.relative_path.starts_with("Sample.app/")));
     }
 }

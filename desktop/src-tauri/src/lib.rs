@@ -88,6 +88,14 @@ pub fn run() {
                 embedded.shutdown();
                 return Err(error.into());
             }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = setup_macos_app_menu(app.handle()) {
+                if let Some(manager) = app.try_state::<quick_search::QuickSearchManager>() {
+                    manager.shutdown();
+                }
+                embedded.shutdown();
+                return Err(error.into());
+            }
             let launched_via_autostart = autostart::is_autostart_launch();
             if autostart::should_show_main_window_on_startup(launched_via_autostart) {
                 let _ = tray::show_main_window(app.handle());
@@ -252,6 +260,15 @@ pub fn run() {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => {
+            let quitting = app_handle
+                .try_state::<tray::ExitState>()
+                .is_some_and(|state| state.is_quitting());
+            if !quitting {
+                let _ = tray::show_main_window(app_handle);
+            }
+        }
         tauri::RunEvent::ExitRequested { code, api, .. } => {
             let quitting = app_handle
                 .try_state::<tray::ExitState>()
@@ -275,6 +292,58 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+/// Build standard macOS menu bar items (`Edit` Cmd+C/V/X/A/Z, `Window`, and
+/// `Cmd+Q` routing to explicit tray-style clean shutdown).
+#[cfg(target_os = "macos")]
+fn setup_macos_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
+
+    const APP_QUIT_MENU_ID: &str = "app_quit";
+
+    let quit_item = MenuItem::with_id(
+        app,
+        APP_QUIT_MENU_ID,
+        "退出信息流",
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+    let app_submenu = SubmenuBuilder::new(app, "信息流")
+        .about(None)
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .item(&quit_item)
+        .build()?;
+    let edit_submenu = SubmenuBuilder::new(app, "编辑")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let window_submenu = SubmenuBuilder::new(app, "窗口")
+        .minimize()
+        .close_window()
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&app_submenu)
+        .item(&edit_submenu)
+        .item(&window_submenu)
+        .build()?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app_handle, event| {
+        if event.id().as_ref() == APP_QUIT_MENU_ID {
+            tray::request_app_exit(app_handle);
+        }
+    });
+    Ok(())
 }
 
 /// Point the embedded core at the native files shipped by the installer.

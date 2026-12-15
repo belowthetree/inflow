@@ -46,5 +46,20 @@ windows = { workspace = true, features = [
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+core-foundation-sys.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSProcessInfo",
+    "NSString",
+    "NSURL",
+    "NSValue",
+    "block2",
+] }
+
 [dev-dependencies]
 inflow-testkit = { path = "../inflow-testkit" }

@@ -1,5 +1,5 @@
-//! Global hotkey parsing, validation, persistence, and native Windows
-//! `RegisterHotKey` message-loop management.
+//! Global hotkey parsing, validation, persistence, and native Windows/macOS
+//! global hotkey management.
 //!
 //! The shortcut is a pure desktop shell preference stored under Tauri's
 //! `app_config_dir()/quick-search.json` so Rust can register it in `setup()`
@@ -186,6 +186,22 @@ impl ParsedShortcut {
         if self.ctrl && self.shift && !self.alt && !self.win && key == "Escape" {
             return true;
         }
+        #[cfg(target_os = "macos")]
+        {
+            // Cmd+Q, Cmd+W, Cmd+H, Cmd+M, Cmd+Tab, Cmd+Space (Spotlight)
+            if self.win
+                && !self.ctrl
+                && !self.alt
+                && !self.shift
+                && matches!(key, "Q" | "W" | "H" | "M" | "Tab" | "Space")
+            {
+                return true;
+            }
+            // Cmd+Option+Escape (Force Quit)
+            if self.win && self.alt && !self.ctrl && !self.shift && key == "Escape" {
+                return true;
+            }
+        }
         false
     }
 }
@@ -300,12 +316,14 @@ mod platform {
     }
 
     impl HotkeyService {
-        pub(crate) fn spawn<F>(
+        pub(crate) fn spawn<F, M>(
             initial: Option<ParsedShortcut>,
+            _run_main: M,
             on_trigger: F,
         ) -> Result<(Self, Result<(), String>), String>
         where
             F: Fn() + Send + 'static,
+            M: Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync + 'static,
         {
             let pending: Arc<Mutex<Option<RebindCommand>>> = Arc::new(Mutex::new(None));
             let pending_for_thread = Arc::clone(&pending);
@@ -477,19 +495,451 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_keycode(key: &str) -> Option<u32> {
+    match key {
+        "A" => Some(0x00),
+        "S" => Some(0x01),
+        "D" => Some(0x02),
+        "F" => Some(0x03),
+        "H" => Some(0x04),
+        "G" => Some(0x05),
+        "Z" => Some(0x06),
+        "X" => Some(0x07),
+        "C" => Some(0x08),
+        "V" => Some(0x09),
+        "B" => Some(0x0B),
+        "Q" => Some(0x0C),
+        "W" => Some(0x0D),
+        "E" => Some(0x0E),
+        "R" => Some(0x0F),
+        "Y" => Some(0x10),
+        "T" => Some(0x11),
+        "1" => Some(0x12),
+        "2" => Some(0x13),
+        "3" => Some(0x14),
+        "4" => Some(0x15),
+        "6" => Some(0x16),
+        "5" => Some(0x17),
+        "=" => Some(0x18),
+        "9" => Some(0x19),
+        "7" => Some(0x1A),
+        "-" => Some(0x1B),
+        "8" => Some(0x1C),
+        "0" => Some(0x1D),
+        "]" => Some(0x1E),
+        "O" => Some(0x1F),
+        "U" => Some(0x20),
+        "[" => Some(0x21),
+        "I" => Some(0x22),
+        "P" => Some(0x23),
+        "L" => Some(0x25),
+        "J" => Some(0x26),
+        "'" => Some(0x27),
+        "K" => Some(0x28),
+        ";" => Some(0x29),
+        "," => Some(0x2B),
+        "/" => Some(0x2C),
+        "N" => Some(0x2D),
+        "M" => Some(0x2E),
+        "." => Some(0x2F),
+        "Tab" => Some(0x30),
+        "Space" => Some(0x31),
+        "`" => Some(0x32),
+        "Escape" => Some(0x35),
+        "Delete" => Some(0x75),
+        "F1" => Some(0x7A),
+        "F2" => Some(0x78),
+        "F3" => Some(0x63),
+        "F4" => Some(0x76),
+        "F5" => Some(0x60),
+        "F6" => Some(0x61),
+        "F7" => Some(0x62),
+        "F8" => Some(0x64),
+        "F9" => Some(0x65),
+        "F10" => Some(0x6D),
+        "F11" => Some(0x67),
+        "F12" => Some(0x6F),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_modifiers(shortcut: &ParsedShortcut) -> u32 {
+    const CMD_KEY: u32 = 1 << 8;
+    const SHIFT_KEY: u32 = 1 << 9;
+    const OPTION_KEY: u32 = 1 << 11;
+    const CONTROL_KEY: u32 = 1 << 12;
+
+    let mut mods = 0u32;
+    if shortcut.ctrl {
+        mods |= CONTROL_KEY;
+    }
+    if shortcut.alt {
+        mods |= OPTION_KEY;
+    }
+    if shortcut.shift {
+        mods |= SHIFT_KEY;
+    }
+    if shortcut.win {
+        mods |= CMD_KEY;
+    }
+    mods
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+
+    use objc2::MainThreadMarker;
+
+    use super::{macos_keycode, macos_modifiers, ParsedShortcut};
+
+    type OSStatus = i32;
+    type EventRef = *mut c_void;
+    type EventTargetRef = *mut c_void;
+    type EventHandlerRef = *mut c_void;
+    type EventHandlerCallRef = *mut c_void;
+    type EventHotKeyRef = *mut c_void;
+    type EventHandlerProcPtr =
+        Option<unsafe extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> OSStatus>;
+    type MainThreadRunner =
+        Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync>;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct EventHotKeyID {
+        signature: u32,
+        id: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct EventTypeSpec {
+        event_class: u32,
+        event_kind: u32,
+    }
+
+    const HOTKEY_SIGNATURE: u32 = u32::from_be_bytes(*b"INFL");
+    const SLOT_A: u32 = 1;
+    const SLOT_B: u32 = 2;
+
+    const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
+    const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
+    const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+    const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
+    const K_EVENT_HOT_KEY_EXCLUSIVE: u32 = 1 << 0;
+    const EVENT_NOT_HANDLED_ERR: OSStatus = -9874;
+    const EVENT_HOT_KEY_EXISTS_ERR: OSStatus = -9878;
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        fn GetApplicationEventTarget() -> EventTargetRef;
+        fn InstallEventHandler(
+            in_target: EventTargetRef,
+            in_handler: EventHandlerProcPtr,
+            in_num_types: usize,
+            in_list: *const EventTypeSpec,
+            in_user_data: *mut c_void,
+            out_ref: *mut EventHandlerRef,
+        ) -> OSStatus;
+        fn RemoveEventHandler(in_handler_ref: EventHandlerRef) -> OSStatus;
+        fn RegisterEventHotKey(
+            in_hot_key_code: u32,
+            in_hot_key_modifiers: u32,
+            in_hot_key_id: EventHotKeyID,
+            in_target: EventTargetRef,
+            in_options: u32,
+            out_ref: *mut EventHotKeyRef,
+        ) -> OSStatus;
+        fn UnregisterEventHotKey(in_hot_key: EventHotKeyRef) -> OSStatus;
+        fn GetEventParameter(
+            in_event: EventRef,
+            in_name: u32,
+            in_desired_type: u32,
+            out_actual_type: *mut u32,
+            in_buffer_size: usize,
+            out_actual_size: *mut usize,
+            out_data: *mut c_void,
+        ) -> OSStatus;
+    }
+
+    struct TriggerBox {
+        active_slot_id: Arc<AtomicU32>,
+        callback: Box<dyn Fn() + Send + 'static>,
+    }
+
+    struct CarbonHotkeyState {
+        handler_ref: EventHandlerRef,
+        active_slot: Option<(u32, ParsedShortcut, EventHotKeyRef)>,
+        trigger_ptr: *mut TriggerBox,
+        active_slot_id: Arc<AtomicU32>,
+    }
+
+    // SAFETY: Every Carbon call against `CarbonHotkeyState` is dispatched onto the
+    // macOS main thread via `run_on_main_sync`.
+    unsafe impl Send for CarbonHotkeyState {}
+
+    pub(crate) struct HotkeyService {
+        run_main: MainThreadRunner,
+        state: Arc<Mutex<Option<CarbonHotkeyState>>>,
+    }
+
+    fn run_on_main_sync<T: Send + 'static>(
+        run_main: &MainThreadRunner,
+        op: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        if MainThreadMarker::new().is_some() {
+            return Ok(op());
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        run_main(Box::new(move || {
+            let _ = tx.send(op());
+        }))?;
+        rx.recv()
+            .map_err(|_| "主线程调度全局快捷键操作未收到响应。".to_owned())
+    }
+
+    extern "C" fn hotkey_event_handler(
+        _call_ref: EventHandlerCallRef,
+        event: EventRef,
+        user_data: *mut c_void,
+    ) -> OSStatus {
+        if event.is_null() || user_data.is_null() {
+            return EVENT_NOT_HANDLED_ERR;
+        }
+        let mut hotkey_id = EventHotKeyID {
+            signature: 0,
+            id: 0,
+        };
+        let status = unsafe {
+            GetEventParameter(
+                event,
+                K_EVENT_PARAM_DIRECT_OBJECT,
+                TYPE_EVENT_HOT_KEY_ID,
+                ptr::null_mut(),
+                std::mem::size_of::<EventHotKeyID>(),
+                ptr::null_mut(),
+                (&raw mut hotkey_id).cast(),
+            )
+        };
+        if status != 0 || hotkey_id.signature != HOTKEY_SIGNATURE {
+            return EVENT_NOT_HANDLED_ERR;
+        }
+
+        let trigger = unsafe { &*user_data.cast::<TriggerBox>() };
+        let expected_slot = trigger.active_slot_id.load(Ordering::Acquire);
+        if expected_slot == 0 || hotkey_id.id != expected_slot {
+            return EVENT_NOT_HANDLED_ERR;
+        }
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (trigger.callback)();
+        }));
+        0
+    }
+
+    fn register_slot(slot: u32, shortcut: &ParsedShortcut) -> Result<EventHotKeyRef, String> {
+        let keycode = macos_keycode(&shortcut.key)
+            .ok_or_else(|| format!("当前不支持在 macOS 上绑定键位 {}。", shortcut.key))?;
+        let mods = macos_modifiers(shortcut);
+
+        let mut out_ref: EventHotKeyRef = ptr::null_mut();
+        let status = unsafe {
+            RegisterEventHotKey(
+                keycode,
+                mods,
+                EventHotKeyID {
+                    signature: HOTKEY_SIGNATURE,
+                    id: slot,
+                },
+                GetApplicationEventTarget(),
+                K_EVENT_HOT_KEY_EXCLUSIVE,
+                &mut out_ref,
+            )
+        };
+        if status != 0 || out_ref.is_null() {
+            if status == EVENT_HOT_KEY_EXISTS_ERR {
+                return Err(format!(
+                    "快捷键 {} 已被系统或其他应用占用，请在设置中更换其他组合。",
+                    shortcut.canonical()
+                ));
+            }
+            return Err(format!(
+                "无法注册全局快捷键 {}（OSStatus {status}）。",
+                shortcut.canonical()
+            ));
+        }
+        Ok(out_ref)
+    }
+
+    fn apply_rebind(
+        state: &mut CarbonHotkeyState,
+        target: Option<ParsedShortcut>,
+    ) -> Result<(), String> {
+        match target {
+            None => {
+                state.active_slot_id.store(0, Ordering::Release);
+                if let Some((_, _, old_ref)) = state.active_slot.take() {
+                    unsafe {
+                        let _ = UnregisterEventHotKey(old_ref);
+                    }
+                }
+                Ok(())
+            }
+            Some(next) => {
+                if let Some((_, current, _)) = state.active_slot.as_ref() {
+                    if *current == next {
+                        return Ok(());
+                    }
+                }
+                let next_slot = match state.active_slot {
+                    Some((SLOT_A, _, _)) => SLOT_B,
+                    _ => SLOT_A,
+                };
+                let new_ref = register_slot(next_slot, &next)?;
+                state.active_slot_id.store(next_slot, Ordering::Release);
+                if let Some((_, _, old_ref)) = state.active_slot.replace((next_slot, next, new_ref))
+                {
+                    unsafe {
+                        let _ = UnregisterEventHotKey(old_ref);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    impl HotkeyService {
+        pub(crate) fn spawn<F, M>(
+            initial: Option<ParsedShortcut>,
+            run_main: M,
+            on_trigger: F,
+        ) -> Result<(Self, Result<(), String>), String>
+        where
+            F: Fn() + Send + 'static,
+            M: Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync + 'static,
+        {
+            let runner: MainThreadRunner = Arc::new(run_main);
+            let setup = run_on_main_sync(
+                &runner,
+                move || -> Result<(CarbonHotkeyState, Result<(), String>), String> {
+                    let active_slot_id = Arc::new(AtomicU32::new(0));
+                    let trigger_ptr = Box::into_raw(Box::new(TriggerBox {
+                        active_slot_id: Arc::clone(&active_slot_id),
+                        callback: Box::new(on_trigger),
+                    }));
+
+                    let event_types = [EventTypeSpec {
+                        event_class: K_EVENT_CLASS_KEYBOARD,
+                        event_kind: K_EVENT_HOT_KEY_PRESSED,
+                    }];
+                    let mut handler_ref: EventHandlerRef = ptr::null_mut();
+                    let install_status = unsafe {
+                        InstallEventHandler(
+                            GetApplicationEventTarget(),
+                            Some(hotkey_event_handler),
+                            event_types.len(),
+                            event_types.as_ptr(),
+                            trigger_ptr.cast(),
+                            &mut handler_ref,
+                        )
+                    };
+                    if install_status != 0 || handler_ref.is_null() {
+                        unsafe {
+                            drop(Box::from_raw(trigger_ptr));
+                        }
+                        return Err(format!(
+                            "无法安装 macOS 全局快捷键事件处理器（OSStatus {install_status}）。"
+                        ));
+                    }
+
+                    let mut state = CarbonHotkeyState {
+                        handler_ref,
+                        active_slot: None,
+                        trigger_ptr,
+                        active_slot_id,
+                    };
+                    let initial_outcome = match initial {
+                        Some(shortcut) => apply_rebind(&mut state, Some(shortcut)),
+                        None => Ok(()),
+                    };
+                    Ok((state, initial_outcome))
+                },
+            )??;
+
+            let (state, initial_outcome) = setup;
+            Ok((
+                Self {
+                    run_main: runner,
+                    state: Arc::new(Mutex::new(Some(state))),
+                },
+                initial_outcome,
+            ))
+        }
+
+        pub(crate) fn rebind(&self, target: Option<ParsedShortcut>) -> Result<(), String> {
+            let state = Arc::clone(&self.state);
+            run_on_main_sync(&self.run_main, move || {
+                let mut guard = state.lock().map_err(|_| "快捷键状态锁异常。".to_owned())?;
+                let Some(inner) = guard.as_mut() else {
+                    return Err("全局快捷键服务已停止。".to_owned());
+                };
+                apply_rebind(inner, target)
+            })?
+        }
+
+        pub(crate) fn shutdown(&mut self) {
+            let state = Arc::clone(&self.state);
+            let _ = run_on_main_sync(&self.run_main, move || {
+                let taken = state.lock().ok().and_then(|mut guard| guard.take());
+                if let Some(mut inner) = taken {
+                    inner.active_slot_id.store(0, Ordering::Release);
+                    if let Some((_, _, hk_ref)) = inner.active_slot.take() {
+                        unsafe {
+                            let _ = UnregisterEventHotKey(hk_ref);
+                        }
+                    }
+                    if !inner.handler_ref.is_null() {
+                        unsafe {
+                            let _ = RemoveEventHandler(inner.handler_ref);
+                        }
+                    }
+                    if !inner.trigger_ptr.is_null() {
+                        unsafe {
+                            drop(Box::from_raw(inner.trigger_ptr));
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    impl Drop for HotkeyService {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::ParsedShortcut;
 
     pub(crate) struct HotkeyService;
 
     impl HotkeyService {
-        pub(crate) fn spawn<F>(
+        pub(crate) fn spawn<F, M>(
             initial: Option<ParsedShortcut>,
+            _run_main: M,
             _on_trigger: F,
         ) -> Result<(Self, Result<(), String>), String>
         where
             F: Fn() + Send + 'static,
+            M: Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync + 'static,
         {
             let outcome = if initial.is_some() {
                 Err("当前平台暂不支持系统级全局快捷键。".to_owned())
@@ -578,5 +1028,57 @@ mod tests {
         assert_eq!(load_config(&path), QuickSearchConfig::default());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_keycode_covers_supported_keys() {
+        assert_eq!(macos_keycode("Space"), Some(0x31));
+        assert_eq!(macos_keycode("Tab"), Some(0x30));
+        assert_eq!(macos_keycode("Escape"), Some(0x35));
+        assert_eq!(macos_keycode("Delete"), Some(0x75));
+        assert_eq!(macos_keycode("A"), Some(0x00));
+        assert_eq!(macos_keycode("K"), Some(0x28));
+        assert_eq!(macos_keycode("0"), Some(0x1D));
+        assert_eq!(macos_keycode("`"), Some(0x32));
+        assert_eq!(macos_keycode("F1"), Some(0x7A));
+        assert_eq!(macos_keycode("F12"), Some(0x6F));
+        assert_eq!(macos_keycode("Unknown"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_rejects_reserved_command_shortcuts_and_supports_option_space() {
+        for reserved in [
+            "Cmd+Q",
+            "Cmd+W",
+            "Cmd+H",
+            "Cmd+M",
+            "Cmd+Tab",
+            "Cmd+Space",
+            "Cmd+Option+Escape",
+        ] {
+            assert!(
+                ParsedShortcut::parse(reserved).is_err(),
+                "{reserved} must be rejected on macOS"
+            );
+        }
+        let opt_space = ParsedShortcut::parse("Option+Space").expect("Option+Space allowed");
+        assert_eq!(opt_space.canonical(), "Alt+Space");
+        assert_eq!(macos_keycode(&opt_space.key), Some(0x31));
+
+        let cmd_k = ParsedShortcut::parse("Cmd+Shift+K").expect("Cmd+Shift+K allowed");
+        assert_eq!(cmd_k.canonical(), "Shift+Win+K");
+    }
+
+    #[test]
+    fn macos_modifiers_map_to_carbon_flags() {
+        let opt_space = ParsedShortcut::parse("Option+Space").expect("parse Option+Space");
+        assert_eq!(macos_modifiers(&opt_space), 1 << 11);
+
+        let all_mods = ParsedShortcut::parse("Ctrl+Option+Shift+Cmd+K").expect("parse all mods");
+        assert_eq!(
+            macos_modifiers(&all_mods),
+            (1 << 12) | (1 << 11) | (1 << 9) | (1 << 8)
+        );
     }
 }

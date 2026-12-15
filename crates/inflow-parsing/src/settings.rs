@@ -29,8 +29,8 @@ pub const PARSING_SETTINGS_KEY: &str = "parsing_settings";
 /// Stored settings schema version written next to the nine fields.
 pub const PARSING_SETTINGS_VERSION: u64 = 1;
 
-/// Accepted OCR engine modes (sorted, matching the Python contract).
-const OCR_ENGINE_MODES: [&str; 4] = ["auto", "off", "tesseract", "windows"];
+/// Accepted OCR engine modes (sorted).
+const OCR_ENGINE_MODES: [&str; 5] = ["apple_vision", "auto", "off", "tesseract", "windows"];
 /// Accepted ASR engine modes after the Python engines were retired.
 const ASR_ENGINE_MODES: [&str; 3] = ["auto", "off", "whisper_cpp"];
 /// Accepted 3D model snapshot renderer modes.
@@ -110,7 +110,7 @@ impl Default for ParsingSettings {
 }
 
 impl ParsingSettings {
-    /// The selected OCR engine mode: `auto`, `windows`, `tesseract` or `off`.
+    /// The selected OCR engine mode: `auto`, `windows`, `apple_vision`, `tesseract` or `off`.
     #[must_use]
     pub fn ocr_engine(&self) -> &str {
         &self.ocr_engine

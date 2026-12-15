@@ -5,9 +5,10 @@
 
 use std::path::Path;
 
-use inflow_parsing::{is_ignored_dir_name, is_secret_file_name};
+use inflow_parsing::{is_ignored_dir_name, is_opaque_package_bundle_dir_name, is_secret_file_name};
 
-/// Normalize a path string for case-insensitive Windows prefix comparison.
+/// Normalize a path string for prefix comparison (including Windows drive case
+/// folding and macOS `/var`/`/tmp`/`/etc` -> `/private/*` + APFS case folding).
 #[must_use]
 pub fn normalize_path_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
@@ -24,7 +25,21 @@ pub fn normalize_path_key(path: &Path) -> String {
     {
         trimmed.to_ascii_lowercase()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let lower = trimmed.to_ascii_lowercase();
+        for prefix in ["/var", "/tmp", "/etc"] {
+            if lower == prefix
+                || lower
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return format!("/private{lower}");
+            }
+        }
+        lower
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         trimmed.to_owned()
     }
@@ -46,7 +61,14 @@ pub fn is_ignored_folder_relative_path(relative_slash_path: &str) -> bool {
     if trimmed.eq_ignore_ascii_case(".git/head") {
         return false;
     }
-    trimmed.split('/').any(is_ignored_dir_name)
+    let components: Vec<&str> = trimmed.split('/').collect();
+    if components.iter().any(|part| is_ignored_dir_name(part)) {
+        return true;
+    }
+    components.len() > 1
+        && components[..components.len() - 1]
+            .iter()
+            .any(|part| is_opaque_package_bundle_dir_name(part))
 }
 
 /// Whether a raw filesystem event path should be dropped immediately at L1
@@ -106,13 +128,24 @@ pub fn is_temp_or_noise_filename(name: &str) -> bool {
     if lower.starts_with("~$")
         || lower.starts_with(".~")
         || lower.starts_with(".#")
+        || lower.starts_with("._")
         || lower.ends_with('~')
     {
         return true;
     }
     if matches!(
         lower.as_str(),
-        ".ds_store" | "thumbs.db" | "desktop.ini" | "ehthumbs.db" | "icon\r"
+        ".ds_store"
+            | "thumbs.db"
+            | "desktop.ini"
+            | "ehthumbs.db"
+            | "icon\r"
+            | ".spotlight-v100"
+            | ".trashes"
+            | ".fseventsd"
+            | ".temporaryitems"
+            | ".documentrevisions-v100"
+            | "__macosx"
     ) {
         return true;
     }
@@ -246,5 +279,41 @@ mod tests {
             &data_key,
             &["*.bak".to_owned()]
         ));
+        assert!(should_ignore_event_path(
+            &fixture_path("E", &["docs", "._report.pdf"]),
+            &data_key,
+            &[]
+        ));
+        assert!(should_ignore_event_path(
+            &fixture_path("E", &["proj", ".Spotlight-V100"]),
+            &data_key,
+            &[]
+        ));
+        assert!(should_ignore_event_path(
+            &fixture_path("E", &["proj", "__MACOSX"]),
+            &data_key,
+            &[]
+        ));
+        assert!(is_ignored_folder_relative_path(
+            "Sample.app/Contents/Info.plist"
+        ));
+        assert!(!is_ignored_folder_relative_path("Sample.app"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_path_key_normalizes_private_symlinks_and_case() {
+        assert_eq!(
+            normalize_path_key(Path::new("/tmp/Demo/File.txt/")),
+            "/private/tmp/demo/file.txt"
+        );
+        assert_eq!(
+            normalize_path_key(Path::new("/var/folders/AbC")),
+            "/private/var/folders/abc"
+        );
+        assert_eq!(
+            normalize_path_key(Path::new("/etc/hosts")),
+            "/private/etc/hosts"
+        );
     }
 }

@@ -110,7 +110,7 @@ pub(crate) fn setup_tray<R: Runtime>(
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(TRAY_TOOLTIP)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app_handle, event| handle_menu_event(app_handle, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| handle_tray_icon_event(tray.app_handle(), &event));
 
@@ -138,6 +138,25 @@ pub(crate) fn sync_quick_search_menu_label<R: Runtime>(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn activate_macos_app<R: Runtime>(app: &AppHandle<R>) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    let activate = || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let ns_app = NSApplication::sharedApplication(mtm);
+            #[allow(deprecated)]
+            ns_app.activateIgnoringOtherApps(true);
+        }
+    };
+    if MainThreadMarker::new().is_some() {
+        activate();
+    } else {
+        let _ = app.run_on_main_thread(activate);
+    }
+}
+
 /// Restore, show, and focus the main window (shared by the tray icon, tray
 /// menu, and the floating ball command).
 pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -147,6 +166,8 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Str
 
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    activate_macos_app(app);
     window.set_focus().map_err(|error| error.to_string())?;
     Ok(())
 }

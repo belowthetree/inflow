@@ -82,26 +82,40 @@ pub fn update_quick_search_settings(
     manager.update_settings(&app, input)
 }
 
-/// 打开 Windows 原生多选文件对话框。
+/// 打开系统原生多选文件对话框。
 ///
 /// 对话框只返回用户显式选择的绝对路径；随后由前端逐个调用 `capture_file`，
 /// 不在 Rust 侧读取或复制文件。取消选择返回空数组。
 #[tauri::command]
-pub async fn pick_files(manager: State<'_, QuickSearchManager>) -> Result<Vec<String>, IwError> {
+pub async fn pick_files(
+    app: tauri::AppHandle,
+    manager: State<'_, QuickSearchManager>,
+) -> Result<Vec<String>, IwError> {
     let _blur_guard = manager.suspend_blur_hide();
+    pick_files_platform(&app).await
+}
+
+/// 打开系统原生文件夹选择对话框。
+///
+/// 纯窗口能力：只返回用户显式选择的单个目录绝对路径，取消返回 `None`。
+#[tauri::command]
+pub async fn pick_folder(
+    app: tauri::AppHandle,
+    manager: State<'_, QuickSearchManager>,
+) -> Result<Option<String>, IwError> {
+    let _blur_guard = manager.suspend_blur_hide();
+    pick_folder_platform(&app).await
+}
+
+#[cfg(windows)]
+async fn pick_files_platform(_app: &tauri::AppHandle) -> Result<Vec<String>, IwError> {
     tauri::async_runtime::spawn_blocking(pick_files_blocking)
         .await
         .map_err(|_| IwError::internal("文件选择器异常终止。"))?
 }
 
-/// 打开 Windows 原生文件夹选择对话框（`IFileOpenDialog` + `FOS_PICKFOLDERS`）。
-///
-/// 纯窗口能力：只返回用户显式选择的单个目录绝对路径，取消返回 `None`。
-#[tauri::command]
-pub async fn pick_folder(
-    manager: State<'_, QuickSearchManager>,
-) -> Result<Option<String>, IwError> {
-    let _blur_guard = manager.suspend_blur_hide();
+#[cfg(windows)]
+async fn pick_folder_platform(_app: &tauri::AppHandle) -> Result<Option<String>, IwError> {
     tauri::async_runtime::spawn_blocking(pick_folder_blocking)
         .await
         .map_err(|_| IwError::internal("文件夹选择器异常终止。"))?
@@ -249,15 +263,93 @@ fn pick_folder_blocking() -> Result<Option<String>, IwError> {
     }
 }
 
-#[cfg(not(windows))]
-fn pick_files_blocking() -> Result<Vec<String>, IwError> {
+#[cfg(target_os = "macos")]
+async fn run_macos_open_panel<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    failure_label: &str,
+    build: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static,
+) -> Result<T, IwError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<T, IwError>>(1);
+    app.run_on_main_thread(move || {
+        let outcome = objc2::rc::autoreleasepool(|_| {
+            objc2::MainThreadMarker::new()
+                .ok_or_else(|| IwError::internal("选择器必须在主线程打开。"))
+                .map(|mtm| {
+                    let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+                    #[allow(deprecated)]
+                    ns_app.activateIgnoringOtherApps(true);
+                    build(mtm)
+                })
+        });
+        let _ = tx.send(outcome);
+    })
+    .map_err(|_| IwError::internal(format!("无法在主线程打开{failure_label}。")))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|_| IwError::internal("选择器意外中断。"))?
+    })
+    .await
+    .map_err(|_| IwError::internal(format!("{failure_label}异常终止。")))?
+}
+
+#[cfg(target_os = "macos")]
+async fn pick_files_platform(app: &tauri::AppHandle) -> Result<Vec<String>, IwError> {
+    run_macos_open_panel(app, "文件选择器", |mtm| {
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(true);
+        let title = objc2_foundation::NSString::from_str("选择要收入信息流的文件");
+        panel.setTitle(Some(&title));
+
+        if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+            return Vec::new();
+        }
+
+        panel
+            .URLs()
+            .iter()
+            .filter_map(|url| url.path())
+            .map(|path| path.to_string().trim().to_owned())
+            .filter(|path| !path.is_empty())
+            .collect()
+    })
+    .await
+}
+
+#[cfg(target_os = "macos")]
+async fn pick_folder_platform(app: &tauri::AppHandle) -> Result<Option<String>, IwError> {
+    run_macos_open_panel(app, "文件夹选择器", |mtm| {
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setAllowsMultipleSelection(false);
+        let title = objc2_foundation::NSString::from_str("选择要收入信息流的文件夹");
+        panel.setTitle(Some(&title));
+
+        if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+            return None;
+        }
+
+        panel
+            .URL()
+            .and_then(|url| url.path())
+            .map(|path| path.to_string().trim().to_owned())
+            .filter(|path| !path.is_empty())
+    })
+    .await
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+async fn pick_files_platform(_app: &tauri::AppHandle) -> Result<Vec<String>, IwError> {
     Err(IwError::unsupported_operation(
         "当前平台不支持本机文件选择器。",
     ))
 }
 
-#[cfg(not(windows))]
-fn pick_folder_blocking() -> Result<Option<String>, IwError> {
+#[cfg(not(any(windows, target_os = "macos")))]
+async fn pick_folder_platform(_app: &tauri::AppHandle) -> Result<Option<String>, IwError> {
     Err(IwError::unsupported_operation(
         "当前平台不支持本机文件夹选择器。",
     ))

@@ -157,26 +157,26 @@ pub async fn open_item_url(
     .await
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn reveal_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     match location {
-        ResolvedItemLocation::Directory(dir) => shell_open(dir, "无法在资源管理器中打开该目录。"),
+        ResolvedItemLocation::Directory(dir) => shell_open(dir, "无法在文件管理器中打开该目录。"),
         ResolvedItemLocation::SelectTarget(target) => shell_select(target),
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn open_with_default_app(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     shell_open(target_path(location), "无法用系统默认程序打开该文件。")
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn select_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     shell_select(target_path(location))
 }
 
 /// 两种已解析位置各自指向的本机路径：目录根本身，或需要在父目录中选中的目标。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn target_path(location: &ResolvedItemLocation) -> &std::path::Path {
     match location {
         ResolvedItemLocation::Directory(dir) => dir,
@@ -209,10 +209,34 @@ pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
     validate_external_http_url(url)?;
-    Err(IwError::unsupported_operation("当前平台暂不支持自动打开外部链接。"))
+    objc2::rc::autoreleasepool(|_| {
+        let raw = objc2_foundation::NSString::from_str(url);
+        let ns_url = objc2_foundation::NSURL::URLWithString(&raw).ok_or_else(|| {
+            IwError::new(
+                inflow_core::ErrorCode::FilesystemError,
+                "无法解析要打开的网页链接。",
+            )
+        })?;
+        let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        if !workspace.openURL(&ns_url) {
+            return Err(IwError::new(
+                inflow_core::ErrorCode::FilesystemError,
+                "无法在系统默认浏览器中打开该网页。",
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
+    validate_external_http_url(url)?;
+    Err(IwError::unsupported_operation(
+        "当前平台暂不支持自动打开外部链接。",
+    ))
 }
 
 /// ShellExecute `open`：目录在资源管理器中打开，文件或网页交给系统默认程序。
@@ -282,21 +306,49 @@ fn shell_select(path: &std::path::Path) -> inflow_core::Result<()> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn shell_open(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
+    objc2::rc::autoreleasepool(|_| {
+        let ns_path = objc2_foundation::NSString::from_str(&path.to_string_lossy());
+        let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(&ns_path, path.is_dir());
+        let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        if !workspace.openURL(&url) {
+            return Err(IwError::new(
+                inflow_core::ErrorCode::FilesystemError,
+                failure,
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn shell_select(path: &std::path::Path) -> inflow_core::Result<()> {
+    objc2::rc::autoreleasepool(|_| {
+        let ns_path = objc2_foundation::NSString::from_str(&path.to_string_lossy());
+        let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(&ns_path, path.is_dir());
+        let urls = objc2_foundation::NSArray::from_slice(&[&*url]);
+        let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        workspace.activateFileViewerSelectingURLs(&urls);
+        Ok(())
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn reveal_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     Err(IwError::unsupported_operation(
         "当前平台暂不支持自动打开本机文件管理器。",
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn open_with_default_app(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     Err(IwError::unsupported_operation(
         "当前平台暂不支持用系统默认程序打开文件。",
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn select_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     Err(IwError::unsupported_operation(
         "当前平台暂不支持自动打开本机文件管理器。",

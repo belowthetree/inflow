@@ -204,6 +204,7 @@ impl FloatingWindowManager {
         let mut initial_known = saved;
 
         if let Some(window) = app.get_webview_window(FLOATING_WINDOW_LABEL) {
+            crate::quick_search::configure_macos_overlay_window(&window);
             if let Some(saved_pos) = saved {
                 let monitors = collect_monitors(app, &window);
                 let resolved = resolve_position(saved_pos, &monitors);

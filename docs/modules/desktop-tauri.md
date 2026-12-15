@@ -15,11 +15,12 @@
 
 | 文件 | 当前作用 |
 | --- | --- |
-| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`inflow-asset` 异步协议注册、92 个 command 注册、窗口移动/失焦/关闭处理与退出时浮窗位置/热键/Agent/Worker 清理 |
-| `desktop/src-tauri/src/floating.rs` | 桌面浮窗位置记忆控制器：`<app_config_dir>/floating-window.json` 原子读写、启动显窗前多屏/DPI 工作区钳制恢复（不覆盖断屏前多屏坐标）、拖动 250ms 后台防抖写盘与退出同步刷盘 |
-| `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 独立消息线程与双槽位原子重绑 |
-| `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：光标所在屏工作区中间偏上（18%）锚点定位、显隐切换、锁定顶边动态高度钳制、失焦宽限隐藏、`BlurHideGuard`（`suspend_blur_hide` 原子计数，保护原生文件/文件夹选择对话框激活期间不因 `hide_on_blur` 自动收起）与主窗口上下文移交 |
-| `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
+| `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`inflow-asset` 异步协议注册、macOS 原生菜单栏（`信息流`/`编辑`/`窗口`，`Cmd+Q` 显式退出）与 Dock `RunEvent::Reopen`、109 command 注册、窗口事件与退出清理 |
+| `desktop/src-tauri/src/floating.rs` | 桌面浮窗位置记忆控制器：`<app_config_dir>/floating-window.json` 原子读写、macOS 全屏 Spaces（`CanJoinAllSpaces \| FullScreenAuxiliary`）与 `hidesOnDeactivate(false)` 配置、启动显窗前多屏/DPI 工作区钳制恢复、250ms 防抖写盘与退出同步刷盘 |
+| `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验（含 macOS 系统保留键 `Cmd+Q/W/H/M/Tab/Space`、`Cmd+Option+Escape` 与 Carbon 虚拟键码/修饰符映射）、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 与 macOS Carbon `InstallEventHandler`/`RegisterEventHotKey` 双槽位原子重绑 |
+| `desktop/src-tauri/src/autostart.rs` | 开机自启控制器：Windows `HKCU\...\Run` 与 macOS LaunchAgent（`~/Library/LaunchAgents/com.inflow.desktop.plist`，校验 POSIX `/` 前缀并拒绝 `/Volumes/` 与 `/AppTranslocation/`、XML 转义与原子写入） |
+| `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：Windows 光标屏 `rcWork` 与 macOS `NSEvent::mouseLocation`/`NSScreen::visibleFrame` Cocoa 原点转换与跨 DPI 逻辑坐标定位、macOS Spaces/非激活主窗置顶、`BlurHideGuard` 与主窗口上下文移交 |
+| `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、macOS 左键展开菜单与激活主窗、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
 | `desktop/src-tauri/src/asset_protocol.rs` | `inflow-asset://localhost/<itemId>/<assetId>[?thumb=1]`、`/folder/<itemId>/<entryId>[?thumb=1]` 与 `/snapshot/<itemId>/<snapshotId>[?thumb=1]` 受控资产/快照协议：UUID 校验、MIME 白名单（拒绝 SVG/HTML/JS）、缩略图读取与 HTTP Range `206 Partial Content` |
 | `desktop/src-tauri/src/commands/**` | 109 个 command 按域拆分（14 个模块：agent/embedding/folder/history/jobs/library/memory/models/pipeline/settings/updater/watch/whisper/window），`lib.rs` 用模块路径注册 |
 | `desktop/src-tauri/src/updater.rs` | `UpdateManager`：读写 `<app_config_dir>/updater.json`、识别 `nsis`/`msi`/`portable`/开发安装形态、启动清理旧缓存、协调 `inflow-updater` 检查/断点续传下载与退出安装交接 |
@@ -86,10 +87,11 @@
 
 ### 窗口能力
 
-- `pick_files` / `pick_folder` 使用 Windows 原生文件/文件夹选择器，只返回用户显式选择的路径，不读取内容；两个纯窗口命令均持有 `State<'_, QuickSearchManager>` 返回的 RAII `BlurHideGuard`，在系统对话框激活期间挂起 `hide_on_blur`（并在最后一枚守卫释放时刷新 `last_shown_at` 防抖窗口），使快速搜索浮窗打开文件/文件夹选择器时不会因系统焦点切出而收起。
-- `open_main_window` 把悬浮球唤起的主窗口带到前台。
-- 全局快速搜索浮窗五条纯窗口命令：`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings`（均不触碰核心 `Arc<IwCore>`）；快捷键通过 `hotkey.rs` Win32 `RegisterHotKey` 线程监听并按光标所在屏 `rcWork` 中间偏上 18% 定位 `quick-search` 预热隐藏窗口，不唤起 `main`。
-- 桌面浮窗位置记忆（`floating.rs`）：`tauri.conf.json` 中 `floating` 初始 `visible: false`，`setup` 中 `FloatingWindowManager::start` 读取 `<app_config_dir>/floating-window.json`、按当前已连接显示器工作区（保留 10px 透明边距使 76×76 磁贴可贴边并优先回退主屏）及 DPI 钳制恢复外框坐标后再 `show()`（若 `main` 可见则保住主窗口焦点）；运行期监听 `WindowEvent::Moved`（忽略最小化哨兵坐标 `-30000` 及以下、隐藏/最小化状态与退出流程，且断屏启动钳制不立即覆盖磁盘上的多屏原坐标），250ms 防抖在 `iw-floating-pos` 后台线程原子落盘，并在 `RunEvent::Exit` 同步刷盘；不新增 command、权限或核心依赖。
+- `pick_files` / `pick_folder` 在 Windows 使用 Win32 `GetOpenFileNameW`/`IFileOpenDialog`，在 macOS 通过 `app.run_on_main_thread` + `sync_channel` + `spawn_blocking` 调起主线程 `NSOpenPanel`（先激活 `NSApplication`，只返回用户显式选择的路径，不调用废弃扩展名白名单过滤以免拦截图像/音视频/3D 文件）；两个纯窗口命令均持有 `BlurHideGuard`，在对话框激活期间挂起 `hide_on_blur` 并在退出时刷新防抖。
+- `commands/folder.rs` 在 Windows 走 `ShellExecuteW`/`SHOpenFolderAndSelectItems`，在 macOS 通过 `NSWorkspace::sharedWorkspace()` 实现 `openURL` 与 `activateFileViewerSelectingURLs`（`http://`/`https://` 校验不变）。
+- `open_main_window` 把悬浮球唤起的主窗口带到前台（macOS 同步激活 `NSApplication`）。
+- 全局快速搜索浮窗五条纯窗口命令：`hide_quick_search`、`resize_quick_search`、`handoff_quick_search_to_main`、`get_quick_search_settings`、`update_quick_search_settings`（均不触碰核心 `Arc<IwCore>`）；快捷键通过 `hotkey.rs`（Windows `RegisterHotKey` / macOS Carbon `RegisterEventHotKey` + `run_main` 主线程同步器）监听并按光标所在屏居中偏上 18% 定位预热隐藏窗口（macOS 通过 `cocoa_visible_frame_to_work_area` 与混合 DPI 逻辑坐标 `set_window_anchor_position` 适配），不唤起 `main`。
+- 桌面浮窗位置记忆（`floating.rs`）：初始 `visible: false`，`setup` 中 `FloatingWindowManager::start` 在 macOS 配置全屏 Spaces 与 `setHidesOnDeactivate(false)` 并按工作区钳制恢复外框坐标后再 `show()`（若 `main` 可见则保住主窗口焦点）；运行期防抖落盘并在 `RunEvent::Exit` 同步刷盘。
 
 ### 打包与运行时资源（M8 T2）
 
@@ -114,7 +116,7 @@
 - **发布未完成**：已用真实二进制生成 NSIS/MSI 诊断安装包（不含 `whisper-cli`，未签名）；默认 `npm run tauri build` 在缺少真实 `whisper-cli.exe` 时按预期失败。干净 Win11 安装/GUI 启动仍阻塞：本机安装路径启动时 WebView2 环境创建失败（`0x800700AA`），同字节 exe 在构建目录可启动。详见 [`../desktop-contract.md`](../desktop-contract.md) §7。
 - 安装后 CLI 已实测：包内 `pdfium.dll` 解析 25 页中文 PDF 成功；桌面 GUI 在安装路径的启动证据仍缺。
 - M7 真实 GUI 已验收文本/文件收入、默认 Worker、Agent 流式/历史、设置与稳定错误码（开发目录启动）；真实大模型下载/推理未在 GUI 中验收。
-- 非 Windows 平台中，macOS Apple Silicon（`aarch64-apple-darwin`）现已完成 Phase 1（工作区核心可编译与 CLI/MCP 跑通、`desktop/src-tauri` 全测含 `no_legacy_core` 通过）；Finder/NSOpenPanel/Carbon 全局热键/LaunchAgent 自启/原生菜单与 `.app`/`.dmg` 打包仍属于后续 Phase 2–4。
+- 非 Windows 平台中，macOS Apple Silicon（`aarch64-apple-darwin`）现已完成 **Phase 1 与 Phase 2**：原生 `NSWorkspace` 打开/选中、主线程 `NSOpenPanel`、Carbon `RegisterEventHotKey`、LaunchAgent 自启、`quick-search`/`floating` 全屏 Spaces 与 Cocoa 坐标映射、原生 `NSMenu`、`RunEvent::Reopen` 与菜单栏左键展开均已在真机完成编译与单测；`icons/` 与平台拆分的 `tauri.{macos,windows}.conf.json`、`scripts/prepare-tauri-bundle.mjs`、Metal `whisper-cli`、前端 UI 适配、`.app`/`.dmg` 打包及 `inflow-updater` macOS 更新链路属于后续 **Phase 3–4**。
 - 模型与 `pdfium.dll`/`DirectML.dll` 不随源码仓库分发；开发期 PDF 测试依赖 `IW_PDFIUM_DLL` 或本机开发环境提供的 DLL；安装包由 `prepare-tauri-bundle.ps1` 暂存真实 DLL。DirectML 资源进入 `bundle.resources` 后尚未实际构建安装包验证；未放置 1.15+ DLL 的运行只能使用 CPU 向量推理。
 - `agent_events` 用游标轮询而非 Tauri Channel；事件顺序与完成的跨进程语义由 core 保证，真实高并发 UI 压力未测。
 
@@ -127,7 +129,9 @@
 | `commands::{jobs,pipeline}::*_tests`（5） | 叙事分页与流水线模型、任务详情投影、任务单条删除与全部清空往返及错误透传、流水线设置读写；错误码透传 |
 | `commands::window::selection_tests`（3） | 原生多选缓冲区解析（单选、多选、空选择） |
 | `floating::tests`（6） | 浮窗位置配置原子读写/损坏与哨兵拒绝、单屏与贴边坐标保留、副屏与负坐标高 DPI、断屏/缩屏工作区钳制与同距主屏优先、任务栏避让、突发拖动防抖/忽略启动重复与哨兵/退出同步刷盘 |
-| `quick_search::tests`（5） | 光标所在屏居中偏上 18% 锚点与紧屏钳制、负坐标高 DPI 副屏兼容、`clamp_height` 非有限/越界边界、`blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop`（嵌套/多层 `BlurHideGuard` 期间及释放瞬间的失焦隐藏挂起与防抖重置） |
+| `autostart::tests`（8 / macOS 9） | 开机自启配置默认/往返/恢复、首启自动注册、`--autostart` 启动窗口策略、macOS EXE 路径校验（`/Volumes/` 与 `/AppTranslocation/` 拒绝及 POSIX `/` 判定）、LaunchAgent `.plist` 渲染与 XML 转义、（macOS）临时 plist 写入/幂等删除 |
+| `hotkey::tests`（5 / macOS 6） | 快捷键解析/别名/非法组合拒绝、配置文件往返与损坏回退、macOS 虚拟键码与 Carbon 修饰符标志位映射、（macOS）系统保留快捷键（`Cmd+Q/W/H/M/Tab/Space`、`Cmd+Option+Escape`）拦截与 `Option+Space` 放行 |
+| `quick_search::tests`（6） | 光标所在屏居中偏上 18% 锚点与紧屏钳制、负坐标高 DPI 副屏兼容、`clamp_height` 非有限/越界边界、`blur_hide_guard_suspends_focus_loss_hide_until_all_guards_drop`、macOS Cocoa `visibleFrame` 主屏/负顶距扩展屏物理坐标换算 |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
 | `tests/no_legacy_core.rs`（10） | 命令清单 101 个（91 数据 + 10 窗口，13 个模块）；分类/叙事/语义层/关联/重分析/任务删除与清空/密码保险箱/记忆/外部监控/网页工具等命令的参数形状与单次 blocking core 调用；旧 core 模块与 sidecar 路径不存在 |
 | generated 一致性 | `inflow-core` 导出测试比对 checked-in TS |
@@ -140,6 +144,8 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-15（macOS Phase 2：桌面壳原生能力完整接入）：为 `desktop/src-tauri/Cargo.toml` 启用 macOS `tauri` 的 `macos-private-api` feature 与 `objc2`/`objc2-foundation`/`objc2-app-kit` 依赖，全部实现零 `std::process::Command`/`Command::new` 通过 `no_legacy_core.rs` 静态守卫：`commands/folder.rs` 接入 `NSWorkspace` 打开外部 HTTP(S) 链接、默认应用打开与 Finder 高亮选中（`activateFileViewerSelectingURLs`）；`commands/window.rs` 的 `pick_files`/`pick_folder` 注入 `AppHandle` 并经主线程 `NSOpenPanel` 异步回传选择路径；`hotkey.rs` 接入 macOS 系统保留快捷键拦截、Carbon `kVK_*` 映射与 `RegisterEventHotKey`/`InstallEventHandler`（统一 `HotkeyService::spawn(initial, run_main, on_trigger)` 并增加 `MainThreadMarker` 防死锁同步调度）；`autostart.rs` 新增 Per-User LaunchAgent `.plist` 后端（校验 POSIX `/` 前缀并拒绝 `/Volumes/` 与 `/AppTranslocation/`、XML 转义与原子写入）；`quick_search.rs`/`floating.rs` 新增 Cocoa 坐标系转换（`cocoa_visible_frame_to_work_area`）、光标所在 `NSScreen` 匹配、跨 DPI 逻辑坐标定位（`set_window_anchor_position`）、`CanJoinAllSpaces | FullScreenAuxiliary` 与 `setHidesOnDeactivate(false)` 及前台激活；`tray.rs` 在 macOS 开启 `.show_menu_on_left_click(true)` 与应用激活；`lib.rs` 新增标准 macOS 菜单栏 `setup_macos_app_menu`（含「信息流」`Cmd+Q` → `request_app_exit`、「编辑」剪贴板菜单、「窗口」）及 `RunEvent::Reopen` Dock 点击恢复主窗口。涉及 `desktop/src-tauri/{Cargo.toml,Cargo.lock,src/{autostart,floating,hotkey,lib,quick_search,tray,commands/{folder,window}}.rs}`；验证：`desktop/src-tauri` Windows（`clippy -D warnings` 0 警告，**4 suites / 69 passed / 0 failed**）与 macOS（`clippy -D warnings` 0 警告，**4 suites / 68 passed / 0 failed**，含 `no_legacy_core` **10/10**）。
 
 - 2026-12-15（macOS Phase 1：桌面壳构建与重复定义清理）：移除 `src/commands/folder.rs` 在 `#[cfg(not(windows))]` 下的重复 `open_external_url` 定义；更新 `build.rs::bundle_inputs_are_staged()` 与 `src/lib.rs` 打包资源名按 `target_os` 分流（`pdfium.dll`/`libpdfium.dylib`/`libpdfium.so` 与 `whisper-cli.exe`/`whisper-cli`）；为 `src/autostart.rs::AUTOSTART_VALUE_NAME` 补充 `#[cfg(windows)]` 消除非 Windows 死代码告警；在 macOS 测试机（`zgg@192.168.1.3`）暂存 PyPI `pypdfium2 5.15.2` `macosx_13_0_arm64` 的 `libpdfium.dylib` 至 gitignored `binaries/`。涉及 `desktop/src-tauri/{Cargo.lock,build.rs,src/{lib,autostart,commands/folder}.rs}`；验证：`desktop\src-tauri cargo test` 在 Windows（**54 lib + 10 `no_legacy_core` = 64 passed / 0 failed**）与 macOS（**51 lib + 10 `no_legacy_core` = 61 passed / 0 failed**，经 `./scripts/check.sh` 临时隔离钥匙串）全部通过。
 

@@ -42,5 +42,23 @@ windows = { workspace = true, features = [
     "Win32_System_WinRT",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSString",
+] }
+objc2-vision = { workspace = true, features = [
+    "VNObservation",
+    "VNRecognizeTextRequest",
+    "VNRequest",
+    "VNRequestHandler",
+    "VNTypes",
+] }
+
 [dev-dependencies]
 inflow-testkit = { path = "../inflow-testkit" }

@@ -424,6 +424,66 @@ fn windows_ocr_settings_are_honestly_unavailable_off_windows() {
     assert_eq!(error.code(), ErrorCode::ImageOcrUnavailable);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn auto_and_apple_vision_settings_parse_real_image_and_scanned_pdf() {
+    let auto = ParsingSettings::default();
+    assert_eq!(auto.ocr_engine(), "auto");
+    let status = build_parsing_status_value(&auto).expect("parsing status");
+    assert_eq!(status["ocr"]["mode"], "auto");
+    assert_eq!(status["ocr"]["engine"], "apple-vision");
+    assert_eq!(status["ocr"]["available"], json!(true));
+
+    let apple = settings(&[("ocr_engine", json!("apple_vision"))]);
+    let library = PdfiumLibrary::discover();
+    assert!(library.available(), "real libpdfium must be available");
+    let registry =
+        build_default_registry_with_library(&apple, library).expect("registry with libpdfium");
+
+    let image = registry
+        .parse(&input(ZH_TEXT_IMAGE, "image/png", "zh_text.png"))
+        .expect("Apple Vision OCR image parse");
+    assert_eq!(image.parser_id(), "builtin.image_ocr");
+    assert_eq!(image.metadata()["ocr_engine"], "apple-vision");
+    assert!(image.text().contains("信息管家"));
+
+    let scanned_pdf = registry
+        .parse(&input(
+            ZH_SCANNED_PDF,
+            "application/pdf",
+            "zh-scanned-1p.pdf",
+        ))
+        .expect("Apple Vision scanned PDF OCR end-to-end");
+    assert_eq!(scanned_pdf.parser_id(), "builtin.pdf");
+    assert_eq!(scanned_pdf.metadata()["ocr"], json!(true));
+    assert_eq!(scanned_pdf.metadata()["ocr_engine"], "apple-vision");
+    for key in ["信息世界", "本文档用于验证", "PDF"] {
+        assert!(
+            scanned_pdf.text().contains(key),
+            "expected {key:?} in scanned PDF OCR text: {:?}",
+            scanned_pdf.text()
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn apple_vision_settings_are_honestly_unavailable_off_macos() {
+    let apple = settings(&[("ocr_engine", json!("apple_vision"))]);
+    let ocr = build_ocr_engine(&apple).expect("Apple Vision OCR engine");
+    assert_eq!(ocr.name(), "apple-vision");
+    assert!(!ocr.available());
+    let status = build_parsing_status_value(&apple).expect("parsing status");
+    assert_eq!(status["ocr"]["engine"], "apple-vision");
+    assert_eq!(status["ocr"]["available"], json!(false));
+
+    let registry = registry(&apple);
+    let error = registry
+        .parse(&input(ZH_TEXT_IMAGE, "image/png", "zh_text.png"))
+        .expect_err("Apple Vision OCR is unavailable off macOS");
+    assert_eq!(error.code(), ErrorCode::ImageOcrUnavailable);
+}
+
 #[cfg(windows)]
 fn program_name(base: &str) -> String {
     format!("{base}.cmd")

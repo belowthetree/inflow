@@ -30,7 +30,7 @@
 
 use std::fmt::{self, Formatter};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
@@ -230,15 +230,20 @@ impl PdfiumLibrary {
         self.pdfium().map(|_| ())
     }
 
-    /// The shared pdfium instance after the one allowed bind.
+    /// Serialize C++ `pdfium` calls behind the process-wide mutex.
     ///
-    /// Crate-internal: the concrete `pdfium-render` type is not part of the
-    /// public `inflow-parsing` surface. Callers use [`Self::ensure_ready`] instead.
-    ///
-    /// # Errors
-    ///
-    /// Same stable `parser_dependency_missing` error as [`Self::ensure_ready`].
-    pub(crate) fn pdfium(&self) -> Result<&'static Pdfium> {
+    /// Underlying `libpdfium` error reporting (`FPDF_GetLastError()`) and parser
+    /// state are global per process, so concurrent extraction or rendering threads
+    /// must not overlap inside C++ PDFium.
+    pub(crate) fn with_pdfium<T>(&self, op: impl FnOnce(&Pdfium) -> T) -> Result<T> {
+        let pdfium = self.pdfium()?;
+        let _guard = PDFIUM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(op(pdfium))
+    }
+
+    fn pdfium(&self) -> Result<&'static Pdfium> {
         let (path, source) = match &self.resolution {
             Resolution::Found { path, source } => (path.as_path(), Some(*source)),
             Resolution::Missing { reason, source } => {
@@ -273,6 +278,7 @@ struct BindFailure {
 }
 
 static BOUND: OnceLock<std::result::Result<BoundLibrary, BindFailure>> = OnceLock::new();
+static PDFIUM_LOCK: Mutex<()> = Mutex::new(());
 
 /// Bind the dynamic library. Called at most once per process.
 fn bind_pdfium(path: &Path) -> std::result::Result<BoundLibrary, BindFailure> {
@@ -500,47 +506,50 @@ impl PdfRenderer for PdfiumRenderer {
             return Ok(Vec::new());
         }
 
-        let pdfium = self.library.pdfium().map_err(renderer_unavailable)?;
-        let document = pdfium
-            .load_pdf_from_byte_slice(pdf_bytes, Some(""))
-            .map_err(|error| render_failed(None, describe_pdfium_error(&error)))?;
-        let page_count = document.pages().len();
+        self.library
+            .with_pdfium(|pdfium| -> Result<Vec<RenderedPage>> {
+                let document = pdfium
+                    .load_pdf_from_byte_slice(pdf_bytes, Some(""))
+                    .map_err(|error| render_failed(None, describe_pdfium_error(&error)))?;
+                let page_count = document.pages().len();
 
-        let mut rendered = Vec::with_capacity(pages.len());
-        for page_number in pages {
-            let index = checked_page_index(*page_number, page_count)?;
-            let page = document.pages().get(index).map_err(|error| {
-                render_failed(Some(*page_number), describe_pdfium_error(&error))
-            })?;
-            let (width, height) = target_pixel_size(&page, *page_number)?;
-            // Pdfium renders an all-white bitmap into `PdfBitmapFormat::Gray` on
-            // the shipped DLL, so render BGR (verified content) and convert to
-            // grayscale ourselves. Only one raw bitmap is alive at a time.
-            let config = PdfRenderConfig::new()
-                .set_format(PdfBitmapFormat::BGR)
-                .set_target_width(width)
-                .set_target_height(height);
-            let bitmap = page.render_with_config(&config).map_err(|error| {
-                render_failed(Some(*page_number), describe_pdfium_error(&error))
-            })?;
+                let mut rendered = Vec::with_capacity(pages.len());
+                for page_number in pages {
+                    let index = checked_page_index(*page_number, page_count)?;
+                    let page = document.pages().get(index).map_err(|error| {
+                        render_failed(Some(*page_number), describe_pdfium_error(&error))
+                    })?;
+                    let (width, height) = target_pixel_size(&page, *page_number)?;
+                    // Pdfium renders an all-white bitmap into `PdfBitmapFormat::Gray` on
+                    // the shipped DLL, so render BGR (verified content) and convert to
+                    // grayscale ourselves. Only one raw bitmap is alive at a time.
+                    let config = PdfRenderConfig::new()
+                        .set_format(PdfBitmapFormat::BGR)
+                        .set_target_width(width)
+                        .set_target_height(height);
+                    let bitmap = page.render_with_config(&config).map_err(|error| {
+                        render_failed(Some(*page_number), describe_pdfium_error(&error))
+                    })?;
 
-            let bitmap_width = bitmap.width();
-            let bitmap_height = bitmap.height();
-            if bitmap_width <= 0 || bitmap_height <= 0 {
-                return Err(render_failed(
-                    Some(*page_number),
-                    "pdfium returned an empty bitmap",
-                ));
-            }
-            let raw = bitmap.as_raw_bytes();
-            let gray = bgr_to_gray(&raw, bitmap_width, bitmap_height, *page_number)?;
-            let png = encode_gray_png(&gray, bitmap_width, bitmap_height, *page_number)?;
-            rendered.push(RenderedPage::new(*page_number, png, "image/png")?);
-            // `bitmap`, `raw` and `gray` are dropped here: at most one raw bitmap
-            // is resident while the following pages render.
-        }
+                    let bitmap_width = bitmap.width();
+                    let bitmap_height = bitmap.height();
+                    if bitmap_width <= 0 || bitmap_height <= 0 {
+                        return Err(render_failed(
+                            Some(*page_number),
+                            "pdfium returned an empty bitmap",
+                        ));
+                    }
+                    let raw = bitmap.as_raw_bytes();
+                    let gray = bgr_to_gray(&raw, bitmap_width, bitmap_height, *page_number)?;
+                    let png = encode_gray_png(&gray, bitmap_width, bitmap_height, *page_number)?;
+                    rendered.push(RenderedPage::new(*page_number, png, "image/png")?);
+                    // `bitmap`, `raw` and `gray` are dropped here: at most one raw bitmap
+                    // is resident while the following pages render.
+                }
 
-        Ok(rendered)
+                Ok(rendered)
+            })
+            .map_err(renderer_unavailable)?
     }
 }
 

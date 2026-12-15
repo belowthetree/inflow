@@ -204,6 +204,13 @@ fn is_disallowed_root_or_system_dir(path: &Path) -> bool {
                 | "/sys"
                 | "/system"
                 | "/library"
+                | "/applications"
+                | "/private"
+                | "/private/var"
+                | "/private/etc"
+                | "/private/tmp"
+                | "/volumes"
+                | "/cores"
         )
     }
 }
@@ -1156,5 +1163,35 @@ pub(crate) fn apply_folder_summaries(
             let item_summary = summaries_by_id.get(&id).and_then(|opt| opt.as_deref());
             item.folder_summary = Some(folder_card_summary_from_snapshot(snap, item_summary));
         }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::is_disallowed_root_or_system_dir;
+    use std::path::Path;
+
+    #[test]
+    fn macos_and_unix_system_dirs_are_disallowed() {
+        for blocked in [
+            "/",
+            "/Applications",
+            "/System",
+            "/Library",
+            "/private",
+            "/private/var",
+            "/private/etc",
+            "/private/tmp",
+            "/Volumes",
+            "/cores",
+        ] {
+            assert!(
+                is_disallowed_root_or_system_dir(Path::new(blocked)),
+                "{blocked} should be disallowed"
+            );
+        }
+        assert!(!is_disallowed_root_or_system_dir(Path::new(
+            "/Users/demo/Documents"
+        )));
     }
 }

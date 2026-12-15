@@ -342,6 +342,7 @@ impl OcrEngine for TesseractOcrEngine {
 pub fn engine_hint(engine: &dyn OcrEngine) -> &'static str {
     match engine.name() {
         "windows-ocr" => WINDOWS_OCR_HINT,
+        "apple-vision" => crate::macos_ocr::APPLE_VISION_OCR_HINT,
         "tesseract" => TESSERACT_OCR_HINT,
         _ => TESSERACT_OCR_HINT,
     }

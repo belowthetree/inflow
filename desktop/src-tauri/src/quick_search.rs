@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use inflow_core::IwError;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Runtime};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime};
 
 use crate::hotkey::{
     load_config, save_config, HotkeyService, ParsedShortcut, QuickSearchConfig, CONFIG_FILE_NAME,
@@ -99,6 +99,7 @@ pub(crate) struct WorkArea {
 pub(crate) struct QuickSearchAnchor {
     pub(crate) x_physical: i32,
     pub(crate) y_physical: i32,
+    pub(crate) scale_factor: f64,
     pub(crate) width_logical: f64,
     pub(crate) max_height_logical: f64,
     pub(crate) current_height_logical: f64,
@@ -146,6 +147,7 @@ pub(crate) fn compute_anchor(
     QuickSearchAnchor {
         x_physical,
         y_physical,
+        scale_factor: scale,
         width_logical: eff_width_logical,
         max_height_logical,
         current_height_logical: clamped_height,
@@ -216,9 +218,16 @@ impl QuickSearchManager {
             None
         };
 
+        let app_for_main = app.clone();
+        let run_main = move |task: Box<dyn FnOnce() + Send>| -> Result<(), String> {
+            app_for_main
+                .run_on_main_thread(task)
+                .map_err(|error| error.to_string())
+        };
+
         let app_handle = app.clone();
         let (service, registered, conflict_message) =
-            match HotkeyService::spawn(initial_target.clone(), move || {
+            match HotkeyService::spawn(initial_target.clone(), run_main, move || {
                 let handle = app_handle.clone();
                 let handle_for_main = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
@@ -231,6 +240,10 @@ impl QuickSearchManager {
                 Ok((svc, Err(conflict))) => (Some(svc), false, Some(conflict)),
                 Err(error) => (None, false, Some(error)),
             };
+
+        if let Some(window) = app.get_webview_window(QUICK_SEARCH_WINDOW_LABEL) {
+            configure_macos_overlay_window(&window);
+        }
 
         Self {
             config_path,
@@ -395,7 +408,7 @@ impl QuickSearchManager {
             anchor.width_logical,
             anchor.current_height_logical,
         ));
-        let _ = window.set_position(PhysicalPosition::new(anchor.x_physical, anchor.y_physical));
+        set_window_anchor_position(&window, anchor);
         let _ = window.unminimize();
         window.show().map_err(|error| error.to_string())?;
         let _ = window.set_focus();
@@ -437,7 +450,7 @@ impl QuickSearchManager {
             return Ok(());
         };
 
-        let (width_logical, next_height, anchor_pos) = {
+        let (width_logical, next_height, anchor_snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let anchor = match guard.anchor.as_mut() {
                 Some(existing) => existing,
@@ -453,17 +466,13 @@ impl QuickSearchManager {
                 return Ok(());
             }
             anchor.current_height_logical = clamped;
-            (
-                anchor.width_logical,
-                clamped,
-                PhysicalPosition::new(anchor.x_physical, anchor.y_physical),
-            )
+            (anchor.width_logical, clamped, *anchor)
         };
 
         window
             .set_size(LogicalSize::new(width_logical, next_height))
             .map_err(|error| error.to_string())?;
-        let _ = window.set_position(anchor_pos);
+        set_window_anchor_position(&window, anchor_snapshot);
         Ok(())
     }
 
@@ -509,12 +518,43 @@ impl QuickSearchManager {
     }
 }
 
+fn set_window_anchor_position<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    anchor: QuickSearchAnchor,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        let scale = if anchor.scale_factor.is_finite() && anchor.scale_factor > 0.0 {
+            anchor.scale_factor
+        } else {
+            1.0
+        };
+        let _ = window.set_position(tauri::LogicalPosition::new(
+            f64::from(anchor.x_physical) / scale,
+            f64::from(anchor.y_physical) / scale,
+        ));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let target_pos = tauri::PhysicalPosition::new(anchor.x_physical, anchor.y_physical);
+        let _ = window.set_position(target_pos);
+        if window.outer_position().ok() != Some(target_pos) {
+            let _ = window.set_position(target_pos);
+        }
+    }
+}
+
 fn resolve_active_monitor<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
 ) -> (WorkArea, f64) {
     #[cfg(windows)]
     if let Some((work, scale)) = cursor_monitor_work_area_windows(app, window) {
+        return (work, scale);
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some((work, scale)) = cursor_monitor_work_area_macos(window) {
         return (work, scale);
     }
 
@@ -600,6 +640,97 @@ fn cursor_monitor_work_area_windows<R: Runtime>(
     Some((work, scale))
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn cocoa_visible_frame_to_work_area(
+    primary_frame_height: f64,
+    visible_x: f64,
+    visible_y: f64,
+    visible_w: f64,
+    visible_h: f64,
+    scale_factor: f64,
+) -> WorkArea {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let top_logical = primary_frame_height - (visible_y + visible_h);
+    WorkArea {
+        left: (visible_x * scale).round() as i32,
+        top: (top_logical * scale).round() as i32,
+        width: (visible_w * scale).round().max(320.0) as i32,
+        height: (visible_h * scale).round().max(240.0) as i32,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn cursor_monitor_work_area_macos<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Option<(WorkArea, f64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen};
+
+    let mtm = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(mtm).to_vec();
+    let primary = screens.first()?;
+    let primary_frame_height = primary.frame().size.height;
+    let cursor = NSEvent::mouseLocation();
+
+    let target = screens
+        .iter()
+        .find(|screen| {
+            let frame = screen.frame();
+            cursor.x >= frame.origin.x
+                && cursor.x < frame.origin.x + frame.size.width
+                && cursor.y >= frame.origin.y
+                && cursor.y < frame.origin.y + frame.size.height
+        })
+        .unwrap_or(primary);
+
+    let visible = target.visibleFrame();
+    let raw_scale = target.backingScaleFactor();
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else {
+        window.scale_factor().unwrap_or(1.0)
+    };
+    let work = cocoa_visible_frame_to_work_area(
+        primary_frame_height,
+        visible.origin.x,
+        visible.origin.y,
+        visible.size.width,
+        visible.size.height,
+        scale,
+    );
+    Some((work, scale))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn configure_macos_overlay_window<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+
+    let Some(_mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(raw) = window.ns_window() else {
+        return;
+    };
+    if raw.is_null() {
+        return;
+    }
+    // SAFETY: `ns_window()` returns the live AppKit `NSWindow *` for this window,
+    // and `_mtm` confirms we are on the macOS main thread.
+    let ns_window = unsafe { &*(raw.cast::<NSWindow>()) };
+    let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::FullScreenAuxiliary;
+    ns_window.setCollectionBehavior(behavior);
+    ns_window.setHidesOnDeactivate(false);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn configure_macos_overlay_window<R: Runtime>(_window: &tauri::WebviewWindow<R>) {}
+
 #[cfg(windows)]
 fn force_window_foreground<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     use windows::Win32::Foundation::HWND;
@@ -613,7 +744,27 @@ fn force_window_foreground<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn force_window_foreground<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSWindow};
+
+    if let Some(mtm) = MainThreadMarker::new() {
+        let ns_app = NSApplication::sharedApplication(mtm);
+        #[allow(deprecated)]
+        ns_app.activateIgnoringOtherApps(true);
+    }
+    if let Ok(raw) = window.ns_window() {
+        if !raw.is_null() && MainThreadMarker::new().is_some() {
+            // SAFETY: `ns_window()` returns a valid `NSWindow *` on the main thread.
+            let ns_window = unsafe { &*(raw.cast::<NSWindow>()) };
+            ns_window.orderFrontRegardless();
+        }
+    }
+    let _ = window.set_focus();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn force_window_foreground<R: Runtime>(_window: &tauri::WebviewWindow<R>) {}
 
 #[cfg(test)]
@@ -723,5 +874,33 @@ mod tests {
         assert!(!manager.is_blur_hide_suspended());
         // 守卫释放后立即刷新防抖时间戳，吸收窗口切换焦点抖动。
         assert!(!manager.should_hide_on_blur(false));
+    }
+
+    #[test]
+    fn cocoa_visible_frame_converts_primary_and_secondary_retina_monitors() {
+        // Primary Retina MacBook display: frame height 982pt, menu bar 38pt, dock 70pt.
+        let primary = cocoa_visible_frame_to_work_area(982.0, 0.0, 70.0, 1512.0, 874.0, 2.0);
+        assert_eq!(
+            primary,
+            WorkArea {
+                left: 0,
+                top: 76,
+                width: 3024,
+                height: 1748,
+            }
+        );
+
+        // External display stacked above primary (Cocoa y > primary_frame_height => negative top_left y).
+        let stacked_above =
+            cocoa_visible_frame_to_work_area(982.0, 0.0, 982.0, 1920.0, 1055.0, 1.0);
+        assert_eq!(
+            stacked_above,
+            WorkArea {
+                left: 0,
+                top: -1055,
+                width: 1920,
+                height: 1055,
+            }
+        );
     }
 }
