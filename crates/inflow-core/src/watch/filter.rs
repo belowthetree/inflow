@@ -7,8 +7,9 @@ use std::path::Path;
 
 use inflow_parsing::{is_ignored_dir_name, is_opaque_package_bundle_dir_name, is_secret_file_name};
 
-/// Normalize a path string for prefix comparison (including Windows drive case
-/// folding and macOS `/var`/`/tmp`/`/etc` -> `/private/*` + APFS case folding).
+/// Normalize a path string for prefix comparison (Windows folds ASCII case;
+/// macOS preserves path case for case-sensitive APFS compatibility and maps
+/// `/var`, `/tmp`, `/etc` -> `/private/*`).
 #[must_use]
 pub fn normalize_path_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
@@ -27,17 +28,16 @@ pub fn normalize_path_key(path: &Path) -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        let lower = trimmed.to_ascii_lowercase();
         for prefix in ["/var", "/tmp", "/etc"] {
-            if lower == prefix
-                || lower
+            if trimmed == prefix
+                || trimmed
                     .strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with('/'))
             {
-                return format!("/private{lower}");
+                return format!("/private{trimmed}");
             }
         }
-        lower
+        trimmed.to_owned()
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -302,18 +302,23 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_path_key_normalizes_private_symlinks_and_case() {
+    fn macos_path_key_normalizes_private_symlinks_and_preserves_case() {
         assert_eq!(
             normalize_path_key(Path::new("/tmp/Demo/File.txt/")),
-            "/private/tmp/demo/file.txt"
+            "/private/tmp/Demo/File.txt"
         );
         assert_eq!(
             normalize_path_key(Path::new("/var/folders/AbC")),
-            "/private/var/folders/abc"
+            "/private/var/folders/AbC"
         );
         assert_eq!(
             normalize_path_key(Path::new("/etc/hosts")),
             "/private/etc/hosts"
         );
+        let upper = normalize_path_key(Path::new("/Users/demo/Docs"));
+        let lower = normalize_path_key(Path::new("/Users/demo/docs"));
+        assert_eq!(upper, "/Users/demo/Docs");
+        assert_eq!(lower, "/Users/demo/docs");
+        assert_ne!(upper, lower);
     }
 }

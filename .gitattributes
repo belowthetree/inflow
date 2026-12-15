@@ -2,3 +2,7 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.sh text eol=lf
+
+# Generated TypeScript contracts and JSON fixtures are emitted with LF endings.
+desktop/src/bridge/generated/** text eol=lf
+desktop/src/test/fixtures/** text eol=lf

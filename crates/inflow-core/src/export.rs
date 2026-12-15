@@ -959,7 +959,8 @@ mod tests {
                         .any(|word| word == "any");
                     assert!(!has_any, "generated/{file} contains any: {line}");
                 }
-                let checked_in = read(Path::new(GENERATED_DIR), file);
+                // Git on Windows with `core.autocrlf=true` may check out LF files with CRLF.
+                let checked_in = read(Path::new(GENERATED_DIR), file).replace("\r\n", "\n");
                 assert_eq!(&checked_in, contents, "stale checked-in binding: {file}");
             }
         });
@@ -987,7 +988,8 @@ mod tests {
                             "missing checked-in fixture {file}: {error}; rerun \
                              `cargo run -p inflow-core --bin export -- --fixtures desktop/src/test/fixtures`"
                         )
-                    });
+                    })
+                    .replace("\r\n", "\n");
                 assert_eq!(
                     checked_in, live,
                     "stale checked-in fixture {file}: rerun \

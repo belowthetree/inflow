@@ -371,7 +371,9 @@ impl SchedulerLoop {
         self_tx: mpsc::Sender<WatchCommand>,
         snapshot: Arc<Mutex<WatchRuntimeSnapshot>>,
     ) -> Self {
-        let data_dir_key = normalize_path_key(&data_dir);
+        let canonical_data_dir =
+            std::fs::canonicalize(&data_dir).unwrap_or_else(|_| data_dir.clone());
+        let data_dir_key = normalize_path_key(&canonical_data_dir);
         Self {
             db,
             objects,

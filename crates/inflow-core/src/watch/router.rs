@@ -387,4 +387,32 @@ mod tests {
             vec![targets[0].record.item_id]
         );
     }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn distinct_case_paths_stay_separate_on_posix_and_macos() {
+        let docs_upper = mk_target(
+            WatchTargetKind::Folder,
+            "/Users/demo/Docs",
+            StorageMode::Reference,
+        );
+        let docs_lower = mk_target(
+            WatchTargetKind::Folder,
+            "/Users/demo/docs",
+            StorageMode::Reference,
+        );
+        let upper_id = docs_upper.record.item_id;
+        let lower_id = docs_lower.record.item_id;
+
+        let router = WatchRouter::build(&[docs_upper, docs_lower], &WatchSettings::default());
+        assert_eq!(router.os_roots().len(), 2);
+        assert_eq!(
+            router.dispatch(Path::new("/Users/demo/Docs/note.md")),
+            vec![upper_id]
+        );
+        assert_eq!(
+            router.dispatch(Path::new("/Users/demo/docs/note.md")),
+            vec![lower_id]
+        );
+    }
 }
