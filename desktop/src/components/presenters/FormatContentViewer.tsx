@@ -6,9 +6,20 @@ import {
   buildSnapshotPreviewUrl,
   formatAssetSize,
 } from "../../lib/assetUrl";
+import { isMacOS } from "../../lib/platform";
 import { FolderContentViewer } from "./FolderContentViewer";
 import { getPresenterMeta, PresenterIcon } from "./formatRegistry";
 import { SafeMarkdown } from "./SafeMarkdown";
+
+/** macOS WKWebView 内嵌 Blob PDF 预览大小上限（32 MB），超出时改为系统默认程序预览。 */
+const MACOS_INLINE_PDF_MAX_BYTES = 32 * 1024 * 1024;
+
+type MacosPdfPreviewState =
+  | { status: "idle"; blobUrl: null }
+  | { status: "loading"; blobUrl: null }
+  | { status: "ready"; blobUrl: string }
+  | { status: "too_large"; blobUrl: null }
+  | { status: "error"; blobUrl: null };
 
 export interface FormatContentViewerProps {
   item: LibraryItem;
@@ -170,6 +181,11 @@ export function FormatContentViewer({
   );
   const [copyHint, setCopyHint] = useState<string | null>(null);
   const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
+  const [pdfPreviewState, setPdfPreviewState] = useState<MacosPdfPreviewState>({
+    status: "idle",
+    blobUrl: null,
+  });
+  const [pdfOpenError, setPdfOpenError] = useState<string | null>(null);
   const [modelViewRole, setModelViewRole] = useState<"primary" | "contact_sheet">("primary");
   const [rawMode, setRawMode] = useState(false);
 
@@ -190,6 +206,8 @@ export function FormatContentViewer({
   }, [isWebpageItem, item.assetPreview, item.mediaAssets]);
 
   useEffect(() => {
+    setPdfMode("text");
+    setPdfOpenError(null);
     setModelViewRole("primary");
     setLightboxOpen(false);
     setWebpageLightboxIndex(null);
@@ -238,6 +256,79 @@ export function FormatContentViewer({
   const asset = item.assetPreview;
   const previewKind = asset?.previewKind;
   const format = item.format?.toLowerCase() ?? "";
+  const macos = isMacOS();
+  const isPdfAsset = Boolean(!item.hasSecret && asset && previewKind === "pdf");
+  const pdfUrl = isPdfAsset
+    ? buildAssetPreviewUrl(runtime, item.id, asset!.assetId)
+    : null;
+
+  useEffect(() => {
+    if (
+      !macos ||
+      !isPdfAsset ||
+      pdfMode !== "embed" ||
+      runtime !== "tauri" ||
+      !pdfUrl
+    ) {
+      setPdfPreviewState({ status: "idle", blobUrl: null });
+      return;
+    }
+    if ((asset?.sizeBytes ?? 0) > MACOS_INLINE_PDF_MAX_BYTES) {
+      setPdfPreviewState({ status: "too_large", blobUrl: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    let createdUrl: string | null = null;
+    let active = true;
+    setPdfPreviewState({ status: "loading", blobUrl: null });
+
+    void fetch(pdfUrl, { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        return response.blob();
+      })
+      .then((blob) => {
+        if (!active) {
+          return;
+        }
+        const pdfBlob =
+          blob.type === "application/pdf"
+            ? blob
+            : new Blob([blob], { type: "application/pdf" });
+        createdUrl = URL.createObjectURL(pdfBlob);
+        setPdfPreviewState({ status: "ready", blobUrl: createdUrl });
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) {
+          setPdfPreviewState({ status: "error", blobUrl: null });
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [asset?.sizeBytes, isPdfAsset, macos, pdfMode, pdfUrl, runtime]);
+
+  const handleOpenPdfWithDefaultApp = () => {
+    if (!bridge) {
+      return;
+    }
+    setPdfOpenError(null);
+    void bridge.openItemWithDefaultApp({ itemId: item.id }).catch((err) => {
+      setPdfOpenError(
+        err instanceof Error && err.message
+          ? err.message
+          : "无法使用系统默认程序打开该 PDF。",
+      );
+    });
+  };
 
   const parsedJson = useMemo(() => {
     if (format === "json" || item.content.trim().startsWith("{") || item.content.trim().startsWith("[")) {
@@ -740,8 +831,7 @@ export function FormatContentViewer({
   }
 
   // 5. PDF 资产双视图（解析正文 / 原件预览）
-  if (asset && previewKind === "pdf") {
-    const pdfUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId);
+  if (asset && previewKind === "pdf" && pdfUrl) {
     return (
       <section className="format-viewer format-viewer-pdf" aria-label="PDF 预览">
         <div className="format-viewer-header">
@@ -765,20 +855,81 @@ export function FormatContentViewer({
               >
                 原件预览
               </button>
+              {bridge ? (
+                <button
+                  type="button"
+                  className="format-pill"
+                  onClick={handleOpenPdfWithDefaultApp}
+                >
+                  用默认程序打开
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
+        {pdfOpenError ? (
+          <p className="field-error" role="alert">
+            {pdfOpenError}
+          </p>
+        ) : null}
         {pdfMode === "embed" && runtime === "tauri" ? (
-          <object
-            data={pdfUrl}
-            type="application/pdf"
-            className="format-pdf-frame"
-            aria-label={asset.originalName || item.title}
-          >
-            <p className="format-mock-media-note">
-              当前 WebView 无法内嵌 PDF，已保留下方解析文本视图。
-            </p>
-          </object>
+          macos ? (
+            pdfPreviewState.status === "loading" ? (
+              <p className="format-mock-media-note" role="status">
+                正在加载 PDF 原件预览…
+              </p>
+            ) : pdfPreviewState.status === "ready" ? (
+              <object
+                data={pdfPreviewState.blobUrl}
+                type="application/pdf"
+                className="format-pdf-frame"
+                aria-label={asset.originalName || item.title}
+              >
+                <div className="format-pdf-fallback">
+                  <p className="format-mock-media-note">
+                    当前 WebView 无法内嵌 PDF，已保留下方解析文本视图。
+                  </p>
+                  {bridge ? (
+                    <button
+                      type="button"
+                      className="ghost-button compact-btn"
+                      onClick={handleOpenPdfWithDefaultApp}
+                    >
+                      用系统默认程序预览
+                    </button>
+                  ) : null}
+                </div>
+              </object>
+            ) : (
+              <div className="format-pdf-fallback">
+                <p className="format-mock-media-note">
+                  {pdfPreviewState.status === "too_large"
+                    ? "该 PDF 体积超过 32 MB，为避免内存占用已跳过内嵌预览，可直接用系统「预览」程序打开，或查看下方解析文本。"
+                    : "当前 WebView 无法直接内嵌该 PDF 原件，可用系统默认程序打开，或查看下方解析文本。"}
+                </p>
+                {bridge ? (
+                  <button
+                    type="button"
+                    className="ghost-button compact-btn"
+                    onClick={handleOpenPdfWithDefaultApp}
+                  >
+                    用系统默认程序预览
+                  </button>
+                ) : null}
+              </div>
+            )
+          ) : (
+            <object
+              data={pdfUrl}
+              type="application/pdf"
+              className="format-pdf-frame"
+              aria-label={asset.originalName || item.title}
+            >
+              <p className="format-mock-media-note">
+                当前 WebView 无法内嵌 PDF，已保留下方解析文本视图。
+              </p>
+            </object>
+          )
         ) : null}
       </section>
     );

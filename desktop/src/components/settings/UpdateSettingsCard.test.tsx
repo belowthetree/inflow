@@ -142,4 +142,12 @@ describe("UpdateSettingsCard", () => {
     expect(screen.queryByTestId("updater-download-btn")).toBeNull();
     expect(screen.getByTestId("updater-open-github")).toBeEnabled();
   });
+
+  it("识别并展示 macos_app 安装形态标签", () => {
+    const updater = makeController({}, { installKind: "macos_app" });
+    render(<UpdateSettingsCard updater={updater} />);
+    expect(screen.getByTestId("updater-install-kind")).toHaveTextContent(
+      "macOS 应用版",
+    );
+  });
 });

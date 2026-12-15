@@ -4,6 +4,7 @@ import {
   formatUpdaterBytes,
   type AppUpdaterController,
 } from "../../hooks/useAppUpdater";
+import { isMacOS } from "../../lib/platform";
 
 interface UpdateSettingsCardProps {
   updater: AppUpdaterController;
@@ -19,6 +20,8 @@ function installKindLabel(kind: InstallKind): string {
       return "MSI 安装版";
     case "portable":
       return "便携版";
+    case "macos_app":
+      return "macOS 应用版";
     case "dev":
       return "开发调试模式";
   }
@@ -164,7 +167,9 @@ export function UpdateSettingsCard({
           <strong>更新渠道</strong>
           <span>
             {channel === "prerelease"
-              ? "预发布版包含较新特性（Windows 预发布仅分发 NSIS 与便携包）"
+              ? isMacOS()
+                ? "预发布版包含较新特性（macOS 预发布提供应用内更新与 DMG 安装包）"
+                : "预发布版包含较新特性（Windows 预发布仅分发 NSIS 与便携包）"
               : "正式版仅接收经过完整验证的稳定发行版本"}
           </span>
         </div>

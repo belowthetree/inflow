@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build && powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/prepare-tauri-bundle.ps1",
+    "beforeBuildCommand": "npm run build && node ../scripts/prepare-tauri-bundle.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -60,34 +60,16 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost inflow-asset: http://inflow-asset.localhost data: blob:; media-src 'self' inflow-asset: http://inflow-asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' data:",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost inflow-asset: http://inflow-asset.localhost; img-src 'self' asset: http://asset.localhost inflow-asset: http://inflow-asset.localhost data: blob:; media-src 'self' inflow-asset: http://inflow-asset.localhost blob:; object-src 'self' inflow-asset: http://inflow-asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' data: blob:",
       "devCsp": null
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.ico"
-    ],
-    "externalBin": ["binaries/inflow", "binaries/whisper-cli"],
-    "resources": {
-      "binaries/pdfium.dll": "pdfium.dll",
-      "binaries/DirectML.dll": "DirectML.dll"
-    },
-    "windows": {
-      "webviewInstallMode": {
-        "type": "downloadBootstrapper",
-        "silent": true
-      },
-      "nsis": {
-        "installMode": "currentUser",
-        "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico"
-      }
-    }
+      "icons/128x128@2x.png"
+    ]
   }
 }

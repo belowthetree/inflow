@@ -1,4 +1,5 @@
 import type { BridgeRuntime } from "../bridge/types";
+import { isWindows } from "./platform";
 
 export interface AssetPreviewUrlOptions {
   /** 是否请求 480px 缩略图缓存（仅图片资产）。 */
@@ -26,9 +27,7 @@ export function buildAssetPreviewUrl(
   const safeItem = encodeURIComponent(itemId);
   const safeAsset = encodeURIComponent(assetId);
   const suffix = options.thumb ? "?thumb=1" : "";
-  const isWindows =
-    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
-  const origin = isWindows
+  const origin = isWindows()
     ? "http://inflow-asset.localhost"
     : "inflow-asset://localhost";
   return `${origin}/${safeItem}/${safeAsset}${suffix}`;
@@ -49,9 +48,7 @@ export function buildFolderEntryPreviewUrl(
   const safeItem = encodeURIComponent(itemId);
   const safeEntry = encodeURIComponent(entryId);
   const suffix = options.thumb ? "?thumb=1" : "";
-  const isWindows =
-    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
-  const origin = isWindows
+  const origin = isWindows()
     ? "http://inflow-asset.localhost"
     : "inflow-asset://localhost";
   return `${origin}/folder-entry/${safeItem}/${safeEntry}${suffix}`;
@@ -73,9 +70,7 @@ export function buildSnapshotPreviewUrl(
   const safeItem = encodeURIComponent(itemId);
   const safeSnapshot = encodeURIComponent(snapshotId);
   const suffix = options.thumb ? "?thumb=1" : "";
-  const isWindows =
-    typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
-  const origin = isWindows
+  const origin = isWindows()
     ? "http://inflow-asset.localhost"
     : "inflow-asset://localhost";
   return `${origin}/snapshot/${safeItem}/${safeSnapshot}${suffix}`;

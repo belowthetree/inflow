@@ -19,6 +19,7 @@ import {
   toProviderInputs,
   uniqueModels,
 } from "../../lib/providerRules";
+import { secretStorageLabel } from "../../lib/platform";
 import type { ProviderDraft } from "../../lib/providerRules";
 import type { ModelsController } from "../SettingsDialog";
 
@@ -579,7 +580,7 @@ export function OnboardingApiStep({
                   ? "已配置密钥（留空保留原密钥）"
                   : selectedKind === "ollama"
                     ? "本地服务通常无需填写"
-                    : "输入 API Key（只在本机 DPAPI 加密存储）"
+                    : `输入 API Key（只在${secretStorageLabel()}加密存储）`
               }
               value={apiKeyDraft}
               onChange={(event) => {

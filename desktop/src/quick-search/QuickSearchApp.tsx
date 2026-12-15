@@ -34,6 +34,7 @@ import type {
 } from "../hooks/useSearchWorkspace";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { buildCaptureErrorNotice } from "../lib/captureFeedback";
+import { submitShortcutLabel } from "../lib/platform";
 import {
   notifyHistoryMutatedAcrossWindows,
   notifyLibraryMutatedAcrossWindows,
@@ -940,7 +941,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                     <kbd>Enter</kbd> 问 Agent
                   </span>
                   <span>
-                    <kbd>Ctrl+Enter</kbd> 收入信息库
+                    <kbd>{submitShortcutLabel()}</kbd> 收入信息库
                   </span>
                   <span>
                     <kbd>Esc</kbd> 关闭搜索框

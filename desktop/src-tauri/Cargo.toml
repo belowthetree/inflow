@@ -43,7 +43,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSArray",

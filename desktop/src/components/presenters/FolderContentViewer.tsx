@@ -20,6 +20,7 @@ import {
   formatAssetSize,
 } from "../../lib/assetUrl";
 import { formatDateTime, formatShortDate } from "../../lib/format";
+import { fileManagerLabel } from "../../lib/platform";
 import { ErrorNotice } from "../ErrorNotice";
 import { FolderCompositionBar, folderFamilyTone } from "./formatRegistry";
 
@@ -655,7 +656,7 @@ export function FolderContentViewer({
             disabled={snapshot.health === "missing" || openingPath}
             onClick={() => void handleOpenLocation(entry.relativePath)}
           >
-            在资源管理器中定位
+            在{fileManagerLabel()}中{fileManagerLabel() === "访达" ? "显示" : "定位"}
           </button>
 
           {linkedId ? (

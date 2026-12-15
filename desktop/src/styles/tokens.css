@@ -76,10 +76,11 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
     "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
   --font-ui: var(--font-sans);
-  --font-mono: "Cascadia Mono", "Cascadia Code", "Consolas", "SFMono-Regular",
+  --font-mono: "SFMono-Regular", "Cascadia Mono", "Cascadia Code", "Consolas",
     ui-monospace, monospace;
   --rail-w: 280px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);

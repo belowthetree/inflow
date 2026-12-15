@@ -9,6 +9,7 @@ import type { FormEvent, KeyboardEvent, RefObject } from "react";
 import type { CategorySummary } from "../../bridge/types";
 import type { OmniComposerController } from "../../hooks/useOmniComposer";
 import type { SearchMode } from "../../hooks/useSearchWorkspace";
+import { submitShortcutLabel } from "../../lib/platform";
 import { MAX_TEXT_EXTRACTED_LINKS } from "../../lib/textLinks";
 import { BrandMark } from "../BrandMark";
 import { OmniModeSwitch } from "./OmniModeSwitch";
@@ -495,10 +496,11 @@ export function SearchHeroBar({
     setTagDraft("");
   };
 
+  const submitHint = submitShortcutLabel();
   const placeholder = isSecretActive
     ? "输入这条密码用于检索的描述…"
     : omni.manualMode === "capture_text"
-      ? "输入或粘贴要保存的笔记、文章或网页链接（Ctrl+Enter 收入）…"
+      ? `输入或粘贴要保存的笔记、文章或网页链接（${submitHint} 收入）…`
       : omni.manualMode === "search"
         ? "搜索本地笔记、文档、图片、密码描述… 按 Enter 问 Agent"
         : "搜索本地信息、粘贴网页链接或直接记录内容…";
@@ -787,7 +789,7 @@ export function SearchHeroBar({
               <>
                 <div className="omni-bottom-left">
                   <span className="omni-search-multiline-hint">
-                    多行搜索 · Enter 问 Agent · Ctrl+Enter 收入信息库
+                    多行搜索 · Enter 问 Agent · {submitHint} 收入信息库
                   </span>
                   <button
                     type="button"

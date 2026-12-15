@@ -5,8 +5,11 @@ import type {
   QuickSearchSettings,
   QuickSearchSettingsInput,
 } from "../../bridge/types";
+import { isMacOS } from "../../lib/platform";
 import {
   DEFAULT_QUICK_SEARCH_SHORTCUT,
+  formatShortcutForDisplay,
+  getPresetShortcuts,
   shortcutFromKeyboardEvent,
 } from "../../lib/quickSearchShortcut";
 
@@ -16,13 +19,6 @@ interface QuickSearchSettingsSectionProps {
   mock?: boolean;
   onClose: () => void;
 }
-
-const PRESET_SHORTCUTS = [
-  "Alt+Space",
-  "Ctrl+Alt+Space",
-  "Ctrl+Shift+Space",
-  "Alt+K",
-] as const;
 
 /**
  * 「快捷搜索」设置分区：
@@ -35,6 +31,8 @@ export function QuickSearchSettingsSection({
   mock = false,
   onClose,
 }: QuickSearchSettingsSectionProps) {
+  const macos = isMacOS();
+  const presetShortcuts = getPresetShortcuts();
   const [settings, setSettings] = useState<QuickSearchSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -114,7 +112,7 @@ export function QuickSearchSettingsSection({
       }
       void applyPatch(
         { shortcut: captured.shortcut, enabled: true },
-        `已将全局快捷键更新为 ${captured.shortcut}。`,
+        `已将全局快捷键更新为 ${formatShortcutForDisplay(captured.shortcut)}。`,
       );
     };
     window.addEventListener("keydown", handleKeyDown, true);
@@ -182,7 +180,11 @@ export function QuickSearchSettingsSection({
           <label className="quick-search-toggle-row">
             <div>
               <strong>启用全局快捷键唤出</strong>
-              <span>应用驻留系统托盘时也能直接按快捷键打开搜索框</span>
+              <span>
+                {macos
+                  ? "应用驻留顶部菜单栏时也能直接按快捷键打开搜索框"
+                  : "应用驻留系统托盘时也能直接按快捷键打开搜索框"}
+              </span>
             </div>
             <input
               type="checkbox"
@@ -193,7 +195,7 @@ export function QuickSearchSettingsSection({
                 void applyPatch(
                   { enabled: event.target.checked },
                   event.target.checked
-                    ? `已启用全局快捷键（${settings.shortcut}）。`
+                    ? `已启用全局快捷键（${formatShortcutForDisplay(settings.shortcut)}）。`
                     : "已关闭全局快捷键。",
                 )
               }
@@ -217,7 +219,7 @@ export function QuickSearchSettingsSection({
               >
                 {recording
                   ? "请按下组合键（ESC 取消）…"
-                  : settings.shortcut}
+                  : formatShortcutForDisplay(settings.shortcut)}
               </button>
               <button
                 type="button"
@@ -235,23 +237,26 @@ export function QuickSearchSettingsSection({
 
             <div className="quick-search-presets" aria-label="常用快捷键预设">
               <span className="quick-search-preset-label">常用组合：</span>
-              {PRESET_SHORTCUTS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`filter-pill${settings.shortcut === preset ? " is-active" : ""}`}
-                  disabled={saving}
-                  onClick={() => {
-                    setRecording(false);
-                    void applyPatch(
-                      { shortcut: preset, enabled: true },
-                      `已切换为 ${preset}。`,
-                    );
-                  }}
-                >
-                  {preset}
-                </button>
-              ))}
+              {presetShortcuts.map((preset) => {
+                const displayLabel = formatShortcutForDisplay(preset);
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`filter-pill${settings.shortcut === preset ? " is-active" : ""}`}
+                    disabled={saving}
+                    onClick={() => {
+                      setRecording(false);
+                      void applyPatch(
+                        { shortcut: preset, enabled: true },
+                        `已切换为 ${displayLabel}。`,
+                      );
+                    }}
+                  >
+                    {displayLabel}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -298,7 +303,7 @@ export function QuickSearchSettingsSection({
 
       <p className="settings-hint">
         快捷键仅保存在当前电脑的桌面壳配置中，不随信息库同步。如果默认组合与其他启动器冲突，请选择其他
-        Ctrl / Alt 组合键。
+        {macos ? " Ctrl / Option / Cmd 组合键。" : " Ctrl / Alt 组合键。"}
       </p>
 
       <div className="settings-actions">

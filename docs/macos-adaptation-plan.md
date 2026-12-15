@@ -1,6 +1,6 @@
 # 信息流 · inflow macOS（Apple Silicon）适配设计方案
 
-> 状态：**Phase 1 与 Phase 2 已落地并通过双端验证（2026-12-15）；Phase 3–4 待实施**
+> 状态：**Phase 1–3 已落地并通过双端及 macOS `.app`/`.dmg` 实机打包验证（2026-12-15）；Phase 4 待实施**
 > 适用范围：仅覆盖基于 `crates/*` 与 `desktop/` 的当前单进程 Rust 架构。
 
 ---
@@ -332,8 +332,8 @@
 | 阶段 | 核心交付内容 | 验收门禁与验证环境 |
 | :--- | :--- | :--- |
 | **Phase 1：核心可编译与 CLI/MCP 跑通**（已完成 `6a00bbd`） | 修复 `commands/folder.rs` 重复定义；实现 `UnixDirAcl`、`MacosKeychainSecretStore`、`WorkerFileLock(flock)`；开启 `notify/macos_fsevent`；支持 `libpdfium.dylib` 与 Homebrew `PATH` 发现；新增 `scripts/check.sh` 与 `.github/workflows/ci.yml` | **Windows 本地 + macOS 15.7.4 实机已验证**：`cargo test --workspace` 全绿；macOS 实机验证 `inflow add / search / mcp serve` 与密码/API Key 加密读写闭环 |
-| **Phase 2：桌面壳原生能力与解析闭环**（已完成） | 实现 `AppleVisionOcrEngine`、`NSWorkspace` 打开/选中、`NSOpenPanel` 主线程选择器、Carbon `RegisterEventHotKey`、LaunchAgent 自启、原生 `NSMenu`（含 Edit 菜单与 `Cmd+Q`）、`RunEvent::Reopen`、透明浮窗与全屏 Spaces 支持、多屏光标坐标转换、IOKit 电源监听、`EcoQosGuard`、`WatchService::start` 就绪握手与 `PDFIUM_LOCK` 并发串行 | **Windows 本地 + macOS 15.7.4 实机已验证**：Windows workspace **2195 passed** / `desktop/src-tauri` **69 passed**；macOS workspace **2156 passed**（含 Apple Vision OCR 真实图片/扫描 PDF 与 6 项 `watch` 集成测试）/ `desktop/src-tauri` **68 passed**（含 `no_legacy_core` 10/10）与 `clippy -D warnings` 全绿；GUI 交互热键/浮窗拖拽待 Phase 3 `.app` 打包后实测 |
-| **Phase 3：前端体验与本地安装包** | 生成 `icons/icon.icns` 与 `icons/tray-macos-template.png`；拆分 `tauri.macos.conf.json` / `tauri.windows.conf.json`；跨平台 `scripts/prepare-tauri-bundle.mjs`；完成前端 `platform.ts`、快捷键文案、平台提示、字体与 WKWebView PDF 预览兜底 | **前端单测 + 实机**：`npm test && npm run typecheck` 全绿；`otool -L` 无非法路径依赖；干净 Apple Silicon Mac 执行 `xattr -dr com.apple.quarantine` 拖入 `/Applications` 后脱机正常启动 |
+| **Phase 2：桌面壳原生能力与解析闭环**（已完成 `e088231`） | 实现 `AppleVisionOcrEngine`、`NSWorkspace` 打开/选中、`NSOpenPanel` 主线程选择器、Carbon `RegisterEventHotKey`、LaunchAgent 自启、原生 `NSMenu`（含 Edit 菜单与 `Cmd+Q`）、`RunEvent::Reopen`、透明浮窗与全屏 Spaces 支持、多屏光标坐标转换、IOKit 电源监听、`EcoQosGuard`、`WatchService::start` 就绪握手与 `PDFIUM_LOCK` 并发串行 | **Windows 本地 + macOS 15.7.4 实机已验证**：Windows workspace **2195 passed** / `desktop/src-tauri` **69 passed**；macOS workspace **2156 passed**（含 Apple Vision OCR 真实图片/扫描 PDF 与 6 项 `watch` 集成测试）/ `desktop/src-tauri` **68 passed**（含 `no_legacy_core` 10/10）与 `clippy -D warnings` 全绿；GUI 交互热键/浮窗拖拽待 Phase 3 `.app` 打包后实测 |
+| **Phase 3：前端体验与本地安装包**（已完成） | 生成 `icons/icon.icns` 与 `icons/tray-macos-template.png`；拆分 `tauri.macos.conf.json` / `tauri.windows.conf.json`（含 `Info.plist` 五项中文 TCC 说明；注：Tauri 2.12.7 中 `transparent` 无需 `macos-private-api`，`tauri-build` 仅静态核对顶层依赖故已移除该 no-op 特性）；跨平台 `scripts/prepare-tauri-bundle.mjs`；新增 `crates/inflow-rag/build.rs` 解决 macOS release/LTO 链接 `clang_rt.osx`；在 macOS 静态编译 Metal `whisper-cli`（`v1.9.6`）；完成前端 `platform.ts`、快捷键文案、平台提示、字体与 WKWebView PDF Blob + 预览.app 兜底 | **双端门禁 + macOS 实机打包已验证**：Windows/macOS 前端 **59 文件 / 619 passed** + `typecheck`/`build` 全绿；Windows workspace **2195 passed** / desktop **69 passed**；macOS workspace **2156 passed** / desktop **69 passed**；`CI=true npm run tauri:build` 产出 `inflow.app`（85.13 MiB）与 `inflow_0.1.7_aarch64.dmg`（34.80 MiB），ad-hoc `codesign --verify --deep --strict`、`otool -L` 与 `hdiutil verify` 全部通过（GUI 交互待图形桌面手工点检） |
 | **Phase 4：多平台自动更新与发布流水线** | `inflow-updater` 扩展 `macos-aarch64` / `MacosApp` 与 `/bin/sh` 替换重启脚本；`updater.rs` 识别 `.app` 与 `/Volumes/` 保护；重构 `.github/workflows/release.yml` 扇出/扇入发布 | **双平台回归**：Windows 旧版客户端解析新多平台 `update-manifest.json` 正常；macOS 实机验证 `.app` 检测更新 → Ed25519 验签 → 下载 → 替换重启完整闭环 |
 
 ### 环境分工边界说明

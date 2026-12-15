@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setPlatformOverrideForTest } from "./platform";
 import {
+  formatShortcutForDisplay,
+  getPresetShortcuts,
   parseQuickSearchShortcut,
   shortcutFromKeyboardEvent,
 } from "./quickSearchShortcut";
@@ -74,5 +77,33 @@ describe("quickSearchShortcut", () => {
         key: " ",
       }),
     ).toEqual({ ok: true, shortcut: "Alt+Space" });
+  });
+});
+
+describe("quickSearchShortcut (macOS)", () => {
+  afterEach(() => {
+    setPlatformOverrideForTest(null);
+  });
+
+  it("在 macOS 下将内部规范快捷键格式化为 Option / Cmd 展示，并拦截系统保留组合", () => {
+    setPlatformOverrideForTest("macos");
+
+    expect(formatShortcutForDisplay("Alt+Space")).toBe("Option+Space");
+    expect(formatShortcutForDisplay("Win+Shift+Space")).toBe("Cmd+Shift+Space");
+    expect(getPresetShortcuts()).toEqual([
+      "Alt+Space",
+      "Ctrl+Alt+Space",
+      "Win+Shift+Space",
+      "Alt+K",
+    ]);
+
+    expect(parseQuickSearchShortcut("Cmd+Q").ok).toBe(false);
+    const cmdSpace = parseQuickSearchShortcut("Cmd+Space");
+    expect(cmdSpace.ok).toBe(false);
+    if (!cmdSpace.ok) {
+      expect(cmdSpace.error).toContain("Cmd+Space");
+    }
+    expect(parseQuickSearchShortcut("Cmd+Option+Escape").ok).toBe(false);
+    expect(parseQuickSearchShortcut("Cmd+Shift+Space").ok).toBe(true);
   });
 });

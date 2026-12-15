@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { DesktopBridgeInfo, SearchHistoryEntry } from "../../bridge/types";
 import type { SearchHistoryController } from "../../hooks/useSearchHistory";
 import { formatSessionTime } from "../../lib/agentText";
+import { sidebarToggleShortcutLabel } from "../../lib/platform";
 import { BrandMark } from "../BrandMark";
 
 export interface SearchHistoryDrawerProps {
@@ -148,7 +149,11 @@ export function SearchHistoryDrawer({
               className="drawer-icon-btn"
               aria-label={open ? "收起搜索历史侧栏" : "展开搜索历史侧栏"}
               aria-expanded={open}
-              title={open ? "收起侧栏 (Ctrl+B)" : "展开侧栏 (Ctrl+B)"}
+              title={
+                open
+                  ? `收起侧栏 (${sidebarToggleShortcutLabel()})`
+                  : `展开侧栏 (${sidebarToggleShortcutLabel()})`
+              }
               onClick={onToggleOpen}
             >
               <svg

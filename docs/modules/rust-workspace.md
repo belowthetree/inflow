@@ -1,7 +1,7 @@
 # Rust 工作区（M0 基础设施）
 
 > 覆盖代码：`Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`run.bat`、`scripts/check.ps1`、`scripts/check.cmd`、`.gitignore`、`crates/inflow-domain/`、`crates/inflow-testkit/`
-> 状态：**M0–M7 已交付；M8 T1 Python 清理已交付；macOS Apple Silicon（`aarch64-apple-darwin`）Phase 1 与 Phase 2 已交付并通过双端门禁验证（2026-12-15）**：Python `src/`/`tests/`/`pyproject.toml` 与 `spikes/` 已删除，`run.bat` 改为 Rust/Node 开发入口。存储见 [`rust-storage.md`](rust-storage.md)，facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)，CLI/MCP 见 [`rust-cli.md`](rust-cli.md)。
+> 状态：**M0–M7 已交付；M8 T1 Python 清理已交付；macOS Apple Silicon（`aarch64-apple-darwin`）Phase 1–3 已交付并通过双端门禁及 `.app`/`.dmg` 实机打包验证（2026-12-15）**：Python `src/`/`tests/`/`pyproject.toml` 与 `spikes/` 已删除，`run.bat` 改为 Rust/Node 开发入口。存储见 [`rust-storage.md`](rust-storage.md)，facade 见 [`rust-core.md`](rust-core.md)，任务系统见 [`rust-jobs.md`](rust-jobs.md)，CLI/MCP 见 [`rust-cli.md`](rust-cli.md)。
 
 ## 职责与边界
 
@@ -24,6 +24,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 | `clippy.toml` | 参数/函数长度阈值 |
 | `run.bat` | Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑 Rust 门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
 | `build.bat` | 打包快捷入口（仓库根）：**纯 ASCII 启动器**，只负责选 PowerShell 并转发到 `scripts/package.ps1`，避免 cmd 解析长 UTF-8 批处理时的代码页错位 |
+| `scripts/prepare-tauri-bundle.mjs`、`scripts/prepare-tauri-bundle.ps1` | 跨平台 Tauri 前置打包脚本：`prepare-tauri-bundle.mjs` 在 Windows 转发 `.ps1`，在 macOS 编译 release `inflow` CLI（`MACOSX_DEPLOYMENT_TARGET=14.0`）、校验并暂存 `libpdfium.dylib` 与静态 Metal `whisper-cli`，并用 `file`/`lipo -archs`/`otool -D`/`otool -L` 拦截非系统路径 dylib 泄漏 |
 | `scripts/package.ps1` | 打包编排：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `package-portable.ps1`，`installer` 只构建安装包，`portable` 只重打便携包，`help` 出用法；完成后列出产物，`NO_OPEN=1` 时不打开目录 |
 | `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`inflow.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/inflow_<version>_x64_portable.zip`；文件被占用时明确失败 |
 | `scripts/start-desktop-app.ps1` | `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
@@ -60,7 +61,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ### 打包入口（`build.bat`）
 
 - 根目录 `build.bat` 是**纯 ASCII 启动器**：`cd /d %~dp0` → 优先 `pwsh`、否则 `powershell` → 把参数转发给 `scripts/package.ps1`；失败时 `pause` 便于双击查看错误。它不重复任何构建逻辑，避免 cmd 解析长 UTF-8 批处理时的代码页错位（同 `run.bat` 已知问题）。
-- `scripts/package.ps1` 是编排层：`full`（默认）= `run.bat build`（唯一构建实现：前端构建 + `prepare-tauri-bundle.ps1` + cargo release + tauri bundle）+ `scripts/package-portable.ps1`；`installer` 跳过便携包；`portable` 不重新编译，只用现有 `target/release` 产物重打 zip；`help` 只打印用法。完成后按 `nsis/*.exe`、`msi/*.msi`、`portable/*.zip` 列出路径与大小，并在未设置 `NO_OPEN=1` 时打开 `bundle/` 目录。
+- `scripts/package.ps1` 是编排层：`full`（默认）= `run.bat build`（唯一构建实现：前端构建 + `prepare-tauri-bundle.mjs` / Windows `.ps1` + cargo release + tauri bundle）+ `scripts/package-portable.ps1`；`installer` 跳过便携包；`portable` 不重新编译，只用现有 `target/release` 产物重打 zip；`help` 只打印用法。完成后按 `nsis/*.exe`、`msi/*.msi`、`portable/*.zip` 列出路径与大小，并在未设置 `NO_OPEN=1` 时打开 `bundle/` 目录。
+- `crates/inflow-rag/build.rs`：在 macOS 目标自动通过 `clang --print-resource-dir` 链接 `lib/darwin/libclang_rt.osx.a`，解决 `ort-sys 2.0.0-rc.15` 静态 CoreML 检测 `@available` 在 release/LTO 构建下缺少 `___isPlatformVersionAtLeast` 的问题，确保 `inflow-cli` 与 `inflow-desktop` 无须手工设置 `RUSTFLAGS` 即可完整链接。
 - `scripts/package-portable.ps1` 从 `desktop/src-tauri/target/release` 复制 `inflow-desktop.exe`、`inflow.exe`、`whisper-cli.exe`、`pdfium.dll`、`DirectML.dll` 到 `bundle/portable/inflow-win64/`（固定目录名，不含版本号），写 `README.txt`，再压成 `inflow_<version>_x64_portable.zip`；版本号读 `tauri.conf.json`，只用于 zip 名与 README。缺产物或文件被运行中的实例占用时明确失败，不删除源码目录内容。
 
 ### `inflow-domain`
@@ -126,6 +128,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ```
 
 ## 变更记录
+
+- 2026-12-15（macOS Phase 3：跨平台前置打包脚本、`inflow-rag` `clang_rt.osx` 链接修复与双端 `.app`/`.dmg` 验证）：新增跨平台 `scripts/prepare-tauri-bundle.mjs`（Windows 转发 `prepare-tauri-bundle.ps1`；macOS 构建 release `inflow` CLI、暂存 `libpdfium.dylib` 与静态 Metal `whisper-cli`，并用 `file`/`lipo -archs`/`otool -D`/`otool -L` 校验）及 `crates/inflow-rag/build.rs`（macOS 链接 `clang_rt.osx` 修复 release/LTO 构建 `ort-sys` 缺少 `___isPlatformVersionAtLeast`）；同步更新 `.gitignore`、`desktop/src-tauri` 与前端适配（详见 [`desktop-tauri.md`](desktop-tauri.md)、[`desktop-ui.md`](desktop-ui.md)）。验证：Windows `cmd /c scripts\check.cmd`（**131 suites / 2195 passed / 0 failed / 5 ignored**）、`desktop/src-tauri`（`clippy -D warnings` + **4 suites / 69 passed / 0 failed**）与 `desktop/` 前端（`npm test` **59 文件 / 619 passed / 0 failed** + `typecheck` + `build`）；macOS `bash ./scripts/check.sh`（workspace **131 suites / 2156 passed / 0 failed / 5 ignored** + `desktop/src-tauri` **4 suites / 69 passed / 0 failed**）、`desktop/src-tauri` `clippy -D warnings`、`desktop/` 前端（`npm test` **59 文件 / 619 passed / 0 failed** + `typecheck` + `build`）及 `CI=true npm run tauri:build`（`inflow.app` 85.13 MiB + `inflow_0.1.7_aarch64.dmg` 34.80 MiB、`codesign --verify --deep --strict`、`otool -L` 与 `hdiutil verify`）全部通过。
 
 - 2026-12-15（macOS Phase 2：Apple Framework 依赖收敛与双平台实机验收）：根 `Cargo.toml` 新增 macOS 集中依赖 `block2 = "0.6"`、`core-foundation-sys = "0.8"`、`objc2 = "0.6"`、`objc2-foundation = { version = "0.3", default-features = false }`、`objc2-vision = { version = "0.3", default-features = false }` 供 `inflow-parsing`（Apple Vision OCR）、`inflow-core`（macOS 监控/电源/`EcoQosGuard`）及 `desktop/src-tauri` 原生能力实现使用；同步在 `inflow-parsing` 加入进程级 `PDFIUM_LOCK` 修复多核并发 `FPDF_GetLastError()` 竞态、在 `inflow-core` 为 `WatchService::start` 增加就绪握手消除 E-core 时序竞态。涉及 `Cargo.toml`、`Cargo.lock`、`crates/inflow-{parsing,core}/**`、`desktop/src-tauri/**`、`docs/**`；验证：Windows `cmd /c scripts\check.cmd`（`rustfmt` + `clippy -D warnings` + **131 suites / 2195 passed / 0 failed / 5 ignored**）与 `desktop/src-tauri`（`clippy -D warnings` + **4 suites / 69 passed / 0 failed**），macOS `bash ./scripts/check.sh`（`rustfmt` + `clippy -D warnings` + workspace **131 suites / 2156 passed / 0 failed / 5 ignored** + `desktop/src-tauri` **4 suites / 68 passed / 0 failed**）与 `desktop/src-tauri` `clippy -D warnings` 全部通过。
 

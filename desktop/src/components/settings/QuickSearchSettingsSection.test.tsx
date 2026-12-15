@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setPlatformOverrideForTest } from "../../lib/platform";
 import { createBridgeStub } from "../../test/bridgeStub";
 import { QuickSearchSettingsSection } from "./QuickSearchSettingsSection";
 
 describe("QuickSearchSettingsSection 快捷搜索设置分区", () => {
+  afterEach(() => {
+    setPlatformOverrideForTest(null);
+  });
   it("读取当前设置并展示状态徽标与冲突提示", async () => {
     const bridge = createBridgeStub({
       getQuickSearchSettings: vi.fn().mockResolvedValue({
@@ -76,6 +80,28 @@ describe("QuickSearchSettingsSection 快捷搜索设置分区", () => {
     await waitFor(() => {
       expect(bridge.updateQuickSearchSettings).toHaveBeenCalledWith({
         shortcut: "Ctrl+Alt+Space",
+        enabled: true,
+      });
+    });
+  });
+
+  it("在 macOS 下以 Option / Cmd 展示预设并仍以规范格式提交给 Rust", async () => {
+    setPlatformOverrideForTest("macos");
+    const user = userEvent.setup();
+    const bridge = createBridgeStub();
+
+    render(
+      <QuickSearchSettingsSection active bridge={bridge} onClose={vi.fn()} />,
+    );
+
+    const recorder = await screen.findByTestId("quick-search-recorder");
+    expect(recorder).toHaveTextContent("Option+Space");
+    expect(screen.getByText(/应用驻留顶部菜单栏/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cmd+Shift+Space" }));
+    await waitFor(() => {
+      expect(bridge.updateQuickSearchSettings).toHaveBeenCalledWith({
+        shortcut: "Win+Shift+Space",
         enabled: true,
       });
     });

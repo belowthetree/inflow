@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { setPlatformOverrideForTest } from "../../lib/platform";
 import { EmbeddingSettingsSection } from "./EmbeddingSettingsSection";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
 import { TEST_EMBEDDING_PAGE } from "../../test/bridgeStub";
@@ -401,5 +402,28 @@ describe("EmbeddingSettingsSection", () => {
     await user.clear(modelInput);
     await user.type(modelInput, "bge-m3");
     expect(saveButton).toBeDisabled();
+  });
+
+  it("macOS 下展示 Apple Silicon CPU 文案而不显示 DirectML", () => {
+    setPlatformOverrideForTest("macos");
+    try {
+      const page = structuredClone(TEST_EMBEDDING_PAGE);
+      page.runtime = {
+        requestedDevice: "auto",
+        activeDevice: "cpu",
+        fallbackReason: null,
+      };
+      renderSection({ page });
+
+      expect(
+        screen.getByRole("radio", { name: /自动（Apple Silicon CPU）/ }),
+      ).toBeChecked();
+      expect(
+        screen.getByText("当前设备：CPU（Apple Silicon）"),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/DirectML/)).toBeNull();
+    } finally {
+      setPlatformOverrideForTest(null);
+    }
   });
 });

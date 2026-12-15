@@ -6,6 +6,7 @@ import type {
   EmbeddingVectorStatus,
 } from "../../bridge/types";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
+import { isMacOS } from "../../lib/platform";
 import { ErrorNotice } from "../ErrorNotice";
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -24,33 +25,49 @@ const VECTOR_STATUS_LABELS: Record<string, string> = {
 };
 
 /** 内置 ONNX 的推理设备选项；文案与核心 `EmbeddingDevice` 的两种取值一一对应。 */
-const DEVICE_OPTIONS: {
+function getDeviceOptions(macos: boolean): {
   value: "auto" | "cpu";
   label: string;
   hint: string;
-}[] = [
-  {
-    value: "auto",
-    label: "自动（优先 GPU）",
-    hint: "使用 DirectML 在显卡上推理；GPU 不可用时自动回退 CPU。",
-  },
-  {
-    value: "cpu",
-    label: "仅 CPU",
-    hint: "始终使用 CPU；适合 GPU 被占用或驱动异常时。",
-  },
-];
+}[] {
+  if (macos) {
+    return [
+      {
+        value: "auto",
+        label: "自动（Apple Silicon CPU）",
+        hint: "在 Apple Silicon 上使用本机 ONNX Runtime CPU 推理。",
+      },
+      {
+        value: "cpu",
+        label: "仅 CPU",
+        hint: "始终使用 CPU 推理。",
+      },
+    ];
+  }
+  return [
+    {
+      value: "auto",
+      label: "自动（优先 GPU）",
+      hint: "使用 DirectML 在显卡上推理；GPU 不可用时自动回退 CPU。",
+    },
+    {
+      value: "cpu",
+      label: "仅 CPU",
+      hint: "始终使用 CPU；适合 GPU 被占用或驱动异常时。",
+    },
+  ];
+}
 
 /**
  * 运行设备文案：`activeDevice` 只可能是 `gpu` / `cpu` / `null`（尚未加载）。
  * 契约之外的值原样透出，不猜测也不改写。
  */
-function runtimeDeviceLabel(activeDevice: string | null): string {
+function runtimeDeviceLabel(activeDevice: string | null, macos: boolean): string {
   if (activeDevice === "gpu") {
-    return "GPU（DirectML）";
+    return macos ? "GPU" : "GPU（DirectML）";
   }
   if (activeDevice === "cpu") {
-    return "CPU";
+    return macos ? "CPU（Apple Silicon）" : "CPU";
   }
   if (activeDevice === null) {
     return "尚未加载（首次嵌入时确定）";
@@ -279,14 +296,15 @@ export function EmbeddingSettingsSection({
       ? page.settings.model
       : page.models.activeModel;
   const progress = controller.progress;
-  /** 已保存的设备偏好；缺省或不认识的值一律按默认的 `auto` 显示。 */
+  const macos = isMacOS();
+  const deviceOptions = getDeviceOptions(macos);
   const device: "auto" | "cpu" =
     page.settings.device === "cpu" ? "cpu" : "auto";
   // 只有内置 ONNX 有推理设备：哈希是 CPU-only，外部提供商的硬件不在本机。
   const deviceLocked = page.settings.provider !== "builtin_onnx";
   const deviceDisabled =
     deviceLocked || controller.saving || controller.downloading;
-  const runtimeDevice = runtimeDeviceLabel(page.runtime.activeDevice);
+  const runtimeDevice = runtimeDeviceLabel(page.runtime.activeDevice, macos);
 
   const handleDeviceChange = async (next: "auto" | "cpu") => {
     if (next === device) {
@@ -525,7 +543,7 @@ export function EmbeddingSettingsSection({
               <h4 id="embedding-device-title">推理设备</h4>
             </legend>
             <div className="embedding-mode-options">
-              {DEVICE_OPTIONS.map((option) => (
+              {deviceOptions.map((option) => (
                 <label className="embedding-radio" key={option.value}>
                   <input
                     type="radio"

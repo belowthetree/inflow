@@ -7,7 +7,7 @@ desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
-# Real Tauri bundle inputs staged by scripts/prepare-tauri-bundle.ps1.
+# Real Tauri bundle inputs staged by scripts/prepare-tauri-bundle.mjs (.ps1 on Windows).
 # Generated from actual build outputs/DLLs; never commit placeholders.
 desktop/src-tauri/binaries/
 

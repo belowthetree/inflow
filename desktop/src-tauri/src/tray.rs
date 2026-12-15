@@ -21,6 +21,9 @@ const MENU_SHOW_MAIN_ID: &str = "tray_show_main";
 const MENU_QUICK_SEARCH_ID: &str = "tray_quick_search";
 const MENU_QUIT_ID: &str = "tray_quit";
 
+#[cfg(target_os = "macos")]
+const MACOS_TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray-macos-template.png");
+
 /// Holds a reference to the dynamic tray menu item so updating the global
 /// shortcut immediately refreshes its label.
 pub(crate) struct TrayQuickSearchItem<R: Runtime> {
@@ -35,9 +38,26 @@ impl<R: Runtime> Default for TrayQuickSearchItem<R> {
     }
 }
 
+fn format_shortcut_for_platform(shortcut: &str) -> String {
+    let trimmed = shortcut.trim();
+    if cfg!(target_os = "macos") {
+        trimmed
+            .split('+')
+            .map(|token| match token.trim().to_ascii_lowercase().as_str() {
+                "alt" | "option" => "Option",
+                "win" | "super" | "meta" | "cmd" | "command" => "Cmd",
+                _ => token.trim(),
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 pub(crate) fn format_quick_search_menu_label(shortcut: &str, enabled: bool) -> String {
     if enabled && !shortcut.trim().is_empty() {
-        format!("快速搜索（{}）", shortcut.trim())
+        format!("快速搜索（{}）", format_shortcut_for_platform(shortcut))
     } else {
         "快速搜索".to_owned()
     }
@@ -114,6 +134,13 @@ pub(crate) fn setup_tray<R: Runtime>(
         .on_menu_event(|app_handle, event| handle_menu_event(app_handle, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| handle_tray_icon_event(tray.app_handle(), &event));
 
+    #[cfg(target_os = "macos")]
+    {
+        let icon = tauri::image::Image::from_bytes(MACOS_TRAY_TEMPLATE_PNG)?;
+        builder = builder.icon(icon).icon_as_template(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -360,6 +387,12 @@ mod tests {
             parse_tray_menu_action(MENU_QUIT_ID),
             Some(TrayMenuAction::Quit)
         );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            format_quick_search_menu_label("Alt+Space", true),
+            "快速搜索（Option+Space）"
+        );
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             format_quick_search_menu_label("Alt+Space", true),
             "快速搜索（Alt+Space）"
@@ -369,6 +402,15 @@ mod tests {
             "快速搜索"
         );
         assert_eq!(parse_tray_menu_action("unknown"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tray_template_icon_decodes_cleanly() {
+        let icon = tauri::image::Image::from_bytes(MACOS_TRAY_TEMPLATE_PNG)
+            .expect("macOS monochrome tray PNG must decode cleanly");
+        assert_eq!(icon.width(), 44);
+        assert_eq!(icon.height(), 44);
     }
 
     #[test]

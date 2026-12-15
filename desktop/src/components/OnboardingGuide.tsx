@@ -7,7 +7,11 @@ import type { EmbeddingSettingsController } from "../hooks/useEmbeddingSettings"
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
-import { DEFAULT_QUICK_SEARCH_SHORTCUT } from "../lib/quickSearchShortcut";
+import { secretStorageLabel, submitShortcutLabel } from "../lib/platform";
+import {
+  DEFAULT_QUICK_SEARCH_SHORTCUT,
+  formatShortcutForDisplay,
+} from "../lib/quickSearchShortcut";
 import { BrandMark } from "./BrandMark";
 import type { ModelsController } from "./SettingsDialog";
 import { OnboardingApiStep } from "./onboarding/OnboardingApiStep";
@@ -190,20 +194,21 @@ function getPageSteps(
       },
       {
         title: "随时记录文章与笔记",
-        body: "在顶部输入胶囊粘贴正文或链接，按 Ctrl + Enter 保存。",
+        body: `在顶部输入胶囊粘贴正文或链接，按 ${submitShortcutLabel()} 保存。`,
       },
       {
         title: "本机加密保存密码",
-        body: "粘贴含密码的文本会自动识别，密码由本机 DPAPI 加密封存。",
+        body: `粘贴含密码的文本会自动识别，密码由${secretStorageLabel()}加密封存。`,
         badge: "本地加密",
       },
     ];
   }
 
+  const displayShortcut = formatShortcutForDisplay(activeShortcut);
   return [
     {
       title: "全局快捷键随时唤出",
-      body: `在任意界面按下 ${activeShortcut}，唤出快捷输入台，按 Esc 收起。`,
+      body: `在任意界面按下 ${displayShortcut}，唤出快捷输入台，按 Esc 收起。`,
     },
     {
       title: "在应用里搜索与问 Agent",
@@ -277,7 +282,7 @@ function FeatureVisual({
     <div className="onboarding-visual-card">
       <div className="onboarding-mock-hotkey-hero">
         <div className="onboarding-mock-hotkey-keys">
-          {renderShortcutCombo(activeShortcut)}
+          {renderShortcutCombo(formatShortcutForDisplay(activeShortcut))}
         </div>
         {quickSearchSettings && !quickSearchSettings.enabled ? (
           <span className="onboarding-status-pill">当前已关闭</span>

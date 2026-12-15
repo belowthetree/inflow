@@ -6,6 +6,7 @@ import type {
   WebToolsSettings,
 } from "../../bridge/types";
 import { DEFAULT_WEB_TOOLS_SETTINGS } from "../../bridge/types";
+import { secretStorageLabel } from "../../lib/platform";
 
 interface WebToolsSettingsSectionProps {
   active: boolean;
@@ -326,7 +327,7 @@ export function WebToolsSettingsSection({
             <div className="web-tools-key-meta">
               <span>
                 {settings?.apiKeyConfigured
-                  ? "密钥已通过系统 DPAPI 加密存储在本地凭据库（secrets.json），不会明文回显。"
+                  ? `密钥已通过${secretStorageLabel()}加密存储在本地凭据库（secrets.json），不会明文回显。`
                   : "未保存密钥；保存密钥并开启上方开关后才会使用 DeepSeek 抓取。"}
               </span>
             </div>

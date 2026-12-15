@@ -3,6 +3,7 @@ import { describeError } from "../../bridge/DesktopBridge";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { AutostartSettings } from "../../bridge/types";
 import type { AppUpdaterController } from "../../hooks/useAppUpdater";
+import { isMacOS } from "../../lib/platform";
 import { UpdateSettingsCard } from "./UpdateSettingsCard";
 
 interface GeneralSettingsSectionProps {
@@ -28,6 +29,7 @@ export function GeneralSettingsSection({
   mock = false,
   onClose,
 }: GeneralSettingsSectionProps) {
+  const macos = isMacOS();
   const [settings, setSettings] = useState<AutostartSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -146,7 +148,11 @@ export function GeneralSettingsSection({
           <label className="quick-search-toggle-row">
             <div>
               <strong>开机自动启动</strong>
-              <span>登录 Windows 系统后自动静默启动，仅驻留系统托盘与桌面悬浮球，默认开启</span>
+              <span>
+                {macos
+                  ? "登录 macOS 后自动静默启动，仅驻留顶部菜单栏与桌面悬浮球，默认开启"
+                  : "登录 Windows 系统后自动静默启动，仅驻留系统托盘与桌面悬浮球，默认开启"}
+              </span>
             </div>
             <input
               type="checkbox"
@@ -185,7 +191,9 @@ export function GeneralSettingsSection({
       ) : null}
 
       <p className="settings-hint">
-        开启后会在当前 Windows 用户的登录启动项中注册信息流，仅影响当前电脑，不随信息库同步。
+        {macos
+          ? "开启后会在当前 macOS 用户的登录启动项（LaunchAgents）中注册信息流，仅影响当前电脑，不随信息库同步。"
+          : "开启后会在当前 Windows 用户的登录启动项中注册信息流，仅影响当前电脑，不随信息库同步。"}
       </p>
 
       {updater ? (

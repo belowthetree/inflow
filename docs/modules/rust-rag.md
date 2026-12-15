@@ -21,6 +21,7 @@
 | `src/http.rs` | 可替换 HTTP、Rustls ring、流式限流/取消与脱敏 |
 | `src/chat/**` | OpenAI/Ollama chat、工具调用、模型发现与连接探测：`openai`/`ollama`/`stream`/`discover` |
 | `src/answer.rs` | 抽取/LLM 回答、引用校验与逐条云策略 |
+| `build.rs` | macOS 目标下自动定位 `clang --print-resource-dir` 的 `libclang_rt.osx.a`，解决 release/LTO 链接静态 `libonnxruntime` 时缺少 `___isPlatformVersionAtLeast` 的问题 |
 
 ## 当前实现
 
@@ -110,6 +111,8 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 - 全仓 `scripts\check.cmd`：rustfmt/clippy 通过，workspace **1695 passed / 0 failed / 0 ignored**；桌面 Rust **20 passed**；前端 **22 文件 / 246 tests passed**、typecheck 与 build（仅既有 Tauri dynamic-import 警告）通过。
 
 ## 变更记录
+
+- 2026-12-15（macOS Phase 3：新增 `build.rs` 链接 `clang_rt.osx`）：macOS 上 `ort-sys 2.0.0-rc.15` 预编译静态 `libonnxruntime` 内含 CoreML 检测 `@available(...)` 调用，在 `--release` / LTO 下因 `rustc` 传给 Apple 链接器的 `-nodefaultlibs` 会出现 `___isPlatformVersionAtLeast` 未定义错误。新增 `crates/inflow-rag/build.rs`（仅在 `CARGO_CFG_TARGET_OS == "macos"` 生效，查询 `${CC:-clang} --print-resource-dir` 并向 `inflow-cli`/`inflow-desktop` 等下游产出 `cargo:rustc-link-search=native=<darwin_dir>` 与 `cargo:rustc-link-lib=static=clang_rt.osx`）。涉及 `crates/inflow-rag/build.rs`；验证：Windows 与 macOS 工作区 `clippy -D warnings` 及全仓测试、macOS release `inflow-cli` 与 `inflow.app` `.dmg` 构建均通过。
 
 - 2026-12-13（`EmbedHandler` 任务代数守卫）：`EmbedHandler` 的提交事务守卫补充校验 `current.attempts() == expected_attempts`，阻止租约到期被新 attempt 接管后的旧 `embed_document` 执行者写入过期分块或条目向量，并补充 `tests/embed_handler.rs` 租约接管回归用例。涉及 `crates/inflow-rag/src/embed_handler.rs`、`crates/inflow-rag/tests/embed_handler.rs`；验证：`cargo test -p inflow-rag` **256 passed / 0 failed**。
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
+import { isMacOS } from "../lib/platform";
 import { secretErrorText } from "../lib/secretErrors";
 
 export interface ItemQuickActionsProps {
@@ -129,15 +130,25 @@ export function ItemQuickActions({
   };
 
   const revealItem = () => {
+    const macos = isMacOS();
     void run(
       "reveal",
       async () => {
         await bridge.revealItemInFileManager({ itemId });
+        if (macos) {
+          return isMock
+            ? "开发预览模式：未真正打开访达"
+            : "已在访达中显示";
+        }
         return isMock
           ? "开发预览模式：未真正打开资源管理器"
           : "已在资源管理器中定位";
       },
-      (failure) => describeError(failure, "无法在资源管理器中定位。"),
+      (failure) =>
+        describeError(
+          failure,
+          macos ? "无法在访达中显示。" : "无法在资源管理器中定位。",
+        ),
     );
   };
 

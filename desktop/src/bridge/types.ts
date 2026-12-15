@@ -411,8 +411,8 @@ export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
 /** 更新渠道（正式版 / 预发布版）。 */
 export type UpdateChannel = "stable" | "prerelease";
 
-/** Windows 发行安装形态（对应后端 `InstallKind`）。 */
-export type InstallKind = "nsis" | "msi" | "portable" | "dev";
+/** 桌面端发行安装形态（对应后端 `InstallKind`）。 */
+export type InstallKind = "nsis" | "msi" | "portable" | "macos_app" | "dev";
 
 /** 应用内自动更新状态机阶段。 */
 export type UpdateState =

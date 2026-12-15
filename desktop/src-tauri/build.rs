@@ -1,8 +1,9 @@
 //! Tauri build script.
 //!
 //! The release installer carries real native inputs staged by
-//! `scripts/prepare-tauri-bundle.ps1` (plan §16.2/§16.3): the `inflow`
-//! CLI/MCP sidecar, the optional `whisper-cli` sidecar and `pdfium.dll`.
+//! `scripts/prepare-tauri-bundle.mjs` (delegating to `prepare-tauri-bundle.ps1`
+//! on Windows): the `inflow` CLI/MCP sidecar, the optional `whisper-cli`
+//! sidecar and `pdfium.dll` / `libpdfium.dylib`.
 //! Tauri validates and copies `bundle.externalBin`/`bundle.resources` on every
 //! profile, which would make `cargo test`/`cargo build` fail on a checkout that
 //! has not built an installer yet. Debug/test builds therefore omit those two
@@ -33,7 +34,9 @@ fn bundle_inputs_are_staged() -> bool {
             "binaries/libpdfium.so".to_owned(),
         ],
     };
-    required.iter().all(|candidate| Path::new(candidate).is_file())
+    required
+        .iter()
+        .all(|candidate| Path::new(candidate).is_file())
 }
 
 fn main() {
@@ -44,10 +47,15 @@ fn main() {
     for icon in [
         "icons",
         "icons/icon.ico",
+        "icons/icon.icns",
+        "icons/tray-macos-template.png",
         "icons/32x32.png",
         "icons/128x128.png",
         "icons/128x128@2x.png",
         "icons/icon.png",
+        "Info.plist",
+        "tauri.windows.conf.json",
+        "tauri.macos.conf.json",
     ] {
         println!("cargo:rerun-if-changed={icon}");
     }

@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { setPlatformOverrideForTest } from "../lib/platform";
 import { SettingsDialog } from "./SettingsDialog";
 import type { SettingsDialogProps } from "./SettingsDialog";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
@@ -931,5 +932,27 @@ describe("SettingsDialog", () => {
     await user.clear(maxTags);
     await user.type(maxTags, "8");
     expect(pipelineSave).toBeDisabled();
+  });
+
+  it("macOS 下数据与引擎解析区展示 Apple Vision OCR 并隐藏 Windows OCR 语言标签", async () => {
+    setPlatformOverrideForTest("macos");
+    try {
+      const user = userEvent.setup();
+      renderDialog();
+      await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
+
+      const parsingSection = within(screen.getByTestId("data-engine-parsing"));
+      expect(
+        parsingSection.getByRole("option", { name: "自动（优先 Apple Vision OCR）" }),
+      ).toBeInTheDocument();
+      expect(
+        parsingSection.getByRole("option", { name: "Apple Vision 内置 OCR" }),
+      ).toBeInTheDocument();
+      expect(
+        parsingSection.queryByLabelText("Windows OCR 语言标签"),
+      ).toBeNull();
+    } finally {
+      setPlatformOverrideForTest(null);
+    }
   });
 });

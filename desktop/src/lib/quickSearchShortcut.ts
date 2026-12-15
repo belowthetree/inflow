@@ -1,8 +1,56 @@
+import { isMacOS } from "./platform";
+
 /**
  * 快捷键录制、规范化与校验（前端与 Rust `hotkey.rs` 保持同一套规则）。
  */
 
 export const DEFAULT_QUICK_SEARCH_SHORTCUT = "Alt+Space";
+
+const WINDOWS_PRESET_SHORTCUTS = [
+  "Alt+Space",
+  "Ctrl+Alt+Space",
+  "Ctrl+Shift+Space",
+  "Alt+K",
+] as const;
+
+const MACOS_PRESET_SHORTCUTS = [
+  "Alt+Space",
+  "Ctrl+Alt+Space",
+  "Win+Shift+Space",
+  "Alt+K",
+] as const;
+
+/** 返回当前平台常用的快捷搜索预设组合（内部规范格式）。 */
+export function getPresetShortcuts(): readonly string[] {
+  return isMacOS() ? MACOS_PRESET_SHORTCUTS : WINDOWS_PRESET_SHORTCUTS;
+}
+
+/** 将内部规范快捷键（如 `Alt+Space` / `Win+Shift+Space`）格式化为当前平台惯用展示文案。 */
+export function formatShortcutForDisplay(canonical: string): string {
+  const trimmed = canonical.trim();
+  if (!trimmed || !isMacOS()) {
+    return trimmed;
+  }
+  return trimmed
+    .split("+")
+    .map((part) => {
+      const lower = part.trim().toLowerCase();
+      if (lower === "alt" || lower === "option") {
+        return "Option";
+      }
+      if (
+        lower === "win" ||
+        lower === "super" ||
+        lower === "meta" ||
+        lower === "cmd" ||
+        lower === "command"
+      ) {
+        return "Cmd";
+      }
+      return part.trim();
+    })
+    .join("+");
+}
 
 const CODE_TO_KEY: Record<string, string> = {
   Space: "Space",
@@ -124,15 +172,16 @@ export function parseQuickSearchShortcut(
   }
 
   if (!ctrl && !alt && !win) {
+    const modHint = isMacOS() ? "Ctrl、Option 或 Cmd" : "Ctrl、Alt 或 Win";
     if (shift) {
       return {
         ok: false,
-        error: "不能仅使用 Shift 作为修饰键，请配合 Ctrl、Alt 或 Win 组合。",
+        error: `不能仅使用 Shift 作为修饰键，请配合 ${modHint} 组合。`,
       };
     }
     return {
       ok: false,
-      error: "全局快捷键必须包含至少一个修饰键（Ctrl、Alt 或 Win）。",
+      error: `全局快捷键必须包含至少一个修饰键（${modHint}）。`,
     };
   }
 
@@ -147,7 +196,7 @@ export function parseQuickSearchShortcut(
   if (isReservedShortcut(ctrl, alt, shift, win, mainKey)) {
     return {
       ok: false,
-      error: `${canonical} 是系统保留快捷键，请更换其他组合。`,
+      error: `${formatShortcutForDisplay(canonical)} 是系统保留快捷键，请更换其他组合。`,
     };
   }
 
@@ -198,6 +247,27 @@ function isReservedShortcut(
   }
   if (ctrl && shift && !alt && !win && key === "Escape") {
     return true;
+  }
+  if (isMacOS()) {
+    // Cmd+Q, Cmd+W, Cmd+H, Cmd+M, Cmd+Tab, Cmd+Space (Spotlight)
+    if (
+      win &&
+      !ctrl &&
+      !alt &&
+      !shift &&
+      (key === "Q" ||
+        key === "W" ||
+        key === "H" ||
+        key === "M" ||
+        key === "Tab" ||
+        key === "Space")
+    ) {
+      return true;
+    }
+    // Cmd+Option+Escape (Force Quit)
+    if (win && alt && !ctrl && !shift && key === "Escape") {
+      return true;
+    }
   }
   return false;
 }

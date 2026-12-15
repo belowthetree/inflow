@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>信息流需要访问您的“桌面”文件夹，以便索引和检索您主动添加的文件或监控目录。</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>信息流需要访问您的“文稿”文件夹，以便索引和检索您主动添加的文件或监控目录。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>信息流需要访问您的“下载”文件夹，以便索引和检索您主动添加的文件或监控目录。</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>信息流需要访问可移动宗卷中的文件，以便索引您主动选择的外置存储目录。</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>信息流需要访问网络宗卷中的文件，以便索引您主动选择的共享目录。</string>
+</dict>
+</plist>

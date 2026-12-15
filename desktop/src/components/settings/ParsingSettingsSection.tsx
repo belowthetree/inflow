@@ -3,14 +3,22 @@ import type { FormEvent } from "react";
 import type { ParsingSettings, ParsingStatus } from "../../bridge/types";
 import type { ParsingSettingsState } from "../../hooks/useParsingSettings";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
+import { isMacOS } from "../../lib/platform";
 import { ErrorNotice } from "../ErrorNotice";
 import { SettingsActions } from "./SettingsActions";
 import { WhisperModelSection } from "./WhisperModelSection";
 import type { WhisperModelForm } from "./useWhisperModelForm";
 
-const OCR_MODES: { value: string; label: string }[] = [
+const WINDOWS_OCR_MODES: { value: string; label: string }[] = [
   { value: "auto", label: "自动（优先 Windows OCR）" },
   { value: "windows", label: "Windows 内置 OCR" },
+  { value: "tesseract", label: "Tesseract（可选）" },
+  { value: "off", label: "关闭 OCR" },
+];
+
+const MACOS_OCR_MODES: { value: string; label: string }[] = [
+  { value: "auto", label: "自动（优先 Apple Vision OCR）" },
+  { value: "apple_vision", label: "Apple Vision 内置 OCR" },
   { value: "tesseract", label: "Tesseract（可选）" },
   { value: "off", label: "关闭 OCR" },
 ];
@@ -112,6 +120,16 @@ export function ParsingSettingsSection({
     return null;
   }
 
+  const macos = isMacOS();
+  const ocrModes = macos
+    ? draft.ocrEngine === "windows"
+      ? [
+          ...MACOS_OCR_MODES,
+          { value: "windows", label: "Windows 内置 OCR（仅 Windows 可用）" },
+        ]
+      : MACOS_OCR_MODES
+    : WINDOWS_OCR_MODES;
+
   const dirty = isParsingSettingsDirty(draft, baseline);
 
   const update = <K extends keyof ParsingSettings>(
@@ -165,7 +183,9 @@ export function ParsingSettingsSection({
           <span className="settings-badge">系统能力优先</span>
         </div>
         <p className="settings-hint">
-          Windows 10/11 自带 OCR；Tesseract 可用于额外语言或特定识别需求。
+          {macos
+            ? "macOS 14+ 自带 Apple Vision OCR；Tesseract 可用于额外语言或特定识别需求。"
+            : "Windows 10/11 自带 OCR；Tesseract 可用于额外语言或特定识别需求。"}
         </p>
         <div className="settings-grid">
           <label className="settings-field settings-field-wide">
@@ -175,24 +195,26 @@ export function ParsingSettingsSection({
               value={draft.ocrEngine}
               onChange={(event) => update("ocrEngine", event.target.value)}
             >
-              {OCR_MODES.map((mode) => (
+              {ocrModes.map((mode) => (
                 <option key={mode.value} value={mode.value}>
                   {mode.label}
                 </option>
               ))}
             </select>
           </label>
-          <label className="settings-field">
-            <span>Windows OCR 语言标签</span>
-            <input
-              aria-label="Windows OCR 语言标签"
-              placeholder="留空使用系统默认，如 zh-Hans"
-              value={draft.windowsOcrLanguage}
-              onChange={(event) =>
-                update("windowsOcrLanguage", event.target.value)
-              }
-            />
-          </label>
+          {!macos ? (
+            <label className="settings-field">
+              <span>Windows OCR 语言标签</span>
+              <input
+                aria-label="Windows OCR 语言标签"
+                placeholder="留空使用系统默认，如 zh-Hans"
+                value={draft.windowsOcrLanguage}
+                onChange={(event) =>
+                  update("windowsOcrLanguage", event.target.value)
+                }
+              />
+            </label>
+          ) : null}
           <label className="settings-field">
             <span>Tesseract 语言</span>
             <input
@@ -206,7 +228,11 @@ export function ParsingSettingsSection({
             <span>Tesseract 可执行文件（可选）</span>
             <input
               aria-label="Tesseract 可执行文件"
-              placeholder="留空使用 PATH，或填写完整 tesseract.exe 路径"
+              placeholder={
+                macos
+                  ? "留空使用 PATH（含 Homebrew），或填写完整 tesseract 路径"
+                  : "留空使用 PATH，或填写完整 tesseract.exe 路径"
+              }
               value={draft.tesseractPath}
               onChange={(event) => update("tesseractPath", event.target.value)}
             />
@@ -253,7 +279,11 @@ export function ParsingSettingsSection({
             <span>whisper-cli 命令或路径</span>
             <input
               aria-label="whisper-cli 命令或路径"
-              placeholder="留空使用 PATH，或填写 whisper-cli.exe 完整路径"
+              placeholder={
+                macos
+                  ? "留空使用内置 sidecar 或 PATH，或填写 whisper-cli 完整路径"
+                  : "留空使用 PATH，或填写 whisper-cli.exe 完整路径"
+              }
               value={draft.asrCommand}
               onChange={(event) => update("asrCommand", event.target.value)}
             />
