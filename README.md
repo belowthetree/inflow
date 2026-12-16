@@ -131,16 +131,21 @@ flowchart LR
 | `build.bat installer` | 仅构建 NSIS 与 MSI 安装包 |
 | `build.bat portable` | 不重新编译，仅使用现有 release 产物重打便携 zip |
 
-### macOS 常用命令
+### macOS 常用入口（推荐）
+
+仓库根目录的 `run.sh`（终端）与 `run.command`（Finder 双击）封装了与 Windows `run.bat` 对齐的日常开发、检查与打包流程，并自动补齐 Homebrew / Cargo / Node 版本管理器及 `/usr/sbin` 路径：
+
+| 命令 | 说明 |
+| --- | --- |
+| `./run.sh` / `./run.sh app` 或双击 `run.command` | 快速启动 Tauri 桌面（复用最新 debug 核心；源码变更或缺失时自动执行开发构建） |
+| `./run.sh dev` | 完整 Tauri 开发模式（`npm run tauri:dev`，实时监听 Rust 源码变化） |
+| `./run.sh browser` | 浏览器内存 Mock 预览（`http://127.0.0.1:1420`，浮窗 `/floating.html`，快搜 `/quick-search.html`，数据不持久化） |
+| `./run.sh check` | 运行完整门禁：`scripts/check.sh`（自动创建隔离临时钥匙串）+ 前端 `npm test` 与 `typecheck` |
+| `./run.sh build` | 暂存原生资源并执行 `npm run tauri:build`，构建 macOS `.app` 与 `.dmg`（需先准备 `libpdfium.dylib` 与静态 `whisper-cli`） |
 
 ```bash
-# 1. 运行 Rust 工作区与桌面壳全量门禁（自动创建隔离临时钥匙串并设置 INFOWORLD_KEYCHAIN_PATH）
+# 如需仅运行 Rust 门禁或单独构建 .app，也可直接执行：
 bash ./scripts/check.sh
-
-# 2. 启动桌面端开发调试
-cd desktop && npm ci && npm run tauri:dev
-
-# 3. 暂存打包资源并构建 macOS inflow.app（需先准备 libpdfium.dylib 与静态 whisper-cli）
 node scripts/prepare-tauri-bundle.mjs
 cd desktop && npm run tauri build -- --bundles app
 ```
@@ -311,6 +316,7 @@ docs/                # 模块文档、桌面跨端契约、设计方案与宣传
 scripts/             # Rust 门禁脚本（check.*）、跨平台打包准备、便携打包与海报渲染工具
 CHANGELOG.md         # 版本发布说明与自动化更新提取源
 run.bat              # Windows 统一开发入口（app / dev / browser / check / build）
+run.sh / run.command # macOS 统一开发入口（终端执行 run.sh，Finder 双击 run.command）
 build.bat            # Windows 统一打包入口（full / installer / portable）
 ```
 

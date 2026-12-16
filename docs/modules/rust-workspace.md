@@ -22,12 +22,14 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 | `rust-toolchain.toml` | `channel = "stable"`；必需组件 rustfmt、clippy |
 | `rustfmt.toml` | `edition = "2021"`、`max_width = 100`、字段初始化简写、`try` 简写 |
 | `clippy.toml` | 参数/函数长度阈值 |
-| `run.bat` | Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑 Rust 门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
+| `run.bat` | Windows Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑 Rust 门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
+| `run.sh`、`run.command` | macOS / Unix 开发入口（LF，Executable）：与 `run.bat` 同款 `app`/`dev`/`browser`/`check`/`build`/`help` 子命令；自动补齐 Homebrew/Cargo/Node 版本管理器及 `/usr/sbin` 路径，`run.command` 支持在 Finder 中直接双击启动并在失败时保留窗口 |
 | `build.bat` | 打包快捷入口（仓库根）：**纯 ASCII 启动器**，只负责选 PowerShell 并转发到 `scripts/package.ps1`，避免 cmd 解析长 UTF-8 批处理时的代码页错位 |
 | `scripts/prepare-tauri-bundle.mjs`、`scripts/prepare-tauri-bundle.ps1` | 跨平台 Tauri 前置打包脚本：`prepare-tauri-bundle.mjs` 在 Windows 转发 `.ps1`，在 macOS 编译 release `inflow` CLI（`MACOSX_DEPLOYMENT_TARGET=14.0`）、校验并暂存 `libpdfium.dylib` 与静态 Metal `whisper-cli`，并用 `file`/`lipo -archs`/`otool -D`/`otool -L` 拦截非系统路径 dylib 泄漏 |
 | `scripts/package.ps1` | 打包编排：`full`（默认）调用 `run.bat build` 产出 NSIS/MSI 后再调 `package-portable.ps1`，`installer` 只构建安装包，`portable` 只重打便携包，`help` 出用法；完成后列出产物，`NO_OPEN=1` 时不打开目录 |
 | `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`inflow.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/inflow_<version>_x64_portable.zip`；文件被占用时明确失败 |
-| `scripts/start-desktop-app.ps1` | `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
+| `scripts/start-desktop-app.ps1` | Windows `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
+| `scripts/start-desktop-app.sh` | macOS / Unix `app` 快速启动器：校验 `inflow-desktop` debug 二进制新鲜度与构建环境覆盖，基于 `netstat`/`lsof` + HTTP 页面指纹（兼容 `<title>inflow</title>` 与 `<title>信息流</title>`）检查或自管 Vite 并在退出时清理自有进程树，过期/缺失返回码 10 回退完整开发启动 |
 | `scripts/check.ps1` | Windows 门禁核心脚本：解析工具链后依次跑 fmt/clippy/test（仅 Rust，不调用 pytest） |
 | `scripts/check.cmd` | Windows 入口（绕过默认执行策略，不改系统设置） |
 | `scripts/check.sh` | macOS / Unix 门禁脚本（LF）：`rustfmt` + `clippy -D warnings` + `cargo test --workspace` + `desktop/src-tauri cargo test`，Darwin 测试前自动创建并在退出清理 `INFOWORLD_KEYCHAIN_PATH` 临时隔离钥匙串 |

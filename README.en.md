@@ -131,16 +131,21 @@ Use `run.bat` and `build.bat` at the repository root for everyday development, v
 | `build.bat installer` | Builds NSIS and MSI installers only |
 | `build.bat portable` | Repackages the portable zip from existing release artifacts without recompiling |
 
-### macOS Commands
+### macOS Entrypoint Commands (Recommended)
+
+Use `run.sh` (Terminal) and `run.command` (double-click in Finder) at the repository root for everyday development, verification, and packaging — mirroring Windows `run.bat` and automatically discovering Homebrew, Cargo, Node version managers, and `/usr/sbin`:
+
+| Command | Purpose |
+| --- | --- |
+| `./run.sh` / `./run.sh app` or double-click `run.command` | Fast-launch the Tauri desktop app (reuses a fresh debug binary; rebuilds automatically when sources change) |
+| `./run.sh dev` | Full Tauri dev mode via `npm run tauri:dev` with Rust source watching |
+| `./run.sh browser` | Browser mock preview at `http://127.0.0.1:1420` (floating tile at `/floating.html`, quick search at `/quick-search.html`, in-memory non-persistent store) |
+| `./run.sh check` | Full verification gate: `scripts/check.sh` (provisions an isolated temporary keychain) + frontend `npm test` and `typecheck` |
+| `./run.sh build` | Stages native resources and builds macOS `.app` / `.dmg` via `npm run tauri:build` (requires `libpdfium.dylib` & static `whisper-cli`) |
 
 ```bash
-# 1. Run full Rust workspace & desktop shell checks (provisions an isolated temporary keychain via INFOWORLD_KEYCHAIN_PATH)
+# Or run Rust-only checks / app-only bundling directly:
 bash ./scripts/check.sh
-
-# 2. Launch Tauri desktop dev mode
-cd desktop && npm ci && npm run tauri:dev
-
-# 3. Stage bundle assets and build inflow.app (requires libpdfium.dylib & static whisper-cli)
 node scripts/prepare-tauri-bundle.mjs
 cd desktop && npm run tauri build -- --bundles app
 ```
@@ -311,6 +316,7 @@ docs/                # Module docs, desktop IPC contract, design specs & poster 
 scripts/             # Cross-platform check scripts, bundle staging, portable packaging & poster renderer
 CHANGELOG.md         # Version history consumed by the automated release pipeline
 run.bat              # Windows unified dev entrypoint (app / dev / browser / check / build)
+run.sh / run.command # macOS unified dev entrypoint (Terminal: run.sh, Finder double-click: run.command)
 build.bat            # Windows unified packaging entrypoint (full / installer / portable)
 ```
 
