@@ -884,8 +884,19 @@ mod tests {
     #[test]
     fn dedup_batch_paths_and_summary_respect_batch_limit() {
         let mut raw = Vec::new();
-        raw.push((r"C:\Docs\A.pdf".to_owned(), "os_context_menu".to_owned()));
-        raw.push((r"c:/docs/a.pdf".to_owned(), "os_context_menu".to_owned()));
+        #[cfg(windows)]
+        {
+            raw.push((r"C:\Docs\A.pdf".to_owned(), "os_context_menu".to_owned()));
+            raw.push((r"c:/docs/a.pdf".to_owned(), "os_context_menu".to_owned()));
+        }
+        #[cfg(not(windows))]
+        {
+            raw.push(("/tmp/docs/a.pdf".to_owned(), "os_context_menu".to_owned()));
+            raw.push((
+                "  /tmp/docs/a.pdf  ".to_owned(),
+                "os_context_menu".to_owned(),
+            ));
+        }
         for i in 0..70 {
             raw.push((
                 format!(r"C:\Docs\file_{i}.txt"),

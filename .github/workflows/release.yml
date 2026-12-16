@@ -369,10 +369,9 @@ jobs:
               if [ -n "$own_id" ] && [ "$dep" = "$own_id" ]; then
                 continue
               fi
-              case "$dep" in
-                /System/Library/*|/usr/lib/*|@rpath/*|@loader_path/*|@executable_path/*) ;;
-                *) echo "$dep" ;;
-              esac
+              if [[ "$dep" != /System/Library/* && "$dep" != /usr/lib/* && "$dep" != @rpath/* && "$dep" != @loader_path/* && "$dep" != @executable_path/* ]]; then
+                echo "$dep"
+              fi
             done)"
             if [ -n "$bad_deps" ]; then
               echo "检测到禁止的绝对动态库依赖（$bin）：" >&2

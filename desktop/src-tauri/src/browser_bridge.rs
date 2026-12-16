@@ -1206,7 +1206,16 @@ mod tests {
 
     #[test]
     fn renders_separate_chromium_and_firefox_manifests_without_mutually_exclusive_keys() {
-        let cli_path = Path::new(r"\\?\C:\Program Files\InfoWorld\inflow.exe");
+        #[cfg(not(target_os = "macos"))]
+        let (cli_path, expected_path) = (
+            Path::new(r"\\?\C:\Program Files\InfoWorld\inflow.exe"),
+            r"C:\Program Files\InfoWorld\inflow.exe",
+        );
+        #[cfg(target_os = "macos")]
+        let (cli_path, expected_path) = (
+            Path::new("/Applications/InfoWorld.app/Contents/MacOS/inflow"),
+            "/Applications/InfoWorld.app/Contents/MacOS/inflow",
+        );
         let custom = "bcdefghijklmnopabcdefghijklmnopa".to_owned();
 
         let chromium_raw = render_chromium_manifest(cli_path, std::slice::from_ref(&custom))
@@ -1215,7 +1224,7 @@ mod tests {
             serde_json::from_str(&chromium_raw).expect("valid chromium json");
         assert_eq!(chromium["name"], NATIVE_HOST_NAME);
         assert_eq!(chromium["type"], "stdio");
-        assert_eq!(chromium["path"], r"C:\Program Files\InfoWorld\inflow.exe");
+        assert_eq!(chromium["path"], expected_path);
         assert!(chromium.get("allowed_extensions").is_none());
         assert_eq!(
             chromium["allowed_origins"],
