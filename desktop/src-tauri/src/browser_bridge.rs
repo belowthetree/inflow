@@ -22,9 +22,9 @@ pub(crate) const NATIVE_HOST_NAME: &str = "com.inflow.desktop";
 pub(crate) const NATIVE_HOST_DESCRIPTION: &str = "信息流桌面端本地采集桥接宿主";
 pub(crate) const BUILTIN_CHROMIUM_EXTENSION_ID: &str = "aighemglggbcphhpfhmagdcjmmlfgdkn";
 pub(crate) const FIREFOX_EXTENSION_ID: &str = "clipper@inflow.app";
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(crate) const CHROMIUM_MANIFEST_FILE: &str = "com.inflow.desktop.chromium.json";
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(crate) const FIREFOX_MANIFEST_FILE: &str = "com.inflow.desktop.firefox.json";
 pub(crate) const MAX_CUSTOM_EXTENSION_IDS: usize = 16;
 

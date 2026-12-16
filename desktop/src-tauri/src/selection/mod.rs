@@ -14,7 +14,9 @@ use self::macos as platform;
 use self::windows as platform;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use inflow_core::IwError;
@@ -36,6 +38,7 @@ use self::rules::PendingSelectionStore;
 pub(crate) const EVENT_SELECTION_SETTINGS_CHANGED: &str = "selection-capture:settings-changed";
 
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_RECT_LEFT: AtomicI32 = AtomicI32::new(0);
 static OVERLAY_RECT_TOP: AtomicI32 = AtomicI32::new(0);
@@ -74,10 +77,12 @@ pub(crate) fn point_in_selection_overlay_pt(x_pt: f64, y_pt: f64) -> bool {
         && y_pt < f64::from(bottom)
 }
 
+#[cfg(windows)]
 pub(crate) fn set_selection_overlay_hwnd(hwnd: isize) {
     OVERLAY_HWND.store(hwnd, Ordering::Release);
 }
 
+#[cfg(windows)]
 pub(crate) fn selection_overlay_hwnd() -> isize {
     OVERLAY_HWND.load(Ordering::Acquire)
 }

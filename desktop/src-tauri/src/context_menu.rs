@@ -18,8 +18,11 @@ pub(crate) const CONFIG_VERSION: u32 = 1;
 pub(crate) const CONFIG_FILE_NAME: &str = "context-menu.json";
 pub(crate) const DISABLE_CONTEXT_MENU_ENV: &str = "INFOWORLD_DISABLE_CONTEXT_MENU";
 pub(crate) const MENU_LABEL: &str = "添加到信息流";
+#[cfg(any(windows, test))]
 pub(crate) const KEY_FILES: &str = r"Software\Classes\*\shell\InfoWorldAdd";
+#[cfg(any(windows, test))]
 pub(crate) const KEY_DIRECTORY: &str = r"Software\Classes\Directory\shell\InfoWorldAdd";
+#[cfg(any(windows, test))]
 pub(crate) const KEY_BACKGROUND: &str = r"Software\Classes\Directory\Background\shell\InfoWorldAdd";
 
 /// Formats the Windows `Icon` registry value for the shell verb.

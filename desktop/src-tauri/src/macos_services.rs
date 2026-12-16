@@ -296,7 +296,7 @@ mod imp {
         Text(String),
     }
 
-    struct ServicesIvars {
+    pub(super) struct ServicesIvars {
         dispatch: Arc<dyn Fn(ServicePayload) + Send + Sync>,
     }
 

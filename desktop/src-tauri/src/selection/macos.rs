@@ -939,16 +939,14 @@ mod imp {
         }
 
         let deadline = Instant::now() + Duration::from_millis(FALLBACK_MODIFIER_WAIT_MS);
-        let mut latest_ibeam = initial_ibeam;
         while Instant::now() < deadline && !shutting_down.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(15));
             let (mods, buttons, ibeam) = current_input_state_on_main(run_main, shutting_down)?;
-            latest_ibeam = ibeam;
             if buttons != 0 {
                 return None;
             }
             if !mods.any_held() {
-                return Some((mods, latest_ibeam));
+                return Some((mods, ibeam));
             }
             if !from_hotkey && !mods.only_selection_modifiers_held() {
                 return None;
