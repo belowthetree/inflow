@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-16
+
+### 修复
+- 图片采集与存储去重：`find_active_managed_image_by_sha256` 新增 `security_level` 条件阻断 `normal`/`private` 跨安全级别去重；内存图片改按 `SourceKind::File` 分类保留 `"图片"` 类别，先算 SHA-256 并在写事务内复查去重、保留合法 Unicode 文件名，共用 `captured_image_decode_limits()` 分辨率/像素限制；`webpage.rs` 每跳绑定 `resolve_to_addrs` 解析 IP 防止 DNS 重绑定。
+- 回环 IPC 与 `native-host` 协调：`ingress` 将并发上限升至 128、加入 2s 读头超时与 `shutdown` 句柄等待、拆分 `IngressSendOutcome`、原子创建端点文件及加固 Unix `StartupLock`；`inflow native-host` 改为 `Ping` 先行探活、图像 URL 超时升至 65s、离线打开前持 `StartupLock` 二次 `Ping`，并在 `Ping` 确认在线或遇传输错误后禁止静默双写。
+- 非激活采集浮窗与系统集成：Windows / macOS 统一多屏工作区解析，锁同步几何状态、`set_capture_overlay_hover` 携带 `seq` 防过期、前端槽位绑定 `key` 与 `onMouseDown` `preventDefault()`；macOS 采用保留 `TaoWindow` 的 Option A 方案（`focusable: false` + `acceptFirstMouse: true` + `active_source_pid` 焦点归还）。Windows 新增 `%V\.` 目录背景占位、20s 启动锁并发退避转发、关闭静默排空与 WiX `uninstall-cleanup.wxs` 清理 8 处用户集成子键（`Run\InfoWorld` 补充由 `hooks.nsh` 清理）；`browser_bridge` 补齐 Chromium macOS 清单路径与 `.app` 扩展副本复制。
+- 全局划词、macOS Services 与浏览器剪藏扩展：扩展 29 项终端黑名单、补强 Windows DPI / UIA PID / strict `Edit` UTF-16 代理对 / 剪贴板序列号及非合成格式防护，macOS 端补强 `autoreleasepool`、客户区/光标 TIFF 校验、多条目 `NSPasteboardItem` 恢复及浮窗矩形防穿透，`macos_services` 改 Finder 快速操作为 `nohup ... &` 并支持 `filePathURL()` / `NSFilenamesPboardType`；浏览器扩展增加 DNR 临时 `Referer`、流式有界抓取、`createPortClient` 超时、SVG `viewBox` 尺寸归一化、Firefox CSP、全入口 `isHttpUrl` 校验与 Offscreen 30s 空闲清理。
+
+### 变更
+- 更新与发行包打包：`inflow-updater` 便携更新替换/回滚纳入 `browser-clipper` 目录，`scripts/package-portable.ps1` 改用 `Compress-Archive -LiteralPath`，`scripts/prepare-tauri-bundle.mjs` 支持 `--target` 传参，发布流水线分别输出 `inflow-browser-clipper-<version>-chromium.zip` 与 `-firefox.zip`。
+
 ## [0.1.9] - 2026-12-16
 
 ### 新增

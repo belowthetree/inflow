@@ -1,6 +1,6 @@
 [package]
 name = "inflow-desktop"
-version = "0.1.9"
+version = "0.1.10"
 description = "inflow desktop shell"
 authors = ["inflow"]
 edition = "2021"

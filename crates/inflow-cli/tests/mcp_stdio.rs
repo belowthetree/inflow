@@ -382,7 +382,7 @@ fn initialize_reports_protocol_capabilities_and_trust_boundary() {
     assert_eq!(result["protocolVersion"], "2025-11-25");
     assert!(result["capabilities"]["tools"].is_object());
     assert_eq!(result["serverInfo"]["name"], "inflow");
-    assert_eq!(result["serverInfo"]["version"], "0.1.9");
+    assert_eq!(result["serverInfo"]["version"], "0.1.10");
     assert!(
         result["instructions"]
             .as_str()

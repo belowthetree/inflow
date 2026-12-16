@@ -977,7 +977,7 @@ mod tests {
 
         let mut server = IngressServer::bind(dir.path(), move |req, bin| match req {
             IngressRequest::Ping => IngressResponse::Pong {
-                version: "0.1.9".to_owned(),
+                version: "0.1.10".to_owned(),
                 protocol_version: INGRESS_PROTOCOL_VERSION,
                 pid: 42,
             },
