@@ -397,6 +397,13 @@ mod windows {
     use inflow_storage::platform::default_dir_acl;
     use inflow_storage::platform::win::current_user_sid;
 
+    fn sddl_mentions_user(sddl: &str, user_sid: &str) -> bool {
+        sddl.contains(user_sid)
+            || (user_sid.starts_with("S-1-5-21-")
+                && user_sid.ends_with("-500")
+                && sddl.contains(";LA)"))
+    }
+
     fn broad_groups(sddl: &str) {
         for broad in [
             "WD",
@@ -472,7 +479,10 @@ mod windows {
             .expect("the data directory ACL must be readable");
         assert!(sddl.starts_with("D:P"), "protected DACL expected: {sddl}");
         assert!(sddl.contains("SY"), "SYSTEM must keep access: {sddl}");
-        assert!(sddl.contains(&user_sid), "missing {user_sid}: {sddl}");
+        assert!(
+            sddl_mentions_user(&sddl, &user_sid),
+            "missing {user_sid}: {sddl}"
+        );
         broad_groups(&sddl);
 
         for directory in [paths.objects(), paths.tmp(), paths.models()] {
@@ -481,7 +491,10 @@ mod windows {
                 .expect("query")
                 .expect("readable");
             assert!(sddl.contains("SY"), "{sddl}");
-            assert!(sddl.contains(&user_sid), "{sddl}");
+            assert!(
+                sddl_mentions_user(&sddl, &user_sid),
+                "missing {user_sid}: {sddl}"
+            );
             broad_groups(&sddl);
         }
 
@@ -493,7 +506,10 @@ mod windows {
             .expect("query")
             .expect("the file ACL must be readable");
         assert!(sddl.contains("SY"), "{sddl}");
-        assert!(sddl.contains(&user_sid), "{sddl}");
+        assert!(
+            sddl_mentions_user(&sddl, &user_sid),
+            "missing {user_sid}: {sddl}"
+        );
         broad_groups(&sddl);
     }
 

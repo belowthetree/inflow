@@ -62,10 +62,10 @@ pub(crate) fn point_in_selection_overlay_pt(x_pt: f64, y_pt: f64) -> bool {
     if !is_selection_overlay_visible() {
         return false;
     }
-    let right = OVERLAY_RECT_RIGHT.load(Ordering::Acquire);
+    let bottom = OVERLAY_RECT_BOTTOM.load(Ordering::Acquire);
     let left = OVERLAY_RECT_LEFT.load(Ordering::Relaxed);
     let top = OVERLAY_RECT_TOP.load(Ordering::Relaxed);
-    let bottom = OVERLAY_RECT_BOTTOM.load(Ordering::Relaxed);
+    let right = OVERLAY_RECT_RIGHT.load(Ordering::Relaxed);
     right > left
         && bottom > top
         && x_pt >= f64::from(left)

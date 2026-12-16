@@ -26,10 +26,18 @@ const BROAD_GROUPS: &[&str] = &[
 ];
 
 #[cfg(windows)]
+fn sddl_mentions_user(sddl: &str, user_sid: &str) -> bool {
+    sddl.contains(user_sid)
+        || (user_sid.starts_with("S-1-5-21-")
+            && user_sid.ends_with("-500")
+            && sddl.contains(";LA)"))
+}
+
+#[cfg(windows)]
 fn assert_private(sddl: &str, user_sid: &str) {
     assert!(sddl.contains("SY"), "SYSTEM must keep access: {sddl}");
     assert!(
-        sddl.contains(user_sid),
+        sddl_mentions_user(sddl, user_sid),
         "missing current user {user_sid}: {sddl}"
     );
     for broad in BROAD_GROUPS {
@@ -250,6 +258,19 @@ mod windows {
             acl.current_sddl(&temp.join("missing")).expect("query"),
             None
         );
+    }
+
+    #[test]
+    fn sddl_mentions_user_accepts_la_alias_only_for_rid_500() {
+        let sddl = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;LA)";
+        assert!(sddl_mentions_user(
+            sddl,
+            "S-1-5-21-305700462-3032579219-2959144209-500"
+        ));
+        assert!(!sddl_mentions_user(
+            sddl,
+            "S-1-5-21-305700462-3032579219-2959144209-1001"
+        ));
     }
 }
 

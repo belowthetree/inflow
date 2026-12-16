@@ -23,7 +23,7 @@ mod imp {
         NSScreen, NSWorkspace, NSWorkspaceApplicationKey,
         NSWorkspaceDidActivateApplicationNotification,
     };
-    use objc2_foundation::{NSArray, NSData, NSNotification, NSString};
+    use objc2_foundation::{NSArray, NSData, NSNotification, NSString, NSURL};
 
     use super::super::config::SelectionTriggerMode;
     use super::super::rules::{
@@ -167,8 +167,6 @@ mod imp {
     pub(crate) fn is_accessibility_granted() -> bool {
         unsafe { AXIsProcessTrusted() != 0 }
     }
-
-    use objc2_foundation::NSURL;
 
     pub(crate) fn open_accessibility_settings() -> Result<(), IwError> {
         let url_str = NSString::from_str(ACCESSIBILITY_SETTINGS_URL);
@@ -1208,8 +1206,6 @@ mod imp {
     pub(crate) fn is_accessibility_granted() -> bool {
         false
     }
-
-    use objc2_foundation::NSURL;
 
     pub(crate) fn open_accessibility_settings() -> Result<(), IwError> {
         Err(IwError::unsupported_operation(

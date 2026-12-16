@@ -173,6 +173,7 @@ pub(crate) fn resolve_native_host_binary(
 
     let search_root = exe_dir.or(resource_dir)?;
     for ancestor in search_root.ancestors().take(6) {
+        #[cfg_attr(not(any(windows, test)), allow(unused_mut))]
         let mut candidates = vec![
             ancestor.join("target").join("debug").join(CLI_BINARY_NAME),
             ancestor

@@ -125,6 +125,13 @@ mod windows {
         SecretFile::new(file_path(temp))
     }
 
+    fn sddl_mentions_user(sddl: &str, user_sid: &str) -> bool {
+        sddl.contains(user_sid)
+            || (user_sid.starts_with("S-1-5-21-")
+                && user_sid.ends_with("-500")
+                && sddl.contains(";LA)"))
+    }
+
     fn broad_groups(sddl: &str) {
         for broad in [
             "WD",
@@ -443,7 +450,10 @@ mod windows {
         assert!(sddl.starts_with("D:P"), "protected DACL expected: {sddl}");
         assert!(sddl.contains("SY"), "SYSTEM must keep access: {sddl}");
         let user_sid = current_user_sid().expect("current user SID");
-        assert!(sddl.contains(&user_sid), "missing {user_sid}: {sddl}");
+        assert!(
+            sddl_mentions_user(&sddl, &user_sid),
+            "missing {user_sid}: {sddl}"
+        );
         assert!(
             !sddl.contains("OICI"),
             "a secret file must not pass entries on: {sddl}"
