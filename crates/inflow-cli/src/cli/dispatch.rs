@@ -147,6 +147,14 @@ where
             }
         };
     }
+    if let Command::NativeHost(_) = &cli.command {
+        return crate::cli::native_host::run_session(
+            stdin,
+            out,
+            cli.data_dir.as_deref(),
+            crate::cli::native_host::DEFAULT_IDLE_TIMEOUT,
+        );
+    }
     let core = match IwCore::open(cli.data_dir.as_deref()) {
         Ok(core) => core,
         Err(error) => return report_error(&error, operation, cli.json, err),
@@ -244,6 +252,9 @@ pub(super) fn dispatch(
         // arm would be an internal wiring bug, never a user-facing path.
         Command::Mcp(McpCommand::Serve(_)) => Err(IwError::internal(
             "MCP stdio must be served before the core opens",
+        )),
+        Command::NativeHost(_) => Err(IwError::internal(
+            "Native Messaging host must be served before the core opens",
         )),
     }
 }

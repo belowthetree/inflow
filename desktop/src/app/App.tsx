@@ -4,6 +4,7 @@ import { describeError } from "../bridge/DesktopBridge";
 import type {
   CaptureSecretInput,
   CaptureTextInput,
+  ExternalCaptureNotice,
   HybridSearchHit,
   LibraryItem,
   QuickSearchHandoff,
@@ -39,7 +40,10 @@ import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import { buildCaptureErrorNotice } from "../lib/captureFeedback";
 import { hasSeenOnboarding, markOnboardingSeen } from "../lib/onboarding";
-import { subscribeCrossWindowSync } from "../lib/quickSearchSync";
+import {
+  notifyLibraryMutatedAcrossWindows,
+  subscribeCrossWindowSync,
+} from "../lib/quickSearchSync";
 import { useTheme } from "../lib/theme";
 
 interface AppProps {
@@ -221,6 +225,8 @@ export function App({ bridge }: AppProps) {
   workspaceApplyHandoffRef.current = workspace.applyHandoff;
   const workspaceRefreshRef = useRef(workspace.refreshCurrentSearch);
   workspaceRefreshRef.current = workspace.refreshCurrentSearch;
+  const showCaptureToastRef = useRef(captureToast.showToast);
+  showCaptureToastRef.current = captureToast.showToast;
 
   useEffect(() => {
     return subscribeCrossWindowSync({
@@ -235,17 +241,17 @@ export function App({ bridge }: AppProps) {
     });
   }, []);
 
-  // 接收快速搜索浮窗的显式「在主窗口打开」上下文移交。
+  // 接收快速搜索浮窗移交及桌面外部采集（单实例 / 托盘后台入库）同步事件。
   useEffect(() => {
     if (bridge.info.runtime !== "tauri") {
       return;
     }
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const unlisteners: Array<() => void> = [];
     void import("@tauri-apps/api/event")
       .then(async ({ listen }) => {
         if (disposed) return;
-        const stop = await listen<QuickSearchHandoff>(
+        const stopHandoff = await listen<QuickSearchHandoff>(
           "quick-search:handoff",
           (event) => {
             if (disposed || !event.payload) return;
@@ -254,17 +260,57 @@ export function App({ bridge }: AppProps) {
           },
         );
         if (disposed) {
-          stop();
-        } else {
-          unlisten = stop;
+          stopHandoff();
+          return;
         }
+        unlisteners.push(stopHandoff);
+
+        const stopMutated = await listen<unknown>("library:mutated", () => {
+          if (disposed) return;
+          libraryRefreshRef.current();
+          collectionsRefreshRef.current();
+          workspaceRefreshRef.current();
+          notifyLibraryMutatedAcrossWindows();
+        });
+        if (disposed) {
+          stopMutated();
+          return;
+        }
+        unlisteners.push(stopMutated);
+
+        const stopNotice = await listen<ExternalCaptureNotice>(
+          "external-capture:notice",
+          (event) => {
+            const payload = event.payload;
+            if (disposed || !payload) return;
+            const tone =
+              payload.tone === "success" ||
+              payload.tone === "error" ||
+              payload.tone === "info"
+                ? payload.tone
+                : "info";
+            showCaptureToastRef.current({
+              tone,
+              title: payload.title,
+              message: payload.message,
+              itemId: payload.itemId ?? undefined,
+            });
+          },
+        );
+        if (disposed) {
+          stopNotice();
+          return;
+        }
+        unlisteners.push(stopNotice);
       })
       .catch(() => {
         // 非 Tauri 运行时忽略。
       });
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const stop of unlisteners) {
+        stop();
+      }
     };
   }, [bridge.info.runtime]);
 

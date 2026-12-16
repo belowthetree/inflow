@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use inflow_core::IwError;
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime};
 
 use crate::hotkey::{
-    load_config, save_config, HotkeyService, ParsedShortcut, QuickSearchConfig, CONFIG_FILE_NAME,
-    DEFAULT_SHORTCUT,
+    load_config, save_config, HotkeyService, HotkeySlot, ParsedShortcut, QuickSearchConfig,
+    CONFIG_FILE_NAME, DEFAULT_SHORTCUT,
 };
 
 pub(crate) const QUICK_SEARCH_WINDOW_LABEL: &str = "quick-search";
@@ -175,7 +175,7 @@ struct ManagerState {
 pub struct QuickSearchManager {
     config_path: Option<PathBuf>,
     state: Mutex<ManagerState>,
-    hotkey: Mutex<Option<HotkeyService>>,
+    hotkey: Mutex<Option<Arc<HotkeyService>>>,
     show_seq: AtomicU64,
     blur_hide_suspend_count: AtomicUsize,
 }
@@ -204,7 +204,11 @@ impl QuickSearchManager {
     /// A hotkey registration conflict (e.g. another launcher occupies
     /// `Alt+Space`) never aborts app startup: it records `registered=false` and
     /// surfaces the conflict message in Settings so the user can rebind.
-    pub fn start<R: Runtime>(app: &AppHandle<R>) -> Self {
+    pub fn start<R: Runtime>(
+        app: &AppHandle<R>,
+        hotkey: Option<Arc<HotkeyService>>,
+        spawn_error: Option<String>,
+    ) -> Self {
         let config_path = app
             .path()
             .app_config_dir()
@@ -218,28 +222,15 @@ impl QuickSearchManager {
             None
         };
 
-        let app_for_main = app.clone();
-        let run_main = move |task: Box<dyn FnOnce() + Send>| -> Result<(), String> {
-            app_for_main
-                .run_on_main_thread(task)
-                .map_err(|error| error.to_string())
+        let (registered, conflict_message) = match hotkey.as_ref() {
+            Some(service) => {
+                match service.rebind(HotkeySlot::QuickSearch, initial_target.clone()) {
+                    Ok(()) => (initial_target.is_some(), None),
+                    Err(conflict) => (false, Some(conflict)),
+                }
+            }
+            None => (false, spawn_error),
         };
-
-        let app_handle = app.clone();
-        let (service, registered, conflict_message) =
-            match HotkeyService::spawn(initial_target.clone(), run_main, move || {
-                let handle = app_handle.clone();
-                let handle_for_main = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    if let Some(manager) = handle_for_main.try_state::<QuickSearchManager>() {
-                        manager.toggle(&handle_for_main);
-                    }
-                });
-            }) {
-                Ok((svc, Ok(()))) => (Some(svc), initial_target.is_some(), None),
-                Ok((svc, Err(conflict))) => (Some(svc), false, Some(conflict)),
-                Err(error) => (None, false, Some(error)),
-            };
 
         if let Some(window) = app.get_webview_window(QUICK_SEARCH_WINDOW_LABEL) {
             configure_macos_overlay_window(&window);
@@ -254,7 +245,7 @@ impl QuickSearchManager {
                 anchor: None,
                 last_shown_at: None,
             }),
-            hotkey: Mutex::new(service),
+            hotkey: Mutex::new(hotkey),
             show_seq: AtomicU64::new(0),
             blur_hide_suspend_count: AtomicUsize::new(0),
         }
@@ -327,7 +318,7 @@ impl QuickSearchManager {
         let rebind_result = {
             let guard = self.hotkey.lock().unwrap_or_else(|e| e.into_inner());
             match guard.as_ref() {
-                Some(service) => service.rebind(target),
+                Some(service) => service.rebind(HotkeySlot::QuickSearch, target),
                 None => Err("全局快捷键服务未初始化。".to_owned()),
             }
         };
@@ -508,12 +499,10 @@ impl QuickSearchManager {
         Ok(())
     }
 
-    /// Unregister the OS hotkey and join the hotkey listener thread on app exit.
+    /// Release the hotkey reference; the shared `HotkeyService` is shut down on exit.
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.hotkey.lock() {
-            if let Some(mut service) = guard.take() {
-                service.shutdown();
-            }
+            guard.take();
         }
     }
 }
@@ -544,7 +533,7 @@ fn set_window_anchor_position<R: Runtime>(
     }
 }
 
-fn resolve_active_monitor<R: Runtime>(
+pub(crate) fn resolve_active_monitor<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
 ) -> (WorkArea, f64) {

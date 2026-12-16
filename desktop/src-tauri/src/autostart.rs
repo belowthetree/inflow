@@ -67,38 +67,59 @@ pub struct AutostartSettingsInput {
     pub enabled: bool,
 }
 
-/// Formats the executable path as a quoted Windows startup launch string
-/// carrying `--autostart` so login launches stay silent in tray + floating ball.
+/// Strips Windows verbatim path prefixes (`\\?\UNC\` and `\\?\`) from an executable path.
 #[cfg(any(not(target_os = "macos"), test))]
-pub(crate) fn format_launch_command(exe_path: &Path) -> String {
+pub(crate) fn clean_exe_path(exe_path: &Path) -> String {
     let raw = exe_path.to_string_lossy();
-    let clean = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
         stripped.to_owned()
     } else {
         raw.into_owned()
-    };
+    }
+}
+
+/// Formats the executable path as a quoted Windows startup launch string
+/// carrying `--autostart` so login launches stay silent in tray + floating ball.
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn format_launch_command(exe_path: &Path) -> String {
+    let clean = clean_exe_path(exe_path);
     format!("\"{clean}\" {AUTOSTART_ARG}")
+}
+
+/// Validates that a macOS bundle/executable path is installed outside DMG
+/// mounts and Gatekeeper AppTranslocation sandboxes before registering OS
+/// integration entries.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn validate_macos_bundle_exe(
+    exe_path: &Path,
+    action_label: &str,
+) -> Result<String, String> {
+    let raw = exe_path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('/') {
+        return Err(format!(
+            "无法定位应用可执行文件路径，暂无法{action_label}。"
+        ));
+    }
+    if trimmed.starts_with("/Volumes/") || trimmed.contains("/AppTranslocation/") {
+        return Err(format!(
+            "请先将应用拖入“应用程序”文件夹后再{action_label}。"
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Validates that a macOS executable path is installed outside DMG mounts and
 /// Gatekeeper AppTranslocation sandboxes before writing a LaunchAgent entry.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn validate_macos_autostart_exe(exe_path: &Path) -> Result<String, String> {
-    let raw = exe_path.to_string_lossy();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.starts_with('/') {
-        return Err("无法定位应用可执行文件路径，暂无法开启开机启动。".to_owned());
-    }
-    if trimmed.starts_with("/Volumes/") || trimmed.contains("/AppTranslocation/") {
-        return Err("请先将应用拖入“应用程序”文件夹后再开启开机启动。".to_owned());
-    }
-    Ok(trimmed.to_owned())
+    validate_macos_bundle_exe(exe_path, "开启开机启动")
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn escape_xml_text(raw: &str) -> String {
+pub(crate) fn escape_xml_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -151,6 +172,7 @@ where
 }
 
 /// Returns `true` when the current process was launched via the `--autostart` flag.
+#[allow(dead_code)]
 pub(crate) fn is_autostart_launch() -> bool {
     is_autostart_args(std::env::args().skip(1))
 }

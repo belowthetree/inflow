@@ -39,20 +39,22 @@ pub struct ParserRegistry {
     max_input_bytes: usize,
     max_media_input_bytes: usize,
     max_model_input_bytes: usize,
+    max_image_input_bytes: usize,
     max_text_chars: usize,
     parsers: Vec<Entry>,
     positions: HashMap<String, usize>,
 }
 
 impl ParserRegistry {
-    /// A registry with the domain defaults: 5 MiB documents, 200 MiB media,
-    /// 200 MiB 3D models and 1,000,000 canonical-text characters.
+    /// A registry with the domain defaults: 5 MiB documents, 20 MiB images,
+    /// 200 MiB media, 200 MiB 3D models and 1,000,000 canonical-text characters.
     #[must_use]
     pub fn new() -> Self {
         Self {
             max_input_bytes: limits::MAX_INPUT_BYTES,
             max_media_input_bytes: limits::MAX_MEDIA_INPUT_BYTES,
             max_model_input_bytes: limits::MAX_MODEL_INPUT_BYTES,
+            max_image_input_bytes: limits::MAX_IMAGE_INPUT_BYTES,
             max_text_chars: limits::MAX_TEXT_CHARS,
             parsers: Vec::new(),
             positions: HashMap::new(),
@@ -73,6 +75,7 @@ impl ParserRegistry {
             max_input_bytes: positive(max_input_bytes, "max_input_bytes")?,
             max_media_input_bytes: positive(max_media_input_bytes, "max_media_input_bytes")?,
             max_model_input_bytes: limits::MAX_MODEL_INPUT_BYTES,
+            max_image_input_bytes: limits::MAX_IMAGE_INPUT_BYTES,
             max_text_chars: positive(max_text_chars, "max_text_chars")?,
             parsers: Vec::new(),
             positions: HashMap::new(),
@@ -82,6 +85,12 @@ impl ParserRegistry {
     /// Override the 3D model input byte limit.
     pub fn with_max_model_input_bytes(mut self, max_model_input_bytes: usize) -> Result<Self> {
         self.max_model_input_bytes = positive(max_model_input_bytes, "max_model_input_bytes")?;
+        Ok(self)
+    }
+
+    /// Override the raster image input byte limit.
+    pub fn with_max_image_input_bytes(mut self, max_image_input_bytes: usize) -> Result<Self> {
+        self.max_image_input_bytes = positive(max_image_input_bytes, "max_image_input_bytes")?;
         Ok(self)
     }
 
@@ -101,6 +110,12 @@ impl ParserRegistry {
     #[must_use]
     pub fn max_model_input_bytes(&self) -> usize {
         self.max_model_input_bytes
+    }
+
+    /// The raster image input byte limit.
+    #[must_use]
+    pub fn max_image_input_bytes(&self) -> usize {
+        self.max_image_input_bytes
     }
 
     /// The canonical-text character limit.
@@ -289,6 +304,8 @@ impl ParserRegistry {
             self.max_media_input_bytes
         } else if input.is_model_3d() {
             self.max_model_input_bytes
+        } else if input.is_image() {
+            self.max_image_input_bytes
         } else {
             self.max_input_bytes
         };
@@ -454,6 +471,40 @@ mod tests {
         })
     }
 
+    struct StubParser {
+        id: &'static str,
+        version: &'static str,
+        capabilities: ParserCapabilities,
+    }
+
+    impl Parser for StubParser {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn version(&self) -> &str {
+            self.version
+        }
+
+        fn capabilities(&self) -> &ParserCapabilities {
+            &self.capabilities
+        }
+
+        fn parse(&self, _input: &ParseInput) -> Result<ParsedDocument> {
+            ParsedDocument::new("ok", self.id, self.version)
+        }
+    }
+
+    fn stub_ok(id: &'static str, extension: &str) -> Arc<dyn Parser> {
+        Arc::new(StubParser {
+            id,
+            version: "1",
+            capabilities: ParserCapabilities::new(1)
+                .with_extensions([extension])
+                .expect("static capabilities"),
+        })
+    }
+
     fn input(data: &[u8], mime: &str, name: &str) -> ParseInput {
         ParseInput::new(ITEM, data.to_vec(), mime, name).expect("valid input")
     }
@@ -598,5 +649,56 @@ mod tests {
             .expect_err("media too large");
         assert_eq!(error.code(), ErrorCode::InputTooLarge);
         assert_eq!(error.details()["max_input_bytes"], 1024);
+    }
+
+    #[test]
+    fn image_inputs_use_the_20_mib_budget_while_documents_keep_5_mib() {
+        let mut registry = ParserRegistry::new();
+        assert_eq!(
+            registry.max_image_input_bytes(),
+            limits::MAX_IMAGE_INPUT_BYTES
+        );
+        registry
+            .register(stub_ok("a.image", ".png"))
+            .expect("register image");
+        registry
+            .register(stub_ok("a.svg", ".svg"))
+            .expect("register svg");
+        registry
+            .register(stub_ok("a.text", ".txt"))
+            .expect("register text");
+
+        let six_mib = vec![0u8; 6 * 1024 * 1024];
+        assert!(registry
+            .parse(&input(&six_mib, "image/png", "photo.png"))
+            .is_ok());
+
+        let svg_err = registry
+            .parse(&input(&six_mib, "image/svg+xml", "icon.svg"))
+            .expect_err("6 MiB SVG must keep the 5 MiB document budget");
+        assert_eq!(svg_err.code(), ErrorCode::InputTooLarge);
+        assert_eq!(
+            svg_err.details()["max_input_bytes"],
+            limits::MAX_INPUT_BYTES
+        );
+
+        let doc_err = registry
+            .parse(&input(&six_mib, "text/plain", "note.txt"))
+            .expect_err("6 MiB text exceeds 5 MiB limit");
+        assert_eq!(doc_err.code(), ErrorCode::InputTooLarge);
+        assert_eq!(
+            doc_err.details()["max_input_bytes"],
+            limits::MAX_INPUT_BYTES
+        );
+
+        let twenty_one_mib = vec![0u8; 21 * 1024 * 1024];
+        let img_err = registry
+            .parse(&input(&twenty_one_mib, "image/png", "huge.png"))
+            .expect_err("21 MiB image exceeds 20 MiB limit");
+        assert_eq!(img_err.code(), ErrorCode::InputTooLarge);
+        assert_eq!(
+            img_err.details()["max_input_bytes"],
+            limits::MAX_IMAGE_INPUT_BYTES
+        );
     }
 }

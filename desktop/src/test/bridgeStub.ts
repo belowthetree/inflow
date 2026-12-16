@@ -9,11 +9,15 @@ import type {
   EmbeddingRebuildProgress,
   EmbeddingVectorStatus,
   MemorySettingsView,
+  SelectionCaptureSettings,
+  SelectionTriggerMode,
 } from "../bridge/types";
 import {
   DEFAULT_MODEL_SETTINGS,
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
+  DEFAULT_SELECTION_EXCLUDED_APPS,
+  DEFAULT_SELECTION_HOTKEY,
   DEFAULT_UPDATE_SETTINGS,
   DEFAULT_WATCH_RUNTIME_STATUS,
   DEFAULT_WATCH_SETTINGS,
@@ -705,6 +709,15 @@ export function createBridgeStub(
       .fn<DesktopBridge["openItemUrl"]>()
       .mockResolvedValue(undefined),
     openMainWindow: vi.fn<DesktopBridge["openMainWindow"]>(),
+    dismissCaptureOverlay: vi
+      .fn<DesktopBridge["dismissCaptureOverlay"]>()
+      .mockResolvedValue(undefined),
+    setCaptureOverlayHover: vi
+      .fn<DesktopBridge["setCaptureOverlayHover"]>()
+      .mockResolvedValue(undefined),
+    openCapturedItemInMain: vi
+      .fn<DesktopBridge["openCapturedItemInMain"]>()
+      .mockResolvedValue(undefined),
     hideQuickSearch: vi
       .fn<DesktopBridge["hideQuickSearch"]>()
       .mockResolvedValue(undefined),
@@ -750,6 +763,195 @@ export function createBridgeStub(
         supported: true,
         errorMessage: null,
       })),
+    getContextMenuSettings: vi
+      .fn<DesktopBridge["getContextMenuSettings"]>()
+      .mockResolvedValue({
+        enabled: true,
+        includeBackground: true,
+        registered: true,
+        backgroundRegistered: true,
+        supported: true,
+        skippedInDev: false,
+        errorMessage: null,
+      }),
+    updateContextMenuSettings: (() => {
+      let current = {
+        enabled: true,
+        includeBackground: true,
+      };
+      return vi
+        .fn<DesktopBridge["updateContextMenuSettings"]>()
+        .mockImplementation(async (input) => {
+          const nextEnabled = input.enabled ?? current.enabled;
+          const nextIncludeBackground =
+            input.includeBackground ?? current.includeBackground;
+          current = {
+            enabled: nextEnabled,
+            includeBackground: nextIncludeBackground,
+          };
+          return {
+            enabled: nextEnabled,
+            includeBackground: nextIncludeBackground,
+            registered: nextEnabled,
+            backgroundRegistered: nextEnabled && nextIncludeBackground,
+            supported: true,
+            skippedInDev: false,
+            errorMessage: null,
+          };
+        });
+    })(),
+    getBrowserBridgeSettings: vi
+      .fn<DesktopBridge["getBrowserBridgeSettings"]>()
+      .mockResolvedValue({
+        enabled: true,
+        registered: true,
+        supported: true,
+        cliAvailable: true,
+        extensionDirAvailable: true,
+        builtinExtensionId: "aighemglggbcphhpfhmagdcjmmlfgdkn",
+        customExtensionIds: [],
+        skippedInDev: false,
+        errorMessage: null,
+      }),
+    updateBrowserBridgeSettings: (() => {
+      let current = {
+        enabled: true,
+        customExtensionIds: [] as string[],
+      };
+      return vi
+        .fn<DesktopBridge["updateBrowserBridgeSettings"]>()
+        .mockImplementation(async (input) => {
+          const nextEnabled = input.enabled ?? current.enabled;
+          const nextCustomIds =
+            input.customExtensionIds !== undefined
+              ? [...input.customExtensionIds]
+              : current.customExtensionIds;
+          current = {
+            enabled: nextEnabled,
+            customExtensionIds: nextCustomIds,
+          };
+          return {
+            enabled: nextEnabled,
+            registered: nextEnabled,
+            supported: true,
+            cliAvailable: true,
+            extensionDirAvailable: true,
+            builtinExtensionId: "aighemglggbcphhpfhmagdcjmmlfgdkn",
+            customExtensionIds: [...nextCustomIds],
+            skippedInDev: false,
+            errorMessage: null,
+          };
+        });
+    })(),
+    openBrowserExtensionFolder: vi
+      .fn<DesktopBridge["openBrowserExtensionFolder"]>()
+      .mockResolvedValue(undefined),
+    confirmSelectionCapture: vi
+      .fn<DesktopBridge["confirmSelectionCapture"]>()
+      .mockImplementation(async (_token, cloudPolicy) => ({
+        item: {
+          id: "item-sel-1",
+          title: "划词摘录",
+          primaryType: "note",
+          content: "划词摘录",
+          tags: [],
+          source: { kind: "text", label: "划词添加" },
+          securityLevel: "normal",
+          cloudPolicy: cloudPolicy ?? "cloud_allowed",
+          hasSecret: false,
+          saveMode: "inline",
+          createdAt: "2026-01-02T03:04:05.000Z",
+          updatedAt: "2026-01-02T03:04:05.000Z",
+          revision: 1,
+        },
+        jobId: null,
+      })),
+    ...(() => {
+      let current: {
+        enabled: boolean;
+        triggerMode: SelectionTriggerMode;
+        hotkey: string;
+        clipboardFallback: boolean;
+        ignoreFullscreen: boolean;
+        minChars: number;
+        autoHideMs: number;
+        excludedApps: string[];
+      } = {
+        enabled: true,
+        triggerMode: "auto",
+        hotkey: DEFAULT_SELECTION_HOTKEY,
+        clipboardFallback: true,
+        ignoreFullscreen: true,
+        minChars: 1,
+        autoHideMs: 5000,
+        excludedApps: [...DEFAULT_SELECTION_EXCLUDED_APPS],
+      };
+      const snapshot = (): SelectionCaptureSettings => ({
+        enabled: current.enabled,
+        triggerMode: current.triggerMode,
+        hotkey: current.hotkey,
+        defaultHotkey: DEFAULT_SELECTION_HOTKEY,
+        hotkeyRegistered: current.enabled,
+        hotkeyConflictMessage: null,
+        clipboardFallback: current.clipboardFallback,
+        ignoreFullscreen: current.ignoreFullscreen,
+        minChars: current.minChars,
+        autoHideMs: current.autoHideMs,
+        excludedApps: [...current.excludedApps],
+        defaultExcludedApps: [...DEFAULT_SELECTION_EXCLUDED_APPS],
+        supported: true,
+        active: current.enabled,
+        skippedInDev: false,
+        accessibilityRequired: false,
+        accessibilityGranted: true,
+        errorMessage: null,
+      });
+      return {
+        getSelectionCaptureSettings: vi
+          .fn<DesktopBridge["getSelectionCaptureSettings"]>()
+          .mockImplementation(async () => snapshot()),
+        updateSelectionCaptureSettings: vi
+          .fn<DesktopBridge["updateSelectionCaptureSettings"]>()
+          .mockImplementation(async (input) => {
+            current = {
+              enabled: input.enabled ?? current.enabled,
+              triggerMode: input.triggerMode ?? current.triggerMode,
+              hotkey: input.hotkey ?? current.hotkey,
+              clipboardFallback:
+                input.clipboardFallback ?? current.clipboardFallback,
+              ignoreFullscreen:
+                input.ignoreFullscreen ?? current.ignoreFullscreen,
+              minChars: input.minChars ?? current.minChars,
+              autoHideMs: input.autoHideMs ?? current.autoHideMs,
+              excludedApps:
+                input.excludedApps !== undefined
+                  ? [...input.excludedApps]
+                  : current.excludedApps,
+            };
+            return snapshot();
+          }),
+        openSelectionAccessibilitySettings: vi
+          .fn<DesktopBridge["openSelectionAccessibilitySettings"]>()
+          .mockResolvedValue(undefined),
+        excludeSelectionApp: vi
+          .fn<DesktopBridge["excludeSelectionApp"]>()
+          .mockImplementation(async (processName) => {
+            const clean = processName
+              .trim()
+              .split(/[/\\]/)
+              .pop()
+              ?.trim()
+              .toLowerCase();
+            if (clean && !current.excludedApps.includes(clean)) {
+              current = {
+                ...current,
+                excludedApps: [...current.excludedApps, clean],
+              };
+            }
+            return snapshot();
+          }),
+      };
+    })(),
     getWatchSettings: vi
       .fn<DesktopBridge["getWatchSettings"]>()
       .mockResolvedValue({ ...DEFAULT_WATCH_SETTINGS }),

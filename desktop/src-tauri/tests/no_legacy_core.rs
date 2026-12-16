@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 109] = [
+const COMMANDS: [&str; 122] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -34,16 +34,21 @@ const COMMANDS: [&str; 109] = [
     "check_for_updates",
     "clear_jobs",
     "clear_search_history",
+    "confirm_selection_capture",
     "delete_embedding_model",
     "delete_item",
     "delete_job",
     "delete_search_history",
+    "dismiss_capture_overlay",
     "download_embedding_model",
     "download_update",
     "download_whisper_model",
     "embedding_model_download_progress",
+    "exclude_selection_app",
     "get_agent_session",
     "get_autostart_settings",
+    "get_browser_bridge_settings",
+    "get_context_menu_settings",
     "get_embedding_page",
     "get_folder_snapshot",
     "get_item",
@@ -54,6 +59,7 @@ const COMMANDS: [&str; 109] = [
     "get_pipeline_model",
     "get_pipeline_settings",
     "get_quick_search_settings",
+    "get_selection_capture_settings",
     "get_storage_settings",
     "get_update_settings",
     "get_update_status",
@@ -81,10 +87,13 @@ const COMMANDS: [&str; 109] = [
     "memory_read",
     "memory_request_confirmation",
     "narratives_for_item",
+    "open_browser_extension_folder",
+    "open_captured_item_in_main",
     "open_item_location",
     "open_item_url",
     "open_item_with_default_app",
     "open_main_window",
+    "open_selection_accessibility_settings",
     "open_update_release_page",
     "parsing_status",
     "pick_files",
@@ -107,11 +116,14 @@ const COMMANDS: [&str; 109] = [
     "search_hybrid",
     "search_items",
     "semantic_entity_search",
+    "set_capture_overlay_hover",
     "set_item_watch_mode",
     "set_whisper_model_path",
     "test_model",
     "test_web_tools",
     "update_autostart_settings",
+    "update_browser_bridge_settings",
+    "update_context_menu_settings",
     "update_item",
     "update_memory_settings",
     "update_model_provider_key",
@@ -120,6 +132,7 @@ const COMMANDS: [&str; 109] = [
     "update_pipeline_settings",
     "update_quick_search_settings",
     "update_secret",
+    "update_selection_capture_settings",
     "update_storage_settings",
     "update_update_settings",
     "update_watch_settings",
@@ -128,27 +141,39 @@ const COMMANDS: [&str; 109] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 91;
+const DATA_COMMANDS: usize = 92;
 
-/// The eighteen pure window/shell capabilities: no core state, no blocking core call.
-const WINDOW_COMMANDS: [&str; 18] = [
+/// The thirty pure window/shell capabilities: no core state, no blocking core call.
+const WINDOW_COMMANDS: [&str; 30] = [
     "cancel_update_download",
     "check_for_updates",
+    "dismiss_capture_overlay",
     "download_update",
+    "exclude_selection_app",
     "get_autostart_settings",
+    "get_browser_bridge_settings",
+    "get_context_menu_settings",
     "get_quick_search_settings",
+    "get_selection_capture_settings",
     "get_update_settings",
     "get_update_status",
     "handoff_quick_search_to_main",
     "hide_quick_search",
     "install_update_and_restart",
+    "open_browser_extension_folder",
+    "open_captured_item_in_main",
     "open_main_window",
+    "open_selection_accessibility_settings",
     "open_update_release_page",
     "pick_files",
     "pick_folder",
     "resize_quick_search",
+    "set_capture_overlay_hover",
     "update_autostart_settings",
+    "update_browser_bridge_settings",
+    "update_context_menu_settings",
     "update_quick_search_settings",
+    "update_selection_capture_settings",
     "update_update_settings",
 ];
 

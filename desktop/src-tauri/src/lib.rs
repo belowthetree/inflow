@@ -1,9 +1,15 @@
 mod asset_protocol;
 mod autostart;
+mod browser_bridge;
+mod capture_ingress;
+mod capture_overlay;
 mod commands;
+mod context_menu;
 mod floating;
 mod hotkey;
+mod macos_services;
 mod quick_search;
+mod selection;
 mod support;
 mod tray;
 mod updater;
@@ -45,9 +51,18 @@ const WHISPER_CLI_NAME: &str = "whisper-cli";
 /// 是纯窗口能力，不涉及业务数据。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let launch_args = capture_ingress::parse_launch_args(std::env::args_os().skip(1));
+    let mut startup_lock = match capture_ingress::try_handoff_or_lock(&launch_args) {
+        capture_ingress::SingleInstanceOutcome::HandedOff => std::process::exit(0),
+        capture_ingress::SingleInstanceOutcome::Proceed(lock) => lock,
+    };
+
+    let initial_capture_paths = launch_args.capture_paths.clone();
+    let launched_silently = launch_args.autostart || !launch_args.capture_paths.is_empty();
+
     let app = match tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("inflow-asset", asset_protocol::handle_asset_protocol)
-        .setup(|app| {
+        .setup(move |app| {
             // Resolve the packaged native resources before the embedded core
             // opens. `inflow-parsing` reads these variables when it builds the
             // parser registry, so an installed app must point at the bundled
@@ -76,14 +91,55 @@ pub fn run() {
             }
             app.manage(Arc::clone(&embedded));
             app.manage(tray::ExitState::default());
-            let quick_search_manager = quick_search::QuickSearchManager::start(app.handle());
+
+            let app_for_main = app.handle().clone();
+            let run_main = move |task: Box<dyn FnOnce() + Send>| -> Result<(), String> {
+                app_for_main
+                    .run_on_main_thread(task)
+                    .map_err(|error| error.to_string())
+            };
+            let app_for_hotkey = app.handle().clone();
+            let (hotkey_arc, hotkey_spawn_err) =
+                match hotkey::HotkeyService::spawn(run_main, move |slot| match slot {
+                    hotkey::HotkeySlot::QuickSearch => {
+                        let handle = app_for_hotkey.clone();
+                        let handle_for_main = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            if let Some(manager) =
+                                handle_for_main.try_state::<quick_search::QuickSearchManager>()
+                            {
+                                manager.toggle(&handle_for_main);
+                            }
+                        });
+                    }
+                    hotkey::HotkeySlot::SelectionCapture => {
+                        if let Some(manager) =
+                            app_for_hotkey.try_state::<selection::SelectionCaptureManager>()
+                        {
+                            manager.trigger_hotkey_capture();
+                        }
+                    }
+                }) {
+                    Ok(svc) => (Some(Arc::new(svc)), None),
+                    Err(error) => (None, Some(error)),
+                };
+            app.manage(hotkey::SharedHotkeyService(hotkey_arc.clone()));
+
+            let quick_search_manager = quick_search::QuickSearchManager::start(
+                app.handle(),
+                hotkey_arc.clone(),
+                hotkey_spawn_err,
+            );
             let initial_qs = quick_search_manager.settings_view();
             app.manage(quick_search_manager);
             if let Err(error) =
-                tray::setup_tray(app.handle(), &initial_qs.shortcut, initial_qs.enabled)
+                tray::setup_tray(app.handle(), &initial_qs.shortcut, initial_qs.enabled, true)
             {
                 if let Some(manager) = app.try_state::<quick_search::QuickSearchManager>() {
                     manager.shutdown();
+                }
+                if let Some(shared_hotkey) = app.try_state::<hotkey::SharedHotkeyService>() {
+                    shared_hotkey.shutdown();
                 }
                 embedded.shutdown();
                 return Err(error.into());
@@ -93,17 +149,46 @@ pub fn run() {
                 if let Some(manager) = app.try_state::<quick_search::QuickSearchManager>() {
                     manager.shutdown();
                 }
+                if let Some(shared_hotkey) = app.try_state::<hotkey::SharedHotkeyService>() {
+                    shared_hotkey.shutdown();
+                }
                 embedded.shutdown();
                 return Err(error.into());
             }
-            let launched_via_autostart = autostart::is_autostart_launch();
-            if autostart::should_show_main_window_on_startup(launched_via_autostart) {
+            let overlay_manager = capture_overlay::CaptureOverlayManager::start(app.handle());
+            app.manage(overlay_manager);
+            let ingress_manager = capture_ingress::CaptureIngressManager::start(
+                app.handle(),
+                Arc::clone(&embedded),
+                initial_capture_paths,
+            );
+            app.manage(ingress_manager);
+            let macos_services_handle = macos_services::install(app.handle(), Arc::clone(&embedded));
+            app.manage(macos_services_handle);
+            drop(startup_lock.take());
+
+            if autostart::should_show_main_window_on_startup(launched_silently) {
                 let _ = tray::show_main_window(app.handle());
             }
             let floating_manager = floating::FloatingWindowManager::start(app.handle());
             app.manage(floating_manager);
             let autostart_manager = autostart::AutostartManager::start(app.handle());
             app.manage(autostart_manager);
+            let context_menu_manager = context_menu::ContextMenuManager::start(app.handle());
+            app.manage(context_menu_manager);
+            let browser_bridge_manager = browser_bridge::BrowserBridgeManager::start(app.handle());
+            app.manage(browser_bridge_manager);
+            let selection_manager =
+                selection::SelectionCaptureManager::start(app.handle(), hotkey_arc);
+            let initial_selection = selection_manager.settings_view();
+            tray::sync_selection_capture_menu_checked(app.handle(), initial_selection.enabled);
+            tray::sync_selection_capture_menu_label(
+                app.handle(),
+                initial_selection.enabled
+                    && initial_selection.accessibility_required
+                    && !initial_selection.accessibility_granted,
+            );
+            app.manage(selection_manager);
             let updater_manager = updater::UpdateManager::start(app.handle());
             app.manage(updater_manager);
             Ok(())
@@ -112,6 +197,7 @@ pub fn run() {
         // path never changes the string the frontend sends.
         .invoke_handler(tauri::generate_handler![
             commands::library::capture_text,
+            commands::library::confirm_selection_capture,
             commands::library::capture_url,
             commands::library::capture_file,
             commands::library::capture_secret,
@@ -205,13 +291,25 @@ pub fn run() {
             commands::window::pick_files,
             commands::window::pick_folder,
             commands::window::open_main_window,
+            commands::window::dismiss_capture_overlay,
+            commands::window::set_capture_overlay_hover,
+            commands::window::open_captured_item_in_main,
             commands::window::hide_quick_search,
             commands::window::resize_quick_search,
             commands::window::handoff_quick_search_to_main,
             commands::window::get_autostart_settings,
             commands::window::update_autostart_settings,
+            commands::window::get_context_menu_settings,
+            commands::window::update_context_menu_settings,
+            commands::window::get_browser_bridge_settings,
+            commands::window::update_browser_bridge_settings,
+            commands::window::open_browser_extension_folder,
             commands::window::get_quick_search_settings,
             commands::window::update_quick_search_settings,
+            commands::window::exclude_selection_app,
+            commands::window::get_selection_capture_settings,
+            commands::window::update_selection_capture_settings,
+            commands::window::open_selection_accessibility_settings,
             commands::updater::get_update_settings,
             commands::updater::update_update_settings,
             commands::updater::get_update_status,
@@ -278,11 +376,28 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            if let Some(handle) = app_handle.try_state::<macos_services::MacosServicesHandle>() {
+                handle.shutdown();
+            }
+            if let Some(manager) = app_handle.try_state::<capture_ingress::CaptureIngressManager>()
+            {
+                manager.shutdown();
+            }
+            if let Some(manager) = app_handle.try_state::<selection::SelectionCaptureManager>() {
+                manager.shutdown();
+            }
+            if let Some(manager) = app_handle.try_state::<capture_overlay::CaptureOverlayManager>()
+            {
+                manager.shutdown();
+            }
             if let Some(manager) = app_handle.try_state::<floating::FloatingWindowManager>() {
                 manager.shutdown();
             }
             if let Some(manager) = app_handle.try_state::<quick_search::QuickSearchManager>() {
                 manager.shutdown();
+            }
+            if let Some(shared_hotkey) = app_handle.try_state::<hotkey::SharedHotkeyService>() {
+                shared_hotkey.shutdown();
             }
             if let Some(core) = app_handle.try_state::<Arc<IwCore>>() {
                 // Agent runs first (cancel + wait + keep partial text), then the
@@ -374,7 +489,7 @@ fn configure_bundled_resources(resource_dir: Option<&Path>, executable_dir: Opti
 }
 
 /// Resource directory first, executable directory second; only real files.
-fn resolve_bundled_resource(
+pub(crate) fn resolve_bundled_resource(
     resource_dir: Option<&Path>,
     executable_dir: Option<&Path>,
     file_name: &str,

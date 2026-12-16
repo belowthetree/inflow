@@ -114,7 +114,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - sources / assets / documents / revisions / chunks 各有单条与批量接口；批量（`*_for_items`）按 500 个 id 分批（低于 SQLite 999 参数上限）、空输入零 SQL、缺失 id 跳过、不产生空分组。
 - `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
 - 聚合：`item_detail` / `item_details` 一次读齐 item + sources + assets + documents + revisions。
-- 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item（供 capture 去重，见 rust-core.md）。
+- 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item；`find_active_managed_image_by_sha256(conn, sha256, source_url)` 按托管图片 `sha256`（及可选规范化 `source_url`）在未删除 `image` 条目中做逻辑去重（均不触发 schema 迁移，维持 v14）。
 - 迁移：`migrate_local_items_to_cloud(tx)`（旧云端默认的一次性放宽）、`migrate_private_items_to_local_only(tx)`（`private_local_only_v1`：单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`，含软删行，不改 revision/时间戳，不入队任务，二次执行返回 0）与 `migrate_secret_descriptions_to_cloud(tx)`（`secret_description_cloud_v1`：把既有活跃密码条目的描述从历史强制 `private + local_only` 提升为 `normal + cloud_allowed`，仅匹配 `EXISTS (SELECT 1 FROM secrets ...)` 且 `deleted_at IS NULL` 的行，不动普通 `private` 条目、不改 revision/时间戳，返回迁移的 `Vec<ItemId>` 供上层补排流水线）。
 - 分页：`limit == 0` 返回空、`limit > 1000` 截到 `MAX_LIST_LIMIT`。
 
@@ -227,6 +227,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`inflow-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-16：在 `repositories.rs` 新增 `find_active_managed_image_by_sha256` 支撑内存/扩展图片的逻辑去重查询（维持 schema v14 不变），在 `tests/repositories.rs` 补充回归用例；涉及 `crates/inflow-storage/{src,tests}/repositories.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-storage` **17 suites / 238 passed / 0 failed**。
 
 - 2026-12-15（macOS Phase 1：POSIX ACL 与 Keychain 信封密钥库）：新增 `src/platform/unix.rs`（`UnixDirAcl`：`0o700` 目录 / `0o600` 文件、`symlink_metadata` 禁软链与类型/属主 `geteuid` 回读校验、八进制 `current_sddl`）与 `src/platform/macos.rs`（`MacosKeychainSecretStore`：`SecretStoreKind::MacosKeychainAead` `"macos_keychain_aead"`、登录钥匙串单一 256-bit KEK `com.inflow.desktop.secret-store`/`kek-v1` + `OnceLock` 进程缓存 + `ring` `AES_256_GCM` `0x01 || nonce(12B) || ciphertext || tag`，以及支持 `INFOWORLD_KEYCHAIN_PATH` 定向隔离文件钥匙串，避免 `login.keychain-db` 下不同 ad-hoc 测试二进制触发 `-25308`）；更新 `src/platform/mod.rs` 按目标平台装配 `default_secret_store()` / `default_dir_acl()`；更新 `src/secrets.rs` 与 `src/vault.rs`（`SecretStoreKind` 放宽至非 `Unavailable` 并在 `#[cfg(unix)]` 下对临时文件原子设置 `OpenOptionsExt::mode(0o600)`）；同步 `crates/inflow-storage/Cargo.toml` 与 `tests/{platform,paths,secrets,vault}.rs`。涉及 `crates/inflow-storage/{Cargo.toml,src/{platform/{mod,unix,macos}.rs,secrets.rs,vault.rs},tests/{platform,paths,secrets,vault}.rs}}`；验证：Windows `cmd /c scripts\check.cmd` 通过（workspace **131 suites / 2189 passed / 0 failed / 5 ignored**），macOS（Apple Silicon M4 / macOS 15.7.4）`./scripts/check.sh` 经 `INFOWORLD_KEYCHAIN_PATH` 隔离钥匙串通过（workspace **131 suites / 2144 passed / 0 failed / 5 ignored**，含 `inflow-storage` 全部单元测试与集成测试；`desktop/src-tauri cargo test` **4 suites / 61 passed / 0 failed**）。
 

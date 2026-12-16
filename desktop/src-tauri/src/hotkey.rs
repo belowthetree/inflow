@@ -7,12 +7,78 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 pub(crate) const CONFIG_VERSION: u32 = 1;
 pub(crate) const DEFAULT_SHORTCUT: &str = "Alt+Space";
 pub(crate) const CONFIG_FILE_NAME: &str = "quick-search.json";
+
+/// Logical global hotkey slots sharing the desktop shell listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HotkeySlot {
+    QuickSearch,
+    SelectionCapture,
+}
+
+impl HotkeySlot {
+    pub(crate) const COUNT: usize = 2;
+
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::QuickSearch => 0,
+            Self::SelectionCapture => 1,
+        }
+    }
+
+    pub(crate) const fn id_pair(self) -> (u32, u32) {
+        match self {
+            Self::QuickSearch => (1, 2),
+            Self::SelectionCapture => (3, 4),
+        }
+    }
+
+    pub(crate) const fn from_id(id: u32) -> Option<Self> {
+        match id {
+            1 | 2 => Some(Self::QuickSearch),
+            3 | 4 => Some(Self::SelectionCapture),
+            _ => None,
+        }
+    }
+}
+
+/// Checks whether `candidate` collides with any *other* active hotkey slot.
+pub(crate) fn check_slot_conflict(
+    slots: &[Option<ParsedShortcut>; HotkeySlot::COUNT],
+    slot: HotkeySlot,
+    candidate: &ParsedShortcut,
+) -> Result<(), String> {
+    for (idx, existing) in slots.iter().enumerate() {
+        if idx != slot.index() {
+            if let Some(other) = existing.as_ref() {
+                if other == candidate {
+                    return Err(format!(
+                        "快捷键 {} 与应用内其他全局快捷键冲突，请更换其他组合。",
+                        candidate.canonical()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Shared Tauri-managed owner for the single OS global hotkey listener.
+pub(crate) struct SharedHotkeyService(pub(crate) Option<Arc<HotkeyService>>);
+
+impl SharedHotkeyService {
+    pub(crate) fn shutdown(&self) {
+        if let Some(svc) = self.0.as_ref() {
+            svc.shutdown();
+        }
+    }
+}
 
 /// Persisted desktop shell settings for the global quick-search overlay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +351,7 @@ pub(crate) fn save_config(path: &Path, config: &QuickSearchConfig) -> Result<(),
 
 #[cfg(windows)]
 mod platform {
+    use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread::{self, JoinHandle};
 
@@ -298,36 +365,32 @@ mod platform {
         GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
     };
 
-    use super::ParsedShortcut;
+    use super::{check_slot_conflict, HotkeySlot, ParsedShortcut};
 
     const WM_APP_REBIND: u32 = WM_APP + 1;
-    const SLOT_A: i32 = 1;
-    const SLOT_B: i32 = 2;
 
     struct RebindCommand {
+        slot: HotkeySlot,
         target: Option<ParsedShortcut>,
         reply: mpsc::Sender<Result<(), String>>,
     }
 
     pub(crate) struct HotkeyService {
         thread_id: u32,
-        pending: Arc<Mutex<Option<RebindCommand>>>,
-        join: Option<JoinHandle<()>>,
+        pending: Arc<Mutex<VecDeque<RebindCommand>>>,
+        join: Mutex<Option<JoinHandle<()>>>,
     }
 
     impl HotkeyService {
-        pub(crate) fn spawn<F, M>(
-            initial: Option<ParsedShortcut>,
-            _run_main: M,
-            on_trigger: F,
-        ) -> Result<(Self, Result<(), String>), String>
+        pub(crate) fn spawn<F, M>(_run_main: M, on_trigger: F) -> Result<Self, String>
         where
-            F: Fn() + Send + 'static,
+            F: Fn(HotkeySlot) + Send + 'static,
             M: Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync + 'static,
         {
-            let pending: Arc<Mutex<Option<RebindCommand>>> = Arc::new(Mutex::new(None));
+            let pending: Arc<Mutex<VecDeque<RebindCommand>>> =
+                Arc::new(Mutex::new(VecDeque::new()));
             let pending_for_thread = Arc::clone(&pending);
-            let (ready_tx, ready_rx) = mpsc::channel::<(u32, Result<(), String>)>();
+            let (ready_tx, ready_rx) = mpsc::channel::<u32>();
 
             let join = thread::Builder::new()
                 .name("iw-global-hotkey".to_owned())
@@ -340,19 +403,9 @@ mod platform {
                         let _ = PeekMessageW(&mut prime_msg, None, 0, 0, PM_NOREMOVE);
                     }
 
-                    let mut active_slot: Option<(i32, ParsedShortcut)> = None;
-                    let initial_outcome = match initial {
-                        Some(shortcut) => match register_slot(SLOT_A, &shortcut) {
-                            Ok(()) => {
-                                active_slot = Some((SLOT_A, shortcut));
-                                Ok(())
-                            }
-                            Err(message) => Err(message),
-                        },
-                        None => Ok(()),
-                    };
-
-                    let _ = ready_tx.send((thread_id, initial_outcome));
+                    let mut active_slots: [Option<(i32, ParsedShortcut)>; HotkeySlot::COUNT] =
+                        [None, None];
+                    let _ = ready_tx.send(thread_id);
 
                     let mut msg = MSG::default();
                     loop {
@@ -361,64 +414,89 @@ mod platform {
                             break;
                         }
                         if msg.message == WM_HOTKEY {
-                            on_trigger();
+                            let raw_id = msg.wParam.0 as u32;
+                            if let Some(slot) = HotkeySlot::from_id(raw_id) {
+                                let matches_active = active_slots[slot.index()]
+                                    .as_ref()
+                                    .is_some_and(|(id, _)| *id == raw_id as i32);
+                                if matches_active {
+                                    on_trigger(slot);
+                                }
+                            }
                         } else if msg.message == WM_APP_REBIND {
-                            let command = pending_for_thread
-                                .lock()
-                                .ok()
-                                .and_then(|mut guard| guard.take());
-                            if let Some(cmd) = command {
-                                let result = apply_rebind(&mut active_slot, cmd.target);
+                            loop {
+                                let command = pending_for_thread
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut guard| guard.pop_front());
+                                let Some(cmd) = command else {
+                                    break;
+                                };
+                                let result = apply_rebind(&mut active_slots, cmd.slot, cmd.target);
                                 let _ = cmd.reply.send(result);
                             }
                         }
                     }
 
-                    if let Some((slot, _)) = active_slot.take() {
-                        unsafe {
-                            let _ = UnregisterHotKey(None, slot);
+                    for entry in &mut active_slots {
+                        if let Some((slot_id, _)) = entry.take() {
+                            unsafe {
+                                let _ = UnregisterHotKey(None, slot_id);
+                            }
                         }
                     }
                 })
                 .map_err(|error| format!("无法启动全局快捷键监听线程：{error}"))?;
 
-            let (thread_id, initial_outcome) = ready_rx
+            let thread_id = ready_rx
                 .recv()
                 .map_err(|_| "全局快捷键监听线程意外中止。".to_owned())?;
 
-            Ok((
-                Self {
-                    thread_id,
-                    pending,
-                    join: Some(join),
-                },
-                initial_outcome,
-            ))
+            Ok(Self {
+                thread_id,
+                pending,
+                join: Mutex::new(Some(join)),
+            })
         }
 
-        pub(crate) fn rebind(&self, target: Option<ParsedShortcut>) -> Result<(), String> {
+        pub(crate) fn rebind(
+            &self,
+            slot: HotkeySlot,
+            target: Option<ParsedShortcut>,
+        ) -> Result<(), String> {
             let (reply_tx, reply_rx) = mpsc::channel();
             {
-                let mut guard = self
-                    .pending
+                let join_guard = self
+                    .join
                     .lock()
-                    .map_err(|_| "快捷键状态锁异常。".to_owned())?;
-                *guard = Some(RebindCommand {
-                    target,
-                    reply: reply_tx,
-                });
-            }
-            unsafe {
-                PostThreadMessageW(self.thread_id, WM_APP_REBIND, WPARAM(0), LPARAM(0))
-                    .map_err(|error| format!("无法向快捷键线程发送更新指令：{error}"))?;
+                    .map_err(|_| "快捷键线程锁异常。".to_owned())?;
+                if join_guard.is_none() {
+                    return Err("全局快捷键服务已停止。".to_owned());
+                }
+                {
+                    let mut guard = self
+                        .pending
+                        .lock()
+                        .map_err(|_| "快捷键状态锁异常。".to_owned())?;
+                    guard.push_back(RebindCommand {
+                        slot,
+                        target,
+                        reply: reply_tx,
+                    });
+                }
+                unsafe {
+                    PostThreadMessageW(self.thread_id, WM_APP_REBIND, WPARAM(0), LPARAM(0))
+                        .map_err(|error| format!("无法向快捷键线程发送更新指令：{error}"))?;
+                }
             }
             reply_rx
                 .recv()
                 .map_err(|_| "全局快捷键更新未收到响应。".to_owned())?
         }
 
-        pub(crate) fn shutdown(&mut self) {
-            if let Some(handle) = self.join.take() {
+        pub(crate) fn shutdown(&self) {
+            let handle = self.join.lock().ok().and_then(|mut guard| guard.take());
+            if let Some(handle) = handle {
                 unsafe {
                     let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
                 }
@@ -434,32 +512,43 @@ mod platform {
     }
 
     fn apply_rebind(
-        active_slot: &mut Option<(i32, ParsedShortcut)>,
+        active_slots: &mut [Option<(i32, ParsedShortcut)>; HotkeySlot::COUNT],
+        slot: HotkeySlot,
         target: Option<ParsedShortcut>,
     ) -> Result<(), String> {
+        let idx = slot.index();
         match target {
             None => {
-                if let Some((slot, _)) = active_slot.take() {
+                if let Some((old_id, _)) = active_slots[idx].take() {
                     unsafe {
-                        let _ = UnregisterHotKey(None, slot);
+                        let _ = UnregisterHotKey(None, old_id);
                     }
                 }
                 Ok(())
             }
             Some(next) => {
-                if let Some((_, current)) = active_slot.as_ref() {
+                if let Some((_, current)) = active_slots[idx].as_ref() {
                     if *current == next {
                         return Ok(());
                     }
                 }
-                let next_slot = match active_slot {
-                    Some((SLOT_A, _)) => SLOT_B,
-                    _ => SLOT_A,
+                let current_shortcuts: [Option<ParsedShortcut>; HotkeySlot::COUNT] = [
+                    active_slots[0].as_ref().map(|(_, s)| s.clone()),
+                    active_slots[1].as_ref().map(|(_, s)| s.clone()),
+                ];
+                check_slot_conflict(&current_shortcuts, slot, &next)?;
+
+                let (id_a, id_b) = slot.id_pair();
+                let id_a = id_a as i32;
+                let id_b = id_b as i32;
+                let next_id = match active_slots[idx].as_ref() {
+                    Some((current_id, _)) if *current_id == id_a => id_b,
+                    _ => id_a,
                 };
-                register_slot(next_slot, &next)?;
-                if let Some((old_slot, _)) = active_slot.replace((next_slot, next)) {
+                register_slot(next_id, &next)?;
+                if let Some((old_id, _)) = active_slots[idx].replace((next_id, next)) {
                     unsafe {
-                        let _ = UnregisterHotKey(None, old_slot);
+                        let _ = UnregisterHotKey(None, old_id);
                     }
                 }
                 Ok(())
@@ -467,7 +556,7 @@ mod platform {
         }
     }
 
-    fn register_slot(slot: i32, shortcut: &ParsedShortcut) -> Result<(), String> {
+    fn register_slot(slot_id: i32, shortcut: &ParsedShortcut) -> Result<(), String> {
         let mut mods = MOD_NOREPEAT;
         if shortcut.ctrl {
             mods |= MOD_CONTROL;
@@ -482,7 +571,7 @@ mod platform {
             mods |= MOD_WIN;
         }
         let mods: HOT_KEY_MODIFIERS = mods;
-        unsafe { RegisterHotKey(None, slot, mods, shortcut.vk) }.map_err(|error| {
+        unsafe { RegisterHotKey(None, slot_id, mods, shortcut.vk) }.map_err(|error| {
             if error.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
                 format!(
                     "快捷键 {} 已被其他应用占用，请在设置中更换其他组合。",
@@ -596,7 +685,7 @@ mod platform {
 
     use objc2::MainThreadMarker;
 
-    use super::{macos_keycode, macos_modifiers, ParsedShortcut};
+    use super::{check_slot_conflict, macos_keycode, macos_modifiers, HotkeySlot, ParsedShortcut};
 
     type OSStatus = i32;
     type EventRef = *mut c_void;
@@ -624,8 +713,6 @@ mod platform {
     }
 
     const HOTKEY_SIGNATURE: u32 = u32::from_be_bytes(*b"INFL");
-    const SLOT_A: u32 = 1;
-    const SLOT_B: u32 = 2;
 
     const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
     const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
@@ -668,15 +755,15 @@ mod platform {
     }
 
     struct TriggerBox {
-        active_slot_id: Arc<AtomicU32>,
-        callback: Box<dyn Fn() + Send + 'static>,
+        active_slot_ids: Arc<[AtomicU32; HotkeySlot::COUNT]>,
+        callback: Box<dyn Fn(HotkeySlot) + Send + 'static>,
     }
 
     struct CarbonHotkeyState {
         handler_ref: EventHandlerRef,
-        active_slot: Option<(u32, ParsedShortcut, EventHotKeyRef)>,
+        active_slots: [Option<(u32, ParsedShortcut, EventHotKeyRef)>; HotkeySlot::COUNT],
         trigger_ptr: *mut TriggerBox,
-        active_slot_id: Arc<AtomicU32>,
+        active_slot_ids: Arc<[AtomicU32; HotkeySlot::COUNT]>,
     }
 
     // SAFETY: Every Carbon call against `CarbonHotkeyState` is dispatched onto the
@@ -730,19 +817,23 @@ mod platform {
             return EVENT_NOT_HANDLED_ERR;
         }
 
+        let Some(slot) = HotkeySlot::from_id(hotkey_id.id) else {
+            return EVENT_NOT_HANDLED_ERR;
+        };
+
         let trigger = unsafe { &*user_data.cast::<TriggerBox>() };
-        let expected_slot = trigger.active_slot_id.load(Ordering::Acquire);
-        if expected_slot == 0 || hotkey_id.id != expected_slot {
+        let expected_id = trigger.active_slot_ids[slot.index()].load(Ordering::Acquire);
+        if expected_id == 0 || hotkey_id.id != expected_id {
             return EVENT_NOT_HANDLED_ERR;
         }
 
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            (trigger.callback)();
+            (trigger.callback)(slot);
         }));
         0
     }
 
-    fn register_slot(slot: u32, shortcut: &ParsedShortcut) -> Result<EventHotKeyRef, String> {
+    fn register_slot(slot_id: u32, shortcut: &ParsedShortcut) -> Result<EventHotKeyRef, String> {
         let keycode = macos_keycode(&shortcut.key)
             .ok_or_else(|| format!("当前不支持在 macOS 上绑定键位 {}。", shortcut.key))?;
         let mods = macos_modifiers(shortcut);
@@ -754,7 +845,7 @@ mod platform {
                 mods,
                 EventHotKeyID {
                     signature: HOTKEY_SIGNATURE,
-                    id: slot,
+                    id: slot_id,
                 },
                 GetApplicationEventTarget(),
                 K_EVENT_HOT_KEY_EXCLUSIVE,
@@ -778,12 +869,14 @@ mod platform {
 
     fn apply_rebind(
         state: &mut CarbonHotkeyState,
+        slot: HotkeySlot,
         target: Option<ParsedShortcut>,
     ) -> Result<(), String> {
+        let idx = slot.index();
         match target {
             None => {
-                state.active_slot_id.store(0, Ordering::Release);
-                if let Some((_, _, old_ref)) = state.active_slot.take() {
+                state.active_slot_ids[idx].store(0, Ordering::Release);
+                if let Some((_, _, old_ref)) = state.active_slots[idx].take() {
                     unsafe {
                         let _ = UnregisterEventHotKey(old_ref);
                     }
@@ -791,18 +884,26 @@ mod platform {
                 Ok(())
             }
             Some(next) => {
-                if let Some((_, current, _)) = state.active_slot.as_ref() {
+                if let Some((_, current, _)) = state.active_slots[idx].as_ref() {
                     if *current == next {
                         return Ok(());
                     }
                 }
-                let next_slot = match state.active_slot {
-                    Some((SLOT_A, _, _)) => SLOT_B,
-                    _ => SLOT_A,
+                let current_shortcuts: [Option<ParsedShortcut>; HotkeySlot::COUNT] = [
+                    state.active_slots[0].as_ref().map(|(_, s, _)| s.clone()),
+                    state.active_slots[1].as_ref().map(|(_, s, _)| s.clone()),
+                ];
+                check_slot_conflict(&current_shortcuts, slot, &next)?;
+
+                let (id_a, id_b) = slot.id_pair();
+                let next_id = match state.active_slots[idx].as_ref() {
+                    Some((current_id, _, _)) if *current_id == id_a => id_b,
+                    _ => id_a,
                 };
-                let new_ref = register_slot(next_slot, &next)?;
-                state.active_slot_id.store(next_slot, Ordering::Release);
-                if let Some((_, _, old_ref)) = state.active_slot.replace((next_slot, next, new_ref))
+                let new_ref = register_slot(next_id, &next)?;
+                state.active_slot_ids[idx].store(next_id, Ordering::Release);
+                if let Some((_, _, old_ref)) =
+                    state.active_slots[idx].replace((next_id, next, new_ref))
                 {
                     unsafe {
                         let _ = UnregisterEventHotKey(old_ref);
@@ -814,22 +915,17 @@ mod platform {
     }
 
     impl HotkeyService {
-        pub(crate) fn spawn<F, M>(
-            initial: Option<ParsedShortcut>,
-            run_main: M,
-            on_trigger: F,
-        ) -> Result<(Self, Result<(), String>), String>
+        pub(crate) fn spawn<F, M>(run_main: M, on_trigger: F) -> Result<Self, String>
         where
-            F: Fn() + Send + 'static,
+            F: Fn(HotkeySlot) + Send + 'static,
             M: Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync + 'static,
         {
             let runner: MainThreadRunner = Arc::new(run_main);
-            let setup = run_on_main_sync(
-                &runner,
-                move || -> Result<(CarbonHotkeyState, Result<(), String>), String> {
-                    let active_slot_id = Arc::new(AtomicU32::new(0));
+            let state =
+                run_on_main_sync(&runner, move || -> Result<CarbonHotkeyState, String> {
+                    let active_slot_ids = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
                     let trigger_ptr = Box::into_raw(Box::new(TriggerBox {
-                        active_slot_id: Arc::clone(&active_slot_id),
+                        active_slot_ids: Arc::clone(&active_slot_ids),
                         callback: Box::new(on_trigger),
                     }));
 
@@ -857,50 +953,48 @@ mod platform {
                         ));
                     }
 
-                    let mut state = CarbonHotkeyState {
+                    Ok(CarbonHotkeyState {
                         handler_ref,
-                        active_slot: None,
+                        active_slots: [None, None],
                         trigger_ptr,
-                        active_slot_id,
-                    };
-                    let initial_outcome = match initial {
-                        Some(shortcut) => apply_rebind(&mut state, Some(shortcut)),
-                        None => Ok(()),
-                    };
-                    Ok((state, initial_outcome))
-                },
-            )??;
+                        active_slot_ids,
+                    })
+                })??;
 
-            let (state, initial_outcome) = setup;
-            Ok((
-                Self {
-                    run_main: runner,
-                    state: Arc::new(Mutex::new(Some(state))),
-                },
-                initial_outcome,
-            ))
+            Ok(Self {
+                run_main: runner,
+                state: Arc::new(Mutex::new(Some(state))),
+            })
         }
 
-        pub(crate) fn rebind(&self, target: Option<ParsedShortcut>) -> Result<(), String> {
+        pub(crate) fn rebind(
+            &self,
+            slot: HotkeySlot,
+            target: Option<ParsedShortcut>,
+        ) -> Result<(), String> {
             let state = Arc::clone(&self.state);
             run_on_main_sync(&self.run_main, move || {
                 let mut guard = state.lock().map_err(|_| "快捷键状态锁异常。".to_owned())?;
                 let Some(inner) = guard.as_mut() else {
                     return Err("全局快捷键服务已停止。".to_owned());
                 };
-                apply_rebind(inner, target)
+                apply_rebind(inner, slot, target)
             })?
         }
 
-        pub(crate) fn shutdown(&mut self) {
+        pub(crate) fn shutdown(&self) {
             let state = Arc::clone(&self.state);
             let _ = run_on_main_sync(&self.run_main, move || {
                 let taken = state.lock().ok().and_then(|mut guard| guard.take());
                 if let Some(mut inner) = taken {
-                    inner.active_slot_id.store(0, Ordering::Release);
-                    if let Some((_, _, hk_ref)) = inner.active_slot.take() {
-                        unsafe {
-                            let _ = UnregisterEventHotKey(hk_ref);
+                    for slot_id in inner.active_slot_ids.iter() {
+                        slot_id.store(0, Ordering::Release);
+                    }
+                    for slot in &mut inner.active_slots {
+                        if let Some((_, _, hk_ref)) = slot.take() {
+                            unsafe {
+                                let _ = UnregisterEventHotKey(hk_ref);
+                            }
                         }
                     }
                     if !inner.handler_ref.is_null() {
@@ -927,29 +1021,24 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::ParsedShortcut;
+    use super::{HotkeySlot, ParsedShortcut};
 
     pub(crate) struct HotkeyService;
 
     impl HotkeyService {
-        pub(crate) fn spawn<F, M>(
-            initial: Option<ParsedShortcut>,
-            _run_main: M,
-            _on_trigger: F,
-        ) -> Result<(Self, Result<(), String>), String>
+        pub(crate) fn spawn<F, M>(_run_main: M, _on_trigger: F) -> Result<Self, String>
         where
-            F: Fn() + Send + 'static,
+            F: Fn(HotkeySlot) + Send + 'static,
             M: Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync + 'static,
         {
-            let outcome = if initial.is_some() {
-                Err("当前平台暂不支持系统级全局快捷键。".to_owned())
-            } else {
-                Ok(())
-            };
-            Ok((Self, outcome))
+            Ok(Self)
         }
 
-        pub(crate) fn rebind(&self, target: Option<ParsedShortcut>) -> Result<(), String> {
+        pub(crate) fn rebind(
+            &self,
+            _slot: HotkeySlot,
+            target: Option<ParsedShortcut>,
+        ) -> Result<(), String> {
             if target.is_some() {
                 Err("当前平台暂不支持系统级全局快捷键。".to_owned())
             } else {
@@ -957,7 +1046,7 @@ mod platform {
             }
         }
 
-        pub(crate) fn shutdown(&mut self) {}
+        pub(crate) fn shutdown(&self) {}
     }
 }
 
@@ -1080,5 +1169,45 @@ mod tests {
             macos_modifiers(&all_mods),
             (1 << 12) | (1 << 11) | (1 << 9) | (1 << 8)
         );
+    }
+
+    #[test]
+    fn hotkey_slots_map_to_disjoint_id_pairs_and_detect_conflicts() {
+        let qs_pair = HotkeySlot::QuickSearch.id_pair();
+        let sel_pair = HotkeySlot::SelectionCapture.id_pair();
+        assert_ne!(qs_pair.0, qs_pair.1);
+        assert_ne!(sel_pair.0, sel_pair.1);
+        assert_ne!(qs_pair.0, sel_pair.0);
+        assert_ne!(qs_pair.1, sel_pair.1);
+        assert_ne!(
+            HotkeySlot::QuickSearch.index(),
+            HotkeySlot::SelectionCapture.index()
+        );
+
+        assert_eq!(
+            HotkeySlot::from_id(qs_pair.0),
+            Some(HotkeySlot::QuickSearch)
+        );
+        assert_eq!(
+            HotkeySlot::from_id(qs_pair.1),
+            Some(HotkeySlot::QuickSearch)
+        );
+        assert_eq!(
+            HotkeySlot::from_id(sel_pair.0),
+            Some(HotkeySlot::SelectionCapture)
+        );
+        assert_eq!(
+            HotkeySlot::from_id(sel_pair.1),
+            Some(HotkeySlot::SelectionCapture)
+        );
+        assert_eq!(HotkeySlot::from_id(0), None);
+        assert_eq!(HotkeySlot::from_id(99), None);
+
+        let alt_space = ParsedShortcut::parse("Alt+Space").expect("Alt+Space");
+        let alt_shift_s = ParsedShortcut::parse("Alt+Shift+S").expect("Alt+Shift+S");
+        let slots = [Some(alt_space.clone()), None];
+        assert!(check_slot_conflict(&slots, HotkeySlot::QuickSearch, &alt_space).is_ok());
+        assert!(check_slot_conflict(&slots, HotkeySlot::SelectionCapture, &alt_shift_s).is_ok());
+        assert!(check_slot_conflict(&slots, HotkeySlot::SelectionCapture, &alt_space).is_err());
     }
 }

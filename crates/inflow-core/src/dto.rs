@@ -387,6 +387,83 @@ pub struct CaptureFileResult {
     pub job_id: Option<String>,
 }
 
+/// Metadata attached to an in-memory image byte capture (browser extension / OS service).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureImageMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonMap>,
+    #[serde(default)]
+    pub enqueue_parse: bool,
+}
+
+/// In-memory raster image capture input (never stored under `watch_targets`).
+#[derive(Clone, Default)]
+pub struct CaptureImageInput {
+    pub bytes: Vec<u8>,
+    pub meta: CaptureImageMeta,
+}
+
+impl std::fmt::Debug for CaptureImageInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CaptureImageInput")
+            .field("bytes_len", &self.bytes.len())
+            .field("meta", &self.meta)
+            .finish()
+    }
+}
+
+/// URL-based image fallback capture input when browser pixel fetch is blocked.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureImageUrlInput {
+    pub image_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonMap>,
+    #[serde(default)]
+    pub enqueue_parse: bool,
+}
+
+/// Result shape of an image byte/URL capture with logical deduplication status.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureImageResult {
+    pub item: LibraryItem,
+    pub job_id: Option<String>,
+    pub deduplicated: bool,
+}
+
 /// Everything the caller may say about a URL capture.
 ///
 /// By default (`enqueue_fetch = false`, matching legacy CLI/MCP behavior),

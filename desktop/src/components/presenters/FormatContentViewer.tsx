@@ -191,7 +191,8 @@ export function FormatContentViewer({
 
   const isWebpageItem =
     !item.hasSecret &&
-    (item.primaryType === "webpage" || item.source.kind === "url");
+    (item.primaryType === "webpage" ||
+      (item.primaryType !== "image" && item.source.kind === "url"));
   const webpageGallery = useMemo(() => {
     if (!isWebpageItem) {
       return [];

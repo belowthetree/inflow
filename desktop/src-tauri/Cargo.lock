@@ -2206,6 +2206,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -2219,6 +2220,7 @@ dependencies = [
 name = "inflow-desktop"
 version = "0.1.8"
 dependencies = [
+ "block2",
  "inflow-core",
  "inflow-testkit",
  "inflow-updater",

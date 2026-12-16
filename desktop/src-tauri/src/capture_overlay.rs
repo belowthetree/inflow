@@ -1,0 +1,892 @@
+//! Shared non-activating overlay controller (`capture-overlay`).
+//!
+//! Hosts lightweight bottom-right desktop capture toast feedback (and in Phase 4
+//! the selection-capture action pill) without activating or stealing OS focus
+//! from the user's current foreground application.
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime};
+
+use crate::quick_search::{
+    resolve_active_monitor, QuickSearchHandoff, WorkArea, EVENT_QUICK_SEARCH_HANDOFF,
+};
+
+pub(crate) const CAPTURE_OVERLAY_WINDOW_LABEL: &str = "capture-overlay";
+pub(crate) const EVENT_CAPTURE_OVERLAY_UPDATE: &str = "capture-overlay:update";
+pub(crate) const EVENT_CAPTURE_OVERLAY_HIDE: &str = "capture-overlay:hide";
+pub(crate) const EVENT_EXTERNAL_CAPTURE_NOTICE: &str = "external-capture:notice";
+pub(crate) const EVENT_LIBRARY_MUTATED: &str = "library:mutated";
+
+pub(crate) const TOAST_WIDTH_LOGICAL: f64 = 360.0;
+pub(crate) const TOAST_HEIGHT_LOGICAL: f64 = 88.0;
+pub(crate) const SELECTION_WIDTH_LOGICAL: f64 = 264.0;
+pub(crate) const SELECTION_HEIGHT_LOGICAL: f64 = 48.0;
+const TOAST_EDGE_MARGIN_LOGICAL: f64 = 16.0;
+const SELECTION_OFFSET_Y_LOGICAL: f64 = 12.0;
+const SELECTION_EDGE_MARGIN_LOGICAL: f64 = 8.0;
+const TOAST_SUCCESS_DURATION: Duration = Duration::from_millis(3600);
+const TOAST_ERROR_DURATION: Duration = Duration::from_millis(5500);
+const TOAST_UNHOVER_GRACE: Duration = Duration::from_millis(2000);
+const COLD_START_REEMIT_WINDOW: Duration = Duration::from_secs(3);
+
+/// Notification payload forwarded either to the active main window or the
+/// non-activating desktop `capture-overlay` window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalCaptureNotice {
+    pub(crate) tone: String,
+    pub(crate) title: String,
+    pub(crate) message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureOverlayToastPayload {
+    mode: &'static str,
+    seq: u64,
+    tone: String,
+    title: String,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureOverlaySelectionPayload {
+    mode: &'static str,
+    seq: u64,
+    token: u64,
+    preview_text: String,
+    char_count: usize,
+    detected_kind: &'static str,
+    source_app_name: String,
+    source_process: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlayMode {
+    Toast,
+    Selection,
+}
+
+#[derive(Debug)]
+struct OverlayState {
+    seq: u64,
+    visible: bool,
+    hovered: bool,
+    mode: Option<OverlayMode>,
+    hide_deadline: Option<Instant>,
+    started_at: Instant,
+    shutdown: bool,
+}
+
+/// Manages `capture-overlay` positioning, non-activating reveal, hover pause,
+/// and auto-dismissal without idle polling.
+pub struct CaptureOverlayManager {
+    shared: Arc<(Mutex<OverlayState>, Condvar)>,
+    timer_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl CaptureOverlayManager {
+    /// Configure non-activating OS flags on `capture-overlay` and spawn the
+    /// event-driven auto-hide timer thread.
+    pub fn start<R: Runtime>(app: &AppHandle<R>) -> Self {
+        if let Some(window) = app.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL) {
+            configure_overlay_window(&window);
+        }
+
+        let shared = Arc::new((
+            Mutex::new(OverlayState {
+                seq: 0,
+                visible: false,
+                hovered: false,
+                mode: None,
+                hide_deadline: None,
+                started_at: Instant::now(),
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+
+        let shared_for_thread = Arc::clone(&shared);
+        let app_handle = app.clone();
+        let handle = thread::Builder::new()
+            .name("iw-overlay-timer".to_owned())
+            .spawn(move || run_timer_loop(&app_handle, &shared_for_thread))
+            .ok();
+
+        Self {
+            shared,
+            timer_thread: Mutex::new(handle),
+        }
+    }
+
+    /// Notify the desktop of an external capture: refresh `main` when mutated,
+    /// route to `main`'s in-window toast when focused, or show `capture-overlay`.
+    pub(crate) fn notify_external_capture<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        notice: ExternalCaptureNotice,
+        mutated: bool,
+    ) {
+        if mutated {
+            let _ = app.emit_to(crate::tray::MAIN_WINDOW_LABEL, EVENT_LIBRARY_MUTATED, ());
+        }
+        let main_focused = app
+            .get_webview_window(crate::tray::MAIN_WINDOW_LABEL)
+            .is_some_and(|window| {
+                window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+            });
+        if main_focused {
+            let _ = app.emit_to(
+                crate::tray::MAIN_WINDOW_LABEL,
+                EVENT_EXTERNAL_CAPTURE_NOTICE,
+                notice,
+            );
+            return;
+        }
+        self.show_toast(app, notice);
+    }
+
+    /// Show a non-activating bottom-right toast in `capture-overlay`.
+    pub(crate) fn show_toast<R: Runtime>(&self, app: &AppHandle<R>, notice: ExternalCaptureNotice) {
+        let duration = if notice.tone == "error" {
+            TOAST_ERROR_DURATION
+        } else {
+            TOAST_SUCCESS_DURATION
+        };
+        let (seq, cold_start, replaced_selection) = {
+            let (lock, condvar) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown {
+                return;
+            }
+            let replaced_selection = guard.mode == Some(OverlayMode::Selection);
+            guard.seq = guard.seq.saturating_add(1);
+            guard.visible = true;
+            guard.hovered = false;
+            guard.mode = Some(OverlayMode::Toast);
+            guard.hide_deadline = Some(Instant::now() + duration);
+            let cold_start = guard.started_at.elapsed() < COLD_START_REEMIT_WINDOW;
+            condvar.notify_one();
+            (guard.seq, cold_start, replaced_selection)
+        };
+        if replaced_selection {
+            clear_selection_state(app);
+        }
+
+        let payload = CaptureOverlayToastPayload {
+            mode: "toast",
+            seq,
+            tone: notice.tone,
+            title: notice.title,
+            message: notice.message,
+            item_id: notice.item_id,
+        };
+
+        let app_for_main = app.clone();
+        let payload_for_main = payload.clone();
+        let shared_for_main = Arc::clone(&self.shared);
+        let _ = app.run_on_main_thread(move || {
+            let still_current = {
+                let (lock, _) = &*shared_for_main;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                !guard.shutdown && guard.visible && guard.seq == seq
+            };
+            if !still_current {
+                return;
+            }
+            let Some(window) = app_for_main.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL) else {
+                return;
+            };
+            let (work, scale) = resolve_active_monitor(&app_for_main, &window);
+            let (x_phys, y_phys) =
+                compute_toast_position(work, scale, TOAST_WIDTH_LOGICAL, TOAST_HEIGHT_LOGICAL);
+            set_overlay_position(&window, x_phys, y_phys, scale);
+            let _ = window.set_size(LogicalSize::new(TOAST_WIDTH_LOGICAL, TOAST_HEIGHT_LOGICAL));
+            set_overlay_position(&window, x_phys, y_phys, scale);
+            show_window_noactivate(&window);
+            let _ = app_for_main.emit_to(
+                CAPTURE_OVERLAY_WINDOW_LABEL,
+                EVENT_CAPTURE_OVERLAY_UPDATE,
+                payload_for_main,
+            );
+        });
+
+        if cold_start {
+            spawn_cold_start_reemit(app, &self.shared, seq, payload);
+        }
+    }
+
+    /// Show the non-activating selection-capture pill near the cursor.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show_selection<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        cursor_phys: (i32, i32),
+        auto_hide_ms: u64,
+        token: u64,
+        preview_text: String,
+        char_count: usize,
+        detected_kind: &'static str,
+        source_app_name: String,
+        source_process: String,
+    ) {
+        let clamped_ms = auto_hide_ms.clamp(1500, 30_000);
+        let (seq, cold_start) = {
+            let (lock, condvar) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown {
+                return;
+            }
+            guard.seq = guard.seq.saturating_add(1);
+            guard.visible = true;
+            guard.hovered = false;
+            guard.mode = Some(OverlayMode::Selection);
+            guard.hide_deadline = Some(Instant::now() + Duration::from_millis(clamped_ms));
+            let cold_start = guard.started_at.elapsed() < COLD_START_REEMIT_WINDOW;
+            condvar.notify_one();
+            (guard.seq, cold_start)
+        };
+        crate::selection::set_selection_overlay_visible(true);
+
+        let payload = CaptureOverlaySelectionPayload {
+            mode: "selection",
+            seq,
+            token,
+            preview_text,
+            char_count,
+            detected_kind,
+            source_app_name,
+            source_process,
+        };
+
+        let app_for_main = app.clone();
+        let payload_for_main = payload.clone();
+        let shared_for_main = Arc::clone(&self.shared);
+        let _ = app.run_on_main_thread(move || {
+            let still_current = {
+                let (lock, _) = &*shared_for_main;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                !guard.shutdown && guard.visible && guard.seq == seq
+            };
+            if !still_current {
+                return;
+            }
+            let Some(window) = app_for_main.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL) else {
+                return;
+            };
+            record_overlay_hwnd(&window);
+            let (work, scale) = resolve_active_monitor(&app_for_main, &window);
+            let (x_phys, y_phys) = compute_selection_position(
+                work,
+                scale,
+                cursor_phys.0,
+                cursor_phys.1,
+                SELECTION_WIDTH_LOGICAL,
+                SELECTION_HEIGHT_LOGICAL,
+            );
+            set_overlay_position(&window, x_phys, y_phys, scale);
+            let _ = window.set_size(LogicalSize::new(
+                SELECTION_WIDTH_LOGICAL,
+                SELECTION_HEIGHT_LOGICAL,
+            ));
+            set_overlay_position(&window, x_phys, y_phys, scale);
+            show_window_noactivate(&window);
+            let _ = app_for_main.emit_to(
+                CAPTURE_OVERLAY_WINDOW_LABEL,
+                EVENT_CAPTURE_OVERLAY_UPDATE,
+                payload_for_main,
+            );
+        });
+
+        if cold_start {
+            spawn_cold_start_reemit(app, &self.shared, seq, payload);
+        }
+    }
+
+    /// Hide `capture-overlay` immediately and reset pending auto-hide timers.
+    pub fn dismiss<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), String> {
+        let was_selection = {
+            let (lock, condvar) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let was_selection = guard.mode == Some(OverlayMode::Selection);
+            guard.visible = false;
+            guard.hovered = false;
+            guard.mode = None;
+            guard.hide_deadline = None;
+            condvar.notify_one();
+            was_selection
+        };
+        if was_selection {
+            clear_selection_state(app);
+        } else {
+            crate::selection::set_selection_overlay_visible(false);
+        }
+        if let Some(window) = app.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL) {
+            window.hide().map_err(|error| error.to_string())?;
+        }
+        let _ = app.emit_to(CAPTURE_OVERLAY_WINDOW_LABEL, EVENT_CAPTURE_OVERLAY_HIDE, ());
+        Ok(())
+    }
+
+    /// Hide only when currently displaying the `selection` pill (never hides a toast).
+    pub(crate) fn dismiss_if_selection<R: Runtime>(&self, app: &AppHandle<R>) {
+        let seq_dismissed = {
+            let (lock, condvar) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.visible && guard.mode == Some(OverlayMode::Selection) {
+                guard.visible = false;
+                guard.hovered = false;
+                guard.mode = None;
+                guard.hide_deadline = None;
+                condvar.notify_one();
+                Some(guard.seq)
+            } else {
+                None
+            }
+        };
+        let Some(seq_dismissed) = seq_dismissed else {
+            return;
+        };
+        clear_selection_state(app);
+
+        let app_for_main = app.clone();
+        let shared_for_main = Arc::clone(&self.shared);
+        let _ = app.run_on_main_thread(move || {
+            let still_hidden = {
+                let (lock, _) = &*shared_for_main;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                !guard.visible && guard.seq == seq_dismissed
+            };
+            if still_hidden {
+                if let Some(window) = app_for_main.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL)
+                {
+                    let _ = window.hide();
+                }
+                let _ = app_for_main.emit_to(
+                    CAPTURE_OVERLAY_WINDOW_LABEL,
+                    EVENT_CAPTURE_OVERLAY_HIDE,
+                    (),
+                );
+            }
+        });
+    }
+
+    /// Keep the selection pill alive briefly after confirm so the inline
+    /// "✓ 已添加 · 查看" confirmation can fade cleanly.
+    pub(crate) fn mark_selection_confirmed(&self, duration: Duration) {
+        let (lock, condvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.visible && guard.mode == Some(OverlayMode::Selection) {
+            guard.hide_deadline = (!guard.hovered).then(|| Instant::now() + duration);
+            condvar.notify_one();
+        }
+    }
+
+    /// Pause auto-hide while hovered; resume with a short grace window on leave.
+    pub fn set_hover(&self, hovered: bool) {
+        let (lock, condvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.hovered = hovered;
+        if hovered {
+            guard.hide_deadline = None;
+        } else if guard.visible {
+            guard.hide_deadline = Some(Instant::now() + TOAST_UNHOVER_GRACE);
+        }
+        condvar.notify_one();
+    }
+
+    /// Dismiss the overlay, reveal the main window, and optionally jump to an item.
+    pub fn open_item_in_main<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        item_id: Option<String>,
+    ) -> Result<(), String> {
+        let _ = self.dismiss(app);
+        crate::tray::show_main_window(app)?;
+        if let Some(id) = item_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            let _ = app.emit_to(
+                crate::tray::MAIN_WINDOW_LABEL,
+                EVENT_QUICK_SEARCH_HANDOFF,
+                QuickSearchHandoff {
+                    item_id: Some(id),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Stop the background timer thread cleanly on application exit.
+    pub fn shutdown(&self) {
+        {
+            let (lock, condvar) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            guard.visible = false;
+            guard.hide_deadline = None;
+            condvar.notify_one();
+        }
+        if let Some(handle) = self
+            .timer_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CaptureOverlayManager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_timer_loop<R: Runtime>(app: &AppHandle<R>, shared: &Arc<(Mutex<OverlayState>, Condvar)>) {
+    let (lock, condvar) = &**shared;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if guard.shutdown {
+            break;
+        }
+        let Some(deadline) = guard
+            .hide_deadline
+            .filter(|_| guard.visible && !guard.hovered)
+        else {
+            guard = condvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            let wait_for = deadline.saturating_duration_since(now);
+            let (next_guard, _) = condvar
+                .wait_timeout(guard, wait_for)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            continue;
+        }
+
+        let seq_expired = guard.seq;
+        let was_selection = guard.mode == Some(OverlayMode::Selection);
+        guard.visible = false;
+        guard.mode = None;
+        guard.hide_deadline = None;
+        drop(guard);
+
+        if was_selection {
+            clear_selection_state(app);
+        } else {
+            crate::selection::set_selection_overlay_visible(false);
+        }
+
+        let app_for_main = app.clone();
+        let shared_for_main = Arc::clone(shared);
+        let _ = app.run_on_main_thread(move || {
+            let still_same_hidden = {
+                let (lock, _) = &*shared_for_main;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                !guard.visible && guard.seq == seq_expired
+            };
+            if still_same_hidden {
+                if let Some(window) = app_for_main.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL)
+                {
+                    let _ = window.hide();
+                }
+                let _ = app_for_main.emit_to(
+                    CAPTURE_OVERLAY_WINDOW_LABEL,
+                    EVENT_CAPTURE_OVERLAY_HIDE,
+                    (),
+                );
+            }
+        });
+
+        guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+fn spawn_cold_start_reemit<R: Runtime, P: Serialize + Clone + Send + 'static>(
+    app: &AppHandle<R>,
+    shared: &Arc<(Mutex<OverlayState>, Condvar)>,
+    seq: u64,
+    payload: P,
+) {
+    let app_reemit = app.clone();
+    let shared_reemit = Arc::clone(shared);
+    let _ = thread::Builder::new()
+        .name("iw-overlay-cold-reemit".to_owned())
+        .spawn(move || {
+            for delay in [Duration::from_millis(300), Duration::from_millis(600)] {
+                thread::sleep(delay);
+                let active = {
+                    let (lock, _) = &*shared_reemit;
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    !guard.shutdown && guard.visible && guard.seq == seq
+                };
+                if !active {
+                    break;
+                }
+                let _ = app_reemit.emit_to(
+                    CAPTURE_OVERLAY_WINDOW_LABEL,
+                    EVENT_CAPTURE_OVERLAY_UPDATE,
+                    payload.clone(),
+                );
+            }
+        });
+}
+
+fn clear_selection_state<R: Runtime>(app: &AppHandle<R>) {
+    crate::selection::set_selection_overlay_visible(false);
+    if let Some(selection) = app.try_state::<crate::selection::SelectionCaptureManager>() {
+        selection.clear_pending();
+    }
+}
+
+fn set_overlay_position<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    x_phys: i32,
+    y_phys: i32,
+    scale_factor: f64,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
+        let _ = window.set_position(tauri::LogicalPosition::new(
+            f64::from(x_phys) / scale,
+            f64::from(y_phys) / scale,
+        ));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = scale_factor;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x_phys, y_phys));
+    }
+}
+
+/// Compute non-activating selection pill placement (`12px` logical below
+/// cursor, horizontally centered, flipping above if bottom work-area overflows).
+pub(crate) fn compute_selection_position(
+    work: WorkArea,
+    scale_factor: f64,
+    cursor_x_phys: i32,
+    cursor_y_phys: i32,
+    width_logical: f64,
+    height_logical: f64,
+) -> (i32, i32) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let width_phys = (width_logical * scale).round() as i32;
+    let height_phys = (height_logical * scale).round() as i32;
+    let offset_phys = (SELECTION_OFFSET_Y_LOGICAL * scale).round() as i32;
+    let margin_phys = (SELECTION_EDGE_MARGIN_LOGICAL * scale).round() as i32;
+
+    let preferred_x = cursor_x_phys - (width_phys / 2);
+    let min_x = work.left + margin_phys;
+    let max_x = work.left + work.width - width_phys - margin_phys;
+    let x = if max_x >= min_x {
+        preferred_x.clamp(min_x, max_x)
+    } else {
+        preferred_x
+            .min(work.left + work.width - width_phys)
+            .max(work.left)
+    };
+
+    let below_y = cursor_y_phys + offset_phys;
+    let above_y = cursor_y_phys - offset_phys - height_phys;
+    let bottom_limit = work.top + work.height - margin_phys;
+    let preferred_y = if below_y + height_phys <= bottom_limit {
+        below_y
+    } else {
+        above_y
+    };
+
+    let min_y = work.top + margin_phys;
+    let max_y = work.top + work.height - height_phys - margin_phys;
+    let y = if max_y >= min_y {
+        preferred_y.clamp(min_y, max_y)
+    } else {
+        preferred_y
+            .min(work.top + work.height - height_phys)
+            .max(work.top)
+    };
+
+    (x, y)
+}
+
+/// Compute bottom-right physical screen coordinates inside `work` with `16px`
+/// logical margin, clamped cleanly for small or multi-DPI monitors.
+pub(crate) fn compute_toast_position(
+    work: WorkArea,
+    scale_factor: f64,
+    width_logical: f64,
+    height_logical: f64,
+) -> (i32, i32) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let width_phys = (width_logical * scale).round() as i32;
+    let height_phys = (height_logical * scale).round() as i32;
+    let margin_phys = (TOAST_EDGE_MARGIN_LOGICAL * scale).round() as i32;
+
+    let max_x = work.left + work.width - width_phys - margin_phys;
+    let max_y = work.top + work.height - height_phys - margin_phys;
+    let x = max_x
+        .max(work.left + margin_phys)
+        .min(work.left + work.width - width_phys)
+        .max(work.left);
+    let y = max_y
+        .max(work.top + margin_phys)
+        .min(work.top + work.height - height_phys)
+        .max(work.top);
+    (x, y)
+}
+
+#[cfg(windows)]
+static PREV_OVERLAY_WNDPROC: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+unsafe extern "system" fn overlay_wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, MA_NOACTIVATE,
+        WM_MOUSEACTIVATE, WM_NCDESTROY, WNDPROC,
+    };
+
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    let prev = if msg == WM_NCDESTROY {
+        let original = PREV_OVERLAY_WNDPROC.swap(0, Ordering::AcqRel);
+        if original != 0 {
+            let _ = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, original) };
+        }
+        crate::selection::set_selection_overlay_hwnd(0);
+        original
+    } else {
+        PREV_OVERLAY_WNDPROC.load(Ordering::Acquire)
+    };
+    if prev != 0 {
+        // SAFETY: `prev` was returned by `GetWindowLongPtrW(hwnd, GWLP_WNDPROC)`
+        // before installing `overlay_wndproc`.
+        let proc_fn: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(prev) };
+        unsafe { CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam) }
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+}
+
+#[cfg(windows)]
+fn record_overlay_hwnd<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    if let Ok(raw) = window.hwnd() {
+        crate::selection::set_selection_overlay_hwnd(raw.0 as isize);
+    }
+}
+
+#[cfg(not(windows))]
+fn record_overlay_hwnd<R: Runtime>(_window: &tauri::WebviewWindow<R>) {}
+
+#[cfg(windows)]
+fn configure_overlay_window<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, GetWindowLongW, SetWindowLongPtrW, SetWindowLongW, GWLP_WNDPROC,
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    if let Ok(raw) = window.hwnd() {
+        crate::selection::set_selection_overlay_hwnd(raw.0 as isize);
+        let hwnd = HWND(raw.0);
+        unsafe {
+            let current = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let next = current | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+            if next != current {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next);
+            }
+            let new_proc = overlay_wndproc as *const () as isize;
+            let current_proc = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+            if current_proc != 0
+                && current_proc != new_proc
+                && PREV_OVERLAY_WNDPROC
+                    .compare_exchange(0, current_proc, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_overlay_window<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    crate::quick_search::configure_macos_overlay_window(window);
+    if objc2::MainThreadMarker::new().is_some() {
+        if let Ok(raw) = window.ns_window() {
+            if !raw.is_null() {
+                // SAFETY: `ns_window()` returns the live AppKit `NSWindow *`
+                // on the main thread, verified by `MainThreadMarker::new()`.
+                let ns_window = unsafe { &*(raw.cast::<objc2_app_kit::NSWindow>()) };
+                ns_window.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn configure_overlay_window<R: Runtime>(_window: &tauri::WebviewWindow<R>) {}
+
+#[cfg(windows)]
+fn show_window_noactivate<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
+
+    if let Ok(raw) = window.hwnd() {
+        let hwnd = HWND(raw.0);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    } else {
+        let _ = window.show();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show_window_noactivate<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    if objc2::MainThreadMarker::new().is_some() {
+        if let Ok(raw) = window.ns_window() {
+            if !raw.is_null() {
+                // SAFETY: `ns_window()` returns a valid `NSWindow *` on the
+                // macOS main thread. `orderFrontRegardless()` raises the panel
+                // without calling `activateIgnoringOtherApps`.
+                let ns_window = unsafe { &*(raw.cast::<objc2_app_kit::NSWindow>()) };
+                ns_window.orderFrontRegardless();
+                return;
+            }
+        }
+    }
+    let _ = window.show();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn show_window_noactivate<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    let _ = window.show();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_toast_position_places_bottom_right_on_1080p_and_high_dpi_secondary() {
+        let work_1080p = WorkArea {
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let (x, y) = compute_toast_position(work_1080p, 1.0, 360.0, 88.0);
+        assert_eq!(x, 1920 - 360 - 16);
+        assert_eq!(y, 1040 - 88 - 16);
+
+        let secondary_neg = WorkArea {
+            left: -2560,
+            top: 0,
+            width: 2560,
+            height: 1400,
+        };
+        let (sx, sy) = compute_toast_position(secondary_neg, 1.5, 360.0, 88.0);
+        assert_eq!(sx, -2560 + 2560 - 540 - 24);
+        assert_eq!(sy, 1400 - 132 - 24);
+
+        let tiny = WorkArea {
+            left: 0,
+            top: 0,
+            width: 320,
+            height: 240,
+        };
+        let (tx, ty) = compute_toast_position(tiny, 1.0, 360.0, 88.0);
+        assert_eq!(tx, 0);
+        assert_eq!(ty, 240 - 88 - 16);
+    }
+
+    #[test]
+    fn compute_selection_position_places_below_flips_above_near_taskbar_and_clamps_high_dpi() {
+        let work_1080p = WorkArea {
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1040,
+        };
+        // Normal center placement: 12px below cursor, horizontally centered.
+        let (x, y) = compute_selection_position(work_1080p, 1.0, 960, 500, 264.0, 48.0);
+        assert_eq!(x, 960 - 132);
+        assert_eq!(y, 500 + 12);
+
+        // Near bottom taskbar: flips above cursor.
+        let (fx, fy) = compute_selection_position(work_1080p, 1.0, 960, 1015, 264.0, 48.0);
+        assert_eq!(fx, 960 - 132);
+        assert_eq!(fy, 1015 - 12 - 48);
+
+        // Secondary monitor with negative origin & 1.5x DPI clamped near right edge.
+        let secondary_neg = WorkArea {
+            left: -2560,
+            top: 0,
+            width: 2560,
+            height: 1400,
+        };
+        let (sx, sy) = compute_selection_position(secondary_neg, 1.5, -20, 400, 264.0, 48.0);
+        assert_eq!(sx, -2560 + 2560 - 396 - 12);
+        assert_eq!(sy, 400 + 18);
+
+        // Tiny screen clamp without panicking.
+        let tiny = WorkArea {
+            left: 0,
+            top: 0,
+            width: 240,
+            height: 160,
+        };
+        let (tx, ty) = compute_selection_position(tiny, 1.0, 10, 10, 264.0, 48.0);
+        assert!(tx >= 0);
+        assert!(ty >= 0);
+    }
+}

@@ -6,7 +6,7 @@
 ## 职责与边界
 
 - `inflow-cli` 是一个独立的 `inflow` 二进制，复用 `IwCore`：参数解析、展示与进程退出码在本 crate，**所有业务写入与读取都在 `inflow-core`**，不直接打开 SQLite、不绕过 facade。
-- 两个入口：普通 CLI（clap 子命令）与 `inflow mcp serve --stdio`（rmcp stdio）。MCP 分支禁止 stdout 业务打印，协议流之外只允许 stderr。
+- 两个入口：普通 CLI（clap 子命令，含隐藏内部子命令 `inflow native-host`）与 `inflow mcp serve --stdio`（rmcp stdio）。MCP 分支与 `native-host` 分支禁止随意的 stdout 业务打印，协议流之外只允许 stderr。
 - 不提供 `core serve/status/stop` 常驻核心生命周期命令；单条命令直接打开同一数据库，并发写由 WAL/`BEGIN IMMEDIATE`/租约保证。
 - 不开放任意 SQL、Shell、删除、秘密读取；`add` 类命令只保存任务，后台处理由 `process` 或桌面默认 Worker 完成。
 
@@ -15,7 +15,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/main.rs` | 入口；先处理 MCP stdio（独占 stdout），再跑普通 CLI |
-| `src/cli/**` | `args`（clap 命令树与参数）、`dispatch`（入口/退出码/错误上报）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
+| `src/cli/**` | `args`（clap 命令树与参数，含隐藏 `NativeHost`）、`dispatch`（入口/退出码/错误上报）、`native_host`（WebExtensions `u32 LE` + UTF-8 JSON 原生宿主、分片重组与在线 `IFW1`/离线 `IwCore::open` 投递）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
 | `src/contracts.rs` | 稳定 JSON 信封（`ok/data`、`ok/error`）与退出码映射 |
 | `src/mcp/**` | `policy`（scope/权限/预算，含 5,500 字检索上限）、`inputs`（工具入参 DTO）、`tools`（19 个工具实现与 `McpImageOutcome`）、`wire`（分页正文/JSON 形状）、`budget`（输出裁剪）、`tests` |
 | `src/mcp_server.rs` | 官方 `rmcp` stdio server、19 个工具注册（含 `info_view_image` 图片内容块）与结构化拒绝 |
@@ -102,6 +102,8 @@ node scripts/cloud-live-check.mjs `
 **2026-12-09 实机结果**：真实 `opencode_go / deepseek-v4.1-flash`，源库档位 `max` 保持不变，隔离库使用 `high`。CLI 处理 6 个任务、文件夹概览写回 80 字、LLM 问答 `answered` 且 1 条引用；MCP 13 个授权工具、文件夹五工序全部 succeeded（含 `submit_folder_analysis`）、MCP 笔记分类/叙事 succeeded、混合搜索 2 条、实体检索 3 条，LLM 问答 `answered` 且 2 条引用，stdio 正常退出且 stderr 为空。合并报告：`target/cloud-live-green-20261209-104959/acceptance-final.json`（`ok=true`，`verification.resumed=true`，MCP 详情已重新读取）。对照中 `max` 档位的叙事文本 JSON 多次耗尽自动与两次显式重试，属于保留的模型稳定性限制。
 
 ## 变更记录
+
+- 2026-12-16（全局快速采集 Phase 3A）：引入 `base64.workspace = true`，在 `cli/args.rs`/`cli/dispatch.rs`/`cli/native_host.rs` 新增隐藏内部子命令 `inflow native-host`（同步自动识别 Chromium `chrome-extension://...` 与 Firefox 扩展传入路径；处理 `u32 LE`+UTF-8 JSON Native Messaging 协议、多帧图片分片重组及离线回退不拉起 `start_worker()`）；涉及 `crates/inflow-cli/{Cargo.toml,src/{cli/{args,dispatch,mod,native_host}.rs,lib.rs,main.rs}}`；验证：`cmd /c scripts\check.cmd` → `inflow-cli` **4 suites / 77 passed / 0 failed**（真实 Chrome/Edge/Firefox 拉起测试待实机验收）。
 
 - 2026-12-12（项目更名「信息流 / inflow」）：包名 `iw-cli` → `inflow-cli`、二进制 `infoworld` → `inflow`、MCP server 名 `infoworld` → `inflow`、工具前缀 `mcp__infoworld__` → `mcp__inflow__`；`INFOWORLD_*` 环境变量与 legacy Python 引用保留。涉及 `crates/inflow-cli/`、`.dsh/bundles/inflow-mcp/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 

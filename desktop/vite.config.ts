@@ -7,6 +7,9 @@ const floatingHtml = fileURLToPath(new URL("./floating.html", import.meta.url));
 const quickSearchHtml = fileURLToPath(
   new URL("./quick-search.html", import.meta.url),
 );
+const captureOverlayHtml = fileURLToPath(
+  new URL("./capture-overlay.html", import.meta.url),
+);
 
 export default defineConfig({
   plugins: [react()],
@@ -27,6 +30,7 @@ export default defineConfig({
         main: mainHtml,
         floating: floatingHtml,
         quickSearch: quickSearchHtml,
+        captureOverlay: captureOverlayHtml,
       },
     },
   },

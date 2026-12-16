@@ -13,6 +13,8 @@ import type {
   AutostartSettings,
   AutostartSettingsInput,
   BackgroundJob,
+  BrowserBridgeSettings,
+  BrowserBridgeSettingsInput,
   CaptureFileResult,
   CaptureFolderResult,
   CapturePathResult,
@@ -26,6 +28,9 @@ import type {
   ClearJobsResult,
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
+  CloudPolicy,
+  ContextMenuSettings,
+  ContextMenuSettingsInput,
   CoreCommandErrorPayload,
   DeleteItemResult,
   DeleteJobResult,
@@ -90,6 +95,8 @@ import type {
   SearchHistoryEntry,
   SearchHistoryPage,
   SearchItemsResult,
+  SelectionCaptureSettings,
+  SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
   TestWebToolsInput,
@@ -630,6 +637,20 @@ export class TauriDesktopBridge implements DesktopBridge {
     await this.call<void>("open_main_window");
   }
 
+  async dismissCaptureOverlay(): Promise<void> {
+    await this.call<void>("dismiss_capture_overlay");
+  }
+
+  async setCaptureOverlayHover(hovered: boolean): Promise<void> {
+    await this.call<void>("set_capture_overlay_hover", { hovered });
+  }
+
+  async openCapturedItemInMain(itemId?: string | null): Promise<void> {
+    await this.call<void>("open_captured_item_in_main", {
+      itemId: itemId ?? null,
+    });
+  }
+
   async hideQuickSearch(): Promise<void> {
     await this.call<void>("hide_quick_search");
   }
@@ -664,6 +685,71 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<AutostartSettings>("update_autostart_settings", {
       input,
     });
+  }
+
+  async getContextMenuSettings(): Promise<ContextMenuSettings> {
+    return this.call<ContextMenuSettings>("get_context_menu_settings");
+  }
+
+  async updateContextMenuSettings(
+    input: ContextMenuSettingsInput,
+  ): Promise<ContextMenuSettings> {
+    return this.call<ContextMenuSettings>("update_context_menu_settings", {
+      input,
+    });
+  }
+
+  async getBrowserBridgeSettings(): Promise<BrowserBridgeSettings> {
+    return this.call<BrowserBridgeSettings>("get_browser_bridge_settings");
+  }
+
+  async updateBrowserBridgeSettings(
+    input: BrowserBridgeSettingsInput,
+  ): Promise<BrowserBridgeSettings> {
+    return this.call<BrowserBridgeSettings>("update_browser_bridge_settings", {
+      input,
+    });
+  }
+
+  async openBrowserExtensionFolder(): Promise<void> {
+    await this.call<void>("open_browser_extension_folder");
+  }
+
+  async confirmSelectionCapture(
+    token: number,
+    cloudPolicy?: CloudPolicy,
+  ): Promise<CaptureTextResult> {
+    return this.call<CaptureTextResult>(
+      "confirm_selection_capture",
+      cloudPolicy !== undefined ? { token, cloudPolicy } : { token },
+    );
+  }
+
+  async excludeSelectionApp(
+    processName: string,
+  ): Promise<SelectionCaptureSettings> {
+    return this.call<SelectionCaptureSettings>("exclude_selection_app", {
+      processName,
+    });
+  }
+
+  async getSelectionCaptureSettings(): Promise<SelectionCaptureSettings> {
+    return this.call<SelectionCaptureSettings>(
+      "get_selection_capture_settings",
+    );
+  }
+
+  async updateSelectionCaptureSettings(
+    input: SelectionCaptureSettingsInput,
+  ): Promise<SelectionCaptureSettings> {
+    return this.call<SelectionCaptureSettings>(
+      "update_selection_capture_settings",
+      { input },
+    );
+  }
+
+  async openSelectionAccessibilitySettings(): Promise<void> {
+    await this.call<void>("open_selection_accessibility_settings");
   }
 
   async getWatchSettings(): Promise<WatchSettings> {

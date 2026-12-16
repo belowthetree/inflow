@@ -226,7 +226,7 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("八个分组默认显示模型与联网合并面板", () => {
+  it("九个分组默认显示模型与联网合并面板", () => {
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -243,6 +243,7 @@ describe("SettingsDialog", () => {
       "记忆采集、条目与反馈",
       "常规开机自启与版本更新",
       "快捷搜索全局快捷键与浮窗",
+      "采集与集成划词、浏览器与系统右键",
       "图标与浮窗背景颜色",
     ]);
 

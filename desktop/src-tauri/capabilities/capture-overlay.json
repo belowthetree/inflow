@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture-overlay-window",
+  "description": "共享非激活采集浮窗（轻提示与划词操作胶囊）仅监听显隐与内容事件，窗口显隐由 Rust 受控执行。",
+  "windows": ["capture-overlay"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

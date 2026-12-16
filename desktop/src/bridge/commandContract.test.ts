@@ -71,7 +71,7 @@ describe("Tauri command contract", () => {
   it("registers exactly the commands the TS bridge invokes", () => {
     const registered = registeredCommands();
     const invoked = invokedCommands();
-    expect(registered.size).toBe(109);
+    expect(registered.size).toBe(122);
     expect(difference(invoked, registered)).toEqual([]);
     expect(difference(registered, invoked)).toEqual([]);
   });

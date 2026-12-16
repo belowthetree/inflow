@@ -16,7 +16,7 @@ use std::path::Path;
 fn bundle_inputs_are_staged() -> bool {
     let target = std::env::var("TARGET").unwrap_or_default();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let required: Vec<String> = match target_os.as_str() {
+    let mut required: Vec<String> = match target_os.as_str() {
         "windows" => vec![
             format!("binaries/inflow-{target}.exe"),
             format!("binaries/whisper-cli-{target}.exe"),
@@ -34,6 +34,9 @@ fn bundle_inputs_are_staged() -> bool {
             "binaries/libpdfium.so".to_owned(),
         ],
     };
+    if matches!(target_os.as_str(), "windows" | "macos") {
+        required.push("binaries/browser-clipper/manifest.json".to_owned());
+    }
     required
         .iter()
         .all(|candidate| Path::new(candidate).is_file())
@@ -41,6 +44,8 @@ fn bundle_inputs_are_staged() -> bool {
 
 fn main() {
     println!("cargo:rerun-if-changed=binaries");
+    println!("cargo:rerun-if-changed=binaries/browser-clipper");
+    println!("cargo:rerun-if-changed=binaries/browser-clipper/manifest.json");
     // The Windows resource (icon) is compiled by tauri-build from `icons/`;
     // watch each icon file explicitly (not just the directory) because
     // overwriting a file in place on NTFS may not bump the directory mtime.

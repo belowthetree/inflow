@@ -271,6 +271,8 @@ impl ParseHandler {
             self.registry.max_media_input_bytes()
         } else if probe.is_model_3d() {
             self.registry.max_model_input_bytes()
+        } else if probe.is_image() {
+            self.registry.max_image_input_bytes()
         } else {
             self.registry.max_input_bytes()
         })

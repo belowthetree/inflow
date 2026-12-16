@@ -19,6 +19,8 @@ import type {
   AutostartSettings,
   AutostartSettingsInput,
   BackgroundJob,
+  BrowserBridgeSettings,
+  BrowserBridgeSettingsInput,
   CaptureFileResult,
   CaptureFolderResult,
   CapturePathResult,
@@ -33,6 +35,8 @@ import type {
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
   CloudPolicy,
+  ContextMenuSettings,
+  ContextMenuSettingsInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
@@ -107,6 +111,8 @@ import type {
   SearchHistoryFilters,
   SearchHistoryPage,
   SearchItemsResult,
+  SelectionCaptureSettings,
+  SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
   TestWebToolsInput,
@@ -128,6 +134,8 @@ import type {
 import {
   DEFAULT_PARSING_SETTINGS,
   DEFAULT_PARSING_STATUS,
+  DEFAULT_SELECTION_EXCLUDED_APPS,
+  DEFAULT_SELECTION_HOTKEY,
   DEFAULT_WATCH_SETTINGS,
   DEFAULT_WEB_TOOLS_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
@@ -451,6 +459,46 @@ export class MockDesktopBridge implements DesktopBridge {
     enabled: true,
     registered: false,
     supported: true,
+    errorMessage: null,
+  };
+  private contextMenuSettings: ContextMenuSettings = {
+    enabled: true,
+    includeBackground: true,
+    registered: false,
+    backgroundRegistered: false,
+    supported: true,
+    skippedInDev: false,
+    errorMessage: null,
+  };
+  private browserBridgeSettings: BrowserBridgeSettings = {
+    enabled: true,
+    registered: false,
+    supported: true,
+    cliAvailable: true,
+    extensionDirAvailable: false,
+    builtinExtensionId: "aighemglggbcphhpfhmagdcjmmlfgdkn",
+    customExtensionIds: [],
+    skippedInDev: false,
+    errorMessage: null,
+  };
+  private selectionCaptureSettings: SelectionCaptureSettings = {
+    enabled: true,
+    triggerMode: "auto",
+    hotkey: DEFAULT_SELECTION_HOTKEY,
+    defaultHotkey: DEFAULT_SELECTION_HOTKEY,
+    hotkeyRegistered: false,
+    hotkeyConflictMessage: null,
+    clipboardFallback: true,
+    ignoreFullscreen: true,
+    minChars: 1,
+    autoHideMs: 5000,
+    excludedApps: [...DEFAULT_SELECTION_EXCLUDED_APPS],
+    defaultExcludedApps: [...DEFAULT_SELECTION_EXCLUDED_APPS],
+    supported: true,
+    active: false,
+    skippedInDev: false,
+    accessibilityRequired: false,
+    accessibilityGranted: true,
     errorMessage: null,
   };
   private updateSettings: UpdateSettings = {
@@ -1966,7 +2014,8 @@ export class MockDesktopBridge implements DesktopBridge {
     const isFolder =
       item.primaryType === "folder" || item.source.kind === "folder";
     const isWebpage =
-      item.primaryType === "webpage" || item.source.kind === "url";
+      item.primaryType === "webpage" ||
+      (item.primaryType !== "image" && item.source.kind === "url");
     if (
       !isFolder &&
       !isWebpage &&
@@ -3113,6 +3162,22 @@ export class MockDesktopBridge implements DesktopBridge {
     this.onOpenMainWindow?.();
   }
 
+  async dismissCaptureOverlay(): Promise<void> {
+    // 浏览器 Mock 预览由组件本地 state 控制隐藏。
+  }
+
+  async setCaptureOverlayHover(_hovered: boolean): Promise<void> {
+    // 浏览器 Mock 预览不运行原生浮窗计时器。
+  }
+
+  async openCapturedItemInMain(itemId?: string | null): Promise<void> {
+    if (this.onHandoffQuickSearch && itemId) {
+      this.onHandoffQuickSearch({ itemId });
+    } else {
+      this.onOpenMainWindow?.();
+    }
+  }
+
   async hideQuickSearch(): Promise<void> {
     this.onHideQuickSearch?.();
   }
@@ -3188,6 +3253,227 @@ export class MockDesktopBridge implements DesktopBridge {
       errorMessage: null,
     };
     return { ...this.autostartSettings };
+  }
+
+  async getContextMenuSettings(): Promise<ContextMenuSettings> {
+    await this.wait();
+    return { ...this.contextMenuSettings };
+  }
+
+  async updateContextMenuSettings(
+    input: ContextMenuSettingsInput,
+  ): Promise<ContextMenuSettings> {
+    await this.wait();
+    const enabled = input.enabled ?? this.contextMenuSettings.enabled;
+    const includeBackground =
+      input.includeBackground ?? this.contextMenuSettings.includeBackground;
+    this.contextMenuSettings = {
+      ...this.contextMenuSettings,
+      enabled,
+      includeBackground,
+      // 浏览器 Mock 不修改系统注册表，诚实保持 registered/backgroundRegistered=false。
+      registered: false,
+      backgroundRegistered: false,
+      skippedInDev: false,
+      errorMessage: null,
+    };
+    return { ...this.contextMenuSettings };
+  }
+
+  async getBrowserBridgeSettings(): Promise<BrowserBridgeSettings> {
+    await this.wait();
+    return {
+      ...this.browserBridgeSettings,
+      customExtensionIds: [...this.browserBridgeSettings.customExtensionIds],
+    };
+  }
+
+  async updateBrowserBridgeSettings(
+    input: BrowserBridgeSettingsInput,
+  ): Promise<BrowserBridgeSettings> {
+    await this.wait();
+    const enabled = input.enabled ?? this.browserBridgeSettings.enabled;
+    let customIds = this.browserBridgeSettings.customExtensionIds;
+    if (input.customExtensionIds !== undefined) {
+      const normalized: string[] = [];
+      for (const raw of input.customExtensionIds) {
+        const lower = raw.trim().toLowerCase();
+        if (!lower) continue;
+        const bare = lower.startsWith("chrome-extension://")
+          ? lower.slice("chrome-extension://".length).replace(/\/$/, "")
+          : lower;
+        if (!/^[a-p]{32}$/.test(bare)) {
+          throw new DesktopBridgeError(
+            "扩展 ID 格式无效：请填写 32 位 Chrome/Edge 扩展 ID（a-p）或 chrome-extension:// 源地址。",
+            "validation_error",
+            { field: "custom_extension_ids" },
+          );
+        }
+        if (
+          bare !== this.browserBridgeSettings.builtinExtensionId &&
+          !normalized.includes(bare)
+        ) {
+          normalized.push(bare);
+        }
+      }
+      customIds = normalized;
+    }
+    this.browserBridgeSettings = {
+      ...this.browserBridgeSettings,
+      enabled,
+      customExtensionIds: customIds,
+      registered: false,
+      skippedInDev: false,
+      errorMessage: null,
+    };
+    return this.getBrowserBridgeSettings();
+  }
+
+  async openBrowserExtensionFolder(): Promise<void> {
+    await this.wait();
+    if (!this.browserBridgeSettings.extensionDirAvailable) {
+      throw new DesktopBridgeError(
+        "未找到随应用分发的浏览器扩展目录。",
+        "filesystem_error",
+      );
+    }
+  }
+
+  async confirmSelectionCapture(
+    _token: number,
+    _cloudPolicy?: CloudPolicy,
+  ): Promise<CaptureTextResult> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "该划词内容已失效，请重新选中。",
+      "validation_error",
+      { field: "token" },
+    );
+  }
+
+  async excludeSelectionApp(
+    processName: string,
+  ): Promise<SelectionCaptureSettings> {
+    const clean = processName
+      .trim()
+      .split(/[/\\]/)
+      .pop()
+      ?.trim()
+      .toLowerCase();
+    if (!clean) {
+      throw new DesktopBridgeError("应用名称无效。", "validation_error", {
+        field: "processName",
+      });
+    }
+    const next = this.selectionCaptureSettings.excludedApps.includes(clean)
+      ? this.selectionCaptureSettings.excludedApps
+      : [...this.selectionCaptureSettings.excludedApps, clean];
+    return this.updateSelectionCaptureSettings({ excludedApps: next });
+  }
+
+  async getSelectionCaptureSettings(): Promise<SelectionCaptureSettings> {
+    await this.wait();
+    return {
+      ...this.selectionCaptureSettings,
+      excludedApps: [...this.selectionCaptureSettings.excludedApps],
+      defaultExcludedApps: [...this.selectionCaptureSettings.defaultExcludedApps],
+    };
+  }
+
+  async updateSelectionCaptureSettings(
+    input: SelectionCaptureSettingsInput,
+  ): Promise<SelectionCaptureSettings> {
+    await this.wait();
+    if (
+      input.enabled === undefined &&
+      input.triggerMode === undefined &&
+      input.hotkey === undefined &&
+      input.clipboardFallback === undefined &&
+      input.ignoreFullscreen === undefined &&
+      input.minChars === undefined &&
+      input.autoHideMs === undefined &&
+      input.excludedApps === undefined
+    ) {
+      throw new DesktopBridgeError(
+        "至少需要修改一项划词采集设置。",
+        "validation_error",
+        { field: "settings" },
+      );
+    }
+    if (
+      input.minChars !== undefined &&
+      (input.minChars < 1 || input.minChars > 200)
+    ) {
+      throw new DesktopBridgeError(
+        "最小字数应在 1 到 200 之间。",
+        "validation_error",
+        { field: "minChars" },
+      );
+    }
+    if (
+      input.autoHideMs !== undefined &&
+      (input.autoHideMs < 1500 || input.autoHideMs > 30000)
+    ) {
+      throw new DesktopBridgeError(
+        "自动隐藏时间应在 1500 到 30000 毫秒之间。",
+        "validation_error",
+        { field: "autoHideMs" },
+      );
+    }
+    let nextHotkey = this.selectionCaptureSettings.hotkey;
+    if (input.hotkey !== undefined) {
+      const parsed = parseQuickSearchShortcut(input.hotkey);
+      if (!parsed.ok) {
+        throw new DesktopBridgeError(parsed.error, "validation_error", {
+          field: "hotkey",
+        });
+      }
+      nextHotkey = parsed.value.canonical;
+    }
+    let nextExcluded = this.selectionCaptureSettings.excludedApps;
+    if (input.excludedApps !== undefined) {
+      const seen = new Set<string>();
+      nextExcluded = [];
+      for (const raw of input.excludedApps) {
+        const clean = raw
+          .trim()
+          .split(/[/\\]/)
+          .pop()
+          ?.trim()
+          .toLowerCase();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          nextExcluded.push(clean);
+        }
+      }
+    }
+    this.selectionCaptureSettings = {
+      ...this.selectionCaptureSettings,
+      enabled: input.enabled ?? this.selectionCaptureSettings.enabled,
+      triggerMode:
+        input.triggerMode ?? this.selectionCaptureSettings.triggerMode,
+      hotkey: nextHotkey,
+      clipboardFallback:
+        input.clipboardFallback ??
+        this.selectionCaptureSettings.clipboardFallback,
+      ignoreFullscreen:
+        input.ignoreFullscreen ??
+        this.selectionCaptureSettings.ignoreFullscreen,
+      minChars: input.minChars ?? this.selectionCaptureSettings.minChars,
+      autoHideMs: input.autoHideMs ?? this.selectionCaptureSettings.autoHideMs,
+      excludedApps: nextExcluded,
+      skippedInDev: false,
+      errorMessage: null,
+    };
+    return this.getSelectionCaptureSettings();
+  }
+
+  async openSelectionAccessibilitySettings(): Promise<void> {
+    await this.wait();
+    throw new DesktopBridgeError(
+      "当前平台不支持打开 macOS 辅助功能设置。",
+      "unsupported_operation",
+    );
   }
 
   async getUpdateSettings(): Promise<UpdateSettings> {

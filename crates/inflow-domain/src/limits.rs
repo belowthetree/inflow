@@ -62,6 +62,21 @@ pub const MAX_INPUT_BYTES: usize = 5 * 1024 * 1024;
 /// Rust rewrite deliberately gives it a separate budget (plan §2.3 and §9.11).
 pub const MAX_MEDIA_INPUT_BYTES: usize = 200 * 1024 * 1024;
 
+/// Maximum bytes of one captured or parsed raster image (20 MiB).
+pub const MAX_IMAGE_INPUT_BYTES: usize = 20 * 1024 * 1024;
+
+/// Maximum pixel width or height accepted for captured raster images.
+pub const MAX_CAPTURED_IMAGE_DIMENSION: u32 = 16_384;
+
+/// Maximum total pixel count (width * height) accepted for captured raster images.
+pub const MAX_CAPTURED_IMAGE_PIXELS: u64 = 64_000_000;
+
+/// Maximum framed payload accepted by the local authenticated desktop ingress (24 MiB).
+pub const MAX_INGRESS_FRAME_BYTES: usize = 24 * 1024 * 1024;
+
+/// Maximum paths processed in one aggregated OS context-menu capture batch.
+pub const MAX_CONTEXT_MENU_BATCH: usize = 64;
+
 // ---------------------------------------------------------------------------
 // 3D model parsing and derived snapshots
 // ---------------------------------------------------------------------------
@@ -449,6 +464,9 @@ const _: () = assert!(MIN_SNAPSHOT_DIMENSION <= DEFAULT_MODEL_SNAPSHOT_EDGE);
 const _: () = assert!(DEFAULT_MODEL_SNAPSHOT_EDGE <= MAX_SNAPSHOT_DIMENSION);
 const _: () = assert!(MAX_MODEL_RENDER_TRIANGLES <= MAX_MODEL_VERTICES);
 const _: () = assert!(MAX_SNAPSHOTS_PER_DOCUMENT >= 2);
+const _: () = assert!(MAX_IMAGE_INPUT_BYTES >= MAX_INPUT_BYTES);
+const _: () = assert!(MAX_INGRESS_FRAME_BYTES > MAX_IMAGE_INPUT_BYTES);
+const _: () = assert!(MAX_CONTEXT_MENU_BATCH >= 1);
 
 #[cfg(test)]
 mod tests {
@@ -605,5 +623,14 @@ mod tests {
         // §9 invariant 20: CLI, Agent and MCP all depend on this exact prefix.
         assert_eq!(MEMORY_REF_PREFIX, "iwmem1.");
         assert!(MEMORY_REF_PREFIX.ends_with('.'));
+    }
+
+    #[test]
+    fn quick_capture_limits_are_consistent() {
+        assert_eq!(MAX_IMAGE_INPUT_BYTES, 20 * 1024 * 1024);
+        assert_eq!(MAX_CAPTURED_IMAGE_DIMENSION, 16_384);
+        assert_eq!(MAX_CAPTURED_IMAGE_PIXELS, 64_000_000);
+        assert_eq!(MAX_INGRESS_FRAME_BYTES, 24 * 1024 * 1024);
+        assert_eq!(MAX_CONTEXT_MENU_BATCH, 64);
     }
 }

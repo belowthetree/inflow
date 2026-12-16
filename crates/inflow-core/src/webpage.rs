@@ -18,13 +18,12 @@
 //!    `embed_document` + `process_pipeline` in one `Db::write` transaction.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use chrono::Duration as ChronoDuration;
-use image::{ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
 
 use inflow_domain::enums::{
@@ -54,7 +53,7 @@ use inflow_storage::{repositories, vault};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::asset_preview::best_asset_preview_for_item;
+use crate::asset_preview::{best_asset_preview_for_item, inspect_raster_image};
 use crate::core::{capture_url_patch, url_title, IwCore};
 use crate::dto::{
     LibraryItem, LinkedWebpageSummary, TestWebToolsInput, TestWebToolsResult,
@@ -76,13 +75,14 @@ pub const MAX_REDIRECTS: usize = 5;
 
 const PAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const IMAGE_TOTAL_BUDGET: Duration = Duration::from_secs(25);
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
 const PAGE_ACCEPT: &str =
     "text/html,application/xhtml+xml,text/plain,text/markdown,image/*;q=0.8,*/*;q=0.5";
-const IMAGE_ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp;q=0.9,*/*;q=0.1";
+pub(crate) const IMAGE_ACCEPT: &str =
+    "image/png,image/jpeg,image/webp,image/gif,image/bmp;q=0.9,*/*;q=0.1";
 const WEBPAGE_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) InfoWorld/0.1.8 Safari/537.36";
 
@@ -1495,28 +1495,11 @@ fn is_direct_raster_mime(mime: &str) -> bool {
     )
 }
 
-fn inspect_raster_image(
-    bytes: &[u8],
-    min_dim: u32,
-) -> Option<(&'static str, &'static str, u32, u32)> {
-    let format = image::guess_format(bytes).ok()?;
-    let (mime, ext) = match format {
-        ImageFormat::Png => ("image/png", "png"),
-        ImageFormat::Jpeg => ("image/jpeg", "jpg"),
-        ImageFormat::WebP => ("image/webp", "webp"),
-        ImageFormat::Gif => ("image/gif", "gif"),
-        ImageFormat::Bmp => ("image/bmp", "bmp"),
-        _ => return None,
-    };
-    let reader = ImageReader::with_format(Cursor::new(bytes), format);
-    let (width, height) = reader.into_dimensions().ok()?;
-    if width < min_dim || height < min_dim {
-        return None;
-    }
-    Some((mime, ext, width, height))
-}
-
-fn normalize_image_filename(raw_name: &str, index: usize, canonical_ext: &str) -> String {
+pub(crate) fn normalize_image_filename(
+    raw_name: &str,
+    index: usize,
+    canonical_ext: &str,
+) -> String {
     let base = raw_name
         .rsplit_once('.')
         .map_or(raw_name, |(stem, _)| stem)
@@ -1533,7 +1516,7 @@ fn normalize_image_filename(raw_name: &str, index: usize, canonical_ext: &str) -
     }
 }
 
-fn derive_url_filename(url: &str, fallback_stem: &str, canonical_ext: &str) -> String {
+pub(crate) fn derive_url_filename(url: &str, fallback_stem: &str, canonical_ext: &str) -> String {
     let path = url
         .split_once("://")
         .map_or(url, |(_, rest)| rest)

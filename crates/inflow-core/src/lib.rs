@@ -25,6 +25,8 @@ pub mod dto;
 mod embedding_models;
 pub mod export;
 pub mod folder;
+mod image_capture;
+pub mod ingress;
 mod memory;
 pub mod models;
 mod narrative_backfill;
@@ -39,11 +41,21 @@ mod wire;
 
 pub use crate::asset_preview::VisionPreviewResult;
 pub use crate::core::IwCore;
+pub use crate::image_capture::transcode_tiff_to_png;
 pub use crate::watch::{PowerProfile, WatchAutoPipelineMode, WatchPowerMode, WatchSettings};
 pub use inflow_agent::AgentMode;
 pub use inflow_domain::enums::{CloudPolicy, ItemType, SecurityLevel, StorageMode};
+pub use inflow_domain::limits::{MAX_IMAGE_INPUT_BYTES, MAX_TEXT_CHARS};
 pub use inflow_domain::retrieval::SearchFilters;
 pub use inflow_domain::{ErrorCode, IwError, Result};
 pub use inflow_jobs::models::Job;
 pub use inflow_pipeline::Narrative;
 pub use inflow_rag::{AnswerMode, SearchMode};
+
+/// Returns `true` when `text` consists solely of a single HTTP(S) URL or
+/// recognized bare domain, matching `IwCore::desktop_capture_text` routing.
+#[must_use]
+pub fn is_single_web_link(text: &str) -> bool {
+    let extracted = inflow_parsing::webpage::extract_text_links(text);
+    extracted.only_single_link && extracted.urls.len() == 1
+}

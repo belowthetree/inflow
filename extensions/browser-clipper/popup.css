@@ -1,0 +1,185 @@
+/* 信息流浏览器扩展弹出页；遵循晨雾 / 石墨中性克制配色规范 */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --panel-muted: #eef0f4;
+  --ink: #181a1f;
+  --muted: #626875;
+  --line: #e2e5eb;
+  --btn-bg: #181a1f;
+  --btn-ink: #ffffff;
+  --btn-hover: #2c303a;
+  --dot-muted: #9aa1ad;
+  --dot-green: #16a34a;
+  --dot-amber: #d97706;
+  --dot-red: #dc2626;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141518;
+    --panel: #1c1e22;
+    --panel-muted: #262930;
+    --ink: #eceff4;
+    --muted: #9aa1ad;
+    --line: #2d3139;
+    --btn-bg: #eceff4;
+    --btn-ink: #141518;
+    --btn-hover: #d8dde6;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 296px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.popup-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.popup-logo {
+  flex: 0 0 auto;
+  border-radius: 6px;
+}
+
+.popup-title-wrap h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.popup-title-wrap p {
+  margin: 1px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.status-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--dot-muted);
+}
+
+.status-dot.is-online {
+  background: var(--dot-green);
+}
+
+.status-dot.is-offline-ready {
+  background: var(--dot-amber);
+}
+
+.status-dot.is-error {
+  background: var(--dot-red);
+}
+
+.status-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.status-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.status-copy span {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.popup-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.primary-btn,
+.ghost-btn {
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.primary-btn {
+  flex: 1 1 auto;
+  border: 0;
+  background: var(--btn-bg);
+  color: var(--btn-ink);
+}
+
+.primary-btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+
+.primary-btn:disabled,
+.ghost-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ghost-btn {
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.ghost-btn:hover:not(:disabled) {
+  background: var(--panel-muted);
+}
+
+.popup-feedback {
+  margin: 0;
+  min-height: 16px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.popup-feedback.is-error {
+  color: var(--dot-red);
+}
+
+.popup-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}

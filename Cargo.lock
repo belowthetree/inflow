@@ -1513,6 +1513,7 @@ dependencies = [
 name = "inflow-cli"
 version = "0.1.8"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "clap",
  "inflow-core",
@@ -1547,6 +1548,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

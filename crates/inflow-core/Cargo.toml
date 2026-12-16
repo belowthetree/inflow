@@ -24,6 +24,7 @@ notify.workspace = true
 # core besides the RAG providers; the workspace already pins reqwest/rustls for
 # `inflow-rag`, so this adds no new external crate.
 reqwest.workspace = true
+ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -12,5 +12,28 @@
   <string>信息流需要访问可移动宗卷中的文件，以便索引您主动选择的外置存储目录。</string>
   <key>NSNetworkVolumesUsageDescription</key>
   <string>信息流需要访问网络宗卷中的文件，以便索引您主动选择的共享目录。</string>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key>
+        <string>添加到信息流</string>
+      </dict>
+      <key>NSMessage</key>
+      <string>captureFromService</string>
+      <key>NSPortName</key>
+      <string>inflow</string>
+      <key>NSSendTypes</key>
+      <array>
+        <string>public.file-url</string>
+        <string>NSFilenamesPboardType</string>
+        <string>public.utf8-plain-text</string>
+        <string>public.url</string>
+        <string>public.png</string>
+        <string>public.tiff</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

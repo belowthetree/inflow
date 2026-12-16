@@ -553,6 +553,11 @@ impl IwCore {
         Arc::clone(&self.db)
     }
 
+    /// Content-addressed object store under `<data>/objects`.
+    pub(crate) fn objects(&self) -> &ObjectStore {
+        &self.objects
+    }
+
     /// The per-provider credential file (write-only outside the provider wiring).
     pub(crate) fn secrets(&self) -> &SecretFile {
         &self.secrets
@@ -2313,10 +2318,15 @@ impl IwCore {
                 return Ok((enqueued.job.id().to_string(), JobType::AnalyzeFolder, false));
             }
 
+            let has_managed_asset = assets
+                .iter()
+                .any(|asset| asset.storage_mode() == StorageMode::Managed);
             let is_webpage = item.primary_type() == ItemType::Webpage
-                || sources
-                    .iter()
-                    .any(|source| source.kind() == SourceKind::Url);
+                || (item.primary_type() != ItemType::Image
+                    && !has_managed_asset
+                    && sources
+                        .iter()
+                        .any(|source| source.kind() == SourceKind::Url));
             if is_webpage {
                 if let Some(existing_id) = active_job_of(JobType::FetchWebpage)? {
                     return Ok((existing_id, JobType::FetchWebpage, true));
@@ -3097,7 +3107,7 @@ pub(crate) fn capture_url_patch(url: &str, title: &str) -> JsonMap {
 ///
 /// The absolute path is not duplicated here — the source row owns it — so the
 /// patch only records derived, path-safe metadata.
-fn capture_file_patch(
+pub(crate) fn capture_file_patch(
     storage_mode: StorageMode,
     sha256: &str,
     object_key: Option<&str>,
@@ -3316,7 +3326,7 @@ fn sha256_file(path: &Path) -> Result<(String, u64)> {
 }
 
 /// Trim an optional free-form text value; NUL is rejected, blank becomes `None`.
-fn clean_optional(value: Option<String>, field: &str) -> Result<Option<String>> {
+pub(crate) fn clean_optional(value: Option<String>, field: &str) -> Result<Option<String>> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -3561,7 +3571,8 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
         };
     };
 
-    let location = Some(source.uri().to_owned()).filter(|uri| !uri.is_empty());
+    let location = Some(source.uri().to_owned())
+        .filter(|uri| !uri.is_empty() && !uri.starts_with("inline-image:"));
     let label = match source.kind() {
         SourceKind::File => detail
             .assets()
@@ -3577,7 +3588,13 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
             .as_deref()
             .map(url_label)
             .unwrap_or_else(|| URL_SOURCE_LABEL.to_owned()),
-        SourceKind::Text => TEXT_SOURCE_LABEL.to_owned(),
+        SourceKind::Text => match source.source_app() {
+            Some("selection_popup") => "划词添加".to_owned(),
+            Some("browser_extension") => "浏览器扩展".to_owned(),
+            Some("os_context_menu") => "系统右键菜单".to_owned(),
+            Some("macos_service") => "系统服务".to_owned(),
+            _ => TEXT_SOURCE_LABEL.to_owned(),
+        },
     };
     ItemSource {
         kind: source.kind(),

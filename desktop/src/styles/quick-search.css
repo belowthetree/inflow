@@ -347,3 +347,98 @@ body.quick-search-page #root {
   color: var(--muted);
   margin-right: 2px;
 }
+
+/* ---------- 设置 → 采集与集成（多卡布局与扩展标识） ---------- */
+
+.quick-search-settings-card + .quick-search-settings-card {
+  margin-top: 14px;
+}
+
+.quick-capture-action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.quick-capture-id-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--panel-muted);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.quick-capture-id-pill code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.quick-capture-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-capture-custom-row input {
+  flex: 1 1 auto;
+}
+
+.quick-capture-custom-row button {
+  flex: 0 0 auto;
+}
+
+.quick-capture-select {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-muted);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.quick-capture-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.quick-capture-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-muted);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.quick-capture-chip-remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 2px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.quick-capture-chip-remove:hover {
+  background: var(--accent-soft-2);
+  color: var(--ink);
+}

@@ -17,6 +17,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     ".oga", ".ogg", ".ogv", ".opus", ".wav", ".webm", ".wma", ".wmv",
 ];
 const MODEL_3D_EXTENSIONS: &[&str] = &[".fbx", ".glb", ".gltf", ".obj", ".stl", ".3mf"];
+const IMAGE_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff",
+];
 const ALLOWED_SNAPSHOT_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
 
 /// Read-only bytes plus the provenance required for deterministic selection.
@@ -158,6 +161,13 @@ impl ParseInput {
         self.mime_type.starts_with("model/")
             || self.mime_type == "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
             || MODEL_3D_EXTENSIONS.contains(&self.extension().as_str())
+    }
+
+    /// Whether this input uses the separate 20 MiB raster image budget.
+    #[must_use]
+    pub fn is_image(&self) -> bool {
+        (self.mime_type.starts_with("image/") && self.mime_type != "image/svg+xml")
+            || IMAGE_EXTENSIONS.contains(&self.extension().as_str())
     }
 }
 

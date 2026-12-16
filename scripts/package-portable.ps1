@@ -67,6 +67,24 @@ foreach ($name in $files) {
     Copy-Item -LiteralPath (Join-Path $release $name) -Destination (Join-Path $stage $name) -Force
 }
 
+$extSource = Join-Path $root 'extensions\browser-clipper'
+$extManifest = Join-Path $extSource 'manifest.json'
+if (Test-Path -LiteralPath $extManifest -PathType Leaf) {
+    $extStage = Join-Path $stage 'browser-clipper'
+    New-Item -ItemType Directory -Path $extStage -Force | Out-Null
+    Get-ChildItem -LiteralPath $extSource -Recurse | Where-Object {
+        (-not $_.PSIsContainer) -and ($_.Name -notlike '*.test.*')
+    } | ForEach-Object {
+        $rel = $_.FullName.Substring($extSource.Length).TrimStart('\', '/')
+        $dest = Join-Path $extStage $rel
+        $destParent = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $destParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+    }
+}
+
 $readme = @"
 信息流 $version 便携版（Windows x64）
 

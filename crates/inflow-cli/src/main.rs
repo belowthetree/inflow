@@ -5,6 +5,11 @@ use std::io::Write;
 
 fn main() {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Native Messaging uses raw binary length-prefixed framing on stdio before
+    // any text-mode stream wrappers or CLI stdout locks are taken.
+    if let Some(code) = inflow_cli::run_native_host_if_requested(&argv) {
+        std::process::exit(code.as_i32());
+    }
     // The MCP stdio transport owns the process stdio: resolve `mcp serve` before
     // locking stdin/stdout/stderr, otherwise the transport's blocking threads
     // would contend on the Rust stdio locks.

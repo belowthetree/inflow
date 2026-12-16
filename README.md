@@ -61,6 +61,9 @@
 - **本地优先的隐私与安全边界**
   SQLite WAL 与 SHA-256 内容寻址对象库落盘于受严格 Windows ACL（当前用户 + `SYSTEM`）保护的数据目录；模型密钥与密码保险箱条目通过 Windows DPAPI（`CurrentUser`）加密封存，`private` 条目与原始密码明文永不离开本机。
 
+- **全局快速采集（默认开启）**
+  支持桌面全局划词弹出「添加为信息 / 添加网页」非激活胶囊（含终端黑名单与密码框自动避让、全文仅暂存本地内存）、Chromium/Firefox MV3 浏览器扩展（[`extensions/browser-clipper/`](extensions/browser-clipper/README.md)）右键图片/选中文字/网页经 `inflow native-host` 入库，以及系统右键菜单「添加到信息流」（Windows 资源管理器多选与空白处 / macOS `NSServices` 与 Finder 快速操作；「设置 → 采集与集成」可随时独立开关与定制）。
+
 ---
 
 ## 架构概览

@@ -1983,3 +1983,161 @@ fn migrate_secret_descriptions_to_cloud_promotes_only_active_vault_rows() {
     })
     .expect("verify migrated secret descriptions");
 }
+
+#[test]
+fn find_active_managed_image_by_sha256_matches_by_source_and_ignores_deleted_or_disk_files() {
+    let (_dir, db) = open_temp_db();
+    let now = ts(T0);
+    let sha = "a".repeat(64);
+    let url_item = Item::from_parts(
+        item_id(ITEM_A),
+        "web img",
+        ItemType::Image,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        None,
+        None,
+        None,
+        &[],
+        Some("image"),
+    )
+    .expect("url item");
+    let inline_item = Item::from_parts(
+        item_id(ITEM_B),
+        "inline img",
+        ItemType::Image,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        None,
+        None,
+        None,
+        &[],
+        Some("image"),
+    )
+    .expect("inline item");
+    let deleted_url_item = Item::from_parts(
+        item_id(ITEM_C),
+        "deleted web img",
+        ItemType::Image,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        None,
+        None,
+        None,
+        &[],
+        Some("image"),
+    )
+    .expect("deleted item")
+    .with_deleted_at(Some(now));
+    let disk_file_item = Item::from_parts(
+        ItemId::new_v7(),
+        "disk img",
+        ItemType::Image,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        now,
+        now,
+        None,
+        None,
+        None,
+        &[],
+        Some("image"),
+    )
+    .expect("disk item");
+
+    db.write(|tx| {
+        for (item, kind, uri) in [
+            (
+                &url_item,
+                SourceKind::Url,
+                "https://example.com/a".to_owned(),
+            ),
+            (
+                &inline_item,
+                SourceKind::File,
+                format!("inline-image:{}", inline_item.id()),
+            ),
+            (
+                &deleted_url_item,
+                SourceKind::Url,
+                "https://example.com/deleted".to_owned(),
+            ),
+            (
+                &disk_file_item,
+                SourceKind::File,
+                r"C:\Users\demo\pic.png".to_owned(),
+            ),
+        ] {
+            insert_item(tx, item)?;
+            let source = Source::from_parts(
+                SourceId::new_v7(),
+                item.id(),
+                kind,
+                &uri,
+                now,
+                None,
+                Map::new(),
+            )?;
+            add_source(tx, &source)?;
+            let object_key = format!("aa/aa/{sha}");
+            let asset = Asset::from_parts(
+                AssetId::new_v7(),
+                item.id(),
+                StorageMode::Managed,
+                "pic.png",
+                "image/png",
+                128,
+                &sha,
+                now,
+                Some(&object_key),
+            )?;
+            add_asset(tx, &asset)?;
+        }
+        Ok(())
+    })
+    .expect("seed managed images");
+
+    db.read(|conn| {
+        assert_eq!(
+            inflow_storage::repositories::find_active_managed_image_by_sha256(
+                conn,
+                &sha,
+                Some("https://example.com/a"),
+            )?,
+            Some(url_item.id())
+        );
+        assert_eq!(
+            inflow_storage::repositories::find_active_managed_image_by_sha256(
+                conn,
+                &sha,
+                Some("https://example.com/other"),
+            )?,
+            None
+        );
+        assert_eq!(
+            inflow_storage::repositories::find_active_managed_image_by_sha256(
+                conn,
+                &sha,
+                Some("https://example.com/deleted"),
+            )?,
+            None
+        );
+        // None only matches `inline-image:...` items, never disk files or URL items.
+        assert_eq!(
+            inflow_storage::repositories::find_active_managed_image_by_sha256(conn, &sha, None)?,
+            Some(inline_item.id())
+        );
+        Ok(())
+    })
+    .expect("query managed images");
+}

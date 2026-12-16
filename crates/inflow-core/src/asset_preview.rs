@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use inflow_domain::enums::{CloudPolicy, ItemType, SecurityLevel, SourceKind, StorageMode};
 use inflow_domain::ids::{AssetId, ItemId, SnapshotId};
+use inflow_domain::limits;
 use inflow_domain::models::{Asset, Item, Source};
 use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_storage::db::Db;
@@ -1286,6 +1287,52 @@ pub fn parse_byte_range(header: &str, total_size: u64) -> Option<(u64, u64)> {
             .min(start.saturating_add(MAX_RANGE_CHUNK_BYTES - 1))
     };
     Some((start, end))
+}
+
+/// Inspect raw raster bytes strictly by magic header and dimensions.
+///
+/// Only `PNG`, `JPEG`, `WebP`, `GIF` and `BMP` are accepted; `SVG`, `HTML` and
+/// mismatched MIME/extension tricks are rejected.
+pub(crate) fn inspect_raster_image(
+    bytes: &[u8],
+    min_dim: u32,
+) -> Option<(&'static str, &'static str, u32, u32)> {
+    let format = image::guess_format(bytes).ok()?;
+    let (mime, ext) = match format {
+        image::ImageFormat::Png => ("image/png", "png"),
+        image::ImageFormat::Jpeg => ("image/jpeg", "jpg"),
+        image::ImageFormat::WebP => ("image/webp", "webp"),
+        image::ImageFormat::Gif => ("image/gif", "gif"),
+        image::ImageFormat::Bmp => ("image/bmp", "bmp"),
+        _ => return None,
+    };
+    let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let (width, height) = reader.into_dimensions().ok()?;
+    if width < min_dim || height < min_dim {
+        return None;
+    }
+    Some((mime, ext, width, height))
+}
+
+/// Validate captured raster image bytes against magic allowlist and
+/// decompression-bomb dimension/pixel ceilings.
+pub(crate) fn inspect_captured_raster_image(
+    bytes: &[u8],
+) -> Result<(&'static str, &'static str, u32, u32)> {
+    let Some((mime, ext, width, height)) = inspect_raster_image(bytes, 1) else {
+        return Err(IwError::validation(
+            "bytes",
+            "仅支持 PNG、JPEG、WebP、GIF 或 BMP 静态栅格图片",
+        ));
+    };
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width > limits::MAX_CAPTURED_IMAGE_DIMENSION
+        || height > limits::MAX_CAPTURED_IMAGE_DIMENSION
+        || pixels > limits::MAX_CAPTURED_IMAGE_PIXELS
+    {
+        return Err(IwError::validation("bytes", "图片分辨率超出允许上限"));
+    }
+    Ok((mime, ext, width, height))
 }
 
 #[cfg(test)]

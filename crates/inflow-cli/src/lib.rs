@@ -14,7 +14,7 @@ pub mod contracts;
 pub mod mcp;
 pub mod mcp_server;
 
-pub use cli::{run_cli, run_cli_with_io, run_mcp_stdio_if_requested};
+pub use cli::{run_cli, run_cli_with_io, run_mcp_stdio_if_requested, run_native_host_if_requested};
 pub use contracts::{
     error_envelope, exit_code_for, failure_envelope, generic_failure_envelope, pending_job_hint,
     success_envelope, ExitCode,

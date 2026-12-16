@@ -348,11 +348,35 @@ else {
     Write-Warning "已生成不含 ASR sidecar 的诊断用配置: $overlayPath（该安装包不能作为发布版）。"
 }
 
+$extSource = Join-Path $repoRoot 'extensions\browser-clipper'
+$extManifest = Join-Path $extSource 'manifest.json'
+if (-not (Test-Path -LiteralPath $extManifest -PathType Leaf)) {
+    throw "缺少浏览器扩展清单：$extManifest。"
+}
+$extStaged = Join-Path $bundleDir 'browser-clipper'
+if (Test-Path -LiteralPath $extStaged) {
+    Remove-Item -LiteralPath $extStaged -Recurse -Force
+}
+New-Item -ItemType Directory -Path $extStaged -Force | Out-Null
+Get-ChildItem -LiteralPath $extSource -Recurse | Where-Object {
+    (-not $_.PSIsContainer) -and ($_.Name -notlike '*.test.*')
+} | ForEach-Object {
+    $rel = $_.FullName.Substring($extSource.Length).TrimStart('\', '/')
+    $dest = Join-Path $extStaged $rel
+    $destParent = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $destParent -PathType Container)) {
+        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+}
+Write-Host "    [就绪] 浏览器扩展目录: $extStaged" -ForegroundColor Green
+
 $pdfiumLicenseNote = if (Test-Path -LiteralPath $pdfiumLicense) { $pdfiumLicense } else { "未找到许可证文本" }
 
 Write-Host "[5/5] 打包资源清单" -ForegroundColor Cyan
 Write-Host "    $(Get-FileSummary $cliStaged)"
 Write-Host "    $(Get-FileSummary $pdfiumStaged)"
+Write-Host "    扩展目录: $extStaged"
 if (Test-Path -LiteralPath $directMlStaged -PathType Leaf) {
     Write-Host "    $(Get-FileSummary $directMlStaged)"
     Write-Host "    DirectML 来源: $directMlSource"

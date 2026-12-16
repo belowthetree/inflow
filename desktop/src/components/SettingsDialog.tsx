@@ -33,6 +33,7 @@ import { GeneralSettingsSection } from "./settings/GeneralSettingsSection";
 import { IconSettingsSection } from "./settings/IconSettingsSection";
 import { MemorySettingsSection } from "./settings/MemorySettingsSection";
 import { ModelWebToolsSettingsSection } from "./settings/ModelWebToolsSettingsSection";
+import { QuickCaptureSettingsSection } from "./settings/QuickCaptureSettingsSection";
 import { QuickSearchSettingsSection } from "./settings/QuickSearchSettingsSection";
 import { WatchSettingsSection } from "./settings/WatchSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
@@ -126,6 +127,7 @@ export type SettingsSection =
   | "memory"
   | "general"
   | "quick_search"
+  | "quick_capture"
   | "icon";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
@@ -136,6 +138,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   { id: "memory", label: "记忆", description: "采集、条目与反馈" },
   { id: "general", label: "常规", description: "开机自启与版本更新" },
   { id: "quick_search", label: "快捷搜索", description: "全局快捷键与浮窗" },
+  { id: "quick_capture", label: "采集与集成", description: "划词、浏览器与系统右键" },
   { id: "icon", label: "图标与浮窗", description: "背景颜色" },
 ];
 
@@ -356,6 +359,13 @@ export function SettingsDialog({
 
               <QuickSearchSettingsSection
                 active={section === "quick_search"}
+                bridge={bridge}
+                mock={mock}
+                onClose={onClose}
+              />
+
+              <QuickCaptureSettingsSection
+                active={section === "quick_capture"}
                 bridge={bridge}
                 mock={mock}
                 onClose={onClose}

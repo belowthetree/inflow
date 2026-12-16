@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use tauri::menu::{MenuBuilder, MenuItem};
+use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, CloseRequestApi, Manager, Runtime};
 
@@ -19,6 +19,7 @@ const TRAY_ID: &str = "main-tray";
 const TRAY_TOOLTIP: &str = "信息流";
 const MENU_SHOW_MAIN_ID: &str = "tray_show_main";
 const MENU_QUICK_SEARCH_ID: &str = "tray_quick_search";
+const MENU_SELECTION_CAPTURE_ID: &str = "tray_selection_capture";
 const MENU_QUIT_ID: &str = "tray_quit";
 
 #[cfg(target_os = "macos")]
@@ -35,6 +36,27 @@ impl<R: Runtime> Default for TrayQuickSearchItem<R> {
         Self {
             item: Mutex::new(None),
         }
+    }
+}
+
+/// Holds a reference to the checkable tray item for toggling global selection capture.
+pub(crate) struct TraySelectionCaptureItem<R: Runtime> {
+    item: Mutex<Option<CheckMenuItem<R>>>,
+}
+
+impl<R: Runtime> Default for TraySelectionCaptureItem<R> {
+    fn default() -> Self {
+        Self {
+            item: Mutex::new(None),
+        }
+    }
+}
+
+pub(crate) fn format_selection_capture_menu_label(needs_accessibility: bool) -> &'static str {
+    if needs_accessibility {
+        "划词添加（需辅助功能权限）"
+    } else {
+        "划词添加"
     }
 }
 
@@ -97,6 +119,7 @@ pub(crate) enum CloseDecision {
 pub(crate) enum TrayMenuAction {
     ShowMain,
     QuickSearch,
+    ToggleSelectionCapture,
     Quit,
 }
 
@@ -105,6 +128,7 @@ pub(crate) fn setup_tray<R: Runtime>(
     app: &AppHandle<R>,
     shortcut: &str,
     hotkey_enabled: bool,
+    selection_enabled: bool,
 ) -> tauri::Result<()> {
     let quick_search_item = MenuItem::with_id(
         app,
@@ -113,10 +137,19 @@ pub(crate) fn setup_tray<R: Runtime>(
         true,
         None::<&str>,
     )?;
+    let selection_item = CheckMenuItem::with_id(
+        app,
+        MENU_SELECTION_CAPTURE_ID,
+        format_selection_capture_menu_label(false),
+        true,
+        selection_enabled,
+        None::<&str>,
+    )?;
 
     let menu = MenuBuilder::new(app)
         .text(MENU_SHOW_MAIN_ID, "打开主窗口")
         .item(&quick_search_item)
+        .item(&selection_item)
         .separator()
         .text(MENU_QUIT_ID, "退出信息流")
         .build()?;
@@ -126,6 +159,12 @@ pub(crate) fn setup_tray<R: Runtime>(
         *guard = Some(quick_search_item);
     }
     app.manage(holder);
+
+    let selection_holder = TraySelectionCaptureItem::<R>::default();
+    if let Ok(mut guard) = selection_holder.item.lock() {
+        *guard = Some(selection_item);
+    }
+    app.manage(selection_holder);
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -160,6 +199,31 @@ pub(crate) fn sync_quick_search_menu_label<R: Runtime>(
         if let Ok(guard) = holder.item.lock() {
             if let Some(item) = guard.as_ref() {
                 let _ = item.set_text(format_quick_search_menu_label(shortcut, enabled));
+            }
+        }
+    }
+}
+
+/// Sync the tray checkable item state for global selection capture.
+pub(crate) fn sync_selection_capture_menu_checked<R: Runtime>(app: &AppHandle<R>, checked: bool) {
+    if let Some(holder) = app.try_state::<TraySelectionCaptureItem<R>>() {
+        if let Ok(guard) = holder.item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_checked(checked);
+            }
+        }
+    }
+}
+
+/// Sync the tray selection-capture label (used on macOS when Accessibility permission is missing).
+pub(crate) fn sync_selection_capture_menu_label<R: Runtime>(
+    app: &AppHandle<R>,
+    needs_accessibility: bool,
+) {
+    if let Some(holder) = app.try_state::<TraySelectionCaptureItem<R>>() {
+        if let Ok(guard) = holder.item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_text(format_selection_capture_menu_label(needs_accessibility));
             }
         }
     }
@@ -260,6 +324,7 @@ pub(crate) fn parse_tray_menu_action(id: &str) -> Option<TrayMenuAction> {
     match id {
         MENU_SHOW_MAIN_ID => Some(TrayMenuAction::ShowMain),
         MENU_QUICK_SEARCH_ID => Some(TrayMenuAction::QuickSearch),
+        MENU_SELECTION_CAPTURE_ID => Some(TrayMenuAction::ToggleSelectionCapture),
         MENU_QUIT_ID => Some(TrayMenuAction::Quit),
         _ => None,
     }
@@ -288,6 +353,11 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, menu_id: &str) {
         Some(TrayMenuAction::QuickSearch) => {
             if let Some(manager) = app.try_state::<crate::quick_search::QuickSearchManager>() {
                 let _ = manager.show(app);
+            }
+        }
+        Some(TrayMenuAction::ToggleSelectionCapture) => {
+            if let Some(manager) = app.try_state::<crate::selection::SelectionCaptureManager>() {
+                let _ = manager.toggle_enabled(app);
             }
         }
         Some(TrayMenuAction::Quit) => {
@@ -344,6 +414,10 @@ mod tests {
             CloseDecision::HideToTray
         );
         assert_eq!(
+            decide_window_close(crate::capture_overlay::CAPTURE_OVERLAY_WINDOW_LABEL, false),
+            CloseDecision::HideToTray
+        );
+        assert_eq!(
             decide_window_close(MAIN_WINDOW_LABEL, true),
             CloseDecision::AllowClose
         );
@@ -384,8 +458,17 @@ mod tests {
             Some(TrayMenuAction::QuickSearch)
         );
         assert_eq!(
+            parse_tray_menu_action(MENU_SELECTION_CAPTURE_ID),
+            Some(TrayMenuAction::ToggleSelectionCapture)
+        );
+        assert_eq!(
             parse_tray_menu_action(MENU_QUIT_ID),
             Some(TrayMenuAction::Quit)
+        );
+        assert_eq!(format_selection_capture_menu_label(false), "划词添加");
+        assert_eq!(
+            format_selection_capture_menu_label(true),
+            "划词添加（需辅助功能权限）"
         );
         #[cfg(target_os = "macos")]
         assert_eq!(

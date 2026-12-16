@@ -11,7 +11,8 @@
     "externalBin": ["binaries/inflow", "binaries/whisper-cli"],
     "resources": {
       "binaries/pdfium.dll": "pdfium.dll",
-      "binaries/DirectML.dll": "DirectML.dll"
+      "binaries/DirectML.dll": "DirectML.dll",
+      "binaries/browser-clipper": "browser-clipper"
     },
     "windows": {
       "webviewInstallMode": {
@@ -21,7 +22,8 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico"
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh"
       }
     }
   }

@@ -172,6 +172,31 @@ function copyIfDifferent(source, destination) {
   fs.chmodSync(destination, 0o755);
 }
 
+function stageBrowserClipper(destinationDir) {
+  const srcDir = path.join(REPO_ROOT, "extensions", "browser-clipper");
+  const manifestPath = path.join(srcDir, "manifest.json");
+  if (!fs.existsSync(manifestPath) || !fs.statSync(manifestPath).isFile()) {
+    throw new Error(`[错误] 缺少浏览器扩展清单: ${manifestPath}`);
+  }
+  fs.rmSync(destinationDir, { recursive: true, force: true });
+  fs.mkdirSync(destinationDir, { recursive: true });
+
+  const copyTree = (curSrc, curDst) => {
+    for (const entry of fs.readdirSync(curSrc, { withFileTypes: true })) {
+      const nextSrc = path.join(curSrc, entry.name);
+      const nextDst = path.join(curDst, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(nextDst, { recursive: true });
+        copyTree(nextSrc, nextDst);
+      } else if (entry.isFile() && !/\.test\.[^/\\]+$/i.test(entry.name)) {
+        fs.copyFileSync(nextSrc, nextDst);
+      }
+    }
+  };
+  copyTree(srcDir, destinationDir);
+  return destinationDir;
+}
+
 function parseMacosArgs(argv) {
   const opts = {
     target: "",
@@ -320,8 +345,10 @@ function runMacos(argv) {
   }
 
   console.log("[4/4] macOS 打包资源清单");
+  const extStaged = stageBrowserClipper(path.join(BINARIES_DIR, "browser-clipper"));
   console.log(`    ${formatFileSummary(cliStaged)}`);
   console.log(`    ${formatFileSummary(pdfiumStaged)}`);
+  console.log(`    扩展目录: ${extStaged}`);
   if (fs.existsSync(whisperStaged)) {
     console.log(`    ${formatFileSummary(whisperStaged)}`);
   }

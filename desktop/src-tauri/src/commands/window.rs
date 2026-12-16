@@ -8,14 +8,51 @@ use inflow_core::IwError;
 use tauri::State;
 
 use crate::autostart::{AutostartManager, AutostartSettingsInput, AutostartSettingsView};
+use crate::browser_bridge::{
+    BrowserBridgeManager, BrowserBridgeSettingsInput, BrowserBridgeSettingsView,
+};
+use crate::capture_overlay::CaptureOverlayManager;
+use crate::context_menu::{ContextMenuManager, ContextMenuSettingsInput, ContextMenuSettingsView};
 use crate::quick_search::{
     QuickSearchHandoff, QuickSearchManager, QuickSearchSettingsInput, QuickSearchSettingsView,
+};
+use crate::selection::{
+    SelectionCaptureManager, SelectionCaptureSettingsInput, SelectionCaptureSettingsView,
 };
 
 /// 悬浮球唤起主窗口。窗口存在性由 Tauri 管理，不涉及业务数据。
 #[tauri::command]
 pub fn open_main_window(app: tauri::AppHandle) -> Result<(), String> {
     crate::tray::show_main_window(&app)
+}
+
+/// 隐藏共享非激活采集浮窗（轻提示或划词胶囊）。
+#[tauri::command]
+pub fn dismiss_capture_overlay(
+    app: tauri::AppHandle,
+    manager: State<'_, CaptureOverlayManager>,
+) -> Result<(), String> {
+    manager.dismiss(&app)
+}
+
+/// 悬停采集浮窗时暂停自动隐藏计时，离开后恢复短时倒计时。
+#[tauri::command]
+pub fn set_capture_overlay_hover(
+    hovered: bool,
+    manager: State<'_, CaptureOverlayManager>,
+) -> Result<(), String> {
+    manager.set_hover(hovered);
+    Ok(())
+}
+
+/// 从外部采集轻提示点击「查看」：隐藏浮窗、唤起主窗口并定位到对应条目。
+#[tauri::command]
+pub fn open_captured_item_in_main(
+    item_id: Option<String>,
+    app: tauri::AppHandle,
+    manager: State<'_, CaptureOverlayManager>,
+) -> Result<(), String> {
+    manager.open_item_in_main(&app, item_id)
 }
 
 /// 隐藏全局快速搜索浮窗（如用户按 ESC 或点关闭），并通知前端清空敏感状态。
@@ -64,6 +101,48 @@ pub fn update_autostart_settings(
     manager.update_settings(input)
 }
 
+/// 读取系统资源管理器右键菜单偏好与注册表状态。
+#[tauri::command]
+pub fn get_context_menu_settings(
+    manager: State<'_, ContextMenuManager>,
+) -> Result<ContextMenuSettingsView, IwError> {
+    Ok(manager.settings_view())
+}
+
+/// 切换并持久化系统右键菜单设置，仅更新当前用户 `HKCU\Software\Classes` 键值。
+#[tauri::command]
+pub fn update_context_menu_settings(
+    input: ContextMenuSettingsInput,
+    manager: State<'_, ContextMenuManager>,
+) -> Result<ContextMenuSettingsView, IwError> {
+    manager.update_settings(input)
+}
+
+/// 读取浏览器扩展 Native Messaging 桥接偏好与宿主注册状态。
+#[tauri::command]
+pub fn get_browser_bridge_settings(
+    manager: State<'_, BrowserBridgeManager>,
+) -> Result<BrowserBridgeSettingsView, IwError> {
+    Ok(manager.settings_view())
+}
+
+/// 校验自定义扩展 ID、持久化浏览器桥接设置并同步更新原生宿主清单与 HKCU 注册表。
+#[tauri::command]
+pub fn update_browser_bridge_settings(
+    input: BrowserBridgeSettingsInput,
+    manager: State<'_, BrowserBridgeManager>,
+) -> Result<BrowserBridgeSettingsView, IwError> {
+    manager.update_settings(input)
+}
+
+/// 在系统原生文件管理器中打开随应用分发的 `browser-clipper` 浏览器扩展目录。
+#[tauri::command]
+pub fn open_browser_extension_folder(
+    manager: State<'_, BrowserBridgeManager>,
+) -> Result<(), IwError> {
+    manager.open_extension_folder()
+}
+
 /// 读取快速搜索快捷键设置与操作系统当前热键注册状态。
 #[tauri::command]
 pub fn get_quick_search_settings(
@@ -80,6 +159,44 @@ pub fn update_quick_search_settings(
     manager: State<'_, QuickSearchManager>,
 ) -> Result<QuickSearchSettingsView, IwError> {
     manager.update_settings(&app, input)
+}
+
+/// 将指定应用加入划词黑名单并立即隐藏浮窗。
+#[tauri::command]
+pub fn exclude_selection_app(
+    process_name: String,
+    app: tauri::AppHandle,
+    selection: State<'_, SelectionCaptureManager>,
+    overlay: State<'_, CaptureOverlayManager>,
+) -> Result<SelectionCaptureSettingsView, IwError> {
+    let view = selection.exclude_app(&app, &process_name)?;
+    let _ = overlay.dismiss(&app);
+    Ok(view)
+}
+
+/// 读取全局划词采集偏好、快捷键注册状态与平台权限状态。
+#[tauri::command]
+pub fn get_selection_capture_settings(
+    app: tauri::AppHandle,
+    selection: State<'_, SelectionCaptureManager>,
+) -> Result<SelectionCaptureSettingsView, IwError> {
+    Ok(selection.refresh_settings_view(&app))
+}
+
+/// 校验、热更新并持久化全局划词采集设置。
+#[tauri::command]
+pub fn update_selection_capture_settings(
+    input: SelectionCaptureSettingsInput,
+    app: tauri::AppHandle,
+    selection: State<'_, SelectionCaptureManager>,
+) -> Result<SelectionCaptureSettingsView, IwError> {
+    selection.update_settings(&app, input)
+}
+
+/// 在 macOS 上打开「系统设置 → 隐私与安全性 → 辅助功能」（其他平台返回不支持）。
+#[tauri::command]
+pub fn open_selection_accessibility_settings() -> Result<(), IwError> {
+    crate::selection::SelectionCaptureManager::open_accessibility_settings()
 }
 
 /// 打开系统原生多选文件对话框。

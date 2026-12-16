@@ -47,7 +47,7 @@
 
 - T0 已定义不可变解析输入/输出、能力匹配与外部引擎 trait。输入支持 UUID/MIME/扩展名规范化、诊断文件名脱敏和音频视频识别；输出保留 parser id/version、标题、语言、metadata 与 warnings。
 - `ParserRegistry` 以 `Arc<dyn Parser>` 有序注册；重复 id 必须显式 replace 且保留位置，最高 priority 优先，同优先级先注册者胜出；unregister 后位置索引仍有效。
-- 输入上限先于格式选择：普通文档 5 MiB，音频/视频 200 MiB；canonical text 按 Unicode 字符数检查，默认 1,000,000。未知格式错误带安全 display_name、MIME、扩展名和已注册 id，不泄漏绝对路径。
+- `ParseInput` 新增 `is_image()`（基于规范化 MIME/扩展名识别静态图片且排除 `image/svg+xml`），`ParserRegistry` 对静态栅格图片输入放宽至 `MAX_IMAGE_INPUT_BYTES`（20 MiB），与全局快速采集保持一致；普通文档仍 5 MiB，音视频/3D 模型仍 200 MiB。未知格式错误带安全 display_name、MIME、扩展名和已注册 id，不泄漏绝对路径。
 - 插件调用由 `catch_unwind` 隔离，panic 映射为 `parse_failed` 且结构化错误不含 payload；稳定 `IwError` 原样透出。返回结果的 id/version 必须等于选中插件，空文本仅在通用契约层合法。
 
 ### 基础文本格式
@@ -162,6 +162,8 @@
 M3 当时基线（仅存档；Python 实现在 M8 已删除，以下 `pytest` 数字不可再复跑）：全 workspace **711 passed / 0 failed / 0 ignored**，rustfmt 与 clippy `-D warnings` 通过；Python 全量 **1162 passed**（其中解析/分类规格 70 个测试函数、pytest 展开 104 项均通过）；桌面 Rust **59 passed / 1 ignored**（旧 Python sidecar 用例保持原状）；前端 **12 文件 / 86 passed**，typecheck 通过。真实 Windows OCR、Pdfium 及二者同进程扫描 PDF、ffmpeg 转码均验证；真实 whisper-cli+模型未验证，不计入通过数。全仓测试使用 `INFOWORLD_TEST_TEMP=<repo>/target/testkit-tmp`。M8 T1 复跑 workspace **1488 项 / 0 failed / 0 ignored**，真实 Windows OCR/Pdfium/ffmpeg 仍通过。
 
 ## 变更记录
+
+- 2026-12-16：在 `contracts.rs`/`registry.rs`/`handler.rs` 为静态栅格图片（`ParseInput::is_image()`，排除 SVG）对齐 `MAX_IMAGE_INPUT_BYTES`（20 MiB）解析输入上限并补充单测；涉及 `crates/inflow-parsing/src/{contracts,handler,registry}.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-parsing` **13 suites / 339 passed / 0 failed**。
 
 - 2026-12-15（macOS Phase 2：Apple Vision OCR、macOS 包目录护栏与 PDFium 进程级串行化）：新增 `src/macos_ocr.rs`（`AppleVisionOcrEngine`、`apple-vision` / `apple_vision`，在 macOS 通过 `objc2-vision` 调用 `VNRecognizeTextRequest` + `Accurate` + 语言纠错离线识别中英文及混排扫描件，非 macOS 返回稳定 `ocr_unavailable`）；扩展 `settings.rs::OCR_ENGINE_MODES` 与 `builtin.rs` 使 `auto` 在 macOS 优先选用 Apple Vision；在 `folder.rs` / `lib.rs` 加入 macOS 系统噪点目录过滤与 `is_opaque_package_bundle_dir_name`（跳过递归进入 `.app`/`.framework`/`.photoslibrary`/`.fcpbundle` 包内容）；并在 `pdf_render.rs` / `pdf.rs` 引入全进程 `PDFIUM_LOCK` 串行护栏（`PdfiumLibrary::with_pdfium`），修复多核并行解析下 C++ PDFium 全局 `FPDF_GetLastError()` 竞态并在 `tests/pdf.rs` 新增 8 线程并发加密/损坏 PDF 回归测试。涉及 `crates/inflow-parsing/{Cargo.toml,src/{macos_ocr,builtin,folder,lib,ocr,pdf,pdf_render,settings}.rs,tests/{builtin,ocr,pdf,settings}.rs}`；验证：macOS 实机真夹具（`zh_text.png`、`zh_multiline.png`、`en_text.png`、`blank.png`、`corrupt.png`、`zh-scanned-1p.pdf`）Apple Vision OCR 与双端 `tests/pdf.rs` 并发回归全部通过，Windows `cmd /c scripts\check.cmd`（**131 suites / 2195 passed / 5 ignored**）与 macOS `bash ./scripts/check.sh`（**131 suites / 2156 passed / 5 ignored**）全绿。
 

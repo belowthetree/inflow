@@ -57,6 +57,24 @@
         "skipTaskbar": true,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "capture-overlay",
+        "title": "信息流采集提示",
+        "url": "capture-overlay.html",
+        "width": 360,
+        "height": 88,
+        "minWidth": 180,
+        "minHeight": 48,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "visible": false
       }
     ],
     "security": {

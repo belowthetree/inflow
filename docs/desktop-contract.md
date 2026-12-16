@@ -1,6 +1,6 @@
 # 信息流桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-14）**。109 个 command = 91 个数据 + 18 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取及全流程网页链接抓取/跳转基础上，新增 8 个基于 GitHub Release（Ed25519 离线签名 + SHA-256 校验、正式/预发布双渠道、`CHANGELOG.md` 提取与 NSIS/MSI/便携版替换）的应用内更新壳命令。
+> 状态：**当前契约（2026-12-16）**。122 个 command = 92 个数据 + 30 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取、全流程网页链接抓取/跳转与 GitHub Release 应用内自动更新基础上，落地全局快速采集 Phase 1–5（`capture-overlay` 非激活共享浮窗、系统右键上下文 / macOS `NSServices` & `.workflow`、浏览器扩展 Native Messaging 桥接及跨平台全局划词添加 `confirm_selection_capture` / 权限引导）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/inflow-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/inflow-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,13 +19,14 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（109 = 91 数据 + 18 纯窗口/桌面壳）
+## 3. Tauri command 清单（122 = 92 数据 + 30 纯窗口/桌面壳）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
 | 类别 | command | 参数 | 返回 |
 | --- | --- | --- | --- |
 | 收入 | `capture_text` | `input: CaptureTextInput` | `CaptureTextResult`（走 `desktop_capture_text` 自动检测链接：纯单个 HTTP(S) 链接自动升级为 `webpage` 并入队 `fetch_webpage`；含其他正文或 2+ 个链接时保留 `note`，在 `item_links` 持久化去重后的子网页（最多 12 个）、自动抓取正文/图片并水合 `linkedWebpages`；密码/秘密条目绝不自动抓链；普通文本缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`） |
+| 收入 | `confirm_selection_capture` | `token: number`、`cloudPolicy?: CloudPolicy` | `CaptureTextResult`（一次性消费并清零 Rust 内存中的划词暂存文本，单次 `run_core_blocking` 委托 `desktop_capture_text`，携带 `sourceApp="selection_popup"` 与 `metadata.sourceProcess`，刷新 `main` 列表并延长浮窗短暂确认态） |
 | 收入 | `capture_url` | `input: CaptureUrlInput` | `CaptureUrlResult { item, jobId }`（桌面端默认 `enqueueFetch=true` 入队 `fetch_webpage` 抓取 HTML 正文与图片、更新标题/元摘要/标签/分类，并自动接续 `embed_document` + `process_pipeline`；`private` 缺省 `local_only` 且拒绝 `cloud_allowed`） |
 | 收入 | `capture_file` | `path: string` | `CaptureFileResult`（`enqueue_parse=true`，普通文件缺省 `normal + cloud_allowed`，`private` 缺省 `local_only` 且拒绝 `cloud_allowed`，返回真实 parse job id） |
 | 收入 | `capture_path` | `path: string` | `CapturePathResult`（统一路径分流：文件走 `capture_file`，文件夹走 `capture_folder`） |
@@ -116,6 +117,9 @@
 | 窗口 | `pick_files` | — | `string[]`（用户显式选择） |
 | 窗口 | `pick_folder` | — | `string \| null`（Windows 原生文件夹选择器） |
 | 窗口 | `open_main_window` | — | `void` |
+| 窗口 | `dismiss_capture_overlay` | — | `void`（隐藏共享非激活采集浮窗并清空自动隐藏计时） |
+| 窗口 | `set_capture_overlay_hover` | `hovered: boolean` | `void`（鼠标悬停采集浮窗时暂停自动隐藏计时，离开后恢复短时倒计时） |
+| 窗口 | `open_captured_item_in_main` | `itemId?: string \| null` | `void`（隐藏浮窗、唤起主窗口并可选定位至对应条目详情） |
 | 窗口 | `hide_quick_search` | — | `void`（隐藏全局快速搜索浮窗并通知前端清理敏感状态） |
 | 窗口 | `resize_quick_search` | `height: number` | `void`（按屏幕工作区上限钳制并更新浮窗逻辑高度，锁定顶部锚点不偏移） |
 | 窗口 | `handoff_quick_search_to_main` | `input: QuickSearchHandoff` | `void`（隐藏浮窗、唤起主窗口并透传查询/会话/条目上下文） |
@@ -123,6 +127,15 @@
 | 窗口 | `update_quick_search_settings` | `input: QuickSearchSettingsInput` | `QuickSearchSettings`（校验、原子重绑全局热键并写入桌面壳配置 `quick-search.json`） |
 | 窗口 | `get_autostart_settings` | — | `AutostartSettings`（开机自动启动偏好与系统注册表注册状态） |
 | 窗口 | `update_autostart_settings` | `input: AutostartSettingsInput`（`enabled: boolean`） | `AutostartSettings`（更新并持久化开机自动启动设置，同步 `HKCU\...\Run` 启动项） |
+| 窗口 | `get_context_menu_settings` | — | `ContextMenuSettings`（系统右键菜单偏好、`HKCU\Software\Classes` 注册状态与开发模式跳过状态） |
+| 窗口 | `update_context_menu_settings` | `input: ContextMenuSettingsInput`（`enabled?`、`includeBackground?`） | `ContextMenuSettings`（更新并持久化系统右键菜单设置，仅操作当前用户 `HKCU\Software\Classes` 键值） |
+| 窗口 | `get_browser_bridge_settings` | — | `BrowserBridgeSettings`（浏览器扩展 Native Messaging 宿主偏好、注册状态与扩展目录可用性） |
+| 窗口 | `update_browser_bridge_settings` | `input: BrowserBridgeSettingsInput`（`enabled?`、`customExtensionIds?`） | `BrowserBridgeSettings`（校验自定义扩展 ID、写入隔离 Chrome/Firefox 清单并同步 `HKCU`） |
+| 窗口 | `open_browser_extension_folder` | — | `void`（在系统文件管理器中打开随应用分发的 `browser-clipper` 扩展目录） |
+| 窗口 | `exclude_selection_app` | `processName: string` | `SelectionCaptureSettings`（将进程加入 `excludedApps`、持久化并立即隐藏采集浮窗） |
+| 窗口 | `get_selection_capture_settings` | — | `SelectionCaptureSettings`（全局划词偏好、热键注册状态、黑名单与平台辅助功能权限状态） |
+| 窗口 | `update_selection_capture_settings` | `input: SelectionCaptureSettingsInput` | `SelectionCaptureSettings`（校验、热重绑划词快捷键、启停底层监听并原子写入 `selection-capture.json`，同步托盘勾选状态） |
+| 窗口 | `open_selection_accessibility_settings` | — | `void`（macOS 打开「系统设置 → 隐私与安全性 → 辅助功能」；非 macOS 返回 `unsupported_operation`） |
 | 更新 | `get_update_settings` | — | `UpdateSettings`（更新渠道 `stable`/`prerelease`、自动检查开关、检查周期、已忽略版本、上次检查时间与可选镜像前缀） |
 | 更新 | `update_update_settings` | `input: UpdateSettingsInput` | `UpdateSettings`（校验镜像需为 `https://` 且原子落盘至 `<app_config_dir>/updater.json`） |
 | 更新 | `get_update_status` | — | `UpdateStatus`（当前版本、安装形态 `nsis`/`msi`/`portable`/`dev`、状态机阶段、下载进度字节与可用版本元数据） |
@@ -200,6 +213,8 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-16（全局快速采集 Phase 1–5）：command 从 109 增至 **122 = 92 数据 + 30 纯窗口/桌面壳**（`DATA_COMMANDS` 新增 1 条 `confirm_selection_capture`；`WINDOW_COMMANDS` 新增 12 条：`dismiss_capture_overlay`、`set_capture_overlay_hover`、`open_captured_item_in_main`、`get_context_menu_settings`、`update_context_menu_settings`、`get_browser_bridge_settings`、`update_browser_bridge_settings`、`open_browser_extension_folder`、`exclude_selection_app`、`get_selection_capture_settings`、`update_selection_capture_settings`、`open_selection_accessibility_settings`），`desktop/src/bridge/generated/` 保持 **147 文件**不变，同步更新 `DesktopBridge`/`TauriDesktopBridge`/`MockDesktopBridge`/`bridgeStub` 与设置 UI 卡片文案。验证：`cmd /c scripts\check.cmd` **137 suites / 2316 passed / 0 failed / 5 ignored**、`inflow-core --lib export --locked` **2 passed**、`desktop/src-tauri` **101 passed**（91 lib + 10 `no_legacy_core`）、`node --test extensions/browser-clipper/protocol.test.mjs` **6 passed**、前端 `npm test` **61 文件 / 635 passed** + `typecheck` + `build` 通过；Windows 实机 GUI 交互及 macOS 14+ 编译/真机验收待在目标平台执行。
 
 - 2026-12-14（基于 GitHub 的应用内自动更新体系）：command 增至 **109 = 91 数据 + 18 纯窗口/桌面壳**（新增 `commands/updater.rs` 的 8 个纯壳层更新命令，不持有 `Arc<IwCore>`、不触发 `run_core_blocking`）；新增工作区 crate [`crates/inflow-updater`](../crates/inflow-updater/Cargo.toml) 承载 SemVer 2.0 比较、GitHub 双渠道清单（`releases/latest/download/update-manifest.json` 与孤儿分支 `update-channels/prerelease.json` + API `ETag` 降级）、内置 `ring` Ed25519 公钥验签与离线签名 CLI（`inflow-updater-sign`）、`Range` 断点续传与 SHA-256 校验、防 Zip-Slip 便携包 staging，以及脱离式退出重启安装引导（覆盖 NSIS `/S`、MSI `/qb` 与便携包 `.update-backup` 回滚替换）；设计文档见 [`updater-design.md`](updater-design.md)。
 

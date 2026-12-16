@@ -22,10 +22,12 @@ mod index_rag;
 mod jobs;
 mod memory;
 mod models;
+mod native_host;
 mod present;
 mod retrieval;
 
 pub use dispatch::{run_cli, run_cli_with_io, run_mcp_stdio_if_requested};
+pub use native_host::run_native_host_if_requested;
 
 use chrono::{DateTime, Utc};
 use inflow_core::{CloudPolicy, ItemType, IwError, SearchFilters, SecurityLevel};

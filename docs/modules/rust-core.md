@@ -18,6 +18,8 @@
 | 路径 | 作用 |
 | --- | --- |
 | `crates/inflow-core/src/core.rs` | `IwCore`：启动、文本/链接/文件收入、工单调度（`fetch_webpage` / `parse_document` / `analyze_folder` 等）与聚合读取 |
+| `crates/inflow-core/src/image_capture.rs` | 内存字节级/直链栅格图片快速采集（`capture_image_bytes`/`capture_image_url`、`transcode_tiff_to_png` 有界转码；强制校验静态栅格魔数与分辨率上限、绕过 `watch_targets` 与 `inline-image:<item_id>` 兜底、按 `(sha256, source_url)` 逻辑去重） |
+| `crates/inflow-core/src/ingress.rs` | 桌面端环回鉴权 IPC 协议（`127.0.0.1:0`、`"IFW1"` 魔数与 `ring::hmac::verify` 32B 常量时间校验、受限 ACL/`0o600` 发现文件）与启动协调锁 `StartupLock`（Windows 文件锁 / Unix `libc::flock`） |
 | `crates/inflow-core/src/webpage.rs` | 受 SSRF 防护的 HTTP(S) 网页与图片抓取引擎（`WebpageTransport` / `ReqwestWebpageTransport`、`FetchWebpageHandler`、`IwCore::resolve_item_url`），保存 Markdown 正文、最多 12 张受管图片与 `snapshot.html`，更新标题/元摘要/分类并入队 `embed_document` + `process_pipeline` |
 | `crates/inflow-core/src/rag.rs` | RAG facade、共享检索/问答用例、模型设置/秘密边界、草稿发现/探测与 JSON payload 映射 |
 | `crates/inflow-core/src/embedding_models.rs` | 内置 ONNX 模型目录管理：下载/续传/SHA-256/清单/删除/校验，单活动下载与进度 |
@@ -148,7 +150,8 @@
 | 范围 | 位置 | 数量与覆盖 |
 | --- | --- | --- |
 | facade 集成 | `crates/inflow-core/tests/core.rs` | 17：字段/来源/文档/revision/chunk、回滚、重启、CJK/英文、候选窗去重、limit、软删除、映射、线程共享，以及分类列表/检索、分类计数与非法类别 |
-| 文件收入 | `crates/inflow-core/tests/files.rs` | 11：managed/reference、去重、真 parse/搜索/重开、无 enqueue、错误脱敏、事务回滚、坏对象、设置切换与真实 OCR |
+| 文件收入 | `crates/inflow-core/tests/files.rs` | 12：managed/reference、去重、真 parse/搜索/重开、无 enqueue、错误脱敏、事务回滚、坏对象、设置切换与真实 OCR |
+| 快速图片采集 | `crates/inflow-core/tests/image_capture.rs` | 像素炸弹/SVG 拦截、`no_watch_targets` 与 `inline-image:` 来源、SHA-256 逻辑去重、带 URL 图片重分析路由、SSRF 拦截与回退；`image_capture::tests` 含 `transcode_tiff_to_png`、`ingress::tests` 含 `IFW1`/HMAC 拒绝与 `StartupLock` |
 | RAG 与模型 | `crates/inflow-core/tests/rag.rs` | 19：新增思考强度保存/旧客户端继承/连接测试请求与非法值；离线 capture→embed→hybrid/ask/重开、文件 parse+embed、失败重试/恢复、向量管理、provider/独立密钥/草稿操作与脱敏、embedding page/catalog 与未安装拦截、融合后重排三键持久化、记忆 demand 两键持久化与校验（T5.3a） |
 | 内置向量模型 | `crates/inflow-core/src/embedding_models.rs` 内联 | 5：多文件下载+清单+状态、SHA 不符不安装、取消保留 `.part`、单活动下载/禁止删除、未知 id || 分块与分类 | `crates/inflow-core/tests/text.rs` | 13：标题、长段落、Unicode span、chunk cap、不丢正文、关键词与扫描上限 |
 | Agent 集成 | `crates/inflow-core/tests/agent.rs` | 16：真库离线 capture→process→agent_ask、no_answer、流式事件/历史、重开、分页排序、未知/非法输入、llm_unavailable、启动回滚与完成 best-effort、语义层工具结果回传模型、多轮历史注入、记忆摘要注入、failed 轮次不进历史，以及 T5.3b 四条（关闭零候选、开启后候选出现且 payload 逐字段不变、注入写失败不影响返回、流式完成路径第 2 轮才提案） |
@@ -170,6 +173,8 @@
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-16（全局快速采集 Phase 1/4/5）：引入 `ring.workspace = true`，新增 `image_capture.rs`（`capture_image_bytes`、`capture_image_url`、`transcode_tiff_to_png`，禁止写 `watch_targets`、支持 `(sha256, source_url)` 逻辑去重）与 `ingress.rs`（`127.0.0.1` `"IFW1"` 帧 + `ring::hmac::verify` + 发现文件 ACL/`0o600` + Windows/Unix `StartupLock`）；`asset_preview.rs` 新增 `inspect_captured_raster_image`；`core.rs` 修复 `ItemType::Image + SourceKind::Url` 的 `reanalyze_item` 路由并补充 `"selection_popup"`/`"browser_extension"`/`"os_context_menu"`/`"macos_service"` 来源标签映射；`lib.rs` 导出 `is_single_web_link`、`transcode_tiff_to_png` 与 `MAX_IMAGE_INPUT_BYTES`/`MAX_TEXT_CHARS`（`desktop/src/bridge/generated/` 147 文件不变）。涉及 `crates/inflow-core/{Cargo.toml,src/{asset_preview,core,dto,image_capture,ingress,lib,webpage}.rs,tests/image_capture.rs}`；验证：`cmd /c scripts\check.cmd` → `inflow-core` **34 suites / 451 passed / 0 failed / 5 ignored**、`cargo test -p inflow-core --lib export --locked` **2 passed**（macOS `flock`/`0o600` 运行期未在 Windows 验证）。
 
 - 2026-12-15（macOS Phase 2：外部监控/电源原生适配与 `WatchService` 启动握手）：`crates/inflow-core/Cargo.toml` 接入 macOS `block2`、`core-foundation-sys`、`objc2`、`objc2-foundation` 依赖；`src/folder.rs` 在 `#[cfg(not(windows))]` 扩展禁用目录红线（拦截 `/Applications`、`/private`、`/private/var`、`/private/etc`、`/private/tmp`、`/Volumes`、`/cores`）；`src/watch/filter.rs` 在 macOS 对 `/var`/`/tmp`/`/etc` 归一化至 `/private/*` 并统一 ASCII 小写键，跳过 `._*` AppleDouble / macOS 元数据目录及透明包扩展；`src/watch/platform.rs` 实现 macOS `SF_DATALESS` + `.icloud` 云占位符检测、`statfs` + `NSURLVolumeIsRemovable/EjectableKey` 驱动器分类、Unix `flock(LOCK_SH | LOCK_NB)` 写锁探针、`pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND)` `EcoQosGuard` 与 IOKit (`IOPSNotificationCreateRunLoopSource` + `IORegisterForSystemPower`) / `NSProcessInfo` 低电量监听及无竞态 `CFRunLoopObserver` 停止句柄；`src/watch/service.rs` 为 `WatchService::start` 增加 `ready_tx/ready_rx` 启动握手并在完成初始 `init_os_watcher()` + `reload_targets_and_roots()` + `publish_snapshot()` 后再进入 `EcoQosGuard` 降优先级，消除 Apple Silicon E-core 下初始快照 `os_handle_count == 0` 的并发竞态。涉及 `crates/inflow-core/{Cargo.toml,src/{folder,watch/{filter,platform,service}}.rs}`；验证：Windows `cmd /c scripts\check.cmd`（**131 suites / 2195 passed / 5 ignored**）与 macOS `bash ./scripts/check.sh`（**131 suites / 2156 passed / 5 ignored**，`tests/watch.rs` 6/6 与全部 macOS `watch::platform::tests` 实机通过）。
 

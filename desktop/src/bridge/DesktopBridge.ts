@@ -10,8 +10,12 @@ import type {
   AutostartSettings,
   AutostartSettingsInput,
   BackgroundJob,
+  BrowserBridgeSettings,
+  BrowserBridgeSettingsInput,
   CaptureFileResult,
   CaptureFolderResult,
+  ContextMenuSettings,
+  ContextMenuSettingsInput,
   CapturePathResult,
   CaptureSecretInput,
   CaptureSecretResult,
@@ -23,6 +27,7 @@ import type {
   ClearJobsResult,
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
+  CloudPolicy,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
@@ -86,6 +91,8 @@ import type {
   SearchHistoryEntry,
   SearchHistoryPage,
   SearchItemsResult,
+  SelectionCaptureSettings,
+  SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
   TestWebToolsInput,
@@ -488,6 +495,12 @@ export interface DesktopBridge {
   pickFolder(): Promise<string | null>;
   /** 从悬浮球唤起主窗口；Mock 下由宿主注入回调。 */
   openMainWindow(): Promise<void>;
+  /** 隐藏共享非激活采集浮窗（轻提示或划词操作胶囊）。 */
+  dismissCaptureOverlay(): Promise<void>;
+  /** 鼠标移入/移出采集浮窗时暂停/恢复自动隐藏计时。 */
+  setCaptureOverlayHover(hovered: boolean): Promise<void>;
+  /** 从外部采集轻提示点击「查看」：隐藏浮窗、唤起主窗口并定位到对应条目。 */
+  openCapturedItemInMain(itemId?: string | null): Promise<void>;
   /** 隐藏全局快速搜索浮窗（按 ESC 或关闭按钮时调用）。 */
   hideQuickSearch(): Promise<void>;
   /** 按内容实测高度动态调整快速搜索浮窗高度，顶部锚点保持不变。 */
@@ -506,6 +519,35 @@ export interface DesktopBridge {
   updateAutostartSettings(
     input: AutostartSettingsInput,
   ): Promise<AutostartSettings>;
+  /** 读取系统资源管理器右键菜单偏好与当前用户注册表注册状态。 */
+  getContextMenuSettings(): Promise<ContextMenuSettings>;
+  /** 切换或部分更新系统右键菜单设置，并同步当前用户 HKCU 注册表。 */
+  updateContextMenuSettings(
+    input: ContextMenuSettingsInput,
+  ): Promise<ContextMenuSettings>;
+  /** 读取浏览器扩展 Native Messaging 宿主注册与扩展目录状态。 */
+  getBrowserBridgeSettings(): Promise<BrowserBridgeSettings>;
+  /** 校验并更新浏览器扩展桥接设置，同步写入原生宿主清单与 HKCU 注册表。 */
+  updateBrowserBridgeSettings(
+    input: BrowserBridgeSettingsInput,
+  ): Promise<BrowserBridgeSettings>;
+  /** 打开随应用分发的 `browser-clipper` 浏览器扩展目录。 */
+  openBrowserExtensionFolder(): Promise<void>;
+  /** 一次性消费并入库 Rust 内存中的当前划词选区。 */
+  confirmSelectionCapture(
+    token: number,
+    cloudPolicy?: CloudPolicy,
+  ): Promise<CaptureTextResult>;
+  /** 将指定进程名加入划词采集黑名单并隐藏当前采集浮窗。 */
+  excludeSelectionApp(processName: string): Promise<SelectionCaptureSettings>;
+  /** 读取全局划词采集偏好、热键注册状态与权限状态。 */
+  getSelectionCaptureSettings(): Promise<SelectionCaptureSettings>;
+  /** 校验、热更新并持久化全局划词采集设置。 */
+  updateSelectionCaptureSettings(
+    input: SelectionCaptureSettingsInput,
+  ): Promise<SelectionCaptureSettings>;
+  /** 在 macOS 上打开「系统设置 → 隐私与安全性 → 辅助功能」（非 macOS 返回不支持）。 */
+  openSelectionAccessibilitySettings(): Promise<void>;
   /** 读取外部文件/文件夹监控与节能配置。 */
   getWatchSettings(): Promise<WatchSettings>;
   /** 校验、持久化并热生效外部监控与节能配置。 */

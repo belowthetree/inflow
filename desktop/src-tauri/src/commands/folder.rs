@@ -184,6 +184,27 @@ fn target_path(location: &ResolvedItemLocation) -> &std::path::Path {
     }
 }
 
+/// Open an existing local directory using the OS file manager (`ShellExecuteW` / `NSWorkspace`).
+pub(crate) fn open_directory(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
+    if !path.is_dir() {
+        return Err(IwError::new(
+            inflow_core::ErrorCode::FilesystemError,
+            failure,
+        ));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        shell_open(path, failure)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = failure;
+        Err(IwError::unsupported_operation(
+            "当前平台暂不支持自动打开本机文件管理器。",
+        ))
+    }
+}
+
 #[cfg(windows)]
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;

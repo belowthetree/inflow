@@ -401,6 +401,94 @@ export interface AutostartSettingsInput {
   enabled: boolean;
 }
 
+/** 系统右键菜单偏好与注册状态（纯桌面壳偏好，仅写当前用户 HKCU 注册表）。 */
+export interface ContextMenuSettings {
+  enabled: boolean;
+  includeBackground: boolean;
+  registered: boolean;
+  backgroundRegistered: boolean;
+  supported: boolean;
+  skippedInDev: boolean;
+  errorMessage: string | null;
+}
+
+/** 更新系统右键菜单设置的局部输入。 */
+export interface ContextMenuSettingsInput {
+  enabled?: boolean;
+  includeBackground?: boolean;
+}
+
+/** 浏览器扩展 Native Messaging 宿主偏好与注册状态（纯桌面壳偏好）。 */
+export interface BrowserBridgeSettings {
+  enabled: boolean;
+  registered: boolean;
+  supported: boolean;
+  cliAvailable: boolean;
+  extensionDirAvailable: boolean;
+  builtinExtensionId: string;
+  customExtensionIds: string[];
+  skippedInDev: boolean;
+  errorMessage: string | null;
+}
+
+/** 更新浏览器扩展桥接设置的局部输入。 */
+export interface BrowserBridgeSettingsInput {
+  enabled?: boolean;
+  customExtensionIds?: string[];
+}
+
+/** 全局划词触发模式（对应 `selection-capture.json` 的 `triggerMode`）。 */
+export type SelectionTriggerMode = "auto" | "modifier_alt" | "hotkey_only";
+
+/** 内置默认排除的密码管理器进程列表（与 Rust `selection/config.rs` 保持一致）。 */
+export const DEFAULT_SELECTION_EXCLUDED_APPS: readonly string[] = [
+  "1password.exe",
+  "keepass.exe",
+  "keepassxc.exe",
+  "bitwarden.exe",
+  "enpass.exe",
+  "lastpass.exe",
+  "1password",
+  "keepassxc",
+  "bitwarden",
+];
+
+export const DEFAULT_SELECTION_HOTKEY = "Alt+Shift+S";
+
+/** 全局划词采集偏好、热键注册状态与权限视图（纯桌面壳偏好）。 */
+export interface SelectionCaptureSettings {
+  enabled: boolean;
+  triggerMode: SelectionTriggerMode;
+  hotkey: string;
+  defaultHotkey: string;
+  hotkeyRegistered: boolean;
+  hotkeyConflictMessage: string | null;
+  clipboardFallback: boolean;
+  ignoreFullscreen: boolean;
+  minChars: number;
+  autoHideMs: number;
+  excludedApps: string[];
+  defaultExcludedApps: string[];
+  supported: boolean;
+  active: boolean;
+  skippedInDev: boolean;
+  accessibilityRequired: boolean;
+  accessibilityGranted: boolean;
+  errorMessage: string | null;
+}
+
+/** 更新全局划词采集设置的局部输入。 */
+export interface SelectionCaptureSettingsInput {
+  enabled?: boolean;
+  triggerMode?: SelectionTriggerMode;
+  hotkey?: string;
+  clipboardFallback?: boolean;
+  ignoreFullscreen?: boolean;
+  minChars?: number;
+  autoHideMs?: number;
+  excludedApps?: string[];
+}
+
 /** DeepSeek 联网工具的界面默认值；字段与 generated `WebToolsSettings` 一致。 */
 export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
   enabled: true,
@@ -479,3 +567,11 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   lastCheckedAt: null,
   mirrorPrefix: null,
 };
+
+/** 外部采集事件（桌面单实例转发 / 悬浮提示）推给前端的通知负载。 */
+export interface ExternalCaptureNotice {
+  tone: "info" | "success" | "error";
+  title: string;
+  message: string;
+  itemId?: string | null;
+}

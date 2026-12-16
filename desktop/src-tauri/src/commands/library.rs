@@ -13,7 +13,7 @@ use inflow_core::dto::{
     UpdateItemInput, UpdateSecretInput,
 };
 use inflow_core::{IwCore, IwError};
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::support::{capture_file_input, run_core_blocking, search_page};
 
@@ -24,6 +24,52 @@ pub async fn capture_text(
 ) -> Result<CaptureTextResult, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.desktop_capture_text(input)).await
+}
+
+/// 确认收入当前内存中的全局划词选区并立即消费清空暂存文本。
+#[tauri::command]
+pub async fn confirm_selection_capture(
+    token: u64,
+    cloud_policy: Option<inflow_core::CloudPolicy>,
+    app: tauri::AppHandle,
+    selection: State<'_, crate::selection::SelectionCaptureManager>,
+    overlay: State<'_, crate::capture_overlay::CaptureOverlayManager>,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<CaptureTextResult, IwError> {
+    let mut pending = selection.take_pending(token)?;
+    let text = std::mem::take(&mut pending.text);
+    let source_process = std::mem::take(&mut pending.source_process);
+    drop(pending);
+
+    let metadata = if source_process.is_empty() {
+        None
+    } else {
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "sourceProcess".to_owned(),
+            serde_json::Value::String(source_process),
+        );
+        Some(map)
+    };
+
+    let input = CaptureTextInput {
+        text,
+        title: None,
+        item_type: None,
+        security_level: None,
+        cloud_policy,
+        source_app: Some("selection_popup".to_owned()),
+        metadata,
+    };
+    let core = Arc::clone(core.inner());
+    let result = run_core_blocking(move || core.desktop_capture_text(input)).await?;
+    let _ = app.emit_to(
+        crate::tray::MAIN_WINDOW_LABEL,
+        crate::capture_overlay::EVENT_LIBRARY_MUTATED,
+        (),
+    );
+    overlay.mark_selection_confirmed(std::time::Duration::from_millis(1500));
+    Ok(result)
 }
 
 /// 收入一个密码：可检索的描述 + 保险箱封存的密钥。

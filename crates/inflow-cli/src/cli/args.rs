@@ -1,6 +1,7 @@
 use crate::mcp::{policy_from_flags, McpFlags, McpPolicy};
 use clap::{Args, ColorChoice, Parser, Subcommand, ValueEnum};
 use inflow_core::{AgentMode, AnswerMode, IwError, SearchMode, StorageMode};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Top-level command line.
@@ -68,6 +69,9 @@ pub(super) enum Command {
     #[command(subcommand)]
     /// MCP server integration
     Mcp(McpCommand),
+    /// Serve Chrome/Firefox Native Messaging stdio framing
+    #[command(hide = true)]
+    NativeHost(NativeHostArgs),
 }
 
 impl Command {
@@ -112,6 +116,7 @@ impl Command {
             Self::Models(ModelCommand::Import(_)) => "models import",
             Self::Models(ModelCommand::Use(_)) => "models use",
             Self::Mcp(McpCommand::Serve(_)) => "mcp serve",
+            Self::NativeHost(_) => "native-host",
         }
     }
 }
@@ -677,4 +682,11 @@ impl McpServeArgs {
     pub(super) fn policy(&self) -> Result<McpPolicy, IwError> {
         policy_from_flags(&self.flags(), |name| std::env::var(name).ok())
     }
+}
+
+#[derive(Debug, Args)]
+pub(super) struct NativeHostArgs {
+    /// Browser-supplied extension origin, manifest path, or parent window args
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    pub(super) _args: Vec<OsString>,
 }
