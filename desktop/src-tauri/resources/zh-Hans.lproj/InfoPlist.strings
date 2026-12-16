@@ -1,0 +1,6 @@
+"CFBundleDisplayName" = "信息流";
+"NSDesktopFolderUsageDescription" = "信息流需要访问您的“桌面”文件夹，以便索引和检索您主动添加的文件或监控目录。";
+"NSDocumentsFolderUsageDescription" = "信息流需要访问您的“文稿”文件夹，以便索引和检索您主动添加的文件或监控目录。";
+"NSDownloadsFolderUsageDescription" = "信息流需要访问您的“下载”文件夹，以便索引和检索您主动添加的文件或监控目录。";
+"NSRemovableVolumesUsageDescription" = "信息流需要访问可移动宗卷中的文件，以便索引您主动选择的外置存储目录。";
+"NSNetworkVolumesUsageDescription" = "信息流需要访问网络宗卷中的文件，以便索引您主动选择的共享目录。";

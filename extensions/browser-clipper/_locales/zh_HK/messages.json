@@ -1,0 +1,349 @@
+{
+  "extName": {
+    "message": "信息流剪藏"
+  },
+  "extDescription": {
+    "message": "右键网页图片、选中文字或页面，一键添加到本地信息流。"
+  },
+  "brandName": {
+    "message": "信息流"
+  },
+  "popupSubtitle": {
+    "message": "本地优先知识助手"
+  },
+  "statusCheckingTitle": {
+    "message": "正在检查连接…"
+  },
+  "statusCheckingDetail": {
+    "message": "检测桌面端与本地宿主状态"
+  },
+  "actionCapturePage": {
+    "message": "收藏当前网页"
+  },
+  "actionRefresh": {
+    "message": "重新检测"
+  },
+  "popupFooter": {
+    "message": "支持右键页面图片「添加图片到信息流」及选中文字快速入库"
+  },
+  "hintHttpOnly": {
+    "message": "仅支持 http:// 或 https:// 页面"
+  },
+  "statusOnlineTitle": {
+    "message": "桌面端已连接"
+  },
+  "statusOnlineTitleVersion": {
+    "message": "桌面端已连接 v$VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.12"
+      }
+    }
+  },
+  "statusOnlineDetail": {
+    "message": "图片与网页将实时入库并解析"
+  },
+  "statusOfflineReadyTitle": {
+    "message": "桌面端未运行"
+  },
+  "statusOfflineReadyTitleVersion": {
+    "message": "桌面端未运行 v$VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.12"
+      }
+    }
+  },
+  "statusOfflineReadyDetail": {
+    "message": "宿主就绪（将暂存离线队列，打开桌面端后自动解析）"
+  },
+  "statusDisconnectedTitle": {
+    "message": "未连接到信息流宿主"
+  },
+  "statusDisconnectedDetail": {
+    "message": "请先在桌面端「设置 → 采集与集成」启用浏览器扩展桥接"
+  },
+  "statusDisconnectedCatch": {
+    "message": "请确认信息流桌面端已安装并启用桥接"
+  },
+  "feedbackSending": {
+    "message": "正在发送到信息流…"
+  },
+  "feedbackPageSaved": {
+    "message": "已收藏当前网页"
+  },
+  "feedbackSaveFailed": {
+    "message": "收藏失败"
+  },
+  "menuCaptureImage": {
+    "message": "添加图片到信息流"
+  },
+  "menuCaptureSelection": {
+    "message": "添加选中文字到信息流"
+  },
+  "menuCapturePage": {
+    "message": "收藏当前网页到信息流"
+  },
+  "notifySavedTitle": {
+    "message": "已添加到信息流"
+  },
+  "notifyImageDeduplicatedTitle": {
+    "message": "图片已在信息流中"
+  },
+  "notifyImageSavedTitle": {
+    "message": "已添加图片"
+  },
+  "notifySelectionSavedTitle": {
+    "message": "已添加选中内容"
+  },
+  "notifyPageSavedTitle": {
+    "message": "已收藏当前网页"
+  },
+  "notifySaveFailedTitle": {
+    "message": "添加失败"
+  },
+  "notifySaveFailedDetail": {
+    "message": "无法添加到本地信息流"
+  },
+  "notifyClipperFailedTitle": {
+    "message": "信息流剪藏失败"
+  },
+  "notifyImageFailedTitle": {
+    "message": "添加图片失败"
+  },
+  "notifyImageUrlMissing": {
+    "message": "未获取到目标图片地址"
+  },
+  "notifyLocalImageTitle": {
+    "message": "无法直接采集本地图片"
+  },
+  "notifyLocalImageDetail": {
+    "message": "扩展无权读取 file:// 路径，请在系统文件管理器中右键图片选择「添加到信息流」。"
+  },
+  "notifySelectionEmpty": {
+    "message": "选中的文字为空"
+  },
+  "errUnknown": {
+    "message": "未知错误"
+  },
+  "errOffscreenRasterizeFailed": {
+    "message": "Offscreen 光栅化失败"
+  },
+  "errBlobTooLarge": {
+    "message": "blob 图片大小超出 20 MiB 上限"
+  },
+  "errBlobReadTimeout": {
+    "message": "读取页面 blob 图片超时"
+  },
+  "errBlobReadFailed": {
+    "message": "读取页面 blob 图片失败"
+  },
+  "errBlobUnavailable": {
+    "message": "无法在当前页面上下文中读取 blob 图片数据"
+  },
+  "errUnsupportedImageFormat": {
+    "message": "不支持的图片格式（仅支持 PNG/JPEG/WebP/GIF/BMP/AVIF/SVG）"
+  },
+  "errConvertedPngInvalid": {
+    "message": "转码后的 PNG 图片为空或超出 20 MiB 上限"
+  },
+  "errImageFetchFailed": {
+    "message": "无法获取该图片内容"
+  },
+  "errInvalidPageUrl": {
+    "message": "仅支持收藏 http:// 或 https:// 网页"
+  },
+  "errUnknownRequestType": {
+    "message": "未知请求类型"
+  },
+  "errDataUrlInvalid": {
+    "message": "无效的 data: 图片地址"
+  },
+  "errDataUrlIncomplete": {
+    "message": "data: 图片地址格式不完整"
+  },
+  "errDataUrlUnsupportedMime": {
+    "message": "不支持的 data: MIME 类型 ($MIME$)",
+    "placeholders": {
+      "mime": {
+        "content": "$1",
+        "example": "text/html"
+      }
+    }
+  },
+  "errEmptyValue": {
+    "message": "空"
+  },
+  "errInlineImageTooLarge": {
+    "message": "内联图片大小超出 20 MiB 上限"
+  },
+  "errInlineImageEmpty": {
+    "message": "内联图片数据为空"
+  },
+  "errImageEmpty": {
+    "message": "图片数据为空"
+  },
+  "errImageTooLarge": {
+    "message": "图片大小超出 20 MiB 上限"
+  },
+  "errNativeConnectFailed": {
+    "message": "Native Messaging 连接失败：$REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "Specified native messaging host not found."
+      }
+    }
+  },
+  "errNativeDisconnected": {
+    "message": "信息流本地宿主连接已断开，请确认已在桌面端开启浏览器桥接。"
+  },
+  "errNativeClosed": {
+    "message": "Native Messaging 连接已关闭"
+  },
+  "errNativeTimeout": {
+    "message": "Native Messaging 请求超时（$MS$ ms）",
+    "placeholders": {
+      "ms": {
+        "content": "$1",
+        "example": "30000"
+      }
+    }
+  },
+  "errNativeSessionClosed": {
+    "message": "Native Messaging 会话已关闭"
+  },
+  "errMissingTransferId": {
+    "message": "缺少 transferId"
+  },
+  "errRasterizeDecodeFailed": {
+    "message": "无法解码图片用于 PNG 光栅化"
+  },
+  "errRasterizeExportFailed": {
+    "message": "导出 PNG 字节失败"
+  },
+  "errRasterizeNoContext": {
+    "message": "无法获取 2D Canvas 上下文"
+  },
+  "nativePingOnline": {
+    "message": "桌面端运行中"
+  },
+  "nativePingOffline": {
+    "message": "桌面端未运行（将使用离线队列）"
+  },
+  "nativeCapturedOffline": {
+    "message": "已添加到信息流，下次打开桌面端后自动解析"
+  },
+  "nativeImageDeduplicated": {
+    "message": "图片已在信息流中"
+  },
+  "nativeCapturedImage": {
+    "message": "已添加图片到信息流"
+  },
+  "nativeCapturedText": {
+    "message": "已添加选中文字到信息流"
+  },
+  "nativeCapturedWebpage": {
+    "message": "已收藏当前网页到信息流"
+  },
+  "nativeErrInvalidRequest": {
+    "message": "无法解析请求：$DETAIL$",
+    "placeholders": {
+      "detail": {
+        "content": "$1",
+        "example": "missing field"
+      }
+    }
+  },
+  "nativeErrFrameIncomplete": {
+    "message": "消息帧不完整"
+  },
+  "nativeErrFrameTooLarge": {
+    "message": "单条消息长度超出允许范围：$LEN$",
+    "placeholders": {
+      "len": {
+        "content": "$1",
+        "example": "5242880"
+      }
+    }
+  },
+  "nativeErrInvalidTransferId": {
+    "message": "transferId 长度不合法"
+  },
+  "nativeErrDuplicateTransfer": {
+    "message": "传输会话已存在"
+  },
+  "nativeErrTooManyTransfers": {
+    "message": "并发上传任务过多，请稍后重试"
+  },
+  "nativeErrImageTooLarge": {
+    "message": "图片大小超出允许范围（最大 $MAX_BYTES$ 字节）",
+    "placeholders": {
+      "max_bytes": {
+        "content": "$1",
+        "example": "20971520"
+      }
+    }
+  },
+  "nativeErrTransferNotFound": {
+    "message": "未找到对应的分片传输会话"
+  },
+  "nativeErrInvalidChunkSeq": {
+    "message": "分片序号错误：期望 $EXPECTED$，收到 $ACTUAL$",
+    "placeholders": {
+      "expected": {
+        "content": "$1",
+        "example": "1"
+      },
+      "actual": {
+        "content": "$2",
+        "example": "3"
+      }
+    }
+  },
+  "nativeErrInvalidBase64": {
+    "message": "分片 Base64 数据解码失败"
+  },
+  "nativeErrEmptyChunk": {
+    "message": "分片内容不能为空"
+  },
+  "nativeErrChunkOverflow": {
+    "message": "分片总字节数超过声明长度"
+  },
+  "nativeErrIncompleteTransfer": {
+    "message": "分片数据不完整：期望 $EXPECTED$ 字节，实际 $ACTUAL$ 字节",
+    "placeholders": {
+      "expected": {
+        "content": "$1",
+        "example": "1024"
+      },
+      "actual": {
+        "content": "$2",
+        "example": "512"
+      }
+    }
+  },
+  "nativeErrDesktopIpc": {
+    "message": "桌面端处理超时或连接中断，为避免重复写入未执行离线保存，请在桌面端确认结果。"
+  },
+  "nativeErrDesktopStarting": {
+    "message": "桌面端正在启动中，请稍后重试。"
+  },
+  "nativeErrInvalidUrl": {
+    "message": "无效的链接地址"
+  },
+  "nativeErrInputTooLarge": {
+    "message": "内容大小超出允许范围"
+  },
+  "nativeErrSecretNotSupported": {
+    "message": "浏览器扩展不支持保存机密内容"
+  },
+  "nativeErrUnsupportedOperation": {
+    "message": "不支持的操作"
+  },
+  "nativeErrValidation": {
+    "message": "请求参数不合法"
+  }
+}

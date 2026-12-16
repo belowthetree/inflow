@@ -11,7 +11,9 @@
     "externalBin": ["binaries/inflow", "binaries/whisper-cli"],
     "resources": {
       "binaries/libpdfium.dylib": "libpdfium.dylib",
-      "binaries/browser-clipper": "browser-clipper"
+      "binaries/browser-clipper": "browser-clipper",
+      "resources/en.lproj": "en.lproj",
+      "resources/zh-Hans.lproj": "zh-Hans.lproj"
     },
     "macOS": {
       "minimumSystemVersion": "14.0",

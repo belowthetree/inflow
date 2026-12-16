@@ -646,13 +646,66 @@ mod tests {
 
     use super::*;
 
+    fn assert_valid_strings_file(name: &str, content: &str, required_keys: &[&str]) {
+        assert!(
+            !content.starts_with('\u{feff}'),
+            "{name} must not start with UTF-8 BOM"
+        );
+        let mut seen_keys = std::collections::BTreeSet::new();
+        for (idx, raw_line) in content.lines().enumerate() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let body = line.strip_suffix(';').unwrap_or_else(|| {
+                panic!("{name}:{}: missing trailing semicolon: {line}", idx + 1)
+            });
+            let (raw_key, raw_val) = body
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{name}:{}: expected key = value: {line}", idx + 1));
+            let key = raw_key
+                .trim()
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{name}:{}: key must be quoted: {line}", idx + 1));
+            let val = raw_val
+                .trim()
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{name}:{}: value must be quoted: {line}", idx + 1));
+            assert!(
+                !val.contains('"'),
+                "{name}:{}: unescaped ASCII quote in value: {line}",
+                idx + 1
+            );
+            assert!(
+                !val.trim().is_empty(),
+                "{name}:{}: empty value for key {key}",
+                idx + 1
+            );
+            assert!(
+                seen_keys.insert(key),
+                "{name}:{}: duplicate key {key}",
+                idx + 1
+            );
+        }
+        let expected: std::collections::BTreeSet<&str> = required_keys.iter().copied().collect();
+        assert_eq!(seen_keys, expected, "{name} key set mismatch");
+    }
+
     #[test]
     fn info_plist_declares_ns_services_contract() {
         let plist = include_str!("../Info.plist");
         for expected in [
+            "<key>CFBundleDevelopmentRegion</key>",
+            "<string>en</string>",
+            "<key>LSHasLocalizedDisplayName</key>",
+            "<true/>",
+            "<key>CFBundleLocalizations</key>",
+            "<string>zh-Hans</string>",
             "<key>NSServices</key>",
             "<key>NSMenuItem</key>",
-            "<string>添加到信息流</string>",
+            "<string>Save to inflow</string>",
             "<key>NSMessage</key>",
             "<string>captureFromService</string>",
             "<key>NSPortName</key>",
@@ -666,6 +719,10 @@ mod tests {
         ] {
             assert!(plist.contains(expected), "Info.plist missing: {expected}");
         }
+        assert!(
+            !plist.contains("添加到信息流"),
+            "Info.plist default NSMenuItem should be English 'Save to inflow'"
+        );
         assert_eq!(
             plist.matches("<dict>").count(),
             plist.matches("</dict>").count()
@@ -674,6 +731,62 @@ mod tests {
             plist.matches("<array>").count(),
             plist.matches("</array>").count()
         );
+
+        let info_plist_keys = [
+            "CFBundleDisplayName",
+            "NSDesktopFolderUsageDescription",
+            "NSDocumentsFolderUsageDescription",
+            "NSDownloadsFolderUsageDescription",
+            "NSRemovableVolumesUsageDescription",
+            "NSNetworkVolumesUsageDescription",
+        ];
+        assert_valid_strings_file(
+            "en.lproj/InfoPlist.strings",
+            include_str!("../resources/en.lproj/InfoPlist.strings"),
+            &info_plist_keys,
+        );
+        assert_valid_strings_file(
+            "zh-Hans.lproj/InfoPlist.strings",
+            include_str!("../resources/zh-Hans.lproj/InfoPlist.strings"),
+            &info_plist_keys,
+        );
+        assert_valid_strings_file(
+            "en.lproj/ServicesMenu.strings",
+            include_str!("../resources/en.lproj/ServicesMenu.strings"),
+            &["Save to inflow"],
+        );
+        let zh_services = include_str!("../resources/zh-Hans.lproj/ServicesMenu.strings");
+        assert_valid_strings_file(
+            "zh-Hans.lproj/ServicesMenu.strings",
+            zh_services,
+            &["Save to inflow"],
+        );
+        assert!(zh_services.contains(r#""Save to inflow" = "添加到信息流";"#));
+
+        let mac_conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json"))
+                .expect("valid tauri.macos.conf.json");
+        assert_eq!(
+            mac_conf["bundle"]["resources"]["resources/en.lproj"],
+            "en.lproj"
+        );
+        assert_eq!(
+            mac_conf["bundle"]["resources"]["resources/zh-Hans.lproj"],
+            "zh-Hans.lproj"
+        );
+
+        let win_conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json"))
+                .expect("valid tauri.windows.conf.json");
+        assert_eq!(
+            win_conf["bundle"]["windows"]["nsis"]["languages"],
+            serde_json::json!(["English", "SimpChinese"])
+        );
+        assert_eq!(
+            win_conf["bundle"]["windows"]["nsis"]["displayLanguageSelector"],
+            false
+        );
+        assert_eq!(win_conf["bundle"]["windows"]["wix"]["language"], "en-US");
     }
 
     #[test]

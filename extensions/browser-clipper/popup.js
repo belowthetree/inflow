@@ -1,3 +1,5 @@
+import { applyDocumentI18n, formatNativeMessage, msg } from "./lib/i18n.js";
+
 const api = globalThis.browser ?? globalThis.chrome;
 
 const statusDot = document.getElementById("status-dot");
@@ -33,26 +35,49 @@ async function queryActiveTab() {
   const validUrl = isHttpUrl(activeTab?.url);
   captureBtn.disabled = !validUrl;
   if (!validUrl) {
-    captureBtn.title = "仅支持 http:// 或 https:// 页面";
+    captureBtn.title = msg(
+      "hintHttpOnly",
+      undefined,
+      "仅支持 http:// 或 https:// 页面",
+    );
   } else {
     captureBtn.title = "";
   }
 }
 
 async function checkHostConnection() {
-  setStatus("checking", "正在检查连接…", "检测桌面端与本地宿主状态");
+  setStatus(
+    "checking",
+    msg("statusCheckingTitle", undefined, "正在检查连接…"),
+    msg("statusCheckingDetail", undefined, "检测桌面端与本地宿主状态"),
+  );
   setFeedback("");
   try {
     const res = await api.runtime.sendMessage({ type: "popup:ping" });
     if (res?.ok) {
-      const version = res.version ? ` v${res.version}` : "";
       if (res.desktopRunning) {
-        setStatus("online", `桌面端已连接${version}`, "图片与网页将实时入库并解析");
+        setStatus(
+          "online",
+          res.version
+            ? msg("statusOnlineTitleVersion", [res.version], "桌面端已连接 v$1")
+            : msg("statusOnlineTitle", undefined, "桌面端已连接"),
+          msg("statusOnlineDetail", undefined, "图片与网页将实时入库并解析"),
+        );
       } else {
         setStatus(
           "offline-ready",
-          `桌面端未运行${version}`,
-          "宿主就绪（将暂存离线队列，打开桌面端后自动解析）",
+          res.version
+            ? msg(
+                "statusOfflineReadyTitleVersion",
+                [res.version],
+                "桌面端未运行 v$1",
+              )
+            : msg("statusOfflineReadyTitle", undefined, "桌面端未运行"),
+          msg(
+            "statusOfflineReadyDetail",
+            undefined,
+            "宿主就绪（将暂存离线队列，打开桌面端后自动解析）",
+          ),
         );
       }
       await queryActiveTab();
@@ -60,15 +85,25 @@ async function checkHostConnection() {
     }
     setStatus(
       "error",
-      "未连接到信息流宿主",
-      res?.message || "请先在桌面端「设置 → 采集与集成」启用浏览器扩展桥接",
+      msg("statusDisconnectedTitle", undefined, "未连接到信息流宿主"),
+      formatNativeMessage(
+        res,
+        "statusDisconnectedDetail",
+        "请先在桌面端「设置 → 采集与集成」启用浏览器扩展桥接",
+      ),
     );
     captureBtn.disabled = true;
   } catch (err) {
     setStatus(
       "error",
-      "未连接到信息流宿主",
-      err instanceof Error ? err.message : "请确认信息流桌面端已安装并启用桥接",
+      msg("statusDisconnectedTitle", undefined, "未连接到信息流宿主"),
+      err instanceof Error
+        ? err.message
+        : msg(
+            "statusDisconnectedCatch",
+            undefined,
+            "请确认信息流桌面端已安装并启用桥接",
+          ),
     );
     captureBtn.disabled = true;
   }
@@ -79,7 +114,7 @@ captureBtn.addEventListener("click", async () => {
     return;
   }
   captureBtn.disabled = true;
-  setFeedback("正在发送到信息流…");
+  setFeedback(msg("feedbackSending", undefined, "正在发送到信息流…"));
   try {
     const res = await api.runtime.sendMessage({
       type: "popup:capture_page",
@@ -87,9 +122,14 @@ captureBtn.addEventListener("click", async () => {
       title: activeTab.title || "",
     });
     if (res?.ok) {
-      setFeedback(res.message || "已收藏当前网页");
+      setFeedback(
+        formatNativeMessage(res, "feedbackPageSaved", "已收藏当前网页"),
+      );
     } else {
-      setFeedback(res?.message || "收藏失败", true);
+      setFeedback(
+        formatNativeMessage(res, "feedbackSaveFailed", "收藏失败"),
+        true,
+      );
     }
   } catch (err) {
     setFeedback(err instanceof Error ? err.message : String(err), true);
@@ -102,5 +142,6 @@ refreshBtn.addEventListener("click", () => {
   void checkHostConnection();
 });
 
+applyDocumentI18n();
 void queryActiveTab();
 void checkHostConnection();

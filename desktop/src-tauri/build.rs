@@ -46,6 +46,22 @@ fn main() {
     println!("cargo:rerun-if-changed=binaries");
     println!("cargo:rerun-if-changed=binaries/browser-clipper");
     println!("cargo:rerun-if-changed=binaries/browser-clipper/manifest.json");
+    for locale_path in [
+        "binaries/browser-clipper/_locales",
+        "binaries/browser-clipper/_locales/en/messages.json",
+        "binaries/browser-clipper/_locales/zh_CN/messages.json",
+        "binaries/browser-clipper/_locales/zh_TW/messages.json",
+        "binaries/browser-clipper/_locales/zh_HK/messages.json",
+        "resources",
+        "resources/en.lproj",
+        "resources/en.lproj/InfoPlist.strings",
+        "resources/en.lproj/ServicesMenu.strings",
+        "resources/zh-Hans.lproj",
+        "resources/zh-Hans.lproj/InfoPlist.strings",
+        "resources/zh-Hans.lproj/ServicesMenu.strings",
+    ] {
+        println!("cargo:rerun-if-changed={locale_path}");
+    }
     // The Windows resource (icon) is compiled by tauri-build from `icons/`;
     // watch each icon file explicitly (not just the directory) because
     // overwriting a file in place on NTFS may not bump the directory mtime.

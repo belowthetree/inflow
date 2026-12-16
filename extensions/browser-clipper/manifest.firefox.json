@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "信息流剪藏",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
   "version": "0.1.12",
-  "description": "右键网页图片、选中文字或页面，一键添加到本地信息流。",
+  "description": "__MSG_extDescription__",
   "permissions": [
     "contextMenus",
     "nativeMessaging",
@@ -19,7 +20,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "信息流剪藏",
+    "default_title": "__MSG_extName__",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

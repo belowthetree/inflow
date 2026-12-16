@@ -380,6 +380,18 @@ jobs:
             fi
           done
 
+          for res_file in \
+            "${APP_PATH}/Contents/Resources/en.lproj/InfoPlist.strings" \
+            "${APP_PATH}/Contents/Resources/en.lproj/ServicesMenu.strings" \
+            "${APP_PATH}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
+            "${APP_PATH}/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings" \
+            "${APP_PATH}/Contents/Resources/browser-clipper/_locales/en/messages.json" \
+            "${APP_PATH}/Contents/Resources/browser-clipper/_locales/zh_CN/messages.json" \
+            "${APP_PATH}/Contents/Resources/browser-clipper/_locales/zh_TW/messages.json" \
+            "${APP_PATH}/Contents/Resources/browser-clipper/_locales/zh_HK/messages.json"; do
+            [ -f "$res_file" ] || { echo "应用包缺少本地化资源：$res_file" >&2; exit 1; }
+          done
+
           codesign --force --sign - "${APP_PATH}/Contents/Resources/libpdfium.dylib"
           codesign --force --sign - "${APP_PATH}/Contents/MacOS/whisper-cli"
           codesign --force --sign - "${APP_PATH}/Contents/MacOS/inflow"
@@ -536,6 +548,13 @@ jobs:
             cd "$EXT_FIREFOX_STAGE"
             zip -r -q "$EXT_FIREFOX_ZIP" .
           )
+          for ext_zip in "$EXT_CHROMIUM_ZIP" "$EXT_FIREFOX_ZIP"; do
+            zip_entries="$(unzip -Z1 "$ext_zip")"
+            for loc in en zh_CN zh_TW zh_HK; do
+              printf '%s\n' "$zip_entries" | grep -qx "_locales/${loc}/messages.json" \
+                || { echo "扩展压缩包缺少 _locales/${loc}/messages.json：$ext_zip" >&2; exit 1; }
+            done
+          done
 
           RELEASE_ASSETS=("$NSIS" "$PORTABLE" "$APP_TAR_GZ" "$DMG" "$MANIFEST_PATH" "$SIG_PATH" "$EXT_CHROMIUM_ZIP" "$EXT_FIREFOX_ZIP")
           if [ -n "$MSI" ]; then

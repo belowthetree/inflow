@@ -1,0 +1,349 @@
+{
+  "extName": {
+    "message": "inflow Clipper"
+  },
+  "extDescription": {
+    "message": "Right-click web images, selected text, or pages to save them straight into local inflow."
+  },
+  "brandName": {
+    "message": "inflow"
+  },
+  "popupSubtitle": {
+    "message": "Local-first knowledge assistant"
+  },
+  "statusCheckingTitle": {
+    "message": "Checking connection…"
+  },
+  "statusCheckingDetail": {
+    "message": "Checking desktop app and local host status"
+  },
+  "actionCapturePage": {
+    "message": "Save current page"
+  },
+  "actionRefresh": {
+    "message": "Retry"
+  },
+  "popupFooter": {
+    "message": "Tip: right-click any image (“Save image to inflow”) or selected text to save quickly."
+  },
+  "hintHttpOnly": {
+    "message": "Only http:// and https:// pages are supported"
+  },
+  "statusOnlineTitle": {
+    "message": "Desktop connected"
+  },
+  "statusOnlineTitleVersion": {
+    "message": "Desktop connected v$VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.12"
+      }
+    }
+  },
+  "statusOnlineDetail": {
+    "message": "Images and web pages are saved and parsed in real time"
+  },
+  "statusOfflineReadyTitle": {
+    "message": "Desktop not running"
+  },
+  "statusOfflineReadyTitleVersion": {
+    "message": "Desktop not running v$VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.12"
+      }
+    }
+  },
+  "statusOfflineReadyDetail": {
+    "message": "Host ready (queued offline and parsed when desktop opens)"
+  },
+  "statusDisconnectedTitle": {
+    "message": "Not connected to inflow host"
+  },
+  "statusDisconnectedDetail": {
+    "message": "Enable the browser extension bridge in desktop Settings → Capture."
+  },
+  "statusDisconnectedCatch": {
+    "message": "Make sure the inflow desktop app is installed and the bridge is enabled."
+  },
+  "feedbackSending": {
+    "message": "Sending to inflow…"
+  },
+  "feedbackPageSaved": {
+    "message": "Current page saved"
+  },
+  "feedbackSaveFailed": {
+    "message": "Failed to save"
+  },
+  "menuCaptureImage": {
+    "message": "Save image to inflow"
+  },
+  "menuCaptureSelection": {
+    "message": "Save selected text to inflow"
+  },
+  "menuCapturePage": {
+    "message": "Save current page to inflow"
+  },
+  "notifySavedTitle": {
+    "message": "Saved to inflow"
+  },
+  "notifyImageDeduplicatedTitle": {
+    "message": "Image already in inflow"
+  },
+  "notifyImageSavedTitle": {
+    "message": "Image saved"
+  },
+  "notifySelectionSavedTitle": {
+    "message": "Selection saved"
+  },
+  "notifyPageSavedTitle": {
+    "message": "Current page saved"
+  },
+  "notifySaveFailedTitle": {
+    "message": "Save failed"
+  },
+  "notifySaveFailedDetail": {
+    "message": "Unable to save to local inflow."
+  },
+  "notifyClipperFailedTitle": {
+    "message": "inflow Clipper failed"
+  },
+  "notifyImageFailedTitle": {
+    "message": "Failed to save image"
+  },
+  "notifyImageUrlMissing": {
+    "message": "Could not get the target image URL."
+  },
+  "notifyLocalImageTitle": {
+    "message": "Cannot clip local images directly"
+  },
+  "notifyLocalImageDetail": {
+    "message": "The extension cannot read file:// paths. Right-click the image in your file manager and choose “Save to inflow”."
+  },
+  "notifySelectionEmpty": {
+    "message": "Selected text is empty."
+  },
+  "errUnknown": {
+    "message": "Unknown error"
+  },
+  "errOffscreenRasterizeFailed": {
+    "message": "Offscreen rasterization failed"
+  },
+  "errBlobTooLarge": {
+    "message": "Blob image exceeds the 20 MiB limit"
+  },
+  "errBlobReadTimeout": {
+    "message": "Timed out reading blob image from page"
+  },
+  "errBlobReadFailed": {
+    "message": "Failed to read blob image from page"
+  },
+  "errBlobUnavailable": {
+    "message": "Cannot read blob image data in the current page context"
+  },
+  "errUnsupportedImageFormat": {
+    "message": "Unsupported image format (only PNG/JPEG/WebP/GIF/BMP/AVIF/SVG are supported)"
+  },
+  "errConvertedPngInvalid": {
+    "message": "Converted PNG image is empty or exceeds the 20 MiB limit"
+  },
+  "errImageFetchFailed": {
+    "message": "Unable to retrieve the image content"
+  },
+  "errInvalidPageUrl": {
+    "message": "Only http:// and https:// web pages can be saved"
+  },
+  "errUnknownRequestType": {
+    "message": "Unknown request type"
+  },
+  "errDataUrlInvalid": {
+    "message": "Invalid data: image URL"
+  },
+  "errDataUrlIncomplete": {
+    "message": "Incomplete data: image URL format"
+  },
+  "errDataUrlUnsupportedMime": {
+    "message": "Unsupported data: MIME type ($MIME$)",
+    "placeholders": {
+      "mime": {
+        "content": "$1",
+        "example": "text/html"
+      }
+    }
+  },
+  "errEmptyValue": {
+    "message": "empty"
+  },
+  "errInlineImageTooLarge": {
+    "message": "Inline image exceeds the 20 MiB limit"
+  },
+  "errInlineImageEmpty": {
+    "message": "Inline image data is empty"
+  },
+  "errImageEmpty": {
+    "message": "Image data is empty"
+  },
+  "errImageTooLarge": {
+    "message": "Image exceeds the 20 MiB limit"
+  },
+  "errNativeConnectFailed": {
+    "message": "Native Messaging connection failed: $REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "Specified native messaging host not found."
+      }
+    }
+  },
+  "errNativeDisconnected": {
+    "message": "Disconnected from the inflow local host. Make sure the browser bridge is enabled in the desktop app."
+  },
+  "errNativeClosed": {
+    "message": "Native Messaging connection is closed"
+  },
+  "errNativeTimeout": {
+    "message": "Native Messaging request timed out ($MS$ ms)",
+    "placeholders": {
+      "ms": {
+        "content": "$1",
+        "example": "30000"
+      }
+    }
+  },
+  "errNativeSessionClosed": {
+    "message": "Native Messaging session is closed"
+  },
+  "errMissingTransferId": {
+    "message": "Missing transferId"
+  },
+  "errRasterizeDecodeFailed": {
+    "message": "Unable to decode image for PNG rasterization"
+  },
+  "errRasterizeExportFailed": {
+    "message": "Failed to export PNG bytes"
+  },
+  "errRasterizeNoContext": {
+    "message": "Unable to acquire 2D canvas context"
+  },
+  "nativePingOnline": {
+    "message": "Desktop app is running"
+  },
+  "nativePingOffline": {
+    "message": "Desktop app is not running (will queue offline)"
+  },
+  "nativeCapturedOffline": {
+    "message": "Saved to inflow. It will be parsed automatically next time you open the desktop app."
+  },
+  "nativeImageDeduplicated": {
+    "message": "Image is already in inflow"
+  },
+  "nativeCapturedImage": {
+    "message": "Image saved to inflow"
+  },
+  "nativeCapturedText": {
+    "message": "Selected text saved to inflow"
+  },
+  "nativeCapturedWebpage": {
+    "message": "Web page saved to inflow"
+  },
+  "nativeErrInvalidRequest": {
+    "message": "Unable to parse request: $DETAIL$",
+    "placeholders": {
+      "detail": {
+        "content": "$1",
+        "example": "missing field"
+      }
+    }
+  },
+  "nativeErrFrameIncomplete": {
+    "message": "Incomplete message frame"
+  },
+  "nativeErrFrameTooLarge": {
+    "message": "Message length exceeds the allowed limit: $LEN$",
+    "placeholders": {
+      "len": {
+        "content": "$1",
+        "example": "5242880"
+      }
+    }
+  },
+  "nativeErrInvalidTransferId": {
+    "message": "Invalid transferId length"
+  },
+  "nativeErrDuplicateTransfer": {
+    "message": "Transfer session already exists"
+  },
+  "nativeErrTooManyTransfers": {
+    "message": "Too many concurrent uploads. Please try again later."
+  },
+  "nativeErrImageTooLarge": {
+    "message": "Image size exceeds the allowed limit (max $MAX_BYTES$ bytes)",
+    "placeholders": {
+      "max_bytes": {
+        "content": "$1",
+        "example": "20971520"
+      }
+    }
+  },
+  "nativeErrTransferNotFound": {
+    "message": "Matching chunked transfer session was not found"
+  },
+  "nativeErrInvalidChunkSeq": {
+    "message": "Invalid chunk sequence: expected $EXPECTED$, got $ACTUAL$",
+    "placeholders": {
+      "expected": {
+        "content": "$1",
+        "example": "1"
+      },
+      "actual": {
+        "content": "$2",
+        "example": "3"
+      }
+    }
+  },
+  "nativeErrInvalidBase64": {
+    "message": "Failed to decode chunk Base64 data"
+  },
+  "nativeErrEmptyChunk": {
+    "message": "Chunk payload cannot be empty"
+  },
+  "nativeErrChunkOverflow": {
+    "message": "Total chunk bytes exceed the declared length"
+  },
+  "nativeErrIncompleteTransfer": {
+    "message": "Incomplete transfer: expected $EXPECTED$ bytes, got $ACTUAL$ bytes",
+    "placeholders": {
+      "expected": {
+        "content": "$1",
+        "example": "1024"
+      },
+      "actual": {
+        "content": "$2",
+        "example": "512"
+      }
+    }
+  },
+  "nativeErrDesktopIpc": {
+    "message": "Desktop processing timed out or disconnected. Skipped offline fallback to avoid duplicates—please check the desktop app."
+  },
+  "nativeErrDesktopStarting": {
+    "message": "Desktop app is starting up. Please try again shortly."
+  },
+  "nativeErrInvalidUrl": {
+    "message": "Invalid URL"
+  },
+  "nativeErrInputTooLarge": {
+    "message": "Content exceeds the maximum allowed size"
+  },
+  "nativeErrSecretNotSupported": {
+    "message": "Sensitive content cannot be saved from the browser extension"
+  },
+  "nativeErrUnsupportedOperation": {
+    "message": "Operation is not supported"
+  },
+  "nativeErrValidation": {
+    "message": "Invalid request parameters"
+  }
+}

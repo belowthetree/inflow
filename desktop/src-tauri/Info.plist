@@ -2,23 +2,32 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+  </array>
   <key>NSDesktopFolderUsageDescription</key>
-  <string>信息流需要访问您的“桌面”文件夹，以便索引和检索您主动添加的文件或监控目录。</string>
+  <string>inflow needs access to your Desktop folder to index and search files or watched folders you choose to add.</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>信息流需要访问您的“文稿”文件夹，以便索引和检索您主动添加的文件或监控目录。</string>
+  <string>inflow needs access to your Documents folder to index and search files or watched folders you choose to add.</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>信息流需要访问您的“下载”文件夹，以便索引和检索您主动添加的文件或监控目录。</string>
+  <string>inflow needs access to your Downloads folder to index and search files or watched folders you choose to add.</string>
   <key>NSRemovableVolumesUsageDescription</key>
-  <string>信息流需要访问可移动宗卷中的文件，以便索引您主动选择的外置存储目录。</string>
+  <string>inflow needs access to files on removable volumes to index external folders you choose to add.</string>
   <key>NSNetworkVolumesUsageDescription</key>
-  <string>信息流需要访问网络宗卷中的文件，以便索引您主动选择的共享目录。</string>
+  <string>inflow needs access to files on network volumes to index shared folders you choose to add.</string>
   <key>NSServices</key>
   <array>
     <dict>
       <key>NSMenuItem</key>
       <dict>
         <key>default</key>
-        <string>添加到信息流</string>
+        <string>Save to inflow</string>
       </dict>
       <key>NSMessage</key>
       <string>captureFromService</string>

@@ -44,7 +44,7 @@
 | [`macos-adaptation-plan.md`](macos-adaptation-plan.md) | **设计归档（2026-12-15，待实施）**：macOS Apple Silicon（`aarch64-apple-darwin`）全栈适配方案（存储 ACL / Keychain 信封加密、FSEvents 与 IOKit 节能、Apple Vision OCR / Metal whisper-cli / PDFium、Tauri 原生壳与前端交互、自研更新器与无证书 ad-hoc 分发流水线） |
 | [`ui-design-spec.md`](ui-design-spec.md) | **已实施（2026-12-06）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范与验收清单 |
 | [`quick-capture-design.md`](quick-capture-design.md) | **已实施 Phase 1–5（2026-12-16；Phase 6 待后续）**：全局快速采集设计——划词弹出添加、浏览器右键图片（及选中文字/网页）添加与系统右键上下文添加（共享 `capture_image_bytes` / `IFW1` 本地鉴权入口 / `capture-overlay` 非激活浮窗，默认开启，覆盖 Windows 10/11 与 macOS 14+） |
-| [`i18n-design.md`](i18n-design.md) | **已实施 Phase 1–4（2026-12-16；Phase 5–6 待后续）**：全端多语言支持（i18n）设计方案——首批 `zh-CN` / `en` 与「跟随系统（`zh-*` → `zh-CN`，其余回退 `en`）」，覆盖桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与模型引导、MV3 浏览器扩展、NSIS/WiX 安装包与 macOS `Info.plist` 及 `inflow` CLI（零 schema 迁移、零新增第三方运行时依赖） |
+| [`i18n-design.md`](i18n-design.md) | **已实施 Phase 1–5（2026-12-16；Phase 6 待后续）**：全端多语言支持（i18n）设计方案——首批 `zh-CN` / `en` 与「跟随系统（`zh-*` → `zh-CN`，其余回退 `en`）」，覆盖桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与模型引导、MV3 浏览器扩展（`_locales` 4 目录 + `native_host` `messageKey`）、NSIS/WiX 安装包与 macOS `Info.plist`/`.lproj` 及 `inflow` CLI（零 schema 迁移、零新增第三方运行时依赖） |
 
 代码变化后以模块文档为准；跨端契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 [`desktop-contract.md`](desktop-contract.md)。
 

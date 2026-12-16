@@ -21,11 +21,14 @@
       },
       "nsis": {
         "installMode": "currentUser",
+        "languages": ["English", "SimpChinese"],
+        "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "windows/hooks.nsh"
       },
       "wix": {
+        "language": "en-US",
         "fragmentPaths": ["windows/uninstall-cleanup.wxs"],
         "componentRefs": ["CleanupUserIntegrations"]
       }

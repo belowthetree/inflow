@@ -1,3 +1,4 @@
+import { msg } from "./i18n.js";
 import { MAX_RASTER_DIMENSION } from "./protocol.js";
 
 const svgDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -96,7 +97,12 @@ function loadImageElement(objectUrl) {
     const img = new Image();
     img.decoding = "async";
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("无法解码图片用于 PNG 光栅化"));
+    img.onerror = () =>
+      reject(
+        new Error(
+          msg("errRasterizeDecodeFailed", undefined, "无法解码图片用于 PNG 光栅化"),
+        ),
+      );
     img.src = objectUrl;
   });
 }
@@ -107,7 +113,9 @@ function canvasToPngBlob(canvas) {
       if (blob) {
         resolve(blob);
       } else {
-        reject(new Error("导出 PNG 字节失败"));
+        reject(
+          new Error(msg("errRasterizeExportFailed", undefined, "导出 PNG 字节失败")),
+        );
       }
     }, "image/png");
   });
@@ -165,7 +173,9 @@ export async function rasterizeToPngBytes(
     canvas.height = targetHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      throw new Error("无法获取 2D Canvas 上下文");
+      throw new Error(
+        msg("errRasterizeNoContext", undefined, "无法获取 2D Canvas 上下文"),
+      );
     }
     ctx.clearRect(0, 0, targetWidth, targetHeight);
     ctx.drawImage(source, 0, 0, targetWidth, targetHeight);

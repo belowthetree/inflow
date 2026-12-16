@@ -130,6 +130,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 
 ## 变更记录
 
+- 2026-12-16（Windows 应用内更新重启无反应修复）：`crates/inflow-updater/src/launcher.rs` 的 `spawn_windows_apply_update` 去掉 `DETACHED_PROCESS`，仅保留 `CREATE_NO_WINDOW`（配合 `Stdio::null()`），避免 powershell.exe 在控制台宿主启动后、脚本引擎初始化前静默退出，导致下载校验完成后不替换也不重启；新增 `spawned_portable_apply_helper_executes_the_powershell_script` 测试，真实经 `spawn_apply_update` 启动临时便携更新并等待脚本写出成功日志。涉及 `crates/inflow-updater/src/launcher.rs`、`docs/updater-design.md`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-updater --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-updater --locked` **19 passed / 0 failed**、`cmd /c scripts\check.cmd` → fmt/clippy 通过、workspace **132 suites / 2248 passed / 0 failed / 5 ignored**。
+
 - 2026-12-16（多语言审查修复 — AI 生成语言共享策略辅助）：在 `inflow-domain::locale` 新增 `Locale::english_name`、`AiOutputLanguage::fixed_locale`、`language_checkpoint_key`、`detect_text_locale`、`effective_ai_locale`、`AiPromptTarget`（6 类提示词目标）与 `ai_language_instruction`，并在 `lib.rs` 导出，供 `inflow-agent` / `inflow-rag` / `inflow-pipeline` / `inflow-core` 统一使用；涉及 `crates/inflow-domain/src/{locale,lib}.rs`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-domain --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-domain --locked` **3 suites / 152 passed / 0 failed**。
 
 - 2026-12-16（多语言支持 Phase 1）：在 `inflow-domain` 新增纯逻辑模块 `locale.rs`（`Locale`、`LocalePreference`、`AiOutputLanguage`、`match_locale_tag`、`resolve_locale` 并在 `lib.rs` 导出，条件派生 `ts-rs::TS`，零新增第三方 crate）；涉及 `crates/inflow-domain/src/{locale,lib}.rs`；验证：`cargo fmt --all --check` 通过、`cargo test -p inflow-domain --locked` **151 passed / 0 failed**、`cargo clippy --workspace --all-targets --locked -- -D warnings` 0 警告。

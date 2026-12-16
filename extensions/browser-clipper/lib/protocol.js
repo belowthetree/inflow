@@ -3,6 +3,8 @@
  * transport helpers shared by background/offscreen scripts and Node tests.
  */
 
+import { msg } from "./i18n.js";
+
 export const HOST_NAME = "com.inflow.desktop";
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const CHUNK_BYTES = 1024 * 1024;
@@ -12,6 +14,12 @@ export const DEFAULT_NATIVE_REQUEST_TIMEOUT_MS = 30_000;
 const BASE64_CHUNK_STRIDE = 0x8000;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 const utf8Encoder = new TextEncoder();
+
+function createImageTooLargeError(key, fallback) {
+  const err = new Error(msg(key, undefined, fallback));
+  err.code = "image_too_large";
+  return err;
+}
 
 /** Encode arbitrary binary bytes to Base64 without stack overflow on large buffers. */
 export function bytesToBase64(bytes) {
@@ -49,17 +57,23 @@ export function base64ToBytes(base64) {
  */
 export function parseDataImageUrl(url) {
   if (typeof url !== "string" || !url.toLowerCase().startsWith("data:")) {
-    throw new Error("无效的 data: 图片地址");
+    throw new Error(msg("errDataUrlInvalid", undefined, "无效的 data: 图片地址"));
   }
   const comma = url.indexOf(",");
   if (comma < 0) {
-    throw new Error("data: 图片地址格式不完整");
+    throw new Error(msg("errDataUrlIncomplete", undefined, "data: 图片地址格式不完整"));
   }
   const header = url.slice(5, comma);
   const parts = header.split(";").map((part) => part.trim());
   const mimeType = (parts[0] || "").toLowerCase();
   if (!mimeType.startsWith("image/")) {
-    throw new Error(`不支持的 data: MIME 类型 (${mimeType || "空"})`);
+    throw new Error(
+      msg(
+        "errDataUrlUnsupportedMime",
+        [mimeType || msg("errEmptyValue", undefined, "空")],
+        "不支持的 data: MIME 类型 ($1)",
+      ),
+    );
   }
   const isBase64 = parts
     .slice(1)
@@ -71,7 +85,10 @@ export function parseDataImageUrl(url) {
     const clean = payload.replace(/\s+/g, "");
     const approxBytes = Math.floor((clean.length * 3) / 4);
     if (approxBytes > MAX_IMAGE_BYTES + 16) {
-      throw new Error("内联图片大小超出 20 MiB 上限");
+      throw createImageTooLargeError(
+        "errInlineImageTooLarge",
+        "内联图片大小超出 20 MiB 上限",
+      );
     }
     bytes = base64ToBytes(clean);
   } else {
@@ -80,10 +97,13 @@ export function parseDataImageUrl(url) {
   }
 
   if (bytes.byteLength === 0) {
-    throw new Error("内联图片数据为空");
+    throw new Error(msg("errInlineImageEmpty", undefined, "内联图片数据为空"));
   }
   if (bytes.byteLength > MAX_IMAGE_BYTES) {
-    throw new Error("内联图片大小超出 20 MiB 上限");
+    throw createImageTooLargeError(
+      "errInlineImageTooLarge",
+      "内联图片大小超出 20 MiB 上限",
+    );
   }
   return { bytes, mimeType };
 }
@@ -255,10 +275,10 @@ export function sliceIntoChunks(bytes, chunkSize = CHUNK_BYTES) {
     throw new TypeError("sliceIntoChunks expects a Uint8Array");
   }
   if (bytes.byteLength === 0) {
-    throw new Error("图片数据为空");
+    throw new Error(msg("errImageEmpty", undefined, "图片数据为空"));
   }
   if (bytes.byteLength > MAX_IMAGE_BYTES) {
-    throw new Error("图片大小超出 20 MiB 上限");
+    throw createImageTooLargeError("errImageTooLarge", "图片大小超出 20 MiB 上限");
   }
   if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
     throw new RangeError("chunkSize must be a positive integer");
@@ -285,7 +305,7 @@ export async function readResponseBytesBounded(
   const contentLen = Number(response?.headers?.get?.("content-length") || "0");
   if (Number.isFinite(contentLen) && contentLen > maxBytes) {
     await response.body?.cancel?.().catch(() => {});
-    throw new Error("图片大小超出 20 MiB 上限");
+    throw createImageTooLargeError("errImageTooLarge", "图片大小超出 20 MiB 上限");
   }
 
   if (response?.body && typeof response.body.getReader === "function") {
@@ -305,7 +325,7 @@ export async function readResponseBytesBounded(
         if (total > maxBytes) {
           controller?.abort?.();
           await reader.cancel().catch(() => {});
-          throw new Error("图片大小超出 20 MiB 上限");
+          throw createImageTooLargeError("errImageTooLarge", "图片大小超出 20 MiB 上限");
         }
         chunks.push(value);
       }
@@ -324,7 +344,7 @@ export async function readResponseBytesBounded(
 
   const arr = new Uint8Array(await response.arrayBuffer());
   if (arr.byteLength > maxBytes) {
-    throw new Error("图片大小超出 20 MiB 上限");
+    throw createImageTooLargeError("errImageTooLarge", "图片大小超出 20 MiB 上限");
   }
   return arr;
 }
@@ -376,8 +396,12 @@ export function createPortClient(connectFn, getLastError = null, options = {}) {
     rejectAll(
       new Error(
         runtimeErr
-          ? `Native Messaging 连接失败：${runtimeErr}`
-          : "信息流本地宿主连接已断开，请确认已在桌面端开启浏览器桥接。",
+          ? msg("errNativeConnectFailed", [runtimeErr], "Native Messaging 连接失败：$1")
+          : msg(
+              "errNativeDisconnected",
+              undefined,
+              "信息流本地宿主连接已断开，请确认已在桌面端开启浏览器桥接。",
+            ),
       ),
     );
   });
@@ -388,7 +412,9 @@ export function createPortClient(connectFn, getLastError = null, options = {}) {
     },
     send(message, overrideTimeoutMs) {
       if (closed) {
-        return Promise.reject(new Error("Native Messaging 连接已关闭"));
+        return Promise.reject(
+          new Error(msg("errNativeClosed", undefined, "Native Messaging 连接已关闭")),
+        );
       }
       const timeoutMs =
         overrideTimeoutMs === Number.POSITIVE_INFINITY
@@ -416,7 +442,7 @@ export function createPortClient(connectFn, getLastError = null, options = {}) {
               // Ignore disconnect failure on timeout.
             }
             const timeoutErr = new Error(
-              `Native Messaging 请求超时（${timeoutMs} ms）`,
+              msg("errNativeTimeout", [timeoutMs], "Native Messaging 请求超时（$1 ms）"),
             );
             entry.reject(timeoutErr);
             rejectAll(timeoutErr);
@@ -445,7 +471,9 @@ export function createPortClient(connectFn, getLastError = null, options = {}) {
       } catch {
         // Ignore already-disconnected ports.
       }
-      rejectAll(new Error("Native Messaging 会话已关闭"));
+      rejectAll(
+        new Error(msg("errNativeSessionClosed", undefined, "Native Messaging 会话已关闭")),
+      );
     },
   };
 }
@@ -473,7 +501,7 @@ export async function uploadImageChunks(
   options = {},
 ) {
   if (!transferId) {
-    throw new Error("缺少 transferId");
+    throw new Error(msg("errMissingTransferId", undefined, "缺少 transferId"));
   }
   const chunks = sliceIntoChunks(bytes, CHUNK_BYTES);
   const client = createPortClient(connectFn, getLastError, options);

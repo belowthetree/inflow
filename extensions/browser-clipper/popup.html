@@ -1,42 +1,55 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>信息流剪藏</title>
+    <title data-i18n="extName">inflow Clipper</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <main class="popup-shell">
       <header class="popup-header">
-        <img class="popup-logo" src="icons/icon-32.png" alt="信息流" width="24" height="24" />
+        <img
+          class="popup-logo"
+          src="icons/icon-32.png"
+          alt="inflow"
+          data-i18n-attr="alt:brandName"
+          width="24"
+          height="24"
+        />
         <div class="popup-title-wrap">
-          <h1>信息流剪藏</h1>
-          <p>本地优先知识助手</p>
+          <h1 data-i18n="extName">inflow Clipper</h1>
+          <p data-i18n="popupSubtitle">Local-first knowledge assistant</p>
         </div>
       </header>
 
       <section class="status-card" aria-live="polite">
         <span class="status-dot is-checking" id="status-dot" aria-hidden="true"></span>
         <div class="status-copy">
-          <strong id="status-title">正在检查连接…</strong>
-          <span id="status-detail">检测桌面端与本地宿主状态</span>
+          <strong id="status-title" data-i18n="statusCheckingTitle">Checking connection…</strong>
+          <span id="status-detail" data-i18n="statusCheckingDetail">Checking desktop app and local host status</span>
         </div>
       </section>
 
       <div class="popup-actions">
-        <button type="button" class="primary-btn" id="capture-page-btn" disabled>
-          收藏当前网页
+        <button
+          type="button"
+          class="primary-btn"
+          id="capture-page-btn"
+          data-i18n="actionCapturePage"
+          disabled
+        >
+          Save current page
         </button>
-        <button type="button" class="ghost-btn" id="refresh-btn">
-          重新检测
+        <button type="button" class="ghost-btn" id="refresh-btn" data-i18n="actionRefresh">
+          Retry
         </button>
       </div>
 
       <p class="popup-feedback" id="popup-feedback" role="status"></p>
 
-      <footer class="popup-footer">
-        支持右键页面图片「添加图片到信息流」及选中文字快速入库
+      <footer class="popup-footer" data-i18n="popupFooter">
+        Tip: right-click any image (“Save image to inflow”) or selected text to save quickly.
       </footer>
     </main>
     <script type="module" src="popup.js"></script>

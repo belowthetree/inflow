@@ -439,8 +439,9 @@ fn spawn_windows_apply_update(req: &ApplyRequest) -> Result<()> {
         .stderr(Stdio::null());
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        // Never combine this with DETACHED_PROCESS: powershell.exe then stops during
+        // console-host startup (only event 40961), so the -File script never runs.
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
         cmd.spawn().map_err(|e| {
             UpdaterError::Io(std::io::Error::new(
@@ -457,8 +458,10 @@ fn spawn_windows_apply_update(req: &ApplyRequest) -> Result<()> {
 mod tests {
     use std::fs;
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
-    use super::build_apply_script_content;
+    use super::{build_apply_script_content, spawn_apply_update, ApplyRequest};
+    use crate::manifest::InstallKind;
     use crate::portable::REQUIRED_PORTABLE_FILES;
     use crate::test_tempdir;
 
@@ -612,6 +615,64 @@ mod tests {
         assert!(!app_dir.join("browser-clipper").join("stale.js").exists());
         assert!(!app_dir.join(".update-backup").exists());
         assert!(!staging.exists());
+    }
+
+    #[test]
+    fn spawned_portable_apply_helper_executes_the_powershell_script() {
+        let tmp = test_tempdir();
+        let app_dir = tmp.path().join("app");
+        let staging = tmp.path().join("staging");
+        let updates_dir = tmp.path().join("updates");
+        let script_path = updates_dir.join("apply-update.ps1");
+        let log_path = updates_dir.join("apply-update.log");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+
+        for name in REQUIRED_PORTABLE_FILES {
+            fs::write(app_dir.join(name), format!("old-{name}")).unwrap();
+            fs::write(staging.join(name), format!("new-{name}")).unwrap();
+        }
+        fs::write(staging.join("README.txt"), "new-readme").unwrap();
+        fs::write(staging.join(".portable"), "inflow-portable\n").unwrap();
+
+        let req = ApplyRequest {
+            target_pid: 0,
+            install_kind: InstallKind::Portable,
+            payload_path: staging.clone(),
+            app_dir: app_dir.clone(),
+            // Missing target prevents the helper from launching a process during tests.
+            exe_path: app_dir.join("skip-test-launch.exe"),
+            script_path: script_path.clone(),
+            log_path: log_path.clone(),
+        };
+
+        spawn_apply_update(&req).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let log = loop {
+            if let Ok(text) = fs::read_to_string(&log_path) {
+                if text.contains("Update applied successfully.") {
+                    break text;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "detached PowerShell helper did not complete the update"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(log.contains("Updater helper started"), "{log}");
+        assert!(script_path.is_file());
+
+        for name in REQUIRED_PORTABLE_FILES {
+            assert_eq!(
+                fs::read_to_string(app_dir.join(name)).unwrap(),
+                format!("new-{name}")
+            );
+        }
+        assert!(app_dir.join(".portable").is_file());
+        assert!(!staging.exists());
+        assert!(!app_dir.join(".update-backup").exists());
     }
 }
 

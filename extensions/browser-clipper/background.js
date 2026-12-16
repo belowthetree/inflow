@@ -11,6 +11,7 @@ import {
   sendNativeRequest,
   uploadImageChunks,
 } from "./lib/protocol.js";
+import { formatNativeMessage, msg } from "./lib/i18n.js";
 import { rasterizeToPngBytes } from "./lib/rasterize.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -111,13 +112,22 @@ function showNotification(title, message) {
   }
 }
 
-function presentCaptureOutcome(response, fallbackSuccessTitle = "已添加到信息流") {
+function presentCaptureOutcome(
+  response,
+  fallbackSuccessTitle = msg("notifySavedTitle", undefined, "已添加到信息流"),
+) {
   if (response?.ok) {
     if (response.queuedOffline) {
       showBadge("✓", "#16a34a", 2500);
       showNotification(
-        response.deduplicated ? "图片已在信息流中" : fallbackSuccessTitle,
-        response.message || "已添加到信息流，下次打开桌面端后自动解析",
+        response.deduplicated
+          ? msg("notifyImageDeduplicatedTitle", undefined, "图片已在信息流中")
+          : fallbackSuccessTitle,
+        formatNativeMessage(
+          response,
+          "nativeCapturedOffline",
+          "已添加到信息流，下次打开桌面端后自动解析",
+        ),
       );
     } else {
       showBadge("✓", "#16a34a", 2000);
@@ -125,16 +135,25 @@ function presentCaptureOutcome(response, fallbackSuccessTitle = "已添加到信
     return;
   }
 
-  const errMsg = response?.message || "无法添加到本地信息流";
+  const errMsg = formatNativeMessage(
+    response,
+    "notifySaveFailedDetail",
+    "无法添加到本地信息流",
+  );
   showBadge("!", "#dc2626", 3000);
-  showNotification("添加失败", errMsg);
+  showNotification(msg("notifySaveFailedTitle", undefined, "添加失败"), errMsg);
 }
 
 function presentException(error) {
   const message =
-    error instanceof Error ? error.message : String(error || "未知错误");
+    error instanceof Error
+      ? error.message
+      : String(error || msg("errUnknown", undefined, "未知错误"));
   showBadge("!", "#dc2626", 3000);
-  showNotification("信息流剪藏失败", message);
+  showNotification(
+    msg("notifyClipperFailedTitle", undefined, "信息流剪藏失败"),
+    message,
+  );
 }
 
 function clearOffscreenIdleTimer() {
@@ -260,8 +279,8 @@ async function ensureOffscreenDocument() {
           "Rasterize AVIF and SVG images into PNG before saving locally in InfoWorld.",
       })
       .catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.toLowerCase().includes("single offscreen")) {
+        const errText = err instanceof Error ? err.message : String(err);
+        if (!errText.toLowerCase().includes("single offscreen")) {
           throw err;
         }
       })
@@ -286,7 +305,10 @@ async function rasterizeToPng(bytes, mimeType) {
         bytesBase64: bytesToBase64(bytes),
       });
       if (!reply?.ok) {
-        throw new Error(reply?.message || "Offscreen 光栅化失败");
+        throw new Error(
+          reply?.message ||
+            msg("errOffscreenRasterizeFailed", undefined, "Offscreen 光栅化失败"),
+        );
       }
       return base64ToBytes(reply.pngBase64);
     } finally {
@@ -339,11 +361,11 @@ async function readImageContextInPage(tab, info, readBlobBytes) {
           const contentLen = Number(resp.headers.get("content-length") || "0");
           if (Number.isFinite(contentLen) && contentLen > maxBytes) {
             await resp.body?.cancel?.().catch(() => {});
-            return { alt, title, error: "blob 图片大小超出 20 MiB 上限" };
+            return { alt, title, errorCode: "errBlobTooLarge" };
           }
           const blob = await resp.blob();
           if (blob.size > maxBytes) {
-            return { alt, title, error: "blob 图片大小超出 20 MiB 上限" };
+            return { alt, title, errorCode: "errBlobTooLarge" };
           }
           const buf = new Uint8Array(await blob.arrayBuffer());
           const chunks = [];
@@ -362,16 +384,13 @@ async function readImageContextInPage(tab, info, readBlobBytes) {
             base64: btoa(chunks.join("")),
           };
         } catch (err) {
-          return {
-            alt,
-            title,
-            error:
-              err?.name === "AbortError"
-                ? "读取页面 blob 图片超时"
-                : err instanceof Error
-                  ? err.message
-                  : "读取页面 blob 图片失败",
-          };
+          if (err?.name === "AbortError") {
+            return { alt, title, errorCode: "errBlobReadTimeout" };
+          }
+          if (err instanceof Error && err.message) {
+            return { alt, title, error: err.message };
+          }
+          return { alt, title, errorCode: "errBlobReadFailed" };
         } finally {
           clearTimeout(timer);
         }
@@ -388,15 +407,22 @@ async function handleCaptureImage(info, tab) {
   const srcUrl = typeof info.srcUrl === "string" ? info.srcUrl : "";
   if (!srcUrl) {
     showBadge("!", "#dc2626", 3000);
-    showNotification("添加图片失败", "未获取到目标图片地址");
+    showNotification(
+      msg("notifyImageFailedTitle", undefined, "添加图片失败"),
+      msg("notifyImageUrlMissing", undefined, "未获取到目标图片地址"),
+    );
     return;
   }
 
   if (srcUrl.toLowerCase().startsWith("file://")) {
     showBadge("!", "#dc2626", 3000);
     showNotification(
-      "无法直接采集本地图片",
-      "扩展无权读取 file:// 路径，请在系统文件管理器中右键图片选择「添加到信息流」。",
+      msg("notifyLocalImageTitle", undefined, "无法直接采集本地图片"),
+      msg(
+        "notifyLocalImageDetail",
+        undefined,
+        "扩展无权读取 file:// 路径，请在系统文件管理器中右键图片选择「添加到信息流」。",
+      ),
     );
     return;
   }
@@ -420,11 +446,31 @@ async function handleCaptureImage(info, tab) {
       bytes = parsed.bytes;
       mimeType = parsed.mimeType;
     } else if (isBlob) {
+      if (pageMeta?.errorCode) {
+        const blobFallbacks = {
+          errBlobTooLarge: "blob 图片大小超出 20 MiB 上限",
+          errBlobReadTimeout: "读取页面 blob 图片超时",
+          errBlobReadFailed: "读取页面 blob 图片失败",
+        };
+        throw new Error(
+          msg(
+            pageMeta.errorCode,
+            undefined,
+            blobFallbacks[pageMeta.errorCode] || "读取页面 blob 图片失败",
+          ),
+        );
+      }
       if (pageMeta?.error) {
         throw new Error(pageMeta.error);
       }
       if (!pageMeta?.base64) {
-        throw new Error("无法在当前页面上下文中读取 blob 图片数据");
+        throw new Error(
+          msg(
+            "errBlobUnavailable",
+            undefined,
+            "无法在当前页面上下文中读取 blob 图片数据",
+          ),
+        );
       }
       bytes = base64ToBytes(pageMeta.base64);
       mimeType = pageMeta.mimeType || "";
@@ -456,7 +502,8 @@ async function handleCaptureImage(info, tab) {
       } catch (fetchErr) {
         if (
           fetchErr instanceof Error &&
-          fetchErr.message.includes("20 MiB")
+          (fetchErr.code === "image_too_large" ||
+            fetchErr.message.includes("20 MiB"))
         ) {
           throw fetchErr;
         }
@@ -473,14 +520,26 @@ async function handleCaptureImage(info, tab) {
         if (isHttpUrl(srcUrl)) {
           bytes = null;
         } else {
-          throw new Error("不支持的图片格式（仅支持 PNG/JPEG/WebP/GIF/BMP/AVIF/SVG）");
+          throw new Error(
+            msg(
+              "errUnsupportedImageFormat",
+              undefined,
+              "不支持的图片格式（仅支持 PNG/JPEG/WebP/GIF/BMP/AVIF/SVG）",
+            ),
+          );
         }
       } else if (needsRasterization(format)) {
         const sourceMime =
           format === "svg" ? "image/svg+xml" : "image/avif";
         const pngBytes = await rasterizeToPng(bytes, sourceMime);
         if (pngBytes.byteLength === 0 || pngBytes.byteLength > MAX_IMAGE_BYTES) {
-          throw new Error("转码后的 PNG 图片为空或超出 20 MiB 上限");
+          throw new Error(
+            msg(
+              "errConvertedPngInvalid",
+              undefined,
+              "转码后的 PNG 图片为空或超出 20 MiB 上限",
+            ),
+          );
         }
         bytes = pngBytes;
         fileName = replaceExtWithPng(fileName);
@@ -515,12 +574,15 @@ async function handleCaptureImage(info, tab) {
         },
         getLastError,
       );
-      presentCaptureOutcome(response, "已添加图片");
+      presentCaptureOutcome(
+        response,
+        msg("notifyImageSavedTitle", undefined, "已添加图片"),
+      );
       return;
     }
 
     if (!isHttpUrl(srcUrl)) {
-      throw new Error("无法获取该图片内容");
+      throw new Error(msg("errImageFetchFailed", undefined, "无法获取该图片内容"));
     }
 
     const fallbackResponse = await sendNativeRequest(
@@ -540,7 +602,10 @@ async function handleCaptureImage(info, tab) {
       getLastError,
       { timeoutMs: FALLBACK_IMAGE_URL_TIMEOUT_MS },
     );
-    presentCaptureOutcome(fallbackResponse, "已添加图片");
+    presentCaptureOutcome(
+      fallbackResponse,
+      msg("notifyImageSavedTitle", undefined, "已添加图片"),
+    );
   } catch (error) {
     presentException(error);
   }
@@ -551,7 +616,10 @@ async function handleCaptureSelection(info, tab) {
     typeof info.selectionText === "string" ? info.selectionText.trim() : "";
   if (!text) {
     showBadge("!", "#dc2626", 3000);
-    showNotification("添加失败", "选中的文字为空");
+    showNotification(
+      msg("notifySaveFailedTitle", undefined, "添加失败"),
+      msg("notifySelectionEmpty", undefined, "选中的文字为空"),
+    );
     return;
   }
 
@@ -578,7 +646,10 @@ async function handleCaptureSelection(info, tab) {
       },
       getLastError,
     );
-    presentCaptureOutcome(response, "已添加选中内容");
+    presentCaptureOutcome(
+      response,
+      msg("notifySelectionSavedTitle", undefined, "已添加选中内容"),
+    );
   } catch (error) {
     presentException(error);
   }
@@ -589,7 +660,12 @@ async function handleCapturePage(pageUrl, pageTitle) {
     const response = {
       ok: false,
       errorCode: "invalid_url",
-      message: "仅支持收藏 http:// 或 https:// 网页",
+      messageKey: "errInvalidPageUrl",
+      message: msg(
+        "errInvalidPageUrl",
+        undefined,
+        "仅支持收藏 http:// 或 https:// 网页",
+      ),
     };
     presentCaptureOutcome(response);
     return response;
@@ -620,7 +696,10 @@ async function handleCapturePage(pageUrl, pageTitle) {
       },
       getLastError,
     );
-    presentCaptureOutcome(response, "已收藏当前网页");
+    presentCaptureOutcome(
+      response,
+      msg("notifyPageSavedTitle", undefined, "已收藏当前网页"),
+    );
     return response;
   } catch (error) {
     presentException(error);
@@ -640,17 +719,17 @@ function registerContextMenus() {
     void api.runtime?.lastError;
     api.contextMenus.create({
       id: MENU_IMAGE_ID,
-      title: "添加图片到信息流",
+      title: msg("menuCaptureImage", undefined, "添加图片到信息流"),
       contexts: ["image"],
     });
     api.contextMenus.create({
       id: MENU_SELECTION_ID,
-      title: "添加选中文字到信息流",
+      title: msg("menuCaptureSelection", undefined, "添加选中文字到信息流"),
       contexts: ["selection"],
     });
     api.contextMenus.create({
       id: MENU_PAGE_ID,
-      title: "收藏当前网页到信息流",
+      title: msg("menuCapturePage", undefined, "收藏当前网页到信息流"),
       contexts: ["page"],
     });
   });
@@ -698,7 +777,11 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse(res);
         return;
       }
-      sendResponse({ ok: false, message: "未知请求类型" });
+      sendResponse({
+        ok: false,
+        messageKey: "errUnknownRequestType",
+        message: msg("errUnknownRequestType", undefined, "未知请求类型"),
+      });
     } catch (error) {
       sendResponse({
         ok: false,

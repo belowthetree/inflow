@@ -1,6 +1,6 @@
 # 信息流 · inflow 多语言支持（i18n）设计方案
 
-> 状态：Phase 1–4 已实施（2026-12-16，Windows 自动化门禁全绿；含 Phase 3 核心文案/错误码/目录/AI 生成语言与 Phase 4 原生壳托盘与 macOS 菜单栏、启动诊断、原生文件/文件夹选择器、Windows 右键与 macOS Finder `.workflow` 旧名清理、浏览器 Native Messaging 清单描述、结构化外部采集通知与英文划词窗宽 320、更新器 `errorCode` / `unsupportedCode` / `notesByLocale`、`webpage`/`model3d`/`folder`/`session_preferences` 降级文案及 `inflow` CLI `--lang` / 环境变量 / `clap` 中文帮助；macOS 编译/运行及真实 WebView2/托盘/HKCU/Finder/release 工作流待实机验收）；Phase 5–6 待实施
+> 状态：Phase 1–5 已实施（2026-12-16，Windows 自动化门禁全绿；含 Phase 1–4 共享底座、四窗口 UI、核心文案/错误码/目录/AI 生成语言、原生壳与更新器、`inflow` CLI，以及 Phase 5 零构建 MV3 浏览器扩展 `_locales/{en,zh_CN,zh_TW,zh_HK}` + `lib/i18n.js` + `scripts/sync-extension-locales.mjs`、`native_host.rs` `messageKey`/`messageParams`、Windows NSIS `["English", "SimpChinese"]` / WiX `"en-US"` / 便携版双语 `README.txt`、macOS `Info.plist` + `resources/{en,zh-Hans}.lproj` + `build.rs` 与 `release.yml` 产物校验；macOS 编译/运行、`plutil`/`codesign`/TCC/`ServicesMenu`、真实 NSIS/WiX 安装包语言匹配、真实 Chrome/Edge/Firefox 扩展加载及 GitHub Actions `release.yml` 待实机验收）；Phase 6 待实施
 > 覆盖范围：桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与默认模型引导、浏览器扩展（`browser-clipper`）、双平台安装包与 macOS `Info.plist`、`inflow` CLI 终端输出
 > 首批语种：简体中文（`zh-CN`）+ 英文（`en`），提供「跟随系统（`system`，默认）/ 简体中文 / English」；`system` 模式下 `zh-*` 归入 `zh-CN`，其余回退 `en`
 > 约束前提：零数据库 schema 迁移（保持 `SCHEMA_VERSION = 14`）、零新增第三方 Rust/npm 运行时依赖、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) 与 [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) 门禁

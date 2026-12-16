@@ -115,6 +115,10 @@ pub(crate) struct NativeResponse {
     pub(crate) error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) message_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) message_params: Vec<String>,
 }
 
 impl NativeResponse {
@@ -123,6 +127,25 @@ impl NativeResponse {
             ok: false,
             error_code: Some(code.into()),
             message: Some(truncate_text(&message.into(), MAX_RESPONSE_TEXT_CHARS)),
+            ..Self::default()
+        }
+    }
+
+    fn error_with_key(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        key: &'static str,
+        params: impl IntoIterator<Item = String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            error_code: Some(code.into()),
+            message: Some(truncate_text(&message.into(), MAX_RESPONSE_TEXT_CHARS)),
+            message_key: Some(key.to_owned()),
+            message_params: params
+                .into_iter()
+                .map(|param| truncate_text(&param, MAX_RESPONSE_TEXT_CHARS))
+                .collect(),
             ..Self::default()
         }
     }
@@ -252,9 +275,12 @@ pub(crate) fn run_session<R: Read + ?Sized, W: Write + ?Sized>(
                 prune_expired_transfers(&mut transfers, idle_timeout);
                 let response = match serde_json::from_slice::<NativeRequest>(&payload) {
                     Ok(request) => handle_request(request, explicit_data_dir, &mut transfers),
-                    Err(error) => {
-                        NativeResponse::error("invalid_request", format!("无法解析请求：{error}"))
-                    }
+                    Err(error) => NativeResponse::error_with_key(
+                        "invalid_request",
+                        format!("无法解析请求：{error}"),
+                        "nativeErrInvalidRequest",
+                        [error.to_string()],
+                    ),
                 };
                 if write_native_message(writer, &response).is_err() {
                     return ExitCode::Failure;
@@ -263,16 +289,23 @@ pub(crate) fn run_session<R: Read + ?Sized, W: Write + ?Sized>(
             Err(FrameError::TruncatedHeader | FrameError::TruncatedBody) => {
                 let _ = write_native_message(
                     writer,
-                    &NativeResponse::error("invalid_frame", "消息帧不完整"),
+                    &NativeResponse::error_with_key(
+                        "invalid_frame",
+                        "消息帧不完整",
+                        "nativeErrFrameIncomplete",
+                        [],
+                    ),
                 );
                 return ExitCode::Invalid;
             }
             Err(FrameError::InvalidLength(len)) => {
                 let _ = write_native_message(
                     writer,
-                    &NativeResponse::error(
+                    &NativeResponse::error_with_key(
                         "input_too_large",
                         format!("单条消息长度超出允许范围：{len}"),
+                        "nativeErrFrameTooLarge",
+                        [len.to_string()],
                     ),
                 );
                 return ExitCode::Invalid;
@@ -376,6 +409,11 @@ fn handle_request(
                         } else {
                             "已添加到信息流，下次打开桌面端后自动解析".to_owned()
                         },
+                        message_key: if captured.deduplicated {
+                            "nativeImageDeduplicated"
+                        } else {
+                            "nativeCapturedOffline"
+                        },
                     })
                 },
             )
@@ -395,6 +433,7 @@ fn handle_request(
                         title: captured.item.title,
                         deduplicated: false,
                         message: "已添加到信息流，下次打开桌面端后自动解析".to_owned(),
+                        message_key: "nativeCapturedOffline",
                     })
                 },
             )
@@ -415,6 +454,7 @@ fn handle_request(
                         title: captured.item.title,
                         deduplicated: false,
                         message: "已添加到信息流，下次打开桌面端后自动解析".to_owned(),
+                        message_key: "nativeCapturedOffline",
                     })
                 },
             )
@@ -441,6 +481,14 @@ fn handle_ping(explicit_data_dir: Option<&Path>) -> NativeResponse {
         } else {
             "桌面端未运行（将使用离线队列）".to_owned()
         }),
+        message_key: Some(
+            if desktop_running {
+                "nativePingOnline"
+            } else {
+                "nativePingOffline"
+            }
+            .to_owned(),
+        ),
         ..NativeResponse::default()
     }
 }
@@ -453,18 +501,35 @@ fn handle_image_begin(
 ) -> NativeResponse {
     let trimmed_id = transfer_id.trim();
     if trimmed_id.is_empty() || trimmed_id.len() > MAX_TRANSFER_ID_BYTES {
-        return NativeResponse::error("validation_error", "transferId 长度不合法");
+        return NativeResponse::error_with_key(
+            "validation_error",
+            "transferId 长度不合法",
+            "nativeErrInvalidTransferId",
+            [],
+        );
     }
     if transfers.contains_key(trimmed_id) {
-        return NativeResponse::error("duplicate_transfer", "传输会话已存在");
+        return NativeResponse::error_with_key(
+            "duplicate_transfer",
+            "传输会话已存在",
+            "nativeErrDuplicateTransfer",
+            [],
+        );
     }
     if transfers.len() >= MAX_CONCURRENT_TRANSFERS {
-        return NativeResponse::error("too_many_transfers", "并发上传任务过多，请稍后重试");
+        return NativeResponse::error_with_key(
+            "too_many_transfers",
+            "并发上传任务过多，请稍后重试",
+            "nativeErrTooManyTransfers",
+            [],
+        );
     }
     if total_bytes == 0 || total_bytes > MAX_IMAGE_INPUT_BYTES {
-        return NativeResponse::error(
+        return NativeResponse::error_with_key(
             "input_too_large",
             format!("图片大小超出允许范围（最大 {MAX_IMAGE_INPUT_BYTES} 字节）"),
+            "nativeErrImageTooLarge",
+            [MAX_IMAGE_INPUT_BYTES.to_string()],
         );
     }
 
@@ -493,31 +558,58 @@ fn handle_image_chunk(
 ) -> NativeResponse {
     let trimmed_id = transfer_id.trim();
     let Some(expected_seq) = transfers.get(trimmed_id).map(|t| t.next_seq) else {
-        return NativeResponse::error("transfer_not_found", "未找到对应的分片传输会话");
+        return NativeResponse::error_with_key(
+            "transfer_not_found",
+            "未找到对应的分片传输会话",
+            "nativeErrTransferNotFound",
+            [],
+        );
     };
     if seq != expected_seq {
         transfers.remove(trimmed_id);
-        return NativeResponse::error(
+        return NativeResponse::error_with_key(
             "invalid_chunk_sequence",
             format!("分片序号错误：期望 {expected_seq}，收到 {seq}"),
+            "nativeErrInvalidChunkSeq",
+            [expected_seq.to_string(), seq.to_string()],
         );
     }
     let Ok(decoded) = BASE64_STANDARD.decode(data_base64.trim()) else {
         transfers.remove(trimmed_id);
-        return NativeResponse::error("invalid_base64", "分片 Base64 数据解码失败");
+        return NativeResponse::error_with_key(
+            "invalid_base64",
+            "分片 Base64 数据解码失败",
+            "nativeErrInvalidBase64",
+            [],
+        );
     };
     if decoded.is_empty() {
         transfers.remove(trimmed_id);
-        return NativeResponse::error("validation_error", "分片内容不能为空");
+        return NativeResponse::error_with_key(
+            "validation_error",
+            "分片内容不能为空",
+            "nativeErrEmptyChunk",
+            [],
+        );
     }
 
     let Some(entry) = transfers.get_mut(trimmed_id) else {
-        return NativeResponse::error("transfer_not_found", "未找到对应的分片传输会话");
+        return NativeResponse::error_with_key(
+            "transfer_not_found",
+            "未找到对应的分片传输会话",
+            "nativeErrTransferNotFound",
+            [],
+        );
     };
     let next_len = entry.buffer.len().saturating_add(decoded.len());
     if next_len > entry.total_bytes {
         transfers.remove(trimmed_id);
-        return NativeResponse::error("chunk_overflow", "分片总字节数超过声明长度");
+        return NativeResponse::error_with_key(
+            "chunk_overflow",
+            "分片总字节数超过声明长度",
+            "nativeErrChunkOverflow",
+            [],
+        );
     }
 
     entry.buffer.extend_from_slice(&decoded);
@@ -539,16 +631,26 @@ fn handle_image_commit(
 ) -> NativeResponse {
     let trimmed_id = transfer_id.trim();
     let Some(mut transfer) = transfers.remove(trimmed_id) else {
-        return NativeResponse::error("transfer_not_found", "未找到对应的分片传输会话");
+        return NativeResponse::error_with_key(
+            "transfer_not_found",
+            "未找到对应的分片传输会话",
+            "nativeErrTransferNotFound",
+            [],
+        );
     };
     if transfer.buffer.len() != transfer.total_bytes {
-        return NativeResponse::error(
+        return NativeResponse::error_with_key(
             "incomplete_transfer",
             format!(
                 "分片数据不完整：期望 {} 字节，实际 {} 字节",
                 transfer.total_bytes,
                 transfer.buffer.len()
             ),
+            "nativeErrIncompleteTransfer",
+            [
+                transfer.total_bytes.to_string(),
+                transfer.buffer.len().to_string(),
+            ],
         );
     }
 
@@ -572,6 +674,11 @@ fn handle_image_commit(
                 } else {
                     "已添加到信息流，下次打开桌面端后自动解析".to_owned()
                 },
+                message_key: if captured.deduplicated {
+                    "nativeImageDeduplicated"
+                } else {
+                    "nativeCapturedOffline"
+                },
             })
         },
     )
@@ -582,6 +689,25 @@ struct OfflineCaptureOutcome {
     title: String,
     deduplicated: bool,
     message: String,
+    message_key: &'static str,
+}
+
+fn online_capture_message_key(
+    request: &IngressRequest,
+    deduplicated: bool,
+) -> Option<&'static str> {
+    match request {
+        IngressRequest::CaptureImage { .. } | IngressRequest::CaptureImageUrl { .. } => {
+            Some(if deduplicated {
+                "nativeImageDeduplicated"
+            } else {
+                "nativeCapturedImage"
+            })
+        }
+        IngressRequest::CaptureText { .. } => Some("nativeCapturedText"),
+        IngressRequest::CaptureUrl { .. } => Some("nativeCapturedWebpage"),
+        _ => deduplicated.then_some("nativeImageDeduplicated"),
+    }
 }
 
 fn deliver_online_request(
@@ -602,6 +728,7 @@ fn deliver_online_request(
             deduplicated: Some(deduplicated),
             queued_offline: Some(false),
             message: Some(truncate_text(&message, MAX_RESPONSE_TEXT_CHARS)),
+            message_key: online_capture_message_key(request, deduplicated).map(str::to_owned),
             ..NativeResponse::default()
         },
         IngressSendOutcome::Responded(IngressResponse::Err { code, message }) => {
@@ -611,9 +738,11 @@ fn deliver_online_request(
         }
         IngressSendOutcome::Responded(IngressResponse::Pong { .. })
         | IngressSendOutcome::TransportError(_)
-        | IngressSendOutcome::Unavailable => NativeResponse::error(
+        | IngressSendOutcome::Unavailable => NativeResponse::error_with_key(
             "desktop_ipc_error",
             "桌面端处理超时或连接中断，为避免重复写入未执行离线保存，请在桌面端确认结果。",
+            "nativeErrDesktopIpc",
+            [],
         ),
     }
 }
@@ -679,7 +808,12 @@ where
         ) {
             return deliver_online_request(&data_dir, &request, &bin, capture_timeout);
         }
-        return NativeResponse::error("desktop_starting", "桌面端正在启动中，请稍后重试。");
+        return NativeResponse::error_with_key(
+            "desktop_starting",
+            "桌面端正在启动中，请稍后重试。",
+            "nativeErrDesktopStarting",
+            [],
+        );
     };
 
     // Re-probe inside StartupLock in case desktop finished binding just before lock acquisition.
@@ -706,6 +840,7 @@ where
             deduplicated: Some(outcome.deduplicated),
             queued_offline: Some(true),
             message: Some(truncate_text(&outcome.message, MAX_RESPONSE_TEXT_CHARS)),
+            message_key: Some(outcome.message_key.to_owned()),
             ..NativeResponse::default()
         },
         Err(err) => NativeResponse::from_iw_error(&err),
@@ -1205,6 +1340,7 @@ mod tests {
                     title: captured.item.title,
                     deduplicated: false,
                     message: "offline".to_owned(),
+                    message_key: "nativeCapturedOffline",
                 })
             },
         );
@@ -1212,6 +1348,8 @@ mod tests {
 
         assert!(!resp.ok);
         assert_eq!(resp.error_code.as_deref(), Some("desktop_ipc_error"));
+        assert_eq!(resp.message_key.as_deref(), Some("nativeErrDesktopIpc"));
+        assert!(resp.message_params.is_empty());
 
         let core = IwCore::open(Some(dir.path())).expect("open offline db");
         let items = core.list(20, 0).expect("list items");
@@ -1220,5 +1358,103 @@ mod tests {
             "timeout after dispatch must never write an offline fallback copy"
         );
         core.shutdown();
+    }
+
+    #[test]
+    fn responses_include_message_keys_and_omit_empty_message_params() {
+        let dir = TempDataDir::new();
+
+        let ping = handle_ping(Some(dir.path()));
+        assert!(ping.ok);
+        assert_eq!(ping.desktop_running, Some(false));
+        assert_eq!(ping.message_key.as_deref(), Some("nativePingOffline"));
+        let ping_json = serde_json::to_value(&ping).expect("serialize ping");
+        assert_eq!(ping_json["messageKey"], "nativePingOffline");
+        assert!(
+            ping_json.get("messageParams").is_none(),
+            "empty messageParams should be omitted from JSON"
+        );
+
+        let mut transfers = HashMap::new();
+        let bad_begin =
+            handle_image_begin(&mut transfers, "tx-1".to_owned(), Default::default(), 0);
+        assert!(!bad_begin.ok);
+        assert_eq!(
+            bad_begin.message_key.as_deref(),
+            Some("nativeErrImageTooLarge")
+        );
+        assert_eq!(
+            bad_begin.message_params,
+            vec![MAX_IMAGE_INPUT_BYTES.to_string()]
+        );
+        let bad_begin_json = serde_json::to_value(&bad_begin).expect("serialize bad begin");
+        assert_eq!(
+            bad_begin_json["messageParams"],
+            serde_json::json!([MAX_IMAGE_INPUT_BYTES.to_string()])
+        );
+
+        // Offline image capture + deduplicated capture keys.
+        let begin_ok = handle_image_begin(
+            &mut transfers,
+            "tx-img".to_owned(),
+            CaptureImageMeta {
+                file_name: Some("pixel.png".to_owned()),
+                ..Default::default()
+            },
+            MINIMAL_1X1_PNG.len(),
+        );
+        assert!(begin_ok.ok);
+        let chunk_ok = handle_image_chunk(
+            &mut transfers,
+            "tx-img",
+            0,
+            &BASE64_STANDARD.encode(MINIMAL_1X1_PNG),
+        );
+        assert!(chunk_ok.ok);
+        let commit_first = handle_image_commit(Some(dir.path()), &mut transfers, "tx-img");
+        assert!(commit_first.ok);
+        assert_eq!(commit_first.deduplicated, Some(false));
+        assert_eq!(
+            commit_first.message_key.as_deref(),
+            Some("nativeCapturedOffline")
+        );
+
+        let _ = handle_image_begin(
+            &mut transfers,
+            "tx-img-2".to_owned(),
+            Default::default(),
+            MINIMAL_1X1_PNG.len(),
+        );
+        let _ = handle_image_chunk(
+            &mut transfers,
+            "tx-img-2",
+            0,
+            &BASE64_STANDARD.encode(MINIMAL_1X1_PNG),
+        );
+        let commit_dup = handle_image_commit(Some(dir.path()), &mut transfers, "tx-img-2");
+        assert!(commit_dup.ok);
+        assert_eq!(commit_dup.deduplicated, Some(true));
+        assert_eq!(
+            commit_dup.message_key.as_deref(),
+            Some("nativeImageDeduplicated")
+        );
+
+        // Truncated frame returns nativeErrFrameIncomplete.
+        let mut reader = Cursor::new(vec![10u8, 0, 0, 0, b'{']);
+        let mut out = Vec::new();
+        let exit = run_session(
+            &mut reader,
+            &mut out,
+            Some(dir.path()),
+            DEFAULT_IDLE_TIMEOUT,
+        );
+        assert_eq!(exit, ExitCode::Invalid);
+        let frame_len = u32::from_le_bytes(out[0..4].try_into().unwrap()) as usize;
+        let frame_resp: NativeResponse =
+            serde_json::from_slice(&out[4..4 + frame_len]).expect("decode frame response");
+        assert_eq!(
+            frame_resp.message_key.as_deref(),
+            Some("nativeErrFrameIncomplete")
+        );
     }
 }

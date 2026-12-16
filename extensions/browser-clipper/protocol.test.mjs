@@ -6,6 +6,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  applyDocumentI18n,
+  formatNativeMessage,
+  getUiLanguage,
+  msg,
+} from "./lib/i18n.js";
+import {
   base64ToBytes,
   bytesToBase64,
   CHUNK_BYTES,
@@ -339,4 +345,232 @@ test("ensureSvgExplicitDimensions adds numeric width/height from viewBox", () =>
   );
   assert.match(outPercent, /\bwidth="400"/);
   assert.match(outPercent, /\bheight="200"/);
+});
+
+test("manifests, HTML pages, _locales catalogs, and native_host keys stay in sync", () => {
+  const chromium = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "manifest.json"), "utf8"),
+  );
+  const firefox = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "manifest.firefox.json"), "utf8"),
+  );
+  for (const manifest of [chromium, firefox]) {
+    assert.equal(manifest.default_locale, "en");
+    assert.equal(manifest.name, "__MSG_extName__");
+    assert.equal(manifest.description, "__MSG_extDescription__");
+    assert.equal(manifest.action.default_title, "__MSG_extName__");
+  }
+
+  const localesDir = path.join(__dirname, "_locales");
+  const enRaw = fs.readFileSync(path.join(localesDir, "en/messages.json"), "utf8");
+  const zhCnBuf = fs.readFileSync(path.join(localesDir, "zh_CN/messages.json"));
+  const zhTwBuf = fs.readFileSync(path.join(localesDir, "zh_TW/messages.json"));
+  const zhHkBuf = fs.readFileSync(path.join(localesDir, "zh_HK/messages.json"));
+
+  assert.ok(zhTwBuf.equals(zhCnBuf), "zh_TW/messages.json must match zh_CN byte-for-byte");
+  assert.ok(zhHkBuf.equals(zhCnBuf), "zh_HK/messages.json must match zh_CN byte-for-byte");
+
+  const en = JSON.parse(enRaw);
+  const zhCn = JSON.parse(zhCnBuf.toString("utf8"));
+  const enKeys = Object.keys(en).sort();
+  const zhKeys = Object.keys(zhCn).sort();
+  assert.deepEqual(zhKeys, enKeys, "zh_CN and en catalogs must have identical keys");
+
+  const cjkRe = /[\u4e00-\u9fff]/;
+  const keyNameRe = /^[A-Za-z0-9_@]+$/;
+  const extractTokens = (text) =>
+    [...new Set([...text.matchAll(/\$([A-Za-z0-9_@]+)\$/g)].map((m) => m[1].toLowerCase()))].sort();
+
+  for (const key of enKeys) {
+    assert.match(key, keyNameRe, `invalid Chrome i18n key: ${key}`);
+    const enEntry = en[key];
+    const zhEntry = zhCn[key];
+    assert.equal(typeof enEntry.message, "string");
+    assert.equal(typeof zhEntry.message, "string");
+    assert.ok(enEntry.message.trim().length > 0, `empty en message for ${key}`);
+    assert.ok(zhEntry.message.trim().length > 0, `empty zh_CN message for ${key}`);
+    assert.ok(!cjkRe.test(enEntry.message), `en message for ${key} contains CJK: ${enEntry.message}`);
+
+    const enTokens = extractTokens(enEntry.message);
+    const zhTokens = extractTokens(zhEntry.message);
+    assert.deepEqual(zhTokens, enTokens, `placeholder token mismatch for ${key}`);
+
+    const enPh = enEntry.placeholders || {};
+    const zhPh = zhEntry.placeholders || {};
+    const enPhKeys = Object.keys(enPh).map((k) => k.toLowerCase()).sort();
+    const zhPhKeys = Object.keys(zhPh).map((k) => k.toLowerCase()).sort();
+    assert.deepEqual(enPhKeys, enTokens, `en placeholders definition mismatch for ${key}`);
+    assert.deepEqual(zhPhKeys, zhTokens, `zh_CN placeholders definition mismatch for ${key}`);
+    for (const phKey of Object.keys(enPh)) {
+      assert.equal(
+        zhPh[phKey]?.content,
+        enPh[phKey]?.content,
+        `placeholder content mismatch for ${key}.${phKey}`,
+      );
+    }
+  }
+
+  // HTML files must remain CJK-free and contain zero inline <script> bodies (Firefox CSP).
+  const referencedKeys = new Set();
+  for (const htmlFile of ["popup.html", "offscreen.html"]) {
+    const html = fs.readFileSync(path.join(__dirname, htmlFile), "utf8");
+    assert.ok(!cjkRe.test(html), `${htmlFile} must not contain hardcoded CJK text`);
+    for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      assert.match(match[1], /\bsrc\s*=/i, `${htmlFile} has inline <script> without src`);
+      assert.equal(match[2].trim(), "", `${htmlFile} has non-empty inline <script> body`);
+    }
+    for (const match of html.matchAll(/\bdata-i18n="([^"]+)"/g)) {
+      referencedKeys.add(match[1]);
+    }
+    for (const match of html.matchAll(/\bdata-i18n-attr="([^"]+)"/g)) {
+      for (const pair of match[1].split(",")) {
+        const [, key] = pair.split(":");
+        if (key?.trim()) referencedKeys.add(key.trim());
+      }
+    }
+  }
+
+  for (const manifestFile of ["manifest.json", "manifest.firefox.json"]) {
+    const text = fs.readFileSync(path.join(__dirname, manifestFile), "utf8");
+    for (const match of text.matchAll(/__MSG_([A-Za-z0-9_@]+)__/g)) {
+      referencedKeys.add(match[1]);
+    }
+  }
+
+  const jsKeyPatterns = [
+    /\bmsg\(\s*["']([A-Za-z0-9_@]+)["']/g,
+    /\bformatNativeMessage\(\s*[^,]+,\s*["']([A-Za-z0-9_@]+)["']/g,
+    /\bcreateImageTooLargeError\(\s*["']([A-Za-z0-9_@]+)["']/g,
+    /\berrorCode:\s*["'](err[A-Za-z0-9_]+)["']/g,
+    /\bmessageKey:\s*["']([A-Za-z0-9_@]+)["']/g,
+    /["'](native[A-Z][A-Za-z0-9_]*)["']/g,
+  ];
+  for (const jsFile of [
+    "popup.js",
+    "background.js",
+    "lib/i18n.js",
+    "lib/protocol.js",
+    "lib/rasterize.js",
+  ]) {
+    const src = fs.readFileSync(path.join(__dirname, jsFile), "utf8");
+    for (const re of jsKeyPatterns) {
+      for (const match of src.matchAll(re)) {
+        referencedKeys.add(match[1]);
+      }
+    }
+  }
+
+  const nativeHostSrc = fs.readFileSync(
+    path.join(__dirname, "../../crates/inflow-cli/src/cli/native_host.rs"),
+    "utf8",
+  );
+  for (const match of nativeHostSrc.matchAll(/"(native[A-Z][A-Za-z0-9_]*)"/g)) {
+    referencedKeys.add(match[1]);
+  }
+
+  const missing = [...referencedKeys].filter((key) => !(key in en)).sort();
+  assert.deepEqual(missing, [], `missing i18n keys in en/messages.json: ${missing.join(", ")}`);
+
+  const unused = enKeys.filter((key) => !referencedKeys.has(key));
+  assert.deepEqual(unused, [], `unused i18n keys in en/messages.json: ${unused.join(", ")}`);
+});
+
+test("i18n helpers resolve mocked chrome.i18n messages, DOM attributes, and native responses", () => {
+  // Without browser/chrome runtime, msg interpolates fallback placeholders.
+  assert.equal(getUiLanguage(), "en");
+  assert.equal(msg("errNativeTimeout", [500], "超时 $1 ms"), "超时 500 ms");
+  assert.equal(
+    formatNativeMessage(
+      { ok: false, messageKey: "nativeErrDesktopStarting", message: "fallback raw" },
+      "feedbackSaveFailed",
+      "默认失败",
+    ),
+    "fallback raw",
+  );
+
+  // Oversize helper attaches machine-readable error code for background.js.
+  try {
+    sliceIntoChunks(new Uint8Array(MAX_IMAGE_BYTES + 1));
+    assert.fail("expected sliceIntoChunks to throw");
+  } catch (err) {
+    assert.equal(err.code, "image_too_large");
+  }
+
+  const prevChrome = globalThis.chrome;
+  const prevBrowser = globalThis.browser;
+  const catalog = {
+    extName: "inflow Clipper",
+    brandName: "inflow",
+    statusOnlineTitleVersion: "Desktop connected v$1",
+    nativeErrInvalidChunkSeq: "Expected $1, got $2",
+    nativeErrInvalidUrl: "Invalid URL",
+    errInvalidPageUrl: "Only http(s) pages",
+  };
+  try {
+    delete globalThis.browser;
+    globalThis.chrome = {
+      i18n: {
+        getUILanguage: () => "zh_CN",
+        getMessage: (key, subs) => {
+          const tpl = catalog[key];
+          if (!tpl) return "";
+          const list = Array.isArray(subs) ? subs : subs ? [subs] : [];
+          return tpl.replace(/\$(\d+)/g, (_, i) => list[Number(i) - 1] ?? "");
+        },
+      },
+    };
+
+    assert.equal(getUiLanguage(), "zh-CN");
+    assert.equal(msg("statusOnlineTitleVersion", ["0.1.12"], "x"), "Desktop connected v0.1.12");
+    assert.equal(
+      formatNativeMessage({
+        ok: false,
+        errorCode: "invalid_chunk_sequence",
+        messageKey: "nativeErrInvalidChunkSeq",
+        messageParams: ["1", "3"],
+        message: "分片序号错误",
+      }),
+      "Expected 1, got 3",
+    );
+    // Prefer specific messageKey over generic errorCode mapping.
+    assert.equal(
+      formatNativeMessage({
+        ok: false,
+        errorCode: "invalid_url",
+        messageKey: "errInvalidPageUrl",
+        message: "raw",
+      }),
+      "Only http(s) pages",
+    );
+    // Fall back to errorCode when messageKey is absent.
+    assert.equal(
+      formatNativeMessage({ ok: false, errorCode: "invalid_url", message: "raw" }),
+      "Invalid URL",
+    );
+    // Fall back to raw message when neither messageKey nor errorCode is known.
+    assert.equal(
+      formatNativeMessage({ ok: false, messageKey: "unknownKey", message: "legacy host msg" }),
+      "legacy host msg",
+    );
+
+    const textNode = { textContent: "", getAttribute: (a) => (a === "data-i18n" ? "extName" : null) };
+    const attrs = new Map();
+    const attrNode = {
+      getAttribute: (a) => (a === "data-i18n-attr" ? "alt:brandName" : null),
+      setAttribute: (k, v) => attrs.set(k, v),
+    };
+    const fakeDoc = {
+      documentElement: { lang: "en" },
+      querySelectorAll: (sel) => (sel === "[data-i18n]" ? [textNode] : [attrNode]),
+    };
+    applyDocumentI18n(fakeDoc);
+    assert.equal(fakeDoc.documentElement.lang, "zh-CN");
+    assert.equal(textNode.textContent, "inflow Clipper");
+    assert.equal(attrs.get("alt"), "inflow");
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+    if (prevBrowser === undefined) delete globalThis.browser;
+    else globalThis.browser = prevBrowser;
+  }
 });
