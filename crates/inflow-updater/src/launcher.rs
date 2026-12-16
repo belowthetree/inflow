@@ -44,15 +44,51 @@ pub fn build_apply_script_content() -> &'static str {
 $ErrorActionPreference = 'Stop'
 
 function Write-UpdateLog([string]$Message) {
-    try {
-        $dir = Split-Path -Parent $LogPath
-        if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+    $dir = Split-Path -Parent $LogPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        try {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
-        $line = "[{0}] {1}" -f ([DateTime]::UtcNow.ToString('o')), $Message
-        Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
+        catch {
+            return
+        }
     }
-    catch {
+    $resolvedLogPath = if ([System.IO.Path]::IsPathRooted($LogPath)) {
+        $LogPath
+    }
+    else {
+        Join-Path (Get-Location -PSProvider FileSystem).ProviderPath $LogPath
+    }
+    $line = "[{0}] {1}" -f ([DateTime]::UtcNow.ToString('o')), $Message
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    # Windows PowerShell 5.1 Add-Content opens with FileShare.None and throws
+    # GetContentWriterIOError when any concurrent reader (e.g. fs::read_to_string
+    # or an AV scanner) holds the file open. Open explicitly with shared access
+    # and retry briefly for transient exclusive locks.
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $stream = $null
+        $writer = $null
+        try {
+            $stream = [System.IO.File]::Open($resolvedLogPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, $share)
+            $writer = New-Object System.IO.StreamWriter($stream, $utf8NoBom)
+            $writer.WriteLine($line)
+            $writer.Flush()
+            return
+        }
+        catch {
+            if ($attempt -lt 19) {
+                Start-Sleep -Milliseconds 25
+            }
+        }
+        finally {
+            if ($null -ne $writer) {
+                $writer.Dispose()
+            }
+            elseif ($null -ne $stream) {
+                $stream.Dispose()
+            }
+        }
     }
 }
 
@@ -404,54 +440,57 @@ fn spawn_windows_apply_update(req: &ApplyRequest) -> Result<()> {
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-
-        if let Some(parent) = req.script_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
-        script_bytes.extend_from_slice(build_apply_script_content().as_bytes());
-        fs::write(&req.script_path, &script_bytes)?;
-
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(&req.script_path)
-        .args(["-TargetPid", &req.target_pid.to_string()])
-        .args(["-InstallKind", req.install_kind.as_str()])
-        .arg("-PayloadPath")
-        .arg(&req.payload_path)
-        .arg("-AppDir")
-        .arg(&req.app_dir)
-        .arg("-ExePath")
-        .arg(&req.exe_path)
-        .arg("-LogPath")
-        .arg(&req.log_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // Never combine this with DETACHED_PROCESS: powershell.exe then stops during
-        // console-host startup (only event 40961), so the -File script never runs.
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        cmd.spawn().map_err(|e| {
-            UpdaterError::Io(std::io::Error::new(
-                e.kind(),
-                format!("无法启动更新安装程序：{e}"),
-            ))
-        })?;
-
-        Ok(())
+        spawn_windows_apply_update_child(req).map(|_| ())
     }
+}
+
+#[cfg(windows)]
+fn spawn_windows_apply_update_child(req: &ApplyRequest) -> Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+
+    if let Some(parent) = req.script_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+    script_bytes.extend_from_slice(build_apply_script_content().as_bytes());
+    fs::write(&req.script_path, &script_bytes)?;
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+    ])
+    .arg(&req.script_path)
+    .args(["-TargetPid", &req.target_pid.to_string()])
+    .args(["-InstallKind", req.install_kind.as_str()])
+    .arg("-PayloadPath")
+    .arg(&req.payload_path)
+    .arg("-AppDir")
+    .arg(&req.app_dir)
+    .arg("-ExePath")
+    .arg(&req.exe_path)
+    .arg("-LogPath")
+    .arg(&req.log_path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Never combine this with DETACHED_PROCESS: powershell.exe then stops during
+    // console-host startup (only event 40961), so the -File script never runs.
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    cmd.spawn().map_err(|e| {
+        UpdaterError::Io(std::io::Error::new(
+            e.kind(),
+            format!("无法启动更新安装程序：{e}"),
+        ))
+    })
 }
 
 #[cfg(all(test, windows))]
@@ -460,7 +499,7 @@ mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
-    use super::{build_apply_script_content, spawn_apply_update, ApplyRequest};
+    use super::{build_apply_script_content, spawn_windows_apply_update_child, ApplyRequest};
     use crate::manifest::InstallKind;
     use crate::portable::REQUIRED_PORTABLE_FILES;
     use crate::test_tempdir;
@@ -617,6 +656,30 @@ mod tests {
         assert!(!staging.exists());
     }
 
+    fn wait_for_helper_exit(
+        child: &mut std::process::Child,
+        timeout: Duration,
+        log_path: &std::path::Path,
+        staging: &std::path::Path,
+    ) -> std::process::ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = child.try_wait().expect("poll PowerShell helper") {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let log = fs::read_to_string(log_path).unwrap_or_else(|e| format!("<{e}>"));
+                panic!(
+                    "PowerShell helper did not exit within {timeout:?} (staging_exists={}, log={log:?})",
+                    staging.exists()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn spawned_portable_apply_helper_executes_the_powershell_script() {
         let tmp = test_tempdir();
@@ -646,22 +709,20 @@ mod tests {
             log_path: log_path.clone(),
         };
 
-        spawn_apply_update(&req).unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let log = loop {
-            if let Ok(text) = fs::read_to_string(&log_path) {
-                if text.contains("Update applied successfully.") {
-                    break text;
-                }
-            }
-            assert!(
-                Instant::now() < deadline,
-                "detached PowerShell helper did not complete the update"
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let mut child = spawn_windows_apply_update_child(&req).unwrap();
+        let status = wait_for_helper_exit(&mut child, Duration::from_secs(20), &log_path, &staging);
+        let log = fs::read_to_string(&log_path).unwrap_or_else(|e| {
+            panic!(
+                "missing updater log after helper exit ({status}, staging_exists={}): {e}",
+                staging.exists()
+            )
+        });
+        assert!(
+            status.success(),
+            "PowerShell helper exited with {status}; log={log:?}"
+        );
         assert!(log.contains("Updater helper started"), "{log}");
+        assert!(log.contains("Update applied successfully."), "{log}");
         assert!(script_path.is_file());
 
         for name in REQUIRED_PORTABLE_FILES {
@@ -673,6 +734,52 @@ mod tests {
         assert!(app_dir.join(".portable").is_file());
         assert!(!staging.exists());
         assert!(!app_dir.join(".update-backup").exists());
+    }
+
+    #[test]
+    fn write_update_log_succeeds_while_log_file_is_open_for_shared_read() {
+        let tmp = test_tempdir();
+        let app_dir = tmp.path().join("app");
+        let staging = tmp.path().join("staging");
+        let updates_dir = tmp.path().join("updates");
+        let script_path = updates_dir.join("apply-update.ps1");
+        let log_path = updates_dir.join("apply-update.log");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        for name in REQUIRED_PORTABLE_FILES {
+            fs::write(app_dir.join(name), format!("old-{name}")).unwrap();
+            fs::write(staging.join(name), format!("new-{name}")).unwrap();
+        }
+        fs::write(&log_path, "seed\n").unwrap();
+
+        // Hold a standard Rust shared-read handle (FILE_SHARE_READ | WRITE | DELETE)
+        // across the entire helper invocation to reproduce the Add-Content sharing race.
+        let _reader = fs::File::open(&log_path).unwrap();
+
+        let req = ApplyRequest {
+            target_pid: 0,
+            install_kind: InstallKind::Portable,
+            payload_path: staging.clone(),
+            app_dir: app_dir.clone(),
+            exe_path: app_dir.join("skip-test-launch.exe"),
+            script_path,
+            log_path: log_path.clone(),
+        };
+
+        let mut child = spawn_windows_apply_update_child(&req).unwrap();
+        let status = wait_for_helper_exit(&mut child, Duration::from_secs(20), &log_path, &staging);
+        drop(_reader);
+
+        let log = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            status.success(),
+            "PowerShell helper exited with {status}; log={log:?}"
+        );
+        assert!(log.contains("Updater helper started"), "{log}");
+        assert!(log.contains("Update applied successfully."), "{log}");
+        assert!(!staging.exists());
     }
 }
 
