@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-16
+
+### 新增
+- 全端多语言支持（Phase 1–5，首批 `zh-CN` / `en`，支持「跟随系统 / 简体中文 / English」，`system` 模式下 `zh-*` 归入 `zh-CN`，其余回退 `en`，零数据库 schema 迁移、零新增第三方运行时依赖）：
+  - 共享底座与四窗口桌面 UI：新增 `inflow-domain::locale`、`LocaleManager`（`<app_config_dir>/locale.json` 经 `.tmp` + `.bak` 备份回滚替换写入）、`get_locale_settings` / `update_locale_settings`（契约 124 command）与 `locale:changed` 跨窗口同步，完成全部 4 窗口（主窗口、悬浮球、快捷搜索、采集浮窗）与设置/引导页迁移（2,462 对词条，11 个域模块）。
+  - 核心文案、错误码、目录与 AI 生成语言：补全 100 个 `ErrorCode` 与 104 条 `ERROR_REASON_SPECS` 映射、9 分类 / 13 标签展示映射、`ItemSource.label_kind`、流水线/模型目录本地化、英文态 `bge-m3` 推荐与 ASR `auto` 提示，并将「AI 生成语言」（`follow_content` / `follow_ui` / `zh-CN` / `en`）接入 Agent、RAG 回答、文件夹分析、叙事与语义分类提示词及降级文案。
+  - 原生壳、更新器与 `inflow` CLI：支持托盘 4 项与 tooltip、macOS 菜单栏、4 窗口原生标题、Win32/macOS 文件选择器、Windows 右键菜单与 macOS Finder `.workflow`、浏览器宿主清单描述及结构化外部采集通知（英文划词胶囊宽 320）实时同步；`inflow-updater` 新增 `errorCode` / `notesByLocale` 与 `--changelog-en`；`inflow` CLI 新增全局 `--lang`、`INFOWORLD_LANG` 优先级解析与双语帮助/人类可读输出（`--json` 信封与 MCP 协议保持不变）。
+  - 浏览器扩展与双平台安装包：零构建 MV3 扩展 `extensions/browser-clipper` 新增 `_locales/{en,zh_CN,zh_TW,zh_HK}`（93 键，含同步脚本）与 `lib/i18n.js`，`inflow native-host` 新增向后兼容 `messageKey` / `messageParams`；Windows NSIS 启用 `["English", "SimpChinese"]`（自动匹配、不弹语言选择窗），WiX MSI 保持单语 `en-US`，便携版 `README.txt` 改为英中双语并修正 Whisper 路径指引；macOS 新增 `Info.plist` 本地化声明与 `resources/{en,zh-Hans}.lproj/{InfoPlist,ServicesMenu}.strings`。
+
+### 变更
+- 更新根目录中英文 `README.md` / `README.en.md` 与双平台宣传海报。
+
+### 修复
+- 修复 Windows 应用内更新引导脚本 `inflow-updater::launcher` 两处问题：移除与 Windows PowerShell 5.1 不兼容的 `DETACHED_PROCESS`（仅保留 `CREATE_NO_WINDOW` 与 `Stdio::null()`），并将 `Write-UpdateLog` 由 `Add-Content` 改为 `FileStream` 共享追加（`FileShare.ReadWrite | Delete`）+ 20×25ms 重试，避免与并发读取或扫描句柄冲突导致日志丢行。
+- 修复英文 Mock 界面 `MockDesktopBridge.info.description` 仍显示中文的问题。
+
 ## [0.1.12] - 2026-12-16
 
 ### 修复
