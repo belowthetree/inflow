@@ -84,7 +84,7 @@ const PAGE_ACCEPT: &str =
 pub(crate) const IMAGE_ACCEPT: &str =
     "image/png,image/jpeg,image/webp,image/gif,image/bmp;q=0.9,*/*;q=0.1";
 const WEBPAGE_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) InfoWorld/0.1.10 Safari/537.36";
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) InfoWorld/0.1.11 Safari/537.36";
 
 /// Idempotency-key prefix for explicit manual re-fetch jobs triggered via `reanalyze_item`.
 pub const REANALYZE_WEBPAGE_KEY_PREFIX: &str = "fetch_webpage:reanalyze:";
