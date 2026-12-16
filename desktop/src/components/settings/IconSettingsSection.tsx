@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useI18n } from "../../i18n";
 import {
   ICON_BACKGROUNDS,
   ICON_SURFACES,
@@ -25,6 +26,7 @@ export function IconSettingsSection({
   active,
   onClose,
 }: IconSettingsSectionProps) {
+  const { t } = useI18n();
   const settings = useIconSettings();
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -41,7 +43,7 @@ export function IconSettingsSection({
 
   const handleReset = () => {
     resetIconSettings();
-    setStatusMessage("已恢复默认背景色。");
+    setStatusMessage(t("settings.icon.resetNotice"));
   };
 
   return (
@@ -53,16 +55,16 @@ export function IconSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>图标与浮窗</h3>
-          <p>
-            分别设置应用内图标与桌面浮窗的背景色。两处互不影响，改完立即生效。
-          </p>
+          <h3>{t("settings.icon.title")}</h3>
+          <p>{t("settings.icon.subtitle")}</p>
         </div>
         <span
           className={`availability-badge${isDefault ? "" : " is-available"}`}
           data-testid="icon-settings-badge"
         >
-          {isDefault ? "默认设置" : "已自定义"}
+          {isDefault
+            ? t("settings.icon.badge.default")
+            : t("settings.icon.badge.customized")}
         </span>
       </div>
 
@@ -82,7 +84,9 @@ export function IconSettingsSection({
               <div
                 className="icon-swatch-group"
                 role="radiogroup"
-                aria-label={`${surface.label}背景色`}
+                aria-label={t("settings.icon.swatchGroupAria", {
+                  surface: surface.label,
+                })}
               >
                 {ICON_BACKGROUNDS.map((option) => (
                   <label
@@ -113,9 +117,7 @@ export function IconSettingsSection({
         ))}
       </div>
 
-      <p className="settings-hint">
-        背景色是本机界面偏好，只保存在这台电脑上，不会随信息库同步。桌面浮窗读不到壁纸颜色，请选一个在常见壁纸上都看得清的背景色。
-      </p>
+      <p className="settings-hint">{t("settings.icon.hint")}</p>
 
       {statusMessage ? (
         <p className="settings-saved" role="status">
@@ -130,11 +132,11 @@ export function IconSettingsSection({
           disabled={isDefault}
           onClick={handleReset}
         >
-          恢复默认
+          {t("common.resetDefaults")}
         </button>
         <div className="settings-actions-right">
           <button type="button" className="primary-button" onClick={onClose}>
-            完成
+            {t("common.done")}
           </button>
         </div>
       </div>

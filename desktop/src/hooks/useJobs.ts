@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { BackgroundJob, JobCounts } from "../bridge/types";
+import { t } from "../i18n";
 import { useRequestGuard } from "./useAsyncResource";
 
 export type JobsState = "idle" | "loading" | "ready" | "error";
@@ -114,7 +115,7 @@ export function useJobs(
           return;
         }
         setState("error");
-        setError(describeError(jobsError, "无法读取后台任务。"));
+        setError(describeError(jobsError, t("hook.jobs.loadFailed")));
       });
   }, [applyJobs, bridge, requestGuard]);
 
@@ -137,7 +138,7 @@ export function useJobs(
         await bridge.retryJob(jobId);
         refresh();
       } catch (retryError) {
-        setError(describeError(retryError, "重试任务失败。"));
+        setError(describeError(retryError, t("hook.jobs.retryFailed")));
       }
     },
     [bridge, refresh],
@@ -149,7 +150,7 @@ export function useJobs(
         await bridge.cancelJob(jobId);
         refresh();
       } catch (cancelError) {
-        setError(describeError(cancelError, "取消任务失败。"));
+        setError(describeError(cancelError, t("hook.jobs.cancelFailed")));
       }
     },
     [bridge, refresh],
@@ -161,7 +162,7 @@ export function useJobs(
         await bridge.deleteJob(jobId);
         refresh();
       } catch (deleteError) {
-        setError(describeError(deleteError, "删除任务失败。"));
+        setError(describeError(deleteError, t("hook.jobs.deleteFailed")));
         throw deleteError;
       }
     },
@@ -173,7 +174,7 @@ export function useJobs(
       await bridge.clearJobs();
       refresh();
     } catch (clearError) {
-      setError(describeError(clearError, "清空任务失败。"));
+      setError(describeError(clearError, t("hook.jobs.clearFailed")));
       throw clearError;
     }
   }, [bridge, refresh]);

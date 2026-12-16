@@ -1,4 +1,5 @@
 import type { BridgeRuntime } from "../bridge/types";
+import { t } from "../i18n";
 import { isWindows } from "./platform";
 
 export interface AssetPreviewUrlOptions {
@@ -22,7 +23,7 @@ export function buildAssetPreviewUrl(
   options: AssetPreviewUrlOptions = {},
 ): string {
   if (runtime !== "tauri") {
-    return mockPreviewSvgDataUrl(options.label ?? "预览占位");
+    return mockPreviewSvgDataUrl(options.label ?? t("mock.preview.placeholder"));
   }
   const safeItem = encodeURIComponent(itemId);
   const safeAsset = encodeURIComponent(assetId);
@@ -43,7 +44,7 @@ export function buildFolderEntryPreviewUrl(
   options: AssetPreviewUrlOptions = {},
 ): string {
   if (runtime !== "tauri") {
-    return mockPreviewSvgDataUrl(options.label ?? "图片预览");
+    return mockPreviewSvgDataUrl(options.label ?? t("mock.preview.image"));
   }
   const safeItem = encodeURIComponent(itemId);
   const safeEntry = encodeURIComponent(entryId);
@@ -65,7 +66,7 @@ export function buildSnapshotPreviewUrl(
   options: AssetPreviewUrlOptions = {},
 ): string {
   if (runtime !== "tauri") {
-    return mockModel3dSvgDataUrl(options.label ?? "3D 快照预览");
+    return mockModel3dSvgDataUrl(options.label ?? t("mock.preview.model3d"));
   }
   const safeItem = encodeURIComponent(itemId);
   const safeSnapshot = encodeURIComponent(snapshotId);

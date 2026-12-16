@@ -140,7 +140,7 @@ body.capture-overlay-page #root {
 }
 
 .selection-pill-status.is-error {
-  max-width: 206px;
+  max-width: calc(100% - 58px);
 }
 
 .selection-pill-error-text {

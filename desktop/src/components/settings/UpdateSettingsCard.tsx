@@ -4,6 +4,8 @@ import {
   formatUpdaterBytes,
   type AppUpdaterController,
 } from "../../hooks/useAppUpdater";
+import { useI18n } from "../../i18n";
+import type { Locale, NoParamMessageKey } from "../../i18n";
 import { isMacOS } from "../../lib/platform";
 
 interface UpdateSettingsCardProps {
@@ -12,30 +14,27 @@ interface UpdateSettingsCardProps {
   mock?: boolean;
 }
 
-function installKindLabel(kind: InstallKind): string {
-  switch (kind) {
-    case "nsis":
-      return "NSIS 安装版";
-    case "msi":
-      return "MSI 安装版";
-    case "portable":
-      return "便携版";
-    case "macos_app":
-      return "macOS 应用版";
-    case "dev":
-      return "开发调试模式";
-  }
-}
+const INSTALL_KIND_LABEL_KEYS: Record<InstallKind, NoParamMessageKey> = {
+  nsis: "settings.update.installKind.nsis",
+  msi: "settings.update.installKind.msi",
+  portable: "settings.update.installKind.portable",
+  macos_app: "settings.update.installKind.macosApp",
+  dev: "settings.update.installKind.dev",
+};
 
-function formatTimestamp(iso: string | null): string {
+function formatTimestamp(
+  iso: string | null,
+  locale: Locale,
+  neverLabel: string,
+): string {
   if (!iso) {
-    return "尚未检查";
+    return neverLabel;
   }
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) {
     return iso;
   }
-  return dt.toLocaleString("zh-CN", {
+  return dt.toLocaleString(locale, {
     hour12: false,
     month: "2-digit",
     day: "2-digit",
@@ -55,6 +54,7 @@ export function UpdateSettingsCard({
   agentBusy = false,
   mock = false,
 }: UpdateSettingsCardProps) {
+  const { t, locale } = useI18n();
   const { settings, status } = updater;
   const [mirrorDraft, setMirrorDraft] = useState(settings?.mirrorPrefix ?? "");
   const [confirmAgentRestart, setConfirmAgentRestart] = useState(false);
@@ -75,26 +75,31 @@ export function UpdateSettingsCard({
   const state = status?.state ?? "idle";
   const release = status?.release ?? null;
 
+  const neverCheckedLabel = t("settings.update.neverChecked");
   const badgeText = (() => {
     switch (state) {
       case "checking":
-        return "检查中…";
+        return t("settings.update.status.checking");
       case "up_to_date":
-        return "已是最新";
+        return t("settings.update.status.upToDate");
       case "available":
-        return release ? `有新版本 v${release.version}` : "有新版本";
+        return release
+          ? t("settings.update.status.availableVersion", {
+              version: release.version,
+            })
+          : t("settings.update.status.available");
       case "downloading":
-        return "下载中";
+        return t("settings.update.status.downloading");
       case "verifying":
-        return "校验与解压中";
+        return t("settings.update.status.verifying");
       case "ready_to_install":
-        return "准备重启更新";
+        return t("settings.update.status.readyToInstall");
       case "installing":
-        return "正在启动安装…";
+        return t("settings.update.status.installing");
       case "error":
-        return "更新异常";
+        return t("settings.update.status.error");
       default:
-        return mock ? "预览模式" : "就绪";
+        return mock ? t("common.previewMode") : t("settings.update.status.idle");
     }
   })();
 
@@ -127,15 +132,23 @@ export function UpdateSettingsCard({
     <div className="updater-card" data-testid="updater-settings-card">
       <div className="updater-card-header">
         <div className="updater-card-title">
-          <strong>版本与更新</strong>
+          <strong>{t("settings.update.title")}</strong>
           <div className="updater-meta-line">
             <span data-testid="updater-current-version">
-              当前版本 v{currentVersion}
+              {t("settings.update.currentVersion", { version: currentVersion })}
             </span>
             <span className="updater-kind-pill" data-testid="updater-install-kind">
-              {installKindLabel(installKind)}
+              {t(INSTALL_KIND_LABEL_KEYS[installKind])}
             </span>
-            <span>上次检查：{formatTimestamp(settings?.lastCheckedAt ?? status?.lastCheckedAt ?? null)}</span>
+            <span>
+              {t("settings.update.lastChecked", {
+                time: formatTimestamp(
+                  settings?.lastCheckedAt ?? status?.lastCheckedAt ?? null,
+                  locale,
+                  neverCheckedLabel,
+                ),
+              })}
+            </span>
           </div>
         </div>
         <span
@@ -148,8 +161,8 @@ export function UpdateSettingsCard({
 
       <label className="quick-search-toggle-row">
         <div>
-          <strong>启动时自动检查更新</strong>
-          <span>每日后台对比 GitHub 已签名更新清单，不主动打断工作流</span>
+          <strong>{t("settings.update.autoCheckTitle")}</strong>
+          <span>{t("settings.update.autoCheckDesc")}</span>
         </div>
         <input
           type="checkbox"
@@ -164,19 +177,19 @@ export function UpdateSettingsCard({
 
       <div className="updater-channel-row">
         <div className="updater-channel-copy">
-          <strong>更新渠道</strong>
+          <strong>{t("settings.update.channelTitle")}</strong>
           <span>
             {channel === "prerelease"
               ? isMacOS()
-                ? "预发布版包含较新特性（macOS 预发布提供应用内更新与 DMG 安装包）"
-                : "预发布版包含较新特性（Windows 预发布仅分发 NSIS 与便携包）"
-              : "正式版仅接收经过完整验证的稳定发行版本"}
+                ? t("settings.update.channelDescPrereleaseMacos")
+                : t("settings.update.channelDescPrereleaseWindows")
+              : t("settings.update.channelDescStable")}
           </span>
         </div>
         <div
           className="updater-segmented"
           role="group"
-          aria-label="更新渠道"
+          aria-label={t("settings.update.channelTitle")}
         >
           <button
             type="button"
@@ -185,7 +198,7 @@ export function UpdateSettingsCard({
             disabled={updater.saving || updater.checking || isDownloading}
             onClick={() => void updater.setChannel("stable")}
           >
-            正式版
+            {t("settings.update.channelStable")}
           </button>
           <button
             type="button"
@@ -194,21 +207,25 @@ export function UpdateSettingsCard({
             disabled={updater.saving || updater.checking || isDownloading}
             onClick={() => void updater.setChannel("prerelease")}
           >
-            预发布版
+            {t("settings.update.channelPrerelease")}
           </button>
         </div>
       </div>
 
       {settings?.skippedVersion ? (
         <div className="updater-meta-line">
-          <span>已忽略版本：v{settings.skippedVersion}</span>
+          <span>
+            {t("settings.update.skippedVersion", {
+              version: settings.skippedVersion,
+            })}
+          </span>
           <button
             type="button"
             className="ghost-button"
             disabled={updater.saving}
             onClick={() => void updater.updateSettings({ skippedVersion: null })}
           >
-            取消忽略
+            {t("settings.update.unskip")}
           </button>
         </div>
       ) : null}
@@ -217,19 +234,35 @@ export function UpdateSettingsCard({
         <div className="updater-release-box" data-testid="updater-release-box">
           <div className="updater-release-head">
             <span className="updater-release-version">
-              发现新版本 v{release.version}
+              {t("settings.update.releaseFound", { version: release.version })}
               {release.channel === "prerelease" ? (
-                <span className="updater-prerelease-pill">预发布</span>
+                <span className="updater-prerelease-pill">
+                  {t("settings.update.prereleaseBadge")}
+                </span>
               ) : null}
               {isSkipped ? (
-                <span className="updater-kind-pill">已忽略</span>
+                <span className="updater-kind-pill">
+                  {t("settings.update.skippedBadge")}
+                </span>
               ) : null}
             </span>
             <span className="updater-release-meta">
               {release.sizeBytes > 0
-                ? `安装包 ${formatUpdaterBytes(release.sizeBytes)} · `
-                : ""}
-              发布于 {formatTimestamp(release.publishedAt)}
+                ? t("settings.update.releaseMetaWithSize", {
+                    size: formatUpdaterBytes(release.sizeBytes),
+                    time: formatTimestamp(
+                      release.publishedAt,
+                      locale,
+                      neverCheckedLabel,
+                    ),
+                  })
+                : t("settings.update.releaseMeta", {
+                    time: formatTimestamp(
+                      release.publishedAt,
+                      locale,
+                      neverCheckedLabel,
+                    ),
+                  })}
             </span>
           </div>
 
@@ -248,13 +281,16 @@ export function UpdateSettingsCard({
               <progress
                 max={100}
                 value={percent}
-                aria-label="更新包下载进度"
+                aria-label={t("settings.update.downloadProgressAria")}
               />
               <div className="updater-progress-stats">
                 <span>
                   {state === "verifying"
-                    ? "正在校验签名与 SHA-256 / 准备文件…"
-                    : `已下载 ${formatUpdaterBytes(status.downloadedBytes)} / ${formatUpdaterBytes(status.totalBytes)}`}
+                    ? t("settings.update.verifyingDetail")
+                    : t("settings.update.downloadedDetail", {
+                        downloaded: formatUpdaterBytes(status.downloadedBytes),
+                        total: formatUpdaterBytes(status.totalBytes),
+                      })}
                 </span>
                 <strong>{Math.round(percent)}%</strong>
               </div>
@@ -263,21 +299,21 @@ export function UpdateSettingsCard({
 
           {confirmAgentRestart ? (
             <div className="updater-agent-confirm" data-testid="updater-agent-confirm">
-              <span>当前有 Agent 对话正在运行，重启安装将中断本次回复，是否继续？</span>
+              <span>{t("settings.update.agentConfirmPrompt")}</span>
               <div className="updater-actions">
                 <button
                   type="button"
                   className="primary-button"
                   onClick={handleRestartClick}
                 >
-                  确认重启并更新
+                  {t("settings.update.agentConfirmRestart")}
                 </button>
                 <button
                   type="button"
                   className="ghost-button"
                   onClick={() => setConfirmAgentRestart(false)}
                 >
-                  稍后更新
+                  {t("settings.update.agentConfirmLater")}
                 </button>
               </div>
             </div>
@@ -299,7 +335,9 @@ export function UpdateSettingsCard({
           disabled={updater.checking || isDownloading || updater.installing}
           onClick={() => void updater.checkNow()}
         >
-          {updater.checking ? "检查中…" : "立即检查更新"}
+          {updater.checking
+            ? t("settings.update.status.checking")
+            : t("settings.update.checkNow")}
         </button>
 
         {release && release.canInstallInApp && state === "available" ? (
@@ -309,7 +347,7 @@ export function UpdateSettingsCard({
             data-testid="updater-download-btn"
             onClick={() => void updater.startDownload()}
           >
-            下载更新
+            {t("settings.update.download")}
           </button>
         ) : null}
 
@@ -320,7 +358,7 @@ export function UpdateSettingsCard({
             data-testid="updater-retry-download-btn"
             onClick={() => void updater.startDownload()}
           >
-            重试下载
+            {t("settings.update.retryDownload")}
           </button>
         ) : null}
 
@@ -331,7 +369,7 @@ export function UpdateSettingsCard({
             data-testid="updater-cancel-btn"
             onClick={() => void updater.cancelDownload()}
           >
-            取消下载
+            {t("settings.update.cancelDownload")}
           </button>
         ) : null}
 
@@ -343,7 +381,9 @@ export function UpdateSettingsCard({
             disabled={updater.installing}
             onClick={handleRestartClick}
           >
-            {updater.installing ? "正在退出并安装…" : "立即重启并更新"}
+            {updater.installing
+              ? t("settings.update.installingBtn")
+              : t("settings.update.installAndRestart")}
           </button>
         ) : null}
 
@@ -355,7 +395,7 @@ export function UpdateSettingsCard({
             disabled={updater.saving}
             onClick={() => void updater.skipCurrentRelease()}
           >
-            忽略此版本
+            {t("settings.update.skipVersion")}
           </button>
         ) : null}
 
@@ -365,12 +405,12 @@ export function UpdateSettingsCard({
           data-testid="updater-open-github"
           onClick={() => void updater.openReleasePage()}
         >
-          在 GitHub 查看
+          {t("settings.update.viewOnGithub")}
         </button>
       </div>
 
       <details className="updater-mirror-details">
-        <summary>下载网络加速（可选 GitHub HTTPS 镜像前缀）</summary>
+        <summary>{t("settings.update.mirrorSummary")}</summary>
         <div className="updater-mirror-body">
           <div className="updater-mirror-row">
             <input
@@ -378,8 +418,8 @@ export function UpdateSettingsCard({
               data-testid="updater-mirror-input"
               value={mirrorDraft}
               onChange={(event) => setMirrorDraft(event.target.value)}
-              placeholder="例如 https://mirror.example.com（留空则直连 GitHub）"
-              aria-label="GitHub 下载镜像前缀"
+              placeholder={t("settings.update.mirrorPlaceholder")}
+              aria-label={t("settings.update.mirrorAria")}
             />
             <button
               type="button"
@@ -392,11 +432,11 @@ export function UpdateSettingsCard({
                 })
               }
             >
-              应用
+              {t("settings.update.mirrorApply")}
             </button>
           </div>
           <span className="settings-hint">
-            镜像仅加速传输链路，客户端始终强制验证内置 Ed25519 公钥签名与包体 SHA-256。
+            {t("settings.update.mirrorHint")}
           </span>
         </div>
       </details>

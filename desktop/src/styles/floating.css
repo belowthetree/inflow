@@ -101,6 +101,11 @@ body.floating-page {
   pointer-events: none;
 }
 
+:lang(en) .floating-drop-overlay {
+  padding: 3px 6px;
+  letter-spacing: 0.02em;
+}
+
 .floating-drop-status,
 .floating-drop-error {
   position: absolute;

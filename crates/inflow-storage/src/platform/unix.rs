@@ -89,6 +89,12 @@ fn verify_target_kind(meta: &fs::Metadata, expect_dir: bool) -> Result<()> {
     Ok(())
 }
 
+/// Read POSIX locale variables (`LC_ALL`, `LC_MESSAGES`, `LANG`) in precedence order.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn preferred_ui_languages() -> Vec<String> {
+    super::preferred_ui_languages_from_env(|key| std::env::var(key).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

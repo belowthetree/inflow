@@ -16,7 +16,7 @@ use inflow_domain::enums::{CloudPolicy, ItemFormat, ItemType, JobType, SecurityL
 use inflow_domain::ids::{DocumentId, ItemId, SourceId};
 use inflow_domain::models::{Document, Item, JsonMap, Source};
 use inflow_domain::validate::utc_now;
-use inflow_domain::ErrorCode;
+use inflow_domain::{AiOutputLanguage, ErrorCode, Locale};
 use inflow_jobs::{Job, JobQueue};
 use inflow_pipeline::contracts::{PipelineLogEntry, PipelineStageRun};
 use inflow_pipeline::folder_synthesis::FolderSynthesisStage;
@@ -907,4 +907,101 @@ fn folder_synthesis_skips_local_only_folder_and_non_folder_items() {
     );
     assert_eq!(unavailable.call_count(), 0);
     assert!(fixture.analysis_json(no_model_folder).is_none());
+}
+
+#[test]
+fn folder_synthesis_prompt_and_checkpoint_respect_ai_output_language() {
+    let fixture = Fixture::new();
+    let cases = [
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::ZhCn,
+            "in the dominant language of the folder's contents and filenames (if the folder is language-neutral, use Simplified Chinese)",
+        ),
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::En,
+            "in the dominant language of the folder's contents and filenames (if the folder is language-neutral, use English)",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::ZhCn,
+            "in Simplified Chinese.",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::En,
+            "in English.",
+        ),
+        (
+            AiOutputLanguage::ZhCn,
+            Locale::En,
+            "in Simplified Chinese.",
+        ),
+        (
+            AiOutputLanguage::En,
+            Locale::ZhCn,
+            "in English.",
+        ),
+    ];
+
+    for (policy, ui_locale, expected_fragment) in cases {
+        let item_id = fixture.seed_folder("LangRepo", CloudPolicy::CloudAllowed);
+        let job = fixture.claim(item_id);
+        let fake = Arc::new(FakeProvider::submitting(valid_arguments()));
+        let lang_runner = runner(&fixture, Arc::clone(&fake)).with_language(policy, ui_locale);
+        let outcome = lang_runner.execute(&job).expect("folder synthesis runs");
+        assert_eq!(outcome, PipelineOutcome::Completed);
+
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        let system = calls[0].messages[0]
+            .get("content")
+            .and_then(Value::as_str)
+            .expect("system prompt");
+        assert!(
+            system.contains(expected_fragment),
+            "policy={policy:?}, ui_locale={ui_locale:?}, system={system}"
+        );
+        assert!(
+            !system.contains("submit exactly one analysis in Simplified Chinese"),
+            "legacy hardcoded Chinese instruction must be gone: {system}"
+        );
+    }
+
+    // Changing effective output language invalidates the stage checkpoint fingerprint.
+    let item_id = fixture.seed_folder("CheckpointLangRepo", CloudPolicy::CloudAllowed);
+    let mut registry = PipelineRegistry::new();
+    registry
+        .register(FolderSynthesisStage::new())
+        .expect("register folder synthesis");
+    let settings = default_settings(&registry.definitions());
+    let job = fixture.claim(item_id);
+    let stage = registry.stage("folder_synthesis").expect("stage");
+
+    let zh_ctx = inflow_pipeline::contracts::StageContext::new(
+        fixture.db.as_ref(),
+        &job,
+        "",
+        1,
+        &settings.stages[0],
+        Some(Arc::new(FakeProvider::submitting(valid_arguments())) as Arc<dyn ChatProvider>),
+        true,
+    );
+    let mut en_ctx = inflow_pipeline::contracts::StageContext::new(
+        fixture.db.as_ref(),
+        &job,
+        "",
+        1,
+        &settings.stages[0],
+        Some(Arc::new(FakeProvider::submitting(valid_arguments())) as Arc<dyn ChatProvider>),
+        true,
+    );
+    en_ctx.ai_output_language = AiOutputLanguage::En;
+    en_ctx.ui_locale = Locale::ZhCn;
+    assert_ne!(
+        stage.checkpoint_policy(&zh_ctx),
+        stage.checkpoint_policy(&en_ctx),
+        "checkpoint policy must reflect output language change"
+    );
 }

@@ -6,6 +6,7 @@ import type {
   WatchRuntimeStatus,
   WatchSettings,
 } from "../bridge/types";
+import { t, tPlural } from "../i18n";
 
 export interface UseWatchSettingsResult {
   settings: WatchSettings | null;
@@ -52,7 +53,7 @@ export function useWatchSettings(
       }
     } catch (err) {
       if (reqId === requestRef.current) {
-        setError(describeError(err, "无法读取外部监控设置。"));
+        setError(describeError(err, t("hook.watch.loadFailed")));
       }
     } finally {
       if (reqId === requestRef.current) {
@@ -83,10 +84,10 @@ export function useWatchSettings(
         } catch {
           // 保存已成功；状态刷新失败不覆盖已保存配置。
         }
-        setNotice("已保存外部监控与节能设置并立即生效。");
+        setNotice(t("hook.watch.savedNotice"));
         return true;
       } catch (err) {
-        setError(describeError(err, "保存外部监控设置失败。"));
+        setError(describeError(err, t("hook.watch.saveFailed")));
         return false;
       } finally {
         setSaving(false);
@@ -108,20 +109,34 @@ export function useWatchSettings(
         // 对账结果优先展示。
       }
       const parts = [
-        `已检查 ${result.checkedTargets} 个监控目标`,
-        `触发 ${result.enqueuedFiles} 个文件 / ${result.enqueuedFolders} 个文件夹重新分析`,
-        `${result.unchangedSkipped} 个无变化跳过`,
+        tPlural("hook.watch.reconcileChecked", result.checkedTargets),
+        t("hook.watch.reconcileEnqueued", {
+          files: tPlural("hook.watch.fileCount", result.enqueuedFiles),
+          folders: tPlural("hook.watch.folderCount", result.enqueuedFolders),
+        }),
+        t("hook.watch.reconcileUnchanged", { count: result.unchangedSkipped }),
       ];
       if (result.missingDetected > 0) {
-        parts.push(`${result.missingDetected} 个路径失效`);
+        parts.push(
+          tPlural("hook.watch.reconcileMissing", result.missingDetected),
+        );
       }
       if (result.cloudPlaceholdersSkipped > 0) {
-        parts.push(`${result.cloudPlaceholdersSkipped} 个云端占位跳过`);
+        parts.push(
+          tPlural(
+            "hook.watch.reconcileCloudSkipped",
+            result.cloudPlaceholdersSkipped,
+          ),
+        );
       }
-      setNotice(`${parts.join("，")}。`);
+      setNotice(
+        t("hook.watch.reconcileSummary", {
+          details: parts.join(t("hook.watch.reconcileSeparator")),
+        }),
+      );
       return result;
     } catch (err) {
-      setError(describeError(err, "立即检查外部变动失败。"));
+      setError(describeError(err, t("hook.watch.reconcileFailed")));
       return null;
     } finally {
       setReconciling(false);

@@ -1,4 +1,5 @@
 import type { DesktopBridgeInfo } from "../bridge/types";
+import { useI18n } from "../i18n";
 
 interface DevModeBannerProps {
   info: DesktopBridgeInfo;
@@ -9,11 +10,15 @@ interface DevModeBannerProps {
  * 防止 Mock 数据被误认为真实入库。
  */
 export function DevModeBanner({ info }: DevModeBannerProps) {
+  const { t } = useI18n();
   if (info.persistence) {
     return null;
   }
 
-  const title = info.runtime === "mock" ? "开发模式" : "本地核心未连接";
+  const title =
+    info.runtime === "mock"
+      ? t("shell.mode.mock")
+      : t("shell.mode.localCoreDisconnected");
 
   return (
     <div className="dev-banner" role="status" data-testid="dev-banner">

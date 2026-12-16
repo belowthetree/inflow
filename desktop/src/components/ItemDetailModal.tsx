@@ -9,6 +9,7 @@ import type {
 import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import { useDetailBackNavigation } from "../hooks/useDetailBackNavigation";
 import type { DetailState } from "../hooks/useLibrary";
+import { useI18n } from "../i18n";
 import { ItemDetailPanel } from "./library-workspace/ItemDetailPanel";
 import { FormatContentViewer } from "./presenters/FormatContentViewer";
 import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
@@ -55,6 +56,7 @@ export function ItemDetailModal({
   onReanalyze,
   reanalyzeStates,
 }: ItemDetailModalProps) {
+  const { t } = useI18n();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -128,7 +130,7 @@ export function ItemDetailModal({
       setConfirmDelete(false);
       onClose();
     } catch (err) {
-      setDeleteError(describeError(err, "删除条目失败，请稍后重试。"));
+      setDeleteError(describeError(err, t("lib.modal.deleteError")));
     } finally {
       setDeleting(false);
     }
@@ -145,13 +147,17 @@ export function ItemDetailModal({
         className="item-modal-panel"
         role="dialog"
         aria-modal="true"
-        aria-label={item ? `条目详情：${item.title}` : "条目详情"}
+        aria-label={
+          item
+            ? t("lib.modal.titleAria", { title: item.title })
+            : t("lib.detail.regionAria")
+        }
         onClick={(event) => event.stopPropagation()}
       >
         <header className="item-modal-header">
           <div className="item-modal-heading">
             <span className="pane-eyebrow">ITEM INSPECTOR</span>
-            <strong>{item?.title ?? "条目详情"}</strong>
+            <strong>{item?.title ?? t("lib.detail.regionAria")}</strong>
           </div>
           <div className="item-modal-actions">
             {item && reanalyze.trigger ? (
@@ -173,7 +179,9 @@ export function ItemDetailModal({
                     disabled={deleting}
                     onClick={() => void handleConfirmDelete()}
                   >
-                    {deleting ? "删除中…" : "确认删除"}
+                    {t(
+                      deleting ? "lib.delete.deleting" : "lib.delete.confirm",
+                    )}
                   </button>
                   <button
                     type="button"
@@ -181,7 +189,7 @@ export function ItemDetailModal({
                     disabled={deleting}
                     onClick={() => setConfirmDelete(false)}
                   >
-                    取消
+                    {t("lib.cancel")}
                   </button>
                 </span>
               ) : (
@@ -190,7 +198,7 @@ export function ItemDetailModal({
                   className="ghost-button compact-btn"
                   onClick={() => setConfirmDelete(true)}
                 >
-                  删除
+                  {t("lib.delete.button")}
                 </button>
               )
             ) : null}
@@ -198,10 +206,10 @@ export function ItemDetailModal({
               ref={closeButtonRef}
               type="button"
               className="ghost-button compact-btn"
-              aria-label="关闭条目详情"
+              aria-label={t("lib.modal.closeAria")}
               onClick={onClose}
             >
-              关闭
+              {t("lib.modal.close")}
             </button>
           </div>
         </header>

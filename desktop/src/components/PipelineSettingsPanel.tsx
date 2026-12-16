@@ -14,6 +14,7 @@ import type {
   PipelineModelState,
   PipelineSettingsState,
 } from "../hooks/usePipelineSettings";
+import { t as translate, useI18n } from "../i18n";
 import { ErrorNotice } from "./ErrorNotice";
 
 interface PipelineSettingsPanelProps {
@@ -103,16 +104,16 @@ function buildSavableSettings(
         const key = fieldKey(definition.id, option.key);
         const raw = value === undefined ? "" : String(value).trim();
         if (raw === "") {
-          errors[key] = "请输入数字。";
+          errors[key] = translate("settings.pipeline.validation.requiredNumber");
           continue;
         }
         const parsed = Number(raw);
         if (!Number.isFinite(parsed)) {
-          errors[key] = "请输入有效数字。";
+          errors[key] = translate("settings.pipeline.validation.invalidNumber");
           continue;
         }
         if (option.kind === "integer" && !Number.isInteger(parsed)) {
-          errors[key] = "请输入整数。";
+          errors[key] = translate("settings.pipeline.validation.invalidInteger");
           continue;
         }
         options[option.key] = parsed;
@@ -237,6 +238,7 @@ function PipelineModelSection({
   onSave,
   onRetry,
 }: PipelineModelSectionProps) {
+  const { t } = useI18n();
   const options = model?.options ?? [];
   const selected = model?.selected ?? null;
   const value = selected
@@ -254,15 +256,18 @@ function PipelineModelSection({
   };
 
   return (
-    <section className="pipeline-model" aria-label="流水线模型设置">
+    <section
+      className="pipeline-model"
+      aria-label={t("settings.pipeline.model.sectionAria")}
+    >
       <div className="pipeline-model-copy">
-        <h4>流水线模型</h4>
-        <p>只影响分类与叙事，不改变 Agent/问答的活动模型。</p>
+        <h4>{t("settings.pipeline.model.title")}</h4>
+        <p>{t("settings.pipeline.model.subtitle")}</p>
       </div>
 
       {state === "loading" && !model ? (
         <p className="settings-loading" role="status">
-          正在读取流水线模型…
+          {t("settings.pipeline.model.loading")}
         </p>
       ) : null}
       {error ? (
@@ -270,14 +275,14 @@ function PipelineModelSection({
       ) : null}
 
       <label className="settings-field pipeline-model-field">
-        <span>流水线模型</span>
+        <span>{t("settings.pipeline.model.title")}</span>
         <select
-          aria-label="流水线模型"
+          aria-label={t("settings.pipeline.model.title")}
           value={value}
           disabled={disabled}
           onChange={(event) => handleChange(event.target.value)}
         >
-          <option value="">跟随活动模型</option>
+          <option value="">{t("settings.pipeline.model.followActive")}</option>
           {options.map((option) => (
             <option
               key={pipelineModelValue(option.providerId, option.model)}
@@ -290,11 +295,11 @@ function PipelineModelSection({
       </label>
 
       {state === "ready" && options.length === 0 ? (
-        <p className="settings-hint">还没有配置模型提供商</p>
+        <p className="settings-hint">{t("settings.pipeline.model.noProviders")}</p>
       ) : null}
       {saving ? (
         <p className="settings-hint" role="status">
-          正在保存流水线模型…
+          {t("settings.pipeline.model.saving")}
         </p>
       ) : null}
     </section>
@@ -395,6 +400,7 @@ export function PipelineSettingsPanel({
   onSavePipelineModel,
   onRefresh,
 }: PipelineSettingsPanelProps) {
+  const { t } = useI18n();
   const [baseline, setBaseline] = useState<PipelineSettings | null>(() =>
     view ? draftFromView(view) : null,
   );
@@ -513,11 +519,13 @@ export function PipelineSettingsPanel({
       setBaseline(nextSettings);
       setNotice(
         mock
-          ? "已更新当前 Mock 实例的流水线设置；不会写入磁盘，也不会改变真实核心。"
-          : "任务流水线设置已保存；禁用只影响之后的执行，不删除历史运行、关系或叙事。",
+          ? translate("settings.pipeline.savedMock")
+          : translate("settings.pipeline.saved"),
       );
     } catch (saveFailure) {
-      setSaveError(describeError(saveFailure, "保存任务流水线设置失败。"));
+      setSaveError(
+        describeError(saveFailure, translate("settings.pipeline.saveError")),
+      );
     }
   };
 
@@ -525,17 +533,14 @@ export function PipelineSettingsPanel({
     <form className="pipeline-settings" onSubmit={handleSubmit} noValidate>
       <div className="settings-section-heading">
         <div>
-          <h3>任务流水线</h3>
-          <p>
-            新信息会按顺序经过 Agent 语义分类、动态关联与叙事更新。每道工序可
-            单独启停并调整该工序允许的选项。
-          </p>
+          <h3>{t("settings.pipeline.title")}</h3>
+          <p>{t("settings.pipeline.subtitle")}</p>
         </div>
       </div>
 
       {mock ? (
         <p className="settings-warning" data-testid="pipeline-mock-note">
-          Mock 预览：这里的流水线设置只修改当前实例内存，不会写入磁盘或改变真实核心。
+          {t("settings.pipeline.mockNote")}
         </p>
       ) : null}
 
@@ -557,15 +562,13 @@ export function PipelineSettingsPanel({
           <label className="pipeline-global">
             <input
               type="checkbox"
-              aria-label="启用任务流水线"
+              aria-label={t("settings.pipeline.enable.label")}
               checked={draft.enabled}
               onChange={(event) => updateEnabled(event.target.checked)}
             />
             <span>
-              <strong>启用任务流水线</strong>
-              <small>
-                停用后新任务记录为 no_work，不执行工序；不删除历史运行、关系或叙事。
-              </small>
+              <strong>{t("settings.pipeline.enable.label")}</strong>
+              <small>{t("settings.pipeline.enable.hint")}</small>
             </span>
           </label>
 
@@ -587,7 +590,9 @@ export function PipelineSettingsPanel({
                   <div className="pipeline-stage-head">
                     <div className="pipeline-stage-copy">
                       <span className="pipeline-stage-ordinal">
-                        工序 {definition.ordinal}
+                        {t("settings.pipeline.stage.ordinal", {
+                          ordinal: definition.ordinal,
+                        })}
                       </span>
                       <h4>{definition.name}</h4>
                       <p>{definition.description}</p>
@@ -595,7 +600,9 @@ export function PipelineSettingsPanel({
                     <label className="pipeline-stage-toggle">
                       <input
                         type="checkbox"
-                        aria-label={`${definition.name} · 启用工序`}
+                        aria-label={t("settings.pipeline.stage.toggleAria", {
+                          name: definition.name,
+                        })}
                         checked={stage.enabled}
                         onChange={(event) =>
                           updateStageEnabled(
@@ -604,7 +611,11 @@ export function PipelineSettingsPanel({
                           )
                         }
                       />
-                      <span>{stage.enabled ? "已启用" : "已停用"}</span>
+                      <span>
+                        {stage.enabled
+                          ? t("settings.pipeline.stage.enabled")
+                          : t("settings.pipeline.stage.disabled")}
+                      </span>
                     </label>
                   </div>
 
@@ -648,7 +659,7 @@ export function PipelineSettingsPanel({
               onClick={handleRefresh}
               disabled={saving}
             >
-              重新读取
+              {t("settings.pipeline.reload")}
             </button>
             <div className="quick-buttons">
               <button
@@ -656,7 +667,9 @@ export function PipelineSettingsPanel({
                 className="primary-button primary-button-small"
                 disabled={saving || !dirty}
               >
-                {saving ? "保存中…" : "保存流水线设置"}
+                {saving
+                  ? t("settings.pipeline.saving")
+                  : t("settings.pipeline.save")}
               </button>
             </div>
           </footer>
@@ -665,7 +678,7 @@ export function PipelineSettingsPanel({
         <>
           {!draft || state === "loading" || state === "idle" ? (
             <p className="settings-loading" role="status">
-              正在读取任务流水线设置…
+              {t("settings.pipeline.loading")}
             </p>
           ) : null}
           {error ? (

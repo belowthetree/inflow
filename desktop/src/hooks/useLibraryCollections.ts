@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { CategorySummary, NarrativeSummary } from "../bridge/types";
+import { t } from "../i18n";
 import type { AsyncState } from "./useAsyncResource";
 import { useAsyncResource } from "./useAsyncResource";
 import type { LibraryView } from "./useLibrary";
@@ -40,7 +41,7 @@ export function useLibraryCollections(
   const categories = useAsyncResource<CategorySummary[]>({
     loader: () => bridge.listCategories(),
     initial: [],
-    errorMessage: "无法读取分类，请稍后重试。",
+    errorMessage: t("hook.library.categoriesLoadFailed"),
     enabled,
     invalidateOnDisable: true,
   });
@@ -53,7 +54,7 @@ export function useLibraryCollections(
         offset: 0,
       }),
     initial: [],
-    errorMessage: "无法读取叙事，请稍后重试。",
+    errorMessage: t("hook.library.narrativesLoadFailed"),
     enabled: narrativesEnabled,
     invalidateOnDisable: true,
   });

@@ -27,6 +27,7 @@ pub mod export;
 pub mod folder;
 mod image_capture;
 pub mod ingress;
+mod locale;
 mod memory;
 pub mod models;
 mod narrative_backfill;
@@ -47,10 +48,14 @@ pub use inflow_agent::AgentMode;
 pub use inflow_domain::enums::{CloudPolicy, ItemType, SecurityLevel, StorageMode};
 pub use inflow_domain::limits::{MAX_IMAGE_INPUT_BYTES, MAX_TEXT_CHARS};
 pub use inflow_domain::retrieval::SearchFilters;
-pub use inflow_domain::{ErrorCode, IwError, Result};
+pub use inflow_domain::{
+    match_locale_tag, resolve_locale, AiOutputLanguage, ErrorCode, IwError, Locale,
+    LocalePreference, Result,
+};
 pub use inflow_jobs::models::Job;
 pub use inflow_pipeline::Narrative;
 pub use inflow_rag::{AnswerMode, SearchMode};
+pub use inflow_storage::platform::preferred_ui_languages;
 
 /// Returns `true` when `text` consists solely of a single HTTP(S) URL or
 /// recognized bare domain, matching `IwCore::desktop_capture_text` routing.

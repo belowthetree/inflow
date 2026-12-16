@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type {
   AgentAskInput,
   AgentAskResult,
@@ -51,6 +52,8 @@ import type {
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  LocaleSettingsInput,
+  LocaleSettingsView,
   MemoryClearBehaviorHistoryInput,
   MemoryClearBehaviorHistoryResult,
   MemoryConfirmationInput,
@@ -519,6 +522,12 @@ export interface DesktopBridge {
   updateAutostartSettings(
     input: AutostartSettingsInput,
   ): Promise<AutostartSettings>;
+  /** 读取本机界面语言偏好（`locale.json`）与当前信息库的 AI 生成语言设置。 */
+  getLocaleSettings(): Promise<LocaleSettingsView>;
+  /** 更新界面语言偏好和/或 AI 生成语言设置，成功后同步全部窗口并广播 `locale:changed`。 */
+  updateLocaleSettings(
+    input: LocaleSettingsInput,
+  ): Promise<LocaleSettingsView>;
   /** 读取系统资源管理器右键菜单偏好与当前用户注册表注册状态。 */
   getContextMenuSettings(): Promise<ContextMenuSettings>;
   /** 切换或部分更新系统右键菜单设置，并同步当前用户 HKCU 注册表。 */
@@ -625,7 +634,7 @@ export class DesktopBridgeError extends Error {
 /** 把 unknown 异常转换为可直接展示的中文消息。 */
 export function describeError(
   error: unknown,
-  fallback = "操作失败，请稍后重试。",
+  fallback = t("common.operationFailed"),
 ): string {
   if (error instanceof Error && error.message.trim()) {
     return error.message;

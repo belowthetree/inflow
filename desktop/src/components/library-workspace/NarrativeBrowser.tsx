@@ -9,6 +9,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
+import { t as translate, useI18n } from "../../i18n";
 import { formatDateTime, formatShortDate } from "../../lib/format";
 import { EmptyState } from "../EmptyState";
 import { ErrorNotice } from "../ErrorNotice";
@@ -83,6 +84,7 @@ export function NarrativeBrowser({
   onReanalyze,
   reanalyzeStates,
 }: NarrativeBrowserProps) {
+  const { t, tPlural } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const visible = filterNarratives(narratives, query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -136,7 +138,9 @@ export function NarrativeBrowser({
         }
         setMembers([]);
         setMembersState("error");
-        setMembersError(describeError(failure, "无法读取叙事成员，请稍后重试。"));
+        setMembersError(
+          describeError(failure, translate("lib.narrative.membersErrorRetry")),
+        );
       }
     },
     [bridge],
@@ -161,13 +165,16 @@ export function NarrativeBrowser({
   if (state === "loading" && narratives.length === 0) {
     return (
       <div className="library-narrative-layout">
-        <section className="library-narrative-results" aria-label="叙事列表">
+        <section
+          className="library-narrative-results"
+          aria-label={t("lib.narrative.listAria")}
+        >
           <p className="library-panel-state" role="status">
-            正在读取叙事…
+            {t("lib.narrative.loading")}
           </p>
         </section>
         <div className="library-detail-pane library-no-detail">
-          正在读取本地叙事…
+          {t("lib.narrative.loadingDetail")}
         </div>
       </div>
     );
@@ -176,15 +183,18 @@ export function NarrativeBrowser({
   if (state === "error" && narratives.length === 0) {
     return (
       <div className="library-narrative-layout">
-        <section className="library-narrative-results" aria-label="叙事列表">
+        <section
+          className="library-narrative-results"
+          aria-label={t("lib.narrative.listAria")}
+        >
           <ErrorNotice
-            message={error ?? "无法读取叙事，请稍后重试。"}
+            message={error ?? t("lib.narrative.loadError")}
             onRetry={onRetry}
-            retryLabel="重试叙事"
+            retryLabel={t("lib.narrative.retry")}
           />
         </section>
         <div className="library-detail-pane library-no-detail">
-          叙事读取失败，重试后可继续浏览。
+          {t("lib.narrative.errorDetail")}
         </div>
       </div>
     );
@@ -193,14 +203,17 @@ export function NarrativeBrowser({
   if (narratives.length === 0) {
     return (
       <div className="library-narrative-layout">
-        <section className="library-narrative-results" aria-label="叙事列表">
+        <section
+          className="library-narrative-results"
+          aria-label={t("lib.narrative.listAria")}
+        >
           <EmptyState
-            title="还没有叙事"
-            description="叙事由流水线生成：先在设置里允许云端、配置可用的流水线模型，再重跑解析流水线。"
+            title={t("lib.narrative.emptyTitle")}
+            description={t("lib.narrative.emptyDesc")}
           />
         </section>
         <div className="library-detail-pane library-no-detail">
-          生成第一条叙事后，这里会显示成员与上下文。
+          {t("lib.narrative.emptyDetail")}
         </div>
       </div>
     );
@@ -209,15 +222,20 @@ export function NarrativeBrowser({
   if (visible.length === 0) {
     return (
       <div className="library-narrative-layout">
-        <section className="library-narrative-results" aria-label="叙事列表">
+        <section
+          className="library-narrative-results"
+          aria-label={t("lib.narrative.listAria")}
+        >
           <EmptyState
-            title="没有找到匹配的叙事"
-            description={`没有找到包含“${query.trim()}”的叙事，换个关键词试试。`}
-            action={{ label: "清除搜索", onClick: onClearSearch }}
+            title={t("lib.narrative.noMatchTitle")}
+            description={t("lib.narrative.noMatchDesc", {
+              query: query.trim(),
+            })}
+            action={{ label: t("lib.search.clear"), onClick: onClearSearch }}
           />
         </section>
         <div className="library-detail-pane library-no-detail">
-          清除搜索后继续浏览本地叙事。
+          {t("lib.narrative.noMatchDetail")}
         </div>
       </div>
     );
@@ -241,10 +259,13 @@ export function NarrativeBrowser({
 
   return (
     <div className="library-narrative-layout">
-      <section className="library-narrative-results" aria-label="叙事列表">
+      <section
+        className="library-narrative-results"
+        aria-label={t("lib.narrative.listAria")}
+      >
         {state === "loading" ? (
           <p className="library-panel-state" role="status">
-            正在刷新叙事…
+            {t("lib.narrative.refreshing")}
           </p>
         ) : null}
 
@@ -270,11 +291,14 @@ export function NarrativeBrowser({
                 </span>
               </span>
               <h3>{narrative.title}</h3>
-              <p>{narrative.summary || "（无摘要）"}</p>
+              <p>{narrative.summary || t("lib.narrative.noSummary")}</p>
               <span className="library-narrative-card-footer">
                 <span className="library-member-count">
                   {USERS_ICON}
-                  {narrative.itemIds.length} 个关联条目
+                  {tPlural(
+                    "lib.narrative.linkedCount",
+                    narrative.itemIds.length,
+                  )}
                 </span>
                 <time dateTime={narrative.updatedAt}>
                   {formatShortDate(narrative.updatedAt)}
@@ -285,7 +309,10 @@ export function NarrativeBrowser({
         })}
       </section>
 
-      <section className="library-detail-pane" aria-label="叙事详情">
+      <section
+        className="library-detail-pane"
+        aria-label={t("lib.narrative.detailAria")}
+      >
         {selected ? (
           <article className="library-narrative-detail">
             <div className="library-narrative-topline">
@@ -299,59 +326,61 @@ export function NarrativeBrowser({
                 {narrativeStatusLabel(selected.status)}
               </span>
               <time className="library-detail-date" dateTime={selected.updatedAt}>
-                更新于 {formatDateTime(selected.updatedAt)}
+                {t("lib.updatedAt", {
+                  time: formatDateTime(selected.updatedAt),
+                })}
               </time>
             </div>
 
             <h2>{selected.title}</h2>
             <p className="library-narrative-summary">
-              {selected.summary || "（无摘要）"}
+              {selected.summary || t("lib.narrative.noSummary")}
             </p>
 
             <div className="library-narrative-insights">
               <div className="library-insight">
                 <strong>{selected.itemIds.length}</strong>
-                <span>关联条目</span>
+                <span>{t("lib.narrative.stat.linked")}</span>
               </div>
               <div className="library-insight">
                 <strong>{memberCountLabel}</strong>
-                <span>可读成员</span>
+                <span>{t("lib.narrative.stat.readable")}</span>
               </div>
               <div className="library-insight">
                 <strong>
                   {membersState === "ready" ? memberCategories.size : "—"}
                 </strong>
-                <span>跨越分类</span>
+                <span>{t("lib.narrative.stat.categories")}</span>
               </div>
               <div className="library-insight">
                 <strong>{membersState === "ready" ? memberTags : "—"}</strong>
-                <span>相关标签</span>
+                <span>{t("lib.narrative.stat.tags")}</span>
               </div>
             </div>
 
             <div className="library-members-heading">
-              <h3>叙事成员</h3>
-              <span>点击成员回到原始条目</span>
+              <h3>{t("lib.narrative.membersTitle")}</h3>
+              <span>{t("lib.narrative.membersHint")}</span>
             </div>
 
             {membersState === "loading" ? (
               <p className="library-panel-state" role="status">
-                正在读取叙事成员…
+                {t("lib.narrative.membersLoading")}
               </p>
             ) : null}
 
             {membersState === "error" ? (
               <ErrorNotice
                 compact
-                message={membersError ?? "无法读取叙事成员。"}
+                message={membersError ?? t("lib.narrative.membersError")}
                 onRetry={() => void loadMembers(selected)}
-                retryLabel="重试成员"
+                retryLabel={t("lib.narrative.membersRetry")}
               />
             ) : null}
 
             {membersState === "ready" && members.length === 0 ? (
               <p className="library-panel-state">
-                这条叙事还没有成员：流水线重建后成员会出现在这里。
+                {t("lib.narrative.membersEmpty")}
               </p>
             ) : null}
 
@@ -371,7 +400,9 @@ export function NarrativeBrowser({
                               type="button"
                               className="library-member-card"
                               onClick={() => onOpenItem(item.id)}
-                              aria-label={`打开成员条目：${item.title}`}
+                              aria-label={t("lib.narrative.openMemberAria", {
+                                title: item.title,
+                              })}
                             >
                               <span className="library-member-index">
                                 {String(index + 1).padStart(2, "0")}
@@ -401,10 +432,10 @@ export function NarrativeBrowser({
                         </>
                       ) : (
                         <div className="library-member-missing">
-                          <strong>条目已不可用</strong>
-                          <span>
-                            成员可能已被删除；重跑流水线后会重新计算叙事成员。
-                          </span>
+                          <strong>
+                            {t("lib.narrative.memberMissingTitle")}
+                          </strong>
+                          <span>{t("lib.narrative.memberMissingDesc")}</span>
                         </div>
                       )}
                     </li>
@@ -413,13 +444,11 @@ export function NarrativeBrowser({
               </ul>
             ) : null}
 
-            <p className="library-narrative-note">
-              叙事用于呈现条目之间的动态联系，不替代原始内容。成员与摘要只从本地核心读取。
-            </p>
+            <p className="library-narrative-note">{t("lib.narrative.note")}</p>
           </article>
         ) : (
           <div className="library-no-detail">
-            选择一条叙事，查看系统发现的上下文与关联条目。
+            {t("lib.narrative.selectPrompt")}
           </div>
         )}
       </section>

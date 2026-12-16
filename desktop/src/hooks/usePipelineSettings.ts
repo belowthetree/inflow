@@ -6,6 +6,7 @@ import type {
   PipelineSettings,
   PipelineSettingsView,
 } from "../bridge/types";
+import { t } from "../i18n";
 import {
   useAsyncResource,
   useRequestGuard,
@@ -65,7 +66,7 @@ export function usePipelineSettings(
   const view = useAsyncResource<PipelineSettingsView | null>({
     loader: () => bridge.getPipelineSettings(),
     initial: null,
-    errorMessage: "无法读取任务流水线设置。",
+    errorMessage: t("hook.pipeline.loadFailed"),
     enabled,
     guard: viewGuard,
     // 关闭面板或卸载后，迟到的读取结果不能再写入状态。
@@ -76,7 +77,7 @@ export function usePipelineSettings(
     loader: () => bridge.getPipelineModel(),
     initial: null,
     // 只写模型区错误：工序设置继续按自己的读取结果渲染。
-    errorMessage: "无法读取流水线模型设置。",
+    errorMessage: t("hook.pipeline.modelLoadFailed"),
     enabled,
     guard: modelGuard,
     invalidateOnDisable: true,
@@ -128,7 +129,7 @@ export function usePipelineSettings(
         const next = await bridge.updatePipelineSettings(settings);
         setView(next);
         markViewReady();
-      }, "保存任务流水线设置失败。");
+      }, t("hook.pipeline.saveFailed"));
     },
     [bridge, markViewReady, runSave, setView, viewGuard],
   );
@@ -150,7 +151,7 @@ export function usePipelineSettings(
           }
           setModel(next);
           markModelReady();
-        }, "保存流水线模型失败。");
+        }, t("hook.pipeline.modelSaveFailed"));
       } finally {
         modelSaveIdRef.current = null;
         modelSavingRef.current = false;

@@ -8,6 +8,7 @@ import type {
   EmbeddingSettingsInput,
   EmbeddingVectorStatus,
 } from "../bridge/types";
+import { t } from "../i18n";
 import { useAsyncResource, useSaveAction } from "./useAsyncResource";
 
 /** 向量检索设置分区的完整控制器。 */
@@ -57,7 +58,7 @@ export function useEmbeddingSettings(
   const resource = useAsyncResource<EmbeddingPage | null>({
     loader: () => bridge.getEmbeddingPage(),
     initial: null,
-    errorMessage: "无法读取向量检索设置。",
+    errorMessage: t("hook.embedding.loadFailed"),
     enabled,
     invalidateOnDisable: true,
   });
@@ -175,8 +176,8 @@ export function useEmbeddingSettings(
         const next = await bridge.saveEmbeddingSettings(input);
         setData(next);
         markReady();
-        setNotice("设置已保存；如果向量状态未就绪，请重建向量。");
-      }, "保存向量设置失败。");
+        setNotice(t("hook.embedding.savedNotice"));
+      }, t("hook.embedding.saveFailed"));
     },
     [bridge, markReady, run, setData],
   );
@@ -199,7 +200,7 @@ export function useEmbeddingSettings(
         }
         setData(next);
         markReady();
-        setNotice(`已下载 ${modelId}；启用它后需要重建向量。`);
+        setNotice(t("hook.embedding.downloadedNotice", { modelId }));
       } catch (failure) {
         if (!mountedRef.current) {
           return;
@@ -207,9 +208,9 @@ export function useEmbeddingSettings(
         const code =
           failure instanceof DesktopBridgeError ? failure.code : "";
         if (code === "llm_cancelled") {
-          setNotice("已取消下载，已下载的部分会保留。");
+          setNotice(t("hook.embedding.downloadCancelledNotice"));
         } else {
-          setError(describeError(failure, "下载向量模型失败。"));
+          setError(describeError(failure, t("hook.embedding.downloadFailed")));
         }
       } finally {
         if (mountedRef.current) {
@@ -226,10 +227,12 @@ export function useEmbeddingSettings(
     try {
       const result = await bridge.cancelEmbeddingModelDownload();
       if (!result.cancelled) {
-        setNotice("当前没有进行中的模型下载。");
+        setNotice(t("hook.embedding.noActiveDownload"));
       }
     } catch (failure) {
-      setError(describeError(failure, "取消下载失败。"));
+      setError(
+        describeError(failure, t("hook.embedding.cancelDownloadFailed")),
+      );
     }
   }, [bridge, setError]);
 
@@ -244,8 +247,8 @@ export function useEmbeddingSettings(
           setData(await bridge.getEmbeddingPage());
         }
         markReady();
-        setNotice(`已删除模型 ${modelId}。`);
-      }, "删除向量模型失败。");
+        setNotice(t("hook.embedding.deletedNotice", { modelId }));
+      }, t("hook.embedding.deleteFailed"));
     },
     [bridge, markReady, page, run, setData],
   );
@@ -256,12 +259,12 @@ export function useEmbeddingSettings(
         const verified = await bridge.verifyEmbeddingModel(modelId);
         setNotice(
           verified
-            ? `模型 ${modelId} 校验通过。`
-            : `模型 ${modelId} 校验失败：文件与安装记录不一致，建议重新下载。`,
+            ? t("hook.embedding.verifyPassed", { modelId })
+            : t("hook.embedding.verifyFailedNotice", { modelId }),
         );
         return verified;
       } catch (failure) {
-        setError(describeError(failure, "校验向量模型失败。"));
+        setError(describeError(failure, t("hook.embedding.verifyFailed")));
         return false;
       }
     },
@@ -281,10 +284,10 @@ export function useEmbeddingSettings(
       }
       setData((current) => (current ? { ...current, vector } : current));
       markReady();
-      setNotice("向量索引已重建。");
+      setNotice(t("hook.embedding.rebuiltNotice"));
     } catch (failure) {
       if (mountedRef.current) {
-        setError(describeError(failure, "重建向量索引失败。"));
+        setError(describeError(failure, t("hook.embedding.rebuildFailed")));
       }
     } finally {
       stopRebuildPolling();

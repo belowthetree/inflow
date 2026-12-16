@@ -2,10 +2,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createDesktopBridge } from "./bridge/createDesktopBridge";
 import { FloatingBall } from "./floating/FloatingBall";
+import { applyInitialLocale, hydrateLocaleFromBridge, t } from "./i18n";
 import { applyInitialTheme } from "./lib/theme";
 import "./styles.css";
 
 applyInitialTheme();
+applyInitialLocale("floating");
 
 const bridge = createDesktopBridge({
   seedMockData: false,
@@ -14,10 +16,11 @@ const bridge = createDesktopBridge({
     window.open(new URL("./", window.location.href).toString(), "inflow-main");
   },
 });
+hydrateLocaleFromBridge(bridge, "floating");
 
 const container = document.getElementById("root");
 if (!container) {
-  throw new Error("缺少 #root 挂载节点");
+  throw new Error(t("shell.missingRoot"));
 }
 
 createRoot(container).render(

@@ -15,6 +15,7 @@
 
 export * from "./generated";
 
+import { dynamicLabelMap, t } from "../i18n";
 import whisperCatalogFixture from "../test/fixtures/whisper-catalog.json";
 
 import type {
@@ -36,77 +37,78 @@ import type {
   WhisperModelStatus,
 } from "./generated";
 
-export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
-  note: "笔记",
-  document: "文档",
-  webpage: "网页",
-  image: "图片",
-  audio: "音频",
-  video: "视频",
-  model_3d: "3D 模型",
-  file: "文件",
-  folder: "文件夹",
-  other: "其他",
-};
+export const ITEM_TYPE_LABELS: Record<ItemType, string> = dynamicLabelMap({
+  note: "type.note",
+  document: "type.document",
+  webpage: "type.webpage",
+  image: "type.image",
+  audio: "type.audio",
+  video: "type.video",
+  model_3d: "type.model_3d",
+  file: "type.file",
+  folder: "type.folder",
+  other: "type.other",
+});
 
 /**
  * 安全级别来自 generated 的 `SecurityLevel`。secret 仍只作类型预留：
  * 嵌入式核心以 `secret_not_supported` 明确拒绝，不允许伪造成功。
  */
-export const SECURITY_LEVEL_LABELS: Record<SecurityLevel, string> = {
-  normal: "普通",
-  private: "私密",
-  secret: "秘密",
-};
+export const SECURITY_LEVEL_LABELS: Record<SecurityLevel, string> =
+  dynamicLabelMap({
+    normal: "security.normal",
+    private: "security.private",
+    secret: "security.secret",
+  });
 
 /** 三种保存方式（generated `StorageMode`）的展示文案。 */
-export const SAVE_MODE_LABELS: Record<StorageMode, string> = {
-  inline: "文本入库",
-  managed: "受管复制",
-  reference: "原址引用",
-};
+export const SAVE_MODE_LABELS: Record<StorageMode, string> = dynamicLabelMap({
+  inline: "saveMode.inline",
+  managed: "saveMode.managed",
+  reference: "saveMode.reference",
+});
 
 /**
  * 核心归一化后的格式 token → 展示文案。
  *
  * token 一律小写；索引签名保留未知值，便于旧核心升级后仍能显示而不是报错。
  */
-export const FORMAT_LABELS: Record<string, string> = {
-  pdf: "PDF",
-  word: "Word",
-  excel: "Excel",
-  ppt: "PPT",
-  html: "HTML",
-  markdown: "Markdown",
-  json: "JSON",
-  text: "文本",
-  image: "图片",
-  audio: "音频",
-  video: "视频",
-  model_3d: "3D 模型",
-  folder: "文件夹",
-};
+export const FORMAT_LABELS: Record<string, string> = dynamicLabelMap({
+  pdf: "format.pdf",
+  word: "format.word",
+  excel: "format.excel",
+  ppt: "format.ppt",
+  html: "format.html",
+  markdown: "format.markdown",
+  json: "format.json",
+  text: "format.text",
+  image: "format.image",
+  audio: "format.audio",
+  video: "format.video",
+  model_3d: "format.model_3d",
+  folder: "format.folder",
+});
 
-export const FOLDER_KIND_LABELS: Record<string, string> = {
-  code_repo: "代码项目",
-  docs_collection: "文档资料集",
-  media_library: "媒体素材库",
-  data_workspace: "数据工作区",
-  mixed: "综合文件夹",
-  empty: "空文件夹",
-};
+export const FOLDER_KIND_LABELS: Record<string, string> = dynamicLabelMap({
+  code_repo: "folderKind.code_repo",
+  docs_collection: "folderKind.docs_collection",
+  media_library: "folderKind.media_library",
+  data_workspace: "folderKind.data_workspace",
+  mixed: "folderKind.mixed",
+  empty: "folderKind.empty",
+});
 
-export const FOLDER_FAMILY_LABELS: Record<string, string> = {
-  code: "代码",
-  doc: "文档",
-  pdf: "PDF",
-  data: "数据",
-  image: "图片",
-  media: "音视频",
-  model3d: "3D 模型",
-  archive: "压缩包",
-  other: "其他",
-};
+export const FOLDER_FAMILY_LABELS: Record<string, string> = dynamicLabelMap({
+  code: "folderFamily.code",
+  doc: "folderFamily.doc",
+  pdf: "folderFamily.pdf",
+  data: "folderFamily.data",
+  image: "folderFamily.image",
+  media: "folderFamily.media",
+  model3d: "folderFamily.model3d",
+  archive: "folderFamily.archive",
+  other: "folderFamily.other",
+});
 
 /**
  * 把核心的格式 token 转成展示文案：已知 token 用固定标签，未知 token 转大写，
@@ -123,55 +125,58 @@ export function formatLabel(format?: string | null): string | null {
   return FORMAT_LABELS[token] ?? token.toUpperCase();
 }
 
-export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
-  queued: "排队中",
-  running: "解析中",
-  retry_wait: "等待重试",
-  succeeded: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-};
+export const JOB_STATUS_LABELS: Record<JobStatus, string> = dynamicLabelMap({
+  queued: "jobStatus.queued",
+  running: "jobStatus.running",
+  retry_wait: "jobStatus.retry_wait",
+  succeeded: "jobStatus.succeeded",
+  failed: "jobStatus.failed",
+  cancelled: "jobStatus.cancelled",
+});
 
 /** 外部监控电源模式展示文案。 */
-export const WATCH_POWER_MODE_LABELS: Record<WatchPowerMode, string> = {
-  auto: "智能省电（推荐）",
-  eco: "始终节能",
-  ac_only: "仅插电时同步",
-  performance: "即时性能",
-};
+export const WATCH_POWER_MODE_LABELS: Record<WatchPowerMode, string> =
+  dynamicLabelMap({
+    auto: "watch.power.auto",
+    eco: "watch.power.eco",
+    ac_only: "watch.power.ac_only",
+    performance: "watch.power.performance",
+  });
 
 /** 外部变动后自动触发 AI 流水线的策略文案。 */
-export const WATCH_AUTO_PIPELINE_LABELS: Record<WatchAutoPipelineMode, string> = {
-  on_meaningful_change: "正文有实质变化时（含 120s 冷却）",
-  local_only: "仅本地更新索引与快照（不自动消耗云端模型）",
-  always: "每次内容变更都重新运行 AI 流水线",
-};
+export const WATCH_AUTO_PIPELINE_LABELS: Record<WatchAutoPipelineMode, string> =
+  dynamicLabelMap({
+    on_meaningful_change: "watch.pipeline.on_meaningful_change",
+    local_only: "watch.pipeline.local_only",
+    always: "watch.pipeline.always",
+  });
 
 /** 当前实时电源档位文案。 */
-export const POWER_PROFILE_LABELS: Record<PowerProfile, string> = {
-  ac: "插电运行",
-  battery: "电池节流",
-  eco_saver: "省电暂停",
-};
+export const POWER_PROFILE_LABELS: Record<PowerProfile, string> =
+  dynamicLabelMap({
+    ac: "power.ac",
+    battery: "power.battery",
+    eco_saver: "power.eco_saver",
+  });
 
 /** 单条目监控覆盖模式文案。 */
-export const WATCH_MODE_LABELS: Record<string, string> = {
-  inherit: "跟随全局",
-  enabled: "始终监控",
-  disabled: "停止监控",
-};
+export const WATCH_MODE_LABELS: Record<string, string> = dynamicLabelMap({
+  inherit: "watch.mode.inherit",
+  enabled: "watch.mode.enabled",
+  disabled: "watch.mode.disabled",
+});
 
 /** 单条目监控运行态文案。 */
-export const WATCH_STATUS_LABELS: Record<string, string> = {
-  active: "监控中",
-  idle: "空闲",
-  paused_power: "省电暂停",
-  throttled: "高频节流",
-  missing: "路径失效",
-  cloud_placeholder: "云端占位",
-  unsupported_drive: "网络盘未监控",
-  error: "监控异常",
-};
+export const WATCH_STATUS_LABELS: Record<string, string> = dynamicLabelMap({
+  active: "watch.status.active",
+  idle: "watch.status.idle",
+  paused_power: "watch.status.paused_power",
+  throttled: "watch.status.throttled",
+  missing: "watch.status.missing",
+  cloud_placeholder: "watch.status.cloud_placeholder",
+  unsupported_drive: "watch.status.unsupported_drive",
+  error: "watch.status.error",
+});
 
 /** 外部监控与节能的默认设置；字段与 generated `WatchSettings` 一致。 */
 export const DEFAULT_WATCH_SETTINGS: WatchSettings = {
@@ -227,19 +232,25 @@ export const DEFAULT_PARSING_STATUS: ParsingStatus = {
     mode: "auto",
     engine: "mock",
     available: false,
-    detail: "浏览器预览没有 OCR 引擎",
+    get detail() {
+      return t("mock.parsing.noOcr");
+    },
   },
   asr: {
     mode: "auto",
     engine: "mock",
     available: false,
-    detail: "浏览器预览没有语音转写引擎",
+    get detail() {
+      return t("mock.parsing.noAsr");
+    },
   },
   model3d: {
     mode: "auto",
     engine: "builtin-software",
     available: true,
-    detail: "内置纯 Rust 软渲染器（640px，2× SSAA）",
+    get detail() {
+      return t("mock.parsing.model3d");
+    },
   },
 };
 
@@ -268,25 +279,36 @@ export interface ModelProviderPreset {
 export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
   {
     kind: "opencode_go",
-    label: "OpenCode Go",
-    description:
-      "OpenCode Go 订阅通道；Base URL 必须使用 /inference/go 端点，按量付费端点会按余额计费。",
+    get label() {
+      return t("provider.kind.opencode_go");
+    },
+    get description() {
+      return t("provider.preset.opencode_go.desc");
+    },
     model: "deepseek-v4.1-flash",
     baseUrl: "https://opencode.ai/inference/go/openai/v1",
     apiKeyEnv: "OPENCODE_API_KEY",
   },
   {
     kind: "openai_compatible",
-    label: "OpenAI 兼容",
-    description: "连接兼容 /chat/completions 的远端或本地服务。",
+    get label() {
+      return t("provider.kind.openai_compatible");
+    },
+    get description() {
+      return t("provider.preset.openai_compatible.desc");
+    },
     model: "gpt-4o-mini",
     baseUrl: "https://api.openai.com/v1",
     apiKeyEnv: "OPENAI_API_KEY",
   },
   {
     kind: "ollama",
-    label: "Ollama",
-    description: "连接本机 Ollama 原生 /api/chat 端点，无需云端密钥。",
+    get label() {
+      return t("provider.kind.ollama");
+    },
+    get description() {
+      return t("provider.preset.ollama.desc");
+    },
     model: "qwen2.5:7b",
     baseUrl: "http://127.0.0.1:11434",
     apiKeyEnv: "",
@@ -318,7 +340,9 @@ export const DEFAULT_WHISPER_MODEL_STATUS: WhisperModelStatus = {
   mode: "auto",
   configured: false,
   available: false,
-  detail: "尚未配置 whisper.cpp 模型",
+  get detail() {
+    return t("mock.whisper.unconfigured");
+  },
   model: null,
   profiles: MOCK_WHISPER_PROFILES,
 };

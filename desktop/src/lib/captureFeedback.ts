@@ -1,4 +1,5 @@
 import type { CaptureSecretResult, CaptureTextResult } from "../bridge/types";
+import { t } from "../i18n";
 import {
   MAX_DROP_FILES,
   formatDroppedCaptureMessage,
@@ -23,14 +24,22 @@ export function formatCaptureTextFeedback(
 ): string {
   const linkedCount = result.item.linkedWebpages?.length ?? 0;
   if (result.item.primaryType === "webpage") {
-    return `已添加网页「${result.item.title}」· ${
-      savedHint === "已保存" ? "后台正在抓取正文与图片" : savedHint
-    }`;
+    const hint =
+      savedHint === t("common.saved")
+        ? t("capture.feedback.webpageFetching")
+        : savedHint;
+    return t("capture.feedback.webpage", { title: result.item.title, hint });
   }
   if (linkedCount > 0) {
-    return `已收入「${result.item.title}」· 包含 ${linkedCount} 个链接子项，正在后台抓取`;
+    return t("capture.feedback.textWithLinks", {
+      title: result.item.title,
+      count: linkedCount,
+    });
   }
-  return `已收入「${result.item.title}」· ${savedHint}`;
+  return t("capture.feedback.item", {
+    title: result.item.title,
+    hint: savedHint,
+  });
 }
 
 /** 构造文本 / 网页捕获成功通知（仅含标题与安全摘要，不含敏感原文）。 */
@@ -40,7 +49,10 @@ export function buildTextCaptureNotice(
 ): CaptureNotice {
   return {
     tone: "success",
-    title: result.item.primaryType === "webpage" ? "已添加网页" : "已添加信息",
+    title:
+      result.item.primaryType === "webpage"
+        ? t("capture.notice.webpageTitle")
+        : t("capture.notice.textTitle"),
     message: formatCaptureTextFeedback(result, savedHint),
     itemId: result.item.id,
   };
@@ -53,8 +65,11 @@ export function buildSecretCaptureNotice(
 ): CaptureNotice {
   return {
     tone: "success",
-    title: "已添加密码",
-    message: `已收入「${result.item.title}」· ${savedHint}`,
+    title: t("capture.notice.secretTitle"),
+    message: t("capture.feedback.item", {
+      title: result.item.title,
+      hint: savedHint,
+    }),
     itemId: result.item.id,
   };
 }
@@ -62,7 +77,7 @@ export function buildSecretCaptureNotice(
 /** 构造统一添加失败通知。 */
 export function buildCaptureErrorNotice(
   message: string,
-  title = "添加失败",
+  title = t("capture.notice.failTitle"),
 ): CaptureNotice {
   return {
     tone: "error",
@@ -79,7 +94,7 @@ export function buildFileDropNotice(
   if (summary.captured > 0 && summary.failed === 0 && statusMessage) {
     return {
       tone: "success",
-      title: "添加成功",
+      title: t("capture.notice.successTitle"),
       message: statusMessage,
       itemId: summary.items[0]?.id,
     };
@@ -87,24 +102,29 @@ export function buildFileDropNotice(
   if (summary.captured > 0 && summary.failed > 0 && statusMessage) {
     return {
       tone: "error",
-      title: "部分添加失败",
-      message: `${statusMessage}；另有 ${summary.failed} 项失败（${summary.firstError ?? "请稍后重试"}）`,
+      title: t("capture.notice.partialFailTitle"),
+      message: t("capture.notice.partialFailBody", {
+        status: statusMessage,
+        failed: summary.failed,
+        reason: summary.firstError ?? t("common.retryLater"),
+      }),
       itemId: summary.items[0]?.id,
     };
   }
   if (summary.captured === 0 && summary.failed > 0) {
     return {
       tone: "error",
-      title: "添加失败",
+      title: t("capture.notice.failTitle"),
       message:
-        summary.firstError ?? `${summary.failed} 项收入失败，请稍后重试。`,
+        summary.firstError ??
+        t("capture.notice.failFallback", { failed: summary.failed }),
     };
   }
   if (summary.captured === 0 && summary.skipped > 0) {
     return {
       tone: "error",
-      title: "添加失败",
-      message: `一次最多收入 ${MAX_DROP_FILES} 个文件或文件夹。`,
+      title: t("capture.notice.failTitle"),
+      message: t("capture.notice.maxFiles", { max: MAX_DROP_FILES }),
     };
   }
   return null;

@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 122] = [
+const COMMANDS: [&str; 124] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -53,6 +53,7 @@ const COMMANDS: [&str; 122] = [
     "get_folder_snapshot",
     "get_item",
     "get_job_details",
+    "get_locale_settings",
     "get_memory_settings",
     "get_model_settings",
     "get_parsing_settings",
@@ -125,6 +126,7 @@ const COMMANDS: [&str; 122] = [
     "update_browser_bridge_settings",
     "update_context_menu_settings",
     "update_item",
+    "update_locale_settings",
     "update_memory_settings",
     "update_model_provider_key",
     "update_parsing_settings",
@@ -141,7 +143,7 @@ const COMMANDS: [&str; 122] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 92;
+const DATA_COMMANDS: usize = 94;
 
 /// The thirty pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 30] = [
@@ -957,6 +959,37 @@ fn web_tools_commands_forward_typed_inputs_to_the_core() {
         ("get_web_tools_settings", get_wt),
         ("update_web_tools_settings", update_wt),
         ("test_web_tools", test_wt),
+    ] {
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>"),
+            "{name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{name} is exactly one blocking core call"
+        );
+    }
+}
+
+#[test]
+fn locale_commands_forward_to_the_core_and_shell() {
+    let source = read_source("commands/settings.rs");
+    let settings = production(&source);
+
+    let get_locale = command_block(settings, "get_locale_settings");
+    assert!(get_locale.contains(") -> Result<LocaleSettingsView, IwError>"));
+    assert!(get_locale.contains("core.desktop_language_settings()"));
+
+    let update_locale = command_block(settings, "update_locale_settings");
+    assert!(update_locale.contains("input: LocaleSettingsInput,"));
+    assert!(update_locale.contains(") -> Result<LocaleSettingsView, IwError>"));
+    assert!(update_locale.contains("core.desktop_apply_language_settings("));
+    assert!(update_locale.contains("EVENT_LOCALE_CHANGED"));
+
+    for (name, block) in [
+        ("get_locale_settings", get_locale),
+        ("update_locale_settings", update_locale),
     ] {
         assert!(
             block.contains("core: State<'_, Arc<IwCore>>"),

@@ -1550,6 +1550,36 @@ describe("TauriDesktopBridge", () => {
     });
   });
 
+  it("把语言设置读写命令精准转发至 Tauri IPC", async () => {
+    const initial = {
+      preference: "system" as const,
+      resolved: "zh-CN" as const,
+      systemLocale: "zh-CN" as const,
+      aiOutputLanguage: "follow_content" as const,
+    };
+    const updated = {
+      preference: "en" as const,
+      resolved: "en" as const,
+      systemLocale: "zh-CN" as const,
+      aiOutputLanguage: "follow_ui" as const,
+    };
+    invokeMock.mockResolvedValueOnce(initial).mockResolvedValueOnce(updated);
+    const bridge = new TauriDesktopBridge();
+
+    await expect(bridge.getLocaleSettings()).resolves.toEqual(initial);
+    await expect(
+      bridge.updateLocaleSettings({
+        preference: "en",
+        aiOutputLanguage: "follow_ui",
+      }),
+    ).resolves.toEqual(updated);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_locale_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_locale_settings", {
+      input: { preference: "en", aiOutputLanguage: "follow_ui" },
+    });
+  });
+
   it("把应用更新检查、配置、下载与安装命令精准转发至 Tauri IPC", async () => {
     const settings = {
       channel: "stable",

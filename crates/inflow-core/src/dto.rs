@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub use crate::watch::{PowerProfile, WatchAutoPipelineMode, WatchPowerMode, WatchSettings};
+pub use inflow_domain::locale::{AiOutputLanguage, Locale, LocalePreference};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -2717,4 +2718,26 @@ pub struct TestWebToolsResult {
     pub fetched_title: Option<String>,
     pub content_chars: u32,
     pub latency_ms: u32,
+}
+
+/// Combined desktop interface locale (per-machine) and AI output language (per-library) view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocaleSettingsView {
+    pub preference: LocalePreference,
+    pub resolved: Locale,
+    pub system_locale: Locale,
+    pub ai_output_language: AiOutputLanguage,
+}
+
+/// Partial update payload accepted by `update_locale_settings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocaleSettingsInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preference: Option<LocalePreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ai_output_language: Option<AiOutputLanguage>,
 }

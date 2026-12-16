@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { AgentSearchContext } from "../bridge/types";
+import { t } from "../i18n";
 import type { AgentFailure, AgentMessage } from "../lib/agentText";
 import {
   AGENT_CONFIRMED_TOOLS,
@@ -126,7 +127,7 @@ export function useAgentStream(
                   unavailable: true,
                   content: message.content.trim()
                     ? message.content
-                    : "已停止生成。",
+                    : t("agentText.status.cancelled"),
                 }
               : message,
           ),
@@ -198,7 +199,7 @@ export function useAgentStream(
           content: "",
           toolSteps: [],
           streaming: true,
-          activity: "正在连接模型…",
+          activity: t("agent.stream.connecting"),
           mode: "streaming",
         },
       ]);
@@ -336,14 +337,11 @@ export function useAgentStream(
             streaming: false,
             activity: undefined,
             unavailable: true,
-            content: message.content.trim() || "回答中断。",
+            content: message.content.trim() || t("agent.stream.interrupted"),
           }));
           setFailure({
             question,
-            message: describeError(
-              askError,
-              "Agent 暂时无法回答，请稍后重试。",
-            ),
+            message: describeError(askError, t("agent.stream.failed")),
           });
         }
       } finally {

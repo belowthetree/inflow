@@ -56,7 +56,10 @@ use inflow_domain::ids::{ChunkId, ItemId};
 use inflow_domain::limits::MIN_ANSWER_CONTEXT_CHARS;
 use inflow_domain::models::JsonMap;
 use inflow_domain::retrieval::SearchFilters;
-use inflow_domain::{redact_sensitive, ErrorCode, IwError, Result};
+use inflow_domain::{
+    ai_language_instruction, effective_ai_locale, redact_sensitive, AiOutputLanguage,
+    AiPromptTarget, ErrorCode, IwError, Locale, Result,
+};
 use inflow_storage::search::tokenize_search_query;
 use serde_json::{json, Value};
 
@@ -68,8 +71,19 @@ use crate::contracts::{
 use crate::hybrid::HybridSearcher;
 use crate::settings::RagSettings;
 
-/// Text returned for every honest "the library has no evidence" outcome.
+/// Text returned for every honest "the library has no evidence" outcome in Simplified Chinese.
 pub const NO_ANSWER_TEXT: &str = "信息库中没有找到足够证据回答这个问题。";
+/// Text returned for every honest "the library has no evidence" outcome in English.
+pub const NO_ANSWER_TEXT_EN: &str = "Not enough evidence in your library to answer this question.";
+
+/// Return the localized no-evidence text for `locale`.
+#[must_use]
+pub const fn no_answer_text(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => NO_ANSWER_TEXT,
+        Locale::En => NO_ANSWER_TEXT_EN,
+    }
+}
 
 /// Exact sentinel an LLM must return when the context does not answer.
 pub const INSUFFICIENT_EVIDENCE: &str = "INSUFFICIENT_EVIDENCE";
@@ -107,6 +121,8 @@ pub struct AnswerService {
     provider: Option<Arc<dyn ChatProvider>>,
     settings: RagSettings,
     min_vector_evidence: f64,
+    ai_output_language: AiOutputLanguage,
+    ui_locale: Locale,
 }
 
 impl AnswerService {
@@ -122,6 +138,8 @@ impl AnswerService {
             provider,
             settings,
             min_vector_evidence: MIN_VECTOR_EVIDENCE,
+            ai_output_language: AiOutputLanguage::default(),
+            ui_locale: Locale::default(),
         }
     }
 
@@ -148,7 +166,21 @@ impl AnswerService {
             provider,
             settings,
             min_vector_evidence,
+            ai_output_language: AiOutputLanguage::default(),
+            ui_locale: Locale::default(),
         })
+    }
+
+    /// Configure the AI output language policy and fallback interface locale.
+    #[must_use]
+    pub fn with_language(
+        mut self,
+        ai_output_language: AiOutputLanguage,
+        ui_locale: Locale,
+    ) -> Self {
+        self.ai_output_language = ai_output_language;
+        self.ui_locale = ui_locale;
+        self
     }
 
     /// Whether a chat provider exists and currently reports itself available.
@@ -190,6 +222,12 @@ impl AnswerService {
             return Err(llm_unavailable_error(self.provider.as_deref()));
         }
 
+        let no_answer = no_answer_text(effective_ai_locale(
+            cleaned,
+            self.ai_output_language,
+            self.ui_locale,
+        ));
+
         let search = self
             .searcher
             .search(cleaned, limit, SearchMode::Hybrid, filters, None)?;
@@ -198,7 +236,7 @@ impl AnswerService {
             return Ok(RagAnswer {
                 status: AnswerStatus::NoAnswer,
                 mode: mode_label(use_llm).to_owned(),
-                answer: Some(NO_ANSWER_TEXT.to_owned()),
+                answer: Some(no_answer.to_owned()),
                 citations: Vec::new(),
                 evidence: Vec::new(),
                 grounded: false,
@@ -213,14 +251,19 @@ impl AnswerService {
         }
 
         if use_llm {
-            self.answer_with_llm(cleaned, &search)
+            self.answer_with_llm(cleaned, &search, no_answer)
         } else {
-            self.answer_extractive(cleaned, &search)
+            self.answer_extractive(cleaned, &search, no_answer)
         }
     }
 
     /// Extractive path: quote the best matching source sentences.
-    fn answer_extractive(&self, question: &str, search: &HybridSearchResult) -> Result<RagAnswer> {
+    fn answer_extractive(
+        &self,
+        question: &str,
+        search: &HybridSearchResult,
+        no_answer: &str,
+    ) -> Result<RagAnswer> {
         let tokens = tokenize_search_query(question)?;
         let mut selected: Vec<(&HybridHit, String)> = Vec::new();
         let mut seen_items: HashMap<ItemId, usize> = HashMap::new();
@@ -261,7 +304,7 @@ impl AnswerService {
                 return Ok(RagAnswer {
                     status: AnswerStatus::NoAnswer,
                     mode: mode_label(false).to_owned(),
-                    answer: Some(NO_ANSWER_TEXT.to_owned()),
+                    answer: Some(no_answer.to_owned()),
                     citations: Vec::new(),
                     evidence: evidence(&search.hits),
                     grounded: false,
@@ -350,7 +393,12 @@ impl AnswerService {
     }
 
     /// LLM path: build numbered context, call the provider and validate `[n]`.
-    fn answer_with_llm(&self, question: &str, search: &HybridSearchResult) -> Result<RagAnswer> {
+    fn answer_with_llm(
+        &self,
+        question: &str,
+        search: &HybridSearchResult,
+        no_answer: &str,
+    ) -> Result<RagAnswer> {
         let Some(provider) = self.provider.as_deref() else {
             return Err(llm_unavailable_error(None));
         };
@@ -418,7 +466,7 @@ impl AnswerService {
             return Ok(RagAnswer {
                 status: AnswerStatus::NoAnswer,
                 mode: mode_label(true).to_owned(),
-                answer: Some(NO_ANSWER_TEXT.to_owned()),
+                answer: Some(no_answer.to_owned()),
                 citations: Vec::new(),
                 evidence: evidence(&search.hits),
                 grounded: false,
@@ -437,8 +485,16 @@ impl AnswerService {
             .map(|(_, block)| block.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
+        let system_prompt = format!(
+            "{SYSTEM_PROMPT} {}",
+            ai_language_instruction(
+                self.ai_output_language,
+                self.ui_locale,
+                AiPromptTarget::RagAnswer
+            )
+        );
         let messages = vec![
-            chat_message("system", SYSTEM_PROMPT.to_owned()),
+            chat_message("system", system_prompt),
             chat_message(
                 "user",
                 format!("Question:\n{question}\n\nContext:\n{context}"),
@@ -447,13 +503,13 @@ impl AnswerService {
         let reply = provider.chat(&messages, None)?;
         let raw_text = reply.text.as_deref().unwrap_or_default().trim().to_owned();
         if raw_text.is_empty() {
-            return Ok(self.context_no_answer(search, used_chars, excluded_cloud_items));
+            return Ok(self.context_no_answer(search, used_chars, excluded_cloud_items, no_answer));
         }
         if raw_text
             .to_lowercase()
             .contains(INSUFFICIENT_EVIDENCE_LOWER)
         {
-            return Ok(self.context_no_answer(search, used_chars, excluded_cloud_items));
+            return Ok(self.context_no_answer(search, used_chars, excluded_cloud_items, no_answer));
         }
 
         let mut used_numbers: Vec<u32> = Vec::new();
@@ -527,11 +583,12 @@ impl AnswerService {
         search: &HybridSearchResult,
         context_chars: usize,
         excluded_cloud_items: usize,
+        no_answer: &str,
     ) -> RagAnswer {
         RagAnswer {
             status: AnswerStatus::NoAnswer,
             mode: mode_label(true).to_owned(),
-            answer: Some(NO_ANSWER_TEXT.to_owned()),
+            answer: Some(no_answer.to_owned()),
             citations: Vec::new(),
             evidence: evidence(&search.hits),
             grounded: false,

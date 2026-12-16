@@ -1,4 +1,5 @@
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
+import { useI18n } from "../../i18n";
 
 interface EmbeddingProgressBadgeProps {
   embedding: EmbeddingSettingsController;
@@ -47,6 +48,7 @@ export function EmbeddingProgressBadge({
   embedding,
   onOpen,
 }: EmbeddingProgressBadgeProps) {
+  const { t, tPlural } = useI18n();
   const download = embedding.progress;
   const rebuild = embedding.rebuildProgress;
   const downloadActive = embedding.downloading || download?.active === true;
@@ -68,21 +70,28 @@ export function EmbeddingProgressBadge({
   const completed = downloadActive
     ? (download?.downloadedBytes ?? 0)
     : (rebuild?.completedChunks ?? 0);
-  const label = downloadActive ? "模型下载" : "向量重建";
+  const label = downloadActive
+    ? t("settings.embedding.badge.download")
+    : t("settings.embedding.badge.rebuild");
   const detail =
     total > 0
       ? downloadActive
         ? `${formatBytes(completed)} / ${formatBytes(total)}`
-        : `${completed} / ${total} 块`
-      : "准备中…";
+        : tPlural("settings.embedding.rebuild.chunksProgress", total, {
+            completed,
+          })
+      : t("settings.embedding.badge.preparing");
 
   return (
     <button
       type="button"
       className="app-progress-badge"
       onClick={onOpen}
-      aria-label={`${label} ${Math.round(percent)}%，点击查看向量检索`}
-      title={`${label}：${detail}`}
+      aria-label={t("settings.embedding.badge.ariaLabel", {
+        label,
+        percent: Math.round(percent),
+      })}
+      title={t("settings.embedding.badge.title", { label, detail })}
     >
       <span className="app-progress-top">
         <span className="app-progress-label">
@@ -94,7 +103,7 @@ export function EmbeddingProgressBadge({
       <progress
         max={100}
         value={percent}
-        aria-label={`${label}进度`}
+        aria-label={t("settings.embedding.badge.progressAria", { label })}
       />
       <small>{detail}</small>
     </button>

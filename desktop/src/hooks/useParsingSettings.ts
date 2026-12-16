@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { ParsingSettings, ParsingStatus } from "../bridge/types";
 import { DEFAULT_PARSING_SETTINGS } from "../bridge/types";
+import { t } from "../i18n";
 import { useAsyncResource, useSaveAction } from "./useAsyncResource";
 
 export type ParsingSettingsState = "idle" | "loading" | "ready" | "error";
@@ -41,7 +42,7 @@ export function useParsingSettings(
         ([settings, status]) => ({ settings, status }),
       ),
     initial: INITIAL_SNAPSHOT,
-    errorMessage: "无法读取 OCR/ASR 设置。",
+    errorMessage: t("hook.parsing.loadFailed"),
     enabled,
   });
   const { setData, setError, markReady, refresh } = resource;
@@ -56,7 +57,7 @@ export function useParsingSettings(
         const nextStatus = await bridge.parsingStatus();
         setData({ settings: saved, status: nextStatus });
         markReady();
-      }, "保存 OCR/ASR 设置失败。");
+      }, t("hook.parsing.saveFailed"));
     },
     [bridge, markReady, run, setData],
   );

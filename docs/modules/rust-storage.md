@@ -31,7 +31,7 @@
 | `src/vault.rs` | 密码保险箱（schema v6）：DPAPI 保护的 master key（`<data>/vault.key`）、AES-256-GCM 封存 / 解封（AAD = `item_id`）、`secrets` 表 CRUD 与 `items_with_secret` |
 | `src/objects.rs` | SHA-256 内容寻址对象库（原子写、物理去重、临时文件清理） |
 | `src/paths.rs` | 数据目录优先级、`bootstrap.json`、`DataPaths`、`prepare_data_dir`（建目录 + ACL 门禁） |
-| `src/platform/mod.rs`、`win.rs`、`unix.rs`、`macos.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows（DPAPI + SDDL）、POSIX（`0700`/`0600` + `geteuid` 回读校验）、macOS（登录钥匙串 KEK + `ring` AES-256-GCM 与 `INFOWORLD_KEYCHAIN_PATH` 隔离钥匙串）及 fail-closed 空实现 |
+| `src/platform/mod.rs`、`win.rs`、`unix.rs`、`macos.rs`、`null.rs` | `SecretStore`/`DirAcl` trait；Windows（DPAPI + SDDL）、POSIX（`0700`/`0600` + `geteuid` 回读校验）、macOS（登录钥匙串 KEK + `ring` AES-256-GCM 与 `INFOWORLD_KEYCHAIN_PATH` 隔离钥匙串）及 fail-closed 空实现；另提供 `preferred_ui_languages()` OS 首选显示语言列表探测（Windows `GetUserPreferredUILanguages`/`GetUserDefaultLocaleName`、macOS `CFLocaleCopyPreferredLanguages`、Unix `LC_ALL`/`LC_MESSAGES`/`LANG`） |
 | `src/secrets.rs` | `secrets.json`（v1）：按 provider 读写、legacy 迁移、文件 ACL 收紧 |
 | `../inflow-domain/src/models.rs` | `Item`/`Source`/`Asset`/`Document`/`Revision`/`DocumentChunk`/`ItemDetail`/`SearchResult` |
 | `../inflow-domain/src/retrieval.rs` | `SearchFilters`、`ChunkSearchHit`、`VectorHit` |
@@ -227,6 +227,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`inflow-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-16（多语言支持 Phase 1）：在 `crates/inflow-storage/Cargo.toml` 为既有 `windows` 依赖启用 `Win32_Globalization` feature（零新增 crate），在 `platform/{mod,win,macos,unix,null}.rs` 新增 `preferred_ui_languages()`（Windows `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` 回退 `GetUserDefaultLocaleName`、macOS `CFLocaleCopyPreferredLanguages` + `CfOwned`、Unix `LC_ALL`/`LC_MESSAGES`/`LANG`、其余空列表）及 UTF-16 双 NUL / 环境变量单测（schema 维持 v14 不变）；涉及 `crates/inflow-storage/{Cargo.toml,src/platform/{mod,win,macos,unix,null}.rs}`；验证：`cargo test -p inflow-storage --locked` **242 passed / 0 failed**（macOS `CFLocaleCopyPreferredLanguages` 编译/运行未在 Windows 验证）。
 
 - 2026-12-16（`quick_capture_review.md` 审查修复）：`find_active_managed_image_by_sha256` 新增 `security_level: SecurityLevel` 查询条件防止 `normal`/`private` 跨安全级别去重，并在 `tests/repositories.rs` 补充 `SecurityLevel::Private` 不互相去重回归断言（维持 schema v14 不变）。涉及 `crates/inflow-storage/{src,tests}/repositories.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-storage` **17 suites / 238 passed / 0 failed**。
 

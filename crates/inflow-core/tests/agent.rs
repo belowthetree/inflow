@@ -19,8 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep, JoinHandle};
 use std::time::{Duration, Instant};
 
-use inflow_core::dto::CaptureTextInput;
-use inflow_core::{AgentMode, AnswerMode, CloudPolicy, IwCore, SearchFilters, SearchMode};
+use inflow_core::dto::{AgentStartInput, CaptureFolderInput, CaptureTextInput};
+use inflow_core::{
+    AgentMode, AiOutputLanguage, AnswerMode, CloudPolicy, IwCore, Locale, SearchFilters, SearchMode,
+};
 use inflow_domain::enums::{JobStatus, JobType};
 use inflow_domain::ErrorCode;
 use inflow_storage::db::Db;
@@ -235,6 +237,21 @@ fn narrative_message(items: &[Value]) -> Value {
     tool_call_reply("call-scripted-narratives", "submit_narratives", arguments)
 }
 
+/// The scripted folder synthesis stage tool reply.
+fn folder_synthesis_message() -> Value {
+    tool_call_reply(
+        "call-scripted-folder",
+        "submit_folder_analysis",
+        json!({
+            "overview": "Project workspace overview.",
+            "purpose": "Reference documentation and source files.",
+            "structureNotes": [],
+            "keyFindings": ["Contains README documentation"],
+            "recommendedFiles": [],
+        }),
+    )
+}
+
 /// One buffered `chat.completion` envelope around one assistant message.
 fn completion(message: Value) -> Value {
     let finish_reason = if message.get("tool_calls").is_some() {
@@ -318,6 +335,9 @@ fn scripted_reply(request: &Value, agent_replies: &Mutex<Vec<Value>>) -> Value {
     if system.contains("inflow narrative stage") {
         let items = untrusted_items(request);
         return narrative_message(&items);
+    }
+    if system.contains("inflow folder synthesis stage") {
+        return folder_synthesis_message();
     }
     let mut queue = agent_replies.lock().expect("reply queue lock");
     if queue.is_empty() {
@@ -859,7 +879,7 @@ fn start_failure_rolls_back_and_completion_history_is_best_effort() {
         AgentMode::Deterministic,
     );
     assert_eq!(result["status"], "no_answer");
-    assert_eq!(result["answer"], inflow_rag::NO_ANSWER_TEXT);
+    assert_eq!(result["answer"], inflow_rag::NO_ANSWER_TEXT_EN);
     let listed = core.list_agent_sessions(30, 0).expect("sessions");
     assert_eq!(listed["total"], 1);
     assert_eq!(listed["sessions"][0]["message_count"], 1);
@@ -1585,5 +1605,159 @@ fn the_streaming_completion_proposes_candidates_from_the_second_turn() {
         core.memory_audit(20, Some("session_preference_candidate"))
             .expect("the candidate audit page")["count"],
         2
+    );
+}
+
+#[test]
+fn language_settings_and_runtime_locale_drive_core_ask_agent_and_pipeline() {
+    let dir = TempDataDir::new();
+    let core = open_core(&dir);
+    let server = ScriptedChatServer::start();
+    save_scripted_provider(&core, &server);
+
+    // 1. Offline / empty-library `ask` reflects `aiOutputLanguage` + `runtime_locale`.
+    core.set_runtime_locale(Locale::En);
+    core.desktop_apply_language_settings(Some(AiOutputLanguage::FollowUi), || Ok(()))
+        .expect("set follow_ui");
+    let en_no_answer = core
+        .ask("量子纠缠", 8, AnswerMode::Auto, &SearchFilters::none())
+        .expect("en no answer");
+    assert_eq!(en_no_answer["answer"], inflow_rag::NO_ANSWER_TEXT_EN);
+
+    core.desktop_apply_language_settings(Some(AiOutputLanguage::ZhCn), || Ok(()))
+        .expect("set zh-CN");
+    let zh_no_answer = core
+        .ask(
+            "quantum entanglement",
+            8,
+            AnswerMode::Auto,
+            &SearchFilters::none(),
+        )
+        .expect("zh no answer");
+    assert_eq!(zh_no_answer["answer"], inflow_rag::NO_ANSWER_TEXT);
+
+    // 2. Capture a note + a folder and run background pipeline jobs under `En`.
+    core.set_runtime_locale(Locale::ZhCn);
+    core.desktop_apply_language_settings(Some(AiOutputLanguage::En), || Ok(()))
+        .expect("set en");
+
+    let _note = core
+        .capture_text(capture_input(
+            "项目预算 1000 元，需要在周五前完成确认。",
+            "季度预算",
+        ))
+        .expect("capture note");
+
+    let folder_dir = TempDataDir::new();
+    std::fs::write(folder_dir.path().join("README.md"), "# Demo\nNotes").expect("write readme");
+    let _folder = core
+        .capture_folder(CaptureFolderInput {
+            path: folder_dir.path().to_string_lossy().into_owned(),
+            title: Some("DemoWorkspace".to_owned()),
+            security_level: None,
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            source_app: None,
+            metadata: None,
+            enqueue_analyze: true,
+        })
+        .expect("capture folder");
+
+    let _jobs = core.process_jobs(20).expect("process jobs");
+    let pipeline_requests = server.requests();
+    let class_sys = pipeline_requests
+        .iter()
+        .filter_map(|req| req["messages"][0]["content"].as_str())
+        .find(|sys| sys.contains("inflow semantic classification stage"))
+        .expect("classification request");
+    assert!(
+        class_sys.contains("Write category, tags, rationale, and summary in English."),
+        "{class_sys}"
+    );
+    let narrative_sys = pipeline_requests
+        .iter()
+        .filter_map(|req| req["messages"][0]["content"].as_str())
+        .find(|sys| sys.contains("inflow narrative stage"))
+        .expect("narrative request");
+    assert!(
+        narrative_sys.contains("Write title, purpose, and summary in English."),
+        "{narrative_sys}"
+    );
+    let folder_sys = pipeline_requests
+        .iter()
+        .filter_map(|req| req["messages"][0]["content"].as_str())
+        .find(|sys| sys.contains("inflow folder synthesis stage"))
+        .expect("folder synthesis request");
+    assert!(
+        folder_sys.contains("and recommendedFiles[].reason in English."),
+        "{folder_sys}"
+    );
+
+    // 3. `IwCore::ask`, `IwCore::agent_ask`, and `desktop_agent_start` reflect language policy.
+    server.push(text_reply("Budget is 1000 [1]."));
+    let ask_payload = core
+        .ask("预算", 8, AnswerMode::Llm, &SearchFilters::none())
+        .expect("llm ask");
+    assert_eq!(ask_payload["status"], "answered");
+
+    server.push(text_reply("Budget is 1000."));
+    let agent_payload = core
+        .agent_ask("预算", None, AgentMode::Llm, 8, &BTreeSet::new())
+        .expect("agent ask");
+    assert_eq!(agent_payload["status"], "answered");
+
+    // Desktop streaming start also localizes its prompt and fallback presentation.
+    core.set_runtime_locale(Locale::ZhCn);
+    core.desktop_apply_language_settings(Some(AiOutputLanguage::En), || Ok(()))
+        .expect("keep en");
+    server.push(tool_call_reply(
+        "c-search",
+        "info_search",
+        json!({"query": "预算"}),
+    ));
+    server.push(text_reply("Budget is 1000."));
+    let started = core
+        .desktop_agent_start(&AgentStartInput {
+            question: "预算".to_owned(),
+            session_id: None,
+            mode: Some("llm".to_owned()),
+            limit: Some(8),
+            confirmed_tools: None,
+            search_context: None,
+        })
+        .expect("desktop agent start");
+    let (_events, desktop_result) = poll_run(&core, &started.run_id, Duration::from_secs(10));
+    assert_eq!(desktop_result["status"], "answered");
+    let presentation = desktop_result["presentation"]
+        .as_object()
+        .expect("fallback presentation should be attached");
+    assert_eq!(
+        presentation["sections"][0]["title"],
+        "Agent recommendations"
+    );
+
+    let all_requests = server.requests();
+    let rag_sys = all_requests
+        .iter()
+        .filter_map(|req| req["messages"][0]["content"].as_str())
+        .find(|sys| sys.contains("inflow local information butler"))
+        .expect("rag system prompt");
+    assert!(rag_sys.contains("Always answer in English"), "{rag_sys}");
+    let agent_sys = all_requests
+        .iter()
+        .filter_map(|req| req["messages"][0]["content"].as_str())
+        .find(|sys| {
+            sys.contains("inflow's local information assistant")
+                && !sys.contains("Search-First recommendation")
+        })
+        .expect("agent_ask system prompt");
+    assert!(agent_sys.contains("Always reply in English"), "{agent_sys}");
+    let desktop_sys = all_requests
+        .iter()
+        .filter_map(|req| req["messages"][0]["content"].as_str())
+        .find(|sys| sys.contains("Search-First recommendation"))
+        .expect("desktop agent system prompt");
+    assert!(
+        desktop_sys.contains("Always reply in English and write all user-facing ui_present fields"),
+        "{desktop_sys}"
     );
 }

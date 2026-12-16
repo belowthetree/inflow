@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
+import { formatNumberForLocale, useI18n } from "../../i18n";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
@@ -103,6 +104,7 @@ function JsonNode({
   value: unknown;
   depth?: number;
 }) {
+  const { tPlural } = useI18n();
   const [open, setOpen] = useState(depth < 2);
 
   if (value === null || typeof value !== "object") {
@@ -151,7 +153,9 @@ function JsonNode({
             <JsonNode key={k} name={k} value={v} depth={depth + 1} />
           ))}
           {entries.length > 100 ? (
-            <div className="json-meta">… 其余 {entries.length - 100} 项已折叠</div>
+            <div className="json-meta">
+              {tPlural("presenter.viewer.json.collapsed", entries.length - 100)}
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -175,11 +179,14 @@ export function FormatContentViewer({
   onItemUpdated,
   onJobsMutated,
 }: FormatContentViewerProps) {
+  const { t, tPlural, locale } = useI18n();
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [webpageLightboxIndex, setWebpageLightboxIndex] = useState<number | null>(
     null,
   );
-  const [copyHint, setCopyHint] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<
+    "idle" | "unavailable" | "copied" | "failed"
+  >("idle");
   const [pdfMode, setPdfMode] = useState<"text" | "embed">("text");
   const [pdfPreviewState, setPdfPreviewState] = useState<MacosPdfPreviewState>({
     status: "idle",
@@ -212,7 +219,7 @@ export function FormatContentViewer({
     setModelViewRole("primary");
     setLightboxOpen(false);
     setWebpageLightboxIndex(null);
-    setCopyHint(null);
+    setCopyState("idle");
   }, [item.id]);
 
   useEffect(() => {
@@ -326,7 +333,7 @@ export function FormatContentViewer({
       setPdfOpenError(
         err instanceof Error && err.message
           ? err.message
-          : "无法使用系统默认程序打开该 PDF。",
+          : t("presenter.viewer.pdf.openError"),
       );
     });
   };
@@ -348,16 +355,17 @@ export function FormatContentViewer({
   // 1. 密码保险箱条目：仅提示安全隔离状态，解密由 ItemDetail 的 SecretSection 独占负责。
   if (item.hasSecret) {
     return (
-      <section className="format-viewer format-viewer-secret" aria-label="密码保险箱条目">
+      <section
+        className="format-viewer format-viewer-secret"
+        aria-label={t("presenter.viewer.secret.aria")}
+      >
         <div className="format-secret-banner">
           <span className="format-secret-icon" aria-hidden="true">
             <PresenterIcon meta={getPresenterMeta("secret")} />
           </span>
           <div>
-            <strong>加密密码条目（本地隔离）</strong>
-            <p>
-              上方正文仅为可检索描述；密码明文封存在本机保险箱，请在下方密码区按需解密（30 秒自动隐藏）。
-            </p>
+            <strong>{t("presenter.viewer.secret.title")}</strong>
+            <p>{t("presenter.viewer.secret.body")}</p>
           </div>
         </div>
       </section>
@@ -407,10 +415,13 @@ export function FormatContentViewer({
       : "—";
 
     return (
-      <section className="format-viewer format-viewer-model3d" aria-label="3D 模型快照预览">
+      <section
+        className="format-viewer format-viewer-model3d"
+        aria-label={t("presenter.viewer.model3d.aria")}
+      >
         <div className="format-viewer-header">
           <span className="format-viewer-badge">
-            {summary?.modelFormat || "3D 模型"}
+            {summary?.modelFormat || t("type.model_3d")}
           </span>
           {asset ? (
             <span className="format-viewer-meta">
@@ -418,20 +429,24 @@ export function FormatContentViewer({
             </span>
           ) : null}
           {sheetSnap ? (
-            <div className="format-mode-pills" role="group" aria-label="3D 快照视角">
+            <div
+              className="format-mode-pills"
+              role="group"
+              aria-label={t("presenter.viewer.model3d.viewsAria")}
+            >
               <button
                 type="button"
                 className={`format-pill${modelViewRole === "primary" ? " is-active" : ""}`}
                 onClick={() => setModelViewRole("primary")}
               >
-                主视角
+                {t("presenter.viewer.model3d.primaryView")}
               </button>
               <button
                 type="button"
                 className={`format-pill${modelViewRole === "contact_sheet" ? " is-active" : ""}`}
                 onClick={() => setModelViewRole("contact_sheet")}
               >
-                四视图
+                {t("presenter.viewer.model3d.contactSheet")}
               </button>
             </div>
           ) : null}
@@ -441,7 +456,7 @@ export function FormatContentViewer({
               className="ghost-button compact-btn"
               onClick={() => setLightboxOpen(true)}
             >
-              放大查看
+              {t("presenter.viewer.zoomIn")}
             </button>
           ) : null}
         </div>
@@ -451,11 +466,11 @@ export function FormatContentViewer({
             type="button"
             className="format-image-stage format-model3d-stage"
             onClick={() => setLightboxOpen(true)}
-            aria-label="点击放大查看 3D 模型快照"
+            aria-label={t("presenter.viewer.model3d.zoomAria")}
           >
             <img
               src={snapshotUrl}
-              alt={`${item.title} 3D 快照`}
+              alt={t("presenter.viewer.model3d.snapshotAlt", { title: item.title })}
               className="format-image-preview format-model3d-preview"
               loading="lazy"
             />
@@ -465,38 +480,69 @@ export function FormatContentViewer({
             <span className="model3d-empty-icon" aria-hidden="true">
               <PresenterIcon meta={getPresenterMeta("model3d")} />
             </span>
-            <p>
-              暂未生成视觉快照；若已关闭 3D 快照渲染，可在「设置 → 数据与引擎 → 解析引擎」中重新开启。
-            </p>
+            <p>{t("presenter.viewer.model3d.empty")}</p>
           </div>
         )}
 
         {summary ? (
-          <div className="model3d-metrics-grid" aria-label="3D 模型核心指标">
+          <div
+            className="model3d-metrics-grid"
+            aria-label={t("presenter.viewer.model3d.metricsAria")}
+          >
             <div className="model3d-metric-cell">
-              <span className="model3d-metric-label">拓扑规模</span>
-              <strong>{summary.triangleCount.toLocaleString()} 面</strong>
+              <span className="model3d-metric-label">
+                {t("presenter.viewer.model3d.topology")}
+              </span>
+              <strong>
+                {tPlural("presenter.model3d.faces", summary.triangleCount, {
+                  formatted: formatNumberForLocale(summary.triangleCount, locale),
+                })}
+              </strong>
               <span className="model3d-metric-sub">
-                {summary.meshCount} 网格 · {summary.vertexCount.toLocaleString()} 顶点
+                {tPlural("presenter.model3d.meshes", summary.meshCount)} ·{" "}
+                {tPlural("presenter.model3d.vertices", summary.vertexCount, {
+                  formatted: formatNumberForLocale(summary.vertexCount, locale),
+                })}
               </span>
             </div>
             <div className="model3d-metric-cell">
-              <span className="model3d-metric-label">材质贴图</span>
-              <strong>{summary.materialCount} 材质</strong>
+              <span className="model3d-metric-label">
+                {t("presenter.viewer.model3d.materialsHeading")}
+              </span>
+              <strong>
+                {tPlural("presenter.model3d.materials", summary.materialCount)}
+              </strong>
               <span className="model3d-metric-sub">
-                {summary.embeddedTextureCount}/{summary.textureCount} 内嵌贴图
+                {tPlural(
+                  "presenter.viewer.model3d.embeddedTextures",
+                  summary.textureCount,
+                  {
+                    embedded: summary.embeddedTextureCount,
+                    total: summary.textureCount,
+                  },
+                )}
               </span>
             </div>
             <div className="model3d-metric-cell">
-              <span className="model3d-metric-label">骨骼动画</span>
-              <strong>{summary.animationCount} 动画</strong>
-              <span className="model3d-metric-sub">{summary.boneCount} 骨骼节点</span>
+              <span className="model3d-metric-label">
+                {t("presenter.viewer.model3d.rigHeading")}
+              </span>
+              <strong>
+                {tPlural("presenter.viewer.model3d.animations", summary.animationCount)}
+              </strong>
+              <span className="model3d-metric-sub">
+                {tPlural("presenter.viewer.model3d.boneNodes", summary.boneCount)}
+              </span>
             </div>
             <div className="model3d-metric-cell">
-              <span className="model3d-metric-label">包围盒尺寸</span>
+              <span className="model3d-metric-label">
+                {t("presenter.viewer.model3d.bounds")}
+              </span>
               <strong>{dimsText}</strong>
               <span className="model3d-metric-sub">
-                {summary.generator || summary.renderer || "Y-up 归一化"}
+                {summary.generator ||
+                  summary.renderer ||
+                  t("presenter.viewer.model3d.yupNormalized")}
               </span>
             </div>
           </div>
@@ -507,7 +553,9 @@ export function FormatContentViewer({
             className="format-lightbox-backdrop"
             role="dialog"
             aria-modal="true"
-            aria-label={`3D 模型快照：${item.title}`}
+            aria-label={t("presenter.viewer.model3d.lightboxAria", {
+              title: item.title,
+            })}
             onClick={() => setLightboxOpen(false)}
           >
             <div
@@ -516,14 +564,17 @@ export function FormatContentViewer({
             >
               <div className="format-lightbox-bar">
                 <strong>
-                  {item.title} · {modelViewRole === "contact_sheet" ? "四视图快照" : "主视角快照"}
+                  {item.title} ·{" "}
+                  {modelViewRole === "contact_sheet"
+                    ? t("presenter.viewer.model3d.contactSheetSnapshot")
+                    : t("presenter.viewer.model3d.primarySnapshot")}
                 </strong>
                 <button
                   type="button"
                   className="ghost-button compact-btn"
                   onClick={() => setLightboxOpen(false)}
                 >
-                  关闭
+                  {t("presenter.action.close")}
                 </button>
               </div>
               <img src={snapshotUrl} alt={item.title} className="format-lightbox-img" />
@@ -548,21 +599,37 @@ export function FormatContentViewer({
       if (!safeUrl) return;
       const clipboard = navigator.clipboard;
       if (!clipboard || typeof clipboard.writeText !== "function") {
-        setCopyHint("无法访问剪贴板");
+        setCopyState("unavailable");
         return;
       }
       try {
         await clipboard.writeText(safeUrl);
-        setCopyHint("已复制链接");
+        setCopyState("copied");
       } catch {
-        setCopyHint("复制失败");
+        setCopyState("failed");
       }
     };
+    const copyHint =
+      copyState === "copied"
+        ? t("presenter.viewer.webpage.linkCopied")
+        : copyState === "unavailable"
+          ? t("presenter.viewer.webpage.clipboardUnavailable")
+          : copyState === "failed"
+            ? t("presenter.viewer.webpage.copyFailed")
+            : null;
+    const activeLightboxName = activeLightboxAsset
+      ? activeLightboxAsset.originalName || item.title
+      : "";
 
     return (
-      <section className="format-viewer format-viewer-webpage" aria-label="网页快照预览">
+      <section
+        className="format-viewer format-viewer-webpage"
+        aria-label={t("presenter.viewer.webpage.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">网页快照</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.webpage.badge")}
+          </span>
           {domain ? (
             <span className="format-domain-chip" title={safeUrl ?? undefined}>
               {domain}
@@ -576,7 +643,7 @@ export function FormatContentViewer({
                   className="primary-button primary-button-small"
                   onClick={() => void bridge.openItemUrl({ itemId: item.id })}
                 >
-                  打开原网页 ↗
+                  {t("presenter.viewer.webpage.openOriginal")}
                 </button>
               ) : (
                 <a
@@ -585,7 +652,7 @@ export function FormatContentViewer({
                   rel="noopener noreferrer"
                   className="primary-button primary-button-small"
                 >
-                  打开原网页 ↗
+                  {t("presenter.viewer.webpage.openOriginal")}
                 </a>
               )
             ) : null}
@@ -595,7 +662,7 @@ export function FormatContentViewer({
                 className="ghost-button compact-btn"
                 onClick={() => void handleCopyUrl()}
               >
-                复制链接
+                {t("presenter.viewer.webpage.copyLink")}
               </button>
             ) : null}
             {copyHint ? (
@@ -607,14 +674,22 @@ export function FormatContentViewer({
         </div>
 
         {summaryText ? (
-          <div className="format-webpage-summary" aria-label="网页摘要">
-            <span className="format-webpage-summary-label">摘要</span>
+          <div
+            className="format-webpage-summary"
+            aria-label={t("presenter.viewer.webpage.summaryAria")}
+          >
+            <span className="format-webpage-summary-label">
+              {t("presenter.viewer.webpage.summaryLabel")}
+            </span>
             <p>{summaryText}</p>
           </div>
         ) : null}
 
         {webpageGallery.length > 0 ? (
-          <div className="format-webpage-gallery" aria-label="抓取的网页图片">
+          <div
+            className="format-webpage-gallery"
+            aria-label={t("presenter.viewer.webpage.galleryAria")}
+          >
             {webpageGallery.map((img, index) => {
               const thumbSrc = buildAssetPreviewUrl(
                 runtime,
@@ -627,7 +702,10 @@ export function FormatContentViewer({
                   key={img.assetId}
                   type="button"
                   className="format-webpage-thumb"
-                  aria-label={`查看图片 ${index + 1}：${img.originalName || item.title}`}
+                  aria-label={t("presenter.viewer.webpage.viewImageAria", {
+                    index: index + 1,
+                    name: img.originalName || item.title,
+                  })}
                   onClick={() => setWebpageLightboxIndex(index)}
                 >
                   <img
@@ -645,7 +723,7 @@ export function FormatContentViewer({
           <SafeMarkdown text={item.content} />
         ) : (
           <p className="format-mock-media-note">
-            网页正文正在后台抓取或暂无可提取正文，点击右上角「重新分析」可重新抓取。
+            {t("presenter.viewer.webpage.emptyBody")}
           </p>
         )}
 
@@ -654,7 +732,9 @@ export function FormatContentViewer({
             className="format-lightbox-backdrop"
             role="dialog"
             aria-modal="true"
-            aria-label={`网页图片预览：${activeLightboxAsset.originalName || item.title}`}
+            aria-label={t("presenter.viewer.webpage.lightboxAria", {
+              name: activeLightboxName,
+            })}
             onClick={() => setWebpageLightboxIndex(null)}
           >
             <div
@@ -663,10 +743,13 @@ export function FormatContentViewer({
             >
               <div className="format-lightbox-bar">
                 <strong>
-                  {activeLightboxAsset.originalName || item.title}
                   {webpageGallery.length > 1
-                    ? `（${webpageLightboxIndex + 1} / ${webpageGallery.length}）`
-                    : ""}
+                    ? t("presenter.viewer.webpage.lightboxTitleWithCount", {
+                        name: activeLightboxName,
+                        current: webpageLightboxIndex + 1,
+                        total: webpageGallery.length,
+                      })
+                    : activeLightboxName}
                 </strong>
                 <div className="format-lightbox-controls">
                   {webpageGallery.length > 1 ? (
@@ -674,7 +757,7 @@ export function FormatContentViewer({
                       <button
                         type="button"
                         className="ghost-button compact-btn"
-                        aria-label="上一张图片"
+                        aria-label={t("presenter.viewer.webpage.prevImageAria")}
                         onClick={() =>
                           setWebpageLightboxIndex(
                             (webpageLightboxIndex - 1 + webpageGallery.length) %
@@ -682,19 +765,19 @@ export function FormatContentViewer({
                           )
                         }
                       >
-                        上一张
+                        {t("presenter.viewer.webpage.prevImage")}
                       </button>
                       <button
                         type="button"
                         className="ghost-button compact-btn"
-                        aria-label="下一张图片"
+                        aria-label={t("presenter.viewer.webpage.nextImageAria")}
                         onClick={() =>
                           setWebpageLightboxIndex(
                             (webpageLightboxIndex + 1) % webpageGallery.length,
                           )
                         }
                       >
-                        下一张
+                        {t("presenter.viewer.webpage.nextImage")}
                       </button>
                     </>
                   ) : null}
@@ -703,7 +786,7 @@ export function FormatContentViewer({
                     className="ghost-button compact-btn"
                     onClick={() => setWebpageLightboxIndex(null)}
                   >
-                    关闭
+                    {t("presenter.action.close")}
                   </button>
                 </div>
               </div>
@@ -730,9 +813,14 @@ export function FormatContentViewer({
       label: asset.originalName || item.title,
     });
     return (
-      <section className="format-viewer format-viewer-media" aria-label="图片预览">
+      <section
+        className="format-viewer format-viewer-media"
+        aria-label={t("presenter.viewer.image.preview")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">图片资产</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.image.badge")}
+          </span>
           <span className="format-viewer-meta">
             {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
           </span>
@@ -741,14 +829,14 @@ export function FormatContentViewer({
             className="ghost-button compact-btn"
             onClick={() => setLightboxOpen(true)}
           >
-            放大查看
+            {t("presenter.viewer.zoomIn")}
           </button>
         </div>
         <button
           type="button"
           className="format-image-stage"
           onClick={() => setLightboxOpen(true)}
-          aria-label="点击放大查看图片"
+          aria-label={t("presenter.viewer.image.zoomAria")}
         >
           <img
             src={previewUrl}
@@ -762,7 +850,9 @@ export function FormatContentViewer({
             className="format-lightbox-backdrop"
             role="dialog"
             aria-modal="true"
-            aria-label={`图片预览：${item.title}`}
+            aria-label={t("presenter.viewer.image.lightboxAria", {
+              name: item.title,
+            })}
             onClick={() => setLightboxOpen(false)}
           >
             <div
@@ -776,7 +866,7 @@ export function FormatContentViewer({
                   className="ghost-button compact-btn"
                   onClick={() => setLightboxOpen(false)}
                 >
-                  关闭
+                  {t("presenter.action.close")}
                 </button>
               </div>
               <img src={previewUrl} alt={item.title} className="format-lightbox-img" />
@@ -791,9 +881,14 @@ export function FormatContentViewer({
   if (asset && previewKind === "audio") {
     const mediaUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId);
     return (
-      <section className="format-viewer format-viewer-media" aria-label="音频预览">
+      <section
+        className="format-viewer format-viewer-media"
+        aria-label={t("presenter.viewer.audio.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">音频资产</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.audio.badge")}
+          </span>
           <span className="format-viewer-meta">
             {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
           </span>
@@ -802,7 +897,7 @@ export function FormatContentViewer({
           <audio controls preload="metadata" src={mediaUrl} className="format-audio-player" />
         ) : (
           <p className="format-mock-media-note">
-            浏览器预览模式不读取本机音频文件；在桌面应用中可直接经受控协议播放。
+            {t("presenter.viewer.audio.mockNote")}
           </p>
         )}
       </section>
@@ -813,9 +908,14 @@ export function FormatContentViewer({
   if (asset && previewKind === "video") {
     const mediaUrl = buildAssetPreviewUrl(runtime, item.id, asset.assetId);
     return (
-      <section className="format-viewer format-viewer-media" aria-label="视频预览">
+      <section
+        className="format-viewer format-viewer-media"
+        aria-label={t("presenter.viewer.video.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">视频资产</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.video.badge")}
+          </span>
           <span className="format-viewer-meta">
             {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
           </span>
@@ -824,7 +924,7 @@ export function FormatContentViewer({
           <video controls preload="metadata" src={mediaUrl} className="format-video-player" />
         ) : (
           <p className="format-mock-media-note">
-            浏览器预览模式不读取本机视频文件；在桌面应用中支持 Range 分段流式播放。
+            {t("presenter.viewer.video.mockNote")}
           </p>
         )}
       </section>
@@ -834,27 +934,36 @@ export function FormatContentViewer({
   // 5. PDF 资产双视图（解析正文 / 原件预览）
   if (asset && previewKind === "pdf" && pdfUrl) {
     return (
-      <section className="format-viewer format-viewer-pdf" aria-label="PDF 预览">
+      <section
+        className="format-viewer format-viewer-pdf"
+        aria-label={t("presenter.viewer.pdf.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">PDF 文档</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.pdf.badge")}
+          </span>
           <span className="format-viewer-meta">
             {asset.originalName} · {formatAssetSize(asset.sizeBytes)}
           </span>
           {runtime === "tauri" ? (
-            <div className="format-mode-pills" role="group" aria-label="PDF 视图模式">
+            <div
+              className="format-mode-pills"
+              role="group"
+              aria-label={t("presenter.viewer.pdf.modeAria")}
+            >
               <button
                 type="button"
                 className={`format-pill${pdfMode === "text" ? " is-active" : ""}`}
                 onClick={() => setPdfMode("text")}
               >
-                解析文本
+                {t("presenter.viewer.pdf.parsedText")}
               </button>
               <button
                 type="button"
                 className={`format-pill${pdfMode === "embed" ? " is-active" : ""}`}
                 onClick={() => setPdfMode("embed")}
               >
-                原件预览
+                {t("presenter.viewer.pdf.originalPreview")}
               </button>
               {bridge ? (
                 <button
@@ -862,7 +971,7 @@ export function FormatContentViewer({
                   className="format-pill"
                   onClick={handleOpenPdfWithDefaultApp}
                 >
-                  用默认程序打开
+                  {t("presenter.viewer.pdf.openDefault")}
                 </button>
               ) : null}
             </div>
@@ -877,7 +986,7 @@ export function FormatContentViewer({
           macos ? (
             pdfPreviewState.status === "loading" ? (
               <p className="format-mock-media-note" role="status">
-                正在加载 PDF 原件预览…
+                {t("presenter.viewer.pdf.loading")}
               </p>
             ) : pdfPreviewState.status === "ready" ? (
               <object
@@ -888,7 +997,7 @@ export function FormatContentViewer({
               >
                 <div className="format-pdf-fallback">
                   <p className="format-mock-media-note">
-                    当前 WebView 无法内嵌 PDF，已保留下方解析文本视图。
+                    {t("presenter.viewer.pdf.embedUnsupported")}
                   </p>
                   {bridge ? (
                     <button
@@ -896,7 +1005,7 @@ export function FormatContentViewer({
                       className="ghost-button compact-btn"
                       onClick={handleOpenPdfWithDefaultApp}
                     >
-                      用系统默认程序预览
+                      {t("presenter.viewer.pdf.previewDefault")}
                     </button>
                   ) : null}
                 </div>
@@ -905,8 +1014,8 @@ export function FormatContentViewer({
               <div className="format-pdf-fallback">
                 <p className="format-mock-media-note">
                   {pdfPreviewState.status === "too_large"
-                    ? "该 PDF 体积超过 32 MB，为避免内存占用已跳过内嵌预览，可直接用系统「预览」程序打开，或查看下方解析文本。"
-                    : "当前 WebView 无法直接内嵌该 PDF 原件，可用系统默认程序打开，或查看下方解析文本。"}
+                    ? t("presenter.viewer.pdf.tooLarge")
+                    : t("presenter.viewer.pdf.embedError")}
                 </p>
                 {bridge ? (
                   <button
@@ -914,7 +1023,7 @@ export function FormatContentViewer({
                     className="ghost-button compact-btn"
                     onClick={handleOpenPdfWithDefaultApp}
                   >
-                    用系统默认程序预览
+                    {t("presenter.viewer.pdf.previewDefault")}
                   </button>
                 ) : null}
               </div>
@@ -927,7 +1036,7 @@ export function FormatContentViewer({
               aria-label={asset.originalName || item.title}
             >
               <p className="format-mock-media-note">
-                当前 WebView 无法内嵌 PDF，已保留下方解析文本视图。
+                {t("presenter.viewer.pdf.embedUnsupported")}
               </p>
             </object>
           )
@@ -939,15 +1048,22 @@ export function FormatContentViewer({
   // 6. JSON 结构树视图
   if (parsedJson.ok) {
     return (
-      <section className="format-viewer format-viewer-json" aria-label="JSON 结构视图">
+      <section
+        className="format-viewer format-viewer-json"
+        aria-label={t("presenter.viewer.json.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">JSON 结构</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.json.badge")}
+          </span>
           <button
             type="button"
             className="ghost-button compact-btn"
             onClick={() => setRawMode((current) => !current)}
           >
-            {rawMode ? "树形视图" : "格式化原文"}
+            {rawMode
+              ? t("presenter.viewer.json.treeView")
+              : t("presenter.viewer.json.formattedRaw")}
           </button>
         </div>
         {rawMode ? (
@@ -967,18 +1083,26 @@ export function FormatContentViewer({
   if (parsedTable) {
     const [header, ...bodyRows] = parsedTable;
     return (
-      <section className="format-viewer format-viewer-table" aria-label="表格数据视图">
+      <section
+        className="format-viewer format-viewer-table"
+        aria-label={t("presenter.viewer.table.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">表格视图</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.table.badge")}
+          </span>
           <span className="format-viewer-meta">
-            {header.length} 列 · {bodyRows.length} 行
+            {tPlural("presenter.viewer.table.cols", header.length)} ·{" "}
+            {tPlural("presenter.viewer.table.rows", bodyRows.length)}
           </span>
           <button
             type="button"
             className="ghost-button compact-btn"
             onClick={() => setRawMode((current) => !current)}
           >
-            {rawMode ? "表格视图" : "原始文本"}
+            {rawMode
+              ? t("presenter.viewer.table.badge")
+              : t("presenter.viewer.table.rawText")}
           </button>
         </div>
         {!rawMode ? (
@@ -1010,9 +1134,14 @@ export function FormatContentViewer({
   // 8. Markdown 排版视图
   if (format === "markdown" && item.content.trim()) {
     return (
-      <section className="format-viewer format-viewer-markdown" aria-label="Markdown 排版预览">
+      <section
+        className="format-viewer format-viewer-markdown"
+        aria-label={t("presenter.viewer.markdown.aria")}
+      >
         <div className="format-viewer-header">
-          <span className="format-viewer-badge">Markdown 排版</span>
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.markdown.badge")}
+          </span>
         </div>
         <SafeMarkdown text={item.content} />
       </section>

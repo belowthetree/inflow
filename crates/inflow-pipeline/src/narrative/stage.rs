@@ -10,7 +10,7 @@ use inflow_domain::enums::{CloudPolicy, JobStatus, JobType, SecurityLevel};
 use inflow_domain::ids::ItemId;
 use inflow_domain::models::JsonMap;
 use inflow_domain::validate::utc_now;
-use inflow_domain::{redact_sensitive, ErrorCode, IwError, Result};
+use inflow_domain::{language_checkpoint_key, redact_sensitive, ErrorCode, IwError, Result};
 use inflow_jobs::models::Job;
 use inflow_jobs::repository as jobs_repository;
 use inflow_rag::ChatProvider;
@@ -119,6 +119,7 @@ impl PipelineStage for NarrativeUpdateStage {
             "remote_provider": context.remote_provider,
             "provider_id": provider.provider_id(),
             "model": provider.model(),
+            "output_language": language_checkpoint_key(context.ai_output_language, context.ui_locale),
         })) else {
             return StageCheckpointPolicy::AlwaysRun;
         };
@@ -345,6 +346,8 @@ impl PipelineStage for NarrativeUpdateStage {
                 component_narratives,
                 max_items,
                 max_purpose_chars,
+                context.ai_output_language,
+                context.ui_locale,
             );
             // The narrative stage exposes exactly one controlled submission
             // tool; the model text is never parsed.

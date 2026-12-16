@@ -36,6 +36,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 | `crates/inflow-domain/src/enums.rs` | 领域枚举与 `parse` 语义 |
 | `crates/inflow-domain/src/ids.rs` | ID 新类型（裸 UUID 与 `ses_`/`run-` 前缀两种形态） |
 | `crates/inflow-domain/src/limits.rs` | 全部数值上限的唯一出处 |
+| `crates/inflow-domain/src/locale.rs` | 纯逻辑语言标识与协商：`Locale`（`zh-CN`/`en`）、`LocalePreference`（`system`/`zh-CN`/`en`）、`AiOutputLanguage`（`follow_content`/`follow_ui`/`zh-CN`/`en`）、`match_locale_tag` 与 `resolve_locale`（条件派生 `ts-rs::TS`） |
 | `crates/inflow-domain/src/validate.rs` | 纯校验/归一化函数 |
 | `crates/inflow-domain/src/redact.rs` | 外部诊断的统一路径/凭据脱敏与 Unicode 截断 |
 | `crates/inflow-domain/ERROR_CODES.md` | 稳定错误码冻结对照表（M8 前 Python 基线溯源；旧 Python 实现已删除，当前权威集合是 `ErrorCode::ALL`） |
@@ -128,6 +129,10 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ```
 
 ## 变更记录
+
+- 2026-12-16（多语言审查修复 — AI 生成语言共享策略辅助）：在 `inflow-domain::locale` 新增 `Locale::english_name`、`AiOutputLanguage::fixed_locale`、`language_checkpoint_key`、`detect_text_locale`、`effective_ai_locale`、`AiPromptTarget`（6 类提示词目标）与 `ai_language_instruction`，并在 `lib.rs` 导出，供 `inflow-agent` / `inflow-rag` / `inflow-pipeline` / `inflow-core` 统一使用；涉及 `crates/inflow-domain/src/{locale,lib}.rs`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-domain --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-domain --locked` **3 suites / 152 passed / 0 failed**。
+
+- 2026-12-16（多语言支持 Phase 1）：在 `inflow-domain` 新增纯逻辑模块 `locale.rs`（`Locale`、`LocalePreference`、`AiOutputLanguage`、`match_locale_tag`、`resolve_locale` 并在 `lib.rs` 导出，条件派生 `ts-rs::TS`，零新增第三方 crate）；涉及 `crates/inflow-domain/src/{locale,lib}.rs`；验证：`cargo fmt --all --check` 通过、`cargo test -p inflow-domain --locked` **151 passed / 0 failed**、`cargo clippy --workspace --all-targets --locked -- -D warnings` 0 警告。
 
 - 2026-12-16（`quick_capture_review.md` 审查修复）：`inflow-updater::launcher` 在 Windows 便携版替换与回滚脚本纳管 `browser-clipper` 目录；`scripts/package-portable.ps1` 改为 `Get-ChildItem -LiteralPath -Force` + `Compress-Archive -LiteralPath`；`scripts/prepare-tauri-bundle.mjs` 支持 `--target` 传参及 `--skip-cli-build` 目录回退；`.github/workflows/release.yml` 拆出独立 `inflow-browser-clipper-<version>-chromium.zip` 与 `-firefox.zip` 并全部附带发布。涉及 `crates/inflow-updater/src/launcher.rs`、`scripts/{package-portable.ps1,prepare-tauri-bundle.mjs}`、`.github/workflows/release.yml`；验证：`cmd /c scripts\check.cmd` → fmt/clippy 0 警告、workspace **132 suites / 2216 passed / 0 failed / 5 ignored**（`inflow-updater` **2 suites / 16 passed**）、`node --check scripts/prepare-tauri-bundle.mjs` exit 0、`package-portable.ps1` AST 校验 exit 0（macOS `./scripts/check.sh` 与发布流水线未在本机执行）。
 

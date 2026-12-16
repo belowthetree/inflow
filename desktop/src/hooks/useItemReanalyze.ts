@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { ReanalyzeItemResult } from "../bridge/types";
+import { t } from "../i18n";
 
 export type ItemReanalyzeStatus = "pending" | "queued" | "active" | "error";
 
@@ -104,7 +105,9 @@ export function useItemReanalyze(
         const status: ItemReanalyzeStatus = result.alreadyActive
           ? "active"
           : "queued";
-        const message = result.alreadyActive ? "分析进行中" : "已加入分析";
+        const message = result.alreadyActive
+          ? t("hook.reanalyze.active")
+          : t("hook.reanalyze.queued");
         setEntries((prev) => ({
           ...prev,
           [itemId]: { status, message },
@@ -118,7 +121,7 @@ export function useItemReanalyze(
             ...prev,
             [itemId]: {
               status: "error",
-              message: describeError(error, "重新分析失败，请稍后重试。"),
+              message: describeError(error, t("hook.reanalyze.failed")),
             },
           }));
         }
@@ -198,7 +201,9 @@ export function useResolvedReanalyze(
             result && typeof result === "object" && "alreadyActive" in result && result.alreadyActive,
           );
           const status: ItemReanalyzeStatus = alreadyActive ? "active" : "queued";
-          const message = alreadyActive ? "分析进行中" : "已加入分析";
+          const message = alreadyActive
+            ? t("hook.reanalyze.active")
+            : t("hook.reanalyze.queued");
           setLocalEntries((prev) => ({
             ...prev,
             [itemId]: { status, message },
@@ -226,7 +231,7 @@ export function useResolvedReanalyze(
             ...prev,
             [itemId]: {
               status: "error",
-              message: describeError(error, "重新分析失败，请稍后重试。"),
+              message: describeError(error, t("hook.reanalyze.failed")),
             },
           }));
         })

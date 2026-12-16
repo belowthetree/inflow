@@ -1,6 +1,7 @@
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
+import { t } from "../i18n";
 
 export const MAX_DROP_FILES = 20;
 
@@ -61,7 +62,7 @@ export async function captureDroppedPaths(
     } catch (error) {
       failed += 1;
       if (firstError === null) {
-        firstError = describeError(error, "收入失败，请稍后重试。");
+        firstError = describeError(error, t("capture.drop.failFallback"));
       }
     }
   }
@@ -88,34 +89,53 @@ export function formatDroppedCaptureMessage(
   }
   const skippedHint =
     !compact && summary.skipped > 0
-      ? `（已忽略超出的 ${summary.skipped} 项）`
+      ? t("capture.drop.skippedHint", { count: summary.skipped })
       : "";
 
   if (summary.foldersCaptured === 1 && summary.filesCaptured === 0) {
-    const folderTitle = summary.items[0]?.title?.trim() || "文件夹";
+    const folderTitle = summary.items[0]?.title?.trim() || t("type.folder");
     if (summary.deduplicatedFolders === 1) {
       return compact
-        ? "已在库中，检查变更"
-        : `文件夹「${folderTitle}」已在库中，正在检查变更${skippedHint}`;
+        ? t("capture.drop.folderDedupCompact")
+        : t("capture.drop.folderDedup", {
+            title: folderTitle,
+            skipped: skippedHint,
+          });
     }
     return compact
-      ? `已收入文件夹`
-      : `已收入文件夹「${folderTitle}」，后台分析中${skippedHint}`;
+      ? t("capture.drop.folderOneCompact")
+      : t("capture.drop.folderOne", {
+          title: folderTitle,
+          skipped: skippedHint,
+        });
   }
 
   if (summary.foldersCaptured > 0 && summary.filesCaptured > 0) {
     return compact
-      ? `已收入 ${summary.foldersCaptured} 文件夹、${summary.filesCaptured} 文件`
-      : `已收入 ${summary.foldersCaptured} 个文件夹、${summary.filesCaptured} 个文件，后台分析中${skippedHint}`;
+      ? t("capture.drop.mixedCompact", {
+          folders: summary.foldersCaptured,
+          files: summary.filesCaptured,
+        })
+      : t("capture.drop.mixed", {
+          folders: summary.foldersCaptured,
+          files: summary.filesCaptured,
+          skipped: skippedHint,
+        });
   }
 
   if (summary.foldersCaptured > 1) {
     return compact
-      ? `已收入 ${summary.foldersCaptured} 个文件夹`
-      : `已收入 ${summary.foldersCaptured} 个文件夹，后台分析中${skippedHint}`;
+      ? t("capture.drop.foldersCompact", { count: summary.foldersCaptured })
+      : t("capture.drop.folders", {
+          count: summary.foldersCaptured,
+          skipped: skippedHint,
+        });
   }
 
   return compact
-    ? `已收入 ${summary.filesCaptured} 个文件`
-    : `已收入 ${summary.filesCaptured} 个文件，后台解析中${skippedHint}`;
+    ? t("capture.drop.filesCompact", { count: summary.filesCaptured })
+    : t("capture.drop.files", {
+        count: summary.filesCaptured,
+        skipped: skippedHint,
+      });
 }

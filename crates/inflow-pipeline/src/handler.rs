@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use inflow_domain::enums::JobType;
-use inflow_domain::IwError;
+use inflow_domain::{AiOutputLanguage, IwError, Locale};
 use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
 use inflow_jobs::worker::{JobFailure, JobHandler, JobResult};
@@ -33,6 +33,8 @@ pub struct PipelineHandler {
     provider: Option<Arc<dyn ChatProvider>>,
     embedder: Option<Arc<dyn inflow_rag::EmbeddingProvider>>,
     remote_provider: bool,
+    ai_output_language: AiOutputLanguage,
+    ui_locale: Locale,
 }
 
 impl PipelineHandler {
@@ -57,6 +59,8 @@ impl PipelineHandler {
             provider,
             embedder: None,
             remote_provider,
+            ai_output_language: AiOutputLanguage::default(),
+            ui_locale: Locale::default(),
         }
     }
 
@@ -70,6 +74,18 @@ impl PipelineHandler {
         embedder: Option<Arc<dyn inflow_rag::EmbeddingProvider>>,
     ) -> Self {
         self.embedder = embedder;
+        self
+    }
+
+    /// Configure the AI output language policy and fallback interface locale.
+    #[must_use]
+    pub fn with_language(
+        mut self,
+        ai_output_language: AiOutputLanguage,
+        ui_locale: Locale,
+    ) -> Self {
+        self.ai_output_language = ai_output_language;
+        self.ui_locale = ui_locale;
         self
     }
 
@@ -94,7 +110,8 @@ impl PipelineHandler {
             self.provider.clone(),
             self.remote_provider,
         )
-        .with_embedder(self.embedder.clone());
+        .with_embedder(self.embedder.clone())
+        .with_language(self.ai_output_language, self.ui_locale);
         runner.execute(job)
     }
 }

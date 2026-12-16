@@ -1,8 +1,13 @@
 import { useEffect, useRef } from "react";
+import { useI18n } from "../../i18n";
 import type { AgentFailure, AgentMessage } from "../../lib/agentText";
 import { BrandMark } from "../BrandMark";
 
-const SUGGESTIONS = ["总结我的信息库", "查找项目相关笔记", "有哪些待办事项？"];
+const SUGGESTION_KEYS = [
+  "agent.suggestion.summarize",
+  "agent.suggestion.projectNotes",
+  "agent.suggestion.todos",
+] as const;
 
 export interface AgentMessageListProps {
   messages: AgentMessage[];
@@ -30,6 +35,7 @@ export function AgentMessageList({
   onPickSuggestion,
   onRetryFailure,
 }: AgentMessageListProps) {
+  const { t, tPlural } = useI18n();
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -49,21 +55,27 @@ export function AgentMessageList({
           <span className="agent-welcome-mark" aria-hidden="true">
             <BrandMark size={54} />
           </span>
-          <h2>从自己的信息里找到答案</h2>
+          <h2>{t("agent.welcome.title")}</h2>
           <p>
-            提问后，Agent 会检索本地条目并给出可点击的引用。
-            {isMock ? " 当前为内存演示，回答不代表真实模型结果。" : ""}
+            {t("agent.welcome.description")}
+            {isMock ? ` ${t("agent.welcome.mockHint")}` : ""}
           </p>
-          <div className="agent-suggestions" aria-label="示例问题">
-            {SUGGESTIONS.map((suggestion) => (
-              <button
-                type="button"
-                key={suggestion}
-                onClick={() => onPickSuggestion(suggestion)}
-              >
-                {suggestion}
-              </button>
-            ))}
+          <div
+            className="agent-suggestions"
+            aria-label={t("agent.welcome.suggestionsAriaLabel")}
+          >
+            {SUGGESTION_KEYS.map((key) => {
+              const suggestion = t(key);
+              return (
+                <button
+                  type="button"
+                  key={key}
+                  onClick={() => onPickSuggestion(suggestion)}
+                >
+                  {suggestion}
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : null}
@@ -75,14 +87,18 @@ export function AgentMessageList({
             className={`agent-message agent-message-${message.role}${
               message.unavailable ? " agent-message-unavailable" : ""
             }${message.streaming ? " agent-message-streaming" : ""}`}
-            aria-label={message.role === "user" ? "你的消息" : "Agent 的回答"}
+            aria-label={
+              message.role === "user"
+                ? t("agent.message.userAriaLabel")
+                : t("agent.message.agentAriaLabel")
+            }
           >
             <span
               className={`agent-avatar${message.role === "user" ? "" : " agent-avatar--brand"}`}
               aria-hidden="true"
             >
               {message.role === "user" ? (
-                "你"
+                t("agent.message.userName")
               ) : (
                 <BrandMark size={30} />
               )}
@@ -90,14 +106,18 @@ export function AgentMessageList({
             <div className="agent-message-body">
               <div className="agent-message-meta">
                 <strong>
-                  {message.role === "user" ? "你" : "信息流 Agent"}
+                  {message.role === "user"
+                    ? t("agent.message.userName")
+                    : t("agent.message.agentName")}
                 </strong>
                 {message.role === "agent" && message.steps !== undefined ? (
                   <span>
-                    {message.mode} · {message.steps} 步
+                    {tPlural("agent.message.steps", message.steps, {
+                      mode: message.mode ?? "",
+                    })}
                   </span>
                 ) : message.role === "agent" && message.streaming ? (
-                  <span>正在生成</span>
+                  <span>{t("agent.message.streaming")}</span>
                 ) : null}
               </div>
               <div className="agent-message-content">
@@ -118,14 +138,22 @@ export function AgentMessageList({
               ) : null}
               {message.citations && message.citations.length > 0 ? (
                 <div className="citation-block">
-                  <span className="citation-heading">引用来源</span>
-                  <ol className="citation-list" aria-label="回答引用">
+                  <span className="citation-heading">
+                    {t("agent.citations.heading")}
+                  </span>
+                  <ol
+                    className="citation-list"
+                    aria-label={t("agent.citations.listAriaLabel")}
+                  >
                     {message.citations.map((citation) => (
                       <li key={`${citation.itemId}-${citation.chunkId}`}>
                         <button
                           type="button"
                           className="citation-card"
-                          aria-label={`打开引用 ${citation.index}：${citation.title}`}
+                          aria-label={t("agent.citations.openAriaLabel", {
+                            index: citation.index,
+                            title: citation.title,
+                          })}
                           onClick={() => onOpenCitation(citation.itemId)}
                         >
                           <span className="citation-index" aria-hidden="true">
@@ -156,14 +184,14 @@ export function AgentMessageList({
         <div className="agent-error" role="alert">
           <span className="agent-error-mark" aria-hidden="true">!</span>
           <div>
-            <strong>这次提问没有完成</strong>
+            <strong>{t("agent.error.title")}</strong>
             <p>{failure.message}</p>
             <button
               type="button"
               className="text-button"
               onClick={onRetryFailure}
             >
-              重试上一条问题
+              {t("agent.error.retry")}
             </button>
           </div>
         </div>

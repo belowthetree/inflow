@@ -21,7 +21,7 @@ use inflow_domain::enums::{CloudPolicy, JobStatus, JobType, SecurityLevel};
 use inflow_domain::ids::{DocumentId, ItemId};
 use inflow_domain::models::{Document, Item, JsonMap};
 use inflow_domain::validate::utc_now;
-use inflow_domain::{ErrorCode, IwError};
+use inflow_domain::{AiOutputLanguage, ErrorCode, IwError, Locale};
 use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
 use inflow_pipeline::contracts::{
@@ -4287,5 +4287,125 @@ fn relation_build_change_between_attempts_invalidates_narrative_checkpoint() {
     assert_eq!(
         narratives[0].item_ids,
         sorted_ids(&[alpha.id(), beta.id(), updated_gamma.id()])
+    );
+}
+
+#[test]
+fn narrative_prompt_and_checkpoint_respect_ai_output_language() {
+    let fixture = Fixture::new();
+    let registry = relation_narrative_registry();
+    let settings = settings_for(&registry, 4.0, 12.0, true, true);
+    let cases = [
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::ZhCn,
+            "in the dominant language of the items (if the items are language-neutral, use Simplified Chinese).",
+        ),
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::En,
+            "in the dominant language of the items (if the items are language-neutral, use English).",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::ZhCn,
+            "Write title, purpose, and summary in Simplified Chinese.",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::En,
+            "Write title, purpose, and summary in English.",
+        ),
+        (
+            AiOutputLanguage::ZhCn,
+            Locale::En,
+            "Write title, purpose, and summary in Simplified Chinese.",
+        ),
+        (
+            AiOutputLanguage::En,
+            Locale::ZhCn,
+            "Write title, purpose, and summary in English.",
+        ),
+    ];
+
+    for (index, (policy, ui_locale, expected_fragment)) in cases.into_iter().enumerate() {
+        let item = item_with_cloud(
+            &format!("Item-{index}"),
+            Some(&format!("cat-{index}")),
+            &[],
+            CloudPolicy::CloudAllowed,
+        );
+        fixture.insert(&item);
+        fixture.add_document(&item, 1, "Architecture notes");
+        let job = fixture.claim(item.id());
+
+        let reply = reply_with(vec![proposal(
+            &format!("arch_{index}"),
+            "Architecture",
+            "Design",
+            "Notes",
+            &[item.id()],
+        )]);
+        let fake = Arc::new(FakeProvider::replying(&reply));
+        let outcome = make_runner(&fixture, &registry, &settings, shared(&fake), true)
+            .with_language(policy, ui_locale)
+            .execute(&job)
+            .expect("narrative stage runs");
+        assert_eq!(outcome, PipelineOutcome::Completed);
+
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        let system = calls[0].messages[0]
+            .get("content")
+            .and_then(Value::as_str)
+            .expect("system");
+        assert!(
+            system.contains(expected_fragment),
+            "policy={policy:?}, ui_locale={ui_locale:?}, system={system}"
+        );
+        assert!(system.contains("Keep purpose_key in lowercase ASCII snake_case"));
+    }
+
+    let cp_item = item_with_cloud(
+        "CheckpointTarget",
+        Some("cp_cat"),
+        &[],
+        CloudPolicy::CloudAllowed,
+    );
+    fixture.insert(&cp_item);
+    fixture.add_document(&cp_item, 1, "Checkpoint body");
+    let cp_job = fixture.claim(cp_item.id());
+    let stage = registry.stage("narrative_update").expect("stage");
+    let narrative_setting = settings
+        .stages
+        .iter()
+        .find(|s| s.id == "narrative_update")
+        .expect("setting");
+    let provider: Arc<dyn ChatProvider> = Arc::new(FakeProvider::with_replies(Vec::new()));
+    let mut ctx_a = StageContext::new(
+        fixture.db.as_ref(),
+        &cp_job,
+        "",
+        1,
+        narrative_setting,
+        Some(Arc::clone(&provider)),
+        true,
+    );
+    ctx_a.ai_output_language = AiOutputLanguage::FollowUi;
+    ctx_a.ui_locale = Locale::ZhCn;
+    let mut ctx_b = StageContext::new(
+        fixture.db.as_ref(),
+        &cp_job,
+        "",
+        1,
+        narrative_setting,
+        Some(provider),
+        true,
+    );
+    ctx_b.ai_output_language = AiOutputLanguage::FollowUi;
+    ctx_b.ui_locale = Locale::En;
+    assert_ne!(
+        stage.checkpoint_policy(&ctx_a),
+        stage.checkpoint_policy(&ctx_b)
     );
 }

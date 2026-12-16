@@ -50,8 +50,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use inflow_domain::models::JsonMap;
-use inflow_domain::{ErrorCode, IwError, Result};
-use inflow_rag::{ChatProvider, NO_ANSWER_TEXT};
+use inflow_domain::{effective_ai_locale, AiOutputLanguage, ErrorCode, IwError, Locale, Result};
+use inflow_rag::{no_answer_text, ChatProvider};
 use serde_json::{json, Value};
 
 use crate::audit::{AgentAuditStore, AuditRecord, DEFAULT_AUDIT_LIMIT};
@@ -101,6 +101,10 @@ pub struct AgentServiceOptions<'a> {
     /// `None` (the default) keeps `DEFAULT_SYSTEM_PROMPT` verbatim. The
     /// deterministic path ignores it.
     pub system_prompt: Option<String>,
+    /// Library-scoped AI output language preference.
+    pub ai_output_language: AiOutputLanguage,
+    /// Active desktop/CLI interface locale used as fallback or for `FollowUi`.
+    pub ui_locale: Locale,
 }
 
 impl<'a> AgentServiceOptions<'a> {
@@ -121,6 +125,8 @@ impl Default for AgentServiceOptions<'_> {
             cancel: None,
             history: Vec::new(),
             system_prompt: None,
+            ai_output_language: AiOutputLanguage::default(),
+            ui_locale: Locale::default(),
         }
     }
 }
@@ -277,6 +283,8 @@ impl AgentService {
             cancel,
             history,
             system_prompt,
+            ai_output_language,
+            ui_locale,
             ..
         } = options;
         let confirmed = normalize_confirmed_tools(&confirmed_tools)?;
@@ -291,6 +299,8 @@ impl AgentService {
                     &confirmed,
                     history,
                     system_prompt.as_deref(),
+                    ai_output_language,
+                    ui_locale,
                     on_event,
                     cancel,
                 )
@@ -303,6 +313,8 @@ impl AgentService {
                         &confirmed,
                         history,
                         system_prompt.as_deref(),
+                        ai_output_language,
+                        ui_locale,
                         on_event,
                         cancel,
                     )
@@ -312,14 +324,23 @@ impl AgentService {
                         &session_id,
                         limit,
                         &confirmed,
+                        ai_output_language,
+                        ui_locale,
                         on_event,
                         cancel,
                     )
                 }
             }
-            AgentMode::Deterministic => {
-                self.run_deterministic(&question, &session_id, limit, &confirmed, on_event, cancel)
-            }
+            AgentMode::Deterministic => self.run_deterministic(
+                &question,
+                &session_id,
+                limit,
+                &confirmed,
+                ai_output_language,
+                ui_locale,
+                on_event,
+                cancel,
+            ),
         }
     }
 
@@ -350,6 +371,7 @@ impl AgentService {
     // LLM path
     // ------------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     fn run_llm<'a>(
         &self,
         question: &str,
@@ -357,6 +379,8 @@ impl AgentService {
         confirmed_tools: &BTreeSet<String>,
         history: Vec<JsonMap>,
         system_prompt: Option<&str>,
+        ai_output_language: AiOutputLanguage,
+        ui_locale: Locale,
         on_event: Option<&'a mut dyn FnMut(&AgentEvent)>,
         cancel: Option<&'a dyn Fn() -> bool>,
     ) -> Result<Value> {
@@ -385,6 +409,8 @@ impl AgentService {
                 on_event: Some(&mut forward),
                 cancel,
                 history: &history,
+                ai_output_language,
+                ui_locale,
                 ..AgentRunOptions::default()
             },
         )?;
@@ -403,12 +429,15 @@ impl AgentService {
     // Deterministic path
     // ------------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     fn run_deterministic(
         &self,
         question: &str,
         session_id: &str,
         limit: u32,
         confirmed_tools: &BTreeSet<String>,
+        ai_output_language: AiOutputLanguage,
+        ui_locale: Locale,
         on_event: Option<&mut dyn FnMut(&AgentEvent)>,
         cancel: Option<&dyn Fn() -> bool>,
     ) -> Result<Value> {
@@ -439,10 +468,12 @@ impl AgentService {
             .and_then(Value::as_u64)
             .unwrap_or(0);
         if count == 0 {
-            emit(&mut on_event, &AgentEvent::text(NO_ANSWER_TEXT));
+            let no_answer =
+                no_answer_text(effective_ai_locale(question, ai_output_language, ui_locale));
+            emit(&mut on_event, &AgentEvent::text(no_answer));
             return Ok(deterministic_payload(
                 "no_answer",
-                Value::String(NO_ANSWER_TEXT.to_owned()),
+                Value::String(no_answer.to_owned()),
                 Vec::new(),
                 DETERMINISTIC_STEPS,
                 &trace,

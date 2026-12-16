@@ -6,6 +6,7 @@ import type {
   ItemReanalyzeMap,
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
+import { useI18n } from "../../i18n";
 import { PresentationHost } from "../agent-presentation/PresentationHost";
 import { ErrorNotice } from "../ErrorNotice";
 import { SafeMarkdown } from "../presenters/SafeMarkdown";
@@ -46,6 +47,7 @@ export function AgentRecommendSection({
   onReanalyze,
   reanalyzeStates,
 }: AgentRecommendSectionProps) {
+  const { t, tPlural } = useI18n();
   const [followUpDraft, setFollowUpDraft] = useState("");
   const [stepsExpanded, setStepsExpanded] = useState(false);
 
@@ -79,7 +81,7 @@ export function AgentRecommendSection({
   return (
     <section
       className="agent-recommend-card"
-      aria-label="Agent 深度推荐"
+      aria-label={t("search.agent.aria")}
       data-testid="agent-recommend-section"
     >
       <header className="agent-recommend-header">
@@ -88,17 +90,23 @@ export function AgentRecommendSection({
             ✦
           </span>
           <div>
-            <h2>Agent 深度推荐与视图编排</h2>
+            <h2>{t("search.agent.title")}</h2>
             <p className="agent-recommend-sub">
               {agent.pending
-                ? latestAgentMessage?.activity || "正在结合本地检索结果思考与拓展推荐…"
+                ? latestAgentMessage?.activity || t("search.agent.sub.thinking")
                 : restoringHistory
-                  ? "正在恢复历史推荐会话…"
+                  ? t("search.agent.sub.restoring")
                   : latestAgentMessage?.status === "max_steps"
-                    ? `检索步数已达上限（${latestAgentMessage.steps ?? toolSteps.length} 步）`
+                    ? tPlural(
+                        "search.agent.sub.maxSteps",
+                        latestAgentMessage.steps ?? toolSteps.length,
+                      )
                     : latestAgentMessage?.steps
-                      ? `已完成推理（${latestAgentMessage.steps} 步）· 所有推荐条目均经本地库核验`
-                      : "基于本地信息库结合上下文拓展推荐"}
+                      ? tPlural(
+                          "search.agent.sub.done",
+                          latestAgentMessage.steps,
+                        )
+                      : t("search.agent.sub.idle")}
             </p>
           </div>
         </div>
@@ -110,7 +118,7 @@ export function AgentRecommendSection({
               className="ghost-button compact-btn"
               onClick={() => agent.stop(true)}
             >
-              停止生成
+              {t("search.agent.stop")}
             </button>
           ) : null}
         </div>
@@ -131,8 +139,12 @@ export function AgentRecommendSection({
             onClick={() => setStepsExpanded((open) => !open)}
           >
             <span>
-              {agent.pending ? "思考过程（进行中）" : "思考轨迹"} ·{" "}
-              {toolSteps.length} 步
+              {t(
+                agent.pending
+                  ? "search.agent.stepsThinking"
+                  : "search.agent.stepsTrace",
+              )}{" "}
+              · {tPlural("search.agent.stepCount", toolSteps.length)}
             </span>
             <span aria-hidden="true">{stepsExpanded ? "▴" : "▾"}</span>
           </button>
@@ -161,7 +173,9 @@ export function AgentRecommendSection({
           if (message.role === "user") {
             return (
               <div key={message.id} className="agent-followup-bubble">
-                <span className="followup-badge">追问</span>
+                <span className="followup-badge">
+                  {t("search.agent.followUpBadge")}
+                </span>
                 <span>{message.content}</span>
               </div>
             );
@@ -181,7 +195,7 @@ export function AgentRecommendSection({
                 />
               ) : message.streaming ? (
                 <p className="agent-streaming-placeholder" role="status">
-                  {message.activity || "正在思考并检索关联条目…"}
+                  {message.activity || t("search.agent.streamingPlaceholder")}
                 </p>
               ) : null}
 
@@ -200,8 +214,13 @@ export function AgentRecommendSection({
               ) : null}
 
               {message.citations && message.citations.length > 0 ? (
-                <div className="agent-citations-bar" aria-label="引用来源">
-                  <span className="agent-citations-label">核验依据</span>
+                <div
+                  className="agent-citations-bar"
+                  aria-label={t("search.agent.citationsAria")}
+                >
+                  <span className="agent-citations-label">
+                    {t("search.agent.citationsLabel")}
+                  </span>
                   <div className="agent-citations-chips">
                     {message.citations.map((citation) => (
                       <button
@@ -235,18 +254,18 @@ export function AgentRecommendSection({
 
       <form
         className="agent-followup-form"
-        aria-label="继续追问 Agent"
+        aria-label={t("search.agent.followUpFormAria")}
         onSubmit={handleFollowUpSubmit}
       >
         <div className="agent-followup-row">
           <label className="sr-only" htmlFor="agent-followup-input">
-            继续追问
+            {t("search.agent.followUpLabel")}
           </label>
           <input
             id="agent-followup-input"
             type="text"
             className="agent-followup-input"
-            placeholder="基于以上结果继续追问，例如：对比异同、按时间线整理、用图表展示…"
+            placeholder={t("search.agent.followUpPlaceholder")}
             value={followUpDraft}
             disabled={agent.pending}
             onChange={(event) => setFollowUpDraft(event.target.value)}
@@ -257,7 +276,7 @@ export function AgentRecommendSection({
             className="primary-button compact-btn"
             disabled={!followUpDraft.trim() || agent.pending}
           >
-            追问
+            {t("search.agent.followUpSubmit")}
           </button>
         </div>
 
@@ -268,7 +287,7 @@ export function AgentRecommendSection({
             disabled={agent.pending}
             onChange={(event) => agent.setAllowWrites(event.target.checked)}
           />
-          <span>允许本次写入（单次生效，发送后自动回到只读）</span>
+          <span>{t("search.agent.allowWrites")}</span>
         </label>
       </form>
     </section>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
+import { useI18n } from "../i18n";
 import { isMacOS } from "../lib/platform";
 import { secretErrorText } from "../lib/secretErrors";
 
@@ -21,8 +22,6 @@ export interface ItemQuickActionsProps {
 }
 
 type ActionId = "copy" | "open" | "reveal" | "openUrl" | "copyUrl";
-
-const CLIPBOARD_UNAVAILABLE_TEXT = "无法访问剪贴板，请打开详情后手动复制。";
 
 /** 剪贴板不可用（未授权或 WebView 无剪贴板）：与解密失败区分开，给不同文案。 */
 class ClipboardUnavailableError extends Error {}
@@ -45,6 +44,7 @@ export function ItemQuickActions({
   bridge,
   onClose,
 }: ItemQuickActionsProps) {
+  const { t } = useI18n();
   const [pending, setPending] = useState<ActionId | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +94,7 @@ export function ItemQuickActions({
     const clipboard = navigator.clipboard;
     if (!clipboard || typeof clipboard.writeText !== "function") {
       setStatus(null);
-      setError(CLIPBOARD_UNAVAILABLE_TEXT);
+      setError(t("lib.quickActions.clipboardUnavailable"));
       return;
     }
     void run(
@@ -107,11 +107,11 @@ export function ItemQuickActions({
           // 只报「无法复制」，不把明文拼进错误文案。
           throw new ClipboardUnavailableError();
         }
-        return "已复制密码到剪贴板";
+        return t("lib.quickActions.secretCopied");
       },
       (failure) =>
         failure instanceof ClipboardUnavailableError
-          ? CLIPBOARD_UNAVAILABLE_TEXT
+          ? t("lib.quickActions.clipboardUnavailable")
           : secretErrorText(failure),
     );
   };
@@ -121,11 +121,11 @@ export function ItemQuickActions({
       "open",
       async () => {
         await bridge.openItemWithDefaultApp({ itemId });
-        return isMock
-          ? "开发预览模式：未真正打开本机文件"
-          : "已用系统默认程序打开";
+        return t(
+          isMock ? "lib.quickActions.openMock" : "lib.quickActions.openDone",
+        );
       },
-      (failure) => describeError(failure, "无法打开该文件。"),
+      (failure) => describeError(failure, t("lib.quickActions.openError")),
     );
   };
 
@@ -136,18 +136,26 @@ export function ItemQuickActions({
       async () => {
         await bridge.revealItemInFileManager({ itemId });
         if (macos) {
-          return isMock
-            ? "开发预览模式：未真正打开访达"
-            : "已在访达中显示";
+          return t(
+            isMock
+              ? "lib.quickActions.revealMock.macos"
+              : "lib.quickActions.revealDone.macos",
+          );
         }
-        return isMock
-          ? "开发预览模式：未真正打开资源管理器"
-          : "已在资源管理器中定位";
+        return t(
+          isMock
+            ? "lib.quickActions.revealMock.windows"
+            : "lib.quickActions.revealDone.windows",
+        );
       },
       (failure) =>
         describeError(
           failure,
-          macos ? "无法在访达中显示。" : "无法在资源管理器中定位。",
+          t(
+            macos
+              ? "lib.quickActions.revealError.macos"
+              : "lib.quickActions.revealError.windows",
+          ),
         ),
     );
   };
@@ -157,11 +165,13 @@ export function ItemQuickActions({
       "openUrl",
       async () => {
         await bridge.openItemUrl({ itemId });
-        return isMock
-          ? "开发预览模式：未真正打开网页"
-          : "已在默认浏览器中打开";
+        return t(
+          isMock
+            ? "lib.quickActions.openUrlMock"
+            : "lib.quickActions.openUrlDone",
+        );
       },
-      (failure) => describeError(failure, "无法在默认浏览器中打开该网页。"),
+      (failure) => describeError(failure, t("lib.quickActions.openUrlError")),
     );
   };
 
@@ -170,7 +180,7 @@ export function ItemQuickActions({
     const clipboard = navigator.clipboard;
     if (!clipboard || typeof clipboard.writeText !== "function") {
       setStatus(null);
-      setError("无法访问剪贴板，请打开详情后手动复制。");
+      setError(t("lib.quickActions.clipboardUnavailable"));
       return;
     }
     void run(
@@ -181,12 +191,12 @@ export function ItemQuickActions({
         } catch {
           throw new ClipboardUnavailableError();
         }
-        return "已复制网页链接";
+        return t("lib.quickActions.urlCopied");
       },
       (failure) =>
         failure instanceof ClipboardUnavailableError
-          ? "无法访问剪贴板，请打开详情后手动复制。"
-          : describeError(failure, "复制网页链接失败。"),
+          ? t("lib.quickActions.clipboardUnavailable")
+          : describeError(failure, t("lib.quickActions.urlCopyError")),
     );
   };
 
@@ -222,7 +232,7 @@ export function ItemQuickActions({
       ref={rootRef}
       className="item-quick-actions"
       role="group"
-      aria-label={`${title} 的快捷操作`}
+      aria-label={t("lib.quickActions.aria", { title })}
       data-hit-quick-actions=""
       onKeyDown={handleKeyDown}
     >
@@ -233,7 +243,7 @@ export function ItemQuickActions({
           aria-busy={pending === "copy"}
           onClick={copySecret}
         >
-          {pending === "copy" ? "复制中…" : "复制"}
+          {t(pending === "copy" ? "lib.quickActions.copying" : "lib.copy")}
         </button>
       ) : null}
       {isLocalPath ? (
@@ -244,7 +254,11 @@ export function ItemQuickActions({
             aria-busy={pending === "open"}
             onClick={openItem}
           >
-            {pending === "open" ? "打开中…" : "打开"}
+            {t(
+              pending === "open"
+                ? "lib.quickActions.opening"
+                : "lib.quickActions.open",
+            )}
           </button>
           <button
             type="button"
@@ -252,7 +266,11 @@ export function ItemQuickActions({
             aria-busy={pending === "reveal"}
             onClick={revealItem}
           >
-            {pending === "reveal" ? "定位中…" : "定位"}
+            {t(
+              pending === "reveal"
+                ? "lib.quickActions.revealing"
+                : "lib.quickActions.reveal",
+            )}
           </button>
         </>
       ) : null}
@@ -264,7 +282,11 @@ export function ItemQuickActions({
             aria-busy={pending === "openUrl"}
             onClick={openWebpage}
           >
-            {pending === "openUrl" ? "打开中…" : "打开网页"}
+            {t(
+              pending === "openUrl"
+                ? "lib.quickActions.opening"
+                : "lib.quickActions.openWebpage",
+            )}
           </button>
           <button
             type="button"
@@ -272,7 +294,11 @@ export function ItemQuickActions({
             aria-busy={pending === "copyUrl"}
             onClick={copyWebpageUrl}
           >
-            {pending === "copyUrl" ? "复制中…" : "复制链接"}
+            {t(
+              pending === "copyUrl"
+                ? "lib.quickActions.copying"
+                : "lib.quickActions.copyLink",
+            )}
           </button>
         </>
       ) : null}

@@ -14,6 +14,7 @@ import type {
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
 import type { ResultViewMode } from "../../hooks/useSearchWorkspace";
+import { useI18n } from "../../i18n";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
@@ -164,6 +165,7 @@ export function SearchResultFeed({
   onActiveHitChange,
   onFocusInput,
 }: SearchResultFeedProps) {
+  const { t } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedHitIdRef = useRef<string | null>(null);
@@ -552,10 +554,8 @@ export function SearchResultFeed({
   if (hits.length === 0) {
     return (
       <div className="search-empty-card">
-        <h3>本地索引暂未直接命中「{query}」</h3>
-        <p>
-          可以调整筛选条件，或直接按 Enter 让 Agent 结合上下文语义与关联叙事帮你拓展查找。
-        </p>
+        <h3>{t("presenter.feed.emptyTitle", { query })}</h3>
+        <p>{t("presenter.feed.emptyBody")}</p>
         <div className="search-empty-actions">
           {query.trim() ? (
             <button
@@ -563,7 +563,7 @@ export function SearchResultFeed({
               className="primary-button"
               onClick={onAskAgent}
             >
-              ✦ 交给 Agent 深度推荐
+              {t("presenter.feed.askAgent")}
             </button>
           ) : null}
           {query.trim() && onQuickCaptureQuery ? (
@@ -572,7 +572,7 @@ export function SearchResultFeed({
               className="ghost-button"
               onClick={onQuickCaptureQuery}
             >
-              ＋ 收入这条内容
+              {t("presenter.feed.quickCapture")}
             </button>
           ) : null}
           {hasActiveFilters && onClearFilters ? (
@@ -581,7 +581,7 @@ export function SearchResultFeed({
               className="ghost-button"
               onClick={onClearFilters}
             >
-              清空筛选条件
+              {t("presenter.feed.clearFilters")}
             </button>
           ) : null}
         </div>
@@ -599,7 +599,9 @@ export function SearchResultFeed({
     >
       {degraded ? (
         <p className="search-degraded-banner" role="status">
-          向量检索通道已降级{degradedReason ? `（${degradedReason}）` : ""}，当前展示本地全文检索结果。
+          {degradedReason
+            ? t("presenter.feed.degradedWithReason", { reason: degradedReason })
+            : t("presenter.feed.degraded")}
         </p>
       ) : null}
 
@@ -610,10 +612,19 @@ export function SearchResultFeed({
       ) : null}
 
       {showAutoMediaStrip ? (
-        <section className="auto-media-strip" aria-label="视觉媒体聚类">
+        <section
+          className="auto-media-strip"
+          aria-label={t("presenter.feed.mediaStripAria")}
+        >
           <div className="auto-media-strip-header">
             <strong>
-              {hasModelVisuals ? "视觉预览" : "相关图片"}（{visualHits.length}）
+              {hasModelVisuals
+                ? t("presenter.feed.mediaStrip.visualPreviews", {
+                    count: visualHits.length,
+                  })
+                : t("presenter.feed.mediaStrip.relatedImages", {
+                    count: visualHits.length,
+                  })}
             </strong>
           </div>
           <div className="auto-media-strip-row">

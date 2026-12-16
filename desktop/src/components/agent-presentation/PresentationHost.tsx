@@ -4,6 +4,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
+import { useI18n } from "../../i18n";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
@@ -25,6 +26,9 @@ import {
   PresenterIcon,
   resolvePresenterKind,
 } from "../presenters/formatRegistry";
+
+type TranslateFn = ReturnType<typeof useI18n>["t"];
+type TranslatePluralFn = ReturnType<typeof useI18n>["tPlural"];
 
 export type PresentationSurface = "main" | "quick-search";
 export type ResolvedSectionMode =
@@ -221,6 +225,7 @@ function RelationGraph({
   itemsById: Record<string, VerifiedItemSummary>;
   onOpenItem: (itemId: string) => void;
 }) {
+  const { t } = useI18n();
   const nodeIds: string[] = [];
   const seen = new Set<string>();
   for (const rel of relations) {
@@ -260,7 +265,7 @@ function RelationGraph({
         className="pres-relation-svg"
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={title ?? "条目关联图谱"}
+        aria-label={title ?? t("agent.presentation.relationGraphAriaLabel")}
       >
         {relations.map((rel, idx) => {
           const from = positions.get(rel.fromItemId);
@@ -337,6 +342,7 @@ function FolderChildrenStrip({
   folderEntriesById: Record<string, VerifiedFolderEntry>;
   onOpenItem: (itemId: string) => void;
 }) {
+  const { t } = useI18n();
   const entries = entryIds
     .map((id) => folderEntriesById[id])
     .filter((entry): entry is VerifiedFolderEntry => Boolean(entry));
@@ -344,7 +350,10 @@ function FolderChildrenStrip({
     return null;
   }
   return (
-    <div className="pres-folder-children" aria-label="文件夹重点子项">
+    <div
+      className="pres-folder-children"
+      aria-label={t("agent.presentation.folderChildrenAriaLabel")}
+    >
       {entries.map((entry) => (
         <button
           key={entry.entryId}
@@ -367,6 +376,8 @@ function renderItemCard(
   compact: boolean,
   props: {
     runtime: BridgeRuntime;
+    t: TranslateFn;
+    tPlural: TranslatePluralFn;
     onOpenItem: (itemId: string) => void;
     onOpenUrl?: (itemId: string) => void;
     triggerReanalyze?: (itemId: string) => void;
@@ -424,13 +435,22 @@ function renderItemCard(
           ) : null}
           {resolved.hasSecret ? (
             <p className="pres-card-secret">
-              加密密码条目 · 点击打开详情按需本地解密
+              {props.t("agent.presentation.secretHint")}
             </p>
           ) : primaryHighlight ? (
             <p className="pres-card-highlight">{primaryHighlight}</p>
           ) : folder ? (
             <p className="pres-folder-meta">
-              {folder.totalFiles} 个文件 · {folder.totalDirs} 个子目录
+              {props.t("agent.presentation.folderMeta", {
+                files: props.tPlural(
+                  "agent.presentation.fileCount",
+                  folder.totalFiles,
+                ),
+                dirs: props.tPlural(
+                  "agent.presentation.dirCount",
+                  folder.totalDirs,
+                ),
+              })}
               {folder.totalBytes > 0
                 ? ` · ${formatCompactBytes(folder.totalBytes)}`
                 : ""}
@@ -483,10 +503,12 @@ function renderItemCard(
               <button
                 type="button"
                 className="hit-jump-btn pres-jump-btn"
-                aria-label={`打开原网页：${resolved.title}`}
+                aria-label={props.t("agent.presentation.openWebpageAriaLabel", {
+                  title: resolved.title,
+                })}
                 onClick={() => props.onOpenUrl?.(entry.itemId)}
               >
-                打开网页 ↗
+                {props.t("agent.presentation.openWebpage")}
               </button>
             ) : (
               <a
@@ -494,9 +516,11 @@ function renderItemCard(
                 target="_blank"
                 rel="noopener noreferrer"
                 className="hit-jump-btn pres-jump-btn"
-                aria-label={`打开原网页：${resolved.title}`}
+                aria-label={props.t("agent.presentation.openWebpageAriaLabel", {
+                  title: resolved.title,
+                })}
               >
-                打开网页 ↗
+                {props.t("agent.presentation.openWebpage")}
               </a>
             )
           ) : null}
@@ -522,6 +546,8 @@ function renderSection(
   surface: PresentationSurface,
   props: {
     runtime: BridgeRuntime;
+    t: TranslateFn;
+    tPlural: TranslatePluralFn;
     onOpenItem: (itemId: string) => void;
     onOpenUrl?: (itemId: string) => void;
     onRunFollowup: (query: string) => void;
@@ -709,7 +735,7 @@ function renderSection(
             <table className="md-table">
               <thead>
                 <tr>
-                  <th>对比对象</th>
+                  <th>{props.t("agent.presentation.compareSubject")}</th>
                   {section.compareFields.map((col, cIdx) => (
                     <th key={cIdx}>{col}</th>
                   ))}
@@ -768,7 +794,8 @@ function renderSection(
                         className="pres-item-pill"
                         onClick={() => props.onOpenItem(event.itemId!)}
                       >
-                        {presentation.itemsById[event.itemId]?.title ?? "查看条目"}
+                        {presentation.itemsById[event.itemId]?.title ??
+                          props.t("agent.presentation.viewItem")}
                       </button>
                     </div>
                   ) : null}
@@ -826,6 +853,7 @@ export function PresentationHost({
   onReanalyze,
   reanalyzeStates,
 }: PresentationHostProps) {
+  const { t, tPlural } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const presentation: AgentPresentation | null = parseAgentPresentation(raw);
   if (!presentation) {
@@ -849,6 +877,8 @@ export function PresentationHost({
         {presentation.sections.map((section) =>
           renderSection(section, presentation, surface, {
             runtime,
+            t,
+            tPlural,
             onOpenItem,
             onOpenUrl,
             onRunFollowup,
@@ -859,7 +889,9 @@ export function PresentationHost({
 
         {presentation.followups.length > 0 ? (
           <section className="pres-block pres-followups">
-            <h4 className="pres-block-heading">继续探索</h4>
+            <h4 className="pres-block-heading">
+              {t("agent.presentation.followupsHeading")}
+            </h4>
             <div className="pres-followup-row">
               {presentation.followups.map((item, qIdx) => (
                 <button

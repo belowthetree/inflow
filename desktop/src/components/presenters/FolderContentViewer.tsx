@@ -16,11 +16,17 @@ import {
 } from "../../bridge/types";
 import { useRequestGuard } from "../../hooks/useAsyncResource";
 import {
+  dynamicLabelMap,
+  formatNumberForLocale,
+  t as translate,
+  useI18n,
+} from "../../i18n";
+import {
   buildFolderEntryPreviewUrl,
   formatAssetSize,
 } from "../../lib/assetUrl";
 import { formatDateTime, formatShortDate } from "../../lib/format";
-import { fileManagerLabel } from "../../lib/platform";
+import { fileManagerLabel, isMacOS } from "../../lib/platform";
 import { ErrorNotice } from "../ErrorNotice";
 import { FolderCompositionBar, folderFamilyTone } from "./formatRegistry";
 
@@ -39,40 +45,46 @@ const MAX_POLL_TICKS = 24;
 
 const HEALTH_META: Record<
   FolderHealth,
-  { label: string; dotClass: string }
+  {
+    labelKey:
+      | "presenter.folder.health.ok"
+      | "presenter.folder.health.stale"
+      | "presenter.folder.health.missing";
+    dotClass: string;
+  }
 > = {
-  ok: { label: "路径有效", dotClass: "is-ok" },
-  stale_hint: { label: "目录可能已更新", dotClass: "is-stale" },
-  missing: { label: "原路径已失效", dotClass: "is-missing" },
+  ok: { labelKey: "presenter.folder.health.ok", dotClass: "is-ok" },
+  stale_hint: { labelKey: "presenter.folder.health.stale", dotClass: "is-stale" },
+  missing: { labelKey: "presenter.folder.health.missing", dotClass: "is-missing" },
 };
 
-const SAMPLE_STATUS_LABELS: Record<string, string> = {
-  sampled: "已抽样",
-  skipped_secret: "已跳过（敏感）",
-  skipped_binary: "已跳过（二进制）",
-  skipped_size: "已跳过（过大）",
-  parse_failed: "抽样失败",
-  not_sampled: "未抽样",
-};
+const SAMPLE_STATUS_LABELS: Record<string, string> = dynamicLabelMap({
+  sampled: "presenter.folder.sample.sampled",
+  skipped_secret: "presenter.folder.sample.skippedSecret",
+  skipped_binary: "presenter.folder.sample.skippedBinary",
+  skipped_size: "presenter.folder.sample.skippedSize",
+  parse_failed: "presenter.folder.sample.parseFailed",
+  not_sampled: "presenter.folder.sample.notSampled",
+});
 
 const FAMILY_FILTER_OPTIONS = [
-  { id: "", label: "全部类型" },
-  { id: "code", label: "代码" },
-  { id: "doc", label: "文档" },
-  { id: "pdf", label: "PDF" },
-  { id: "data", label: "数据" },
-  { id: "image", label: "图片" },
-  { id: "media", label: "音视频" },
-  { id: "model3d", label: "3D 模型" },
-  { id: "archive", label: "压缩包" },
-  { id: "other", label: "其他" },
+  { id: "", labelKey: "presenter.folder.filter.allTypes" },
+  { id: "code", labelKey: "folderFamily.code" },
+  { id: "doc", labelKey: "folderFamily.doc" },
+  { id: "pdf", labelKey: "folderFamily.pdf" },
+  { id: "data", labelKey: "folderFamily.data" },
+  { id: "image", labelKey: "folderFamily.image" },
+  { id: "media", labelKey: "folderFamily.media" },
+  { id: "model3d", labelKey: "folderFamily.model3d" },
+  { id: "archive", labelKey: "folderFamily.archive" },
+  { id: "other", labelKey: "folderFamily.other" },
 ] as const;
 
 const SORT_OPTIONS = [
-  { id: "name", label: "按名称" },
-  { id: "size", label: "按大小" },
-  { id: "mtime", label: "按修改时间" },
-  { id: "importance", label: "按重要度" },
+  { id: "name", labelKey: "presenter.folder.sort.name" },
+  { id: "size", labelKey: "presenter.folder.sort.size" },
+  { id: "mtime", labelKey: "presenter.folder.sort.mtime" },
+  { id: "importance", labelKey: "presenter.folder.sort.importance" },
 ] as const;
 
 interface LightboxTarget {
@@ -102,6 +114,7 @@ export function FolderContentViewer({
   onItemUpdated,
   onJobsMutated,
 }: FolderContentViewerProps) {
+  const { t, tPlural, locale } = useI18n();
   const snapshotGuard = useRequestGuard();
   const flatGuard = useRequestGuard();
 
@@ -221,7 +234,9 @@ export function FolderContentViewer({
       } catch (err) {
         if (!snapshotGuard.isCurrent(reqId)) return null;
         if (!silent) {
-          setSnapshotError(describeError(err, "无法读取文件夹分析快照。"));
+          setSnapshotError(
+            describeError(err, translate("presenter.folder.error.snapshot")),
+          );
           setSnapshotState("error");
         }
         return null;
@@ -312,7 +327,7 @@ export function FolderContentViewer({
           };
         });
       } catch (err) {
-        setTreeError(describeError(err, "无法读取目录条目。"));
+        setTreeError(describeError(err, translate("presenter.folder.error.entries")));
       } finally {
         setLoadingParents((prev) => ({ ...prev, [parentPath]: false }));
       }
@@ -359,7 +374,9 @@ export function FolderContentViewer({
         });
       } catch (err) {
         if (!flatGuard.isCurrent(reqId)) return;
-        setTreeError(describeError(err, "无法检索目录条目。"));
+        setTreeError(
+          describeError(err, translate("presenter.folder.error.searchEntries")),
+        );
       } finally {
         if (flatGuard.isCurrent(reqId)) {
           setFlatLoading(false);
@@ -432,7 +449,7 @@ export function FolderContentViewer({
         ...(relativePath ? { relativePath } : {}),
       });
     } catch (err) {
-      setActionError(describeError(err, "无法打开本机位置。"));
+      setActionError(describeError(err, t("presenter.folder.error.openLocation")));
     } finally {
       setOpeningPath(false);
     }
@@ -461,12 +478,12 @@ export function FolderContentViewer({
     setActionStatus(null);
     try {
       await bridge.rescanFolder(item.id);
-      setActionStatus("已加入后台扫描队列，正在校验目录变更…");
+      setActionStatus(t("presenter.folder.status.rescanQueued"));
       setAwaitingScan(true);
       pollTicksRef.current = 0;
       onJobsMutated?.();
     } catch (err) {
-      setActionError(describeError(err, "触发重新扫描失败。"));
+      setActionError(describeError(err, t("presenter.folder.error.rescan")));
     } finally {
       setRescanning(false);
     }
@@ -483,7 +500,7 @@ export function FolderContentViewer({
         return;
       }
       await bridge.relocateFolder({ itemId: item.id, path: picked });
-      setActionStatus("已更新目录路径，正在后台重新校验…");
+      setActionStatus(t("presenter.folder.status.relocated"));
       setAwaitingScan(true);
       pollTicksRef.current = 0;
       setTreePages({});
@@ -495,7 +512,7 @@ export function FolderContentViewer({
       }
       onJobsMutated?.();
     } catch (err) {
-      setActionError(describeError(err, "重新定位文件夹失败。"));
+      setActionError(describeError(err, t("presenter.folder.error.relocate")));
     } finally {
       setRelocating(false);
     }
@@ -515,12 +532,14 @@ export function FolderContentViewer({
       setPromotedLinks((prev) => ({ ...prev, [relativePath]: linkedId }));
       setActionStatus(
         result.alreadyPromoted
-          ? `「${result.item.title}」此前已单独收入信息库。`
-          : `已将「${result.item.title}」单独收入信息库并建立关联。`,
+          ? t("presenter.folder.status.alreadyPromoted", {
+              title: result.item.title,
+            })
+          : t("presenter.folder.status.promoted", { title: result.item.title }),
       );
       onJobsMutated?.();
     } catch (err) {
-      setActionError(describeError(err, "单独收入该文件失败。"));
+      setActionError(describeError(err, t("presenter.folder.error.promote")));
     } finally {
       setPromotingPath(null);
     }
@@ -557,7 +576,7 @@ export function FolderContentViewer({
     return (
       <section
         className="format-viewer folder-viewer"
-        aria-label="文件夹分析视图"
+        aria-label={t("presenter.folder.viewAria")}
         role="status"
       >
         <div className="folder-skeleton-lines">
@@ -571,10 +590,13 @@ export function FolderContentViewer({
 
   if (snapshotState === "error" && !snapshot) {
     return (
-      <section className="format-viewer folder-viewer" aria-label="文件夹分析视图">
+      <section
+        className="format-viewer folder-viewer"
+        aria-label={t("presenter.folder.viewAria")}
+      >
         <ErrorNotice
           compact
-          message={snapshotError ?? "无法读取文件夹分析信息。"}
+          message={snapshotError ?? t("presenter.folder.error.analysis")}
           onRetry={() => void loadSnapshot(false)}
         />
       </section>
@@ -588,7 +610,7 @@ export function FolderContentViewer({
   const healthMeta = HEALTH_META[snapshot.health] ?? HEALTH_META.ok;
   const folderKindLabel = snapshot.folderKind
     ? (FOLDER_KIND_LABELS[snapshot.folderKind] ?? snapshot.folderKind)
-    : "待识别";
+    : t("presenter.folder.kindPending");
   const hasAnalysis = Boolean(snapshot.analysis);
   const diffTotal = snapshot.diff
     ? snapshot.diff.addedCount +
@@ -614,7 +636,13 @@ export function FolderContentViewer({
         <div className="folder-inspector-meta">
           <code className="folder-inspector-relpath">{entry.relativePath}</code>
           <span>{formatAssetSize(entry.sizeBytes)}</span>
-          {entry.mtime ? <span>修改于 {formatDateTime(entry.mtime)}</span> : null}
+          {entry.mtime ? (
+            <span>
+              {t("presenter.folder.modifiedAt", {
+                time: formatDateTime(entry.mtime),
+              })}
+            </span>
+          ) : null}
           <span
             className={`folder-sample-pill is-${entry.sampleStatus}`}
           >
@@ -641,7 +669,7 @@ export function FolderContentViewer({
               className="folder-inspector-thumb"
               loading="lazy"
             />
-            <span>点击放大预览</span>
+            <span>{t("presenter.folder.clickToZoom")}</span>
           </button>
         ) : null}
 
@@ -656,7 +684,13 @@ export function FolderContentViewer({
             disabled={snapshot.health === "missing" || openingPath}
             onClick={() => void handleOpenLocation(entry.relativePath)}
           >
-            在{fileManagerLabel()}中{fileManagerLabel() === "访达" ? "显示" : "定位"}
+            {isMacOS()
+              ? t("presenter.folder.revealInFileManager", {
+                  fileManager: fileManagerLabel(),
+                })
+              : t("presenter.folder.locateInFileManager", {
+                  fileManager: fileManagerLabel(),
+                })}
           </button>
 
           {linkedId ? (
@@ -665,11 +699,11 @@ export function FolderContentViewer({
               className="primary-button compact-btn"
               onClick={() => onOpenItem?.(linkedId)}
             >
-              已入库 · 查看条目 ↗
+              {t("presenter.folder.savedViewItem")}
             </button>
           ) : isSecretSkipped ? (
             <span className="folder-secret-blocked-note">
-              敏感文件已本地隔离，不支持单条收入
+              {t("presenter.folder.secretBlockedNote")}
             </span>
           ) : (
             <button
@@ -678,7 +712,9 @@ export function FolderContentViewer({
               disabled={snapshot.health === "missing" || promoting}
               onClick={() => void handlePromoteFile(entry.relativePath)}
             >
-              {promoting ? "收入中…" : "单独收入信息库"}
+              {promoting
+                ? t("presenter.folder.saving")
+                : t("presenter.folder.promoteFull")}
             </button>
           )}
         </div>
@@ -695,19 +731,19 @@ export function FolderContentViewer({
           className="folder-tree-status"
           style={{ paddingLeft: `${depth * 16 + 10}px` }}
         >
-          正在加载目录…
+          {t("presenter.folder.tree.loading")}
         </div>
       );
     }
     if (!page || page.entries.length === 0) {
       return depth === 0 ? (
-        <p className="folder-tree-empty">暂无已索引条目。</p>
+        <p className="folder-tree-empty">{t("presenter.folder.tree.emptyRoot")}</p>
       ) : (
         <div
           className="folder-tree-status"
           style={{ paddingLeft: `${depth * 16 + 10}px` }}
         >
-          （空目录或未索引）
+          {t("presenter.folder.tree.emptyDir")}
         </div>
       );
     }
@@ -754,7 +790,7 @@ export function FolderContentViewer({
                 <span className="folder-tree-badges">
                   {isDir ? (
                     <span className="folder-tree-count">
-                      {entry.childCount} 项
+                      {tPlural("presenter.common.entryCount", entry.childCount)}
                     </span>
                   ) : (
                     <>
@@ -764,13 +800,17 @@ export function FolderContentViewer({
                         aria-hidden="true"
                       />
                       {entry.sampleStatus === "sampled" ? (
-                        <span className="folder-entry-tag">已抽样</span>
+                        <span className="folder-entry-tag">
+                          {t("presenter.folder.sample.sampled")}
+                        </span>
                       ) : entry.sampleStatus === "skipped_secret" ? (
-                        <span className="folder-entry-tag is-secret">敏感</span>
+                        <span className="folder-entry-tag is-secret">
+                          {t("presenter.folder.badge.sensitive")}
+                        </span>
                       ) : null}
                       {linkedId ? (
                         <span className="folder-entry-tag is-linked">
-                          已入库
+                          {t("presenter.folder.badge.saved")}
                         </span>
                       ) : null}
                     </>
@@ -801,8 +841,11 @@ export function FolderContentViewer({
               onClick={() => void loadTreeChildren(parentPath, true)}
             >
               {loading
-                ? "加载中…"
-                : `加载更多（已显示 ${page.entries.length} / ${page.total}）`}
+                ? t("presenter.action.loading")
+                : t("presenter.folder.tree.loadMore", {
+                    shown: page.entries.length,
+                    total: page.total,
+                  })}
             </button>
           </li>
         ) : null}
@@ -813,7 +856,7 @@ export function FolderContentViewer({
   return (
     <section
       className="format-viewer folder-viewer"
-      aria-label="文件夹分析与目录浏览"
+      aria-label={t("presenter.folder.mainAria")}
       data-testid="folder-content-viewer"
     >
       {/* 1. 路径与实时健康状态条 */}
@@ -824,12 +867,14 @@ export function FolderContentViewer({
               className={`folder-status-dot ${healthMeta.dotClass}`}
               aria-hidden="true"
             />
-            <span>{healthMeta.label}</span>
+            <span>{t(healthMeta.labelKey)}</span>
           </span>
-          <span className="folder-save-mode-tag">原址引用</span>
+          <span className="folder-save-mode-tag">{t("saveMode.reference")}</span>
           {snapshot.scannedAt ? (
             <span className="folder-scanned-at">
-              扫描于 {formatDateTime(snapshot.scannedAt)}
+              {t("presenter.folder.scannedAt", {
+                time: formatDateTime(snapshot.scannedAt),
+              })}
             </span>
           ) : null}
         </div>
@@ -845,7 +890,7 @@ export function FolderContentViewer({
             disabled={snapshot.health === "missing" || openingPath}
             onClick={() => void handleOpenLocation()}
           >
-            打开目录
+            {t("presenter.folder.openFolder")}
           </button>
           <button
             type="button"
@@ -853,10 +898,10 @@ export function FolderContentViewer({
             onClick={() => void handleCopyPath()}
           >
             {copyState === "copied"
-              ? "已复制路径"
+              ? t("presenter.folder.pathCopied")
               : copyState === "unavailable"
-                ? "无法复制"
-                : "复制路径"}
+                ? t("presenter.folder.copyUnavailable")
+                : t("presenter.folder.copyPath")}
           </button>
           <button
             type="button"
@@ -864,7 +909,9 @@ export function FolderContentViewer({
             disabled={rescanning || snapshot.health === "missing"}
             onClick={() => void handleRescan()}
           >
-            {rescanning ? "提交中…" : "重新扫描"}
+            {rescanning
+              ? t("presenter.folder.submitting")
+              : t("presenter.folder.rescan")}
           </button>
           {snapshot.health === "missing" && runtime === "tauri" ? (
             <button
@@ -873,17 +920,17 @@ export function FolderContentViewer({
               disabled={relocating}
               onClick={() => void handleRelocate()}
             >
-              {relocating ? "重定位中…" : "重新定位路径"}
+              {relocating
+                ? t("presenter.folder.relocating")
+                : t("presenter.folder.relocatePath")}
             </button>
           ) : null}
         </div>
 
         {snapshot.health === "missing" ? (
           <div className="folder-missing-banner" role="alert">
-            <strong>本机路径已移动或不存在</strong>
-            <p>
-              已保存的分析报告与目录索引仍可检索和浏览；若目录已改名或迁移，点击上方「重新定位路径」即可重新绑定并保留全部关联与叙事。
-            </p>
+            <strong>{t("presenter.folder.missingTitle")}</strong>
+            <p>{t("presenter.folder.missingBody")}</p>
           </div>
         ) : null}
 
@@ -901,11 +948,17 @@ export function FolderContentViewer({
 
       {/* 2. 代表性图片缩略图预览带（决策 #3） */}
       {snapshot.previewImages.length > 0 ? (
-        <section className="folder-section" aria-label="代表性图片预览">
+        <section
+          className="folder-section"
+          aria-label={t("presenter.folder.previewsAria")}
+        >
           <div className="folder-section-header">
-            <h3>图片预览</h3>
+            <h3>{t("presenter.viewer.image.preview")}</h3>
             <span className="folder-section-meta">
-              {snapshot.previewImages.length} 张代表图片
+              {tPlural(
+                "presenter.folder.previewCount",
+                snapshot.previewImages.length,
+              )}
             </span>
           </div>
           <div className="folder-preview-strip">
@@ -942,73 +995,104 @@ export function FolderContentViewer({
 
       {/* 3. 未扫描完成时的 4 步渐进轨道 vs 已扫描后的规模指标 + 分析报告 + 目录树 */}
       {!snapshot.hasSnapshot ? (
-        <section className="folder-section" aria-label="目录分析进度">
+        <section
+          className="folder-section"
+          aria-label={t("presenter.folder.progress.aria")}
+        >
           <div className="folder-section-header">
-            <h3>正在后台分析文件夹</h3>
-            <span className="folder-section-meta">分析完成后将自动更新</span>
+            <h3>{t("presenter.folder.progress.title")}</h3>
+            <span className="folder-section-meta">
+              {t("presenter.folder.progress.subtitle")}
+            </span>
           </div>
           <ol className="folder-progress-rail">
             <li className="is-done">
               <span className="folder-step-dot" aria-hidden="true" />
-              <span>1. 保存本机路径</span>
+              <span>{t("presenter.folder.progress.step1")}</span>
             </li>
             <li className="is-active">
               <span className="folder-step-dot" aria-hidden="true" />
-              <span>2. 扫描目录与规模统计</span>
+              <span>{t("presenter.folder.progress.step2")}</span>
             </li>
             <li className="is-pending">
               <span className="folder-step-dot" aria-hidden="true" />
-              <span>3. 抽样关键文件</span>
+              <span>{t("presenter.folder.progress.step3")}</span>
             </li>
             <li className="is-pending">
               <span className="folder-step-dot" aria-hidden="true" />
-              <span>4. 语义解读与关联建立</span>
+              <span>{t("presenter.folder.progress.step4")}</span>
             </li>
           </ol>
         </section>
       ) : (
         <>
           {/* 规模指标 4 列 + 技术栈信号 + 类型构成条 */}
-          <section className="folder-section" aria-label="目录规模与构成">
+          <section
+            className="folder-section"
+            aria-label={t("presenter.folder.metrics.aria")}
+          >
             <div className="folder-metrics-grid">
               <div className="folder-metric-card">
-                <span className="folder-metric-label">文件总数</span>
+                <span className="folder-metric-label">
+                  {t("presenter.folder.metrics.totalFiles")}
+                </span>
                 <strong className="folder-metric-value">
-                  {snapshot.totalFiles.toLocaleString()}
+                  {formatNumberForLocale(snapshot.totalFiles, locale)}
                 </strong>
                 <span className="folder-metric-sub">
-                  已索引 {snapshot.indexedFiles.toLocaleString()}
                   {snapshot.skippedIgnored > 0
-                    ? ` · 忽略 ${snapshot.skippedIgnored}`
-                    : ""}
+                    ? t("presenter.folder.metrics.indexedWithIgnored", {
+                        indexed: formatNumberForLocale(
+                          snapshot.indexedFiles,
+                          locale,
+                        ),
+                        ignored: snapshot.skippedIgnored,
+                      })
+                    : t("presenter.folder.metrics.indexed", {
+                        indexed: formatNumberForLocale(
+                          snapshot.indexedFiles,
+                          locale,
+                        ),
+                      })}
                 </span>
               </div>
               <div className="folder-metric-card">
-                <span className="folder-metric-label">子目录</span>
+                <span className="folder-metric-label">
+                  {t("presenter.folder.metrics.subdirs")}
+                </span>
                 <strong className="folder-metric-value">
-                  {snapshot.totalDirs.toLocaleString()}
+                  {formatNumberForLocale(snapshot.totalDirs, locale)}
                 </strong>
                 <span className="folder-metric-sub">
-                  最深 {snapshot.maxDepthReached} 层
+                  {tPlural(
+                    "presenter.folder.metrics.maxDepth",
+                    snapshot.maxDepthReached,
+                  )}
                 </span>
               </div>
               <div className="folder-metric-card">
-                <span className="folder-metric-label">总体积</span>
+                <span className="folder-metric-label">
+                  {t("presenter.folder.metrics.totalSize")}
+                </span>
                 <strong className="folder-metric-value">
                   {formatAssetSize(snapshot.totalBytes)}
                 </strong>
                 <span className="folder-metric-sub">{folderKindLabel}</span>
               </div>
               <div className="folder-metric-card">
-                <span className="folder-metric-label">最近活跃</span>
+                <span className="folder-metric-label">
+                  {t("presenter.folder.metrics.lastActive")}
+                </span>
                 <strong className="folder-metric-value">
                   {snapshot.latestMtime
                     ? formatShortDate(snapshot.latestMtime)
                     : "—"}
                 </strong>
                 <span className="folder-metric-sub">
-                  近 7 天 {snapshot.recent7dFiles} · 近 30 天{" "}
-                  {snapshot.recent30dFiles}
+                  {t("presenter.folder.metrics.recentActivity", {
+                    d7: snapshot.recent7dFiles,
+                    d30: snapshot.recent30dFiles,
+                  })}
                 </span>
               </div>
             </div>
@@ -1029,7 +1113,10 @@ export function FolderContentViewer({
                 ))}
                 {snapshot.secretFilesSkipped > 0 ? (
                   <span className="folder-signal-chip is-secret-info">
-                    已本地隔离 {snapshot.secretFilesSkipped} 个敏感文件
+                    {tPlural(
+                      "presenter.folder.secretFilesIsolated",
+                      snapshot.secretFilesSkipped,
+                    )}
                   </span>
                 ) : null}
               </div>
@@ -1037,7 +1124,9 @@ export function FolderContentViewer({
 
             {snapshot.truncatedReason ? (
               <p className="folder-truncated-note" role="status">
-                目录规模较大，已按安全上限完成有界索引（{snapshot.truncatedReason}）。
+                {t("presenter.folder.truncatedNote", {
+                  reason: snapshot.truncatedReason,
+                })}
               </p>
             ) : null}
 
@@ -1077,11 +1166,16 @@ export function FolderContentViewer({
           </section>
 
           {/* 4. 分析报告区（AI 语义解读 / 本地规则分析） */}
-          <section className="folder-section" aria-label="文件夹分析报告">
+          <section
+            className="folder-section"
+            aria-label={t("presenter.folder.report.aria")}
+          >
             <div className="folder-section-header">
-              <h3>结构分析报告</h3>
+              <h3>{t("presenter.folder.report.title")}</h3>
               <span className="folder-analysis-badge">
-                {hasAnalysis ? "AI 语义分析" : "本地规则分析"}
+                {hasAnalysis
+                  ? t("presenter.folder.report.badgeAi")
+                  : t("presenter.folder.report.badgeRule")}
               </span>
             </div>
 
@@ -1092,7 +1186,7 @@ export function FolderContentViewer({
                 </p>
                 {snapshot.analysis.purpose ? (
                   <p className="folder-analysis-purpose">
-                    <strong>核心用途：</strong>
+                    <strong>{t("presenter.folder.report.purposeLabel")}</strong>
                     {snapshot.analysis.purpose}
                   </p>
                 ) : null}
@@ -1103,11 +1197,13 @@ export function FolderContentViewer({
 
             {diffTotal > 0 && snapshot.diff ? (
               <div className="folder-diff-banner" role="status">
-                <strong>上次扫描增量变化：</strong>
+                <strong>{t("presenter.folder.report.diffLabel")}</strong>
                 <span>
-                  +{snapshot.diff.addedCount} 新增 · ~
-                  {snapshot.diff.modifiedCount} 修改 · -
-                  {snapshot.diff.removedCount} 移除
+                  {t("presenter.folder.report.diffSummary", {
+                    added: snapshot.diff.addedCount,
+                    modified: snapshot.diff.modifiedCount,
+                    removed: snapshot.diff.removedCount,
+                  })}
                 </span>
               </div>
             ) : null}
@@ -1115,7 +1211,7 @@ export function FolderContentViewer({
             {snapshot.analysis &&
             snapshot.analysis.structureNotes.length > 0 ? (
               <div className="folder-subblock">
-                <h4>目录结构说明</h4>
+                <h4>{t("presenter.folder.report.structureNotes")}</h4>
                 <ul className="folder-structure-list">
                   {snapshot.analysis.structureNotes.map((note) => (
                     <li key={note.path}>
@@ -1133,7 +1229,7 @@ export function FolderContentViewer({
               </div>
             ) : snapshot.topSubdirs.length > 0 ? (
               <div className="folder-subblock">
-                <h4>主要子目录</h4>
+                <h4>{t("presenter.folder.report.topSubdirs")}</h4>
                 <ul className="folder-structure-list">
                   {snapshot.topSubdirs.slice(0, 6).map((dir) => (
                     <li key={dir.path}>
@@ -1144,7 +1240,9 @@ export function FolderContentViewer({
                       >
                         <code>{dir.path}/</code>
                         <span>
-                          {dir.fileCount} 文件 · {formatAssetSize(dir.totalBytes)}
+                          {tPlural("presenter.folder.filesAndSize", dir.fileCount, {
+                            size: formatAssetSize(dir.totalBytes),
+                          })}
                         </span>
                       </button>
                     </li>
@@ -1155,7 +1253,7 @@ export function FolderContentViewer({
 
             {snapshot.analysis && snapshot.analysis.keyFindings.length > 0 ? (
               <div className="folder-subblock">
-                <h4>关键发现</h4>
+                <h4>{t("presenter.folder.report.keyFindings")}</h4>
                 <ul className="folder-findings-list">
                   {snapshot.analysis.keyFindings.map((finding, idx) => (
                     <li key={idx}>{finding}</li>
@@ -1167,7 +1265,7 @@ export function FolderContentViewer({
             {snapshot.analysis &&
             snapshot.analysis.recommendedFiles.length > 0 ? (
               <div className="folder-subblock">
-                <h4>推荐先看的文件</h4>
+                <h4>{t("presenter.folder.report.recommendedFiles")}</h4>
                 <ul className="folder-rec-list">
                   {snapshot.analysis.recommendedFiles.map((rec) => {
                     const linkedId = linkedByPath.get(rec.path);
@@ -1187,7 +1285,7 @@ export function FolderContentViewer({
                               void handleOpenLocation(rec.path)
                             }
                           >
-                            定位
+                            {t("presenter.folder.locate")}
                           </button>
                           {linkedId ? (
                             <button
@@ -1195,7 +1293,7 @@ export function FolderContentViewer({
                               className="text-button"
                               onClick={() => onOpenItem?.(linkedId)}
                             >
-                              查看条目 ↗
+                              {t("presenter.folder.viewItem")}
                             </button>
                           ) : (
                             <button
@@ -1208,7 +1306,9 @@ export function FolderContentViewer({
                                 void handlePromoteFile(rec.path)
                               }
                             >
-                              {promoting ? "收入中…" : "单条收入"}
+                              {promoting
+                                ? t("presenter.folder.saving")
+                                : t("presenter.folder.promoteShort")}
                             </button>
                           )}
                         </div>
@@ -1219,7 +1319,11 @@ export function FolderContentViewer({
               </div>
             ) : snapshot.sampledEntries.length > 0 ? (
               <div className="folder-subblock">
-                <h4>关键抽样文件（{snapshot.sampledEntries.length}）</h4>
+                <h4>
+                  {t("presenter.folder.report.sampledFiles", {
+                    count: snapshot.sampledEntries.length,
+                  })}
+                </h4>
                 <ul className="folder-rec-list">
                   {snapshot.sampledEntries.slice(0, 6).map((entry) => {
                     const linkedId =
@@ -1246,7 +1350,7 @@ export function FolderContentViewer({
                               void handleOpenLocation(entry.relativePath)
                             }
                           >
-                            定位
+                            {t("presenter.folder.locate")}
                           </button>
                           {linkedId ? (
                             <button
@@ -1254,7 +1358,7 @@ export function FolderContentViewer({
                               className="text-button"
                               onClick={() => onOpenItem?.(linkedId)}
                             >
-                              查看条目 ↗
+                              {t("presenter.folder.viewItem")}
                             </button>
                           ) : (
                             <button
@@ -1267,7 +1371,9 @@ export function FolderContentViewer({
                                 void handlePromoteFile(entry.relativePath)
                               }
                             >
-                              {promoting ? "收入中…" : "单条收入"}
+                              {promoting
+                                ? t("presenter.folder.saving")
+                                : t("presenter.folder.promoteShort")}
                             </button>
                           )}
                         </div>
@@ -1283,14 +1389,17 @@ export function FolderContentViewer({
           <section
             ref={treeSectionRef}
             className="folder-section folder-tree-section"
-            aria-label="目录树浏览"
+            aria-label={t("presenter.folder.tree.aria")}
           >
             <div className="folder-section-header">
-              <h3>目录树与文件浏览</h3>
+              <h3>{t("presenter.folder.tree.title")}</h3>
               <span className="folder-section-meta">
                 {isFlatMode && flatPage
-                  ? `匹配 ${flatPage.total} 项`
-                  : `已索引 ${snapshot.indexedFiles} 文件`}
+                  ? tPlural("presenter.folder.tree.matchedCount", flatPage.total)
+                  : tPlural(
+                      "presenter.folder.tree.indexedFiles",
+                      snapshot.indexedFiles,
+                    )}
               </span>
             </div>
 
@@ -1298,32 +1407,32 @@ export function FolderContentViewer({
               <input
                 type="search"
                 className="folder-tree-search"
-                aria-label="搜索目录内文件或子目录"
-                placeholder="搜索目录内的文件名或相对路径…"
+                aria-label={t("presenter.folder.tree.searchAria")}
+                placeholder={t("presenter.folder.tree.searchPlaceholder")}
                 value={searchDraft}
                 onChange={(event) => setSearchDraft(event.target.value)}
               />
               <select
                 className="folder-tree-select"
-                aria-label="按文件类型筛选"
+                aria-label={t("presenter.folder.tree.filterAria")}
                 value={familyFilter}
                 onChange={(event) => setFamilyFilter(event.target.value)}
               >
                 {FAMILY_FILTER_OPTIONS.map((opt) => (
                   <option key={opt.id || "all"} value={opt.id}>
-                    {opt.label}
+                    {t(opt.labelKey)}
                   </option>
                 ))}
               </select>
               <select
                 className="folder-tree-select"
-                aria-label="目录排序方式"
+                aria-label={t("presenter.folder.tree.sortAria")}
                 value={sortBy}
                 onChange={(event) => setSortBy(event.target.value)}
               >
                 {SORT_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
-                    {opt.label}
+                    {t(opt.labelKey)}
                   </option>
                 ))}
               </select>
@@ -1337,7 +1446,9 @@ export function FolderContentViewer({
                     className="active-filter-chip"
                     onClick={() => setScopedDir(null)}
                   >
-                    目录：{scopedDir || "/" } ×
+                    {t("presenter.folder.tree.scopeChip", {
+                      dir: scopedDir || "/",
+                    })}
                   </button>
                 ) : null}
                 {familyFilter ? (
@@ -1346,7 +1457,9 @@ export function FolderContentViewer({
                     className="active-filter-chip"
                     onClick={() => setFamilyFilter("")}
                   >
-                    类型：{FOLDER_FAMILY_LABELS[familyFilter] ?? familyFilter} ×
+                    {t("presenter.folder.tree.typeChip", {
+                      type: FOLDER_FAMILY_LABELS[familyFilter] ?? familyFilter,
+                    })}
                   </button>
                 ) : null}
                 <button
@@ -1360,7 +1473,7 @@ export function FolderContentViewer({
                     setSortBy("name");
                   }}
                 >
-                  恢复目录树
+                  {t("presenter.folder.tree.resetTree")}
                 </button>
               </div>
             ) : null}
@@ -1374,10 +1487,12 @@ export function FolderContentViewer({
             <div className="folder-tree-viewport">
               {isFlatMode ? (
                 flatLoading && !flatPage ? (
-                  <div className="folder-tree-status">正在检索目录…</div>
+                  <div className="folder-tree-status">
+                    {t("presenter.folder.tree.searching")}
+                  </div>
                 ) : !flatPage || flatPage.entries.length === 0 ? (
                   <p className="folder-tree-empty">
-                    当前筛选条件下没有匹配的目录项。
+                    {t("presenter.folder.tree.noMatches")}
                   </p>
                 ) : (
                   <ul className="folder-tree-list">
@@ -1421,7 +1536,7 @@ export function FolderContentViewer({
                             <span className="folder-tree-badges">
                               {isDir ? (
                                 <span className="folder-tree-count">
-                                  {entry.childCount} 项
+                                  {tPlural("presenter.common.entryCount", entry.childCount)}
                                 </span>
                               ) : (
                                 <>
@@ -1431,7 +1546,7 @@ export function FolderContentViewer({
                                   />
                                   {linkedId ? (
                                     <span className="folder-entry-tag is-linked">
-                                      已入库
+                                      {t("presenter.folder.badge.saved")}
                                     </span>
                                   ) : null}
                                 </>
@@ -1456,8 +1571,11 @@ export function FolderContentViewer({
                           onClick={() => void loadFlatEntries(true)}
                         >
                           {flatLoading
-                            ? "加载中…"
-                            : `加载更多（已显示 ${flatPage.entries.length} / ${flatPage.total}）`}
+                            ? t("presenter.action.loading")
+                            : t("presenter.folder.tree.loadMore", {
+                                shown: flatPage.entries.length,
+                                total: flatPage.total,
+                              })}
                         </button>
                       </li>
                     ) : null}
@@ -1477,7 +1595,9 @@ export function FolderContentViewer({
           className="format-lightbox-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label={`图片预览：${lightbox.name}`}
+          aria-label={t("presenter.viewer.image.lightboxAria", {
+            name: lightbox.name,
+          })}
           onClick={() => setLightbox(null)}
         >
           <div
@@ -1498,7 +1618,7 @@ export function FolderContentViewer({
                   disabled={snapshot.health === "missing"}
                   onClick={() => void handleOpenLocation(lightbox.relativePath)}
                 >
-                  定位文件
+                  {t("presenter.folder.locateFile")}
                 </button>
                 {linkedByPath.get(lightbox.relativePath) ? (
                   <button
@@ -1512,7 +1632,7 @@ export function FolderContentViewer({
                       }
                     }}
                   >
-                    查看条目 ↗
+                    {t("presenter.folder.viewItem")}
                   </button>
                 ) : (
                   <button
@@ -1527,8 +1647,8 @@ export function FolderContentViewer({
                     }
                   >
                     {promotingPath === lightbox.relativePath
-                      ? "收入中…"
-                      : "单条收入"}
+                      ? t("presenter.folder.saving")
+                      : t("presenter.folder.promoteShort")}
                   </button>
                 )}
                 <button
@@ -1536,7 +1656,7 @@ export function FolderContentViewer({
                   className="ghost-button compact-btn"
                   onClick={() => setLightbox(null)}
                 >
-                  关闭
+                  {t("presenter.action.close")}
                 </button>
               </div>
             </div>

@@ -20,25 +20,27 @@ use inflow_pipeline::{PipelineRegistry, StageDefinition};
 use crate::dto::{
     AgentAskInput, AgentAskResult, AgentCancelResult, AgentCitation, AgentRunPage, AgentRunStarted,
     AgentSearchContext, AgentSessionDetail, AgentSessionList, AgentSessionMessage,
-    AgentSessionSummary, AgentStartInput, AgentStreamEvent, ApiKeySource, AssetPreviewMeta,
-    BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput, CaptureFolderResult,
-    CapturePathResult, CaptureSecretInput, CaptureSecretResult, CaptureTextInput,
-    CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary, ClearJobsResult,
-    ClearSearchHistoryInput, ClearSearchHistoryResult, DeleteItemResult, DeleteJobResult,
-    DeleteSearchHistoryResult, EmbeddingDownloadCancelResult, EmbeddingDownloadProgress,
-    EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress,
-    EmbeddingRuntimeStatus, EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus,
-    EntitySearchHit, EntitySearchInput, EntitySearchResult, FolderAnalysisDto, FolderCardSummary,
-    FolderDiffDto, FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto,
-    FolderFormatBreakdownDto, FolderHealth, FolderLargestFileDto, FolderPreviewImageDto,
-    FolderRecommendedFileDto, FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto,
-    HybridSearchHit, HybridSearchInput, HybridSearchResult, ItemRelationSummary, ItemWatchStatus,
-    JobCounts, JobDetails, JobStatus, LibraryItem, LinkedWebpageSummary, ListFolderEntriesInput,
-    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
-    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
-    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList,
-    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
-    ModelProviderKind, ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    AgentSessionSummary, AgentStartInput, AgentStreamEvent, AiOutputLanguage, ApiKeySource,
+    AssetPreviewMeta, BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput,
+    CaptureFolderResult, CapturePathResult, CaptureSecretInput, CaptureSecretResult,
+    CaptureTextInput, CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary,
+    ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult, DeleteItemResult,
+    DeleteJobResult, DeleteSearchHistoryResult, EmbeddingDownloadCancelResult,
+    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
+    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
+    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
+    EntitySearchResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto, FolderEntryDto,
+    FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto, FolderHealth,
+    FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto, FolderSnapshotView,
+    FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit, HybridSearchInput,
+    HybridSearchResult, ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus,
+    LibraryItem, LinkedWebpageSummary, ListFolderEntriesInput, Locale, LocalePreference,
+    LocaleSettingsInput, LocaleSettingsView, MemoryClearBehaviorHistoryInput,
+    MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
+    MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
+    MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
+    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
+    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
     OpenItemLocationInput, OpenItemUrlInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
     PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
     PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
@@ -227,6 +229,12 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     UpdateWebToolsSettingsInput::export_all(&config)?;
     TestWebToolsInput::export_all(&config)?;
     TestWebToolsResult::export_all(&config)?;
+    // Interface locale (per-machine) and AI output language (per-library).
+    Locale::export_all(&config)?;
+    LocalePreference::export_all(&config)?;
+    AiOutputLanguage::export_all(&config)?;
+    LocaleSettingsView::export_all(&config)?;
+    LocaleSettingsInput::export_all(&config)?;
     write_index(output)
 }
 

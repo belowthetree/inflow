@@ -9,6 +9,8 @@ import type { FormEvent, KeyboardEvent, RefObject } from "react";
 import type { CategorySummary } from "../../bridge/types";
 import type { OmniComposerController } from "../../hooks/useOmniComposer";
 import type { SearchMode } from "../../hooks/useSearchWorkspace";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import { submitShortcutLabel } from "../../lib/platform";
 import { MAX_TEXT_EXTRACTED_LINKS } from "../../lib/textLinks";
 import { BrandMark } from "../BrandMark";
@@ -55,26 +57,45 @@ export interface SearchHeroBarProps {
   agentPending: boolean;
 }
 
-const SEARCH_MODES: Array<{ id: SearchMode; label: string; hint: string }> = [
-  { id: "hybrid", label: "混合", hint: "全文 FTS + 向量语义 RRF 融合" },
-  { id: "fts", label: "文本", hint: "精确关键词全文匹配" },
-  { id: "vector", label: "语义", hint: "向量相似度语义匹配" },
+const SEARCH_MODES: ReadonlyArray<{
+  id: SearchMode;
+  labelKey: NoParamMessageKey;
+  hintKey: NoParamMessageKey;
+}> = [
+  {
+    id: "hybrid",
+    labelKey: "search.mode.hybrid.label",
+    hintKey: "search.mode.hybrid.hint",
+  },
+  {
+    id: "fts",
+    labelKey: "search.mode.fts.label",
+    hintKey: "search.mode.fts.hint",
+  },
+  {
+    id: "vector",
+    labelKey: "search.mode.vector.label",
+    hintKey: "search.mode.vector.hint",
+  },
 ];
 
-const FORMAT_OPTIONS: Array<{ id: string; label: string }> = [
-  { id: "", label: "全部格式" },
-  { id: "folder", label: "文件夹" },
-  { id: "markdown", label: "Markdown" },
-  { id: "pdf", label: "PDF" },
-  { id: "word", label: "Word" },
-  { id: "excel", label: "Excel 表格" },
-  { id: "ppt", label: "PPT" },
-  { id: "image", label: "图片" },
-  { id: "audio", label: "音频" },
-  { id: "video", label: "视频" },
-  { id: "webpage", label: "网页" },
-  { id: "json", label: "JSON" },
-  { id: "secret", label: "密码条目" },
+const FORMAT_OPTIONS: ReadonlyArray<{
+  id: string;
+  labelKey: NoParamMessageKey;
+}> = [
+  { id: "", labelKey: "search.format.all" },
+  { id: "folder", labelKey: "format.folder" },
+  { id: "markdown", labelKey: "format.markdown" },
+  { id: "pdf", labelKey: "format.pdf" },
+  { id: "word", labelKey: "format.word" },
+  { id: "excel", labelKey: "search.format.excel" },
+  { id: "ppt", labelKey: "format.ppt" },
+  { id: "image", labelKey: "format.image" },
+  { id: "audio", labelKey: "format.audio" },
+  { id: "video", labelKey: "format.video" },
+  { id: "webpage", labelKey: "type.webpage" },
+  { id: "json", labelKey: "format.json" },
+  { id: "secret", labelKey: "search.format.secret" },
 ];
 
 const MAX_TEXTAREA_HEIGHT_PX = 200;
@@ -117,6 +138,7 @@ export function SearchHeroBar({
   suppressCaptureStatus = false,
   agentPending,
 }: SearchHeroBarProps) {
+  const { t, tPlural } = useI18n();
   const isQuick = mode === "quick";
   const [filterOpen, setFilterOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
@@ -498,12 +520,12 @@ export function SearchHeroBar({
 
   const submitHint = submitShortcutLabel();
   const placeholder = isSecretActive
-    ? "输入这条密码用于检索的描述…"
+    ? t("search.hero.placeholder.secret")
     : omni.manualMode === "capture_text"
-      ? `输入或粘贴要保存的笔记、文章或网页链接（${submitHint} 收入）…`
+      ? t("search.hero.placeholder.captureText", { shortcut: submitHint })
       : omni.manualMode === "search"
-        ? "搜索本地笔记、文档、图片、密码描述… 按 Enter 问 Agent"
-        : "搜索本地信息、粘贴网页链接或直接记录内容…";
+        ? t("search.hero.placeholder.search")
+        : t("search.hero.placeholder.auto");
 
   const showClear = Boolean(
     omni.draft ||
@@ -519,18 +541,24 @@ export function SearchHeroBar({
     : 0;
   const saving = omni.captureStatus === "saving";
 
+  const activeModeLabel = t(
+    SEARCH_MODES.find((item) => item.id === searchMode)?.labelKey ??
+      "search.mode.hybrid.label",
+  );
+  const matchedFormatOption = formatFilter
+    ? FORMAT_OPTIONS.find((item) => item.id === formatFilter)
+    : undefined;
+
   const filterButton = (
     <button
       type="button"
       className={`search-pill-filter-btn${filterOpen || activeFilterCount > 0 ? " is-active" : ""}`}
-      aria-label="检索模式与筛选"
+      aria-label={t("search.hero.filterAria")}
       aria-expanded={filterOpen}
-      title="切换混合/文本/语义模式或按分类、格式、标签筛选"
+      title={t("search.hero.filterTitle")}
       onClick={() => setFilterOpen((open) => !open)}
     >
-      <span>
-        {SEARCH_MODES.find((item) => item.id === searchMode)?.label ?? "混合"}
-      </span>
+      <span>{activeModeLabel}</span>
       {activeFilterCount > 0 ? (
         <span className="search-filter-count">{activeFilterCount}</span>
       ) : null}
@@ -542,9 +570,9 @@ export function SearchHeroBar({
       type="submit"
       className="search-pill-submit"
       disabled={!omni.draft.trim() || agentPending}
-      title="按 Enter 发送给 Agent 思考并给出新推荐"
+      title={t("search.hero.askAgentTitle")}
     >
-      {agentPending ? "思考中…" : "↵ 问 Agent"}
+      {t(agentPending ? "search.hero.thinking" : "search.hero.askAgent")}
     </button>
   );
 
@@ -556,7 +584,9 @@ export function SearchHeroBar({
       <form
         className={`search-hero-pill${isExpanded ? " is-expanded" : ""}${isSecretActive ? " is-secret-mode" : ""}`}
         role="search"
-        aria-label={isQuick ? "快速搜索框" : "主搜索框"}
+        aria-label={t(
+          isQuick ? "search.hero.formAria.quick" : "search.hero.formAria.main",
+        )}
         onSubmit={handleFormSubmit}
       >
         <div className="omni-top-row">
@@ -580,7 +610,7 @@ export function SearchHeroBar({
           />
 
           <label className="sr-only" htmlFor="search-hero-input">
-            搜索本地信息或按 Enter 问 Agent
+            {t("search.hero.inputLabel")}
           </label>
           <textarea
             ref={setTextareaRef}
@@ -599,8 +629,8 @@ export function SearchHeroBar({
             <button
               type="button"
               className="search-pill-clear"
-              aria-label="清除搜索"
-              title="清除内容"
+              aria-label={t("search.hero.clearAria")}
+              title={t("search.hero.clearTitle")}
               onClick={handleClear}
             >
               ×
@@ -626,9 +656,11 @@ export function SearchHeroBar({
         {isExpanded && isSecretActive ? (
           <div className="omni-secret-section">
             <div className="omni-secret-row">
-              <span className="omni-secret-badge">本地加密</span>
+              <span className="omni-secret-badge">
+                {t("search.secret.badge")}
+              </span>
               <label className="sr-only" htmlFor="capture-secret">
-                密码
+                {t("search.hero.secretLabel")}
               </label>
               <input
                 ref={secretInputRef}
@@ -637,34 +669,34 @@ export function SearchHeroBar({
                 type="password"
                 autoComplete="new-password"
                 spellCheck={false}
-                placeholder="输入要保存的密码（只在本机封存）"
+                placeholder={t("search.hero.secretPlaceholder")}
                 value={omni.secret}
                 onChange={(event) => omni.setSecretFromUser(event.target.value)}
                 onKeyDown={handleSecretInputKeyDown}
               />
             </div>
-            <p className="omni-secret-note">
-              密码只在本机加密保存，绝不会发送给云端模型或进入搜索历史。
-            </p>
+            <p className="omni-secret-note">{t("search.hero.secretNote")}</p>
           </div>
         ) : null}
 
         {isExpanded && isUrlActive ? (
           <div className="omni-url-bar">
             <span className="omni-url-copy">
-              检测到纯网页链接，提交后将自动识别为网页链接卡片并抓取内容。
+              {t("search.hero.urlDetected")}
             </span>
             <div className="omni-url-actions">
               {omni.duplicateWebpage ? (
                 <>
-                  <span className="omni-dup-pill">库内已收录</span>
+                  <span className="omni-dup-pill">
+                    {t("search.hero.urlDuplicate")}
+                  </span>
                   {onOpenItem ? (
                     <button
                       type="button"
                       className="text-button"
                       onClick={() => onOpenItem(omni.duplicateWebpage!.id)}
                     >
-                      查看详情
+                      {t("search.hero.urlViewDetail")}
                     </button>
                   ) : null}
                 </>
@@ -674,7 +706,7 @@ export function SearchHeroBar({
                 className="text-button"
                 onClick={omni.switchDraftToSearch}
               >
-                在库中搜索此链接
+                {t("search.hero.urlSearchInLibrary")}
               </button>
             </div>
           </div>
@@ -682,28 +714,31 @@ export function SearchHeroBar({
 
         {isExpanded && isCaptureTextActive && totalLinksCount > MAX_TEXT_EXTRACTED_LINKS ? (
           <p className="capture-url-detect-hint">
-            {`检测到 ${totalLinksCount} 个网页链接，提交后将作为文本保存，仅自动抓取前 ${MAX_TEXT_EXTRACTED_LINKS} 个链接作为子项。`}
+            {t("search.hero.linksDetectedTruncated", {
+              total: totalLinksCount,
+              max: MAX_TEXT_EXTRACTED_LINKS,
+            })}
           </p>
         ) : isExpanded && isCaptureTextActive && childLinksCount > 0 ? (
           <p className="capture-url-detect-hint">
-            {`检测到 ${childLinksCount} 个网页链接，提交后将作为子项自动抓取并展示跳转入口。`}
+            {tPlural("search.hero.linksDetected", childLinksCount)}
           </p>
         ) : null}
 
         {isExpanded && isCaptureFlow && omni.titleOpen ? (
           <div className="omni-title-row">
             <label className="sr-only" htmlFor="capture-title">
-              标题（可选）
+              {t("search.hero.titleLabel")}
             </label>
             <input
               id="capture-title"
               className="omni-title-input"
               type="text"
-              placeholder={
+              placeholder={t(
                 isUrlActive
-                  ? "标题（可选，抓取后自动提取网页标题）"
-                  : "标题（可选，默认取首行）"
-              }
+                  ? "search.hero.titlePlaceholder.url"
+                  : "search.hero.titlePlaceholder.text",
+              )}
               value={omni.title}
               onChange={(event) => omni.setTitle(event.target.value)}
             />
@@ -722,7 +757,11 @@ export function SearchHeroBar({
                       disabled={picking}
                       onClick={onPickFiles}
                     >
-                      {picking ? "选择中…" : "选择文件…"}
+                      {t(
+                        picking
+                          ? "search.hero.picking"
+                          : "search.hero.pickFiles",
+                      )}
                     </button>
                   ) : null}
                   {!isSecretActive && !isMock && onPickFolder ? (
@@ -732,7 +771,11 @@ export function SearchHeroBar({
                       disabled={picking}
                       onClick={onPickFolder}
                     >
-                      {picking ? "选择中…" : "选择文件夹…"}
+                      {t(
+                        picking
+                          ? "search.hero.picking"
+                          : "search.hero.pickFolder",
+                      )}
                     </button>
                   ) : null}
                   <button
@@ -741,7 +784,11 @@ export function SearchHeroBar({
                     aria-expanded={omni.titleOpen}
                     onClick={() => omni.setTitleOpen((open) => !open)}
                   >
-                    {omni.titleOpen ? "收起标题" : "＋ 标题"}
+                    {t(
+                      omni.titleOpen
+                        ? "search.hero.hideTitle"
+                        : "search.hero.addTitle",
+                    )}
                   </button>
                   <label className="capture-cloud-toggle" htmlFor="capture-cloud">
                     <input
@@ -753,11 +800,13 @@ export function SearchHeroBar({
                       }
                     />
                     <span>
-                      {isSecretActive
-                        ? "允许云端模型处理这条描述（密码本体绝不上传）"
-                        : isUrlActive
-                          ? "允许云端模型总结与分类这篇网页"
-                          : "允许云端模型处理这条内容"}
+                      {t(
+                        isSecretActive
+                          ? "search.hero.allowCloud.secret"
+                          : isUrlActive
+                            ? "search.hero.allowCloud.url"
+                            : "search.hero.allowCloud.text",
+                      )}
                     </span>
                   </label>
                 </div>
@@ -769,7 +818,7 @@ export function SearchHeroBar({
                       className="ghost-button compact-btn"
                       onClick={omni.switchDraftToSearch}
                     >
-                      改为搜索
+                      {t("search.hero.switchToSearch")}
                     </button>
                   ) : null}
                   <button
@@ -777,11 +826,13 @@ export function SearchHeroBar({
                     className="primary-button compact-btn"
                     disabled={saving}
                   >
-                    {saving
-                      ? "收入中…"
-                      : isUrlActive
-                        ? "收入网页"
-                        : "收入信息库"}
+                    {t(
+                      saving
+                        ? "search.hero.saving"
+                        : isUrlActive
+                          ? "search.hero.saveWebpage"
+                          : "search.hero.saveItem",
+                    )}
                   </button>
                 </div>
               </>
@@ -789,7 +840,7 @@ export function SearchHeroBar({
               <>
                 <div className="omni-bottom-left">
                   <span className="omni-search-multiline-hint">
-                    多行搜索 · Enter 问 Agent · {submitHint} 收入信息库
+                    {t("search.hero.multilineHint", { shortcut: submitHint })}
                   </span>
                   <button
                     type="button"
@@ -797,7 +848,7 @@ export function SearchHeroBar({
                     disabled={saving}
                     onClick={() => void omni.submitCapture()}
                   >
-                    ＋ 收入信息库
+                    {t("search.hero.saveItemPlus")}
                   </button>
                 </div>
                 <div className="omni-bottom-right">
@@ -838,14 +889,17 @@ export function SearchHeroBar({
       ) : null}
 
       {hasActiveFilters || searchMode !== "hybrid" ? (
-        <div className="search-active-filters" aria-label="当前筛选条件">
+        <div
+          className="search-active-filters"
+          aria-label={t("search.filter.activeAria")}
+        >
           {searchMode !== "hybrid" ? (
             <button
               type="button"
               className="active-filter-chip"
               onClick={() => onSearchModeChange("hybrid")}
             >
-              模式：{SEARCH_MODES.find((m) => m.id === searchMode)?.label} ×
+              {t("search.filter.chip.mode", { label: activeModeLabel })}
             </button>
           ) : null}
           {categoryFilter ? (
@@ -854,7 +908,7 @@ export function SearchHeroBar({
               className="active-filter-chip"
               onClick={() => onCategoryFilterChange(null)}
             >
-              分类：{categoryFilter} ×
+              {t("search.filter.chip.category", { category: categoryFilter })}
             </button>
           ) : null}
           {formatFilter ? (
@@ -863,10 +917,11 @@ export function SearchHeroBar({
               className="active-filter-chip"
               onClick={() => onFormatFilterChange(null)}
             >
-              格式：
-              {FORMAT_OPTIONS.find((f) => f.id === formatFilter)?.label ??
-                formatFilter}{" "}
-              ×
+              {t("search.filter.chip.format", {
+                label: matchedFormatOption
+                  ? t(matchedFormatOption.labelKey)
+                  : formatFilter,
+              })}
             </button>
           ) : null}
           {tagFilters.map((tag) => (
@@ -887,7 +942,7 @@ export function SearchHeroBar({
               onClearFilters();
             }}
           >
-            重置全部
+            {t("search.filter.resetAll")}
           </button>
         </div>
       ) : null}
@@ -895,28 +950,36 @@ export function SearchHeroBar({
       {filterOpen ? (
         <section
           className="search-popover search-filter-popover"
-          aria-label="检索模式与筛选面板"
+          aria-label={t("search.filter.panelAria")}
         >
           <div className="filter-group">
-            <span className="filter-group-label">检索通道</span>
-            <div className="filter-mode-row" role="group" aria-label="检索模式">
+            <span className="filter-group-label">
+              {t("search.filter.channelLabel")}
+            </span>
+            <div
+              className="filter-mode-row"
+              role="group"
+              aria-label={t("search.filter.modeGroupAria")}
+            >
               {SEARCH_MODES.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   className={`filter-pill${searchMode === m.id ? " is-active" : ""}`}
                   aria-pressed={searchMode === m.id}
-                  title={m.hint}
+                  title={t(m.hintKey)}
                   onClick={() => onSearchModeChange(m.id)}
                 >
-                  {m.label}
+                  {t(m.labelKey)}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="filter-group">
-            <span className="filter-group-label">文件 / 内容格式</span>
+            <span className="filter-group-label">
+              {t("search.filter.formatLabel")}
+            </span>
             <div className="filter-chip-wrap">
               {FORMAT_OPTIONS.map((opt) => {
                 const selected = (formatFilter ?? "") === opt.id;
@@ -930,7 +993,7 @@ export function SearchHeroBar({
                       onFormatFilterChange(opt.id ? opt.id : null)
                     }
                   >
-                    {opt.label}
+                    {t(opt.labelKey)}
                   </button>
                 );
               })}
@@ -939,14 +1002,16 @@ export function SearchHeroBar({
 
           {categories.length > 0 ? (
             <div className="filter-group">
-              <span className="filter-group-label">分类</span>
+              <span className="filter-group-label">
+                {t("search.filter.categoryLabel")}
+              </span>
               <div className="filter-chip-wrap">
                 <button
                   type="button"
                   className={`filter-pill${categoryFilter === null ? " is-active" : ""}`}
                   onClick={() => onCategoryFilterChange(null)}
                 >
-                  全部分类
+                  {t("search.filter.allCategories")}
                 </button>
                 {categories.map((cat) => (
                   <button
@@ -967,13 +1032,15 @@ export function SearchHeroBar({
           ) : null}
 
           <div className="filter-group">
-            <span className="filter-group-label">标签过滤（AND）</span>
+            <span className="filter-group-label">
+              {t("search.filter.tagLabel")}
+            </span>
             <div className="filter-tag-row">
               <input
                 type="text"
                 className="filter-tag-input"
-                aria-label="添加标签过滤"
-                placeholder="输入标签后按回车添加"
+                aria-label={t("search.filter.tagInputAria")}
+                placeholder={t("search.filter.tagInputPlaceholder")}
                 value={tagDraft}
                 onChange={(event) => setTagDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -988,7 +1055,7 @@ export function SearchHeroBar({
                 className="ghost-button compact-btn"
                 onClick={addTagDraft}
               >
-                添加
+                {t("search.filter.tagAdd")}
               </button>
             </div>
           </div>

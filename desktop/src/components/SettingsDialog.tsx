@@ -26,6 +26,7 @@ import type {
 } from "../hooks/usePipelineSettings";
 import type { ProviderStorageState } from "../hooks/useProviderStorageSettings";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
+import { t as translate, useI18n } from "../i18n";
 import { PipelineSettingsPanel } from "./PipelineSettingsPanel";
 import { DataEngineSettingsSection } from "./settings/DataEngineSettingsSection";
 import type { DataEngineSubSection } from "./settings/DataEngineSettingsSection";
@@ -131,15 +132,87 @@ export type SettingsSection =
   | "icon";
 
 const SECTIONS: { id: SettingsSection; label: string; description: string }[] = [
-  { id: "model", label: "模型与联网", description: "提供商、密钥与抓取" },
-  { id: "data_engine", label: "数据与引擎", description: "存储、解析与向量" },
-  { id: "pipeline", label: "任务流水线", description: "工序、关联与叙事" },
-  { id: "watch", label: "监控与节能", description: "外部变动与电源策略" },
-  { id: "memory", label: "记忆", description: "采集、条目与反馈" },
-  { id: "general", label: "常规", description: "开机自启与版本更新" },
-  { id: "quick_search", label: "快捷搜索", description: "全局快捷键与浮窗" },
-  { id: "quick_capture", label: "采集与集成", description: "划词、浏览器与系统右键" },
-  { id: "icon", label: "图标与浮窗", description: "背景颜色" },
+  {
+    id: "model",
+    get label() {
+      return translate("settings.dialog.section.model.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.model.description");
+    },
+  },
+  {
+    id: "data_engine",
+    get label() {
+      return translate("settings.dialog.section.dataEngine.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.dataEngine.description");
+    },
+  },
+  {
+    id: "pipeline",
+    get label() {
+      return translate("settings.dialog.section.pipeline.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.pipeline.description");
+    },
+  },
+  {
+    id: "watch",
+    get label() {
+      return translate("settings.dialog.section.watch.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.watch.description");
+    },
+  },
+  {
+    id: "memory",
+    get label() {
+      return translate("settings.dialog.section.memory.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.memory.description");
+    },
+  },
+  {
+    id: "general",
+    get label() {
+      return translate("settings.general.title");
+    },
+    get description() {
+      return translate("settings.general.tabDescription");
+    },
+  },
+  {
+    id: "quick_search",
+    get label() {
+      return translate("settings.dialog.section.quickSearch.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.quickSearch.description");
+    },
+  },
+  {
+    id: "quick_capture",
+    get label() {
+      return translate("settings.dialog.section.quickCapture.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.quickCapture.description");
+    },
+  },
+  {
+    id: "icon",
+    get label() {
+      return translate("settings.dialog.section.icon.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.icon.description");
+    },
+  },
 ];
 
 export function SettingsDialog({
@@ -160,6 +233,7 @@ export function SettingsDialog({
   initialDataEngineFocus,
   mock = false,
 }: SettingsDialogProps) {
+  const { t } = useI18n();
   const [section, setSection] = useState<SettingsSection>(
     initialSection ?? "model",
   );
@@ -237,15 +311,13 @@ export function SettingsDialog({
         <header className="settings-header">
           <div>
             <span className="pane-eyebrow">PREFERENCES</span>
-            <h2 id="settings-title">设置</h2>
-            <p>
-              管理模型连接、数据存储与引擎、任务流水线、记忆、开机启动及界面偏好。
-            </p>
+            <h2 id="settings-title">{t("settings.dialog.title")}</h2>
+            <p>{t("settings.dialog.subtitle")}</p>
           </div>
           <button
             type="button"
             className="task-center-close"
-            aria-label="关闭设置"
+            aria-label={t("settings.dialog.closeAria")}
             autoFocus
             onClick={onClose}
           >
@@ -257,7 +329,7 @@ export function SettingsDialog({
           <div
             className="settings-tabs"
             role="tablist"
-            aria-label="设置分组"
+            aria-label={t("settings.dialog.tabsAria")}
             aria-orientation="vertical"
           >
             {SECTIONS.map((item, index) => (
@@ -282,7 +354,7 @@ export function SettingsDialog({
           <div className="settings-main">
             {mock ? (
               <p className="settings-mock-note">
-                内存 Mock 预览：这里的设置仅修改当前实例，不会写入磁盘或连接真实服务。
+                {t("settings.dialog.mockNote")}
               </p>
             ) : null}
 

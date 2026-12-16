@@ -1,0 +1,36 @@
+import { zhAgent } from "./agent";
+import { zhCommon } from "./common";
+import { zhErrors } from "./errors";
+import { zhLibrary } from "./library";
+import { zhPresenters } from "./presenters";
+import { zhSearch } from "./search";
+import { zhSettings } from "./settings";
+import { zhSettingsMore } from "./settingsMore";
+import { zhShell } from "./shell";
+import { zhTasks } from "./tasks";
+
+export const ZH_MODULES: Readonly<Record<string, Record<string, string>>> = {
+  common: zhCommon,
+  errors: zhErrors,
+  shell: zhShell,
+  search: zhSearch,
+  library: zhLibrary,
+  presenters: zhPresenters,
+  agent: zhAgent,
+  tasks: zhTasks,
+  settings: zhSettings,
+  settingsMore: zhSettingsMore,
+};
+
+export const zhCN = {
+  ...zhCommon,
+  ...zhErrors,
+  ...zhShell,
+  ...zhSearch,
+  ...zhLibrary,
+  ...zhPresenters,
+  ...zhAgent,
+  ...zhTasks,
+  ...zhSettings,
+  ...zhSettingsMore,
+} as const satisfies Record<string, string>;

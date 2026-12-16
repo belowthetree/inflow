@@ -6,51 +6,52 @@
  */
 import type { MemoryEntrySummary } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
+import { dynamicLabelMap, t } from "../i18n";
 
 /** 核心 `MemoryKind` 的展示文案；未知取值原样显示。 */
-const MEMORY_KIND_LABELS: Record<string, string> = {
-  preference: "偏好",
-  demand: "需求",
-  note: "笔记",
-};
+const MEMORY_KIND_LABELS: Record<string, string> = dynamicLabelMap({
+  preference: "memory.kind.preference",
+  demand: "memory.kind.demand",
+  note: "memory.kind.note",
+});
 
 /** 核心 `MemoryStatus` 的展示文案。 */
-const MEMORY_STATUS_LABELS: Record<string, string> = {
-  candidate: "候选",
-  active: "生效",
-  rejected: "已拒绝",
-  archived: "已归档",
-};
+const MEMORY_STATUS_LABELS: Record<string, string> = dynamicLabelMap({
+  candidate: "memory.status.candidate",
+  active: "memory.status.active",
+  rejected: "memory.status.rejected",
+  archived: "memory.status.archived",
+});
 
 /** 核心 `MemoryEvidenceState` 的展示文案。 */
-const MEMORY_EVIDENCE_LABELS: Record<string, string> = {
-  supported: "证据充分",
-  stale: "证据过期",
-  missing: "证据缺失",
-  quarantined: "证据隔离",
-};
+const MEMORY_EVIDENCE_LABELS: Record<string, string> = dynamicLabelMap({
+  supported: "memory.evidence.supported",
+  stale: "memory.evidence.stale",
+  missing: "memory.evidence.missing",
+  quarantined: "memory.evidence.quarantined",
+});
 
 /** 核心 `MemoryIntent` 的展示文案；只用于没有正文时的条目标题。 */
-const MEMORY_INTENT_LABELS: Record<string, string> = {
-  retrieve: "检索",
-  summarize: "总结",
-  organize: "整理",
-  track_completion: "跟踪完成",
-  convert: "转换",
-  capture: "收入",
-  maintain: "维护",
-  export: "导出",
-  unknown: "未知",
-};
+const MEMORY_INTENT_LABELS: Record<string, string> = dynamicLabelMap({
+  retrieve: "memory.intent.retrieve",
+  summarize: "memory.intent.summarize",
+  organize: "memory.intent.organize",
+  track_completion: "memory.intent.track_completion",
+  convert: "memory.intent.convert",
+  capture: "memory.intent.capture",
+  maintain: "memory.intent.maintain",
+  export: "memory.intent.export",
+  unknown: "memory.intent.unknown",
+});
 
 /** `validation_error` 的 `details.field` → 字段级提示。 */
-const MEMORY_VALIDATION_MESSAGES: Record<string, string> = {
-  settings: "记忆设置至少需要改动一项。",
-  limit: "条目数量必须是 1–100 的整数。",
-  operation: "不支持的一次性确认操作。",
-  action: "不支持的反馈动作。",
-  confirmed_tools: "Agent 写工具不在允许名单内。",
-};
+const MEMORY_VALIDATION_MESSAGES: Record<string, string> = dynamicLabelMap({
+  settings: "error.memory.validation.settings",
+  limit: "error.memory.validation.limit",
+  operation: "error.memory.validation.operation",
+  action: "error.memory.validation.action",
+  confirmed_tools: "error.memory.validation.confirmed_tools",
+});
 
 function label(
   labels: Record<string, string>,
@@ -64,7 +65,7 @@ function label(
 }
 
 export function memoryKindLabel(kind: string): string {
-  return label(MEMORY_KIND_LABELS, kind) ?? "记忆";
+  return label(MEMORY_KIND_LABELS, kind) ?? t("memory.kind.fallback");
 }
 
 export function memoryStatusLabel(status: string): string {
@@ -84,7 +85,7 @@ export function memoryEvidenceLabel(evidenceState: string): string {
 export function memoryEntryTitle(entry: MemoryEntrySummary): string {
   const kind = memoryKindLabel(entry.kind);
   const intent = label(MEMORY_INTENT_LABELS, entry.intent);
-  return intent ? `${intent}${kind}` : kind;
+  return intent ? t("memory.entryTitle", { intent, kind }) : kind;
 }
 
 function errorCode(error: unknown): string | null {
@@ -121,17 +122,17 @@ export function isMemoryRevisionConflict(error: unknown): boolean {
 export function memoryErrorMessage(error: unknown, fallback: string): string {
   switch (errorCode(error)) {
     case "memory_not_found":
-      return "条目不存在或已被遗忘";
+      return t("error.memory.not_found");
     case "memory_suppressed":
-      return "该主题已被遗忘";
+      return t("error.memory.suppressed");
     case "memory_invalid_ref":
-      return "引用已失效";
+      return t("error.memory.invalid_ref");
     case "memory_cursor_expired":
-      return "列表已过期，请重新加载";
+      return t("error.memory.cursor_expired");
     case "memory_confirmation_required":
-      return "确认已过期，请重新发起";
+      return t("error.memory.confirmation_required");
     case "memory_revision_conflict":
-      return "条目已被修改，请重新读取";
+      return t("error.memory.revision_conflict");
     case "validation_error": {
       const field = errorField(error);
       const fieldMessage = field

@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import { filterCandidates } from "../../lib/providerRules";
 
 /** 候选模型区（“可用模型”）的全部依赖。 */
@@ -34,25 +35,29 @@ export function ModelCandidates({
   onAddSelected,
   onClose,
 }: ModelCandidatesProps) {
+  const { t, tPlural } = useI18n();
   const visibleCandidates = filterCandidates(candidates, query, enabledModels);
 
   return (
-    <section className="model-candidates" aria-label="可用模型">
+    <section
+      className="model-candidates"
+      aria-label={t("settings.models.candidates.title")}
+    >
       <div className="model-candidates-head">
         <div>
-          <h4>可用模型</h4>
+          <h4>{t("settings.models.candidates.title")}</h4>
           <p>
-            已返回 {candidates.length} 个模型；勾选后加入上方模型列表。
+            {tPlural("settings.models.candidates.summary", candidates.length)}
           </p>
         </div>
         <button type="button" className="text-button" onClick={onClose}>
-          关闭
+          {t("settings.models.candidates.close")}
         </button>
       </div>
       <input
         className="model-candidate-search"
-        aria-label="搜索模型"
-        placeholder="搜索模型…"
+        aria-label={t("settings.models.candidates.searchAria")}
+        placeholder={t("settings.models.candidates.searchPlaceholder")}
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
       />
@@ -68,10 +73,10 @@ export function ModelCandidates({
             )
           }
         >
-          全选
+          {t("settings.models.candidates.selectAll")}
         </button>
         <button type="button" className="text-button" onClick={onClearSelected}>
-          清空
+          {t("settings.models.candidates.clear")}
         </button>
         <button
           type="button"
@@ -79,11 +84,13 @@ export function ModelCandidates({
           disabled={selected.length === 0}
           onClick={onAddSelected}
         >
-          添加所选（{selected.length}）
+          {t("settings.models.candidates.addSelected", {
+            count: selected.length,
+          })}
         </button>
       </div>
       {visibleCandidates.length === 0 ? (
-        <p className="settings-hint">没有更多可添加的模型。</p>
+        <p className="settings-hint">{t("settings.models.candidates.empty")}</p>
       ) : (
         <div className="model-candidate-grid">
           {visibleCandidates.map((candidate) => {
@@ -99,7 +106,9 @@ export function ModelCandidates({
                   }
                 />
                 <span>{candidate}</span>
-                {alreadyAdded ? <small>已添加</small> : null}
+                {alreadyAdded ? (
+                  <small>{t("settings.models.added")}</small>
+                ) : null}
               </label>
             );
           })}

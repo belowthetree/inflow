@@ -10,6 +10,8 @@ import type {
   ModelSettings,
 } from "../../bridge/types";
 import type { ProviderStorageState } from "../../hooks/useProviderStorageSettings";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import { ModelProvidersPanel } from "../ModelProvidersPanel";
 import { WebToolsSettingsSection } from "./WebToolsSettingsSection";
 
@@ -36,9 +38,12 @@ interface ModelWebToolsSettingsSectionProps {
   onClose: () => void;
 }
 
-const SUB_SECTIONS: { id: ModelWebToolsSubSection; label: string }[] = [
-  { id: "providers", label: "模型提供商" },
-  { id: "web_tools", label: "联网工具" },
+const SUB_SECTIONS: {
+  id: ModelWebToolsSubSection;
+  labelKey: NoParamMessageKey;
+}[] = [
+  { id: "providers", labelKey: "settings.modelWebTools.sub.providers" },
+  { id: "web_tools", labelKey: "settings.modelWebTools.sub.webTools" },
 ];
 
 function scrollSectionIntoView(element: HTMLElement | null) {
@@ -65,6 +70,7 @@ export function ModelWebToolsSettingsSection({
   onRefresh,
   onClose,
 }: ModelWebToolsSettingsSectionProps) {
+  const { t } = useI18n();
   const providersRef = useRef<HTMLDivElement | null>(null);
   const webToolsRef = useRef<HTMLDivElement | null>(null);
 
@@ -89,14 +95,15 @@ export function ModelWebToolsSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>模型与联网</h3>
-          <p>
-            管理对话与流水线模型提供商连接与密钥，以及 DeepSeek 网页抓取联网工具。
-          </p>
+          <h3>{t("settings.modelWebTools.title")}</h3>
+          <p>{t("settings.modelWebTools.subtitle")}</p>
         </div>
       </div>
 
-      <nav className="data-engine-jump-bar" aria-label="模型与联网分区导航">
+      <nav
+        className="data-engine-jump-bar"
+        aria-label={t("settings.modelWebTools.navAria")}
+      >
         {SUB_SECTIONS.map((item) => (
           <button
             key={item.id}
@@ -104,7 +111,7 @@ export function ModelWebToolsSettingsSection({
             className="filter-pill"
             onClick={() => jumpTo(item.id)}
           >
-            {item.label}
+            {t(item.labelKey)}
           </button>
         ))}
       </nav>

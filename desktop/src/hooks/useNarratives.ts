@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { NarrativeSummary } from "../bridge/types";
+import { t } from "../i18n";
 
 export type NarrativeLoadState = "loading" | "ready" | "error";
 
@@ -66,7 +67,10 @@ export function useNarratives(
             itemId,
             state: "error",
             narratives: [],
-            error: describeError(narrativeError, "无法读取该条目的叙事。"),
+            error: describeError(
+              narrativeError,
+              t("task.narratives.loadFailed"),
+            ),
           });
         });
     },

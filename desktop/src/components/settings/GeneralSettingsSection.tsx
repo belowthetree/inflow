@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../../bridge/DesktopBridge";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
-import type { AutostartSettings } from "../../bridge/types";
+import type {
+  AiOutputLanguage,
+  AutostartSettings,
+  LocalePreference,
+} from "../../bridge/types";
 import type { AppUpdaterController } from "../../hooks/useAppUpdater";
+import {
+  applyLocaleSettingsSnapshot,
+  t as translate,
+  translateForLocale,
+  useI18n,
+} from "../../i18n";
 import { isMacOS } from "../../lib/platform";
 import { UpdateSettingsCard } from "./UpdateSettingsCard";
 
@@ -17,7 +27,8 @@ interface GeneralSettingsSectionProps {
 
 /**
  * 「常规」设置分区：
- * - 控制是否随 Windows 登录自动启动信息流（默认开启）；
+ * - 管理界面语言（本机 `locale.json`）与 AI 生成语言（库级 `app_metadata`）；
+ * - 控制是否随 Windows / macOS 登录自动启动信息流（默认开启）；
  * - 实时展示系统启动项注册状态与错误信息；
  * - 接入基于 GitHub Release 的应用内检查、下载与更新重启。
  */
@@ -30,12 +41,16 @@ export function GeneralSettingsSection({
   onClose,
 }: GeneralSettingsSectionProps) {
   const macos = isMacOS();
+  const { t, locale, preference, systemLocale, aiOutputLanguage } = useI18n();
   const [settings, setSettings] = useState<AutostartSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [localeSaving, setLocaleSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [localeError, setLocaleError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const localeRequestRef = useRef(0);
 
   const loadSettings = useCallback(async () => {
     const reqId = ++requestRef.current;
@@ -48,11 +63,31 @@ export function GeneralSettingsSection({
       }
     } catch (err) {
       if (reqId === requestRef.current) {
-        setError(describeError(err, "无法读取开机自动启动设置。"));
+        setError(describeError(err, translate("settings.general.loadError")));
       }
     } finally {
       if (reqId === requestRef.current) {
         setLoading(false);
+      }
+    }
+  }, [bridge]);
+
+  const loadLocaleSettings = useCallback(async () => {
+    const reqId = ++localeRequestRef.current;
+    setLocaleError(null);
+    try {
+      const next = await bridge.getLocaleSettings();
+      if (reqId === localeRequestRef.current) {
+        applyLocaleSettingsSnapshot(next, {
+          syncStorage: true,
+          broadcast: false,
+        });
+      }
+    } catch (err) {
+      if (reqId === localeRequestRef.current) {
+        setLocaleError(
+          describeError(err, translate("settings.locale.loadError")),
+        );
       }
     }
   }, [bridge]);
@@ -63,7 +98,8 @@ export function GeneralSettingsSection({
     }
     setNotice(null);
     void loadSettings();
-  }, [active, loadSettings]);
+    void loadLocaleSettings();
+  }, [active, loadSettings, loadLocaleSettings]);
 
   const applyEnabled = useCallback(
     async (enabled: boolean, successText: string) => {
@@ -75,7 +111,7 @@ export function GeneralSettingsSection({
         setSettings(updated);
         setNotice(successText);
       } catch (err) {
-        setError(describeError(err, "保存开机自动启动设置失败。"));
+        setError(describeError(err, translate("settings.general.saveError")));
       } finally {
         setSaving(false);
       }
@@ -83,23 +119,114 @@ export function GeneralSettingsSection({
     [bridge],
   );
 
+  const applyLocalePatch = useCallback(
+    async (patch: {
+      preference?: LocalePreference;
+      aiOutputLanguage?: AiOutputLanguage;
+    }) => {
+      // Advance read guard so an older in-flight `getLocaleSettings` cannot overwrite.
+      localeRequestRef.current += 1;
+      setLocaleSaving(true);
+      setLocaleError(null);
+      setNotice(null);
+      try {
+        const updated = await bridge.updateLocaleSettings(patch);
+        applyLocaleSettingsSnapshot(updated, {
+          syncStorage: true,
+          broadcast: bridge.info.runtime !== "tauri",
+        });
+        setNotice(
+          translateForLocale(updated.resolved, "settings.locale.savedNotice"),
+        );
+      } catch (err) {
+        setLocaleError(
+          describeError(err, translate("settings.locale.saveError")),
+        );
+      } finally {
+        setLocaleSaving(false);
+      }
+    },
+    [bridge],
+  );
+
+  const isAutostartDefault = Boolean(
+    settings &&
+      settings.enabled &&
+      (settings.registered || mock) &&
+      !settings.errorMessage,
+  );
+  const canResetAutostart = Boolean(settings?.supported && !isAutostartDefault);
+  const canResetLocale =
+    preference !== "system" || aiOutputLanguage !== "follow_content";
+
+  const handleResetDefaults = useCallback(async () => {
+    setNotice(null);
+    setError(null);
+    setLocaleError(null);
+    let autostartOk = true;
+    let localeOk = true;
+
+    if (canResetAutostart) {
+      setSaving(true);
+      try {
+        const updated = await bridge.updateAutostartSettings({ enabled: true });
+        setSettings(updated);
+      } catch (err) {
+        autostartOk = false;
+        setError(describeError(err, translate("settings.general.saveError")));
+      } finally {
+        setSaving(false);
+      }
+    }
+
+    let nextLocale = locale;
+    if (canResetLocale) {
+      localeRequestRef.current += 1;
+      setLocaleSaving(true);
+      try {
+        const updated = await bridge.updateLocaleSettings({
+          preference: "system",
+          aiOutputLanguage: "follow_content",
+        });
+        nextLocale = updated.resolved;
+        applyLocaleSettingsSnapshot(updated, {
+          syncStorage: true,
+          broadcast: bridge.info.runtime !== "tauri",
+        });
+      } catch (err) {
+        localeOk = false;
+        setLocaleError(
+          describeError(err, translate("settings.locale.saveError")),
+        );
+      } finally {
+        setLocaleSaving(false);
+      }
+    }
+
+    if (autostartOk && localeOk) {
+      setNotice(
+        translateForLocale(nextLocale, "settings.general.resetSuccess"),
+      );
+    }
+  }, [bridge, canResetAutostart, canResetLocale, locale]);
+
   if (!active) {
     return null;
   }
 
   const badgeText = !settings
-    ? "读取中"
+    ? t("common.loading")
     : !settings.supported
-      ? "当前平台不支持"
+      ? t("common.unsupportedPlatform")
       : settings.errorMessage
-        ? "同步异常"
+        ? t("settings.general.badge.syncError")
         : settings.enabled && settings.registered
-          ? "已开启"
+          ? t("common.enabled")
           : settings.enabled && mock
-            ? "预览模式"
+            ? t("common.previewMode")
             : settings.enabled && !settings.registered
-              ? "未注册"
-              : "已关闭";
+              ? t("settings.general.badge.unregistered")
+              : t("common.disabled");
 
   const badgeAvailable = Boolean(
     settings?.supported &&
@@ -108,12 +235,10 @@ export function GeneralSettingsSection({
       settings?.registered,
   );
 
-  const isDefault = Boolean(
-    settings &&
-      settings.enabled &&
-      (settings.registered || mock) &&
-      !settings.errorMessage,
-  );
+  const systemLanguageName =
+    systemLocale === "zh-CN"
+      ? t("locale.native.zh-CN")
+      : t("locale.native.en");
 
   return (
     <div
@@ -124,10 +249,8 @@ export function GeneralSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>常规</h3>
-          <p>
-            管理信息流的桌面启动方式与默认驻留行为。
-          </p>
+          <h3>{t("settings.general.title")}</h3>
+          <p>{t("settings.general.subtitle")}</p>
         </div>
         <span
           className={`availability-badge${badgeAvailable ? " is-available" : ""}`}
@@ -137,9 +260,74 @@ export function GeneralSettingsSection({
         </span>
       </div>
 
+      <div
+        className="quick-search-settings-card"
+        data-testid="locale-settings-card"
+      >
+        <div className="quick-search-toggle-row">
+          <div>
+            <strong>{t("settings.locale.heading")}</strong>
+          </div>
+        </div>
+        <div className="settings-grid">
+          <label className="settings-field">
+            <span>{t("settings.locale.interfaceLabel")}</span>
+            <select
+              data-testid="locale-preference-select"
+              value={preference}
+              disabled={localeSaving}
+              onChange={(event) =>
+                void applyLocalePatch({
+                  preference: event.target.value as LocalePreference,
+                })
+              }
+            >
+              <option value="system">
+                {t("settings.locale.systemOption", {
+                  language: systemLanguageName,
+                })}
+              </option>
+              <option value="zh-CN">{t("locale.native.zh-CN")}</option>
+              <option value="en">{t("locale.native.en")}</option>
+            </select>
+            <span>{t("settings.locale.interfaceHint")}</span>
+          </label>
+
+          <label className="settings-field">
+            <span>{t("settings.locale.aiLabel")}</span>
+            <select
+              data-testid="ai-output-language-select"
+              value={aiOutputLanguage}
+              disabled={localeSaving}
+              onChange={(event) =>
+                void applyLocalePatch({
+                  aiOutputLanguage: event.target.value as AiOutputLanguage,
+                })
+              }
+            >
+              <option value="follow_content">
+                {t("settings.locale.ai.follow_content")}
+              </option>
+              <option value="follow_ui">
+                {t("settings.locale.ai.follow_ui")}
+              </option>
+              <option value="zh-CN">{t("settings.locale.ai.zh-CN")}</option>
+              <option value="en">{t("settings.locale.ai.en")}</option>
+            </select>
+            <span>{t("settings.locale.aiHint")}</span>
+          </label>
+        </div>
+      </div>
+
+      {localeError ? (
+        <p className="field-error" role="alert" data-testid="locale-error">
+          {localeError}
+        </p>
+      ) : null}
+
       {loading && !settings ? (
         <p className="settings-hint" role="status">
-          正在读取常规设置…
+          {t("settings.general.loading")}
         </p>
       ) : null}
 
@@ -147,11 +335,11 @@ export function GeneralSettingsSection({
         <div className="quick-search-settings-card">
           <label className="quick-search-toggle-row">
             <div>
-              <strong>开机自动启动</strong>
+              <strong>{t("settings.general.autostart.label")}</strong>
               <span>
                 {macos
-                  ? "登录 macOS 后自动静默启动，仅驻留顶部菜单栏与桌面悬浮球，默认开启"
-                  : "登录 Windows 系统后自动静默启动，仅驻留系统托盘与桌面悬浮球，默认开启"}
+                  ? t("settings.general.autostart.descMac")
+                  : t("settings.general.autostart.descWin")}
               </span>
             </div>
             <input
@@ -163,8 +351,8 @@ export function GeneralSettingsSection({
                 void applyEnabled(
                   event.target.checked,
                   event.target.checked
-                    ? "已开启开机自动启动。"
-                    : "已关闭开机自动启动。",
+                    ? t("settings.general.autostart.enabledNotice")
+                    : t("settings.general.autostart.disabledNotice"),
                 )
               }
             />
@@ -192,8 +380,8 @@ export function GeneralSettingsSection({
 
       <p className="settings-hint">
         {macos
-          ? "开启后会在当前 macOS 用户的登录启动项（LaunchAgents）中注册信息流，仅影响当前电脑，不随信息库同步。"
-          : "开启后会在当前 Windows 用户的登录启动项中注册信息流，仅影响当前电脑，不随信息库同步。"}
+          ? t("settings.general.autostart.hintMac")
+          : t("settings.general.autostart.hintWin")}
       </p>
 
       {updater ? (
@@ -204,16 +392,19 @@ export function GeneralSettingsSection({
         <button
           type="button"
           className="ghost-button"
-          disabled={saving || !settings || !settings.supported || isDefault}
-          onClick={() =>
-            void applyEnabled(true, "已恢复默认常规设置。")
+          disabled={
+            saving ||
+            localeSaving ||
+            !settings ||
+            (!canResetAutostart && !canResetLocale)
           }
+          onClick={() => void handleResetDefaults()}
         >
-          恢复默认
+          {t("common.resetDefaults")}
         </button>
         <div className="settings-actions-right">
           <button type="button" className="primary-button" onClick={onClose}>
-            完成
+            {t("common.done")}
           </button>
         </div>
       </div>

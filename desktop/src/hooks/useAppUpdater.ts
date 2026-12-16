@@ -7,6 +7,7 @@ import type {
   UpdateSettingsInput,
   UpdateStatus,
 } from "../bridge/types";
+import { t } from "../i18n";
 
 const AUTO_CHECK_DELAY_MS = 15_000;
 const STATUS_POLL_INTERVAL_MS = 500;
@@ -96,7 +97,7 @@ export function useAppUpdater(
       setStatus(nextStatus);
     } catch (err) {
       if (mountedRef.current) {
-        setError(describeError(err, "无法读取应用更新状态。"));
+        setError(describeError(err, t("hook.updater.loadFailed")));
       }
     } finally {
       if (mountedRef.current) {
@@ -177,7 +178,7 @@ export function useAppUpdater(
       }
     } catch (err) {
       if (mountedRef.current) {
-        setError(describeError(err, "检查更新失败，请稍后重试。"));
+        setError(describeError(err, t("hook.updater.checkFailed")));
       }
     } finally {
       if (mountedRef.current) {
@@ -200,7 +201,7 @@ export function useAppUpdater(
         setStatus(nextStatus);
       } catch (err) {
         if (mountedRef.current) {
-          setError(describeError(err, "保存更新设置失败。"));
+          setError(describeError(err, t("hook.updater.saveFailed")));
         }
       } finally {
         if (mountedRef.current) {
@@ -223,7 +224,7 @@ export function useAppUpdater(
         setSettings(nextSettings);
       } catch (err) {
         if (mountedRef.current) {
-          setError(describeError(err, "切换更新渠道失败。"));
+          setError(describeError(err, t("hook.updater.channelFailed")));
         }
         return;
       } finally {
@@ -245,7 +246,7 @@ export function useAppUpdater(
       }
     } catch (err) {
       if (mountedRef.current) {
-        setError(describeError(err, "启动更新包下载失败。"));
+        setError(describeError(err, t("hook.updater.downloadFailed")));
       }
     }
   }, [bridge]);
@@ -259,7 +260,7 @@ export function useAppUpdater(
       }
     } catch (err) {
       if (mountedRef.current) {
-        setError(describeError(err, "取消下载失败。"));
+        setError(describeError(err, t("hook.updater.cancelDownloadFailed")));
       }
     }
   }, [bridge]);
@@ -279,7 +280,7 @@ export function useAppUpdater(
       await bridge.installUpdateAndRestart();
     } catch (err) {
       if (mountedRef.current) {
-        setError(describeError(err, "启动更新安装程序失败。"));
+        setError(describeError(err, t("hook.updater.installFailed")));
         setInstalling(false);
       }
     }
@@ -296,7 +297,7 @@ export function useAppUpdater(
         await bridge.openUpdateReleasePage(target);
       } catch (err) {
         if (mountedRef.current) {
-          setError(describeError(err, "无法打开 GitHub Release 页面。"));
+          setError(describeError(err, t("hook.updater.openReleaseFailed")));
         }
       }
     },

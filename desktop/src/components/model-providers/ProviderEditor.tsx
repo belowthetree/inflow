@@ -1,4 +1,5 @@
 import type { ConnectionProbeResult } from "../../hooks/useConnectionProbe";
+import { useI18n } from "../../i18n";
 import type { ProviderDraft } from "../../lib/providerRules";
 import {
   DEFAULT_REASONING_EFFORT,
@@ -75,21 +76,27 @@ export function ProviderEditor({
   onAddSelectedCandidates,
   onCloseCandidates,
 }: ProviderEditorProps) {
+  const { t } = useI18n();
+  const keyStatus = draft.apiKeyConfigured
+    ? t("settings.models.editor.keyConfigured")
+    : t("provider.source.none");
+  const keySource = sourceLabel(draft.apiKeySource, draft.apiKeyEnv);
+
   return (
     <div className="model-editor">
       <div className="settings-grid">
         <label className="settings-field">
-          <span>显示名称</span>
+          <span>{t("settings.models.field.label")}</span>
           <input
-            aria-label="显示名称"
+            aria-label={t("settings.models.field.label")}
             value={draft.label}
             onChange={(event) => onUpdate({ label: event.target.value })}
           />
         </label>
         <label className="settings-field">
-          <span>类型</span>
+          <span>{t("settings.models.field.kind")}</span>
           <input
-            aria-label="提供商类型"
+            aria-label={t("settings.models.editor.kindAria")}
             value={kindLabel(draft.kind)}
             readOnly
           />
@@ -103,17 +110,17 @@ export function ProviderEditor({
           />
         </label>
         <label className="settings-field">
-          <span>API Key 环境变量</span>
+          <span>{t("settings.models.field.apiKeyEnv")}</span>
           <input
-            aria-label="API Key 环境变量"
+            aria-label={t("settings.models.field.apiKeyEnv")}
             value={draft.apiKeyEnv}
             onChange={(event) => onUpdate({ apiKeyEnv: event.target.value })}
           />
         </label>
         <label className="settings-field">
-          <span>思考强度</span>
+          <span>{t("settings.models.editor.reasoningEffort")}</span>
           <select
-            aria-label="思考强度"
+            aria-label={t("settings.models.editor.reasoningEffort")}
             value={draft.reasoningEffort ?? DEFAULT_REASONING_EFFORT}
             onChange={(event) =>
               onUpdate({ reasoningEffort: event.target.value })
@@ -130,14 +137,16 @@ export function ProviderEditor({
           <span>API Key</span>
           <div className="model-key-row">
             <input
-              aria-label="新 API Key"
+              aria-label={t("settings.models.editor.newApiKeyAria")}
               type={draft.showKey ? "text" : "password"}
               autoComplete="new-password"
               spellCheck={false}
               value={draft.apiKeyDraft}
               disabled={draft.clearKey}
               placeholder={
-                draft.apiKeyConfigured ? "留空保留当前密钥" : "输入 API Key"
+                draft.apiKeyConfigured
+                  ? t("settings.models.editor.keyKeepPlaceholder")
+                  : t("settings.models.editor.keyInputPlaceholder")
               }
               onChange={(event) => onUpdate({ apiKeyDraft: event.target.value })}
             />
@@ -146,37 +155,43 @@ export function ProviderEditor({
               className="text-button"
               onClick={() => onUpdate({ showKey: !draft.showKey })}
             >
-              {draft.showKey ? "隐藏" : "显示"}
+              {draft.showKey
+                ? t("settings.models.editor.hideKey")
+                : t("settings.models.editor.showKey")}
             </button>
           </div>
         </label>
       </div>
 
       <p className="settings-hint">
-        默认不发送思考参数，实际支持档位由模型决定。
+        {t("settings.models.editor.reasoningHint")}
       </p>
 
       <label className="clear-secret-option">
         <input
           type="checkbox"
-          aria-label="支持图片理解"
+          aria-label={t("settings.models.editor.visionLabel")}
           checked={draft.visionEnabled ?? DEFAULT_VISION_ENABLED}
           onChange={(event) =>
             onUpdate({ visionEnabled: event.target.checked })
           }
         />
         <span>
-          <strong>支持图片理解</strong>
-          <small>
-            默认开启；支持多模态的模型可直接阅读搜索到的图片预览，若模型不支持发图将自动降级为纯文本继续回答。
-          </small>
+          <strong>{t("settings.models.editor.visionLabel")}</strong>
+          <small>{t("settings.models.editor.visionHint")}</small>
         </span>
       </label>
 
       <p className="settings-hint model-key-status">
-        {draft.apiKeyConfigured ? "已配置" : "未配置"} ·{" "}
-        {sourceLabel(draft.apiKeySource, draft.apiKeyEnv)}
-        {draft.apiKeyDraft.trim() ? " · 新密钥待保存" : ""}
+        {draft.apiKeyDraft.trim()
+          ? t("settings.models.editor.keyStatusPending", {
+              status: keyStatus,
+              source: keySource,
+            })
+          : t("settings.models.editor.keyStatus", {
+              status: keyStatus,
+              source: keySource,
+            })}
       </p>
       {draft.apiKeyConfigured ? (
         <label className="clear-secret-option">
@@ -191,8 +206,8 @@ export function ProviderEditor({
             }
           />
           <span>
-            <strong>显式清除此提供商的 API Key</strong>
-            <small>只有勾选并保存才会删除；不会用空白覆盖密钥。</small>
+            <strong>{t("settings.models.editor.clearKeyLabel")}</strong>
+            <small>{t("settings.models.editor.clearKeyHint")}</small>
           </span>
         </label>
       ) : null}
@@ -201,34 +216,33 @@ export function ProviderEditor({
       draft.baseUrl.trim() &&
       !draft.baseUrl.includes("/inference/go") ? (
         <div className="settings-warning" role="status">
-          <p>
-            OpenCode Go 密钥只能用于 Go 专属端点
-            （https://opencode.ai/inference/go/…）。当前 Base URL
-            是其他端点；按量付费端点余额不足时返回 402，套餐不匹配时返回 403。
-          </p>
+          <p>{t("settings.models.editor.goEndpointWarning")}</p>
           <button
             type="button"
             className="text-button"
             onClick={onApplyGoEndpoint}
           >
-            改用 Go 端点
+            {t("settings.models.editor.useGoEndpoint")}
           </button>
         </div>
       ) : null}
 
-      <section className="model-list" aria-label="模型列表">
+      <section
+        className="model-list"
+        aria-label={t("settings.models.editor.modelsAria")}
+      >
         <div className="model-list-head">
           <div>
-            <h4>模型</h4>
-            <p>行内的单选决定当前模型；至少保留一个模型。</p>
+            <h4>{t("settings.models.editor.modelsTitle")}</h4>
+            <p>{t("settings.models.editor.modelsHint")}</p>
           </div>
           <button type="button" className="text-button" onClick={onAddModelRow}>
-            添加模型
+            {t("settings.models.editor.addModel")}
           </button>
         </div>
         {draft.enabledModels.length === 0 ? (
           <p className="settings-hint model-empty-row">
-            还没有模型；可以手动添加，或先从提供商获取模型列表。
+            {t("settings.models.editor.modelsEmpty")}
           </p>
         ) : (
           <div className="model-rows">
@@ -238,28 +252,36 @@ export function ProviderEditor({
                   type="radio"
                   name={`current-model-${draft.id}`}
                   checked={draft.model === model}
-                  aria-label={`设为当前模型 ${model || index + 1}`}
+                  aria-label={t("settings.models.editor.setCurrentModelAria", {
+                    model: model || index + 1,
+                  })}
                   onChange={() => onChooseModel(model)}
                 />
                 <input
                   className="model-row-input"
-                  aria-label={`模型 ${index + 1}`}
+                  aria-label={t("settings.models.editor.modelRowAria", {
+                    index: index + 1,
+                  })}
                   value={model}
-                  placeholder="模型 ID"
+                  placeholder={t("settings.models.field.modelPlaceholder")}
                   onChange={(event) =>
                     onRenameModelRow(index, event.target.value)
                   }
                 />
                 <span className="model-row-state">
-                  {draft.model === model ? "当前" : "已启用"}
+                  {draft.model === model
+                    ? t("settings.models.card.current")
+                    : t("settings.models.editor.modelEnabled")}
                 </span>
                 <button
                   type="button"
                   className="text-button is-danger"
-                  aria-label={`删除模型 ${model || index + 1}`}
+                  aria-label={t("settings.models.editor.deleteModelAria", {
+                    model: model || index + 1,
+                  })}
                   onClick={() => onRemoveModelRow(index)}
                 >
-                  删除
+                  {t("settings.models.action.delete")}
                 </button>
               </div>
             ))}
@@ -274,7 +296,9 @@ export function ProviderEditor({
           disabled={fetching || saving || busy || !draft.baseUrl.trim()}
           onClick={onFetchModels}
         >
-          {fetching ? "获取中…" : "获取模型"}
+          {fetching
+            ? t("settings.models.editor.fetching")
+            : t("settings.models.editor.fetchModels")}
         </button>
         <button
           type="button"
@@ -288,7 +312,9 @@ export function ProviderEditor({
           }
           onClick={onTestModel}
         >
-          {probing ? "测试中…" : "测试连接"}
+          {probing
+            ? t("settings.models.editor.probing")
+            : t("settings.models.editor.testConnection")}
         </button>
       </div>
 

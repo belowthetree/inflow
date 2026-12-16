@@ -7,6 +7,7 @@ mod commands;
 mod context_menu;
 mod floating;
 mod hotkey;
+mod locale;
 mod macos_services;
 mod quick_search;
 mod selection;
@@ -74,9 +75,15 @@ pub fn run() {
                 .ok()
                 .and_then(|executable| executable.parent().map(Path::to_path_buf));
             configure_bundled_resources(resource_dir.as_deref(), executable_dir.as_deref());
+            // Load the per-machine UI locale preference before opening the core so
+            // startup diagnostics, runtime locale fallback, and native window titles
+            // reflect the active language immediately.
+            let locale_manager = locale::LocaleManager::start(app.handle());
+            let initial_locale = locale_manager.resolved();
             // The embedded core is the only data owner. A failed open aborts
             // setup on purpose: there is no Python sidecar fallback.
             let embedded = Arc::new(IwCore::open(None)?);
+            embedded.set_runtime_locale(initial_locale);
             // A failed worker start (for example another instance holds the
             // `jobs.worker` lock) is surfaced cleanly instead of running without
             // a worker or unwinding a panic out of Tauri setup.
@@ -95,6 +102,8 @@ pub fn run() {
                 return Err(error.into());
             }
             app.manage(Arc::clone(&embedded));
+            app.manage(locale_manager);
+            locale::apply_window_titles(app.handle(), initial_locale);
             app.manage(tray::ExitState::default());
 
             let app_for_main = app.handle().clone();
@@ -249,6 +258,8 @@ pub fn run() {
             commands::settings::get_web_tools_settings,
             commands::settings::update_web_tools_settings,
             commands::settings::test_web_tools,
+            commands::settings::get_locale_settings,
+            commands::settings::update_locale_settings,
             commands::whisper::get_whisper_model_status,
             commands::whisper::download_whisper_model,
             commands::whisper::cancel_whisper_model_download,

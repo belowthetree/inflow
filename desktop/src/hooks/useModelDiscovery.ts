@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { ModelList, ModelListInput } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
+import { t } from "../i18n";
 import type { ProviderDraft } from "../lib/providerRules";
 
 /** 模型发现（获取模型列表 + 勾选候选）的控制器。 */
@@ -84,7 +85,9 @@ export function useModelDiscovery(
       setSelected([]);
       setQuery("");
     } catch (fetchFailure) {
-      setError(describeError(fetchFailure, "获取模型列表失败。"));
+      setError(
+        describeError(fetchFailure, t("hook.modelDiscovery.fetchFailed")),
+      );
     } finally {
       setFetching(false);
     }

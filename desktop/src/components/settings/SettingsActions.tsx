@@ -1,3 +1,5 @@
+import { useI18n } from "../../i18n";
+
 interface SettingsActionsProps {
   saving: boolean;
   refreshLabel: string;
@@ -11,12 +13,14 @@ interface SettingsActionsProps {
 export function SettingsActions({
   saving,
   refreshLabel,
-  submitLabel = "保存设置",
+  submitLabel,
   showCancel = true,
   disabled = false,
   onRefresh,
   onClose,
 }: SettingsActionsProps) {
+  const { t } = useI18n();
+  const resolvedSubmitLabel = submitLabel ?? t("settings.actions.save");
   return (
     <footer className="settings-actions">
       <button
@@ -30,7 +34,7 @@ export function SettingsActions({
       <div className="quick-buttons">
         {showCancel ? (
           <button type="button" className="text-button" onClick={onClose}>
-            取消
+            {t("settings.actions.cancel")}
           </button>
         ) : null}
         <button
@@ -38,7 +42,7 @@ export function SettingsActions({
           className="primary-button primary-button-small"
           disabled={saving || disabled}
         >
-          {saving ? "保存中…" : submitLabel}
+          {saving ? t("settings.actions.saving") : resolvedSubmitLabel}
         </button>
       </div>
     </footer>

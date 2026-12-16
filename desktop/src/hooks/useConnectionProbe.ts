@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { ModelProbe, ModelProbeInput } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
+import { t } from "../i18n";
 import type { ProviderDraft } from "../lib/providerRules";
 import { DEFAULT_REASONING_EFFORT } from "../lib/providerRules";
 
@@ -55,13 +56,13 @@ export function useConnectionProbe(
       setResult({
         ok: true,
         message: probe.reply.trim()
-          ? `连接成功：${probe.reply.trim()}`
-          : "连接成功，模型已返回响应。",
+          ? t("hook.probe.successWithReply", { reply: probe.reply.trim() })
+          : t("hook.probe.success"),
       });
     } catch (probeFailure) {
       setResult({
         ok: false,
-        message: describeError(probeFailure, "连接测试失败。"),
+        message: describeError(probeFailure, t("hook.probe.failed")),
       });
     } finally {
       setProbing(false);

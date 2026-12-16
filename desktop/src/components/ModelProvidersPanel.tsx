@@ -13,6 +13,7 @@ import type {
 import { useConnectionProbe } from "../hooks/useConnectionProbe";
 import { useModelDiscovery } from "../hooks/useModelDiscovery";
 import { useProviderDrafts } from "../hooks/useProviderDrafts";
+import { useI18n } from "../i18n";
 import type {
   AddMode,
   CustomProviderForm,
@@ -62,6 +63,7 @@ export function ModelProvidersPanel({
   onRefresh,
   onClose,
 }: ModelProvidersPanelProps) {
+  const { t } = useI18n();
   const [addOpen, setAddOpen] = useState(false);
   const [addMode, setAddMode] = useState<AddMode>("preset");
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -220,25 +222,23 @@ export function ModelProvidersPanel({
     <form className="model-providers" onSubmit={handleSubmit}>
       <div className="settings-section-heading">
         <div>
-          <h3>模型提供商</h3>
-          <p>
-            可同时保存多个提供商；Agent 与回答使用“当前”提供商的当前模型。
-          </p>
+          <h3>{t("settings.models.title")}</h3>
+          <p>{t("settings.models.subtitle")}</p>
         </div>
         <span
           className={`availability-badge${settings.available ? " is-available" : ""}`}
         >
           {settings.providers.length === 0
-            ? "离线模式"
+            ? t("settings.models.badge.offline")
             : settings.available
-              ? "当前可用"
-              : "尚未就绪"}
+              ? t("settings.models.badge.available")
+              : t("settings.models.badge.notReady")}
         </span>
       </div>
 
       {loading ? (
         <p className="settings-loading" role="status">
-          正在读取模型设置…
+          {t("settings.models.loading")}
         </p>
       ) : null}
       {error ? (
@@ -247,8 +247,8 @@ export function ModelProvidersPanel({
 
       {drafts.length === 0 ? (
         <div className="model-empty">
-          <strong>尚未添加提供商</strong>
-          <p>添加 OpenCode Go、OpenAI 兼容或 Ollama 后即可在 Agent 中使用模型。</p>
+          <strong>{t("settings.models.empty.title")}</strong>
+          <p>{t("settings.models.empty.description")}</p>
         </div>
       ) : (
         <ul className="model-provider-list">
@@ -301,7 +301,9 @@ export function ModelProvidersPanel({
             onClick={onRefresh}
             disabled={saving || busy}
           >
-            {loading ? "读取中…" : "重新读取"}
+            {loading
+              ? t("settings.models.action.reloading")
+              : t("settings.models.action.reload")}
           </button>
           <button
             type="button"
@@ -309,19 +311,21 @@ export function ModelProvidersPanel({
             onClick={handleReset}
             disabled={saving || busy}
           >
-            撤销修改
+            {t("settings.models.action.reset")}
           </button>
         </div>
         <div className="quick-buttons">
           <button type="button" className="text-button" onClick={onClose}>
-            取消
+            {t("settings.models.action.cancel")}
           </button>
           <button
             type="submit"
             className="primary-button primary-button-small"
             disabled={saving || busy || loading || !dirty}
           >
-            {saving || busy ? "保存中…" : "保存设置"}
+            {saving || busy
+              ? t("settings.models.action.saving")
+              : t("settings.models.action.save")}
           </button>
         </div>
       </footer>

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { applyLocaleSettingsSnapshot } from "../i18n";
 import { DesktopBridgeError } from "./DesktopBridge";
 import { MockDesktopBridge } from "./MockDesktopBridge";
 import { createDesktopBridge } from "./createDesktopBridge";
@@ -148,6 +149,15 @@ describe("MockDesktopBridge", () => {
     expect(bridge.info.persistence).toBe(false);
     expect(bridge.info.storage).toBe("memory");
     expect(bridge.info.description).toContain("不会写入磁盘");
+
+    applyLocaleSettingsSnapshot({
+      preference: "en",
+      resolved: "en",
+      systemLocale: "zh-CN",
+      aiOutputLanguage: "follow_content",
+    });
+    expect(bridge.info.description).toContain("in-memory mock");
+    expect(bridge.info.description).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it("openMainWindow 交给宿主回调", async () => {
@@ -2169,6 +2179,39 @@ describe("MockDesktopBridge", () => {
       registered: false,
       supported: true,
       errorMessage: null,
+    });
+  });
+
+  it("语言设置支持读写、部分更新并拒绝空补丁", async () => {
+    const bridge = new MockDesktopBridge({ seed: false, now: fixedNow });
+
+    expect(await bridge.getLocaleSettings()).toEqual({
+      preference: "system",
+      resolved: "zh-CN",
+      systemLocale: "zh-CN",
+      aiOutputLanguage: "follow_content",
+    });
+
+    expect(
+      await bridge.updateLocaleSettings({ preference: "en" }),
+    ).toEqual({
+      preference: "en",
+      resolved: "en",
+      systemLocale: "zh-CN",
+      aiOutputLanguage: "follow_content",
+    });
+
+    expect(
+      await bridge.updateLocaleSettings({ aiOutputLanguage: "follow_ui" }),
+    ).toEqual({
+      preference: "en",
+      resolved: "en",
+      systemLocale: "zh-CN",
+      aiOutputLanguage: "follow_ui",
+    });
+
+    await expect(bridge.updateLocaleSettings({})).rejects.toMatchObject({
+      code: "validation_error",
     });
   });
 

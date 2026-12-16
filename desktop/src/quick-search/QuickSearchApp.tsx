@@ -33,6 +33,8 @@ import type {
   ResultViewMode,
 } from "../hooks/useSearchWorkspace";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
+import { t as translate, useI18n } from "../i18n";
+import type { NoParamMessageKey } from "../i18n";
 import { buildCaptureErrorNotice } from "../lib/captureFeedback";
 import { submitShortcutLabel } from "../lib/platform";
 import {
@@ -49,17 +51,17 @@ interface QuickSearchShownPayload {
   maxHeight: number;
 }
 
-const VIEW_MODES: Array<{ id: ResultViewMode; label: string }> = [
-  { id: "auto", label: "智能" },
-  { id: "list", label: "列表" },
-  { id: "grid", label: "卡片" },
-  { id: "gallery", label: "画廊" },
+const VIEW_MODES: Array<{ id: ResultViewMode; labelKey: NoParamMessageKey }> = [
+  { id: "auto", labelKey: "quickSearch.viewMode.auto" },
+  { id: "list", labelKey: "quickSearch.viewMode.list" },
+  { id: "grid", labelKey: "quickSearch.viewMode.grid" },
+  { id: "gallery", labelKey: "quickSearch.viewMode.gallery" },
 ];
 
-const SPLIT_MODES: Array<{ id: ResultSplitMode; label: string }> = [
-  { id: "combined", label: "综合视图" },
-  { id: "agent", label: "仅 Agent 推荐" },
-  { id: "local", label: "全部本地结果" },
+const SPLIT_MODES: Array<{ id: ResultSplitMode; labelKey: NoParamMessageKey }> = [
+  { id: "combined", labelKey: "quickSearch.splitMode.combined" },
+  { id: "agent", labelKey: "quickSearch.splitMode.agent" },
+  { id: "local", labelKey: "quickSearch.splitMode.local" },
 ];
 
 /** 隐藏超过该时长后再次唤出，自动清空回到干净待输入状态（仍保留记忆的开关档位）。 */
@@ -76,6 +78,7 @@ const MIN_WINDOW_HEIGHT = 96;
  * - 按 `ESC`（保护输入法合成态、密码确认框与筛选弹层）或失焦关闭时立即清空密码明文。
  */
 export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
+  const { t, tPlural } = useI18n();
   const [categories, setCategories] = useState<CategorySummary[]>([]);
   const [maxHeight, setMaxHeight] = useState<number>(DEFAULT_MAX_HEIGHT);
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -133,7 +136,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
           if (!loaded) {
             setDetailItem(null);
             setDetailState("error");
-            setDetailError("该条目不存在或已被删除。");
+            setDetailError(translate("quickSearch.detail.notFound"));
             return;
           }
           setDetailItem(loaded);
@@ -145,7 +148,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
           }
           setDetailItem(null);
           setDetailState("error");
-          setDetailError(describeError(err, "无法读取条目详情。"));
+          setDetailError(
+            describeError(err, translate("quickSearch.detail.loadError")),
+          );
         });
     },
     [bridge],
@@ -230,7 +235,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     } catch (pickerFailure) {
       const message = describeError(
         pickerFailure,
-        "无法打开文件选择器，请稍后重试。",
+        translate("shell.picker.filesError"),
       );
       setPickerError(message);
       captureToast.showToast(buildCaptureErrorNotice(message));
@@ -253,7 +258,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
     } catch (pickerFailure) {
       const message = describeError(
         pickerFailure,
-        "无法打开文件夹选择器，请稍后重试。",
+        translate("shell.picker.folderError"),
       );
       setPickerError(message);
       captureToast.showToast(buildCaptureErrorNotice(message));
@@ -263,7 +268,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
   }, [bridge, captureToast, fileDrop, picking]);
 
   const savedHint =
-    bridge.info.runtime === "mock" ? "开发模式，仅当前会话" : "已保存";
+    bridge.info.runtime === "mock"
+      ? t("shell.savedHint.mock")
+      : t("common.saved");
 
   const omni = useOmniComposer({
     bridge,
@@ -620,7 +627,11 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
       style={{ "--qs-dropdown-max-h": `${dropdownMaxHeight}px` } as CSSProperties}
       data-testid="quick-search-stage"
     >
-      <div className="quick-search-frame" role="region" aria-label="信息流快速搜索">
+      <div
+        className="quick-search-frame"
+        role="region"
+        aria-label={t("window.title.quick-search")}
+      >
         <SearchHeroBar
           variant="compact"
           mode="quick"
@@ -665,8 +676,8 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
 
         {fileDrop.active ? (
           <div className="quick-search-drop-banner" role="status" aria-live="polite">
-            <strong>松开以收入文件或文件夹</strong>
-            <span>将直接保存至本地信息库，不切换窗口</span>
+            <strong>{t("shell.dropOverlay.title")}</strong>
+            <span>{t("quickSearch.dropOverlay.hint")}</span>
           </div>
         ) : null}
 
@@ -674,7 +685,9 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
           <section
             className="quick-search-dropdown"
             aria-label={
-              detailItemId !== null ? "条目快速预览" : "搜索结果与 Agent 建议"
+              detailItemId !== null
+                ? t("quickSearch.dropdown.detailLabel")
+                : t("quickSearch.dropdown.resultsLabel")
             }
             data-testid="quick-search-dropdown"
           >
@@ -689,10 +702,10 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       focusSearchInput(false);
                     }}
                   >
-                    ← 返回结果
+                    {t("quickSearch.detail.back")}
                   </button>
                   <strong className="quick-search-detail-title">
-                    {detailItem?.title ?? "条目详情"}
+                    {detailItem?.title ?? t("quickSearch.detail.fallbackTitle")}
                   </strong>
                   <div className="quick-search-detail-actions">
                     {detailItem ? (
@@ -709,7 +722,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       className="ghost-button compact-btn"
                       onClick={() => handleHandoffToMain(detailItemId)}
                     >
-                      在主窗口打开
+                      {t("quickSearch.openInMain")}
                     </button>
                   </div>
                 </header>
@@ -778,7 +791,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       <div
                         className="search-split-tabs"
                         role="tablist"
-                        aria-label="结果视图切换"
+                        aria-label={t("quickSearch.splitMode.label")}
                       >
                         {SPLIT_MODES.map((tab) => (
                           <button
@@ -791,15 +804,15 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                             }`}
                             onClick={() => workspace.setResultSplit(tab.id)}
                           >
-                            {tab.label}
+                            {t(tab.labelKey)}
                           </button>
                         ))}
                       </div>
                     ) : (
                       <span className="search-hit-summary" aria-live="polite">
                         {workspace.liveLoading
-                          ? "正在进行文本 + 向量本地检索…"
-                          : `本地命中 ${workspace.totalHits} 条`}
+                          ? t("quickSearch.summary.loading")
+                          : tPlural("quickSearch.summary.hits", workspace.totalHits)}
                       </span>
                     )}
                   </div>
@@ -809,7 +822,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                       <div
                         className="view-mode-switcher"
                         role="group"
-                        aria-label="结果展示形式"
+                        aria-label={t("quickSearch.viewMode.label")}
                       >
                         {VIEW_MODES.map((mode) => (
                           <button
@@ -821,7 +834,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                             aria-pressed={workspace.viewMode === mode.id}
                             onClick={() => workspace.setViewMode(mode.id)}
                           >
-                            {mode.label}
+                            {t(mode.labelKey)}
                           </button>
                         ))}
                       </div>
@@ -829,10 +842,10 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                     <button
                       type="button"
                       className="ghost-button compact-btn quick-search-handoff-btn"
-                      title="在主应用窗口继续查看当前搜索或对话"
+                      title={t("quickSearch.openInMainTitle")}
                       onClick={() => handleHandoffToMain()}
                     >
-                      在主窗口打开
+                      {t("quickSearch.openInMain")}
                     </button>
                   </div>
                 </div>
@@ -845,8 +858,12 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                           ✦
                         </span>
                         <span>
-                          按 <strong>Enter</strong> 交给 Agent，结合当前{" "}
-                          {workspace.totalHits} 条本地命中给出深度建议
+                          {t("quickSearch.agentCta.prefix")}{" "}
+                          <strong>Enter</strong>{" "}
+                          {tPlural(
+                            "quickSearch.agentCta.suffix",
+                            workspace.totalHits,
+                          )}
                         </span>
                       </div>
                       <button
@@ -854,7 +871,7 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                         className="primary-button compact-btn"
                         onClick={() => void workspace.submitToAgent()}
                       >
-                        立即问 Agent
+                        {t("quickSearch.agentCta.button")}
                       </button>
                     </div>
                   ) : null}
@@ -888,12 +905,17 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
                   {showLocalSection ? (
                     <section
                       className="local-results-section"
-                      aria-label="本地数据库检索结果"
+                      aria-label={t("quickSearch.localResults.label")}
                     >
                       {isAgentStage ? (
                         <header className="local-results-heading">
-                          <h3>本地数据库命中（{workspace.totalHits} 条）</h3>
-                          <span>文本 FTS + 向量语义实时结果</span>
+                          <h3>
+                            {tPlural(
+                              "quickSearch.localResults.heading",
+                              workspace.totalHits,
+                            )}
+                          </h3>
+                          <span>{t("quickSearch.localResults.subtitle")}</span>
                         </header>
                       ) : null}
 
@@ -938,16 +960,19 @@ export function QuickSearchApp({ bridge }: QuickSearchAppProps) {
 
                 <footer className="quick-search-footer">
                   <span>
-                    <kbd>Enter</kbd> 问 Agent
+                    <kbd>Enter</kbd> {t("quickSearch.footer.askAgent")}
                   </span>
                   <span>
-                    <kbd>{submitShortcutLabel()}</kbd> 收入信息库
+                    <kbd>{submitShortcutLabel()}</kbd>{" "}
+                    {t("quickSearch.footer.save")}
                   </span>
                   <span>
-                    <kbd>Esc</kbd> 关闭搜索框
+                    <kbd>Esc</kbd> {t("quickSearch.footer.close")}
                   </span>
                   {bridge.info.runtime === "mock" ? (
-                    <span className="quick-search-mock-tag">开发预览（内存数据）</span>
+                    <span className="quick-search-mock-tag">
+                      {t("quickSearch.footer.mockTag")}
+                    </span>
                   ) : null}
                 </footer>
               </>

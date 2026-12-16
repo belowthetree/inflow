@@ -13,6 +13,7 @@ import {
   WATCH_POWER_MODE_LABELS,
 } from "../../bridge/types";
 import { useWatchSettings } from "../../hooks/useWatchSettings";
+import { useI18n } from "../../i18n";
 
 interface WatchSettingsSectionProps {
   active: boolean;
@@ -77,6 +78,7 @@ export function WatchSettingsSection({
   mock = false,
   onClose,
 }: WatchSettingsSectionProps) {
+  const { t } = useI18n();
   const {
     settings,
     status,
@@ -133,14 +135,14 @@ export function WatchSettingsSection({
   };
 
   const powerBadgeLabel = !status
-    ? "读取中"
+    ? t("common.loading")
     : !status.enabled
-      ? "已关闭"
+      ? t("common.disabled")
       : `${POWER_PROFILE_LABELS[status.powerProfile]}${
           status.batteryPercent !== undefined
             ? ` · ${status.batteryPercent}%`
             : ""
-        }${status.energySaver ? "（系统省电）" : ""}`;
+        }${status.energySaver ? t("settings.watch.energySaverSuffix") : ""}`;
 
   const badgeActive = Boolean(
     status?.enabled && status.powerProfile !== "eco_saver",
@@ -156,11 +158,8 @@ export function WatchSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>监控与节能</h3>
-          <p>
-            基于操作系统底层文件系统事件（非定时轮询）自动感知外部文件与文件夹变动，并在电池或系统省电模式下自动降频、延后重型解析与启用
-            EcoQoS。
-          </p>
+          <h3>{t("settings.watch.title")}</h3>
+          <p>{t("settings.watch.subtitle")}</p>
         </div>
         <span
           className={`availability-badge${badgeActive ? " is-available" : ""}`}
@@ -172,34 +171,38 @@ export function WatchSettingsSection({
 
       {loading && !settings ? (
         <p className="settings-hint" role="status">
-          正在读取外部监控配置…
+          {t("settings.watch.loading")}
         </p>
       ) : null}
 
       {status ? (
         <div className="watch-telemetry-grid" data-testid="watch-telemetry">
           <div className="watch-telemetry-cell">
-            <span>监控引擎</span>
+            <span>{t("settings.watch.telemetry.engine")}</span>
             <strong>
-              {status.running ? "运行中" : mock ? "预览模式" : "待机"}
+              {status.running
+                ? t("settings.watch.telemetry.running")
+                : mock
+                  ? t("common.previewMode")
+                  : t("settings.watch.telemetry.standby")}
             </strong>
           </div>
           <div className="watch-telemetry-cell">
-            <span>OS 监听句柄</span>
+            <span>{t("settings.watch.telemetry.handles")}</span>
             <strong>{status.osHandleCount} / 64</strong>
           </div>
           <div className="watch-telemetry-cell">
-            <span>活跃目标</span>
+            <span>{t("settings.watch.telemetry.activeTargets")}</span>
             <strong>{status.activeTargets}</strong>
           </div>
           <div className="watch-telemetry-cell">
-            <span>省电延后 / 节流</span>
+            <span>{t("settings.watch.telemetry.deferredThrottled")}</span>
             <strong>
               {status.deferredTargets} / {status.throttledTargets}
             </strong>
           </div>
           <div className="watch-telemetry-cell">
-            <span>失效 / 云端占位</span>
+            <span>{t("settings.watch.telemetry.missingCloud")}</span>
             <strong>
               {status.missingTargets} / {status.cloudPlaceholderTargets}
             </strong>
@@ -210,8 +213,8 @@ export function WatchSettingsSection({
       <div className="watch-settings-card">
         <label className="quick-search-toggle-row">
           <div>
-            <strong>启用外部文件与文件夹监控</strong>
-            <span>关闭后将释放全部操作系统目录监听句柄，零后台唤醒</span>
+            <strong>{t("settings.watch.enableTitle")}</strong>
+            <span>{t("settings.watch.enableDesc")}</span>
           </div>
           <input
             type="checkbox"
@@ -223,7 +226,9 @@ export function WatchSettingsSection({
         </label>
 
         <div className="watch-scope-group">
-          <span className="filter-group-label">默认监控范围</span>
+          <span className="filter-group-label">
+            {t("settings.watch.scopeLabel")}
+          </span>
           <label className="watch-check-row">
             <input
               type="checkbox"
@@ -234,7 +239,7 @@ export function WatchSettingsSection({
                 updateDraft("watchFolders", event.target.checked)
               }
             />
-            <span>已收入文件夹（自动增量指纹比对与复用采样摘要）</span>
+            <span>{t("settings.watch.scopeFolders")}</span>
           </label>
           <label className="watch-check-row">
             <input
@@ -246,7 +251,7 @@ export function WatchSettingsSection({
                 updateDraft("watchReferenceFiles", event.target.checked)
               }
             />
-            <span>原址引用文件（不复制字节，原文件改动后自动重解析）</span>
+            <span>{t("settings.watch.scopeReferenceFiles")}</span>
           </label>
           <label className="watch-check-row">
             <input
@@ -258,9 +263,7 @@ export function WatchSettingsSection({
                 updateDraft("watchManagedFiles", event.target.checked)
               }
             />
-            <span>
-              受管复制文件的原路径（默认关闭以保持快照独立；也可在条目详情单独开启）
-            </span>
+            <span>{t("settings.watch.scopeManagedFiles")}</span>
           </label>
           <label className="watch-check-row">
             <input
@@ -272,13 +275,13 @@ export function WatchSettingsSection({
                 updateDraft("watchNetworkDrives", event.target.checked)
               }
             />
-            <span>允许监控网络共享盘 / UNC 路径（不推荐，可能增加网络 I/O）</span>
+            <span>{t("settings.watch.scopeNetworkDrives")}</span>
           </label>
         </div>
 
         <div className="watch-fields-grid">
           <label className="settings-field">
-            <span>电源与节能策略</span>
+            <span>{t("settings.watch.powerModeLabel")}</span>
             <select
               data-testid="watch-power-mode"
               value={draft.powerMode}
@@ -296,7 +299,7 @@ export function WatchSettingsSection({
           </label>
 
           <label className="settings-field">
-            <span>防抖静默时间（秒，1–300）</span>
+            <span>{t("settings.watch.debounceLabel")}</span>
             <input
               type="number"
               min={1}
@@ -314,7 +317,7 @@ export function WatchSettingsSection({
           </label>
 
           <label className="settings-field">
-            <span>低电量暂停阈值（%，5–80）</span>
+            <span>{t("settings.watch.batteryThresholdLabel")}</span>
             <input
               type="number"
               min={5}
@@ -332,7 +335,7 @@ export function WatchSettingsSection({
           </label>
 
           <label className="settings-field">
-            <span>自动 AI 流水线门控</span>
+            <span>{t("settings.watch.autoPipelineLabel")}</span>
             <select
               data-testid="watch-auto-pipeline-mode"
               value={draft.autoPipelineMode}
@@ -363,17 +366,15 @@ export function WatchSettingsSection({
               updateDraft("deferHeavyOnBattery", event.target.checked)
             }
           />
-          <span>
-            使用电池时延后大文件（≥ 20 MiB）、3D 模型、PDF 与音视频重解析，插电后自动补跑
-          </span>
+          <span>{t("settings.watch.deferHeavyLabel")}</span>
         </label>
 
         <label className="settings-field">
-          <span>附加忽略规则（逗号分隔，支持 `*` 通配符）</span>
+          <span>{t("settings.watch.extraIgnoreLabel")}</span>
           <input
             type="text"
             data-testid="watch-extra-ignore"
-            placeholder="例如：*.bak, *.log, draft_*"
+            placeholder={t("settings.watch.extraIgnorePlaceholder")}
             value={ignoreText}
             disabled={saving || !draft.enabled}
             onChange={(event) => {
@@ -396,10 +397,7 @@ export function WatchSettingsSection({
         </p>
       ) : null}
 
-      <p className="settings-hint">
-        外部文件被删除或移动时，信息流绝不会删除已入库条目或受管副本，仅标记为「路径失效」。OneDrive
-        等云端占位文件不会触发自动下载。
-      </p>
+      <p className="settings-hint">{t("settings.watch.hint")}</p>
 
       <div className="settings-actions">
         <button
@@ -409,7 +407,9 @@ export function WatchSettingsSection({
           disabled={reconciling || saving || !draft.enabled}
           onClick={() => void reconcileNow()}
         >
-          {reconciling ? "正在检查…" : "立即检查全部变动"}
+          {reconciling
+            ? t("settings.watch.reconciling")
+            : t("settings.watch.reconcileNow")}
         </button>
         <div className="settings-actions-right">
           <button
@@ -418,7 +418,7 @@ export function WatchSettingsSection({
             disabled={loading || saving}
             onClick={() => void refresh()}
           >
-            刷新状态
+            {t("settings.watch.refreshStatus")}
           </button>
           <button
             type="submit"
@@ -426,10 +426,10 @@ export function WatchSettingsSection({
             data-testid="watch-save-button"
             disabled={saving || !dirty}
           >
-            {saving ? "保存中…" : "保存设置"}
+            {saving ? t("settings.actions.saving") : t("settings.actions.save")}
           </button>
           <button type="button" className="ghost-button" onClick={onClose}>
-            完成
+            {t("common.done")}
           </button>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { t } from "../i18n";
 
 /**
  * 统一输入台左侧 4 档开关偏好（纯界面偏好，仅写 localStorage，绝不提交给核心）。
@@ -33,27 +34,51 @@ export const OMNI_MODES: ReadonlyArray<{
 }> = [
   {
     value: "auto",
-    label: "自动识别",
-    shortLabel: "自动",
-    hint: "智能分流搜索、网页、文本与密码",
+    get label() {
+      return t("omni.mode.auto.label");
+    },
+    get shortLabel() {
+      return t("omni.mode.auto.short");
+    },
+    get hint() {
+      return t("omni.mode.auto.hint");
+    },
   },
   {
     value: "search",
-    label: "搜索",
-    shortLabel: "搜索",
-    hint: "仅检索本地信息库与向 Agent 提问",
+    get label() {
+      return t("omni.mode.search.label");
+    },
+    get shortLabel() {
+      return t("omni.mode.search.short");
+    },
+    get hint() {
+      return t("omni.mode.search.hint");
+    },
   },
   {
     value: "capture_text",
-    label: "添加信息",
-    shortLabel: "信息",
-    hint: "收入文本、笔记、网页链接或文件",
+    get label() {
+      return t("omni.mode.capture_text.label");
+    },
+    get shortLabel() {
+      return t("omni.mode.capture_text.short");
+    },
+    get hint() {
+      return t("omni.mode.capture_text.hint");
+    },
   },
   {
     value: "capture_secret",
-    label: "添加密码",
-    shortLabel: "密码",
-    hint: "本机加密封存密码（明文绝不上传）",
+    get label() {
+      return t("omni.mode.capture_secret.label");
+    },
+    get shortLabel() {
+      return t("omni.mode.capture_secret.short");
+    },
+    get hint() {
+      return t("omni.mode.capture_secret.hint");
+    },
   },
 ];
 

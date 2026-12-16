@@ -1,3 +1,5 @@
+import { useI18n } from "../i18n";
+
 interface SearchFieldProps {
   value: string;
   onChange: (value: string) => void;
@@ -5,6 +7,7 @@ interface SearchFieldProps {
 }
 
 export function SearchField({ value, onChange, placeholder }: SearchFieldProps) {
+  const { t } = useI18n();
   return (
     <div className="search-field" role="search">
       <svg
@@ -24,13 +27,13 @@ export function SearchField({ value, onChange, placeholder }: SearchFieldProps) 
         />
       </svg>
       <label className="sr-only" htmlFor="library-search">
-        搜索信息
+        {t("lib.search.label")}
       </label>
       <input
         id="library-search"
         type="search"
         value={value}
-        placeholder={placeholder ?? "搜索标题、正文或标签"}
+        placeholder={placeholder ?? t("lib.search.placeholder")}
         autoComplete="off"
         onChange={(event) => onChange(event.target.value)}
       />
@@ -38,7 +41,7 @@ export function SearchField({ value, onChange, placeholder }: SearchFieldProps) 
         <button
           type="button"
           className="search-clear"
-          aria-label="清除搜索"
+          aria-label={t("lib.search.clear")}
           onClick={() => onChange("")}
         >
           ×

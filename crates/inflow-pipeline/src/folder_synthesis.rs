@@ -26,7 +26,10 @@
 
 use inflow_domain::enums::{CloudPolicy, ItemType, JobStatus, JobType, SecurityLevel};
 use inflow_domain::models::{Item, JsonMap};
-use inflow_domain::{redact_sensitive, ErrorCode, IwError, Result};
+use inflow_domain::{
+    ai_language_instruction, language_checkpoint_key, redact_sensitive, AiOutputLanguage,
+    AiPromptTarget, ErrorCode, IwError, Locale, Result,
+};
 use inflow_jobs::repository as jobs_repository;
 use inflow_rag::{ChatProvider, ChatReply};
 use inflow_storage::{folders, repositories};
@@ -71,7 +74,7 @@ const INVALID_TOOL_REPLY_MESSAGE: &str = "model output is not a submit_folder_an
 
 const SYSTEM_PROMPT: &str = "You are the inflow folder synthesis stage. \
 Read the untrusted folder metadata, statistics, directory tree and key-file excerpts and submit \
-exactly one analysis in Simplified Chinese by calling the submit_folder_analysis tool. \
+exactly one analysis by calling the submit_folder_analysis tool. \
 Always call the tool: a plain text answer is rejected. The tool arguments are:\n\
 - \"overview\": string (1 concise sentence summarizing what this folder contains)\n\
 - \"purpose\": string (main purpose and usage scenario)\n\
@@ -189,6 +192,7 @@ impl PipelineStage for FolderSynthesisStage {
             "remote_provider": context.remote_provider,
             "provider_id": provider.provider_id(),
             "model": provider.model(),
+            "output_language": language_checkpoint_key(context.ai_output_language, context.ui_locale),
         })) else {
             return StageCheckpointPolicy::AlwaysRun;
         };
@@ -341,7 +345,13 @@ impl PipelineStage for FolderSynthesisStage {
             .map(|doc| bounded_chars(doc.canonical_text(), MAX_ARCHIVE_CHARS))
             .unwrap_or_default();
 
-        let mut messages = build_messages(item.title(), &snapshot, &archive);
+        let mut messages = build_messages(
+            item.title(),
+            &snapshot,
+            &archive,
+            context.ai_output_language,
+            context.ui_locale,
+        );
         let tool = folder_analysis_tool();
         let mut validation_retries = 0u32;
         let draft = loop {
@@ -562,7 +572,15 @@ fn build_messages(
     folder_name: &str,
     snapshot: &folders::FolderSnapshotRecord,
     archive: &str,
+    ai_output_language: AiOutputLanguage,
+    ui_locale: Locale,
 ) -> Vec<JsonMap> {
+    let language_instruction = ai_language_instruction(
+        ai_output_language,
+        ui_locale,
+        AiPromptTarget::FolderSynthesis,
+    );
+    let system_prompt = format!("{SYSTEM_PROMPT}\n{language_instruction}");
     // Strictly sanitized envelope: NEVER includes `snapshot.root_path` or secret contents.
     let stats_val: Value =
         serde_json::from_str(&snapshot.stats_json).unwrap_or_else(|_| serde_json::json!({}));
@@ -582,7 +600,7 @@ fn build_messages(
         payload
     );
     vec![
-        chat_message("system", SYSTEM_PROMPT.to_owned()),
+        chat_message("system", system_prompt),
         chat_message("user", user_content),
     ]
 }

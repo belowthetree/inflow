@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { describeError } from "../../bridge/DesktopBridge";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
+import { t as translate } from "../../i18n";
 
 /** whisper 模型获取区的草稿与文件选择状态。 */
 export interface WhisperModelForm {
@@ -38,7 +39,7 @@ export function useWhisperModelForm(
       await whisper.importModel(selected);
     } catch (pickError) {
       setModelPickerError(
-        describeError(pickError, "无法打开文件选择器或导入模型。"),
+        describeError(pickError, translate("settings.whisper.pickOrImportError")),
       );
     }
   };

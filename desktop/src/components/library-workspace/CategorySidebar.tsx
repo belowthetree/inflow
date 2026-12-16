@@ -1,5 +1,6 @@
 import type { CategorySummary } from "../../bridge/types";
 import type { AsyncState } from "../../hooks/useAsyncResource";
+import { useI18n } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 
 interface CategorySidebarProps {
@@ -40,16 +41,20 @@ export function CategorySidebar({
   onSelect,
   onRetry,
 }: CategorySidebarProps) {
+  const { t } = useI18n();
   const loading = state === "loading" && categories.length === 0;
   const empty = state === "ready" && categories.length === 0;
 
   return (
-    <aside className="library-category-panel" aria-label="分类列表">
-      <p className="library-section-kicker">信息分类</p>
+    <aside
+      className="library-category-panel"
+      aria-label={t("lib.categories.aria")}
+    >
+      <p className="library-section-kicker">{t("lib.categories.kicker")}</p>
 
       {loading ? (
         <p className="library-panel-state" role="status">
-          正在读取分类…
+          {t("lib.categories.loading")}
         </p>
       ) : null}
 
@@ -57,9 +62,9 @@ export function CategorySidebar({
         <div className="library-panel-error">
           <ErrorNotice
             compact
-            message={error ?? "无法读取分类，请稍后重试。"}
+            message={error ?? t("lib.categories.loadError")}
             onRetry={onRetry}
-            retryLabel="重试分类"
+            retryLabel={t("lib.categories.retry")}
           />
         </div>
       ) : null}
@@ -72,7 +77,9 @@ export function CategorySidebar({
           onClick={() => onSelect(null)}
         >
           <span className="library-category-glyph">{FOLDER_ICON}</span>
-          <span className="library-category-name">全部分类</span>
+          <span className="library-category-name">
+            {t("lib.categories.all")}
+          </span>
           {totalCount === null ? null : (
             <span className="library-category-count">{totalCount}</span>
           )}
@@ -96,14 +103,10 @@ export function CategorySidebar({
       </div>
 
       {empty ? (
-        <p className="library-panel-state">
-          还没有分类：条目完成分类后会自动出现在这里。
-        </p>
+        <p className="library-panel-state">{t("lib.categories.empty")}</p>
       ) : null}
 
-      <p className="library-category-note">
-        分类提供稳定的浏览入口。选择类别后，仍可继续用关键词缩小范围。
-      </p>
+      <p className="library-category-note">{t("lib.categories.note")}</p>
     </aside>
   );
 }

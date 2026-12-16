@@ -2,14 +2,16 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import type { StorageSettings } from "../../bridge/types";
 import type { ProviderStorageState } from "../../hooks/useProviderStorageSettings";
+import { t as translate, useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 import { SettingsActions } from "./SettingsActions";
 
-const SOURCE_LABELS = {
-  explicit: "显式 CLI 参数",
-  environment: "环境变量覆盖",
-  settings: "已保存设置",
-  default: "默认目录",
+const SOURCE_LABEL_KEYS: Record<StorageSettings["source"], NoParamMessageKey> = {
+  explicit: "settings.storage.source.explicit",
+  environment: "settings.storage.source.environment",
+  settings: "settings.storage.source.settings",
+  default: "settings.storage.source.default",
 };
 
 function storageDraftValue(storage: StorageSettings | null): string {
@@ -51,6 +53,7 @@ export function StorageSettingsSection({
   onRefresh,
   onClose,
 }: StorageSettingsSectionProps) {
+  const { t } = useI18n();
   const [baselineDir, setBaselineDir] = useState(() =>
     storageDraftValue(storage).trim(),
   );
@@ -90,7 +93,7 @@ export function StorageSettingsSection({
     }
     const nextDataDir = storageDraft.trim();
     if (!nextDataDir) {
-      setStorageValidation("请输入数据目录。");
+      setStorageValidation(translate("settings.storage.validationRequired"));
       return;
     }
     setStorageValidation(null);
@@ -99,8 +102,8 @@ export function StorageSettingsSection({
       setBaselineDir(nextDataDir);
       onNotice(
         mock
-          ? "仅更新了此 Mock 实例的内存目录值；不会写入 bootstrap 或改变真实核心。"
-          : "数据目录已保存，重启信息流后生效。旧数据不会自动迁移或删除。",
+          ? translate("settings.storage.savedMockNotice")
+          : translate("settings.storage.savedNotice"),
       );
     } catch {
       onNotice(null);
@@ -117,17 +120,19 @@ export function StorageSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>数据存储</h3>
-          <p>修改定位配置，不迁移旧数据；运行中的核心在重启后才会使用新目录。</p>
+          <h3>{t("settings.storage.title")}</h3>
+          <p>{t("settings.storage.subtitle")}</p>
         </div>
         {storage?.restartRequired ? (
-          <span className="availability-badge is-restart">等待重启</span>
+          <span className="availability-badge is-restart">
+            {t("settings.storage.restartRequired")}
+          </span>
         ) : null}
       </div>
 
       {providerState === "loading" ? (
         <p className="settings-loading" role="status">
-          正在读取数据目录…
+          {t("settings.storage.loading")}
         </p>
       ) : null}
       {providerError ? (
@@ -138,44 +143,44 @@ export function StorageSettingsSection({
         <>
           <dl className="storage-summary">
             <div>
-              <dt>当前活动目录</dt>
+              <dt>{t("settings.storage.currentDir")}</dt>
               <dd>
                 <code>{storage.dataDir}</code>
               </dd>
             </div>
             <div>
-              <dt>默认目录</dt>
+              <dt>{t("settings.storage.defaultDir")}</dt>
               <dd>
                 <code>{storage.defaultDataDir}</code>
               </dd>
             </div>
             <div>
-              <dt>配置目录</dt>
+              <dt>{t("settings.storage.configuredDir")}</dt>
               <dd>
                 <code>{storage.configuredDataDir}</code>
               </dd>
             </div>
             <div>
-              <dt>配置来源</dt>
-              <dd>{SOURCE_LABELS[storage.source]}</dd>
+              <dt>{t("settings.storage.sourceLabel")}</dt>
+              <dd>{t(SOURCE_LABEL_KEYS[storage.source])}</dd>
             </div>
           </dl>
 
           {storageLocked ? (
             <div className="storage-lock-note" role="note">
-              <strong>当前目录由启动覆盖锁定</strong>
+              <strong>{t("settings.storage.lockedTitle")}</strong>
               <p>
                 {storage.source === "explicit"
-                  ? "显式 --data-dir 参数优先于界面设置。请移除该参数并重启后再修改。"
-                  : "INFOWORLD_DATA_DIR 环境变量优先于界面设置。请移除环境变量并重启后再修改。"}
+                  ? t("settings.storage.lockedExplicit")
+                  : t("settings.storage.lockedEnv")}
               </p>
             </div>
           ) : null}
 
           <label className="settings-field settings-field-wide storage-path-field">
-            <span>新数据目录</span>
+            <span>{t("settings.storage.newDirLabel")}</span>
             <input
-              aria-label="新数据目录"
+              aria-label={t("settings.storage.newDirLabel")}
               value={storageDraft}
               disabled={storageLocked || saving}
               onChange={(event) => {
@@ -185,9 +190,7 @@ export function StorageSettingsSection({
               }}
             />
           </label>
-          <p className="settings-hint">
-            保存只更新 bootstrap 定位并验证目标可创建，不覆盖目标数据库，也不删除旧目录。
-          </p>
+          <p className="settings-hint">{t("settings.storage.hint")}</p>
           {storageValidation ? (
             <p className="field-error" role="alert">
               {storageValidation}
@@ -195,9 +198,7 @@ export function StorageSettingsSection({
           ) : null}
         </>
       ) : (
-        <p className="settings-hint">
-          数据目录尚未读取，请重新读取后重试。
-        </p>
+        <p className="settings-hint">{t("settings.storage.notLoaded")}</p>
       )}
 
       {notice ? (
@@ -207,8 +208,12 @@ export function StorageSettingsSection({
       ) : null}
       <SettingsActions
         saving={saving}
-        refreshLabel="重新读取"
-        submitLabel={embedded ? "保存目录" : "保存设置"}
+        refreshLabel={t("settings.storage.reload")}
+        submitLabel={
+          embedded
+            ? t("settings.storage.saveEmbedded")
+            : t("settings.actions.save")
+        }
         showCancel={!embedded}
         disabled={storageLocked || !storage || !dirty}
         onRefresh={onRefresh}

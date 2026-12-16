@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import { describeError } from "../../bridge/DesktopBridge";
 import type { FolderEntryPageDto, HybridSearchHit } from "../../bridge/types";
+import { t as translate, useI18n } from "../../i18n";
 
 /** 搜索结果卡下方最多展示的文件夹匹配子项数（与桥接 limit 一致）。 */
 export const FOLDER_HIT_CHILDREN_LIMIT = 12;
@@ -55,6 +56,7 @@ export function FolderHitChildren({
   regionId,
   onSettled,
 }: FolderHitChildrenProps) {
+  const { t, tPlural } = useI18n();
   const [state, setState] = useState<ChildrenLoadState>("loading");
   const [page, setPage] = useState<FolderEntryPageDto | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +92,7 @@ export function FolderHitChildren({
         if (disposed || seq !== requestRef.current) {
           return;
         }
-        setError(describeError(err, "无法读取文件夹子项。"));
+        setError(describeError(err, translate("presenter.folderChildren.loadError")));
         setState("error");
       });
     return () => {
@@ -121,24 +123,28 @@ export function FolderHitChildren({
       id={resolvedRegionId}
       className="folder-hit-children"
       data-folder-children={itemId}
-      aria-label={`文件夹「${hit.title}」匹配子项`}
+      aria-label={t("presenter.folderChildren.regionAria", { title: hit.title })}
     >
       <header className="folder-hit-children-head">
         <strong className="folder-hit-children-title">
-          {search ? `匹配「${search}」的子项` : "文件夹内容"}
+          {search
+            ? t("presenter.folderChildren.headingMatched", { query: search })
+            : t("presenter.folderChildren.headingAll")}
         </strong>
         {state === "ready" && page ? (
           <span className="folder-hit-children-count" aria-live="polite">
             {truncated
-              ? `共 ${page.total} 项，仅显示前 ${shown.length} 项`
-              : `共 ${shown.length} 项`}
+              ? tPlural("presenter.folderChildren.countTruncated", page.total, {
+                  shown: shown.length,
+                })
+              : tPlural("presenter.folderChildren.countTotal", shown.length)}
           </span>
         ) : null}
       </header>
 
       {state === "loading" ? (
         <p className="folder-hit-children-state" role="status">
-          正在检索文件夹匹配子项…
+          {t("presenter.folderChildren.loading")}
         </p>
       ) : null}
 
@@ -150,7 +156,7 @@ export function FolderHitChildren({
             className="ghost-button compact-btn"
             onClick={retry}
           >
-            重试
+            {t("presenter.action.retry")}
           </button>
         </div>
       ) : null}
@@ -159,8 +165,8 @@ export function FolderHitChildren({
         shown.length === 0 ? (
           <p className="folder-hit-children-state">
             {search
-              ? `没有匹配「${search}」的子文件或子文件夹。`
-              : "该文件夹暂无可展示的子项。"}
+              ? t("presenter.folderChildren.emptyMatched", { query: search })
+              : t("presenter.folderChildren.emptyAll")}
           </p>
         ) : (
           <ul className="folder-hit-children-list">
@@ -177,7 +183,7 @@ export function FolderHitChildren({
                   <span
                     className={`folder-hit-child-kind ${isDir ? "is-dir" : "is-file"}`}
                   >
-                    {isDir ? "文件夹" : "文件"}
+                    {isDir ? t("type.folder") : t("type.file")}
                   </span>
                   <span className="folder-hit-child-name">{entry.name}</span>
                   <code
@@ -198,7 +204,9 @@ export function FolderHitChildren({
 
       {state === "ready" && truncated ? (
         <p className="folder-hit-children-more">
-          仅显示前 {shown.length} 项（共 {page?.total ?? 0} 项），可继续输入关键词缩小范围。
+          {tPlural("presenter.folderChildren.moreHint", page?.total ?? 0, {
+            shown: shown.length,
+          })}
         </p>
       ) : null}
     </section>

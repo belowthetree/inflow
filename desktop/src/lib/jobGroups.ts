@@ -1,5 +1,6 @@
 import type { BackgroundJob, JobStatus } from "../bridge/types";
 import { isActiveJob } from "../hooks/useJobs";
+import { dynamicLabelMap, t } from "../i18n";
 
 /** 聚合卡片上按任务类型折叠的徽标状态：failed > active > succeeded > cancelled。 */
 export type ChipStatus = "failed" | "active" | "succeeded" | "cancelled";
@@ -43,14 +44,14 @@ const GROUP_STATUS_PRIORITY: JobStatus[] = [
 ];
 
 /** 聚合卡片的状态文案；running 用“进行中”，不复用单任务的“解析中”。 */
-const GROUP_STATUS_LABELS: Record<JobStatus, string> = {
-  queued: "排队中",
-  running: "进行中",
-  retry_wait: "等待重试",
-  succeeded: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-};
+const GROUP_STATUS_LABELS: Record<JobStatus, string> = dynamicLabelMap({
+  queued: "jobStatus.queued",
+  running: "jobStatus.runningGroup",
+  retry_wait: "jobStatus.retry_wait",
+  succeeded: "jobStatus.succeeded",
+  failed: "jobStatus.failed",
+  cancelled: "jobStatus.cancelled",
+});
 
 const CHIP_STATUS_RANK: Record<ChipStatus, number> = {
   failed: 4,
@@ -69,32 +70,32 @@ const JOB_TYPE_ORDER = [
 ];
 
 /** 类型徽标短标签；未知类型原样显示 `type`。 */
-const JOB_TYPE_CHIP_LABELS: Record<string, string> = {
-  fetch_webpage: "抓取",
-  parse_document: "解析",
-  analyze_folder: "目录分析",
-  embed_document: "嵌入",
-  process_pipeline: "流水线",
-  memory_bootstrap: "记忆维护",
-  memory_rebuild: "记忆维护",
-  memory_verify: "记忆维护",
-  memory_cleanup: "记忆维护",
-  other: "其他",
-};
+const JOB_TYPE_CHIP_LABELS: Record<string, string> = dynamicLabelMap({
+  fetch_webpage: "jobType.chip.fetch_webpage",
+  parse_document: "jobType.chip.parse_document",
+  analyze_folder: "jobType.chip.analyze_folder",
+  embed_document: "jobType.chip.embed_document",
+  process_pipeline: "jobType.chip.process_pipeline",
+  memory_bootstrap: "jobType.chip.memory",
+  memory_rebuild: "jobType.chip.memory",
+  memory_verify: "jobType.chip.memory",
+  memory_cleanup: "jobType.chip.memory",
+  other: "jobType.chip.other",
+});
 
-/** 无 itemTitle 时用类型中文名做组标题。 */
-const JOB_TYPE_LABELS: Record<string, string> = {
-  fetch_webpage: "抓取网页",
-  parse_document: "解析文档",
-  analyze_folder: "目录分析",
-  embed_document: "嵌入文档",
-  process_pipeline: "流水线处理",
-  memory_bootstrap: "记忆维护",
-  memory_rebuild: "记忆维护",
-  memory_verify: "记忆维护",
-  memory_cleanup: "记忆维护",
-  other: "其他",
-};
+/** 无 itemTitle 时用类型名称做组标题。 */
+const JOB_TYPE_LABELS: Record<string, string> = dynamicLabelMap({
+  fetch_webpage: "jobType.full.fetch_webpage",
+  parse_document: "jobType.full.parse_document",
+  analyze_folder: "jobType.full.analyze_folder",
+  embed_document: "jobType.full.embed_document",
+  process_pipeline: "jobType.full.process_pipeline",
+  memory_bootstrap: "jobType.full.memory",
+  memory_rebuild: "jobType.full.memory",
+  memory_verify: "jobType.full.memory",
+  memory_cleanup: "jobType.full.memory",
+  other: "jobType.full.other",
+});
 
 export function jobTypeLabel(type: string): string {
   return JOB_TYPE_LABELS[type] ?? type;
@@ -182,7 +183,7 @@ export function groupTitle(jobs: BackgroundJob[]): string {
     return titled.itemTitle;
   }
   const type = jobs[0]?.type?.trim();
-  return type ? jobTypeLabel(type) : "后台任务";
+  return type ? jobTypeLabel(type) : t("jobType.backgroundFallback");
 }
 
 /**

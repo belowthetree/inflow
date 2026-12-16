@@ -41,7 +41,8 @@ pub use contracts::{
     ToolPhase, ToolSpec,
 };
 pub use engine::{
-    AgentEngine, AgentRunOptions, DEFAULT_SYSTEM_PROMPT, INSUFFICIENT_EVIDENCE, MAX_PROMPT_CHARS,
+    system_prompt_for_language, AgentEngine, AgentRunOptions, DEFAULT_SYSTEM_PROMPT,
+    INSUFFICIENT_EVIDENCE, MAX_PROMPT_CHARS,
 };
 pub use history::{
     append_message, ensure_session, finish_streaming_history, format_timestamp, get_session,

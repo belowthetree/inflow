@@ -2,6 +2,7 @@ import {
   formatUpdaterBytes,
   type AppUpdaterController,
 } from "../../hooks/useAppUpdater";
+import { useI18n } from "../../i18n";
 
 interface UpdateProgressBadgeProps {
   updater: AppUpdaterController;
@@ -16,6 +17,7 @@ export function UpdateProgressBadge({
   updater,
   onOpen,
 }: UpdateProgressBadgeProps) {
+  const { t } = useI18n();
   const status = updater.status;
   if (!status) {
     return null;
@@ -41,17 +43,21 @@ export function UpdateProgressBadge({
 
   const label =
     status.state === "ready_to_install"
-      ? `更新就绪 v${status.release?.version ?? ""}`
+      ? t("settings.update.badge.readyVersion", {
+          version: status.release?.version ?? "",
+        })
       : status.state === "verifying"
-        ? "正在校验更新"
-        : `正在下载 v${status.release?.version ?? ""}`;
+        ? t("settings.update.badge.verifying")
+        : t("settings.update.badge.downloadingVersion", {
+            version: status.release?.version ?? "",
+          });
 
   const detail =
     status.state === "ready_to_install"
-      ? "点击前往常规设置重启安装"
+      ? t("settings.update.badge.readyDetail")
       : status.totalBytes > 0
         ? `${formatUpdaterBytes(status.downloadedBytes)} / ${formatUpdaterBytes(status.totalBytes)}`
-        : "连接 GitHub 发布资产…";
+        : t("settings.update.badge.connecting");
 
   return (
     <button
@@ -59,8 +65,8 @@ export function UpdateProgressBadge({
       className="app-progress-badge"
       data-testid="update-progress-badge"
       onClick={onOpen}
-      aria-label={`${label}，${detail}`}
-      title={`${label}：${detail}`}
+      aria-label={t("settings.update.badge.ariaLabel", { label, detail })}
+      title={t("settings.update.badge.title", { label, detail })}
     >
       <span className="app-progress-top">
         <span className="app-progress-label">
@@ -69,13 +75,17 @@ export function UpdateProgressBadge({
         </span>
         <strong>
           {status.state === "ready_to_install"
-            ? "就绪"
+            ? t("settings.update.badge.readyShort")
             : status.totalBytes > 0
               ? `${Math.round(percent)}%`
               : "…"}
         </strong>
       </span>
-      <progress max={100} value={percent} aria-label="应用更新进度" />
+      <progress
+        max={100}
+        value={percent}
+        aria-label={t("settings.update.badge.progressAria")}
+      />
       <small>{detail}</small>
     </button>
   );

@@ -50,7 +50,7 @@ use inflow_domain::enums::{JobStatus, JobType};
 use inflow_domain::models::JsonMap;
 use inflow_domain::validate::utc_now;
 use inflow_domain::Result as IwResult;
-use inflow_domain::{ErrorCode, IwError};
+use inflow_domain::{AiOutputLanguage, ErrorCode, IwError, Locale};
 use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
 use inflow_rag::ChatProvider;
@@ -102,6 +102,8 @@ pub struct PipelineRunner {
     provider: Option<Arc<dyn ChatProvider>>,
     embedder: Option<Arc<dyn inflow_rag::EmbeddingProvider>>,
     remote_provider: bool,
+    ai_output_language: AiOutputLanguage,
+    ui_locale: Locale,
 }
 
 impl PipelineRunner {
@@ -145,6 +147,8 @@ impl PipelineRunner {
             provider,
             embedder: None,
             remote_provider,
+            ai_output_language: AiOutputLanguage::default(),
+            ui_locale: Locale::default(),
         }
     }
 
@@ -159,6 +163,18 @@ impl PipelineRunner {
         embedder: Option<Arc<dyn inflow_rag::EmbeddingProvider>>,
     ) -> Self {
         self.embedder = embedder;
+        self
+    }
+
+    /// Configure the AI output language policy and fallback interface locale.
+    #[must_use]
+    pub fn with_language(
+        mut self,
+        ai_output_language: AiOutputLanguage,
+        ui_locale: Locale,
+    ) -> Self {
+        self.ai_output_language = ai_output_language;
+        self.ui_locale = ui_locale;
         self
     }
 
@@ -254,6 +270,8 @@ impl PipelineRunner {
                 self.remote_provider,
             );
             probe_ctx.embedder = self.embedder.clone();
+            probe_ctx.ai_output_language = self.ai_output_language;
+            probe_ctx.ui_locale = self.ui_locale;
             let checkpoint_fingerprint = match stage.checkpoint_policy(&probe_ctx) {
                 StageCheckpointPolicy::AlwaysRun => None,
                 StageCheckpointPolicy::Reusable {
@@ -327,6 +345,8 @@ impl PipelineRunner {
                 self.remote_provider,
             );
             context.embedder = self.embedder.clone();
+            context.ai_output_language = self.ai_output_language;
+            context.ui_locale = self.ui_locale;
             let outcome = stage.execute(&mut context);
             match outcome {
                 Ok(outcome) => {

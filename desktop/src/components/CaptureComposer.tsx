@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
+import { useI18n } from "../i18n";
+import type { NoParamMessageKey } from "../i18n";
 import {
   buildCaptureErrorNotice,
   buildSecretCaptureNotice,
@@ -36,9 +38,12 @@ type CaptureErrorSource = "validation" | "submit" | null;
 /** 收入类型：普通文本/链接，或「描述 + 密码」。 */
 type CaptureMode = "text" | "secret";
 
-const CAPTURE_MODES: { id: CaptureMode; label: string }[] = [
-  { id: "text", label: "普通" },
-  { id: "secret", label: "密码" },
+const CAPTURE_MODES: ReadonlyArray<{
+  id: CaptureMode;
+  labelKey: NoParamMessageKey;
+}> = [
+  { id: "text", labelKey: "lib.capture.mode.text" },
+  { id: "secret", labelKey: "lib.capture.mode.secret" },
 ];
 
 export function CaptureComposer({
@@ -48,6 +53,7 @@ export function CaptureComposer({
   onCaptureNotify,
   suppressInlineResult = false,
 }: CaptureComposerProps) {
+  const { t, tPlural } = useI18n();
   const [mode, setMode] = useState<CaptureMode>("text");
   const [draft, setDraft] = useState("");
   const [title, setTitle] = useState("");
@@ -114,14 +120,14 @@ export function CaptureComposer({
     if (!description) {
       setStatus("error");
       setErrorSource("validation");
-      setError("请输入用于检索的描述。");
+      setError(t("lib.capture.validation.descRequired"));
       return;
     }
     // 密码原样提交（首尾空白也可能是密码的一部分，核心不做 trim）。
     if (!secret.trim()) {
       setStatus("error");
       setErrorSource("validation");
-      setError("请输入密码。");
+      setError(t("lib.capture.validation.secretRequired"));
       return;
     }
 
@@ -146,7 +152,10 @@ export function CaptureComposer({
       setStatus("saved");
       onCaptureNotify?.(buildSecretCaptureNotice(result, savedHint));
     } catch (captureError) {
-      const message = describeError(captureError, "密码收入失败，请稍后重试。");
+      const message = describeError(
+        captureError,
+        t("lib.capture.error.secretFailed"),
+      );
       setStatus("error");
       setErrorSource("submit");
       setError(message);
@@ -169,7 +178,7 @@ export function CaptureComposer({
     if (!text) {
       setStatus("error");
       setErrorSource("validation");
-      setError("请输入要保存的内容。");
+      setError(t("lib.capture.validation.textRequired"));
       return;
     }
 
@@ -203,7 +212,10 @@ export function CaptureComposer({
       setStatus("saved");
       onCaptureNotify?.(buildTextCaptureNotice(result, savedHint));
     } catch (captureError) {
-      const message = describeError(captureError, "收入失败，请稍后重试。");
+      const message = describeError(
+        captureError,
+        t("lib.capture.error.textFailed"),
+      );
       setStatus("error");
       setErrorSource("submit");
       setError(message);
@@ -221,15 +233,25 @@ export function CaptureComposer({
   const isSecret = mode === "secret";
 
   return (
-    <form className="capture-card" onSubmit={handleSubmit} aria-label="快速收入">
+    <form
+      className="capture-card"
+      onSubmit={handleSubmit}
+      aria-label={t("lib.capture.heading")}
+    >
       <div className="capture-heading">
-        <span className="capture-heading-title">快速收入</span>
+        <span className="capture-heading-title">
+          {t("lib.capture.heading")}
+        </span>
         <span className="capture-shortcut" aria-hidden="true">
           Ctrl + Enter
         </span>
       </div>
 
-      <div className="capture-mode-group" role="group" aria-label="收入类型">
+      <div
+        className="capture-mode-group"
+        role="group"
+        aria-label={t("lib.capture.modeAria")}
+      >
         {CAPTURE_MODES.map((item) => (
           <button
             key={item.id}
@@ -240,22 +262,22 @@ export function CaptureComposer({
             disabled={status === "saving"}
             onClick={() => changeMode(item.id)}
           >
-            {item.label}
+            {t(item.labelKey)}
           </button>
         ))}
       </div>
 
       <label className="sr-only" htmlFor="capture-text">
-        {isSecret ? "描述" : "内容"}
+        {t(isSecret ? "lib.capture.label.desc" : "lib.capture.label.content")}
       </label>
       <textarea
         id="capture-text"
         className="capture-textarea"
-        placeholder={
+        placeholder={t(
           isSecret
-            ? "输入这条密码用于检索的描述…"
-            : "粘贴或输入要保存的内容，或直接粘贴网页链接…"
-        }
+            ? "lib.capture.placeholder.secretDesc"
+            : "lib.capture.placeholder.text",
+        )}
         rows={4}
         value={draft}
         onChange={(event) => {
@@ -266,30 +288,33 @@ export function CaptureComposer({
       />
       {detectedStandaloneUrl ? (
         <p className="capture-url-detect-hint">
-          检测到纯网页链接，提交后将自动识别为网页链接卡片并抓取内容。
+          {t("lib.capture.urlDetected")}
         </p>
       ) : detectedTotalLinksCount > MAX_TEXT_EXTRACTED_LINKS ? (
         <p className="capture-url-detect-hint">
-          {`检测到 ${detectedTotalLinksCount} 个网页链接，提交后将作为文本保存，仅自动抓取前 ${MAX_TEXT_EXTRACTED_LINKS} 个链接作为子项。`}
+          {t("lib.capture.linksDetectedTruncated", {
+            total: detectedTotalLinksCount,
+            max: MAX_TEXT_EXTRACTED_LINKS,
+          })}
         </p>
       ) : detectedChildLinksCount > 0 ? (
         <p className="capture-url-detect-hint">
-          {`检测到 ${detectedChildLinksCount} 个网页链接，提交后将作为子项自动抓取并展示跳转入口。`}
+          {tPlural("lib.capture.linksDetected", detectedChildLinksCount)}
         </p>
       ) : null}
 
       <label className="sr-only" htmlFor="capture-title">
-        标题（可选）
+        {t("lib.capture.label.title")}
       </label>
       <input
         id="capture-title"
         className="capture-title-input"
         type="text"
-        placeholder={
+        placeholder={t(
           detectedStandaloneUrl
-            ? "标题（可选，抓取后自动提取网页标题）"
-            : "标题（可选，默认取首行）"
-        }
+            ? "lib.capture.placeholder.titleUrl"
+            : "lib.capture.placeholder.titleText",
+        )}
         value={title}
         onChange={(event) => {
           setTitle(event.target.value);
@@ -300,7 +325,7 @@ export function CaptureComposer({
       {isSecret ? (
         <>
           <label className="sr-only" htmlFor="capture-secret">
-            密码
+            {t("lib.capture.label.secret")}
           </label>
           <input
             id="capture-secret"
@@ -308,7 +333,7 @@ export function CaptureComposer({
             type="password"
             autoComplete="new-password"
             spellCheck={false}
-            placeholder="输入要保存的密码（只在本机封存）"
+            placeholder={t("lib.capture.placeholder.secret")}
             value={secret}
             onChange={(event) => {
               setSecret(event.target.value);
@@ -325,11 +350,9 @@ export function CaptureComposer({
                 resetFeedback();
               }}
             />
-            <span>允许云端模型处理这条描述（密码本体绝不上传）</span>
+            <span>{t("lib.capture.allowCloud.secret")}</span>
           </label>
-          <p className="capture-secret-note">
-            密码只在本机加密保存，绝不会发送给云端模型；描述默认可参与云端流水线分类与检索（可取消勾选仅本地处理）。
-          </p>
+          <p className="capture-secret-note">{t("lib.capture.secretNote")}</p>
         </>
       ) : (
         <label className="capture-cloud-toggle" htmlFor="capture-cloud">
@@ -343,9 +366,11 @@ export function CaptureComposer({
             }}
           />
           <span>
-            {detectedStandaloneUrl
-              ? "允许云端模型总结与分类这篇网页"
-              : "允许云端模型处理这条内容"}
+            {t(
+              detectedStandaloneUrl
+                ? "lib.capture.allowCloud.url"
+                : "lib.capture.allowCloud.text",
+            )}
           </span>
         </label>
       )}
@@ -354,12 +379,24 @@ export function CaptureComposer({
         {status === "saving" || (!suppressInlineResult && status === "saved") ? (
           <span className="capture-meta" role="status" aria-live="polite">
             {status === "saving"
-              ? "正在收入…"
+              ? t("lib.capture.status.saving")
               : lastOutcome === "webpage"
-                ? `已添加网页「${lastTitle}」· ${savedHint === "已保存" ? "后台正在抓取正文与图片" : savedHint}`
+                ? t("capture.feedback.webpage", {
+                    title: lastTitle,
+                    hint:
+                      savedHint === t("common.saved")
+                        ? t("capture.feedback.webpageFetching")
+                        : savedHint,
+                  })
                 : lastOutcome === "linked_note"
-                  ? `已收入「${lastTitle}」· 包含 ${lastLinkCount} 个链接子项，正在后台抓取`
-                  : `已收入「${lastTitle}」· ${savedHint}`}
+                  ? t("capture.feedback.textWithLinks", {
+                      title: lastTitle,
+                      count: lastLinkCount,
+                    })
+                  : t("capture.feedback.item", {
+                      title: lastTitle,
+                      hint: savedHint,
+                    })}
           </span>
         ) : (
           <span className="capture-meta" aria-hidden="true" />
@@ -369,7 +406,11 @@ export function CaptureComposer({
           className="primary-button"
           disabled={status === "saving"}
         >
-          {status === "saving" ? "收入中…" : "收入信息库"}
+          {t(
+            status === "saving"
+              ? "lib.capture.submit.saving"
+              : "lib.capture.submit.idle",
+          )}
         </button>
       </div>
 

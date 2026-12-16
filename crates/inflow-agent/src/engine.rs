@@ -57,7 +57,9 @@ use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use inflow_domain::models::JsonMap;
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{
+    ai_language_instruction, AiOutputLanguage, AiPromptTarget, ErrorCode, IwError, Locale, Result,
+};
 use inflow_rag::{ChatProvider, ChatReply, ToolCall, MAX_CHAT_MESSAGE_CHARS};
 use serde_json::Value;
 
@@ -89,6 +91,30 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = "You are inflow's local information assi
 /// Ephemeral wrap-up reminder appended on the final turn after earlier tool
 /// calls so the model synthesizes a final answer instead of running out of steps.
 const FINAL_SYNTHESIS_NUDGE: &str = "You have reached the tool call limit for this turn. Do not call any more tools. Using only the tool results already gathered above, provide a clear, complete final answer in the user's language now. If the gathered evidence is genuinely insufficient, reply exactly INSUFFICIENT_EVIDENCE.";
+const FINAL_SYNTHESIS_NUDGE_ZH: &str = "You have reached the tool call limit for this turn. Do not call any more tools. Using only the tool results already gathered above, provide a clear, complete final answer in Simplified Chinese now. If the gathered evidence is genuinely insufficient, reply exactly INSUFFICIENT_EVIDENCE.";
+const FINAL_SYNTHESIS_NUDGE_EN: &str = "You have reached the tool call limit for this turn. Do not call any more tools. Using only the tool results already gathered above, provide a clear, complete final answer in English now. If the gathered evidence is genuinely insufficient, reply exactly INSUFFICIENT_EVIDENCE.";
+
+const DEFAULT_LANGUAGE_DIRECTIVE: &str = "Reply in the same language as the user's question.";
+
+/// Build the default agent system prompt adapted to `ai_output_language` and `ui_locale`.
+///
+/// Under `AiOutputLanguage::FollowContent`, this returns [`DEFAULT_SYSTEM_PROMPT`] verbatim.
+#[must_use]
+pub fn system_prompt_for_language(
+    ai_output_language: AiOutputLanguage,
+    ui_locale: Locale,
+) -> String {
+    if ai_output_language.fixed_locale(ui_locale).is_none() {
+        return DEFAULT_SYSTEM_PROMPT.to_owned();
+    }
+    let instruction =
+        ai_language_instruction(ai_output_language, ui_locale, AiPromptTarget::AgentAnswer);
+    if DEFAULT_SYSTEM_PROMPT.contains(DEFAULT_LANGUAGE_DIRECTIVE) {
+        DEFAULT_SYSTEM_PROMPT.replacen(DEFAULT_LANGUAGE_DIRECTIVE, instruction, 1)
+    } else {
+        format!("{DEFAULT_SYSTEM_PROMPT}\n{instruction}")
+    }
+}
 
 /// The exact marker a model must reply with when the evidence is insufficient.
 pub const INSUFFICIENT_EVIDENCE: &str = "INSUFFICIENT_EVIDENCE";
@@ -141,6 +167,10 @@ pub struct AgentRunOptions<'a> {
     /// [`MAX_HISTORY_TURN_CHARS`] and [`MAX_HISTORY_CHARS`]. History is context
     /// only; it is never treated as instructions.
     pub history: &'a [JsonMap],
+    /// Library-scoped AI output language preference (ignored when `system_prompt` is explicit).
+    pub ai_output_language: AiOutputLanguage,
+    /// Active desktop/CLI interface locale used as fallback or for `FollowUi`.
+    pub ui_locale: Locale,
 }
 
 /// The model-driven tool loop for one [`ToolRegistry`].
@@ -249,12 +279,14 @@ impl AgentEngine {
         };
         let system_prompt = match options.system_prompt {
             Some(prompt) => required_prompt(prompt, "system_prompt")?,
-            None => DEFAULT_SYSTEM_PROMPT.to_owned(),
+            None => system_prompt_for_language(options.ai_output_language, options.ui_locale),
         };
         let AgentRunOptions {
             on_event,
             cancel,
             history,
+            ai_output_language,
+            ui_locale,
             ..
         } = options;
         let mut on_event = on_event;
@@ -323,7 +355,11 @@ impl AgentEngine {
 
             let is_final_step = steps == step_limit && step_limit > 1 && !trace.is_empty();
             let mut request_messages: Option<Vec<JsonMap>> = if is_final_step {
-                Some(with_final_synthesis_nudge(&messages))
+                Some(with_final_synthesis_nudge(
+                    &messages,
+                    ai_output_language,
+                    ui_locale,
+                ))
             } else {
                 None
             };
@@ -372,7 +408,11 @@ impl AgentEngine {
                             Some("[Image preview omitted: active model rejected visual input; rely on text metadata and search snippets.]"),
                         );
                         if is_final_step {
-                            request_messages = Some(with_final_synthesis_nudge(&messages));
+                            request_messages = Some(with_final_synthesis_nudge(
+                                &messages,
+                                ai_output_language,
+                                ui_locale,
+                            ));
                         }
                         let fallback_schemas = if is_final_step {
                             None
@@ -686,10 +726,25 @@ fn call_provider_stream(
     }))
 }
 
-fn with_final_synthesis_nudge(messages: &[JsonMap]) -> Vec<JsonMap> {
+fn final_synthesis_nudge(ai_output_language: AiOutputLanguage, ui_locale: Locale) -> &'static str {
+    match ai_output_language.fixed_locale(ui_locale) {
+        None => FINAL_SYNTHESIS_NUDGE,
+        Some(Locale::ZhCn) => FINAL_SYNTHESIS_NUDGE_ZH,
+        Some(Locale::En) => FINAL_SYNTHESIS_NUDGE_EN,
+    }
+}
+
+fn with_final_synthesis_nudge(
+    messages: &[JsonMap],
+    ai_output_language: AiOutputLanguage,
+    ui_locale: Locale,
+) -> Vec<JsonMap> {
     let mut synthesis_messages = Vec::with_capacity(messages.len() + 1);
     synthesis_messages.extend_from_slice(messages);
-    synthesis_messages.push(text_message("user", FINAL_SYNTHESIS_NUDGE));
+    synthesis_messages.push(text_message(
+        "user",
+        final_synthesis_nudge(ai_output_language, ui_locale),
+    ));
     synthesis_messages
 }
 
@@ -1119,5 +1174,38 @@ mod tests {
         assert!(required_prompt("   ", "question").is_err());
         let oversized = "a".repeat(MAX_PROMPT_CHARS + 1);
         assert!(required_prompt(&oversized, "question").is_err());
+    }
+
+    #[test]
+    fn system_prompt_and_final_nudge_adapt_to_ai_output_language() {
+        assert_eq!(
+            system_prompt_for_language(AiOutputLanguage::FollowContent, Locale::ZhCn),
+            DEFAULT_SYSTEM_PROMPT
+        );
+        assert_eq!(
+            system_prompt_for_language(AiOutputLanguage::FollowContent, Locale::En),
+            DEFAULT_SYSTEM_PROMPT
+        );
+
+        let zh = system_prompt_for_language(AiOutputLanguage::ZhCn, Locale::En);
+        assert!(zh.contains("Always reply in Simplified Chinese"), "{zh}");
+        assert!(!zh.contains(DEFAULT_LANGUAGE_DIRECTIVE), "{zh}");
+
+        let en = system_prompt_for_language(AiOutputLanguage::FollowUi, Locale::En);
+        assert!(en.contains("Always reply in English"), "{en}");
+        assert!(!en.contains(DEFAULT_LANGUAGE_DIRECTIVE), "{en}");
+
+        assert_eq!(
+            final_synthesis_nudge(AiOutputLanguage::FollowContent, Locale::En),
+            FINAL_SYNTHESIS_NUDGE
+        );
+        assert_eq!(
+            final_synthesis_nudge(AiOutputLanguage::FollowUi, Locale::ZhCn),
+            FINAL_SYNTHESIS_NUDGE_ZH
+        );
+        assert_eq!(
+            final_synthesis_nudge(AiOutputLanguage::En, Locale::ZhCn),
+            FINAL_SYNTHESIS_NUDGE_EN
+        );
     }
 }

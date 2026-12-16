@@ -18,7 +18,7 @@ use inflow_domain::ids::{DocumentId, ItemId, RevisionId};
 use inflow_domain::limits::MAX_CATEGORY_LENGTH;
 use inflow_domain::models::{Document, Item, JsonMap, Revision};
 use inflow_domain::validate::utc_now;
-use inflow_domain::{ErrorCode, IwError};
+use inflow_domain::{AiOutputLanguage, ErrorCode, IwError, Locale};
 use inflow_jobs::{HandlerRegistry, Job, JobQueue, Worker};
 use inflow_pipeline::classification::SemanticClassificationStage;
 use inflow_pipeline::contracts::{
@@ -2325,5 +2325,140 @@ fn classification_writes_optional_summary_for_non_folder_and_preserves_folder_su
         stored_folder.summary(),
         Some("原有目录综述"),
         "folder summary remains owned by folder_synthesis"
+    );
+}
+
+#[test]
+fn classification_prompt_and_checkpoint_respect_ai_output_language() {
+    let fixture = Fixture::new();
+    let reg = registry();
+    let settings = settings_for(&reg, 6.0, true);
+    let cases = [
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::ZhCn,
+            "in the dominant language of the item's title and body (if the item is language-neutral, use Simplified Chinese).",
+        ),
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::En,
+            "in the dominant language of the item's title and body (if the item is language-neutral, use English).",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::ZhCn,
+            "Write category, tags, rationale, and summary in Simplified Chinese.",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::En,
+            "Write category, tags, rationale, and summary in English.",
+        ),
+        (
+            AiOutputLanguage::ZhCn,
+            Locale::En,
+            "Write category, tags, rationale, and summary in Simplified Chinese.",
+        ),
+        (
+            AiOutputLanguage::En,
+            Locale::ZhCn,
+            "Write category, tags, rationale, and summary in English.",
+        ),
+    ];
+
+    for (policy, ui_locale, expected_fragment) in cases {
+        let item = Item::from_parts(
+            ItemId::new_v7(),
+            "季度复盘",
+            ItemType::Note,
+            SecurityLevel::Normal,
+            CloudPolicy::CloudAllowed,
+            1,
+            utc_now(),
+            utc_now(),
+            None,
+            None,
+            Some("笔记"),
+            &[],
+            None,
+        )
+        .expect("note");
+        fixture.insert(&item);
+        fixture.add_document(&item, 1, "Q4 planning notes");
+        let job = fixture.claim_pipeline(item.id());
+
+        let fake = Arc::new(FakeProvider::with_replies(vec![reply_tool(
+            "c1",
+            "submit_classification",
+            serde_json::json!({
+                "category": "Notes",
+                "tags": ["planning"],
+                "rationale": "quarterly notes"
+            }),
+        )]));
+        let runner = make_runner(&fixture, &reg, settings.clone(), shared(&fake), true)
+            .with_language(policy, ui_locale);
+        assert_eq!(
+            runner.execute(&job).expect("classification runs"),
+            PipelineOutcome::Completed
+        );
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        let system = calls[0].messages[0]
+            .get("content")
+            .and_then(Value::as_str)
+            .expect("system");
+        assert!(
+            system.contains(expected_fragment),
+            "policy={policy:?}, ui_locale={ui_locale:?}, system={system}"
+        );
+    }
+
+    let cp_item = Item::from_parts(
+        ItemId::new_v7(),
+        "Checkpoint item",
+        ItemType::Note,
+        SecurityLevel::Normal,
+        CloudPolicy::CloudAllowed,
+        1,
+        utc_now(),
+        utc_now(),
+        None,
+        None,
+        Some("笔记"),
+        &[],
+        None,
+    )
+    .expect("cp item");
+    fixture.insert(&cp_item);
+    fixture.add_document(&cp_item, 1, "body");
+    let cp_job = fixture.claim_pipeline(cp_item.id());
+    let stage = reg.stage("semantic_classification").expect("stage");
+    let provider: Arc<dyn ChatProvider> = Arc::new(FakeProvider::with_replies(Vec::new()));
+    let mut ctx_a = StageContext::new(
+        fixture.db.as_ref(),
+        &cp_job,
+        "",
+        1,
+        &settings.stages[0],
+        Some(Arc::clone(&provider)),
+        true,
+    );
+    ctx_a.ai_output_language = AiOutputLanguage::FollowContent;
+    ctx_a.ui_locale = Locale::ZhCn;
+    let mut ctx_b = StageContext::new(
+        fixture.db.as_ref(),
+        &cp_job,
+        "",
+        1,
+        &settings.stages[0],
+        Some(provider),
+        true,
+    );
+    ctx_b.ai_output_language = AiOutputLanguage::En;
+    ctx_b.ui_locale = Locale::ZhCn;
+    assert_ne!(
+        stage.checkpoint_policy(&ctx_a),
+        stage.checkpoint_policy(&ctx_b)
     );
 }

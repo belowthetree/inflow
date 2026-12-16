@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { BridgeRuntime, LinkedWebpageSummary } from "../../bridge/types";
+import { useI18n } from "../../i18n";
 import { buildAssetPreviewUrl } from "../../lib/assetUrl";
 import { safeHostname, safeHttpUrl } from "../../lib/textLinks";
 
@@ -28,6 +29,7 @@ export function LinkedWebpagesList({
   onOpenUrl,
   onCopyUrl,
 }: LinkedWebpagesListProps) {
+  const { t, tPlural } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
@@ -57,11 +59,15 @@ export function LinkedWebpagesList({
   return (
     <div
       className={`linked-webpages is-${variant}`}
-      aria-label="包含的网页链接"
+      aria-label={t("presenter.linkedWebpages.aria")}
     >
       <div className="linked-webpages-head">
-        <span className="linked-webpages-label">包含链接</span>
-        <span className="linked-webpages-count">{links.length} 项</span>
+        <span className="linked-webpages-label">
+          {t("presenter.linkedWebpages.heading")}
+        </span>
+        <span className="linked-webpages-count">
+          {tPlural("presenter.common.entryCount", links.length)}
+        </span>
       </div>
 
       <ul className="linked-webpages-list">
@@ -104,7 +110,9 @@ export function LinkedWebpagesList({
                 className="linked-webpage-open"
                 disabled={!canOpenRow}
                 onClick={handleOpenRow}
-                aria-label={`查看网页详情：${link.title}`}
+                aria-label={t("presenter.linkedWebpages.viewDetailAria", {
+                  title: link.title,
+                })}
               >
                 {thumbUrl ? (
                   <img
@@ -134,7 +142,9 @@ export function LinkedWebpagesList({
                   <span className="linked-webpage-title-line">
                     <span className="linked-webpage-title">{link.title}</span>
                     {!link.fetched ? (
-                      <span className="linked-webpage-status">抓取中…</span>
+                      <span className="linked-webpage-status">
+                        {t("presenter.linkedWebpages.fetching")}
+                      </span>
                     ) : null}
                   </span>
                   <span className="linked-webpage-meta">
@@ -155,10 +165,14 @@ export function LinkedWebpagesList({
                   <button
                     type="button"
                     className="linked-webpage-copy"
-                    aria-label={`复制链接：${link.title}`}
+                    aria-label={t("presenter.linkedWebpages.copyAria", {
+                      title: link.title,
+                    })}
                     onClick={() => void handleCopy(safeUrl)}
                   >
-                    {copiedUrl === safeUrl ? "已复制" : "复制"}
+                    {copiedUrl === safeUrl
+                      ? t("presenter.action.copied")
+                      : t("presenter.action.copy")}
                   </button>
                 ) : null}
                 {safeUrl ? (
@@ -166,10 +180,12 @@ export function LinkedWebpagesList({
                     <button
                       type="button"
                       className="linked-webpage-jump"
-                      aria-label={`打开网页：${link.title}`}
+                      aria-label={t("presenter.linkedWebpages.openAria", {
+                        title: link.title,
+                      })}
                       onClick={() => onOpenUrl(link.itemId, safeUrl)}
                     >
-                      打开 ↗
+                      {t("presenter.linkedWebpages.open")}
                     </button>
                   ) : (
                     <a
@@ -177,9 +193,11 @@ export function LinkedWebpagesList({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="linked-webpage-jump"
-                      aria-label={`打开网页：${link.title}`}
+                      aria-label={t("presenter.linkedWebpages.openAria", {
+                        title: link.title,
+                      })}
                     >
-                      打开 ↗
+                      {t("presenter.linkedWebpages.open")}
                     </a>
                   )
                 ) : null}
@@ -196,7 +214,9 @@ export function LinkedWebpagesList({
           aria-expanded={expanded}
           onClick={() => setExpanded((current) => !current)}
         >
-          {expanded ? "收起链接" : `+ 其余 ${hiddenCount} 个链接`}
+          {expanded
+            ? t("presenter.linkedWebpages.collapse")
+            : tPlural("presenter.linkedWebpages.showMore", hiddenCount)}
         </button>
       ) : null}
     </div>

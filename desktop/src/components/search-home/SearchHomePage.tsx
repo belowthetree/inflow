@@ -19,6 +19,8 @@ import type {
   ResultViewMode,
   SearchWorkspaceController,
 } from "../../hooks/useSearchWorkspace";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import type { CaptureNotice } from "../../lib/captureFeedback";
 import type { LibraryPageLibrary } from "../library-workspace/LibraryPage";
 import { LibraryPage } from "../library-workspace/LibraryPage";
@@ -58,17 +60,23 @@ export interface SearchHomePageProps {
   reanalyzeStates?: ItemReanalyzeMap;
 }
 
-const VIEW_MODES: Array<{ id: ResultViewMode; label: string }> = [
-  { id: "auto", label: "智能" },
-  { id: "list", label: "列表" },
-  { id: "grid", label: "卡片" },
-  { id: "gallery", label: "画廊" },
+const VIEW_MODES: ReadonlyArray<{
+  id: ResultViewMode;
+  labelKey: NoParamMessageKey;
+}> = [
+  { id: "auto", labelKey: "search.view.auto" },
+  { id: "list", labelKey: "search.view.list" },
+  { id: "grid", labelKey: "search.view.grid" },
+  { id: "gallery", labelKey: "search.view.gallery" },
 ];
 
-const SPLIT_MODES: Array<{ id: ResultSplitMode; label: string }> = [
-  { id: "combined", label: "综合视图" },
-  { id: "agent", label: "仅 Agent 推荐" },
-  { id: "local", label: "全部本地结果" },
+const SPLIT_MODES: ReadonlyArray<{
+  id: ResultSplitMode;
+  labelKey: NoParamMessageKey;
+}> = [
+  { id: "combined", labelKey: "search.split.combined" },
+  { id: "agent", labelKey: "search.split.agent" },
+  { id: "local", labelKey: "search.split.local" },
 ];
 
 /** 快速浏览三卡的线性图标（24×24 viewBox，细描边风格，无框放置）。 */
@@ -128,6 +136,7 @@ export function SearchHomePage({
   onReanalyze,
   reanalyzeStates,
 }: SearchHomePageProps) {
+  const { t, tPlural } = useI18n();
   const isIdle = workspace.stage === "idle";
   const isBrowseOpen = isIdle && workspace.browseTab !== null;
   const isHeroCentered = isIdle && !isBrowseOpen;
@@ -165,13 +174,13 @@ export function SearchHomePage({
   return (
     <main
       className={`search-home-shell${isHeroCentered ? " is-hero-idle" : isBrowseOpen ? " is-browse" : ` is-${workspace.stage}`}`}
-      aria-label={
+      aria-label={t(
         isHeroCentered
-          ? "信息流搜索主页"
+          ? "search.home.aria.idle"
           : isBrowseOpen
-            ? "本地信息库浏览"
-            : "搜索结果与 Agent 推荐"
-      }
+            ? "search.home.aria.browse"
+            : "search.home.aria.results",
+      )}
     >
       <div
         className={`search-header-zone${isHeroCentered ? " is-centered" : " is-sticky"}`}
@@ -181,8 +190,8 @@ export function SearchHomePage({
             <span className="search-idle-logo" aria-hidden="true">
               <BrandMark size={60} />
             </span>
-            <h1>信息流</h1>
-            <p>先保存，再理解 · 搜本地、问 Agent、随时收入</p>
+            <h1>{t("brand.name")}</h1>
+            <p>{t("search.home.tagline")}</p>
           </div>
         ) : null}
 
@@ -217,11 +226,12 @@ export function SearchHomePage({
 
         {isHeroCentered ? (
           <>
-            <p className="search-idle-hint">
-              支持直接拖入文件或文件夹 · 拨动左侧药丸切换模式 · Ctrl + Enter 直接收入信息库
-            </p>
+            <p className="search-idle-hint">{t("search.home.idleHint")}</p>
 
-            <div className="search-quick-browse" aria-label="快速浏览本地信息库">
+            <div
+              className="search-quick-browse"
+              aria-label={t("search.home.quickBrowseAria")}
+            >
               <button
                 type="button"
                 className="quick-browse-card"
@@ -231,8 +241,8 @@ export function SearchHomePage({
                   <BrowseGlyph path={BROWSE_GLYPHS.all} />
                 </span>
                 <span className="quick-browse-text">
-                  <strong>全部条目</strong>
-                  <small>文本与文件</small>
+                  <strong>{t("search.home.browse.all.title")}</strong>
+                  <small>{t("search.home.browse.all.subtitle")}</small>
                 </span>
                 {library.loadedOnce ? (
                   <span className="quick-browse-count">{library.total}</span>
@@ -247,8 +257,8 @@ export function SearchHomePage({
                   <BrowseGlyph path={BROWSE_GLYPHS.categories} />
                 </span>
                 <span className="quick-browse-text">
-                  <strong>分类浏览</strong>
-                  <small>按类别</small>
+                  <strong>{t("search.home.browse.categories.title")}</strong>
+                  <small>{t("search.home.browse.categories.subtitle")}</small>
                 </span>
                 {collections.categoriesState === "ready" ? (
                   <span className="quick-browse-count">
@@ -265,8 +275,8 @@ export function SearchHomePage({
                   <BrowseGlyph path={BROWSE_GLYPHS.narratives} />
                 </span>
                 <span className="quick-browse-text">
-                  <strong>叙事浏览</strong>
-                  <small>按主题</small>
+                  <strong>{t("search.home.browse.narratives.title")}</strong>
+                  <small>{t("search.home.browse.narratives.subtitle")}</small>
                 </span>
                 {collections.narrativesState === "ready" ? (
                   <span className="quick-browse-count">
@@ -277,8 +287,13 @@ export function SearchHomePage({
             </div>
 
             {collections.categories.length > 0 ? (
-              <div className="search-idle-categories" aria-label="快捷分类">
-                <span className="idle-cat-label">按分类速览：</span>
+              <div
+                className="search-idle-categories"
+                aria-label={t("search.home.quickCategoriesAria")}
+              >
+                <span className="idle-cat-label">
+                  {t("search.home.quickCategoriesLabel")}
+                </span>
                 {collections.categories.slice(0, 8).map((cat) => (
                   <button
                     key={cat.name}
@@ -304,10 +319,10 @@ export function SearchHomePage({
               className="ghost-button compact-btn"
               onClick={() => workspace.setBrowseTab(null)}
             >
-              ← 返回搜索主页
+              {t("search.home.backToHome")}
             </button>
             <span className="search-browse-hint">
-              输入关键词即可随时切回实时文本 + 向量检索
+              {t("search.home.browseHint")}
             </span>
           </div>
         ) : null}
@@ -360,7 +375,7 @@ export function SearchHomePage({
                 <div
                   className="search-split-tabs"
                   role="tablist"
-                  aria-label="结果视图切换"
+                  aria-label={t("search.results.splitAria")}
                 >
                   {SPLIT_MODES.map((tab) => (
                     <button
@@ -371,15 +386,15 @@ export function SearchHomePage({
                       className={`search-split-tab${workspace.resultSplit === tab.id ? " is-active" : ""}`}
                       onClick={() => workspace.setResultSplit(tab.id)}
                     >
-                      {tab.label}
+                      {t(tab.labelKey)}
                     </button>
                   ))}
                 </div>
               ) : (
                 <span className="search-hit-summary" aria-live="polite">
                   {workspace.liveLoading
-                    ? "正在进行文本 + 向量本地检索…"
-                    : `本地命中 ${workspace.totalHits} 条`}
+                    ? t("search.results.loading")
+                    : tPlural("search.results.hitCount", workspace.totalHits)}
                 </span>
               )}
             </div>
@@ -394,14 +409,14 @@ export function SearchHomePage({
                   disabled={omni.captureStatus === "saving"}
                   onClick={() => void omni.submitCapture()}
                 >
-                  ＋ 收入当前内容
+                  {t("search.results.captureCurrent")}
                 </button>
               ) : null}
               {showLocalSection ? (
                 <div
                   className="view-mode-switcher"
                   role="group"
-                  aria-label="结果展示形式"
+                  aria-label={t("search.results.viewModeAria")}
                 >
                   {VIEW_MODES.map((mode) => (
                     <button
@@ -411,7 +426,7 @@ export function SearchHomePage({
                       aria-pressed={workspace.viewMode === mode.id}
                       onClick={() => workspace.setViewMode(mode.id)}
                     >
-                      {mode.label}
+                      {t(mode.labelKey)}
                     </button>
                   ))}
                 </div>
@@ -426,8 +441,9 @@ export function SearchHomePage({
                   ✦
                 </span>
                 <span>
-                  按 <strong>Enter</strong> 发送给 Agent，结合当前{" "}
-                  {workspace.totalHits} 条本地命中进行深度思考、去重拓展并生成富图文推荐
+                  {t("search.agentCta.prefix")}
+                  <strong>Enter</strong>
+                  {tPlural("search.agentCta.suffix", workspace.totalHits)}
                 </span>
               </div>
               <button
@@ -435,7 +451,7 @@ export function SearchHomePage({
                 className="primary-button compact-btn"
                 onClick={() => void workspace.submitToAgent()}
               >
-                立即问 Agent
+                {t("search.agentCta.button")}
               </button>
             </div>
           ) : null}
@@ -469,12 +485,14 @@ export function SearchHomePage({
           {showLocalSection ? (
             <section
               className="local-results-section"
-              aria-label="本地数据库检索结果"
+              aria-label={t("search.results.localSectionAria")}
             >
               {isAgentStage ? (
                 <header className="local-results-heading">
-                  <h3>本地数据库命中（{workspace.totalHits} 条）</h3>
-                  <span>文本 FTS + 向量语义实时结果</span>
+                  <h3>
+                    {tPlural("search.results.localHeading", workspace.totalHits)}
+                  </h3>
+                  <span>{t("search.results.localSubheading")}</span>
                 </header>
               ) : null}
 

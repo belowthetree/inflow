@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { AgentSessionSummary } from "../bridge/types";
+import { t } from "../i18n";
 
 export type AgentHistoryState = "idle" | "loading" | "ready" | "error";
 
@@ -81,7 +82,7 @@ export function useAgentHistory(
       setHistoryState("ready");
     } catch (loadError) {
       setHistoryState("error");
-      setHistoryError(describeError(loadError, "无法读取历史会话。"));
+      setHistoryError(describeError(loadError, t("agent.history.readFailed")));
     }
   }, [bridge]);
 
@@ -111,7 +112,7 @@ export function useAgentHistory(
   const reportLoadError = useCallback((error: unknown) => {
     setHistoryOpen(true);
     setHistoryState("error");
-    setHistoryError(describeError(error, "无法加载历史会话。"));
+    setHistoryError(describeError(error, t("agent.history.loadFailed")));
   }, []);
 
   return {

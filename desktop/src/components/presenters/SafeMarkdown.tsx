@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import type { ReactNode } from "react";
 import type { AgentCitation } from "../../bridge/types";
+import { useI18n } from "../../i18n";
 
 interface SafeMarkdownProps {
   text: string;
@@ -23,6 +24,9 @@ export function SafeMarkdown({
   onOpenCitation,
   className,
 }: SafeMarkdownProps) {
+  const { t } = useI18n();
+  const formatCitationTitle = (index: number, title: string) =>
+    t("presenter.markdown.openCitation", { index, title });
   const citationMap = new Map<number, AgentCitation>();
   if (citations) {
     for (const citation of citations) {
@@ -77,7 +81,12 @@ export function SafeMarkdown({
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const content = renderInline(headingMatch[2], citationMap, onOpenCitation);
+      const content = renderInline(
+        headingMatch[2],
+        citationMap,
+        formatCitationTitle,
+        onOpenCitation,
+      );
       if (level === 1) {
         blocks.push(
           <h3 className="md-h1" key={`h-${i}`}>
@@ -111,7 +120,9 @@ export function SafeMarkdown({
       blocks.push(
         <blockquote className="md-quote" key={`q-${i}`}>
           {quoteLines.map((ql, idx) => (
-            <p key={idx}>{renderInline(ql, citationMap, onOpenCitation)}</p>
+            <p key={idx}>
+              {renderInline(ql, citationMap, formatCitationTitle, onOpenCitation)}
+            </p>
           ))}
         </blockquote>,
       );
@@ -142,7 +153,7 @@ export function SafeMarkdown({
               <tr>
                 {headers.map((header, hIdx) => (
                   <th key={hIdx}>
-                    {renderInline(header, citationMap, onOpenCitation)}
+                    {renderInline(header, citationMap, formatCitationTitle, onOpenCitation)}
                   </th>
                 ))}
               </tr>
@@ -152,7 +163,7 @@ export function SafeMarkdown({
                 <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
                     <td key={cIdx}>
-                      {renderInline(row[cIdx] ?? "", citationMap, onOpenCitation)}
+                      {renderInline(row[cIdx] ?? "", citationMap, formatCitationTitle, onOpenCitation)}
                     </td>
                   ))}
                 </tr>
@@ -174,7 +185,9 @@ export function SafeMarkdown({
       blocks.push(
         <ul className="md-list" key={`ul-${i}`}>
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, citationMap, onOpenCitation)}</li>
+            <li key={idx}>
+              {renderInline(item, citationMap, formatCitationTitle, onOpenCitation)}
+            </li>
           ))}
         </ul>,
       );
@@ -191,7 +204,9 @@ export function SafeMarkdown({
       blocks.push(
         <ol className="md-list md-olist" key={`ol-${i}`}>
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, citationMap, onOpenCitation)}</li>
+            <li key={idx}>
+              {renderInline(item, citationMap, formatCitationTitle, onOpenCitation)}
+            </li>
           ))}
         </ol>,
       );
@@ -217,7 +232,7 @@ export function SafeMarkdown({
         {paraLines.map((pl, idx) => (
           <Fragment key={idx}>
             {idx > 0 ? <br /> : null}
-            {renderInline(pl, citationMap, onOpenCitation)}
+            {renderInline(pl, citationMap, formatCitationTitle, onOpenCitation)}
           </Fragment>
         ))}
       </p>,
@@ -236,6 +251,7 @@ function splitTableRow(line: string): string[] {
 function renderInline(
   text: string,
   citations: Map<number, AgentCitation>,
+  formatCitationTitle: (index: number, title: string) => string,
   onOpenCitation?: (itemId: string) => void,
 ): ReactNode[] {
   const tokenRe =
@@ -283,7 +299,7 @@ function renderInline(
             key={`cite-${keyCounter}`}
             type="button"
             className="md-cite-chip"
-            title={`打开引用 [${citeIndex}]：${citation.title}`}
+            title={formatCitationTitle(citeIndex, citation.title)}
             onClick={() => onOpenCitation(citation.itemId)}
           >
             [{citeIndex}]

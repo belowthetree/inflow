@@ -1,4 +1,5 @@
 import type { CaptureToastState } from "../hooks/useCaptureToast";
+import { useI18n } from "../i18n";
 import type { CaptureNoticeTone } from "../lib/captureFeedback";
 
 export interface CaptureToastProps {
@@ -59,6 +60,7 @@ export function CaptureToast({
   onDismiss,
   onOpenItem,
 }: CaptureToastProps) {
+  const { t } = useI18n();
   if (!toast) {
     return null;
   }
@@ -95,14 +97,14 @@ export function CaptureToast({
                 onDismiss();
               }}
             >
-              查看
+              {t("lib.toast.view")}
             </button>
           ) : null}
           <button
             type="button"
             className="capture-toast-close"
-            aria-label="关闭提示"
-            title="关闭提示"
+            aria-label={t("lib.toast.close")}
+            title={t("lib.toast.close")}
             onClick={onDismiss}
           >
             ×

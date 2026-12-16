@@ -14,6 +14,7 @@ import type {
   LibraryItem,
   SecurityLevel,
 } from "../bridge/types";
+import { t } from "../i18n";
 import { useRequestGuard } from "./useAsyncResource";
 
 export type ListState = "loading" | "ready" | "error";
@@ -170,7 +171,7 @@ function hitToListEntry(hit: HybridSearchHit): LibraryItem {
     content: hit.snippet,
     tags: [...hit.tags],
     ...(hit.category ? { category: hit.category } : {}),
-    source: { kind: "text", label: "检索命中" },
+    source: { kind: "text", label: t("hook.library.searchHitLabel") },
     securityLevel: asSecurityLevel(hit.securityLevel),
     cloudPolicy: asCloudPolicy(hit.cloudPolicy),
     hasSecret: false,
@@ -396,7 +397,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
           setDegraded(null);
         }
         setListState("error");
-        setListError(describeError(error, "无法读取信息库，请稍后重试。"));
+        setListError(describeError(error, t("hook.library.listLoadFailed")));
         setLoadedOnce(true);
       }
     },
@@ -427,7 +428,7 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         if (!item) {
           setSelectedItem(null);
           setDetailState("error");
-          setDetailError("条目不存在或已被移除。");
+          setDetailError(t("hook.library.itemNotFound"));
           return;
         }
         setSelectedItem(item);
@@ -438,7 +439,9 @@ export function useLibrary(bridge: DesktopBridge): LibraryController {
         }
         setSelectedItem(null);
         setDetailState("error");
-        setDetailError(describeError(error, "无法读取条目详情。"));
+        setDetailError(
+          describeError(error, t("hook.library.detailLoadFailed")),
+        );
       }
     },
     [bridge, detailGuard],

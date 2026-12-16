@@ -6,6 +6,7 @@ import type {
   WebToolsSettings,
 } from "../../bridge/types";
 import { DEFAULT_WEB_TOOLS_SETTINGS } from "../../bridge/types";
+import { t as translate, useI18n } from "../../i18n";
 import { secretStorageLabel } from "../../lib/platform";
 
 interface WebToolsSettingsSectionProps {
@@ -29,6 +30,7 @@ export function WebToolsSettingsSection({
   mock = false,
   onClose,
 }: WebToolsSettingsSectionProps) {
+  const { t } = useI18n();
   const [settings, setSettings] = useState<WebToolsSettings | null>(null);
   const [enabledDraft, setEnabledDraft] = useState(
     DEFAULT_WEB_TOOLS_SETTINGS.enabled,
@@ -65,7 +67,7 @@ export function WebToolsSettingsSection({
       }
     } catch (err) {
       if (reqId === requestRef.current) {
-        setError(describeError(err, "无法读取联网工具设置。"));
+        setError(describeError(err, translate("settings.webTools.loadError")));
       }
     } finally {
       if (reqId === requestRef.current) {
@@ -99,9 +101,9 @@ export function WebToolsSettingsSection({
       });
       applyLoaded(updated);
       setApiKeyDraft("");
-      setNotice("已保存联网工具设置。");
+      setNotice(translate("settings.webTools.savedNotice"));
     } catch (err) {
-      setError(describeError(err, "保存联网工具设置失败。"));
+      setError(describeError(err, translate("settings.webTools.saveError")));
     } finally {
       setSaving(false);
     }
@@ -116,9 +118,9 @@ export function WebToolsSettingsSection({
       const updated = await bridge.updateWebToolsSettings({ clearApiKey: true });
       applyLoaded(updated);
       setApiKeyDraft("");
-      setNotice("已清除 DeepSeek API 密钥，后续抓取将回退到内置抓取器。");
+      setNotice(translate("settings.webTools.clearedNotice"));
     } catch (err) {
-      setError(describeError(err, "清除密钥失败。"));
+      setError(describeError(err, translate("settings.webTools.clearError")));
     } finally {
       setSaving(false);
     }
@@ -131,9 +133,11 @@ export function WebToolsSettingsSection({
     try {
       const updated = await bridge.updateWebToolsSettings({ enabled: true });
       applyLoaded(updated);
-      setNotice("已开启 DeepSeek 网页抓取，后续链接抓取与重试将优先通过 DeepSeek fetch。");
+      setNotice(translate("settings.webTools.quickEnabledNotice"));
     } catch (err) {
-      setError(describeError(err, "开启 DeepSeek 网页抓取失败。"));
+      setError(
+        describeError(err, translate("settings.webTools.quickEnableError")),
+      );
     } finally {
       setSaving(false);
     }
@@ -152,7 +156,7 @@ export function WebToolsSettingsSection({
       });
       setTestResult(res);
     } catch (err) {
-      setError(describeError(err, "测试 DeepSeek 网页抓取失败。"));
+      setError(describeError(err, translate("settings.webTools.testError")));
     } finally {
       setTesting(false);
     }
@@ -171,9 +175,9 @@ export function WebToolsSettingsSection({
       applyLoaded(updated);
       setApiKeyDraft("");
       setTestUrlDraft("");
-      setNotice("已恢复默认联网工具设置。");
+      setNotice(translate("settings.webTools.resetNotice"));
     } catch (err) {
-      setError(describeError(err, "恢复默认设置失败。"));
+      setError(describeError(err, translate("settings.webTools.resetError")));
     } finally {
       setSaving(false);
     }
@@ -184,12 +188,12 @@ export function WebToolsSettingsSection({
   }
 
   const badgeText = !settings
-    ? "读取中"
+    ? t("common.loading")
     : settings.enabled && settings.apiKeyConfigured
-      ? "DeepSeek Fetch 已启用"
+      ? t("settings.webTools.badge.enabled")
       : !settings.enabled && settings.apiKeyConfigured
-        ? "已暂停（当前用内置抓取）"
-        : "内置抓取模式（未配置密钥）";
+        ? t("settings.webTools.badge.paused")
+        : t("settings.webTools.badge.builtinOnly");
 
   const badgeAvailable = Boolean(
     settings?.enabled && settings?.apiKeyConfigured,
@@ -222,10 +226,8 @@ export function WebToolsSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>联网工具</h3>
-          <p>
-            配置 DeepSeek Web Tools（fetch）代理抓取网页正文；未启用或未配置密钥时自动使用内置抓取器。
-          </p>
+          <h3>{t("settings.webTools.title")}</h3>
+          <p>{t("settings.webTools.subtitle")}</p>
         </div>
         <span
           className={`availability-badge${badgeAvailable ? " is-available" : ""}`}
@@ -237,7 +239,7 @@ export function WebToolsSettingsSection({
 
       {loading && !settings ? (
         <p className="settings-hint" role="status">
-          正在读取联网工具设置…
+          {t("settings.webTools.loading")}
         </p>
       ) : null}
 
@@ -247,9 +249,7 @@ export function WebToolsSettingsSection({
           role="status"
           data-testid="web-tools-disabled-warning"
         >
-          <span>
-            已保存 DeepSeek API 密钥，但「启用 DeepSeek 网页抓取」当前关闭；后台抓取仍使用内置抓取器（部分站点可能返回 403）。
-          </span>
+          <span>{t("settings.webTools.pausedBanner")}</span>
           <button
             type="button"
             className="primary-button primary-button-small"
@@ -257,7 +257,7 @@ export function WebToolsSettingsSection({
             disabled={busy}
             onClick={() => void handleQuickEnable()}
           >
-            立即启用 DeepSeek 抓取
+            {t("settings.webTools.quickEnable")}
           </button>
         </div>
       ) : null}
@@ -265,10 +265,8 @@ export function WebToolsSettingsSection({
       <div className="quick-search-settings-card web-tools-card">
         <label className="quick-search-toggle-row">
           <div>
-            <strong>启用 DeepSeek 网页抓取</strong>
-            <span>
-              对允许云端处理的普通网页优先调用 DeepSeek fetch API，适合存在反爬拦截（如 403）的站点
-            </span>
+            <strong>{t("settings.webTools.enableTitle")}</strong>
+            <span>{t("settings.webTools.enableDesc")}</span>
           </div>
           <input
             type="checkbox"
@@ -285,7 +283,9 @@ export function WebToolsSettingsSection({
 
         <div className="web-tools-divider">
           <div className="settings-field settings-field-wide">
-            <label htmlFor="web-tools-api-key">DeepSeek API 密钥</label>
+            <label htmlFor="web-tools-api-key">
+              {t("settings.webTools.apiKeyLabel")}
+            </label>
             <div className="web-tools-key-row">
               <input
                 id="web-tools-api-key"
@@ -294,8 +294,8 @@ export function WebToolsSettingsSection({
                 data-testid="web-tools-api-key"
                 placeholder={
                   settings?.apiKeyConfigured
-                    ? "已配置密钥（留空保留原密钥，输入新值可替换）"
-                    : "输入 DeepSeek API Key (sk-...)"
+                    ? t("settings.webTools.apiKeyPlaceholderConfigured")
+                    : t("settings.webTools.apiKeyPlaceholderEmpty")
                 }
                 value={apiKeyDraft}
                 disabled={busy}
@@ -320,22 +320,26 @@ export function WebToolsSettingsSection({
                   disabled={busy}
                   onClick={() => void handleClearKey()}
                 >
-                  清除密钥
+                  {t("settings.webTools.clearKey")}
                 </button>
               ) : null}
             </div>
             <div className="web-tools-key-meta">
               <span>
                 {settings?.apiKeyConfigured
-                  ? `密钥已通过${secretStorageLabel()}加密存储在本地凭据库（secrets.json），不会明文回显。`
-                  : "未保存密钥；保存密钥并开启上方开关后才会使用 DeepSeek 抓取。"}
+                  ? t("settings.webTools.apiKeyMetaConfigured", {
+                      storage: secretStorageLabel(),
+                    })
+                  : t("settings.webTools.apiKeyMetaEmpty")}
               </span>
             </div>
           </div>
         </div>
 
         <div className="settings-field settings-field-wide">
-          <label htmlFor="web-tools-base-url">DeepSeek 接口地址</label>
+          <label htmlFor="web-tools-base-url">
+            {t("settings.webTools.baseUrlLabel")}
+          </label>
           <input
             id="web-tools-base-url"
             type="url"
@@ -352,7 +356,9 @@ export function WebToolsSettingsSection({
 
         <div className="web-tools-divider">
           <div className="settings-field settings-field-wide">
-            <label htmlFor="web-tools-test-url">连通性测试 URL（可选）</label>
+            <label htmlFor="web-tools-test-url">
+              {t("settings.webTools.testUrlLabel")}
+            </label>
             <div className="web-tools-test-row">
               <input
                 id="web-tools-test-url"
@@ -360,7 +366,7 @@ export function WebToolsSettingsSection({
                 inputMode="url"
                 spellCheck={false}
                 data-testid="web-tools-test-url"
-                placeholder="example.com 或 https://example.com"
+                placeholder={t("settings.webTools.testUrlPlaceholder")}
                 value={testUrlDraft}
                 disabled={busy}
                 onChange={(event) => setTestUrlDraft(event.target.value)}
@@ -372,7 +378,9 @@ export function WebToolsSettingsSection({
                 disabled={busy}
                 onClick={() => void handleTest()}
               >
-                {testing ? "测试中…" : "测试抓取"}
+                {testing
+                  ? t("settings.webTools.testing")
+                  : t("settings.webTools.testBtn")}
               </button>
             </div>
           </div>
@@ -384,11 +392,12 @@ export function WebToolsSettingsSection({
             role="status"
             data-testid="web-tools-test-result"
           >
-            测试成功 · 标题「{testResult.fetchedTitle ?? "（无标题）"}」 · 正文{" "}
-            {testResult.contentChars} 字 · 耗时 {testResult.latencyMs} ms
-            {hasUnsavedChanges
-              ? "（当前更改尚未保存，请点击下方「保存联网设置」后在后台抓取中生效）"
-              : ""}
+            {t("settings.webTools.testResult", {
+              title: testResult.fetchedTitle ?? t("settings.webTools.untitled"),
+              chars: testResult.contentChars,
+              ms: testResult.latencyMs,
+            })}
+            {hasUnsavedChanges ? t("settings.webTools.testResultUnsaved") : ""}
           </div>
         ) : null}
       </div>
@@ -406,9 +415,11 @@ export function WebToolsSettingsSection({
       ) : null}
 
       <p className="settings-hint">
-        私密或禁止云端的外链始终只保留在本地抓取，绝不发送到 DeepSeek 云端。接口规范见{" "}
+        {t("settings.webTools.hintPrefix")}{" "}
         <code>https://api-docs.deepseek.com/zh-cn/guides/web_tools/</code>
-        {mock ? "（当前为浏览器预览模式，配置仅保存在内存。）" : "。"}
+        {mock
+          ? t("settings.webTools.hintSuffixMock")
+          : t("settings.webTools.hintSuffix")}
       </p>
 
       <div className="settings-actions">
@@ -418,7 +429,7 @@ export function WebToolsSettingsSection({
           disabled={busy || !settings || isDefault}
           onClick={() => void handleResetDefaults()}
         >
-          恢复默认
+          {t("common.resetDefaults")}
         </button>
         <div className="settings-actions-right">
           {!embedded ? (
@@ -427,7 +438,7 @@ export function WebToolsSettingsSection({
               className="ghost-button"
               onClick={onClose}
             >
-              完成
+              {t("common.done")}
             </button>
           ) : null}
           <button
@@ -437,7 +448,7 @@ export function WebToolsSettingsSection({
             disabled={busy || !settings}
             onClick={() => void handleSave()}
           >
-            {saving ? "保存中…" : "保存联网设置"}
+            {saving ? t("settings.actions.saving") : t("settings.webTools.save")}
           </button>
         </div>
       </div>

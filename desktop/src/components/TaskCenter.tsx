@@ -9,6 +9,7 @@ import type { DetailView } from "../hooks/useJobDetailsCache";
 import { useJobDetailsCache } from "../hooks/useJobDetailsCache";
 import type { JobsState } from "../hooks/useJobs";
 import { useNarratives } from "../hooks/useNarratives";
+import { useI18n } from "../i18n";
 import type { JobGroup } from "../lib/jobGroups";
 import { buildJobGroups } from "../lib/jobGroups";
 import { ErrorNotice } from "./ErrorNotice";
@@ -36,10 +37,13 @@ interface TaskCenterProps {
   onLoadNarratives: (itemId: string) => Promise<NarrativeSummary[]>;
 }
 
-const FILTERS: { id: TaskFilter; label: string }[] = [
-  { id: "active", label: "进行中" },
-  { id: "failed", label: "失败" },
-  { id: "all", label: "全部" },
+const FILTERS: {
+  id: TaskFilter;
+  labelKey: "jobStatus.runningGroup" | "jobStatus.failed" | "task.filter.all";
+}[] = [
+  { id: "active", labelKey: "jobStatus.runningGroup" },
+  { id: "failed", labelKey: "jobStatus.failed" },
+  { id: "all", labelKey: "task.filter.all" },
 ];
 
 /**
@@ -65,6 +69,7 @@ export function TaskCenter({
   onLoadDetails,
   onLoadNarratives,
 }: TaskCenterProps) {
+  const { t, tPlural, locale } = useI18n();
   const [filter, setFilter] = useState<TaskFilter>("active");
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
@@ -86,7 +91,10 @@ export function TaskCenter({
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  const groups = useMemo(() => buildJobGroups(jobs), [jobs]);
+  const groups = useMemo(() => {
+    void locale;
+    return buildJobGroups(jobs);
+  }, [jobs, locale]);
   const activeGroups = useMemo(
     () => groups.filter((group) => group.activeJobs.length > 0),
     [groups],
@@ -296,13 +304,13 @@ export function TaskCenter({
       >
         <header className="task-center-header">
           <div>
-            <h2 id="task-center-title">任务中心</h2>
+            <h2 id="task-center-title">{t("task.center.title")}</h2>
             <p>
               {counts.running > 0
-                ? `${counts.running} 个任务正在后台处理`
+                ? tPlural("task.center.summaryRunning", counts.running)
                 : activeGroups.length > 0
-                  ? `${activeGroups.length} 个条目排队等待处理`
-                  : "后台任务均已处理完毕"}
+                  ? tPlural("task.center.summaryQueued", activeGroups.length)
+                  : t("task.center.summaryIdle")}
             </p>
           </div>
           <div className="task-center-header-actions">
@@ -310,27 +318,27 @@ export function TaskCenter({
               type="button"
               className="text-button"
               onClick={onRefresh}
-              title="立即刷新任务列表"
+              title={t("task.center.refreshTitle")}
             >
-              刷新
+              {t("task.center.refresh")}
             </button>
             <button
               type="button"
               className="text-button is-danger"
               disabled={!hasAnyJobs || clearing || pendingKey !== null}
-              title="清空全部后台任务记录"
+              title={t("task.center.clearTitle")}
               onClick={() => {
                 setConfirmDeleteKey(null);
                 setConfirmClearOpen(true);
               }}
             >
-              清空
+              {t("task.center.clear")}
             </button>
             <button
               type="button"
               className="task-center-close"
-              aria-label="关闭任务中心"
-              title="关闭"
+              aria-label={t("task.center.closeAriaLabel")}
+              title={t("task.close")}
               onClick={onClose}
             >
               ×
@@ -340,27 +348,31 @@ export function TaskCenter({
 
         <div
           className="task-counts"
-          aria-label="任务统计（按任务计）"
-          title="按任务计的状态统计；同一条目的解析、嵌入与流水线任务会合并为一张卡片"
+          aria-label={t("task.counts.ariaLabel")}
+          title={t("task.counts.title")}
         >
           <span>
-            排队 <strong>{counts.queued}</strong>
+            {t("task.counts.queued")} <strong>{counts.queued}</strong>
           </span>
           <span>
-            进行中 <strong>{counts.running}</strong>
+            {t("jobStatus.runningGroup")} <strong>{counts.running}</strong>
           </span>
           <span>
-            待重试 <strong>{counts.retry_wait}</strong>
+            {t("task.counts.retryWait")} <strong>{counts.retry_wait}</strong>
           </span>
           <span>
-            失败 <strong>{counts.failed}</strong>
+            {t("jobStatus.failed")} <strong>{counts.failed}</strong>
           </span>
           <span>
-            完成 <strong>{counts.succeeded}</strong>
+            {t("common.done")} <strong>{counts.succeeded}</strong>
           </span>
         </div>
 
-        <div className="task-filters" role="tablist" aria-label="任务筛选">
+        <div
+          className="task-filters"
+          role="tablist"
+          aria-label={t("task.filter.ariaLabel")}
+        >
           {FILTERS.map((item) => {
             const count =
               item.id === "active"
@@ -377,12 +389,12 @@ export function TaskCenter({
                 className={`task-filter${filter === item.id ? " is-active" : ""}`}
                 title={
                   item.id === "active"
-                    ? "正在运行的任务数；排队与待重试见上方统计"
+                    ? t("task.filter.activeTitle")
                     : undefined
                 }
                 onClick={() => setFilter(item.id)}
               >
-                {item.label}
+                {t(item.labelKey)}
                 {count > 0 ? (
                   <span className="task-filter-count">{count}</span>
                 ) : null}
@@ -397,15 +409,15 @@ export function TaskCenter({
 
         <div className="task-list" aria-live="polite">
           {state === "loading" && jobs.length === 0 ? (
-            <p className="task-empty">正在读取任务…</p>
+            <p className="task-empty">{t("task.center.loading")}</p>
           ) : null}
           {state !== "loading" && visibleGroups.length === 0 ? (
             <p className="task-empty">
               {filter === "active"
-                ? "当前没有进行中的信息处理任务。拖入文件后，解析进度会显示在这里。"
+                ? t("task.center.emptyActive")
                 : filter === "failed"
-                  ? "没有失败或已取消的任务。"
-                  : "还没有后台任务。"}
+                  ? t("task.center.emptyFailed")
+                  : t("task.center.emptyAll")}
             </p>
           ) : null}
 
@@ -438,11 +450,9 @@ export function TaskCenter({
         </div>
 
         <footer className="task-center-footer">
-          <span>任务由本地核心持久化，关闭窗口不会丢失</span>
-          <span>开启文件解析后自动刷新</span>
-          <span>
-            同一条目的解析、嵌入与流水线任务已合并为一张卡片；上方统计按任务计。
-          </span>
+          <span>{t("task.center.footerPersisted")}</span>
+          <span>{t("task.center.footerAutoRefresh")}</span>
+          <span>{t("task.center.footerGrouped")}</span>
         </footer>
       </aside>
 
@@ -476,14 +486,11 @@ export function TaskCenter({
             aria-modal="true"
             aria-labelledby="task-clear-title"
           >
-            <h3 id="task-clear-title">清空全部任务？</h3>
-            <p>
-              此操作会移除任务中心内的全部任务记录与执行日志；已收入的条目、文件与持久记忆不会受到任何影响。
-            </p>
+            <h3 id="task-clear-title">{t("task.clearDialog.title")}</h3>
+            <p>{t("task.clearDialog.description")}</p>
             {activeCount > 0 ? (
               <p className="task-clear-warning" role="note">
-                当前仍有 {activeCount}{" "}
-                个排队或进行中的任务，清空后其队列记录将被移除，未完成的处理将中止。
+                {tPlural("task.clearDialog.activeWarning", activeCount)}
               </p>
             ) : null}
             <div className="task-clear-actions">
@@ -493,7 +500,7 @@ export function TaskCenter({
                 disabled={clearing}
                 onClick={() => setConfirmClearOpen(false)}
               >
-                取消
+                {t("task.cancel")}
               </button>
               <button
                 type="button"
@@ -501,7 +508,9 @@ export function TaskCenter({
                 disabled={clearing}
                 onClick={() => void handleConfirmClear()}
               >
-                {clearing ? "清空中…" : "确认清空"}
+                {clearing
+                  ? t("task.clearDialog.clearing")
+                  : t("task.clearDialog.confirm")}
               </button>
             </div>
           </div>

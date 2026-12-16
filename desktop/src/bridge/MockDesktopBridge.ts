@@ -5,6 +5,12 @@ import {
   normalizeLooseHttpUrl,
   safeHostname,
 } from "../lib/textLinks";
+import { t } from "../i18n";
+import {
+  detectBrowserLocale,
+  getLocale,
+  readStoredLocalePreference,
+} from "../i18n/locale";
 import type {
   AgentAskInput,
   AgentAskResult,
@@ -65,6 +71,8 @@ import type {
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  LocaleSettingsInput,
+  LocaleSettingsView,
   MemoryClearBehaviorHistoryInput,
   MemoryClearBehaviorHistoryResult,
   MemoryConfirmationInput,
@@ -341,8 +349,9 @@ export class MockDesktopBridge implements DesktopBridge {
     bridgeName: "MockDesktopBridge",
     storage: "memory",
     persistence: false,
-    description:
-      "条目、Agent 演示回答与设置均只使用当前实例的内存 Mock，不会写入磁盘或连接真实服务；刷新页面或重启应用后内容会丢失。",
+    get description() {
+      return t("mock.bridgeDesc");
+    },
   };
 
   private items: LibraryItem[] = [];
@@ -461,6 +470,7 @@ export class MockDesktopBridge implements DesktopBridge {
     supported: true,
     errorMessage: null,
   };
+  private localeSettings: LocaleSettingsView | null = null;
   private contextMenuSettings: ContextMenuSettings = {
     enabled: true,
     includeBackground: true,
@@ -747,11 +757,11 @@ export class MockDesktopBridge implements DesktopBridge {
     await this.wait();
     const limit = Math.max(1, Math.min(200, options.limit ?? 50));
     const offset = Math.max(0, options.offset ?? 0);
-    const filter = options.query?.trim().toLocaleLowerCase("zh-CN") ?? "";
+    const filter = options.query?.trim().toLocaleLowerCase(getLocale()) ?? "";
     const filtered = this.searchHistory
       .filter(
         (entry) =>
-          !filter || entry.query.toLocaleLowerCase("zh-CN").includes(filter),
+          !filter || entry.query.toLocaleLowerCase(getLocale()).includes(filter),
       )
       .sort(
         (left, right) =>
@@ -1274,7 +1284,7 @@ export class MockDesktopBridge implements DesktopBridge {
     const liveIds = new Set(searchContext?.liveHitItemIds ?? []);
 
     const tokens = question
-      .toLocaleLowerCase("zh-CN")
+      .toLocaleLowerCase(getLocale())
       .split(/\s+/)
       .filter(Boolean);
     const directMatches = this.items.filter((item) =>
@@ -1790,7 +1800,7 @@ export class MockDesktopBridge implements DesktopBridge {
     await this.wait();
 
     const query = (input.query ?? "").trim();
-    const tokens = query.toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean);
+    const tokens = query.toLocaleLowerCase(getLocale()).split(/\s+/).filter(Boolean);
     const limit = Math.max(1, input.limit ?? DEFAULT_SEARCH_LIMIT);
     // 类别是精确匹配（区分大小写，与存储里的原文一致）；省略或空白表示不过滤。
     // Mock 不复刻核心对空白类别的 validation_error。
@@ -1799,7 +1809,7 @@ export class MockDesktopBridge implements DesktopBridge {
     const requiredTags = (input.tags ?? [])
       .map((tag) => tag.trim())
       .filter(Boolean)
-      .map((tag) => tag.toLocaleLowerCase("zh-CN"));
+      .map((tag) => tag.toLocaleLowerCase(getLocale()));
 
     const matched = this.items
       .filter(
@@ -1807,7 +1817,7 @@ export class MockDesktopBridge implements DesktopBridge {
           (!category || item.category === category) &&
           requiredTags.every((required) =>
             item.tags.some(
-              (tag) => tag.toLocaleLowerCase("zh-CN") === required,
+              (tag) => tag.toLocaleLowerCase(getLocale()) === required,
             ),
           ) &&
           tokens.every((token) => matchesToken(item, token)),
@@ -1874,7 +1884,7 @@ export class MockDesktopBridge implements DesktopBridge {
     }
     const query = input.query.trim();
     const tokens = query
-      .toLocaleLowerCase("zh-CN")
+      .toLocaleLowerCase(getLocale())
       .split(/\s+/)
       .filter(Boolean);
     const limit = Math.max(
@@ -1949,12 +1959,12 @@ export class MockDesktopBridge implements DesktopBridge {
       return { ...identity, total: 0, hits: [] };
     }
 
-    const needle = query.toLocaleLowerCase("zh-CN");
+    const needle = query.toLocaleLowerCase(getLocale());
     const counts = entityLabelCounts(this.items, kind);
     const hits = [...counts.entries()]
       .filter(
         ([label]) =>
-          !needle || label.toLocaleLowerCase("zh-CN").includes(needle),
+          !needle || label.toLocaleLowerCase(getLocale()).includes(needle),
       )
       .sort(([left], [right]) => compareLabels(left, right))
       .slice(0, limit)
@@ -3258,6 +3268,50 @@ export class MockDesktopBridge implements DesktopBridge {
     return { ...this.autostartSettings };
   }
 
+  private ensureLocaleSettings(): LocaleSettingsView {
+    if (this.localeSettings === null) {
+      const systemLocale = detectBrowserLocale();
+      const cached = readStoredLocalePreference();
+      this.localeSettings = {
+        preference: cached ?? "system",
+        resolved: cached ?? systemLocale,
+        systemLocale,
+        aiOutputLanguage: "follow_content",
+      };
+    }
+    return this.localeSettings;
+  }
+
+  async getLocaleSettings(): Promise<LocaleSettingsView> {
+    await this.wait();
+    return { ...this.ensureLocaleSettings() };
+  }
+
+  async updateLocaleSettings(
+    input: LocaleSettingsInput,
+  ): Promise<LocaleSettingsView> {
+    await this.wait();
+    if (
+      input.preference === undefined &&
+      input.aiOutputLanguage === undefined
+    ) {
+      throw new DesktopBridgeError(
+        "至少需要修改一项语言设置。",
+        "validation_error",
+        { field: "locale", reason: "empty_locale_patch" },
+      );
+    }
+    const current = this.ensureLocaleSettings();
+    const preference = input.preference ?? current.preference;
+    this.localeSettings = {
+      ...current,
+      preference,
+      resolved: preference === "system" ? current.systemLocale : preference,
+      aiOutputLanguage: input.aiOutputLanguage ?? current.aiOutputLanguage,
+    };
+    return { ...this.localeSettings };
+  }
+
   async getContextMenuSettings(): Promise<ContextMenuSettings> {
     await this.wait();
     return { ...this.contextMenuSettings };
@@ -3862,7 +3916,7 @@ export class MockDesktopBridge implements DesktopBridge {
 function matchesToken(item: LibraryItem, token: string): boolean {
   const haystack = [item.title, item.content, item.tags.join(" ")]
     .join("\n")
-    .toLocaleLowerCase("zh-CN");
+    .toLocaleLowerCase(getLocale());
   return haystack.includes(token);
 }
 
@@ -3880,7 +3934,7 @@ function matchesHybridToken(item: LibraryItem, token: string): boolean {
     item.category ?? "",
   ]
     .join("\n")
-    .toLocaleLowerCase("zh-CN");
+    .toLocaleLowerCase(getLocale());
   return haystack.includes(token);
 }
 
@@ -4140,12 +4194,12 @@ function sharedCategory(left: LibraryItem, right: LibraryItem): string | null {
  */
 function sharedTags(left: LibraryItem, right: LibraryItem): string[] {
   const rightKeys = new Set(
-    right.tags.map((tag) => tag.toLocaleLowerCase("zh-CN")),
+    right.tags.map((tag) => tag.toLocaleLowerCase(getLocale())),
   );
   const shared: string[] = [];
   const seen = new Set<string>();
   for (const tag of left.tags) {
-    const key = tag.toLocaleLowerCase("zh-CN");
+    const key = tag.toLocaleLowerCase(getLocale());
     if (!rightKeys.has(key) || seen.has(key)) {
       continue;
     }

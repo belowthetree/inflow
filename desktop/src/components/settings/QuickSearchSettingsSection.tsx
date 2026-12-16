@@ -5,6 +5,7 @@ import type {
   QuickSearchSettings,
   QuickSearchSettingsInput,
 } from "../../bridge/types";
+import { t as translate, useI18n } from "../../i18n";
 import { isMacOS } from "../../lib/platform";
 import {
   DEFAULT_QUICK_SEARCH_SHORTCUT,
@@ -31,6 +32,7 @@ export function QuickSearchSettingsSection({
   mock = false,
   onClose,
 }: QuickSearchSettingsSectionProps) {
+  const { t } = useI18n();
   const macos = isMacOS();
   const presetShortcuts = getPresetShortcuts();
   const [settings, setSettings] = useState<QuickSearchSettings | null>(null);
@@ -52,7 +54,7 @@ export function QuickSearchSettingsSection({
       }
     } catch (err) {
       if (reqId === requestRef.current) {
-        setError(describeError(err, "无法读取快捷搜索设置。"));
+        setError(describeError(err, translate("settings.quickSearch.loadError")));
       }
     } finally {
       if (reqId === requestRef.current) {
@@ -80,7 +82,7 @@ export function QuickSearchSettingsSection({
         setSettings(updated);
         setNotice(successText);
       } catch (err) {
-        setError(describeError(err, "保存快捷搜索设置失败。"));
+        setError(describeError(err, translate("settings.quickSearch.saveError")));
       } finally {
         setSaving(false);
       }
@@ -112,7 +114,9 @@ export function QuickSearchSettingsSection({
       }
       void applyPatch(
         { shortcut: captured.shortcut, enabled: true },
-        `已将全局快捷键更新为 ${formatShortcutForDisplay(captured.shortcut)}。`,
+        translate("settings.quickSearch.hotkeyUpdated", {
+          shortcut: formatShortcutForDisplay(captured.shortcut),
+        }),
       );
     };
     window.addEventListener("keydown", handleKeyDown, true);
@@ -132,16 +136,16 @@ export function QuickSearchSettingsSection({
     settings.shortcut === (settings.defaultShortcut || DEFAULT_QUICK_SEARCH_SHORTCUT);
 
   const badgeText = !settings
-    ? "读取中"
+    ? t("common.loading")
     : !settings.enabled
-      ? "已关闭"
+      ? t("common.disabled")
       : settings.conflictMessage
-        ? "快捷键冲突"
+        ? t("settings.quickSearch.badge.conflict")
         : settings.registered
-          ? "已生效"
+          ? t("settings.quickSearch.badge.active")
           : mock
-            ? "预览模式"
-            : "未注册";
+            ? t("common.previewMode")
+            : t("settings.quickSearch.badge.unregistered");
 
   const badgeAvailable =
     Boolean(settings?.enabled && settings?.registered && !settings?.conflictMessage);
@@ -155,11 +159,8 @@ export function QuickSearchSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>快捷搜索</h3>
-          <p>
-            使用全局快捷键在屏幕中间偏上唤出悬浮搜索框，不打开主窗口即可实时检索本地内容与获取
-            Agent 建议，按 ESC 关闭。
-          </p>
+          <h3>{t("settings.quickSearch.title")}</h3>
+          <p>{t("settings.quickSearch.subtitle")}</p>
         </div>
         <span
           className={`availability-badge${badgeAvailable ? " is-available" : ""}`}
@@ -171,7 +172,7 @@ export function QuickSearchSettingsSection({
 
       {loading && !settings ? (
         <p className="settings-hint" role="status">
-          正在读取快捷搜索配置…
+          {t("settings.quickSearch.loading")}
         </p>
       ) : null}
 
@@ -179,11 +180,11 @@ export function QuickSearchSettingsSection({
         <div className="quick-search-settings-card">
           <label className="quick-search-toggle-row">
             <div>
-              <strong>启用全局快捷键唤出</strong>
+              <strong>{t("settings.quickSearch.enableTitle")}</strong>
               <span>
                 {macos
-                  ? "应用驻留顶部菜单栏时也能直接按快捷键打开搜索框"
-                  : "应用驻留系统托盘时也能直接按快捷键打开搜索框"}
+                  ? t("settings.quickSearch.enableDescMacos")
+                  : t("settings.quickSearch.enableDescWindows")}
               </span>
             </div>
             <input
@@ -195,15 +196,19 @@ export function QuickSearchSettingsSection({
                 void applyPatch(
                   { enabled: event.target.checked },
                   event.target.checked
-                    ? `已启用全局快捷键（${formatShortcutForDisplay(settings.shortcut)}）。`
-                    : "已关闭全局快捷键。",
+                    ? translate("settings.quickSearch.enabledNotice", {
+                        shortcut: formatShortcutForDisplay(settings.shortcut),
+                      })
+                    : translate("settings.quickSearch.disabledNotice"),
                 )
               }
             />
           </label>
 
           <div className="filter-group">
-            <span className="filter-group-label">唤出快捷键</span>
+            <span className="filter-group-label">
+              {t("settings.quickSearch.hotkeyLabel")}
+            </span>
             <div className="quick-search-hotkey-row">
               <button
                 type="button"
@@ -218,7 +223,7 @@ export function QuickSearchSettingsSection({
                 }}
               >
                 {recording
-                  ? "请按下组合键（ESC 取消）…"
+                  ? t("settings.quickSearch.recordingPrompt")
                   : formatShortcutForDisplay(settings.shortcut)}
               </button>
               <button
@@ -231,12 +236,19 @@ export function QuickSearchSettingsSection({
                   setRecording((prev) => !prev);
                 }}
               >
-                {recording ? "取消录制" : "修改快捷键"}
+                {recording
+                  ? t("settings.quickSearch.cancelRecord")
+                  : t("settings.quickSearch.changeHotkey")}
               </button>
             </div>
 
-            <div className="quick-search-presets" aria-label="常用快捷键预设">
-              <span className="quick-search-preset-label">常用组合：</span>
+            <div
+              className="quick-search-presets"
+              aria-label={t("settings.quickSearch.presetsAria")}
+            >
+              <span className="quick-search-preset-label">
+                {t("settings.quickSearch.presetsLabel")}
+              </span>
               {presetShortcuts.map((preset) => {
                 const displayLabel = formatShortcutForDisplay(preset);
                 return (
@@ -249,7 +261,9 @@ export function QuickSearchSettingsSection({
                       setRecording(false);
                       void applyPatch(
                         { shortcut: preset, enabled: true },
-                        `已切换为 ${displayLabel}。`,
+                        translate("settings.quickSearch.hotkeySwitched", {
+                          shortcut: displayLabel,
+                        }),
                       );
                     }}
                   >
@@ -262,8 +276,8 @@ export function QuickSearchSettingsSection({
 
           <label className="quick-search-toggle-row">
             <div>
-              <strong>点击窗口外自动隐藏</strong>
-              <span>切换到其他应用时自动收起搜索框；关闭后仅按 ESC 或再次按快捷键关闭</span>
+              <strong>{t("settings.quickSearch.hideOnBlurTitle")}</strong>
+              <span>{t("settings.quickSearch.hideOnBlurDesc")}</span>
             </div>
             <input
               type="checkbox"
@@ -274,8 +288,8 @@ export function QuickSearchSettingsSection({
                 void applyPatch(
                   { hideOnBlur: event.target.checked },
                   event.target.checked
-                    ? "已开启失焦自动隐藏。"
-                    : "已关闭失焦自动隐藏。",
+                    ? translate("settings.quickSearch.hideOnBlurEnabledNotice")
+                    : translate("settings.quickSearch.hideOnBlurDisabledNotice"),
                 )
               }
             />
@@ -302,8 +316,9 @@ export function QuickSearchSettingsSection({
       ) : null}
 
       <p className="settings-hint">
-        快捷键仅保存在当前电脑的桌面壳配置中，不随信息库同步。如果默认组合与其他启动器冲突，请选择其他
-        {macos ? " Ctrl / Option / Cmd 组合键。" : " Ctrl / Alt 组合键。"}
+        {macos
+          ? t("settings.quickSearch.hintMacos")
+          : t("settings.quickSearch.hintWindows")}
       </p>
 
       <div className="settings-actions">
@@ -319,15 +334,15 @@ export function QuickSearchSettingsSection({
                 shortcut: settings?.defaultShortcut || DEFAULT_QUICK_SEARCH_SHORTCUT,
                 hideOnBlur: true,
               },
-              "已恢复默认快捷搜索设置。",
+              translate("settings.quickSearch.resetNotice"),
             );
           }}
         >
-          恢复默认
+          {t("common.resetDefaults")}
         </button>
         <div className="settings-actions-right">
           <button type="button" className="primary-button" onClick={onClose}>
-            完成
+            {t("common.done")}
           </button>
         </div>
       </div>

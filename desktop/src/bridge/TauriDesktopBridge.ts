@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "../i18n";
 import { DesktopBridgeError, describeError } from "./DesktopBridge";
 import type { DesktopBridge } from "./DesktopBridge";
 import type {
@@ -55,6 +56,8 @@ import type {
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  LocaleSettingsInput,
+  LocaleSettingsView,
   MemoryClearBehaviorHistoryInput,
   MemoryClearBehaviorHistoryResult,
   MemoryConfirmationInput,
@@ -136,8 +139,9 @@ export class TauriDesktopBridge implements DesktopBridge {
     bridgeName: "TauriDesktopBridge",
     storage: "local-core",
     persistence: true,
-    description:
-      "由进程内嵌入式 Rust 核心（inflow-core）直接读写本机数据目录；全部数据命令与后台 Worker 都在本机进程内执行，不启动 Python sidecar、不读取命名管道。",
+    get description() {
+      return t("mock.tauriBridgeDesc");
+    },
   };
 
   async agentAsk(input: AgentAskInput): Promise<AgentAskResult> {
@@ -690,6 +694,18 @@ export class TauriDesktopBridge implements DesktopBridge {
     });
   }
 
+  async getLocaleSettings(): Promise<LocaleSettingsView> {
+    return this.call<LocaleSettingsView>("get_locale_settings");
+  }
+
+  async updateLocaleSettings(
+    input: LocaleSettingsInput,
+  ): Promise<LocaleSettingsView> {
+    return this.call<LocaleSettingsView>("update_locale_settings", {
+      input,
+    });
+  }
+
   async getContextMenuSettings(): Promise<ContextMenuSettings> {
     return this.call<ContextMenuSettings>("get_context_menu_settings");
   }
@@ -862,14 +878,14 @@ function mapInvokeError(
     // 只有空 code 才回退 core_error；消息仍 trim 并给固定兜底。
     const code = error.code === "" ? "core_error" : error.code;
     return new DesktopBridgeError(
-      error.message.trim() || `桌面核心请求失败：${command}`,
+      error.message.trim() || t("error.coreRequestFailed", { command }),
       code,
       error.details,
     );
   }
 
   return new DesktopBridgeError(
-    describeError(error, `桌面核心请求失败：${command}`),
+    describeError(error, t("error.coreRequestFailed", { command })),
     "core_unavailable",
   );
 }

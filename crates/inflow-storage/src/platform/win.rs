@@ -24,6 +24,9 @@ use std::path::Path;
 use inflow_domain::{ErrorCode, IwError, Result};
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Globalization::{
+    GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
@@ -479,4 +482,56 @@ fn take_blob(output: &mut CRYPT_INTEGER_BLOB) -> Vec<u8> {
     output.pbData = std::ptr::null_mut();
     output.cbData = 0;
     bytes
+}
+
+/// Fixed `LOCALE_NAME_MAX_LENGTH` constant from `winnt.h`.
+const LOCALE_NAME_MAX_LEN: usize = 85;
+/// Hard ceiling on the `GetUserPreferredUILanguages` UTF-16 buffer (32 KiB).
+const MAX_UI_LANGUAGES_UTF16_LEN: usize = 16 * 1024;
+
+/// Query the current Windows user's ordered display languages.
+///
+/// Uses `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` so an English Windows
+/// install with a Chinese regional format still reports English first; falls
+/// back to `GetUserDefaultLocaleName` when the preferred list is unavailable.
+pub(crate) fn preferred_ui_languages() -> Vec<String> {
+    let mut num_languages: u32 = 0;
+    let mut buffer_len: u32 = 0;
+    // SAFETY: Passing `None` for the buffer queries the required UTF-16 length.
+    let sized = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num_languages, None, &mut buffer_len)
+    };
+    if sized.is_ok() && buffer_len > 0 {
+        let len = (buffer_len as usize).min(MAX_UI_LANGUAGES_UTF16_LEN);
+        let mut buffer = vec![0u16; len];
+        let mut actual_len = u32::try_from(len).unwrap_or(u32::MAX);
+        // SAFETY: `buffer` is valid and writable for `actual_len` UTF-16 units.
+        let filled = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut num_languages,
+                Some(PWSTR(buffer.as_mut_ptr())),
+                &mut actual_len,
+            )
+        };
+        if filled.is_ok() {
+            let parsed = super::parse_double_nul_utf16(&buffer);
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+
+    let mut fallback = [0u16; LOCALE_NAME_MAX_LEN];
+    // SAFETY: `fallback` has exact length `LOCALE_NAME_MAX_LENGTH`.
+    let written = unsafe { GetUserDefaultLocaleName(&mut fallback) };
+    if written > 1 {
+        let end = (written as usize).saturating_sub(1).min(fallback.len());
+        let name = String::from_utf16_lossy(&fallback[..end]);
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return vec![trimmed.to_owned()];
+        }
+    }
+    Vec::new()
 }

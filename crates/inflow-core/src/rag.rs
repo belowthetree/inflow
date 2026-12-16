@@ -54,7 +54,7 @@ use chrono::SecondsFormat;
 use inflow_agent::MemoryReadPort;
 use inflow_domain::limits;
 use inflow_domain::retrieval::SearchFilters;
-use inflow_domain::{redact_sensitive, ErrorCode, IwError, Result};
+use inflow_domain::{redact_sensitive, ErrorCode, IwError, Locale, Result};
 use inflow_rag::answer::AnswerService;
 use inflow_rag::builtin::catalog;
 use inflow_rag::chat::{build_chat_provider, discover_models, probe_chat};
@@ -249,6 +249,7 @@ impl IwCore {
             limit,
             mode,
             filters,
+            self.runtime_locale(),
         )?;
         self.record_ask_event(question, filters, None);
         Ok(payload)
@@ -1351,11 +1352,14 @@ pub(crate) fn ask_value(
     limit: u32,
     mode: AnswerMode,
     filters: &SearchFilters,
+    ui_locale: Locale,
 ) -> Result<Value> {
     let settings = load_rag_state(db)?;
+    let ai_output_language = crate::locale::load_ai_output_language(db)?;
     let searcher = hybrid_searcher(db, &settings)?;
     let provider = active_chat_provider(secrets, &settings)?;
-    let service = AnswerService::new(searcher, provider, settings);
+    let service = AnswerService::new(searcher, provider, settings)
+        .with_language(ai_output_language, ui_locale);
     let answer = service.ask(question, limit, mode, filters)?;
     Ok(rag_answer_value(&answer))
 }

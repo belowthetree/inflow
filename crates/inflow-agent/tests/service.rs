@@ -21,8 +21,10 @@ use inflow_agent::{
     AuditOutcome, InfoPort, MemoryReadPort, MemoryWritePort, ToolContext, ToolPhase,
 };
 use inflow_domain::models::JsonMap;
-use inflow_domain::{ErrorCode, IwError, Result};
-use inflow_rag::{AnswerMode, ChatProvider, ChatReply, SearchMode, ToolCall};
+use inflow_domain::{AiOutputLanguage, ErrorCode, IwError, Locale, Result};
+use inflow_rag::{
+    AnswerMode, ChatProvider, ChatReply, SearchMode, ToolCall, NO_ANSWER_TEXT, NO_ANSWER_TEXT_EN,
+};
 use inflow_storage::db::Db;
 use inflow_testkit::TempDataDir;
 use serde_json::{json, Value};
@@ -31,7 +33,6 @@ const ITEM_ID: &str = "123e4567-e89b-42d3-a456-426614174010";
 const ITEM_TITLE: &str = "Budget Plan";
 const QUESTION: &str = "What is the project budget?";
 const ANSWER: &str = "The project budget is 1000 dollars.";
-const NO_ANSWER_TEXT: &str = "信息库中没有找到足够证据回答这个问题。";
 
 // ----------------------------------------------------------------------
 // fakes
@@ -756,7 +757,7 @@ fn deterministic_plan_returns_no_answer_on_an_empty_library() {
 
     assert_eq!(payload["mode"], "deterministic");
     assert_eq!(payload["status"], "no_answer");
-    assert_eq!(payload["answer"], NO_ANSWER_TEXT);
+    assert_eq!(payload["answer"], NO_ANSWER_TEXT_EN);
     assert_eq!(payload["citations"], json!([]));
     assert_eq!(payload["steps"], 2);
     assert_eq!(trace_names(&payload["tool_trace"]), vec!["info_search"]);
@@ -766,7 +767,7 @@ fn deterministic_plan_returns_no_answer_on_an_empty_library() {
         vec![
             AgentEvent::tool(ToolPhase::Start, "info_search", None),
             AgentEvent::tool(ToolPhase::End, "info_search", Some(true)),
-            AgentEvent::text(NO_ANSWER_TEXT),
+            AgentEvent::text(NO_ANSWER_TEXT_EN),
         ]
     );
 
@@ -1611,4 +1612,106 @@ fn a_memory_write_port_registers_the_confirmed_write_tools_and_scope() {
     let read_only = service_with(&ports, None, false, false);
     assert!(read_only.registry().get("memory_upsert").is_none());
     assert!(!read_only.policy().allowed_scopes.contains("memory:write"));
+}
+
+#[test]
+fn ai_output_language_controls_deterministic_no_answer_and_llm_prompt_and_nudge() {
+    // 1. Deterministic no-answer follows explicit/ui/content language rules.
+    let ports = ports_fixture();
+    ports.info.set_search(search_result(Vec::new()));
+    let service = service_with(&ports, None, false, true);
+
+    let zh_forced = service
+        .run_with_options(
+            "What is the budget?",
+            "sess-lang-zh",
+            AgentServiceOptions {
+                mode: AgentMode::Deterministic,
+                ai_output_language: AiOutputLanguage::ZhCn,
+                ui_locale: Locale::En,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("zh forced run");
+    assert_eq!(zh_forced["answer"], NO_ANSWER_TEXT);
+
+    let en_forced = service
+        .run_with_options(
+            "项目预算是多少？",
+            "sess-lang-en",
+            AgentServiceOptions {
+                mode: AgentMode::Deterministic,
+                ai_output_language: AiOutputLanguage::En,
+                ui_locale: Locale::ZhCn,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("en forced run");
+    assert_eq!(en_forced["answer"], NO_ANSWER_TEXT_EN);
+
+    let follow_ui_zh = service
+        .run_with_options(
+            "What is the budget?",
+            "sess-lang-ui-zh",
+            AgentServiceOptions {
+                mode: AgentMode::Deterministic,
+                ai_output_language: AiOutputLanguage::FollowUi,
+                ui_locale: Locale::ZhCn,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("follow_ui zh run");
+    assert_eq!(follow_ui_zh["answer"], NO_ANSWER_TEXT);
+
+    let follow_content_zh = service
+        .run_with_options(
+            "项目预算是多少？",
+            "sess-lang-content-zh",
+            AgentServiceOptions {
+                mode: AgentMode::Deterministic,
+                ai_output_language: AiOutputLanguage::FollowContent,
+                ui_locale: Locale::En,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("follow_content zh run");
+    assert_eq!(follow_content_zh["answer"], NO_ANSWER_TEXT);
+
+    // 2. LLM prompt follows the configured language.
+    let ports = ports_fixture();
+    let provider = Arc::new(FakeChat::new(vec![
+        Ok(ChatReply {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: "c1".to_owned(),
+                name: "info_search".to_owned(),
+                arguments: serde_json::Map::from_iter([("query".to_owned(), json!("budget"))]),
+            }],
+        }),
+        Ok(ChatReply {
+            text: Some("Final answer".to_owned()),
+            tool_calls: Vec::new(),
+        }),
+    ]));
+    let llm_service = service_with(&ports, Some(provider.clone()), false, true);
+    let payload = llm_service
+        .run_with_options(
+            "项目预算是多少？",
+            "sess-llm-en",
+            AgentServiceOptions {
+                mode: AgentMode::Llm,
+                ai_output_language: AiOutputLanguage::En,
+                ui_locale: Locale::ZhCn,
+                ..AgentServiceOptions::default()
+            },
+        )
+        .expect("llm en run");
+    assert_eq!(payload["status"], "answered");
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 2);
+    let system_prompt = calls[0].messages[0]["content"].as_str().expect("system");
+    assert!(
+        system_prompt.contains("Always reply in English"),
+        "{system_prompt}"
+    );
 }

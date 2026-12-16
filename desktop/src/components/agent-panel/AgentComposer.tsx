@@ -1,4 +1,5 @@
 import type { FormEvent, KeyboardEvent, RefObject } from "react";
+import { useI18n } from "../../i18n";
 
 export interface AgentComposerProps {
   draft: string;
@@ -30,6 +31,7 @@ export function AgentComposer({
   onSubmit,
   onStop,
 }: AgentComposerProps) {
+  const { t } = useI18n();
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (
       event.key === "Enter" &&
@@ -49,14 +51,14 @@ export function AgentComposer({
   return (
     <form className="agent-composer" onSubmit={handleSubmit}>
       <label className="sr-only" htmlFor="agent-question">
-        向 Agent 提问
+        {t("agent.composer.label")}
       </label>
       <textarea
         ref={inputRef}
         id="agent-question"
         rows={3}
         value={draft}
-        placeholder="询问你的信息库…"
+        placeholder={t("agent.composer.placeholder")}
         onChange={(event) => onDraftChange(event.target.value)}
         onKeyDown={handleKeyDown}
       />
@@ -70,17 +72,17 @@ export function AgentComposer({
             disabled={pending}
             onChange={(event) => onAllowWritesChange(event.target.checked)}
           />
-          <span>允许本次写入</span>
+          <span>{t("agent.composer.allowWrites")}</span>
         </label>
-        <small>
-          允许后 Agent 可在本次对话中新增 / 修改条目与记忆条目，高风险操作仍需逐次确认
-        </small>
+        <small>{t("agent.composer.allowWritesHint")}</small>
       </div>
       <div className="agent-composer-footer">
         <span>
-          Enter 发送 · Shift + Enter 换行
+          {t("agent.composer.shortcutHint")}
           <small>
-            {isMock ? "内存演示 · 刷新后对话清空" : "本轮对话不保存聊天历史"}
+            {isMock
+              ? t("agent.composer.mockNotice")
+              : t("agent.composer.ephemeralNotice")}
           </small>
         </span>
         <div className="agent-composer-actions">
@@ -90,16 +92,16 @@ export function AgentComposer({
               className="ghost-button agent-stop-button"
               onClick={onStop}
             >
-              停止生成
+              {t("agent.composer.stop")}
             </button>
           ) : null}
           <button
             type="submit"
             className="primary-button agent-send-button"
-            aria-label="发送问题"
+            aria-label={t("agent.composer.sendAriaLabel")}
             disabled={pending || !draft.trim()}
           >
-            {pending ? "思考中…" : "发送"}
+            {pending ? t("agent.composer.thinking") : t("agent.composer.send")}
             {!pending ? <span aria-hidden="true">↑</span> : null}
           </button>
         </div>

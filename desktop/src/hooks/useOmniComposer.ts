@@ -8,6 +8,7 @@ import type {
   CaptureTextResult,
   LibraryItem,
 } from "../bridge/types";
+import { t } from "../i18n";
 import {
   buildCaptureErrorNotice,
   buildSecretCaptureNotice,
@@ -457,13 +458,13 @@ export function useOmniComposer({
       if (!description) {
         setCaptureStatus("error");
         setCaptureErrorSource("validation");
-        setCaptureError("请输入用于检索的描述。");
+        setCaptureError(t("hook.omni.descriptionRequired"));
         return false;
       }
       if (!secret.trim()) {
         setCaptureStatus("error");
         setCaptureErrorSource("validation");
-        setCaptureError("请输入密码。");
+        setCaptureError(t("hook.omni.secretRequired"));
         return false;
       }
       setCaptureStatus("saving");
@@ -497,7 +498,10 @@ export function useOmniComposer({
         }
         return true;
       } catch (err) {
-        const message = describeError(err, "密码收入失败，请稍后重试。");
+        const message = describeError(
+          err,
+          t("hook.omni.secretCaptureFailed"),
+        );
         setCaptureStatus("error");
         setCaptureErrorSource("submit");
         setCaptureError(message);
@@ -510,7 +514,7 @@ export function useOmniComposer({
     if (!text) {
       setCaptureStatus("error");
       setCaptureErrorSource("validation");
-      setCaptureError("请输入要保存的内容。");
+      setCaptureError(t("hook.omni.contentRequired"));
       return false;
     }
     setCaptureStatus("saving");
@@ -543,7 +547,7 @@ export function useOmniComposer({
       }
       return true;
     } catch (err) {
-      const message = describeError(err, "收入失败，请稍后重试。");
+      const message = describeError(err, t("capture.drop.failFallback"));
       setCaptureStatus("error");
       setCaptureErrorSource("submit");
       setCaptureError(message);

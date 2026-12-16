@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use inflow_domain::models::JsonMap;
-use inflow_domain::{IwError, Result};
+use inflow_domain::{AiOutputLanguage, IwError, Locale, Result};
 use inflow_jobs::models::Job;
 use inflow_rag::{ChatProvider, EmbeddingProvider};
 use inflow_storage::Db;
@@ -199,6 +199,8 @@ pub struct StageContext<'a> {
     /// skip instead of failing the pipeline.
     pub embedder: Option<Arc<dyn EmbeddingProvider>>,
     pub remote_provider: bool,
+    pub ai_output_language: AiOutputLanguage,
+    pub ui_locale: Locale,
     pub(crate) logs: Vec<PipelineLogDraft>,
 }
 
@@ -222,6 +224,8 @@ impl<'a> StageContext<'a> {
             provider,
             embedder: None,
             remote_provider,
+            ai_output_language: AiOutputLanguage::default(),
+            ui_locale: Locale::default(),
             logs: Vec::new(),
         }
     }

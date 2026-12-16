@@ -4,6 +4,7 @@ import type {
   KeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
+import { useI18n } from "../../i18n";
 import { OMNI_MODES } from "../../lib/omniModeSettings";
 import type { OmniManualMode } from "../../lib/omniModeSettings";
 
@@ -103,6 +104,7 @@ export function OmniModeSwitch({
   disabled = false,
   onChange,
 }: OmniModeSwitchProps) {
+  const { t } = useI18n();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
@@ -226,7 +228,7 @@ export function OmniModeSwitch({
       ref={trackRef}
       className={`omni-mode-switch${compact ? " is-compact" : ""}${isSecretVisual ? " is-secret-accent" : ""}${dragRatio !== null ? " is-dragging" : ""}`}
       role="radiogroup"
-      aria-label="输入台模式"
+      aria-label={t("search.omni.groupAria")}
       data-mode={mode}
       onPointerDown={handlePointerDown}
     >
@@ -247,7 +249,10 @@ export function OmniModeSwitch({
             role="radio"
             aria-checked={selected}
             aria-label={item.label}
-            title={`${item.label}：${item.hint}`}
+            title={t("search.omni.modeTitle", {
+              label: item.label,
+              hint: item.hint,
+            })}
             tabIndex={selected ? 0 : -1}
             disabled={disabled}
             className={`omni-mode-btn${selected ? " is-active" : ""}`}

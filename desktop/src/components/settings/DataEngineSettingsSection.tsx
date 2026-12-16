@@ -9,6 +9,8 @@ import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettin
 import type { ParsingSettingsState } from "../../hooks/useParsingSettings";
 import type { ProviderStorageState } from "../../hooks/useProviderStorageSettings";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import { EmbeddingSettingsSection } from "./EmbeddingSettingsSection";
 import { ParsingSettingsSection } from "./ParsingSettingsSection";
 import { StorageSettingsSection } from "./StorageSettingsSection";
@@ -47,10 +49,10 @@ interface DataEngineSettingsSectionProps {
   onClose: () => void;
 }
 
-const SUB_SECTIONS: { id: DataEngineSubSection; label: string }[] = [
-  { id: "storage", label: "数据存储" },
-  { id: "parsing", label: "解析引擎" },
-  { id: "embedding", label: "向量检索" },
+const SUB_SECTIONS: { id: DataEngineSubSection; labelKey: NoParamMessageKey }[] = [
+  { id: "storage", labelKey: "settings.dataEngine.sub.storage" },
+  { id: "parsing", labelKey: "settings.dataEngine.sub.parsing" },
+  { id: "embedding", labelKey: "settings.dataEngine.sub.embedding" },
 ];
 
 function scrollSectionIntoView(element: HTMLElement | null) {
@@ -82,6 +84,7 @@ export function DataEngineSettingsSection({
   onRefresh,
   onClose,
 }: DataEngineSettingsSectionProps) {
+  const { t } = useI18n();
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   const [parsingNotice, setParsingNotice] = useState<string | null>(null);
 
@@ -171,14 +174,15 @@ export function DataEngineSettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>数据与引擎</h3>
-          <p>
-            管理本地数据存储目录、内容解析引擎（OCR / ASR / 3D）与向量检索索引。
-          </p>
+          <h3>{t("settings.dataEngine.title")}</h3>
+          <p>{t("settings.dataEngine.subtitle")}</p>
         </div>
       </div>
 
-      <nav className="data-engine-jump-bar" aria-label="数据与引擎分区导航">
+      <nav
+        className="data-engine-jump-bar"
+        aria-label={t("settings.dataEngine.navAria")}
+      >
         {SUB_SECTIONS.map((item) => (
           <button
             key={item.id}
@@ -186,7 +190,7 @@ export function DataEngineSettingsSection({
             className="filter-pill"
             onClick={() => jumpTo(item.id)}
           >
-            {item.label}
+            {t(item.labelKey)}
           </button>
         ))}
       </nav>

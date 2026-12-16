@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "../../i18n";
 import type { SecretCandidate } from "../../lib/omniIntent";
 
 export interface SecretDetectConfirmProps {
@@ -18,6 +19,7 @@ export function SecretDetectConfirm({
   onConfirm,
   onReject,
 }: SecretDetectConfirmProps) {
+  const { t, tPlural } = useI18n();
   const [previewVisible, setPreviewVisible] = useState(false);
 
   // 候选凭据变化或组件卸载时立即重置明文预览态。
@@ -35,37 +37,52 @@ export function SecretDetectConfirm({
     <div
       className="omni-secret-confirm"
       role="region"
-      aria-label="密码识别确认"
+      aria-label={t("search.secretConfirm.aria")}
     >
       <div className="omni-secret-confirm-head">
-        <span className="omni-secret-badge">本地加密</span>
+        <span className="omni-secret-badge">{t("search.secret.badge")}</span>
         <strong className="omni-secret-confirm-title">
-          检测到疑似密码内容，是否按加密密码收入？
+          {t("search.secretConfirm.title")}
         </strong>
       </div>
 
       <div className="omni-secret-confirm-preview">
         <div className="omni-secret-preview-item">
-          <span className="omni-secret-preview-label">检索描述</span>
+          <span className="omni-secret-preview-label">
+            {t("search.secretConfirm.descLabel")}
+          </span>
           <span className="omni-secret-preview-value">
-            {candidate.candidateDescription || "暂未包含描述（确认后可补充）"}
+            {candidate.candidateDescription ||
+              t("search.secretConfirm.descEmpty")}
           </span>
         </div>
 
         <div className="omni-secret-preview-item">
-          <span className="omni-secret-preview-label">抽出凭据</span>
+          <span className="omni-secret-preview-label">
+            {t("search.secretConfirm.credentialLabel")}
+          </span>
           <span className="omni-secret-preview-secret">
             {previewVisible
               ? candidate.candidateSecret
-              : `${masked}（${secretLength} 位）`}
+              : tPlural("search.secretConfirm.maskedLength", secretLength, {
+                  masked,
+                })}
           </span>
           <button
             type="button"
             className="text-button omni-secret-peek-btn"
-            aria-label={previewVisible ? "隐藏候选密码" : "临时查看候选密码"}
+            aria-label={t(
+              previewVisible
+                ? "search.secretConfirm.hideAria"
+                : "search.secretConfirm.peekAria",
+            )}
             onClick={() => setPreviewVisible((prev) => !prev)}
           >
-            {previewVisible ? "隐藏" : "临时查看"}
+            {t(
+              previewVisible
+                ? "search.secretConfirm.hide"
+                : "search.secretConfirm.peek",
+            )}
           </button>
         </div>
       </div>
@@ -76,14 +93,14 @@ export function SecretDetectConfirm({
           className="ghost-button compact-btn"
           onClick={onReject}
         >
-          不是密码，继续其他判断
+          {t("search.secretConfirm.reject")}
         </button>
         <button
           type="button"
           className="primary-button compact-btn"
           onClick={onConfirm}
         >
-          确认为密码
+          {t("search.secretConfirm.confirm")}
         </button>
       </div>
     </div>

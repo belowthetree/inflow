@@ -1,5 +1,6 @@
 import type { MouseEvent } from "react";
 import type { ItemReanalyzeEntry } from "../hooks/useItemReanalyze";
+import { useI18n } from "../i18n";
 
 export function ReanalyzeIcon({
   spinning = false,
@@ -49,18 +50,22 @@ export function ReanalyzeButton({
   disabled = false,
   onClick,
 }: ReanalyzeButtonProps) {
+  const { t } = useI18n();
   const status = entry?.status;
   const pending = status === "pending";
   const done = status === "queued" || status === "active";
   const labelText = pending
-    ? "提交中…"
+    ? t("lib.reanalyze.submitting")
     : done
-      ? (entry?.message ?? "已加入分析")
-      : "重新分析";
+      ? (entry?.message ?? t("lib.reanalyze.queuedFallback"))
+      : t("lib.reanalyze.label");
   const titleAttr =
     status === "error"
-      ? `重新分析失败（${itemTitle}），点击重试：${entry?.message ?? ""}`
-      : `${labelText}：${itemTitle}`;
+      ? t("lib.reanalyze.errorTitle", {
+          title: itemTitle,
+          message: entry?.message ?? "",
+        })
+      : t("lib.reanalyze.title", { label: labelText, title: itemTitle });
 
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -78,7 +83,11 @@ export function ReanalyzeButton({
       ]
         .filter(Boolean)
         .join(" ")}
-      aria-label={variant === "icon" ? `重新分析：${itemTitle}` : undefined}
+      aria-label={
+        variant === "icon"
+          ? t("lib.reanalyze.aria", { title: itemTitle })
+          : undefined
+      }
       aria-busy={pending || undefined}
       title={titleAttr}
       disabled={disabled || pending}

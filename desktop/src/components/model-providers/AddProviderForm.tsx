@@ -1,5 +1,6 @@
 import type { ModelProviderKind } from "../../bridge/types";
 import { MODEL_PROVIDER_PRESETS } from "../../bridge/types";
+import { useI18n } from "../../i18n";
 import type {
   AddMode,
   CustomProviderForm,
@@ -35,20 +36,27 @@ export function AddProviderForm({
   onAddPreset,
   onAddCustom,
 }: AddProviderFormProps) {
+  const { t } = useI18n();
   return (
     <div className="model-add">
       <div className="model-add-head">
         <div>
-          <h4>添加提供商</h4>
-          <p>选择内置预设，或添加自定义 OpenAI 兼容 / Ollama 端点。</p>
+          <h4>{t("settings.models.add.title")}</h4>
+          <p>{t("settings.models.add.subtitle")}</p>
         </div>
         <button type="button" className="text-button" onClick={onToggleOpen}>
-          {open ? "收起" : "添加"}
+          {open
+            ? t("settings.models.action.collapse")
+            : t("settings.models.add.open")}
         </button>
       </div>
       {open ? (
         <div className="model-add-body">
-          <div className="model-add-modes" role="tablist" aria-label="添加方式">
+          <div
+            className="model-add-modes"
+            role="tablist"
+            aria-label={t("settings.models.add.modesAria")}
+          >
             <button
               type="button"
               role="tab"
@@ -56,7 +64,7 @@ export function AddProviderForm({
               className={`model-add-mode${mode === "preset" ? " is-active" : ""}`}
               onClick={() => onChangeMode("preset")}
             >
-              从预设添加
+              {t("settings.models.add.modePreset")}
             </button>
             <button
               type="button"
@@ -65,7 +73,7 @@ export function AddProviderForm({
               className={`model-add-mode${mode === "custom" ? " is-active" : ""}`}
               onClick={() => onChangeMode("custom")}
             >
-              自定义
+              {t("settings.models.add.modeCustom")}
             </button>
           </div>
 
@@ -83,10 +91,12 @@ export function AddProviderForm({
                   >
                     <span className="model-preset-head">
                       <strong>{preset.label}</strong>
-                      {added ? <small>已添加</small> : null}
+                      {added ? <small>{t("settings.models.added")}</small> : null}
                     </span>
                     <span>{preset.description}</span>
-                    <code>{preset.baseUrl || "需要填写 Base URL"}</code>
+                    <code>
+                      {preset.baseUrl || t("settings.models.add.baseUrlRequired")}
+                    </code>
                   </button>
                 );
               })}
@@ -94,10 +104,10 @@ export function AddProviderForm({
           ) : (
             <div className="model-add-form">
               <label className="settings-field">
-                <span>显示名称</span>
+                <span>{t("settings.models.field.label")}</span>
                 <input
-                  aria-label="自定义显示名称"
-                  placeholder="例如：本地网关"
+                  aria-label={t("settings.models.add.customLabelAria")}
+                  placeholder={t("settings.models.add.customLabelPlaceholder")}
                   value={form.label}
                   onChange={(event) =>
                     onChangeForm({ ...form, label: event.target.value })
@@ -105,9 +115,9 @@ export function AddProviderForm({
                 />
               </label>
               <label className="settings-field">
-                <span>类型</span>
+                <span>{t("settings.models.field.kind")}</span>
                 <select
-                  aria-label="自定义提供商类型"
+                  aria-label={t("settings.models.add.customKindAria")}
                   value={form.kind}
                   onChange={(event) => {
                     // select 的 value 是字符串，这里按生成的联合类型收窄。
@@ -123,15 +133,17 @@ export function AddProviderForm({
                     });
                   }}
                 >
-                  <option value="openai_compatible">OpenAI 兼容</option>
-                  <option value="ollama">Ollama</option>
+                  <option value="openai_compatible">
+                    {t("provider.kind.openai_compatible")}
+                  </option>
+                  <option value="ollama">{t("provider.kind.ollama")}</option>
                 </select>
               </label>
               <label className="settings-field">
-                <span>模型</span>
+                <span>{t("settings.models.field.model")}</span>
                 <input
-                  aria-label="自定义模型"
-                  placeholder="模型 ID"
+                  aria-label={t("settings.models.add.customModelAria")}
+                  placeholder={t("settings.models.field.modelPlaceholder")}
                   value={form.model}
                   onChange={(event) =>
                     onChangeForm({ ...form, model: event.target.value })
@@ -141,7 +153,7 @@ export function AddProviderForm({
               <label className="settings-field">
                 <span>Base URL</span>
                 <input
-                  aria-label="自定义 Base URL"
+                  aria-label={t("settings.models.add.customBaseUrlAria")}
                   placeholder="https://example.com/v1"
                   value={form.baseUrl}
                   onChange={(event) =>
@@ -150,9 +162,9 @@ export function AddProviderForm({
                 />
               </label>
               <label className="settings-field">
-                <span>API Key 环境变量</span>
+                <span>{t("settings.models.field.apiKeyEnv")}</span>
                 <input
-                  aria-label="自定义 API Key 环境变量"
+                  aria-label={t("settings.models.add.customApiKeyEnvAria")}
                   value={form.apiKeyEnv}
                   onChange={(event) =>
                     onChangeForm({ ...form, apiKeyEnv: event.target.value })
@@ -164,7 +176,7 @@ export function AddProviderForm({
                 className="primary-button primary-button-small model-add-submit"
                 onClick={onAddCustom}
               >
-                添加自定义提供商
+                {t("settings.models.add.submitCustom")}
               </button>
             </div>
           )}

@@ -5,6 +5,7 @@ import type {
   RecordSearchHistoryInput,
   SearchHistoryEntry,
 } from "../bridge/types";
+import { t } from "../i18n";
 
 export interface SearchHistoryController {
   entries: SearchHistoryEntry[];
@@ -62,7 +63,7 @@ export function useSearchHistory(
         setTotal(page.total);
       } catch (err) {
         if (requestId === requestRef.current) {
-          setError(describeError(err, "无法加载搜索历史。"));
+          setError(describeError(err, t("hook.searchHistory.loadFailed")));
         }
       } finally {
         if (requestId === requestRef.current) {
@@ -112,7 +113,7 @@ export function useSearchHistory(
         await bridge.pinSearchHistory({ id: entry.id, pinned: !entry.pinned });
         await refresh();
       } catch (err) {
-        setError(describeError(err, "更新置顶状态失败。"));
+        setError(describeError(err, t("hook.searchHistory.pinFailed")));
       } finally {
         setBusyId((current) => (current === entry.id ? null : current));
       }
@@ -129,7 +130,7 @@ export function useSearchHistory(
         await refresh();
         return true;
       } catch (err) {
-        setError(describeError(err, "删除搜索历史失败。"));
+        setError(describeError(err, t("hook.searchHistory.deleteFailed")));
         return false;
       } finally {
         setBusyId((current) => (current === id ? null : current));
@@ -147,7 +148,7 @@ export function useSearchHistory(
         await refresh();
         return true;
       } catch (err) {
-        setError(describeError(err, "清空搜索历史失败。"));
+        setError(describeError(err, t("hook.searchHistory.clearFailed")));
         return false;
       } finally {
         setClearing(false);

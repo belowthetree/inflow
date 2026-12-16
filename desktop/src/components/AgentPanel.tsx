@@ -3,6 +3,7 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { useAgentHistory } from "../hooks/useAgentHistory";
 import type { AgentHistoryController } from "../hooks/useAgentHistory";
 import { useAgentStream } from "../hooks/useAgentStream";
+import { useI18n } from "../i18n";
 import { historyMessage } from "../lib/agentText";
 import { AgentComposer } from "./agent-panel/AgentComposer";
 import { AgentHistoryPanel } from "./agent-panel/AgentHistoryPanel";
@@ -31,6 +32,7 @@ export function AgentPanel({
   modeLabel,
   onOpenCitation,
 }: AgentPanelProps) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<HTMLDivElement | null>(null);
@@ -113,27 +115,27 @@ export function AgentPanel({
   };
 
   return (
-    <section className="agent-panel" aria-label="Agent 对话工作区">
+    <section className="agent-panel" aria-label={t("agent.panel.ariaLabel")}>
       <header className="agent-header">
         <div>
           <div className="agent-title-row">
-            <h1>Agent 对话</h1>
+            <h1>{t("agent.panel.title")}</h1>
             <span className={`mode-pill${isMock ? " mode-pill-dev" : ""}`}>
               {modeLabel}
             </span>
           </div>
-          <p>基于你的本地信息库检索、综合并标注来源。</p>
+          <p>{t("agent.panel.subtitle")}</p>
         </div>
         <div className="agent-header-actions" ref={historyRef}>
           <button
             type="button"
             className="ghost-button agent-history-button"
-            aria-label="查看历史会话"
+            aria-label={t("agent.panel.historyAriaLabel")}
             aria-expanded={historyOpen}
             aria-controls="agent-history-panel"
             onClick={toggleHistory}
           >
-            历史会话
+            {t("agent.panel.history")}
           </button>
           <button
             type="button"
@@ -141,7 +143,7 @@ export function AgentPanel({
             onClick={startNewConversation}
           >
             <span aria-hidden="true">＋</span>
-            新对话
+            {t("agent.panel.newChat")}
           </button>
           {historyOpen ? (
             <AgentHistoryPanel

@@ -6,6 +6,7 @@ import {
   ITEM_TYPE_LABELS,
 } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
+import { useI18n } from "../i18n";
 import { formatAssetSize } from "../lib/assetUrl";
 import { formatShortDate, makeSnippet } from "../lib/format";
 import { safeHostname, safeHttpUrl } from "../lib/textLinks";
@@ -68,6 +69,7 @@ export function ItemList({
   emptyTitle,
   emptyDescription,
 }: ItemListProps) {
+  const { t, tPlural } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   // 同一时刻最多一张卡片处于确认态；pending 期间不允许再发起删除。
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -100,7 +102,7 @@ export function ItemList({
     } catch (error) {
       setDeleteError({
         id,
-        message: describeError(error, "删除失败，请稍后重试。"),
+        message: describeError(error, t("lib.item.deleteError")),
       });
     } finally {
       setDeletingId(null);
@@ -111,7 +113,7 @@ export function ItemList({
     return (
       <div className="list-state">
         <ErrorNotice
-          message={listError ?? "无法读取信息库，请稍后重试。"}
+          message={listError ?? t("lib.item.loadError")}
           onRetry={onRetry}
         />
       </div>
@@ -125,17 +127,14 @@ export function ItemList({
   if (items.length === 0) {
     return query ? (
       <EmptyState
-        title="没有匹配的条目"
-        description={`没有找到包含“${query}”的信息，换个关键词试试。`}
-        action={{ label: "清除搜索", onClick: onClearSearch }}
+        title={t("lib.item.noMatchTitle")}
+        description={t("lib.item.noMatchDesc", { query })}
+        action={{ label: t("lib.search.clear"), onClick: onClearSearch }}
       />
     ) : (
       <EmptyState
-        title={emptyTitle ?? "信息库还是空的"}
-        description={
-          emptyDescription ??
-          "在上方收入第一条文字，开始建立你的信息库。"
-        }
+        title={emptyTitle ?? t("lib.item.emptyTitle")}
+        description={emptyDescription ?? t("lib.item.emptyDesc")}
       />
     );
   }
@@ -144,11 +143,11 @@ export function ItemList({
     <div className="item-list-region">
       {listState === "loading" ? (
         <p className="list-progress" role="status">
-          正在搜索…
+          {t("lib.item.searching")}
         </p>
       ) : null}
 
-      <ul className="item-list" aria-label="条目列表">
+      <ul className="item-list" aria-label={t("lib.item.listAria")}>
         {items.map((item) => {
           const selected = item.id === selectedId;
           const confirming = confirmingId === item.id;
@@ -193,7 +192,10 @@ export function ItemList({
                 className="item-card-open"
                 onClick={() => onSelect(item.id)}
                 aria-pressed={selected}
-                aria-label={`${ITEM_TYPE_LABELS[item.primaryType]}：${item.title}`}
+                aria-label={t("lib.item.openAria", {
+                  type: ITEM_TYPE_LABELS[item.primaryType],
+                  title: item.title,
+                })}
               >
                 <span className="item-card-top">
                   <span className={`type-badge type-${item.primaryType}`}>
@@ -204,8 +206,8 @@ export function ItemList({
                       <span
                         className="item-card-secret"
                         role="img"
-                        aria-label="含密码"
-                        title="含密码"
+                        aria-label={t("lib.item.hasSecret")}
+                        title={t("lib.item.hasSecret")}
                       >
                         <svg
                           viewBox="0 0 16 16"
@@ -239,9 +241,10 @@ export function ItemList({
                     {folderSummary ? (
                       <span className="item-card-folder-scale">
                         {folderKindLabel ? `${folderKindLabel} · ` : ""}
-                        {folderSummary.totalFiles} 文件 ·{" "}
-                        {folderSummary.totalDirs} 目录 ·{" "}
-                        {formatAssetSize(folderSummary.totalBytes)}
+                        {tPlural("lib.item.fileCount", folderSummary.totalFiles)}{" "}
+                        ·{" "}
+                        {tPlural("lib.item.dirCount", folderSummary.totalDirs)}{" "}
+                        · {formatAssetSize(folderSummary.totalBytes)}
                       </span>
                     ) : (
                       <span className="item-card-folder-analyzing">
@@ -249,7 +252,7 @@ export function ItemList({
                           className="folder-status-dot is-analyzing"
                           aria-hidden="true"
                         />
-                        目录分析中…
+                        {t("lib.item.folderAnalyzing")}
                       </span>
                     )}
                     {folderPathTail ? (
@@ -305,10 +308,12 @@ export function ItemList({
                     <button
                       type="button"
                       className="item-card-jump"
-                      aria-label={`打开网页：${item.title}`}
+                      aria-label={t("lib.item.openWebpageAria", {
+                        title: item.title,
+                      })}
                       onClick={() => onOpenUrl(item.id, webpageUrl)}
                     >
-                      打开网页 ↗
+                      {t("lib.item.openWebpage")}
                     </button>
                   ) : (
                     <a
@@ -316,9 +321,11 @@ export function ItemList({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="item-card-jump"
-                      aria-label={`打开网页：${item.title}`}
+                      aria-label={t("lib.item.openWebpageAria", {
+                        title: item.title,
+                      })}
                     >
-                      打开网页 ↗
+                      {t("lib.item.openWebpage")}
                     </a>
                   )}
                 </div>
@@ -338,10 +345,10 @@ export function ItemList({
               <button
                 type="button"
                 className="item-delete-trigger"
-                aria-label={`删除条目：${item.title}`}
+                aria-label={t("lib.item.deleteAria", { title: item.title })}
                 aria-expanded={confirming}
                 aria-controls={confirming ? confirmId : undefined}
-                title="删除条目"
+                title={t("lib.item.deleteTitle")}
                 disabled={deletingId !== null}
                 onClick={() => toggleConfirm(item.id)}
               >
@@ -364,7 +371,9 @@ export function ItemList({
 
               {confirming ? (
                 <div className="item-delete-confirm" id={confirmId}>
-                  <p className="item-delete-question">确认删除该条目？</p>
+                  <p className="item-delete-question">
+                    {t("lib.item.deleteQuestion")}
+                  </p>
                   <div className="item-delete-actions">
                     <button
                       type="button"
@@ -372,16 +381,20 @@ export function ItemList({
                       disabled={pending}
                       onClick={() => cancelConfirm(item.id)}
                     >
-                      取消
+                      {t("lib.cancel")}
                     </button>
                     <button
                       type="button"
                       className="text-button is-danger"
-                      aria-label={`确认删除：${item.title}`}
+                      aria-label={t("lib.item.confirmDeleteAria", {
+                        title: item.title,
+                      })}
                       disabled={pending}
                       onClick={() => void confirmDelete(item.id)}
                     >
-                      {pending ? "删除中…" : "确认删除"}
+                      {t(
+                        pending ? "lib.delete.deleting" : "lib.delete.confirm",
+                      )}
                     </button>
                   </div>
                   {errorMessage ? (
@@ -400,10 +413,15 @@ export function ItemList({
 }
 
 function ListSkeleton({ searching }: { searching: boolean }) {
+  const { t } = useI18n();
   return (
     <div className="list-skeleton" role="status" aria-live="polite">
       <span className="sr-only">
-        {searching ? "正在搜索信息…" : "正在读取信息库…"}
+        {t(
+          searching
+            ? "lib.item.skeletonSearching"
+            : "lib.item.skeletonLoading",
+        )}
       </span>
       {[0, 1, 2].map((index) => (
         <div className="skeleton-card" key={index} aria-hidden="true">

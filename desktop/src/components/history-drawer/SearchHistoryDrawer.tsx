@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import type { DesktopBridgeInfo, SearchHistoryEntry } from "../../bridge/types";
 import type { SearchHistoryController } from "../../hooks/useSearchHistory";
+import { useI18n } from "../../i18n";
+import type { I18nHookValue } from "../../i18n";
 import { formatSessionTime } from "../../lib/agentText";
 import { sidebarToggleShortcutLabel } from "../../lib/platform";
 import { BrandMark } from "../BrandMark";
@@ -33,7 +35,10 @@ interface HistoryGroup {
   entries: SearchHistoryEntry[];
 }
 
-function groupHistoryEntries(entries: SearchHistoryEntry[]): HistoryGroup[] {
+function groupHistoryEntries(
+  entries: SearchHistoryEntry[],
+  t: I18nHookValue["t"],
+): HistoryGroup[] {
   const pinned: SearchHistoryEntry[] = [];
   const today: SearchHistoryEntry[] = [];
   const yesterday: SearchHistoryEntry[] = [];
@@ -68,11 +73,11 @@ function groupHistoryEntries(entries: SearchHistoryEntry[]): HistoryGroup[] {
   }
 
   return [
-    { key: "pinned", label: "置顶", entries: pinned },
-    { key: "today", label: "今天", entries: today },
-    { key: "yesterday", label: "昨天", entries: yesterday },
-    { key: "week", label: "最近 7 天", entries: week },
-    { key: "earlier", label: "更早", entries: earlier },
+    { key: "pinned", label: t("history.group.pinned"), entries: pinned },
+    { key: "today", label: t("history.group.today"), entries: today },
+    { key: "yesterday", label: t("history.group.yesterday"), entries: yesterday },
+    { key: "week", label: t("history.group.week"), entries: week },
+    { key: "earlier", label: t("history.group.earlier"), entries: earlier },
   ].filter((group) => group.entries.length > 0);
 }
 
@@ -101,13 +106,14 @@ export function SearchHistoryDrawer({
   info,
   modeLabel,
 }: SearchHistoryDrawerProps) {
+  const { t, tPlural, locale } = useI18n();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearIncludePinned, setClearIncludePinned] = useState(false);
 
   const groups = useMemo(
-    () => groupHistoryEntries(history.entries),
-    [history.entries],
+    () => groupHistoryEntries(history.entries, t),
+    [history.entries, locale, t],
   );
   const isMock = info.runtime === "mock";
 
@@ -123,7 +129,7 @@ export function SearchHistoryDrawer({
     <>
       <aside
         className={`history-drawer${open ? " is-open" : " is-collapsed"}`}
-        aria-label="搜索历史侧栏"
+        aria-label={t("history.drawerLabel")}
       >
         <div className="history-drawer-top">
           <div className="history-brand-row">
@@ -131,15 +137,17 @@ export function SearchHistoryDrawer({
               type="button"
               className="brand brand-home-btn"
               onClick={onNewSearch}
-              title="返回搜索主页"
+              title={t("history.brand.homeTitle")}
             >
               <span className="brand-mark" aria-hidden="true">
                 <BrandMark size={34} />
               </span>
               {open ? (
                 <span className="brand-copy">
-                  <span className="brand-title">信息流</span>
-                  <span className="brand-subtitle">本地优先 · 搜索工作台</span>
+                  <span className="brand-title">{t("brand.name")}</span>
+                  <span className="brand-subtitle">
+                    {t("history.brand.subtitle")}
+                  </span>
                 </span>
               ) : null}
             </button>
@@ -147,12 +155,20 @@ export function SearchHistoryDrawer({
             <button
               type="button"
               className="drawer-icon-btn"
-              aria-label={open ? "收起搜索历史侧栏" : "展开搜索历史侧栏"}
+              aria-label={
+                open
+                  ? t("history.toggle.collapseLabel")
+                  : t("history.toggle.expandLabel")
+              }
               aria-expanded={open}
               title={
                 open
-                  ? `收起侧栏 (${sidebarToggleShortcutLabel()})`
-                  : `展开侧栏 (${sidebarToggleShortcutLabel()})`
+                  ? t("history.toggle.collapseTitle", {
+                      shortcut: sidebarToggleShortcutLabel(),
+                    })
+                  : t("history.toggle.expandTitle", {
+                      shortcut: sidebarToggleShortcutLabel(),
+                    })
               }
               onClick={onToggleOpen}
             >
@@ -181,10 +197,15 @@ export function SearchHistoryDrawer({
               onClick={onOpenUpdate}
             >
               <span>
-                发现新版本 v{updateAvailableVersion}
-                {updateIsPrerelease ? "（预发布）" : ""}
+                {updateIsPrerelease
+                  ? t("history.update.availablePrerelease", {
+                      version: updateAvailableVersion,
+                    })
+                  : t("history.update.available", {
+                      version: updateAvailableVersion,
+                    })}
               </span>
-              <span>查看</span>
+              <span>{t("shell.view")}</span>
             </button>
           ) : null}
 
@@ -196,18 +217,18 @@ export function SearchHistoryDrawer({
                 onClick={onNewSearch}
               >
                 <span aria-hidden="true">＋</span>
-                <span>新搜索</span>
+                <span>{t("history.newSearch")}</span>
               </button>
 
               <div className="history-filter-wrap">
                 <label className="sr-only" htmlFor="history-filter-input">
-                  筛选搜索历史
+                  {t("history.filter.label")}
                 </label>
                 <input
                   id="history-filter-input"
                   type="search"
                   className="history-filter-input"
-                  placeholder="筛选历史记录…"
+                  placeholder={t("history.filter.placeholder")}
                   value={history.filter}
                   onChange={(event) => history.setFilter(event.target.value)}
                 />
@@ -215,10 +236,10 @@ export function SearchHistoryDrawer({
                   <button
                     type="button"
                     className="history-clear-trigger"
-                    title="清空搜索历史"
+                    title={t("history.clear.title")}
                     onClick={() => setClearModalOpen(true)}
                   >
-                    清空
+                    {t("history.clear.button")}
                   </button>
                 ) : null}
               </div>
@@ -227,8 +248,8 @@ export function SearchHistoryDrawer({
             <button
               type="button"
               className="rail-icon-action"
-              aria-label="新搜索"
-              title="新搜索"
+              aria-label={t("history.newSearch")}
+              title={t("history.newSearch")}
               onClick={onNewSearch}
             >
               ＋
@@ -237,7 +258,7 @@ export function SearchHistoryDrawer({
         </div>
 
         {open ? (
-          <div className="history-list-scroll" aria-label="搜索历史列表">
+          <div className="history-list-scroll" aria-label={t("history.listLabel")}>
             {history.error ? (
               <div className="history-error" role="alert">
                 <span>{history.error}</span>
@@ -246,26 +267,28 @@ export function SearchHistoryDrawer({
                   className="ghost-button compact-btn"
                   onClick={() => void history.refresh()}
                 >
-                  重试
+                  {t("shell.retry")}
                 </button>
               </div>
             ) : null}
 
             {history.loading && history.entries.length === 0 ? (
               <p className="history-empty-note" role="status">
-                读取搜索历史…
+                {t("history.loading")}
               </p>
             ) : null}
 
             {!history.loading && history.entries.length === 0 ? (
               <div className="history-empty-state">
                 <strong>
-                  {history.filter.trim() ? "没有匹配的历史" : "还没有搜索记录"}
+                  {history.filter.trim()
+                    ? t("history.empty.noMatchTitle")
+                    : t("history.empty.title")}
                 </strong>
                 <p>
                   {history.filter.trim()
-                    ? "换个关键词试试，或清空筛选条件。"
-                    : "输入关键词点击结果，或按 Enter 提问 Agent 后会自动记录在这里。"}
+                    ? t("history.empty.noMatchHint")
+                    : t("history.empty.hint")}
                 </p>
               </div>
             ) : null}
@@ -297,7 +320,9 @@ export function SearchHistoryDrawer({
                             <span
                               className={`history-kind-badge is-${entry.kind}`}
                             >
-                              {entry.kind === "agent" ? "✦ AI 推荐" : "本地检索"}
+                              {entry.kind === "agent"
+                                ? t("history.kind.agent")
+                                : t("history.kind.local")}
                             </span>
                             <span className="history-item-time">
                               {formatSessionTime(entry.updatedAt)}
@@ -308,8 +333,8 @@ export function SearchHistoryDrawer({
                           </span>
                           <span className="history-item-meta">
                             {entry.resultCount > 0
-                              ? `${entry.resultCount} 条关联`
-                              : "快速检索"}
+                              ? tPlural("history.meta.related", entry.resultCount)
+                              : t("history.meta.quickSearch")}
                             {entry.filters.category
                               ? ` · ${entry.filters.category}`
                               : ""}
@@ -323,7 +348,9 @@ export function SearchHistoryDrawer({
                                 type="button"
                                 className="history-mini-btn is-danger"
                                 disabled={isBusy}
-                                aria-label={`确认删除「${entry.query}」`}
+                                aria-label={t("history.item.confirmDeleteLabel", {
+                                  query: entry.query,
+                                })}
                                 onClick={async () => {
                                   const ok = await history.remove(entry.id);
                                   if (ok) {
@@ -331,7 +358,7 @@ export function SearchHistoryDrawer({
                                   }
                                 }}
                               >
-                                确认
+                                {t("shell.confirm")}
                               </button>
                               <button
                                 type="button"
@@ -339,7 +366,7 @@ export function SearchHistoryDrawer({
                                 disabled={isBusy}
                                 onClick={() => setConfirmDeleteId(null)}
                               >
-                                取消
+                                {t("shell.cancel")}
                               </button>
                             </>
                           ) : (
@@ -350,10 +377,18 @@ export function SearchHistoryDrawer({
                                 disabled={isBusy}
                                 aria-label={
                                   entry.pinned
-                                    ? `取消置顶「${entry.query}」`
-                                    : `置顶「${entry.query}」`
+                                    ? t("history.item.unpinLabel", {
+                                        query: entry.query,
+                                      })
+                                    : t("history.item.pinLabel", {
+                                        query: entry.query,
+                                      })
                                 }
-                                title={entry.pinned ? "取消置顶" : "置顶"}
+                                title={
+                                  entry.pinned
+                                    ? t("history.item.unpin")
+                                    : t("history.item.pin")
+                                }
                                 onClick={() => void history.togglePin(entry)}
                               >
                                 {entry.pinned ? "★" : "☆"}
@@ -362,8 +397,10 @@ export function SearchHistoryDrawer({
                                 type="button"
                                 className="history-mini-btn"
                                 disabled={isBusy}
-                                aria-label={`删除历史「${entry.query}」`}
-                                title="删除"
+                                aria-label={t("history.item.deleteLabel", {
+                                  query: entry.query,
+                                })}
+                                title={t("history.item.delete")}
                                 onClick={() => setConfirmDeleteId(entry.id)}
                               >
                                 ×
@@ -386,10 +423,10 @@ export function SearchHistoryDrawer({
           <button
             type="button"
             className="sidebar-action"
-            aria-label="任务中心"
+            aria-label={t("shell.nav.tasks")}
             aria-haspopup="dialog"
             aria-expanded={taskOpen}
-            title="查看后台解析任务"
+            title={t("shell.nav.tasksTitle")}
             onClick={onOpenTasks}
           >
             <svg
@@ -408,12 +445,12 @@ export function SearchHistoryDrawer({
               <path d="m4 6 1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
             </svg>
             {open ? (
-              <span className="sidebar-action-label">任务中心</span>
+              <span className="sidebar-action-label">{t("shell.nav.tasks")}</span>
             ) : null}
             {runningTaskCount > 0 ? (
               <span
                 className="task-badge"
-                aria-label={`${runningTaskCount} 个正在进行的任务`}
+                aria-label={tPlural("shell.nav.runningTasks", runningTaskCount)}
               >
                 {runningTaskCount}
               </span>
@@ -423,13 +460,15 @@ export function SearchHistoryDrawer({
           <button
             type="button"
             className={`sidebar-action${!open && updateAvailableVersion ? " sidebar-action-has-dot" : ""}`}
-            aria-label="设置"
+            aria-label={t("shell.nav.settings")}
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
             title={
               updateAvailableVersion
-                ? `发现新版本 v${updateAvailableVersion}，点击查看更新与设置`
-                : "模型与联网、数据与引擎、任务流水线、常规与记忆设置"
+                ? t("shell.nav.settingsUpdateTitle", {
+                    version: updateAvailableVersion,
+                  })
+                : t("shell.nav.settingsTitle")
             }
             onClick={onOpenSettings}
           >
@@ -448,7 +487,11 @@ export function SearchHistoryDrawer({
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
               <circle cx="12" cy="12" r="3" />
             </svg>
-            {open ? <span className="sidebar-action-label">设置</span> : null}
+            {open ? (
+              <span className="sidebar-action-label">
+                {t("shell.nav.settings")}
+              </span>
+            ) : null}
             {!open && updateAvailableVersion ? (
               <span
                 className="sidebar-update-dot"
@@ -462,10 +505,10 @@ export function SearchHistoryDrawer({
             <button
               type="button"
               className="sidebar-action"
-              aria-label="使用说明"
+              aria-label={t("shell.nav.guide")}
               aria-haspopup="dialog"
               aria-expanded={guideOpen}
-              title="查看使用说明与快捷操作"
+              title={t("shell.nav.guideTitle")}
               onClick={onOpenGuide}
             >
               <svg
@@ -485,7 +528,9 @@ export function SearchHistoryDrawer({
                 <circle cx="12" cy="17.1" r="0.6" fill="currentColor" />
               </svg>
               {open ? (
-                <span className="sidebar-action-label">使用说明</span>
+                <span className="sidebar-action-label">
+                  {t("shell.nav.guide")}
+                </span>
               ) : null}
             </button>
           ) : null}
@@ -498,10 +543,15 @@ export function SearchHistoryDrawer({
               onClick={onOpenUpdate}
             >
               <span>
-                发现新版本 v{updateAvailableVersion}
-                {updateIsPrerelease ? "（预发布）" : ""}
+                {updateIsPrerelease
+                  ? t("history.update.availablePrerelease", {
+                      version: updateAvailableVersion,
+                    })
+                  : t("history.update.available", {
+                      version: updateAvailableVersion,
+                    })}
               </span>
-              <span>查看</span>
+              <span>{t("shell.view")}</span>
             </button>
           ) : null}
 
@@ -514,7 +564,7 @@ export function SearchHistoryDrawer({
               <span className="runtime-copy">
                 <strong>{modeLabel}</strong>
                 <small>
-                  {isMock ? "内存预览 · 不持久化" : info.bridgeName}
+                  {isMock ? t("shell.runtime.mockSubtitle") : info.bridgeName}
                 </small>
               </span>
             </div>
@@ -535,10 +585,8 @@ export function SearchHistoryDrawer({
             aria-labelledby="clear-history-title"
             onClick={(event) => event.stopPropagation()}
           >
-            <h3 id="clear-history-title">清空搜索历史？</h3>
-            <p>
-              此操作会移除历史列表及其独占的问答会话；您的本地条目库与持久记忆不会受到任何影响。
-            </p>
+            <h3 id="clear-history-title">{t("history.clearDialog.title")}</h3>
+            <p>{t("history.clearDialog.body")}</p>
             <label className="history-clear-checkbox">
               <input
                 type="checkbox"
@@ -547,7 +595,7 @@ export function SearchHistoryDrawer({
                   setClearIncludePinned(event.target.checked)
                 }
               />
-              <span>同时清空已置顶的历史记录</span>
+              <span>{t("history.clearDialog.includePinned")}</span>
             </label>
             <div className="history-clear-actions">
               <button
@@ -556,7 +604,7 @@ export function SearchHistoryDrawer({
                 disabled={history.clearing}
                 onClick={() => setClearModalOpen(false)}
               >
-                取消
+                {t("shell.cancel")}
               </button>
               <button
                 type="button"
@@ -564,7 +612,9 @@ export function SearchHistoryDrawer({
                 disabled={history.clearing}
                 onClick={() => void handleConfirmClear()}
               >
-                {history.clearing ? "清空中…" : "确认清空"}
+                {history.clearing
+                  ? t("history.clearDialog.clearing")
+                  : t("history.clearDialog.confirm")}
               </button>
             </div>
           </div>

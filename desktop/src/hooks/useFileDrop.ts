@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import { describeError } from "../bridge/DesktopBridge";
 import type { LibraryItem } from "../bridge/types";
+import { t } from "../i18n";
 import {
   buildCaptureErrorNotice,
   buildFileDropNotice,
@@ -61,12 +62,12 @@ export function useFileDrop(
         return;
       }
       busyRef.current = true;
-      setMessage("正在收入文件或文件夹…");
+      setMessage(t("hook.fileDrop.capturing"));
       setError(null);
       onNotifyRef.current?.({
         tone: "info",
-        title: "正在添加",
-        message: "正在收入文件或文件夹…",
+        title: t("hook.fileDrop.capturingTitle"),
+        message: t("hook.fileDrop.capturing"),
       });
       try {
         const summary = await captureDroppedPaths(bridge, paths);
@@ -83,10 +84,10 @@ export function useFileDrop(
         if (summary.failed > 0) {
           setError(
             summary.firstError ??
-              `${summary.failed} 项收入失败，请稍后重试。`,
+              t("capture.notice.failFallback", { failed: summary.failed }),
           );
         } else if (summary.captured === 0 && summary.skipped > 0) {
-          setError(`一次最多收入 ${MAX_DROP_FILES} 个文件或文件夹。`);
+          setError(t("capture.notice.maxFiles", { max: MAX_DROP_FILES }));
         }
         const notice = buildFileDropNotice(summary);
         if (notice) {
@@ -94,7 +95,10 @@ export function useFileDrop(
         }
       } catch (captureError: unknown) {
         if (!disposedRef.current) {
-          const message = describeError(captureError, "收入失败，请稍后重试。");
+          const message = describeError(
+            captureError,
+            t("capture.drop.failFallback"),
+          );
           setError(message);
           onNotifyRef.current?.(buildCaptureErrorNotice(message));
         }
@@ -144,7 +148,9 @@ export function useFileDrop(
       })
       .catch((listenerError: unknown) => {
         if (!disposedRef.current) {
-          setError(describeError(listenerError, "文件拖放暂不可用。"));
+          setError(
+            describeError(listenerError, t("hook.fileDrop.unavailable")),
+          );
         }
       });
 

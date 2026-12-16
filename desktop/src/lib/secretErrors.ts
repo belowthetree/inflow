@@ -1,4 +1,5 @@
 import { describeError, DesktopBridgeError } from "../bridge/DesktopBridge";
+import { t } from "../i18n";
 
 /**
  * `secret_store_error` 的稳定原因 → 可读文案；其他错误按桥接错误原文展示。
@@ -14,14 +15,14 @@ export function secretErrorText(error: unknown): string {
         ? (details as { reason?: unknown }).reason
         : undefined;
     if (reason === "no_secret") {
-      return "这条记录没有保存密码";
+      return t("error.secret.no_secret");
     }
     if (reason === "decrypt_failed") {
-      return "密码解密失败，数据可能被改动";
+      return t("error.secret.decrypt_failed");
     }
     if (reason === "key_unavailable") {
-      return "本机保险箱密钥不可用";
+      return t("error.secret.key_unavailable");
     }
   }
-  return describeError(error, "无法读取密码。");
+  return describeError(error, t("error.secret.fallback"));
 }

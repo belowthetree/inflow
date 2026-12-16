@@ -112,6 +112,8 @@ T0 冻结公共类型：SearchMode/AnswerMode/AnswerStatus、HybridHit/HybridSea
 
 ## 变更记录
 
+- 2026-12-16（多语言审查修复 — 问答提示词与无证据回退文案本地化）：在 `answer.rs` 新增 `NO_ANSWER_TEXT_EN`、`no_answer_text(locale)` 与 `AnswerService::with_language(ai_output_language, ui_locale)`，LLM 问答系统提示词追加 `ai_language_instruction(..., AiPromptTarget::RagAnswer)`，全部 `NoAnswer` 路径按 `effective_ai_locale` 输出中/英文回退文案；涉及 `crates/inflow-rag/{src/{answer,lib}.rs,tests/answer.rs}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-rag --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-rag --locked` **11 suites / 257 passed / 0 failed**。
+
 - 2026-12-15（macOS Phase 3：新增 `build.rs` 链接 `clang_rt.osx`）：macOS 上 `ort-sys 2.0.0-rc.15` 预编译静态 `libonnxruntime` 内含 CoreML 检测 `@available(...)` 调用，在 `--release` / LTO 下因 `rustc` 传给 Apple 链接器的 `-nodefaultlibs` 会出现 `___isPlatformVersionAtLeast` 未定义错误。新增 `crates/inflow-rag/build.rs`（仅在 `CARGO_CFG_TARGET_OS == "macos"` 生效，查询 `${CC:-clang} --print-resource-dir` 并向 `inflow-cli`/`inflow-desktop` 等下游产出 `cargo:rustc-link-search=native=<darwin_dir>` 与 `cargo:rustc-link-lib=static=clang_rt.osx`）。涉及 `crates/inflow-rag/build.rs`；验证：Windows 与 macOS 工作区 `clippy -D warnings` 及全仓测试、macOS release `inflow-cli` 与 `inflow.app` `.dmg` 构建均通过。
 
 - 2026-12-13（`EmbedHandler` 任务代数守卫）：`EmbedHandler` 的提交事务守卫补充校验 `current.attempts() == expected_attempts`，阻止租约到期被新 attempt 接管后的旧 `embed_document` 执行者写入过期分块或条目向量，并补充 `tests/embed_handler.rs` 租约接管回归用例。涉及 `crates/inflow-rag/src/embed_handler.rs`、`crates/inflow-rag/tests/embed_handler.rs`；验证：`cargo test -p inflow-rag` **256 passed / 0 failed**。

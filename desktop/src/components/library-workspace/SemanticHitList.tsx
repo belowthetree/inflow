@@ -1,5 +1,6 @@
 import type { HybridSearchHit } from "../../bridge/types";
 import { ITEM_TYPE_LABELS } from "../../bridge/types";
+import { useI18n } from "../../i18n";
 import { formatShortDate } from "../../lib/format";
 import type {
   ItemReanalyzeMap,
@@ -55,12 +56,13 @@ export function SemanticHitList({
   onRetry,
   onClearSearch,
 }: SemanticHitListProps) {
+  const { t } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   if (listState === "error" && hits.length === 0) {
     return (
       <div className="list-state">
         <ErrorNotice
-          message={listError ?? "无法完成检索，请稍后重试。"}
+          message={listError ?? t("lib.hits.error")}
           onRetry={onRetry}
         />
       </div>
@@ -70,7 +72,7 @@ export function SemanticHitList({
   if (listState === "loading" && hits.length === 0) {
     return (
       <p className="list-progress" role="status">
-        正在检索…
+        {t("lib.hits.loading")}
       </p>
     );
   }
@@ -78,9 +80,9 @@ export function SemanticHitList({
   if (hits.length === 0) {
     return (
       <EmptyState
-        title="没有语义匹配"
-        description="换个说法，或切回关键词检索"
-        action={{ label: "清除搜索", onClick: onClearSearch }}
+        title={t("lib.hits.emptyTitle")}
+        description={t("lib.hits.emptyDesc")}
+        action={{ label: t("lib.search.clear"), onClick: onClearSearch }}
       />
     );
   }
@@ -89,11 +91,11 @@ export function SemanticHitList({
     <div className="item-list-region">
       {listState === "loading" ? (
         <p className="list-progress" role="status">
-          正在检索…
+          {t("lib.hits.loading")}
         </p>
       ) : null}
 
-      <ul className="item-list" aria-label="检索命中列表">
+      <ul className="item-list" aria-label={t("lib.hits.listAria")}>
         {hits.map((hit) => {
           const selected = hit.itemId === selectedId;
           const typeLabel = hitTypeLabel(hit);
@@ -108,7 +110,10 @@ export function SemanticHitList({
                 className="item-card-open"
                 onClick={() => onSelect(hit.itemId)}
                 aria-pressed={selected}
-                aria-label={`${typeLabel}：${hit.title}`}
+                aria-label={t("lib.item.openAria", {
+                  type: typeLabel,
+                  title: hit.title,
+                })}
               >
                 <span className="item-card-top">
                   <span className={`type-badge type-${hit.primaryType}`}>
@@ -134,7 +139,7 @@ export function SemanticHitList({
                   </span>
                 ) : null}
                 <span className="item-card-score">
-                  相关度 {hit.score.toFixed(3)}
+                  {t("lib.hits.score", { score: hit.score.toFixed(3) })}
                 </span>
               </button>
               {reanalyze.trigger ? (

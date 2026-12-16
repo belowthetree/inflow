@@ -1,4 +1,5 @@
 import type { NarrativesView } from "../../hooks/useNarratives";
+import { useI18n } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 
 interface NarrativeSectionProps {
@@ -18,23 +19,24 @@ export function NarrativeSection({
   view,
   onRetry,
 }: NarrativeSectionProps) {
+  const { t, tPlural } = useI18n();
+  const heading = t("task.narratives.heading");
+
   if (!itemId) {
     return (
-      <section className="task-narratives" aria-label="叙事">
-        <h5>叙事</h5>
-        <p className="task-narratives-empty">
-          该任务不属于信息条目，没有叙事。
-        </p>
+      <section className="task-narratives" aria-label={heading}>
+        <h5>{heading}</h5>
+        <p className="task-narratives-empty">{t("task.narratives.noItem")}</p>
       </section>
     );
   }
 
   if (!view || view.state === "loading") {
     return (
-      <section className="task-narratives" aria-label="叙事">
-        <h5>叙事</h5>
+      <section className="task-narratives" aria-label={heading}>
+        <h5>{heading}</h5>
         <p className="settings-loading" role="status">
-          正在读取该条目的叙事…
+          {t("task.narratives.loading")}
         </p>
       </section>
     );
@@ -42,11 +44,11 @@ export function NarrativeSection({
 
   if (view.state === "error") {
     return (
-      <section className="task-narratives" aria-label="叙事">
-        <h5>叙事</h5>
+      <section className="task-narratives" aria-label={heading}>
+        <h5>{heading}</h5>
         <ErrorNotice
           compact
-          message={view.error ?? "无法读取该条目的叙事。"}
+          message={view.error ?? t("task.narratives.loadFailed")}
           onRetry={onRetry}
         />
       </section>
@@ -55,18 +57,20 @@ export function NarrativeSection({
 
   if (view.narratives.length === 0) {
     return (
-      <section className="task-narratives" aria-label="叙事">
-        <h5>叙事</h5>
-        <p className="task-narratives-empty">
-          该条目还没有叙事：需要允许云端、配置可用的流水线模型，并重跑流水线。
-        </p>
+      <section className="task-narratives" aria-label={heading}>
+        <h5>{heading}</h5>
+        <p className="task-narratives-empty">{t("task.narratives.empty")}</p>
       </section>
     );
   }
 
   return (
-    <section className="task-narratives" aria-label="叙事">
-      <h5>叙事（{view.narratives.length}）</h5>
+    <section className="task-narratives" aria-label={heading}>
+      <h5>
+        {t("task.narratives.headingWithCount", {
+          count: view.narratives.length,
+        })}
+      </h5>
       <ul className="task-narrative-list">
         {view.narratives.map((narrative) => (
           <li key={narrative.id} className="task-narrative">
@@ -80,7 +84,7 @@ export function NarrativeSection({
               </p>
             ) : null}
             <span className="task-narrative-meta">
-              {narrative.itemIds.length} 个条目
+              {tPlural("task.narratives.itemCount", narrative.itemIds.length)}
             </span>
           </li>
         ))}

@@ -3,15 +3,20 @@ import type { BackgroundJob } from "../../bridge/types";
 import { JOB_STATUS_LABELS } from "../../bridge/types";
 import type { DetailView } from "../../hooks/useJobDetailsCache";
 import type { NarrativesView } from "../../hooks/useNarratives";
+import { useI18n } from "../../i18n";
 import { formatDateTime } from "../../lib/format";
 import type { JobGroup } from "../../lib/jobGroups";
 import { jobTypeLabel } from "../../lib/jobGroups";
 import { JobDetailsPanel } from "../JobDetailsPanel";
 import { NarrativeSection } from "./NarrativeSection";
 
+type TranslateFn = ReturnType<typeof useI18n>["t"];
+
 /** 单个任务在模态窗中的状态文案；运行中不区分解析/嵌入/流水线。 */
-function jobStatusLabel(job: BackgroundJob): string {
-  return job.status === "running" ? "进行中" : JOB_STATUS_LABELS[job.status];
+function jobStatusLabel(job: BackgroundJob, t: TranslateFn): string {
+  return job.status === "running"
+    ? t("jobStatus.runningGroup")
+    : JOB_STATUS_LABELS[job.status];
 }
 
 interface TaskDetailsModalProps {
@@ -44,6 +49,7 @@ export function TaskDetailsModal({
   onRetryDetails,
   onRetryNarratives,
 }: TaskDetailsModalProps) {
+  const { t, tPlural } = useI18n();
   return (
     <div
       className="task-details-backdrop"
@@ -62,17 +68,17 @@ export function TaskDetailsModal({
       >
         <header className="task-details-header">
           <div>
-            <h3 id="task-details-title">任务详情 · {group.title}</h3>
-            <p>
-              {group.jobs.length} 个任务，点选左侧任务查看该任务的阶段与日志。
-            </p>
+            <h3 id="task-details-title">
+              {t("task.modal.title", { title: group.title })}
+            </h3>
+            <p>{tPlural("task.modal.subtitle", group.jobs.length)}</p>
           </div>
           <button
             ref={closeButtonRef}
             type="button"
             className="task-details-close"
-            aria-label="关闭任务详情"
-            title="关闭"
+            aria-label={t("task.modal.closeAriaLabel")}
+            title={t("task.close")}
             onClick={onClose}
           >
             ×
@@ -80,7 +86,10 @@ export function TaskDetailsModal({
         </header>
 
         <div className="task-details-body">
-          <nav className="task-details-jobs" aria-label="该信息的全部任务">
+          <nav
+            className="task-details-jobs"
+            aria-label={t("task.modal.jobsNavAriaLabel")}
+          >
             {group.jobs.map((job) => {
               const selected = job.id === selectedJobId;
               return (
@@ -96,12 +105,15 @@ export function TaskDetailsModal({
                       {jobTypeLabel(job.type)}
                     </span>
                     <span className={`task-status task-status-${job.status}`}>
-                      {jobStatusLabel(job)}
+                      {jobStatusLabel(job, t)}
                     </span>
                   </span>
                   <span className="task-details-job-meta">
-                    尝试 {job.attempts}/{job.maxAttempts} ·{" "}
-                    {formatDateTime(job.updatedAt)}
+                    {t("task.attempts", {
+                      attempts: job.attempts,
+                      maxAttempts: job.maxAttempts,
+                    })}{" "}
+                    · {formatDateTime(job.updatedAt)}
                   </span>
                 </button>
               );

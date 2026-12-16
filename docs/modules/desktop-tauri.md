@@ -2,7 +2,7 @@
 
 > 代码位置：`desktop/src-tauri/src/`
 > 当前契约：[`../desktop-contract.md`](../desktop-contract.md)
-> 状态：**桌面 92 个数据 command + 30 个纯窗口/桌面壳 command（共 122 command）与 `inflow-asset://` 受控资产/快照协议已接入（2026-12-16，全局快速采集 Phase 1–5 代码落地）**；新增启动前单实例转发、`capture-overlay` 非激活共享浮窗、Windows/macOS 系统右键（`HKCU` + NSIS 清理 / `NSServices` + Finder `.workflow`）、浏览器扩展 Native Messaging 宿主桥接与全局划词添加；macOS 14+ 编译/真机与 Windows 实机 GUI 交互待在目标主机验收。
+> 状态：**桌面 94 个数据 command + 30 个纯窗口/桌面壳 command（共 124 command）与 `inflow-asset://` 受控资产/快照协议已接入（2026-12-16，全局快速采集 Phase 1–5 与多语言支持 Phase 1 代码落地）**；新增启动前单实例转发、`capture-overlay` 非激活共享浮窗、Windows/macOS 系统右键（`HKCU` + NSIS 清理 / `NSServices` + Finder `.workflow`）、浏览器扩展 Native Messaging 宿主桥接、全局划词添加及多语言 `LocaleManager`（`<app_config_dir>/locale.json` + `locale:changed` 事件）；macOS 14+ 编译/真机与 Windows 实机 GUI 交互待在目标主机验收。
 
 ## 职责与边界
 
@@ -18,6 +18,7 @@
 | `desktop/src-tauri/src/lib.rs` | `IwCore::open(None)` + `start_worker()` + `QuickSearchManager::start` + `FloatingWindowManager::start` 装配、`inflow-asset` 异步协议注册、macOS 原生菜单栏（`信息流`/`编辑`/`窗口`，`Cmd+Q` 显式退出）与 Dock `RunEvent::Reopen`、122 command 注册、单实例/关闭清理与 `JobStateError` 移交兜底 |
 | `desktop/src-tauri/src/floating.rs` | 桌面浮窗位置记忆控制器：`<app_config_dir>/floating-window.json` 原子读写、macOS 全屏 Spaces（`CanJoinAllSpaces \| FullScreenAuxiliary`）与 `hidesOnDeactivate(false)` 配置、启动显窗前多屏/DPI 工作区钳制恢复、250ms 防抖写盘与退出同步刷盘 |
 | `desktop/src-tauri/src/hotkey.rs` | 全局快捷键解析/校验（含 macOS 系统保留键 `Cmd+Q/W/H/M/Tab/Space`、`Cmd+Option+Escape` 与 Carbon 虚拟键码/修饰符映射）、`<app_config_dir>/quick-search.json` 持久化、Win32 `RegisterHotKey` 与 macOS Carbon `InstallEventHandler`/`RegisterEventHotKey` 双槽位原子重绑 |
+| `desktop/src-tauri/src/locale.rs` | 本机界面语言管理器 `LocaleManager`（`<app_config_dir>/locale.json` 经 `.tmp` + `.bak` 备份回滚替换写入，二次重命名失败时恢复原文件；缺失/损坏回退 `system` 且只读不写）、`INFOWORLD_LANG` 覆盖与 OS 语言探测、`apply_window_titles`（4 窗口原生标题）与 `locale:changed` 事件名常量 |
 | `desktop/src-tauri/src/autostart.rs` | 开机自启控制器：Windows `HKCU\...\Run` 与 macOS LaunchAgent（`~/Library/LaunchAgents/com.inflow.desktop.plist`，校验 POSIX `/` 前缀并拒绝 `/Volumes/` 与 `/AppTranslocation/`、XML 转义与原子写入） |
 | `desktop/src-tauri/src/quick_search.rs` | `quick-search` 透明浮窗控制器：Windows 光标屏 `rcWork` 与 macOS `NSEvent::mouseLocation`/`NSScreen::visibleFrame` Cocoa 原点转换与跨 DPI 逻辑坐标定位、macOS Spaces/非激活主窗置顶、`BlurHideGuard` 与主窗口上下文移交 |
 | `desktop/src-tauri/src/tray.rs` | 系统托盘图标、关闭隐藏到托盘（保护 `main` 与 `quick-search`）、macOS 左键展开菜单与激活主窗、托盘菜单（含「快速搜索（快捷键）」动态文案）与显式退出 |
@@ -53,7 +54,7 @@
 
 ### Command 清单
 
-122 个 command = 92 个数据 + 30 个纯窗口/桌面壳能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
+124 个 command = 94 个数据 + 30 个纯窗口/桌面壳能力，完整参数/返回见 [`../desktop-contract.md`](../desktop-contract.md) §3：
 
 | 类别 | 命令 |
 | --- | --- |
@@ -66,6 +67,7 @@
 | 记忆 | `get_memory_settings`、`update_memory_settings`、`memory_request_confirmation`、`memory_clear_behavior_history`、`memory_find`、`memory_read`、`memory_feedback` |
 | 模型设置 | `get_model_settings`、`save_model_providers`、`update_model_provider_key`、`list_models`、`test_model` |
 | 存储/解析设置 | `get_storage_settings`、`update_storage_settings`、`get_parsing_settings`、`update_parsing_settings`、`parsing_status` |
+| 语言设置 | `get_locale_settings`、`update_locale_settings` |
 | whisper 模型 | `get_whisper_model_status`、`download_whisper_model`、`cancel_whisper_model_download`、`whisper_model_download_progress`、`import_whisper_model`、`set_whisper_model_path` |
 | 向量检索 | `get_embedding_page`、`save_embedding_settings`、`download_embedding_model`、`cancel_embedding_model_download`、`embedding_model_download_progress`、`delete_embedding_model`、`verify_embedding_model`、`get_vector_status`、`rebuild_vector_index` |
 | 外部监控与节能 | `get_watch_settings`、`update_watch_settings`、`get_watch_status`、`set_item_watch_mode`、`reconcile_watched_now` |
@@ -142,7 +144,7 @@
 | `tray::tests`（Windows 6 / macOS 7） | 托盘快捷搜索菜单文案与平台快捷键格式化（`Option`/`Cmd` vs `Alt`/`Ctrl`）、关闭窗口保护与状态切换、macOS 模板图标 PNG 解码校验 |
 | `updater::tests`（3） | Windows/macOS 全安装形态检测（含 `.app/Contents/MacOS/` 识别与独立可执行退化 `Dev`）、`macos-aarch64` 资产挑选及 `/Volumes/` DMG 挂载与 `/AppTranslocation/` 拦截、配置读写与旧缓存清理 |
 | `resource_tests`（1） | 打包资源解析：resource 目录优先、exe 目录兜底、缺失跳过、无目录返回空 |
-| `tests/no_legacy_core.rs`（10） | 命令清单 122 个（92 数据 + 30 窗口，14 个模块）；全部数据命令的参数形状与单次 blocking core 调用；旧 core 模块、sidecar 路径与 `Command::new` 静态禁止 |
+| `tests/no_legacy_core.rs`（11） | 命令清单 124 个（94 数据 + 30 窗口，14 个模块）；全部数据命令的参数形状与单次 blocking core 调用；旧 core 模块、sidecar 路径与 `Command::new` 静态禁止 |
 | generated 一致性 | `inflow-core` 导出测试比对 checked-in TS |
 | 前端 | Vitest 覆盖桥接/Mock、页面与错误展示；typecheck/build |
 
@@ -153,6 +155,10 @@ M8 T2 复跑（2026-11-29）：desktop `cargo test` → **11 passed / 0 failed /
 本轮 T4a（2026-11-30）主代理复跑 desktop `cargo test` → **14 passed / 0 failed / 0 ignored**；真实 WebView 的三条新 command 往返未在本批执行。
 
 ## 变更记录
+
+- 2026-12-16（多语言审查修复 — `locale.json` 写入失败备份回滚）：将 `src/locale.rs` 的 `save_config` 改为经 `replace_file_with_backup` / `save_config_with_rename` 执行 `.tmp` 写入与 `.bak` 备份替换——先尝试直接 `rename(.tmp, target)`，若目标已存在且首次重命名失败，则先移至 `.bak` 再二次重命名，二次重命名失败时将 `.bak` 还原为 `target`（若还原亦失败则保留 `.bak` 而不删除唯一副本），同时清理 `.tmp`；不再在二次重命名前删除旧 `locale.json`。新增单测 `save_config_restores_previous_file_when_second_rename_fails` 覆盖二次重命名失败恢复、备份失败保持原样、还原失败保留 `.bak` 及首次失败后二次成功四条路径。涉及 `desktop/src-tauri/src/locale.rs`、`docs/modules/desktop-tauri.md`；验证：`cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all --check` 通过、`cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings` 0 警告、`cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked` **110 passed / 0 failed**（lib 99 + `no_legacy_core` 11）。
+
+- 2026-12-16（多语言支持 Phase 1）：新增 `src/locale.rs`（`LocaleManager`、`<app_config_dir>/locale.json` 原子读写、`INFOWORLD_LANG` 覆盖、`apply_window_titles`、`EVENT_LOCALE_CHANGED = "locale:changed"`）；`commands/settings.rs` 新增 2 条数据 command `get_locale_settings` / `update_locale_settings`（各严格 1 次 `run_core_blocking` 与 `State<'_, Arc<IwCore>>`，空补丁返回 `validation_error`，协调写 `app_metadata` 与 `locale.json` 并补偿回滚，主线程刷新 4 窗口原生标题并广播 `locale:changed`）；`lib.rs` 在 `IwCore::open` 前初始化 `LocaleManager` 并同步 `runtime_locale` 与 4 窗口标题，契约升至 **124 = 94 数据 + 30 纯窗口/桌面壳**；`tests/no_legacy_core.rs` 更新冻结清单并新增 `locale_commands_forward_to_the_core_and_shell`。涉及 `desktop/src-tauri/{src/{locale.rs,lib.rs,commands/settings.rs},tests/no_legacy_core.rs}`、`docs/desktop-contract.md`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **109 passed / 0 failed**（lib 98 + `no_legacy_core` 11；macOS 编译与实机 GUI 待验收）。
 
 - 2026-12-16（`quick_capture_review.md` 15 项修复）：契约保持 **122 = 92 数据 + 30 纯窗口/桌面壳** 与零 `Command::new`；新增 WiX 3.x `windows/uninstall-cleanup.wxs` 清理 8 处 MSI 卸载注册表键（`Run\InfoWorld` 补充由 `hooks.nsh` 清理）；`context_menu.rs` 改背景占位为 `%V\.`；`capture_ingress.rs`/`lib.rs` 增路径规范化、20s 启动锁、PID 退避转发、关闭静默排空及 `JobStateError` 移交兜底；`browser_bridge.rs` 支持 `.app` 扩展副本复制；`capture_overlay.rs` 采用 macOS Option A（保留 `TaoWindow` + `focusable: false` + `acceptFirstMouse: true` + `active_source_pid` 焦点归还）、统一多屏工作区解析、锁同步几何状态与 `seq`/`token` 防过期；`selection/{rules,windows,macos}.rs` 扩展 29 项终端黑名单及双端 UIA/AX/剪贴板/DPI/像素与代理对防护；`macos_services.rs` 改 `.workflow` 为 `nohup ... &` 并支持 `filePathURL()`/`NSFilenamesPboardType`。涉及 `desktop/src-tauri/{Cargo.toml,tauri.conf.json,tauri.windows.conf.json,windows/{hooks.nsh,uninstall-cleanup.wxs},src/**}`；验证：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 0 警告、`cargo test --locked` **104 passed / 0 failed**（94 lib + 10 `no_legacy_core`）、`candle.exe` 编译 `uninstall-cleanup.wxs` exit 0（macOS 编译/运行、Windows 实机 GUI 与 MSI 全量安装卸载未在本机执行）。
 

@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import type { JobGroup } from "../../lib/jobGroups";
 import { formatDateTime } from "../../lib/format";
 
@@ -36,6 +37,7 @@ export function TaskGroupCard({
   onCancelDelete,
   onConfirmDelete,
 }: TaskGroupCardProps) {
+  const { t, tPlural } = useI18n();
   const itemId = group.itemId;
   const actionsDisabled = pending || busy;
   return (
@@ -50,7 +52,10 @@ export function TaskGroupCard({
         <span className="task-progress-label">{group.progress}%</span>
       </div>
       <h3>{group.title}</h3>
-      <div className="task-type-chips" aria-label="任务类型">
+      <div
+        className="task-type-chips"
+        aria-label={t("task.group.typesAriaLabel")}
+      >
         {group.chips.map((chip) => (
           <span
             key={chip.type}
@@ -69,26 +74,31 @@ export function TaskGroupCard({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={group.progress}
-        aria-label="任务进度"
+        aria-label={t("task.group.progressAriaLabel")}
       >
         <span style={{ width: `${group.progress}%` }} />
       </div>
       <p className="task-meta">
-        <span>{group.jobs.length} 个任务</span>
+        <span>{tPlural("task.group.jobCount", group.jobs.length)}</span>
         <span>
-          尝试 {group.attempts}/{group.maxAttempts}
+          {t("task.attempts", {
+            attempts: group.attempts,
+            maxAttempts: group.maxAttempts,
+          })}
         </span>
-        <span>更新于 {formatDateTime(group.updatedAt)}</span>
+        <span>
+          {t("task.group.updatedAt", { time: formatDateTime(group.updatedAt) })}
+        </span>
       </p>
       {group.errorJob ? (
         <div className="task-error" role="alert">
           <code>{group.errorJob.errorCode}</code>
           <span>
-            {group.errorJob.errorMessage ?? "任务失败，没有更多信息。"}
+            {group.errorJob.errorMessage ?? t("task.details.jobFailedFallback")}
           </span>
           {group.failedCount > 1 ? (
             <span className="task-error-more">
-              等 {group.failedCount} 个失败任务，详情查看全部
+              {t("task.group.moreFailed", { count: group.failedCount })}
             </span>
           ) : null}
         </div>
@@ -98,8 +108,10 @@ export function TaskGroupCard({
           <>
             <span className="task-delete-confirm-text">
               {group.jobs.length > 1
-                ? `删除这 ${group.jobs.length} 个任务？`
-                : "删除此任务？"}
+                ? t("task.group.confirmDeleteMany", {
+                    count: group.jobs.length,
+                  })
+                : t("task.group.confirmDeleteOne")}
             </span>
             <button
               type="button"
@@ -107,7 +119,9 @@ export function TaskGroupCard({
               disabled={actionsDisabled}
               onClick={() => onConfirmDelete(group)}
             >
-              {pending ? "删除中…" : "确认删除"}
+              {pending
+                ? t("task.group.deleting")
+                : t("task.group.confirmDelete")}
             </button>
             <button
               type="button"
@@ -115,7 +129,7 @@ export function TaskGroupCard({
               disabled={actionsDisabled}
               onClick={onCancelDelete}
             >
-              取消
+              {t("task.cancel")}
             </button>
           </>
         ) : (
@@ -126,7 +140,7 @@ export function TaskGroupCard({
                 className="text-button"
                 onClick={() => onOpenItem(itemId)}
               >
-                查看条目
+                {t("task.group.viewItem")}
               </button>
             ) : null}
             <button
@@ -134,17 +148,20 @@ export function TaskGroupCard({
               className="text-button"
               onClick={(event) => onOpenDetails(group, event.currentTarget)}
             >
-              详情
+              {t("task.group.details")}
             </button>
             {group.activeJobs.length > 0 ? (
               <button
                 type="button"
                 className="text-button"
                 disabled={actionsDisabled}
-                title={`取消该信息 ${group.activeJobs.length} 个进行中任务`}
+                title={tPlural(
+                  "task.group.cancelTitle",
+                  group.activeJobs.length,
+                )}
                 onClick={() => onCancelGroup(group)}
               >
-                取消
+                {t("task.cancel")}
               </button>
             ) : null}
             {group.retryJobs.length > 0 ? (
@@ -154,7 +171,7 @@ export function TaskGroupCard({
                 disabled={actionsDisabled}
                 onClick={() => onRetryGroup(group)}
               >
-                重试
+                {t("task.retry")}
               </button>
             ) : null}
             <button
@@ -163,12 +180,14 @@ export function TaskGroupCard({
               disabled={actionsDisabled}
               title={
                 group.jobs.length > 1
-                  ? `删除该信息的 ${group.jobs.length} 个任务记录`
-                  : "删除该任务记录"
+                  ? t("task.group.deleteTitleMany", {
+                      count: group.jobs.length,
+                    })
+                  : t("task.group.deleteTitleOne")
               }
               onClick={() => onRequestDelete(group.key)}
             >
-              删除
+              {t("task.delete")}
             </button>
           </>
         )}

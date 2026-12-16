@@ -53,10 +53,45 @@
   border-left: 1px solid var(--line-2);
 }
 
+.onboarding-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .onboarding-topbar-progress {
   display: inline-flex;
   align-items: center;
   gap: 12px;
+}
+
+.onboarding-locale-select {
+  height: 28px;
+  max-width: 180px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 150ms var(--ease);
+}
+
+.onboarding-locale-select:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.onboarding-locale-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.onboarding-locale-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .onboarding-progress-track {
@@ -1097,7 +1132,8 @@
   .onboarding-dot,
   .onboarding-preset-btn,
   .onboarding-field input,
-  .onboarding-whisper-row select {
+  .onboarding-whisper-row select,
+  .onboarding-locale-select {
     transition: none;
   }
 }

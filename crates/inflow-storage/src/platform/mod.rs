@@ -154,6 +154,75 @@ pub fn default_dir_acl() -> Box<dyn DirAcl> {
     Box::new(null::UnsupportedDirAcl)
 }
 
+/// Parse a Windows double-NUL-terminated UTF-16 multi-string into non-empty tags.
+pub(crate) fn parse_double_nul_utf16(buffer: &[u16]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (idx, &unit) in buffer.iter().enumerate() {
+        if unit == 0 {
+            if idx == start {
+                break;
+            }
+            let text = String::from_utf16_lossy(&buffer[start..idx]);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_owned());
+            }
+            start = idx + 1;
+        }
+    }
+    out
+}
+
+/// Collect preferred POSIX locale environment variables in standard precedence order.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn preferred_ui_languages_from_env<F>(mut get: F) -> Vec<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut out = Vec::new();
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Some(value) = get(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Return the operating system's preferred UI display languages (highest priority first).
+///
+/// * Windows: `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`, falling back to
+///   `GetUserDefaultLocaleName` when empty.
+/// * macOS: `CFLocaleCopyPreferredLanguages()`.
+/// * Other Unix targets: `LC_ALL`, `LC_MESSAGES`, `LANG`.
+/// * Other targets: empty vector.
+#[cfg(windows)]
+#[must_use]
+pub fn preferred_ui_languages() -> Vec<String> {
+    win::preferred_ui_languages()
+}
+
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn preferred_ui_languages() -> Vec<String> {
+    macos::preferred_ui_languages()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[must_use]
+pub fn preferred_ui_languages() -> Vec<String> {
+    unix::preferred_ui_languages()
+}
+
+#[cfg(not(any(windows, unix)))]
+#[must_use]
+pub fn preferred_ui_languages() -> Vec<String> {
+    null::preferred_ui_languages()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +291,40 @@ mod tests {
                 .expect("null ACL never errors"),
             None
         );
+    }
+
+    #[test]
+    fn parse_double_nul_utf16_splits_and_stops_at_terminator() {
+        let mut units: Vec<u16> = Vec::new();
+        units.extend("en-US".encode_utf16());
+        units.push(0);
+        units.extend("zh-Hans-CN".encode_utf16());
+        units.push(0);
+        units.push(0);
+        units.extend("ignored".encode_utf16());
+        units.push(0);
+        assert_eq!(
+            parse_double_nul_utf16(&units),
+            vec!["en-US".to_owned(), "zh-Hans-CN".to_owned()]
+        );
+        assert!(parse_double_nul_utf16(&[]).is_empty());
+        assert!(parse_double_nul_utf16(&[0]).is_empty());
+        assert!(parse_double_nul_utf16(&[0, 0]).is_empty());
+    }
+
+    #[test]
+    fn preferred_ui_languages_from_env_preserves_posix_precedence() {
+        let tags = preferred_ui_languages_from_env(|key| match key {
+            "LC_ALL" => Some("  ".to_owned()),
+            "LC_MESSAGES" => Some("zh_CN.UTF-8".to_owned()),
+            "LANG" => Some("en_US.UTF-8".to_owned()),
+            _ => None,
+        });
+        assert_eq!(tags, vec!["zh_CN.UTF-8", "en_US.UTF-8"]);
+    }
+
+    #[test]
+    fn null_preferred_ui_languages_is_empty() {
+        assert!(null::preferred_ui_languages().is_empty());
     }
 }

@@ -26,6 +26,8 @@ import type {
 } from "../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
+import { useI18n } from "../i18n";
+import type { NoParamMessageKey } from "../i18n";
 import { formatDateTime } from "../lib/format";
 import { secretErrorText } from "../lib/secretErrors";
 import { safeHttpUrl } from "../lib/textLinks";
@@ -67,19 +69,19 @@ export interface ItemDetailProps {
   reanalyzeEntry?: ItemReanalyzeEntry;
 }
 
-const SOURCE_KIND_LABELS = {
-  text: "手动输入",
-  url: "网页链接",
-  file: "本地文件",
-  folder: "本机文件夹",
-} as const;
+const SOURCE_KIND_KEYS = {
+  text: "lib.detail.source.text",
+  url: "lib.detail.source.url",
+  file: "lib.detail.source.file",
+  folder: "lib.detail.source.folder",
+} as const satisfies Record<string, NoParamMessageKey>;
 
 /** 明文在详情里最多停留 30 秒；到点、切换条目或关闭详情都立即隐藏。 */
 const SECRET_VISIBLE_MS = 30_000;
 
-const CLOUD_POLICY_LABELS: Record<CloudPolicy, string> = {
-  local_only: "本地处理",
-  cloud_allowed: "允许云端模型处理",
+const CLOUD_POLICY_KEYS: Record<CloudPolicy, NoParamMessageKey> = {
+  local_only: "lib.detail.cloud.policy.localOnly",
+  cloud_allowed: "lib.detail.cloud.policy.cloudAllowed",
 };
 
 /** 标签草稿按空白拆分、去空、区分大小写去重并保留首个拼写。 */
@@ -98,19 +100,30 @@ function splitTagDraft(draft: string): string[] {
 
 /** 一条关联的展示内容：对端标题、分数、共享分类/标签与语义相似度。 */
 function RelationRowContent({ relation }: { relation: ItemRelationSummary }) {
+  const { t } = useI18n();
   const extra = [
-    relation.sharedCategory ? `共享分类 ${relation.sharedCategory}` : null,
+    relation.sharedCategory
+      ? t("lib.detail.relations.sharedCategory", {
+          category: relation.sharedCategory,
+        })
+      : null,
     relation.sharedTags.length > 0
-      ? `共享标签 ${relation.sharedTags.join("、")}`
+      ? t("lib.detail.relations.sharedTags", {
+          tags: relation.sharedTags.join(t("lib.detail.listSeparator")),
+        })
       : null,
     relation.semanticSimilarity !== null
-      ? `语义 ${relation.semanticSimilarity.toFixed(2)}`
+      ? t("lib.detail.relations.semantic", {
+          score: relation.semanticSimilarity.toFixed(2),
+        })
       : null,
   ].filter((part): part is string => part !== null);
 
   return (
     <>
-      <strong>{relation.otherTitle ?? "已删除的条目"}</strong>
+      <strong>
+        {relation.otherTitle ?? t("lib.detail.relations.deletedItem")}
+      </strong>
       <span>
         <b>{relation.score.toFixed(2)}</b>
         {extra.map((part) => ` · ${part}`).join("")}
@@ -137,21 +150,22 @@ function RelationsSection({
   onRetry,
   onOpenItem,
 }: RelationsSectionProps) {
+  const { t } = useI18n();
   let body: ReactNode = null;
   if (state === "error") {
     body = (
       <ErrorNotice
         compact
-        message={error ?? "无法读取关联信息。"}
+        message={error ?? t("lib.detail.relations.error")}
         onRetry={onRetry}
       />
     );
   } else if (state === "loading") {
-    body = <p role="status">读取关联中…</p>;
+    body = <p role="status">{t("lib.detail.relations.loading")}</p>;
   } else if (state === "ready") {
     body =
       relations.length === 0 ? (
-        <p>暂无关联</p>
+        <p>{t("lib.detail.relations.empty")}</p>
       ) : (
         <ul>
           {relations.map((relation) => (
@@ -177,7 +191,7 @@ function RelationsSection({
       className="detail-section detail-relations"
       aria-labelledby="detail-relations-title"
     >
-      <h3 id="detail-relations-title">关联信息</h3>
+      <h3 id="detail-relations-title">{t("lib.detail.relations.title")}</h3>
       {body}
     </section>
   );
@@ -197,21 +211,22 @@ function NarrativesSection({
   error,
   onRetry,
 }: NarrativesSectionProps) {
+  const { t } = useI18n();
   let body: ReactNode = null;
   if (state === "error") {
     body = (
       <ErrorNotice
         compact
-        message={error ?? "无法读取所属叙事。"}
+        message={error ?? t("lib.detail.narratives.error")}
         onRetry={onRetry}
       />
     );
   } else if (state === "loading") {
-    body = <p role="status">读取叙事中…</p>;
+    body = <p role="status">{t("lib.detail.narratives.loading")}</p>;
   } else if (state === "ready") {
     body =
       narratives.length === 0 ? (
-        <p>暂无叙事</p>
+        <p>{t("lib.detail.narratives.empty")}</p>
       ) : (
         <ul>
           {narratives.map((narrative) => (
@@ -230,7 +245,7 @@ function NarrativesSection({
       className="detail-section detail-narratives"
       aria-labelledby="detail-narratives-title"
     >
-      <h3 id="detail-narratives-title">所属叙事与用途</h3>
+      <h3 id="detail-narratives-title">{t("lib.detail.narratives.title")}</h3>
       {body}
     </section>
   );
@@ -256,6 +271,7 @@ function CategoryTagEditor({
   onItemUpdated,
   onRevisionConflict,
 }: CategoryTagEditorProps) {
+  const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const [categoryDraft, setCategoryDraft] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
@@ -310,10 +326,10 @@ function CategoryTagEditor({
         failure instanceof DesktopBridgeError &&
         failure.code === "revision_conflict"
       ) {
-        setSaveError("条目已被更新，已重新读取，请重试");
+        setSaveError(t("lib.detail.revisionConflict"));
         onRevisionConflict();
       } else {
-        setSaveError(describeError(failure, "保存失败"));
+        setSaveError(describeError(failure, t("lib.detail.edit.saveError")));
       }
     } finally {
       setSaving(false);
@@ -326,22 +342,22 @@ function CategoryTagEditor({
         <form onSubmit={(event) => void submit(event)}>
           <div className="detail-edit-fields">
             <label>
-              <span>分类</span>
+              <span>{t("lib.detail.edit.categoryLabel")}</span>
               <input
-                aria-label="分类"
+                aria-label={t("lib.detail.edit.categoryLabel")}
                 value={categoryDraft}
                 onChange={(event) => setCategoryDraft(event.target.value)}
-                placeholder="留空表示无分类"
+                placeholder={t("lib.detail.edit.categoryPlaceholder")}
                 disabled={saving}
               />
             </label>
             <label>
-              <span>标签（空格分隔）</span>
+              <span>{t("lib.detail.edit.tagsLabel")}</span>
               <input
-                aria-label="标签（空格分隔）"
+                aria-label={t("lib.detail.edit.tagsLabel")}
                 value={tagsDraft}
                 onChange={(event) => setTagsDraft(event.target.value)}
-                placeholder="例如 架构 设计"
+                placeholder={t("lib.detail.edit.tagsPlaceholder")}
                 disabled={saving}
               />
             </label>
@@ -353,7 +369,7 @@ function CategoryTagEditor({
               disabled={saving}
               aria-busy={saving}
             >
-              {saving ? "保存中…" : "保存"}
+              {t(saving ? "lib.detail.edit.saving" : "lib.detail.edit.save")}
             </button>
             <button
               type="button"
@@ -361,13 +377,13 @@ function CategoryTagEditor({
               onClick={cancelEditing}
               disabled={saving}
             >
-              取消
+              {t("lib.cancel")}
             </button>
           </div>
         </form>
       ) : (
         <button type="button" className="text-button" onClick={startEditing}>
-          编辑分类与标签
+          {t("lib.detail.edit.button")}
         </button>
       )}
 
@@ -379,7 +395,7 @@ function CategoryTagEditor({
 
       {saved ? (
         <p className="detail-edit-success" role="status">
-          已保存，流水线不会再覆盖此分类
+          {t("lib.detail.edit.saved")}
         </p>
       ) : null}
     </div>
@@ -402,6 +418,7 @@ interface SecretSectionProps {
  * - 复制不可用（浏览器未授权或 WebView 无剪贴板）时给出可见提示，不抛异常。
  */
 function SecretSection({ itemId, onRevealSecret }: SecretSectionProps) {
+  const { t } = useI18n();
   const [secret, setSecret] = useState<string | null>(null);
   const [revealing, setRevealing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -488,7 +505,7 @@ function SecretSection({ itemId, onRevealSecret }: SecretSectionProps) {
       className="detail-section detail-secret"
       aria-labelledby="detail-secret-title"
     >
-      <h3 id="detail-secret-title">密码</h3>
+      <h3 id="detail-secret-title">{t("lib.detail.secret.title")}</h3>
       {secret === null ? (
         <div className="detail-secret-actions">
           <button
@@ -499,10 +516,14 @@ function SecretSection({ itemId, onRevealSecret }: SecretSectionProps) {
             aria-busy={revealing}
             onClick={() => void reveal()}
           >
-            {revealing ? "读取中…" : "显示密码"}
+            {t(
+              revealing
+                ? "lib.detail.secret.revealing"
+                : "lib.detail.secret.reveal",
+            )}
           </button>
           <span className="detail-secret-hint">
-            密码只在本机解密，不会发送到云端；30 秒后自动隐藏。
+            {t("lib.detail.secret.hint")}
           </span>
         </div>
       ) : (
@@ -517,7 +538,7 @@ function SecretSection({ itemId, onRevealSecret }: SecretSectionProps) {
               data-testid="secret-copy"
               onClick={() => void copy()}
             >
-              复制
+              {t("lib.copy")}
             </button>
             <button
               type="button"
@@ -525,20 +546,22 @@ function SecretSection({ itemId, onRevealSecret }: SecretSectionProps) {
               data-testid="secret-hide"
               onClick={hide}
             >
-              隐藏
+              {t("lib.detail.secret.hide")}
             </button>
-            <span className="detail-secret-hint">30 秒后自动隐藏。</span>
+            <span className="detail-secret-hint">
+              {t("lib.detail.secret.autoHide")}
+            </span>
           </div>
         </div>
       )}
       {copyStatus === "copied" ? (
         <p className="detail-secret-copy-status" role="status">
-          已复制到剪贴板
+          {t("lib.detail.secret.copied")}
         </p>
       ) : null}
       {copyStatus === "unavailable" ? (
         <p className="detail-secret-copy-status field-error" role="alert">
-          无法访问剪贴板，请手动选择并复制。
+          {t("lib.detail.secret.copyUnavailable")}
         </p>
       ) : null}
       {error ? (
@@ -571,6 +594,7 @@ function CloudPolicySection({
   onItemUpdated,
   onRevisionConflict,
 }: CloudPolicySectionProps) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<CloudPolicy>(item.cloudPolicy);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -610,11 +634,11 @@ function CloudPolicySection({
         failure.code === "revision_conflict"
       ) {
         // 保留用户选择（草稿），由上层重读详情后直接重试。
-        setError("条目已被更新，已重新读取，请重试");
+        setError(t("lib.detail.revisionConflict"));
         onRevisionConflict();
       } else {
         setDraft(item.cloudPolicy);
-        setError(describeError(failure, "保存云策略失败，请稍后重试。"));
+        setError(describeError(failure, t("lib.detail.cloud.saveError")));
       }
     } finally {
       setSaving(false);
@@ -626,11 +650,11 @@ function CloudPolicySection({
       className="detail-section detail-cloud"
       aria-labelledby="detail-cloud-title"
     >
-      <h3 id="detail-cloud-title">云策略</h3>
+      <h3 id="detail-cloud-title">{t("lib.detail.cloud.title")}</h3>
       <p className="detail-cloud-current">
-        当前策略：
+        {t("lib.detail.cloud.currentPrefix")}
         <strong data-testid="cloud-policy-current">
-          {CLOUD_POLICY_LABELS[item.cloudPolicy]}
+          {t(CLOUD_POLICY_KEYS[item.cloudPolicy])}
         </strong>
       </p>
       {onUpdateItem ? (
@@ -647,27 +671,27 @@ function CloudPolicySection({
             }
           />
           <span>
-            {item.hasSecret
-              ? "允许云端模型处理这条描述"
-              : "允许云端模型处理这条内容"}
+            {t(
+              item.hasSecret
+                ? "lib.detail.cloud.allowDesc"
+                : "lib.detail.cloud.allowContent",
+            )}
           </span>
         </label>
       ) : null}
       {locked ? (
-        <p className="detail-cloud-note">私密条目只能在本地处理</p>
+        <p className="detail-cloud-note">{t("lib.detail.cloud.privateNote")}</p>
       ) : item.hasSecret ? (
-        <p className="detail-cloud-note">
-          云策略仅作用于描述文本；密码本体始终只在本机加密解密，绝不上传。
-        </p>
+        <p className="detail-cloud-note">{t("lib.detail.cloud.secretNote")}</p>
       ) : null}
       {saving ? (
         <p className="detail-cloud-status" role="status">
-          正在保存云策略…
+          {t("lib.detail.cloud.saving")}
         </p>
       ) : null}
       {saved ? (
         <p className="detail-cloud-status" role="status">
-          已保存云策略
+          {t("lib.detail.cloud.saved")}
         </p>
       ) : null}
       {error ? (
@@ -679,9 +703,9 @@ function CloudPolicySection({
   );
 }
 
-const DEFERRED_REASON_LABELS: Record<string, string> = {
-  power_saver: "已因系统省电或低电量暂停，恢复供电后自动同步",
-  battery_heavy: "电池模式下暂缓重型文件解析，插电后自动同步",
+const DEFERRED_REASON_KEYS: Record<string, NoParamMessageKey> = {
+  power_saver: "lib.detail.watch.deferred.powerSaver",
+  battery_heavy: "lib.detail.watch.deferred.batteryHeavy",
 };
 
 interface WatchStatusSectionProps {
@@ -696,6 +720,7 @@ function WatchStatusSection({
   onSetItemWatchMode,
   onItemUpdated,
 }: WatchStatusSectionProps) {
+  const { t } = useI18n();
   const ws = item.watchStatus;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -712,7 +737,15 @@ function WatchStatusSection({
 
   const statusText = ws.effectiveEnabled
     ? (WATCH_STATUS_LABELS[ws.status] ?? ws.status)
-    : "未启用监控";
+    : t("lib.detail.watch.disabled");
+  const deferredReasonKey =
+    ws.deferredReason &&
+    Object.prototype.hasOwnProperty.call(
+      DEFERRED_REASON_KEYS,
+      ws.deferredReason,
+    )
+      ? DEFERRED_REASON_KEYS[ws.deferredReason]
+      : undefined;
 
   const handleModeChange = async (watchMode: string) => {
     if (!onSetItemWatchMode || saving || watchMode === ws.watchMode) {
@@ -729,7 +762,7 @@ function WatchStatusSection({
       onItemUpdated?.(updated);
       setSaved(true);
     } catch (failure) {
-      setError(describeError(failure, "更新监控模式失败，请稍后重试。"));
+      setError(describeError(failure, t("lib.detail.watch.saveError")));
     } finally {
       setSaving(false);
     }
@@ -742,7 +775,7 @@ function WatchStatusSection({
       data-testid="detail-watch-section"
     >
       <div className="detail-watch-header">
-        <h3 id="detail-watch-title">外部变动监控</h3>
+        <h3 id="detail-watch-title">{t("lib.detail.watch.title")}</h3>
         <span
           className={`detail-watch-pill${
             ws.effectiveEnabled && (ws.status === "active" || ws.status === "idle")
@@ -758,7 +791,7 @@ function WatchStatusSection({
       </div>
       <div className="detail-watch-row">
         <label className="detail-watch-select">
-          <span>条目策略</span>
+          <span>{t("lib.detail.watch.modeLabel")}</span>
           <select
             data-testid="detail-watch-mode-select"
             value={ws.watchMode}
@@ -772,28 +805,28 @@ function WatchStatusSection({
         </label>
         {ws.lastSyncedAt ? (
           <span className="detail-watch-meta">
-            最近同步 {formatDateTime(ws.lastSyncedAt)}
+            {t("lib.detail.watch.lastSynced", {
+              time: formatDateTime(ws.lastSyncedAt),
+            })}
           </span>
         ) : null}
       </div>
       {ws.deferredReason ? (
         <p className="detail-cloud-note">
-          {DEFERRED_REASON_LABELS[ws.deferredReason] ?? ws.deferredReason}
+          {deferredReasonKey ? t(deferredReasonKey) : ws.deferredReason}
         </p>
       ) : null}
       {ws.status === "missing" ? (
-        <p className="detail-cloud-note">
-          原路径文件/目录当前不可达；已入库内容保持完整，不会自动删除。
-        </p>
+        <p className="detail-cloud-note">{t("lib.detail.watch.missingNote")}</p>
       ) : null}
       {ws.status === "cloud_placeholder" ? (
         <p className="detail-cloud-note">
-          检测到云端按需占位文件，为节省电量与流量已跳过自动读取。
+          {t("lib.detail.watch.placeholderNote")}
         </p>
       ) : null}
       {saved ? (
         <p className="detail-cloud-status" role="status">
-          已更新监控模式
+          {t("lib.detail.watch.saved")}
         </p>
       ) : null}
       {error ? (
@@ -829,6 +862,7 @@ export function ItemDetail({
   onReanalyze,
   reanalyzeEntry,
 }: ItemDetailProps) {
+  const { t } = useI18n();
   const resolvedReanalyze = useResolvedReanalyze(
     onReanalyze,
     item && reanalyzeEntry !== undefined ? { [item.id]: reanalyzeEntry } : undefined,
@@ -842,8 +876,8 @@ export function ItemDetail({
         <div className="detail-placeholder-mark" aria-hidden="true">
           <BrandMark size={58} />
         </div>
-        <h2>选择一条信息</h2>
-        <p>从左侧列表打开条目，查看正文、来源和处理信息。</p>
+        <h2>{t("lib.detail.idleTitle")}</h2>
+        <p>{t("lib.detail.idleDesc")}</p>
       </div>
     );
   }
@@ -851,7 +885,7 @@ export function ItemDetail({
   if (state === "loading") {
     return (
       <div className="detail-loading" role="status" aria-live="polite">
-        <span className="sr-only">正在读取条目详情…</span>
+        <span className="sr-only">{t("lib.detail.loading")}</span>
         <span className="skeleton-line skeleton-line-short" aria-hidden="true" />
         <span
           className="skeleton-line skeleton-line-title"
@@ -871,7 +905,7 @@ export function ItemDetail({
     return (
       <div className="detail-state">
         <ErrorNotice
-          message={error ?? "无法读取条目详情。"}
+          message={error ?? t("lib.detail.loadError")}
           onRetry={onRetry}
         />
       </div>
@@ -894,7 +928,9 @@ export function ItemDetail({
         <span className={`type-badge type-${item.primaryType}`}>
           {ITEM_TYPE_LABELS[item.primaryType]}
         </span>
-        <span className="detail-revision">修订 {item.revision}</span>
+        <span className="detail-revision">
+          {t("lib.detail.revision", { revision: item.revision })}
+        </span>
         {resolvedReanalyze.trigger ? (
           <ReanalyzeButton
             itemTitle={item.title}
@@ -910,7 +946,9 @@ export function ItemDetail({
       <h2 id="detail-title">{item.title}</h2>
 
       <div className="detail-meta">
-        <span>更新于 {formatDateTime(item.updatedAt)}</span>
+        <span>
+          {t("lib.updatedAt", { time: formatDateTime(item.updatedAt) })}
+        </span>
         {item.category ? <span>{item.category}</span> : null}
         {detailFormat ? (
           <span className="detail-format">{detailFormat}</span>
@@ -926,13 +964,13 @@ export function ItemDetail({
             {item.watchStatus.effectiveEnabled
               ? (WATCH_STATUS_LABELS[item.watchStatus.status] ??
                 item.watchStatus.status)
-              : "未监控"}
+              : t("lib.detail.watch.badgeDisabled")}
           </span>
         ) : null}
       </div>
 
       {item.tags.length > 0 ? (
-        <ul className="tag-list" aria-label="标签">
+        <ul className="tag-list" aria-label={t("lib.detail.tagsAria")}>
           {item.tags.map((tag) => (
             <li key={tag}>#{tag}</li>
           ))}
@@ -964,19 +1002,28 @@ export function ItemDetail({
       ) : null}
 
       {!isFolder && item.summary?.trim() ? (
-        <section className="detail-summary-card" aria-label="内容摘要">
-          <span className="detail-summary-label">摘要</span>
+        <section
+          className="detail-summary-card"
+          aria-label={t("lib.detail.summaryAria")}
+        >
+          <span className="detail-summary-label">
+            {t("lib.detail.summaryLabel")}
+          </span>
           <p>{item.summary.trim()}</p>
         </section>
       ) : null}
 
       {isFolder ? (
         <details className="folder-raw-index">
-          <summary>查看完整索引文本</summary>
-          <div className="detail-content">{item.content || "（尚无索引正文）"}</div>
+          <summary>{t("lib.detail.folderIndexToggle")}</summary>
+          <div className="detail-content">
+            {item.content || t("lib.detail.folderIndexEmpty")}
+          </div>
         </details>
       ) : (
-        <div className="detail-content">{item.content || "（无正文）"}</div>
+        <div className="detail-content">
+          {item.content || t("lib.detail.contentEmpty")}
+        </div>
       )}
 
       {item.hasSecret && onRevealSecret ? (
@@ -990,7 +1037,9 @@ export function ItemDetail({
           className="detail-section detail-linked-webpages"
           aria-labelledby="detail-linked-webpages"
         >
-          <h3 id="detail-linked-webpages">包含的网页链接</h3>
+          <h3 id="detail-linked-webpages">
+            {t("lib.detail.linkedWebpagesTitle")}
+          </h3>
           <LinkedWebpagesList
             links={item.linkedWebpages}
             runtime={runtime}
@@ -1002,19 +1051,19 @@ export function ItemDetail({
       ) : null}
 
       <section className="detail-section" aria-labelledby="detail-source">
-        <h3 id="detail-source">来源</h3>
+        <h3 id="detail-source">{t("lib.detail.source.title")}</h3>
         <dl className="source-grid">
           <div>
-            <dt>方式</dt>
-            <dd>{SOURCE_KIND_LABELS[item.source.kind]}</dd>
+            <dt>{t("lib.detail.source.method")}</dt>
+            <dd>{t(SOURCE_KIND_KEYS[item.source.kind])}</dd>
           </div>
           <div>
-            <dt>描述</dt>
+            <dt>{t("lib.detail.source.label")}</dt>
             <dd>{item.source.label}</dd>
           </div>
           {item.source.kind === "url" && item.source.location ? (
             <div className="source-location">
-              <dt>地址</dt>
+              <dt>{t("lib.detail.source.address")}</dt>
               <dd className="detail-source-url-row">
                 <code title={item.source.location}>{item.source.location}</code>
                 {(() => {
@@ -1028,10 +1077,12 @@ export function ItemDetail({
                     <button
                       type="button"
                       className="detail-source-jump"
-                      aria-label={`在浏览器打开：${item.title}`}
+                      aria-label={t("lib.detail.openInBrowserAria", {
+                        title: item.title,
+                      })}
                       onClick={() => onOpenUrl(item.id, safeSourceUrl)}
                     >
-                      在浏览器打开 ↗
+                      {t("lib.detail.openInBrowser")}
                     </button>
                   ) : (
                     <a
@@ -1039,9 +1090,11 @@ export function ItemDetail({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="detail-source-jump"
-                      aria-label={`在浏览器打开：${item.title}`}
+                      aria-label={t("lib.detail.openInBrowserAria", {
+                        title: item.title,
+                      })}
                     >
-                      在浏览器打开 ↗
+                      {t("lib.detail.openInBrowser")}
                     </a>
                   );
                 })()}
@@ -1051,10 +1104,10 @@ export function ItemDetail({
           {(item.source.kind === "file" || item.source.kind === "folder") &&
           item.source.location ? (
             <div className="source-location source-path">
-              <dt>本机路径</dt>
+              <dt>{t("lib.detail.source.localPath")}</dt>
               <dd>
                 <details open={item.source.kind === "folder"}>
-                  <summary>显示本机路径</summary>
+                  <summary>{t("lib.detail.source.showLocalPath")}</summary>
                   <code title={item.source.location}>
                     {item.source.location}
                   </code>
@@ -1086,9 +1139,14 @@ export function ItemDetail({
 
       <footer className="detail-footer">
         <span>
-          条目 ID <code>{item.id}</code>
+          {t("lib.detail.itemIdPrefix")}
+          <code>{item.id}</code>
         </span>
-        <span>创建于 {formatDateTime(item.createdAt)}</span>
+        <span>
+          {t("lib.detail.createdAt", {
+            time: formatDateTime(item.createdAt),
+          })}
+        </span>
       </footer>
     </article>
   );

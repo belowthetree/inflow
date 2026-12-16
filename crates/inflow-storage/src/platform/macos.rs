@@ -19,7 +19,7 @@ use core_foundation::base::{
 use core_foundation::boolean::CFBoolean;
 use core_foundation::data::{CFData, CFDataGetTypeID, CFDataRef};
 use core_foundation::dictionary::CFDictionary;
-use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::string::{CFString, CFStringGetTypeID, CFStringRef};
 use inflow_domain::{ErrorCode, IwError, Result};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -536,6 +536,48 @@ fn relax_acl_trusted_applications(acl: SecACLRef, fallback_desc: &CFString) -> R
         ));
     }
     Ok(())
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFLocaleCopyPreferredLanguages() -> CFArrayRef;
+}
+
+/// Query macOS's ordered preferred UI languages via `CFLocaleCopyPreferredLanguages`.
+pub(crate) fn preferred_ui_languages() -> Vec<String> {
+    // SAFETY: CoreFoundation returns a +1 retained `CFArrayRef` of `CFStringRef`,
+    // or NULL on allocation failure. `CfOwned` releases it on exit.
+    let raw_array = unsafe { CFLocaleCopyPreferredLanguages() };
+    if raw_array.is_null() {
+        return Vec::new();
+    }
+    let _guard = CfOwned(raw_array.cast());
+    // SAFETY: `raw_array` is a valid non-null `CFArrayRef`.
+    let count = unsafe { CFArrayGetCount(raw_array) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    // SAFETY: `CFStringGetTypeID` has no preconditions.
+    let string_type_id = unsafe { CFStringGetTypeID() };
+    let mut out = Vec::new();
+    for index in 0..count {
+        // SAFETY: `0 <= index < count`.
+        let elem = unsafe { CFArrayGetValueAtIndex(raw_array, index) };
+        if elem.is_null() {
+            continue;
+        }
+        // SAFETY: `elem` is a borrowed non-null CF object inside `raw_array`.
+        if unsafe { CFGetTypeID(elem) } != string_type_id {
+            continue;
+        }
+        // SAFETY: Type id checked above; `wrap_under_get_rule` retains/releases cleanly.
+        let value = unsafe { CFString::wrap_under_get_rule(elem as CFStringRef) }.to_string();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 #[cfg(test)]

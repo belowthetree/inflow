@@ -10,6 +10,7 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { CloudPolicy } from "../bridge/types";
 import { CaptureToast } from "../components/CaptureToast";
 import type { CaptureToastState } from "../hooks/useCaptureToast";
+import { t as translate, useI18n } from "../i18n";
 import type { CaptureNoticeTone } from "../lib/captureFeedback";
 
 interface CaptureOverlayAppProps {
@@ -58,6 +59,7 @@ function normalizeTone(tone?: string): CaptureNoticeTone {
  * - 承载 `toast` 外部采集反馈与 `selection` 划词操作胶囊，悬停暂停自动隐藏。
  */
 export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
+  const { t } = useI18n();
   const [toast, setToast] = useState<CaptureToastState | null>(null);
   const [selection, setSelection] = useState<SelectionOverlayState | null>(null);
   const [hovered, setHovered] = useState(false);
@@ -231,7 +233,10 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
             ? {
                 ...prev,
                 phase: "error",
-                errorText: describeError(err, "添加失败"),
+                errorText: describeError(
+                  err,
+                  translate("capture.notice.failTitle"),
+                ),
               }
             : prev,
         );
@@ -272,7 +277,10 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
           ? {
               ...prev,
               phase: "error",
-              errorText: describeError(err, "操作失败"),
+              errorText: describeError(
+                err,
+                translate("overlay.error.operationFailed"),
+              ),
             }
           : prev,
       );
@@ -354,7 +362,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
             className="selection-pill"
             data-testid="selection-pill"
             role="toolbar"
-            aria-label="划词操作"
+            aria-label={t("overlay.toolbarLabel")}
           >
             {selection.phase === "idle" ? (
               <>
@@ -366,14 +374,16 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   onMouseDown={preventMouseDownFocus}
                   onClick={() => void handleConfirm()}
                 >
-                  {selection.detectedKind === "webpage" ? "添加网页" : "添加为信息"}
+                  {selection.detectedKind === "webpage"
+                    ? t("overlay.action.savePage")
+                    : t("overlay.action.save")}
                 </button>
                 <span className="selection-pill-divider" aria-hidden="true" />
                 <button
                   type="button"
                   className="selection-pill-btn is-icon"
                   data-testid="selection-more"
-                  aria-label="更多选项"
+                  aria-label={t("overlay.action.more")}
                   aria-expanded={false}
                   onMouseDown={preventMouseDownFocus}
                   onClick={() =>
@@ -394,7 +404,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   onMouseDown={preventMouseDownFocus}
                   onClick={() => void handleConfirm("local_only")}
                 >
-                  仅本地保存
+                  {t("overlay.action.localOnly")}
                 </button>
                 {selection.sourceProcess ? (
                   <>
@@ -407,7 +417,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                       onMouseDown={preventMouseDownFocus}
                       onClick={() => void handleExcludeApp()}
                     >
-                      在此应用中禁用
+                      {t("overlay.action.disableHere")}
                     </button>
                   </>
                 ) : null}
@@ -416,7 +426,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   type="button"
                   className="selection-pill-btn is-icon"
                   data-testid="selection-menu-back"
-                  aria-label="返回"
+                  aria-label={t("overlay.action.back")}
                   onMouseDown={preventMouseDownFocus}
                   onClick={() =>
                     setSelection((prev) =>
@@ -429,7 +439,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
               </>
             ) : selection.phase === "submitting" ? (
               <span className="selection-pill-status" role="status">
-                添加中…
+                {t("overlay.status.saving")}
               </span>
             ) : selection.phase === "confirmed" ? (
               <>
@@ -438,7 +448,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                     className="selection-pill-dot is-success"
                     aria-hidden="true"
                   />
-                  已添加
+                  {t("overlay.status.saved")}
                 </span>
                 <span className="selection-pill-divider" aria-hidden="true" />
                 <button
@@ -448,7 +458,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   onMouseDown={preventMouseDownFocus}
                   onClick={() => handleOpenItem(selection.savedItemId ?? "")}
                 >
-                  查看
+                  {t("shell.view")}
                 </button>
               </>
             ) : (
@@ -459,14 +469,14 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                     aria-hidden="true"
                   />
                   <span className="selection-pill-error-text">
-                    {selection.errorText || "添加失败"}
+                    {selection.errorText || t("capture.notice.failTitle")}
                   </span>
                 </span>
                 <span className="selection-pill-divider" aria-hidden="true" />
                 <button
                   type="button"
                   className="selection-pill-btn is-icon"
-                  aria-label="关闭"
+                  aria-label={t("overlay.action.close")}
                   onMouseDown={preventMouseDownFocus}
                   onClick={handleDismiss}
                 >

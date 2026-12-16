@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import type { ProviderDraft } from "../../lib/providerRules";
 import { credentialState, kindLabel } from "../../lib/providerRules";
 import type { ProviderEditorProps } from "./ProviderEditor";
@@ -34,6 +35,7 @@ export function ProviderCard({
   onConfirmDelete,
   editor,
 }: ProviderCardProps) {
+  const { t } = useI18n();
   const credential = credentialState(draft);
 
   return (
@@ -50,7 +52,9 @@ export function ProviderCard({
           />
           <span className="model-provider-credential">{credential.text}</span>
           {isActive ? (
-            <span className="model-provider-current">当前</span>
+            <span className="model-provider-current">
+              {t("settings.models.card.current")}
+            </span>
           ) : null}
         </div>
         <div className="model-provider-actions">
@@ -59,7 +63,9 @@ export function ProviderCard({
             className="text-button"
             onClick={onToggleEditing}
           >
-            {isEditing ? "收起" : "编辑"}
+            {isEditing
+              ? t("settings.models.action.collapse")
+              : t("settings.models.card.edit")}
           </button>
           <button
             type="button"
@@ -67,39 +73,43 @@ export function ProviderCard({
             disabled={isActive}
             onClick={onSetActive}
           >
-            设为当前
+            {t("settings.models.card.setCurrent")}
           </button>
           <button
             type="button"
             className="text-button is-danger"
             onClick={onRequestDelete}
           >
-            删除
+            {t("settings.models.action.delete")}
           </button>
         </div>
       </div>
 
       <div className="model-provider-meta">
-        <code>{draft.model || "未选择模型"}</code>
-        <span>{draft.baseUrl || "未填写 Base URL"}</span>
+        <code>{draft.model || t("settings.models.card.noModel")}</code>
+        <span>{draft.baseUrl || t("settings.models.card.noBaseUrl")}</span>
         <span>
-          {draft.apiKeyEnv ? `环境变量 ${draft.apiKeyEnv}` : "无环境变量"}
+          {draft.apiKeyEnv
+            ? t("provider.source.envNamed", { name: draft.apiKeyEnv })
+            : t("settings.models.card.noEnv")}
         </span>
       </div>
 
       {isDeleting ? (
         <div className="model-delete-confirm" role="alert">
-          <span>删除「{draft.label}」及其独立密钥？保存后生效。</span>
+          <span>
+            {t("settings.models.card.deleteConfirm", { label: draft.label })}
+          </span>
           <div>
             <button type="button" className="text-button" onClick={onCancelDelete}>
-              取消
+              {t("settings.models.action.cancel")}
             </button>
             <button
               type="button"
               className="text-button is-danger"
               onClick={onConfirmDelete}
             >
-              确认删除
+              {t("settings.models.card.confirmDelete")}
             </button>
           </div>
         </div>

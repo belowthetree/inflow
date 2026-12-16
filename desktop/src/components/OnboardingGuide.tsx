@@ -7,6 +7,12 @@ import type { EmbeddingSettingsController } from "../hooks/useEmbeddingSettings"
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
+import { applyLocaleSettingsSnapshot, useI18n } from "../i18n";
+import type {
+  I18nHookValue,
+  LocalePreference,
+  NoParamMessageKey,
+} from "../i18n";
 import { secretStorageLabel, submitShortcutLabel } from "../lib/platform";
 import {
   DEFAULT_QUICK_SEARCH_SHORTCUT,
@@ -27,6 +33,7 @@ export type OnboardingPageId =
 type TopicTone = "blue" | "red" | "green" | "neutral";
 
 interface OnboardingStep {
+  id: string;
   title: string;
   body: string;
   /** 标题右侧的小标签（可选）。 */
@@ -35,12 +42,12 @@ interface OnboardingStep {
 
 interface OnboardingPageMeta {
   id: OnboardingPageId;
-  label: string;
-  eyebrow?: string;
-  title: string;
-  lead: string;
+  labelKey: NoParamMessageKey;
+  eyebrowKey?: NoParamMessageKey;
+  titleKey: NoParamMessageKey;
+  leadKey: NoParamMessageKey;
   /** 页脚一句补充说明（可选页提示可跳过）。 */
-  note?: string;
+  noteKey?: NoParamMessageKey;
   tone: TopicTone;
   iconPath: string;
 }
@@ -48,49 +55,49 @@ interface OnboardingPageMeta {
 const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
   {
     id: "welcome",
-    label: "欢迎页",
-    title: "欢迎使用信息流",
-    lead: "本地优先的个人多模态信息管家 · 先保存，再理解",
+    labelKey: "onboarding.page.welcome.label",
+    titleKey: "onboarding.page.welcome.title",
+    leadKey: "onboarding.page.welcome.lead",
     tone: "neutral",
     iconPath: "",
   },
   {
     id: "api",
-    label: "API 设置",
-    eyebrow: "01 · API 设置",
-    title: "连接 AI 模型与联网抓取（可选）",
-    lead: "填好模型服务即可启用智能回答与文档整理；不填也能先用本地检索。",
-    note: "可点「下一页」跳过，稍后在「设置 → 模型与联网」中配置。",
+    labelKey: "onboarding.page.api.label",
+    eyebrowKey: "onboarding.page.api.eyebrow",
+    titleKey: "onboarding.page.api.title",
+    leadKey: "onboarding.page.api.lead",
+    noteKey: "onboarding.page.api.note",
     tone: "blue",
     iconPath: "M4 7h10M18 7h2M14 4.5v5M4 17h4M12 17h8M8 14.5v5",
   },
   {
     id: "deps",
-    label: "依赖下载",
-    eyebrow: "02 · 依赖下载",
-    title: "按需下载本地离线模型（可选）",
-    lead: "下载语义向量与语音转写模型，离线也能语义搜索与音视频转文字。",
-    note: "可点「下一页」跳过，稍后在「设置 → 数据与引擎」中下载。",
+    labelKey: "onboarding.page.deps.label",
+    eyebrowKey: "onboarding.page.deps.eyebrow",
+    titleKey: "onboarding.page.deps.title",
+    leadKey: "onboarding.page.deps.lead",
+    noteKey: "onboarding.page.deps.note",
     tone: "green",
     iconPath: "M12 3.5v11M7.5 10.5 12 15l4.5-4.5M4.5 18.5h15",
   },
   {
     id: "capture",
-    label: "添加内容",
-    eyebrow: "03 · 添加内容",
-    title: "直接拖入文件就可以使用",
-    lead: "把文件或文件夹拖进窗口，系统会自动解析并建立本地索引。",
+    labelKey: "onboarding.page.capture.label",
+    eyebrowKey: "onboarding.page.capture.eyebrow",
+    titleKey: "onboarding.page.capture.title",
+    leadKey: "onboarding.page.capture.lead",
     tone: "green",
     iconPath:
       "M6.5 3.5h8l3.5 3.5v13.5h-11.5zM14.5 3.5V7h3.5M9.5 12.5h5M9.5 16h5",
   },
   {
     id: "search",
-    label: "搜索与快捷键",
-    eyebrow: "04 · 快速搜索",
-    title: "使用快捷键或在应用里搜索",
-    lead: "用全局快捷键唤出悬浮搜索框，或在主窗口直接输入关键词。",
-    note: "快捷键可在「设置 → 快捷搜索」中修改。",
+    labelKey: "onboarding.page.search.label",
+    eyebrowKey: "onboarding.page.search.eyebrow",
+    titleKey: "onboarding.page.search.title",
+    leadKey: "onboarding.page.search.lead",
+    noteKey: "onboarding.page.search.note",
     tone: "neutral",
     iconPath:
       "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4.2 4.2",
@@ -98,29 +105,29 @@ const ONBOARDING_PAGES: ReadonlyArray<OnboardingPageMeta> = [
 ];
 
 const WELCOME_HIGHLIGHTS: ReadonlyArray<{
-  label: string;
+  labelKey: NoParamMessageKey;
   tone: TopicTone;
   iconPath: string;
 }> = [
   {
-    label: "密码保险箱",
+    labelKey: "onboarding.welcome.highlight.vault",
     tone: "red",
     iconPath: "M7 10.5V7.5a5 5 0 0 1 10 0v3M5.5 10.5h13v9.5h-13zM12 14v2.5",
   },
   {
-    label: "文章与笔记",
+    labelKey: "onboarding.welcome.highlight.notes",
     tone: "blue",
     iconPath:
       "M5.5 4.5h13a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18V6a1.5 1.5 0 0 1 1.5-1.5zM8 9.5h8M8 13h8M8 16.5h5",
   },
   {
-    label: "文件与文件夹",
+    labelKey: "onboarding.welcome.highlight.files",
     tone: "green",
     iconPath:
       "M3.5 6.8a2 2 0 0 1 2-2h4.1l1.9 2h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
   },
   {
-    label: "全局快捷搜索",
+    labelKey: "onboarding.welcome.highlight.quickSearch",
     tone: "neutral",
     iconPath:
       "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4.2 4.2",
@@ -185,21 +192,29 @@ function renderShortcutCombo(shortcut: string): ReactNode {
 function getPageSteps(
   pageId: "capture" | "search",
   activeShortcut: string,
+  t: I18nHookValue["t"],
 ): OnboardingStep[] {
   if (pageId === "capture") {
     return [
       {
-        title: "拖入文件与文件夹",
-        body: "PDF、Office、图片、音视频、3D 模型或整个文件夹，拖入主窗口或桌面浮窗即可收入。",
+        id: "drop",
+        title: t("onboarding.capture.step.drop.title"),
+        body: t("onboarding.capture.step.drop.body"),
       },
       {
-        title: "随时记录文章与笔记",
-        body: `在顶部输入胶囊粘贴正文或链接，按 ${submitShortcutLabel()} 保存。`,
+        id: "notes",
+        title: t("onboarding.capture.step.notes.title"),
+        body: t("onboarding.capture.step.notes.body", {
+          shortcut: submitShortcutLabel(),
+        }),
       },
       {
-        title: "本机加密保存密码",
-        body: `粘贴含密码的文本会自动识别，密码由${secretStorageLabel()}加密封存。`,
-        badge: "本地加密",
+        id: "secret",
+        title: t("onboarding.capture.step.secret.title"),
+        body: t("onboarding.capture.step.secret.body", {
+          storage: secretStorageLabel(),
+        }),
+        badge: t("onboarding.capture.step.secret.badge"),
       },
     ];
   }
@@ -207,16 +222,21 @@ function getPageSteps(
   const displayShortcut = formatShortcutForDisplay(activeShortcut);
   return [
     {
-      title: "全局快捷键随时唤出",
-      body: `在任意界面按下 ${displayShortcut}，唤出快捷输入台，按 Esc 收起。`,
+      id: "hotkey",
+      title: t("onboarding.search.step.hotkey.title"),
+      body: t("onboarding.search.step.hotkey.body", {
+        shortcut: displayShortcut,
+      }),
     },
     {
-      title: "在应用里搜索与问 Agent",
-      body: "输入关键词即时检索本地内容，按 Enter 让 Agent 生成带引用的回答。",
+      id: "agent",
+      title: t("onboarding.search.step.agent.title"),
+      body: t("onboarding.search.step.agent.body"),
     },
     {
-      title: "结果快捷操作",
-      body: "Tab 进入结果，↑ / ↓ 切换，右键卡片可复制、打开或定位。",
+      id: "actions",
+      title: t("onboarding.search.step.actions.title"),
+      body: t("onboarding.search.step.actions.body"),
     },
   ];
 }
@@ -230,6 +250,7 @@ function FeatureVisual({
   activeShortcut: string;
   quickSearchSettings: QuickSearchSettings | null;
 }) {
+  const { t } = useI18n();
   if (pageId === "capture") {
     return (
       <div className="onboarding-visual-card">
@@ -245,33 +266,35 @@ function FeatureVisual({
               <span className="onboarding-mock-mini-icon tone-green">
                 <TopicGlyph path="M4.5 5.5h15v13h-15zM4.5 10.5h15M9.5 5.5v13M14.5 5.5v13" />
               </span>
-              <small>表格</small>
+              <small>{t("onboarding.capture.format.sheets")}</small>
             </span>
             <span className="onboarding-mock-fmt">
               <span className="onboarding-mock-mini-icon tone-blue">
                 <TopicGlyph path="M4.5 5.5h15v13h-15zM4.5 15.5l4.2-4.2 3 3 3.8-4.8 4 6" />
               </span>
-              <small>图片</small>
+              <small>{t("format.image")}</small>
             </span>
             <span className="onboarding-mock-fmt">
               <span className="onboarding-mock-mini-icon tone-green">
                 <TopicGlyph path="M4 10v4M8 7.5v9M12 4.5v15M16 7.5v9M20 10v4" />
               </span>
-              <small>音频</small>
+              <small>{t("format.audio")}</small>
             </span>
             <span className="onboarding-mock-fmt">
               <span className="onboarding-mock-mini-icon tone-blue">
                 <TopicGlyph path="M3.5 6.8a2 2 0 0 1 2-2h4.1l1.9 2h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
               </span>
-              <small>文件夹</small>
+              <small>{t("format.folder")}</small>
             </span>
           </div>
           <div className="onboarding-mock-floating-target">
             <BrandMark size={48} surface="floating" state="open" />
-            <span className="onboarding-mock-paper-tag">松开收入</span>
+            <span className="onboarding-mock-paper-tag">
+              {t("floating.dropHere")}
+            </span>
           </div>
           <p className="onboarding-mock-drop-caption">
-            直接拖入主窗口或桌面浮窗 · 单次最多 20 项
+            {t("onboarding.capture.dropCaption")}
           </p>
         </div>
       </div>
@@ -285,28 +308,32 @@ function FeatureVisual({
           {renderShortcutCombo(formatShortcutForDisplay(activeShortcut))}
         </div>
         {quickSearchSettings && !quickSearchSettings.enabled ? (
-          <span className="onboarding-status-pill">当前已关闭</span>
+          <span className="onboarding-status-pill">
+            {t("onboarding.search.disabledBadge")}
+          </span>
         ) : null}
       </div>
       <div className="onboarding-mock-spotlight">
         <BrandMark size={24} surface="app" />
         <span className="onboarding-mock-spotlight-text">
-          搜索本地文章、文件、文件夹、密码描述…
+          {t("onboarding.search.mockPlaceholder")}
         </span>
-        <span className="onboarding-mock-primary">↵ 问 Agent</span>
+        <span className="onboarding-mock-primary">
+          {t("onboarding.search.mockAsk")}
+        </span>
       </div>
       <div className="onboarding-mock-key-legend">
         <span>
-          <kbd>Tab</kbd> 进入结果
+          <kbd>Tab</kbd> {t("onboarding.search.legend.tab")}
         </span>
         <span>
-          <kbd>↑↓</kbd> 切换
+          <kbd>↑↓</kbd> {t("onboarding.search.legend.arrows")}
         </span>
         <span>
-          <kbd>Enter</kbd> 问 Agent
+          <kbd>Enter</kbd> {t("onboarding.search.legend.enter")}
         </span>
         <span>
-          <kbd>Esc</kbd> 收起
+          <kbd>Esc</kbd> {t("onboarding.search.legend.esc")}
         </span>
       </div>
     </div>
@@ -330,7 +357,9 @@ export function OnboardingGuide({
   mock,
   onRefreshSetup,
 }: OnboardingGuideProps) {
+  const { t, preference, systemLocale } = useI18n();
   const [activeIndex, setActiveIndex] = useState(0);
+  const [savingLocale, setSavingLocale] = useState(false);
   const [quickSearchSettings, setQuickSearchSettings] =
     useState<QuickSearchSettings | null>(null);
 
@@ -473,8 +502,31 @@ export function OnboardingGuide({
 
   const pageSteps =
     currentPage.id === "capture" || currentPage.id === "search"
-      ? getPageSteps(currentPage.id, activeShortcut)
+      ? getPageSteps(currentPage.id, activeShortcut, t)
       : null;
+
+  const handleLocaleChange = async (next: LocalePreference) => {
+    if (savingLocale || next === preference) {
+      return;
+    }
+    setSavingLocale(true);
+    try {
+      const updated = await bridge.updateLocaleSettings({ preference: next });
+      applyLocaleSettingsSnapshot(updated, {
+        syncStorage: true,
+        broadcast: bridge.info.runtime !== "tauri",
+      });
+    } catch {
+      // Keep onboarding unblocked when locale persistence fails.
+    } finally {
+      setSavingLocale(false);
+    }
+  };
+
+  const systemLanguageName =
+    systemLocale === "zh-CN"
+      ? t("locale.native.zh-CN")
+      : t("locale.native.en");
 
   return (
     <section
@@ -483,29 +535,54 @@ export function OnboardingGuide({
       className="onboarding-screen"
       role="dialog"
       aria-modal="true"
-      aria-label="信息流使用说明"
+      aria-label={t("onboarding.dialogLabel")}
     >
       <header className="onboarding-topbar">
         <div className="onboarding-topbar-brand">
           <BrandMark size={26} surface="app" />
-          <strong>信息流</strong>
-          <span className="onboarding-topbar-sub">使用说明</span>
+          <strong>{t("brand.name")}</strong>
+          <span className="onboarding-topbar-sub">
+            {t("onboarding.topbar.subtitle")}
+          </span>
         </div>
 
-        <div className="onboarding-topbar-progress">
-          <div className="onboarding-progress-track" aria-hidden="true">
-            {ONBOARDING_PAGES.map((page, index) => (
-              <span
-                key={page.id}
-                className={`onboarding-progress-seg${
-                  index <= activeIndex ? " is-done" : ""
-                }`}
-              />
-            ))}
+        <div className="onboarding-topbar-right">
+          <div className="onboarding-topbar-progress">
+            <div className="onboarding-progress-track" aria-hidden="true">
+              {ONBOARDING_PAGES.map((page, index) => (
+                <span
+                  key={page.id}
+                  className={`onboarding-progress-seg${
+                    index <= activeIndex ? " is-done" : ""
+                  }`}
+                />
+              ))}
+            </div>
+            <span className="onboarding-progress-count">
+              {activeIndex + 1} / {ONBOARDING_PAGES.length}
+            </span>
           </div>
-          <span className="onboarding-progress-count">
-            {activeIndex + 1} / {ONBOARDING_PAGES.length}
-          </span>
+
+          {isFirst ? (
+            <select
+              className="onboarding-locale-select"
+              data-testid="onboarding-locale-select"
+              aria-label={t("onboarding.languageSelect")}
+              value={preference}
+              disabled={savingLocale}
+              onChange={(event) =>
+                void handleLocaleChange(event.target.value as LocalePreference)
+              }
+            >
+              <option value="system">
+                {t("settings.locale.systemOption", {
+                  language: systemLanguageName,
+                })}
+              </option>
+              <option value="zh-CN">{t("locale.native.zh-CN")}</option>
+              <option value="en">{t("locale.native.en")}</option>
+            </select>
+          ) : null}
         </div>
       </header>
 
@@ -516,25 +593,25 @@ export function OnboardingGuide({
               <BrandMark size={72} surface="app" />
             </div>
             <span className="pane-eyebrow">QUICK START</span>
-            <h1>{currentPage.title}</h1>
-            <p className="onboarding-welcome-lead">{currentPage.lead}</p>
+            <h1>{t(currentPage.titleKey)}</h1>
+            <p className="onboarding-welcome-lead">{t(currentPage.leadKey)}</p>
 
             <div className="onboarding-welcome-tags">
               {WELCOME_HIGHLIGHTS.map((item) => (
-                <div key={item.label} className="onboarding-welcome-tag">
+                <div key={item.labelKey} className="onboarding-welcome-tag">
                   <span
                     className={`onboarding-chip-icon tone-${item.tone}`}
                     aria-hidden="true"
                   >
                     <TopicGlyph path={item.iconPath} />
                   </span>
-                  <span>{item.label}</span>
+                  <span>{t(item.labelKey)}</span>
                 </div>
               ))}
             </div>
 
             <p className="onboarding-welcome-note">
-              全部数据与密码均保存在本机；API 与模型配置可随时跳过。
+              {t("onboarding.welcome.note")}
             </p>
           </div>
         ) : (
@@ -550,14 +627,16 @@ export function OnboardingGuide({
                 >
                   <TopicGlyph path={currentPage.iconPath} />
                 </span>
-                {currentPage.eyebrow ? (
+                {currentPage.eyebrowKey ? (
                   <span className="onboarding-feature-eyebrow">
-                    {currentPage.eyebrow}
+                    {t(currentPage.eyebrowKey)}
                   </span>
                 ) : null}
               </div>
-              <h1>{currentPage.title}</h1>
-              <p className="onboarding-feature-lead">{currentPage.lead}</p>
+              <h1>{t(currentPage.titleKey)}</h1>
+              <p className="onboarding-feature-lead">
+                {t(currentPage.leadKey)}
+              </p>
             </header>
 
             {currentPage.id === "search" &&
@@ -594,7 +673,7 @@ export function OnboardingGuide({
                 {pageSteps ? (
                   <ol className="onboarding-steps">
                     {pageSteps.map((step, index) => (
-                      <li key={step.title} className="onboarding-step">
+                      <li key={step.id} className="onboarding-step">
                         <span
                           className="onboarding-step-num"
                           aria-hidden="true"
@@ -619,8 +698,8 @@ export function OnboardingGuide({
               </>
             )}
 
-            {currentPage.note ? (
-              <p className="onboarding-page-note">{currentPage.note}</p>
+            {currentPage.noteKey ? (
+              <p className="onboarding-page-note">{t(currentPage.noteKey)}</p>
             ) : null}
           </div>
         )}
@@ -635,7 +714,7 @@ export function OnboardingGuide({
                 className="ghost-button"
                 onClick={() => setActiveIndex((prev) => Math.max(0, prev - 1))}
               >
-                上一页
+                {t("onboarding.nav.prev")}
               </button>
             ) : (
               <span aria-hidden="true" />
@@ -660,7 +739,7 @@ export function OnboardingGuide({
                   setActiveIndex((prev) => Math.min(lastIndex, prev + 1))
                 }
               >
-                下一页
+                {t("onboarding.nav.next")}
               </button>
             ) : (
               <button
@@ -668,7 +747,7 @@ export function OnboardingGuide({
                 className="primary-button"
                 onClick={onClose}
               >
-                开始使用
+                {t("onboarding.nav.finish")}
               </button>
             )}
           </div>

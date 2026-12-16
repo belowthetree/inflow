@@ -20,6 +20,7 @@ import {
   uniqueModels,
 } from "../../lib/providerRules";
 import { secretStorageLabel } from "../../lib/platform";
+import { t as translate, useI18n } from "../../i18n";
 import type { ProviderDraft } from "../../lib/providerRules";
 import type { ModelsController } from "../SettingsDialog";
 
@@ -54,6 +55,7 @@ export function OnboardingApiStep({
   mock,
   onRefresh,
 }: OnboardingApiStepProps) {
+  const { t, tPlural } = useI18n();
   const initialProvider =
     models.settings.providers.find(
       (item) => item.id === models.settings.activeProvider,
@@ -189,7 +191,7 @@ export function OnboardingApiStep({
     }
     const trimmedBase = baseUrl.trim().replace(/\/+$/, "");
     if (selectedKind !== "ollama" && !trimmedBase) {
-      setFetchError("请先填写 Base URL。");
+      setFetchError(t("onboarding.api.error.baseUrlRequired"));
       return;
     }
     setFetchingModels(true);
@@ -207,7 +209,7 @@ export function OnboardingApiStep({
         setModel(result.models[0]!);
       }
     } catch (err) {
-      setFetchError(describeError(err, "获取模型列表失败。"));
+      setFetchError(describeError(err, t("onboarding.api.error.fetchModels")));
     } finally {
       setFetchingModels(false);
     }
@@ -220,11 +222,17 @@ export function OnboardingApiStep({
     const trimmedModel = model.trim();
     const trimmedBase = baseUrl.trim().replace(/\/+$/, "");
     if (!trimmedModel) {
-      setProbeResult({ ok: false, message: "请先填写模型名称。" });
+      setProbeResult({
+        ok: false,
+        message: t("onboarding.api.error.modelRequiredFirst"),
+      });
       return;
     }
     if (selectedKind !== "ollama" && !trimmedBase) {
-      setProbeResult({ ok: false, message: "请先填写 Base URL。" });
+      setProbeResult({
+        ok: false,
+        message: t("onboarding.api.error.baseUrlRequired"),
+      });
       return;
     }
     setProbing(true);
@@ -243,13 +251,13 @@ export function OnboardingApiStep({
       setProbeResult({
         ok: true,
         message: probe.reply.trim()
-          ? `连接成功：${probe.reply.trim()}`
-          : "连接成功，模型已返回响应。",
+          ? t("onboarding.api.probeSuccessReply", { reply: probe.reply.trim() })
+          : t("onboarding.api.probeSuccess"),
       });
     } catch (err) {
       setProbeResult({
         ok: false,
-        message: describeError(err, "连接测试失败。"),
+        message: describeError(err, t("onboarding.api.error.probeFailed")),
       });
     } finally {
       setProbing(false);
@@ -263,12 +271,12 @@ export function OnboardingApiStep({
     const trimmedModel = model.trim();
     const trimmedBase = baseUrl.trim().replace(/\/+$/, "");
     if (!trimmedModel) {
-      setSaveError("请填写模型名称。");
+      setSaveError(t("onboarding.api.error.modelRequired"));
       setSaveNotice(null);
       return;
     }
     if (selectedKind !== "ollama" && !trimmedBase) {
-      setSaveError("非 Ollama 提供商需要填写 Base URL。");
+      setSaveError(t("onboarding.api.error.baseUrlRequiredNonOllama"));
       setSaveNotice(null);
       return;
     }
@@ -339,11 +347,11 @@ export function OnboardingApiStep({
       setTouched(false);
       setSaveNotice(
         trimmedKey
-          ? "已保存模型配置并加密写入 API Key。"
-          : "已保存模型配置（若需使用云端服务请填写 API Key）。",
+          ? t("onboarding.api.savedWithKey")
+          : t("onboarding.api.savedWithoutKey"),
       );
     } catch (err) {
-      setSaveError(describeError(err, "保存模型配置失败，请重试。"));
+      setSaveError(describeError(err, t("onboarding.api.error.saveModel")));
     } finally {
       setSavingModel(false);
     }
@@ -366,7 +374,9 @@ export function OnboardingApiStep({
       setWebBaseUrl(next.deepseekBaseUrl);
     } catch (err) {
       if (reqId === webReqRef.current) {
-        setWebError(describeError(err, "无法读取联网抓取设置。"));
+        setWebError(
+          describeError(err, translate("onboarding.api.error.loadWeb")),
+        );
       }
     } finally {
       if (reqId === webReqRef.current) {
@@ -403,9 +413,9 @@ export function OnboardingApiStep({
       setWebEnabled(updated.enabled);
       setWebBaseUrl(updated.deepseekBaseUrl);
       setWebApiKey("");
-      setWebNotice("已保存联网抓取设置。");
+      setWebNotice(t("onboarding.api.webSaved"));
     } catch (err) {
-      setWebError(describeError(err, "保存联网抓取设置失败。"));
+      setWebError(describeError(err, t("onboarding.api.error.saveWeb")));
     } finally {
       setWebSaving(false);
     }
@@ -426,7 +436,7 @@ export function OnboardingApiStep({
       });
       setWebTestResult(res);
     } catch (err) {
-      setWebError(describeError(err, "测试联网抓取失败。"));
+      setWebError(describeError(err, t("onboarding.api.error.testWeb")));
     } finally {
       setWebTesting(false);
     }
@@ -439,11 +449,13 @@ export function OnboardingApiStep({
     <div className="onboarding-setup-stack">
       <div className="onboarding-setup-card">
         <div className="onboarding-setup-head">
-          <strong>对话与整理模型</strong>
+          <strong>{t("onboarding.api.modelCard.title")}</strong>
           <span
             className={`onboarding-status-badge${models.settings.available ? " is-ready" : ""}`}
           >
-            {models.settings.available ? "当前已就绪" : "可选配置"}
+            {models.settings.available
+              ? t("onboarding.api.status.ready")
+              : t("onboarding.api.status.optional")}
           </span>
         </div>
 
@@ -455,7 +467,7 @@ export function OnboardingApiStep({
               className="text-button"
               onClick={onRefresh}
             >
-              重试读取
+              {t("onboarding.api.retryLoad")}
             </button>
           </div>
         ) : null}
@@ -463,7 +475,7 @@ export function OnboardingApiStep({
         <div
           className="onboarding-preset-group"
           role="radiogroup"
-          aria-label="选择模型服务类型"
+          aria-label={t("onboarding.api.presetGroupLabel")}
         >
           {MODEL_PROVIDER_PRESETS.map((preset) => {
             const active = selectedKind === preset.kind;
@@ -480,10 +492,10 @@ export function OnboardingApiStep({
                 <strong>{preset.label}</strong>
                 <span>
                   {preset.kind === "ollama"
-                    ? "本地免密钥"
+                    ? t("onboarding.api.preset.ollamaHint")
                     : preset.kind === "opencode_go"
-                      ? "Go 订阅通道"
-                      : "通用网关"}
+                      ? t("onboarding.api.preset.opencodeGoHint")
+                      : t("onboarding.api.preset.openaiCompatibleHint")}
                 </span>
               </button>
             );
@@ -516,14 +528,16 @@ export function OnboardingApiStep({
           </div>
 
           <div className="onboarding-field">
-            <label htmlFor="onboarding-model-name">模型名称</label>
+            <label htmlFor="onboarding-model-name">
+              {t("onboarding.api.field.model")}
+            </label>
             <div className="onboarding-model-row">
               <input
                 id="onboarding-model-name"
                 type="text"
                 spellCheck={false}
                 disabled={busyModel}
-                placeholder="例如 gpt-4o-mini / qwen2.5:7b"
+                placeholder={t("onboarding.api.field.modelPlaceholder")}
                 value={model}
                 onChange={(event) => {
                   setTouched(true);
@@ -539,13 +553,18 @@ export function OnboardingApiStep({
                 disabled={busyModel || fetchingModels}
                 onClick={() => void handleFetchModels()}
               >
-                {fetchingModels ? "获取中…" : "获取模型"}
+                {fetchingModels
+                  ? t("onboarding.api.fetchingModels")
+                  : t("onboarding.api.fetchModels")}
               </button>
             </div>
           </div>
 
           {fetchedModels.length > 0 ? (
-            <div className="onboarding-candidate-chips" aria-label="可用模型候选">
+            <div
+              className="onboarding-candidate-chips"
+              aria-label={t("onboarding.api.candidatesLabel")}
+            >
               {fetchedModels.slice(0, 6).map((candidate) => (
                 <button
                   key={candidate}
@@ -566,7 +585,7 @@ export function OnboardingApiStep({
           <div className="onboarding-field">
             <label htmlFor="onboarding-model-api-key">
               {selectedKind === "ollama"
-                ? "API Key（Ollama 本地服务可留空）"
+                ? t("onboarding.api.field.apiKeyOllama")
                 : "API Key"}
             </label>
             <input
@@ -577,10 +596,12 @@ export function OnboardingApiStep({
               disabled={busyModel}
               placeholder={
                 existingMatched?.apiKeyConfigured
-                  ? "已配置密钥（留空保留原密钥）"
+                  ? t("onboarding.api.field.apiKeyConfiguredPlaceholder")
                   : selectedKind === "ollama"
-                    ? "本地服务通常无需填写"
-                    : `输入 API Key（只在${secretStorageLabel()}加密存储）`
+                    ? t("onboarding.api.field.apiKeyOllamaPlaceholder")
+                    : t("onboarding.api.field.apiKeyPlaceholder", {
+                        storage: secretStorageLabel(),
+                      })
               }
               value={apiKeyDraft}
               onChange={(event) => {
@@ -625,7 +646,9 @@ export function OnboardingApiStep({
             disabled={busyModel || probing}
             onClick={() => void handleTestModel()}
           >
-            {probing ? "测试中…" : "测试连接"}
+            {probing
+              ? t("onboarding.api.testing")
+              : t("onboarding.api.testConnection")}
           </button>
           <button
             type="button"
@@ -633,7 +656,9 @@ export function OnboardingApiStep({
             disabled={busyModel || models.providerState === "loading"}
             onClick={() => void handleSaveModel()}
           >
-            {busyModel ? "保存中…" : "保存模型配置"}
+            {busyModel
+              ? t("onboarding.api.saving")
+              : t("onboarding.api.saveModel")}
           </button>
         </div>
       </div>
@@ -646,14 +671,16 @@ export function OnboardingApiStep({
           onClick={handleToggleWebTools}
         >
           <span className="onboarding-collapsible-title">
-            <strong>DeepSeek 联网网页抓取（可选）</strong>
-            <small>遇到反爬限制网站时可启用代理抓取，未配置自动使用内置抓取</small>
+            <strong>{t("onboarding.api.webCard.title")}</strong>
+            <small>{t("onboarding.api.webCard.subtitle")}</small>
           </span>
           <span className="onboarding-collapsible-right">
             <span
               className={`onboarding-status-badge${webReady ? " is-ready" : ""}`}
             >
-              {webReady ? "已启用" : "内置抓取"}
+              {webReady
+                ? t("onboarding.api.status.enabled")
+                : t("onboarding.api.status.builtinFetch")}
             </span>
             <span className="onboarding-chevron" aria-hidden="true">
               {webToolsOpen ? "▾" : "▸"}
@@ -665,7 +692,7 @@ export function OnboardingApiStep({
           <div className="onboarding-collapsible-body">
             {webLoading && !webSettings ? (
               <p className="onboarding-inline-hint" role="status">
-                正在读取联网抓取设置…
+                {t("onboarding.api.webLoading")}
               </p>
             ) : null}
 
@@ -673,7 +700,7 @@ export function OnboardingApiStep({
               className="onboarding-toggle-row"
               htmlFor="onboarding-webtools-enabled"
             >
-              <span>启用 DeepSeek 网页抓取</span>
+              <span>{t("onboarding.api.field.webEnabled")}</span>
               <input
                 id="onboarding-webtools-enabled"
                 type="checkbox"
@@ -689,7 +716,9 @@ export function OnboardingApiStep({
 
             <div className="onboarding-field-grid">
               <div className="onboarding-field">
-                <label htmlFor="onboarding-webtools-key">DeepSeek API 密钥</label>
+                <label htmlFor="onboarding-webtools-key">
+                  {t("onboarding.api.field.webApiKey")}
+                </label>
                 <input
                   id="onboarding-webtools-key"
                   type="password"
@@ -698,8 +727,8 @@ export function OnboardingApiStep({
                   disabled={webSaving || webTesting}
                   placeholder={
                     webSettings?.apiKeyConfigured
-                      ? "已配置密钥（留空保留原密钥）"
-                      : "输入 DeepSeek API Key (sk-...)"
+                      ? t("onboarding.api.field.apiKeyConfiguredPlaceholder")
+                      : t("onboarding.api.field.webApiKeyPlaceholder")
                   }
                   value={webApiKey}
                   onChange={(event) => {
@@ -718,7 +747,9 @@ export function OnboardingApiStep({
               </div>
 
               <div className="onboarding-field">
-                <label htmlFor="onboarding-webtools-url">DeepSeek 接口地址</label>
+                <label htmlFor="onboarding-webtools-url">
+                  {t("onboarding.api.field.webBaseUrl")}
+                </label>
                 <input
                   id="onboarding-webtools-url"
                   type="url"
@@ -735,8 +766,14 @@ export function OnboardingApiStep({
 
             {webTestResult ? (
               <p className="onboarding-feedback is-status" role="status">
-                测试成功 · 标题「{webTestResult.fetchedTitle ?? "（无标题）"}」 · 正文{" "}
-                {webTestResult.contentChars} 字
+                {tPlural(
+                  "onboarding.api.webTestSuccess",
+                  webTestResult.contentChars,
+                  {
+                    title:
+                      webTestResult.fetchedTitle ?? t("onboarding.api.untitled"),
+                  },
+                )}
               </p>
             ) : null}
             {webError ? (
@@ -757,7 +794,9 @@ export function OnboardingApiStep({
                 disabled={webSaving || webTesting}
                 onClick={() => void handleTestWebTools()}
               >
-                {webTesting ? "测试中…" : "测试抓取"}
+                {webTesting
+                  ? t("onboarding.api.testing")
+                  : t("onboarding.api.testWeb")}
               </button>
               <button
                 type="button"
@@ -765,7 +804,9 @@ export function OnboardingApiStep({
                 disabled={webSaving || webTesting}
                 onClick={() => void handleSaveWebTools()}
               >
-                {webSaving ? "保存中…" : "保存联网配置"}
+                {webSaving
+                  ? t("onboarding.api.saving")
+                  : t("onboarding.api.saveWeb")}
               </button>
             </div>
           </div>
@@ -774,7 +815,7 @@ export function OnboardingApiStep({
 
       {mock ? (
         <p className="onboarding-inline-hint">
-          当前为浏览器预览模式：API 设置只保留在当前内存会话，不会写入本机或连接外部服务。
+          {t("onboarding.api.mockHint")}
         </p>
       ) : null}
     </div>

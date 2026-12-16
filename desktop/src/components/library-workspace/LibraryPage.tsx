@@ -19,6 +19,8 @@ import type {
   LibraryView,
 } from "../../hooks/useLibrary";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import type { CaptureNotice } from "../../lib/captureFeedback";
 import { CaptureComposer } from "../CaptureComposer";
 import { ErrorNotice } from "../ErrorNotice";
@@ -67,10 +69,13 @@ const CAPTURE_DRAWER_ID = "library-capture-drawer";
 const VIEW_PANEL_ID = "library-view-panel";
 
 /** 检索方式按钮：顺序固定，`keyword` 是默认（旧行为）。 */
-const SEARCH_MODE_TABS: { id: LibrarySearchMode; label: string }[] = [
-  { id: "keyword", label: "关键词" },
-  { id: "hybrid", label: "混合" },
-  { id: "semantic", label: "语义" },
+const SEARCH_MODE_TABS: ReadonlyArray<{
+  id: LibrarySearchMode;
+  labelKey: NoParamMessageKey;
+}> = [
+  { id: "keyword", labelKey: "lib.searchMode.keyword" },
+  { id: "hybrid", labelKey: "lib.searchMode.hybrid" },
+  { id: "semantic", labelKey: "lib.searchMode.semantic" },
 ];
 
 /** 标签输入的提交口径：按空白拆分、丢空串、按首次出现去重。 */
@@ -149,6 +154,7 @@ export function LibraryPage({
   onReanalyze,
   reanalyzeStates,
 }: LibraryPageProps) {
+  const { t, tPlural } = useI18n();
   const localReanalyze = useItemReanalyze(bridge, {
     onReanalyzed: (result) => {
       library.applyUpdatedItem(result.item);
@@ -255,22 +261,22 @@ export function LibraryPage({
   const narrativeTotal = collections.narratives.length;
   const countLabel = isNarratives
     ? collections.narrativesState === "loading" && narrativeTotal === 0
-      ? "读取中"
-      : `${narrativeTotal} 条叙事`
+      ? t("common.loading")
+      : tPlural("lib.count.narratives", narrativeTotal)
     : library.hits !== null
-      ? `${library.total} 条语义匹配`
+      ? tPlural("lib.count.semanticMatches", library.total)
       : !library.loadedOnce
-        ? "读取中"
+        ? t("common.loading")
         : library.query.trim()
-          ? `${library.total} 条匹配`
-          : `${library.total} 条`;
+          ? tPlural("lib.count.matches", library.total)
+          : tPlural("common.itemCount", library.total);
 
   const heading = LIBRARY_VIEW_HEADINGS[view];
   const filterNote = isNarratives
-    ? "最近 200 条本地叙事"
+    ? t("lib.filterNote.narratives")
     : view === "categories"
-      ? (library.category ?? "全部分类")
-      : "按最近更新";
+      ? (library.category ?? t("lib.categories.all"))
+      : t("lib.filterNote.recent");
   const categoryScope = view === "categories" ? library.category : null;
 
   return (
@@ -278,8 +284,8 @@ export function LibraryPage({
       <header className="library-page-header">
         <div>
           <span className="pane-eyebrow">LOCAL LIBRARY</span>
-          <h1>文件检索</h1>
-          <p>不只找到一条信息，也看见它所属的分类与故事。</p>
+          <h1>{t("lib.page.title")}</h1>
+          <p>{t("lib.page.subtitle")}</p>
         </div>
         <div className="library-header-actions">
           <span className="library-total" aria-live="polite">
@@ -293,7 +299,7 @@ export function LibraryPage({
             onClick={() => setCaptureOpen((open) => !open)}
           >
             {PLUS_ICON}
-            收入条目
+            {t("lib.page.captureButton")}
           </button>
         </div>
       </header>
@@ -302,7 +308,7 @@ export function LibraryPage({
         <section
           className="library-capture-drawer"
           id={CAPTURE_DRAWER_ID}
-          aria-label="收入条目"
+          aria-label={t("lib.page.captureButton")}
         >
           <CaptureComposer
             onCapture={handleCapture}
@@ -320,7 +326,7 @@ export function LibraryPage({
                 disabled={picking}
                 onClick={() => onPickFiles()}
               >
-                {picking ? "选择中…" : "选择文件…"}
+                {t(picking ? "lib.page.picking" : "lib.page.pickFiles")}
               </button>
               {onPickFolder ? (
                 <button
@@ -329,12 +335,10 @@ export function LibraryPage({
                   disabled={picking}
                   onClick={() => onPickFolder()}
                 >
-                  {picking ? "选择中…" : "选择文件夹…"}
+                  {t(picking ? "lib.page.picking" : "lib.page.pickFolder")}
                 </button>
               ) : null}
-              <p className="file-drop-hint">
-                或将文档、图片、音视频或本地文件夹拖入窗口
-              </p>
+              <p className="file-drop-hint">{t("lib.page.dropHint")}</p>
             </div>
           ) : null}
 
@@ -356,9 +360,16 @@ export function LibraryPage({
         </section>
       ) : null}
 
-      <section className="library-browser" aria-label="信息浏览">
+      <section
+        className="library-browser"
+        aria-label={t("lib.page.browserAria")}
+      >
         <div className="library-toolbar">
-          <div className="library-view-tabs" role="tablist" aria-label="浏览方式">
+          <div
+            className="library-view-tabs"
+            role="tablist"
+            aria-label={t("lib.page.viewTabsAria")}
+          >
             {LIBRARY_VIEW_TABS.map((tab, index) => {
               const count = tabCount(tab.id, library, collections);
               return (
@@ -387,15 +398,21 @@ export function LibraryPage({
           <SearchField
             value={library.query}
             onChange={library.setQuery}
-            placeholder={
-              isNarratives ? "搜索叙事标题、用途或摘要" : "搜索标题、正文或标签"
-            }
+            placeholder={t(
+              isNarratives
+                ? "lib.page.searchPlaceholder.narratives"
+                : "lib.search.placeholder",
+            )}
           />
 
           {!isNarratives ? (
             <div className="library-search-controls">
               {/* 检索方式只影响非空关键词；默认关键词即旧行为。 */}
-              <div className="library-mode-group" role="group" aria-label="检索方式">
+              <div
+                className="library-mode-group"
+                role="group"
+                aria-label={t("lib.page.searchModeAria")}
+              >
                 {SEARCH_MODE_TABS.map((mode) => (
                   <button
                     key={mode.id}
@@ -404,7 +421,7 @@ export function LibraryPage({
                     aria-pressed={library.searchMode === mode.id}
                     onClick={() => library.setSearchMode(mode.id)}
                   >
-                    {mode.label}
+                    {t(mode.labelKey)}
                   </button>
                 ))}
               </div>
@@ -413,10 +430,10 @@ export function LibraryPage({
               <input
                 type="text"
                 className="library-tag-filter"
-                aria-label="按标签过滤"
+                aria-label={t("lib.page.tagFilterAria")}
                 autoComplete="off"
                 value={tagDraft}
-                placeholder="标签，多个用空格分隔"
+                placeholder={t("lib.page.tagFilterPlaceholder")}
                 onChange={(event) => setTagDraft(event.target.value)}
                 onBlur={commitTags}
                 onKeyDown={(event) => {
@@ -474,20 +491,25 @@ export function LibraryPage({
                 />
               ) : null}
 
-              <section className="library-results-panel" aria-label="条目结果">
+              <section
+                className="library-results-panel"
+                aria-label={t("lib.page.resultsAria")}
+              >
                 {library.degraded ? (
                   <p className="library-degraded-note" role="status">
-                    {`向量通道已降级（${library.degraded.reason}），当前只有关键词结果。`}
+                    {t("lib.page.degradedNote", {
+                      reason: library.degraded.reason,
+                    })}
                   </p>
                 ) : null}
 
                 <div className="library-results-caption">
                   <span className="library-active-filter">
                     {view === "categories"
-                      ? (library.category ?? "全部分类")
-                      : "最近更新"}
+                      ? (library.category ?? t("lib.categories.all"))
+                      : t("lib.page.captionRecent")}
                   </span>
-                  <span>按最近更新</span>
+                  <span>{t("lib.filterNote.recent")}</span>
                 </div>
 
                 {library.listError && library.items.length > 0 ? (
@@ -532,12 +554,14 @@ export function LibraryPage({
                       onRetry={library.refresh}
                       emptyTitle={
                         categoryScope
-                          ? `“${categoryScope}”下还没有条目`
+                          ? t("lib.page.emptyCategoryTitle", {
+                              category: categoryScope,
+                            })
                           : undefined
                       }
                       emptyDescription={
                         categoryScope
-                          ? "选择全部分类，或改用关键词搜索其他类别。"
+                          ? t("lib.page.emptyCategoryDesc")
                           : undefined
                       }
                     />
@@ -545,7 +569,10 @@ export function LibraryPage({
                 </div>
               </section>
 
-              <section className="library-detail-pane" aria-label="条目详情">
+              <section
+                className="library-detail-pane"
+                aria-label={t("lib.detail.regionAria")}
+              >
                 {library.selectedItem &&
                 (library.selectedItem.primaryType === "folder" ||
                   library.selectedItem.format === "folder" ||

@@ -9,6 +9,7 @@ import type {
 } from "../../bridge/types";
 import { useRequestGuard } from "../../hooks/useAsyncResource";
 import type { AsyncState } from "../../hooks/useAsyncResource";
+import { t as translate, useI18n } from "../../i18n";
 import { formatShortDate } from "../../lib/format";
 import {
   isMemoryRevisionConflict,
@@ -75,6 +76,7 @@ export function MemorySettingsSection({
   active,
   bridge,
 }: MemorySettingsSectionProps) {
+  const { t } = useI18n();
   const [view, setView] = useState<MemorySettingsView | null>(null);
   const [draft, setDraft] = useState<MemoryDraft | null>(null);
   const [settingsState, setSettingsState] = useState<AsyncState>("idle");
@@ -130,7 +132,9 @@ export function MemorySettingsSection({
         return;
       }
       setSettingsState("error");
-      setSettingsError(memoryErrorMessage(error, "无法读取记忆设置。"));
+      setSettingsError(
+        memoryErrorMessage(error, translate("settings.memory.loadError")),
+      );
     }
   }, [bridge, settingsGuard]);
 
@@ -160,7 +164,12 @@ export function MemorySettingsSection({
         return;
       }
       setEntriesState("error");
-      setEntriesError(memoryErrorMessage(error, "无法读取记忆条目。"));
+      setEntriesError(
+        memoryErrorMessage(
+          error,
+          translate("settings.memory.entries.loadError"),
+        ),
+      );
     }
   }, [bridge, detailGuard, entriesGuard]);
 
@@ -214,7 +223,12 @@ export function MemorySettingsSection({
           return;
         }
         setDetailState("error");
-        setDetailError(memoryErrorMessage(error, "无法读取记忆正文。"));
+        setDetailError(
+          memoryErrorMessage(
+            error,
+            translate("settings.memory.detail.loadError"),
+          ),
+        );
       }
     },
     [bridge, detailGuard],
@@ -236,9 +250,15 @@ export function MemorySettingsSection({
       const next = await bridge.updateMemorySettings(patch);
       setView(next);
       setDraft(draftFrom(next));
-      setSaveNotice(`记忆设置已保存（版本 ${next.settingsRevision}）。`);
+      setSaveNotice(
+        translate("settings.memory.saveNotice", {
+          revision: next.settingsRevision,
+        }),
+      );
     } catch (error) {
-      setSaveError(memoryErrorMessage(error, "无法保存记忆设置。"));
+      setSaveError(
+        memoryErrorMessage(error, translate("settings.memory.saveError")),
+      );
     } finally {
       setSaving(false);
     }
@@ -259,7 +279,12 @@ export function MemorySettingsSection({
       confirmationTokenRef.current = issued.token;
       setConfirmingClear(true);
     } catch (error) {
-      setClearError(memoryErrorMessage(error, "无法申请清除确认。"));
+      setClearError(
+        memoryErrorMessage(
+          error,
+          translate("settings.memory.clear.requestError"),
+        ),
+      );
     } finally {
       setRequestingConfirmation(false);
     }
@@ -274,7 +299,7 @@ export function MemorySettingsSection({
     const confirmationToken = confirmationTokenRef.current;
     if (!confirmationToken) {
       setConfirmingClear(false);
-      setClearError("确认已过期，请重新发起");
+      setClearError(translate("error.memory.confirmation_required"));
       return;
     }
     setClearing(true);
@@ -287,7 +312,9 @@ export function MemorySettingsSection({
       setConfirmingClear(false);
       await loadEntries();
     } catch (error) {
-      setClearError(memoryErrorMessage(error, "无法清除行为历史。"));
+      setClearError(
+        memoryErrorMessage(error, translate("settings.memory.clear.error")),
+      );
       // 令牌是一次性的：失败后不再复用，用户需要重新发起。
       setConfirmingClear(false);
     } finally {
@@ -318,7 +345,12 @@ export function MemorySettingsSection({
       if (!entriesGuard.isCurrent(requestId)) {
         return;
       }
-      setEntriesError(memoryErrorMessage(error, "无法加载更多记忆条目。"));
+      setEntriesError(
+        memoryErrorMessage(
+          error,
+          translate("settings.memory.entries.loadMoreError"),
+        ),
+      );
     } finally {
       setLoadingMore(false);
     }
@@ -345,7 +377,12 @@ export function MemorySettingsSection({
       if (!detailGuard.isCurrent(requestId)) {
         return;
       }
-      setDetailError(memoryErrorMessage(error, "无法加载更多正文。"));
+      setDetailError(
+        memoryErrorMessage(
+          error,
+          translate("settings.memory.detail.loadMoreError"),
+        ),
+      );
     } finally {
       setLoadingMoreContent(false);
     }
@@ -371,9 +408,11 @@ export function MemorySettingsSection({
         ),
       );
       setSelected(updated);
-      setFeedbackNotice("已更新条目反馈。");
+      setFeedbackNotice(translate("settings.memory.feedback.saved"));
     } catch (error) {
-      setFeedbackError(memoryErrorMessage(error, "无法提交条目反馈。"));
+      setFeedbackError(
+        memoryErrorMessage(error, translate("settings.memory.feedback.error")),
+      );
       if (isMemoryRevisionConflict(error)) {
         // 列表里的 revision 已过期：自动按当前引用重读该条。
         void readDetail(selected);
@@ -399,18 +438,15 @@ export function MemorySettingsSection({
     >
       <div className="settings-section-heading">
         <div>
-          <h3>记忆</h3>
-          <p>
-            控制行为采集与记忆条目。行为事件、条目与正文都只保存在本地核心；
-            查询文本默认只保存规范化哈希。
-          </p>
+          <h3>{t("settings.memory.title")}</h3>
+          <p>{t("settings.memory.subtitle")}</p>
         </div>
         {view?.defaults === true ? (
           <span
             className="availability-badge is-available"
             data-testid="memory-settings-defaults-badge"
           >
-            默认设置
+            {t("settings.memory.defaultsBadge")}
           </span>
         ) : null}
       </div>
@@ -418,7 +454,7 @@ export function MemorySettingsSection({
       <form className="memory-settings" onSubmit={handleSave}>
         {settingsState === "loading" ? (
           <p className="settings-loading" role="status">
-            正在读取记忆设置…
+            {t("settings.memory.loading")}
           </p>
         ) : null}
         {settingsError ? (
@@ -447,8 +483,8 @@ export function MemorySettingsSection({
                   }
                 />
                 <span>
-                  <strong>行为采集</strong>
-                  <small>记录检索、提问与打开条目的行为，用于推断需求。</small>
+                  <strong>{t("settings.memory.toggle.demandLabel")}</strong>
+                  <small>{t("settings.memory.toggle.demandHint")}</small>
                 </span>
               </label>
 
@@ -467,8 +503,8 @@ export function MemorySettingsSection({
                   }
                 />
                 <span>
-                  <strong>保存查询文本</strong>
-                  <small>默认关闭；关闭时只保存规范化哈希，不保留原文。</small>
+                  <strong>{t("settings.memory.toggle.queryTextLabel")}</strong>
+                  <small>{t("settings.memory.toggle.queryTextHint")}</small>
                 </span>
               </label>
 
@@ -490,8 +526,8 @@ export function MemorySettingsSection({
                   }
                 />
                 <span>
-                  <strong>会话后候选偏好</strong>
-                  <small>会话结束后生成候选偏好，等待你确认后才生效。</small>
+                  <strong>{t("settings.memory.toggle.sessionPrefLabel")}</strong>
+                  <small>{t("settings.memory.toggle.sessionPrefHint")}</small>
                 </span>
               </label>
             </div>
@@ -512,8 +548,13 @@ export function MemorySettingsSection({
                 className="settings-hint"
                 data-testid="memory-settings-revision"
               >
-                设置版本 {view.settingsRevision}
-                {view.defaults ? " · 尚未保存过" : ""}
+                {view.defaults
+                  ? t("settings.memory.revisionUnsaved", {
+                      revision: view.settingsRevision,
+                    })
+                  : t("settings.memory.revision", {
+                      revision: view.settingsRevision,
+                    })}
               </span>
               <button
                 type="submit"
@@ -521,7 +562,9 @@ export function MemorySettingsSection({
                 data-testid="memory-settings-save"
                 disabled={!dirty || saving}
               >
-                {saving ? "保存中…" : "保存记忆设置"}
+                {saving
+                  ? t("settings.memory.saving")
+                  : t("settings.memory.save")}
               </button>
             </div>
           </>
@@ -529,11 +572,8 @@ export function MemorySettingsSection({
       </form>
 
       <div className="memory-block">
-        <h4>清除行为历史</h4>
-        <p className="settings-hint">
-          删除采集到的行为事件与据此生成的派生需求，你手写的记忆条目会保留。
-          操作不可撤销。
-        </p>
+        <h4>{t("settings.memory.clear.title")}</h4>
+        <p className="settings-hint">{t("settings.memory.clear.hint")}</p>
         {!confirmingClear ? (
           <button
             type="button"
@@ -542,15 +582,17 @@ export function MemorySettingsSection({
             disabled={requestingConfirmation || clearing}
             onClick={() => void requestClear()}
           >
-            {requestingConfirmation ? "正在申请确认…" : "清除行为历史"}
+            {requestingConfirmation
+              ? t("settings.memory.clear.requesting")
+              : t("settings.memory.clear.title")}
           </button>
         ) : (
           <div
             className="memory-clear-confirm"
             role="group"
-            aria-label="确认清除行为历史"
+            aria-label={t("settings.memory.clear.confirmAria")}
           >
-            <p>确认清除采集到的行为历史？派生需求会被删除，用户条目保留。</p>
+            <p>{t("settings.memory.clear.confirmPrompt")}</p>
             <div className="memory-clear-actions">
               <button
                 type="button"
@@ -559,7 +601,9 @@ export function MemorySettingsSection({
                 disabled={clearing}
                 onClick={() => void confirmClear()}
               >
-                {clearing ? "正在清除…" : "确认清除"}
+                {clearing
+                  ? t("settings.memory.clear.clearing")
+                  : t("settings.memory.clear.confirm")}
               </button>
               <button
                 type="button"
@@ -567,7 +611,7 @@ export function MemorySettingsSection({
                 disabled={clearing}
                 onClick={cancelClear}
               >
-                取消
+                {t("settings.memory.clear.cancel")}
               </button>
             </div>
           </div>
@@ -579,9 +623,11 @@ export function MemorySettingsSection({
             role="status"
             data-testid="memory-clear-result"
           >
-            已清除 {clearResult.clearedEvents} 条行为事件与{" "}
-            {clearResult.clearedDerivedDemands} 条派生需求，保留了{" "}
-            {clearResult.keptEntries} 条用户条目。
+            {t("settings.memory.clear.result", {
+              events: clearResult.clearedEvents,
+              demands: clearResult.clearedDerivedDemands,
+              kept: clearResult.keptEntries,
+            })}
           </p>
         ) : null}
       </div>
@@ -589,10 +635,8 @@ export function MemorySettingsSection({
       <div className="memory-block">
         <div className="memory-block-heading">
           <div>
-            <h4>记忆条目</h4>
-            <p className="settings-hint">
-              列表只显示条目元数据；正文在你点开条目后才从核心读取。
-            </p>
+            <h4>{t("settings.memory.entries.title")}</h4>
+            <p className="settings-hint">{t("settings.memory.entries.hint")}</p>
           </div>
           <button
             type="button"
@@ -600,13 +644,13 @@ export function MemorySettingsSection({
             disabled={entriesState === "loading"}
             onClick={() => void loadEntries()}
           >
-            重新读取条目
+            {t("settings.memory.entries.reload")}
           </button>
         </div>
 
         {entriesState === "loading" ? (
           <p className="settings-loading" role="status">
-            正在读取记忆条目…
+            {t("settings.memory.entries.loading")}
           </p>
         ) : null}
         {entriesError ? (
@@ -617,7 +661,7 @@ export function MemorySettingsSection({
           />
         ) : null}
         {entriesState === "ready" && entries.length === 0 ? (
-          <p className="settings-hint">还没有记忆条目。</p>
+          <p className="settings-hint">{t("settings.memory.entries.empty")}</p>
         ) : null}
 
         {entries.length > 0 ? (
@@ -645,10 +689,14 @@ export function MemorySettingsSection({
                       {memoryStatusLabel(entry.status)}
                     </span>
                     {entry.pinned ? (
-                      <span className="memory-badge">已固定</span>
+                      <span className="memory-badge">
+                        {t("settings.memory.entries.pinned")}
+                      </span>
                     ) : null}
                     <span className="memory-badge">
-                      {entry.userConfirmed ? "已确认" : "未确认"}
+                      {entry.userConfirmed
+                        ? t("settings.memory.entries.confirmed")
+                        : t("settings.memory.entries.unconfirmed")}
                     </span>
                     <span className="memory-badge">
                       {memoryEvidenceLabel(entry.evidenceState)}
@@ -669,13 +717,18 @@ export function MemorySettingsSection({
             disabled={loadingMore}
             onClick={() => void loadMoreEntries()}
           >
-            {loadingMore ? "正在加载…" : "加载更多条目"}
+            {loadingMore
+              ? t("settings.memory.entries.loadingMore")
+              : t("settings.memory.entries.loadMore")}
           </button>
         ) : null}
       </div>
 
       {selected ? (
-        <div className="memory-block memory-detail" aria-label="记忆条目详情">
+        <div
+          className="memory-block memory-detail"
+          aria-label={t("settings.memory.detail.aria")}
+        >
           <div className="memory-detail-heading">
             <h4>{memoryEntryTitle(selected)}</h4>
             <span className="memory-entry-badges">
@@ -683,14 +736,16 @@ export function MemorySettingsSection({
                 {memoryStatusLabel(selected.status)}
               </span>
               {detailCurrent ? null : (
-                <span className="memory-badge">保留的历史版本</span>
+                <span className="memory-badge">
+                  {t("settings.memory.detail.historical")}
+                </span>
               )}
             </span>
           </div>
 
           {detailState === "loading" ? (
             <p className="settings-loading" role="status">
-              正在读取正文…
+              {t("settings.memory.detail.loading")}
             </p>
           ) : null}
           {detailError ? (
@@ -716,7 +771,9 @@ export function MemorySettingsSection({
                   disabled={loadingMoreContent}
                   onClick={() => void loadMoreContent()}
                 >
-                  {loadingMoreContent ? "正在加载…" : "加载更多正文"}
+                  {loadingMoreContent
+                    ? t("settings.memory.entries.loadingMore")
+                    : t("settings.memory.detail.loadMore")}
                 </button>
               ) : null}
             </>
@@ -739,7 +796,7 @@ export function MemorySettingsSection({
               disabled={feedbackBusy !== null}
               onClick={() => void submitFeedback("confirm")}
             >
-              确认
+              {t("settings.memory.feedback.confirm")}
             </button>
             <button
               type="button"
@@ -748,7 +805,7 @@ export function MemorySettingsSection({
               disabled={feedbackBusy !== null}
               onClick={() => void submitFeedback("reject")}
             >
-              拒绝
+              {t("settings.memory.feedback.reject")}
             </button>
             <button
               type="button"
@@ -759,7 +816,9 @@ export function MemorySettingsSection({
                 void submitFeedback(selected.pinned ? "unpin" : "pin")
               }
             >
-              {selected.pinned ? "取消固定" : "固定"}
+              {selected.pinned
+                ? t("settings.memory.feedback.unpin")
+                : t("settings.memory.feedback.pin")}
             </button>
           </div>
         </div>

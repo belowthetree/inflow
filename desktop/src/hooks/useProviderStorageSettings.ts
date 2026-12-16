@@ -11,6 +11,7 @@ import type {
   StorageSettings,
 } from "../bridge/types";
 import { DEFAULT_MODEL_SETTINGS } from "../bridge/types";
+import { t } from "../i18n";
 import { useAsyncResource, useSaveAction } from "./useAsyncResource";
 
 export type ProviderStorageState = "idle" | "loading" | "ready" | "error";
@@ -55,7 +56,7 @@ export function useProviderStorageSettings(
         ([modelSettings, storage]) => ({ modelSettings, storage }),
       ),
     initial: INITIAL_SNAPSHOT,
-    errorMessage: "无法读取模型与数据目录设置。",
+    errorMessage: t("hook.provider.storageLoadFailed"),
     enabled,
   });
   const { setData, setError, markReady, refresh } = resource;
@@ -80,7 +81,7 @@ export function useProviderStorageSettings(
         setData((current) => ({ ...current, modelSettings: saved }));
         markReady();
         return saved;
-      }, "保存模型提供商设置失败。");
+      }, t("hook.provider.saveProvidersFailed"));
     },
     [bridge, markReady, runModelSave, setData],
   );
@@ -92,7 +93,7 @@ export function useProviderStorageSettings(
         setData((current) => ({ ...current, modelSettings: saved }));
         markReady();
         return saved;
-      }, "保存 API Key 失败。");
+      }, t("hook.provider.saveKeyFailed"));
     },
     [bridge, markReady, runKeySave, setData],
   );
@@ -114,7 +115,7 @@ export function useProviderStorageSettings(
         setData((current) => ({ ...current, storage: saved }));
         markReady();
         return saved;
-      }, "保存数据目录失败。");
+      }, t("hook.provider.saveStorageFailed"));
     },
     [bridge, markReady, runStorageSave, setData],
   );

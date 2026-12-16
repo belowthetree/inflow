@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { JobDetails, JobStatus } from "../bridge/types";
 import type { JobDetailsState } from "../components/JobDetailsPanel";
+import { t } from "../i18n";
 
 export interface DetailView {
   state: JobDetailsState;
@@ -165,7 +166,10 @@ export function useJobDetailsCache(
                     [jobId]: {
                       state: "error",
                       details: null,
-                      error: describeError(detailError, "无法读取任务详情。"),
+                      error: describeError(
+                        detailError,
+                        t("task.details.loadFailed"),
+                      ),
                     },
                   },
                 }

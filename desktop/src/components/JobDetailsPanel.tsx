@@ -6,14 +6,14 @@ import type {
   PipelineStageRunDetails,
 } from "../bridge/types";
 import { JOB_STATUS_LABELS } from "../bridge/types";
+import { useI18n } from "../i18n";
 import { formatDateTime } from "../lib/format";
 import { jobTypeLabel } from "../lib/jobGroups";
 import { ErrorNotice } from "./ErrorNotice";
 
-export type JobDetailsState = "loading" | "ready" | "error";
+type TranslateFn = ReturnType<typeof useI18n>["t"];
 
-/** 核心对未知历史工序的正式回退文案；不得把内部 stage id 当显示名。 */
-const UNNAMED_STAGE = "未命名工序";
+export type JobDetailsState = "loading" | "ready" | "error";
 
 interface JobDetailsPanelProps {
   details: JobDetails | null;
@@ -28,7 +28,7 @@ interface JobDetailsPanelProps {
  * 运行记录可能先有 `currentStage`、后落阶段行；找不到对应阶段时按契约回退为
  * “未命名工序”，绝不回显内部 id。
  */
-function currentStageName(pipeline: PipelineRunDetails): string {
+function currentStageName(pipeline: PipelineRunDetails, t: TranslateFn): string {
   if (!pipeline.currentStage) {
     return "—";
   }
@@ -36,12 +36,12 @@ function currentStageName(pipeline: PipelineRunDetails): string {
     (stage) => stage.stageId === pipeline.currentStage,
   );
   if (matching.length === 0) {
-    return UNNAMED_STAGE;
+    return t("task.stage.unnamed");
   }
   const latest = matching.reduce((best, stage) =>
     stage.attempt > best.attempt ? stage : best,
   );
-  return latest.stageName || UNNAMED_STAGE;
+  return latest.stageName || t("task.stage.unnamed");
 }
 
 function formatDuration(durationMs: number | null): string {
@@ -65,19 +65,20 @@ function hasJsonContent(value: Record<string, unknown>): boolean {
  * 任务”，而要说明工序记录会稍后出现。只有真正没有流水线的任务（或流水线任务
  * 已结束却没有记录）才用原来的文案。
  */
-function missingPipelineMessage(job: BackgroundJob): string {
+function missingPipelineMessage(job: BackgroundJob, t: TranslateFn): string {
   if (job.type === "process_pipeline") {
     if (job.status === "queued" || job.status === "retry_wait") {
-      return "流水线任务尚未开始，工序记录会在开始后出现。";
+      return t("task.pipeline.notStarted");
     }
     if (job.status === "running") {
-      return "流水线任务正在运行，工序记录会在完成后出现。";
+      return t("task.pipeline.runningNoRecords");
     }
   }
-  return "该任务不是流水线任务，没有工序记录。";
+  return t("task.pipeline.notPipeline");
 }
 
 function LogList({ logs }: { logs: PipelineLogEntryDetails[] }) {
+  const { t } = useI18n();
   return (
     <ul className="job-log-list">
       {logs.map((log) => (
@@ -89,7 +90,9 @@ function LogList({ logs }: { logs: PipelineLogEntryDetails[] }) {
             <code className="job-log-event">{log.event}</code>
             <span className="job-log-time">{formatDateTime(log.createdAt)}</span>
           </div>
-          <p className="job-log-message">{log.message || "（无消息）"}</p>
+          <p className="job-log-message">
+            {log.message || t("task.log.emptyMessage")}
+          </p>
           {hasJsonContent(log.data) ? (
             <pre className="job-json-block">
               {JSON.stringify(log.data, null, 2)}
@@ -110,6 +113,7 @@ function StageDetails({
   inputRevision: number;
   logs: PipelineLogEntryDetails[];
 }) {
+  const { t } = useI18n();
   const stageLogs = logs.filter((log) => log.stageRunId === stage.id);
   return (
     <details className="job-stage" open>
@@ -118,34 +122,39 @@ function StageDetails({
           {stage.status}
         </span>
         <span className="job-stage-name">
-          阶段 {stage.ordinal} · {stage.stageName}
+          {t("task.stage.heading", {
+            ordinal: stage.ordinal,
+            name: stage.stageName,
+          })}
         </span>
-        <span className="job-stage-attempt">尝试 {stage.attempt}</span>
+        <span className="job-stage-attempt">
+          {t("task.stage.attempt", { attempt: stage.attempt })}
+        </span>
       </summary>
 
       <dl className="job-details-meta">
         <div>
-          <dt>状态</dt>
+          <dt>{t("task.stage.status")}</dt>
           <dd>{stage.status}</dd>
         </div>
         <div>
-          <dt>决策</dt>
+          <dt>{t("task.stage.decision")}</dt>
           <dd>{stage.decision ?? "—"}</dd>
         </div>
         <div>
-          <dt>耗时</dt>
+          <dt>{t("task.stage.duration")}</dt>
           <dd>{formatDuration(stage.durationMs)}</dd>
         </div>
         <div>
-          <dt>输入修订</dt>
+          <dt>{t("task.details.inputRevision")}</dt>
           <dd>rev {inputRevision}</dd>
         </div>
         <div>
-          <dt>开始</dt>
+          <dt>{t("task.stage.startedAt")}</dt>
           <dd>{stage.startedAt ? formatDateTime(stage.startedAt) : "—"}</dd>
         </div>
         <div>
-          <dt>结束</dt>
+          <dt>{t("task.stage.finishedAt")}</dt>
           <dd>{stage.finishedAt ? formatDateTime(stage.finishedAt) : "—"}</dd>
         </div>
       </dl>
@@ -153,32 +162,33 @@ function StageDetails({
       {stage.errorCode ? (
         <div className="task-error" role="alert">
           <code>{stage.errorCode}</code>
-          <span>{stage.errorMessage ?? "阶段失败，没有更多信息。"}</span>
+          <span>{stage.errorMessage ?? t("task.stage.failedFallback")}</span>
         </div>
       ) : null}
 
       {hasJsonContent(stage.result) ? (
         <details className="job-json">
-          <summary>结果 JSON</summary>
+          <summary>{t("task.stage.resultJson")}</summary>
           <pre className="job-json-block">
             {JSON.stringify(stage.result, null, 2)}
           </pre>
         </details>
       ) : (
-        <p className="job-details-empty">没有结构化结果。</p>
+        <p className="job-details-empty">{t("task.stage.noResult")}</p>
       )}
 
-      <h6>本阶段日志</h6>
+      <h6>{t("task.stage.logsHeading")}</h6>
       {stageLogs.length > 0 ? (
         <LogList logs={stageLogs} />
       ) : (
-        <p className="job-details-empty">该阶段没有日志。</p>
+        <p className="job-details-empty">{t("task.stage.noLogs")}</p>
       )}
     </details>
   );
 }
 
 function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
+  const { t } = useI18n();
   const stages = [...pipeline.stages].sort(
     (left, right) =>
       left.attempt - right.attempt ||
@@ -188,31 +198,33 @@ function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
   const globalLogs = pipeline.logs.filter((log) => log.stageRunId === null);
 
   return (
-    <section className="job-pipeline" aria-label="流水线运行详情">
+    <section className="job-pipeline" aria-label={t("task.pipeline.ariaLabel")}>
       <div className="job-pipeline-head">
-        <h5>流水线运行</h5>
+        <h5>{t("task.pipeline.heading")}</h5>
         <span className="job-pipeline-outcome">
-          {pipeline.outcome ?? "进行中"}
+          {pipeline.outcome ?? t("jobStatus.runningGroup")}
         </span>
       </div>
 
       <dl className="job-details-meta">
         <div>
-          <dt>运行状态</dt>
+          <dt>{t("task.pipeline.status")}</dt>
           <dd>{pipeline.status}</dd>
         </div>
         <div>
-          <dt>输入修订</dt>
+          <dt>{t("task.details.inputRevision")}</dt>
           <dd>rev {pipeline.inputRevision}</dd>
         </div>
         <div>
-          <dt>当前工序</dt>
-          <dd>{currentStageName(pipeline)}</dd>
+          <dt>{t("task.pipeline.currentStage")}</dt>
+          <dd>{currentStageName(pipeline, t)}</dd>
         </div>
         <div>
-          <dt>开始时间</dt>
+          <dt>{t("task.pipeline.startedAt")}</dt>
           <dd>
-            {pipeline.startedAt ? formatDateTime(pipeline.startedAt) : "尚未开始"}
+            {pipeline.startedAt
+              ? formatDateTime(pipeline.startedAt)
+              : t("task.pipeline.pendingStart")}
           </dd>
         </div>
       </dl>
@@ -220,7 +232,9 @@ function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
       {pipeline.errorCode ? (
         <div className="task-error" role="alert">
           <code>{pipeline.errorCode}</code>
-          <span>{pipeline.errorMessage ?? "流水线失败，没有更多信息。"}</span>
+          <span>
+            {pipeline.errorMessage ?? t("task.pipeline.failedFallback")}
+          </span>
         </div>
       ) : null}
 
@@ -236,14 +250,14 @@ function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
           ))}
         </div>
       ) : (
-        <p className="job-details-empty">还没有工序记录。</p>
+        <p className="job-details-empty">{t("task.pipeline.noStages")}</p>
       )}
 
-      <h6>全局日志</h6>
+      <h6>{t("task.pipeline.globalLogsHeading")}</h6>
       {globalLogs.length > 0 ? (
         <LogList logs={globalLogs} />
       ) : (
-        <p className="job-details-empty">没有全局日志。</p>
+        <p className="job-details-empty">{t("task.pipeline.noGlobalLogs")}</p>
       )}
     </section>
   );
@@ -261,11 +275,13 @@ export function JobDetailsPanel({
   error,
   onRetry,
 }: JobDetailsPanelProps) {
+  const { t } = useI18n();
+
   if (state === "loading") {
     return (
       <div className="job-details" data-testid="job-details">
         <p className="settings-loading" role="status">
-          正在读取任务详情…
+          {t("task.details.loading")}
         </p>
       </div>
     );
@@ -276,8 +292,8 @@ export function JobDetailsPanel({
       <div className="job-details" data-testid="job-details">
         <ErrorNotice
           compact
-          message={error ?? "无法读取任务详情。"}
-          retryLabel="重试读取"
+          message={error ?? t("task.details.loadFailed")}
+          retryLabel={t("task.details.retryLoad")}
           onRetry={onRetry}
         />
       </div>
@@ -289,7 +305,7 @@ export function JobDetailsPanel({
   return (
     <div className="job-details" data-testid="job-details">
       <div className="job-details-head">
-        <h5>任务详情</h5>
+        <h5>{t("task.details.heading")}</h5>
         <span className={`task-status task-status-${job.status}`}>
           {JOB_STATUS_LABELS[job.status]}
         </span>
@@ -297,23 +313,23 @@ export function JobDetailsPanel({
 
       <dl className="job-details-meta">
         <div>
-          <dt>任务类型</dt>
+          <dt>{t("task.details.jobType")}</dt>
           <dd>{jobTypeLabel(job.type)}</dd>
         </div>
         <div>
-          <dt>任务 ID</dt>
+          <dt>{t("task.details.jobId")}</dt>
           <dd>
             <code>{job.id}</code>
           </dd>
         </div>
         <div>
-          <dt>尝试</dt>
+          <dt>{t("task.details.attemptsLabel")}</dt>
           <dd>
             {job.attempts}/{job.maxAttempts}
           </dd>
         </div>
         <div>
-          <dt>更新时间</dt>
+          <dt>{t("task.details.updatedAt")}</dt>
           <dd>{formatDateTime(job.updatedAt)}</dd>
         </div>
       </dl>
@@ -321,14 +337,14 @@ export function JobDetailsPanel({
       {job.errorCode ? (
         <div className="task-error" role="alert">
           <code>{job.errorCode}</code>
-          <span>{job.errorMessage ?? "任务失败，没有更多信息。"}</span>
+          <span>{job.errorMessage ?? t("task.details.jobFailedFallback")}</span>
         </div>
       ) : null}
 
       {pipeline ? (
         <PipelineDetails pipeline={pipeline} />
       ) : (
-        <p className="job-details-empty">{missingPipelineMessage(job)}</p>
+        <p className="job-details-empty">{missingPipelineMessage(job, t)}</p>
       )}
     </div>
   );

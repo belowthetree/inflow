@@ -177,4 +177,70 @@ describe("GeneralSettingsSection 常规设置分区", () => {
     expect(await screen.findByTestId("updater-settings-card")).toBeInTheDocument();
     expect(screen.getByTestId("updater-install-kind")).toHaveTextContent("便携版");
   });
+
+  it("支持切换界面语言与 AI 生成语言并即时刷新常规分区文案，恢复默认一并复位", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub();
+
+    render(<GeneralSettingsSection active bridge={bridge} onClose={vi.fn()} />);
+
+    const localeSelect = await screen.findByTestId("locale-preference-select");
+    const aiSelect = screen.getByTestId("ai-output-language-select");
+    expect(localeSelect).toHaveValue("system");
+    expect(aiSelect).toHaveValue("follow_content");
+
+    await user.selectOptions(localeSelect, "en");
+    await waitFor(() => {
+      expect(bridge.updateLocaleSettings).toHaveBeenCalledWith({
+        preference: "en",
+      });
+    });
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("General");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Language settings updated.",
+    );
+    expect(localStorage.getItem("inflow.locale")).toBe("en");
+
+    await user.selectOptions(aiSelect, "follow_ui");
+    await waitFor(() => {
+      expect(bridge.updateLocaleSettings).toHaveBeenCalledWith({
+        aiOutputLanguage: "follow_ui",
+      });
+    });
+
+    const resetBtn = screen.getByRole("button", { name: "Reset to defaults" });
+    expect(resetBtn).toBeEnabled();
+    await user.click(resetBtn);
+
+    await waitFor(() => {
+      expect(bridge.updateLocaleSettings).toHaveBeenCalledWith({
+        preference: "system",
+        aiOutputLanguage: "follow_content",
+      });
+    });
+    expect(bridge.updateAutostartSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("常规");
+    expect(screen.getByRole("status")).toHaveTextContent("已恢复默认常规设置。");
+    expect(localStorage.getItem("inflow.locale")).toBeNull();
+  });
+
+  it("保存语言设置失败时展示真实错误并保持原语言", async () => {
+    const user = userEvent.setup();
+    const bridge = createBridgeStub({
+      updateLocaleSettings: vi
+        .fn()
+        .mockRejectedValue(new Error("无法写入语言配置。")),
+    });
+
+    render(<GeneralSettingsSection active bridge={bridge} onClose={vi.fn()} />);
+
+    const localeSelect = await screen.findByTestId("locale-preference-select");
+    await user.selectOptions(localeSelect, "en");
+
+    expect(await screen.findByTestId("locale-error")).toHaveTextContent(
+      "无法写入语言配置。",
+    );
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("常规");
+    expect(localStorage.getItem("inflow.locale")).toBeNull();
+  });
 });

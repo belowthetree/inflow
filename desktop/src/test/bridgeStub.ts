@@ -8,6 +8,7 @@ import type {
   EmbeddingPage,
   EmbeddingRebuildProgress,
   EmbeddingVectorStatus,
+  LocaleSettingsView,
   MemorySettingsView,
   SelectionCaptureSettings,
   SelectionTriggerMode,
@@ -763,6 +764,42 @@ export function createBridgeStub(
         supported: true,
         errorMessage: null,
       })),
+    ...(() => {
+      let current: LocaleSettingsView = {
+        preference: "system",
+        resolved: "zh-CN",
+        systemLocale: "zh-CN",
+        aiOutputLanguage: "follow_content",
+      };
+      return {
+        getLocaleSettings: vi
+          .fn<DesktopBridge["getLocaleSettings"]>()
+          .mockImplementation(async () => ({ ...current })),
+        updateLocaleSettings: vi
+          .fn<DesktopBridge["updateLocaleSettings"]>()
+          .mockImplementation(async (input) => {
+            if (
+              input.preference === undefined &&
+              input.aiOutputLanguage === undefined
+            ) {
+              throw new DesktopBridgeError(
+                "至少需要修改一项语言设置。",
+                "validation_error",
+                { field: "locale", reason: "empty_locale_patch" },
+              );
+            }
+            const nextPref = input.preference ?? current.preference;
+            current = {
+              ...current,
+              preference: nextPref,
+              resolved: nextPref === "system" ? current.systemLocale : nextPref,
+              aiOutputLanguage:
+                input.aiOutputLanguage ?? current.aiOutputLanguage,
+            };
+            return { ...current };
+          }),
+      };
+    })(),
     getContextMenuSettings: vi
       .fn<DesktopBridge["getContextMenuSettings"]>()
       .mockResolvedValue({

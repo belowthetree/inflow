@@ -8,6 +8,8 @@
  *   macOS 专项单测可通过 `setPlatformOverrideForTest("macos")` 显式覆盖。
  */
 
+import { t } from "../i18n";
+
 export type DesktopPlatform = "macos" | "windows" | "other";
 
 let platformOverride: DesktopPlatform | null = null;
@@ -48,11 +50,15 @@ export function isWindows(): boolean {
 }
 
 export function fileManagerLabel(): string {
-  return isMacOS() ? "访达" : "资源管理器";
+  return isMacOS()
+    ? t("platform.fileManager.macos")
+    : t("platform.fileManager.windows");
 }
 
 export function secretStorageLabel(): string {
-  return isMacOS() ? "系统钥匙串" : "本机 DPAPI";
+  return isMacOS()
+    ? t("platform.secretStorage.macos")
+    : t("platform.secretStorage.windows");
 }
 
 export function primaryModifierKeyLabel(): string {

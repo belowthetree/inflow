@@ -522,4 +522,38 @@ describe("OnboardingGuide 全屏五页使用向导", () => {
     );
     expect(opener).toHaveFocus();
   });
+
+  it("仅在第一页右上角展示轻量语言切换器，切换后实时更新界面语言", async () => {
+    const user = userEvent.setup();
+    const updateLocaleSettings = vi.fn().mockResolvedValue({
+      preference: "en" as const,
+      resolved: "en" as const,
+      systemLocale: "zh-CN" as const,
+      aiOutputLanguage: "follow_content" as const,
+    });
+    const bridge = createBridgeStub({ updateLocaleSettings });
+
+    render(<OnboardingGuide open={true} bridge={bridge} onClose={vi.fn()} />);
+
+    const select = screen.getByLabelText("选择界面语言");
+    expect(select).toHaveValue("system");
+    expect(window.localStorage.getItem("inflow.locale")).toBeNull();
+
+    await user.selectOptions(select, "en");
+
+    expect(updateLocaleSettings).toHaveBeenCalledWith({ preference: "en" });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Welcome to inflow" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Next" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Select interface language")).toHaveValue("en");
+    expect(window.localStorage.getItem("inflow.locale")).toBe("en");
+
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(
+      screen.queryByTestId("onboarding-locale-select"),
+    ).not.toBeInTheDocument();
+  });
 });

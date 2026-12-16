@@ -1,4 +1,6 @@
 import type { EntitySearchHit } from "../../bridge/types";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 
 export interface EntityQuickStripProps {
   entities: EntitySearchHit[];
@@ -9,10 +11,10 @@ export interface EntityQuickStripProps {
   onSelectNarrative: (title: string) => void;
 }
 
-const KIND_LABELS: Record<string, string> = {
-  category: "分类",
-  tag: "标签",
-  narrative: "叙事",
+const KIND_LABEL_KEYS: Record<string, NoParamMessageKey> = {
+  category: "search.entity.kind.category",
+  tag: "search.entity.kind.tag",
+  narrative: "search.entity.kind.narrative",
 };
 
 /**
@@ -27,19 +29,31 @@ export function EntityQuickStrip({
   onToggleTag,
   onSelectNarrative,
 }: EntityQuickStripProps) {
+  const { t } = useI18n();
   if (entities.length === 0) {
     return null;
   }
 
   return (
-    <div className="entity-quick-strip" aria-label="相关分类与标签直达">
-      <span className="entity-strip-label">语义直达</span>
+    <div
+      className="entity-quick-strip"
+      aria-label={t("search.entity.stripAria")}
+    >
+      <span className="entity-strip-label">
+        {t("search.entity.stripLabel")}
+      </span>
       <div className="entity-strip-chips">
         {entities.map((entity) => {
           const label = entity.title || entity.key;
           const isSelected =
             (entity.kind === "category" && activeCategory === entity.key) ||
             (entity.kind === "tag" && activeTags.includes(entity.key));
+          const kindKey = Object.prototype.hasOwnProperty.call(
+            KIND_LABEL_KEYS,
+            entity.kind,
+          )
+            ? KIND_LABEL_KEYS[entity.kind]
+            : undefined;
           return (
             <button
               key={`${entity.kind}:${entity.key}`}
@@ -56,7 +70,7 @@ export function EntityQuickStrip({
               }}
             >
               <span className="entity-chip-kind">
-                {KIND_LABELS[entity.kind] ?? entity.kind}
+                {kindKey ? t(kindKey) : entity.kind}
               </span>
               <span>{label}</span>
               {entity.itemCount > 0 ? (

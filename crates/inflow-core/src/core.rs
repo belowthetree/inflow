@@ -61,7 +61,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -357,6 +357,9 @@ pub struct IwCore {
     worker_wakeup: WorkerWakeup,
     /// Epoch-millisecond timestamp of the last foreground interactive search/agent call.
     last_interactive_ms: Arc<AtomicU64>,
+    /// Active UI/CLI display locale (encoded via `Locale::to_u8`), synced from
+    /// the desktop shell or CLI startup without touching SQLite.
+    runtime_locale: Arc<AtomicU8>,
     /// Execution hook bridging `WorkerPool` EcoQoS/interactive-yield with `WatchService`.
     watch_hook: Arc<WatchJobHook>,
     /// Replaceable HTTP(S) transport for `fetch_webpage` background jobs.
@@ -402,6 +405,7 @@ impl IwCore {
         // persisted settings opt in.
         let memory =
             MemoryService::new(Arc::clone(&db), paths.root())?.with_objects(objects.clone());
+        let runtime_locale = Arc::new(AtomicU8::new(crate::Locale::default().to_u8()));
         // The agent runtime only holds the database, chunker, credentials, the
         // memory read port and its own run registry; it has no back-reference to
         // `IwCore`, so the dependency direction stays `inflow-agent <- inflow-core` and
@@ -415,6 +419,7 @@ impl IwCore {
             paths
                 .models()
                 .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
+            Arc::clone(&runtime_locale),
         );
         // The controlled model directory is derived from the same resolved data
         // dir; the service creates it lazily and never reads unrelated state.
@@ -441,6 +446,7 @@ impl IwCore {
             vector_rebuild_progress: Arc::new(Mutex::new(EmbeddingRebuildProgress::default())),
             worker_wakeup,
             last_interactive_ms,
+            runtime_locale,
             watch_hook,
             webpage_transport: Arc::new(crate::webpage::ReqwestWebpageTransport::new()),
             watcher: Mutex::new(None),
@@ -488,6 +494,17 @@ impl IwCore {
         if let Some(service) = self.lock_watcher().as_ref() {
             service.refresh_targets();
         }
+    }
+
+    /// Active runtime interface locale used as fallback for generated output.
+    #[must_use]
+    pub fn runtime_locale(&self) -> crate::Locale {
+        crate::Locale::from_u8(self.runtime_locale.load(Ordering::Acquire))
+    }
+
+    /// Update the active runtime interface locale (lock-free, does not touch SQLite).
+    pub fn set_runtime_locale(&self, locale: crate::Locale) {
+        self.runtime_locale.store(locale.to_u8(), Ordering::Release);
     }
 
     /// The resolved data directory this core reads and writes.
@@ -622,6 +639,7 @@ impl IwCore {
             self.paths
                 .models()
                 .join(crate::embedding_models::EMBEDDING_MODEL_SUBDIR),
+            Arc::clone(&self.runtime_locale),
             provider,
         )
     }
@@ -1752,6 +1770,7 @@ impl IwCore {
             tmp: self.paths.tmp().to_path_buf(),
             secrets: Arc::clone(&self.secrets),
             webpage_transport: Arc::clone(&self.webpage_transport),
+            runtime_locale: Arc::clone(&self.runtime_locale),
         }
     }
 
@@ -2557,6 +2576,7 @@ struct WorkerHandlers {
     tmp: PathBuf,
     secrets: Arc<SecretFile>,
     webpage_transport: Arc<dyn crate::webpage::WebpageTransport>,
+    runtime_locale: Arc<AtomicU8>,
 }
 
 impl WorkerHandlers {
@@ -2626,6 +2646,8 @@ impl WorkerHandlers {
                     inflow_rag::build_embedding_provider_with_models(&rag.embedding, Some(&root))
                         .ok()
                 };
+                let ai_output_language = crate::locale::load_ai_output_language(&self.db)?;
+                let ui_locale = crate::Locale::from_u8(self.runtime_locale.load(Ordering::Acquire));
                 Ok(Arc::new(
                     PipelineHandler::new(
                         Arc::clone(&self.db),
@@ -2634,7 +2656,8 @@ impl WorkerHandlers {
                         provider,
                         remote_provider,
                     )
-                    .with_embedder(pipeline_embedder),
+                    .with_embedder(pipeline_embedder)
+                    .with_language(ai_output_language, ui_locale),
                 ))
             }
             JobType::MemoryBootstrap => Ok(Arc::new(MemoryBootstrapHandler::new(

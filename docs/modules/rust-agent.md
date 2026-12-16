@@ -85,6 +85,8 @@ registry/审计、引擎、info 工具、运行注册表、历史与 core 组合
 
 ## 变更记录
 
+- 2026-12-16（多语言审查修复 — Agent 提示词、末轮收束与确定性回退接入 AI 生成语言）：`engine.rs` 新增 `system_prompt_for_language`（`FollowContent` 保持 `DEFAULT_SYSTEM_PROMPT` 原文以兼容既有契约，`FollowUi`/`ZhCn`/`En` 替换为 `ai_language_instruction`）、`FINAL_SYNTHESIS_NUDGE_{ZH,EN}` 与 `AgentRunOptions.{ai_output_language, ui_locale}`；`service.rs` 透传 `AgentServiceOptions.{ai_output_language, ui_locale}` 至 LLM 与确定性路径，无命中时使用 `no_answer_text(effective_ai_locale(...))`；涉及 `crates/inflow-agent/{src/{engine,lib,service}.rs,tests/{engine,service}.rs}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-agent --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-agent --locked` **8 suites / 244 passed / 0 failed**。
+
 - 2026-12-12（项目更名「信息流 / inflow」）：crate 由 `iw-agent` 改为 `inflow-agent`（包名、lib 名 `inflow_agent`、目录名与全部引用）。涉及 `crates/inflow-agent/`；验证：`scripts\check.cmd`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）→ 全部通过，127 suites / 2121 passed / 0 failed / 5 ignored
 
 - 2026-12-10（搜索格式优化、多模态图片理解与下线 `ui_render_widget`）：

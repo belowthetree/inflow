@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { isMacOS } from "./platform";
 
 /**
@@ -119,7 +120,7 @@ export function parseQuickSearchShortcut(
 ): { ok: true; value: ParsedShortcutResult } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { ok: false, error: "快捷键不能为空。" };
+    return { ok: false, error: t("error.shortcut.empty") };
   }
 
   let ctrl = false;
@@ -131,17 +132,17 @@ export function parseQuickSearchShortcut(
   for (const partRaw of trimmed.split("+")) {
     const part = partRaw.trim();
     if (!part) {
-      return { ok: false, error: "快捷键格式不完整，请不要包含空白键位。" };
+      return { ok: false, error: t("error.shortcut.incomplete") };
     }
     const lower = part.toLowerCase();
     if (lower === "ctrl" || lower === "control") {
-      if (ctrl) return { ok: false, error: "快捷键中重复包含了 Ctrl。" };
+      if (ctrl) return { ok: false, error: t("error.shortcut.dupCtrl") };
       ctrl = true;
     } else if (lower === "alt" || lower === "option") {
-      if (alt) return { ok: false, error: "快捷键中重复包含了 Alt。" };
+      if (alt) return { ok: false, error: t("error.shortcut.dupAlt") };
       alt = true;
     } else if (lower === "shift") {
-      if (shift) return { ok: false, error: "快捷键中重复包含了 Shift。" };
+      if (shift) return { ok: false, error: t("error.shortcut.dupShift") };
       shift = true;
     } else if (
       lower === "win" ||
@@ -150,17 +151,17 @@ export function parseQuickSearchShortcut(
       lower === "cmd" ||
       lower === "command"
     ) {
-      if (win) return { ok: false, error: "快捷键中重复包含了 Win。" };
+      if (win) return { ok: false, error: t("error.shortcut.dupWin") };
       win = true;
     } else {
       if (mainKey !== null) {
-        return { ok: false, error: "快捷键只能包含一个主键。" };
+        return { ok: false, error: t("error.shortcut.multipleKeys") };
       }
       const normalized = normalizeMainKeyToken(part);
       if (!normalized) {
         return {
           ok: false,
-          error: `不支持的快捷键主键「${part}」，请使用 Space、A–Z、0–9、F1–F12 或常用标点键。`,
+          error: t("error.shortcut.unsupportedKey", { key: part }),
         };
       }
       mainKey = normalized;
@@ -168,20 +169,22 @@ export function parseQuickSearchShortcut(
   }
 
   if (!mainKey) {
-    return { ok: false, error: "快捷键必须包含一个主键（如 Space、K、F1）。" };
+    return { ok: false, error: t("error.shortcut.missingKey") };
   }
 
   if (!ctrl && !alt && !win) {
-    const modHint = isMacOS() ? "Ctrl、Option 或 Cmd" : "Ctrl、Alt 或 Win";
+    const modHint = isMacOS()
+      ? t("platform.modHint.macos")
+      : t("platform.modHint.windows");
     if (shift) {
       return {
         ok: false,
-        error: `不能仅使用 Shift 作为修饰键，请配合 ${modHint} 组合。`,
+        error: t("error.shortcut.shiftOnly", { modHint }),
       };
     }
     return {
       ok: false,
-      error: `全局快捷键必须包含至少一个修饰键（${modHint}）。`,
+      error: t("error.shortcut.missingModifier", { modHint }),
     };
   }
 
@@ -196,7 +199,9 @@ export function parseQuickSearchShortcut(
   if (isReservedShortcut(ctrl, alt, shift, win, mainKey)) {
     return {
       ok: false,
-      error: `${formatShortcutForDisplay(canonical)} 是系统保留快捷键，请更换其他组合。`,
+      error: t("error.shortcut.reserved", {
+        shortcut: formatShortcutForDisplay(canonical),
+      }),
     };
   }
 
@@ -289,7 +294,7 @@ export function shortcutFromKeyboardEvent(
   if (!mainKey) {
     return {
       ok: false,
-      error: "不支持这个按键，请按 Space、A–Z、0–9、F1–F12 或常用标点键。",
+      error: t("error.shortcut.unsupportedEventKey"),
     };
   }
   const tokens: string[] = [];

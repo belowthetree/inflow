@@ -1,5 +1,6 @@
 import type { AgentSessionSummary } from "../../bridge/types";
 import type { AgentHistoryState } from "../../hooks/useAgentHistory";
+import { useI18n } from "../../i18n";
 import { formatSessionTime } from "../../lib/agentText";
 
 export interface AgentHistoryPanelProps {
@@ -25,29 +26,28 @@ export function AgentHistoryPanel({
   onOpenSession,
   onReload,
 }: AgentHistoryPanelProps) {
+  const { t, tPlural } = useI18n();
   return (
     <div className="agent-history-panel" id="agent-history-panel">
       <div className="agent-history-head">
-        <strong>历史会话</strong>
-        <span>{sessions.length} 个</span>
+        <strong>{t("agent.history.title")}</strong>
+        <span>{tPlural("agent.history.count", sessions.length)}</span>
       </div>
       {historyState === "loading" ? (
         <p className="agent-history-status" role="status">
-          正在读取历史会话…
+          {t("agent.history.loading")}
         </p>
       ) : null}
       {historyError ? (
         <div className="agent-history-error" role="alert">
           <p>{historyError}</p>
           <button type="button" className="text-button" onClick={onReload}>
-            重试
+            {t("agent.history.retry")}
           </button>
         </div>
       ) : null}
       {historyState === "ready" && sessions.length === 0 ? (
-        <p className="agent-history-status">
-          还没有历史会话。发送第一个问题后会出现在这里。
-        </p>
+        <p className="agent-history-status">{t("agent.history.empty")}</p>
       ) : null}
       {sessions.length > 0 ? (
         <ul className="agent-history-list">
@@ -63,7 +63,7 @@ export function AgentHistoryPanel({
                 <strong>{session.title}</strong>
                 <span>
                   {formatSessionTime(session.updatedAt)} ·{" "}
-                  {session.messageCount} 条消息
+                  {tPlural("agent.history.messageCount", session.messageCount)}
                 </span>
               </button>
             </li>

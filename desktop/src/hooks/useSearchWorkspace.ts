@@ -8,6 +8,7 @@ import type {
   QuickSearchHandoff,
   SearchHistoryEntry,
 } from "../bridge/types";
+import { t } from "../i18n";
 import { historyMessage } from "../lib/agentText";
 import type { AgentStreamController } from "./useAgentStream";
 import { useAgentStream } from "./useAgentStream";
@@ -290,7 +291,7 @@ export function useSearchWorkspace(
           return deduped;
         } catch (err) {
           if (requestId === searchRequestRef.current) {
-            setLiveError(describeError(err, "本地检索失败，请稍后重试。"));
+            setLiveError(describeError(err, t("hook.search.liveFailed")));
             setRawHits([]);
             setEntityHits([]);
           }
@@ -539,7 +540,7 @@ export function useSearchWorkspace(
         } catch (err) {
           if (reqId === restoreRequestRef.current) {
             setRestoreError(
-              describeError(err, "历史 Agent 会话已不可用，已为你恢复本地检索结果。"),
+              describeError(err, t("hook.search.historySessionUnavailable")),
             );
           }
         } finally {
@@ -608,7 +609,10 @@ export function useSearchWorkspace(
         } catch (err) {
           if (reqId === restoreRequestRef.current) {
             setRestoreError(
-              describeError(err, "快速搜索会话已不可用，已为你恢复本地检索结果。"),
+              describeError(
+                err,
+                t("hook.search.quickSearchSessionUnavailable"),
+              ),
             );
           }
         } finally {

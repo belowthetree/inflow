@@ -18,12 +18,13 @@ use inflow_domain::enums::{CloudPolicy, ItemType, SecurityLevel};
 use inflow_domain::ids::{DocumentId, ItemId};
 use inflow_domain::models::{Document, Item, JsonMap};
 use inflow_domain::retrieval::SearchFilters;
-use inflow_domain::{ErrorCode, Result as IwResult};
+use inflow_domain::{AiOutputLanguage, ErrorCode, Locale, Result as IwResult};
 use inflow_rag::{
     AnswerMode, AnswerService, AnswerStatus, ChatProvider, ChatReply, HashingEmbedding,
     HybridSearcher, RagAnswer, RagSettings, DEFAULT_ANSWER_LIMIT, DEGRADED_CLOUD_POLICY_EXCLUDED,
     MAX_ANSWER_CHARS, MAX_EXTRACTIVE_CHARS, MAX_EXTRACTIVE_SENTENCES,
     MAX_EXTRACTIVE_SENTENCES_PER_CHUNK, MAX_QUESTION_CHARS, MIN_VECTOR_EVIDENCE, NO_ANSWER_TEXT,
+    NO_ANSWER_TEXT_EN,
 };
 use inflow_storage::db::Db;
 use inflow_storage::index::{self, ChunkDraft, Chunker};
@@ -1332,4 +1333,110 @@ fn question_and_limit_are_validated_before_retrieval() {
         assert_eq!(error.code(), ErrorCode::ValidationError);
         assert_eq!(error.details()["field"].as_str(), Some("limit"));
     }
+}
+
+#[test]
+fn ai_output_language_and_ui_locale_shape_rag_prompts_and_no_answer_copy() {
+    let store = Store::new();
+    let note = item("向量召回方案");
+    store.seed(&note, "向量召回方案：使用嵌入向量进行语义相似度计算。");
+    store.build_indices(&LineChunker);
+
+    let cases = [
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::ZhCn,
+            "Answer in the same language as the user's question (if language-neutral, use Simplified Chinese).",
+        ),
+        (
+            AiOutputLanguage::FollowContent,
+            Locale::En,
+            "Answer in the same language as the user's question (if language-neutral, use English).",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::ZhCn,
+            "Always answer in Simplified Chinese",
+        ),
+        (
+            AiOutputLanguage::FollowUi,
+            Locale::En,
+            "Always answer in English",
+        ),
+        (
+            AiOutputLanguage::ZhCn,
+            Locale::En,
+            "Always answer in Simplified Chinese",
+        ),
+        (
+            AiOutputLanguage::En,
+            Locale::ZhCn,
+            "Always answer in English",
+        ),
+    ];
+
+    for (policy, ui_locale, expected_prompt_fragment) in cases {
+        let fake = Arc::new(FakeChatProvider::new("ollama", "Ok [1]"));
+        let service = answer_service(&store, Some(&fake), RagSettings::default())
+            .with_language(policy, ui_locale);
+        let answered = service
+            .ask(
+                QUESTION,
+                DEFAULT_ANSWER_LIMIT,
+                AnswerMode::Llm,
+                &SearchFilters::none(),
+            )
+            .expect("llm answer");
+        assert_eq!(answered.status, AnswerStatus::Answered);
+        let system = fake.last_system_content();
+        assert!(
+            system.contains(expected_prompt_fragment),
+            "policy={policy:?}, ui_locale={ui_locale:?}, system={system}"
+        );
+    }
+
+    let empty = Store::new();
+    let en_no_answer = answer_service(&empty, None, RagSettings::default())
+        .with_language(AiOutputLanguage::En, Locale::ZhCn)
+        .ask(
+            "量子纠缠",
+            DEFAULT_ANSWER_LIMIT,
+            AnswerMode::Auto,
+            &SearchFilters::none(),
+        )
+        .expect("en no answer");
+    assert_eq!(en_no_answer.answer.as_deref(), Some(NO_ANSWER_TEXT_EN));
+
+    let zh_no_answer = answer_service(&empty, None, RagSettings::default())
+        .with_language(AiOutputLanguage::FollowUi, Locale::ZhCn)
+        .ask(
+            "quantum physics",
+            DEFAULT_ANSWER_LIMIT,
+            AnswerMode::Auto,
+            &SearchFilters::none(),
+        )
+        .expect("zh follow_ui no answer");
+    assert_eq!(zh_no_answer.answer.as_deref(), Some(NO_ANSWER_TEXT));
+
+    let neutral_zh = answer_service(&empty, None, RagSettings::default())
+        .with_language(AiOutputLanguage::FollowContent, Locale::ZhCn)
+        .ask(
+            "12345",
+            DEFAULT_ANSWER_LIMIT,
+            AnswerMode::Auto,
+            &SearchFilters::none(),
+        )
+        .expect("neutral query falls back to ui_locale=zh-CN");
+    assert_eq!(neutral_zh.answer.as_deref(), Some(NO_ANSWER_TEXT));
+
+    let neutral_en = answer_service(&empty, None, RagSettings::default())
+        .with_language(AiOutputLanguage::FollowContent, Locale::En)
+        .ask(
+            "12345",
+            DEFAULT_ANSWER_LIMIT,
+            AnswerMode::Auto,
+            &SearchFilters::none(),
+        )
+        .expect("neutral query falls back to ui_locale=en");
+    assert_eq!(neutral_en.answer.as_deref(), Some(NO_ANSWER_TEXT_EN));
 }

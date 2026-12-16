@@ -17,10 +17,15 @@ pub mod enums;
 pub mod error;
 pub mod ids;
 pub mod limits;
+pub mod locale;
 pub mod models;
 pub mod redact;
 pub mod retrieval;
 pub mod validate;
 
 pub use error::{ErrorCode, IwError, Result};
+pub use locale::{
+    ai_language_instruction, detect_text_locale, effective_ai_locale, language_checkpoint_key,
+    match_locale_tag, resolve_locale, AiOutputLanguage, AiPromptTarget, Locale, LocalePreference,
+};
 pub use redact::redact_sensitive;

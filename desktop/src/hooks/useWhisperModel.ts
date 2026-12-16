@@ -5,6 +5,7 @@ import type {
   WhisperDownloadProgress,
   WhisperModelStatus,
 } from "../bridge/types";
+import { t } from "../i18n";
 import { useAsyncResource } from "./useAsyncResource";
 
 export type WhisperModelState = "idle" | "loading" | "ready" | "error";
@@ -49,7 +50,7 @@ export function useWhisperModel(
   const model = useAsyncResource<WhisperModelStatus | null>({
     loader: () => bridge.getWhisperModelStatus(),
     initial: null,
-    errorMessage: "无法读取 whisper 模型状态。",
+    errorMessage: t("hook.whisper.loadFailed"),
     enabled,
   });
   const {
@@ -105,7 +106,7 @@ export function useWhisperModel(
         setNotice(successMessage);
         onModelChanged?.();
       } catch (failure) {
-        setError(describeError(failure, "模型操作失败。"));
+        setError(describeError(failure, t("hook.whisper.actionFailed")));
       } finally {
         setBusy(false);
         stopPolling();
@@ -126,7 +127,7 @@ export function useWhisperModel(
       });
       await run(
         () => bridge.downloadWhisperModel(profileId),
-        "模型已下载、校验并启用。",
+        t("hook.whisper.downloadedNotice"),
       );
     },
     [bridge, run, startPolling],
@@ -137,11 +138,11 @@ export function useWhisperModel(
       const result = await bridge.cancelWhisperModelDownload();
       setNotice(
         result.cancelled
-          ? "已请求取消下载；已下载的部分会保留以便续传。"
-          : "当前没有正在进行的模型下载。",
+          ? t("hook.whisper.cancelRequestedNotice")
+          : t("hook.whisper.noActiveDownload"),
       );
     } catch (cancelError) {
-      setError(describeError(cancelError, "无法取消模型下载。"));
+      setError(describeError(cancelError, t("hook.whisper.cancelFailed")));
     }
   }, [bridge, setError]);
 
@@ -149,7 +150,7 @@ export function useWhisperModel(
     async (path: string) => {
       await run(
         () => bridge.importWhisperModel(path),
-        "模型已导入受管目录并启用。",
+        t("hook.whisper.importedNotice"),
       );
     },
     [bridge, run],
@@ -159,7 +160,7 @@ export function useWhisperModel(
     async (path: string) => {
       await run(
         () => bridge.setWhisperModelPath(path),
-        "已校验并启用该模型文件。",
+        t("hook.whisper.pathEnabledNotice"),
       );
     },
     [bridge, run],

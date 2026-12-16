@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { ItemRelationSummary, NarrativeSummary } from "../bridge/types";
+import { t } from "../i18n";
 import { useRequestGuard } from "./useAsyncResource";
 
 export interface ItemContextController {
@@ -69,7 +70,9 @@ export function useItemContext(
       }
       setRelations([]);
       setRelationsState("error");
-      setRelationsError(describeError(error, "无法读取关联信息。"));
+      setRelationsError(
+        describeError(error, t("hook.itemContext.relationsLoadFailed")),
+      );
     }
   }, [bridge, itemId, relationsGuard]);
 
@@ -97,7 +100,9 @@ export function useItemContext(
       }
       setNarratives([]);
       setNarrativesState("error");
-      setNarrativesError(describeError(error, "无法读取所属叙事。"));
+      setNarrativesError(
+        describeError(error, t("hook.itemContext.narrativesLoadFailed")),
+      );
     }
   }, [bridge, itemId, narrativesGuard]);
 

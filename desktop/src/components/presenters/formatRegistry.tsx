@@ -10,6 +10,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
+import { formatNumberForLocale, t as translate, useI18n } from "../../i18n";
 import { ItemQuickActions } from "../ItemQuickActions";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import {
@@ -85,14 +86,18 @@ export function PresenterIcon({
 const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   secret: {
     kind: "secret",
-    badge: "本地加密",
+    get badge() {
+      return translate("presenter.badge.secret");
+    },
     iconPath: "M7 10.5V7.5a5 5 0 0 1 10 0v3M5.5 10.5h13v9.5h-13zM12 14v2.5",
     tone: "red",
     accentClass: "fmt-secret",
   },
   folder: {
     kind: "folder",
-    badge: "文件夹",
+    get badge() {
+      return translate("type.folder");
+    },
     iconPath:
       "M3.5 6.8a2 2 0 0 1 2-2h4.1l1.9 2h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
     tone: "blue",
@@ -100,7 +105,9 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   },
   model3d: {
     kind: "model3d",
-    badge: "3D 模型",
+    get badge() {
+      return translate("type.model_3d");
+    },
     iconPath:
       "M12 3.2L4.5 7.5v9l7.5 4.3 7.5-4.3v-9zM12 12l7.5-4.5M12 12L4.5 7.5M12 12v8.8",
     tone: "blue",
@@ -108,7 +115,9 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   },
   image: {
     kind: "image",
-    badge: "图片",
+    get badge() {
+      return translate("type.image");
+    },
     iconPath:
       "M4.5 5.5h15v13h-15zM4.5 15.5l4.2-4.2 3 3 3.8-4.8 4 6M9.2 8.3a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8",
     tone: "blue",
@@ -116,35 +125,45 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   },
   audio: {
     kind: "audio",
-    badge: "音频",
+    get badge() {
+      return translate("type.audio");
+    },
     iconPath: "M4 10v4M8 7.5v9M12 4.5v15M16 7.5v9M20 10v4",
     tone: "green",
     accentClass: "fmt-audio",
   },
   video: {
     kind: "video",
-    badge: "视频",
+    get badge() {
+      return translate("type.video");
+    },
     iconPath: "M9 6.2l9.2 5.8L9 17.8z",
     tone: "neutral",
     accentClass: "fmt-video",
   },
   pdf: {
     kind: "pdf",
-    badge: "PDF",
+    get badge() {
+      return translate("format.pdf");
+    },
     iconPath: "M6.5 3.5h8l3.5 3.5v13.5h-11.5zM14.5 3.5V7h3.5M9.5 12.5h5M9.5 16h5",
     tone: "red",
     accentClass: "fmt-pdf",
   },
   excel: {
     kind: "excel",
-    badge: "表格",
+    get badge() {
+      return translate("presenter.badge.table");
+    },
     iconPath: "M4.5 5.5h15v13h-15zM4.5 10.5h15M9.5 5.5v13M14.5 5.5v13",
     tone: "green",
     accentClass: "fmt-excel",
   },
   json: {
     kind: "json",
-    badge: "JSON",
+    get badge() {
+      return translate("format.json");
+    },
     iconPath:
       "M9.5 4.5C8.1 4.5 8.1 6 8.1 7.4c0 1.3-.7 2.1-1.9 2.1v1c1.2 0 1.9.8 1.9 2.1 0 1.4 0 2.9 1.4 2.9M14.5 4.5c1.4 0 1.4 1.5 1.4 2.9 0 1.3.7 2.1 1.9 2.1v1c-1.2 0-1.9.8-1.9 2.1 0 1.4 0 2.9-1.4 2.9",
     tone: "neutral",
@@ -152,14 +171,18 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   },
   markdown: {
     kind: "markdown",
-    badge: "Markdown",
+    get badge() {
+      return translate("format.markdown");
+    },
     iconPath: "M4 16.5v-9l4 4 4-4v9M16.8 7.5v6.8M14.3 11.8l2.5 2.5 2.5-2.5",
     tone: "blue",
     accentClass: "fmt-markdown",
   },
   webpage: {
     kind: "webpage",
-    badge: "网页",
+    get badge() {
+      return translate("type.webpage");
+    },
     iconPath:
       "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17M3.5 12h17M12 3.5c-2.3 2.4-2.3 14.1 0 17M12 3.5c2.3 2.4 2.3 14.1 0 17",
     tone: "neutral",
@@ -167,14 +190,18 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
   },
   document: {
     kind: "document",
-    badge: "文档",
+    get badge() {
+      return translate("type.document");
+    },
     iconPath: "M6.5 3.5h8l3.5 3.5v13.5h-11.5zM14.5 3.5V7h3.5M9.5 12.5h5M9.5 16h5",
     tone: "neutral",
     accentClass: "fmt-document",
   },
   note: {
     kind: "note",
-    badge: "笔记",
+    get badge() {
+      return translate("type.note");
+    },
     iconPath: "M5 19l.9-3.3L15.6 6l2.4 2.4L8.3 18.1 5 19zM13.6 8l2.4 2.4",
     tone: "neutral",
     accentClass: "fmt-note",
@@ -271,6 +298,7 @@ export function FolderCompositionBar({
   activeFamily?: string | null;
   onSelectFamily?: (family: string) => void;
 }) {
+  const { t, tPlural } = useI18n();
   const nonEmpty = breakdown.filter((item) => item.fileCount > 0 && item.ratio > 0);
   if (nonEmpty.length === 0) {
     return null;
@@ -279,14 +307,18 @@ export function FolderCompositionBar({
     <div
       className={`folder-comp-bar${onSelectFamily ? " is-interactive" : ""}`}
       role={onSelectFamily ? "group" : undefined}
-      aria-label="文件类型构成"
+      aria-label={t("presenter.folder.compositionAria")}
     >
       {nonEmpty.slice(0, 6).map((segment) => {
         const pct = Math.max(4, Math.round(segment.ratio * 100));
         const label = FOLDER_FAMILY_LABELS[segment.family] ?? segment.family;
         const tone = folderFamilyTone(segment.family);
         const selected = activeFamily === segment.family;
-        const title = `${label}：${segment.fileCount} 个文件（${Math.round(segment.ratio * 100)}%）`;
+        const title = tPlural(
+          "presenter.folder.compositionSegment",
+          segment.fileCount,
+          { label, percent: Math.round(segment.ratio * 100) },
+        );
         if (onSelectFamily) {
           return (
             <button
@@ -333,16 +365,21 @@ export function matchChannelLabel(hit: HybridSearchHit): {
   const hasVec =
     typeof hit.vectorRank === "number" || typeof hit.vectorSimilarity === "number";
   if (hasFts && hasVec) {
-    return { label: "文本 + 语义", tone: "hybrid" };
+    return { label: translate("presenter.channel.hybrid"), tone: "hybrid" };
   }
   if (hasVec) {
-    const pct =
-      typeof hit.vectorSimilarity === "number"
-        ? ` ${Math.round(Math.max(0, Math.min(1, hit.vectorSimilarity)) * 100)}%`
-        : "";
-    return { label: `语义相似${pct}`, tone: "vector" };
+    if (typeof hit.vectorSimilarity === "number") {
+      const percent = Math.round(
+        Math.max(0, Math.min(1, hit.vectorSimilarity)) * 100,
+      );
+      return {
+        label: translate("presenter.channel.vectorWithScore", { percent }),
+        tone: "vector",
+      };
+    }
+    return { label: translate("presenter.channel.vector"), tone: "vector" };
   }
-  return { label: "文本命中", tone: "fts" };
+  return { label: translate("presenter.channel.fts"), tone: "fts" };
 }
 
 function safeHttpUrl(url?: string | null): string | null {
@@ -447,6 +484,7 @@ export function HitPresenterCard({
   quickActionsOpen = false,
   onQuickActionsOpenChange,
 }: HitPresenterCardProps) {
+  const { t, tPlural, locale } = useI18n();
   const resolvedReanalyze = useResolvedReanalyze(
     onReanalyze,
     reanalyzeEntry !== undefined ? { [hit.itemId]: reanalyzeEntry } : undefined,
@@ -579,8 +617,16 @@ export function HitPresenterCard({
         }
         aria-label={
           isFolderExpandable
-            ? `${meta.badge}：${hit.title}，${isExpanded ? "收起匹配子项" : "展开匹配子项"}`
-            : `${meta.badge}：${hit.title}`
+            ? t(
+                isExpanded
+                  ? "presenter.card.ariaFolderCollapse"
+                  : "presenter.card.ariaFolderExpand",
+                { badge: meta.badge, title: hit.title },
+              )
+            : t("presenter.card.ariaOpen", {
+                badge: meta.badge,
+                title: hit.title,
+              })
         }
       >
         {variant !== "gallery" && !thumbUrl ? (
@@ -602,14 +648,17 @@ export function HitPresenterCard({
             </span>
             {folderSummary ? (
               <span className="hit-cover-size">
-                {folderSummary.totalFiles} 文件 ·{" "}
-                {formatAssetSize(folderSummary.totalBytes)}
+                {tPlural("presenter.folder.filesAndSize", folderSummary.totalFiles, {
+                  size: formatAssetSize(folderSummary.totalBytes),
+                })}
               </span>
             ) : modelSummary ? (
               <span className="hit-cover-size">
-                {modelSummary.triangleCount.toLocaleString()} 面
+                {tPlural("presenter.model3d.faces", modelSummary.triangleCount, {
+                  formatted: formatNumberForLocale(modelSummary.triangleCount, locale),
+                })}
                 {modelSummary.materialCount > 0
-                  ? ` · ${modelSummary.materialCount} 材质`
+                  ? ` · ${tPlural("presenter.model3d.materials", modelSummary.materialCount)}`
                   : ""}
               </span>
             ) : hit.assetPreview ? (
@@ -631,7 +680,7 @@ export function HitPresenterCard({
               ) : (
                 <span className="hit-folder-analyzing">
                   <span className="folder-status-dot is-analyzing" aria-hidden="true" />
-                  分析中…
+                  {t("presenter.card.analyzing")}
                 </span>
               )
             ) : null}
@@ -640,15 +689,20 @@ export function HitPresenterCard({
                 <span className="hit-folder-kind-badge">
                   {modelSummary.modelFormat}
                   {modelSummary.triangleCount > 0
-                    ? ` · ${modelSummary.triangleCount.toLocaleString()} 面`
+                    ? ` · ${tPlural("presenter.model3d.faces", modelSummary.triangleCount, {
+                        formatted: formatNumberForLocale(
+                          modelSummary.triangleCount,
+                          locale,
+                        ),
+                      })}`
                     : modelSummary.boneCount > 0
-                      ? ` · ${modelSummary.boneCount} 骨骼`
+                      ? ` · ${tPlural("presenter.model3d.bones", modelSummary.boneCount)}`
                       : ""}
                 </span>
               ) : !hasSnapshotThumb ? (
                 <span className="hit-folder-analyzing">
                   <span className="folder-status-dot is-analyzing" aria-hidden="true" />
-                  快照生成中…
+                  {t("presenter.card.snapshotGenerating")}
                 </span>
               ) : null
             ) : null}
@@ -681,7 +735,7 @@ export function HitPresenterCard({
                 ••••••••••••
               </span>
               <span className="hit-secret-desc">
-                {hit.snippet || "已加密密码条目，点击查看描述并按需本地解密。"}
+                {hit.snippet || t("presenter.card.secretFallback")}
               </span>
             </div>
           ) : (
@@ -690,7 +744,7 @@ export function HitPresenterCard({
                 {folderSummary?.overview ||
                   hit.snippet ||
                   (kind === "webpage" ? hit.summary?.trim() : null) ||
-                  `${typeLabel}条目，点击查看详情。`}
+                  t("presenter.card.snippetFallback", { type: typeLabel })}
               </p>
               {kind === "webpage" &&
               hit.summary?.trim() &&
@@ -704,8 +758,11 @@ export function HitPresenterCard({
           {kind === "folder" && folderSummary ? (
             <div className="hit-folder-metrics">
               <span className="hit-folder-scale">
-                {folderSummary.totalFiles} 文件 · {folderSummary.totalDirs} 目录 ·{" "}
-                {formatAssetSize(folderSummary.totalBytes)}
+                {t("presenter.folder.scaleSummary", {
+                  files: tPlural("presenter.folder.filesCount", folderSummary.totalFiles),
+                  dirs: tPlural("presenter.folder.dirsCount", folderSummary.totalDirs),
+                  size: formatAssetSize(folderSummary.totalBytes),
+                })}
               </span>
               <FolderCompositionBar breakdown={folderSummary.formatBreakdown} />
             </div>
@@ -756,10 +813,12 @@ export function HitPresenterCard({
               <button
                 type="button"
                 className="hit-jump-btn"
-                aria-label={`打开原网页：${hit.title}`}
+                aria-label={t("presenter.card.openOriginalWebpageAria", {
+                  title: hit.title,
+                })}
                 onClick={() => void bridge.openItemUrl({ itemId: hit.itemId })}
               >
-                打开网页 ↗
+                {t("presenter.card.openWebpage")}
               </button>
             ) : (
               <a
@@ -767,19 +826,23 @@ export function HitPresenterCard({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="hit-jump-btn"
-                aria-label={`打开原网页：${hit.title}`}
+                aria-label={t("presenter.card.openOriginalWebpageAria", {
+                  title: hit.title,
+                })}
               >
-                打开网页 ↗
+                {t("presenter.card.openWebpage")}
               </a>
             )
           ) : null}
           <button
             type="button"
             className="hit-detail-btn"
-            aria-label={`查看详情：${hit.title}`}
+            aria-label={t("presenter.card.viewDetailsAria", {
+              title: hit.title,
+            })}
             onClick={() => (onOpenDetails ?? onSelect)(hit)}
           >
-            查看详情
+            {t("presenter.card.viewDetails")}
           </button>
           {resolvedReanalyze.trigger ? (
             <ReanalyzeButton

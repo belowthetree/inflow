@@ -6,6 +6,7 @@ import type {
   ModelProviderKind,
   ModelSettings,
 } from "../bridge/types";
+import { t } from "../i18n";
 import type { CustomProviderForm, ProviderDraft } from "../lib/providerRules";
 import {
   addModelRow as addModelRowRule,
@@ -276,9 +277,9 @@ export function useProviderDrafts({
       setEditingId(null);
       resetCandidates();
       resetProbe();
-      setNotice("模型提供商设置已保存。密钥不包含在任何读取响应中。");
+      setNotice(t("hook.provider.savedNotice"));
     } catch (saveFailure) {
-      setFailure(describeError(saveFailure, "保存模型设置失败。"));
+      setFailure(describeError(saveFailure, t("hook.provider.saveDraftsFailed")));
     } finally {
       busyRef.current = false;
       setBusy(false);

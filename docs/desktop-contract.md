@@ -1,6 +1,6 @@
 # 信息流桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-16）**。122 个 command = 92 个数据 + 30 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取、全流程网页链接抓取/跳转与 GitHub Release 应用内自动更新基础上，落地全局快速采集 Phase 1–5（`capture-overlay` 非激活共享浮窗、系统右键上下文 / macOS `NSServices` & `.workflow`、浏览器扩展 Native Messaging 桥接及跨平台全局划词添加 `confirm_selection_capture` / 权限引导）。
+> 状态：**当前契约（2026-12-16）**。124 个 command = 94 个数据 + 30 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取、全流程网页链接抓取/跳转与 GitHub Release 应用内自动更新基础上，落地全局快速采集 Phase 1–5（`capture-overlay` 非激活共享浮窗、系统右键上下文 / macOS `NSServices` & `.workflow`、浏览器扩展 Native Messaging 桥接及跨平台全局划词添加 `confirm_selection_capture` / 权限引导）与多语言支持 Phase 1（`get_locale_settings` / `update_locale_settings` 及 `locale:changed` 事件，详见 [`i18n-design.md`](i18n-design.md)）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/inflow-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/inflow-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -19,7 +19,7 @@
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。
 
-## 3. Tauri command 清单（122 = 92 数据 + 30 纯窗口/桌面壳）
+## 3. Tauri command 清单（124 = 94 数据 + 30 纯窗口/桌面壳）
 
 命令参数为 camelCase（Tauri 自动转换）；DTO 字段名以 generated TS 为准。
 
@@ -93,6 +93,8 @@
 | 解析 | `parsing_status` | — | `ParsingStatus` |
 | 联网 | `get_web_tools_settings` | — | `WebToolsSettings { enabled, deepseekBaseUrl, apiKeyConfigured }`；密钥只写不出核心 |
 | 联网 | `update_web_tools_settings` | `input: UpdateWebToolsSettingsInput` | `WebToolsSettings`；更新 DeepSeek fetch 开关/接口地址与 DPAPI 加密密钥（支持 `clearApiKey`） |
+| 语言 | `get_locale_settings` | — | `LocaleSettingsView { preference, resolved, systemLocale, aiOutputLanguage }`；读取本机 `<app_config_dir>/locale.json`（缺失/损坏回退 `system`，只读不写）与 SQLite `app_metadata["language_settings"]` |
+| 语言 | `update_locale_settings` | `input: LocaleSettingsInput`（`preference?`、`aiOutputLanguage?`） | `LocaleSettingsView`；空补丁返回 `validation_error(field=locale, reason=empty_locale_patch)`；单次 `run_core_blocking` 协调写 `app_metadata` 与原子写 `locale.json`（壳层写入失败时补偿回滚 `app_metadata`），成功后同步 `IwCore::runtime_locale`、主线程刷新 4 窗口原生标题并广播 `locale:changed` |
 | 联网 | `test_web_tools` | `input: TestWebToolsInput` | `TestWebToolsResult { ok, endpoint, testedUrl, fetchedTitle?, contentChars, latencyMs }`；向 DeepSeek `POST /v1/tools/fetch` 探活 |
 | whisper | `get_whisper_model_status` | — | `WhisperModelStatus`（不含模型路径/密钥） |
 | whisper | `download_whisper_model` | `profileId: string` | `WhisperModelStatus`（固定 URL + SHA1 + 临时文件 + 原子改名，可取消/续传） |

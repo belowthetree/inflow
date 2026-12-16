@@ -1,5 +1,5 @@
-import type { WhisperModelOrigin } from "../../bridge/types";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
+import { useI18n } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 import type { WhisperModelForm } from "./useWhisperModelForm";
 
@@ -16,10 +16,6 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-function originLabel(origin: WhisperModelOrigin): string {
-  return origin === "managed" ? "受管目录" : "自定义路径";
-}
-
 interface WhisperModelSectionProps {
   whisper: WhisperModelController;
   /** 草稿与选择状态由设置对话框持有，关闭再打开时保持原值。 */
@@ -30,6 +26,7 @@ export function WhisperModelSection({
   whisper,
   form,
 }: WhisperModelSectionProps) {
+  const { t } = useI18n();
   const {
     activeProfileId,
     onSelectProfile,
@@ -44,17 +41,16 @@ export function WhisperModelSection({
       aria-labelledby="whisper-model-title"
     >
       <div className="settings-section-title">
-        <h4 id="whisper-model-title">whisper 模型 · 语音转写</h4>
-        <span className="settings-badge settings-badge-muted">按需获取</span>
+        <h4 id="whisper-model-title">{t("settings.whisper.title")}</h4>
+        <span className="settings-badge settings-badge-muted">
+          {t("settings.whisper.badge")}
+        </span>
       </div>
-      <p className="settings-hint">
-        模型不随安装包分发。应用内下载只使用固定 whisper.cpp
-        官方目录并校验 SHA1；也可以导入本机 ggml 文件，或直接选用已有文件。
-      </p>
+      <p className="settings-hint">{t("settings.whisper.hint")}</p>
 
       {whisper.state === "loading" ? (
         <p className="settings-loading" role="status">
-          正在读取 whisper 模型状态…
+          {t("settings.whisper.loading")}
         </p>
       ) : null}
       {whisper.error ? (
@@ -67,33 +63,45 @@ export function WhisperModelSection({
 
       {whisper.status ? (
         <>
-          <dl className="storage-summary" aria-label="whisper 模型状态">
+          <dl
+            className="storage-summary"
+            aria-label={t("settings.whisper.statusAria")}
+          >
             <div>
-              <dt>ASR 状态</dt>
+              <dt>{t("settings.whisper.asrStatusLabel")}</dt>
               <dd>
-                {whisper.status.available ? "可用" : "不可用"} ·{" "}
-                {whisper.status.engine} · {whisper.status.mode}
+                {whisper.status.available
+                  ? t("settings.whisper.available")
+                  : t("settings.whisper.unavailable")}{" "}
+                · {whisper.status.engine} · {whisper.status.mode}
               </dd>
             </div>
             <div>
-              <dt>已配置模型</dt>
+              <dt>{t("settings.whisper.configuredModelLabel")}</dt>
               <dd>
                 {whisper.status.model
-                  ? `${whisper.status.model.name}（${formatBytes(whisper.status.model.sizeBytes)}，${originLabel(whisper.status.model.origin)}）`
-                  : "未配置"}
+                  ? t("settings.whisper.configuredModelValue", {
+                      name: whisper.status.model.name,
+                      size: formatBytes(whisper.status.model.sizeBytes),
+                      origin:
+                        whisper.status.model.origin === "managed"
+                          ? t("settings.whisper.origin.managed")
+                          : t("settings.whisper.origin.custom"),
+                    })
+                  : t("settings.whisper.unconfigured")}
               </dd>
             </div>
             <div>
-              <dt>说明</dt>
+              <dt>{t("settings.whisper.detailLabel")}</dt>
               <dd>{whisper.status.detail}</dd>
             </div>
           </dl>
 
           <div className="settings-grid">
             <label className="settings-field">
-              <span>固定模型目录</span>
+              <span>{t("settings.whisper.catalogLabel")}</span>
               <select
-                aria-label="固定 whisper 模型"
+                aria-label={t("settings.whisper.catalogAria")}
                 value={activeProfileId}
                 disabled={whisper.busy}
                 onChange={(event) => onSelectProfile(event.target.value)}
@@ -106,25 +114,27 @@ export function WhisperModelSection({
               </select>
             </label>
             <div className="settings-field">
-              <span>下载与取消</span>
+              <span>{t("settings.whisper.downloadSectionLabel")}</span>
               <div className="quick-buttons">
                 <button
                   type="button"
                   className="primary-button primary-button-small"
-                  aria-label="下载并启用模型"
+                  aria-label={t("settings.whisper.downloadAria")}
                   disabled={whisper.busy || !activeProfileId}
                   onClick={() => void whisper.download(activeProfileId)}
                 >
-                  {whisper.busy ? "下载中…" : "下载并启用"}
+                  {whisper.busy
+                    ? t("settings.whisper.downloading")
+                    : t("settings.whisper.download")}
                 </button>
                 <button
                   type="button"
                   className="text-button"
-                  aria-label="取消模型下载"
+                  aria-label={t("settings.whisper.cancelAria")}
                   disabled={!whisper.busy}
                   onClick={() => void whisper.cancelDownload()}
                 >
-                  取消下载
+                  {t("settings.whisper.cancel")}
                 </button>
               </div>
             </div>
@@ -132,16 +142,18 @@ export function WhisperModelSection({
 
           {whisper.progress?.active ? (
             <p className="settings-hint" role="status">
-              已下载 {formatBytes(whisper.progress.downloadedBytes)} /{" "}
-              {formatBytes(whisper.progress.totalBytes)}
+              {t("settings.whisper.downloaded", {
+                downloaded: formatBytes(whisper.progress.downloadedBytes),
+                total: formatBytes(whisper.progress.totalBytes),
+              })}
             </p>
           ) : null}
 
           <label className="settings-field settings-field-wide">
-            <span>本机模型文件路径</span>
+            <span>{t("settings.whisper.localPathLabel")}</span>
             <input
-              aria-label="本机模型文件路径"
-              placeholder="例如 D:\\models\\ggml-small.bin"
+              aria-label={t("settings.whisper.localPathLabel")}
+              placeholder={t("settings.whisper.localPathPlaceholder")}
               value={modelPathDraft}
               disabled={whisper.busy}
               onChange={(event) => onModelPathChange(event.target.value)}
@@ -151,20 +163,20 @@ export function WhisperModelSection({
             <button
               type="button"
               className="text-button"
-              aria-label="使用此模型文件"
+              aria-label={t("settings.whisper.usePathAria")}
               disabled={whisper.busy || !modelPathDraft.trim()}
               onClick={() => void whisper.usePath(modelPathDraft)}
             >
-              使用此文件
+              {t("settings.whisper.usePath")}
             </button>
             <button
               type="button"
               className="text-button"
-              aria-label="导入模型文件"
+              aria-label={t("settings.whisper.importAria")}
               disabled={whisper.busy}
               onClick={onPickModel}
             >
-              导入模型文件…
+              {t("settings.whisper.import")}
             </button>
           </div>
           {modelPickerError ? (

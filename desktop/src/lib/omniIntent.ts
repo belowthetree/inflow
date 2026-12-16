@@ -32,6 +32,7 @@ const KNOWN_SECRET_TOKEN_RE =
   /^(?:sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:glpat-|npm_|hf_|AIza)[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})$/;
 
 const LABELED_SECRET_RE =
+  // i18n-allow: multilingual secret keyword regex
   /((?:密码|口令|密钥|通行码|pin码?|passcode|password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key))\s*(?:([:：=])\s*(\S{4,})|\s+(\S{4,}))/gi;
 
 const TRAILING_CJK_PUNCT_RE = /[，。；！？、】）》」』]+$/;

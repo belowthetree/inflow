@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { t as translate, tPlural, useI18n } from "../i18n";
 import {
   captureDroppedPaths,
   formatDroppedCaptureMessage,
@@ -25,6 +26,7 @@ export interface FloatingBallProps {
  * 不再提供「+」快速收入面板：文字收入统一走主窗口。
  */
 export function FloatingBall({ bridge }: FloatingBallProps) {
+  const { t } = useI18n();
   const [actionError, setActionError] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
@@ -79,7 +81,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           if (payload.paths.length === 0) {
             return;
           }
-          setDropNotice("正在收入…");
+          setDropNotice(translate("floating.drop.saving"));
           setDropError(null);
           void captureDroppedPaths(bridge, payload.paths)
             .then((summary) => {
@@ -94,7 +96,8 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
               }
               if (summary.failed > 0) {
                 setDropError(
-                  summary.firstError ?? `${summary.failed} 项收入失败。`,
+                  summary.firstError ??
+                    tPlural("floating.drop.failedCount", summary.failed),
                 );
               }
             })
@@ -102,7 +105,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
               if (!disposed) {
                 setDropNotice(null);
                 setDropError(
-                  describeError(dropFailure, "文件收入失败，请稍后重试。"),
+                  describeError(dropFailure, translate("floating.drop.error")),
                 );
               }
             });
@@ -117,7 +120,9 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
       })
       .catch((listenerError: unknown) => {
         if (!disposed) {
-          setDropError(describeError(listenerError, "悬浮球拖放暂不可用。"));
+          setDropError(
+            describeError(listenerError, translate("floating.drop.unavailable")),
+          );
         }
       });
 
@@ -139,7 +144,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
     try {
       await bridge.openMainWindow();
     } catch (openError) {
-      setActionError(describeError(openError, "无法打开主窗口。"));
+      setActionError(describeError(openError, t("floating.error.openMain")));
     }
   };
 
@@ -180,7 +185,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
       }, 400);
       window.removeEventListener("pointermove", handlePointerMove);
       void startFloatingWindowDrag().catch((dragError) => {
-        setActionError(describeError(dragError, "无法移动悬浮球。"));
+        setActionError(describeError(dragError, t("floating.error.drag")));
       });
     };
 
@@ -201,11 +206,11 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           className={`floating-ball${dropActive ? " is-drop-target" : ""}${
             pulled ? " is-pulled" : ""
           }${hovered ? " is-hover" : ""}`}
-          aria-label="打开信息流主窗口"
+          aria-label={t("floating.openMainLabel")}
           title={
             isMock
-              ? "开发模式：打开主窗口（仅内存数据）"
-              : "打开信息流主窗口，按住拖动；也可把文件或文件夹拖到这里收入"
+              ? t("floating.openMainTitleMock")
+              : t("floating.openMainTitle")
           }
           onClick={() => void openMainWindow()}
           onPointerDown={handlePointerDown}
@@ -224,7 +229,7 @@ export function FloatingBall({ bridge }: FloatingBallProps) {
           />
           {dropActive ? (
             <span className="floating-drop-overlay" aria-hidden="true">
-              松开收入
+              {t("floating.dropHere")}
             </span>
           ) : null}
         </button>

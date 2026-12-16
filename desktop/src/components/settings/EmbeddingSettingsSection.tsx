@@ -6,23 +6,29 @@ import type {
   EmbeddingVectorStatus,
 } from "../../bridge/types";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
+import {
+  dynamicLabelMap,
+  t as translate,
+  tPlural as translatePlural,
+  useI18n,
+} from "../../i18n";
 import { isMacOS } from "../../lib/platform";
 import { ErrorNotice } from "../ErrorNotice";
 
-const PROVIDER_LABELS: Record<string, string> = {
-  local_hashing: "内置哈希（离线兜底）",
-  builtin_onnx: "应用内本地推理",
-  openai_compatible: "OpenAI 兼容服务",
-  ollama: "Ollama",
-};
+const PROVIDER_LABELS: Record<string, string> = dynamicLabelMap({
+  local_hashing: "settings.embedding.provider.localHashing",
+  builtin_onnx: "settings.embedding.provider.builtinOnnx",
+  openai_compatible: "settings.embedding.provider.openaiCompatible",
+  ollama: "provider.kind.ollama",
+});
 
-const VECTOR_STATUS_LABELS: Record<string, string> = {
-  ready: "就绪",
-  building: "构建中",
-  failed: "失败",
-  empty: "未建立",
-  disabled: "未启用",
-};
+const VECTOR_STATUS_LABELS: Record<string, string> = dynamicLabelMap({
+  ready: "settings.embedding.vectorStatus.ready",
+  building: "settings.embedding.vectorStatus.building",
+  failed: "jobStatus.failed",
+  empty: "settings.embedding.vectorStatus.empty",
+  disabled: "settings.embedding.vectorStatus.disabled",
+});
 
 /** 内置 ONNX 的推理设备选项；文案与核心 `EmbeddingDevice` 的两种取值一一对应。 */
 function getDeviceOptions(macos: boolean): {
@@ -34,26 +40,26 @@ function getDeviceOptions(macos: boolean): {
     return [
       {
         value: "auto",
-        label: "自动（Apple Silicon CPU）",
-        hint: "在 Apple Silicon 上使用本机 ONNX Runtime CPU 推理。",
+        label: translate("settings.embedding.device.autoMacLabel"),
+        hint: translate("settings.embedding.device.autoMacHint"),
       },
       {
         value: "cpu",
-        label: "仅 CPU",
-        hint: "始终使用 CPU 推理。",
+        label: translate("settings.embedding.device.cpuLabel"),
+        hint: translate("settings.embedding.device.cpuMacHint"),
       },
     ];
   }
   return [
     {
       value: "auto",
-      label: "自动（优先 GPU）",
-      hint: "使用 DirectML 在显卡上推理；GPU 不可用时自动回退 CPU。",
+      label: translate("settings.embedding.device.autoLabel"),
+      hint: translate("settings.embedding.device.autoHint"),
     },
     {
       value: "cpu",
-      label: "仅 CPU",
-      hint: "始终使用 CPU；适合 GPU 被占用或驱动异常时。",
+      label: translate("settings.embedding.device.cpuLabel"),
+      hint: translate("settings.embedding.device.cpuHint"),
     },
   ];
 }
@@ -64,13 +70,13 @@ function getDeviceOptions(macos: boolean): {
  */
 function runtimeDeviceLabel(activeDevice: string | null, macos: boolean): string {
   if (activeDevice === "gpu") {
-    return macos ? "GPU" : "GPU（DirectML）";
+    return macos ? "GPU" : translate("settings.embedding.device.runtimeGpuDirectml");
   }
   if (activeDevice === "cpu") {
-    return macos ? "CPU（Apple Silicon）" : "CPU";
+    return macos ? translate("settings.embedding.device.runtimeCpuApple") : "CPU";
   }
   if (activeDevice === null) {
-    return "尚未加载（首次嵌入时确定）";
+    return translate("settings.embedding.device.runtimeUnloaded");
   }
   return activeDevice;
 }
@@ -113,9 +119,12 @@ function vectorProblem(vector: EmbeddingVectorStatus): string | null {
     return null;
   }
   if (vector.pendingChunks > 0) {
-    return `还有 ${vector.pendingChunks} 个分块没有向量。`;
+    return translatePlural(
+      "settings.embedding.vector.pending",
+      vector.pendingChunks,
+    );
   }
-  return vector.lastError ?? "当前向量代际不可用。";
+  return vector.lastError ?? translate("settings.embedding.vector.unusable");
 }
 
 interface EmbeddingSettingsSectionProps {
@@ -137,6 +146,7 @@ export function EmbeddingSettingsSection({
   onRefresh,
   onClose,
 }: EmbeddingSettingsSectionProps) {
+  const { t, tPlural } = useI18n();
   const page = controller.page;
   const [mode, setMode] = useState<"builtin" | "provider">("builtin");
   const [provider, setProvider] = useState<"ollama" | "openai_compatible">(
@@ -221,7 +231,7 @@ export function EmbeddingSettingsSection({
     return (
       <div {...containerProps}>
         <p className="settings-loading" role="status">
-          正在读取向量设置与模型目录…
+          {t("settings.embedding.loading")}
         </p>
       </div>
     );
@@ -231,7 +241,7 @@ export function EmbeddingSettingsSection({
     return (
       <div {...containerProps}>
         <ErrorNotice
-          message={controller.error ?? "无法读取向量设置。"}
+          message={controller.error ?? t("settings.embedding.loadError")}
           onRetry={onRefresh}
         />
       </div>
@@ -253,15 +263,15 @@ export function EmbeddingSettingsSection({
     setDraftError(null);
     const parsed = Number.parseInt(dimensions, 10);
     if (!Number.isFinite(parsed) || parsed < 16 || parsed > 8192) {
-      setDraftError("维度必须是 16–8192 之间的整数。");
+      setDraftError(t("settings.embedding.external.errorDimensions"));
       return;
     }
     if (!model.trim()) {
-      setDraftError("请填写向量模型名称。");
+      setDraftError(t("settings.embedding.external.errorModel"));
       return;
     }
     if (provider === "openai_compatible" && !baseUrl.trim()) {
-      setDraftError("OpenAI 兼容服务需要 Base URL。");
+      setDraftError(t("settings.embedding.external.errorBaseUrl"));
       return;
     }
     const input: EmbeddingSettingsInput = {
@@ -317,7 +327,7 @@ export function EmbeddingSettingsSection({
         dimensions: page.settings.dimensions,
         device: next,
       });
-      controller.setNotice("推理设备已保存；切换设备后建议重建向量索引。");
+      controller.setNotice(translate("settings.embedding.device.savedNotice"));
     } catch {
       // 错误已由 hook 写入 controller.error。
     }
@@ -327,11 +337,8 @@ export function EmbeddingSettingsSection({
     <div {...containerProps}>
       <div className="settings-section-heading">
         <div>
-          <h3>向量检索</h3>
-          <p>
-            选择检索使用的向量模型：可以连接已配置的外部提供商，也可以让应用
-            自己在本机推理（需要下载模型，数据不出本机）。
-          </p>
+          <h3>{t("settings.embedding.title")}</h3>
+          <p>{t("settings.embedding.subtitle")}</p>
         </div>
       </div>
 
@@ -344,13 +351,13 @@ export function EmbeddingSettingsSection({
         </p>
       ) : null}
       {mock ? (
-        <p className="settings-hint">
-          浏览器预览只能修改当前实例的内存设置；模型下载与真实推理需在桌面应用中执行。
-        </p>
+        <p className="settings-hint">{t("settings.embedding.mockHint")}</p>
       ) : null}
 
       <fieldset className="settings-section embedding-mode">
-        <legend className="settings-section-title">推理方式</legend>
+        <legend className="settings-section-title">
+          {t("settings.embedding.mode.legend")}
+        </legend>
         <div className="embedding-mode-options">
           <label className="embedding-radio">
             <input
@@ -365,8 +372,8 @@ export function EmbeddingSettingsSection({
               }}
             />
             <span>
-              <strong>应用内本地推理</strong>
-              <small>下载 ONNX 模型后在本机推理，完全离线，不发送正文。</small>
+              <strong>{t("settings.embedding.provider.builtinOnnx")}</strong>
+              <small>{t("settings.embedding.mode.builtinHint")}</small>
             </span>
           </label>
           <label className="embedding-radio">
@@ -383,10 +390,8 @@ export function EmbeddingSettingsSection({
               }}
             />
             <span>
-              <strong>使用外部提供商</strong>
-              <small>
-                通过 Ollama 或 OpenAI 兼容服务生成向量；远程服务会把正文/查询发送出去。
-              </small>
+              <strong>{t("settings.embedding.mode.providerLabel")}</strong>
+              <small>{t("settings.embedding.mode.providerHint")}</small>
             </span>
           </label>
         </div>
@@ -395,15 +400,16 @@ export function EmbeddingSettingsSection({
       {mode === "builtin" ? (
         <section className="settings-section" aria-labelledby="builtin-models">
           <div className="settings-section-title">
-            <h4 id="builtin-models">本机模型</h4>
+            <h4 id="builtin-models">{t("settings.embedding.builtin.title")}</h4>
             <span className="settings-badge">
-              当前：{PROVIDER_LABELS[page.settings.provider] ?? page.settings.provider}
+              {t("settings.embedding.builtin.current", {
+                provider:
+                  PROVIDER_LABELS[page.settings.provider] ??
+                  page.settings.provider,
+              })}
             </span>
           </div>
-          <p className="settings-hint">
-            模型只下载到数据目录的 models/embeddings 下；切换模型或维度后需要重建
-            向量索引。
-          </p>
+          <p className="settings-hint">{t("settings.embedding.builtin.hint")}</p>
           <div className="embedding-models">
             {page.models.models.map((entry) => {
               const selected = entry.selected || entry.id === selectedBuiltin;
@@ -421,28 +427,30 @@ export function EmbeddingSettingsSection({
                       <p>{entry.description}</p>
                     </div>
                     {selected ? (
-                      <span className="settings-badge">使用中</span>
+                      <span className="settings-badge">
+                        {t("settings.embedding.model.inUseBadge")}
+                      </span>
                     ) : null}
                   </header>
                   <dl className="embedding-model-meta">
                     <div>
-                      <dt>维度</dt>
+                      <dt>{t("settings.embedding.meta.dimensions")}</dt>
                       <dd>{entry.dimensions}</dd>
                     </div>
                     <div>
-                      <dt>上下文</dt>
+                      <dt>{t("settings.embedding.meta.context")}</dt>
                       <dd>{entry.maxTokens} tokens</dd>
                     </div>
                     <div>
-                      <dt>大小</dt>
+                      <dt>{t("settings.embedding.meta.size")}</dt>
                       <dd>{formatBytes(entry.downloadBytes)}</dd>
                     </div>
                     <div>
-                      <dt>语言</dt>
+                      <dt>{t("settings.embedding.meta.languages")}</dt>
                       <dd>{entry.languages}</dd>
                     </div>
                     <div>
-                      <dt>许可</dt>
+                      <dt>{t("settings.embedding.meta.license")}</dt>
                       <dd>
                         <a
                           href={entry.licenseUrl}
@@ -459,17 +467,22 @@ export function EmbeddingSettingsSection({
                       <progress
                         max={100}
                         value={formatPercent(progress)}
-                        aria-label={`${entry.name} 下载进度`}
+                        aria-label={t("settings.embedding.download.progressAria", {
+                          name: entry.name,
+                        })}
                       />
                       <div className="embedding-progress-text">
                         <span>
-                          {formatBytes(progress.downloadedBytes)} /{" "}
-                          {formatBytes(progress.totalBytes)}（
-                          {formatPercent(progress).toFixed(0)}%）
+                          {t("settings.embedding.download.bytesProgress", {
+                            downloaded: formatBytes(progress.downloadedBytes),
+                            total: formatBytes(progress.totalBytes),
+                            percent: formatPercent(progress).toFixed(0),
+                          })}
                         </span>
                         <span>
-                          {progress.file || "准备中"} · {progress.filesDone}/
-                          {progress.filesTotal}
+                          {progress.file ||
+                            t("settings.embedding.download.preparing")}{" "}
+                          · {progress.filesDone}/{progress.filesTotal}
                         </span>
                       </div>
                       <button
@@ -477,7 +490,7 @@ export function EmbeddingSettingsSection({
                         className="text-button"
                         onClick={() => void controller.cancelDownload()}
                       >
-                        取消下载
+                        {t("settings.embedding.download.cancel")}
                       </button>
                     </div>
                   ) : (
@@ -492,14 +505,16 @@ export function EmbeddingSettingsSection({
                               selected || controller.saving || controller.downloading
                             }
                           >
-                            {selected ? "当前使用" : "使用此模型"}
+                            {selected
+                              ? t("settings.embedding.model.inUseButton")
+                              : t("settings.embedding.model.use")}
                           </button>
                           <button
                             type="button"
                             className="text-button"
                             onClick={() => void controller.verifyModel(entry.id)}
                           >
-                            校验
+                            {t("settings.embedding.model.verify")}
                           </button>
                           <button
                             type="button"
@@ -511,10 +526,12 @@ export function EmbeddingSettingsSection({
                               controller.downloading
                             }
                             title={
-                              selected ? "使用中的模型不能删除" : undefined
+                              selected
+                                ? t("settings.embedding.model.deleteActiveTitle")
+                                : undefined
                             }
                           >
-                            删除
+                            {t("settings.embedding.model.delete")}
                           </button>
                         </>
                       ) : (
@@ -523,9 +540,13 @@ export function EmbeddingSettingsSection({
                           className="primary-button primary-button-small"
                           onClick={() => void controller.download(entry.id)}
                           disabled={controller.downloading || mock}
-                          title={mock ? "浏览器预览不支持下载模型" : undefined}
+                          title={
+                            mock
+                              ? t("settings.embedding.model.downloadMockTitle")
+                              : undefined
+                          }
                         >
-                          下载模型
+                          {t("settings.embedding.model.download")}
                         </button>
                       )}
                     </footer>
@@ -540,7 +561,9 @@ export function EmbeddingSettingsSection({
             aria-labelledby="embedding-device-title"
           >
             <legend className="settings-section-title">
-              <h4 id="embedding-device-title">推理设备</h4>
+              <h4 id="embedding-device-title">
+                {t("settings.embedding.device.title")}
+              </h4>
             </legend>
             <div className="embedding-mode-options">
               {deviceOptions.map((option) => (
@@ -561,14 +584,18 @@ export function EmbeddingSettingsSection({
             </div>
             {deviceLocked ? (
               <p className="settings-hint">
-                当前使用内置哈希，选择本机模型后可配置推理设备。
+                {t("settings.embedding.device.lockedHint")}
               </p>
             ) : null}
             <p className="settings-hint" role="status">
-              当前设备：{runtimeDevice}
               {page.runtime.fallbackReason
-                ? `；${page.runtime.fallbackReason}`
-                : ""}
+                ? t("settings.embedding.device.currentWithReason", {
+                    device: runtimeDevice,
+                    reason: page.runtime.fallbackReason,
+                  })
+                : t("settings.embedding.device.current", {
+                    device: runtimeDevice,
+                  })}
             </p>
           </fieldset>
         </section>
@@ -581,14 +608,14 @@ export function EmbeddingSettingsSection({
           onSubmit={handleProviderSubmit}
         >
           <div className="settings-section-title">
-            <h4 id="provider-embedding">外部向量提供商</h4>
+            <h4 id="provider-embedding">
+              {t("settings.embedding.external.title")}
+            </h4>
           </div>
-          <p className="settings-hint">
-            向量维度必须与模型的真实输出一致；填错会让整代向量构建失败。
-          </p>
+          <p className="settings-hint">{t("settings.embedding.external.hint")}</p>
           <div className="settings-grid">
             <label className="settings-field">
-              <span>提供商</span>
+              <span>{t("settings.embedding.external.providerLabel")}</span>
               <select
                 value={provider}
                 onChange={(event) => {
@@ -601,30 +628,34 @@ export function EmbeddingSettingsSection({
                     setBaseUrl("http://127.0.0.1:11434");
                   }
                 }}
-                aria-label="向量提供商"
+                aria-label={t("settings.embedding.external.providerAria")}
               >
-                <option value="ollama">Ollama（本机服务）</option>
-                <option value="openai_compatible">OpenAI 兼容服务</option>
+                <option value="ollama">
+                  {t("settings.embedding.provider.ollamaLocal")}
+                </option>
+                <option value="openai_compatible">
+                  {t("settings.embedding.provider.openaiCompatible")}
+                </option>
               </select>
             </label>
             <label className="settings-field">
-              <span>模型</span>
+              <span>{t("settings.embedding.meta.model")}</span>
               <input
                 value={model}
                 onChange={(event) => setModel(event.target.value)}
                 placeholder={provider === "ollama" ? "bge-m3" : "text-embedding-3-small"}
-                aria-label="向量模型"
+                aria-label={t("settings.embedding.external.modelAria")}
               />
             </label>
             <label className="settings-field">
-              <span>维度</span>
+              <span>{t("settings.embedding.meta.dimensions")}</span>
               <input
                 type="number"
                 min={16}
                 max={8192}
                 value={dimensions}
                 onChange={(event) => setDimensions(event.target.value)}
-                aria-label="向量维度"
+                aria-label={t("settings.embedding.external.dimensionsAria")}
               />
             </label>
             <label className="settings-field settings-field-wide">
@@ -637,16 +668,16 @@ export function EmbeddingSettingsSection({
                     ? "http://127.0.0.1:11434"
                     : "https://api.openai.com/v1"
                 }
-                aria-label="向量服务地址"
+                aria-label={t("settings.embedding.external.baseUrlAria")}
               />
             </label>
             <label className="settings-field settings-field-wide">
-              <span>密钥环境变量</span>
+              <span>{t("settings.embedding.external.apiKeyEnvLabel")}</span>
               <input
                 value={apiKeyEnv}
                 onChange={(event) => setApiKeyEnv(event.target.value)}
-                placeholder="例如 INFO_WORLD_EMBED_KEY（本地 Ollama 可留空）"
-                aria-label="向量密钥环境变量"
+                placeholder={t("settings.embedding.external.apiKeyEnvPlaceholder")}
+                aria-label={t("settings.embedding.external.apiKeyEnvAria")}
               />
             </label>
           </div>
@@ -657,12 +688,12 @@ export function EmbeddingSettingsSection({
           ) : null}
           <footer className="settings-actions">
             <button type="button" className="text-button" onClick={onRefresh}>
-              重新读取
+              {t("settings.embedding.external.reload")}
             </button>
             <div className="quick-buttons">
               {embedded ? null : (
                 <button type="button" className="text-button" onClick={onClose}>
-                  取消
+                  {t("settings.embedding.external.cancel")}
                 </button>
               )}
               <button
@@ -671,10 +702,10 @@ export function EmbeddingSettingsSection({
                 disabled={controller.saving || !providerDirty}
               >
                 {controller.saving
-                  ? "保存中…"
+                  ? t("settings.embedding.external.saving")
                   : embedded
-                    ? "保存向量设置"
-                    : "保存设置"}
+                    ? t("settings.embedding.external.saveEmbedded")
+                    : t("settings.embedding.external.save")}
               </button>
             </div>
           </footer>
@@ -683,40 +714,40 @@ export function EmbeddingSettingsSection({
 
       <section className="settings-section" aria-labelledby="vector-status">
         <div className="settings-section-title">
-          <h4 id="vector-status">向量索引状态</h4>
+          <h4 id="vector-status">{t("settings.embedding.vector.title")}</h4>
           <span className="settings-badge">
             {VECTOR_STATUS_LABELS[page.vector.status] ?? page.vector.status}
           </span>
         </div>
         <dl className="embedding-vector-meta">
           <div>
-            <dt>代际</dt>
+            <dt>{t("settings.embedding.vector.generation")}</dt>
             <dd>{page.vector.generation}</dd>
           </div>
           <div>
-            <dt>分块代际</dt>
+            <dt>{t("settings.embedding.vector.indexGeneration")}</dt>
             <dd>{page.vector.indexGeneration}</dd>
           </div>
           <div>
-            <dt>提供方</dt>
+            <dt>{t("settings.embedding.vector.providerId")}</dt>
             <dd>{page.vector.providerId || "—"}</dd>
           </div>
           <div>
-            <dt>模型</dt>
+            <dt>{t("settings.embedding.meta.model")}</dt>
             <dd>{page.vector.model || "—"}</dd>
           </div>
           {page.settings.provider === "builtin_onnx" ? (
             <div>
-              <dt>推理设备</dt>
+              <dt>{t("settings.embedding.device.title")}</dt>
               <dd>{runtimeDevice}</dd>
             </div>
           ) : null}
           <div>
-            <dt>维度</dt>
+            <dt>{t("settings.embedding.meta.dimensions")}</dt>
             <dd>{page.vector.dimensions || "—"}</dd>
           </div>
           <div>
-            <dt>已覆盖</dt>
+            <dt>{t("settings.embedding.vector.coverage")}</dt>
             <dd>
               {page.vector.chunkCount}/{page.vector.expectedChunkCount}
             </dd>
@@ -728,7 +759,7 @@ export function EmbeddingSettingsSection({
           </p>
         ) : (
           <p className="settings-hint">
-            向量索引可用；新增或修改的条目通常会自动增量补齐。
+            {t("settings.embedding.vector.healthyHint")}
           </p>
         )}
         {controller.rebuilding ? (
@@ -742,13 +773,17 @@ export function EmbeddingSettingsSection({
                   totalChunks: 0,
                 },
               )}
-              aria-label="向量重建进度"
+              aria-label={t("settings.embedding.rebuild.progressAria")}
             />
             <div className="embedding-progress-text">
               <span>
                 {controller.rebuildProgress?.totalChunks
-                  ? `${controller.rebuildProgress.completedChunks} / ${controller.rebuildProgress.totalChunks} 块`
-                  : "正在统计分块…"}
+                  ? tPlural(
+                      "settings.embedding.rebuild.chunksProgress",
+                      controller.rebuildProgress.totalChunks,
+                      { completed: controller.rebuildProgress.completedChunks },
+                    )
+                  : t("settings.embedding.rebuild.counting")}
               </span>
               <span>
                 {controller.rebuildProgress?.totalChunks
@@ -765,7 +800,7 @@ export function EmbeddingSettingsSection({
             onClick={onRefresh}
             disabled={controller.rebuilding}
           >
-            刷新状态
+            {t("settings.embedding.rebuild.refresh")}
           </button>
           <button
             type="button"
@@ -773,7 +808,9 @@ export function EmbeddingSettingsSection({
             onClick={() => void controller.rebuild()}
             disabled={controller.rebuilding || controller.downloading}
           >
-            {controller.rebuilding ? "重建中…" : "重建向量索引"}
+            {controller.rebuilding
+              ? t("settings.embedding.rebuild.rebuilding")
+              : t("settings.embedding.rebuild.action")}
           </button>
         </footer>
       </section>

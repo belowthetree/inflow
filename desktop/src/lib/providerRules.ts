@@ -17,13 +17,14 @@ import type {
   ModelSettings,
 } from "../bridge/types";
 import { MODEL_PROVIDER_PRESETS } from "../bridge/types";
+import { dynamicLabelMap, getLocale, t, toLowerForLocale } from "../i18n";
 
 /** 提供商种类的展示文案；键必须与 generated `ModelProviderKind` 完全一致。 */
-const KIND_LABELS: Record<ModelProviderKind, string> = {
-  opencode_go: "OpenCode Go",
-  openai_compatible: "OpenAI 兼容",
-  ollama: "Ollama",
-};
+const KIND_LABELS: Record<ModelProviderKind, string> = dynamicLabelMap({
+  opencode_go: "provider.kind.opencode_go",
+  openai_compatible: "provider.kind.openai_compatible",
+  ollama: "provider.kind.ollama",
+});
 
 /**
  * 思考强度的缺省档位：`auto` 表示跟随模型默认，请求体不加任何思考参数。
@@ -35,13 +36,38 @@ export const DEFAULT_REASONING_EFFORT = "auto";
 /** 是否向模型发送图片预览的缺省开关；默认开启，发图失败时运行时自动降级纯文本。 */
 export const DEFAULT_VISION_ENABLED = true;
 
-/** 思考强度的下拉选项（值 + 中文文案），顺序与核心的档位顺序一致。 */
+/** 思考强度的下拉选项（值 + 本地化文案），顺序与核心的档位顺序一致。 */
 export const REASONING_EFFORT_OPTIONS = [
-  { value: "auto", label: "跟随模型默认" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
-  { value: "max", label: "最高" },
+  {
+    value: "auto",
+    get label() {
+      return t("provider.reasoning.auto");
+    },
+  },
+  {
+    value: "low",
+    get label() {
+      return t("provider.reasoning.low");
+    },
+  },
+  {
+    value: "medium",
+    get label() {
+      return t("provider.reasoning.medium");
+    },
+  },
+  {
+    value: "high",
+    get label() {
+      return t("provider.reasoning.high");
+    },
+  },
+  {
+    value: "max",
+    get label() {
+      return t("provider.reasoning.max");
+    },
+  },
 ] as const;
 
 /**
@@ -94,11 +120,13 @@ export function kindLabel(kind: ModelProviderKind): string {
 export function sourceLabel(source: ApiKeySource, apiKeyEnv: string): string {
   switch (source) {
     case "store":
-      return "独立密钥存储";
+      return t("provider.source.store");
     case "environment":
-      return apiKeyEnv ? `环境变量 ${apiKeyEnv}` : "环境变量";
+      return apiKeyEnv
+        ? t("provider.source.envNamed", { name: apiKeyEnv })
+        : t("provider.source.env");
     default:
-      return "未配置";
+      return t("provider.source.none");
   }
 }
 
@@ -271,10 +299,10 @@ export function addSelectedModels(
 /** 自定义表单的校验；返回可直接展示的错误文案，通过时返回 null。 */
 export function validateCustomForm(form: CustomProviderForm): string | null {
   if (!form.model.trim()) {
-    return "请填写自定义提供商的模型。";
+    return t("error.provider.modelRequired");
   }
   if (form.kind !== "ollama" && !form.baseUrl.trim()) {
-    return "自定义提供商需要 Base URL。";
+    return t("error.provider.baseUrlRequired");
   }
   return null;
 }
@@ -304,18 +332,18 @@ export function customDraft(
 /** 草稿的密钥状态：待写入 / 待清除 / 本地端点 / 已配置 / 缺少密钥。 */
 export function credentialState(draft: ProviderDraft): CredentialState {
   if (draft.apiKeyDraft.trim()) {
-    return { className: "is-configured", text: "待保存新密钥" };
+    return { className: "is-configured", text: t("provider.cred.pendingSave") };
   }
   if (draft.clearKey) {
-    return { className: "is-missing", text: "待清除密钥" };
+    return { className: "is-missing", text: t("provider.cred.pendingClear") };
   }
   if (draft.kind === "ollama" && !draft.apiKeyEnv) {
-    return { className: "is-configured", text: "本地端点，无需密钥" };
+    return { className: "is-configured", text: t("provider.cred.localNoKey") };
   }
   if (draft.apiKeyConfigured) {
-    return { className: "is-configured", text: "密钥已配置" };
+    return { className: "is-configured", text: t("provider.cred.configured") };
   }
-  return { className: "is-missing", text: "缺少密钥" };
+  return { className: "is-missing", text: t("provider.cred.missing") };
 }
 
 /**
@@ -333,30 +361,30 @@ export function validateProviderInputs(
   for (const provider of providers) {
     const id = provider.id.trim();
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) {
-      return `提供商 id 非法：${id}`;
+      return t("error.provider.invalidId", { id });
     }
     if (ids.has(id)) {
-      return "提供商 id 不能重复。";
+      return t("error.provider.duplicateId");
     }
     ids.add(id);
     const label = provider.label || id;
     const model = provider.model.trim();
     if (!model) {
-      return `提供商「${label}」还没有模型。`;
+      return t("error.provider.missingModel", { label });
     }
     const enabled = uniqueModels(provider.enabledModels);
     if (enabled.length > 0 && !enabled.includes(model)) {
-      return "当前模型必须属于已启用的模型列表。";
+      return t("error.provider.modelNotEnabled");
     }
     if (provider.kind !== "ollama" && !provider.baseUrl.trim()) {
-      return `提供商「${label}」缺少 Base URL。`;
+      return t("error.provider.missingBaseUrl", { label });
     }
   }
   if (providers.length > 0 && !ids.has(activeProvider)) {
-    return "活动提供商不存在。";
+    return t("error.provider.activeNotFound");
   }
   if (providers.length === 0 && activeProvider) {
-    return "没有提供商时不能设置活动提供商。";
+    return t("error.provider.activeWithoutProviders");
   }
   return null;
 }
@@ -458,8 +486,9 @@ export function filterCandidates(
   if (!keyword) {
     return candidates.filter((candidate) => !enabledModels.includes(candidate));
   }
-  const needle = keyword.toLocaleLowerCase("zh-CN");
+  const locale = getLocale();
+  const needle = toLowerForLocale(keyword, locale);
   return candidates.filter((candidate) =>
-    candidate.toLocaleLowerCase("zh-CN").includes(needle),
+    toLowerForLocale(candidate, locale).includes(needle),
   );
 }

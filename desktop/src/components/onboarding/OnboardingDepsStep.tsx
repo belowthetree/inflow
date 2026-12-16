@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
+import { useI18n } from "../../i18n";
+import type { NoParamMessageKey } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 
 export interface OnboardingDepsStepProps {
@@ -10,12 +12,20 @@ export interface OnboardingDepsStepProps {
   onRefresh: () => void;
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
-  local_hashing: "内置哈希（离线兜底）",
-  builtin_onnx: "应用内本地推理",
-  openai_compatible: "OpenAI 兼容服务",
-  ollama: "Ollama",
-};
+function getProviderLabelKey(provider: string): NoParamMessageKey | null {
+  switch (provider) {
+    case "local_hashing":
+      return "onboarding.deps.provider.local_hashing";
+    case "builtin_onnx":
+      return "onboarding.deps.provider.builtin_onnx";
+    case "openai_compatible":
+      return "onboarding.deps.provider.openai_compatible";
+    case "ollama":
+      return "provider.kind.ollama";
+    default:
+      return null;
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) {
@@ -43,6 +53,7 @@ export function OnboardingDepsStep({
   mock,
   onRefresh,
 }: OnboardingDepsStepProps) {
+  const { t } = useI18n();
   const [selectedProfile, setSelectedProfile] = useState("");
 
   const embeddingPage = embedding.page;
@@ -61,8 +72,8 @@ export function OnboardingDepsStep({
       <div className="onboarding-setup-card">
         <div className="onboarding-setup-head">
           <div>
-            <strong>本地向量检索模型（ONNX）</strong>
-            <span>用于本机离线语义搜索与关联推荐，下载后数据不出本机</span>
+            <strong>{t("onboarding.deps.embedding.title")}</strong>
+            <span>{t("onboarding.deps.embedding.subtitle")}</span>
           </div>
           {embeddingPage ? (
             <span
@@ -72,8 +83,10 @@ export function OnboardingDepsStep({
                   : ""
               }`}
             >
-              {PROVIDER_LABELS[embeddingPage.settings.provider] ??
-                embeddingPage.settings.provider}
+              {(() => {
+                const key = getProviderLabelKey(embeddingPage.settings.provider);
+                return key ? t(key) : embeddingPage.settings.provider;
+              })()}
             </span>
           ) : null}
         </div>
@@ -89,7 +102,7 @@ export function OnboardingDepsStep({
 
         {embedding.state === "loading" && !embeddingPage ? (
           <p className="onboarding-inline-hint" role="status">
-            正在读取向量模型目录…
+            {t("onboarding.deps.embedding.loading")}
           </p>
         ) : embeddingPage ? (
           <div className="onboarding-dep-list">
@@ -114,7 +127,9 @@ export function OnboardingDepsStep({
                       <strong>{entry.name}</strong>
                       <small>
                         {formatBytes(entry.downloadBytes)} · {entry.languages} ·{" "}
-                        {entry.dimensions} 维
+                        {t("onboarding.deps.embedding.dimensions", {
+                          count: entry.dimensions,
+                        })}
                       </small>
                     </div>
                     <p>{entry.description}</p>
@@ -126,26 +141,32 @@ export function OnboardingDepsStep({
                         <progress
                           max={100}
                           value={percent}
-                          aria-label={`${entry.name} 下载进度`}
+                          aria-label={t("onboarding.deps.embedding.progressLabel", {
+                            name: entry.name,
+                          })}
                         />
                         <div className="onboarding-dep-progress-row">
                           <span role="status">
-                            {formatBytes(embeddingProgress.downloadedBytes)} /{" "}
-                            {formatBytes(embeddingProgress.totalBytes)}（
-                            {percent.toFixed(0)}%）
+                            {t("onboarding.deps.progress", {
+                              done: formatBytes(
+                                embeddingProgress.downloadedBytes,
+                              ),
+                              total: formatBytes(embeddingProgress.totalBytes),
+                              percent: percent.toFixed(0),
+                            })}
                           </span>
                           <button
                             type="button"
                             className="text-button"
                             onClick={() => void embedding.cancelDownload()}
                           >
-                            取消下载
+                            {t("onboarding.deps.cancelDownload")}
                           </button>
                         </div>
                       </div>
                     ) : entry.installed && isSelected ? (
                       <span className="onboarding-status-badge is-ready">
-                        使用中
+                        {t("onboarding.deps.inUse")}
                       </span>
                     ) : entry.installed ? (
                       <button
@@ -160,17 +181,19 @@ export function OnboardingDepsStep({
                           })
                         }
                       >
-                        使用此模型
+                        {t("onboarding.deps.useModel")}
                       </button>
                     ) : (
                       <button
                         type="button"
                         className="primary-button compact-btn"
                         disabled={embedding.downloading || mock}
-                        title={mock ? "浏览器预览不支持下载模型" : undefined}
+                        title={
+                          mock ? t("onboarding.deps.mockDownloadTitle") : undefined
+                        }
                         onClick={() => void embedding.download(entry.id)}
                       >
-                        下载模型
+                        {t("onboarding.deps.downloadModel")}
                       </button>
                     )}
                   </div>
@@ -184,15 +207,17 @@ export function OnboardingDepsStep({
       <div className="onboarding-setup-card">
         <div className="onboarding-setup-head">
           <div>
-            <strong>本地语音转写模型（whisper.cpp）</strong>
-            <span>用于音频与视频自动语音转文字，可按需选择大小</span>
+            <strong>{t("onboarding.deps.whisper.title")}</strong>
+            <span>{t("onboarding.deps.whisper.subtitle")}</span>
           </div>
           <span
             className={`onboarding-status-badge${whisper.status?.model ? " is-ready" : ""}`}
           >
             {whisper.status?.model
-              ? `已安装：${whisper.status.model.name}`
-              : "未安装（可选）"}
+              ? t("onboarding.deps.whisper.installed", {
+                  name: whisper.status.model.name,
+                })
+              : t("onboarding.deps.whisper.notInstalled")}
           </span>
         </div>
 
@@ -211,12 +236,12 @@ export function OnboardingDepsStep({
 
         {whisper.state === "loading" && !whisper.status ? (
           <p className="onboarding-inline-hint" role="status">
-            正在读取语音模型目录…
+            {t("onboarding.deps.whisper.loading")}
           </p>
         ) : whisper.status ? (
           <div className="onboarding-whisper-row">
             <select
-              aria-label="选择语音转写模型"
+              aria-label={t("onboarding.deps.whisper.selectLabel")}
               value={activeProfileId}
               disabled={whisper.busy}
               onChange={(event) => setSelectedProfile(event.target.value)}
@@ -233,10 +258,12 @@ export function OnboardingDepsStep({
                 type="button"
                 className="primary-button compact-btn"
                 disabled={whisper.busy || mock || !activeProfileId}
-                title={mock ? "浏览器预览不支持下载模型" : undefined}
+                title={mock ? t("onboarding.deps.mockDownloadTitle") : undefined}
                 onClick={() => void whisper.download(activeProfileId)}
               >
-                {whisper.busy ? "下载中…" : "下载并启用"}
+                {whisper.busy
+                  ? t("onboarding.deps.downloading")
+                  : t("onboarding.deps.downloadAndEnable")}
               </button>
               {whisper.busy ? (
                 <button
@@ -244,7 +271,7 @@ export function OnboardingDepsStep({
                   className="ghost-button compact-btn"
                   onClick={() => void whisper.cancelDownload()}
                 >
-                  取消下载
+                  {t("onboarding.deps.cancelDownload")}
                 </button>
               ) : null}
             </div>
@@ -260,12 +287,14 @@ export function OnboardingDepsStep({
                   whisperProgress.downloadedBytes,
                   whisperProgress.totalBytes,
                 )}
-                aria-label="语音模型下载进度"
+                aria-label={t("onboarding.deps.whisper.progressLabel")}
               />
             ) : null}
             <p className="onboarding-inline-hint" role="status">
-              已下载 {formatBytes(whisperProgress.downloadedBytes)} /{" "}
-              {formatBytes(whisperProgress.totalBytes)}
+              {t("onboarding.deps.downloaded", {
+                done: formatBytes(whisperProgress.downloadedBytes),
+                total: formatBytes(whisperProgress.totalBytes),
+              })}
             </p>
           </div>
         ) : null}
@@ -273,7 +302,7 @@ export function OnboardingDepsStep({
 
       {mock ? (
         <p className="onboarding-inline-hint" role="note">
-          浏览器预览模式不支持下载真实模型文件；在桌面应用中点击「下载模型」即可自动下载并校验安装。
+          {t("onboarding.deps.mockHint")}
         </p>
       ) : null}
     </div>

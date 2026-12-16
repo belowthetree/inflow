@@ -17,12 +17,13 @@ use std::sync::{Arc, Mutex};
 
 use inflow_agent::engine::{MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, MAX_HISTORY_TURN_CHARS};
 use inflow_agent::{
-    AgentAuditStore, AgentEngine, AgentEvent, AgentPolicy, AgentRunOptions, AuditOutcome,
-    EventType, ImageAttachment, Risk, RunStatus, ToolContext, ToolHandlerOutput, ToolPhase,
-    ToolRegistry, ToolSpec, DEFAULT_SYSTEM_PROMPT, INSUFFICIENT_EVIDENCE,
+    system_prompt_for_language, AgentAuditStore, AgentEngine, AgentEvent, AgentPolicy,
+    AgentRunOptions, AuditOutcome, EventType, ImageAttachment, Risk, RunStatus, ToolContext,
+    ToolHandlerOutput, ToolPhase, ToolRegistry, ToolSpec, DEFAULT_SYSTEM_PROMPT,
+    INSUFFICIENT_EVIDENCE,
 };
 use inflow_domain::models::JsonMap;
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{AiOutputLanguage, ErrorCode, IwError, Locale, Result};
 use inflow_rag::{ChatProvider, ChatReply, ToolCall};
 use inflow_storage::db::Db;
 use inflow_testkit::TempDataDir;
@@ -2322,4 +2323,55 @@ fn engine_manages_vision_sliding_window_budget_and_fallback_downgrade() {
         .expect("json")
         .contains("IMG_B64_1"));
     assert!(!tool_names(fb_calls[2].tools.as_deref().expect("tools")).contains(&"info_view_image"));
+}
+
+#[test]
+fn engine_applies_ai_output_language_to_system_prompt_and_final_nudge() {
+    let fixture = fixture();
+    let engine = AgentEngine::new(fixture.registry, None);
+    let provider = ScriptedStreamProvider::new(vec![
+        calls_turn(vec![call("call-1", "search", json!({"query": "budget"}))]),
+        text_turn(&["回答完成。"]),
+    ]);
+    let policy = AgentPolicy {
+        max_steps: 2,
+        ..AgentPolicy::default()
+    };
+
+    let result = engine
+        .run_with_options(
+            "What is the budget?",
+            Some(&provider),
+            &context(),
+            &policy,
+            AgentRunOptions {
+                ai_output_language: AiOutputLanguage::FollowUi,
+                ui_locale: Locale::ZhCn,
+                ..AgentRunOptions::default()
+            },
+        )
+        .expect("run");
+
+    assert_eq!(result.status, RunStatus::Answered);
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 2);
+    let system_prompt = calls[0].messages[0]
+        .get("content")
+        .and_then(Value::as_str)
+        .expect("system");
+    assert_eq!(
+        system_prompt,
+        system_prompt_for_language(AiOutputLanguage::FollowUi, Locale::ZhCn)
+    );
+    assert!(system_prompt.contains("Always reply in Simplified Chinese"));
+    let final_nudge = calls[1]
+        .messages
+        .last()
+        .and_then(|msg| msg.get("content"))
+        .and_then(Value::as_str)
+        .expect("final nudge");
+    assert!(
+        final_nudge.contains("in Simplified Chinese now"),
+        "{final_nudge}"
+    );
 }

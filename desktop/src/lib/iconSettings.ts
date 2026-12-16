@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { t } from "../i18n";
 
 /**
  * 图标背景色偏好（纯界面偏好，只写 localStorage，不经过核心）。
@@ -28,13 +29,51 @@ export const ICON_BACKGROUNDS: ReadonlyArray<{
   value: IconBackground;
   label: string;
 } & IconPalette> = [
-  { value: "ink", label: "墨色", tile: "#0F172A", front: "#4285F4", back: "#FFFFFF", edge: null },
-  { value: "blue", label: "蓝色", tile: "#4285F4", front: "#0F172A", back: "#FFFFFF", edge: null },
-  { value: "green", label: "绿色", tile: "#34A853", front: "#0F172A", back: "#FFFFFF", edge: null },
-  { value: "red", label: "红色", tile: "#EA4335", front: "#0F172A", back: "#FFFFFF", edge: null },
+  {
+    value: "ink",
+    get label() {
+      return t("icon.bg.ink");
+    },
+    tile: "#0F172A",
+    front: "#4285F4",
+    back: "#FFFFFF",
+    edge: null,
+  },
+  {
+    value: "blue",
+    get label() {
+      return t("icon.bg.blue");
+    },
+    tile: "#4285F4",
+    front: "#0F172A",
+    back: "#FFFFFF",
+    edge: null,
+  },
+  {
+    value: "green",
+    get label() {
+      return t("icon.bg.green");
+    },
+    tile: "#34A853",
+    front: "#0F172A",
+    back: "#FFFFFF",
+    edge: null,
+  },
+  {
+    value: "red",
+    get label() {
+      return t("icon.bg.red");
+    },
+    tile: "#EA4335",
+    front: "#0F172A",
+    back: "#FFFFFF",
+    edge: null,
+  },
   {
     value: "white",
-    label: "白色",
+    get label() {
+      return t("icon.bg.white");
+    },
     tile: "#FFFFFF",
     front: "#4285F4",
     back: "#0F172A",
@@ -50,13 +89,21 @@ export const ICON_SURFACES: ReadonlyArray<{
 }> = [
   {
     value: "app",
-    label: "应用内图标",
-    hint: "侧栏、主页、Agent 头像与详情占位处的图标",
+    get label() {
+      return t("icon.surface.app.label");
+    },
+    get hint() {
+      return t("icon.surface.app.hint");
+    },
   },
   {
     value: "floating",
-    label: "桌面浮窗",
-    hint: "桌面上常驻的磁贴，悬浮或拖入文件时两片会张开",
+    get label() {
+      return t("icon.surface.floating.label");
+    },
+    get hint() {
+      return t("icon.surface.floating.hint");
+    },
   },
 ];
 

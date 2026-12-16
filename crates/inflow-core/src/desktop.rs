@@ -429,6 +429,24 @@ impl IwCore {
         )
     }
 
+    /// Read the library-scoped AI/LLM output language preference from `app_metadata`.
+    pub fn desktop_language_settings(&self) -> Result<crate::AiOutputLanguage> {
+        crate::locale::load_ai_output_language(self.db())
+    }
+
+    /// Persist an optional `ai_output_language` update and coordinate with a
+    /// shell persistence callback, rolling back `app_metadata` if the callback fails.
+    pub fn desktop_apply_language_settings<F>(
+        &self,
+        ai_output_language: Option<crate::AiOutputLanguage>,
+        persist_shell: F,
+    ) -> Result<crate::AiOutputLanguage>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        crate::locale::apply_language_settings(self.db(), ai_output_language, persist_shell)
+    }
+
     /// One hybrid (full-text + vector) retrieval page in the desktop shapes.
     ///
     /// `limit` defaults to 20 and is validated here (1–100,

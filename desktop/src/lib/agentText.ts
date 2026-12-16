@@ -6,6 +6,7 @@
  * `../bridge/generated` 的 ts-rs 生成物，本文件不新增 DTO 字段。
  */
 import type { AgentCitation, AgentSessionMessage } from "../bridge/types";
+import { getLocale, t } from "../i18n";
 
 /** 单次工具调用步骤，用于 Perplexity 风格思考轨迹展示。 */
 export interface AgentToolStep {
@@ -76,17 +77,17 @@ export function answerText(status: string, answer: string | null): string {
   }
   switch (status) {
     case "llm_unavailable":
-      return "模型当前不可用。请检查设置中的提供商与 API Key 后重试。";
+      return t("agentText.status.llm_unavailable");
     case "empty_reply":
-      return "模型没有返回可显示的回答，请稍后重试。";
+      return t("agentText.status.empty_reply");
     case "no_answer":
-      return "当前信息库没有足够的依据回答这个问题。";
+      return t("agentText.status.no_answer");
     case "max_steps":
-      return "本次检索步骤已达上限，暂未生成完整回答，请尝试细化问题或重试。";
+      return t("agentText.status.max_steps");
     case "cancelled":
-      return "已停止生成。";
+      return t("agentText.status.cancelled");
     default:
-      return "Agent 本次没有返回答案，请重试。";
+      return t("agentText.status.default");
   }
 }
 
@@ -94,30 +95,30 @@ export function answerText(status: string, answer: string | null): string {
 export function toolActivity(name: string): string {
   switch (name) {
     case "info_search":
-      return "正在检索本地信息…";
+      return t("agentText.tool.info_search");
     case "info_ask":
-      return "正在整理引用与回答…";
+      return t("agentText.tool.info_ask");
     case "info_entity_search":
-      return "正在按分类/标签拓展语义关联…";
+      return t("agentText.tool.info_entity_search");
     case "info_categories":
-      return "正在读取信息库分类概览…";
+      return t("agentText.tool.info_categories");
     case "info_narratives_for_item":
-      return "正在查找相关叙事脉络…";
+      return t("agentText.tool.info_narratives_for_item");
     case "info_relations_for_item":
-      return "正在追踪条目关联关系…";
+      return t("agentText.tool.info_relations_for_item");
     case "info_folder_entries":
-      return "正在浏览文件夹子项…";
+      return t("agentText.tool.info_folder_entries");
     case "info_view_image":
-      return "正在查看图片预览…";
+      return t("agentText.tool.info_view_image");
     case "ui_present":
-      return "正在编排结构化推荐视图…";
+      return t("agentText.tool.ui_present");
     case "memory_upsert":
       // 写工具的参数里可能有标题与正文：这里只按工具名给固定文案。
-      return "正在写入记忆条目…";
+      return t("agentText.tool.memory_upsert");
     case "memory_feedback":
-      return "正在确认记忆条目…";
+      return t("agentText.tool.memory_feedback");
     default:
-      return `正在调用 ${name}…`;
+      return t("agentText.tool.default", { name });
   }
 }
 
@@ -158,7 +159,7 @@ export function formatSessionTime(value: string): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleString("zh-CN", {
+  return date.toLocaleString(getLocale(), {
     month: "numeric",
     day: "numeric",
     hour: "2-digit",

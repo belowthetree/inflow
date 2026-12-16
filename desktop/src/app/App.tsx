@@ -38,6 +38,7 @@ import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings"
 import { useSearchHistory } from "../hooks/useSearchHistory";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
+import { useI18n } from "../i18n";
 import { buildCaptureErrorNotice } from "../lib/captureFeedback";
 import { hasSeenOnboarding, markOnboardingSeen } from "../lib/onboarding";
 import {
@@ -72,6 +73,7 @@ function loadInitialDrawerOpen(): boolean {
  * - 居中条目详情模态窗承载多格式受控预览、密码按需解密与关联叙事。
  */
 export function App({ bridge }: AppProps) {
+  const { t } = useI18n();
   const library = useLibrary(bridge);
   const { theme, toggleTheme } = useTheme();
   const [drawerOpen, setDrawerOpenState] = useState<boolean>(
@@ -329,7 +331,7 @@ export function App({ bridge }: AppProps) {
     } catch (pickerFailure) {
       const message = describeError(
         pickerFailure,
-        "无法打开文件选择器，请稍后重试。",
+        t("shell.picker.filesError"),
       );
       setPickerError(message);
       captureToast.showToast(buildCaptureErrorNotice(message));
@@ -352,7 +354,7 @@ export function App({ bridge }: AppProps) {
     } catch (pickerFailure) {
       const message = describeError(
         pickerFailure,
-        "无法打开文件夹选择器，请稍后重试。",
+        t("shell.picker.folderError"),
       );
       setPickerError(message);
       captureToast.showToast(buildCaptureErrorNotice(message));
@@ -448,12 +450,12 @@ export function App({ bridge }: AppProps) {
     }, 0);
   };
 
-  const savedHint = isMock ? "开发模式，仅当前会话" : "已保存";
+  const savedHint = isMock ? t("shell.savedHint.mock") : t("common.saved");
   const modeLabel = isMock
-    ? "开发模式"
+    ? t("shell.mode.mock")
     : info.persistence
-      ? "本地核心"
-      : "核心未连接";
+      ? t("shell.mode.localCore")
+      : t("shell.mode.disconnected");
 
   return (
     <>
@@ -505,8 +507,16 @@ export function App({ bridge }: AppProps) {
           <button
             type="button"
             className="stage-theme-toggle"
-            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            aria-label={
+              theme === "dark"
+                ? t("shell.theme.switchToLight")
+                : t("shell.theme.switchToDark")
+            }
+            title={
+              theme === "dark"
+                ? t("shell.theme.switchToLight")
+                : t("shell.theme.switchToDark")
+            }
             onClick={toggleTheme}
           >
             <svg
@@ -531,7 +541,7 @@ export function App({ bridge }: AppProps) {
               )}
             </svg>
             <span className="stage-theme-toggle-label">
-              {theme === "dark" ? "浅色模式" : "深色模式"}
+              {theme === "dark" ? t("shell.theme.light") : t("shell.theme.dark")}
             </span>
           </button>
 
@@ -721,8 +731,8 @@ export function App({ bridge }: AppProps) {
 
       {fileDrop.active ? (
         <div className="drop-overlay" role="status" aria-live="polite">
-          <strong>松开以收入文件或文件夹</strong>
-          <span>文件将受管保存并解析；文件夹仅保存本机路径并在后台分析目录结构</span>
+          <strong>{t("shell.dropOverlay.title")}</strong>
+          <span>{t("shell.dropOverlay.hint")}</span>
         </div>
       ) : null}
     </>

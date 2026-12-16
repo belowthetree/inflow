@@ -14,7 +14,7 @@ use inflow_agent::PresentationPort;
 use inflow_domain::enums::{ItemType, SecurityLevel, SourceKind};
 use inflow_domain::ids::ItemId;
 use inflow_domain::models::JsonMap;
-use inflow_domain::{IwError, Result};
+use inflow_domain::{IwError, Locale, Result};
 use inflow_storage::db::Db;
 use inflow_storage::folders::{
     self, FolderEntryKind, FolderEntryQuery, FolderEntryRecord, FolderEntrySort, FolderSampleStatus,
@@ -450,6 +450,7 @@ pub(crate) fn build_fallback_presentation(
     citations: &[JsonMap],
     evidence: &FallbackEvidence,
     live_hit_ids: &[String],
+    locale: Locale,
 ) -> Option<Value> {
     const MAX_FALLBACK_ITEMS: usize = 8;
 
@@ -535,9 +536,15 @@ pub(crate) fn build_fallback_presentation(
             if let Some(snippet) = snippets.get(id).filter(|s| !s.is_empty()) {
                 highlights.push(Value::String(snippet.clone()));
             }
+            let reason = match (locale, is_new) {
+                (Locale::ZhCn, true) => "Agent 补充发现的直接依据",
+                (Locale::ZhCn, false) => "关键命中依据",
+                (Locale::En, true) => "Additional evidence found by Agent",
+                (Locale::En, false) => "Key matching evidence",
+            };
             cards.push(json!({
                 "itemId": id,
-                "reason": if is_new { "Agent 补充发现的直接依据" } else { "关键命中依据" },
+                "reason": reason,
                 "displayHint": "auto",
                 "highlights": highlights,
                 "expandChildren": is_folder,
@@ -602,23 +609,48 @@ pub(crate) fn build_fallback_presentation(
     }
 
     let trimmed = query.trim();
-    let followups = vec![
-        json!({
-            "label": "按时间线梳理",
-            "query": format!("把「{trimmed}」相关资料按时间顺序整理并标出关键节点"),
-            "intent": "expand"
-        }),
-        json!({
-            "label": "对比异同与结论",
-            "query": format!("对比分析「{trimmed}」相关的条目差异并给出结论"),
-            "intent": "compare"
-        }),
-        json!({
-            "label": "查找关联叙事",
-            "query": format!("与「{trimmed}」相关的项目背景、叙事和关联信息有哪些？"),
-            "intent": "refine"
-        }),
-    ];
+    let (section_title, followups) = match locale {
+        Locale::ZhCn => (
+            "Agent 推荐结果",
+            vec![
+                json!({
+                    "label": "按时间线梳理",
+                    "query": format!("把「{trimmed}」相关资料按时间顺序整理并标出关键节点"),
+                    "intent": "expand"
+                }),
+                json!({
+                    "label": "对比异同与结论",
+                    "query": format!("对比分析「{trimmed}」相关的条目差异并给出结论"),
+                    "intent": "compare"
+                }),
+                json!({
+                    "label": "查找关联叙事",
+                    "query": format!("与「{trimmed}」相关的项目背景、叙事和关联信息有哪些？"),
+                    "intent": "refine"
+                }),
+            ],
+        ),
+        Locale::En => (
+            "Agent recommendations",
+            vec![
+                json!({
+                    "label": "Build a timeline",
+                    "query": format!("Organize everything related to \"{trimmed}\" chronologically and highlight key milestones"),
+                    "intent": "expand"
+                }),
+                json!({
+                    "label": "Compare & conclude",
+                    "query": format!("Compare the differences across items related to \"{trimmed}\" and summarize conclusions"),
+                    "intent": "compare"
+                }),
+                json!({
+                    "label": "Find related narratives",
+                    "query": format!("What project background, narratives, and related items connect to \"{trimmed}\"?"),
+                    "intent": "refine"
+                }),
+            ],
+        ),
+    };
 
     let items_by_id: JsonMap = verified.into_iter().collect();
     let mut out = JsonMap::new();
@@ -629,7 +661,7 @@ pub(crate) fn build_fallback_presentation(
         json!([{
             "id": "sec-fallback-items",
             "kind": "cards",
-            "title": "Agent 推荐结果",
+            "title": section_title,
             "displayHint": "auto",
             "items": cards,
         }]),
@@ -1300,5 +1332,42 @@ mod tests {
         assert_eq!(result["sections"].as_array().expect("sections").len(), 1);
         assert_eq!(result["sections"][0]["kind"], "text_list");
         assert_eq!(result["followups"][0]["label"], "继续");
+    }
+
+    #[test]
+    fn fallback_presentation_localizes_section_reasons_and_followups() {
+        let dir = TempDataDir::new();
+        let db = Db::open(dir.path().join("infoworld.db")).expect("open db");
+        let first = seed_item(&db, "Budget Plan", Some(ItemFormat::Markdown));
+        let second = seed_item(&db, "Vendor Quotes", Some(ItemFormat::Markdown));
+        let evidence = FallbackEvidence {
+            item_ids: vec![first.to_string(), second.to_string()],
+            snippets: HashMap::new(),
+            folder_entry_ids: HashMap::new(),
+        };
+        let live_hits = vec![first.to_string()];
+
+        let zh = build_fallback_presentation(&db, "预算", &[], &evidence, &live_hits, Locale::ZhCn)
+            .expect("zh fallback");
+        assert_eq!(zh["sections"][0]["title"], "Agent 推荐结果");
+        assert_eq!(zh["sections"][0]["items"][0]["reason"], "关键命中依据");
+        assert_eq!(
+            zh["sections"][0]["items"][1]["reason"],
+            "Agent 补充发现的直接依据"
+        );
+        assert_eq!(zh["followups"][0]["label"], "按时间线梳理");
+
+        let en = build_fallback_presentation(&db, "budget", &[], &evidence, &live_hits, Locale::En)
+            .expect("en fallback");
+        assert_eq!(en["sections"][0]["title"], "Agent recommendations");
+        assert_eq!(
+            en["sections"][0]["items"][0]["reason"],
+            "Key matching evidence"
+        );
+        assert_eq!(
+            en["sections"][0]["items"][1]["reason"],
+            "Additional evidence found by Agent"
+        );
+        assert_eq!(en["followups"][0]["label"], "Build a timeline");
     }
 }

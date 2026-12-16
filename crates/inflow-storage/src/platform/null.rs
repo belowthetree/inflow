@@ -59,3 +59,9 @@ impl DirAcl for UnsupportedDirAcl {
         Ok(None)
     }
 }
+
+/// Targets without OS UI language APIs return an empty preference list.
+#[cfg_attr(any(windows, unix), allow(dead_code))]
+pub(crate) fn preferred_ui_languages() -> Vec<String> {
+    Vec::new()
+}
