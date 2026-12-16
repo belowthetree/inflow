@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use inflow_core::{ErrorCode, IwError};
+use inflow_core::{ErrorCode, IwError, Locale};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -20,6 +20,16 @@ pub(crate) const CONFIG_FILE_NAME: &str = "browser-bridge.json";
 pub(crate) const DISABLE_BROWSER_BRIDGE_ENV: &str = "INFOWORLD_DISABLE_BROWSER_BRIDGE";
 pub(crate) const NATIVE_HOST_NAME: &str = "com.inflow.desktop";
 pub(crate) const NATIVE_HOST_DESCRIPTION: &str = "信息流桌面端本地采集桥接宿主";
+const NATIVE_HOST_DESCRIPTION_EN: &str = "inflow desktop local capture native host";
+
+/// Localized description written into Chromium and Firefox Native Messaging manifests.
+#[must_use]
+pub(crate) const fn native_host_description(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => NATIVE_HOST_DESCRIPTION,
+        Locale::En => NATIVE_HOST_DESCRIPTION_EN,
+    }
+}
 pub(crate) const BUILTIN_CHROMIUM_EXTENSION_ID: &str = "aighemglggbcphhpfhmagdcjmmlfgdkn";
 pub(crate) const FIREFOX_EXTENSION_ID: &str = "clipper@inflow.app";
 #[cfg(windows)]
@@ -84,8 +94,37 @@ pub(crate) fn clean_manifest_path(path: &Path) -> String {
     }
 }
 
-/// Validate and normalize user-provided Chromium extension IDs or `chrome-extension://` origins.
-pub(crate) fn normalize_custom_extension_ids(raw: &[String]) -> Result<Vec<String>, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtensionIdError {
+    Invalid,
+    LimitReached,
+}
+
+impl ExtensionIdError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Invalid => "扩展 ID 格式无效：请填写 32 位 Chrome/Edge 扩展 ID（a-p）或 chrome-extension:// 源地址。".to_owned(),
+            Self::LimitReached => {
+                format!("最多允许添加 {MAX_CUSTOM_EXTENSION_IDS} 个自定义扩展 ID。")
+            }
+        }
+    }
+
+    fn into_iw_error(self) -> IwError {
+        let message = self.into_message();
+        match self {
+            Self::Invalid => IwError::validation("custom_extension_ids", message)
+                .with_detail("reason", "extension_id_invalid"),
+            Self::LimitReached => IwError::validation("custom_extension_ids", message)
+                .with_detail("reason", "extension_id_limit")
+                .with_detail("max", MAX_CUSTOM_EXTENSION_IDS),
+        }
+    }
+}
+
+fn normalize_custom_extension_ids_detailed(
+    raw: &[String],
+) -> Result<Vec<String>, ExtensionIdError> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -100,18 +139,13 @@ pub(crate) fn normalize_custom_extension_ids(raw: &[String]) -> Result<Vec<Strin
             lowered.as_str()
         };
         if bare.len() != 32 || !bare.bytes().all(|b| matches!(b, b'a'..=b'p')) {
-            return Err(
-                "扩展 ID 格式无效：请填写 32 位 Chrome/Edge 扩展 ID（a-p）或 chrome-extension:// 源地址。"
-                    .to_owned(),
-            );
+            return Err(ExtensionIdError::Invalid);
         }
         if bare == BUILTIN_CHROMIUM_EXTENSION_ID || !seen.insert(bare.to_owned()) {
             continue;
         }
         if out.len() >= MAX_CUSTOM_EXTENSION_IDS {
-            return Err(format!(
-                "最多允许添加 {MAX_CUSTOM_EXTENSION_IDS} 个自定义扩展 ID。"
-            ));
+            return Err(ExtensionIdError::LimitReached);
         }
         out.push(bare.to_owned());
     }
@@ -119,10 +153,25 @@ pub(crate) fn normalize_custom_extension_ids(raw: &[String]) -> Result<Vec<Strin
     Ok(out)
 }
 
+/// Validate and normalize user-provided Chromium extension IDs or `chrome-extension://` origins.
+pub(crate) fn normalize_custom_extension_ids(raw: &[String]) -> Result<Vec<String>, String> {
+    normalize_custom_extension_ids_detailed(raw).map_err(ExtensionIdError::into_message)
+}
+
 /// Render the Chromium Native Messaging manifest JSON (`allowed_origins` only).
+#[cfg(test)]
 pub(crate) fn render_chromium_manifest(
     cli_path: &Path,
     custom_ids: &[String],
+) -> Result<String, String> {
+    render_chromium_manifest_for_locale(cli_path, custom_ids, Locale::ZhCn)
+}
+
+/// Render the Chromium Native Messaging manifest JSON (`allowed_origins` only) for `locale`.
+pub(crate) fn render_chromium_manifest_for_locale(
+    cli_path: &Path,
+    custom_ids: &[String],
+    locale: Locale,
 ) -> Result<String, String> {
     let normalized_custom = normalize_custom_extension_ids(custom_ids)?;
     let mut origins = Vec::with_capacity(1 + normalized_custom.len());
@@ -135,7 +184,7 @@ pub(crate) fn render_chromium_manifest(
 
     let manifest = serde_json::json!({
         "name": NATIVE_HOST_NAME,
-        "description": NATIVE_HOST_DESCRIPTION,
+        "description": native_host_description(locale),
         "path": clean_manifest_path(cli_path),
         "type": "stdio",
         "allowed_origins": origins,
@@ -145,10 +194,19 @@ pub(crate) fn render_chromium_manifest(
 }
 
 /// Render the Firefox Native Messaging manifest JSON (`allowed_extensions` only).
+#[cfg(test)]
 pub(crate) fn render_firefox_manifest(cli_path: &Path) -> Result<String, String> {
+    render_firefox_manifest_for_locale(cli_path, Locale::ZhCn)
+}
+
+/// Render the Firefox Native Messaging manifest JSON (`allowed_extensions` only) for `locale`.
+pub(crate) fn render_firefox_manifest_for_locale(
+    cli_path: &Path,
+    locale: Locale,
+) -> Result<String, String> {
     let manifest = serde_json::json!({
         "name": NATIVE_HOST_NAME,
-        "description": NATIVE_HOST_DESCRIPTION,
+        "description": native_host_description(locale),
         "path": clean_manifest_path(cli_path),
         "type": "stdio",
         "allowed_extensions": [FIREFOX_EXTENSION_ID],
@@ -429,6 +487,14 @@ pub(crate) trait BrowserBridgeBackend: Send + Sync {
     fn is_supported(&self) -> bool;
     fn is_registered(&self, expected_cli_path: Option<&Path>) -> Result<bool, String>;
     fn enable(&self, cli_path: &Path, custom_ids: &[String]) -> Result<(), String>;
+    fn enable_for_locale(
+        &self,
+        cli_path: &Path,
+        custom_ids: &[String],
+        _locale: Locale,
+    ) -> Result<(), String> {
+        self.enable(cli_path, custom_ids)
+    }
     fn disable(&self) -> Result<(), String>;
 }
 
@@ -497,13 +563,22 @@ impl BrowserBridgeBackend for MacosBrowserBridgeBackend {
     }
 
     fn enable(&self, cli_path: &Path, custom_ids: &[String]) -> Result<(), String> {
+        self.enable_for_locale(cli_path, custom_ids, Locale::ZhCn)
+    }
+
+    fn enable_for_locale(
+        &self,
+        cli_path: &Path,
+        custom_ids: &[String],
+        locale: Locale,
+    ) -> Result<(), String> {
         let home = self.home_dir.as_deref().ok_or_else(|| {
             "无法定位当前用户主目录，暂无法注册 macOS 浏览器原生宿主。".to_owned()
         })?;
         let _clean_cli =
             crate::autostart::validate_macos_bundle_exe(cli_path, "启用浏览器扩展桥接")?;
-        let chromium_body = render_chromium_manifest(cli_path, custom_ids)?;
-        let firefox_body = render_firefox_manifest(cli_path)?;
+        let chromium_body = render_chromium_manifest_for_locale(cli_path, custom_ids, locale)?;
+        let firefox_body = render_firefox_manifest_for_locale(cli_path, locale)?;
         let (chromium_paths, firefox_path) = macos_manifest_targets(home);
         for path in chromium_paths {
             atomic_write_text(&path, &chromium_body, "Chromium 原生宿主清单")?;
@@ -544,10 +619,12 @@ mod platform {
         REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
     };
 
+    use inflow_core::Locale;
+
     use super::{
-        atomic_write_text, clean_manifest_path, render_chromium_manifest, render_firefox_manifest,
-        verify_manifest_file, BrowserBridgeBackend, CHROMIUM_MANIFEST_FILE, CHROMIUM_REG_KEYS,
-        FIREFOX_MANIFEST_FILE, FIREFOX_REG_KEY,
+        atomic_write_text, clean_manifest_path, render_chromium_manifest_for_locale,
+        render_firefox_manifest_for_locale, verify_manifest_file, BrowserBridgeBackend,
+        CHROMIUM_MANIFEST_FILE, CHROMIUM_REG_KEYS, FIREFOX_MANIFEST_FILE, FIREFOX_REG_KEY,
     };
 
     struct RegKeyGuard(HKEY);
@@ -743,9 +820,18 @@ mod platform {
         }
 
         fn enable(&self, cli_path: &Path, custom_ids: &[String]) -> Result<(), String> {
+            self.enable_for_locale(cli_path, custom_ids, Locale::ZhCn)
+        }
+
+        fn enable_for_locale(
+            &self,
+            cli_path: &Path,
+            custom_ids: &[String],
+            locale: Locale,
+        ) -> Result<(), String> {
             let (chromium_manifest, firefox_manifest) = self.manifest_paths()?;
-            let chromium_body = render_chromium_manifest(cli_path, custom_ids)?;
-            let firefox_body = render_firefox_manifest(cli_path)?;
+            let chromium_body = render_chromium_manifest_for_locale(cli_path, custom_ids, locale)?;
+            let firefox_body = render_firefox_manifest_for_locale(cli_path, locale)?;
             atomic_write_text(&chromium_manifest, &chromium_body, "Chromium 原生宿主清单")?;
             atomic_write_text(&firefox_manifest, &firefox_body, "Firefox 原生宿主清单")?;
 
@@ -839,6 +925,7 @@ pub struct BrowserBridgeManager {
     config_path: Option<PathBuf>,
     cli_path: Option<PathBuf>,
     extension_dir: Option<PathBuf>,
+    skip_sync: bool,
     backend: Box<dyn BrowserBridgeBackend>,
     state: Mutex<ManagerState>,
 }
@@ -872,6 +959,7 @@ impl BrowserBridgeManager {
                 config_path,
                 cli_path,
                 extension_dir,
+                skip_sync: true,
                 backend: platform::default_backend(manifests_dir),
                 state: Mutex::new(ManagerState {
                     config,
@@ -884,22 +972,43 @@ impl BrowserBridgeManager {
 
         let is_dev = crate::updater::detect_install_kind(current_exe.as_deref(), is_debug)
             == inflow_updater::manifest::InstallKind::Dev;
+        let locale = crate::locale::current_locale(app);
 
-        Self::new_with_backend(
+        Self::new_with_backend_for_locale(
             config_path,
             cli_path,
             extension_dir,
             is_dev,
             platform::default_backend(manifests_dir),
+            locale,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_backend(
         config_path: Option<PathBuf>,
         cli_path: Option<PathBuf>,
         extension_dir: Option<PathBuf>,
         is_dev: bool,
         backend: Box<dyn BrowserBridgeBackend>,
+    ) -> Self {
+        Self::new_with_backend_for_locale(
+            config_path,
+            cli_path,
+            extension_dir,
+            is_dev,
+            backend,
+            Locale::ZhCn,
+        )
+    }
+
+    pub(crate) fn new_with_backend_for_locale(
+        config_path: Option<PathBuf>,
+        cli_path: Option<PathBuf>,
+        extension_dir: Option<PathBuf>,
+        is_dev: bool,
+        backend: Box<dyn BrowserBridgeBackend>,
+        locale: Locale,
     ) -> Self {
         let existed = config_path.as_deref().is_some_and(Path::exists);
         let config = config_path.as_deref().map(load_config).unwrap_or_default();
@@ -913,21 +1022,23 @@ impl BrowserBridgeManager {
             }
         } else if config.enabled {
             match cli_path.as_deref() {
-                Some(cli) => match backend.enable(cli, &config.custom_extension_ids) {
-                    Ok(()) => {
-                        if !existed {
-                            if let Some(path) = config_path.as_deref() {
-                                let _ = save_config(path, &config);
+                Some(cli) => {
+                    match backend.enable_for_locale(cli, &config.custom_extension_ids, locale) {
+                        Ok(()) => {
+                            if !existed {
+                                if let Some(path) = config_path.as_deref() {
+                                    let _ = save_config(path, &config);
+                                }
                             }
+                            (true, false, None)
                         }
-                        (true, false, None)
+                        Err(error) => (
+                            backend.is_registered(Some(cli)).unwrap_or(false),
+                            false,
+                            Some(error),
+                        ),
                     }
-                    Err(error) => (
-                        backend.is_registered(Some(cli)).unwrap_or(false),
-                        false,
-                        Some(error),
-                    ),
-                },
+                }
                 None => (
                     false,
                     false,
@@ -949,6 +1060,7 @@ impl BrowserBridgeManager {
             config_path,
             cli_path,
             extension_dir,
+            skip_sync: false,
             backend,
             state: Mutex::new(ManagerState {
                 config,
@@ -991,20 +1103,31 @@ impl BrowserBridgeManager {
         }
     }
 
-    /// Validate custom IDs, persist updates, and reconcile host manifests even in `Dev`.
+    /// Validate custom IDs, persist updates, and reconcile host manifests using Chinese (tests).
+    #[cfg(test)]
     pub fn update_settings(
         &self,
         input: BrowserBridgeSettingsInput,
     ) -> Result<BrowserBridgeSettingsView, IwError> {
+        self.update_settings_for_locale(input, Locale::ZhCn)
+    }
+
+    /// Validate custom IDs, persist updates, and reconcile host manifests even in `Dev`.
+    pub fn update_settings_for_locale(
+        &self,
+        input: BrowserBridgeSettingsInput,
+        locale: Locale,
+    ) -> Result<BrowserBridgeSettingsView, IwError> {
         if !self.backend.is_supported() {
             return Err(IwError::unsupported_operation(
                 "当前平台暂不支持浏览器扩展 Native Messaging 注册。",
-            ));
+            )
+            .with_detail("reason", "browser_bridge_unsupported"));
         }
 
         let next_custom_ids = match input.custom_extension_ids {
-            Some(raw) => normalize_custom_extension_ids(&raw)
-                .map_err(|msg| IwError::validation("custom_extension_ids", msg))?,
+            Some(raw) => normalize_custom_extension_ids_detailed(&raw)
+                .map_err(ExtensionIdError::into_iw_error)?,
             None => {
                 let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.config.custom_extension_ids.clone()
@@ -1017,15 +1140,21 @@ impl BrowserBridgeManager {
         };
 
         if next_enabled {
-            let cli = self
-                .cli_path
-                .as_deref()
-                .ok_or_else(|| IwError::internal("未找到随应用分发的 inflow CLI 宿主程序。"))?;
+            let cli = self.cli_path.as_deref().ok_or_else(|| {
+                IwError::internal("未找到随应用分发的 inflow CLI 宿主程序。")
+                    .with_detail("reason", "cli_unavailable")
+            })?;
             self.backend
-                .enable(cli, &next_custom_ids)
-                .map_err(IwError::internal)?;
+                .enable_for_locale(cli, &next_custom_ids, locale)
+                .map_err(|message| {
+                    let reason = crate::autostart::bundle_error_reason(&message)
+                        .unwrap_or("browser_bridge_enable_failed");
+                    IwError::internal(message).with_detail("reason", reason)
+                })?;
         } else {
-            self.backend.disable().map_err(IwError::internal)?;
+            self.backend.disable().map_err(|message| {
+                IwError::internal(message).with_detail("reason", "browser_bridge_disable_failed")
+            })?;
         }
 
         let next_config = BrowserBridgeConfig {
@@ -1034,7 +1163,9 @@ impl BrowserBridgeManager {
             custom_extension_ids: next_custom_ids,
         };
         if let Some(path) = self.config_path.as_deref() {
-            save_config(path, &next_config).map_err(IwError::internal)?;
+            save_config(path, &next_config).map_err(|message| {
+                IwError::internal(message).with_detail("reason", "browser_bridge_save_failed")
+            })?;
         }
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1059,6 +1190,31 @@ impl BrowserBridgeManager {
         })
     }
 
+    /// Re-write Native Messaging manifests with the localized description for `locale`
+    /// when enabled and not skipped in development or via `INFOWORLD_DISABLE_BROWSER_BRIDGE=1`.
+    pub fn sync_locale(&self, locale: Locale) {
+        if self.skip_sync || !self.backend.is_supported() {
+            return;
+        }
+        let (enabled, custom_ids, skipped_in_dev) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                guard.config.enabled,
+                guard.config.custom_extension_ids.clone(),
+                guard.skipped_in_dev,
+            )
+        };
+        if !enabled || skipped_in_dev {
+            return;
+        }
+        let Some(cli) = self.cli_path.as_deref() else {
+            return;
+        };
+        let outcome = self.backend.enable_for_locale(cli, &custom_ids, locale);
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.error_message = outcome.err();
+    }
+
     /// Open the bundled `browser-clipper` extension folder in the OS file manager.
     ///
     /// On macOS packaged `.app` bundles, copies the extension to a writable
@@ -1074,6 +1230,7 @@ impl BrowserBridgeManager {
                     ErrorCode::FilesystemError,
                     "未找到随应用分发的浏览器扩展目录。",
                 )
+                .with_detail("reason", "extension_dir_missing")
             })?;
         #[cfg(target_os = "macos")]
         if should_stage_extension_copy(dir) {
@@ -1082,19 +1239,24 @@ impl BrowserBridgeManager {
                     ErrorCode::FilesystemError,
                     format!("无法定位浏览器扩展可写副本目录：{error}"),
                 )
+                .with_detail("reason", "extension_dir_stage_failed")
             })?;
             let staged = local_data.join("browser-clipper");
-            sync_extension_dir_copy(dir, &staged)
-                .map_err(|message| IwError::new(ErrorCode::FilesystemError, message))?;
+            sync_extension_dir_copy(dir, &staged).map_err(|message| {
+                IwError::new(ErrorCode::FilesystemError, message)
+                    .with_detail("reason", "extension_dir_stage_failed")
+            })?;
             return crate::commands::folder::open_directory(
                 &staged,
                 "无法在文件管理器中打开浏览器扩展目录。",
-            );
+            )
+            .map_err(|err| err.with_detail("reason", "extension_dir_open_failed"));
         }
         #[cfg(not(target_os = "macos"))]
         let _ = app;
 
         crate::commands::folder::open_directory(dir, "无法在文件管理器中打开浏览器扩展目录。")
+            .map_err(|err| err.with_detail("reason", "extension_dir_open_failed"))
     }
 }
 
@@ -1545,5 +1707,46 @@ mod tests {
             assert!(!path.exists());
         }
         backend.disable().expect("idempotent disable");
+    }
+
+    #[test]
+    fn extension_id_errors_attach_stable_reasons() {
+        let invalid = normalize_custom_extension_ids_detailed(&["short".to_owned()])
+            .expect_err("invalid id")
+            .into_iw_error();
+        assert_eq!(invalid.details()["reason"], "extension_id_invalid");
+
+        let too_many: Vec<String> = (0..=MAX_CUSTOM_EXTENSION_IDS)
+            .map(|i| {
+                let tail = format!("{:02}", i);
+                let encoded: String = tail.bytes().map(|b| (b'a' + (b - b'0')) as char).collect();
+                format!("{}{encoded}", "a".repeat(30))
+            })
+            .collect();
+        let limit = normalize_custom_extension_ids_detailed(&too_many)
+            .expect_err("too many ids")
+            .into_iw_error();
+        assert_eq!(limit.details()["reason"], "extension_id_limit");
+        assert_eq!(limit.details()["max"], MAX_CUSTOM_EXTENSION_IDS);
+    }
+
+    #[test]
+    fn native_host_manifests_localize_description_for_locale() {
+        let cli = Path::new(r"C:\Program Files\inflow\inflow.exe");
+        let chromium_en: serde_json::Value = serde_json::from_str(
+            &render_chromium_manifest_for_locale(cli, &[], Locale::En).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            chromium_en["description"],
+            "inflow desktop local capture native host"
+        );
+        let firefox_en: serde_json::Value =
+            serde_json::from_str(&render_firefox_manifest_for_locale(cli, Locale::En).unwrap())
+                .unwrap();
+        assert_eq!(
+            firefox_en["description"],
+            "inflow desktop local capture native host"
+        );
     }
 }

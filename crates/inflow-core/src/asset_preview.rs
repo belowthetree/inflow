@@ -1344,14 +1344,16 @@ pub(crate) fn inspect_captured_raster_image(
         return Err(IwError::validation(
             "bytes",
             "仅支持 PNG、JPEG、WebP、GIF 或 BMP 静态栅格图片",
-        ));
+        )
+        .with_detail("reason", "image_unsupported_format"));
     };
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if width > limits::MAX_CAPTURED_IMAGE_DIMENSION
         || height > limits::MAX_CAPTURED_IMAGE_DIMENSION
         || pixels > limits::MAX_CAPTURED_IMAGE_PIXELS
     {
-        return Err(IwError::validation("bytes", "图片分辨率超出允许上限"));
+        return Err(IwError::validation("bytes", "图片分辨率超出允许上限")
+            .with_detail("reason", "image_dimensions_exceeded"));
     }
     Ok((mime, ext, width, height))
 }

@@ -26,7 +26,14 @@ import type {
 } from "../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../hooks/useItemReanalyze";
 import type { DetailState } from "../hooks/useLibrary";
-import { useI18n } from "../i18n";
+import {
+  displayCategory,
+  displaySourceLabel,
+  displayTag,
+  normalizeCategoryInput,
+  normalizeTagsInput,
+  useI18n,
+} from "../i18n";
 import type { NoParamMessageKey } from "../i18n";
 import { formatDateTime } from "../lib/format";
 import { secretErrorText } from "../lib/secretErrors";
@@ -100,16 +107,18 @@ function splitTagDraft(draft: string): string[] {
 
 /** 一条关联的展示内容：对端标题、分数、共享分类/标签与语义相似度。 */
 function RelationRowContent({ relation }: { relation: ItemRelationSummary }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const extra = [
     relation.sharedCategory
       ? t("lib.detail.relations.sharedCategory", {
-          category: relation.sharedCategory,
+          category: displayCategory(relation.sharedCategory, locale),
         })
       : null,
     relation.sharedTags.length > 0
       ? t("lib.detail.relations.sharedTags", {
-          tags: relation.sharedTags.join(t("lib.detail.listSeparator")),
+          tags: relation.sharedTags
+            .map((tag) => displayTag(tag, locale))
+            .join(t("lib.detail.listSeparator")),
         })
       : null,
     relation.semanticSimilarity !== null
@@ -271,7 +280,7 @@ function CategoryTagEditor({
   onItemUpdated,
   onRevisionConflict,
 }: CategoryTagEditorProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [editing, setEditing] = useState(false);
   const [categoryDraft, setCategoryDraft] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
@@ -290,8 +299,8 @@ function CategoryTagEditor({
   }, [item.id]);
 
   const startEditing = () => {
-    setCategoryDraft(item.category ?? "");
-    setTagsDraft(item.tags.join(" "));
+    setCategoryDraft(item.category ? displayCategory(item.category, locale) : "");
+    setTagsDraft(item.tags.map((tag) => displayTag(tag, locale)).join(" "));
     setSaveError(null);
     setSaved(false);
     setEditing(true);
@@ -314,9 +323,9 @@ function CategoryTagEditor({
       const updated = await onUpdateItem({
         itemId: item.id,
         expectedRevision: item.revision,
-        // 空分类交给核心 normalize_category 归一为无分类。
-        category: categoryDraft.trim() === "" ? "" : categoryDraft,
-        tags: splitTagDraft(tagsDraft),
+        // 空分类交给核心 normalize_category 归一为无分类；内置英文展示名还原为规范存储键。
+        category: normalizeCategoryInput(categoryDraft),
+        tags: normalizeTagsInput(splitTagDraft(tagsDraft)),
       });
       onItemUpdated?.(updated);
       setEditing(false);
@@ -862,7 +871,7 @@ export function ItemDetail({
   onReanalyze,
   reanalyzeEntry,
 }: ItemDetailProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const resolvedReanalyze = useResolvedReanalyze(
     onReanalyze,
     item && reanalyzeEntry !== undefined ? { [item.id]: reanalyzeEntry } : undefined,
@@ -949,7 +958,9 @@ export function ItemDetail({
         <span>
           {t("lib.updatedAt", { time: formatDateTime(item.updatedAt) })}
         </span>
-        {item.category ? <span>{item.category}</span> : null}
+        {item.category ? (
+          <span>{displayCategory(item.category, locale)}</span>
+        ) : null}
         {detailFormat ? (
           <span className="detail-format">{detailFormat}</span>
         ) : null}
@@ -972,7 +983,7 @@ export function ItemDetail({
       {item.tags.length > 0 ? (
         <ul className="tag-list" aria-label={t("lib.detail.tagsAria")}>
           {item.tags.map((tag) => (
-            <li key={tag}>#{tag}</li>
+            <li key={tag}>#{displayTag(tag, locale)}</li>
           ))}
         </ul>
       ) : null}
@@ -1059,7 +1070,7 @@ export function ItemDetail({
           </div>
           <div>
             <dt>{t("lib.detail.source.label")}</dt>
-            <dd>{item.source.label}</dd>
+            <dd>{displaySourceLabel(item.source, locale)}</dd>
           </div>
           {item.source.kind === "url" && item.source.location ? (
             <div className="source-location">

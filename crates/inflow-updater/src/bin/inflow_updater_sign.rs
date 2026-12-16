@@ -129,6 +129,15 @@ fn cmd_build_manifest(args: &[String]) {
     let notes = changelog_notes.unwrap_or_else(|| {
         format!("信息流 · inflow {tag}\n\n包含当前渠道构建的安装包与更新清单。")
     });
+    let mut notes_by_locale = BTreeMap::new();
+    if let Some(en_notes) = flag_value(args, "--changelog-en")
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|md| extract_changelog_section(&md, &version))
+        .filter(|s| !s.trim().is_empty())
+    {
+        notes_by_locale.insert("en".to_owned(), en_notes);
+    }
 
     let nsis = flag_value(args, "--windows-nsis")
         .or_else(|| flag_value(args, "--nsis"))
@@ -209,6 +218,7 @@ fn cmd_build_manifest(args: &[String]) {
         published_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         release_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
         notes,
+        notes_by_locale,
         platforms,
     };
 

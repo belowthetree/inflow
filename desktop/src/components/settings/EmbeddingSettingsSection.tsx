@@ -7,7 +7,9 @@ import type {
 } from "../../bridge/types";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
 import {
+  displayEmbeddingModel,
   dynamicLabelMap,
+  sortEmbeddingModelsForLocale,
   t as translate,
   tPlural as translatePlural,
   useI18n,
@@ -146,7 +148,7 @@ export function EmbeddingSettingsSection({
   onRefresh,
   onClose,
 }: EmbeddingSettingsSectionProps) {
-  const { t, tPlural } = useI18n();
+  const { t, tPlural, locale } = useI18n();
   const page = controller.page;
   const [mode, setMode] = useState<"builtin" | "provider">("builtin");
   const [provider, setProvider] = useState<"ollama" | "openai_compatible">(
@@ -411,66 +413,86 @@ export function EmbeddingSettingsSection({
           </div>
           <p className="settings-hint">{t("settings.embedding.builtin.hint")}</p>
           <div className="embedding-models">
-            {page.models.models.map((entry) => {
-              const selected = entry.selected || entry.id === selectedBuiltin;
-              const isDownloading =
-                controller.downloading && progress?.modelId === entry.id;
-              return (
-                <article
-                  key={entry.id}
-                  className={`embedding-model-card${selected ? " is-selected" : ""}`}
-                  aria-label={entry.name}
-                >
-                  <header>
-                    <div>
-                      <h5>{entry.name}</h5>
-                      <p>{entry.description}</p>
-                    </div>
-                    {selected ? (
-                      <span className="settings-badge">
-                        {t("settings.embedding.model.inUseBadge")}
-                      </span>
-                    ) : null}
-                  </header>
-                  <dl className="embedding-model-meta">
-                    <div>
-                      <dt>{t("settings.embedding.meta.dimensions")}</dt>
-                      <dd>{entry.dimensions}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.embedding.meta.context")}</dt>
-                      <dd>{entry.maxTokens} tokens</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.embedding.meta.size")}</dt>
-                      <dd>{formatBytes(entry.downloadBytes)}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.embedding.meta.languages")}</dt>
-                      <dd>{entry.languages}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("settings.embedding.meta.license")}</dt>
-                      <dd>
-                        <a
-                          href={entry.licenseUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          {entry.license}
-                        </a>
-                      </dd>
-                    </div>
-                  </dl>
-                  {isDownloading && progress ? (
-                    <div className="embedding-progress">
-                      <progress
-                        max={100}
-                        value={formatPercent(progress)}
-                        aria-label={t("settings.embedding.download.progressAria", {
-                          name: entry.name,
-                        })}
-                      />
+            {sortEmbeddingModelsForLocale(page.models.models, locale).map(
+              (entry) => {
+                const selected = entry.selected || entry.id === selectedBuiltin;
+                const isDownloading =
+                  controller.downloading && progress?.modelId === entry.id;
+                const displayed = displayEmbeddingModel(entry, locale);
+                return (
+                  <article
+                    key={entry.id}
+                    className={`embedding-model-card${selected ? " is-selected" : ""}`}
+                    aria-label={displayed.name}
+                  >
+                    <header>
+                      <div>
+                        <h5>{displayed.name}</h5>
+                        <p>{displayed.description}</p>
+                      </div>
+                      {displayed.badgeLabel || selected ? (
+                        <div className="embedding-model-badges">
+                          {displayed.badgeLabel ? (
+                            <span
+                              className={`settings-badge${
+                                displayed.badge === "lightweight"
+                                  ? " settings-badge-muted"
+                                  : ""
+                              }`}
+                            >
+                              {displayed.badgeLabel}
+                            </span>
+                          ) : null}
+                          {selected ? (
+                            <span className="settings-badge">
+                              {t("settings.embedding.model.inUseBadge")}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </header>
+                    <dl className="embedding-model-meta">
+                      <div>
+                        <dt>{t("settings.embedding.meta.dimensions")}</dt>
+                        <dd>{entry.dimensions}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("settings.embedding.meta.context")}</dt>
+                        <dd>{entry.maxTokens} tokens</dd>
+                      </div>
+                      <div>
+                        <dt>{t("settings.embedding.meta.size")}</dt>
+                        <dd>{formatBytes(entry.downloadBytes)}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("settings.embedding.meta.languages")}</dt>
+                        <dd>{displayed.languages}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("settings.embedding.meta.license")}</dt>
+                        <dd>
+                          <a
+                            href={entry.licenseUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {entry.license}
+                          </a>
+                        </dd>
+                      </div>
+                    </dl>
+                    {isDownloading && progress ? (
+                      <div className="embedding-progress">
+                        <progress
+                          max={100}
+                          value={formatPercent(progress)}
+                          aria-label={t(
+                            "settings.embedding.download.progressAria",
+                            {
+                              name: displayed.name,
+                            },
+                          )}
+                        />
                       <div className="embedding-progress-text">
                         <span>
                           {t("settings.embedding.download.bytesProgress", {

@@ -14,7 +14,15 @@ import type {
   PipelineModelState,
   PipelineSettingsState,
 } from "../hooks/usePipelineSettings";
-import { t as translate, useI18n } from "../i18n";
+import {
+  displayProviderDefaultLabel,
+  displayStageDescription,
+  displayStageName,
+  displayStageOptionDescription,
+  displayStageOptionLabel,
+  t as translate,
+  useI18n,
+} from "../i18n";
 import { ErrorNotice } from "./ErrorNotice";
 
 interface PipelineSettingsPanelProps {
@@ -238,7 +246,7 @@ function PipelineModelSection({
   onSave,
   onRetry,
 }: PipelineModelSectionProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const options = model?.options ?? [];
   const selected = model?.selected ?? null;
   const value = selected
@@ -288,7 +296,7 @@ function PipelineModelSection({
               key={pipelineModelValue(option.providerId, option.model)}
               value={pipelineModelValue(option.providerId, option.model)}
             >
-              {`${option.providerLabel} · ${option.model}`}
+              {`${displayProviderDefaultLabel(option.providerLabel, undefined, locale)} · ${option.model}`}
             </option>
           ))}
         </select>
@@ -323,7 +331,20 @@ function PipelineOptionField({
   error,
   onChange,
 }: PipelineOptionFieldProps) {
-  const label = `${stageName} · ${option.label}`;
+  const { locale } = useI18n();
+  const optionLabel = displayStageOptionLabel(
+    stageId,
+    option.key,
+    option.label,
+    locale,
+  );
+  const optionDescription = displayStageOptionDescription(
+    stageId,
+    option.key,
+    option.description,
+    locale,
+  );
+  const label = `${stageName} · ${optionLabel}`;
   if (option.kind === "boolean") {
     return (
       <label className="pipeline-option pipeline-option-boolean">
@@ -334,8 +355,8 @@ function PipelineOptionField({
           onChange={(event) => onChange(event.target.checked)}
         />
         <span className="pipeline-option-copy">
-          <strong>{option.label}</strong>
-          <small>{option.description}</small>
+          <strong>{optionLabel}</strong>
+          <small>{optionDescription}</small>
         </span>
       </label>
     );
@@ -346,7 +367,7 @@ function PipelineOptionField({
 
   return (
     <label className="pipeline-option">
-      <span className="pipeline-option-label">{option.label}</span>
+      <span className="pipeline-option-label">{optionLabel}</span>
       {option.kind === "text" ? (
         <input
           id={inputId}
@@ -374,7 +395,7 @@ function PipelineOptionField({
           {error}
         </small>
       ) : null}
-      <small>{option.description}</small>
+      <small>{optionDescription}</small>
     </label>
   );
 }
@@ -400,7 +421,7 @@ export function PipelineSettingsPanel({
   onSavePipelineModel,
   onRefresh,
 }: PipelineSettingsPanelProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [baseline, setBaseline] = useState<PipelineSettings | null>(() =>
     view ? draftFromView(view) : null,
   );
@@ -580,12 +601,22 @@ export function PipelineSettingsPanel({
               if (!stage) {
                 return null;
               }
+              const stageName = displayStageName(
+                definition.id,
+                definition.name,
+                locale,
+              );
+              const stageDescription = displayStageDescription(
+                definition.id,
+                definition.description,
+                locale,
+              );
               return (
                 <article
                   key={definition.id}
                   className="pipeline-stage-card"
                   data-testid="pipeline-stage"
-                  aria-label={definition.name}
+                  aria-label={stageName}
                 >
                   <div className="pipeline-stage-head">
                     <div className="pipeline-stage-copy">
@@ -594,14 +625,14 @@ export function PipelineSettingsPanel({
                           ordinal: definition.ordinal,
                         })}
                       </span>
-                      <h4>{definition.name}</h4>
-                      <p>{definition.description}</p>
+                      <h4>{stageName}</h4>
+                      <p>{stageDescription}</p>
                     </div>
                     <label className="pipeline-stage-toggle">
                       <input
                         type="checkbox"
                         aria-label={t("settings.pipeline.stage.toggleAria", {
-                          name: definition.name,
+                          name: stageName,
                         })}
                         checked={stage.enabled}
                         onChange={(event) =>
@@ -624,7 +655,7 @@ export function PipelineSettingsPanel({
                       <PipelineOptionField
                         key={option.key}
                         stageId={definition.id}
-                        stageName={definition.name}
+                        stageName={stageName}
                         option={option}
                         value={stage.options[option.key]}
                         error={

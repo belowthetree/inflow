@@ -11,17 +11,35 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", test))]
+use inflow_core::Locale;
+
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const QUICK_ACTION_NAME: &str = "添加到信息流.workflow";
+#[cfg(any(target_os = "macos", test))]
+const QUICK_ACTION_NAME_EN: &str = "Save to inflow.workflow";
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const QUICK_ACTION_BUNDLE_ID: &str = "app.inflow.desktop.quick-action";
 #[cfg(target_os = "macos")]
 pub(crate) const MACOS_SERVICE_SOURCE_APP: &str = "macos_service";
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn resolve_quick_action_dir(home: &Path) -> PathBuf {
+pub(crate) const fn quick_action_name(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => QUICK_ACTION_NAME,
+        Locale::En => QUICK_ACTION_NAME_EN,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn resolve_quick_action_dir_for_locale(home: &Path, locale: Locale) -> PathBuf {
     home.join("Library")
         .join("Services")
-        .join(QUICK_ACTION_NAME)
+        .join(quick_action_name(locale))
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_quick_action_dir(home: &Path) -> PathBuf {
+    resolve_quick_action_dir_for_locale(home, Locale::ZhCn)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -30,10 +48,16 @@ fn escape_posix_single_quoted(raw: &str) -> String {
 }
 
 /// Renders the `Contents/Info.plist` descriptor for Finder's Quick Action workflow.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(crate) fn render_quick_action_info_plist() -> String {
+    render_quick_action_info_plist_for_locale(Locale::ZhCn)
+}
+
+/// Renders the `Contents/Info.plist` descriptor for Finder's Quick Action workflow in `locale`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn render_quick_action_info_plist_for_locale(locale: Locale) -> String {
     let escaped_bundle_id = crate::autostart::escape_xml_text(QUICK_ACTION_BUNDLE_ID);
-    let escaped_label = crate::autostart::escape_xml_text(crate::context_menu::MENU_LABEL);
+    let escaped_label = crate::autostart::escape_xml_text(crate::context_menu::menu_label(locale));
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -238,10 +262,14 @@ pub(crate) fn is_quick_action_installed(workflow_dir: &Path) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn install_quick_action(workflow_dir: &Path, exe_path: &Path) -> Result<(), String> {
+fn install_quick_action_at(
+    workflow_dir: &Path,
+    exe_path: &Path,
+    locale: Locale,
+) -> Result<(), String> {
     let clean_exe = crate::autostart::validate_macos_bundle_exe(exe_path, "启用 Finder 快速操作")?;
     let contents = workflow_dir.join("Contents");
-    let info_plist = render_quick_action_info_plist();
+    let info_plist = render_quick_action_info_plist_for_locale(locale);
     let doc_wflow = render_quick_action_document_wflow(&clean_exe);
     crate::browser_bridge::atomic_write_text(
         &contents.join("Info.plist"),
@@ -253,6 +281,29 @@ pub(crate) fn install_quick_action(workflow_dir: &Path, exe_path: &Path) -> Resu
         &doc_wflow,
         "Finder 快速操作工作流",
     )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn install_quick_action(workflow_dir: &Path, exe_path: &Path) -> Result<(), String> {
+    install_quick_action_at(workflow_dir, exe_path, Locale::ZhCn)
+}
+
+/// Install Finder's Quick Action bundle for `locale` and remove bundles from other locales.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn install_quick_action_for_locale(
+    home: &Path,
+    exe_path: &Path,
+    locale: Locale,
+) -> Result<(), String> {
+    let target = resolve_quick_action_dir_for_locale(home, locale);
+    install_quick_action_at(&target, exe_path, locale)?;
+    for other in Locale::ALL.iter().copied() {
+        if other != locale {
+            let stale = resolve_quick_action_dir_for_locale(home, other);
+            remove_quick_action(&stale)?;
+        }
+    }
     Ok(())
 }
 
@@ -284,9 +335,10 @@ mod imp {
 
     use super::MACOS_SERVICE_SOURCE_APP;
     use crate::capture_ingress::{
-        handle_image_ingress, handle_text_ingress, handle_url_ingress, CaptureIngressManager,
+        handle_image_ingress, handle_text_ingress, handle_url_ingress, image_failed_notice,
+        CaptureIngressManager,
     };
-    use crate::capture_overlay::{CaptureOverlayManager, ExternalCaptureNotice};
+    use crate::capture_overlay::CaptureOverlayManager;
 
     enum ServicePayload {
         Paths(Vec<String>),
@@ -491,12 +543,10 @@ mod imp {
                                         {
                                             overlay.notify_external_capture(
                                                 &app_bg,
-                                                ExternalCaptureNotice {
-                                                    tone: "error".to_owned(),
-                                                    title: "添加图片失败".to_owned(),
-                                                    message: err.message().to_owned(),
-                                                    item_id: None,
-                                                },
+                                                image_failed_notice(
+                                                    &err,
+                                                    crate::locale::current_locale(&app_bg),
+                                                ),
                                                 false,
                                             );
                                         }

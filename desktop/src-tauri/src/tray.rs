@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use inflow_core::Locale;
 use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, CloseRequestApi, Manager, Runtime};
@@ -16,7 +17,6 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 pub(crate) const FLOATING_WINDOW_LABEL: &str = "floating";
 
 const TRAY_ID: &str = "main-tray";
-const TRAY_TOOLTIP: &str = "信息流";
 const MENU_SHOW_MAIN_ID: &str = "tray_show_main";
 const MENU_QUICK_SEARCH_ID: &str = "tray_quick_search";
 const MENU_SELECTION_CAPTURE_ID: &str = "tray_selection_capture";
@@ -25,39 +25,20 @@ const MENU_QUIT_ID: &str = "tray_quit";
 #[cfg(target_os = "macos")]
 const MACOS_TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray-macos-template.png");
 
-/// Holds a reference to the dynamic tray menu item so updating the global
-/// shortcut immediately refreshes its label.
-pub(crate) struct TrayQuickSearchItem<R: Runtime> {
-    item: Mutex<Option<MenuItem<R>>>,
+/// Holds references to every tray menu item so shortcut, permission, and
+/// interface-locale changes can refresh their labels immediately in place.
+struct TrayMenuHandles<R: Runtime> {
+    show_main: Mutex<MenuItem<R>>,
+    quick_search: Mutex<MenuItem<R>>,
+    selection_capture: Mutex<CheckMenuItem<R>>,
+    quit: Mutex<MenuItem<R>>,
 }
 
-impl<R: Runtime> Default for TrayQuickSearchItem<R> {
-    fn default() -> Self {
-        Self {
-            item: Mutex::new(None),
-        }
-    }
-}
-
-/// Holds a reference to the checkable tray item for toggling global selection capture.
-pub(crate) struct TraySelectionCaptureItem<R: Runtime> {
-    item: Mutex<Option<CheckMenuItem<R>>>,
-}
-
-impl<R: Runtime> Default for TraySelectionCaptureItem<R> {
-    fn default() -> Self {
-        Self {
-            item: Mutex::new(None),
-        }
-    }
-}
-
-pub(crate) fn format_selection_capture_menu_label(needs_accessibility: bool) -> &'static str {
-    if needs_accessibility {
-        "划词添加（需辅助功能权限）"
-    } else {
-        "划词添加"
-    }
+pub(crate) fn format_selection_capture_menu_label(
+    needs_accessibility: bool,
+    locale: Locale,
+) -> &'static str {
+    crate::locale::tray_selection_capture(needs_accessibility, locale)
 }
 
 fn format_shortcut_for_platform(shortcut: &str) -> String {
@@ -77,11 +58,16 @@ fn format_shortcut_for_platform(shortcut: &str) -> String {
     }
 }
 
-pub(crate) fn format_quick_search_menu_label(shortcut: &str, enabled: bool) -> String {
+pub(crate) fn format_quick_search_menu_label(
+    shortcut: &str,
+    enabled: bool,
+    locale: Locale,
+) -> String {
     if enabled && !shortcut.trim().is_empty() {
-        format!("快速搜索（{}）", format_shortcut_for_platform(shortcut))
+        let formatted = format_shortcut_for_platform(shortcut);
+        crate::locale::tray_quick_search(Some(&formatted), locale)
     } else {
-        "快速搜索".to_owned()
+        crate::locale::tray_quick_search(None, locale)
     }
 }
 
@@ -126,49 +112,59 @@ pub(crate) enum TrayMenuAction {
 /// Create the system tray icon with its right-click context menu.
 pub(crate) fn setup_tray<R: Runtime>(
     app: &AppHandle<R>,
+    locale: Locale,
     shortcut: &str,
     hotkey_enabled: bool,
     selection_enabled: bool,
 ) -> tauri::Result<()> {
+    let show_main_item = MenuItem::with_id(
+        app,
+        MENU_SHOW_MAIN_ID,
+        crate::locale::tray_show_main(locale),
+        true,
+        None::<&str>,
+    )?;
     let quick_search_item = MenuItem::with_id(
         app,
         MENU_QUICK_SEARCH_ID,
-        format_quick_search_menu_label(shortcut, hotkey_enabled),
+        format_quick_search_menu_label(shortcut, hotkey_enabled, locale),
         true,
         None::<&str>,
     )?;
     let selection_item = CheckMenuItem::with_id(
         app,
         MENU_SELECTION_CAPTURE_ID,
-        format_selection_capture_menu_label(false),
+        format_selection_capture_menu_label(false, locale),
         true,
         selection_enabled,
         None::<&str>,
     )?;
+    let quit_item = MenuItem::with_id(
+        app,
+        MENU_QUIT_ID,
+        crate::locale::tray_quit(locale),
+        true,
+        None::<&str>,
+    )?;
 
     let menu = MenuBuilder::new(app)
-        .text(MENU_SHOW_MAIN_ID, "打开主窗口")
+        .item(&show_main_item)
         .item(&quick_search_item)
         .item(&selection_item)
         .separator()
-        .text(MENU_QUIT_ID, "退出信息流")
+        .item(&quit_item)
         .build()?;
 
-    let holder = TrayQuickSearchItem::<R>::default();
-    if let Ok(mut guard) = holder.item.lock() {
-        *guard = Some(quick_search_item);
-    }
-    app.manage(holder);
-
-    let selection_holder = TraySelectionCaptureItem::<R>::default();
-    if let Ok(mut guard) = selection_holder.item.lock() {
-        *guard = Some(selection_item);
-    }
-    app.manage(selection_holder);
+    app.manage(TrayMenuHandles {
+        show_main: Mutex::new(show_main_item),
+        quick_search: Mutex::new(quick_search_item),
+        selection_capture: Mutex::new(selection_item),
+        quit: Mutex::new(quit_item),
+    });
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip(TRAY_TOOLTIP)
+        .tooltip(crate::locale::tray_tooltip(locale))
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app_handle, event| handle_menu_event(app_handle, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| handle_tray_icon_event(tray.app_handle(), &event));
@@ -188,29 +184,60 @@ pub(crate) fn setup_tray<R: Runtime>(
     Ok(())
 }
 
-/// Refresh the tray menu's "快速搜索（...）" label after the user changes the
+/// Refresh all tray menu item labels and the tray tooltip after a locale switch.
+pub(crate) fn sync_tray_locale<R: Runtime>(
+    app: &AppHandle<R>,
+    locale: Locale,
+    shortcut: &str,
+    hotkey_enabled: bool,
+    needs_accessibility: bool,
+) {
+    if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+        if let Ok(item) = handles.show_main.lock() {
+            let _ = item.set_text(crate::locale::tray_show_main(locale));
+        }
+        if let Ok(item) = handles.quick_search.lock() {
+            let _ = item.set_text(format_quick_search_menu_label(
+                shortcut,
+                hotkey_enabled,
+                locale,
+            ));
+        }
+        if let Ok(item) = handles.selection_capture.lock() {
+            let _ = item.set_text(format_selection_capture_menu_label(
+                needs_accessibility,
+                locale,
+            ));
+        }
+        if let Ok(item) = handles.quit.lock() {
+            let _ = item.set_text(crate::locale::tray_quit(locale));
+        }
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(crate::locale::tray_tooltip(locale)));
+    }
+}
+
+/// Refresh the tray menu's quick-search label after the user changes the
 /// global shortcut in Settings.
 pub(crate) fn sync_quick_search_menu_label<R: Runtime>(
     app: &AppHandle<R>,
     shortcut: &str,
     enabled: bool,
 ) {
-    if let Some(holder) = app.try_state::<TrayQuickSearchItem<R>>() {
-        if let Ok(guard) = holder.item.lock() {
-            if let Some(item) = guard.as_ref() {
-                let _ = item.set_text(format_quick_search_menu_label(shortcut, enabled));
-            }
+    let locale = crate::locale::current_locale(app);
+    if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+        if let Ok(item) = handles.quick_search.lock() {
+            let _ = item.set_text(format_quick_search_menu_label(shortcut, enabled, locale));
         }
     }
 }
 
 /// Sync the tray checkable item state for global selection capture.
 pub(crate) fn sync_selection_capture_menu_checked<R: Runtime>(app: &AppHandle<R>, checked: bool) {
-    if let Some(holder) = app.try_state::<TraySelectionCaptureItem<R>>() {
-        if let Ok(guard) = holder.item.lock() {
-            if let Some(item) = guard.as_ref() {
-                let _ = item.set_checked(checked);
-            }
+    if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+        if let Ok(item) = handles.selection_capture.lock() {
+            let _ = item.set_checked(checked);
         }
     }
 }
@@ -220,11 +247,13 @@ pub(crate) fn sync_selection_capture_menu_label<R: Runtime>(
     app: &AppHandle<R>,
     needs_accessibility: bool,
 ) {
-    if let Some(holder) = app.try_state::<TraySelectionCaptureItem<R>>() {
-        if let Ok(guard) = holder.item.lock() {
-            if let Some(item) = guard.as_ref() {
-                let _ = item.set_text(format_selection_capture_menu_label(needs_accessibility));
-            }
+    let locale = crate::locale::current_locale(app);
+    if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+        if let Ok(item) = handles.selection_capture.lock() {
+            let _ = item.set_text(format_selection_capture_menu_label(
+                needs_accessibility,
+                locale,
+            ));
         }
     }
 }
@@ -465,24 +494,51 @@ mod tests {
             parse_tray_menu_action(MENU_QUIT_ID),
             Some(TrayMenuAction::Quit)
         );
-        assert_eq!(format_selection_capture_menu_label(false), "划词添加");
         assert_eq!(
-            format_selection_capture_menu_label(true),
+            format_selection_capture_menu_label(false, Locale::ZhCn),
+            "划词添加"
+        );
+        assert_eq!(
+            format_selection_capture_menu_label(true, Locale::ZhCn),
             "划词添加（需辅助功能权限）"
         );
+        assert_eq!(
+            format_selection_capture_menu_label(false, Locale::En),
+            "Selection Capture"
+        );
+        assert_eq!(
+            format_selection_capture_menu_label(true, Locale::En),
+            "Selection Capture (Accessibility required)"
+        );
         #[cfg(target_os = "macos")]
-        assert_eq!(
-            format_quick_search_menu_label("Alt+Space", true),
-            "快速搜索（Option+Space）"
-        );
+        {
+            assert_eq!(
+                format_quick_search_menu_label("Alt+Space", true, Locale::ZhCn),
+                "快速搜索（Option+Space）"
+            );
+            assert_eq!(
+                format_quick_search_menu_label("Alt+Space", true, Locale::En),
+                "Quick Search (Option+Space)"
+            );
+        }
         #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                format_quick_search_menu_label("Alt+Space", true, Locale::ZhCn),
+                "快速搜索（Alt+Space）"
+            );
+            assert_eq!(
+                format_quick_search_menu_label("Alt+Space", true, Locale::En),
+                "Quick Search (Alt+Space)"
+            );
+        }
         assert_eq!(
-            format_quick_search_menu_label("Alt+Space", true),
-            "快速搜索（Alt+Space）"
+            format_quick_search_menu_label("Alt+Space", false, Locale::ZhCn),
+            "快速搜索"
         );
         assert_eq!(
-            format_quick_search_menu_label("Alt+Space", false),
-            "快速搜索"
+            format_quick_search_menu_label("Alt+Space", false, Locale::En),
+            "Quick Search"
         );
         assert_eq!(parse_tray_menu_action("unknown"), None);
     }

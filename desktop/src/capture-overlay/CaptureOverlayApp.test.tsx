@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
+import { applyLocaleSettingsSnapshot } from "../i18n";
 import { createBridgeStub } from "../test/bridgeStub";
 import { CaptureOverlayApp } from "./CaptureOverlayApp";
 
@@ -55,6 +56,12 @@ describe("CaptureOverlayApp 非激活采集浮窗", () => {
   afterEach(() => {
     listeners.clear();
     unlistenSpies.length = 0;
+    applyLocaleSettingsSnapshot({
+      preference: "zh-CN",
+      resolved: "zh-CN",
+      systemLocale: "zh-CN",
+      aiOutputLanguage: "follow_content",
+    });
   });
 
   it("按 seq 渲染 toast 并忽略重复或过期事件（含隐藏后冷启动重放）", async () => {
@@ -445,5 +452,49 @@ describe("CaptureOverlayApp 非激活采集浮窗", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(bridge.dismissCaptureOverlay).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("selection-pill")).not.toBeInTheDocument();
+  });
+
+  it("按当前语言解析携带 noticeKind 的结构化外部采集通知", async () => {
+    applyLocaleSettingsSnapshot({
+      preference: "en",
+      resolved: "en",
+      systemLocale: "en",
+      aiOutputLanguage: "follow_content",
+    });
+    const bridge = createTauriBridgeStub();
+    render(<CaptureOverlayApp bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(listenMock).toHaveBeenCalledTimes(2);
+    });
+
+    act(() => {
+      emitTauriEvent("capture-overlay:update", {
+        mode: "toast",
+        seq: 1,
+        tone: "success",
+        title: "已添加图片",
+        message: "已收入图片「shot.png」",
+        noticeKind: "image_captured",
+        params: { title: "shot.png" },
+      });
+    });
+    expect(screen.getByText("Image saved")).toBeInTheDocument();
+    expect(
+      screen.getByText('Saved image "shot.png" · Parsing in background'),
+    ).toBeInTheDocument();
+
+    act(() => {
+      emitTauriEvent("capture-overlay:update", {
+        mode: "toast",
+        seq: 2,
+        tone: "error",
+        title: "添加失败",
+        message: "原始中文消息",
+        noticeKind: "unknown_future_kind",
+      });
+    });
+    expect(screen.getByText("添加失败")).toBeInTheDocument();
+    expect(screen.getByText("原始中文消息")).toBeInTheDocument();
   });
 });

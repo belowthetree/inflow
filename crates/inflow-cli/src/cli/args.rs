@@ -20,6 +20,9 @@ pub(super) struct Cli {
     /// Emit a stable JSON envelope instead of human-readable text
     #[arg(long, global = true)]
     pub(super) json: bool,
+    /// Output language: system, zh-CN, or en (default: INFOWORLD_LANG / POSIX / OS)
+    #[arg(long, global = true, value_name = "LOCALE")]
+    pub(super) lang: Option<String>,
     #[command(subcommand)]
     pub(super) command: Command,
 }

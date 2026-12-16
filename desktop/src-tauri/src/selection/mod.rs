@@ -393,10 +393,10 @@ impl SelectionCaptureManager {
             && input.auto_hide_ms.is_none()
             && input.excluded_apps.is_none()
         {
-            return Err(IwError::validation(
-                "settings",
-                "至少需要修改一项划词采集设置。",
-            ));
+            return Err(
+                IwError::validation("settings", "至少需要修改一项划词采集设置。")
+                    .with_detail("reason", "selection_empty_patch"),
+            );
         }
 
         let current_config = {
@@ -419,7 +419,10 @@ impl SelectionCaptureManager {
                 return Err(IwError::validation(
                     "minChars",
                     format!("最小字数应在 {DEFAULT_MIN_CHARS} 到 {MAX_MIN_CHARS} 之间。"),
-                ));
+                )
+                .with_detail("reason", "selection_min_chars_range")
+                .with_detail("min", DEFAULT_MIN_CHARS)
+                .with_detail("max", MAX_MIN_CHARS));
             }
             None => current_config.min_chars,
         };
@@ -429,15 +432,17 @@ impl SelectionCaptureManager {
                 return Err(IwError::validation(
                     "autoHideMs",
                     format!("自动隐藏时间应在 {MIN_AUTO_HIDE_MS} 到 {MAX_AUTO_HIDE_MS} 毫秒之间。"),
-                ));
+                )
+                .with_detail("reason", "selection_auto_hide_range")
+                .with_detail("min", MIN_AUTO_HIDE_MS)
+                .with_detail("max", MAX_AUTO_HIDE_MS));
             }
             None => current_config.auto_hide_ms,
         };
 
         let explicit_hotkey = input.hotkey.is_some();
         let parsed_hotkey = match input.hotkey {
-            Some(raw) => ParsedShortcut::parse(&raw)
-                .map_err(|message| IwError::validation("hotkey", message))?,
+            Some(raw) => ParsedShortcut::parse_iw(&raw, "hotkey")?,
             None => ParsedShortcut::parse(&current_config.hotkey).unwrap_or_else(|_| {
                 ParsedShortcut::parse(DEFAULT_HOTKEY).expect("default selection hotkey valid")
             }),
@@ -464,13 +469,13 @@ impl SelectionCaptureManager {
             let guard = self.hotkey.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(service) = guard.as_ref() {
                 let target = next_config.enabled.then_some(parsed_hotkey);
-                match service.rebind(HotkeySlot::SelectionCapture, target.clone()) {
+                match service.rebind_detailed(HotkeySlot::SelectionCapture, target.clone()) {
                     Ok(()) => (target.is_some(), None),
                     Err(conflict) => {
                         if explicit_hotkey {
-                            return Err(IwError::validation("hotkey", conflict));
+                            return Err(conflict.into_validation_error("hotkey"));
                         }
-                        (false, Some(conflict))
+                        (false, Some(conflict.into_message()))
                     }
                 }
             } else {
@@ -491,7 +496,9 @@ impl SelectionCaptureManager {
         }
 
         if let Some(path) = self.config_path.as_deref() {
-            save_config(path, &next_config).map_err(IwError::internal)?;
+            save_config(path, &next_config).map_err(|message| {
+                IwError::internal(message).with_detail("reason", "selection_save_failed")
+            })?;
         }
 
         let listener_active = self
@@ -575,8 +582,10 @@ impl SelectionCaptureManager {
     }
 
     fn build_excluded_list_with(&self, process_name: &str) -> Result<Vec<String>, IwError> {
-        let normalized = normalize_process_name(process_name)
-            .ok_or_else(|| IwError::validation("processName", "应用名称无效。"))?;
+        let normalized = normalize_process_name(process_name).ok_or_else(|| {
+            IwError::validation("processName", "应用名称无效。")
+                .with_detail("reason", "selection_invalid_process_name")
+        })?;
         let mut next = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.config.excluded_apps.clone()
@@ -589,9 +598,10 @@ impl SelectionCaptureManager {
 
     pub(crate) fn take_pending(&self, token: u64) -> Result<PendingSelection, IwError> {
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .take(token)
-            .ok_or_else(|| IwError::validation("token", "该划词内容已失效，请重新选中。"))
+        guard.take(token).ok_or_else(|| {
+            IwError::validation("token", "该划词内容已失效，请重新选中。")
+                .with_detail("reason", "selection_token_expired")
+        })
     }
 
     pub(crate) fn clear_pending(&self) {

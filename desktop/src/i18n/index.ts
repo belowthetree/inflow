@@ -55,6 +55,39 @@ export {
   selectPluralCategory,
   toLowerForLocale,
 } from "./format";
+export type {
+  DisplayedEmbeddingModel,
+  EmbeddingModelBadge,
+} from "./catalogText";
+export {
+  displayCategory,
+  displayEmbeddingModel,
+  displayProviderDefaultLabel,
+  displaySourceLabel,
+  displayStageDescription,
+  displayStageName,
+  displayStageOptionDescription,
+  displayStageOptionLabel,
+  displayTag,
+  displayWhisperProfileLabel,
+  isNonChineseLocale,
+  normalizeCategoryInput,
+  normalizeTagInput,
+  normalizeTagsInput,
+  recommendedEmbeddingModelId,
+  shouldSuggestAutoAsr,
+  sortEmbeddingModelsForLocale,
+} from "./catalogText";
+export type { BridgeErrorLike, FormatErrorOptions } from "./errorText";
+export {
+  ERROR_CODE_KEYS,
+  ERROR_REASON_SPECS,
+  describeErrorText,
+  errorCodeText,
+  formatBridgeError,
+  formatUpdaterError,
+  formatUpdaterUnsupported,
+} from "./errorText";
 
 export function translateForLocale<K extends MessageKey>(
   locale: Locale,

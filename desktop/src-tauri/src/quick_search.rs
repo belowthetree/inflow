@@ -292,10 +292,10 @@ impl QuickSearchManager {
         input: QuickSearchSettingsInput,
     ) -> Result<QuickSearchSettingsView, IwError> {
         if input.enabled.is_none() && input.shortcut.is_none() && input.hide_on_blur.is_none() {
-            return Err(IwError::validation(
-                "settings",
-                "至少需要修改一项快捷搜索设置。",
-            ));
+            return Err(
+                IwError::validation("settings", "至少需要修改一项快捷搜索设置。")
+                    .with_detail("reason", "quick_search_empty_patch"),
+            );
         }
 
         let current_config = {
@@ -306,8 +306,7 @@ impl QuickSearchManager {
         let next_enabled = input.enabled.unwrap_or(current_config.enabled);
         let next_hide_on_blur = input.hide_on_blur.unwrap_or(current_config.hide_on_blur);
         let parsed_shortcut = match input.shortcut {
-            Some(raw) => ParsedShortcut::parse(&raw)
-                .map_err(|message| IwError::validation("shortcut", message))?,
+            Some(raw) => ParsedShortcut::parse_iw(&raw, "shortcut")?,
             None => ParsedShortcut::parse(&current_config.shortcut).unwrap_or_else(|_| {
                 ParsedShortcut::parse(DEFAULT_SHORTCUT).expect("default shortcut valid")
             }),
@@ -318,14 +317,15 @@ impl QuickSearchManager {
         let rebind_result = {
             let guard = self.hotkey.lock().unwrap_or_else(|e| e.into_inner());
             match guard.as_ref() {
-                Some(service) => service.rebind(HotkeySlot::QuickSearch, target),
-                None => Err("全局快捷键服务未初始化。".to_owned()),
+                Some(service) => service
+                    .rebind_detailed(HotkeySlot::QuickSearch, target)
+                    .map_err(|err| err.into_validation_error("shortcut")),
+                None => Err(IwError::validation("shortcut", "全局快捷键服务未初始化。")
+                    .with_detail("reason", "hotkey_service_unavailable")),
             }
         };
 
-        if let Err(conflict) = rebind_result {
-            return Err(IwError::validation("shortcut", conflict));
-        }
+        rebind_result?;
 
         let next_config = QuickSearchConfig {
             version: current_config.version,
@@ -335,7 +335,9 @@ impl QuickSearchManager {
         };
 
         if let Some(path) = self.config_path.as_deref() {
-            save_config(path, &next_config).map_err(IwError::internal)?;
+            save_config(path, &next_config).map_err(|message| {
+                IwError::internal(message).with_detail("reason", "quick_search_save_failed")
+            })?;
         }
 
         let view = {

@@ -1446,6 +1446,7 @@ fn candidate_entries(core: &IwCore) -> Vec<Value> {
 /// Capture two cited notes, label them with the same category and persist the
 /// two user turns the proposal requires.
 fn prepare_preference_session(dir: &TempDataDir, core: &IwCore) -> (String, String) {
+    core.set_runtime_locale(Locale::ZhCn);
     let (first, second) = capture_two_cited_items(core);
     set_citation_labels(core, &first, "预算", &["财务"]);
     set_citation_labels(core, &second, "预算", &["财务"]);

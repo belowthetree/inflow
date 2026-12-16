@@ -1,8 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_UPDATE_SETTINGS, type UpdateStatus } from "../../bridge/types";
 import type { AppUpdaterController } from "../../hooks/useAppUpdater";
+import { applyLocaleSettingsSnapshot } from "../../i18n";
 import { UpdateSettingsCard } from "./UpdateSettingsCard";
 
 function makeController(
@@ -43,6 +44,14 @@ function makeController(
 }
 
 describe("UpdateSettingsCard", () => {
+  afterEach(() => {
+    applyLocaleSettingsSnapshot({
+      preference: "zh-CN",
+      resolved: "zh-CN",
+      systemLocale: "zh-CN",
+      aiOutputLanguage: "follow_content",
+    });
+  });
   it("展示当前版本与安装形态，并支持切换正式/预发布渠道和镜像前缀", async () => {
     const user = userEvent.setup();
     const updater = makeController();
@@ -149,5 +158,48 @@ describe("UpdateSettingsCard", () => {
     expect(screen.getByTestId("updater-install-kind")).toHaveTextContent(
       "macOS 应用版",
     );
+  });
+
+  it("英文界面优先展示 notesByLocale，并本地化 unsupportedCode 与 errorCode", () => {
+    applyLocaleSettingsSnapshot({
+      preference: "en",
+      resolved: "en",
+      systemLocale: "en",
+      aiOutputLanguage: "follow_content",
+    });
+    const updater = makeController(
+      {},
+      {
+        state: "error",
+        errorMessage: "服务器返回异常 HTTP 状态码：503",
+        errorCode: "http_status",
+        errorStatus: 503,
+        release: {
+          version: "0.2.0",
+          tag: "v0.2.0",
+          channel: "stable",
+          publishedAt: "2026-12-15T08:00:00Z",
+          releaseUrl:
+            "https://github.com/belowthetree/inflow/releases/tag/v0.2.0",
+          notes: "### 中文日志",
+          notesByLocale: { en: "### English notes\n- Localized changelog" },
+          fileName: null,
+          sizeBytes: 0,
+          canInstallInApp: false,
+          unsupportedCode: "readonly_bundle",
+          unsupportedReason: "当前应用正在从磁盘映像（DMG）运行",
+        },
+      },
+    );
+
+    render(<UpdateSettingsCard updater={updater} />);
+
+    expect(screen.getByTestId("updater-release-notes")).toHaveTextContent(
+      "Localized changelog",
+    );
+    expect(screen.getByTestId("updater-unsupported-reason")).toHaveTextContent(
+      "Drag inflow.app into Applications",
+    );
+    expect(screen.getByTestId("updater-error")).toHaveTextContent("HTTP 503");
   });
 });

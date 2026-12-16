@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { applyLocaleSettingsSnapshot } from "../../i18n";
 import { setPlatformOverrideForTest } from "../../lib/platform";
 import { EmbeddingSettingsSection } from "./EmbeddingSettingsSection";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
@@ -425,5 +426,42 @@ describe("EmbeddingSettingsSection", () => {
     } finally {
       setPlatformOverrideForTest(null);
     }
+  });
+
+  it("英文界面将 bge-m3 排首位并标注 Recommended，中文界面推荐 bge-small-zh-v1.5", () => {
+    const { rerender } = render(
+      <EmbeddingSettingsSection
+        active
+        controller={controller()}
+        mock={false}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const zhArticles = screen.getAllByRole("article");
+    expect(zhArticles[0]).toHaveAccessibleName("BGE Small 中文");
+    expect(within(zhArticles[0]!).getByText("推荐")).toBeInTheDocument();
+
+    applyLocaleSettingsSnapshot({
+      preference: "en",
+      resolved: "en",
+      systemLocale: "en",
+      aiOutputLanguage: "follow_content",
+    });
+    rerender(
+      <EmbeddingSettingsSection
+        active
+        controller={controller()}
+        mock={false}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const enArticles = screen.getAllByRole("article");
+    expect(enArticles[0]).toHaveAccessibleName("BGE-M3 Multilingual");
+    expect(within(enArticles[0]!).getByText("Recommended")).toBeInTheDocument();
+    expect(
+      within(enArticles[2]!).getByText("Lightweight English"),
+    ).toBeInTheDocument();
   });
 });

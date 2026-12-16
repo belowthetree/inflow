@@ -87,6 +87,21 @@ pub(crate) fn detect_system_locale() -> Locale {
     resolve_system_locale_from(env_override.as_deref(), &os_languages)
 }
 
+/// Resolve the locale used for startup diagnostics before `LocaleManager` loads `locale.json`.
+#[must_use]
+pub(crate) fn resolve_startup_locale() -> Locale {
+    detect_system_locale()
+}
+
+/// Read the active resolved locale from managed [`LocaleManager`], falling back
+/// to system locale detection before `LocaleManager` is registered.
+#[must_use]
+pub(crate) fn current_locale<R: Runtime>(app: &AppHandle<R>) -> Locale {
+    app.try_state::<LocaleManager>()
+        .map(|manager| manager.resolved())
+        .unwrap_or_else(detect_system_locale)
+}
+
 /// Load `<app_config_dir>/locale.json`; missing, corrupt, or version-mismatched
 /// files fall back to [`LocaleConfig::default`] without writing to disk.
 #[must_use]
@@ -215,6 +230,176 @@ pub(crate) fn apply_window_titles<R: Runtime>(app: &AppHandle<R>, locale: Locale
             }
         }
     }
+}
+
+/// Refresh all live native shell surfaces (window titles, tray, and macOS menu bar)
+/// on the UI thread after an interface locale change.
+pub(crate) fn apply_shell_locale<R: Runtime>(app: &AppHandle<R>, locale: Locale) {
+    apply_window_titles(app, locale);
+    let (shortcut, hotkey_enabled) = app
+        .try_state::<crate::quick_search::QuickSearchManager>()
+        .map(|manager| {
+            let view = manager.settings_view();
+            (view.shortcut, view.enabled)
+        })
+        .unwrap_or_else(|| (String::new(), false));
+    let needs_accessibility = app
+        .try_state::<crate::selection::SelectionCaptureManager>()
+        .is_some_and(|manager| {
+            let view = manager.settings_view();
+            view.enabled && view.accessibility_required && !view.accessibility_granted
+        });
+    crate::tray::sync_tray_locale(app, locale, &shortcut, hotkey_enabled, needs_accessibility);
+    #[cfg(target_os = "macos")]
+    let _ = crate::apply_macos_app_menu(app, locale);
+}
+
+#[must_use]
+pub(crate) const fn tray_tooltip(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "信息流",
+        Locale::En => "inflow",
+    }
+}
+
+#[must_use]
+pub(crate) const fn tray_show_main(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "打开主窗口",
+        Locale::En => "Open main window",
+    }
+}
+
+#[must_use]
+pub(crate) const fn tray_quit(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "退出信息流",
+        Locale::En => "Quit inflow",
+    }
+}
+
+#[must_use]
+pub(crate) fn tray_quick_search(shortcut_display: Option<&str>, locale: Locale) -> String {
+    match (shortcut_display, locale) {
+        (Some(shortcut), Locale::ZhCn) => format!("快速搜索（{shortcut}）"),
+        (None, Locale::ZhCn) => "快速搜索".to_owned(),
+        (Some(shortcut), Locale::En) => format!("Quick Search ({shortcut})"),
+        (None, Locale::En) => "Quick Search".to_owned(),
+    }
+}
+
+#[must_use]
+pub(crate) const fn tray_selection_capture(
+    needs_accessibility: bool,
+    locale: Locale,
+) -> &'static str {
+    match (needs_accessibility, locale) {
+        (true, Locale::ZhCn) => "划词添加（需辅助功能权限）",
+        (false, Locale::ZhCn) => "划词添加",
+        (true, Locale::En) => "Selection Capture (Accessibility required)",
+        (false, Locale::En) => "Selection Capture",
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[must_use]
+pub(crate) const fn macos_menu_app(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "信息流",
+        Locale::En => "inflow",
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[must_use]
+pub(crate) const fn macos_menu_edit(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "编辑",
+        Locale::En => "Edit",
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[must_use]
+pub(crate) const fn macos_menu_window(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "窗口",
+        Locale::En => "Window",
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[must_use]
+pub(crate) const fn macos_menu_quit(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "退出信息流",
+        Locale::En => "Quit inflow",
+    }
+}
+
+#[must_use]
+pub(crate) const fn startup_already_running_message(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "提示：已有另一个信息流实例正在运行（可能最小化在右下角系统托盘）。\n请从系统托盘打开主窗口，或右键托盘图标选择「退出信息流」后再重新启动。",
+        Locale::En => "Notice: Another inflow instance is already running (it may be minimized to the system tray).\nOpen the main window from the system tray, or right-click the tray icon and choose \"Quit inflow\" before starting again.",
+    }
+}
+
+#[must_use]
+pub(crate) const fn startup_failed_prefix(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "启动信息流桌面端失败：",
+        Locale::En => "Failed to start inflow desktop: ",
+    }
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[must_use]
+pub(crate) const fn picker_files_title(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "选择要收入信息流的文件",
+        Locale::En => "Select files to save to inflow",
+    }
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[must_use]
+pub(crate) const fn picker_folder_title(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "选择要收入信息流的文件夹",
+        Locale::En => "Select a folder to save to inflow",
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[must_use]
+pub(crate) const fn picker_files_filter_supported(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "支持的资料",
+        Locale::En => "Supported files",
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[must_use]
+pub(crate) const fn picker_files_filter_all(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "所有文件",
+        Locale::En => "All files",
+    }
+}
+
+/// Build the double-NUL-terminated UTF-16 `OPENFILENAMEW.lpstrFilter` buffer.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[must_use]
+pub(crate) fn win_files_filter_utf16(locale: Locale) -> Vec<u16> {
+    format!(
+        "{}\0*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.json;*.html;*.htm\0{}\0*.*\0\0",
+        picker_files_filter_supported(locale),
+        picker_files_filter_all(locale),
+    )
+    .encode_utf16()
+    .collect()
 }
 
 #[derive(Debug)]
@@ -505,5 +690,37 @@ mod tests {
         assert_eq!(window_title("main", Locale::En), Some("inflow"));
         assert_eq!(window_title("main", Locale::ZhCn), Some("信息流"));
         assert_eq!(window_title("unknown", Locale::En), None);
+    }
+
+    #[test]
+    fn shell_strings_and_win_filter_are_localized_and_double_null_terminated() {
+        for locale in Locale::ALL.iter().copied() {
+            let filter = win_files_filter_utf16(locale);
+            assert!(filter.len() >= 4);
+            assert_eq!(&filter[filter.len() - 2..], &[0, 0]);
+            let decoded = String::from_utf16(&filter[..filter.len() - 2]).unwrap();
+            let segments: Vec<&str> = decoded.split('\0').collect();
+            assert_eq!(segments.len(), 4);
+            assert_eq!(segments[0], picker_files_filter_supported(locale));
+            assert_eq!(segments[2], picker_files_filter_all(locale));
+            assert_eq!(segments[3], "*.*");
+        }
+        assert_eq!(tray_tooltip(Locale::En), "inflow");
+        assert_eq!(tray_show_main(Locale::En), "Open main window");
+        assert_eq!(tray_quit(Locale::En), "Quit inflow");
+        assert_eq!(macos_menu_app(Locale::En), "inflow");
+        assert_eq!(macos_menu_edit(Locale::En), "Edit");
+        assert_eq!(macos_menu_window(Locale::En), "Window");
+        assert_eq!(macos_menu_quit(Locale::En), "Quit inflow");
+        assert!(startup_already_running_message(Locale::En).contains("Quit inflow"));
+        assert!(startup_failed_prefix(Locale::En).contains("inflow"));
+        assert_eq!(
+            picker_files_title(Locale::En),
+            "Select files to save to inflow"
+        );
+        assert_eq!(
+            picker_folder_title(Locale::En),
+            "Select a folder to save to inflow"
+        );
     }
 }

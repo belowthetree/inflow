@@ -15,7 +15,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/main.rs` | 入口；先处理 MCP stdio（独占 stdout），再跑普通 CLI |
-| `src/cli/**` | `args`（clap 命令树与参数，含隐藏 `NativeHost`）、`dispatch`（入口/退出码/错误上报）、`native_host`（WebExtensions `u32 LE` + UTF-8 JSON 原生宿主、分片重组、`Ping` 先行探活与 `StartupLock` 协调的在线 `IFW1`/离线 `IwCore::open` 投递、65s 图像直链超时与不重复落库保护）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
+| `src/cli/**` | `args`（clap 命令树与参数，含全局 `--lang` 与隐藏 `NativeHost`）、`messages`（零依赖双语文案、`--lang` > `INFOWORLD_LANG` > `LC_ALL`/`LC_MESSAGES`/`LANG` > OS > `en` 解析与中文 `clap` 帮助树覆盖）、`dispatch`（入口/退出码/错误上报，打开 `IwCore` 后写入 `runtime_locale`）、`native_host`（WebExtensions `u32 LE` + UTF-8 JSON 原生宿主、分片重组、`Ping` 先行探活与 `StartupLock` 协调的在线 `IFW1`/离线 `IwCore::open` 投递、65s 图像直链超时与不重复落库保护）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
 | `src/contracts.rs` | 稳定 JSON 信封（`ok/data`、`ok/error`）与退出码映射 |
 | `src/mcp/**` | `policy`（scope/权限/预算，含 5,500 字检索上限）、`inputs`（工具入参 DTO）、`tools`（19 个工具实现与 `McpImageOutcome`）、`wire`（分页正文/JSON 形状）、`budget`（输出裁剪）、`tests` |
 | `src/mcp_server.rs` | 官方 `rmcp` stdio server、19 个工具注册（含 `info_view_image` 图片内容块）与结构化拒绝 |
@@ -29,10 +29,10 @@
 - 18 个顶层命令 / 38 个叶子：`add`、`add-text`、`add-url`、`search`、`ask`、`show`、`list`、`jobs`、`retry`、`cancel`、`process`、`index {status,rebuild,vectors,pending}`、`rag {status,settings,configure}`、`agent {ask,audit}`、`memory {status,overview,composition,completeness,demands,find,read,settings,update-settings,audit,clear-behavior}`、`entities {search}`、`models {status,list,download,import,use}`、`mcp serve`。
 - `memory clear-behavior [--confirm <TOKEN>]`（T5.1）：不带 `--confirm` 只向 core 申请一次性 token（`operation=memory_clear_behavior_history`，`memory_scope` 目标），打印 token、过期时间与“带 `--confirm <token>` 重新执行”提示；带 token 调用 `memory_clear_behavior_history` 并打印 `events / derived_demands / kept_entries`。空 token 为 `validation_error`（退出码 4），无效/过期/已用 token 为 `memory_confirmation_required`（退出码 5）且不删数据；`--json` 走既有信封，不新增 MCP 工具。
 - `rag configure --embedding-provider` 新增 `builtin_onnx`（应用内 ONNX）：要求模型已下载到 `<data>/models/embeddings/<id>`，维度由目录固定；CLI 目前不提供内置模型下载/删除命令，这些操作在桌面设置页完成。`--embedding-device auto|cpu` 设置内置 ONNX 的推理设备（缺省 auto），非法值由 clap 以用法错误拒绝；该命令经 `update_rag_settings` 同步 ensure/重建向量代际。
-- 全局选项：`--data-dir <DIR>`、`--json`。
+- 全局选项：`--data-dir <DIR>`、`--json`、`--lang <LOCALE>`（`system` / `zh-CN` / `en`；非法值返回 `usage_error` 退出码 `2`；优先级：`--lang` > `INFOWORLD_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG` > `preferred_ui_languages()` > `en`）。
 - 成功 `--json`：stdout `{"ok":true,"data":...}`；失败：stderr `{"ok":false,"error":{"code","message","details","operation?"}}`。
 - 退出码：`0` 成功、`1` 执行失败、`2` 用法错误、`3` 未找到、`4` 输入/校验、`5` 权限/策略拒绝（映射见 `contracts::exit_code_for`）。
-- `add`/`add-text`/`add-url` 在任务仍 pending 时提示“运行 `inflow process` 或启动桌面处理”；`process` 显式跑一次前台 Worker pass；不自动启动常驻 worker。
+- `add`/`add-text`/`add-url` 在任务仍 pending 时按当前语言输出 `pending_job_hint_for`（均保留 `` `inflow process` `` 字面量）；`process` 显式跑一次前台 Worker pass；不自动启动常驻 worker。
 - `add-url` 只保存 URL 元数据，不联网抓取。
 - `entities search --query <Q> --kind <category|tag|narrative> [--limit N]`：把查询嵌入后与流水线写下的分类 / 标签 / 叙事实体向量比对；`--kind` 大小写不敏感、非法值由 core 返回 `validation_error`（退出码 4），`--limit` 1–20、默认 10。人类可读每行 `score  kind  key  title (item_count)`，空结果打印 `No entities.`；`--json` 走既有信封。
 
@@ -102,6 +102,8 @@ node scripts/cloud-live-check.mjs `
 **2026-12-09 实机结果**：真实 `opencode_go / deepseek-v4.1-flash`，源库档位 `max` 保持不变，隔离库使用 `high`。CLI 处理 6 个任务、文件夹概览写回 80 字、LLM 问答 `answered` 且 1 条引用；MCP 13 个授权工具、文件夹五工序全部 succeeded（含 `submit_folder_analysis`）、MCP 笔记分类/叙事 succeeded、混合搜索 2 条、实体检索 3 条，LLM 问答 `answered` 且 2 条引用，stdio 正常退出且 stderr 为空。合并报告：`target/cloud-live-green-20261209-104959/acceptance-final.json`（`ok=true`，`verification.resumed=true`，MCP 详情已重新读取）。对照中 `max` 档位的叙事文本 JSON 多次耗尽自动与两次显式重试，属于保留的模型稳定性限制。
 
 ## 变更记录
+
+- 2026-12-16（多语言支持 Phase 4 — CLI `--lang`、环境变量优先级与双语帮助/输出）：`cli/args.rs` 新增全局 `--lang <LOCALE>`；新增零依赖 `cli/messages.rs` 实现参数预扫（遇 `--` 停止）、`--lang` > `INFOWORLD_LANG` > `LC_ALL`/`LC_MESSAGES`/`LANG`（忽略 `C`/`POSIX`/`system` 并剥离 `.UTF-8`/`@modifier`）> `preferred_ui_languages()` > `en` 解析（非法 `--lang` 返回退出码 `2` 并列出 `system, zh-CN, en`）及 `localize_command`（`zh-CN` 覆盖根命令、全局参数与全部子命令 `about`）；`cli/dispatch.rs` 在解析前本地化 `clap::Command`，打开 `IwCore` 后调用 `core.set_runtime_locale(locale)`，人类可读错误前缀本地化；`contracts.rs` 新增 `pending_job_hint_for`（保留 `pending_job_hint` 默认中文与双语 `` `inflow process` `` 字面量）；`present.rs` 及 `capture`/`jobs`/`retrieval`/`entities`/`agent`/`index_rag`/`models`/`memory` 支持双语人类可读输出，`--json` 信封键、退出码（`0–5`）、枚举值、RFC 3339 时间戳与 MCP 协议（保持英文）严格不变；`tests/cli.rs` 进程内辅助在未显式指定 `--lang` 时前置 `--lang en`（子进程用例注入 `INFOWORLD_LANG=en`）并新增 `cli_locale_flag_env_help_and_invalid_value`。涉及 `crates/inflow-cli/{src/{contracts.rs,cli/**},tests/cli.rs}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-cli --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-cli --locked` **4 suites / 81 passed / 0 failed**（lib 41 + main 0 + `cli.rs` 26 + `mcp_stdio.rs` 14；注：因同批 `inflow-core` `webpage.rs` 先行失败中止，未单独执行 `inflow-cli` doc-tests）。
 
 - 2026-12-16（`quick_capture_review.md` 审查修复）：`cli/native_host.rs` 改为 `Ping` 先行探活并提高 `capture_image_url` 超时至 `65s`；在 `Ping` 已确认在线或遇到 `TransportError`/`desktop_ipc_error` 后绝不静默回退离线写入，离线打开 `IwCore` 前持有 `StartupLock`（5s）并二次 `Ping` 复核，新增 `post_write_timeout_surfaces_ipc_error_without_offline_duplicate_write` 回归测试。涉及 `crates/inflow-cli/src/cli/native_host.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-cli` **4 suites / 78 passed / 0 failed**。
 

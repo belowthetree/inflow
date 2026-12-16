@@ -9,7 +9,7 @@
 //! * failure: `{"ok": false, "error": {"code", "message", "details",
 //!   "operation"?}}` on stderr.
 
-use inflow_core::{ErrorCode, IwError};
+use inflow_core::{ErrorCode, IwError, Locale};
 use serde_json::{json, Map, Value};
 
 /// Successful `--json` envelope.
@@ -124,10 +124,22 @@ pub fn exit_code_for(error: &IwError) -> ExitCode {
     }
 }
 
-/// Whether an add-like command must tell the user to run an explicit worker.
+/// Whether an add-like command must tell the user to run an explicit worker (default Chinese).
 #[must_use]
 pub fn pending_job_hint(has_pending_job: bool) -> Option<&'static str> {
-    has_pending_job.then_some("任务已保存，运行 `inflow process` 或启动桌面处理。")
+    pending_job_hint_for(has_pending_job, Locale::ZhCn)
+}
+
+/// Localized variant of [`pending_job_hint`].
+#[must_use]
+pub const fn pending_job_hint_for(has_pending_job: bool, locale: Locale) -> Option<&'static str> {
+    if !has_pending_job {
+        return None;
+    }
+    Some(match locale {
+        Locale::ZhCn => "任务已保存，运行 `inflow process` 或启动桌面处理。",
+        Locale::En => "Task saved. Run `inflow process` or launch the desktop app to process.",
+    })
 }
 
 #[cfg(test)]

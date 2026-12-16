@@ -4,7 +4,11 @@ import {
   formatUpdaterBytes,
   type AppUpdaterController,
 } from "../../hooks/useAppUpdater";
-import { useI18n } from "../../i18n";
+import {
+  formatUpdaterError,
+  formatUpdaterUnsupported,
+  useI18n,
+} from "../../i18n";
 import type { Locale, NoParamMessageKey } from "../../i18n";
 import { isMacOS } from "../../lib/platform";
 
@@ -127,6 +131,26 @@ export function UpdateSettingsCard({
     setConfirmAgentRestart(false);
     void updater.installAndRestart();
   };
+
+  const releaseNotes =
+    release?.notesByLocale?.[locale]?.trim() || release?.notes || "";
+  const unsupportedText = release
+    ? formatUpdaterUnsupported(
+        release.unsupportedCode,
+        release.unsupportedReason,
+        locale,
+      )
+    : null;
+  const displayError =
+    updater.error ??
+    (status?.state === "error"
+      ? formatUpdaterError(
+          status.errorCode,
+          status.errorStatus,
+          status.errorMessage,
+          locale,
+        )
+      : null);
 
   return (
     <div className="updater-card" data-testid="updater-settings-card">
@@ -267,12 +291,12 @@ export function UpdateSettingsCard({
           </div>
 
           <pre className="updater-notes" data-testid="updater-release-notes">
-            {release.notes}
+            {releaseNotes}
           </pre>
 
-          {release.unsupportedReason ? (
+          {unsupportedText ? (
             <p className="updater-notice-warn" data-testid="updater-unsupported-reason">
-              {release.unsupportedReason}
+              {unsupportedText}
             </p>
           ) : null}
 
@@ -321,9 +345,9 @@ export function UpdateSettingsCard({
         </div>
       ) : null}
 
-      {updater.error ? (
+      {displayError ? (
         <p className="field-error" role="alert" data-testid="updater-error">
-          {updater.error}
+          {displayError}
         </p>
       ) : null}
 

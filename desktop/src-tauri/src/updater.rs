@@ -1,6 +1,7 @@
 //! Desktop shell updater manager: preferences (`updater.json`), install-kind detection,
 //! dual-channel GitHub update checks, resumable verified downloads, and restart apply handoff.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,9 +154,13 @@ pub struct UpdateReleaseInfo {
     pub published_at: String,
     pub release_url: String,
     pub notes: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes_by_locale: BTreeMap<String, String>,
     pub file_name: Option<String>,
     pub size_bytes: u64,
     pub can_install_in_app: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported_code: Option<String>,
     pub unsupported_reason: Option<String>,
 }
 
@@ -172,6 +177,10 @@ pub struct UpdateStatusView {
     pub release: Option<UpdateReleaseInfo>,
     pub last_checked_at: Option<String>,
     pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_status: Option<u16>,
 }
 
 struct RuntimeState {
@@ -184,7 +193,23 @@ struct RuntimeState {
     release: Option<UpdateReleaseInfo>,
     staged_payload: Option<PathBuf>,
     error_message: Option<String>,
+    error_code: Option<String>,
+    error_status: Option<u16>,
     active_download_gen: u64,
+}
+
+impl RuntimeState {
+    fn clear_error(&mut self) {
+        self.error_message = None;
+        self.error_code = None;
+        self.error_status = None;
+    }
+
+    fn set_error(&mut self, err: &UpdaterError) {
+        self.error_message = Some(err.to_string());
+        self.error_code = Some(err.error_code().to_owned());
+        self.error_status = err.http_status();
+    }
 }
 
 /// Shared updater coordinator managed in Tauri app state.
@@ -243,6 +268,8 @@ impl UpdateManager {
                 release: None,
                 staged_payload: None,
                 error_message: None,
+                error_code: None,
+                error_status: None,
                 active_download_gen: 0,
             })),
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -274,6 +301,8 @@ impl UpdateManager {
             release: guard.release.clone(),
             last_checked_at: guard.config.last_checked_at.clone(),
             error_message: guard.error_message.clone(),
+            error_code: guard.error_code.clone(),
+            error_status: guard.error_status,
         }
     }
 
@@ -287,8 +316,10 @@ impl UpdateManager {
                 if trimmed.is_empty() {
                     Some(None)
                 } else {
-                    let normalized = validate_mirror_prefix(trimmed)
-                        .map_err(|e| IwError::validation("mirrorPrefix", e.to_string()))?;
+                    let normalized = validate_mirror_prefix(trimmed).map_err(|e| {
+                        IwError::validation("mirrorPrefix", e.to_string())
+                            .with_detail("reason", e.error_code())
+                    })?;
                     Some(Some(normalized))
                 }
             }
@@ -334,11 +365,12 @@ impl UpdateManager {
             guard.staged_payload = None;
             guard.downloaded_bytes = 0;
             guard.total_bytes = 0;
-            guard.error_message = None;
+            guard.clear_error();
             guard.config.prerelease_etag = None;
         }
 
-        save_config(&self.config_path, &guard.config).map_err(IwError::internal)?;
+        save_config(&self.config_path, &guard.config)
+            .map_err(|msg| IwError::internal(msg).with_detail("reason", "updater_save_failed"))?;
         Ok(UpdateSettingsView::from(&guard.config))
     }
 
@@ -369,7 +401,7 @@ impl UpdateManager {
                 ));
             }
             guard.state = UpdateState::Checking;
-            guard.error_message = None;
+            guard.clear_error();
             (
                 guard.config.channel,
                 guard.config.mirror_prefix.clone(),
@@ -411,7 +443,7 @@ impl UpdateManager {
                 guard.downloaded_bytes = 0;
                 guard.total_bytes = guard.selected_asset.as_ref().map(|a| a.size).unwrap_or(0);
                 guard.state = UpdateState::Available;
-                guard.error_message = None;
+                guard.clear_error();
             }
             Ok(CheckOutcome::UpToDate { etag, .. }) => {
                 if let Some(tag) = etag {
@@ -427,7 +459,7 @@ impl UpdateManager {
                 guard.downloaded_bytes = 0;
                 guard.total_bytes = 0;
                 guard.state = UpdateState::UpToDate;
-                guard.error_message = None;
+                guard.clear_error();
             }
             Ok(CheckOutcome::NotModified { etag }) => {
                 if let Some(tag) = etag {
@@ -440,11 +472,11 @@ impl UpdateManager {
                 } else {
                     UpdateState::UpToDate
                 };
-                guard.error_message = None;
+                guard.clear_error();
             }
             Err(err) => {
                 guard.state = UpdateState::Error;
-                guard.error_message = Some(err.to_string());
+                guard.set_error(&err);
             }
         }
 
@@ -476,20 +508,27 @@ impl UpdateManager {
                 ));
             }
             let Some(release) = guard.release.as_ref() else {
-                return Err(IwError::unsupported_operation("当前没有可下载的新版本。"));
+                return Err(IwError::unsupported_operation("当前没有可下载的新版本。")
+                    .with_detail("reason", "no_update_available"));
             };
             if !release.can_install_in_app {
+                let reason_code = release
+                    .unsupported_code
+                    .as_deref()
+                    .unwrap_or("unsupported_install_kind");
                 return Err(IwError::unsupported_operation(
                     release
                         .unsupported_reason
                         .clone()
                         .unwrap_or_else(|| "当前安装形态不支持应用内下载安装。".to_owned()),
-                ));
+                )
+                .with_detail("reason", reason_code));
             }
             let Some(asset) = guard.selected_asset.clone() else {
-                return Err(IwError::unsupported_operation(
-                    "当前安装形态缺少匹配安装包。",
-                ));
+                return Err(
+                    IwError::unsupported_operation("当前安装形态缺少匹配安装包。")
+                        .with_detail("reason", "platform_asset_missing"),
+                );
             };
             let version = release.version.clone();
             let mirror = guard.config.mirror_prefix.clone();
@@ -500,7 +539,7 @@ impl UpdateManager {
             guard.downloaded_bytes = 0;
             guard.total_bytes = asset.size;
             guard.staged_payload = None;
-            guard.error_message = None;
+            guard.clear_error();
 
             (asset, version, mirror, guard.active_download_gen)
         };
@@ -568,11 +607,11 @@ impl UpdateManager {
                                 Ok(payload) => {
                                     guard.staged_payload = Some(payload);
                                     guard.state = UpdateState::ReadyToInstall;
-                                    guard.error_message = None;
+                                    guard.clear_error();
                                 }
                                 Err(e) => {
                                     guard.state = UpdateState::Error;
-                                    guard.error_message = Some(e.to_string());
+                                    guard.set_error(&e);
                                 }
                             }
                         }
@@ -585,7 +624,7 @@ impl UpdateManager {
                                 } else {
                                     UpdateState::Idle
                                 };
-                                guard.error_message = None;
+                                guard.clear_error();
                             }
                         }
                     }
@@ -593,13 +632,16 @@ impl UpdateManager {
                         if let Ok(mut guard) = state_arc.lock() {
                             if guard.active_download_gen == download_gen {
                                 guard.state = UpdateState::Error;
-                                guard.error_message = Some(err.to_string());
+                                guard.set_error(&err);
                             }
                         }
                     }
                 }
             })
-            .map_err(|e| IwError::internal(format!("无法启动下载线程：{e}")))?;
+            .map_err(|e| {
+                IwError::internal(format!("无法启动下载线程：{e}"))
+                    .with_detail("reason", "updater_download_spawn_failed")
+            })?;
 
         Ok(self.status_view())
     }
@@ -613,7 +655,7 @@ impl UpdateManager {
             } else {
                 UpdateState::Idle
             };
-            guard.error_message = None;
+            guard.clear_error();
         }
         Ok(Self::project_status(
             &self.current_version,
@@ -627,26 +669,31 @@ impl UpdateManager {
         app: &AppHandle<R>,
     ) -> Result<(), IwError> {
         if self.install_kind == InstallKind::Dev {
-            return Err(IwError::unsupported_operation(
-                "开发调试模式不支持应用内重启更新。",
-            ));
+            return Err(
+                IwError::unsupported_operation("开发调试模式不支持应用内重启更新。")
+                    .with_detail("reason", "dev_mode_unsupported"),
+            );
         }
 
-        let exe_path = std::env::current_exe()
-            .map_err(|e| IwError::internal(format!("无法获取当前程序路径：{e}")))?;
+        let exe_path = std::env::current_exe().map_err(|e| {
+            IwError::internal(format!("无法获取当前程序路径：{e}"))
+                .with_detail("reason", "exe_path_unavailable")
+        })?;
 
         let (app_dir, relaunch_exe, script_name) = if self.install_kind == InstallKind::MacosApp {
-            if let Some(reason) = macos_app_update_block_reason(&exe_path) {
-                return Err(IwError::unsupported_operation(reason));
+            if let Some((code, reason)) = macos_app_update_block(&exe_path) {
+                return Err(IwError::unsupported_operation(reason).with_detail("reason", code));
             }
-            let bundle = detect_macos_app_bundle(&exe_path)
-                .ok_or_else(|| IwError::internal("无法定位当前运行的 .app 应用包目录。"))?;
+            let bundle = detect_macos_app_bundle(&exe_path).ok_or_else(|| {
+                IwError::internal("无法定位当前运行的 .app 应用包目录。")
+                    .with_detail("reason", "exe_path_unavailable")
+            })?;
             (bundle.clone(), bundle, "apply-update.sh")
         } else {
-            let dir = exe_path
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| IwError::internal("无法解析应用安装目录。"))?;
+            let dir = exe_path.parent().map(Path::to_path_buf).ok_or_else(|| {
+                IwError::internal("无法解析应用安装目录。")
+                    .with_detail("reason", "exe_path_unavailable")
+            })?;
             (dir, exe_path, "apply-update.ps1")
         };
 
@@ -655,10 +702,12 @@ impl UpdateManager {
             if guard.state != UpdateState::ReadyToInstall {
                 return Err(IwError::unsupported_operation(
                     "更新包尚未下载校验就绪，请先下载更新。",
-                ));
+                )
+                .with_detail("reason", "update_not_ready"));
             }
             let Some(payload) = guard.staged_payload.clone() else {
-                return Err(IwError::internal("未找到已就绪的更新安装路径。"));
+                return Err(IwError::internal("未找到已就绪的更新安装路径。")
+                    .with_detail("reason", "update_not_ready"));
             };
             guard.state = UpdateState::Installing;
             payload
@@ -677,9 +726,9 @@ impl UpdateManager {
         if let Err(err) = spawn_apply_update(&req) {
             if let Ok(mut guard) = self.state.lock() {
                 guard.state = UpdateState::Error;
-                guard.error_message = Some(err.to_string());
+                guard.set_error(&err);
             }
-            return Err(IwError::internal(err.to_string()));
+            return Err(IwError::internal(err.to_string()).with_detail("reason", err.error_code()));
         }
 
         if let Some(exit_state) = app.try_state::<crate::tray::ExitState>() {
@@ -695,7 +744,8 @@ impl UpdateManager {
         if !trimmed.starts_with(&expected_prefix) {
             return Err(IwError::security_violation(
                 "仅支持在系统浏览器中打开当前仓库的 GitHub Release 页面。",
-            ));
+            )
+            .with_detail("reason", "update_release_url_untrusted"));
         }
         crate::commands::folder::open_external_url(trimmed)
     }
@@ -711,27 +761,30 @@ fn build_release_info(
         .asset_for_install_kind(platform, install_kind)
         .cloned();
 
-    let (can_install_in_app, unsupported_reason) = match install_kind {
+    let (can_install_in_app, unsupported_code, unsupported_reason) = match install_kind {
         InstallKind::Dev => (
             false,
+            Some("dev_mode_unsupported".to_owned()),
             Some("当前处于本地开发调试模式，仅检查版本，请前往 GitHub 下载或拉取代码更新。".to_owned()),
         ),
         InstallKind::Msi if asset.is_none() => (
             false,
+            Some("msi_prerelease_unsupported".to_owned()),
             Some("预发布版本暂仅提供 NSIS 安装包与便携版，当前 MSI 安装版可前往 GitHub 查看或等待正式版。".to_owned()),
         ),
         _ if asset.is_none() => (
             false,
+            Some("platform_asset_missing".to_owned()),
             Some("该版本尚未包含适配当前安装形态的安装包，请前往 GitHub 手动下载。".to_owned()),
         ),
         InstallKind::MacosApp => {
-            if let Some(reason) = exe_path.and_then(macos_app_update_block_reason) {
-                (false, Some(reason))
+            if let Some((code, reason)) = exe_path.and_then(macos_app_update_block) {
+                (false, Some(code.to_owned()), Some(reason))
             } else {
-                (true, None)
+                (true, None, None)
             }
         }
-        _ => (true, None),
+        _ => (true, None, None),
     };
 
     let release_info = UpdateReleaseInfo {
@@ -741,9 +794,11 @@ fn build_release_info(
         published_at: manifest.published_at.clone(),
         release_url: manifest.release_url.clone(),
         notes: manifest.notes.clone(),
+        notes_by_locale: manifest.notes_by_locale.clone(),
         file_name: asset.as_ref().map(|a| a.file_name.clone()),
         size_bytes: asset.as_ref().map(|a| a.size).unwrap_or(0),
         can_install_in_app,
+        unsupported_code,
         unsupported_reason,
     };
 
@@ -769,18 +824,19 @@ pub(crate) fn detect_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Return a localized refusal reason if running inside a read-only DMG mount or App Translocation sandbox.
-pub(crate) fn macos_app_update_block_reason(exe: &Path) -> Option<String> {
+fn macos_app_update_block(exe: &Path) -> Option<(&'static str, String)> {
     let normalized = exe.to_string_lossy().replace('\\', "/");
     if normalized.starts_with("/Volumes/") {
-        return Some(
+        return Some((
+            "readonly_bundle",
             "当前应用正在从磁盘映像（DMG）运行，请先将 inflow.app 拖入「应用程序」文件夹后再应用更新，或前往 GitHub 手动下载。".to_owned(),
-        );
+        ));
     }
     if normalized.contains("/AppTranslocation/") {
-        return Some(
+        return Some((
+            "macos_app_translocated",
             "当前应用处于 macOS 安全隔离随机路径（App Translocation），请将 inflow.app 移动至「应用程序」文件夹后重新打开，或前往 GitHub 手动下载。".to_owned(),
-        );
+        ));
     }
     None
 }
@@ -1016,6 +1072,7 @@ mod tests {
             published_at: "2026-12-15T00:00:00Z".to_owned(),
             release_url: "https://github.com/belowthetree/inflow/releases/tag/v0.2.0".to_owned(),
             notes: "macOS update".to_owned(),
+            notes_by_locale: BTreeMap::from([("en".to_owned(), "English notes".to_owned())]),
             platforms,
         };
 
@@ -1028,7 +1085,12 @@ mod tests {
         );
         assert!(ok_asset.is_some());
         assert!(ok_info.can_install_in_app);
+        assert!(ok_info.unsupported_code.is_none());
         assert!(ok_info.unsupported_reason.is_none());
+        assert_eq!(
+            ok_info.notes_by_locale.get("en").map(String::as_str),
+            Some("English notes")
+        );
 
         let dmg_exe = Path::new("/Volumes/inflow/inflow.app/Contents/MacOS/inflow-desktop");
         let (dmg_info, _) = build_release_info(
@@ -1038,6 +1100,10 @@ mod tests {
             Some(dmg_exe),
         );
         assert!(!dmg_info.can_install_in_app);
+        assert_eq!(
+            dmg_info.unsupported_code.as_deref(),
+            Some("readonly_bundle")
+        );
         assert!(dmg_info
             .unsupported_reason
             .as_deref()
@@ -1054,6 +1120,10 @@ mod tests {
             Some(translocated_exe),
         );
         assert!(!trans_info.can_install_in_app);
+        assert_eq!(
+            trans_info.unsupported_code.as_deref(),
+            Some("macos_app_translocated")
+        );
         assert!(trans_info
             .unsupported_reason
             .as_deref()

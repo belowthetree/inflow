@@ -6,7 +6,8 @@ import type {
   PipelineStageRunDetails,
 } from "../bridge/types";
 import { JOB_STATUS_LABELS } from "../bridge/types";
-import { useI18n } from "../i18n";
+import { displayStageName, useI18n } from "../i18n";
+import type { Locale } from "../i18n";
 import { formatDateTime } from "../lib/format";
 import { jobTypeLabel } from "../lib/jobGroups";
 import { ErrorNotice } from "./ErrorNotice";
@@ -28,7 +29,11 @@ interface JobDetailsPanelProps {
  * 运行记录可能先有 `currentStage`、后落阶段行；找不到对应阶段时按契约回退为
  * “未命名工序”，绝不回显内部 id。
  */
-function currentStageName(pipeline: PipelineRunDetails, t: TranslateFn): string {
+function currentStageName(
+  pipeline: PipelineRunDetails,
+  t: TranslateFn,
+  locale: Locale,
+): string {
   if (!pipeline.currentStage) {
     return "—";
   }
@@ -41,7 +46,7 @@ function currentStageName(pipeline: PipelineRunDetails, t: TranslateFn): string 
   const latest = matching.reduce((best, stage) =>
     stage.attempt > best.attempt ? stage : best,
   );
-  return latest.stageName || t("task.stage.unnamed");
+  return displayStageName(latest.stageId, latest.stageName, locale);
 }
 
 function formatDuration(durationMs: number | null): string {
@@ -113,7 +118,7 @@ function StageDetails({
   inputRevision: number;
   logs: PipelineLogEntryDetails[];
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const stageLogs = logs.filter((log) => log.stageRunId === stage.id);
   return (
     <details className="job-stage" open>
@@ -124,7 +129,7 @@ function StageDetails({
         <span className="job-stage-name">
           {t("task.stage.heading", {
             ordinal: stage.ordinal,
-            name: stage.stageName,
+            name: displayStageName(stage.stageId, stage.stageName, locale),
           })}
         </span>
         <span className="job-stage-attempt">
@@ -188,7 +193,7 @@ function StageDetails({
 }
 
 function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const stages = [...pipeline.stages].sort(
     (left, right) =>
       left.attempt - right.attempt ||
@@ -217,7 +222,7 @@ function PipelineDetails({ pipeline }: { pipeline: PipelineRunDetails }) {
         </div>
         <div>
           <dt>{t("task.pipeline.currentStage")}</dt>
-          <dd>{currentStageName(pipeline, t)}</dd>
+          <dd>{currentStageName(pipeline, t, locale)}</dd>
         </div>
         <div>
           <dt>{t("task.pipeline.startedAt")}</dt>

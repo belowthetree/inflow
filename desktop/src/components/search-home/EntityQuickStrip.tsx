@@ -1,5 +1,5 @@
 import type { EntitySearchHit } from "../../bridge/types";
-import { useI18n } from "../../i18n";
+import { displayCategory, displayTag, useI18n } from "../../i18n";
 import type { NoParamMessageKey } from "../../i18n";
 
 export interface EntityQuickStripProps {
@@ -29,7 +29,7 @@ export function EntityQuickStrip({
   onToggleTag,
   onSelectNarrative,
 }: EntityQuickStripProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (entities.length === 0) {
     return null;
   }
@@ -44,7 +44,13 @@ export function EntityQuickStrip({
       </span>
       <div className="entity-strip-chips">
         {entities.map((entity) => {
-          const label = entity.title || entity.key;
+          const rawLabel = entity.title || entity.key;
+          const label =
+            entity.kind === "category"
+              ? displayCategory(rawLabel, locale)
+              : entity.kind === "tag"
+                ? displayTag(rawLabel, locale)
+                : rawLabel;
           const isSelected =
             (entity.kind === "category" && activeCategory === entity.key) ||
             (entity.kind === "tag" && activeTags.includes(entity.key));
@@ -65,7 +71,7 @@ export function EntityQuickStrip({
                 } else if (entity.kind === "tag") {
                   onToggleTag(entity.key);
                 } else {
-                  onSelectNarrative(label);
+                  onSelectNarrative(rawLabel);
                 }
               }}
             >

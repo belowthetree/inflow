@@ -1,6 +1,6 @@
 import type { CategorySummary } from "../../bridge/types";
 import type { AsyncState } from "../../hooks/useAsyncResource";
-import { useI18n } from "../../i18n";
+import { displayCategory, useI18n } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 
 interface CategorySidebarProps {
@@ -41,7 +41,7 @@ export function CategorySidebar({
   onSelect,
   onRetry,
 }: CategorySidebarProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const loading = state === "loading" && categories.length === 0;
   const empty = state === "ready" && categories.length === 0;
 
@@ -85,21 +85,24 @@ export function CategorySidebar({
           )}
         </button>
 
-        {categories.map((category) => (
-          <button
-            key={category.name}
-            type="button"
-            className={`library-category-button${selected === category.name ? " is-active" : ""}`}
-            aria-pressed={selected === category.name}
-            onClick={() => onSelect(category.name)}
-          >
-            <span className="library-category-glyph">{FOLDER_ICON}</span>
-            <span className="library-category-name" title={category.name}>
-              {category.name}
-            </span>
-            <span className="library-category-count">{category.count}</span>
-          </button>
-        ))}
+        {categories.map((category) => {
+          const label = displayCategory(category.name, locale);
+          return (
+            <button
+              key={category.name}
+              type="button"
+              className={`library-category-button${selected === category.name ? " is-active" : ""}`}
+              aria-pressed={selected === category.name}
+              onClick={() => onSelect(category.name)}
+            >
+              <span className="library-category-glyph">{FOLDER_ICON}</span>
+              <span className="library-category-name" title={label}>
+                {label}
+              </span>
+              <span className="library-category-count">{category.count}</span>
+            </button>
+          );
+        })}
       </div>
 
       {empty ? (

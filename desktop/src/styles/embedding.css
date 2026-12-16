@@ -80,6 +80,13 @@
   align-items: flex-start;
 }
 
+.embedding-model-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .embedding-model-card h5 {
   margin: 0;
   font-size: 14px;

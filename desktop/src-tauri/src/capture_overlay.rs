@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use inflow_core::Locale;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime};
 
@@ -25,7 +26,17 @@ pub(crate) const EVENT_LIBRARY_MUTATED: &str = "library:mutated";
 pub(crate) const TOAST_WIDTH_LOGICAL: f64 = 360.0;
 pub(crate) const TOAST_HEIGHT_LOGICAL: f64 = 88.0;
 pub(crate) const SELECTION_WIDTH_LOGICAL: f64 = 264.0;
+pub(crate) const SELECTION_WIDTH_EN_LOGICAL: f64 = 320.0;
 pub(crate) const SELECTION_HEIGHT_LOGICAL: f64 = 48.0;
+
+/// Logical width of the selection-capture action pill for `locale`.
+#[must_use]
+pub(crate) const fn selection_width_for_locale(locale: Locale) -> f64 {
+    match locale {
+        Locale::ZhCn => SELECTION_WIDTH_LOGICAL,
+        Locale::En => SELECTION_WIDTH_EN_LOGICAL,
+    }
+}
 const TOAST_EDGE_MARGIN_LOGICAL: f64 = 16.0;
 const SELECTION_OFFSET_Y_LOGICAL: f64 = 12.0;
 const SELECTION_EDGE_MARGIN_LOGICAL: f64 = 8.0;
@@ -33,6 +44,33 @@ const TOAST_SUCCESS_DURATION: Duration = Duration::from_millis(3600);
 const TOAST_ERROR_DURATION: Duration = Duration::from_millis(5500);
 const TOAST_UNHOVER_GRACE: Duration = Duration::from_millis(2000);
 const COLD_START_REEMIT_WINDOW: Duration = Duration::from_secs(3);
+
+/// Optional structured parameters attached to [`ExternalCaptureNotice`] so
+/// webview surfaces can re-render localized messages without parsing Rust prose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalCaptureNoticeParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) files_captured: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) folders_captured: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) deduplicated_folders: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) failed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) skipped: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_batch: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error_reason: Option<String>,
+}
 
 /// Notification payload forwarded either to the active main window or the
 /// non-activating desktop `capture-overlay` window.
@@ -44,6 +82,10 @@ pub(crate) struct ExternalCaptureNotice {
     pub(crate) message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) notice_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) params: Option<ExternalCaptureNoticeParams>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +98,10 @@ struct CaptureOverlayToastPayload {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<ExternalCaptureNoticeParams>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,6 +287,8 @@ impl CaptureOverlayManager {
             title: notice.title,
             message: notice.message,
             item_id: notice.item_id,
+            notice_kind: notice.notice_kind,
+            params: notice.params,
         };
 
         let app_for_main = app.clone();
@@ -346,12 +394,13 @@ impl CaptureOverlayManager {
             };
             record_overlay_hwnd(&window);
             let (work, scale) = resolve_monitor_for_point(&app_for_main, &window, cursor_phys);
+            let width = selection_width_for_locale(crate::locale::current_locale(&app_for_main));
             let (x_phys, y_phys) = compute_selection_position(
                 work,
                 scale,
                 cursor_phys.0,
                 cursor_phys.1,
-                SELECTION_WIDTH_LOGICAL,
+                width,
                 SELECTION_HEIGHT_LOGICAL,
             );
             #[cfg(target_os = "macos")]
@@ -363,15 +412,12 @@ impl CaptureOverlayManager {
                 };
                 let left = (f64::from(x_phys) / s).round() as i32;
                 let top = (f64::from(y_phys) / s).round() as i32;
-                let right = left + SELECTION_WIDTH_LOGICAL.round() as i32;
+                let right = left + width.round() as i32;
                 let bottom = top + SELECTION_HEIGHT_LOGICAL.round() as i32;
                 crate::selection::set_selection_overlay_rect_pt(left, top, right, bottom);
             }
             set_overlay_position(&window, x_phys, y_phys, scale);
-            let _ = window.set_size(LogicalSize::new(
-                SELECTION_WIDTH_LOGICAL,
-                SELECTION_HEIGHT_LOGICAL,
-            ));
+            let _ = window.set_size(LogicalSize::new(width, SELECTION_HEIGHT_LOGICAL));
             set_overlay_position(&window, x_phys, y_phys, scale);
             show_window_noactivate(&window);
             let _ = app_for_main.emit_to(
@@ -1066,5 +1112,43 @@ mod tests {
         );
         assert_eq!(state.active_source_pid, 0);
         assert_eq!(state.hide_deadline, Some(now + Duration::from_millis(1500)));
+    }
+
+    #[test]
+    fn selection_width_expands_for_english_and_notice_serializes_optional_fields() {
+        assert_eq!(
+            selection_width_for_locale(Locale::ZhCn),
+            SELECTION_WIDTH_LOGICAL
+        );
+        assert_eq!(
+            selection_width_for_locale(Locale::En),
+            SELECTION_WIDTH_EN_LOGICAL
+        );
+        assert_eq!(SELECTION_WIDTH_EN_LOGICAL, 320.0);
+
+        let plain = ExternalCaptureNotice {
+            tone: "success".to_owned(),
+            title: "Saved".to_owned(),
+            message: "Saved note".to_owned(),
+            item_id: None,
+            notice_kind: None,
+            params: None,
+        };
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("noticeKind").is_none());
+        assert!(plain_json.get("params").is_none());
+
+        let structured = ExternalCaptureNotice {
+            notice_kind: Some("text_captured".to_owned()),
+            params: Some(ExternalCaptureNoticeParams {
+                title: Some("Note".to_owned()),
+                ..ExternalCaptureNoticeParams::default()
+            }),
+            ..plain
+        };
+        let structured_json = serde_json::to_value(&structured).unwrap();
+        assert_eq!(structured_json["noticeKind"], "text_captured");
+        assert_eq!(structured_json["params"]["title"], "Note");
+        assert!(structured_json["params"].get("errorCode").is_none());
     }
 }

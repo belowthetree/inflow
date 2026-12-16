@@ -7,9 +7,11 @@ use inflow_core::dto::{
     TestWebToolsInput, TestWebToolsResult, UpdateWebToolsSettingsInput, WebToolsSettings,
 };
 use inflow_core::{IwCore, IwError};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
-use crate::locale::{apply_window_titles, LocaleManager, EVENT_LOCALE_CHANGED};
+use crate::browser_bridge::BrowserBridgeManager;
+use crate::context_menu::ContextMenuManager;
+use crate::locale::{apply_shell_locale, LocaleManager, EVENT_LOCALE_CHANGED};
 use crate::support::run_core_blocking;
 
 #[tauri::command]
@@ -109,6 +111,7 @@ pub async fn update_locale_settings(
             .with_detail("reason", "empty_locale_patch"));
     }
     let core = Arc::clone(core.inner());
+    let previous_resolved = locale_manager.resolved();
     let locale_manager = locale_manager.inner().clone();
     let preference_changed = input.preference.is_some();
     let view = run_core_blocking(move || {
@@ -132,9 +135,21 @@ pub async fn update_locale_settings(
     .await?;
 
     if preference_changed {
-        let app_for_titles = app.clone();
         let resolved = view.resolved;
-        let _ = app.run_on_main_thread(move || apply_window_titles(&app_for_titles, resolved));
+        if resolved != previous_resolved {
+            let app_for_os = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Some(manager) = app_for_os.try_state::<ContextMenuManager>() {
+                    manager.sync_locale(resolved);
+                }
+                if let Some(manager) = app_for_os.try_state::<BrowserBridgeManager>() {
+                    manager.sync_locale(resolved);
+                }
+            })
+            .await;
+        }
+        let app_for_shell = app.clone();
+        let _ = app.run_on_main_thread(move || apply_shell_locale(&app_for_shell, resolved));
     }
     let _ = app.emit(EVENT_LOCALE_CHANGED, &view);
     Ok(view)

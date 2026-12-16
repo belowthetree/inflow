@@ -78,7 +78,7 @@ use inflow_domain::retrieval::SearchFilters;
 use inflow_domain::validate::{
     derive_title, normalize_http_url, normalize_mime_type, normalize_title, parse_uuid, utc_now,
 };
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Locale, Result};
 use inflow_jobs::models::{Job, JobListQuery};
 use inflow_jobs::queue::{JobQueue, DEFAULT_LEASE_SECONDS};
 use inflow_jobs::repository as job_repo;
@@ -91,8 +91,8 @@ use inflow_memory::{
     MemoryVerifyHandler,
 };
 use inflow_parsing::{
-    build_worker_registry, classify_item, load_settings, AnalyzeFolderHandler, ParseHandler,
-    TextChunker, REANALYZE_FOLDER_KEY_PREFIX, REANALYZE_PARSE_KEY_PREFIX,
+    build_worker_registry_for_locale, classify_item, load_settings, AnalyzeFolderHandler,
+    ParseHandler, TextChunker, REANALYZE_FOLDER_KEY_PREFIX, REANALYZE_PARSE_KEY_PREFIX,
 };
 use inflow_pipeline::store;
 use inflow_pipeline::{PipelineHandler, PipelineRegistry};
@@ -137,8 +137,19 @@ const MAX_SEARCH_LIMIT: u32 = 100;
 /// then collapsed documents; this keeps that behaviour (plan §9.6).
 const MAX_SEARCH_CANDIDATES: u32 = 400;
 
-/// Title used when a text has no meaningful first line.
-const UNTITLED_NOTE: &str = "Untitled note";
+/// English fallback title when a note has no meaningful first line.
+const UNTITLED_NOTE_EN: &str = "Untitled note";
+
+/// Simplified Chinese fallback title when a note has no meaningful first line.
+const UNTITLED_NOTE_ZH: &str = "未命名笔记";
+
+/// Resolve the fallback note title for the active runtime UI locale.
+fn untitled_note(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => UNTITLED_NOTE_ZH,
+        Locale::En => UNTITLED_NOTE_EN,
+    }
+}
 
 /// Parser id recorded on every `core.text` document.
 const PARSER_ID: &str = "core.text";
@@ -670,7 +681,8 @@ impl IwCore {
     /// for a `secret` security level, plus storage failures from the single write
     /// transaction.
     pub fn capture_text(&self, input: CaptureTextInput) -> Result<CaptureTextResult> {
-        let captured = capture_text_use_case(&self.db, &self.chunker, input)?;
+        let captured =
+            capture_text_use_case(&self.db, &self.chunker, input, self.runtime_locale())?;
         self.notify_worker();
         // One explicit top-level capture, best effort; learning is off by
         // default and a capture failure never fails the stored item.
@@ -784,6 +796,7 @@ impl IwCore {
                 metadata: None,
             },
             Some((&vault, secret.as_bytes())),
+            self.runtime_locale(),
         )?;
         self.notify_worker();
         // Same one explicit top-level capture event as `capture_text`; the event
@@ -2411,9 +2424,11 @@ impl IwCore {
                     if extracted.only_single_link && extracted.urls.len() == 1 {
                         let url = &extracted.urls[0];
                         let default_title = url_title(url);
-                        let derived = derive_title(raw_text, UNTITLED_NOTE);
+                        let derived_en = derive_title(raw_text, untitled_note(Locale::En));
+                        let derived_zh = derive_title(raw_text, untitled_note(Locale::ZhCn));
                         let trimmed_raw = raw_text.trim();
-                        let keep_user_title = item.title() != derived
+                        let keep_user_title = item.title() != derived_en
+                            && item.title() != derived_zh
                             && item.title() != trimmed_raw
                             && item.title() != url
                             && item.title() != default_title;
@@ -2585,7 +2600,8 @@ impl WorkerHandlers {
         match job_type {
             JobType::ParseDocument => {
                 let parsing = load_settings(&self.db)?;
-                let registry = build_worker_registry(&parsing, &self.tmp)?;
+                let locale = Locale::from_u8(self.runtime_locale.load(Ordering::Acquire));
+                let registry = build_worker_registry_for_locale(&parsing, &self.tmp, locale)?;
                 let handler = ParseHandler::try_new(
                     Arc::clone(&self.db),
                     self.objects.clone(),
@@ -2594,16 +2610,20 @@ impl WorkerHandlers {
                 Ok(Arc::new(handler))
             }
             JobType::AnalyzeFolder => {
-                let handler = AnalyzeFolderHandler::try_new(Arc::clone(&self.db))?;
+                let locale = Locale::from_u8(self.runtime_locale.load(Ordering::Acquire));
+                let handler =
+                    AnalyzeFolderHandler::try_new(Arc::clone(&self.db))?.with_locale(locale);
                 Ok(Arc::new(handler))
             }
             JobType::FetchWebpage => {
+                let locale = Locale::from_u8(self.runtime_locale.load(Ordering::Acquire));
                 let handler = crate::webpage::FetchWebpageHandler::try_new(
                     Arc::clone(&self.db),
                     self.objects.clone(),
                     Arc::clone(&self.secrets),
                     Arc::clone(&self.webpage_transport),
-                )?;
+                )?
+                .with_locale(locale);
                 Ok(Arc::new(handler))
             }
             JobType::EmbedDocument => {
@@ -2777,8 +2797,9 @@ pub(crate) fn capture_text_use_case(
     db: &Db,
     chunker: &TextChunker,
     input: CaptureTextInput,
+    locale: Locale,
 ) -> Result<CaptureTextResult> {
-    capture_text_and_secret(db, chunker, input, None)
+    capture_text_and_secret(db, chunker, input, None, locale)
 }
 
 /// Shared body of [`capture_text_use_case`] and [`IwCore::capture_secret`].
@@ -2793,6 +2814,7 @@ fn capture_text_and_secret(
     chunker: &TextChunker,
     input: CaptureTextInput,
     secret: Option<(&Vault, &[u8])>,
+    locale: Locale,
 ) -> Result<CaptureTextResult> {
     let CaptureTextInput {
         text,
@@ -2806,7 +2828,7 @@ fn capture_text_and_secret(
     validate_capture_text(&text)?;
     let title = match title {
         Some(title) => normalize_title(&title)?,
-        None => derive_title(&text, UNTITLED_NOTE),
+        None => derive_title(&text, untitled_note(locale)),
     };
     // Defaults preserve the M1.5 behaviour: a plain note with no source app and
     // no source metadata. The classification follows the requested type, like
@@ -3585,43 +3607,58 @@ pub(crate) fn item_detail_json(detail: &ItemDetail) -> Value {
 }
 
 /// Describe where the item came from, exactly like the legacy desktop mapping.
+///
+/// `label_kind` is populated only for built-in placeholder labels and known
+/// capture channels so callers can localize them without colliding with real
+/// file names, directory names, or hosts.
 fn item_source(detail: &ItemDetail) -> ItemSource {
     let Some(source) = detail.sources().first() else {
         return ItemSource {
             kind: SourceKind::Text,
             label: UNKNOWN_SOURCE_LABEL.to_owned(),
+            label_kind: Some("unknown".to_owned()),
             location: None,
         };
     };
 
     let location = Some(source.uri().to_owned())
         .filter(|uri| !uri.is_empty() && !uri.starts_with("inline-image:"));
-    let label = match source.kind() {
-        SourceKind::File => detail
+    let (label, label_kind) = match source.kind() {
+        SourceKind::File => match detail
             .assets()
             .first()
             .map(|asset| asset.original_name().to_owned())
             .or_else(|| location.as_deref().and_then(file_name))
-            .unwrap_or_else(|| FILE_SOURCE_LABEL.to_owned()),
-        SourceKind::Folder => location
-            .as_deref()
-            .and_then(file_name)
-            .unwrap_or_else(|| FOLDER_SOURCE_LABEL.to_owned()),
-        SourceKind::Url => location
-            .as_deref()
-            .map(url_label)
-            .unwrap_or_else(|| URL_SOURCE_LABEL.to_owned()),
+        {
+            Some(name) => (name, None),
+            None => (FILE_SOURCE_LABEL.to_owned(), Some("file".to_owned())),
+        },
+        SourceKind::Folder => match location.as_deref().and_then(file_name) {
+            Some(name) => (name, None),
+            None => (FOLDER_SOURCE_LABEL.to_owned(), Some("folder".to_owned())),
+        },
+        SourceKind::Url => match location.as_deref().and_then(url_host) {
+            Some(host) => (host, None),
+            None => (URL_SOURCE_LABEL.to_owned(), Some("url".to_owned())),
+        },
         SourceKind::Text => match source.source_app() {
-            Some("selection_popup") => "划词添加".to_owned(),
-            Some("browser_extension") => "浏览器扩展".to_owned(),
-            Some("os_context_menu") => "系统右键菜单".to_owned(),
-            Some("macos_service") => "系统服务".to_owned(),
-            _ => TEXT_SOURCE_LABEL.to_owned(),
+            Some("selection_popup") => ("划词添加".to_owned(), Some("selection_popup".to_owned())),
+            Some("browser_extension") => (
+                "浏览器扩展".to_owned(),
+                Some("browser_extension".to_owned()),
+            ),
+            Some("os_context_menu") => (
+                "系统右键菜单".to_owned(),
+                Some("os_context_menu".to_owned()),
+            ),
+            Some("macos_service") => ("系统服务".to_owned(), Some("macos_service".to_owned())),
+            _ => (TEXT_SOURCE_LABEL.to_owned(), Some("manual".to_owned())),
         },
     };
     ItemSource {
         kind: source.kind(),
         label,
+        label_kind,
         location,
     }
 }
@@ -3649,18 +3686,14 @@ fn file_name(uri: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The host part of a URL, falling back to the legacy placeholder.
-fn url_label(uri: &str) -> String {
+/// The non-empty host part of a URL, if present.
+fn url_host(uri: &str) -> Option<String> {
     let without_scheme = uri.split_once("://").map_or(uri, |(_, rest)| rest);
     let host = without_scheme
         .split(['/', '?', '#'])
         .next()
         .unwrap_or(without_scheme);
-    if host.is_empty() {
-        URL_SOURCE_LABEL.to_owned()
-    } else {
-        host.to_owned()
-    }
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 /// Validate one page size and attach the same details the legacy service used.
@@ -3803,5 +3836,114 @@ mod tests {
             .expect("re-acquire after clear")
             .expect("worker file lock available after clear");
         assert_eq!(third.prev_owner_id, None);
+    }
+
+    #[test]
+    fn untitled_note_matches_runtime_locale() {
+        assert_eq!(untitled_note(Locale::ZhCn), "未命名笔记");
+        assert_eq!(untitled_note(Locale::En), "Untitled note");
+    }
+
+    #[test]
+    fn url_host_returns_none_when_missing_and_extracts_host_otherwise() {
+        assert_eq!(
+            url_host("https://example.com/a?b=1").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(url_host("https://"), None);
+        assert_eq!(url_host(""), None);
+    }
+
+    #[test]
+    fn item_source_sets_label_kind_only_for_builtin_placeholders() {
+        let now = utc_now();
+        let make_item = || Item::new(ItemId::new_v7(), "Demo").expect("item");
+
+        let no_source =
+            ItemDetail::new(make_item(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let src = item_source(&no_source);
+        assert_eq!(src.label, UNKNOWN_SOURCE_LABEL);
+        assert_eq!(src.label_kind.as_deref(), Some("unknown"));
+
+        for (app, expected_label, expected_kind) in [
+            (None, TEXT_SOURCE_LABEL, "manual"),
+            (Some("selection_popup"), "划词添加", "selection_popup"),
+            (Some("browser_extension"), "浏览器扩展", "browser_extension"),
+            (Some("os_context_menu"), "系统右键菜单", "os_context_menu"),
+            (Some("macos_service"), "系统服务", "macos_service"),
+        ] {
+            let item = make_item();
+            let source = Source::from_parts(
+                SourceId::new_v7(),
+                item.id(),
+                SourceKind::Text,
+                "inline:demo",
+                now,
+                app,
+                JsonMap::new(),
+            )
+            .expect("text source");
+            let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), Vec::new());
+            let projected = item_source(&detail);
+            assert_eq!(projected.label, expected_label);
+            assert_eq!(projected.label_kind.as_deref(), Some(expected_kind));
+        }
+
+        // Synthetic/root/hostless uris fall back to placeholder + label_kind.
+        for (kind, uri, expected_label, expected_kind) in [
+            (
+                SourceKind::File,
+                "inline-image:1",
+                FILE_SOURCE_LABEL,
+                "file",
+            ),
+            (SourceKind::Folder, "/", FOLDER_SOURCE_LABEL, "folder"),
+            (SourceKind::Url, "https://", URL_SOURCE_LABEL, "url"),
+        ] {
+            let item = make_item();
+            let source = Source::from_parts(
+                SourceId::new_v7(),
+                item.id(),
+                kind,
+                uri,
+                now,
+                None,
+                JsonMap::new(),
+            )
+            .expect("placeholder source");
+            let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), Vec::new());
+            let projected = item_source(&detail);
+            assert_eq!(projected.label, expected_label);
+            assert_eq!(projected.label_kind.as_deref(), Some(expected_kind));
+        }
+
+        // Real filename even literally named "本地文件" must NOT set label_kind.
+        for (kind, uri, expected_label) in [
+            (SourceKind::File, "C:\\docs\\本地文件", "本地文件"),
+            (SourceKind::Folder, "/Users/demo/notes", "notes"),
+            (
+                SourceKind::Url,
+                "https://docs.example.com/guide",
+                "docs.example.com",
+            ),
+        ] {
+            let item = make_item();
+            let source = Source::from_parts(
+                SourceId::new_v7(),
+                item.id(),
+                kind,
+                uri,
+                now,
+                None,
+                JsonMap::new(),
+            )
+            .expect("real source");
+            let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), Vec::new());
+            let projected = item_source(&detail);
+            assert_eq!(projected.label, expected_label);
+            assert_eq!(projected.label_kind, None);
+            let json = serde_json::to_value(&projected).expect("serialize source");
+            assert!(json.get("labelKind").is_none());
+        }
     }
 }

@@ -16,6 +16,7 @@ use super::memory::{
     handle_memory_read, handle_memory_settings, handle_memory_status,
     handle_memory_update_settings,
 };
+use super::messages::{localize_command, pick, resolve_cli_locale, scan_lang_flag};
 use super::models::{
     handle_models_download, handle_models_import, handle_models_list, handle_models_status,
     handle_models_use,
@@ -25,8 +26,8 @@ use super::retrieval::{handle_ask, handle_search};
 
 use crate::contracts::{exit_code_for, failure_envelope, generic_failure_envelope, ExitCode};
 use clap::error::ErrorKind;
-use clap::Parser;
-use inflow_core::{IwCore, IwError};
+use clap::{CommandFactory, FromArgMatches, Parser};
+use inflow_core::{IwCore, IwError, Locale};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 
@@ -109,9 +110,41 @@ where
     // Parse errors cannot know whether `--json` won the parse, so detect the
     // request from the raw arguments exactly like the legacy `main`.
     let json_requested = raw.iter().any(|argument| argument == "--json");
-    // `Parser::try_parse_from` treats the first item as the program name.
+    let lang_flag = match scan_lang_flag(&raw) {
+        Ok(value) => value,
+        Err(message) => {
+            if json_requested {
+                print_json(
+                    err,
+                    &generic_failure_envelope("usage_error", &message, None),
+                );
+            } else {
+                let _ = writeln!(err, "error: usage_error: {message}");
+            }
+            return ExitCode::Usage;
+        }
+    };
+    let locale = match resolve_cli_locale(lang_flag.as_deref()) {
+        Ok(locale) => locale,
+        Err(message) => {
+            if json_requested {
+                print_json(
+                    err,
+                    &generic_failure_envelope("usage_error", &message, None),
+                );
+            } else {
+                let _ = writeln!(err, "error: usage_error: {message}");
+            }
+            return ExitCode::Usage;
+        }
+    };
+    // `Command::try_get_matches_from` treats the first item as the program name.
     let parse_argv = std::iter::once(OsString::from("inflow")).chain(raw);
-    let cli = match Cli::try_parse_from(parse_argv) {
+    let command = localize_command(Cli::command(), locale);
+    let cli = match command
+        .try_get_matches_from(parse_argv)
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+    {
         Ok(cli) => cli,
         Err(error) => {
             if matches!(
@@ -128,11 +161,13 @@ where
                     &generic_failure_envelope("usage_error", &message, None),
                 );
             } else {
-                let _ = writeln!(err, "error: usage_error: {message}");
+                let prefix = pick(locale, "错误", "error");
+                let _ = writeln!(err, "{prefix}: usage_error: {message}");
             }
             return ExitCode::Usage;
         }
     };
+    let _ = &cli.lang;
     let operation = cli.command.operation();
     if let Command::Mcp(McpCommand::Serve(args)) = &cli.command {
         return match serve_mcp_command(cli.data_dir.as_deref(), args) {
@@ -157,11 +192,12 @@ where
     }
     let core = match IwCore::open(cli.data_dir.as_deref()) {
         Ok(core) => core,
-        Err(error) => return report_error(&error, operation, cli.json, err),
+        Err(error) => return report_error(&error, operation, cli.json, locale, err),
     };
+    core.set_runtime_locale(locale);
     match dispatch(&cli.command, &core, cli.json, out, stdin) {
         Ok(()) => ExitCode::Ok,
-        Err(error) => report_error(&error, operation, cli.json, err),
+        Err(error) => report_error(&error, operation, cli.json, locale, err),
     }
 }
 
@@ -176,12 +212,19 @@ pub(super) fn report_error(
     error: &IwError,
     operation: &str,
     json: bool,
+    locale: Locale,
     err: &mut dyn Write,
 ) -> ExitCode {
     if json {
         print_json(err, &failure_envelope(error, Some(operation)));
     } else {
-        let _ = writeln!(err, "error: {}: {}", error.code().as_str(), error.message());
+        let prefix = pick(locale, "错误", "error");
+        let _ = writeln!(
+            err,
+            "{prefix}: {}: {}",
+            error.code().as_str(),
+            error.message()
+        );
     }
     exit_code_for(error)
 }

@@ -7,11 +7,14 @@ import {
 } from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
-import type { CloudPolicy } from "../bridge/types";
+import type {
+  CloudPolicy,
+  ExternalCaptureNoticeParams,
+} from "../bridge/types";
 import { CaptureToast } from "../components/CaptureToast";
 import type { CaptureToastState } from "../hooks/useCaptureToast";
 import { t as translate, useI18n } from "../i18n";
-import type { CaptureNoticeTone } from "../lib/captureFeedback";
+import { resolveExternalCaptureNotice } from "../lib/captureFeedback";
 
 interface CaptureOverlayAppProps {
   bridge: DesktopBridge;
@@ -24,6 +27,8 @@ interface CaptureOverlayUpdatePayload {
   title?: string;
   message?: string;
   itemId?: string | null;
+  noticeKind?: string | null;
+  params?: ExternalCaptureNoticeParams | null;
   token?: number;
   previewText?: string;
   charCount?: number;
@@ -43,13 +48,6 @@ interface SelectionOverlayState {
   phase: "idle" | "menu" | "submitting" | "confirmed" | "error";
   savedItemId?: string;
   errorText?: string;
-}
-
-function normalizeTone(tone?: string): CaptureNoticeTone {
-  if (tone === "success" || tone === "error" || tone === "info") {
-    return tone;
-  }
-  return "info";
 }
 
 /**
@@ -103,10 +101,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
               setSelection(null);
               setToast({
                 id: payload.seq,
-                tone: normalizeTone(payload.tone),
-                title: payload.title ?? "",
-                message: payload.message ?? "",
-                itemId: payload.itemId ?? undefined,
+                ...resolveExternalCaptureNotice(payload),
               });
               return;
             }

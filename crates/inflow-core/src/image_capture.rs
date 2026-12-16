@@ -14,7 +14,7 @@ use inflow_domain::ids::{AssetId, ItemId, RevisionId, SourceId};
 use inflow_domain::limits;
 use inflow_domain::models::{Asset, Item, ItemDetail, Revision, Source};
 use inflow_domain::validate::{normalize_http_url, normalize_title, utc_now};
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Locale, Result};
 use inflow_jobs::queue::JobQueue;
 use inflow_parsing::classification::classify_item;
 use inflow_storage::repositories;
@@ -44,11 +44,13 @@ impl IwCore {
     pub fn capture_image_bytes(&self, input: CaptureImageInput) -> Result<CaptureImageResult> {
         let CaptureImageInput { bytes, meta } = input;
         if bytes.is_empty() {
-            return Err(IwError::validation("bytes", "图片数据不能为空"));
+            return Err(IwError::validation("bytes", "图片数据不能为空")
+                .with_detail("reason", "image_empty"));
         }
         if bytes.len() > limits::MAX_IMAGE_INPUT_BYTES {
             return Err(
                 IwError::new(ErrorCode::InputTooLarge, "图片大小超过允许上限（20 MiB）")
+                    .with_detail("reason", "image_too_large")
                     .with_detail("size_bytes", bytes.len())
                     .with_detail("max_input_bytes", limits::MAX_IMAGE_INPUT_BYTES),
             );
@@ -134,6 +136,7 @@ impl IwCore {
                 .map(|_| original_name.as_str()),
             page_title,
             ext,
+            self.runtime_locale(),
         )?;
 
         // Fast in-memory SHA-256 + read-snapshot check avoids writing duplicate
@@ -345,11 +348,14 @@ impl IwCore {
 /// `capture_image_bytes`.
 pub fn transcode_tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() {
-        return Err(IwError::validation("bytes", "图片数据不能为空"));
+        return Err(
+            IwError::validation("bytes", "图片数据不能为空").with_detail("reason", "image_empty")
+        );
     }
     if bytes.len() > limits::MAX_IMAGE_INPUT_BYTES {
         return Err(
             IwError::new(ErrorCode::InputTooLarge, "图片大小超过允许上限（20 MiB）")
+                .with_detail("reason", "image_too_large")
                 .with_detail("size_bytes", bytes.len())
                 .with_detail("max_input_bytes", limits::MAX_IMAGE_INPUT_BYTES),
         );
@@ -358,7 +364,10 @@ pub fn transcode_tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
     let (width, height) =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Tiff)
             .into_dimensions()
-            .map_err(|_| IwError::validation("bytes", "无法识别 TIFF 图片格式"))?;
+            .map_err(|_| {
+                IwError::validation("bytes", "无法识别 TIFF 图片格式")
+                    .with_detail("reason", "tiff_invalid_format")
+            })?;
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if width == 0
         || height == 0
@@ -366,25 +375,31 @@ pub fn transcode_tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
         || height > limits::MAX_CAPTURED_IMAGE_DIMENSION
         || pixels > limits::MAX_CAPTURED_IMAGE_PIXELS
     {
-        return Err(IwError::validation("bytes", "图片分辨率超出允许上限"));
+        return Err(IwError::validation("bytes", "图片分辨率超出允许上限")
+            .with_detail("reason", "image_dimensions_exceeded"));
     }
 
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Tiff);
     reader.limits(captured_image_decode_limits());
 
-    let dynamic = reader
-        .decode()
-        .map_err(|_| IwError::validation("bytes", "无法解码 TIFF 图片数据"))?;
+    let dynamic = reader.decode().map_err(|_| {
+        IwError::validation("bytes", "无法解码 TIFF 图片数据")
+            .with_detail("reason", "tiff_decode_failed")
+    })?;
 
     let mut out = std::io::Cursor::new(Vec::new());
     dynamic
         .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(|_| IwError::internal("无法将 TIFF 图片转换为 PNG"))?;
+        .map_err(|_| {
+            IwError::internal("无法将 TIFF 图片转换为 PNG")
+                .with_detail("reason", "tiff_encode_failed")
+        })?;
     let png = out.into_inner();
     if png.len() > limits::MAX_IMAGE_INPUT_BYTES {
         return Err(
             IwError::new(ErrorCode::InputTooLarge, "图片大小超过允许上限（20 MiB）")
+                .with_detail("reason", "image_too_large")
                 .with_detail("size_bytes", png.len())
                 .with_detail("max_input_bytes", limits::MAX_IMAGE_INPUT_BYTES),
         );
@@ -507,6 +522,7 @@ fn derive_captured_image_title(
     named_from_url: Option<&str>,
     page_title: Option<&str>,
     ext: &str,
+    locale: Locale,
 ) -> Result<String> {
     if let Some(title) = explicit_title {
         return normalize_title(title);
@@ -530,7 +546,11 @@ fn derive_captured_image_title(
         }
     }
     let timestamp = Local::now().format("%Y-%m-%d %H-%M");
-    normalize_title(&format!("网页图片 {timestamp}.{ext}"))
+    let prefix = match locale {
+        Locale::ZhCn => "网页图片",
+        Locale::En => "Web image",
+    };
+    normalize_title(&format!("{prefix} {timestamp}.{ext}"))
 }
 
 #[cfg(test)]
@@ -566,8 +586,35 @@ mod tests {
 
         let empty_err = transcode_tiff_to_png(&[]).expect_err("empty must fail");
         assert_eq!(empty_err.code(), ErrorCode::ValidationError);
+        assert_eq!(empty_err.details()["reason"], "image_empty");
 
         let corrupt_err = transcode_tiff_to_png(b"not-a-tiff").expect_err("corrupt must fail");
         assert_eq!(corrupt_err.code(), ErrorCode::ValidationError);
+        assert_eq!(corrupt_err.details()["reason"], "tiff_invalid_format");
+    }
+
+    #[test]
+    fn derive_captured_image_title_localizes_fallback_by_locale() {
+        let zh = derive_captured_image_title(None, None, None, None, None, "png", Locale::ZhCn)
+            .expect("zh fallback");
+        assert!(zh.starts_with("网页图片 "));
+        assert!(zh.ends_with(".png"));
+
+        let en = derive_captured_image_title(None, None, None, None, None, "png", Locale::En)
+            .expect("en fallback");
+        assert!(en.starts_with("Web image "));
+        assert!(en.ends_with(".png"));
+
+        let explicit = derive_captured_image_title(
+            Some("Architecture Diagram"),
+            None,
+            None,
+            None,
+            None,
+            "png",
+            Locale::ZhCn,
+        )
+        .expect("explicit title");
+        assert_eq!(explicit, "Architecture Diagram");
     }
 }

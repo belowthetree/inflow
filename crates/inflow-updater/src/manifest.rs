@@ -95,6 +95,8 @@ pub struct UpdateManifest {
     pub published_at: String,
     pub release_url: String,
     pub notes: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes_by_locale: BTreeMap<String, String>,
     pub platforms: BTreeMap<String, PlatformAssets>,
 }
 
@@ -340,6 +342,7 @@ mod tests {
             published_at: "2026-12-15T00:00:00Z".to_owned(),
             release_url: "https://github.com/belowthetree/inflow/releases/tag/v0.1.6".to_owned(),
             notes: "notes".to_owned(),
+            notes_by_locale: BTreeMap::new(),
             platforms,
         }
     }
@@ -440,5 +443,21 @@ mod tests {
         );
         assert!(validate_final_url("https://evil.example/foo", None).is_err());
         assert!(validate_final_url("https://objects.githubusercontent.com/foo", None).is_ok());
+    }
+
+    #[test]
+    fn notes_by_locale_omits_when_empty_and_round_trips() {
+        let mut m = sample_manifest();
+        let plain = serde_json::to_value(&m).unwrap();
+        assert!(plain.get("notesByLocale").is_none());
+
+        m.notes_by_locale
+            .insert("en".to_owned(), "### Fixes\n- Fixed bug".to_owned());
+        let encoded = serde_json::to_string(&m).unwrap();
+        let decoded: UpdateManifest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            decoded.notes_by_locale.get("en").map(String::as_str),
+            Some("### Fixes\n- Fixed bug")
+        );
     }
 }

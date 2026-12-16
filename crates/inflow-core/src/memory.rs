@@ -39,7 +39,7 @@ use inflow_domain::enums::SecurityLevel;
 use inflow_domain::ids::ItemId;
 use inflow_domain::models::JsonMap;
 use inflow_domain::retrieval::SearchFilters;
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Locale, Result};
 use inflow_memory::contracts::DEFAULT_READ_LIMIT as MEMORY_DEFAULT_READ_LIMIT;
 use inflow_memory::{
     subject_filter, EventRequest, MemoryEventType, MemoryFindQuery, MemoryRebuildRequest,
@@ -420,6 +420,7 @@ impl IwCore {
             session_id,
             cited_item_ids,
             turns,
+            self.runtime_locale(),
         )
     }
 
@@ -928,6 +929,7 @@ pub(crate) fn propose_session_preferences(
     session_id: &str,
     cited_item_ids: &[String],
     turns: u32,
+    locale: Locale,
 ) -> Result<Value> {
     let mut ids: Vec<ItemId> = Vec::with_capacity(cited_item_ids.len());
     let mut seen: HashSet<ItemId> = HashSet::with_capacity(cited_item_ids.len());
@@ -985,7 +987,7 @@ pub(crate) fn propose_session_preferences(
         labels,
         max_candidates: SESSION_PREFERENCE_MAX_CANDIDATES,
     };
-    let outcome = memory.propose_session_preferences(&request)?;
+    let outcome = memory.propose_session_preferences_for_locale(&request, locale)?;
     Ok(json!({
         "created": outcome.created,
         "refreshed": outcome.refreshed,

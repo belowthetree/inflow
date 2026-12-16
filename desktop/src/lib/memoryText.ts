@@ -5,8 +5,7 @@
  * 映射，不新增 DTO 字段，也不把正文（`content`）带进列表。
  */
 import type { MemoryEntrySummary } from "../bridge/types";
-import { describeError } from "../bridge/DesktopBridge";
-import { dynamicLabelMap, t } from "../i18n";
+import { describeErrorText, dynamicLabelMap, t } from "../i18n";
 
 /** 核心 `MemoryKind` 的展示文案；未知取值原样显示。 */
 const MEMORY_KIND_LABELS: Record<string, string> = dynamicLabelMap({
@@ -42,15 +41,6 @@ const MEMORY_INTENT_LABELS: Record<string, string> = dynamicLabelMap({
   maintain: "memory.intent.maintain",
   export: "memory.intent.export",
   unknown: "memory.intent.unknown",
-});
-
-/** `validation_error` 的 `details.field` → 字段级提示。 */
-const MEMORY_VALIDATION_MESSAGES: Record<string, string> = dynamicLabelMap({
-  settings: "error.memory.validation.settings",
-  limit: "error.memory.validation.limit",
-  operation: "error.memory.validation.operation",
-  action: "error.memory.validation.action",
-  confirmed_tools: "error.memory.validation.confirmed_tools",
 });
 
 function label(
@@ -96,18 +86,6 @@ function errorCode(error: unknown): string | null {
   return typeof code === "string" ? code : null;
 }
 
-function errorField(error: unknown): string | null {
-  if (typeof error !== "object" || error === null) {
-    return null;
-  }
-  const details = (error as { details?: unknown }).details;
-  if (typeof details !== "object" || details === null) {
-    return null;
-  }
-  const field = (details as { field?: unknown }).field;
-  return typeof field === "string" ? field : null;
-}
-
 /** 稳定码是否为记忆条目版本冲突（界面据此自动重读该条）。 */
 export function isMemoryRevisionConflict(error: unknown): boolean {
   return errorCode(error) === "memory_revision_conflict";
@@ -116,31 +94,11 @@ export function isMemoryRevisionConflict(error: unknown): boolean {
 /**
  * 记忆相关错误的可读文案。
  *
- * 只有稳定码命中时才用固定文案；其余（含 `validation_error` 的未知字段）
- * 一律退回 `describeError`，不吞掉核心的真实错误。
+ * 委托统一 `describeErrorText`（开启记忆专属 `validation_error` 字段级映射），
+ * 仅在稳定码或已知字段命中时使用专用文案，其余按统一错误码/回退规则展示。
  */
 export function memoryErrorMessage(error: unknown, fallback: string): string {
-  switch (errorCode(error)) {
-    case "memory_not_found":
-      return t("error.memory.not_found");
-    case "memory_suppressed":
-      return t("error.memory.suppressed");
-    case "memory_invalid_ref":
-      return t("error.memory.invalid_ref");
-    case "memory_cursor_expired":
-      return t("error.memory.cursor_expired");
-    case "memory_confirmation_required":
-      return t("error.memory.confirmation_required");
-    case "memory_revision_conflict":
-      return t("error.memory.revision_conflict");
-    case "validation_error": {
-      const field = errorField(error);
-      const fieldMessage = field
-        ? MEMORY_VALIDATION_MESSAGES[field]
-        : undefined;
-      return fieldMessage ?? describeError(error, fallback);
-    }
-    default:
-      return describeError(error, fallback);
-  }
+  return describeErrorText(error, fallback, undefined, {
+    includeMemoryFields: true,
+  });
 }

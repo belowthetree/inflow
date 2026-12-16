@@ -910,6 +910,7 @@ fn deepseek_web_tools_settings_fetch_fallback_and_privacy_boundary() {
     assert_eq!(direct_local_hits.load(Ordering::SeqCst), 1);
 
     // Explicitly disabling while keeping a key pauses DeepSeek fetch and adds a clear hint on 403.
+    core.set_runtime_locale(inflow_core::Locale::ZhCn);
     let paused = core
         .desktop_update_web_tools_settings(&UpdateWebToolsSettingsInput {
             enabled: Some(false),

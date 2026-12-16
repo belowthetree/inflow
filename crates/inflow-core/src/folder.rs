@@ -136,6 +136,7 @@ pub fn resolve_capture_folder_path(raw: &str) -> Result<(PathBuf, String, String
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| {
             IwError::validation("path", "请选择具体的项目或资料子文件夹（目录缺少名称）")
+                .with_detail("reason", "folder_missing_name")
         })?;
 
     Ok((canonical, recorded, folder_name))
@@ -941,6 +942,7 @@ impl IwCore {
                         "path",
                         "目标路径已被信息库中的另一个文件夹条目占用",
                     )
+                    .with_detail("reason", "folder_path_occupied")
                     .with_detail("existing_item_id", other_id.to_string()));
                 }
             }
@@ -1031,7 +1033,8 @@ impl IwCore {
         if is_secret_file_name(&file_name) {
             return Err(IwError::security_violation(
                 "敏感凭据文件受保护，不支持从文件夹直接收入正文库",
-            ));
+            )
+            .with_detail("reason", "folder_credential_protected"));
         }
         let meta = fs::metadata(&target)
             .map_err(|_| IwError::new(ErrorCode::FilesystemError, "target file is unavailable"))?;

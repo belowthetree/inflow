@@ -1,13 +1,22 @@
 import { useState } from "react";
 import type { EmbeddingSettingsController } from "../../hooks/useEmbeddingSettings";
+import type { ParsingSettingsController } from "../../hooks/useParsingSettings";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
-import { useI18n } from "../../i18n";
+import {
+  displayEmbeddingModel,
+  displayWhisperProfileLabel,
+  shouldSuggestAutoAsr,
+  sortEmbeddingModelsForLocale,
+  t as translate,
+  useI18n,
+} from "../../i18n";
 import type { NoParamMessageKey } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 
 export interface OnboardingDepsStepProps {
   embedding: EmbeddingSettingsController;
   whisper: WhisperModelController;
+  parsing?: Pick<ParsingSettingsController, "settings" | "saving" | "save">;
   mock: boolean;
   onRefresh: () => void;
 }
@@ -50,11 +59,13 @@ function calcPercent(done: number, total: number): number {
 export function OnboardingDepsStep({
   embedding,
   whisper,
+  parsing,
   mock,
   onRefresh,
 }: OnboardingDepsStepProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [selectedProfile, setSelectedProfile] = useState("");
+  const [asrAutoNotice, setAsrAutoNotice] = useState<string | null>(null);
 
   const embeddingPage = embedding.page;
   const selectedBuiltin =
@@ -66,6 +77,22 @@ export function OnboardingDepsStep({
   const whisperProfiles = whisper.status?.profiles ?? [];
   const activeProfileId = selectedProfile || whisperProfiles[0]?.id || "";
   const whisperProgress = whisper.progress;
+  const showAsrNonZhHint =
+    parsing !== undefined &&
+    shouldSuggestAutoAsr(parsing.settings.asrLanguage, locale);
+
+  const handleApplyAutoAsr = async () => {
+    if (!parsing || parsing.saving) {
+      return;
+    }
+    setAsrAutoNotice(null);
+    try {
+      await parsing.save({ ...parsing.settings, asrLanguage: "auto" });
+      setAsrAutoNotice(translate("settings.parsing.asr.appliedAuto"));
+    } catch {
+      // 错误由上层 parsing hook 记录。
+    }
+  };
 
   return (
     <div className="onboarding-setup-stack">
@@ -106,45 +133,58 @@ export function OnboardingDepsStep({
           </p>
         ) : embeddingPage ? (
           <div className="onboarding-dep-list">
-            {embeddingPage.models.models.map((entry) => {
-              const isSelected = entry.selected || entry.id === selectedBuiltin;
-              const isDownloading =
-                embedding.downloading && embeddingProgress?.modelId === entry.id;
-              const percent = isDownloading && embeddingProgress
-                ? calcPercent(
-                    embeddingProgress.downloadedBytes,
-                    embeddingProgress.totalBytes,
-                  )
-                : 0;
+            {sortEmbeddingModelsForLocale(embeddingPage.models.models, locale).map(
+              (entry) => {
+                const isSelected = entry.selected || entry.id === selectedBuiltin;
+                const isDownloading =
+                  embedding.downloading && embeddingProgress?.modelId === entry.id;
+                const displayed = displayEmbeddingModel(entry, locale);
+                const percent =
+                  isDownloading && embeddingProgress
+                    ? calcPercent(
+                        embeddingProgress.downloadedBytes,
+                        embeddingProgress.totalBytes,
+                      )
+                    : 0;
 
-              return (
-                <div
-                  key={entry.id}
-                  className={`onboarding-dep-item${isSelected ? " is-selected" : ""}`}
-                >
-                  <div className="onboarding-dep-info">
-                    <div className="onboarding-dep-title-row">
-                      <strong>{entry.name}</strong>
-                      <small>
-                        {formatBytes(entry.downloadBytes)} · {entry.languages} ·{" "}
-                        {t("onboarding.deps.embedding.dimensions", {
-                          count: entry.dimensions,
-                        })}
-                      </small>
-                    </div>
-                    <p>{entry.description}</p>
-                  </div>
-
-                  <div className="onboarding-dep-control">
-                    {isDownloading && embeddingProgress ? (
-                      <div className="onboarding-dep-progress">
-                        <progress
-                          max={100}
-                          value={percent}
-                          aria-label={t("onboarding.deps.embedding.progressLabel", {
-                            name: entry.name,
+                return (
+                  <div
+                    key={entry.id}
+                    className={`onboarding-dep-item${isSelected ? " is-selected" : ""}`}
+                    data-model-id={entry.id}
+                  >
+                    <div className="onboarding-dep-info">
+                      <div className="onboarding-dep-title-row">
+                        <strong>{displayed.name}</strong>
+                        {displayed.badgeLabel ? (
+                          <span className="onboarding-status-badge">
+                            {displayed.badgeLabel}
+                          </span>
+                        ) : null}
+                        <small>
+                          {formatBytes(entry.downloadBytes)} · {displayed.languages}{" "}
+                          ·{" "}
+                          {t("onboarding.deps.embedding.dimensions", {
+                            count: entry.dimensions,
                           })}
-                        />
+                        </small>
+                      </div>
+                      <p>{displayed.description}</p>
+                    </div>
+
+                    <div className="onboarding-dep-control">
+                      {isDownloading && embeddingProgress ? (
+                        <div className="onboarding-dep-progress">
+                          <progress
+                            max={100}
+                            value={percent}
+                            aria-label={t(
+                              "onboarding.deps.embedding.progressLabel",
+                              {
+                                name: displayed.name,
+                              },
+                            )}
+                          />
                         <div className="onboarding-dep-progress-row">
                           <span role="status">
                             {t("onboarding.deps.progress", {
@@ -248,7 +288,7 @@ export function OnboardingDepsStep({
             >
               {whisperProfiles.map((profile) => (
                 <option key={profile.id} value={profile.id}>
-                  {profile.label}
+                  {displayWhisperProfileLabel(profile, locale)}
                 </option>
               ))}
             </select>
@@ -297,6 +337,28 @@ export function OnboardingDepsStep({
               })}
             </p>
           </div>
+        ) : null}
+
+        {showAsrNonZhHint ? (
+          <div
+            className="settings-inline-note"
+            role="note"
+            data-testid="onboarding-asr-non-zh-hint"
+          >
+            <span>{t("settings.parsing.asr.nonZhHint")}</span>
+            <button
+              type="button"
+              className="text-button"
+              disabled={parsing?.saving}
+              onClick={() => void handleApplyAutoAsr()}
+            >
+              {t("settings.parsing.asr.applyAuto")}
+            </button>
+          </div>
+        ) : asrAutoNotice ? (
+          <p className="onboarding-feedback is-status" role="status">
+            {asrAutoNotice}
+          </p>
         ) : null}
       </div>
 

@@ -41,7 +41,11 @@ describe("MockDesktopBridge", () => {
     expect(result.item.content).toBe("第一条笔记标题\n\n这是正文内容。");
     expect(result.item.tags).toEqual(["草稿"]);
     expect(result.item.format).toBe("text");
-    expect(result.item.source).toEqual({ kind: "text", label: "手动输入" });
+    expect(result.item.source).toEqual({
+      kind: "text",
+      label: "手动输入",
+      labelKind: "manual",
+    });
     expect(result.item.createdAt).toBe("2026-01-02T03:04:05.000Z");
     expect(result.item.revision).toBe(1);
 

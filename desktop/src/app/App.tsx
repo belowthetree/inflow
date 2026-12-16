@@ -39,7 +39,10 @@ import { useSearchHistory } from "../hooks/useSearchHistory";
 import { useSearchWorkspace } from "../hooks/useSearchWorkspace";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import { useI18n } from "../i18n";
-import { buildCaptureErrorNotice } from "../lib/captureFeedback";
+import {
+  buildCaptureErrorNotice,
+  resolveExternalCaptureNotice,
+} from "../lib/captureFeedback";
 import { hasSeenOnboarding, markOnboardingSeen } from "../lib/onboarding";
 import {
   notifyLibraryMutatedAcrossWindows,
@@ -285,18 +288,7 @@ export function App({ bridge }: AppProps) {
           (event) => {
             const payload = event.payload;
             if (disposed || !payload) return;
-            const tone =
-              payload.tone === "success" ||
-              payload.tone === "error" ||
-              payload.tone === "info"
-                ? payload.tone
-                : "info";
-            showCaptureToastRef.current({
-              tone,
-              title: payload.title,
-              message: payload.message,
-              itemId: payload.itemId ?? undefined,
-            });
+            showCaptureToastRef.current(resolveExternalCaptureNotice(payload));
           },
         );
         if (disposed) {
@@ -713,11 +705,13 @@ export function App({ bridge }: AppProps) {
         }}
         embedding={embedding}
         whisper={whisper}
+        parsing={parsing}
         mock={isMock}
         onRefreshSetup={() => {
           providerStorage.refresh();
           embedding.refresh();
           whisper.refresh();
+          parsing.refresh();
         }}
         onClose={closeOnboarding}
       />

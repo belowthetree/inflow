@@ -160,14 +160,22 @@ pub async fn open_item_url(
 #[cfg(any(windows, target_os = "macos"))]
 fn reveal_in_file_manager(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
     match location {
-        ResolvedItemLocation::Directory(dir) => shell_open(dir, "无法在文件管理器中打开该目录。"),
+        ResolvedItemLocation::Directory(dir) => shell_open(
+            dir,
+            "无法在文件管理器中打开该目录。",
+            "shell_open_dir_failed",
+        ),
         ResolvedItemLocation::SelectTarget(target) => shell_select(target),
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 fn open_with_default_app(location: &ResolvedItemLocation) -> inflow_core::Result<()> {
-    shell_open(target_path(location), "无法用系统默认程序打开该文件。")
+    shell_open(
+        target_path(location),
+        "无法用系统默认程序打开该文件。",
+        "shell_open_file_failed",
+    )
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -187,21 +195,22 @@ fn target_path(location: &ResolvedItemLocation) -> &std::path::Path {
 /// Open an existing local directory using the OS file manager (`ShellExecuteW` / `NSWorkspace`).
 pub(crate) fn open_directory(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
     if !path.is_dir() {
-        return Err(IwError::new(
-            inflow_core::ErrorCode::FilesystemError,
-            failure,
-        ));
+        return Err(
+            IwError::new(inflow_core::ErrorCode::FilesystemError, failure)
+                .with_detail("reason", "shell_open_dir_failed"),
+        );
     }
     #[cfg(any(windows, target_os = "macos"))]
     {
-        shell_open(path, failure)
+        shell_open(path, failure, "shell_open_dir_failed")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = failure;
-        Err(IwError::unsupported_operation(
-            "当前平台暂不支持自动打开本机文件管理器。",
-        ))
+        Err(
+            IwError::unsupported_operation("当前平台暂不支持自动打开本机文件管理器。")
+                .with_detail("reason", "shell_unsupported"),
+        )
     }
 }
 
@@ -214,9 +223,10 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
 /// 验证目标确为 `http://` / `https://` 后交由系统默认浏览器打开。
 fn validate_external_http_url(url: &str) -> inflow_core::Result<()> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(IwError::security_violation(
-            "仅支持通过系统浏览器打开 HTTP(S) 网页链接。",
-        ));
+        return Err(
+            IwError::security_violation("仅支持通过系统浏览器打开 HTTP(S) 网页链接。")
+                .with_detail("reason", "url_scheme_not_http"),
+        );
     }
     Ok(())
 }
@@ -227,6 +237,7 @@ pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
     shell_open_os_str(
         std::ffi::OsStr::new(url),
         "无法在系统默认浏览器中打开该网页。",
+        "shell_open_url_failed",
     )
 }
 
@@ -240,13 +251,15 @@ pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
                 inflow_core::ErrorCode::FilesystemError,
                 "无法解析要打开的网页链接。",
             )
+            .with_detail("reason", "url_invalid")
         })?;
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
         if !workspace.openURL(&ns_url) {
             return Err(IwError::new(
                 inflow_core::ErrorCode::FilesystemError,
                 "无法在系统默认浏览器中打开该网页。",
-            ));
+            )
+            .with_detail("reason", "shell_open_url_failed"));
         }
         Ok(())
     })
@@ -255,19 +268,28 @@ pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn open_external_url(url: &str) -> inflow_core::Result<()> {
     validate_external_http_url(url)?;
-    Err(IwError::unsupported_operation(
-        "当前平台暂不支持自动打开外部链接。",
-    ))
+    Err(
+        IwError::unsupported_operation("当前平台暂不支持自动打开外部链接。")
+            .with_detail("reason", "shell_open_url_unsupported"),
+    )
 }
 
 /// ShellExecute `open`：目录在资源管理器中打开，文件或网页交给系统默认程序。
 #[cfg(windows)]
-fn shell_open(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
-    shell_open_os_str(path.as_os_str(), failure)
+fn shell_open(
+    path: &std::path::Path,
+    failure: &str,
+    reason: &'static str,
+) -> inflow_core::Result<()> {
+    shell_open_os_str(path.as_os_str(), failure, reason)
 }
 
 #[cfg(windows)]
-fn shell_open_os_str(target: &std::ffi::OsStr, failure: &str) -> inflow_core::Result<()> {
+fn shell_open_os_str(
+    target: &std::ffi::OsStr,
+    failure: &str,
+    reason: &'static str,
+) -> inflow_core::Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -285,10 +307,10 @@ fn shell_open_os_str(target: &std::ffi::OsStr, failure: &str) -> inflow_core::Re
         )
     };
     if (result.0 as isize) <= 32 {
-        return Err(IwError::new(
-            inflow_core::ErrorCode::FilesystemError,
-            failure,
-        ));
+        return Err(
+            IwError::new(inflow_core::ErrorCode::FilesystemError, failure)
+                .with_detail("reason", reason),
+        );
     }
     Ok(())
 }
@@ -311,7 +333,8 @@ fn shell_select(path: &std::path::Path) -> inflow_core::Result<()> {
             return Err(IwError::new(
                 inflow_core::ErrorCode::FilesystemError,
                 "无法在资源管理器中定位该文件。",
-            ));
+            )
+            .with_detail("reason", "shell_reveal_failed"));
         }
         let open_res = SHOpenFolderAndSelectItems(pidl, None, 0);
         ILFree(Some(pidl));
@@ -323,21 +346,26 @@ fn shell_select(path: &std::path::Path) -> inflow_core::Result<()> {
                 inflow_core::ErrorCode::FilesystemError,
                 "无法在资源管理器中定位该文件。",
             )
+            .with_detail("reason", "shell_reveal_failed")
         })
     }
 }
 
 #[cfg(target_os = "macos")]
-fn shell_open(path: &std::path::Path, failure: &str) -> inflow_core::Result<()> {
+fn shell_open(
+    path: &std::path::Path,
+    failure: &str,
+    reason: &'static str,
+) -> inflow_core::Result<()> {
     objc2::rc::autoreleasepool(|_| {
         let ns_path = objc2_foundation::NSString::from_str(&path.to_string_lossy());
         let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(&ns_path, path.is_dir());
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
         if !workspace.openURL(&url) {
-            return Err(IwError::new(
-                inflow_core::ErrorCode::FilesystemError,
-                failure,
-            ));
+            return Err(
+                IwError::new(inflow_core::ErrorCode::FilesystemError, failure)
+                    .with_detail("reason", reason),
+            );
         }
         Ok(())
     })
@@ -357,21 +385,24 @@ fn shell_select(path: &std::path::Path) -> inflow_core::Result<()> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn reveal_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
-    Err(IwError::unsupported_operation(
-        "当前平台暂不支持自动打开本机文件管理器。",
-    ))
+    Err(
+        IwError::unsupported_operation("当前平台暂不支持自动打开本机文件管理器。")
+            .with_detail("reason", "shell_unsupported"),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn open_with_default_app(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
-    Err(IwError::unsupported_operation(
-        "当前平台暂不支持用系统默认程序打开文件。",
-    ))
+    Err(
+        IwError::unsupported_operation("当前平台暂不支持用系统默认程序打开文件。")
+            .with_detail("reason", "shell_open_file_unsupported"),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn select_in_file_manager(_location: &ResolvedItemLocation) -> inflow_core::Result<()> {
-    Err(IwError::unsupported_operation(
-        "当前平台暂不支持自动打开本机文件管理器。",
-    ))
+    Err(
+        IwError::unsupported_operation("当前平台暂不支持自动打开本机文件管理器。")
+            .with_detail("reason", "shell_unsupported"),
+    )
 }

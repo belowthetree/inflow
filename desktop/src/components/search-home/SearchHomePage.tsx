@@ -19,7 +19,7 @@ import type {
   ResultViewMode,
   SearchWorkspaceController,
 } from "../../hooks/useSearchWorkspace";
-import { useI18n } from "../../i18n";
+import { displayCategory, useI18n } from "../../i18n";
 import type { NoParamMessageKey } from "../../i18n";
 import type { CaptureNotice } from "../../lib/captureFeedback";
 import type { LibraryPageLibrary } from "../library-workspace/LibraryPage";
@@ -136,7 +136,7 @@ export function SearchHomePage({
   onReanalyze,
   reanalyzeStates,
 }: SearchHomePageProps) {
-  const { t, tPlural } = useI18n();
+  const { t, tPlural, locale } = useI18n();
   const isIdle = workspace.stage === "idle";
   const isBrowseOpen = isIdle && workspace.browseTab !== null;
   const isHeroCentered = isIdle && !isBrowseOpen;
@@ -303,7 +303,7 @@ export function SearchHomePage({
                       workspace.setCategoryFilter(cat.name);
                     }}
                   >
-                    <span>{cat.name}</span>
+                    <span>{displayCategory(cat.name, locale)}</span>
                     <span className="idle-cat-count">{cat.count}</span>
                   </button>
                 ))}

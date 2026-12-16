@@ -10,7 +10,13 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
-import { formatNumberForLocale, t as translate, useI18n } from "../../i18n";
+import {
+  displayCategory,
+  displayTag,
+  formatNumberForLocale,
+  t as translate,
+  useI18n,
+} from "../../i18n";
 import { ItemQuickActions } from "../ItemQuickActions";
 import { ReanalyzeButton, ReanalyzeFeedback } from "../ReanalyzeButton";
 import {
@@ -793,7 +799,7 @@ export function HitPresenterCard({
               className="hit-meta-chip is-category"
               onClick={() => onFilterCategory?.(hit.category!)}
             >
-              {hit.category}
+              {displayCategory(hit.category, locale)}
             </button>
           ) : null}
           {hit.tags.slice(0, 5).map((tag) => (
@@ -803,7 +809,7 @@ export function HitPresenterCard({
               className="hit-meta-chip"
               onClick={() => onFilterTag?.(tag)}
             >
-              #{tag}
+              #{displayTag(tag, locale)}
             </button>
           ))}
         </div>

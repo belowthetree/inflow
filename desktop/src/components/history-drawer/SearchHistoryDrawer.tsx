@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { DesktopBridgeInfo, SearchHistoryEntry } from "../../bridge/types";
 import type { SearchHistoryController } from "../../hooks/useSearchHistory";
-import { useI18n } from "../../i18n";
+import { displayCategory, useI18n } from "../../i18n";
 import type { I18nHookValue } from "../../i18n";
 import { formatSessionTime } from "../../lib/agentText";
 import { sidebarToggleShortcutLabel } from "../../lib/platform";
@@ -336,7 +336,7 @@ export function SearchHistoryDrawer({
                               ? tPlural("history.meta.related", entry.resultCount)
                               : t("history.meta.quickSearch")}
                             {entry.filters.category
-                              ? ` · ${entry.filters.category}`
+                              ? ` · ${displayCategory(entry.filters.category, locale)}`
                               : ""}
                           </span>
                         </button>

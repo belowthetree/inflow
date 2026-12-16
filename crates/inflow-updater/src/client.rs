@@ -738,6 +738,7 @@ mod tests {
             published_at: "2026-12-15T00:00:00Z".to_owned(),
             release_url: format!("https://github.com/belowthetree/inflow/releases/tag/v{version}"),
             notes: "Changelog body".to_owned(),
+            notes_by_locale: BTreeMap::new(),
             platforms,
         }
     }

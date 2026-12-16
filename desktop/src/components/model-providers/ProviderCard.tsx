@@ -1,4 +1,4 @@
-import { useI18n } from "../../i18n";
+import { displayProviderDefaultLabel, useI18n } from "../../i18n";
 import type { ProviderDraft } from "../../lib/providerRules";
 import { credentialState, kindLabel } from "../../lib/providerRules";
 import type { ProviderEditorProps } from "./ProviderEditor";
@@ -35,16 +35,22 @@ export function ProviderCard({
   onConfirmDelete,
   editor,
 }: ProviderCardProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const credential = credentialState(draft);
+  const providerName = displayProviderDefaultLabel(
+    draft.label,
+    draft.kind,
+    locale,
+  );
+  const providerKind = kindLabel(draft.kind);
 
   return (
     <li className="model-provider-card">
       <div className="model-provider-head">
         <div className="model-provider-identity">
-          <span className="model-provider-name">{draft.label}</span>
-          {draft.label !== kindLabel(draft.kind) ? (
-            <span className="model-provider-tag">{kindLabel(draft.kind)}</span>
+          <span className="model-provider-name">{providerName}</span>
+          {providerName !== providerKind ? (
+            <span className="model-provider-tag">{providerKind}</span>
           ) : null}
           <span
             className={`provider-dot ${credential.className}`}
@@ -98,7 +104,7 @@ export function ProviderCard({
       {isDeleting ? (
         <div className="model-delete-confirm" role="alert">
           <span>
-            {t("settings.models.card.deleteConfirm", { label: draft.label })}
+            {t("settings.models.card.deleteConfirm", { label: providerName })}
           </span>
           <div>
             <button type="button" className="text-button" onClick={onCancelDelete}>

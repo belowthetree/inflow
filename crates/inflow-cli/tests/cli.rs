@@ -36,11 +36,34 @@ impl Outcome {
     }
 }
 
+fn has_explicit_lang(argv: &[OsString]) -> bool {
+    for arg in argv {
+        if let Some(text) = arg.to_str() {
+            if text == "--" {
+                break;
+            }
+            if text == "--lang" || text.starts_with("--lang=") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn run_with_stdin(argv: Vec<OsString>, stdin: &[u8]) -> Outcome {
+    let effective = if has_explicit_lang(&argv) {
+        argv
+    } else {
+        let mut with_lang = Vec::with_capacity(argv.len() + 2);
+        with_lang.push(OsString::from("--lang"));
+        with_lang.push(OsString::from("en"));
+        with_lang.extend(argv);
+        with_lang
+    };
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut input = Cursor::new(stdin.to_vec());
-    let code = run_cli_with_io(argv, &mut input, &mut out, &mut err);
+    let code = run_cli_with_io(effective, &mut input, &mut out, &mut err);
     Outcome {
         code: code.as_i32(),
         stdout: String::from_utf8(out).expect("stdout is UTF-8"),
@@ -100,6 +123,7 @@ fn the_real_binary_keeps_stdout_stderr_and_exit_codes_stable() {
     let data_dir = dir.path().to_string_lossy().into_owned();
 
     let success = std::process::Command::new(executable)
+        .env("INFOWORLD_LANG", "en")
         .args([
             "--data-dir",
             &data_dir,
@@ -115,6 +139,7 @@ fn the_real_binary_keeps_stdout_stderr_and_exit_codes_stable() {
     assert_eq!(payload["ok"], true);
 
     let failure = std::process::Command::new(executable)
+        .env("INFOWORLD_LANG", "en")
         .args(["--data-dir", &data_dir, "--json", "show", "not-a-uuid"])
         .output()
         .expect("run the inflow binary");
@@ -1412,4 +1437,101 @@ fn entities_search_ranks_pipeline_entities_and_validates_arguments() {
     assert_eq!(blank.code, ExitCode::Invalid.as_i32());
     assert_eq!(blank.error_json()["error"]["code"], "invalid_query");
     assert!(blank.stdout.is_empty());
+}
+
+#[test]
+fn cli_locale_flag_env_help_and_invalid_value() {
+    let dir = TempDataDir::new();
+
+    let empty_zh = run(&dir, &["--lang", "zh-CN", "list"]);
+    assert_eq!(empty_zh.code, 0, "{}", empty_zh.stderr);
+    assert!(
+        empty_zh.stdout.contains("暂无条目。"),
+        "{}",
+        empty_zh.stdout
+    );
+
+    let empty_en = run(&dir, &["--lang", "en", "list"]);
+    assert_eq!(empty_en.code, 0, "{}", empty_en.stderr);
+    assert!(empty_en.stdout.contains("No items."), "{}", empty_en.stdout);
+
+    let add_zh = run(&dir, &["--lang", "zh-CN", "add-text", "中文内容"]);
+    assert_eq!(add_zh.code, 0, "{}", add_zh.stderr);
+    assert!(add_zh.stdout.contains("已收入"), "{}", add_zh.stdout);
+    assert!(
+        add_zh.stdout.contains("inflow process"),
+        "{}",
+        add_zh.stdout
+    );
+
+    let add_json_en = run(
+        &dir,
+        &["--lang", "en", "--json", "add-text", "english body"],
+    );
+    assert_eq!(add_json_en.code, 0, "{}", add_json_en.stderr);
+    let hint_en = add_json_en.json()["data"]["hint"]
+        .as_str()
+        .expect("en hint")
+        .to_owned();
+    assert!(hint_en.contains("Task saved"), "{hint_en}");
+    assert!(hint_en.contains("inflow process"), "{hint_en}");
+
+    let add_json_zh = run(&dir, &["--lang=zh-CN", "--json", "add-text", "第二条中文"]);
+    assert_eq!(add_json_zh.code, 0, "{}", add_json_zh.stderr);
+    let hint_zh = add_json_zh.json()["data"]["hint"]
+        .as_str()
+        .expect("zh hint")
+        .to_owned();
+    assert!(hint_zh.contains("任务已保存"), "{hint_zh}");
+    assert!(hint_zh.contains("inflow process"), "{hint_zh}");
+
+    let help_zh = run_with_stdin(
+        vec![
+            OsString::from("--lang"),
+            OsString::from("zh-CN"),
+            OsString::from("--help"),
+        ],
+        b"",
+    );
+    assert_eq!(help_zh.code, 0);
+    assert!(help_zh.stdout.contains("本地优先"), "{}", help_zh.stdout);
+
+    let help_en = run_with_stdin(
+        vec![
+            OsString::from("--lang"),
+            OsString::from("en"),
+            OsString::from("--help"),
+        ],
+        b"",
+    );
+    assert_eq!(help_en.code, 0);
+    assert!(help_en.stdout.contains("Local-first"), "{}", help_en.stdout);
+
+    let invalid = run(&dir, &["--lang", "fr-FR", "list"]);
+    assert_eq!(invalid.code, ExitCode::Usage.as_i32());
+    assert!(invalid.stderr.contains("usage_error"), "{}", invalid.stderr);
+    assert!(
+        invalid.stderr.contains("system, zh-CN, en"),
+        "{}",
+        invalid.stderr
+    );
+
+    let executable = env!("CARGO_BIN_EXE_inflow");
+    let empty_dir = TempDataDir::new();
+    let data_dir = empty_dir.path().to_string_lossy().into_owned();
+    let env_zh = std::process::Command::new(executable)
+        .env("INFOWORLD_LANG", "zh-CN")
+        .args(["--data-dir", &data_dir, "list"])
+        .output()
+        .expect("run inflow with INFOWORLD_LANG");
+    assert_eq!(env_zh.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&env_zh.stdout).contains("暂无条目。"));
+
+    let override_en = std::process::Command::new(executable)
+        .env("INFOWORLD_LANG", "zh-CN")
+        .args(["--data-dir", &data_dir, "--lang", "en", "list"])
+        .output()
+        .expect("run inflow with --lang override");
+    assert_eq!(override_en.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&override_en.stdout).contains("No items."));
 }

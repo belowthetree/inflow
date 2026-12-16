@@ -102,6 +102,26 @@
   line-height: 1.65;
 }
 
+.settings-inline-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-inline-note .text-button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .settings-command {
   margin: -6px 0 14px;
   padding: 7px 10px;

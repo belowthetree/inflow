@@ -111,6 +111,19 @@ pub(crate) fn validate_macos_bundle_exe(
     Ok(trimmed.to_owned())
 }
 
+/// Map known macOS bundle-location validation messages produced by
+/// [`validate_macos_bundle_exe`] to stable error reasons without changing
+/// backend `Result<_, String>` signatures.
+pub(crate) fn bundle_error_reason(message: &str) -> Option<&'static str> {
+    if message.contains("拖入“应用程序”") {
+        Some("macos_app_translocated")
+    } else if message.contains("无法定位应用可执行文件路径") {
+        Some("exe_path_unavailable")
+    } else {
+        None
+    }
+}
+
 /// Validates that a macOS executable path is installed outside DMG mounts and
 /// Gatekeeper AppTranslocation sandboxes before writing a LaunchAgent entry.
 #[cfg(any(target_os = "macos", test))]
@@ -640,19 +653,25 @@ impl AutostartManager {
         input: AutostartSettingsInput,
     ) -> Result<AutostartSettingsView, IwError> {
         if !self.backend.is_supported() {
-            return Err(IwError::unsupported_operation(
-                "当前平台暂不支持开机自动启动。",
-            ));
+            return Err(
+                IwError::unsupported_operation("当前平台暂不支持开机自动启动。")
+                    .with_detail("reason", "autostart_unsupported"),
+            );
         }
 
         if input.enabled {
-            let command = self
-                .launch_command
-                .as_deref()
-                .ok_or_else(|| IwError::internal("无法解析当前可执行文件路径。"))?;
-            self.backend.enable(command).map_err(IwError::internal)?;
+            let command = self.launch_command.as_deref().ok_or_else(|| {
+                IwError::internal("无法解析当前可执行文件路径。")
+                    .with_detail("reason", "exe_path_unavailable")
+            })?;
+            self.backend.enable(command).map_err(|message| {
+                let reason = bundle_error_reason(&message).unwrap_or("autostart_enable_failed");
+                IwError::internal(message).with_detail("reason", reason)
+            })?;
         } else {
-            self.backend.disable().map_err(IwError::internal)?;
+            self.backend.disable().map_err(|message| {
+                IwError::internal(message).with_detail("reason", "autostart_disable_failed")
+            })?;
         }
 
         let next_config = AutostartConfig {
@@ -660,7 +679,9 @@ impl AutostartManager {
             enabled: input.enabled,
         };
         if let Some(path) = self.config_path.as_deref() {
-            save_config(path, &next_config).map_err(IwError::internal)?;
+            save_config(path, &next_config).map_err(|message| {
+                IwError::internal(message).with_detail("reason", "autostart_save_failed")
+            })?;
         }
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());

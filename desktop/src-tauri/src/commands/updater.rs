@@ -42,7 +42,9 @@ pub async fn check_for_updates(
         manager.check_for_updates(force_flag)
     })
     .await
-    .map_err(|_| IwError::internal("检查更新任务异常终止。"))?
+    .map_err(|_| {
+        IwError::internal("检查更新任务异常终止。").with_detail("reason", "update_check_aborted")
+    })?
 }
 
 /// Begin downloading and verifying the available release payload for the current install kind.

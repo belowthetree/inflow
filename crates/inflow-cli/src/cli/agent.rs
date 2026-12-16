@@ -1,4 +1,5 @@
 use super::args::{AgentAskArgs, AgentAuditArgs};
+use super::messages::pick;
 use super::present::{print_json, text_field};
 use super::u32_arg;
 
@@ -31,14 +32,15 @@ pub(super) fn handle_agent_ask(
         print_json(out, &success_envelope(payload));
         return Ok(());
     }
+    let locale = core.runtime_locale();
     if let Some(answer) = payload.get("answer").and_then(Value::as_str) {
         if answer.is_empty() {
-            let _ = writeln!(out, "(no answer)");
+            let _ = writeln!(out, "{}", pick(locale, "（无回答）", "(no answer)"));
         } else {
             let _ = writeln!(out, "{answer}");
         }
     } else {
-        let _ = writeln!(out, "(no answer)");
+        let _ = writeln!(out, "{}", pick(locale, "（无回答）", "(no answer)"));
     }
     for citation in payload
         .get("citations")
@@ -98,8 +100,13 @@ pub(super) fn handle_agent_audit(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
+    let locale = core.runtime_locale();
     if count == 0 {
-        let _ = writeln!(out, "No agent audit entries.");
+        let _ = writeln!(
+            out,
+            "{}",
+            pick(locale, "暂无 Agent 审计记录。", "No agent audit entries.")
+        );
         return Ok(());
     }
     for entry in data
@@ -118,7 +125,7 @@ pub(super) fn handle_agent_audit(
             text_field(entry, "session_id")
         );
         if let Some(error_code) = entry.get("error_code").and_then(Value::as_str) {
-            let _ = writeln!(out, "  error: {error_code}");
+            let _ = writeln!(out, "  {}: {error_code}", pick(locale, "错误", "error"));
         }
     }
     Ok(())

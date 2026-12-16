@@ -1,4 +1,5 @@
 use super::args::{AddArgs, AddTextArgs, AddUrlArgs, ListArgs, ShowArgs};
+use super::messages::pick;
 use super::present::{emit_capture, print_item, print_json};
 use super::{parse_cloud_policy, parse_item_type, parse_security_level, u32_arg};
 
@@ -30,7 +31,7 @@ pub(super) fn handle_add(
     let captured = core.capture_file(input)?;
     let job_id = captured.job_id;
     let item = captured.item;
-    emit_capture(out, json, &item, job_id.as_deref());
+    emit_capture(out, json, core.runtime_locale(), &item, job_id.as_deref());
     Ok(())
 }
 
@@ -62,7 +63,7 @@ pub(super) fn handle_add_text(
     })?;
     let job_id = captured.job_id;
     let item = captured.item;
-    emit_capture(out, json, &item, job_id.as_deref());
+    emit_capture(out, json, core.runtime_locale(), &item, job_id.as_deref());
     Ok(())
 }
 
@@ -81,7 +82,7 @@ pub(super) fn handle_add_url(
         metadata: None,
         enqueue_fetch: false,
     })?;
-    emit_capture(out, json, &captured.item, None);
+    emit_capture(out, json, core.runtime_locale(), &captured.item, None);
     Ok(())
 }
 
@@ -98,7 +99,7 @@ pub(super) fn handle_show(
         print_json(out, &success_envelope(json!(item)));
         return Ok(());
     }
-    print_item(&item, out);
+    print_item(&item, core.runtime_locale(), out);
     Ok(())
 }
 
@@ -131,17 +132,23 @@ pub(super) fn handle_list(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
+    let locale = core.runtime_locale();
     if items.is_empty() {
-        let _ = writeln!(out, "No items.");
+        let _ = writeln!(out, "{}", pick(locale, "暂无条目。", "No items."));
         return Ok(());
     }
     let _ = writeln!(
         out,
-        "ID                                    TYPE       UPDATED                   TITLE"
+        "{}",
+        pick(
+            locale,
+            "ID                                    类型       更新时间                  标题",
+            "ID                                    TYPE       UPDATED                   TITLE"
+        )
     );
     for item in &items {
         let deleted = if item.deleted_at.is_some() {
-            " [deleted]"
+            pick(locale, " [已删除]", " [deleted]")
         } else {
             ""
         };
@@ -154,6 +161,13 @@ pub(super) fn handle_list(
             item.title
         );
     }
-    let _ = writeln!(out, "\n{count} item(s); limit={limit} offset={offset}");
+    match locale {
+        inflow_core::Locale::ZhCn => {
+            let _ = writeln!(out, "\n共 {count} 条条目；limit={limit} offset={offset}");
+        }
+        inflow_core::Locale::En => {
+            let _ = writeln!(out, "\n{count} item(s); limit={limit} offset={offset}");
+        }
+    }
     Ok(())
 }

@@ -28,7 +28,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use inflow_domain::{IwError, Result};
+use inflow_domain::{IwError, Locale, Result};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -238,6 +238,17 @@ pub fn build_default_registry_with_library_and_scratch(
     library: PdfiumLibrary,
     scratch_root: Option<&Path>,
 ) -> Result<ParserRegistry> {
+    build_default_registry_for_locale(settings, library, scratch_root, Locale::ZhCn)
+}
+
+/// Variant of [`build_default_registry_with_library_and_scratch`] selecting the locale
+/// for generated canonical Markdown templates (such as 3D model overviews).
+pub fn build_default_registry_for_locale(
+    settings: &ParsingSettings,
+    library: PdfiumLibrary,
+    scratch_root: Option<&Path>,
+    locale: Locale,
+) -> Result<ParserRegistry> {
     let ocr = build_ocr_engine(settings)?;
     let transcriber = build_transcriber_kind(settings, scratch_root)?.into_arc();
     let model_renderer = build_model_renderer(settings)?;
@@ -264,10 +275,9 @@ pub fn build_default_registry_with_library_and_scratch(
     registry.register(Arc::new(MediaTranscriberParser::try_new(Arc::clone(
         &transcriber,
     ))?))?;
-    registry.register(Arc::new(Model3dParser::with_options(
-        model_renderer,
-        model_options,
-    )?))?;
+    registry.register(Arc::new(
+        Model3dParser::with_options(model_renderer, model_options)?.with_locale(locale),
+    ))?;
     Ok(registry)
 }
 

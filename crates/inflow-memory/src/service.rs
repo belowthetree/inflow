@@ -683,9 +683,19 @@ impl MemoryService {
         &self,
         request: &SessionPreferenceRequest,
     ) -> Result<SessionPreferenceOutcome> {
+        self.propose_session_preferences_for_locale(request, inflow_domain::Locale::ZhCn)
+    }
+
+    /// Variant of [`Self::propose_session_preferences`] formatting deterministic candidate
+    /// titles and descriptions in `locale`.
+    pub fn propose_session_preferences_for_locale(
+        &self,
+        request: &SessionPreferenceRequest,
+        locale: inflow_domain::Locale,
+    ) -> Result<SessionPreferenceOutcome> {
         let now = self.now();
         self.db
-            .write(|tx| propose_session_preferences_in(tx, &self.data_dir, request, now))
+            .write(|tx| propose_session_preferences_in(tx, &self.data_dir, request, now, locale))
     }
 
     /// Apply trusted `confirm` / `reject` / `pin` / `unpin`.

@@ -510,6 +510,10 @@ jobs:
           if [ -n "$MSI" ]; then
             args+=(--windows-msi "$MSI")
           fi
+          CHANGELOG_EN_PATH="${GITHUB_WORKSPACE}/CHANGELOG.en.md"
+          if [ -f "$CHANGELOG_EN_PATH" ]; then
+            args+=(--changelog-en "$CHANGELOG_EN_PATH")
+          fi
 
           "$SIGN_BIN" "${args[@]}"
           "$SIGN_BIN" verify --manifest "$MANIFEST_PATH" --sig "$SIG_PATH"

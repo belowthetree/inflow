@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import type { ParsingSettings, ParsingStatus } from "../../bridge/types";
 import type { ParsingSettingsState } from "../../hooks/useParsingSettings";
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
-import { t as translate, useI18n } from "../../i18n";
+import { shouldSuggestAutoAsr, t as translate, useI18n } from "../../i18n";
 import type { NoParamMessageKey } from "../../i18n";
 import { isMacOS } from "../../lib/platform";
 import { ErrorNotice } from "../ErrorNotice";
@@ -109,7 +109,7 @@ export function ParsingSettingsSection({
   whisper,
   whisperForm,
 }: ParsingSettingsSectionProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [baseline, setBaseline] = useState<ParsingSettings>(settings);
   const [draft, setDraft] = useState<ParsingSettings>(settings);
 
@@ -133,6 +133,24 @@ export function ParsingSettingsSection({
     : WINDOWS_OCR_MODES;
 
   const dirty = isParsingSettingsDirty(draft, baseline);
+  const showAsrNonZhHint =
+    shouldSuggestAutoAsr(baseline.asrLanguage, locale) &&
+    shouldSuggestAutoAsr(draft.asrLanguage, locale);
+
+  const handleApplyAutoAsr = async () => {
+    if (saving) {
+      return;
+    }
+    const next: ParsingSettings = { ...baseline, asrLanguage: "auto" };
+    try {
+      await onSave(next);
+      setBaseline(next);
+      setDraft((current) => ({ ...current, asrLanguage: "auto" }));
+      onNotice(translate("settings.parsing.asr.appliedAuto"));
+    } catch {
+      onNotice(null);
+    }
+  };
 
   const update = <K extends keyof ParsingSettings>(
     key: K,
@@ -276,6 +294,23 @@ export function ParsingSettingsSection({
               onChange={(event) => update("asrLanguage", event.target.value)}
             />
           </label>
+          {showAsrNonZhHint ? (
+            <div
+              className="settings-inline-note settings-field-wide"
+              role="note"
+              data-testid="asr-non-zh-hint"
+            >
+              <span>{t("settings.parsing.asr.nonZhHint")}</span>
+              <button
+                type="button"
+                className="text-button"
+                disabled={saving}
+                onClick={() => void handleApplyAutoAsr()}
+              >
+                {t("settings.parsing.asr.applyAuto")}
+              </button>
+            </div>
+          ) : null}
           <label className="settings-field settings-field-wide">
             <span>{t("settings.parsing.asr.commandLabel")}</span>
             <input

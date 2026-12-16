@@ -34,7 +34,7 @@ use crate::contracts::{ParseInput, ParsedDocument, ParsedSnapshot, Parser, Parse
 use crate::engines::{ModelSnapshotRenderer, SnapshotRenderOptions};
 
 use self::scene::ModelScene;
-use self::text::build_canonical_markdown;
+use self::text::build_canonical_markdown_for_locale;
 
 /// Stable parser id of the 3D model plugin.
 pub const MODEL_3D_PARSER_ID: &str = "builtin.model_3d";
@@ -52,6 +52,7 @@ pub struct Model3dParser {
     renderer: Arc<dyn ModelSnapshotRenderer>,
     render_options: SnapshotRenderOptions,
     capabilities: ParserCapabilities,
+    locale: inflow_domain::Locale,
 }
 
 impl Model3dParser {
@@ -78,7 +79,15 @@ impl Model3dParser {
                 .with_extensions(MODEL_3D_EXTENSIONS)?
                 .with_mime_prefixes(MODEL_3D_MIME_PREFIXES)?
                 .with_mime_types(MODEL_3D_MIME_TYPES)?,
+            locale: inflow_domain::Locale::ZhCn,
         })
+    }
+
+    /// Set the locale used when rendering canonical 3D overview Markdown.
+    #[must_use]
+    pub fn with_locale(mut self, locale: inflow_domain::Locale) -> Self {
+        self.locale = locale;
+        self
     }
 
     /// The injected snapshot renderer, exposed for status/diagnostics.
@@ -141,8 +150,12 @@ impl Parser for Model3dParser {
             extra_warnings.push("3D snapshot rendering is disabled".to_owned());
         }
 
-        let (canonical_text, warnings) =
-            build_canonical_markdown(&scene, input.display_name(), &extra_warnings);
+        let (canonical_text, warnings) = build_canonical_markdown_for_locale(
+            &scene,
+            input.display_name(),
+            &extra_warnings,
+            self.locale,
+        );
         let summary = scene.summary(active_renderer);
         let mut metadata = summary.to_json_map();
         metadata.insert("mime_type".to_owned(), Value::from(input.mime_type()));

@@ -1,4 +1,5 @@
 use super::args::EntitiesSearchArgs;
+use super::messages::pick;
 use super::present::{print_json, text_field};
 use super::u32_arg;
 
@@ -31,18 +32,18 @@ pub(super) fn handle_entities_search(
         print_json(out, &success_envelope(payload));
         return Ok(());
     }
-    print_entities(&payload, out);
+    print_entities(&payload, core.runtime_locale(), out);
     Ok(())
 }
 
-fn print_entities(payload: &Value, out: &mut dyn Write) {
+fn print_entities(payload: &Value, locale: inflow_core::Locale, out: &mut dyn Write) {
     let hits = payload
         .get("hits")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
     if hits.is_empty() {
-        let _ = writeln!(out, "No entities.");
+        let _ = writeln!(out, "{}", pick(locale, "暂无实体。", "No entities."));
         return;
     }
     for hit in &hits {

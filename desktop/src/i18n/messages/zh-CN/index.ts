@@ -1,4 +1,5 @@
 import { zhAgent } from "./agent";
+import { zhCatalog } from "./catalog";
 import { zhCommon } from "./common";
 import { zhErrors } from "./errors";
 import { zhLibrary } from "./library";
@@ -11,6 +12,7 @@ import { zhTasks } from "./tasks";
 
 export const ZH_MODULES: Readonly<Record<string, Record<string, string>>> = {
   common: zhCommon,
+  catalog: zhCatalog,
   errors: zhErrors,
   shell: zhShell,
   search: zhSearch,
@@ -24,6 +26,7 @@ export const ZH_MODULES: Readonly<Record<string, Record<string, string>>> = {
 
 export const zhCN = {
   ...zhCommon,
+  ...zhCatalog,
   ...zhErrors,
   ...zhShell,
   ...zhSearch,

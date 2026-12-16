@@ -16,9 +16,10 @@ mod tray;
 mod updater;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use inflow_core::{ErrorCode, IwCore};
+use inflow_core::{ErrorCode, IwCore, Locale};
 use tauri::Manager;
 
 /// Environment variable `inflow-parsing` reads for the pdfium dynamic library.
@@ -61,6 +62,8 @@ pub fn run() {
     let initial_capture_paths = launch_args.capture_paths.clone();
     let launched_silently = launch_args.autostart || !launch_args.capture_paths.is_empty();
     let retry_launch_args = launch_args;
+    let startup_locale = Arc::new(AtomicU8::new(locale::resolve_startup_locale().to_u8()));
+    let startup_locale_setup = Arc::clone(&startup_locale);
 
     let app = match tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("inflow-asset", asset_protocol::handle_asset_protocol)
@@ -80,6 +83,7 @@ pub fn run() {
             // reflect the active language immediately.
             let locale_manager = locale::LocaleManager::start(app.handle());
             let initial_locale = locale_manager.resolved();
+            startup_locale_setup.store(initial_locale.to_u8(), Ordering::Release);
             // The embedded core is the only data owner. A failed open aborts
             // setup on purpose: there is no Python sidecar fallback.
             let embedded = Arc::new(IwCore::open(None)?);
@@ -95,7 +99,8 @@ pub fn run() {
                         std::process::exit(0);
                     }
                     eprintln!(
-                        "提示：已有另一个信息流实例正在运行（可能最小化在右下角系统托盘）。\n请从系统托盘打开主窗口，或右键托盘图标选择「退出信息流」后再重新启动。"
+                        "{}",
+                        locale::startup_already_running_message(initial_locale)
                     );
                     std::process::exit(2);
                 }
@@ -146,9 +151,13 @@ pub fn run() {
             );
             let initial_qs = quick_search_manager.settings_view();
             app.manage(quick_search_manager);
-            if let Err(error) =
-                tray::setup_tray(app.handle(), &initial_qs.shortcut, initial_qs.enabled, true)
-            {
+            if let Err(error) = tray::setup_tray(
+                app.handle(),
+                initial_locale,
+                &initial_qs.shortcut,
+                initial_qs.enabled,
+                true,
+            ) {
                 if let Some(manager) = app.try_state::<quick_search::QuickSearchManager>() {
                     manager.shutdown();
                 }
@@ -159,7 +168,7 @@ pub fn run() {
                 return Err(error.into());
             }
             #[cfg(target_os = "macos")]
-            if let Err(error) = setup_macos_app_menu(app.handle()) {
+            if let Err(error) = setup_macos_app_menu(app.handle(), initial_locale) {
                 if let Some(manager) = app.try_state::<quick_search::QuickSearchManager>() {
                     manager.shutdown();
                 }
@@ -339,7 +348,8 @@ pub fn run() {
     {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("启动信息流桌面端失败：{error}");
+            let active_locale = Locale::from_u8(startup_locale.load(Ordering::Acquire));
+            eprintln!("{}{error}", locale::startup_failed_prefix(active_locale));
             std::process::exit(1);
         }
     };
@@ -425,22 +435,26 @@ pub fn run() {
     });
 }
 
-/// Build standard macOS menu bar items (`Edit` Cmd+C/V/X/A/Z, `Window`, and
-/// `Cmd+Q` routing to explicit tray-style clean shutdown).
 #[cfg(target_os = "macos")]
-fn setup_macos_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
-    use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
+const APP_QUIT_MENU_ID: &str = "app_quit";
 
-    const APP_QUIT_MENU_ID: &str = "app_quit";
+/// Rebuild standard macOS menu bar items (`Edit` Cmd+C/V/X/A/Z, `Window`, and
+/// `Cmd+Q` routing to explicit tray-style clean shutdown) for `locale`.
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_macos_app_menu<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    locale: Locale,
+) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
 
     let quit_item = MenuItem::with_id(
         app,
         APP_QUIT_MENU_ID,
-        "退出信息流",
+        locale::macos_menu_quit(locale),
         true,
         Some("CmdOrCtrl+Q"),
     )?;
-    let app_submenu = SubmenuBuilder::new(app, "信息流")
+    let app_submenu = SubmenuBuilder::new(app, locale::macos_menu_app(locale))
         .about(None)
         .separator()
         .hide()
@@ -449,7 +463,7 @@ fn setup_macos_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::
         .separator()
         .item(&quit_item)
         .build()?;
-    let edit_submenu = SubmenuBuilder::new(app, "编辑")
+    let edit_submenu = SubmenuBuilder::new(app, locale::macos_menu_edit(locale))
         .undo()
         .redo()
         .separator()
@@ -458,7 +472,7 @@ fn setup_macos_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::
         .paste()
         .select_all()
         .build()?;
-    let window_submenu = SubmenuBuilder::new(app, "窗口")
+    let window_submenu = SubmenuBuilder::new(app, locale::macos_menu_window(locale))
         .minimize()
         .close_window()
         .build()?;
@@ -469,6 +483,16 @@ fn setup_macos_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::
         .item(&window_submenu)
         .build()?;
     app.set_menu(menu)?;
+    Ok(())
+}
+
+/// Install the macOS menu bar once during startup and bind `Cmd+Q` to clean exit.
+#[cfg(target_os = "macos")]
+fn setup_macos_app_menu<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    locale: Locale,
+) -> tauri::Result<()> {
+    apply_macos_app_menu(app, locale)?;
     app.on_menu_event(|app_handle, event| {
         if event.id().as_ref() == APP_QUIT_MENU_ID {
             tray::request_app_exit(app_handle);

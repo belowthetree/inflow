@@ -1,4 +1,5 @@
 use super::args::{IndexPendingArgs, RagConfigureArgs};
+use super::messages::pick;
 use super::present::{print_json, print_pretty_json, print_rag_status, text_field};
 use super::u32_arg;
 
@@ -21,15 +22,37 @@ pub(super) fn handle_index_status(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
+    let locale = core.runtime_locale();
     let _ = writeln!(
         out,
-        "Generation: {}",
+        "{} {}",
+        pick(locale, "索引代数:  ", "Generation:"),
         text_field(&data, "active_generation")
     );
-    let _ = writeln!(out, "Chunker:    {}", text_field(&data, "chunker_version"));
-    let _ = writeln!(out, "Status:     {}", text_field(&data, "status"));
-    let _ = writeln!(out, "Documents:  {}", text_field(&data, "document_count"));
-    let _ = writeln!(out, "Chunks:     {}", text_field(&data, "chunk_count"));
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "分块器:    ", "Chunker:   "),
+        text_field(&data, "chunker_version")
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "状态:      ", "Status:    "),
+        text_field(&data, "status")
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "文档数:    ", "Documents: "),
+        text_field(&data, "document_count")
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "分块数:    ", "Chunks:    "),
+        text_field(&data, "chunk_count")
+    );
     Ok(())
 }
 
@@ -43,13 +66,26 @@ pub(super) fn handle_index_rebuild(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    let _ = writeln!(
-        out,
-        "Built generation {} ({} documents, {} chunks)",
-        text_field(&data, "active_generation"),
-        text_field(&data, "document_count"),
-        text_field(&data, "chunk_count")
-    );
+    match core.runtime_locale() {
+        inflow_core::Locale::ZhCn => {
+            let _ = writeln!(
+                out,
+                "已构建索引代数 {}（{} 篇文档，{} 个分块）",
+                text_field(&data, "active_generation"),
+                text_field(&data, "document_count"),
+                text_field(&data, "chunk_count")
+            );
+        }
+        inflow_core::Locale::En => {
+            let _ = writeln!(
+                out,
+                "Built generation {} ({} documents, {} chunks)",
+                text_field(&data, "active_generation"),
+                text_field(&data, "document_count"),
+                text_field(&data, "chunk_count")
+            );
+        }
+    }
     Ok(())
 }
 
@@ -63,15 +99,30 @@ pub(super) fn handle_index_vectors(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    let _ = writeln!(
-        out,
-        "Built embedding generation {} ({} chunks, {}/{}, dims={})",
-        text_field(&data, "generation"),
-        text_field(&data, "chunk_count"),
-        text_field(&data, "provider_id"),
-        text_field(&data, "model"),
-        text_field(&data, "dimensions")
-    );
+    match core.runtime_locale() {
+        inflow_core::Locale::ZhCn => {
+            let _ = writeln!(
+                out,
+                "已构建向量代数 {}（{} 个分块，{}/{}，dims={}）",
+                text_field(&data, "generation"),
+                text_field(&data, "chunk_count"),
+                text_field(&data, "provider_id"),
+                text_field(&data, "model"),
+                text_field(&data, "dimensions")
+            );
+        }
+        inflow_core::Locale::En => {
+            let _ = writeln!(
+                out,
+                "Built embedding generation {} ({} chunks, {}/{}, dims={})",
+                text_field(&data, "generation"),
+                text_field(&data, "chunk_count"),
+                text_field(&data, "provider_id"),
+                text_field(&data, "model"),
+                text_field(&data, "dimensions")
+            );
+        }
+    }
     Ok(())
 }
 
@@ -87,11 +138,23 @@ pub(super) fn handle_index_pending(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    let _ = writeln!(
-        out,
-        "Embedded {} chunk(s).",
-        text_field(&data, "embedded_chunks")
-    );
+    let locale = core.runtime_locale();
+    match locale {
+        inflow_core::Locale::ZhCn => {
+            let _ = writeln!(
+                out,
+                "已向量化 {} 个分块。",
+                text_field(&data, "embedded_chunks")
+            );
+        }
+        inflow_core::Locale::En => {
+            let _ = writeln!(
+                out,
+                "Embedded {} chunk(s).",
+                text_field(&data, "embedded_chunks")
+            );
+        }
+    }
     let pending = data
         .get("pending_items")
         .and_then(Value::as_array)
@@ -103,7 +166,11 @@ pub(super) fn handle_index_pending(
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(out, "Still pending: {joined}");
+        let _ = writeln!(
+            out,
+            "{}: {joined}",
+            pick(locale, "仍有待处理", "Still pending")
+        );
     }
     Ok(())
 }
@@ -118,7 +185,7 @@ pub(super) fn handle_rag_status(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    print_rag_status(&data, out);
+    print_rag_status(&data, core.runtime_locale(), out);
     Ok(())
 }
 
@@ -195,7 +262,7 @@ pub(super) fn handle_rag_configure(
     if json {
         print_json(out, &success_envelope(data));
     } else {
-        print_rag_status(&data, out);
+        print_rag_status(&data, core.runtime_locale(), out);
     }
     Ok(())
 }

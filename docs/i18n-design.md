@@ -1,6 +1,6 @@
 # 信息流 · inflow 多语言支持（i18n）设计方案
 
-> 状态：Phase 1–2 已实施，并提前完成第 5.1 节与第 4.4 节 `presentation.rs`/`rag/src/answer.rs` 的 AI 生成语言链路接入（2026-12-16，Windows 自动化门禁全绿；macOS `CFLocaleCopyPreferredLanguages` 编译/运行及真实 WebView2/macOS 英文排版与跨窗口切换待实机验收）；Phase 3 其余项（`ErrorCode`/分类标签/目录映射、`bge-m3` 推荐）与 Phase 4–6 待实施
+> 状态：Phase 1–4 已实施（2026-12-16，Windows 自动化门禁全绿；含 Phase 3 核心文案/错误码/目录/AI 生成语言与 Phase 4 原生壳托盘与 macOS 菜单栏、启动诊断、原生文件/文件夹选择器、Windows 右键与 macOS Finder `.workflow` 旧名清理、浏览器 Native Messaging 清单描述、结构化外部采集通知与英文划词窗宽 320、更新器 `errorCode` / `unsupportedCode` / `notesByLocale`、`webpage`/`model3d`/`folder`/`session_preferences` 降级文案及 `inflow` CLI `--lang` / 环境变量 / `clap` 中文帮助；macOS 编译/运行及真实 WebView2/托盘/HKCU/Finder/release 工作流待实机验收）；Phase 5–6 待实施
 > 覆盖范围：桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与默认模型引导、浏览器扩展（`browser-clipper`）、双平台安装包与 macOS `Info.plist`、`inflow` CLI 终端输出
 > 首批语种：简体中文（`zh-CN`）+ 英文（`en`），提供「跟随系统（`system`，默认）/ 简体中文 / English」；`system` 模式下 `zh-*` 归入 `zh-CN`，其余回退 `en`
 > 约束前提：零数据库 schema 迁移（保持 `SCHEMA_VERSION = 14`）、零新增第三方 Rust/npm 运行时依赖、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) 与 [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) 门禁
@@ -591,9 +591,9 @@ pub(super) lang: Option<String>,
 - **`clap` 帮助文本**：在 `dispatch.rs` 调用 `try_get_matches_from` 之前轻扫参数与环境变量确定 `Locale`，动态覆盖 `Command` / 子命令的 `about` 与关键参数 `help`（不改变任何子命令名、长短参数名与 `ValueEnum` 取值）。
 - **`--json` 稳定信封不变**：
   - `ok`、`data`、`error.code`、`error.operation`、`error.details` 键名、所有退出码（`0–5`）、枚举值及 RFC 3339 时间戳**永不翻译**；
-  - `data.hint` 随 `locale` 输出（`zh-CN`: ``任务已保存，运行 `inflow process` 或启动桌面处理。``；`en`: ``Saved with pending work. Run `inflow process` or launch the desktop app to process it.``），两者均保留 `` `inflow process` `` 字面量，兼容 [`cli.rs:166-169`](../crates/inflow-cli/tests/cli.rs#L166-L169)。
+  - `data.hint` 随 `locale` 输出（`zh-CN`: ``任务已保存，运行 `inflow process` 或启动桌面处理。``；`en`: ``Task saved. Run `inflow process` or launch the desktop app to process.``），两者均保留 `` `inflow process` `` 字面量，兼容 [`cli.rs:166-169`](../crates/inflow-cli/tests/cli.rs#L166-L169)。
 - **MCP 协议保持英文**：`mcp_server.rs` 与 `mcp/tools.rs` 的工具名、JSON Schema 与英文 `description` 保持不变（供外部 LLM 消费）；`stdout` 仍仅输出协议帧。
-- **现有集成测试兼容**：[`crates/inflow-cli/tests/cli.rs`](../crates/inflow-cli/tests/cli.rs#L469) 的公共 `run()` 辅助在测试子进程中显式注入 `INFOWORLD_LANG=en`，避免在中文 Windows 开发机上因自动探测 OS 语言导致旧英文断言失败；同时新增 `--lang zh-CN`、`--lang en`、`INFOWORLD_LANG` 覆盖与非法值用例。
+- **现有集成测试兼容**：[`crates/inflow-cli/tests/cli.rs`](../crates/inflow-cli/tests/cli.rs#L469) 的进程内 `run_with_stdin()` 在未显式传入 `--lang` 时前置 `--lang en`（避免并行测试线程调用 `env::set_var` 竞态），真实二进制子进程用例显式注入 `INFOWORLD_LANG=en`；同时新增 `--lang zh-CN`、`--lang en`、`INFOWORLD_LANG` 覆盖、`--help` 与非法值（退出码 2）用例。
 
 ---
 

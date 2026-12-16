@@ -170,12 +170,15 @@ mod imp {
 
     pub(crate) fn open_accessibility_settings() -> Result<(), IwError> {
         let url_str = NSString::from_str(ACCESSIBILITY_SETTINGS_URL);
-        let url = NSURL::URLWithString(&url_str)
-            .ok_or_else(|| IwError::internal("无法构造 macOS 辅助功能设置地址。"))?;
+        let url = NSURL::URLWithString(&url_str).ok_or_else(|| {
+            IwError::internal("无法构造 macOS 辅助功能设置地址。")
+                .with_detail("reason", "accessibility_open_failed")
+        })?;
         if NSWorkspace::sharedWorkspace().openURL(&url) {
             Ok(())
         } else {
-            Err(IwError::internal("无法打开系统设置中的「辅助功能」面板。"))
+            Err(IwError::internal("无法打开系统设置中的「辅助功能」面板。")
+                .with_detail("reason", "accessibility_open_failed"))
         }
     }
 
@@ -1206,9 +1209,10 @@ mod imp {
     }
 
     pub(crate) fn open_accessibility_settings() -> Result<(), IwError> {
-        Err(IwError::unsupported_operation(
-            "当前平台不支持打开 macOS 辅助功能设置。",
-        ))
+        Err(
+            IwError::unsupported_operation("当前平台不支持打开 macOS 辅助功能设置。")
+                .with_detail("reason", "accessibility_unsupported"),
+        )
     }
 
     pub(crate) struct NativeSelectionListener;

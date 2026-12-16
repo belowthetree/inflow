@@ -4,10 +4,16 @@ import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { QuickSearchSettings } from "../bridge/types";
 import { useEmbeddingSettings } from "../hooks/useEmbeddingSettings";
 import type { EmbeddingSettingsController } from "../hooks/useEmbeddingSettings";
+import { useParsingSettings } from "../hooks/useParsingSettings";
+import type { ParsingSettingsController } from "../hooks/useParsingSettings";
 import { useProviderStorageSettings } from "../hooks/useProviderStorageSettings";
 import { useWhisperModel } from "../hooks/useWhisperModel";
 import type { WhisperModelController } from "../hooks/useWhisperModel";
-import { applyLocaleSettingsSnapshot, useI18n } from "../i18n";
+import {
+  applyLocaleSettingsSnapshot,
+  isNonChineseLocale,
+  useI18n,
+} from "../i18n";
 import type {
   I18nHookValue,
   LocalePreference,
@@ -141,6 +147,7 @@ export interface OnboardingGuideProps {
   models?: ModelsController;
   embedding?: EmbeddingSettingsController;
   whisper?: WhisperModelController;
+  parsing?: Pick<ParsingSettingsController, "settings" | "saving" | "save">;
   mock?: boolean;
   onRefreshSetup?: () => void;
 }
@@ -354,10 +361,11 @@ export function OnboardingGuide({
   models,
   embedding,
   whisper,
+  parsing,
   mock,
   onRefreshSetup,
 }: OnboardingGuideProps) {
-  const { t, preference, systemLocale } = useI18n();
+  const { t, locale, preference, systemLocale } = useI18n();
   const [activeIndex, setActiveIndex] = useState(0);
   const [savingLocale, setSavingLocale] = useState(false);
   const [quickSearchSettings, setQuickSearchSettings] =
@@ -366,6 +374,10 @@ export function OnboardingGuide({
   const fallbackProvider = useProviderStorageSettings(bridge, open && !models);
   const fallbackEmbedding = useEmbeddingSettings(bridge, open && !embedding);
   const fallbackWhisper = useWhisperModel(bridge, open && !whisper);
+  const fallbackParsing = useParsingSettings(
+    bridge,
+    open && !parsing && isNonChineseLocale(locale),
+  );
 
   const effectiveModels: ModelsController = models ?? {
     settings: fallbackProvider.modelSettings,
@@ -379,6 +391,7 @@ export function OnboardingGuide({
   };
   const effectiveEmbedding = embedding ?? fallbackEmbedding;
   const effectiveWhisper = whisper ?? fallbackWhisper;
+  const effectiveParsing = parsing ?? fallbackParsing;
   const effectiveMock = mock ?? bridge.info.runtime === "mock";
 
   const handleRefreshSetup = () => {
@@ -657,6 +670,7 @@ export function OnboardingGuide({
               <OnboardingDepsStep
                 embedding={effectiveEmbedding}
                 whisper={effectiveWhisper}
+                parsing={effectiveParsing}
                 mock={effectiveMock}
                 onRefresh={handleRefreshSetup}
               />

@@ -36,7 +36,7 @@ use serde_json::{json, Map, Value};
 
 use inflow_domain::enums::{ActorKind, CloudPolicy, SecurityLevel};
 use inflow_domain::models::JsonMap;
-use inflow_domain::{IwError, Result};
+use inflow_domain::{IwError, Locale, Result};
 use inflow_storage::db::storage_error;
 
 use crate::contracts::{subject_json, MemoryKind, MemoryStatus};
@@ -112,6 +112,7 @@ pub(crate) fn propose_session_preferences_in(
     data_dir: &Path,
     request: &SessionPreferenceRequest,
     now: DateTime<Utc>,
+    locale: Locale,
 ) -> Result<SessionPreferenceOutcome> {
     let now = truncate_micros(now);
     let settings = load_memory_settings(tx)?;
@@ -137,17 +138,24 @@ pub(crate) fn propose_session_preferences_in(
     let entries = EntryService::new(data_dir);
     let mut outcome = SessionPreferenceOutcome::default();
     for (item_count, subject_type, value) in ranked.into_iter().take(limit) {
-        let title = truncate_chars(
-            &format!("会话偏好候选：{subject_type}={value}"),
-            MAX_CANDIDATE_TITLE_CHARS,
-        );
-        let content = truncate_chars(
-            &format!(
-                "该会话中 {} 次提问的答案集中在 {subject_type}={value}（{item_count} 条条目）。",
-                request.turns
+        let (raw_title, raw_content) = match locale {
+            Locale::ZhCn => (
+                format!("会话偏好候选：{subject_type}={value}"),
+                format!(
+                    "该会话中 {} 次提问的答案集中在 {subject_type}={value}（{item_count} 条条目）。",
+                    request.turns
+                ),
             ),
-            MAX_CANDIDATE_CONTENT_CHARS,
-        );
+            Locale::En => (
+                format!("Session preference candidate: {subject_type}={value}"),
+                format!(
+                    "Answers across {} turns in this session focused on {subject_type}={value} ({item_count} items).",
+                    request.turns
+                ),
+            ),
+        };
+        let title = truncate_chars(&raw_title, MAX_CANDIDATE_TITLE_CHARS);
+        let content = truncate_chars(&raw_content, MAX_CANDIDATE_CONTENT_CHARS);
         let subject = vec![subject_filter(&subject_type, &value)];
         let encoded_subject = subject_json(&subject)?;
         // Forgotten labels are checked by their label-level signature, not by

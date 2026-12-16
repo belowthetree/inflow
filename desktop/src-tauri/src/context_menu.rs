@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use inflow_core::IwError;
+use inflow_core::{IwError, Locale};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -18,6 +18,16 @@ pub(crate) const CONFIG_VERSION: u32 = 1;
 pub(crate) const CONFIG_FILE_NAME: &str = "context-menu.json";
 pub(crate) const DISABLE_CONTEXT_MENU_ENV: &str = "INFOWORLD_DISABLE_CONTEXT_MENU";
 pub(crate) const MENU_LABEL: &str = "添加到信息流";
+const MENU_LABEL_EN: &str = "Save to inflow";
+
+/// Localized label used for the Windows Explorer verb (`MUIVerb`) and macOS Quick Action.
+#[must_use]
+pub(crate) const fn menu_label(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => MENU_LABEL,
+        Locale::En => MENU_LABEL_EN,
+    }
+}
 #[cfg(any(windows, test))]
 pub(crate) const KEY_FILES: &str = r"Software\Classes\*\shell\InfoWorldAdd";
 #[cfg(any(windows, test))]
@@ -147,28 +157,36 @@ pub(crate) trait ContextMenuBackend: Send + Sync {
     fn is_supported(&self) -> bool;
     fn status(&self) -> Result<ContextMenuRegistrationStatus, String>;
     fn enable(&self, exe_path: &Path, include_background: bool) -> Result<(), String>;
+    fn enable_for_locale(
+        &self,
+        exe_path: &Path,
+        include_background: bool,
+        _locale: Locale,
+    ) -> Result<(), String> {
+        self.enable(exe_path, include_background)
+    }
     fn disable(&self) -> Result<(), String>;
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) struct MacosQuickActionBackend {
-    workflow_dir: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl MacosQuickActionBackend {
     #[cfg(target_os = "macos")]
     pub(crate) fn new() -> Self {
-        let workflow_dir = std::env::var_os("HOME")
+        let home_dir = std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
-            .map(|home| crate::macos_services::resolve_quick_action_dir(Path::new(&home)));
-        Self { workflow_dir }
+            .map(PathBuf::from);
+        Self { home_dir }
     }
 
     #[cfg(test)]
     pub(crate) fn with_home_dir(home: &Path) -> Self {
         Self {
-            workflow_dir: Some(crate::macos_services::resolve_quick_action_dir(home)),
+            home_dir: Some(home.to_path_buf()),
         }
     }
 }
@@ -176,14 +194,16 @@ impl MacosQuickActionBackend {
 #[cfg(any(target_os = "macos", test))]
 impl ContextMenuBackend for MacosQuickActionBackend {
     fn is_supported(&self) -> bool {
-        self.workflow_dir.is_some()
+        self.home_dir.is_some()
     }
 
     fn status(&self) -> Result<ContextMenuRegistrationStatus, String> {
-        let installed = self
-            .workflow_dir
-            .as_deref()
-            .is_some_and(crate::macos_services::is_quick_action_installed);
+        let installed = self.home_dir.as_deref().is_some_and(|home| {
+            Locale::ALL.iter().copied().any(|locale| {
+                let dir = crate::macos_services::resolve_quick_action_dir_for_locale(home, locale);
+                crate::macos_services::is_quick_action_installed(&dir)
+            })
+        });
         Ok(ContextMenuRegistrationStatus {
             files: installed,
             directory: installed,
@@ -191,19 +211,32 @@ impl ContextMenuBackend for MacosQuickActionBackend {
         })
     }
 
-    fn enable(&self, exe_path: &Path, _include_background: bool) -> Result<(), String> {
-        let dir = self
-            .workflow_dir
+    fn enable(&self, exe_path: &Path, include_background: bool) -> Result<(), String> {
+        self.enable_for_locale(exe_path, include_background, Locale::ZhCn)
+    }
+
+    fn enable_for_locale(
+        &self,
+        exe_path: &Path,
+        _include_background: bool,
+        locale: Locale,
+    ) -> Result<(), String> {
+        let home = self
+            .home_dir
             .as_deref()
             .ok_or_else(|| "无法定位 ~/Library/Services/ 目录，暂无法启用快速操作。".to_owned())?;
-        crate::macos_services::install_quick_action(dir, exe_path)
+        crate::macos_services::install_quick_action_for_locale(home, exe_path, locale)
     }
 
     fn disable(&self) -> Result<(), String> {
-        let Some(dir) = self.workflow_dir.as_deref() else {
+        let Some(home) = self.home_dir.as_deref() else {
             return Ok(());
         };
-        crate::macos_services::remove_quick_action(dir)
+        for locale in Locale::ALL.iter().copied() {
+            let dir = crate::macos_services::resolve_quick_action_dir_for_locale(home, locale);
+            crate::macos_services::remove_quick_action(&dir)?;
+        }
+        Ok(())
     }
 }
 
@@ -220,9 +253,10 @@ mod platform {
     };
 
     use super::{
-        format_context_menu_command, format_context_menu_icon, ContextMenuBackend,
-        ContextMenuRegistrationStatus, KEY_BACKGROUND, KEY_DIRECTORY, KEY_FILES, MENU_LABEL,
+        format_context_menu_command, format_context_menu_icon, menu_label, ContextMenuBackend,
+        ContextMenuRegistrationStatus, KEY_BACKGROUND, KEY_DIRECTORY, KEY_FILES,
     };
+    use inflow_core::Locale;
 
     struct RegKeyGuard(HKEY);
 
@@ -258,6 +292,7 @@ mod platform {
 
     fn write_shell_verb(
         subkey: &str,
+        label: &str,
         icon: &str,
         command: &str,
         multi_select_document: bool,
@@ -285,7 +320,7 @@ mod platform {
         }
         let _verb_guard = RegKeyGuard(hkey);
 
-        write_reg_sz(hkey, Some("MUIVerb"), MENU_LABEL)?;
+        write_reg_sz(hkey, Some("MUIVerb"), label)?;
         write_reg_sz(hkey, Some("Icon"), icon)?;
         if multi_select_document {
             write_reg_sz(hkey, Some("MultiSelectModel"), "Document")?;
@@ -393,13 +428,23 @@ mod platform {
         }
 
         fn enable(&self, exe_path: &Path, include_background: bool) -> Result<(), String> {
+            self.enable_for_locale(exe_path, include_background, Locale::ZhCn)
+        }
+
+        fn enable_for_locale(
+            &self,
+            exe_path: &Path,
+            include_background: bool,
+            locale: Locale,
+        ) -> Result<(), String> {
+            let label = menu_label(locale);
             let icon = format_context_menu_icon(exe_path);
             let item_cmd = format_context_menu_command(exe_path, "%1");
-            write_shell_verb(KEY_FILES, &icon, &item_cmd, true)?;
-            write_shell_verb(KEY_DIRECTORY, &icon, &item_cmd, true)?;
+            write_shell_verb(KEY_FILES, label, &icon, &item_cmd, true)?;
+            write_shell_verb(KEY_DIRECTORY, label, &icon, &item_cmd, true)?;
             if include_background {
                 let bg_cmd = format_context_menu_command(exe_path, r"%V\.");
-                write_shell_verb(KEY_BACKGROUND, &icon, &bg_cmd, false)?;
+                write_shell_verb(KEY_BACKGROUND, label, &icon, &bg_cmd, false)?;
             } else {
                 delete_shell_verb(KEY_BACKGROUND)?;
             }
@@ -470,6 +515,7 @@ struct ManagerState {
 pub struct ContextMenuManager {
     config_path: Option<PathBuf>,
     exe_path: Option<PathBuf>,
+    skip_sync: bool,
     backend: Box<dyn ContextMenuBackend>,
     state: Mutex<ManagerState>,
 }
@@ -492,6 +538,7 @@ impl ContextMenuManager {
             return Self {
                 config_path,
                 exe_path,
+                skip_sync: true,
                 backend: platform::default_backend(),
                 state: Mutex::new(ManagerState {
                     config,
@@ -505,15 +552,33 @@ impl ContextMenuManager {
         let is_dev =
             crate::updater::detect_install_kind(exe_path.as_deref(), cfg!(debug_assertions))
                 == inflow_updater::manifest::InstallKind::Dev;
+        let locale = crate::locale::current_locale(app);
 
-        Self::new_with_backend(config_path, exe_path, is_dev, platform::default_backend())
+        Self::new_with_backend_for_locale(
+            config_path,
+            exe_path,
+            is_dev,
+            platform::default_backend(),
+            locale,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_backend(
         config_path: Option<PathBuf>,
         exe_path: Option<PathBuf>,
         is_dev: bool,
         backend: Box<dyn ContextMenuBackend>,
+    ) -> Self {
+        Self::new_with_backend_for_locale(config_path, exe_path, is_dev, backend, Locale::ZhCn)
+    }
+
+    pub(crate) fn new_with_backend_for_locale(
+        config_path: Option<PathBuf>,
+        exe_path: Option<PathBuf>,
+        is_dev: bool,
+        backend: Box<dyn ContextMenuBackend>,
+        locale: Locale,
     ) -> Self {
         let existed = config_path.as_deref().is_some_and(Path::exists);
         let config = config_path.as_deref().map(load_config).unwrap_or_default();
@@ -527,25 +592,27 @@ impl ContextMenuManager {
             }
         } else if config.enabled {
             match exe_path.as_deref() {
-                Some(exe) => match backend.enable(exe, config.include_background) {
-                    Ok(()) => {
-                        if !existed {
-                            if let Some(path) = config_path.as_deref() {
-                                let _ = save_config(path, &config);
+                Some(exe) => {
+                    match backend.enable_for_locale(exe, config.include_background, locale) {
+                        Ok(()) => {
+                            if !existed {
+                                if let Some(path) = config_path.as_deref() {
+                                    let _ = save_config(path, &config);
+                                }
                             }
+                            (
+                                ContextMenuRegistrationStatus {
+                                    files: true,
+                                    directory: true,
+                                    background: config.include_background,
+                                },
+                                false,
+                                None,
+                            )
                         }
-                        (
-                            ContextMenuRegistrationStatus {
-                                files: true,
-                                directory: true,
-                                background: config.include_background,
-                            },
-                            false,
-                            None,
-                        )
+                        Err(error) => (backend.status().unwrap_or_default(), false, Some(error)),
                     }
-                    Err(error) => (backend.status().unwrap_or_default(), false, Some(error)),
-                },
+                }
                 None => (
                     backend.status().unwrap_or_default(),
                     false,
@@ -562,6 +629,7 @@ impl ContextMenuManager {
         Self {
             config_path,
             exe_path,
+            skip_sync: false,
             backend,
             state: Mutex::new(ManagerState {
                 config,
@@ -599,15 +667,26 @@ impl ContextMenuManager {
         }
     }
 
-    /// Apply and persist partial setting updates; explicit toggles execute even in `Dev`.
+    /// Apply and persist partial setting updates using the default Chinese label (tests).
+    #[cfg(test)]
     pub fn update_settings(
         &self,
         input: ContextMenuSettingsInput,
     ) -> Result<ContextMenuSettingsView, IwError> {
+        self.update_settings_for_locale(input, Locale::ZhCn)
+    }
+
+    /// Apply and persist partial setting updates; explicit toggles execute even in `Dev`.
+    pub fn update_settings_for_locale(
+        &self,
+        input: ContextMenuSettingsInput,
+        locale: Locale,
+    ) -> Result<ContextMenuSettingsView, IwError> {
         if !self.backend.is_supported() {
-            return Err(IwError::unsupported_operation(
-                "当前平台暂不支持系统右键菜单。",
-            ));
+            return Err(
+                IwError::unsupported_operation("当前平台暂不支持系统右键菜单。")
+                    .with_detail("reason", "context_menu_unsupported"),
+            );
         }
 
         let (next_enabled, next_include_background) = {
@@ -621,15 +700,21 @@ impl ContextMenuManager {
         };
 
         if next_enabled {
-            let exe = self
-                .exe_path
-                .as_deref()
-                .ok_or_else(|| IwError::internal("无法解析当前可执行文件路径。"))?;
+            let exe = self.exe_path.as_deref().ok_or_else(|| {
+                IwError::internal("无法解析当前可执行文件路径。")
+                    .with_detail("reason", "exe_path_unavailable")
+            })?;
             self.backend
-                .enable(exe, next_include_background)
-                .map_err(IwError::internal)?;
+                .enable_for_locale(exe, next_include_background, locale)
+                .map_err(|message| {
+                    let reason = crate::autostart::bundle_error_reason(&message)
+                        .unwrap_or("context_menu_enable_failed");
+                    IwError::internal(message).with_detail("reason", reason)
+                })?;
         } else {
-            self.backend.disable().map_err(IwError::internal)?;
+            self.backend.disable().map_err(|message| {
+                IwError::internal(message).with_detail("reason", "context_menu_disable_failed")
+            })?;
         }
 
         let next_config = ContextMenuConfig {
@@ -638,7 +723,9 @@ impl ContextMenuManager {
             include_background: next_include_background,
         };
         if let Some(path) = self.config_path.as_deref() {
-            save_config(path, &next_config).map_err(IwError::internal)?;
+            save_config(path, &next_config).map_err(|message| {
+                IwError::internal(message).with_detail("reason", "context_menu_save_failed")
+            })?;
         }
 
         let applied_status = ContextMenuRegistrationStatus {
@@ -663,6 +750,33 @@ impl ContextMenuManager {
             error_message: None,
         })
     }
+
+    /// Re-write the registered context-menu verb/workflow for `locale` when active
+    /// and not skipped in development or via `INFOWORLD_DISABLE_CONTEXT_MENU=1`.
+    pub fn sync_locale(&self, locale: Locale) {
+        if self.skip_sync || !self.backend.is_supported() {
+            return;
+        }
+        let (enabled, include_background, skipped_in_dev) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                guard.config.enabled,
+                guard.config.include_background,
+                guard.skipped_in_dev,
+            )
+        };
+        if !enabled || skipped_in_dev {
+            return;
+        }
+        let Some(exe) = self.exe_path.as_deref() else {
+            return;
+        };
+        let outcome = self
+            .backend
+            .enable_for_locale(exe, include_background, locale);
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.error_message = outcome.err();
+    }
 }
 
 #[cfg(test)]
@@ -681,6 +795,7 @@ mod tests {
         background: bool,
         last_exe: Option<PathBuf>,
         last_include_background: Option<bool>,
+        last_locale: Option<Locale>,
         enable_calls: usize,
         disable_calls: usize,
         fail_enable: Option<String>,
@@ -722,6 +837,15 @@ mod tests {
         }
 
         fn enable(&self, exe_path: &Path, include_background: bool) -> Result<(), String> {
+            self.enable_for_locale(exe_path, include_background, Locale::ZhCn)
+        }
+
+        fn enable_for_locale(
+            &self,
+            exe_path: &Path,
+            include_background: bool,
+            locale: Locale,
+        ) -> Result<(), String> {
             let mut guard = self.state.lock().unwrap();
             guard.enable_calls += 1;
             if let Some(err) = &guard.fail_enable {
@@ -732,6 +856,7 @@ mod tests {
             guard.background = include_background;
             guard.last_exe = Some(exe_path.to_path_buf());
             guard.last_include_background = Some(include_background);
+            guard.last_locale = Some(locale);
             Ok(())
         }
 
@@ -1059,5 +1184,83 @@ mod tests {
             backend.status().unwrap(),
             ContextMenuRegistrationStatus::default()
         );
+    }
+
+    #[test]
+    fn macos_quick_action_switches_locale_and_cleans_previous_workflow() {
+        let dir = TempDataDir::new();
+        let backend = MacosQuickActionBackend::with_home_dir(dir.path());
+        let exe = Path::new("/Applications/InfoWorld.app/Contents/MacOS/inflow-desktop");
+        let zh_dir =
+            crate::macos_services::resolve_quick_action_dir_for_locale(dir.path(), Locale::ZhCn);
+        let en_dir =
+            crate::macos_services::resolve_quick_action_dir_for_locale(dir.path(), Locale::En);
+
+        backend
+            .enable_for_locale(exe, true, Locale::ZhCn)
+            .expect("install zh-CN workflow");
+        assert!(crate::macos_services::is_quick_action_installed(&zh_dir));
+        assert!(!en_dir.exists());
+
+        backend
+            .enable_for_locale(exe, true, Locale::En)
+            .expect("switch to en workflow");
+        assert!(!zh_dir.exists());
+        assert!(crate::macos_services::is_quick_action_installed(&en_dir));
+        let plist = fs::read_to_string(en_dir.join("Contents").join("Info.plist")).unwrap();
+        assert!(plist.contains("<string>Save to inflow</string>"));
+        assert!(plist.contains(crate::macos_services::QUICK_ACTION_BUNDLE_ID));
+        assert!(backend.status().unwrap().files);
+
+        backend.disable().expect("disable removes en workflow");
+        assert!(!en_dir.exists());
+        assert!(!backend.status().unwrap().files);
+    }
+
+    #[test]
+    fn sync_locale_respects_dev_and_enabled_flags() {
+        let dir = TempDataDir::new();
+        let config_path = dir.path().join(CONFIG_FILE_NAME);
+        let exe = PathBuf::from(r"C:\Program Files\inflow\inflow-desktop.exe");
+
+        let (dev_backend, dev_state) = MockBackend::new(MockBackendState {
+            supported: true,
+            ..Default::default()
+        });
+        let dev_mgr = ContextMenuManager::new_with_backend(
+            Some(config_path.clone()),
+            Some(exe.clone()),
+            true,
+            Box::new(dev_backend),
+        );
+        dev_mgr.sync_locale(Locale::En);
+        assert_eq!(dev_state.lock().unwrap().enable_calls, 0);
+
+        let (prod_backend, prod_state) = MockBackend::new(MockBackendState {
+            supported: true,
+            ..Default::default()
+        });
+        let prod_mgr = ContextMenuManager::new_with_backend(
+            Some(config_path),
+            Some(exe),
+            false,
+            Box::new(prod_backend),
+        );
+        assert_eq!(prod_state.lock().unwrap().enable_calls, 1);
+        prod_mgr.sync_locale(Locale::En);
+        assert_eq!(prod_state.lock().unwrap().enable_calls, 2);
+        assert_eq!(prod_state.lock().unwrap().last_locale, Some(Locale::En));
+
+        prod_mgr
+            .update_settings_for_locale(
+                ContextMenuSettingsInput {
+                    enabled: Some(false),
+                    include_background: None,
+                },
+                Locale::En,
+            )
+            .unwrap();
+        prod_mgr.sync_locale(Locale::ZhCn);
+        assert_eq!(prod_state.lock().unwrap().enable_calls, 2);
     }
 }

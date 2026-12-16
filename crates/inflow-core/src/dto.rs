@@ -124,6 +124,9 @@ impl CaptureFileInput {
 pub struct ItemSource {
     pub kind: SourceKind,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub location: Option<String>,

@@ -1,20 +1,22 @@
-use crate::contracts::{pending_job_hint, success_envelope};
+use super::messages::pick;
+use crate::contracts::{pending_job_hint_for, success_envelope};
 use chrono::SecondsFormat;
 use inflow_core::dto::{
     LibraryItem, WhisperModelOrigin, WhisperModelProfileInfo, WhisperModelStatus,
 };
-use inflow_core::IwError;
+use inflow_core::{IwError, Locale};
 use serde_json::{json, Value};
 use std::io::Write;
 
 pub(super) fn emit_capture(
     out: &mut dyn Write,
     json: bool,
+    locale: Locale,
     item: &LibraryItem,
     job_id: Option<&str>,
 ) {
     let pending = job_id.is_some();
-    let hint = pending_job_hint(pending);
+    let hint = pending_job_hint_for(pending, locale);
     if json {
         let data = json!({
             "item_id": item.id,
@@ -26,35 +28,52 @@ pub(super) fn emit_capture(
         print_json(out, &success_envelope(data));
         return;
     }
-    let _ = writeln!(out, "Captured {}: {}", item.id, item.title);
-    let _ = writeln!(out, "  type: {}", item.primary_type.as_str());
     let _ = writeln!(
         out,
-        "  created: {}",
+        "{} {}: {}",
+        pick(locale, "已收入", "Captured"),
+        item.id,
+        item.title
+    );
+    let _ = writeln!(
+        out,
+        "  {}: {}",
+        pick(locale, "类型", "type"),
+        item.primary_type.as_str()
+    );
+    let _ = writeln!(
+        out,
+        "  {}: {}",
+        pick(locale, "创建时间", "created"),
         item.created_at.to_rfc3339_opts(SecondsFormat::Secs, true)
     );
     if let Some(job_id) = job_id {
-        let _ = writeln!(out, "  job: {job_id}");
+        let _ = writeln!(out, "  {}: {job_id}", pick(locale, "任务", "job"));
     }
     if let Some(hint) = hint {
         let _ = writeln!(out, "{hint}");
     }
 }
 
-pub(super) fn print_search(payload: Value, out: &mut dyn Write) {
+pub(super) fn print_search(payload: Value, locale: Locale, out: &mut dyn Write) {
     let hits = payload
         .get("hits")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
     if hits.is_empty() {
-        let _ = writeln!(out, "No results.");
+        let _ = writeln!(out, "{}", pick(locale, "无结果。", "No results."));
         if payload
             .get("degraded")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            let _ = writeln!(out, "  note: {}", text_field(&payload, "degraded_reason"));
+            let _ = writeln!(
+                out,
+                "  {}: {}",
+                pick(locale, "说明", "note"),
+                text_field(&payload, "degraded_reason")
+            );
         }
         return;
     }
@@ -63,11 +82,15 @@ pub(super) fn print_search(payload: Value, out: &mut dyn Write) {
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        let _ = writeln!(
-            out,
-            "note: vector channel degraded ({})",
-            text_field(&payload, "degraded_reason")
-        );
+        let reason = text_field(&payload, "degraded_reason");
+        match locale {
+            Locale::ZhCn => {
+                let _ = writeln!(out, "说明: 向量通道已降级（{reason}）");
+            }
+            Locale::En => {
+                let _ = writeln!(out, "note: vector channel degraded ({reason})");
+            }
+        }
     }
     for (index, hit) in hits.iter().enumerate() {
         let mut channels: Vec<&str> = Vec::new();
@@ -104,7 +127,7 @@ pub(super) fn print_search(payload: Value, out: &mut dyn Write) {
     }
 }
 
-pub(super) fn print_answer(payload: &Value, out: &mut dyn Write) {
+pub(super) fn print_answer(payload: &Value, locale: Locale, out: &mut dyn Write) {
     if let Some(answer) = payload.get("answer").and_then(Value::as_str) {
         if !answer.is_empty() {
             let _ = writeln!(out, "{answer}");
@@ -144,65 +167,96 @@ pub(super) fn print_answer(payload: &Value, out: &mut dyn Write) {
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        let _ = writeln!(out, "degraded: {}", text_field(payload, "degraded_reason"));
+        let _ = writeln!(
+            out,
+            "{}: {}",
+            pick(locale, "已降级", "degraded"),
+            text_field(payload, "degraded_reason")
+        );
     }
     let excluded = payload
         .get("excluded_cloud_items")
         .and_then(Value::as_u64)
         .unwrap_or(0);
     if excluded > 0 {
-        let _ = writeln!(
-            out,
-            "excluded from remote model: {excluded} local-only item(s)"
-        );
+        match locale {
+            Locale::ZhCn => {
+                let _ = writeln!(out, "已排除 {excluded} 条仅本地条目（未发送至远端模型）");
+            }
+            Locale::En => {
+                let _ = writeln!(
+                    out,
+                    "excluded from remote model: {excluded} local-only item(s)"
+                );
+            }
+        }
     }
 }
 
-pub(super) fn print_item(item: &LibraryItem, out: &mut dyn Write) {
+pub(super) fn print_item(item: &LibraryItem, locale: Locale, out: &mut dyn Write) {
     let _ = writeln!(out, "ID:       {}", item.id);
-    let _ = writeln!(out, "Title:    {}", item.title);
-    let _ = writeln!(out, "Type:     {}", item.primary_type.as_str());
-    let _ = writeln!(out, "Security: {}", item.security_level.as_str());
     let _ = writeln!(
         out,
-        "Created:  {}",
+        "{} {}",
+        pick(locale, "标题:    ", "Title:   "),
+        item.title
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "类型:    ", "Type:    "),
+        item.primary_type.as_str()
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "安全级别:", "Security:"),
+        item.security_level.as_str()
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "创建时间:", "Created: "),
         item.created_at.to_rfc3339_opts(SecondsFormat::Micros, true)
     );
     let _ = writeln!(
         out,
-        "Updated:  {}",
+        "{} {}",
+        pick(locale, "更新时间:", "Updated: "),
         item.updated_at.to_rfc3339_opts(SecondsFormat::Micros, true)
     );
     if let Some(deleted_at) = item.deleted_at {
         let _ = writeln!(
             out,
-            "Deleted:  {}",
+            "{} {}",
+            pick(locale, "删除时间:", "Deleted: "),
             deleted_at.to_rfc3339_opts(SecondsFormat::Micros, true)
         );
     }
     let _ = writeln!(
         out,
-        "Source:   {} ({})",
+        "{} {} ({})",
+        pick(locale, "来源:    ", "Source:  "),
         item.source.label,
         item.source.kind.as_str()
     );
     if let Some(location) = &item.source.location {
-        let _ = writeln!(out, "Locator:  {location}");
+        let _ = writeln!(out, "{} {location}", pick(locale, "位置:    ", "Locator: "));
     }
     if !item.content.is_empty() {
-        let _ = writeln!(out, "Text:");
+        let _ = writeln!(out, "{}", pick(locale, "正文:", "Text:"));
         let _ = writeln!(out, "{}", item.content);
     }
 }
 
-pub(super) fn print_jobs(data: &Value, out: &mut dyn Write) {
+pub(super) fn print_jobs(data: &Value, locale: Locale, out: &mut dyn Write) {
     let jobs = data
         .get("jobs")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
     if jobs.is_empty() {
-        let _ = writeln!(out, "No jobs.");
+        let _ = writeln!(out, "{}", pick(locale, "暂无任务。", "No jobs."));
         return;
     }
     for job in &jobs {
@@ -229,7 +283,8 @@ pub(super) fn print_jobs(data: &Value, out: &mut dyn Write) {
         if let Some(error_code) = job.get("error_code").and_then(Value::as_str) {
             let _ = writeln!(
                 out,
-                "  error: {error_code}: {}",
+                "  {}: {error_code}: {}",
+                pick(locale, "错误", "error"),
                 job.get("error_message")
                     .and_then(Value::as_str)
                     .unwrap_or("")
@@ -238,11 +293,12 @@ pub(super) fn print_jobs(data: &Value, out: &mut dyn Write) {
     }
 }
 
-pub(super) fn print_rag_status(data: &Value, out: &mut dyn Write) {
+pub(super) fn print_rag_status(data: &Value, locale: Locale, out: &mut dyn Write) {
     let embedding = data.get("embedding").cloned().unwrap_or(Value::Null);
     let _ = writeln!(
         out,
-        "Embedding: {} / {} (dims={}, {})",
+        "{}: {} / {} (dims={}, {})",
+        pick(locale, "嵌入模型", "Embedding"),
         text_field(&embedding, "provider"),
         text_field(&embedding, "model"),
         text_field(&embedding, "dimensions"),
@@ -251,15 +307,16 @@ pub(super) fn print_rag_status(data: &Value, out: &mut dyn Write) {
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            "available"
+            pick(locale, "可用", "available")
         } else {
-            "unavailable"
+            pick(locale, "不可用", "unavailable")
         }
     );
     let vector = data.get("vector_index").cloned().unwrap_or(Value::Null);
     let _ = writeln!(
         out,
-        "Vector index: generation={} status={} chunks={}/{} pending={} usable={}",
+        "{}: generation={} status={} chunks={}/{} pending={} usable={}",
+        pick(locale, "向量索引", "Vector index"),
         text_field(&vector, "generation"),
         text_field(&vector, "status"),
         text_field(&vector, "chunk_count"),
@@ -271,12 +328,17 @@ pub(super) fn print_rag_status(data: &Value, out: &mut dyn Write) {
             .unwrap_or(false)
     );
     if let Some(last_error) = vector.get("last_error").and_then(Value::as_str) {
-        let _ = writeln!(out, "  last error: {last_error}");
+        let _ = writeln!(
+            out,
+            "  {}: {last_error}",
+            pick(locale, "最近错误", "last error")
+        );
     }
     let chat = data.get("chat").cloned().unwrap_or(Value::Null);
     let _ = writeln!(
         out,
-        "Chat: {} / {} ({})",
+        "{}: {} / {} ({})",
+        pick(locale, "对话模型", "Chat"),
         text_field(&chat, "provider"),
         text_field(&chat, "model"),
         if chat
@@ -284,39 +346,46 @@ pub(super) fn print_rag_status(data: &Value, out: &mut dyn Write) {
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            "available"
+            pick(locale, "可用", "available")
         } else {
-            "unavailable"
+            pick(locale, "不可用", "unavailable")
         }
     );
     let index = data.get("index").cloned().unwrap_or(Value::Null);
     let _ = writeln!(
         out,
-        "Chunk index: generation={} chunks={}",
+        "{}: generation={} chunks={}",
+        pick(locale, "分块索引", "Chunk index"),
         text_field(&index, "active_generation"),
         text_field(&index, "chunk_count")
     );
 }
 
-pub(super) fn print_memory_status(data: &Value, out: &mut dyn Write) {
+pub(super) fn print_memory_status(data: &Value, locale: Locale, out: &mut dyn Write) {
     let collection = data.get("collection").cloned().unwrap_or(Value::Null);
     let outbox = data.get("outbox").cloned().unwrap_or(Value::Null);
     let counts = outbox.get("counts").cloned().unwrap_or(Value::Null);
     let snapshots = data.get("snapshots").cloned().unwrap_or(Value::Null);
     let totals = data.get("counts").cloned().unwrap_or(Value::Null);
     let coverage = data.get("coverage").cloned().unwrap_or(Value::Null);
-    let _ = writeln!(out, "Schema:      {}", text_field(data, "schema_version"));
     let _ = writeln!(
         out,
-        "Collection:  {} store_query_text={} backfill={}",
+        "{} {}",
+        pick(locale, "结构版本:   ", "Schema:     "),
+        text_field(data, "schema_version")
+    );
+    let _ = writeln!(
+        out,
+        "{} {} store_query_text={} backfill={}",
+        pick(locale, "采集状态:   ", "Collection: "),
         if collection
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            "enabled"
+            pick(locale, "已启用", "enabled")
         } else {
-            "disabled"
+            pick(locale, "已禁用", "disabled")
         },
         if collection
             .get("store_query_text")
@@ -331,12 +400,14 @@ pub(super) fn print_memory_status(data: &Value, out: &mut dyn Write) {
     );
     let _ = writeln!(
         out,
-        "Observing:   {}",
+        "{} {}",
+        pick(locale, "观察起点:   ", "Observing:  "),
         text_field(&collection, "observation_started_at")
     );
     let _ = writeln!(
         out,
-        "Outbox:      head={} pending={} processing={} done={} failed={}",
+        "{} head={} pending={} processing={} done={} failed={}",
+        pick(locale, "发件箱:     ", "Outbox:     "),
         text_field(&outbox, "head_sequence"),
         count_field(&counts, "pending"),
         count_field(&counts, "processing"),
@@ -345,7 +416,8 @@ pub(super) fn print_memory_status(data: &Value, out: &mut dyn Write) {
     );
     let _ = writeln!(
         out,
-        "Snapshots:   ready={} stale={} failed={} building={}",
+        "{} ready={} stale={} failed={} building={}",
+        pick(locale, "快照:       ", "Snapshots:  "),
         count_field(&snapshots, "ready_count"),
         count_field(&snapshots, "stale_count"),
         count_field(&snapshots, "failed_count"),
@@ -353,18 +425,25 @@ pub(super) fn print_memory_status(data: &Value, out: &mut dyn Write) {
     );
     let _ = writeln!(
         out,
-        "Counts:      entries={} events={} demands={} suppressions={}",
+        "{} entries={} events={} demands={} suppressions={}",
+        pick(locale, "计数:       ", "Counts:     "),
         count_field(&totals, "entries"),
         count_field(&totals, "events"),
         count_field(&totals, "demands"),
         count_field(&totals, "suppressions")
     );
-    let _ = writeln!(out, "Coverage:    {}", text_field(&coverage, "state"));
+    let _ = writeln!(
+        out,
+        "{} {}",
+        pick(locale, "覆盖度:     ", "Coverage:   "),
+        text_field(&coverage, "state")
+    );
 }
 
 pub(super) fn emit_model_status(
     out: &mut dyn Write,
     json: bool,
+    locale: Locale,
     status: &WhisperModelStatus,
 ) -> Result<(), IwError> {
     if json {
@@ -372,23 +451,43 @@ pub(super) fn emit_model_status(
         return Ok(());
     }
     match &status.model {
-        Some(model) => {
+        Some(model) => match locale {
+            Locale::ZhCn => {
+                let _ = writeln!(
+                    out,
+                    "当前 Whisper 模型: {}（{} 字节，{}）",
+                    model.name,
+                    model.size_bytes,
+                    origin_label(model.origin, locale)
+                );
+            }
+            Locale::En => {
+                let _ = writeln!(
+                    out,
+                    "Selected whisper model: {} ({} bytes, {})",
+                    model.name,
+                    model.size_bytes,
+                    origin_label(model.origin, locale)
+                );
+            }
+        },
+        None => {
             let _ = writeln!(
                 out,
-                "Selected whisper model: {} ({} bytes, {})",
-                model.name,
-                model.size_bytes,
-                origin_label(model.origin)
+                "{}",
+                pick(
+                    locale,
+                    "当前 Whisper 模型: 未配置",
+                    "Selected whisper model: not configured"
+                )
             );
-        }
-        None => {
-            let _ = writeln!(out, "Selected whisper model: not configured");
         }
     }
     let _ = writeln!(
         out,
-        "ASR available: {} ({})",
-        yes_no(status.available),
+        "{}: {} ({})",
+        pick(locale, "ASR 可用", "ASR available"),
+        yes_no(status.available, locale),
         status.detail
     );
     Ok(())
@@ -413,18 +512,21 @@ pub(super) fn size_mib(bytes: u64) -> String {
     format!("{:.0} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-pub(super) fn origin_label(origin: WhisperModelOrigin) -> &'static str {
-    match origin {
-        WhisperModelOrigin::Managed => "managed",
-        WhisperModelOrigin::Custom => "custom",
+pub(super) fn origin_label(origin: WhisperModelOrigin, locale: Locale) -> &'static str {
+    match (origin, locale) {
+        (WhisperModelOrigin::Managed, Locale::ZhCn) => "托管",
+        (WhisperModelOrigin::Custom, Locale::ZhCn) => "自定义",
+        (WhisperModelOrigin::Managed, Locale::En) => "managed",
+        (WhisperModelOrigin::Custom, Locale::En) => "custom",
     }
 }
 
-pub(super) fn yes_no(value: bool) -> &'static str {
-    if value {
-        "yes"
-    } else {
-        "no"
+pub(super) fn yes_no(value: bool, locale: Locale) -> &'static str {
+    match (value, locale) {
+        (true, Locale::ZhCn) => "是",
+        (false, Locale::ZhCn) => "否",
+        (true, Locale::En) => "yes",
+        (false, Locale::En) => "no",
     }
 }
 

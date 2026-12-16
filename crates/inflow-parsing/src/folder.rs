@@ -31,7 +31,7 @@ use inflow_domain::ids::{DocumentId, RevisionId};
 use inflow_domain::limits;
 use inflow_domain::models::{Document, Item, JsonMap, Revision};
 use inflow_domain::validate::utc_now;
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Locale, Result};
 use inflow_jobs::models::Job;
 use inflow_jobs::queue::JobQueue;
 use inflow_jobs::repository;
@@ -358,7 +358,26 @@ pub fn scan_folder(
     budgets: FolderScanBudgets,
     sample_registry: Option<&ParserRegistry>,
 ) -> Result<FolderScanOutcome> {
-    match scan_folder_incremental(root, folder_name, budgets, sample_registry, None, &[])? {
+    scan_folder_for_locale(root, folder_name, budgets, sample_registry, Locale::ZhCn)
+}
+
+/// Scan a local directory deterministically and render its overview/summary in `locale`.
+pub fn scan_folder_for_locale(
+    root: &Path,
+    folder_name: &str,
+    budgets: FolderScanBudgets,
+    sample_registry: Option<&ParserRegistry>,
+    locale: Locale,
+) -> Result<FolderScanOutcome> {
+    match scan_folder_incremental_for_locale(
+        root,
+        folder_name,
+        budgets,
+        sample_registry,
+        None,
+        &[],
+        locale,
+    )? {
         IncrementalFolderScan::Changed(outcome) => Ok(*outcome),
         IncrementalFolderScan::Unchanged { .. } => {
             unreachable!("scan without a previous fingerprint always yields Changed")
@@ -380,6 +399,27 @@ pub fn scan_folder_incremental(
     sample_registry: Option<&ParserRegistry>,
     previous_fingerprint: Option<&str>,
     previous_entries: &[folders::FolderEntryRecord],
+) -> Result<IncrementalFolderScan> {
+    scan_folder_incremental_for_locale(
+        root,
+        folder_name,
+        budgets,
+        sample_registry,
+        previous_fingerprint,
+        previous_entries,
+        Locale::ZhCn,
+    )
+}
+
+/// Variant of [`scan_folder_incremental`] rendering overview Markdown and rule summary in `locale`.
+pub fn scan_folder_incremental_for_locale(
+    root: &Path,
+    folder_name: &str,
+    budgets: FolderScanBudgets,
+    sample_registry: Option<&ParserRegistry>,
+    previous_fingerprint: Option<&str>,
+    previous_entries: &[folders::FolderEntryRecord],
+    locale: Locale,
 ) -> Result<IncrementalFolderScan> {
     let root_meta = fs::metadata(root).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => IwError::new(
@@ -676,8 +716,14 @@ pub fn scan_folder_incremental(
         .filter(|entry| entry.entry_kind == FolderEntryKind::File)
         .count() as u64;
 
-    let rule_summary =
-        build_rule_summary(folder_kind, total_files, total_dirs, total_bytes, &stats);
+    let rule_summary = build_rule_summary(
+        folder_kind,
+        total_files,
+        total_dirs,
+        total_bytes,
+        &stats,
+        locale,
+    );
 
     let canonical_markdown = assemble_canonical_markdown(
         folder_name,
@@ -689,6 +735,7 @@ pub fn scan_folder_incremental(
         skipped_unreadable,
         &stats,
         &entries,
+        locale,
     );
 
     Ok(IncrementalFolderScan::Changed(Box::new(
@@ -1307,14 +1354,20 @@ fn build_stats_payload(
     }
 }
 
-fn folder_kind_label(kind: FolderKind) -> &'static str {
-    match kind {
-        FolderKind::CodeRepo => "代码项目",
-        FolderKind::DocsCollection => "文档资料集",
-        FolderKind::MediaLibrary => "媒体素材库",
-        FolderKind::DataWorkspace => "数据工作区",
-        FolderKind::Mixed => "综合文件夹",
-        FolderKind::Empty => "空文件夹",
+fn folder_kind_label(kind: FolderKind, locale: Locale) -> &'static str {
+    match (kind, locale) {
+        (FolderKind::CodeRepo, Locale::ZhCn) => "代码项目",
+        (FolderKind::DocsCollection, Locale::ZhCn) => "文档资料集",
+        (FolderKind::MediaLibrary, Locale::ZhCn) => "媒体素材库",
+        (FolderKind::DataWorkspace, Locale::ZhCn) => "数据工作区",
+        (FolderKind::Mixed, Locale::ZhCn) => "综合文件夹",
+        (FolderKind::Empty, Locale::ZhCn) => "空文件夹",
+        (FolderKind::CodeRepo, Locale::En) => "Code repository",
+        (FolderKind::DocsCollection, Locale::En) => "Documentation collection",
+        (FolderKind::MediaLibrary, Locale::En) => "Media library",
+        (FolderKind::DataWorkspace, Locale::En) => "Data workspace",
+        (FolderKind::Mixed, Locale::En) => "Mixed folder",
+        (FolderKind::Empty, Locale::En) => "Empty folder",
     }
 }
 
@@ -1334,17 +1387,30 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
+fn en_count(n: u64, singular: &str, plural: &str) -> String {
+    if n == 1 {
+        format!("{n} {singular}")
+    } else {
+        format!("{n} {plural}")
+    }
+}
+
 fn build_rule_summary(
     kind: FolderKind,
     total_files: u64,
     total_dirs: u64,
     total_bytes: u64,
     stats: &FolderStatsPayload,
+    locale: Locale,
 ) -> String {
     if kind == FolderKind::Empty {
-        return "空文件夹，当前不包含任何文件。".to_owned();
+        return match locale {
+            Locale::ZhCn => "空文件夹，当前不包含任何文件。",
+            Locale::En => "Empty folder containing no files.",
+        }
+        .to_owned();
     }
-    let kind_text = folder_kind_label(kind);
+    let kind_text = folder_kind_label(kind, locale);
     let tech_suffix = if stats.tech_signals.is_empty() {
         String::new()
     } else {
@@ -1354,7 +1420,10 @@ fn build_rule_summary(
             .take(4)
             .map(String::as_str)
             .collect();
-        format!("（{}）", joined.join(" / "))
+        match locale {
+            Locale::ZhCn => format!("（{}）", joined.join(" / ")),
+            Locale::En => format!(" ({})", joined.join(" / ")),
+        }
     };
     let subdirs_suffix = if stats.top_subdirs.is_empty() {
         String::new()
@@ -1365,12 +1434,23 @@ fn build_rule_summary(
             .take(3)
             .map(|dir| format!("{}/", dir.name))
             .collect();
-        format!("，主要目录包括 {}", names.join("、"))
+        match locale {
+            Locale::ZhCn => format!("，主要目录包括 {}", names.join("、")),
+            Locale::En => format!("; top directories: {}", names.join(", ")),
+        }
     };
-    format!(
-        "{kind_text}{tech_suffix}，包含 {total_files} 个文件、{total_dirs} 个目录（{}）{subdirs_suffix}。",
-        format_bytes_human(total_bytes)
-    )
+    match locale {
+        Locale::ZhCn => format!(
+            "{kind_text}{tech_suffix}，包含 {total_files} 个文件、{total_dirs} 个目录（{}）{subdirs_suffix}。",
+            format_bytes_human(total_bytes)
+        ),
+        Locale::En => format!(
+            "{kind_text}{tech_suffix} with {} and {} ({}){subdirs_suffix}.",
+            en_count(total_files, "file", "files"),
+            en_count(total_dirs, "directory", "directories"),
+            format_bytes_human(total_bytes)
+        ),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1384,24 +1464,59 @@ fn assemble_canonical_markdown(
     skipped_unreadable: u64,
     stats: &FolderStatsPayload,
     entries: &[NewFolderEntry],
+    locale: Locale,
 ) -> String {
+    let is_en = locale == Locale::En;
     let mut out = String::new();
     out.push_str("# ");
     out.push_str(folder_name);
-    out.push_str("\n\n## 目录概览\n\n");
-    out.push_str(&format!("- 目录画像：{}\n", folder_kind_label(folder_kind)));
+    out.push_str(if is_en {
+        "\n\n## Directory Overview\n\n"
+    } else {
+        "\n\n## 目录概览\n\n"
+    });
     out.push_str(&format!(
-        "- 规模统计：{total_files} 个文件，{total_dirs} 个子目录，总计 {}\n",
-        format_bytes_human(total_bytes)
+        "{}{}\n",
+        if is_en {
+            "- Profile: "
+        } else {
+            "- 目录画像："
+        },
+        folder_kind_label(folder_kind, locale)
     ));
+    if is_en {
+        out.push_str(&format!(
+            "- Scale: {}, {}, {} total\n",
+            en_count(total_files, "file", "files"),
+            en_count(total_dirs, "subdirectory", "subdirectories"),
+            format_bytes_human(total_bytes)
+        ));
+    } else {
+        out.push_str(&format!(
+            "- 规模统计：{total_files} 个文件，{total_dirs} 个子目录，总计 {}\n",
+            format_bytes_human(total_bytes)
+        ));
+    }
     if !stats.tech_signals.is_empty() {
         out.push_str(&format!(
-            "- 技术栈与特征：{}\n",
-            stats.tech_signals.join("、")
+            "{}{}\n",
+            if is_en {
+                "- Stack & signals: "
+            } else {
+                "- 技术栈与特征："
+            },
+            stats.tech_signals.join(if is_en { ", " } else { "、" })
         ));
     }
     if let Some(ref branch) = stats.git_branch {
-        out.push_str(&format!("- Git 分支：{branch}\n"));
+        out.push_str(&format!(
+            "{}{branch}\n",
+            if is_en {
+                "- Git branch: "
+            } else {
+                "- Git 分支："
+            }
+        ));
     }
     if !stats.format_breakdown.is_empty() {
         let parts: Vec<String> = stats
@@ -1417,40 +1532,91 @@ fn assemble_canonical_markdown(
                 )
             })
             .collect();
-        out.push_str(&format!("- 格式构成：{}\n", parts.join(" · ")));
+        out.push_str(&format!(
+            "{}{}\n",
+            if is_en {
+                "- Formats: "
+            } else {
+                "- 格式构成："
+            },
+            parts.join(" · ")
+        ));
     }
     if skipped_ignored > 0 {
-        out.push_str(&format!(
-            "- 已自动忽略 {skipped_ignored} 个工程/构建目录（{}）\n",
-            stats.ignored_dir_names.join("、")
-        ));
+        if is_en {
+            out.push_str(&format!(
+                "- Automatically ignored {} ({})\n",
+                en_count(
+                    skipped_ignored,
+                    "build/project directory",
+                    "build/project directories"
+                ),
+                stats.ignored_dir_names.join(", ")
+            ));
+        } else {
+            out.push_str(&format!(
+                "- 已自动忽略 {skipped_ignored} 个工程/构建目录（{}）\n",
+                stats.ignored_dir_names.join("、")
+            ));
+        }
     }
     if stats.secret_files_skipped > 0 {
-        out.push_str(&format!(
-            "- 已本地隔离 {} 个敏感配置文件（未读取内容）\n",
-            stats.secret_files_skipped
-        ));
+        if is_en {
+            out.push_str(&format!(
+                "- Isolated {} locally (content not read)\n",
+                en_count(
+                    stats.secret_files_skipped,
+                    "sensitive config file",
+                    "sensitive config files"
+                )
+            ));
+        } else {
+            out.push_str(&format!(
+                "- 已本地隔离 {} 个敏感配置文件（未读取内容）\n",
+                stats.secret_files_skipped
+            ));
+        }
     }
     if skipped_unreadable > 0 {
-        out.push_str(&format!(
-            "- 有 {skipped_unreadable} 个子项因权限限制未读取\n"
-        ));
+        if is_en {
+            out.push_str(&format!(
+                "- Skipped {} due to permissions\n",
+                en_count(skipped_unreadable, "unreadable entry", "unreadable entries")
+            ));
+        } else {
+            out.push_str(&format!(
+                "- 有 {skipped_unreadable} 个子项因权限限制未读取\n"
+            ));
+        }
     }
 
     // Bounded top-level / shallow directory tree.
-    out.push_str("\n## 目录结构\n\n");
+    out.push_str(if is_en {
+        "\n## Directory Structure\n\n"
+    } else {
+        "\n## 目录结构\n\n"
+    });
     let mut tree_entries: Vec<&NewFolderEntry> =
         entries.iter().filter(|entry| entry.depth <= 3).collect();
     tree_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     for entry in tree_entries.into_iter().take(MAX_TREE_LINES) {
         let indent = "  ".repeat(entry.depth.saturating_sub(1) as usize);
         if entry.entry_kind == FolderEntryKind::Dir {
-            out.push_str(&format!(
-                "{indent}- {}/ ({} 文件, {})\n",
-                entry.name,
-                entry.child_count,
-                format_bytes_human(entry.size_bytes)
-            ));
+            if is_en {
+                out.push_str(&format!(
+                    "{indent}- {}/ ({}, {})\n",
+                    entry.name,
+                    en_count(entry.child_count, "file", "files"),
+                    format_bytes_human(entry.size_bytes)
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{indent}- {}/ ({} 文件, {})\n",
+                    entry.name,
+                    entry.child_count,
+                    format_bytes_human(entry.size_bytes)
+                ));
+            }
         } else {
             out.push_str(&format!(
                 "{indent}- {} ({})\n",
@@ -1475,7 +1641,11 @@ fn assemble_canonical_markdown(
     });
     for entry in sampled {
         if let Some(ref excerpt) = entry.excerpt {
-            out.push_str(&format!("\n## [文件] {}\n\n", entry.relative_path));
+            out.push_str(&format!(
+                "\n## [{}] {}\n\n",
+                if is_en { "File" } else { "文件" },
+                entry.relative_path
+            ));
             out.push_str(excerpt);
             out.push('\n');
         }
@@ -1492,7 +1662,11 @@ fn assemble_canonical_markdown(
         .take(MAX_MANIFEST_LINES)
         .collect();
     if !unsampled_files.is_empty() {
-        out.push_str("\n## 索引文件清单\n\n");
+        out.push_str(if is_en {
+            "\n## Indexed File Manifest\n\n"
+        } else {
+            "\n## 索引文件清单\n\n"
+        });
         for rel in unsampled_files {
             out.push_str("- ");
             out.push_str(rel);
@@ -1566,6 +1740,7 @@ pub struct AnalyzeFolderHandler {
     sample_registry: Arc<ParserRegistry>,
     chunker: TextChunker,
     budgets: FolderScanBudgets,
+    locale: Locale,
 }
 
 impl AnalyzeFolderHandler {
@@ -1579,6 +1754,7 @@ impl AnalyzeFolderHandler {
             sample_registry,
             chunker,
             budgets: FolderScanBudgets::default(),
+            locale: Locale::ZhCn,
         })
     }
 
@@ -1586,6 +1762,13 @@ impl AnalyzeFolderHandler {
     #[must_use]
     pub fn with_budgets(mut self, budgets: FolderScanBudgets) -> Self {
         self.budgets = budgets;
+        self
+    }
+
+    /// Set the locale used for generated folder overview Markdown and rule summaries.
+    #[must_use]
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = locale;
         self
     }
 
@@ -1663,13 +1846,14 @@ impl AnalyzeFolderHandler {
         } else {
             None
         };
-        let incremental = scan_folder_incremental(
+        let incremental = scan_folder_incremental_for_locale(
             Path::new(&root_path),
             item.title(),
             self.budgets,
             Some(&self.sample_registry),
             prev_fp,
             &prev_entries,
+            self.locale,
         )
         .map_err(|error| match error.code() {
             ErrorCode::FilesystemError => JobFailure::fatal(error),
@@ -2068,6 +2252,20 @@ mod tests {
             .contains(&root.display().to_string()));
         // README content MUST be sampled under a dedicated file section.
         assert!(outcome.canonical_markdown.contains("## [文件] README.md"));
+        let outcome_en = scan_folder_for_locale(
+            &root,
+            "demo",
+            FolderScanBudgets::default(),
+            Some(&registry),
+            Locale::En,
+        )
+        .expect("en scan");
+        assert!(outcome_en
+            .canonical_markdown
+            .contains("## Directory Overview"));
+        assert!(outcome_en
+            .canonical_markdown
+            .contains("## [File] README.md"));
         assert!(outcome
             .canonical_markdown
             .contains("Local-first knowledge base"));

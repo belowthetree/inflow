@@ -113,9 +113,10 @@ pub(crate) fn is_accessibility_granted() -> bool {
 }
 
 pub(crate) fn open_accessibility_settings() -> Result<(), inflow_core::IwError> {
-    Err(inflow_core::IwError::unsupported_operation(
-        "当前平台不支持打开 macOS 辅助功能设置。",
-    ))
+    Err(
+        inflow_core::IwError::unsupported_operation("当前平台不支持打开 macOS 辅助功能设置。")
+            .with_detail("reason", "accessibility_unsupported"),
+    )
 }
 
 pub(crate) struct NativeSelectionListener {

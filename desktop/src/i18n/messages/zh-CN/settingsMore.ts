@@ -50,6 +50,10 @@ export const zhSettingsMore = {
     "使用 whisper-cli（whisper.cpp）与本机 ggml 模型文件；界面只保存 命令与模型路径，语音转写由本地核心调用。",
   "settings.parsing.asr.engineLabel": "ASR 引擎",
   "settings.parsing.asr.langLabel": "转写语言",
+  "settings.parsing.asr.nonZhHint":
+    "当前语音转写语言默认为 zh（中文）。如需识别英文或多语音频，建议设为 auto（自动检测）或 en。",
+  "settings.parsing.asr.applyAuto": "设为 auto",
+  "settings.parsing.asr.appliedAuto": "已将转写语言切换为 auto（自动检测）。",
   "settings.parsing.asr.commandLabel": "whisper-cli 命令或路径",
   "settings.parsing.asr.commandPlaceholderMacos":
     "留空使用内置 sidecar 或 PATH，或填写 whisper-cli 完整路径",

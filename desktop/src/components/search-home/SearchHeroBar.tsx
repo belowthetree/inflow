@@ -9,7 +9,12 @@ import type { FormEvent, KeyboardEvent, RefObject } from "react";
 import type { CategorySummary } from "../../bridge/types";
 import type { OmniComposerController } from "../../hooks/useOmniComposer";
 import type { SearchMode } from "../../hooks/useSearchWorkspace";
-import { useI18n } from "../../i18n";
+import {
+  displayCategory,
+  displayTag,
+  normalizeTagInput,
+  useI18n,
+} from "../../i18n";
 import type { NoParamMessageKey } from "../../i18n";
 import { submitShortcutLabel } from "../../lib/platform";
 import { MAX_TEXT_EXTRACTED_LINKS } from "../../lib/textLinks";
@@ -138,7 +143,7 @@ export function SearchHeroBar({
   suppressCaptureStatus = false,
   agentPending,
 }: SearchHeroBarProps) {
-  const { t, tPlural } = useI18n();
+  const { t, tPlural, locale } = useI18n();
   const isQuick = mode === "quick";
   const [filterOpen, setFilterOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
@@ -510,7 +515,7 @@ export function SearchHeroBar({
   };
 
   const addTagDraft = () => {
-    const cleaned = tagDraft.trim().replace(/^#/, "");
+    const cleaned = normalizeTagInput(tagDraft.trim().replace(/^#/, ""));
     if (!cleaned) return;
     if (!tagFilters.includes(cleaned)) {
       onToggleTagFilter(cleaned);
@@ -908,7 +913,9 @@ export function SearchHeroBar({
               className="active-filter-chip"
               onClick={() => onCategoryFilterChange(null)}
             >
-              {t("search.filter.chip.category", { category: categoryFilter })}
+              {t("search.filter.chip.category", {
+                category: displayCategory(categoryFilter, locale),
+              })}
             </button>
           ) : null}
           {formatFilter ? (
@@ -931,7 +938,7 @@ export function SearchHeroBar({
               className="active-filter-chip"
               onClick={() => onToggleTagFilter(tag)}
             >
-              #{tag} ×
+              #{displayTag(tag, locale)} ×
             </button>
           ))}
           <button
@@ -1024,7 +1031,7 @@ export function SearchHeroBar({
                       )
                     }
                   >
-                    {cat.name} ({cat.count})
+                    {displayCategory(cat.name, locale)} ({cat.count})
                   </button>
                 ))}
               </div>

@@ -1,4 +1,4 @@
-import { t } from "../i18n";
+import { describeErrorText, t } from "../i18n";
 import type {
   AgentAskInput,
   AgentAskResult,
@@ -631,16 +631,10 @@ export class DesktopBridgeError extends Error {
   }
 }
 
-/** 把 unknown 异常转换为可直接展示的中文消息。 */
+/** 把 unknown 异常转换为可直接展示的本地化错误消息。 */
 export function describeError(
   error: unknown,
   fallback = t("common.operationFailed"),
 ): string {
-  if (error instanceof Error && error.message.trim()) {
-    return error.message;
-  }
-  if (typeof error === "string" && error.trim()) {
-    return error;
-  }
-  return fallback;
+  return describeErrorText(error, fallback);
 }

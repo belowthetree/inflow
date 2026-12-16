@@ -34,7 +34,7 @@ pub(super) fn handle_search(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    print_search(payload, out);
+    print_search(payload, core.runtime_locale(), out);
     Ok(())
 }
 
@@ -58,6 +58,6 @@ pub(super) fn handle_ask(
         print_json(out, &success_envelope(payload));
         return Ok(());
     }
-    print_answer(&payload, out);
+    print_answer(&payload, core.runtime_locale(), out);
     Ok(())
 }

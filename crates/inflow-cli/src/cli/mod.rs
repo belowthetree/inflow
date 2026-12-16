@@ -21,6 +21,7 @@ mod entities;
 mod index_rag;
 mod jobs;
 mod memory;
+mod messages;
 mod models;
 mod native_host;
 mod present;

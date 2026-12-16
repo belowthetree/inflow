@@ -59,6 +59,11 @@ export const enSettingsMore = {
     "Uses whisper-cli (whisper.cpp) with a local ggml model file. Settings store only the command and model path; transcription is invoked by the local core.",
   "settings.parsing.asr.engineLabel": "ASR engine",
   "settings.parsing.asr.langLabel": "Transcription language",
+  "settings.parsing.asr.nonZhHint":
+    "Transcription language defaults to zh (Chinese). For English or multilingual audio, switch to auto (auto-detect) or en.",
+  "settings.parsing.asr.applyAuto": "Switch to auto",
+  "settings.parsing.asr.appliedAuto":
+    "Switched transcription language to auto (auto-detect).",
   "settings.parsing.asr.commandLabel": "whisper-cli command or path",
   "settings.parsing.asr.commandPlaceholderMacos":
     "Leave blank to use bundled sidecar or PATH, or enter the full whisper-cli path",

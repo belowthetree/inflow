@@ -4,7 +4,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
-import { useI18n } from "../../i18n";
+import { displayCategory, displayTag, useI18n } from "../../i18n";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
@@ -459,11 +459,13 @@ function renderItemCard(
           {!compact && (resolved.category || resolved.tags.length > 0) ? (
             <div className="pres-card-tags">
               {resolved.category ? (
-                <span className="pres-tag is-cat">{resolved.category}</span>
+                <span className="pres-tag is-cat">
+                  {displayCategory(resolved.category)}
+                </span>
               ) : null}
               {resolved.tags.slice(0, 3).map((tag) => (
                 <span key={tag} className="pres-tag">
-                  #{tag}
+                  #{displayTag(tag)}
                 </span>
               ))}
             </div>

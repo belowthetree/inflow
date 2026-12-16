@@ -1,5 +1,5 @@
 import type { WhisperModelController } from "../../hooks/useWhisperModel";
-import { useI18n } from "../../i18n";
+import { displayWhisperProfileLabel, useI18n } from "../../i18n";
 import { ErrorNotice } from "../ErrorNotice";
 import type { WhisperModelForm } from "./useWhisperModelForm";
 
@@ -26,7 +26,7 @@ export function WhisperModelSection({
   whisper,
   form,
 }: WhisperModelSectionProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const {
     activeProfileId,
     onSelectProfile,
@@ -108,7 +108,7 @@ export function WhisperModelSection({
               >
                 {whisper.status.profiles.map((profile) => (
                   <option key={profile.id} value={profile.id}>
-                    {profile.label}
+                    {displayWhisperProfileLabel(profile, locale)}
                   </option>
                 ))}
               </select>

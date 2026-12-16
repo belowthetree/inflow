@@ -89,13 +89,16 @@ pub use engines::{
 };
 pub use folder::{
     build_folder_sample_registry, format_family_for_extension, is_ignored_dir_name,
-    is_opaque_package_bundle_dir_name, is_secret_file_name, scan_folder, scan_folder_incremental,
-    AnalyzeFolderHandler, FolderDiffSummary, FolderExtensionBucket, FolderFormatBucket,
-    FolderLargestFileStat, FolderScanBudgets, FolderScanOutcome, FolderStatsPayload,
-    FolderSubdirStat, IncrementalFolderScan, FOLDER_PARSER_ID, FOLDER_PARSER_VERSION,
-    REANALYZE_FOLDER_KEY_PREFIX,
+    is_opaque_package_bundle_dir_name, is_secret_file_name, scan_folder, scan_folder_for_locale,
+    scan_folder_incremental, scan_folder_incremental_for_locale, AnalyzeFolderHandler,
+    FolderDiffSummary, FolderExtensionBucket, FolderFormatBucket, FolderLargestFileStat,
+    FolderScanBudgets, FolderScanOutcome, FolderStatsPayload, FolderSubdirStat,
+    IncrementalFolderScan, FOLDER_PARSER_ID, FOLDER_PARSER_VERSION, REANALYZE_FOLDER_KEY_PREFIX,
 };
-pub use handler::{build_worker_registry, ParseHandler, REANALYZE_PARSE_KEY_PREFIX};
+pub use handler::{
+    build_worker_registry, build_worker_registry_for_locale, ParseHandler,
+    REANALYZE_PARSE_KEY_PREFIX,
+};
 pub use html::{HtmlParser, HTML_PARSER_ID, HTML_PARSER_VERSION};
 pub use image::{ImageOcrParser, IMAGE_OCR_PARSER_ID, IMAGE_OCR_PARSER_VERSION};
 pub use json::{JsonParser, JSON_PARSER_ID, JSON_PARSER_VERSION};

@@ -1,6 +1,6 @@
 import type { HybridSearchHit } from "../../bridge/types";
 import { ITEM_TYPE_LABELS } from "../../bridge/types";
-import { useI18n } from "../../i18n";
+import { displayCategory, displayTag, useI18n } from "../../i18n";
 import { formatShortDate } from "../../lib/format";
 import type {
   ItemReanalyzeMap,
@@ -56,7 +56,7 @@ export function SemanticHitList({
   onRetry,
   onClearSearch,
 }: SemanticHitListProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   if (listState === "error" && hits.length === 0) {
     return (
@@ -128,13 +128,15 @@ export function SemanticHitList({
                 <span className="item-card-snippet">{hit.snippet}</span>
                 {hit.category ? (
                   <span className="item-card-meta">
-                    <span className="item-card-category">{hit.category}</span>
+                    <span className="item-card-category">
+                      {displayCategory(hit.category, locale)}
+                    </span>
                   </span>
                 ) : null}
                 {hit.tags.length > 0 ? (
                   <span className="item-card-tags">
                     {hit.tags.map((tag) => (
-                      <span key={tag}>#{tag}</span>
+                      <span key={tag}>#{displayTag(tag, locale)}</span>
                     ))}
                   </span>
                 ) : null}

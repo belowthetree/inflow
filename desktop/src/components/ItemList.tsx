@@ -6,7 +6,7 @@ import {
   ITEM_TYPE_LABELS,
 } from "../bridge/types";
 import { describeError } from "../bridge/DesktopBridge";
-import { useI18n } from "../i18n";
+import { displayCategory, displayTag, useI18n } from "../i18n";
 import { formatAssetSize } from "../lib/assetUrl";
 import { formatShortDate, makeSnippet } from "../lib/format";
 import { safeHostname, safeHttpUrl } from "../lib/textLinks";
@@ -69,7 +69,7 @@ export function ItemList({
   emptyTitle,
   emptyDescription,
 }: ItemListProps) {
-  const { t, tPlural } = useI18n();
+  const { t, tPlural, locale } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   // 同一时刻最多一张卡片处于确认态；pending 期间不允许再发起删除。
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -274,7 +274,9 @@ export function ItemList({
                 {item.category || itemFormat ? (
                   <span className="item-card-meta">
                     {item.category ? (
-                      <span className="item-card-category">{item.category}</span>
+                      <span className="item-card-category">
+                        {displayCategory(item.category, locale)}
+                      </span>
                     ) : null}
                     {itemFormat ? (
                       <span className="item-card-format">{itemFormat}</span>
@@ -284,7 +286,7 @@ export function ItemList({
                 {item.tags.length > 0 ? (
                   <span className="item-card-tags">
                     {item.tags.map((tag) => (
-                      <span key={tag}>#{tag}</span>
+                      <span key={tag}>#{displayTag(tag, locale)}</span>
                     ))}
                   </span>
                 ) : null}

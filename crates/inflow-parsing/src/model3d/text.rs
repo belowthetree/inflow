@@ -6,17 +6,27 @@
 
 use std::fmt::Write as _;
 
-use inflow_domain::{limits, redact_sensitive};
+use inflow_domain::{limits, redact_sensitive, Locale};
 
 use crate::text::clamp_text;
 
 use super::scene::ModelScene;
 
-/// Render a structured, bounded canonical Markdown document for `scene`.
+/// Render a structured, bounded canonical Markdown document for `scene` (default Chinese).
 pub fn build_canonical_markdown(
     scene: &ModelScene,
     display_name: &str,
     extra_warnings: &[String],
+) -> (String, Vec<String>) {
+    build_canonical_markdown_for_locale(scene, display_name, extra_warnings, Locale::ZhCn)
+}
+
+/// Render a structured, bounded canonical Markdown document for `scene` in `locale`.
+pub fn build_canonical_markdown_for_locale(
+    scene: &ModelScene,
+    display_name: &str,
+    extra_warnings: &[String],
+    locale: Locale,
 ) -> (String, Vec<String>) {
     let mut warnings = scene.warnings.clone();
     warnings.extend(extra_warnings.iter().cloned());
@@ -28,43 +38,111 @@ pub fn build_canonical_markdown(
         .filter(|s| !s.is_empty())
         .unwrap_or(display_name);
     let safe_heading = redact_sensitive(heading, limits::MAX_TITLE_LENGTH);
+    let is_en = locale == Locale::En;
 
     let mut out = String::with_capacity(2048);
     let _ = writeln!(out, "# {safe_heading}\n");
 
     // 1. Overview
-    let _ = writeln!(out, "## 模型概览");
-    let _ = writeln!(out, "- 格式：{}", scene.format_label);
-    if let Some(generator) = scene.generator.as_deref() {
-        let _ = writeln!(out, "- 制作工具：{}", redact_sensitive(generator, 200));
-    }
-    if let Some(author) = scene.author.as_deref() {
-        let _ = writeln!(out, "- 作者：{}", redact_sensitive(author, 200));
-    }
     let _ = writeln!(
         out,
-        "- 拓扑：{} 个网格 · {} 顶点 · {} 三角面",
-        scene.meshes.len(),
-        format_count(scene.total_vertex_count),
-        format_count(scene.total_triangle_count),
+        "{}",
+        if is_en {
+            "## Model Overview"
+        } else {
+            "## 模型概览"
+        }
     );
+    let _ = writeln!(
+        out,
+        "{}{}",
+        if is_en { "- Format: " } else { "- 格式：" },
+        scene.format_label
+    );
+    if let Some(generator) = scene.generator.as_deref() {
+        let _ = writeln!(
+            out,
+            "{}{}",
+            if is_en {
+                "- Generator: "
+            } else {
+                "- 制作工具："
+            },
+            redact_sensitive(generator, 200)
+        );
+    }
+    if let Some(author) = scene.author.as_deref() {
+        let _ = writeln!(
+            out,
+            "{}{}",
+            if is_en { "- Author: " } else { "- 作者：" },
+            redact_sensitive(author, 200)
+        );
+    }
+    if is_en {
+        let _ = writeln!(
+            out,
+            "- Topology: {} {} · {} vertices · {} triangles",
+            scene.meshes.len(),
+            if scene.meshes.len() == 1 {
+                "mesh"
+            } else {
+                "meshes"
+            },
+            format_count(scene.total_vertex_count),
+            format_count(scene.total_triangle_count),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "- 拓扑：{} 个网格 · {} 顶点 · {} 三角面",
+            scene.meshes.len(),
+            format_count(scene.total_vertex_count),
+            format_count(scene.total_triangle_count),
+        );
+    }
     let bounds = scene.world_bounds();
     if bounds.is_valid() {
         let size = bounds.size();
         let mut axis_note = String::new();
         if let Some(axis) = scene.original_up_axis.as_deref() {
-            let _ = write!(axis_note, "原坐标系：{axis}");
+            let _ = write!(
+                axis_note,
+                "{}{axis}",
+                if is_en {
+                    "up axis: "
+                } else {
+                    "原坐标系："
+                }
+            );
         }
         if let Some(unit) = scene.original_unit.as_deref() {
             if !axis_note.is_empty() {
-                axis_note.push('，');
+                axis_note.push_str(if is_en { ", " } else { "，" });
             }
-            let _ = write!(axis_note, "原单位：{unit}");
+            let _ = write!(
+                axis_note,
+                "{}{unit}",
+                if is_en { "unit: " } else { "原单位：" }
+            );
         }
         if axis_note.is_empty() {
             let _ = writeln!(
                 out,
-                "- 尺寸（归一化）：{:.3} × {:.3} × {:.3} m",
+                "{}{:.3} × {:.3} × {:.3} m",
+                if is_en {
+                    "- Dimensions (normalized): "
+                } else {
+                    "- 尺寸（归一化）："
+                },
+                size.x,
+                size.y,
+                size.z
+            );
+        } else if is_en {
+            let _ = writeln!(
+                out,
+                "- Dimensions (normalized): {:.3} × {:.3} × {:.3} m ({axis_note})",
                 size.x, size.y, size.z
             );
         } else {
@@ -75,37 +153,110 @@ pub fn build_canonical_markdown(
             );
         }
     }
-    let _ = writeln!(
-        out,
-        "- 材质与贴图：{} 个材质 · {} 张贴图（内嵌 {} 张，外链 {} 张）",
-        scene.materials.len(),
-        scene.textures.len(),
-        scene.embedded_texture_count(),
-        scene.external_texture_count,
-    );
+    if is_en {
+        let _ = writeln!(
+            out,
+            "- Materials & textures: {} {} · {} {} ({} embedded, {} external)",
+            scene.materials.len(),
+            if scene.materials.len() == 1 {
+                "material"
+            } else {
+                "materials"
+            },
+            scene.textures.len(),
+            if scene.textures.len() == 1 {
+                "texture"
+            } else {
+                "textures"
+            },
+            scene.embedded_texture_count(),
+            scene.external_texture_count,
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "- 材质与贴图：{} 个材质 · {} 张贴图（内嵌 {} 张，外链 {} 张）",
+            scene.materials.len(),
+            scene.textures.len(),
+            scene.embedded_texture_count(),
+            scene.external_texture_count,
+        );
+    }
     if !scene.bone_names.is_empty()
         || !scene.animations.is_empty()
         || !scene.blend_shape_names.is_empty()
     {
-        let _ = writeln!(
-            out,
-            "- 骨骼与动画：{} 根骨骼 · {} 段动画 · {} 个形态键",
-            scene.bone_names.len(),
-            scene.animations.len(),
-            scene.blend_shape_names.len(),
-        );
+        if is_en {
+            let _ = writeln!(
+                out,
+                "- Rig & animation: {} {} · {} {} · {} {}",
+                scene.bone_names.len(),
+                if scene.bone_names.len() == 1 {
+                    "bone"
+                } else {
+                    "bones"
+                },
+                scene.animations.len(),
+                if scene.animations.len() == 1 {
+                    "animation"
+                } else {
+                    "animations"
+                },
+                scene.blend_shape_names.len(),
+                if scene.blend_shape_names.len() == 1 {
+                    "blend shape"
+                } else {
+                    "blend shapes"
+                },
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- 骨骼与动画：{} 根骨骼 · {} 段动画 · {} 个形态键",
+                scene.bone_names.len(),
+                scene.animations.len(),
+                scene.blend_shape_names.len(),
+            );
+        }
     }
     if scene.camera_count > 0 || scene.light_count > 0 {
-        let _ = writeln!(
-            out,
-            "- 场景辅助：{} 台相机 · {} 盏灯光",
-            scene.camera_count, scene.light_count
-        );
+        if is_en {
+            let _ = writeln!(
+                out,
+                "- Scene helpers: {} {} · {} {}",
+                scene.camera_count,
+                if scene.camera_count == 1 {
+                    "camera"
+                } else {
+                    "cameras"
+                },
+                scene.light_count,
+                if scene.light_count == 1 {
+                    "light"
+                } else {
+                    "lights"
+                },
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- 场景辅助：{} 台相机 · {} 盏灯光",
+                scene.camera_count, scene.light_count
+            );
+        }
     }
 
     // 2. Named scene nodes
     if !scene.nodes.is_empty() {
-        let _ = writeln!(out, "\n## 场景层级与对象");
+        let _ = writeln!(
+            out,
+            "{}",
+            if is_en {
+                "\n## Scene Hierarchy & Objects"
+            } else {
+                "\n## 场景层级与对象"
+            }
+        );
         let limit = limits::MAX_MODEL_NODES_IN_TEXT;
         for node in scene.nodes.iter().take(limit) {
             let indent = "  ".repeat(usize::from(node.depth.min(6) as u8));
@@ -113,9 +264,10 @@ pub fn build_canonical_markdown(
             if node.triangle_count > 0 {
                 let _ = writeln!(
                     out,
-                    "{indent}- {safe_name} [{}] ({} 面)",
+                    "{indent}- {safe_name} [{}] ({} {})",
                     node.kind,
-                    format_count(node.triangle_count)
+                    format_count(node.triangle_count),
+                    if is_en { "tris" } else { "面" }
                 );
             } else {
                 let _ = writeln!(out, "{indent}- {safe_name} [{}]", node.kind);
@@ -123,7 +275,11 @@ pub fn build_canonical_markdown(
         }
         if scene.nodes.len() > limit {
             let omitted = scene.nodes.len() - limit;
-            let _ = writeln!(out, "- … 其余 {omitted} 个节点已省略");
+            if is_en {
+                let _ = writeln!(out, "- … {omitted} more nodes omitted");
+            } else {
+                let _ = writeln!(out, "- … 其余 {omitted} 个节点已省略");
+            }
             warnings.push(format!(
                 "scene node list truncated at {limit} entries ({omitted} omitted)"
             ));
@@ -132,7 +288,15 @@ pub fn build_canonical_markdown(
 
     // 3. Materials & textures
     if !scene.materials.is_empty() {
-        let _ = writeln!(out, "\n## 材质与纹理");
+        let _ = writeln!(
+            out,
+            "{}",
+            if is_en {
+                "\n## Materials & Textures"
+            } else {
+                "\n## 材质与纹理"
+            }
+        );
         let limit = limits::MAX_MODEL_MATERIALS_IN_TEXT;
         for material in scene.materials.iter().take(limit) {
             let safe_name = redact_sensitive(&material.name, 160);
@@ -153,7 +317,11 @@ pub fn build_canonical_markdown(
         }
         if scene.materials.len() > limit {
             let omitted = scene.materials.len() - limit;
-            let _ = writeln!(out, "- … 其余 {omitted} 个材质已省略");
+            if is_en {
+                let _ = writeln!(out, "- … {omitted} more materials omitted");
+            } else {
+                let _ = writeln!(out, "- … 其余 {omitted} 个材质已省略");
+            }
             warnings.push(format!(
                 "material list truncated at {limit} entries ({omitted} omitted)"
             ));
@@ -162,7 +330,15 @@ pub fn build_canonical_markdown(
 
     // 4. Animations & blend shapes
     if !scene.animations.is_empty() {
-        let _ = writeln!(out, "\n## 动画片段");
+        let _ = writeln!(
+            out,
+            "{}",
+            if is_en {
+                "\n## Animation Clips"
+            } else {
+                "\n## 动画片段"
+            }
+        );
         let limit = limits::MAX_MODEL_ANIMATIONS_IN_TEXT;
         for anim in scene.animations.iter().take(limit) {
             let safe_name = redact_sensitive(&anim.name, 160);
@@ -181,7 +357,11 @@ pub fn build_canonical_markdown(
         }
         if scene.animations.len() > limit {
             let omitted = scene.animations.len() - limit;
-            let _ = writeln!(out, "- … 其余 {omitted} 段动画已省略");
+            if is_en {
+                let _ = writeln!(out, "- … {omitted} more animations omitted");
+            } else {
+                let _ = writeln!(out, "- … 其余 {omitted} 段动画已省略");
+            }
             warnings.push(format!(
                 "animation list truncated at {limit} entries ({omitted} omitted)"
             ));
@@ -189,7 +369,15 @@ pub fn build_canonical_markdown(
     }
 
     if !scene.blend_shape_names.is_empty() {
-        let _ = writeln!(out, "\n## 形态键（Blend Shapes）");
+        let _ = writeln!(
+            out,
+            "{}",
+            if is_en {
+                "\n## Blend Shapes"
+            } else {
+                "\n## 形态键（Blend Shapes）"
+            }
+        );
         let limit = 60usize;
         let preview: Vec<String> = scene
             .blend_shape_names
@@ -197,13 +385,14 @@ pub fn build_canonical_markdown(
             .take(limit)
             .map(|name| redact_sensitive(name, 80))
             .collect();
-        let _ = writeln!(out, "{}", preview.join("、"));
+        let _ = writeln!(out, "{}", preview.join(if is_en { ", " } else { "、" }));
         if scene.blend_shape_names.len() > limit {
-            let _ = writeln!(
-                out,
-                "… 其余 {} 个形态键已省略",
-                scene.blend_shape_names.len() - limit
-            );
+            let omitted = scene.blend_shape_names.len() - limit;
+            if is_en {
+                let _ = writeln!(out, "… {omitted} more blend shapes omitted");
+            } else {
+                let _ = writeln!(out, "… 其余 {omitted} 个形态键已省略");
+            }
         }
     }
 
@@ -228,4 +417,25 @@ fn format_count(n: u64) -> String {
         out.push(ch);
     }
     out.chars().rev().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_overview_headings_for_zh_and_en() {
+        let scene = ModelScene {
+            format_label: "glTF 2.0".to_owned(),
+            total_vertex_count: 120,
+            total_triangle_count: 40,
+            ..ModelScene::default()
+        };
+        let (zh, _) = build_canonical_markdown_for_locale(&scene, "cube.glb", &[], Locale::ZhCn);
+        assert!(zh.contains("## 模型概览"));
+        assert!(zh.contains("- 格式：glTF 2.0"));
+        let (en, _) = build_canonical_markdown_for_locale(&scene, "cube.glb", &[], Locale::En);
+        assert!(en.contains("## Model Overview"));
+        assert!(en.contains("- Format: glTF 2.0"));
+    }
 }

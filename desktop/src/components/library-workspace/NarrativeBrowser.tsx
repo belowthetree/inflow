@@ -9,7 +9,7 @@ import type {
   ReanalyzeItemAction,
 } from "../../hooks/useItemReanalyze";
 import { useResolvedReanalyze } from "../../hooks/useItemReanalyze";
-import { t as translate, useI18n } from "../../i18n";
+import { displayCategory, t as translate, useI18n } from "../../i18n";
 import { formatDateTime, formatShortDate } from "../../lib/format";
 import { EmptyState } from "../EmptyState";
 import { ErrorNotice } from "../ErrorNotice";
@@ -84,7 +84,7 @@ export function NarrativeBrowser({
   onReanalyze,
   reanalyzeStates,
 }: NarrativeBrowserProps) {
-  const { t, tPlural } = useI18n();
+  const { t, tPlural, locale } = useI18n();
   const reanalyze = useResolvedReanalyze(onReanalyze, reanalyzeStates);
   const visible = filterNarratives(narratives, query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -410,7 +410,12 @@ export function NarrativeBrowser({
                               <span className="library-member-copy">
                                 <strong>{item.title}</strong>
                                 <span>
-                                  {[item.category, formatLabel(item.format)]
+                                  {[
+                                    item.category
+                                      ? displayCategory(item.category, locale)
+                                      : null,
+                                    formatLabel(item.format),
+                                  ]
                                     .filter(Boolean)
                                     .join(" · ") ||
                                     ITEM_TYPE_LABELS[item.primaryType]}

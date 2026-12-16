@@ -1,4 +1,5 @@
 use super::args::{JobIdArgs, JobsArgs, ProcessArgs};
+use super::messages::pick;
 use super::present::{print_jobs, print_json, text_field};
 use super::u32_arg;
 
@@ -30,7 +31,7 @@ pub(super) fn handle_jobs(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    print_jobs(&data, out);
+    print_jobs(&data, core.runtime_locale(), out);
     Ok(())
 }
 
@@ -46,7 +47,8 @@ pub(super) fn handle_retry(
     } else {
         let _ = writeln!(
             out,
-            "Queued {} (status={})",
+            "{} {} (status={})",
+            pick(core.runtime_locale(), "已入队", "Queued"),
             text_field(&job, "id"),
             text_field(&job, "status")
         );
@@ -66,7 +68,8 @@ pub(super) fn handle_cancel(
     } else {
         let _ = writeln!(
             out,
-            "Cancelled {} (status={})",
+            "{} {} (status={})",
+            pick(core.runtime_locale(), "已取消", "Cancelled"),
             text_field(&job, "id"),
             text_field(&job, "status")
         );
@@ -99,8 +102,9 @@ pub(super) fn handle_process(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
+    let locale = core.runtime_locale();
     if payloads.is_empty() {
-        let _ = writeln!(out, "No ready jobs.");
+        let _ = writeln!(out, "{}", pick(locale, "暂无就绪任务。", "No ready jobs."));
         return Ok(());
     }
     for job in &payloads {
@@ -115,7 +119,8 @@ pub(super) fn handle_process(
         if let Some(error_code) = job.get("error_code").and_then(Value::as_str) {
             let _ = writeln!(
                 out,
-                "  error: {error_code}: {}",
+                "  {}: {error_code}: {}",
+                pick(locale, "错误", "error"),
                 job.get("error_message")
                     .and_then(Value::as_str)
                     .unwrap_or("")

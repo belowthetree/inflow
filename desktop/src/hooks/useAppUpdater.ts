@@ -173,7 +173,11 @@ export function useAppUpdater(
       }
       setStatus(nextStatus);
       setSettings(nextSettings);
-      if (nextStatus.state === "error" && nextStatus.errorMessage) {
+      if (
+        nextStatus.state === "error" &&
+        !nextStatus.errorCode &&
+        nextStatus.errorMessage
+      ) {
         setError(nextStatus.errorMessage);
       }
     } catch (err) {

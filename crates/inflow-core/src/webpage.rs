@@ -33,7 +33,7 @@ use inflow_domain::ids::{AssetId, DocumentId, ItemId, RevisionId, SourceId};
 use inflow_domain::limits;
 use inflow_domain::models::{Asset, Document, Item, JsonMap, Revision, Source};
 use inflow_domain::validate::{normalize_http_url, normalize_title, utc_now};
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Locale, Result};
 use inflow_jobs::models::{Job, JobListQuery};
 use inflow_jobs::queue::JobQueue;
 use inflow_jobs::repository;
@@ -676,6 +676,7 @@ pub struct FetchWebpageHandler {
     secrets: Arc<SecretFile>,
     transport: Arc<dyn WebpageTransport>,
     chunker: TextChunker,
+    locale: Locale,
 }
 
 impl FetchWebpageHandler {
@@ -694,7 +695,15 @@ impl FetchWebpageHandler {
             secrets,
             transport,
             chunker,
+            locale: Locale::ZhCn,
         })
+    }
+
+    /// Set the locale used for fallback canonical copy and diagnostic fetch hints.
+    #[must_use]
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = locale;
+        self
     }
 
     fn execute_fetch(&self, job: &Job) -> JobResult {
@@ -779,15 +788,19 @@ impl FetchWebpageHandler {
             expected_revision
         };
 
+        let local_only_hint = match self.locale {
+            Locale::ZhCn => "（该条目为仅本地处理，未使用 DeepSeek 联网抓取）",
+            Locale::En => " (local-only item; DeepSeek web fetch was not used)",
+        };
         let route = if item.security_level() != SecurityLevel::Normal {
             DeepSeekRoute::Skip {
                 reason: "private",
-                hint: Some("（该条目为仅本地处理，未使用 DeepSeek 联网抓取）"),
+                hint: Some(local_only_hint),
             }
         } else if item.cloud_policy() != CloudPolicy::CloudAllowed {
             DeepSeekRoute::Skip {
                 reason: "local_only",
-                hint: Some("（该条目为仅本地处理，未使用 DeepSeek 联网抓取）"),
+                hint: Some(local_only_hint),
             }
         } else {
             let web_tools =
@@ -808,7 +821,14 @@ impl FetchWebpageHandler {
                 },
                 (false, Some(_)) => DeepSeekRoute::Skip {
                     reason: "disabled_with_key",
-                    hint: Some("（已保存 DeepSeek 密钥但未开启「启用 DeepSeek 网页抓取」开关，当前使用了内置抓取）"),
+                    hint: Some(match self.locale {
+                        Locale::ZhCn => {
+                            "（已保存 DeepSeek 密钥但未开启「启用 DeepSeek 网页抓取」开关，当前使用了内置抓取）"
+                        }
+                        Locale::En => {
+                            " (DeepSeek API key is saved, but \"Enable DeepSeek web fetch\" is off; used built-in fetch)"
+                        }
+                    }),
                 },
                 (false, None) => DeepSeekRoute::Skip {
                     reason: "disabled_without_key",
@@ -916,15 +936,26 @@ impl FetchWebpageHandler {
                 .map_err(JobFailure::transient)?;
             let name = derive_url_filename(&page_res.final_url, "image", ext);
             let default_url_title = url_title(original_url);
-            let canonical_text = format!(
-                "# {}\n\n来自网页链接的图像资源：{}",
-                if item.title() == default_url_title {
-                    name.as_str()
-                } else {
-                    item.title()
-                },
-                page_res.final_url
-            );
+            let canonical_text = match self.locale {
+                Locale::ZhCn => format!(
+                    "# {}\n\n来自网页链接的图像资源：{}",
+                    if item.title() == default_url_title {
+                        name.as_str()
+                    } else {
+                        item.title()
+                    },
+                    page_res.final_url
+                ),
+                Locale::En => format!(
+                    "# {}\n\nImage resource from webpage link: {}",
+                    if item.title() == default_url_title {
+                        name.as_str()
+                    } else {
+                        item.title()
+                    },
+                    page_res.final_url
+                ),
+            };
             return Ok(PreparedWebpage {
                 final_url: page_res.final_url,
                 fetched_title: None,

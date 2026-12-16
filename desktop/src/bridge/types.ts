@@ -564,9 +564,11 @@ export interface UpdateReleaseInfo {
   publishedAt: string;
   releaseUrl: string;
   notes: string;
+  notesByLocale?: Record<string, string>;
   fileName: string | null;
   sizeBytes: number;
   canInstallInApp: boolean;
+  unsupportedCode?: string | null;
   unsupportedReason: string | null;
 }
 
@@ -581,6 +583,8 @@ export interface UpdateStatus {
   release: UpdateReleaseInfo | null;
   lastCheckedAt: string | null;
   errorMessage: string | null;
+  errorCode?: string | null;
+  errorStatus?: number | null;
 }
 
 export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
@@ -592,10 +596,26 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   mirrorPrefix: null,
 };
 
+/** 外部采集事件的结构化参数（供前端按当前语言重新渲染）。 */
+export interface ExternalCaptureNoticeParams {
+  title?: string;
+  count?: number;
+  filesCaptured?: number;
+  foldersCaptured?: number;
+  deduplicatedFolders?: number;
+  failed?: number;
+  skipped?: number;
+  maxBatch?: number;
+  errorCode?: string;
+  errorReason?: string;
+}
+
 /** 外部采集事件（桌面单实例转发 / 悬浮提示）推给前端的通知负载。 */
 export interface ExternalCaptureNotice {
   tone: "info" | "success" | "error";
   title: string;
   message: string;
   itemId?: string | null;
+  noticeKind?: string | null;
+  params?: ExternalCaptureNoticeParams | null;
 }

@@ -4,7 +4,7 @@
 //! These commands are pure window/shell capabilities: they never touch the
 //! embedded core and never read or copy a file on the Rust side.
 
-use inflow_core::IwError;
+use inflow_core::{IwError, Locale};
 use tauri::State;
 
 use crate::autostart::{AutostartManager, AutostartSettingsInput, AutostartSettingsView};
@@ -13,6 +13,7 @@ use crate::browser_bridge::{
 };
 use crate::capture_overlay::CaptureOverlayManager;
 use crate::context_menu::{ContextMenuManager, ContextMenuSettingsInput, ContextMenuSettingsView};
+use crate::locale::LocaleManager;
 use crate::quick_search::{
     QuickSearchHandoff, QuickSearchManager, QuickSearchSettingsInput, QuickSearchSettingsView,
 };
@@ -115,8 +116,9 @@ pub fn get_context_menu_settings(
 pub fn update_context_menu_settings(
     input: ContextMenuSettingsInput,
     manager: State<'_, ContextMenuManager>,
+    locale: State<'_, LocaleManager>,
 ) -> Result<ContextMenuSettingsView, IwError> {
-    manager.update_settings(input)
+    manager.update_settings_for_locale(input, locale.resolved())
 }
 
 /// 读取浏览器扩展 Native Messaging 桥接偏好与宿主注册状态。
@@ -132,8 +134,9 @@ pub fn get_browser_bridge_settings(
 pub fn update_browser_bridge_settings(
     input: BrowserBridgeSettingsInput,
     manager: State<'_, BrowserBridgeManager>,
+    locale: State<'_, LocaleManager>,
 ) -> Result<BrowserBridgeSettingsView, IwError> {
-    manager.update_settings(input)
+    manager.update_settings_for_locale(input, locale.resolved())
 }
 
 /// 在系统原生文件管理器中打开随应用分发的 `browser-clipper` 浏览器扩展目录。
@@ -209,9 +212,10 @@ pub fn open_selection_accessibility_settings() -> Result<(), IwError> {
 pub async fn pick_files(
     app: tauri::AppHandle,
     manager: State<'_, QuickSearchManager>,
+    locale: State<'_, LocaleManager>,
 ) -> Result<Vec<String>, IwError> {
     let _blur_guard = manager.suspend_blur_hide();
-    pick_files_platform(&app).await
+    pick_files_platform(&app, locale.resolved()).await
 }
 
 /// 打开系统原生文件夹选择对话框。
@@ -221,27 +225,39 @@ pub async fn pick_files(
 pub async fn pick_folder(
     app: tauri::AppHandle,
     manager: State<'_, QuickSearchManager>,
+    locale: State<'_, LocaleManager>,
 ) -> Result<Option<String>, IwError> {
     let _blur_guard = manager.suspend_blur_hide();
-    pick_folder_platform(&app).await
+    pick_folder_platform(&app, locale.resolved()).await
 }
 
 #[cfg(windows)]
-async fn pick_files_platform(_app: &tauri::AppHandle) -> Result<Vec<String>, IwError> {
-    tauri::async_runtime::spawn_blocking(pick_files_blocking)
+async fn pick_files_platform(
+    _app: &tauri::AppHandle,
+    locale: Locale,
+) -> Result<Vec<String>, IwError> {
+    tauri::async_runtime::spawn_blocking(move || pick_files_blocking(locale))
         .await
-        .map_err(|_| IwError::internal("文件选择器异常终止。"))?
+        .map_err(|_| {
+            IwError::internal("文件选择器异常终止。").with_detail("reason", "file_picker_aborted")
+        })?
 }
 
 #[cfg(windows)]
-async fn pick_folder_platform(_app: &tauri::AppHandle) -> Result<Option<String>, IwError> {
-    tauri::async_runtime::spawn_blocking(pick_folder_blocking)
+async fn pick_folder_platform(
+    _app: &tauri::AppHandle,
+    locale: Locale,
+) -> Result<Option<String>, IwError> {
+    tauri::async_runtime::spawn_blocking(move || pick_folder_blocking(locale))
         .await
-        .map_err(|_| IwError::internal("文件夹选择器异常终止。"))?
+        .map_err(|_| {
+            IwError::internal("文件夹选择器异常终止。")
+                .with_detail("reason", "folder_picker_aborted")
+        })?
 }
 
 #[cfg(windows)]
-fn pick_files_blocking() -> Result<Vec<String>, IwError> {
+fn pick_files_blocking(locale: Locale) -> Result<Vec<String>, IwError> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
         OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -250,12 +266,11 @@ fn pick_files_blocking() -> Result<Vec<String>, IwError> {
     const BUFFER_LEN: usize = 64 * 1024;
 
     let mut file_buffer = vec![0u16; BUFFER_LEN];
-    let mut filter: Vec<u16> = "支持的资料\0\
-        *.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.json;*.html;*.htm\0\
-        所有文件\0*.*\0\0"
+    let mut filter: Vec<u16> = crate::locale::win_files_filter_utf16(locale);
+    let mut title: Vec<u16> = crate::locale::picker_files_title(locale)
         .encode_utf16()
+        .chain(std::iter::once(0))
         .collect();
-    let mut title: Vec<u16> = "选择要收入信息流的文件\0".encode_utf16().collect();
 
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -325,7 +340,7 @@ fn parse_selection(buffer: &[u16]) -> Vec<String> {
 }
 
 #[cfg(windows)]
-fn pick_folder_blocking() -> Result<Option<String>, IwError> {
+fn pick_folder_blocking(locale: Locale) -> Result<Option<String>, IwError> {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::System::Com::{
@@ -341,11 +356,14 @@ fn pick_folder_blocking() -> Result<Option<String>, IwError> {
         let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let outcome = (|| -> Result<Option<String>, IwError> {
             let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|_| IwError::internal("无法打开系统文件夹选择器。"))?;
-            let current_opts = dialog
-                .GetOptions()
-                .map_err(|_| IwError::internal("无法读取文件夹选择器选项。"))?;
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|_| {
+                    IwError::internal("无法打开系统文件夹选择器。")
+                        .with_detail("reason", "folder_picker_open_failed")
+                })?;
+            let current_opts = dialog.GetOptions().map_err(|_| {
+                IwError::internal("无法读取文件夹选择器选项。")
+                    .with_detail("reason", "folder_picker_open_failed")
+            })?;
             dialog
                 .SetOptions(
                     current_opts
@@ -354,23 +372,32 @@ fn pick_folder_blocking() -> Result<Option<String>, IwError> {
                         | FOS_PATHMUSTEXIST
                         | FOS_NOCHANGEDIR,
                 )
-                .map_err(|_| IwError::internal("无法配置文件夹选择器。"))?;
-            let title: Vec<u16> = "选择要收入信息流的文件夹\0".encode_utf16().collect();
+                .map_err(|_| {
+                    IwError::internal("无法配置文件夹选择器。")
+                        .with_detail("reason", "folder_picker_open_failed")
+                })?;
+            let title: Vec<u16> = crate::locale::picker_folder_title(locale)
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
             match dialog.Show(None) {
                 Ok(()) => {}
                 Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
                 Err(_) => return Ok(None),
             }
-            let result = dialog
-                .GetResult()
-                .map_err(|_| IwError::internal("无法读取所选文件夹。"))?;
-            let raw_path: PWSTR = result
-                .GetDisplayName(SIGDN_FILESYSPATH)
-                .map_err(|_| IwError::internal("无法解析所选文件夹路径。"))?;
-            let selected = raw_path
-                .to_string()
-                .map_err(|_| IwError::internal("文件夹路径包含非法字符。"))?;
+            let result = dialog.GetResult().map_err(|_| {
+                IwError::internal("无法读取所选文件夹。")
+                    .with_detail("reason", "folder_picker_read_failed")
+            })?;
+            let raw_path: PWSTR = result.GetDisplayName(SIGDN_FILESYSPATH).map_err(|_| {
+                IwError::internal("无法解析所选文件夹路径。")
+                    .with_detail("reason", "folder_picker_read_failed")
+            })?;
+            let selected = raw_path.to_string().map_err(|_| {
+                IwError::internal("文件夹路径包含非法字符。")
+                    .with_detail("reason", "folder_picker_invalid_path")
+            })?;
             CoTaskMemFree(Some(raw_path.0.cast()));
             let trimmed = selected.trim().to_owned();
             Ok((!trimmed.is_empty()).then_some(trimmed))
@@ -386,13 +413,17 @@ fn pick_folder_blocking() -> Result<Option<String>, IwError> {
 async fn run_macos_open_panel<T: Send + 'static>(
     app: &tauri::AppHandle,
     failure_label: &str,
+    open_reason: &'static str,
+    aborted_reason: &'static str,
     build: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static,
 ) -> Result<T, IwError> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<T, IwError>>(1);
     app.run_on_main_thread(move || {
         let outcome = objc2::rc::autoreleasepool(|_| {
             objc2::MainThreadMarker::new()
-                .ok_or_else(|| IwError::internal("选择器必须在主线程打开。"))
+                .ok_or_else(|| {
+                    IwError::internal("选择器必须在主线程打开。").with_detail("reason", open_reason)
+                })
                 .map(|mtm| {
                     let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
                     #[allow(deprecated)]
@@ -402,76 +433,111 @@ async fn run_macos_open_panel<T: Send + 'static>(
         });
         let _ = tx.send(outcome);
     })
-    .map_err(|_| IwError::internal(format!("无法在主线程打开{failure_label}。")))?;
+    .map_err(|_| {
+        IwError::internal(format!("无法在主线程打开{failure_label}。"))
+            .with_detail("reason", open_reason)
+    })?;
 
     tauri::async_runtime::spawn_blocking(move || {
-        rx.recv()
-            .map_err(|_| IwError::internal("选择器意外中断。"))?
+        rx.recv().map_err(|_| {
+            IwError::internal("选择器意外中断。").with_detail("reason", aborted_reason)
+        })?
     })
     .await
-    .map_err(|_| IwError::internal(format!("{failure_label}异常终止。")))?
+    .map_err(|_| {
+        IwError::internal(format!("{failure_label}异常终止。"))
+            .with_detail("reason", aborted_reason)
+    })?
 }
 
 #[cfg(target_os = "macos")]
-async fn pick_files_platform(app: &tauri::AppHandle) -> Result<Vec<String>, IwError> {
-    run_macos_open_panel(app, "文件选择器", |mtm| {
-        let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
-        panel.setCanChooseFiles(true);
-        panel.setCanChooseDirectories(false);
-        panel.setAllowsMultipleSelection(true);
-        let title = objc2_foundation::NSString::from_str("选择要收入信息流的文件");
-        panel.setTitle(Some(&title));
+async fn pick_files_platform(
+    app: &tauri::AppHandle,
+    locale: Locale,
+) -> Result<Vec<String>, IwError> {
+    run_macos_open_panel(
+        app,
+        "文件选择器",
+        "file_picker_open_failed",
+        "file_picker_aborted",
+        move |mtm| {
+            let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(true);
+            let title =
+                objc2_foundation::NSString::from_str(crate::locale::picker_files_title(locale));
+            panel.setTitle(Some(&title));
 
-        if panel.runModal() != objc2_app_kit::NSModalResponseOK {
-            return Vec::new();
-        }
+            if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+                return Vec::new();
+            }
 
-        panel
-            .URLs()
-            .iter()
-            .filter_map(|url| url.path())
-            .map(|path| path.to_string().trim().to_owned())
-            .filter(|path| !path.is_empty())
-            .collect()
-    })
+            panel
+                .URLs()
+                .iter()
+                .filter_map(|url| url.path())
+                .map(|path| path.to_string().trim().to_owned())
+                .filter(|path| !path.is_empty())
+                .collect()
+        },
+    )
     .await
 }
 
 #[cfg(target_os = "macos")]
-async fn pick_folder_platform(app: &tauri::AppHandle) -> Result<Option<String>, IwError> {
-    run_macos_open_panel(app, "文件夹选择器", |mtm| {
-        let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
-        panel.setCanChooseFiles(false);
-        panel.setCanChooseDirectories(true);
-        panel.setAllowsMultipleSelection(false);
-        let title = objc2_foundation::NSString::from_str("选择要收入信息流的文件夹");
-        panel.setTitle(Some(&title));
+async fn pick_folder_platform(
+    app: &tauri::AppHandle,
+    locale: Locale,
+) -> Result<Option<String>, IwError> {
+    run_macos_open_panel(
+        app,
+        "文件夹选择器",
+        "folder_picker_open_failed",
+        "folder_picker_aborted",
+        move |mtm| {
+            let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(false);
+            panel.setCanChooseDirectories(true);
+            panel.setAllowsMultipleSelection(false);
+            let title =
+                objc2_foundation::NSString::from_str(crate::locale::picker_folder_title(locale));
+            panel.setTitle(Some(&title));
 
-        if panel.runModal() != objc2_app_kit::NSModalResponseOK {
-            return None;
-        }
+            if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+                return None;
+            }
 
-        panel
-            .URL()
-            .and_then(|url| url.path())
-            .map(|path| path.to_string().trim().to_owned())
-            .filter(|path| !path.is_empty())
-    })
+            panel
+                .URL()
+                .and_then(|url| url.path())
+                .map(|path| path.to_string().trim().to_owned())
+                .filter(|path| !path.is_empty())
+        },
+    )
     .await
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-async fn pick_files_platform(_app: &tauri::AppHandle) -> Result<Vec<String>, IwError> {
-    Err(IwError::unsupported_operation(
-        "当前平台不支持本机文件选择器。",
-    ))
+async fn pick_files_platform(
+    _app: &tauri::AppHandle,
+    _locale: Locale,
+) -> Result<Vec<String>, IwError> {
+    Err(
+        IwError::unsupported_operation("当前平台不支持本机文件选择器。")
+            .with_detail("reason", "file_picker_unsupported"),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-async fn pick_folder_platform(_app: &tauri::AppHandle) -> Result<Option<String>, IwError> {
-    Err(IwError::unsupported_operation(
-        "当前平台不支持本机文件夹选择器。",
-    ))
+async fn pick_folder_platform(
+    _app: &tauri::AppHandle,
+    _locale: Locale,
+) -> Result<Option<String>, IwError> {
+    Err(
+        IwError::unsupported_operation("当前平台不支持本机文件夹选择器。")
+            .with_detail("reason", "folder_picker_unsupported"),
+    )
 }
 
 #[cfg(all(test, windows))]

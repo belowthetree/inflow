@@ -11,12 +11,14 @@ use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 
 use inflow_core::dto::{CaptureFileInput, CaptureTextInput};
-use inflow_core::{AgentMode, AnswerMode, ErrorCode, IwCore, SearchFilters};
+use inflow_core::{AgentMode, AnswerMode, ErrorCode, IwCore, Locale, SearchFilters};
 use inflow_domain::models::JsonMap;
 use inflow_testkit::TempDataDir;
 
 fn open(dir: &TempDataDir) -> IwCore {
-    IwCore::open(Some(dir.path())).expect("open the core")
+    let core = IwCore::open(Some(dir.path())).expect("open the core");
+    core.set_runtime_locale(Locale::ZhCn);
+    core
 }
 
 fn capture(core: &IwCore, text: &str, title: &str) -> String {

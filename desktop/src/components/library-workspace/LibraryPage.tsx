@@ -19,7 +19,12 @@ import type {
   LibraryView,
 } from "../../hooks/useLibrary";
 import type { LibraryCollectionsController } from "../../hooks/useLibraryCollections";
-import { useI18n } from "../../i18n";
+import {
+  displayCategory,
+  displayTag,
+  normalizeTagsInput,
+  useI18n,
+} from "../../i18n";
 import type { NoParamMessageKey } from "../../i18n";
 import type { CaptureNotice } from "../../lib/captureFeedback";
 import { CaptureComposer } from "../CaptureComposer";
@@ -78,17 +83,9 @@ const SEARCH_MODE_TABS: ReadonlyArray<{
   { id: "semantic", labelKey: "lib.searchMode.semantic" },
 ];
 
-/** 标签输入的提交口径：按空白拆分、丢空串、按首次出现去重。 */
+/** 标签输入的提交口径：按空白拆分、丢空串、内置英文别名归一为规范键并去重。 */
 function parseTags(value: string): string[] {
-  const seen = new Set<string>();
-  for (const raw of value.split(/\s+/)) {
-    const tag = raw.trim();
-    if (!tag) {
-      continue;
-    }
-    seen.add(tag);
-  }
-  return [...seen];
+  return normalizeTagsInput(value.split(/\s+/));
 }
 
 const PLUS_ICON = (
@@ -154,7 +151,7 @@ export function LibraryPage({
   onReanalyze,
   reanalyzeStates,
 }: LibraryPageProps) {
-  const { t, tPlural } = useI18n();
+  const { t, tPlural, locale } = useI18n();
   const localReanalyze = useItemReanalyze(bridge, {
     onReanalyzed: (result) => {
       library.applyUpdatedItem(result.item);
@@ -165,13 +162,15 @@ export function LibraryPage({
   const effectiveReanalyzeStates =
     onReanalyze !== undefined ? reanalyzeStates : localReanalyze.entries;
   const [captureOpen, setCaptureOpen] = useState(false);
-  const [tagDraft, setTagDraft] = useState(() => library.tags.join(" "));
+  const [tagDraft, setTagDraft] = useState(() =>
+    library.tags.map((tag) => displayTag(tag, locale)).join(" "),
+  );
   const view = library.view;
   const isNarratives = view === "narratives";
 
   // 标签过滤的受控值来自 controller（进入叙事视图等外部变化会清空它）；
   // 输入过程中本地草稿保持原样，回车/失焦提交时才写回 controller。
-  const tagsText = library.tags.join(" ");
+  const tagsText = library.tags.map((tag) => displayTag(tag, locale)).join(" ");
   useEffect(() => {
     setTagDraft(tagsText);
   }, [tagsText]);
@@ -275,7 +274,9 @@ export function LibraryPage({
   const filterNote = isNarratives
     ? t("lib.filterNote.narratives")
     : view === "categories"
-      ? (library.category ?? t("lib.categories.all"))
+      ? library.category
+        ? displayCategory(library.category, locale)
+        : t("lib.categories.all")
       : t("lib.filterNote.recent");
   const categoryScope = view === "categories" ? library.category : null;
 
@@ -506,7 +507,9 @@ export function LibraryPage({
                 <div className="library-results-caption">
                   <span className="library-active-filter">
                     {view === "categories"
-                      ? (library.category ?? t("lib.categories.all"))
+                      ? library.category
+                        ? displayCategory(library.category, locale)
+                        : t("lib.categories.all")
                       : t("lib.page.captionRecent")}
                   </span>
                   <span>{t("lib.filterNote.recent")}</span>

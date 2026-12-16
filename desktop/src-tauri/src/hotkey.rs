@@ -9,6 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use inflow_core::IwError;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const CONFIG_VERSION: u32 = 1;
@@ -48,25 +49,134 @@ impl HotkeySlot {
     }
 }
 
-/// Checks whether `candidate` collides with any *other* active hotkey slot.
-pub(crate) fn check_slot_conflict(
+/// Structured global hotkey parsing and registration error carrying a stable
+/// `details.reason` and safe, non-sensitive parameters for frontend localization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum HotkeyError {
+    Empty,
+    Incomplete,
+    DuplicateModifier(&'static str),
+    MultipleKeys,
+    MissingKey,
+    ShiftOnly,
+    MissingModifier,
+    UnsupportedKey { key: String, message: String },
+    Reserved(String),
+    Conflict(String),
+    InUse { shortcut: String, message: String },
+    RegisterFailed { shortcut: String, message: String },
+    Unsupported,
+    ServiceStopped,
+    Internal(String),
+}
+
+impl HotkeyError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Empty => "快捷键不能为空。".to_owned(),
+            Self::Incomplete => "快捷键格式不完整，请不要包含空白键位。".to_owned(),
+            Self::DuplicateModifier(modifier) => format!("快捷键中重复包含了 {modifier}。"),
+            Self::MultipleKeys => "快捷键只能包含一个主键。".to_owned(),
+            Self::MissingKey => "快捷键必须包含一个主键（如 Space、K、F1）。".to_owned(),
+            Self::ShiftOnly => {
+                "不能仅使用 Shift 作为修饰键，请配合 Ctrl、Alt 或 Win 组合。".to_owned()
+            }
+            Self::MissingModifier => {
+                "全局快捷键必须包含至少一个修饰键（Ctrl、Alt 或 Win）。".to_owned()
+            }
+            Self::UnsupportedKey { message, .. }
+            | Self::InUse { message, .. }
+            | Self::RegisterFailed { message, .. }
+            | Self::Internal(message) => message,
+            Self::Reserved(shortcut) => format!("{shortcut} 是系统保留快捷键，请更换其他组合。"),
+            Self::Conflict(shortcut) => {
+                format!("快捷键 {shortcut} 与应用内其他全局快捷键冲突，请更换其他组合。")
+            }
+            Self::Unsupported => "当前平台暂不支持系统级全局快捷键。".to_owned(),
+            Self::ServiceStopped => "全局快捷键服务已停止。".to_owned(),
+        }
+    }
+
+    pub(crate) fn into_validation_error(self, field: &str) -> IwError {
+        match self {
+            Self::Empty => IwError::validation(field, Self::Empty.into_message())
+                .with_detail("reason", "hotkey_empty"),
+            Self::Incomplete => IwError::validation(field, Self::Incomplete.into_message())
+                .with_detail("reason", "hotkey_incomplete"),
+            Self::DuplicateModifier(modifier) => {
+                IwError::validation(field, Self::DuplicateModifier(modifier).into_message())
+                    .with_detail("reason", "hotkey_duplicate_modifier")
+                    .with_detail("modifier", modifier)
+            }
+            Self::MultipleKeys => IwError::validation(field, Self::MultipleKeys.into_message())
+                .with_detail("reason", "hotkey_multiple_keys"),
+            Self::MissingKey => IwError::validation(field, Self::MissingKey.into_message())
+                .with_detail("reason", "hotkey_missing_key"),
+            Self::ShiftOnly => IwError::validation(field, Self::ShiftOnly.into_message())
+                .with_detail("reason", "hotkey_shift_only"),
+            Self::MissingModifier => {
+                IwError::validation(field, Self::MissingModifier.into_message())
+                    .with_detail("reason", "hotkey_missing_modifier")
+            }
+            Self::UnsupportedKey { key, message } => IwError::validation(field, message)
+                .with_detail("reason", "hotkey_unsupported_key")
+                .with_detail("key", key),
+            Self::Reserved(shortcut) => {
+                let message = Self::Reserved(shortcut.clone()).into_message();
+                IwError::validation(field, message)
+                    .with_detail("reason", "hotkey_reserved")
+                    .with_detail("shortcut", shortcut)
+            }
+            Self::Conflict(shortcut) => {
+                let message = Self::Conflict(shortcut.clone()).into_message();
+                IwError::validation(field, message)
+                    .with_detail("reason", "hotkey_conflict")
+                    .with_detail("shortcut", shortcut)
+            }
+            Self::InUse { shortcut, message } => IwError::validation(field, message)
+                .with_detail("reason", "hotkey_in_use")
+                .with_detail("shortcut", shortcut),
+            Self::RegisterFailed { shortcut, message } => IwError::validation(field, message)
+                .with_detail("reason", "hotkey_register_failed")
+                .with_detail("shortcut", shortcut),
+            Self::Unsupported => IwError::validation(field, Self::Unsupported.into_message())
+                .with_detail("reason", "hotkey_unsupported"),
+            Self::ServiceStopped => IwError::validation(field, Self::ServiceStopped.into_message())
+                .with_detail("reason", "hotkey_service_stopped"),
+            Self::Internal(message) => {
+                IwError::validation(field, message).with_detail("reason", "hotkey_service_error")
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn check_slot_conflict_detailed(
     slots: &[Option<ParsedShortcut>; HotkeySlot::COUNT],
     slot: HotkeySlot,
     candidate: &ParsedShortcut,
-) -> Result<(), String> {
+) -> Result<(), HotkeyError> {
     for (idx, existing) in slots.iter().enumerate() {
         if idx != slot.index() {
             if let Some(other) = existing.as_ref() {
                 if other == candidate {
-                    return Err(format!(
-                        "快捷键 {} 与应用内其他全局快捷键冲突，请更换其他组合。",
-                        candidate.canonical()
-                    ));
+                    return Err(HotkeyError::Conflict(candidate.canonical()));
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Checks whether `candidate` collides with any *other* active hotkey slot.
+#[allow(dead_code)]
+pub(crate) fn check_slot_conflict(
+    slots: &[Option<ParsedShortcut>; HotkeySlot::COUNT],
+    slot: HotkeySlot,
+    candidate: &ParsedShortcut,
+) -> Result<(), String> {
+    check_slot_conflict_detailed(slots, slot, candidate).map_err(HotkeyError::into_message)
 }
 
 /// Shared Tauri-managed owner for the single OS global hotkey listener.
@@ -129,12 +239,22 @@ pub(crate) struct ParsedShortcut {
 }
 
 impl ParsedShortcut {
+    /// Parse and validate a user-supplied shortcut expression, returning a
+    /// structured [`IwError`] carrying `details.reason` and safe parameters.
+    pub(crate) fn parse_iw(raw: &str, field: &str) -> Result<Self, IwError> {
+        Self::parse_detailed(raw).map_err(|err| err.into_validation_error(field))
+    }
+
     /// Parse and validate a user-supplied shortcut expression such as
     /// `"Alt+Space"`, `"Ctrl+Alt+K"`, or `"Ctrl+Shift+Space"`.
     pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        Self::parse_detailed(raw).map_err(HotkeyError::into_message)
+    }
+
+    fn parse_detailed(raw: &str) -> Result<Self, HotkeyError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err("快捷键不能为空。".to_owned());
+            return Err(HotkeyError::Empty);
         }
 
         let mut ctrl = false;
@@ -146,37 +266,37 @@ impl ParsedShortcut {
         for token in trimmed.split('+') {
             let part = token.trim();
             if part.is_empty() {
-                return Err("快捷键格式不完整，请不要包含空白键位。".to_owned());
+                return Err(HotkeyError::Incomplete);
             }
             let lower = part.to_ascii_lowercase();
             match lower.as_str() {
                 "ctrl" | "control" => {
                     if ctrl {
-                        return Err("快捷键中重复包含了 Ctrl。".to_owned());
+                        return Err(HotkeyError::DuplicateModifier("Ctrl"));
                     }
                     ctrl = true;
                 }
                 "alt" | "option" => {
                     if alt {
-                        return Err("快捷键中重复包含了 Alt。".to_owned());
+                        return Err(HotkeyError::DuplicateModifier("Alt"));
                     }
                     alt = true;
                 }
                 "shift" => {
                     if shift {
-                        return Err("快捷键中重复包含了 Shift。".to_owned());
+                        return Err(HotkeyError::DuplicateModifier("Shift"));
                     }
                     shift = true;
                 }
                 "win" | "super" | "meta" | "cmd" | "command" => {
                     if win {
-                        return Err("快捷键中重复包含了 Win。".to_owned());
+                        return Err(HotkeyError::DuplicateModifier("Win"));
                     }
                     win = true;
                 }
                 _ => {
                     if main_key.is_some() {
-                        return Err("快捷键只能包含一个主键。".to_owned());
+                        return Err(HotkeyError::MultipleKeys);
                     }
                     let parsed = parse_main_key(part)?;
                     main_key = Some(parsed);
@@ -184,17 +304,14 @@ impl ParsedShortcut {
             }
         }
 
-        let (key, vk) =
-            main_key.ok_or_else(|| "快捷键必须包含一个主键（如 Space、K、F1）。".to_owned())?;
+        let (key, vk) = main_key.ok_or(HotkeyError::MissingKey)?;
 
         let has_primary_modifier = ctrl || alt || win;
         if !has_primary_modifier {
             if shift {
-                return Err(
-                    "不能仅使用 Shift 作为修饰键，请配合 Ctrl、Alt 或 Win 组合。".to_owned(),
-                );
+                return Err(HotkeyError::ShiftOnly);
             }
-            return Err("全局快捷键必须包含至少一个修饰键（Ctrl、Alt 或 Win）。".to_owned());
+            return Err(HotkeyError::MissingModifier);
         }
 
         let shortcut = Self {
@@ -207,10 +324,7 @@ impl ParsedShortcut {
         };
 
         if shortcut.is_reserved_system_shortcut() {
-            return Err(format!(
-                "{} 是系统保留快捷键，请更换其他组合。",
-                shortcut.canonical()
-            ));
+            return Err(HotkeyError::Reserved(shortcut.canonical()));
         }
 
         Ok(shortcut)
@@ -272,7 +386,7 @@ impl ParsedShortcut {
     }
 }
 
-fn parse_main_key(token: &str) -> Result<(String, u32), String> {
+fn parse_main_key(token: &str) -> Result<(String, u32), HotkeyError> {
     let lower = token.to_ascii_lowercase();
     match lower.as_str() {
         "space" | "spacebar" | " " => return Ok(("Space".to_owned(), 0x20)),
@@ -311,9 +425,12 @@ fn parse_main_key(token: &str) -> Result<(String, u32), String> {
         }
     }
 
-    Err(format!(
-        "不支持的快捷键主键「{token}」，请使用 Space、A–Z、0–9、F1–F12 或常用标点键。"
-    ))
+    Err(HotkeyError::UnsupportedKey {
+        key: token.to_owned(),
+        message: format!(
+            "不支持的快捷键主键「{token}」，请使用 Space、A–Z、0–9、F1–F12 或常用标点键。"
+        ),
+    })
 }
 
 /// Load quick-search shell config; missing or corrupted files fall back to
@@ -365,14 +482,14 @@ mod platform {
         GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
     };
 
-    use super::{check_slot_conflict, HotkeySlot, ParsedShortcut};
+    use super::{check_slot_conflict_detailed, HotkeyError, HotkeySlot, ParsedShortcut};
 
     const WM_APP_REBIND: u32 = WM_APP + 1;
 
     struct RebindCommand {
         slot: HotkeySlot,
         target: Option<ParsedShortcut>,
-        reply: mpsc::Sender<Result<(), String>>,
+        reply: mpsc::Sender<Result<(), HotkeyError>>,
     }
 
     pub(crate) struct HotkeyService {
@@ -464,20 +581,29 @@ mod platform {
             slot: HotkeySlot,
             target: Option<ParsedShortcut>,
         ) -> Result<(), String> {
+            self.rebind_detailed(slot, target)
+                .map_err(HotkeyError::into_message)
+        }
+
+        pub(crate) fn rebind_detailed(
+            &self,
+            slot: HotkeySlot,
+            target: Option<ParsedShortcut>,
+        ) -> Result<(), HotkeyError> {
             let (reply_tx, reply_rx) = mpsc::channel();
             {
                 let join_guard = self
                     .join
                     .lock()
-                    .map_err(|_| "快捷键线程锁异常。".to_owned())?;
+                    .map_err(|_| HotkeyError::Internal("快捷键线程锁异常。".to_owned()))?;
                 if join_guard.is_none() {
-                    return Err("全局快捷键服务已停止。".to_owned());
+                    return Err(HotkeyError::ServiceStopped);
                 }
                 {
                     let mut guard = self
                         .pending
                         .lock()
-                        .map_err(|_| "快捷键状态锁异常。".to_owned())?;
+                        .map_err(|_| HotkeyError::Internal("快捷键状态锁异常。".to_owned()))?;
                     guard.push_back(RebindCommand {
                         slot,
                         target,
@@ -486,12 +612,14 @@ mod platform {
                 }
                 unsafe {
                     PostThreadMessageW(self.thread_id, WM_APP_REBIND, WPARAM(0), LPARAM(0))
-                        .map_err(|error| format!("无法向快捷键线程发送更新指令：{error}"))?;
+                        .map_err(|error| {
+                            HotkeyError::Internal(format!("无法向快捷键线程发送更新指令：{error}"))
+                        })?;
                 }
             }
             reply_rx
                 .recv()
-                .map_err(|_| "全局快捷键更新未收到响应。".to_owned())?
+                .map_err(|_| HotkeyError::Internal("全局快捷键更新未收到响应。".to_owned()))?
         }
 
         pub(crate) fn shutdown(&self) {
@@ -515,7 +643,7 @@ mod platform {
         active_slots: &mut [Option<(i32, ParsedShortcut)>; HotkeySlot::COUNT],
         slot: HotkeySlot,
         target: Option<ParsedShortcut>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HotkeyError> {
         let idx = slot.index();
         match target {
             None => {
@@ -536,7 +664,7 @@ mod platform {
                     active_slots[0].as_ref().map(|(_, s)| s.clone()),
                     active_slots[1].as_ref().map(|(_, s)| s.clone()),
                 ];
-                check_slot_conflict(&current_shortcuts, slot, &next)?;
+                check_slot_conflict_detailed(&current_shortcuts, slot, &next)?;
 
                 let (id_a, id_b) = slot.id_pair();
                 let id_a = id_a as i32;
@@ -556,7 +684,7 @@ mod platform {
         }
     }
 
-    fn register_slot(slot_id: i32, shortcut: &ParsedShortcut) -> Result<(), String> {
+    fn register_slot(slot_id: i32, shortcut: &ParsedShortcut) -> Result<(), HotkeyError> {
         let mut mods = MOD_NOREPEAT;
         if shortcut.ctrl {
             mods |= MOD_CONTROL;
@@ -572,13 +700,19 @@ mod platform {
         }
         let mods: HOT_KEY_MODIFIERS = mods;
         unsafe { RegisterHotKey(None, slot_id, mods, shortcut.vk) }.map_err(|error| {
+            let canonical = shortcut.canonical();
             if error.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
-                format!(
-                    "快捷键 {} 已被其他应用占用，请在设置中更换其他组合。",
-                    shortcut.canonical()
-                )
+                HotkeyError::InUse {
+                    message: format!(
+                        "快捷键 {canonical} 已被其他应用占用，请在设置中更换其他组合。"
+                    ),
+                    shortcut: canonical,
+                }
             } else {
-                format!("无法注册全局快捷键 {}：{error}", shortcut.canonical())
+                HotkeyError::RegisterFailed {
+                    message: format!("无法注册全局快捷键 {canonical}：{error}"),
+                    shortcut: canonical,
+                }
             }
         })
     }
@@ -685,7 +819,10 @@ mod platform {
 
     use objc2::MainThreadMarker;
 
-    use super::{check_slot_conflict, macos_keycode, macos_modifiers, HotkeySlot, ParsedShortcut};
+    use super::{
+        check_slot_conflict_detailed, macos_keycode, macos_modifiers, HotkeyError, HotkeySlot,
+        ParsedShortcut,
+    };
 
     type OSStatus = i32;
     type EventRef = *mut c_void;
@@ -833,9 +970,14 @@ mod platform {
         0
     }
 
-    fn register_slot(slot_id: u32, shortcut: &ParsedShortcut) -> Result<EventHotKeyRef, String> {
-        let keycode = macos_keycode(&shortcut.key)
-            .ok_or_else(|| format!("当前不支持在 macOS 上绑定键位 {}。", shortcut.key))?;
+    fn register_slot(
+        slot_id: u32,
+        shortcut: &ParsedShortcut,
+    ) -> Result<EventHotKeyRef, HotkeyError> {
+        let keycode = macos_keycode(&shortcut.key).ok_or_else(|| HotkeyError::UnsupportedKey {
+            key: shortcut.key.clone(),
+            message: format!("当前不支持在 macOS 上绑定键位 {}。", shortcut.key),
+        })?;
         let mods = macos_modifiers(shortcut);
 
         let mut out_ref: EventHotKeyRef = ptr::null_mut();
@@ -853,16 +995,19 @@ mod platform {
             )
         };
         if status != 0 || out_ref.is_null() {
+            let canonical = shortcut.canonical();
             if status == EVENT_HOT_KEY_EXISTS_ERR {
-                return Err(format!(
-                    "快捷键 {} 已被系统或其他应用占用，请在设置中更换其他组合。",
-                    shortcut.canonical()
-                ));
+                return Err(HotkeyError::InUse {
+                    message: format!(
+                        "快捷键 {canonical} 已被系统或其他应用占用，请在设置中更换其他组合。"
+                    ),
+                    shortcut: canonical,
+                });
             }
-            return Err(format!(
-                "无法注册全局快捷键 {}（OSStatus {status}）。",
-                shortcut.canonical()
-            ));
+            return Err(HotkeyError::RegisterFailed {
+                message: format!("无法注册全局快捷键 {canonical}（OSStatus {status}）。"),
+                shortcut: canonical,
+            });
         }
         Ok(out_ref)
     }
@@ -871,7 +1016,7 @@ mod platform {
         state: &mut CarbonHotkeyState,
         slot: HotkeySlot,
         target: Option<ParsedShortcut>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HotkeyError> {
         let idx = slot.index();
         match target {
             None => {
@@ -893,7 +1038,7 @@ mod platform {
                     state.active_slots[0].as_ref().map(|(_, s, _)| s.clone()),
                     state.active_slots[1].as_ref().map(|(_, s, _)| s.clone()),
                 ];
-                check_slot_conflict(&current_shortcuts, slot, &next)?;
+                check_slot_conflict_detailed(&current_shortcuts, slot, &next)?;
 
                 let (id_a, id_b) = slot.id_pair();
                 let next_id = match state.active_slots[idx].as_ref() {
@@ -972,14 +1117,26 @@ mod platform {
             slot: HotkeySlot,
             target: Option<ParsedShortcut>,
         ) -> Result<(), String> {
+            self.rebind_detailed(slot, target)
+                .map_err(HotkeyError::into_message)
+        }
+
+        pub(crate) fn rebind_detailed(
+            &self,
+            slot: HotkeySlot,
+            target: Option<ParsedShortcut>,
+        ) -> Result<(), HotkeyError> {
             let state = Arc::clone(&self.state);
             run_on_main_sync(&self.run_main, move || {
-                let mut guard = state.lock().map_err(|_| "快捷键状态锁异常。".to_owned())?;
+                let mut guard = state
+                    .lock()
+                    .map_err(|_| HotkeyError::Internal("快捷键状态锁异常。".to_owned()))?;
                 let Some(inner) = guard.as_mut() else {
-                    return Err("全局快捷键服务已停止。".to_owned());
+                    return Err(HotkeyError::ServiceStopped);
                 };
                 apply_rebind(inner, slot, target)
-            })?
+            })
+            .map_err(HotkeyError::Internal)?
         }
 
         pub(crate) fn shutdown(&self) {
@@ -1021,7 +1178,7 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::{HotkeySlot, ParsedShortcut};
+    use super::{HotkeyError, HotkeySlot, ParsedShortcut};
 
     pub(crate) struct HotkeyService;
 
@@ -1036,11 +1193,20 @@ mod platform {
 
         pub(crate) fn rebind(
             &self,
-            _slot: HotkeySlot,
+            slot: HotkeySlot,
             target: Option<ParsedShortcut>,
         ) -> Result<(), String> {
+            self.rebind_detailed(slot, target)
+                .map_err(HotkeyError::into_message)
+        }
+
+        pub(crate) fn rebind_detailed(
+            &self,
+            _slot: HotkeySlot,
+            target: Option<ParsedShortcut>,
+        ) -> Result<(), HotkeyError> {
             if target.is_some() {
-                Err("当前平台暂不支持系统级全局快捷键。".to_owned())
+                Err(HotkeyError::Unsupported)
             } else {
                 Ok(())
             }
@@ -1209,5 +1375,23 @@ mod tests {
         assert!(check_slot_conflict(&slots, HotkeySlot::QuickSearch, &alt_space).is_ok());
         assert!(check_slot_conflict(&slots, HotkeySlot::SelectionCapture, &alt_shift_s).is_ok());
         assert!(check_slot_conflict(&slots, HotkeySlot::SelectionCapture, &alt_space).is_err());
+
+        let empty = ParsedShortcut::parse_iw("", "shortcut").expect_err("empty");
+        assert_eq!(empty.details()["reason"], "hotkey_empty");
+        let dup = ParsedShortcut::parse_iw("Ctrl+Ctrl+K", "shortcut").expect_err("dup");
+        assert_eq!(dup.details()["reason"], "hotkey_duplicate_modifier");
+        assert_eq!(dup.details()["modifier"], "Ctrl");
+        let reserved = ParsedShortcut::parse_iw("Alt+F4", "shortcut").expect_err("reserved");
+        assert_eq!(reserved.details()["reason"], "hotkey_reserved");
+        assert_eq!(reserved.details()["shortcut"], "Alt+F4");
+        let bad_key = ParsedShortcut::parse_iw("Ctrl+F13", "shortcut").expect_err("bad key");
+        assert_eq!(bad_key.details()["reason"], "hotkey_unsupported_key");
+        assert_eq!(bad_key.details()["key"], "F13");
+        let conflict =
+            check_slot_conflict_detailed(&slots, HotkeySlot::SelectionCapture, &alt_space)
+                .expect_err("conflict")
+                .into_validation_error("hotkey");
+        assert_eq!(conflict.details()["reason"], "hotkey_conflict");
+        assert_eq!(conflict.details()["shortcut"], "Alt+Space");
     }
 }

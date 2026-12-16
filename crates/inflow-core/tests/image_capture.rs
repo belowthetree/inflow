@@ -329,6 +329,7 @@ fn item_source_labels_reflect_quick_capture_apps_without_breaking_manual_default
         })
         .expect("manual");
     assert_eq!(manual.item.source.label, "手动输入");
+    assert_eq!(manual.item.source.label_kind.as_deref(), Some("manual"));
 
     let selection = core
         .capture_text(CaptureTextInput {
@@ -342,4 +343,8 @@ fn item_source_labels_reflect_quick_capture_apps_without_breaking_manual_default
         })
         .expect("selection");
     assert_eq!(selection.item.source.label, "划词添加");
+    assert_eq!(
+        selection.item.source.label_kind.as_deref(),
+        Some("selection_popup")
+    );
 }

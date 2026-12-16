@@ -2309,6 +2309,7 @@ fn run_once(dataset: &Dataset, mode: &RunMode, repetition: usize) -> RunOutput {
     let provider = provider_info(mode, server.as_ref());
     let dir = TempDataDir::new();
     let core = IwCore::open(Some(dir.path())).expect("open the quality-eval core");
+    core.set_runtime_locale(inflow_core::Locale::ZhCn);
     configure_provider(&core, &provider);
     assert_pipeline_defaults(&core);
 

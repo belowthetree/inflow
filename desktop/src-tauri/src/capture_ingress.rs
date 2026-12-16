@@ -13,11 +13,13 @@ use inflow_core::ingress::{
     self, IngressRequest, IngressResponse, IngressSendOutcome, IngressServer, StartupLock,
     MAX_CONTEXT_MENU_BATCH,
 };
-use inflow_core::IwCore;
+use inflow_core::{IwCore, IwError, Locale};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::autostart::AUTOSTART_ARG;
-use crate::capture_overlay::{CaptureOverlayManager, ExternalCaptureNotice};
+use crate::capture_overlay::{
+    CaptureOverlayManager, ExternalCaptureNotice, ExternalCaptureNoticeParams,
+};
 
 const CAPTURE_PATH_ARG: &str = "--capture-path";
 const DISABLE_SINGLE_INSTANCE_ENV: &str = "INFOWORLD_DISABLE_SINGLE_INSTANCE";
@@ -379,37 +381,132 @@ fn handle_ingress_request<R: Runtime>(
     }
 }
 
+fn extract_error_reason(error: &IwError) -> Option<String> {
+    error
+        .details()
+        .get("reason")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
+}
+
+fn error_notice(notice_kind: &str, title: &str, error: &IwError) -> ExternalCaptureNotice {
+    ExternalCaptureNotice {
+        tone: "error".to_owned(),
+        title: title.to_owned(),
+        message: error.message().to_owned(),
+        item_id: None,
+        notice_kind: Some(notice_kind.to_owned()),
+        params: Some(ExternalCaptureNoticeParams {
+            error_code: Some(error.code().as_str().to_owned()),
+            error_reason: extract_error_reason(error),
+            ..ExternalCaptureNoticeParams::default()
+        }),
+    }
+}
+
+fn webpage_captured_notice(id: String, title: String, locale: Locale) -> ExternalCaptureNotice {
+    let (heading, message) = match locale {
+        Locale::ZhCn => (
+            "已添加网页",
+            format!("已添加网页「{title}」· 后台正在抓取正文与图片"),
+        ),
+        Locale::En => (
+            "Webpage saved",
+            format!("Saved webpage \"{title}\" · Fetching body and images in background"),
+        ),
+    };
+    ExternalCaptureNotice {
+        tone: "success".to_owned(),
+        title: heading.to_owned(),
+        message,
+        item_id: Some(id),
+        notice_kind: Some("webpage_captured".to_owned()),
+        params: Some(ExternalCaptureNoticeParams {
+            title: Some(title),
+            ..ExternalCaptureNoticeParams::default()
+        }),
+    }
+}
+
+fn image_captured_notice(
+    id: String,
+    title: String,
+    deduplicated: bool,
+    locale: Locale,
+) -> ExternalCaptureNotice {
+    let (notice_kind, heading, message) = match (deduplicated, locale) {
+        (true, Locale::ZhCn) => (
+            "image_deduplicated",
+            "图片已在信息流中",
+            format!("「{title}」已存在，已保留原条目"),
+        ),
+        (true, Locale::En) => (
+            "image_deduplicated",
+            "Image already in inflow",
+            format!("\"{title}\" already exists; kept the original item"),
+        ),
+        (false, Locale::ZhCn) => (
+            "image_captured",
+            "已添加图片",
+            format!("已收入图片「{title}」· 后台正在解析"),
+        ),
+        (false, Locale::En) => (
+            "image_captured",
+            "Image saved",
+            format!("Saved image \"{title}\" · Parsing in background"),
+        ),
+    };
+    ExternalCaptureNotice {
+        tone: "success".to_owned(),
+        title: heading.to_owned(),
+        message,
+        item_id: Some(id),
+        notice_kind: Some(notice_kind.to_owned()),
+        params: Some(ExternalCaptureNoticeParams {
+            title: Some(title),
+            ..ExternalCaptureNoticeParams::default()
+        }),
+    }
+}
+
+pub(crate) fn image_failed_notice(error: &IwError, locale: Locale) -> ExternalCaptureNotice {
+    let heading = match locale {
+        Locale::ZhCn => "添加图片失败",
+        Locale::En => "Failed to save image",
+    };
+    error_notice("image_failed", heading, error)
+}
+
 pub(crate) fn handle_text_ingress<R: Runtime>(
     app: &AppHandle<R>,
     core: &IwCore,
     input: CaptureTextInput,
 ) -> IngressResponse {
+    let locale = crate::locale::current_locale(app);
     match core.desktop_capture_text(input) {
         Ok(captured) => {
-            let is_webpage = captured.item.primary_type.as_str() == "webpage";
-            let title = if is_webpage {
-                "已添加网页"
+            let notice = if captured.item.primary_type.as_str() == "webpage" {
+                webpage_captured_notice(captured.item.id.clone(), captured.item.title, locale)
             } else {
-                "已添加信息"
-            };
-            let message = if is_webpage {
-                format!(
-                    "已添加网页「{}」· 后台正在抓取正文与图片",
-                    captured.item.title
-                )
-            } else {
-                format!("已收入「{}」", captured.item.title)
-            };
-            notify_overlay(
-                app,
+                let title = captured.item.title;
+                let (heading, message) = match locale {
+                    Locale::ZhCn => ("已添加信息", format!("已收入「{title}」")),
+                    Locale::En => ("Item saved", format!("Saved \"{title}\"")),
+                };
                 ExternalCaptureNotice {
                     tone: "success".to_owned(),
-                    title: title.to_owned(),
-                    message: message.clone(),
+                    title: heading.to_owned(),
+                    message,
                     item_id: Some(captured.item.id.clone()),
-                },
-                true,
-            );
+                    notice_kind: Some("text_captured".to_owned()),
+                    params: Some(ExternalCaptureNoticeParams {
+                        title: Some(title),
+                        ..ExternalCaptureNoticeParams::default()
+                    }),
+                }
+            };
+            let message = notice.message.clone();
+            notify_overlay(app, notice, true);
             IngressResponse::Ok {
                 message,
                 item_id: Some(captured.item.id),
@@ -418,16 +515,11 @@ pub(crate) fn handle_text_ingress<R: Runtime>(
             }
         }
         Err(error) => {
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "error".to_owned(),
-                    title: "添加失败".to_owned(),
-                    message: error.message().to_owned(),
-                    item_id: None,
-                },
-                false,
-            );
+            let heading = match locale {
+                Locale::ZhCn => "添加失败",
+                Locale::En => "Save failed",
+            };
+            notify_overlay(app, error_notice("capture_failed", heading, &error), false);
             IngressResponse::Err {
                 code: error.code().as_str().to_owned(),
                 message: error.message().to_owned(),
@@ -441,22 +533,13 @@ pub(crate) fn handle_url_ingress<R: Runtime>(
     core: &IwCore,
     input: CaptureUrlInput,
 ) -> IngressResponse {
+    let locale = crate::locale::current_locale(app);
     match core.desktop_capture_url(input) {
         Ok(captured) => {
-            let message = format!(
-                "已添加网页「{}」· 后台正在抓取正文与图片",
-                captured.item.title
-            );
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "success".to_owned(),
-                    title: "已添加网页".to_owned(),
-                    message: message.clone(),
-                    item_id: Some(captured.item.id.clone()),
-                },
-                true,
-            );
+            let notice =
+                webpage_captured_notice(captured.item.id.clone(), captured.item.title, locale);
+            let message = notice.message.clone();
+            notify_overlay(app, notice, true);
             IngressResponse::Ok {
                 message,
                 item_id: Some(captured.item.id),
@@ -465,16 +548,11 @@ pub(crate) fn handle_url_ingress<R: Runtime>(
             }
         }
         Err(error) => {
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "error".to_owned(),
-                    title: "添加网页失败".to_owned(),
-                    message: error.message().to_owned(),
-                    item_id: None,
-                },
-                false,
-            );
+            let heading = match locale {
+                Locale::ZhCn => "添加网页失败",
+                Locale::En => "Failed to save webpage",
+            };
+            notify_overlay(app, error_notice("webpage_failed", heading, &error), false);
             IngressResponse::Err {
                 code: error.code().as_str().to_owned(),
                 message: error.message().to_owned(),
@@ -489,29 +567,17 @@ pub(crate) fn handle_image_ingress<R: Runtime>(
     meta: inflow_core::dto::CaptureImageMeta,
     bytes: Vec<u8>,
 ) -> IngressResponse {
+    let locale = crate::locale::current_locale(app);
     match core.capture_image_bytes(CaptureImageInput { bytes, meta }) {
         Ok(captured) => {
-            let (title, message) = if captured.deduplicated {
-                (
-                    "图片已在信息流中",
-                    format!("「{}」已存在，已保留原条目", captured.item.title),
-                )
-            } else {
-                (
-                    "已添加图片",
-                    format!("已收入图片「{}」· 后台正在解析", captured.item.title),
-                )
-            };
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "success".to_owned(),
-                    title: title.to_owned(),
-                    message: message.clone(),
-                    item_id: Some(captured.item.id.clone()),
-                },
-                !captured.deduplicated,
+            let notice = image_captured_notice(
+                captured.item.id.clone(),
+                captured.item.title,
+                captured.deduplicated,
+                locale,
             );
+            let message = notice.message.clone();
+            notify_overlay(app, notice, !captured.deduplicated);
             IngressResponse::Ok {
                 message,
                 item_id: Some(captured.item.id),
@@ -520,16 +586,7 @@ pub(crate) fn handle_image_ingress<R: Runtime>(
             }
         }
         Err(error) => {
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "error".to_owned(),
-                    title: "添加图片失败".to_owned(),
-                    message: error.message().to_owned(),
-                    item_id: None,
-                },
-                false,
-            );
+            notify_overlay(app, image_failed_notice(&error, locale), false);
             IngressResponse::Err {
                 code: error.code().as_str().to_owned(),
                 message: error.message().to_owned(),
@@ -543,29 +600,17 @@ fn handle_image_url_ingress<R: Runtime>(
     core: &IwCore,
     input: inflow_core::dto::CaptureImageUrlInput,
 ) -> IngressResponse {
+    let locale = crate::locale::current_locale(app);
     match core.capture_image_url(input) {
         Ok(captured) => {
-            let (title, message) = if captured.deduplicated {
-                (
-                    "图片已在信息流中",
-                    format!("「{}」已存在，已保留原条目", captured.item.title),
-                )
-            } else {
-                (
-                    "已添加图片",
-                    format!("已收入图片「{}」· 后台正在解析", captured.item.title),
-                )
-            };
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "success".to_owned(),
-                    title: title.to_owned(),
-                    message: message.clone(),
-                    item_id: Some(captured.item.id.clone()),
-                },
-                !captured.deduplicated,
+            let notice = image_captured_notice(
+                captured.item.id.clone(),
+                captured.item.title,
+                captured.deduplicated,
+                locale,
             );
+            let message = notice.message.clone();
+            notify_overlay(app, notice, !captured.deduplicated);
             IngressResponse::Ok {
                 message,
                 item_id: Some(captured.item.id),
@@ -574,16 +619,7 @@ fn handle_image_url_ingress<R: Runtime>(
             }
         }
         Err(error) => {
-            notify_overlay(
-                app,
-                ExternalCaptureNotice {
-                    tone: "error".to_owned(),
-                    title: "添加图片失败".to_owned(),
-                    message: error.message().to_owned(),
-                    item_id: None,
-                },
-                false,
-            );
+            notify_overlay(app, image_failed_notice(&error, locale), false);
             IngressResponse::Err {
                 code: error.code().as_str().to_owned(),
                 message: error.message().to_owned(),
@@ -710,82 +746,202 @@ pub(crate) struct BatchOutcome {
     pub(crate) first_item_id: Option<String>,
     pub(crate) first_title: Option<String>,
     pub(crate) first_error: Option<String>,
+    pub(crate) first_error_code: Option<String>,
+    pub(crate) first_error_reason: Option<String>,
 }
 
+fn batch_params(outcome: &BatchOutcome) -> ExternalCaptureNoticeParams {
+    ExternalCaptureNoticeParams {
+        title: (outcome.captured == 1)
+            .then(|| outcome.first_title.clone())
+            .flatten(),
+        count: (outcome.captured > 0).then_some(outcome.captured),
+        files_captured: (outcome.files_captured > 0).then_some(outcome.files_captured),
+        folders_captured: (outcome.folders_captured > 0).then_some(outcome.folders_captured),
+        deduplicated_folders: (outcome.deduplicated_folders > 0)
+            .then_some(outcome.deduplicated_folders),
+        failed: (outcome.failed > 0).then_some(outcome.failed),
+        skipped: (outcome.skipped > 0).then_some(outcome.skipped),
+        max_batch: Some(MAX_CONTEXT_MENU_BATCH),
+        error_code: outcome.first_error_code.clone(),
+        error_reason: outcome.first_error_reason.clone(),
+    }
+}
+
+fn en_plural(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("{count} {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn summarize_batch_outcome(outcome: &BatchOutcome) -> ExternalCaptureNotice {
+    summarize_batch_outcome_for_locale(outcome, Locale::ZhCn)
+}
+
+pub(crate) fn summarize_batch_outcome_for_locale(
+    outcome: &BatchOutcome,
+    locale: Locale,
+) -> ExternalCaptureNotice {
     let mut parts = Vec::new();
     if outcome.files_captured > 0 {
-        parts.push(format!("{} 个文件", outcome.files_captured));
+        parts.push(match locale {
+            Locale::ZhCn => format!("{} 个文件", outcome.files_captured),
+            Locale::En => en_plural(outcome.files_captured, "file", "files"),
+        });
     }
     if outcome.folders_captured > 0 {
         let new_folders = outcome
             .folders_captured
             .saturating_sub(outcome.deduplicated_folders);
         if new_folders > 0 && outcome.deduplicated_folders > 0 {
-            parts.push(format!(
-                "{} 个新文件夹、{} 个已有文件夹",
-                new_folders, outcome.deduplicated_folders
-            ));
+            parts.push(match locale {
+                Locale::ZhCn => format!(
+                    "{new_folders} 个新文件夹、{} 个已有文件夹",
+                    outcome.deduplicated_folders
+                ),
+                Locale::En => format!(
+                    "{}, {}",
+                    en_plural(new_folders, "new folder", "new folders"),
+                    en_plural(
+                        outcome.deduplicated_folders,
+                        "existing folder",
+                        "existing folders"
+                    )
+                ),
+            });
         } else if outcome.deduplicated_folders > 0 {
-            parts.push(format!("{} 个已有文件夹", outcome.deduplicated_folders));
+            parts.push(match locale {
+                Locale::ZhCn => format!("{} 个已有文件夹", outcome.deduplicated_folders),
+                Locale::En => en_plural(
+                    outcome.deduplicated_folders,
+                    "existing folder",
+                    "existing folders",
+                ),
+            });
         } else {
-            parts.push(format!("{} 个文件夹", outcome.folders_captured));
+            parts.push(match locale {
+                Locale::ZhCn => format!("{} 个文件夹", outcome.folders_captured),
+                Locale::En => en_plural(outcome.folders_captured, "folder", "folders"),
+            });
         }
     }
     let detail = if outcome.captured == 1 && outcome.first_title.is_some() {
-        format!("已收入「{}」", outcome.first_title.as_deref().unwrap_or(""))
+        let title = outcome.first_title.as_deref().unwrap_or("");
+        match locale {
+            Locale::ZhCn => format!("已收入「{title}」"),
+            Locale::En => format!("Saved \"{title}\""),
+        }
     } else if !parts.is_empty() {
-        format!("已收入 {}", parts.join("与 "))
+        match locale {
+            Locale::ZhCn => format!("已收入 {}", parts.join("与 ")),
+            Locale::En => format!("Saved {}", parts.join(" and ")),
+        }
     } else {
         String::new()
     };
 
+    let params = Some(batch_params(outcome));
+
     if outcome.captured > 0 && outcome.failed == 0 && outcome.skipped == 0 {
         return ExternalCaptureNotice {
             tone: "success".to_owned(),
-            title: "添加成功".to_owned(),
+            title: match locale {
+                Locale::ZhCn => "添加成功",
+                Locale::En => "Saved",
+            }
+            .to_owned(),
             message: detail,
             item_id: outcome.first_item_id.clone(),
+            notice_kind: Some("batch_success".to_owned()),
+            params,
         };
     }
     if outcome.captured > 0 {
         let mut suffix = Vec::new();
         if outcome.failed > 0 {
-            suffix.push(format!(
-                "另有 {} 项失败（{}）",
-                outcome.failed,
-                outcome.first_error.as_deref().unwrap_or("请稍后重试")
-            ));
+            suffix.push(match locale {
+                Locale::ZhCn => format!(
+                    "另有 {} 项失败（{}）",
+                    outcome.failed,
+                    outcome.first_error.as_deref().unwrap_or("请稍后重试")
+                ),
+                Locale::En => format!(
+                    "{} failed ({})",
+                    outcome.failed,
+                    outcome
+                        .first_error
+                        .as_deref()
+                        .unwrap_or("please try again later")
+                ),
+            });
         }
         if outcome.skipped > 0 {
-            suffix.push(format!(
-                "超出单批 {MAX_CONTEXT_MENU_BATCH} 项上限的 {} 项已跳过",
-                outcome.skipped
-            ));
+            suffix.push(match locale {
+                Locale::ZhCn => format!(
+                    "超出单批 {MAX_CONTEXT_MENU_BATCH} 项上限的 {} 项已跳过",
+                    outcome.skipped
+                ),
+                Locale::En => format!(
+                    "{} skipped beyond the {MAX_CONTEXT_MENU_BATCH}-item batch limit",
+                    outcome.skipped
+                ),
+            });
         }
         return ExternalCaptureNotice {
             tone: "error".to_owned(),
-            title: "部分添加失败".to_owned(),
-            message: format!("{detail}；{}", suffix.join("；")),
+            title: match locale {
+                Locale::ZhCn => "部分添加失败",
+                Locale::En => "Partially failed",
+            }
+            .to_owned(),
+            message: match locale {
+                Locale::ZhCn => format!("{detail}；{}", suffix.join("；")),
+                Locale::En => format!("{detail}; {}", suffix.join("; ")),
+            },
             item_id: outcome.first_item_id.clone(),
+            notice_kind: Some("batch_partial".to_owned()),
+            params,
         };
     }
     if outcome.failed > 0 {
         return ExternalCaptureNotice {
             tone: "error".to_owned(),
-            title: "添加失败".to_owned(),
-            message: outcome
-                .first_error
-                .clone()
-                .unwrap_or_else(|| format!("{} 项收入失败，请稍后重试。", outcome.failed)),
+            title: match locale {
+                Locale::ZhCn => "添加失败",
+                Locale::En => "Save failed",
+            }
+            .to_owned(),
+            message: outcome.first_error.clone().unwrap_or_else(|| match locale {
+                Locale::ZhCn => format!("{} 项收入失败，请稍后重试。", outcome.failed),
+                Locale::En => format!(
+                    "{} failed to save. Please try again later.",
+                    en_plural(outcome.failed, "item", "items")
+                ),
+            }),
             item_id: None,
+            notice_kind: Some("batch_failed".to_owned()),
+            params,
         };
     }
     ExternalCaptureNotice {
         tone: "error".to_owned(),
-        title: "添加失败".to_owned(),
-        message: format!("单批最多处理 {MAX_CONTEXT_MENU_BATCH} 个文件或文件夹。"),
+        title: match locale {
+            Locale::ZhCn => "添加失败",
+            Locale::En => "Save failed",
+        }
+        .to_owned(),
+        message: match locale {
+            Locale::ZhCn => format!("单批最多处理 {MAX_CONTEXT_MENU_BATCH} 个文件或文件夹。"),
+            Locale::En => {
+                format!("Up to {MAX_CONTEXT_MENU_BATCH} files or folders can be added per batch.")
+            }
+        },
         item_id: None,
+        notice_kind: Some("batch_limit".to_owned()),
+        params,
     }
 }
 
@@ -822,6 +978,8 @@ fn process_path_batch<R: Runtime>(
                 outcome.failed += 1;
                 if outcome.first_error.is_none() {
                     outcome.first_error = Some(error.message().to_owned());
+                    outcome.first_error_code = Some(error.code().as_str().to_owned());
+                    outcome.first_error_reason = extract_error_reason(&error);
                 }
             }
         }
@@ -831,7 +989,7 @@ fn process_path_batch<R: Runtime>(
         return;
     }
 
-    let notice = summarize_batch_outcome(&outcome);
+    let notice = summarize_batch_outcome_for_locale(&outcome, crate::locale::current_locale(app));
     notify_overlay(app, notice, outcome.captured > 0);
 }
 
@@ -930,5 +1088,30 @@ mod tests {
         assert_eq!(partial.tone, "error");
         assert_eq!(partial.title, "部分添加失败");
         assert!(partial.message.contains("另有 1 项失败"));
+        assert_eq!(partial.notice_kind.as_deref(), Some("batch_partial"));
+
+        let partial_en = summarize_batch_outcome_for_locale(
+            &BatchOutcome {
+                captured: 2,
+                files_captured: 1,
+                folders_captured: 1,
+                failed: 1,
+                skipped: 3,
+                first_error_code: Some("validation_error".to_owned()),
+                first_error_reason: Some("folder_root_forbidden".to_owned()),
+                ..BatchOutcome::default()
+            },
+            Locale::En,
+        );
+        assert_eq!(partial_en.title, "Partially failed");
+        assert!(partial_en.message.contains("1 file and 1 folder"));
+        assert!(partial_en.message.contains("3 skipped"));
+        assert_eq!(
+            partial_en
+                .params
+                .as_ref()
+                .and_then(|p| p.error_reason.as_deref()),
+            Some("folder_root_forbidden")
+        );
     }
 }

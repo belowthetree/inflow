@@ -49,7 +49,7 @@ use inflow_domain::ids::{DocumentId, ItemId, RevisionId, SnapshotId};
 use inflow_domain::limits;
 use inflow_domain::models::{Asset, Document, Item, JsonMap, Revision, Source};
 use inflow_domain::validate::utc_now;
-use inflow_domain::{ErrorCode, IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Locale, Result};
 use inflow_jobs::models::{Job, JobListQuery};
 use inflow_jobs::queue::JobQueue;
 use inflow_jobs::repository;
@@ -63,7 +63,7 @@ use inflow_storage::vectors::WriteTransaction;
 use inflow_storage::watch as watch_store;
 use serde_json::Value;
 
-use crate::builtin::build_default_registry_with_library_and_scratch;
+use crate::builtin::build_default_registry_for_locale;
 use crate::chunking::TextChunker;
 use crate::classification::classify_item;
 use crate::contracts::{ParseInput, ParsedDocument};
@@ -738,10 +738,20 @@ pub fn build_worker_registry(
     settings: &ParsingSettings,
     scratch_root: &Path,
 ) -> Result<ParserRegistry> {
-    build_default_registry_with_library_and_scratch(
+    build_worker_registry_for_locale(settings, scratch_root, Locale::ZhCn)
+}
+
+/// Build the worker parser registry using `locale` for generated canonical Markdown templates.
+pub fn build_worker_registry_for_locale(
+    settings: &ParsingSettings,
+    scratch_root: &Path,
+    locale: Locale,
+) -> Result<ParserRegistry> {
+    build_default_registry_for_locale(
         settings,
         PdfiumLibrary::discover(),
         Some(scratch_root),
+        locale,
     )
 }
 

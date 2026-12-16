@@ -316,6 +316,7 @@ impl InfoPort for CoreInfoPort {
     }
 
     fn capture_text(&self, text: &str, title: Option<&str>) -> Result<Value> {
+        let ui_locale = Locale::from_u8(self.runtime_locale.load(Ordering::Acquire));
         let captured = capture_text_use_case(
             &self.db,
             &self.chunker,
@@ -328,6 +329,7 @@ impl InfoPort for CoreInfoPort {
                 metadata: None,
                 cloud_policy: None,
             },
+            ui_locale,
         )?;
         self.item_detail(&captured.item.id)
     }
@@ -1085,6 +1087,7 @@ impl AgentRuntime {
                     &worker_session,
                     &cited_item_ids,
                     turns,
+                    ui_locale,
                 );
 
                 let typed = typed_result(&payload, &worker_session);

@@ -3,6 +3,7 @@ use super::args::{
     MemoryDemandsArgs, MemoryFindArgs, MemoryOverviewArgs, MemoryReadArgs,
     MemoryUpdateSettingsArgs,
 };
+use super::messages::pick;
 use super::present::{print_json, print_memory_status, print_pretty_json, text_field};
 use super::u32_arg;
 
@@ -25,7 +26,7 @@ pub(super) fn handle_memory_status(
         print_json(out, &success_envelope(data));
         return Ok(());
     }
-    print_memory_status(&data, out);
+    print_memory_status(&data, core.runtime_locale(), out);
     Ok(())
 }
 
@@ -112,7 +113,11 @@ pub(super) fn handle_memory_composition(
         .cloned()
         .unwrap_or_default();
     if buckets.is_empty() {
-        let _ = writeln!(out, "No buckets.");
+        let _ = writeln!(
+            out,
+            "{}",
+            pick(core.runtime_locale(), "暂无分桶。", "No buckets.")
+        );
     }
     for bucket in &buckets {
         let _ = writeln!(
@@ -225,7 +230,11 @@ pub(super) fn handle_memory_demands(
         .cloned()
         .unwrap_or_default();
     if demands.is_empty() {
-        let _ = writeln!(out, "No demands.");
+        let _ = writeln!(
+            out,
+            "{}",
+            pick(core.runtime_locale(), "暂无需求记录。", "No demands.")
+        );
         return Ok(());
     }
     for demand in &demands {
@@ -293,7 +302,15 @@ pub(super) fn handle_memory_find(
         .cloned()
         .unwrap_or_default();
     if entries.is_empty() {
-        let _ = writeln!(out, "No memory entries.");
+        let _ = writeln!(
+            out,
+            "{}",
+            pick(
+                core.runtime_locale(),
+                "暂无记忆条目。",
+                "No memory entries."
+            )
+        );
         return Ok(());
     }
     for entry in &entries {
@@ -468,7 +485,15 @@ pub(super) fn handle_memory_audit(
         .cloned()
         .unwrap_or_default();
     if entries.is_empty() {
-        let _ = writeln!(out, "No memory audit entries.");
+        let _ = writeln!(
+            out,
+            "{}",
+            pick(
+                core.runtime_locale(),
+                "暂无记忆审计记录。",
+                "No memory audit entries."
+            )
+        );
         return Ok(());
     }
     for entry in &entries {
@@ -509,19 +534,27 @@ pub(super) fn handle_memory_clear_behavior(
             print_json(out, &success_envelope(data));
             return Ok(());
         }
+        let locale = core.runtime_locale();
         let _ = writeln!(
             out,
-            "Confirmation token: {}",
+            "{} {}",
+            pick(locale, "确认令牌:          ", "Confirmation token:"),
             text_field(&data, "confirmation_token")
         );
         let _ = writeln!(
             out,
-            "Expires at:         {}",
+            "{} {}",
+            pick(locale, "过期时间:          ", "Expires at:        "),
             text_field(&data, "expires_at")
         );
         let _ = writeln!(
             out,
-            "Re-run with --confirm <token> to confirm clearing the behaviour history."
+            "{}",
+            pick(
+                locale,
+                "请使用 --confirm <token> 重新运行以确认清空行为历史。",
+                "Re-run with --confirm <token> to confirm clearing the behaviour history."
+            )
         );
         return Ok(());
     };
@@ -531,13 +564,20 @@ pub(super) fn handle_memory_clear_behavior(
         return Ok(());
     }
     let cleared = data.get("cleared").cloned().unwrap_or(Value::Null);
+    let locale = core.runtime_locale();
     let _ = writeln!(
         out,
-        "Behaviour history cleared: events={} derived_demands={} kept_entries={}",
+        "{}: events={} derived_demands={} kept_entries={}",
+        pick(locale, "已清空行为历史", "Behaviour history cleared"),
         text_field(&cleared, "events"),
         text_field(&cleared, "derived_demands"),
         text_field(&data, "kept_entries")
     );
-    let _ = writeln!(out, "Occurred at: {}", text_field(&data, "occurred_at"));
+    let _ = writeln!(
+        out,
+        "{}: {}",
+        pick(locale, "发生时间", "Occurred at"),
+        text_field(&data, "occurred_at")
+    );
     Ok(())
 }
