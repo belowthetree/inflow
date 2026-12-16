@@ -2172,7 +2172,7 @@ checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "inflow-agent"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "inflow-domain",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-desktop"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "block2",
  "inflow-core",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-domain"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "serde",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-jobs"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "inflow-domain",
@@ -2260,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-memory"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "inflow-domain",
@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-parsing"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -2308,7 +2308,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-pipeline"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "inflow-domain",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-rag"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "blake2",
  "chrono",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "inflow-storage"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2360,14 +2360,14 @@ dependencies = [
 
 [[package]]
 name = "inflow-testkit"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "inflow-updater"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",

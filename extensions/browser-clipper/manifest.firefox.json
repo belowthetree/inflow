@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "信息流剪藏",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "右键网页图片、选中文字或页面，一键添加到本地信息流。",
   "permissions": [
     "contextMenus",
