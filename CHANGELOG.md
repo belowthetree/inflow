@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-16
+
+### 新增
+- 共享快速采集底座与本地入库通道：新增 20 MiB 图片采集配额与 SHA-256 去重查询、光栅图校验与 TIFF 转 PNG、带 HMAC 校验的 `IFW1` 回环 IPC 协议与启动锁，以及 `capture-overlay` 浮窗、批量聚合与设置页「采集与集成」分区。
+- 全局划词浮窗采集（默认开启）：Windows 端支持全局鼠标/前台监听、UIA/`EM_GETSEL` 与非终端 `IDC_IBEAM` 受保护剪贴板回退（抑制 `Win+V` 历史）、UIPI 校验、无抢焦点浮窗与托盘/热键入口；macOS 端支持辅助功能权限检查与引导、`NSEvent`/`AXUIElement` 与 `NSPasteboard` 瞬态标记恢复。
+- 零构建 MV3 浏览器剪藏扩展（Chromium / Firefox）与隐藏命令 `inflow native-host`：支持右键图片、选中文本与网页采集，在线直连桌面端 IPC，离线经 `IwCore` 直接入库（不启动后台 worker），并提供 Native Messaging 清单自动管理与发布归档。
+- 系统右键上下文菜单（默认开启）：Windows 端注册当前用户文件、目录与目录空白处菜单并附带 NSIS 卸载清理；macOS 端接入 `Info.plist` `NSServices` 服务与可选 Finder `.workflow` 快速操作（含 `/Volumes/` 与 `/AppTranslocation/` 防护）。
+
+### 修复
+- 修复 `reanalyze_item` 对 `ItemType::Image` + `SourceKind::Url` 条目的处理问题，以及详情页 `primaryType === "webpage"` 的内容展示。
+
 ## [0.1.8] - 2026-12-16
 
 ### 新增
